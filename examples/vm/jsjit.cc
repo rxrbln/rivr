@@ -158,7 +158,9 @@ enum NativeKind : u8 {
   NK_WASM_MEMORY = 38,
   NK_WASM_TABLE = 39,
   NK_WASM_GLOBAL = 40,
-  NK_WASM_FUNC = 41
+  NK_WASM_FUNC = 41,
+  NK_WASM_TAG = 42,
+  NK_WASM_EXCEPTION = 43
 };
 struct Upval;
 struct JSMappedArgs {
@@ -2705,6 +2707,8 @@ struct JSRuntime {
       case NK_WASM_TABLE:
       case NK_WASM_GLOBAL:
       case NK_WASM_FUNC:
+      case NK_WASM_TAG:
+      case NK_WASM_EXCEPTION:
         markWasmNativeObj(this, o);
         break;
 #endif
@@ -17655,6 +17659,8 @@ static void destroyNativeObj(JSObject& o) {
   case NK_WASM_TABLE:
   case NK_WASM_GLOBAL:
   case NK_WASM_FUNC:
+  case NK_WASM_TAG:
+  case NK_WASM_EXCEPTION:
     destroyWasmNativeObj(o);
     break;
 #endif

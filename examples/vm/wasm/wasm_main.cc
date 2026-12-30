@@ -29,6 +29,15 @@ struct WasmEnc {
       b.push_back(byte);
     } while (v);
   }
+  void u64(uint64_t v) {
+    do {
+      uint8_t byte = v & 0x7F;
+      v >>= 7;
+      if (v)
+        byte |= 0x80;
+      b.push_back(byte);
+    } while (v);
+  }
   void i32(int32_t v) {
     bool more = true;
     while (more) {
@@ -1333,20 +1342,755 @@ static int runTests(bool verifyIR) {
     check("atomic_thread_wake", nw == 1 && woken == 0);
   }
 
+  // --- Test 9: Tail calls (return_call, return_call_indirect) & Stack Overflow Guard ---
+  {
+    WasmEnc mod;
+    mod.header();
+    WasmEnc types;
+    types.u32(2);
+    types.u8(0x60);
+    types.u32(2);
+    types.u8(0x7E);
+    types.u8(0x7E);
+    types.u32(1);
+    types.u8(0x7E);  // 0: (i64,i64)->i64
+    types.u8(0x60);
+    types.u32(1);
+    types.u8(0x7F);
+    types.u32(1);
+    types.u8(0x7F);  // 1: (i32)->i32
+    mod.section(1, types);
+
+    WasmEnc funcs;
+    funcs.u32(3);
+    funcs.u32(0);
+    funcs.u32(0);
+    funcs.u32(1);
+    mod.section(3, funcs);
+
+    WasmEnc tables;
+    tables.u32(1);
+    tables.u8(0x70);
+    tables.u8(0);
+    tables.u32(1);
+    mod.section(4, tables);
+
+    WasmEnc exps;
+    exps.u32(3);
+    exps.str("sum_tail");
+    exps.u8(0);
+    exps.u32(0);
+    exps.str("sum_ind");
+    exps.u8(0);
+    exps.u32(1);
+    exps.str("inf_rec");
+    exps.u8(0);
+    exps.u32(2);
+    mod.section(7, exps);
+
+    WasmEnc elems;
+    elems.u32(1);
+    elems.u32(0);
+    elems.u8(0x41);
+    elems.i32(0);
+    elems.u8(0x0B);
+    elems.u32(1);
+    elems.u32(0);
+    mod.section(9, elems);
+
+    WasmEnc code;
+    code.u32(3);
+    // fn 0: sum_tail(n, acc): if (n == 0) return acc; return_call 0(n - 1, acc + n)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x50);
+      b.u8(0x04);
+      b.u8(0x40);
+      b.u8(0x20);
+      b.u32(1);
+      b.u8(0x0F);
+      b.u8(0x0B);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x42);
+      b.i64(1);
+      b.u8(0x7D);
+      b.u8(0x20);
+      b.u32(1);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x7C);
+      b.u8(0x12);
+      b.u32(0);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 1: return_call_indirect type 0 tbl 0 (n, acc, idx=0)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(1);
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x13);
+      b.u32(0);
+      b.u32(0);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 2: non-tail infinite recursion: return inf_rec(x + 1) + 1
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(1);
+      b.u8(0x6A);
+      b.u8(0x10);
+      b.u32(2);
+      b.u8(0x41);
+      b.i32(1);
+      b.u8(0x6A);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    mod.section(10, code);
+
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_tail", parseModule(mod.b.data(), mod.b.size(), *m, &err));
+    Instance inst;
+    if (!check("inst_tail", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  tail err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("return_call_1M",
+          inst.call("sum_tail", {Val::makeI64(1000000), Val::makeI64(0)}, res, &err) && res[0].u.i64 == 500000500000LL);
+    check("return_call_ind",
+          inst.call("sum_ind", {Val::makeI64(100), Val::makeI64(0)}, res, &err) && res[0].u.i64 == 5050);
+    check("stack_overflow_trap", !inst.call("inf_rec", {Val::makeI32(0)}, res, &err));
+  }
+
+  // --- Test 10: Multi-Memory & Memory64 ---
+  {
+    WasmEnc mod;
+    mod.header();
+    WasmEnc types;
+    types.u32(2);
+    types.u8(0x60);
+    types.u32(2);
+    types.u8(0x7E);
+    types.u8(0x7F);
+    types.u32(1);
+    types.u8(0x7F);  // 0: (i64,i32)->i32
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(1);
+    types.u8(0x7E);  // 1: ()->i64
+    mod.section(1, types);
+
+    WasmEnc funcs;
+    funcs.u32(3);
+    funcs.u32(0);
+    funcs.u32(1);
+    funcs.u32(1);
+    mod.section(3, funcs);
+
+    // Memory 0: 32-bit (min=1), Memory 1: 64-bit (flags=0x04, min=1)
+    WasmEnc mems;
+    mems.u32(2);
+    mems.u8(0x00);
+    mems.u32(1);
+    mems.u8(0x04);
+    mems.u64(1);
+    mod.section(5, mems);
+
+    WasmEnc exps;
+    exps.u32(3);
+    exps.str("rw64");
+    exps.u8(0);
+    exps.u32(0);
+    exps.str("sz64");
+    exps.u8(0);
+    exps.u32(1);
+    exps.str("grow64");
+    exps.u8(0);
+    exps.u32(2);
+    mod.section(7, exps);
+
+    WasmEnc code;
+    code.u32(3);
+    // fn 0: i32.store mem=1 (addr64, val); memory.copy(dst=0, src=1, 0, addr64, 4); return i32.load mem=0 (0)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(1);
+      b.u8(0x36);
+      b.u32(0x42);
+      b.u32(1);
+      b.u64(0);
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(4);
+      b.u8(0xFC);
+      b.u32(10);
+      b.u32(0);
+      b.u32(1);  // memory.copy dstMem=0, srcMem=1
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x28);
+      b.u32(2);
+      b.u32(0);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 1: memory.size 1 -> i64
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x3F);
+      b.u32(1);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 2: memory.grow 1 (1n) -> i64
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x42);
+      b.i64(1);
+      b.u8(0x40);
+      b.u32(1);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    mod.section(10, code);
+
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_mem64", parseModule(mod.b.data(), mod.b.size(), *m, &err));
+    Instance inst;
+    if (!check("inst_mem64", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  mem64 err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("mem64_size1", inst.call("sz64", {}, res, &err) && res[0].u.i64 == 1);
+    check("mem64_grow", inst.call("grow64", {}, res, &err) && res[0].u.i64 == 1);
+    check("mem64_size2", inst.call("sz64", {}, res, &err) && res[0].u.i64 == 2);
+    check("multimem_rw_copy",
+          inst.call("rw64", {Val::makeI64(65536), Val::makeI32(0x13572468)}, res, &err) && res[0].u.i32 == 0x13572468);
+  }
+
+  // --- Test 11: Exception Handling (Tag section 13, try_table, throw, throw_ref) ---
+  {
+    WasmEnc mod;
+    mod.header();
+    WasmEnc types;
+    types.u32(3);
+    types.u8(0x60);
+    types.u32(1);
+    types.u8(0x7F);
+    types.u32(0);  // 0: (i32)->()  [tag0]
+    types.u8(0x60);
+    types.u32(0);
+    types.u32(0);  // 1: ()->()     [tag1]
+    types.u8(0x60);
+    types.u32(1);
+    types.u8(0x7F);
+    types.u32(1);
+    types.u8(0x7F);  // 2: (i32)->i32
+    mod.section(1, types);
+
+    WasmEnc funcs;
+    funcs.u32(3);
+    funcs.u32(2);
+    funcs.u32(2);
+    funcs.u32(2);
+    mod.section(3, funcs);
+
+    // Tag section 13 (after mem 5, before global 6)
+    WasmEnc tags;
+    tags.u32(2);
+    tags.u8(0);
+    tags.u32(0);  // tag 0: (i32)
+    tags.u8(0);
+    tags.u32(1);  // tag 1: ()
+    mod.section(13, tags);
+
+    WasmEnc exps;
+    exps.u32(3);
+    exps.str("catch_tag");
+    exps.u8(0);
+    exps.u32(0);
+    exps.str("catch_rethrow");
+    exps.u8(0);
+    exps.u32(1);
+    exps.str("uncaught");
+    exps.u8(0);
+    exps.u32(2);
+    mod.section(7, exps);
+
+    WasmEnc code;
+    code.u32(3);
+    // fn 0: block (result i32) { try_table (catch tag0 -> 0) { if (x) throw tag0(x+10); return 5; } }
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x02);
+      b.u8(0x7F);  // block (result i32) [label 0]
+      b.u8(0x1F);
+      b.u8(0x40);  // try_table void
+      b.u32(1);
+      b.u8(0x00);
+      b.u32(0);
+      b.u32(0);  // catch tag=0 label=0
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x04);
+      b.u8(0x40);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x41);
+      b.i32(10);
+      b.u8(0x6A);
+      b.u8(0x08);
+      b.u32(0);
+      b.u8(0x0B);
+      b.u8(0x41);
+      b.i32(5);
+      b.u8(0x0F);
+      b.u8(0x0B);  // end try_table
+      b.u8(0x41);
+      b.i32(0);
+      b.u8(0x0B);  // end block
+      b.u8(0x0B);  // end func
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 1: outer catch tag0 -> inner catch_all_ref -> throw_ref
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x02);
+      b.u8(0x7F);  // outer block (result i32) [label 1 from inner]
+      b.u8(0x1F);
+      b.u8(0x40);
+      b.u32(1);
+      b.u8(0x00);
+      b.u32(0);
+      b.u32(0);  // outer catch tag0 -> outer block
+      b.u8(0x02);
+      b.u8(0x69);  // inner block (result exnref)
+      b.u8(0x1F);
+      b.u8(0x40);
+      b.u32(1);
+      b.u8(0x03);
+      b.u32(0);  // inner catch_all_ref -> inner block
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x08);
+      b.u32(0);    // throw tag0(x)
+      b.u8(0x0B);  // end inner try_table
+      b.u8(0xD0);
+      b.u8(0x69);  // ref.null exnref
+      b.u8(0x0B);  // end inner block (exnref on stack)
+      b.u8(0x0A);  // throw_ref
+      b.u8(0x0B);  // end outer try_table
+      b.u8(0x41);
+      b.i32(-1);
+      b.u8(0x0B);  // end outer block
+      b.u8(0x0B);  // end func
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    // fn 2: uncaught throw tag0(x)
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0x08);
+      b.u32(0);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    mod.section(10, code);
+
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_eh", parseModule(mod.b.data(), mod.b.size(), *m, &err));
+    Instance inst;
+    if (!check("inst_eh", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  eh err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("eh_normal", inst.call("catch_tag", {Val::makeI32(0)}, res, &err) && res[0].u.i32 == 5);
+    check("eh_catch", inst.call("catch_tag", {Val::makeI32(32)}, res, &err) && res[0].u.i32 == 42);
+    check("eh_throw_ref", inst.call("catch_rethrow", {Val::makeI32(777)}, res, &err) && res[0].u.i32 == 777);
+    check("eh_uncaught", !inst.call("uncaught", {Val::makeI32(123)}, res, &err) && inst.lastException() != nullptr &&
+                             inst.lastException()->payload.size() == 1 && inst.lastException()->payload[0].u.i32 == 123);
+  }
+
+  // --- Test 12: Relaxed SIMD (0xFD 256..275) & Strict validate() ---
+  {
+    WasmEnc mod;
+    mod.header();
+    WasmEnc types;
+    types.u32(1);
+    types.u8(0x60);
+    types.u32(3);
+    types.u8(0x7D);
+    types.u8(0x7D);
+    types.u8(0x7D);
+    types.u32(1);
+    types.u8(0x7D);
+    mod.section(1, types);
+    WasmEnc funcs;
+    funcs.u32(1);
+    funcs.u32(0);
+    mod.section(3, funcs);
+    WasmEnc exps;
+    exps.u32(1);
+    exps.str("madd");
+    exps.u8(0);
+    exps.u32(0);
+    mod.section(7, exps);
+    WasmEnc code;
+    code.u32(1);
+    // f32x4.extract_lane 0 (f32x4.relaxed_madd(splat(a), splat(b), splat(c)))
+    {
+      WasmEnc b;
+      b.u32(0);
+      b.u8(0x20);
+      b.u32(0);
+      b.u8(0xFD);
+      b.u32(19);
+      b.u8(0x20);
+      b.u32(1);
+      b.u8(0xFD);
+      b.u32(19);
+      b.u8(0x20);
+      b.u32(2);
+      b.u8(0xFD);
+      b.u32(19);
+      b.u8(0xFD);
+      b.u32(261);  // f32x4.relaxed_madd
+      b.u8(0xFD);
+      b.u32(31);
+      b.u8(0);
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
+    mod.section(10, code);
+
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("validate_rsimd", validate(mod.b.data(), mod.b.size(), &err));
+    check("parse_rsimd", parseModule(mod.b.data(), mod.b.size(), *m, &err));
+    Instance inst;
+    if (!check("inst_rsimd", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  rsimd err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("rsimd_madd", inst.call("madd", {Val::makeF32(3.0f), Val::makeF32(4.0f), Val::makeF32(5.0f)}, res, &err) &&
+                            res[0].u.f32 == 17.0f);
+
+    // Strict validate() must reject out-of-range local.get 99
+    WasmEnc bad;
+    bad.header();
+    WasmEnc bt;
+    bt.u32(1);
+    bt.u8(0x60);
+    bt.u32(0);
+    bt.u32(1);
+    bt.u8(0x7F);
+    bad.section(1, bt);
+    WasmEnc bf;
+    bf.u32(1);
+    bf.u32(0);
+    bad.section(3, bf);
+    WasmEnc bc;
+    bc.u32(1);
+    WasmEnc bb;
+    bb.u32(0);
+    bb.u8(0x20);
+    bb.u32(99);
+    bb.u8(0x0B);
+    bc.u32((uint32_t)bb.b.size());
+    bc.b.insert(bc.b.end(), bb.b.begin(), bb.b.end());
+    bad.section(10, bc);
+    check("validate_bad_local", !validate(bad.b.data(), bad.b.size(), &err));
+  }
+
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
+}
+
+static int runBench() {
+  using clk = std::chrono::steady_clock;
+  auto msSince = [](clk::time_point t0) {
+    return std::chrono::duration<double, std::milli>(clk::now() - t0).count();
+  };
+
+  WasmEnc mod;
+  mod.header();
+  WasmEnc types;
+  types.u32(3);
+  types.u8(0x60);
+  types.u32(1);
+  types.u8(0x7F);
+  types.u32(1);
+  types.u8(0x7F);  // 0: (i32)->i32
+  types.u8(0x60);
+  types.u32(2);
+  types.u8(0x7E);
+  types.u8(0x7E);
+  types.u32(1);
+  types.u8(0x7E);  // 1: (i64,i64)->i64
+  types.u8(0x60);
+  types.u32(1);
+  types.u8(0x7F);
+  types.u32(1);
+  types.u8(0x7D);  // 2: (i32)->f32
+  mod.section(1, types);
+
+  WasmEnc funcs;
+  funcs.u32(3);
+  funcs.u32(0);
+  funcs.u32(1);
+  funcs.u32(2);
+  mod.section(3, funcs);
+
+  WasmEnc mems;
+  mems.u32(1);
+  mems.u8(0);
+  mems.u32(8);  // 512 KiB
+  mod.section(5, mems);
+
+  WasmEnc exps;
+  exps.u32(3);
+  exps.str("fib");
+  exps.u8(0);
+  exps.u32(0);
+  exps.str("sum_tail");
+  exps.u8(0);
+  exps.u32(1);
+  exps.str("simd_dot");
+  exps.u8(0);
+  exps.u32(2);
+  mod.section(7, exps);
+
+  WasmEnc code;
+  code.u32(3);
+  // fn 0: fib(n)
+  {
+    WasmEnc b;
+    b.u32(0);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x41);
+    b.i32(2);
+    b.u8(0x48);
+    b.u8(0x04);
+    b.u8(0x40);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x0F);
+    b.u8(0x0B);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x41);
+    b.i32(1);
+    b.u8(0x6B);
+    b.u8(0x10);
+    b.u32(0);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x41);
+    b.i32(2);
+    b.u8(0x6B);
+    b.u8(0x10);
+    b.u32(0);
+    b.u8(0x6A);
+    b.u8(0x0B);
+    code.u32((uint32_t)b.b.size());
+    code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+  }
+  // fn 1: sum_tail(n, acc)
+  {
+    WasmEnc b;
+    b.u32(0);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x50);
+    b.u8(0x04);
+    b.u8(0x40);
+    b.u8(0x20);
+    b.u32(1);
+    b.u8(0x0F);
+    b.u8(0x0B);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x42);
+    b.i64(1);
+    b.u8(0x7D);
+    b.u8(0x20);
+    b.u32(1);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x7C);
+    b.u8(0x12);
+    b.u32(1);
+    b.u8(0x0B);
+    code.u32((uint32_t)b.b.size());
+    code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+  }
+  // fn 2: simd_dot(iters): dot product of 16384 f32x4 vectors (65536 floats) * iters
+  {
+    WasmEnc b;
+    b.u32(2);
+    b.u32(2);
+    b.u8(0x7F);
+    b.u32(1);
+    b.u8(0x7B);  // local 1=iter, 2=off, 3=acc(v128)
+    b.u8(0x02);
+    b.u8(0x40);
+    b.u8(0x03);
+    b.u8(0x40);  // outer iter loop
+    b.u8(0x20);
+    b.u32(1);
+    b.u8(0x20);
+    b.u32(0);
+    b.u8(0x4E);
+    b.u8(0x0D);
+    b.u32(1);
+    b.u8(0x41);
+    b.i32(0);
+    b.u8(0x21);
+    b.u32(2);  // off = 0
+    b.u8(0x02);
+    b.u8(0x40);
+    b.u8(0x03);
+    b.u8(0x40);  // inner loop: off < 262144 (65536 * 4)
+    b.u8(0x20);
+    b.u32(2);
+    b.u8(0x41);
+    b.i32(262144);
+    b.u8(0x4E);
+    b.u8(0x0D);
+    b.u32(1);
+    b.u8(0x20);
+    b.u32(2);
+    b.u8(0xFD);
+    b.u32(0);
+    b.u32(4);
+    b.u32(0);  // v128.load(off)
+    b.u8(0x20);
+    b.u32(2);
+    b.u8(0xFD);
+    b.u32(0);
+    b.u32(4);
+    b.u32(262144);  // v128.load(off+262144)
+    b.u8(0x20);
+    b.u32(3);  // acc
+    b.u8(0xFD);
+    b.u32(261);  // f32x4.relaxed_madd
+    b.u8(0x21);
+    b.u32(3);
+    b.u8(0x20);
+    b.u32(2);
+    b.u8(0x41);
+    b.i32(16);
+    b.u8(0x6A);
+    b.u8(0x21);
+    b.u32(2);
+    b.u8(0x0C);
+    b.u32(0);
+    b.u8(0x0B);
+    b.u8(0x0B);
+    b.u8(0x20);
+    b.u32(1);
+    b.u8(0x41);
+    b.i32(1);
+    b.u8(0x6A);
+    b.u8(0x21);
+    b.u32(1);
+    b.u8(0x0C);
+    b.u32(0);
+    b.u8(0x0B);
+    b.u8(0x0B);
+    b.u8(0x20);
+    b.u32(3);
+    b.u8(0xFD);
+    b.u32(31);
+    b.u8(0);
+    b.u8(0x0B);
+    code.u32((uint32_t)b.b.size());
+    code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+  }
+  mod.section(10, code);
+
+  auto m = std::make_shared<rivr_wasm::Module>();
+  std::string err;
+  auto tc0 = clk::now();
+  if (!parseModule(mod.b.data(), mod.b.size(), *m, &err))
+    return 1;
+  Instance inst;
+  if (!inst.instantiate(m, HostImports{}, &err, false)) {
+    std::fprintf(stderr, "bench instantiate error: %s\n", err.c_str());
+    return 1;
+  }
+  double compMs = msSince(tc0);
+  auto mem = inst.memory(0);
+  float* fp = reinterpret_cast<float*>(mem->data());
+  for (int i = 0; i < 65536; i++) {
+    fp[i] = 1.0f;
+    fp[65536 + i] = 0.5f;
+  }
+
+  std::vector<Val> res;
+  std::printf("rivr wasmjit (compile=%.2f ms)\n", compMs);
+  auto t0 = clk::now();
+  inst.call("fib", {Val::makeI32(35)}, res, &err);
+  std::printf("  fib(35)                 %7.2f ms  res=%d\n", msSince(t0), res[0].u.i32);
+  t0 = clk::now();
+  inst.call("sum_tail", {Val::makeI64(50000000), Val::makeI64(0)}, res, &err);
+  std::printf("  sum_tail(50M)           %7.2f ms  res=%lld\n", msSince(t0), (long long)res[0].u.i64);
+  t0 = clk::now();
+  inst.call("simd_dot", {Val::makeI32(200)}, res, &err);
+  std::printf("  f32x4 dot(65536 x 200)  %7.2f ms  res=%.1f\n", msSince(t0), (double)res[0].u.f32);
+  return 0;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  bool test = false, verifyIR = false;
+  bool test = false, bench = false, verifyIR = false;
   const char* file = nullptr;
   const char* exportName = nullptr;
   std::vector<rivr_wasm::Val> args;
   for (int i = 1; i < argc; i++)
     if (std::strcmp(argv[i], "--test") == 0)
       test = true;
+    else if (std::strcmp(argv[i], "--bench") == 0)
+      bench = true;
     else if (std::strcmp(argv[i], "--verify-ir") == 0)
       verifyIR = true;
     else if (!file)
@@ -1357,6 +2101,8 @@ int main(int argc, char** argv) {
       args.push_back(rivr_wasm::Val::makeI32((int32_t)std::strtol(argv[i], nullptr, 0)));
   if (test)
     return runTests(verifyIR);
+  if (bench)
+    return runBench();
   if (!file) {
     std::fprintf(stderr, "usage: wasmjit [--test] [--verify-ir] [file.wasm [export [i32-args...]]]\n");
     return 1;

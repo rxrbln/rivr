@@ -1,4 +1,4 @@
-// rivr - WebAssembly 2.0 + SIMD + Threads binary parser & validator
+// rivr - WebAssembly 2.0/3.0 + SIMD + Threads + EH + Memory64 binary parser & validator
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -77,6 +77,51 @@ struct Reader {
     return false;
   }
 
+  bool readU64(uint64_t& out) {
+    uint64_t r = 0;
+    unsigned shift = 0;
+    for (int i = 0; i < 10; i++) {
+      uint8_t b = 0;
+      if (!readByte(b))
+        return false;
+      if (i == 9 && (b & 0xFE) != 0)
+        return false;
+      r |= (uint64_t)(b & 0x7F) << shift;
+      if ((b & 0x80) == 0) {
+        out = r;
+        return true;
+      }
+      shift += 7;
+    }
+    return false;
+  }
+
+  bool readS33(int64_t& out) {
+    uint64_t r = 0;
+    unsigned shift = 0;
+    for (int i = 0; i < 5; i++) {
+      uint8_t b = 0;
+      if (!readByte(b))
+        return false;
+      if (i == 4) {
+        if ((b & 0x80) != 0)
+          return false;
+        uint8_t sign = b & 0x10;
+        if ((sign == 0 && (b & 0x60) != 0) || (sign != 0 && (b & 0x60) != 0x60))
+          return false;
+      }
+      r |= (uint64_t)(b & 0x7F) << shift;
+      shift += 7;
+      if ((b & 0x80) == 0) {
+        if (shift < 64 && (b & 0x40))
+          r |= (~0ull << shift);
+        out = (int64_t)r;
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool readI64(int64_t& out) {
     uint64_t r = 0;
     unsigned shift = 0;
@@ -128,36 +173,69 @@ struct Reader {
 
   bool readTableLimits(Limits& lim) {
     uint8_t flags = 0;
-    if (!readByte(flags) || (flags != 0x00 && flags != 0x01))
+    if (!readByte(flags) || (flags & ~0x05u) != 0)
       return false;
-    if (!readU32(lim.min))
-      return false;
+    lim.hasMax = (flags & 0x01) != 0;
     lim.shared = false;
-    lim.hasMax = (flags == 0x01);
-    if (lim.hasMax) {
-      if (!readU32(lim.max) || lim.min > lim.max)
+    lim.is64 = (flags & 0x04) != 0;
+    if (lim.is64) {
+      if (!readU64(lim.min))
         return false;
+      if (lim.hasMax) {
+        if (!readU64(lim.max) || lim.min > lim.max)
+          return false;
+      } else {
+        lim.max = 0xFFFFFFFFFFFFFFFFull;
+      }
     } else {
-      lim.max = 0xFFFFFFFFu;
+      uint32_t min32 = 0;
+      if (!readU32(min32))
+        return false;
+      lim.min = min32;
+      if (lim.hasMax) {
+        uint32_t max32 = 0;
+        if (!readU32(max32) || min32 > max32)
+          return false;
+        lim.max = max32;
+      } else {
+        lim.max = 0xFFFFFFFFu;
+      }
     }
     return true;
   }
 
   bool readMemLimits(Limits& lim) {
     uint8_t flags = 0;
-    if (!readByte(flags) || (flags != 0x00 && flags != 0x01 && flags != 0x03))
-      return false;
-    if (!readU32(lim.min) || lim.min > Memory::MAX_PAGES)
+    if (!readByte(flags) || (flags & ~0x07u) != 0)
       return false;
     lim.hasMax = (flags & 0x01) != 0;
     lim.shared = (flags & 0x02) != 0;
+    lim.is64 = (flags & 0x04) != 0;
     if (lim.shared && !lim.hasMax)
       return false;
-    if (lim.hasMax) {
-      if (!readU32(lim.max) || lim.max > Memory::MAX_PAGES || lim.min > lim.max)
+    uint64_t cap = lim.is64 ? Memory::MAX_PAGES_64 : Memory::MAX_PAGES;
+    if (lim.is64) {
+      if (!readU64(lim.min) || lim.min > cap)
         return false;
+      if (lim.hasMax) {
+        if (!readU64(lim.max) || lim.max > cap || lim.min > lim.max)
+          return false;
+      } else {
+        lim.max = cap;
+      }
     } else {
-      lim.max = Memory::MAX_PAGES;
+      uint32_t min32 = 0;
+      if (!readU32(min32) || min32 > cap)
+        return false;
+      lim.min = min32;
+      if (lim.hasMax) {
+        uint32_t max32 = 0;
+        if (!readU32(max32) || max32 > cap || min32 > max32)
+          return false;
+        lim.max = max32;
+      } else {
+        lim.max = cap;
+      }
     }
     return true;
   }
@@ -234,7 +312,8 @@ struct Reader {
   }
 };
 
-// Wasm 2.0 section order rank: DataCount (12) sits between Element (9) and Code (10).
+// Wasm 3.0 section order rank: Tag (13) sits between Memory (5) and Global (6);
+// DataCount (12) sits between Element (9) and Code (10).
 int sectionOrderRank(uint8_t secId) {
   switch (secId) {
   case 1: return 1;
@@ -242,13 +321,14 @@ int sectionOrderRank(uint8_t secId) {
   case 3: return 3;
   case 4: return 4;
   case 5: return 5;
-  case 6: return 6;
-  case 7: return 7;
-  case 8: return 8;
-  case 9: return 9;
-  case 12: return 10;
-  case 10: return 11;
-  case 11: return 12;
+  case 13: return 6;
+  case 6: return 7;
+  case 7: return 8;
+  case 8: return 9;
+  case 9: return 10;
+  case 12: return 11;
+  case 10: return 12;
+  case 11: return 13;
   default: return -1;
   }
 }
@@ -350,6 +430,13 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
             return fail("bad global import");
           imp.globalMut = (mut != 0);
           out.numImportedGlobals++;
+        } else if (imp.kind == 4) {
+          uint8_t attr = 0;
+          if (!s.readByte(attr) || attr != 0x00 || !s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
+            return fail("bad tag import");
+          if (!out.types[imp.typeIdx].results.empty())
+            return fail("tag type must have empty results");
+          out.numImportedTags++;
         } else {
           return fail("unknown import kind");
         }
@@ -399,6 +486,23 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("trailing bytes in memory section");
       break;
     }
+    case 13: {  // Tag (Wasm 3.0 EH)
+      uint32_t cnt = 0;
+      if (!s.readU32(cnt))
+        return fail("bad tag section");
+      for (uint32_t i = 0; i < cnt; i++) {
+        uint8_t attr = 0;
+        uint32_t tidx = 0;
+        if (!s.readByte(attr) || attr != 0x00 || !s.readU32(tidx) || tidx >= out.types.size())
+          return fail("bad tag entry");
+        if (!out.types[tidx].results.empty())
+          return fail("tag type must have empty results");
+        out.tags.push_back(tidx);
+      }
+      if (!s.eof())
+        return fail("trailing bytes in tag section");
+      break;
+    }
     case 6: {  // Global
       uint32_t cnt = 0;
       if (!s.readU32(cnt))
@@ -421,7 +525,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("bad export section");
       for (uint32_t i = 0; i < cnt; i++) {
         Export ex;
-        if (!s.readStr(ex.name) || !s.readByte(ex.kind) || ex.kind > 3 || !s.readU32(ex.index))
+        if (!s.readStr(ex.name) || !s.readByte(ex.kind) || ex.kind > 4 || !s.readU32(ex.index))
           return fail("bad export entry");
         out.exports.push_back(std::move(ex));
       }
@@ -603,9 +707,10 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
     return false;
 
   uint32_t totalFuncs = mod.numImportedFuncs + (uint32_t)mod.funcs.size();
-  uint32_t totalTables = mod.numImportedTables + (uint32_t)mod.tables.size();
-  uint32_t totalMems = mod.numImportedMems + (uint32_t)mod.memories.size();
+  uint32_t totalTables = mod.totalTables();
+  uint32_t totalMems = mod.totalMems();
   uint32_t totalGlobals = mod.numImportedGlobals + (uint32_t)mod.globals.size();
+  uint32_t totalTags = mod.totalTags();
 
   auto funcTypeIdx = [&](uint32_t funcIdx) -> uint32_t {
     if (funcIdx < mod.numImportedFuncs) {
@@ -621,21 +726,434 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
     return mod.funcs[funcIdx - mod.numImportedFuncs].typeIdx;
   };
 
+  auto isGlobalMutable = [&](uint32_t gidx) -> bool {
+    if (gidx < mod.numImportedGlobals) {
+      uint32_t seen = 0;
+      for (const Import& imp : mod.imports) {
+        if (imp.kind == 3) {
+          if (seen == gidx)
+            return imp.globalMut;
+          seen++;
+        }
+      }
+      return false;
+    }
+    uint32_t def = gidx - mod.numImportedGlobals;
+    return def < mod.globals.size() ? mod.globals[def].mut_ : false;
+  };
+
   for (const Import& imp : mod.imports) {
     if (imp.kind == 0 && imp.typeIdx >= mod.types.size())
       return fail("import type index out of range");
     if (imp.kind == 2 && imp.memLimits.shared && !imp.memLimits.hasMax)
       return fail("shared memory requires maximum");
+    if (imp.kind == 4) {
+      if (imp.typeIdx >= mod.types.size())
+        return fail("import tag type index out of range");
+      if (!mod.types[imp.typeIdx].results.empty())
+        return fail("tag type must have empty results");
+    }
   }
   for (const MemDef& m : mod.memories)
     if (m.limits.shared && !m.limits.hasMax)
       return fail("shared memory requires maximum");
-  for (const FuncBody& fb : mod.funcs) {
+  for (uint32_t tidx : mod.tags) {
+    if (tidx >= mod.types.size())
+      return fail("tag type index out of range");
+    if (!mod.types[tidx].results.empty())
+      return fail("tag type must have empty results");
+  }
+
+  auto readBlockType = [&](Reader& r) -> bool {
+    uint8_t b = 0;
+    if (!r.readByte(b))
+      return false;
+    if (b == 0x40 || isValTypeByte(b))
+      return true;
+    r.pos--;
+    int64_t tidx = 0;
+    if (!r.readS33(tidx))
+      return false;
+    return tidx >= 0 && (uint64_t)tidx < mod.types.size();
+  };
+
+  auto readMemArg = [&](Reader& r, uint32_t maxAlignLog2) -> bool {
+    uint32_t align = 0;
+    if (!r.readU32(align) || (align & ~0x7Fu) != 0)
+      return false;
+    uint32_t memIdx = 0;
+    if ((align & 0x40u) != 0) {
+      if (!r.readU32(memIdx))
+        return false;
+    }
+    if (memIdx >= totalMems)
+      return false;
+    if ((align & 0x3Fu) > maxAlignLog2)
+      return false;
+    if (mod.memIs64(memIdx)) {
+      uint64_t off = 0;
+      return r.readU64(off);
+    }
+    uint32_t off = 0;
+    return r.readU32(off);
+  };
+
+  auto validateFuncBody = [&](const FuncBody& fb) -> bool {
     if (fb.typeIdx >= mod.types.size())
       return fail("function type index out of range");
-    if (fb.code.empty() || fb.code.back() != 0x0B)
-      return fail("function body missing end opcode");
-  }
+    if (fb.code.empty())
+      return fail("empty function body");
+
+    uint32_t totalLocals = (uint32_t)mod.types[fb.typeIdx].params.size() + (uint32_t)fb.locals.size();
+    Reader r{fb.code.data(), fb.code.size(), 0};
+    // Block kind stack: 0 = func/block/loop/try_table, 1 = if, 2 = else
+    std::vector<uint8_t> blocks;
+    blocks.push_back(0);
+
+    while (!r.eof()) {
+      if (blocks.empty())
+        return fail("trailing bytes after function end");
+      uint8_t op = 0;
+      if (!r.readByte(op))
+        return fail("unexpected eof in function body");
+
+      if (op >= 0x45 && op <= 0xC4)
+        continue;
+
+      switch (op) {
+      case 0x00:  // unreachable
+      case 0x01:  // nop
+      case 0x0A:  // throw_ref
+      case 0x0F:  // return
+      case 0x1A:  // drop
+      case 0x1B:  // select
+      case 0xD1:  // ref.is_null
+        break;
+      case 0x02:  // block
+      case 0x03:  // loop
+        if (!readBlockType(r))
+          return fail("invalid block type");
+        blocks.push_back(0);
+        break;
+      case 0x04:  // if
+        if (!readBlockType(r))
+          return fail("invalid if block type");
+        blocks.push_back(1);
+        break;
+      case 0x05:  // else
+        if (blocks.back() != 1)
+          return fail("unexpected else");
+        blocks.back() = 2;
+        break;
+      case 0x08: {  // throw
+        uint32_t tagIdx = 0;
+        if (!r.readU32(tagIdx) || tagIdx >= totalTags)
+          return fail("invalid throw tag index");
+        break;
+      }
+      case 0x0B:  // end
+        blocks.pop_back();
+        break;
+      case 0x0C:    // br
+      case 0x0D: {  // br_if
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= blocks.size())
+          return fail("branch depth out of range");
+        break;
+      }
+      case 0x0E: {  // br_table
+        uint32_t cnt = 0;
+        if (!r.readU32(cnt))
+          return fail("invalid br_table count");
+        for (uint32_t i = 0; i <= cnt; i++) {
+          uint32_t depth = 0;
+          if (!r.readU32(depth) || depth >= blocks.size())
+            return fail("br_table depth out of range");
+        }
+        break;
+      }
+      case 0x10:    // call
+      case 0x12: {  // return_call
+        uint32_t funcIdx = 0;
+        if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
+          return fail("call function index out of range");
+        break;
+      }
+      case 0x11:    // call_indirect
+      case 0x13: {  // return_call_indirect
+        uint32_t typeIdx = 0, tableIdx = 0;
+        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+          return fail("call_indirect type index out of range");
+        if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+          return fail("call_indirect table index out of range");
+        break;
+      }
+      case 0x1C: {  // select t*
+        uint32_t cnt = 0;
+        if (!r.readU32(cnt) || cnt != 1)
+          return fail("invalid typed select arity");
+        ValType vt = ValType::I32;
+        if (!r.readValType(vt))
+          return fail("invalid typed select type");
+        break;
+      }
+      case 0x1F: {  // try_table
+        if (!readBlockType(r))
+          return fail("invalid try_table block type");
+        uint32_t numCatches = 0;
+        if (!r.readU32(numCatches))
+          return fail("invalid try_table catch count");
+        for (uint32_t i = 0; i < numCatches; i++) {
+          uint8_t kind = 0;
+          if (!r.readByte(kind))
+            return fail("truncated try_table catch clause");
+          if (kind == 0x00 || kind == 0x01) {  // catch / catch_ref
+            uint32_t tagIdx = 0, labelIdx = 0;
+            if (!r.readU32(tagIdx) || tagIdx >= totalTags)
+              return fail("try_table catch tag index out of range");
+            if (!r.readU32(labelIdx) || labelIdx >= blocks.size())
+              return fail("try_table catch label out of range");
+          } else if (kind == 0x02 || kind == 0x03) {  // catch_all / catch_all_ref
+            uint32_t labelIdx = 0;
+            if (!r.readU32(labelIdx) || labelIdx >= blocks.size())
+              return fail("try_table catch_all label out of range");
+          } else {
+            return fail("invalid try_table catch kind");
+          }
+        }
+        blocks.push_back(0);
+        break;
+      }
+      case 0x20:    // local.get
+      case 0x21:    // local.set
+      case 0x22: {  // local.tee
+        uint32_t localIdx = 0;
+        if (!r.readU32(localIdx) || localIdx >= totalLocals)
+          return fail("local index out of range");
+        break;
+      }
+      case 0x23: {  // global.get
+        uint32_t globalIdx = 0;
+        if (!r.readU32(globalIdx) || globalIdx >= totalGlobals)
+          return fail("global index out of range");
+        break;
+      }
+      case 0x24: {  // global.set
+        uint32_t globalIdx = 0;
+        if (!r.readU32(globalIdx) || globalIdx >= totalGlobals)
+          return fail("global index out of range");
+        if (!isGlobalMutable(globalIdx))
+          return fail("global is immutable");
+        break;
+      }
+      case 0x25:    // table.get
+      case 0x26: {  // table.set
+        uint32_t tableIdx = 0;
+        if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+          return fail("table index out of range");
+        break;
+      }
+      case 0x2C:  // i32.load8_s
+      case 0x2D:  // i32.load8_u
+      case 0x30:  // i64.load8_s
+      case 0x31:  // i64.load8_u
+      case 0x3A:  // i32.store8
+      case 0x3C:  // i64.store8
+        if (!readMemArg(r, 0))
+          return fail("invalid memarg");
+        break;
+      case 0x2E:  // i32.load16_s
+      case 0x2F:  // i32.load16_u
+      case 0x32:  // i64.load16_s
+      case 0x33:  // i64.load16_u
+      case 0x3B:  // i32.store16
+      case 0x3D:  // i64.store16
+        if (!readMemArg(r, 1))
+          return fail("invalid memarg");
+        break;
+      case 0x28:  // i32.load
+      case 0x2A:  // f32.load
+      case 0x34:  // i64.load32_s
+      case 0x35:  // i64.load32_u
+      case 0x36:  // i32.store
+      case 0x38:  // f32.store
+      case 0x3E:  // i64.store32
+        if (!readMemArg(r, 2))
+          return fail("invalid memarg");
+        break;
+      case 0x29:  // i64.load
+      case 0x2B:  // f64.load
+      case 0x37:  // i64.store
+      case 0x39:  // f64.store
+        if (!readMemArg(r, 3))
+          return fail("invalid memarg");
+        break;
+      case 0x3F:    // memory.size
+      case 0x40: {  // memory.grow
+        uint32_t memIdx = 0;
+        if (!r.readU32(memIdx) || memIdx >= totalMems)
+          return fail("memory index out of range");
+        break;
+      }
+      case 0x41: {  // i32.const
+        int32_t v = 0;
+        if (!r.readI32(v))
+          return fail("invalid i32.const");
+        break;
+      }
+      case 0x42: {  // i64.const
+        int64_t v = 0;
+        if (!r.readI64(v))
+          return fail("invalid i64.const");
+        break;
+      }
+      case 0x43:  // f32.const
+        if (!r.skip(4))
+          return fail("truncated f32.const");
+        break;
+      case 0x44:  // f64.const
+        if (!r.skip(8))
+          return fail("truncated f64.const");
+        break;
+      case 0xD0: {  // ref.null
+        ValType rt = ValType::FuncRef;
+        if (!r.readRefType(rt))
+          return fail("invalid ref.null type");
+        break;
+      }
+      case 0xD2: {  // ref.func
+        uint32_t funcIdx = 0;
+        if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
+          return fail("ref.func index out of range");
+        break;
+      }
+      case 0xFC: {  // saturating trunc / bulk memory / table ops
+        uint32_t subop = 0;
+        if (!r.readU32(subop) || subop > 17)
+          return fail("invalid 0xFC opcode");
+        if (subop <= 7) {
+          // saturating truncations: no immediates
+        } else if (subop == 8) {  // memory.init
+          uint32_t dataIdx = 0, memIdx = 0;
+          if (!r.readU32(dataIdx) || dataIdx >= mod.datas.size())
+            return fail("memory.init data index out of range");
+          if (!r.readU32(memIdx) || memIdx >= totalMems)
+            return fail("memory.init memory index out of range");
+        } else if (subop == 9) {  // data.drop
+          uint32_t dataIdx = 0;
+          if (!r.readU32(dataIdx) || dataIdx >= mod.datas.size())
+            return fail("data.drop index out of range");
+        } else if (subop == 10) {  // memory.copy
+          uint32_t dstMem = 0, srcMem = 0;
+          if (!r.readU32(dstMem) || dstMem >= totalMems || !r.readU32(srcMem) || srcMem >= totalMems)
+            return fail("memory.copy memory index out of range");
+        } else if (subop == 11) {  // memory.fill
+          uint32_t memIdx = 0;
+          if (!r.readU32(memIdx) || memIdx >= totalMems)
+            return fail("memory.fill memory index out of range");
+        } else if (subop == 12) {  // table.init
+          uint32_t elemIdx = 0, tableIdx = 0;
+          if (!r.readU32(elemIdx) || elemIdx >= mod.elems.size())
+            return fail("table.init elem index out of range");
+          if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+            return fail("table.init table index out of range");
+        } else if (subop == 13) {  // elem.drop
+          uint32_t elemIdx = 0;
+          if (!r.readU32(elemIdx) || elemIdx >= mod.elems.size())
+            return fail("elem.drop index out of range");
+        } else if (subop == 14) {  // table.copy
+          uint32_t dstTbl = 0, srcTbl = 0;
+          if (!r.readU32(dstTbl) || dstTbl >= totalTables || !r.readU32(srcTbl) || srcTbl >= totalTables)
+            return fail("table.copy table index out of range");
+        } else {  // 15..17: table.grow / table.size / table.fill
+          uint32_t tableIdx = 0;
+          if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+            return fail("table op index out of range");
+        }
+        break;
+      }
+      case 0xFD: {  // 128-bit SIMD + Relaxed SIMD (0..275)
+        uint32_t subop = 0;
+        if (!r.readU32(subop) || subop > 275)
+          return fail("invalid 0xFD SIMD opcode");
+        if (subop == 0 || subop == 11) {  // v128.load / v128.store
+          if (!readMemArg(r, 4))
+            return fail("invalid SIMD memarg");
+        } else if ((subop >= 1 && subop <= 6) || subop == 10 || subop == 93) {
+          if (!readMemArg(r, 3))
+            return fail("invalid SIMD memarg");
+        } else if (subop == 7) {  // v128.load8_splat
+          if (!readMemArg(r, 0))
+            return fail("invalid SIMD memarg");
+        } else if (subop == 8) {  // v128.load16_splat
+          if (!readMemArg(r, 1))
+            return fail("invalid SIMD memarg");
+        } else if (subop == 9 || subop == 92) {  // v128.load32_splat / load32_zero
+          if (!readMemArg(r, 2))
+            return fail("invalid SIMD memarg");
+        } else if (subop == 12) {  // v128.const
+          if (!r.skip(16))
+            return fail("truncated v128.const");
+        } else if (subop == 13) {  // i8x16.shuffle
+          for (int i = 0; i < 16; i++) {
+            uint8_t lane = 0;
+            if (!r.readByte(lane) || lane >= 32)
+              return fail("invalid shuffle lane index");
+          }
+        } else if (subop >= 21 && subop <= 34) {  // extract_lane / replace_lane
+          uint8_t lane = 0;
+          uint8_t maxLane = (subop <= 23) ? 16 : (subop <= 26)                             ? 8
+                                             : (subop <= 28 || subop == 31 || subop == 32) ? 4
+                                                                                           : 2;
+          if (!r.readByte(lane) || lane >= maxLane)
+            return fail("SIMD lane index out of range");
+        } else if (subop >= 84 && subop <= 91) {  // load/store lane
+          uint32_t kind = (subop - 84) & 3u;
+          uint8_t maxLane = (uint8_t)(16u >> kind);
+          if (!readMemArg(r, kind))
+            return fail("invalid SIMD lane memarg");
+          uint8_t lane = 0;
+          if (!r.readByte(lane) || lane >= maxLane)
+            return fail("SIMD lane index out of range");
+        }
+        break;
+      }
+      case 0xFE: {  // Threads / Atomics (0x00..0x4E)
+        uint32_t subop = 0;
+        if (!r.readU32(subop) || subop > 0x4E)
+          return fail("invalid 0xFE atomic opcode");
+        if (subop == 0x00 || subop == 0x01) {  // notify / wait32
+          if (!readMemArg(r, 2))
+            return fail("invalid atomic memarg");
+        } else if (subop == 0x02) {  // wait64
+          if (!readMemArg(r, 3))
+            return fail("invalid atomic memarg");
+        } else if (subop == 0x03) {  // atomic.fence
+          uint8_t zero = 0;
+          if (!r.readByte(zero) || zero != 0x00)
+            return fail("invalid atomic.fence immediate");
+        } else if (subop >= 0x10) {
+          static constexpr uint32_t kAtomicAlign[7] = {2, 3, 0, 1, 0, 1, 2};
+          if (!readMemArg(r, kAtomicAlign[(subop - 0x10) % 7]))
+            return fail("invalid atomic memarg");
+        } else {
+          return fail("invalid 0xFE atomic opcode");
+        }
+        break;
+      }
+      default:
+        return fail("invalid opcode");
+      }
+    }
+
+    if (!blocks.empty())
+      return fail("unclosed block in function body");
+    return true;
+  };
+
+  for (const FuncBody& fb : mod.funcs)
+    if (!validateFuncBody(fb))
+      return false;
 
   if (mod.startFunc >= 0) {
     if ((uint64_t)mod.startFunc >= totalFuncs)
@@ -657,6 +1175,8 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
       return fail("export memory index out of range");
     if (ex.kind == 3 && ex.index >= totalGlobals)
       return fail("export global index out of range");
+    if (ex.kind == 4 && ex.index >= totalTags)
+      return fail("export tag index out of range");
   }
 
   for (const ElemSeg& seg : mod.elems) {

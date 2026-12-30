@@ -1,4 +1,4 @@
-// rivr - WebAssembly 2.0 + SIMD + Threads SSA JIT compiler
+// rivr - WebAssembly 2.0/3.0 + SIMD + Threads + EH + Memory64 SSA JIT compiler
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <setjmp.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -161,11 +162,15 @@ enum HostId : u32 {
   H_ATOMIC_NOTIFY,
   H_ATOMIC_WAIT32,
   H_ATOMIC_WAIT64,
-  H_ATOMIC_FENCE,
   H_ATOMIC_LOAD,
   H_ATOMIC_STORE,
-  H_ATOMIC_RMW,
-  H_ATOMIC_CMPXCHG,
+  H_EXN_PUSH,
+  H_EXN_POP,
+  H_THROW,
+  H_THROW_REF,
+  H_EXN_MATCH,
+  H_EXN_RETHROW,
+  H_SETJMP,
   H_SIMD_UNOP,
   H_SIMD_BINOP,
   H_SIMD_TERNOP,
@@ -173,17 +178,16 @@ enum HostId : u32 {
   H_SIMD_SHUFFLE,
   H_SIMD_TO_SCALAR,
   H_SIMD_LOAD_EXT,
-  H_SIMD_LOAD_LANE,
   H_SIMD_STORE_LANE,
   H_COUNT
 };
 
 static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_trap", (void*)rivr_wasm_trap, IT_VOID, 2, {IT_W, IT_W}},
-    {"rivr_wasm_mem_grow", (void*)rivr_wasm_mem_grow, IT_W, 2, {IT_W, IT_W}},
-    {"rivr_wasm_mem_copy", (void*)rivr_wasm_mem_copy, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_mem_fill", (void*)rivr_wasm_mem_fill, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_mem_init", (void*)rivr_wasm_mem_init, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_mem_grow", (void*)rivr_wasm_mem_grow, IT_W, 3, {IT_W, IT_W, IT_W}},
+    {"rivr_wasm_mem_copy", (void*)rivr_wasm_mem_copy, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_mem_fill", (void*)rivr_wasm_mem_fill, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_mem_init", (void*)rivr_wasm_mem_init, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_data_drop", (void*)rivr_wasm_data_drop, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_table_init", (void*)rivr_wasm_table_init, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_elem_drop", (void*)rivr_wasm_elem_drop, IT_VOID, 2, {IT_W, IT_W}},
@@ -207,23 +211,26 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"__wasm_trunc_sat_i64_f32_u", (void*)wasmTruncSatI64F32U, IT_W, 1, {IT_F32}, true},
     {"__wasm_trunc_sat_i64_f64_s", (void*)wasmTruncSatI64F64S, IT_W, 1, {IT_F64}, true},
     {"__wasm_trunc_sat_i64_f64_u", (void*)wasmTruncSatI64F64U, IT_W, 1, {IT_F64}, true},
-    {"rivr_wasm_atomic_notify", (void*)rivr_wasm_atomic_notify, IT_W, 3, {IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_wait32", (void*)rivr_wasm_atomic_wait32, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_wait64", (void*)rivr_wasm_atomic_wait64, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_fence", (void*)rivr_wasm_atomic_fence, IT_VOID, 0, {}},
-    {"rivr_wasm_atomic_load", (void*)rivr_wasm_atomic_load, IT_W, 3, {IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_store", (void*)rivr_wasm_atomic_store, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_rmw", (void*)rivr_wasm_atomic_rmw, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_cmpxchg", (void*)rivr_wasm_atomic_cmpxchg, IT_W, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_atomic_notify", (void*)rivr_wasm_atomic_notify, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_atomic_wait32", (void*)rivr_wasm_atomic_wait32, IT_W, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_atomic_wait64", (void*)rivr_wasm_atomic_wait64, IT_W, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_atomic_load", (void*)rivr_wasm_atomic_load, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_atomic_store", (void*)rivr_wasm_atomic_store, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_exn_push", (void*)rivr_wasm_exn_push, IT_VOID, 2, {IT_W, IT_W}},
+    {"rivr_wasm_exn_pop", (void*)rivr_wasm_exn_pop, IT_VOID, 2, {IT_W, IT_W}},
+    {"rivr_wasm_throw", (void*)rivr_wasm_throw, IT_VOID, 2, {IT_W, IT_W}},
+    {"rivr_wasm_throw_ref", (void*)rivr_wasm_throw_ref, IT_VOID, 2, {IT_W, IT_W}},
+    {"rivr_wasm_exn_match", (void*)rivr_wasm_exn_match, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_exn_rethrow", (void*)rivr_wasm_exn_rethrow, IT_VOID, 2, {IT_W, IT_W}},
+    {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
     {"rivr_wasm_simd_unop", (void*)rivr_wasm_simd_unop, IT_VOID, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_binop", (void*)rivr_wasm_simd_binop, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_ternop", (void*)rivr_wasm_simd_ternop, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_shift", (void*)rivr_wasm_simd_shift, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_shuffle", (void*)rivr_wasm_simd_shuffle, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_to_scalar", (void*)rivr_wasm_simd_to_scalar, IT_W, 2, {IT_W, IT_W}},
-    {"rivr_wasm_simd_load_ext", (void*)rivr_wasm_simd_load_ext, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_simd_load_lane", (void*)rivr_wasm_simd_load_lane, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_simd_store_lane", (void*)rivr_wasm_simd_store_lane, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_simd_load_ext", (void*)rivr_wasm_simd_load_ext, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_simd_store_lane", (void*)rivr_wasm_simd_store_lane, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
 };
 
 struct CodeReader {
@@ -259,6 +266,22 @@ struct CodeReader {
       if (!readByte(b))
         return false;
       r |= (uint32_t)(b & 0x7F) << shift;
+      if ((b & 0x80) == 0) {
+        out = r;
+        return true;
+      }
+      shift += 7;
+    }
+    return false;
+  }
+  bool readU64(uint64_t& out) {
+    uint64_t r = 0;
+    unsigned shift = 0;
+    for (int i = 0; i < 10; i++) {
+      uint8_t b = 0;
+      if (!readByte(b))
+        return false;
+      r |= (uint64_t)(b & 0x7F) << shift;
       if ((b & 0x80) == 0) {
         out = r;
         return true;
@@ -327,7 +350,8 @@ static u8 wasmToIrTy(ValType t) {
   case ValType::I64:
   case ValType::V128:
   case ValType::FuncRef:
-  case ValType::ExternRef: return IT_W;
+  case ValType::ExternRef:
+  case ValType::ExnRef: return IT_W;
   }
   return IT_W;
 }
@@ -396,9 +420,17 @@ static bool isSimdUnarySubop(uint32_t sub) {
   case 252:
   case 253:
   case 254:
-  case 255: return true;
+  case 255:
+  case 257:
+  case 258:
+  case 259:
+  case 260: return true;
   default: return false;
   }
+}
+
+static bool isSimdTernarySubop(uint32_t sub) {
+  return (sub >= 261 && sub <= 268) || sub == 275;
 }
 
 static bool isSimdShiftSubop(uint32_t sub) {
@@ -413,9 +445,11 @@ static bool isSimdToScalarSubop(uint32_t sub) {
 
 struct WasmCompiler {
   const Module& mod;
+  const Target* target = nullptr;
   IRModule M;
   Vec<JitSym> syms;
   u32 hostCache[H_COUNT];
+  u32 simdLoadLaneCache = UINT32_MAX;
   std::vector<uint32_t> irFuncIdx;
   std::vector<uint32_t> funcTypeIds;
   std::vector<uint32_t> typeSigIdx;
@@ -438,6 +472,33 @@ struct WasmCompiler {
   }
 
   u32 hostFn(HostId id) { return vmGetHost(M, syms, kHostDescs, hostCache, id); }
+
+  u32 simdLoadLaneFn() {
+    if (simdLoadLaneCache == UINT32_MAX)
+      simdLoadLaneCache = vmRegHost(M, syms, "rivr_wasm_simd_load_lane", (void*)rivr_wasm_simd_load_lane, IT_VOID,
+                                    {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    return simdLoadLaneCache;
+  }
+
+  bool canVecOp(u8 vecTy, u32 cap) const {
+    return target && (target->features & FT_VEC) && !target->vec.words && target->vec.bytes >= 16 &&
+           target->vec.width(vecTy) >= 16 && (target->vec.caps[vecTy - IT_V8] & cap) == cap;
+  }
+
+  static Inst* emitVLoad16(IRFunc* f, Block* b, Inst* ptr, u8 vecTy) {
+    u32 esz = laneBytes(vecTy);
+    u32 lanes = 16 / esz;
+    Inst* vl = emit(f, b, Op::VLoad, vecTy, ptr, cnst(f, b, lanes));
+    vl->size = (u8)esz;
+    return vl;
+  }
+
+  static void emitVStore16(IRFunc* f, Block* b, Inst* ptr, Inst* val, u8 vecTy) {
+    u32 esz = laneBytes(vecTy);
+    u32 lanes = 16 / esz;
+    Inst* vs = emit(f, b, Op::VStore, IT_VOID, ptr, val, cnst(f, b, lanes));
+    vs->size = (u8)esz;
+  }
 
   static Inst* emit(IRFunc* f, Block* b, Op op, u8 ty) { return f->emitEnd(b, op, ty, IRFunc::zeroLoc); }
   static Inst* emit(IRFunc* f, Block* b, Op op, u8 ty, Inst* a) { return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a); }
@@ -474,18 +535,21 @@ struct WasmCompiler {
     return s;
   }
 
-  static Inst* loadField(IRFunc* f, Block* b, Inst* base, i64 off, u32 sz, u8 ty = IT_W, bool sgn = false) {
+  static Inst* loadField(IRFunc* f, Block* b, Inst* base, i64 off, u32 sz, u8 ty = IT_W, bool sgn = false,
+                         bool vol = false) {
     Inst* ptr = off ? emit(f, b, Op::Add, IT_W, base, cnst(f, b, off)) : base;
     Inst* ld = emit(f, b, Op::Load, ty, ptr);
     ld->size = sz;
     ld->sign = sgn;
+    ld->vol = vol;
     return ld;
   }
 
-  static void storeField(IRFunc* f, Block* b, Inst* base, i64 off, Inst* val, u32 sz) {
+  static void storeField(IRFunc* f, Block* b, Inst* base, i64 off, Inst* val, u32 sz, bool vol = false) {
     Inst* ptr = off ? emit(f, b, Op::Add, IT_W, base, cnst(f, b, off)) : base;
     Inst* st = emit(f, b, Op::Store, IT_VOID, ptr, val);
     st->size = sz;
+    st->vol = vol;
   }
 
   static Inst* slotAddr(IRFunc* f, Block* b, u32 slot) {
@@ -502,11 +566,11 @@ struct WasmCompiler {
 
   static Inst* allocV128Slot(IRFunc* f, Block* b) { return slotAddr(f, b, addSlot(f, 16)); }
 
-  static void copyV128(IRFunc* f, Block* b, Inst* dst, Inst* src) {
-    Inst* lo = loadField(f, b, src, 0, 8);
-    Inst* hi = loadField(f, b, src, 8, 8);
-    storeField(f, b, dst, 0, lo, 8);
-    storeField(f, b, dst, 8, hi, 8);
+  static void copyV128(IRFunc* f, Block* b, Inst* dst, Inst* src, bool vol = false) {
+    Inst* lo = loadField(f, b, src, 0, 8, IT_W, false, vol);
+    Inst* hi = loadField(f, b, src, 8, 8, IT_W, false, vol);
+    storeField(f, b, dst, 0, lo, 8, vol);
+    storeField(f, b, dst, 8, hi, 8, vol);
   }
 
   static Inst* scalarToRaw64(IRFunc* f, Block* b, Inst* v, ValType vt) {
@@ -549,22 +613,22 @@ struct WasmCompiler {
     return raw64ToScalar(f, b, raw, vt);
   }
 
-  static void storeToSlot(IRFunc* f, Block* b, u32 slot, Inst* val, ValType vt) {
+  static void storeToSlot(IRFunc* f, Block* b, u32 slot, Inst* val, ValType vt, bool vol = false) {
     Inst* dst = slotAddr(f, b, slot);
     if (vt == ValType::V128)
-      copyV128(f, b, dst, val);
+      copyV128(f, b, dst, val, vol);
     else
-      storeField(f, b, dst, 0, val, wasmSlotSize(vt));
+      storeField(f, b, dst, 0, val, wasmSlotSize(vt), vol);
   }
 
-  static Inst* loadFromSlot(IRFunc* f, Block* b, u32 slot, ValType vt) {
+  static Inst* loadFromSlot(IRFunc* f, Block* b, u32 slot, ValType vt, bool vol = false) {
     Inst* src = slotAddr(f, b, slot);
     if (vt == ValType::V128) {
       Inst* dst = allocV128Slot(f, b);
-      copyV128(f, b, dst, src);
+      copyV128(f, b, dst, src, vol);
       return dst;
     }
-    return loadField(f, b, src, 0, wasmSlotSize(vt), wasmToIrTy(vt));
+    return loadField(f, b, src, 0, wasmSlotSize(vt), wasmToIrTy(vt), false, vol);
   }
 
   void emitTrap(IRFunc* f, Block* b, Inst* ctx, TrapCode code) {
@@ -578,7 +642,7 @@ struct WasmCompiler {
   void emitCondTrap(IRFunc* f, Block*& cur, Inst* ctx, Inst* cond, TrapCode code) {
     Block* trapB = newBlk(f);
     Block* okB = newBlk(f);
-    condBr(f, cur, cond, trapB, okB);
+    vmEmitCondBrProb(f, cur, cond, trapB, okB, VM_PROB_UNLIKELY);
     emitTrap(f, trapB, ctx, code);
     cur = okB;
   }
@@ -681,7 +745,7 @@ struct WasmCompiler {
   }
 
   struct CtrlFrame {
-    uint8_t kind = 0;  // 0=func, 1=block, 2=loop, 3=if
+    uint8_t kind = 0;  // 0=func, 1=block, 2=loop, 3=if, 4=try_table
     std::vector<ValType> paramTypes;
     std::vector<ValType> resultTypes;
     std::vector<u32> paramSlots;
@@ -689,6 +753,7 @@ struct WasmCompiler {
     Block* breakBlk = nullptr;
     Block* endBlk = nullptr;
     Block* elseBlk = nullptr;
+    u32 exnSlot = UINT32_MAX;
     size_t stackHeight = 0;
     bool unreachable = false;
   };
@@ -696,11 +761,23 @@ struct WasmCompiler {
   bool compileFunc(uint32_t defIdx, IRFunc* f, std::string& err) {
     const FuncBody& fb = mod.funcs[defIdx];
     const FuncType& ft = mod.types[fb.typeIdx];
+
+    // Conservative pre-scan for try_table (0x1F): mark local slots volatile and returnsTwice for _setjmp
+    bool hasTryTable = false;
+    for (uint8_t b : fb.code) {
+      if (b == 0x1F) {
+        hasTryTable = true;
+        break;
+      }
+    }
+    if (hasTryTable)
+      f->returnsTwice = true;
+
     Block* cur = newBlk(f);
     Inst* ctx = emit(f, cur, Op::Arg, IT_W);
     ctx->imm = 0;
 
-    // Create stack slots for params + declared locals (rivr SROA promotes scalars to SSA registers)
+    // Create stack slots for params + declared locals (all Op::Arg must be in entry block B0)
     std::vector<ValType> localTypes;
     std::vector<u32> localSlots;
     for (uint32_t i = 0; i < ft.params.size(); i++) {
@@ -712,8 +789,16 @@ struct WasmCompiler {
       a->imm = i + 1;
       if (lt == ValType::I32)
         a = zext32(f, cur, a);
-      storeToSlot(f, cur, sl, a, lt);
+      storeToSlot(f, cur, sl, a, lt, hasTryTable);
     }
+
+    // Stack overflow guard: compare local slot address against ctx->stackLimit (when non-zero)
+    u32 guardSlot = addSlot(f, 8);
+    Inst* spPtr = slotAddr(f, cur, guardSlot);
+    Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8);
+    Inst* hasLim = emit(f, cur, Op::Ne, IT_W, stackLim, cnst(f, cur, 0));
+    Inst* belowLim = emit(f, cur, Op::LtU, IT_W, spPtr, stackLim);
+    emitCondTrap(f, cur, ctx, emit(f, cur, Op::And, IT_W, hasLim, belowLim), TRAP_STACK_OVERFLOW);
     for (uint32_t i = 0; i < fb.locals.size(); i++) {
       ValType lt = fb.locals[i];
       localTypes.push_back(lt);
@@ -721,13 +806,13 @@ struct WasmCompiler {
       localSlots.push_back(sl);
       if (lt == ValType::V128) {
         Inst* dst = slotAddr(f, cur, sl);
-        storeField(f, cur, dst, 0, cnst(f, cur, 0), 8);
-        storeField(f, cur, dst, 8, cnst(f, cur, 0), 8);
+        storeField(f, cur, dst, 0, cnst(f, cur, 0), 8, hasTryTable);
+        storeField(f, cur, dst, 8, cnst(f, cur, 0), 8, hasTryTable);
       } else if (isRefType(lt)) {
-        storeField(f, cur, slotAddr(f, cur, sl), 0, cnst(f, cur, (i64)REF_NULL), 8);
+        storeField(f, cur, slotAddr(f, cur, sl), 0, cnst(f, cur, (i64)REF_NULL), 8, hasTryTable);
       } else {
         Inst* z = cnst(f, cur, 0, wasmToIrTy(lt));
-        storeField(f, cur, slotAddr(f, cur, sl), 0, z, wasmSlotSize(lt));
+        storeField(f, cur, slotAddr(f, cur, sl), 0, z, wasmSlotSize(lt), hasTryTable);
       }
     }
 
@@ -784,23 +869,98 @@ struct WasmCompiler {
       return true;
     };
 
-    auto emitMemAddr = [&](uint32_t offset, uint32_t accessSize) -> Inst* {
+    auto readMemArg = [&](CodeReader& rd, uint32_t& align, uint32_t& memIdx, uint64_t& offset) -> bool {
+      if (!rd.readU32(align))
+        return false;
+      if (align & 0x40u) {
+        align &= 0x3Fu;
+        if (!rd.readU32(memIdx))
+          return false;
+      } else {
+        memIdx = 0;
+      }
+      if (mod.memIs64(memIdx))
+        return rd.readU64(offset);
+      uint32_t off32 = 0;
+      if (!rd.readU32(off32))
+        return false;
+      offset = off32;
+      return true;
+    };
+
+    auto loadMemBaseSize = [&](uint32_t memIdx, Inst*& memBase, Inst*& memSz) {
+      if (memIdx == 0) {
+        memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), 8);
+        memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8);
+      } else {
+        Inst* mems = loadField(f, cur, ctx, offsetof(WasmCtx, mems), 8);
+        Inst* mvPtr = emit(f, cur, Op::Add, IT_W, mems, cnst(f, cur, (i64)memIdx * (i64)sizeof(MemView)));
+        memBase = loadField(f, cur, mvPtr, offsetof(MemView, base), 8);
+        memSz = loadField(f, cur, mvPtr, offsetof(MemView, size), 8);
+      }
+    };
+
+    auto emitEffAddr = [&](uint32_t memIdx, uint64_t offset) -> Inst* {
       auto base = pop();
-      Inst* base64 = zext32(f, cur, base.first);
-      Inst* eff = offset ? emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, offset)) : base64;
+      if (!mod.memIs64(memIdx)) {
+        Inst* base64 = zext32(f, cur, base.first);
+        return offset ? emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, (i64)offset)) : base64;
+      }
+      Inst* base64 = base.first;
+      if (!offset)
+        return base64;
+      Inst* eff = emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, (i64)offset));
+      emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, eff, base64), TRAP_OOB_MEM);
+      return eff;
+    };
+
+    auto emitMemAddr = [&](uint32_t memIdx, uint64_t offset, uint32_t accessSize) -> Inst* {
+      Inst* eff = emitEffAddr(memIdx, offset);
       Inst* end = emit(f, cur, Op::Add, IT_W, eff, cnst(f, cur, accessSize));
-      Inst* memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8);
+      Inst *memBase = nullptr, *memSz = nullptr;
+      loadMemBaseSize(memIdx, memBase, memSz);
       Inst* oob = emit(f, cur, Op::LtU, IT_W, memSz, end);
+      if (mod.memIs64(memIdx)) {
+        Inst* ovf = emit(f, cur, Op::LtU, IT_W, end, eff);
+        oob = emit(f, cur, Op::Or, IT_W, ovf, oob);
+      }
       emitCondTrap(f, cur, ctx, oob, TRAP_OOB_MEM);
-      Inst* memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), 8);
       return emit(f, cur, Op::Add, IT_W, memBase, eff);
     };
 
-    auto emitEffAddr = [&](uint32_t offset) -> Inst* {
-      auto base = pop();
-      Inst* base64 = zext32(f, cur, base.first);
-      return offset ? emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, offset)) : base64;
+    auto emitAtomicAddr = [&](uint32_t memIdx, uint64_t offset, uint32_t sz) -> Inst* {
+      Inst* eff = emitEffAddr(memIdx, offset);
+      if (sz > 1) {
+        Inst* mis = emit(f, cur, Op::Ne, IT_W, emit(f, cur, Op::And, IT_W, eff, cnst(f, cur, (i64)(sz - 1))),
+                         cnst(f, cur, 0));
+        emitCondTrap(f, cur, ctx, mis, TRAP_UNALIGNED_ATOMIC);
+      }
+      Inst* end = emit(f, cur, Op::Add, IT_W, eff, cnst(f, cur, sz));
+      Inst *memBase = nullptr, *memSz = nullptr;
+      loadMemBaseSize(memIdx, memBase, memSz);
+      Inst* oob = emit(f, cur, Op::LtU, IT_W, memSz, end);
+      if (mod.memIs64(memIdx)) {
+        Inst* ovf = emit(f, cur, Op::LtU, IT_W, end, eff);
+        oob = emit(f, cur, Op::Or, IT_W, ovf, oob);
+      }
+      emitCondTrap(f, cur, ctx, oob, TRAP_OOB_MEM);
+      return emit(f, cur, Op::Add, IT_W, memBase, eff);
     };
+
+    auto hasExnFramesFrom = [&](size_t targetIdx) -> bool {
+      for (size_t i = cstack.size(); i-- > targetIdx;)
+        if (cstack[i].kind == 4 && cstack[i].exnSlot != UINT32_MAX)
+          return true;
+      return false;
+    };
+
+    auto emitPopExnFrames = [&](Block* b, size_t targetIdx) {
+      for (size_t i = cstack.size(); i-- > targetIdx;)
+        if (cstack[i].kind == 4 && cstack[i].exnSlot != UINT32_MAX)
+          emitCall(f, b, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, b, cstack[i].exnSlot)});
+    };
+
+    auto emitPopAllExnFrames = [&](Block* b) { emitPopExnFrames(b, 0); };
 
     auto pushCallResults = [&](Inst* callCtx, Inst* callInst, const FuncType& cft) {
       if (cft.results.empty())
@@ -887,6 +1047,108 @@ struct WasmCompiler {
         continue;
       }
 
+      if (op == 0x1F) {  // try_table blockType vec(catch)
+        CtrlFrame cf;
+        cf.kind = 4;
+        if (!readBlockType(r, cf.paramTypes, cf.resultTypes)) {
+          err = "invalid try_table block type";
+          return false;
+        }
+        uint32_t numCatches = 0;
+        if (!r.readU32(numCatches)) {
+          err = "invalid try_table catch count";
+          return false;
+        }
+        struct CatchClause {
+          uint8_t kind = 0;
+          uint32_t tagIdx = 0;
+          uint32_t label = 0;
+        };
+        std::vector<CatchClause> catches(numCatches);
+        for (uint32_t k = 0; k < numCatches; k++) {
+          if (!r.readByte(catches[k].kind) || catches[k].kind > 3) {
+            err = "invalid try_table catch kind";
+            return false;
+          }
+          if (catches[k].kind <= 1 && !r.readU32(catches[k].tagIdx)) {
+            err = "invalid try_table catch tag";
+            return false;
+          }
+          if (!r.readU32(catches[k].label)) {
+            err = "invalid try_table catch label";
+            return false;
+          }
+        }
+        for (ValType pt : cf.paramTypes)
+          cf.paramSlots.push_back(addSlot(f, wasmSlotSize(pt)));
+        for (ValType rt : cf.resultTypes)
+          cf.resultSlots.push_back(addSlot(f, wasmSlotSize(rt)));
+        cf.endBlk = newBlk(f);
+
+        if (isDead()) {
+          cf.unreachable = true;
+          cf.breakBlk = cf.endBlk;
+          cf.stackHeight = vstack.size();
+          cstack.push_back(std::move(cf));
+          continue;
+        }
+
+        u32 exnSlot = f->slots.n;
+        f->slots.push(Slot{(u32)sizeof(ExnFrame), 16});
+        cf.exnSlot = exnSlot;
+        Inst* exnPtr = slotAddr(f, cur, exnSlot);
+        emitCall(f, cur, hostFn(H_EXN_PUSH), IT_VOID, {ctx, exnPtr});
+        Inst* rc = emitCall(f, cur, hostFn(H_SETJMP), IT_W, {exnPtr});
+        Inst* isNormal = emit(f, cur, Op::Eq, IT_W, zext32(f, cur, rc), cnst(f, cur, 0));
+        Block* bodyB = newBlk(f);
+        Block* catchB = newBlk(f);
+        vmEmitCondBrProb(f, cur, isNormal, bodyB, catchB, VM_PROB_LIKELY);
+
+        // Build catch dispatch chain (labels refer to surrounding cstack before cf is pushed)
+        Block* ccur = catchB;
+        for (const CatchClause& cl : catches) {
+          if (cl.label >= cstack.size()) {
+            err = "bad try_table catch label";
+            return false;
+          }
+          i64 matchTag = (cl.kind <= 1) ? (i64)cl.tagIdx : -1;
+          u32 withRef = (cl.kind == 1 || cl.kind == 3) ? 1u : 0u;
+          Inst* matched = emitCall(f, ccur, hostFn(H_EXN_MATCH), IT_W,
+                                   {ctx, slotAddr(f, ccur, exnSlot), cnst(f, ccur, matchTag), cnst(f, ccur, withRef)});
+          Inst* isMatch = emit(f, ccur, Op::Ne, IT_W, matched, cnst(f, ccur, 0));
+          Block* matchB = newBlk(f);
+          Block* nextB = newBlk(f);
+          condBr(f, ccur, isMatch, matchB, nextB);
+
+          size_t targetIdx = cstack.size() - 1 - cl.label;
+          CtrlFrame& target = cstack[targetIdx];
+          const auto& bTypes = branchTypes(target);
+          const auto& bSlots = branchSlots(target);
+          if (!bTypes.empty()) {
+            Inst* retBuf = loadField(f, matchB, ctx, offsetof(WasmCtx, retBuf), 8);
+            for (size_t k = 0; k < bTypes.size(); k++) {
+              Inst* v = loadValFromBuf(f, matchB, retBuf, (i64)k * 16, bTypes[k]);
+              storeToSlot(f, matchB, bSlots[k], v, bTypes[k], hasTryTable);
+            }
+          }
+          emitPopExnFrames(matchB, targetIdx);
+          br(f, matchB, target.breakBlk);
+          ccur = nextB;
+        }
+        emitCall(f, ccur, hostFn(H_EXN_RETHROW), IT_VOID, {ctx, slotAddr(f, ccur, exnSlot)});
+        if (f->retVal)
+          emit(f, ccur, Op::Ret, IT_VOID, cnst(f, ccur, 0, f->retTy));
+        else
+          emit(f, ccur, Op::Ret, IT_VOID);
+
+        cur = bodyB;
+        size_t nParams = cf.paramTypes.size();
+        cf.breakBlk = cf.endBlk;
+        cf.stackHeight = vstack.size() >= nParams ? vstack.size() - nParams : vstack.size();
+        cstack.push_back(std::move(cf));
+        continue;
+      }
+
       if (op == 0x05) {  // else
         CtrlFrame& cf = cstack.back();
         if (cf.kind != 3) {
@@ -918,8 +1180,10 @@ struct WasmCompiler {
           CtrlFrame& top = cstack.back();
           for (size_t k = top.resultTypes.size(); k-- > 0;) {
             auto v = pop();
-            storeToSlot(f, cur, top.resultSlots[k], v.first, top.resultTypes[k]);
+            storeToSlot(f, cur, top.resultSlots[k], v.first, top.resultTypes[k], hasTryTable);
           }
+          if (top.kind == 4 && top.exnSlot != UINT32_MAX)
+            emitCall(f, cur, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, cur, top.exnSlot)});
           br(f, cur, top.endBlk);
         }
         CtrlFrame cf = std::move(cstack.back());
@@ -967,7 +1231,8 @@ struct WasmCompiler {
         float fv = 0;
         double dv = 0;
         uint8_t b = 0;
-        if (op == 0x0C || op == 0x0D || op == 0x10 || (op >= 0x20 && op <= 0x26) || op == 0xD2) {
+        if (op == 0x08 || op == 0x0C || op == 0x0D || op == 0x10 || op == 0x12 || (op >= 0x20 && op <= 0x26) ||
+            op == 0x3F || op == 0x40 || op == 0xD2) {
           if (!r.readU32(u))
             return false;
         } else if (op == 0x0E) {
@@ -977,7 +1242,7 @@ struct WasmCompiler {
           for (uint32_t k = 0; k <= cnt; k++)
             if (!r.readU32(u))
               return false;
-        } else if (op == 0x11) {
+        } else if (op == 0x11 || op == 0x13) {
           uint32_t t = 0, tbl = 0;
           if (!r.readU32(t) || !r.readU32(tbl))
             return false;
@@ -986,10 +1251,11 @@ struct WasmCompiler {
           if (!r.readU32(cnt) || !r.skip(cnt))
             return false;
         } else if (op >= 0x28 && op <= 0x3E) {
-          uint32_t a = 0, o = 0;
-          if (!r.readU32(a) || !r.readU32(o))
+          uint32_t a = 0, mi = 0;
+          uint64_t o = 0;
+          if (!readMemArg(r, a, mi, o))
             return false;
-        } else if (op == 0x3F || op == 0x40 || op == 0xD0) {
+        } else if (op == 0xD0) {
           if (!r.readByte(b))
             return false;
         } else if (op == 0x41) {
@@ -1008,19 +1274,12 @@ struct WasmCompiler {
           uint32_t sub = 0;
           if (!r.readU32(sub))
             return false;
-          if (sub == 8 || sub == 12 || sub == 14) {
+          if (sub == 8 || sub == 10 || sub == 12 || sub == 14) {
             uint32_t u1 = 0, u2 = 0;
             if (!r.readU32(u1) || !r.readU32(u2))
               return false;
-          } else if (sub == 9 || sub == 13 || sub == 15 || sub == 16 || sub == 17) {
+          } else if (sub == 9 || sub == 11 || sub == 13 || sub == 15 || sub == 16 || sub == 17) {
             if (!r.readU32(u))
-              return false;
-          } else if (sub == 10) {
-            uint8_t z1 = 0, z2 = 0;
-            if (!r.readByte(z1) || !r.readByte(z2))
-              return false;
-          } else if (sub == 11) {
-            if (!r.readByte(b))
               return false;
           }
         } else if (op == 0xFD) {
@@ -1028,8 +1287,9 @@ struct WasmCompiler {
           if (!r.readU32(sub))
             return false;
           if (sub <= 11 || sub == 92 || sub == 93) {
-            uint32_t a = 0, o = 0;
-            if (!r.readU32(a) || !r.readU32(o))
+            uint32_t a = 0, mi = 0;
+            uint64_t o = 0;
+            if (!readMemArg(r, a, mi, o))
               return false;
           } else if (sub == 12 || sub == 13) {
             if (!r.skip(16))
@@ -1038,8 +1298,9 @@ struct WasmCompiler {
             if (!r.readByte(b))
               return false;
           } else if (sub >= 84 && sub <= 91) {
-            uint32_t a = 0, o = 0;
-            if (!r.readU32(a) || !r.readU32(o) || !r.readByte(b))
+            uint32_t a = 0, mi = 0;
+            uint64_t o = 0;
+            if (!readMemArg(r, a, mi, o) || !r.readByte(b))
               return false;
           }
         } else if (op == 0xFE) {
@@ -1050,8 +1311,9 @@ struct WasmCompiler {
             if (!r.readByte(b))
               return false;
           } else {
-            uint32_t a = 0, o = 0;
-            if (!r.readU32(a) || !r.readU32(o))
+            uint32_t a = 0, mi = 0;
+            uint64_t o = 0;
+            if (!readMemArg(r, a, mi, o))
               return false;
           }
         }
@@ -1066,19 +1328,58 @@ struct WasmCompiler {
         break;
       case 0x01: break;  // nop
 
+      case 0x08: {  // throw tagIdx
+        uint32_t tagIdx = 0;
+        if (!r.readU32(tagIdx) || tagIdx >= mod.totalTags()) {
+          err = "bad throw tag index";
+          return false;
+        }
+        uint32_t tIdx = mod.tagTypeIdx(tagIdx);
+        const FuncType& tft = mod.types[tIdx];
+        std::vector<Inst*> args(tft.params.size());
+        for (size_t k = tft.params.size(); k-- > 0;)
+          args[k] = pop().first;
+        if (!tft.params.empty()) {
+          Inst* argBuf = loadField(f, cur, ctx, offsetof(WasmCtx, argBuf), 8);
+          for (size_t k = 0; k < tft.params.size(); k++)
+            storeValToBuf(f, cur, argBuf, (i64)k * 16, args[k], tft.params[k]);
+        }
+        emitCall(f, cur, hostFn(H_THROW), IT_VOID, {ctx, cnst(f, cur, tagIdx)});
+        if (f->retVal)
+          emit(f, cur, Op::Ret, IT_VOID, cnst(f, cur, 0, f->retTy));
+        else
+          emit(f, cur, Op::Ret, IT_VOID);
+        cstack.back().unreachable = true;
+        cur = nullptr;
+        break;
+      }
+      case 0x0A: {  // throw_ref
+        auto exnRef = pop();
+        emitCall(f, cur, hostFn(H_THROW_REF), IT_VOID, {ctx, exnRef.first});
+        if (f->retVal)
+          emit(f, cur, Op::Ret, IT_VOID, cnst(f, cur, 0, f->retTy));
+        else
+          emit(f, cur, Op::Ret, IT_VOID);
+        cstack.back().unreachable = true;
+        cur = nullptr;
+        break;
+      }
+
       case 0x0C: {  // br
         uint32_t depth = 0;
         if (!r.readU32(depth) || depth >= cstack.size()) {
           err = "bad br depth";
           return false;
         }
-        CtrlFrame& target = cstack[cstack.size() - 1 - depth];
+        size_t targetIdx = cstack.size() - 1 - depth;
+        CtrlFrame& target = cstack[targetIdx];
         const auto& bTypes = branchTypes(target);
         const auto& bSlots = branchSlots(target);
         for (size_t k = bTypes.size(); k-- > 0;) {
           auto v = pop();
-          storeToSlot(f, cur, bSlots[k], v.first, bTypes[k]);
+          storeToSlot(f, cur, bSlots[k], v.first, bTypes[k], hasTryTable);
         }
+        emitPopExnFrames(cur, targetIdx);
         br(f, cur, target.breakBlk);
         cstack.back().unreachable = true;
         cur = nullptr;
@@ -1095,15 +1396,17 @@ struct WasmCompiler {
         Block* takenB = newBlk(f);
         Block* fallB = newBlk(f);
         condBr(f, cur, nz, takenB, fallB);
-        CtrlFrame& target = cstack[cstack.size() - 1 - depth];
+        size_t targetIdx = cstack.size() - 1 - depth;
+        CtrlFrame& target = cstack[targetIdx];
         const auto& bTypes = branchTypes(target);
         const auto& bSlots = branchSlots(target);
         size_t nVals = bTypes.size();
         if (nVals > 0 && vstack.size() >= cstack.back().stackHeight + nVals) {
           size_t baseIdx = vstack.size() - nVals;
           for (size_t k = 0; k < nVals; k++)
-            storeToSlot(f, takenB, bSlots[k], vstack[baseIdx + k].first, bTypes[k]);
+            storeToSlot(f, takenB, bSlots[k], vstack[baseIdx + k].first, bTypes[k], hasTryTable);
         }
+        emitPopExnFrames(takenB, targetIdx);
         br(f, takenB, target.breakBlk);
         cur = fallB;
         break;
@@ -1129,13 +1432,17 @@ struct WasmCompiler {
           vals[k] = pop().first;
 
         auto makeCaseBlk = [&](uint32_t d) -> Block* {
-          CtrlFrame& t = cstack[cstack.size() - 1 - d];
+          size_t targetIdx = cstack.size() - 1 - d;
+          CtrlFrame& t = cstack[targetIdx];
           const auto& bTypes = branchTypes(t);
           const auto& bSlots = branchSlots(t);
-          if (!bTypes.empty()) {
+          bool needPop = hasExnFramesFrom(targetIdx);
+          if (!bTypes.empty() || needPop) {
             Block* b = newBlk(f);
             for (size_t k = 0; k < bTypes.size() && k < vals.size(); k++)
-              storeToSlot(f, b, bSlots[k], vals[k], bTypes[k]);
+              storeToSlot(f, b, bSlots[k], vals[k], bTypes[k], hasTryTable);
+            if (needPop)
+              emitPopExnFrames(b, targetIdx);
             br(f, b, t.breakBlk);
             return b;
           }
@@ -1165,6 +1472,7 @@ struct WasmCompiler {
         std::vector<Inst*> vals(ft.results.size());
         for (size_t k = ft.results.size(); k-- > 0;)
           vals[k] = pop().first;
+        emitPopAllExnFrames(cur);
         emitFuncReturn(f, cur, ctx, ft, vals);
         cstack.back().unreachable = true;
         cur = nullptr;
@@ -1231,6 +1539,101 @@ struct WasmCompiler {
         pushCallResults(calleeCtx, call, cft);
         break;
       }
+      case 0x12: {  // return_call
+        uint32_t fidx = 0;
+        if (!r.readU32(fidx) || fidx >= irFuncIdx.size()) {
+          err = "bad return_call func index";
+          return false;
+        }
+        const FuncType& cft = mod.types[funcTypeIds[fidx]];
+        std::vector<Inst*> args(cft.params.size());
+        for (size_t k = cft.params.size(); k-- > 0;)
+          args[k] = pop().first;
+        emitPopAllExnFrames(cur);
+        u8 retIr = funcRetIrTy(cft);
+        bool calleeRetVal = retIr != IT_VOID;
+        bool simpleRet = cft.results.size() <= 1 && (cft.results.empty() || cft.results[0] != ValType::V128);
+        Inst* call = emit(f, cur, Op::Call, retIr);
+        call->imm = irFuncIdx[fidx];
+        addArg(call, ctx);
+        for (Inst* a : args)
+          addArg(call, a);
+        if (simpleRet && retIr == f->retTy && calleeRetVal == f->retVal) {
+          call->aux = CALL_TAIL;
+          if (f->retVal)
+            emit(f, cur, Op::Ret, IT_VOID, call);
+          else
+            emit(f, cur, Op::Ret, IT_VOID);
+        } else {
+          pushCallResults(ctx, call, cft);
+          std::vector<Inst*> vals(ft.results.size());
+          for (size_t k = ft.results.size(); k-- > 0;)
+            vals[k] = pop().first;
+          emitFuncReturn(f, cur, ctx, ft, vals);
+        }
+        cstack.back().unreachable = true;
+        cur = nullptr;
+        break;
+      }
+      case 0x13: {  // return_call_indirect typeIdx tblIdx
+        uint32_t typeIdx = 0, tblIdx = 0;
+        if (!r.readU32(typeIdx) || !r.readU32(tblIdx) || typeIdx >= mod.types.size()) {
+          err = "bad return_call_indirect";
+          return false;
+        }
+        const FuncType& cft = mod.types[typeIdx];
+        auto elemIdx = pop();
+        std::vector<Inst*> args(cft.params.size());
+        for (size_t k = cft.params.size(); k-- > 0;)
+          args[k] = pop().first;
+
+        Inst* idx64 = zext32(f, cur, elemIdx.first);
+        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8);
+        Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
+                             : tables;
+        Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_UNDEF_ELEM);
+
+        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), 8);
+        Inst* entryOff = emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5));
+        Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, entryOff);
+
+        Inst* fnPtr = loadField(f, cur, entryPtr, offsetof(TableEntry, jitFn), 8);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, fnPtr, cnst(f, cur, 0)), TRAP_UNDEF_ELEM);
+
+        Inst* actualTy = loadField(f, cur, entryPtr, offsetof(TableEntry, canonType), 4);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Ne, IT_W, actualTy, cnst(f, cur, mod.canonType[typeIdx])),
+                     TRAP_INDIRECT_TYPE);
+
+        Inst* ownerCtx = loadField(f, cur, entryPtr, offsetof(TableEntry, ownerCtx), 8);
+        Inst* hasOwner = emit(f, cur, Op::Ne, IT_W, ownerCtx, cnst(f, cur, 0));
+        Inst* calleeCtx = emit(f, cur, Op::Select, IT_W, hasOwner, ownerCtx, ctx);
+
+        emitPopAllExnFrames(cur);
+        u8 retIr = funcRetIrTy(cft);
+        bool calleeRetVal = retIr != IT_VOID;
+        bool simpleRet = cft.results.size() <= 1 && (cft.results.empty() || cft.results[0] != ValType::V128);
+        Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, calleeCtx);
+        call->imm = typeSigIdx[typeIdx];
+        for (Inst* a : args)
+          addArg(call, a);
+        if (simpleRet && retIr == f->retTy && calleeRetVal == f->retVal) {
+          call->aux = CALL_TAIL;
+          if (f->retVal)
+            emit(f, cur, Op::Ret, IT_VOID, call);
+          else
+            emit(f, cur, Op::Ret, IT_VOID);
+        } else {
+          pushCallResults(calleeCtx, call, cft);
+          std::vector<Inst*> vals(ft.results.size());
+          for (size_t k = ft.results.size(); k-- > 0;)
+            vals[k] = pop().first;
+          emitFuncReturn(f, cur, ctx, ft, vals);
+        }
+        cstack.back().unreachable = true;
+        cur = nullptr;
+        break;
+      }
 
       case 0x1A: pop(); break;  // drop
       case 0x1B:                // select
@@ -1268,7 +1671,7 @@ struct WasmCompiler {
         if (!r.readU32(idx) || idx >= localSlots.size())
           return false;
         ValType lt = localTypes[idx];
-        push(loadFromSlot(f, cur, localSlots[idx], lt), lt);
+        push(loadFromSlot(f, cur, localSlots[idx], lt, hasTryTable), lt);
         break;
       }
       case 0x21: {  // local.set
@@ -1276,7 +1679,7 @@ struct WasmCompiler {
         if (!r.readU32(idx) || idx >= localSlots.size())
           return false;
         auto v = pop();
-        storeToSlot(f, cur, localSlots[idx], v.first, localTypes[idx]);
+        storeToSlot(f, cur, localSlots[idx], v.first, localTypes[idx], hasTryTable);
         break;
       }
       case 0x22: {  // local.tee
@@ -1284,7 +1687,7 @@ struct WasmCompiler {
         if (!r.readU32(idx) || idx >= localSlots.size())
           return false;
         auto v = pop();
-        storeToSlot(f, cur, localSlots[idx], v.first, localTypes[idx]);
+        storeToSlot(f, cur, localSlots[idx], v.first, localTypes[idx], hasTryTable);
         push(v.first, localTypes[idx]);
         break;
       }
@@ -1382,8 +1785,9 @@ struct WasmCompiler {
       case 0x33:
       case 0x34:
       case 0x35: {
-        uint32_t align = 0, offset = 0;
-        if (!r.readU32(align) || !r.readU32(offset))
+        uint32_t align = 0, memIdx = 0;
+        uint64_t offset = 0;
+        if (!readMemArg(r, align, memIdx, offset))
           return false;
         u32 sz = 4;
         bool sgn = false;
@@ -1456,7 +1860,7 @@ struct WasmCompiler {
           resTy = ValType::I64;
           break;
         }
-        Inst* ptr = emitMemAddr(offset, sz);
+        Inst* ptr = emitMemAddr(memIdx, offset, sz);
         Inst* ld = emit(f, cur, Op::Load, wasmToIrTy(resTy), ptr);
         ld->size = sz;
         ld->sign = sgn;
@@ -1476,35 +1880,41 @@ struct WasmCompiler {
       case 0x3C:
       case 0x3D:
       case 0x3E: {
-        uint32_t align = 0, offset = 0;
-        if (!r.readU32(align) || !r.readU32(offset))
+        uint32_t align = 0, memIdx = 0;
+        uint64_t offset = 0;
+        if (!readMemArg(r, align, memIdx, offset))
           return false;
         u32 sz = (op == 0x36 || op == 0x38 || op == 0x3E) ? 4
                  : (op == 0x37 || op == 0x39)             ? 8
                  : (op == 0x3A || op == 0x3C)             ? 1
                                                           : 2;
         auto val = pop();
-        Inst* ptr = emitMemAddr(offset, sz);
+        Inst* ptr = emitMemAddr(memIdx, offset, sz);
         Inst* st = emit(f, cur, Op::Store, IT_VOID, ptr, val.first);
         st->size = sz;
         break;
       }
 
-      case 0x3F: {  // memory.size
-        uint8_t z = 0;
-        if (!r.readByte(z))
+      case 0x3F: {  // memory.size memIdx
+        uint32_t memIdx = 0;
+        if (!r.readU32(memIdx))
           return false;
-        Inst* memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8);
-        push(emit(f, cur, Op::ShrL, IT_W, memSz, cnst(f, cur, 16)), ValType::I32);
+        Inst *memBase = nullptr, *memSz = nullptr;
+        loadMemBaseSize(memIdx, memBase, memSz);
+        (void)memBase;
+        Inst* pages = emit(f, cur, Op::ShrL, IT_W, memSz, cnst(f, cur, 16));
+        push(mod.memIs64(memIdx) ? pages : zext32(f, cur, pages), mod.memIs64(memIdx) ? ValType::I64 : ValType::I32);
         break;
       }
-      case 0x40: {  // memory.grow
-        uint8_t z = 0;
-        if (!r.readByte(z))
+      case 0x40: {  // memory.grow memIdx
+        uint32_t memIdx = 0;
+        if (!r.readU32(memIdx))
           return false;
         auto delta = pop();
-        Inst* call = emitCall(f, cur, hostFn(H_MEM_GROW), IT_W, {ctx, zext32(f, cur, delta.first)});
-        push(zext32(f, cur, call), ValType::I32);
+        bool is64 = mod.memIs64(memIdx);
+        Inst* d64 = is64 ? delta.first : zext32(f, cur, delta.first);
+        Inst* call = emitCall(f, cur, hostFn(H_MEM_GROW), IT_W, {ctx, cnst(f, cur, memIdx), d64});
+        push(is64 ? call : zext32(f, cur, call), is64 ? ValType::I64 : ValType::I32);
         break;
       }
 
@@ -1946,7 +2356,7 @@ struct WasmCompiler {
       // Reference type ops (0xD0..0xD2)
       case 0xD0: {  // ref.null rt
         uint8_t rt = 0;
-        if (!r.readByte(rt) || (rt != 0x70 && rt != 0x6F))
+        if (!r.readByte(rt) || !isRefType((ValType)rt))
           return false;
         push(cnst(f, cur, (i64)REF_NULL), (ValType)rt);
         break;
@@ -1979,28 +2389,36 @@ struct WasmCompiler {
           if (!r.readU32(dataIdx) || !r.readU32(memIdx))
             return false;
           auto len = pop(), src = pop(), dst = pop();
+          Inst* dst64 = mod.memIs64(memIdx) ? dst.first : zext32(f, cur, dst.first);
           emitCall(f, cur, hostFn(H_MEM_INIT), IT_VOID,
-                   {ctx, cnst(f, cur, dataIdx), zext32(f, cur, dst.first), zext32(f, cur, src.first),
+                   {ctx, cnst(f, cur, dataIdx), cnst(f, cur, memIdx), dst64, zext32(f, cur, src.first),
                     zext32(f, cur, len.first)});
         } else if (sub == 9) {  // data.drop dataIdx
           uint32_t dataIdx = 0;
           if (!r.readU32(dataIdx))
             return false;
           emitCall(f, cur, hostFn(H_DATA_DROP), IT_VOID, {ctx, cnst(f, cur, dataIdx)});
-        } else if (sub == 10) {  // memory.copy
-          uint8_t z1 = 0, z2 = 0;
-          if (!r.readByte(z1) || !r.readByte(z2))
+        } else if (sub == 10) {  // memory.copy dstMem srcMem
+          uint32_t dstMem = 0, srcMem = 0;
+          if (!r.readU32(dstMem) || !r.readU32(srcMem))
             return false;
           auto len = pop(), src = pop(), dst = pop();
+          bool d64 = mod.memIs64(dstMem), s64 = mod.memIs64(srcMem);
+          Inst* dstV = d64 ? dst.first : zext32(f, cur, dst.first);
+          Inst* srcV = s64 ? src.first : zext32(f, cur, src.first);
+          Inst* lenV = (d64 && s64) ? len.first : zext32(f, cur, len.first);
           emitCall(f, cur, hostFn(H_MEM_COPY), IT_VOID,
-                   {ctx, zext32(f, cur, dst.first), zext32(f, cur, src.first), zext32(f, cur, len.first)});
-        } else if (sub == 11) {  // memory.fill
-          uint8_t z1 = 0;
-          if (!r.readByte(z1))
+                   {ctx, cnst(f, cur, dstMem), cnst(f, cur, srcMem), dstV, srcV, lenV});
+        } else if (sub == 11) {  // memory.fill memIdx
+          uint32_t memIdx = 0;
+          if (!r.readU32(memIdx))
             return false;
           auto len = pop(), val = pop(), dst = pop();
+          bool is64 = mod.memIs64(memIdx);
+          Inst* dstV = is64 ? dst.first : zext32(f, cur, dst.first);
+          Inst* lenV = is64 ? len.first : zext32(f, cur, len.first);
           emitCall(f, cur, hostFn(H_MEM_FILL), IT_VOID,
-                   {ctx, zext32(f, cur, dst.first), zext32(f, cur, val.first), zext32(f, cur, len.first)});
+                   {ctx, cnst(f, cur, memIdx), dstV, zext32(f, cur, val.first), lenV});
         } else if (sub == 12) {  // table.init elemIdx tblIdx
           uint32_t elemIdx = 0, tblIdx = 0;
           if (!r.readU32(elemIdx) || !r.readU32(tblIdx))
@@ -2053,25 +2471,27 @@ struct WasmCompiler {
         break;
       }
 
-      // 0xFD prefix: 128-bit SIMD
+      // 0xFD prefix: 128-bit SIMD + Relaxed SIMD
       case 0xFD: {
         uint32_t sub = 0;
         if (!r.readU32(sub))
           return false;
         if (sub == 0) {  // v128.load
-          uint32_t align = 0, offset = 0;
-          if (!r.readU32(align) || !r.readU32(offset))
+          uint32_t align = 0, memIdx = 0;
+          uint64_t offset = 0;
+          if (!readMemArg(r, align, memIdx, offset))
             return false;
-          Inst* ptr = emitMemAddr(offset, 16);
+          Inst* ptr = emitMemAddr(memIdx, offset, 16);
           Inst* dst = allocV128Slot(f, cur);
           copyV128(f, cur, dst, ptr);
           push(dst, ValType::V128);
         } else if (sub == 11) {  // v128.store
-          uint32_t align = 0, offset = 0;
-          if (!r.readU32(align) || !r.readU32(offset))
+          uint32_t align = 0, memIdx = 0;
+          uint64_t offset = 0;
+          if (!readMemArg(r, align, memIdx, offset))
             return false;
           auto val = pop();
-          Inst* ptr = emitMemAddr(offset, 16);
+          Inst* ptr = emitMemAddr(memIdx, offset, 16);
           copyV128(f, cur, ptr, val.first);
         } else if (sub == 12) {  // v128.const
           uint64_t lo = 0, hi = 0;
@@ -2082,33 +2502,37 @@ struct WasmCompiler {
           storeField(f, cur, dst, 8, cnst(f, cur, (i64)hi), 8);
           push(dst, ValType::V128);
         } else if ((sub >= 1 && sub <= 10) || sub == 92 || sub == 93) {  // load_ext / load_splat / load_zero
-          uint32_t align = 0, offset = 0;
-          if (!r.readU32(align) || !r.readU32(offset))
+          uint32_t align = 0, memIdx = 0;
+          uint64_t offset = 0;
+          if (!readMemArg(r, align, memIdx, offset))
             return false;
-          Inst* eff = emitEffAddr(offset);
+          Inst* eff = emitEffAddr(memIdx, offset);
           Inst* dst = allocV128Slot(f, cur);
-          emitCall(f, cur, hostFn(H_SIMD_LOAD_EXT), IT_VOID, {ctx, cnst(f, cur, sub), eff, dst});
+          emitCall(f, cur, hostFn(H_SIMD_LOAD_EXT), IT_VOID,
+                   {ctx, cnst(f, cur, memIdx), cnst(f, cur, sub), eff, dst});
           push(dst, ValType::V128);
         } else if (sub >= 84 && sub <= 87) {  // v128.load{8,16,32,64}_lane
-          uint32_t align = 0, offset = 0;
+          uint32_t align = 0, memIdx = 0;
+          uint64_t offset = 0;
           uint8_t lane = 0;
-          if (!r.readU32(align) || !r.readU32(offset) || !r.readByte(lane))
+          if (!readMemArg(r, align, memIdx, offset) || !r.readByte(lane))
             return false;
           auto src = pop();
-          Inst* eff = emitEffAddr(offset);
+          Inst* eff = emitEffAddr(memIdx, offset);
           Inst* dst = allocV128Slot(f, cur);
-          emitCall(f, cur, hostFn(H_SIMD_LOAD_LANE), IT_VOID,
-                   {ctx, cnst(f, cur, sub), eff, src.first, cnst(f, cur, lane), dst});
+          emitCall(f, cur, simdLoadLaneFn(), IT_VOID,
+                   {ctx, cnst(f, cur, memIdx), cnst(f, cur, sub), eff, src.first, cnst(f, cur, lane), dst});
           push(dst, ValType::V128);
         } else if (sub >= 88 && sub <= 91) {  // v128.store{8,16,32,64}_lane
-          uint32_t align = 0, offset = 0;
+          uint32_t align = 0, memIdx = 0;
+          uint64_t offset = 0;
           uint8_t lane = 0;
-          if (!r.readU32(align) || !r.readU32(offset) || !r.readByte(lane))
+          if (!readMemArg(r, align, memIdx, offset) || !r.readByte(lane))
             return false;
           auto src = pop();
-          Inst* eff = emitEffAddr(offset);
+          Inst* eff = emitEffAddr(memIdx, offset);
           emitCall(f, cur, hostFn(H_SIMD_STORE_LANE), IT_VOID,
-                   {ctx, cnst(f, cur, sub), eff, src.first, cnst(f, cur, lane)});
+                   {ctx, cnst(f, cur, memIdx), cnst(f, cur, sub), eff, src.first, cnst(f, cur, lane)});
         } else if (sub == 13) {  // i8x16.shuffle
           uint64_t lanesLo = 0, lanesHi = 0;
           if (!r.readBytes(&lanesLo, 8) || !r.readBytes(&lanesHi, 8))
@@ -2211,21 +2635,188 @@ struct WasmCompiler {
           Inst* dst = allocV128Slot(f, cur);
           emitCall(f, cur, hostFn(H_SIMD_SHIFT), IT_VOID, {cnst(f, cur, sub), dst, a.first, zext32(f, cur, s.first)});
           push(dst, ValType::V128);
+        } else if (isSimdTernarySubop(sub)) {
+          auto c = pop(), b = pop(), a = pop();
+          Inst* dst = allocV128Slot(f, cur);
+          bool lowered = false;
+          if (sub == 261 || sub == 263 || sub == 262 || sub == 264) {
+            u8 vty = (sub == 261 || sub == 262) ? IT_VF32 : IT_VF64;
+            bool neg = (sub == 262 || sub == 264);
+            u32 cap = neg ? (VC_FMA | VC_FADD) : VC_FMA;
+            if (canVecOp(vty, cap)) {
+              Inst* va = emitVLoad16(f, cur, a.first, vty);
+              Inst* vb = emitVLoad16(f, cur, b.first, vty);
+              Inst* vc = emitVLoad16(f, cur, c.first, vty);
+              if (neg)
+                va = emit(f, cur, Op::FNeg, vty, va);
+              Inst* vr = emit(f, cur, Op::FMA, vty, va, vb, vc);
+              emitVStore16(f, cur, dst, vr, vty);
+              lowered = true;
+            }
+          }
+          if (!lowered)
+            emitCall(f, cur, hostFn(H_SIMD_TERNOP), IT_VOID, {cnst(f, cur, sub), dst, a.first, b.first, c.first});
+          push(dst, ValType::V128);
         } else if (isSimdUnarySubop(sub)) {
           auto a = pop();
           Inst* dst = allocV128Slot(f, cur);
-          emitCall(f, cur, hostFn(H_SIMD_UNOP), IT_VOID, {cnst(f, cur, sub), dst, a.first});
+          Op vop = Op::COUNT;
+          u8 vty = IT_VOID;
+          u32 vcap = 0;
+          switch (sub) {
+          case 224:
+            vop = Op::FAbs;
+            vty = IT_VF32;
+            vcap = VC_FADD;
+            break;
+          case 225:
+            vop = Op::FNeg;
+            vty = IT_VF32;
+            vcap = VC_FADD;
+            break;
+          case 227:
+            vop = Op::FSqrt;
+            vty = IT_VF32;
+            vcap = VC_FSQRT;
+            break;
+          case 236:
+            vop = Op::FAbs;
+            vty = IT_VF64;
+            vcap = VC_FADD;
+            break;
+          case 237:
+            vop = Op::FNeg;
+            vty = IT_VF64;
+            vcap = VC_FADD;
+            break;
+          case 239:
+            vop = Op::FSqrt;
+            vty = IT_VF64;
+            vcap = VC_FSQRT;
+            break;
+          default: break;
+          }
+          if (vop != Op::COUNT && canVecOp(vty, vcap)) {
+            Inst* va = emitVLoad16(f, cur, a.first, vty);
+            Inst* vr = emit(f, cur, vop, vty, va);
+            emitVStore16(f, cur, dst, vr, vty);
+          } else {
+            emitCall(f, cur, hostFn(H_SIMD_UNOP), IT_VOID, {cnst(f, cur, sub), dst, a.first});
+          }
           push(dst, ValType::V128);
         } else {
           auto b = pop(), a = pop();
           Inst* dst = allocV128Slot(f, cur);
-          emitCall(f, cur, hostFn(H_SIMD_BINOP), IT_VOID, {cnst(f, cur, sub), dst, a.first, b.first});
+          Op vop = Op::COUNT;
+          u8 vty = IT_VOID;
+          u32 vcap = 0;
+          switch (sub) {
+          case 110:
+            vop = Op::Add;
+            vty = IT_V8;
+            vcap = VC_ADD;
+            break;
+          case 113:
+            vop = Op::Sub;
+            vty = IT_V8;
+            vcap = VC_ADD;
+            break;
+          case 142:
+            vop = Op::Add;
+            vty = IT_V16;
+            vcap = VC_ADD;
+            break;
+          case 145:
+            vop = Op::Sub;
+            vty = IT_V16;
+            vcap = VC_ADD;
+            break;
+          case 149:
+            vop = Op::Mul;
+            vty = IT_V16;
+            vcap = VC_MUL;
+            break;
+          case 174:
+            vop = Op::Add;
+            vty = IT_V32;
+            vcap = VC_ADD;
+            break;
+          case 177:
+            vop = Op::Sub;
+            vty = IT_V32;
+            vcap = VC_ADD;
+            break;
+          case 181:
+            vop = Op::Mul;
+            vty = IT_V32;
+            vcap = VC_MUL;
+            break;
+          case 206:
+            vop = Op::Add;
+            vty = IT_V64;
+            vcap = VC_ADD;
+            break;
+          case 209:
+            vop = Op::Sub;
+            vty = IT_V64;
+            vcap = VC_ADD;
+            break;
+          case 228:
+            vop = Op::FAdd;
+            vty = IT_VF32;
+            vcap = VC_FADD;
+            break;
+          case 229:
+            vop = Op::FSub;
+            vty = IT_VF32;
+            vcap = VC_FADD;
+            break;
+          case 230:
+            vop = Op::FMul;
+            vty = IT_VF32;
+            vcap = VC_FMUL;
+            break;
+          case 231:
+            vop = Op::FDiv;
+            vty = IT_VF32;
+            vcap = VC_FDIV;
+            break;
+          case 240:
+            vop = Op::FAdd;
+            vty = IT_VF64;
+            vcap = VC_FADD;
+            break;
+          case 241:
+            vop = Op::FSub;
+            vty = IT_VF64;
+            vcap = VC_FADD;
+            break;
+          case 242:
+            vop = Op::FMul;
+            vty = IT_VF64;
+            vcap = VC_FMUL;
+            break;
+          case 243:
+            vop = Op::FDiv;
+            vty = IT_VF64;
+            vcap = VC_FDIV;
+            break;
+          default: break;
+          }
+          if (vop != Op::COUNT && canVecOp(vty, vcap)) {
+            Inst* va = emitVLoad16(f, cur, a.first, vty);
+            Inst* vb = emitVLoad16(f, cur, b.first, vty);
+            Inst* vr = emit(f, cur, vop, vty, va, vb);
+            emitVStore16(f, cur, dst, vr, vty);
+          } else {
+            emitCall(f, cur, hostFn(H_SIMD_BINOP), IT_VOID, {cnst(f, cur, sub), dst, a.first, b.first});
+          }
           push(dst, ValType::V128);
         }
         break;
       }
 
-      // 0xFE prefix: Threads / Atomics
+      // 0xFE prefix: Threads / Atomics (native rivr AtomicRmw / AtomicCmpXchg / Fence IR)
       case 0xFE: {
         uint32_t sub = 0;
         if (!r.readU32(sub))
@@ -2234,61 +2825,82 @@ struct WasmCompiler {
           uint8_t flags = 0;
           if (!r.readByte(flags))
             return false;
-          emitCall(f, cur, hostFn(H_ATOMIC_FENCE), IT_VOID, {});
+          Inst* fn = emit(f, cur, Op::AtomicRmw, IT_VOID);
+          fn->imm = fenceImm(FENCE_SEQ_CST);
           break;
         }
-        uint32_t align = 0, offset = 0;
-        if (!r.readU32(align) || !r.readU32(offset))
+        uint32_t align = 0, memIdx = 0;
+        uint64_t offset = 0;
+        if (!readMemArg(r, align, memIdx, offset))
           return false;
 
         if (sub == 0x00) {  // memory.atomic.notify
           auto cnt = pop();
-          Inst* eff = emitEffAddr(offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_NOTIFY), IT_W, {ctx, eff, zext32(f, cur, cnt.first)});
+          Inst* eff = emitEffAddr(memIdx, offset);
+          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_NOTIFY), IT_W,
+                               {ctx, cnst(f, cur, memIdx), eff, zext32(f, cur, cnt.first)});
           push(zext32(f, cur, res), ValType::I32);
         } else if (sub == 0x01) {  // memory.atomic.wait32
           auto timeout = pop(), expected = pop();
-          Inst* eff = emitEffAddr(offset);
+          Inst* eff = emitEffAddr(memIdx, offset);
           Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_WAIT32), IT_W,
-                               {ctx, eff, zext32(f, cur, expected.first), timeout.first});
+                               {ctx, cnst(f, cur, memIdx), eff, zext32(f, cur, expected.first), timeout.first});
           push(zext32(f, cur, res), ValType::I32);
         } else if (sub == 0x02) {  // memory.atomic.wait64
           auto timeout = pop(), expected = pop();
-          Inst* eff = emitEffAddr(offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_WAIT64), IT_W, {ctx, eff, expected.first, timeout.first});
+          Inst* eff = emitEffAddr(memIdx, offset);
+          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_WAIT64), IT_W,
+                               {ctx, cnst(f, cur, memIdx), eff, expected.first, timeout.first});
           push(zext32(f, cur, res), ValType::I32);
         } else if (sub >= 0x10 && sub <= 0x16) {  // atomic loads
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
           uint32_t k = sub - 0x10;
-          Inst* eff = emitEffAddr(offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), IT_W, {ctx, eff, cnst(f, cur, kSz[k])});
+          Inst* eff = emitEffAddr(memIdx, offset);
+          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), IT_W,
+                               {ctx, cnst(f, cur, memIdx), eff, cnst(f, cur, kSz[k])});
           push(kIs32[k] ? zext32(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else if (sub >= 0x17 && sub <= 0x1D) {  // atomic stores
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           uint32_t k = sub - 0x17;
           auto val = pop();
-          Inst* eff = emitEffAddr(offset);
-          emitCall(f, cur, hostFn(H_ATOMIC_STORE), IT_VOID, {ctx, eff, val.first, cnst(f, cur, kSz[k])});
+          Inst* eff = emitEffAddr(memIdx, offset);
+          emitCall(f, cur, hostFn(H_ATOMIC_STORE), IT_VOID,
+                   {ctx, cnst(f, cur, memIdx), eff, val.first, cnst(f, cur, kSz[k])});
         } else if (sub >= 0x1E && sub <= 0x47) {  // atomic RMW add/sub/and/or/xor/xchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
+          static const AtomicOp kAop[6] = {AO_ADD, AO_ADD, AO_AND, AO_OR, AO_XOR, AO_XCHG};
           uint32_t opKind = (sub - 0x1E) / 7;
           uint32_t k = (sub - 0x1E) % 7;
-          uint32_t opSz = (opKind << 4) | kSz[k];
+          u32 sz = kSz[k];
           auto val = pop();
-          Inst* eff = emitEffAddr(offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_RMW), IT_W, {ctx, eff, val.first, cnst(f, cur, opSz)});
-          push(kIs32[k] ? zext32(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+          Inst* vArg = (opKind == 1) ? emit(f, cur, Op::Neg, IT_W, val.first) : val.first;
+          Inst* res = emit(f, cur, Op::AtomicRmw, IT_W, ptr, vArg);
+          res->size = (u8)sz;
+          res->imm = kAop[opKind];
+          if (sz < 8) {
+            Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+            z->imm = sz * 8;
+            res = z;
+          }
+          push(res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else if (sub >= 0x48 && sub <= 0x4E) {  // atomic cmpxchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
           uint32_t k = sub - 0x48;
+          u32 sz = kSz[k];
           auto rep = pop(), expected = pop();
-          Inst* eff = emitEffAddr(offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_CMPXCHG), IT_W,
-                               {ctx, eff, expected.first, rep.first, cnst(f, cur, kSz[k])});
-          push(kIs32[k] ? zext32(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+          Inst* res = emit(f, cur, Op::AtomicCmpXchg, IT_W, ptr, expected.first, rep.first);
+          res->size = (u8)sz;
+          if (sz < 8) {
+            Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+            z->imm = sz * 8;
+            res = z;
+          }
+          push(res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else {
           err = "unsupported 0xFE atomic opcode";
           return false;
@@ -2310,6 +2922,7 @@ struct WasmCompiler {
       err = "no host JIT target";
       return false;
     }
+    target = T.get();
     vmInitModule(M, *T);
 
     // 1. Register CallSigs for call_indirect & track maxParams / maxResults

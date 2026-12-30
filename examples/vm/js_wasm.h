@@ -20,11 +20,15 @@ struct JSWasmState {
   JSObject* memoryProto = nullptr;
   JSObject* tableProto = nullptr;
   JSObject* globalProto = nullptr;
+  JSObject* tagProto = nullptr;
+  JSObject* exceptionProto = nullptr;
   JSClosure* moduleCtor = nullptr;
   JSClosure* instanceCtor = nullptr;
   JSClosure* memoryCtor = nullptr;
   JSClosure* tableCtor = nullptr;
   JSClosure* globalCtor = nullptr;
+  JSClosure* tagCtor = nullptr;
+  JSClosure* exceptionCtor = nullptr;
   std::vector<JSVal> externRefs;
   std::unordered_map<rivr_wasm::Instance*, JSObject*> instMap;
 };
@@ -53,6 +57,14 @@ struct JSWasmGlobal {
   JSVal refVal = JS_NULL;
 };
 
+struct JSWasmTag {
+  std::shared_ptr<rivr_wasm::Tag> tag;
+};
+
+struct JSWasmException {
+  std::shared_ptr<rivr_wasm::WasmException> ex;
+};
+
 struct JSWasmInstance {
   JSRuntime* rt = nullptr;
   std::shared_ptr<rivr_wasm::Instance> inst;
@@ -62,6 +74,7 @@ struct JSWasmInstance {
   std::vector<JSObject*> memWrappers;
   std::vector<JSObject*> tableWrappers;
   std::vector<JSObject*> globalWrappers;
+  std::vector<JSObject*> tagWrappers;
 };
 
 struct JSWasmFunc {
@@ -80,10 +93,10 @@ static void markWasmRoots(JSRuntime* rt) {
   rt->markVal(st->wasmObj);
   rt->markVal(st->pendingHostErr);
   for (JSObject* o : {st->compileErrProto, st->linkErrProto, st->runtimeErrProto, st->moduleProto, st->instanceProto,
-                      st->memoryProto, st->tableProto, st->globalProto})
+                      st->memoryProto, st->tableProto, st->globalProto, st->tagProto, st->exceptionProto})
     rt->markObj(o);
   for (JSClosure* c : {st->compileErrCtor, st->linkErrCtor, st->runtimeErrCtor, st->moduleCtor, st->instanceCtor,
-                       st->memoryCtor, st->tableCtor, st->globalCtor})
+                       st->memoryCtor, st->tableCtor, st->globalCtor, st->tagCtor, st->exceptionCtor})
     rt->markClosure(c);
   for (JSVal v : st->externRefs)
     rt->markVal(v);
@@ -117,6 +130,8 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
         rt->markObj(to);
       for (JSObject* go : wi->globalWrappers)
         rt->markObj(go);
+      for (JSObject* tago : wi->tagWrappers)
+        rt->markObj(tago);
     }
     break;
   }
@@ -152,6 +167,8 @@ static void destroyWasmNativeObj(JSObject& o) {
   case NK_WASM_TABLE: delete static_cast<JSWasmTable*>(o.nativeData); break;
   case NK_WASM_GLOBAL: delete static_cast<JSWasmGlobal*>(o.nativeData); break;
   case NK_WASM_FUNC: delete static_cast<JSWasmFunc*>(o.nativeData); break;
+  case NK_WASM_TAG: delete static_cast<JSWasmTag*>(o.nativeData); break;
+  case NK_WASM_EXCEPTION: delete static_cast<JSWasmException*>(o.nativeData); break;
   default: break;
   }
 }
@@ -258,6 +275,17 @@ static uint32_t wasmToEnforceUint32(JSRuntime* rt, JSVal v, const char* what) {
   return (uint32_t)t;
 }
 
+static uint64_t wasmToEnforceUint64(JSRuntime* rt, JSVal v, const char* what) {
+  if (isObjectLike(v))
+    v = rt->toPrimitive(v, "number");
+  if (!isBigInt(v))
+    rt->throwTypeError(std::string(what) + " must be a BigInt");
+  const VmBigInt& bn = bigFromVal(v);
+  if (bn.neg || bn.d.size() > 2)
+    rt->throwTypeError(std::string(what) + " out of uint64 range");
+  return (uint64_t)bn.toI64();
+}
+
 static int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) {
   if (isObjectLike(v))
     v = rt->toPrimitive(v, "number");
@@ -351,6 +379,14 @@ static rivr_wasm::Val wasmJsToVal(JSRuntime* rt, JSVal v, rivr_wasm::ValType t) 
       rt->throwTypeError("Value must be null or an exported WebAssembly function");
     return rivr_wasm::Val::makeFuncRef(wf->funcIdx);
   }
+  case rivr_wasm::ValType::ExnRef: {
+    if (v == JS_NULL)
+      return rivr_wasm::Val::makeExnRef(rivr_wasm::REF_NULL);
+    auto* we = asNativeVal<JSWasmException, NK_WASM_EXCEPTION>(v);
+    if (!we || !we->ex)
+      rt->throwTypeError("Value must be null or a WebAssembly.Exception");
+    return rivr_wasm::Val::makeExnRef(reinterpret_cast<uint64_t>(we->ex.get()));
+  }
   case rivr_wasm::ValType::V128:
     rt->throwTypeError("v128 values cannot be converted from JavaScript");
   }
@@ -365,6 +401,7 @@ static JSVal wasmValToJs(JSRuntime* rt, const rivr_wasm::Val& v) {
   case rivr_wasm::ValType::F64: return fromNum(v.u.f64);
   case rivr_wasm::ValType::ExternRef: return wasmExternRefToJs(rt, v.u.raw);
   case rivr_wasm::ValType::FuncRef: return JS_NULL;
+  case rivr_wasm::ValType::ExnRef: return JS_NULL;
   case rivr_wasm::ValType::V128: rt->throwTypeError("v128 values cannot be converted to JavaScript");
   }
   return JS_UNDEF;
@@ -395,6 +432,10 @@ static bool wasmParseValType(std::string_view s, rivr_wasm::ValType& out) {
     out = rivr_wasm::ValType::ExternRef;
     return true;
   }
+  if (s == "exnref") {
+    out = rivr_wasm::ValType::ExnRef;
+    return true;
+  }
   return false;
 }
 
@@ -404,6 +445,7 @@ static const char* wasmKindStr(uint8_t kind) {
   case 1: return "table";
   case 2: return "memory";
   case 3: return "global";
+  case 4: return "tag";
   default: return "unknown";
   }
 }
@@ -467,19 +509,29 @@ static JSVal natWasmMemoryCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 1 || !isObjectLike(a[0]))
     rt->throwTypeError("WebAssembly.Memory(): descriptor must be an object");
   JSVal desc = a[0];
+  JSVal addrV = rt->getProp(desc, rt->internProp("address"));
+  bool is64 = false;
+  if (addrV != JS_UNDEF) {
+    std::string addrStr = rt->toString(addrV);
+    if (addrStr == "i64")
+      is64 = true;
+    else if (addrStr != "i32")
+      rt->throwTypeError("WebAssembly.Memory(): invalid address type: " + addrStr);
+  }
+  uint64_t maxLimit = is64 ? rivr_wasm::Memory::MAX_PAGES_64 : rivr_wasm::Memory::MAX_PAGES;
   JSVal initV = rt->getProp(desc, rt->internProp("initial"));
   if (initV == JS_UNDEF)
     rt->throwTypeError("WebAssembly.Memory(): descriptor.initial is required");
-  uint32_t initial = wasmToEnforceUint32(rt, initV, "initial");
-  if (initial > rivr_wasm::Memory::MAX_PAGES)
-    rt->throwRangeError("WebAssembly.Memory(): initial pages exceed maximum (65536)");
+  uint64_t initial = is64 ? wasmToEnforceUint64(rt, initV, "initial") : wasmToEnforceUint32(rt, initV, "initial");
+  if (initial > maxLimit)
+    rt->throwRangeError("WebAssembly.Memory(): initial pages exceed maximum");
   JSVal maxV = rt->getProp(desc, rt->internProp("maximum"));
   bool hasMax = (maxV != JS_UNDEF);
-  uint32_t maximum = rivr_wasm::Memory::MAX_PAGES;
+  uint64_t maximum = maxLimit;
   if (hasMax) {
-    maximum = wasmToEnforceUint32(rt, maxV, "maximum");
-    if (maximum > rivr_wasm::Memory::MAX_PAGES)
-      rt->throwRangeError("WebAssembly.Memory(): maximum pages exceed limit (65536)");
+    maximum = is64 ? wasmToEnforceUint64(rt, maxV, "maximum") : wasmToEnforceUint32(rt, maxV, "maximum");
+    if (maximum > maxLimit)
+      rt->throwRangeError("WebAssembly.Memory(): maximum pages exceed limit");
     if (maximum < initial)
       rt->throwRangeError("WebAssembly.Memory(): maximum must be >= initial");
   }
@@ -488,7 +540,7 @@ static JSVal natWasmMemoryCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (shared && !hasMax)
     rt->throwTypeError("WebAssembly.Memory(): shared memory must specify maximum");
   auto mem = std::make_shared<rivr_wasm::Memory>();
-  if (!mem->init(initial, maximum, hasMax, shared))
+  if (!mem->init(initial, maximum, hasMax, shared, is64))
     rt->throwRangeError("WebAssembly.Memory(): failed to allocate memory");
   return fromPtr(TAG_OBJ, wasmWrapMemory(rt, std::move(mem)));
 }
@@ -506,8 +558,9 @@ static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("WebAssembly.Memory.prototype.grow requires a WebAssembly.Memory");
   if (n < 1)
     rt->throwTypeError("WebAssembly.Memory.grow(): delta argument is required");
-  uint32_t delta = wasmToEnforceUint32(rt, a[0], "delta");
-  int32_t oldPages = wm->mem->grow(delta);
+  bool is64 = wm->mem->is64();
+  uint64_t delta = is64 ? wasmToEnforceUint64(rt, a[0], "delta") : wasmToEnforceUint32(rt, a[0], "delta");
+  int64_t oldPages = wm->mem->grow(delta);
   if (oldPages < 0)
     rt->throwRangeError("WebAssembly.Memory.grow(): unable to grow memory");
   if (!wm->mem->isShared()) {
@@ -517,7 +570,7 @@ static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     wasmEnsureMemoryBuffer(rt, wm);
     rt->gcTop = gf.prev;
   }
-  return fromNum((double)oldPages);
+  return is64 ? rt->newBigInt(VmBigInt::fromU64((uint64_t)oldPages)) : fromNum((double)oldPages);
 }
 
 // --- Table Wrapper ---
@@ -668,6 +721,99 @@ static JSVal natWasmGlobalSetValue(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   return JS_UNDEF;
 }
 
+// --- Tag & Exception Wrappers ---
+
+static JSObject* wasmWrapTag(JSRuntime* rt, std::shared_ptr<rivr_wasm::Tag> tag) {
+  JSObject* o = rt->newObject(0, rt->wasmState->tagProto);
+  attachNative<JSWasmTag, NK_WASM_TAG>(o, JSWasmTag{std::move(tag)});
+  return o;
+}
+
+static JSVal natWasmTagCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (n < 1 || !isObjectLike(a[0]))
+    rt->throwTypeError("WebAssembly.Tag(): descriptor must be an object");
+  JSVal paramsV = rt->getProp(a[0], rt->internProp("parameters"));
+  if (!isObjectLike(paramsV))
+    rt->throwTypeError("WebAssembly.Tag(): descriptor.parameters must be an iterable");
+  auto items = rt->iterableToVec(paramsV);
+  GcFrame gf{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gf;
+  rivr_wasm::FuncType ft;
+  ft.params.reserve(items.size());
+  for (size_t i = 0; i < items.size(); i++) {
+    std::string vtStr = rt->toString(items[i]);
+    rivr_wasm::ValType vt;
+    if (!wasmParseValType(vtStr, vt)) {
+      if (!items.empty())
+        rt->gcTop = gf.prev;
+      rt->throwTypeError("WebAssembly.Tag(): invalid parameter type: " + vtStr);
+    }
+    ft.params.push_back(vt);
+  }
+  if (!items.empty())
+    rt->gcTop = gf.prev;
+  auto tag = std::make_shared<rivr_wasm::Tag>(std::move(ft));
+  return fromPtr(TAG_OBJ, wasmWrapTag(rt, std::move(tag)));
+}
+
+static JSObject* wasmWrapException(JSRuntime* rt, std::shared_ptr<rivr_wasm::WasmException> ex) {
+  JSObject* o = rt->newObject(0, rt->wasmState->exceptionProto);
+  attachNative<JSWasmException, NK_WASM_EXCEPTION>(o, JSWasmException{std::move(ex)});
+  return o;
+}
+
+static JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  auto* wt = n > 0 ? asNativeVal<JSWasmTag, NK_WASM_TAG>(a[0]) : nullptr;
+  if (!wt || !wt->tag)
+    rt->throwTypeError("WebAssembly.Exception(): first argument must be a WebAssembly.Tag");
+  if (n < 2 || !isObjectLike(a[1]))
+    rt->throwTypeError("WebAssembly.Exception(): second argument must be an iterable");
+  auto tagPtr = wt->tag;
+  const auto& params = tagPtr->type.params;
+  auto items = rt->iterableToVec(a[1]);
+  GcFrame gf{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gf;
+  auto ex = std::make_shared<rivr_wasm::WasmException>();
+  ex->tag = std::move(tagPtr);
+  ex->payload.reserve(params.size());
+  for (size_t i = 0; i < params.size(); i++) {
+    JSVal v = (i < items.size()) ? items[i] : JS_UNDEF;
+    ex->payload.push_back(wasmJsToVal(rt, v, params[i]));
+  }
+  if (!items.empty())
+    rt->gcTop = gf.prev;
+  return fromPtr(TAG_OBJ, wasmWrapException(rt, std::move(ex)));
+}
+
+static JSVal natWasmExceptionIs(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* we = asNativeVal<JSWasmException, NK_WASM_EXCEPTION>(th);
+  if (!we || !we->ex)
+    rt->throwTypeError("WebAssembly.Exception.prototype.is requires a WebAssembly.Exception");
+  auto* wt = n > 0 ? asNativeVal<JSWasmTag, NK_WASM_TAG>(a[0]) : nullptr;
+  if (!wt || !wt->tag)
+    rt->throwTypeError("WebAssembly.Exception.prototype.is(): argument must be a WebAssembly.Tag");
+  return (we->ex->tag.get() == wt->tag.get()) ? JS_TRUE : JS_FALSE;
+}
+
+static JSVal natWasmExceptionGetArg(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* we = asNativeVal<JSWasmException, NK_WASM_EXCEPTION>(th);
+  if (!we || !we->ex)
+    rt->throwTypeError("WebAssembly.Exception.prototype.getArg requires a WebAssembly.Exception");
+  auto* wt = n > 0 ? asNativeVal<JSWasmTag, NK_WASM_TAG>(a[0]) : nullptr;
+  if (!wt || !wt->tag)
+    rt->throwTypeError("WebAssembly.Exception.prototype.getArg(): first argument must be a WebAssembly.Tag");
+  if (we->ex->tag.get() != wt->tag.get())
+    rt->throwTypeError("WebAssembly.Exception.prototype.getArg(): exception tag mismatch");
+  if (n < 2)
+    rt->throwTypeError("WebAssembly.Exception.prototype.getArg(): index argument is required");
+  uint32_t idx = wasmToEnforceUint32(rt, a[1], "index");
+  if (idx >= we->ex->payload.size())
+    rt->throwRangeError("WebAssembly.Exception.prototype.getArg(): index out of range");
+  return wasmValToJs(rt, we->ex->payload[idx]);
+}
+
 // --- Module ---
 
 static JSObject* wasmCompileModuleBytes(JSRuntime* rt, const uint8_t* ptr, size_t len) {
@@ -803,6 +949,10 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       st->pendingHostErr = JS_UNDEF;
       rt->throwVal(e);
     }
+    if (auto ex = wf->inst->lastException()) {
+      JSObject* exObj = wasmWrapException(rt, std::move(ex));
+      rt->throwVal(fromPtr(TAG_OBJ, exObj));
+    }
     wasmThrowRuntimeError(rt, err.empty() ? "WebAssembly trap" : err);
   }
 
@@ -898,6 +1048,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   std::vector<JSObject*> importedMemObjs;
   std::vector<JSObject*> importedTableObjs;
   std::vector<JSObject*> importedGlobalObjs;
+  std::vector<JSObject*> importedTagObjs;
 
   for (const auto& imp : mod->imports) {
     if (importObj == JS_UNDEF)
@@ -969,6 +1120,8 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Memory");
       if (wmem->mem->isShared() != imp.memLimits.shared)
         wasmThrowLinkError(rt, "Import memory '" + key + "' shared flag mismatch");
+      if (wmem->mem->is64() != imp.memLimits.is64)
+        wasmThrowLinkError(rt, "Import memory '" + key + "' address type mismatch");
       if (wmem->mem->pages() < imp.memLimits.min)
         wasmThrowLinkError(rt, "Import memory '" + key + "' initial pages too small");
       if (imp.memLimits.hasMax && (!wmem->mem->hasMax() || wmem->mem->maxPages() > imp.memLimits.max))
@@ -1002,6 +1155,14 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       } else {
         wasmThrowLinkError(rt, "Mutable import global '" + key + "' must be a WebAssembly.Global");
       }
+    } else if (imp.kind == 4) {
+      auto* wt = asNativeVal<JSWasmTag, NK_WASM_TAG>(val);
+      if (!wt || !wt->tag)
+        wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Tag");
+      if (imp.typeIdx >= mod->types.size() || wt->tag->type.params != mod->types[imp.typeIdx].params)
+        wasmThrowLinkError(rt, "Import tag '" + key + "' parameter types mismatch");
+      hostImports.tags[key] = wt->tag;
+      importedTagObjs.push_back(asPtr<JSObject>(val));
     }
   }
 
@@ -1014,6 +1175,11 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       st->pendingHostErr = JS_UNDEF;
       rt->gcTop = gf.prev;
       rt->throwVal(e);
+    }
+    if (auto ex = inst->lastException()) {
+      JSObject* exObj = wasmWrapException(rt, std::move(ex));
+      rt->gcTop = gf.prev;
+      rt->throwVal(fromPtr(TAG_OBJ, exObj));
     }
     rt->gcTop = gf.prev;
     if (wasmIsRuntimeTrapErr(err))
@@ -1037,6 +1203,11 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   wi->globalWrappers.resize(totalGlobals, nullptr);
   for (size_t i = 0; i < importedGlobalObjs.size() && i < totalGlobals; i++)
     wi->globalWrappers[i] = importedGlobalObjs[i];
+
+  uint32_t totalTags = mod->totalTags();
+  wi->tagWrappers.resize(totalTags, nullptr);
+  for (size_t i = 0; i < importedTagObjs.size() && i < totalTags; i++)
+    wi->tagWrappers[i] = importedTagObjs[i];
 
   JSObject* expObj = rt->newObject(0, nullptr);
   wi->exportsObj = expObj;
@@ -1062,6 +1233,12 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         if (!wi->globalWrappers[exp.index])
           wi->globalWrappers[exp.index] = wasmWrapGlobal(rt, inst->global(exp.index));
         expVal = fromPtr(TAG_OBJ, wi->globalWrappers[exp.index]);
+      }
+    } else if (exp.kind == 4) {
+      if (exp.index < wi->tagWrappers.size()) {
+        if (!wi->tagWrappers[exp.index])
+          wi->tagWrappers[exp.index] = wasmWrapTag(rt, inst->tag(exp.index));
+        expVal = fromPtr(TAG_OBJ, wi->tagWrappers[exp.index]);
       }
     }
     rt->setObjProp(expObj, rt->internProp(exp.name), expVal);
@@ -1369,6 +1546,21 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   st->globalCtor = mkHiddenCtorH(rt, "Global", natWasmGlobalCtor, st->globalProto);
   st->globalCtor->flags |= CL_NEW_ONLY;
 
+  // WebAssembly.Tag
+  st->tagProto = newBuiltinObjH(rt, rt->objProto);
+  setBuiltinPropH(rt, st->tagProto, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("WebAssembly.Tag", true)));
+  st->tagCtor = mkHiddenCtorH(rt, "Tag", natWasmTagCtor, st->tagProto);
+  st->tagCtor->flags |= CL_NEW_ONLY;
+
+  // WebAssembly.Exception
+  st->exceptionProto = newBuiltinObjH(rt, rt->objProto);
+  setBuiltinPropH(rt, st->exceptionProto, rt->propSymToStringTag,
+                  fromPtr(TAG_STR, rt->newString("WebAssembly.Exception", true)));
+  addBuiltinMethodsH(rt, st->exceptionProto,
+                     {{"is", natWasmExceptionIs, 1}, {"getArg", natWasmExceptionGetArg, 2}});
+  st->exceptionCtor = mkHiddenCtorH(rt, "Exception", natWasmExceptionCtor, st->exceptionProto);
+  st->exceptionCtor->flags |= CL_NEW_ONLY;
+
   // WebAssembly namespace object
   JSObject* wa = newBuiltinObjH(rt, rt->objProto, false);
   setBuiltinPropH(rt, wa, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("WebAssembly", true)));
@@ -1380,6 +1572,8 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   setBuiltinPropH(rt, wa, rt->internProp("Memory"), fromPtr(TAG_FUNC, st->memoryCtor));
   setBuiltinPropH(rt, wa, rt->internProp("Table"), fromPtr(TAG_FUNC, st->tableCtor));
   setBuiltinPropH(rt, wa, rt->internProp("Global"), fromPtr(TAG_FUNC, st->globalCtor));
+  setBuiltinPropH(rt, wa, rt->internProp("Tag"), fromPtr(TAG_FUNC, st->tagCtor));
+  setBuiltinPropH(rt, wa, rt->internProp("Exception"), fromPtr(TAG_FUNC, st->exceptionCtor));
   addBuiltinMethodsH(rt, wa,
                      {{"validate", natWasmValidate, 1},
                       {"compile", natWasmCompile, 1},

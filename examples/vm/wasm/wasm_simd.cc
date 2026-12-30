@@ -1,4 +1,4 @@
-// rivr - WebAssembly 128-bit SIMD 1.0 runtime helpers
+// rivr - WebAssembly 128-bit SIMD 1.0 + Relaxed SIMD runtime helpers
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -122,9 +122,11 @@ inline uint32_t truncSatI32F64U(double v) {
   return (uint32_t)v;
 }
 
-inline void checkMemBounds(WasmCtx* ctx, uint64_t addr, uint32_t sz) {
-  if (!ctx || !ctx->memBase || addr > ctx->memSize || ctx->memSize - addr < sz)
+inline uint8_t* checkMemBounds(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint32_t sz) {
+  if (!ctx || memIdx >= ctx->numMems || !ctx->mems[memIdx].base || addr > ctx->mems[memIdx].size ||
+      ctx->mems[memIdx].size - addr < sz)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
+  return ctx->mems[memIdx].base + addr;
 }
 
 }  // namespace
@@ -305,10 +307,12 @@ void rivr_wasm_simd_unop(uint32_t subop, V128* dst, const V128* a) {
       r.f64[i] = std::sqrt(a->f64[i]);
     break;
   case 248:  // i32x4.trunc_sat_f32x4_s
+  case 257:  // i32x4.relaxed_trunc_f32x4_s
     for (int i = 0; i < 4; i++)
       r.i32[i] = truncSatI32F32S(a->f32[i]);
     break;
   case 249:  // i32x4.trunc_sat_f32x4_u
+  case 258:  // i32x4.relaxed_trunc_f32x4_u
     for (int i = 0; i < 4; i++)
       r.u32[i] = truncSatI32F32U(a->f32[i]);
     break;
@@ -321,12 +325,14 @@ void rivr_wasm_simd_unop(uint32_t subop, V128* dst, const V128* a) {
       r.f32[i] = (float)a->u32[i];
     break;
   case 252:  // i32x4.trunc_sat_f64x2_s_zero
+  case 259:  // i32x4.relaxed_trunc_f64x2_s_zero
     r.i32[0] = truncSatI32F64S(a->f64[0]);
     r.i32[1] = truncSatI32F64S(a->f64[1]);
     r.u32[2] = 0;
     r.u32[3] = 0;
     break;
   case 253:  // i32x4.trunc_sat_f64x2_u_zero
+  case 260:  // i32x4.relaxed_trunc_f64x2_u_zero
     r.u32[0] = truncSatI32F64U(a->f64[0]);
     r.u32[1] = truncSatI32F64U(a->f64[1]);
     r.u32[2] = 0;
@@ -348,7 +354,8 @@ void rivr_wasm_simd_unop(uint32_t subop, V128* dst, const V128* a) {
 void rivr_wasm_simd_binop(uint32_t subop, V128* dst, const V128* a, const V128* b) {
   V128 r;
   switch (subop) {
-  case 14:  // i8x16.swizzle
+  case 14:   // i8x16.swizzle
+  case 256:  // i8x16.relaxed_swizzle
     for (int i = 0; i < 16; i++)
       r.u8[i] = b->u8[i] < 16 ? a->u8[b->u8[i]] : 0;
     break;
@@ -609,6 +616,7 @@ void rivr_wasm_simd_binop(uint32_t subop, V128* dst, const V128* a, const V128* 
 
   // i16x8 q15mulr, narrow, add, sub, mul, min, max, avgr, extmul
   case 130:  // i16x8.q15mulr_sat_s
+  case 273:  // i16x8.relaxed_q15mulr_s
     for (int i = 0; i < 8; i++)
       r.i16[i] = satI16(((int32_t)a->i16[i] * (int32_t)b->i16[i] + 0x4000) >> 15);
     break;
@@ -864,6 +872,29 @@ void rivr_wasm_simd_binop(uint32_t subop, V128* dst, const V128* a, const V128* 
       r.f64[i] = a->f64[i] < b->f64[i] ? b->f64[i] : a->f64[i];
     break;
 
+  // Relaxed SIMD binary ops (269..272, 274)
+  case 269:  // f32x4.relaxed_min
+    for (int i = 0; i < 4; i++)
+      r.f32[i] = a->f32[i] < b->f32[i] ? a->f32[i] : b->f32[i];
+    break;
+  case 270:  // f32x4.relaxed_max
+    for (int i = 0; i < 4; i++)
+      r.f32[i] = a->f32[i] > b->f32[i] ? a->f32[i] : b->f32[i];
+    break;
+  case 271:  // f64x2.relaxed_min
+    for (int i = 0; i < 2; i++)
+      r.f64[i] = a->f64[i] < b->f64[i] ? a->f64[i] : b->f64[i];
+    break;
+  case 272:  // f64x2.relaxed_max
+    for (int i = 0; i < 2; i++)
+      r.f64[i] = a->f64[i] > b->f64[i] ? a->f64[i] : b->f64[i];
+    break;
+  case 274:  // i16x8.relaxed_dot_i8x16_i7x16_s
+    for (int i = 0; i < 8; i++)
+      r.i16[i] = (int16_t)((int32_t)a->i8[2 * i] * (int32_t)b->i8[2 * i] +
+                           (int32_t)a->i8[2 * i + 1] * (int32_t)b->i8[2 * i + 1]);
+    break;
+
   default: break;
   }
   *dst = r;
@@ -871,9 +902,53 @@ void rivr_wasm_simd_binop(uint32_t subop, V128* dst, const V128* a, const V128* 
 
 void rivr_wasm_simd_ternop(uint32_t subop, V128* dst, const V128* a, const V128* b, const V128* c) {
   V128 r;
-  if (subop == 82) {  // v128.bitselect
+  switch (subop) {
+  case 82:  // v128.bitselect
     r.u64[0] = (a->u64[0] & c->u64[0]) | (b->u64[0] & ~c->u64[0]);
     r.u64[1] = (a->u64[1] & c->u64[1]) | (b->u64[1] & ~c->u64[1]);
+    break;
+  case 261:  // f32x4.relaxed_madd
+    for (int i = 0; i < 4; i++)
+      r.f32[i] = std::fmaf(a->f32[i], b->f32[i], c->f32[i]);
+    break;
+  case 262:  // f32x4.relaxed_nmadd
+    for (int i = 0; i < 4; i++)
+      r.f32[i] = std::fmaf(-a->f32[i], b->f32[i], c->f32[i]);
+    break;
+  case 263:  // f64x2.relaxed_madd
+    for (int i = 0; i < 2; i++)
+      r.f64[i] = std::fma(a->f64[i], b->f64[i], c->f64[i]);
+    break;
+  case 264:  // f64x2.relaxed_nmadd
+    for (int i = 0; i < 2; i++)
+      r.f64[i] = std::fma(-a->f64[i], b->f64[i], c->f64[i]);
+    break;
+  case 265:  // i8x16.relaxed_laneselect
+    for (int i = 0; i < 16; i++)
+      r.u8[i] = (c->i8[i] < 0) ? a->u8[i] : b->u8[i];
+    break;
+  case 266:  // i16x8.relaxed_laneselect
+    for (int i = 0; i < 8; i++)
+      r.u16[i] = (c->i16[i] < 0) ? a->u16[i] : b->u16[i];
+    break;
+  case 267:  // i32x4.relaxed_laneselect
+    for (int i = 0; i < 4; i++)
+      r.u32[i] = (c->i32[i] < 0) ? a->u32[i] : b->u32[i];
+    break;
+  case 268:  // i64x2.relaxed_laneselect
+    for (int i = 0; i < 2; i++)
+      r.u64[i] = (c->i64[i] < 0) ? a->u64[i] : b->u64[i];
+    break;
+  case 275:  // i32x4.relaxed_dot_i8x16_i7x16_add_s
+    for (int i = 0; i < 4; i++) {
+      int32_t sum = (int32_t)a->i8[4 * i] * (int32_t)b->i8[4 * i] +
+                    (int32_t)a->i8[4 * i + 1] * (int32_t)b->i8[4 * i + 1] +
+                    (int32_t)a->i8[4 * i + 2] * (int32_t)b->i8[4 * i + 2] +
+                    (int32_t)a->i8[4 * i + 3] * (int32_t)b->i8[4 * i + 3];
+      r.u32[i] = c->u32[i] + (uint32_t)sum;
+    }
+    break;
+  default: break;
   }
   *dst = r;
 }
@@ -1017,99 +1092,99 @@ uint64_t rivr_wasm_simd_to_scalar(uint32_t subop, const V128* a) {
   }
 }
 
-void rivr_wasm_simd_load_ext(WasmCtx* ctx, uint32_t subop, uint64_t addr, V128* dst) {
+void rivr_wasm_simd_load_ext(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint64_t addr, V128* dst) {
   V128 r;
   switch (subop) {
-  case 0:  // v128.load
-    checkMemBounds(ctx, addr, 16);
-    std::memcpy(r.u8, ctx->memBase + addr, 16);
+  case 0: {  // v128.load
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 16);
+    std::memcpy(r.u8, ptr, 16);
     break;
+  }
   case 1: {  // v128.load8x8_s
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     int8_t tmp[8];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 8; i++)
       r.i16[i] = (int16_t)tmp[i];
     break;
   }
   case 2: {  // v128.load8x8_u
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     uint8_t tmp[8];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 8; i++)
       r.u16[i] = (uint16_t)tmp[i];
     break;
   }
   case 3: {  // v128.load16x4_s
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     int16_t tmp[4];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 4; i++)
       r.i32[i] = (int32_t)tmp[i];
     break;
   }
   case 4: {  // v128.load16x4_u
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     uint16_t tmp[4];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 4; i++)
       r.u32[i] = (uint32_t)tmp[i];
     break;
   }
   case 5: {  // v128.load32x2_s
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     int32_t tmp[2];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 2; i++)
       r.i64[i] = (int64_t)tmp[i];
     break;
   }
   case 6: {  // v128.load32x2_u
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     uint32_t tmp[2];
-    std::memcpy(tmp, ctx->memBase + addr, 8);
+    std::memcpy(tmp, ptr, 8);
     for (int i = 0; i < 2; i++)
       r.u64[i] = (uint64_t)tmp[i];
     break;
   }
   case 7: {  // v128.load8_splat
-    checkMemBounds(ctx, addr, 1);
-    uint8_t v = ctx->memBase[addr];
-    std::memset(r.u8, v, 16);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 1);
+    std::memset(r.u8, *ptr, 16);
     break;
   }
   case 8: {  // v128.load16_splat
-    checkMemBounds(ctx, addr, 2);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 2);
     uint16_t v = 0;
-    std::memcpy(&v, ctx->memBase + addr, 2);
+    std::memcpy(&v, ptr, 2);
     for (int i = 0; i < 8; i++)
       r.u16[i] = v;
     break;
   }
   case 9: {  // v128.load32_splat
-    checkMemBounds(ctx, addr, 4);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 4);
     uint32_t v = 0;
-    std::memcpy(&v, ctx->memBase + addr, 4);
+    std::memcpy(&v, ptr, 4);
     for (int i = 0; i < 4; i++)
       r.u32[i] = v;
     break;
   }
   case 10: {  // v128.load64_splat
-    checkMemBounds(ctx, addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     uint64_t v = 0;
-    std::memcpy(&v, ctx->memBase + addr, 8);
+    std::memcpy(&v, ptr, 8);
     r.u64[0] = v;
     r.u64[1] = v;
     break;
   }
   case 92: {  // v128.load32_zero
-    checkMemBounds(ctx, addr, 4);
-    std::memcpy(&r.u32[0], ctx->memBase + addr, 4);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 4);
+    std::memcpy(&r.u32[0], ptr, 4);
     break;
   }
   case 93: {  // v128.load64_zero
-    checkMemBounds(ctx, addr, 8);
-    std::memcpy(&r.u64[0], ctx->memBase + addr, 8);
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
+    std::memcpy(&r.u64[0], ptr, 8);
     break;
   }
   default: rivr_wasm_trap(ctx, TRAP_UNREACHABLE); break;
@@ -1117,56 +1192,66 @@ void rivr_wasm_simd_load_ext(WasmCtx* ctx, uint32_t subop, uint64_t addr, V128* 
   *dst = r;
 }
 
-void rivr_wasm_simd_load_lane(WasmCtx* ctx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane, V128* dst) {
+void rivr_wasm_simd_load_lane(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint64_t addr, const V128* src,
+                              uint32_t lane, V128* dst) {
   V128 r = *src;
   switch (subop) {
-  case 84:  // v128.load8_lane
-    checkMemBounds(ctx, addr, 1);
+  case 84: {  // v128.load8_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 1);
     if (lane < 16)
-      r.u8[lane] = ctx->memBase[addr];
+      r.u8[lane] = *ptr;
     break;
-  case 85:  // v128.load16_lane
-    checkMemBounds(ctx, addr, 2);
+  }
+  case 85: {  // v128.load16_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 2);
     if (lane < 8)
-      std::memcpy(&r.u16[lane], ctx->memBase + addr, 2);
+      std::memcpy(&r.u16[lane], ptr, 2);
     break;
-  case 86:  // v128.load32_lane
-    checkMemBounds(ctx, addr, 4);
+  }
+  case 86: {  // v128.load32_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 4);
     if (lane < 4)
-      std::memcpy(&r.u32[lane], ctx->memBase + addr, 4);
+      std::memcpy(&r.u32[lane], ptr, 4);
     break;
-  case 87:  // v128.load64_lane
-    checkMemBounds(ctx, addr, 8);
+  }
+  case 87: {  // v128.load64_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     if (lane < 2)
-      std::memcpy(&r.u64[lane], ctx->memBase + addr, 8);
+      std::memcpy(&r.u64[lane], ptr, 8);
     break;
+  }
   default: rivr_wasm_trap(ctx, TRAP_UNREACHABLE); break;
   }
   *dst = r;
 }
 
-void rivr_wasm_simd_store_lane(WasmCtx* ctx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane) {
+void rivr_wasm_simd_store_lane(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint64_t addr, const V128* src,
+                               uint32_t lane) {
   switch (subop) {
-  case 88:  // v128.store8_lane
-    checkMemBounds(ctx, addr, 1);
+  case 88: {  // v128.store8_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 1);
     if (lane < 16)
-      ctx->memBase[addr] = src->u8[lane];
+      *ptr = src->u8[lane];
     break;
-  case 89:  // v128.store16_lane
-    checkMemBounds(ctx, addr, 2);
+  }
+  case 89: {  // v128.store16_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 2);
     if (lane < 8)
-      std::memcpy(ctx->memBase + addr, &src->u16[lane], 2);
+      std::memcpy(ptr, &src->u16[lane], 2);
     break;
-  case 90:  // v128.store32_lane
-    checkMemBounds(ctx, addr, 4);
+  }
+  case 90: {  // v128.store32_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 4);
     if (lane < 4)
-      std::memcpy(ctx->memBase + addr, &src->u32[lane], 4);
+      std::memcpy(ptr, &src->u32[lane], 4);
     break;
-  case 91:  // v128.store64_lane
-    checkMemBounds(ctx, addr, 8);
+  }
+  case 91: {  // v128.store64_lane
+    uint8_t* ptr = checkMemBounds(ctx, memIdx, addr, 8);
     if (lane < 2)
-      std::memcpy(ctx->memBase + addr, &src->u64[lane], 8);
+      std::memcpy(ptr, &src->u64[lane], 8);
     break;
+  }
   default: rivr_wasm_trap(ctx, TRAP_UNREACHABLE); break;
   }
 }

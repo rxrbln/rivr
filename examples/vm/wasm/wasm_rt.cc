@@ -1,8 +1,9 @@
-// rivr - WebAssembly 2.0 + SIMD + Threads runtime
+// rivr - WebAssembly 2.0/3.0 + SIMD + Threads + EH + Memory64 runtime
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "wasm.h"
+#include "vm_jit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -38,6 +39,9 @@ const char* trapMessage(int32_t code) {
   case TRAP_HOST_ERROR: return "wasm trap: host function error";
   case TRAP_UNALIGNED_ATOMIC: return "wasm trap: unaligned atomic";
   case TRAP_OOB_TABLE: return "wasm trap: out of bounds table access";
+  case TRAP_STACK_OVERFLOW: return "wasm trap: call stack exhausted";
+  case TRAP_EXCEPTION: return "wasm trap: uncaught exception";
+  case TRAP_NULL_EXN: return "wasm trap: null exception reference";
   default: return "wasm trap";
   }
 }
@@ -50,6 +54,7 @@ struct TrapFrame {
 };
 
 thread_local TrapFrame* gTrapFrame = nullptr;
+thread_local ExnFrame* gExnFrame = nullptr;
 
 // Helper for reading extended constant expressions in Instance::evalConstExpr.
 struct ConstReader {
@@ -157,7 +162,7 @@ Memory::~Memory() {
   }
 }
 
-bool Memory::init(uint32_t initialPages, uint32_t maxPages, bool hasMax, bool shared) {
+bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool shared, bool is64) {
   std::lock_guard<std::mutex> lk(_mu);
   if (_base) {
 #ifdef RIVR_WASM_HAS_MMAP
@@ -172,8 +177,9 @@ bool Memory::init(uint32_t initialPages, uint32_t maxPages, bool hasMax, bool sh
     _reservedBytes = 0;
   }
 
-  uint32_t effMax = hasMax ? maxPages : MAX_PAGES;
-  if (initialPages > MAX_PAGES || effMax > MAX_PAGES || initialPages > effMax)
+  uint64_t cap = is64 ? MAX_PAGES_64 : MAX_PAGES;
+  uint64_t effMax = hasMax ? maxPages : cap;
+  if (initialPages > cap || effMax > cap || initialPages > effMax)
     return false;
   if (shared && !hasMax)
     return false;
@@ -181,6 +187,7 @@ bool Memory::init(uint32_t initialPages, uint32_t maxPages, bool hasMax, bool sh
   _maxPages = effMax;
   _hasMax = hasMax;
   _shared = shared;
+  _is64 = is64;
 
   if (shared) {
     _waiters = std::make_unique<WaitState>();
@@ -211,22 +218,23 @@ bool Memory::init(uint32_t initialPages, uint32_t maxPages, bool hasMax, bool sh
   return true;
 }
 
-int32_t Memory::grow(uint32_t delta) {
+int64_t Memory::grow(uint64_t delta) {
   std::vector<GrowCallback> cbs;
   uint8_t* newBase = nullptr;
   size_t newBytes = 0;
-  uint32_t prevPages = 0;
+  uint64_t prevPages = 0;
   bool shared = false;
 
   {
     std::lock_guard<std::mutex> lk(_mu);
+    uint64_t cap = _is64 ? MAX_PAGES_64 : MAX_PAGES;
     prevPages = _pages.load(std::memory_order_relaxed);
     if (delta == 0)
-      return (int32_t)prevPages;
-    if (delta > _maxPages || prevPages > _maxPages - delta || prevPages + delta > MAX_PAGES)
+      return (int64_t)prevPages;
+    if (delta > _maxPages || prevPages > _maxPages - delta || prevPages + delta > cap)
       return -1;
 
-    uint32_t nextPages = prevPages + delta;
+    uint64_t nextPages = prevPages + delta;
     newBytes = (size_t)nextPages * PAGE_SIZE;
     if (_shared) {
       // Shared memory reserves maxPages upfront so _base never relocates.
@@ -247,7 +255,7 @@ int32_t Memory::grow(uint32_t delta) {
   for (const auto& cb : cbs)
     if (cb)
       cb(newBase, newBytes, shared);
-  return (int32_t)prevPages;
+  return (int64_t)prevPages;
 }
 
 void Memory::addGrowCallback(GrowCallback cb) {
@@ -500,7 +508,7 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
     }
     case 0xD0: {  // ref.null
       uint8_t rt = 0;
-      if (!r.readByte(rt) || (rt != 0x70 && rt != 0x6F))
+      if (!r.readByte(rt) || (rt != 0x70 && rt != 0x6F && rt != 0x69))
         return fail("bad ref.null in const expr");
       st.push_back(Val::zeroOf((ValType)rt));
       break;
@@ -586,12 +594,16 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   _mems.clear();
   _tables.clear();
   _globals.clear();
+  _tags.clear();
   _globalPtrs.clear();
+  _memViews.clear();
   _tableViews.clear();
   _hostFuncs.clear();
   _dataDropped.clear();
   _elemDropped.clear();
   _elemValues.clear();
+  _exnArena.clear();
+  _lastExn.reset();
 
   // 1. Resolve imports.
   for (const Import& imp : _mod->imports) {
@@ -623,6 +635,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       const auto& mem = it->second;
       if (mem->isShared() != imp.memLimits.shared)
         return fail("memory import shared flag mismatch: " + key);
+      if (mem->is64() != imp.memLimits.is64)
+        return fail("memory import address type mismatch: " + key);
       if (mem->pages() < imp.memLimits.min)
         return fail("memory import too small: " + key);
       if (imp.memLimits.hasMax && (!mem->hasMax() || mem->maxPages() > imp.memLimits.max))
@@ -640,6 +654,17 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       _globals.push_back(g);
       break;
     }
+    case 4: {  // tag
+      auto it = imports.tags.find(key);
+      if (it == imports.tags.end() || !it->second)
+        return fail("missing tag import: " + key);
+      if (imp.typeIdx >= _mod->types.size())
+        return fail("invalid tag import type: " + key);
+      if (it->second->type.params != _mod->types[imp.typeIdx].params)
+        return fail("tag import type mismatch: " + key);
+      _tags.push_back(it->second);
+      break;
+    }
     default: return fail("unknown import kind");
     }
   }
@@ -647,14 +672,15 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   // 2. Allocate defined memories.
   for (const MemDef& md : _mod->memories) {
     auto m = std::make_shared<Memory>();
-    if (!m->init(md.limits.min, md.limits.max, md.limits.hasMax, md.limits.shared))
+    if (!m->init(md.limits.min, md.limits.max, md.limits.hasMax, md.limits.shared, md.limits.is64))
       return fail("failed to initialize wasm memory");
     _mems.push_back(std::move(m));
   }
 
   // 3. Allocate defined tables.
   for (const TableDef& td : _mod->tables)
-    _tables.push_back(std::make_shared<Table>(td.elemType, td.limits.min, td.limits.max, td.limits.hasMax));
+    _tables.push_back(std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max,
+                                              td.limits.hasMax));
 
   // 4. Initialize defined globals.
   for (const GlobalDef& gd : _mod->globals) {
@@ -662,6 +688,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     if (!evalConstExpr(gd.init, gd.type, initVal, outError))
       return false;
     _globals.push_back(std::make_shared<Global>(gd.type, gd.mut_, initVal));
+  }
+
+  // 4b. Allocate defined exception tags.
+  for (uint32_t tidx : _mod->tags) {
+    FuncType ft = tidx < _mod->types.size() ? _mod->types[tidx] : FuncType{};
+    _tags.push_back(std::make_shared<Tag>(std::move(ft)));
   }
 
   // 5. Evaluate element segments and apply active ones.
@@ -710,11 +742,15 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   for (size_t i = 0; i < _mod->datas.size(); i++) {
     const DataSeg& seg = _mod->datas[i];
     if (seg.mode == 0) {  // active
+      if (seg.memIdx >= _mems.size() || !_mems[seg.memIdx])
+        return fail("data segment out of bounds");
+      bool is64 = _mems[seg.memIdx]->is64();
       Val offVal;
-      if (!evalConstExpr(seg.offset, ValType::I32, offVal, outError))
+      if (!evalConstExpr(seg.offset, is64 ? ValType::I64 : ValType::I32, offVal, outError))
         return false;
-      uint32_t off = (uint32_t)offVal.u.i32;
-      if (seg.memIdx >= _mems.size() || (uint64_t)off + seg.bytes.size() > _mems[seg.memIdx]->byteSize())
+      uint64_t off = is64 ? (uint64_t)offVal.u.i64 : (uint64_t)(uint32_t)offVal.u.i32;
+      size_t memSz = _mems[seg.memIdx]->byteSize();
+      if (off > memSz || memSz - off < seg.bytes.size())
         return fail("data segment out of bounds");
       if (!seg.bytes.empty())
         std::memcpy(_mems[seg.memIdx]->data() + off, seg.bytes.data(), seg.bytes.size());
@@ -723,8 +759,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // 7. Allocate marshaling buffers and sync WasmCtx.
-  size_t argSlots = std::max<size_t>(64, (size_t)_compiled->maxParams * 2);
-  size_t retSlots = std::max<size_t>(64, (size_t)_compiled->maxResults * 2);
+  size_t maxTagParams = 0;
+  for (const auto& t : _tags)
+    if (t && t->type.params.size() > maxTagParams)
+      maxTagParams = t->type.params.size();
+  size_t argSlots = std::max<size_t>(64, std::max((size_t)_compiled->maxParams, maxTagParams + 1) * 2);
+  size_t retSlots = std::max<size_t>(64, std::max((size_t)_compiled->maxResults, maxTagParams + 1) * 2);
   _argBuf.assign(argSlots, 0);
   _retBuf.assign(retSlots, 0);
   syncCtx();
@@ -755,6 +795,12 @@ void Instance::syncCtx() {
   for (size_t i = 0; i < _globals.size(); i++)
     _globalPtrs[i] = _globals[i] ? _globals[i]->storage : nullptr;
 
+  _memViews.resize(_mems.size());
+  for (size_t i = 0; i < _mems.size(); i++) {
+    _memViews[i].base = _mems[i] ? _mems[i]->data() : nullptr;
+    _memViews[i].size = _mems[i] ? _mems[i]->byteSize() : 0;
+  }
+
   _tableViews.resize(_tables.size());
   for (size_t i = 0; i < _tables.size(); i++) {
     _tableViews[i].entries = _tables[i] ? _tables[i]->data() : nullptr;
@@ -773,18 +819,25 @@ void Instance::syncCtx() {
   _ctx.inst = this;
   _ctx.fnCanonTypes = (_compiled && !_compiled->fnCanonTypes.empty()) ? _compiled->fnCanonTypes.data() : nullptr;
   _ctx.numFuncs = _compiled ? (uint32_t)_compiled->jitFns.size() : 0;
+  _ctx.numMems = (uint32_t)_memViews.size();
+  _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
+  _ctx.stackLimit = vmGetStackLimit();
 }
 
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes) {
   TrapFrame frame;
   frame.prev = gTrapFrame;
   gTrapFrame = &frame;
+  ExnFrame* volatile savedExn = gExnFrame;
+  gExnFrame = nullptr;
   int code = setjmp(frame.env);
   if (code != 0) {
+    gExnFrame = savedExn;
     gTrapFrame = frame.prev;
     return _ctx.trap ? _ctx.trap : code;
   }
   entry(&_ctx, rawArgs, rawRes);
+  gExnFrame = savedExn;
   gTrapFrame = frame.prev;
   return 0;
 }
@@ -854,22 +907,23 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
   return true;
 }
 
-int32_t Instance::growMemory(uint32_t delta) {
-  if (_mems.empty() || !_mems[0])
+int64_t Instance::growMemory(uint32_t memIdx, uint64_t delta) {
+  if (memIdx >= _mems.size() || !_mems[memIdx])
     return -1;
-  int32_t prev = _mems[0]->grow(delta);
+  int64_t prev = _mems[memIdx]->grow(delta);
   syncCtx();
   return prev;
 }
 
-void Instance::memInit(uint32_t dataIdx, uint32_t dst, uint32_t src, uint32_t len) {
-  if (_mems.empty() || !_mems[0] || dataIdx >= _mod->datas.size())
+void Instance::memInit(uint32_t dataIdx, uint32_t memIdx, uint64_t dst, uint32_t src, uint32_t len) {
+  if (memIdx >= _mems.size() || !_mems[memIdx] || dataIdx >= _mod->datas.size())
     rivr_wasm_trap(&_ctx, TRAP_OOB_MEM);
   size_t segLen = _dataDropped[dataIdx] ? 0 : _mod->datas[dataIdx].bytes.size();
-  if ((uint64_t)src + len > segLen || (uint64_t)dst + len > _mems[0]->byteSize())
+  size_t memSz = _mems[memIdx]->byteSize();
+  if ((uint64_t)src + len > segLen || dst > memSz || memSz - dst < len)
     rivr_wasm_trap(&_ctx, TRAP_OOB_MEM);
   if (len > 0)
-    std::memcpy(_mems[0]->data() + dst, _mod->datas[dataIdx].bytes.data() + src, len);
+    std::memcpy(_mems[memIdx]->data() + dst, _mod->datas[dataIdx].bytes.data() + src, len);
 }
 
 void Instance::dataDrop(uint32_t dataIdx) {
@@ -959,17 +1013,104 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
   syncCtx();
 }
 
+void Instance::throwTag(uint32_t tagIdx) {
+  if (tagIdx >= _tags.size() || !_tags[tagIdx])
+    rivr_wasm_trap(&_ctx, TRAP_UNREACHABLE);
+  const auto& tag = _tags[tagIdx];
+  auto ex = std::make_shared<WasmException>();
+  ex->tag = tag;
+  size_t n = tag->type.params.size();
+  ex->payload.resize(n);
+  for (size_t i = 0; i < n; i++) {
+    ValType t = tag->type.params[i];
+    ex->payload[i].type = t;
+    if (t == ValType::V128)
+      std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
+    else if (t == ValType::I32)
+      ex->payload[i].u.raw = (uint32_t)_argBuf[2 * i];
+    else
+      ex->payload[i].u.raw = _argBuf[2 * i];
+  }
+  _exnArena.push_back(ex);
+  _lastExn = ex;
+  if (gExnFrame != nullptr) {
+    ExnFrame* f = gExnFrame;
+    gExnFrame = f->prev;
+    f->caughtExn = ex.get();
+    longjmp(f->env, TRAP_EXCEPTION);
+  }
+  rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
+}
+
+void Instance::throwRef(uint64_t exnRef) {
+  if (exnRef == REF_NULL || exnRef == 0)
+    rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
+  auto* ex = reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef));
+  std::shared_ptr<WasmException> held;
+  for (auto it = _exnArena.rbegin(); it != _exnArena.rend(); ++it) {
+    if (it->get() == ex) {
+      held = *it;
+      break;
+    }
+  }
+  if (!held) {
+    held = std::make_shared<WasmException>(*ex);
+    _exnArena.push_back(held);
+    ex = held.get();
+  }
+  _lastExn = held;
+  if (gExnFrame != nullptr) {
+    ExnFrame* f = gExnFrame;
+    gExnFrame = f->prev;
+    f->caughtExn = ex;
+    longjmp(f->env, TRAP_EXCEPTION);
+  }
+  rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
+}
+
+uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {
+  if (!frame || !frame->caughtExn)
+    return 0;
+  auto* ex = static_cast<WasmException*>(frame->caughtExn);
+  if (tagIdx >= 0) {
+    if ((size_t)tagIdx >= _tags.size() || !_tags[tagIdx] || !ex->tag || ex->tag.get() != _tags[tagIdx].get())
+      return 0;
+  }
+  size_t nPayload = (tagIdx >= 0) ? ex->payload.size() : 0;
+  size_t needSlots = (nPayload + (withRef ? 1 : 0)) * 2;
+  if (_retBuf.size() < needSlots) {
+    _retBuf.resize(needSlots, 0);
+    _ctx.retBuf = _retBuf.data();
+  }
+  for (size_t k = 0; k < nPayload; k++) {
+    if (ex->payload[k].type == ValType::V128) {
+      std::memcpy(&_retBuf[2 * k], &ex->payload[k].v128, 16);
+    } else {
+      _retBuf[2 * k] = ex->payload[k].u.raw;
+      _retBuf[2 * k + 1] = 0;
+    }
+  }
+  if (withRef != 0) {
+    _retBuf[2 * nPayload] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ex));
+    _retBuf[2 * nPayload + 1] = 0;
+  }
+  _lastExn.reset();
+  return 1;
+}
+
 // ============================================================================
 // C-callable runtime helpers invoked by JIT-compiled Wasm code
 // ============================================================================
 
 namespace {
 
-inline void checkAtomicBounds(WasmCtx* ctx, uint64_t addr, uint32_t sz) {
+inline uint8_t* checkAtomicBounds(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint32_t sz) {
   if (sz == 0 || (sz & (sz - 1)) != 0 || (addr & (sz - 1)) != 0)
     rivr_wasm_trap(ctx, TRAP_UNALIGNED_ATOMIC);
-  if (!ctx || !ctx->memBase || addr > ctx->memSize || ctx->memSize - addr < sz)
+  if (!ctx || memIdx >= ctx->numMems || !ctx->mems[memIdx].base || addr > ctx->mems[memIdx].size ||
+      ctx->mems[memIdx].size - addr < sz)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
+  return ctx->mems[memIdx].base + addr;
 }
 
 template <typename T>
@@ -1008,26 +1149,33 @@ void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
   std::abort();
 }
 
-int32_t rivr_wasm_mem_grow(WasmCtx* ctx, uint32_t delta) {
-  return ctx->inst->growMemory(delta);
+int64_t rivr_wasm_mem_grow(WasmCtx* ctx, uint32_t memIdx, uint64_t delta) {
+  return ctx->inst->growMemory(memIdx, delta);
 }
 
-void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dst, uint32_t src, uint32_t len) {
-  if ((uint64_t)dst + len > ctx->memSize || (uint64_t)src + len > ctx->memSize)
+void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dstMem, uint32_t srcMem, uint64_t dst, uint64_t src, uint64_t len) {
+  if (!ctx || dstMem >= ctx->numMems || srcMem >= ctx->numMems)
+    rivr_wasm_trap(ctx, TRAP_OOB_MEM);
+  const MemView& dm = ctx->mems[dstMem];
+  const MemView& sm = ctx->mems[srcMem];
+  if (dst > dm.size || dm.size - dst < len || src > sm.size || sm.size - src < len)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
   if (len)
-    std::memmove(ctx->memBase + dst, ctx->memBase + src, len);
+    std::memmove(dm.base + dst, sm.base + src, (size_t)len);
 }
 
-void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t dst, uint32_t val, uint32_t len) {
-  if ((uint64_t)dst + len > ctx->memSize)
+void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t memIdx, uint64_t dst, uint32_t val, uint64_t len) {
+  if (!ctx || memIdx >= ctx->numMems)
+    rivr_wasm_trap(ctx, TRAP_OOB_MEM);
+  const MemView& m = ctx->mems[memIdx];
+  if (dst > m.size || m.size - dst < len)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
   if (len)
-    std::memset(ctx->memBase + dst, (int)(val & 0xFFu), len);
+    std::memset(m.base + dst, (int)(val & 0xFFu), (size_t)len);
 }
 
-void rivr_wasm_mem_init(WasmCtx* ctx, uint32_t dataIdx, uint32_t dst, uint32_t src, uint32_t len) {
-  ctx->inst->memInit(dataIdx, dst, src, len);
+void rivr_wasm_mem_init(WasmCtx* ctx, uint32_t dataIdx, uint32_t memIdx, uint64_t dst, uint32_t src, uint32_t len) {
+  ctx->inst->memInit(dataIdx, memIdx, dst, src, len);
 }
 
 void rivr_wasm_data_drop(WasmCtx* ctx, uint32_t dataIdx) {
@@ -1084,27 +1232,67 @@ float rivr_wasm_f32_nearest(float x) {
   return std::copysign(t, x);
 }
 
+// Exception handling (Wasm 3.0 try_table / throw / throw_ref)
+
+void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
+  (void)ctx;
+  frame->prev = gExnFrame;
+  frame->caughtExn = nullptr;
+  gExnFrame = frame;
+}
+
+void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
+  (void)ctx;
+  if (gExnFrame == frame)
+    gExnFrame = frame->prev;
+}
+
+void rivr_wasm_throw(WasmCtx* ctx, uint32_t tagIdx) {
+  ctx->inst->throwTag(tagIdx);
+}
+
+void rivr_wasm_throw_ref(WasmCtx* ctx, uint64_t exnRef) {
+  ctx->inst->throwRef(exnRef);
+}
+
+uint64_t rivr_wasm_exn_match(WasmCtx* ctx, ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {
+  return ctx->inst->matchException(frame, tagIdx, withRef);
+}
+
+void rivr_wasm_exn_rethrow(WasmCtx* ctx, ExnFrame* frame) {
+  void* ex = frame ? frame->caughtExn : nullptr;
+  if (!ex)
+    rivr_wasm_trap(ctx, TRAP_NULL_EXN);
+  if (gExnFrame != nullptr) {
+    ExnFrame* f = gExnFrame;
+    gExnFrame = f->prev;
+    f->caughtExn = ex;
+    longjmp(f->env, TRAP_EXCEPTION);
+  }
+  rivr_wasm_trap(ctx, TRAP_EXCEPTION);
+}
+
 // Threads / Atomics
 
-uint32_t rivr_wasm_atomic_notify(WasmCtx* ctx, uint64_t addr, uint32_t count) {
-  checkAtomicBounds(ctx, addr, 4);
-  auto mem = ctx->inst->memory(0);
+uint32_t rivr_wasm_atomic_notify(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint32_t count) {
+  checkAtomicBounds(ctx, memIdx, addr, 4);
+  auto mem = ctx->inst->memory(memIdx);
   if (!mem || !mem->isShared())
     return 0;
   return mem->atomicNotify(addr, count);
 }
 
-int32_t rivr_wasm_atomic_wait32(WasmCtx* ctx, uint64_t addr, int32_t expected, int64_t timeoutNs) {
-  checkAtomicBounds(ctx, addr, 4);
-  auto mem = ctx->inst->memory(0);
+int32_t rivr_wasm_atomic_wait32(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, int32_t expected, int64_t timeoutNs) {
+  checkAtomicBounds(ctx, memIdx, addr, 4);
+  auto mem = ctx->inst->memory(memIdx);
   if (!mem || !mem->isShared())
     rivr_wasm_trap(ctx, TRAP_HOST_ERROR);
   return mem->atomicWait32(addr, expected, timeoutNs);
 }
 
-int32_t rivr_wasm_atomic_wait64(WasmCtx* ctx, uint64_t addr, int64_t expected, int64_t timeoutNs) {
-  checkAtomicBounds(ctx, addr, 8);
-  auto mem = ctx->inst->memory(0);
+int32_t rivr_wasm_atomic_wait64(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, int64_t expected, int64_t timeoutNs) {
+  checkAtomicBounds(ctx, memIdx, addr, 8);
+  auto mem = ctx->inst->memory(memIdx);
   if (!mem || !mem->isShared())
     rivr_wasm_trap(ctx, TRAP_HOST_ERROR);
   return mem->atomicWait64(addr, expected, timeoutNs);
@@ -1114,9 +1302,8 @@ void rivr_wasm_atomic_fence() {
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
-uint64_t rivr_wasm_atomic_load(WasmCtx* ctx, uint64_t addr, uint32_t sz) {
-  checkAtomicBounds(ctx, addr, sz);
-  uint8_t* ptr = ctx->memBase + addr;
+uint64_t rivr_wasm_atomic_load(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint32_t sz) {
+  uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: return __atomic_load_n(reinterpret_cast<const uint8_t*>(ptr), __ATOMIC_SEQ_CST);
   case 2: return __atomic_load_n(reinterpret_cast<const uint16_t*>(ptr), __ATOMIC_SEQ_CST);
@@ -1126,9 +1313,8 @@ uint64_t rivr_wasm_atomic_load(WasmCtx* ctx, uint64_t addr, uint32_t sz) {
   }
 }
 
-void rivr_wasm_atomic_store(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_t sz) {
-  checkAtomicBounds(ctx, addr, sz);
-  uint8_t* ptr = ctx->memBase + addr;
+void rivr_wasm_atomic_store(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint64_t val, uint32_t sz) {
+  uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: __atomic_store_n(reinterpret_cast<uint8_t*>(ptr), (uint8_t)val, __ATOMIC_SEQ_CST); break;
   case 2: __atomic_store_n(reinterpret_cast<uint16_t*>(ptr), (uint16_t)val, __ATOMIC_SEQ_CST); break;
@@ -1141,11 +1327,10 @@ void rivr_wasm_atomic_store(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_t 
 // opSz encoding: (opKind << 4) | byteSize
 //   opKind: 0=add, 1=sub, 2=and, 3=or, 4=xor, 5=xchg
 //   byteSize: 1, 2, 4, or 8
-uint64_t rivr_wasm_atomic_rmw(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_t opSz) {
+uint64_t rivr_wasm_atomic_rmw(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint64_t val, uint32_t opSz) {
   uint32_t opKind = opSz >> 4;
   uint32_t sz = opSz & 0xFu;
-  checkAtomicBounds(ctx, addr, sz);
-  uint8_t* ptr = ctx->memBase + addr;
+  uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: return doAtomicRmw<uint8_t>(ptr, val, opKind);
   case 2: return doAtomicRmw<uint16_t>(ptr, val, opKind);
@@ -1155,9 +1340,9 @@ uint64_t rivr_wasm_atomic_rmw(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_
   }
 }
 
-uint64_t rivr_wasm_atomic_cmpxchg(WasmCtx* ctx, uint64_t addr, uint64_t expected, uint64_t rep, uint32_t sz) {
-  checkAtomicBounds(ctx, addr, sz);
-  uint8_t* ptr = ctx->memBase + addr;
+uint64_t rivr_wasm_atomic_cmpxchg(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uint64_t expected, uint64_t rep,
+                                  uint32_t sz) {
+  uint8_t* ptr = checkAtomicBounds(ctx, memIdx, addr, sz);
   switch (sz) {
   case 1: return doAtomicCmpxchg<uint8_t>(ptr, expected, rep);
   case 2: return doAtomicCmpxchg<uint16_t>(ptr, expected, rep);
