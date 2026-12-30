@@ -980,7 +980,8 @@ struct JSProto {
   u32 nonNumParamMask = 0;
   u32 nonIntParamMask = 0;
   u32 nonNumArrParamMask = 0;
-  bool noHoistObj = false, isIife = false;
+  bool noHoistObj = false, isIife = false, noSpecDeopt = false;
+  u8 deoptCount = 0;
   u32 elideArgsLocal = UINT32_MAX, forwardCtorPropId = UINT32_MAX, derivedThisLocal = UINT32_MAX;
   u64 constUpvalMask = 0, iifeConstUpvalMask = 0;
   std::vector<u32> mappedArgSlots;
@@ -2303,6 +2304,49 @@ struct JSRuntime {
   [[gnu::noinline]] JSVal* globalSlotAddr(u32 idx) { return &globals[idx]; }
   inline u64 jitEpoch() const {
     return jitInvalidEpoch ^ (protoEpoch * 0x9e3779b97f4a7c15ull);
+  }
+  void invalidateProtoAndCallers(JSProto* target) {
+    auto resetOne = [](JSProto* p) {
+      p->jitEntry = nullptr;
+      p->jitFast = nullptr;
+      p->jitFastFixed = false;
+      p->jitGen = nullptr;
+      p->osrEntries.clear();
+      p->jitTried = false;
+      p->jitGenTried = false;
+      p->jitTier = 0;
+      p->icRecompiles = 0;
+      p->icMisses = 0;
+      p->asyncQueued = false;
+      for (auto& pic : p->propICs)
+        pic.icFlags = pic.mega ? 0 : 1;
+      for (auto& cic : p->callICs)
+        cic.icFlags = cic.mega ? 0 : 1;
+    };
+    std::unordered_set<JSProto*> dirty = {target};
+    for (bool chg = true; chg;) {
+      chg = false;
+      for (auto& up : protos) {
+        JSProto* p = up.get();
+        if (dirty.count(p) || !p->jitEntry)
+          continue;
+        bool refs = false;
+        for (const CallIC& cic : p->callICs)
+          for (u8 i = 0; i < cic.count && !refs; i++)
+            if (isTag(cic.targets[i], TAG_FUNC) && dirty.count(asPtr<JSClosure>(cic.targets[i])->proto))
+              refs = true;
+        for (const PropIC& pic : p->propICs)
+          for (u8 i = 0; i < pic.count && !refs; i++)
+            if (isTag(pic.entries[i].cachedVal, TAG_FUNC) && dirty.count(asPtr<JSClosure>(pic.entries[i].cachedVal)->proto))
+              refs = true;
+        if (refs) {
+          dirty.insert(p);
+          chg = true;
+        }
+      }
+    }
+    for (JSProto* p : dirty)
+      resetOne(p);
   }
   void invalidateAllJit() {
     jitInvalidEpoch++;
@@ -31519,7 +31563,21 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
 }
 static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, const JSVal* buf) {
   JSProto* proto = cl->proto;
-  if (!proto->noHoistObj) {
+  bool isIcDeopt = ((pcAndCounts >> 62) & 1u) != 0;
+  if (isIcDeopt) {
+    proto->noSpecDeopt = true;
+    u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
+    if (dc == 1u) {
+      proto->jitEntry = nullptr;
+      proto->jitFast = nullptr;
+      proto->jitFastFixed = false;
+      proto->jitTried = false;
+      proto->jitTier = 0;
+      proto->asyncQueued = false;
+    } else if (dc == 4u) {
+      rt->invalidateProtoAndCallers(proto);
+    }
+  } else if (!proto->noHoistObj) {
     ++rt->jitInvalidEpoch;
     proto->noHoistObj = true;
     proto->jitEntry = nullptr;
@@ -31531,7 +31589,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
   }
   u32 resumePc = (u32)(pcAndCounts & 0xffffffffu);
   u32 nloc = (u32)((pcAndCounts >> 32) & 0xffffu);
-  u32 nstk = (u32)(pcAndCounts >> 48);
+  u32 nstk = (u32)((pcAndCounts >> 48) & 0x3fffu);
   size_t savedTop = rt->vtop;
   size_t need = savedTop + 2 + nloc + nstk + 64;
   if (need > rt->vstack.size())
@@ -51291,7 +51349,11 @@ struct JitLower {
           if (t <= k)
             hasBackedgeTo[t] = 1;
     }
-    Inst* bailBufSlot = specShapeGuard ? mkSlot((jf->nlocals + (u32)stackPtrs.size() + 2u) * 8u) : nullptr;
+    bool canIcDeopt = !inl && !selfIn && !spec && !isGen && !unifiedOsr && osrPc == UINT32_MAX && fixedArity &&
+                      !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
+                      jf->code.size() <= 320u && jf->nlocals <= 32u && stackPtrs.size() <= 32u &&
+                      !anyStackElidedUv && eaCands.empty() && !jf->noSpecDeopt;
+    Inst* bailBufSlot = (specShapeGuard || canIcDeopt) ? mkSlot((jf->nlocals + (u32)stackPtrs.size() + 2u) * 8u) : nullptr;
     for (u32 startPc = 0; startPc < n; startPc++) {
       if (!bbAt[startPc])
         continue;
@@ -51498,11 +51560,18 @@ struct JitLower {
         condBr(f, bChk, ok, bHit, bSlow, 950);
         return me;
       };
-      auto emitSpecShapeCheck = [&](Block*& bl, u32 resumePc) __attribute__((noinline, cold)) {
-        Block *bOk = f->newBlock(nullptr), *bDeopt = f->newBlock(nullptr);
-        Inst* ep = ld(f, bl, kW(f, bl, (i64)(uintptr_t)&rt.shapeGuardEpoch), IT_W, 8, false, TC_EPOCH);
-        condBr(f, bl, binC(f, bl, Op::Eq, ep, (i64)shapeGuardSnap), bOk, bDeopt, 999);
-        u32 nloc = jf->nlocals, nstk = (u32)vst.size();
+      auto canDeoptHere = [&](size_t nVst, const VItem* extraTop = nullptr) -> bool {
+        if (!canIcDeopt || !bailBufSlot)
+          return false;
+        for (size_t i = 0; i < nVst; i++)
+          if (vst[i].elidedClosure || vst[i].eaId >= 0)
+            return false;
+        if (extraTop && (extraTop->elidedClosure || extraTop->eaId >= 0))
+          return false;
+        return true;
+      };
+      auto emitBailoutExit = [&](Block* bDeopt, u32 resumePc, size_t nVst, const VItem* extraTop, bool isIc) __attribute__((noinline, cold)) {
+        u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
         for (u32 i = 0; i < nloc; i++) {
           Inst* lv = nullptr;
           if (numLoc[i]) {
@@ -51516,13 +51585,21 @@ struct JitLower {
           }
           stOff(f, bDeopt, bailBufSlot, (i64)i * 8, lv, 8, TC_GC_STATE);
         }
-        for (u32 i = 0; i < nstk; i++)
+        for (size_t i = 0; i < nVst; i++)
           stOff(f, bDeopt, bailBufSlot, (i64)(nloc + i) * 8, asBoxed(bDeopt, vst[i]), 8, TC_GC_STATE);
+        if (extraTop)
+          stOff(f, bDeopt, bailBufSlot, (i64)(nloc + nVst) * 8, asBoxed(bDeopt, *extraTop), 8, TC_GC_STATE);
         if (needsFastGc && !deferGcFrame && savedGcPrev)
           VmIRBuilder{f}.emitGcFrameUnlink(bDeopt, &rt.gcTop, savedGcPrev, TC_GC_STATE);
-        u64 pcAndCounts = (u64)resumePc | ((u64)nloc << 32) | ((u64)nstk << 48);
+        u64 pcAndCounts = (u64)resumePc | ((u64)nloc << 32) | ((u64)nstk << 48) | (isIc ? (1ULL << 62) : 0ULL);
         Inst* rD = callH(f, bDeopt, getH(H_BAILOUT), {rtA, clA, thisA, kW(f, bDeopt, (i64)pcAndCounts), bailBufSlot});
         VmIRBuilder{f}.ret(bDeopt, rD);
+      };
+      auto emitSpecShapeCheck = [&](Block*& bl, u32 resumePc) __attribute__((noinline, cold)) {
+        Block *bOk = f->newBlock(nullptr), *bDeopt = f->newBlock(nullptr);
+        Inst* ep = ld(f, bl, kW(f, bl, (i64)(uintptr_t)&rt.shapeGuardEpoch), IT_W, 8, false, TC_EPOCH);
+        condBr(f, bl, binC(f, bl, Op::Eq, ep, (i64)shapeGuardSnap), bOk, bDeopt, 999);
+        emitBailoutExit(bDeopt, resumePc, vst.size(), nullptr, false);
         bl = bOk;
       };
       // Cold slow-path GC wrapper: zero overhead on fast path when !needsFastGc or deferGcFrame!
@@ -54181,8 +54258,8 @@ struct JitLower {
                     return;
                   }
                   bool isTail = !inl && !isGen && callPc + 1 < n && !leader[callPc + 1] && code[callPc + 1].op == BcOp::Ret;
-                  Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr),
-                        *bM = isTail ? nullptr : f->newBlock(nullptr);
+                  bool useDeopt = canDeoptHere(baseKeep + 2);
+                  Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr);
                   u64 pEpSnap = rt.propProtoEp(ic->propId);
                   bool allCurEp = true;
                   for (u8 i = 0; i < ic->count; i++)
@@ -54216,6 +54293,8 @@ struct JitLower {
                     if (!merged)
                       grps.push_back({e.proto, e.cachedVal, e.epoch, {e.shapeId}});
                   }
+                  bool singleNoMerge = useDeopt && !isTail && grps.size() == 1;
+                  Block* bM = (isTail || singleNoMerge) ? nullptr : f->newBlock(nullptr);
                   bool wantBoolCond = !isTail && callPc + 1 < n && !leader[callPc + 1] &&
                                       (code[callPc + 1].op == BcOp::JmpFalse || code[callPc + 1].op == BcOp::JmpTrue ||
                                        (code[callPc + 1].op == BcOp::UnOp && code[callPc + 1].imm == U_NOT));
@@ -54228,6 +54307,7 @@ struct JitLower {
                   }
                   std::vector<Inst*> phiVals;
                   Block* cBlk = bChk;
+                  Block* soleHit = nullptr;
                   for (size_t gi = 0; gi < grps.size(); gi++) {
                     const ProtoGrp& g = grps[gi];
                     JSClosure* tcl = asPtr<JSClosure>(g.cachedVal);
@@ -54281,9 +54361,31 @@ struct JitLower {
                       if (wantBoolCond)
                         rH = binC(f, hit, Op::Eq, rH, (i64)JS_TRUE);
                       phiVals.push_back(rH);
-                      br(f, hit, bM);
+                      if (singleNoMerge)
+                        soleHit = hit;
+                      else
+                        br(f, hit, bM);
                     }
                     cBlk = miss;
+                  }
+                  if (useDeopt) {
+                    emitBailoutExit(bSlow, pc, baseKeep + 2, nullptr, true);
+                    if (isTail) {
+                      vst.resize(baseKeep);
+                      pc = callPc + 1;
+                      term = true;
+                      return;
+                    }
+                    cur = singleNoMerge ? soleHit : bM;
+                    vst.resize(baseKeep);
+                    Inst* resPhi = singleNoMerge ? phiVals[0] : phiN(f, bM, phiVals);
+                    if (wantBoolCond)
+                      vst.push_back({boxBool(f, cur, resPhi), VK_BOOL, 0x7f, resPhi});
+                    else
+                      vst.push_back({resPhi, VK_ANY});
+                    refreshHoistedArrs(cur);
+                    pc = callPc;
+                    return;
                   }
                   Inst* slowCallee = callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
                   for (u32 k = 0; k < pureArgs; k++)
@@ -54563,7 +54665,8 @@ struct JitLower {
                 cur = bM;
                 vst.back() = {phiN(f, bM, phiVals), VK_ANY};
               } else if (!anyFuncOwn) {
-                Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                bool useDeopt = canDeoptHere(vst.size());
+                Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr);
                 bool anyProto = false, anyGetter = false, allProtoCurEp = true;
                 u64 pEpSnap = rt.propProtoEp(ic->propId);
                 for (u8 i = 0; i < ic->count; i++)
@@ -54638,8 +54741,11 @@ struct JitLower {
                   if (!merged)
                     grps.push_back({e.kind, e.slot, isInl, e.proto, e.cachedVal, e.epoch, {e.shapeId}});
                 }
+                bool singleNoMerge = useDeopt && grps.size() == 1;
+                Block* bM = singleNoMerge ? nullptr : f->newBlock(nullptr);
                 std::vector<Inst*> phiVals;
                 Block* cBlk = bChk;
+                Block* soleHit = nullptr;
                 for (size_t gi = 0; gi < grps.size(); gi++) {
                   const GetGrp& g = grps[gi];
                   Block* hit = f->newBlock(nullptr);
@@ -54680,23 +54786,37 @@ struct JitLower {
                   } else {
                     phiVals.push_back(kW(f, hit, (i64)g.cachedVal));
                   }
-                  br(f, hit, bM);
+                  if (singleNoMerge)
+                    soleHit = hit;
+                  else
+                    br(f, hit, bM);
                   cBlk = miss;
                 }
-                Inst* rSlow = anyGetter ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)})
-                                        : callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
-                if (retOwnNumF64)
-                  rSlow = callH(f, bSlow, getH(H_TONUM), {rtA, rSlow}, IT_F64);
-                if (anyGetter)
-                  refreshHoistedArrs(bSlow);
-                phiVals.push_back(rSlow);
-                br(f, bSlow, bM);
-                cur = bM;
-                if (anyGetter) {
-                  bbHoistField.clear();
-                  bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+                if (useDeopt) {
+                  emitBailoutExit(bSlow, pc, vst.size(), nullptr, true);
+                  cur = singleNoMerge ? soleHit : bM;
+                  if (anyGetter) {
+                    bbHoistField.clear();
+                    bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+                  }
+                  Inst* resV = singleNoMerge ? phiVals[0] : phiN(f, bM, phiVals, retOwnNumF64 ? IT_F64 : IT_W);
+                  vst.back() = {resV, retOwnNumF64 ? VK_NUM : VK_ANY};
+                } else {
+                  Inst* rSlow = anyGetter ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)})
+                                          : callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                  if (retOwnNumF64)
+                    rSlow = callH(f, bSlow, getH(H_TONUM), {rtA, rSlow}, IT_F64);
+                  if (anyGetter)
+                    refreshHoistedArrs(bSlow);
+                  phiVals.push_back(rSlow);
+                  br(f, bSlow, bM);
+                  cur = bM;
+                  if (anyGetter) {
+                    bbHoistField.clear();
+                    bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+                  }
+                  vst.back() = {phiN(f, bM, phiVals, retOwnNumF64 ? IT_F64 : IT_W), retOwnNumF64 ? VK_NUM : VK_ANY};
                 }
-                vst.back() = {phiN(f, bM, phiVals, retOwnNumF64 ? IT_F64 : IT_W), retOwnNumF64 ? VK_NUM : VK_ANY};
               } else {
                 vst.back() = {callH(f, cur, getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
               }
@@ -54821,12 +54941,19 @@ struct JitLower {
             }
             if (!coldFb && !ic->mega && ic->count > 0) {
               bool anySetter = false;
-              for (u8 i = 0; i < ic->count; i++)
+              u32 nValidSet = 0;
+              for (u8 i = 0; i < ic->count; i++) {
                 if (ic->entries[i].kind == PK_SETTER)
                   anySetter = true;
+                if (ic->entries[i].kind == PK_OWN || ic->entries[i].kind == PK_TRANS || ic->entries[i].kind == PK_SETTER)
+                  nValidSet++;
+              }
+              bool useDeopt = !anySetter && nValidSet > 0 && canDeoptHere(vst.size(), &vval);
+              bool singleNoMerge = useDeopt && nValidSet == 1;
               if (anySetter)
                 vst.back() = vval;
-              Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+              Block *bChk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr),
+                    *bM = singleNoMerge ? nullptr : f->newBlock(nullptr);
               Inst* curEp = anySetter ? ld(f, cur, kW(f, cur, (i64)(uintptr_t)rt.propProtoEpAddr(ic->propId)), IT_W, 8, false, TC_EPOCH) : nullptr;
               condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bSlow, 999);
               Inst* p = ptrOf(f, bChk, obj);
@@ -54841,6 +54968,7 @@ struct JitLower {
                 cBlk = bNotProto;
               }
               bool any = false;
+              Block* soleHit = nullptr;
               for (u8 i = 0; i < ic->count; i++) {
                 const PropICEntry& e = ic->entries[i];
                 if (e.kind == PK_SETTER) {
@@ -54904,18 +55032,26 @@ struct JitLower {
                   Inst* sp = ldOff(f, hit, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
                   stOff(f, hit, sp, (i64)e.slot * 8, val, 8, slotTbaa(e.slot));
                 }
-                br(f, hit, bM);
+                if (singleNoMerge)
+                  soleHit = hit;
+                else
+                  br(f, hit, bM);
                 cBlk = miss;
               }
               if (!any || cBlk != bSlow)
                 br(f, cBlk, bSlow);
-              if (anySetter)
-                callColdAlloc(bSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val});
-              else
-                callH(f, bSlow, getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val});
-              refreshHoistedArrs(bSlow);
-              br(f, bSlow, bM);
-              cur = bM;
+              if (useDeopt) {
+                emitBailoutExit(bSlow, pc, vst.size(), &vval, true);
+                cur = singleNoMerge ? soleHit : bM;
+              } else {
+                if (anySetter)
+                  callColdAlloc(bSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val});
+                else
+                  callH(f, bSlow, getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val});
+                refreshHoistedArrs(bSlow);
+                br(f, bSlow, bM);
+                cur = bM;
+              }
               if (anySetter) {
                 bbHoistField.clear();
                 bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
@@ -59056,10 +59192,13 @@ struct JitLower {
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
     isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
-    opt.optSize = (isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u))
-                      ? 2
-                      : ((isDispatchBatch && totalBlocks <= 260u && maxFuncBlocks <= 140u) ? 0 : 1);
-    opt.jitFast = isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
+    bool fullOopLoop = !emitDeadline && isDispatchBatch && anyLoops && totalBlocks <= 480u && maxFuncBlocks <= 145u;
+    opt.optSize = fullOopLoop
+                      ? 0
+                      : ((isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u))
+                             ? 2
+                             : ((isDispatchBatch && totalBlocks <= 260u && maxFuncBlocks <= 140u) ? 0 : 1));
+    opt.jitFast = !fullOopLoop && isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
   } else if (anyLoops && totalBlocks <= (emitDeadline ? 1500u : 4500u) && maxFuncBlocks <= (emitDeadline ? 1200u : 4500u)) {

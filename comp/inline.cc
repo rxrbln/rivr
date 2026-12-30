@@ -163,7 +163,7 @@ static bool coldGuard(Block* b) {
 u32 cost(const IRModule& M, IRFunc* f) {
   u32 c = 0;
   for (Block* b : f->blocks) {
-    if (!M.size && coldTrap(b)) {
+    if (!M.size && (coldTrap(b) || (coldGuard(b) && b->term() && b->term()->op == Op::Ret))) {
       c++;
       continue;
     }
