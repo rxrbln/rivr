@@ -984,6 +984,8 @@ struct JSProto {
   u64 constUpvalMask = 0, iifeConstUpvalMask = 0;
   std::vector<u32> mappedArgSlots;
   JSClosure* singleClosure = nullptr;
+  bool singleClosurePinned = false;
+  bool singleClosureSpec = false;
   std::vector<BcInst> code;
   std::vector<double> nums;
   std::vector<JSVal> vals;
@@ -4368,15 +4370,21 @@ struct JSRuntime {
         p->singleClosure = cl;
         noteRootProto(p);
       } else if (p->singleClosure) {
-        JSClosure* prevSingle = p->singleClosure;
-        p->singleClosure = nullptr;
-        if (!jitBundles.empty() || !asyncBundles.empty() || isOwnAsyncJitBusy()) {
-          jitPinnedRoots.push_back(fromPtr(TAG_FUNC, prevSingle));
-          invalidateAllJit();
-        }
+        clearSingleClosure(p);
       }
     }
     return cl;
+  }
+
+  void clearSingleClosure(JSProto* p) {
+    if (!p || !p->singleClosure)
+      return;
+    JSClosure* prevSingle = p->singleClosure;
+    p->singleClosure = nullptr;
+    if (p->singleClosurePinned || p->singleClosureSpec)
+      jitPinnedRoots.push_back(fromPtr(TAG_FUNC, prevSingle));
+    if (p->singleClosureSpec)
+      invalidateAllJit();
   }
 
   // --- IC Recording ---
@@ -35671,7 +35679,7 @@ struct Compiler {
       };
       auto addGpPropIC = [&](u32 pid) -> u32 {
         u32 idx = (u32)gp->propICs.size();
-        gp->propICs.push_back(PropIC{pid, 0, false, {}});
+        gp->propICs.push_back(PropIC{pid, 0, false, 1, nullptr, {}});
         return idx;
       };
       emitModLoad();
@@ -35733,7 +35741,7 @@ struct Compiler {
     };
     auto addGpPropIC = [&](u32 pid) -> u32 {
       u32 idx = (u32)gp->propICs.size();
-      gp->propICs.push_back(PropIC{pid, 0, false, {}});
+      gp->propICs.push_back(PropIC{pid, 0, false, 1, nullptr, {}});
       return idx;
     };
     emitModLoad();
@@ -39682,7 +39690,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       }
     }
     if (++proto->backedgeHits[tgt] >= thresh) {
-      if (isAnyAsyncJitBusy()) {
+      if (execDeadlineMs > 0.0 && isAnyAsyncJitBusy()) {
         proto->backedgeHits[tgt] = 0;
       } else {
         proto->osrTried.insert(tgt);
@@ -47619,8 +47627,10 @@ struct JitLower {
             } else if (bi.op == BcOp::LoadUpval && jf->singleClosure && bi.imm < jf->singleClosure->nupvals &&
                        jf->singleClosure->upvals[bi.imm] && !uWr.count(bi.imm) && safeUpvalTaKinds.size() < 12) {
               u8 tk = canSafeTa(jf->singleClosure->upvals[bi.imm]->val);
-              if (tk <= TA_I8)
+              if (tk <= TA_I8) {
                 safeUpvalTaKinds[bi.imm] = tk;
+                jf->singleClosureSpec = true;
+              }
             }
           }
         } else {
@@ -47637,8 +47647,10 @@ struct JitLower {
                        (jf->constUpvalMask & (1ULL << bi.imm)) && bi.imm < jf->singleClosure->nupvals &&
                        jf->singleClosure->upvals[bi.imm] && safeUpvalTaKinds.size() < 12) {
               u8 tk = canSafeTa(jf->singleClosure->upvals[bi.imm]->val);
-              if (tk <= TA_I8)
+              if (tk <= TA_I8) {
                 safeUpvalTaKinds[bi.imm] = tk;
+                jf->singleClosureSpec = true;
+              }
             }
           }
         }
@@ -48740,6 +48752,7 @@ struct JitLower {
           JSTypedArray* ta = canHoistTaVal(jf->singleClosure->upvals[uid]->val);
           if (!ta)
             continue;
+          jf->singleClosureSpec = true;
           u32 sidx = (u32)taDataSlots.size();
           hoistedUtaMap[uid] = sidx;
           hoistedGtaList.push_back({true, uid, sidx, (u8)ta->kind});
@@ -52978,6 +52991,7 @@ struct JitLower {
               in.imm < 64 && (jf->iifeConstUpvalMask & (1ULL << in.imm)) &&
               in.imm < jf->singleClosure->nupvals && jf->singleClosure->upvals[in.imm]) {
             JSVal uv = jf->singleClosure->upvals[in.imm]->val;
+            jf->singleClosureSpec = true;
             if (isNum(uv)) {
               if (!rt.hasAnyBigInt && isInt32Val(uv)) {
                 i64 ci = (i64)(i32)asNum(uv);
@@ -53003,6 +53017,8 @@ struct JitLower {
             if (isTag(uv, TAG_FUNC)) {
               JSClosure* ucl = asPtr<JSClosure>(uv);
               if ((ucl->proto && ucl->proto->singleClosure == ucl) || ucl == rt.arrayCtor) {
+                if (ucl->proto)
+                  ucl->proto->singleClosurePinned = true;
                 VItem it{kW(f, cur, (i64)uv), VK_ANY};
                 it.constFoldVal = uv;
                 vst.push_back(it);
@@ -53100,6 +53116,8 @@ struct JitLower {
             if (isTag(gv, TAG_FUNC)) {
               JSClosure* gcl = asPtr<JSClosure>(gv);
               if ((gcl->proto && gcl->proto->singleClosure == gcl) || gcl == rt.arrayCtor) {
+                if (gcl->proto)
+                  gcl->proto->singleClosurePinned = true;
                 rt.noteGlobalFolded(in.imm);
                 VItem it{kW(f, cur, (i64)gv), VK_ANY};
                 it.constFoldVal = gv;
@@ -53230,8 +53248,10 @@ struct JitLower {
                 if (code[pc - 1].op == BcOp::LoadGlobal && code[pc - 1].imm < rt.globals.size())
                   ctorV = rt.globals[code[pc - 1].imm];
                 else if (code[pc - 1].op == BcOp::LoadUpval && jf->singleClosure &&
-                         code[pc - 1].imm < jf->singleClosure->nupvals && jf->singleClosure->upvals[code[pc - 1].imm])
+                         code[pc - 1].imm < jf->singleClosure->nupvals && jf->singleClosure->upvals[code[pc - 1].imm]) {
+                  jf->singleClosureSpec = true;
                   ctorV = jf->singleClosure->upvals[code[pc - 1].imm]->val;
+                }
               }
               if (isTag(ctorV, TAG_FUNC)) {
                 JSClosure* ccl = asPtr<JSClosure>(ctorV);
@@ -54193,6 +54213,7 @@ struct JitLower {
                     const ProtoGrp& g = grps[gi];
                     JSClosure* tcl = asPtr<JSClosure>(g.cachedVal);
                     JSProto* tp = tcl->proto;
+                    tp->singleClosurePinned = true;
                     auto bit = batchMap.find(tp);
                     const BatchEntry* be = bit != batchMap.end() ? &bit->second : nullptr;
                     Block* hit = f->newBlock(nullptr);
@@ -55613,7 +55634,7 @@ struct JitLower {
             if (!sub->upvalDescs.empty()) {
               if (sub->closureCount < 2)
                 sub->closureCount = 2;
-              sub->singleClosure = nullptr;
+              rt.clearSingleClosure(sub);
             }
             auto emitFastClosure = [&]() __attribute__((noinline, cold)) -> Inst* {
               u32 nup = (u32)sub->upvalDescs.size();
@@ -56150,6 +56171,7 @@ struct JitLower {
                   p++;
                   break;
                 case BcOp::LoadUpval: {
+                  const_cast<JSProto*>(mp)->singleClosureSpec = true;
                   JSVal uv = mp->singleClosure->upvals[bi.imm]->val;
                   pstk.push_back(isNum(uv) ? VItem{kF(f, b, asNum(uv)), VK_NUM} : VItem{kW(f, b, (i64)uv), VK_ANY});
                   p++;
@@ -57259,6 +57281,7 @@ struct JitLower {
               if (tgts.size() == 1 && tgts[0].mathNat == MN_NONE && callee->op == Op::Const &&
                   (JSVal)callee->imm == tgts[0].clVal && tgts[0].cl->proto->upvalDescs.empty() &&
                   tgts[0].cl->proto->singleClosure == tgts[0].cl) {
+                tgts[0].cl->proto->singleClosurePinned = true;
                 Inst* res = emitJsTarget(cur, tgts[0], kW(f, cur, (i64)(uintptr_t)tgts[0].cl));
                 vst.resize(baseKeep);
                 if (isTail) {
@@ -57297,6 +57320,7 @@ struct JitLower {
                 JSProto* tp = dt.cl->proto;
                 Inst* clPtr = nullptr;
                 if (tp->upvalDescs.empty() && tp->singleClosure == dt.cl) {
+                  tp->singleClosurePinned = true;
                   condBr(f, cBlk, binC(f, cBlk, Op::Eq, callee, (i64)dt.clVal), hit, miss, (i + 1 < tgts.size()) ? 500 : 999);
                   clPtr = kW(f, hit, (i64)(uintptr_t)dt.cl);
                 } else {
@@ -58130,7 +58154,7 @@ struct JitLower {
     }
     return false;
   };
-  if (nonBlocking && isAnyAsyncJitBusy())
+  if (nonBlocking && execDeadlineMs > 0.0 && isAnyAsyncJitBusy())
     return deferCompile();
   bool isGenRoot = root->isGen;
   if (isGenRoot) {
@@ -58536,7 +58560,7 @@ struct JitLower {
   }
 
   std::unique_lock<std::recursive_mutex> jsJitLk(jsJitTryMutex(), std::defer_lock);
-  if (nonBlocking) {
+  if (nonBlocking && execDeadlineMs > 0.0) {
     if (!jsJitLk.try_lock() || isAnyAsyncJitBusy())
       return deferCompile();
   } else {
@@ -58910,7 +58934,7 @@ struct JitLower {
     opt.jitFast = isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
-  } else if (anyLoops && totalBlocks <= 1500u && maxFuncBlocks <= 1200u) {
+  } else if (anyLoops && totalBlocks <= (emitDeadline ? 1500u : 4500u) && maxFuncBlocks <= (emitDeadline ? 1200u : 4500u)) {
     opt.optLevel = 2;
     opt.optSize = 1;
     opt.jitFast = true;
@@ -58934,17 +58958,19 @@ struct JitLower {
     asyncOnly = true;
     asyncTier = 1;
   }
-  if (!asyncOnly && nonBlocking && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
+  if (!asyncOnly && nonBlocking && emitDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
     return false;
   if (asyncOnly) {
     if (isGenRoot || !asyncJit.enabled)
       return false;
     if (asyncTier == 1) {
-      if (totalBlocks > 4096u || maxFuncBlocks > 2048u) {
+      u32 maxT1B = emitDeadline ? 4096u : 8192u;
+      u32 maxT1FB = emitDeadline ? 2048u : 8192u;
+      if (totalBlocks > maxT1B || maxFuncBlocks > maxT1FB) {
         root->asyncQueued = true;
         return false;
       }
-      if (totalBlocks > 1200u || maxFuncBlocks > 600u) {
+      if ((emitDeadline && (totalBlocks > 1200u || maxFuncBlocks > 600u)) || totalBlocks > 4500u || maxFuncBlocks > 4500u) {
         opt.optLevel = 1;
         opt.optSize = 0;
         opt.jitFast = false;
@@ -58957,8 +58983,8 @@ struct JitLower {
       opt.noSlp = true;
       opt.noLoopVec = true;
     } else {
-      u32 maxAsyncB = (asyncTier <= 2) ? 900u : 260u;
-      u32 maxAsyncFB = icRecompile ? 560u : ((asyncTier <= 2) ? 350u : 140u);
+      u32 maxAsyncB = (asyncTier <= 2) ? (emitDeadline ? 900u : 1400u) : (emitDeadline ? 260u : 400u);
+      u32 maxAsyncFB = icRecompile ? 560u : ((asyncTier <= 2) ? (emitDeadline ? 350u : 560u) : (emitDeadline ? 140u : 220u));
       if (isDecisionTree || totalBlocks > maxAsyncB || maxFuncBlocks > maxAsyncFB) {
         root->asyncQueued = true;
         return false;
