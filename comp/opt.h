@@ -291,7 +291,7 @@ struct Opt : OptEpochs {
   // --- dominator based common subexpression elimination ---
 
   Slice<Block*> rpo;
-  Vec<Block*> loopHeaders;     // natural loop headers in rpo order
+  Vec<Block*> headerList;      // natural loop headers in rpo order
   Slice<i32> order, idom;      // by block id
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
   Slice<u32> domIn, domOut;    // Euler-tour timestamps on the dominator tree
@@ -318,11 +318,8 @@ struct Opt : OptEpochs {
       b = (u32)nextSib[b];
     }
   }
-  void ensureLoopHeaders();
-  bool hasLoops() {
-    ensureLoopHeaders();
-    return loopHeaders.n != 0;
-  }
+  const Vec<Block*>& loopHeaders();  // of the current flow graph
+  bool hasLoops() { return loopHeaders().n != 0; }
 
   // chained hash table, scopes undo their insertions in LIFO order
   struct Entry {

@@ -5281,7 +5281,7 @@ RIVR_NOINLINE void Opt::dominators() {
   domIn = Slice<u32>{f->domIn.p, f->domIn.n};
   domOut = Slice<u32>{f->domOut.p, f->domOut.n};
   if (f->blocks.n <= 1) {
-    loopHeaders.clear();
+    headerList.clear();
     loopHeadersEpoch = f->cfgEpoch;
   }
   domEpoch = domHolds = f->cfgEpoch;
@@ -5311,16 +5311,17 @@ RIVR_NOINLINE void Opt::ensureDomKids() {
   domKidsEpoch = f->cfgEpoch;
 }
 
-RIVR_NOINLINE void Opt::ensureLoopHeaders() {
+RIVR_NOINLINE const Vec<Block*>& Opt::loopHeaders() {
   dominators();
   if (loopHeadersEpoch == f->cfgEpoch)
-    return;
-  loopHeaders.clear();
+    return headerList;
+  headerList.clear();
   if (!f->domTree)
     for (Block* b : rpo)
       if (irLoopHeader(f, b))
-        loopHeaders.push(b);
+        headerList.push(b);
   loopHeadersEpoch = f->cfgEpoch;
+  return headerList;
 }
 
 RIVR_NOINLINE bool Opt::samePhi(Inst* x, Inst* y) {
@@ -8784,6 +8785,8 @@ void Opt::candidates(Block* b, i8* dir) {
 
 double Opt::branchProb(Block* b) {
   Inst* t = b->term();
+  if (t->op == Op::CondBr && isC(t->args[0]))  // decided, by the unswitcher
+    return (t->args[0]->imm != 0) == (b->succs[0] == t->tgt[0]);
   if (t->aux) {
     double q = (t->aux - 1) / 1000.0;
     return b->succs[0] == t->tgt[0] ? q : 1 - q;
@@ -9187,7 +9190,7 @@ void Opt::preheaders() {
     return;
   Vec<Block*>& latches = scrBlocks;
   Vec<Block*>& outside = scrBlocks2;
-  for (Block* H : loopHeaders) {
+  for (Block* H : loopHeaders()) {
     splitPreds(H, latches, outside);
     if (latches.n && outside.n && (outside.n > 1 || outside[0]->succs.n > 1))
       funnel(H, outside);
@@ -10324,7 +10327,7 @@ void Opt::trimScratch() {
       TRIM_VEC(height),
       TRIM_VEC(fedMemo),
       TRIM_VEC(outerLoop),
-      TRIM_VEC(loopHeaders),
+      TRIM_VEC(headerList),
       TRIM_VEC(firstKid),
       TRIM_VEC(nextSib),
       TRIM_VEC(ents),

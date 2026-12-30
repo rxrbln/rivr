@@ -317,8 +317,9 @@ bool Opt::strengthReduce() {
   Vec<u8>& body = scrByte;
   Vec<Block*>& latches = scrBlocks2;
   Vec<SrUse> cand;
-  for (u32 hi = 0; hi < loopHeaders.n; hi++) {
-    Block* H = loopHeaders[hi];
+  const Vec<Block*>& heads = loopHeaders();
+  for (u32 hi = 0; hi < heads.n; hi++) {
+    Block* H = heads[hi];
     latches.clear();
     for (Block* p : H->preds)
       if (order[p->id] >= 0 && dominates(H, p))
@@ -1431,7 +1432,6 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
 // values leave the region through phis only, so there is no SSA repair.
 RIVR_NOINLINE bool Opt::splitTrips() {
   const u32 MAXTRIPS = 8, MAXWAYS = 4, MAXINSTS = M->level >= 3 ? 400 : 160;
-  ensureLoopHeaders();
   // x = h's counter or the counter plus a constant, from a constant up: its start
   auto counter = [&](Inst* x, Block* h, i64& i0) {
     i64 off = 0;
@@ -1458,7 +1458,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
     return true;
   };
   Block* J = nullptr;
-  for (Block* h : loopHeaders) {
+  for (Block* h : loopHeaders()) {
     Inst* t = h->term();
     Inst* c = t && t->op == Op::CondBr ? t->args[0] : nullptr;
     if (!c || (c->op != Op::LtS && c->op != Op::LtU) || c->args[1]->op != Op::Phi)
@@ -1531,9 +1531,8 @@ bool Opt::unrollLoops(Unroll which) {
   Vec<u8> inner;  // by heads: the copies number the blocks anew
   LoopHeaders loops(f, M->verifyIr);
   for (u32 pass = 0; pass < 16; pass++) {
-    dominators();
     heads.clear();
-    for (Block* b : loopHeaders)
+    for (Block* b : loopHeaders())
       if (b->preds.n >= 2)
         heads.push(b);
     if (!heads.n)
@@ -2165,7 +2164,7 @@ u32 Opt::exactLog2(i64 m) {
 Vec<Block*> Opt::loopHeads() {
   Vec<Block*> heads;
   if (hasLoops())
-    for (Block* b : loopHeaders)
+    for (Block* b : loopHeaders())
       heads.push(b);
   msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   return heads;
@@ -2357,8 +2356,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
   // delete single-exit finite counted loops with no side effects and no live-out uses
   for (bool del = true; del;) {
     del = false;
-    dominators();
-    if (!loopHeaders.n)
+    if (!hasLoops())
       return any;
     for (u32 r = rpo.n; r-- > 0;) {
       Block* H = rpo[r];
@@ -4378,8 +4376,7 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
     if (later)
       frequencies(freq);
     later = false;
-    dominators();
-    for (Block* H : loopHeaders) {
+    for (Block* H : loopHeaders()) {
       if (early) {
         Inst* t = H->term();
         if (!t || t->op != Op::CondBr || (t->args[0]->op != Op::LtS && t->args[0]->op != Op::LtU))
@@ -5930,7 +5927,7 @@ bool Opt::prefetchLoops() {
   };
   Vec<Stream> streams;
   Loop lp;
-  for (Block* H : loopHeaders) {
+  for (Block* H : loopHeaders()) {
     if (!loopAt(H, lp) || lp.latches.n != 1 || hasInnerLoop(*this, lp))
       continue;
     streams.clear();
