@@ -1583,3 +1583,312 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   st->wasmObj = fromPtr(TAG_OBJ, wa);
   rt->globals[rt->internGlobal("WebAssembly")] = st->wasmObj;
 }
+
+#ifndef RIVR_JS_EMBED
+static int runWasmJsTests(bool verifyIr) {
+  static const char* kWasmJsTestSrc = R"JS(
+    (async function runWasmJsApiTests() {
+      const fails = [];
+      const check = (name, cond) => { if (!cond) fails.push(name); };
+      const catches = (fn, Ctor) => {
+        try { fn(); return false; } catch (e) { return e instanceof Ctor; }
+      };
+
+      // Minimal Wasm binary encoder helpers
+      const MAGIC = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+      const I32 = 0x7f, I64 = 0x7e;
+      const uleb = (n) => {
+        const out = [];
+        do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n);
+        return out;
+      };
+      const str = (s) => {
+        const b = [];
+        for (let i = 0; i < s.length; i++) b.push(s.charCodeAt(i));
+        return [...uleb(b.length), ...b];
+      };
+      const sec = (id, body) => [id, ...uleb(body.length), ...body];
+      const vec = (items) => [...uleb(items.length), ...items.flat()];
+      const ftype = (p, r) => [0x60, ...vec(p), ...vec(r)];
+      const body = (locals, code) => {
+        const b = [...vec(locals), ...code, 0x0b];
+        return [...uleb(b.length), ...b];
+      };
+      const mod = (secs) => new Uint8Array([...MAGIC, ...secs.flat()]);
+
+      // Simple add(i32, i32) -> i32 module
+      const addBytes = mod([
+        sec(1, vec([ftype([I32, I32], [I32])])),
+        sec(3, vec([[0]])),
+        sec(7, vec([[...str("add"), 0x00, 0]])),
+        sec(10, vec([body([], [0x20, 0, 0x20, 1, 0x6a])])),
+      ]);
+
+      // 1. WebAssembly.validate (valid, malformed, invalid operand stack, bad arg)
+      const emptyBytes = mod([]);
+      const badMagic = new Uint8Array([0x00, 0x61, 0x73, 0x00, 1, 0, 0, 0]);
+      const truncBytes = new Uint8Array([0x00, 0x61]);
+      const badStackBytes = mod([
+        sec(1, vec([ftype([], [I32])])),
+        sec(3, vec([[0]])),
+        sec(10, vec([body([], [0x41, 1, 0x6a])])), // i32.const 1; i32.add (underflow)
+      ]);
+      check("val_empty", WebAssembly.validate(emptyBytes) === true);
+      check("val_add", WebAssembly.validate(addBytes) === true);
+      check("val_magic", WebAssembly.validate(badMagic) === false);
+      check("val_trunc", WebAssembly.validate(truncBytes) === false);
+      check("val_stack", WebAssembly.validate(badStackBytes) === false);
+      check("val_typeerr", catches(() => WebAssembly.validate(123), TypeError));
+
+      // 2. Error subclasses: CompileError, LinkError, RuntimeError
+      const ce = new WebAssembly.CompileError("bad wasm");
+      const le = new WebAssembly.LinkError("bad link");
+      const re = new WebAssembly.RuntimeError("bad trap");
+      check("err_ce", ce instanceof WebAssembly.CompileError && ce instanceof Error && ce.name === "CompileError" && ce.message === "bad wasm");
+      check("err_le", le instanceof WebAssembly.LinkError && le instanceof Error && le.name === "LinkError" && le.message === "bad link");
+      check("err_re", re instanceof WebAssembly.RuntimeError && re instanceof Error && re.name === "RuntimeError" && re.message === "bad trap");
+      check("err_compile_throw", catches(() => new WebAssembly.Module(badMagic), WebAssembly.CompileError));
+
+      // 3. Comprehensive module for Module/Instance/Memory/Global/Tag/Exception/multi-value/i64/traps
+      // Types:
+      // 0: (i32, i32) -> (i32)
+      // 1: (i32, i32) -> (i32, i32)
+      // 2: (i64, i64) -> (i64)
+      // 3: () -> (i32)
+      // 4: (i32, i32) -> ()
+      // 5: (i32) -> (i32)
+      // 6: () -> ()
+      // 7: (i32, i64) -> ()
+      const mainBytes = mod([
+        sec(0, [...str("note"), ...str("hello").slice(1)]),
+        sec(1, vec([
+          ftype([I32, I32], [I32]),
+          ftype([I32, I32], [I32, I32]),
+          ftype([I64, I64], [I64]),
+          ftype([], [I32]),
+          ftype([I32, I32], []),
+          ftype([I32], [I32]),
+          ftype([], []),
+          ftype([I32, I64], []),
+        ])),
+        sec(2, vec([
+          [...str("env"), ...str("hostAdd"), 0x00, 0],
+          [...str("env"), ...str("mem"), 0x02, 0x00, 1],
+          [...str("env"), ...str("g"), 0x03, I32, 0x01],
+          [...str("env"), ...str("tag"), 0x04, 0x00, 7],
+        ])),
+        // Defined functions (indices 1..8):
+        // 1: callHost(a, b) => hostAdd(a, b) + 1
+        // 2: swap(a, b) => (b, a)
+        // 3: add64(a, b) => a + b
+        // 4: bumpG() => g = g + 1; return g
+        // 5: storeMem(off, val) => i32.store
+        // 6: loadMem(off) => i32.load
+        // 7: trap() => unreachable
+        // 8: divTrap(a, b) => i32.div_s
+        // 9: throwIt(a, b) => throw 0
+        sec(3, vec([[0], [1], [2], [3], [4], [5], [6], [0], [7]])),
+        sec(7, vec([
+          [...str("callHost"), 0x00, 1],
+          [...str("swap"), 0x00, 2],
+          [...str("add64"), 0x00, 3],
+          [...str("bumpG"), 0x00, 4],
+          [...str("storeMem"), 0x00, 5],
+          [...str("loadMem"), 0x00, 6],
+          [...str("trap"), 0x00, 7],
+          [...str("divTrap"), 0x00, 8],
+          [...str("throwIt"), 0x00, 9],
+        ])),
+        sec(10, vec([
+          body([], [0x20, 0, 0x20, 1, 0x10, 0, 0x41, 1, 0x6a]),
+          body([], [0x20, 1, 0x20, 0]),
+          body([], [0x20, 0, 0x20, 1, 0x7c]),
+          body([], [0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0]),
+          body([], [0x20, 0, 0x20, 1, 0x36, 0x02, 0x00]),
+          body([], [0x20, 0, 0x28, 0x02, 0x00]),
+          body([], [0x00]),
+          body([], [0x20, 0, 0x20, 1, 0x6d]),
+          body([], [0x20, 0, 0x20, 1, 0x08, 0]),
+        ])),
+        sec(0, [...str("note"), ...str("world").slice(1)]),
+        sec(0, [...str("other"), 0x21]),
+      ]);
+
+      const mainMod = new WebAssembly.Module(mainBytes);
+      check("mod_inst", mainMod instanceof WebAssembly.Module);
+      const imps = WebAssembly.Module.imports(mainMod);
+      check("mod_imps_len", imps.length === 4);
+      check("mod_imps_0", imps[0].module === "env" && imps[0].name === "hostAdd" && imps[0].kind === "function");
+      check("mod_imps_1", imps[1].module === "env" && imps[1].name === "mem" && imps[1].kind === "memory");
+      check("mod_imps_2", imps[2].module === "env" && imps[2].name === "g" && imps[2].kind === "global");
+      check("mod_imps_3", imps[3].module === "env" && imps[3].name === "tag" && imps[3].kind === "tag");
+      const exps = WebAssembly.Module.exports(mainMod);
+      check("mod_exps_len", exps.length === 9);
+      check("mod_exps_0", exps[0].name === "callHost" && exps[0].kind === "function");
+      check("mod_exps_8", exps[8].name === "throwIt" && exps[8].kind === "function");
+      const notes = WebAssembly.Module.customSections(mainMod, "note");
+      const toAscii = (ab) => String.fromCharCode(...new Uint8Array(ab));
+      check("mod_csec_len", notes.length === 2 && notes[0] instanceof ArrayBuffer && notes[1] instanceof ArrayBuffer);
+      check("mod_csec_val", toAscii(notes[0]) === "hello" && toAscii(notes[1]) === "world");
+      check("mod_csec_other", WebAssembly.Module.customSections(mainMod, "other").length === 1);
+      check("mod_csec_none", WebAssembly.Module.customSections(mainMod, "none").length === 0);
+
+      // LinkError when import is wrong kind
+      check("link_err", catches(() => new WebAssembly.Instance(mainMod, { env: { hostAdd: 42 } }), WebAssembly.LinkError));
+
+      // 4. WebAssembly.Memory (ArrayBuffer + grow detach + SharedArrayBuffer + Memory64)
+      const mem = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+      const buf1 = mem.buffer;
+      check("mem_ab", buf1 instanceof ArrayBuffer && buf1.byteLength === 65536);
+      new Int32Array(buf1)[0] = 0x12345678;
+
+      const smem = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+      const sbuf1 = smem.buffer;
+      check("smem_sab", sbuf1 instanceof SharedArrayBuffer && sbuf1.byteLength === 65536);
+      new Int32Array(sbuf1)[0] = 98765;
+      check("smem_grow", smem.grow(1) === 1);
+      const sbuf2 = smem.buffer;
+      check("smem_inplace", sbuf2 === sbuf1 && sbuf1.byteLength === 131072 && new Int32Array(sbuf1)[0] === 98765);
+      check("smem_nomax", catches(() => new WebAssembly.Memory({ initial: 1, shared: true }), TypeError));
+
+      const m64 = new WebAssembly.Memory({ initial: 1n, maximum: 3n, address: "i64" });
+      check("m64_init", m64.buffer.byteLength === 65536);
+      new Uint32Array(m64.buffer)[0] = 0xdeadbeef;
+      const old64 = m64.grow(2n);
+      check("m64_grow", typeof old64 === "bigint" && old64 === 1n && m64.buffer.byteLength === 3 * 65536);
+      check("m64_data", new Uint32Array(m64.buffer)[0] === 0xdeadbeef);
+      check("m64_oob", catches(() => m64.grow(1n), RangeError));
+
+      // 5. WebAssembly.Global (get/set, valueOf, immutable, shared mutable with instance)
+      const glob = new WebAssembly.Global({ value: "i32", mutable: true }, 10);
+      check("glob_init", glob.value === 10 && glob.valueOf() === 10 && (glob + 5) === 15);
+      glob.value = 42;
+      check("glob_set", glob.value === 42);
+      const iglob = new WebAssembly.Global({ value: "i64", mutable: false }, 1234567890123n);
+      check("iglob_val", iglob.value === 1234567890123n && iglob.valueOf() === 1234567890123n);
+      check("iglob_ro", catches(() => { iglob.value = 1n; }, TypeError));
+
+      // 6. WebAssembly.Tag & WebAssembly.Exception
+      const tagA = new WebAssembly.Tag({ parameters: ["i32", "i64"] });
+      const tagB = new WebAssembly.Tag({ parameters: ["i32", "i64"] });
+      const jsEx = new WebAssembly.Exception(tagA, [77, 9007199254740993n]);
+      check("ex_inst", jsEx instanceof WebAssembly.Exception);
+      check("ex_is", jsEx.is(tagA) === true && jsEx.is(tagB) === false);
+      check("ex_arg", jsEx.getArg(tagA, 0) === 77 && jsEx.getArg(tagA, 1) === 9007199254740993n);
+      check("ex_mismatch", catches(() => jsEx.getArg(tagB, 0), TypeError));
+      check("ex_oob", catches(() => jsEx.getArg(tagA, 2), RangeError));
+
+      // 7. WebAssembly.Instance (host import, live memory/global, multi-value, i64/BigInt, traps, uncaught Wasm exn)
+      let shouldThrowHost = false;
+      const inst = new WebAssembly.Instance(mainMod, {
+        env: {
+          hostAdd: (a, b) => {
+            if (shouldThrowHost) throw new RangeError("host-boom");
+            return a * 10 + b;
+          },
+          mem,
+          g: glob,
+          tag: tagA,
+        },
+      });
+      check("inst_cls", inst instanceof WebAssembly.Instance);
+      check("inst_host", inst.exports.callHost(3, 7) === 38);
+      shouldThrowHost = true;
+      check("inst_host_throw", catches(() => inst.exports.callHost(1, 2), RangeError));
+      shouldThrowHost = false;
+
+      // Live memory read/write & grow detach
+      check("mem_wasm_read", inst.exports.loadMem(0) === 0x12345678);
+      inst.exports.storeMem(4, 0x76543210);
+      check("mem_js_read", new Int32Array(buf1)[1] === 0x76543210);
+      check("mem_grow", mem.grow(2) === 1);
+      const buf2 = mem.buffer;
+      check("mem_detach", buf1 !== buf2 && buf1.byteLength === 0 && buf2.byteLength === 3 * 65536);
+      check("mem_preserve", new Int32Array(buf2)[0] === 0x12345678 && new Int32Array(buf2)[1] === 0x76543210);
+      check("mem_max_err", catches(() => mem.grow(2), RangeError));
+
+      // Live shared mutable global
+      check("glob_wasm_bump", inst.exports.bumpG() === 43 && glob.value === 43);
+      glob.value = 100;
+      check("glob_js_to_wasm", inst.exports.bumpG() === 101 && glob.value === 101);
+
+      // Multi-value return as JS Array
+      const swapped = inst.exports.swap(11, 22);
+      check("multival", Array.isArray(swapped) && swapped.length === 2 && swapped[0] === 22 && swapped[1] === 11);
+
+      // i64 <-> BigInt
+      check("i64_pos", inst.exports.add64(0x100000000n, 42n) === 4294967338n);
+      check("i64_neg", inst.exports.add64(-10n, 3n) === -7n);
+
+      // Traps -> WebAssembly.RuntimeError
+      check("trap_unreach", catches(() => inst.exports.trap(), WebAssembly.RuntimeError));
+      check("trap_div0", catches(() => inst.exports.divTrap(10, 0), WebAssembly.RuntimeError));
+
+      // Uncaught Wasm exception -> caught in JS as WebAssembly.Exception
+      let caughtWasmEx = false;
+      try {
+        inst.exports.throwIt(555, -9876543210n);
+      } catch (e) {
+        caughtWasmEx = (e instanceof WebAssembly.Exception) && e.is(tagA) && !e.is(tagB) &&
+                       e.getArg(tagA, 0) === 555 && e.getArg(tagA, 1) === -9876543210n;
+      }
+      check("wasm_exn_catch", caughtWasmEx);
+
+      // 8. WebAssembly.Table (.length, .get, .set, .grow)
+      const tbl = new WebAssembly.Table({ element: "anyfunc", initial: 2, maximum: 5 });
+      check("tbl_init", tbl.length === 2 && tbl.get(0) === null && tbl.get(1) === null);
+      tbl.set(0, inst.exports.callHost);
+      check("tbl_get_call", tbl.get(0) === inst.exports.callHost && tbl.get(0)(4, 5) === 46);
+      check("tbl_grow", tbl.grow(2, inst.exports.add64) === 2 && tbl.length === 4);
+      check("tbl_grow_elem", tbl.get(2) === inst.exports.add64 && tbl.get(3)(10n, 20n) === 30n);
+      check("tbl_oob", catches(() => tbl.get(4), RangeError) && catches(() => tbl.grow(2), RangeError));
+
+      const etbl = new WebAssembly.Table({ element: "externref", initial: 1, maximum: 3 });
+      const sentinel = { k: 1 };
+      etbl.set(0, sentinel);
+      check("etbl_ops", etbl.get(0) === sentinel && etbl.grow(1, "hi") === 1 && etbl.length === 2 && etbl.get(1) === "hi");
+
+      // 9. Async APIs: compile, instantiate, compileStreaming, instantiateStreaming
+      const cm = await WebAssembly.compile(addBytes);
+      check("async_compile", cm instanceof WebAssembly.Module);
+      let compileRej = false;
+      try { await WebAssembly.compile(badMagic); } catch (e) { compileRej = e instanceof WebAssembly.CompileError; }
+      check("async_compile_rej", compileRej);
+
+      const ir1 = await WebAssembly.instantiate(addBytes);
+      check("async_inst_bytes", ir1.module instanceof WebAssembly.Module && ir1.instance instanceof WebAssembly.Instance && ir1.instance.exports.add(20, 22) === 42);
+      const ir2 = await WebAssembly.instantiate(cm);
+      check("async_inst_mod", ir2 instanceof WebAssembly.Instance && ir2.exports.add(100, 23) === 123);
+
+      const makeMockResp = () => ({
+        arrayBuffer: () => Promise.resolve(addBytes.buffer.slice(addBytes.byteOffset, addBytes.byteOffset + addBytes.byteLength)),
+      });
+      const sm = await WebAssembly.compileStreaming(Promise.resolve(makeMockResp()));
+      check("async_cstream", sm instanceof WebAssembly.Module);
+      const sr = await WebAssembly.instantiateStreaming(Promise.resolve(makeMockResp()));
+      check("async_istream", sr.module instanceof WebAssembly.Module && sr.instance instanceof WebAssembly.Instance && sr.instance.exports.add(30, 12) === 42);
+
+      globalThis.wasmJsTestRes = fails.length === 0 ? "OK" : "FAIL:" + fails.join(",");
+    })().catch((e) => {
+      globalThis.wasmJsTestRes = "ERR:" + (e && e.stack ? e.stack : String(e));
+    });
+  )JS";
+
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt;
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode == 1);
+    rt.evalSource(kWasmJsTestSrc, false);
+    rt.runEventLoop();
+    std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("wasmJsTestRes")));
+    if (got != "OK") {
+      fprintf(stderr, "FAIL WebAssembly JS API tests (mode=%d): %s\n", mode, got.c_str());
+      ok = false;
+    }
+  }
+  printf("WebAssembly JS API (validate/Module/Instance/Memory/SAB/Mem64/Table/Global/Tag/Exception/streaming): %s\n",
+         ok ? "OK" : "FAIL");
+  return ok ? 0 : 1;
+}
+#endif

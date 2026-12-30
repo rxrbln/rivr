@@ -611,7 +611,14 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     switch (imp.kind) {
     case 0: {  // func
       auto it = imports.funcs.find(key);
-      _hostFuncs.push_back(it != imports.funcs.end() ? it->second : HostFunc{});
+      if (it == imports.funcs.end() || !it->second)
+        return fail("missing func import: " + key);
+      auto tit = imports.funcTypes.find(key);
+      if (tit != imports.funcTypes.end() && imp.typeIdx < _mod->types.size()) {
+        if (!(tit->second == _mod->types[imp.typeIdx]))
+          return fail("func import type mismatch: " + key);
+      }
+      _hostFuncs.push_back(it->second);
       break;
     }
     case 1: {  // table
@@ -682,8 +689,19 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   for (const TableDef& td : _mod->tables) {
     if (td.limits.min > MAX_TABLE_INIT)
       return fail("table initial size exceeds implementation limit");
-    _tables.push_back(std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max,
-                                              td.limits.hasMax));
+    auto tbl = std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max, td.limits.hasMax);
+    if (td.hasInit && td.limits.min > 0) {
+      Val iv;
+      if (!evalConstExpr(td.init, td.elemType, iv, outError))
+        return false;
+      TableEntry ent;
+      if (td.elemType == ValType::FuncRef && iv.u.raw != REF_NULL)
+        ent = makeFuncTableEntry((uint32_t)iv.u.raw);
+      else
+        ent.rawRef = iv.u.raw;
+      tbl->fill(0, ent, (uint32_t)td.limits.min);
+    }
+    _tables.push_back(std::move(tbl));
   }
 
   // 4. Initialize defined globals.

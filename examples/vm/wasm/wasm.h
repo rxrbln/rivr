@@ -165,6 +165,8 @@ struct Import {
 struct TableDef {
   ValType elemType = ValType::FuncRef;
   Limits limits;
+  bool hasInit = false;
+  ConstExpr init;
 };
 
 struct MemDef {
@@ -326,11 +328,11 @@ struct WasmException {
 
 // Runtime table entry (32 bytes).
 struct TableEntry {
-  void* jitFn = nullptr;        // offset 0
-  uint64_t rawRef = REF_NULL;   // offset 8
-  uint32_t canonType = 0;       // offset 16
-  uint32_t pad = 0;             // offset 20
-  void* ownerCtx = nullptr;     // offset 24
+  void* jitFn = nullptr;       // offset 0
+  uint64_t rawRef = REF_NULL;  // offset 8
+  uint32_t canonType = 0;      // offset 16
+  uint32_t pad = 0;            // offset 20
+  void* ownerCtx = nullptr;    // offset 24
 };
 static_assert(sizeof(TableEntry) == 32);
 static_assert(offsetof(TableEntry, jitFn) == 0);
@@ -396,9 +398,9 @@ static_assert(offsetof(TableView, len) == 8);
 
 // Exception handler frame allocated on the Wasm stack by try_table.
 struct alignas(16) ExnFrame {
-  jmp_buf env;                  // offset 0: _setjmp target
-  ExnFrame* prev = nullptr;     // linked list of active try_table frames
-  void* caughtExn = nullptr;    // WasmException* caught here
+  jmp_buf env;                // offset 0: _setjmp target
+  ExnFrame* prev = nullptr;   // linked list of active try_table frames
+  void* caughtExn = nullptr;  // WasmException* caught here
 };
 static_assert(offsetof(ExnFrame, env) == 0);
 
@@ -476,6 +478,7 @@ using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>
 
 struct HostImports {
   std::unordered_map<std::string, HostFunc> funcs;
+  std::unordered_map<std::string, FuncType> funcTypes;
   std::unordered_map<std::string, std::shared_ptr<Memory>> memories;
   std::unordered_map<std::string, std::shared_ptr<Table>> tables;
   std::unordered_map<std::string, std::shared_ptr<Global>> globals;

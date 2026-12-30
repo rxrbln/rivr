@@ -440,12 +440,19 @@ static HostImports makeSpectestImports() {
   HostImports hi;
   auto noop = [](const std::vector<Val>&, std::vector<Val>&) { return true; };
   hi.funcs["spectest.print"] = noop;
+  hi.funcTypes["spectest.print"] = FuncType{{}, {}};
   hi.funcs["spectest.print_i32"] = noop;
+  hi.funcTypes["spectest.print_i32"] = FuncType{{ValType::I32}, {}};
   hi.funcs["spectest.print_i64"] = noop;
+  hi.funcTypes["spectest.print_i64"] = FuncType{{ValType::I64}, {}};
   hi.funcs["spectest.print_f32"] = noop;
+  hi.funcTypes["spectest.print_f32"] = FuncType{{ValType::F32}, {}};
   hi.funcs["spectest.print_f64"] = noop;
+  hi.funcTypes["spectest.print_f64"] = FuncType{{ValType::F64}, {}};
   hi.funcs["spectest.print_i32_f32"] = noop;
+  hi.funcTypes["spectest.print_i32_f32"] = FuncType{{ValType::I32, ValType::F32}, {}};
   hi.funcs["spectest.print_f64_f64"] = noop;
+  hi.funcTypes["spectest.print_f64_f64"] = FuncType{{ValType::F64, ValType::F64}, {}};
 
   hi.globals["spectest.global_i32"] = std::make_shared<Global>(ValType::I32, false, Val::makeI32(666));
   hi.globals["spectest.global_i64"] = std::make_shared<Global>(ValType::I64, false, Val::makeI64(666));
@@ -470,6 +477,20 @@ static void registerInstanceExports(const std::shared_ptr<Instance>& inst, const
       reg.funcs[key] = [inst, fidx](const std::vector<Val>& args, std::vector<Val>& results) -> bool {
         return inst->callFuncIndex(fidx, args, results, nullptr);
       };
+      const Module* m = inst->module().get();
+      uint32_t tidx = UINT32_MAX;
+      if (fidx < m->numImportedFuncs) {
+        uint32_t k = 0;
+        for (const Import& imp : m->imports)
+          if (imp.kind == 0 && k++ == fidx) {
+            tidx = imp.typeIdx;
+            break;
+          }
+      } else if (fidx - m->numImportedFuncs < m->funcs.size()) {
+        tidx = m->funcs[fidx - m->numImportedFuncs].typeIdx;
+      }
+      if (tidx < m->types.size())
+        reg.funcTypes[key] = m->types[tidx];
       break;
     }
     case 1: reg.tables[key] = inst->table(exp.index); break;

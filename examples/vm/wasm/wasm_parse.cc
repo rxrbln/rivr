@@ -582,14 +582,14 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         uint8_t peek = 0;
         if (s.pos < s.n && s.p[s.pos] == 0x40) {
           uint8_t z = 0;
-          ConstExpr initExpr;
           if (!s.readByte(peek) || !s.readByte(z) || z != 0x00 || !s.readRefType(t.elemType) ||
-              !s.readTableLimits(t.limits) || !s.readConstExpr(initExpr))
+              !s.readTableLimits(t.limits) || !s.readConstExpr(t.init))
             return fail("bad table-with-init entry");
+          t.hasInit = true;
         } else if (!s.readRefType(t.elemType) || !s.readTableLimits(t.limits)) {
           return fail("bad table entry");
         }
-        out.tables.push_back(t);
+        out.tables.push_back(std::move(t));
       }
       if (!s.eof())
         return fail("trailing bytes in table section");
@@ -849,20 +849,94 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
     return mod.funcs[funcIdx - mod.numImportedFuncs].typeIdx;
   };
 
-  auto isGlobalMutable = [&](uint32_t gidx) -> bool {
-    if (gidx < mod.numImportedGlobals) {
-      uint32_t seen = 0;
-      for (const Import& imp : mod.imports) {
-        if (imp.kind == 3) {
-          if (seen == gidx)
-            return imp.globalMut;
-          seen++;
-        }
-      }
-      return false;
+  std::vector<ValType> globalTypes;
+  std::vector<bool> globalMut;
+  std::vector<ValType> tableElemTypes;
+  std::vector<bool> tableIs64;
+  for (const Import& imp : mod.imports) {
+    if (imp.kind == 1) {
+      tableElemTypes.push_back(imp.tableElemType);
+      tableIs64.push_back(imp.tableLimits.is64);
+    } else if (imp.kind == 3) {
+      globalTypes.push_back(imp.globalType);
+      globalMut.push_back(imp.globalMut);
     }
-    uint32_t def = gidx - mod.numImportedGlobals;
-    return def < mod.globals.size() ? mod.globals[def].mut_ : false;
+  }
+  for (const TableDef& t : mod.tables) {
+    tableElemTypes.push_back(t.elemType);
+    tableIs64.push_back(t.limits.is64);
+  }
+  for (const GlobalDef& g : mod.globals) {
+    globalTypes.push_back(g.type);
+    globalMut.push_back(g.mut_);
+  }
+
+  auto isSimdUnarySubop = [](uint32_t sub) -> bool {
+    switch (sub) {
+    case 94:
+    case 95:
+    case 96:
+    case 97:
+    case 98:
+    case 103:
+    case 104:
+    case 105:
+    case 106:
+    case 116:
+    case 117:
+    case 122:
+    case 124:
+    case 125:
+    case 126:
+    case 127:
+    case 128:
+    case 129:
+    case 135:
+    case 136:
+    case 137:
+    case 138:
+    case 148:
+    case 160:
+    case 161:
+    case 167:
+    case 168:
+    case 169:
+    case 170:
+    case 192:
+    case 193:
+    case 199:
+    case 200:
+    case 201:
+    case 202:
+    case 224:
+    case 225:
+    case 227:
+    case 236:
+    case 237:
+    case 239:
+    case 248:
+    case 249:
+    case 250:
+    case 251:
+    case 252:
+    case 253:
+    case 254:
+    case 255:
+    case 257:
+    case 258:
+    case 259:
+    case 260: return true;
+    default: return false;
+    }
+  };
+  auto isSimdTernarySubop = [](uint32_t sub) -> bool { return (sub >= 261 && sub <= 268) || sub == 275; };
+  auto isSimdShiftSubop = [](uint32_t sub) -> bool {
+    return (sub >= 107 && sub <= 109) || (sub >= 139 && sub <= 141) || (sub >= 171 && sub <= 173) ||
+           (sub >= 203 && sub <= 205);
+  };
+  auto isSimdToScalarSubop = [](uint32_t sub) -> bool {
+    return sub == 83 || sub == 99 || sub == 100 || sub == 131 || sub == 132 || sub == 163 || sub == 164 || sub == 195 ||
+           sub == 196;
   };
 
   for (const Import& imp : mod.imports) {
@@ -887,20 +961,129 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
       return fail("tag type must have empty results");
   }
 
-  auto readBlockType = [&](Reader& r) -> bool {
+  auto validateConstExpr = [&](const ConstExpr& expr, ValType expected, uint32_t maxGlobalIdx) -> bool {
+    Reader r{expr.code.data(), expr.code.size(), 0};
+    std::vector<ValType> st;
+    while (!r.eof()) {
+      uint8_t op = 0;
+      if (!r.readByte(op))
+        return fail("truncated const expr");
+      switch (op) {
+      case 0x41: {  // i32.const
+        int32_t v = 0;
+        if (!r.readI32(v))
+          return fail("invalid i32.const in const expr");
+        st.push_back(ValType::I32);
+        break;
+      }
+      case 0x42: {  // i64.const
+        int64_t v = 0;
+        if (!r.readI64(v))
+          return fail("invalid i64.const in const expr");
+        st.push_back(ValType::I64);
+        break;
+      }
+      case 0x43:  // f32.const
+        if (!r.skip(4))
+          return fail("truncated f32.const in const expr");
+        st.push_back(ValType::F32);
+        break;
+      case 0x44:  // f64.const
+        if (!r.skip(8))
+          return fail("truncated f64.const in const expr");
+        st.push_back(ValType::F64);
+        break;
+      case 0x23: {  // global.get
+        uint32_t gidx = 0;
+        if (!r.readU32(gidx) || gidx >= maxGlobalIdx)
+          return fail("unknown global in const expr");
+        if (globalMut[gidx])
+          return fail("constant expression required: mutable global");
+        st.push_back(globalTypes[gidx]);
+        break;
+      }
+      case 0xD0: {  // ref.null
+        ValType rt = ValType::FuncRef;
+        if (!r.readRefType(rt))
+          return fail("invalid ref.null in const expr");
+        st.push_back(rt);
+        break;
+      }
+      case 0xD2: {  // ref.func
+        uint32_t fidx = 0;
+        if (!r.readU32(fidx) || fidx >= totalFuncs)
+          return fail("ref.func index out of range in const expr");
+        st.push_back(ValType::FuncRef);
+        break;
+      }
+      case 0xFD: {  // v128.const
+        uint32_t subop = 0;
+        if (!r.readU32(subop) || subop != 0x0C || !r.skip(16))
+          return fail("invalid SIMD op in const expr");
+        st.push_back(ValType::V128);
+        break;
+      }
+      case 0x6A:
+      case 0x6B:
+      case 0x6C:
+        if (st.size() < 2 || st[st.size() - 1] != ValType::I32 || st[st.size() - 2] != ValType::I32)
+          return fail("type mismatch in const expr");
+        st.pop_back();
+        break;
+      case 0x7C:
+      case 0x7D:
+      case 0x7E:
+        if (st.size() < 2 || st[st.size() - 1] != ValType::I64 || st[st.size() - 2] != ValType::I64)
+          return fail("type mismatch in const expr");
+        st.pop_back();
+        break;
+      default:
+        return fail("constant expression required");
+      }
+    }
+    if (st.size() != 1 || st[0] != expected)
+      return fail("type mismatch in const expr");
+    return true;
+  };
+
+  for (const TableDef& t : mod.tables)
+    if (t.hasInit && !validateConstExpr(t.init, t.elemType, mod.numImportedGlobals))
+      return false;
+
+  for (size_t i = 0; i < mod.globals.size(); i++)
+    if (!validateConstExpr(mod.globals[i].init, mod.globals[i].type, mod.numImportedGlobals + (uint32_t)i))
+      return false;
+
+  auto readBlockType = [&](Reader& r, std::vector<ValType>& inTypes, std::vector<ValType>& outTypes) -> bool {
+    inTypes.clear();
+    outTypes.clear();
     uint8_t b = 0;
     if (!r.readByte(b))
       return false;
-    if (b == 0x40 || isValTypeByte(b))
+    if (b == 0x40)
       return true;
+    if (isValTypeByte(b)) {
+      outTypes.push_back((ValType)b);
+      return true;
+    }
+    if (b == 0x63 || b == 0x64) {
+      r.pos--;
+      ValType vt = ValType::FuncRef;
+      if (!r.readValType(vt))
+        return false;
+      outTypes.push_back(vt);
+      return true;
+    }
     r.pos--;
     int64_t tidx = 0;
-    if (!r.readS33(tidx))
+    if (!r.readS33(tidx) || tidx < 0 || (uint64_t)tidx >= mod.types.size())
       return false;
-    return tidx >= 0 && (uint64_t)tidx < mod.types.size();
+    inTypes = mod.types[(size_t)tidx].params;
+    outTypes = mod.types[(size_t)tidx].results;
+    return true;
   };
 
-  auto readMemArg = [&](Reader& r, uint32_t maxAlignLog2) -> bool {
+  auto readMemArg = [&](Reader& r, uint32_t maxAlignLog2, uint32_t& outMemIdx) -> bool {
     uint32_t align = 0;
     if (!r.readU32(align) || (align & ~0x7Fu) != 0)
       return false;
@@ -913,6 +1096,7 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
       return false;
     if ((align & 0x3Fu) > maxAlignLog2)
       return false;
+    outMemIdx = memIdx;
     if (mod.memIs64(memIdx)) {
       uint64_t off = 0;
       return r.readU64(off);
@@ -921,94 +1105,400 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
     return r.readU32(off);
   };
 
+  auto memAddrType = [&](uint32_t memIdx) -> ValType { return mod.memIs64(memIdx) ? ValType::I64 : ValType::I32; };
+  auto tableAddrType = [&](uint32_t tblIdx) -> ValType { return tableIs64[tblIdx] ? ValType::I64 : ValType::I32; };
+
+  // WebAssembly Appendix A polymorphic operand-stack validation
+  struct OptType {
+    enum class Kind : uint8_t { Concrete,
+                                Unknown,
+                                UnknownRef };
+    Kind kind = Kind::Unknown;
+    ValType type = ValType::I32;
+    static OptType Unknown() { return OptType{Kind::Unknown, ValType::I32}; }
+    static OptType UnknownRef() { return OptType{Kind::UnknownRef, ValType::FuncRef}; }
+    static OptType Known(ValType t) { return OptType{Kind::Concrete, t}; }
+    bool isUnknown() const { return kind == Kind::Unknown; }
+    bool isRef() const { return kind == Kind::UnknownRef || (kind == Kind::Concrete && isRefType(type)); }
+  };
+  enum class CtrlOp : uint8_t { Func,
+                                Block,
+                                Loop,
+                                If,
+                                Else,
+                                TryTable };
+  struct CtrlFrame {
+    CtrlOp op = CtrlOp::Block;
+    std::vector<ValType> startTypes;
+    std::vector<ValType> endTypes;
+    size_t height = 0;
+    bool unreachable = false;
+  };
+
   auto validateFuncBody = [&](const FuncBody& fb) -> bool {
     if (fb.typeIdx >= mod.types.size())
       return fail("function type index out of range");
     if (fb.code.empty())
       return fail("empty function body");
 
-    uint32_t totalLocals = (uint32_t)mod.types[fb.typeIdx].params.size() + (uint32_t)fb.locals.size();
-    Reader r{fb.code.data(), fb.code.size(), 0};
-    // Block kind stack: 0 = func/block/loop/try_table, 1 = if, 2 = else
-    std::vector<uint8_t> blocks;
-    blocks.push_back(0);
+    const FuncType& fnType = mod.types[fb.typeIdx];
+    std::vector<ValType> localTypes = fnType.params;
+    localTypes.insert(localTypes.end(), fb.locals.begin(), fb.locals.end());
 
+    std::vector<OptType> vals;
+    std::vector<CtrlFrame> ctrls;
+
+    auto labelTypes = [](const CtrlFrame& f) -> const std::vector<ValType>& {
+      return f.op == CtrlOp::Loop ? f.startTypes : f.endTypes;
+    };
+    auto pushVal = [&](OptType t) { vals.push_back(t); };
+    auto pushKnown = [&](ValType t) { vals.push_back(OptType::Known(t)); };
+    auto pushVals = [&](const std::vector<ValType>& ts) {
+      for (ValType t : ts)
+        vals.push_back(OptType::Known(t));
+    };
+    auto popVal = [&](OptType& out) -> bool {
+      if (vals.size() == ctrls.back().height) {
+        if (ctrls.back().unreachable) {
+          out = OptType::Unknown();
+          return true;
+        }
+        return false;
+      }
+      out = vals.back();
+      vals.pop_back();
+      return true;
+    };
+    auto popValExpect = [&](ValType expect) -> bool {
+      OptType actual;
+      if (!popVal(actual))
+        return false;
+      if (actual.kind == OptType::Kind::Unknown)
+        return true;
+      if (actual.kind == OptType::Kind::UnknownRef)
+        return isRefType(expect);
+      return actual.type == expect;
+    };
+    auto popVals = [&](const std::vector<ValType>& ts) -> bool {
+      for (size_t i = ts.size(); i-- > 0;)
+        if (!popValExpect(ts[i]))
+          return false;
+      return true;
+    };
+    auto pushCtrl = [&](CtrlOp op, std::vector<ValType> inTypes, std::vector<ValType> outTypes) {
+      CtrlFrame f;
+      f.op = op;
+      f.startTypes = std::move(inTypes);
+      f.endTypes = std::move(outTypes);
+      f.height = vals.size();
+      f.unreachable = false;
+      ctrls.push_back(std::move(f));
+      pushVals(ctrls.back().startTypes);
+    };
+    auto popCtrl = [&](CtrlFrame& outFrame) -> bool {
+      if (ctrls.empty())
+        return false;
+      if (!popVals(ctrls.back().endTypes))
+        return false;
+      if (vals.size() != ctrls.back().height)
+        return false;
+      outFrame = std::move(ctrls.back());
+      ctrls.pop_back();
+      return true;
+    };
+    auto markUnreachable = [&]() {
+      vals.resize(ctrls.back().height);
+      ctrls.back().unreachable = true;
+    };
+    auto unop = [&](ValType in, ValType out) -> bool {
+      if (!popValExpect(in))
+        return false;
+      pushKnown(out);
+      return true;
+    };
+    auto binop = [&](ValType in, ValType out) -> bool {
+      if (!popValExpect(in) || !popValExpect(in))
+        return false;
+      pushKnown(out);
+      return true;
+    };
+
+    pushCtrl(CtrlOp::Func, {}, fnType.results);
+
+    Reader r{fb.code.data(), fb.code.size(), 0};
     while (!r.eof()) {
-      if (blocks.empty())
+      if (ctrls.empty())
         return fail("trailing bytes after function end");
       uint8_t op = 0;
       if (!r.readByte(op))
         return fail("unexpected eof in function body");
 
-      if (op >= 0x45 && op <= 0xC4)
+      // Numeric ops 0x45..0xC4
+      if (op >= 0x45 && op <= 0xC4) {
+        bool ok = false;
+        if (op == 0x45 || (op >= 0x67 && op <= 0x69) || op == 0xC0 || op == 0xC1)
+          ok = unop(ValType::I32, ValType::I32);
+        else if ((op >= 0x46 && op <= 0x4F) || (op >= 0x6A && op <= 0x78))
+          ok = binop(ValType::I32, ValType::I32);
+        else if (op == 0x50 || op == 0xA7)
+          ok = unop(ValType::I64, ValType::I32);
+        else if (op >= 0x51 && op <= 0x5A)
+          ok = binop(ValType::I64, ValType::I32);
+        else if (op >= 0x5B && op <= 0x60)
+          ok = binop(ValType::F32, ValType::I32);
+        else if (op >= 0x61 && op <= 0x66)
+          ok = binop(ValType::F64, ValType::I32);
+        else if ((op >= 0x79 && op <= 0x7B) || (op >= 0xC2 && op <= 0xC4))
+          ok = unop(ValType::I64, ValType::I64);
+        else if (op >= 0x7C && op <= 0x8A)
+          ok = binop(ValType::I64, ValType::I64);
+        else if (op >= 0x8B && op <= 0x91)
+          ok = unop(ValType::F32, ValType::F32);
+        else if (op >= 0x92 && op <= 0x98)
+          ok = binop(ValType::F32, ValType::F32);
+        else if (op >= 0x99 && op <= 0x9F)
+          ok = unop(ValType::F64, ValType::F64);
+        else if (op >= 0xA0 && op <= 0xA6)
+          ok = binop(ValType::F64, ValType::F64);
+        else if (op == 0xA8 || op == 0xA9 || op == 0xBC)
+          ok = unop(ValType::F32, ValType::I32);
+        else if (op == 0xAA || op == 0xAB)
+          ok = unop(ValType::F64, ValType::I32);
+        else if (op == 0xAC || op == 0xAD)
+          ok = unop(ValType::I32, ValType::I64);
+        else if (op == 0xAE || op == 0xAF)
+          ok = unop(ValType::F32, ValType::I64);
+        else if (op == 0xB0 || op == 0xB1 || op == 0xBD)
+          ok = unop(ValType::F64, ValType::I64);
+        else if (op == 0xB2 || op == 0xB3 || op == 0xBE)
+          ok = unop(ValType::I32, ValType::F32);
+        else if (op == 0xB4 || op == 0xB5)
+          ok = unop(ValType::I64, ValType::F32);
+        else if (op == 0xB6)
+          ok = unop(ValType::F64, ValType::F32);
+        else if (op == 0xB7 || op == 0xB8)
+          ok = unop(ValType::I32, ValType::F64);
+        else if (op == 0xB9 || op == 0xBA || op == 0xBF)
+          ok = unop(ValType::I64, ValType::F64);
+        else if (op == 0xBB)
+          ok = unop(ValType::F32, ValType::F64);
+        if (!ok)
+          return fail("type mismatch in numeric op");
         continue;
+      }
 
       switch (op) {
       case 0x00:  // unreachable
+        markUnreachable();
+        break;
       case 0x01:  // nop
-      case 0x0A:  // throw_ref
-      case 0x0F:  // return
-      case 0x1A:  // drop
-      case 0x1B:  // select
-      case 0xD1:  // ref.is_null
         break;
-      case 0x02:  // block
-      case 0x03:  // loop
-        if (!readBlockType(r))
+      case 0x02:    // block
+      case 0x03: {  // loop
+        std::vector<ValType> inT, outT;
+        if (!readBlockType(r, inT, outT))
           return fail("invalid block type");
-        blocks.push_back(0);
+        if (!popVals(inT))
+          return fail("block parameter type mismatch");
+        pushCtrl(op == 0x02 ? CtrlOp::Block : CtrlOp::Loop, std::move(inT), std::move(outT));
         break;
-      case 0x04:  // if
-        if (!readBlockType(r))
+      }
+      case 0x04: {  // if
+        std::vector<ValType> inT, outT;
+        if (!readBlockType(r, inT, outT))
           return fail("invalid if block type");
-        blocks.push_back(1);
+        if (!popValExpect(ValType::I32))
+          return fail("if condition must be i32");
+        if (!popVals(inT))
+          return fail("if parameter type mismatch");
+        pushCtrl(CtrlOp::If, std::move(inT), std::move(outT));
         break;
-      case 0x05:  // else
-        if (blocks.back() != 1)
+      }
+      case 0x05: {  // else
+        CtrlFrame f;
+        if (!popCtrl(f))
+          return fail("if branch type mismatch");
+        if (f.op != CtrlOp::If)
           return fail("unexpected else");
-        blocks.back() = 2;
+        pushCtrl(CtrlOp::Else, std::move(f.startTypes), std::move(f.endTypes));
         break;
+      }
       case 0x08: {  // throw
         uint32_t tagIdx = 0;
         if (!r.readU32(tagIdx) || tagIdx >= totalTags)
           return fail("invalid throw tag index");
+        uint32_t tidx = mod.tagTypeIdx(tagIdx);
+        if (tidx >= mod.types.size() || !popVals(mod.types[tidx].params))
+          return fail("throw operand type mismatch");
+        markUnreachable();
         break;
       }
-      case 0x0B:  // end
-        blocks.pop_back();
+      case 0x0A:  // throw_ref
+        if (!popValExpect(ValType::ExnRef))
+          return fail("throw_ref requires exnref");
+        markUnreachable();
         break;
-      case 0x0C:    // br
+      case 0x0B: {  // end
+        CtrlFrame f;
+        if (!popCtrl(f))
+          return fail("block result type mismatch");
+        if (f.op == CtrlOp::If && f.startTypes != f.endTypes)
+          return fail("if without else must have matching param and result types");
+        pushVals(f.endTypes);
+        break;
+      }
+      case 0x0C: {  // br
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("branch depth out of range");
+        if (!popVals(labelTypes(ctrls[ctrls.size() - 1 - depth])))
+          return fail("br type mismatch");
+        markUnreachable();
+        break;
+      }
       case 0x0D: {  // br_if
         uint32_t depth = 0;
-        if (!r.readU32(depth) || depth >= blocks.size())
+        if (!r.readU32(depth) || depth >= ctrls.size())
           return fail("branch depth out of range");
+        if (!popValExpect(ValType::I32))
+          return fail("br_if condition must be i32");
+        const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - depth]);
+        if (!popVals(lt))
+          return fail("br_if type mismatch");
+        pushVals(lt);
         break;
       }
       case 0x0E: {  // br_table
         uint32_t cnt = 0;
         if (!r.readU32(cnt))
           return fail("invalid br_table count");
-        for (uint32_t i = 0; i <= cnt; i++) {
-          uint32_t depth = 0;
-          if (!r.readU32(depth) || depth >= blocks.size())
+        std::vector<uint32_t> targets(cnt);
+        for (uint32_t i = 0; i < cnt; i++)
+          if (!r.readU32(targets[i]) || targets[i] >= ctrls.size())
             return fail("br_table depth out of range");
+        uint32_t defDepth = 0;
+        if (!r.readU32(defDepth) || defDepth >= ctrls.size())
+          return fail("br_table default depth out of range");
+        if (!popValExpect(ValType::I32))
+          return fail("br_table index must be i32");
+        const auto& defLt = labelTypes(ctrls[ctrls.size() - 1 - defDepth]);
+        for (uint32_t d : targets) {
+          const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - d]);
+          if (lt.size() != defLt.size())
+            return fail("br_table target arity mismatch");
+          if (!popVals(lt))
+            return fail("br_table type mismatch");
+          pushVals(lt);
         }
+        if (!popVals(defLt))
+          return fail("br_table default type mismatch");
+        markUnreachable();
         break;
       }
-      case 0x10:    // call
-      case 0x12: {  // return_call
+      case 0x0F:  // return
+        if (!popVals(ctrls[0].endTypes))
+          return fail("return type mismatch");
+        markUnreachable();
+        break;
+      case 0x10: {  // call
         uint32_t funcIdx = 0;
         if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
           return fail("call function index out of range");
+        const FuncType& ft = mod.types[funcTypeIdx(funcIdx)];
+        if (!popVals(ft.params))
+          return fail("call argument type mismatch");
+        pushVals(ft.results);
         break;
       }
-      case 0x11:    // call_indirect
-      case 0x13: {  // return_call_indirect
+      case 0x11: {  // call_indirect
         uint32_t typeIdx = 0, tableIdx = 0;
         if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
           return fail("call_indirect type index out of range");
         if (!r.readU32(tableIdx) || tableIdx >= totalTables)
           return fail("call_indirect table index out of range");
+        if (tableElemTypes[tableIdx] != ValType::FuncRef)
+          return fail("call_indirect requires funcref table");
+        if (!popValExpect(tableAddrType(tableIdx)))
+          return fail("call_indirect index type mismatch");
+        const FuncType& ft = mod.types[typeIdx];
+        if (!popVals(ft.params))
+          return fail("call_indirect argument type mismatch");
+        pushVals(ft.results);
+        break;
+      }
+      case 0x12: {  // return_call
+        uint32_t funcIdx = 0;
+        if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
+          return fail("return_call function index out of range");
+        const FuncType& ft = mod.types[funcTypeIdx(funcIdx)];
+        if (ft.results != ctrls[0].endTypes)
+          return fail("return_call result type mismatch");
+        if (!popVals(ft.params))
+          return fail("return_call argument type mismatch");
+        markUnreachable();
+        break;
+      }
+      case 0x13: {  // return_call_indirect
+        uint32_t typeIdx = 0, tableIdx = 0;
+        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+          return fail("return_call_indirect type index out of range");
+        if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+          return fail("return_call_indirect table index out of range");
+        if (tableElemTypes[tableIdx] != ValType::FuncRef)
+          return fail("return_call_indirect requires funcref table");
+        const FuncType& ft = mod.types[typeIdx];
+        if (ft.results != ctrls[0].endTypes)
+          return fail("return_call_indirect result type mismatch");
+        if (!popValExpect(tableAddrType(tableIdx)))
+          return fail("return_call_indirect index type mismatch");
+        if (!popVals(ft.params))
+          return fail("return_call_indirect argument type mismatch");
+        markUnreachable();
+        break;
+      }
+      case 0x14: {  // call_ref
+        uint32_t typeIdx = 0;
+        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+          return fail("call_ref type index out of range");
+        if (!popValExpect(ValType::FuncRef))
+          return fail("call_ref requires funcref");
+        const FuncType& ft = mod.types[typeIdx];
+        if (!popVals(ft.params))
+          return fail("call_ref argument type mismatch");
+        pushVals(ft.results);
+        break;
+      }
+      case 0x15: {  // return_call_ref
+        uint32_t typeIdx = 0;
+        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+          return fail("return_call_ref type index out of range");
+        const FuncType& ft = mod.types[typeIdx];
+        if (ft.results != ctrls[0].endTypes)
+          return fail("return_call_ref result type mismatch");
+        if (!popValExpect(ValType::FuncRef))
+          return fail("return_call_ref requires funcref");
+        if (!popVals(ft.params))
+          return fail("return_call_ref argument type mismatch");
+        markUnreachable();
+        break;
+      }
+      case 0x1A: {  // drop
+        OptType t;
+        if (!popVal(t))
+          return fail("drop stack underflow");
+        break;
+      }
+      case 0x1B: {  // select (untyped: numeric/v128 only)
+        if (!popValExpect(ValType::I32))
+          return fail("select condition must be i32");
+        OptType t1, t2;
+        if (!popVal(t1) || !popVal(t2))
+          return fail("select stack underflow");
+        if (t1.isRef() || t2.isRef())
+          return fail("untyped select cannot operate on reference types");
+        if (!t1.isUnknown() && !t2.isUnknown() && t1.type != t2.type)
+          return fail("select operand type mismatch");
+        pushVal(t1.isUnknown() ? t2 : t1);
         break;
       }
       case 0x1C: {  // select t*
@@ -1018,10 +1508,14 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
         ValType vt = ValType::I32;
         if (!r.readValType(vt))
           return fail("invalid typed select type");
+        if (!popValExpect(ValType::I32) || !popValExpect(vt) || !popValExpect(vt))
+          return fail("typed select operand type mismatch");
+        pushKnown(vt);
         break;
       }
       case 0x1F: {  // try_table
-        if (!readBlockType(r))
+        std::vector<ValType> inT, outT;
+        if (!readBlockType(r, inT, outT))
           return fail("invalid try_table block type");
         uint32_t numCatches = 0;
         if (!r.readU32(numCatches))
@@ -1034,135 +1528,268 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
             uint32_t tagIdx = 0, labelIdx = 0;
             if (!r.readU32(tagIdx) || tagIdx >= totalTags)
               return fail("try_table catch tag index out of range");
-            if (!r.readU32(labelIdx) || labelIdx >= blocks.size())
+            if (!r.readU32(labelIdx) || labelIdx >= ctrls.size())
               return fail("try_table catch label out of range");
+            uint32_t tidx = mod.tagTypeIdx(tagIdx);
+            if (tidx >= mod.types.size())
+              return fail("try_table catch tag type out of range");
+            std::vector<ValType> expected = mod.types[tidx].params;
+            if (kind == 0x01)
+              expected.push_back(ValType::ExnRef);
+            if (labelTypes(ctrls[ctrls.size() - 1 - labelIdx]) != expected)
+              return fail("try_table catch label type mismatch");
           } else if (kind == 0x02 || kind == 0x03) {  // catch_all / catch_all_ref
             uint32_t labelIdx = 0;
-            if (!r.readU32(labelIdx) || labelIdx >= blocks.size())
+            if (!r.readU32(labelIdx) || labelIdx >= ctrls.size())
               return fail("try_table catch_all label out of range");
+            const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - labelIdx]);
+            if (kind == 0x02) {
+              if (!lt.empty())
+                return fail("try_table catch_all label must be empty");
+            } else {
+              if (lt.size() != 1 || lt[0] != ValType::ExnRef)
+                return fail("try_table catch_all_ref label must be [exnref]");
+            }
           } else {
             return fail("invalid try_table catch kind");
           }
         }
-        blocks.push_back(0);
+        if (!popVals(inT))
+          return fail("try_table parameter type mismatch");
+        pushCtrl(CtrlOp::TryTable, std::move(inT), std::move(outT));
         break;
       }
-      case 0x20:    // local.get
-      case 0x21:    // local.set
+      case 0x20: {  // local.get
+        uint32_t localIdx = 0;
+        if (!r.readU32(localIdx) || localIdx >= localTypes.size())
+          return fail("local index out of range");
+        pushKnown(localTypes[localIdx]);
+        break;
+      }
+      case 0x21: {  // local.set
+        uint32_t localIdx = 0;
+        if (!r.readU32(localIdx) || localIdx >= localTypes.size())
+          return fail("local index out of range");
+        if (!popValExpect(localTypes[localIdx]))
+          return fail("local.set type mismatch");
+        break;
+      }
       case 0x22: {  // local.tee
         uint32_t localIdx = 0;
-        if (!r.readU32(localIdx) || localIdx >= totalLocals)
+        if (!r.readU32(localIdx) || localIdx >= localTypes.size())
           return fail("local index out of range");
+        if (!popValExpect(localTypes[localIdx]))
+          return fail("local.tee type mismatch");
+        pushKnown(localTypes[localIdx]);
         break;
       }
       case 0x23: {  // global.get
         uint32_t globalIdx = 0;
         if (!r.readU32(globalIdx) || globalIdx >= totalGlobals)
           return fail("global index out of range");
+        pushKnown(globalTypes[globalIdx]);
         break;
       }
       case 0x24: {  // global.set
         uint32_t globalIdx = 0;
         if (!r.readU32(globalIdx) || globalIdx >= totalGlobals)
           return fail("global index out of range");
-        if (!isGlobalMutable(globalIdx))
+        if (!globalMut[globalIdx])
           return fail("global is immutable");
+        if (!popValExpect(globalTypes[globalIdx]))
+          return fail("global.set type mismatch");
         break;
       }
-      case 0x25:    // table.get
+      case 0x25: {  // table.get
+        uint32_t tableIdx = 0;
+        if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+          return fail("table index out of range");
+        if (!popValExpect(tableAddrType(tableIdx)))
+          return fail("table.get index type mismatch");
+        pushKnown(tableElemTypes[tableIdx]);
+        break;
+      }
       case 0x26: {  // table.set
         uint32_t tableIdx = 0;
         if (!r.readU32(tableIdx) || tableIdx >= totalTables)
           return fail("table index out of range");
+        if (!popValExpect(tableElemTypes[tableIdx]) || !popValExpect(tableAddrType(tableIdx)))
+          return fail("table.set operand type mismatch");
         break;
       }
-      case 0x2C:  // i32.load8_s
-      case 0x2D:  // i32.load8_u
-      case 0x30:  // i64.load8_s
-      case 0x31:  // i64.load8_u
-      case 0x3A:  // i32.store8
-      case 0x3C:  // i64.store8
-        if (!readMemArg(r, 0))
-          return fail("invalid memarg");
+      case 0x28:    // i32.load
+      case 0x29:    // i64.load
+      case 0x2A:    // f32.load
+      case 0x2B:    // f64.load
+      case 0x2C:    // i32.load8_s
+      case 0x2D:    // i32.load8_u
+      case 0x2E:    // i32.load16_s
+      case 0x2F:    // i32.load16_u
+      case 0x30:    // i64.load8_s
+      case 0x31:    // i64.load8_u
+      case 0x32:    // i64.load16_s
+      case 0x33:    // i64.load16_u
+      case 0x34:    // i64.load32_s
+      case 0x35: {  // i64.load32_u
+        static constexpr uint32_t kLoadAlign[14] = {2, 3, 2, 3, 0, 0, 1, 1, 0, 0, 1, 1, 2, 2};
+        static constexpr ValType kLoadType[14] = {
+            ValType::I32, ValType::I64, ValType::F32, ValType::F64, ValType::I32, ValType::I32, ValType::I32,
+            ValType::I32, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64, ValType::I64};
+        uint32_t idx = op - 0x28;
+        uint32_t memIdx = 0;
+        if (!readMemArg(r, kLoadAlign[idx], memIdx))
+          return fail("invalid load memarg");
+        if (!popValExpect(memAddrType(memIdx)))
+          return fail("load address type mismatch");
+        pushKnown(kLoadType[idx]);
         break;
-      case 0x2E:  // i32.load16_s
-      case 0x2F:  // i32.load16_u
-      case 0x32:  // i64.load16_s
-      case 0x33:  // i64.load16_u
-      case 0x3B:  // i32.store16
-      case 0x3D:  // i64.store16
-        if (!readMemArg(r, 1))
-          return fail("invalid memarg");
+      }
+      case 0x36:    // i32.store
+      case 0x37:    // i64.store
+      case 0x38:    // f32.store
+      case 0x39:    // f64.store
+      case 0x3A:    // i32.store8
+      case 0x3B:    // i32.store16
+      case 0x3C:    // i64.store8
+      case 0x3D:    // i64.store16
+      case 0x3E: {  // i64.store32
+        static constexpr uint32_t kStoreAlign[9] = {2, 3, 2, 3, 0, 1, 0, 1, 2};
+        static constexpr ValType kStoreType[9] = {ValType::I32, ValType::I64, ValType::F32, ValType::F64, ValType::I32,
+                                                  ValType::I32, ValType::I64, ValType::I64, ValType::I64};
+        uint32_t idx = op - 0x36;
+        uint32_t memIdx = 0;
+        if (!readMemArg(r, kStoreAlign[idx], memIdx))
+          return fail("invalid store memarg");
+        if (!popValExpect(kStoreType[idx]) || !popValExpect(memAddrType(memIdx)))
+          return fail("store operand type mismatch");
         break;
-      case 0x28:  // i32.load
-      case 0x2A:  // f32.load
-      case 0x34:  // i64.load32_s
-      case 0x35:  // i64.load32_u
-      case 0x36:  // i32.store
-      case 0x38:  // f32.store
-      case 0x3E:  // i64.store32
-        if (!readMemArg(r, 2))
-          return fail("invalid memarg");
+      }
+      case 0x3F: {  // memory.size
+        uint32_t memIdx = 0;
+        if (!r.readU32(memIdx) || memIdx >= totalMems)
+          return fail("memory index out of range");
+        pushKnown(memAddrType(memIdx));
         break;
-      case 0x29:  // i64.load
-      case 0x2B:  // f64.load
-      case 0x37:  // i64.store
-      case 0x39:  // f64.store
-        if (!readMemArg(r, 3))
-          return fail("invalid memarg");
-        break;
-      case 0x3F:    // memory.size
+      }
       case 0x40: {  // memory.grow
         uint32_t memIdx = 0;
         if (!r.readU32(memIdx) || memIdx >= totalMems)
           return fail("memory index out of range");
+        ValType at = memAddrType(memIdx);
+        if (!popValExpect(at))
+          return fail("memory.grow operand type mismatch");
+        pushKnown(at);
         break;
       }
       case 0x41: {  // i32.const
         int32_t v = 0;
         if (!r.readI32(v))
           return fail("invalid i32.const");
+        pushKnown(ValType::I32);
         break;
       }
       case 0x42: {  // i64.const
         int64_t v = 0;
         if (!r.readI64(v))
           return fail("invalid i64.const");
+        pushKnown(ValType::I64);
         break;
       }
       case 0x43:  // f32.const
         if (!r.skip(4))
           return fail("truncated f32.const");
+        pushKnown(ValType::F32);
         break;
       case 0x44:  // f64.const
         if (!r.skip(8))
           return fail("truncated f64.const");
+        pushKnown(ValType::F64);
         break;
       case 0xD0: {  // ref.null
         ValType rt = ValType::FuncRef;
         if (!r.readRefType(rt))
           return fail("invalid ref.null type");
+        pushKnown(rt);
+        break;
+      }
+      case 0xD1: {  // ref.is_null
+        OptType t;
+        if (!popVal(t))
+          return fail("ref.is_null stack underflow");
+        if (!t.isUnknown() && !t.isRef())
+          return fail("ref.is_null requires reference type");
+        pushKnown(ValType::I32);
         break;
       }
       case 0xD2: {  // ref.func
         uint32_t funcIdx = 0;
         if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
           return fail("ref.func index out of range");
+        pushKnown(ValType::FuncRef);
+        break;
+      }
+      case 0xD5: {  // br_on_null
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("br_on_null depth out of range");
+        OptType ref;
+        if (!popVal(ref))
+          return fail("br_on_null stack underflow");
+        if (!ref.isUnknown() && !ref.isRef())
+          return fail("br_on_null requires reference type");
+        if (ref.isUnknown())
+          ref = OptType::UnknownRef();
+        const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - depth]);
+        if (!popVals(lt))
+          return fail("br_on_null label type mismatch");
+        pushVals(lt);
+        pushVal(ref);
+        break;
+      }
+      case 0xD6: {  // br_on_non_null
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("br_on_non_null depth out of range");
+        const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - depth]);
+        if (lt.empty() || !isRefType(lt.back()))
+          return fail("br_on_non_null target label must end with reference type");
+        if (!popValExpect(lt.back()))
+          return fail("br_on_non_null reference type mismatch");
+        std::vector<ValType> prefix(lt.begin(), lt.end() - 1);
+        if (!popVals(prefix))
+          return fail("br_on_non_null prefix type mismatch");
+        pushVals(prefix);
         break;
       }
       case 0xFC: {  // saturating trunc / bulk memory / table ops
         uint32_t subop = 0;
         if (!r.readU32(subop) || subop > 17)
           return fail("invalid 0xFC opcode");
-        if (subop <= 7) {
-          // saturating truncations: no immediates
+        if (subop <= 1) {
+          if (!unop(ValType::F32, ValType::I32))
+            return fail("trunc_sat operand type mismatch");
+        } else if (subop <= 3) {
+          if (!unop(ValType::F64, ValType::I32))
+            return fail("trunc_sat operand type mismatch");
+        } else if (subop <= 5) {
+          if (!unop(ValType::F32, ValType::I64))
+            return fail("trunc_sat operand type mismatch");
+        } else if (subop <= 7) {
+          if (!unop(ValType::F64, ValType::I64))
+            return fail("trunc_sat operand type mismatch");
         } else if (subop == 8) {  // memory.init
+          if (mod.dataCount < 0)
+            return fail("data count section required");
           uint32_t dataIdx = 0, memIdx = 0;
           if (!r.readU32(dataIdx) || dataIdx >= mod.datas.size())
             return fail("memory.init data index out of range");
           if (!r.readU32(memIdx) || memIdx >= totalMems)
             return fail("memory.init memory index out of range");
+          if (!popValExpect(ValType::I32) || !popValExpect(ValType::I32) || !popValExpect(memAddrType(memIdx)))
+            return fail("memory.init operand type mismatch");
         } else if (subop == 9) {  // data.drop
+          if (mod.dataCount < 0)
+            return fail("data count section required");
           uint32_t dataIdx = 0;
           if (!r.readU32(dataIdx) || dataIdx >= mod.datas.size())
             return fail("data.drop index out of range");
@@ -1170,16 +1797,26 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
           uint32_t dstMem = 0, srcMem = 0;
           if (!r.readU32(dstMem) || dstMem >= totalMems || !r.readU32(srcMem) || srcMem >= totalMems)
             return fail("memory.copy memory index out of range");
+          ValType lenTy = (mod.memIs64(dstMem) && mod.memIs64(srcMem)) ? ValType::I64 : ValType::I32;
+          if (!popValExpect(lenTy) || !popValExpect(memAddrType(srcMem)) || !popValExpect(memAddrType(dstMem)))
+            return fail("memory.copy operand type mismatch");
         } else if (subop == 11) {  // memory.fill
           uint32_t memIdx = 0;
           if (!r.readU32(memIdx) || memIdx >= totalMems)
             return fail("memory.fill memory index out of range");
+          ValType at = memAddrType(memIdx);
+          if (!popValExpect(at) || !popValExpect(ValType::I32) || !popValExpect(at))
+            return fail("memory.fill operand type mismatch");
         } else if (subop == 12) {  // table.init
           uint32_t elemIdx = 0, tableIdx = 0;
           if (!r.readU32(elemIdx) || elemIdx >= mod.elems.size())
             return fail("table.init elem index out of range");
           if (!r.readU32(tableIdx) || tableIdx >= totalTables)
             return fail("table.init table index out of range");
+          if (mod.elems[elemIdx].elemType != tableElemTypes[tableIdx])
+            return fail("table.init element type mismatch");
+          if (!popValExpect(ValType::I32) || !popValExpect(ValType::I32) || !popValExpect(tableAddrType(tableIdx)))
+            return fail("table.init operand type mismatch");
         } else if (subop == 13) {  // elem.drop
           uint32_t elemIdx = 0;
           if (!r.readU32(elemIdx) || elemIdx >= mod.elems.size())
@@ -1188,10 +1825,31 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
           uint32_t dstTbl = 0, srcTbl = 0;
           if (!r.readU32(dstTbl) || dstTbl >= totalTables || !r.readU32(srcTbl) || srcTbl >= totalTables)
             return fail("table.copy table index out of range");
-        } else {  // 15..17: table.grow / table.size / table.fill
+          if (tableElemTypes[dstTbl] != tableElemTypes[srcTbl])
+            return fail("table.copy element type mismatch");
+          ValType lenTy = (tableIs64[dstTbl] && tableIs64[srcTbl]) ? ValType::I64 : ValType::I32;
+          if (!popValExpect(lenTy) || !popValExpect(tableAddrType(srcTbl)) || !popValExpect(tableAddrType(dstTbl)))
+            return fail("table.copy operand type mismatch");
+        } else if (subop == 15) {  // table.grow
           uint32_t tableIdx = 0;
           if (!r.readU32(tableIdx) || tableIdx >= totalTables)
-            return fail("table op index out of range");
+            return fail("table.grow index out of range");
+          ValType at = tableAddrType(tableIdx);
+          if (!popValExpect(at) || !popValExpect(tableElemTypes[tableIdx]))
+            return fail("table.grow operand type mismatch");
+          pushKnown(at);
+        } else if (subop == 16) {  // table.size
+          uint32_t tableIdx = 0;
+          if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+            return fail("table.size index out of range");
+          pushKnown(tableAddrType(tableIdx));
+        } else {  // 17: table.fill
+          uint32_t tableIdx = 0;
+          if (!r.readU32(tableIdx) || tableIdx >= totalTables)
+            return fail("table.fill index out of range");
+          ValType at = tableAddrType(tableIdx);
+          if (!popValExpect(at) || !popValExpect(tableElemTypes[tableIdx]) || !popValExpect(at))
+            return fail("table.fill operand type mismatch");
         }
         break;
       }
@@ -1199,30 +1857,65 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
         uint32_t subop = 0;
         if (!r.readU32(subop) || subop > 275)
           return fail("invalid 0xFD SIMD opcode");
-        if (subop == 0 || subop == 11) {  // v128.load / v128.store
-          if (!readMemArg(r, 4))
+        if (subop == 0) {  // v128.load
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 4, memIdx))
             return fail("invalid SIMD memarg");
+          if (!popValExpect(memAddrType(memIdx)))
+            return fail("v128.load address type mismatch");
+          pushKnown(ValType::V128);
+        } else if (subop == 11) {  // v128.store
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 4, memIdx))
+            return fail("invalid SIMD memarg");
+          if (!popValExpect(ValType::V128) || !popValExpect(memAddrType(memIdx)))
+            return fail("v128.store operand type mismatch");
         } else if ((subop >= 1 && subop <= 6) || subop == 10 || subop == 93) {
-          if (!readMemArg(r, 3))
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 3, memIdx))
             return fail("invalid SIMD memarg");
+          if (!popValExpect(memAddrType(memIdx)))
+            return fail("SIMD load address type mismatch");
+          pushKnown(ValType::V128);
         } else if (subop == 7) {  // v128.load8_splat
-          if (!readMemArg(r, 0))
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 0, memIdx))
             return fail("invalid SIMD memarg");
+          if (!popValExpect(memAddrType(memIdx)))
+            return fail("SIMD load address type mismatch");
+          pushKnown(ValType::V128);
         } else if (subop == 8) {  // v128.load16_splat
-          if (!readMemArg(r, 1))
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 1, memIdx))
             return fail("invalid SIMD memarg");
+          if (!popValExpect(memAddrType(memIdx)))
+            return fail("SIMD load address type mismatch");
+          pushKnown(ValType::V128);
         } else if (subop == 9 || subop == 92) {  // v128.load32_splat / load32_zero
-          if (!readMemArg(r, 2))
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 2, memIdx))
             return fail("invalid SIMD memarg");
+          if (!popValExpect(memAddrType(memIdx)))
+            return fail("SIMD load address type mismatch");
+          pushKnown(ValType::V128);
         } else if (subop == 12) {  // v128.const
           if (!r.skip(16))
             return fail("truncated v128.const");
+          pushKnown(ValType::V128);
         } else if (subop == 13) {  // i8x16.shuffle
           for (int i = 0; i < 16; i++) {
             uint8_t lane = 0;
             if (!r.readByte(lane) || lane >= 32)
               return fail("invalid shuffle lane index");
           }
+          if (!binop(ValType::V128, ValType::V128))
+            return fail("i8x16.shuffle operand type mismatch");
+        } else if (subop >= 15 && subop <= 20) {  // splat
+          ValType scalarTy = (subop <= 17) ? ValType::I32 : (subop == 18) ? ValType::I64
+                                                        : (subop == 19)   ? ValType::F32
+                                                                          : ValType::F64;
+          if (!unop(scalarTy, ValType::V128))
+            return fail("SIMD splat operand type mismatch");
         } else if (subop >= 21 && subop <= 34) {  // extract_lane / replace_lane
           uint8_t lane = 0;
           uint8_t maxLane = (subop <= 23) ? 16 : (subop <= 26)                             ? 8
@@ -1230,14 +1923,55 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
                                                                                            : 2;
           if (!r.readByte(lane) || lane >= maxLane)
             return fail("SIMD lane index out of range");
+          bool isReplace = (subop == 23 || subop == 26 || subop == 28 || subop == 30 || subop == 32 || subop == 34);
+          ValType laneTy = (subop <= 28) ? ValType::I32 : (subop <= 30) ? ValType::I64
+                                                      : (subop <= 32)   ? ValType::F32
+                                                                        : ValType::F64;
+          if (isReplace) {
+            if (!popValExpect(laneTy) || !popValExpect(ValType::V128))
+              return fail("SIMD replace_lane operand type mismatch");
+            pushKnown(ValType::V128);
+          } else {
+            if (!unop(ValType::V128, laneTy))
+              return fail("SIMD extract_lane operand type mismatch");
+          }
+        } else if (subop == 77) {  // v128.not
+          if (!unop(ValType::V128, ValType::V128))
+            return fail("v128.not operand type mismatch");
+        } else if (subop == 82) {  // v128.bitselect
+          if (!popValExpect(ValType::V128) || !popValExpect(ValType::V128) || !popValExpect(ValType::V128))
+            return fail("v128.bitselect operand type mismatch");
+          pushKnown(ValType::V128);
         } else if (subop >= 84 && subop <= 91) {  // load/store lane
           uint32_t kind = (subop - 84) & 3u;
           uint8_t maxLane = (uint8_t)(16u >> kind);
-          if (!readMemArg(r, kind))
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, kind, memIdx))
             return fail("invalid SIMD lane memarg");
           uint8_t lane = 0;
           if (!r.readByte(lane) || lane >= maxLane)
             return fail("SIMD lane index out of range");
+          if (!popValExpect(ValType::V128) || !popValExpect(memAddrType(memIdx)))
+            return fail("SIMD lane load/store operand type mismatch");
+          if (subop <= 87)
+            pushKnown(ValType::V128);
+        } else if (isSimdToScalarSubop(subop)) {
+          if (!unop(ValType::V128, ValType::I32))
+            return fail("SIMD scalar op operand type mismatch");
+        } else if (isSimdShiftSubop(subop)) {
+          if (!popValExpect(ValType::I32) || !popValExpect(ValType::V128))
+            return fail("SIMD shift operand type mismatch");
+          pushKnown(ValType::V128);
+        } else if (isSimdTernarySubop(subop)) {
+          if (!popValExpect(ValType::V128) || !popValExpect(ValType::V128) || !popValExpect(ValType::V128))
+            return fail("SIMD ternary op operand type mismatch");
+          pushKnown(ValType::V128);
+        } else if (isSimdUnarySubop(subop)) {
+          if (!unop(ValType::V128, ValType::V128))
+            return fail("SIMD unary op operand type mismatch");
+        } else {
+          if (!binop(ValType::V128, ValType::V128))
+            return fail("SIMD binary op operand type mismatch");
         }
         break;
       }
@@ -1245,20 +1979,56 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
         uint32_t subop = 0;
         if (!r.readU32(subop) || subop > 0x4E)
           return fail("invalid 0xFE atomic opcode");
-        if (subop == 0x00 || subop == 0x01) {  // notify / wait32
-          if (!readMemArg(r, 2))
+        if (subop == 0x00) {  // memory.atomic.notify
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 2, memIdx))
             return fail("invalid atomic memarg");
-        } else if (subop == 0x02) {  // wait64
-          if (!readMemArg(r, 3))
+          if (!popValExpect(ValType::I32) || !popValExpect(memAddrType(memIdx)))
+            return fail("atomic.notify operand type mismatch");
+          pushKnown(ValType::I32);
+        } else if (subop == 0x01) {  // memory.atomic.wait32
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 2, memIdx))
             return fail("invalid atomic memarg");
+          if (!popValExpect(ValType::I64) || !popValExpect(ValType::I32) || !popValExpect(memAddrType(memIdx)))
+            return fail("atomic.wait32 operand type mismatch");
+          pushKnown(ValType::I32);
+        } else if (subop == 0x02) {  // memory.atomic.wait64
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, 3, memIdx))
+            return fail("invalid atomic memarg");
+          if (!popValExpect(ValType::I64) || !popValExpect(ValType::I64) || !popValExpect(memAddrType(memIdx)))
+            return fail("atomic.wait64 operand type mismatch");
+          pushKnown(ValType::I32);
         } else if (subop == 0x03) {  // atomic.fence
           uint8_t zero = 0;
           if (!r.readByte(zero) || zero != 0x00)
             return fail("invalid atomic.fence immediate");
         } else if (subop >= 0x10) {
           static constexpr uint32_t kAtomicAlign[7] = {2, 3, 0, 1, 0, 1, 2};
-          if (!readMemArg(r, kAtomicAlign[(subop - 0x10) % 7]))
+          static constexpr bool kAtomicIs32[7] = {true, false, true, true, false, false, false};
+          uint32_t k = (subop - 0x10) % 7;
+          uint32_t memIdx = 0;
+          if (!readMemArg(r, kAtomicAlign[k], memIdx))
             return fail("invalid atomic memarg");
+          ValType vt = kAtomicIs32[k] ? ValType::I32 : ValType::I64;
+          ValType at = memAddrType(memIdx);
+          if (subop <= 0x16) {  // atomic loads
+            if (!popValExpect(at))
+              return fail("atomic load address type mismatch");
+            pushKnown(vt);
+          } else if (subop <= 0x1D) {  // atomic stores
+            if (!popValExpect(vt) || !popValExpect(at))
+              return fail("atomic store operand type mismatch");
+          } else if (subop <= 0x47) {  // atomic RMW
+            if (!popValExpect(vt) || !popValExpect(at))
+              return fail("atomic RMW operand type mismatch");
+            pushKnown(vt);
+          } else {  // 0x48..0x4E: atomic cmpxchg
+            if (!popValExpect(vt) || !popValExpect(vt) || !popValExpect(at))
+              return fail("atomic cmpxchg operand type mismatch");
+            pushKnown(vt);
+          }
         } else {
           return fail("invalid 0xFE atomic opcode");
         }
@@ -1269,7 +2039,7 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
       }
     }
 
-    if (!blocks.empty())
+    if (!ctrls.empty())
       return fail("unclosed block in function body");
     return true;
   };
@@ -1303,16 +2073,30 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
   }
 
   for (const ElemSeg& seg : mod.elems) {
-    if (seg.mode == 0 && seg.tableIdx >= totalTables)
-      return fail("element segment table index out of range");
+    if (seg.mode == 0) {
+      if (seg.tableIdx >= totalTables)
+        return fail("element segment table index out of range");
+      if (seg.elemType != tableElemTypes[seg.tableIdx])
+        return fail("element segment type mismatch");
+      if (!validateConstExpr(seg.offset, tableAddrType(seg.tableIdx), totalGlobals))
+        return false;
+    }
     for (uint32_t fidx : seg.funcIndices)
       if (fidx >= totalFuncs)
         return fail("element segment func index out of range");
+    for (const ConstExpr& e : seg.elemExprs)
+      if (!validateConstExpr(e, seg.elemType, totalGlobals))
+        return false;
   }
 
-  for (const DataSeg& seg : mod.datas)
-    if (seg.mode == 0 && seg.memIdx >= totalMems)
-      return fail("data segment memory index out of range");
+  for (const DataSeg& seg : mod.datas) {
+    if (seg.mode == 0) {
+      if (seg.memIdx >= totalMems)
+        return fail("data segment memory index out of range");
+      if (!validateConstExpr(seg.offset, memAddrType(seg.memIdx), totalGlobals))
+        return false;
+    }
+  }
 
   return true;
 }

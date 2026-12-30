@@ -62800,6 +62800,10 @@ async function run_round7_async() {
   }
   if (runTier1SelfTests(dumpIr, verifyIr) != 0)
     ok = false;
+#ifdef RIVR_JS_WASM
+  if (runWasmJsTests(verifyIr) != 0)
+    ok = false;
+#endif
   return ok ? 0 : 1;
 }
 
