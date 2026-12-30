@@ -2687,6 +2687,12 @@ bool Opt::simplifyInst(Inst* i) {
           return mutate2(i, Op::Eq, a, isK(b, 0) ? b : entryConst(f, i, 0, b->ty));
         if ((i->op == Op::LtU && isK(a, 0)) || (i->op == Op::LeU && isK(a, 1)))
           return mutate2(i, Op::Ne, b, isK(a, 0) ? a : entryConst(f, i, 0, a->ty));
+        // Bitcast of finite IToF f64 is strictly below 0xfff0000000000000 (never -Inf/NaN)
+        if (W == 64 && !i->imm && isC(b) && (u64)b->imm >= 0xfff0000000000000ull &&
+            a->op == Op::Bitcast && a->args[0]->op == Op::IToF && a->args[0]->ty == IT_F64) {
+          toConst(i, 1, IT_W);
+          return true;
+        }
         // the carry of a sum whose operands share no bit
         if (i->op == Op::LtU && a->op == Op::Add && a->ty == IT_W && (a->args[0] == b || a->args[1] == b)) {
           u64 x = ~knownZeroBits(a->args[0], W);
@@ -2786,6 +2792,16 @@ bool Opt::simplifyInst(Inst* i) {
                                                                        : 64u))) {
       replace(i, a->args[0]);
       return true;
+    }
+    if (i->op == Op::FToI && a->op == Op::IToF && i->args.n == 1 && a->args.n == 1 &&
+        i->ty == IT_W && a->args[0]->ty == IT_W && i->sign == a->sign &&
+        (a->ty == IT_F64 || a->ty == IT_F32)) {
+      u32 mb = a->ty == IT_F64 ? 53u : 24u;
+      ValBounds vb = bounds(a->args[0]);
+      if (i->sign ? (vb.u <= mb) : (vb.s <= mb)) {
+        replace(i, a->args[0]);
+        return true;
+      }
     }
     // ~(x - 1) -> -x
     if (i->op == Op::Not && i->ty == IT_W &&
@@ -9376,8 +9392,11 @@ void Opt::run() {
     verify("opt-control");
     changed = false;
     bool any = false;
-    if (step(PS_forwardLoads, [&] { any = loads(!M->jitFast && M->size < 2); return changed; }))
+    if (step(PS_forwardLoads, [&] { any = loads(!M->jitFast && M->size < 2); return changed; })) {
       follow(TIDY);
+      if (PASS(dominatingConditions) | PASS(foldBranches))
+        follow(TIDY);
+    }
     // copies of vectors before a merge makes phis of their words
     if (full && (M->features & FT_VEC) && PASS(wholeCopies)) {
       follow(CLEAN);
