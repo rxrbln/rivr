@@ -53604,10 +53604,7 @@ struct JitLower {
                       Inst* bObj = tagEq(f, bl, bb, TAG_OBJ);
                       Inst* aNull = binW(f, bl, Op::Or, binC(f, bl, Op::Eq, ab, (i64)JS_NULL), binC(f, bl, Op::Eq, ab, (i64)JS_UNDEF));
                       Inst* bNull = binW(f, bl, Op::Or, binC(f, bl, Op::Eq, bb, (i64)JS_NULL), binC(f, bl, Op::Eq, bb, (i64)JS_UNDEF));
-                      Inst* fastBoth = binW(f, bl, Op::Or, binW(f, bl, Op::And, aObj, bObj),
-                                            binW(f, bl, Op::Or, binW(f, bl, Op::And, aNull, bNull),
-                                                 binW(f, bl, Op::Or, binW(f, bl, Op::And, aObj, bNull),
-                                                      binW(f, bl, Op::And, aNull, bObj))));
+                      Inst* fastBoth = binW(f, bl, Op::And, binW(f, bl, Op::Or, aObj, aNull), binW(f, bl, Op::Or, bObj, bNull));
                       return fastSlow(
                           f, bl, fastBoth,
                           [&](Block*& bf) {
@@ -54336,6 +54333,77 @@ struct JitLower {
               if (rt.getObjProp(isArrM ? rt.arrProto : rt.strProto, ic->propId) == bmVal && bmVal != JS_UNDEF) {
                 Inst* epOk = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.protoEpoch), IT_W, 8, false, TC_EPOCH), (i64)rt.protoEpoch);
                 Inst* tagOk = binW(f, cur, Op::And, tagEq(f, cur, obj, isArrM ? TAG_ARR : TAG_STR), epOk);
+                // Fuse `arr.pop()` and `arr.push(pureArg)` directly with CallMethod (single flags check, no callee phi/recheck).
+                if (bmId == BM_ARR_POP && vst.size() >= 2 && pc + 1 < n && !leader[pc + 1] &&
+                    code[pc + 1].op == BcOp::CallMethod && code[pc + 1].aux == 0) {
+                  Inst* tv = asBoxed(cur, vst[vst.size() - 2]);
+                  CallIC* cic = &jf->callICs[code[pc + 1].imm];
+                  Block *bChk = f->newBlock(nullptr), *bMut = f->newBlock(nullptr), *bNonEmp = f->newBlock(nullptr),
+                        *bEmp = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                  condBr(f, cur, binW(f, cur, Op::And, tagOk, binW(f, cur, Op::Eq, tv, obj)), bChk, bSlow, 999);
+                  Inst* ap = ptrOf(f, bChk, obj);
+                  Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE), bMut, bSlow, 999);
+                  Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
+                  condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
+                  Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);
+                  stOff(f, bNonEmp, ap, (i64)offsetof(JSArray, len), nlen, 4, TC_ARR_HDR);
+                  Inst* rF = ld(f, bNonEmp, elemPtr(f, bNonEmp, ld(f, bNonEmp, ap, IT_W, 8, false, TC_ARR_HDR), nlen, 3), IT_W, 8, false, TC_ARR_DATA);
+                  br(f, bNonEmp, bM);
+                  Inst* rE = kW(f, bEmp, (i64)JS_UNDEF);
+                  br(f, bEmp, bM);
+                  Inst* slowCallee = callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                  Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_CALLV), {rtA, slowCallee, tv, kW(f, bSlow, 0), argBuf, kW(f, bSlow, (i64)(uintptr_t)cic)});
+                  br(f, bSlow, bM);
+                  cur = bM;
+                  vst.pop_back();
+                  vst.back() = {phi3(f, bM, rF, rE, rS), VK_ANY};
+                  refreshHoistedArrs(cur);
+                  pc += 1;
+                  return;
+                }
+                if (bmId == BM_ARR_PUSH && vst.size() >= 2 && pc + 2 < n && !leader[pc + 1] && !leader[pc + 2] &&
+                    code[pc + 2].op == BcOp::CallMethod && code[pc + 2].aux == 1 &&
+                    (code[pc + 1].op == BcOp::PushNum || code[pc + 1].op == BcOp::PushVal ||
+                     code[pc + 1].op == BcOp::PushThis || code[pc + 1].op == BcOp::LoadLocal)) {
+                  Inst* tv = asBoxed(cur, vst[vst.size() - 2]);
+                  Inst* a0 = emitPureArg(code[pc + 1]);
+                  CallIC* cic = &jf->callICs[code[pc + 2].imm];
+                  Block *bChk = f->newBlock(nullptr), *bMut = f->newBlock(nullptr), *bFast = f->newBlock(nullptr),
+                        *bGrow = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                  condBr(f, cur, binW(f, cur, Op::And, tagOk, binW(f, cur, Op::Eq, tv, obj)), bChk, bSlow, 999);
+                  Inst* ap = ptrOf(f, bChk, obj);
+                  Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                  Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
+                  Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
+                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_BIG_SPARSE), bMut, bSlow, 999);
+                  condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
+                  st(f, bFast, elemPtr(f, bFast, ld(f, bFast, ap, IT_W, 8, false, TC_ARR_HDR), alen, 3), a0, 8, TC_ARR_DATA);
+                  if (code[pc + 1].op == BcOp::PushNum || (code[pc + 1].op == BcOp::LoadLocal && (numLoc[code[pc + 1].imm] || intLoc[code[pc + 1].imm] == IL_EXACT))) {
+                    if (!(code[pc + 1].op == BcOp::LoadLocal && intLoc[code[pc + 1].imm] == IL_EXACT))
+                      stOff(f, bFast, ap, (i64)offsetof(JSArray, flags), binC(f, bFast, Op::Or, fl, ARR_HAS_NON_INT), 4, TC_ARR_HDR);
+                  } else {
+                    Inst* nfl = sel(f, bFast, isNumIR(f, bFast, a0), binC(f, bFast, Op::Or, fl, ARR_HAS_NON_INT),
+                                    binC(f, bFast, Op::Or, fl, ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT));
+                    stOff(f, bFast, ap, (i64)offsetof(JSArray, flags), nfl, 4, TC_ARR_HDR);
+                  }
+                  Inst* nlen = binC(f, bFast, Op::Add, alen, 1);
+                  stOff(f, bFast, ap, (i64)offsetof(JSArray, len), nlen, 4, TC_ARR_HDR);
+                  Inst* rF = bitcastW(f, bFast, iToF(f, bFast, nlen));
+                  br(f, bFast, bM);
+                  Inst* rG = callH(f, bGrow, getH(H_PUSH), {rtA, obj, a0});
+                  br(f, bGrow, bM);
+                  Inst* slowCallee = callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                  stOff(f, bSlow, argBuf, 0, a0, 8, TC_GC_STATE);
+                  Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_CALLV), {rtA, slowCallee, tv, kW(f, bSlow, 1), argBuf, kW(f, bSlow, (i64)(uintptr_t)cic)});
+                  br(f, bSlow, bM);
+                  cur = bM;
+                  vst.pop_back();
+                  vst.back() = {phi3(f, bM, rF, rG, rS), VK_ANY};
+                  refreshHoistedArrs(cur);
+                  pc += 2;
+                  return;
+                }
                 Block *bChk = isArrM ? f->newBlock(nullptr) : nullptr, *bHit = f->newBlock(nullptr),
                       *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
                 if (isArrM) {
@@ -54812,10 +54880,12 @@ struct JitLower {
               } else {
                 len = ldOff(f, b2, p, (i64)offsetof(JSTypedArray, len), IT_W, 4, false, TC_RO);
               }
-              bool isSafeGta = !g1 && hasTaEpGuard && taSrc >= (int)jf->nlocals && vidx.kind == VK_INT &&
+              bool isSafeGta = !g1 && vidx.kind == VK_INT &&
                                (!isSet || vval.kind == VK_INT || vval.kind == VK_NUM) &&
-                               ((!hoistedGtaList[(u32)taSrc - jf->nlocals].isUpval && safeGlobalTaKinds.count(hoistedGtaList[(u32)taSrc - jf->nlocals].gid)) ||
-                                (hoistedGtaList[(u32)taSrc - jf->nlocals].isUpval && safeUpvalTaKinds.count(hoistedGtaList[(u32)taSrc - jf->nlocals].gid)));
+                               (provenTa ||
+                                (hasTaEpGuard && taSrc >= (int)jf->nlocals &&
+                                 ((!hoistedGtaList[(u32)taSrc - jf->nlocals].isUpval && safeGlobalTaKinds.count(hoistedGtaList[(u32)taSrc - jf->nlocals].gid)) ||
+                                  (hoistedGtaList[(u32)taSrc - jf->nlocals].isUpval && safeUpvalTaKinds.count(hoistedGtaList[(u32)taSrc - jf->nlocals].gid)))));
               Inst* g2 = binW(f, b2, Op::LtU, ii, len);
               if (!provenTa && !useHoistTa)
                 g2 = binW(f, b2, Op::And, binC(f, b2, Op::Eq, ld(f, b2, p, IT_W, 4, false, TC_RO), k), g2);
@@ -54874,10 +54944,32 @@ struct JitLower {
               if (isSafeGta && isSet) {
                 br(f, bS, bM);
               } else if (isSafeGta) {
-                Inst* rS = retTaF64 ? kF(f, bS, std::numeric_limits<double>::quiet_NaN()) : kW(f, bS, (i64)JS_UNDEF);
+                bool retZeroOob = false;
+                if (retRawTaInt) {
+                  u32 cp = findBlockConsumer(jf, leader, pc);
+                  if (cp < n) {
+                    const BcInst& cb = code[cp];
+                    if ((cb.op == BcOp::BinOp && cb.imm >= B_OR && cb.imm <= B_USHR) ||
+                        (cb.op == BcOp::UnOp && cb.imm == U_BNOT) ||
+                        (cb.op == BcOp::Math && (cb.imm == M_IMUL || cb.imm == M_CLZ32)))
+                      retZeroOob = true;
+                  }
+                }
+                Inst* rS = retTaF64 ? kF(f, bS, std::numeric_limits<double>::quiet_NaN())
+                                    : kW(f, bS, retZeroOob ? 0 : (i64)JS_UNDEF);
                 br(f, bS, bM);
                 cur = bM;
-                vst.back() = VItem{phi2(f, bM, retTaF64 ? IT_F64 : IT_W, rF, rS), retRawTaInt ? VK_INT_UNDEF : (retTaF64 ? VK_NUM : VK_ANY)};
+                VItem res{phi2(f, bM, retTaF64 ? IT_F64 : IT_W, rF, rS),
+                          retZeroOob ? VK_INT : (retRawTaInt ? VK_INT_UNDEF : (retTaF64 ? VK_NUM : VK_ANY))};
+                if (retZeroOob) {
+                  res.intBits = (k == TA_I8) ? 8 : (k == TA_U8) ? 9
+                                               : (k == TA_I16)  ? 16
+                                               : (k == TA_U16)  ? 17
+                                               : (k == TA_I32)  ? 32
+                                                                : 33;
+                  res.intNonNeg = (k == TA_U8 || k == TA_U16 || k == TA_U32);
+                }
+                vst.back() = res;
                 return;
               } else {
                 Inst* slowObj = obj ? obj : asBoxed(bS, vst.back());

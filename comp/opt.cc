@@ -2651,6 +2651,13 @@ bool Opt::simplifyInst(Inst* i) {
         if (i->op == Op::ShrL)
           return mutate2K(i, Op::And, a->args[0], canonW((i64)((1ull << rem) - 1), W));
       }
+      // sext32(x << c) >>s c -> SExt(32-c, x); zext32(x << c) >>u c -> ZExt(32-c, x)
+      if (W > 32 && a->op == (i->op == Op::ShrA ? Op::SExt : Op::ZExt) && a->imm == 32 &&
+          a->args[0]->op == Op::Shl && a->args[0]->ty == IT_W && isC(a->args[0]->args[1]) &&
+          a->args[0]->args[1]->imm == b->imm && (b->imm == 24 || b->imm == 16)) {
+        i->imm = 32 - b->imm;
+        return toUnary(i, i->op == Op::ShrA ? Op::SExt : Op::ZExt, a->args[0]->args[0]);
+      }
       // (x ^ c) >>u k -> (x >>u k) ^ (c >>u k) when xor has one user: smaller
       // constant and exposes (x >>u k) for CSE
       if (i->op == Op::ShrL && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1]) &&
