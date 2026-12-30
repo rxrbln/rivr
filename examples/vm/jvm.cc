@@ -1598,7 +1598,7 @@ struct JvmRuntime {
           continue;
         JMethod* m = reinterpret_cast<JMethod*>(ex.target);
         m->asyncQueued = false;
-        if (!ex.ptr)
+        if (!ex.ptr || res->tier < m->jitTier)
           continue;
         m->jitFn = ex.ptr;
         m->jitTramp = nullptr;
@@ -49714,6 +49714,7 @@ struct JvmJit {
   m->asyncQueued = true;
   auto job = std::make_unique<VmAsyncJob>();
   job->epoch = chaEpoch;
+  job->heat = (u64)m->jitCalls * 2ull + (u64)m->code.size();
   job->tier = targetTier;
   job->prio = (targetTier <= 2) ? 0 : 1;
   job->opt.optLevel = 2;

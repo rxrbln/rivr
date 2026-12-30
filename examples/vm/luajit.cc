@@ -5020,7 +5020,7 @@ struct VM {
           continue;
         LuaProto* p = reinterpret_cast<LuaProto*>(ex.target);
         p->asyncQueued = false;
-        if (!ex.ptr)
+        if (!ex.ptr || res->tier < p->jitTier)
           continue;
         if (ex.kind == 0) {
           p->jitEntry = (JitEntryFn)ex.ptr;
@@ -33414,6 +33414,7 @@ struct ExtJitSym {
     auto job = std::make_unique<VmAsyncJob>();
     job->tag = (u64)(uintptr_t)root;
     job->epoch = jitEpoch();
+    job->heat = (root->hasLoops ? 100000ull : 0ull) + (u64)root->callCount * 2ull;
     job->tier = asyncTier;
     job->prio = (asyncTier <= 2) ? 0 : 1;
     job->opt = std::move(opt);
@@ -37484,6 +37485,7 @@ end
     LuaProto* fp = asClosure(fVal)->proto;
     u64 arg = valNum(100.0);
     vmA.call(fVal, &arg, 1, 1);
+    fp->jitTier = 1;
     vmA.jitCompile(fp, -1, true, 2);
     vmA.asyncJit.flush();
     vmA.installAsyncJit();

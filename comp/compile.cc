@@ -2832,6 +2832,12 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
 }
 
 void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool configured) {
+  irEpoch++;
+  memEpoch++;
+  for (IRFunc* f : M.funcs) {
+    f->cleanEpoch = 0;
+    f->cleanDbg = 0;
+  }
   u64 features = T.features & ~opt.noFeatures;
   u32 W = T.wordBits();
   bool lib = opt.object || opt.shared || !M.hasMain;
@@ -3038,6 +3044,11 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   setFatalTrap(&jb, nullptr);
   if (setjmp(jb) != 0)
     return false;
+
+  irEpoch++;
+  memEpoch++;
+  f->cleanEpoch = 0;
+  f->cleanDbg = 0;
 
   CompileOptions opt;
   bool baseline = optLevel < 0;

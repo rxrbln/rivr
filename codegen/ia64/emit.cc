@@ -13,6 +13,7 @@
 #include "codegen/emit.h"
 #include "codegen/frame.h"
 #include "codegen/modsched.h"
+#include <atomic>
 
 namespace ia64 {
 
@@ -617,40 +618,46 @@ RIVR_NOINLINE static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
   if (m > DISP_M || i > DISP_I || f > DISP_F || b > DISP_B || l > DISP_I || a > DISP_M + DISP_I)
     return false;
   static u8 table[DISP_M + 1][DISP_I + 1][DISP_F + 1][DISP_B + 1][DISP_I + 1][DISP_M + DISP_I + 1];
-  static bool done = false;
-  if (!done) {
-    for (u32 x = 0; x <= NT; x++)
-      for (u32 y = x; y <= NT; y++) {
-        u32 M = 0, I = 0, F = 0, B = 0, L = 0;
-        for (u32 t : {x, y}) {
-          if (t == NT || tmpls[t].stops)
-            continue;
-          for (u32 k = 0; k < SLOTS; k++) {
-            u8 u = tmpls[t].u[k];
-            M += u == U_M;
-            I += u == U_I;
-            F += u == U_F;
-            B += u == U_B;
-            L += u == U_L && k == 1;
+  static std::atomic<u8> initState{0};
+  if (initState.load(std::memory_order_acquire) != 2) {
+    u8 expected = 0;
+    if (initState.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+      for (u32 x = 0; x <= NT; x++)
+        for (u32 y = x; y <= NT; y++) {
+          u32 M = 0, I = 0, F = 0, B = 0, L = 0;
+          for (u32 t : {x, y}) {
+            if (t == NT || tmpls[t].stops)
+              continue;
+            for (u32 k = 0; k < SLOTS; k++) {
+              u8 u = tmpls[t].u[k];
+              M += u == U_M;
+              I += u == U_I;
+              F += u == U_F;
+              B += u == U_B;
+              L += u == U_L && k == 1;
+            }
           }
+          for (u32 mm = 0; mm <= DISP_M && mm <= M; mm++)
+            for (u32 ii = 0; ii <= DISP_I && ii <= I; ii++)
+              for (u32 ff = 0; ff <= DISP_F && ff <= F; ff++)
+                for (u32 bb = 0; bb <= DISP_B && bb <= B; bb++)
+                  for (u32 ll = 0; ll <= DISP_I && ll <= L && ii + ll <= DISP_I; ll++)
+                    for (u32 aa = 0; aa <= DISP_M + DISP_I; aa++) {
+                      // the A instructions on free M slots first, then I slots
+                      u32 am = aa < M - mm ? aa : M - mm;
+                      if (mm + am > DISP_M)
+                        am = DISP_M - mm;
+                      u32 ai = aa - am;
+                      if (ai > I - ii || ii + ai + ll > DISP_I)
+                        continue;
+                      table[mm][ii][ff][bb][ll][aa] = 1;
+                    }
         }
-        for (u32 mm = 0; mm <= DISP_M && mm <= M; mm++)
-          for (u32 ii = 0; ii <= DISP_I && ii <= I; ii++)
-            for (u32 ff = 0; ff <= DISP_F && ff <= F; ff++)
-              for (u32 bb = 0; bb <= DISP_B && bb <= B; bb++)
-                for (u32 ll = 0; ll <= DISP_I && ll <= L && ii + ll <= DISP_I; ll++)
-                  for (u32 aa = 0; aa <= DISP_M + DISP_I; aa++) {
-                    // the A instructions on free M slots first, then I slots
-                    u32 am = aa < M - mm ? aa : M - mm;
-                    if (mm + am > DISP_M)
-                      am = DISP_M - mm;
-                    u32 ai = aa - am;
-                    if (ai > I - ii || ii + ai + ll > DISP_I)
-                      continue;
-                    table[mm][ii][ff][bb][ll][aa] = 1;
-                  }
-      }
-    done = true;
+      initState.store(2, std::memory_order_release);
+    } else {
+      while (initState.load(std::memory_order_acquire) != 2)
+        ;
+    }
   }
   return table[m][i][f][b][l][a];
 }

@@ -613,11 +613,21 @@ void StrTab::place(u32 id) {
     }
 }
 
+static inline void cpuRelax() {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__)
+  __asm__ volatile("yield");
+#endif
+}
+
 // Sym 0 is the empty string, so it means "no name" (labels, bases) and no
 // identifier is 0
 Sym StrTab::intern(const char* s, u32 len) {
+  if (len >= 0x80000000u)
+    fatal("out of memory");
   while (lock.test_and_set(std::memory_order_acquire))
-    ;
+    cpuRelax();
   struct Unlock {
     std::atomic_flag& f;
     ~Unlock() { f.clear(std::memory_order_release); }
@@ -625,8 +635,10 @@ Sym StrTab::intern(const char* s, u32 len) {
   auto pushEnt = [&](const char* str, u32 l, u32 hash) -> u32 {
     u32 id = nEnts;
     u32 ci = id >> CHUNK_SHIFT;
-    if (ci >= MAX_CHUNKS)
+    if (ci >= MAX_CHUNKS) {
+      lock.clear(std::memory_order_release);
       fatal("out of memory");
+    }
     if (!chunks[ci])
       chunks[ci] = (Ent*)mem.alloc(sizeof(Ent) * CHUNK_SIZE, alignof(Ent));
     chunks[ci][id & (CHUNK_SIZE - 1)] = Ent{str, l, hash};
@@ -649,16 +661,16 @@ Sym StrTab::intern(const char* s, u32 len) {
     if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
       return id - 1;
   }
-  if (len >= 0x80000000u)
-    fatal("out of memory");
   char* c = (char*)mem.alloc((size_t)len + 1, 1);
   memcpy(c, s, len);
   c[len] = 0;
   u32 id = pushEnt(c, len, h);
   if ((u64)nEnts * 2 > table.n) {
     u64 nt = (u64)table.n * 2;
-    if (nt > 0x80000000u)
+    if (nt > 0x80000000u) {
+      lock.clear(std::memory_order_release);
       fatal("out of memory");
+    }
     table.clear();
     table.resize((u32)nt);
     for (u32 k = 0; k < nEnts; k++)

@@ -24,7 +24,22 @@
 #include <vector>
 #ifdef __linux__
 #include <pthread.h>
+#include <sched.h>
 #endif
+
+inline u32 vmAvailableCpus() {
+#ifdef __linux__
+  cpu_set_t cs;
+  CPU_ZERO(&cs);
+  if (sched_getaffinity(0, sizeof(cs), &cs) == 0) {
+    int n = CPU_COUNT(&cs);
+    if (n > 0)
+      return (u32)n;
+  }
+#endif
+  unsigned hc = std::thread::hardware_concurrency();
+  return hc ? (u32)hc : 1u;
+}
 
 inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #ifdef __linux__
@@ -205,7 +220,7 @@ inline double rvSqrt(double x) { return std::sqrt(x); }
 inline float rvSqrtf(float x) { return std::sqrtf(x); }
 inline double rvFma(double x, double y, double z) { return std::fma(x, y, z); }
 inline float rvFmaf(float x, float y, float z) { return std::fmaf(x, y, z); }
-} // namespace vm_rt_detail
+}  // namespace vm_rt_detail
 
 inline void vmRegLegalizeHelpers(IRModule& M, Vec<JitSym>& syms, const Target& T) {
   auto regC = [&](const char* name, void* fn, u8 ret, std::initializer_list<u8> params) {
@@ -571,11 +586,11 @@ inline Inst* vmEmitVRedFAdd(IRFunc* f, Block* b, const Target& T, Inst* vec, u32
   return sum;
 }
 
-// --- Shared Prioritized Multi-Tier Async Re-JIT Worker (Tier 2 high / Tier 3 low) ---
-// Main thread lowers a bytecode snapshot into an owned IRModule under JitCompileGuard and
-// enqueues it; a lazily started background thread compiles into its own near-text JitCodeCache
-// and resolves export addresses before releasing JitCompileGuard. Main thread polls hasReady
-// (single relaxed atomic load) at safe points and atomically installs + patches callers.
+// --- Shared Prioritized Multi-Tier Parallel Async Re-JIT Pool (Tier 2 high / Tier 3 low) ---
+// Main thread lowers a bytecode snapshot into an owned IRModule and enqueues it with a heat
+// score; lazily scaled background worker threads (each with its own Target and near-text
+// JitCodeCache) compile concurrently without global serialization. Main thread polls hasReady
+// (single relaxed atomic load) at safe points and installs + patches callers.
 
 struct VmAsyncExport {
   std::string name;
@@ -596,6 +611,7 @@ struct VmAsyncResult {
 struct VmAsyncJob {
   u64 tag = 0;
   u64 epoch = 0;
+  u64 heat = 0;  // higher heat compiles first within the same priority queue
   u8 tier = 2;
   u8 prio = 0;  // 0 = high (Tier 2 -O2+jitFast), 1 = low (Tier 3 full -O2)
   CompileOptions opt;
@@ -619,33 +635,47 @@ struct VmAsyncJob {
 };
 
 struct VmAsyncJit {
-  JitCodeCache cache;  // near-text RWX cache owned by async worker (destroyed after worker joins)
+  JitCodeCache cache;  // shared near-text RWX cache (bump-locked ~100ns per bundle; optimal iTLB density)
   std::atomic<bool> hasReady{false};
   std::atomic<u32> pending{0};
+  std::atomic<u32> active{0};
   std::atomic<u64> completed{0};
   std::atomic<u64> dropped{0};
   bool enabled = true;
 
-  static constexpr size_t kMaxPending = 32;
+  static constexpr size_t kMaxPending = 64;
 
-  explicit VmAsyncJit(bool allowWide = true) : allowWide_(allowWide) {}
+  explicit VmAsyncJit(bool allowWide = true, u32 maxWorkers = 0) : allowWide_(allowWide) {
+    if (maxWorkers) {
+      maxWorkers_ = maxWorkers;
+    } else {
+      u32 cpus = vmAvailableCpus();
+      maxWorkers_ = cpus <= 2u ? 1u : std::min<u32>(4u, cpus - 1u);
+    }
+    maxPending_ = std::max<size_t>(32u, (size_t)maxWorkers_ * 16u);
+  }
   VmAsyncJit(const VmAsyncJit&) = delete;
   VmAsyncJit& operator=(const VmAsyncJit&) = delete;
   ~VmAsyncJit() { shutdown(); }
 
+  u32 maxWorkers() const { return maxWorkers_; }
+  size_t maxPending() const { return maxPending_; }
+
   void shutdown() {
-    bool hadThread = false;
+    std::vector<std::thread> toJoin;
     {
       std::lock_guard<std::mutex> lk(mu_);
       stop_ = true;
       highQ_.clear();
       lowQ_.clear();
       pending.store(0, std::memory_order_relaxed);
-      hadThread = started_;
+      for (auto& th : workers_)
+        if (th.joinable())
+          toJoin.push_back(std::move(th));
     }
     cv_.notify_all();
-    if (hadThread && worker_.joinable())
-      worker_.join();
+    for (auto& th : toJoin)
+      th.join();
   }
 
   bool enqueue(std::unique_ptr<VmAsyncJob> job) {
@@ -653,19 +683,19 @@ struct VmAsyncJit {
       return false;
     std::lock_guard<std::mutex> lk(mu_);
     size_t qsz = highQ_.size() + lowQ_.size();
-    if (stop_ || qsz >= kMaxPending || (job->prio > 0 && qsz >= kMaxPending / 2)) {
+    if (stop_ || qsz >= maxPending_ || (job->prio > 0 && qsz >= maxPending_ / 2)) {
       dropped.fetch_add(1, std::memory_order_relaxed);
       return false;
-    }
-    if (!started_) {
-      started_ = true;
-      worker_ = std::thread([this]() { workerLoop(); });
     }
     if (job->prio == 0)
       highQ_.push_back(std::move(job));
     else
       lowQ_.push_back(std::move(job));
-    pending.store((u32)(highQ_.size() + lowQ_.size()), std::memory_order_relaxed);
+    size_t newQ = highQ_.size() + lowQ_.size();
+    pending.store((u32)newQ, std::memory_order_relaxed);
+    // Lazily scale worker threads up to maxWorkers_ as queued+active work demands it.
+    if (workers_.empty() || (workers_.size() < maxWorkers_ && newQ + active_ > workers_.size()))
+      workers_.emplace_back([this]() { workerLoop(); });
     cv_.notify_one();
     return true;
   }
@@ -683,12 +713,26 @@ struct VmAsyncJit {
 
   void flush() {
     std::unique_lock<std::mutex> lk(mu_);
-    if (!started_)
+    if (workers_.empty())
       return;
-    doneCv_.wait(lk, [&]() { return highQ_.empty() && lowQ_.empty() && !busy_; });
+    doneCv_.wait(lk, [&]() { return highQ_.empty() && lowQ_.empty() && active_ == 0; });
   }
 
 private:
+  static std::unique_ptr<VmAsyncJob> popHottest(std::deque<std::unique_ptr<VmAsyncJob>>& q) {
+    size_t best = 0;
+    u64 bestHeat = q[0]->heat;
+    for (size_t i = 1; i < q.size(); i++) {
+      if (q[i]->heat > bestHeat) {
+        bestHeat = q[i]->heat;
+        best = i;
+      }
+    }
+    std::unique_ptr<VmAsyncJob> job = std::move(q[best]);
+    q.erase(q.begin() + (ptrdiff_t)best);
+    return job;
+  }
+
   void workerLoop() {
     std::unique_ptr<Target> T = vmMakeHostTarget(allowWide_);
     for (;;) {
@@ -698,15 +742,10 @@ private:
         cv_.wait(lk, [&]() { return stop_ || !highQ_.empty() || !lowQ_.empty(); });
         if (stop_)
           return;
-        if (!highQ_.empty()) {
-          job = std::move(highQ_.front());
-          highQ_.pop_front();
-        } else {
-          job = std::move(lowQ_.front());
-          lowQ_.pop_front();
-        }
+        job = !highQ_.empty() ? popHottest(highQ_) : popHottest(lowQ_);
         pending.store((u32)(highQ_.size() + lowQ_.size()), std::memory_order_relaxed);
-        busy_ = true;
+        active_++;
+        active.store(active_, std::memory_order_relaxed);
       }
       std::unique_ptr<VmAsyncResult> res;
       if (T && job->M) {
@@ -716,7 +755,6 @@ private:
         res->tier = job->tier;
         res->exports = std::move(job->exports);
         StrBuf err;
-        JitCompileGuard guard;
         if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
           res->obj.ir = nullptr;
           for (auto& ex : res->exports)
@@ -732,21 +770,23 @@ private:
           hasReady.store(true, std::memory_order_release);
           completed.fetch_add(1, std::memory_order_relaxed);
         }
-        busy_ = false;
+        active_--;
+        active.store(active_, std::memory_order_relaxed);
       }
       doneCv_.notify_all();
     }
   }
 
   bool allowWide_ = true;
-  bool started_ = false;
+  u32 maxWorkers_ = 1;
+  size_t maxPending_ = 32;
   bool stop_ = false;
-  bool busy_ = false;
+  u32 active_ = 0;
   std::mutex mu_;
   std::condition_variable cv_;
   std::condition_variable doneCv_;
   std::deque<std::unique_ptr<VmAsyncJob>> highQ_;
   std::deque<std::unique_ptr<VmAsyncJob>> lowQ_;
   std::vector<std::unique_ptr<VmAsyncResult>> doneQ_;
-  std::thread worker_;
+  std::vector<std::thread> workers_;
 };

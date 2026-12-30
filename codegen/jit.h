@@ -33,6 +33,7 @@ struct JitCodeCache {
   };
   Vec<Chunk> chunks;
   u64 chunkBytes = 4ull << 20;
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
 
   JitCodeCache() = default;
   JitCodeCache(const JitCodeCache&) = delete;
@@ -74,10 +75,11 @@ struct JitImage {
   bool patchCall(const char* name, void* newAddr);
 };
 
-// Re-entrant lock serializing compiler / strtab access across main and async JIT worker threads.
+// Compatibility scope guard; compiler state is thread-local and strtab is thread-safe,
+// so concurrent threads may lower IR and call jitCompileIR() in parallel without locking.
 struct JitCompileGuard {
-  JitCompileGuard();
-  ~JitCompileGuard();
+  JitCompileGuard() {}
+  ~JitCompileGuard() {}
   JitCompileGuard(const JitCompileGuard&) = delete;
   JitCompileGuard& operator=(const JitCompileGuard&) = delete;
 };

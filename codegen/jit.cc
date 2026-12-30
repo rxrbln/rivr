@@ -12,9 +12,6 @@
 #include "comp/ir.h"
 #include <algorithm>
 #include <atomic>
-#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(RIVR_NO_THREADS)
-#include <mutex>
-#endif
 #ifdef _MSC_VER
 #include <float.h>
 #endif
@@ -226,8 +223,13 @@ static void flushCode(u8* p, u64 n) {
 struct SpinLock {
   std::atomic_flag& f;
   explicit SpinLock(std::atomic_flag& l) : f(l) {
-    while (f.test_and_set(std::memory_order_acquire))
-      ;
+    while (f.test_and_set(std::memory_order_acquire)) {
+#if defined(__x86_64__) || defined(__i386__)
+      __builtin_ia32_pause();
+#elif defined(__aarch64__)
+      __asm__ volatile("yield");
+#endif
+    }
   }
   ~SpinLock() { f.clear(std::memory_order_release); }
 };
@@ -486,15 +488,14 @@ u8* JitCodeCache::reserve(u64 bytes) {
   static std::atomic<u64> hintSlot{0};
   const uintptr_t anchor = alignUp((uintptr_t)(void*)&jitPatchRel32, 1ull << 21);
   const u64 stride = alignUp(std::max<u64>(16ull << 20, sz), 16ull << 20);
+  const u64 maxSlots = ((960ull - 256ull) << 20) / stride * 2ull;
   auto inRange = [&](void* addr) {
     i64 d = (i64)(uintptr_t)addr - (i64)anchor;
     return d >= -(1ll << 30) && d <= (1ll << 30);
   };
-  for (u32 attempt = 0; attempt < 48 && p == MAP_FAILED; attempt++) {
-    u64 slot = hintSlot.fetch_add(1, std::memory_order_relaxed);
+  for (u32 attempt = 0; attempt < 48 && maxSlots && p == MAP_FAILED; attempt++) {
+    u64 slot = hintSlot.fetch_add(1, std::memory_order_relaxed) % maxSlots;
     u64 off = (256ull << 20) + (slot >> 1) * stride;
-    if (off >= (960ull << 20))
-      break;
     uintptr_t hint = (slot & 1) ? (anchor > off + (16ull << 20) ? anchor - off : 0) : anchor + off;
     if (!hint)
       continue;
@@ -514,8 +515,10 @@ u8* JitCodeCache::reserve(u64 bytes) {
 #endif
   if (p == MAP_FAILED)
     p = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED)
+  if (p == MAP_FAILED) {
+    lock.clear(std::memory_order_release);
     fatal("cannot map %llu bytes for JIT code cache", (unsigned long long)sz);
+  }
   chunks.push(Chunk{(u8*)p, sz, 0});
   return (u8*)p;
 }
@@ -555,19 +558,14 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #endif
   u8* cacheDst = nullptr;
   u64 bssAl = sectAlign(o, Global::BSS, SECT_ALIGN);
-  if (useCache) {
-    u64 est = alignUp(o.text.n + (u64)o.funcs.n * (pltEnt ? pltEnt : 16) + 64, 64) + alignUp(roBytes(o), 64) +
-              alignUp(alignUp(o.data.n, bssAl) + o.bss, 64) + alignUp((u64)o.funcs.n * gotEnt, 64) + 256;
-    cacheDst = cache->reserve(est);
-  }
+  Vec<i32> fnSlot;
+  Vec<u32> extSyms;
+  Vec<u8> slotForced;
   // a word of an external datum's or function's address, not of the stub's
   auto extWord = [&](const DataReloc& r) {
     return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
   };
   auto collectExt = [&]() {
-    Vec<i32> fnSlot;
-    Vec<u32> extSyms;
-    Vec<u8> slotForced;
     // Open-addressing hash map from Sym -> extFns slot + 1 (0 = empty)
     Vec<Sym> htKey;
     Vec<u32> htVal;
@@ -664,6 +662,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         extWords.push(!extWord(r)          ? nullptr
                       : r.skind == RS_DATA ? resolveExt(hostSyms, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
                                            : resolveExt(hostSyms, dlHandles, S(o.funcs[r.sym].name)));
+  };
+  auto finishExtPlt = [&]() {
     // On x86-64 with a known code-cache base, direct-call targets within +/-1 GB skip PLT+GOT entirely.
     if (useCache && T.elfMachine == EM_X86_64 && extFns.n) {
       directExt.assign(o.funcs.n, nullptr);
@@ -706,6 +706,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     }
   };
   collectExt();
+  if (!useCache)
+    finishExtPlt();
 
   auto patchExt = [&](u64 extGotVA, u8* extGotPtr) {
     if (directExt.n) {
@@ -811,17 +813,29 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #else
   if (useCache) {
     u64 relroAl = sectAlign(o, Global::RELRO);
-    u64 tSz = alignUp(o.text.n, 64);
     u64 rSz = alignUp(roBytes(o), 64);
     u64 dSz = alignUp(alignUp(o.data.n, bssAl) + o.bss, 64);
-    u64 gSz = alignUp((u64)gotEnt * extFns.n, 64);
-    u64 total = tSz + rSz + dSz + gSz;
-    if (!total)
-      total = 64;
-    base = cacheDst;
-    size = total;
-    fromCache = true;
-    cache->commit(total);
+    u64 est = alignUp(o.text.n + (u64)extFns.n * (pltEnt ? pltEnt : 16) + 64, 64) + rSz + dSz +
+              alignUp((u64)extFns.n * gotEnt, 64) + 256;
+    u64 tSz = 0, gSz = 0, total = 0;
+    {
+      SpinLock hold(cache->lock);
+      cacheDst = cache->reserve(est);
+      if (extFns.n && !pltEnt && T.elfMachine != EM_X86_64) {
+        cache->lock.clear(std::memory_order_release);
+        fatal("target '%s': external function calls are not supported in JIT yet", T.name);
+      }
+      finishExtPlt();
+      tSz = alignUp(o.text.n, 64);
+      gSz = alignUp((u64)gotEnt * extFns.n, 64);
+      total = tSz + rSz + dSz + gSz;
+      if (!total)
+        total = 64;
+      base = cacheDst;
+      size = total;
+      fromCache = true;
+      cache->commit(total);
+    }
     L.loadVA = L.textVA = (u64)(uintptr_t)base;
     L.roVA = L.textVA + tSz;
     L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
@@ -1113,36 +1127,8 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
 
 bool jitPatchRel32(void* site, void* target) { return jitPatchBranch(site, site, target); }
 
-#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ && !defined(RIVR_NO_THREADS)
-static std::recursive_mutex& jitGlobalMutex() {
-  static std::recursive_mutex m;
-  return m;
-}
-
-JitCompileGuard::JitCompileGuard() { jitGlobalMutex().lock(); }
-JitCompileGuard::~JitCompileGuard() { jitGlobalMutex().unlock(); }
-#else
-static std::atomic<uintptr_t> jitGlobalOwner{0};
-static thread_local u32 jitGlobalDepth = 0;
-
-JitCompileGuard::JitCompileGuard() {
-  uintptr_t me = (uintptr_t)&jitGlobalDepth;
-  if (jitGlobalDepth++)
-    return;
-  uintptr_t expected = 0;
-  while (!jitGlobalOwner.compare_exchange_weak(expected, me, std::memory_order_acquire, std::memory_order_relaxed))
-    expected = 0;
-}
-
-JitCompileGuard::~JitCompileGuard() {
-  if (--jitGlobalDepth == 0)
-    jitGlobalOwner.store(0, std::memory_order_release);
-}
-#endif
-
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
                   const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache) {
-  JitCompileGuard lock;
   struct Guard {
     Target& T;
     bool jit;
