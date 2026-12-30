@@ -375,6 +375,8 @@ extern "C"
       return 0;
     } else if (a == "-isystem")
       systemDirs.push(need("-isystem"));
+    else if (a.size() > 8 && svSub(a, 0, 8) == "-isystem")
+      systemDirs.push(argv[i] + 8);
     else if (a == "-ffreestanding") {
       opt.defines.push("__STDC_HOSTED__=0");
       freestanding = true;
@@ -803,7 +805,7 @@ extern "C"
               : T->hunk ? writeHunk(out, o, *T)
               : dynElf  ? writeElfDynamic(out, o, *T,
                                           ElfDynOpts{pie, false, pie ? 0 : base, nullptr, interp,
-                                                    needed.n ? &needed : nullptr},
+                                                     needed.n ? &needed : nullptr},
                                           opt.debug)
                         : writeElfExec(out, o, *T, base, opt.debug);
     if (!ok)

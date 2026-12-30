@@ -4091,7 +4091,7 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
     }
   } else {
     CStruct* cs = elemTy->kind == Type::Struct ? (CStruct*)elemTy->sd : nullptr;
-    Expr* sz = cs && complete(elemTy) ? num(elemTy->size(), tuintptr(), l) : nullptr;
+    Expr* sz = elemTy->kind != Type::Void && complete(elemTy) ? num(elemTy->size(), tuintptr(), l) : nullptr;
     if (cs && cs->dtorFn && cs->dtorFn->isVirtual && (!cs->isFinal || cs->dtorFn->isPure)) {
       Vec<Expr*> args;
       if (global) {
