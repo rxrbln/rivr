@@ -35801,7 +35801,7 @@ struct Compiler {
     std::unordered_set<std::string> evalLocalUpvals;
     u32 thisCellSlot = UINT32_MAX;
     u32 evalResSlot = UINT32_MAX;
-    const std::vector<FieldInit>* derivedFields = nullptr;
+    std::string derivedFieldsInitVar;
     std::vector<std::unordered_map<std::string, u32>> scopes;
     std::vector<bool> localCaptured;
     std::vector<u8> localIsConst;
@@ -36918,9 +36918,57 @@ struct Compiler {
     }
   }
 
+  // ECMA-262 §15.7.14: Class field initializers execute in a FunctionEnvironment whose
+  // outer environment is the class scope (NOT the constructor's parameter/body scope), so
+  // constructor parameters (e.g. `class e { #x = e.defaultProps; constructor(e) {} }`)
+  // never shadow the class binding or outer lexical variables.
+  [[gnu::noinline, gnu::cold]] void compileInstanceFieldsClosure(const std::vector<FieldInit>& fields,
+                                                                 const std::string& cPrefix) {
+    JSProto* p = newProto(cPrefix + ".<init>");
+    p->fileName = rt.currentParseFile;
+    p->isStrict = true;
+    p->isMethod = true;
+    FnCtx ctx;
+    ctx.parent = fc;
+    ctx.proto = p;
+    ctx.isGlobal = false;
+    ctx.isArrow = false;
+    ctx.scopes.emplace_back();
+    for (const auto& fi : fields) {
+      if (fi.def->fn) {
+        if (hasDirectEval(fi.def->fn))
+          ctx.boxAllLocals = true;
+        collectRefs(fi.def->fn, ctx.capturedNames, fi.def->elemKind == 0);
+      }
+    }
+    FnCtx* saved = fc;
+    fc = &ctx;
+    if (ctx.boxAllLocals || ctx.capturedNames.count("<this>")) {
+      ctx.thisCellSlot = allocLocal("<this>", true);
+      emit(BcOp::AllocUpval, ctx.thisCellSlot);
+      emit(BcOp::PushThis);
+      emit(BcOp::StoreCell, ctx.thisCellSlot);
+      emit(BcOp::Pop);
+    }
+    emitInstanceFields(fields);
+    emitVal(JS_UNDEF);
+    emit(BcOp::Ret);
+    fc = saved;
+    u32 pidx = (u32)fc->proto->subProtos.size();
+    fc->proto->subProtos.push_back(p);
+    emit(BcOp::Closure, pidx);
+  }
+
+  void emitCallFieldsInit(const std::string& initVar) {
+    emitLoadThis();
+    emitLoadVar(resolveVar(initVar));
+    emit(BcOp::CallMethod, addCallIC(), 0);
+    emit(BcOp::Pop);
+  }
+
   [[gnu::noinline, gnu::cold]] JSProto* compileFuncBody(const Ast* fnAst, bool isCtor = false,
-                                                        const std::vector<FieldInit>* baseFields = nullptr,
-                                                        const std::vector<FieldInit>* derivedFields = nullptr,
+                                                        const std::string& baseFieldsInitVar = {},
+                                                        const std::string& derivedFieldsInitVar = {},
                                                         bool isDerivedCtor = false, bool isIife = false) {
     std::string nm = fnAst->str.empty() ? "<anon>" : fnAst->str;
     JSProto* p = newProto(nm);
@@ -36975,7 +37023,7 @@ struct Compiler {
     ctx.isGlobal = false;
     ctx.isArrow = fnAst->flag;
     ctx.boxAllLocals = hasDirectEval(fnAst->a);
-    ctx.derivedFields = derivedFields;
+    ctx.derivedFieldsInitVar = derivedFieldsInitVar;
     ctx.scopes.emplace_back();
     for (const auto& par : fnAst->params) {
       collectRefs(par.pat, ctx.capturedNames, false);
@@ -36983,12 +37031,6 @@ struct Compiler {
       if (hasDirectEval(par.def))
         ctx.boxAllLocals = true;
     }
-    if (baseFields)
-      for (const auto& fi : *baseFields)
-        collectRefs(fi.def->fn, ctx.capturedNames, fi.def->elemKind == 0);
-    if (derivedFields)
-      for (const auto& fi : *derivedFields)
-        collectRefs(fi.def->fn, ctx.capturedNames, fi.def->elemKind == 0);
     collectRefs(fnAst->a, ctx.capturedNames, false);
 
     FnCtx* saved = fc;
@@ -37164,8 +37206,8 @@ struct Compiler {
       }
     }
     // Emit base-class instance fields & private methods before constructor body
-    if (baseFields && !baseFields->empty())
-      emitInstanceFields(*baseFields);
+    if (!baseFieldsInitVar.empty())
+      emitCallFieldsInit(baseFieldsInitVar);
     // Compile body
     if (fnAst->a && fnAst->a->kind == AstKind::Block) {
       if (!seenParams.empty())
@@ -37344,8 +37386,8 @@ struct Compiler {
   }
 
   void compileFuncExpr(const Ast* fnAst, bool isCtor = false,
-                       const std::vector<FieldInit>* baseFields = nullptr,
-                       const std::vector<FieldInit>* derivedFields = nullptr,
+                       const std::string& baseFieldsInitVar = {},
+                       const std::string& derivedFieldsInitVar = {},
                        bool isDerivedCtor = false, bool bindSelfName = false, bool isIife = false) {
     u32 selfNameSlot = UINT32_MAX;
     if (bindSelfName && !fnAst->flag && !fnAst->str.empty()) {
@@ -37354,7 +37396,7 @@ struct Compiler {
       fc->localIsConst[selfNameSlot] = 2u;
       fc->localInitDone[selfNameSlot] = true;
     }
-    JSProto* sub = compileFuncBody(fnAst, isCtor, baseFields, derivedFields, isDerivedCtor, isIife);
+    JSProto* sub = compileFuncBody(fnAst, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
     bool needSelfCell = false;
     if (selfNameSlot != UINT32_MAX) {
       if (!sub->evalSites.empty() || hasDirectEval(fnAst)) {
@@ -37433,12 +37475,32 @@ struct Compiler {
       }
     }
 
+    // Compile instance field/private-method initializer closure in the class scope
+    std::string fieldsInitVar;
+    if (!instFields.empty()) {
+      fieldsInitVar = "__fi$" + std::to_string(++computedKeySeq);
+      compileInstanceFieldsClosure(instFields, cPrefix);
+      if (fc->isGlobal) {
+        u32 gid = rt.internGlobal(fieldsInitVar);
+        emit(BcOp::StoreGlobal, gid);
+      } else {
+        u32 slot = allocLocal(fieldsInitVar, true);
+        u32 tmp = allocLocal();
+        emit(BcOp::StoreLocal, tmp);
+        emit(BcOp::Pop);
+        emit(BcOp::AllocUpval, slot);
+        emit(BcOp::LoadLocal, tmp);
+        emit(BcOp::StoreCell, slot);
+      }
+      emit(BcOp::Pop);
+    }
+
     const Ast* ctorAst = nullptr;
     for (const auto& m : cl->methods)
       if (!m.isStatic && m.elemKind == 0 && !m.isPrivate && !m.keyExpr && m.name == "constructor")
         ctorAst = m.fn;
-    const std::vector<FieldInit>* baseF = (!cl->a && !instFields.empty()) ? &instFields : nullptr;
-    const std::vector<FieldInit>* derF = (cl->a && !instFields.empty()) ? &instFields : nullptr;
+    const std::string baseF = (!cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
+    const std::string derF = (cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
     Ast synthCtor;
     Ast synthBlk;
     if (!ctorAst) {
@@ -37461,12 +37523,12 @@ struct Compiler {
         es.a = &call;
         synthBlk.list.push_back(&es);
         synthCtor.a = &synthBlk;
-        compileFuncExpr(&synthCtor, true, nullptr, derF, true);
-        if (!derF && !fc->proto->subProtos.empty())
+        compileFuncExpr(&synthCtor, true, {}, derF, true);
+        if (derF.empty() && !fc->proto->subProtos.empty())
           fc->proto->subProtos.back()->isDefaultDerivedCtor = true;
       } else {
         synthCtor.a = &synthBlk;
-        compileFuncExpr(&synthCtor, true, baseF, nullptr, false);
+        compileFuncExpr(&synthCtor, true, baseF, {}, false);
       }
     } else
       compileFuncExpr(ctorAst, true, baseF, derF, cl->a != nullptr);
@@ -37477,6 +37539,12 @@ struct Compiler {
     else
       emitVal(JS_UNDEF);
     emit(BcOp::SetClassProto);  // Stack: [ctor, protoObj]
+    if (!fieldsInitVar.empty()) {
+      // Bind [[HomeObject]] of instance-fields initializer to protoObj so `super.prop` works
+      emitLoadVar(resolveVar(fieldsInitVar));  // [ctor, protoObj, initFn]
+      emit(BcOp::SetHomeObj, 2);
+      emit(BcOp::Pop);  // [ctor, protoObj]
+    }
     // Attach prototype & static methods/accessors (and static private methods/accessors)
     for (const auto& m : cl->methods) {
       if (m.elemKind != 0)
@@ -39660,7 +39728,7 @@ struct Compiler {
       return;
     }
     case AstKind::Func:
-      compileFuncExpr(e, false, nullptr, nullptr, false, !e->flag2);
+      compileFuncExpr(e, false, {}, {}, false, !e->flag2);
       return;
     case AstKind::Class:
       compileClass(e, true);
@@ -40196,8 +40264,8 @@ struct Compiler {
         FnCtx* dctx = fc;
         while (dctx && dctx->isArrow)
           dctx = dctx->parent;
-        if (dctx && dctx->derivedFields && !dctx->derivedFields->empty())
-          emitInstanceFields(*dctx->derivedFields);
+        if (dctx && !dctx->derivedFieldsInitVar.empty())
+          emitCallFieldsInit(dctx->derivedFieldsInitVar);
         return;
       }
       // Fast Math intrinsics when Math is unshadowed
@@ -40363,7 +40431,7 @@ struct Compiler {
       }
       // Regular call
       if (fc->isGlobal && fc->loops.empty() && e->a->kind == AstKind::Func && e->a->str.empty())
-        compileFuncExpr(e->a, false, nullptr, nullptr, false, false, true);
+        compileFuncExpr(e->a, false, {}, {}, false, false, true);
       else
         compileExpr(e->a);
       if (sp) {
