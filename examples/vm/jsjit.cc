@@ -661,7 +661,7 @@ struct Upval {
 };
 static_assert(std::is_standard_layout_v<Upval>, "Upval must be standard layout");
 
-static constexpr u32 CL_INLINE_UPVALS = 4;
+static constexpr u32 CL_INLINE_UPVALS = 8;
 struct JSClosure {
   JSProto* proto;
   JSNativeFn native;
@@ -1645,6 +1645,7 @@ struct JSRuntime {
   using ShortStrCache = VmDirectCache<ShortStrEnt, 13>;
   JSString* emptyStr = nullptr;
   JSString* asciiStrs[256] = {};
+  u32 numPropIds[256];
   std::unique_ptr<ShortStrCache> shortStrCache;
   std::vector<uint8_t> propIsSym;
   std::vector<u32> propSymId;
@@ -2277,6 +2278,7 @@ struct JSRuntime {
     hasNonAsciiStr = false;
     shortStrCache = std::make_unique<ShortStrCache>();
     megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
+    std::fill(std::begin(numPropIds), std::end(numPropIds), ~0u);
     megaSetCache = std::make_unique<MegaSetEntry[]>(MEGA_SET_MASK + 1u);
     propLength = internProp("length");
     propByteLength = internProp("byteLength");
@@ -3316,6 +3318,20 @@ struct JSRuntime {
       s->cachedPid = pid;
       return pid;
     }
+    if (isNum(k)) {
+      double d = asNum(k);
+      u32 idx = (u32)d;
+      if (idx < countof(numPropIds) && (double)idx == d) {
+        u32 pid = numPropIds[idx];
+        if (__builtin_expect(pid != ~0u, 1))
+          return pid;
+        char buf[16];
+        auto [e, ec] = std::to_chars(buf, buf + sizeof(buf), idx);
+        pid = internPropView(buf, (u32)(e - buf), vmHashBytes(buf, (size_t)(e - buf)));
+        numPropIds[idx] = pid;
+        return pid;
+      }
+    }
     std::string str = toString(k);
     return internPropView(str.data(), (u32)str.size(), vmHashBytes(str.data(), str.size()));
   }
@@ -3806,13 +3822,12 @@ struct JSRuntime {
           return asciiStrs[c];
       }
       JSString* s = allocStrRooted();
-      static constexpr uint64_t kZero[3] = {0, 0, 0};
-      memcpy(s->inlineBuf, kZero, sizeof(kZero));
       s->data = s->inlineBuf;
       if (sa->len)
         memcpy(s->inlineBuf, sa->data, sa->len);
       if (bLen)
         memcpy(s->inlineBuf + sa->len, bData, bLen);
+      s->inlineBuf[tot] = '\0';
       s->len = (u32)tot;
       s->hash = 0;
       s->flags = GC_LIVE | (isAsc ? STR_ASCII : 0u);
@@ -29180,8 +29195,33 @@ static JSVal js_binop(JSRuntime* rt, uint64_t sub, JSVal a, JSVal b) {
       }
     } else if (isTag(a, TAG_STR) && isNum(b)) {
       if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
+        double bd = asNum(b);
+        u32 iv = (u32)bd;
         char nbuf[48];
-        u32 nlen = JSRuntime::jsNumToBuf(asNum(b), nbuf);
+        u32 nlen;
+        if (__builtin_expect(iv < 10000u && (double)iv == bd, 1)) {
+          if (iv < 10u) {
+            nbuf[0] = (char)('0' + iv);
+            nlen = 1;
+          } else if (iv < 100u) {
+            nbuf[0] = (char)('0' + iv / 10u);
+            nbuf[1] = (char)('0' + iv % 10u);
+            nlen = 2;
+          } else if (iv < 1000u) {
+            nbuf[0] = (char)('0' + iv / 100u);
+            nbuf[1] = (char)('0' + (iv / 10u) % 10u);
+            nbuf[2] = (char)('0' + iv % 10u);
+            nlen = 3;
+          } else {
+            nbuf[0] = (char)('0' + iv / 1000u);
+            nbuf[1] = (char)('0' + (iv / 100u) % 10u);
+            nbuf[2] = (char)('0' + (iv / 10u) % 10u);
+            nbuf[3] = (char)('0' + iv % 10u);
+            nlen = 4;
+          }
+        } else {
+          nlen = JSRuntime::jsNumToBuf(bd, nbuf);
+        }
         return fromPtr(TAG_STR, rt->newStringConcatRaw(asPtr<JSString>(a), nbuf, nlen, true, a, b));
       }
     }
@@ -29694,7 +29734,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   for (u32 i = 0; i < (u32)argc; i++)
-    rt->setObjProp(o, i < countof(rt->idxPids) ? rt->idxPids[i] : rt->internProp(std::to_string(i)), args[i]);
+    rt->setObjProp(o, i < countof(rt->idxPids) ? rt->idxPids[i] : rt->propKeyId(fromNum((double)i)), args[i]);
   if (cl && cl->proto && !cl->proto->mappedArgSlots.empty() && paramCells && argc > 0) {
     size_t mc = std::min<size_t>((size_t)argc, cl->proto->mappedArgSlots.size());
     JSMappedArgs ma;
@@ -52226,7 +52266,7 @@ struct JitLower {
           for (const UpvalDesc& d : sub->upvalDescs)
             if (d.inLocal && d.idx < jf->nlocals && stackUvSlots[d.idx])
               hasMatUvs = true;
-          if (!coldFb && !hasMatUvs && !sub->isArrow && sub->closureCount >= 2 && sub->upvalDescs.size() <= CL_INLINE_UPVALS) {
+          if (!coldFb && !hasMatUvs && !sub->isArrow && sub->upvalDescs.size() <= CL_INLINE_UPVALS) {
             auto emitFastClosure = [&]() __attribute__((noinline, cold)) -> Inst* {
               u32 nup = (u32)sub->upvalDescs.size();
               Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -55293,7 +55333,7 @@ struct JitLower {
       allNoAllocBatch = false;
   bool isDispatchBatch = false;
   bool fullNoAllocLoop = !isDecisionTree && allDirectNoAlloc && anyLoops && batch.size() >= 2 &&
-                         osrPc != UINT32_MAX && totalBlocks <= 950u && maxFuncBlocks <= 160u;
+                         totalBlocks <= 950u && maxFuncBlocks <= 160u;
   if (isDecisionTree) {
     if (totalBlocks <= 1200u && maxFuncBlocks <= 1200u) {
       opt.optLevel = 2;
