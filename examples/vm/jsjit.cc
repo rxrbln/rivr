@@ -920,6 +920,7 @@ struct ElemIC {
   u32 kind = IC_UNINIT;
   bool sawSparse = false;
   bool sawNonInt = false;
+  bool sawNonNum = false;
 };
 struct CallIC {
   u8 count = 0;
@@ -6278,6 +6279,8 @@ struct JSRuntime {
             ic->sawSparse = true;
           if (a->flags & ARR_HAS_NON_INT)
             ic->sawNonInt = true;
+          if (a->flags & ARR_HAS_NON_NUM)
+            ic->sawNonNum = true;
         }
         if ((uint64_t)si < a->len) {
           if ((a->flags & ARR_SPARSE) && isArrHole(a, (u32)si)) {
@@ -6299,6 +6302,8 @@ struct JSRuntime {
           ic->sawSparse = true;
         if (a->flags & ARR_HAS_NON_INT)
           ic->sawNonInt = true;
+        if (a->flags & ARR_HAS_NON_NUM)
+          ic->sawNonNum = true;
       }
       double d = toNumber(idxVal);
       int64_t i = (int64_t)d;
@@ -6426,6 +6431,8 @@ struct JSRuntime {
           ic->sawSparse = true;
         if (a->flags & ARR_HAS_NON_INT)
           ic->sawNonInt = true;
+        if (a->flags & ARR_HAS_NON_NUM)
+          ic->sawNonNum = true;
       }
       double dn = toNumber(idxVal);
       int64_t i = (int64_t)dn;
@@ -44403,7 +44410,7 @@ struct JitLower {
         if (pic.mega || pic.count != 1 || pic.entries[0].kind != PK_OWN || pic.entries[0].slot >= INLINE_SLOTS)
           return false;
         u32 sid = pic.entries[0].shapeId, sl = pic.entries[0].slot;
-        if (sid >= rt.shapes.size() || rt.shapes[sid].nonNumMask != 0)
+        if (sid >= rt.shapes.size() || (rt.shapes[sid].nonNumMask & (1ULL << sl)) != 0)
           return false;
         AItem obj = stk.back();
         if (obj.kind == AItem::A_ELEM) {
@@ -44843,8 +44850,8 @@ struct JitLower {
         const PropIC& pic = jf->propICs[bi.imm];
         if (pic.mega || pic.count != 1 || pic.entries[0].kind != PK_OWN || pic.entries[0].slot >= INLINE_SLOTS)
           return false;
-        u32 sid = pic.entries[0].shapeId;
-        if (sid >= rt.shapes.size() || rt.shapes[sid].nonNumMask != 0)
+        u32 sid = pic.entries[0].shapeId, sl = pic.entries[0].slot;
+        if (sid >= rt.shapes.size() || (rt.shapes[sid].nonNumMask & (1ULL << sl)) != 0)
           return false;
         if (elemShape != UINT32_MAX && elemShape != sid)
           return false;
@@ -44977,7 +44984,7 @@ struct JitLower {
         if (pic.mega || pic.count != 1 || pic.entries[0].kind != PK_OWN || pic.entries[0].slot >= INLINE_SLOTS)
           return false;
         u32 sid = pic.entries[0].shapeId, sl = pic.entries[0].slot;
-        if (sid >= rt.shapes.size() || rt.shapes[sid].nonNumMask != 0)
+        if (sid >= rt.shapes.size() || (rt.shapes[sid].nonNumMask & (1ULL << sl)) != 0)
           return false;
         if (elemShape != UINT32_MAX && elemShape != sid)
           return false;
@@ -51918,7 +51925,7 @@ struct JitLower {
             bool isSet = bi.op == BcOp::SetProp;
             const PropIC& ic = jf->propICs[bi.imm];
             if (ic.mega || ic.count != 1 || ic.entries[0].kind != PK_OWN ||
-                rt.shapes[ic.entries[0].shapeId].nslots > INLINE_SLOTS ||
+                rt.shapes[ic.entries[0].shapeId].nslots > 64 ||
                 sim.size() < (isSet ? 2u : 1u) ||
                 (!isSet && (ic.entries[0].slot >= 64 || (rt.shapes[ic.entries[0].shapeId].nonNumMask & (1ULL << ic.entries[0].slot)))) ||
                 (isSet && ic.entries[0].slot < 64 && (rt.shapes[ic.entries[0].shapeId].nonNumMask & (1ULL << ic.entries[0].slot)))) {
@@ -51965,7 +51972,7 @@ struct JitLower {
               return pc0;
 
         Block *fastB = f->newBlock(nullptr), *slowB = f->newBlock(nullptr), *mrgB = f->newBlock(nullptr);
-        std::vector<Inst*> objPtrs(bestObjs.size());
+        std::vector<Inst*> objPtrs(bestObjs.size()), slotBases(bestObjs.size());
         for (size_t i = 0; i < bestObjs.size(); i++) {
           Inst* ov = ld(f, cur, localPtrs[bestObjs[i].loc], IT_W, 8, false, TC_LOCAL_W);
           Block* bObj = f->newBlock(nullptr);
@@ -51982,6 +51989,9 @@ struct JitLower {
           Block* bOk = f->newBlock(nullptr);
           condBr(f, cur, ok, bOk, slowB, 999);
           cur = bOk;
+          slotBases[i] = (rt.shapes[bestObjs[i].shapeId].nslots <= INLINE_SLOTS)
+                             ? binC(f, cur, Op::Add, p, (i64)offsetof(JSObject, inlineSlots))
+                             : ldOff(f, cur, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
         }
         bool allShapeNum = !bestReads.empty();
         for (auto& rf : bestReads) {
@@ -52015,7 +52025,7 @@ struct JitLower {
           }
         } else {
           for (auto& rf : bestReads) {
-            Inst* raw = ldOff(f, cur, objPtrs[rf.first], (i64)offsetof(JSObject, inlineSlots) + (i64)rf.second * 8, IT_W, 8, false, slotTbaa(rf.second));
+            Inst* raw = ldOff(f, cur, slotBases[rf.first], (i64)rf.second * 8, IT_W, 8, false, slotTbaa(rf.second));
             guardRaw[rf] = raw;
             allNum = bin(f, cur, Op::And, IT_W, allNum, isNumIR(f, cur, raw));
           }
@@ -52086,7 +52096,7 @@ struct JitLower {
             if (auto it = guardRaw.find({(size_t)oi, slot}); it != guardRaw.end()) {
               fst.back() = {un(f, fastB, Op::Bitcast, IT_F64, it->second), -1};
             } else {
-              Inst* addr = bin(f, fastB, Op::Add, IT_W, objPtrs[(size_t)oi], kW(f, fastB, (i64)offsetof(JSObject, inlineSlots) + (i64)slot * 8));
+              Inst* addr = bin(f, fastB, Op::Add, IT_W, slotBases[(size_t)oi], kW(f, fastB, (i64)slot * 8));
               fst.back() = {ld(f, fastB, addr, IT_F64, 8, false, slotTbaa(slot)), -1};
             }
           } else if (bi.op == BcOp::SetProp) {
@@ -52099,7 +52109,7 @@ struct JitLower {
                 it = guardRaw.erase(it);
               else
                 ++it;
-            Inst* addr = bin(f, fastB, Op::Add, IT_W, objPtrs[(size_t)oi], kW(f, fastB, (i64)offsetof(JSObject, inlineSlots) + (i64)slot * 8));
+            Inst* addr = bin(f, fastB, Op::Add, IT_W, slotBases[(size_t)oi], kW(f, fastB, (i64)slot * 8));
             st(f, fastB, addr, v, 8, slotTbaa(slot));
             fst.back() = {v, -1};
           }
@@ -54555,10 +54565,37 @@ struct JitLower {
                     if (ic->entries[i].epoch != pEpSnap)
                       allProtoCurEp = false;
                   }
+                bool allOwnNum = !anyProto && !rt.hasAnyBigInt;
+                if (allOwnNum) {
+                  for (u8 i = 0; i < ic->count; i++) {
+                    const PropICEntry& e = ic->entries[i];
+                    if (e.kind != PK_OWN || e.slot >= 64 || (rt.shapes[e.shapeId].nonNumMask & (1ULL << e.slot))) {
+                      allOwnNum = false;
+                      break;
+                    }
+                  }
+                }
+                bool retOwnNumF64 = false;
+                if (allOwnNum) {
+                  u32 cp = findBlockConsumer(jf, leader, pc);
+                  if (cp < n) {
+                    const BcInst& cb = code[cp];
+                    if ((cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_LT && cb.imm <= B_GE))) ||
+                        (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT)) ||
+                        cb.op == BcOp::Math || (cb.op == BcOp::StoreLocal && numLoc[cb.imm]))
+                      retOwnNumF64 = true;
+                    else if (cb.op == BcOp::BinOp && cb.imm == B_ADD && cp == pc + 1 && vst.size() >= 2 &&
+                             (vst[vst.size() - 2].kind == VK_NUM || vst[vst.size() - 2].kind == VK_INT))
+                      retOwnNumF64 = true;
+                  }
+                }
                 Inst* curEp = anyProto ? ld(f, cur, kW(f, cur, (i64)(uintptr_t)rt.propProtoEpAddr(ic->propId)), IT_W, 8, false, TC_EPOCH) : nullptr;
                 Inst* preOk = tagEq(f, cur, obj, TAG_OBJ);
                 if (anyProto && allProtoCurEp && ic->count == 1)
                   preOk = binW(f, cur, Op::And, preOk, binC(f, cur, Op::Eq, curEp, (i64)pEpSnap));
+                if (retOwnNumF64)
+                  preOk = binW(f, cur, Op::And, preOk,
+                               binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH), (i64)rt.numFieldEpoch));
                 condBr(f, cur, preOk, bChk, bSlow, 999);
                 Inst* p = ptrOf(f, bChk, obj);
                 Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
@@ -54610,11 +54647,12 @@ struct JitLower {
                   }
                   condBr(f, cBlk, ok, hit, miss, (gi + 1 < grps.size()) ? 500 : 999);
                   if (g.kind == PK_OWN) {
+                    u8 lTy = retOwnNumF64 ? IT_F64 : IT_W;
                     if (g.isInl) {
-                      phiVals.push_back(ldOff(f, hit, p, (i64)offsetof(JSObject, inlineSlots) + (i64)g.slot * 8, IT_W, 8, false, slotTbaa(g.slot)));
+                      phiVals.push_back(ldOff(f, hit, p, (i64)offsetof(JSObject, inlineSlots) + (i64)g.slot * 8, lTy, 8, false, slotTbaa(g.slot)));
                     } else {
                       Inst* sp = ldOff(f, hit, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
-                      phiVals.push_back(ldOff(f, hit, sp, (i64)g.slot * 8, IT_W, 8, false, slotTbaa(g.slot)));
+                      phiVals.push_back(ldOff(f, hit, sp, (i64)g.slot * 8, lTy, 8, false, slotTbaa(g.slot)));
                     }
                   } else if (g.kind == PK_GETTER) {
                     JSClosure* gcl = asPtr<JSClosure>(g.cachedVal);
@@ -54638,6 +54676,8 @@ struct JitLower {
                 }
                 Inst* rSlow = anyGetter ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)})
                                         : callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                if (retOwnNumF64)
+                  rSlow = callH(f, bSlow, getH(H_TONUM), {rtA, rSlow}, IT_F64);
                 if (anyGetter)
                   refreshHoistedArrs(bSlow);
                 phiVals.push_back(rSlow);
@@ -54647,7 +54687,7 @@ struct JitLower {
                   bbHoistField.clear();
                   bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
                 }
-                vst.back() = {phiN(f, bM, phiVals), VK_ANY};
+                vst.back() = {phiN(f, bM, phiVals, retOwnNumF64 ? IT_F64 : IT_W), retOwnNumF64 ? VK_NUM : VK_ANY};
               } else {
                 vst.back() = {callH(f, cur, getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
               }
@@ -55144,14 +55184,29 @@ struct JitLower {
               Inst* inBnd = binW(f, b2, Op::LtU, ii, len);
               if (useHoistArrNum && valMayNonNum)
                 inBnd = binW(f, b2, Op::And, inBnd, isNumIR(f, b2, asBoxed(b2, vval)));
-              bool inlineHoleUndef = !isSet && !useHoistArr && !useDenseCache && !startDenseCache && !rt.arrProtoHasElem && eic->sawSparse;
+              bool retDenseNumF64 = false;
+              if (!isSet && !useHoistArr && !useDenseCache && !startDenseCache && !eic->sawSparse && !eic->sawNonNum && !rt.hasAnyBigInt) {
+                u32 cp = findBlockConsumer(jf, leader, pc);
+                if (cp < n) {
+                  const BcInst& cb = code[cp];
+                  if ((cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_LT && cb.imm <= B_GE))) ||
+                      (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT)) ||
+                      cb.op == BcOp::Math || (cb.op == BcOp::StoreLocal && numLoc[cb.imm]))
+                    retDenseNumF64 = true;
+                  else if (cb.op == BcOp::BinOp && cb.imm == B_ADD && cp == pc + 1 && vst.size() >= 2 &&
+                           (vst[vst.size() - 2].kind == VK_NUM || vst[vst.size() - 2].kind == VK_INT))
+                    retDenseNumF64 = true;
+                }
+              }
+              bool inlineHoleUndef = !isSet && !useHoistArr && !useDenseCache && !startDenseCache && !retDenseNumF64 && !rt.arrProtoHasElem && eic->sawSparse;
               Inst* afl = nullptr;
               if (!useHoistArr && !useDenseCache) {
                 afl = ldOff(f, b2, p, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 u32 mask = (isSet || startDenseCache)
                                ? (allowSparseSet ? (ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_BIG_SPARSE | ARR_VAL_CACHED)
                                                  : (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_VAL_CACHED))
-                               : (inlineHoleUndef ? (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO) : ARR_BIG_SPARSE);
+                               : (retDenseNumF64 ? (ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_CUSTOM_PROTO)
+                                                 : (inlineHoleUndef ? (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO) : ARR_BIG_SPARSE));
                 inBnd = binW(f, b2, Op::And, inBnd, flagMaskZero(f, b2, afl, mask));
                 if (inlineHoleUndef) {
                   Inst* noProt = binC(f, b2, Op::Eq, ld(f, b2, kW(f, b2, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0);
@@ -55163,7 +55218,7 @@ struct JitLower {
                              ? (bbArrData[(u32)taSrc] ? bbArrData[(u32)taSrc] : ld(f, bF, arrDataSlots[(u32)taSrc], IT_W, 8, false, TC_LOCAL_W))
                              : (useDenseCache ? bbDenseArrData : ld(f, bF, p, IT_W, 8, false, TC_ARR_HDR));
               Inst* addr = elemPtr(f, bF, dp, ii, 3);
-              bool retHoistNumF64 = false;
+              bool retHoistNumF64 = retDenseNumF64;
               if (!isSet && useHoistArrNum && !rt.hasAnyBigInt) {
                 retHoistNumF64 = (pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::BinOp &&
                                   code[pc + 1].imm >= B_SUB && code[pc + 1].imm <= B_USHR) ||
@@ -55256,7 +55311,7 @@ struct JitLower {
                 br(f, bF, bM);
               } else {
                 rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : IT_W, 8, false, TC_ARR_DATA);
-                if (!useHoistArr && !useDenseCache && !startDenseCache) {
+                if (!useHoistArr && !useDenseCache && !startDenseCache && !retDenseNumF64) {
                   if (inlineHoleUndef && !retHoistNumF64) {
                     rF = sel(f, bF, binC(f, bF, Op::Eq, rF, (i64)JS_HOLE), kW(f, bF, (i64)JS_UNDEF), rF);
                     br(f, bF, bM);
@@ -56404,6 +56459,8 @@ struct JitLower {
                     Inst* nnTbl = ld(f, bRefill, kW(f, bRefill, (i64)(uintptr_t)&rt.shapeNonNumData), IT_W, 8, false, TC_EPOCH);
                     Inst* curM = ldOff(f, bRefill, nnTbl, (i64)sid * 8, IT_W, 8, false, TC_EPOCH);
                     stOff(f, bRefill, nnTbl, (i64)sid * 8, binC(f, bRefill, Op::Or, curM, (i64)~nnMask), 8, TC_EPOCH);
+                    Inst* epA = kW(f, bRefill, (i64)(uintptr_t)&rt.numFieldEpoch);
+                    st(f, bRefill, epA, binC(f, bRefill, Op::Add, ld(f, bRefill, epA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
                   }
                   for (u32 s = 0; s < fvBoxed.size(); s++)
                     stOff(f, bRefill, spS, (i64)offsetof(JSObject, inlineSlots) + (i64)s * 8, fvBoxed[s], 8, slotTbaa(s));
@@ -56439,6 +56496,8 @@ struct JitLower {
                   stOff(f, bSlow, spS, (i64)offsetof(JSObject, flags), binC(f, bSlow, Op::Or, ldOff(f, bSlow, spS, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS), OBJ_HAS_HEAP), 4, TC_OBJ_FLAGS);
                   Inst* nnTbl = ld(f, bSlow, kW(f, bSlow, (i64)(uintptr_t)&rt.shapeNonNumData), IT_W, 8, false, TC_EPOCH);
                   stOff(f, bSlow, nnTbl, (i64)ec.sid * 8, kW(f, bSlow, -1), 8, TC_EPOCH);
+                  Inst* epA = kW(f, bSlow, (i64)(uintptr_t)&rt.numFieldEpoch);
+                  st(f, bSlow, epA, binC(f, bSlow, Op::Add, ld(f, bSlow, epA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
                   for (u32 s = 0; s < ec.nslots; s++)
                     stOff(f, bSlow, spS, (i64)offsetof(JSObject, inlineSlots) + (i64)s * 8, ld(f, bSlow, ec.slots[s], IT_W, 8, false, TC_LOCAL_W), 8, slotTbaa(s));
                   slowArgs[k] = objS;
