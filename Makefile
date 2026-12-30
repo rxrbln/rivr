@@ -220,7 +220,7 @@ test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc
 	$(CXX) $(RIVR_CXXFLAGS) -o $(BUILD)/jit_api tests/jit_api.cc $(BUILD)/librivr.a $(LDFLAGS)
 	$(BUILD)/jit_api
 
-VM_PROGS := $(BUILD)/luajit $(BUILD)/jsjit $(BUILD)/jvm
+VM_PROGS := $(BUILD)/luajit $(BUILD)/jsjit $(BUILD)/jvm $(BUILD)/wasmjit
 $(BUILD)/examples/vm/%.o: examples/vm/%.cc $(BUILD)/.compile-host
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -MMD -MP -c -o $@ $<
@@ -233,6 +233,7 @@ test-vm: $(VM_PROGS)
 	$(BUILD)/luajit --test --verify-ir
 	$(BUILD)/jsjit --test --verify-ir
 	$(BUILD)/jvm --test --verify-ir
+	$(BUILD)/wasmjit --test --verify-ir
 
 bench-lua: $(BUILD)/luajit
 	RIVR_LUAJIT=$(BUILD)/luajit examples/vm/bench/run.sh
