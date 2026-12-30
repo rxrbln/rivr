@@ -1677,6 +1677,11 @@ struct JSTimer {
 static void destroyNativeObj(JSObject& o);
 static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 
+struct JSRuntime;
+static std::recursive_mutex gJsJitTryMutex;
+static std::mutex gJsAsyncRegMu;
+static std::vector<const JSRuntime*> gJsAsyncRegRts;
+
 struct JSRuntime {
   ObjSlabPool objPool;
   ArraySlabPool arrPool;
@@ -1795,10 +1800,31 @@ struct JSRuntime {
   std::vector<std::unique_ptr<JSProto>> protos;
   JitCodeCache jitCache;
   VmAsyncJit asyncJit;
+  std::atomic<u64> asyncSubmitted{0};
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   u64 jitInvalidEpoch = 1;
   std::unique_ptr<Target> jitTarget;
+
+  static std::recursive_mutex& jsJitTryMutex() {
+    return gJsJitTryMutex;
+  }
+  bool isOwnAsyncJitBusy() const {
+    if (asyncJit.pending.load(std::memory_order_acquire) > 0)
+      return true;
+    return asyncSubmitted.load(std::memory_order_acquire) > asyncJit.completed.load(std::memory_order_acquire);
+  }
+  static bool isAnyAsyncJitBusy() {
+    std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
+    for (const JSRuntime* r : gJsAsyncRegRts)
+      if (r->isOwnAsyncJitBusy())
+        return true;
+    return false;
+  }
+  void shutdownAsyncJit() {
+    asyncJit.shutdown();
+    asyncSubmitted.store(asyncJit.completed.load(std::memory_order_relaxed), std::memory_order_release);
+  }
   std::unordered_map<JSObject*, std::unordered_map<u32, Accessor>> accessors;
   std::unordered_map<JSObject*, std::unordered_map<u32, PropMeta>> propMeta;
   std::unordered_map<void*, JSVal> exoticProtos;
@@ -2269,7 +2295,7 @@ struct JSRuntime {
       return;
     }
     u8 reTier = std::max<u8>(2u, owner->jitTier);
-    if (!jitCompileBatch(owner, UINT32_MAX, true, reTier, true))
+    if (!jitCompileBatch(owner, UINT32_MAX, true, reTier, true, true))
       clearIcStale(owner);
     else
       icRecompileCount++;
@@ -2393,6 +2419,10 @@ struct JSRuntime {
   }
 
   [[gnu::noinline, gnu::cold]] JSRuntime() : startTimeMs(vmNowMs()) {
+    {
+      std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
+      gJsAsyncRegRts.push_back(this);
+    }
     vstack.resize(4096, JS_UNDEF);
     shapes.reserve(256);
     shapeNslots.reserve(256);
@@ -2484,7 +2514,11 @@ struct JSRuntime {
   }
 
   ~JSRuntime() {
-    asyncJit.shutdown();
+    shutdownAsyncJit();
+    {
+      std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
+      gJsAsyncRegRts.erase(std::remove(gJsAsyncRegRts.begin(), gJsAsyncRegRts.end(), this), gJsAsyncRegRts.end());
+    }
     cleanupTier1();
     ObjSlabPool::syncBump(objBumpStart, objBump);
     objPool.forEachChunk([](JSObject* c, size_t n) {
@@ -5139,9 +5173,14 @@ struct JSRuntime {
     gcTop = &gf;
     setObjProp(p, propConstructor, clV);
     JSObject* savedProto = cl->props->proto;
+    u32 savedFlags = cl->props->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
     cl->props->proto = nullptr;
+    cl->props->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
     setObjProp(cl->props, propPrototype, pvNew);
     cl->props->proto = savedProto;
+    cl->props->flags |= savedFlags | OBJ_HAS_META;
+    ObjSlabPool::markSlow(cl->props);
+    propMeta[cl->props][propPrototype] = PropMeta{true, false, false};
     gcTop = gf.prev;
     return p;
   }
@@ -7076,7 +7115,7 @@ struct JSRuntime {
     static bool inUncaughtPrint = false;
     if (inUncaughtPrint) {
       fprintf(stderr, "Uncaught exception\n");
-      asyncJit.shutdown();
+      shutdownAsyncJit();
       exit(1);
     }
     inUncaughtPrint = true;
@@ -7092,7 +7131,7 @@ struct JSRuntime {
       fprintf(stderr, "Uncaught [exception]\n");
     }
     inUncaughtPrint = false;
-    asyncJit.shutdown();
+    shutdownAsyncJit();
     exit(1);
   }
 
@@ -7129,7 +7168,7 @@ struct JSRuntime {
                                     u32 tgt, JSVal& out);
   [[gnu::noinline, gnu::cold]] void execColdOp(bool isGen, JSGenObj* gp, size_t locBase, JSClosure* cl, JSVal thisVal,
                                                const JSVal* args, u32 argc, BcInst in);
-  bool jitCompileBatch(JSProto* root, u32 osrPc = UINT32_MAX, bool asyncOnly = false, u8 asyncTier = 2, bool icRecompile = false);
+  bool jitCompileBatch(JSProto* root, u32 osrPc = UINT32_MAX, bool asyncOnly = false, u8 asyncTier = 2, bool icRecompile = false, bool nonBlocking = false);
 
   // Promises, Generators, Event Loop, Eval, Modules
   JSObject* newPromise();
@@ -7944,7 +7983,7 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
     if (isTag(cmp, TAG_FUNC)) {
       JSClosure* ccl = asPtr<JSClosure>(cmp);
       if (ccl->proto && !ccl->proto->jitEntry && !ccl->proto->jitTried && nVals >= 16 && rt->jitEnabled)
-        rt->jitCompileBatch(ccl->proto);
+        rt->jitCompileBatch(ccl->proto, UINT32_MAX, false, 2, false, true);
       if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
         using Fn2 = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal);
         Fn2 fn = reinterpret_cast<Fn2>(ccl->proto->jitFast);
@@ -8073,7 +8112,7 @@ static JSVal natArrToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 static inline void maybeJitArrCb(JSRuntime* rt, JSClosure* ccl, u32 len) {
   if (ccl->proto && !ccl->proto->jitEntry && !ccl->proto->jitTried && len >= 32 && rt->jitEnabled)
-    rt->jitCompileBatch(ccl->proto);
+    rt->jitCompileBatch(ccl->proto, UINT32_MAX, false, 2, false, true);
 }
 static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
@@ -14955,6 +14994,8 @@ enum ReUniProp : u8 {
   UP_HAN,
   UP_HIRAGANA,
   UP_KATAKANA,
+  UP_PATTERN_SYNTAX,
+  UP_PATTERN_WHITESPACE,
 };
 
 static ReUniProp parseUniPropName(std::string_view nm) {
@@ -14976,8 +15017,12 @@ static ReUniProp parseUniPropName(std::string_view nm) {
     return UP_ASCII;
   if (nm == "ASCII_Hex_Digit" || nm == "AHex")
     return UP_ASCII_HEX;
-  if (nm == "White_Space" || nm == "space")
+  if (nm == "White_Space" || nm == "WSpace" || nm == "space")
     return UP_WHITESPACE;
+  if (nm == "Pattern_Syntax" || nm == "Pat_Syn")
+    return UP_PATTERN_SYNTAX;
+  if (nm == "Pattern_White_Space" || nm == "Pat_WS")
+    return UP_PATTERN_WHITESPACE;
   if (nm == "P" || nm == "Punctuation")
     return UP_PUNCT;
   if (nm == "Emoji" || nm == "Extended_Pictographic")
@@ -15078,6 +15123,23 @@ static bool matchUniProp(ReUniProp prop, uint32_t cp) {
   case UP_HAN: return (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x20000 && cp <= 0x2A6DF);
   case UP_HIRAGANA: return (cp >= 0x3040 && cp <= 0x309F);
   case UP_KATAKANA: return (cp >= 0x30A0 && cp <= 0x30FF);
+  case UP_PATTERN_SYNTAX:
+    if (cp <= 0x7E)
+      return (cp >= 0x0021 && cp <= 0x002F) || (cp >= 0x003A && cp <= 0x0040) ||
+             (cp >= 0x005B && cp <= 0x005E) || cp == 0x0060 || (cp >= 0x007B && cp <= 0x007E);
+    if (cp <= 0x00FF)
+      return (cp >= 0x00A1 && cp <= 0x00A7) || cp == 0x00A9 || cp == 0x00AB || cp == 0x00AC ||
+             cp == 0x00AE || cp == 0x00B0 || cp == 0x00B1 || cp == 0x00B6 || cp == 0x00BB ||
+             cp == 0x00BF || cp == 0x00D7 || cp == 0x00F7;
+    return (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2030 && cp <= 0x203E) ||
+           (cp >= 0x2041 && cp <= 0x2053) || (cp >= 0x2055 && cp <= 0x205E) ||
+           (cp >= 0x2190 && cp <= 0x245F) || (cp >= 0x2500 && cp <= 0x2775) ||
+           (cp >= 0x2794 && cp <= 0x2BFF) || (cp >= 0x2E00 && cp <= 0x2E7F) ||
+           (cp >= 0x3001 && cp <= 0x3003) || (cp >= 0x3008 && cp <= 0x3020) ||
+           cp == 0x3030 || cp == 0xFD3E || cp == 0xFD3F || cp == 0xFE45 || cp == 0xFE46;
+  case UP_PATTERN_WHITESPACE:
+    return (cp >= 0x0009 && cp <= 0x000D) || cp == 0x0020 || cp == 0x0085 ||
+           cp == 0x200E || cp == 0x200F || cp == 0x2028 || cp == 0x2029;
   default: return false;
   }
 }
@@ -20411,6 +20473,42 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   u32 pid = rt->propKeyId(keyVal);
   if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
     rt->noteConstObjMut(o);
+  if (isTag(objVal, TAG_FUNC)) {
+    JSClosure* cl = asPtr<JSClosure>(objVal);
+    bool ownAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
+    if (!ownAcc && !rt->objHasOwn(o, pid)) {
+      JSVal dpRoots[6] = {objVal, keyVal, descVal, dGet, dSet, dVal};
+      GcFrame gf{rt->gcTop, dpRoots, 6};
+      rt->gcTop = &gf;
+      if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl)) {
+        rt->ensureFuncProto(cl);
+        o = cl->props;
+      } else if (pid == rt->propLength) {
+        JSVal lenV = fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
+        u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
+        JSObject* savedProto = o->proto;
+        o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
+        o->proto = nullptr;
+        rt->setObjProp(o, pid, lenV);
+        o->proto = savedProto;
+        o->flags |= savedFlags | OBJ_HAS_META;
+        ObjSlabPool::markSlow(o);
+        rt->propMeta[o][pid] = PropMeta{false, false, true};
+      } else if (pid == rt->propName) {
+        JSVal nameV = fromPtr(TAG_STR, rt->newString(cl->proto ? cl->proto->name : (cl->nativeName ? cl->nativeName : "")));
+        u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
+        JSObject* savedProto = o->proto;
+        o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
+        o->proto = nullptr;
+        rt->setObjProp(o, pid, nameV);
+        o->proto = savedProto;
+        o->flags |= savedFlags | OBJ_HAS_META;
+        ObjSlabPool::markSlow(o);
+        rt->propMeta[o][pid] = PropMeta{false, false, true};
+      }
+      rt->gcTop = gf.prev;
+    }
+  }
   bool curIsAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
   bool curIsData = !curIsAcc && rt->objHasOwn(o, pid);
   bool exists = curIsAcc || curIsData;
@@ -20629,12 +20727,14 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
       JSVal na[2] = {fromPtr(TAG_OBJ, cl->props), a[1]};
       return natObjectGetOwnPropDesc(rt, JS_UNDEF, na, 2);
     }
+    bool isFrz = cl->props && (cl->props->flags & OBJ_FROZEN);
+    bool isSeal = cl->props && (cl->props->flags & OBJ_SEALED);
     if (pid == rt->propName)
-      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, true);
+      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, !(isFrz || isSeal));
     if (pid == rt->propLength)
-      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, true);
+      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, !(isFrz || isSeal));
     if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl))
-      return makeDataDesc(rt, rt->getProp(a[0], pid), true, false, false);
+      return makeDataDesc(rt, rt->getProp(a[0], pid), !isFrz, false, false);
     return JS_UNDEF;
   }
   if (!isTag(a[0], TAG_OBJ))
@@ -26092,7 +26192,7 @@ static JSVal natProcChdir(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 static JSVal natProcExit(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  rt->asyncJit.shutdown();
+  rt->shutdownAsyncJit();
   std::exit(n > 0 ? toInt32(a[0]) : 0);
 }
 static uint64_t hrNowNs() {
@@ -30990,7 +31090,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     proto->jitTried = false;
     proto->jitTier = 0;
     proto->asyncQueued = false;
-    rt->jitCompileBatch(proto);
+    rt->jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     rt->patchJitCallers(proto, (void*)proto->jitEntry, proto->jitFastFixed ? proto->jitFast : nullptr);
     if (proto->jitEntry)
       return callRejitted();
@@ -31211,7 +31311,17 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
     protoObj->proto = baseProto;
     protoObj->flags |= OBJ_PROTO;
   }
-  rt->setObjProp(protoObj, rt->propConstructor, ctorV);
+  {
+    JSObject* savedP = protoObj->proto;
+    u32 savedEx = protoObj->flags & OBJ_EXOTIC_PROTO;
+    protoObj->proto = nullptr;
+    protoObj->flags &= ~OBJ_EXOTIC_PROTO;
+    rt->setObjProp(protoObj, rt->propConstructor, ctorV);
+    protoObj->proto = savedP;
+    protoObj->flags |= savedEx | OBJ_HAS_META;
+    ObjSlabPool::markSlow(protoObj);
+    rt->propMeta[protoObj][rt->propConstructor] = PropMeta{true, false, true};
+  }
   if (!ctor->props)
     ctor->props = rt->newObject(0, nullptr);
   else
@@ -31876,18 +31986,6 @@ static JSVal js_obj_rest(JSRuntime* rt, JSVal src, JSProto* pr, uint64_t exclLit
   }
   return fromPtr(TAG_OBJ, out);
 }
-static JSVal js_copy_props(JSRuntime* rt, JSVal dst, JSVal src) {
-  if (isTag(dst, TAG_OBJ) && isTag(src, TAG_OBJ)) {
-    JSObject *d = asPtr<JSObject>(dst), *s = asPtr<JSObject>(src);
-    auto ord = rt->objOwnKeys(s);
-    for (u32 pid : ord) {
-      JSVal sv = JS_UNDEF;
-      if (rt->propIsSym[pid] != 2 && rt->isPropEnumerable(s, pid) && rt->objGetOwn(s, pid, sv))
-        rt->setObjProp(d, pid, sv);
-    }
-  }
-  return dst;
-}
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, uint64_t isSet) {
   u32 p = (u32)pid;
   if (p < rt->propIsSym.size() && rt->propIsSym[p] == 2) {
@@ -31900,35 +31998,81 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, u
       acc.getter = fn;
     return obj;
   }
-  if (isSet == 2) {
+  if (isSet == 2 || isSet == 3) {
+    // isSet == 2: ECMA-262 CreateMethodProperty ({ writable: true, enumerable: false, configurable: true })
+    // isSet == 3: ECMA-262 CreateDataPropertyOrThrow ({ writable: true, enumerable: true, configurable: true })
+    const bool enumerable = (isSet == 3);
+    if (isTag(obj, TAG_ARR) || isTag(obj, TAG_TYPED) || (isTag(obj, TAG_OBJ) && (asPtr<JSObject>(obj)->flags & OBJ_PROXY))) {
+      JSVal roots[3] = {obj, fn, JS_UNDEF};
+      GcFrame gf{rt->gcTop, roots, 3};
+      rt->gcTop = &gf;
+      JSVal kv = rt->propKeyToVal(p);
+      roots[2] = kv;
+      JSVal desc = makeDataDesc(rt, roots[1], true, enumerable, true);
+      definePropertyCore(rt, roots[0], roots[2], desc, true);
+      rt->gcTop = gf.prev;
+      return roots[0];
+    }
     JSObject* dst = nullptr;
+    JSClosure* clFunc = nullptr;
     if (isTag(obj, TAG_OBJ)) {
       dst = asPtr<JSObject>(obj);
     } else if (isTag(obj, TAG_FUNC)) {
-      JSClosure* cl = asPtr<JSClosure>(obj);
-      if (!cl->props)
-        cl->props = rt->newObject(0, rt->funcProtoFor(cl));
-      dst = cl->props;
+      clFunc = asPtr<JSClosure>(obj);
+      if (!clFunc->props) {
+        JSVal roots[2] = {obj, fn};
+        GcFrame gf{rt->gcTop, roots, 2};
+        rt->gcTop = &gf;
+        clFunc->props = rt->newObject(0, rt->funcProtoFor(clFunc));
+        rt->gcTop = gf.prev;
+        obj = roots[0];
+        fn = roots[1];
+      }
+      dst = clFunc->props;
     }
     if (dst) {
-      if (dst->flags & OBJ_HAS_ACC) {
+      bool ownAcc = (dst->flags & OBJ_HAS_ACC) && rt->accessors.count(dst) && rt->accessors[dst].count(p);
+      bool hasOwn = ownAcc || rt->objHasOwn(dst, p);
+      if (!hasOwn && clFunc && p == rt->propPrototype && JSRuntime::funcHasLazyProto(clFunc))
+        rt->throwTypeError("Cannot redefine non-configurable property");
+      if (!hasOwn && (dst->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)))
+        rt->throwTypeError("Cannot define property on non-extensible object");
+      if (hasOwn) {
+        if (dst->flags & OBJ_ARGS_META)
+          rt->materializeArgsMeta(dst);
+        if ((dst->flags & (OBJ_FROZEN | OBJ_SEALED)) ||
+            ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p) &&
+             !rt->propMeta[dst][p].configurable))
+          rt->throwTypeError("Cannot redefine non-configurable property");
+      }
+      if (ownAcc) {
         auto ait = rt->accessors.find(dst);
         if (ait != rt->accessors.end())
           ait->second.erase(p);
       }
       JSObject* savedProto = dst->proto;
-      u32 savedFlags = dst->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_EXOTIC_PROTO);
+      u32 savedFlags = dst->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
       dst->proto = nullptr;
-      dst->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_EXOTIC_PROTO);
+      dst->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
       rt->setObjProp(dst, p, fn);
       dst->proto = savedProto;
-      dst->flags |= savedFlags | OBJ_HAS_META;
-      rt->propMeta[dst][p] = PropMeta{true, false, true};
+      dst->flags |= savedFlags;
+      if (!enumerable) {
+        dst->flags |= OBJ_HAS_META;
+        ObjSlabPool::markSlow(dst);
+        rt->propMeta[dst][p] = PropMeta{true, false, true};
+      } else if ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
+        rt->propMeta[dst][p] = PropMeta{true, true, true};
+      }
       if (p == rt->propSymHasInstance)
         rt->customHasInstance = true;
+      if (p == rt->propCall)
+        rt->anyFuncOwnCall = true;
       rt->bumpObjMetaEpoch();
-      if (dst->flags & OBJ_PROTO)
+      if (dst->flags & OBJ_PROTO) {
         rt->protoEpoch++;
+        rt->noteProtoPropWrite(dst, p);
+      }
     }
     return obj;
   }
@@ -31937,13 +32081,40 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, u
   } else if (isTag(obj, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(obj);
     if (!cl->props)
-      cl->props = rt->newObject(0, rt->fnProto);
+      cl->props = rt->newObject(0, rt->funcProtoFor(cl));
     rt->defineAccessor(cl->props, p, fn, isSet != 0);
   }
   return obj;
 }
+static JSVal js_copy_props(JSRuntime* rt, JSVal dst, JSVal src) {
+  if (isTag(dst, TAG_OBJ) && isTag(src, TAG_OBJ)) {
+    JSObject *s = asPtr<JSObject>(src);
+    auto ord = rt->objOwnKeys(s);
+    for (u32 pid : ord) {
+      JSVal sv = JS_UNDEF;
+      if (rt->propIsSym[pid] != 2 && rt->isPropEnumerable(s, pid) && rt->objGetOwn(s, pid, sv))
+        js_def_accessor(rt, dst, pid, sv, 3);
+    }
+  }
+  return dst;
+}
 static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uint64_t isSet) {
-  return js_def_accessor(rt, obj, rt->propKeyId(key), fn, isSet);
+  if ((isSet == 2 || isSet == 3) &&
+      (isTag(obj, TAG_ARR) || isTag(obj, TAG_TYPED) || (isTag(obj, TAG_OBJ) && (asPtr<JSObject>(obj)->flags & OBJ_PROXY)))) {
+    JSVal roots[3] = {obj, key, fn};
+    GcFrame gf{rt->gcTop, roots, 3};
+    rt->gcTop = &gf;
+    JSVal desc = makeDataDesc(rt, roots[2], true, isSet == 3, true);
+    definePropertyCore(rt, roots[0], roots[1], desc, true);
+    rt->gcTop = gf.prev;
+    return roots[0];
+  }
+  JSVal roots[3] = {obj, key, fn};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  u32 pid = rt->propKeyId(roots[1]);
+  rt->gcTop = gf.prev;
+  return js_def_accessor(rt, roots[0], pid, roots[2], isSet);
 }
 static JSVal js_dyn_import(JSRuntime* rt, JSVal spec) {
   return rt->dynImport(rt->toString(spec));
@@ -35469,13 +35640,13 @@ struct Compiler {
           compileExpr(m.fn);
         else
           emitVal(JS_UNDEF);
-        emit(BcOp::SetElem, addElemIC());
+        emit(BcOp::DefAccessorDyn, 3u);
       } else {
         if (m.fn)
           compileExpr(m.fn);
         else
           emitVal(JS_UNDEF);
-        emit(BcOp::SetProp, addPropIC(rt.internProp(m.name)));
+        emit(BcOp::DefAccessor, rt.internProp(m.name), 3u);
       }
       emit(BcOp::Pop);
     }
@@ -36046,7 +36217,7 @@ struct Compiler {
           if (m.accKind != 0)
             emit(BcOp::DefAccessor, rt.internProp(m.name), m.accKind == 2 ? 1u : 0u);
           else
-            emit(BcOp::SetProp, addPropIC(rt.internProp(m.name)));
+            emit(BcOp::DefAccessor, rt.internProp(m.name), 2u);
         }
         emit(BcOp::Pop);
         emit(BcOp::LoadLocal, tmpP);
@@ -36059,14 +36230,14 @@ struct Compiler {
           if (m.accKind != 0)
             emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 1u : 0u);
           else
-            emit(BcOp::SetElem, addElemIC());
+            emit(BcOp::DefAccessorDyn, 2u);
         } else {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 2);
           if (m.accKind != 0)
             emit(BcOp::DefAccessor, rt.internProp(m.name), m.accKind == 2 ? 1u : 0u);
           else
-            emit(BcOp::SetProp, addPropIC(rt.internProp(m.name)));
+            emit(BcOp::DefAccessor, rt.internProp(m.name), 2u);
         }
         emit(BcOp::Pop);
       }
@@ -36153,9 +36324,9 @@ struct Compiler {
         if (m.isPrivate)
           emit(BcOp::SetPriv, classScopes.back().privPids[m.name], 1u);
         else if (m.keyExpr)
-          emit(BcOp::SetElem, addElemIC());
+          emit(BcOp::DefAccessorDyn, 3u);
         else
-          emit(BcOp::SetProp, addPropIC(rt.internProp(m.name)));
+          emit(BcOp::DefAccessor, rt.internProp(m.name), 3u);
         emit(BcOp::Pop);
       }
     }
@@ -38176,14 +38347,17 @@ struct Compiler {
             compileExpr(p.val);
             if (p.isMethod)
               emit(BcOp::SetHomeObj, 3);
-            emit(BcOp::SetElem, addElemIC());
+            emit(BcOp::DefAccessorDyn, 3u);
             emit(BcOp::Pop);
           } else {
             emit(BcOp::Dup);
             compileExpr(p.val);
             if (p.isMethod)
               emit(BcOp::SetHomeObj, 2);
-            emit(BcOp::SetProp, addPropIC(rt.internProp(p.key)));
+            if (!p.isMethod && !p.isShorthand && p.key == "__proto__")
+              emit(BcOp::SetProp, addPropIC(rt.internProp(p.key)));
+            else
+              emit(BcOp::DefAccessor, rt.internProp(p.key), 3u);
             emit(BcOp::Pop);
           }
         }
@@ -38977,9 +39151,13 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       }
     }
     if (++proto->backedgeHits[tgt] >= thresh) {
-      proto->osrTried.insert(tgt);
-      jitCompileBatch(proto, tgt);
-      it = proto->osrEntries.find(tgt);
+      if (isAnyAsyncJitBusy()) {
+        proto->backedgeHits[tgt] = 0;
+      } else {
+        proto->osrTried.insert(tgt);
+        jitCompileBatch(proto, tgt, false, 2, false, true);
+        it = proto->osrEntries.find(tgt);
+      }
     }
   }
   if (it == proto->osrEntries.end())
@@ -39755,7 +39933,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD)) {
     JSProto* p = gp->cl->proto;
     if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
-      jitCompileBatch(p);
+      jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
     if (p->jitGen) {
       gp->state = JSGenObj::GEN_EXECUTING;
       gp->prevActive = activeSyncGen;
@@ -40249,12 +40427,12 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                                      proto->callCount >= (proto->isCtor ? 1024u : 128u)))
                                  : (++proto->callCount >= (isTinyLeaf ? 128u : 1024u));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
-      jitCompileBatch(proto);
+      jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
              asyncJit.enabled &&
              ((proto->jitTier == 1 && proto->callCount >= 256u) ||
               (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= 4096u)))
-      jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1));
+      jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
     if (proto->jitEntry) {
       callStack.push_back(proto);
       ++callDepth;
@@ -56883,17 +57061,31 @@ struct JitLower {
   }
 };
 
-[[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier, bool icRecompile) {
+[[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier, bool icRecompile, bool nonBlocking) {
   if (root->hasTry || root->isAsync || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
   if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
     installAsyncJit();
+  if (execDeadlineMs > 0.0 && vmNowMs() + 25.0 >= execDeadlineMs)
+    return false;
+  auto deferCompile = [&]() -> bool {
+    if (osrPc == UINT32_MAX && !asyncOnly) {
+      root->callCount = 0;
+      root->totalBackedges = 0;
+      if (root->isGen)
+        root->genSteps = 0;
+    }
+    return false;
+  };
+  if (nonBlocking && isAnyAsyncJitBusy())
+    return deferCompile();
   bool isGenRoot = root->isGen;
   if (isGenRoot) {
-    root->jitGenTried = true;
     if (osrPc != UINT32_MAX || root->hasRest || root->hasArguments || root->usesNewTarget ||
-        root->code.empty() || root->code.size() > 512)
+        root->code.empty() || root->code.size() > 512) {
+      root->jitGenTried = true;
       return false;
+    }
     // Verify stack depth == 1 at every Yield so gp->stack stays empty across suspend/resume
     u32 n = (u32)root->code.size();
     std::vector<int> depth(n, -1);
@@ -56910,10 +57102,14 @@ struct JitLower {
       wl.pop_back();
       int d = depth[pc];
       const BcInst& in = root->code[pc];
-      if (in.op == BcOp::Await || in.op == BcOp::PushTry)
+      if (in.op == BcOp::Await || in.op == BcOp::PushTry) {
+        root->jitGenTried = true;
         return false;
-      if (in.op == BcOp::Yield && (d != 1 || pc + 1 >= n))
+      }
+      if (in.op == BcOp::Yield && (d != 1 || pc + 1 >= n)) {
+        root->jitGenTried = true;
         return false;
+      }
       if (in.op == BcOp::Jmp)
         pushD(in.imm, d);
       else if (in.op == BcOp::Switch) {
@@ -56928,14 +57124,15 @@ struct JitLower {
     }
   } else if (osrPc == UINT32_MAX) {
     if (!asyncOnly && root->code.size() > 4096u) {
-      root->jitTried = true;
       if (root->code.size() <= 40960u && asyncJit.enabled && !verifyIr && !dumpIr)
-        return jitCompileBatch(root, UINT32_MAX, true, 1);
+        return jitCompileBatch(root, UINT32_MAX, true, 1, false, nonBlocking);
+      root->jitTried = true;
       return false;
     }
-    root->jitTried = true;
-    if (root->code.size() > 40960u)
+    if (root->code.size() > 40960u) {
+      root->jitTried = true;
       return false;
+    }
   }
   if (!jitTarget)
     jitTarget = vmMakeHostTarget(true);
@@ -57285,6 +57482,17 @@ struct JitLower {
     }
   }
 
+  std::unique_lock<std::recursive_mutex> jsJitLk(jsJitTryMutex(), std::defer_lock);
+  if (nonBlocking) {
+    if (!jsJitLk.try_lock() || isAnyAsyncJitBusy())
+      return deferCompile();
+  } else {
+    jsJitLk.lock();
+  }
+  if (isGenRoot)
+    root->jitGenTried = true;
+  else if (osrPc == UINT32_MAX)
+    root->jitTried = true;
   JitCompileGuard jitGuard;
   auto Mptr = std::make_unique<IRModule>();
   IRModule& M = *Mptr;
@@ -57649,7 +57857,7 @@ struct JitLower {
     opt.jitFast = isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
-  } else if (anyLoops && totalBlocks <= 4500u && maxFuncBlocks <= 4500u) {
+  } else if (anyLoops && totalBlocks <= 1500u && maxFuncBlocks <= 1200u) {
     opt.optLevel = 2;
     opt.optSize = 1;
     opt.jitFast = true;
@@ -57673,17 +57881,25 @@ struct JitLower {
     asyncOnly = true;
     asyncTier = 1;
   }
+  if (!asyncOnly && nonBlocking && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
+    return false;
   if (asyncOnly) {
     if (isGenRoot || !asyncJit.enabled)
       return false;
     if (asyncTier == 1) {
-      if (totalBlocks > 8192u || maxFuncBlocks > 8192u) {
+      if (totalBlocks > 4096u || maxFuncBlocks > 2048u) {
         root->asyncQueued = true;
         return false;
       }
-      opt.optLevel = 2;
-      opt.optSize = 1;
-      opt.jitFast = true;
+      if (totalBlocks > 1200u || maxFuncBlocks > 600u) {
+        opt.optLevel = 1;
+        opt.optSize = 0;
+        opt.jitFast = false;
+      } else {
+        opt.optLevel = 2;
+        opt.optSize = 1;
+        opt.jitFast = true;
+      }
       opt.unroll = 0;
       opt.noSlp = true;
       opt.noLoopVec = true;
@@ -57719,6 +57935,7 @@ struct JitLower {
       job->addExport(osrName.c_str(), (u64)(uintptr_t)root, 2);
     if (!asyncJit.enqueue(std::move(job)))
       return false;
+    asyncSubmitted.fetch_add(1, std::memory_order_release);
     for (auto& [p, en, fnName, pAlloc] : entries) {
       (void)en;
       (void)fnName;
@@ -57777,7 +57994,7 @@ struct JitLower {
   }
   jitBundles.push_back(std::move(bundle));
   if (tier1FastStart && root->jitEntry && !root->asyncQueued && totalBlocks <= 900u && maxFuncBlocks <= 350u)
-    jitCompileBatch(root, UINT32_MAX, true, 2);
+    jitCompileBatch(root, UINT32_MAX, true, 2, false, nonBlocking);
   return true;
 }
 
