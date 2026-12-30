@@ -889,7 +889,7 @@ struct BcInst {
 };
 
 static constexpr u32 IC_UNINIT = ~0u, IC_MEGA = ~1u, EK_ARR = 16, EK_DICT = 17, EK_OBJ_STR = 18;
-static constexpr u32 MAX_PIC = 4;
+static constexpr u32 MAX_PIC = 6;
 static constexpr u32 MAX_CALL_PIC = 8;
 
 enum PropKind : u8 { PK_NONE = 0,
@@ -54566,30 +54566,58 @@ struct JitLower {
                 Inst* accFlOk = anyGetter ? flagMaskZero(f, bChk, ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS),
                                                          OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)
                                           : nullptr;
-                std::vector<Inst*> phiVals;
-                Block* cBlk = bChk;
+                struct GetGrp {
+                  u8 kind;
+                  u32 slot;
+                  bool isInl;
+                  JSObject* proto;
+                  JSVal cachedVal;
+                  u64 epoch;
+                  std::vector<u32> sids;
+                };
+                std::vector<GetGrp> grps;
                 for (u8 i = 0; i < ic->count; i++) {
                   const PropICEntry& e = ic->entries[i];
+                  bool isInl = e.kind == PK_OWN && rt.shapes[e.shapeId].nslots <= INLINE_SLOTS;
+                  bool merged = false;
+                  for (auto& g : grps) {
+                    if (g.kind == e.kind &&
+                        ((e.kind == PK_OWN && g.slot == e.slot && g.isInl == isInl) ||
+                         ((e.kind == PK_PROTO || e.kind == PK_GETTER) && g.proto == e.proto && g.cachedVal == e.cachedVal && g.epoch == e.epoch))) {
+                      g.sids.push_back(e.shapeId);
+                      merged = true;
+                      break;
+                    }
+                  }
+                  if (!merged)
+                    grps.push_back({e.kind, e.slot, isInl, e.proto, e.cachedVal, e.epoch, {e.shapeId}});
+                }
+                std::vector<Inst*> phiVals;
+                Block* cBlk = bChk;
+                for (size_t gi = 0; gi < grps.size(); gi++) {
+                  const GetGrp& g = grps[gi];
                   Block* hit = f->newBlock(nullptr);
-                  Block* miss = (i + 1 < ic->count) ? f->newBlock(nullptr) : bSlow;
-                  Inst* ok = binC(f, cBlk, Op::Eq, sid, e.shapeId);
-                  if (e.kind == PK_PROTO || e.kind == PK_GETTER) {
-                    ok = binW(f, cBlk, Op::And, ok, binC(f, cBlk, Op::Eq, objPr, (i64)(uintptr_t)e.proto));
+                  Block* miss = (gi + 1 < grps.size()) ? f->newBlock(nullptr) : bSlow;
+                  Inst* ok = binC(f, cBlk, Op::Eq, sid, g.sids[0]);
+                  for (size_t si = 1; si < g.sids.size(); si++)
+                    ok = binW(f, cBlk, Op::Or, ok, binC(f, cBlk, Op::Eq, sid, g.sids[si]));
+                  if (g.kind == PK_PROTO || g.kind == PK_GETTER) {
+                    ok = binW(f, cBlk, Op::And, ok, binC(f, cBlk, Op::Eq, objPr, (i64)(uintptr_t)g.proto));
                     if (!(allProtoCurEp && ic->count == 1))
-                      ok = binW(f, cBlk, Op::And, ok, binC(f, cBlk, Op::Eq, curEp, (i64)e.epoch));
-                    if (e.kind == PK_GETTER)
+                      ok = binW(f, cBlk, Op::And, ok, binC(f, cBlk, Op::Eq, curEp, (i64)g.epoch));
+                    if (g.kind == PK_GETTER)
                       ok = binW(f, cBlk, Op::And, ok, accFlOk);
                   }
-                  condBr(f, cBlk, ok, hit, miss, (i + 1 < ic->count) ? 500 : 999);
-                  if (e.kind == PK_OWN) {
-                    if (rt.shapes[e.shapeId].nslots <= INLINE_SLOTS) {
-                      phiVals.push_back(ldOff(f, hit, p, (i64)offsetof(JSObject, inlineSlots) + (i64)e.slot * 8, IT_W, 8, false, slotTbaa(e.slot)));
+                  condBr(f, cBlk, ok, hit, miss, (gi + 1 < grps.size()) ? 500 : 999);
+                  if (g.kind == PK_OWN) {
+                    if (g.isInl) {
+                      phiVals.push_back(ldOff(f, hit, p, (i64)offsetof(JSObject, inlineSlots) + (i64)g.slot * 8, IT_W, 8, false, slotTbaa(g.slot)));
                     } else {
                       Inst* sp = ldOff(f, hit, p, (i64)offsetof(JSObject, slots), IT_W, 8, false, TC_OBJ_SLOTS_PTR);
-                      phiVals.push_back(ldOff(f, hit, sp, (i64)e.slot * 8, IT_W, 8, false, slotTbaa(e.slot)));
+                      phiVals.push_back(ldOff(f, hit, sp, (i64)g.slot * 8, IT_W, 8, false, slotTbaa(g.slot)));
                     }
-                  } else if (e.kind == PK_GETTER) {
-                    JSClosure* gcl = asPtr<JSClosure>(e.cachedVal);
+                  } else if (g.kind == PK_GETTER) {
+                    JSClosure* gcl = asPtr<JSClosure>(g.cachedVal);
                     JSProto* gp = gcl->proto;
                     auto bit = gp ? batchMap.find(gp) : batchMap.end();
                     const BatchEntry* be = bit != batchMap.end() ? &bit->second : nullptr;
@@ -54598,12 +54626,12 @@ struct JitLower {
                       std::vector<Inst*> noArgs;
                       rG = emitJitCallTarget(hit, gp, be, be ? 0u : extJitSyms.at(gp), kW(f, hit, (i64)(uintptr_t)gcl), obj, noArgs, vst.size(), false);
                     } else {
-                      rG = callColdAlloc(hit, vst.size(), getH(H_CALLV), {rtA, kW(f, hit, (i64)e.cachedVal), obj, kW(f, hit, 0), argBuf, kW(f, hit, 0)});
+                      rG = callColdAlloc(hit, vst.size(), getH(H_CALLV), {rtA, kW(f, hit, (i64)g.cachedVal), obj, kW(f, hit, 0), argBuf, kW(f, hit, 0)});
                     }
                     refreshHoistedArrs(hit);
                     phiVals.push_back(rG);
                   } else {
-                    phiVals.push_back(kW(f, hit, (i64)e.cachedVal));
+                    phiVals.push_back(kW(f, hit, (i64)g.cachedVal));
                   }
                   br(f, hit, bM);
                   cBlk = miss;
@@ -57091,6 +57119,8 @@ struct JitLower {
               const BatchEntry* be;
               u32 extIdx;
               u8 mathNat;
+              u32 hoSpecIdx = UINT32_MAX;
+              bool hoSpecAlloc = true;
             };
             std::vector<DispTgt> tgts;
             if (!ic->mega) {
@@ -57113,7 +57143,7 @@ struct JitLower {
                   tgts.push_back({t, tcl, &bit->second, 0, MN_NONE});
                 else if (eit != extJitSyms.end())
                   tgts.push_back({t, tcl, nullptr, eit->second, MN_NONE});
-                else if (isMeth && ic->count == 1) {
+                else if (isMeth && ic->count <= 4) {
                   for (u32 k = 0; k < argc; k++) {
                     JSProto* cbp = argItems[k].knownCbProto;
                     if (cbp && ((batchMap.count(cbp) && batchMap.at(cbp).fastIdx != UINT32_MAX) || extJitSyms.count(cbp)) &&
@@ -57125,29 +57155,56 @@ struct JitLower {
                 }
               }
             }
-            // Specialize monomorphic higher-order JS method call (e.g. Vector.forEach/hasSome/getOne, Set.forEach/hasSome)!
+            // Specialize mono/polymorphic higher-order JS method calls (e.g. Vector.forEach, Constraint.inputsDo/inputsHasOne)!
             int hoCbArg = -1;
-            u32 hoSpecIdx = UINT32_MAX;
-            bool hoSpecAlloc = true;
-            if (!coldFb && isMeth && tgts.size() == 1 && tgts[0].mathNat == MN_NONE) {
-              for (u32 k = 0; k < argc; k++) {
-                JSProto* cbp = argItems[k].knownCbProto;
-                if (cbp && ((batchMap.count(cbp) && batchMap.at(cbp).fastIdx != UINT32_MAX) || extJitSyms.count(cbp)) &&
-                    isSpecializableHoMethod(tgts[0].cl->proto, k)) {
-                  hoSpecIdx = requestHoSpec(tgts[0].cl->proto, k, cbp, hoSpecAlloc);
-                  if (hoSpecIdx != UINT32_MAX) {
+            bool allHoSpec = false;
+            if (!coldFb && isMeth && !tgts.empty() && tgts.size() <= 4) {
+              bool allJs = true;
+              for (const auto& dt : tgts)
+                if (dt.mathNat != MN_NONE)
+                  allJs = false;
+              if (allJs) {
+                for (u32 k = 0; k < argc; k++) {
+                  JSProto* cbp = argItems[k].knownCbProto;
+                  if (!cbp || !((batchMap.count(cbp) && batchMap.at(cbp).fastIdx != UINT32_MAX) || extJitSyms.count(cbp)))
+                    continue;
+                  bool okAll = true;
+                  for (const auto& dt : tgts)
+                    if (!isSpecializableHoMethod(dt.cl->proto, k)) {
+                      okAll = false;
+                      break;
+                    }
+                  if (!okAll)
+                    continue;
+                  bool reqOk = true;
+                  for (auto& dt : tgts) {
+                    dt.hoSpecIdx = requestHoSpec(dt.cl->proto, k, cbp, dt.hoSpecAlloc);
+                    if (dt.hoSpecIdx == UINT32_MAX) {
+                      reqOk = false;
+                      break;
+                    }
+                  }
+                  if (reqOk) {
                     hoCbArg = (int)k;
+                    allHoSpec = true;
                     break;
                   }
+                  for (auto& dt : tgts)
+                    dt.hoSpecIdx = UINT32_MAX;
                 }
               }
             }
-            if (hoSpecIdx == UINT32_MAX && !tgts.empty() && tgts[0].be == nullptr && tgts[0].extIdx == UINT32_MAX)
-              tgts.clear();
+            if (!allHoSpec) {
+              size_t w = 0;
+              for (size_t i = 0; i < tgts.size(); i++)
+                if (tgts[i].mathNat != MN_NONE || tgts[i].be != nullptr || tgts[i].extIdx != UINT32_MAX)
+                  tgts[w++] = tgts[i];
+              tgts.resize(w);
+            }
             bool hasElidedArg = false;
             for (u32 k = 0; k < argc; k++)
               if (argItems[k].elidedClosure) {
-                if (hoSpecIdx == UINT32_MAX || (int)k != hoCbArg) {
+                if (!allHoSpec || (int)k != hoCbArg) {
                   args[k] = emitMatClosure(cur, argItems[k].knownCbProto, vst.size() - 1);
                   argItems[k].val = args[k];
                   argItems[k].elidedClosure = false;
@@ -57161,11 +57218,11 @@ struct JitLower {
               bool isTail = !inl && !isGen && !hasElidedArg && pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::Ret;
               auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr) __attribute__((noinline, cold)) -> Inst* {
                 JSProto* tp = dt.cl->proto;
-                if (hoSpecIdx != UINT32_MAX && hoCbArg >= 0) {
+                if (dt.hoSpecIdx != UINT32_MAX && hoCbArg >= 0) {
                   std::vector<Inst*> sargs = args;
                   if (argItems[(u32)hoCbArg].elidedClosure)
                     sargs[(u32)hoCbArg] = binC(f, blk, Op::Or, emitStackClosure(blk, argItems[(u32)hoCbArg].knownCbProto), (i64)TAG_FUNC);
-                  BatchEntry sbe{tp, hoSpecIdx, true, hoSpecAlloc, false, true};
+                  BatchEntry sbe{tp, dt.hoSpecIdx, true, dt.hoSpecAlloc, false, true};
                   return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, hasElidedArg ? baseKeep + 2 : vst.size(), isTail);
                 }
                 bool allArgsNum = !isMeth && numFuncs.count(tp) && tp->nparams == argc;
@@ -58224,7 +58281,7 @@ struct JitLower {
   std::unordered_map<JSProto*, u32> extJitSyms;
   size_t batchCode = root->code.size();
   bool isDecisionTree = !isGenRoot && !root->hasLoops && osrPc == UINT32_MAX && root->code.size() > 250;
-  size_t maxBatch = isDecisionTree ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || isGenRoot) ? 48 : 8);
+  size_t maxBatch = isDecisionTree ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || isGenRoot) ? 48 : 16);
   auto isSelfRec = [](const JSProto* p) {
     for (const CallIC& cic : p->callICs)
       for (u8 k = 0; k < cic.count; k++)
@@ -58233,7 +58290,7 @@ struct JitLower {
     return false;
   };
   bool largeRoot = !isGenRoot && osrPc == UINT32_MAX && root->code.size() > 350u;
-  size_t batchCodeCap = (root->hasLoops || osrPc != UINT32_MAX) ? 2048u : 1536u;
+  size_t batchCodeCap = (root->hasLoops || osrPc != UINT32_MAX) ? 2400u : 1536u;
   auto tryAdd = [&](JSVal v) {
     if (!isTag(v, TAG_FUNC))
       return;
@@ -58256,7 +58313,7 @@ struct JitLower {
         }
       }
     }
-    bool tinyLeaf = ((cp->code.size() <= 48 && !cp->hasLoops) || (cp->code.size() <= 44 && cp->callICs.empty())) && !isSelfRec(cp);
+    bool tinyLeaf = ((cp->code.size() <= 64 && !cp->hasLoops) || (cp->code.size() <= 44 && cp->callICs.empty())) && !isSelfRec(cp);
     bool pullIn = largeRoot ? tinyLeaf : (!cp->jitEntry || tinyLeaf);
     if (!inBatch.count(cp) && batch.size() < maxBatch && batchCode + cp->code.size() <= batchCodeCap && pullIn) {
       inBatch.insert(cp);
@@ -58778,8 +58835,8 @@ struct JitLower {
         gf->paramTy.push(IT_W);
         gf->noinline = true;
       } else if (i > 0 && !p->hasLoops && !selfRec && !hasPolyCall &&
-                 ((p->code.size() <= 28u && liveCallICs == 0u) ||
-                  (p->code.size() <= 22u && liveCallICs == 1u && singleLiveMono))) {
+                 ((p->code.size() <= 44u && liveCallICs == 0u) ||
+                  (p->code.size() <= 32u && liveCallICs == 1u && singleLiveMono))) {
         gf->inlineHint = true;
       } else if (i > 0 && p->code.size() <= 44u && !selfRec && p->callICs.empty()) {
         gf->softInline = true;
@@ -58930,7 +58987,9 @@ struct JitLower {
   } else if (totalBlocks <= (jl.usedUnboxedLoop ? 400u : 1000u) && maxFuncBlocks <= 260u) {
     opt.optLevel = 2;
     isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
-    opt.optSize = (isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u)) ? 2 : 1;
+    opt.optSize = (isDispatchBatch && totalBlocks > 300u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u))
+                      ? 2
+                      : ((isDispatchBatch && totalBlocks <= 260u && maxFuncBlocks <= 140u) ? 0 : 1);
     opt.jitFast = isDispatchBatch && totalBlocks > 120u && !(allNoAllocBatch && anyLoops && maxFuncBlocks <= 160u);
     if (!jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop)
       opt.unroll = 0;
