@@ -55,6 +55,8 @@ struct CompileOptions {
   u32 vecRegs = 0;                   // --vec-regs: the vectorizer's register budget, 0: the unit's
   const char* profileGen = nullptr;  // -fprofile-generate[=FILE]: instrument for PGO
   const char* profileUse = nullptr;  // -fprofile-use[=FILE]: apply PGO profile data
+  // -ffunction-sections, -fdata-sections: ELF objects
+  bool funcSections = false, dataSections = false;
 };
 
 // thread-local variables of a program in the JIT: the words of the module's

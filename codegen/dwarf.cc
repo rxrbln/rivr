@@ -535,7 +535,7 @@ struct FuncInfo {
 
 static bool isSplitCode(const Obj& o) {
   for (const ObjFunc& f : o.funcs)
-    if (f.emitted && (f.section || (!f.local && f.weak && f.name)))
+    if (f.emitted && (f.section || (f.name && (o.funcSections || (!f.local && f.weak)))))
       return true;
   return false;
 }

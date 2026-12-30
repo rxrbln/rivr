@@ -811,7 +811,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       continue;
     if (o.funcs[i].section) {
       fSecName[i] = o.funcs[i].section;
-    } else if (!o.funcs[i].local && o.funcs[i].weak && o.funcs[i].name) {
+    } else if (o.funcs[i].name && (o.funcSections || (!o.funcs[i].local && o.funcs[i].weak))) {
       StrBuf sn;
       sn.put(".text.").put(S(o.funcs[i].name));
       fSecName[i] = sn.intern();
@@ -823,7 +823,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       continue;
     if (g < o.dataSection.n && o.dataSection[g]) {
       dSecName[g] = o.dataSection[g];
-    } else if (g < o.dataExport.n && o.dataExport[g] == 2 && o.dataName[g]) {
+    } else if (o.dataName[g] && (o.dataSections || (g < o.dataExport.n && o.dataExport[g] == 2))) {
       static const char* const pfx[] = {".rodata.", ".data.", ".bss.", ".data.rel.ro.", ".tdata.", ".tbss."};
       StrBuf sn;
       sn.put(pfx[o.dataSec[g]]).put(S(o.dataName[g]));
@@ -1039,14 +1039,22 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     u32 first = next;
     u32 secAl = 1;
     bool zero = true;
+    u64 bytes = 0;  // of .bss objects alone, which need no buffer
+    for (u32 n = next; n < dataOf.n && dCustomIdx[dataOf[n]] == (i32)c; n++)
+      zero &= o.dataSec[dataOf[n]] == Global::BSS || o.dataSec[dataOf[n]] == Global::TBSS;
     auto copyGlob = [&](u32 g) {
       u32 al = (o.ir && g < o.ir->globals.n && o.ir->globals[g].align) ? o.ir->globals[g].align : 1;
       if (al > secAl)
         secAl = al;
+      u64 sz = o.dataSize[g];
+      if (zero) {
+        dOffOv[g] = alignUp(bytes, (u64)al);
+        bytes = dOffOv[g] + sz;
+        return;
+      }
       while (buf.n & (al - 1))
         buf.push(0);
       dOffOv[g] = buf.n;
-      u64 sz = o.dataSize[g];
       const Vec<u8>* src = o.dataSec[g] == Global::RODATA  ? &o.rodata
                            : o.dataSec[g] == Global::DATA  ? &o.data
                            : o.dataSec[g] == Global::RELRO ? &o.relro
@@ -1058,7 +1066,6 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
         memcpy(&buf[at], &(*src)[(u32)o.dataOff[g]], (size_t)sz);
       else if (sz)
         memset(&buf[at], 0, (size_t)sz);
-      zero &= o.dataSec[g] == Global::BSS || o.dataSec[g] == Global::TBSS;
     };
     for (; next < dataOf.n && dCustomIdx[dataOf[next]] == (i32)c; next++)
       copyGlob(dataOf[next]);
@@ -1077,7 +1084,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       cDataGrp[c] = gs;
       cDataGrpOwn[c] = go;
     }
-    u32 si = e.section(S(cDataSyms[c]), sht, fl, 0, buf.n, secAl, zero ? nullptr : &buf);
+    u32 si = e.section(S(cDataSyms[c]), sht, fl, 0, zero ? bytes : buf.n, secAl, zero ? nullptr : &buf);
     cDataIdx.push(si);
     for (; first < next; first++)
       dSecOv[dataOf[first]] = si;

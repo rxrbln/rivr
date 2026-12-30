@@ -1904,6 +1904,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   o.emitEhFrame = M.emitEhFrame;
   while (work.n) {
     const Global& g = M.globals[work.back()];
+  o.funcSections = opt.funcSections, o.dataSections = opt.dataSections;
     work.pop();
     for (const GlobalRef& r : g.refs)
       if (!r.func)

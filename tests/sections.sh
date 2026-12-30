@@ -66,6 +66,23 @@ for t in x86-64 arm64 rv64; do
 		fi
 	done
 done
+# a section for each function and object, whose loops keep their places
+cat > "$d/g.c" <<'C'
+extern int other(const char*);
+static int zeroed[8];
+int table[2] = {1, 2};
+static __attribute__((noinline)) int inner(int x) { return other("a") * x; }
+int used(int x) { return inner(x) + table[x]; }
+int unused(int x) { return zeroed[x]++; }
+C
+for t in x86-64 ppc bfin; do
+	"${RIVR:-build/rivr}" -O2 -c --target $t -ffunction-sections -fdata-sections "$d/g.c" -o "$d/g.o"
+	got=$(llvm-readelf -SW "$d/g.o" | sed -n 's/^ *\[ *[0-9]*\] \(\.[a-z]*\.[a-zA-Z.0-9]*\) .*/\1/p' | grep -v rela | sed 's/\.\.Lstr[0-9]*$/.L/' | sort | tr '\n' ' ')
+	if [ "$got" != ".bss.zeroed .data.table .rodata.L .text.inner .text.unused .text.used " ]; then
+		echo "FAIL sections $t: $got"
+		fails=1
+	fi
+done
 cat > "$d/i.cc" <<'C'
 struct N {
   int v;
@@ -76,6 +93,15 @@ N make() { return 5; }
 N made = make();
 int (*fn)(int) = [](int x) { return 2 * x; };
 C
+# with -g each has its own lines and range; large objects in .bss take no memory
+echo 'char big[1u << 30], other[1u << 30];' > "$d/b.c"
+for t in x86-64 ppc64be; do
+	if ! "${RIVR:-build/rivr}" -O2 -g -c --target $t -ffunction-sections "$d/g.c" -o "$d/g.o" ||
+		! llvm-dwarfdump --verify "$d/g.o" > "$d/g.txt" || ! "${RIVR:-build/rivr}" -c --target $t -fdata-sections "$d/b.c" -o "$d/b.o"; then
+		echo "FAIL sections $t: debug information, or .bss"
+		fails=1
+	fi
+done
 for o in -O0 -O2; do
 	if ! "${RIVR:-build/rivr}" $o -g -std=c++17 -c "$d/i.cc" -o "$d/i.o"; then
 		echo "FAIL sections $o -g: evaluated initializers"

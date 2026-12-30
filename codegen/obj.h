@@ -233,6 +233,8 @@ struct Obj {
   i64 ehSyms = -1;                // relro offset of the frame table's word of the symbols' image, -1 none
   bool emitEhFrame = false;       // emit standard ELF .eh_frame section in object files (C++ exceptions)
   const IRModule* ir = nullptr;   // debug descriptions
+  // ELF objects: a section for each function, for each datum
+  bool funcSections = false, dataSections = false;
 };
 
 enum ElfMachine : u16 {

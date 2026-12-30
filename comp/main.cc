@@ -58,6 +58,8 @@ static void usage() {
           "  -fno-exceptions  C++: no throw and try, no cleanups for exceptions that\n"
           "                pass through\n"
           "  -fno-threadsafe-statics  C++: local statics without a lock for threads\n"
+          "  -ffunction-sections, -fdata-sections  ELF objects: a section for each function or object,\n"
+          "                so that the linker's --gc-sections leaves out what is unused\n"
           "  -f[no-]wrapv  signed overflow in C wraps around (default: undefined)\n"
           "  -f[no-]associative-math  floating-point sums reassociated (vector\n"
           "                partial sums), from -O3 on (default there); -fno- also\n"
@@ -294,6 +296,10 @@ extern "C"
       {"-fmath-errno", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.mathErrno)},
       {"-fno-math-errno", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.mathErrno)},
       {"-fno-inline", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noInline)},
+      {"-ffunction-sections", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.funcSections)},
+      {"-fno-function-sections", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.funcSections)},
+      {"-fdata-sections", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dataSections)},
+      {"-fno-data-sections", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.dataSections)},
       {"-fno-tree-vectorize", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noLoopVec)},
       {"-fno-tree-slp-vectorize", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.noSlp)},
       {"-o", CK_STR, 0, 0, (u16)offsetof(Cli, out)},
