@@ -45,6 +45,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - C++-like semantics with RAII; no full borrow checker.
 - AOT and JIT are both first class and share as much code as possible:
   one compile pipeline, one linker that places code at any address.
+- Keep JIT codegen, IR lowering, and VM data structures portable and
+  optimized for both 64-bit and 32-bit targets and both little-endian and
+  big-endian byte orders (use native pointer width `IT_W`/`kVmPtrSz` vs
+  64-bit value type `kVmValTy`/`IT_I64`, and never assume 64-bit pointers
+  or little-endian memory layout without endian-safe handling).
 - Own encoders and linker, no external assembler or LLVM: static ELF
   executables, relocatable `.o` for the system linker (`-c`), JIT in
   memory. Calling C from rivr (`extern`) is deliberately not added yet.
