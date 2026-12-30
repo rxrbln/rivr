@@ -677,10 +677,14 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     _mems.push_back(std::move(m));
   }
 
-  // 3. Allocate defined tables.
-  for (const TableDef& td : _mod->tables)
+  // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
+  static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;
+  for (const TableDef& td : _mod->tables) {
+    if (td.limits.min > MAX_TABLE_INIT)
+      return fail("table initial size exceeds implementation limit");
     _tables.push_back(std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max,
                                               td.limits.hasMax));
+  }
 
   // 4. Initialize defined globals.
   for (const GlobalDef& gd : _mod->globals) {

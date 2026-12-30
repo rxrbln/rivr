@@ -244,7 +244,7 @@ $(BUILD)/luajit $(BUILD)/jvm: $(BUILD)/%: $(BUILD)/examples/vm/%.o $(BUILD)/libr
 	$(CXX) -o $@ $< $(BUILD)/librivr-host.a $(LDFLAGS)
 $(BUILD)/jsjit: $(BUILD)/examples/vm/jsjit.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $^ $(LDFLAGS)
-$(BUILD)/wasmjit: $(BUILD)/examples/vm/wasm/wasm_main.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
+$(BUILD)/wasmjit: $(BUILD)/examples/vm/wasm/wasm_main.o $(BUILD)/examples/vm/wasm/wasm_spec.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $^ $(LDFLAGS)
 
 .PHONY: examples-vm test-vm bench-lua bench-js bench-jvm

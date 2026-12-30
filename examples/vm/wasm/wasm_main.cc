@@ -2081,8 +2081,13 @@ static int runBench() {
 
 }  // namespace
 
+namespace rivr_wasm {
+int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose);
+}
+
 int main(int argc, char** argv) {
-  bool test = false, bench = false, verifyIR = false;
+  bool test = false, bench = false, verifyIR = false, verbose = false;
+  const char* specJson = nullptr;
   const char* file = nullptr;
   const char* exportName = nullptr;
   std::vector<rivr_wasm::Val> args;
@@ -2093,18 +2098,26 @@ int main(int argc, char** argv) {
       bench = true;
     else if (std::strcmp(argv[i], "--verify-ir") == 0)
       verifyIR = true;
+    else if (std::strcmp(argv[i], "--verbose") == 0)
+      verbose = true;
+    else if (std::strcmp(argv[i], "--spec-json") == 0 && i + 1 < argc)
+      specJson = argv[++i];
     else if (!file)
       file = argv[i];
     else if (!exportName)
       exportName = argv[i];
     else
       args.push_back(rivr_wasm::Val::makeI32((int32_t)std::strtol(argv[i], nullptr, 0)));
+  if (specJson)
+    return rivr_wasm::runSpecJson(specJson, verifyIR, verbose);
   if (test)
     return runTests(verifyIR);
   if (bench)
     return runBench();
   if (!file) {
-    std::fprintf(stderr, "usage: wasmjit [--test] [--verify-ir] [file.wasm [export [i32-args...]]]\n");
+    std::fprintf(stderr,
+                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--verbose] [--spec-json <file.json>] "
+                 "[file.wasm [export [i32-args...]]]\n");
     return 1;
   }
   FILE* fp = std::fopen(file, "rb");

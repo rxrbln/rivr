@@ -861,6 +861,15 @@ struct WasmCompiler {
         results.push_back((ValType)b);
         return true;
       }
+      if (b == 0x63 || b == 0x64) {
+        r.pos++;
+        int64_t ht = 0;
+        if (!r.readI64(ht))
+          return false;
+        results.push_back(ht == -17 ? ValType::ExternRef : ht == -23 ? ValType::ExnRef
+                                                                     : ValType::FuncRef);
+        return true;
+      }
       int64_t idx = 0;
       if (!r.readI64(idx) || idx < 0 || (size_t)idx >= mod.types.size())
         return false;
@@ -1495,6 +1504,10 @@ struct WasmCompiler {
         for (Inst* a : args)
           addArg(call, a);
         pushCallResults(ctx, call, cft);
+        // Prevent rivr sibling tail-call optimization on non-tail Wasm `call` (0x10)
+        // when immediately followed by `end`/`return` so runaway recursion traps on stack exhaustion.
+        if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
+          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), 8, true);
         break;
       }
       case 0x11: {  // call_indirect typeIdx tblIdx

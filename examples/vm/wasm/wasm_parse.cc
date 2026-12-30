@@ -145,7 +145,21 @@ struct Reader {
 
   bool readValType(ValType& out) {
     uint8_t b = 0;
-    if (!readByte(b) || !isValTypeByte(b))
+    if (!readByte(b))
+      return false;
+    if (b == 0x63 || b == 0x64) {  // typed reference (ref null ht / ref ht)
+      int64_t ht = 0;
+      if (!readS33(ht))
+        return false;
+      if (ht == -17)  // 0x6F externref
+        out = ValType::ExternRef;
+      else if (ht == -23)  // 0x69 exnref
+        out = ValType::ExnRef;
+      else
+        out = ValType::FuncRef;
+      return true;
+    }
+    if (!isValTypeByte(b))
       return false;
     out = (ValType)b;
     return true;
@@ -155,6 +169,18 @@ struct Reader {
     uint8_t b = 0;
     if (!readByte(b))
       return false;
+    if (b == 0x63 || b == 0x64) {  // typed reference (ref null ht / ref ht)
+      int64_t ht = 0;
+      if (!readS33(ht))
+        return false;
+      if (ht == -17)
+        out = ValType::ExternRef;
+      else if (ht == -23)
+        out = ValType::ExnRef;
+      else
+        out = ValType::FuncRef;
+      return true;
+    }
     ValType t = (ValType)b;
     if (!isRefType(t))
       return false;
@@ -162,9 +188,40 @@ struct Reader {
     return true;
   }
 
+  static bool isValidUtf8(const uint8_t* s, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+      uint8_t c = s[i];
+      if (c < 0x80) {
+        i++;
+      } else if ((c & 0xE0) == 0xC0) {
+        if (i + 1 >= len || (s[i + 1] & 0xC0) != 0x80 || c < 0xC2)
+          return false;
+        i += 2;
+      } else if ((c & 0xF0) == 0xE0) {
+        if (i + 2 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80)
+          return false;
+        if ((c == 0xE0 && s[i + 1] < 0xA0) || (c == 0xED && s[i + 1] >= 0xA0))
+          return false;
+        i += 3;
+      } else if ((c & 0xF8) == 0xF0) {
+        if (i + 3 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+          return false;
+        if ((c == 0xF0 && s[i + 1] < 0x90) || (c == 0xF4 && s[i + 1] >= 0x90) || c > 0xF4)
+          return false;
+        i += 4;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool readStr(std::string& out) {
     uint32_t len = 0;
     if (!readU32(len) || len > n - pos)
+      return false;
+    if (!isValidUtf8(p + pos, len))
       return false;
     out.assign((const char*)(p + pos), len);
     pos += len;
@@ -404,43 +461,101 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("trailing bytes in type section");
       break;
     }
-    case 2: {  // Import
+    case 2: {  // Import (including Wasm 3.0 compact import encoding 0x7F/0x7E)
       uint32_t cnt = 0;
       if (!s.readU32(cnt))
         return fail("bad import section");
-      for (uint32_t i = 0; i < cnt; i++) {
-        Import imp;
-        if (!s.readStr(imp.module) || !s.readStr(imp.name) || !s.readByte(imp.kind))
-          return fail("bad import entry");
+      auto readImportDesc = [&](Import& imp) -> const char* {
         if (imp.kind == 0) {
           if (!s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
-            return fail("bad func import");
+            return "bad func import";
           out.numImportedFuncs++;
         } else if (imp.kind == 1) {
           if (!s.readRefType(imp.tableElemType) || !s.readTableLimits(imp.tableLimits))
-            return fail("bad table import");
+            return "bad table import";
           out.numImportedTables++;
         } else if (imp.kind == 2) {
           if (!s.readMemLimits(imp.memLimits))
-            return fail("bad memory import");
+            return "bad memory import";
           out.numImportedMems++;
         } else if (imp.kind == 3) {
           uint8_t mut = 0;
           if (!s.readValType(imp.globalType) || !s.readByte(mut) || mut > 1)
-            return fail("bad global import");
+            return "bad global import";
           imp.globalMut = (mut != 0);
           out.numImportedGlobals++;
         } else if (imp.kind == 4) {
           uint8_t attr = 0;
           if (!s.readByte(attr) || attr != 0x00 || !s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
-            return fail("bad tag import");
+            return "bad tag import";
           if (!out.types[imp.typeIdx].results.empty())
-            return fail("tag type must have empty results");
+            return "tag type must have empty results";
           out.numImportedTags++;
         } else {
-          return fail("unknown import kind");
+          return "unknown import kind";
         }
-        out.imports.push_back(std::move(imp));
+        return nullptr;
+      };
+      for (uint32_t i = 0; i < cnt; i++) {
+        std::string modName, fldName;
+        uint8_t kind = 0;
+        if (!s.readStr(modName) || !s.readStr(fldName) || !s.readByte(kind))
+          return fail("bad import entry");
+        if (fldName.empty() && kind == 0x7F) {
+          // Compact import group: shared module, per-item (name, desc)
+          uint32_t subCnt = 0;
+          if (!s.readU32(subCnt))
+            return fail("bad compact import count");
+          for (uint32_t k = 0; k < subCnt; k++) {
+            Import imp;
+            imp.module = modName;
+            if (!s.readStr(imp.name) || !s.readByte(imp.kind))
+              return fail("bad compact import item");
+            if (const char* e = readImportDesc(imp))
+              return fail(e);
+            out.imports.push_back(std::move(imp));
+          }
+        } else if (fldName.empty() && kind == 0x7E) {
+          // Compact import group: shared module and shared desc
+          uint32_t subCnt = 0;
+          if (!s.readU32(subCnt))
+            return fail("bad compact import count");
+          std::vector<std::string> names(subCnt);
+          for (uint32_t k = 0; k < subCnt; k++)
+            if (!s.readStr(names[k]))
+              return fail("bad compact import name");
+          Import tmpl;
+          tmpl.module = modName;
+          if (!s.readByte(tmpl.kind))
+            return fail("bad compact import desc");
+          if (const char* e = readImportDesc(tmpl))
+            return fail(e);
+          for (uint32_t k = 0; k < subCnt; k++) {
+            Import imp = tmpl;
+            imp.name = std::move(names[k]);
+            if (k > 0) {
+              if (imp.kind == 0)
+                out.numImportedFuncs++;
+              else if (imp.kind == 1)
+                out.numImportedTables++;
+              else if (imp.kind == 2)
+                out.numImportedMems++;
+              else if (imp.kind == 3)
+                out.numImportedGlobals++;
+              else if (imp.kind == 4)
+                out.numImportedTags++;
+            }
+            out.imports.push_back(std::move(imp));
+          }
+        } else {
+          Import imp;
+          imp.module = std::move(modName);
+          imp.name = std::move(fldName);
+          imp.kind = kind;
+          if (const char* e = readImportDesc(imp))
+            return fail(e);
+          out.imports.push_back(std::move(imp));
+        }
       }
       if (!s.eof())
         return fail("trailing bytes in import section");
@@ -458,14 +573,22 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("trailing bytes in function section");
       break;
     }
-    case 4: {  // Table
+    case 4: {  // Table (including Wasm 3.0 table-with-init-expr 0x40 0x00)
       uint32_t cnt = 0;
       if (!s.readU32(cnt))
         return fail("bad table section");
       for (uint32_t i = 0; i < cnt; i++) {
         TableDef t;
-        if (!s.readRefType(t.elemType) || !s.readTableLimits(t.limits))
+        uint8_t peek = 0;
+        if (s.pos < s.n && s.p[s.pos] == 0x40) {
+          uint8_t z = 0;
+          ConstExpr initExpr;
+          if (!s.readByte(peek) || !s.readByte(z) || z != 0x00 || !s.readRefType(t.elemType) ||
+              !s.readTableLimits(t.limits) || !s.readConstExpr(initExpr))
+            return fail("bad table-with-init entry");
+        } else if (!s.readRefType(t.elemType) || !s.readTableLimits(t.limits)) {
           return fail("bad table entry");
+        }
         out.tables.push_back(t);
       }
       if (!s.eof())
