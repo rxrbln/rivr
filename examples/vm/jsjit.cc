@@ -91,8 +91,8 @@ static inline T* asPtr(JSVal v) { return (T*)(uintptr_t)(v & PTR_MASK); }
 
 static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HAS_ACC = 16, OBJ_NATIVE = 32;
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
-static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768;
-static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META;
+static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072;
+static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED;
 static constexpr u32 DICT_THRESHOLD = 32;
 static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536;
 static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS | ARR_RE_MATCH;
@@ -1659,6 +1659,16 @@ struct JSRuntime {
   std::vector<uint8_t> globalWatched;  // 1 if JIT EA/TA guards rely on gid immutability
   std::vector<uint8_t> globalIsConst;
   std::vector<uint8_t> globalNonConfig;
+  std::vector<uint8_t> propMutInFn;
+  inline void markPropMutInFn(u32 pid) {
+    if (pid >= propMutInFn.size())
+      propMutInFn.resize(pid + 1, 0);
+    propMutInFn[pid] = 1;
+  }
+  [[gnu::noinline, gnu::cold]] void noteConstObjMut(JSObject* o) {
+    o->flags = (o->flags & ~OBJ_CONST_FOLDED) | OBJ_CONST_TAINTED;
+    invalidateAllJit();
+  }
   inline void noteGlobalFolded(u32 gid) {
     if (gid >= globalFolded.size())
       globalFolded.resize(globals.size(), 0);
@@ -3203,6 +3213,8 @@ struct JSRuntime {
     return shapes[o->shapeId].propOrder;
   }
   void convertToDict(JSObject* o) {
+    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+      noteConstObjMut(o);
     if (o->flags & OBJ_DICT)
       return;
     const Shape& sh = shapes[o->shapeId];
@@ -4111,6 +4123,8 @@ struct JSRuntime {
   }
 
   void defineAccessor(JSObject* o, u32 pid, JSVal fn, bool isSet) {
+    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+      noteConstObjMut(o);
     if (pid == propSymHasInstance)
       customHasInstance = true;
     if (pid >= pidHasAccessor.size())
@@ -5015,6 +5029,8 @@ struct JSRuntime {
     }
     if (__builtin_expect(pid == propSymHasInstance, 0))
       customHasInstance = true;
+    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+      noteConstObjMut(o);
     if (o->flags & OBJ_PROTO) {
       protoEpoch++;
       noteProtoPropWrite(o, pid);
@@ -5354,6 +5370,8 @@ struct JSRuntime {
       return JS_TRUE;
     if (!isPropConfigurable(o, pid))
       return finish(false);
+    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+      noteConstObjMut(o);
     if (o->flags & OBJ_PROTO) {
       protoEpoch++;
       noteProtoPropWrite(o, pid);
@@ -19083,6 +19101,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
     o = cl->props;
   }
   u32 pid = rt->propKeyId(keyVal);
+  if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+    rt->noteConstObjMut(o);
   bool curIsAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
   bool curIsData = !curIsAcc && rt->objHasOwn(o, pid);
   bool exists = curIsAcc || curIsData;
@@ -19760,6 +19780,8 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
       return false;
     }
   o->proto = np;
+  if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
+    rt->noteConstObjMut(o);
   if (o->proto)
     rt->markProtoChain(o->proto);
   if (o == rt->arrProto || o == rt->objProto)
@@ -29134,7 +29156,11 @@ static JSVal js_store_global_tdz(JSRuntime* rt, uint64_t gid, JSVal val, uint64_
     return val;
   if (aux == 1)
     rt->throwRefError(id < rt->globalNames.size() ? (rt->globalNames[id] + " is not defined") : "ReferenceError");
-  if (id < rt->globalConst.size() && rt->globalConst[id] == 1 && rt->globals[id] != JS_UNDEF && rt->globals[id] != JS_TDZ)
+  if (id < rt->globalFolded.size() && rt->globalFolded[id]) {
+    rt->markGlobalConstMut(id);
+    if (id < rt->globalMutInFn.size())
+      rt->globalMutInFn[id] = 1;
+  } else if (id < rt->globalConst.size() && rt->globalConst[id] == 1 && rt->globals[id] != JS_UNDEF && rt->globals[id] != JS_TDZ)
     rt->markGlobalConstMut(id);
   if (isTag(rt->globals[id], TAG_TYPED) || isTag(val, TAG_TYPED))
     rt->taEpoch++;
@@ -29310,7 +29336,29 @@ static JSVal js_unop(JSRuntime* rt, uint64_t sub, JSVal v) {
   return res;
 }
 static double js_fmod(double a, double b) { return std::fmod(a, b); }
-static double js_pow(double a, double b) { return std::pow(a, b); }
+static double js_pow(double a, double b) {
+  if (b == 0.5 && a >= 0.0)
+    return a == 0.0 ? 0.0 : std::sqrt(a);
+  if (b == 2.0)
+    return a * a;
+  if (a == 0.0 && b > 0.0 && !std::signbit(a))
+    return 0.0;
+  if (a > 0.0 && std::isfinite(a) && b >= 1.0 && b <= 1024.0) {
+    int n = (int)b;
+    if ((double)n == b) {
+      double r = 1.0, base = a;
+      while (n > 0) {
+        if (n & 1)
+          r *= base;
+        n >>= 1;
+        if (n)
+          base *= base;
+      }
+      return r;
+    }
+  }
+  return std::pow(a, b);
+}
 static double js_sin(double a) { return std::sin(a); }
 static double js_cos(double a) { return std::cos(a); }
 static double js_tan(double a) { return std::tan(a); }
@@ -32599,8 +32647,14 @@ struct Compiler {
   }
   u32 curPc() const { return (u32)fc->proto->code.size(); }
   u32 emit(BcOp op, u32 imm = 0, u32 aux = 0) {
-    if (op == BcOp::StoreGlobal && !fc->isGlobal && imm < rt.globalMutInFn.size())
-      rt.globalMutInFn[imm] = 1;
+    if (!fc->isGlobal || !fc->loops.empty()) {
+      if (op == BcOp::StoreGlobal && imm < rt.globalMutInFn.size())
+        rt.globalMutInFn[imm] = 1;
+      else if (op == BcOp::SetProp && imm < fc->proto->propICs.size())
+        rt.markPropMutInFn(fc->proto->propICs[imm].propId);
+      else if (op == BcOp::DelProp || op == BcOp::DefAccessor)
+        rt.markPropMutInFn(imm);
+    }
     fc->proto->code.push_back(BcInst{op, imm, aux});
     return curPc() - 1;
   }
@@ -37148,7 +37202,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
         if (in.aux == 1)
           throwRefError(in.imm < globalNames.size() ? (globalNames[in.imm] + " is not defined") : "ReferenceError");
       }
-      if (in.imm < globalConst.size() && globalConst[in.imm] == 1 && globals[in.imm] != JS_UNDEF && globals[in.imm] != JS_TDZ)
+      if (in.imm < globalFolded.size() && globalFolded[in.imm]) {
+        markGlobalConstMut(in.imm);
+        if (in.imm < globalMutInFn.size())
+          globalMutInFn[in.imm] = 1;
+      } else if (in.imm < globalConst.size() && globalConst[in.imm] == 1 && globals[in.imm] != JS_UNDEF && globals[in.imm] != JS_TDZ)
         markGlobalConstMut(in.imm);
       if (isTag(globals[in.imm], TAG_TYPED) || isTag(top(), TAG_TYPED))
         taEpoch++;
@@ -38996,10 +39054,6 @@ struct JitLower {
   // uses native 64-bit Op::RemS (3-cycle magic multiply-shift for constant divisors!) and falls back
   // to std::fmod (H_FMOD) on negatives (-0.0 included), non-integers, or out-of-range values.
   Inst* emitFmodF64(IRFunc* f, Block*& cur, Inst* af, Inst* bf) {
-    Inst* ai = fToI(f, cur, af);
-    Inst* aOk = bin(f, cur, Op::And, IT_W,
-                    bin(f, cur, Op::LtU, IT_W, un(f, cur, Op::Bitcast, IT_W, af), kW(f, cur, (i64)0x4330000000000000ULL)),
-                    bin(f, cur, Op::FEq, IT_W, iToF(f, cur, ai), af));
     i64 constDiv = 0;
     if (bf->op == Op::Const) {
       double bd = 0.0;
@@ -39011,6 +39065,19 @@ struct JitLower {
       if (bv >= 1 && bv <= 2147483647)
         constDiv = bv;
     }
+    if (constDiv > 0 && (constDiv & (constDiv - 1)) == 0) {
+      // Exact IEEE-754 fmod for non-negative finite `af` and positive power-of-2 constant divisor.
+      Inst* nonNegFin = bin(f, cur, Op::LtU, IT_W, un(f, cur, Op::Bitcast, IT_W, af), kW(f, cur, (i64)0x7ff0000000000000ULL));
+      double bd = (double)constDiv;
+      return fastSlow(f, cur, nonNegFin, [&](Block*& bl) {
+        Inst* q = un(f, bl, Op::FRound, IT_F64, bin(f, bl, Op::FMul, IT_F64, af, kF(f, bl, 1.0 / bd)));
+        q->imm = FR_TRUNC;
+        return bin(f, bl, Op::FSub, IT_F64, af, bin(f, bl, Op::FMul, IT_F64, q, kF(f, bl, bd))); }, [&](Block*& bl) { return callH(f, bl, getH(H_FMOD), {af, bf}, IT_F64); }, 999, IT_F64);
+    }
+    Inst* ai = fToI(f, cur, af);
+    Inst* aOk = bin(f, cur, Op::And, IT_W,
+                    bin(f, cur, Op::LtU, IT_W, un(f, cur, Op::Bitcast, IT_W, af), kW(f, cur, (i64)0x4330000000000000ULL)),
+                    bin(f, cur, Op::FEq, IT_W, iToF(f, cur, ai), af));
     Inst* ok = aOk;
     Inst* bi = nullptr;
     if (!constDiv) {
@@ -48019,6 +48086,7 @@ struct JitLower {
       bool intPos = false;
       int eaId = -1;
       Inst* elemFl = nullptr;
+      JSVal constFoldVal = JS_HOLE;
     };
     auto emitStackClosure = [&](Block* blk, JSProto* sub) -> Inst* {
       Inst* clSlot = mkSlot((u32)sizeof(JSClosure));
@@ -49757,7 +49825,11 @@ struct JitLower {
         }
         case BcOp::LoadGlobal: {
           JSVal* gSlot = rt.globalSlotAddr(in.imm);
-          if (!rt.anyGlobalDeleted && jf->evalSites.empty() && in.imm < rt.globalConst.size() && rt.globalConst[in.imm] == 1) {
+          bool immGlobal = !rt.anyGlobalDeleted && jf->evalSites.empty() && in.imm < rt.globalConst.size() &&
+                           in.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[in.imm] &&
+                           (rt.globalConst[in.imm] == 1 ||
+                            (*gSlot != JS_TDZ && *gSlot != JS_UNDEF && (in.imm < rt.builtinGlobalCount || rt.globalConst[in.imm] == 2)));
+          if (immGlobal) {
             JSVal gv = *gSlot;
             if (isNum(gv)) {
               rt.noteGlobalFolded(in.imm);
@@ -49786,9 +49858,22 @@ struct JitLower {
             }
             if (isTag(gv, TAG_FUNC)) {
               JSClosure* gcl = asPtr<JSClosure>(gv);
-              if (gcl->proto && gcl->proto->upvalDescs.empty() && gcl->proto->singleClosure == gcl) {
+              if ((gcl->proto && gcl->proto->upvalDescs.empty() && gcl->proto->singleClosure == gcl) ||
+                  gcl == rt.arrayCtor) {
                 rt.noteGlobalFolded(in.imm);
-                vst.push_back({kW(f, cur, (i64)gv), VK_ANY});
+                VItem it{kW(f, cur, (i64)gv), VK_ANY};
+                it.constFoldVal = gv;
+                vst.push_back(it);
+                break;
+              }
+            }
+            if (isTag(gv, TAG_OBJ)) {
+              JSObject* go = asPtr<JSObject>(gv);
+              if (!(go->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT))) {
+                rt.noteGlobalFolded(in.imm);
+                VItem it{kW(f, cur, (i64)gv), VK_ANY};
+                it.constFoldVal = gv;
+                vst.push_back(it);
                 break;
               }
             }
@@ -50625,6 +50710,46 @@ struct JitLower {
             if (coldFb) {
               vst.back() = {callH(f, cur, getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
               return;
+            }
+            // Fold immutable own properties on constant global objects/functions (e.g. Direction.FORWARD,
+            // Strength.WEAKEST, Flog.RayTracer.Vector, Box2D.Common.Math); invalidated via OBJ_SLOW_SET.
+            if (vst.back().constFoldVal != JS_HOLE && !ic->mega &&
+                (ic->propId >= rt.propMutInFn.size() || !rt.propMutInFn[ic->propId])) {
+              JSVal cv = vst.back().constFoldVal;
+              JSObject* co = isTag(cv, TAG_OBJ)    ? asPtr<JSObject>(cv)
+                             : isTag(cv, TAG_FUNC) ? asPtr<JSClosure>(cv)->props
+                                                   : nullptr;
+              if (co && !(co->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_CONST_TAINTED))) {
+                u32 sl = rt.shapes[co->shapeId].propSlot.find(ic->propId);
+                if (sl != SmallU32Map::EMPTY) {
+                  JSVal pv = co->slots[sl];
+                  if (isNum(pv) || pv == JS_TRUE || pv == JS_FALSE || pv == JS_NULL || pv == JS_UNDEF ||
+                      isTag(pv, TAG_OBJ) || isTag(pv, TAG_FUNC)) {
+                    co->flags |= OBJ_CONST_FOLDED;
+                    if (isNum(pv)) {
+                      if (!rt.hasAnyBigInt && isInt32Val(pv)) {
+                        i64 ci = (i64)(i32)asNum(pv);
+                        VItem it{kW(f, cur, ci), VK_INT};
+                        u64 mag = ci < 0 ? (u64)(-ci) : (u64)ci;
+                        it.intBits = mag == 0 ? 1 : (u8)(64 - __builtin_clzll(mag));
+                        it.intNonNeg = (ci >= 0);
+                        it.intPos = (ci > 0 && ci <= 65535);
+                        vst.back() = it;
+                      } else {
+                        vst.back() = {kF(f, cur, asNum(pv)), VK_NUM};
+                      }
+                    } else if (pv == JS_TRUE || pv == JS_FALSE) {
+                      vst.back() = {kW(f, cur, (i64)pv), VK_BOOL};
+                    } else {
+                      VItem it{kW(f, cur, (i64)pv), VK_ANY};
+                      if (isTag(pv, TAG_OBJ) || isTag(pv, TAG_FUNC))
+                        it.constFoldVal = pv;
+                      vst.back() = it;
+                    }
+                    return;
+                  }
+                }
+              }
             }
             if (!ic->mega && ic->count == 1 && ic->entries[0].kind == PK_OWN && !shapeMutBefore[pc] &&
                 vst.back().objSrc >= 0 && hoistedObjSid[(u32)vst.back().objSrc] == ic->entries[0].shapeId) {
@@ -52873,6 +52998,28 @@ struct JitLower {
                 bool isStrRepl = (argc == 2) && (calleeItem.builtinId == BM_STR_REPLACE || (!ic->mega && ic->count == 1 && ic->targets[0] == rt.fnStrReplace));
                 bool isFnCall = (argc >= 1) && (calleeItem.builtinId == BM_FN_CALL || (!ic->mega && ic->count == 1 && ic->targets[0] == rt.fnFnCall));
                 if (!coldFb && isFnCall && rt.fnFnCall != JS_UNDEF) {
+                  JSVal cfv = vst[baseKeep].constFoldVal;
+                  if (cfv != JS_HOLE && isTag(cfv, TAG_FUNC)) {
+                    JSClosure* tcl = asPtr<JSClosure>(cfv);
+                    JSProto* tp = tcl->proto;
+                    auto bit = tp ? batchMap.find(tp) : batchMap.end();
+                    auto eit = tp ? extJitSyms.find(tp) : extJitSyms.end();
+                    const BatchEntry* be = (bit != batchMap.end() && bit->second.fastIdx != UINT32_MAX) ? &bit->second : nullptr;
+                    if (tp && !tp->isCtor && (be || eit != extJitSyms.end())) {
+                      Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                      condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnFnCall), tagEq(f, cur, args[0], TAG_OBJ)), bHit, bSlow, 999);
+                      std::vector<Inst*> subArgs(args.begin() + 1, args.end());
+                      Inst* rF = emitJitCallTarget(bHit, tp, be, be ? 0u : eit->second, kW(f, bHit, (i64)(uintptr_t)tcl), args[0], subArgs, vst.size(), false);
+                      br(f, bHit, bM);
+                      Inst* rS = emitSlowMeth(bSlow);
+                      br(f, bSlow, bM);
+                      cur = bM;
+                      vst.resize(baseKeep);
+                      vst.push_back({phi2(f, bM, IT_W, rF, rS), VK_ANY});
+                      refreshHoistedArrs(cur);
+                      return true;
+                    }
+                  }
                   Block *bChk = f->newBlock(nullptr), *bJit = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
                         *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
                   condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnFnCall), tagEq(f, cur, tv, TAG_FUNC)), bChk, bSlow, 999);
@@ -53791,8 +53938,27 @@ struct JitLower {
             size_t baseKeep = vst.size() - argc - 1;
 
             JSClosure* ccl = (!ic->mega && ic->count == 1 && isTag(ic->targets[0], TAG_FUNC)) ? asPtr<JSClosure>(ic->targets[0]) : nullptr;
-            // Fast inline `new Array(n)` for small inline lengths (0 <= n <= ARR_INLINE_CAP, e.g. AWFY Storage!)
-            if (!coldFb && argc == 1 && ccl && ccl == rt.arrayCtor) {
+            // Fast inline `new Array()` and `new Array(n)` for small inline lengths (0 <= n <= ARR_INLINE_CAP).
+            if (!coldFb && argc <= 1 && ccl && ccl == rt.arrayCtor) {
+              if (argc == 0) {
+                Block *bAlloc = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                condBr(f, cur, binC(f, cur, Op::Eq, ctor, (i64)ic->targets[0]), bAlloc, bSlow, 999);
+                Inst* aPtr = emitFastAllocArr(bAlloc, bSlow);
+                Inst* inlBase = binC(f, bAlloc, Op::Add, aPtr, (i64)offsetof(JSArray, inlineData));
+                st(f, bAlloc, aPtr, inlBase, 8, TC_ARR_HDR);
+                stOff(f, bAlloc, aPtr, (i64)offsetof(JSArray, len), kW(f, bAlloc, 0), 4, TC_ARR_HDR);
+                stOff(f, bAlloc, aPtr, (i64)offsetof(JSArray, cap), kW(f, bAlloc, ARR_INLINE_CAP), 4, TC_ARR_HDR);
+                stOff(f, bAlloc, aPtr, (i64)offsetof(JSArray, flags), kW(f, bAlloc, GC_LIVE), 4, TC_ARR_HDR);
+                stOff(f, bAlloc, aPtr, (i64)offsetof(JSArray, holeCount), kW(f, bAlloc, 0), 4, TC_ARR_HDR);
+                Inst* rFast = binC(f, bAlloc, Op::Or, aPtr, (i64)TAG_ARR);
+                br(f, bAlloc, bM);
+                Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_CONSTRUCT), {rtA, ctor, kW(f, bSlow, 0), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                br(f, bSlow, bM);
+                cur = bM;
+                vst.resize(baseKeep);
+                vst.push_back({phi2(f, bM, IT_W, rFast, rSlow), VK_ANY});
+                return;
+              }
               const VItem& lenIt = vst[vst.size() - 1];
               Block *bChkN = f->newBlock(nullptr), *bAlloc = f->newBlock(nullptr),
                     *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -54911,8 +55077,18 @@ struct JitLower {
     }
   }
 
-  // Skip lowering non-OSR root entry for __main__ (never called again) or large one-shot OSR drivers.
+  // Skip lowering non-OSR root entry for __main__ (never called again), large one-shot OSR drivers,
+  // or first-call OSR batches whose noShapeMut failed only due to cold unexecuted CallICs.
   bool skipNonOsrRoot = (osrPc != UINT32_MAX) && (root->id == 0 || root->code.size() > 140);
+  if (!skipNonOsrRoot && osrPc != UINT32_MAX && root->callCount <= 1 && !noShapeMut[root]) {
+    bool hasColdCall = false;
+    for (JSProto* p : batch)
+      for (const CallIC& cic : p->callICs)
+        if (!cic.mega && cic.count == 0)
+          hasColdCall = true;
+    if (hasColdCall)
+      skipNonOsrRoot = true;
+  }
   bool rootSelfCalls = false;
   if (skipNonOsrRoot && root->id > 0) {
     for (const CallIC& cic : root->callICs)
