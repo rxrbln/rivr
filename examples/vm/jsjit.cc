@@ -152,7 +152,13 @@ enum NativeKind : u8 {
   NK_INTL_DISP = 32,
   NK_INTL_DUR = 33,
   NK_ARGS = 34,
-  NK_INTL_LOCALE = 35
+  NK_INTL_LOCALE = 35,
+  NK_WASM_MODULE = 36,
+  NK_WASM_INSTANCE = 37,
+  NK_WASM_MEMORY = 38,
+  NK_WASM_TABLE = 39,
+  NK_WASM_GLOBAL = 40,
+  NK_WASM_FUNC = 41
 };
 struct Upval;
 struct JSMappedArgs {
@@ -1220,6 +1226,7 @@ struct JSArrayBuffer {
   u32 maxByteLen = 0;
   bool resizable = false;
   bool detached = false;
+  bool external = false;
 };
 struct JSDataView {
   JSObject* bufferObj = nullptr;
@@ -1550,6 +1557,14 @@ static void destroyNativeObj(JSObject& o);
 static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 
 struct JSRuntime;
+#ifdef RIVR_JS_WASM
+struct JSWasmState;
+static void markWasmRoots(JSRuntime* rt);
+static void markWasmNativeObj(JSRuntime* rt, JSObject* o);
+static void destroyWasmNativeObj(JSObject& o);
+static void destroyWasmState(JSWasmState* st);
+static void initWebAssemblyGlobal(JSRuntime* rt);
+#endif
 static std::recursive_mutex gJsJitTryMutex;
 static std::mutex gJsAsyncRegMu;
 static std::vector<const JSRuntime*> gJsAsyncRegRts;
@@ -1762,6 +1777,9 @@ struct JSRuntime {
   JSVal mathVal = JS_UNDEF, jsonVal = JS_UNDEF, consoleVal = JS_UNDEF, perfVal = JS_UNDEF, dateVal = JS_UNDEF;
   JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, globalThisVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
   JSVal atomicsVal = JS_UNDEF;
+#ifdef RIVR_JS_WASM
+  JSWasmState* wasmState = nullptr;
+#endif
   JSVal processVal = JS_UNDEF, processEnvVal = JS_UNDEF, scriptArgsVal = JS_UNDEF, reflectVal = JS_UNDEF;
   JSVal requireVal = JS_UNDEF, moduleVal = JS_UNDEF, exportsVal = JS_UNDEF;
   JSVal fsModVal = JS_UNDEF, fsPromisesModVal = JS_UNDEF, pathModVal = JS_UNDEF, eventsModVal = JS_UNDEF;
@@ -2497,6 +2515,10 @@ struct JSRuntime {
         if ((c[i].flags & GC_LIVE) && c[i].limbs)
           std::free(c[i].limbs);
     });
+#ifdef RIVR_JS_WASM
+    destroyWasmState(wasmState);
+    wasmState = nullptr;
+#endif
   }
 
   // --- GC Mark & Sweep (with Ephemeron WeakMap/WeakSet Support) ---
@@ -2675,6 +2697,16 @@ struct JSRuntime {
             markUpval(uv);
         break;
       }
+#ifdef RIVR_JS_WASM
+      case NK_WASM_MODULE:
+      case NK_WASM_INSTANCE:
+      case NK_WASM_MEMORY:
+      case NK_WASM_TABLE:
+      case NK_WASM_GLOBAL:
+      case NK_WASM_FUNC:
+        markWasmNativeObj(this, o);
+        break;
+#endif
       default: break;
       }
     }
@@ -3090,6 +3122,9 @@ struct JSRuntime {
     markTier1Roots();
     for (JSObject* uo : unhandledRejections)
       markObj(uo);
+#ifdef RIVR_JS_WASM
+    markWasmRoots(this);
+#endif
     if (hostMarkRoots)
       hostMarkRoots(this, hostMarkData);
     auto markMtQueue = [&](const MicrotaskRing& q) {
@@ -17251,7 +17286,8 @@ static void destroyNativeObj(JSObject& o) {
   case NK_WEAKSET: delete static_cast<JSWeakSet*>(o.nativeData); break;
   case NK_ARRAYBUFFER: {
     auto* ab = static_cast<JSArrayBuffer*>(o.nativeData);
-    std::free(ab->data);
+    if (!ab->external)
+      std::free(ab->data);
     delete ab;
     break;
   }
@@ -17284,6 +17320,16 @@ static void destroyNativeObj(JSObject& o) {
   case NK_INTL_LOCALE: delete static_cast<JSIntlLocale*>(o.nativeData); break;
   case NK_PRIM_BOX: delete static_cast<JSPrimBox*>(o.nativeData); break;
   case NK_ARGS: delete static_cast<JSMappedArgs*>(o.nativeData); break;
+#ifdef RIVR_JS_WASM
+  case NK_WASM_MODULE:
+  case NK_WASM_INSTANCE:
+  case NK_WASM_MEMORY:
+  case NK_WASM_TABLE:
+  case NK_WASM_GLOBAL:
+  case NK_WASM_FUNC:
+    destroyWasmNativeObj(o);
+    break;
+#endif
   default: break;
   }
   o.nativeData = nullptr;
@@ -21940,6 +21986,8 @@ static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     rt->throwTypeError("Not an ArrayBuffer");
   if (ab->detached)
     rt->throwTypeError("Cannot transfer a detached ArrayBuffer");
+  if (ab->external)
+    rt->throwTypeError("Cannot transfer an external ArrayBuffer");
   int64_t nl = (n > 0 && a[0] != JS_UNDEF) ? (int64_t)rt->toNumberVal(a[0]) : (int64_t)ab->byteLen;
   if (nl < 0 || (!toFixed && ab->resizable && (uint64_t)nl > ab->maxByteLen))
     rt->throwRangeError("Invalid newByteLength for ArrayBuffer transfer");
@@ -28222,6 +28270,10 @@ static JSVal natExportStar(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 
+#ifdef RIVR_JS_WASM
+#include "examples/vm/js_wasm.h"
+#endif
+
 void JSRuntime::initBuiltins() {
   gcEnabled = false;
   auto newBuiltinObj = [&](JSObject* parent, bool isProto = true) { return newBuiltinObjH(this, parent, isProto); };
@@ -29449,6 +29501,9 @@ void JSRuntime::initBuiltins() {
   initTier1Builtins();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
   globals[internGlobal("__rv_exportStar")] = fromPtr(TAG_FUNC, newClosure(nullptr, natExportStar));
+#ifdef RIVR_JS_WASM
+  initWebAssemblyGlobal(this);
+#endif
   builtinGlobalCount = (u32)globals.size();
   lazyGlobalsReady = true;
   gcEnabled = true;

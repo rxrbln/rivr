@@ -1,0 +1,507 @@
+// rivr - WebAssembly 2.0 + SIMD + Threads SSA JIT compiler & runtime
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+
+#include "codegen/jit.h"
+#include "comp/ir.h"
+#include <atomic>
+#include <cassert>
+#include <csetjmp>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace rivr_wasm {
+
+enum class ValType : uint8_t {
+  I32 = 0x7F,
+  I64 = 0x7E,
+  F32 = 0x7D,
+  F64 = 0x7C,
+  V128 = 0x7B,
+  FuncRef = 0x70,
+  ExternRef = 0x6F,
+};
+
+inline bool isRefType(ValType t) { return t == ValType::FuncRef || t == ValType::ExternRef; }
+inline bool isValTypeByte(uint8_t b) {
+  return b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == 0x7B || b == 0x70 || b == 0x6F;
+}
+
+struct alignas(16) V128 {
+  union {
+    uint8_t u8[16];
+    int8_t i8[16];
+    uint16_t u16[8];
+    int16_t i16[8];
+    uint32_t u32[4];
+    int32_t i32[4];
+    uint64_t u64[2];
+    int64_t i64[2];
+    float f32[4];
+    double f64[2];
+  };
+  V128() { u64[0] = u64[1] = 0; }
+};
+static_assert(sizeof(V128) == 16, "V128 must be 16 bytes");
+
+// Sentinel for null funcref / externref
+static constexpr uint64_t REF_NULL = 0xFFFFFFFFFFFFFFFFull;
+
+struct Val {
+  ValType type = ValType::I32;
+  union {
+    int32_t i32;
+    int64_t i64;
+    float f32;
+    double f64;
+    uint64_t raw;
+  } u{0};
+  V128 v128;
+
+  static Val makeI32(int32_t v) {
+    Val r;
+    r.type = ValType::I32;
+    r.u.raw = (uint32_t)v;
+    return r;
+  }
+  static Val makeI64(int64_t v) {
+    Val r;
+    r.type = ValType::I64;
+    r.u.i64 = v;
+    return r;
+  }
+  static Val makeF32(float v) {
+    Val r;
+    r.type = ValType::F32;
+    r.u.raw = 0;
+    std::memcpy(&r.u.f32, &v, 4);
+    return r;
+  }
+  static Val makeF64(double v) {
+    Val r;
+    r.type = ValType::F64;
+    r.u.f64 = v;
+    return r;
+  }
+  static Val makeV128(const V128& v) {
+    Val r;
+    r.type = ValType::V128;
+    r.v128 = v;
+    return r;
+  }
+  static Val makeFuncRef(uint64_t ref = REF_NULL) {
+    Val r;
+    r.type = ValType::FuncRef;
+    r.u.raw = ref;
+    return r;
+  }
+  static Val makeExternRef(uint64_t ref = REF_NULL) {
+    Val r;
+    r.type = ValType::ExternRef;
+    r.u.raw = ref;
+    return r;
+  }
+  static Val zeroOf(ValType t) {
+    if (isRefType(t)) {
+      Val r;
+      r.type = t;
+      r.u.raw = REF_NULL;
+      return r;
+    }
+    Val r;
+    r.type = t;
+    r.u.raw = 0;
+    return r;
+  }
+};
+
+struct FuncType {
+  std::vector<ValType> params;
+  std::vector<ValType> results;
+  bool operator==(const FuncType& o) const { return params == o.params && results == o.results; }
+};
+
+struct Limits {
+  uint32_t min = 0;
+  uint32_t max = 0;
+  bool hasMax = false;
+  bool shared = false;
+};
+
+// Extended constant expression (Wasm 1.0 + ref.null/ref.func + v128.const + i32/i64 add/sub/mul)
+struct ConstExpr {
+  std::vector<uint8_t> code;  // raw bytes up to (not including) 0x0B end
+};
+
+struct Import {
+  std::string module;
+  std::string name;
+  uint8_t kind = 0;  // 0=func, 1=table, 2=mem, 3=global
+  uint32_t typeIdx = 0;
+  ValType tableElemType = ValType::FuncRef;
+  Limits tableLimits;
+  Limits memLimits;
+  ValType globalType = ValType::I32;
+  bool globalMut = false;
+};
+
+struct TableDef {
+  ValType elemType = ValType::FuncRef;
+  Limits limits;
+};
+
+struct MemDef {
+  Limits limits;
+};
+
+struct GlobalDef {
+  ValType type = ValType::I32;
+  bool mut_ = false;
+  ConstExpr init;
+};
+
+struct Export {
+  std::string name;
+  uint8_t kind = 0;  // 0=func, 1=table, 2=mem, 3=global
+  uint32_t index = 0;
+};
+
+struct ElemSeg {
+  uint8_t mode = 0;  // 0=active, 1=passive, 2=declarative
+  uint32_t tableIdx = 0;
+  ValType elemType = ValType::FuncRef;
+  ConstExpr offset;
+  bool usesExprs = false;
+  std::vector<uint32_t> funcIndices;
+  std::vector<ConstExpr> elemExprs;
+};
+
+struct DataSeg {
+  uint8_t mode = 0;  // 0=active, 1=passive
+  uint32_t memIdx = 0;
+  ConstExpr offset;
+  std::vector<uint8_t> bytes;
+};
+
+struct FuncBody {
+  uint32_t typeIdx = 0;
+  std::vector<ValType> locals;
+  std::vector<uint8_t> code;
+};
+
+struct CustomSection {
+  std::string name;
+  std::vector<uint8_t> bytes;
+};
+
+struct Module {
+  std::vector<FuncType> types;
+  std::vector<uint32_t> canonType;
+  std::vector<Import> imports;
+  std::vector<FuncBody> funcs;
+  std::vector<TableDef> tables;
+  std::vector<MemDef> memories;
+  std::vector<GlobalDef> globals;
+  std::vector<Export> exports;
+  int64_t startFunc = -1;
+  std::vector<ElemSeg> elems;
+  int64_t dataCount = -1;
+  std::vector<DataSeg> datas;
+  std::vector<CustomSection> customSections;
+  uint32_t numImportedFuncs = 0;
+  uint32_t numImportedTables = 0;
+  uint32_t numImportedMems = 0;
+  uint32_t numImportedGlobals = 0;
+};
+
+// Parse and validate a WebAssembly binary module.
+bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err = nullptr);
+bool validate(const uint8_t* data, size_t size, std::string* err = nullptr);
+
+// Runtime linear memory (supports both unshared growable and shared fixed-base atomic memory).
+class Memory {
+public:
+  static constexpr size_t PAGE_SIZE = 65536;
+  static constexpr uint32_t MAX_PAGES = 65536;
+
+  Memory();
+  ~Memory();
+  Memory(const Memory&) = delete;
+  Memory& operator=(const Memory&) = delete;
+
+  bool init(uint32_t initialPages, uint32_t maxPages = MAX_PAGES, bool hasMax = false, bool shared = false);
+  int32_t grow(uint32_t delta);
+
+  uint8_t* data() { return _base; }
+  const uint8_t* data() const { return _base; }
+  size_t byteSize() const { return (size_t)_pages.load(std::memory_order_acquire) * PAGE_SIZE; }
+  uint32_t pages() const { return _pages.load(std::memory_order_acquire); }
+  uint32_t maxPages() const { return _maxPages; }
+  bool hasMax() const { return _hasMax; }
+  bool isShared() const { return _shared; }
+
+  // Register callback fired when unshared memory grows (used by JS ArrayBuffer detach)
+  // or when shared memory grows (used to update SharedArrayBuffer byteLen).
+  using GrowCallback = std::function<void(uint8_t* newBase, size_t newBytes, bool shared)>;
+  void addGrowCallback(GrowCallback cb);
+
+  // Threads/Atomics wait & notify (Wasm spec return codes: 0=ok, 1=not-equal, 2=timed-out).
+  int32_t atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs);
+  int32_t atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs);
+  uint32_t atomicNotify(uint64_t addr, uint32_t count);
+
+private:
+  struct WaitState;
+  mutable std::mutex _mu;
+  uint8_t* _base = nullptr;
+  size_t _reservedBytes = 0;
+  std::atomic<uint32_t> _pages{0};
+  uint32_t _maxPages = MAX_PAGES;
+  bool _hasMax = false;
+  bool _shared = false;
+  std::vector<GrowCallback> _callbacks;
+  std::unique_ptr<WaitState> _waiters;
+};
+
+// Runtime table entry (32 bytes, power-of-2 for fast shift indexing in JIT).
+struct TableEntry {
+  void* jitFn = nullptr;       // offset 0: native JIT function pointer (for funcref)
+  uint64_t rawRef = REF_NULL;  // offset 8: funcIdx (for funcref) or opaque externref
+  uint32_t canonType = 0;      // offset 16: canonical FuncType index
+  uint32_t pad = 0;            // offset 20
+  void* ownerCtx = nullptr;    // offset 24: WasmCtx* of defining instance (for cross-instance call_indirect)
+};
+static_assert(sizeof(TableEntry) == 32, "TableEntry must be 32 bytes");
+static_assert(offsetof(TableEntry, jitFn) == 0);
+static_assert(offsetof(TableEntry, rawRef) == 8);
+static_assert(offsetof(TableEntry, canonType) == 16);
+static_assert(offsetof(TableEntry, ownerCtx) == 24);
+
+class Table {
+public:
+  Table() = default;
+  Table(ValType elemType, uint32_t initial, uint32_t max = 0xFFFFFFFFu, bool hasMax = false)
+      : _elemType(elemType), _max(max), _hasMax(hasMax), _entries(initial) {}
+
+  ValType elemType() const { return _elemType; }
+  uint32_t size() const { return (uint32_t)_entries.size(); }
+  uint32_t max() const { return _max; }
+  bool hasMax() const { return _hasMax; }
+  TableEntry* data() { return _entries.data(); }
+  const TableEntry* data() const { return _entries.data(); }
+
+  int32_t grow(uint32_t delta, const TableEntry& init);
+  bool get(uint32_t idx, TableEntry& out) const;
+  bool set(uint32_t idx, const TableEntry& val);
+  bool fill(uint32_t d, const TableEntry& val, uint32_t n);
+  bool copyFrom(const Table& src, uint32_t d, uint32_t s, uint32_t n);
+
+private:
+  ValType _elemType = ValType::FuncRef;
+  uint32_t _max = 0xFFFFFFFFu;
+  bool _hasMax = false;
+  std::vector<TableEntry> _entries;
+};
+
+// Runtime global cell (16-byte aligned storage so both scalars and v128 live inline).
+struct alignas(16) Global {
+  uint64_t storage[2] = {0, 0};  // offset 0: raw scalar or V128 bits (accessed directly by JIT)
+  ValType type = ValType::I32;
+  bool mut_ = false;
+
+  Global() = default;
+  Global(ValType t, bool m, const Val& init) : type(t), mut_(m) { setVal(init); }
+
+  Val getVal() const;
+  void setVal(const Val& v);
+};
+static_assert(offsetof(Global, storage) == 0, "Global::storage must be at offset 0");
+
+// Per-table descriptor read directly by JIT code.
+struct TableView {
+  TableEntry* entries = nullptr;  // offset 0
+  uint32_t len = 0;               // offset 8
+  uint32_t pad = 0;               // offset 12
+};
+static_assert(sizeof(TableView) == 16);
+static_assert(offsetof(TableView, entries) == 0);
+static_assert(offsetof(TableView, len) == 8);
+
+enum TrapCode : int32_t {
+  TRAP_NONE = 0,
+  TRAP_UNREACHABLE = 1,
+  TRAP_DIV_ZERO = 2,
+  TRAP_INT_OVERFLOW = 3,
+  TRAP_INVALID_CONV = 4,
+  TRAP_OOB_MEM = 5,
+  TRAP_UNDEF_ELEM = 6,
+  TRAP_INDIRECT_TYPE = 7,
+  TRAP_HOST_ERROR = 8,
+  TRAP_UNALIGNED_ATOMIC = 9,
+  TRAP_OOB_TABLE = 10,
+};
+
+const char* trapMessage(int32_t code);
+
+class Instance;
+
+// Runtime context passed as hidden arg 0 to every JIT-compiled Wasm function.
+struct alignas(16) WasmCtx {
+  uint8_t* memBase = nullptr;        // offset 0
+  uint64_t memSize = 0;              // offset 8
+  uint64_t** globalPtrs = nullptr;   // offset 16: globalPtrs[i] -> Global::storage
+  TableView* tables = nullptr;       // offset 24: tables[t] -> {entries, len}
+  uint32_t numTables = 0;            // offset 32
+  int32_t trap = 0;                  // offset 36
+  void** jitFns = nullptr;           // offset 40
+  uint64_t* argBuf = nullptr;        // offset 48: marshaling buffer for host calls (2 u64 per val)
+  uint64_t* retBuf = nullptr;        // offset 56: multi-value return buffer (2 u64 per extra return)
+  Instance* inst = nullptr;          // offset 64
+  uint32_t* fnCanonTypes = nullptr;  // offset 72: canonical type idx per function index
+  uint32_t numFuncs = 0;             // offset 80
+  uint32_t pad = 0;                  // offset 84
+};
+
+static_assert(offsetof(WasmCtx, memBase) == 0);
+static_assert(offsetof(WasmCtx, memSize) == 8);
+static_assert(offsetof(WasmCtx, globalPtrs) == 16);
+static_assert(offsetof(WasmCtx, tables) == 24);
+static_assert(offsetof(WasmCtx, numTables) == 32);
+static_assert(offsetof(WasmCtx, trap) == 36);
+static_assert(offsetof(WasmCtx, jitFns) == 40);
+static_assert(offsetof(WasmCtx, argBuf) == 48);
+static_assert(offsetof(WasmCtx, retBuf) == 56);
+static_assert(offsetof(WasmCtx, inst) == 64);
+static_assert(offsetof(WasmCtx, fnCanonTypes) == 72);
+static_assert(offsetof(WasmCtx, numFuncs) == 80);
+
+struct CompiledModule {
+  JitImage img;
+  Obj obj;
+  std::vector<void*> jitFns;
+  std::vector<void*> entryFns;
+  std::vector<uint32_t> funcTypeIds;
+  std::vector<uint32_t> fnCanonTypes;
+  uint32_t numImportedFuncs = 0;
+  uint32_t maxParams = 0;
+  uint32_t maxResults = 0;
+};
+
+bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err);
+
+using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>;
+
+struct HostImports {
+  std::unordered_map<std::string, HostFunc> funcs;
+  std::unordered_map<std::string, std::shared_ptr<Memory>> memories;
+  std::unordered_map<std::string, std::shared_ptr<Table>> tables;
+  std::unordered_map<std::string, std::shared_ptr<Global>> globals;
+};
+
+// Uniform C-callable entry trampoline signature:
+// args[2*i..2*i+1] holds arg i (16 bytes for v128, low 8 bytes for scalar/ref),
+// res[2*i..2*i+1] receives return value i.
+using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res);
+
+class Instance {
+public:
+  Instance() = default;
+
+  bool instantiate(std::shared_ptr<Module> mod, const HostImports& imports = {},
+                   std::string* outError = nullptr, bool verifyIR = false);
+
+  // Backwards-compatible convenience overload
+  bool instantiate(std::shared_ptr<Module> mod, const std::unordered_map<std::string, HostFunc>& hostFuncs,
+                   std::shared_ptr<Memory> externalMem = nullptr, std::string* outError = nullptr,
+                   bool verifyIR = false);
+
+  bool call(const std::string& exportName, const std::vector<Val>& args, std::vector<Val>& results,
+            std::string* outError = nullptr);
+  bool callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std::vector<Val>& results,
+                     std::string* outError = nullptr);
+
+  // Runtime helpers invoked by JIT-compiled code
+  int32_t growMemory(uint32_t delta);
+  void memInit(uint32_t dataIdx, uint32_t dst, uint32_t src, uint32_t len);
+  void dataDrop(uint32_t dataIdx);
+  void tableInit(uint32_t tblIdx, uint32_t elemIdx, uint32_t dst, uint32_t src, uint32_t len);
+  void elemDrop(uint32_t elemIdx);
+  void tableCopy(uint32_t dstTbl, uint32_t srcTbl, uint32_t dst, uint32_t src, uint32_t len);
+  int32_t tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta);
+  void tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
+  void invokeHost(uint32_t importIdx, uint32_t nArgs);
+  void syncCtx();
+
+  std::shared_ptr<Module> module() const { return _mod; }
+  std::shared_ptr<Memory> memory(uint32_t idx = 0) const { return idx < _mems.size() ? _mems[idx] : nullptr; }
+  std::shared_ptr<Table> table(uint32_t idx = 0) const { return idx < _tables.size() ? _tables[idx] : nullptr; }
+  std::shared_ptr<Global> global(uint32_t idx) const { return idx < _globals.size() ? _globals[idx] : nullptr; }
+  WasmCtx* ctx() { return &_ctx; }
+  TableEntry makeFuncTableEntry(uint32_t funcIdx);
+  bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);
+
+private:
+  [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes);
+
+  std::shared_ptr<Module> _mod;
+  std::shared_ptr<CompiledModule> _compiled;
+  std::vector<std::shared_ptr<Memory>> _mems;
+  std::vector<std::shared_ptr<Table>> _tables;
+  std::vector<std::shared_ptr<Global>> _globals;
+  std::vector<uint64_t*> _globalPtrs;
+  std::vector<TableView> _tableViews;
+  std::vector<HostFunc> _hostFuncs;
+  std::vector<uint64_t> _argBuf;
+  std::vector<uint64_t> _retBuf;
+  std::vector<bool> _dataDropped;
+  std::vector<bool> _elemDropped;
+  std::vector<std::vector<TableEntry>> _elemValues;
+  WasmCtx _ctx{};
+};
+
+// Host helper symbols exposed to JIT-compiled Wasm code (defined in wasm_rt.cc).
+extern "C" {
+void rivr_wasm_trap(WasmCtx* ctx, int32_t code);
+int32_t rivr_wasm_mem_grow(WasmCtx* ctx, uint32_t delta);
+void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dst, uint32_t src, uint32_t len);
+void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t dst, uint32_t val, uint32_t len);
+void rivr_wasm_mem_init(WasmCtx* ctx, uint32_t dataIdx, uint32_t dst, uint32_t src, uint32_t len);
+void rivr_wasm_data_drop(WasmCtx* ctx, uint32_t dataIdx);
+void rivr_wasm_table_init(WasmCtx* ctx, uint32_t tblIdx, uint32_t elemIdx, uint32_t dst, uint32_t src, uint32_t len);
+void rivr_wasm_elem_drop(WasmCtx* ctx, uint32_t elemIdx);
+void rivr_wasm_table_copy(WasmCtx* ctx, uint32_t dstTbl, uint32_t srcTbl, uint32_t dst, uint32_t src, uint32_t len);
+int32_t rivr_wasm_table_grow(WasmCtx* ctx, uint32_t tblIdx, uint64_t initRef, uint32_t delta);
+void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
+void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
+double rivr_wasm_f64_nearest(double x);
+float rivr_wasm_f32_nearest(float x);
+// Threads / Atomics helpers
+uint32_t rivr_wasm_atomic_notify(WasmCtx* ctx, uint64_t addr, uint32_t count);
+int32_t rivr_wasm_atomic_wait32(WasmCtx* ctx, uint64_t addr, int32_t expected, int64_t timeoutNs);
+int32_t rivr_wasm_atomic_wait64(WasmCtx* ctx, uint64_t addr, int64_t expected, int64_t timeoutNs);
+void rivr_wasm_atomic_fence();
+uint64_t rivr_wasm_atomic_load(WasmCtx* ctx, uint64_t addr, uint32_t sz);
+void rivr_wasm_atomic_store(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_t sz);
+uint64_t rivr_wasm_atomic_rmw(WasmCtx* ctx, uint64_t addr, uint64_t val, uint32_t opSz);
+uint64_t rivr_wasm_atomic_cmpxchg(WasmCtx* ctx, uint64_t addr, uint64_t expected, uint64_t rep, uint32_t sz);
+// SIMD 128-bit helper dispatch (used for complex lane ops; load/store/bitwise/add/sub/mul can also be inline IR)
+void rivr_wasm_simd_unop(uint32_t subop, V128* dst, const V128* a);
+void rivr_wasm_simd_binop(uint32_t subop, V128* dst, const V128* a, const V128* b);
+void rivr_wasm_simd_ternop(uint32_t subop, V128* dst, const V128* a, const V128* b, const V128* c);
+void rivr_wasm_simd_shift(uint32_t subop, V128* dst, const V128* a, uint32_t s);
+void rivr_wasm_simd_shuffle(V128* dst, const V128* a, const V128* b, uint64_t lanesLo, uint64_t lanesHi);
+uint64_t rivr_wasm_simd_to_scalar(uint32_t subop, const V128* a);
+void rivr_wasm_simd_load_ext(WasmCtx* ctx, uint32_t subop, uint64_t addr, V128* dst);
+void rivr_wasm_simd_load_lane(WasmCtx* ctx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane, V128* dst);
+void rivr_wasm_simd_store_lane(WasmCtx* ctx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane);
+}
+
+}  // namespace rivr_wasm

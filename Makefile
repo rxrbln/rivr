@@ -220,12 +220,32 @@ test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc
 	$(CXX) $(RIVR_CXXFLAGS) -o $(BUILD)/jit_api tests/jit_api.cc $(BUILD)/librivr.a $(LDFLAGS)
 	$(BUILD)/jit_api
 
+WASM_SRCS := examples/vm/wasm/wasm_parse.cc examples/vm/wasm/wasm_rt.cc \
+	examples/vm/wasm/wasm_simd.cc examples/vm/wasm/wasm_jit.cc
+WASM_OBJS := $(patsubst %.cc,$(BUILD)/%.o,$(WASM_SRCS))
+$(BUILD)/examples/vm/wasm/%.o: examples/vm/wasm/%.cc $(BUILD)/.compile-host
+	@mkdir -p $(dir $@)
+	$(CXX) $(RIVR_BASE_CXXFLAGS) -Iexamples/vm $(HOST_BACKEND_DEFS) -MMD -MP -c -o $@ $<
+$(BUILD)/libwasmjit.a: $(WASM_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+.PHONY: libwasmjit
+libwasmjit: $(BUILD)/libwasmjit.a
+
 VM_PROGS := $(BUILD)/luajit $(BUILD)/jsjit $(BUILD)/jvm $(BUILD)/wasmjit
 $(BUILD)/examples/vm/%.o: examples/vm/%.cc $(BUILD)/.compile-host
 	@mkdir -p $(dir $@)
 	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -MMD -MP -c -o $@ $<
-$(VM_PROGS): $(BUILD)/%: $(BUILD)/examples/vm/%.o $(BUILD)/librivr-host.a
+$(BUILD)/examples/vm/jsjit.o: examples/vm/jsjit.cc $(BUILD)/.compile-host
+	@mkdir -p $(dir $@)
+	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -DRIVR_JS_WASM -MMD -MP -c -o $@ $<
+$(BUILD)/luajit $(BUILD)/jvm: $(BUILD)/%: $(BUILD)/examples/vm/%.o $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $< $(BUILD)/librivr-host.a $(LDFLAGS)
+$(BUILD)/jsjit: $(BUILD)/examples/vm/jsjit.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
+	$(CXX) -o $@ $^ $(LDFLAGS)
+$(BUILD)/wasmjit: $(BUILD)/examples/vm/wasm/wasm_main.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
+	$(CXX) -o $@ $^ $(LDFLAGS)
 
 .PHONY: examples-vm test-vm bench-lua bench-js bench-jvm
 examples-vm: $(VM_PROGS)
