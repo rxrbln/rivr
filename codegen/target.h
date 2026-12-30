@@ -163,9 +163,12 @@ struct Target : TargetCost, ObjTarget {
   // m68k-amigaos: before main, for its stack, and after it to end the program
   const char* argsFn = nullptr;
   bool jit = false;  // for JitImage: thread-local variables in blocks of its own on every system
+  // objects: a thread-local variable's address by the C runtime's __emutls_get_address,
+  // as GCC's for a target without relocations for them
+  bool emuTls = false;
   // no threads: thread-local variables are ordinary ones
   bool oneThread() const { return dos || hunk; }
-  bool threadLocals() const { return oneThread() || (tls.any() && (object || tls.start())) || macho; }
+  bool threadLocals() const { return oneThread() || (tls.any() && (object || tls.start())) || macho || (emuTls && object); }
   // --- register file and codegen hooks ---
   const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;
@@ -386,6 +389,7 @@ Target* targetHPPA64();
 Target* targetAVR();
 Target* targetAVR32();
 Target* targetBFIN();
+Target* targetBFINKrnl();
 Target* targetBPF();
 Target* targetBPFEB();
 void listTargets();

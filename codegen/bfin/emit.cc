@@ -38,9 +38,11 @@ constexpr u32 MAX_INST_BYTES = 12;
 // offset in half words, the first by a 4-bit one
 constexpr u32 LSETUP_REACH = 2046, LSETUP_START = 30, LSETUP_BYTES = 4;
 
-BFIN::BFIN() {
+BFIN::BFIN(bool krnl) : krnl(krnl) {
   stackAlign = 4;
-  name = "bfin";
+  stackOps = true;
+  name = krnl ? "bfin-krnl" : "bfin";
+  keepRelocs = krnl ? 1 << RK_HUIMM16 | 1 << RK_ABS32 : 0;  // by multiples of 64 KB
   dwarfSP = SP;
   dwarfRA = DWARF_RETS;
   cfaEntry = 0;
@@ -61,6 +63,11 @@ BFIN::BFIN() {
   // leading zeros (SIGNBITS), 2x16-bit DSP SIMD in R0-R7. No hardware divider
   // or FPU.
   features = FT_UITOF | FT_UFTOI | FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC | FT_CLZ | FT_CLZNZ;
+  if (krnl)
+    features |= FT_ATOMIC_LIB;
+  // an interrupted SSYNC may fail (anomaly 05000312): fences order the code alone, as GCC's
+  fences = 0;
+  emuTls = krnl;
   // ABS saturates at 0x80000000 (Programming Reference 15-3)
   satAbs = true;
   cloop = CL_NOCALL | CL_DEC | CL_LATCH;
@@ -91,6 +98,39 @@ BFIN::BFIN() {
   setScratch(RC_ADDR, P4, P5, 1);
   static constexpr ImpOpBits imp = ops;
   impOpBits = imp.w;
+}
+
+// krnl's atomic operations at fixed addresses of every process: on the word at
+// P0 with R1, for the compare and exchange R1 the expected and R2 the new value;
+// R0 is the old one, R2 and CC change
+static const char* krnlAtomics = R"RIVR(
+fn u32 __rv_atomic_at(u32 code, *u32 p, u32 a, u32 b) {
+    u32 old;
+    asm volatile(0x0061 as u16 : "r0"(old) : "p1"(code), "p0"(p), "r1"(a), "r2"(b) : "r2", "rets", "cc", "memory");
+    old
+}
+fn u32 __atomic_exchange_4(*u32 p, u32 v, i32 _m) return __rv_atomic_at(0x400000, p, v, 0);
+fn bool __atomic_compare_exchange_4(*u32 p, *u32 e, u32 d, i32 _s, i32 _f) {
+    u32 want = *e, old = __rv_atomic_at(0x400010, p, want, d);
+    if (old != want)
+        *e = old;
+    old == want
+}
+fn u32 __atomic_fetch_add_4(*u32 p, u32 v, i32 _m) return __rv_atomic_at(0x400020, p, v, 0);
+fn u32 __atomic_fetch_and_4(*u32 p, u32 v, i32 _m) return __rv_atomic_at(0x400030, p, v, 0);
+fn u32 __atomic_fetch_or_4(*u32 p, u32 v, i32 _m) return __rv_atomic_at(0x400040, p, v, 0);
+fn u32 __atomic_fetch_xor_4(*u32 p, u32 v, i32 _m) return __rv_atomic_at(0x400050, p, v, 0);
+fn u32 __sync_val_compare_and_swap_4(*u32 p, u32 e, u32 d) {
+    u32 old = e;
+    __atomic_compare_exchange_4(p, &old, d, 5, 5);
+    old
+}
+)RIVR";
+
+RuntimeHelpers BFIN::helpers() {
+  if (!krnl)
+    return {};
+  return {0, krnlAtomics};
 }
 
 bool BFIN::enableExt(ExtQuery q) {
@@ -176,7 +216,7 @@ u32 BFIN::rematCost(const MInst& m) {
 }
 
 void BFIN::finalize(MFunc& f) {
-  if (f.hasCalls && f.outArgs < 12)
+  if ((f.hasCalls || f.hasAlloca) && f.outArgs < 12)
     f.outArgs = 12;
 
   i64 localOff = alignUp((i64)f.outArgs, 4);
@@ -194,8 +234,9 @@ void BFIN::finalize(MFunc& f) {
   // encoder takes: R7 for a counted loop without LSETUP, P5 for a frame or a
   // displacement out of an instruction's reach (incoming arguments by the
   // largest frame, every register saved)
-  i64 maxSave = (i64)(R7 - R4 + 1 + P5 - P3 + 1 + 1) * 4;
+  i64 maxSave = (i64)(R7 - R4 + 1 + P5 - P3 + 1 + 1 + f.hasAlloca) * 4;
   bool p5 = !spShort(localSize) || !spShort(-localSize);
+  bool rets = f.hasCalls || f.usedRegs.has(RETS);
   Vec<u8> imp;
   imp.resize(f.blocks.n);
   imp.fill(0);
@@ -207,6 +248,7 @@ void BFIN::finalize(MFunc& f) {
         if (m.r[k] <= FP)
           f.usedRegs.set(m.r[k]);
       bool bp5 = false;
+      imp[bi] |= m.op == OP_ASM && f.usedRegs.has(RETS);
       if (m.op == LC0_BR) {
         f.usedRegs.set(R7);
         imp[bi] = 1;
@@ -228,15 +270,17 @@ void BFIN::finalize(MFunc& f) {
   if (p5)
     f.usedRegs.set(P5);
 
+  if (f.hasAlloca)
+    framePointer(f, SP, FP);
   Vec<u32> saved;
   for (u32 r = R4; r <= R7; r++)
     if (f.usedRegs.has(r))
       saved.push(r);
-  for (u32 r = P3; r <= P5; r++)
+  for (u32 r : {P3, P4, P5, FP})
     if (f.usedRegs.has(r))
       saved.push(r);
 
-  i64 saveBytes = (i64)(saved.n + (f.hasCalls ? 1 : 0)) * 4;
+  i64 saveBytes = (i64)(saved.n + rets) * 4;
   i64 frameSize = saveBytes + localSize;
   checkFrameSize(f, frameSize);
   f.frameSize = frameSize;
@@ -258,7 +302,7 @@ void BFIN::finalize(MFunc& f) {
 
   Vec<MInst> pro, epi;
   i64 cfa = 0;
-  if (f.hasCalls) {
+  if (rets) {
     MInst& p = pushP(pro, PUSH);
     p.aux = 0x27;  // RETS (grp=4, reg=7)
     cfa += 4;
@@ -278,6 +322,10 @@ void BFIN::finalize(MFunc& f) {
     cfa += localSize;
     markCfiDef(a, cfa);
   }
+  if (f.hasAlloca) {
+    markCfiCfaReg(pushI(pro, P_MV, FP, SP, 0), FP, frameSize);
+    markCfiCfaReg(pushI(epi, P_MV, SP, FP, 0), SP, frameSize);
+  }
 
   cfa = frameSize;
   if (localSize > 0) {
@@ -294,7 +342,7 @@ void BFIN::finalize(MFunc& f) {
     markCfiDef(p, cfa);
     markCfiRestore(p, r);
   }
-  if (f.hasCalls) {
+  if (rets) {
     MInst& p = pushP(epi, POP);
     p.aux = 0x27;  // RETS
     cfa -= 4;
@@ -312,14 +360,17 @@ struct BfinEmit : Emitter {
 
   BFIN& T;
 
-  BfinEmit(BFIN& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, false), T(t) {}
+  const u32 frame;  // the register of the frame's addresses
 
-  // the instructions m is at least: none for markers, a copy to itself and a
-  // hardware loop's end
-  RIVR_NOINLINE static u32 slots(const MInst& m) {
-    return !((m.flags & MF_DBG) || m.op == OP_DBG || m.op == OP_TABLE || m.op == P_CFI || m.op == P_ENTRY ||
+  BfinEmit(BFIN& t, MFunc& fn, Obj& ob) : Emitter(fn, ob, false), T(t), frame(fn.hasAlloca ? FP : SP) {}
+
+  // the instructions m is at least: none for markers, a copy to itself, a
+  // hardware loop's end and assembler text without any
+  RIVR_NOINLINE u32 slots(const MInst& m) const {
+    return !((m.op == OP_ASM && !text(m).n) || (m.flags & MF_DBG) || m.op == OP_DBG || m.op == OP_TABLE || m.op == P_CFI || m.op == P_ENTRY ||
              (m.op == P_MV && m.r[0] == m.r[1]) || (m.op == LC0_BR && m.aux == 1));
   }
+  const Vec<u8>& text(const MInst& m) const { return (*f.asms)[m.sym].bytes; }
   // a load of an address that may be no memory on the path not taken (the
   // stack always is)
   static bool wildLoad(const MInst& m) { return m.op >= LD8U && m.op <= LD32 && m.r[1] != SP && m.r[1] != FP; }
@@ -365,7 +416,11 @@ struct BfinEmit : Emitter {
           atLeast(shadow(x.sym, 0, k, depth + 1));
         if (!slots(x))
           continue;
-        if ((T.ext & WA_245) && wildLoad(x))
+        // assembler text may load after its nops
+        if (x.op == OP_ASM)
+          for (u32 at = 0; k < LOAD_SHADOW && at + 1 < text(x).n && !text(x)[at] && !text(x)[at + 1]; at += 2)
+            k++;
+        if ((T.ext & WA_245) && k < LOAD_SHADOW && (wildLoad(x) || x.op == OP_ASM))
           atLeast(LOAD_SHADOW - k);
         bool ind = x.op == JMPX || x.op == CALLR;
         if ((T.ext & WA_426) && ind && k < IND_SHADOW)
@@ -560,13 +615,13 @@ struct BfinEmit : Emitter {
   bool keepR7 = false;
   RIVR_NOINLINE void countDown() {
     if (keepR7)
-      loadStore(true, 0, 0, SP, R7, f.frameSize + 4);
-    loadStore(false, 0, 0, SP, R7, f.frameSize);
+      loadStore(true, 0, 0, frame, R7, f.frameSize + 4);
+    loadStore(false, 0, 0, frame, R7, f.frameSize);
     e16((u16)(0x6400 | ((-1 & 0x7F) << 3) | (R7 & 7)));
-    loadStore(true, 0, 0, SP, R7, f.frameSize);
+    loadStore(true, 0, 0, frame, R7, f.frameSize);
     e16((u16)(0x0C00 | (R7 & 7)));
     if (keepR7)
-      loadStore(false, 0, 0, SP, R7, f.frameSize + 4);
+      loadStore(false, 0, 0, frame, R7, f.frameSize + 4);
   }
 
   // Detect simple contiguous counted loops eligible for zero-overhead LSETUP
@@ -611,7 +666,7 @@ struct BfinEmit : Emitter {
         const MInst& x = mb.insts[k];
         if (!slots(x))
           continue;
-        straight &= x.op != CALL && x.op != CALLR && x.op != P_TAIL && x.op != EXCPT && x.op != P_J && x.op != BRCC && x.op != JMPX &&
+        straight &= x.op != OP_ASM && x.op != CALL && x.op != CALLR && x.op != P_TAIL && x.op != EXCPT && x.op != P_J && x.op != BRCC && x.op != JMPX &&
                     x.op != P_RET && x.op != LC0_BR && x.op != LAB;
         for (u32 d = 0; d < x.nd; d++)
           movable &= x.r[d] != set.r[0];
@@ -877,24 +932,24 @@ struct BfinEmit : Emitter {
       i32 off = (i32)m.imm;
       if (isP(m.r[0])) {
         if (off == 0) {
-          regmv(1, m.r[0], 1, SP);
+          regmv(1, m.r[0], 1, frame);
         } else if (fits7(off)) {
-          regmv(1, m.r[0], 1, SP);
+          regmv(1, m.r[0], 1, frame);
           e16((u16)(0x6C00 | ((off & 0x7F) << 3) | (m.r[0] & 7)));
         } else {
           li(m.r[0], off);
-          e16((u16)(0x5000 | (5 << 9) | ((m.r[0] & 7) << 6) | ((m.r[0] & 7) << 3) | (SP & 7)));
+          e16((u16)(0x5000 | (5 << 9) | ((m.r[0] & 7) << 6) | ((m.r[0] & 7) << 3) | (frame & 7)));
         }
       } else {
         // R destination
         if (off == 0) {
-          regmv(0, m.r[0], 1, SP);
+          regmv(0, m.r[0], 1, frame);
         } else if (fits7(off)) {
-          regmv(0, m.r[0], 1, SP);
+          regmv(0, m.r[0], 1, frame);
           e16((u16)(0x6400 | ((off & 0x7F) << 3) | (m.r[0] & 7)));
         } else {
           li(P5, off);
-          e16((u16)(0x5000 | (5 << 9) | ((P5 & 7) << 6) | ((P5 & 7) << 3) | (SP & 7)));
+          e16((u16)(0x5000 | (5 << 9) | ((P5 & 7) << 6) | ((P5 & 7) << 3) | (frame & 7)));
           regmv(0, m.r[0], 1, P5);
         }
       }
@@ -953,7 +1008,7 @@ struct BfinEmit : Emitter {
       break;
     case LC0_SET: {
       if (m.aux != 1) {
-        loadStore(true, 0, 1, SP, m.r[0], f.frameSize);  // the count (countDown) = Preg
+        loadStore(true, 0, 1, frame, m.r[0], f.frameSize);  // the count (countDown) = Preg
       } else {
         // LSETUP (top, bot) LC0 = Preg (rop = 1): all three loop registers at
         // once. top is the start of block imm, bot the last instruction before
@@ -1100,7 +1155,9 @@ struct BfinEmit : Emitter {
       e32(0xC604, (u16)(((m.r[0] & 7) << 9) | ((m.r[2] & 7) << 3) | (m.r[1] & 7)));
       break;
     case P_MV:
-      if (m.r[0] != m.r[1])
+      if (m.r[1] == RETS)
+        regmv(isP(m.r[0]) ? 1 : 0, m.r[0], 4, 7);
+      else if (m.r[0] != m.r[1])
         regmv(isP(m.r[0]) ? 1 : 0, m.r[0], isP(m.r[1]) ? 1 : 0, m.r[1]);
       break;
     case P_RET:
@@ -1134,6 +1191,42 @@ void BFIN::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     e16(hw1);
     e16(hw0);
   };
+  if (krnl) {
+    static constexpr u16 krnlArgs[] = {
+        0xa0f0,  // R0 = [SP + 12]: argc, behind the room for main's arguments
+        0x304e,  // R1 = SP
+        0x6481,  // R1 += 16: argv
+    };
+    // Allocates and zeroes an abi::IoRing of 1344 bytes, at a multiple of 64, submits kExit (opcode 5)
+    static constexpr u16 krnlExit[] = {
+        0x3038,                  // R7 = R0: exit code
+        0x3046, 0x6201, 0x5408,  // R0 = SP; R1 = -64; R0 = R0 & R1
+        0x3230,                  // SP = R0
+        0xe12a, 0xfac0, 0x5b96,  // P2 = -1344; SP = SP + P2
+        0x324e, 0xe12a, 336,     // P1 = SP; P2 = 336
+        0x6001,                  // R1 = 0
+        0x9209, 0x6ffa,          // 1: [P1++] = R1; P2 += -1
+        0x0c42, 0x13fd,          // CC = P2 == 0; IF !CC JUMP 1b
+        0x6009, 0xb071,          // R1 = 1; [SP + 4] = R1: sq_tail
+        0x6081, 0xb131,          // R1 = 16; [SP + 16] = R1: capacity
+        0x6079, 0xb171,          // R1 = 15; [SP + 20] = R1: mask
+        0x6029, 0xe631, 0x0010,  // R1 = 5; [SP + 64] = R1: opcode
+        0xe637, 0x0017,          // [SP + 92] = R7: op_flags
+        0x3046, 0x6001,          // R0 = SP; R1 = 0
+        0x6808, 0x00a0,          // P0 = 1; EXCPT 0
+        0x2000,                  // JUMP.S to itself
+    };
+    if (args)
+      for (u16 w : krnlArgs)
+        e16(w);
+    o.relocs.push(Reloc{o.text.n, RK_PCREL24, RS_FUNC, mainIdx, 0});
+    e32(0xE300, 0x0000);  // CALL main
+    if (mainTy == IT_VOID)
+      e16(0x6000);  // R0 = 0
+    for (u16 w : krnlExit)
+      e16(w);
+    return;
+  }
   if (args) {
     // R0 = [SP] (argc)
     e16((u16)(0x9100 | ((SP & 7) << 3) | (R0 & 7)));
@@ -1202,6 +1295,8 @@ const char* BFIN::regName(u32 r, char* buf) {
     return "fp";
   if (r == SP)
     return "sp";
+  if (r == RETS)
+    return "rets";
   if (r < 16) {
     snprintf(buf, REG_NAME_SIZE, "p%u", r - 8);
     return buf;
@@ -1219,3 +1314,4 @@ u32 BFIN::dwarfReg(u32 r) { return r; }
 }  // namespace bfin
 
 Target* targetBFIN() { return new bfin::BFIN(); }
+Target* targetBFINKrnl() { return new bfin::BFIN(true); }

@@ -675,6 +675,64 @@ static Str genRv64() {
   return cat({pick(words("rdcycle rdtime rdinstret")), " ", r});
 }
 
+// Blackfin's integer and system instructions
+static Str genBfin() {
+  static const Strs zero = words("NOP RTS RTI RTX RTN RTE IDLE CSYNC SSYNC EMUEXCPT UNLINK"),
+                    sys = words("ASTAT RETS LC0 LT0 LB0 LC1 LT1 LB1 CYCLES CYCLES2 USP SEQSTAT SYSCFG RETI RETX RETN RETE EMUDAT"),
+                    dag = words("I0 I1 I2 I3 M0 M1 M2 M3 B0 B1 B2 B3 L0 L1 L2 L3"),
+                    flag = words("AZ AN AQ AC0 AC1 AV0 AV0S AV1 AV1S V VS AC0_COPY V_COPY RND_MOD"),
+                    lines = words("CLI;%d STI;%d JUMP;(%p) CALL;(%p) CALL;(PC;+;%p) JUMP;(PC;+;%p) RAISE;%n EXCPT;%n TESTSET;(%p) "
+                                  "%d=CC CC=%d CC=!CC PREFETCH;[%p] PREFETCH;[%p++] FLUSHINV;[%p] FLUSHINV;[%p++] FLUSH;[%p] FLUSH;[%p++] "
+                                  "IFLUSH;[%p] IFLUSH;[%p++] CC=%f CC|=%f CC&=%f CC^=%f %f=CC %f|=CC %f&=CC %f^=CC "
+                                  "[--SP]=(R7:%8,P5:%6) [--SP]=(R7:%8) [--SP]=(P5:%6) (R7:%8,P5:%6)=[SP++] (R7:%8)=[SP++] (P5:%6)=[SP++] "
+                                  "IF;CC;%r=%r IF;!CC;%r=%r CC=%d==%d CC=%p<%p CC=%d<=%d CC=%d<%d;(IU) CC=%p<=%p;(IU) CC=%r==%r CC=%d==%n CC=%p<%n "
+                                  "CC=%d<=%n CC=%d<%n;(IU) CC=%p<=%n;(IU) %d>>>=%d %d>>=%d %d<<=%d %d*=%d DIVQ;(%d,%d) DIVS;(%d,%d) %d=%d.L;(X) "
+                                  "%d=%d.L;(Z) %d=%d.B;(X) %d=%d.B;(Z) %d=%d.L %d=-%d %d=~%d %p-=%p %p=%p<<%n %p=%p>>%n %p+=%p;(BREV) "
+                                  "CC=!BITTST;(%d,%n) CC=BITTST;(%d,%n) BITSET;(%d,%n) BITTGL;(%d,%n) BITCLR;(%d,%n) %d>>>=%n %d>>=%n %d<<=%n "
+                                  "%d=%d+%d %d=%d-%d %d=%d&%d %d=%d|%d %d=%d^%d %p=%p+%p %p=%p+(%p<<%n) %d=(%d+%d)<<%n %p=(%p+%p)<<%n "
+                                  "%r=%n %r=%n;(X) %r=%n;(Z) %r+=%n %r=%i %r=%i;(X) %r=%i;(Z) %r.L=%i %r.H=%i %x=%i;(X) %x=%i;(Z) %d.L=ONES;%d %d.L=SIGNBITS;%d %d=PACK;(%d.L,%d.H) %d=PACK;(%d.H,%d.L) "
+                                  "%d=MAX(%d,%d) %d=MIN(%d,%d) %d=ABS;%d %d=%d>>>%n %d=%d<<%n %d=%d>>%n %x=%x %x=%x %x=%x %x=%x "
+                                  "[--SP]=%x [--SP]=%x %x=[SP++] %x=[SP++] %r=[%p] %r=[%p++] %r=[%p--] [%p]=%r [%p++]=%r [%p--]=%r %d=W[%p];(Z) "
+                                  "%d=W[%p++];(X) %d=W[%p--];(Z) %d=B[%p];(X) %d=B[%p++];(Z) W[%p]=%d W[%p++]=%d B[%p]=%d B[%p--]=%d "
+                                  "%r=[%p+%o] %r=[%p-%o] %r=[%p+%o] [%p+%o]=%r [%p-%o]=%r %d=W[%p+%o];(Z) %d=W[%p+%o];(X) %d=W[%p-%o];(X) W[%p+%o]=%d "
+                                  "W[%p-%o]=%d %d=B[%p+%o];(Z) %d=B[%p-%o];(X) B[%p+%o]=%d %j+=%m %j-=%m %j+=%m;(BREV) %d=[%j++%m] %d=[%p++%p] [%p++%p]=%d %d.L=W[%p++%p] W[%p++%p]=%d.H %d=W[%p++%p];(X) %d=W[%p++%p] [%j++%m]=%d %d=W[%p] %d=[%j] %d=[%j++] %d=[%j--] [%j]=%d [%j++]=%d %p=[%j]");
+  if (chance(8))
+    return pick(zero);
+  Str s;
+  const Str l = pick(lines);
+  for (size_t i = 0; i < l.size(); i++) {
+    if (l[i] == ';') {
+      s += " ";
+      continue;
+    }
+    if (l[i] != '%') {
+      s += chance(85) ? cat({chance(15) && !isalnum(l[i]) && !strchr(".:+-<>=!&|^[", l[i]) ? " " : "", Str(1, l[i])}) : Str(1, (char)tolower(l[i]));
+      continue;
+    }
+    auto d = [] { return cat({"R", std::to_string(below(8))}); };
+    auto p = [] { return chance(85) ? cat({"P", std::to_string(below(6))}) : Str(chance(50) ? "SP" : "FP"); };
+    switch (l[++i]) {
+    case 'd': s += d(); break;
+    case 'p': s += p(); break;
+    case 'r': s += chance(50) ? d() : p(); break;
+    case 'j': s += cat({"I", std::to_string(below(4))}); break;
+    case 'm': s += cat({"M", std::to_string(below(4))}); break;
+    case 'f': s += pick(flag); break;
+    case 'x':
+      s += chance(50) ? pick(sys) : chance(50) ? pick(dag)
+                                : chance(50)   ? d()
+                                               : p();
+      break;
+    case '8': s += std::to_string(below(8)); break;
+    case '6': s += std::to_string(below(6)); break;
+    case 'n': s += num(chance(60) ? (int64_t)below(4) + (chance(20) ? -4 : 0) : (int64_t)below(80) - 8 * chance(30)); break;
+    case 'o': s += num((int64_t)below(chance(60) ? 20 : 40000) * (chance(70) ? 4 : 1)); break;
+    case 'i': s += num(chance(70) ? (int64_t)below(70000) : -(int64_t)below(33000)); break;
+    }
+  }
+  return s;
+}
+
 static Str slurp(const Str& path) {
   Str s;
   if (FILE* f = fopen(path.c_str(), "rb")) {
@@ -728,7 +786,7 @@ static Funcs disasm(const Str& pre, const Str& obj, const Str& out) {
     if (e == Str::npos)
       break;
   }
-  if (system(cat({pre, "objdump -d --insn-width=16 ", obj, " > ", out}).c_str()))
+  if (system(cat({pre, "objdump -dz --insn-width=16 ", obj, " > ", out}).c_str()))
     exit(2);
   s = slurp(out);
   size_t at = 0;
@@ -792,12 +850,12 @@ int main(int argc, char** argv) {
     else if (i + 1 < argc && a == "--flags")
       flags = argv[++i];
     else {
-      fprintf(stderr, "usage: asmdiff [--target x86-64|i386|arm64|rv64] [--seed N] [--count N] [--rivr PATH]\n"
+      fprintf(stderr, "usage: asmdiff [--target x86-64|i386|arm64|rv64|bfin] [--seed N] [--count N] [--rivr PATH]\n"
                       "               [--dir DIR] [--flags RIVR-OPTIONS] [-v]\n");
       return 2;
     }
   }
-  Str pre, asFlags;
+  Str pre, asFlags, under;  // under: before a C name
   Str (*gen)() = genX86;
   x64 = target == "x86-64";
   if (target == "x86-64")
@@ -808,6 +866,8 @@ int main(int argc, char** argv) {
     pre = "aarch64-linux-gnu-", gen = genArm64, asFlags = "-march=armv8.6-a+fp16+crypto+sha3+rcpc+pauth";
   else if (target == "rv64")
     pre = "riscv64-linux-gnu-", gen = genRv64, asFlags = "-march=rv64g_zihintpause";
+  else if (target == "bfin")
+    pre = "bfin-elf-", gen = genBfin, under = "_", flags += " --cpu -wa371";  // (no nops before a quick RTS)
   else {
     fprintf(stderr, "asmdiff: no target %s\n", target.c_str());
     return 2;
@@ -849,8 +909,8 @@ int main(int argc, char** argv) {
   for (;;) {
     Str src = ".text\n";
     for (unsigned i = 0; i < count; i++)
-      src += cat({".globl f", std::to_string(i), "\nf", std::to_string(i), ":\n", asOk[i] ? lines[i] : "", "\n.size f",
-                  std::to_string(i), ", .-f", std::to_string(i), "\n"});
+      src += cat({".globl ", under, "f", std::to_string(i), "\n", under, "f", std::to_string(i), ":\n", asOk[i] ? lines[i] : "",
+                  target == "bfin" ? ";" : "", "\n.size ", under, "f", std::to_string(i), ", .-", under, "f", std::to_string(i), "\n"});
     spit(s, src);
     if (!system(cat({pre, "as ", asFlags, " -o ", dir, "/a.o ", s, " 2> ", dir, "/a.err"}).c_str()))
       break;
@@ -865,11 +925,11 @@ int main(int argc, char** argv) {
   }
 
   Funcs rf = disasm(pre, dir + "/t.o", dir + "/t.dis"), af = disasm(pre, dir + "/a.o", dir + "/a.dis");
-  const std::vector<Insn>& emp = rf["fE"];
+  const std::vector<Insn>& emp = rf[under + "fE"];
   unsigned same = 0, alt = 0, bad = 0, rvOnly = 0, asOnly = 0, none = 0;
   std::map<Str, unsigned> missing;
   for (unsigned i = 0; i < count; i++) {
-    Str nm = "f" + std::to_string(i);
+    Str nm = cat({under, "f", std::to_string(i)});
     if (!rvOk[i]) {
       if (asOk[i])
         asOnly++, missing[lines[i].substr(0, lines[i].find(' '))]++;

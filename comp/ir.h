@@ -847,11 +847,12 @@ enum Feature : u64 {
   FT_FRINT = 1ull << 56,          // FRint
   FT_FIELD = 1ull << 57,          // a bit field of a word extracted and extended by one instruction
   FT_CARRY_SIGN = 1ull << 58,     // with FT_CARRY: LtC of signed pairs too (an overflow flag, or the target's own sequence)
-  FT_LAST = FT_CARRY_SIGN,
+  FT_ATOMIC_LIB = 1ull << 59,     // word atomics by calls of libatomic's functions; objects take the program's
+  FT_LAST = FT_ATOMIC_LIB,
 };
 // a fused multiply-add instruction for float type ty
 // atomic operations of words: the target's or its runtime helpers'
-inline bool hasAtomics(u64 features) { return (features & (FT_ATOMIC | FT_CAS | FT_ATOMIC_CALLS)) != 0; }
+inline bool hasAtomics(u64 features) { return (features & (FT_ATOMIC | FT_CAS | FT_ATOMIC_CALLS | FT_ATOMIC_LIB)) != 0; }
 inline bool hasFMA(u64 features, u8 ty) { return ty != IT_F128 && ((features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF))); }
 // FRound modes: toward zero, down, up, to nearest with halves away from
 // zero (C round), to nearest even (rint, nearbyint)
@@ -1203,7 +1204,8 @@ struct IRModule {
   bool tlsPtr = false;              // a variable's Op::Global is then its offset from what that returns
   Vec<i64> tlsAt;                   // and by global a thread-local variable's offset in the block
   i32 tlsDir = -1;                  // PE executables: the TLS directory, a global
-  i32 tlvSig = -1;                  // Mach-O: the signature of the descriptors' functions, tlsAt: the descriptors
+  bool tlsEach = false;             // each thread-local variable has a descriptor (tlsAt), tlsBlock's argument for its address
+  i32 tlvSig = -1;                  // Mach-O: the signature of the descriptors' functions, called in place of tlsBlock
   u32 trap = 0, trapBytes = 0;      // ObjTarget::trap
   bool pe = false, macho = false;   // Target::pe, macho
   bool libCalls = false;            // Target::libCalls
@@ -1217,9 +1219,9 @@ struct IRModule {
   bool emitEhFrame = false;         // emit standard ELF .eh_frame section in object files (C++ exceptions)
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool framePtr = false;            // Op::Fp reads the frame pointer (frame_pointer(), else 0)
+  u32 raOnStack = 0;                // the return address is these bytes below the stack arguments; 0: Op::RetAddr
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
-  u32 raOnStack = 0;                // the return address is these bytes below the stack arguments; 0: Op::RetAddr
   bool unrollKnown = false;         // only those of constant trip counts
   bool jitFast = false;             // fast JIT opt tier: SROA/CSE/inline/hoist/loads, skip heavy AOT passes
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)

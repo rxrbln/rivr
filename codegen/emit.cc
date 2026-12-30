@@ -1683,8 +1683,10 @@ static const auto& targetRegistry() {
 #endif
 #ifdef RIVR_BACKEND_BFIN
       {"bfin", "bfin", targetBFIN},
+      {"bfin-krnl", "bfin", targetBFINKrnl},
 #else
       {"bfin", "bfin", nullptr},
+      {"bfin-krnl", "bfin", nullptr},
 #endif
 #ifdef RIVR_BACKEND_BPF
       {"bpf", "bpf", targetBPF},

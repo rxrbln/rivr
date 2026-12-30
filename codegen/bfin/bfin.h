@@ -25,6 +25,7 @@ enum Reg : u32 {
   P5 = 13,
   SP = 14,
   FP = 15,
+  RETS = 16,  // the return address, only as assembler text overwrites it
 };
 constexpr u32 NFILE = 8;
 // DWARF numbers as GCC's for bfin-elf (Analog Devices' compiler writes no call frames)
@@ -87,7 +88,8 @@ inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 struct BFIN : Target {
   u32 ext = 0;
-  BFIN();
+  bool krnl;
+  BFIN(bool krnl = false);
   bool enableExt(ExtQuery q) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override;
@@ -104,6 +106,7 @@ struct BFIN : Target {
   u32 rematCost(const MInst& m) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
+  RuntimeHelpers helpers() override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;

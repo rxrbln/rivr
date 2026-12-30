@@ -406,8 +406,10 @@ fn bool krnl_ensure_shm() {
         return false;
     // User base + 512 KiB .. + 576 KiB: Rivr images end below +0x80000 and kMap starts at
     // +0x140000 (4 MiB VA windows) or +4 MiB, so the window must stay within that gap.
-    u64 va = KRNL_USER_BASE + 0x80000;
-    if (krnl_ring_call(KRNL_OP_SHM_MAP, sid as u32, va, KRNL_SHM_BYTES as u32, 0) != 0)
+    // Without address translation (base 0) the kernel says where it is.
+    u64 va = if (KRNL_USER_BASE != 0) KRNL_USER_BASE + 0x80000 else 0;
+    u64 out = if (KRNL_USER_BASE != 0) 0 else (&va) as usize as u64;
+    if (krnl_ring_call(KRNL_OP_SHM_MAP, sid as u32, va, KRNL_SHM_BYTES as u32, 0, 0, out) != 0)
         return false;
     g_krnl_shm_id = sid as u32;
     g_krnl_shm_buf = va as usize as *u8;

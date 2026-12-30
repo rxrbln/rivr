@@ -30,7 +30,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   bool isX64 = T.cc == CC_SYSV_X64 || T.cc == CC_MS_X64;
   bool isArm64 = T.cc == CC_AAPCS64;
   bool isRiscv = T.cc == CC_LP64D || T.cc == CC_ILP32D || T.cc == CC_ILP32F || T.cc == CC_ILP32;
-  bool isPpc = T.cc == CC_ELFV2 || T.cc == CC_PPC32, isM68k = T.cc == CC_M68K;
+  bool isPpc = T.cc == CC_ELFV2 || T.cc == CC_PPC32, isM68k = T.cc == CC_M68K, isBfin = T.cc == CC_BFIN;
+  const bool dataAddr = isM68k || isBfin;  // data and address registers of their own
 
   auto mapRegName = [&](std::string_view r, Loc rl) -> u32 {
     if (r.size() && r[0] == '%')
@@ -57,7 +58,11 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         rn = r.substr(0, r.size() - 1);
     }
     char buf[8];
-    if (isPpc && r == "sp")
+    if (isBfin && r.size() < sizeof buf) {
+      for (size_t k = 0; k < r.size(); k++)
+        buf[k] = (char)(r[k] >= 'A' && r[k] <= 'Z' ? r[k] + 32 : r[k]);
+      rn = std::string_view(buf, r.size());
+    } else if (isPpc && r == "sp")
       rn = "r1";
     else if (isPpc && r.size() >= 1 && r.size() < 5) {
       // 3 and fr1 are r3 and f1, v2 is vr2
@@ -174,6 +179,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
             } else if (isPpc && cs.size() == 3 && cs.substr(0, 2) == "cr" && cs[2] >= '2' && cs[2] <= '4') {
               cError(cl, "'%.*s' is not saved for the caller: use another field of the condition register", (int)cs.size(), cs.data());
             } else if (cs == "cc" || (isPpc && ((cs.size() == 3 && cs.substr(0, 2) == "cr" && cs[2] >= '0' && cs[2] < '8') || cs == "ctr" || cs == "xer" || cs == "ca")) ||
+                       (isBfin && nthName("CC ASTAT LC0 LC1 LT0 LT1 LB0 LB1 A0 A1 I0 I1 I2 I3 M0 M1 M2 M3 B0 B1 B2 B3 L0 L1 L2 L3", cs) >= 0) ||
                        (isX86 && (cs == "flags" || cs == "fpsr" || cs == "dirflag" || cs == "st" || cs.substr(0, 3) == "st("))) {
               // nothing is kept in these over the statement
               a->clobCC = true;
@@ -232,7 +238,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     for (u32 r : T.ri.order[RC_FP])
       if (T.ri.callerSaved.has(r))
         xmmPool.push(r);
-  } else if (isM68k) {
+  } else if (dataAddr) {
     // two of each class are the caller's, the function saves the others
     for (u32 r : T.ri.order[RC_INT])
       gpPool.push(r), qPool.push(r);
@@ -314,7 +320,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   auto constantOf = [&](Expr* e, i64& v) {
     if (!evalInt(e, v))
       return false;
-    if ((isPpc || isM68k) && e->ty->plain()->size() == 4 && (T.wordBits() == 32 || e->ty->plain()->sign))
+    if ((isPpc || isM68k || isBfin) && e->ty->plain()->size() == 4 && (T.wordBits() == 32 || e->ty->plain()->sign))
       v = (i32)v;
     return true;
   };
@@ -384,11 +390,11 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         hasXmm |= ch == 'w' || ch == 'x' || ch == 'y';
         hasMem |= ch == 'm' || ch == 'o' || ch == 'Q';
         hasImm |= constant && letterFits(ch == 'g' ? 'i' : ch, cv);
-      } else if (isPpc || isM68k || isRiscv) {
-        // PowerPC: d and f float, b not r0 (no operand is); m68k: d data, a address registers; RISC-V: A as m
-        op.isAddr |= isM68k && ch == 'a';
-        hasQ |= isM68k && ch == 'd';
-        hasReg |= ch == 'r' || ch == 'g' || (isM68k ? ch == 'a' || ch == 'd' : isPpc && ch == 'b');
+      } else if (isPpc || dataAddr || isRiscv) {
+        // PowerPC: d and f float, b not r0 (no operand is); m68k, Blackfin: d data, a address registers; RISC-V: A as m
+        op.isAddr |= dataAddr && ch == 'a';
+        hasQ |= dataAddr && ch == 'd';
+        hasReg |= ch == 'r' || ch == 'g' || (dataAddr ? ch == 'a' || ch == 'd' : isPpc && ch == 'b');
         hasXmm |= ch == 'f' || (isPpc && ch == 'd');
         hasMem |= ch == 'm' || ch == 'o' || ch == 'Q' || (isPpc && ch == 'Z') || (isRiscv && ch == 'A');
         hasImm |= constant && letterFits(ch == 'g' ? 'i' : ch, cv);
@@ -477,7 +483,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   };
 
   auto poolOf = [&](const ParsedOp& op) -> const Vec<u32>& {
-    if (isM68k && (op.isMem || op.isAddr))
+    if (dataAddr && (op.isMem || op.isAddr))
       return addrPool;
     return op.isXmm && !(isArm64 && op.isQ) ? xmmPool : op.isQ && qPool.n ? qPool
                                                                           : gpPool;
@@ -894,7 +900,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     // registers; those of a mnemonic (%U, %X, %I) its encoder reads
     if (r.mod == 'n' && p.isImm)
       r.imm = (i64)(0 - (u64)r.imm);
-    else if (r.mod && !isArm64 && !(p.isImm && r.mod == 'c') && !(isM68k && r.mod == 'b') && !(isRiscv && r.mod == 'z') && !(isPpc && (r.mod == 'U' || r.mod == 'X' || r.mod == 'I' || (r.mod == 'y' && p.isMem))))
+    else if (r.mod && !isArm64 && !(p.isImm && r.mod == 'c') && !(isM68k && r.mod == 'b') && !(isBfin && (r.mod == 'h' || r.mod == 'd')) && !(isRiscv && r.mod == 'z') && !(isPpc && (r.mod == 'U' || r.mod == 'X' || r.mod == 'I' || (r.mod == 'y' && p.isMem))))
       bad("unsupported operand modifier", s);
     return true;
   };
@@ -1013,6 +1019,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       text.line = line, text.mn = mn;
       text.args = std::move(argStrs);
       if (!(isArm64 ? asmA64(text) : isPpc ? asmPpc(text)
+                                 : isBfin  ? asmBfin(text)
                                  : isM68k  ? asmM68k(text)
                                            : isRiscv && asmRiscv(text)))
         bad("unsupported instruction", line);
@@ -1330,6 +1337,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         emitN(j, 4);
       } else if (isPpc)
         emitT(0x38000000u | r << 21 | j, 4);  // li
+      else if (isBfin)
+        emitT(0xE120u | r, 2), emitT(j, 2);  // Rn = j (X)
       else if (isM68k)
         j < 128 ? emitT(0x7000u | r << 9 | j, 2) : (emitT(0x203Cu | r << 9, 2), emitT(j, 4));  // moveq, move.l
       else
@@ -1340,13 +1349,16 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         emitB(0xE9), emitN(0, 4);
       else if (isPpc || isM68k)
         emitT(isPpc ? 0x48000000u : 0x60000000u, 4);  // b, bra.w
+      else if (isBfin)
+        emitT(0x2000, 2);  // JUMP.S
       else
         emit32(isArm64 ? 0x14000000u : 0x6Fu);
       jumpTo("..end", isX86 ? X86_REL32 : isArm64 ? A64_IMM26
                                       : isPpc     ? PPC_LI
                                       : isM68k    ? M68K_D16
+                                      : isBfin    ? BFIN_J12
                                                   : RV_J,
-             isM68k ? 2 : 4);
+             dataAddr ? 2 : 4);
     }
     locals.push(Label{"..end", code.n});
   }
@@ -1367,11 +1379,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     i64 d = (i64)locals[to].at - j.at;
     if (j.f == M68K_D8)
       d -= 1;
-    static const u8 bits[ASM_FIELDS] = {32, 28, 21, 16, 21, 21, 13, 26, 16, 16, 8};
-    const u32 align = j.f == X86_REL32 || j.f == A64_ADR ? 0 : j.f == M68K_D16 || j.f == M68K_D8 ? 1
-                                                                                                 : 3;
+    // the start and the end of a hardware loop lie ahead of the LSETUP
+    if (j.f == BFIN_LOOPEND)
+      d += 2;
+    static const u8 bits[ASM_FIELDS] = {32, 28, 21, 16, 21, 21, 13, 26, 16, 16, 8, 13, 25, 11, 6, 12};
+    const u32 align = j.f == X86_REL32 || j.f == A64_ADR ? 0 : j.f >= M68K_D16 ? 1
+                                                                               : 3;
     // the byte form of 0 and -1 are the longer forms
-    if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || (d & align) || (j.f == M68K_D8 && (d == 0 || d == -1)))
+    if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || (d & align) || (j.f == M68K_D8 && (d == 0 || d == -1)) || (j.f >= BFIN_LOOP && d < 4))
       bad("a jump out of range", j.line);
     u32 u = (u32)d, v = 0;
     switch (j.f) {
@@ -1386,10 +1401,15 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     case PPC_BD: v = u & 0xFFFC; break;
     case M68K_D16: v = u & 0xFFFF; break;
     case M68K_D8: v = u & 0xFF; break;
+    case BFIN_J12: v = u >> 1 & 0xFFF; break;
+    case BFIN_J24: v = (u >> 17 & 0xFF) | (u >> 1 & 0xFFFF) << 16; break;
+    case BFIN_B10:
+    case BFIN_LOOPEND: v = u >> 1 & 0x3FF; break;
+    case BFIN_LOOP: v = u >> 1 & 0xF; break;
     case ASM_FIELDS: break;
     }
-    const u32 n = j.f == M68K_D16 ? 2 : j.f == M68K_D8 ? 1
-                                                       : 4;
+    const u32 n = j.f < M68K_D16 || j.f == BFIN_J24 ? 4 : j.f == M68K_D8 ? 1
+                                                                         : 2;
     const bool big = T.bigEndian && (isPpc || isM68k);
     for (u32 k = 0; k < n; k++)
       code[j.at + k].val |= (u8)(v >> 8 * (big ? n - 1 - k : k));

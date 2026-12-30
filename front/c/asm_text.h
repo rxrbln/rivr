@@ -55,6 +55,11 @@ enum AsmField : u8 { X86_REL32,
                      PPC_BD,
                      M68K_D16,
                      M68K_D8,
+                     BFIN_J12,
+                     BFIN_J24,
+                     BFIN_B10,
+                     BFIN_LOOP,
+                     BFIN_LOOPEND,
                      ASM_FIELDS };
 
 // the place of s in a list of names separated by spaces, -1 if it is not there
@@ -153,6 +158,7 @@ protected:
 
 // encode the line; false: no instruction of that name
 bool asmA64(AsmText& t);
+bool asmBfin(AsmText& t);
 bool asmPpc(AsmText& t);
 bool asmM68k(AsmText& t);
 bool asmRiscv(AsmText& t);

@@ -312,8 +312,11 @@ struct ObjTarget {
   u32 elfTlsWord = 0;                // of a thread-local variable: its offset in the block (0: none for debug sections)
   i64 elfTlsBias = 0;                // that the relocation takes from it
   const char* codeMap = nullptr;     // a mapping symbol at the text start (ARM: $a, AAELF 5.5.5)
-  bool elfRel = false;               // objects carry REL relocations, the addends in the fields (i386, ARM)
-  bool relaInField = false;          // RELA ones too, zero in the entries (SH)
+  // Reloc kinds (bits) that static programs keep, with the data's address words, for a loader that moves them
+  // (krnl without address translation); 0: none
+  u32 keepRelocs = 0;
+  bool elfRel = false;       // objects carry REL relocations, the addends in the fields (i386, ARM)
+  bool relaInField = false;  // RELA ones too, zero in the entries (SH)
   // a relocation of type at p with the addend there: its addend into the field (default: the size bytes)
   virtual void relAddend(u32 type, u8* p, i64 addend, u32 size) { setN(p, (u64)addend, size, bigEndian); }
   // function values are descriptors (entry, gp), in data by elfFptrWord

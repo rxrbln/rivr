@@ -2902,7 +2902,7 @@ struct CParser : ConstHooks {
     return atomBits(atomCall(BI_ATOMIC_LOAD, r, retype(p, types.ptr(r)), num(mo, types.ti32, l), nullptr, l), t);
   }
   Expr* atomStore(Expr* p, Type* t, Expr* v, MemOrder mo, const Loc& l) {
-    Type* r = t->isFloat() && (t->size() > T.wordBits() / 8 || (T.features & FT_ATOMIC_CALLS)) ? atomRep(t) : t;
+    Type* r = t->isFloat() && (t->size() > T.wordBits() / 8 || (T.features & (FT_ATOMIC_CALLS | FT_ATOMIC_LIB))) ? atomRep(t) : t;
     return atomCall(BI_ATOMIC_STORE, types.tvoid, retype(p, types.ptr(r)), atomBits(v, r), num(mo, types.ti32, l), l);
   }
   Expr* atomicAssign(Expr* l, Expr* r, const Loc& at_) {

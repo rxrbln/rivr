@@ -1,7 +1,8 @@
 #!/bin/sh
 # rivr - functions in sections of their own leave the others where the
 # emitter placed them for their loops; -g of initializers evaluated at
-# compile time, whose bodies and objects are gone; _start only with a main
+# compile time, whose bodies and objects are gone; _start only with a main;
+# the relocations a program for krnl on Blackfin keeps
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
@@ -114,5 +115,23 @@ if [ "$(nm "$d/s.o" | grep -c _start)" != 0 ]; then
 	echo "FAIL sections: _start in an object that only declares main"
 	fails=1
 fi
+cat > "$d/k.c" <<'C'
+int data[4] = {1, 2, 3, 4};
+static const char* const names[] = {"one", "two"};
+static int one(void) { return 1; }
+int (*volatile fn)(void) = one;
+int* volatile at = &data[2];
+int main(int c, char** v) { return fn() + *at + names[c & 1][0]; }
+C
+# each names the section of its target, with -g, too
+want=".data .data .data.rel.ro .rodata .rodata .text .data "
+for g in "" -g; do
+	"${RIVR:-build/rivr}" -O2 $g --target bfin-krnl "$d/k.c" -o "$d/k"
+	got=$(llvm-readelf -r "$d/k" | sed -n 's/^0.* \(\.[a-z.]*\) + .*/\1/p' | tr '\n' ' ')
+	if [ "$got" != "$want" ]; then
+		echo "FAIL sections bfin-krnl $g: relocations against $got"
+		fails=1
+	fi
+done
 [ $fails = 0 ] && echo "sections passed"
 exit $fails

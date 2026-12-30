@@ -497,6 +497,39 @@ Layout layoutFile(const Obj& o, u64 base, u64 page) {
 
 }  // namespace
 
+// The places of a program that hold parts of its own addresses, against the symbols of the sections with
+// their targets, as a linker keeps them (ld -q)
+static void addressRelocs(ElfFile& e, const Obj& o, ObjTarget& T, const Layout& L, u32 textIdx, Out& out) {
+  const u32 sections = e.secs.n;
+  Vec<u32> syms;
+  for (u32 i = textIdx; i < sections; i++)
+    syms.push(e.local("", STT_SECTION, i, e.secs[i].addr, 0));
+  auto add = [&](u64 at, u32 type, u64 S, i64 addend) {
+    u32 i = sections - 1;
+    while (i > textIdx && e.secs[i].addr > S)
+      i--;
+    out.word(at);
+    out.word(T.elfRelInfo(syms[i - textIdx], type));
+    out.word(S + addend - e.secs[i].addr);
+  };
+  Vec<ElfReloc> rs;
+  for (const Reloc& r : o.relocs) {
+    u64 S = symAddr(o, L, r.skind, r.sym);
+    if (!(T.keepRelocs >> r.kind & 1) || !S || (r.skind == RS_DATA && o.dataTls[r.sym]))
+      continue;
+    rs.clear();
+    T.elfRelocs(r, rs);
+    for (const ElfReloc& x : rs)
+      add(L.textVA + x.off, x.type, S, r.addend + x.addend);
+  }
+  for (const DataReloc& r : o.dataRelocs)
+    if (u64 S = symAddr(o, L, r.skind, r.sym))
+      add((r.sect == Global::RELRO ? L.relroVA : L.dataVA) + r.off, T.elfAbsWord, S, r.addend);
+  Sec& s = e.secs[e.section(".rela.text", SHT_RELA, SHF_INFO_LINK, 0, out.b.n, out.is64 ? 8 : 4, &out.b)];
+  s.info = textIdx;
+  s.entsize = out.is64 ? 24 : 12;
+}
+
 void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
   ElfFile e(T);
   FileOffs fo = fileOffs(o);
@@ -514,6 +547,9 @@ void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
 
   u32 secIdx[Global::NONE] = {};  // by Global::Sect
   u32 textIdx = e.addCoreSections(o, L, 64, secIdx, 0, textOff, roOff, dataOff);
+  Out moved{Vec<u8>(), T.bigEndian, T.elf64()};
+  if (T.keepRelocs)
+    addressRelocs(e, o, T, L, textIdx, moved);
   for (DebugSection& d : dbg)
     e.section(d.name, SHT_PROGBITS, 0, 0, d.data.n, 1, &d.data);
   addSymbols(e, o, textIdx, secIdx, L.textVA, L, STB_GLOBAL);

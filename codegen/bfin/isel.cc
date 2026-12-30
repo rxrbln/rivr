@@ -37,6 +37,7 @@ struct Sel : ISel {
     switch (x->op) {
     case ::Op::Slot:
     case ::Op::VaStack:
+    case ::Op::Alloca:
     case ::Op::Global:
     case ::Op::Func:
     case ::Op::Add:
@@ -132,8 +133,8 @@ struct Sel : ISel {
 
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
 
-  void entry() override { stdEntry(P_ENTRY); }
   void selRetAddr(u32 d) override { putI(P_MV, d, RETS); }
+  void entry() override { stdEntry(P_ENTRY); }
   void selMov(u32 d, u32 s, u8) override { putI(P_MV, d, s); }
 
   void emitJump(u32 b) {
@@ -917,8 +918,24 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Sp:
-      putI(P_MV, v(i), SP);
+    case ::Op::StackSave: putI(P_MV, v(i), SP); break;
+    case ::Op::StackRestore: putI(P_MV, SP, toP(a)).flags |= MF_SIDE; break;
+    case ::Op::Alloca: {
+      // above the outgoing arguments
+      const i32 out = (i32)alignUp((i64)std::max(mf.outArgs, 12u), 4);
+      u32 at = newV(RC_INT), low = newV(RC_INT), up = newV(RC_INT), down = newV(RC_INT);
+      putI(P_MV, at, SP);
+      putR(SUB, low, at, toR(a));
+      putU(LI, up, out);
+      putR(ADD, low, low, up);
+      putI(SHRLI, low, low, 4);
+      putI(SHLI, low, low, 4);
+      putU(LI, down, -out);
+      putR(ADD, at, low, down);
+      putI(P_MV, SP, at).flags |= MF_SIDE;
+      putI(P_MV, v(i), low);
       break;
+    }
     case ::Op::DbgValue:
       dbg(i);
       break;

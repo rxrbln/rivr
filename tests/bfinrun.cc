@@ -702,6 +702,12 @@ struct Cpu {
         d = (uint32_t)((int32_t)s >> (n == 32 ? 31 : 64 - n));
       return;
     }
+    // dsp32shift (0xC600) ONES of a Dreg (sopcde 6, sop 3) into a low half
+    if (hw1 == 0xC606 && (hw0 & 0xF1F8) == 0xC000) {
+      uint32_t& d = R[(hw0 >> 9) & 7];
+      d = (d & 0xFFFF0000u) | (uint32_t)__builtin_popcount(R[hw0 & 7]);
+      return;
+    }
     // dsp32shift (0xC600) SIGNBITS of a Dreg (sopcde 5, sop 0) into a low half
     if (hw1 == 0xC605 && !(hw0 & 0xF1F8)) {
       uint32_t s = R[hw0 & 7], n = 0;
@@ -882,8 +888,8 @@ struct Cpu {
     uint32_t top4 = op >> 12;
     switch (top4) {
     case 0: {
-      if (op == 0x0000)
-        return;  // NOP
+      if (op == 0x0000 || op == 0x0023 || op == 0x0024)  // NOP, CSYNC, SSYNC
+        return;                                          // NOP
       if (op == 0x0010) {
         nextPC = RETS;
         return;  // RTS
@@ -905,6 +911,12 @@ struct Cpu {
         }
         halted = true;
         exitCode = 127;
+        return;
+      }
+      if ((op & 0xFFF8) == 0x00B0) {  // TESTSET (Preg)
+        const uint32_t at = P[op & 7], was = mem.r8(at);
+        CC = !was;
+        mem.w8(at, (uint8_t)(was | 0x80));
         return;
       }
       // PushPopReg (0x0100..0x017F)
@@ -938,30 +950,30 @@ struct Cpu {
       }
       // PushPopMultiple (0x0400..0x05FF)
       if ((op & 0xFE00) == 0x0400) {
-        uint32_t W = (op >> 8) & 1;
-        uint32_t D = (op >> 7) & 1;
-        uint32_t Pf = (op >> 6) & 1;
+        uint32_t D = (op >> 8) & 1;
+        uint32_t Pf = (op >> 7) & 1;
+        uint32_t W = (op >> 6) & 1;
         uint32_t dr = (op >> 3) & 7;
         uint32_t pr = op & 7;
         if (W) {
           if (D)
-            for (int r = 7; r >= (int)dr; r--) {
+            for (uint32_t r = dr; r <= 7; r++) {
               P[SPR] -= 4;
               mem.w32(P[SPR], R[r]);
             }
           if (Pf)
-            for (int p = 5; p >= (int)pr; p--) {
+            for (uint32_t p = pr; p <= 5; p++) {
               P[SPR] -= 4;
               mem.w32(P[SPR], P[p]);
             }
         } else {
           if (Pf)
-            for (uint32_t p = pr; p <= 5; p++) {
+            for (int p = 5; p >= (int)pr; p--) {
               P[p] = mem.r32(P[SPR]);
               P[SPR] += 4;
             }
           if (D)
-            for (uint32_t r = dr; r <= 7; r++) {
+            for (int r = 7; r >= (int)dr; r--) {
               R[r] = mem.r32(P[SPR]);
               P[SPR] += 4;
             }
@@ -1115,6 +1127,10 @@ struct Cpu {
       uint32_t sz = (op >> 10) & 3;
       uint32_t W = (op >> 9) & 1;
       uint32_t aop = (op >> 7) & 3;
+      if ((op & 0xFFF0) == 0x9E60) {  // Ireg += Mreg without a circular buffer
+        I[op & 3] += M[(op >> 2) & 3];
+        return;
+      }
       // DspLdSt Dreg = [Ireg], [Ireg++], [Ireg--] (m 0: the whole word); in a
       // bundle of DISALGNEXCPT or SAA a misaligned address rounds down
       if (sz == 3 && !W && aop < 3 && !(op & 0x60)) {

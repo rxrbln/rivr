@@ -1476,22 +1476,23 @@ static void callTls(IRModule& M, IRFunc* f, Inst** vars, u32 n) {
       k = j;
       break;
     }
-  Inst* desc = M.tlsDesc < 0 && M.tlvSig < 0 ? nullptr : f->emitAt(at, k++, Op::Global);
+  Inst* desc = M.tlsDesc < 0 && !M.tlsEach ? nullptr : f->emitAt(at, k++, Op::Global);
   Inst* block = nullptr;
-  if (M.tlvSig >= 0) {
+  if (M.tlsEach) {
     while (!*vars)
       vars++, n--;
     desc->imm = M.tlsAt[(u32)(*vars)->imm];
+  } else if (desc)
+    desc->imm = M.tlsDesc;
+  if (M.tlvSig >= 0) {
     Inst* fn = f->emitAt(at, k++, Op::Load, IT_W, IRFunc::zeroLoc, desc);
     fn->size = (u8)(M.ptrBits / 8);
     block = f->emitAt(at, k++, Op::CallInd, IT_W, IRFunc::zeroLoc, fn);
     addArg(block, desc);
     block->imm = M.tlvSig;
   } else {
-    if (desc)
-      desc->imm = M.tlsDesc;
     const IRFunc& get = *M.funcs[(u32)M.tlsBlock];
-    if (get.blocks.n == 1) {  // a few instructions, in place of a call
+    if (get.blocks.n == 1 && !M.tlsEach) {  // a few instructions, in place of a call
       Vec<Inst*> map;
       map.resize(get.nextId);
       for (Inst* x : get.blocks[0]->insts) {
@@ -1518,8 +1519,8 @@ static void callTls(IRModule& M, IRFunc* f, Inst** vars, u32 n) {
     Inst* i = vars[v];
     if (!i)
       continue;
-    i64 off = M.tlvSig >= 0 ? 0 : M.tlsPtr ? i->imm
-                                           : M.tlsAt[(u32)i->imm];
+    i64 off = M.tlsEach ? 0 : M.tlsPtr ? i->imm
+                                       : M.tlsAt[(u32)i->imm];
     if (!off && !M.tlsPtr) {
       replaceAllUses(i, block);
       killInst(i);
@@ -1544,7 +1545,7 @@ RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
   if (!vars.n)
     return;
   ensureDominators(f);
-  if (M.tlvSig < 0)
+  if (!M.tlsEach)
     return callTls(M, f, vars.p, vars.n);
   std::stable_sort(vars.p, vars.p + vars.n, [](const Inst* a, const Inst* b) { return a->imm < b->imm; });
   for (u32 k = 0, e; k < vars.n; k = e) {
@@ -1555,7 +1556,7 @@ RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
 }
 
 static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
-  if (M.tlsBlock >= 0 || M.tlvSig >= 0)
+  if (M.tlsBlock >= 0 || M.tlsEach)
     lowerTls(M, f);
   expand(M, f);
   tidyExpanded(M, f, optLevel);
@@ -1903,9 +1904,9 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
       if (gi >= 0)
         use((u32)gi);
   o.emitEhFrame = M.emitEhFrame;
+  o.funcSections = opt.funcSections, o.dataSections = opt.dataSections;
   while (work.n) {
     const Global& g = M.globals[work.back()];
-  o.funcSections = opt.funcSections, o.dataSections = opt.dataSections;
     work.pop();
     for (const GlobalRef& r : g.refs)
       if (!r.func)
@@ -2505,6 +2506,7 @@ RIVR_NOINLINE static void tlvDescriptors(IRModule& M) {
   for (u32 v = 0, n = M.globals.n; v < n; v++) {
     if (!M.globals[v].tls)
       continue;
+    M.tlsEach = true;
     if (M.tlvSig < 0) {
       M.tlvSig = (i32)M.sigs.n;
       IRFunc sig;
@@ -2527,6 +2529,84 @@ RIVR_NOINLINE static void tlvDescriptors(IRModule& M) {
     }
     M.globals.push(std::move(d));
   }
+}
+
+// GCC's emulation of thread-local variables: the description __emutls_v.NAME of
+// each (its bytes and alignment, a word of the runtime's, the template or null)
+RIVR_NOINLINE static void emulatedTls(IRModule& M) {
+  const u32 W = M.ptrBits / 8;
+  M.tlsEach = true;
+  M.tlsAt.assign(M.globals.n, 0);
+  for (u32 v = 0, n = M.globals.n; v < n; v++) {
+    const Global& g = M.globals[v];
+    if (!g.tls)
+      continue;
+    M.tlsAt[v] = M.globals.n;
+    Global d, init;
+    auto named = [&](const char* pre) {
+      StrBuf s;
+      return s.put(pre).put(S(g.name)).intern();
+    };
+    d.name = named("__emutls_v.");
+    d.exported = g.exported, d.weak = g.weak, d.keep = g.keep, d.hidden = g.hidden, d.undef = g.undef;
+    d.align = W;
+    d.size = 4 * W;
+    d.sect = g.undef ? Global::NONE : Global::DATA;
+    if (!g.undef) {
+      d.section = named(".data.__emutls_v.");
+      for (u64 w : {g.size, (u64)g.align, (u64)0, (u64)0})
+        putN(d.data, w, W, M.bigEndian);
+      if (g.data.n) {
+        d.refs.push(GlobalRef{3 * W, false, M.globals.n + 1, 0});
+        init.name = named("__emutls_t.");
+        init.sect = g.refs.n ? Global::RELRO : Global::RODATA;
+        init.align = g.align;
+        init.size = g.size;
+        appendBytes(init.data, g.data);
+        init.data.resize((u32)g.size);
+        for (const GlobalRef& r : g.refs)
+          init.refs.push(r);
+      }
+    }
+    M.globals.push(std::move(d));
+    if (init.size)
+      M.globals.push(std::move(init));
+  }
+  for (IRFunc* f : M.funcs)  // the runtime's own object
+    if (std::string_view(S(f->name)) == "__emutls_get_address" && f->blocks.n)
+      M.tlsBlock = (i32)f->index;
+  if (M.tlsBlock < 0) {
+    IRFunc* f = cFunction(M, "__emutls_get_address", 1, IT_W);
+    f->isConst = f->nothrow = true;
+    M.tlsBlock = (i32)f->index;
+  }
+}
+
+static bool isBuiltin(const IRFunc* f) {
+  return f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>";
+}
+
+// FT_ATOMIC_LIB: objects call the functions of the program or its libraries, this
+// one's own where it has them; the bodies here are for programs linked by rivr
+RIVR_NOINLINE static void atomicsOutside(IRModule& M) {
+  Vec<u32> to;
+  for (IRFunc* f : M.funcs)
+    to.push(f->index);
+  for (IRFunc* f : M.funcs) {
+    if (!isBuiltin(f) || std::string_view(S(f->name)).substr(0, 9) != "__atomic_")
+      continue;
+    f->blocks.clear();
+    for (IRFunc* g : M.funcs)
+      if (g != f && g->name == f->name && g->blocks.n)
+        to[f->index] = g->index;
+    if (to[f->index] != f->index)
+      f->name = strtab.internf("%s.builtin", S(f->name));
+  }
+  for (IRFunc* f : M.funcs)
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        if (i->op == Op::Call)
+          i->imm = to[(u32)i->imm];
 }
 
 static bool hasTls(const IRModule& M) {
@@ -2872,12 +2952,16 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     bool libc = opt.libc && !T.pe && !(T.macho && T.jit);
     wrapMain(M, libc, libc && opt.dynamic && opt.startStub);
   }
+  if (opt.object && (features & FT_ATOMIC_LIB))
+    atomicsOutside(M);
   if (T.macho && T.ptrBits() == 32 && opt.object && hasTls(M))
     fatal("thread-local variables in objects are not supported on target '%s'", T.name);
   if (T.jit || (T.pe && !opt.object) || (T.macho && T.ptrBits() == 32))
     layoutTls(M, lib, T.jit);
   else if (T.macho)
     tlvDescriptors(M);
+  else if (T.emuTls && hasTls(M))
+    emulatedTls(M);
   else if (T.tls.any() && hasTls(M)) {
     if ((M.tlsPtr = T.tls.get != nullptr))
       M.tlsBlock = (i32)helperFunc(M, "__rv_tp");
@@ -3032,7 +3116,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   callIslands(T, o, true);
   T.finishText(o);
   // the block has them, the image none of its own
-  if (T.jit || (T.pe && !opt.object) || (T.macho && T.ptrBits() == 32))
+  if (T.jit || (T.pe && !opt.object) || (T.macho && T.ptrBits() == 32) || T.emuTls)
     for (Global& g : M.globals)
       if (g.tls) {
         g.tls = g.exported = g.keep = false;
