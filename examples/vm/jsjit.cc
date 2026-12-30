@@ -649,6 +649,7 @@ struct JSString {
 };
 static_assert(std::is_standard_layout_v<JSString>, "JSString must be standard layout");
 static_assert(sizeof(JSString) == 48, "JSString must stay 48 bytes");
+using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false>;
 static inline u32 jsStrHash(JSString* s) {
   if (__builtin_expect(!(s->flags & STR_HAS_HASH), 0)) {
     s->hash = vmHashBytes(s->data ? s->data : "", s->len);
@@ -1013,6 +1014,8 @@ struct JSProto {
   bool jitFastFixed = false;
   bool jitCanAlloc = true;
   bool sawStrAdd = false;
+  bool hasUnpinnedVals = false;
+  bool inRootProtos = false;
   u8 jitTier = 0;
   u8 icRecompiles = 0;
   u16 icMisses = 0;
@@ -1691,7 +1694,7 @@ struct JSRuntime {
   ObjSlabPool objPool;
   ArraySlabPool arrPool;
   VmSlabPool<JSTypedArray, 1024> taPool;
-  VmSlabPool<JSString, 2048> strPool;
+  StrSlabPool strPool;
   SmallStrBufPool smallStrPool;
   SmallArrDataPool arrDataPool;
   ClosureSlabPool clPool;
@@ -1793,6 +1796,7 @@ struct JSRuntime {
   JSArray* arrBumpStart = nullptr;
   JSString* strBump = nullptr;
   JSString* strEnd = nullptr;
+  JSString* strBumpStart = nullptr;
   Upval* uvBump = nullptr;
   Upval* uvEnd = nullptr;
   Upval* uvBumpStart = nullptr;
@@ -1806,6 +1810,13 @@ struct JSRuntime {
   std::vector<Upval*> gcUvQ;
   bool gcMarking = false;
   std::vector<std::unique_ptr<JSProto>> protos;
+  std::vector<JSProto*> rootProtos;
+  inline void noteRootProto(JSProto* p) {
+    if (p && !p->inRootProtos) {
+      p->inRootProtos = true;
+      rootProtos.push_back(p);
+    }
+  }
   JitCodeCache jitCache;
   VmAsyncJit asyncJit;
   std::atomic<u64> asyncSubmitted{0};
@@ -2602,6 +2613,7 @@ struct JSRuntime {
         if ((c[i].flags & GC_LIVE) && c[i].data && !c[i].backing && !c[i].bufferObj)
           std::free(c[i].data);
     });
+    StrSlabPool::syncBump(strBumpStart, strBump);
     strPool.forEachChunk([this](JSString* c, size_t n) {
       for (size_t i = 0; i < n; i++)
         if (c[i].flags & GC_LIVE)
@@ -2840,6 +2852,7 @@ struct JSRuntime {
                         if (next)
                           gcMarkQ.push_back(next);
                         next = ch;
+                        __builtin_prefetch(ch->inlineSlots, 0, 1);
                       } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & (GC_MARK | GC_PIN)), 0)) {
                         cpr->flags |= GC_MARK;
                         ObjSlabPool::markChunk(cpr);
@@ -2847,7 +2860,9 @@ struct JSRuntime {
                       }
                     }
                   } else if (tag == TAG_STR) {
-                    asPtr<JSString>(v)->flags |= GC_MARK;
+                    JSString* cs = asPtr<JSString>(v);
+                    cs->flags |= GC_MARK;
+                    StrSlabPool::markChunk(cs);
                   } else if (tag == TAG_ARR) {
                     JSArray* ca = asPtr<JSArray>(v);
                     if (!(ca->flags & GC_MARK)) {
@@ -2911,7 +2926,9 @@ struct JSRuntime {
                   }
                 }
               } else if (tag == TAG_STR) {
-                asPtr<JSString>(v)->flags |= GC_MARK;
+                JSString* cs = asPtr<JSString>(v);
+                cs->flags |= GC_MARK;
+                StrSlabPool::markChunk(cs);
               } else if (tag == TAG_ARR) {
                 JSArray* ca = asPtr<JSArray>(v);
                 if (!(ca->flags & GC_MARK)) {
@@ -2979,7 +2996,9 @@ struct JSRuntime {
               gcMarkQ.push_back(ch);
             }
           } else if (tag == TAG_STR) {
-            asPtr<JSString>(v)->flags |= GC_MARK;
+            JSString* cs = asPtr<JSString>(v);
+            cs->flags |= GC_MARK;
+            StrSlabPool::markChunk(cs);
           } else if (tag == TAG_FUNC) {
             JSClosure* cc = asPtr<JSClosure>(v);
             if (!(cc->flags & GC_MARK)) {
@@ -3033,8 +3052,10 @@ struct JSRuntime {
       markObj(t->bufferObj);
   }
   void markStr(JSString* s) {
-    if (s)
+    if (s) {
       s->flags |= GC_MARK;
+      StrSlabPool::markChunk(s);
+    }
   }
   void markUpval(Upval* u) {
     if (!u || (u->flags & GC_MARK))
@@ -3220,16 +3241,18 @@ struct JSRuntime {
           markVal(a);
       }
     }
-    for (auto& p : protos) {
+    for (JSProto* p : rootProtos) {
       if (p->singleClosure)
         markClosure(p->singleClosure);
-      for (JSVal v : p->vals)
-        markVal(v);
+      if (p->hasUnpinnedVals)
+        for (JSVal v : p->vals)
+          markVal(v);
       for (const PropIC& ic : p->propICs)
         for (u8 i = 0; i < ic.count; i++) {
           if (ic.entries[i].proto)
             markObj(ic.entries[i].proto);
-          markVal(ic.entries[i].cachedVal);
+          if (isHeapVal(ic.entries[i].cachedVal))
+            markVal(ic.entries[i].cachedVal);
         }
       for (const CallIC& ic : p->callICs)
         for (u8 i = 0; i < ic.count; i++)
@@ -3390,18 +3413,18 @@ struct JSRuntime {
     }
     if (taPool.live)
       taPool.sweep(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSTypedArray& t) { finalizeTa(t); });
-    strBump = strEnd = nullptr;
+    StrSlabPool::syncBump(strBumpStart, strBump);
+    strBump = strEnd = strBumpStart = nullptr;
     if (!strPool.chunks.empty()) {
       strPool.sweepBumpable(
           GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
           [&](JSString& s) { finalizeStr(s); },
-          [](const JSString& s) {
-            if ((s.flags & (GC_LIVE | GC_MARK | GC_PIN | STR_BUF)) == (GC_LIVE | STR_BUF) && s.data)
-              __builtin_prefetch(s.data - offsetof(StrChunk, buf), 1, 0);
+          [](const JSString& s, u32 fl) {
+            return (fl & (GC_PIN | STR_BUF | STR_HAS_U16)) != 0 || (s.data && s.data != s.inlineBuf);
           });
       if (!strPool.emptyChunks.empty()) {
         JSString* mem = strPool.allocChunk();
-        strBump = mem;
+        strBump = strBumpStart = mem;
         strEnd = mem + strPool.chunkSize();
         allocSinceGC += strPool.chunkSize();
       }
@@ -3989,12 +4012,13 @@ struct JSRuntime {
     t->flags |= TA_BUFFER;
     return t;
   }
-  void refillStrBump() {
+  [[gnu::noinline, gnu::cold]] void refillStrBump() {
+    StrSlabPool::syncBump(strBumpStart, strBump);
     maybeGC();
     if (strBump < strEnd)
       return;
     JSString* mem = strPool.allocChunk();
-    strBump = mem;
+    strBump = strBumpStart = mem;
     strEnd = mem + strPool.chunkSize();
     allocSinceGC += strPool.chunkSize();
   }
@@ -4003,7 +4027,7 @@ struct JSRuntime {
       return strBump++;
     if (strPool.freeList) {
       allocSinceGC++;
-      return strPool.alloc();
+      return strPool.popFree();
     }
     refillStrBump();
     return strBump++;
@@ -4063,6 +4087,8 @@ struct JSRuntime {
     s->len = len;
     s->hash = h;
     s->flags = GC_LIVE | STR_HAS_HASH | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
+    if (pin || len > STR_INLINE_MAX)
+      StrSlabPool::markDirty(s);
     if (!isAsc)
       hasNonAsciiStr = true;
     s->cachedPid = ~0u;
@@ -4091,6 +4117,8 @@ struct JSRuntime {
       s->len = len;
       s->hash = 0;
       s->flags = GC_LIVE | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
+      if (pin)
+        StrSlabPool::markDirty(s);
       if (!isAsc)
         hasNonAsciiStr = true;
       s->cachedPid = ~0u;
@@ -4134,6 +4162,7 @@ struct JSRuntime {
     s->len = len;
     s->hash = 0;
     s->flags = GC_LIVE | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
+    StrSlabPool::markDirty(s);
     if (!isAsc)
       hasNonAsciiStr = true;
     s->cachedPid = ~0u;
@@ -4148,7 +4177,7 @@ struct JSRuntime {
         return strBump++;
       if (strPool.freeList) {
         allocSinceGC++;
-        return strPool.alloc();
+        return strPool.popFree();
       }
       JSVal roots[2] = {rootA, rootB};
       GcFrame gf{gcTop, roots, 2};
@@ -4199,6 +4228,7 @@ struct JSRuntime {
         r->len = (u32)tot;
         r->hash = 0;
         r->flags = GC_LIVE | STR_BUF | STR_BUF_TAIL | (isAsc ? STR_ASCII : 0u);
+        StrSlabPool::markDirty(r);
         if (!isAsc)
           hasNonAsciiStr = true;
         r->cachedPid = ~0u;
@@ -4249,6 +4279,7 @@ struct JSRuntime {
     r->len = (u32)tot;
     r->hash = 0;
     r->flags = GC_LIVE | STR_BUF | STR_BUF_TAIL | (isAsc ? STR_ASCII : 0u);
+    StrSlabPool::markDirty(r);
     if (!isAsc)
       hasNonAsciiStr = true;
     r->cachedPid = ~0u;
@@ -4335,6 +4366,7 @@ struct JSRuntime {
       p->closureCount++;
       if (p->closureCount == 1) {
         p->singleClosure = cl;
+        noteRootProto(p);
       } else if (p->singleClosure) {
         JSClosure* prevSingle = p->singleClosure;
         p->singleClosure = nullptr;
@@ -4420,6 +4452,8 @@ struct JSRuntime {
     e.proto = proto;
     e.epoch = ep;
     e.cachedVal = val;
+    if (ic->owner)
+      noteRootProto(ic->owner);
     markIcStale(ic);
     return true;
   }
@@ -4444,6 +4478,8 @@ struct JSRuntime {
     e.proto = proto;
     e.epoch = ep;
     e.cachedVal = fn;
+    if (ic->owner)
+      noteRootProto(ic->owner);
     markIcStale(ic);
     return true;
   }
@@ -4477,7 +4513,7 @@ struct JSRuntime {
     else if (ic->kind != k)
       ic->kind = IC_MEGA;
   }
-  static bool recCall(CallIC* ic, JSVal callee) {
+  bool recCall(CallIC* ic, JSVal callee) {
     if (!ic || ic->mega || !isTag(callee, TAG_FUNC))
       return false;
     JSClosure* cl = asPtr<JSClosure>(callee);
@@ -4497,6 +4533,8 @@ struct JSRuntime {
       return true;
     }
     ic->targets[ic->count++] = callee;
+    if (ic->owner)
+      noteRootProto(ic->owner);
     markIcStale(ic);
     return true;
   }
@@ -31289,6 +31327,7 @@ static JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
       r->len = (u32)tot;
       r->hash = 0;
       r->flags = GC_LIVE | STR_BUF | (isAsc ? STR_ASCII : 0u);
+      StrSlabPool::markDirty(r);
       if (!isAsc)
         rt->hasNonAsciiStr = true;
       r->cachedPid = ~0u;
@@ -31885,7 +31924,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uint64_t ar
       return p->jitEntry(rt, cl, thisVal, args, (u32)argc);
     }
   }
-  JSRuntime::recCall(ic, callee);
+  rt->recCall(ic, callee);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
   return rt->call(callee, thisVal, args, (u32)argc);
@@ -31905,13 +31944,13 @@ static JSVal js_call_apply_args(JSRuntime* rt, JSVal callee, JSVal tv, JSVal thi
 }
 static JSVal js_call_apply_args_jit(JSRuntime* rt, JSVal* info, JSClosure* curCl,
                                     const JSVal* origArgs, uint64_t origArgc, CallIC* ic) {
-  JSRuntime::recCall(ic, info[0]);
+  rt->recCall(ic, info[0]);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
   return js_call_apply_args(rt, info[0], info[1], info[2], curCl, origArgs, origArgc);
 }
 static JSVal js_construct(JSRuntime* rt, JSVal ctor, uint64_t argc, JSVal* args, CallIC* ic) {
-  JSRuntime::recCall(ic, ctor);
+  rt->recCall(ic, ctor);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
   return rt->construct(ctor, args, (u32)argc);
@@ -35080,6 +35119,12 @@ struct Compiler {
   }
   u32 emitVal(JSVal v) {
     fc->proto->vals.push_back(v);
+    if (isHeapVal(v) && !(isTag(v, TAG_STR) && (asPtr<JSString>(v)->flags & GC_PIN)) &&
+        !(isBigIntPtr(v) && (asBigIntPtr(v)->flags & GC_PIN)) &&
+        !(isTag(v, TAG_ARR) && (asPtr<JSArray>(v)->flags & GC_PIN))) {
+      fc->proto->hasUnpinnedVals = true;
+      rt.noteRootProto(fc->proto);
+    }
     return emit(BcOp::PushVal, (u32)fc->proto->vals.size() - 1);
   }
   u32 addPropIC(u32 pid) {
@@ -41051,6 +41096,7 @@ JSRuntime::StrUtf16Info& JSRuntime::getStrUtf16Info(JSString* s) {
   StrUtf16Info& info = it->second;
   if (ins) {
     s->flags |= STR_HAS_U16;
+    StrSlabPool::markDirty(s);
     std::string_view sv = strView(s);
     info.ckpt.reserve((sv.size() >> 6) + 2);
     u32 u16 = 0;
