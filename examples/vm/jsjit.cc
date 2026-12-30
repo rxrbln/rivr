@@ -2337,7 +2337,7 @@ struct JSRuntime {
     if (!owner || !owner->jitEntry || owner->asyncQueued || owner->icRecompiles >= 1 ||
         owner->hasTry || owner->isAsync || owner->isGen || verifyIr || dumpIr)
       return;
-    if (owner->code.size() > 512u || icRecompileCount >= 24u) {
+    if (owner->code.size() > 1536u || icRecompileCount >= 24u) {
       owner->icRecompiles = 1;
       clearIcStale(owner);
       return;
@@ -41026,7 +41026,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     bool ready = proto->hasLoops ? (++proto->callCount >= 2 &&
                                     (proto->totalBackedges >= (proto->isCtor ? 4096u : 200u) ||
                                      proto->callCount >= (proto->isCtor ? 1024u : 128u)))
-                                 : (++proto->callCount >= (isTinyLeaf ? 128u : 1024u));
+                                 : (++proto->callCount >= (isTinyLeaf ? 128u : 512u));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
       jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
@@ -58958,7 +58958,7 @@ struct JitLower {
       opt.noLoopVec = true;
     } else {
       u32 maxAsyncB = (asyncTier <= 2) ? 900u : 260u;
-      u32 maxAsyncFB = (asyncTier <= 2) ? 350u : 140u;
+      u32 maxAsyncFB = icRecompile ? 560u : ((asyncTier <= 2) ? 350u : 140u);
       if (isDecisionTree || totalBlocks > maxAsyncB || maxFuncBlocks > maxAsyncFB) {
         root->asyncQueued = true;
         return false;
