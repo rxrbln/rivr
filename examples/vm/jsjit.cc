@@ -34628,7 +34628,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
         }
       }
       if (dc <= 6u) {
-        bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u);
+        bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 600u && rt->jitCompiles < 48u);
         if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
           proto->noSpecDeopt = true;
           proto->jitEntry = nullptr;
@@ -34661,7 +34661,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
             caller->jitFastFixed = false;
             caller->jitTried = false;
             caller->jitTier = 0;
-            caller->asyncQueued = false;
+            caller->asyncQueued = 0;
           }
         }
       }
@@ -54588,7 +54588,7 @@ struct JitLower {
       if (hoistedNumMask & (1u << i))
         numLoc[i] = true;
 
-    bool canIcDeopt = !inl && !selfIn && !spec && !isGen && (fixedArity || osrPc != UINT32_MAX) &&
+    bool canIcDeopt = !inl && !selfIn && !spec && !isGen && !emitTier1Counter && (fixedArity || osrPc != UINT32_MAX) &&
                       !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
                       jf->code.size() <= 320u && jf->nlocals <= 32u && stackPtrs.size() <= 32u &&
                       !anyStackElidedUv && eaCands.empty() && !jf->noSpecDeopt;
@@ -64010,7 +64010,7 @@ struct JitLower {
   };
   bool isGenRoot = root->isGen;
   bool isBaselineTier = !isGenRoot && !asyncOnly && !icRecompile && !dumpIr && !verifyIr &&
-                        asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u || jitCompileMs >= 75.0);
+                        asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u);
   if (nonBlocking && asyncOnly && isOwnAsyncJitFull())
     return deferCompile();
   if (isGenRoot) {
@@ -64121,7 +64121,7 @@ struct JitLower {
     bool tinyLeaf = ((cp->code.size() <= 64 && !cp->hasLoops) || (cp->code.size() <= 44 && cp->callICs.empty())) && !isSelfRec(cp);
     size_t pullLimit = largeRoot ? 100u : 160u;
     bool pullSmall = (root->hasLoops || osrPc != UINT32_MAX) && !cp->hasLoops && cp->code.size() <= pullLimit && !isSelfRec(cp);
-    bool pullIn = largeRoot ? (tinyLeaf || pullSmall) : (!cp->jitEntry || cp->jitTier <= 1 || tinyLeaf || pullSmall);
+    bool pullIn = largeRoot ? (tinyLeaf || pullSmall) : (!cp->jitEntry || (asyncOnly && cp->jitTier <= 1) || tinyLeaf || pullSmall);
     if (!inBatch.count(cp) && batch.size() < maxBatch && batchCode + cp->code.size() <= batchCodeCap && pullIn) {
       inBatch.insert(cp);
       batch.push_back(cp);
@@ -64145,7 +64145,7 @@ struct JitLower {
         JSProto* sp = cur->subProtos[in.imm];
         if (sp && !sp->hasTry && !sp->isAsync && !sp->isGen && !inBatch.count(sp) &&
             batch.size() < maxBatch && batchCode + sp->code.size() <= 1536u &&
-            (!sp->jitEntry || sp->jitTier <= 1 || (sp->code.size() <= 80u && !sp->hasLoops && !isSelfRec(sp)))) {
+            (!sp->jitEntry || (asyncOnly && sp->jitTier <= 1) || (sp->code.size() <= 80u && !sp->hasLoops && !isSelfRec(sp)))) {
           inBatch.insert(sp);
           batch.push_back(sp);
           batchCode += sp->code.size();
@@ -64782,7 +64782,7 @@ struct JitLower {
     if (fnIdx == UINT32_MAX)
       continue;
     jl.lowerFunc(p, M.funcs[fnIdx], be.fixedArity, be.canAlloc, be.hasOsrParam ? osrPc : UINT32_MAX, be.hasOsrParam, nullptr, genF, be.needsStackCheck);
-    if (!genF && p->id > 0 && (i == 0 || (!icRecompile && (!be.fixedArity || p->hasLoops || ((!p->jitEntry || p->jitTier <= 1) && !be.hasOsrParam && batch.size() <= 3 && !p->upvalDescs.empty()))))) {
+    if (!genF && p->id > 0 && (i == 0 || (!icRecompile && (!be.fixedArity || p->hasLoops || ((!p->jitEntry || (asyncOnly && p->jitTier <= 1)) && !be.hasOsrParam && batch.size() <= 3 && !p->upvalDescs.empty()))))) {
       std::string en = "js_e_" + std::to_string(i);
       std::string fnName = (be.fixedArity && !be.hasOsrParam && M.funcs[be.fastIdx]->exported) ? ("js_f_" + std::to_string(i)) : "";
       if (be.fixedArity)
