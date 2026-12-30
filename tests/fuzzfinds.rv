@@ -205,29 +205,6 @@ fn u64 borrow(u64 x, u64 a, u64 b) {
     x - ((a >> 14) < b) as u64
 }
 
-// an integer converted to floating point and back: the high word of a result
-// of two words is its sign or zero, not the integer again (i386)
-fn i64 back(i32 x) {
-    ((x >> 3) as f64) as i64
-}
-
-fn u64 uback(u32 x) {
-    ((x & 0xfffff) as f32) as u64
-}
-
-// the same through a loop's values
-volatile i32 vi = -88;
-
-fn i64 joined(isize n) {
-    i32 k = vi >> 3;
-    f64 d = k as f64;
-    for (isize i = 0; i < n; i += 1) {
-        k = vi >> (i & 3);
-        d = k as f64;
-    }
-    d as i64 * 3 + k as i64
-}
-
 fn isize main() {
     printf("%u\n", scopes());
     printf("%x\n", insertion(va, vb, vr));
@@ -246,6 +223,5 @@ fn isize main() {
     printf("%u\n", shiftcmp(gx | 1) as u64);
     printf("%u %u\n", leading(vt), leading(!vt));
     printf("%u %u\n", borrow(vx, vy >> 60, vx), borrow(vx, vx, vy >> 60));
-    printf("%d %u %d %d\n", back(vi), uback(vi as u32), joined(0), joined(3));
     0
 }

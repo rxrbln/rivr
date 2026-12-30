@@ -7,8 +7,35 @@ volatile u64 vx = 5;
 
 fn f64 conv(u64 x) return ((x & 0x7fff_ffff) | 0x8000_0000_0000_0000) as f64;
 
+// an integer converted to floating point and back: the high word of a result
+// of two words is its sign or zero, not the integer again (i386)
+fn i64 back(i32 x) {
+    ((x >> 3) as f64) as i64
+}
+
+fn u64 uback(u32 x) {
+    ((x & 0xfffff) as f32) as u64
+}
+
+// the same through a loop's values
+volatile i32 vi = -88;
+
+fn i64 joined(isize n) {
+    i32 k = vi >> 3;
+    f64 d = k as f64;
+    for (isize i = 0; i < n; i += 1) {
+        k = vi >> (i & 3);
+        d = k as f64;
+    }
+    d as i64 * 3 + k as i64
+}
+
 fn isize main() {
     if (conv(vx) < 9.2e18 || conv(0x8000_0000_0000_0001) < 9.2e18)
         return 1;
+    if (back(vi) != -11 || uback(vi as u32) != 1048488)
+        return 2;
+    if (joined(0) != -44 || joined(3) != -88)
+        return 3;
     0
 }
