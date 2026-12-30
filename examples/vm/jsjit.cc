@@ -8489,6 +8489,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.map called on null or undefined");
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array.prototype.map callback is not a function");
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
@@ -8496,7 +8497,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     uint64_t len = toGenericLen(rt, th);
     u32 ulen = (u32)std::min<uint64_t>(len, kMaxDenseArr);
     JSVal outV = arrSpeciesCreate(rt, th, ulen);
-    JSVal roots[4] = {th, a[0], outV, thisArg};
+    JSVal roots[4] = {th, cb, outV, thisArg};
     GcFrame gf{rt->gcTop, roots, 4};
     rt->gcTop = &gf;
     for (u32 i = 0; i < ulen; i++) {
@@ -8507,7 +8508,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         continue;
       }
       JSVal ca[3] = {rt->getElem(th, iv), iv, th};
-      JSVal mv = rt->call(a[0], thisArg, ca, 3);
+      JSVal mv = rt->call(roots[1], thisArg, ca, 3);
       rt->setElem(outV, iv, mv, nullptr, true);
     }
     rt->gcTop = gf.prev;
@@ -8516,10 +8517,10 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = asPtr<JSArray>(th);
   u32 len = arr->len;
   JSVal outV = arrSpeciesCreate(rt, th, len);
-  JSVal roots[4] = {th, a[0], outV, thisArg};
+  JSVal roots[4] = {th, cb, outV, thisArg};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSClosure* ccl = asPtr<JSClosure>(a[0]);
+  JSClosure* ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, len);
   bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
   if (isTag(outV, TAG_ARR)) {
@@ -8538,7 +8539,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       } else {
         el = rt->arrGetAt(arr, i);
       }
-      out->data[i] = callArrCb3(rt, ccl, a[0], el, fromNum((double)i), th, thisArg);
+      out->data[i] = callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg);
     }
   } else {
     for (u32 i = 0; i < len; i++) {
@@ -8551,7 +8552,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       } else {
         el = rt->arrGetAt(arr, i);
       }
-      rt->setElem(outV, fromNum((double)i), callArrCb3(rt, ccl, a[0], el, fromNum((double)i), th, thisArg), nullptr, true);
+      rt->setElem(outV, fromNum((double)i), callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg), nullptr, true);
     }
   }
   rt->gcTop = gf.prev;
@@ -8562,13 +8563,14 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.filter called on null or undefined");
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array.prototype.filter callback is not a function");
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
       th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
     JSVal outV = arrSpeciesCreate(rt, th, 0);
-    JSVal roots[4] = {th, a[0], outV, thisArg};
+    JSVal roots[4] = {th, cb, outV, thisArg};
     GcFrame gf{rt->gcTop, roots, 4};
     rt->gcTop = &gf;
     u32 outIdx = 0;
@@ -8578,7 +8580,7 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         continue;
       JSVal el = rt->getElem(th, iv);
       JSVal ca[3] = {el, iv, th};
-      if (isTruthy(rt->call(a[0], thisArg, ca, 3)))
+      if (isTruthy(rt->call(roots[1], thisArg, ca, 3)))
         rt->setElem(outV, fromNum((double)outIdx++), el, nullptr, true);
     }
     rt->gcTop = gf.prev;
@@ -8587,10 +8589,10 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = asPtr<JSArray>(th);
   u32 len = arr->len;
   JSVal outV = arrSpeciesCreate(rt, th, 0);
-  JSVal roots[4] = {th, a[0], outV, thisArg};
+  JSVal roots[4] = {th, cb, outV, thisArg};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSClosure* ccl = asPtr<JSClosure>(a[0]);
+  JSClosure* ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, len);
   bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
   u32 outIdx = 0;
@@ -8604,7 +8606,7 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     } else {
       el = rt->arrGetAt(arr, i);
     }
-    if (isTruthy(callArrCb3(rt, ccl, a[0], el, fromNum((double)i), th, thisArg))) {
+    if (isTruthy(callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg))) {
       if (isTag(outV, TAG_ARR))
         rt->arrAppend(asPtr<JSArray>(outV), el);
       else
@@ -8619,6 +8621,8 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.reduce called on null or undefined");
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array.prototype.reduce callback is not a function");
+  JSVal cb = a[0];
+  JSVal initVal = (n >= 2) ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
       th = rt->boxPrimitive(th);
@@ -8626,7 +8630,7 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     uint64_t i = 0;
     JSVal acc = JS_UNDEF;
     if (n >= 2) {
-      acc = a[1];
+      acc = initVal;
     } else {
       while (i < len && rt->evalBin(B_IN, fromNum((double)i), th) != JS_TRUE)
         i++;
@@ -8634,7 +8638,7 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         rt->throwTypeError("Reduce of empty array with no initial value");
       acc = rt->getElem(th, fromNum((double)(i++)));
     }
-    JSVal roots[3] = {th, a[0], acc};
+    JSVal roots[3] = {th, cb, acc};
     GcFrame gf{rt->gcTop, roots, 3};
     rt->gcTop = &gf;
     for (; i < len; i++) {
@@ -8642,7 +8646,7 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
         continue;
       JSVal ca[4] = {roots[2], rt->getElem(th, iv), iv, th};
-      roots[2] = rt->call(a[0], JS_UNDEF, ca, 4);
+      roots[2] = rt->call(roots[1], JS_UNDEF, ca, 4);
     }
     rt->gcTop = gf.prev;
     return roots[2];
@@ -8653,7 +8657,7 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   u32 i = 0;
   JSVal acc = JS_UNDEF;
   if (n >= 2) {
-    acc = a[1];
+    acc = initVal;
   } else {
     while (i < len) {
       if (hasHoles && rt->isArrHole(arr, i)) {
@@ -8672,10 +8676,10 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Reduce of empty array with no initial value");
   gotInit:;
   }
-  JSVal roots[3] = {th, a[0], acc};
+  JSVal roots[3] = {th, cb, acc};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  JSClosure* ccl = asPtr<JSClosure>(a[0]);
+  JSClosure* ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, len);
   for (; i < len; i++) {
     JSVal el;
@@ -8687,7 +8691,7 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     } else {
       el = rt->arrGetAt(arr, i);
     }
-    roots[2] = callArrCb4(rt, ccl, a[0], roots[2], el, fromNum((double)i), th);
+    roots[2] = callArrCb4(rt, ccl, roots[1], roots[2], el, fromNum((double)i), th);
   }
   rt->gcTop = gf.prev;
   return roots[2];
@@ -8697,12 +8701,13 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.forEach called on null or undefined");
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array.prototype.forEach callback is not a function");
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
       th = rt->boxPrimitive(th);
     uint64_t len = toGenericLen(rt, th);
-    JSVal roots[3] = {th, a[0], thisArg};
+    JSVal roots[3] = {th, cb, thisArg};
     GcFrame gf{rt->gcTop, roots, 3};
     rt->gcTop = &gf;
     for (uint64_t i = 0; i < len; i++) {
@@ -8710,17 +8715,17 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
         continue;
       JSVal ca[3] = {rt->getElem(th, iv), iv, th};
-      rt->call(a[0], thisArg, ca, 3);
+      rt->call(roots[1], thisArg, ca, 3);
     }
     rt->gcTop = gf.prev;
     return JS_UNDEF;
   }
   JSArray* arr = asPtr<JSArray>(th);
   u32 len = arr->len;
-  JSVal roots[3] = {th, a[0], thisArg};
+  JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  JSClosure* ccl = asPtr<JSClosure>(a[0]);
+  JSClosure* ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, len);
   bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
   for (u32 i = 0; i < len; i++) {
@@ -8733,7 +8738,7 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     } else {
       el = rt->arrGetAt(arr, i);
     }
-    callArrCb3(rt, ccl, a[0], el, fromNum((double)i), th, thisArg);
+    callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg);
   }
   rt->gcTop = gf.prev;
   return JS_UNDEF;
@@ -9038,7 +9043,7 @@ static JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if ((arr->flags & ARR_SPARSE) && rt->isArrHole(arr, i))
       continue;
     JSVal ca[3] = {rt->arrGetAt(arr, i), fromNum((double)i), th};
-    JSVal mapped = rt->call(a[0], thisArg, ca, 3);
+    JSVal mapped = rt->call(roots[1], thisArg, ca, 3);
     if (isTag(mapped, TAG_ARR)) {
       JSArray* ma = asPtr<JSArray>(mapped);
       for (u32 j = 0; j < ma->len; j++)
@@ -9059,12 +9064,13 @@ static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool is
     rt->throwTypeError("Cannot convert undefined or null to object");
   if ((isTa && !isTag(th, TAG_TYPED)) || n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Array predicate method requires a function");
+  JSVal cb = a[0];
+  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTa && !isObjectLike(th))
     th = rt->boxPrimitive(th);
   bool isArr = !isTa && isTag(th, TAG_ARR);
   uint64_t len = isTa ? rt->taLiveLen(asPtr<JSTypedArray>(th)) : (isArr ? asPtr<JSArray>(th)->len : toGenericLen(rt, th));
-  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
-  JSVal roots[3] = {th, a[0], thisArg};
+  JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   bool rev = (mode == 5 || mode == 6);
@@ -9082,7 +9088,7 @@ static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool is
         el = rt->arrGetAt(arr, (u32)i);
       }
       JSVal ca[3] = {el, fromNum((double)i), th};
-      bool hit = isTruthy(rt->call(a[0], thisArg, ca, 3));
+      bool hit = isTruthy(rt->call(roots[1], thisArg, ca, 3));
       if (mode == 1) {
         if (!hit) {
           rt->gcTop = gf.prev;
@@ -9104,7 +9110,7 @@ static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool is
         continue;
       JSVal el = rt->getElem(th, iv);
       JSVal ca[3] = {el, iv, th};
-      bool hit = isTruthy(rt->call(a[0], thisArg, ca, 3));
+      bool hit = isTruthy(rt->call(roots[1], thisArg, ca, 3));
       if (mode == 1) {
         if (!hit) {
           rt->gcTop = gf.prev;
@@ -9372,6 +9378,7 @@ static JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = isArr ? asPtr<JSArray>(th) : nullptr;
   bool hasHoles = isArr && (arr->flags & ARR_SPARSE) != 0;
   int64_t i = (int64_t)len - 1;
+  JSVal cb = a[0];
   JSVal acc = JS_UNDEF;
   if (n >= 2) {
     acc = a[1];
@@ -9383,7 +9390,7 @@ static JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     acc = isArr ? rt->arrGetAt(arr, (u32)i) : rt->getElem(th, fromNum((double)i));
     i--;
   }
-  JSVal roots[3] = {th, a[0], acc};
+  JSVal roots[3] = {th, cb, acc};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (; i >= 0; i--) {
@@ -9391,7 +9398,7 @@ static JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       continue;
     JSVal el = isArr ? rt->arrGetAt(arr, (u32)i) : rt->getElem(th, fromNum((double)i));
     JSVal ca[4] = {roots[2], el, fromNum((double)i), th};
-    roots[2] = rt->call(a[0], JS_UNDEF, ca, 4);
+    roots[2] = rt->call(roots[1], JS_UNDEF, ca, 4);
   }
   rt->gcTop = gf.prev;
   return roots[2];
@@ -10150,14 +10157,15 @@ static JSVal natTaMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("TypedArray.prototype.map requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   JSVal ov = taSpeciesCreate(rt, th, t->kind, t->len);
-  JSVal roots[4] = {th, a[0], thisArg, ov};
+  JSVal roots[4] = {th, cb, thisArg, ov};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
   for (u32 i = 0; i < t->len; i++) {
     JSVal ca[3] = {rt->getElem(th, fromNum((double)i)), fromNum((double)i), th};
-    rt->setElem(ov, fromNum((double)i), rt->call(a[0], thisArg, ca, 3));
+    rt->setElem(ov, fromNum((double)i), rt->call(roots[1], thisArg, ca, 3));
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -10166,15 +10174,16 @@ static JSVal natTaFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("TypedArray.prototype.filter requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   std::vector<JSVal> kept;
-  JSVal roots[3] = {th, a[0], thisArg};
+  JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (u32 i = 0; i < t->len; i++) {
     JSVal el = rt->getElem(th, fromNum((double)i));
     JSVal ca[3] = {el, fromNum((double)i), th};
-    if (isTruthy(rt->call(a[0], thisArg, ca, 3)))
+    if (isTruthy(rt->call(roots[1], thisArg, ca, 3)))
       kept.push_back(el);
   }
   GcFrame gf2{rt->gcTop, kept.data(), kept.size()};
@@ -10189,6 +10198,7 @@ static JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("TypedArray.prototype.reduce requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
+  JSVal cb = a[0];
   u32 i = 0;
   JSVal acc = JS_UNDEF;
   if (n >= 2)
@@ -10197,12 +10207,12 @@ static JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     acc = rt->getElem(th, fromNum((double)(i++)));
   else
     rt->throwTypeError("Reduce of empty typed array with no initial value");
-  JSVal roots[3] = {th, a[0], acc};
+  JSVal roots[3] = {th, cb, acc};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (; i < t->len; i++) {
     JSVal ca[4] = {roots[2], rt->getElem(th, fromNum((double)i)), fromNum((double)i), th};
-    roots[2] = rt->call(a[0], JS_UNDEF, ca, 4);
+    roots[2] = rt->call(roots[1], JS_UNDEF, ca, 4);
   }
   rt->gcTop = gf.prev;
   return roots[2];
@@ -19206,8 +19216,9 @@ static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
                  : fromPtr(TAG_STR, rt->newStringRaw(tlsReplOut.data(), (u32)tlsReplOut.size(), false, outAsc));
     }
   }
+  JSVal replFn = a[1];
   std::string s = rt->toString(th);
-  std::string replStr = isFn ? "" : rt->toString(a[1]);
+  std::string replStr = isFn ? "" : rt->toString(replFn);
   auto callRepl = [&](const ReMatch& m, const JSRegExp* rePtr) -> std::string {
     ReEngine* reng = rePtr ? rePtr->engPtr() : nullptr;
     if (!isFn)
@@ -19221,7 +19232,7 @@ static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       ca.push_back(makeGroupsObj(rt, *rePtr, s, m));
     GcFrame gf{rt->gcTop, ca.data(), ca.size()};
     rt->gcTop = &gf;
-    JSVal r = rt->call(a[1], JS_UNDEF, ca.data(), (u32)ca.size());
+    JSVal r = rt->call(replFn, JS_UNDEF, ca.data(), (u32)ca.size());
     rt->gcTop = gf.prev;
     return rt->toString(r);
   };
@@ -19414,10 +19425,11 @@ static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->throwTypeError("String.prototype.replaceAll called with a non-global RegExp argument");
     return natStrReplace(rt, th, a, n);
   }
+  JSVal replVal = a[1];
   std::string pat = rt->toString(a[0]);
-  bool isFn = isTag(a[1], TAG_FUNC);
-  std::string replStr = isFn ? "" : rt->toString(a[1]);
-  JSVal rRoot[2] = {th, a[1]};
+  bool isFn = isTag(replVal, TAG_FUNC);
+  std::string replStr = isFn ? "" : rt->toString(replVal);
+  JSVal rRoot[2] = {th, replVal};
   GcFrame rgf{rt->gcTop, rRoot, 2};
   rt->gcTop = &rgf;
   auto callRepl = [&](size_t start, size_t end) -> std::string {
@@ -19427,7 +19439,7 @@ static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     JSVal ca[3] = {fromPtr(TAG_STR, rt->newString(s.substr(start, end - start))), fromNum((double)start), th};
     GcFrame gf{rt->gcTop, ca, 3};
     rt->gcTop = &gf;
-    JSVal r = rt->call(a[1], JS_UNDEF, ca, 3);
+    JSVal r = rt->call(rRoot[1], JS_UNDEF, ca, 3);
     rt->gcTop = gf.prev;
     return rt->toString(r);
   };
@@ -20782,16 +20794,17 @@ static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isTag(a[1], TAG_FUNC))
     rt->throwTypeError("Map.groupBy requires an iterable and callback function");
+  JSVal itemsArg = a[0], cb = a[1];
   JSObject* mo = rt->newObject(0, rt->mapProto);
   auto* m = attachNative<JSMap, NK_MAP>(mo);
   JSVal mv = fromPtr(TAG_OBJ, mo);
-  JSVal roots[3] = {a[0], a[1], mv};
+  JSVal roots[3] = {itemsArg, cb, mv};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  auto items = rt->iterableToVec(a[0]);
+  auto items = rt->iterableToVec(roots[0]);
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal ca[2] = {items[i], fromNum((double)i)};
-    JSVal key = rt->call(a[1], JS_UNDEF, ca, 2);
+    JSVal key = rt->call(roots[1], JS_UNDEF, ca, 2);
     if (isNum(key) && asNum(key) == 0.0)
       key = fromNum(0.0);  // normalize -0 to +0
     int idx = m->findIdx(key);
@@ -21253,16 +21266,17 @@ static JSVal natObjectFromEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isTag(a[1], TAG_FUNC))
     rt->throwTypeError("Object.groupBy requires an iterable and callback function");
+  JSVal itemsArg = a[0], cb = a[1];
   JSObject* o = rt->newObject(0, nullptr);
   o->proto = nullptr;
   JSVal ov = fromPtr(TAG_OBJ, o);
-  JSVal roots[3] = {a[0], a[1], ov};
+  JSVal roots[3] = {itemsArg, cb, ov};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  auto items = rt->iterableToVec(a[0]);
+  auto items = rt->iterableToVec(roots[0]);
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal ca[2] = {items[i], fromNum((double)i)};
-    u32 pid = rt->propKeyId(rt->call(a[1], JS_UNDEF, ca, 2));
+    u32 pid = rt->propKeyId(rt->call(roots[1], JS_UNDEF, ca, 2));
     JSVal curB = JS_UNDEF;
     JSArray* bucket = nullptr;
     if (rt->objGetOwn(o, pid, curB) && isTag(curB, TAG_ARR))
@@ -24166,7 +24180,7 @@ static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (done)
       break;
     JSVal ca[2] = {v, fromNum(idx++)};
-    rt->call(a[0], JS_UNDEF, ca, 2);
+    rt->call(roots[1], JS_UNDEF, ca, 2);
   }
   rt->gcTop = gf.prev;
   return JS_UNDEF;
@@ -24174,6 +24188,7 @@ static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Iterator.prototype.reduce requires a function");
+  JSVal cb = a[0];
   double idx = 0.0;
   JSVal acc = JS_UNDEF;
   if (n >= 2) {
@@ -24185,7 +24200,7 @@ static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->throwTypeError("Reduce of empty iterator with no initial value");
     idx = 1.0;
   }
-  JSVal roots[3] = {th, a[0], acc};
+  JSVal roots[3] = {th, cb, acc};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (;;) {
@@ -24194,7 +24209,7 @@ static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (done)
       break;
     JSVal ca[3] = {roots[2], v, fromNum(idx++)};
-    roots[2] = rt->call(a[0], JS_UNDEF, ca, 3);
+    roots[2] = rt->call(roots[1], JS_UNDEF, ca, 3);
   }
   rt->gcTop = gf.prev;
   return roots[2];
@@ -24212,7 +24227,7 @@ static JSVal natIterSome(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (done)
       break;
     JSVal ca[2] = {v, fromNum(idx++)};
-    if (isTruthy(rt->call(a[0], JS_UNDEF, ca, 2))) {
+    if (isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
       iterClose(rt, th);
       rt->gcTop = gf.prev;
       return JS_TRUE;
@@ -24234,7 +24249,7 @@ static JSVal natIterEvery(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (done)
       break;
     JSVal ca[2] = {v, fromNum(idx++)};
-    if (!isTruthy(rt->call(a[0], JS_UNDEF, ca, 2))) {
+    if (!isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
       iterClose(rt, th);
       rt->gcTop = gf.prev;
       return JS_FALSE;
@@ -24256,7 +24271,7 @@ static JSVal natIterFind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (done)
       break;
     JSVal ca[2] = {v, fromNum(idx++)};
-    if (isTruthy(rt->call(a[0], JS_UNDEF, ca, 2))) {
+    if (isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
       iterClose(rt, th);
       rt->gcTop = gf.prev;
       return v;
@@ -25707,15 +25722,20 @@ static JSVal natUrlParamsForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   auto* up = requireUrlParams(rt, th);
   if (n < 1 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("URLSearchParams.forEach requires a callback");
+  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
+  JSVal roots[3] = {th, cb, thisArg};
+  GcFrame gfOuter{rt->gcTop, roots, 3};
+  rt->gcTop = &gfOuter;
   auto snap = up->entries;
   for (const auto& kv : snap) {
     JSVal ca[3] = {fromPtr(TAG_STR, rt->newString(kv.second)), fromPtr(TAG_STR, rt->newString(kv.first)), th};
     GcFrame gf{rt->gcTop, ca, 3};
     rt->gcTop = &gf;
-    rt->call(a[0], thisArg, ca, 3);
+    rt->call(roots[1], thisArg, ca, 3);
     rt->gcTop = gf.prev;
   }
+  rt->gcTop = gfOuter.prev;
   return JS_UNDEF;
 }
 
