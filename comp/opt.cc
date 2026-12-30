@@ -1286,16 +1286,12 @@ RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
           u64 kv = (u64)(tc ? t : e)->imm & m;
           Inst* otherArm = tc ? e : t;
           bool kMatches = (kv == bv) == (i->op == Op::Eq);
+          Inst* zero = kMatches != tc ? entryConst(f, i, 0, IT_W) : nullptr;  // may move i in its block
           u32 pos = indexOf(i->bb, i);
           Inst* subCmp = op2(i->op, otherArm, b, i->bb, pos, i->loc);
           subCmp->imm = i->imm;
-          if (kMatches) {
-            Inst* cp = tc ? c : op2(Op::Eq, c, entryConst(f, i, 0, IT_W), i->bb, pos, i->loc);
-            replace(i, op2(Op::Or, cp, subCmp, i->bb, pos, i->loc));
-            return true;
-          }
-          Inst* cp = tc ? op2(Op::Eq, c, entryConst(f, i, 0, IT_W), i->bb, pos, i->loc) : c;
-          replace(i, op2(Op::And, cp, subCmp, i->bb, pos, i->loc));
+          Inst* cp = zero ? op2(Op::Eq, c, zero, i->bb, pos, i->loc) : c;
+          replace(i, op2(kMatches ? Op::Or : Op::And, cp, subCmp, i->bb, pos, i->loc));
           return true;
         }
       }

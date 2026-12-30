@@ -57,6 +57,17 @@ K void both(int *out, const float *a, const float *b, int n) {
     out[i] = (a[i] == b[i] ? 7 : out[i]) + (a[i] < b[i] ? -100 : 1000);
 }
 
+// a selected value compared with one of its constants, in the first block, where the 0 for the inverse is new
+__attribute__((noinline)) int other(int a, int y) {
+  int x = a > 3 ? y : 5;
+  return x == 5;
+}
+
+__attribute__((noinline)) int same(int a, int y) {
+  int x = a > 3 ? 5 : y;
+  return x != 5;
+}
+
 int main(void) {
   float in[21], s[21], nan = 0;
   int o[21], x[21];
@@ -93,5 +104,7 @@ int main(void) {
   both(o, in, s, 21);
   for (int i = 0; i < 21; i++)
     I(o[i]);
+  NL;
+  I(other(1, 1)), I(other(5, 1)), I(other(5, 5)), I(same(5, 1)), I(same(1, 1)), I(same(1, 5));
   NL;
 }
