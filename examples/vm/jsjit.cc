@@ -663,8 +663,9 @@ struct Upval {
   Upval* nextFree;
 };
 static_assert(std::is_standard_layout_v<Upval>, "Upval must be standard layout");
+using UpvalSlabPool = VmAlignedSlabPool<Upval, 65536u, false>;
 
-static constexpr u32 CL_INLINE_UPVALS = 8;
+static constexpr u32 CL_INLINE_UPVALS = 16;
 struct JSClosure {
   JSProto* proto;
   JSNativeFn native;
@@ -681,6 +682,7 @@ struct JSClosure {
   Upval* inlineUpvals[CL_INLINE_UPVALS];
 };
 static_assert(std::is_standard_layout_v<JSClosure>, "JSClosure must be standard layout");
+using ClosureSlabPool = VmAlignedSlabPool<JSClosure, 131072u, false>;
 
 static inline std::string_view strView(const JSString* s) { return std::string_view(s->data ? s->data : "", s->len); }
 
@@ -1692,8 +1694,8 @@ struct JSRuntime {
   VmSlabPool<JSString, 2048> strPool;
   SmallStrBufPool smallStrPool;
   SmallArrDataPool arrDataPool;
-  VmSlabPool<JSClosure, 1024> clPool;
-  VmSlabPool<Upval, 1024> uvPool;
+  ClosureSlabPool clPool;
+  UpvalSlabPool uvPool;
   VmSlabPool<JSBigInt, 1024> biPool;
 
   inline void freeStrData(JSString& s) {
@@ -1793,8 +1795,10 @@ struct JSRuntime {
   JSString* strEnd = nullptr;
   Upval* uvBump = nullptr;
   Upval* uvEnd = nullptr;
+  Upval* uvBumpStart = nullptr;
   JSClosure* clBump = nullptr;
   JSClosure* clEnd = nullptr;
+  JSClosure* clBumpStart = nullptr;
   bool shortStrCacheDirty = false;
   std::vector<JSObject*> gcMarkQ;
   std::vector<JSArray*> gcArrQ;
@@ -1956,12 +1960,26 @@ struct JSRuntime {
   static constexpr u32 MEGA_GET_MASK = 2047u, MEGA_SET_MASK = 1023u;
   std::unique_ptr<MegaGetEntry[]> megaGetCache;
   std::unique_ptr<MegaSetEntry[]> megaSetCache;
+  bool megaGetHasProto = false;
   static inline u32 megaHash(u32 sid, u32 pid) { return (sid * 2654435761u) ^ (pid * 40503u); }
-  inline void clearMegaCaches() {
-    if (megaGetCache)
-      for (u32 i = 0; i <= MEGA_GET_MASK; i++)
-        if (megaGetCache[i].kind != PK_OWN)
-          megaGetCache[i].shapeId = IC_UNINIT;
+  inline void sweepMegaCaches() {
+    if (!megaGetCache || !megaGetHasProto)
+      return;
+    bool anyProto = false;
+    for (u32 i = 0; i <= MEGA_GET_MASK; i++) {
+      MegaGetEntry& e = megaGetCache[i];
+      if (e.shapeId == IC_UNINIT || e.kind == PK_OWN)
+        continue;
+      if ((e.proto && !(e.proto->flags & (GC_MARK | GC_PIN))) || !isValMarked(e.cachedVal)) {
+        e.shapeId = IC_UNINIT;
+        e.kind = PK_NONE;
+        e.proto = nullptr;
+        e.cachedVal = JS_UNDEF;
+      } else {
+        anyProto = true;
+      }
+    }
+    megaGetHasProto = anyProto;
   }
   std::unordered_map<JSArray*, std::unordered_map<u32, JSVal>> arrSparse;
   struct StrUtf16Ckpt {
@@ -2575,6 +2593,7 @@ struct JSRuntime {
         if (c[i].flags & GC_LIVE)
           freeStrData(c[i]);
     });
+    ClosureSlabPool::syncBump(clBumpStart, clBump);
     clPool.forEachChunk([](JSClosure* c, size_t n) {
       for (size_t i = 0; i < n; i++)
         if ((c[i].flags & GC_LIVE) && c[i].upvals && c[i].upvals != c[i].inlineUpvals)
@@ -2593,8 +2612,10 @@ struct JSRuntime {
       b->flags |= GC_MARK;
   }
   bool isValMarked(JSVal v) const {
-    if (isNum(v) || isTag(v, TAG_PRIM))
+    if (isNum(v))
       return true;
+    if (isTag(v, TAG_PRIM))
+      return !isBigIntPtr(v) || (asBigIntPtr(v)->flags & (GC_MARK | GC_PIN)) != 0;
     JSVal t = v & TAG_MASK;
     if (t == TAG_OBJ)
       return (asPtr<JSObject>(v)->flags & (GC_MARK | GC_PIN)) != 0;
@@ -2824,6 +2845,7 @@ struct JSRuntime {
                     JSClosure* cc = asPtr<JSClosure>(v);
                     if (!(cc->flags & GC_MARK)) {
                       cc->flags |= GC_MARK;
+                      ClosureSlabPool::markChunk(cc);
                       gcClQ.push_back(cc);
                     }
                   } else {
@@ -2887,6 +2909,7 @@ struct JSRuntime {
                 JSClosure* cc = asPtr<JSClosure>(v);
                 if (!(cc->flags & GC_MARK)) {
                   cc->flags |= GC_MARK;
+                  ClosureSlabPool::markChunk(cc);
                   gcClQ.push_back(cc);
                 }
               } else {
@@ -2947,6 +2970,7 @@ struct JSRuntime {
             JSClosure* cc = asPtr<JSClosure>(v);
             if (!(cc->flags & GC_MARK)) {
               cc->flags |= GC_MARK;
+              ClosureSlabPool::markChunk(cc);
               gcClQ.push_back(cc);
             }
           } else {
@@ -3002,6 +3026,7 @@ struct JSRuntime {
     if (!u || (u->flags & GC_MARK))
       return;
     u->flags |= GC_MARK;
+    UpvalSlabPool::markChunk(u);
     gcUvQ.push_back(u);
     if (!gcMarking)
       drainMarkQ();
@@ -3010,6 +3035,7 @@ struct JSRuntime {
     if (!c || (c->flags & GC_MARK))
       return;
     c->flags |= GC_MARK;
+    ClosureSlabPool::markChunk(c);
     gcClQ.push_back(c);
     if (!gcMarking)
       drainMarkQ();
@@ -3310,6 +3336,9 @@ struct JSRuntime {
     markedWeakRefs.clear();
     markedFinRegs.clear();
 
+    // Prune unmarked PK_PROTO entries in megaGetCache before sweep clears GC_MARK
+    sweepMegaCaches();
+
     // Sweep pools via shared single-pass VmAlignedSlabPool/VmSlabPool::sweepBumpable
     ObjSlabPool::syncBump(objBumpStart, objBump);
     objBump = objEnd = objBumpStart = nullptr;
@@ -3367,37 +3396,40 @@ struct JSRuntime {
       shortStrCache->clear();
       shortStrCacheDirty = false;
     }
-    if (megaGetCache)
-      clearMegaCaches();
-    clBump = clEnd = nullptr;
+    ClosureSlabPool::syncBump(clBumpStart, clBump);
+    clBump = clEnd = clBumpStart = nullptr;
     if (!clPool.chunks.empty()) {
-      clPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](JSClosure& cl) {
-        if (cl.upvals && cl.upvals != cl.inlineUpvals)
-          std::free(cl.upvals);
-        cl.upvals = nullptr;
-        cl.nupvals = 0;
-        cl.proto = nullptr;
-        cl.native = nullptr;
-        cl.props = nullptr;
-        cl.superCtor = JS_UNDEF;
-        cl.superProto = nullptr;
-        cl.homeObj = JS_UNDEF;
-      });
+      clPool.sweepBumpable(
+          GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
+          [](JSClosure& cl) {
+            if (cl.upvals && cl.upvals != cl.inlineUpvals)
+              std::free(cl.upvals);
+            cl.upvals = nullptr;
+            cl.nupvals = 0;
+            cl.proto = nullptr;
+            cl.native = nullptr;
+            cl.props = nullptr;
+            cl.superCtor = JS_UNDEF;
+            cl.superProto = nullptr;
+            cl.homeObj = JS_UNDEF;
+          },
+          [](const JSClosure& cl, u32) { return cl.upvals && cl.upvals != cl.inlineUpvals; });
       if (!clPool.emptyChunks.empty()) {
         JSClosure* mem = clPool.allocChunk();
-        clBump = mem;
+        clBump = clBumpStart = mem;
         clEnd = mem + clPool.chunkSize();
         allocSinceGC += clPool.chunkSize();
       }
     }
-    uvBump = uvEnd = nullptr;
+    UpvalSlabPool::syncBump(uvBumpStart, uvBump);
+    uvBump = uvEnd = uvBumpStart = nullptr;
     if (!uvPool.chunks.empty()) {
-      uvPool.sweepBumpable(GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) {
-        u.val = JS_UNDEF;
-      });
+      uvPool.sweepBumpable(
+          GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; },
+          [](const Upval&, u32) { return false; });
       if (!uvPool.emptyChunks.empty()) {
         Upval* mem = uvPool.allocChunk();
-        uvBump = mem;
+        uvBump = uvBumpStart = mem;
         uvEnd = mem + uvPool.chunkSize();
         allocSinceGC += uvPool.chunkSize();
       }
@@ -4220,21 +4252,22 @@ struct JSRuntime {
     }
     return newStringRaw(s.data(), (u32)s.size(), true);
   }
-  void refillUvBump() {
+  [[gnu::noinline, gnu::cold]] void refillUvBump() {
+    UpvalSlabPool::syncBump(uvBumpStart, uvBump);
     if (uvBump < uvEnd)
       return;
     Upval* mem = uvPool.allocChunk();
-    uvBump = mem;
+    uvBump = uvBumpStart = mem;
     uvEnd = mem + uvPool.chunkSize();
     allocSinceGC += uvPool.chunkSize();
   }
-  Upval* newUpval(JSVal init = JS_UNDEF) {
+  [[gnu::noinline]] Upval* newUpval(JSVal init = JS_UNDEF) {
     Upval* u = nullptr;
     if (__builtin_expect(uvBump < uvEnd, 1)) {
       u = uvBump++;
     } else if (uvPool.freeList) {
       allocSinceGC++;
-      u = uvPool.alloc();
+      u = uvPool.popFree();
     } else {
       refillUvBump();
       u = uvBump++;
@@ -4244,11 +4277,12 @@ struct JSRuntime {
     return u;
   }
   [[gnu::noinline, gnu::cold]] void refillClBump() {
+    ClosureSlabPool::syncBump(clBumpStart, clBump);
     maybeGC();
     if (clBump < clEnd)
       return;
     JSClosure* mem = clPool.allocChunk();
-    clBump = mem;
+    clBump = clBumpStart = mem;
     clEnd = mem + clPool.chunkSize();
     allocSinceGC += clPool.chunkSize();
   }
@@ -4258,7 +4292,7 @@ struct JSRuntime {
       cl = clBump++;
     } else if (clPool.freeList) {
       allocSinceGC++;
-      cl = clPool.alloc();
+      cl = clPool.popFree();
     } else {
       refillClBump();
       cl = clBump++;
@@ -4274,6 +4308,7 @@ struct JSRuntime {
         cl->inlineUpvals[i] = nullptr;
     } else {
       cl->upvals = (Upval**)std::calloc(nup, sizeof(Upval*));
+      ClosureSlabPool::markDirty(cl);
     }
     cl->flags = GC_LIVE;
     cl->props = nullptr;
@@ -4863,6 +4898,7 @@ struct JSRuntime {
             me.epoch = (u32)protoEpoch;
             me.cachedVal = e.cachedVal;
             me.kind = PK_PROTO;
+            megaGetHasProto = true;
           }
           return e.cachedVal;
         }
@@ -4954,6 +4990,7 @@ struct JSRuntime {
           me.epoch = (u32)protoEpoch;
           me.cachedVal = pv;
           me.kind = PK_PROTO;
+          megaGetHasProto = true;
         }
         return pv;
       }
@@ -4975,6 +5012,7 @@ struct JSRuntime {
       me.epoch = (u32)protoEpoch;
       me.cachedVal = JS_UNDEF;
       me.kind = PK_PROTO;
+      megaGetHasProto = true;
     }
     return JS_UNDEF;
   }
@@ -36338,6 +36376,23 @@ struct Compiler {
         }
       }
       if (ok && maCnt == 1 && maLoc != UINT32_MAX) {
+        u32 aliasLoc = UINT32_MAX, aliasInitPc = UINT32_MAX;
+        for (size_t k = 0; k < bc.size(); k++) {
+          if (k > 0 && isJmpTgt[k])
+            break;
+          BcOp op = bc[k].op;
+          if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish ||
+              op == BcOp::Switch || op == BcOp::Ret || op == BcOp::Throw)
+            break;
+          if (op == BcOp::LoadLocal && bc[k].imm == maLoc && k + 2 < bc.size() && !isJmpTgt[k + 1] &&
+              !isJmpTgt[k + 2] && bc[k + 1].op == BcOp::StoreLocal && bc[k + 1].imm != maLoc &&
+              bc[k + 2].op == BcOp::Pop) {
+            aliasLoc = bc[k + 1].imm;
+            aliasInitPc = (u32)k;
+            break;
+          }
+        }
+        auto isArgsLoc = [&](u32 loc) { return loc == maLoc || (aliasLoc != UINT32_MAX && loc == aliasLoc); };
         for (size_t k = 0; k < bc.size(); k++) {
           const BcInst& bi = bc[k];
           if ((bi.op == BcOp::StoreLocal || bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell ||
@@ -36346,8 +36401,16 @@ struct Compiler {
             ok = false;
             break;
           }
-          if (bi.op == BcOp::LoadLocal && bi.imm == maLoc) {
-            if (p->mappedArgSlots.empty() && k + 1 < bc.size() && bc[k + 1].op == BcOp::CallMethod &&
+          if (aliasLoc != UINT32_MAX && bi.imm == aliasLoc &&
+              (bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell ||
+               (bi.op == BcOp::StoreLocal && k != aliasInitPc + 1) || (bi.op == BcOp::LoadLocal && k < aliasInitPc))) {
+            ok = false;
+            break;
+          }
+          if (bi.op == BcOp::LoadLocal && isArgsLoc(bi.imm)) {
+            if (bi.imm == maLoc && k == aliasInitPc)
+              continue;
+            if (bi.imm == maLoc && p->mappedArgSlots.empty() && k + 1 < bc.size() && bc[k + 1].op == BcOp::CallMethod &&
                 bc[k + 1].aux == 2 && !isJmpTgt[k + 1]) {
               usedApply = true;
               useCnt++;
@@ -36367,9 +36430,13 @@ struct Compiler {
                   matched = true;
                   break;
                 }
-                if (bj.op == BcOp::PushNum || bj.op == BcOp::PushVal || bj.op == BcOp::LoadUpval ||
-                    bj.op == BcOp::LoadGlobal ||
-                    ((bj.op == BcOp::LoadLocal || bj.op == BcOp::LoadCell) && bj.imm != maLoc)) {
+                if (bj.op == BcOp::LoadLocal && isArgsLoc(bj.imm) && j + 1 < bc.size() && !isJmpTgt[j + 1] &&
+                    bc[j + 1].op == BcOp::GetProp && p->propICs[bc[j + 1].imm].propId == rt.propLength) {
+                  d++;
+                  j++;
+                } else if (bj.op == BcOp::PushNum || bj.op == BcOp::PushVal || bj.op == BcOp::LoadUpval ||
+                           bj.op == BcOp::LoadGlobal ||
+                           ((bj.op == BcOp::LoadLocal || bj.op == BcOp::LoadCell) && !isArgsLoc(bj.imm))) {
                   d++;
                 } else if (bj.op == BcOp::BinOp && bj.imm <= B_USHR && d >= 2) {
                   d--;
@@ -36401,7 +36468,7 @@ struct Compiler {
             p->code[ep].aux = 0;
           }
           // Detect `function() { this.<prop>.apply(this, arguments); }` (Prototype.js Class.create pattern)
-          if (usedApply && lenPcs.empty() && elemPcs.empty() &&
+          if (aliasLoc == UINT32_MAX && usedApply && lenPcs.empty() && elemPcs.empty() &&
               p->nparams == 0 && bc.size() == 11 && bc[0].op == BcOp::MakeArguments && bc[0].imm == maLoc &&
               bc[1].op == BcOp::PushThis && bc[2].op == BcOp::GetProp && bc[3].op == BcOp::Dup &&
               bc[4].op == BcOp::GetProp && p->propICs[bc[4].imm].propId == rt.propApply &&
