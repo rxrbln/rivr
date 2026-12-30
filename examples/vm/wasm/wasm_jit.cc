@@ -807,12 +807,140 @@ struct WasmCompiler {
     const FuncBody& fb = mod.funcs[defIdx];
     const FuncType& ft = mod.types[fb.typeIdx];
 
-    // Conservative pre-scan for try_table (0x1F): mark local slots volatile and returnsTwice for _setjmp
-    bool hasTryTable = false;
-    for (uint8_t b : fb.code) {
-      if (b == 0x1F) {
-        hasTryTable = true;
-        break;
+    // Exact opcode pre-scan: detect try_table (0x1F) and non-tail calls (0x10/0x11/0x14)
+    // without false positives from immediate bytes (e.g. 0xFD 31 f32x4.extract_lane).
+    bool hasTryTable = false, hasCall = false;
+    {
+      CodeReader sr{fb.code.data(), fb.code.size(), 0};
+      auto skipVT = [&](CodeReader& cr) {
+        uint8_t b = 0;
+        if (!cr.readByte(b))
+          return;
+        if (b == 0x63 || b == 0x64) {
+          int64_t ht = 0;
+          cr.readI64(ht);
+        }
+      };
+      auto skipMemArg = [&](CodeReader& cr) {
+        uint32_t a = 0, mi = 0;
+        uint64_t o = 0;
+        if (cr.readU32(a)) {
+          if (a & 0x40)
+            cr.readU32(mi);
+          if (mod.memIs64(mi))
+            cr.readU64(o);
+          else {
+            uint32_t o32 = 0;
+            cr.readU32(o32);
+          }
+        }
+      };
+      auto skipBlockTy = [&](CodeReader& cr) {
+        if (cr.eof())
+          return;
+        if (cr.p[cr.pos] == 0x40 || isValTypeByte(cr.p[cr.pos]))
+          cr.pos++;
+        else if (cr.p[cr.pos] == 0x63 || cr.p[cr.pos] == 0x64)
+          skipVT(cr);
+        else {
+          int64_t bt = 0;
+          cr.readI64(bt);
+        }
+      };
+      while (!sr.eof()) {
+        uint8_t sop = 0;
+        if (!sr.readByte(sop))
+          break;
+        if (sop == 0x1F) {
+          hasTryTable = true;
+          skipBlockTy(sr);
+          uint32_t nc = 0;
+          if (sr.readU32(nc)) {
+            for (uint32_t k = 0; k < nc; k++) {
+              uint8_t ck = 0;
+              uint32_t u = 0;
+              if (!sr.readByte(ck))
+                break;
+              if (ck == 0 || ck == 1)
+                sr.readU32(u);
+              sr.readU32(u);
+            }
+          }
+        } else if (sop == 0x02 || sop == 0x03 || sop == 0x04) {
+          skipBlockTy(sr);
+        } else if (sop == 0x10 || sop == 0x14) {
+          hasCall = true;
+          uint32_t u = 0;
+          sr.readU32(u);
+        } else if (sop == 0x11) {
+          hasCall = true;
+          uint32_t u1 = 0, u2 = 0;
+          sr.readU32(u1);
+          sr.readU32(u2);
+        } else if (sop == 0x08 || sop == 0x0C || sop == 0x0D || sop == 0x12 || sop == 0x15 ||
+                   (sop >= 0x20 && sop <= 0x26) || sop == 0x3F || sop == 0x40 || sop == 0xD2 || sop == 0xD5 ||
+                   sop == 0xD6) {
+          uint32_t u = 0;
+          sr.readU32(u);
+        } else if (sop == 0x0E) {
+          uint32_t cnt = 0, u = 0;
+          if (sr.readU32(cnt))
+            for (uint32_t k = 0; k <= cnt; k++)
+              sr.readU32(u);
+        } else if (sop == 0x13) {
+          uint32_t u1 = 0, u2 = 0;
+          sr.readU32(u1);
+          sr.readU32(u2);
+        } else if (sop == 0x1C) {
+          uint32_t cnt = 0;
+          if (sr.readU32(cnt))
+            for (uint32_t k = 0; k < cnt; k++)
+              skipVT(sr);
+        } else if (sop >= 0x28 && sop <= 0x3E) {
+          skipMemArg(sr);
+        } else if (sop == 0x41) {
+          int32_t v = 0;
+          sr.readI32(v);
+        } else if (sop == 0x42 || sop == 0xD0) {
+          int64_t v = 0;
+          sr.readI64(v);
+        } else if (sop == 0x43) {
+          sr.skip(4);
+        } else if (sop == 0x44) {
+          sr.skip(8);
+        } else if (sop == 0xFC) {
+          uint32_t sub = 0, u = 0;
+          if (sr.readU32(sub)) {
+            if (sub == 8 || sub == 10 || sub == 12 || sub == 14) {
+              sr.readU32(u);
+              sr.readU32(u);
+            } else if (sub >= 9 && sub <= 17) {
+              sr.readU32(u);
+            }
+          }
+        } else if (sop == 0xFD) {
+          uint32_t sub = 0;
+          if (sr.readU32(sub)) {
+            if (sub <= 11 || sub == 92 || sub == 93)
+              skipMemArg(sr);
+            else if (sub == 12 || sub == 13)
+              sr.skip(16);
+            else if (sub >= 21 && sub <= 34)
+              sr.skip(1);
+            else if (sub >= 84 && sub <= 91) {
+              skipMemArg(sr);
+              sr.skip(1);
+            }
+          }
+        } else if (sop == 0xFE) {
+          uint32_t sub = 0;
+          if (sr.readU32(sub)) {
+            if (sub == 3)
+              sr.skip(1);
+            else
+              skipMemArg(sr);
+          }
+        }
       }
     }
     if (hasTryTable)
@@ -837,11 +965,18 @@ struct WasmCompiler {
       storeToSlot(f, cur, sl, a, lt, hasTryTable);
     }
 
-    // Stack overflow guard: unsigned spPtr < stackLimit is automatically false when stackLimit == 0.
-    u32 guardSlot = addSlot(f, 8);
-    Inst* spPtr = slotAddr(f, cur, guardSlot);
-    Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8, IT_W, false, false, TC_WASM_CTX);
-    emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, spPtr, stackLim), TRAP_STACK_OVERFLOW);
+    // Only allocate a stack-guard slot for non-leaf functions; check right before calls so
+    // leaf fast paths (e.g. fib n < 2) stay frame-free via rivr's shrink-wrapping.
+    u32 guardSlot = hasCall ? addSlot(f, 8) : UINT32_MAX;
+    Block* guardedBlk = nullptr;
+    auto emitCallStackGuard = [&]() {
+      if (!hasCall || guardedBlk == cur)
+        return;
+      Inst* spPtr = slotAddr(f, cur, guardSlot);
+      Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8, IT_W, false, false, TC_WASM_CTX);
+      emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, spPtr, stackLim), TRAP_STACK_OVERFLOW);
+      guardedBlk = cur;
+    };
 
     // Pre-allocate declared local slots; self-tail-call (return_call self) jumps straight to selfTailHdr.
     Block* selfTailHdr = newBlk(f);
@@ -1573,6 +1708,7 @@ struct WasmCompiler {
         std::vector<Inst*> args(cft.params.size());
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
+        emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::Call, retIr);
         call->imm = irFuncIdx[fidx];
@@ -1620,6 +1756,7 @@ struct WasmCompiler {
         Inst* hasOwner = emit(f, cur, Op::Ne, IT_W, ownerCtx, cnst(f, cur, 0));
         Inst* calleeCtx = emit(f, cur, Op::Select, IT_W, hasOwner, ownerCtx, ctx);
 
+        emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, calleeCtx);
         call->imm = typeSigIdx[typeIdx];
@@ -1754,6 +1891,7 @@ struct WasmCompiler {
         Inst* fnPtr = loadField(
             f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, ref.first, cnst(f, cur, 3))), 0, 8,
             IT_W, false, false, TC_WASM_CTX);
+        emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, ctx);
         call->imm = typeSigIdx[typeIdx];
