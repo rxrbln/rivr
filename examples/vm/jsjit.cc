@@ -850,7 +850,7 @@ struct JSProto {
   bool noHoistObj = false, isIife = false, noSpecDeopt = false, sawNonObjThis = false;
   u8 deoptCount = 0;
   std::vector<JSProto*> batchCallers;
-  u32 elideArgsLocal = UINT32_MAX, forwardCtorPropId = UINT32_MAX, derivedThisLocal = UINT32_MAX;
+  u32 elideArgsLocal = UINT32_MAX, forwardCtorPropId = UINT32_MAX, forwardCtorSelfUv = UINT32_MAX, derivedThisLocal = UINT32_MAX;
   u64 constUpvalMask = 0, iifeConstUpvalMask = 0;
   std::vector<u32> mappedArgSlots;
   JSClosure* singleClosure = nullptr;
@@ -6112,8 +6112,10 @@ struct JSRuntime {
     if (isTag(objVal, TAG_FUNC)) {
       if (pid == propCall)
         anyFuncOwnCall = true;
-      if (pid == propApply)
+      if (pid == propApply) {
         anyFuncOwnApply = true;
+        bumpProtoEpochProp(propApply);
+      }
       JSClosure* cl = asPtr<JSClosure>(objVal);
       if (pid == propPrototype)
         ensureFuncProto(cl);
@@ -21674,8 +21676,10 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       rt->customHasInstance = true;
     if (pid == rt->propCall)
       rt->anyFuncOwnCall = true;
-    if (pid == rt->propApply)
+    if (pid == rt->propApply) {
       rt->anyFuncOwnApply = true;
+      rt->bumpProtoEpochProp(rt->propApply);
+    }
     rt->bumpObjMetaEpochObj(o);
     if (o->flags & OBJ_PROTO) {
       rt->bumpProtoEpochProp(pid);
@@ -32353,7 +32357,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     rt->vtop = savedTop;
     return r;
   };
-  if (__builtin_expect(proto->noHoistObj && proto->jitEntry != nullptr, 0))
+  if (__builtin_expect(proto->noHoistObj && proto->jitEntry != nullptr && (rt->callStack.empty() || rt->callStack.back() != proto), 0))
     return callRejitted();
   if (__builtin_expect(!proto->noHoistObj && ++proto->hoistBails >= 32u, 0)) {
     ++rt->jitInvalidEpoch;
@@ -33500,8 +33504,10 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, u
         rt->customHasInstance = true;
       if (p == rt->propCall)
         rt->anyFuncOwnCall = true;
-      if (p == rt->propApply)
+      if (p == rt->propApply) {
         rt->anyFuncOwnApply = true;
+        rt->bumpProtoEpochProp(rt->propApply);
+      }
       rt->bumpObjMetaEpoch();
       if (dst->flags & OBJ_PROTO) {
         rt->bumpProtoEpochProp(p);
@@ -37513,8 +37519,29 @@ struct Compiler {
               bc[4].op == BcOp::GetProp && p->propICs[bc[4].imm].propId == rt.propApply &&
               bc[5].op == BcOp::PushThis && bc[6].op == BcOp::LoadLocal && bc[6].imm == maLoc &&
               bc[7].op == BcOp::CallMethod && bc[7].aux == 2 && bc[8].op == BcOp::Pop &&
-              bc[9].op == BcOp::PushVal && p->vals[bc[9].imm] == JS_UNDEF && bc[10].op == BcOp::Ret)
+              bc[9].op == BcOp::PushVal && p->vals[bc[9].imm] == JS_UNDEF && bc[10].op == BcOp::Ret) {
             p->forwardCtorPropId = p->propICs[bc[2].imm].propId;
+          } else if (aliasLoc == UINT32_MAX && usedApply && lenPcs.empty() && elemPcs.empty() &&
+                     p->nparams == 0 && bc.size() == 26 && bc[0].op == BcOp::MakeArguments && bc[0].imm == maLoc &&
+                     bc[1].op == BcOp::LoadUpval && bc[2].op == BcOp::GetProp && bc[3].op == BcOp::Dup &&
+                     bc[4].op == BcOp::GetProp && p->propICs[bc[4].imm].propId == rt.propApply &&
+                     bc[5].op == BcOp::PushThis && bc[6].op == BcOp::LoadLocal && bc[6].imm == maLoc &&
+                     bc[7].op == BcOp::CallMethod && bc[7].aux == 2 && bc[8].op == BcOp::Pop &&
+                     bc[9].op == BcOp::PushThis && bc[10].op == BcOp::GetProp &&
+                     p->propICs[bc[10].imm].propId == rt.propConstructor &&
+                     bc[11].op == BcOp::LoadUpval && bc[11].imm == bc[1].imm &&
+                     bc[12].op == BcOp::BinOp && bc[12].imm == B_SEQ &&
+                     bc[13].op == BcOp::Dup && bc[14].op == BcOp::JmpFalse && bc[14].imm == 23 &&
+                     bc[15].op == BcOp::Pop && bc[16].op == BcOp::PushThis && bc[17].op == BcOp::GetProp &&
+                     p->propICs[bc[17].imm].propId == p->propICs[bc[2].imm].propId &&
+                     bc[18].op == BcOp::Dup && bc[19].op == BcOp::GetProp &&
+                     p->propICs[bc[19].imm].propId == rt.propApply &&
+                     bc[20].op == BcOp::PushThis && bc[21].op == BcOp::LoadLocal && bc[21].imm == maLoc &&
+                     bc[22].op == BcOp::CallMethod && bc[22].aux == 2 && bc[23].op == BcOp::Pop &&
+                     bc[24].op == BcOp::PushVal && p->vals[bc[24].imm] == JS_UNDEF && bc[25].op == BcOp::Ret) {
+            p->forwardCtorPropId = p->propICs[bc[2].imm].propId;
+            p->forwardCtorSelfUv = bc[1].imm;
+          }
         }
       }
     }
@@ -47797,6 +47824,8 @@ struct JitLower {
     u32 finalSid = 0;
     bool isForwardCtor = false;
     bool guardInitNoProps = false;
+    Upval* guardSelfUv = nullptr;
+    JSVal expectedSelfFn = JS_UNDEF;
     std::vector<SimpleInitField> fields;
   };
 
@@ -47907,6 +47936,40 @@ struct JitLower {
     return true;
   }
 
+  bool isForwardCtorAllowed(JSClosure* ccl, JSObject* po, bool markConst, Upval** outSelfUv = nullptr) const {
+    if (outSelfUv)
+      *outSelfUv = nullptr;
+    u32 uv = ccl->proto->forwardCtorSelfUv;
+    if (uv == UINT32_MAX)
+      return true;
+    if (uv >= 64 || !ccl->proto->evalSites.empty() || !ccl->props || rt.anyFuncOwnApply ||
+        ccl->nupvals <= uv || !ccl->upvals[uv] || ccl->upvals[uv]->val != fromPtr(TAG_FUNC, ccl))
+      return false;
+    bool isConstUv = (((ccl->proto->constUpvalMask | ccl->proto->iifeConstUpvalMask) & (1ULL << uv)) != 0);
+    if (!isConstUv) {
+      if (!outSelfUv)
+        return false;
+      *outSelfUv = ccl->upvals[uv];
+    }
+    if (rt.getObjProp(po, rt.propConstructor) != fromPtr(TAG_FUNC, ccl))
+      return false;
+    if (ccl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_CONST_TAINTED))
+      return false;
+    JSVal sv = rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId);
+    if (!isTag(sv, TAG_FUNC))
+      return false;
+    JSClosure* ecl = asPtr<JSClosure>(sv);
+    if (!ecl->proto || ecl->proto->hasTry || ecl->proto->code.size() != 2 ||
+        ecl->proto->code[0].op != BcOp::PushVal || ecl->proto->vals[ecl->proto->code[0].imm] != JS_UNDEF ||
+        ecl->proto->code[1].op != BcOp::Ret || (ecl->props && rt.objHasOwn(ecl->props, rt.propApply)))
+      return false;
+    if (markConst) {
+      ccl->props->flags |= OBJ_CONST_FOLDED;
+      rt.notePropConstFolded(ccl->proto->forwardCtorPropId);
+    }
+    return true;
+  }
+
   bool resolveSimpleCtor(JSClosure* ccl, SimpleCtorInfo& out) const {
     if (!ccl || !ccl->props || !ccl->proto || ccl->proto->usesNewTarget || ccl->proto->isDerivedCtor)
       return false;
@@ -47915,8 +47978,9 @@ struct JitLower {
       return false;
     JSObject* po = asPtr<JSObject>(pv);
     u32 initSid = rt.rootShapeForProto(po);
+    Upval* selfUv = nullptr;
     if (ccl->proto->forwardCtorPropId != UINT32_MAX && rt.fnFnApply != JS_UNDEF &&
-        rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply) {
+        rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply && isForwardCtorAllowed(ccl, po, true, &selfUv)) {
       JSVal iv = rt.getObjProp(po, ccl->proto->forwardCtorPropId);
       if (isTag(iv, TAG_FUNC)) {
         JSClosure* icl = asPtr<JSClosure>(iv);
@@ -47926,6 +47990,8 @@ struct JitLower {
           out.protoObj = po;
           out.isForwardCtor = true;
           out.guardInitNoProps = (icl->props == nullptr);
+          out.guardSelfUv = selfUv;
+          out.expectedSelfFn = fromPtr(TAG_FUNC, ccl);
           return true;
         }
       }
@@ -50443,9 +50509,10 @@ struct JitLower {
     std::unordered_map<u32, JSVal> eaGetPropMethodVal;
     std::vector<std::pair<u32, JSVal>> eaGlobalGuards;
     std::vector<std::pair<u32, JSVal>> eaUpvalGuards;
+    std::vector<std::pair<Upval*, JSVal>> eaExtUvGuards;
     bool needEaProtoEpoch = false;
     u32 eaTotalSlots = 0;
-    if (!specShapeGuard && !inl && !isGen && !unifiedOsr && osrPc == UINT32_MAX && jf->evalSites.empty() && !jf->hasTry && jf->nlocals <= 64 &&
+    if (!jf->noHoistObj && !specShapeGuard && !inl && !isGen && !unifiedOsr && osrPc == UINT32_MAX && jf->evalSites.empty() && !jf->hasTry && jf->nlocals <= 64 &&
         !rt.hasAnyBigInt && fixedArity && !selfIn && n <= 1024) {
       std::vector<std::pair<bool, JSVal>> constAtPc(n, {false, JS_UNDEF});
       std::vector<std::vector<JSObject*>> markAtPc(n);
@@ -50954,6 +51021,8 @@ struct JitLower {
                 rt.fnProto->flags |= OBJ_PROTO;
                 if (ec.ctor.tgtCl->props)
                   ec.ctor.tgtCl->props->flags |= OBJ_PROTO;
+                if (ec.ctor.guardSelfUv)
+                  eaExtUvGuards.push_back({ec.ctor.guardSelfUv, ec.ctor.expectedSelfFn});
               } else {
                 asPtr<JSClosure>(ec.expectedFn)->props->flags |= OBJ_PROTO;
               }
@@ -50970,6 +51039,8 @@ struct JitLower {
               if (ec.pm.retCtor.tgtCl) {
                 rt.markProtoChain(ec.pm.retCtor.protoObj);
                 rt.fnProto->flags |= OBJ_PROTO;
+                if (ec.pm.retCtor.guardSelfUv)
+                  eaExtUvGuards.push_back({ec.pm.retCtor.guardSelfUv, ec.pm.retCtor.expectedSelfFn});
               }
               if (ec.factoryProto)
                 addPmNumShapes(ec.factoryProto);
@@ -51064,6 +51135,7 @@ struct JitLower {
           eaCands.clear();
           eaGlobalGuards.clear();
           eaUpvalGuards.clear();
+          eaExtUvGuards.clear();
           needEaProtoEpoch = false;
         }
       }
@@ -51354,7 +51426,7 @@ struct JitLower {
       bool needI32Guard = (!selfIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && lt.verifiedI32Params != 0);
       bool needTaEpGuard = (!selfIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && (!safeGlobalTaKinds.empty() || !safeUpvalTaKinds.empty()));
       hasTaEpGuard = needTaEpGuard;
-      bool needEaGuard = (!selfIn && (!eaGlobalGuards.empty() || !eaUpvalGuards.empty() || needEaProtoEpoch || !hoistNumShapeMasks.empty()));
+      bool needEaGuard = (!selfIn && (!eaGlobalGuards.empty() || !eaUpvalGuards.empty() || !eaExtUvGuards.empty() || needEaProtoEpoch || !hoistNumShapeMasks.empty()));
       bool anyHoistArrIntBail = false;
       for (u32 i = 0; i < jf->nlocals; i++)
         if (hoistedArrIntBail[i])
@@ -51617,6 +51689,17 @@ struct JitLower {
             Inst* uvp = ldOff(f, initB, uvs, (i64)uid * 8, IT_W, 8, false, TC_UPVAL_PTR);
             Inst* curU = ld(f, initB, uvp, IT_W, 8, false, TC_UPVAL_VAL);
             condBr(f, initB, binC(f, initB, Op::Eq, curU, (i64)uv), bNext, bHoistSlow, 999);
+            initB = bNext;
+          }
+        }
+        if (!eaExtUvGuards.empty()) {
+          std::unordered_set<Upval*> doneEU;
+          for (auto [upPtr, expV] : eaExtUvGuards) {
+            if (!doneEU.insert(upPtr).second)
+              continue;
+            Block* bNext = f->newBlock(nullptr);
+            Inst* curU = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&upPtr->val), IT_W, 8, false, TC_UPVAL_VAL);
+            condBr(f, initB, binC(f, initB, Op::Eq, curU, (i64)expV), bNext, bHoistSlow, 999);
             initB = bNext;
           }
         }
@@ -57260,7 +57343,7 @@ struct JitLower {
               Inst* avW = asBoxed(b, av);
               return {sel(f, b, emitTruthy(f, b, avW, av.kind == VK_BOOL), avW, kW(f, b, (i64)sf.defVal)), VK_ANY};
             };
-            auto evalPure = [&](auto& self, Block*& b, const JSProto* mp, const VItem& mThis, const std::vector<VItem>& mArgs, int targetEa, u32 depth) -> VItem {
+            auto evalPure = [&](auto& self, Block*& b, const JSProto* mp, const VItem& mThis, const std::vector<VItem>& mArgs, int targetEa, u32 depth, std::vector<VItem>* outFreshVals = nullptr) -> VItem {
               PureMethInfo pmi;
               analyzePureMethod(mp, pmi, depth);
               const auto& cc = mp->code;
@@ -57596,7 +57679,7 @@ struct JitLower {
                     Inst* a1 = (mn == MN_POW) ? asF64(b, subArgs[1]) : nullptr;
                     pstk.push_back({emitMathNatCall(f, b, mn, a0, a1), VK_NUM});
                   } else {
-                    VItem sr = self(self, b, tcl->proto, subThis, subArgs, targetEa, depth + 1);
+                    VItem sr = self(self, b, tcl->proto, subThis, subArgs, -1, depth + 1, &freshVals);
                     if (sr.eaId == EA_FRESH_TAG) {
                       PureMethInfo spm;
                       analyzePureMethod(tcl->proto, spm, depth + 1);
@@ -57637,6 +57720,10 @@ struct JitLower {
                   VItem rv = pstk.back();
                   if (!isFreshV(rv))
                     return rv;
+                  if (outFreshVals) {
+                    *outFreshVals = std::move(freshVals);
+                    return rv;
+                  }
                   if (targetEa >= 0) {
                     for (u32 s = 0; s < freshVals.size(); s++) {
                       st(f, b, eaCands[(size_t)targetEa].slots[s], asBoxed(b, freshVals[s]), 8, TC_LOCAL_W);
@@ -58923,6 +59010,7 @@ struct JitLower {
             JSObject* protoObj = nullptr;
             bool isForwardCtor = false;
             bool guardInitNoProps = false;
+            Upval* guardSelfUv = nullptr;
             JSVal guardSuperCtor = JS_UNDEF;
             bool derivedOk = false;
             std::vector<SimpleInitField> simpleFields;
@@ -58968,7 +59056,7 @@ struct JitLower {
               if (isTag(pv, TAG_OBJ)) {
                 JSObject* po = asPtr<JSObject>(pv);
                 if (ccl->proto->forwardCtorPropId != UINT32_MAX && rt.fnFnApply != JS_UNDEF &&
-                    rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply) {
+                    rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply && isForwardCtorAllowed(ccl, po, true, &guardSelfUv)) {
                   JSVal iv = rt.getObjProp(po, ccl->proto->forwardCtorPropId);
                   if (isTag(iv, TAG_FUNC)) {
                     JSClosure* icl = asPtr<JSClosure>(iv);
@@ -59020,6 +59108,9 @@ struct JitLower {
               if (guardInitNoProps)
                 ok = binW(f, cur, Op::And, ok,
                           binC(f, cur, Op::Eq, ldOff(f, cur, kW(f, cur, (i64)(uintptr_t)tgtCl), (i64)offsetof(JSClosure, props), IT_W, 8, false, TC_ANY), 0));
+              if (guardSelfUv)
+                ok = binW(f, cur, Op::And, ok,
+                          binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&guardSelfUv->val), IT_W, 8, false, TC_UPVAL_VAL), (i64)fromPtr(TAG_FUNC, ccl)));
               if (isSimpleCtor && !isForwardCtor && hasCtorTarget) {
                 for (const auto& sf : simpleFields)
                   if (sf.defMode != 0 && sf.paramIdx >= 0 && (u32)sf.paramIdx < argc) {
