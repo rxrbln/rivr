@@ -505,9 +505,12 @@ struct Inliner {
         if ((i->op == Op::Call || i->op == Op::CallInd) && !(call->aux & CALL_TAIL))
           c->aux &= ~CALL_TAIL;
         if (i->op == Op::Call && bm) {
-          if (Block* gd = g->callDeoptOf(i))
-            if (gd->id < g->blocks.n && g->blocks[gd->id] == gd)
-              f->callDeopts.push(makePair(c, (*bm)[gd->id]));
+          if (const IRFunc::CallDeopt* cd = g->callDeoptEntry(i)) {
+            Block* preB = (cd->pre && cd->pre->id < g->blocks.n && g->blocks[cd->pre->id] == cd->pre) ? (*bm)[cd->pre->id] : nullptr;
+            Block* postB = (cd->post && cd->post->id < g->blocks.n && g->blocks[cd->post->id] == cd->post) ? (*bm)[cd->post->id] : nullptr;
+            if (preB || postB)
+              f->callDeopts.push(IRFunc::CallDeopt{c, preB, postB});
+          }
         }
       }
       im[i->id] = c;
@@ -596,21 +599,30 @@ struct Inliner {
     b->succs.clear();
 
     // Interprocedural cold-exit promotion: redirect pure-reachable callee isDeopt exits
-    // directly to the caller's call-site deopt block instead of merging cold fallbacks into cont.
-    Block* callerDeopt = f->callDeoptOf(call);
-    if (callerDeopt) {
-      bool alive = false;
+    // directly to the caller's pre-deopt block, and chain post-side-effect callee isDeopt
+    // exits to the caller's post-deopt block instead of merging cold fallbacks into cont.
+    const IRFunc::CallDeopt* cd = f->callDeoptEntry(call);
+    Block* callerDeopt = cd ? cd->pre : nullptr;
+    Block* callerPost = cd ? cd->post : nullptr;
+    auto isAliveBlock = [&](Block* tgt) {
+      if (!tgt)
+        return false;
       for (Block* fb : f->blocks)
-        if (fb == callerDeopt) {
-          alive = true;
-          break;
-        }
-      if (!alive || !callerDeopt->isDeopt || !callerDeopt->insts.n || callerDeopt->insts[0]->op == Op::Phi || callerDeopt->succs.n != 0)
-        callerDeopt = nullptr;
-    }
+        if (fb == tgt)
+          return true;
+      return false;
+    };
+    if (callerDeopt && (!isAliveBlock(callerDeopt) || !callerDeopt->isDeopt || !callerDeopt->insts.n ||
+                        callerDeopt->insts[0]->op == Op::Phi || callerDeopt->succs.n != 0))
+      callerDeopt = nullptr;
+    if (callerPost && (!isAliveBlock(callerPost) || !callerPost->isDeopt || !callerPost->insts.n ||
+                       callerPost->insts[0]->op != Op::Phi || callerPost->insts[0]->ty != g->retTy ||
+                       (callerPost->insts.n > 1 && callerPost->insts[1]->op == Op::Phi) ||
+                       callerPost->succs.n != 0 || g->retTy != IT_W))
+      callerPost = nullptr;
     Vec<u8> promoteDeopt;
-    bool anyPromoted = false;
-    if (callerDeopt) {
+    bool anyPromoted = false, anyPostChained = false;
+    if (callerDeopt || callerPost) {
       bool anyCalleeDeopt = false;
       for (u32 k = 1; k < g->blocks.n; k++) {
         g->blocks[k]->id = k;
@@ -675,12 +687,27 @@ struct Inliner {
               afterSe[s->id] = 1;
               wl.push(s->id);
             }
+        u32 normalRets = 0;
+        for (u32 k = 0; k < gn; k++) {
+          Block* gb = g->blocks[k];
+          Inst* tr = gb->term();
+          if (!gb->isDeopt && tr && tr->op == Op::Ret && tr->imm != RET_NEVER)
+            normalRets++;
+        }
         promoteDeopt.assign(gn, 0);
         for (u32 k = 1; k < gn; k++) {
           Block* gb = g->blocks[k];
-          if (gb->isDeopt && !afterSe[k] && gb->succs.n == 0 && gb->insts.n > 0 && gb->insts[0]->op != Op::Phi) {
+          if (!reach[k] || !gb->isDeopt || gb->succs.n != 0 || !gb->insts.n)
+            continue;
+          if (callerDeopt && !afterSe[k] && gb->insts[0]->op != Op::Phi) {
             promoteDeopt[k] = 1;
             anyPromoted = true;
+          } else if (callerPost && normalRets > 0) {
+            Inst* tr = gb->term();
+            if (tr && tr->op == Op::Ret && tr->imm != RET_NEVER && tr->args.n == 1 && tr->args[0]->ty == IT_W) {
+              promoteDeopt[k] = 2;
+              anyPostChained = true;
+            }
           }
         }
       }
@@ -692,7 +719,7 @@ struct Inliner {
     bm.push(b);
     for (u32 k = 1; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      if (anyPromoted && promoteDeopt[k]) {
+      if (anyPromoted && promoteDeopt[k] == 1) {
         bm.push(callerDeopt);
       } else {
         Block* nb = block(f, b);
@@ -703,7 +730,7 @@ struct Inliner {
     if (anyPromoted) {
       keepBlocks.reserve(g->blocks.n);
       for (u32 k = 0; k < g->blocks.n; k++)
-        if (!promoteDeopt[k])
+        if (promoteDeopt[k] != 1)
           keepBlocks.push(g->blocks[k]);
         else
           for (Inst* gi : g->blocks[k]->insts)
@@ -711,6 +738,7 @@ struct Inliner {
     }
     Vec<Pair<Block*, Inst*>>& rets = inlRets;
     rets.clear();
+    Vec<Pair<Block*, Inst*>> postRets;
     cloneRegion(
         f, anyPromoted ? keepBlocks : g->blocks, bm, im,
         [&](Block* nb, Inst* i) {
@@ -720,6 +748,13 @@ struct Inliner {
             Loc loc = i->loc;
             loc.site = mapSite(loc.site);
             emitSlotEnds(f, nb, nb->insts, slotBase, loc);
+            if (anyPostChained && i->bb->id < promoteDeopt.n && promoteDeopt[i->bb->id] == 2) {
+              Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
+              j->tgt[0] = callerPost;
+              nb->insts.push(j);
+              postRets.push(makePair(nb, i));
+              return true;
+            }
             Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
             j->tgt[0] = cont;
             nb->insts.push(j);
@@ -732,10 +767,18 @@ struct Inliner {
         [](Block*) { return true; }, wireInlined);
     if (anyPromoted) {
       for (u32 k = 1; k < g->blocks.n; k++)
-        if (promoteDeopt[k])
+        if (promoteDeopt[k] == 1)
           for (Block* p : g->blocks[k]->preds)
-            if (!promoteDeopt[p->id])
+            if (promoteDeopt[p->id] != 1)
               callerDeopt->preds.push(bm[p->id]);
+    }
+    if (anyPostChained) {
+      Inst* postPhi = callerPost->insts[0];
+      for (auto& pr : postRets) {
+        pr.first->succs.push(callerPost);
+        callerPost->preds.push(pr.first);
+        addArg(postPhi, im[pr.second->args[0]->id]);
+      }
     }
     for (auto& r : rets) {
       r.first->succs.push(cont);
@@ -758,7 +801,7 @@ struct Inliner {
 
     // append the remaining cloned blocks and continuation directly to avoid O(K * nb) rebuilds
     for (u32 k = 1; k < bm.n; k++) {
-      if (anyPromoted && promoteDeopt[k])
+      if (anyPromoted && promoteDeopt[k] == 1)
         continue;
       bm[k]->id = f->blocks.n;
       f->blocks.push(bm[k]);
@@ -2277,18 +2320,18 @@ struct Inliner {
           }
           inlined = true;
         }
-        // Bounded 1-level self-inlining for tiny acyclic self-recursive functions (e.g. fib, tak):
-        // cuts dynamic recursive call count by ~2-3x while preserving stack growth for overflow checks.
+        // Bounded 1-level self-inlining for tiny acyclic tree-recursive functions (e.g. fib):
+        // cuts exponential dynamic call count by ~2x while preserving sibling/tail recursion.
         if (!M.size && M.level >= 2 && !f->noinline && !f->cold && !own[fi] && !f->hasEh && !f->variadic &&
             f->blocks.n > 0 && f->blocks.n <= 12 && !f->blocks[0]->preds.n && costs[fi] <= 36 && !hasLoop(f)) {
           Vec<Inst*> selfCalls;
           for (Block* b : f->blocks)
             for (u32 ii = b->insts.n; ii-- > 0;) {
               Inst* i = b->insts[ii];
-              if (!i->dead && i->op == Op::Call && (u32)i->imm == fi)
+              if (!i->dead && i->op == Op::Call && (u32)i->imm == fi && !(i->aux & CALL_TAIL))
                 selfCalls.push(i);
             }
-          if (selfCalls.n >= 1 && selfCalls.n <= 2) {
+          if (selfCalls.n == 2) {
             IRFunc snap;
             snap.name = f->name;
             snap.loc = f->loc;

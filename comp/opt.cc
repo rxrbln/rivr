@@ -1189,6 +1189,42 @@ RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
           return true;
         }
       }
+      if (a->op == Op::Select) {
+        u64 m = lowMask(w);
+        Inst *c = a->args[0], *t = a->args[1], *e = a->args[2];
+        bool tc = isC(t), ec = isC(e);
+        if (tc && ec) {
+          bool tm = (((u64)t->imm & m) == bv) == (i->op == Op::Eq);
+          bool em = (((u64)e->imm & m) == bv) == (i->op == Op::Eq);
+          if (tm == em) {
+            toConst(i, tm ? 1 : 0, IT_W);
+            return true;
+          }
+          if (bounds(c).isBool()) {
+            if (tm) {
+              replace(i, c);
+              return true;
+            }
+            i->imm = 0;
+            return mutate2K(i, Op::Eq, c, 0, IT_W);
+          }
+        } else if ((tc || ec) && bounds(c).isBool() && irRealUsers(a, 2) == 1) {
+          u64 kv = (u64)(tc ? t : e)->imm & m;
+          Inst* otherArm = tc ? e : t;
+          bool kMatches = (kv == bv) == (i->op == Op::Eq);
+          u32 pos = indexOf(i->bb, i);
+          Inst* subCmp = op2(i->op, otherArm, b, i->bb, pos, i->loc);
+          subCmp->imm = i->imm;
+          if (kMatches) {
+            Inst* cp = tc ? c : op2(Op::Eq, c, entryConst(f, i, 0, IT_W), i->bb, pos, i->loc);
+            replace(i, op2(Op::Or, cp, subCmp, i->bb, pos, i->loc));
+            return true;
+          }
+          Inst* cp = tc ? op2(Op::Eq, c, entryConst(f, i, 0, IT_W), i->bb, pos, i->loc) : c;
+          replace(i, op2(Op::And, cp, subCmp, i->bb, pos, i->loc));
+          return true;
+        }
+      }
       if (a->op == Op::ShrL && isK(b, 0) && isC(a->args[1])) {
         u64 c = (u64)a->args[1]->imm;
         Inst* x = a->args[0];

@@ -166,23 +166,30 @@ struct VmSlabPool {
   }
 };
 
-// Power-of-two aligned bumpable GC slab pool with O(1) chunk header lookup and O(1) dead-chunk reclaim.
-template <class T, size_t ALIGN_BYTES = 262144u, bool kDirtyFreeList = false>
+// Power-of-two aligned bumpable GC slab pool with O(1) chunk header lookup, optional per-chunk mark bitmap, and O(1) dead-chunk reclaim.
+template <class T, size_t ALIGN_BYTES = 262144u, bool kDirtyFreeList = false, bool kUseBitmap = false>
 struct VmAlignedSlabPool {
+  static constexpr size_t ALIGN = ALIGN_BYTES;
+  static constexpr size_t MAX_ELEMS = ALIGN / sizeof(T);
+  static constexpr size_t BM_WORDS = kUseBitmap ? ((MAX_ELEMS + 63u) / 64u) : 1u;
+  static constexpr size_t HDR_RAW = 5 * sizeof(u32) + (kUseBitmap ? (BM_WORDS * sizeof(u64)) : 0u);
+  static constexpr size_t HDR_SLOTS = kUseBitmap ? ((HDR_RAW + sizeof(T) - 1u) / sizeof(T)) : 1u;
+  static constexpr size_t HDR_BYTES = HDR_SLOTS * sizeof(T);
+  static constexpr size_t CHUNK = ALIGN / sizeof(T) - HDR_SLOTS;
   struct alignas(alignof(T)) ChunkHdr {
     u32 hasMarked;
     u32 hasDirty;
     u32 bumpUsed;
     u32 chunkIdx;
-    uint8_t pad[sizeof(T) - 4 * sizeof(u32)];
+    u32 hasPinned;
+    u64 markBits[BM_WORDS];
   };
-  static_assert(sizeof(ChunkHdr) == sizeof(T), "ChunkHdr must match sizeof(T)");
-  static constexpr size_t ALIGN = ALIGN_BYTES;
-  static constexpr size_t CHUNK = ALIGN / sizeof(T) - 1u;
+  static_assert(sizeof(ChunkHdr) <= HDR_BYTES, "ChunkHdr must fit in HDR_BYTES");
 
   std::vector<ChunkHdr*> chunks;
   std::vector<uint8_t> chunkEmpty;
   std::vector<size_t> emptyChunks;
+  std::vector<size_t> unsweptChunks;
   T* freeList = nullptr;
   size_t live = 0;
 
@@ -196,10 +203,41 @@ struct VmAlignedSlabPool {
   }
 
   static inline ChunkHdr* chunkOf(T* p) { return (ChunkHdr*)((uintptr_t)p & ~(ALIGN - 1u)); }
-  static inline T* elemsOf(ChunkHdr* h) { return (T*)(h + 1); }
+  static inline T* elemsOf(ChunkHdr* h) { return (T*)((char*)h + HDR_BYTES); }
+  static inline const T* elemsOf(const ChunkHdr* h) { return (const T*)((const char*)h + HDR_BYTES); }
+  static inline u32 slotIdxOf(const ChunkHdr* h, const T* p) { return (u32)(p - elemsOf(h)); }
   static inline void markDirty(T* p) { chunkOf(p)->hasDirty = 1; }
   static inline void markSlow(T* p) { chunkOf(p)->hasDirty = 1; }
   static inline void markChunk(T* p) { chunkOf(p)->hasMarked = 1; }
+  static inline void markPinned(T* p) { chunkOf(p)->hasPinned = 1; }
+  static inline bool isMarkedBit(const T* p) {
+    const ChunkHdr* h = chunkOf(const_cast<T*>(p));
+    u32 idx = slotIdxOf(h, p);
+    return (h->markBits[idx >> 6] & (1ULL << (idx & 63u))) != 0;
+  }
+  static inline bool testAndSetMark(T* p) {
+    ChunkHdr* h = chunkOf(p);
+    u32 idx = slotIdxOf(h, p);
+    u64 bit = 1ULL << (idx & 63u);
+    u64& w = h->markBits[idx >> 6];
+    if (w & bit)
+      return false;
+    w |= bit;
+    h->hasMarked = 1;
+    return true;
+  }
+  static inline bool atomicTestAndSetMark(T* p) {
+    ChunkHdr* h = chunkOf(p);
+    u32 idx = slotIdxOf(h, p);
+    u64 bit = 1ULL << (idx & 63u);
+    if (__atomic_load_n(&h->markBits[idx >> 6], __ATOMIC_RELAXED) & bit)
+      return false;
+    if (__atomic_fetch_or(&h->markBits[idx >> 6], bit, __ATOMIC_RELAXED) & bit)
+      return false;
+    if (!__atomic_load_n(&h->hasMarked, __ATOMIC_RELAXED))
+      __atomic_store_n(&h->hasMarked, 1u, __ATOMIC_RELAXED);
+    return true;
+  }
   static constexpr size_t chunkSize() { return CHUNK; }
   static inline void syncBump(T* bumpStart, T* bumpCur) {
     if (!bumpStart)
@@ -264,88 +302,395 @@ struct VmAlignedSlabPool {
         fn(elemsOf(chunks[ci]), chunks[ci]->bumpUsed);
   }
 
-  template <class FinalizeFn, class DirtyFn>
-  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty) {
-    using FlagsT = decltype(std::declval<T&>().flags);
+  inline bool hasUnswept() const { return !unsweptChunks.empty(); }
+
+  void beginLazySweep() {
     freeList = nullptr;
-    size_t totalLive = 0;
+    live = 0;
+    unsweptChunks.clear();
     for (size_t ci = 0; ci < chunks.size(); ci++) {
       if (chunkEmpty[ci])
         continue;
       ChunkHdr* h = chunks[ci];
-      if (!h->hasMarked && !h->hasDirty) {
+      if (!h->hasMarked && !h->hasDirty && !h->hasPinned) {
         h->bumpUsed = 0;
         chunkEmpty[ci] = 1;
         emptyChunks.push_back(ci);
-        continue;
+      } else {
+        unsweptChunks.push_back(ci);
       }
-      T* c = elemsOf(h);
-      u32 limit = h->bumpUsed;
-      size_t chunkLive = 0;
-      bool stillDirty = false;
+    }
+  }
+
+  struct SweptChunk {
+    size_t ci;
+    T* head;
+    T* tail;
+    size_t freed;
+    size_t liveCount;
+    bool isEmpty;
+    std::vector<T*> deadSlow;
+  };
+
+  // Race-free offline sweep of any non-pinned bitmap chunk (even when hasDirty == 1).
+  // tryOfflineFin(o, fl) returns true if finalized safely on the worker thread; false queues o in deadSlow.
+  template <class OfflineFinFn>
+  static SweptChunk sweepChunkOffline(size_t ci, ChunkHdr* h, u32 liveMask, OfflineFinFn&& tryOfflineFin,
+                                      bool buildFreeList = true) {
+    T* c = elemsOf(h);
+    u32 limit = h->bumpUsed;
+    u32 nWords = (limit + 63u) >> 6;
+    size_t chunkLive = 0;
+    if (h->hasMarked)
+      for (u32 w = 0; w < nWords; w++)
+        chunkLive += (size_t)__builtin_popcountll(h->markBits[w]);
+    SweptChunk out{ci, nullptr, nullptr, 0, chunkLive, false, {}};
+    if (chunkLive == 0) {
+      if (h->hasDirty) {
+        for (u32 i = 0; i < limit; i++) {
+          if (i + 4 < limit)
+            __builtin_prefetch(&c[i + 4], 1, 0);
+          u32 fl = c[i].flags;
+          if (fl & liveMask) {
+            if (tryOfflineFin(c[i], fl))
+              c[i].flags = 0;
+            else
+              out.deadSlow.push_back(&c[i]);
+          }
+        }
+      }
+      if (h->hasMarked)
+        std::memset(h->markBits, 0, nWords * sizeof(u64));
+      h->hasMarked = 0;
+      out.freed = CHUNK;
+      out.isEmpty = true;
+      return out;
+    }
+    if (chunkLive == CHUNK) {
+      std::memset(h->markBits, 0, nWords * sizeof(u64));
+      h->hasMarked = 0;
+      return out;
+    }
+    T *head = nullptr, *tail = nullptr;
+    size_t freed = 0;
+    bool checkSlow = h->hasDirty != 0;
+    for (u32 w = 0; w < nWords; w++) {
+      u64 unm = ~h->markBits[w];
+      h->markBits[w] = 0;
+      if (w + 1 == nWords && (limit & 63u))
+        unm &= (1ULL << (limit & 63u)) - 1ULL;
+      u32 base = w << 6;
+      while (unm) {
+        u32 b = (u32)__builtin_ctzll(unm);
+        unm &= unm - 1;
+        if (unm) {
+          u32 nb = (u32)__builtin_ctzll(unm);
+          __builtin_prefetch(&c[base + nb], 1, 0);
+        }
+        T& o = c[base + b];
+        u32 fl = o.flags;
+        if (fl & liveMask) {
+          if (checkSlow && !tryOfflineFin(o, fl)) {
+            out.deadSlow.push_back(&o);
+            continue;
+          }
+          o.flags = 0;
+        }
+        if (buildFreeList) {
+          o.nextFree = head;
+          head = &o;
+          if (!tail)
+            tail = &o;
+          freed++;
+        }
+      }
+    }
+    if (buildFreeList && limit < CHUNK) {
+      for (u32 i = limit; i < CHUNK; i++) {
+        c[i].flags = 0;
+        c[i].nextFree = head;
+        head = &c[i];
+        if (!tail)
+          tail = &c[i];
+        freed++;
+      }
+      h->bumpUsed = (u32)CHUNK;
+    }
+    h->hasMarked = 0;
+    out.head = head;
+    out.tail = tail;
+    out.freed = freed;
+    return out;
+  }
+
+  template <class FinalizeFn>
+  size_t applySweptChunk(SweptChunk& sc, FinalizeFn&& finalize) {
+    live += sc.liveCount;
+    size_t extraFreed = 0;
+    if (sc.isEmpty) {
+      for (T* p : sc.deadSlow) {
+        finalize(*p);
+        p->flags = 0;
+      }
+      ChunkHdr* h = chunks[sc.ci];
+      h->hasDirty = 0;
+      h->bumpUsed = 0;
+      chunkEmpty[sc.ci] = 1;
+      emptyChunks.push_back(sc.ci);
+      return sc.freed;
+    }
+    if (sc.head) {
+      sc.tail->nextFree = freeList;
+      freeList = sc.head;
+    }
+    for (T* p : sc.deadSlow) {
+      finalize(*p);
+      p->flags = 0;
+      p->nextFree = freeList;
+      freeList = p;
+      extraFreed++;
+    }
+    return sc.freed + extraFreed;
+  }
+
+  template <class FinalizeFn, class DirtyFn>
+  size_t sweepChunk(size_t ci, u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
+                    bool buildFreeList = true) {
+    ChunkHdr* h = chunks[ci];
+    T* c = elemsOf(h);
+    u32 limit = h->bumpUsed;
+    if constexpr (kUseBitmap) {
+      u32 nWords = (limit + 63u) >> 6;
+      if (!h->hasPinned) {
+        size_t chunkLive = 0;
+        if (h->hasMarked)
+          for (u32 w = 0; w < nWords; w++)
+            chunkLive += (size_t)__builtin_popcountll(h->markBits[w]);
+        if (chunkLive == 0) {
+          if (h->hasDirty) {
+            for (u32 i = 0; i < limit; i++) {
+              if (i + 4 < limit)
+                __builtin_prefetch(&c[i + 4], 1, 0);
+              if (c[i].flags & liveMask) {
+                finalize(c[i]);
+                c[i].flags = 0;
+              }
+            }
+          }
+          if (h->hasMarked)
+            std::memset(h->markBits, 0, nWords * sizeof(u64));
+          h->hasMarked = 0;
+          h->hasDirty = 0;
+          h->bumpUsed = 0;
+          chunkEmpty[ci] = 1;
+          emptyChunks.push_back(ci);
+          return CHUNK;
+        }
+        if (chunkLive == CHUNK) {
+          std::memset(h->markBits, 0, nWords * sizeof(u64));
+          h->hasMarked = 0;
+          live += CHUNK;
+          return 0;
+        }
+        size_t freed = 0;
+        for (u32 w = 0; w < nWords; w++) {
+          u64 unm = ~h->markBits[w];
+          h->markBits[w] = 0;
+          if (w + 1 == nWords && (limit & 63u))
+            unm &= (1ULL << (limit & 63u)) - 1ULL;
+          u32 base = w << 6;
+          while (unm) {
+            u32 b = (u32)__builtin_ctzll(unm);
+            unm &= unm - 1;
+            if (unm) {
+              u32 nb = (u32)__builtin_ctzll(unm);
+              __builtin_prefetch(&c[base + nb], 1, 0);
+            }
+            T& o = c[base + b];
+            if (o.flags & liveMask) {
+              finalize(o);
+              o.flags = 0;
+            }
+            if (buildFreeList) {
+              o.nextFree = freeList;
+              freeList = &o;
+              freed++;
+            }
+          }
+        }
+        if (buildFreeList && limit < CHUNK) {
+          for (u32 i = limit; i < CHUNK; i++) {
+            c[i].flags = 0;
+            c[i].nextFree = freeList;
+            freeList = &c[i];
+            freed++;
+          }
+          h->bumpUsed = (u32)CHUNK;
+        }
+        h->hasMarked = 0;
+        live += chunkLive;
+        return freed;
+      }
+      // Pinned chunk slow path (~1-3 chunks total per VM)
+      u32 pinMask = keepMask & ~clearMask;
+      size_t chunkLive = 0, freed = 0;
+      bool stillPinned = false, stillDirty = false;
       for (u32 i = 0; i < limit; i++) {
-        if (i + 4 < limit)
-          __builtin_prefetch(&c[i + 4], 1, 0);
         T& o = c[i];
         u32 fl = o.flags;
         if (!(fl & liveMask)) {
-          if (chunkLive) {
+          if (buildFreeList && chunkLive) {
             o.nextFree = freeList;
             freeList = &o;
-            if constexpr (kDirtyFreeList)
-              stillDirty = true;
-          } else if constexpr (kDirtyFreeList) {
-            if (o.nextFree)
-              o.nextFree = nullptr;
+            freed++;
           }
           continue;
         }
-        if (fl & keepMask) {
-          o.flags = (FlagsT)(fl & ~clearMask);
+        bool marked = ((h->markBits[i >> 6] >> (i & 63u)) & 1ULL) != 0;
+        if (marked || (fl & pinMask)) {
+          if (fl & pinMask)
+            stillPinned = true;
           if (isDirty(o, fl))
             stillDirty = true;
-          if (!chunkLive && i) {
+          if (buildFreeList && !chunkLive && i) {
             for (u32 j = 0; j < i; j++) {
               c[j].nextFree = freeList;
               freeList = &c[j];
+              freed++;
             }
-            if constexpr (kDirtyFreeList)
-              stillDirty = true;
           }
           chunkLive++;
         } else {
           finalize(o);
           o.flags = 0;
-          if (chunkLive) {
+          if (buildFreeList && chunkLive) {
             o.nextFree = freeList;
             freeList = &o;
-            if constexpr (kDirtyFreeList)
-              stillDirty = true;
+            freed++;
           }
         }
       }
+      std::memset(h->markBits, 0, nWords * sizeof(u64));
       h->hasMarked = 0;
-      totalLive += chunkLive;
+      h->hasPinned = stillPinned ? 1u : 0u;
+      live += chunkLive;
       if (chunkLive == 0) {
         h->hasDirty = 0;
         h->bumpUsed = 0;
         chunkEmpty[ci] = 1;
         emptyChunks.push_back(ci);
-      } else {
-        if (limit < CHUNK) {
-          for (u32 i = limit; i < CHUNK; i++) {
-            c[i].flags = 0;
-            c[i].nextFree = freeList;
-            freeList = &c[i];
+        return CHUNK;
+      }
+      if (buildFreeList && limit < CHUNK) {
+        for (u32 i = limit; i < CHUNK; i++) {
+          c[i].flags = 0;
+          c[i].nextFree = freeList;
+          freeList = &c[i];
+          freed++;
+        }
+        h->bumpUsed = (u32)CHUNK;
+      }
+      h->hasDirty = stillDirty ? 1u : 0u;
+      return freed;
+    }
+    using FlagsT = decltype(std::declval<T&>().flags);
+    size_t chunkLive = 0, freed = 0;
+    bool stillDirty = false;
+    for (u32 i = 0; i < limit; i++) {
+      if (i + 4 < limit)
+        __builtin_prefetch(&c[i + 4], 1, 0);
+      T& o = c[i];
+      u32 fl = o.flags;
+      if (!(fl & liveMask)) {
+        if (buildFreeList && chunkLive) {
+          o.nextFree = freeList;
+          freeList = &o;
+          freed++;
+          if constexpr (kDirtyFreeList)
+            stillDirty = true;
+        } else if constexpr (kDirtyFreeList) {
+          if (o.nextFree)
+            o.nextFree = nullptr;
+        }
+        continue;
+      }
+      if (fl & keepMask) {
+        o.flags = (FlagsT)(fl & ~clearMask);
+        if (isDirty(o, fl))
+          stillDirty = true;
+        if (buildFreeList && !chunkLive && i) {
+          for (u32 j = 0; j < i; j++) {
+            c[j].nextFree = freeList;
+            freeList = &c[j];
+            freed++;
           }
-          h->bumpUsed = (u32)CHUNK;
           if constexpr (kDirtyFreeList)
             stillDirty = true;
         }
-        h->hasDirty = stillDirty ? 1u : 0u;
+        chunkLive++;
+      } else {
+        finalize(o);
+        o.flags = 0;
+        if (buildFreeList && chunkLive) {
+          o.nextFree = freeList;
+          freeList = &o;
+          freed++;
+          if constexpr (kDirtyFreeList)
+            stillDirty = true;
+        }
       }
     }
-    live = totalLive;
+    h->hasMarked = 0;
+    live += chunkLive;
+    if (chunkLive == 0) {
+      h->hasDirty = 0;
+      h->bumpUsed = 0;
+      chunkEmpty[ci] = 1;
+      emptyChunks.push_back(ci);
+      return CHUNK;
+    }
+    if (buildFreeList && limit < CHUNK) {
+      for (u32 i = limit; i < CHUNK; i++) {
+        c[i].flags = 0;
+        c[i].nextFree = freeList;
+        freeList = &c[i];
+        freed++;
+      }
+      h->bumpUsed = (u32)CHUNK;
+      if constexpr (kDirtyFreeList)
+        stillDirty = true;
+    }
+    h->hasDirty = stillDirty ? 1u : 0u;
+    return freed;
+  }
+
+  template <class FinalizeFn, class DirtyFn>
+  size_t sweepOneChunk(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
+                       bool buildFreeList = true) {
+    if (unsweptChunks.empty())
+      return 0;
+    size_t ci = unsweptChunks.back();
+    unsweptChunks.pop_back();
+    return sweepChunk(ci, liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize),
+                      std::forward<DirtyFn>(isDirty), buildFreeList);
+  }
+
+  template <class FinalizeFn, class DirtyFn>
+  void finishLazySweep(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
+                       bool buildFreeList = false) {
+    while (!unsweptChunks.empty()) {
+      size_t ci = unsweptChunks.back();
+      unsweptChunks.pop_back();
+      sweepChunk(ci, liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize),
+                 std::forward<DirtyFn>(isDirty), buildFreeList);
+    }
+  }
+
+  template <class FinalizeFn, class DirtyFn>
+  void sweepBumpable(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty) {
+    beginLazySweep();
+    finishLazySweep(liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize),
+                    std::forward<DirtyFn>(isDirty), true);
   }
 };
 
@@ -410,5 +755,12 @@ struct VmBucketPool {
   inline void freeBucket(u32 b, void* p) {
     std::memcpy(p, &freeList[b], sizeof(void*));
     freeList[b] = p;
+  }
+
+  inline void spliceFreeList(u32 b, void* head, void* tail) {
+    if (!head)
+      return;
+    std::memcpy(tail, &freeList[b], sizeof(void*));
+    freeList[b] = head;
   }
 };

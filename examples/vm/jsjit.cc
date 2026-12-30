@@ -398,13 +398,8 @@ static_assert(sizeof(JSObject) == 96, "JSObject must stay 96 bytes");
 static_assert(sizeof(JSObject) <= 96, "JSObject must stay compact on 32-bit");
 #endif
 
-using ObjSlabPool = VmAlignedSlabPool<JSObject, 524288u, false>;
+using ObjSlabPool = VmAlignedSlabPool<JSObject, 524288u, false, true>;
 using ObjChunkHdr = ObjSlabPool::ChunkHdr;
-#if UINTPTR_MAX > 0xFFFFFFFFu
-static_assert(sizeof(ObjChunkHdr) == 96, "ObjChunkHdr must be 96 bytes");
-#else
-static_assert(sizeof(ObjChunkHdr) == sizeof(JSObject), "ObjChunkHdr must match JSObject");
-#endif
 
 template <class T, NativeKind K>
 static inline T* asNative(JSObject* o) {
@@ -446,13 +441,8 @@ static_assert(sizeof(JSArray) == 128, "JSArray must stay 128 bytes");
 static_assert(sizeof(JSArray) <= 128, "JSArray must stay compact on 32-bit");
 #endif
 
-using ArraySlabPool = VmAlignedSlabPool<JSArray, 262144u, false>;
+using ArraySlabPool = VmAlignedSlabPool<JSArray, 262144u, false, true>;
 using ArrayChunkHdr = ArraySlabPool::ChunkHdr;
-#if UINTPTR_MAX > 0xFFFFFFFFu
-static_assert(sizeof(ArrayChunkHdr) == 128, "ArrayChunkHdr must be 128 bytes");
-#else
-static_assert(sizeof(ArrayChunkHdr) == sizeof(JSArray), "ArrayChunkHdr must match JSArray");
-#endif
 
 struct JSTypedArray {
   u32 kind;
@@ -487,8 +477,8 @@ struct StrChunk {
   char buf[1];
   inline u32 bucket() const { return refCount >> 28; }
   inline void initRef(u32 bkt) { refCount = (bkt << 28) | 1u; }
-  inline void incRef() { refCount++; }
-  inline bool decRef() { return (--refCount & 0x0fffffffu) == 0; }
+  inline void incRef() { __atomic_add_fetch(&refCount, 1u, __ATOMIC_RELAXED); }
+  inline bool decRef() { return (__atomic_sub_fetch(&refCount, 1u, __ATOMIC_ACQ_REL) & 0x0fffffffu) == 0; }
 };
 struct SmallStrBufPool {
   static constexpr u32 kSizes[5] = {64, 128, 512, 2048, 8192};
@@ -544,7 +534,7 @@ static_assert(sizeof(JSString) == 48, "JSString must stay 48 bytes");
 #else
 static_assert(sizeof(JSString) == 44, "JSString must stay 44 bytes on 32-bit");
 #endif
-using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false>;
+using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false, true>;
 static inline u32 jsStrHash(JSString* s) {
   if (__builtin_expect(!(s->flags & STR_HAS_HASH), 0)) {
     s->hash = vmHashBytes(s->data ? s->data : "", s->len);
@@ -559,7 +549,7 @@ struct Upval {
   Upval* nextFree;
 };
 static_assert(std::is_standard_layout_v<Upval>, "Upval must be standard layout");
-using UpvalSlabPool = VmAlignedSlabPool<Upval, 65536u, false>;
+using UpvalSlabPool = VmAlignedSlabPool<Upval, 65536u, false, true>;
 
 static constexpr u32 CL_INLINE_UPVALS = 16;
 struct JSClosure {
@@ -578,7 +568,7 @@ struct JSClosure {
   Upval* inlineUpvals[CL_INLINE_UPVALS];
 };
 static_assert(std::is_standard_layout_v<JSClosure>, "JSClosure must be standard layout");
-using ClosureSlabPool = VmAlignedSlabPool<JSClosure, 131072u, false>;
+using ClosureSlabPool = VmAlignedSlabPool<JSClosure, 131072u, false, true>;
 
 static inline std::string_view strView(const JSString* s) { return std::string_view(s->data ? s->data : "", s->len); }
 
@@ -1736,6 +1726,179 @@ struct JSRuntime {
   std::vector<JSClosure*> gcClQ;
   std::vector<Upval*> gcUvQ;
   bool gcMarking = false;
+  size_t gcMarkedLive = 0;
+  struct GcWorkerState {
+    std::vector<JSObject*> slowObjs;
+    std::vector<JSArray*> slowArrs;
+    std::vector<JSVal> slowVals;
+    size_t marked = 0;
+  };
+  std::vector<std::thread> gcWorkers;
+  std::vector<GcWorkerState> gcWorkerStates;
+  std::vector<std::vector<JSObject*>> gcSharedBatches;
+  std::mutex gcMu;
+  std::condition_variable gcCv;
+  u64 gcGen = 0;
+  u32 gcActive = 0;
+  u32 gcDoneWorkers = 0;
+  bool gcStop = false;
+  // Concurrent background sweeper for all non-pinned obj/arr/str chunks (dirty slots finalized on main thread)
+  struct ConcSweepJob {
+    size_t ci;
+    void* hdr;
+    u8 poolKind;  // 0 = obj, 1 = arr, 2 = str
+  };
+  std::vector<ConcSweepJob> gcSweepJobs;
+  size_t gcSweepCursor = 0;
+  std::vector<ObjSlabPool::SweptChunk> gcSweptObjs;
+  struct SweptArrChunk {
+    ArraySlabPool::SweptChunk sc;
+    void* bufHead[4] = {};
+    void* bufTail[4] = {};
+  };
+  struct SweptStrChunk {
+    StrSlabPool::SweptChunk sc;
+    void* bufHead[5] = {};
+    void* bufTail[5] = {};
+  };
+  std::vector<SweptArrChunk> gcSweptArrs;
+  std::vector<SweptStrChunk> gcSweptStrs;
+  std::atomic<bool> gcSweepRunning{false};
+  std::atomic<bool> gcHasSweptObjs{false};
+  std::atomic<bool> gcHasSweptArrs{false};
+  std::atomic<bool> gcHasSweptStrs{false};
+  u32 gcTaskKind = 0;  // 1 = parallel mark, 2 = concurrent sweep
+  void waitConcurrentSweep() {
+    if (!gcSweepRunning.load(std::memory_order_acquire))
+      return;
+    std::unique_lock<std::mutex> lk(gcMu);
+    gcCv.wait(lk, [&]() { return !gcSweepRunning.load(std::memory_order_relaxed); });
+  }
+  size_t drainSweptObjs(bool all = true) {
+    if (!gcHasSweptObjs.load(std::memory_order_acquire))
+      return 0;
+    auto finObj = [&](JSObject& o) {
+      if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+        finalizeSlowObj(o);
+    };
+    size_t freed = 0;
+    if (!all) {
+      ObjSlabPool::SweptChunk sc{};
+      bool got = false;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        if (!gcSweptObjs.empty()) {
+          sc = std::move(gcSweptObjs.back());
+          gcSweptObjs.pop_back();
+          got = true;
+          if (gcSweptObjs.empty())
+            gcHasSweptObjs.store(false, std::memory_order_relaxed);
+        }
+      }
+      if (got)
+        freed = objPool.applySweptChunk(sc, finObj);
+      return freed;
+    }
+    std::vector<ObjSlabPool::SweptChunk> ready;
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      ready.swap(gcSweptObjs);
+      gcHasSweptObjs.store(false, std::memory_order_relaxed);
+    }
+    for (auto& sc : ready)
+      freed += objPool.applySweptChunk(sc, finObj);
+    return freed;
+  }
+  size_t drainSweptArrs(bool all = true) {
+    if (!gcHasSweptArrs.load(std::memory_order_acquire))
+      return 0;
+    auto finArr = [&](JSArray& a) { finalizeArr(a); };
+    auto applyOne = [&](SweptArrChunk& wa) -> size_t {
+      for (u32 b = 0; b < 4; b++)
+        if (wa.bufHead[b])
+          arrDataPool.pool.spliceFreeList(b, wa.bufHead[b], wa.bufTail[b]);
+      return arrPool.applySweptChunk(wa.sc, finArr);
+    };
+    size_t freed = 0;
+    if (!all) {
+      SweptArrChunk wa{};
+      bool got = false;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        if (!gcSweptArrs.empty()) {
+          wa = std::move(gcSweptArrs.back());
+          gcSweptArrs.pop_back();
+          got = true;
+          if (gcSweptArrs.empty())
+            gcHasSweptArrs.store(false, std::memory_order_relaxed);
+        }
+      }
+      if (got)
+        freed = applyOne(wa);
+      return freed;
+    }
+    std::vector<SweptArrChunk> ready;
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      ready.swap(gcSweptArrs);
+      gcHasSweptArrs.store(false, std::memory_order_relaxed);
+    }
+    for (auto& wa : ready)
+      freed += applyOne(wa);
+    return freed;
+  }
+  size_t drainSweptStrs(bool all = true) {
+    if (!gcHasSweptStrs.load(std::memory_order_acquire))
+      return 0;
+    auto finStr = [&](JSString& s) { finalizeStr(s); };
+    auto applyOne = [&](SweptStrChunk& ws) -> size_t {
+      for (u32 b = 0; b < 5; b++)
+        if (ws.bufHead[b])
+          smallStrPool.pool.spliceFreeList(b, ws.bufHead[b], ws.bufTail[b]);
+      return strPool.applySweptChunk(ws.sc, finStr);
+    };
+    size_t freed = 0;
+    if (!all) {
+      SweptStrChunk ws{};
+      bool got = false;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        if (!gcSweptStrs.empty()) {
+          ws = std::move(gcSweptStrs.back());
+          gcSweptStrs.pop_back();
+          got = true;
+          if (gcSweptStrs.empty())
+            gcHasSweptStrs.store(false, std::memory_order_relaxed);
+        }
+      }
+      if (got)
+        freed = applyOne(ws);
+      return freed;
+    }
+    std::vector<SweptStrChunk> ready;
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      ready.swap(gcSweptStrs);
+      gcHasSweptStrs.store(false, std::memory_order_relaxed);
+    }
+    for (auto& ws : ready)
+      freed += applyOne(ws);
+    return freed;
+  }
+  void shutdownGcWorkers() {
+    waitConcurrentSweep();
+    if (gcWorkers.empty())
+      return;
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      gcStop = true;
+    }
+    gcCv.notify_all();
+    for (auto& t : gcWorkers)
+      if (t.joinable())
+        t.join();
+    gcWorkers.clear();
+  }
   std::vector<std::unique_ptr<JSProto>> protos;
   std::vector<JSProto*> rootProtos;
   inline void noteRootProto(JSProto* p) {
@@ -1920,7 +2083,7 @@ struct JSRuntime {
       MegaGetEntry& e = megaGetCache[i];
       if (e.shapeId == IC_UNINIT || e.kind == PK_OWN)
         continue;
-      if ((e.proto && !(e.proto->flags & (GC_MARK | GC_PIN))) || !isValMarked(e.cachedVal)) {
+      if ((e.proto && !ObjSlabPool::isMarkedBit(e.proto)) || !isValMarked(e.cachedVal)) {
         e.shapeId = IC_UNINIT;
         e.kind = PK_NONE;
         e.proto = nullptr;
@@ -2224,7 +2387,7 @@ struct JSRuntime {
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
-  size_t gcMinObjThreshold = 131072, gcMaxObjThreshold = 4194304, gcInfantObjCap = 1048576;
+  size_t gcMinObjThreshold = 131072, gcMaxObjThreshold = 5242880, gcInfantObjCap = 1048576;
   size_t gcMinByteThreshold = 48u << 20, gcMaxByteThreshold = 256u << 20, gcHardMaxObjs = 6000000;
   void setGcProfile(size_t objThreshold, size_t byteThreshold, size_t maxObjs) {
     gcMinObjThreshold = std::max<size_t>(objThreshold, 1024);
@@ -2606,6 +2769,7 @@ struct JSRuntime {
 
   ~JSRuntime() {
     shutdownAsyncJit();
+    shutdownGcWorkers();
     {
       std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
       gJsAsyncRegRts.erase(std::remove(gJsAsyncRegRts.begin(), gJsAsyncRegRts.end(), this), gJsAsyncRegRts.end());
@@ -2672,17 +2836,25 @@ struct JSRuntime {
       return !isBigIntPtr(v) || (asBigIntPtr(v)->flags & (GC_MARK | GC_PIN)) != 0;
     JSVal t = v & TAG_MASK;
     if (t == TAG_OBJ)
-      return (asPtr<JSObject>(v)->flags & (GC_MARK | GC_PIN)) != 0;
-    if (t == TAG_ARR)
-      return (asPtr<JSArray>(v)->flags & (GC_MARK | GC_PIN)) != 0;
+      return ObjSlabPool::isMarkedBit(asPtr<JSObject>(v));
+    if (t == TAG_ARR) {
+      JSArray* a = asPtr<JSArray>(v);
+      return (a->flags & GC_PIN) != 0 || ArraySlabPool::isMarkedBit(a);
+    }
     if (t == TAG_TYPED)
       return (asPtr<JSTypedArray>(v)->flags & (GC_MARK | GC_PIN)) != 0;
-    if (t == TAG_STR)
-      return (asPtr<JSString>(v)->flags & (GC_MARK | GC_PIN)) != 0;
-    if (t == TAG_FUNC)
-      return (asPtr<JSClosure>(v)->flags & (GC_MARK | GC_PIN)) != 0;
-    if (t == TAG_UPVAL)
-      return (asPtr<Upval>(v)->flags & (GC_MARK | GC_PIN)) != 0;
+    if (t == TAG_STR) {
+      JSString* s = asPtr<JSString>(v);
+      return (s->flags & GC_PIN) != 0 || StrSlabPool::isMarkedBit(s);
+    }
+    if (t == TAG_FUNC) {
+      JSClosure* c = asPtr<JSClosure>(v);
+      return (c->flags & (CL_STACK | GC_PIN)) != 0 || ClosureSlabPool::isMarkedBit(c);
+    }
+    if (t == TAG_UPVAL) {
+      Upval* u = asPtr<Upval>(v);
+      return (u->flags & GC_PIN) != 0 || UpvalSlabPool::isMarkedBit(u);
+    }
     return true;
   }
   [[gnu::noinline]] void markObjDict(JSObject* o) {
@@ -2853,24 +3025,523 @@ struct JSRuntime {
     }
   }
   [[gnu::noinline, gnu::cold]] void markNonObjVal(JSVal v) { markVal(v); }
+  [[gnu::noinline]] void parallelMarkWorker(u32 tid) {
+    GcWorkerState& st = gcWorkerStates[tid];
+    st.slowObjs.clear();
+    st.slowArrs.clear();
+    st.slowVals.clear();
+    st.marked = 0;
+    const u32* nsArr = shapeNslots.data();
+    const u64* nnArr = shapeNonNum.data();
+    std::vector<JSObject*> objQ;
+    std::vector<JSArray*> arrQ;
+    objQ.reserve(512);
+    arrQ.reserve(128);
+    constexpr u32 kSlowObjMask = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_DICT;
+    constexpr u32 kArrScanMask = ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO;
+    for (;;) {
+      while (!objQ.empty() || !arrQ.empty()) {
+        while (!objQ.empty()) {
+          if (objQ.size() >= 24) {
+            std::lock_guard<std::mutex> lk(gcMu);
+            if (gcSharedBatches.size() < 48) {
+              size_t take = objQ.size() >> 1;
+              std::vector<JSObject*> batch(objQ.end() - (ptrdiff_t)take, objQ.end());
+              objQ.resize(objQ.size() - take);
+              gcSharedBatches.push_back(std::move(batch));
+              gcCv.notify_one();
+            }
+          }
+          JSObject* cur = objQ.back();
+          objQ.pop_back();
+          while (cur) {
+            JSObject* next = nullptr;
+            u32 fl = cur->flags;
+            JSObject* pr = cur->proto;
+            if (__builtin_expect(pr && !(pr->flags & GC_PIN), 0)) {
+              if (ObjSlabPool::atomicTestAndSetMark(pr)) {
+                st.marked++;
+                objQ.push_back(pr);
+              }
+            }
+            if (__builtin_expect((fl & kSlowObjMask) != 0, 0)) {
+              st.slowObjs.push_back(cur);
+              if (!(fl & OBJ_DICT)) {
+                u32 n = nsArr[cur->shapeId];
+                JSVal* sl = cur->slots;
+                for (u32 i = 0; i < n; i++) {
+                  JSVal v = sl[i];
+                  if (v >= TAG_OBJ) {
+                    JSVal tag = v & TAG_MASK;
+                    if (tag == TAG_OBJ) {
+                      JSObject* ch = asPtr<JSObject>(v);
+                      if (ObjSlabPool::atomicTestAndSetMark(ch)) {
+                        st.marked++;
+                        objQ.push_back(ch);
+                      }
+                    } else if (tag == TAG_STR) {
+                      JSString* cs = asPtr<JSString>(v);
+                      if (!(cs->flags & GC_PIN) && StrSlabPool::atomicTestAndSetMark(cs))
+                        st.marked++;
+                    } else if (tag == TAG_ARR) {
+                      JSArray* ca = asPtr<JSArray>(v);
+                      if (ArraySlabPool::atomicTestAndSetMark(ca)) {
+                        st.marked++;
+                        if (ca->flags & kArrScanMask)
+                          arrQ.push_back(ca);
+                      }
+                    } else {
+                      st.slowVals.push_back(v);
+                    }
+                  } else if (__builtin_expect(isBigIntPtr(v), 0)) {
+                    st.slowVals.push_back(v);
+                  }
+                }
+              }
+              cur = next;
+              continue;
+            }
+            u64 curNn = nnArr[cur->shapeId];
+            if ((fl & OBJ_HAS_HEAP) || curNn) {
+              u32 n = nsArr[cur->shapeId];
+              JSVal* sl = cur->slots;
+              for (u32 i = 0; i < n; i++) {
+                if (!(fl & OBJ_HAS_HEAP) && i < 64 && !(curNn & (1ULL << i)))
+                  continue;
+                if (i + 1 < n && (sl[i + 1] & TAG_MASK) == TAG_OBJ)
+                  __builtin_prefetch(asPtr<JSObject>(sl[i + 1]), 0, 1);
+                JSVal v = sl[i];
+                if (v >= TAG_OBJ) {
+                  JSVal tag = v & TAG_MASK;
+                  if (__builtin_expect(tag == TAG_OBJ, 1)) {
+                    JSObject* ch = asPtr<JSObject>(v);
+                    if (ObjSlabPool::atomicTestAndSetMark(ch)) {
+                      st.marked++;
+                      u32 cfl = ch->flags;
+                      if ((cfl & (OBJ_HAS_HEAP | kSlowObjMask)) || nnArr[ch->shapeId]) {
+                        if (next)
+                          objQ.push_back(next);
+                        next = ch;
+                        __builtin_prefetch(ch->inlineSlots, 0, 1);
+                      } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & GC_PIN), 0)) {
+                        if (ObjSlabPool::atomicTestAndSetMark(cpr)) {
+                          st.marked++;
+                          objQ.push_back(cpr);
+                        }
+                      }
+                    }
+                  } else if (tag == TAG_STR) {
+                    JSString* cs = asPtr<JSString>(v);
+                    if (!(cs->flags & GC_PIN) && StrSlabPool::atomicTestAndSetMark(cs))
+                      st.marked++;
+                  } else if (tag == TAG_ARR) {
+                    JSArray* ca = asPtr<JSArray>(v);
+                    if (ArraySlabPool::atomicTestAndSetMark(ca)) {
+                      st.marked++;
+                      if (ca->flags & kArrScanMask)
+                        arrQ.push_back(ca);
+                    }
+                  } else {
+                    st.slowVals.push_back(v);
+                  }
+                } else if (__builtin_expect(isBigIntPtr(v), 0)) {
+                  st.slowVals.push_back(v);
+                }
+              }
+            }
+            if (!next && !objQ.empty())
+              __builtin_prefetch(objQ.back(), 0, 1);
+            cur = next;
+          }
+        }
+        while (!arrQ.empty()) {
+          JSArray* a = arrQ.back();
+          arrQ.pop_back();
+          u32 afl = a->flags;
+          if (afl & ARR_HAS_HEAP) {
+            u32 dlen = std::min(a->len, a->cap);
+            JSVal* data = a->data;
+            for (u32 i = 0; i < dlen; i++) {
+              JSVal v = data[i];
+              if (v >= TAG_OBJ) {
+                JSVal tag = v & TAG_MASK;
+                if (tag == TAG_OBJ) {
+                  JSObject* ch = asPtr<JSObject>(v);
+                  if (ObjSlabPool::atomicTestAndSetMark(ch)) {
+                    st.marked++;
+                    u32 cfl = ch->flags;
+                    if ((cfl & (OBJ_HAS_HEAP | kSlowObjMask)) || nnArr[ch->shapeId])
+                      objQ.push_back(ch);
+                    else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & GC_PIN), 0)) {
+                      if (ObjSlabPool::atomicTestAndSetMark(cpr)) {
+                        st.marked++;
+                        objQ.push_back(cpr);
+                      }
+                    }
+                  }
+                } else if (tag == TAG_STR) {
+                  JSString* cs = asPtr<JSString>(v);
+                  if (!(cs->flags & GC_PIN) && StrSlabPool::atomicTestAndSetMark(cs))
+                    st.marked++;
+                } else if (tag == TAG_ARR) {
+                  JSArray* ca = asPtr<JSArray>(v);
+                  if (ArraySlabPool::atomicTestAndSetMark(ca)) {
+                    st.marked++;
+                    if (ca->flags & kArrScanMask)
+                      arrQ.push_back(ca);
+                  }
+                } else {
+                  st.slowVals.push_back(v);
+                }
+              } else if (__builtin_expect(isBigIntPtr(v), 0)) {
+                st.slowVals.push_back(v);
+              }
+            }
+          }
+          if (afl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO))
+            st.slowArrs.push_back(a);
+          if (afl & ARR_HAS_PROPS) {
+            if (a->propsObj && ObjSlabPool::atomicTestAndSetMark(a->propsObj)) {
+              st.marked++;
+              objQ.push_back(a->propsObj);
+            }
+          } else if (afl & ARR_RE_MATCH) {
+            if (a->reInput && !(a->reInput->flags & GC_PIN) && StrSlabPool::atomicTestAndSetMark(a->reInput))
+              st.marked++;
+          }
+        }
+      }
+      std::unique_lock<std::mutex> lk(gcMu);
+      if (!gcSharedBatches.empty()) {
+        objQ = std::move(gcSharedBatches.back());
+        gcSharedBatches.pop_back();
+        continue;
+      }
+      if (--gcActive == 0) {
+        gcCv.notify_all();
+        return;
+      }
+      gcCv.wait(lk, [&]() { return !gcSharedBatches.empty() || gcActive == 0; });
+      if (gcActive == 0 && gcSharedBatches.empty())
+        return;
+      gcActive++;
+      objQ = std::move(gcSharedBatches.back());
+      gcSharedBatches.pop_back();
+    }
+  }
+  void concurrentSweepWorker() {
+    for (;;) {
+      ConcSweepJob job;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        if (gcSweepCursor >= gcSweepJobs.size())
+          return;
+        job = gcSweepJobs[gcSweepCursor++];
+      }
+      if (job.poolKind == 0) {
+        auto sc = ObjSlabPool::sweepChunkOffline(
+            job.ci, static_cast<ObjChunkHdr*>(job.hdr), GC_LIVE,
+            [](JSObject& o, u32 fl) -> bool {
+              if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
+                return false;
+              if (o.slots && o.slots != o.inlineSlots)
+                delete[] o.slots;
+              o.slots = nullptr;
+              return true;
+            },
+            true);
+        std::lock_guard<std::mutex> lk(gcMu);
+        gcSweptObjs.push_back(std::move(sc));
+        gcHasSweptObjs.store(true, std::memory_order_release);
+      } else if (job.poolKind == 1) {
+        SweptArrChunk wa{};
+        wa.sc = ArraySlabPool::sweepChunkOffline(
+            job.ci, static_cast<ArrayChunkHdr*>(job.hdr), GC_LIVE,
+            [&](JSArray& a, u32 fl) -> bool {
+              if (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO))
+                return false;
+              if (a.data && a.data != a.inlineData) {
+                if (fl & ARR_POOLED_DATA) {
+                  u32 b = SmallArrDataPool::bucketFor(a.cap);
+                  void* p = a.data;
+                  std::memcpy(p, &wa.bufHead[b], sizeof(void*));
+                  wa.bufHead[b] = p;
+                  if (!wa.bufTail[b])
+                    wa.bufTail[b] = p;
+                } else {
+                  std::free(a.data);
+                }
+              }
+              a.data = nullptr;
+              a.len = a.cap = 0;
+              return true;
+            },
+            true);
+        std::lock_guard<std::mutex> lk(gcMu);
+        gcSweptArrs.push_back(std::move(wa));
+        gcHasSweptArrs.store(true, std::memory_order_release);
+      } else {
+        SweptStrChunk ws{};
+        ws.sc = StrSlabPool::sweepChunkOffline(
+            job.ci, static_cast<StrSlabPool::ChunkHdr*>(job.hdr), GC_LIVE,
+            [&](JSString& s, u32 fl) -> bool {
+              if (fl & STR_HAS_U16)
+                return false;
+              if (fl & STR_BUF) {
+                if (s.data) {
+                  StrChunk* ch = reinterpret_cast<StrChunk*>(s.data - offsetof(StrChunk, buf));
+                  if ((__atomic_sub_fetch(&ch->refCount, 1u, __ATOMIC_ACQ_REL) & 0x0fffffffu) == 0) {
+                    u32 bkt = ch->bucket();
+                    if (bkt > 0) {
+                      u32 b = bkt - 1u;
+                      void* p = ch;
+                      std::memcpy(p, &ws.bufHead[b], sizeof(void*));
+                      ws.bufHead[b] = p;
+                      if (!ws.bufTail[b])
+                        ws.bufTail[b] = p;
+                    } else {
+                      std::free(ch);
+                    }
+                  }
+                }
+              } else if (s.data && s.data != s.inlineBuf) {
+                std::free(s.data);
+              }
+              s.data = nullptr;
+              s.len = 0;
+              return true;
+            },
+            true);
+        std::lock_guard<std::mutex> lk(gcMu);
+        gcSweptStrs.push_back(std::move(ws));
+        gcHasSweptStrs.store(true, std::memory_order_release);
+      }
+    }
+  }
+  void launchConcurrentSweep() {
+    size_t totalUnswept = objPool.unsweptChunks.size() + arrPool.unsweptChunks.size() + strPool.unsweptChunks.size();
+    if (totalUnswept < 8)
+      return;
+    if (gcWorkers.empty()) {
+      u32 hw = std::thread::hardware_concurrency();
+      u32 nWorkers = hw >= 2u ? std::min<u32>(3u, hw - 1u) : 0u;
+      if (!nWorkers)
+        return;
+      startGcWorkers(nWorkers);
+    }
+    gcSweepJobs.clear();
+    auto extractNonPinned = [&](auto& pool, u8 kind) {
+      size_t w = 0;
+      for (size_t i = 0; i < pool.unsweptChunks.size(); i++) {
+        size_t ci = pool.unsweptChunks[i];
+        auto* h = pool.chunks[ci];
+        if (!h->hasPinned)
+          gcSweepJobs.push_back(ConcSweepJob{ci, h, kind});
+        else
+          pool.unsweptChunks[w++] = ci;
+      }
+      pool.unsweptChunks.resize(w);
+    };
+    extractNonPinned(objPool, 0);
+    extractNonPinned(arrPool, 1);
+    extractNonPinned(strPool, 2);
+    if (gcSweepJobs.empty())
+      return;
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      gcSweepCursor = 0;
+      gcDoneWorkers = 0;
+      gcTaskKind = 2;
+      gcSweepRunning.store(true, std::memory_order_release);
+      gcGen++;
+    }
+    gcCv.notify_all();
+  }
+  void startGcWorkers(u32 nWorkers) {
+    gcWorkerStates.resize(nWorkers + 1u);
+    gcWorkers.reserve(nWorkers);
+    for (u32 wi = 0; wi < nWorkers; wi++) {
+      u32 tid = wi + 1u;
+      gcWorkers.emplace_back([this, tid]() {
+        u64 myGen = 0;
+        for (;;) {
+          u32 task = 0;
+          {
+            std::unique_lock<std::mutex> lk(gcMu);
+            gcCv.wait(lk, [&]() { return gcStop || gcGen != myGen; });
+            if (gcStop)
+              return;
+            myGen = gcGen;
+            task = gcTaskKind;
+          }
+          if (task == 1)
+            parallelMarkWorker(tid);
+          else if (task == 2)
+            concurrentSweepWorker();
+          {
+            std::lock_guard<std::mutex> lk(gcMu);
+            gcDoneWorkers++;
+            if (gcDoneWorkers == (u32)gcWorkers.size()) {
+              if (task == 2)
+                gcSweepRunning.store(false, std::memory_order_release);
+              gcCv.notify_all();
+            }
+          }
+        }
+      });
+    }
+  }
+  [[gnu::noinline]] void drainMarkQParallel() {
+    u32 hw = std::thread::hardware_concurrency();
+    u32 nWorkers = hw >= 2u ? std::min<u32>(3u, hw - 1u) : 0u;
+    if (!nWorkers)
+      return;
+    if (gcWorkers.empty())
+      startGcWorkers(nWorkers);
+    gcSharedBatches.clear();
+    size_t n = gcMarkQ.size();
+    size_t nChunks = std::min<size_t>(n, (size_t)(nWorkers + 1u) * 4u);
+    size_t step = (n + nChunks - 1u) / nChunks;
+    for (size_t i = 0; i < n; i += step) {
+      size_t e = std::min(i + step, n);
+      gcSharedBatches.emplace_back(gcMarkQ.begin() + (ptrdiff_t)i, gcMarkQ.begin() + (ptrdiff_t)e);
+    }
+    gcMarkQ.clear();
+    {
+      std::lock_guard<std::mutex> lk(gcMu);
+      gcActive = nWorkers + 1u;
+      gcDoneWorkers = 0;
+      gcTaskKind = 1;
+      gcGen++;
+    }
+    gcCv.notify_all();
+    parallelMarkWorker(0);
+    {
+      std::unique_lock<std::mutex> lk(gcMu);
+      gcCv.wait(lk, [&]() { return gcDoneWorkers == nWorkers; });
+    }
+    for (auto& st : gcWorkerStates) {
+      gcMarkedLive += st.marked;
+      for (JSObject* o : st.slowObjs) {
+        if (o->flags & OBJ_DICT)
+          markObjDict(o);
+        if (o->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO))
+          markObjExtra(o);
+      }
+      for (JSArray* a : st.slowArrs) {
+        if (a->flags & ARR_BIG_SPARSE) {
+          auto it = arrSparse.find(a);
+          if (it != arrSparse.end())
+            for (const auto& kv : it->second)
+              markNonObjVal(kv.second);
+        }
+        if (a->flags & ARR_CUSTOM_PROTO) {
+          auto it = exoticProtos.find(a);
+          if (it != exoticProtos.end())
+            markVal(it->second);
+        }
+      }
+      for (JSVal v : st.slowVals)
+        markNonObjVal(v);
+      st.slowObjs.clear();
+      st.slowArrs.clear();
+      st.slowVals.clear();
+      st.marked = 0;
+    }
+  }
+
   [[gnu::noinline]] void drainMarkQ() {
     if (gcMarking)
       return;
     gcMarking = true;
     const u32* nsArr = shapeNslots.data();
     const u64* nnArr = shapeNonNum.data();
+    bool tryPar = objPool.chunks.size() >= 16 && std::thread::hardware_concurrency() >= 2;
     size_t arrH = 0, clH = 0, uvH = 0;
+    // True BFS seed expansion so binary trees (like Splay) immediately fan out across all worker cores
+    if (tryPar && !gcMarkQ.empty()) {
+      size_t qh = 0;
+      while (qh < gcMarkQ.size() && (gcMarkQ.size() - qh) < 64 && qh < 256) {
+        JSObject* cur = gcMarkQ[qh++];
+        u32 fl = cur->flags;
+        JSObject* pr = cur->proto;
+        if (__builtin_expect(pr && !(pr->flags & GC_PIN) && ObjSlabPool::testAndSetMark(pr), 0)) {
+          gcMarkedLive++;
+          gcMarkQ.push_back(pr);
+        }
+        u64 curNn = (!(fl & OBJ_DICT)) ? nnArr[cur->shapeId] : 0ULL;
+        if ((fl & OBJ_HAS_HEAP) || curNn) {
+          if (__builtin_expect(!(fl & OBJ_DICT), 1)) {
+            u32 n = nsArr[cur->shapeId];
+            JSVal* sl = cur->slots;
+            for (u32 i = 0; i < n; i++) {
+              if (!(fl & OBJ_HAS_HEAP) && i < 64 && !(curNn & (1ULL << i)))
+                continue;
+              JSVal v = sl[i];
+              if (v >= TAG_OBJ) {
+                JSVal tag = v & TAG_MASK;
+                if (tag == TAG_OBJ) {
+                  JSObject* ch = asPtr<JSObject>(v);
+                  if (ObjSlabPool::testAndSetMark(ch)) {
+                    gcMarkedLive++;
+                    gcMarkQ.push_back(ch);
+                  }
+                } else if (tag == TAG_STR) {
+                  JSString* cs = asPtr<JSString>(v);
+                  if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs))
+                    gcMarkedLive++;
+                } else if (tag == TAG_ARR) {
+                  JSArray* ca = asPtr<JSArray>(v);
+                  u32 afl = ca->flags;
+                  if (ArraySlabPool::testAndSetMark(ca)) {
+                    gcMarkedLive++;
+                    if (afl & (ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO))
+                      gcArrQ.push_back(ca);
+                  }
+                } else if (tag == TAG_FUNC) {
+                  JSClosure* cc = asPtr<JSClosure>(v);
+                  if (!(cc->flags & (CL_STACK | GC_PIN)) && ClosureSlabPool::testAndSetMark(cc)) {
+                    gcMarkedLive++;
+                    gcClQ.push_back(cc);
+                  }
+                } else {
+                  markNonObjVal(v);
+                }
+              } else if (__builtin_expect(isBigIntPtr(v), 0)) {
+                markNonObjVal(v);
+              }
+            }
+          } else {
+            markObjDict(cur);
+          }
+        }
+        if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) != 0, 0))
+          markObjExtra(cur);
+      }
+      if (qh > 0)
+        gcMarkQ.erase(gcMarkQ.begin(), gcMarkQ.begin() + (ptrdiff_t)qh);
+      if (gcMarkQ.size() >= 16) {
+        drainMarkQParallel();
+        tryPar = false;
+      }
+    }
     while (!gcMarkQ.empty() || arrH < gcArrQ.size() || clH < gcClQ.size() || uvH < gcUvQ.size()) {
-      while (!gcMarkQ.empty()) {
+      if (tryPar && gcMarkQ.size() >= 32) {
+        drainMarkQParallel();
+        tryPar = false;
+      }
+      u32 stepCap = tryPar ? 256u : UINT32_MAX;
+      u32 steps = 0;
+      while (!gcMarkQ.empty() && steps < stepCap) {
+        steps++;
         JSObject* cur = gcMarkQ.back();
         gcMarkQ.pop_back();
         while (cur) {
           JSObject* next = nullptr;
           u32 fl = cur->flags;
           JSObject* pr = cur->proto;
-          if (__builtin_expect(pr && !(pr->flags & (GC_MARK | GC_PIN)), 0)) {
-            pr->flags |= GC_MARK;
-            ObjSlabPool::markChunk(pr);
+          if (__builtin_expect(pr && !(pr->flags & GC_PIN) && ObjSlabPool::testAndSetMark(pr), 0)) {
+            gcMarkedLive++;
             gcMarkQ.push_back(pr);
           }
           u64 curNn = (!(fl & OBJ_DICT)) ? nnArr[cur->shapeId] : 0ULL;
@@ -2888,38 +3559,36 @@ struct JSRuntime {
                   JSVal tag = v & TAG_MASK;
                   if (__builtin_expect(tag == TAG_OBJ, 1)) {
                     JSObject* ch = asPtr<JSObject>(v);
-                    u32 cfl = ch->flags;
-                    if (!(cfl & GC_MARK)) {
-                      ch->flags = cfl | GC_MARK;
-                      ObjSlabPool::markChunk(ch);
+                    if (ObjSlabPool::testAndSetMark(ch)) {
+                      gcMarkedLive++;
+                      u32 cfl = ch->flags;
                       if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) ||
                           (!(cfl & OBJ_DICT) && nnArr[ch->shapeId])) {
                         if (next)
                           gcMarkQ.push_back(next);
                         next = ch;
                         __builtin_prefetch(ch->inlineSlots, 0, 1);
-                      } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & (GC_MARK | GC_PIN)), 0)) {
-                        cpr->flags |= GC_MARK;
-                        ObjSlabPool::markChunk(cpr);
+                      } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & GC_PIN) && ObjSlabPool::testAndSetMark(cpr), 0)) {
+                        gcMarkedLive++;
                         gcMarkQ.push_back(cpr);
                       }
                     }
                   } else if (tag == TAG_STR) {
                     JSString* cs = asPtr<JSString>(v);
-                    cs->flags |= GC_MARK;
-                    StrSlabPool::markChunk(cs);
+                    if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs))
+                      gcMarkedLive++;
                   } else if (tag == TAG_ARR) {
                     JSArray* ca = asPtr<JSArray>(v);
-                    if (!(ca->flags & GC_MARK)) {
-                      ca->flags |= GC_MARK;
-                      ArraySlabPool::markChunk(ca);
-                      gcArrQ.push_back(ca);
+                    u32 afl = ca->flags;
+                    if (ArraySlabPool::testAndSetMark(ca)) {
+                      gcMarkedLive++;
+                      if (afl & (ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO))
+                        gcArrQ.push_back(ca);
                     }
                   } else if (tag == TAG_FUNC) {
                     JSClosure* cc = asPtr<JSClosure>(v);
-                    if (!(cc->flags & GC_MARK)) {
-                      cc->flags |= GC_MARK;
-                      ClosureSlabPool::markChunk(cc);
+                    if (!(cc->flags & (CL_STACK | GC_PIN)) && ClosureSlabPool::testAndSetMark(cc)) {
+                      gcMarkedLive++;
                       gcClQ.push_back(cc);
                     }
                   } else {
@@ -2938,8 +3607,15 @@ struct JSRuntime {
           if (!next && !gcMarkQ.empty())
             __builtin_prefetch(gcMarkQ.back(), 0, 1);
           cur = next;
+          if (tryPar && gcMarkQ.size() >= 128) {
+            if (cur)
+              gcMarkQ.push_back(cur);
+            break;
+          }
         }
       }
+      if (tryPar && gcMarkQ.size() >= 128)
+        continue;
       while (arrH < gcArrQ.size()) {
         JSArray* a = gcArrQ[arrH++];
         if (arrH + 2 < gcArrQ.size())
@@ -2958,35 +3634,33 @@ struct JSRuntime {
               JSVal tag = v & TAG_MASK;
               if (tag == TAG_OBJ) {
                 JSObject* ch = asPtr<JSObject>(v);
-                u32 cfl = ch->flags;
-                if (!(cfl & GC_MARK)) {
-                  ch->flags = cfl | GC_MARK;
-                  ObjSlabPool::markChunk(ch);
+                if (ObjSlabPool::testAndSetMark(ch)) {
+                  gcMarkedLive++;
+                  u32 cfl = ch->flags;
                   if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) ||
                       (!(cfl & OBJ_DICT) && nnArr[ch->shapeId])) {
                     gcMarkQ.push_back(ch);
-                  } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & (GC_MARK | GC_PIN)), 0)) {
-                    cpr->flags |= GC_MARK;
-                    ObjSlabPool::markChunk(cpr);
+                  } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & GC_PIN) && ObjSlabPool::testAndSetMark(cpr), 0)) {
+                    gcMarkedLive++;
                     gcMarkQ.push_back(cpr);
                   }
                 }
               } else if (tag == TAG_STR) {
                 JSString* cs = asPtr<JSString>(v);
-                cs->flags |= GC_MARK;
-                StrSlabPool::markChunk(cs);
+                if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs))
+                  gcMarkedLive++;
               } else if (tag == TAG_ARR) {
                 JSArray* ca = asPtr<JSArray>(v);
-                if (!(ca->flags & GC_MARK)) {
-                  ca->flags |= GC_MARK;
-                  ArraySlabPool::markChunk(ca);
-                  gcArrQ.push_back(ca);
+                u32 afl = ca->flags;
+                if (ArraySlabPool::testAndSetMark(ca)) {
+                  gcMarkedLive++;
+                  if (afl & (ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO))
+                    gcArrQ.push_back(ca);
                 }
               } else if (tag == TAG_FUNC) {
                 JSClosure* cc = asPtr<JSClosure>(v);
-                if (!(cc->flags & GC_MARK)) {
-                  cc->flags |= GC_MARK;
-                  ClosureSlabPool::markChunk(cc);
+                if (!(cc->flags & (CL_STACK | GC_PIN)) && ClosureSlabPool::testAndSetMark(cc)) {
+                  gcMarkedLive++;
                   gcClQ.push_back(cc);
                 }
               } else {
@@ -3036,20 +3710,18 @@ struct JSRuntime {
           JSVal tag = v & TAG_MASK;
           if (tag == TAG_OBJ) {
             JSObject* ch = asPtr<JSObject>(v);
-            if (!(ch->flags & GC_MARK)) {
-              ch->flags |= GC_MARK;
-              ObjSlabPool::markChunk(ch);
+            if (ObjSlabPool::testAndSetMark(ch)) {
+              gcMarkedLive++;
               gcMarkQ.push_back(ch);
             }
           } else if (tag == TAG_STR) {
             JSString* cs = asPtr<JSString>(v);
-            cs->flags |= GC_MARK;
-            StrSlabPool::markChunk(cs);
+            if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs))
+              gcMarkedLive++;
           } else if (tag == TAG_FUNC) {
             JSClosure* cc = asPtr<JSClosure>(v);
-            if (!(cc->flags & GC_MARK)) {
-              cc->flags |= GC_MARK;
-              ClosureSlabPool::markChunk(cc);
+            if (!(cc->flags & (CL_STACK | GC_PIN)) && ClosureSlabPool::testAndSetMark(cc)) {
+              gcMarkedLive++;
               gcClQ.push_back(cc);
             }
           } else {
@@ -3066,22 +3738,23 @@ struct JSRuntime {
     gcMarking = false;
   }
   void markObj(JSObject* o) {
-    if (!o || (o->flags & GC_MARK))
+    if (!o || !ObjSlabPool::testAndSetMark(o))
       return;
-    o->flags |= GC_MARK;
-    ObjSlabPool::markChunk(o);
+    gcMarkedLive++;
     gcMarkQ.push_back(o);
     if (!gcMarking)
       drainMarkQ();
   }
   void markArr(JSArray* a) {
-    if (!a || (a->flags & GC_MARK))
+    if (!a || !ArraySlabPool::testAndSetMark(a))
       return;
-    a->flags |= GC_MARK;
-    ArraySlabPool::markChunk(a);
-    gcArrQ.push_back(a);
-    if (!gcMarking)
-      drainMarkQ();
+    u32 afl = a->flags;
+    gcMarkedLive++;
+    if (afl & (ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)) {
+      gcArrQ.push_back(a);
+      if (!gcMarking)
+        drainMarkQ();
+    }
   }
   void markTyped(JSTypedArray* t) {
     if (!t || (t->flags & GC_MARK))
@@ -3098,25 +3771,21 @@ struct JSRuntime {
       markObj(t->bufferObj);
   }
   void markStr(JSString* s) {
-    if (s) {
-      s->flags |= GC_MARK;
-      StrSlabPool::markChunk(s);
-    }
+    if (s && !(s->flags & GC_PIN) && StrSlabPool::testAndSetMark(s))
+      gcMarkedLive++;
   }
   void markUpval(Upval* u) {
-    if (!u || (u->flags & GC_MARK))
+    if (!u || (u->flags & GC_PIN) || !UpvalSlabPool::testAndSetMark(u))
       return;
-    u->flags |= GC_MARK;
-    UpvalSlabPool::markChunk(u);
+    gcMarkedLive++;
     gcUvQ.push_back(u);
     if (!gcMarking)
       drainMarkQ();
   }
   void markClosure(JSClosure* c) {
-    if (!c || (c->flags & GC_MARK))
+    if (!c || (c->flags & (CL_STACK | GC_PIN)) || !ClosureSlabPool::testAndSetMark(c))
       return;
-    c->flags |= GC_MARK;
-    ClosureSlabPool::markChunk(c);
+    gcMarkedLive++;
     gcClQ.push_back(c);
     if (!gcMarking)
       drainMarkQ();
@@ -3311,11 +3980,101 @@ struct JSRuntime {
     }
   }
 
+  size_t sweepOneObjChunk(bool buildFree) {
+    return objPool.sweepOneChunk(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
+        [&](JSObject& o) {
+          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+            finalizeSlowObj(o);
+        },
+        [](const JSObject&, u32 fl) {
+          return (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0;
+        },
+        buildFree);
+  }
+  size_t sweepOneArrChunk(bool buildFree) {
+    return arrPool.sweepOneChunk(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSArray& a) { finalizeArr(a); },
+        [](const JSArray& o, u32 fl) {
+          return (o.data && o.data != o.inlineData) || (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO));
+        },
+        buildFree);
+  }
+  size_t sweepOneStrChunk(bool buildFree) {
+    return strPool.sweepOneChunk(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSString& s) { finalizeStr(s); },
+        [](const JSString& s, u32 fl) {
+          return (fl & (GC_PIN | STR_BUF | STR_HAS_U16)) != 0 || (s.data && s.data != s.inlineBuf);
+        },
+        buildFree);
+  }
+  size_t sweepOneClChunk(bool buildFree) {
+    return clPool.sweepOneChunk(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
+        [](JSClosure& cl) {
+          if (cl.upvals && cl.upvals != cl.inlineUpvals)
+            std::free(cl.upvals);
+          cl.upvals = nullptr;
+          cl.nupvals = 0;
+          cl.proto = nullptr;
+          cl.native = nullptr;
+          cl.props = nullptr;
+          cl.superCtor = JS_UNDEF;
+          cl.superProto = nullptr;
+          cl.homeObj = JS_UNDEF;
+        },
+        [](const JSClosure& cl, u32) { return cl.upvals && cl.upvals != cl.inlineUpvals; },
+        buildFree);
+  }
+  size_t sweepOneUvChunk(bool buildFree) {
+    return uvPool.sweepOneChunk(
+        GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; }, [](const Upval&, u32) { return false; },
+        buildFree);
+  }
+  void finishAllLazySweeps() {
+    waitConcurrentSweep();
+    drainSweptObjs(true);
+    drainSweptArrs(true);
+    drainSweptStrs(true);
+    while (objPool.hasUnswept())
+      sweepOneObjChunk(false);
+    while (arrPool.hasUnswept())
+      sweepOneArrChunk(false);
+    while (strPool.hasUnswept())
+      sweepOneStrChunk(false);
+    while (clPool.hasUnswept())
+      sweepOneClChunk(false);
+    while (uvPool.hasUnswept())
+      sweepOneUvChunk(false);
+  }
+  void sweepLazyBackground(u32 budget) {
+    for (u32 i = 0; i < budget; i++) {
+      size_t no = objPool.unsweptChunks.size(), na = arrPool.unsweptChunks.size(), ns = strPool.unsweptChunks.size(),
+             nc = clPool.unsweptChunks.size(), nu = uvPool.unsweptChunks.size();
+      size_t mx = std::max({no, na, ns, nc, nu});
+      if (!mx)
+        return;
+      if (no == mx)
+        sweepOneObjChunk(true);
+      else if (na == mx)
+        sweepOneArrChunk(true);
+      else if (ns == mx)
+        sweepOneStrChunk(true);
+      else if (nc == mx)
+        sweepOneClChunk(true);
+      else
+        sweepOneUvChunk(true);
+    }
+  }
+
   [[gnu::noinline]] void collectGC() {
     if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
       installAsyncJit();
+    // Finish any remaining unswept chunks from previous GC before setting new GC_MARK bits.
+    finishAllLazySweeps();
     size_t prevAlloc = allocSinceGC;
     gcRuns++;
+    gcMarkedLive = 0;
     valArr = nullptr;
     markedWeakMaps.clear();
     markedWeakSets.clear();
@@ -3428,7 +4187,7 @@ struct JSRuntime {
     // Prune unmarked PK_PROTO entries in megaGetCache before sweep clears GC_MARK
     sweepMegaCaches();
     for (auto it = protoRootShapes.begin(); it != protoRootShapes.end();) {
-      if (!(it->first->flags & (GC_MARK | GC_PIN))) {
+      if (!ObjSlabPool::isMarkedBit(it->first)) {
         markShapeMultiProto(it->second);
         it = protoRootShapes.erase(it);
       } else {
@@ -3441,18 +4200,26 @@ struct JSRuntime {
     if (hostPostGcSweep)
       hostPostGcSweep(this, hostMarkData);
 
-    // Sweep pools via shared single-pass VmAlignedSlabPool/VmSlabPool::sweepBumpable
+    // Weak-sweep shortStrCache while mark bits are valid so live short strings survive GC
+    if (shortStrCacheDirty && shortStrCache) {
+      bool anyLive = false;
+      for (auto& e : shortStrCache->entries) {
+        if (e.s) {
+          if (!(e.s->flags & GC_PIN) && !StrSlabPool::isMarkedBit(e.s)) {
+            e.key = 0;
+            e.s = nullptr;
+          } else {
+            anyLive = true;
+          }
+        }
+      }
+      shortStrCacheDirty = anyLive;
+    }
+
+    // Begin lazy per-chunk sweeping across bumpable pools (O(1) reclaim for dead non-dirty chunks)
     ObjSlabPool::syncBump(objBumpStart, objBump);
     objBump = objEnd = objBumpStart = nullptr;
-    objPool.sweepBumpable(
-        GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
-        [&](JSObject& o) {
-          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
-            finalizeSlowObj(o);
-        },
-        [](const JSObject&, u32 fl) {
-          return (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0;
-        });
+    objPool.beginLazySweep();
     allocSinceGC = 0;
     allocBytes = 0;
     if (!objPool.emptyChunks.empty()) {
@@ -3464,11 +4231,7 @@ struct JSRuntime {
     ArraySlabPool::syncBump(arrBumpStart, arrBump);
     arrBump = arrEnd = arrBumpStart = nullptr;
     if (!arrPool.chunks.empty()) {
-      arrPool.sweepBumpable(
-          GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [&](JSArray& a) { finalizeArr(a); },
-          [](const JSArray& o, u32 fl) {
-            return (o.data && o.data != o.inlineData) || (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO));
-          });
+      arrPool.beginLazySweep();
       if (!arrPool.emptyChunks.empty()) {
         JSArray* mem = arrPool.allocChunk();
         arrBump = arrBumpStart = mem;
@@ -3481,12 +4244,7 @@ struct JSRuntime {
     StrSlabPool::syncBump(strBumpStart, strBump);
     strBump = strEnd = strBumpStart = nullptr;
     if (!strPool.chunks.empty()) {
-      strPool.sweepBumpable(
-          GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
-          [&](JSString& s) { finalizeStr(s); },
-          [](const JSString& s, u32 fl) {
-            return (fl & (GC_PIN | STR_BUF | STR_HAS_U16)) != 0 || (s.data && s.data != s.inlineBuf);
-          });
+      strPool.beginLazySweep();
       if (!strPool.emptyChunks.empty()) {
         JSString* mem = strPool.allocChunk();
         strBump = strBumpStart = mem;
@@ -3494,28 +4252,10 @@ struct JSRuntime {
         allocSinceGC += strPool.chunkSize();
       }
     }
-    if (shortStrCacheDirty && shortStrCache) {
-      shortStrCache->clear();
-      shortStrCacheDirty = false;
-    }
     ClosureSlabPool::syncBump(clBumpStart, clBump);
     clBump = clEnd = clBumpStart = nullptr;
     if (!clPool.chunks.empty()) {
-      clPool.sweepBumpable(
-          GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
-          [](JSClosure& cl) {
-            if (cl.upvals && cl.upvals != cl.inlineUpvals)
-              std::free(cl.upvals);
-            cl.upvals = nullptr;
-            cl.nupvals = 0;
-            cl.proto = nullptr;
-            cl.native = nullptr;
-            cl.props = nullptr;
-            cl.superCtor = JS_UNDEF;
-            cl.superProto = nullptr;
-            cl.homeObj = JS_UNDEF;
-          },
-          [](const JSClosure& cl, u32) { return cl.upvals && cl.upvals != cl.inlineUpvals; });
+      clPool.beginLazySweep();
       if (!clPool.emptyChunks.empty()) {
         JSClosure* mem = clPool.allocChunk();
         clBump = clBumpStart = mem;
@@ -3526,9 +4266,7 @@ struct JSRuntime {
     UpvalSlabPool::syncBump(uvBumpStart, uvBump);
     uvBump = uvEnd = uvBumpStart = nullptr;
     if (!uvPool.chunks.empty()) {
-      uvPool.sweepBumpable(
-          GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; },
-          [](const Upval&, u32) { return false; });
+      uvPool.beginLazySweep();
       if (!uvPool.emptyChunks.empty()) {
         Upval* mem = uvPool.allocChunk();
         uvBump = uvBumpStart = mem;
@@ -3542,18 +4280,30 @@ struct JSRuntime {
         b.limbs = nullptr;
         b.len = b.neg = 0;
       });
-    size_t liveAll = objPool.live + arrPool.live + taPool.live + strPool.live + clPool.live + uvPool.live + biPool.live;
+    size_t liveAll = gcMarkedLive + taPool.live + biPool.live;
     gcThreshold =
-        vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, gcMaxObjThreshold, 4, prevAlloc, gcThreshold, gcInfantObjCap);
+        vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, gcMaxObjThreshold, 5, prevAlloc, gcThreshold, gcInfantObjCap);
     gcByteThreshold =
-        vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), gcMinByteThreshold, gcMaxByteThreshold, 4);
+        vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), gcMinByteThreshold, gcMaxByteThreshold, 5);
     if (liveAll > gcHardMaxObjs || propNames.size() > 500000 || shapes.size() > 500000)
       throwRangeError("Out of memory");
+    launchConcurrentSweep();
   }
 
+  inline bool hasAnyUnswept() const {
+    return objPool.hasUnswept() || arrPool.hasUnswept() || strPool.hasUnswept() || clPool.hasUnswept() ||
+           uvPool.hasUnswept() || gcSweepRunning.load(std::memory_order_relaxed);
+  }
   inline void maybeGC() {
-    if (gcEnabled && (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold))
+    if (!gcEnabled)
+      return;
+    if (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) {
+      if (hasAnyUnswept()) {
+        sweepLazyBackground(8);
+        return;
+      }
       collectGC();
+    }
   }
 
   // --- Interning, Symbols, BigInts, Shapes & Object Allocation ---
@@ -4038,27 +4788,101 @@ struct JSRuntime {
       }
     }
   }
-  void refillObjBump() {
+  [[gnu::noinline, gnu::cold]] JSObject* refillObjSlot() {
     ObjSlabPool::syncBump(objBumpStart, objBump);
+    objBump = objEnd = objBumpStart = nullptr;
     maybeGC();
     if (objBump < objEnd)
-      return;
+      return objBump++;
+    if (objPool.freeList)
+      return objPool.popFree();
+    while (gcHasSweptObjs.load(std::memory_order_acquire)) {
+      allocSinceGC += drainSweptObjs(false);
+      if (!objPool.emptyChunks.empty()) {
+        JSObject* mem = objPool.allocChunk();
+        objBump = objBumpStart = mem;
+        objEnd = mem + objPool.chunkSize();
+        return objBump++;
+      }
+      if (objPool.freeList)
+        return objPool.popFree();
+    }
+    if (!objPool.emptyChunks.empty()) {
+      sweepLazyBackground(2);
+      JSObject* mem = objPool.allocChunk();
+      objBump = objBumpStart = mem;
+      objEnd = mem + objPool.chunkSize();
+      allocSinceGC += objPool.chunkSize();
+      return objBump++;
+    }
+    while (objPool.hasUnswept()) {
+      size_t freed = sweepOneObjChunk(true);
+      allocSinceGC += freed;
+      if (!objPool.emptyChunks.empty()) {
+        JSObject* mem = objPool.allocChunk();
+        objBump = objBumpStart = mem;
+        objEnd = mem + objPool.chunkSize();
+        return objBump++;
+      }
+      if (objPool.freeList) {
+        sweepLazyBackground(2);
+        return objPool.popFree();
+      }
+    }
+    if (gcSweepRunning.load(std::memory_order_acquire)) {
+      ConcSweepJob job{};
+      bool got = false;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        if (gcSweepCursor < gcSweepJobs.size() && gcSweepJobs[gcSweepCursor].poolKind == 0) {
+          job = gcSweepJobs[gcSweepCursor++];
+          got = true;
+        }
+      }
+      if (got) {
+        auto sc = ObjSlabPool::sweepChunkOffline(
+            job.ci, static_cast<ObjChunkHdr*>(job.hdr), GC_LIVE,
+            [](JSObject& o, u32 fl) -> bool {
+              if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
+                return false;
+              if (o.slots && o.slots != o.inlineSlots)
+                delete[] o.slots;
+              o.slots = nullptr;
+              return true;
+            },
+            true);
+        allocSinceGC += objPool.applySweptChunk(sc, [&](JSObject& o) {
+          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+            finalizeSlowObj(o);
+        });
+        if (!objPool.emptyChunks.empty()) {
+          JSObject* mem = objPool.allocChunk();
+          objBump = objBumpStart = mem;
+          objEnd = mem + objPool.chunkSize();
+          return objBump++;
+        }
+        if (objPool.freeList)
+          return objPool.popFree();
+      }
+    }
+    sweepLazyBackground(2);
     JSObject* mem = objPool.allocChunk();
+    if (!mem)
+      throwRangeError("Out of memory");
     objBump = objBumpStart = mem;
     objEnd = mem + objPool.chunkSize();
     allocSinceGC += objPool.chunkSize();
+    return objBump++;
+  }
+  inline JSObject* allocObjSlot() {
+    if (__builtin_expect(objBump < objEnd, 1))
+      return objBump++;
+    if (objPool.freeList)
+      return objPool.popFree();
+    return refillObjSlot();
   }
   JSObject* newObject(u32 sid = 0, JSObject* proto = nullptr) {
-    JSObject* o = nullptr;
-    if (__builtin_expect(objBump < objEnd, 1)) {
-      o = objBump++;
-    } else if (objPool.freeList) {
-      allocSinceGC++;
-      o = objPool.alloc();
-    } else {
-      refillObjBump();
-      o = objBump++;
-    }
+    JSObject* o = allocObjSlot();
     o->shapeId = sid;
     bumpObjMetaEpoch();
     u32 need = shapes[sid].nslots;
@@ -4080,27 +4904,65 @@ struct JSRuntime {
     o->nativeData = nullptr;
     return o;
   }
-  void refillArrBump() {
+  [[gnu::noinline, gnu::cold]] JSArray* refillArrSlot() {
     ArraySlabPool::syncBump(arrBumpStart, arrBump);
+    arrBump = arrEnd = arrBumpStart = nullptr;
     maybeGC();
     if (arrBump < arrEnd)
-      return;
+      return arrBump++;
+    if (arrPool.freeList)
+      return arrPool.popFree();
+    while (gcHasSweptArrs.load(std::memory_order_acquire)) {
+      allocSinceGC += drainSweptArrs(false);
+      if (!arrPool.emptyChunks.empty()) {
+        JSArray* mem = arrPool.allocChunk();
+        arrBump = arrBumpStart = mem;
+        arrEnd = mem + arrPool.chunkSize();
+        return arrBump++;
+      }
+      if (arrPool.freeList)
+        return arrPool.popFree();
+    }
+    if (!arrPool.emptyChunks.empty()) {
+      sweepLazyBackground(2);
+      JSArray* mem = arrPool.allocChunk();
+      arrBump = arrBumpStart = mem;
+      arrEnd = mem + arrPool.chunkSize();
+      allocSinceGC += arrPool.chunkSize();
+      return arrBump++;
+    }
+    while (arrPool.hasUnswept()) {
+      size_t freed = sweepOneArrChunk(true);
+      allocSinceGC += freed;
+      if (!arrPool.emptyChunks.empty()) {
+        JSArray* mem = arrPool.allocChunk();
+        arrBump = arrBumpStart = mem;
+        arrEnd = mem + arrPool.chunkSize();
+        return arrBump++;
+      }
+      if (arrPool.freeList) {
+        sweepLazyBackground(2);
+        return arrPool.popFree();
+      }
+    }
+    sweepLazyBackground(2);
     JSArray* mem = arrPool.allocChunk();
+    if (!mem)
+      throwRangeError("Out of memory");
     arrBump = arrBumpStart = mem;
     arrEnd = mem + arrPool.chunkSize();
     allocSinceGC += arrPool.chunkSize();
+    return arrBump++;
+  }
+  inline JSArray* allocArrSlot() {
+    if (__builtin_expect(arrBump < arrEnd, 1))
+      return arrBump++;
+    if (arrPool.freeList)
+      return arrPool.popFree();
+    return refillArrSlot();
   }
   JSArray* newArray(u32 n = 0, bool hasHeap = true) {
-    JSArray* a = nullptr;
-    if (__builtin_expect(arrBump < arrEnd, 1)) {
-      a = arrBump++;
-    } else if (arrPool.freeList) {
-      allocSinceGC++;
-      a = arrPool.alloc();
-    } else {
-      refillArrBump();
-      a = arrBump++;
-    }
+    JSArray* a = allocArrSlot();
     a->holeCount = 0;
     u32 baseFl = (n > 0 && hasHeap) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT) : 0u;
     if (n <= ARR_INLINE_CAP) {
@@ -4235,25 +5097,62 @@ struct JSRuntime {
     t->flags |= TA_BUFFER;
     return t;
   }
-  [[gnu::noinline, gnu::cold]] void refillStrBump() {
+  [[gnu::noinline, gnu::cold]] JSString* refillStrSlot() {
     StrSlabPool::syncBump(strBumpStart, strBump);
+    strBump = strEnd = strBumpStart = nullptr;
     maybeGC();
     if (strBump < strEnd)
-      return;
+      return strBump++;
+    if (strPool.freeList)
+      return strPool.popFree();
+    while (gcHasSweptStrs.load(std::memory_order_acquire)) {
+      allocSinceGC += drainSweptStrs(false);
+      if (!strPool.emptyChunks.empty()) {
+        JSString* mem = strPool.allocChunk();
+        strBump = strBumpStart = mem;
+        strEnd = mem + strPool.chunkSize();
+        return strBump++;
+      }
+      if (strPool.freeList)
+        return strPool.popFree();
+    }
+    if (!strPool.emptyChunks.empty()) {
+      sweepLazyBackground(2);
+      JSString* mem = strPool.allocChunk();
+      strBump = strBumpStart = mem;
+      strEnd = mem + strPool.chunkSize();
+      allocSinceGC += strPool.chunkSize();
+      return strBump++;
+    }
+    while (strPool.hasUnswept()) {
+      size_t freed = sweepOneStrChunk(true);
+      allocSinceGC += freed;
+      if (!strPool.emptyChunks.empty()) {
+        JSString* mem = strPool.allocChunk();
+        strBump = strBumpStart = mem;
+        strEnd = mem + strPool.chunkSize();
+        return strBump++;
+      }
+      if (strPool.freeList) {
+        sweepLazyBackground(3);
+        return strPool.popFree();
+      }
+    }
+    sweepLazyBackground(2);
     JSString* mem = strPool.allocChunk();
+    if (!mem)
+      throwRangeError("Out of memory");
     strBump = strBumpStart = mem;
     strEnd = mem + strPool.chunkSize();
     allocSinceGC += strPool.chunkSize();
+    return strBump++;
   }
   inline JSString* allocStrSlot() {
     if (__builtin_expect(strBump < strEnd, 1))
       return strBump++;
-    if (strPool.freeList) {
-      allocSinceGC++;
+    if (strPool.freeList)
       return strPool.popFree();
-    }
-    refillStrBump();
-    return strBump++;
+    return refillStrSlot();
   }
   JSString* newStringRawHash(const char* p, u32 len, u32 h, bool pin = false) {
     if (len == 0 && emptyStr)
@@ -4310,6 +5209,8 @@ struct JSRuntime {
     s->len = len;
     s->hash = h;
     s->flags = GC_LIVE | STR_HAS_HASH | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
+    if (pin)
+      StrSlabPool::markPinned(s);
     if (pin || len > STR_INLINE_MAX)
       StrSlabPool::markDirty(s);
     if (!isAsc)
@@ -4340,8 +5241,10 @@ struct JSRuntime {
       s->len = len;
       s->hash = 0;
       s->flags = GC_LIVE | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
-      if (pin)
+      if (pin) {
+        StrSlabPool::markPinned(s);
         StrSlabPool::markDirty(s);
+      }
       if (!isAsc)
         hasNonAsciiStr = true;
       s->cachedPid = ~0u;
@@ -4385,6 +5288,8 @@ struct JSRuntime {
     s->len = len;
     s->hash = 0;
     s->flags = GC_LIVE | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
+    if (pin)
+      StrSlabPool::markPinned(s);
     StrSlabPool::markDirty(s);
     if (!isAsc)
       hasNonAsciiStr = true;
@@ -4398,19 +5303,17 @@ struct JSRuntime {
     auto allocStrRooted = [&]() -> JSString* {
       if (__builtin_expect(strBump < strEnd, 1))
         return strBump++;
-      if (strPool.freeList) {
-        allocSinceGC++;
+      if (strPool.freeList)
         return strPool.popFree();
-      }
       JSVal roots[2] = {rootA, rootB};
       GcFrame gf{gcTop, roots, 2};
       gcTop = &gf;
-      refillStrBump();
+      JSString* r = refillStrSlot();
       gcTop = gf.prev;
       sa = asPtr<JSString>(roots[0]);
       if (isTag(roots[1], TAG_STR))
         bData = asPtr<JSString>(roots[1])->data;
-      return strBump++;
+      return r;
     };
     bool isAsc = ((sa->flags & STR_ASCII) != 0) && bAsc;
     if (tot <= STR_INLINE_MAX) {
@@ -4522,51 +5425,89 @@ struct JSRuntime {
     }
     return newStringRaw(s.data(), (u32)s.size(), true);
   }
-  [[gnu::noinline, gnu::cold]] void refillUvBump() {
+  [[gnu::noinline, gnu::cold]] Upval* refillUvSlot() {
     UpvalSlabPool::syncBump(uvBumpStart, uvBump);
-    if (uvBump < uvEnd)
-      return;
+    uvBump = uvEnd = uvBumpStart = nullptr;
+    if (uvPool.freeList)
+      return uvPool.popFree();
+    if (!uvPool.emptyChunks.empty()) {
+      Upval* mem = uvPool.allocChunk();
+      uvBump = uvBumpStart = mem;
+      uvEnd = mem + uvPool.chunkSize();
+      allocSinceGC += uvPool.chunkSize();
+      return uvBump++;
+    }
+    while (uvPool.hasUnswept()) {
+      size_t freed = sweepOneUvChunk(true);
+      allocSinceGC += freed;
+      if (!uvPool.emptyChunks.empty()) {
+        Upval* mem = uvPool.allocChunk();
+        uvBump = uvBumpStart = mem;
+        uvEnd = mem + uvPool.chunkSize();
+        return uvBump++;
+      }
+      if (uvPool.freeList)
+        return uvPool.popFree();
+    }
     Upval* mem = uvPool.allocChunk();
     uvBump = uvBumpStart = mem;
     uvEnd = mem + uvPool.chunkSize();
     allocSinceGC += uvPool.chunkSize();
+    return uvBump++;
   }
   [[gnu::noinline]] Upval* newUpval(JSVal init = JS_UNDEF) {
     Upval* u = nullptr;
-    if (__builtin_expect(uvBump < uvEnd, 1)) {
+    if (__builtin_expect(uvBump < uvEnd, 1))
       u = uvBump++;
-    } else if (uvPool.freeList) {
-      allocSinceGC++;
+    else if (uvPool.freeList)
       u = uvPool.popFree();
-    } else {
-      refillUvBump();
-      u = uvBump++;
-    }
+    else
+      u = refillUvSlot();
     u->val = init;
     u->flags = GC_LIVE;
     return u;
   }
-  [[gnu::noinline, gnu::cold]] void refillClBump() {
+  [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot() {
     ClosureSlabPool::syncBump(clBumpStart, clBump);
+    clBump = clEnd = clBumpStart = nullptr;
     maybeGC();
     if (clBump < clEnd)
-      return;
+      return clBump++;
+    if (clPool.freeList)
+      return clPool.popFree();
+    if (!clPool.emptyChunks.empty()) {
+      JSClosure* mem = clPool.allocChunk();
+      clBump = clBumpStart = mem;
+      clEnd = mem + clPool.chunkSize();
+      allocSinceGC += clPool.chunkSize();
+      return clBump++;
+    }
+    while (clPool.hasUnswept()) {
+      size_t freed = sweepOneClChunk(true);
+      allocSinceGC += freed;
+      if (!clPool.emptyChunks.empty()) {
+        JSClosure* mem = clPool.allocChunk();
+        clBump = clBumpStart = mem;
+        clEnd = mem + clPool.chunkSize();
+        return clBump++;
+      }
+      if (clPool.freeList)
+        return clPool.popFree();
+    }
     JSClosure* mem = clPool.allocChunk();
     clBump = clBumpStart = mem;
     clEnd = mem + clPool.chunkSize();
     allocSinceGC += clPool.chunkSize();
+    return clBump++;
   }
   [[gnu::noinline]] JSClosure* newClosure(JSProto* p, JSNativeFn nat = nullptr, u32 nup = 0) {
     JSClosure* cl = nullptr;
-    if (__builtin_expect(clBump < clEnd, 1)) {
+    if (__builtin_expect(clBump < clEnd, 1))
       cl = clBump++;
-    } else if (clPool.freeList) {
-      allocSinceGC++;
+    else if (clPool.freeList)
       cl = clPool.popFree();
-    } else {
-      refillClBump();
-      cl = clBump++;
-    }
+    else
+      cl = refillClSlot();
     cl->proto = p;
     cl->native = nat;
     cl->nupvals = nup;
@@ -7650,6 +8591,7 @@ struct JSRuntime {
     if (inUncaughtPrint) {
       fprintf(stderr, "Uncaught exception\n");
       shutdownAsyncJit();
+      shutdownGcWorkers();
       exit(1);
     }
     inUncaughtPrint = true;
@@ -7666,6 +8608,7 @@ struct JSRuntime {
     }
     inUncaughtPrint = false;
     shutdownAsyncJit();
+    shutdownGcWorkers();
     exit(1);
   }
 
@@ -23787,16 +24730,14 @@ JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
   if (__builtin_expect(objBump < objEnd, 1)) {
     o = objBump++;
   } else if (objPool.freeList) {
-    allocSinceGC++;
-    o = objPool.alloc();
+    o = objPool.popFree();
   } else {
     JSVal r = val;
     GcFrame gf{gcTop, &r, 1};
     gcTop = &gf;
-    refillObjBump();
+    o = refillObjSlot();
     val = r;
     gcTop = gf.prev;
-    o = objBump++;
   }
   o->shapeId = iterResultShapeId;
   o->cap = INLINE_SLOTS;
@@ -32201,71 +33142,89 @@ static JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintpt
 static JSVal js_coerce_sloppy_this(JSRuntime* rt, JSVal tv) { return rt->coerceSloppyThis(tv); }
 static JSVal js_delelem(JSRuntime* rt, JSVal o, JSVal i, uintptr_t strict) { return rt->delElem(o, i, strict != 0); }
 static double js_tonum(JSRuntime* rt, JSVal v) { return rt->toNumberVal(v); }
+static inline u64 loadSmallBytes(const char* p, u32 n) {
+  u64 w = 0;
+  if (n >= 4) {
+    u32 lo = 0;
+    memcpy(&lo, p, 4);
+    w = lo;
+    for (u32 i = 4; i < n; i++)
+      w |= (u64)(uint8_t)p[i] << (i * 8u);
+  } else {
+    for (u32 i = 0; i < n; i++)
+      w |= (u64)(uint8_t)p[i] << (i * 8u);
+  }
+  return w;
+}
 static JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
   if (sub == B_ADD) {
     if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
-      if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
-        JSString* sa = asPtr<JSString>(a);
-        JSString* sb = asPtr<JSString>(b);
+      JSString* sa = asPtr<JSString>(a);
+      JSString* sb = asPtr<JSString>(b);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        u32 tot = sa->len + sb->len;
-        if (tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
-          u64 w = 0;
-          if (sa->len)
-            memcpy(&w, sa->data, sa->len);
-          if (sb->len)
-            memcpy((char*)&w + sa->len, sb->data, sb->len);
-          u64 key = w | ((u64)tot << 56);
-          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-          if (rt->shortStrCache->entries[ci].key == key)
-            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+      u32 tot = sa->len + sb->len;
+      if (tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
+        u64 w = loadSmallBytes(sa->data, sa->len) | (loadSmallBytes(sb->data, sb->len) << (sa->len * 8u));
+        u64 key = w | ((u64)tot << 56);
+        size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
+        if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
+          return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+        if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
           JSString* s = rt->newStringConcatRaw(sa, sb->data, sb->len, true, a, b);
           rt->shortStrCache->entries[ci].key = key;
           rt->shortStrCache->entries[ci].s = s;
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
+      } else
 #endif
+          if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1))
         return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, a, b));
-      }
     } else if (isTag(a, TAG_STR) && isNum(b)) {
-      if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
-        double bd = asNum(b);
-        u32 iv = (u32)bd;
-        char nbuf[48];
-        u32 nlen;
-        if (__builtin_expect(iv < 10000u && (double)iv == bd, 1)) {
-          if (iv < 10u) {
-            nbuf[0] = (char)('0' + iv);
-            nlen = 1;
-          } else if (iv < 100u) {
-            nbuf[0] = (char)('0' + iv / 10u);
-            nbuf[1] = (char)('0' + iv % 10u);
-            nlen = 2;
-          } else if (iv < 1000u) {
-            nbuf[0] = (char)('0' + iv / 100u);
-            nbuf[1] = (char)('0' + (iv / 10u) % 10u);
-            nbuf[2] = (char)('0' + iv % 10u);
-            nlen = 3;
-          } else {
-            nbuf[0] = (char)('0' + iv / 1000u);
-            nbuf[1] = (char)('0' + (iv / 100u) % 10u);
-            nbuf[2] = (char)('0' + (iv / 10u) % 10u);
-            nbuf[3] = (char)('0' + iv % 10u);
-            nlen = 4;
-          }
-        } else {
-          nlen = JSRuntime::jsNumToBuf(bd, nbuf);
-        }
-        JSString* sa = asPtr<JSString>(a);
+      JSString* sa = asPtr<JSString>(a);
+      double bd = asNum(b);
+      u32 iv = (u32)bd;
+      char nbuf[48];
+      u32 nlen;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      if (__builtin_expect(iv < 10000u && (double)iv == bd, 1)) {
+        u64 nw;
+        if (iv < 10u) {
+          nw = (u64)('0' + iv);
+          nlen = 1;
+        } else if (iv < 100u) {
+          nw = (u64)('0' + iv / 10u) | ((u64)('0' + iv % 10u) << 8);
+          nlen = 2;
+        } else if (iv < 1000u) {
+          nw = (u64)('0' + iv / 100u) | ((u64)('0' + (iv / 10u) % 10u) << 8) | ((u64)('0' + iv % 10u) << 16);
+          nlen = 3;
+        } else {
+          nw = (u64)('0' + iv / 1000u) | ((u64)('0' + (iv / 100u) % 10u) << 8) | ((u64)('0' + (iv / 10u) % 10u) << 16) |
+               ((u64)('0' + iv % 10u) << 24);
+          nlen = 4;
+        }
+        u32 tot = sa->len + nlen;
+        if (__builtin_expect(tot <= 7u && (sa->flags & STR_ASCII), 1)) {
+          u64 key = loadSmallBytes(sa->data, sa->len) | (nw << (sa->len * 8u)) | ((u64)tot << 56);
+          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
+          if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
+            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
+            memcpy(nbuf, &nw, 4);
+            JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
+            rt->shortStrCache->entries[ci] = {key, s};
+            rt->shortStrCacheDirty = true;
+            return fromPtr(TAG_STR, s);
+          }
+        } else if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
+          memcpy(nbuf, &nw, 4);
+          return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b));
+        }
+      } else if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
+        nlen = JSRuntime::jsNumToBuf(bd, nbuf);
         u32 tot = sa->len + nlen;
         if (tot <= 7u && (sa->flags & STR_ASCII)) {
-          u64 w = 0;
-          if (sa->len)
-            memcpy(&w, sa->data, sa->len);
-          memcpy((char*)&w + sa->len, nbuf, nlen);
-          u64 key = w | ((u64)tot << 56);
+          u64 key = loadSmallBytes(sa->data, sa->len) | (loadSmallBytes(nbuf, nlen) << (sa->len * 8u)) | ((u64)tot << 56);
           size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
           if (rt->shortStrCache->entries[ci].key == key)
             return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
@@ -32275,9 +33234,14 @@ static JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
-#endif
         return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b));
       }
+#else
+      if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
+        nlen = JSRuntime::jsNumToBuf(bd, nbuf);
+        return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b));
+      }
+#endif
     }
   }
   if ((sub == B_ADD && (isTag(a, TAG_STR) || isTag(b, TAG_STR))) || isBigInt(a) || isBigInt(b)) {
@@ -32290,6 +33254,29 @@ static JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
     return res;
   }
   return rt->evalBin((u32)sub, a, b);
+}
+static inline void copySmallBytes(char* dst, const char* src, u32 len) {
+  if (__builtin_expect(len <= 32u, 1)) {
+    u32 i = 0;
+    while (i + 8u <= len) {
+      u64 w;
+      memcpy(&w, src + i, 8);
+      memcpy(dst + i, &w, 8);
+      i += 8u;
+    }
+    if (i + 4u <= len) {
+      u32 w;
+      memcpy(&w, src + i, 4);
+      memcpy(dst + i, &w, 4);
+      i += 4u;
+    }
+    while (i < len) {
+      dst[i] = src[i];
+      i++;
+    }
+    return;
+  }
+  memcpy(dst, src, len);
 }
 static JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
   if (__builtin_expect(isTag(a, TAG_STR) && isTag(c, TAG_STR) && (isTag(b, TAG_STR) || isNum(b)), 1)) {
@@ -32317,19 +33304,17 @@ static JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
         if (__builtin_expect(rt->strBump < rt->strEnd, 1)) {
           r = rt->strBump++;
         } else if (rt->strPool.freeList) {
-          rt->allocSinceGC++;
-          r = rt->strPool.alloc();
+          r = rt->strPool.popFree();
         } else {
           JSVal rts[3] = {a, b, c};
           GcFrame gf{rt->gcTop, rts, 3};
           rt->gcTop = &gf;
-          rt->refillStrBump();
+          r = rt->refillStrSlot();
           rt->gcTop = gf.prev;
           sa = asPtr<JSString>(rts[0]);
           sc = asPtr<JSString>(rts[2]);
           if (isTag(rts[1], TAG_STR))
             bData = asPtr<JSString>(rts[1])->data;
-          r = rt->strBump++;
         }
         static constexpr uint64_t kZero[3] = {0, 0, 0};
         memcpy(r->inlineBuf, kZero, sizeof(kZero));
@@ -32366,19 +33351,17 @@ static JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
       if (__builtin_expect(rt->strBump < rt->strEnd, 1)) {
         r = rt->strBump++;
       } else if (rt->strPool.freeList) {
-        rt->allocSinceGC++;
-        r = rt->strPool.alloc();
+        r = rt->strPool.popFree();
       } else {
         JSVal rts[3] = {a, b, c};
         GcFrame gf{rt->gcTop, rts, 3};
         rt->gcTop = &gf;
-        rt->refillStrBump();
+        r = rt->refillStrSlot();
         rt->gcTop = gf.prev;
         sa = asPtr<JSString>(rts[0]);
         sc = asPtr<JSString>(rts[2]);
         if (isTag(rts[1], TAG_STR))
           bData = asPtr<JSString>(rts[1])->data;
-        r = rt->strBump++;
       }
       StrChunk* ch = nullptr;
       if (tot <= MAX_POOL_STR_CAP) {
@@ -32394,11 +33377,11 @@ static JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
       }
       ch->used = (u32)tot;
       if (sa->len)
-        memcpy(ch->buf, sa->data, sa->len);
+        copySmallBytes(ch->buf, sa->data, sa->len);
       if (bLen)
-        memcpy(ch->buf + sa->len, bData, bLen);
+        copySmallBytes(ch->buf + sa->len, bData, bLen);
       if (sc->len)
-        memcpy(ch->buf + sa->len + bLen, sc->data, sc->len);
+        copySmallBytes(ch->buf + sa->len + bLen, sc->data, sc->len);
       ch->buf[tot] = '\0';
       rt->allocBytes += (u32)tot + (u32)offsetof(StrChunk, buf);
       r->data = ch->buf;
@@ -32682,8 +33665,6 @@ static JSVal js_new_inst(JSRuntime* rt, JSObject* protoObj) {
   JSVal pr = protoObj ? fromPtr(TAG_OBJ, protoObj) : JS_UNDEF;
   GcFrame gf{rt->gcTop, &pr, 1};
   rt->gcTop = &gf;
-  if (rt->objBump >= rt->objEnd)
-    rt->refillObjBump();
   JSVal res = fromPtr(TAG_OBJ, rt->newObject(rt->rootShapeForProto(protoObj), protoObj));
   rt->gcTop = gf.prev;
   return res;
@@ -32693,8 +33674,6 @@ static JSVal js_new_obj(JSRuntime* rt, JSProto* pr, uintptr_t lit, JSVal* vals) 
   GcFrame gf{rt->gcTop, vals, props.size()};
   rt->gcTop = &gf;
   rt->maybeGC();
-  if (rt->objBump >= rt->objEnd && !rt->objPool.freeList)
-    rt->refillObjBump();
   if (props.size() >= DICT_THRESHOLD) {
     JSObject* o = rt->newObject(rt->dictShapeId, rt->objProto);
     o->flags |= OBJ_DICT;
@@ -32733,8 +33712,6 @@ static JSVal js_new_arr(JSRuntime* rt, uintptr_t n, JSVal* vals) {
   GcFrame gf{rt->gcTop, vals, n};
   rt->gcTop = &gf;
   rt->maybeGC();
-  if (rt->arrBump >= rt->arrEnd && !rt->arrPool.freeList)
-    rt->refillArrBump();
   u32 fl = 0;
   for (uint64_t i = 0; i < n; i++)
     fl |= arrValFlags(vals[i]);
@@ -33066,7 +34043,7 @@ static uintptr_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
   if (!p || p->jitTier >= 2 || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
   if (rt->isOwnAsyncJitFull()) {
-    p->tier1Hits = p->hasLoops ? 6u : 112u;
+    p->tier1Hits = p->hasLoops ? 2u : 48u;
     return 0;
   }
   if (!rt->jitCompileBatch(p, UINT32_MAX, true, 2, false, true))
@@ -39942,9 +40919,11 @@ struct Compiler {
       u32 nStr = (u32)e->strList.size();
       JSArray* cooked = rt.newArray(nStr);
       cooked->flags |= GC_PIN;
+      ArraySlabPool::markPinned(cooked);
       ArraySlabPool::markDirty(cooked);
       JSArray* raw = rt.newArray(nStr);
       raw->flags |= GC_PIN;
+      ArraySlabPool::markPinned(raw);
       ArraySlabPool::markDirty(raw);
       for (u32 i = 0; i < nStr; i++) {
         cooked->data[i] = fromPtr(TAG_STR, rt.newString(e->strList[i], true));
@@ -51751,7 +52730,7 @@ struct JitLower {
       }
     }
     if (emitTier1Counter && !inl && !selfIn && !isGen && (osrPc == UINT32_MAX || unifiedOsr)) {
-      u32 thresh = jf->hasLoops ? 8u : 128u;
+      u32 thresh = jf->hasLoops ? 4u : 64u;
       Inst* hp = kW(f, initB, (i64)(uintptr_t)&jf->tier1Hits);
       Inst* hv = binC(f, initB, Op::Add, ld(f, initB, hp, IT_W, 4, false, TC_EPOCH), 1);
       st(f, initB, hp, hv, 4, TC_EPOCH);
@@ -53386,7 +54365,7 @@ struct JitLower {
       };
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
                                    const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false,
-                                   Block* deoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
+                                   Block* deoptB = nullptr, Block* postDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
         u32 argc = (u32)args.size();
         bool doAlloc = forceGc || (be ? be->canAlloc : tp->jitCanAlloc);
         Inst* prevGc = nullptr;
@@ -53424,8 +54403,8 @@ struct JitLower {
             c->aux |= CALL_TAIL;
           for (Inst* a : ca)
             addArg(c, a);
-          if (deoptB && !prevGc && (!isTail || !(needsFastGc && !deferGcFrame)))
-            f->callDeopts.push(makePair(c, deoptB));
+          if ((deoptB || postDeoptB) && !prevGc && (!isTail || !(needsFastGc && !deferGcFrame)))
+            f->callDeopts.push(IRFunc::CallDeopt{c, deoptB, isTail ? nullptr : postDeoptB});
           if (isTail) {
             VmIRBuilder{f}.ret(hit, c);
             return nullptr;
@@ -55948,6 +56927,7 @@ struct JitLower {
                       }
                   }
                   std::vector<Inst*> phiVals;
+                  Block* bPost = (useDeopt && !isTail && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
                   Block* cBlk = bChk;
                   Block* soleHit = nullptr;
                   for (size_t gi = 0; gi < grps.size(); gi++) {
@@ -55988,14 +56968,14 @@ struct JitLower {
                       u32 specIdx = requestHoSpec(tp, (u32)delegCbArg, spec->cbProto, specCanAlloc);
                       if (specIdx != UINT32_MAX) {
                         BatchEntry sbe{tp, specIdx, true, specCanAlloc, false, true};
-                        rH = emitJitCallTarget(hit, tp, &sbe, 0u, kW(f, hit, (i64)(uintptr_t)tcl), tv, fargs, vst.size(), isTail);
+                        rH = emitJitCallTarget(hit, tp, &sbe, 0u, kW(f, hit, (i64)(uintptr_t)tcl), tv, fargs, vst.size(), isTail, false, nullptr, bPost);
                         emittedHo = true;
                       }
                     }
                     if (!emittedHo) {
                       if (be || extJitSyms.count(tp)) {
                         rH = emitJitCallTarget(hit, tp, be, be ? 0u : extJitSyms.at(tp), kW(f, hit, (i64)(uintptr_t)tcl), tv, fargs, vst.size(), isTail, false,
-                                               (useDeopt && (!isTail || !(needsFastGc && !deferGcFrame))) ? bSlow : nullptr);
+                                               (useDeopt && (!isTail || !(needsFastGc && !deferGcFrame))) ? bSlow : nullptr, bPost);
                       } else {
                         for (u32 k = 0; k < pureArgs; k++)
                           stOffVal(f, hit, argBuf, (i64)k * 8, fargs[k], TC_GC_STATE);
@@ -56005,7 +56985,7 @@ struct JitLower {
                       }
                     }
                     if (!isTail) {
-                      if (wantBoolCond)
+                      if (wantBoolCond && !bPost)
                         rH = binC(f, hit, Op::Eq, rH, (i64)JS_TRUE);
                       phiVals.push_back(rH);
                       if (singleNoMerge)
@@ -56026,10 +57006,21 @@ struct JitLower {
                     cur = singleNoMerge ? soleHit : bM;
                     vst.resize(baseKeep);
                     Inst* resPhi = singleNoMerge ? phiVals[0] : phiN(f, bM, phiVals);
-                    if (wantBoolCond)
-                      vst.push_back({boxBool(f, cur, resPhi), VK_BOOL, 0x7f, resPhi});
-                    else
+                    if (bPost) {
+                      Block* bCont = f->newBlock(nullptr);
+                      condBr(f, cur, kW(f, cur, 1), bCont, bPost, 1000);
+                      Inst* postRv = f->emitEnd(bPost, Op::Phi, IT_W);
+                      addArg(postRv, resPhi);
+                      VItem rvIt{postRv, VK_ANY};
+                      emitBailoutExit(bPost, callPc + 1, baseKeep, &rvIt, true);
+                      cur = bCont;
+                    }
+                    if (wantBoolCond) {
+                      Inst* bCond = bPost ? binC(f, cur, Op::Eq, resPhi, (i64)JS_TRUE) : resPhi;
+                      vst.push_back({boxBool(f, cur, bCond), VK_BOOL, 0x7f, bCond});
+                    } else {
                       vst.push_back({resPhi, VK_ANY});
+                    }
                     refreshHoistedArrs(cur);
                     pc = callPc;
                     return;
@@ -59224,14 +60215,15 @@ struct JitLower {
               }
             if (!tgts.empty()) {
               bool isTail = !inl && !isGen && !hasElidedArg && pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::Ret;
-              auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr, Block* callDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
+              auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr, Block* callDeoptB = nullptr,
+                                      Block* callPostDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
                 JSProto* tp = dt.cl->proto;
                 if (dt.hoSpecIdx != UINT32_MAX && hoCbArg >= 0) {
                   std::vector<Inst*> sargs = args;
                   if (argItems[(u32)hoCbArg].elidedClosure)
                     sargs[(u32)hoCbArg] = boxPtr(f, blk, emitStackClosure(blk, argItems[(u32)hoCbArg].knownCbProto), TAG_FUNC);
                   BatchEntry sbe{tp, dt.hoSpecIdx, true, dt.hoSpecAlloc, false, true};
-                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, hasElidedArg ? baseKeep + 2 : vst.size(), isTail, false, callDeoptB);
+                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, hasElidedArg ? baseKeep + 2 : vst.size(), isTail, false, callDeoptB, callPostDeoptB);
                 }
                 bool allArgsNum = !isMeth && numFuncs.count(tp) && tp->nparams == argc;
                 if (allArgsNum)
@@ -59341,13 +60333,14 @@ struct JitLower {
                     return c;
                   }
                 }
-                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, args, vst.size(), isTail, false, callDeoptB);
+                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, args, vst.size(), isTail, false, callDeoptB, callPostDeoptB);
               };
               if (tgts.size() == 1 && tgts[0].mathNat == MN_NONE && callee->op == Op::Const &&
                   (JSVal)callee->imm == tgts[0].clVal && tgts[0].cl->proto->upvalDescs.empty() &&
                   tgts[0].cl->proto->singleClosure == tgts[0].cl) {
                 tgts[0].cl->proto->singleClosurePinned = true;
                 Block* bDeopt = nullptr;
+                Block* bPost = (!isTail && tgts[0].be && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
                 if ((!isTail || !(needsFastGc && !deferGcFrame)) && tgts[0].be &&
                     tgts[0].cl->proto->code.size() <= 80u && canDeoptHere(vst.size())) {
                   Block* bCall = f->newBlock(nullptr);
@@ -59356,12 +60349,21 @@ struct JitLower {
                   emitBailoutExit(bDeopt, pc, vst.size(), nullptr, true);
                   cur = bCall;
                 }
-                Inst* res = emitJsTarget(cur, tgts[0], kW(f, cur, (i64)(uintptr_t)tgts[0].cl), bDeopt);
+                Inst* res = emitJsTarget(cur, tgts[0], kW(f, cur, (i64)(uintptr_t)tgts[0].cl), bDeopt, bPost);
                 vst.resize(baseKeep);
                 if (isTail) {
                   pc++;
                   term = true;
                   return;
+                }
+                if (bPost) {
+                  Block* bCont = f->newBlock(nullptr);
+                  condBr(f, cur, kW(f, cur, 1), bCont, bPost, 1000);
+                  Inst* postRv = f->emitEnd(bPost, Op::Phi, IT_W);
+                  addArg(postRv, res);
+                  VItem rvIt{postRv, VK_ANY};
+                  emitBailoutExit(bPost, pc + 1, baseKeep, &rvIt, true);
+                  cur = bCont;
                 }
                 vst.push_back({res, false});
                 refreshHoistedArrs(cur);
@@ -60362,7 +61364,7 @@ struct JitLower {
   };
   bool isGenRoot = root->isGen;
   bool isBaselineTier = !isGenRoot && !asyncOnly && !icRecompile && !dumpIr && !verifyIr &&
-                        asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u);
+                        asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u || jitCompileMs >= 75.0);
   if (nonBlocking && asyncOnly && isOwnAsyncJitFull())
     return deferCompile();
   if (isGenRoot) {

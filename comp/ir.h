@@ -429,9 +429,9 @@ struct Block {
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
-  bool rem : 1;     // a remainder loop's block (vector, unrolled loops): not unrolled
-  bool called : 1;  // a call of several blocks was inlined here (the call heuristic)
-  bool isDeopt : 1; // cold speculative deoptimization exit (Ret without side effects)
+  bool rem : 1;      // a remainder loop's block (vector, unrolled loops): not unrolled
+  bool called : 1;   // a call of several blocks was inlined here (the call heuristic)
+  bool isDeopt : 1;  // cold speculative deoptimization exit (Ret without side effects)
   bool isEhPad = false;
   u16 ehPadIdx = 0;  // 1-based index into IRFunc::ehPads, 0 = none
   u16 ehAction = 0;  // 1-based index into IRFunc::ehActions, 0 = cleanup only
@@ -682,12 +682,21 @@ struct IRFunc {
   Vec<Block*> ehPads;             // landing-pad blocks referenced by Block::ehPadIdx (1-based)
   Vec<i32> ehTypes;               // global indices of _ZTI... typeinfo symbols (1-based in ehActions)
   Vec<Pair<i32, i32>> ehActions;  // (ttypeFilter: >0 1-based ehTypes, 0 catch-all, -1 cleanup; next: 1-based or 0)
-  Vec<Pair<Inst*, Block*>> callDeopts;  // (Call, cold deopt block) for interprocedural deopt promotion
-  Block* callDeoptOf(const Inst* c) const {
+  struct CallDeopt {
+    Inst* call;
+    Block* pre;
+    Block* post;
+  };
+  Vec<CallDeopt> callDeopts;  // (Call, pre-deopt, post-deopt) for interprocedural deopt promotion
+  const CallDeopt* callDeoptEntry(const Inst* c) const {
     for (const auto& p : callDeopts)
-      if (p.first == c)
-        return p.second;
+      if (p.call == c)
+        return &p;
     return nullptr;
+  }
+  Block* callDeoptOf(const Inst* c) const {
+    const CallDeopt* p = callDeoptEntry(c);
+    return p ? p->pre : nullptr;
   }
 
   ~IRFunc();
