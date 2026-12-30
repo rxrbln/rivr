@@ -1676,13 +1676,14 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
     compiled[idx] = 1;
     IRFunc* f = M.funcs[idx];
     u32 before = opt.optStats ? irSize(f) : 0;
-    optimize(M, f, opt.optLevel);
+    if (!opt.baseline)
+      optimize(M, f, opt.optLevel);
     IRStats stats{};
     if (opt.optStats)
       stats = {before, irSize(f)};
     if (opt.verifyIr)
       irVerify(M, f, "opt");
-    if (opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
+    if (!opt.baseline && opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
       bool pure = true, cst = true;
       checkPureConstFunc(M, f, nullptr, 0, bcolor, pure, cst);
       if (pure) {
@@ -1692,7 +1693,17 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
       }
     }
     buildErrorsFunc(M, f, true);
-    expandFunc(M, f, opt.optLevel);
+    if (opt.baseline) {
+      if (M.tlsBlock >= 0)
+        lowerTls(M, f);
+      expand(M, f);
+      expandProducts(M, f);
+      expandLoneSwaps(M, f);
+      if (f->hasEh)
+        demoteOverPads(M, f);
+    } else {
+      expandFunc(M, f, opt.optLevel);
+    }
     if (opt.verifyIr)
       irVerify(M, f, "expand");
     for (Block* b : f->blocks)
@@ -1707,9 +1718,9 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
           markGlobalLive(M, (u32)i->imm, liveGlob, live, pushExtra);
         }
       }
-    if (opt.optLevel)
+    if (!opt.baseline && opt.optLevel)
       updateNoCapture(M, f);
-    codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr, known);
+    codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr, known, opt.baseline);
   };
   for (u32 idx : ord)
     compileOne(idx);
@@ -2899,11 +2910,11 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       if (f->exported && !f->alwaysInline)
         f->noinline = true;
-  if (opt.optLevel)
+  if (!opt.baseline && opt.optLevel)
     for (IRFunc* f : M.funcs)
       if (f->blocks.n)
         signedSteps(M, f);
-  const bool inliner = opt.optLevel && !opt.noInline;
+  const bool inliner = !opt.baseline && opt.optLevel && !opt.noInline;
   if (!inliner && std::any_of(M.funcs.begin(), M.funcs.end(), [](const IRFunc* f) { return f->alwaysInline; })) {
     inlineAlways(M);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
@@ -2914,7 +2925,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     promoteArgs(M, firstNew);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
   }
-  if (opt.optLevel)
+  if (!opt.baseline && opt.optLevel)
     escapeAnalysis(M, !lib && !opt.dynamic);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
@@ -2965,7 +2976,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
         legalize(M, f);
     verifyIR(M, opt, "legalize", &done);
   }
-  if (opt.optLevel)
+  if (!opt.baseline && opt.optLevel)
     inferPureConst(M, done);
   if (T.gpWindow && opt.startStub && M.hasMain && !opt.object)
     nearGlobals(M, T, done, o);

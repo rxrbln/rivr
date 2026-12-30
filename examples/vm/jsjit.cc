@@ -891,6 +891,7 @@ struct JSProto {
   u8 jitTier = 0;
   u8 icRecompiles = 0;
   u16 icMisses = 0;
+  u32 tier1Hits = 0;
   bool asyncQueued = false;
 };
 
@@ -1640,12 +1641,23 @@ struct JSRuntime {
   std::vector<uint8_t> globalIsConst;
   std::vector<uint8_t> globalNonConfig;
   std::vector<uint8_t> propMutInFn;
+  std::vector<uint8_t> propConstFolded;
   inline void markPropMutInFn(u32 pid) {
     if (pid >= propMutInFn.size())
       propMutInFn.resize(pid + 1, 0);
     propMutInFn[pid] = 1;
   }
-  [[gnu::noinline, gnu::cold]] void noteConstObjMut(JSObject* o) {
+  inline void notePropConstFolded(u32 pid) {
+    if (pid >= propConstFolded.size())
+      propConstFolded.resize(pid + 1, 0);
+    propConstFolded[pid] = 1;
+  }
+  inline bool isPropConstFolded(u32 pid) const {
+    return pid < propConstFolded.size() && propConstFolded[pid] != 0;
+  }
+  [[gnu::noinline, gnu::cold]] void noteConstObjMut(JSObject* o, u32 pid = UINT32_MAX) {
+    if (pid != UINT32_MAX)
+      markPropMutInFn(pid);
     o->flags = (o->flags & ~OBJ_CONST_FOLDED) | OBJ_CONST_TAINTED;
     noteObjShapeGuardMut(o);
     invalidateAllJit();
@@ -1801,6 +1813,7 @@ struct JSRuntime {
   JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
   JSVal fnFnApply = JS_UNDEF, fnFnCall = JS_UNDEF, fnParseInt = JS_UNDEF;
   bool anyFuncOwnCall = false;
+  bool anyFuncOwnApply = false;
   uint8_t arrProtoHasElem = 0;
   JSVal fnMapGet = JS_UNDEF, fnMapSet = JS_UNDEF, fnMapHas = JS_UNDEF, fnSetHas = JS_UNDEF, fnGenNext = JS_UNDEF;
   JSVal fnDvGetU32 = JS_UNDEF, fnDvGetI32 = JS_UNDEF, fnDvSetU32 = JS_UNDEF, fnDvSetI32 = JS_UNDEF;
@@ -2130,10 +2143,14 @@ struct JSRuntime {
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
   static constexpr u32 PROTO_PROP_EPOCHS = 256u;
+  static constexpr u32 SHAPE_NUM_EPOCHS = 256u;
   u64 protoEpoch = 1, numFieldEpoch = 1, objMetaEpoch = 1, taEpoch = 1, shapeGuardEpoch = 1;
   u64 protoPropEpoch[PROTO_PROP_EPOCHS];
+  u64 shapeNumEpoch[SHAPE_NUM_EPOCHS];
   inline u64 propProtoEp(u32 pid) const { return protoPropEpoch[pid & (PROTO_PROP_EPOCHS - 1u)]; }
   inline const u64* propProtoEpAddr(u32 pid) const { return &protoPropEpoch[pid & (PROTO_PROP_EPOCHS - 1u)]; }
+  inline u64 shapeNumEp(u32 sid) const { return shapeNumEpoch[sid & (SHAPE_NUM_EPOCHS - 1u)]; }
+  inline const u64* shapeNumEpAddr(u32 sid) const { return &shapeNumEpoch[sid & (SHAPE_NUM_EPOCHS - 1u)]; }
   inline void bumpProtoEpochProp(u32 pid) {
     protoEpoch++;
     protoPropEpoch[pid & (PROTO_PROP_EPOCHS - 1u)]++;
@@ -2190,6 +2207,7 @@ struct JSRuntime {
     jitInvalidEpoch++;
     icRecompileCount = 0;
     hasNoDeadlineJit = false;
+    std::fill(propConstFolded.begin(), propConstFolded.end(), 0);
     for (auto& p : protos) {
       p->jitEntry = nullptr;
       p->jitFast = nullptr;
@@ -2201,6 +2219,7 @@ struct JSRuntime {
       p->jitTier = 0;
       p->icRecompiles = 0;
       p->icMisses = 0;
+      p->tier1Hits = 0;
       p->asyncQueued = false;
       for (auto& pic : p->propICs)
         pic.icFlags = (pic.icFlags & ~3u) | (pic.mega ? 0u : 1u);
@@ -2219,7 +2238,7 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] void noteIcStaleHit(JSProto* owner) {
     if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
       installAsyncJit();
-    if (!owner || !owner->jitEntry || owner->asyncQueued || owner->icRecompiles >= 1 ||
+    if (!owner || !owner->jitEntry || owner->jitTier < 2 || owner->asyncQueued || owner->icRecompiles >= 1 ||
         owner->hasTry || owner->isAsync || owner->isGen || verifyIr || dumpIr)
       return;
     if (owner->code.size() > 1536u || icRecompileCount >= 24u) {
@@ -2227,13 +2246,12 @@ struct JSRuntime {
       clearIcStale(owner);
       return;
     }
-    if (asyncJit.pending.load(std::memory_order_relaxed) >= 4u)
+    if (isOwnAsyncJitBusy())
       return;
     u16 thresh = owner->hasLoops ? 128u : 2048u;
     if (++owner->icMisses < thresh)
       return;
     owner->icMisses = 0;
-    owner->icRecompiles++;
     bool anyStale = false;
     for (const CallIC& cic : owner->callICs)
       if (!cic.mega && (cic.icFlags & 2u))
@@ -2246,10 +2264,15 @@ struct JSRuntime {
       return;
     }
     u8 reTier = std::max<u8>(2u, owner->jitTier);
-    if (!jitCompileBatch(owner, UINT32_MAX, true, reTier, true, true))
-      clearIcStale(owner);
-    else
+    if (!jitCompileBatch(owner, UINT32_MAX, true, reTier, true, true)) {
+      if (!isOwnAsyncJitBusy()) {
+        owner->icRecompiles++;
+        clearIcStale(owner);
+      }
+    } else {
+      owner->icRecompiles++;
       icRecompileCount++;
+    }
   }
   [[gnu::noinline, gnu::cold]] void onMegaGetOwn(PropIC* ic, u32 sid, u32 slot) {
     if (ic->icFlags & 1) {
@@ -2414,6 +2437,7 @@ struct JSRuntime {
     shortStrCache = std::make_unique<ShortStrCache>();
     megaGetCache = std::make_unique<MegaGetEntry[]>(MEGA_GET_MASK + 1u);
     std::fill(std::begin(protoPropEpoch), std::end(protoPropEpoch), 1ULL);
+    std::fill(std::begin(shapeNumEpoch), std::end(shapeNumEpoch), 1ULL);
     std::fill(std::begin(numPropIds), std::end(numPropIds), ~0u);
     megaSetCache = std::make_unique<MegaSetEntry[]>(MEGA_SET_MASK + 1u);
     propLength = internProp("length");
@@ -3777,6 +3801,7 @@ struct JSRuntime {
         continue;
       sh.nonNumMask |= bits;
       shapeNonNum[cur] |= bits;
+      shapeNumEpoch[cur & (SHAPE_NUM_EPOCHS - 1u)]++;
       bumped = true;
       sh.trans.forEachVal([&](u32 nsid) { wl.push_back(nsid); });
     }
@@ -4523,9 +4548,12 @@ struct JSRuntime {
     u64 ep = propProtoEp(ic->propId);
     for (u8 i = 0; i < ic->count; i++)
       if (ic->entries[i].kind == PK_PROTO && ic->entries[i].shapeId == sid && ic->entries[i].proto == proto) {
+        bool chg = (ic->entries[i].epoch != ep || ic->entries[i].cachedVal != val);
         ic->entries[i].epoch = ep;
         ic->entries[i].cachedVal = val;
-        return false;
+        if (chg)
+          markIcStale(ic);
+        return chg;
       }
     if (ic->count >= MAX_PIC) {
       ic->mega = true;
@@ -4549,9 +4577,12 @@ struct JSRuntime {
     u64 ep = propProtoEp(ic->propId);
     for (u8 i = 0; i < ic->count; i++)
       if (ic->entries[i].kind == kind && ic->entries[i].shapeId == sid && ic->entries[i].proto == proto) {
+        bool chg = (ic->entries[i].epoch != ep || ic->entries[i].cachedVal != fn);
         ic->entries[i].epoch = ep;
         ic->entries[i].cachedVal = fn;
-        return false;
+        if (chg)
+          markIcStale(ic);
+        return chg;
       }
     if (ic->count >= MAX_PIC) {
       ic->mega = true;
@@ -4626,8 +4657,8 @@ struct JSRuntime {
   }
 
   void defineAccessor(JSObject* o, u32 pid, JSVal fn, bool isSet) {
-    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
-      noteConstObjMut(o);
+    if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && isPropConstFolded(pid), 0))
+      noteConstObjMut(o, pid);
     if (pid == propSymHasInstance)
       customHasInstance = true;
     if (pid >= pidHasAccessor.size())
@@ -5907,8 +5938,8 @@ struct JSRuntime {
     }
     if (__builtin_expect(pid == propSymHasInstance, 0))
       customHasInstance = true;
-    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
-      noteConstObjMut(o);
+    if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && isPropConstFolded(pid), 0))
+      noteConstObjMut(o, pid);
     if (o->flags & OBJ_PROTO) {
       bumpProtoEpochProp(pid);
       shapeGuardEpoch++;
@@ -6081,6 +6112,8 @@ struct JSRuntime {
     if (isTag(objVal, TAG_FUNC)) {
       if (pid == propCall)
         anyFuncOwnCall = true;
+      if (pid == propApply)
+        anyFuncOwnApply = true;
       JSClosure* cl = asPtr<JSClosure>(objVal);
       if (pid == propPrototype)
         ensureFuncProto(cl);
@@ -6266,8 +6299,8 @@ struct JSRuntime {
       return JS_TRUE;
     if (!isPropConfigurable(o, pid))
       return finish(false);
-    if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
-      noteConstObjMut(o);
+    if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && isPropConstFolded(pid), 0))
+      noteConstObjMut(o, pid);
     if (o->flags & OBJ_PROTO) {
       bumpProtoEpochProp(pid);
       shapeGuardEpoch++;
@@ -21570,8 +21603,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
     o = cl->props;
   }
   u32 pid = rt->propKeyId(keyVal);
-  if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
-    rt->noteConstObjMut(o);
+  if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && rt->isPropConstFolded(pid), 0))
+    rt->noteConstObjMut(o, pid);
   if (isTag(objVal, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(objVal);
     bool ownAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
@@ -21641,6 +21674,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       rt->customHasInstance = true;
     if (pid == rt->propCall)
       rt->anyFuncOwnCall = true;
+    if (pid == rt->propApply)
+      rt->anyFuncOwnApply = true;
     rt->bumpObjMetaEpochObj(o);
     if (o->flags & OBJ_PROTO) {
       rt->bumpProtoEpochProp(pid);
@@ -32853,6 +32888,19 @@ static JSVal js_call_apply_args(JSRuntime* rt, JSVal callee, JSVal tv, JSVal thi
   rt->gcTop = gf.prev;
   return r;
 }
+static uint64_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
+  if (__builtin_expect(rt->asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    rt->installAsyncJit();
+  if (!p || p->jitTier >= 2 || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
+    return 0;
+  if (rt->isOwnAsyncJitBusy()) {
+    p->tier1Hits = p->hasLoops ? 6u : 112u;
+    return 0;
+  }
+  if (!rt->jitCompileBatch(p, UINT32_MAX, true, 2, false, true))
+    p->jitTier = 2;
+  return 0;
+}
 static JSVal js_call_apply_args_jit(JSRuntime* rt, JSVal* info, JSClosure* curCl,
                                     const JSVal* origArgs, uint64_t origArgc, CallIC* ic) {
   rt->recCall(ic, info[0]);
@@ -33452,6 +33500,8 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, u
         rt->customHasInstance = true;
       if (p == rt->propCall)
         rt->anyFuncOwnCall = true;
+      if (p == rt->propApply)
+        rt->anyFuncOwnApply = true;
       rt->bumpObjMetaEpoch();
       if (dst->flags & OBJ_PROTO) {
         rt->bumpProtoEpochProp(p);
@@ -41992,9 +42042,9 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0 && ready)
       jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
-             asyncJit.enabled &&
+             asyncJit.enabled && !isOwnAsyncJitBusy() &&
              ((proto->jitTier == 1 && proto->callCount >= 256u) ||
-              (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= 4096u)))
+              (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= (jitCompiles >= 48u ? 16384u : 4096u))))
       jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
     if (proto->jitEntry) {
       callStack.push_back(proto);
@@ -42213,6 +42263,7 @@ struct JitLower {
   const std::unordered_map<JSProto*, bool>& noShapeMut;
   bool usedUnboxedLoop = false, usedFloatUnboxedLoop = false, usedObjArrayLoop = false, usedVec2ObjLoop = false, usedSpmdLoop = false;
   bool emitDeadline = false;
+  bool emitTier1Counter = false;
 
   struct SpecCbCtx {
     u32 cbParam = UINT32_MAX;
@@ -42527,6 +42578,7 @@ struct JitLower {
     H_DELGLOBAL,
     H_CALL_APPLY_ARGS,
     H_CHECK_DEADLINE,
+    H_PROMOTE_TIER2,
     H_COUNT
   };
   u32 h[H_COUNT];
@@ -42623,6 +42675,7 @@ struct JitLower {
         {"js_del_global", (void*)&js_del_global, IT_W, 2, {IT_W, IT_W}},
         {"js_call_apply_args_jit", (void*)&js_call_apply_args_jit, IT_W, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
         {"js_check_deadline", (void*)&js_check_deadline, IT_W, 1, {IT_W}},
+        {"js_promote_tier2", (void*)&js_promote_tier2, IT_W, 2, {IT_W, IT_W}},
     };
     return vmGetHost(M, syms, kDesc, h, id, id >= H_FMOD && id <= H_LOG);
   }
@@ -51097,10 +51150,30 @@ struct JitLower {
       hoistedObjPtr[thisObjIdx] = op;
       initB = bNext;
       if (!hoistNumShapeMasks.empty()) {
-        Block* bEp = f->newBlock(nullptr);
-        Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
-        condBr(f, initB, binC(f, initB, Op::Eq, curEp, (i64)rt.numFieldEpoch), bEp, bBail, 999);
-        initB = bEp;
+        std::vector<u32> stripes;
+        for (auto [hsid, _m] : hoistNumShapeMasks) {
+          u32 st = hsid & (JSRuntime::SHAPE_NUM_EPOCHS - 1u);
+          if (std::find(stripes.begin(), stripes.end(), st) == stripes.end())
+            stripes.push_back(st);
+        }
+        if (stripes.size() <= 4) {
+          Inst* okE = nullptr;
+          for (u32 st : stripes) {
+            Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.shapeNumEpoch[st]), IT_W, 8, false, TC_EPOCH);
+            curEp->ptr = true;
+            Inst* eq = binC(f, initB, Op::Eq, curEp, (i64)rt.shapeNumEpoch[st]);
+            okE = okE ? binW(f, initB, Op::And, okE, eq) : eq;
+          }
+          Block* bEp = f->newBlock(nullptr);
+          condBr(f, initB, okE, bEp, bBail, 999);
+          initB = bEp;
+        } else {
+          Block* bEp = f->newBlock(nullptr);
+          Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
+          curEp->ptr = true;
+          condBr(f, initB, binC(f, initB, Op::Eq, curEp, (i64)rt.numFieldEpoch), bEp, bBail, 999);
+          initB = bEp;
+        }
       }
       if (useHoistProtoEpoch) {
         Block* bEp = f->newBlock(nullptr);
@@ -51108,6 +51181,17 @@ struct JitLower {
         condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kW(f, initB, (i64)hoistProtoEpochSnap)), bEp, bBail, 999);
         initB = bEp;
       }
+    }
+    if (emitTier1Counter && !inl && !selfIn && !isGen && (osrPc == UINT32_MAX || unifiedOsr)) {
+      u32 thresh = jf->hasLoops ? 8u : 128u;
+      Inst* hp = kW(f, initB, (i64)(uintptr_t)&jf->tier1Hits);
+      Inst* hv = binC(f, initB, Op::Add, ld(f, initB, hp, IT_W, 4, false, TC_EPOCH), 1);
+      st(f, initB, hp, hv, 4, TC_EPOCH);
+      Block *bProm = f->newBlock(nullptr), *bCont = f->newBlock(nullptr);
+      condBr(f, initB, binC(f, initB, Op::Eq, hv, (i64)thresh), bProm, bCont, 1);
+      callH(f, bProm, getH(H_PROMOTE_TIER2), {rtA, kW(f, bProm, (i64)(uintptr_t)jf)});
+      br(f, bProm, bCont);
+      initB = bCont;
     }
     if (isGen) {
       Inst* pcVal = ld(f, initB, genPcA, IT_W, 4, false, TC_GC_STATE);
@@ -51465,10 +51549,30 @@ struct JitLower {
           }
         }
         if (!hoistNumShapeMasks.empty()) {
-          Block* bNext = f->newBlock(nullptr);
-          Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
-          condBr(f, initB, binC(f, initB, Op::Eq, curEp, (i64)rt.numFieldEpoch), bNext, bHoistSlow, 999);
-          initB = bNext;
+          std::vector<u32> stripes;
+          for (auto [hsid, _m] : hoistNumShapeMasks) {
+            u32 st = hsid & (JSRuntime::SHAPE_NUM_EPOCHS - 1u);
+            if (std::find(stripes.begin(), stripes.end(), st) == stripes.end())
+              stripes.push_back(st);
+          }
+          if (stripes.size() <= 4) {
+            Inst* okE = nullptr;
+            for (u32 st : stripes) {
+              Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.shapeNumEpoch[st]), IT_W, 8, false, TC_EPOCH);
+              curEp->ptr = true;
+              Inst* eq = binC(f, initB, Op::Eq, curEp, (i64)rt.shapeNumEpoch[st]);
+              okE = okE ? binW(f, initB, Op::And, okE, eq) : eq;
+            }
+            Block* bNext = f->newBlock(nullptr);
+            condBr(f, initB, okE, bNext, bHoistSlow, 999);
+            initB = bNext;
+          } else {
+            Block* bNext = f->newBlock(nullptr);
+            Inst* curEp = ld(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH);
+            curEp->ptr = true;
+            condBr(f, initB, binC(f, initB, Op::Eq, curEp, (i64)rt.numFieldEpoch), bNext, bHoistSlow, 999);
+            initB = bNext;
+          }
         }
         if (useHoistProtoEpoch) {
           Block* bNext = f->newBlock(nullptr);
@@ -55005,6 +55109,7 @@ struct JitLower {
                   if (isNum(pv) || pv == JS_TRUE || pv == JS_FALSE || pv == JS_NULL || pv == JS_UNDEF ||
                       isTag(pv, TAG_OBJ) || isTag(pv, TAG_FUNC)) {
                     co->flags |= OBJ_CONST_FOLDED;
+                    rt.notePropConstFolded(ic->propId);
                     if (rt.shapes[co->shapeId].hoistedWatched)
                       rt.shapeGuardEpoch++;
                     if (isNum(pv)) {
@@ -55430,18 +55535,22 @@ struct JitLower {
               br(f, bSlow, bM);
               cur = bM;
               vst.back() = {phi2(f, bM, IT_W, rF, rS), VK_ANY, 0x7f, nullptr, -1, bmId};
-            } else if (!coldFb && ic->propId == rt.propCall && ic->count == 0 && !ic->mega && !rt.anyFuncOwnCall &&
-                       rt.fnFnCall != JS_UNDEF && rt.getObjProp(rt.fnProto, rt.propCall) == rt.fnFnCall) {
+            } else if (!coldFb && ic->count == 0 && !ic->mega &&
+                       ((ic->propId == rt.propCall && !rt.anyFuncOwnCall && rt.fnFnCall != JS_UNDEF &&
+                         rt.getObjProp(rt.fnProto, rt.propCall) == rt.fnFnCall) ||
+                        (ic->propId == rt.propApply && !rt.anyFuncOwnApply && rt.fnFnApply != JS_UNDEF &&
+                         rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply))) {
+              bool isApply = (ic->propId == rt.propApply);
               Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Inst* epOk = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)rt.propProtoEpAddr(ic->propId)), IT_W, 8, false, TC_EPOCH), (i64)rt.propProtoEp(ic->propId));
-              Inst* noOwn = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.anyFuncOwnCall), IT_W, 1, false, TC_EPOCH), 0);
+              Inst* noOwn = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)(isApply ? &rt.anyFuncOwnApply : &rt.anyFuncOwnCall)), IT_W, 1, false, TC_EPOCH), 0);
               condBr(f, cur, binW(f, cur, Op::And, tagEq(f, cur, obj, TAG_FUNC), binW(f, cur, Op::And, epOk, noOwn)), bHit, bSlow, 999);
-              Inst* rF = kW(f, bHit, (i64)rt.fnFnCall);
+              Inst* rF = kW(f, bHit, (i64)(isApply ? rt.fnFnApply : rt.fnFnCall));
               br(f, bHit, bM);
               Inst* rS = callH(f, bSlow, getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               br(f, bSlow, bM);
               cur = bM;
-              vst.back() = {phi2(f, bM, IT_W, rF, rS), VK_ANY, 0x7f, nullptr, -1, (u8)BM_FN_CALL};
+              vst.back() = {phi2(f, bM, IT_W, rF, rS), VK_ANY, 0x7f, nullptr, -1, isApply ? (u8)0 : (u8)BM_FN_CALL};
             } else if (ic->count == 0 && !ic->mega &&
                        (ic->propId == rt.propPush || ic->propId == rt.propPop || ic->propId == rt.propForEach ||
                         ic->propId == rt.propCharCodeAt || ic->propId == rt.propCharAt ||
@@ -55633,9 +55742,18 @@ struct JitLower {
                 Inst* preOk = tagEq(f, cur, obj, TAG_OBJ);
                 if (anyProto && allProtoCurEp && ic->count == 1)
                   preOk = binW(f, cur, Op::And, preOk, binC(f, cur, Op::Eq, curEp, (i64)pEpSnap));
-                if (retOwnNumF64)
-                  preOk = binW(f, cur, Op::And, preOk,
-                               binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.numFieldEpoch), IT_W, 8, false, TC_EPOCH), (i64)rt.numFieldEpoch));
+                if (retOwnNumF64) {
+                  u32 epStripe = ic->entries[0].shapeId & (JSRuntime::SHAPE_NUM_EPOCHS - 1u);
+                  bool sameStripe = true;
+                  for (u8 i = 1; i < ic->count; i++)
+                    if ((ic->entries[i].shapeId & (JSRuntime::SHAPE_NUM_EPOCHS - 1u)) != epStripe)
+                      sameStripe = false;
+                  const u64* epAddr = sameStripe ? rt.shapeNumEpAddr(ic->entries[0].shapeId) : &rt.numFieldEpoch;
+                  u64 epSnap = sameStripe ? rt.shapeNumEp(ic->entries[0].shapeId) : rt.numFieldEpoch;
+                  Inst* epLd = ld(f, cur, kW(f, cur, (i64)(uintptr_t)epAddr), IT_W, 8, false, TC_EPOCH);
+                  epLd->ptr = true;
+                  preOk = binW(f, cur, Op::And, preOk, binC(f, cur, Op::Eq, epLd, (i64)epSnap));
+                }
                 condBr(f, cur, preOk, bChk, bSlow, 999);
                 bool needProtoLoad = false;
                 if (anyProto)
@@ -57567,6 +57685,8 @@ struct JitLower {
                     stOff(f, bRefill, nnTbl, (i64)sid * 8, binC(f, bRefill, Op::Or, curM, (i64)~nnMask), 8, TC_EPOCH);
                     Inst* epA = kW(f, bRefill, (i64)(uintptr_t)&rt.numFieldEpoch);
                     st(f, bRefill, epA, binC(f, bRefill, Op::Add, ld(f, bRefill, epA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
+                    Inst* sepA = kW(f, bRefill, (i64)(uintptr_t)rt.shapeNumEpAddr(sid));
+                    st(f, bRefill, sepA, binC(f, bRefill, Op::Add, ld(f, bRefill, sepA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
                   }
                   for (u32 s = 0; s < fvBoxed.size(); s++)
                     stOff(f, bRefill, spS, (i64)offsetof(JSObject, inlineSlots) + (i64)s * 8, fvBoxed[s], 8, shapeSlotTbaa(sid, s));
@@ -57604,6 +57724,8 @@ struct JitLower {
                   stOff(f, bSlow, nnTbl, (i64)ec.sid * 8, kW(f, bSlow, -1), 8, TC_EPOCH);
                   Inst* epA = kW(f, bSlow, (i64)(uintptr_t)&rt.numFieldEpoch);
                   st(f, bSlow, epA, binC(f, bSlow, Op::Add, ld(f, bSlow, epA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
+                  Inst* sepA = kW(f, bSlow, (i64)(uintptr_t)rt.shapeNumEpAddr(ec.sid));
+                  st(f, bSlow, sepA, binC(f, bSlow, Op::Add, ld(f, bSlow, sepA, IT_W, 8, false, TC_EPOCH), 1), 8, TC_EPOCH);
                   for (u32 s = 0; s < ec.nslots; s++)
                     stOff(f, bSlow, spS, (i64)offsetof(JSObject, inlineSlots) + (i64)s * 8, ld(f, bSlow, ec.slots[s], IT_W, 8, false, TC_LOCAL_W), 8, shapeSlotTbaa(ec.sid, s));
                   slowArgs[k] = objS;
@@ -59385,9 +59507,11 @@ struct JitLower {
     }
     return false;
   };
-  if (nonBlocking && execDeadlineMs > 0.0 && isAnyAsyncJitBusy())
-    return deferCompile();
   bool isGenRoot = root->isGen;
+  bool isBaselineTier = !isGenRoot && !asyncOnly && !icRecompile && !dumpIr && !verifyIr &&
+                        asyncJit.enabled && !root->jitEntry && (protos.size() >= 600u || jitCompiles >= 48u);
+  if (nonBlocking && ((execDeadlineMs > 0.0 && isAnyAsyncJitBusy()) || ((asyncOnly || isBaselineTier) && isOwnAsyncJitBusy())))
+    return deferCompile();
   if (isGenRoot) {
     if (osrPc != UINT32_MAX || root->hasRest || root->hasArguments || root->usesNewTarget ||
         root->code.empty() || root->code.size() > 512) {
@@ -59455,7 +59579,7 @@ struct JitLower {
   std::unordered_map<JSProto*, u32> extJitSyms;
   size_t batchCode = root->code.size();
   bool isDecisionTree = !isGenRoot && !root->hasLoops && osrPc == UINT32_MAX && root->code.size() > 250;
-  size_t maxBatch = isDecisionTree ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || isGenRoot) ? 48 : 16);
+  size_t maxBatch = (isDecisionTree || isBaselineTier) ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || isGenRoot) ? 48 : 16);
   auto isSelfRec = [](const JSProto* p) {
     for (const CallIC& cic : p->callICs)
       for (u8 k = 0; k < cic.count; k++)
@@ -59464,7 +59588,9 @@ struct JitLower {
     return false;
   };
   bool largeRoot = !isGenRoot && osrPc == UINT32_MAX && root->code.size() > 350u;
-  size_t batchCodeCap = (root->hasLoops || osrPc != UINT32_MAX) ? 2400u : 1536u;
+  if (largeRoot)
+    maxBatch = std::min(maxBatch, (size_t)16);
+  size_t batchCodeCap = largeRoot ? 1600u : ((root->hasLoops || osrPc != UINT32_MAX) ? 2400u : 1536u);
   auto tryAdd = [&](JSVal v) {
     if (!isTag(v, TAG_FUNC))
       return;
@@ -59488,7 +59614,8 @@ struct JitLower {
       }
     }
     bool tinyLeaf = ((cp->code.size() <= 64 && !cp->hasLoops) || (cp->code.size() <= 44 && cp->callICs.empty())) && !isSelfRec(cp);
-    bool pullSmall = (root->hasLoops || osrPc != UINT32_MAX) && !cp->hasLoops && cp->code.size() <= 160 && !isSelfRec(cp);
+    size_t pullLimit = largeRoot ? 100u : 160u;
+    bool pullSmall = (root->hasLoops || osrPc != UINT32_MAX) && !cp->hasLoops && cp->code.size() <= pullLimit && !isSelfRec(cp);
     bool pullIn = largeRoot ? (tinyLeaf || pullSmall) : (!cp->jitEntry || tinyLeaf || pullSmall);
     if (!inBatch.count(cp) && batch.size() < maxBatch && batchCode + cp->code.size() <= batchCodeCap && pullIn) {
       inBatch.insert(cp);
@@ -59908,7 +60035,7 @@ struct JitLower {
 
   // Skip lowering non-OSR root entry for __main__ (never called again), large one-shot OSR drivers,
   // or first-call OSR batches whose noShapeMut failed only due to cold unexecuted CallICs.
-  bool skipNonOsrRoot = (osrPc != UINT32_MAX) && (root->id == 0 || root->code.size() > 140);
+  bool skipNonOsrRoot = (osrPc != UINT32_MAX) && (root->id == 0 || (!isBaselineTier && root->code.size() > 140));
   if (!skipNonOsrRoot && osrPc != UINT32_MAX && root->callCount <= 1 && !noShapeMut[root]) {
     bool hasColdCall = false;
     for (JSProto* p : batch)
@@ -60047,6 +60174,7 @@ struct JitLower {
 
   JitLower jl(*this, M, T, syms, batchMap, numFuncs, extJitSyms, noShapeMut);
   jl.emitDeadline = emitDeadline;
+  jl.emitTier1Counter = isBaselineTier;
 
   for (auto& [p, idx] : numFuncs)
     JitLower::emitPureNumeric(p, M.funcs[idx]);
@@ -60202,7 +60330,7 @@ struct JitLower {
   opt.assoc = 1;
   opt.verifyIr = verifyIr;
   opt.dumpIr = dumpIr;
-  if (!asyncOnly && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && maxFuncBlocks > 560u) {
+  if (!isBaselineTier && !asyncOnly && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && maxFuncBlocks > 560u) {
     asyncOnly = true;
     asyncTier = 1;
   }
@@ -60231,8 +60359,8 @@ struct JitLower {
       opt.noSlp = true;
       opt.noLoopVec = true;
     } else {
-      u32 maxAsyncB = (asyncTier <= 2) ? (emitDeadline ? 900u : 2400u) : (emitDeadline ? 260u : 2000u);
-      u32 maxAsyncFB = icRecompile ? 560u : ((asyncTier <= 2) ? (emitDeadline ? 350u : 1000u) : (emitDeadline ? 140u : 800u));
+      u32 maxAsyncB = (asyncTier <= 2) ? (emitDeadline ? 900u : 3000u) : (emitDeadline ? 260u : 2000u);
+      u32 maxAsyncFB = (icRecompile || asyncTier <= 2) ? (emitDeadline ? 560u : 2000u) : (emitDeadline ? 140u : 800u);
       if (isDecisionTree || totalBlocks > maxAsyncB || maxFuncBlocks > maxAsyncFB) {
         root->asyncQueued = true;
         return false;
@@ -60281,12 +60409,20 @@ struct JitLower {
     }
     return true;
   }
-  bool tier1FastStart = osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch && totalBlocks > 640u;
-  if (tier1FastStart) {
+  bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch && totalBlocks > 640u;
+  if (isBaselineTier) {
+    opt.baseline = true;
+    opt.optLevel = 0;
+    opt.optSize = 0;
+    opt.jitFast = false;
+    opt.noInline = true;
+  } else if (tier1FastStart) {
     opt.optLevel = 1;
     opt.optSize = 0;
     opt.jitFast = false;
   }
+  if (opt.optLevel == 1)
+    opt.noInline = true;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   double tJ0 = vmNowMs();
@@ -60319,9 +60455,10 @@ struct JitLower {
       p->jitTried = true;
       p->jitCanAlloc = pAlloc;
       p->jitTier = installedTier;
+      if (installedTier >= 2)
+        p->tier1Hits = 0;
       clearIcStale(p);
-      if (opt.optLevel < 2 && (!tier1FastStart || totalBlocks > (emitDeadline ? 900u : 2400u) ||
-                               maxFuncBlocks > (emitDeadline ? 350u : 1000u)))
+      if (!isBaselineTier && opt.optLevel < 2 && (!tier1FastStart || totalBlocks > (emitDeadline ? 900u : 2400u) || maxFuncBlocks > (emitDeadline ? 350u : 1000u)))
         p->asyncQueued = true;
       if (!fnName.empty()) {
         if (void* fp = bundle->img.lookup(bundle->obj, fnName.c_str())) {
@@ -60338,9 +60475,6 @@ struct JitLower {
       root->osrEntries[osrPc] = (JitOsrFn)ptr;
   }
   jitBundles.push_back(std::move(bundle));
-  if (tier1FastStart && root->jitEntry && !root->asyncQueued &&
-      totalBlocks <= (emitDeadline ? 900u : 2400u) && maxFuncBlocks <= (emitDeadline ? 350u : 1000u))
-    jitCompileBatch(root, UINT32_MAX, true, 2, false, nonBlocking);
   return true;
 }
 
