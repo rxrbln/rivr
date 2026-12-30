@@ -803,13 +803,24 @@ struct WasmCompiler {
     bool unreachable = false;
   };
 
-  bool compileFunc(uint32_t defIdx, IRFunc* f, std::string& err) {
+  struct PeelCtx {
+    Block* entryBlk = nullptr;
+    Block* endBlk = nullptr;
+    Inst* ctx = nullptr;
+    u32 guardSlot = UINT32_MAX;
+    u32 resSlot = UINT32_MAX;
+    std::vector<Inst*> args;
+  };
+
+  bool compileFunc(uint32_t defIdx, IRFunc* f, std::string& err, PeelCtx* peel = nullptr) {
     const FuncBody& fb = mod.funcs[defIdx];
     const FuncType& ft = mod.types[fb.typeIdx];
 
-    // Exact opcode pre-scan: detect try_table (0x1F) and non-tail calls (0x10/0x11/0x14)
-    // without false positives from immediate bytes (e.g. 0xFD 31 f32x4.extract_lane).
-    bool hasTryTable = false, hasCall = false;
+    // Exact opcode pre-scan: detect try_table (0x1F), non-tail calls (0x10/0x11/0x14),
+    // loops (0x03), and self-recursion eligibility for 1-level inline peeling.
+    bool hasTryTable = false, hasCall = false, hasLoop = false, hasComplex = false;
+    uint32_t selfCalls = 0;
+    uint32_t selfWasmIdx = numImportedFuncs + defIdx;
     {
       CodeReader sr{fb.code.data(), fb.code.size(), 0};
       auto skipVT = [&](CodeReader& cr) {
@@ -867,19 +878,25 @@ struct WasmCompiler {
             }
           }
         } else if (sop == 0x02 || sop == 0x03 || sop == 0x04) {
+          if (sop == 0x03)
+            hasLoop = true;
           skipBlockTy(sr);
         } else if (sop == 0x10 || sop == 0x14) {
           hasCall = true;
           uint32_t u = 0;
-          sr.readU32(u);
+          if (sr.readU32(u) && sop == 0x10 && u == selfWasmIdx)
+            selfCalls++;
         } else if (sop == 0x11) {
           hasCall = true;
+          hasComplex = true;
           uint32_t u1 = 0, u2 = 0;
           sr.readU32(u1);
           sr.readU32(u2);
         } else if (sop == 0x08 || sop == 0x0C || sop == 0x0D || sop == 0x12 || sop == 0x15 ||
                    (sop >= 0x20 && sop <= 0x26) || sop == 0x3F || sop == 0x40 || sop == 0xD2 || sop == 0xD5 ||
                    sop == 0xD6) {
+          if (sop == 0x12 || sop == 0x15 || sop == 0x08)
+            hasComplex = true;
           uint32_t u = 0;
           sr.readU32(u);
         } else if (sop == 0x0E) {
@@ -943,12 +960,17 @@ struct WasmCompiler {
         }
       }
     }
-    if (hasTryTable)
+    if (hasTryTable && !peel)
       f->returnsTwice = true;
 
-    Block* cur = newBlk(f);
-    Inst* ctx = emit(f, cur, Op::Arg, IT_W);
-    ctx->imm = 0;
+    bool canSelfPeel = !peel && !hasTryTable && !hasLoop && !hasComplex && selfCalls >= 1 && selfCalls <= 2 &&
+                       fb.code.size() <= 48 && ft.results.size() <= 1 &&
+                       (ft.results.empty() || ft.results[0] != ValType::V128);
+
+    Block* cur = peel ? peel->entryBlk : newBlk(f);
+    Inst* ctx = peel ? peel->ctx : emit(f, cur, Op::Arg, IT_W);
+    if (!peel)
+      ctx->imm = 0;
 
     // Create stack slots for params + declared locals (all Op::Arg must be in entry block B0)
     std::vector<ValType> localTypes;
@@ -958,8 +980,13 @@ struct WasmCompiler {
       localTypes.push_back(lt);
       u32 sl = addSlot(f, wasmSlotSize(lt));
       localSlots.push_back(sl);
-      Inst* a = emit(f, cur, Op::Arg, wasmToIrTy(lt));
-      a->imm = i + 1;
+      Inst* a = nullptr;
+      if (peel) {
+        a = peel->args[i];
+      } else {
+        a = emit(f, cur, Op::Arg, wasmToIrTy(lt));
+        a->imm = i + 1;
+      }
       if (lt == ValType::I32)
         a = zext32(f, cur, a);
       storeToSlot(f, cur, sl, a, lt, hasTryTable);
@@ -967,10 +994,10 @@ struct WasmCompiler {
 
     // Only allocate a stack-guard slot for non-leaf functions; check right before calls so
     // leaf fast paths (e.g. fib n < 2) stay frame-free via rivr's shrink-wrapping.
-    u32 guardSlot = hasCall ? addSlot(f, 8) : UINT32_MAX;
+    u32 guardSlot = peel ? peel->guardSlot : (hasCall ? addSlot(f, 8) : UINT32_MAX);
     Block* guardedBlk = nullptr;
     auto emitCallStackGuard = [&]() {
-      if (!hasCall || guardedBlk == cur)
+      if (!hasCall || guardSlot == UINT32_MAX || guardedBlk == cur)
         return;
       Inst* spPtr = slotAddr(f, cur, guardSlot);
       Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8, IT_W, false, false, TC_WASM_CTX);
@@ -1416,6 +1443,16 @@ struct WasmCompiler {
         vstack.resize(cf.stackHeight);
         if (cstack.empty()) {
           cur = cf.endBlk;
+          if (peel) {
+            if (cur->preds.n > 0) {
+              if (!cf.resultTypes.empty()) {
+                Inst* rv = loadFromSlot(f, cur, cf.resultSlots[0], cf.resultTypes[0]);
+                storeToSlot(f, cur, peel->resSlot, rv, cf.resultTypes[0]);
+              }
+              br(f, cur, peel->endBlk);
+            }
+            break;
+          }
           if (cur->preds.n == 0) {
             if (f->retVal)
               emit(f, cur, Op::Ret, IT_VOID, cnst(f, cur, 0, f->retTy));
@@ -1693,7 +1730,13 @@ struct WasmCompiler {
         for (size_t k = ft.results.size(); k-- > 0;)
           vals[k] = pop().first;
         emitPopAllExnFrames(cur);
-        emitFuncReturn(f, cur, ctx, ft, vals);
+        if (peel) {
+          if (!ft.results.empty())
+            storeToSlot(f, cur, peel->resSlot, vals[0], ft.results[0]);
+          br(f, cur, peel->endBlk);
+        } else {
+          emitFuncReturn(f, cur, ctx, ft, vals);
+        }
         cstack.back().unreachable = true;
         cur = nullptr;
         break;
@@ -1705,6 +1748,31 @@ struct WasmCompiler {
           return false;
         }
         const FuncType& cft = mod.types[funcTypeIds[fidx]];
+        if (canSelfPeel && fidx == selfWasmIdx) {
+          // 1-level inline self-recursion peel directly into f (halves call/ret & stack checks)
+          std::vector<Inst*> rawArgs(cft.params.size());
+          for (size_t k = cft.params.size(); k-- > 0;)
+            rawArgs[k] = pop().first;
+          PeelCtx sub;
+          sub.entryBlk = cur;
+          sub.endBlk = newBlk(f);
+          sub.ctx = ctx;
+          sub.guardSlot = guardSlot;
+          if (!cft.results.empty())
+            sub.resSlot = addSlot(f, wasmSlotSize(cft.results[0]));
+          sub.args = std::move(rawArgs);
+          if (!compileFunc(defIdx, f, err, &sub))
+            return false;
+          cur = sub.endBlk;
+          guardedBlk = nullptr;
+          if (cur->preds.n == 0) {
+            cstack.back().unreachable = true;
+            cur = nullptr;
+          } else if (!cft.results.empty()) {
+            push(loadFromSlot(f, cur, sub.resSlot, cft.results[0]), cft.results[0]);
+          }
+          break;
+        }
         std::vector<Inst*> args(cft.params.size());
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
@@ -3971,7 +4039,8 @@ struct WasmCompiler {
     // 5. Compile to native machine code via librivr-host.a
     CompileOptions opt;
     opt.optLevel = 2;
-    opt.contract = false;  // Wasm forbids contracting separate mul+add into FMA
+    opt.contract = false;   // Wasm forbids contracting separate mul+add into FMA
+    opt.mathErrno = false;  // Wasm f32/f64.sqrt never sets errno (direct hardware sqrtss/sqrtsd)
     opt.verifyIr = verifyIR;
     StrBuf compErr;
     if (!jitCompileIR(M, *T, opt, out.img, out.obj, &compErr, &syms)) {
