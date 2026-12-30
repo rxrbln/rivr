@@ -3025,6 +3025,10 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("unknown fence", b, i);
       if ((i->op == Op::FMin || i->op == Op::FMax) && (u64)i->imm >= FMM_COUNT)
         fail("invalid FMin/FMax mode", b, i);
+      if (i->op == Op::FToI && (i->args.n != 1 || !i->args[0] || (!isFloatTy(i->args[0]->ty) && !isVecFloat(i->args[0]->ty))))
+        fail("FToI operand must be float or float vector", b, i);
+      if (i->op == Op::IToF && (i->args.n < 1 || i->args.n > 2 || !i->args[0] || isFloatTy(i->args[0]->ty) || isVecFloat(i->args[0]->ty)))
+        fail("IToF operand must be integer or integer vector", b, i);
       if (i->op == Op::Br || i->op == Op::PatchJmp) {
         if (b->succs.n != 1 || !i->tgt[0] || b->succs[0] != i->tgt[0])
           fail("Br/PatchJmp succ/tgt mismatch", b, i);

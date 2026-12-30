@@ -162,7 +162,20 @@ enum NativeKind : u8 {
   NK_WASM_GLOBAL = 40,
   NK_WASM_FUNC = 41,
   NK_WASM_TAG = 42,
-  NK_WASM_EXCEPTION = 43
+  NK_WASM_EXCEPTION = 43,
+  NK_SEQ_ITER = 44
+};
+enum SeqIterKind : u8 {
+  SIK_ARRAY = 0,
+  SIK_STRING = 1,
+  SIK_MAP = 2,
+  SIK_SET = 3,
+};
+struct JSSeqIter {
+  JSVal src = JS_UNDEF;
+  u32 idx = 0;
+  u8 mode = 0;
+  u8 kind = SIK_ARRAY;
 };
 struct Upval;
 struct JSMappedArgs {
@@ -1700,6 +1713,7 @@ struct JSRuntime {
   std::unique_ptr<ShortStrCache> shortStrCache;
   std::vector<uint8_t> propIsSym;
   std::vector<u32> propSymId;
+  std::vector<u32> propArrIdx;
   std::vector<JSSymbol> symbols;
   std::unordered_map<std::string, u32> symRegistry;
   std::unordered_map<u32, std::string> symKeyById;
@@ -2000,6 +2014,7 @@ struct JSRuntime {
   JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
   JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
   JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
+  JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr;
   JSObject *symProto = nullptr, *bigIntProto = nullptr;
   JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
   JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
@@ -2838,6 +2853,7 @@ struct JSRuntime {
     cStackLimit = vmGetStackLimit();
     propIsSym.reserve(1024);
     propSymId.reserve(1024);
+    propArrIdx.reserve(1024);
     shapes.push_back(Shape{});
     shapes[0].multiProto = true;
     pushShapeMeta(0);
@@ -3172,6 +3188,10 @@ struct JSRuntime {
         markWasmNativeObj(this, o);
         break;
 #endif
+      case NK_SEQ_ITER: {
+        markVal(static_cast<JSSeqIter*>(o->nativeData)->src);
+        break;
+      }
       default: break;
       }
     }
@@ -4044,7 +4064,7 @@ struct JSRuntime {
       markObj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto,
                         genFnProto, asyncGenFnProto, intlNumProto, intlDtProto, intlColProto, intlPlurProto,
-                        intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, asyncIterProto,
+                        intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto,
                         genProto, asyncGenProto, symProto, bigIntProto, weakMapProto, weakSetProto, weakRefProto,
                         finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto,
                         refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
@@ -4928,6 +4948,25 @@ struct JSRuntime {
     propStrs.push_back(js);
     propIsSym.push_back(0);
     propSymId.push_back(0);
+    u32 arrIdx = UINT32_MAX;
+    if (len >= 1 && len <= 10 && s[0] >= '0' && s[0] <= '9') {
+      if (len == 1) {
+        arrIdx = (u32)(s[0] - '0');
+      } else if (s[0] != '0') {
+        uint64_t v = 0;
+        bool okIdx = true;
+        for (u32 i = 0; i < len; i++) {
+          if (s[i] < '0' || s[i] > '9') {
+            okIdx = false;
+            break;
+          }
+          v = v * 10 + (uint64_t)(s[i] - '0');
+        }
+        if (okIdx && v < 4294967295ULL)
+          arrIdx = (u32)v;
+      }
+    }
+    propArrIdx.push_back(arrIdx);
     propTbl[p] = PropBucket{h, pid};
     propTblCount++;
     return pid;
@@ -4942,6 +4981,7 @@ struct JSRuntime {
     propStrs.push_back(newStringRaw(desc.data(), (u32)desc.size(), true));
     propIsSym.push_back(1);
     propSymId.push_back(id);
+    propArrIdx.push_back(UINT32_MAX);
     symbols.push_back(JSSymbol{std::move(desc), hasDesc, pid});
     return id;
   }
@@ -4951,6 +4991,7 @@ struct JSRuntime {
     propStrs.push_back(newStringRaw(desc.data(), (u32)desc.size(), true));
     propIsSym.push_back(2);  // 2 = private class brand/field/method key (never enumerated or reflected)
     propSymId.push_back(0);
+    propArrIdx.push_back(UINT32_MAX);
     return pid;
   }
   u32 propKeyId(JSVal k) {
@@ -7323,6 +7364,11 @@ struct JSRuntime {
           ic->icFlags |= 4u;
         return fromNum((double)a->len);
       }
+      if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
+        if (ic)
+          ic->mega = true;
+        return getElem(objVal, fromNum((double)propArrIdx[pid]));
+      }
       if (a->flags & ARR_RE_MATCH) {
         if (pid == propIndex)
           return fromNum((double)a->holeCount);
@@ -7354,6 +7400,11 @@ struct JSRuntime {
           ic->icFlags |= 8u;
         return fromNum((double)t->len);
       }
+      if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
+        if (ic)
+          ic->mega = true;
+        return getElem(objVal, fromNum((double)propArrIdx[pid]));
+      }
       if (pid == propByteLength)
         return fromNum((double)t->len * taElemSize(t->kind));
       if (pid == propByteOffset)
@@ -7366,13 +7417,20 @@ struct JSRuntime {
       return isObjectLike(prVal) ? getProtoValProp(prVal, pid, objVal) : JS_UNDEF;
     }
     if (isTag(objVal, TAG_STR)) {
+      JSString* s = asPtr<JSString>(objVal);
       if (pid == propLength) {
         if (ic)
           ic->icFlags |= 8u;
-        JSString* s = asPtr<JSString>(objVal);
         if (s->flags & STR_ASCII)
           return fromNum((double)s->len);
         return fromNum((double)strU16Len(s));
+      }
+      if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
+        if (ic)
+          ic->mega = true;
+        JSVal ch = JS_UNDEF;
+        if (strTryIndex(s, fromNum((double)propArrIdx[pid]), ch))
+          return ch;
       }
       return strProto ? getObjProp(strProto, pid, nullptr, objVal) : JS_UNDEF;
     }
@@ -7829,6 +7887,15 @@ struct JSRuntime {
       JSArray* a = asPtr<JSArray>(objVal);
       if (a->flags & ARR_FROZEN)
         return false;
+      if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
+        if (ic)
+          ic->mega = true;
+        u32 ai = propArrIdx[pid];
+        if ((a->flags & (ARR_SEALED | ARR_NONEXT)) && (ai >= a->len || isArrHole(a, ai)))
+          return false;
+        setElem(objVal, fromNum((double)ai), val);
+        return true;
+      }
       if (pid == propLength) {
         if (a->flags & ARR_LEN_NONWRITABLE)
           return false;
@@ -8571,9 +8638,7 @@ struct JSRuntime {
       return false;
     }
     JSObject* base = gt ? gt->proto : objProto;
-    JSObject* last = nullptr;
     for (JSObject* p = base; p; p = p->proto) {
-      last = p;
       if (p->flags & OBJ_PROXY) {
         if (proxyHas(p, propKeyToVal(pid))) {
           out = getObjProp(base, pid, nullptr, globalThisVal);
@@ -8585,28 +8650,66 @@ struct JSRuntime {
         out = getObjProp(base, pid, nullptr, globalThisVal);
         return true;
       }
-    }
-    if (last && (last->flags & OBJ_EXOTIC_PROTO)) {
-      auto eit = exoticProtos.find(last);
-      if (eit != exoticProtos.end() && hasProtoValProp(eit->second, pid)) {
-        out = getProtoValProp(eit->second, pid, globalThisVal);
-        return true;
+      if (p->flags & OBJ_EXOTIC_PROTO) {
+        auto eit = exoticProtos.find(p);
+        if (eit != exoticProtos.end() && hasProtoValProp(eit->second, pid)) {
+          out = getProtoValProp(eit->second, pid, globalThisVal);
+          return true;
+        }
+        return false;
       }
     }
     return false;
+  }
+  bool hasGlobalProtoBinding(u32 gid) {
+    if (gid >= globalNames.size())
+      return false;
+    JSObject* gt = globalTargetObj();
+    if (!gt)
+      return false;
+    u32 pid = internProp(globalNames[gid]);
+    if (gt->flags & OBJ_EXOTIC_PROTO) {
+      auto eit = exoticProtos.find(gt);
+      return eit != exoticProtos.end() && hasProtoValProp(eit->second, pid);
+    }
+    return gt->proto ? hasProtoValProp(fromPtr(TAG_OBJ, gt->proto), pid) : false;
   }
   bool storeGlobalAccessor(u32 gid, JSVal val, bool strict) {
     if (gid >= globalNames.size())
       return false;
     JSObject* gt = globalTargetObj();
-    if (!gt || !(gt->flags & OBJ_HAS_ACC))
+    if (!gt)
       return false;
     u32 pid = internProp(globalNames[gid]);
-    auto it = accessors.find(gt);
-    if (it != accessors.end() && it->second.count(pid)) {
-      if (!setObjPropBool(gt, pid, val, nullptr, globalThisVal) && strict)
-        throwTypeError("Cannot set property " + globalNames[gid] + " which has only a getter");
-      return true;
+    if (gt->flags & OBJ_HAS_ACC) {
+      auto it = accessors.find(gt);
+      if (it != accessors.end() && it->second.count(pid)) {
+        if (!setObjPropBool(gt, pid, val, nullptr, globalThisVal) && strict)
+          throwTypeError("Cannot set property " + globalNames[gid] + " which has only a getter");
+        return true;
+      }
+    }
+    for (JSObject* p = gt->proto; p; p = p->proto) {
+      if (p->flags & OBJ_PROXY)
+        break;
+      if ((p->flags & OBJ_HAS_ACC) && accessors.count(p) && accessors[p].count(pid)) {
+        const auto& acc = accessors[p][pid];
+        if (isTag(acc.setter, TAG_FUNC)) {
+          call(acc.setter, globalThisVal, &val, 1);
+          return true;
+        }
+        if (strict)
+          throwTypeError("Cannot set property " + globalNames[gid] + " which has only a getter");
+        return true;
+      }
+      if (objHasOwn(p, pid)) {
+        if ((p->flags & OBJ_FROZEN) || ((p->flags & OBJ_HAS_META) && !isPropWritable(p, pid))) {
+          if (strict)
+            throwTypeError("Cannot assign to read only property '" + globalNames[gid] + "'");
+          return true;
+        }
+        break;
+      }
     }
     return false;
   }
@@ -9490,6 +9593,7 @@ struct JSRuntime {
   void stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg);
   void pumpAsyncGen(JSObject* genObj);
   JSVal enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg);
+  JSVal makeSeqIter(JSVal src, u8 mode = 0, u8 kind = SIK_ARRAY);
   JSVal makeArrayIter(JSVal src, u8 mode = 0);
   JSVal getIterator(JSVal iterable);
   JSVal getAsyncIterator(JSVal iterable);
@@ -17651,67 +17755,238 @@ static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
 enum ReUniProp : u8 {
   UP_NONE = 0,
   UP_LETTER,
+  UP_CASED_LETTER,
   UP_UPPER,
   UP_LOWER,
+  UP_TITLE,
+  UP_MOD_LETTER,
+  UP_OTHER_LETTER,
+  UP_MARK,
   UP_NUMBER,
   UP_DECIMAL,
+  UP_LETTER_NUM,
+  UP_OTHER_NUM,
+  UP_PUNCT,
+  UP_CONN_PUNCT,
+  UP_DASH_PUNCT,
+  UP_SYMBOL,
+  UP_MATH_SYM,
+  UP_CURRENCY_SYM,
+  UP_SEPARATOR,
+  UP_SPACE_SEP,
+  UP_OTHER,
+  UP_CONTROL,
+  UP_FORMAT,
+  UP_SURROGATE,
+  UP_PRIVATE_USE,
   UP_ASCII,
   UP_ASCII_HEX,
+  UP_HEX_DIGIT,
   UP_WHITESPACE,
-  UP_PUNCT,
+  UP_ALPHABETIC,
+  UP_ID_START,
+  UP_ID_CONTINUE,
   UP_EMOJI,
+  UP_ANY,
+  UP_ASSIGNED,
+  UP_DEFAULT_IGNORABLE,
+  UP_NONCHARACTER,
   UP_LATIN,
   UP_GREEK,
   UP_CYRILLIC,
   UP_HAN,
   UP_HIRAGANA,
   UP_KATAKANA,
+  UP_HANGUL,
+  UP_ARABIC,
+  UP_HEBREW,
+  UP_DEVANAGARI,
+  UP_THAI,
+  UP_COMMON,
+  UP_INHERITED,
   UP_PATTERN_SYNTAX,
   UP_PATTERN_WHITESPACE,
 };
 
 static ReUniProp parseUniPropName(std::string_view nm) {
-  if (nm.size() > 3 && (nm.compare(0, 3, "gc=") == 0))
+  if (nm.size() > 3 && nm.compare(0, 3, "gc=") == 0)
     nm.remove_prefix(3);
   else if (nm.size() > 17 && nm.compare(0, 17, "General_Category=") == 0)
     nm.remove_prefix(17);
   if (nm == "L" || nm == "Letter")
     return UP_LETTER;
-  if (nm == "Lu" || nm == "Uppercase_Letter")
+  if (nm == "LC" || nm == "Cased_Letter")
+    return UP_CASED_LETTER;
+  if (nm == "Lu" || nm == "Uppercase_Letter" || nm == "Uppercase" || nm == "Upper")
     return UP_UPPER;
-  if (nm == "Ll" || nm == "Lowercase_Letter")
+  if (nm == "Ll" || nm == "Lowercase_Letter" || nm == "Lowercase" || nm == "Lower")
     return UP_LOWER;
+  if (nm == "Lt" || nm == "Titlecase_Letter")
+    return UP_TITLE;
+  if (nm == "Lm" || nm == "Modifier_Letter")
+    return UP_MOD_LETTER;
+  if (nm == "Lo" || nm == "Other_Letter")
+    return UP_OTHER_LETTER;
+  if (nm == "M" || nm == "Mark" || nm == "Combining_Mark" || nm == "Mn" || nm == "Nonspacing_Mark" ||
+      nm == "Mc" || nm == "Spacing_Mark" || nm == "Me" || nm == "Enclosing_Mark" || nm == "Diacritic" || nm == "Dia")
+    return UP_MARK;
   if (nm == "N" || nm == "Number")
     return UP_NUMBER;
   if (nm == "Nd" || nm == "Decimal_Number" || nm == "digit")
     return UP_DECIMAL;
+  if (nm == "Nl" || nm == "Letter_Number")
+    return UP_LETTER_NUM;
+  if (nm == "No" || nm == "Other_Number")
+    return UP_OTHER_NUM;
+  if (nm == "P" || nm == "Punctuation" || nm == "punct" || nm == "Ps" || nm == "Open_Punctuation" ||
+      nm == "Pe" || nm == "Close_Punctuation" || nm == "Pi" || nm == "Initial_Punctuation" ||
+      nm == "Pf" || nm == "Final_Punctuation" || nm == "Po" || nm == "Other_Punctuation" ||
+      nm == "Quotation_Mark" || nm == "QMark" || nm == "Terminal_Punctuation" || nm == "Term" ||
+      nm == "Sentence_Terminal" || nm == "STerm")
+    return UP_PUNCT;
+  if (nm == "Pc" || nm == "Connector_Punctuation")
+    return UP_CONN_PUNCT;
+  if (nm == "Pd" || nm == "Dash_Punctuation" || nm == "Dash")
+    return UP_DASH_PUNCT;
+  if (nm == "S" || nm == "Symbol" || nm == "Sk" || nm == "Modifier_Symbol" || nm == "So" || nm == "Other_Symbol")
+    return UP_SYMBOL;
+  if (nm == "Sm" || nm == "Math_Symbol" || nm == "Math")
+    return UP_MATH_SYM;
+  if (nm == "Sc" || nm == "Currency_Symbol")
+    return UP_CURRENCY_SYM;
+  if (nm == "Z" || nm == "Separator" || nm == "Zl" || nm == "Line_Separator" || nm == "Zp" || nm == "Paragraph_Separator")
+    return UP_SEPARATOR;
+  if (nm == "Zs" || nm == "Space_Separator")
+    return UP_SPACE_SEP;
+  if (nm == "C" || nm == "Other" || nm == "Cn" || nm == "Unassigned")
+    return UP_OTHER;
+  if (nm == "Cc" || nm == "Control" || nm == "cntrl")
+    return UP_CONTROL;
+  if (nm == "Cf" || nm == "Format" || nm == "Bidi_Control" || nm == "Bidi_C" || nm == "Join_Control" || nm == "Join_C")
+    return UP_FORMAT;
+  if (nm == "Cs" || nm == "Surrogate")
+    return UP_SURROGATE;
+  if (nm == "Co" || nm == "Private_Use")
+    return UP_PRIVATE_USE;
   if (nm == "ASCII")
     return UP_ASCII;
   if (nm == "ASCII_Hex_Digit" || nm == "AHex")
     return UP_ASCII_HEX;
+  if (nm == "Hex_Digit" || nm == "Hex")
+    return UP_HEX_DIGIT;
   if (nm == "White_Space" || nm == "WSpace" || nm == "space")
     return UP_WHITESPACE;
+  if (nm == "Alphabetic" || nm == "Alpha")
+    return UP_ALPHABETIC;
+  if (nm == "ID_Start" || nm == "IDS" || nm == "XID_Start" || nm == "XIDS")
+    return UP_ID_START;
+  if (nm == "ID_Continue" || nm == "IDC" || nm == "XID_Continue" || nm == "XIDC")
+    return UP_ID_CONTINUE;
   if (nm == "Pattern_Syntax" || nm == "Pat_Syn")
     return UP_PATTERN_SYNTAX;
   if (nm == "Pattern_White_Space" || nm == "Pat_WS")
     return UP_PATTERN_WHITESPACE;
-  if (nm == "P" || nm == "Punctuation")
-    return UP_PUNCT;
-  if (nm == "Emoji" || nm == "Extended_Pictographic")
+  if (nm == "Emoji" || nm == "Extended_Pictographic" || nm == "Emoji_Presentation" ||
+      nm == "Emoji_Modifier" || nm == "Emoji_Modifier_Base" || nm == "Emoji_Component")
     return UP_EMOJI;
-  if (nm == "Script=Latin" || nm == "sc=Latin" || nm == "sc=Latn" || nm == "Script=Latn")
-    return UP_LATIN;
-  if (nm == "Script=Greek" || nm == "sc=Greek" || nm == "sc=Grek" || nm == "Script=Grek")
-    return UP_GREEK;
-  if (nm == "Script=Cyrillic" || nm == "sc=Cyrillic" || nm == "sc=Cyrl" || nm == "Script=Cyrl")
-    return UP_CYRILLIC;
-  if (nm == "Script=Han" || nm == "sc=Han" || nm == "sc=Hani" || nm == "Script=Hani")
+  if (nm == "Any")
+    return UP_ANY;
+  if (nm == "Assigned")
+    return UP_ASSIGNED;
+  if (nm == "Default_Ignorable_Code_Point" || nm == "DI" || nm == "Variation_Selector" || nm == "VS")
+    return UP_DEFAULT_IGNORABLE;
+  if (nm == "Noncharacter_Code_Point" || nm == "NChar")
+    return UP_NONCHARACTER;
+  if (nm == "Unified_Ideograph" || nm == "UIdeo")
     return UP_HAN;
-  if (nm == "Script=Hiragana" || nm == "sc=Hiragana" || nm == "sc=Hira")
+  if (nm.size() > 7 && nm.compare(0, 7, "Script=") == 0)
+    nm.remove_prefix(7);
+  else if (nm.size() > 3 && nm.compare(0, 3, "sc=") == 0)
+    nm.remove_prefix(3);
+  else if (nm.size() > 18 && nm.compare(0, 18, "Script_Extensions=") == 0)
+    nm.remove_prefix(18);
+  else if (nm.size() > 4 && nm.compare(0, 4, "scx=") == 0)
+    nm.remove_prefix(4);
+  else
+    return UP_NONE;
+  if (nm == "Latin" || nm == "Latn")
+    return UP_LATIN;
+  if (nm == "Greek" || nm == "Grek")
+    return UP_GREEK;
+  if (nm == "Cyrillic" || nm == "Cyrl")
+    return UP_CYRILLIC;
+  if (nm == "Han" || nm == "Hani")
+    return UP_HAN;
+  if (nm == "Hiragana" || nm == "Hira")
     return UP_HIRAGANA;
-  if (nm == "Script=Katakana" || nm == "sc=Katakana" || nm == "sc=Kana")
+  if (nm == "Katakana" || nm == "Kana")
     return UP_KATAKANA;
+  if (nm == "Hangul" || nm == "Hang")
+    return UP_HANGUL;
+  if (nm == "Arabic" || nm == "Arab")
+    return UP_ARABIC;
+  if (nm == "Hebrew" || nm == "Hebr")
+    return UP_HEBREW;
+  if (nm == "Devanagari" || nm == "Deva")
+    return UP_DEVANAGARI;
+  if (nm == "Thai")
+    return UP_THAI;
+  if (nm == "Common" || nm == "Zyyy")
+    return UP_COMMON;
+  if (nm == "Inherited" || nm == "Zinh")
+    return UP_INHERITED;
   return UP_NONE;
+}
+
+static bool matchUniMark(uint32_t cp) {
+  return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0483 && cp <= 0x0489) ||
+         (cp >= 0x0591 && cp <= 0x05BD) || cp == 0x05BF || (cp >= 0x05C1 && cp <= 0x05C2) ||
+         (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 ||
+         (cp >= 0x0900 && cp <= 0x0903) || (cp >= 0x093A && cp <= 0x094F) || (cp >= 0x0951 && cp <= 0x0957) ||
+         (cp >= 0x0E31 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) ||
+         (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+         (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0x302A && cp <= 0x302F) ||
+         (cp >= 0x3099 && cp <= 0x309A) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+         (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0xE0100 && cp <= 0xE01EF);
+}
+
+static bool matchUniLetterNum(uint32_t cp) {
+  return (cp >= 0x16EE && cp <= 0x16F0) || (cp >= 0x2160 && cp <= 0x2182) ||
+         (cp >= 0x2185 && cp <= 0x2188) || cp == 0x3007 ||
+         (cp >= 0x3021 && cp <= 0x3029) || (cp >= 0x3038 && cp <= 0x303A);
+}
+
+static bool matchUniConnPunct(uint32_t cp) {
+  return cp == '_' || cp == 0x203F || cp == 0x2040 || cp == 0x2054 ||
+         cp == 0xFE33 || cp == 0xFE34 || (cp >= 0xFE4D && cp <= 0xFE4F) || cp == 0xFF3F;
+}
+
+static bool matchUniDashPunct(uint32_t cp) {
+  return cp == '-' || cp == 0x058A || cp == 0x05BE || cp == 0x1400 || cp == 0x1806 ||
+         (cp >= 0x2010 && cp <= 0x2015) || cp == 0x2E17 || cp == 0x2E1A || cp == 0x2E3A ||
+         cp == 0x2E3B || cp == 0x2E40 || cp == 0x301C || cp == 0x3030 || cp == 0x30A0 ||
+         cp == 0xFE31 || cp == 0xFE32 || cp == 0xFE58 || cp == 0xFE63 || cp == 0xFF0D;
+}
+
+static bool matchUniMathSym(uint32_t cp) {
+  return cp == '+' || (cp >= '<' && cp <= '>') || cp == '|' || cp == '~' ||
+         cp == 0x00AC || cp == 0x00B1 || cp == 0x00D7 || cp == 0x00F7 ||
+         (cp >= 0x2190 && cp <= 0x2194) || (cp >= 0x2200 && cp <= 0x22FF) ||
+         (cp >= 0x2A00 && cp <= 0x2AFF);
+}
+
+static bool matchUniCurrencySym(uint32_t cp) {
+  return cp == '$' || (cp >= 0x00A2 && cp <= 0x00A5) || (cp >= 0x20A0 && cp <= 0x20CF) ||
+         cp == 0xFE69 || cp == 0xFF04 || cp == 0xFFE0 || cp == 0xFFE1 || cp == 0xFFE5 || cp == 0xFFE6;
+}
+
+static bool matchUniSymbol(uint32_t cp) {
+  return matchUniMathSym(cp) || matchUniCurrencySym(cp) || cp == '^' || cp == '`' ||
+         cp == 0x00A6 || cp == 0x00A8 || cp == 0x00A9 || cp == 0x00AE || cp == 0x00AF ||
+         cp == 0x00B0 || cp == 0x00B4 || cp == 0x00B8 ||
+         (cp >= 0x02C2 && cp <= 0x02DF) || (cp >= 0x2100 && cp <= 0x214F) ||
+         (cp >= 0x2190 && cp <= 0x21FF) || (cp >= 0x2300 && cp <= 0x27BF) ||
+         (cp >= 0x2B00 && cp <= 0x2BFF) || (cp >= 0x1F000 && cp <= 0x1FAFF);
 }
 
 static bool matchUniUpper(uint32_t cp) {
@@ -17768,17 +18043,35 @@ static bool matchUniLetter(uint32_t cp) {
 static bool matchUniProp(ReUniProp prop, uint32_t cp) {
   switch (prop) {
   case UP_LETTER: return matchUniLetter(cp);
+  case UP_CASED_LETTER: return matchUniUpper(cp) || matchUniLower(cp);
   case UP_UPPER: return matchUniUpper(cp);
   case UP_LOWER: return matchUniLower(cp);
+  case UP_TITLE: return cp == 0x01C5 || cp == 0x01C8 || cp == 0x01CB || cp == 0x01F2 || (cp >= 0x1F88 && cp <= 0x1FAF);
+  case UP_MOD_LETTER: return (cp >= 0x02B0 && cp <= 0x02C1) || (cp >= 0x02C6 && cp <= 0x02D1) || cp == 0x02E0 || cp == 0x02E4 || cp == 0x3005 || cp == 0x30FC;
+  case UP_OTHER_LETTER: return matchUniLetter(cp) && !matchUniUpper(cp) && !matchUniLower(cp);
+  case UP_MARK: return matchUniMark(cp);
   case UP_DECIMAL: return matchUniDecimal(cp);
+  case UP_LETTER_NUM: return matchUniLetterNum(cp);
+  case UP_OTHER_NUM:
+    return (cp >= 0x00B2 && cp <= 0x00B3) || cp == 0x00B9 || (cp >= 0x00BC && cp <= 0x00BE) ||
+           (cp >= 0x2150 && cp <= 0x215F) || (cp >= 0x2460 && cp <= 0x249B);
   case UP_NUMBER:
-    return matchUniDecimal(cp) || (cp >= 0x00B2 && cp <= 0x00B3) || cp == 0x00B9 || (cp >= 0x00BC && cp <= 0x00BE) ||
-           (cp >= 0x2150 && cp <= 0x218B) || (cp >= 0x2460 && cp <= 0x249B);
+    return matchUniDecimal(cp) || matchUniLetterNum(cp) || (cp >= 0x00B2 && cp <= 0x00B3) || cp == 0x00B9 ||
+           (cp >= 0x00BC && cp <= 0x00BE) || (cp >= 0x2150 && cp <= 0x218B) || (cp >= 0x2460 && cp <= 0x249B);
   case UP_ASCII: return cp <= 0x7F;
   case UP_ASCII_HEX: return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F');
+  case UP_HEX_DIGIT:
+    return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F') ||
+           (cp >= 0xFF10 && cp <= 0xFF19) || (cp >= 0xFF21 && cp <= 0xFF26) || (cp >= 0xFF41 && cp <= 0xFF46);
   case UP_WHITESPACE:
     return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
            (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
+  case UP_SPACE_SEP:
+    return cp == 0x20 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+           cp == 0x202F || cp == 0x205F || cp == 0x3000;
+  case UP_SEPARATOR:
+    return cp == 0x20 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+           cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
   case UP_PUNCT:
     return (cp >= 0x21 && cp <= 0x23) || (cp >= 0x25 && cp <= 0x2A) || (cp >= 0x2C && cp <= 0x2F) ||
            (cp >= 0x3A && cp <= 0x3B) || (cp >= 0x3F && cp <= 0x40) || (cp >= 0x5B && cp <= 0x5D) ||
@@ -17786,8 +18079,37 @@ static bool matchUniProp(ReUniProp prop, uint32_t cp) {
            cp == 0xB7 || cp == 0xBB || cp == 0xBF || (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2030 && cp <= 0x205E) ||
            (cp >= 0x3001 && cp <= 0x3003) || (cp >= 0x3008 && cp <= 0x3011) || (cp >= 0x3014 && cp <= 0x301F) ||
            (cp >= 0xFF01 && cp <= 0xFF0F) || (cp >= 0xFF1A && cp <= 0xFF20);
+  case UP_CONN_PUNCT: return matchUniConnPunct(cp);
+  case UP_DASH_PUNCT: return matchUniDashPunct(cp);
+  case UP_SYMBOL: return matchUniSymbol(cp);
+  case UP_MATH_SYM: return matchUniMathSym(cp);
+  case UP_CURRENCY_SYM: return matchUniCurrencySym(cp);
+  case UP_CONTROL: return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F);
+  case UP_FORMAT:
+    return cp == 0x00AD || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+           (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
+  case UP_SURROGATE: return cp >= 0xD800 && cp <= 0xDFFF;
+  case UP_PRIVATE_USE: return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) || (cp >= 0x100000 && cp <= 0x10FFFD);
+  case UP_OTHER:
+    return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == 0x00AD || (cp >= 0x200B && cp <= 0x200F) ||
+           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF ||
+           (cp >= 0xD800 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0x10FFFF);
+  case UP_ALPHABETIC: return matchUniLetter(cp) || matchUniLetterNum(cp);
+  case UP_ID_START:
+    return matchUniLetter(cp) || matchUniLetterNum(cp) || cp == 0x1885 || cp == 0x1886 ||
+           cp == 0x2118 || cp == 0x212E || cp == 0x309B || cp == 0x309C;
+  case UP_ID_CONTINUE:
+    return matchUniProp(UP_ID_START, cp) || matchUniDecimal(cp) || matchUniMark(cp) || matchUniConnPunct(cp) ||
+           cp == 0x00B7 || cp == 0x0387 || (cp >= 0x1369 && cp <= 0x1371) || cp == 0x19DA;
   case UP_EMOJI:
     return (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x1F000 && cp <= 0x1FAFF);
+  case UP_ANY: return cp <= 0x10FFFF;
+  case UP_ASSIGNED: return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) && (cp & 0xFFFE) != 0xFFFE && !(cp >= 0xFDD0 && cp <= 0xFDEF);
+  case UP_DEFAULT_IGNORABLE:
+    return cp == 0x00AD || cp == 0x034F || cp == 0x061C || (cp >= 0x200B && cp <= 0x200F) ||
+           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) ||
+           (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF || (cp >= 0xE0100 && cp <= 0xE01EF);
+  case UP_NONCHARACTER: return (cp >= 0xFDD0 && cp <= 0xFDEF) || ((cp & 0xFFFE) == 0xFFFE && cp <= 0x10FFFF);
   case UP_LATIN:
     return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF);
   case UP_GREEK: return (cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x1F00 && cp <= 0x1FFF);
@@ -17795,6 +18117,13 @@ static bool matchUniProp(ReUniProp prop, uint32_t cp) {
   case UP_HAN: return (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x20000 && cp <= 0x2A6DF);
   case UP_HIRAGANA: return (cp >= 0x3040 && cp <= 0x309F);
   case UP_KATAKANA: return (cp >= 0x30A0 && cp <= 0x30FF);
+  case UP_HANGUL: return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xAC00 && cp <= 0xD7AF);
+  case UP_ARABIC: return (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF);
+  case UP_HEBREW: return (cp >= 0x0590 && cp <= 0x05FF);
+  case UP_DEVANAGARI: return (cp >= 0x0900 && cp <= 0x097F);
+  case UP_THAI: return (cp >= 0x0E00 && cp <= 0x0E7F);
+  case UP_INHERITED: return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200C && cp <= 0x200D) || (cp >= 0xFE00 && cp <= 0xFE0F);
+  case UP_COMMON: return cp <= 0x7F && !((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
   case UP_PATTERN_SYNTAX:
     if (cp <= 0x7E)
       return (cp >= 0x0021 && cp <= 0x002F) || (cp >= 0x003A && cp <= 0x0040) ||
@@ -18623,7 +18952,9 @@ struct ReEngine {
       return (n->ch >= 'A' && n->ch <= 'Z') ? !r : r;
     }
     if (n->kind == ReNode::UniProp) {
-      bool hit = matchUniProp(n->uniProp, ch);
+      bool hit = matchUniProp(n->uniProp, ch) ||
+                 (ic && (matchUniProp(n->uniProp, uniFoldLower(ch)) ||
+                         (ch >= 'a' && ch <= 'z' && matchUniProp(n->uniProp, ch - 32))));
       return n->neg ? !hit : hit;
     }
     if (n->kind == ReNode::Class) {
@@ -18646,7 +18977,9 @@ struct ReEngine {
       }
       if (!hit) {
         for (auto [up, negP] : n->props) {
-          bool m = matchUniProp(up, ch);
+          bool m = matchUniProp(up, ch) ||
+                   (ic && (matchUniProp(up, uniFoldLower(ch)) ||
+                           (ch >= 'a' && ch <= 'z' && matchUniProp(up, ch - 32))));
           if (negP ? !m : m) {
             hit = true;
             break;
@@ -19760,6 +20093,7 @@ static void destroyNativeObj(JSObject& o) {
     destroyWasmNativeObj(o);
     break;
 #endif
+  case NK_SEQ_ITER: delete static_cast<JSSeqIter*>(o.nativeData); break;
   default: break;
   }
   o.nativeData = nullptr;
@@ -22874,7 +23208,7 @@ static JSVal mapEntriesArr(JSRuntime* rt, JSVal th) {
   return ov;
 }
 static JSVal natMapEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return rt->makeArrayIter(mapEntriesArr(rt, th));
+  return rt->makeSeqIter(mapEntriesArr(rt, th), 0, SIK_MAP);
 }
 static JSVal natMapKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSArray* out = rt->newArray(0);
@@ -22884,7 +23218,7 @@ static JSVal natMapKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       if (m->alive[i])
         rt->arrAppend(out, m->entries[i].first);
   }
-  return rt->makeArrayIter(fromPtr(TAG_ARR, out));
+  return rt->makeSeqIter(fromPtr(TAG_ARR, out), 0, SIK_MAP);
 }
 static JSVal natMapValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSArray* out = rt->newArray(0);
@@ -22896,7 +23230,7 @@ static JSVal natMapValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
         out->flags |= arrValFlags(m->entries[i].second);
       }
   }
-  return rt->makeArrayIter(fromPtr(TAG_ARR, out));
+  return rt->makeSeqIter(fromPtr(TAG_ARR, out), 0, SIK_MAP);
 }
 static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* m = asNativeVal<JSMap, NK_MAP>(th);
@@ -23004,7 +23338,7 @@ static JSVal setValuesArr(JSRuntime* rt, JSVal th) {
   return fromPtr(TAG_ARR, out);
 }
 static JSVal natSetValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return rt->makeArrayIter(setValuesArr(rt, th));
+  return rt->makeSeqIter(setValuesArr(rt, th), 0, SIK_SET);
 }
 static JSVal natSetEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSArray* out = rt->newArray(0);
@@ -23023,7 +23357,7 @@ static JSVal natSetEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       rt->arrAppend(out, fromPtr(TAG_ARR, pair));
     }
   }
-  JSVal it = rt->makeArrayIter(ov);
+  JSVal it = rt->makeSeqIter(ov, 0, SIK_SET);
   rt->gcTop = gf.prev;
   return it;
 }
@@ -25767,26 +26101,35 @@ JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
   return fromPtr(TAG_OBJ, o);
 }
 
-static JSVal natSeqIterNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  JSVal src = cl->upvals[0]->val;
-  u32 idx = (u32)asNum(cl->upvals[1]->val);
-  u8 mode = cl->nupvals >= 3 ? (u8)asNum(cl->upvals[2]->val) : 0u;
+template <u8 ExpectedKind>
+static JSVal natSeqIterNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  JSSeqIter* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(th);
+  if (!si || si->kind != ExpectedKind)
+    rt->throwTypeError("Iterator.prototype.next called on incompatible receiver");
+  JSVal src = si->src;
+  if (src == JS_UNDEF)
+    return rt->makeIterResult(JS_UNDEF, true);
+  u32 idx = si->idx;
+  u8 mode = si->mode;
   if (isTag(src, TAG_STR) && mode == 0) {
     JSString* s = asPtr<JSString>(src);
-    if (idx >= s->len)
+    if (idx >= s->len) {
+      si->src = JS_UNDEF;
       return rt->makeIterResult(JS_UNDEF, true);
+    }
     JSString* ch = nextStrCodePoint(rt, s, idx);
-    cl->upvals[1]->val = fromNum((double)idx);
+    si->idx = idx;
     return rt->makeIterResult(fromPtr(TAG_STR, ch), false);
   }
   u32 len = isTag(src, TAG_ARR)     ? asPtr<JSArray>(src)->len
             : isTag(src, TAG_TYPED) ? asPtr<JSTypedArray>(src)->len
             : isTag(src, TAG_OBJ)   ? (u32)std::max(0.0, toNumber(rt->getObjProp(asPtr<JSObject>(src), rt->propLength)))
                                     : 0u;
-  if (idx >= len)
+  if (idx >= len) {
+    si->src = JS_UNDEF;
     return rt->makeIterResult(JS_UNDEF, true);
-  cl->upvals[1]->val = fromNum((double)(idx + 1));
+  }
+  si->idx = idx + 1;
   if (mode == 1)
     return rt->makeIterResult(fromNum((double)idx), false);
   JSVal el = rt->getElem(src, fromNum((double)idx));
@@ -25873,23 +26216,22 @@ JSVal JSRuntime::getAsyncIterator(JSVal iterable) {
   return av;
 }
 
-JSVal JSRuntime::makeArrayIter(JSVal src, u8 mode) {
+JSVal JSRuntime::makeSeqIter(JSVal src, u8 mode, u8 kind) {
   JSVal roots[1] = {src};
   GcFrame gf{gcTop, roots, 1};
   gcTop = &gf;
-  JSObject* it = newObject(0, iterProto);
-  JSVal iv = fromPtr(TAG_OBJ, it);
-  JSVal r2[2] = {src, iv};
-  GcFrame gf2{gcTop, r2, 2};
-  gcTop = &gf2;
-  JSClosure* nxt = newClosure(nullptr, natSeqIterNext, mode ? 3 : 2);
-  nxt->upvals[0] = newUpval(src);
-  nxt->upvals[1] = newUpval(fromNum(0.0));
-  if (mode)
-    nxt->upvals[2] = newUpval(fromNum((double)mode));
-  setObjProp(it, propNext, fromPtr(TAG_FUNC, nxt));
+  JSObject* proto = kind == SIK_STRING ? strIterProto
+                    : kind == SIK_MAP  ? mapIterProto
+                    : kind == SIK_SET  ? setIterProto
+                                       : arrIterProto;
+  JSObject* it = newObject(0, proto ? proto : iterProto);
+  attachNative<JSSeqIter, NK_SEQ_ITER>(it, JSSeqIter{roots[0], 0u, mode, kind});
   gcTop = gf.prev;
-  return iv;
+  return fromPtr(TAG_OBJ, it);
+}
+JSVal JSRuntime::makeArrayIter(JSVal src, u8 mode) {
+  u8 kind = (isTag(src, TAG_STR) && mode == 0) ? SIK_STRING : SIK_ARRAY;
+  return makeSeqIter(src, mode, kind);
 }
 
 static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
@@ -25915,15 +26257,15 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
   return it;
 }
 
-static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(th); }
+static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(th, 0, SIK_ARRAY); }
 static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isNullish(th))
     rt->throwTypeError("String.prototype[Symbol.iterator] requires that 'this' not be null or undefined");
   JSVal sv = isTag(th, TAG_STR) ? th : fromPtr(TAG_STR, rt->newString(rt->toString(th)));
-  return rt->makeArrayIter(sv);
+  return rt->makeSeqIter(sv, 0, SIK_STRING);
 }
-static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(mapEntriesArr(rt, th)); }
-static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(setValuesArr(rt, th)); }
+static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(mapEntriesArr(rt, th), 0, SIK_MAP); }
+static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(setValuesArr(rt, th), 0, SIK_SET); }
 
 [[gnu::noinline, gnu::cold]] std::vector<JSVal> JSRuntime::iterableToVec(JSVal iterable) {
   std::vector<JSVal> out;
@@ -29422,8 +29764,15 @@ static JSVal natGlobalGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (rt->globals[gid] != JS_TDZ)
       return rt->globals[gid];
   }
-  JSObject* proto = isTag(a[0], TAG_OBJ) ? asPtr<JSObject>(a[0])->proto : rt->objProto;
-  return proto ? rt->getObjProp(proto, rt->internProp(k), nullptr, n > 2 ? a[2] : rt->globalThisVal) : JS_UNDEF;
+  if (isTag(a[0], TAG_OBJ)) {
+    JSObject* gt = asPtr<JSObject>(a[0]);
+    if (gt->flags & OBJ_EXOTIC_PROTO) {
+      auto eit = rt->exoticProtos.find(gt);
+      return (eit != rt->exoticProtos.end()) ? rt->getProtoValProp(eit->second, rt->internProp(k), n > 2 ? a[2] : rt->globalThisVal) : JS_UNDEF;
+    }
+    return gt->proto ? rt->getObjProp(gt->proto, rt->internProp(k), nullptr, n > 2 ? a[2] : rt->globalThisVal) : JS_UNDEF;
+  }
+  return rt->objProto ? rt->getObjProp(rt->objProto, rt->internProp(k), nullptr, n > 2 ? a[2] : rt->globalThisVal) : JS_UNDEF;
 }
 static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 3)
@@ -29443,10 +29792,36 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return JS_TRUE;
 }
 static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || isSym(a[1]))
+  if (n < 2)
     return JS_FALSE;
-  auto it = rt->globalIds.find(rt->toString(a[1]));
-  return (it != rt->globalIds.end() && rt->globals[it->second] != JS_TDZ) ? JS_TRUE : JS_FALSE;
+  if (isSym(a[1])) {
+    if (!isTag(a[0], TAG_OBJ))
+      return JS_FALSE;
+    return rt->hasProtoValProp(a[0], rt->propKeyId(a[1])) ? JS_TRUE : JS_FALSE;
+  }
+  std::string k = rt->toString(a[1]);
+  auto it = rt->globalIds.find(k);
+  if (it != rt->globalIds.end()) {
+    if (rt->globals[it->second] != JS_TDZ)
+      return JS_TRUE;
+  } else if (rt->lazyGlobalsReady) {
+    u32 gid = rt->internGlobal(k);
+    if (rt->globals[gid] != JS_TDZ)
+      return JS_TRUE;
+  }
+  if (isTag(a[0], TAG_OBJ)) {
+    JSObject* gt = asPtr<JSObject>(a[0]);
+    u32 pid = rt->internProp(k);
+    if ((gt->flags & OBJ_HAS_ACC) && rt->accessors.count(gt) && rt->accessors[gt].count(pid))
+      return JS_TRUE;
+    if (gt->flags & OBJ_EXOTIC_PROTO) {
+      auto eit = rt->exoticProtos.find(gt);
+      return (eit != rt->exoticProtos.end() && rt->hasProtoValProp(eit->second, pid)) ? JS_TRUE : JS_FALSE;
+    }
+    if (gt->proto)
+      return rt->hasProtoValProp(fromPtr(TAG_OBJ, gt->proto), pid) ? JS_TRUE : JS_FALSE;
+  }
+  return JS_FALSE;
 }
 static JSVal natGlobalDel(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || isSym(a[1]))
@@ -31681,6 +32056,18 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(iterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator", true)));
   iterHelperProto = newBuiltinObj(iterProto);
   setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", true)));
+  arrIterProto = newBuiltinObj(iterProto);
+  addMethod(arrIterProto, "next", natSeqIterNext<SIK_ARRAY>);
+  setBuiltinProp(arrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Array Iterator", true)));
+  strIterProto = newBuiltinObj(iterProto);
+  addMethod(strIterProto, "next", natSeqIterNext<SIK_STRING>);
+  setBuiltinProp(strIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("String Iterator", true)));
+  mapIterProto = newBuiltinObj(iterProto);
+  addMethod(mapIterProto, "next", natSeqIterNext<SIK_MAP>);
+  setBuiltinProp(mapIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map Iterator", true)));
+  setIterProto = newBuiltinObj(iterProto);
+  addMethod(setIterProto, "next", natSeqIterNext<SIK_SET>);
+  setBuiltinProp(setIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set Iterator", true)));
 
   addMethods(genProto, {{"next", natGenNext}, {"return", natGenReturn}, {"throw", natGenThrow}});
   fnGenNext = getObjProp(genProto, propNext);
@@ -34199,7 +34586,7 @@ static JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintpt
   }
   if (rt->storeGlobalAccessor(id, val, aux == 1))
     return val;
-  if (aux == 1)
+  if (aux == 1 && !rt->hasGlobalProtoBinding(id))
     rt->throwRefError(id < rt->globalNames.size() ? (rt->globalNames[id] + " is not defined") : "ReferenceError");
   if (id < rt->globalFolded.size() && rt->globalFolded[id]) {
     rt->markGlobalConstMut(id);
@@ -43631,7 +44018,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       if (globals[in.imm] == JS_TDZ) {
         if (storeGlobalAccessor(in.imm, top(), in.aux == 1))
           break;
-        if (in.aux == 1)
+        if (in.aux == 1 && !hasGlobalProtoBinding(in.imm))
           throwRefError(in.imm < globalNames.size() ? (globalNames[in.imm] + " is not defined") : "ReferenceError");
       }
       if (in.imm < globalFolded.size() && globalFolded[in.imm]) {
@@ -57460,19 +57847,33 @@ struct JitLower {
               cur = okB;
             }
           } else if (numLoc[vloc]) {
-            Inst* fv = locHas[vloc] ? locCache[vloc].val : ld(f, cur, localPtrs[vloc], IT_F64, 8, false, TC_LOCAL_F);
-            iv = fToI(f, cur, fv);
+            if (locHas[vloc] && locCache[vloc].kind == VK_INT) {
+              iv = locCache[vloc].val;
+            } else {
+              Inst* fv = locHas[vloc] ? asF64(cur, locCache[vloc]) : ld(f, cur, localPtrs[vloc], IT_F64, 8, false, TC_LOCAL_F);
+              iv = fToI(f, cur, fv);
+              Block* okB = f->newBlock(nullptr);
+              condBr(f, cur, bin(f, cur, Op::FEq, IT_W, iToF(f, cur, iv), fv), okB, slowB, 999);
+              cur = okB;
+            }
           } else {
             VItem vi = locHas[vloc] ? locCache[vloc] : VItem{ldVal(f, cur, localPtrs[vloc], TC_LOCAL_W), VK_ANY};
             if (vi.kind == VK_INT)
               iv = vi.val;
-            else if (vi.kind == VK_NUM)
+            else if (vi.kind == VK_NUM) {
               iv = fToI(f, cur, vi.val);
-            else {
+              Block* okB = f->newBlock(nullptr);
+              condBr(f, cur, bin(f, cur, Op::FEq, IT_W, iToF(f, cur, iv), vi.val), okB, slowB, 999);
+              cur = okB;
+            } else {
               Block* okB = f->newBlock(nullptr);
               condBr(f, cur, isNumChk(cur, vi), okB, slowB, 999);
               cur = okB;
-              iv = fToI(f, cur, asF64(cur, vi));
+              Inst* fv = asF64(cur, vi);
+              iv = fToI(f, cur, fv);
+              Block* okI = f->newBlock(nullptr);
+              condBr(f, cur, bin(f, cur, Op::FEq, IT_W, iToF(f, cur, iv), fv), okI, slowB, 999);
+              cur = okI;
             }
           }
           vIdxVal[vloc] = iv;
@@ -68514,6 +68915,108 @@ async function run_round7_async() {
             }
           }
           checks.push(objOk && sum === 120 * 119 * 3 + 120 * 3);
+        }
+
+        // 11. Coalesced elem index from numLoc cached as VK_INT under BigInt mode (Castle Huffman & FR24 --arr[1])
+        const biFlag = 1n;
+        void biFlag;
+        function testDecElem(flag) {
+          const u = function() { this.a = [1, 0, 0]; };
+          u.prototype.step = function(f) { return f ? --this.a[1] : --this.a[0]; };
+          return new u().step(flag);
+        }
+        let decOk = true;
+        for (let k = 0; k < 600; k++) {
+          if (testDecElem(true) !== -1 || testDecElem(false) !== 0) { decOk = false; break; }
+        }
+        checks.push(decOk);
+        function testHuffStep(n, r) {
+          var i = [];
+          i[0] = 0; i[1] = 0; i[2] = 0; i[3] = n.fn;
+          do {
+            i[1] = 2 * i[1] + (1 & i[3]);
+            i[3] >>>= 1;
+            ++i[2];
+            i[0] += r.q[i[2]];
+            i[1] -= r.q[i[2]];
+          } while (i[1] >= 0);
+          return r.nn[i[0] + i[1]];
+        }
+        const hTree = { q: new Uint16Array(16), nn: new Uint16Array(16) };
+        hTree.q[1] = 1; hTree.q[2] = 2; hTree.nn[0] = 11; hTree.nn[1] = 22; hTree.nn[2] = 33;
+        let hOk = true;
+        for (let k = 0; k < 300; k++) {
+          if (testHuffStep({ fn: 0 }, hTree) !== 11 || testHuffStep({ fn: 1 }, hTree) !== 22 || testHuffStep({ fn: 3 }, hTree) !== 33) {
+            hOk = false; break;
+          }
+        }
+        checks.push(hOk);
+
+        // 12. Detached built-in iterator .next.call(...) on shared prototypes (Array/Set/Map/String)
+        const arrNext = [][Symbol.iterator]().next;
+        const arrIt = ["a", "b"][Symbol.iterator]();
+        checks.push(arrNext === arrIt.next && Object.getPrototypeOf([][Symbol.iterator]()) === Object.getPrototypeOf(arrIt));
+        const rA1 = arrNext.call(arrIt), rA2 = arrNext.call(arrIt), rA3 = arrNext.call(arrIt);
+        checks.push(rA1.value === "a" && !rA1.done && rA2.value === "b" && !rA2.done && rA3.done === true);
+        const setNext = new Set()[Symbol.iterator]().next;
+        const setIt = new Set(["x"])[Symbol.iterator]();
+        const rS1 = setNext.call(setIt), rS2 = setNext.call(setIt);
+        checks.push(setNext === setIt.next && rS1.value === "x" && !rS1.done && rS2.done === true);
+        const mapNext = new Map()[Symbol.iterator]().next;
+        const mapIt = new Map([["k", 7]])[Symbol.iterator]();
+        const rM1 = mapNext.call(mapIt), rM2 = mapNext.call(mapIt);
+        checks.push(mapNext === mapIt.next && rM1.value[0] === "k" && rM1.value[1] === 7 && !rM1.done && rM2.done === true);
+        const strNext = ""[Symbol.iterator]().next;
+        const strIt = "hi"[Symbol.iterator]();
+        const rStr1 = strNext.call(strIt), rStr2 = strNext.call(strIt), rStr3 = strNext.call(strIt);
+        checks.push(strNext === strIt.next && rStr1.value === "h" && rStr2.value === "i" && rStr3.done === true);
+        let badIterThrew = false;
+        try { arrNext.call(setIt); } catch (e) { badIterThrew = e instanceof TypeError; }
+        checks.push(badIterThrew);
+
+        // 13. Numeric-key object destructuring on Arrays, Strings, TypedArrays & defaults (interp + JIT)
+        function destrNum(a, s, e) {
+          const { 1: t } = a;
+          const { "1": ts } = a;
+          const { 0: c0, 1: c1 } = s;
+          const { 1: def = 9 } = e;
+          return t + ts + c0 + c1 + def;
+        }
+        let dJitOk = true;
+        for (let k = 0; k < 600; k++) {
+          if (destrNum(["a", "b"], "xy", []) !== "bbxy9") { dJitOk = false; break; }
+        }
+        const { 1: dTa1 } = new Uint8Array([4, 8, 12]);
+        const { 1: dRestPick, ...dRestObj } = ["p", "q", "r"];
+        const { 9: dStrOob } = "xy";
+        checks.push(dJitOk && dTa1 === 8 && dStrOob === undefined && "xy"[9] === undefined);
+        checks.push(dRestPick === "q" && dRestObj[0] === "p" && dRestObj[2] === "r" && !("1" in dRestObj));
+
+        // 14. RegExp Unicode property escapes inside [...] character classes
+        checks.push(/^[$_\p{ID_Start}]$/u.test("a") && /^[$_\p{ID_Start}]$/u.test("$") && /^[$_\p{ID_Start}]$/u.test("_"));
+        checks.push(!/^[$_\p{ID_Start}]$/u.test("1") && /^[\p{ID_Continue}]$/u.test("5") && /^[\p{ID_Continue}]$/u.test("_"));
+        checks.push(/^[\p{L}\p{Nd}]$/u.test("9") && /^[\p{L}\p{Nd}]$/u.test("Ω") && /^[\P{ID_Start}]$/u.test("1") && !/^[\P{ID_Start}]$/u.test("a"));
+        checks.push(/^[\p{S}]$/u.test("$") && /^[\p{Z}]$/u.test("\u00A0") && /^[\p{Script=Greek}]$/u.test("α"));
+
+        // 15. Bare global lookup & `in globalThis` against globalThis prototype chain (incl. Proxy)
+        const origGProto = Object.getPrototypeOf(globalThis);
+        const namedProxy = new Proxy({}, {
+          has(t, k) { return k === "__rivrNamedEl" || k in t; },
+          get(t, k) { return k === "__rivrNamedEl" ? "NAMED_OK" : t[k]; }
+        });
+        Object.setPrototypeOf(namedProxy, origGProto);
+        const gProtoMid = Object.create(namedProxy);
+        gProtoMid.__rivrProtoVal = 123;
+        Object.setPrototypeOf(globalThis, gProtoMid);
+        try {
+          checks.push(__rivrProtoVal === 123 && __rivrNamedEl === "NAMED_OK");
+          checks.push(("__rivrProtoVal" in globalThis) && ("__rivrNamedEl" in globalThis) && ("toString" in globalThis));
+          checks.push(typeof __rivrNoSuchGlobal === "undefined");
+          let refThrew = false;
+          try { void __rivrNoSuchGlobal; } catch (e) { refThrew = e instanceof ReferenceError; }
+          checks.push(refThrew);
+        } finally {
+          Object.setPrototypeOf(globalThis, origGProto);
         }
 
         return checks.every(Boolean) ? `OK:${checks.length}`
