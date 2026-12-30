@@ -17,6 +17,9 @@
 #endif
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__powerpc64__) && defined(__linux__)
+#include <sys/auxv.h>
+#endif
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
 #include <dlfcn.h>
 #endif
@@ -153,6 +156,30 @@ void enableHostExts(Target& T, bool allowWide) {
     T.enableExt({"popcnt"});
   if (hasMovbe)
     T.enableExt({"movbe"});
+#elif defined(__powerpc64__) && defined(__linux__)
+  (void)allowWide;
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  unsigned long hwcap2 = getauxval(AT_HWCAP2);
+  if (hwcap & 0x10000000ul)  // PPC_FEATURE_HAS_ALTIVEC
+    T.enableExt({"altivec"});
+  if (hwcap & 0x00001000ul) {  // PPC_FEATURE_ARCH_2_05
+    T.enableExt({"fsqrt"});
+    T.enableExt({"fprnd"});
+  }
+  if (hwcap & 0x00000100ul) {  // PPC_FEATURE_ARCH_2_06
+    T.enableExt({"isel"});
+    T.enableExt({"fpcvt"});
+    T.enableExt({"ldbrx"});
+    T.enableExt({"popcntd"});
+  }
+  if (hwcap2 & 0x08000000ul)  // PPC_FEATURE2_ISEL
+    T.enableExt({"isel"});
+  if ((hwcap & 0x00000080ul) && (hwcap2 & 0x80000000ul))  // PPC_FEATURE_HAS_VSX + PPC_FEATURE2_ARCH_2_07
+    T.enableExt({"vsx"});
+  if (hwcap2 & 0x00800000ul)  // PPC_FEATURE2_ARCH_3_00
+    T.enableExt({"isa3"});
+  if (hwcap2 & 0x00040000ul)  // PPC_FEATURE2_ARCH_3_1
+    T.enableExt({"isa31"});
 #elif defined(__riscv) && __riscv_xlen == 32
   // RV32's baseline extensions (baseExts) are options: those of the host
   (void)allowWide;

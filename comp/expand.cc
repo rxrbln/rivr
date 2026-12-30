@@ -1655,7 +1655,7 @@ struct Expander : Rewriter {
       return i->sign || i->ty != IT_W || a->ty == IT_F128 || i->imm != 0 || has(FT_UFTOI) ? nullptr : fToU(i);
     // without register moves: stored and loaded back through a stack slot
     case Op::Bitcast: {
-      if (has(FT_FMOVE))
+      if (isVecTy(i->ty) || has(FT_FMOVE))
         return nullptr;
       u32 n = floatBits(isFloatTy(i->ty) ? i->ty : a->ty) / 8;
       Inst* s = raw(Op::Slot, nullptr, nullptr);

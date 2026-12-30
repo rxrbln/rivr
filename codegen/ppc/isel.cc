@@ -2024,7 +2024,7 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void vinst(Inst* i) {
-    if (i->op == ::Op::VMach) {  // (a cast)
+    if (i->op == ::Op::VMach || i->op == ::Op::Bitcast) {  // (a cast)
       selMov(v(i), reg(i->args[0]), i->ty);
       return;
     }

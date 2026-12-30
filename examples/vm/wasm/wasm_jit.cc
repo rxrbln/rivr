@@ -482,6 +482,11 @@ struct WasmCompiler {
   std::vector<std::vector<uint32_t>> constTableFuncs;
   std::vector<ValType> globalTypes;
   std::vector<ValType> tableElemTypes;
+  struct VecConst16 {
+    uint8_t bytes[16];
+    u32 gIdx;
+  };
+  std::vector<VecConst16> vecConsts;
   uint32_t numImportedFuncs = 0;
 
   static bool isFastHostType(const FuncType& ft) {
@@ -583,9 +588,50 @@ struct WasmCompiler {
            target->vec.width(vecTy) >= 16 && (target->vec.caps[vecTy - IT_V8] & cap) == cap;
   }
 
-  bool hasNativeVec() const { return kIs64 && target && !target->bigEndian && canVecOp(IT_V32, VC_LOGIC); }
+  bool hasNativeVec() const {
+    return kIs64 && target && canVecOp(IT_V32, VC_LOGIC) && (!target->bigEndian || target->vec.perm >= 16);
+  }
+  bool isRevVec() const { return target && target->bigEndian && hasNativeVec(); }
   bool hasX86VInsert() const {
     return target && target->name && std::string_view(target->name) == "x86-64";
+  }
+
+  u32 addVecConst16(const uint8_t bytes[16]) {
+    for (const VecConst16& vc : vecConsts)
+      if (std::memcmp(vc.bytes, bytes, 16) == 0)
+        return vc.gIdx;
+    u32 gIdx = M.globals.n;
+    char nb[32];
+    std::snprintf(nb, sizeof(nb), "__wasm_v128_%u", gIdx);
+    ::Global g;
+    g.name = strtab.intern(nb);
+    g.sect = ::Global::RODATA;
+    g.align = 16;
+    g.size = 16;
+    g.data.resize(16);
+    std::memcpy(g.data.p, bytes, 16);
+    M.globals.push(std::move(g));
+    VecConst16 entry;
+    std::memcpy(entry.bytes, bytes, 16);
+    entry.gIdx = gIdx;
+    vecConsts.push_back(entry);
+    return gIdx;
+  }
+
+  Inst* loadVecConst16(IRFunc* f, Block* b, const uint8_t bytes[16], u8 vecTy = IT_V32) {
+    u32 gIdx = addVecConst16(bytes);
+    Inst* g = emit(f, b, Op::Global, IT_W);
+    g->imm = gIdx;
+    return emitVLoad16(f, b, g, vecTy, TC_RO);
+  }
+
+  // On big-endian hosts with 16-byte VPerm, Wasm v128 registers hold all 16 bytes
+  // reversed so every lane width (i8x16..f64x2) is in native big-endian order at
+  // mirrored index (nLanes - 1 - lane) with zero bitcast conversions.
+  Inst* emitRevBytes16(IRFunc* f, Block* b, Inst* v) {
+    static constexpr uint8_t kRev16[16] = {15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+    Inst* mask = loadVecConst16(f, b, kRev16, IT_V8);
+    return emit(f, b, Op::VPerm, IT_V8, asVec(f, b, v, IT_V8), mask);
   }
 
   static Inst* asVec(IRFunc* f, Block* b, Inst* v, u8 dstVTy) {
@@ -613,14 +659,58 @@ struct WasmCompiler {
     vs->vol = vol;
   }
 
-  Inst* vecToSlot(IRFunc* f, Block* b, Inst* v) const {
+  Inst* emitVLoad16Unaligned(IRFunc* f, Block* b, Inst* ptr, u8 vecTy, u8 tc = TC_ANY, bool vol = false) const {
+    if (target && target->vec.align > 1) {
+      Inst* tmp = allocV128Slot(f, b);
+      copyV128(f, b, tmp, ptr, vol, TC_ANY, tc);
+      return emitVLoad16(f, b, tmp, vecTy, TC_ANY, vol);
+    }
+    return emitVLoad16(f, b, ptr, vecTy, tc, vol);
+  }
+
+  void emitVStore16Unaligned(IRFunc* f, Block* b, Inst* ptr, Inst* val, u8 vecTy, u8 tc = TC_ANY,
+                             bool vol = false) const {
+    if (target && target->vec.align > 1) {
+      Inst* tmp = allocV128Slot(f, b);
+      emitVStore16(f, b, tmp, val, vecTy, TC_ANY, vol);
+      copyV128(f, b, ptr, tmp, vol, tc, TC_ANY);
+      return;
+    }
+    emitVStore16(f, b, ptr, val, vecTy, tc, vol);
+  }
+
+  Inst* loadCanonV128(IRFunc* f, Block* b, Inst* ptr, u8 vecTy = IT_V32, u8 tc = TC_ANY, bool vol = false,
+                      bool aligned = false) {
+    u8 rawTy = isRevVec() ? (u8)IT_V8 : vecTy;
+    Inst* v = aligned ? emitVLoad16(f, b, ptr, rawTy, tc, vol) : emitVLoad16Unaligned(f, b, ptr, rawTy, tc, vol);
+    if (isRevVec())
+      v = asVec(f, b, emitRevBytes16(f, b, v), vecTy);
+    return v;
+  }
+
+  void storeCanonV128(IRFunc* f, Block* b, Inst* ptr, Inst* val, u8 tc = TC_ANY, bool vol = false,
+                      bool aligned = false) {
+    Inst* v = isRevVec() ? emitRevBytes16(f, b, val) : asVec(f, b, val, IT_V32);
+    u8 rawTy = isRevVec() ? IT_V8 : IT_V32;
+    if (aligned)
+      emitVStore16(f, b, ptr, v, rawTy, tc, vol);
+    else
+      emitVStore16Unaligned(f, b, ptr, v, rawTy, tc, vol);
+  }
+
+  Inst* vecToSlot(IRFunc* f, Block* b, Inst* v) {
     Inst* ptr = allocV128Slot(f, b);
-    emitVStore16(f, b, ptr, asVec(f, b, v, IT_V32), IT_V32);
+    storeCanonV128(f, b, ptr, v, TC_ANY, false, true);
     return ptr;
   }
 
-  Inst* slotToVec(IRFunc* f, Block* b, Inst* ptr, u8 vecTy = IT_V32, u8 tc = TC_ANY) const {
-    return emitVLoad16(f, b, ptr, vecTy, tc);
+  Inst* slotToVec(IRFunc* f, Block* b, Inst* ptr, u8 vecTy = IT_V32, u8 tc = TC_ANY) {
+    return loadCanonV128(f, b, ptr, vecTy, tc, false, true);
+  }
+
+  static void emitFence(IRFunc* f, Block* b, Fence kind) {
+    Inst* fn = emit(f, b, Op::AtomicRmw, IT_VOID);
+    fn->imm = fenceImm(kind);
   }
 
   static Inst* emit(IRFunc* f, Block* b, Op op, u8 ty) { return f->emitEnd(b, op, ty, IRFunc::zeroLoc); }
@@ -755,12 +845,12 @@ struct WasmCompiler {
     return raw;
   }
 
-  void storeValToBuf(IRFunc* f, Block* b, Inst* bufBase, i64 byteOff, Inst* val, ValType vt) const {
+  void storeValToBuf(IRFunc* f, Block* b, Inst* bufBase, i64 byteOff, Inst* val, ValType vt) {
     if (vt == ValType::V128) {
       Inst* dst = byteOff ? emit(f, b, Op::Add, IT_W, bufBase, cnst(f, b, byteOff)) : bufBase;
       if (isVecTy(val->ty))
-        emitVStore16(f, b, dst, asVec(f, b, val, IT_V32), IT_V32);
-      else if (hasNativeVec())
+        storeCanonV128(f, b, dst, val, TC_ANY, false, false);
+      else if (hasNativeVec() && target->vec.align <= 1)
         emitVStore16(f, b, dst, emitVLoad16(f, b, val, IT_V32), IT_V32);
       else
         copyV128(f, b, dst, val);
@@ -769,11 +859,11 @@ struct WasmCompiler {
     }
   }
 
-  Inst* loadValFromBuf(IRFunc* f, Block* b, Inst* bufBase, i64 byteOff, ValType vt) const {
+  Inst* loadValFromBuf(IRFunc* f, Block* b, Inst* bufBase, i64 byteOff, ValType vt) {
     if (vt == ValType::V128) {
       Inst* src = byteOff ? emit(f, b, Op::Add, IT_W, bufBase, cnst(f, b, byteOff)) : bufBase;
       if (hasNativeVec())
-        return emitVLoad16(f, b, src, IT_V32);
+        return loadCanonV128(f, b, src, IT_V32, TC_ANY, false, false);
       Inst* dst = allocV128Slot(f, b);
       copyV128(f, b, dst, src);
       return dst;
@@ -782,13 +872,13 @@ struct WasmCompiler {
     return raw64ToScalar(f, b, raw, vt);
   }
 
-  void storeToSlot(IRFunc* f, Block* b, u32 slot, Inst* val, ValType vt, bool vol = false) const {
+  void storeToSlot(IRFunc* f, Block* b, u32 slot, Inst* val, ValType vt, bool vol = false) {
     Inst* dst = slotAddr(f, b, slot);
     if (vt == ValType::V128) {
       if (isVecTy(val->ty))
         emitVStore16(f, b, dst, asVec(f, b, val, IT_V32), IT_V32, TC_ANY, vol);
       else if (hasNativeVec())
-        emitVStore16(f, b, dst, emitVLoad16(f, b, val, IT_V32, TC_ANY, vol), IT_V32, TC_ANY, vol);
+        emitVStore16(f, b, dst, loadCanonV128(f, b, val, IT_V32, TC_ANY, vol, false), IT_V32, TC_ANY, vol);
       else
         copyV128(f, b, dst, val, vol);
     } else {
@@ -2322,7 +2412,8 @@ struct WasmCompiler {
         auto v = pop();
         if (guardMem0) {
           Inst* ld = v.first;
-          if (ld->op == Op::ZExt && ld->args.n == 1)
+          while (ld->args.n >= 1 && (ld->op == Op::ZExt || ld->op == Op::SExt || ld->op == Op::Bitcast ||
+                                     ld->op == Op::Bswap || ld->op == Op::VPerm))
             ld = ld->args[0];
           if ((ld->op == Op::Load || ld->op == Op::VLoad) && ld->tc == TC_WASM_MEM)
             ld->vol = true;
@@ -3330,6 +3421,7 @@ struct WasmCompiler {
         if (!r.readU32(sub))
           return false;
         bool natVec = hasNativeVec();
+        bool revVec = isRevVec();
         if (sub == 0) {  // v128.load
           uint32_t align = 0, memIdx = 0;
           uint64_t offset = 0;
@@ -3337,7 +3429,7 @@ struct WasmCompiler {
             return false;
           Inst* ptr = emitMemAddr(memIdx, offset, 16);
           if (natVec) {
-            push(emitVLoad16(f, cur, ptr, IT_V32, TC_WASM_MEM), ValType::V128);
+            push(loadCanonV128(f, cur, ptr, IT_V32, TC_WASM_MEM, false, false), ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
             copyV128(f, cur, dst, ptr, false, TC_ANY, TC_WASM_MEM);
@@ -3351,23 +3443,34 @@ struct WasmCompiler {
           auto val = pop();
           Inst* ptr = emitMemAddr(memIdx, offset, 16);
           if (natVec)
-            emitVStore16(f, cur, ptr, asVec(f, cur, val.first, IT_V32), IT_V32, TC_WASM_MEM);
+            storeCanonV128(f, cur, ptr, val.first, TC_WASM_MEM, false, false);
           else
             copyV128(f, cur, ptr, val.first, false, TC_WASM_MEM, TC_ANY);
         } else if (sub == 12) {  // v128.const
           uint8_t raw[16];
           if (!r.readBytes(raw, 16))
             return false;
-          uint64_t lo = 0, hi = 0;
-          std::memcpy(&lo, raw, 8);
-          std::memcpy(&hi, raw + 8, 8);
-          if (natVec && lo == 0 && hi == 0) {
-            push(emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0)), ValType::V128);
-          } else if (natVec && lo == hi) {
-            push(emit(f, cur, Op::VSplat, IT_V64, cnst(f, cur, (i64)lo)), ValType::V128);
+          if (natVec) {
+            uint8_t regBytes[16];
+            bool allZero = true, allOnes = true;
+            for (int k = 0; k < 16; k++) {
+              uint8_t b = revVec ? raw[15 - k] : raw[k];
+              regBytes[k] = b;
+              allZero &= (b == 0);
+              allOnes &= (b == 0xFF);
+            }
+            if (allZero)
+              push(emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0)), ValType::V128);
+            else if (allOnes)
+              push(emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, -1)), ValType::V128);
+            else
+              push(loadVecConst16(f, cur, regBytes, IT_V32), ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
             if constexpr (kIs64) {
+              uint64_t lo = 0, hi = 0;
+              std::memcpy(&lo, raw, 8);
+              std::memcpy(&hi, raw + 8, 8);
               storeField(f, cur, dst, 0, cnst(f, cur, (i64)lo), 8);
               storeField(f, cur, dst, 8, cnst(f, cur, (i64)hi), 8);
             } else {
@@ -3377,7 +3480,7 @@ struct WasmCompiler {
                 storeField(f, cur, dst, (i64)k * 4, cnst(f, cur, (i64)w), 4);
               }
             }
-            push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
+            push(dst, ValType::V128);
           }
         } else if ((sub >= 1 && sub <= 10) || sub == 92 || sub == 93) {  // load_ext / load_splat / load_zero
           uint32_t align = 0, memIdx = 0;
@@ -3388,19 +3491,44 @@ struct WasmCompiler {
             static const u32 kSplatSz[4] = {1, 2, 4, 8};
             static const u8 kSplatVTy[4] = {IT_V8, IT_V16, IT_V32, IT_V64};
             u32 sz = kSplatSz[sub - 7];
+            u8 vty = kSplatVTy[sub - 7];
             Inst* ptr = emitMemAddr(memIdx, offset, sz);
             Inst* lv = loadField(f, cur, ptr, 0, sz, IT_W, false, false, TC_WASM_MEM);
-            push(emit(f, cur, Op::VSplat, kSplatVTy[sub - 7], lv), ValType::V128);
-          } else if (natVec && (sub == 92 || sub == 93) && hasX86VInsert()) {
+            if (target->bigEndian && sz > 1)
+              lv = emitBswap(f, cur, lv, sz * 8u, IT_W);
+            if (canVecOp(vty, VC_LOGIC)) {
+              push(emit(f, cur, Op::VSplat, vty, lv), ValType::V128);
+            } else {
+              Inst* dst = allocV128Slot(f, cur);
+              storeField(f, cur, dst, 0, lv, 8);
+              storeField(f, cur, dst, 8, lv, 8);
+              push(emitVLoad16(f, cur, dst, IT_V32), ValType::V128);
+            }
+          } else if (natVec && (sub == 92 || sub == 93)) {
             u32 sz = (sub == 92) ? 4 : 8;
             u8 vty = (sub == 92) ? IT_V32 : IT_V64;
             Inst* ptr = emitMemAddr(memIdx, offset, sz);
             Inst* lv = loadField(f, cur, ptr, 0, sz, IT_W, false, false, TC_WASM_MEM);
-            Inst* z = emit(f, cur, Op::VSplat, vty, cnst(f, cur, 0));
-            Inst* ins = emit(f, cur, Op::VInsertLane, vty, z, lv);
-            ins->size = (u8)sz;
-            ins->imm = 0;
-            push(ins, ValType::V128);
+            if (target->bigEndian)
+              lv = emitBswap(f, cur, lv, sz * 8u, IT_W);
+            if (hasX86VInsert()) {
+              Inst* z = emit(f, cur, Op::VSplat, vty, cnst(f, cur, 0));
+              Inst* ins = emit(f, cur, Op::VInsertLane, vty, z, lv);
+              ins->size = (u8)sz;
+              ins->imm = 0;
+              push(ins, ValType::V128);
+            } else {
+              if (sz == 4)
+                lv = zext32(f, cur, lv);
+              if (revVec && canVecOp(IT_V64, VC_LOGIC) && target->vec.slp) {
+                push(emit(f, cur, Op::VPack, IT_V64, cnst(f, cur, 0), lv), ValType::V128);
+              } else {
+                Inst* dst = allocV128Slot(f, cur);
+                storeField(f, cur, dst, revVec ? 0 : 8, cnst(f, cur, 0), 8);
+                storeField(f, cur, dst, revVec ? 8 : 0, lv, 8);
+                push(emitVLoad16(f, cur, dst, IT_V32), ValType::V128);
+              }
+            }
           } else {
             Inst* eff = emitEffAddr(memIdx, offset);
             Inst* dst = allocV128Slot(f, cur);
@@ -3442,34 +3570,26 @@ struct WasmCompiler {
             uint8_t mA[16], mB[16];
             bool usesA = false, usesB = false;
             for (int k = 0; k < 16; k++) {
-              if (lns[k] < 16) {
-                mA[k] = lns[k];
-                mB[k] = 0x80;
+              uint8_t s = revVec ? lns[15 - k] : lns[k];
+              if (s < 16) {
+                mA[k] = revVec ? (uint8_t)(15 - s) : s;
+                mB[k] = 0x90;  // 0x80 + 16: zeroes lane on both x86 pshufb and PPC vperm
                 usesA = true;
               } else {
-                mA[k] = 0x80;
-                mB[k] = (uint8_t)(lns[k] - 16);
+                mA[k] = 0x90;
+                mB[k] = revVec ? (uint8_t)(31 - s) : (uint8_t)(s - 16);
                 usesB = true;
               }
             }
-            auto mkMask = [&](const uint8_t* m) -> Inst* {
-              uint64_t lo = 0, hi = 0;
-              std::memcpy(&lo, m, 8);
-              std::memcpy(&hi, m + 8, 8);
-              Inst* slot = allocV128Slot(f, cur);
-              storeField(f, cur, slot, 0, cnst(f, cur, (i64)lo), 8);
-              storeField(f, cur, slot, 8, cnst(f, cur, (i64)hi), 8);
-              return emitVLoad16(f, cur, slot, IT_V8);
-            };
             Inst* va = asVec(f, cur, a.first, IT_V8);
             Inst* vb = asVec(f, cur, b.first, IT_V8);
             if (!usesB)
-              push(emit(f, cur, Op::VPerm, IT_V8, va, mkMask(mA)), ValType::V128);
+              push(emit(f, cur, Op::VPerm, IT_V8, va, loadVecConst16(f, cur, mA, IT_V8)), ValType::V128);
             else if (!usesA)
-              push(emit(f, cur, Op::VPerm, IT_V8, vb, mkMask(mB)), ValType::V128);
+              push(emit(f, cur, Op::VPerm, IT_V8, vb, loadVecConst16(f, cur, mB, IT_V8)), ValType::V128);
             else {
-              Inst* pa = emit(f, cur, Op::VPerm, IT_V8, va, mkMask(mA));
-              push(emit(f, cur, Op::VPerm, IT_V8, vb, mkMask(mB), pa), ValType::V128);
+              Inst* pa = emit(f, cur, Op::VPerm, IT_V8, va, loadVecConst16(f, cur, mA, IT_V8));
+              push(emit(f, cur, Op::VPerm, IT_V8, vb, loadVecConst16(f, cur, mB, IT_V8), pa), ValType::V128);
             }
           } else {
             Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
@@ -3481,12 +3601,18 @@ struct WasmCompiler {
           }
         } else if (sub >= 15 && sub <= 20) {  // splat (inline IR)
           auto v = pop();
-          if (natVec) {
-            static const u8 kSplatTy[6] = {IT_V8, IT_V16, IT_V32, IT_V64, IT_VF32, IT_VF64};
-            if (sub == 19 && v.first->op == Op::VExtract)
+          static const u8 kSplatTy[6] = {IT_V8, IT_V16, IT_V32, IT_V64, IT_VF32, IT_VF64};
+          u8 sty = kSplatTy[sub - 15];
+          if (natVec && canVecOp(sty, VC_LOGIC)) {
+            if (sub == 19 && hasX86VInsert() && v.first->op == Op::VExtract)
               push(emit(f, cur, Op::VSplat, IT_V32, emit(f, cur, Op::Bitcast, IT_W, v.first)), ValType::V128);
             else
-              push(emit(f, cur, Op::VSplat, kSplatTy[sub - 15], v.first), ValType::V128);
+              push(emit(f, cur, Op::VSplat, sty, v.first), ValType::V128);
+          } else if (natVec && (sub == 18 || sub == 20)) {
+            Inst* dst = allocV128Slot(f, cur);
+            storeField(f, cur, dst, 0, v.first, 8);
+            storeField(f, cur, dst, 8, v.first, 8);
+            push(emitVLoad16(f, cur, dst, IT_V32), ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
             Inst* sv = v.first;
@@ -3515,7 +3641,7 @@ struct WasmCompiler {
               storeField(f, cur, dst, 0, sv, 8);
               storeField(f, cur, dst, 8, sv, 8);
             }
-            push(dst, ValType::V128);
+            push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
           }
         } else if (sub >= 21 && sub <= 34) {  // extract_lane / replace_lane (inline IR)
           uint8_t lane = 0;
@@ -3537,10 +3663,15 @@ struct WasmCompiler {
               ins->size = (u8)esz;
               ins->imm = lane;
               push(ins, ValType::V128);
+            } else if (natVec) {
+              Inst* dst = allocV128Slot(f, cur);
+              emitVStore16(f, cur, dst, asVec(f, cur, vec.first, IT_V32), IT_V32);
+              u32 regLane = revVec ? ((16u / esz) - 1u - lane) : lane;
+              storeField(f, cur, dst, (i64)regLane * esz, val.first, esz);
+              push(emitVLoad16(f, cur, dst, IT_V32), ValType::V128);
             } else {
-              Inst* dst = natVec ? vecToSlot(f, cur, vec.first) : allocV128Slot(f, cur);
-              if (!natVec)
-                copyV128(f, cur, dst, vec.first);
+              Inst* dst = allocV128Slot(f, cur);
+              copyV128(f, cur, dst, vec.first);
               Inst* sv = val.first;
               if (target->bigEndian && esz > 1) {
                 if (sub == 32)
@@ -3550,7 +3681,7 @@ struct WasmCompiler {
                 sv = emitBswap(f, cur, sv, esz * 8u, esz == 8 ? kI64Ty : IT_W);
               }
               storeField(f, cur, dst, (i64)lane * esz, sv, esz);
-              push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
+              push(dst, ValType::V128);
             }
           } else {
             auto vec = pop();
@@ -3563,7 +3694,7 @@ struct WasmCompiler {
               if (sub == 21 || sub == 22) {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_W, asVec(f, cur, vec.first, IT_V32));
                 ex->size = 4;
-                ex->imm = lane >> 2;
+                ex->imm = revVec ? (3u - (lane >> 2)) : (lane >> 2);
                 u32 sh = (lane & 3u) * 8u;
                 if (sh)
                   ex = emit(f, cur, Op::ShrL, IT_W, ex, cnst(f, cur, sh));
@@ -3573,7 +3704,7 @@ struct WasmCompiler {
               } else if (sub == 24 || sub == 25) {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_W, asVec(f, cur, vec.first, IT_V32));
                 ex->size = 4;
-                ex->imm = lane >> 1;
+                ex->imm = revVec ? (3u - (lane >> 1)) : (lane >> 1);
                 if (lane & 1u)
                   ex = emit(f, cur, Op::ShrL, IT_W, ex, cnst(f, cur, 16));
                 Inst* ext = emit(f, cur, sgn ? Op::SExt : Op::ZExt, IT_W, ex);
@@ -3582,26 +3713,34 @@ struct WasmCompiler {
               } else if (sub == 27) {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_W, asVec(f, cur, vec.first, IT_V32));
                 ex->size = 4;
-                ex->imm = lane;
+                ex->imm = revVec ? (3u - lane) : lane;
                 push(zext32(f, cur, ex), ValType::I32);
               } else if (sub == 29) {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_W, asVec(f, cur, vec.first, IT_V64));
                 ex->size = 8;
-                ex->imm = lane;
+                ex->imm = revVec ? (1u - lane) : lane;
                 push(ex, ValType::I64);
               } else if (sub == 31) {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_F32, asVec(f, cur, vec.first, IT_VF32));
                 ex->size = 4;
-                ex->imm = lane;
+                ex->imm = revVec ? (3u - lane) : lane;
                 push(ex, ValType::F32);
               } else {
                 Inst* ex = emit(f, cur, Op::VExtract, IT_F64, asVec(f, cur, vec.first, IT_VF64));
                 ex->size = 8;
-                ex->imm = lane;
+                ex->imm = revVec ? (1u - lane) : lane;
                 push(ex, ValType::F64);
               }
+            } else if (natVec) {
+              Inst* vPtr = allocV128Slot(f, cur);
+              emitVStore16(f, cur, vPtr, asVec(f, cur, vec.first, IT_V32), IT_V32);
+              u32 regLane = revVec ? ((16u / esz) - 1u - lane) : lane;
+              Inst* lv = loadField(f, cur, vPtr, (i64)regLane * esz, esz, wasmToIrTy(resTy), sgn);
+              if (resTy == ValType::I32)
+                lv = zext32(f, cur, lv);
+              push(lv, resTy);
             } else {
-              Inst* vPtr = natVec ? vecToSlot(f, cur, vec.first) : vec.first;
+              Inst* vPtr = vec.first;
               if (target->bigEndian && esz > 1) {
                 u8 ldTy = (esz == 8) ? kI64Ty : IT_W;
                 Inst* lv = loadField(f, cur, vPtr, (i64)lane * esz, esz, ldTy, false);
@@ -3675,15 +3814,14 @@ struct WasmCompiler {
             }
             push(dst, ValType::V128);
           }
-        } else if (sub == 82) {  // v128.bitselect
+        } else if (sub == 82) {  // v128.bitselect: b ^ ((a ^ b) & c) -> VSEL on PPC / BSL on ARM64 / 3-op on x86
           auto c = pop(), b = pop(), a = pop();
           if (natVec) {
             Inst* va = asVec(f, cur, a.first, IT_V32);
             Inst* vb = asVec(f, cur, b.first, IT_V32);
             Inst* vc = asVec(f, cur, c.first, IT_V32);
-            Inst* notC = emit(f, cur, Op::Not, IT_V32, vc);
-            Inst* vr = emit(f, cur, Op::Or, IT_V32, emit(f, cur, Op::And, IT_V32, va, vc),
-                            emit(f, cur, Op::And, IT_V32, vb, notC));
+            Inst* vr = emit(f, cur, Op::Xor, IT_V32, vb,
+                            emit(f, cur, Op::And, IT_V32, emit(f, cur, Op::Xor, IT_V32, va, vb), vc));
             push(vr, ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
@@ -3700,29 +3838,83 @@ struct WasmCompiler {
           }
         } else if (isSimdToScalarSubop(sub)) {
           auto a = pop();
-          Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
-          Inst* res = emitCall(f, cur, hostFn(H_SIMD_TO_SCALAR), kI64Ty, {cnst(f, cur, sub), aPtr});
-          push(truncI64ToW(f, cur, res), ValType::I32);
+          bool lowered = false;
+          if (natVec) {
+            if (sub == 83) {  // v128.any_true
+              if (target->vec.bytes == 16 && canVecOp(IT_V32, VC_CMP)) {
+                Inst* eq0 = emit(f, cur, Op::Eq, IT_V32, asVec(f, cur, a.first, IT_V32),
+                                 emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0)));
+                push(emit(f, cur, Op::Xor, IT_W, emit(f, cur, Op::VAll, IT_W, eq0), cnst(f, cur, 1)), ValType::I32);
+                lowered = true;
+              } else if (hasX86VInsert() && target->vec.bytes <= 32 && canVecOp(IT_V8, VC_CMP)) {
+                Inst* eq0 = emit(f, cur, Op::Eq, IT_V8, asVec(f, cur, a.first, IT_V8),
+                                 emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 0)));
+                Inst* m = emit(f, cur, Op::And, IT_W, emit(f, cur, Op::VMask, IT_W, eq0), cnst(f, cur, 0xFFFF));
+                push(emit(f, cur, Op::Ne, IT_W, m, cnst(f, cur, 0xFFFF)), ValType::I32);
+                lowered = true;
+              }
+            } else if (sub == 99 || sub == 131 || sub == 163 || sub == 195) {  // all_true
+              u8 vty = (sub == 99) ? IT_V8 : (sub == 131) ? IT_V16
+                                         : (sub == 163)   ? IT_V32
+                                                          : IT_V64;
+              if (target->vec.bytes == 16 && canVecOp(vty, VC_CMP | VC_LOGIC)) {
+                Inst* eq0 = emit(f, cur, Op::Eq, vty, asVec(f, cur, a.first, vty),
+                                 emit(f, cur, Op::VSplat, vty, cnst(f, cur, 0)));
+                push(emit(f, cur, Op::VAll, IT_W, emit(f, cur, Op::Not, vty, eq0)), ValType::I32);
+                lowered = true;
+              } else if (hasX86VInsert() && target->vec.bytes <= 32 && canVecOp(vty, VC_CMP)) {
+                Inst* eq0 = emit(f, cur, Op::Eq, vty, asVec(f, cur, a.first, vty),
+                                 emit(f, cur, Op::VSplat, vty, cnst(f, cur, 0)));
+                Inst* m = emit(f, cur, Op::And, IT_W, emit(f, cur, Op::VMask, IT_W, asVec(f, cur, eq0, IT_V8)),
+                               cnst(f, cur, 0xFFFF));
+                push(emit(f, cur, Op::Eq, IT_W, m, cnst(f, cur, 0)), ValType::I32);
+                lowered = true;
+              }
+            } else if (!revVec && hasX86VInsert() && target->vec.bytes <= 32 &&
+                       (sub == 100 || sub == 164 || sub == 196)) {  // i8x16/i32x4/i64x2.bitmask
+              u8 mty = (sub == 100) ? IT_V8 : (sub == 164) ? IT_VF32
+                                                           : IT_VF64;
+              i64 mask = (sub == 100) ? 0xFFFF : (sub == 164) ? 0xF
+                                                              : 0x3;
+              Inst* m = emit(f, cur, Op::VMask, IT_W, asVec(f, cur, a.first, mty));
+              push(emit(f, cur, Op::And, IT_W, m, cnst(f, cur, mask)), ValType::I32);
+              lowered = true;
+            }
+          }
+          if (!lowered) {
+            Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
+            Inst* res = emitCall(f, cur, hostFn(H_SIMD_TO_SCALAR), kI64Ty, {cnst(f, cur, sub), aPtr});
+            push(truncI64ToW(f, cur, res), ValType::I32);
+          }
         } else if (isSimdShiftSubop(sub)) {
           auto s = pop(), a = pop();
           bool lowered = false;
-          if (natVec && s.first->op == Op::Const && sub >= 139) {
-            u8 vty = (sub <= 141) ? IT_V16 : (sub <= 173) ? IT_V32
-                                                          : IT_V64;
-            u32 bits = (sub <= 141) ? 16u : (sub <= 173) ? 32u
-                                                         : 64u;
-            u32 kind = (sub - 139) % 32;  // 0=shl, 1=shr_s, 2=shr_u
+          if (natVec) {
+            u8 vty = (sub <= 109) ? IT_V8 : (sub <= 141) ? IT_V16
+                                        : (sub <= 173)   ? IT_V32
+                                                         : IT_V64;
+            u32 bits = (sub <= 109) ? 8u : (sub <= 141) ? 16u
+                                       : (sub <= 173)   ? 32u
+                                                        : 64u;
+            u32 kind = (sub - 107) % 32;  // 0=shl, 1=shr_s, 2=shr_u
             Op sop = (kind == 0) ? Op::Shl : (kind == 1) ? Op::ShrA
                                                          : Op::ShrL;
             u32 vcap = (kind == 0) ? VC_SHL : (kind == 1) ? VC_SHRA
                                                           : VC_SHRL;
             if (canVecOp(vty, vcap)) {
-              u32 cnt = (u32)s.first->imm & (bits - 1u);
-              if (cnt == 0)
-                push(a.first, ValType::V128);
-              else
-                push(emit(f, cur, sop, vty, asVec(f, cur, a.first, vty), cnst(f, cur, cnt)), ValType::V128);
-              lowered = true;
+              if (s.first->op == Op::Const) {
+                u32 cnt = (u32)s.first->imm & (bits - 1u);
+                if (cnt == 0)
+                  push(a.first, ValType::V128);
+                else
+                  push(emit(f, cur, sop, vty, asVec(f, cur, a.first, vty), cnst(f, cur, cnt)), ValType::V128);
+                lowered = true;
+              } else if (target->vec.shiftBy) {
+                Inst* sh = emit(f, cur, Op::And, IT_W, s.first, cnst(f, cur, bits - 1u));
+                Inst* shv = emit(f, cur, Op::VSplat, vty, sh);
+                push(emit(f, cur, sop, vty, asVec(f, cur, a.first, vty), shv), ValType::V128);
+                lowered = true;
+              }
             }
           }
           if (!lowered) {
@@ -3747,6 +3939,14 @@ struct WasmCompiler {
               push(emit(f, cur, Op::FMA, vty, va, vb, vc), ValType::V128);
               lowered = true;
             }
+          } else if (natVec && sub >= 265 && sub <= 268) {  // relaxed_laneselect
+            Inst* va = asVec(f, cur, a.first, IT_V32);
+            Inst* vb = asVec(f, cur, b.first, IT_V32);
+            Inst* vc = asVec(f, cur, c.first, IT_V32);
+            push(emit(f, cur, Op::Xor, IT_V32, vb,
+                      emit(f, cur, Op::And, IT_V32, emit(f, cur, Op::Xor, IT_V32, va, vb), vc)),
+                 ValType::V128);
+            lowered = true;
           }
           if (!lowered) {
             Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
@@ -3758,113 +3958,198 @@ struct WasmCompiler {
           }
         } else if (isSimdUnarySubop(sub)) {
           auto a = pop();
-          Op vop = Op::COUNT;
-          u8 vty = IT_VOID;
-          u32 vcap = 0;
-          switch (sub) {
-          case 96:
-            vop = Op::Abs;
-            vty = IT_V8;
-            vcap = VC_ABS;
-            break;
-          case 97:
-            vop = Op::Neg;
-            vty = IT_V8;
-            vcap = VC_ADD;
-            break;
-          case 128:
-            vop = Op::Abs;
-            vty = IT_V16;
-            vcap = VC_ABS;
-            break;
-          case 129:
-            vop = Op::Neg;
-            vty = IT_V16;
-            vcap = VC_ADD;
-            break;
-          case 160:
-            vop = Op::Abs;
-            vty = IT_V32;
-            vcap = VC_ABS;
-            break;
-          case 161:
-            vop = Op::Neg;
-            vty = IT_V32;
-            vcap = VC_ADD;
-            break;
-          case 192:
-            vop = Op::Abs;
-            vty = IT_V64;
-            vcap = VC_ABS;
-            break;
-          case 193:
-            vop = Op::Neg;
-            vty = IT_V64;
-            vcap = VC_ADD;
-            break;
-          case 224:
-            vop = Op::FAbs;
-            vty = IT_VF32;
-            vcap = VC_FADD;
-            break;
-          case 225:
-            vop = Op::FNeg;
-            vty = IT_VF32;
-            vcap = VC_FADD;
-            break;
-          case 227:
-            vop = Op::FSqrt;
-            vty = IT_VF32;
-            vcap = VC_FSQRT;
-            break;
-          case 236:
-            vop = Op::FAbs;
-            vty = IT_VF64;
-            vcap = VC_FADD;
-            break;
-          case 237:
-            vop = Op::FNeg;
-            vty = IT_VF64;
-            vcap = VC_FADD;
-            break;
-          case 239:
-            vop = Op::FSqrt;
-            vty = IT_VF64;
-            vcap = VC_FSQRT;
-            break;
-          default: break;
+          bool lowered = false;
+          if (natVec && (sub == 103 || sub == 104 || sub == 105 || sub == 106 || sub == 116 || sub == 117 ||
+                         sub == 122 || sub == 148)) {
+            bool isF64 = (sub >= 116);
+            u8 vty = isF64 ? IT_VF64 : IT_VF32;
+            u8 rmode = (sub == 103 || sub == 116)   ? FR_CEIL
+                       : (sub == 104 || sub == 117) ? FR_FLOOR
+                       : (sub == 105 || sub == 122) ? FR_TRUNC
+                                                    : FR_EVEN;
+            if ((target->vec.fround[isF64 ? 1 : 0] >> rmode) & 1) {
+              Inst* vr = emit(f, cur, Op::FRound, vty, asVec(f, cur, a.first, vty));
+              vr->imm = rmode;
+              push(vr, ValType::V128);
+              lowered = true;
+            }
+          } else if (natVec && target->vec.unpack && target->vec.bytes == 16 &&
+                     ((sub >= 135 && sub <= 138) || (sub >= 167 && sub <= 170) || (sub >= 199 && sub <= 202))) {
+            u8 dstVty = (sub <= 138) ? IT_V16 : (sub <= 170) ? IT_V32
+                                                             : IT_V64;
+            u8 srcVty = (sub <= 138) ? IT_V8 : (sub <= 170) ? IT_V16
+                                                            : IT_V32;
+            u32 srcSz = (sub <= 138) ? 1u : (sub <= 170) ? 2u
+                                                         : 4u;
+            u32 off = (sub <= 138) ? (sub - 135) : (sub <= 170) ? (sub - 167)
+                                                                : (sub - 199);
+            bool isHigh = (off & 1u) != 0;
+            bool isSgn = (off < 2u);
+            if (canVecOp(dstVty, VC_WIDEN)) {
+              Inst* unp = emit(f, cur, Op::VUnpack, dstVty, asVec(f, cur, a.first, srcVty));
+              unp->size = (u8)srcSz;
+              unp->sign = isSgn;
+              unp->imm = (isHigh ^ revVec) ? 1 : 0;
+              push(unp, ValType::V128);
+              lowered = true;
+            }
+          } else if (natVec && sub == 95 && target->vec.unpack && target->vec.bytes == 16 &&
+                     canVecOp(IT_VF64, VC_HALF)) {  // f64x2.promote_low_f32x4
+            Inst* unp = emit(f, cur, Op::VUnpack, IT_VF64, asVec(f, cur, a.first, IT_VF32));
+            unp->size = 4;
+            unp->imm = revVec ? 1 : 0;
+            push(unp, ValType::V128);
+            lowered = true;
           }
-          if (sub == 250 && natVec && canVecOp(IT_VF32, VC_CVT)) {
-            Inst* cv = emit(f, cur, Op::IToF, IT_VF32, asVec(f, cur, a.first, IT_V32));
-            cv->sign = true;
-            push(cv, ValType::V128);
-          } else if (natVec && vop != Op::COUNT && canVecOp(vty, vcap)) {
-            Inst* va = asVec(f, cur, a.first, vty);
-            push(emit(f, cur, vop, vty, va), ValType::V128);
-          } else {
-            Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
-            Inst* dst = allocV128Slot(f, cur);
-            emitCall(f, cur, hostFn(H_SIMD_UNOP), IT_VOID, {cnst(f, cur, sub), dst, aPtr});
-            push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
+          if (!lowered) {
+            Op vop = Op::COUNT;
+            u8 vty = IT_VOID;
+            u32 vcap = 0;
+            switch (sub) {
+            case 96:
+              vop = Op::Abs;
+              vty = IT_V8;
+              vcap = VC_ABS;
+              break;
+            case 97:
+              vop = Op::Neg;
+              vty = IT_V8;
+              vcap = VC_ADD;
+              break;
+            case 128:
+              vop = Op::Abs;
+              vty = IT_V16;
+              vcap = VC_ABS;
+              break;
+            case 129:
+              vop = Op::Neg;
+              vty = IT_V16;
+              vcap = VC_ADD;
+              break;
+            case 160:
+              vop = Op::Abs;
+              vty = IT_V32;
+              vcap = VC_ABS;
+              break;
+            case 161:
+              vop = Op::Neg;
+              vty = IT_V32;
+              vcap = VC_ADD;
+              break;
+            case 192:
+              vop = Op::Abs;
+              vty = IT_V64;
+              vcap = VC_ABS;
+              break;
+            case 193:
+              vop = Op::Neg;
+              vty = IT_V64;
+              vcap = VC_ADD;
+              break;
+            case 224:
+              vop = Op::FAbs;
+              vty = IT_VF32;
+              vcap = VC_FADD;
+              break;
+            case 225:
+              vop = Op::FNeg;
+              vty = IT_VF32;
+              vcap = VC_FADD;
+              break;
+            case 227:
+              vop = Op::FSqrt;
+              vty = IT_VF32;
+              vcap = VC_FSQRT;
+              break;
+            case 236:
+              vop = Op::FAbs;
+              vty = IT_VF64;
+              vcap = VC_FADD;
+              break;
+            case 237:
+              vop = Op::FNeg;
+              vty = IT_VF64;
+              vcap = VC_FADD;
+              break;
+            case 239:
+              vop = Op::FSqrt;
+              vty = IT_VF64;
+              vcap = VC_FSQRT;
+              break;
+            default: break;
+            }
+            if (sub == 250 && natVec && canVecOp(IT_VF32, VC_CVT)) {
+              Inst* cv = emit(f, cur, Op::IToF, IT_VF32, asVec(f, cur, a.first, IT_V32));
+              cv->sign = true;
+              push(cv, ValType::V128);
+            } else if (natVec && vop != Op::COUNT && canVecOp(vty, vcap)) {
+              Inst* va = asVec(f, cur, a.first, vty);
+              push(emit(f, cur, vop, vty, va), ValType::V128);
+            } else if (natVec && vop == Op::Abs && canVecOp(vty, VC_ADD | VC_SMIN)) {
+              Inst* va = asVec(f, cur, a.first, vty);
+              push(emit(f, cur, Op::SMax, vty, va, emit(f, cur, Op::Neg, vty, va)), ValType::V128);
+            } else {
+              Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
+              Inst* dst = allocV128Slot(f, cur);
+              emitCall(f, cur, hostFn(H_SIMD_UNOP), IT_VOID, {cnst(f, cur, sub), dst, aPtr});
+              push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
+            }
           }
         } else {
           auto b = pop(), a = pop();
-          if (natVec && (sub == 14 || sub == 256) && target->vec.perm >= 16 &&
-              (sub == 256 || canVecOp(IT_V8, VC_USAT))) {
+          if (natVec && (sub == 14 || sub == 256) && target->vec.perm >= 16) {
             Inst* va = asVec(f, cur, a.first, IT_V8);
             Inst* vb = asVec(f, cur, b.first, IT_V8);
-            if (sub == 14) {
-              // Wasm i8x16.swizzle zeroes lanes with idx >= 16; saturating +0x70 sets bit 7 iff idx >= 16.
-              vb = emit(f, cur, Op::UAddSat, IT_V8, vb, emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 0x70)));
+            if (revVec && canVecOp(IT_V8, VC_LTU)) {
+              Inst* inRange = emit(f, cur, Op::LtU, IT_V8, vb, emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 16)));
+              Inst* idx = emit(f, cur, Op::Xor, IT_V8, vb, emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 15)));
+              push(emit(f, cur, Op::And, IT_V8, emit(f, cur, Op::VPerm, IT_V8, va, idx), inRange), ValType::V128);
+              break;
             }
-            push(emit(f, cur, Op::VPerm, IT_V8, va, vb), ValType::V128);
-            break;
+            if (!revVec && hasX86VInsert() && (sub == 256 || canVecOp(IT_V8, VC_USAT))) {
+              if (sub == 14) {
+                // Wasm i8x16.swizzle zeroes lanes with idx >= 16; saturating +0x70 sets bit 7 iff idx >= 16.
+                vb = emit(f, cur, Op::UAddSat, IT_V8, vb, emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 0x70)));
+              }
+              push(emit(f, cur, Op::VPerm, IT_V8, va, vb), ValType::V128);
+              break;
+            }
+            if (!revVec && !hasX86VInsert() && canVecOp(IT_V8, VC_LTU)) {
+              Inst* inRange = emit(f, cur, Op::LtU, IT_V8, vb, emit(f, cur, Op::VSplat, IT_V8, cnst(f, cur, 16)));
+              push(emit(f, cur, Op::And, IT_V8, emit(f, cur, Op::VPerm, IT_V8, va, vb), inRange), ValType::V128);
+              break;
+            }
           }
           if (natVec && sub == 186 && target->vec.dotw) {  // i32x4.dot_i16x8_s
             Inst* z = emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0));
             push(emit(f, cur, Op::VAccW, IT_V32, z, asVec(f, cur, a.first, IT_V16), asVec(f, cur, b.first, IT_V16)),
                  ValType::V128);
             break;
+          }
+          if (natVec && (sub == 123 || sub == 155) && target->vec.avg) {  // i8x16/i16x8.avgr_u
+            u8 vty = (sub == 123) ? IT_V8 : IT_V16;
+            push(emit(f, cur, Op::UAvg, vty, asVec(f, cur, a.first, vty), asVec(f, cur, b.first, vty)), ValType::V128);
+            break;
+          }
+          if (natVec && ((sub == 130 && target->vec.mulhrs == VecUnit::SATURATES) ||
+                         (sub == 273 && target->vec.mulhrs != VecUnit::NO_ROUND))) {  // q15mulr_sat_s
+            push(emit(f, cur, Op::MulHRS, IT_V16, asVec(f, cur, a.first, IT_V16), asVec(f, cur, b.first, IT_V16)),
+                 ValType::V128);
+            break;
+          }
+          if (natVec && (sub == 234 || sub == 235 || sub == 246 || sub == 247) &&
+              !(target->fminmaxModes & (1u << FMM_ORD))) {
+            u8 vty = (sub <= 235) ? IT_VF32 : IT_VF64;
+            if (canVecOp(vty, VC_LT | VC_LOGIC)) {
+              bool isMin = (sub == 234 || sub == 246);
+              Inst* va = asVec(f, cur, a.first, vty);
+              Inst* vb = asVec(f, cur, b.first, vty);
+              Inst* m = emit(f, cur, Op::FLt, vty, isMin ? vb : va, isMin ? va : vb);
+              push(emit(f, cur, Op::Xor, vty, va,
+                        emit(f, cur, Op::And, vty, emit(f, cur, Op::Xor, vty, vb, va), m)),
+                   ValType::V128);
+              break;
+            }
           }
           Op vop = Op::COUNT;
           u8 vty = IT_VOID;
@@ -4381,7 +4666,8 @@ struct WasmCompiler {
             break;
           default: break;
           }
-          if (natVec && vop != Op::COUNT && canVecOp(vty, vcap)) {
+          if (natVec && vop != Op::COUNT && canVecOp(vty, vcap) &&
+              (!setFmmOrd || sub >= 269 || (target->fminmaxModes & (1u << FMM_ORD)))) {
             Inst* va = asVec(f, cur, a.first, vty);
             Inst* vb = asVec(f, cur, b.first, vty);
             Inst* vr = emit(f, cur, vop, vty, swap ? vb : va, swap ? va : vb);
@@ -4441,18 +4727,51 @@ struct WasmCompiler {
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
           uint32_t k = sub - 0x10;
-          Inst* eff = emitEffAddr(memIdx, offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), kI64Ty,
-                               {ctx, cnst(f, cur, memIdx), eff, cnst(f, cur, kSz[k])});
-          push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          u32 sz = kSz[k];
+          if ((kIs64 || sz < 8) && !(target->features & FT_ATOMIC_CALLS)) {
+            Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+            emitFence(f, cur, FENCE_PRE_LOAD);
+            Inst* ld = emit(f, cur, Op::Load, IT_W, ptr);
+            ld->size = (u8)sz;
+            ld->sign = false;
+            ld->vol = true;
+            ld->tc = TC_WASM_MEM;
+            emitFence(f, cur, FENCE_POST_LOAD);
+            Inst* res = (target->bigEndian && sz > 1) ? emitBswap(f, cur, ld, sz * 8u, IT_W) : ld;
+            if (sz < kPtrSz) {
+              Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+              z->imm = sz * 8u;
+              res = z;
+            }
+            push((!kIs64 && !kIs32[k]) ? zextToI64(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          } else {
+            Inst* eff = emitEffAddr(memIdx, offset);
+            Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), kI64Ty,
+                                 {ctx, cnst(f, cur, memIdx), eff, cnst(f, cur, sz)});
+            push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          }
         } else if (sub >= 0x17 && sub <= 0x1D) {  // atomic stores
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           uint32_t k = sub - 0x17;
+          u32 sz = kSz[k];
           auto val = pop();
-          Inst* eff = emitEffAddr(memIdx, offset);
-          Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
-          emitCall(f, cur, hostFn(H_ATOMIC_STORE), IT_VOID,
-                   {ctx, cnst(f, cur, memIdx), eff, v64, cnst(f, cur, kSz[k])});
+          if ((kIs64 || sz < 8) && !(target->features & FT_ATOMIC_CALLS)) {
+            Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+            Inst* vW = (!kIs64 && val.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, val.first) : val.first;
+            if (target->bigEndian && sz > 1)
+              vW = emitBswap(f, cur, vW, sz * 8u, IT_W);
+            emitFence(f, cur, FENCE_PRE_STORE_SC);
+            Inst* st = emit(f, cur, Op::Store, IT_VOID, ptr, vW);
+            st->size = (u8)sz;
+            st->vol = true;
+            st->tc = TC_WASM_MEM;
+            emitFence(f, cur, FENCE_POST_STORE);
+          } else {
+            Inst* eff = emitEffAddr(memIdx, offset);
+            Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
+            emitCall(f, cur, hostFn(H_ATOMIC_STORE), IT_VOID,
+                     {ctx, cnst(f, cur, memIdx), eff, v64, cnst(f, cur, sz)});
+          }
         } else if (sub >= 0x1E && sub <= 0x47) {  // atomic RMW add/sub/and/or/xor/xchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
@@ -4461,25 +4780,64 @@ struct WasmCompiler {
           uint32_t k = (sub - 0x1E) % 7;
           u32 sz = kSz[k];
           auto val = pop();
-          if ((target->bigEndian && sz > 1) || (!kIs64 && sz == 8)) {
+          bool canInline = (kIs64 || sz < 8) && (target->features & (FT_ATOMIC | FT_CAS)) != 0;
+          if (!canInline) {
             Inst* eff = emitEffAddr(memIdx, offset);
             Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
             Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_RMW), kI64Ty,
                                  {ctx, cnst(f, cur, memIdx), eff, v64, cnst(f, cur, (i64)((opKind << 4) | sz))});
             push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          } else if (target->bigEndian && sz > 1 && (opKind == 0 || opKind == 1)) {
+            // Big-endian LE atomic add/sub: inline CAS loop avoids host call while preserving LE carry propagation.
+            Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+            Inst* vW = (!kIs64 && val.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, val.first) : val.first;
+            Inst* initLe = emit(f, cur, Op::Load, IT_W, ptr);
+            initLe->size = (u8)sz;
+            initLe->sign = false;
+            initLe->vol = true;
+            initLe->tc = TC_WASM_MEM;
+            Block* loopB = newBlk(f);
+            Block* doneB = newBlk(f);
+            br(f, cur, loopB);
+            Inst* curLe = emit(f, loopB, Op::Phi, IT_W, initLe);
+            Inst* curHost = emitBswap(f, loopB, curLe, sz * 8u, IT_W);
+            Inst* nxtHost = emit(f, loopB, opKind == 0 ? Op::Add : Op::Sub, IT_W, curHost, vW);
+            Inst* nxtLe = emitBswap(f, loopB, nxtHost, sz * 8u, IT_W);
+            Inst* gotLe = emit(f, loopB, Op::AtomicCmpXchg, IT_W, ptr, curLe, nxtLe);
+            gotLe->size = (u8)sz;
+            if (sz < kPtrSz) {
+              Inst* z = emit(f, loopB, Op::ZExt, IT_W, gotLe);
+              z->imm = sz * 8u;
+              gotLe = z;
+            }
+            Inst* ok = emit(f, loopB, Op::Eq, IT_W, gotLe, curLe);
+            vmEmitCondBrProb(f, loopB, ok, doneB, loopB, VM_PROB_LIKELY);
+            addArg(curLe, gotLe);
+            cur = doneB;
+            Inst* res = curHost;
+            if (sz < kPtrSz) {
+              Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+              z->imm = sz * 8u;
+              res = z;
+            }
+            push((!kIs64 && !kIs32[k]) ? zextToI64(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
           } else {
             Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
             Inst* vW = (!kIs64 && val.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, val.first) : val.first;
-            Inst* vArg = (opKind == 1) ? emit(f, cur, Op::Neg, IT_W, vW) : vW;
+            bool swap = target->bigEndian && sz > 1;
+            Inst* vArg = swap ? emitBswap(f, cur, vW, sz * 8u, IT_W)
+                              : ((opKind == 1) ? emit(f, cur, Op::Neg, IT_W, vW) : vW);
             Inst* res = emit(f, cur, Op::AtomicRmw, IT_W, ptr, vArg);
             res->size = (u8)sz;
             res->imm = kAop[opKind];
+            if (swap)
+              res = emitBswap(f, cur, res, sz * 8u, IT_W);
             if (sz < kPtrSz) {
               Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
-              z->imm = sz * 8;
+              z->imm = sz * 8u;
               res = z;
             }
-            push(kIs32[k] ? res : zextToI64(f, cur, res), kIs32[k] ? ValType::I32 : ValType::I64);
+            push((!kIs64 && !kIs32[k]) ? zextToI64(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
           }
         } else if (sub >= 0x48 && sub <= 0x4E) {  // atomic cmpxchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
@@ -4487,7 +4845,8 @@ struct WasmCompiler {
           uint32_t k = sub - 0x48;
           u32 sz = kSz[k];
           auto rep = pop(), expected = pop();
-          if ((target->bigEndian && sz > 1) || (!kIs64 && sz == 8)) {
+          bool canInline = (kIs64 || sz < 8) && (target->features & (FT_ATOMIC | FT_CAS)) != 0;
+          if (!canInline) {
             Inst* eff = emitEffAddr(memIdx, offset);
             Inst* exp64 = (expected.second == ValType::I32) ? zextToI64(f, cur, expected.first) : expected.first;
             Inst* rep64 = (rep.second == ValType::I32) ? zextToI64(f, cur, rep.first) : rep.first;
@@ -4500,14 +4859,21 @@ struct WasmCompiler {
                                                                      : expected.first;
             Inst* repW =
                 (!kIs64 && rep.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, rep.first) : rep.first;
+            bool swap = target->bigEndian && sz > 1;
+            if (swap) {
+              expW = emitBswap(f, cur, expW, sz * 8u, IT_W);
+              repW = emitBswap(f, cur, repW, sz * 8u, IT_W);
+            }
             Inst* res = emit(f, cur, Op::AtomicCmpXchg, IT_W, ptr, expW, repW);
             res->size = (u8)sz;
+            if (swap)
+              res = emitBswap(f, cur, res, sz * 8u, IT_W);
             if (sz < kPtrSz) {
               Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
-              z->imm = sz * 8;
+              z->imm = sz * 8u;
               res = z;
             }
-            push(kIs32[k] ? res : zextToI64(f, cur, res), kIs32[k] ? ValType::I32 : ValType::I64);
+            push((!kIs64 && !kIs32[k]) ? zextToI64(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
           }
         } else {
           err = "unsupported 0xFE atomic opcode";
@@ -4524,18 +4890,15 @@ struct WasmCompiler {
     return true;
   }
 
-  bool compile(CompiledModule& out, bool verifyIR, std::string& err) {
-    auto T = vmMakeHostTarget(true);
-    if (!T) {
-      err = "no host JIT target";
-      return false;
-    }
-    target = T.get();
-    vmInitModule(M, *T);
-    vmRegLegalizeHelpers(M, syms, *T);
+  bool emitIR(Target& T, std::vector<std::string>& fnNames, std::vector<std::string>& entryNames, uint32_t& maxParams,
+              uint32_t& maxResults, std::string& err) {
+    target = &T;
+    vmInitModule(M, T);
+    vmRegLegalizeHelpers(M, syms, T);
 
     // 1. Register CallSigs for call_indirect & fastHosts, and scan for table.grow
-    uint32_t maxParams = 0, maxResults = 0;
+    maxParams = 0;
+    maxResults = 0;
     typeSigIdx.resize(mod.types.size());
     fastHostSigIdx.assign(mod.types.size(), UINT32_MAX);
     for (uint32_t i = 0; i < mod.types.size(); i++) {
@@ -4756,7 +5119,8 @@ struct WasmCompiler {
     uint32_t totalFns = (uint32_t)funcTypeIds.size();
     irFuncIdx.resize(totalFns);
     fnNoTrap.assign(totalFns, 0);
-    std::vector<std::string> fnNames(totalFns), entryNames(totalFns);
+    fnNames.resize(totalFns);
+    entryNames.resize(totalFns);
 
     for (uint32_t i = 0; i < totalFns; i++) {
       const FuncType& ft = mod.types[funcTypeIds[i]];
@@ -4786,6 +5150,20 @@ struct WasmCompiler {
       IRFunc* ef = vmAddIRFunc(M, nb, IT_VOID, {IT_W, IT_W, IT_W}, true);
       compileEntryTrampoline(i, ef);
     }
+    return true;
+  }
+
+  bool compile(CompiledModule& out, bool verifyIR, std::string& err) {
+    auto T = vmMakeHostTarget(true);
+    if (!T) {
+      err = "no host JIT target";
+      return false;
+    }
+    std::vector<std::string> fnNames, entryNames;
+    uint32_t maxParams = 0, maxResults = 0;
+    if (!emitIR(*T, fnNames, entryNames, maxParams, maxResults, err))
+      return false;
+    uint32_t totalFns = (uint32_t)funcTypeIds.size();
 
     // 5. Compile to native machine code via librivr-host.a
     CompileOptions opt;

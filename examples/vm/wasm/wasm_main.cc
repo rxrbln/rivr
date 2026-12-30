@@ -1864,13 +1864,14 @@ static int runTests(bool verifyIR) {
     mod.section(1, types);
 
     WasmEnc funcs;
-    funcs.u32(6);
+    funcs.u32(7);
     funcs.u32(0);
     funcs.u32(1);
     funcs.u32(2);
     funcs.u32(3);
     funcs.u32(0);
     funcs.u32(0);
+    funcs.u32(1);
     mod.section(3, funcs);
 
     WasmEnc mems;
@@ -1880,7 +1881,7 @@ static int runTests(bool verifyIR) {
     mod.section(5, mems);
 
     WasmEnc exps;
-    exps.u32(6);
+    exps.u32(7);
     exps.str("le_i32");
     exps.u8(0);
     exps.u32(0);
@@ -1899,10 +1900,13 @@ static int runTests(bool verifyIR) {
     exps.str("le_atomic");
     exps.u8(0);
     exps.u32(5);
+    exps.str("le_atomic64");
+    exps.u8(0);
+    exps.u32(6);
     mod.section(7, exps);
 
     WasmEnc code;
-    code.u32(6);
+    code.u32(7);
     // fn 0: i32.store(0, 0x12345678); return b0 | (b1<<8) | (b2<<16) | (b3<<24) via i32.load8_u + i32.load16_u
     {
       WasmEnc b;
@@ -2098,6 +2102,52 @@ static int runTests(bool verifyIR) {
       code.u32((uint32_t)b.b.size());
       code.b.insert(code.b.end(), b.b.begin(), b.b.end());
     }
+    // fn 6: 64-bit atomic store/rmw.add/xor/cmpxchg/load preserving upper 32 bits
+    {
+      WasmEnc b;
+      b.u32(0);
+      // i64.atomic.store(72, 0x01020304050607FF)
+      b.u8(0x41);
+      b.i32(72);
+      b.u8(0x42);
+      b.i64(0x01020304050607FFLL);
+      b.u8(0xFE);
+      b.u32(0x18);
+      b.u32(3);
+      b.u32(0);
+      // old = i64.atomic.rmw.add(72, 1) -> 0x01020304050607FF, mem=0x0102030405060800
+      b.u8(0x41);
+      b.i32(72);
+      b.u8(0x42);
+      b.i64(1);
+      b.u8(0xFE);
+      b.u32(0x1F);
+      b.u32(3);
+      b.u32(0);
+      // prev = i64.atomic.rmw.cmpxchg(72, 0x0102030405060800, 0x1122334455667788) -> 0x0102030405060800
+      b.u8(0x41);
+      b.i32(72);
+      b.u8(0x42);
+      b.i64(0x0102030405060800LL);
+      b.u8(0x42);
+      b.i64(0x1122334455667788LL);
+      b.u8(0xFE);
+      b.u32(0x49);
+      b.u32(3);
+      b.u32(0);
+      b.u8(0x85);  // xor -> 0x0000000000000FFF
+      // i64.atomic.load(72) -> 0x1122334455667788
+      b.u8(0x41);
+      b.i32(72);
+      b.u8(0xFE);
+      b.u32(0x11);
+      b.u32(3);
+      b.u32(0);
+      b.u8(0x7C);  // add -> 0x1122334455668787
+      b.u8(0x0B);
+      code.u32((uint32_t)b.b.size());
+      code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+    }
     mod.section(10, code);
 
     auto m = std::make_shared<rivr_wasm::Module>();
@@ -2113,6 +2163,7 @@ static int runTests(bool verifyIR) {
     check("le_f64", inst.call("le_f64", {}, res, &err) && res[0].u.f64 == -2.5);
     check("le_simd", inst.call("le_simd", {}, res, &err) && res[0].u.i32 == 0x0A0B0C11);
     check("le_atomic", inst.call("le_atomic", {}, res, &err) && res[0].u.i32 == 511);
+    check("le_atomic64", inst.call("le_atomic64", {}, res, &err) && res[0].u.i64 == 0x1122334455668787LL);
   }
 
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
