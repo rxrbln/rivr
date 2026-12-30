@@ -22,12 +22,14 @@ struct JitSym {
   void* addr;
 };
 
-// Shared bump-allocated executable code cache for multi-bundle JITs:
-// avoids per-bundle mmap/mprotect syscalls, packs hot bundles into shared iTLB pages,
-// and keeps cross-bundle calls within direct PC-relative rel32 range.
+// Shared bump-allocated W^X executable code cache for multi-bundle JITs:
+// avoids per-bundle mmap/mprotect syscalls via dual-mapped RX/RW aliases on Linux,
+// packs hot bundles into shared iTLB pages, and keeps cross-bundle calls within direct
+// PC-relative rel32 range without ever mapping RWX pages.
 struct JitCodeCache {
   struct Chunk {
-    u8* base;
+    u8* base;    // executable (RX) mapping base
+    u8* rwBase;  // writable (RW) dual-mapped alias, or nullptr for single-map mprotect fallback
     u64 size;
     u64 used;
   };
@@ -39,14 +41,16 @@ struct JitCodeCache {
   JitCodeCache(const JitCodeCache&) = delete;
   JitCodeCache& operator=(const JitCodeCache&) = delete;
   ~JitCodeCache();
-  u8* reserve(u64 bytes);
+  u8* reserve(u64 bytes, u8** outRw = nullptr);
   void commit(u64 bytes);
+  u8* rwFor(const void* rx) const;
 };
 
 // code and read-only data mapped into this process, linked at their
 // addresses; with debug info also registered with the GDB JIT interface
 struct JitImage {
   u8* base = nullptr;
+  u8* rwBase = nullptr;  // writable dual-mapped alias when backed by W^X JitCodeCache
   u64 size = 0;
   u64 lead = 0, slack = 0;  // bytes mapped before base and, with them, beyond size: for data aligned to more than a page
   u8* dataBase = nullptr;
@@ -68,6 +72,16 @@ struct JitImage {
   void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr,
             const Vec<JitSym>* hostSyms = nullptr, JitCodeCache* cache = nullptr);
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
+  void* rwAddr(const void* rx) const {
+    if (!rx)
+      return nullptr;
+    if (rwBase && base) {
+      uintptr_t a = (uintptr_t)rx, b = (uintptr_t)base;
+      if (a >= b && a < b + size)
+        return rwBase + (a - b);
+    }
+    return const_cast<void*>(rx);
+  }
   void* lookup(const Obj& o, const char* name) const;
   const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
   const TrapSite* lookupTrap(const Obj& o, const void* pc) const;

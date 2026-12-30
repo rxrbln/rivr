@@ -1608,6 +1608,13 @@ struct MicrotaskRing {
     len--;
     return std::move(buf[idx]);
   }
+  inline void clear() {
+    size_t mask = buf.size() - 1;
+    for (size_t i = 0; i < len; i++)
+      buf[(head + i) & mask] = Microtask{};
+    head = 0;
+    len = 0;
+  }
   template <class Fn>
   void forEach(Fn&& fn) const {
     size_t mask = buf.size() - 1;
@@ -1631,6 +1638,10 @@ struct JSTimer {
 
 static void destroyNativeObj(JSObject& o);
 static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+
+#ifndef RIVR_HAS_NODE_SANDBOX_FLAG
+#define RIVR_HAS_NODE_SANDBOX_FLAG 1
+#endif
 
 struct JSRuntime;
 #ifdef RIVR_JS_WASM
@@ -2814,7 +2825,14 @@ struct JSRuntime {
   }
   std::vector<JSObject*> unhandledRejections;
 
-  // JIT / CLI state
+  // JIT / CLI / Sandbox state
+#ifdef RIVR_BROWSER_SANDBOX
+  static constexpr bool kDefaultNodeHostAPIs = false;
+#else
+  static constexpr bool kDefaultNodeHostAPIs = true;
+#endif
+  bool enableNodeHostAPIs = kDefaultNodeHostAPIs;
+  bool builtinsInitialized = false;
   bool jitEnabled = true, verifyIr = false, dumpIr = false, stats = false;
   u32 icRecompileCount = 0;
   double jitCompileMs = 0.0;
@@ -2826,17 +2844,19 @@ struct JSRuntime {
   bool hasNoDeadlineJit = false;
 
   [[gnu::noinline, gnu::cold]] void checkExecDeadlineSlow() {
-    if (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs) {
+    if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
       execTimedOut = true;
       throwRangeError("Script execution timed out");
     }
   }
   inline void checkExecDeadline() {
-    if (__builtin_expect(execDeadlineMs > 0.0, 0) && ((++execTickCounter & 0x3FFFu) == 0))
+    if (__builtin_expect(execTimedOut || (execDeadlineMs > 0.0 && ((++execTickCounter & 0x3FFFu) == 0)), 0))
       checkExecDeadlineSlow();
   }
 
-  [[gnu::noinline, gnu::cold]] JSRuntime() : startTimeMs(vmNowMs()) {
+  [[gnu::noinline, gnu::cold]] explicit JSRuntime(bool enableNodeHost = kDefaultNodeHostAPIs,
+                                                  bool autoInitBuiltins = true)
+      : enableNodeHostAPIs(enableNodeHost), startTimeMs(vmNowMs()) {
     {
       std::lock_guard<std::mutex> lk(gJsAsyncRegMu);
       gJsAsyncRegRts.push_back(this);
@@ -2938,7 +2958,8 @@ struct JSRuntime {
     propToJSON = internProp("toJSON");
     iterResultShapeId = transitionShape(transitionShape(0, propValue), propDone);
     markShapeNonNum(iterResultShapeId, 3ULL);
-    initBuiltins();
+    if (autoInitBuiltins)
+      initBuiltins();
   }
 
   ~JSRuntime() {
@@ -26954,6 +26975,10 @@ static void disposeSyncStack(JSRuntime* rt, JSVal th, bool initHasErr, JSVal ini
         rt->errTop = ef.prev;
       } else {
         rt->errTop = ef.prev;
+        if (rt->execTimedOut) {
+          rt->gcTop = gf.prev;
+          rt->throwVal(rt->thrownVal);
+        }
         JSVal ne = rt->thrownVal;
         JSVal nextErr = hasErr ? makeSuppressedErr(rt, ne, curErr) : ne;
         curErr = nextErr;
@@ -27268,7 +27293,32 @@ void JSRuntime::drainMicrotasks() {
   if (wasmHasReadyAsync(this))
     drainWasmAsyncJobs(this);
 #endif
+  auto abortMicrotasksOnTimeout = [&]() {
+    nextTicks.clear();
+    microtasks.clear();
+    unhandledRejections.clear();
+    execTimedOut = true;
+    if (errTop)
+      throwRangeError("Script execution timed out");
+  };
+  if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
+    abortMicrotasksOnTimeout();
+    return;
+  }
+  constexpr u32 kMaxMicrotasksWithDeadline = 200000u;
+  u32 drained = 0;
   while (!nextTicks.empty() || !microtasks.empty()) {
+    if (execTimedOut) {
+      abortMicrotasksOnTimeout();
+      return;
+    }
+    if (execDeadlineMs > 0.0) {
+      drained++;
+      if (drained >= kMaxMicrotasksWithDeadline || ((drained & 63u) == 0 && vmNowMs() >= execDeadlineMs)) {
+        abortMicrotasksOnTimeout();
+        return;
+      }
+    }
     Microtask mt = !nextTicks.empty() ? nextTicks.pop_front() : microtasks.pop_front();
     JSVal inlineRoots[6] = {mt.fn, mt.arg, mt.onFulfilled, mt.onRejected, mt.alsSnap,
                             mt.child ? fromPtr(TAG_OBJ, mt.child) : JS_UNDEF};
@@ -27295,6 +27345,14 @@ void JSRuntime::drainMicrotasks() {
         errTop = ef.prev;
         alsContext = prevAls;
         gcTop = gf.prev;
+        if (execTimedOut) {
+          nextTicks.clear();
+          microtasks.clear();
+          unhandledRejections.clear();
+          if (errTop)
+            throwVal(thrownVal);
+          return;
+        }
         throwVal(thrownVal);
       }
     } else if (mt.kind == 3) {
@@ -27307,6 +27365,14 @@ void JSRuntime::drainMicrotasks() {
         errTop = ef.prev;
         alsContext = prevAls;
         gcTop = gf.prev;
+        if (execTimedOut) {
+          nextTicks.clear();
+          microtasks.clear();
+          unhandledRejections.clear();
+          if (errTop)
+            throwVal(thrownVal);
+          return;
+        }
         throwVal(thrownVal);
       }
     } else if (mt.kind == 1) {
@@ -27326,6 +27392,16 @@ void JSRuntime::drainMicrotasks() {
           resolvePromise(mt.child, r);
         } else {
           errTop = ef.prev;
+          if (execTimedOut) {
+            alsContext = prevAls;
+            gcTop = gf.prev;
+            nextTicks.clear();
+            microtasks.clear();
+            unhandledRejections.clear();
+            if (errTop)
+              throwVal(thrownVal);
+            return;
+          }
           rejectPromise(mt.child, thrownVal);
         }
       }
@@ -27338,12 +27414,26 @@ void JSRuntime::drainMicrotasks() {
         errTop = ef.prev;
       } else {
         errTop = ef.prev;
+        if (execTimedOut) {
+          alsContext = prevAls;
+          gcTop = gf.prev;
+          nextTicks.clear();
+          microtasks.clear();
+          unhandledRejections.clear();
+          if (errTop)
+            throwVal(thrownVal);
+          return;
+        }
         JSVal err = thrownVal;
         call(mt.onRejected, JS_UNDEF, &err, 1);
       }
     }
     alsContext = prevAls;
     gcTop = gf.prev;
+    if (execTimedOut) {
+      abortMicrotasksOnTimeout();
+      return;
+    }
   }
   if (hostUnhandledRejection && !unhandledRejections.empty()) {
     auto pending = std::move(unhandledRejections);
@@ -31434,11 +31524,15 @@ static JSVal natAsyncGeneratorFunctionCtor(JSRuntime* rt, JSVal, const JSVal* a,
   return makeDynFunc(rt, "async function*", a, n);
 }
 static JSVal natRequire(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (!rt->enableNodeHostAPIs)
+    rt->throwVal(rt->newErrorObj("Error", "Host module loading is disabled"));
   if (n == 0)
     rt->throwTypeError("require() expects a module path");
   return rt->requireModule(rt->toString(a[0]));
 }
 static JSVal natRequireResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (!rt->enableNodeHostAPIs)
+    rt->throwVal(rt->newErrorObj("Error", "Host module loading is disabled"));
   if (n == 0)
     rt->throwTypeError("require.resolve() expects a module path");
   std::string spec = rt->toString(a[0]);
@@ -31633,6 +31727,9 @@ static JSVal natExportStar(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 #endif
 
 void JSRuntime::initBuiltins() {
+  if (builtinsInitialized)
+    return;
+  builtinsInitialized = true;
   gcEnabled = false;
   auto newBuiltinObj = [&](JSObject* parent, bool isProto = true) { return newBuiltinObjH(this, parent, isProto); };
   auto setBuiltinProp = [&](JSObject* o, u32 pid, JSVal val) { setBuiltinPropH(this, o, pid, val); };
@@ -31640,7 +31737,7 @@ void JSRuntime::initBuiltins() {
   arrProto = newBuiltinObj(objProto);
   taProto = newBuiltinObj(objProto);
   u8Proto = newBuiltinObj(taProto);
-  bufProto = newBuiltinObj(u8Proto);
+  bufProto = enableNodeHostAPIs ? newBuiltinObj(u8Proto) : nullptr;
   strProto = newBuiltinObj(objProto);
   numProto = newBuiltinObj(objProto);
   boolProto = newBuiltinObj(objProto);
@@ -31686,14 +31783,14 @@ void JSRuntime::initBuiltins() {
   domExceptionProto = newBuiltinObj(errorProto);
   dispStackProto = newBuiltinObj(objProto);
   asyncDispStackProto = newBuiltinObj(objProto);
-  eventEmitterProto = newBuiltinObj(objProto);
+  eventEmitterProto = enableNodeHostAPIs ? newBuiltinObj(objProto) : nullptr;
   eventProto = newBuiltinObj(objProto);
   customEventProto = newBuiltinObj(eventProto);
   eventTargetProto = newBuiltinObj(objProto);
   abortSignalProto = newBuiltinObj(eventTargetProto);
   abortCtrlProto = newBuiltinObj(objProto);
-  hashProto = newBuiltinObj(objProto);
-  hmacProto = newBuiltinObj(objProto);
+  hashProto = enableNodeHostAPIs ? newBuiltinObj(objProto) : nullptr;
+  hmacProto = enableNodeHostAPIs ? newBuiltinObj(objProto) : nullptr;
   dateProto = newBuiltinObj(objProto);
   urlProto = newBuiltinObj(objProto);
   urlParamsProto = newBuiltinObj(objProto);
@@ -32098,15 +32195,17 @@ void JSRuntime::initBuiltins() {
   addMethod(weakRefProto, "deref", natWeakRefDeref);
   addMethods(finRegProto, {{"register", natFinRegRegister}, {"unregister", natFinRegUnregister}});
 
-  addMethods(eventEmitterProto, {{"on", natEeOn},
-                                 {"addListener", natEeOn},
-                                 {"once", natEeOnce},
-                                 {"off", natEeOff},
-                                 {"removeListener", natEeOff},
-                                 {"emit", natEeEmit},
-                                 {"removeAllListeners", natEeRemoveAll},
-                                 {"listenerCount", natEeListenerCount},
-                                 {"eventNames", natEeEventNames}});
+  if (enableNodeHostAPIs) {
+    addMethods(eventEmitterProto, {{"on", natEeOn},
+                                   {"addListener", natEeOn},
+                                   {"once", natEeOnce},
+                                   {"off", natEeOff},
+                                   {"removeListener", natEeOff},
+                                   {"emit", natEeEmit},
+                                   {"removeAllListeners", natEeRemoveAll},
+                                   {"listenerCount", natEeListenerCount},
+                                   {"eventNames", natEeEventNames}});
+  }
 
   addMethods(eventProto, {{"preventDefault", natEventPreventDefault},
                           {"stopPropagation", natEventStopProp},
@@ -32377,14 +32476,16 @@ void JSRuntime::initBuiltins() {
   bi64Ctor = mkTaCtor(TA_I64, "BigInt64Array", natTaCtor<TA_I64>, taProto, 8.0);
   bu64Ctor = mkTaCtor(TA_U64, "BigUint64Array", natTaCtor<TA_U64>, taProto, 8.0);
 
-  bufferCtor = mkCtor("Buffer", natBufferCtor, bufProto);
-  addMethods(bufferCtor->props, {{"from", natBufferFrom},
-                                 {"alloc", natBufferAlloc},
-                                 {"allocUnsafe", natBufferAllocUnsafe},
-                                 {"concat", natBufferConcat},
-                                 {"isBuffer", natBufferIsBuffer},
-                                 {"byteLength", natBufferByteLength},
-                                 {"compare", natBufferStaticCompare}});
+  if (enableNodeHostAPIs) {
+    bufferCtor = mkCtor("Buffer", natBufferCtor, bufProto);
+    addMethods(bufferCtor->props, {{"from", natBufferFrom},
+                                   {"alloc", natBufferAlloc},
+                                   {"allocUnsafe", natBufferAllocUnsafe},
+                                   {"concat", natBufferConcat},
+                                   {"isBuffer", natBufferIsBuffer},
+                                   {"byteLength", natBufferByteLength},
+                                   {"compare", natBufferStaticCompare}});
+  }
 
   mapCtor = mkCtor("Map", natMapCtor, mapProto);
   mapCtor->flags |= CL_NEW_ONLY;
@@ -32469,10 +32570,12 @@ void JSRuntime::initBuiltins() {
   finRegCtor = mkCtor("FinalizationRegistry", natFinRegCtor, finRegProto);
   finRegCtor->flags |= CL_NEW_ONLY;
 
-  eventEmitterCtor = mkCtor("EventEmitter", natEventEmitterCtor, eventEmitterProto);
-  setBuiltinProp(eventEmitterCtor->props, internProp("EventEmitter"), fromPtr(TAG_FUNC, eventEmitterCtor));
-  setBuiltinProp(eventEmitterCtor->props, internProp("default"), fromPtr(TAG_FUNC, eventEmitterCtor));
-  eventsModVal = fromPtr(TAG_FUNC, eventEmitterCtor);
+  if (enableNodeHostAPIs) {
+    eventEmitterCtor = mkCtor("EventEmitter", natEventEmitterCtor, eventEmitterProto);
+    setBuiltinProp(eventEmitterCtor->props, internProp("EventEmitter"), fromPtr(TAG_FUNC, eventEmitterCtor));
+    setBuiltinProp(eventEmitterCtor->props, internProp("default"), fromPtr(TAG_FUNC, eventEmitterCtor));
+    eventsModVal = fromPtr(TAG_FUNC, eventEmitterCtor);
+  }
 
   eventCtor = mkCtor("Event", natEventCtor, eventProto);
   customEventCtor = mkCtor("CustomEvent", natCustomEventCtor, customEventProto);
@@ -32793,78 +32896,83 @@ void JSRuntime::initBuiltins() {
   attachNative<JSProxy, NK_PROXY>(gtProxy, JSProxy{fromPtr(TAG_OBJ, gtTarget), fromPtr(TAG_OBJ, gtHandler), false, false});
   globalThisVal = fromPtr(TAG_OBJ, gtProxy);
   globals[internGlobal("globalThis")] = globalThisVal;
-  globals[internGlobal("global")] = globalThisVal;
+  if (enableNodeHostAPIs)
+    globals[internGlobal("global")] = globalThisVal;
 
   JSObject* cryptoObj = newBuiltinObj(objProto, false);
   addMethods(cryptoObj, {{"randomUUID", natCryptoRandomUUID},
-                         {"getRandomValues", natCryptoGetRandomValues},
-                         {"randomBytes", natCryptoRandomBytes},
-                         {"createHash", natCryptoCreateHash},
-                         {"createHmac", natCryptoCreateHmac}});
-  defBuiltAcc(cryptoObj, "subtle", natCryptoGetSubtle, false);
+                         {"getRandomValues", natCryptoGetRandomValues}});
+  if (enableNodeHostAPIs) {
+    addMethods(cryptoObj, {{"randomBytes", natCryptoRandomBytes},
+                           {"createHash", natCryptoCreateHash},
+                           {"createHmac", natCryptoCreateHmac}});
+    defBuiltAcc(cryptoObj, "subtle", natCryptoGetSubtle, false);
+  }
   cryptoModVal = fromPtr(TAG_OBJ, cryptoObj);
   globals[internGlobal("crypto")] = cryptoModVal;
 
-  // Live Proxy-backed process.env + process object
-  JSObject* envTarget = newBuiltinObj(objProto, false);
-  JSObject* envHandler = newBuiltinObj(objProto, false);
-  addMethods(envHandler, {{"get", natEnvGet},
-                          {"set", natEnvSet},
-                          {"has", natEnvHas},
-                          {"deleteProperty", natEnvDel},
-                          {"ownKeys", natEnvOwnKeys}});
-  JSObject* envProxy = newObject(proxyShapeId, nullptr);
-  envProxy->flags |= OBJ_PROXY;
-  attachNative<JSProxy, NK_PROXY>(envProxy, JSProxy{fromPtr(TAG_OBJ, envTarget), fromPtr(TAG_OBJ, envHandler), false, false});
-  processEnvVal = fromPtr(TAG_OBJ, envProxy);
+  if (enableNodeHostAPIs) {
+    // Live Proxy-backed process.env + process object
+    JSObject* envTarget = newBuiltinObj(objProto, false);
+    JSObject* envHandler = newBuiltinObj(objProto, false);
+    addMethods(envHandler, {{"get", natEnvGet},
+                            {"set", natEnvSet},
+                            {"has", natEnvHas},
+                            {"deleteProperty", natEnvDel},
+                            {"ownKeys", natEnvOwnKeys}});
+    JSObject* envProxy = newObject(proxyShapeId, nullptr);
+    envProxy->flags |= OBJ_PROXY;
+    attachNative<JSProxy, NK_PROXY>(envProxy, JSProxy{fromPtr(TAG_OBJ, envTarget), fromPtr(TAG_OBJ, envHandler), false, false});
+    processEnvVal = fromPtr(TAG_OBJ, envProxy);
 
-  JSObject* proc = newBuiltinObj(objProto, false);
-  setBuiltinProp(proc, internProp("env"), processEnvVal);
-  addMethod(proc, "cwd", natProcCwd);
-  addMethod(proc, "chdir", natProcChdir);
-  addMethod(proc, "exit", natProcExit);
-  addMethod(proc, "nextTick", natProcNextTick);
-  JSClosure* hrt = newClosure(nullptr, natProcHrtime);
-  hrt->props = newBuiltinObj(fnProto, false);
-  addMethod(hrt->props, "bigint", natProcHrtimeBigInt);
-  setBuiltinProp(proc, internProp("hrtime"), fromPtr(TAG_FUNC, hrt));
+    JSObject* proc = newBuiltinObj(objProto, false);
+    setBuiltinProp(proc, internProp("env"), processEnvVal);
+    addMethod(proc, "cwd", natProcCwd);
+    addMethod(proc, "chdir", natProcChdir);
+    addMethod(proc, "exit", natProcExit);
+    addMethod(proc, "nextTick", natProcNextTick);
+    JSClosure* hrt = newClosure(nullptr, natProcHrtime);
+    hrt->props = newBuiltinObj(fnProto, false);
+    addMethod(hrt->props, "bigint", natProcHrtimeBigInt);
+    setBuiltinProp(proc, internProp("hrtime"), fromPtr(TAG_FUNC, hrt));
 #if defined(__APPLE__)
-  const char* platName = "darwin";
+    const char* platName = "darwin";
 #elif defined(_WIN32)
-  const char* platName = "win32";
+    const char* platName = "win32";
 #else
-  const char* platName = "linux";
+    const char* platName = "linux";
 #endif
-  const char* archName = hostArchStr();
-  setBuiltinProp(proc, internProp("platform"), fromPtr(TAG_STR, newString(platName, true)));
-  setBuiltinProp(proc, internProp("arch"), fromPtr(TAG_STR, newString(archName, true)));
-  setBuiltinProp(proc, internProp("pid"), fromNum((double)getpid()));
-  JSObject* stdoutObj = newBuiltinObj(objProto, false);
-  addMethod(stdoutObj, "write", natStdoutWrite);
-  JSObject* stderrObj = newBuiltinObj(objProto, false);
-  addMethod(stderrObj, "write", natStderrWrite);
-  setBuiltinProp(proc, internProp("stdout"), fromPtr(TAG_OBJ, stdoutObj));
-  setBuiltinProp(proc, internProp("stderr"), fromPtr(TAG_OBJ, stderrObj));
-  processVal = fromPtr(TAG_OBJ, proc);
-  globals[internGlobal("process")] = processVal;
+    const char* archName = hostArchStr();
+    setBuiltinProp(proc, internProp("platform"), fromPtr(TAG_STR, newString(platName, true)));
+    setBuiltinProp(proc, internProp("arch"), fromPtr(TAG_STR, newString(archName, true)));
+    setBuiltinProp(proc, internProp("pid"), fromNum((double)getpid()));
+    JSObject* stdoutObj = newBuiltinObj(objProto, false);
+    addMethod(stdoutObj, "write", natStdoutWrite);
+    JSObject* stderrObj = newBuiltinObj(objProto, false);
+    addMethod(stderrObj, "write", natStderrWrite);
+    setBuiltinProp(proc, internProp("stdout"), fromPtr(TAG_OBJ, stdoutObj));
+    setBuiltinProp(proc, internProp("stderr"), fromPtr(TAG_OBJ, stderrObj));
+    processVal = fromPtr(TAG_OBJ, proc);
+    globals[internGlobal("process")] = processVal;
 
-  JSClosure* reqCl = newClosure(nullptr, natRequire);
-  reqCl->props = newBuiltinObj(fnProto, false);
-  requireCacheObj = newObject(0, objProto);
-  setBuiltinProp(reqCl->props, internProp("cache"), fromPtr(TAG_OBJ, requireCacheObj));
-  addMethod(reqCl->props, "resolve", natRequireResolve);
-  requireVal = fromPtr(TAG_FUNC, reqCl);
-  globals[internGlobal("require")] = requireVal;
+    JSClosure* reqCl = newClosure(nullptr, natRequire);
+    reqCl->props = newBuiltinObj(fnProto, false);
+    requireCacheObj = newObject(0, objProto);
+    setBuiltinProp(reqCl->props, internProp("cache"), fromPtr(TAG_OBJ, requireCacheObj));
+    addMethod(reqCl->props, "resolve", natRequireResolve);
+    requireVal = fromPtr(TAG_FUNC, reqCl);
+    globals[internGlobal("require")] = requireVal;
 
-  JSObject* expObj = newObject(0, objProto);
-  exportsVal = fromPtr(TAG_OBJ, expObj);
-  JSObject* modObj = newObject(0, objProto);
-  setObjProp(modObj, internProp("exports"), exportsVal);
-  moduleVal = fromPtr(TAG_OBJ, modObj);
-  globals[internGlobal("exports")] = exportsVal;
-  globals[internGlobal("module")] = moduleVal;
+    JSObject* expObj = newObject(0, objProto);
+    exportsVal = fromPtr(TAG_OBJ, expObj);
+    JSObject* modObj = newObject(0, objProto);
+    setObjProp(modObj, internProp("exports"), exportsVal);
+    moduleVal = fromPtr(TAG_OBJ, modObj);
+    globals[internGlobal("exports")] = exportsVal;
+    globals[internGlobal("module")] = moduleVal;
 
-  setCliArgs("jsjit", 0, nullptr, 0);
+    setCliArgs("jsjit", 0, nullptr, 0);
+  }
   initTier1Builtins();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
   globals[internGlobal("__rv_exportStar")] = fromPtr(TAG_FUNC, newClosure(nullptr, natExportStar));
@@ -33994,7 +34102,7 @@ JSVal JSRuntime::getTcpNative() {
 }
 
 void JSRuntime::ensureWebStreams() {
-  if (webStreamsVal != JS_UNDEF)
+  if (!enableNodeHostAPIs || webStreamsVal != JS_UNDEF)
     return;
   bool prevLazy = lazyGlobalsReady;
   bool prevGc = gcEnabled;
@@ -34016,6 +34124,8 @@ void JSRuntime::ensureWebStreams() {
 }
 
 void JSRuntime::ensureWebFetch() {
+  if (!enableNodeHostAPIs)
+    return;
   ensureWebFetchTier1();
 }
 
@@ -34173,32 +34283,33 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
     return;
   }
   char c0 = name[0];
-  if (name == "__import_meta") {
-    globals[gid] = makeImportMetaObj(this, currentParseFile.empty() ? "eval.js" : currentParseFile, currentDir);
-    return;
+  if (enableNodeHostAPIs) {
+    if (name == "__import_meta") {
+      globals[gid] = makeImportMetaObj(this, currentParseFile.empty() ? "eval.js" : currentParseFile, currentDir);
+      return;
+    }
+    if (name == "ReadableStream" || name == "WritableStream" || name == "TransformStream" ||
+        name == "ReadableStreamDefaultReader" || name == "WritableStreamDefaultWriter") {
+      ensureWebStreams();
+      return;
+    }
+    if (name == "Headers" || name == "Request" || name == "Response" || name == "fetch") {
+      ensureWebFetch();
+      return;
+    }
+    if (name == "Blob" || name == "File" || name == "FormData" || name == "CompressionStream" ||
+        name == "DecompressionStream" || name == "CryptoKey") {
+      ensureWebRound5Globals();
+      return;
+    }
+    if (name == "MessageChannel" || name == "MessagePort" || name == "WebSocket" ||
+        name == "BroadcastChannel" || name == "URLPattern") {
+      ensureWebRound6Globals();
+      return;
+    }
   }
-  if (c0 != 'S' && c0 != 'A' && c0 != 'H' && c0 != 'R' && c0 != 'W' && c0 != 'T' && c0 != 'f' && c0 != 'B' &&
-      c0 != 'F' && c0 != 'C' && c0 != 'D' && c0 != 'M' && c0 != 'U')
+  if (c0 != 'S' && c0 != 'A')
     return;
-  if (name == "ReadableStream" || name == "WritableStream" || name == "TransformStream" ||
-      name == "ReadableStreamDefaultReader" || name == "WritableStreamDefaultWriter") {
-    ensureWebStreams();
-    return;
-  }
-  if (name == "Headers" || name == "Request" || name == "Response" || name == "fetch") {
-    ensureWebFetch();
-    return;
-  }
-  if (name == "Blob" || name == "File" || name == "FormData" || name == "CompressionStream" ||
-      name == "DecompressionStream" || name == "CryptoKey") {
-    ensureWebRound5Globals();
-    return;
-  }
-  if (name == "MessageChannel" || name == "MessagePort" || name == "WebSocket" ||
-      name == "BroadcastChannel" || name == "URLPattern") {
-    ensureWebRound6Globals();
-    return;
-  }
   bool prevGc = gcEnabled;
   gcEnabled = false;
   auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
@@ -34251,6 +34362,8 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
 }
 
 JSVal JSRuntime::getBuiltinModule(std::string_view mod) {
+  if (!enableNodeHostAPIs)
+    return JS_UNDEF;
   if (mod == "stream" || mod == "stream/promises") {
     ensureWebStreams();
     if (mod == "stream/promises" && isTag(webStreamsVal, TAG_OBJ))
@@ -34389,6 +34502,8 @@ JSVal JSRuntime::getBuiltinModule(std::string_view mod) {
 }
 
 void JSRuntime::setCliArgs(const char* prog, int argc, char** argv, int fileIdx) {
+  if (!enableNodeHostAPIs)
+    return;
   JSArray* sa = newArray(0);
   JSArray* pa = newArray(0);
   arrEnsure(pa, 1);
@@ -44127,6 +44242,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
             tryStack->pop_back();
           if (!tryStack->empty())
             tryStack->pop_back();
+          if (execTimedOut)
+            throwVal(thrownVal);
         }
       }
       break;
@@ -44534,7 +44651,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
         return makeIterResult(gp->returnVal, true);
       }
     }
-    if (!gp->tryStack.empty()) {
+    if (!execTimedOut && !gp->tryStack.empty()) {
       auto te = gp->tryStack.back();
       gp->tryStack.pop_back();
       gp->stack.resize(te.stackDepth);
@@ -44543,7 +44660,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       errTop = ef.prev;
       gcTop = gf.prev;
       gp->state = JSGenObj::GEN_COMPLETED;
-      if (gp->isAsyncGen || gp->isAsync) {
+      if (!execTimedOut && (gp->isAsyncGen || gp->isAsync)) {
         JSObject* rp = gp->promiseObj;
         gp->promiseObj = nullptr;
         if (rp)
@@ -67845,6 +67962,59 @@ async function run_round7_async() {
 }
 )JS";
 
+[[gnu::noinline, gnu::cold]] static bool runMicrotaskTimeoutRegressions(bool verifyIr) {
+  volatile bool ok = true;
+  {
+    JSRuntime rtMt(false);
+    rtMt.verifyIr = verifyIr;
+    rtMt.evalSource(
+        "var mtCount = 0; function infMicro() { mtCount++; Promise.resolve().then(infMicro); } infMicro();", false);
+    double t0 = vmNowMs();
+    rtMt.execTimedOut = false;
+    rtMt.execDeadlineMs = t0 + 30.0;
+    volatile bool caughtHost = false;
+    ErrFrame ef;
+    rtMt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      rtMt.drainMicrotasks();
+      rtMt.errTop = ef.prev;
+    } else {
+      rtMt.errTop = ef.prev;
+      caughtHost = true;
+    }
+    double dt = vmNowMs() - t0;
+    if (!caughtHost || !rtMt.execTimedOut || dt > 1000.0) {
+      fprintf(stderr, "FAIL M-4 microtask deadline test: caught=%d timedOut=%d dt=%.1fms\n",
+              (int)caughtHost, (int)rtMt.execTimedOut, dt);
+      ok = false;
+    }
+  }
+  {
+    JSRuntime rtTry(false);
+    rtTry.verifyIr = verifyIr;
+    double t1 = vmNowMs();
+    rtTry.execTimedOut = false;
+    rtTry.execDeadlineMs = t1 + 30.0;
+    volatile bool caughtTryHost = false;
+    ErrFrame ef2;
+    rtTry.pushErrFrame(ef2);
+    if (setjmp(ef2.env) == 0) {
+      rtTry.evalSource("var swallowed = false; try { while (true) {} } catch (e) { swallowed = true; }", false);
+      rtTry.errTop = ef2.prev;
+    } else {
+      rtTry.errTop = ef2.prev;
+      caughtTryHost = true;
+    }
+    JSVal swVal = *rtTry.globalSlotAddr(rtTry.internGlobal("swallowed"));
+    if (!caughtTryHost || !rtTry.execTimedOut || swVal == JS_TRUE) {
+      fprintf(stderr, "FAIL M-4 uncatchable timeout test: caughtHost=%d timedOut=%d swallowed=%d\n",
+              (int)caughtTryHost, (int)rtTry.execTimedOut, (int)(swVal == JS_TRUE));
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   JSRuntime rt;
   rt.verifyIr = verifyIr;
@@ -69046,8 +69216,75 @@ async function run_round7_async() {
         ok = false;
       }
     }
+    // 8. C-1 Browser Sandbox mode (enableNodeHostAPIs = false): zero Node globals/modules reachable
+    {
+      for (int initMode = 0; initMode < 2; initMode++) {
+        JSRuntime rtSand(initMode == 0 ? false : true, initMode == 0);
+        if (initMode == 1) {
+          rtSand.enableNodeHostAPIs = false;
+          rtSand.initBuiltins();
+        }
+        rtSand.verifyIr = verifyIr;
+        rtSand.evalSource(
+            "var sandChecks = [\n"
+            "  typeof require === 'undefined',\n"
+            "  typeof process === 'undefined',\n"
+            "  typeof Buffer === 'undefined',\n"
+            "  typeof module === 'undefined',\n"
+            "  typeof exports === 'undefined',\n"
+            "  typeof global === 'undefined',\n"
+            "  typeof setImmediate === 'undefined',\n"
+            "  typeof clearImmediate === 'undefined',\n"
+            "  typeof EventEmitter === 'undefined',\n"
+            "  typeof scriptArgs === 'undefined',\n"
+            "  typeof __rv_esm_import === 'undefined',\n"
+            "  typeof globalThis === 'object',\n"
+            "  (() => { try { eval(\"require('child_process')\"); return false; } catch (e) { return e instanceof ReferenceError; } })(),\n"
+            "  (() => { try { Function(\"return require('fs')\")(); return false; } catch (e) { return e instanceof ReferenceError; } })(),\n"
+            "  (() => { try { eval(\"process.exit(1)\"); return false; } catch (e) { return e instanceof ReferenceError; } })(),\n"
+            "];\n"
+            "var dynImpRejected = false;\n"
+            "import('node:child_process').then(() => { dynImpRejected = false; }, () => { dynImpRejected = true; });\n"
+            "var sandOk = sandChecks.every(Boolean);\n",
+            false);
+        rtSand.drainMicrotasks();
+        bool sOk = (*rtSand.globalSlotAddr(rtSand.internGlobal("sandOk")) == JS_TRUE) &&
+                   (*rtSand.globalSlotAddr(rtSand.internGlobal("dynImpRejected")) == JS_TRUE) &&
+                   rtSand.requireVal == JS_UNDEF && rtSand.processVal == JS_UNDEF &&
+                   rtSand.getBuiltinModule("fs") == JS_UNDEF &&
+                   rtSand.getBuiltinModule("child_process") == JS_UNDEF &&
+                   rtSand.getBuiltinModule("os") == JS_UNDEF &&
+                   rtSand.getBuiltinModule("net") == JS_UNDEF;
+        if (!sOk) {
+          fprintf(stderr, "FAIL C-1 browser sandbox regression test (initMode=%d)\n", initMode);
+          ok = false;
+        }
+      }
+    }
+#ifdef __linux__
+    // 9. C-5 Strict W^X JIT code cache verification: zero rwxp/rwxs mappings in /proc/self/maps
+    {
+      FILE* mf = std::fopen("/proc/self/maps", "r");
+      if (mf) {
+        char line[512];
+        int rwxCount = 0;
+        while (std::fgets(line, sizeof(line), mf)) {
+          if (std::strstr(line, " rwxp ") || std::strstr(line, " rwxs "))
+            rwxCount++;
+        }
+        std::fclose(mf);
+        if (rwxCount != 0) {
+          fprintf(stderr, "FAIL C-5 W^X regression: found %d rwx mappings in /proc/self/maps\n", rwxCount);
+          ok = false;
+        }
+      }
+    }
+#endif
+    // 10. M-4 Microtask deadline & uncatchable timeout guard
+    if (!runMicrotaskTimeoutRegressions(verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)

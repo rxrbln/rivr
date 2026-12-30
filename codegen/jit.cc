@@ -16,6 +16,9 @@
 #include <float.h>
 #endif
 #include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #if defined(__powerpc64__) && defined(__linux__)
 #include <sys/auxv.h>
@@ -478,10 +481,56 @@ static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, con
   fatal("%s: undefined external symbol in JIT", name);
 }
 
+struct JitDualMapNode {
+  u8* rxBase;
+  u8* rwBase;
+  u64 size;
+  JitDualMapNode* next;
+};
+static std::atomic_flag jitDualMapLock = ATOMIC_FLAG_INIT;
+static JitDualMapNode* jitDualMapHead = nullptr;
+
+static void registerDualMap(u8* rxBase, u8* rwBase, u64 size) {
+  JitDualMapNode* n = new JitDualMapNode{rxBase, rwBase, size, nullptr};
+  SpinLock hold(jitDualMapLock);
+  n->next = jitDualMapHead;
+  jitDualMapHead = n;
+}
+
+static void unregisterDualMap(u8* rxBase, u8* rwBase) {
+  SpinLock hold(jitDualMapLock);
+  JitDualMapNode** pp = &jitDualMapHead;
+  while (*pp) {
+    JitDualMapNode* cur = *pp;
+    if (cur->rxBase == rxBase && cur->rwBase == rwBase) {
+      *pp = cur->next;
+      delete cur;
+      return;
+    }
+    pp = &cur->next;
+  }
+}
+
+static void* lookupDualMapRw(const void* rx) {
+  uintptr_t a = (uintptr_t)rx;
+  SpinLock hold(jitDualMapLock);
+  for (JitDualMapNode* n = jitDualMapHead; n; n = n->next) {
+    uintptr_t b = (uintptr_t)n->rxBase;
+    if (a >= b && a < b + n->size)
+      return n->rwBase + (a - b);
+  }
+  return nullptr;
+}
+
 JitCodeCache::~JitCodeCache() {
-  for (const Chunk& c : chunks)
+  for (const Chunk& c : chunks) {
+    if (c.rwBase) {
+      unregisterDualMap(c.base, c.rwBase);
+      munmap(c.rwBase, c.size);
+    }
     if (c.base)
       munmap(c.base, c.size);
+  }
 }
 
 static u64 hostPageSize() {
@@ -498,16 +547,7 @@ static u64 hostPageSize() {
 #endif
 }
 
-u8* JitCodeCache::reserve(u64 bytes) {
-  u64 need = alignUp(bytes, 64);
-  if (chunks.n) {
-    Chunk& c = chunks.back();
-    u64 at = alignUp(c.used, 64);
-    if (at + need <= c.size)
-      return c.base + at;
-  }
-  u64 page = hostPageSize();
-  u64 sz = alignUp(std::max(chunkBytes, need), page);
+static void* mapNearText(u64 sz, int prot, int flags, int fd) {
   void* p = MAP_FAILED;
 #if defined(__x86_64__) && defined(__linux__)
   // Probe near host .text (above brk, within +/-1 GB) so direct rel32 calls reach both
@@ -527,10 +567,9 @@ u8* JitCodeCache::reserve(u64 bytes) {
     if (!hint)
       continue;
 #ifdef MAP_FIXED_NOREPLACE
-    void* q = mmap((void*)hint, sz, PROT_READ | PROT_WRITE | PROT_EXEC,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    void* q = mmap((void*)hint, sz, prot, flags | MAP_FIXED_NOREPLACE, fd, 0);
 #else
-    void* q = mmap((void*)hint, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* q = mmap((void*)hint, sz, prot, flags, fd, 0);
 #endif
     if (q != MAP_FAILED) {
       if (inRange(q))
@@ -541,18 +580,73 @@ u8* JitCodeCache::reserve(u64 bytes) {
   }
 #endif
   if (p == MAP_FAILED)
-    p = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    p = mmap(nullptr, sz, prot, flags, fd, 0);
+  return p;
+}
+
+u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
+  u64 need = alignUp(bytes, 64);
+  if (chunks.n) {
+    Chunk& c = chunks.back();
+    u64 at = alignUp(c.used, 64);
+    if (at + need <= c.size) {
+      if (outRw)
+        *outRw = c.rwBase ? (c.rwBase + at) : nullptr;
+      return c.base + at;
+    }
+  }
+  u64 page = hostPageSize();
+  u64 sz = alignUp(std::max(chunkBytes, need), page);
+#if defined(__linux__) && defined(SYS_memfd_create)
+  // Strict W^X via dual-mapped memfd: permanent RX alias near .text + separate RW alias.
+  // Never maps RWX pages and remains thread-safe for concurrent async JIT compilation.
+  int fd = (int)syscall(SYS_memfd_create, "rivr-jit", 1u /* MFD_CLOEXEC */);
+  if (fd >= 0) {
+    if (ftruncate(fd, (off_t)sz) == 0) {
+      void* rx = mapNearText(sz, PROT_READ | PROT_EXEC, MAP_SHARED, fd);
+      void* rw = (rx != MAP_FAILED) ? mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+      close(fd);
+      if (rx != MAP_FAILED && rw != MAP_FAILED) {
+        registerDualMap((u8*)rx, (u8*)rw, sz);
+        chunks.push(Chunk{(u8*)rx, (u8*)rw, sz, 0});
+        if (outRw)
+          *outRw = (u8*)rw;
+        return (u8*)rx;
+      }
+      if (rx != MAP_FAILED)
+        munmap(rx, sz);
+      if (rw != MAP_FAILED)
+        munmap(rw, sz);
+    } else {
+      close(fd);
+    }
+  }
+#endif
+  // Strict W^X fallback: map RW (never RWX); JitImage::load/patch flip RW <-> RX around writes.
+  void* p = mapNearText(sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1);
   if (p == MAP_FAILED) {
     lock.clear(std::memory_order_release);
     fatal("cannot map %llu bytes for JIT code cache", (unsigned long long)sz);
   }
-  chunks.push(Chunk{(u8*)p, sz, 0});
+  chunks.push(Chunk{(u8*)p, nullptr, sz, 0});
+  if (outRw)
+    *outRw = nullptr;
   return (u8*)p;
 }
 
 void JitCodeCache::commit(u64 bytes) {
   Chunk& c = chunks.back();
   c.used = alignUp(c.used, 64) + alignUp(bytes, 64);
+}
+
+u8* JitCodeCache::rwFor(const void* rx) const {
+  uintptr_t a = (uintptr_t)rx;
+  for (const Chunk& c : chunks) {
+    uintptr_t b = (uintptr_t)c.base;
+    if (c.rwBase && a >= b && a < b + c.size)
+      return c.rwBase + (a - b);
+  }
+  return nullptr;
 }
 
 void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed, const Vec<JitSym>* hostSyms,
@@ -579,11 +673,12 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   bool hasExtWords = false;
   u32 pltBase = 0, pltEnt = pltStubSize(T);
   const u32 gotEnt = T.wordBits() / 8;  // the stubs jump through registers' words (x32)
-  bool useCache = cache && !o.imports.n && !T.pe && !debug && o.ehSyms < 0 && imagePage(o, 64) == 64;
+  bool useCache = cache && !o.imports.n && !T.pe && !debug && o.ehSyms < 0 && !o.data.n && !o.bss && imagePage(o, 64) == 64;
 #if defined(_WIN32) || (defined(__APPLE__) && defined(__aarch64__))
   useCache = false;
 #endif
   u8* cacheDst = nullptr;
+  u8* cacheRw = nullptr;
   u64 bssAl = sectAlign(o, Global::BSS, SECT_ALIGN);
   Vec<i32> fnSlot;
   Vec<u32> extSyms;
@@ -841,13 +936,12 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   if (useCache) {
     u64 relroAl = sectAlign(o, Global::RELRO);
     u64 rSz = alignUp(roBytes(o), 64);
-    u64 dSz = alignUp(alignUp(o.data.n, bssAl) + o.bss, 64);
-    u64 est = alignUp(o.text.n + (u64)extFns.n * (pltEnt ? pltEnt : 16) + 64, 64) + rSz + dSz +
+    u64 est = alignUp(o.text.n + (u64)extFns.n * (pltEnt ? pltEnt : 16) + 64, 64) + rSz +
               alignUp((u64)extFns.n * gotEnt, 64) + 256;
     u64 tSz = 0, gSz = 0, total = 0;
     {
       SpinLock hold(cache->lock);
-      cacheDst = cache->reserve(est);
+      cacheDst = cache->reserve(est, &cacheRw);
       if (extFns.n && !pltEnt && T.elfMachine != EM_X86_64) {
         cache->lock.clear(std::memory_order_release);
         fatal("target '%s': external function calls are not supported in JIT yet", T.name);
@@ -855,10 +949,11 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       finishExtPlt();
       tSz = alignUp(o.text.n, 64);
       gSz = alignUp((u64)gotEnt * extFns.n, 64);
-      total = tSz + rSz + dSz + gSz;
+      total = tSz + rSz + gSz;
       if (!total)
         total = 64;
       base = cacheDst;
+      rwBase = cacheRw;
       size = total;
       fromCache = true;
       cache->commit(total);
@@ -867,22 +962,36 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     L.roVA = L.textVA + tSz;
     L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
     L.dataVA = L.roVA + rSz;
-    L.bssVA = alignUp(L.dataVA + o.data.n, bssAl);
+    L.bssVA = L.dataVA;
     link(o, T, L);
-    u64 extGotOff = tSz + rSz + dSz;
-    patchExt(L.textVA + extGotOff, base + extGotOff);
+    u64 extGotOff = tSz + rSz;
+    u8* dst = rwBase ? rwBase : base;
+    uintptr_t pStart = 0;
+    size_t pSpan = 0;
+    if (!rwBase) {
+      u64 page = hostPageSize();
+      pStart = (uintptr_t)base & ~(uintptr_t)(page - 1);
+      uintptr_t pEnd = (uintptr_t)alignUp((u64)(uintptr_t)(base + total), page);
+      pSpan = (size_t)(pEnd - pStart);
+      if (mprotect((void*)pStart, pSpan, PROT_READ | PROT_WRITE) != 0)
+        fatal("cannot unprotect JIT code cache for emission");
+    }
+    patchExt(L.textVA + extGotOff, dst + extGotOff);
     if (o.text.n)
-      memcpy(base, o.text.p, o.text.n);
+      memcpy(dst, o.text.p, o.text.n);
     if (o.rodata.n)
-      memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
+      memcpy(dst + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
     if (o.relro.n)
-      memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
-    if (o.data.n)
-      memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
-    if (o.bss)
-      memset(base + (L.bssVA - L.textVA), 0, o.bss);
-    if (o.text.n)
+      memcpy(dst + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
+    if (!rwBase) {
+      if (o.text.n)
+        flushCode(base, o.text.n);
+      if (mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC) != 0)
+        fatal("cannot protect JIT code cache");
+    } else if (o.text.n) {
+      flushCode(dst, o.text.n);
       flushCode(base, o.text.n);
+    }
     return;
   }
   const u64 sysPage = hostPageSize(), dataPage = imagePage(o, sysPage);
@@ -1084,7 +1193,23 @@ bool JitImage::patchGotSym(Sym sym, void* newAddr) {
   bool any = false;
   for (const auto& e : extGot)
     if (e.first == sym) {
-      memcpy((void*)(uintptr_t)e.second, &newAddr, sizeof(void*));
+      void* slot = (void*)(uintptr_t)e.second;
+      if (rwBase) {
+        memcpy(slot, &newAddr, sizeof(void*));
+      } else {
+#if !defined(_WIN32)
+        u64 page = hostPageSize();
+        uintptr_t pStart = (uintptr_t)slot & ~(uintptr_t)(page - 1);
+        uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)slot + sizeof(void*)), page);
+        size_t pSpan = (size_t)(pEnd - pStart);
+        if (mprotect((void*)pStart, pSpan, PROT_READ | PROT_WRITE) != 0)
+          return false;
+        memcpy(slot, &newAddr, sizeof(void*));
+        mprotect((void*)pStart, pSpan, fromCache ? (PROT_READ | PROT_EXEC) : PROT_READ);
+#else
+        memcpy(slot, &newAddr, sizeof(void*));
+#endif
+      }
       any = true;
     }
   return any;
@@ -1095,8 +1220,10 @@ bool JitImage::patchCallSym(Sym sym, void* newAddr) {
     return false;
   bool any = patchGotSym(sym, newAddr);
   for (const auto& e : extRel32)
-    if (e.first == sym)
-      any |= jitPatchRel32((void*)(uintptr_t)e.second, newAddr);
+    if (e.first == sym) {
+      const void* rxSite = (const void*)(uintptr_t)e.second;
+      any |= jitPatchBranch(rwAddr(rxSite), rxSite, newAddr);
+    }
   return any;
 }
 
@@ -1115,6 +1242,32 @@ bool JitImage::patchCall(const char* name, void* newAddr) {
 bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
   if (!rwSite || !rxSite || !rxTarget)
     return false;
+  struct TempRwGuard {
+    uintptr_t pStart = 0;
+    size_t pSpan = 0;
+    bool active = false;
+    ~TempRwGuard() {
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+      if (active)
+        mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC);
+#endif
+    }
+  } rwGuard;
+  if (rwSite == rxSite) {
+    if (void* mapped = lookupDualMapRw(rxSite)) {
+      rwSite = mapped;
+    } else {
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+      u64 page = hostPageSize();
+      rwGuard.pStart = (uintptr_t)rwSite & ~(uintptr_t)(page - 1);
+      uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)rwSite + 8), page);
+      rwGuard.pSpan = (size_t)(pEnd - rwGuard.pStart);
+      if (mprotect((void*)rwGuard.pStart, rwGuard.pSpan, PROT_READ | PROT_WRITE) != 0)
+        return false;
+      rwGuard.active = true;
+#endif
+    }
+  }
 #if defined(__x86_64__) || defined(__i386__)
   u8* rw = (u8*)rwSite;
   if (rw[0] != 0xE8 && rw[0] != 0xE9)

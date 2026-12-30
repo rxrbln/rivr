@@ -687,7 +687,7 @@ struct VmAsyncJob {
 };
 
 struct VmAsyncJit {
-  JitCodeCache cache;  // shared near-text RWX cache (bump-locked ~100ns per bundle; optimal iTLB density)
+  JitCodeCache cache;  // shared near-text W^X cache (bump-locked ~100ns per bundle; optimal iTLB density)
   std::atomic<bool> hasReady{false};
   std::atomic<u32> pending{0};
   std::atomic<u32> active{0};

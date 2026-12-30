@@ -4191,6 +4191,8 @@ static JSVal makeImportMetaObj(JSRuntime* rt, const std::string& absPath, const 
 
 [[gnu::noinline, gnu::cold]] std::string JSRuntime::resolveModulePathTier1(std::string_view reqPath,
                                                                            const std::string& fromDir, bool isImport) {
+  if (!enableNodeHostAPIs)
+    return "";
   namespace fs = std::filesystem;
   std::error_code ec;
   auto canonicalDir = [&]() {
@@ -4285,6 +4287,8 @@ static JSVal makeImportMetaObj(JSRuntime* rt, const std::string& absPath, const 
 JSVal JSRuntime::loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPromise, bool isImport) {
   if (outAsyncPromise)
     *outAsyncPromise = nullptr;
+  if (!enableNodeHostAPIs)
+    throwVal(newErrorObj("Error", "Host module loading is disabled"));
   std::string_view mod = reqPath;
   if (mod.size() > 5 && mod.compare(0, 5, "node:") == 0)
     mod.remove_prefix(5);
@@ -4400,6 +4404,8 @@ JSVal JSRuntime::loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPr
 }
 
 static JSVal natEsmImport(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (!rt->enableNodeHostAPIs)
+    rt->throwVal(rt->newErrorObj("Error", "Host module loading is disabled"));
   if (n == 0)
     rt->throwTypeError("import requires a module specifier");
   return rt->loadModuleTier1(rt->toString(a[0]), nullptr, true);
@@ -4442,6 +4448,8 @@ static JSVal natCreateRequireResolveBound(JSRuntime* rt, JSVal, const JSVal* a, 
 }
 
 static JSVal natModuleCreateRequire(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (!rt->enableNodeHostAPIs)
+    rt->throwVal(rt->newErrorObj("Error", "Host module loading is disabled"));
   if (n == 0)
     rt->throwTypeError("createRequire requires a filename");
   std::string fn = rt->toString(a[0]);
@@ -6444,6 +6452,8 @@ static JSVal getTier1NativeBridge(JSRuntime* rt) {
 }
 
 static void ensureTier1CoreBundle(JSRuntime* rt) {
+  if (!rt->enableNodeHostAPIs)
+    return;
   Tier1State& t = getTier1(rt);
   if (t.tier1ModsBundle != JS_UNDEF)
     return;
@@ -6483,7 +6493,7 @@ static void ensureTier1CoreBundle(JSRuntime* rt) {
 }
 
 void JSRuntime::ensureWebFetchTier1() {
-  if (webFetchVal != JS_UNDEF)
+  if (!enableNodeHostAPIs || webFetchVal != JS_UNDEF)
     return;
   ensureWebStreams();
   bool prevLazy = lazyGlobalsReady;
@@ -6941,6 +6951,8 @@ static const char* kWebRound5BootstrapJs = R"JS(
 )JS";
 
 [[gnu::noinline, gnu::cold]] void JSRuntime::ensureWebRound5Globals() {
+  if (!enableNodeHostAPIs)
+    return;
   Tier1State& t = getTier1(this);
   if (t.webRound5Val != JS_UNDEF)
     return;
@@ -6994,6 +7006,8 @@ static const char* kWebRound5BootstrapJs = R"JS(
 }
 
 [[gnu::noinline, gnu::cold]] JSVal JSRuntime::getWebCryptoSubtle() {
+  if (!enableNodeHostAPIs)
+    return JS_UNDEF;
   ensureWebRound5Globals();
   return getTier1(this).subtleCryptoVal;
 }
@@ -8003,6 +8017,8 @@ static const char* kWebRound6BootstrapJs = R"JS(
 )JS";
 
 [[gnu::noinline, gnu::cold]] void JSRuntime::ensureWebRound6Globals() {
+  if (!enableNodeHostAPIs)
+    return;
   Tier1State& t = getTier1(this);
   if (t.webRound6Val != JS_UNDEF)
     return;
@@ -8172,7 +8188,8 @@ static JSVal natProcessStdinGetter(JSRuntime* rt, JSVal, const JSVal*, u32) {
 }
 
 void JSRuntime::initTier1Builtins() {
-  std::signal(SIGPIPE, SIG_IGN);
+  if (enableNodeHostAPIs)
+    std::signal(SIGPIPE, SIG_IGN);
   bool prevGc = gcEnabled;
   gcEnabled = false;
   auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
@@ -8184,44 +8201,50 @@ void JSRuntime::initTier1Builtins() {
   addM(errorCtor->props, "captureStackTrace", natErrorCaptureStackTrace);
   setObjProp(errorCtor->props, internProp("stackTraceLimit"), fromNum(10.0));
 
-  // Timers: setImmediate / clearImmediate
-  globals[internGlobal("setImmediate")] = mkFn(natSetImmediate);
-  globals[internGlobal("clearImmediate")] = mkFn(natClearTimeout);
-
-  // Module/ESM compiler intrinsics
+  // Pure JS ESM compiler intrinsic (live export getter helper)
   globals[internGlobal("__rv_defGetter")] = mkFn(natDefineLiveExport);
-  globals[internGlobal("__rv_esm_import")] = mkFn(natEsmImport);
 
-  // Upgrade process to EventEmitter with signal hooks, process.kill, process.stdin, stdout/stderr isTTY
-  if (isTag(processVal, TAG_OBJ)) {
-    JSObject* proc = asPtr<JSObject>(processVal);
-    proc->proto = eventEmitterProto;
-    attachNative<JSEventEmitter, NK_EVENT_EMITTER>(proc);
-    addM(proc, "on", natProcOn);
-    addM(proc, "addListener", natProcOn);
-    addM(proc, "once", natProcOnce);
-    addM(proc, "off", natProcOff);
-    addM(proc, "removeListener", natProcOff);
-    addM(proc, "removeAllListeners", natProcRemoveAll);
-    addM(proc, "kill", natProcKill);
-    defineAccessor(proc, internProp("stdin"), mkFn(natProcessStdinGetter), false);
-    JSVal outV = getObjProp(proc, internProp("stdout"));
-    if (isTag(outV, TAG_OBJ)) {
-      JSObject* so = asPtr<JSObject>(outV);
-      setObjProp(so, internProp("isTTY"), ::isatty(STDOUT_FILENO) ? JS_TRUE : JS_FALSE);
-      setObjProp(so, internProp("fd"), fromNum(1.0));
-    }
-    JSVal errV = getObjProp(proc, internProp("stderr"));
-    if (isTag(errV, TAG_OBJ)) {
-      JSObject* eo = asPtr<JSObject>(errV);
-      setObjProp(eo, internProp("isTTY"), ::isatty(STDERR_FILENO) ? JS_TRUE : JS_FALSE);
-      setObjProp(eo, internProp("fd"), fromNum(2.0));
+  if (enableNodeHostAPIs) {
+    // Timers: setImmediate / clearImmediate
+    globals[internGlobal("setImmediate")] = mkFn(natSetImmediate);
+    globals[internGlobal("clearImmediate")] = mkFn(natClearTimeout);
+
+    // Node/CLI ESM host loader intrinsic
+    globals[internGlobal("__rv_esm_import")] = mkFn(natEsmImport);
+
+    // Upgrade process to EventEmitter with signal hooks, process.kill, process.stdin, stdout/stderr isTTY
+    if (isTag(processVal, TAG_OBJ)) {
+      JSObject* proc = asPtr<JSObject>(processVal);
+      proc->proto = eventEmitterProto;
+      attachNative<JSEventEmitter, NK_EVENT_EMITTER>(proc);
+      addM(proc, "on", natProcOn);
+      addM(proc, "addListener", natProcOn);
+      addM(proc, "once", natProcOnce);
+      addM(proc, "off", natProcOff);
+      addM(proc, "removeListener", natProcOff);
+      addM(proc, "removeAllListeners", natProcRemoveAll);
+      addM(proc, "kill", natProcKill);
+      defineAccessor(proc, internProp("stdin"), mkFn(natProcessStdinGetter), false);
+      JSVal outV = getObjProp(proc, internProp("stdout"));
+      if (isTag(outV, TAG_OBJ)) {
+        JSObject* so = asPtr<JSObject>(outV);
+        setObjProp(so, internProp("isTTY"), ::isatty(STDOUT_FILENO) ? JS_TRUE : JS_FALSE);
+        setObjProp(so, internProp("fd"), fromNum(1.0));
+      }
+      JSVal errV = getObjProp(proc, internProp("stderr"));
+      if (isTag(errV, TAG_OBJ)) {
+        JSObject* eo = asPtr<JSObject>(errV);
+        setObjProp(eo, internProp("isTTY"), ::isatty(STDERR_FILENO) ? JS_TRUE : JS_FALSE);
+        setObjProp(eo, internProp("fd"), fromNum(2.0));
+      }
     }
   }
   gcEnabled = prevGc;
 }
 
 [[gnu::noinline, gnu::cold]] JSVal JSRuntime::getTier1BuiltinModule(std::string_view mod) {
+  if (!enableNodeHostAPIs)
+    return JS_UNDEF;
   if (mod == "tls" || mod == "https") {
     ensureWebFetchTier1();
     Tier1State& t = getTier1(this);
