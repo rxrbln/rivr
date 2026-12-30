@@ -154,3 +154,74 @@ pub struct Tty {
 
     fn i32 read_key() return read_key_fd(fd);
 }
+
+fn write_ctl_cmd(i64 ctl, *u8 s, isize n) {
+    write(ctl, s, n as i64);
+}
+
+// Configure a krnl serial port (/dev/ttyS* or /dev/ttyUSB*) in raw mode and via its <path>ctl file.
+pub fn bool serial_configure(i64 fd, *u8 path, *SerialConfig cfg) {
+    Termios t;
+    if tcgetattr(fd, &t) == 0 {
+        cfmakeraw(&t);
+        t.c_cc[6] = 0;  // non-blocking immediate return when polled
+        tcsetattr(fd, &t);
+    }
+    if (path == null || path[0] == 0)
+        return true;
+    String ctl_path;
+    ctl_path.append(path);
+    ctl_path.append("ctl");
+    i64 ctl = open(ctl_path.c(), O_RDWR);
+    if (ctl < 0)
+        return true;  // e.g. PTY or serial device without a companion ctl node
+    defer close(ctl);
+
+    write_ctl_cmd(ctl, "rawon", 5);
+
+    String cmd;
+    cmd.append("baud ");
+    cmd.append(cfg.baud as u64);
+    write_ctl_cmd(ctl, cmd.c(), cmd.len());
+
+    cmd.clear();
+    cmd.append("fmt ");
+    cmd.push('0' + cfg.data_bits);
+    cmd.push(cfg.parity);
+    cmd.push('0' + cfg.stop_bits);
+    write_ctl_cmd(ctl, cmd.c(), cmd.len());
+
+    write_ctl_cmd(ctl, if (cfg.dtr) "dtr 1" else "dtr 0", 5);
+    write_ctl_cmd(ctl, if (cfg.rts) "rts 1" else "rts 0", 5);
+    true
+}
+
+// Open a krnl /dev serial device, configure it in raw mode + <path>ctl, and set non-blocking.
+pub fn i64 serial_open(*u8 path, *SerialConfig cfg) {
+    i64 fd = open(path, O_RDWR | O_NONBLOCK);
+    if (fd < 0)
+        return fd;
+    if !serial_configure(fd, path, cfg) {
+        close(fd);
+        return -1;
+    }
+    set_nonblock(fd, true);
+    fd
+}
+
+// Send a 250 ms serial break via krnl's <path>ctl interface.
+pub fn bool serial_break(i64 fd, *u8 path) {
+    if (path == null || path[0] == 0)
+        return false;
+    String ctl_path;
+    ctl_path.append(path);
+    ctl_path.append("ctl");
+    i64 ctl = open(ctl_path.c(), O_RDWR);
+    if (ctl < 0)
+        return false;
+    defer close(ctl);
+    write_ctl_cmd(ctl, "break 1", 7);
+    while krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, 250) == KRNL_ERR_AGAIN {}
+    write_ctl_cmd(ctl, "break 0", 7);
+    true
+}

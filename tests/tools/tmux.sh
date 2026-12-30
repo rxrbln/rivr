@@ -49,6 +49,34 @@ cat "$d/err"
 $PROG -x 2 2> "$d/err"
 echo "-- exit $?"
 cat "$d/err"
+$PROG /dev/null badspec 2> "$d/err"
+echo "-- exit $?"
+cat "$d/err"
+echo "== direct /dev serial tty"
+python3 - "$PROG" << 'EOF'
+import os, pty, select, subprocess, sys, time
+m, s = pty.openpty()
+sname = os.ttyname(s)
+p = subprocess.Popen(
+    [sys.argv[1], "-x", "28", "-y", "4", "-s", "ser", "-n", "tty", sname, "115200,cs8,-parenb,-cstopb"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+p.stdin.write(b"ping\n")
+p.stdin.flush()
+got = b""
+while b"ping\n" not in got:
+    r, _, _ = select.select([m], [], [], 2.0)
+    if not r:
+        break
+    got += os.read(m, 256)
+os.write(m, b"hello serial\r\nrx:" + got.strip() + b"\r\n")
+time.sleep(0.05)
+os.close(s)
+os.close(m)
+out, err = p.communicate(timeout=5)
+sys.stdout.buffer.write(out)
+sys.stderr.buffer.write(err)
+print(f"-- exit {p.returncode}")
+EOF
 echo "== UTF-8: wide characters, marks, what is no UTF-8"
 $PROG -x 12 -y 6 -s ä -n Köln -- /bin/sh -c 'printf "Grüße 日本語\ne\314\201tude\n\377a\303(\n日本\rx"' < /dev/null
 echo "-- exit $?"

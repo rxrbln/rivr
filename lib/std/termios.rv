@@ -253,3 +253,141 @@ pub struct Tty {
 
     fn i32 read_key() return read_key_fd(fd);
 }
+
+// Linux termios B* speed constant for c_cflag (CBAUD = 0x100F on generic/MIPS/SPARC/HPPA/SH).
+fn u32 linux_baud_code(u32 baud) {
+    if (baud <= 50)
+        return 0x0001;
+    if (baud <= 75)
+        return 0x0002;
+    if (baud <= 110)
+        return 0x0003;
+    if (baud <= 134)
+        return 0x0004;
+    if (baud <= 150)
+        return 0x0005;
+    if (baud <= 200)
+        return 0x0006;
+    if (baud <= 300)
+        return 0x0007;
+    if (baud <= 600)
+        return 0x0008;
+    if (baud <= 1200)
+        return 0x0009;
+    if (baud <= 1800)
+        return 0x000a;
+    if (baud <= 2400)
+        return 0x000b;
+    if (baud <= 4800)
+        return 0x000c;
+    if (baud <= 9600)
+        return 0x000d;
+    if (baud <= 19200)
+        return 0x000e;
+    if (baud <= 38400)
+        return 0x000f;
+    if (baud <= 57600)
+        return 0x1001;
+    if (baud <= 115200)
+        return 0x1002;
+    if (baud <= 230400)
+        return 0x1003;
+    if (baud <= 460800)
+        return 0x1004;
+    if (baud <= 500000)
+        return 0x1005;
+    if (baud <= 576000)
+        return 0x1006;
+    if (baud <= 921600)
+        return 0x1007;
+    if (baud <= 1000000)
+        return 0x1008;
+    if (baud <= 1152000)
+        return 0x1009;
+    if (baud <= 1500000)
+        return 0x100a;
+    if (baud <= 2000000)
+        return 0x100b;
+    if (baud <= 2500000)
+        return 0x100c;
+    0x100d
+}
+
+// Configure an open serial device in raw mode with baud, frame format, and flow control.
+pub fn bool serial_configure(i64 fd, *u8 path, *SerialConfig cfg) {
+    Termios t;
+    if (tcgetattr(fd, &t) != 0)
+        return false;
+    cfmakeraw(&t);
+    u32 sh = if (UAPI == UAPI_POWERPC || UAPI == UAPI_ALPHA || UAPI == UAPI_DARWIN) 4 else 0;
+    u32 csize = 0x30 << sh;
+    u32 cstopb = 0x40 << sh;
+    u32 cread = 0x80 << sh;
+    u32 parenb = 0x100 << sh;
+    u32 parodd = 0x200 << sh;
+    u32 clocal = 0x800 << sh;
+    u32 bits = (if (cfg.data_bits >= 5 && cfg.data_bits <= 8) (cfg.data_bits - 5) as u32 else 3) <<
+        (4 + sh);
+    t.c_cflag &= ~(csize | cstopb | parenb | parodd);
+    t.c_cflag |= bits | cread | clocal;
+    if (cfg.stop_bits == 2)
+        t.c_cflag |= cstopb;
+    if (cfg.parity == 'e')
+        t.c_cflag |= parenb;
+    else if (cfg.parity == 'o')
+        t.c_cflag |= parenb | parodd;
+
+    if UAPI == UAPI_DARWIN {
+        if (cfg.crtscts)
+            t.c_cflag |= 0x30000;
+        else
+            t.c_cflag &= ~0x30000;
+        // Darwin stores literal numeric speeds in words 7 and 8 when WIDE_FLAGS is true.
+        if WIDE_FLAGS {
+            [9]u64 w;
+            *u32 from = &t as *u32;
+            for (isize i = 0; i < 4; i += 1)
+                w[i] = from[i] as u64;
+            mem_copy(&w[4] as *u8, &from[4] as *u8, 40);
+            w[7] = cfg.baud as u64;
+            w[8] = cfg.baud as u64;
+            return control(fd, ABIS[UAPI].set, &w[0] as *u8) == 0;
+        }
+        t.c_ispeed = cfg.baud;
+        t.c_ospeed = cfg.baud;
+        return tcsetattr(fd, &t) == 0;
+    }
+
+    if (cfg.crtscts)
+        t.c_cflag |= 0x80000000;
+    else
+        t.c_cflag &= ~0x80000000;
+    if sh == 0 {
+        u32 code = linux_baud_code(cfg.baud);
+        t.c_cflag = (t.c_cflag & ~0x100f) | code;
+    }
+    t.c_ispeed = cfg.baud;
+    t.c_ospeed = cfg.baud;
+    tcsetattr(fd, &t) == 0
+}
+
+// Open a /dev serial device without acquiring it as controlling tty, configure line settings, and set non-blocking.
+pub fn i64 serial_open(*u8 path, *SerialConfig cfg) {
+    i64 fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0)
+        return fd;
+    if !serial_configure(fd, path, cfg) {
+        close(fd);
+        return -1;
+    }
+    set_nonblock(fd, true);
+    fd
+}
+
+// Send a standard 0.25s serial break on fd (TCSBRK).
+pub fn bool serial_break(i64 fd, *u8 path) {
+    u32 req = if (UAPI == UAPI_POWERPC) IOC_NONE | 0x741d else if (UAPI ==
+        UAPI_MIPS) 0x5405 else if (UAPI == UAPI_SPARC) IOC_NONE |
+        0x5405 else if (UAPI == UAPI_DARWIN) IOC_NONE | 0x747b else 0x5409;
+    control(fd, req, null) == 0
+}

@@ -1,9 +1,9 @@
 == version and help
 tmux (rivr) 0.1
 -- exit 0
-Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]
+Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...|/dev/tty [baud[,fmt]]]
 Scrollback: Ctrl-b [  arrows or j/k  PgUp/PgDn  g/G oldest/newest  q return
-Prefix: Ctrl-b  c new  n/p/0-9 window  "/% split  o pane  x/& close  d detach
+Prefix: Ctrl-b  c new  n/p/0-9 window  "/% split  o pane  x/& close  B break  d detach
 -- exit 0
 == single pane command and scroll
 line3
@@ -57,6 +57,14 @@ got:Bok
 tmux: invalid option '-Z'
 -- exit 1
 tmux: invalid dimension '2'
+-- exit 1
+tmux: invalid serial settings 'badspec'
+== direct /dev serial tty
+hello serial
+rx:ping
+
+[ser] 0:tty*
+-- exit 0
 == UTF-8: wide characters, marks, what is no UTF-8
 Grüße 日本語
 étude

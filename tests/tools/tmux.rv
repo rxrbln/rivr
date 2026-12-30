@@ -105,7 +105,8 @@ struct HistoryLine {
 struct Pane {
     Vec<HistoryLine> history;
     isize oldest, offset;
-    bool keep_history, browsing;
+    bool keep_history, browsing, is_serial;
+    *u8 serial_path;
     u8 key_state;
     i64 pid, master_fd;
     isize x, y, rows, cols, cx, cy, sx, sy;
@@ -145,6 +146,9 @@ struct Mux {
     isize sent;
     **u8 envp, cmd_argv;
     isize cmd_argc;
+    *u8 serial_path;
+    SerialConfig serial_cfg;
+    bool serial_pending;
     *Cell screen;
     isize screen_rows, screen_cols;
 }
@@ -510,11 +514,31 @@ fn pane_close(*Pane p, bool send_hup) {
 }
 
 fn *Pane pane_spawn(*Mux m, isize rows, isize cols) {
+    isize r = max(1, rows), c = max(1, cols);
+    if m.serial_pending {
+        m.serial_pending = false;
+        i64 sfd = serial_open(m.serial_path, &m.serial_cfg);
+        if (sfd < 0)
+            return null;
+        *Pane p = alloc(sizeof(Pane) as i64) as *Pane;
+        if p == null {
+            close(sfd);
+            return null;
+        }
+        mem_set(p as *u8, 0, sizeof(Pane) as isize);
+        p.pid = -1;
+        p.master_fd = sfd;
+        p.is_serial = true;
+        p.serial_path = m.serial_path;
+        p.alive = true;
+        p.keep_history = m.tty_mode;
+        pane_alloc_grid(p, r, c);
+        return p;
+    }
     i64 mfd = -1;
     String spath;
     if (!session_open(&mfd, &spath))
         return null;
-    isize r = max(1, rows), c = max(1, cols);
     session_size(mfd, r, c);
 
     Vec<*u8> av;
@@ -628,7 +652,7 @@ fn node_layout(*LayoutNode node, isize x, isize y, isize w, isize h) {
         p.y = y;
         if p.rows != h || p.cols != w {
             pane_alloc_grid(p, h, w);
-            if (p.master_fd >= 0)
+            if (p.master_fd >= 0 && !p.is_serial)
                 session_size(p.master_fd, p.rows, p.cols);
         }
         return;
@@ -1051,6 +1075,8 @@ fn mux_handle_key(*Mux m, u8 ch) {
             mux_close_pane(m, m.active_win, w.active_pane, true);
         } else if ch == '&' {
             mux_close_window(m, m.active_win, true);
+        } else if ch == 'B' && ap.is_serial {
+            serial_break(ap.master_fd, ap.serial_path);
         } else if ch == 'd' {
             if m.relay >= 0 {
                 write_all(m.control, "detach", 6);
@@ -1227,9 +1253,9 @@ fn bool update_client(*Mux m) {
 fn print_help() {
     if (SESSION_RELAY)
         printf("Sessions: new [-d] [-s name] | ls | attach [-t name] | kill-session [-t name]\n");
-    printf("Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]\n");
+    printf("Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...|/dev/tty [baud[,fmt]]]\n");
     printf("Scrollback: Ctrl-b [  arrows or j/k  PgUp/PgDn  g/G oldest/newest  q return\n");
-    printf("Prefix: Ctrl-b  c new  n/p/0-9 window  \"/%% split  o pane  x/& close  d detach\n");
+    printf("Prefix: Ctrl-b  c new  n/p/0-9 window  \"/%% split  o pane  x/& close  B break  d detach\n");
 }
 
 fn isize main(isize argc, **u8 argv) {
@@ -1363,12 +1389,30 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
     if i < argc {
-        m.cmd_argv = &argv[i];
-        m.cmd_argc = argc - i;
+        if Str(argv[i]).starts_with(Str("/dev/")) {
+            m.serial_path = argv[i];
+            m.serial_cfg = default_serial_config();
+            if i + 1 < argc {
+                if !parse_serial_spec(argv[i + 1], strlen(argv[i + 1]) as isize, &m.serial_cfg) {
+                    fprintf(stderr, "tmux: invalid serial settings '%s'\n", argv[i + 1]);
+                    return 1;
+                }
+            }
+            if i + 2 < argc {
+                fprintf(stderr, "tmux: unexpected argument '%s'\n", argv[i + 2]);
+                return 1;
+            }
+            m.serial_pending = true;
+        } else {
+            m.cmd_argv = &argv[i];
+            m.cmd_argc = argc - i;
+        }
     }
 
     if win_name.len() > 0 {
         m.def_win_name.append(&win_name);
+    } else if m.serial_path != null {
+        m.def_win_name.append(base_name(Str(m.serial_path)));
     } else if m.cmd_argc > 0 {
         m.def_win_name.append(base_name(Str(m.cmd_argv[0])));
     } else {
@@ -1428,7 +1472,10 @@ fn isize main(isize argc, **u8 argv) {
     if mux_new_window(&m, m.def_win_name.view()) == null {
         if (m.tty_mode && m.relay < 0)
             write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);
-        fprintf(stderr, "tmux: failed to open pty\n");
+        if (m.serial_path != null)
+            fprintf(stderr, "tmux: failed to open serial device: %s\n", m.serial_path);
+        else
+            fprintf(stderr, "tmux: failed to open pty\n");
         return 1;
     }
     if ready >= 0 {
