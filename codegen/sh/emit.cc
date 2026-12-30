@@ -22,6 +22,7 @@ enum EncFmt : u8 { EF_COMM = 1,
                    EF_FCMP,
                    EF_RAW,
                    EF_D4,
+                   EF_D8,
                    EF_I2F,
                    EF_F2I,
                    EF_FCNV };
@@ -934,6 +935,7 @@ struct ShEmitter : Emitter {
       case EF_FCMP: h(v | frOf(d) << 8 | frOf(a) << 4); break;
       case EF_RAW: h(v); break;
       case EF_D4: h(v | d << 4); break;
+      case EF_D8: h(v | d << 8); break;
       case EF_I2F:
         h(0x405A | a << 8);
         h(v | frOf(d) << 8);

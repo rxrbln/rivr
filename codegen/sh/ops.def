@@ -89,6 +89,7 @@ OP(FPUSH,      "fpush")
 OP(FPOP,       "fpop")  // fmov.s fr, @-r15 / @r15+: imm = FR number
 OP(PUSHPR,     "sts.l pr",   0,                    EF_RAW,  0x4F22)
 OP(POPPR,      "lds.l pr",   0,                    EF_RAW,  0x4F26)  // sts.l pr, @-r15 / lds.l @r15+, pr
+OP(MOVFPR,     "sts",        0,                    EF_D8,   0x002A)  // d = pr
 OP(SPADJ,      "spadj")  // r15 += imm (r3 for a literal)
 OP(P_FPSCR,    "fpscr",      0,                    0,       0,                  OF_IMP)  // FPSCR.PR: imm 0 single, 1 double precision
 OP(P_POOL,     "pool")  // literal pool sym; imm 1: jumped over

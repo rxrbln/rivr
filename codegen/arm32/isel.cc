@@ -1676,6 +1676,7 @@ struct Sel : ISel {
     }
   }
 
+  void selRetAddr(u32 d) override { putMov(d, LR, false); }
   void entry() override { stdEntry(P_ENTRY); }
 };
 

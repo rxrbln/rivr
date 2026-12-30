@@ -380,7 +380,7 @@ RIVR_NOINLINE bool noSlotRef(Inst* x) {
     Inst* v = work.back();
     work.pop();
     if (v->op == Op::Slot || v->op == Op::Load || v->op == Op::VLoad || v->op == Op::CallRes ||
-        v->op == Op::Fp || isMemBarrier(v->op))
+        v->op == Op::Fp || v->op == Op::RetAddr || isMemBarrier(v->op))
       return false;
     if (v->op == Op::Const || v->op == Op::Arg || v->op == Op::Global || v->op == Op::Func)
       continue;

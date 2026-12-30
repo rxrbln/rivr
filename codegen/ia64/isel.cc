@@ -1496,6 +1496,11 @@ struct Sel : ISel {
     }
   }
 
+  void selRetAddr(u32 d) override {
+    MInst& m = putP(MOVFB0);
+    m.nd = 1;
+    m.r[0] = d;
+  }
   void entry() override { stdEntry(P_ENTRY); }
 };
 

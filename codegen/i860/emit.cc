@@ -180,6 +180,8 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
                                 F8, F8, F8 + 2, F8 + 2, F8 + 4, F8 + 4, F8 + 6, F8 + 6};
   static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x55fffu};
   bool handled = stdOperands(m, co, uses, defs, clobber);
+  if (pic && (m.op == P_LA || m.op == P_LAF || m.op == P_LAB))
+    defs.push(R1);  // the address of the code comes from a call
   // an odd single is the high word of a pair: written, the other half stays
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isFOdd(m.r[j])) {

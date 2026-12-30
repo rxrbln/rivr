@@ -2837,6 +2837,11 @@ struct Sel : ISel {
     }
   }
 
+  void selRetAddr(u32 d) override {
+    MInst& m = putP(MFLR);
+    m.nd = 1;
+    m.r[0] = d;
+  }
   void entry() override {
     stdEntry(P_ENTRY);
     mf.blocks[0].insts[0].imm = vecRegs(f.abi.locs);

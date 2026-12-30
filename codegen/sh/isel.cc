@@ -627,6 +627,11 @@ struct Sel : ISel {
   // may take the spill scratch registers
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l, false); }
+  void selRetAddr(u32 d) override {
+    MInst& m = putP(MOVFPR);
+    m.nd = 1;
+    m.r[0] = d;
+  }
   void entry() override {
     stdEntry(P_ENTRY);
     argDone.resize(f.nextId);

@@ -1468,6 +1468,8 @@ struct Sel : ISel {
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return locBit(l); }
+  // the call's own address, as GCC's; a leaf's in %o7 (finalize)
+  void selRetAddr(u32 d) override { selMov(d, I7, IT_W); }
   void entry() override { stdEntry(P_ENTRY); }
 };
 

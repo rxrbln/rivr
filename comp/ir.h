@@ -279,6 +279,7 @@ enum class Op : u8 {
   VByteShiftL,
   VByteShiftR,
   VInsertLane,
+  RetAddr,  // where the function returns to
   COUNT,
 };
 
@@ -1218,6 +1219,7 @@ struct IRModule {
   bool framePtr = false;            // Op::Fp reads the frame pointer (frame_pointer(), else 0)
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
+  u32 raOnStack = 0;                // the return address is these bytes below the stack arguments; 0: Op::RetAddr
   bool unrollKnown = false;         // only those of constant trip counts
   bool jitFast = false;             // fast JIT opt tier: SROA/CSE/inline/hoist/loads, skip heavy AOT passes
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
@@ -1284,7 +1286,7 @@ inline bool isPure(Op o) {
            b(Op::Br) | b(Op::CondBr) | b(Op::Ret) | b(Op::DbgValue) |
            b(Op::Switch) | b(Op::JumpTable) | b(Op::CountSet) | b(Op::CountBr) |
            b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
-           b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::Pc) | b(Op::MemCopy) |
+           b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::Fp) | b(Op::RetAddr) | b(Op::Pc) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm) | b(Op::VMachMem) | b(Op::AtomicRmw) | b(Op::AtomicCmpXchg) |
            b(Op::Alloca) | b(Op::StackSave) | b(Op::StackRestore) | b(Op::EhPtr) | b(Op::EhSel) |
            b(Op::Safepoint) | b(Op::PatchJmp) | b(Op::LoadTrap) | b(Op::StoreTrap);

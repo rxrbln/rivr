@@ -901,6 +901,7 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.longDouble = T.longDouble;
   M.regStack = T.regStack;
   M.framePtr = T.framePtr;
+  M.raOnStack = T.raOnStack ? (u32)T.cfaEntry : 0;
   M.stackAlign = T.stackAlign;
   M.maxAlign = T.maxAlign;
   M.slotAlign = T.realign ? 1u << 30 : std::max(T.stackAlign, 8u);

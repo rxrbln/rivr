@@ -976,6 +976,16 @@ struct Lower {
     }
     if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
       return emit(e->builtin == BI_STACK_POINTER ? Op::Sp : Op::Pc);
+    if (e->builtin == BI_RETURN_ADDRESS) {
+      // three bytes on the stack, the word address in the last two, the high byte first
+      if (M.cc == CC_AVR) {
+        Inst* v = loadPiece(vnEmit(Op::VaStack, nullptr, nullptr, IT_W, -2), AbiPiece{IT_W, 2, false, 0, 0});
+        return vnEmit(Op::Bswap, v, nullptr, IT_W, 16);
+      }
+      if (!M.raOnStack)
+        return emit(Op::RetAddr);
+      return loadPiece(vnEmit(Op::VaStack, nullptr, nullptr, IT_W, -(i64)M.raOnStack), AbiPiece{IT_W, (u8)(M.ptrBits / 8), false, 0, 0});
+    }
     if (e->builtin == BI_ALLOCA) {
       Inst* n = rval(e->args[0]);
       if (n->ty == IT_I64)

@@ -133,6 +133,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
 
   void entry() override { stdEntry(P_ENTRY); }
+  void selRetAddr(u32 d) override { putI(P_MV, d, RETS); }
   void selMov(u32 d, u32 s, u8) override { putI(P_MV, d, s); }
 
   void emitJump(u32 b) {

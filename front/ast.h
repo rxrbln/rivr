@@ -195,6 +195,7 @@ enum Builtin : u8 { BI_NONE,
                     BI_VEC_MACHINE,  // (instruction, address of the result or 0, those of the vectors)
                     BI_VEC_MACHINE_MEM,
                     BI_CONST_EVAL,  // C++: is this constant evaluation?
+                    BI_RETURN_ADDRESS,
                     BI_COUNT };
 // C's memory orders (__ATOMIC_*), a last argument of BI_ATOMIC_LOAD, _STORE
 // and _FENCE; without it MO_SEQ_CST

@@ -503,6 +503,10 @@ struct ISel {
   Inst* sibling(Block* b);
 
   virtual void entry() = 0;  // start of the entry block
+  // Op::RetAddr's value: d = the return address, read at the entry
+  virtual void selRetAddr(u32 d) { selMov(d, tgt->ri.ra, IT_W); }
+  u32 retAddr = 0;
+  bool readsRA = false;
   // shared value materialization (reg/copyTo); backends set
   // the opcodes/regs below and override only the hooks they need
   // the address of data (a thread-local variable's is an offset or has its own code)

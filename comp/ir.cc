@@ -245,7 +245,8 @@ static constexpr char opNames[] =
     "vshuffle\0"
     "vbyteshiftl\0"
     "vbyteshiftr\0"
-    "vinsertlane\0";
+    "vinsertlane\0"
+    "retaddr\0";
 static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
 const char* opName(Op o) { return nthStr(opNames, (int)o); }

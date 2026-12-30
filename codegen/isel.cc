@@ -2812,13 +2812,15 @@ void ISel::run() {
   // users only read lowBits so drop zeroAbove to keep narrow 32-bit forms;
   // otherwise drop lowBits.
   for (Block* b : f.blocks)
-    for (Inst* i : b->insts)
+    for (Inst* i : b->insts) {
+      readsRA |= !i->dead && i->op == Op::RetAddr;
       if (i->zeroAbove && i->lowBits) {
         if (i->lowBits <= i->zeroAbove)
           i->zeroAbove = 0;
         else
           i->lowBits = 0;
       }
+    }
   vr.resize(f.nextId);
   folded.resize(f.nextId);
   bool doAt = hasMemOps() || doUpd;
@@ -2912,6 +2914,8 @@ void ISel::run() {
       file = mf.file;
       site = 0;
       entry();
+      if (readsRA)
+        selRetAddr(retAddr = newV());
     }
     if (M.level)
       sinkLatchSteps(b);
@@ -2976,6 +2980,10 @@ void ISel::run() {
       }
       if (isVaArea(i->op)) {
         selVaArea(i);
+        continue;
+      }
+      if (i->op == Op::RetAddr) {
+        selMov(v(i), retAddr, IT_W);
         continue;
       }
       if (i->op == Op::CallRes && i->args[0]->op == Op::Asm)

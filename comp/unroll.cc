@@ -135,6 +135,7 @@ struct Unroller {
         case Op::Sp:
         case Op::Pc:
         case Op::Fp:
+        case Op::RetAddr:
         case Op::Bsp:
         case Op::EhPtr:
         case Op::EhSel:

@@ -158,7 +158,7 @@ bool BFIN::reloadCopy(u32 d, u32 s, MInst& m) {
 }
 
 bool BFIN::isCopy(const MInst& m, u32& d, u32& s) {
-  if (m.op != P_MV)
+  if (m.op != P_MV || m.r[1] == RETS)  // no load or store reaches RETS
     return false;
   d = m.r[0];
   s = m.r[1];

@@ -2589,6 +2589,19 @@ Expr* CParser::primary() {
     e->args = A.slice(args);
     return e;
   }
+  if (s == "__builtin_return_address" && k(1) == T_LPAREN) {
+    at += 2;
+    const i64 level = constInt("a level");
+    expect(T_RPAREN);
+    if (T.cc == CC_BPF)
+      cError(l, "a program for target '%s' cannot read its return address", T.name);
+    // of the callers' frames nothing is known
+    Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
+    if (level)
+      return cast(num(0, tuintptr(), l), e->ty);
+    e->builtin = BI_RETURN_ADDRESS;
+    return e;
+  }
   if (s == "__builtin_unreachable") {
     at++;
     expect(T_LPAREN);
