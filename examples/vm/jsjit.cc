@@ -32,6 +32,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <functional>
 #include <pthread.h>
 #include <pwd.h>
 #include <random>
@@ -1563,9 +1564,13 @@ struct JSRuntime;
 #ifdef RIVR_JS_WASM
 struct JSWasmState;
 static void markWasmRoots(JSRuntime* rt);
+static void sweepWasmExternRefs(JSRuntime* rt);
 static void markWasmNativeObj(JSRuntime* rt, JSObject* o);
 static void destroyWasmNativeObj(JSObject& o);
 static void destroyWasmState(JSWasmState* st);
+static void drainWasmAsyncJobs(JSRuntime* rt);
+static inline bool wasmHasReadyAsync(const JSRuntime* rt);
+static inline bool wasmHasPendingAsync(const JSRuntime* rt);
 static void initWebAssemblyGlobal(JSRuntime* rt);
 #endif
 static std::recursive_mutex gJsJitTryMutex;
@@ -2114,6 +2119,44 @@ struct JSRuntime {
   MicrotaskRing nextTicks;
   MicrotaskRing microtasks;
   std::vector<JSTimer> timers;
+  static inline bool timerHeapLater(const JSTimer& a, const JSTimer& b) {
+    if (a.fireAtMs != b.fireAtMs)
+      return a.fireAtMs > b.fireAtMs;
+    return a.seq > b.seq;
+  }
+  inline void pushTimer(JSTimer&& tm) {
+    timers.push_back(std::move(tm));
+    std::push_heap(timers.begin(), timers.end(), timerHeapLater);
+  }
+  inline bool popDueTimer(double dueCutoff, JSTimer& out) {
+    while (!timers.empty()) {
+      const JSTimer& top = timers.front();
+      if (top.cancelled || cancelledTimers.count(top.id)) {
+        u32 cid = top.id;
+        std::pop_heap(timers.begin(), timers.end(), timerHeapLater);
+        timers.pop_back();
+        cancelledTimers.erase(cid);
+        continue;
+      }
+      if (top.fireAtMs > dueCutoff)
+        return false;
+      std::pop_heap(timers.begin(), timers.end(), timerHeapLater);
+      out = std::move(timers.back());
+      timers.pop_back();
+      return true;
+    }
+    return false;
+  }
+  inline bool hasActiveTimers() const {
+    if (timers.empty())
+      return false;
+    if (cancelledTimers.empty())
+      return true;
+    for (const auto& tm : timers)
+      if (!tm.cancelled && cancelledTimers.count(tm.id) == 0)
+        return true;
+    return false;
+  }
   std::vector<AtomicWaiter> atomicWaiters;
   std::unordered_set<u32> cancelledTimers;
   std::unordered_map<std::string, double> consoleTimers;
@@ -2142,6 +2185,18 @@ struct JSRuntime {
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
+  size_t gcMinObjThreshold = 131072, gcMaxObjThreshold = 4194304, gcInfantObjCap = 1048576;
+  size_t gcMinByteThreshold = 48u << 20, gcMaxByteThreshold = 256u << 20, gcHardMaxObjs = 6000000;
+  void setGcProfile(size_t objThreshold, size_t byteThreshold, size_t maxObjs) {
+    gcMinObjThreshold = std::max<size_t>(objThreshold, 1024);
+    gcMaxObjThreshold = std::max<size_t>(maxObjs, gcMinObjThreshold);
+    gcInfantObjCap = std::clamp<size_t>(gcMinObjThreshold * 8, gcMinObjThreshold, gcMaxObjThreshold);
+    gcMinByteThreshold = std::max<size_t>(byteThreshold, 512u << 10);
+    gcMaxByteThreshold = std::max<size_t>(gcMinByteThreshold * 5, gcMinByteThreshold);
+    gcHardMaxObjs = std::max<size_t>(gcMaxObjThreshold + (gcMaxObjThreshold >> 1), 65536);
+    gcThreshold = gcMinObjThreshold;
+    gcByteThreshold = gcMinByteThreshold;
+  }
   static constexpr u32 PROTO_PROP_EPOCHS = 256u;
   static constexpr u32 SHAPE_NUM_EPOCHS = 256u;
   u64 protoEpoch = 1, numFieldEpoch = 1, objMetaEpoch = 1, taEpoch = 1, shapeGuardEpoch = 1;
@@ -2366,8 +2421,26 @@ struct JSRuntime {
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;
   void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
+  void (*hostPostGcSweep)(JSRuntime*, void*) = nullptr;
   void (*hostUnhandledRejection)(JSRuntime*, JSObject*, JSVal, void*) = nullptr;
   void* hostMarkData = nullptr;
+  void (*hostScheduleAsync)(std::function<void()>, void*) = nullptr;
+  void* hostScheduleAsyncData = nullptr;
+  size_t wasmAsyncMinBytes = 4096;
+  inline bool hasReadyWasmAsync() const {
+#ifdef RIVR_JS_WASM
+    return wasmHasReadyAsync(this);
+#else
+    return false;
+#endif
+  }
+  inline bool hasPendingWasmAsync() const {
+#ifdef RIVR_JS_WASM
+    return wasmHasPendingAsync(this);
+#else
+    return false;
+#endif
+  }
   std::vector<JSObject*> unhandledRejections;
 
   // JIT / CLI state
@@ -3323,6 +3396,11 @@ struct JSRuntime {
         ++it;
       }
     }
+#ifdef RIVR_JS_WASM
+    sweepWasmExternRefs(this);
+#endif
+    if (hostPostGcSweep)
+      hostPostGcSweep(this, hostMarkData);
 
     // Sweep pools via shared single-pass VmAlignedSlabPool/VmSlabPool::sweepBumpable
     ObjSlabPool::syncBump(objBumpStart, objBump);
@@ -3426,9 +3504,11 @@ struct JSRuntime {
         b.len = b.neg = 0;
       });
     size_t liveAll = objPool.live + arrPool.live + taPool.live + strPool.live + clPool.live + uvPool.live + biPool.live;
-    gcThreshold = vmAdaptiveGcThreshold(liveAll, 131072, 4194304, 4, prevAlloc, gcThreshold, 1048576);
-    gcByteThreshold = vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), 48u << 20, 256u << 20, 4);
-    if (liveAll > 6000000 || propNames.size() > 500000 || shapes.size() > 500000)
+    gcThreshold =
+        vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, gcMaxObjThreshold, 4, prevAlloc, gcThreshold, gcInfantObjCap);
+    gcByteThreshold =
+        vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), gcMinByteThreshold, gcMaxByteThreshold, 4);
+    if (liveAll > gcHardMaxObjs || propNames.size() > 500000 || shapes.size() > 500000)
       throwRangeError("Out of memory");
   }
 
@@ -4304,6 +4384,8 @@ struct JSRuntime {
           return asciiStrs[c];
       }
       JSString* s = allocStrRooted();
+      static constexpr char kZero[STR_INLINE_MAX + 1] = {};
+      memcpy(s->inlineBuf, kZero, sizeof(kZero));
       s->data = s->inlineBuf;
       if (sa->len)
         memcpy(s->inlineBuf, sa->data, sa->len);
@@ -21657,9 +21739,9 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       rt->defineAccessor(o, pid, dGet, false);
       rt->defineAccessor(o, pid, dSet, true);
     } else {
-      u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN);
+      u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_EXOTIC_PROTO);
       JSObject* savedProto = o->proto;
-      o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN);
+      o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_EXOTIC_PROTO);
       o->proto = nullptr;
       rt->setObjProp(o, pid, dVal);
       o->proto = savedProto;
@@ -23097,7 +23179,7 @@ static JSVal natAtomicsIsLockFree(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     tm.delayMs = timeout;
     tm.fireAtMs = vmNowMs() + timeout;
     tm.fn = fromPtr(TAG_FUNC, cb);
-    rt->timers.push_back(std::move(tm));
+    rt->pushTimer(std::move(tm));
   }
   rt->atomicWaiters.push_back(AtomicWaiter{addr, p, tid, false});
   rt->gcTop = gf.prev;
@@ -24826,6 +24908,10 @@ JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected
 }
 
 void JSRuntime::drainMicrotasks() {
+#ifdef RIVR_JS_WASM
+  if (wasmHasReadyAsync(this))
+    drainWasmAsyncJobs(this);
+#endif
   while (!nextTicks.empty() || !microtasks.empty()) {
     Microtask mt = !nextTicks.empty() ? nextTicks.pop_front() : microtasks.pop_front();
     JSVal inlineRoots[6] = {mt.fn, mt.arg, mt.onFulfilled, mt.onRejected, mt.alsSnap,
@@ -26342,7 +26428,7 @@ static JSVal natSetTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   for (u32 i = 2; i < n; i++)
     tm.args.push_back(a[i]);
   u32 id = tm.id;
-  rt->timers.push_back(std::move(tm));
+  rt->pushTimer(std::move(tm));
   return makeTimerHandleObj(rt, id);
 }
 static JSVal natSetInterval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -26363,7 +26449,7 @@ static JSVal natSetInterval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   for (u32 i = 2; i < n; i++)
     tm.args.push_back(a[i]);
   u32 id = tm.id;
-  rt->timers.push_back(std::move(tm));
+  rt->pushTimer(std::move(tm));
   return makeTimerHandleObj(rt, id);
 }
 static JSVal natClearTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -27853,7 +27939,7 @@ static JSVal natAbortSignalTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   tm.seq = rt->nextTimerSeq++;
   tm.fireAtMs = vmNowMs() + ms;
   tm.fn = fromPtr(TAG_FUNC, cb);
-  rt->timers.push_back(std::move(tm));
+  rt->pushTimer(std::move(tm));
   rt->gcTop = gf.prev;
   return sv;
 }
@@ -28620,7 +28706,7 @@ static JSVal makeAsyncChildProc(JSRuntime* rt, const std::vector<JSVal>& spawnAr
   tm.seq = rt->nextTimerSeq++;
   tm.fireAtMs = vmNowMs();
   tm.fn = fromPtr(TAG_FUNC, tick);
-  rt->timers.push_back(std::move(tm));
+  rt->pushTimer(std::move(tm));
   rt->gcTop = gf.prev;
   return cpObj;
 }
@@ -63220,7 +63306,7 @@ async function run_round7_async() {
   }
   if (runTier1SelfTests(dumpIr, verifyIr) != 0)
     ok = false;
-#ifdef RIVR_JS_WASM
+#if defined(RIVR_JS_WASM) && !defined(RIVR_JS_EMBED)
   if (runWasmJsTests(verifyIr) != 0)
     ok = false;
 #endif

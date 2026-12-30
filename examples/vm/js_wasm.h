@@ -29,8 +29,38 @@ struct JSWasmState {
   JSClosure* globalCtor = nullptr;
   JSClosure* tagCtor = nullptr;
   JSClosure* exceptionCtor = nullptr;
-  std::vector<JSVal> externRefs;
+  struct ExternRefSlot {
+    JSVal val = JS_UNDEF;
+    bool alive = false;
+    bool marked = false;
+  };
+  std::vector<ExternRefSlot> externRefs;
+  std::vector<uint32_t> externRefFreeList;
+  std::unordered_map<JSVal, uint64_t> externRefMap;
+  uint32_t wasmCallDepth = 0;
   std::unordered_map<rivr_wasm::Instance*, JSObject*> instMap;
+
+  struct AsyncDone {
+    uint64_t jobId = 0;
+    bool ok = false;
+    std::shared_ptr<rivr_wasm::Module> mod;
+    std::string err;
+  };
+  struct AsyncQueue {
+    std::mutex mu;
+    bool alive = true;
+    std::atomic<bool> hasReady{false};
+    std::atomic<uint32_t> pendingCount{0};
+    std::vector<AsyncDone> completed;
+  };
+  struct PendingJob {
+    JSObject* promiseObj = nullptr;
+    JSVal importObj = JS_UNDEF;
+    bool isInstantiate = false;
+  };
+  std::shared_ptr<AsyncQueue> asyncQueue;
+  std::unordered_map<uint64_t, PendingJob> pendingJobs;
+  uint64_t nextJobId = 1;
 };
 
 struct JSWasmModule {
@@ -86,7 +116,26 @@ struct JSWasmFunc {
   uint8_t fastKind = 0;
 };
 
-static void destroyWasmState(JSWasmState* st) { delete st; }
+static void destroyWasmState(JSWasmState* st) {
+  if (st && st->asyncQueue) {
+    std::lock_guard<std::mutex> lk(st->asyncQueue->mu);
+    st->asyncQueue->alive = false;
+    st->asyncQueue->completed.clear();
+    st->asyncQueue->hasReady.store(false, std::memory_order_release);
+  }
+  delete st;
+}
+
+static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
+  if (ref == rivr_wasm::REF_NULL || ref == 0 || !rt->wasmState)
+    return;
+  auto& refs = rt->wasmState->externRefs;
+  size_t idx = (size_t)(ref - 1);
+  if (idx < refs.size() && refs[idx].alive && !refs[idx].marked) {
+    refs[idx].marked = true;
+    rt->markVal(refs[idx].val);
+  }
+}
 
 static void markWasmRoots(JSRuntime* rt) {
   JSWasmState* st = rt->wasmState;
@@ -100,8 +149,51 @@ static void markWasmRoots(JSRuntime* rt) {
   for (JSClosure* c : {st->compileErrCtor, st->linkErrCtor, st->runtimeErrCtor, st->moduleCtor, st->instanceCtor,
                        st->memoryCtor, st->tableCtor, st->globalCtor, st->tagCtor, st->exceptionCtor})
     rt->markClosure(c);
-  for (JSVal v : st->externRefs)
-    rt->markVal(v);
+  for (const auto& kv : st->pendingJobs) {
+    rt->markObj(kv.second.promiseObj);
+    rt->markVal(kv.second.importObj);
+  }
+  if (!st->externRefs.empty()) {
+    if (st->wasmCallDepth > 0) {
+      // Conservative while Wasm JIT frames are on the C stack (may hold raw externref handles in regs/locals)
+      for (auto& slot : st->externRefs) {
+        if (slot.alive) {
+          slot.marked = true;
+          rt->markVal(slot.val);
+        }
+      }
+    } else {
+      for (auto& slot : st->externRefs)
+        slot.marked = false;
+    }
+  }
+}
+
+static void sweepWasmExternRefs(JSRuntime* rt) {
+  JSWasmState* st = rt->wasmState;
+  if (!st || st->externRefs.empty())
+    return;
+  if (st->wasmCallDepth > 0) {
+    for (auto& slot : st->externRefs)
+      slot.marked = false;
+    return;
+  }
+  for (size_t i = 0; i < st->externRefs.size(); i++) {
+    auto& slot = st->externRefs[i];
+    if (slot.alive && !slot.marked) {
+      auto mit = st->externRefMap.find(slot.val);
+      if (mit != st->externRefMap.end() && mit->second == (uint64_t)(i + 1))
+        st->externRefMap.erase(mit);
+      slot.val = JS_UNDEF;
+      slot.alive = false;
+      st->externRefFreeList.push_back((uint32_t)i);
+    }
+    slot.marked = false;
+  }
+  if (st->externRefMap.empty() && st->externRefs.size() > 64) {
+    st->externRefs.clear();
+    st->externRefFreeList.clear();
+  }
 }
 
 static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
@@ -112,10 +204,32 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
       rt->markObj(wm->state->bufferObj);
     break;
   }
+  case NK_WASM_TABLE: {
+    auto* wt = static_cast<JSWasmTable*>(o->nativeData);
+    if (wt && wt->table && wt->table->elemType() == rivr_wasm::ValType::ExternRef) {
+      const auto* ents = wt->table->data();
+      uint32_t sz = wt->table->size();
+      for (uint32_t i = 0; i < sz; i++)
+        wasmMarkExternRef(rt, ents[i].rawRef);
+    }
+    break;
+  }
   case NK_WASM_GLOBAL: {
     auto* wg = static_cast<JSWasmGlobal*>(o->nativeData);
-    if (wg)
+    if (wg) {
       rt->markVal(wg->refVal);
+      if (wg->global && wg->global->type == rivr_wasm::ValType::ExternRef)
+        wasmMarkExternRef(rt, wg->global->getVal().u.raw);
+    }
+    break;
+  }
+  case NK_WASM_EXCEPTION: {
+    auto* we = static_cast<JSWasmException*>(o->nativeData);
+    if (we && we->ex) {
+      for (const auto& pv : we->ex->payload)
+        if (pv.type == rivr_wasm::ValType::ExternRef)
+          wasmMarkExternRef(rt, pv.u.raw);
+    }
     break;
   }
   case NK_WASM_INSTANCE: {
@@ -134,6 +248,30 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
         rt->markObj(go);
       for (JSObject* tago : wi->tagWrappers)
         rt->markObj(tago);
+      if (wi->inst && wi->inst->module()) {
+        auto mod = wi->inst->module();
+        uint32_t nTables = mod->totalTables();
+        for (uint32_t ti = 0; ti < nTables; ti++) {
+          auto tbl = wi->inst->table(ti);
+          if (tbl && tbl->elemType() == rivr_wasm::ValType::ExternRef) {
+            const auto* ents = tbl->data();
+            uint32_t sz = tbl->size();
+            for (uint32_t i = 0; i < sz; i++)
+              wasmMarkExternRef(rt, ents[i].rawRef);
+          }
+        }
+        uint32_t nGlobals = mod->numImportedGlobals + (uint32_t)mod->globals.size();
+        for (uint32_t gi = 0; gi < nGlobals; gi++) {
+          auto gl = wi->inst->global(gi);
+          if (gl && gl->type == rivr_wasm::ValType::ExternRef)
+            wasmMarkExternRef(rt, gl->getVal().u.raw);
+        }
+        if (auto ex = wi->inst->lastException()) {
+          for (const auto& pv : ex->payload)
+            if (pv.type == rivr_wasm::ValType::ExternRef)
+              wasmMarkExternRef(rt, pv.u.raw);
+        }
+      }
     }
     break;
   }
@@ -310,17 +448,30 @@ static int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) {
 static uint64_t wasmJsToExternRef(JSRuntime* rt, JSVal v) {
   if (v == JS_NULL)
     return rivr_wasm::REF_NULL;
-  auto& refs = rt->wasmState->externRefs;
-  refs.push_back(v);
-  return (uint64_t)refs.size();
+  JSWasmState* st = rt->wasmState;
+  auto it = st->externRefMap.find(v);
+  if (it != st->externRefMap.end())
+    return it->second;
+  uint32_t idx = 0;
+  if (!st->externRefFreeList.empty()) {
+    idx = st->externRefFreeList.back();
+    st->externRefFreeList.pop_back();
+    st->externRefs[idx] = JSWasmState::ExternRefSlot{v, true, false};
+  } else {
+    idx = (uint32_t)st->externRefs.size();
+    st->externRefs.push_back(JSWasmState::ExternRefSlot{v, true, false});
+  }
+  uint64_t handle = (uint64_t)idx + 1u;
+  st->externRefMap.emplace(v, handle);
+  return handle;
 }
 
 static JSVal wasmExternRefToJs(JSRuntime* rt, uint64_t ref) {
   if (ref == rivr_wasm::REF_NULL || ref == 0)
     return JS_NULL;
-  auto& refs = rt->wasmState->externRefs;
+  const auto& refs = rt->wasmState->externRefs;
   size_t idx = (size_t)(ref - 1);
-  return idx < refs.size() ? refs[idx] : JS_NULL;
+  return (idx < refs.size() && refs[idx].alive) ? refs[idx].val : JS_NULL;
 }
 
 static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
@@ -608,13 +759,18 @@ static JSVal natWasmTableCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (maximum < initial)
       rt->throwRangeError("WebAssembly.Table(): maximum must be >= initial");
   }
-  rivr_wasm::TableEntry initEnt;
-  if (n >= 2)
-    initEnt = wasmJsToTableEntry(rt, a[1], elemType);
   auto tbl = std::make_shared<rivr_wasm::Table>(elemType, initial, maximum, hasMax);
-  if (n >= 2 && initial > 0)
-    tbl->fill(0, initEnt, initial);
-  return fromPtr(TAG_OBJ, wasmWrapTable(rt, std::move(tbl)));
+  JSObject* tblObj = wasmWrapTable(rt, tbl);
+  JSVal roots[2] = {fromPtr(TAG_OBJ, tblObj), n >= 2 ? a[1] : JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (n >= 2) {
+    rivr_wasm::TableEntry initEnt = wasmJsToTableEntry(rt, roots[1], elemType);
+    if (initial > 0)
+      tbl->fill(0, initEnt, initial);
+  }
+  rt->gcTop = gf.prev;
+  return roots[0];
 }
 
 static JSVal natWasmTableLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -690,14 +846,16 @@ static JSVal natWasmGlobalCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal mutV = rt->getProp(desc, rt->internProp("mutable"));
   bool mut_ = (mutV != JS_UNDEF) && isTruthy(mutV);
   rivr_wasm::Val initVal = rivr_wasm::Val::zeroOf(vt);
-  JSVal refVal = JS_NULL;
-  if (n >= 2 && (a[1] != JS_UNDEF || vt == rivr_wasm::ValType::ExternRef)) {
-    initVal = wasmJsToVal(rt, a[1], vt);
-    if (vt == rivr_wasm::ValType::FuncRef)
-      refVal = a[1];
-  }
+  JSVal refVal = (n >= 2 && vt == rivr_wasm::ValType::FuncRef) ? a[1] : JS_NULL;
   auto glob = std::make_shared<rivr_wasm::Global>(vt, mut_, initVal);
-  return fromPtr(TAG_OBJ, wasmWrapGlobal(rt, std::move(glob), refVal));
+  JSObject* globObj = wasmWrapGlobal(rt, glob, refVal);
+  JSVal roots[2] = {fromPtr(TAG_OBJ, globObj), n >= 2 ? a[1] : JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (n >= 2 && (roots[1] != JS_UNDEF || vt == rivr_wasm::ValType::ExternRef))
+    glob->setVal(wasmJsToVal(rt, roots[1], vt));
+  rt->gcTop = gf.prev;
+  return roots[0];
 }
 
 static JSVal natWasmGlobalGetValue(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -774,19 +932,29 @@ static JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto tagPtr = wt->tag;
   const auto& params = tagPtr->type.params;
   auto items = rt->iterableToVec(a[1]);
-  GcFrame gf{rt->gcTop, items.data(), items.size()};
-  if (!items.empty())
-    rt->gcTop = &gf;
   auto ex = std::make_shared<rivr_wasm::WasmException>();
   ex->tag = std::move(tagPtr);
-  ex->payload.reserve(params.size());
+  ex->payload.resize(params.size());
+  JSObject* exObj = wasmWrapException(rt, ex);
+  items.push_back(fromPtr(TAG_OBJ, exObj));
+  GcFrame gf{rt->gcTop, items.data(), items.size()};
+  rt->gcTop = &gf;
+  // Convert non-ExternRef values first (may coerce/GC), then ExternRef (non-allocating)
   for (size_t i = 0; i < params.size(); i++) {
-    JSVal v = (i < items.size()) ? items[i] : JS_UNDEF;
-    ex->payload.push_back(wasmJsToVal(rt, v, params[i]));
+    if (params[i] != rivr_wasm::ValType::ExternRef) {
+      JSVal v = (i + 1 < items.size()) ? items[i] : JS_UNDEF;
+      ex->payload[i] = wasmJsToVal(rt, v, params[i]);
+    }
   }
-  if (!items.empty())
-    rt->gcTop = gf.prev;
-  return fromPtr(TAG_OBJ, wasmWrapException(rt, std::move(ex)));
+  for (size_t i = 0; i < params.size(); i++) {
+    if (params[i] == rivr_wasm::ValType::ExternRef) {
+      JSVal v = (i + 1 < items.size()) ? items[i] : JS_UNDEF;
+      ex->payload[i] = wasmJsToVal(rt, v, params[i]);
+    }
+  }
+  JSVal res = items.back();
+  rt->gcTop = gf.prev;
+  return res;
 }
 
 static JSVal natWasmExceptionIs(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -992,29 +1160,60 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->throwTypeError("Cannot call WebAssembly function with v128 parameter or return type from JavaScript");
 
   std::vector<rivr_wasm::Val> wArgs(wf->type.params.size());
+  // Convert non-ExternRef params first (may call JS valueOf/toString and trigger GC),
+  // then ExternRef params (pure handle table lookup, never triggers GC or throws).
   for (size_t i = 0; i < wf->type.params.size(); i++) {
-    JSVal arg = (i < n) ? a[i] : JS_UNDEF;
-    wArgs[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
+    if (wf->type.params[i] != rivr_wasm::ValType::ExternRef) {
+      JSVal arg = (i < n) ? a[i] : JS_UNDEF;
+      wArgs[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
+    }
+  }
+  for (size_t i = 0; i < wf->type.params.size(); i++) {
+    if (wf->type.params[i] == rivr_wasm::ValType::ExternRef) {
+      JSVal arg = (i < n) ? a[i] : JS_UNDEF;
+      wArgs[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
+    }
   }
 
   std::vector<rivr_wasm::Val> wRes;
   std::string err;
+  JSWasmState* st = rt->wasmState;
+  st->wasmCallDepth++;
   bool ok = wf->inst->callFuncIndex(wf->funcIdx, wArgs, wRes, &err);
-  if (!ok)
+  if (!ok) {
+    st->wasmCallDepth--;
     wasmThrowCallFailure(rt, wf->inst.get(), err);
+  }
 
-  if (wRes.empty())
+  if (wRes.empty()) {
+    st->wasmCallDepth--;
     return JS_UNDEF;
-  if (wRes.size() == 1)
+  }
+  if (wRes.size() == 1) {
+    if (wRes[0].type == rivr_wasm::ValType::ExternRef) {
+      JSVal rv = wasmExternRefToJs(rt, wRes[0].u.raw);
+      st->wasmCallDepth--;
+      return rv;
+    }
+    st->wasmCallDepth--;
     return wasmValToJs(rt, wRes[0]);
-  JSArray* out = rt->newArray((u32)wRes.size());
-  JSVal outV = fromPtr(TAG_ARR, out);
-  GcFrame gf{rt->gcTop, &outV, 1};
-  rt->gcTop = &gf;
+  }
+  // Extract ExternRef results before releasing wasmCallDepth, then allocate JSArray
+  std::vector<JSVal> jsRes(wRes.size(), JS_UNDEF);
   for (size_t i = 0; i < wRes.size(); i++)
-    out->data[i] = wasmValToJs(rt, wRes[i]);
-  rt->gcTop = gf.prev;
-  return outV;
+    if (wRes[i].type == rivr_wasm::ValType::ExternRef)
+      jsRes[i] = wasmExternRefToJs(rt, wRes[i].u.raw);
+  st->wasmCallDepth--;
+  GcFrame rgf{rt->gcTop, jsRes.data(), jsRes.size()};
+  rt->gcTop = &rgf;
+  for (size_t i = 0; i < wRes.size(); i++)
+    if (wRes[i].type != rivr_wasm::ValType::ExternRef)
+      jsRes[i] = wasmValToJs(rt, wRes[i]);
+  JSArray* out = rt->newArray((u32)wRes.size());
+  for (size_t i = 0; i < wRes.size(); i++)
+    out->data[i] = jsRes[i];
+  rt->gcTop = rgf.prev;
+  return fromPtr(TAG_ARR, out);
 }
 
 static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32_t funcIdx) {
@@ -1213,10 +1412,12 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         } else if (imp.globalType == rivr_wasm::ValType::V128) {
           wasmThrowLinkError(rt, "Import v128 global '" + key + "' cannot be supplied from JS");
         }
-        rivr_wasm::Val wv = wasmJsToVal(rt, val, imp.globalType);
-        auto g = std::make_shared<rivr_wasm::Global>(imp.globalType, false, wv);
+        auto g = std::make_shared<rivr_wasm::Global>(imp.globalType, false, rivr_wasm::Val::zeroOf(imp.globalType));
+        JSObject* gObj = wasmWrapGlobal(rt, g, imp.globalType == rivr_wasm::ValType::FuncRef ? val : JS_NULL);
+        wi->globalWrappers.push_back(gObj);
+        g->setVal(wasmJsToVal(rt, val, imp.globalType));
         hostImports.globals[key] = g;
-        importedGlobalObjs.push_back(wasmWrapGlobal(rt, g, imp.globalType == rivr_wasm::ValType::FuncRef ? val : JS_NULL));
+        importedGlobalObjs.push_back(gObj);
       } else {
         wasmThrowLinkError(rt, "Mutable import global '" + key + "' must be a WebAssembly.Global");
       }
@@ -1232,7 +1433,10 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   }
 
   std::string err;
-  if (!inst->instantiate(mod, hostImports, &err)) {
+  rt->wasmState->wasmCallDepth++;
+  bool instOk = inst->instantiate(mod, hostImports, &err);
+  rt->wasmState->wasmCallDepth--;
+  if (!instOk) {
     JSWasmState* st = rt->wasmState;
     if (st->hasPendingHostErr) {
       JSVal e = st->pendingHostErr;
@@ -1329,6 +1533,109 @@ static JSVal natWasmInstanceExports(JSRuntime* rt, JSVal th, const JSVal*, u32) 
 
 // --- Async Promise APIs (compile, instantiate, compileStreaming, instantiateStreaming) ---
 
+static JSObject* wasmWrapParsedModule(JSRuntime* rt, std::shared_ptr<rivr_wasm::Module> mod) {
+  JSObject* o = rt->newObject(0, rt->wasmState->moduleProto);
+  attachNative<JSWasmModule, NK_WASM_MODULE>(o, JSWasmModule{std::move(mod)});
+  return o;
+}
+
+static JSVal wasmInstantiateParsedModuleResult(JSRuntime* rt, JSObject* modObj, JSVal importObj) {
+  JSVal roots[3] = {importObj, fromPtr(TAG_OBJ, modObj), JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  JSObject* instObj = wasmInstantiateModule(rt, modObj, roots[0]);
+  roots[2] = fromPtr(TAG_OBJ, instObj);
+  JSObject* res = rt->newObject(0, rt->objProto);
+  JSVal resV = fromPtr(TAG_OBJ, res);
+  GcFrame gf2{rt->gcTop, &resV, 1};
+  rt->gcTop = &gf2;
+  rt->setObjProp(res, rt->internProp("module"), roots[1]);
+  rt->setObjProp(res, rt->internProp("instance"), roots[2]);
+  rt->gcTop = gf.prev;
+  return resV;
+}
+
+static void drainWasmAsyncJobs(JSRuntime* rt) {
+  JSWasmState* st = rt ? rt->wasmState : nullptr;
+  if (!st || !st->asyncQueue || !st->asyncQueue->hasReady.load(std::memory_order_acquire))
+    return;
+  std::vector<JSWasmState::AsyncDone> ready;
+  {
+    std::lock_guard<std::mutex> lk(st->asyncQueue->mu);
+    ready.swap(st->asyncQueue->completed);
+    st->asyncQueue->hasReady.store(false, std::memory_order_release);
+  }
+  for (auto& done : ready) {
+    st->asyncQueue->pendingCount.fetch_sub(1, std::memory_order_relaxed);
+    auto jit = st->pendingJobs.find(done.jobId);
+    if (jit == st->pendingJobs.end())
+      continue;
+    JSObject* p = jit->second.promiseObj;
+    JSVal impObj = jit->second.importObj;
+    bool isInst = jit->second.isInstantiate;
+    st->pendingJobs.erase(jit);
+
+    JSVal roots[2] = {fromPtr(TAG_OBJ, p), impObj};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    ErrFrame ef;
+    rt->pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      if (!done.ok || !done.mod)
+        wasmThrowCompileError(rt, done.err.empty() ? "Invalid WebAssembly module" : done.err);
+      JSObject* modObj = wasmWrapParsedModule(rt, std::move(done.mod));
+      JSVal res = isInst ? wasmInstantiateParsedModuleResult(rt, modObj, roots[1]) : fromPtr(TAG_OBJ, modObj);
+      rt->errTop = ef.prev;
+      rt->resolvePromise(p, res);
+    } else {
+      rt->errTop = ef.prev;
+      rt->rejectPromise(p, rt->thrownVal);
+    }
+    rt->gcTop = gf.prev;
+  }
+}
+
+static inline bool wasmHasReadyAsync(const JSRuntime* rt) {
+  const JSWasmState* st = rt ? rt->wasmState : nullptr;
+  return st && st->asyncQueue && st->asyncQueue->hasReady.load(std::memory_order_acquire);
+}
+
+static inline bool wasmHasPendingAsync(const JSRuntime* rt) {
+  const JSWasmState* st = rt ? rt->wasmState : nullptr;
+  return st && st->asyncQueue &&
+         (st->asyncQueue->pendingCount.load(std::memory_order_acquire) > 0 ||
+          st->asyncQueue->hasReady.load(std::memory_order_acquire));
+}
+
+static bool wasmTryScheduleAsyncCompile(JSRuntime* rt, JSObject* outP, const uint8_t* ptr, size_t len,
+                                        bool isInstantiate, JSVal importObj) {
+  if (!rt->hostScheduleAsync || len < rt->wasmAsyncMinBytes)
+    return false;
+  JSWasmState* st = rt->wasmState;
+  if (!st->asyncQueue)
+    st->asyncQueue = std::make_shared<JSWasmState::AsyncQueue>();
+  std::vector<uint8_t> bytes;
+  if (ptr && len > 0)
+    bytes.assign(ptr, ptr + len);
+  uint64_t jobId = st->nextJobId++;
+  st->pendingJobs[jobId] = JSWasmState::PendingJob{outP, importObj, isInstantiate};
+  st->asyncQueue->pendingCount.fetch_add(1, std::memory_order_relaxed);
+  auto queue = st->asyncQueue;
+  rt->hostScheduleAsync(
+      [queue = std::move(queue), jobId, bytes = std::move(bytes)]() mutable {
+        auto mod = std::make_shared<rivr_wasm::Module>();
+        std::string err;
+        bool ok = rivr_wasm::parseModule(bytes.data(), bytes.size(), *mod, &err);
+        std::lock_guard<std::mutex> lk(queue->mu);
+        if (queue->alive) {
+          queue->completed.push_back(JSWasmState::AsyncDone{jobId, ok, ok ? std::move(mod) : nullptr, std::move(err)});
+          queue->hasReady.store(true, std::memory_order_release);
+        }
+      },
+      rt->hostScheduleAsyncData);
+  return true;
+}
+
 static JSVal natWasmCompile(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* p = rt->newPromise();
   JSVal roots[2] = {fromPtr(TAG_OBJ, p), n > 0 ? a[0] : JS_UNDEF};
@@ -1341,9 +1648,13 @@ static JSVal natWasmCompile(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     size_t len = 0;
     if (n < 1 || !wasmExtractBufferSource(roots[1], ptr, len))
       rt->throwTypeError("WebAssembly.compile(): argument must be a BufferSource");
-    JSObject* modObj = wasmCompileModuleBytes(rt, ptr, len);
-    rt->errTop = ef.prev;
-    rt->resolvePromise(p, fromPtr(TAG_OBJ, modObj));
+    if (wasmTryScheduleAsyncCompile(rt, p, ptr, len, false, JS_UNDEF)) {
+      rt->errTop = ef.prev;
+    } else {
+      JSObject* modObj = wasmCompileModuleBytes(rt, ptr, len);
+      rt->errTop = ef.prev;
+      rt->resolvePromise(p, fromPtr(TAG_OBJ, modObj));
+    }
   } else {
     rt->errTop = ef.prev;
     rt->rejectPromise(p, rt->thrownVal);
@@ -1359,19 +1670,12 @@ static JSVal wasmInstantiateIntoResult(JSRuntime* rt, JSVal firstArg, JSVal impo
   size_t len = 0;
   if (!wasmExtractBufferSource(firstArg, ptr, len))
     rt->throwTypeError("WebAssembly.instantiate(): first argument must be a BufferSource or WebAssembly.Module");
-  JSVal roots[3] = {importObj, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 3};
+  JSVal roots[2] = {importObj, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   JSObject* modObj = wasmCompileModuleBytes(rt, ptr, len);
   roots[1] = fromPtr(TAG_OBJ, modObj);
-  JSObject* instObj = wasmInstantiateModule(rt, modObj, roots[0]);
-  roots[2] = fromPtr(TAG_OBJ, instObj);
-  JSObject* res = rt->newObject(0, rt->objProto);
-  JSVal resV = fromPtr(TAG_OBJ, res);
-  GcFrame gf2{rt->gcTop, &resV, 1};
-  rt->gcTop = &gf2;
-  rt->setObjProp(res, rt->internProp("module"), roots[1]);
-  rt->setObjProp(res, rt->internProp("instance"), roots[2]);
+  JSVal resV = wasmInstantiateParsedModuleResult(rt, modObj, roots[0]);
   rt->gcTop = gf.prev;
   return resV;
 }
@@ -1384,9 +1688,16 @@ static JSVal natWasmInstantiate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal res = wasmInstantiateIntoResult(rt, roots[1], roots[2]);
-    rt->errTop = ef.prev;
-    rt->resolvePromise(p, res);
+    const uint8_t* ptr = nullptr;
+    size_t len = 0;
+    if (!asNativeVal<JSWasmModule, NK_WASM_MODULE>(roots[1]) && wasmExtractBufferSource(roots[1], ptr, len) &&
+        wasmTryScheduleAsyncCompile(rt, p, ptr, len, true, roots[2])) {
+      rt->errTop = ef.prev;
+    } else {
+      JSVal res = wasmInstantiateIntoResult(rt, roots[1], roots[2]);
+      rt->errTop = ef.prev;
+      rt->resolvePromise(p, res);
+    }
   } else {
     rt->errTop = ef.prev;
     rt->rejectPromise(p, rt->thrownVal);
@@ -1421,10 +1732,14 @@ static void wasmFinishStreamingBytes(JSRuntime* rt, JSObject* outP, JSVal bytesV
     size_t len = 0;
     if (!wasmExtractBufferSource(roots[1], ptr, len))
       rt->throwTypeError("WebAssembly streaming: expected BufferSource from Response.arrayBuffer()");
-    JSVal res = isInstantiate ? wasmInstantiateIntoResult(rt, roots[1], roots[2])
-                              : fromPtr(TAG_OBJ, wasmCompileModuleBytes(rt, ptr, len));
-    rt->errTop = ef.prev;
-    rt->resolvePromise(outP, res);
+    if (wasmTryScheduleAsyncCompile(rt, outP, ptr, len, isInstantiate, roots[2])) {
+      rt->errTop = ef.prev;
+    } else {
+      JSVal res = isInstantiate ? wasmInstantiateIntoResult(rt, roots[1], roots[2])
+                                : fromPtr(TAG_OBJ, wasmCompileModuleBytes(rt, ptr, len));
+      rt->errTop = ef.prev;
+      rt->resolvePromise(outP, res);
+    }
   } else {
     rt->errTop = ef.prev;
     rt->rejectPromise(outP, rt->thrownVal);
