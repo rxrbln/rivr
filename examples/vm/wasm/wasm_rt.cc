@@ -20,6 +20,11 @@
 #define RIVR_WASM_HAS_MMAP 1
 #endif
 
+#if defined(__linux__) && UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
+#include <csignal>
+#define RIVR_WASM_HAS_GUARD_MEM 1
+#endif
+
 namespace rivr_wasm {
 
 // ============================================================================
@@ -51,10 +56,99 @@ namespace {
 struct TrapFrame {
   jmp_buf env;
   TrapFrame* prev = nullptr;
+  WasmCtx* activeCtx = nullptr;
+  uintptr_t guardBase = 0;
+  uintptr_t guardEnd = 0;
 };
 
 thread_local TrapFrame* gTrapFrame = nullptr;
 thread_local ExnFrame* gExnFrame = nullptr;
+
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+struct GuardRegion {
+  uintptr_t base = 0;
+  uintptr_t end = 0;
+  std::atomic<bool> active{true};
+  GuardRegion* next = nullptr;
+};
+
+std::atomic<GuardRegion*> gGuardRegions{nullptr};
+std::once_flag gSigsegvOnce;
+struct sigaction gPrevSigsegv{};
+
+void registerGuardRegion(uintptr_t base, size_t len) {
+  // Reuse an inactive slot if available so repeated Memory create/destroy stays O(live).
+  for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next) {
+    bool expected = false;
+    if (!r->active.load(std::memory_order_relaxed) && r->active.compare_exchange_strong(expected, true)) {
+      r->base = base;
+      r->end = base + len;
+      return;
+    }
+  }
+  auto* r = new GuardRegion{base, base + len, true, nullptr};
+  GuardRegion* head = gGuardRegions.load(std::memory_order_relaxed);
+  do {
+    r->next = head;
+  } while (!gGuardRegions.compare_exchange_weak(head, r, std::memory_order_release, std::memory_order_relaxed));
+}
+
+void unregisterGuardRegion(uintptr_t base) {
+  for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next) {
+    if (r->active.load(std::memory_order_relaxed) && r->base == base) {
+      r->base = 0;
+      r->end = 0;
+      r->active.store(false, std::memory_order_release);
+      return;
+    }
+  }
+}
+
+void wasmSigsegvHandler(int sig, siginfo_t* si, void* uctx) {
+  (void)uctx;
+  TrapFrame* tf = gTrapFrame;
+  if (tf && tf->activeCtx && si) {
+    uintptr_t fault = reinterpret_cast<uintptr_t>(si->si_addr);
+    bool inGuard = (tf->guardBase < tf->guardEnd && fault >= tf->guardBase && fault < tf->guardEnd);
+    if (!inGuard) {
+      for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next) {
+        if (r->active.load(std::memory_order_relaxed) && fault >= r->base && fault < r->end) {
+          inGuard = true;
+          break;
+        }
+      }
+    }
+    if (inGuard) {
+      tf->activeCtx->trap = TRAP_OOB_MEM;
+      longjmp(tf->env, TRAP_OOB_MEM);
+    }
+  }
+  sigaction(SIGSEGV, &gPrevSigsegv, nullptr);
+  raise(sig);
+}
+
+void ensureSigsegvHandler() {
+  std::call_once(gSigsegvOnce, [] {
+    struct sigaction sa{};
+    sa.sa_sigaction = wasmSigsegvHandler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGSEGV, &sa, &gPrevSigsegv);
+  });
+}
+#endif
+
+inline void setupTrapFrame(TrapFrame& frame, WasmCtx* ctx, const std::vector<std::shared_ptr<Memory>>& mems) {
+  frame.prev = gTrapFrame;
+  frame.activeCtx = ctx;
+  if (!mems.empty() && mems[0] && mems[0]->isGuarded()) {
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+    ensureSigsegvHandler();
+#endif
+    frame.guardBase = reinterpret_cast<uintptr_t>(mems[0]->data());
+    frame.guardEnd = frame.guardBase + mems[0]->reservedBytes();
+  }
+}
 
 // Helper for reading extended constant expressions in Instance::evalConstExpr.
 struct ConstReader {
@@ -148,9 +242,13 @@ struct Memory::WaitState {
 Memory::Memory() = default;
 
 Memory::~Memory() {
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+  if (_guarded && _base)
+    unregisterGuardRegion(reinterpret_cast<uintptr_t>(_base));
+#endif
   if (_base) {
 #ifdef RIVR_WASM_HAS_MMAP
-    if (_shared && _reservedBytes > 0)
+    if (_reservedBytes > 0)
       munmap(_base, _reservedBytes);
     else
       std::free(_base);
@@ -159,14 +257,19 @@ Memory::~Memory() {
 #endif
     _base = nullptr;
     _reservedBytes = 0;
+    _guarded = false;
   }
 }
 
 bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool shared, bool is64) {
   std::lock_guard<std::mutex> lk(_mu);
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+  if (_guarded && _base)
+    unregisterGuardRegion(reinterpret_cast<uintptr_t>(_base));
+#endif
   if (_base) {
 #ifdef RIVR_WASM_HAS_MMAP
-    if (_shared && _reservedBytes > 0)
+    if (_reservedBytes > 0)
       munmap(_base, _reservedBytes);
     else
       std::free(_base);
@@ -175,6 +278,7 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
 #endif
     _base = nullptr;
     _reservedBytes = 0;
+    _guarded = false;
   }
 
   uint64_t cap = is64 ? MAX_PAGES_64 : MAX_PAGES;
@@ -188,9 +292,33 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
   _hasMax = hasMax;
   _shared = shared;
   _is64 = is64;
+  _guarded = false;
+
+  if (shared)
+    _waiters = std::make_unique<WaitState>();
+  else
+    _waiters.reset();
+
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+  if (!is64) {
+    void* p = mmap(nullptr, GUARD_RESERVE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED) {
+      if (initialPages > 0 && mprotect(p, (size_t)initialPages * PAGE_SIZE, PROT_READ | PROT_WRITE) != 0) {
+        munmap(p, GUARD_RESERVE);
+        return false;
+      }
+      _base = static_cast<uint8_t*>(p);
+      _reservedBytes = GUARD_RESERVE;
+      _guarded = true;
+      ensureSigsegvHandler();
+      registerGuardRegion(reinterpret_cast<uintptr_t>(_base), GUARD_RESERVE);
+      _pages.store(initialPages, std::memory_order_release);
+      return true;
+    }
+  }
+#endif
 
   if (shared) {
-    _waiters = std::make_unique<WaitState>();
     size_t reserveBytes = (size_t)_maxPages * PAGE_SIZE;
     if (reserveBytes > 0) {
 #ifdef RIVR_WASM_HAS_MMAP
@@ -207,7 +335,6 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
     }
     _pages.store(initialPages, std::memory_order_release);
   } else {
-    _waiters.reset();
     if (initialPages > 0) {
       _base = static_cast<uint8_t*>(std::calloc((size_t)initialPages, PAGE_SIZE));
       if (!_base)
@@ -236,7 +363,15 @@ int64_t Memory::grow(uint64_t delta) {
 
     uint64_t nextPages = prevPages + delta;
     newBytes = (size_t)nextPages * PAGE_SIZE;
-    if (_shared) {
+    if (_guarded) {
+#ifdef RIVR_WASM_HAS_GUARD_MEM
+      if (mprotect(_base + (size_t)prevPages * PAGE_SIZE, (size_t)delta * PAGE_SIZE, PROT_READ | PROT_WRITE) != 0)
+        return -1;
+      _pages.store(nextPages, std::memory_order_release);
+#else
+      return -1;
+#endif
+    } else if (_shared) {
       // Shared memory reserves maxPages upfront so _base never relocates.
       _pages.store(nextPages, std::memory_order_release);
     } else {
@@ -586,10 +721,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     return fail("null wasm module");
 
   _mod = std::move(mod);
-  _compiled = std::make_shared<CompiledModule>();
-  std::string compErr;
-  if (!compileModule(*_mod, *_compiled, verifyIR, compErr))
-    return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
+  _compiled.reset();
 
   _mems.clear();
   _tables.clear();
@@ -684,6 +816,13 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     _mems.push_back(std::move(m));
   }
 
+  // 2b. Compile module (using guard-page elision when memory 0 is guarded).
+  bool guardMem0 = (!_mems.empty() && _mems[0] && _mems[0]->isGuarded());
+  _compiled = std::make_shared<CompiledModule>();
+  std::string compErr;
+  if (!compileModule(*_mod, *_compiled, verifyIR, compErr, guardMem0))
+    return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
+
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
   static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;
   for (const TableDef& td : _mod->tables) {
@@ -717,6 +856,9 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     FuncType ft = tidx < _mod->types.size() ? _mod->types[tidx] : FuncType{};
     _tags.push_back(std::make_shared<Tag>(std::move(ft)));
   }
+
+  // Sync context before active element segments expose ownerCtx = &_ctx in imported tables.
+  syncCtx();
 
   // 5. Evaluate element segments and apply active ones.
   _elemDropped.assign(_mod->elems.size(), false);
@@ -848,7 +990,7 @@ void Instance::syncCtx() {
 
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes) {
   TrapFrame frame;
-  frame.prev = gTrapFrame;
+  setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -862,6 +1004,114 @@ void Instance::syncCtx() {
   gExnFrame = savedExn;
   gTrapFrame = frame.prev;
   return 0;
+}
+
+[[gnu::noinline]] bool Instance::callFastI32_1(void* fn, int32_t a0, int32_t& out, std::string* outError) {
+  if (!fn) {
+    if (outError)
+      *outError = "invalid wasm function pointer";
+    return false;
+  }
+  syncCtx();
+  TrapFrame frame;
+  setupTrapFrame(frame, &_ctx, _mems);
+  gTrapFrame = &frame;
+  ExnFrame* volatile savedExn = gExnFrame;
+  gExnFrame = nullptr;
+  int code = setjmp(frame.env);
+  if (code != 0) {
+    gExnFrame = savedExn;
+    gTrapFrame = frame.prev;
+    if (outError)
+      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+    return false;
+  }
+  int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t)>(fn)(&_ctx, a0);
+  gExnFrame = savedExn;
+  gTrapFrame = frame.prev;
+  out = res;
+  return true;
+}
+
+[[gnu::noinline]] bool Instance::callFastI32_2(void* fn, int32_t a0, int32_t a1, int32_t& out, std::string* outError) {
+  if (!fn) {
+    if (outError)
+      *outError = "invalid wasm function pointer";
+    return false;
+  }
+  syncCtx();
+  TrapFrame frame;
+  setupTrapFrame(frame, &_ctx, _mems);
+  gTrapFrame = &frame;
+  ExnFrame* volatile savedExn = gExnFrame;
+  gExnFrame = nullptr;
+  int code = setjmp(frame.env);
+  if (code != 0) {
+    gExnFrame = savedExn;
+    gTrapFrame = frame.prev;
+    if (outError)
+      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+    return false;
+  }
+  int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t, int32_t)>(fn)(&_ctx, a0, a1);
+  gExnFrame = savedExn;
+  gTrapFrame = frame.prev;
+  out = res;
+  return true;
+}
+
+[[gnu::noinline]] bool Instance::callFastF64_1(void* fn, double a0, double& out, std::string* outError) {
+  if (!fn) {
+    if (outError)
+      *outError = "invalid wasm function pointer";
+    return false;
+  }
+  syncCtx();
+  TrapFrame frame;
+  setupTrapFrame(frame, &_ctx, _mems);
+  gTrapFrame = &frame;
+  ExnFrame* volatile savedExn = gExnFrame;
+  gExnFrame = nullptr;
+  int code = setjmp(frame.env);
+  if (code != 0) {
+    gExnFrame = savedExn;
+    gTrapFrame = frame.prev;
+    if (outError)
+      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+    return false;
+  }
+  double res = reinterpret_cast<double (*)(WasmCtx*, double)>(fn)(&_ctx, a0);
+  gExnFrame = savedExn;
+  gTrapFrame = frame.prev;
+  out = res;
+  return true;
+}
+
+[[gnu::noinline]] bool Instance::callFastF64_2(void* fn, double a0, double a1, double& out, std::string* outError) {
+  if (!fn) {
+    if (outError)
+      *outError = "invalid wasm function pointer";
+    return false;
+  }
+  syncCtx();
+  TrapFrame frame;
+  setupTrapFrame(frame, &_ctx, _mems);
+  gTrapFrame = &frame;
+  ExnFrame* volatile savedExn = gExnFrame;
+  gExnFrame = nullptr;
+  int code = setjmp(frame.env);
+  if (code != 0) {
+    gExnFrame = savedExn;
+    gTrapFrame = frame.prev;
+    if (outError)
+      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+    return false;
+  }
+  double res = reinterpret_cast<double (*)(WasmCtx*, double, double)>(fn)(&_ctx, a0, a1);
+  gExnFrame = savedExn;
+  gTrapFrame = frame.prev;
+  out = res;
+  return true;
 }
 
 bool Instance::call(const std::string& exportName, const std::vector<Val>& args, std::vector<Val>& results,

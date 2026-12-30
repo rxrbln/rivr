@@ -274,6 +274,7 @@ public:
   static constexpr size_t PAGE_SIZE = 65536;
   static constexpr uint64_t MAX_PAGES = 65536;
   static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);  // 1 TiB virtual cap
+  static constexpr size_t GUARD_RESERVE = (6ull << 30);   // 4 GiB + 2 GiB guard zone on 64-bit Linux
 
   Memory();
   ~Memory();
@@ -292,6 +293,8 @@ public:
   bool hasMax() const { return _hasMax; }
   bool isShared() const { return _shared; }
   bool is64() const { return _is64; }
+  bool isGuarded() const { return _guarded; }
+  size_t reservedBytes() const { return _reservedBytes; }
 
   using GrowCallback = std::function<void(uint8_t* newBase, size_t newBytes, bool shared)>;
   void addGrowCallback(GrowCallback cb);
@@ -310,6 +313,7 @@ private:
   bool _hasMax = false;
   bool _shared = false;
   bool _is64 = false;
+  bool _guarded = false;
   std::vector<GrowCallback> _callbacks;
   std::unique_ptr<WaitState> _waiters;
 };
@@ -472,7 +476,7 @@ struct CompiledModule {
   uint32_t maxResults = 0;
 };
 
-bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err);
+bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0 = false);
 
 using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>;
 
@@ -501,6 +505,20 @@ public:
             std::string* outError = nullptr);
   bool callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std::vector<Val>& results,
                      std::string* outError = nullptr);
+
+  // Zero-allocation trap-safe direct JIT call fast paths (used by jsjit -> wasmjit bridge).
+  void* directJitFn(uint32_t funcIdx) const {
+    return (_compiled && funcIdx < _compiled->jitFns.size()) ? _compiled->jitFns[funcIdx] : nullptr;
+  }
+  const FuncType* funcTypeOf(uint32_t funcIdx) const {
+    if (!_compiled || funcIdx >= _compiled->funcTypeIds.size())
+      return nullptr;
+    return &_mod->types[_compiled->funcTypeIds[funcIdx]];
+  }
+  bool callFastI32_1(void* fn, int32_t a0, int32_t& out, std::string* outError = nullptr);
+  bool callFastI32_2(void* fn, int32_t a0, int32_t a1, int32_t& out, std::string* outError = nullptr);
+  bool callFastF64_1(void* fn, double a0, double& out, std::string* outError = nullptr);
+  bool callFastF64_2(void* fn, double a0, double a1, double& out, std::string* outError = nullptr);
 
   // Runtime helpers invoked by JIT-compiled code
   int64_t growMemory(uint32_t memIdx, uint64_t delta);

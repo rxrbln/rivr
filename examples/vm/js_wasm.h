@@ -82,6 +82,8 @@ struct JSWasmFunc {
   std::shared_ptr<rivr_wasm::Instance> inst;
   uint32_t funcIdx = 0;
   rivr_wasm::FuncType type;
+  void* directFn = nullptr;
+  uint8_t fastKind = 0;
 };
 
 static void destroyWasmState(JSWasmState* st) { delete st; }
@@ -922,6 +924,22 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
 
 // --- Exported Function Wrapper ---
 
+[[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowCallFailure(JSRuntime* rt, rivr_wasm::Instance* inst,
+                                                                        const std::string& err) {
+  JSWasmState* st = rt->wasmState;
+  if (st->hasPendingHostErr) {
+    JSVal e = st->pendingHostErr;
+    st->hasPendingHostErr = false;
+    st->pendingHostErr = JS_UNDEF;
+    rt->throwVal(e);
+  }
+  if (auto ex = inst->lastException()) {
+    JSObject* exObj = wasmWrapException(rt, std::move(ex));
+    rt->throwVal(fromPtr(TAG_OBJ, exObj));
+  }
+  wasmThrowRuntimeError(rt, err.empty() ? "WebAssembly trap" : err);
+}
+
 static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSClosure* cl = rt->curNativeCl;
   if (!cl || cl->nupvals < 1 || !cl->upvals[0])
@@ -929,6 +947,47 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto* wf = asNativeVal<JSWasmFunc, NK_WASM_FUNC>(cl->upvals[0]->val);
   if (!wf || !wf->inst)
     wasmThrowRuntimeError(rt, "Invalid WebAssembly exported function");
+
+  if (wf->directFn && wf->fastKind != 0) {
+    std::string err;
+    switch (wf->fastKind) {
+    case 1: {
+      int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
+      int32_t res = 0;
+      if (wf->inst->callFastI32_1(wf->directFn, p0, res, &err))
+        return fromNum((double)res);
+      wasmThrowCallFailure(rt, wf->inst.get(), err);
+    }
+    case 2: {
+      int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
+      int32_t p1 = n > 1 ? vmToInt32(isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : 0;
+      int32_t res = 0;
+      if (wf->inst->callFastI32_2(wf->directFn, p0, p1, res, &err))
+        return fromNum((double)res);
+      wasmThrowCallFailure(rt, wf->inst.get(), err);
+    }
+    case 3: {
+      double p0 =
+          n > 0 ? (isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : std::numeric_limits<double>::quiet_NaN();
+      double res = 0.0;
+      if (wf->inst->callFastF64_1(wf->directFn, p0, res, &err))
+        return fromNum(res);
+      wasmThrowCallFailure(rt, wf->inst.get(), err);
+    }
+    case 4: {
+      double p0 =
+          n > 0 ? (isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : std::numeric_limits<double>::quiet_NaN();
+      double p1 =
+          n > 1 ? (isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : std::numeric_limits<double>::quiet_NaN();
+      double res = 0.0;
+      if (wf->inst->callFastF64_2(wf->directFn, p0, p1, res, &err))
+        return fromNum(res);
+      wasmThrowCallFailure(rt, wf->inst.get(), err);
+    }
+    default: break;
+    }
+  }
+
   if (wasmFuncTypeHasV128(wf->type))
     rt->throwTypeError("Cannot call WebAssembly function with v128 parameter or return type from JavaScript");
 
@@ -941,20 +1000,8 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::vector<rivr_wasm::Val> wRes;
   std::string err;
   bool ok = wf->inst->callFuncIndex(wf->funcIdx, wArgs, wRes, &err);
-  if (!ok) {
-    JSWasmState* st = rt->wasmState;
-    if (st->hasPendingHostErr) {
-      JSVal e = st->pendingHostErr;
-      st->hasPendingHostErr = false;
-      st->pendingHostErr = JS_UNDEF;
-      rt->throwVal(e);
-    }
-    if (auto ex = wf->inst->lastException()) {
-      JSObject* exObj = wasmWrapException(rt, std::move(ex));
-      rt->throwVal(fromPtr(TAG_OBJ, exObj));
-    }
-    wasmThrowRuntimeError(rt, err.empty() ? "WebAssembly trap" : err);
-  }
+  if (!ok)
+    wasmThrowCallFailure(rt, wf->inst.get(), err);
 
   if (wRes.empty())
     return JS_UNDEF;
@@ -999,12 +1046,30 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
     ft = mod->types[mod->funcs[funcIdx - mod->numImportedFuncs].typeIdx];
   }
 
+  void* directFn = wi->inst->directJitFn(funcIdx);
+  uint8_t fastKind = 0;
+  if (directFn && ft.results.size() == 1) {
+    if (ft.results[0] == rivr_wasm::ValType::I32) {
+      if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::I32)
+        fastKind = 1;
+      else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::I32 &&
+               ft.params[1] == rivr_wasm::ValType::I32)
+        fastKind = 2;
+    } else if (ft.results[0] == rivr_wasm::ValType::F64) {
+      if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::F64)
+        fastKind = 3;
+      else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::F64 &&
+               ft.params[1] == rivr_wasm::ValType::F64)
+        fastKind = 4;
+    }
+  }
+
   JSVal roots[2] = {fromPtr(TAG_OBJ, instObj), JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   JSObject* meta = rt->newObject(0, rt->objProto);
   roots[1] = fromPtr(TAG_OBJ, meta);
-  attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft});
+  attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, directFn, fastKind});
   JSClosure* cl = rt->newClosure(nullptr, natWasmExportedFunc, 1);
   cl->upvals[0] = rt->newUpval(roots[1]);
   cl->nativeLen = (int8_t)std::min<size_t>(ft.params.size(), 127);
@@ -1867,6 +1932,43 @@ static int runWasmJsTests(bool verifyIr) {
       check("async_cstream", sm instanceof WebAssembly.Module);
       const sr = await WebAssembly.instantiateStreaming(Promise.resolve(makeMockResp()));
       check("async_istream", sr.module instanceof WebAssembly.Module && sr.instance instanceof WebAssembly.Instance && sr.instance.exports.add(30, 12) === 42);
+
+      // 10. Direct JS->Wasm zero-allocation fast path (50,000-call loops + trap)
+      const F64 = 0x7c;
+      const fastBytes = mod([
+        sec(1, vec([
+          ftype([I32], [I32]),
+          ftype([I32, I32], [I32]),
+          ftype([F64], [F64]),
+          ftype([F64, F64], [F64]),
+        ])),
+        sec(3, vec([[0], [1], [2], [3], [1]])),
+        sec(7, vec([
+          [...str("incI32"), 0x00, 0],
+          [...str("addI32"), 0x00, 1],
+          [...str("negF64"), 0x00, 2],
+          [...str("addF64"), 0x00, 3],
+          [...str("divI32"), 0x00, 4],
+        ])),
+        sec(10, vec([
+          body([], [0x20, 0, 0x41, 1, 0x6a]),
+          body([], [0x20, 0, 0x20, 1, 0x6a]),
+          body([], [0x20, 0, 0x9a]),
+          body([], [0x20, 0, 0x20, 1, 0xa0]),
+          body([], [0x20, 0, 0x20, 1, 0x6d]),
+        ])),
+      ]);
+      const fastInst = new WebAssembly.Instance(new WebAssembly.Module(fastBytes));
+      const { incI32, addI32, negF64, addF64, divI32 } = fastInst.exports;
+      check("fast_i32_1", incI32(41) === 42);
+      check("fast_f64_1", negF64(3.5) === -3.5);
+      let s32 = 0;
+      for (let i = 0; i < 50000; i++) s32 = addI32(s32, 3);
+      check("fast_i32_50k", s32 === 150000);
+      let s64 = 0.0;
+      for (let i = 0; i < 50000; i++) s64 = addF64(s64, 0.5);
+      check("fast_f64_50k", s64 === 25000);
+      check("fast_trap", catches(() => divI32(10, 0), WebAssembly.RuntimeError));
 
       globalThis.wasmJsTestRes = fails.length === 0 ? "OK" : "FAIL:" + fails.join(",");
     })().catch((e) => {
