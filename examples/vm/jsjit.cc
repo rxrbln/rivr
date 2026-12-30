@@ -97,7 +97,7 @@ static constexpr u32 DICT_THRESHOLD = 32;
 static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536;
 static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS | ARR_RE_MATCH;
 static constexpr u32 kMaxDenseArr = 1u << 22;
-static constexpr size_t kMaxStrLen = 64u << 20;
+static constexpr size_t kMaxStrLen = 0x3FFFFFFFu;
 static inline bool isHeapVal(JSVal v) { return v >= TAG_OBJ || isBigIntPtr(v); }
 static inline bool isInt32Val(JSVal v) {
   if (v >= TAG_PRIM || v == 0x8000000000000000ULL)
@@ -4035,7 +4035,7 @@ struct JSRuntime {
   }
   JSTypedArray* newTypedArray(u32 k, u32 len) {
     u32 esz = taElemSize(k);
-    if ((uint64_t)len * esz > (256ULL << 20))
+    if ((uint64_t)len > (uint64_t)SIZE_MAX / (uint64_t)esz)
       throwRangeError("Invalid typed array length");
     allocSinceGC++;
     allocBytes += (size_t)len * esz;
@@ -11227,7 +11227,7 @@ static JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   double tr = std::trunc(d);
   if (s.empty() || tr == 0.0)
     return fromPtr(TAG_STR, rt->emptyStr);
-  if (tr * (double)s.size() > (double)(64u << 20))
+  if (tr * (double)s.size() > (double)kMaxStrLen)
     rt->throwRangeError("Invalid string length");
   int64_t cnt = (int64_t)tr;
   std::string out;
@@ -34114,8 +34114,6 @@ struct Parser {
 
   explicit Parser(std::string_view src, JSRuntime* r = nullptr) : lex(src), rt(r) {}
   Ast* mk(AstKind k) {
-    if (pool.size() >= 1800000)
-      err("Script too large");
     pool.emplace_back();
     Ast* n = &pool.back();
     n->kind = k;
