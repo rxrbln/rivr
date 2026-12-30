@@ -598,8 +598,16 @@ struct Inliner {
     // Interprocedural cold-exit promotion: redirect pure-reachable callee isDeopt exits
     // directly to the caller's call-site deopt block instead of merging cold fallbacks into cont.
     Block* callerDeopt = f->callDeoptOf(call);
-    if (callerDeopt && (!callerDeopt->isDeopt || !callerDeopt->insts.n || callerDeopt->insts[0]->op == Op::Phi || callerDeopt->succs.n != 0))
-      callerDeopt = nullptr;
+    if (callerDeopt) {
+      bool alive = false;
+      for (Block* fb : f->blocks)
+        if (fb == callerDeopt) {
+          alive = true;
+          break;
+        }
+      if (!alive || !callerDeopt->isDeopt || !callerDeopt->insts.n || callerDeopt->insts[0]->op == Op::Phi || callerDeopt->succs.n != 0)
+        callerDeopt = nullptr;
+    }
     Vec<u8> promoteDeopt;
     bool anyPromoted = false;
     if (callerDeopt) {
@@ -722,7 +730,7 @@ struct Inliner {
           return true;
         },
         [](Block*) { return true; }, wireInlined);
-      if (anyPromoted) {
+    if (anyPromoted) {
       for (u32 k = 1; k < g->blocks.n; k++)
         if (promoteDeopt[k])
           for (Block* p : g->blocks[k]->preds)

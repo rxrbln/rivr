@@ -2733,6 +2733,25 @@ bool Opt::simplifyInst(Inst* i) {
         }
       }
       break;
+    case Op::FLt:
+    case Op::FLe:
+    case Op::FEq:
+    case Op::FNe:
+      // Exact integer comparison through IToF: flt(itof(x), itof(y)) -> lts/ltu(x, y)
+      if (i->ty == IT_W && a->op == Op::IToF && b->op == Op::IToF &&
+          a->args.n == 1 && b->args.n == 1 && a->ty == b->ty && a->sign == b->sign &&
+          (a->ty == IT_F64 || a->ty == IT_F32) && a->args[0]->ty == IT_W && b->args[0]->ty == IT_W) {
+        u32 mb = a->ty == IT_F64 ? 53u : 24u;
+        if (bounds(a->args[0]).fits(mb, a->sign) && bounds(b->args[0]).fits(mb, b->sign)) {
+          Op nop = i->op == Op::FEq   ? Op::Eq
+                   : i->op == Op::FNe ? Op::Ne
+                   : i->op == Op::FLt ? (a->sign ? Op::LtS : Op::LtU)
+                                      : (a->sign ? Op::LeS : Op::LeU);
+          i->imm = 0;
+          return mutate2(i, nop, a->args[0], b->args[0]);
+        }
+      }
+      break;
     default: break;
     }
     return false;
@@ -2805,9 +2824,46 @@ bool Opt::simplifyInst(Inst* i) {
         (a->ty == IT_F64 || a->ty == IT_F32)) {
       u32 mb = a->ty == IT_F64 ? 53u : 24u;
       ValBounds vb = bounds(a->args[0]);
-      if (i->sign ? (vb.u <= mb) : (vb.s <= mb)) {
+      if (vb.fits(mb, i->sign)) {
         replace(i, a->args[0]);
         return true;
+      }
+    }
+    if (i->op == Op::FToI && a->op == Op::Phi && i->args.n == 1 && i->ty == IT_W &&
+        (a->ty == IT_F64 || a->ty == IT_F32) && a->bb && a->args.n >= 2) {
+      u32 mb = a->ty == IT_F64 ? 53u : 24u;
+      for (Inst* p : a->bb->insts) {
+        if (p->op != Op::Phi)
+          break;
+        if (p->dead || p->ty != IT_W || p->args.n != a->args.n)
+          continue;
+        bool match = true;
+        for (u32 k = 0; k < a->args.n && match; k++) {
+          Inst *fa = a->args[k], *ia = p->args[k];
+          if (fa->op == Op::IToF && fa->args.n == 1 && fa->ty == a->ty && fa->sign == i->sign &&
+              fa->args[0] == ia && bounds(ia).fits(mb, i->sign))
+            continue;
+          if (isC(fa) && isC(ia)) {
+            double dv = 0;
+            if (a->ty == IT_F64) {
+              u64 b64 = (u64)fa->imm;
+              memcpy(&dv, &b64, 8);
+            } else {
+              u32 b32 = (u32)fa->imm;
+              float fv = 0;
+              memcpy(&fv, &b32, 4);
+              dv = (double)fv;
+            }
+            i64 iv = ia->imm;
+            if (i->sign ? (bounds(ia).fitsS(mb) && (double)iv == dv) : (bounds(ia).fitsU(mb) && (double)(u64)iv == dv))
+              continue;
+          }
+          match = false;
+        }
+        if (match) {
+          replace(i, p);
+          return true;
+        }
       }
     }
     // ~(x - 1) -> -x
@@ -3452,6 +3508,8 @@ void Opt::foldBranch(Block* b) {
   } else if (isC(c)) {
     keep = c->imm ? t->tgt[0] : t->tgt[1];
     drop = c->imm ? t->tgt[1] : t->tgt[0];
+    if (drop->isDeopt && f->callDeopts.n)
+      return;
   } else {
     auto emptyTgt = [](Block* x, Block*& pred) -> Block* {
       for (u32 steps = 0; steps < 4; steps++) {

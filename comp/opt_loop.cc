@@ -181,13 +181,17 @@ RIVR_NOINLINE u32 Opt::inductionWidth(Inst* p) {
       continue;
     bool truth;
     Inst* c = edgeTest(p->bb, k, truth);
-    if (!c || !truth || (c->op != Op::LtU && c->op != Op::LtS))
+    bool isFlt = c && truth && c->op == Op::FLt && c->args[0]->op == Op::IToF && c->args[1]->op == Op::IToF &&
+                 c->args[0]->args.n == 1 && c->args[1]->args.n == 1 && c->args[0]->ty == c->args[1]->ty &&
+                 (c->args[0]->ty == IT_F64 || c->args[0]->ty == IT_F32) &&
+                 c->args[0]->args[0]->ty == IT_W && c->args[1]->args[0]->ty == IT_W;
+    if (!c || !truth || (c->op != Op::LtU && c->op != Op::LtS && !isFlt))
       continue;
-    Inst* v = peel(c->args[0]);
+    Inst* v = peel(isFlt ? c->args[0]->args[0] : c->args[0]);
     if (v != p && v != next && v != add)
       continue;
-    u32 cmp = c->imm ? (u32)c->imm : W;
-    Inst* limit = c->args[1];
+    u32 cmp = isFlt ? (c->args[0]->ty == IT_F64 ? 53u : 24u) : (c->imm ? (u32)c->imm : W);
+    Inst* limit = isFlt ? c->args[1]->args[0] : c->args[1];
     // A negative offset can only lower a nonnegative signed bound. In
     // an unsigned comparison the same subtraction can wrap above it.
     if (c->op == Op::LtS && limit->op == Op::Add && isC(limit->args[1]) && canonW(limit->args[1]->imm, cmp) < 0)
@@ -2523,7 +2527,9 @@ bool Opt::hoistInvariants(bool pureOnly) {
     }
     if (o == Op::LoadTrap || o == Op::StoreTrap)
       return true;
-    if (o == Op::Load || o == Op::Store)
+    if (o == Op::Load)
+      return !i->size || (!i->ptr && !deref(i->args[0], i->size));
+    if (o == Op::Store)
       return !i->size || !deref(i->args[0], i->size);
     return o == Op::VLoad || o == Op::VStore;
   };
@@ -2569,7 +2575,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
       Inst* ad = ld->args[0];
       if (!invAddr(ad))
         return false;
-      if (!deref(ad, ld->size) && !uncond)
+      if (!ld->ptr && !deref(ad, ld->size) && !uncond)
         return false;
       Inst* obj = addrObj(ad);
       for (Inst* cl : clobbers)
@@ -5652,7 +5658,7 @@ bool Opt::countedLoops() {
       u32 W = w32 ? 32 : M->wordBits;
       i64 s0 = (i64)((u64)i0->imm << (64 - W)) >> (64 - W);
       split = W >= M->wordBits && !(c->op == Op::LtU ? below(n, W - 1, W)
-                                                    : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
+                                                     : (isC(i0) && s0 >= -1 && s0 <= (i64)((1ull << (W - 1)) - 2)) || below(i0, W - 2, W));
     }
     if (split && T != H->preds[lk])
       continue;
