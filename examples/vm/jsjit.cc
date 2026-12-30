@@ -60072,7 +60072,7 @@ struct JitLower {
                 for (u32 k = 0; k < wantArgc; k++)
                   addArg(cW, wArgs[k]);
                 auto wasmI32ToValInt = [&](Block* blk, Inst* wv) -> Inst* {
-                  if constexpr (kIs64) {
+                  if constexpr (kVmIs64) {
                     Inst* s32 = f->emitEnd(blk, Op::SExt, IT_W, IRFunc::zeroLoc, wv);
                     s32->imm = 32;
                     return s32;
