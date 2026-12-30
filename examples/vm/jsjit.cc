@@ -921,6 +921,7 @@ struct ElemIC {
   bool sawSparse = false;
   bool sawNonInt = false;
   bool sawNonNum = false;
+  bool sawOob = false;
 };
 struct CallIC {
   u8 count = 0;
@@ -6345,6 +6346,8 @@ struct JSRuntime {
           }
           return arrGetAt(a, (u32)si);
         }
+        if (ic)
+          ic->sawOob = true;
         if (!arrProtoHasElem && !(a->flags & ARR_CUSTOM_PROTO))
           return JS_UNDEF;
         JSVal ap = arrProtoValFor(a);
@@ -6371,8 +6374,12 @@ struct JSRuntime {
           }
           return arrGetAt(a, (u32)i);
         }
+        if (ic)
+          ic->sawOob = true;
         if (!arrProtoHasElem && !(a->flags & ARR_CUSTOM_PROTO))
           return JS_UNDEF;
+      } else if (ic) {
+        ic->sawOob = true;
       }
       JSVal ap = arrProtoValFor(a);
       return isObjectLike(ap) ? getProtoValProp(ap, propKeyId(idxVal), objVal) : JS_UNDEF;
@@ -54793,7 +54800,7 @@ struct JitLower {
                   u32 cp = findBlockConsumer(jf, leader, pc);
                   if (cp < n) {
                     const BcInst& cb = code[cp];
-                    if ((cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_LT && cb.imm <= B_GE))) ||
+                    if ((cb.op == BcOp::BinOp && ((cb.imm >= B_SUB && cb.imm <= B_USHR) || (cb.imm >= B_EQ && cb.imm <= B_GE))) ||
                         (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT)) ||
                         cb.op == BcOp::Math || (cb.op == BcOp::StoreLocal && numLoc[cb.imm]))
                       retOwnNumF64 = true;
@@ -55557,6 +55564,17 @@ struct JitLower {
                 br(f, bF, bM);
               } else {
                 rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : IT_W, 8, false, TC_ARR_DATA);
+                bool useElemDeopt = !useHoistArr && !useDenseCache && !startDenseCache && !retHoistInt &&
+                                    !retHoistNumF64 && !retDenseNumF64 && !inlineHoleUndef && !eic->sawSparse &&
+                                    !eic->sawOob && canDeoptHere(vst.size(), &vidx);
+                if (useElemDeopt) {
+                  condBr(f, bF, binC(f, bF, Op::Ne, rF, (i64)JS_HOLE), bM, bS, 999);
+                  emitBailoutExit(bS, pc, vst.size(), &vidx, true);
+                  cur = bM;
+                  bbHoistField.clear();
+                  vst.back() = {rF, VK_ANY};
+                  return;
+                }
                 if (!useHoistArr && !useDenseCache && !startDenseCache && !retDenseNumF64) {
                   if (inlineHoleUndef && !retHoistNumF64) {
                     rF = sel(f, bF, binC(f, bF, Op::Eq, rF, (i64)JS_HOLE), kW(f, bF, (i64)JS_UNDEF), rF);
@@ -58654,6 +58672,17 @@ struct JitLower {
         }
       } else if (in.op == BcOp::GetProp || in.op == BcOp::SetProp) {
         const PropIC& pic = cur->propICs[in.imm];
+        if (in.op == BcOp::GetProp && pic.propId == propCall && pc > 0) {
+          const BcInst& prev = cur->code[pc - 1];
+          if (prev.op == BcOp::LoadGlobal && prev.imm < globals.size())
+            tryAdd(globals[prev.imm]);
+          else if (prev.op == BcOp::GetProp && pc >= 2 && cur->code[pc - 2].op == BcOp::LoadGlobal &&
+                   cur->code[pc - 2].imm < globals.size()) {
+            JSVal gv = globals[cur->code[pc - 2].imm];
+            if (isTag(gv, TAG_FUNC) && asPtr<JSClosure>(gv)->props)
+              tryAdd(getObjProp(asPtr<JSClosure>(gv)->props, cur->propICs[prev.imm].propId));
+          }
+        }
         if (!pic.mega)
           for (u8 i = 0; i < pic.count; i++)
             if (pic.entries[i].kind == PK_PROTO || pic.entries[i].kind == PK_GETTER || pic.entries[i].kind == PK_SETTER)
