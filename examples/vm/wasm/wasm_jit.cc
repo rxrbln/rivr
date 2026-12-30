@@ -837,13 +837,16 @@ struct WasmCompiler {
       storeToSlot(f, cur, sl, a, lt, hasTryTable);
     }
 
-    // Stack overflow guard: compare local slot address against ctx->stackLimit (when non-zero)
+    // Stack overflow guard: unsigned spPtr < stackLimit is automatically false when stackLimit == 0.
     u32 guardSlot = addSlot(f, 8);
     Inst* spPtr = slotAddr(f, cur, guardSlot);
     Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8, IT_W, false, false, TC_WASM_CTX);
-    Inst* hasLim = emit(f, cur, Op::Ne, IT_W, stackLim, cnst(f, cur, 0));
-    Inst* belowLim = emit(f, cur, Op::LtU, IT_W, spPtr, stackLim);
-    emitCondTrap(f, cur, ctx, emit(f, cur, Op::And, IT_W, hasLim, belowLim), TRAP_STACK_OVERFLOW);
+    emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, spPtr, stackLim), TRAP_STACK_OVERFLOW);
+
+    // Pre-allocate declared local slots; self-tail-call (return_call self) jumps straight to selfTailHdr.
+    Block* selfTailHdr = newBlk(f);
+    br(f, cur, selfTailHdr);
+    cur = selfTailHdr;
     for (uint32_t i = 0; i < fb.locals.size(); i++) {
       ValType lt = fb.locals[i];
       localTypes.push_back(lt);
@@ -1632,6 +1635,21 @@ struct WasmCompiler {
           return false;
         }
         const FuncType& cft = mod.types[funcTypeIds[fidx]];
+        if (fidx == numImportedFuncs + defIdx) {
+          // Direct self-tail-call: store updated params into local slots and loop back to selfTailHdr.
+          std::vector<Inst*> rawArgs(ft.params.size());
+          for (size_t k = ft.params.size(); k-- > 0;)
+            rawArgs[k] = pop().first;
+          emitPopAllExnFrames(cur);
+          for (size_t k = 0; k < ft.params.size(); k++) {
+            Inst* v = ft.params[k] == ValType::I32 ? zext32(f, cur, rawArgs[k]) : rawArgs[k];
+            storeToSlot(f, cur, localSlots[k], v, ft.params[k], hasTryTable);
+          }
+          br(f, cur, selfTailHdr);
+          cstack.back().unreachable = true;
+          cur = nullptr;
+          break;
+        }
         std::vector<Inst*> args(cft.params.size());
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
