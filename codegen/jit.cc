@@ -1078,28 +1078,38 @@ const TrapSite* JitImage::lookupTrap(const Obj& o, const void* pc) const {
   return lo < o.trapTable.n && o.trapTable[lo].faultOff == off ? &o.trapTable[lo] : nullptr;
 }
 
-bool JitImage::patchGot(const char* name, void* newAddr) {
-  if (!name)
+bool JitImage::patchGotSym(Sym sym, void* newAddr) {
+  if (!extGot.n)
     return false;
-  std::string_view sv(name);
   bool any = false;
   for (const auto& e : extGot)
-    if (sv == S(e.first)) {
+    if (e.first == sym) {
       memcpy((void*)(uintptr_t)e.second, &newAddr, sizeof(void*));
       any = true;
     }
   return any;
 }
 
-bool JitImage::patchCall(const char* name, void* newAddr) {
-  if (!name || !newAddr)
+bool JitImage::patchCallSym(Sym sym, void* newAddr) {
+  if (!newAddr)
     return false;
-  bool any = patchGot(name, newAddr);
-  std::string_view sv(name);
+  bool any = patchGotSym(sym, newAddr);
   for (const auto& e : extRel32)
-    if (sv == S(e.first))
+    if (e.first == sym)
       any |= jitPatchRel32((void*)(uintptr_t)e.second, newAddr);
   return any;
+}
+
+bool JitImage::patchGot(const char* name, void* newAddr) {
+  if (!name || !extGot.n)
+    return false;
+  return patchGotSym(strtab.intern(name), newAddr);
+}
+
+bool JitImage::patchCall(const char* name, void* newAddr) {
+  if (!name || !newAddr || (!extGot.n && !extRel32.n))
+    return false;
+  return patchCallSym(strtab.intern(name), newAddr);
 }
 
 bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {

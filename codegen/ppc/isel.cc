@@ -249,6 +249,16 @@ struct Sel : ISel {
         }
       }
     }
+    if (!w32)
+      for (Inst* i : b->insts) {
+        Inst* hx = nullptr;
+        u32 hsh = 0, htag = 0;
+        if (!i->dead && highTagShift(i, hx, hsh, htag)) {
+          Inst* ha = isC(i->args[0]) ? i->args[1] : i->args[0];
+          if (!folded[ha->id])
+            folded[ha->id] = F_TAG;
+        }
+      }
   }
 
   // POWER8 moves between the register files, else they go through memory
@@ -437,6 +447,68 @@ struct Sel : ISel {
     return t;
   }
 
+  // ((x & mask) == tag) / != tag where mask = ~((1ULL << k) - 1), k in [33, 63],
+  // (tag & ~mask) == 0, and (tag >> k) fits in u16 -> srdi + cmplwi
+  bool highTagShift(Inst* c, Inst*& x, u32& sh, u32& tag) const {
+    if (w32 || (c->op != ::Op::Eq && c->op != ::Op::Ne) || c->imm == 32)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isC(b) || !b->imm || a->op != ::Op::And || a->ty != IT_W || a->bb != c->bb || realUsers(a) != 1)
+      return false;
+    Inst *ax = a->args[0], *am = a->args[1];
+    if (isC(ax))
+      std::swap(ax, am);
+    if (!isC(am) || isC(ax))
+      return false;
+    u64 m = (u64)am->imm, tv = (u64)b->imm;
+    if (!m || (tv & ~m))
+      return false;
+    u32 k = (u32)__builtin_ctzll(m);
+    if (k < 33 || k > 63 || m != (~0ull << k))
+      return false;
+    u64 hi = tv >> k;
+    if (hi > 0xffffull)
+      return false;
+    x = ax;
+    sh = k;
+    tag = (u32)hi;
+    return true;
+  }
+  // ordered compare against a 64-bit constant with low s zeros (< / >=) or
+  // ones (<= / >) whose high bits fit in 16 bits -> srdi/sradi + cmplwi/cmpdi
+  bool highImmCmp(Inst* c, bool uns, bool swapped, u64 k, u32& sh, i64& imm) const {
+    if (w32 || c->imm == 32 || c->op < ::Op::LtS || c->op > ::Op::LeU)
+      return false;
+    if (uns ? fitsU16((i64)k) : fits16((i64)k))
+      return false;
+    bool lowZero = (c->op == ::Op::LtS || c->op == ::Op::LtU) != swapped;
+    u64 bits = lowZero ? k : ~k;
+    if (!bits)
+      return false;
+    u32 tz = (u32)__builtin_ctzll(bits);
+    u32 s = tz >= 48 ? 48 : tz;
+    if (uns) {
+      if (s < 32)
+        return false;
+      u64 hi = k >> s;
+      if (hi > 0xffffull)
+        return false;
+      sh = s;
+      imm = (i64)hi;
+      return true;
+    }
+    if (s < 33)
+      return false;
+    i64 hi = (i64)k >> s;
+    if (!fits16(hi))
+      return false;
+    sh = s;
+    imm = hi;
+    return true;
+  }
+
   // compare into cr0, signed or unsigned
   // compare c's operands as words, or as words of 32 bits for imm 32
   // a constant first swaps the operands: lt and gt trade places in bit
@@ -446,12 +518,32 @@ struct Sel : ISel {
       *bit = cc;
       return;
     }
+    Inst* hx = nullptr;
+    u32 hsh = 0, htag = 0;
+    if (highTagShift(c, hx, hsh, htag)) {
+      Inst* ha = isC(c->args[0]) ? c->args[1] : c->args[0];
+      if (folded[ha->id] == F_TAG) {
+        u32 t = newV();
+        putI(SRDI, t, reg(hx), hsh);
+        MInst m;
+        m.op = CMPLWI;
+        m.r[0] = t;
+        m.nu = 1;
+        m.imm = htag;
+        put(m);
+        if (bit)
+          flagsSet(c, (u8)*bit);
+        return;
+      }
+    }
     Inst *a = c->args[0], *b = c->args[1];
     bool w = w32 || c->imm == 32;
+    bool swapped = false;
     if (bit && isC(a) && !isC(b)) {
       std::swap(a, b);
       *bit = *bit == CR_LT ? (u32)CR_GT : *bit == CR_GT ? (u32)CR_LT
                                                         : *bit;
+      swapped = true;
     }
     u32 ra = reg(a);
     if (bit && signTestLoad(a)) {
@@ -461,6 +553,20 @@ struct Sel : ISel {
       return;
     }
     if (isK0(b) && recorded(ra)) {
+      if (bit)
+        flagsSet(c, (u8)*bit);
+      return;
+    }
+    i64 himm = 0;
+    if (!w && isC(b) && !isC(a) && highImmCmp(c, uns, swapped, (u64)b->imm, hsh, himm)) {
+      u32 t = newV();
+      putI(uns ? SRDI : SRADI, t, ra, hsh);
+      MInst m;
+      m.op = uns ? CMPLWI : CMPDI;
+      m.r[0] = t;
+      m.nu = 1;
+      m.imm = himm;
+      put(m);
       if (bit)
         flagsSet(c, (u8)*bit);
       return;
@@ -1000,6 +1106,17 @@ struct Sel : ISel {
       return;
     }
     auto diff = [&]() -> u32 {
+      Inst* hx = nullptr;
+      u32 hsh = 0, htag = 0;
+      if (highTagShift(i, hx, hsh, htag)) {
+        Inst* ha = isC(i->args[0]) ? i->args[1] : i->args[0];
+        if (folded[ha->id] == F_TAG) {
+          u32 t = newV(), x = newV();
+          putI(SRDI, t, reg(hx), hsh);
+          putI(XORI, x, t, htag);
+          return x;
+        }
+      }
       if (isC(a) && !isC(b))
         std::swap(a, b);
       if (isC(b) && !b->imm)

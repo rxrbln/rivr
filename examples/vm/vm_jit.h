@@ -647,6 +647,7 @@ struct VmAsyncExport {
   std::string name;
   u64 target = 0;  // VM-defined handle (e.g. JSProto*, LuaProto*, JMethod*)
   u8 kind = 0;     // VM-defined entry kind (0=entry, 1=fast, 2=osr, ...)
+  u32 protoEpoch = 0;
   void* ptr = nullptr;
 };
 
@@ -680,8 +681,8 @@ struct VmAsyncJob {
     for (u32 i = 0; i < src.n; i++)
       addSym(src[i].name, src[i].addr);
   }
-  void addExport(const char* name, u64 target = 0, u8 kind = 0) {
-    exports.push_back(VmAsyncExport{name, target, kind, nullptr});
+  void addExport(const char* name, u64 target = 0, u8 kind = 0, u32 protoEpoch = 0) {
+    exports.push_back(VmAsyncExport{name, target, kind, protoEpoch, nullptr});
   }
 };
 

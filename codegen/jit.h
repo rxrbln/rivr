@@ -71,6 +71,8 @@ struct JitImage {
   void* lookup(const Obj& o, const char* name) const;
   const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
   const TrapSite* lookupTrap(const Obj& o, const void* pc) const;
+  bool patchGotSym(Sym sym, void* newAddr);
+  bool patchCallSym(Sym sym, void* newAddr);
   bool patchGot(const char* name, void* newAddr);
   bool patchCall(const char* name, void* newAddr);
 };
