@@ -64,7 +64,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         fail("duplicate successor");
       edge[s] = b;
     }
-    bool ended = false;
+    bool ended = false, left = false;
+    u32 behind = ~0u;  // the first instruction after the last branch to the only successor (one before it can be conditional)
     for (; i < B.insts.n; i++) {
       const MInst& m = B.insts[i];
       u32 n = m.nd + m.nu;
@@ -89,6 +90,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         continue;
       if (ended)
         fail("instruction after unconditional terminator");
+      if (left && behind == ~0u)
+        behind = i;
       if (m.op == OP_TABLE) {
         if (n || m.aux != b || m.sym >= f.blocks.n)
           fail("invalid jump table entry");
@@ -118,7 +121,7 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         if ((!m.nd || T.branchDef(m)) && edge[m.sym] != b && !isTable)
           fail("branch destination is not a successor");
         if (!m.nd && !m.nu && !m.pred && B.succs.n == 1 && !isTable)
-          ended = true;
+          left = true, behind = ~0u;
       }
       if (m.op == T.ri.tailCall && !m.pred)
         ended = true;
@@ -133,6 +136,10 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         reg(ops.up[k]);
       for (u32 k = 0; k < ops.dn; k++)
         reg(ops.dp[k]);
+    }
+    if (behind != ~0u) {
+      i = behind;
+      fail("instruction after unconditional terminator");
     }
   }
 }
