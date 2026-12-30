@@ -114,7 +114,7 @@ static inline bool isInt32Val(JSVal v) {
 }
 static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16;
 static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF = 64, STR_BUF_TAIL = 128;
-static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512;
+static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024;
 static constexpr u32 INLINE_SLOTS = 7;
 enum NativeKind : u8 {
   NK_NONE = 0,
@@ -1023,6 +1023,7 @@ struct ErrFrame {
   jmp_buf env;
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
+  JSClosure* savedNativeCl = nullptr;
   size_t savedVTop = 0;
   size_t savedCallDepth = 0;
   u32 savedRecDepth = 0, savedProtoDepth = 0, savedToStrDepth = 0;
@@ -1803,6 +1804,7 @@ struct JSRuntime {
   std::atomic<u64> asyncSubmitted{0};
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
+  std::vector<JSVal> jitPinnedRoots;
   u64 jitInvalidEpoch = 1;
   std::unique_ptr<Target> jitTarget;
 
@@ -2000,6 +2002,7 @@ struct JSRuntime {
   inline void pushErrFrame(ErrFrame& ef) {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
+    ef.savedNativeCl = curNativeCl;
     ef.savedVTop = vtop;
     ef.savedCallDepth = callStack.size();
     ef.savedRecDepth = callDepth;
@@ -2836,7 +2839,7 @@ struct JSRuntime {
                 if (!(cfl & GC_MARK)) {
                   ch->flags = cfl | GC_MARK;
                   ObjSlabPool::markChunk(ch);
-                  if (cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE)) {
+                  if (cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) {
                     gcMarkQ.push_back(ch);
                   } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & (GC_MARK | GC_PIN)), 0)) {
                     cpr->flags |= GC_MARK;
@@ -2888,8 +2891,9 @@ struct JSRuntime {
           markObj(c->superProto);
         markNonObjVal(c->superCtor);
         markNonObjVal(c->homeObj);
-        for (u32 i = 0; i < c->nupvals; i++)
-          markUpval(c->upvals[i]);
+        if (c->upvals)
+          for (u32 i = 0; i < c->nupvals; i++)
+            markUpval(c->upvals[i]);
       }
       while (uvH < gcUvQ.size()) {
         Upval* u = gcUvQ[uvH++];
@@ -3049,7 +3053,7 @@ struct JSRuntime {
       markObj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto,
                         genFnProto, asyncGenFnProto, intlNumProto, intlDtProto, intlColProto, intlPlurProto,
-                        intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto,
+                        intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, asyncIterProto,
                         genProto, asyncGenProto, symProto, bigIntProto, weakMapProto, weakSetProto, weakRefProto,
                         finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto,
                         refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
@@ -3057,6 +3061,13 @@ struct JSRuntime {
                         customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto,
                         dateProto, urlProto, urlParamsProto, textEncoderProto, textDecoderProto, requireCacheObj})
       markObj(o);
+    markStr(strArguments);
+    for (JSArray* ja : joinActive)
+      markArr(ja);
+    for (JSVal jv : jsonVisited)
+      markVal(jv);
+    for (JSVal jpr : jitPinnedRoots)
+      markVal(jpr);
     for (JSClosure* c : {arrayCtor, taCtor, f64Ctor, i32Ctor, u8Ctor, u8cCtor, f32Ctor, u32Ctor, i16Ctor, u16Ctor, i8Ctor, bi64Ctor,
                          bu64Ctor, f16Ctor, bufferCtor, objectCtor, stringCtor, numberCtor, boolCtor, errorCtor, typeErrorCtor,
                          rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor, evalErrorCtor, aggErrorCtor, suppressedErrorCtor,
@@ -3073,11 +3084,17 @@ struct JSRuntime {
         markObj(aw.promiseObj);
     for (const auto& oi : openIters)
       markVal(oi.iter);
-    for (JSVal v : {pendingNewTarget, mathVal, intlVal, evalFnVal, globalThisVal, throwTypeErrorFn, atomicsVal, jsonVal, consoleVal, perfVal, dateVal,
+    for (JSVal v : {pendingNewTarget, alsContext, mathVal, intlVal, evalFnVal, globalThisVal, throwTypeErrorFn, atomicsVal, jsonVal, consoleVal, perfVal, dateVal,
                     processVal, processEnvVal, scriptArgsVal, reflectVal, requireVal, moduleVal, exportsVal, fsModVal,
                     fsPromisesModVal, pathModVal, eventsModVal, cryptoModVal, bufferModVal, urlModVal, utilModVal,
                     osModVal, zlibModVal, cpModVal, streamModVal, netModVal, httpModVal, webStreamsVal, webFetchVal,
-                    tcpNativeVal, ioTickFn, thrownVal})
+                    tcpNativeVal, ioTickFn, thrownVal,
+                    fnArrPush, fnArrPop, fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode,
+                    fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest, fnFnApply, fnFnCall, fnParseInt,
+                    fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
+                    fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE,
+                    fnBufWriteI32LE, fnBufWriteI32BE, fnArrIter, fnHasInstance,
+                    valTypeUndef, valTypeBool, valTypeNum, valTypeStr, valTypeObj, valTypeFunc, valTypeSym, valTypeBigint})
       markVal(v);
     markTier1Roots();
     for (JSObject* uo : unhandledRejections)
@@ -3301,8 +3318,13 @@ struct JSRuntime {
         if (cl.upvals && cl.upvals != cl.inlineUpvals)
           std::free(cl.upvals);
         cl.upvals = nullptr;
+        cl.nupvals = 0;
+        cl.proto = nullptr;
+        cl.native = nullptr;
         cl.props = nullptr;
+        cl.superCtor = JS_UNDEF;
         cl.superProto = nullptr;
+        cl.homeObj = JS_UNDEF;
       });
       if (!clPool.emptyChunks.empty()) {
         JSClosure* mem = clPool.allocChunk();
@@ -4140,7 +4162,6 @@ struct JSRuntime {
     return newStringRaw(s.data(), (u32)s.size(), true);
   }
   void refillUvBump() {
-    maybeGC();
     if (uvBump < uvEnd)
       return;
     Upval* mem = uvPool.allocChunk();
@@ -4204,7 +4225,16 @@ struct JSRuntime {
     cl->nativeLen = 0;
     if (p) {
       p->closureCount++;
-      p->singleClosure = (p->closureCount == 1) ? cl : nullptr;
+      if (p->closureCount == 1) {
+        p->singleClosure = cl;
+      } else if (p->singleClosure) {
+        JSClosure* prevSingle = p->singleClosure;
+        p->singleClosure = nullptr;
+        if (!jitBundles.empty() || !asyncBundles.empty() || isOwnAsyncJitBusy()) {
+          jitPinnedRoots.push_back(fromPtr(TAG_FUNC, prevSingle));
+          invalidateAllJit();
+        }
+      }
     }
     return cl;
   }
@@ -4340,6 +4370,8 @@ struct JSRuntime {
     if (!ic || ic->mega || !isTag(callee, TAG_FUNC))
       return false;
     JSClosure* cl = asPtr<JSClosure>(callee);
+    if (cl->flags & CL_STACK)
+      return false;
     JSProto* p = cl->proto;
     bool dedupProto = (p && p->singleClosure == nullptr);
     for (u8 i = 0; i < ic->count; i++) {
@@ -4645,37 +4677,64 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] JSVal proxyApply(JSObject* pObj, JSVal thisVal, const JSVal* args, u32 argc) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
-    JSVal target = pr->target, handler = pr->handler;
-    JSVal trap = getProp(handler, propApply);
+    JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, thisVal, JS_UNDEF};
+    GcFrame gf{gcTop, roots, 5};
+    gcTop = &gf;
+    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), args ? argc : 0};
+    if (args && argc)
+      gcTop = &gfArgs;
+    JSVal trap = getProp(roots[2], propApply);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC))
+      if (!isTag(trap, TAG_FUNC)) {
+        gcTop = gf.prev;
         throwTypeError("Proxy 'apply' trap is not a function");
+      }
+      roots[4] = trap;
       JSArray* arr = newArray(argc);
       for (u32 i = 0; i < argc; i++)
         arr->data[i] = args[i];
-      JSVal a[3] = {target, thisVal, fromPtr(TAG_ARR, arr)};
-      return call(trap, handler, a, 3);
+      JSVal a[3] = {roots[1], roots[3], fromPtr(TAG_ARR, arr)};
+      GcFrame gfCall{gcTop, a, 3};
+      gcTop = &gfCall;
+      JSVal r = call(roots[4], roots[2], a, 3);
+      gcTop = gf.prev;
+      return r;
     }
-    return call(target, thisVal, args, argc);
+    JSVal r = call(roots[1], roots[3], args, argc);
+    gcTop = gf.prev;
+    return r;
   }
   [[gnu::noinline, gnu::cold]] JSVal proxyConstruct(JSObject* pObj, const JSVal* args, u32 argc, JSVal newTarget) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
-    JSVal target = pr->target, handler = pr->handler;
-    JSVal trap = getProp(handler, propConstruct);
+    JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, newTarget, JS_UNDEF};
+    GcFrame gf{gcTop, roots, 5};
+    gcTop = &gf;
+    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), args ? argc : 0};
+    if (args && argc)
+      gcTop = &gfArgs;
+    JSVal trap = getProp(roots[2], propConstruct);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC))
+      if (!isTag(trap, TAG_FUNC)) {
+        gcTop = gf.prev;
         throwTypeError("Proxy 'construct' trap is not a function");
+      }
+      roots[4] = trap;
       JSArray* arr = newArray(argc);
       for (u32 i = 0; i < argc; i++)
         arr->data[i] = args[i];
-      JSVal a[3] = {target, fromPtr(TAG_ARR, arr), newTarget};
-      JSVal res = call(trap, handler, a, 3);
+      JSVal a[3] = {roots[1], fromPtr(TAG_ARR, arr), roots[3]};
+      GcFrame gfCall{gcTop, a, 3};
+      gcTop = &gfCall;
+      JSVal res = call(roots[4], roots[2], a, 3);
+      gcTop = gf.prev;
       if (!isObjectLike(res))
         throwTypeError("Proxy 'construct' trap returned non-object");
       return res;
     }
-    return construct(target, args, argc, newTarget);
+    JSVal r = construct(roots[1], args, argc, roots[3]);
+    gcTop = gf.prev;
+    return r;
   }
   [[gnu::noinline, gnu::cold]] JSVal proxyGetProtoOf(JSObject* pObj);
   [[gnu::noinline, gnu::cold]] bool proxySetProtoOf(JSObject* pObj, JSVal proto);
@@ -7100,6 +7159,7 @@ struct JSRuntime {
         activeSyncGen = activeSyncGen->prevActive;
       }
       gcTop = errTop->savedGcTop;
+      curNativeCl = errTop->savedNativeCl;
       vtop = errTop->savedVTop;
       if (callStack.size() > errTop->savedCallDepth)
         callStack.resize(errTop->savedCallDepth);
@@ -11505,6 +11565,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     o = rt->newObject(0, nullptr);
     o->proto = nullptr;
     o->flags |= OBJ_EXOTIC_PROTO;
+    ObjSlabPool::markSlow(o);
     rt->exoticProtos[o] = argRoots[0];
     rt->protoEpoch++;
   } else {
@@ -12001,11 +12062,11 @@ static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   int64_t len = std::isnan(ld) || ld < 0 ? 0 : (ld > 65536.0 ? 65537 : (int64_t)ld);
   if (len > 65536)
     rt->throwRangeError("Maximum call stack size exceeded");
-  std::vector<JSVal> tmp((size_t)len);
-  for (int64_t i = 0; i < len; i++)
-    tmp[(size_t)i] = rt->getElem(a[1], fromNum((double)i));
+  std::vector<JSVal> tmp((size_t)len, JS_UNDEF);
   GcFrame gf{rt->gcTop, tmp.data(), tmp.size()};
   rt->gcTop = &gf;
+  for (int64_t i = 0; i < len; i++)
+    tmp[(size_t)i] = rt->getElem(a[1], fromNum((double)i));
   JSVal r = rt->call(th, thisArg, tmp.empty() ? nullptr : tmp.data(), (u32)tmp.size());
   rt->gcTop = gf.prev;
   return r;
@@ -12021,27 +12082,39 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     all.push_back(pre->data[i]);
   for (u32 i = 0; i < n; i++)
     all.push_back(a[i]);
-  return rt->call(target, boundThis, all.empty() ? nullptr : all.data(), (u32)all.size());
+  JSVal roots[2] = {target, boundThis};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  GcFrame gfAll{rt->gcTop, all.data(), all.size()};
+  if (!all.empty())
+    rt->gcTop = &gfAll;
+  JSVal r = rt->call(roots[0], roots[1], all.empty() ? nullptr : all.data(), (u32)all.size());
+  rt->gcTop = gf.prev;
+  return r;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natFnBind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!JSRuntime::isCallableTarget(th) && th != fromPtr(TAG_OBJ, rt->fnProto))
     rt->throwTypeError("Function.prototype.bind called on non-function");
   JSVal boundThis = n > 0 ? a[0] : JS_UNDEF;
+  JSVal roots[4] = {th, boundThis, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  GcFrame gfArgs{rt->gcTop, const_cast<JSVal*>(a), a ? n : 0};
+  if (a && n)
+    rt->gcTop = &gfArgs;
   u32 preLen = n > 1 ? n - 1 : 0;
   JSArray* pre = rt->newArray(preLen);
   for (u32 i = 1; i < n; i++)
     pre->data[i - 1] = a[i];
   JSClosure* b = rt->newClosure(nullptr, natBoundFn, 3);
-  b->upvals[0] = rt->newUpval(th);
-  b->upvals[1] = rt->newUpval(boundThis);
-  b->upvals[2] = rt->newUpval(fromPtr(TAG_ARR, pre));
   JSVal bv = fromPtr(TAG_FUNC, b);
-  JSVal roots[3] = {th, bv, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
+  roots[2] = bv;
+  b->upvals[0] = rt->newUpval(roots[0]);
+  b->upvals[1] = rt->newUpval(roots[1]);
+  b->upvals[2] = rt->newUpval(fromPtr(TAG_ARR, pre));
   double blen = 0.0;
-  if (hasOwnVal(rt, th, fromPtr(TAG_STR, rt->propStrs[rt->propLength]))) {
-    JSVal tl = rt->getProp(th, rt->propLength);
+  if (hasOwnVal(rt, roots[0], fromPtr(TAG_STR, rt->propStrs[rt->propLength]))) {
+    JSVal tl = rt->getProp(roots[0], rt->propLength);
     if (isNum(tl)) {
       double d = asNum(tl);
       if (std::isinf(d))
@@ -12050,10 +12123,10 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         blen = std::max(0.0, std::trunc(d) - (double)preLen);
     }
   }
-  JSVal tn = rt->getProp(th, rt->propName);
+  JSVal tn = rt->getProp(roots[0], rt->propName);
   std::string bname = "bound " + (isTag(tn, TAG_STR) ? std::string(strView(asPtr<JSString>(tn))) : std::string());
-  JSVal targetProto = rt->getProtoVal(th);
-  roots[2] = targetProto;
+  JSVal targetProto = rt->getProtoVal(roots[0]);
+  roots[3] = targetProto;
   if (isTag(targetProto, TAG_FUNC)) {
     JSClosure* pcl = asPtr<JSClosure>(targetProto);
     if (!pcl->props)
@@ -12067,6 +12140,7 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   } else if (isObjectLike(targetProto)) {
     b->props = rt->newObject(0, nullptr);
     b->props->flags |= OBJ_EXOTIC_PROTO;
+    ObjSlabPool::markSlow(b->props);
     rt->exoticProtos[b->props] = targetProto;
   } else {
     b->props = rt->newObject(0, rt->fnProto);
@@ -21203,6 +21277,7 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
   } else {
     o->proto = nullptr;
     o->flags |= OBJ_EXOTIC_PROTO;
+    ObjSlabPool::markSlow(o);
     rt->exoticProtos[o] = protoVal;
     rt->markProtoValChain(protoVal);
   }
@@ -22585,12 +22660,18 @@ static JSVal natAsyncFromSyncNext(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (done) {
       rt->resolvePromise(p, rt->makeIterResult(val, true));
     } else {
+      JSVal vr[3] = {val, JS_UNDEF, JS_UNDEF};
+      GcFrame gfV{rt->gcTop, vr, 3};
+      rt->gcTop = &gfV;
       JSObject* vp = rt->newPromise();
-      rt->resolvePromise(vp, val);
+      vr[1] = fromPtr(TAG_OBJ, vp);
+      rt->resolvePromise(vp, vr[0]);
       JSClosure* wrap = rt->newClosure(nullptr, natAsyncWrapResult, 1);
+      vr[2] = fromPtr(TAG_FUNC, wrap);
       wrap->upvals[0] = rt->newUpval(JS_FALSE);
-      JSVal chained = rt->promiseThen(vp, fromPtr(TAG_FUNC, wrap), JS_UNDEF);
+      JSVal chained = rt->promiseThen(vp, vr[2], JS_UNDEF);
       rt->resolvePromise(p, chained);
+      rt->gcTop = gfV.prev;
     }
   } else {
     rt->errTop = ef.prev;
@@ -22815,23 +22896,28 @@ static JSVal iterHelperReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return rt->makeIterResult(JS_UNDEF, true);
 }
 static JSVal makeIterWrapper(JSRuntime* rt, JSNativeFn nextFn, u32 nup, const JSVal* initUvs) {
-  JSObject* it = rt->newObject(0, rt->iterHelperProto ? rt->iterHelperProto : rt->iterProto);
-  JSVal iv = fromPtr(TAG_OBJ, it);
   std::vector<JSVal> roots(initUvs, initUvs + nup);
-  roots.push_back(iv);
+  roots.push_back(JS_UNDEF);
+  roots.push_back(JS_UNDEF);
+  roots.push_back(JS_UNDEF);
   GcFrame gf{rt->gcTop, roots.data(), roots.size()};
   rt->gcTop = &gf;
+  JSObject* it = rt->newObject(0, rt->iterHelperProto ? rt->iterHelperProto : rt->iterProto);
+  JSVal iv = fromPtr(TAG_OBJ, it);
+  roots[nup] = iv;
   std::vector<Upval*> uvs(nup);
   for (u32 i = 0; i < nup; i++)
-    uvs[i] = rt->newUpval(initUvs[i]);
+    uvs[i] = rt->newUpval(roots[i]);
   JSClosure* nxt = rt->newClosure(nullptr, nextFn, nup);
+  roots[nup + 1] = fromPtr(TAG_FUNC, nxt);
   for (u32 i = 0; i < nup; i++)
     nxt->upvals[i] = uvs[i];
   JSClosure* ret = rt->newClosure(nullptr, iterHelperReturn, 2);
+  roots[nup + 2] = fromPtr(TAG_FUNC, ret);
   ret->upvals[0] = uvs[0];
   ret->upvals[1] = uvs[1];
-  rt->setObjProp(it, rt->propNext, fromPtr(TAG_FUNC, nxt));
-  rt->setObjProp(it, rt->internProp("return"), fromPtr(TAG_FUNC, ret));
+  rt->setObjProp(it, rt->propNext, roots[nup + 1]);
+  rt->setObjProp(it, rt->internProp("return"), roots[nup + 2]);
   rt->gcTop = gf.prev;
   return iv;
 }
@@ -23414,7 +23500,10 @@ static void asyncDispPump(JSRuntime* rt, JSObject* outP, JSArray* items, u32 ini
       onF->upvals[2] = onR->upvals[2] = u2;
       onF->upvals[3] = onR->upvals[3] = u3;
       onF->upvals[4] = onR->upvals[4] = u4;
-      rt->promiseThen(asPtr<JSObject>(pr), fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR));
+      JSVal r2[3] = {pr, fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR)};
+      GcFrame gf2{rt->gcTop, r2, 3};
+      rt->gcTop = &gf2;
+      rt->promiseThen(asPtr<JSObject>(r2[0]), r2[1], r2[2]);
       rt->gcTop = gf.prev;
       return;
     } else {
@@ -23546,46 +23635,57 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr || pr->state != JSPromise::P_PENDING)
     return;
-  if (val == fromPtr(TAG_OBJ, pObj)) {
-    rejectPromise(pObj, newErrorObj("TypeError", "Chaining cycle detected for promise"));
+  JSVal roots[3] = {fromPtr(TAG_OBJ, pObj), val, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 3};
+  gcTop = &gf;
+  if (roots[1] == roots[0]) {
+    JSVal err = newErrorObj("TypeError", "Chaining cycle detected for promise");
+    rejectPromise(pObj, err);
+    gcTop = gf.prev;
     return;
   }
-  if (asNativeVal<JSPromise, NK_PROMISE>(val)) {
+  if (asNativeVal<JSPromise, NK_PROMISE>(roots[1])) {
     auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
-    promiseThen(asPtr<JSObject>(val), resFn, rejFn);
+    promiseThen(asPtr<JSObject>(roots[1]), resFn, rejFn);
+    gcTop = gf.prev;
     return;
   }
-  if (isTag(val, TAG_OBJ) || isTag(val, TAG_FUNC)) {
-    JSVal thenFn = getProp(val, propThen);
+  if (isTag(roots[1], TAG_OBJ) || isTag(roots[1], TAG_FUNC)) {
+    JSVal thenFn = getProp(roots[1], propThen);
     if (isTag(thenFn, TAG_FUNC)) {
+      roots[2] = thenFn;
       auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
       Microtask mt;
       mt.kind = 2;
-      mt.fn = thenFn;
-      mt.arg = val;
+      mt.fn = roots[2];
+      mt.arg = roots[1];
       mt.onFulfilled = resFn;
       mt.onRejected = rejFn;
       enqueueMicrotask(mt);
+      gcTop = gf.prev;
       return;
     }
   }
-  if (pr->state != JSPromise::P_PENDING)
+  if (pr->state != JSPromise::P_PENDING) {
+    gcTop = gf.prev;
     return;
+  }
   pr->state = JSPromise::P_FULFILLED;
-  pr->result = val;
+  pr->result = roots[1];
   auto reacts = std::move(pr->reactions);
   pr->reactions.clear();
   for (const auto& rc : reacts) {
     Microtask mt;
     mt.kind = 1;
     mt.state = JSPromise::P_FULFILLED;
-    mt.arg = val;
+    mt.arg = roots[1];
     mt.child = rc.child;
     mt.onFulfilled = rc.onFulfilled;
     mt.onRejected = rc.onRejected;
     mt.alsSnap = rc.alsSnap;
     microtasks.push_back(std::move(mt));
   }
+  gcTop = gf.prev;
 }
 
 void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
@@ -23740,17 +23840,20 @@ void JSRuntime::runEventLoop() {
 static JSVal natPromiseCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("Promise resolver is not a function");
+  JSVal roots[4] = {JS_UNDEF, a[0], JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
   JSObject* p = rt->newPromise();
   JSVal pv = fromPtr(TAG_OBJ, p);
-  JSVal roots[2] = {pv, a[0]};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
+  roots[0] = pv;
   auto [resFn, rejFn] = makeResolveRejectPair(rt, p);
+  roots[2] = resFn;
+  roots[3] = rejFn;
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal ea[2] = {resFn, rejFn};
-    rt->call(a[0], JS_UNDEF, ea, 2);
+    JSVal ea[2] = {roots[2], roots[3]};
+    rt->call(roots[1], JS_UNDEF, ea, 2);
     rt->errTop = ef.prev;
   } else {
     rt->errTop = ef.prev;
@@ -23839,14 +23942,24 @@ static JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal v = n > 0 ? a[0] : JS_UNDEF;
   if (asNativeVal<JSPromise, NK_PROMISE>(v))
     return v;
+  JSVal roots[2] = {v, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   JSObject* p = rt->newPromise();
-  rt->resolvePromise(p, v);
-  return fromPtr(TAG_OBJ, p);
+  roots[1] = fromPtr(TAG_OBJ, p);
+  rt->resolvePromise(p, roots[0]);
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal natPromiseReject(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   JSObject* p = rt->newPromise();
-  rt->rejectPromise(p, n > 0 ? a[0] : JS_UNDEF);
-  return fromPtr(TAG_OBJ, p);
+  roots[1] = fromPtr(TAG_OBJ, p);
+  rt->rejectPromise(p, roots[0]);
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal natFinReturnVal(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return rt->curNativeCl->upvals[0]->val;
@@ -23855,22 +23968,34 @@ static JSVal natFinThrowErr(JSRuntime* rt, JSVal, const JSVal*, u32) {
   rt->throwVal(rt->curNativeCl->upvals[0]->val);
 }
 static JSVal natFinOnFulfilled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal onFin = rt->curNativeCl->upvals[0]->val;
-  JSVal val = n > 0 ? a[0] : JS_UNDEF;
-  JSVal finRes = rt->call(onFin, JS_UNDEF, nullptr, 0);
-  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &finRes, 1);
+  JSVal roots[4] = {rt->curNativeCl->upvals[0]->val, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  JSVal finRes = rt->call(roots[0], JS_UNDEF, nullptr, 0);
+  roots[2] = finRes;
+  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &roots[2], 1);
+  roots[2] = pr;
   JSClosure* retCl = rt->newClosure(nullptr, natFinReturnVal, 1);
-  retCl->upvals[0] = rt->newUpval(val);
-  return rt->promiseThen(asPtr<JSObject>(pr), fromPtr(TAG_FUNC, retCl), JS_UNDEF);
+  retCl->upvals[0] = rt->newUpval(roots[1]);
+  roots[3] = fromPtr(TAG_FUNC, retCl);
+  JSVal r = rt->promiseThen(asPtr<JSObject>(roots[2]), roots[3], JS_UNDEF);
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal natFinOnRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal onFin = rt->curNativeCl->upvals[0]->val;
-  JSVal err = n > 0 ? a[0] : JS_UNDEF;
-  JSVal finRes = rt->call(onFin, JS_UNDEF, nullptr, 0);
-  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &finRes, 1);
+  JSVal roots[4] = {rt->curNativeCl->upvals[0]->val, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  JSVal finRes = rt->call(roots[0], JS_UNDEF, nullptr, 0);
+  roots[2] = finRes;
+  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &roots[2], 1);
+  roots[2] = pr;
   JSClosure* thrCl = rt->newClosure(nullptr, natFinThrowErr, 1);
-  thrCl->upvals[0] = rt->newUpval(err);
-  return rt->promiseThen(asPtr<JSObject>(pr), fromPtr(TAG_FUNC, thrCl), JS_UNDEF);
+  thrCl->upvals[0] = rt->newUpval(roots[1]);
+  roots[3] = fromPtr(TAG_FUNC, thrCl);
+  JSVal r = rt->promiseThen(asPtr<JSObject>(roots[2]), roots[3], JS_UNDEF);
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal natPromiseFinally(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!asNativeVal<JSPromise, NK_PROMISE>(th))
@@ -23897,22 +24022,32 @@ static JSVal natPromiseAllStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 static JSVal natPromiseAll(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[7] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 7};
+  rt->gcTop = &gf;
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  auto items = n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{};
+  roots[1] = ov;
+  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gfItems;
   JSArray* res = rt->newArray((u32)items.size());
+  roots[2] = fromPtr(TAG_ARR, res);
   if (items.empty()) {
-    rt->resolvePromise(out, fromPtr(TAG_ARR, res));
+    rt->resolvePromise(out, roots[2]);
     rt->gcTop = gf.prev;
     return ov;
   }
-  Upval* resUv = rt->newUpval(fromPtr(TAG_ARR, res));
+  Upval* resUv = rt->newUpval(roots[2]);
   Upval* remUv = rt->newUpval(fromNum((double)items.size()));
   Upval* outUv = rt->newUpval(ov);
+  roots[3] = fromPtr(TAG_UPVAL, resUv);
+  roots[4] = fromPtr(TAG_UPVAL, remUv);
+  roots[5] = fromPtr(TAG_UPVAL, outUv);
   auto [_, rejFn] = makeResolveRejectPair(rt, out);
   (void)_;
+  roots[6] = rejFn;
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
     JSClosure* step = rt->newClosure(nullptr, natPromiseAllStep, 4);
@@ -23920,21 +24055,28 @@ static JSVal natPromiseAll(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     step->upvals[1] = rt->newUpval(fromNum((double)i));
     step->upvals[2] = remUv;
     step->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, step), rejFn);
+    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, step), roots[6]);
   }
   rt->gcTop = gf.prev;
   return ov;
 }
 static JSVal natPromiseRace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[4] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  auto items = n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{};
+  roots[1] = ov;
+  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gfItems;
   auto [resFn, rejFn] = makeResolveRejectPair(rt, out);
-  for (JSVal it : items) {
-    JSVal p = natPromiseResolve(rt, JS_UNDEF, &it, 1);
-    rt->promiseThen(asPtr<JSObject>(p), resFn, rejFn);
+  roots[2] = resFn;
+  roots[3] = rejFn;
+  for (size_t i = 0; i < items.size(); i++) {
+    JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
+    rt->promiseThen(asPtr<JSObject>(p), roots[2], roots[3]);
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -23944,10 +24086,15 @@ static JSVal natPromiseSettledStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   JSArray* res = asPtr<JSArray>(cl->upvals[0]->val);
   u32 idx = (u32)asNum(cl->upvals[1]->val);
   bool ok = cl->upvals[4]->val == JS_TRUE;
+  JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   JSObject* entry = rt->newObject(0, rt->objProto);
+  roots[1] = fromPtr(TAG_OBJ, entry);
   rt->setObjProp(entry, rt->internProp("status"), fromPtr(TAG_STR, rt->newString(ok ? "fulfilled" : "rejected")));
-  rt->setObjProp(entry, rt->internProp(ok ? "value" : "reason"), n > 0 ? a[0] : JS_UNDEF);
-  res->data[idx] = fromPtr(TAG_OBJ, entry);
+  rt->setObjProp(entry, rt->internProp(ok ? "value" : "reason"), roots[0]);
+  res->data[idx] = roots[1];
+  rt->gcTop = gf.prev;
   double rem = asNum(cl->upvals[2]->val) - 1.0;
   cl->upvals[2]->val = fromNum(rem);
   if (rem == 0.0)
@@ -23955,20 +24102,29 @@ static JSVal natPromiseSettledStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   return JS_UNDEF;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natPromiseAllSettled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[6] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 6};
+  rt->gcTop = &gf;
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  auto items = n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{};
+  roots[1] = ov;
+  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gfItems;
   JSArray* res = rt->newArray((u32)items.size());
+  roots[2] = fromPtr(TAG_ARR, res);
   if (items.empty()) {
-    rt->resolvePromise(out, fromPtr(TAG_ARR, res));
+    rt->resolvePromise(out, roots[2]);
     rt->gcTop = gf.prev;
     return ov;
   }
-  Upval* resUv = rt->newUpval(fromPtr(TAG_ARR, res));
+  Upval* resUv = rt->newUpval(roots[2]);
   Upval* remUv = rt->newUpval(fromNum((double)items.size()));
   Upval* outUv = rt->newUpval(ov);
+  roots[3] = fromPtr(TAG_UPVAL, resUv);
+  roots[4] = fromPtr(TAG_UPVAL, remUv);
+  roots[5] = fromPtr(TAG_UPVAL, outUv);
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
     JSClosure* onF = rt->newClosure(nullptr, natPromiseSettledStep, 5);
@@ -23997,30 +24153,44 @@ static JSVal natPromiseAnyRejectStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n
   cl->upvals[2]->val = fromNum(rem);
   if (rem == 0.0) {
     JSVal agg = rt->newErrorObj("AggregateError", "All promises were rejected");
+    GcFrame gf{rt->gcTop, &agg, 1};
+    rt->gcTop = &gf;
     rt->setObjProp(asPtr<JSObject>(agg), rt->internProp("errors"), cl->upvals[0]->val);
     rt->rejectPromise(asPtr<JSObject>(cl->upvals[3]->val), agg);
+    rt->gcTop = gf.prev;
   }
   return JS_UNDEF;
 }
 static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[7] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 7};
+  rt->gcTop = &gf;
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  auto items = n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{};
+  roots[1] = ov;
+  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+  if (!items.empty())
+    rt->gcTop = &gfItems;
   if (items.empty()) {
     JSVal agg = rt->newErrorObj("AggregateError", "All promises were rejected");
+    roots[2] = agg;
     rt->setObjProp(asPtr<JSObject>(agg), rt->internProp("errors"), fromPtr(TAG_ARR, rt->newArray(0)));
     rt->rejectPromise(out, agg);
     rt->gcTop = gf.prev;
     return ov;
   }
   JSArray* errs = rt->newArray((u32)items.size());
-  Upval* errsUv = rt->newUpval(fromPtr(TAG_ARR, errs));
+  roots[2] = fromPtr(TAG_ARR, errs);
+  Upval* errsUv = rt->newUpval(roots[2]);
   Upval* remUv = rt->newUpval(fromNum((double)items.size()));
   Upval* outUv = rt->newUpval(ov);
+  roots[3] = fromPtr(TAG_UPVAL, errsUv);
+  roots[4] = fromPtr(TAG_UPVAL, remUv);
+  roots[5] = fromPtr(TAG_UPVAL, outUv);
   auto [resFn, _] = makeResolveRejectPair(rt, out);
   (void)_;
+  roots[6] = resFn;
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
     JSClosure* onR = rt->newClosure(nullptr, natPromiseAnyRejectStep, 4);
@@ -24028,7 +24198,7 @@ static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     onR->upvals[1] = rt->newUpval(fromNum((double)i));
     onR->upvals[2] = remUv;
     onR->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), resFn, fromPtr(TAG_FUNC, onR));
+    rt->promiseThen(asPtr<JSObject>(p), roots[6], fromPtr(TAG_FUNC, onR));
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -27328,22 +27498,29 @@ static JSVal natCpAsyncRunTick(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return JS_UNDEF;
 }
 static JSVal makeAsyncChildProc(JSRuntime* rt, const std::vector<JSVal>& spawnArgs, JSVal cb, bool isExec) {
-  JSVal cpObj = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
-  JSVal outEe = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
-  JSVal errEe = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
-  JSArray* sa = rt->newArray((u32)spawnArgs.size());
-  for (u32 i = 0; i < (u32)spawnArgs.size(); i++)
-    sa->data[i] = spawnArgs[i];
-  JSVal roots[5] = {cpObj, outEe, errEe, fromPtr(TAG_ARR, sa), cb};
+  JSVal roots[5] = {JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, cb};
   GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
+  GcFrame gfSp{rt->gcTop, const_cast<JSVal*>(spawnArgs.data()), spawnArgs.size()};
+  if (!spawnArgs.empty())
+    rt->gcTop = &gfSp;
+  JSVal cpObj = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
+  roots[0] = cpObj;
+  JSVal outEe = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
+  roots[1] = outEe;
+  JSVal errEe = natEventEmitterCtor(rt, JS_UNDEF, nullptr, 0);
+  roots[2] = errEe;
+  JSArray* sa = rt->newArray((u32)spawnArgs.size());
+  roots[3] = fromPtr(TAG_ARR, sa);
+  for (u32 i = 0; i < (u32)spawnArgs.size(); i++)
+    sa->data[i] = spawnArgs[i];
   rt->setObjProp(asPtr<JSObject>(cpObj), rt->internProp("stdout"), outEe);
   rt->setObjProp(asPtr<JSObject>(cpObj), rt->internProp("stderr"), errEe);
   rt->setObjProp(asPtr<JSObject>(cpObj), rt->internProp("pid"), fromNum(0.0));
   rt->setObjProp(asPtr<JSObject>(cpObj), rt->internProp("killed"), JS_FALSE);
   JSClosure* tick = rt->newClosure(nullptr, natCpAsyncRunTick, 4);
   tick->upvals[0] = rt->newUpval(cpObj);
-  tick->upvals[1] = rt->newUpval(fromPtr(TAG_ARR, sa));
+  tick->upvals[1] = rt->newUpval(roots[3]);
   tick->upvals[2] = rt->newUpval(cb);
   tick->upvals[3] = rt->newUpval(isExec ? JS_TRUE : JS_FALSE);
   JSTimer tm;
@@ -27743,6 +27920,9 @@ struct BuiltinAccSpec {
   cl->nativeName = name;
   cl->props = newBuiltinObjH(rt, rt->fnProto, false);
   setBuiltinPropH(rt, cl->props, rt->propPrototype, fromPtr(TAG_OBJ, protoObj));
+  cl->props->flags |= OBJ_HAS_META;
+  ObjSlabPool::markSlow(cl->props);
+  rt->propMeta[cl->props][rt->propPrototype] = PropMeta{false, false, false};
   if (protoObj && !rt->objHasOwn(protoObj, rt->propConstructor)) {
     setBuiltinPropH(rt, protoObj, rt->propConstructor, fromPtr(TAG_FUNC, cl));
     protoObj->flags |= OBJ_HAS_META;
@@ -27758,6 +27938,10 @@ struct BuiltinAccSpec {
   cl->props = newBuiltinObjH(rt, rt->fnProto, false);
   setBuiltinPropH(rt, cl->props, rt->propPrototype, fromPtr(TAG_OBJ, protoObj));
   setBuiltinPropH(rt, cl->props, rt->propName, fromPtr(TAG_STR, rt->newString(name, true)));
+  cl->props->flags |= OBJ_HAS_META;
+  ObjSlabPool::markSlow(cl->props);
+  rt->propMeta[cl->props][rt->propPrototype] = PropMeta{false, false, false};
+  rt->propMeta[cl->props][rt->propName] = PropMeta{false, false, true};
   setBuiltinPropH(rt, protoObj, rt->propConstructor, fromPtr(TAG_FUNC, cl));
   protoObj->flags |= OBJ_HAS_META;
   ObjSlabPool::markSlow(protoObj);
@@ -30410,6 +30594,7 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       setObjProp(sabCtor->props, propPrototype, fromPtr(TAG_OBJ, sabProto));
       setObjProp(sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
       sabProto->flags |= OBJ_HAS_META;
+      ObjSlabPool::markSlow(sabProto);
       propMeta[sabProto][propConstructor] = PropMeta{true, false, true};
     }
     globals[gid] = fromPtr(TAG_FUNC, sabCtor);
@@ -31152,9 +31337,14 @@ static JSVal js_u8_le32_slow(JSRuntime* rt, JSVal uVal, JSVal pVal) {
 static JSVal js_typeof(JSRuntime* rt, JSVal v) { return rt->evalTypeof(v); }
 static uint64_t js_truthy(JSVal v) { return isTruthy(v) ? 1 : 0; }
 static JSVal js_new_inst(JSRuntime* rt, JSObject* protoObj) {
+  JSVal pr = protoObj ? fromPtr(TAG_OBJ, protoObj) : JS_UNDEF;
+  GcFrame gf{rt->gcTop, &pr, 1};
+  rt->gcTop = &gf;
   if (rt->objBump >= rt->objEnd)
     rt->refillObjBump();
-  return fromPtr(TAG_OBJ, rt->newObject(0, protoObj));
+  JSVal res = fromPtr(TAG_OBJ, rt->newObject(0, protoObj));
+  rt->gcTop = gf.prev;
+  return res;
 }
 static JSVal js_new_obj(JSRuntime* rt, JSProto* pr, uint64_t lit, JSVal* vals) {
   const auto& props = pr->objLits[(size_t)lit];
@@ -31226,8 +31416,12 @@ static JSVal js_alloc_upval(JSRuntime* rt) {
   return fromPtr(TAG_UPVAL, rt->newUpval(JS_UNDEF));
 }
 static JSVal js_closure(JSRuntime* rt, JSClosure* curCl, JSProto* sub, JSVal* locals) {
+  JSVal roots[2] = {curCl ? fromPtr(TAG_FUNC, curCl) : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   rt->maybeGC();
   JSClosure* cl = rt->newClosure(sub, nullptr, (u32)sub->upvalDescs.size());
+  roots[1] = fromPtr(TAG_FUNC, cl);
   for (size_t i = 0; i < sub->upvalDescs.size(); i++) {
     const UpvalDesc& d = sub->upvalDescs[i];
     if (d.inLocal) {
@@ -31245,7 +31439,8 @@ static JSVal js_closure(JSRuntime* rt, JSClosure* curCl, JSProto* sub, JSVal* lo
     cl->superProto = curCl->superProto;
     cl->homeObj = curCl->homeObj;
   }
-  return fromPtr(TAG_FUNC, cl);
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   JSVal r[3] = {ctorV, baseV, JS_UNDEF};
@@ -31302,6 +31497,7 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
     protoObj = rt->newObject(0, nullptr);
     protoObj->proto = nullptr;
     protoObj->flags |= OBJ_PROTO | OBJ_EXOTIC_PROTO;
+    ObjSlabPool::markSlow(protoObj);
     rt->exoticProtos[protoObj] = baseProtoExotic;
     rt->protoEpoch++;
   } else {
@@ -31331,6 +31527,7 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   rt->protoEpoch++;
   if (baseCtorExotic != JS_UNDEF) {
     ctor->props->flags |= OBJ_EXOTIC_PROTO;
+    ObjSlabPool::markSlow(ctor->props);
     rt->exoticProtos[ctor->props] = baseCtorExotic;
     rt->markProtoValChain(baseCtorExotic);
     rt->protoEpoch++;
@@ -31376,6 +31573,12 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->throwTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 }
 [[gnu::noinline, gnu::cold]] static JSVal js_make_arguments(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uint64_t argc) {
+  JSVal clRoot = cl ? fromPtr(TAG_FUNC, cl) : JS_UNDEF;
+  GcFrame gfCl{rt->gcTop, &clRoot, 1};
+  rt->gcTop = &gfCl;
+  GcFrame gfArgs{rt->gcTop, const_cast<JSVal*>(args), args ? argc : 0};
+  if (args && argc)
+    rt->gcTop = &gfArgs;
   rt->maybeGC();
   bool isSloppySimple = cl && cl->proto && !cl->proto->isStrict && !cl->proto->hasNonSimpleParams;
   if (isSloppySimple && argc < countof(rt->argsShapes) && (!paramCells || cl->proto->mappedArgSlots.empty())) {
@@ -31388,6 +31591,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     o->slots[argc + 2] = arrIter;
     o->slots[argc + 3] = fromPtr(TAG_STR, rt->strArguments);
     o->flags |= OBJ_HAS_HEAP | OBJ_ARGS_META;
+    rt->gcTop = gfCl.prev;
     return fromPtr(TAG_OBJ, o);
   }
   JSObject* o = rt->newObject(0, rt->objProto);
@@ -31423,7 +31627,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->setObjProp(o, rt->propSymIterator, arrIter);
   rt->setObjProp(o, rt->propSymToStringTag, fromPtr(TAG_STR, rt->strArguments));
   o->flags |= OBJ_ARGS_META;
-  rt->gcTop = gf.prev;
+  rt->gcTop = gfCl.prev;
   return ov;
 }
 [[gnu::noinline, gnu::cold]] static JSVal js_args_elem_slow(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uint64_t argc, JSVal idx) {
@@ -31511,19 +31715,32 @@ static JSVal js_construct(JSRuntime* rt, JSVal ctor, uint64_t argc, JSVal* args,
   return rt->construct(ctor, args, (u32)argc);
 }
 static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uint64_t argc, JSVal* args, JSVal curNT) {
-  if (isTag(cl->superCtor, TAG_OBJ) && (asPtr<JSObject>(cl->superCtor)->flags & OBJ_PROXY))
-    return rt->construct(cl->superCtor, args, (u32)argc, curNT);
-  if (!isTag(cl->superCtor, TAG_FUNC))
-    return JS_UNDEF;
-  JSClosure* supCl = asPtr<JSClosure>(cl->superCtor);
   JSVal prevNT = rt->pendingNewTarget;
   JSClosure* prevCl = rt->pendingNewTargetCl;
+  JSVal roots[6] = {fromPtr(TAG_FUNC, cl), thisVal, curNT, prevNT,
+                    prevCl ? fromPtr(TAG_FUNC, prevCl) : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 6};
+  rt->gcTop = &gf;
+  GcFrame gfArgs{rt->gcTop, args, args ? argc : 0};
+  if (args && argc)
+    rt->gcTop = &gfArgs;
+  if (isTag(cl->superCtor, TAG_OBJ) && (asPtr<JSObject>(cl->superCtor)->flags & OBJ_PROXY)) {
+    JSVal r = rt->construct(cl->superCtor, args, (u32)argc, curNT);
+    rt->gcTop = gf.prev;
+    return r;
+  }
+  if (!isTag(cl->superCtor, TAG_FUNC)) {
+    rt->gcTop = gf.prev;
+    return JS_UNDEF;
+  }
+  JSClosure* supCl = asPtr<JSClosure>(cl->superCtor);
   rt->pendingNewTarget = curNT;
   rt->pendingNewTargetCl = supCl;
   JSVal r = supCl->native ? rt->construct(cl->superCtor, args, (u32)argc, curNT)
                           : rt->runFunc(supCl, thisVal, args, (u32)argc);
   rt->pendingNewTarget = prevNT;
   rt->pendingNewTargetCl = prevCl;
+  roots[5] = r;
   if (supCl->native && isTag(curNT, TAG_FUNC)) {
     JSVal cp = rt->getProp(curNT, rt->propPrototype);
     if (isTag(cp, TAG_OBJ)) {
@@ -31542,27 +31759,41 @@ static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uint64_t
       }
     }
   }
+  rt->gcTop = gf.prev;
   if (!supCl->native)
     return isObjectLike(r) ? r : thisVal;
   return r;
 }
 static JSVal js_call_super_spread(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal argArr, JSVal curNT) {
+  JSVal roots[4] = {fromPtr(TAG_FUNC, cl), thisVal, argArr, curNT};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
   JSArray* a = isTag(argArr, TAG_ARR) ? asPtr<JSArray>(argArr) : nullptr;
-  return js_call_super(rt, cl, thisVal, a ? a->len : 0, a ? a->data : nullptr, curNT);
+  JSVal r = js_call_super(rt, cl, thisVal, a ? a->len : 0, a ? a->data : nullptr, curNT);
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal js_call_spread(JSRuntime* rt, uint64_t mode, JSVal callee, JSVal thisVal, JSVal argArr) {
   if (!isTag(argArr, TAG_ARR))
     return JS_UNDEF;
+  JSVal roots[3] = {callee, thisVal, argArr};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
   JSArray* a = asPtr<JSArray>(argArr);
-  if (mode == 2)
-    return rt->construct(callee, a->data, a->len);
-  return rt->call(callee, thisVal, a->data, a->len);
+  JSVal r = (mode == 2) ? rt->construct(callee, a->data, a->len) : rt->call(callee, thisVal, a->data, a->len);
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal js_collect_rest(JSRuntime* rt, const JSVal* args, uint64_t argc, uint64_t nfixed) {
   u32 n = argc > nfixed ? (u32)(argc - nfixed) : 0;
+  GcFrame gf{rt->gcTop, const_cast<JSVal*>(args + nfixed), n};
+  if (args && n)
+    rt->gcTop = &gf;
   JSArray* a = rt->newArray(n);
   for (u32 i = 0; i < n; i++)
     a->data[i] = args[nfixed + i];
+  if (args && n)
+    rt->gcTop = gf.prev;
   return fromPtr(TAG_ARR, a);
 }
 static JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v) {
@@ -31951,7 +32182,11 @@ static JSVal js_with_has(JSRuntime* rt, JSVal obj, uint64_t pid) {
   return JS_TRUE;
 }
 static JSVal js_slice_rest(JSRuntime* rt, JSVal src, uint64_t from) {
+  JSVal roots[2] = {src, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   JSArray* out = rt->newArray(0);
+  roots[1] = fromPtr(TAG_ARR, out);
   if (isTag(src, TAG_ARR)) {
     JSArray* a = asPtr<JSArray>(src);
     if (from < a->len) {
@@ -31969,10 +32204,15 @@ static JSVal js_slice_rest(JSRuntime* rt, JSVal src, uint64_t from) {
         rt->arrAppend(out, rt->getElem(src, fromNum((double)(from + i))));
     }
   }
-  return fromPtr(TAG_ARR, out);
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal js_obj_rest(JSRuntime* rt, JSVal src, JSProto* pr, uint64_t exclLit) {
+  JSVal roots[2] = {src, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
   JSObject* out = rt->newObject(0, rt->objProto);
+  roots[1] = fromPtr(TAG_OBJ, out);
   if (isTag(src, TAG_OBJ)) {
     JSObject* so = asPtr<JSObject>(src);
     const auto& excl = pr->objLits[(size_t)exclLit];
@@ -31984,7 +32224,8 @@ static JSVal js_obj_rest(JSRuntime* rt, JSVal src, JSProto* pr, uint64_t exclLit
         rt->setObjProp(out, pid, sv);
     }
   }
-  return fromPtr(TAG_OBJ, out);
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, uint64_t isSet) {
   u32 p = (u32)pid;
@@ -32080,21 +32321,30 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uint64_t pid, JSVal fn, u
     rt->defineAccessor(asPtr<JSObject>(obj), p, fn, isSet != 0);
   } else if (isTag(obj, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(obj);
-    if (!cl->props)
+    if (!cl->props) {
+      JSVal roots[2] = {obj, fn};
+      GcFrame gf{rt->gcTop, roots, 2};
+      rt->gcTop = &gf;
       cl->props = rt->newObject(0, rt->funcProtoFor(cl));
+      rt->gcTop = gf.prev;
+    }
     rt->defineAccessor(cl->props, p, fn, isSet != 0);
   }
   return obj;
 }
 static JSVal js_copy_props(JSRuntime* rt, JSVal dst, JSVal src) {
   if (isTag(dst, TAG_OBJ) && isTag(src, TAG_OBJ)) {
-    JSObject *s = asPtr<JSObject>(src);
+    JSVal roots[2] = {dst, src};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    JSObject* s = asPtr<JSObject>(src);
     auto ord = rt->objOwnKeys(s);
     for (u32 pid : ord) {
       JSVal sv = JS_UNDEF;
       if (rt->propIsSym[pid] != 2 && rt->isPropEnumerable(s, pid) && rt->objGetOwn(s, pid, sv))
         js_def_accessor(rt, dst, pid, sv, 3);
     }
+    rt->gcTop = gf.prev;
   }
   return dst;
 }
@@ -32151,8 +32401,12 @@ static JSVal js_set_priv(JSRuntime* rt, JSVal obj, uint64_t pid64, JSVal val, ui
     if (auto pit = ait->second.find(pid); pit != ait->second.end()) {
       if (!isTag(pit->second.setter, TAG_FUNC))
         rt->throwTypeError("Private field was defined without a setter");
-      rt->call(pit->second.setter, obj, &val, 1);
-      return val;
+      JSVal roots[2] = {obj, val};
+      GcFrame gf{rt->gcTop, roots, 2};
+      rt->gcTop = &gf;
+      rt->call(pit->second.setter, roots[0], &roots[1], 1);
+      rt->gcTop = gf.prev;
+      return roots[1];
     }
   }
   if (auto fit = rt->privFields.find(obj); fit != rt->privFields.end()) {
@@ -32182,6 +32436,7 @@ static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uint64_t idx) {
     JSObject* o = rt->newObject(0, rt->reProto);
     JSRegExp* re = allocReNative();
     o->flags |= OBJ_NATIVE;
+    ObjSlabPool::markSlow(o);
     o->nativeKind = NK_REGEXP;
     o->nativeData = re;
     re->litPat = &rf.first;
@@ -39214,7 +39469,13 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         memcpy(ptr, gp->stack.data() + (gp->stack.size() - n), n * sizeof(JSVal));
       }
       gp->stack.resize(gp->stack.size() - n);
-      return fn(ptr);
+      GcFrame gf{gcTop, ptr, n};
+      if (n > 0)
+        gcTop = &gf;
+      JSVal r = fn(ptr);
+      if (n > 0)
+        gcTop = gf.prev;
+      return r;
     }
     JSVal r = fn(n ? &vstack[vtop - n] : nullptr);
     vtop -= n;
@@ -39448,15 +39709,22 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
   };
   auto withArgs = [&](u32 n, u32 extraPop, auto&& fn) -> JSVal {
     if constexpr (IsGen) {
-      JSVal small[16];
+      u32 total = n + extraPop;
+      JSVal small[18];
       std::vector<JSVal> big;
-      JSVal* ptr = nullptr;
-      if (n > 0) {
-        ptr = n <= countof(small) ? small : (big.resize(n), big.data());
-        memcpy(ptr, gp->stack.data() + (gp->stack.size() - n), n * sizeof(JSVal));
+      JSVal* base = nullptr;
+      if (total > 0) {
+        base = total <= countof(small) ? small : (big.resize(total), big.data());
+        memcpy(base, gp->stack.data() + (gp->stack.size() - total), total * sizeof(JSVal));
       }
-      gp->stack.resize(gp->stack.size() - n - extraPop);
-      return fn(ptr);
+      gp->stack.resize(gp->stack.size() - total);
+      GcFrame gf{gcTop, base, total};
+      if (total > 0)
+        gcTop = &gf;
+      JSVal r = fn(n > 0 ? (base + extraPop) : nullptr);
+      if (total > 0)
+        gcTop = gf.prev;
+      return r;
     } else {
       JSVal r = fn(n ? &vstack[vtop - n] : nullptr);
       vtop -= (n + extraPop);
@@ -39566,14 +39834,17 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       globals[in.imm] = top();
       break;
     case BcOp::BinOp: {
-      JSVal b = pop(), a = top();
+      JSVal b = peek(1), a = peek(2);
       if (__builtin_expect(isNum(a) && isNum(b) && in.imm <= B_GE, 1)) {
+        pop();
         top() = evalBinNum(in.imm, a, b);
         break;
       }
       if (in.imm == B_ADD)
         proto->sawStrAdd = true;
-      top() = evalBin(in.imm, a, b);
+      JSVal r = evalBin(in.imm, a, b);
+      pop();
+      top() = r;
       break;
     }
     case BcOp::UnOp:
@@ -39704,7 +39975,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       break;
     }
     case BcOp::SetProp: {
-      JSVal v = pop(), o = top();
+      JSVal v = peek(1), o = peek(2);
       PropIC& ic = proto->propICs[in.imm];
       if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
         JSObject* obj = asPtr<JSObject>(o);
@@ -39715,6 +39986,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
             obj->slots[sl] = v;
             if (isHeapVal(v))
               obj->flags |= OBJ_HAS_HEAP;
+            pop();
             top() = v;
             break;
           }
@@ -39723,11 +39995,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       if (isNullish(o))
         throwNullishProp(o);
       setProp(o, ic.propId, v, &ic, proto->isStrict);
+      pop();
       top() = v;
       break;
     }
     case BcOp::GetElem: {
-      JSVal idx = pop(), o = top();
+      JSVal idx = peek(1), o = peek(2);
       ElemIC& eic = proto->elemICs[in.imm];
       if (__builtin_expect(isNum(idx), 1)) {
         double di = asNum(idx);
@@ -39739,6 +40012,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
               JSVal v = a->data[ui];
               if (__builtin_expect(v != JS_HOLE, 1)) {
                 recElem(&eic, EK_ARR);
+                pop();
                 top() = v;
                 break;
               }
@@ -39748,6 +40022,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
             if (__builtin_expect(!t->bufferObj && ui < t->len && t->kind <= TA_U32, 1)) {
               recElem(&eic, t->kind);
               u32 tk = t->kind;
+              pop();
               top() = (tk == TA_U8 || tk == TA_U8C) ? fromNum((double)((uint8_t*)t->data)[ui])
                       : (tk == TA_I32)              ? fromNum((double)((int32_t*)t->data)[ui])
                       : (tk == TA_F64)              ? fromNum(((double*)t->data)[ui])
@@ -39760,12 +40035,16 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       }
       if (isNullish(o))
         throwNullishProp(o);
-      top() = getElem(o, idx, &eic);
+      JSVal r = getElem(o, idx, &eic);
+      pop();
+      top() = r;
       break;
     }
     case BcOp::SetElem: {
-      JSVal v = pop(), idx = pop();
-      setElem(top(), idx, v, &proto->elemICs[in.imm], proto->isStrict);
+      JSVal v = peek(1), idx = peek(2), o = peek(3);
+      setElem(o, idx, v, &proto->elemICs[in.imm], proto->isStrict);
+      pop();
+      pop();
       top() = v;
       break;
     }
@@ -39826,12 +40105,19 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
           gp->awaiting = true;
         if (genEf)
           errTop = genEf->prev;
-        JSVal pr = natPromiseResolve(this, JS_UNDEF, &av, 1);
+        JSVal roots[4] = {av, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+        GcFrame gf{gcTop, roots, 4};
+        gcTop = &gf;
+        JSVal pr = natPromiseResolve(this, JS_UNDEF, &roots[0], 1);
+        roots[1] = pr;
         JSClosure* onF = newClosure(nullptr, natAsyncFulfilled, 1);
+        roots[2] = fromPtr(TAG_FUNC, onF);
         onF->upvals[0] = newUpval(fromPtr(TAG_OBJ, genObj));
         JSClosure* onR = newClosure(nullptr, natAsyncRejected, 1);
+        roots[3] = fromPtr(TAG_FUNC, onR);
         onR->upvals[0] = newUpval(fromPtr(TAG_OBJ, genObj));
-        promiseThen(asPtr<JSObject>(pr), fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR));
+        promiseThen(asPtr<JSObject>(roots[1]), roots[2], roots[3]);
+        gcTop = gf.prev;
         return JS_UNDEF;
       }
       break;
@@ -40233,15 +40519,21 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
     throwTypeError("Class constructor cannot be invoked without 'new'");
   if (cl->native) {
     ++callDepth;
-    JSVal r;
-    if (cl->nupvals) {
-      JSClosure* prev = curNativeCl;
+    JSClosure* prev = curNativeCl;
+    JSVal natRoots[3] = {callee, thisVal, prev ? fromPtr(TAG_FUNC, prev) : JS_UNDEF};
+    GcFrame gfNat{gcTop, natRoots, 3};
+    gcTop = &gfNat;
+    const JSVal* vbase = vstack.data();
+    bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
+    if (!argsInVstack && args && argc)
+      gcTop = &gfArgs;
+    if (cl->nupvals)
       curNativeCl = cl;
-      r = cl->native(this, thisVal, args, argc);
+    JSVal r = cl->native(this, thisVal, args, argc);
+    if (cl->nupvals)
       curNativeCl = prev;
-    } else {
-      r = cl->native(this, thisVal, args, argc);
-    }
+    gcTop = gfNat.prev;
     --callDepth;
     return r;
   }
@@ -40275,7 +40567,15 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
       for (u32 i = 0; i < argc; i++)
         all.push_back(args[i]);
       JSVal nt = (newTarget != JS_UNDEF && newTarget != ctorVal) ? newTarget : target;
-      return construct(target, all.empty() ? nullptr : all.data(), (u32)all.size(), nt);
+      JSVal bRoots[2] = {target, nt};
+      GcFrame gfB{gcTop, bRoots, 2};
+      gcTop = &gfB;
+      GcFrame gfAll{gcTop, all.data(), all.size()};
+      if (!all.empty())
+        gcTop = &gfAll;
+      JSVal r = construct(bRoots[0], all.empty() ? nullptr : all.data(), (u32)all.size(), bRoots[1]);
+      gcTop = gfB.prev;
+      return r;
     }
     if (cl == symCtor)
       throwTypeError("Symbol is not a constructor");
@@ -40301,23 +40601,45 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
                      cl == errorCtor || cl == typeErrorCtor || cl == rangeErrorCtor ||
                      cl == refErrorCtor || cl == syntaxErrorCtor || cl == uriErrorCtor || cl == evalErrorCtor ||
                      cl == aggErrorCtor || cl == suppressedErrorCtor);
+    JSVal natRoots[2] = {ctorVal, effNT};
+    GcFrame gfNat{gcTop, natRoots, 2};
+    gcTop = &gfNat;
+    const JSVal* vbase = vstack.data();
+    bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
+    if (!argsInVstack && args && argc)
+      gcTop = &gfArgs;
     if (!isDirect && cl->props && getObjProp(cl->props, propPrototype) == fromPtr(TAG_OBJ, objProto)) {
       JSObject* o = newObject(0, objProto);
       JSVal ov = fromPtr(TAG_OBJ, o);
       GcFrame gf{gcTop, &ov, 1};
       gcTop = &gf;
       JSVal r = cl->native(this, ov, args, argc);
-      gcTop = gf.prev;
+      gcTop = gfNat.prev;
       return isObjectLike(r) ? r : ov;
     }
+    JSVal r;
     if (cl == dateCtor || cl == proxyCtor)
-      return cl->native(this, JS_TRUE, args, argc);
-    if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
-      return boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
-    if (cl == iteratorCtor)
-      return cl->native(this, effNT, args, argc);
-    return cl->native(this, JS_UNDEF, args, argc);
+      r = cl->native(this, JS_TRUE, args, argc);
+    else if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
+      r = boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
+    else if (cl == iteratorCtor)
+      r = cl->native(this, effNT, args, argc);
+    else
+      r = cl->native(this, JS_UNDEF, args, argc);
+    gcTop = gfNat.prev;
+    return r;
   }
+  JSVal prevNT = pendingNewTarget;
+  JSClosure* prevNTCl = pendingNewTargetCl;
+  JSVal cRoots[6] = {ctorVal, effNT, prevNT, prevNTCl ? fromPtr(TAG_FUNC, prevNTCl) : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gfCtor{gcTop, cRoots, 6};
+  gcTop = &gfCtor;
+  const JSVal* vbase = vstack.data();
+  bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+  GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
+  if (!argsInVstack && args && argc)
+    gcTop = &gfArgs;
   maybeGC();
   JSObject* protoObj = objProto;
   JSVal exoticProtoVal = JS_UNDEF;
@@ -40344,32 +40666,27 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
       exoticProtoVal = pv;
     }
   }
+  cRoots[4] = protoObj ? fromPtr(TAG_OBJ, protoObj) : exoticProtoVal;
   JSObject* obj = nullptr;
   if (exoticProtoVal != JS_UNDEF) {
-    JSVal epRoot = exoticProtoVal;
-    GcFrame egf{gcTop, &epRoot, 1};
-    gcTop = &egf;
-    markProtoValChain(epRoot);
+    markProtoValChain(exoticProtoVal);
     obj = newObject(0, nullptr);
     obj->proto = nullptr;
     obj->flags |= OBJ_EXOTIC_PROTO;
-    exoticProtos[obj] = epRoot;
+    ObjSlabPool::markSlow(obj);
+    exoticProtos[obj] = exoticProtoVal;
     protoEpoch++;
-    gcTop = egf.prev;
   } else {
     obj = newObject(0, protoObj);
   }
   JSVal ov = fromPtr(TAG_OBJ, obj);
-  GcFrame gf{gcTop, &ov, 1};
-  gcTop = &gf;
-  JSVal prevNT = pendingNewTarget;
-  JSClosure* prevNTCl = pendingNewTargetCl;
+  cRoots[5] = ov;
   pendingNewTarget = effNT;
   pendingNewTargetCl = cl;
   JSVal ret = runFunc(cl, ov, args, argc);
   pendingNewTarget = prevNT;
   pendingNewTargetCl = prevNTCl;
-  gcTop = gf.prev;
+  gcTop = gfCtor.prev;
   if (isObjectLike(ret))
     return ret;
   if (cl->proto->isDerivedCtor && ret != JS_UNDEF)
@@ -40390,11 +40707,20 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
   if (!proto->isStrict && !proto->isArrow && !isObjectLike(thisVal))
     thisVal = coerceSloppyThis(thisVal);
   if (proto->isGen || proto->isAsync) {
+    JSVal gRoots[4] = {fromPtr(TAG_FUNC, cl), thisVal, JS_UNDEF, JS_UNDEF};
+    GcFrame gfGen{gcTop, gRoots, 4};
+    gcTop = &gfGen;
+    const JSVal* vbase = vstack.data();
+    bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
+    if (!argsInVstack && args && argc)
+      gcTop = &gfArgs;
     maybeGC();
     bool isAG = proto->isGen && proto->isAsync;
     if (isAG && !asyncIterInited)
       ensureAsyncIterator();
     JSObject* gObj = newObject(0, isAG ? asyncGenProto : (proto->isGen ? genProto : objProto));
+    gRoots[2] = fromPtr(TAG_OBJ, gObj);
     auto* gp = attachNative<JSGenObj, NK_GEN>(gObj);
     gp->cl = cl;
     gp->thisVal = thisVal;
@@ -40409,14 +40735,13 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       JSObject* pObj = newPromise();
       gp->promiseObj = pObj;
       JSVal pv = fromPtr(TAG_OBJ, pObj);
-      JSVal r[2] = {pv, fromPtr(TAG_OBJ, gObj)};
-      GcFrame gf{gcTop, r, 2};
-      gcTop = &gf;
+      gRoots[3] = pv;
       stepAsync(gObj, RESUME_NEXT, JS_UNDEF);
-      gcTop = gf.prev;
+      gcTop = gfGen.prev;
       return pv;
     }
-    return fromPtr(TAG_OBJ, gObj);
+    gcTop = gfGen.prev;
+    return gRoots[2];
   }
   if (jitEnabled && !proto->hasTry) {
     if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
@@ -40471,7 +40796,15 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
   vtop = locBase + proto->nlocals;
   callStack.push_back(proto);
   ++callDepth;
+  const JSVal* vbase = vstack.data();
+  bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+  GcFrame gfExtraArgs{gcTop, const_cast<JSVal*>(args),
+                      (!argsInVstack && args && argc > proto->nparams && (proto->hasRest || proto->hasArguments)) ? argc : 0};
+  if (gfExtraArgs.count)
+    gcTop = &gfExtraArgs;
   JSVal rv = execBytecode<false>(cl, thisVal, args, argc, nullptr, nullptr, nullptr, locBase, vtop, savedTop);
+  if (gfExtraArgs.count)
+    gcTop = gfExtraArgs.prev;
   --callDepth;
   if (!callStack.empty())
     callStack.pop_back();
@@ -47361,11 +47694,6 @@ struct JitLower {
         return false;
       if (ncic.targets[0] == rt.fnArrForEach && rt.fnArrForEach != JS_UNDEF)
         return true;
-      if (isTag(ncic.targets[0], TAG_FUNC)) {
-        JSProto* mtp = asPtr<JSClosure>(ncic.targets[0])->proto;
-        if (mtp && !mtp->isCtor && isSpecializableHoMethod(mtp, 0))
-          return true;
-      }
       return false;
     };
     std::vector<u8> stackElidedUv(jf->nlocals, 0);
@@ -47463,6 +47791,13 @@ struct JitLower {
         case BcOp::CallSuper:
         case BcOp::CallSpread:
         case BcOp::CollectRest:
+        case BcOp::SetClassProto:
+        case BcOp::DelGlobal:
+        case BcOp::DelProp:
+        case BcOp::DelElem:
+        case BcOp::GetPriv:
+        case BcOp::SetPriv:
+        case BcOp::HasPriv:
           safeDefer = false;
           break;
         default: break;
@@ -50497,7 +50832,7 @@ struct JitLower {
       Inst* uvBase = nup ? binC(f, blk, Op::Add, clSlot, (i64)offsetof(JSClosure, inlineUpvals)) : kW(f, blk, 0);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, upvals), uvBase, 8, TC_UPVAL_PTR);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, nupvals), kW(f, blk, nup), 4, TC_ANY);
-      stOff(f, blk, clSlot, (i64)offsetof(JSClosure, flags), kW(f, blk, GC_LIVE | GC_MARK | GC_PIN), 4, TC_ANY);
+      stOff(f, blk, clSlot, (i64)offsetof(JSClosure, flags), kW(f, blk, GC_LIVE | GC_MARK | GC_PIN | CL_STACK), 4, TC_ANY);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, props), kW(f, blk, 0), 8, TC_ANY);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, superCtor), kW(f, blk, (i64)JS_UNDEF), 8, TC_ANY);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, superProto), kW(f, blk, 0), 8, TC_ANY);
@@ -50680,8 +51015,7 @@ struct JitLower {
       };
       auto fillRoots = [&](Block* b, size_t keepVst, const std::vector<Inst*>* extraVals = nullptr) __attribute__((noinline, cold)) -> u32 {
         u32 r = 0;
-        if (!jf->singleClosure)
-          stOff(f, b, rootBufSlot, (i64)(r++) * 8, clValRoot, 8, TC_GC_STATE);
+        stOff(f, b, rootBufSlot, (i64)(r++) * 8, clValRoot, 8, TC_GC_STATE);
         if (jfUsesThis)
           stOff(f, b, rootBufSlot, (i64)(r++) * 8, thisA, 8, TC_GC_STATE);
         if (inl && inl->extraRootSlots)
@@ -50695,8 +51029,7 @@ struct JitLower {
             continue;
           if (vst[i].val->op == Op::Const) {
             JSVal cv = (JSVal)vst[i].val->imm;
-            if (cv < TAG_OBJ || (isTag(cv, TAG_FUNC) && asPtr<JSClosure>(cv)->proto &&
-                                 asPtr<JSClosure>(cv)->proto->singleClosure == asPtr<JSClosure>(cv)))
+            if (cv < TAG_OBJ)
               continue;
           }
           stOff(f, b, rootBufSlot, (i64)(r++) * 8, vst[i].val, 8, TC_GC_STATE);
@@ -50708,6 +51041,10 @@ struct JitLower {
         if (extraVals)
           for (Inst* ev : *extraVals)
             stOff(f, b, rootBufSlot, (i64)(r++) * 8, ev, 8, TC_GC_STATE);
+        u32 needBytes = r * 8;
+        if (rootBufSlot && rootBufSlot->op == Op::Slot && (u32)rootBufSlot->imm < f->slots.n &&
+            f->slots[(u32)rootBufSlot->imm].size < needBytes)
+          f->slots[(u32)rootBufSlot->imm].size = needBytes;
         return r;
       };
       auto flushRoots = [&](Block* b, size_t keepVst, const std::vector<Inst*>* extraVals = nullptr) __attribute__((noinline, cold)) {
@@ -50868,14 +51205,14 @@ struct JitLower {
         VmIRBuilder{f}.ret(b, v);
       };
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
-                                   const std::vector<Inst*>& args, size_t keepVst, bool isTail = false) __attribute__((noinline, cold)) -> Inst* {
+                                   const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false) __attribute__((noinline, cold)) -> Inst* {
         u32 argc = (u32)args.size();
-        bool doAlloc = be ? be->canAlloc : tp->jitCanAlloc;
+        bool doAlloc = forceGc || (be ? be->canAlloc : tp->jitCanAlloc);
         Inst* prevGc = nullptr;
         auto pushLazyGc = [&]() {
           if (!doAlloc)
             return;
-          if (!deferGcFrame) {
+          if (needsFastGc && !deferGcFrame) {
             flushRoots(hit, keepVst);
             return;
           }
@@ -54674,13 +55011,8 @@ struct JitLower {
               ((batchMap.count(sub) && batchMap.at(sub).fastIdx != UINT32_MAX) || extJitSyms.count(sub))) {
             const CallIC& ncic = jf->callICs[code[pc + 1].imm];
             if (!ncic.mega && ncic.count == 1) {
-              if (ncic.targets[0] == rt.fnArrForEach && rt.fnArrForEach != JS_UNDEF) {
+              if (ncic.targets[0] == rt.fnArrForEach && rt.fnArrForEach != JS_UNDEF)
                 canDefer = true;
-              } else if (isTag(ncic.targets[0], TAG_FUNC)) {
-                JSProto* mtp = asPtr<JSClosure>(ncic.targets[0])->proto;
-                if (mtp && !mtp->isCtor && isSpecializableHoMethod(mtp, 0) && pendingHoSpecs.size() < 24u)
-                  canDefer = true;
-              }
             }
           }
           if (canDefer) {
@@ -55409,6 +55741,7 @@ struct JitLower {
               Inst* iSlot = mkSlot(8);
               st(f, bPre, iSlot, kW(f, bPre, 0), 8, TC_LOCAL_W);
               Inst* undefK = kW(f, bPre, (i64)JS_UNDEF);
+              size_t feKeep = argItems[0].elidedClosure ? baseKeep + 2 : vst.size();
               br(f, bPre, bHdr);
               Inst* iv = ld(f, bHdr, iSlot, IT_W, 8, false, TC_LOCAL_W);
               condBr(f, bHdr, binW(f, bHdr, Op::LtU, iv, initLen), bBody, bM, 950);
@@ -55423,7 +55756,7 @@ struct JitLower {
                 cbArgs.push_back(bitcastW(f, bIn, iToF(f, bIn, iv)));
               if (cbp->nparams >= 3)
                 cbArgs.push_back(tv);
-              emitJitCallTarget(bIn, cbp, cbe, cbExt, cbPtr, kW(f, bIn, (i64)JS_UNDEF), cbArgs, argItems[0].elidedClosure ? baseKeep + 2 : vst.size(), false);
+              emitJitCallTarget(bIn, cbp, cbe, cbExt, cbPtr, kW(f, bIn, (i64)JS_UNDEF), cbArgs, feKeep, false, argItems[0].elidedClosure);
               br(f, bIn, bStep);
               st(f, bStep, iSlot, binC(f, bStep, Op::Add, iv, 1), 8, TC_LOCAL_W);
               br(f, bStep, bHdr);
@@ -56130,8 +56463,7 @@ struct JitLower {
                         continue;
                       if (vst[si].val->op == Op::Const) {
                         JSVal cv = (JSVal)vst[si].val->imm;
-                        if (cv < TAG_OBJ || (isTag(cv, TAG_FUNC) && asPtr<JSClosure>(cv)->proto &&
-                                             asPtr<JSClosure>(cv)->proto->singleClosure == asPtr<JSClosure>(cv)))
+                        if (cv < TAG_OBJ)
                           continue;
                       }
                       st(f, blk, stackPtrs[si], vst[si].val, 8, TC_LOCAL_W);
