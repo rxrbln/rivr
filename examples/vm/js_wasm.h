@@ -544,7 +544,7 @@ static rivr_wasm::Val wasmJsToVal(JSRuntime* rt, JSVal v, rivr_wasm::ValType t) 
     auto* we = asNativeVal<JSWasmException, NK_WASM_EXCEPTION>(v);
     if (!we || !we->ex)
       rt->throwTypeError("Value must be null or a WebAssembly.Exception");
-    return rivr_wasm::Val::makeExnRef(reinterpret_cast<uint64_t>(we->ex.get()));
+    return rivr_wasm::Val::makeExnRef(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(we->ex.get())));
   }
   case rivr_wasm::ValType::V128:
     rt->throwTypeError("v128 values cannot be converted from JavaScript");
@@ -629,7 +629,8 @@ static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
     rt->initLazyGlobal("SharedArrayBuffer", rt->internGlobal("SharedArrayBuffer"));
   JSObject* abObj = rt->newObject(0, shared ? rt->sabProto : rt->abProto);
   u32 bl = (u32)wm->mem->byteSize();
-  u32 maxBl = wm->mem->hasMax() ? (u32)((size_t)wm->mem->maxPages() * rivr_wasm::Memory::PAGE_SIZE) : bl;
+  uint64_t maxBytes64 = wm->mem->hasMax() ? wm->mem->maxPages() * (uint64_t)rivr_wasm::Memory::PAGE_SIZE : (uint64_t)bl;
+  u32 maxBl = maxBytes64 > UINT32_MAX ? UINT32_MAX : (u32)maxBytes64;
   attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(
       abObj, JSArrayBuffer{wm->mem->data(), bl, shared, maxBl, false, false, true});
   wm->state->bufferObj = abObj;

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,11 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #endif
   return 0;
 }
+
+inline constexpr bool kVmIs64 = (sizeof(void*) == 8);
+inline constexpr u8 kVmPtrSz = static_cast<u8>(sizeof(void*));
+inline constexpr u32 kVmPtrShift = kVmIs64 ? 3u : 2u;
+inline constexpr IType kVmValTy = kVmIs64 ? IT_W : IT_I64;
 
 inline constexpr u32 VM_MAX_PIC = 6;
 
@@ -143,6 +149,102 @@ inline u32 vmRegHost(IRModule& M, Vec<JitSym>& syms, const char* name, void* fn,
   return f->index;
 }
 
+// Register compiler-legalizer runtime helpers omitted when linking librivr-host.a without prelude.cc
+// (32-bit 64-bit integer arithmetic/conversions, plus fround/fsqrt/fma fallbacks on targets without HW ops).
+namespace vm_rt_detail {
+inline i64 muldi3(i64 a, i64 b) { return a * b; }
+inline i64 divdi3(i64 a, i64 b) { return b ? a / b : 0; }
+inline u64 udivdi3(u64 a, u64 b) { return b ? a / b : 0; }
+inline i64 moddi3(i64 a, i64 b) { return b ? a % b : 0; }
+inline u64 umoddi3(u64 a, u64 b) { return b ? a % b : 0; }
+inline i64 divmoddi4(i64 a, i64 b, i64* rem) {
+  if (!b) {
+    if (rem)
+      *rem = 0;
+    return 0;
+  }
+  if (rem)
+    *rem = a % b;
+  return a / b;
+}
+inline u64 udivmoddi4(u64 a, u64 b, u64* rem) {
+  if (!b) {
+    if (rem)
+      *rem = 0;
+    return 0;
+  }
+  if (rem)
+    *rem = a % b;
+  return a / b;
+}
+inline double floatdidf(i64 a) { return (double)a; }
+inline double floatundidf(u64 a) { return (double)a; }
+inline float floatdisf(i64 a) { return (float)a; }
+inline float floatundisf(u64 a) { return (float)a; }
+inline i64 fixdfdi(double a) { return (i64)a; }
+inline u64 fixunsdfdi(double a) { return (u64)a; }
+inline i64 fixsfdi(float a) { return (i64)a; }
+inline u64 fixunssfdi(float a) { return (u64)a; }
+inline double rvTrunc(double x) { return std::trunc(x); }
+inline double rvFloor(double x) { return std::floor(x); }
+inline double rvCeil(double x) { return std::ceil(x); }
+inline double rvRound(double x) { return std::round(x); }
+inline double rvRint(double x) { return std::rint(x); }
+inline float rvTruncf(float x) { return std::truncf(x); }
+inline float rvFloorf(float x) { return std::floorf(x); }
+inline float rvCeilf(float x) { return std::ceilf(x); }
+inline float rvRoundf(float x) { return std::roundf(x); }
+inline float rvRintf(float x) { return std::rintf(x); }
+inline double rvSqrt(double x) { return std::sqrt(x); }
+inline float rvSqrtf(float x) { return std::sqrtf(x); }
+inline double rvFma(double x, double y, double z) { return std::fma(x, y, z); }
+inline float rvFmaf(float x, float y, float z) { return std::fmaf(x, y, z); }
+} // namespace vm_rt_detail
+
+inline void vmRegLegalizeHelpers(IRModule& M, Vec<JitSym>& syms, const Target& T) {
+  auto regC = [&](const char* name, void* fn, u8 ret, std::initializer_list<u8> params) {
+    u32 idx = vmRegHost(M, syms, name, fn, ret, params, true);
+    M.funcs[idx]->isConst = true;
+  };
+  if (T.wordBits() < 64) {
+    regC("__muldi3", (void*)vm_rt_detail::muldi3, IT_I64, {IT_I64, IT_I64});
+    regC("__divdi3", (void*)vm_rt_detail::divdi3, IT_I64, {IT_I64, IT_I64});
+    regC("__udivdi3", (void*)vm_rt_detail::udivdi3, IT_I64, {IT_I64, IT_I64});
+    regC("__moddi3", (void*)vm_rt_detail::moddi3, IT_I64, {IT_I64, IT_I64});
+    regC("__umoddi3", (void*)vm_rt_detail::umoddi3, IT_I64, {IT_I64, IT_I64});
+    vmRegHost(M, syms, "__divmoddi4", (void*)vm_rt_detail::divmoddi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
+    vmRegHost(M, syms, "__udivmoddi4", (void*)vm_rt_detail::udivmoddi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
+    regC("__floatdidf", (void*)vm_rt_detail::floatdidf, IT_F64, {IT_I64});
+    regC("__floatundidf", (void*)vm_rt_detail::floatundidf, IT_F64, {IT_I64});
+    regC("__floatdisf", (void*)vm_rt_detail::floatdisf, IT_F32, {IT_I64});
+    regC("__floatundisf", (void*)vm_rt_detail::floatundisf, IT_F32, {IT_I64});
+    regC("__fixdfdi", (void*)vm_rt_detail::fixdfdi, IT_I64, {IT_F64});
+    regC("__fixunsdfdi", (void*)vm_rt_detail::fixunsdfdi, IT_I64, {IT_F64});
+    regC("__fixsfdi", (void*)vm_rt_detail::fixsfdi, IT_I64, {IT_F32});
+    regC("__fixunssfdi", (void*)vm_rt_detail::fixunssfdi, IT_I64, {IT_F32});
+  }
+  if (!(T.features & FT_FROUND) || (T.froundModes & 0x17u) != 0x17u) {
+    regC("__rv_trunc", (void*)vm_rt_detail::rvTrunc, IT_F64, {IT_F64});
+    regC("__rv_floor", (void*)vm_rt_detail::rvFloor, IT_F64, {IT_F64});
+    regC("__rv_ceil", (void*)vm_rt_detail::rvCeil, IT_F64, {IT_F64});
+    regC("__rv_round", (void*)vm_rt_detail::rvRound, IT_F64, {IT_F64});
+    regC("__rv_rint", (void*)vm_rt_detail::rvRint, IT_F64, {IT_F64});
+    regC("__rv_truncf", (void*)vm_rt_detail::rvTruncf, IT_F32, {IT_F32});
+    regC("__rv_floorf", (void*)vm_rt_detail::rvFloorf, IT_F32, {IT_F32});
+    regC("__rv_ceilf", (void*)vm_rt_detail::rvCeilf, IT_F32, {IT_F32});
+    regC("__rv_roundf", (void*)vm_rt_detail::rvRoundf, IT_F32, {IT_F32});
+    regC("__rv_rintf", (void*)vm_rt_detail::rvRintf, IT_F32, {IT_F32});
+  }
+  if (!(T.features & FT_FSQRT)) {
+    regC("__rv_sqrt", (void*)vm_rt_detail::rvSqrt, IT_F64, {IT_F64});
+    regC("__rv_sqrtf", (void*)vm_rt_detail::rvSqrtf, IT_F32, {IT_F32});
+  }
+  if (!(T.features & FT_FMA)) {
+    regC("__rv_fma", (void*)vm_rt_detail::rvFma, IT_F64, {IT_F64, IT_F64, IT_F64});
+    regC("__rv_fmaf", (void*)vm_rt_detail::rvFmaf, IT_F32, {IT_F32, IT_F32, IT_F32});
+  }
+}
+
 inline constexpr u32 VM_PROB_LIKELY = 1000;  // 99.9% tgt[0] (hot fast path)
 inline constexpr u32 VM_PROB_UNLIKELY = 2;   //  0.1% tgt[0] (cold slow path)
 inline constexpr u32 VM_PROB_LOOP = 951;     // 95.0% back-edge taken
@@ -159,6 +261,7 @@ struct VmIRBuilder {
   IRFunc* f;
 
   [[gnu::noinline]] Inst* cW(Block* b, i64 v) const { return f->emitConstEnd(b, v, IT_W); }
+  [[gnu::noinline]] Inst* cVal(Block* b, i64 v) const { return f->emitConstEnd(b, v, kVmValTy); }
   [[gnu::noinline]] Inst* cF(Block* b, double d) const { return f->emitConstEnd(b, (i64)vmF64Bits(d), IT_F64); }
   [[gnu::noinline]] Inst* cF32(Block* b, float v) const {
     u32 u = 0;
@@ -235,7 +338,55 @@ struct VmIRBuilder {
   [[gnu::noinline]] Inst* sel(Block* b, Inst* c, Inst* t, Inst* e, u8 ty = IT_W) const {
     return f->emitEnd(b, Op::Select, ty, IRFunc::zeroLoc, c, t, e);
   }
+  [[gnu::noinline]] Inst* ldPtr(Block* b, Inst* p, u8 tc = TC_ANY) const {
+    return ld(b, p, IT_W, tc, kVmPtrSz, false);
+  }
+  [[gnu::noinline]] void stPtr(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const {
+    st(b, p, v, tc, kVmPtrSz);
+  }
+  [[gnu::noinline]] Inst* ldOffPtr(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
+    return ldOff(b, base, off, IT_W, tc, kVmPtrSz, false);
+  }
+  [[gnu::noinline]] void stOffPtr(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const {
+    stOff(b, base, off, v, tc, kVmPtrSz);
+  }
+  [[gnu::noinline]] Inst* ldVal(Block* b, Inst* p, u8 tc = TC_ANY) const {
+    return ld(b, p, kVmValTy, tc, 8, false);
+  }
+  [[gnu::noinline]] void stVal(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const {
+    st(b, p, v, tc, 8);
+  }
+  [[gnu::noinline]] Inst* ldOffVal(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
+    return ldOff(b, base, off, kVmValTy, tc, 8, false);
+  }
+  [[gnu::noinline]] void stOffVal(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const {
+    stOff(b, base, off, v, tc, 8);
+  }
+  [[gnu::noinline]] Inst* truncW(Block* b, Inst* x) const {
+    if constexpr (kVmIs64)
+      return x;
+    return x->ty == IT_W ? x : f->emitEnd(b, Op::Trunc64, IT_W, IRFunc::zeroLoc, x);
+  }
+  [[gnu::noinline]] Inst* zext64(Block* b, Inst* x) const {
+    if constexpr (kVmIs64)
+      return x;
+    if (x->ty == kVmValTy)
+      return x;
+    Inst* r = f->emitEnd(b, Op::Ext64, kVmValTy, IRFunc::zeroLoc, x);
+    r->sign = false;
+    return r;
+  }
+  [[gnu::noinline]] Inst* sext64(Block* b, Inst* x) const {
+    if constexpr (kVmIs64)
+      return x;
+    if (x->ty == kVmValTy)
+      return x;
+    Inst* r = f->emitEnd(b, Op::Ext64, kVmValTy, IRFunc::zeroLoc, x);
+    r->sign = true;
+    return r;
+  }
   [[gnu::noinline]] Inst* bitcastW(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_W, v); }
+  [[gnu::noinline]] Inst* bitcastVal(Block* b, Inst* v) const { return un(b, Op::Bitcast, kVmValTy, v); }
   [[gnu::noinline]] Inst* bitcastF(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_F64, v); }
   [[gnu::noinline]] Inst* phi2(Block* b, u8 ty, Inst* a, Inst* y) const {
     Inst* p = f->emitEnd(b, Op::Phi, ty);
@@ -287,18 +438,18 @@ struct VmIRBuilder {
   [[gnu::noinline]] Inst* emitFastBumpAlloc(Block*& b, Block* slowB, void* bumpP, void* endP, void* flP, size_t elemSz,
                                             size_t nextOff, u8 bumpTc, u8 nextTc) const {
     Inst* bumpAddr = cW(b, (i64)(uintptr_t)bumpP);
-    Inst* ptr = ld(b, bumpAddr, IT_W, bumpTc, 8);
-    Inst* end = ld(b, cW(b, (i64)(uintptr_t)endP), IT_W, bumpTc, 8);
+    Inst* ptr = ldPtr(b, bumpAddr, bumpTc);
+    Inst* end = ldPtr(b, cW(b, (i64)(uintptr_t)endP), bumpTc);
     Block *bBump = f->newBlock(nullptr), *bTryFree = f->newBlock(nullptr), *bFree = f->newBlock(nullptr),
           *bOk = f->newBlock(nullptr);
     condBr(b, bin(b, Op::LtU, IT_W, ptr, end), bBump, bTryFree, VM_PROB_LIKELY);
-    st(bBump, bumpAddr, bin(bBump, Op::Add, IT_W, ptr, cW(bBump, (i64)elemSz)), bumpTc, 8);
+    stPtr(bBump, bumpAddr, bin(bBump, Op::Add, IT_W, ptr, cW(bBump, (i64)elemSz)), bumpTc);
     br(bBump, bOk);
     Inst* flAddr = cW(bTryFree, (i64)(uintptr_t)flP);
-    Inst* fPtr = ld(bTryFree, flAddr, IT_W, bumpTc, 8);
+    Inst* fPtr = ldPtr(bTryFree, flAddr, bumpTc);
     condBr(bTryFree, bin(bTryFree, Op::Ne, IT_W, fPtr, cW(bTryFree, 0)), bFree, slowB, VM_PROB_LIKELY);
-    Inst* nxt = ldOff(bFree, fPtr, (i64)nextOff, IT_W, nextTc, 8);
-    st(bFree, flAddr, nxt, bumpTc, 8);
+    Inst* nxt = ldOffPtr(bFree, fPtr, (i64)nextOff, nextTc);
+    stPtr(bFree, flAddr, nxt, bumpTc);
     br(bFree, bOk);
     b = bOk;
     return phi2(bOk, IT_W, ptr, fPtr);
@@ -306,21 +457,21 @@ struct VmIRBuilder {
   [[gnu::noinline]] Inst* emitGcFrameLink(Block* b, void* topAddr, Inst* frameSlot, Inst* slotsPtr, i64 count,
                                           u8 topTc, u8 frameTc) const {
     Inst* topA = cW(b, (i64)(uintptr_t)topAddr);
-    Inst* prev = ld(b, topA, IT_W, topTc, 8);
-    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, prev), prev, frameTc, 8);
-    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, slots), slotsPtr, frameTc, 8);
-    stOff(b, frameSlot, (i64)offsetof(VmGcFrame, count), cW(b, count), frameTc, 8);
-    st(b, topA, frameSlot, topTc, 8);
+    Inst* prev = ldPtr(b, topA, topTc);
+    stOffPtr(b, frameSlot, (i64)offsetof(VmGcFrame, prev), prev, frameTc);
+    stOffPtr(b, frameSlot, (i64)offsetof(VmGcFrame, slots), slotsPtr, frameTc);
+    stOffVal(b, frameSlot, (i64)offsetof(VmGcFrame, count), cVal(b, count), frameTc);
+    stPtr(b, topA, frameSlot, topTc);
     return prev;
   }
   [[gnu::noinline]] void emitGcFrameUnlink(Block* b, void* topAddr, Inst* prev, u8 topTc) const {
-    st(b, cW(b, (i64)(uintptr_t)topAddr), prev, topTc, 8);
+    stPtr(b, cW(b, (i64)(uintptr_t)topAddr), prev, topTc);
   }
   [[gnu::noinline]] void emitStackCheck(Block*& b, Inst* spAddr, uintptr_t limit, u32 throwIdx,
-                                        std::initializer_list<Inst*> args) const {
+                                        std::initializer_list<Inst*> args, u8 throwRetTy = kVmValTy) const {
     Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
     condBr(b, bin(b, Op::LtU, IT_W, spAddr, cW(b, (i64)limit)), bErr, bOk, VM_PROB_UNLIKELY);
-    call(bErr, throwIdx, IT_W, args);
+    call(bErr, throwIdx, throwRetTy, args);
     br(bErr, bOk);
     b = bOk;
   }

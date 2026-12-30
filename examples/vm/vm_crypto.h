@@ -558,7 +558,8 @@ struct VmOpenSSLCrypto {
     if (!hCrypto)
       hCrypto = ::dlopen("libcrypto.so", RTLD_LAZY | RTLD_LOCAL);
     if (!hCrypto) {
-      errMsg = std::string("Cannot load libcrypto.so.3: ") + (::dlerror() ? ::dlerror() : "unknown");
+      const char* dlErr = ::dlerror();
+      errMsg = std::string("Cannot load libcrypto.so.3: ") + (dlErr ? dlErr : "unknown");
       return false;
     }
     bool c = true;

@@ -126,7 +126,7 @@ inline uint8_t* checkMemBounds(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, uin
   if (!ctx || memIdx >= ctx->numMems || !ctx->mems[memIdx].base || addr > ctx->mems[memIdx].size ||
       ctx->mems[memIdx].size - addr < sz)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
-  return ctx->mems[memIdx].base + addr;
+  return ctx->mems[memIdx].base + (size_t)addr;
 }
 
 }  // namespace

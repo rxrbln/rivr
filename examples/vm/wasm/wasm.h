@@ -274,7 +274,11 @@ public:
   static constexpr size_t PAGE_SIZE = 65536;
   static constexpr uint64_t MAX_PAGES = 65536;
   static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);  // 1 TiB virtual cap
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
   static constexpr size_t GUARD_RESERVE = (6ull << 30);   // 4 GiB + 2 GiB guard zone on 64-bit Linux
+#else
+  static constexpr size_t GUARD_RESERVE = 0;
+#endif
 
   Memory();
   ~Memory();
@@ -330,13 +334,19 @@ struct WasmException {
   std::vector<Val> payload;
 };
 
-// Runtime table entry (32 bytes).
-struct TableEntry {
+// Runtime table entry (32 bytes on both 32-bit and 64-bit hosts).
+struct alignas(8) TableEntry {
   void* jitFn = nullptr;       // offset 0
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+  uint32_t pad0 = 0;           // offset 4
+#endif
   uint64_t rawRef = REF_NULL;  // offset 8
   uint32_t canonType = 0;      // offset 16
   uint32_t pad = 0;            // offset 20
   void* ownerCtx = nullptr;    // offset 24
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+  uint32_t pad1 = 0;           // offset 28
+#endif
 };
 static_assert(sizeof(TableEntry) == 32);
 static_assert(offsetof(TableEntry, jitFn) == 0);
@@ -383,16 +393,22 @@ struct alignas(16) Global {
 };
 static_assert(offsetof(Global, storage) == 0);
 
-struct MemView {
+struct alignas(8) MemView {
   uint8_t* base = nullptr;  // offset 0
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+  uint32_t pad0 = 0;        // offset 4
+#endif
   uint64_t size = 0;        // offset 8
 };
 static_assert(sizeof(MemView) == 16);
 static_assert(offsetof(MemView, base) == 0);
 static_assert(offsetof(MemView, size) == 8);
 
-struct TableView {
+struct alignas(8) TableView {
   TableEntry* entries = nullptr;  // offset 0
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+  uint32_t pad0 = 0;              // offset 4
+#endif
   uint32_t len = 0;               // offset 8
   uint32_t pad = 0;               // offset 12
 };
@@ -448,6 +464,7 @@ struct alignas(16) WasmCtx {
   uintptr_t stackLimit = 0;          // offset 96: stack overflow guard limit
 };
 
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
 static_assert(offsetof(WasmCtx, memBase) == 0);
 static_assert(offsetof(WasmCtx, memSize) == 8);
 static_assert(offsetof(WasmCtx, globalPtrs) == 16);
@@ -463,6 +480,9 @@ static_assert(offsetof(WasmCtx, numFuncs) == 80);
 static_assert(offsetof(WasmCtx, numMems) == 84);
 static_assert(offsetof(WasmCtx, mems) == 88);
 static_assert(offsetof(WasmCtx, stackLimit) == 96);
+#else
+static_assert(offsetof(WasmCtx, memBase) == 0);
+#endif
 
 struct CompiledModule {
   JitImage img;

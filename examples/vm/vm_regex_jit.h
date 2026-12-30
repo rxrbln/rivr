@@ -712,7 +712,17 @@ struct VmReJitBuilder {
     for (const auto& e : maskGlobs)
       if (std::memcmp(e.m, m, 32) == 0)
         return e.gIdx;
-    u32 gIdx = addRoData(m, 32, 8);
+    u32 gIdx = 0;
+    if (T.wordBits() == 32) {
+      u32 w32[8];
+      for (int i = 0; i < 4; i++) {
+        w32[2 * i] = (u32)m[i];
+        w32[2 * i + 1] = (u32)(m[i] >> 32);
+      }
+      gIdx = addRoData(w32, 32, 4);
+    } else {
+      gIdx = addRoData(m, 32, 8);
+    }
     maskGlobs.push_back({{m[0], m[1], m[2], m[3]}, gIdx});
     return gIdx;
   }
@@ -723,8 +733,10 @@ struct VmReJitBuilder {
     return g;
   }
 
-  Inst* ldSp(Block* b) const { return B.ld(b, spSlot, IT_W, TC_RE_SP, 8); }
-  void stSp(Block* b, Inst* v) const { B.st(b, spSlot, v, TC_RE_SP, 8); }
+  Inst* ldSp(Block* b) const { return B.ldPtr(b, spSlot, TC_RE_SP); }
+  void stSp(Block* b, Inst* v) const { B.stPtr(b, spSlot, v, TC_RE_SP); }
+  void retEnd(Block* b, Inst* endP) const { B.ret(b, kVmIs64 ? endP : B.zext64(b, endP)); }
+  void retConst(Block* b, i64 v) const { B.ret(b, B.cVal(b, v)); }
 
   // Emit byte membership test returning 0/1 in IT_W
   Inst* emitTestMask(Block* b, Inst* ch, const uint64_t m[4]) {
@@ -772,32 +784,67 @@ struct VmReJitBuilder {
       return useNeg ? B.cmp(b, Op::Eq, acc, B.cW(b, 0)) : acc;
     }
 
-    // Single 64-bit word mask in [0..63] or [64..127] (zero memory loads)
-    auto trySingleWord = [&](const uint64_t bits[4], bool negate) -> Inst* {
-      int nz = -1;
-      for (int w = 0; w < 4; w++) {
-        if (bits[w]) {
-          if (nz >= 0)
-            return nullptr;
-          nz = w;
+    // Single word mask (zero memory loads)
+    if (T.wordBits() == 64) {
+      auto trySingleWord = [&](const uint64_t bits[4], bool negate) -> Inst* {
+        int nz = -1;
+        for (int w = 0; w < 4; w++) {
+          if (bits[w]) {
+            if (nz >= 0)
+              return nullptr;
+            nz = w;
+          }
         }
-      }
-      if (nz < 0)
-        return nullptr;
-      Inst* idx = nz == 0 ? ch : B.bin(b, Op::Sub, IT_W, ch, B.cW(b, (i64)(nz * 64)));
-      Inst* inR = B.cmp(b, Op::LtU, idx, B.cW(b, 64));
-      Inst* bit = B.bin(b, Op::And, IT_W, B.bin(b, Op::ShrL, IT_W, B.cW(b, (i64)bits[nz]), idx), B.cW(b, 1));
-      Inst* hit = B.bin(b, Op::And, IT_W, inR, bit);
-      return negate ? B.cmp(b, Op::Eq, hit, B.cW(b, 0)) : hit;
-    };
-    if (Inst* sw = trySingleWord(m, false))
-      return sw;
-    if (Inst* sw = trySingleWord(inv, true))
-      return sw;
+        if (nz < 0)
+          return nullptr;
+        Inst* idx = nz == 0 ? ch : B.bin(b, Op::Sub, IT_W, ch, B.cW(b, (i64)(nz * 64)));
+        Inst* inR = B.cmp(b, Op::LtU, idx, B.cW(b, 64));
+        Inst* bit = B.bin(b, Op::And, IT_W, B.bin(b, Op::ShrL, IT_W, B.cW(b, (i64)bits[nz]), idx), B.cW(b, 1));
+        Inst* hit = B.bin(b, Op::And, IT_W, inR, bit);
+        return negate ? B.cmp(b, Op::Eq, hit, B.cW(b, 0)) : hit;
+      };
+      if (Inst* sw = trySingleWord(m, false))
+        return sw;
+      if (Inst* sw = trySingleWord(inv, true))
+        return sw;
+    } else if (T.wordBits() == 32) {
+      auto trySingleWord32 = [&](const uint64_t bits[4], bool negate) -> Inst* {
+        u32 w32[8];
+        int nz = -1;
+        for (int i = 0; i < 4; i++) {
+          w32[2 * i] = (u32)bits[i];
+          w32[2 * i + 1] = (u32)(bits[i] >> 32);
+        }
+        for (int w = 0; w < 8; w++) {
+          if (w32[w]) {
+            if (nz >= 0)
+              return nullptr;
+            nz = w;
+          }
+        }
+        if (nz < 0)
+          return nullptr;
+        Inst* idx = nz == 0 ? ch : B.bin(b, Op::Sub, IT_W, ch, B.cW(b, (i64)(nz * 32)));
+        Inst* inR = B.cmp(b, Op::LtU, idx, B.cW(b, 32));
+        Inst* bit = B.bin(b, Op::And, IT_W, B.bin(b, Op::ShrL, IT_W, B.cW(b, (i64)w32[nz]), idx), B.cW(b, 1));
+        Inst* hit = B.bin(b, Op::And, IT_W, inR, bit);
+        return negate ? B.cmp(b, Op::Eq, hit, B.cW(b, 0)) : hit;
+      };
+      if (Inst* sw = trySingleWord32(m, false))
+        return sw;
+      if (Inst* sw = trySingleWord32(inv, true))
+        return sw;
+    }
 
     // General 256-bit RODATA bitmask lookup
     u32 gIdx = getMaskGlob(m);
     Inst* base = globalAddr(b, gIdx);
+    if (T.wordBits() == 32) {
+      Inst* wIdx = B.bin(b, Op::ShrL, IT_W, ch, B.cW(b, 5));
+      Inst* word = B.ld(b, B.elemPtr(b, base, wIdx, 2), IT_W, TC_RO, 4);
+      Inst* bIdx = B.bin(b, Op::And, IT_W, ch, B.cW(b, 31));
+      return B.bin(b, Op::And, IT_W, B.bin(b, Op::ShrL, IT_W, word, bIdx), B.cW(b, 1));
+    }
     Inst* wIdx = B.bin(b, Op::ShrL, IT_W, ch, B.cW(b, 6));
     Inst* word = B.ld(b, B.elemPtr(b, base, wIdx, 3), IT_W, TC_RO, 8);
     Inst* bIdx = B.bin(b, Op::And, IT_W, ch, B.cW(b, 63));
@@ -850,10 +897,10 @@ struct VmReJitBuilder {
     size_t nlen = lit.size();
     size_t bestOff = vmRePickNeedleByte(lit);
     Block* bLoop = f->newBlock(nullptr);
-    B.st(b, posSlot, startPos, TC_RE_POS, 8);
+    B.stPtr(b, posSlot, startPos, TC_RE_POS);
     B.br(b, bLoop);
 
-    Inst* p = B.ld(bLoop, posSlot, IT_W, TC_RE_POS, 8);
+    Inst* p = B.ldPtr(bLoop, posSlot, TC_RE_POS);
     Block* bSearch = f->newBlock(nullptr);
     B.condBr(bLoop, B.cmp(bLoop, Op::LeU, B.bin(bLoop, Op::Add, IT_W, p, B.cW(bLoop, (i64)nlen)), argLen), bSearch,
              notFoundB, VM_PROB_LIKELY);
@@ -894,16 +941,16 @@ struct VmReJitBuilder {
         off += chunk;
       }
     }
-    B.st(bRetry, posSlot, B.bin(bRetry, Op::Add, IT_W, hitPos, B.cW(bRetry, 1)), TC_RE_POS, 8);
+    B.stPtr(bRetry, posSlot, B.bin(bRetry, Op::Add, IT_W, hitPos, B.cW(bRetry, 1)), TC_RE_POS);
     B.br(bRetry, bLoop);
 
-    B.st(bFound, posSlot, hitPos, TC_RE_POS, 8);
+    B.stPtr(bFound, posSlot, hitPos, TC_RE_POS);
     return bFound;
   }
 
   // Push helpers onto btBuf (checks overflow against kBtWords -> fallbackB)
   Block* emitBtEnsure(Block* b, u32 need) {
-    Inst* top = B.ld(b, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+    Inst* top = B.ldPtr(b, btTopSlot, TC_RE_BTTOP);
     Block* bOk = f->newBlock(nullptr);
     B.condBr(b, B.cmp(b, Op::LeU, B.bin(b, Op::Add, IT_W, top, B.cW(b, (i64)need)), B.cW(b, (i64)kBtWords)), bOk,
              fallbackB, VM_PROB_LIKELY);
@@ -912,28 +959,34 @@ struct VmReJitBuilder {
 
   Block* emitBtPush2(Block* b, Inst* w0, i64 tag) {
     b = emitBtEnsure(b, 2);
-    Inst* top = B.ld(b, btTopSlot, IT_W, TC_RE_BTTOP, 8);
-    Inst* p0 = B.elemPtr(b, btBufSlot, top, 3);
-    B.st(b, p0, w0, TC_RE_BTBUF, 8);
-    B.stOff(b, p0, 8, B.cW(b, tag), TC_RE_BTBUF, 8);
-    B.st(b, btTopSlot, B.bin(b, Op::Add, IT_W, top, B.cW(b, 2)), TC_RE_BTTOP, 8);
+    Inst* top = B.ldPtr(b, btTopSlot, TC_RE_BTTOP);
+    Inst* p0 = B.elemPtr(b, btBufSlot, top, kVmPtrShift);
+    B.stPtr(b, p0, w0, TC_RE_BTBUF);
+    B.stOffPtr(b, p0, kVmPtrSz, B.cW(b, tag), TC_RE_BTBUF);
+    B.stPtr(b, btTopSlot, B.bin(b, Op::Add, IT_W, top, B.cW(b, 2)), TC_RE_BTTOP);
     return b;
   }
 
   Block* emitBtPush3(Block* b, Inst* w0, Inst* w1, i64 tag) {
     b = emitBtEnsure(b, 3);
-    Inst* top = B.ld(b, btTopSlot, IT_W, TC_RE_BTTOP, 8);
-    Inst* p0 = B.elemPtr(b, btBufSlot, top, 3);
-    B.st(b, p0, w0, TC_RE_BTBUF, 8);
-    B.stOff(b, p0, 8, w1, TC_RE_BTBUF, 8);
-    B.stOff(b, p0, 16, B.cW(b, tag), TC_RE_BTBUF, 8);
-    B.st(b, btTopSlot, B.bin(b, Op::Add, IT_W, top, B.cW(b, 3)), TC_RE_BTTOP, 8);
+    Inst* top = B.ldPtr(b, btTopSlot, TC_RE_BTTOP);
+    Inst* p0 = B.elemPtr(b, btBufSlot, top, kVmPtrShift);
+    B.stPtr(b, p0, w0, TC_RE_BTBUF);
+    B.stOffPtr(b, p0, kVmPtrSz, w1, TC_RE_BTBUF);
+    B.stOffPtr(b, p0, (i64)kVmPtrSz * 2, B.cW(b, tag), TC_RE_BTBUF);
+    B.stPtr(b, btTopSlot, B.bin(b, Op::Add, IT_W, top, B.cW(b, 3)), TC_RE_BTTOP);
     return b;
   }
 
   Block* emitBtPushUndoGrp(Block* b, u32 g) {
-    Inst* oldPair = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 8);
-    return emitBtPush2(b, oldPair, -(i64)(g + 1));
+    if constexpr (kVmIs64) {
+      Inst* oldPair = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 8);
+      return emitBtPush2(b, oldPair, -(i64)(g + 1));
+    } else {
+      Inst* oldS = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 4);
+      Inst* oldE = B.ldOff(b, argGrps, (i64)g * 8 + 4, IT_W, TC_RE_GRPS, 4);
+      return emitBtPush3(b, oldS, oldE, -(i64)(g + 1));
+    }
   }
 
   Block* emitClearSubGroups(Block* b, uint64_t gMask) {
@@ -943,30 +996,45 @@ struct VmReJitBuilder {
       if (!(gMask & (1ULL << g)))
         continue;
       if (needsBt) {
-        Inst* oldPair = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 8);
         Block *bDo = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
-        B.condBr(b, B.cmp(b, Op::Ne, oldPair, B.cW(b, -1)), bDo, bDone);
-        bDo = emitBtPush2(bDo, oldPair, -(i64)(g + 1));
-        B.stOff(bDo, argGrps, (i64)g * 8, B.cW(bDo, -1), TC_RE_GRPS, 8);
+        if constexpr (kVmIs64) {
+          Inst* oldPair = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 8);
+          B.condBr(b, B.cmp(b, Op::Ne, oldPair, B.cW(b, -1)), bDo, bDone);
+          bDo = emitBtPush2(bDo, oldPair, -(i64)(g + 1));
+          B.stOff(bDo, argGrps, (i64)g * 8, B.cW(bDo, -1), TC_RE_GRPS, 8);
+        } else {
+          Inst* oldS = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 4);
+          Inst* oldE = B.ldOff(b, argGrps, (i64)g * 8 + 4, IT_W, TC_RE_GRPS, 4);
+          Inst* dirty = B.bin(b, Op::Or, IT_W, B.cmp(b, Op::Ne, oldS, B.cW(b, -1)), B.cmp(b, Op::Ne, oldE, B.cW(b, -1)));
+          B.condBr(b, dirty, bDo, bDone);
+          bDo = emitBtPush3(bDo, oldS, oldE, -(i64)(g + 1));
+          B.stOff(bDo, argGrps, (i64)g * 8, B.cW(bDo, -1), TC_RE_GRPS, 4);
+          B.stOff(bDo, argGrps, (i64)g * 8 + 4, B.cW(bDo, -1), TC_RE_GRPS, 4);
+        }
         B.br(bDo, bDone);
         b = bDone;
       } else {
-        B.stOff(b, argGrps, (i64)g * 8, B.cW(b, -1), TC_RE_GRPS, 8);
+        if constexpr (kVmIs64) {
+          B.stOff(b, argGrps, (i64)g * 8, B.cW(b, -1), TC_RE_GRPS, 8);
+        } else {
+          B.stOff(b, argGrps, (i64)g * 8, B.cW(b, -1), TC_RE_GRPS, 4);
+          B.stOff(b, argGrps, (i64)g * 8 + 4, B.cW(b, -1), TC_RE_GRPS, 4);
+        }
       }
     }
     return b;
   }
 
   Block* emitUndoRepState(Block* b, u32 slotIdx, Inst* newVal) {
-    Inst* oldVal = B.ldOff(b, repStateSlot, (i64)slotIdx * 8, IT_W, TC_RE_STATE, 8);
+    Inst* oldVal = B.ldOffPtr(b, repStateSlot, (i64)slotIdx * kVmPtrSz, TC_RE_STATE);
     b = emitBtPush3(b, oldVal, B.cW(b, (i64)slotIdx), 1);
-    B.stOff(b, repStateSlot, (i64)slotIdx * 8, newVal, TC_RE_STATE, 8);
+    B.stOffPtr(b, repStateSlot, (i64)slotIdx * kVmPtrSz, newVal, TC_RE_STATE);
     return b;
   }
 
   Block* emitBudgetTick(Block* b) {
-    Inst* rem = B.bin(b, Op::Sub, IT_W, B.ld(b, budgetSlot, IT_W, TC_RE_BUDGET, 8), B.cW(b, 1));
-    B.st(b, budgetSlot, rem, TC_RE_BUDGET, 8);
+    Inst* rem = B.bin(b, Op::Sub, IT_W, B.ldPtr(b, budgetSlot, TC_RE_BUDGET), B.cW(b, 1));
+    B.stPtr(b, budgetSlot, rem, TC_RE_BUDGET);
     Block* bOk = f->newBlock(nullptr);
     B.condBr(b, B.cmp(b, Op::LtS, B.cW(b, 0), rem), bOk, fallbackB, VM_PROB_LIKELY);
     return bOk;
@@ -1145,24 +1213,24 @@ struct VmReJitBuilder {
       B.br(bTry, nextB);
 
       // Handler: peek curSp = btBuf[btTop-1], maxPos = btBuf[btTop-2]
-      Inst* top = B.ld(bHandler, btTopSlot, IT_W, TC_RE_BTTOP, 8);
-      Inst* curSp = B.ld(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), 3),
-                         IT_W, TC_RE_BTBUF, 8);
-      Inst* maxP = B.ld(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), 3),
-                        IT_W, TC_RE_BTBUF, 8);
+      Inst* top = B.ldPtr(bHandler, btTopSlot, TC_RE_BTTOP);
+      Inst* curSp = B.ldPtr(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), kVmPtrShift),
+                            TC_RE_BTBUF);
+      Inst* maxP = B.ldPtr(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), kVmPtrShift),
+                           TC_RE_BTBUF);
       Block *bMatch = f->newBlock(nullptr), *bNoMore = f->newBlock(nullptr);
       Inst* ch = B.ld(bHandler, B.bin(bHandler, Op::Add, IT_W, argS, curSp), IT_W, TC_ANY, 1, false);
       B.condBr(bHandler, emitTestMask(bHandler, ch, atom.mask), bMatch, bNoMore);
-      B.st(bNoMore, btTopSlot, B.bin(bNoMore, Op::Sub, IT_W, top, B.cW(bNoMore, 2)), TC_RE_BTTOP, 8);
+      B.stPtr(bNoMore, btTopSlot, B.bin(bNoMore, Op::Sub, IT_W, top, B.cW(bNoMore, 2)), TC_RE_BTTOP);
       B.br(bNoMore, btPopB);
 
       Inst* nxtSp = B.bin(bMatch, Op::Add, IT_W, curSp, B.cW(bMatch, 1));
       Block *bKeep = f->newBlock(nullptr), *bPop = f->newBlock(nullptr), *bGo = f->newBlock(nullptr);
       B.condBr(bMatch, B.cmp(bMatch, Op::LtU, nxtSp, maxP), bKeep, bPop);
-      B.st(bKeep, B.elemPtr(bKeep, btBufSlot, B.bin(bKeep, Op::Sub, IT_W, top, B.cW(bKeep, 1)), 3), nxtSp, TC_RE_BTBUF, 8);
-      B.st(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP, 8);
+      B.stPtr(bKeep, B.elemPtr(bKeep, btBufSlot, B.bin(bKeep, Op::Sub, IT_W, top, B.cW(bKeep, 1)), kVmPtrShift), nxtSp, TC_RE_BTBUF);
+      B.stPtr(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP);
       B.br(bKeep, bGo);
-      B.st(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP, 8);
+      B.stPtr(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP);
       B.br(bPop, bGo);
       stSp(bGo, nxtSp);
       B.br(bGo, nextB);
@@ -1195,18 +1263,18 @@ struct VmReJitBuilder {
     B.br(bGoNext, nextB);
 
     // Backtrack handler: step sp backward by 1 in-place without stack growth
-    Inst* top = B.ld(bHandler, btTopSlot, IT_W, TC_RE_BTTOP, 8);
-    Inst* curSp = B.ld(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), 3),
-                       IT_W, TC_RE_BTBUF, 8);
-    Inst* minP = B.ld(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), 3),
-                      IT_W, TC_RE_BTBUF, 8);
+    Inst* top = B.ldPtr(bHandler, btTopSlot, TC_RE_BTTOP);
+    Inst* curSp = B.ldPtr(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), kVmPtrShift),
+                          TC_RE_BTBUF);
+    Inst* minP = B.ldPtr(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), kVmPtrShift),
+                         TC_RE_BTBUF);
     Block *bKeep = f->newBlock(nullptr), *bPop = f->newBlock(nullptr), *bResume = f->newBlock(nullptr);
     B.condBr(bHandler, B.cmp(bHandler, Op::LtU, minP, curSp), bKeep, bPop, VM_PROB_LOOP);
-    B.st(bKeep, B.elemPtr(bKeep, btBufSlot, B.bin(bKeep, Op::Sub, IT_W, top, B.cW(bKeep, 1)), 3),
-         B.bin(bKeep, Op::Sub, IT_W, curSp, B.cW(bKeep, 1)), TC_RE_BTBUF, 8);
-    B.st(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP, 8);
+    B.stPtr(bKeep, B.elemPtr(bKeep, btBufSlot, B.bin(bKeep, Op::Sub, IT_W, top, B.cW(bKeep, 1)), kVmPtrShift),
+            B.bin(bKeep, Op::Sub, IT_W, curSp, B.cW(bKeep, 1)), TC_RE_BTBUF);
+    B.stPtr(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP);
     B.br(bKeep, bResume);
-    B.st(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP, 8);
+    B.stPtr(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP);
     B.br(bPop, bResume);
     stSp(bResume, curSp);
     B.br(bResume, nextB);
@@ -1283,10 +1351,10 @@ struct VmReJitBuilder {
           Inst* savedSp = B.bin(matchedB, Op::Sub, IT_W, ldSp(matchedB), B.cW(matchedB, (i64)e.lit.size()));
           matchedB = emitBtPush2(matchedB, savedSp, stId);
           B.br(matchedB, nextB);
-          Inst* top = B.ld(btHandler, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(btHandler, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(btHandler, Op::Sub, IT_W, top, B.cW(btHandler, 1));
-          stSp(btHandler, B.ld(btHandler, B.elemPtr(btHandler, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(btHandler, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(btHandler, B.ldPtr(btHandler, B.elemPtr(btHandler, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(btHandler, btTopSlot, ntop, TC_RE_BTTOP);
           B.br(btHandler, nextTry);
         } else {
           B.br(matchedB, nextB);
@@ -1443,10 +1511,10 @@ struct VmReJitBuilder {
           cur = emitBtPush2(cur, ldSp(cur), stId);
           emitNode(cur, n.kids[i], nextB, failB, follow, followN, tailEnd);
           // Handler pops savedSp and tries next branch
-          Inst* top = B.ld(altHandlerB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(altHandlerB, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(altHandlerB, Op::Sub, IT_W, top, B.cW(altHandlerB, 1));
-          stSp(altHandlerB, B.ld(altHandlerB, B.elemPtr(altHandlerB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(altHandlerB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(altHandlerB, B.ldPtr(altHandlerB, B.elemPtr(altHandlerB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(altHandlerB, btTopSlot, ntop, TC_RE_BTTOP);
           cur = altHandlerB;
         }
       }
@@ -1467,20 +1535,20 @@ struct VmReJitBuilder {
           i64 stId = allocState(skipB);
           b = emitBtPush2(b, ldSp(b), stId);
           B.br(b, runAtomB);
-          Inst* top = B.ld(skipB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(skipB, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(skipB, Op::Sub, IT_W, top, B.cW(skipB, 1));
-          stSp(skipB, B.ld(skipB, B.elemPtr(skipB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(skipB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(skipB, B.ldPtr(skipB, B.elemPtr(skipB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(skipB, btTopSlot, ntop, TC_RE_BTTOP);
           B.br(skipB, nextB);
         } else {
           Block* tryB = f->newBlock(nullptr);
           i64 stId = allocState(tryB);
           b = emitBtPush2(b, ldSp(b), stId);
           B.br(b, nextB);
-          Inst* top = B.ld(tryB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(tryB, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(tryB, Op::Sub, IT_W, top, B.cW(tryB, 1));
-          stSp(tryB, B.ld(tryB, B.elemPtr(tryB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(tryB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(tryB, B.ldPtr(tryB, B.elemPtr(tryB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(tryB, btTopSlot, ntop, TC_RE_BTTOP);
           B.br(tryB, runAtomB);
         }
         runAtomB = emitClearSubGroups(runAtomB, atom.groupMask);
@@ -1488,7 +1556,7 @@ struct VmReJitBuilder {
           runAtomB = emitUndoRepState(runAtomB, startSlotIdx, ldSp(runAtomB));
           Block* afterB = f->newBlock(nullptr);
           emitNode(runAtomB, n.kids[0], afterB, failB, nullptr, 0, false);
-          Inst* stP = B.ldOff(afterB, repStateSlot, (i64)startSlotIdx * 8, IT_W, TC_RE_STATE, 8);
+          Inst* stP = B.ldOffPtr(afterB, repStateSlot, (i64)startSlotIdx * kVmPtrSz, TC_RE_STATE);
           B.condBr(afterB, B.cmp(afterB, Op::Ne, ldSp(afterB), stP), nextB, failB);
         } else {
           emitNode(runAtomB, n.kids[0], nextB, failB, follow, followN, tailEnd);
@@ -1506,20 +1574,20 @@ struct VmReJitBuilder {
           hCur = emitBtPush2(hCur, ldSp(hCur), stId);
           hCur = emitClearSubGroups(hCur, atom.groupMask);
           emitNode(hCur, n.kids[0], loopHeadB, failB, nullptr, 0, false);
-          Inst* top = B.ld(exitB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(exitB, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(exitB, Op::Sub, IT_W, top, B.cW(exitB, 1));
-          stSp(exitB, B.ld(exitB, B.elemPtr(exitB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(exitB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(exitB, B.ldPtr(exitB, B.elemPtr(exitB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(exitB, btTopSlot, ntop, TC_RE_BTTOP);
           B.br(exitB, nextB);
         } else {
           Block* moreB = f->newBlock(nullptr);
           i64 stId = allocState(moreB);
           hCur = emitBtPush2(hCur, ldSp(hCur), stId);
           B.br(hCur, nextB);
-          Inst* top = B.ld(moreB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+          Inst* top = B.ldPtr(moreB, btTopSlot, TC_RE_BTTOP);
           Inst* ntop = B.bin(moreB, Op::Sub, IT_W, top, B.cW(moreB, 1));
-          stSp(moreB, B.ld(moreB, B.elemPtr(moreB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-          B.st(moreB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+          stSp(moreB, B.ldPtr(moreB, B.elemPtr(moreB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+          B.stPtr(moreB, btTopSlot, ntop, TC_RE_BTTOP);
           moreB = emitClearSubGroups(moreB, atom.groupMask);
           emitNode(moreB, n.kids[0], loopHeadB, failB, nullptr, 0, false);
         }
@@ -1533,7 +1601,7 @@ struct VmReJitBuilder {
       B.br(b, decHeadB);
 
       Block* decB = emitBudgetTick(decHeadB);
-      Inst* cnt = B.ldOff(decB, repStateSlot, (i64)cntIdx * 8, IT_W, TC_RE_STATE, 8);
+      Inst* cnt = B.ldOffPtr(decB, repStateSlot, (i64)cntIdx * kVmPtrSz, TC_RE_STATE);
       Block* decOptB = f->newBlock(nullptr);
       if (n.minR > 0)
         B.condBr(decB, B.cmp(decB, Op::LtU, cnt, B.cW(decB, (i64)n.minR)), runB, decOptB);
@@ -1551,24 +1619,24 @@ struct VmReJitBuilder {
         i64 stId = allocState(exitB);
         decChooseB = emitBtPush2(decChooseB, ldSp(decChooseB), stId);
         B.br(decChooseB, runB);
-        Inst* top = B.ld(exitB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+        Inst* top = B.ldPtr(exitB, btTopSlot, TC_RE_BTTOP);
         Inst* ntop = B.bin(exitB, Op::Sub, IT_W, top, B.cW(exitB, 1));
-        stSp(exitB, B.ld(exitB, B.elemPtr(exitB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-        B.st(exitB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+        stSp(exitB, B.ldPtr(exitB, B.elemPtr(exitB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+        B.stPtr(exitB, btTopSlot, ntop, TC_RE_BTTOP);
         B.br(exitB, nextB);
       } else {
         Block* moreB = f->newBlock(nullptr);
         i64 stId = allocState(moreB);
         decChooseB = emitBtPush2(decChooseB, ldSp(decChooseB), stId);
         B.br(decChooseB, nextB);
-        Inst* top = B.ld(moreB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+        Inst* top = B.ldPtr(moreB, btTopSlot, TC_RE_BTTOP);
         Inst* ntop = B.bin(moreB, Op::Sub, IT_W, top, B.cW(moreB, 1));
-        stSp(moreB, B.ld(moreB, B.elemPtr(moreB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-        B.st(moreB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+        stSp(moreB, B.ldPtr(moreB, B.elemPtr(moreB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+        B.stPtr(moreB, btTopSlot, ntop, TC_RE_BTTOP);
         B.br(moreB, runB);
       }
 
-      Inst* curCnt = B.ldOff(runB, repStateSlot, (i64)cntIdx * 8, IT_W, TC_RE_STATE, 8);
+      Inst* curCnt = B.ldOffPtr(runB, repStateSlot, (i64)cntIdx * kVmPtrSz, TC_RE_STATE);
       runB = emitUndoRepState(runB, cntIdx, B.bin(runB, Op::Add, IT_W, curCnt, B.cW(runB, 1)));
       if (atom.canMatchEmpty)
         runB = emitUndoRepState(runB, startIdx, ldSp(runB));
@@ -1576,8 +1644,8 @@ struct VmReJitBuilder {
       emitNode(runB, n.kids[0], afterB, failB, nullptr, 0, false);
 
       if (atom.canMatchEmpty) {
-        Inst* aCnt = B.ldOff(afterB, repStateSlot, (i64)cntIdx * 8, IT_W, TC_RE_STATE, 8);
-        Inst* aSt = B.ldOff(afterB, repStateSlot, (i64)startIdx * 8, IT_W, TC_RE_STATE, 8);
+        Inst* aCnt = B.ldOffPtr(afterB, repStateSlot, (i64)cntIdx * kVmPtrSz, TC_RE_STATE);
+        Inst* aSt = B.ldOffPtr(afterB, repStateSlot, (i64)startIdx * kVmPtrSz, TC_RE_STATE);
         Inst* overMin = B.cmp(afterB, Op::LtU, B.cW(afterB, (i64)n.minR), aCnt);
         Inst* emptyHit = B.bin(afterB, Op::And, IT_W, overMin, B.cmp(afterB, Op::Eq, ldSp(afterB), aSt));
         B.condBr(afterB, emptyHit, failB, decHeadB);
@@ -1591,24 +1659,24 @@ struct VmReJitBuilder {
       u32 laIdx = curLaIdx;
       curLaIdx += 2;
       Inst* savedSp = ldSp(b);
-      Inst* savedTop = B.ld(b, btTopSlot, IT_W, TC_RE_BTTOP, 8);
-      B.stOff(b, laSlot, (i64)laIdx * 8, savedSp, TC_RE_LA, 8);
-      B.stOff(b, laSlot, (i64)(laIdx + 1) * 8, savedTop, TC_RE_LA, 8);
+      Inst* savedTop = B.ldPtr(b, btTopSlot, TC_RE_BTTOP);
+      B.stOffPtr(b, laSlot, (i64)laIdx * kVmPtrSz, savedSp, TC_RE_LA);
+      B.stOffPtr(b, laSlot, (i64)(laIdx + 1) * kVmPtrSz, savedTop, TC_RE_LA);
       Block *laMatchB = f->newBlock(nullptr), *laFailB = f->newBlock(nullptr);
       i64 failId = allocState(laFailB);
       b = emitBtPush2(b, savedSp, failId);
       emitNode(b, n.kids[0], laMatchB, failB, nullptr, 0, false);
 
       // Inner matched: discard inner choice points, restore sp
-      stSp(laMatchB, B.ldOff(laMatchB, laSlot, (i64)laIdx * 8, IT_W, TC_RE_LA, 8));
-      B.st(laMatchB, btTopSlot, B.ldOff(laMatchB, laSlot, (i64)(laIdx + 1) * 8, IT_W, TC_RE_LA, 8), TC_RE_BTTOP, 8);
+      stSp(laMatchB, B.ldOffPtr(laMatchB, laSlot, (i64)laIdx * kVmPtrSz, TC_RE_LA));
+      B.stPtr(laMatchB, btTopSlot, B.ldOffPtr(laMatchB, laSlot, (i64)(laIdx + 1) * kVmPtrSz, TC_RE_LA), TC_RE_BTTOP);
       B.br(laMatchB, n.neg ? failB : nextB);
 
       // Inner failed: pop savedSp and proceed
-      Inst* top = B.ld(laFailB, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+      Inst* top = B.ldPtr(laFailB, btTopSlot, TC_RE_BTTOP);
       Inst* ntop = B.bin(laFailB, Op::Sub, IT_W, top, B.cW(laFailB, 1));
-      stSp(laFailB, B.ld(laFailB, B.elemPtr(laFailB, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8));
-      B.st(laFailB, btTopSlot, ntop, TC_RE_BTTOP, 8);
+      stSp(laFailB, B.ldPtr(laFailB, B.elemPtr(laFailB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+      B.stPtr(laFailB, btTopSlot, ntop, TC_RE_BTTOP);
       B.br(laFailB, n.neg ? nextB : failB);
       return;
     }
@@ -1618,7 +1686,7 @@ struct VmReJitBuilder {
   void buildPureLit() {
     size_t plen = prog.prefix.size();
     Block* bRetNo = f->newBlock(nullptr);
-    B.ret(bRetNo, B.cW(bRetNo, -1));
+    retConst(bRetNo, -1);
 
     // Check from + plen <= len
     Block* bBounds = f->newBlock(nullptr);
@@ -1647,7 +1715,7 @@ struct VmReJitBuilder {
     Inst* ancEnd = ldSp(bAncOk);
     B.stOff(bAncOk, argGrps, 0, argFrom, TC_RE_GRPS, 4);
     B.stOff(bAncOk, argGrps, 4, ancEnd, TC_RE_GRPS, 4);
-    B.ret(bAncOk, ancEnd);
+    retEnd(bAncOk, ancEnd);
 
     if (prog.anchoredBol)
       return;
@@ -1660,7 +1728,7 @@ struct VmReJitBuilder {
                              B.bin(bSearch, Op::Sub, IT_W, argLen, argFrom)});
       bFound = f->newBlock(nullptr);
       B.condBr(bSearch, B.cmp(bSearch, Op::Ne, hitPtr, B.cW(bSearch, 0)), bFound, bRetNo);
-      B.st(bFound, posSlot, B.bin(bFound, Op::Sub, IT_W, hitPtr, argS), TC_RE_POS, 8);
+      B.stPtr(bFound, posSlot, B.bin(bFound, Op::Sub, IT_W, hitPtr, argS), TC_RE_POS);
     } else if (plen <= 32) {
       bFound = emitFindLitInline(bSearch, bRetNo, prog.prefix, argFrom);
     } else {
@@ -1670,26 +1738,27 @@ struct VmReJitBuilder {
                              globalAddr(bSearch, gIdx), B.cW(bSearch, (i64)plen)});
       bFound = f->newBlock(nullptr);
       B.condBr(bSearch, B.cmp(bSearch, Op::Ne, hitPtr, B.cW(bSearch, 0)), bFound, bRetNo);
-      B.st(bFound, posSlot, B.bin(bFound, Op::Sub, IT_W, hitPtr, argS), TC_RE_POS, 8);
+      B.stPtr(bFound, posSlot, B.bin(bFound, Op::Sub, IT_W, hitPtr, argS), TC_RE_POS);
     }
-    Inst* fPos = B.ld(bFound, posSlot, IT_W, TC_RE_POS, 8);
+    Inst* fPos = B.ldPtr(bFound, posSlot, TC_RE_POS);
     Inst* fEnd = B.bin(bFound, Op::Add, IT_W, fPos, B.cW(bFound, (i64)plen));
     B.stOff(bFound, argGrps, 0, fPos, TC_RE_GRPS, 4);
     B.stOff(bFound, argGrps, 4, fEnd, TC_RE_GRPS, 4);
-    B.ret(bFound, fEnd);
+    retEnd(bFound, fEnd);
   }
 
   void build() {
-    f = vmAddIRFunc(M, "re_match", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    f = vmAddIRFunc(M, "re_match", kVmValTy, {IT_W, IT_W, IT_W, kVmValTy, IT_W}, true);
     B.f = f;
     entryB = f->newBlock(nullptr);
     argS = B.arg(entryB, 0);
     argLen = B.arg(entryB, 1);
     argFrom = B.arg(entryB, 2);
-    argMode = B.arg(entryB, 3);
+    Inst* argModeRaw = B.arg(entryB, 3, kVmValTy);
+    argMode = kVmIs64 ? argModeRaw : B.truncW(entryB, argModeRaw);
     argGrps = B.arg(entryB, 4);
-    spSlot = B.slot(entryB, 8, 8);
-    posSlot = B.slot(entryB, 8, 8);
+    spSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
+    posSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
 
     if (prog.isPureLit) {
       buildPureLit();
@@ -1697,27 +1766,27 @@ struct VmReJitBuilder {
     }
 
     scanResources(prog.root, nullptr, 0, true);
-    limSlot = B.slot(entryB, 8, 8);
+    limSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
     if (!prog.reqSub.empty())
-      reqHitSlot = B.slot(entryB, 8, 8);
+      reqHitSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
     if (needsBt) {
-      btTopSlot = B.slot(entryB, 8, 8);
-      budgetSlot = B.slot(entryB, 8, 8);
-      btBufSlot = B.slot(entryB, kBtWords * 8, 16);
+      btTopSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
+      budgetSlot = B.slot(entryB, kVmPtrSz, kVmPtrSz);
+      btBufSlot = B.slot(entryB, kBtWords * kVmPtrSz, 16);
       if (usesRepState && numRepStates > 0) {
-        repStateSlot = B.slot(entryB, numRepStates * 8, 8);
+        repStateSlot = B.slot(entryB, numRepStates * kVmPtrSz, kVmPtrSz);
         for (u32 ri = 0; ri < numRepStates; ri++)
-          B.stOff(entryB, repStateSlot, (i64)ri * 8, B.cW(entryB, 0), TC_RE_STATE, 8);
+          B.stOffPtr(entryB, repStateSlot, (i64)ri * kVmPtrSz, B.cW(entryB, 0), TC_RE_STATE);
       }
       if (numLaSlots > 0)
-        laSlot = B.slot(entryB, numLaSlots * 8, 8);
+        laSlot = B.slot(entryB, numLaSlots * kVmPtrSz, kVmPtrSz);
     }
 
     retNoMatchB = f->newBlock(nullptr);
-    B.ret(retNoMatchB, B.cW(retNoMatchB, -1));
+    retConst(retNoMatchB, -1);
     if (needsBt) {
       fallbackB = f->newBlock(nullptr);
-      B.ret(fallbackB, B.cW(fallbackB, -2));
+      retConst(fallbackB, -2);
     }
 
     Block* cur = entryB;
@@ -1741,8 +1810,8 @@ struct VmReJitBuilder {
     // Compute start limit and initial pos
     Inst* maxStart = prog.minMatchLen ? B.bin(cur, Op::Sub, IT_W, argLen, B.cW(cur, (i64)prog.minMatchLen)) : argLen;
     Inst* limit = prog.anchoredBol ? argFrom : B.sel(cur, B.cmp(cur, Op::Ne, argMode, B.cW(cur, 0)), argFrom, maxStart);
-    B.st(cur, limSlot, limit, TC_RE_LIM, 8);
-    B.st(cur, posSlot, argFrom, TC_RE_POS, 8);
+    B.stPtr(cur, limSlot, limit, TC_RE_LIM);
+    B.stPtr(cur, posSlot, argFrom, TC_RE_POS);
 
     // Whole-string required substring pre-check
     u32 reqGlob = UINT32_MAX;
@@ -1768,14 +1837,14 @@ struct VmReJitBuilder {
       B.condBr(cur, B.cmp(cur, Op::Ne, rFound, B.cW(cur, 0)), bReqHit, retNoMatchB);
       cur = bReqHit;
       Inst* hitPos = B.bin(cur, Op::Sub, IT_W, rFound, argS);
-      B.st(cur, reqHitSlot, hitPos, TC_RE_REQ, 8);
+      B.stPtr(cur, reqHitSlot, hitPos, TC_RE_REQ);
       if (!prog.anchoredBol && prog.reqMaxOff != SIZE_MAX) {
         Block *bAdv = f->newBlock(nullptr), *bSkipDone = f->newBlock(nullptr);
         B.condBr(cur, B.cmp(cur, Op::Eq, argMode, B.cW(cur, 0)), bAdv, bSkipDone);
         Inst* cand = B.sel(bAdv, B.cmp(bAdv, Op::LtU, B.cW(bAdv, (i64)prog.reqMaxOff), hitPos),
                            B.bin(bAdv, Op::Sub, IT_W, hitPos, B.cW(bAdv, (i64)prog.reqMaxOff)), B.cW(bAdv, 0));
-        Inst* curP = B.ld(bAdv, posSlot, IT_W, TC_RE_POS, 8);
-        B.st(bAdv, posSlot, B.sel(bAdv, B.cmp(bAdv, Op::LtU, curP, cand), cand, curP), TC_RE_POS, 8);
+        Inst* curP = B.ldPtr(bAdv, posSlot, TC_RE_POS);
+        B.stPtr(bAdv, posSlot, B.sel(bAdv, B.cmp(bAdv, Op::LtU, curP, cand), cand, curP), TC_RE_POS);
         B.br(bAdv, bSkipDone);
         cur = bSkipDone;
       }
@@ -1798,8 +1867,8 @@ struct VmReJitBuilder {
 
         // 1. Bounded reqSub skip
         if (rlen > 0 && prog.reqMaxOff != SIZE_MAX) {
-          Inst* p = B.ld(bSkip, posSlot, IT_W, TC_RE_POS, 8);
-          Inst* rh = B.ld(bSkip, reqHitSlot, IT_W, TC_RE_REQ, 8);
+          Inst* p = B.ldPtr(bSkip, posSlot, TC_RE_POS);
+          Inst* rh = B.ldPtr(bSkip, reqHitSlot, TC_RE_REQ);
           Inst* pOff = prog.reqMinOff ? B.bin(bSkip, Op::Add, IT_W, p, B.cW(bSkip, (i64)prog.reqMinOff)) : p;
           Block *bRefind = f->newBlock(nullptr), *bHaveHit = f->newBlock(nullptr);
           B.condBr(bSkip, B.cmp(bSkip, Op::LtU, rh, pOff), bRefind, bHaveHit);
@@ -1815,21 +1884,21 @@ struct VmReJitBuilder {
                                    globalAddr(bRfOk, reqGlob), B.cW(bRfOk, (i64)rlen)});
           Block* bRfHit = f->newBlock(nullptr);
           B.condBr(bRfOk, B.cmp(bRfOk, Op::Ne, rf, B.cW(bRfOk, 0)), bRfHit, retNoMatchB);
-          B.st(bRfHit, reqHitSlot, B.bin(bRfHit, Op::Sub, IT_W, rf, argS), TC_RE_REQ, 8);
+          B.stPtr(bRfHit, reqHitSlot, B.bin(bRfHit, Op::Sub, IT_W, rf, argS), TC_RE_REQ);
           B.br(bRfHit, bHaveHit);
 
-          Inst* rh2 = B.ld(bHaveHit, reqHitSlot, IT_W, TC_RE_REQ, 8);
-          Inst* p2 = B.ld(bHaveHit, posSlot, IT_W, TC_RE_POS, 8);
+          Inst* rh2 = B.ldPtr(bHaveHit, reqHitSlot, TC_RE_REQ);
+          Inst* p2 = B.ldPtr(bHaveHit, posSlot, TC_RE_POS);
           Inst* cand = B.sel(bHaveHit, B.cmp(bHaveHit, Op::LtU, B.cW(bHaveHit, (i64)prog.reqMaxOff), rh2),
                              B.bin(bHaveHit, Op::Sub, IT_W, rh2, B.cW(bHaveHit, (i64)prog.reqMaxOff)), B.cW(bHaveHit, 0));
-          B.st(bHaveHit, posSlot, B.sel(bHaveHit, B.cmp(bHaveHit, Op::LtU, p2, cand), cand, p2), TC_RE_POS, 8);
+          B.stPtr(bHaveHit, posSlot, B.sel(bHaveHit, B.cmp(bHaveHit, Op::LtU, p2, cand), cand, p2), TC_RE_POS);
           bSkip = bHaveHit;
         }
 
         // 2. Prefix / single-byte / firstMask skip
         if (prog.prefix.size() >= 2) {
           size_t plen = prog.prefix.size();
-          Inst* p = B.ld(bSkip, posSlot, IT_W, TC_RE_POS, 8);
+          Inst* p = B.ldPtr(bSkip, posSlot, TC_RE_POS);
           if (plen <= 32) {
             bSkip = emitFindLitInline(bSkip, retNoMatchB, prog.prefix, p);
           } else {
@@ -1842,12 +1911,12 @@ struct VmReJitBuilder {
                                globalAddr(bPOk, pGlob), B.cW(bPOk, (i64)plen)});
             Block* bPHit = f->newBlock(nullptr);
             B.condBr(bPOk, B.cmp(bPOk, Op::Ne, pf, B.cW(bPOk, 0)), bPHit, retNoMatchB);
-            B.st(bPHit, posSlot, B.bin(bPHit, Op::Sub, IT_W, pf, argS), TC_RE_POS, 8);
+            B.stPtr(bPHit, posSlot, B.bin(bPHit, Op::Sub, IT_W, pf, argS), TC_RE_POS);
             bSkip = bPHit;
           }
         } else if (prog.prefix.size() == 1 || prog.firstSingleByte >= 0) {
           int chByte = (prog.prefix.size() == 1) ? (u8)prog.prefix[0] : prog.firstSingleByte;
-          Inst* p = B.ld(bSkip, posSlot, IT_W, TC_RE_POS, 8);
+          Inst* p = B.ldPtr(bSkip, posSlot, TC_RE_POS);
           Block* bCOk = f->newBlock(nullptr);
           B.condBr(bSkip, B.cmp(bSkip, Op::LtU, p, argLen), bCOk, retNoMatchB, VM_PROB_LIKELY);
           Inst* cf = B.call(bCOk, getMemchr(), IT_W,
@@ -1855,11 +1924,11 @@ struct VmReJitBuilder {
                              B.bin(bCOk, Op::Sub, IT_W, argLen, p)});
           Block* bCHit = f->newBlock(nullptr);
           B.condBr(bCOk, B.cmp(bCOk, Op::Ne, cf, B.cW(bCOk, 0)), bCHit, retNoMatchB);
-          B.st(bCHit, posSlot, B.bin(bCHit, Op::Sub, IT_W, cf, argS), TC_RE_POS, 8);
+          B.stPtr(bCHit, posSlot, B.bin(bCHit, Op::Sub, IT_W, cf, argS), TC_RE_POS);
           bSkip = bCHit;
         } else if (prog.hasFirstMask) {
-          Inst* p0 = B.ld(bSkip, posSlot, IT_W, TC_RE_POS, 8);
-          Inst* lim = B.ld(bSkip, limSlot, IT_W, TC_RE_LIM, 8);
+          Inst* p0 = B.ldPtr(bSkip, posSlot, TC_RE_POS);
+          Inst* lim = B.ldPtr(bSkip, limSlot, TC_RE_LIM);
           Block *bHdr = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr);
           B.br(bSkip, bHdr);
           Inst* pPhi = f->emitEnd(bHdr, Op::Phi, IT_W);
@@ -1869,12 +1938,12 @@ struct VmReJitBuilder {
           Inst* pNext = B.bin(bChk, Op::Add, IT_W, pPhi, B.cW(bChk, 1));
           B.condBr(bChk, emitTestMask(bChk, c, prog.firstMask), bHit, bHdr);
           addArg(pPhi, pNext);
-          B.st(bHit, posSlot, pPhi, TC_RE_POS, 8);
+          B.stPtr(bHit, posSlot, pPhi, TC_RE_POS);
           bSkip = bHit;
         }
         // Verify pos <= limit after skip
-        Inst* pAfter = B.ld(bSkip, posSlot, IT_W, TC_RE_POS, 8);
-        Inst* limAfter = B.ld(bSkip, limSlot, IT_W, TC_RE_LIM, 8);
+        Inst* pAfter = B.ldPtr(bSkip, posSlot, TC_RE_POS);
+        Inst* limAfter = B.ldPtr(bSkip, limSlot, TC_RE_LIM);
         B.condBr(bSkip, B.cmp(bSkip, Op::LeU, pAfter, limAfter), bAttempt, retNoMatchB, VM_PROB_LIKELY);
       } else {
         B.br(outerLoopB, bAttempt);
@@ -1884,14 +1953,20 @@ struct VmReJitBuilder {
     }
 
     // Initialize attempt state at pos
-    Inst* startPos = B.ld(bAttempt, posSlot, IT_W, TC_RE_POS, 8);
+    Inst* startPos = B.ldPtr(bAttempt, posSlot, TC_RE_POS);
     stSp(bAttempt, startPos);
-    for (u32 g = 1; g <= prog.ngroups; g++)
-      B.stOff(bAttempt, argGrps, (i64)g * 8, B.cW(bAttempt, -1), TC_RE_GRPS, 8);
+    for (u32 g = 1; g <= prog.ngroups; g++) {
+      if constexpr (kVmIs64) {
+        B.stOff(bAttempt, argGrps, (i64)g * 8, B.cW(bAttempt, -1), TC_RE_GRPS, 8);
+      } else {
+        B.stOff(bAttempt, argGrps, (i64)g * 8, B.cW(bAttempt, -1), TC_RE_GRPS, 4);
+        B.stOff(bAttempt, argGrps, (i64)g * 8 + 4, B.cW(bAttempt, -1), TC_RE_GRPS, 4);
+      }
+    }
     if (needsBt) {
-      B.stOff(bAttempt, btBufSlot, 0, B.cW(bAttempt, 0), TC_RE_BTBUF, 8);
-      B.st(bAttempt, btTopSlot, B.cW(bAttempt, 1), TC_RE_BTTOP, 8);
-      B.st(bAttempt, budgetSlot, B.cW(bAttempt, kInitBudget), TC_RE_BUDGET, 8);
+      B.stOffPtr(bAttempt, btBufSlot, 0, B.cW(bAttempt, 0), TC_RE_BTBUF);
+      B.stPtr(bAttempt, btTopSlot, B.cW(bAttempt, 1), TC_RE_BTTOP);
+      B.stPtr(bAttempt, budgetSlot, B.cW(bAttempt, kInitBudget), TC_RE_BUDGET);
     }
 
     // Accept & AttemptFail blocks
@@ -1904,22 +1979,22 @@ struct VmReJitBuilder {
       B.condBr(acceptB, B.cmp(acceptB, Op::Eq, argMode, B.cW(acceptB, 2)), bCheckFull, bRetOk);
       B.condBr(bCheckFull, B.cmp(bCheckFull, Op::Eq, ldSp(bCheckFull), argLen), bRetOk, btPopB);
       Inst* endP = ldSp(bRetOk);
-      B.stOff(bRetOk, argGrps, 0, B.ld(bRetOk, posSlot, IT_W, TC_RE_POS, 8), TC_RE_GRPS, 4);
+      B.stOff(bRetOk, argGrps, 0, B.ldPtr(bRetOk, posSlot, TC_RE_POS), TC_RE_GRPS, 4);
       B.stOff(bRetOk, argGrps, 4, endP, TC_RE_GRPS, 4);
-      B.ret(bRetOk, endP);
+      retEnd(bRetOk, endP);
     } else {
       Inst* endP = ldSp(acceptB);
-      B.stOff(acceptB, argGrps, 0, B.ld(acceptB, posSlot, IT_W, TC_RE_POS, 8), TC_RE_GRPS, 4);
+      B.stOff(acceptB, argGrps, 0, B.ldPtr(acceptB, posSlot, TC_RE_POS), TC_RE_GRPS, 4);
       B.stOff(acceptB, argGrps, 4, endP, TC_RE_GRPS, 4);
-      B.ret(acceptB, endP);
+      retEnd(acceptB, endP);
     }
 
     // Advance start position on attempt failure
     if (prog.anchoredBol) {
       B.br(attemptFailB, retNoMatchB);
     } else {
-      Inst* curP = B.ld(attemptFailB, posSlot, IT_W, TC_RE_POS, 8);
-      Inst* lim = B.ld(attemptFailB, limSlot, IT_W, TC_RE_LIM, 8);
+      Inst* curP = B.ldPtr(attemptFailB, posSlot, TC_RE_POS);
+      Inst* lim = B.ldPtr(attemptFailB, limSlot, TC_RE_LIM);
       Block* bStep = f->newBlock(nullptr);
       B.condBr(attemptFailB, B.cmp(attemptFailB, Op::LtU, curP, lim), bStep, retNoMatchB, VM_PROB_LOOP);
       if (prog.anchoredMlBol) {
@@ -1929,10 +2004,10 @@ struct VmReJitBuilder {
         Block* bNlHit = f->newBlock(nullptr);
         B.condBr(bStep, B.cmp(bStep, Op::Ne, nl, B.cW(bStep, 0)), bNlHit, retNoMatchB);
         Inst* nxtP = B.bin(bNlHit, Op::Add, IT_W, B.bin(bNlHit, Op::Sub, IT_W, nl, argS), B.cW(bNlHit, 1));
-        B.st(bNlHit, posSlot, nxtP, TC_RE_POS, 8);
+        B.stPtr(bNlHit, posSlot, nxtP, TC_RE_POS);
         B.condBr(bNlHit, B.cmp(bNlHit, Op::LeU, nxtP, lim), outerLoopB, retNoMatchB, VM_PROB_LOOP);
       } else {
-        B.st(bStep, posSlot, B.bin(bStep, Op::Add, IT_W, curP, B.cW(bStep, 1)), TC_RE_POS, 8);
+        B.stPtr(bStep, posSlot, B.bin(bStep, Op::Add, IT_W, curP, B.cW(bStep, 1)), TC_RE_POS);
         B.br(bStep, outerLoopB);
       }
     }
@@ -1943,10 +2018,10 @@ struct VmReJitBuilder {
     // Emit btPop dispatcher if needed
     if (needsBt) {
       Block* bPop = emitBudgetTick(btPopB);
-      Inst* top = B.ld(bPop, btTopSlot, IT_W, TC_RE_BTTOP, 8);
+      Inst* top = B.ldPtr(bPop, btTopSlot, TC_RE_BTTOP);
       Inst* ntop = B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 1));
-      B.st(bPop, btTopSlot, ntop, TC_RE_BTTOP, 8);
-      Inst* tag = B.ld(bPop, B.elemPtr(bPop, btBufSlot, ntop, 3), IT_W, TC_RE_BTBUF, 8);
+      B.stPtr(bPop, btTopSlot, ntop, TC_RE_BTTOP);
+      Inst* tag = B.ldPtr(bPop, B.elemPtr(bPop, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF);
 
       Block* bNonEmpty = f->newBlock(nullptr);
       B.condBr(bPop, B.cmp(bPop, Op::Eq, tag, B.cW(bPop, 0)), attemptFailB, bNonEmpty);
@@ -1956,11 +2031,22 @@ struct VmReJitBuilder {
         Block* bUndoGrp = f->newBlock(nullptr);
         bAfterGrp = f->newBlock(nullptr);
         B.condBr(bNonEmpty, B.cmp(bNonEmpty, Op::LtS, tag, B.cW(bNonEmpty, 0)), bUndoGrp, bAfterGrp);
-        Inst* gTop = B.bin(bUndoGrp, Op::Sub, IT_W, ntop, B.cW(bUndoGrp, 1));
-        B.st(bUndoGrp, btTopSlot, gTop, TC_RE_BTTOP, 8);
-        Inst* oldPair = B.ld(bUndoGrp, B.elemPtr(bUndoGrp, btBufSlot, gTop, 3), IT_W, TC_RE_BTBUF, 8);
         Inst* gIdx = B.bin(bUndoGrp, Op::Sub, IT_W, B.un(bUndoGrp, Op::Neg, IT_W, tag), B.cW(bUndoGrp, 1));
-        B.st(bUndoGrp, B.elemPtr(bUndoGrp, argGrps, gIdx, 3), oldPair, TC_RE_GRPS, 8);
+        if constexpr (kVmIs64) {
+          Inst* gTop = B.bin(bUndoGrp, Op::Sub, IT_W, ntop, B.cW(bUndoGrp, 1));
+          B.stPtr(bUndoGrp, btTopSlot, gTop, TC_RE_BTTOP);
+          Inst* oldPair = B.ldPtr(bUndoGrp, B.elemPtr(bUndoGrp, btBufSlot, gTop, kVmPtrShift), TC_RE_BTBUF);
+          B.st(bUndoGrp, B.elemPtr(bUndoGrp, argGrps, gIdx, 3), oldPair, TC_RE_GRPS, 8);
+        } else {
+          Inst* gTop1 = B.bin(bUndoGrp, Op::Sub, IT_W, ntop, B.cW(bUndoGrp, 1));
+          Inst* gTop2 = B.bin(bUndoGrp, Op::Sub, IT_W, ntop, B.cW(bUndoGrp, 2));
+          B.stPtr(bUndoGrp, btTopSlot, gTop2, TC_RE_BTTOP);
+          Inst* oldE = B.ldPtr(bUndoGrp, B.elemPtr(bUndoGrp, btBufSlot, gTop1, kVmPtrShift), TC_RE_BTBUF);
+          Inst* oldS = B.ldPtr(bUndoGrp, B.elemPtr(bUndoGrp, btBufSlot, gTop2, kVmPtrShift), TC_RE_BTBUF);
+          Inst* gp = B.elemPtr(bUndoGrp, argGrps, gIdx, 3);
+          B.st(bUndoGrp, gp, oldS, TC_RE_GRPS, 4);
+          B.stOff(bUndoGrp, gp, 4, oldE, TC_RE_GRPS, 4);
+        }
         B.br(bUndoGrp, btPopB);
       }
 
@@ -1971,10 +2057,10 @@ struct VmReJitBuilder {
         B.condBr(bAfterGrp, B.cmp(bAfterGrp, Op::Eq, tag, B.cW(bAfterGrp, 1)), bUndoState, bDispatch);
         Inst* sTop1 = B.bin(bUndoState, Op::Sub, IT_W, ntop, B.cW(bUndoState, 1));
         Inst* sTop2 = B.bin(bUndoState, Op::Sub, IT_W, ntop, B.cW(bUndoState, 2));
-        B.st(bUndoState, btTopSlot, sTop2, TC_RE_BTTOP, 8);
-        Inst* sIdx = B.ld(bUndoState, B.elemPtr(bUndoState, btBufSlot, sTop1, 3), IT_W, TC_RE_BTBUF, 8);
-        Inst* oldV = B.ld(bUndoState, B.elemPtr(bUndoState, btBufSlot, sTop2, 3), IT_W, TC_RE_BTBUF, 8);
-        B.st(bUndoState, B.elemPtr(bUndoState, repStateSlot, sIdx, 3), oldV, TC_RE_STATE, 8);
+        B.stPtr(bUndoState, btTopSlot, sTop2, TC_RE_BTTOP);
+        Inst* sIdx = B.ldPtr(bUndoState, B.elemPtr(bUndoState, btBufSlot, sTop1, kVmPtrShift), TC_RE_BTBUF);
+        Inst* oldV = B.ldPtr(bUndoState, B.elemPtr(bUndoState, btBufSlot, sTop2, kVmPtrShift), TC_RE_BTBUF);
+        B.stPtr(bUndoState, B.elemPtr(bUndoState, repStateSlot, sIdx, kVmPtrShift), oldV, TC_RE_STATE);
         B.br(bUndoState, btPopB);
       }
 

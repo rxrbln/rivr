@@ -554,7 +554,8 @@ struct OpenSSLBridge : VmOpenSSLCrypto {
     if (!hSsl)
       hSsl = ::dlopen("libssl.so", RTLD_LAZY | RTLD_LOCAL);
     if (!hSsl) {
-      errMsg = std::string("Cannot load libssl.so.3: ") + (::dlerror() ? ::dlerror() : "unknown");
+      const char* dlErr = ::dlerror();
+      errMsg = std::string("Cannot load libssl.so.3: ") + (dlErr ? dlErr : "unknown");
       return;
     }
     bool s = c;

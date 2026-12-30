@@ -18,8 +18,52 @@ namespace rivr_wasm {
 
 namespace {
 
+constexpr bool kIs64 = (sizeof(void*) == 8);
+constexpr u8 kPtrSz = sizeof(void*);
+constexpr u8 kPtrShift = kIs64 ? 3 : 2;
+constexpr IType kI64Ty = kIs64 ? IT_W : IT_I64;
+
 // Trapping float-to-int conversions (WebAssembly exact bounds)
 extern "C" {
+
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+static int64_t wasmMulDi3(int64_t a, int64_t b) { return a * b; }
+static int64_t wasmDivDi3(int64_t a, int64_t b) { return a / b; }
+static uint64_t wasmUDivDi3(uint64_t a, uint64_t b) { return a / b; }
+static int64_t wasmModDi3(int64_t a, int64_t b) { return a % b; }
+static uint64_t wasmUModDi3(uint64_t a, uint64_t b) { return a % b; }
+static int64_t wasmDivModDi4(int64_t a, int64_t b, int64_t* rem) {
+  int64_t q = a / b;
+  if (rem)
+    *rem = a - q * b;
+  return q;
+}
+static uint64_t wasmUDivModDi4(uint64_t a, uint64_t b, uint64_t* rem) {
+  uint64_t q = a / b;
+  if (rem)
+    *rem = a - q * b;
+  return q;
+}
+static double wasmFloatDiDf(int64_t a) { return (double)a; }
+static double wasmFloatUnDiDf(uint64_t a) { return (double)a; }
+static float wasmFloatDiSf(int64_t a) { return (float)a; }
+static float wasmFloatUnDiSf(uint64_t a) { return (float)a; }
+static int64_t wasmFixDfDi(double a) { return (int64_t)a; }
+static uint64_t wasmFixUnsDfDi(double a) { return (uint64_t)a; }
+static int64_t wasmFixSfDi(float a) { return (int64_t)a; }
+static uint64_t wasmFixUnsSfDi(float a) { return (uint64_t)a; }
+#endif
+
+static double wasmRvTrunc(double x) { return std::trunc(x); }
+static double wasmRvFloor(double x) { return std::floor(x); }
+static double wasmRvCeil(double x) { return std::ceil(x); }
+static double wasmRvRound(double x) { return std::round(x); }
+static double wasmRvSqrt(double x) { return std::sqrt(x); }
+static float wasmRvTruncf(float x) { return std::truncf(x); }
+static float wasmRvFloorf(float x) { return std::floorf(x); }
+static float wasmRvCeilf(float x) { return std::ceilf(x); }
+static float wasmRvRoundf(float x) { return std::roundf(x); }
+static float wasmRvSqrtf(float x) { return std::sqrtf(x); }
 
 static int32_t wasmTruncI32F32S(WasmCtx* ctx, float v) {
   if (std::isnan(v) || v >= 2147483648.0f || v < -2147483648.0f)
@@ -164,6 +208,8 @@ enum HostId : u32 {
   H_ATOMIC_WAIT64,
   H_ATOMIC_LOAD,
   H_ATOMIC_STORE,
+  H_ATOMIC_RMW,
+  H_ATOMIC_CMPXCHG,
   H_EXN_PUSH,
   H_EXN_POP,
   H_THROW,
@@ -184,53 +230,55 @@ enum HostId : u32 {
 
 static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_trap", (void*)rivr_wasm_trap, IT_VOID, 2, {IT_W, IT_W}},
-    {"rivr_wasm_mem_grow", (void*)rivr_wasm_mem_grow, IT_W, 3, {IT_W, IT_W, IT_W}},
-    {"rivr_wasm_mem_copy", (void*)rivr_wasm_mem_copy, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_mem_fill", (void*)rivr_wasm_mem_fill, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_mem_init", (void*)rivr_wasm_mem_init, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_mem_grow", (void*)rivr_wasm_mem_grow, kI64Ty, 3, {IT_W, IT_W, kI64Ty}},
+    {"rivr_wasm_mem_copy", (void*)rivr_wasm_mem_copy, IT_VOID, 6, {IT_W, IT_W, IT_W, kI64Ty, kI64Ty, kI64Ty}},
+    {"rivr_wasm_mem_fill", (void*)rivr_wasm_mem_fill, IT_VOID, 5, {IT_W, IT_W, kI64Ty, IT_W, kI64Ty}},
+    {"rivr_wasm_mem_init", (void*)rivr_wasm_mem_init, IT_VOID, 6, {IT_W, IT_W, IT_W, kI64Ty, IT_W, IT_W}},
     {"rivr_wasm_data_drop", (void*)rivr_wasm_data_drop, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_table_init", (void*)rivr_wasm_table_init, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_elem_drop", (void*)rivr_wasm_elem_drop, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_table_copy", (void*)rivr_wasm_table_copy, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_table_grow", (void*)rivr_wasm_table_grow, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_table_fill", (void*)rivr_wasm_table_fill, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_table_grow", (void*)rivr_wasm_table_grow, IT_W, 4, {IT_W, IT_W, kI64Ty, IT_W}},
+    {"rivr_wasm_table_fill", (void*)rivr_wasm_table_fill, IT_VOID, 5, {IT_W, IT_W, IT_W, kI64Ty, IT_W}},
     {"rivr_wasm_host_call", (void*)rivr_wasm_host_call, IT_VOID, 3, {IT_W, IT_W, IT_W}},
     {"__wasm_trunc_i32_f32_s", (void*)wasmTruncI32F32S, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f32_u", (void*)wasmTruncI32F32U, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f64_s", (void*)wasmTruncI32F64S, IT_W, 2, {IT_W, IT_F64}},
     {"__wasm_trunc_i32_f64_u", (void*)wasmTruncI32F64U, IT_W, 2, {IT_W, IT_F64}},
-    {"__wasm_trunc_i64_f32_s", (void*)wasmTruncI64F32S, IT_W, 2, {IT_W, IT_F32}},
-    {"__wasm_trunc_i64_f32_u", (void*)wasmTruncI64F32U, IT_W, 2, {IT_W, IT_F32}},
-    {"__wasm_trunc_i64_f64_s", (void*)wasmTruncI64F64S, IT_W, 2, {IT_W, IT_F64}},
-    {"__wasm_trunc_i64_f64_u", (void*)wasmTruncI64F64U, IT_W, 2, {IT_W, IT_F64}},
+    {"__wasm_trunc_i64_f32_s", (void*)wasmTruncI64F32S, kI64Ty, 2, {IT_W, IT_F32}},
+    {"__wasm_trunc_i64_f32_u", (void*)wasmTruncI64F32U, kI64Ty, 2, {IT_W, IT_F32}},
+    {"__wasm_trunc_i64_f64_s", (void*)wasmTruncI64F64S, kI64Ty, 2, {IT_W, IT_F64}},
+    {"__wasm_trunc_i64_f64_u", (void*)wasmTruncI64F64U, kI64Ty, 2, {IT_W, IT_F64}},
     {"__wasm_trunc_sat_i32_f32_s", (void*)wasmTruncSatI32F32S, IT_W, 1, {IT_F32}, true},
     {"__wasm_trunc_sat_i32_f32_u", (void*)wasmTruncSatI32F32U, IT_W, 1, {IT_F32}, true},
     {"__wasm_trunc_sat_i32_f64_s", (void*)wasmTruncSatI32F64S, IT_W, 1, {IT_F64}, true},
     {"__wasm_trunc_sat_i32_f64_u", (void*)wasmTruncSatI32F64U, IT_W, 1, {IT_F64}, true},
-    {"__wasm_trunc_sat_i64_f32_s", (void*)wasmTruncSatI64F32S, IT_W, 1, {IT_F32}, true},
-    {"__wasm_trunc_sat_i64_f32_u", (void*)wasmTruncSatI64F32U, IT_W, 1, {IT_F32}, true},
-    {"__wasm_trunc_sat_i64_f64_s", (void*)wasmTruncSatI64F64S, IT_W, 1, {IT_F64}, true},
-    {"__wasm_trunc_sat_i64_f64_u", (void*)wasmTruncSatI64F64U, IT_W, 1, {IT_F64}, true},
-    {"rivr_wasm_atomic_notify", (void*)rivr_wasm_atomic_notify, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_wait32", (void*)rivr_wasm_atomic_wait32, IT_W, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_wait64", (void*)rivr_wasm_atomic_wait64, IT_W, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_load", (void*)rivr_wasm_atomic_load, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_atomic_store", (void*)rivr_wasm_atomic_store, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"__wasm_trunc_sat_i64_f32_s", (void*)wasmTruncSatI64F32S, kI64Ty, 1, {IT_F32}, true},
+    {"__wasm_trunc_sat_i64_f32_u", (void*)wasmTruncSatI64F32U, kI64Ty, 1, {IT_F32}, true},
+    {"__wasm_trunc_sat_i64_f64_s", (void*)wasmTruncSatI64F64S, kI64Ty, 1, {IT_F64}, true},
+    {"__wasm_trunc_sat_i64_f64_u", (void*)wasmTruncSatI64F64U, kI64Ty, 1, {IT_F64}, true},
+    {"rivr_wasm_atomic_notify", (void*)rivr_wasm_atomic_notify, IT_W, 4, {IT_W, IT_W, kI64Ty, IT_W}},
+    {"rivr_wasm_atomic_wait32", (void*)rivr_wasm_atomic_wait32, IT_W, 5, {IT_W, IT_W, kI64Ty, IT_W, kI64Ty}},
+    {"rivr_wasm_atomic_wait64", (void*)rivr_wasm_atomic_wait64, IT_W, 5, {IT_W, IT_W, kI64Ty, kI64Ty, kI64Ty}},
+    {"rivr_wasm_atomic_load", (void*)rivr_wasm_atomic_load, kI64Ty, 4, {IT_W, IT_W, kI64Ty, IT_W}},
+    {"rivr_wasm_atomic_store", (void*)rivr_wasm_atomic_store, IT_VOID, 5, {IT_W, IT_W, kI64Ty, kI64Ty, IT_W}},
+    {"rivr_wasm_atomic_rmw", (void*)rivr_wasm_atomic_rmw, kI64Ty, 5, {IT_W, IT_W, kI64Ty, kI64Ty, IT_W}},
+    {"rivr_wasm_atomic_cmpxchg", (void*)rivr_wasm_atomic_cmpxchg, kI64Ty, 6, {IT_W, IT_W, kI64Ty, kI64Ty, kI64Ty, IT_W}},
     {"rivr_wasm_exn_push", (void*)rivr_wasm_exn_push, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_exn_pop", (void*)rivr_wasm_exn_pop, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_throw", (void*)rivr_wasm_throw, IT_VOID, 2, {IT_W, IT_W}},
-    {"rivr_wasm_throw_ref", (void*)rivr_wasm_throw_ref, IT_VOID, 2, {IT_W, IT_W}},
-    {"rivr_wasm_exn_match", (void*)rivr_wasm_exn_match, IT_W, 4, {IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_throw_ref", (void*)rivr_wasm_throw_ref, IT_VOID, 2, {IT_W, kI64Ty}},
+    {"rivr_wasm_exn_match", (void*)rivr_wasm_exn_match, kI64Ty, 4, {IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_exn_rethrow", (void*)rivr_wasm_exn_rethrow, IT_VOID, 2, {IT_W, IT_W}},
     {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
     {"rivr_wasm_simd_unop", (void*)rivr_wasm_simd_unop, IT_VOID, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_binop", (void*)rivr_wasm_simd_binop, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_ternop", (void*)rivr_wasm_simd_ternop, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
     {"rivr_wasm_simd_shift", (void*)rivr_wasm_simd_shift, IT_VOID, 4, {IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_simd_shuffle", (void*)rivr_wasm_simd_shuffle, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_simd_to_scalar", (void*)rivr_wasm_simd_to_scalar, IT_W, 2, {IT_W, IT_W}},
-    {"rivr_wasm_simd_load_ext", (void*)rivr_wasm_simd_load_ext, IT_VOID, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
-    {"rivr_wasm_simd_store_lane", (void*)rivr_wasm_simd_store_lane, IT_VOID, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_simd_shuffle", (void*)rivr_wasm_simd_shuffle, IT_VOID, 5, {IT_W, IT_W, IT_W, kI64Ty, kI64Ty}},
+    {"rivr_wasm_simd_to_scalar", (void*)rivr_wasm_simd_to_scalar, kI64Ty, 2, {IT_W, IT_W}},
+    {"rivr_wasm_simd_load_ext", (void*)rivr_wasm_simd_load_ext, IT_VOID, 5, {IT_W, IT_W, IT_W, kI64Ty, IT_W}},
+    {"rivr_wasm_simd_store_lane", (void*)rivr_wasm_simd_store_lane, IT_VOID, 6, {IT_W, IT_W, IT_W, kI64Ty, IT_W, IT_W}},
 };
 
 struct CodeReader {
@@ -347,13 +395,21 @@ static u8 wasmToIrTy(ValType t) {
   case ValType::F32: return IT_F32;
   case ValType::F64: return IT_F64;
   case ValType::I32:
+  case ValType::V128: return IT_W;
   case ValType::I64:
-  case ValType::V128:
   case ValType::FuncRef:
   case ValType::ExternRef:
-  case ValType::ExnRef: return IT_W;
+  case ValType::ExnRef: return kI64Ty;
   }
   return IT_W;
+}
+
+static u32 abiTypeSize(u8 ty) {
+  if (ty == IT_F32)
+    return 4;
+  if (ty == IT_F64 || ty == IT_I64)
+    return 8;
+  return kPtrSz;
 }
 
 static u32 wasmSlotSize(ValType t) {
@@ -480,7 +536,7 @@ struct WasmCompiler {
   u32 simdLoadLaneFn() {
     if (simdLoadLaneCache == UINT32_MAX)
       simdLoadLaneCache = vmRegHost(M, syms, "rivr_wasm_simd_load_lane", (void*)rivr_wasm_simd_load_lane, IT_VOID,
-                                    {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+                                    {IT_W, IT_W, IT_W, kI64Ty, IT_W, IT_W, IT_W}, true);
     return simdLoadLaneCache;
   }
 
@@ -489,7 +545,7 @@ struct WasmCompiler {
            target->vec.width(vecTy) >= 16 && (target->vec.caps[vecTy - IT_V8] & cap) == cap;
   }
 
-  bool hasNativeVec() const { return canVecOp(IT_V32, VC_LOGIC); }
+  bool hasNativeVec() const { return kIs64 && canVecOp(IT_V32, VC_LOGIC); }
 
   static Inst* asVec(IRFunc* f, Block* b, Inst* v, u8 dstVTy) {
     if (v->ty == dstVTy)
@@ -551,14 +607,37 @@ struct WasmCompiler {
   static Inst* cnst(IRFunc* f, Block* b, i64 v, u8 ty = IT_W) { return f->emitConstEnd(b, v, ty); }
 
   static Inst* zext32(IRFunc* f, Block* b, Inst* x) {
+    if constexpr (!kIs64)
+      return x;
     Inst* z = emit(f, b, Op::ZExt, IT_W, x);
     z->imm = 32;
     return z;
   }
   static Inst* sext32(IRFunc* f, Block* b, Inst* x) {
+    if constexpr (!kIs64)
+      return x;
     Inst* s = emit(f, b, Op::SExt, IT_W, x);
     s->imm = 32;
     return s;
+  }
+  static Inst* zextToI64(IRFunc* f, Block* b, Inst* x) {
+    if constexpr (kIs64)
+      return zext32(f, b, x);
+    Inst* e = emit(f, b, Op::Ext64, IT_I64, x);
+    e->sign = false;
+    return e;
+  }
+  static Inst* sextToI64(IRFunc* f, Block* b, Inst* x) {
+    if constexpr (kIs64)
+      return sext32(f, b, x);
+    Inst* e = emit(f, b, Op::Ext64, IT_I64, x);
+    e->sign = true;
+    return e;
+  }
+  static Inst* truncI64ToW(IRFunc* f, Block* b, Inst* x) {
+    if constexpr (kIs64)
+      return zext32(f, b, x);
+    return emit(f, b, Op::Trunc64, IT_W, x);
   }
 
   static Inst* loadField(IRFunc* f, Block* b, Inst* base, i64 off, u32 sz, u8 ty = IT_W, bool sgn = false,
@@ -597,29 +676,36 @@ struct WasmCompiler {
 
   static void copyV128(IRFunc* f, Block* b, Inst* dst, Inst* src, bool vol = false, u8 dstTc = TC_ANY,
                        u8 srcTc = TC_ANY) {
-    Inst* lo = loadField(f, b, src, 0, 8, IT_W, false, vol, srcTc);
-    Inst* hi = loadField(f, b, src, 8, 8, IT_W, false, vol, srcTc);
-    storeField(f, b, dst, 0, lo, 8, vol, dstTc);
-    storeField(f, b, dst, 8, hi, 8, vol, dstTc);
+    if constexpr (kIs64) {
+      Inst* lo = loadField(f, b, src, 0, 8, IT_W, false, vol, srcTc);
+      Inst* hi = loadField(f, b, src, 8, 8, IT_W, false, vol, srcTc);
+      storeField(f, b, dst, 0, lo, 8, vol, dstTc);
+      storeField(f, b, dst, 8, hi, 8, vol, dstTc);
+    } else {
+      for (i64 off = 0; off < 16; off += 4) {
+        Inst* w = loadField(f, b, src, off, 4, IT_W, false, vol, srcTc);
+        storeField(f, b, dst, off, w, 4, vol, dstTc);
+      }
+    }
   }
 
   static Inst* scalarToRaw64(IRFunc* f, Block* b, Inst* v, ValType vt) {
     if (vt == ValType::F32)
-      return zext32(f, b, emit(f, b, Op::Bitcast, IT_W, v));
+      return zextToI64(f, b, emit(f, b, Op::Bitcast, IT_W, v));
     if (vt == ValType::F64)
-      return emit(f, b, Op::Bitcast, IT_W, v);
+      return emit(f, b, Op::Bitcast, kI64Ty, v);
     if (vt == ValType::I32)
-      return zext32(f, b, v);
+      return zextToI64(f, b, v);
     return v;
   }
 
   static Inst* raw64ToScalar(IRFunc* f, Block* b, Inst* raw, ValType vt) {
     if (vt == ValType::F32)
-      return emit(f, b, Op::Bitcast, IT_F32, zext32(f, b, raw));
+      return emit(f, b, Op::Bitcast, IT_F32, truncI64ToW(f, b, raw));
     if (vt == ValType::F64)
       return emit(f, b, Op::Bitcast, IT_F64, raw);
     if (vt == ValType::I32)
-      return zext32(f, b, raw);
+      return truncI64ToW(f, b, raw);
     return raw;
   }
 
@@ -646,7 +732,7 @@ struct WasmCompiler {
       copyV128(f, b, dst, src);
       return dst;
     }
-    Inst* raw = loadField(f, b, bufBase, byteOff, 8);
+    Inst* raw = loadField(f, b, bufBase, byteOff, 8, kI64Ty);
     return raw64ToScalar(f, b, raw, vt);
   }
 
@@ -699,7 +785,7 @@ struct WasmCompiler {
     }
     bool firstIsV128 = ft.results[0] == ValType::V128;
     if (ft.results.size() > 1 || firstIsV128) {
-      Inst* retBuf = loadField(f, b, ctx, offsetof(WasmCtx, retBuf), 8);
+      Inst* retBuf = loadField(f, b, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
       size_t start = firstIsV128 ? 0 : 1;
       for (size_t k = start; k < ft.results.size(); k++)
         storeValToBuf(f, b, retBuf, (i64)k * 16, vals[k], ft.results[k]);
@@ -717,7 +803,7 @@ struct WasmCompiler {
     Inst* ctx = emit(f, b, Op::Arg, IT_W);
     ctx->imm = 0;
     if (!ft.params.empty()) {
-      Inst* buf = loadField(f, b, ctx, offsetof(WasmCtx, argBuf), 8);
+      Inst* buf = loadField(f, b, ctx, offsetof(WasmCtx, argBuf), kPtrSz);
       for (uint32_t k = 0; k < ft.params.size(); k++) {
         Inst* a = emit(f, b, Op::Arg, wasmToIrTy(ft.params[k]));
         a->imm = k + 1;
@@ -729,7 +815,7 @@ struct WasmCompiler {
       // rivr_wasm_host_call already wrote all results into ctx->retBuf[2*k..2*k+1]
       emit(f, b, Op::Ret, IT_VOID);
     } else {
-      Inst* retBuf = loadField(f, b, ctx, offsetof(WasmCtx, retBuf), 8);
+      Inst* retBuf = loadField(f, b, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
       Inst* rv = loadValFromBuf(f, b, retBuf, 0, ft.results[0]);
       emit(f, b, Op::Ret, IT_VOID, rv);
     }
@@ -755,7 +841,7 @@ struct WasmCompiler {
         Inst* ptr = off ? emit(ef, b, Op::Add, IT_W, argsPtr, cnst(ef, b, off)) : argsPtr;
         callArgs.push_back(ptr);
       } else {
-        Inst* raw = loadField(ef, b, argsPtr, off, 8);
+        Inst* raw = loadField(ef, b, argsPtr, off, 8, kI64Ty);
         callArgs.push_back(raw64ToScalar(ef, b, raw, ft.params[k]));
       }
     }
@@ -771,7 +857,7 @@ struct WasmCompiler {
       if (!firstIsV128)
         storeField(ef, b, resPtr, 0, scalarToRaw64(ef, b, call, ft.results[0]), 8);
       if (ft.results.size() > 1 || firstIsV128) {
-        Inst* retBuf = loadField(ef, b, ctx, offsetof(WasmCtx, retBuf), 8);
+        Inst* retBuf = loadField(ef, b, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
         size_t start = firstIsV128 ? 0 : 1;
         for (size_t k = start; k < ft.results.size(); k++) {
           i64 off = (i64)k * 16;
@@ -780,7 +866,7 @@ struct WasmCompiler {
             Inst* dst = off ? emit(ef, b, Op::Add, IT_W, resPtr, cnst(ef, b, off)) : resPtr;
             copyV128(ef, b, dst, src);
           } else {
-            Inst* raw = loadField(ef, b, retBuf, off, 8);
+            Inst* raw = loadField(ef, b, retBuf, off, 8, kI64Ty);
             storeField(ef, b, resPtr, off, raw, 8);
           }
         }
@@ -994,13 +1080,13 @@ struct WasmCompiler {
 
     // Only allocate a stack-guard slot for non-leaf functions; check right before calls so
     // leaf fast paths (e.g. fib n < 2) stay frame-free via rivr's shrink-wrapping.
-    u32 guardSlot = peel ? peel->guardSlot : (hasCall ? addSlot(f, 8) : UINT32_MAX);
+    u32 guardSlot = peel ? peel->guardSlot : (hasCall ? addSlot(f, kPtrSz) : UINT32_MAX);
     Block* guardedBlk = nullptr;
     auto emitCallStackGuard = [&]() {
       if (!hasCall || guardSlot == UINT32_MAX || guardedBlk == cur)
         return;
       Inst* spPtr = slotAddr(f, cur, guardSlot);
-      Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), 8, IT_W, false, false, TC_WASM_CTX);
+      Inst* stackLim = loadField(f, cur, ctx, offsetof(WasmCtx, stackLimit), kPtrSz, IT_W, false, false, TC_WASM_CTX);
       emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, spPtr, stackLim), TRAP_STACK_OVERFLOW);
       guardedBlk = cur;
     };
@@ -1018,12 +1104,15 @@ struct WasmCompiler {
         Inst* dst = slotAddr(f, cur, sl);
         if (hasNativeVec()) {
           emitVStore16(f, cur, dst, emit(f, cur, Op::VSplat, IT_V32, cnst(f, cur, 0)), IT_V32, TC_ANY, hasTryTable);
-        } else {
+        } else if constexpr (kIs64) {
           storeField(f, cur, dst, 0, cnst(f, cur, 0), 8, hasTryTable);
           storeField(f, cur, dst, 8, cnst(f, cur, 0), 8, hasTryTable);
+        } else {
+          for (i64 off = 0; off < 16; off += 4)
+            storeField(f, cur, dst, off, cnst(f, cur, 0), 4, hasTryTable);
         }
       } else if (isRefType(lt)) {
-        storeField(f, cur, slotAddr(f, cur, sl), 0, cnst(f, cur, (i64)REF_NULL), 8, hasTryTable);
+        storeField(f, cur, slotAddr(f, cur, sl), 0, cnst(f, cur, (i64)REF_NULL, kI64Ty), 8, hasTryTable);
       } else {
         Inst* z = cnst(f, cur, 0, wasmToIrTy(lt));
         storeField(f, cur, slotAddr(f, cur, sl), 0, z, wasmSlotSize(lt), hasTryTable);
@@ -1124,37 +1213,37 @@ struct WasmCompiler {
 
     auto loadMemBaseSize = [&](uint32_t memIdx, Inst*& memBase, Inst*& memSz) {
       if (memIdx == 0) {
-        memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), 8, IT_W, false, false, TC_WASM_CTX);
-        memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8, IT_W, false, false, TC_WASM_CTX);
+        memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8, kI64Ty, false, false, TC_WASM_CTX);
       } else {
-        Inst* mems = loadField(f, cur, ctx, offsetof(WasmCtx, mems), 8, IT_W, false, false, TC_WASM_CTX);
+        Inst* mems = loadField(f, cur, ctx, offsetof(WasmCtx, mems), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* mvPtr = emit(f, cur, Op::Add, IT_W, mems, cnst(f, cur, (i64)memIdx * (i64)sizeof(MemView)));
-        memBase = loadField(f, cur, mvPtr, offsetof(MemView, base), 8, IT_W, false, false, TC_WASM_CTX);
-        memSz = loadField(f, cur, mvPtr, offsetof(MemView, size), 8, IT_W, false, false, TC_WASM_CTX);
+        memBase = loadField(f, cur, mvPtr, offsetof(MemView, base), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        memSz = loadField(f, cur, mvPtr, offsetof(MemView, size), 8, kI64Ty, false, false, TC_WASM_CTX);
       }
     };
 
     auto emitEffAddr = [&](uint32_t memIdx, uint64_t offset) -> Inst* {
       auto base = pop();
       if (!mod.memIs64(memIdx)) {
-        Inst* base64 = zext32(f, cur, base.first);
-        return offset ? emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, (i64)offset)) : base64;
+        Inst* base64 = zextToI64(f, cur, base.first);
+        return offset ? emit(f, cur, Op::Add, kI64Ty, base64, cnst(f, cur, (i64)offset, kI64Ty)) : base64;
       }
       Inst* base64 = base.first;
       if (!offset)
         return base64;
-      Inst* eff = emit(f, cur, Op::Add, IT_W, base64, cnst(f, cur, (i64)offset));
+      Inst* eff = emit(f, cur, Op::Add, kI64Ty, base64, cnst(f, cur, (i64)offset, kI64Ty));
       emitCondTrap(f, cur, ctx, emit(f, cur, Op::LtU, IT_W, eff, base64), TRAP_OOB_MEM);
       return eff;
     };
 
     auto emitMemAddr = [&](uint32_t memIdx, uint64_t offset, uint32_t accessSize) -> Inst* {
       Inst* eff = emitEffAddr(memIdx, offset);
-      if (guardMem0 && memIdx == 0 && !mod.memIs64(0) && accessSize <= 16 && offset <= (1ull << 31) - 16) {
-        Inst* memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), 8, IT_W, false, false, TC_WASM_CTX);
+      if (kIs64 && guardMem0 && memIdx == 0 && !mod.memIs64(0) && accessSize <= 16 && offset <= (1ull << 31) - 16) {
+        Inst* memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         return emit(f, cur, Op::Add, IT_W, memBase, eff);
       }
-      Inst* end = emit(f, cur, Op::Add, IT_W, eff, cnst(f, cur, accessSize));
+      Inst* end = emit(f, cur, Op::Add, kI64Ty, eff, cnst(f, cur, accessSize, kI64Ty));
       Inst *memBase = nullptr, *memSz = nullptr;
       loadMemBaseSize(memIdx, memBase, memSz);
       Inst* oob = emit(f, cur, Op::LtU, IT_W, memSz, end);
@@ -1163,17 +1252,19 @@ struct WasmCompiler {
         oob = emit(f, cur, Op::Or, IT_W, ovf, oob);
       }
       emitCondTrap(f, cur, ctx, oob, TRAP_OOB_MEM);
-      return emit(f, cur, Op::Add, IT_W, memBase, eff);
+      Inst* effPtr = kIs64 ? eff : emit(f, cur, Op::Trunc64, IT_W, eff);
+      return emit(f, cur, Op::Add, IT_W, memBase, effPtr);
     };
 
     auto emitAtomicAddr = [&](uint32_t memIdx, uint64_t offset, uint32_t sz) -> Inst* {
       Inst* eff = emitEffAddr(memIdx, offset);
+      Inst* effLo = kIs64 ? eff : emit(f, cur, Op::Trunc64, IT_W, eff);
       if (sz > 1) {
-        Inst* mis = emit(f, cur, Op::Ne, IT_W, emit(f, cur, Op::And, IT_W, eff, cnst(f, cur, (i64)(sz - 1))),
+        Inst* mis = emit(f, cur, Op::Ne, IT_W, emit(f, cur, Op::And, IT_W, effLo, cnst(f, cur, (i64)(sz - 1))),
                          cnst(f, cur, 0));
         emitCondTrap(f, cur, ctx, mis, TRAP_UNALIGNED_ATOMIC);
       }
-      Inst* end = emit(f, cur, Op::Add, IT_W, eff, cnst(f, cur, sz));
+      Inst* end = emit(f, cur, Op::Add, kI64Ty, eff, cnst(f, cur, sz, kI64Ty));
       Inst *memBase = nullptr, *memSz = nullptr;
       loadMemBaseSize(memIdx, memBase, memSz);
       Inst* oob = emit(f, cur, Op::LtU, IT_W, memSz, end);
@@ -1182,7 +1273,7 @@ struct WasmCompiler {
         oob = emit(f, cur, Op::Or, IT_W, ovf, oob);
       }
       emitCondTrap(f, cur, ctx, oob, TRAP_OOB_MEM);
-      return emit(f, cur, Op::Add, IT_W, memBase, eff);
+      return emit(f, cur, Op::Add, IT_W, memBase, effLo);
     };
 
     auto hasExnFramesFrom = [&](size_t targetIdx) -> bool {
@@ -1211,7 +1302,7 @@ struct WasmCompiler {
         return;
       bool firstIsV128 = cft.results[0] == ValType::V128;
       Inst* retBuf = (cft.results.size() > 1 || firstIsV128)
-                         ? loadField(f, cur, callCtx, offsetof(WasmCtx, retBuf), 8)
+                         ? loadField(f, cur, callCtx, offsetof(WasmCtx, retBuf), kPtrSz)
                          : nullptr;
       for (size_t k = 0; k < cft.results.size(); k++)
         if (k == 0 && !firstIsV128)
@@ -1357,9 +1448,9 @@ struct WasmCompiler {
           }
           i64 matchTag = (cl.kind <= 1) ? (i64)cl.tagIdx : -1;
           u32 withRef = (cl.kind == 1 || cl.kind == 3) ? 1u : 0u;
-          Inst* matched = emitCall(f, ccur, hostFn(H_EXN_MATCH), IT_W,
+          Inst* matched = emitCall(f, ccur, hostFn(H_EXN_MATCH), kI64Ty,
                                    {ctx, slotAddr(f, ccur, exnSlot), cnst(f, ccur, matchTag), cnst(f, ccur, withRef)});
-          Inst* isMatch = emit(f, ccur, Op::Ne, IT_W, matched, cnst(f, ccur, 0));
+          Inst* isMatch = emit(f, ccur, Op::Ne, IT_W, matched, cnst(f, ccur, 0, kI64Ty));
           Block* matchB = newBlk(f);
           Block* nextB = newBlk(f);
           condBr(f, ccur, isMatch, matchB, nextB);
@@ -1369,7 +1460,7 @@ struct WasmCompiler {
           const auto& bTypes = branchTypes(target);
           const auto& bSlots = branchSlots(target);
           if (!bTypes.empty()) {
-            Inst* retBuf = loadField(f, matchB, ctx, offsetof(WasmCtx, retBuf), 8);
+            Inst* retBuf = loadField(f, matchB, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
             for (size_t k = 0; k < bTypes.size(); k++) {
               Inst* v = loadValFromBuf(f, matchB, retBuf, (i64)k * 16, bTypes[k]);
               storeToSlot(f, matchB, bSlots[k], v, bTypes[k], hasTryTable);
@@ -1597,7 +1688,7 @@ struct WasmCompiler {
         for (size_t k = tft.params.size(); k-- > 0;)
           args[k] = pop().first;
         if (!tft.params.empty()) {
-          Inst* argBuf = loadField(f, cur, ctx, offsetof(WasmCtx, argBuf), 8);
+          Inst* argBuf = loadField(f, cur, ctx, offsetof(WasmCtx, argBuf), kPtrSz);
           for (size_t k = 0; k < tft.params.size(); k++)
             storeValToBuf(f, cur, argBuf, (i64)k * 16, args[k], tft.params[k]);
         }
@@ -1787,7 +1878,7 @@ struct WasmCompiler {
         // Prevent rivr sibling tail-call optimization on non-tail Wasm `call` (0x10)
         // when immediately followed by `end`/`return` so runaway recursion traps on stack exhaustion.
         if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), 8, true);
+          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x11: {  // call_indirect typeIdx tblIdx
@@ -1803,24 +1894,24 @@ struct WasmCompiler {
           args[k] = passCallArg(pop().first, cft.params[k]);
 
         Inst* idx64 = zext32(f, cur, elemIdx.first);
-        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8, IT_W, false, false, TC_WASM_CTX);
+        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
         Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_UNDEF_ELEM);
 
-        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), 8);
+        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), kPtrSz);
         Inst* entryOff = emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5));
         Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, entryOff);
 
-        Inst* fnPtr = loadField(f, cur, entryPtr, offsetof(TableEntry, jitFn), 8);
+        Inst* fnPtr = loadField(f, cur, entryPtr, offsetof(TableEntry, jitFn), kPtrSz);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, fnPtr, cnst(f, cur, 0)), TRAP_UNDEF_ELEM);
 
         Inst* actualTy = loadField(f, cur, entryPtr, offsetof(TableEntry, canonType), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Ne, IT_W, actualTy, cnst(f, cur, mod.canonType[typeIdx])),
                      TRAP_INDIRECT_TYPE);
 
-        Inst* ownerCtx = loadField(f, cur, entryPtr, offsetof(TableEntry, ownerCtx), 8);
+        Inst* ownerCtx = loadField(f, cur, entryPtr, offsetof(TableEntry, ownerCtx), kPtrSz);
         Inst* hasOwner = emit(f, cur, Op::Ne, IT_W, ownerCtx, cnst(f, cur, 0));
         Inst* calleeCtx = emit(f, cur, Op::Select, IT_W, hasOwner, ownerCtx, ctx);
 
@@ -1897,24 +1988,24 @@ struct WasmCompiler {
           args[k] = passCallArg(pop().first, cft.params[k]);
 
         Inst* idx64 = zext32(f, cur, elemIdx.first);
-        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8, IT_W, false, false, TC_WASM_CTX);
+        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
         Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_UNDEF_ELEM);
 
-        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), 8);
+        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), kPtrSz);
         Inst* entryOff = emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5));
         Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, entryOff);
 
-        Inst* fnPtr = loadField(f, cur, entryPtr, offsetof(TableEntry, jitFn), 8);
+        Inst* fnPtr = loadField(f, cur, entryPtr, offsetof(TableEntry, jitFn), kPtrSz);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, fnPtr, cnst(f, cur, 0)), TRAP_UNDEF_ELEM);
 
         Inst* actualTy = loadField(f, cur, entryPtr, offsetof(TableEntry, canonType), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Ne, IT_W, actualTy, cnst(f, cur, mod.canonType[typeIdx])),
                      TRAP_INDIRECT_TYPE);
 
-        Inst* ownerCtx = loadField(f, cur, entryPtr, offsetof(TableEntry, ownerCtx), 8);
+        Inst* ownerCtx = loadField(f, cur, entryPtr, offsetof(TableEntry, ownerCtx), kPtrSz);
         Inst* hasOwner = emit(f, cur, Op::Ne, IT_W, ownerCtx, cnst(f, cur, 0));
         Inst* calleeCtx = emit(f, cur, Op::Select, IT_W, hasOwner, ownerCtx, ctx);
 
@@ -1954,11 +2045,13 @@ struct WasmCompiler {
         std::vector<Inst*> args(cft.params.size());
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
-        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL)), TRAP_UNDEF_ELEM);
-        Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), 8, IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
+                     TRAP_UNDEF_ELEM);
+        Inst* refIdx = truncI64ToW(f, cur, ref.first);
+        Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* fnPtr = loadField(
-            f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, ref.first, cnst(f, cur, 3))), 0, 8,
-            IT_W, false, false, TC_WASM_CTX);
+            f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, kPtrShift))),
+            0, kPtrSz, IT_W, false, false, TC_WASM_CTX);
         emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, ctx);
@@ -1967,7 +2060,7 @@ struct WasmCompiler {
           addArg(call, a);
         pushCallResults(ctx, call, cft);
         if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), 8, true);
+          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x15: {  // return_call_ref typeIdx
@@ -1981,11 +2074,13 @@ struct WasmCompiler {
         std::vector<Inst*> args(cft.params.size());
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
-        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL)), TRAP_UNDEF_ELEM);
-        Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), 8, IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
+                     TRAP_UNDEF_ELEM);
+        Inst* refIdx = truncI64ToW(f, cur, ref.first);
+        Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* fnPtr = loadField(
-            f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, ref.first, cnst(f, cur, 3))), 0, 8,
-            IT_W, false, false, TC_WASM_CTX);
+            f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, kPtrShift))),
+            0, kPtrSz, IT_W, false, false, TC_WASM_CTX);
         emitPopAllExnFrames(cur);
         u8 retIr = funcRetIrTy(cft);
         bool calleeRetVal = retIr != IT_VOID;
@@ -2061,7 +2156,7 @@ struct WasmCompiler {
           cur = mb;
           push(loadField(f, cur, slotAddr(f, cur, sl), 0, wasmSlotSize(a.second), wasmToIrTy(a.second)), a.second);
         } else {
-          Inst* s = emit(f, cur, Op::Select, IT_W, nz, a.first, b.first);
+          Inst* s = emit(f, cur, Op::Select, wasmToIrTy(a.second), nz, a.first, b.first);
           push(s, a.second);
         }
         break;
@@ -2097,8 +2192,8 @@ struct WasmCompiler {
         if (!r.readU32(idx) || idx >= globalTypes.size())
           return false;
         ValType gt = globalTypes[idx];
-        Inst* gPtrs = loadField(f, cur, ctx, offsetof(WasmCtx, globalPtrs), 8, IT_W, false, false, TC_WASM_CTX);
-        Inst* gCell = loadField(f, cur, gPtrs, (i64)idx * 8, 8);
+        Inst* gPtrs = loadField(f, cur, ctx, offsetof(WasmCtx, globalPtrs), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        Inst* gCell = loadField(f, cur, gPtrs, (i64)idx * kPtrSz, kPtrSz);
         push(loadValFromBuf(f, cur, gCell, 0, gt), gt);
         break;
       }
@@ -2108,8 +2203,8 @@ struct WasmCompiler {
           return false;
         ValType gt = globalTypes[idx];
         auto v = pop();
-        Inst* gPtrs = loadField(f, cur, ctx, offsetof(WasmCtx, globalPtrs), 8, IT_W, false, false, TC_WASM_CTX);
-        Inst* gCell = loadField(f, cur, gPtrs, (i64)idx * 8, 8);
+        Inst* gPtrs = loadField(f, cur, ctx, offsetof(WasmCtx, globalPtrs), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        Inst* gCell = loadField(f, cur, gPtrs, (i64)idx * kPtrSz, kPtrSz);
         storeValToBuf(f, cur, gCell, 0, v.first, gt);
         break;
       }
@@ -2119,14 +2214,14 @@ struct WasmCompiler {
           return false;
         auto idx = pop();
         Inst* idx64 = zext32(f, cur, idx.first);
-        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8, IT_W, false, false, TC_WASM_CTX);
+        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
         Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_OOB_TABLE);
-        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), 8);
+        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), kPtrSz);
         Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5)));
-        Inst* rawRef = loadField(f, cur, entryPtr, offsetof(TableEntry, rawRef), 8);
+        Inst* rawRef = loadField(f, cur, entryPtr, offsetof(TableEntry, rawRef), 8, kI64Ty);
         push(rawRef, tableElemTypes[tblIdx]);
         break;
       }
@@ -2137,35 +2232,37 @@ struct WasmCompiler {
         auto val = pop();
         auto idx = pop();
         Inst* idx64 = zext32(f, cur, idx.first);
-        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8, IT_W, false, false, TC_WASM_CTX);
+        Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
         Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_OOB_TABLE);
-        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), 8);
+        Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), kPtrSz);
         Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5)));
         storeField(f, cur, entryPtr, offsetof(TableEntry, rawRef), val.first, 8);
         if (tableElemTypes[tblIdx] == ValType::FuncRef) {
           Block* nullB = newBlk(f);
           Block* fnB = newBlk(f);
           Block* doneB = newBlk(f);
-          Inst* isNull = emit(f, cur, Op::Eq, IT_W, val.first, cnst(f, cur, (i64)REF_NULL));
+          Inst* isNull = emit(f, cur, Op::Eq, IT_W, val.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
           condBr(f, cur, isNull, nullB, fnB);
-          storeField(f, nullB, entryPtr, offsetof(TableEntry, jitFn), cnst(f, nullB, 0), 8);
+          storeField(f, nullB, entryPtr, offsetof(TableEntry, jitFn), cnst(f, nullB, 0), kPtrSz);
           storeField(f, nullB, entryPtr, offsetof(TableEntry, canonType), cnst(f, nullB, 0), 4);
-          storeField(f, nullB, entryPtr, offsetof(TableEntry, ownerCtx), cnst(f, nullB, 0), 8);
+          storeField(f, nullB, entryPtr, offsetof(TableEntry, ownerCtx), cnst(f, nullB, 0), kPtrSz);
           br(f, nullB, doneB);
-          Inst* jitFns = loadField(f, fnB, ctx, offsetof(WasmCtx, jitFns), 8, IT_W, false, false, TC_WASM_CTX);
-          Inst* fnPtr = loadField(f, fnB,
-                                  emit(f, fnB, Op::Add, IT_W, jitFns, emit(f, fnB, Op::Shl, IT_W, val.first, cnst(f, fnB, 3))),
-                                  0, 8, IT_W, false, false, TC_WASM_CTX);
-          Inst* canonTys = loadField(f, fnB, ctx, offsetof(WasmCtx, fnCanonTypes), 8, IT_W, false, false, TC_WASM_CTX);
+          Inst* fnIdxW = truncI64ToW(f, fnB, val.first);
+          Inst* jitFns = loadField(f, fnB, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+          Inst* fnPtr = loadField(
+              f, fnB, emit(f, fnB, Op::Add, IT_W, jitFns, emit(f, fnB, Op::Shl, IT_W, fnIdxW, cnst(f, fnB, kPtrShift))),
+              0, kPtrSz, IT_W, false, false, TC_WASM_CTX);
+          Inst* canonTys =
+              loadField(f, fnB, ctx, offsetof(WasmCtx, fnCanonTypes), kPtrSz, IT_W, false, false, TC_WASM_CTX);
           Inst* canonTy = loadField(
-              f, fnB, emit(f, fnB, Op::Add, IT_W, canonTys, emit(f, fnB, Op::Shl, IT_W, val.first, cnst(f, fnB, 2))), 0, 4,
-              IT_W, false, false, TC_WASM_CTX);
-          storeField(f, fnB, entryPtr, offsetof(TableEntry, jitFn), fnPtr, 8);
+              f, fnB, emit(f, fnB, Op::Add, IT_W, canonTys, emit(f, fnB, Op::Shl, IT_W, fnIdxW, cnst(f, fnB, 2))), 0,
+              4, IT_W, false, false, TC_WASM_CTX);
+          storeField(f, fnB, entryPtr, offsetof(TableEntry, jitFn), fnPtr, kPtrSz);
           storeField(f, fnB, entryPtr, offsetof(TableEntry, canonType), canonTy, 4);
-          storeField(f, fnB, entryPtr, offsetof(TableEntry, ownerCtx), ctx, 8);
+          storeField(f, fnB, entryPtr, offsetof(TableEntry, ownerCtx), ctx, kPtrSz);
           br(f, fnB, doneB);
           cur = doneB;
         }
@@ -2263,13 +2360,23 @@ struct WasmCompiler {
           break;
         }
         Inst* ptr = emitMemAddr(memIdx, offset, sz);
-        Inst* ld = emit(f, cur, Op::Load, wasmToIrTy(resTy), ptr);
-        ld->size = sz;
-        ld->sign = sgn;
-        ld->tc = TC_WASM_MEM;
-        if (resTy == ValType::I32)
-          ld = zext32(f, cur, ld);
-        push(ld, resTy);
+        if (!kIs64 && resTy == ValType::I64 && sz < 8) {
+          Inst* ld = emit(f, cur, Op::Load, IT_W, ptr);
+          ld->size = sz;
+          ld->sign = sgn;
+          ld->tc = TC_WASM_MEM;
+          Inst* ext = emit(f, cur, Op::Ext64, IT_I64, ld);
+          ext->sign = sgn;
+          push(ext, ValType::I64);
+        } else {
+          Inst* ld = emit(f, cur, Op::Load, wasmToIrTy(resTy), ptr);
+          ld->size = sz;
+          ld->sign = sgn;
+          ld->tc = TC_WASM_MEM;
+          if (resTy == ValType::I32)
+            ld = zext32(f, cur, ld);
+          push(ld, resTy);
+        }
         break;
       }
 
@@ -2293,7 +2400,10 @@ struct WasmCompiler {
                                                           : 2;
         auto val = pop();
         Inst* ptr = emitMemAddr(memIdx, offset, sz);
-        Inst* st = emit(f, cur, Op::Store, IT_VOID, ptr, val.first);
+        Inst* storeVal = (!kIs64 && (op == 0x3C || op == 0x3D || op == 0x3E))
+                             ? emit(f, cur, Op::Trunc64, IT_W, val.first)
+                             : val.first;
+        Inst* st = emit(f, cur, Op::Store, IT_VOID, ptr, storeVal);
         st->size = sz;
         st->tc = TC_WASM_MEM;
         break;
@@ -2306,8 +2416,8 @@ struct WasmCompiler {
         Inst *memBase = nullptr, *memSz = nullptr;
         loadMemBaseSize(memIdx, memBase, memSz);
         (void)memBase;
-        Inst* pages = emit(f, cur, Op::ShrL, IT_W, memSz, cnst(f, cur, 16));
-        push(mod.memIs64(memIdx) ? pages : zext32(f, cur, pages), mod.memIs64(memIdx) ? ValType::I64 : ValType::I32);
+        Inst* pages = emit(f, cur, Op::ShrL, kI64Ty, memSz, cnst(f, cur, 16));
+        push(mod.memIs64(memIdx) ? pages : truncI64ToW(f, cur, pages), mod.memIs64(memIdx) ? ValType::I64 : ValType::I32);
         break;
       }
       case 0x40: {  // memory.grow memIdx
@@ -2316,9 +2426,9 @@ struct WasmCompiler {
           return false;
         auto delta = pop();
         bool is64 = mod.memIs64(memIdx);
-        Inst* d64 = is64 ? delta.first : zext32(f, cur, delta.first);
-        Inst* call = emitCall(f, cur, hostFn(H_MEM_GROW), IT_W, {ctx, cnst(f, cur, memIdx), d64});
-        push(is64 ? call : zext32(f, cur, call), is64 ? ValType::I64 : ValType::I32);
+        Inst* d64 = is64 ? delta.first : zextToI64(f, cur, delta.first);
+        Inst* call = emitCall(f, cur, hostFn(H_MEM_GROW), kI64Ty, {ctx, cnst(f, cur, memIdx), d64});
+        push(is64 ? call : truncI64ToW(f, cur, call), is64 ? ValType::I64 : ValType::I32);
         break;
       }
 
@@ -2334,7 +2444,7 @@ struct WasmCompiler {
         int64_t v = 0;
         if (!r.readI64(v))
           return false;
-        push(cnst(f, cur, v), ValType::I64);
+        push(cnst(f, cur, v, kI64Ty), ValType::I64);
         break;
       }
       case 0x43: {
@@ -2396,7 +2506,7 @@ struct WasmCompiler {
       // i64 comparisons (0x50..0x5A)
       case 0x50: {
         auto a = pop();
-        push(emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, 0)), ValType::I32);
+        push(emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, 0, kI64Ty)), ValType::I32);
         break;
       }
       case 0x51:
@@ -2533,7 +2643,7 @@ struct WasmCompiler {
         auto a = pop();
         Op iop = (op == 0x79) ? Op::Clz : (op == 0x7A) ? Op::Ctz
                                                        : Op::Popcnt;
-        Inst* r0 = emit(f, cur, iop, IT_W, a.first);
+        Inst* r0 = emit(f, cur, iop, kI64Ty, a.first);
         r0->imm = 64;
         push(r0, ValType::I64);
         break;
@@ -2553,7 +2663,7 @@ struct WasmCompiler {
                  : (op == 0x83) ? Op::And
                  : (op == 0x84) ? Op::Or
                                 : Op::Xor;
-        push(emit(f, cur, iop, IT_W, a.first, b.first), ValType::I64);
+        push(emit(f, cur, iop, kI64Ty, a.first, b.first), ValType::I64);
         break;
       }
       case 0x7F:
@@ -2561,20 +2671,20 @@ struct WasmCompiler {
       case 0x81:
       case 0x82: {  // i64 div_s/u, rem_s/u
         auto b = pop(), a = pop();
-        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, 0)), TRAP_DIV_ZERO);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, 0, kI64Ty)), TRAP_DIV_ZERO);
         if (op == 0x7F) {
-          Inst* isMin = emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, INT64_MIN));
-          Inst* isNeg1 = emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, -1));
+          Inst* isMin = emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, INT64_MIN, kI64Ty));
+          Inst* isNeg1 = emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, -1, kI64Ty));
           emitCondTrap(f, cur, ctx, emit(f, cur, Op::And, IT_W, isMin, isNeg1), TRAP_INT_OVERFLOW);
-          push(emit(f, cur, Op::DivS, IT_W, a.first, b.first), ValType::I64);
+          push(emit(f, cur, Op::DivS, kI64Ty, a.first, b.first), ValType::I64);
         } else if (op == 0x81) {
-          Inst* isMin = emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, INT64_MIN));
-          Inst* isNeg1 = emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, -1));
+          Inst* isMin = emit(f, cur, Op::Eq, IT_W, a.first, cnst(f, cur, INT64_MIN, kI64Ty));
+          Inst* isNeg1 = emit(f, cur, Op::Eq, IT_W, b.first, cnst(f, cur, -1, kI64Ty));
           Inst* ovf = emit(f, cur, Op::And, IT_W, isMin, isNeg1);
-          Inst* safeB = emit(f, cur, Op::Select, IT_W, ovf, cnst(f, cur, 1), b.first);
-          push(emit(f, cur, Op::RemS, IT_W, a.first, safeB), ValType::I64);
+          Inst* safeB = emit(f, cur, Op::Select, kI64Ty, ovf, cnst(f, cur, 1, kI64Ty), b.first);
+          push(emit(f, cur, Op::RemS, kI64Ty, a.first, safeB), ValType::I64);
         } else {
-          push(emit(f, cur, op == 0x80 ? Op::DivU : Op::RemU, IT_W, a.first, b.first), ValType::I64);
+          push(emit(f, cur, op == 0x80 ? Op::DivU : Op::RemU, kI64Ty, a.first, b.first), ValType::I64);
         }
         break;
       }
@@ -2584,13 +2694,14 @@ struct WasmCompiler {
       case 0x89:
       case 0x8A: {  // i64 shifts & rotates
         auto b = pop(), a = pop();
-        Inst* sh = emit(f, cur, Op::And, IT_W, b.first, cnst(f, cur, 63));
+        Inst* bLow = kIs64 ? b.first : emit(f, cur, Op::Trunc64, IT_W, b.first);
+        Inst* sh = emit(f, cur, Op::And, IT_W, bLow, cnst(f, cur, 63));
         if (op == 0x86 || op == 0x87 || op == 0x88) {
           Op iop = (op == 0x86) ? Op::Shl : (op == 0x87) ? Op::ShrA
                                                          : Op::ShrL;
-          push(emit(f, cur, iop, IT_W, a.first, sh), ValType::I64);
+          push(emit(f, cur, iop, kI64Ty, a.first, sh), ValType::I64);
         } else {
-          Inst* rot = emit(f, cur, op == 0x89 ? Op::RotL : Op::RotR, IT_W, a.first, sh);
+          Inst* rot = emit(f, cur, op == 0x89 ? Op::RotL : Op::RotR, kI64Ty, a.first, sh);
           rot->imm = 64;
           push(rot, ValType::I64);
         }
@@ -2676,13 +2787,14 @@ struct WasmCompiler {
           res->imm = FMM_IEEE;
           break;
         case 6: {  // copysign
-          Inst* ab = emit(f, cur, Op::Bitcast, IT_W, a.first);
-          Inst* bb = emit(f, cur, Op::Bitcast, IT_W, b.first);
+          u8 bitTy = isF32 ? IT_W : kI64Ty;
+          Inst* ab = emit(f, cur, Op::Bitcast, bitTy, a.first);
+          Inst* bb = emit(f, cur, Op::Bitcast, bitTy, b.first);
           i64 smask = isF32 ? (i64)0x80000000u : (i64)0x8000000000000000ull;
           i64 mmask = isF32 ? (i64)0x7fffffffu : (i64)0x7fffffffffffffffll;
-          Inst* mag = emit(f, cur, Op::And, IT_W, ab, cnst(f, cur, mmask));
-          Inst* sgn = emit(f, cur, Op::And, IT_W, bb, cnst(f, cur, smask));
-          res = emit(f, cur, Op::Bitcast, ty, emit(f, cur, Op::Or, IT_W, mag, sgn));
+          Inst* mag = emit(f, cur, Op::And, bitTy, ab, cnst(f, cur, mmask, bitTy));
+          Inst* sgn = emit(f, cur, Op::And, bitTy, bb, cnst(f, cur, smask, bitTy));
+          res = emit(f, cur, Op::Bitcast, ty, emit(f, cur, Op::Or, bitTy, mag, sgn));
           break;
         }
         }
@@ -2691,7 +2803,7 @@ struct WasmCompiler {
       }
 
       // Conversions (0xA7..0xBF)
-      case 0xA7: push(zext32(f, cur, pop().first), ValType::I32); break;  // i32.wrap_i64
+      case 0xA7: push(truncI64ToW(f, cur, pop().first), ValType::I32); break;  // i32.wrap_i64
       case 0xA8:
       case 0xA9:
       case 0xAA:
@@ -2709,13 +2821,13 @@ struct WasmCompiler {
                      : (op == 0xAF) ? H_TRUNC_I64_F32_U
                      : (op == 0xB0) ? H_TRUNC_I64_F64_S
                                     : H_TRUNC_I64_F64_U;
-        Inst* call = emitCall(f, cur, hostFn(hid), IT_W, {ctx, a.first});
         bool is32 = (op <= 0xAB);
+        Inst* call = emitCall(f, cur, hostFn(hid), is32 ? IT_W : kI64Ty, {ctx, a.first});
         push(is32 ? zext32(f, cur, call) : call, is32 ? ValType::I32 : ValType::I64);
         break;
       }
-      case 0xAC: push(sext32(f, cur, pop().first), ValType::I64); break;
-      case 0xAD: push(zext32(f, cur, pop().first), ValType::I64); break;
+      case 0xAC: push(sextToI64(f, cur, pop().first), ValType::I64); break;
+      case 0xAD: push(zextToI64(f, cur, pop().first), ValType::I64); break;
       case 0xB2:
       case 0xB3:
       case 0xB4:
@@ -2737,7 +2849,7 @@ struct WasmCompiler {
       case 0xB6: push(emit(f, cur, Op::FConv, IT_F32, pop().first), ValType::F32); break;
       case 0xBB: push(emit(f, cur, Op::FConv, IT_F64, pop().first), ValType::F64); break;
       case 0xBC: push(zext32(f, cur, emit(f, cur, Op::Bitcast, IT_W, pop().first)), ValType::I32); break;
-      case 0xBD: push(emit(f, cur, Op::Bitcast, IT_W, pop().first), ValType::I64); break;
+      case 0xBD: push(emit(f, cur, Op::Bitcast, kI64Ty, pop().first), ValType::I64); break;
       case 0xBE: push(emit(f, cur, Op::Bitcast, IT_F32, zext32(f, cur, pop().first)), ValType::F32); break;
       case 0xBF: push(emit(f, cur, Op::Bitcast, IT_F64, pop().first), ValType::F64); break;
 
@@ -2750,10 +2862,26 @@ struct WasmCompiler {
         auto a = pop();
         u32 bits = (op == 0xC0 || op == 0xC2) ? 8 : (op == 0xC1 || op == 0xC3) ? 16
                                                                                : 32;
-        Inst* s = emit(f, cur, Op::SExt, IT_W, a.first);
-        s->imm = bits;
         bool is32 = (op <= 0xC1);
-        push(is32 ? zext32(f, cur, s) : s, is32 ? ValType::I32 : ValType::I64);
+        if (is32) {
+          Inst* s = emit(f, cur, Op::SExt, IT_W, a.first);
+          s->imm = bits;
+          push(zext32(f, cur, s), ValType::I32);
+        } else if constexpr (kIs64) {
+          Inst* s = emit(f, cur, Op::SExt, IT_W, a.first);
+          s->imm = bits;
+          push(s, ValType::I64);
+        } else {
+          Inst* lo = emit(f, cur, Op::Trunc64, IT_W, a.first);
+          if (bits < 32) {
+            Inst* s = emit(f, cur, Op::SExt, IT_W, lo);
+            s->imm = bits;
+            lo = s;
+          }
+          Inst* ext = emit(f, cur, Op::Ext64, IT_I64, lo);
+          ext->sign = true;
+          push(ext, ValType::I64);
+        }
         break;
       }
 
@@ -2767,24 +2895,25 @@ struct WasmCompiler {
         ValType rt = (ht == -17 || ht == -14)   ? ValType::ExternRef
                      : (ht == -23 || ht == -12) ? ValType::ExnRef
                                                 : ValType::FuncRef;
-        push(cnst(f, cur, (i64)REF_NULL), rt);
+        push(cnst(f, cur, (i64)REF_NULL, kI64Ty), rt);
         break;
       }
       case 0xD1: {  // ref.is_null
         auto v = pop();
-        push(emit(f, cur, Op::Eq, IT_W, v.first, cnst(f, cur, (i64)REF_NULL)), ValType::I32);
+        push(emit(f, cur, Op::Eq, IT_W, v.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)), ValType::I32);
         break;
       }
       case 0xD2: {  // ref.func fidx
         uint32_t fidx = 0;
         if (!r.readU32(fidx))
           return false;
-        push(cnst(f, cur, (i64)fidx), ValType::FuncRef);
+        push(cnst(f, cur, (i64)fidx, kI64Ty), ValType::FuncRef);
         break;
       }
       case 0xD4: {  // ref.as_non_null
         auto ref = pop();
-        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL)), TRAP_UNDEF_ELEM);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
+                     TRAP_UNDEF_ELEM);
         push(ref.first, ref.second);
         break;
       }
@@ -2795,7 +2924,7 @@ struct WasmCompiler {
           return false;
         }
         auto ref = pop();
-        Inst* isNull = emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL));
+        Inst* isNull = emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
         Block* takenB = newBlk(f);
         Block* fallB = newBlk(f);
         condBr(f, cur, isNull, takenB, fallB);
@@ -2822,7 +2951,7 @@ struct WasmCompiler {
           return false;
         }
         auto ref = pop();
-        Inst* isNonNull = emit(f, cur, Op::Ne, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL));
+        Inst* isNonNull = emit(f, cur, Op::Ne, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
         Block* takenB = newBlk(f);
         Block* fallB = newBlk(f);
         condBr(f, cur, isNonNull, takenB, fallB);
@@ -2853,15 +2982,15 @@ struct WasmCompiler {
           return false;
         if (sub <= 7) {
           auto a = pop();
-          Inst* call = emitCall(f, cur, hostFn((HostId)(H_TRUNC_SAT_I32_F32_S + sub)), IT_W, {a.first});
           bool is32 = (sub <= 3);
+          Inst* call = emitCall(f, cur, hostFn((HostId)(H_TRUNC_SAT_I32_F32_S + sub)), is32 ? IT_W : kI64Ty, {a.first});
           push(is32 ? zext32(f, cur, call) : call, is32 ? ValType::I32 : ValType::I64);
         } else if (sub == 8) {  // memory.init dataIdx memIdx
           uint32_t dataIdx = 0, memIdx = 0;
           if (!r.readU32(dataIdx) || !r.readU32(memIdx))
             return false;
           auto len = pop(), src = pop(), dst = pop();
-          Inst* dst64 = mod.memIs64(memIdx) ? dst.first : zext32(f, cur, dst.first);
+          Inst* dst64 = mod.memIs64(memIdx) ? dst.first : zextToI64(f, cur, dst.first);
           emitCall(f, cur, hostFn(H_MEM_INIT), IT_VOID,
                    {ctx, cnst(f, cur, dataIdx), cnst(f, cur, memIdx), dst64, zext32(f, cur, src.first),
                     zext32(f, cur, len.first)});
@@ -2876,9 +3005,9 @@ struct WasmCompiler {
             return false;
           auto len = pop(), src = pop(), dst = pop();
           bool d64 = mod.memIs64(dstMem), s64 = mod.memIs64(srcMem);
-          Inst* dstV = d64 ? dst.first : zext32(f, cur, dst.first);
-          Inst* srcV = s64 ? src.first : zext32(f, cur, src.first);
-          Inst* lenV = (d64 && s64) ? len.first : zext32(f, cur, len.first);
+          Inst* dstV = d64 ? dst.first : zextToI64(f, cur, dst.first);
+          Inst* srcV = s64 ? src.first : zextToI64(f, cur, src.first);
+          Inst* lenV = (d64 && s64) ? len.first : zextToI64(f, cur, len.first);
           emitCall(f, cur, hostFn(H_MEM_COPY), IT_VOID,
                    {ctx, cnst(f, cur, dstMem), cnst(f, cur, srcMem), dstV, srcV, lenV});
         } else if (sub == 11) {  // memory.fill memIdx
@@ -2887,8 +3016,8 @@ struct WasmCompiler {
             return false;
           auto len = pop(), val = pop(), dst = pop();
           bool is64 = mod.memIs64(memIdx);
-          Inst* dstV = is64 ? dst.first : zext32(f, cur, dst.first);
-          Inst* lenV = is64 ? len.first : zext32(f, cur, len.first);
+          Inst* dstV = is64 ? dst.first : zextToI64(f, cur, dst.first);
+          Inst* lenV = is64 ? len.first : zextToI64(f, cur, len.first);
           emitCall(f, cur, hostFn(H_MEM_FILL), IT_VOID,
                    {ctx, cnst(f, cur, memIdx), dstV, zext32(f, cur, val.first), lenV});
         } else if (sub == 12) {  // table.init elemIdx tblIdx
@@ -2924,7 +3053,7 @@ struct WasmCompiler {
           uint32_t tblIdx = 0;
           if (!r.readU32(tblIdx))
             return false;
-          Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), 8, IT_W, false, false, TC_WASM_CTX);
+          Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
           Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                                : tables;
           Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
@@ -2983,8 +3112,15 @@ struct WasmCompiler {
             push(emit(f, cur, Op::VSplat, IT_V64, cnst(f, cur, (i64)lo)), ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
-            storeField(f, cur, dst, 0, cnst(f, cur, (i64)lo), 8);
-            storeField(f, cur, dst, 8, cnst(f, cur, (i64)hi), 8);
+            if constexpr (kIs64) {
+              storeField(f, cur, dst, 0, cnst(f, cur, (i64)lo), 8);
+              storeField(f, cur, dst, 8, cnst(f, cur, (i64)hi), 8);
+            } else {
+              storeField(f, cur, dst, 0, cnst(f, cur, (i64)(uint32_t)lo), 4);
+              storeField(f, cur, dst, 4, cnst(f, cur, (i64)(uint32_t)(lo >> 32)), 4);
+              storeField(f, cur, dst, 8, cnst(f, cur, (i64)(uint32_t)hi), 4);
+              storeField(f, cur, dst, 12, cnst(f, cur, (i64)(uint32_t)(hi >> 32)), 4);
+            }
             push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
           }
         } else if ((sub >= 1 && sub <= 10) || sub == 92 || sub == 93) {  // load_ext / load_splat / load_zero
@@ -3030,7 +3166,7 @@ struct WasmCompiler {
           Inst* bPtr = natVec ? vecToSlot(f, cur, b.first) : b.first;
           Inst* dst = allocV128Slot(f, cur);
           emitCall(f, cur, hostFn(H_SIMD_SHUFFLE), IT_VOID,
-                   {dst, aPtr, bPtr, cnst(f, cur, (i64)lanesLo), cnst(f, cur, (i64)lanesHi)});
+                   {dst, aPtr, bPtr, cnst(f, cur, (i64)lanesLo, kI64Ty), cnst(f, cur, (i64)lanesHi, kI64Ty)});
           push(natVec ? slotToVec(f, cur, dst) : dst, ValType::V128);
         } else if (sub >= 15 && sub <= 20) {  // splat (inline IR)
           auto v = pop();
@@ -3151,17 +3287,17 @@ struct WasmCompiler {
           } else if (sub == 77) {
             auto a = pop();
             Inst* dst = allocV128Slot(f, cur);
-            for (i64 off : {0, 8}) {
-              Inst* ah = loadField(f, cur, a.first, off, 8);
-              storeField(f, cur, dst, off, emit(f, cur, Op::Xor, IT_W, ah, cnst(f, cur, -1)), 8);
+            for (i64 off = 0; off < 16; off += kPtrSz) {
+              Inst* ah = loadField(f, cur, a.first, off, kPtrSz);
+              storeField(f, cur, dst, off, emit(f, cur, Op::Xor, IT_W, ah, cnst(f, cur, -1)), kPtrSz);
             }
             push(dst, ValType::V128);
           } else {
             auto b = pop(), a = pop();
             Inst* dst = allocV128Slot(f, cur);
-            for (i64 off : {0, 8}) {
-              Inst* ah = loadField(f, cur, a.first, off, 8);
-              Inst* bh = loadField(f, cur, b.first, off, 8);
+            for (i64 off = 0; off < 16; off += kPtrSz) {
+              Inst* ah = loadField(f, cur, a.first, off, kPtrSz);
+              Inst* bh = loadField(f, cur, b.first, off, kPtrSz);
               Inst* rh = nullptr;
               if (sub == 78)
                 rh = emit(f, cur, Op::And, IT_W, ah, bh);
@@ -3171,7 +3307,7 @@ struct WasmCompiler {
                 rh = emit(f, cur, Op::Or, IT_W, ah, bh);
               else
                 rh = emit(f, cur, Op::Xor, IT_W, ah, bh);
-              storeField(f, cur, dst, off, rh, 8);
+              storeField(f, cur, dst, off, rh, kPtrSz);
             }
             push(dst, ValType::V128);
           }
@@ -3187,22 +3323,22 @@ struct WasmCompiler {
             push(vr, ValType::V128);
           } else {
             Inst* dst = allocV128Slot(f, cur);
-            for (i64 off : {0, 8}) {
-              Inst* ah = loadField(f, cur, a.first, off, 8);
-              Inst* bh = loadField(f, cur, b.first, off, 8);
-              Inst* ch = loadField(f, cur, c.first, off, 8);
+            for (i64 off = 0; off < 16; off += kPtrSz) {
+              Inst* ah = loadField(f, cur, a.first, off, kPtrSz);
+              Inst* bh = loadField(f, cur, b.first, off, kPtrSz);
+              Inst* ch = loadField(f, cur, c.first, off, kPtrSz);
               Inst* notC = emit(f, cur, Op::Xor, IT_W, ch, cnst(f, cur, -1));
               Inst* rh = emit(f, cur, Op::Or, IT_W, emit(f, cur, Op::And, IT_W, ah, ch),
                               emit(f, cur, Op::And, IT_W, bh, notC));
-              storeField(f, cur, dst, off, rh, 8);
+              storeField(f, cur, dst, off, rh, kPtrSz);
             }
             push(dst, ValType::V128);
           }
         } else if (isSimdToScalarSubop(sub)) {
           auto a = pop();
           Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
-          Inst* res = emitCall(f, cur, hostFn(H_SIMD_TO_SCALAR), IT_W, {cnst(f, cur, sub), aPtr});
-          push(zext32(f, cur, res), ValType::I32);
+          Inst* res = emitCall(f, cur, hostFn(H_SIMD_TO_SCALAR), kI64Ty, {cnst(f, cur, sub), aPtr});
+          push(truncI64ToW(f, cur, res), ValType::I32);
         } else if (isSimdShiftSubop(sub)) {
           auto s = pop(), a = pop();
           Inst* aPtr = natVec ? vecToSlot(f, cur, a.first) : a.first;
@@ -3889,16 +4025,17 @@ struct WasmCompiler {
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
           uint32_t k = sub - 0x10;
           Inst* eff = emitEffAddr(memIdx, offset);
-          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), IT_W,
+          Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_LOAD), kI64Ty,
                                {ctx, cnst(f, cur, memIdx), eff, cnst(f, cur, kSz[k])});
-          push(kIs32[k] ? zext32(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else if (sub >= 0x17 && sub <= 0x1D) {  // atomic stores
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           uint32_t k = sub - 0x17;
           auto val = pop();
           Inst* eff = emitEffAddr(memIdx, offset);
+          Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
           emitCall(f, cur, hostFn(H_ATOMIC_STORE), IT_VOID,
-                   {ctx, cnst(f, cur, memIdx), eff, val.first, cnst(f, cur, kSz[k])});
+                   {ctx, cnst(f, cur, memIdx), eff, v64, cnst(f, cur, kSz[k])});
         } else if (sub >= 0x1E && sub <= 0x47) {  // atomic RMW add/sub/and/or/xor/xchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
@@ -3907,32 +4044,54 @@ struct WasmCompiler {
           uint32_t k = (sub - 0x1E) % 7;
           u32 sz = kSz[k];
           auto val = pop();
-          Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
-          Inst* vArg = (opKind == 1) ? emit(f, cur, Op::Neg, IT_W, val.first) : val.first;
-          Inst* res = emit(f, cur, Op::AtomicRmw, IT_W, ptr, vArg);
-          res->size = (u8)sz;
-          res->imm = kAop[opKind];
-          if (sz < 8) {
-            Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
-            z->imm = sz * 8;
-            res = z;
+          if (!kIs64 && sz == 8) {
+            Inst* eff = emitEffAddr(memIdx, offset);
+            Inst* v64 = (val.second == ValType::I32) ? zextToI64(f, cur, val.first) : val.first;
+            Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_RMW), kI64Ty,
+                                 {ctx, cnst(f, cur, memIdx), eff, v64, cnst(f, cur, (i64)((opKind << 4) | sz))});
+            push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          } else {
+            Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+            Inst* vW = (!kIs64 && val.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, val.first) : val.first;
+            Inst* vArg = (opKind == 1) ? emit(f, cur, Op::Neg, IT_W, vW) : vW;
+            Inst* res = emit(f, cur, Op::AtomicRmw, IT_W, ptr, vArg);
+            res->size = (u8)sz;
+            res->imm = kAop[opKind];
+            if (sz < kPtrSz) {
+              Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+              z->imm = sz * 8;
+              res = z;
+            }
+            push(kIs32[k] ? res : zextToI64(f, cur, res), kIs32[k] ? ValType::I32 : ValType::I64);
           }
-          push(res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else if (sub >= 0x48 && sub <= 0x4E) {  // atomic cmpxchg
           static const u32 kSz[7] = {4, 8, 1, 2, 1, 2, 4};
           static const bool kIs32[7] = {true, false, true, true, false, false, false};
           uint32_t k = sub - 0x48;
           u32 sz = kSz[k];
           auto rep = pop(), expected = pop();
-          Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
-          Inst* res = emit(f, cur, Op::AtomicCmpXchg, IT_W, ptr, expected.first, rep.first);
-          res->size = (u8)sz;
-          if (sz < 8) {
-            Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
-            z->imm = sz * 8;
-            res = z;
+          if (!kIs64 && sz == 8) {
+            Inst* eff = emitEffAddr(memIdx, offset);
+            Inst* exp64 = (expected.second == ValType::I32) ? zextToI64(f, cur, expected.first) : expected.first;
+            Inst* rep64 = (rep.second == ValType::I32) ? zextToI64(f, cur, rep.first) : rep.first;
+            Inst* res = emitCall(f, cur, hostFn(H_ATOMIC_CMPXCHG), kI64Ty,
+                                 {ctx, cnst(f, cur, memIdx), eff, exp64, rep64, cnst(f, cur, sz)});
+            push(kIs32[k] ? truncI64ToW(f, cur, res) : res, kIs32[k] ? ValType::I32 : ValType::I64);
+          } else {
+            Inst* ptr = emitAtomicAddr(memIdx, offset, sz);
+            Inst* expW = (!kIs64 && expected.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, expected.first)
+                                                                     : expected.first;
+            Inst* repW =
+                (!kIs64 && rep.second == ValType::I64) ? emit(f, cur, Op::Trunc64, IT_W, rep.first) : rep.first;
+            Inst* res = emit(f, cur, Op::AtomicCmpXchg, IT_W, ptr, expW, repW);
+            res->size = (u8)sz;
+            if (sz < kPtrSz) {
+              Inst* z = emit(f, cur, Op::ZExt, IT_W, res);
+              z->imm = sz * 8;
+              res = z;
+            }
+            push(kIs32[k] ? res : zextToI64(f, cur, res), kIs32[k] ? ValType::I32 : ValType::I64);
           }
-          push(res, kIs32[k] ? ValType::I32 : ValType::I64);
         } else {
           err = "unsupported 0xFE atomic opcode";
           return false;
@@ -3957,6 +4116,52 @@ struct WasmCompiler {
     target = T.get();
     vmInitModule(M, *T);
 
+#if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
+    // Declare & register 64-bit integer/float runtime helpers emitted by rivr's IT_I64 legalizer
+    // (librivr-host.a omits comp/prelude.cc, so helperFunc(M, ...) resolves against M.funcs).
+    auto regHelper = [&](const char* name, void* fn, u8 ret, std::initializer_list<u8> params) {
+      u32 idx = vmRegHost(M, syms, name, fn, ret, params, true);
+      M.funcs[idx]->isConst = true;
+    };
+    regHelper("__muldi3", (void*)wasmMulDi3, IT_I64, {IT_I64, IT_I64});
+    regHelper("__divdi3", (void*)wasmDivDi3, IT_I64, {IT_I64, IT_I64});
+    regHelper("__udivdi3", (void*)wasmUDivDi3, IT_I64, {IT_I64, IT_I64});
+    regHelper("__moddi3", (void*)wasmModDi3, IT_I64, {IT_I64, IT_I64});
+    regHelper("__umoddi3", (void*)wasmUModDi3, IT_I64, {IT_I64, IT_I64});
+    vmRegHost(M, syms, "__divmoddi4", (void*)wasmDivModDi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
+    vmRegHost(M, syms, "__udivmoddi4", (void*)wasmUDivModDi4, IT_I64, {IT_I64, IT_I64, IT_W}, true);
+    regHelper("__floatdidf", (void*)wasmFloatDiDf, IT_F64, {IT_I64});
+    regHelper("__floatundidf", (void*)wasmFloatUnDiDf, IT_F64, {IT_I64});
+    regHelper("__floatdisf", (void*)wasmFloatDiSf, IT_F32, {IT_I64});
+    regHelper("__floatundisf", (void*)wasmFloatUnDiSf, IT_F32, {IT_I64});
+    regHelper("__fixdfdi", (void*)wasmFixDfDi, IT_I64, {IT_F64});
+    regHelper("__fixunsdfdi", (void*)wasmFixUnsDfDi, IT_I64, {IT_F64});
+    regHelper("__fixsfdi", (void*)wasmFixSfDi, IT_I64, {IT_F32});
+    regHelper("__fixunssfdi", (void*)wasmFixUnsSfDi, IT_I64, {IT_F32});
+#endif
+    if (!(target->features & FT_FROUND) || (target->froundModes & 0x17u) != 0x17u) {
+      auto regF = [&](const char* name, void* fn, u8 ty) {
+        u32 idx = vmRegHost(M, syms, name, fn, ty, {ty}, true);
+        M.funcs[idx]->isConst = true;
+      };
+      regF("__rv_trunc", (void*)wasmRvTrunc, IT_F64);
+      regF("__rv_floor", (void*)wasmRvFloor, IT_F64);
+      regF("__rv_ceil", (void*)wasmRvCeil, IT_F64);
+      regF("__rv_round", (void*)wasmRvRound, IT_F64);
+      regF("__rv_rint", (void*)rivr_wasm_f64_nearest, IT_F64);
+      regF("__rv_truncf", (void*)wasmRvTruncf, IT_F32);
+      regF("__rv_floorf", (void*)wasmRvFloorf, IT_F32);
+      regF("__rv_ceilf", (void*)wasmRvCeilf, IT_F32);
+      regF("__rv_roundf", (void*)wasmRvRoundf, IT_F32);
+      regF("__rv_rintf", (void*)rivr_wasm_f32_nearest, IT_F32);
+    }
+    if (!(target->features & FT_FSQRT)) {
+      u32 i1 = vmRegHost(M, syms, "__rv_sqrt", (void*)wasmRvSqrt, IT_F64, {IT_F64}, true);
+      M.funcs[i1]->isConst = true;
+      u32 i2 = vmRegHost(M, syms, "__rv_sqrtf", (void*)wasmRvSqrtf, IT_F32, {IT_F32}, true);
+      M.funcs[i2]->isConst = true;
+    }
+
     // 1. Register CallSigs for call_indirect & track maxParams / maxResults
     uint32_t maxParams = 0, maxResults = 0;
     typeSigIdx.resize(mod.types.size());
@@ -3970,21 +4175,25 @@ struct WasmCompiler {
       Vec<AbiArg> ps;
       ps.resize(1 + (u32)ft.params.size());
       ps[0].ty = IT_W;
-      ps[0].size = 8;
+      ps[0].size = kPtrSz;
       for (u32 k = 0; k < (u32)ft.params.size(); k++) {
-        ps[1 + k].ty = wasmToIrTy(ft.params[k]);
-        ps[1 + k].size = (ft.params[k] == ValType::F32) ? 4 : 8;
+        u8 ty = wasmToIrTy(ft.params[k]);
+        ps[1 + k].ty = ty;
+        ps[1 + k].size = abiTypeSize(ty);
       }
       AbiArg retA;
       u8 retIr = funcRetIrTy(ft);
       if (retIr != IT_VOID) {
         retA.ty = retIr;
-        retA.size = (ft.results[0] == ValType::F32) ? 4 : 8;
+        retA.size = abiTypeSize(retIr);
       }
       AbiSig asig;
       abiSignature(M, ps, retA, asig);
       sig.locs = std::move(asig.locs);
       sig.rets = std::move(asig.rets);
+      sig.locFirst = std::move(asig.locFirst);
+      if (retIr != IT_VOID)
+        sig.retTy.push(retIr);
       sig.argStack = asig.argStack;
       sig.pop = asig.pop;
       typeSigIdx[i] = M.sigs.n - 1;

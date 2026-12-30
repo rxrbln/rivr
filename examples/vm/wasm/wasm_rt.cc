@@ -287,6 +287,11 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
     return false;
   if (shared && !hasMax)
     return false;
+  if constexpr (sizeof(size_t) < 8) {
+    uint64_t maxHostPages = (uint64_t)(std::numeric_limits<size_t>::max() / PAGE_SIZE);
+    if (initialPages > maxHostPages || (shared && effMax > maxHostPages))
+      return false;
+  }
 
   _maxPages = effMax;
   _hasMax = hasMax;
@@ -362,6 +367,10 @@ int64_t Memory::grow(uint64_t delta) {
       return -1;
 
     uint64_t nextPages = prevPages + delta;
+    if constexpr (sizeof(size_t) < 8) {
+      if (nextPages > (uint64_t)(std::numeric_limits<size_t>::max() / PAGE_SIZE))
+        return -1;
+    }
     newBytes = (size_t)nextPages * PAGE_SIZE;
     if (_guarded) {
 #ifdef RIVR_WASM_HAS_GUARD_MEM
@@ -399,10 +408,10 @@ void Memory::addGrowCallback(GrowCallback cb) {
 }
 
 int32_t Memory::atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs) {
-  if (!_shared || !_base || !_waiters || addr + 4 > byteSize())
+  if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 4)
     return -1;
   std::unique_lock<std::mutex> lk(_waiters->mu);
-  int32_t cur = __atomic_load_n(reinterpret_cast<const int32_t*>(_base + addr), __ATOMIC_SEQ_CST);
+  int32_t cur = __atomic_load_n(reinterpret_cast<const int32_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST);
   if (cur != expected)
     return 1;
   if (timeoutNs == 0)
@@ -437,10 +446,10 @@ int32_t Memory::atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs)
 }
 
 int32_t Memory::atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs) {
-  if (!_shared || !_base || !_waiters || addr + 8 > byteSize())
+  if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 8)
     return -1;
   std::unique_lock<std::mutex> lk(_waiters->mu);
-  int64_t cur = __atomic_load_n(reinterpret_cast<const int64_t*>(_base + addr), __ATOMIC_SEQ_CST);
+  int64_t cur = __atomic_load_n(reinterpret_cast<const int64_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST);
   if (cur != expected)
     return 1;
   if (timeoutNs == 0)
@@ -816,8 +825,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     _mems.push_back(std::move(m));
   }
 
-  // 2b. Compile module (using guard-page elision when memory 0 is guarded).
-  bool guardMem0 = (!_mems.empty() && _mems[0] && _mems[0]->isGuarded());
+  // 2b. Compile module (using guard-page elision only on 64-bit hosts when memory 0 is guarded).
+  bool guardMem0 = (sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded());
   _compiled = std::make_shared<CompiledModule>();
   std::string compErr;
   if (!compileModule(*_mod, *_compiled, verifyIR, compErr, guardMem0))
@@ -917,7 +926,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       if (off > memSz || memSz - off < seg.bytes.size())
         return fail("data segment out of bounds");
       if (!seg.bytes.empty())
-        std::memcpy(_mems[seg.memIdx]->data() + off, seg.bytes.data(), seg.bytes.size());
+        std::memcpy(_mems[seg.memIdx]->data() + (size_t)off, seg.bytes.data(), seg.bytes.size());
       _dataDropped[i] = true;
     }
   }
@@ -1195,7 +1204,7 @@ void Instance::memInit(uint32_t dataIdx, uint32_t memIdx, uint64_t dst, uint32_t
   if ((uint64_t)src + len > segLen || dst > memSz || memSz - dst < len)
     rivr_wasm_trap(&_ctx, TRAP_OOB_MEM);
   if (len > 0)
-    std::memcpy(_mems[memIdx]->data() + dst, _mod->datas[dataIdx].bytes.data() + src, len);
+    std::memcpy(_mems[memIdx]->data() + (size_t)dst, _mod->datas[dataIdx].bytes.data() + src, len);
 }
 
 void Instance::dataDrop(uint32_t dataIdx) {
@@ -1382,7 +1391,7 @@ inline uint8_t* checkAtomicBounds(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, 
   if (!ctx || memIdx >= ctx->numMems || !ctx->mems[memIdx].base || addr > ctx->mems[memIdx].size ||
       ctx->mems[memIdx].size - addr < sz)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
-  return ctx->mems[memIdx].base + addr;
+  return ctx->mems[memIdx].base + (size_t)addr;
 }
 
 template <typename T>
@@ -1433,7 +1442,7 @@ void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dstMem, uint32_t srcMem, uint64_t
   if (dst > dm.size || dm.size - dst < len || src > sm.size || sm.size - src < len)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
   if (len)
-    std::memmove(dm.base + dst, sm.base + src, (size_t)len);
+    std::memmove(dm.base + (size_t)dst, sm.base + (size_t)src, (size_t)len);
 }
 
 void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t memIdx, uint64_t dst, uint32_t val, uint64_t len) {
@@ -1443,7 +1452,7 @@ void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t memIdx, uint64_t dst, uint32_t va
   if (dst > m.size || m.size - dst < len)
     rivr_wasm_trap(ctx, TRAP_OOB_MEM);
   if (len)
-    std::memset(m.base + dst, (int)(val & 0xFFu), (size_t)len);
+    std::memset(m.base + (size_t)dst, (int)(val & 0xFFu), (size_t)len);
 }
 
 void rivr_wasm_mem_init(WasmCtx* ctx, uint32_t dataIdx, uint32_t memIdx, uint64_t dst, uint32_t src, uint32_t len) {
