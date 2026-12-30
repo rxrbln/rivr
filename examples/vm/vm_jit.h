@@ -72,9 +72,10 @@ inline constexpr u32 VM_MAX_PIC = 6;
 
 inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThresh, size_t mul = 4,
                                     size_t prevAlloc = 0, size_t curThresh = 0, size_t infantCap = 0) {
-  if (infantCap && prevAlloc >= minThresh && live * 4 < prevAlloc)
+  size_t base = std::clamp<size_t>(live * mul, minThresh, maxThresh);
+  if (infantCap > base && prevAlloc >= minThresh && live * 4 < prevAlloc)
     return std::min<size_t>(infantCap, std::max<size_t>(curThresh * 2, minThresh * 2));
-  return std::clamp<size_t>(live * mul, minThresh, maxThresh);
+  return base;
 }
 
 inline double vmNowMs() {

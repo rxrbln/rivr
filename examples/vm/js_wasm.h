@@ -151,7 +151,7 @@ static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
   }
 }
 
-static void markWasmRoots(JSRuntime* rt) {
+static void markWasmRoots(JSRuntime* rt, bool minor) {
   JSWasmState* st = rt->wasmState;
   if (!st)
     return;
@@ -168,8 +168,8 @@ static void markWasmRoots(JSRuntime* rt) {
     rt->markVal(kv.second.importObj);
   }
   if (!st->externRefs.empty()) {
-    if (st->wasmCallDepth > 0) {
-      // Conservative while Wasm JIT frames are on the C stack (may hold raw externref handles in regs/locals)
+    if (minor || st->wasmCallDepth > 0) {
+      // Conservative during minor GC or while Wasm JIT frames are on the C stack
       for (auto& slot : st->externRefs) {
         if (slot.alive) {
           slot.marked = true;
@@ -717,7 +717,9 @@ static JSVal natWasmMemoryBuffer(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* wm = asNativeVal<JSWasmMemory, NK_WASM_MEMORY>(th);
   if (!wm)
     rt->throwTypeError("WebAssembly.Memory.prototype.buffer requires a WebAssembly.Memory");
-  return fromPtr(TAG_OBJ, wasmEnsureMemoryBuffer(rt, wm));
+  JSObject* buf = wasmEnsureMemoryBuffer(rt, wm);
+  ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
+  return fromPtr(TAG_OBJ, buf);
 }
 
 static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {

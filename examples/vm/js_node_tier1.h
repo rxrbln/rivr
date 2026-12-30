@@ -339,8 +339,10 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     JSVal roots[3] = {targV, prepFn, fromPtr(TAG_ARR, sites)};
     GcFrame gf{rt->gcTop, roots, 3};
     rt->gcTop = &gf;
-    for (u32 i = 0; i < (u32)frames.size(); i++)
+    for (u32 i = 0; i < (u32)frames.size(); i++) {
       sites->data[i] = makeCallSiteObj(rt, frames[i]);
+      ArraySlabPool::writeBarrier(sites);
+    }
     ErrFrame ef;
     rt->pushErrFrame(ef);
     if (setjmp(ef.env) == 0) {
@@ -1469,6 +1471,7 @@ static JSVal natDnsLookupSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->setObjProp(item, rt->internProp("family"), fromNum((double)fam));
     rt->arrEnsure(list, list->len + 1);
     list->data[list->len++] = iv;
+    ArraySlabPool::writeBarrier(list);
     rt->gcTop = gf2.prev;
     if (!all)
       break;
@@ -2131,8 +2134,10 @@ static JSVal natFsTruncateSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal ov = fromPtr(TAG_ARR, out);
   GcFrame gf2{rt->gcTop, &ov, 1};
   rt->gcTop = &gf2;
-  for (u32 i = 0; i < (u32)matches.size(); i++)
+  for (u32 i = 0; i < (u32)matches.size(); i++) {
     out->data[i] = fromPtr(TAG_STR, rt->newString(matches[i]));
+    ArraySlabPool::writeBarrier(out);
+  }
   rt->gcTop = gf.prev;
   return ov;
 }
