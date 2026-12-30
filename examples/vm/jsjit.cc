@@ -973,9 +973,9 @@ struct JSProto {
   u32 nonNumParamMask = 0;
   u32 nonIntParamMask = 0;
   u32 nonNumArrParamMask = 0;
-  bool noHoistObj = false;
+  bool noHoistObj = false, isIife = false;
   u32 elideArgsLocal = UINT32_MAX, forwardCtorPropId = UINT32_MAX, derivedThisLocal = UINT32_MAX;
-  u64 constUpvalMask = 0;
+  u64 constUpvalMask = 0, iifeConstUpvalMask = 0;
   std::vector<u32> mappedArgSlots;
   JSClosure* singleClosure = nullptr;
   std::vector<BcInst> code;
@@ -32687,10 +32687,22 @@ struct Compiler {
   }
   u32 curPc() const { return (u32)fc->proto->code.size(); }
   u32 emit(BcOp op, u32 imm = 0, u32 aux = 0) {
+    if (!fc->loops.empty() && op == BcOp::StoreCell && imm < fc->localReassigned.size())
+      fc->localReassigned[imm] = true;
+    if (fc->proto->isIife && (op == BcOp::MakeArguments || op == BcOp::ArgsLen || op == BcOp::ArgsElem)) {
+      fc->proto->isIife = false;
+      for (const BcInst& bi : fc->proto->code)
+        if (bi.op == BcOp::SetProp && bi.imm < fc->proto->propICs.size())
+          rt.markPropMutInFn(fc->proto->propICs[bi.imm].propId);
+        else if (bi.op == BcOp::DelProp || bi.op == BcOp::DefAccessor)
+          rt.markPropMutInFn(bi.imm);
+    }
     if (!fc->isGlobal || !fc->loops.empty()) {
       if (op == BcOp::StoreGlobal && imm < rt.globalMutInFn.size())
         rt.globalMutInFn[imm] = 1;
-      else if (op == BcOp::SetProp && imm < fc->proto->propICs.size())
+    }
+    if (!(fc->isGlobal || fc->proto->isIife) || !fc->loops.empty()) {
+      if (op == BcOp::SetProp && imm < fc->proto->propICs.size())
         rt.markPropMutInFn(fc->proto->propICs[imm].propId);
       else if (op == BcOp::DelProp || op == BcOp::DefAccessor)
         rt.markPropMutInFn(imm);
@@ -33503,9 +33515,10 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] JSProto* compileFuncBody(const Ast* fnAst, bool isCtor = false,
                                                         const std::vector<FieldInit>* baseFields = nullptr,
                                                         const std::vector<FieldInit>* derivedFields = nullptr,
-                                                        bool isDerivedCtor = false) {
+                                                        bool isDerivedCtor = false, bool isIife = false) {
     std::string nm = fnAst->str.empty() ? "<anon>" : fnAst->str;
     JSProto* p = newProto(nm);
+    p->isIife = isIife && !hasDirectEval(fnAst);
     p->source = fnAst->source;
     p->fileName = rt.currentParseFile;
     p->startLine = fnAst->startLine;
@@ -33858,6 +33871,7 @@ struct Compiler {
     }
     // Mark upvalues of nested closures whose owning cell in `ctx` was never reassigned (e.g. ES6 class/function bindings!)
     if (p->evalSites.empty()) {
+      bool isOnceOwner = (p->id == 0 || p->isIife);
       auto markConstUv = [&](auto& self, JSProto* child, const std::vector<bool>& parentImm, bool direct) -> void {
         std::vector<bool> childImm(child->upvalDescs.size(), false);
         for (size_t u = 0; u < child->upvalDescs.size(); u++) {
@@ -33866,8 +33880,11 @@ struct Compiler {
                             : (!d.inLocal && d.idx < parentImm.size() && parentImm[d.idx]);
           if (imm) {
             childImm[u] = true;
-            if (u < 64)
+            if (u < 64) {
               child->constUpvalMask |= (1ULL << u);
+              if (isOnceOwner)
+                child->iifeConstUpvalMask |= (1ULL << u);
+            }
           }
         }
         for (JSProto* gc : child->subProtos)
@@ -33888,14 +33905,14 @@ struct Compiler {
   void compileFuncExpr(const Ast* fnAst, bool isCtor = false,
                        const std::vector<FieldInit>* baseFields = nullptr,
                        const std::vector<FieldInit>* derivedFields = nullptr,
-                       bool isDerivedCtor = false, bool bindSelfName = false) {
+                       bool isDerivedCtor = false, bool bindSelfName = false, bool isIife = false) {
     u32 selfNameSlot = UINT32_MAX;
     if (bindSelfName && !fnAst->flag && !fnAst->str.empty()) {
       fc->scopes.emplace_back();
       selfNameSlot = allocLocal(fnAst->str, true, true, true, false);
       fc->localInitDone[selfNameSlot] = true;
     }
-    JSProto* sub = compileFuncBody(fnAst, isCtor, baseFields, derivedFields, isDerivedCtor);
+    JSProto* sub = compileFuncBody(fnAst, isCtor, baseFields, derivedFields, isDerivedCtor, isIife);
     bool needSelfCell = false;
     if (selfNameSlot != UINT32_MAX) {
       if (!sub->evalSites.empty() || hasDirectEval(fnAst)) {
@@ -36765,7 +36782,10 @@ struct Compiler {
         return;
       }
       // Regular call
-      compileExpr(e->a);
+      if (fc->isGlobal && fc->loops.empty() && e->a->kind == AstKind::Func && e->a->str.empty())
+        compileFuncExpr(e->a, false, nullptr, nullptr, false, false, true);
+      else
+        compileExpr(e->a);
       if (sp) {
         emitVal(JS_UNDEF);
         compileSpreadArray(e->list);
@@ -48074,6 +48094,12 @@ struct JitLower {
     }
 
     bool jfUsesThis = false;
+    bool anyIifeOnStack = false;
+    for (const JSProto* cp : rt.callStack)
+      if (cp && cp->isIife) {
+        anyIifeOnStack = true;
+        break;
+      }
     for (const BcInst& bi : code)
       if (bi.op == BcOp::PushThis || bi.op == BcOp::GetSuperProp || bi.op == BcOp::GetSuperElem || bi.op == BcOp::CallSuper) {
         jfUsesThis = true;
@@ -49818,6 +49844,51 @@ struct JitLower {
             vst.push_back({hoistedNumUv[in.imm], VK_NUM});
             break;
           }
+          if (!coldFb && !anyIifeOnStack && jf->singleClosure && jf->evalSites.empty() &&
+              in.imm < 64 && (jf->iifeConstUpvalMask & (1ULL << in.imm)) &&
+              in.imm < jf->singleClosure->nupvals && jf->singleClosure->upvals[in.imm]) {
+            JSVal uv = jf->singleClosure->upvals[in.imm]->val;
+            if (isNum(uv)) {
+              if (!rt.hasAnyBigInt && isInt32Val(uv)) {
+                i64 ci = (i64)(i32)asNum(uv);
+                VItem it{kW(f, cur, ci), VK_INT};
+                u64 mag = ci < 0 ? (u64)(-ci) : (u64)ci;
+                it.intBits = mag == 0 ? 1 : (u8)(64 - __builtin_clzll(mag));
+                it.intNonNeg = (ci >= 0);
+                it.intPos = (ci > 0 && ci <= 65535);
+                vst.push_back(it);
+              } else {
+                vst.push_back({kF(f, cur, asNum(uv)), VK_NUM});
+              }
+              break;
+            }
+            if (uv == JS_TRUE || uv == JS_FALSE) {
+              vst.push_back({kW(f, cur, (i64)uv), VK_BOOL});
+              break;
+            }
+            if (uv == JS_NULL) {
+              vst.push_back({kW(f, cur, (i64)uv), VK_ANY});
+              break;
+            }
+            if (isTag(uv, TAG_FUNC)) {
+              JSClosure* ucl = asPtr<JSClosure>(uv);
+              if ((ucl->proto && ucl->proto->singleClosure == ucl) || ucl == rt.arrayCtor) {
+                VItem it{kW(f, cur, (i64)uv), VK_ANY};
+                it.constFoldVal = uv;
+                vst.push_back(it);
+                break;
+              }
+            }
+            if (isTag(uv, TAG_OBJ)) {
+              JSObject* uo = asPtr<JSObject>(uv);
+              if (!(uo->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT))) {
+                VItem it{kW(f, cur, (i64)uv), VK_ANY};
+                it.constFoldVal = uv;
+                vst.push_back(it);
+                break;
+              }
+            }
+          }
           if (in.imm < uvHas.size() && uvHas[in.imm]) {
             vst.push_back(uvCache[in.imm]);
             break;
@@ -49898,8 +49969,7 @@ struct JitLower {
             }
             if (isTag(gv, TAG_FUNC)) {
               JSClosure* gcl = asPtr<JSClosure>(gv);
-              if ((gcl->proto && gcl->proto->upvalDescs.empty() && gcl->proto->singleClosure == gcl) ||
-                  gcl == rt.arrayCtor) {
+              if ((gcl->proto && gcl->proto->singleClosure == gcl) || gcl == rt.arrayCtor) {
                 rt.noteGlobalFolded(in.imm);
                 VItem it{kW(f, cur, (i64)gv), VK_ANY};
                 it.constFoldVal = gv;
@@ -50753,7 +50823,7 @@ struct JitLower {
             }
             // Fold immutable own properties on constant global objects/functions (e.g. Direction.FORWARD,
             // Strength.WEAKEST, Flog.RayTracer.Vector, Box2D.Common.Math); invalidated via OBJ_SLOW_SET.
-            if (vst.back().constFoldVal != JS_HOLE && !ic->mega &&
+            if (!anyIifeOnStack && vst.back().constFoldVal != JS_HOLE && !ic->mega &&
                 (ic->propId >= rt.propMutInFn.size() || !rt.propMutInFn[ic->propId])) {
               JSVal cv = vst.back().constFoldVal;
               JSObject* co = isTag(cv, TAG_OBJ)    ? asPtr<JSObject>(cv)
@@ -52267,6 +52337,11 @@ struct JitLower {
             if (d.inLocal && d.idx < jf->nlocals && stackUvSlots[d.idx])
               hasMatUvs = true;
           if (!coldFb && !hasMatUvs && !sub->isArrow && sub->upvalDescs.size() <= CL_INLINE_UPVALS) {
+            if (!sub->upvalDescs.empty()) {
+              if (sub->closureCount < 2)
+                sub->closureCount = 2;
+              sub->singleClosure = nullptr;
+            }
             auto emitFastClosure = [&]() __attribute__((noinline, cold)) -> Inst* {
               u32 nup = (u32)sub->upvalDescs.size();
               Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
