@@ -297,6 +297,7 @@ struct Lower {
     if (!e)
       return;
     Vec<EhScope> above;
+    Vec<u32> temps;
     for (u32 k = e; k < ehScopes.n; k++)
       above.push(ehScopes[k]);
     for (const EhScope& s : above)
@@ -305,14 +306,18 @@ struct Lower {
           t--;
         while (!tempDtors[t].hasEhScope);
         tempDtors[t].hasEhScope = false;
+        temps.push(t);
       }
     ehScopes.resize(e - 1);
     setEhState(e > 1 ? ehScopes.back().padIdx : 0, e > 1 ? ehScopes.back().action : 0);
     for (const EhScope& s : above)
-      if (s.isTemp)
-        protectTemp(tempDtors[t++]);
-      else if (!defers[s.deferIdx]->thrown)
+      if (s.isTemp) {
+        u32 ti = temps.back();
+        temps.pop();
+        protectTemp(tempDtors[ti]);
+      } else if (s.deferIdx != ~0u && !defers[s.deferIdx]->thrown) {
         cleanupScope(s.deferIdx, false, [&] { stmt(defers[s.deferIdx]); });
+      }
   }
   RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
@@ -3027,10 +3032,12 @@ struct Lower {
       }
       return nullptr;
     }
-    // (the last register may be wider than the rest of the object, which a slot has room for)
+    // (the last register may be wider or more aligned than the object, which a slot has room for)
     bool direct = sretDst && !halves(ret);
-    for (const AbiPiece& p : ps)
-      direct &= p.off + (p.size ? p.size : M.wordBits / 8) <= ret->size();
+    for (const AbiPiece& p : ps) {
+      u32 sz = p.ty == IT_W && (!p.size || p.size > M.wordBits / 8) ? M.wordBits / 8 : p.size;
+      direct &= p.off + sz <= ret->size() && ret->align() >= sz && !(p.off & (sz - 1));
+    }
     res = direct ? sretDst : slotAt(newSlot(ret));
     for (u32 k = 0; k < ps.n; k++)
       storePiece(res, rs[k], ps[k]);

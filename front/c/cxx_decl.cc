@@ -3899,7 +3899,10 @@ void CParser::cxxLocked(Var* g, const Vec<Stmt*>& ss, const Loc& l, Vec<Stmt*>& 
   in[0]->body = A.slice(held);
   in.push(exprStmt(call("release", types.tvoid)));
   Stmt* ifs = mkS(SK::If, l);
-  ifs->e = binary(T_ANDAND, unary(T_BANG, atomLoad(addr(), types.tu8, MO_ACQUIRE, l), l), call("acquire", types.ti32), l);
+  Expr* loaded = atomLoad(addr(), types.tu8, MO_ACQUIRE, l);
+  if (T.name == std::string_view("arm"))
+    loaded = mkBin(T_AMP, loaded, num(1, types.tu8, l), types.tu8, l);
+  ifs->e = binary(T_ANDAND, unary(T_BANG, loaded, l), call("acquire", types.ti32), l);
   ifs->then_ = mkS(SK::Block, l);
   ifs->then_->body = A.slice(in);
   out.push(ifs);
@@ -3943,12 +3946,27 @@ void CParser::cxxAtExit(Var* v, const Loc& l, Vec<Stmt*>& out, bool threads) {
   Expr* fa = mk(EK::Addr, f->ty, l);
   fa->fn = f;
   Expr *first = nameOf(exits, l), *link = retype(addrOf(nameOf(rec, l), types.ptr(recTy)), pu8);
-  if (threads)
-    first = atomCall(BI_ATOMIC_XCHG, pu8, addrOf(first, types.ptr(pu8)), link, nullptr, l);
   out.push(store(index(nameOf(rec, l), num(1, tuintptr(), l), l), retype(fa, pu8)));
-  out.push(store(index(nameOf(rec, l), num(0, tuintptr(), l), l), first));
-  if (!threads)
+  if (threads) {
+    Var *old = newVar(0, pu8, l), *got = newVar(0, pu8, l);
+    out.push(let(old, atomLoad(addrOf(first, types.ptr(pu8)), pu8, MO_RELAXED, l), l));
+    Vec<Stmt*> lb;
+    lb.push(store(index(nameOf(rec, l), num(0, tuintptr(), l), l), nameOf(old, l)));
+    lb.push(let(got, atomCall(BI_ATOMIC_CMPXCHG, pu8, addrOf(nameOf(exits, l), types.ptr(pu8)), nameOf(old, l), link, l), l));
+    Stmt* done = mkS(SK::If, l);
+    done->e = mkBin(T_EQ, nameOf(got, l), nameOf(old, l), types.tbool, l);
+    done->then_ = mkS(SK::Break, l);
+    lb.push(done);
+    lb.push(store(nameOf(old, l), nameOf(got, l)));
+    Stmt* loop = mkS(SK::While, l);
+    loop->e = num(1, types.tbool, l);
+    loop->then_ = mkS(SK::Block, l);
+    loop->then_->body = A.slice(lb);
+    out.push(loop);
+  } else {
+    out.push(store(index(nameOf(rec, l), num(0, tuintptr(), l), l), first));
     out.push(store(nameOf(exits, l), link));
+  }
 }
 
 bool CParser::cxxHasMutable(const Type* t) {

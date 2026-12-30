@@ -358,7 +358,9 @@ struct Rv {
       return (i32)(r.phys - first);
     }
     i64 v;
-    if (s.size() > 1 && s[0] == (first ? 'f' : 'x') && s[1] >= (s.size() == 2 ? '0' : '1') && s[1] <= '9' && t.number(s.substr(1), v) && v < 32)
+    const char pfx = !first ? 'x' : first == t.T.regByName("ft0") ? 'f'
+                                                                  : 0;
+    if (pfx && s.size() > 1 && s[0] == pfx && s[1] >= (s.size() == 2 ? '0' : '1') && s[1] <= '9' && t.number(s.substr(1), v) && v >= 0 && v < 32)
       return (i32)v;
     const u32 p = s == "fp" ? 8 : t.T.regByName(s);
     return p >= first && p < first + 32 ? (i32)(p - first) : -1;
@@ -637,7 +639,7 @@ struct Rv {
     if (name != "fcvt")
       return false;
     const i32 di = nthName("w wu l lu", dst), si = nthName("w wu l lu", src), df = nthName("s d h", dst), sf = nthName("s d h", src);
-    if ((di | si) >= 0 || (di >= 2 && !w64) || (si >= 2 && !w64) || (di < 0 && df < 0) || (si < 0 && sf < 0))
+    if ((di | si) >= 0 || (di >= 2 && !w64) || (si >= 2 && !w64) || (di < 0 && df < 0) || (si < 0 && sf < 0) || (df >= 0 && df == sf))
       return false;
     // exact ones: of a narrower format or 32 bits into a double
     const u32 rm = round(2, (si >= 0 && si < 2 && df == 1) || (sf >= 0 && df >= 0 && (sf == 2 || df == 1)) ? 0 : 7);

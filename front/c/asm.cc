@@ -173,13 +173,22 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
             Loc cl = loc();
             Sym nm = string()->sym;
             std::string_view cs = S(nm);
+            auto isBfinSpecial = [&]() {
+              if (!isBfin || cs.size() > 8)
+                return false;
+              char up[8];
+              for (size_t k = 0; k < cs.size(); k++)
+                up[k] = cs[k] >= 'a' && cs[k] <= 'z' ? (char)(cs[k] - 32) : cs[k];
+              return nthName("CC ASTAT LC0 LC1 LT0 LT1 LB0 LB1 A0 A1 I0 I1 I2 I3 M0 M1 M2 M3 B0 B1 B2 B3 L0 L1 L2 L3",
+                             std::string_view(up, cs.size())) >= 0;
+            };
             if (cs == "memory") {
               a->clobMem = true;
               clobs.push(AsmClob{nm, cl, 0});
             } else if (isPpc && cs.size() == 3 && cs.substr(0, 2) == "cr" && cs[2] >= '2' && cs[2] <= '4') {
               cError(cl, "'%.*s' is not saved for the caller: use another field of the condition register", (int)cs.size(), cs.data());
             } else if (cs == "cc" || (isPpc && ((cs.size() == 3 && cs.substr(0, 2) == "cr" && cs[2] >= '0' && cs[2] < '8') || cs == "ctr" || cs == "xer" || cs == "ca")) ||
-                       (isBfin && nthName("CC ASTAT LC0 LC1 LT0 LT1 LB0 LB1 A0 A1 I0 I1 I2 I3 M0 M1 M2 M3 B0 B1 B2 B3 L0 L1 L2 L3", cs) >= 0) ||
+                       isBfinSpecial() ||
                        (isX86 && (cs == "flags" || cs == "fpsr" || cs == "dirflag" || cs == "st" || cs.substr(0, 3) == "st("))) {
               // nothing is kept in these over the statement
               a->clobCC = true;
@@ -1383,8 +1392,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     if (j.f == BFIN_LOOPEND)
       d += 2;
     static const u8 bits[ASM_FIELDS] = {32, 28, 21, 16, 21, 21, 13, 26, 16, 16, 8, 13, 25, 11, 6, 12};
-    const u32 align = j.f == X86_REL32 || j.f == A64_ADR ? 0 : j.f >= M68K_D16 ? 1
-                                                                               : 3;
+    const u32 align = j.f == X86_REL32 || j.f == A64_ADR ? 0 : j.f >= M68K_D16 || j.f == RV_J || j.f == RV_B ? 1
+                                                                                                             : 3;
     // the byte form of 0 and -1 are the longer forms
     if (d < -(1ll << (bits[j.f] - 1)) || d >= 1ll << (bits[j.f] - 1) || (d & align) || (j.f == M68K_D8 && (d == 0 || d == -1)) || (j.f >= BFIN_LOOP && d < 4))
       bad("a jump out of range", j.line);

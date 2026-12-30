@@ -1431,6 +1431,8 @@ u32 markReachable(IRFunc* f) {
 
 // whether s is reached from in, by a search of a few blocks backwards
 static bool reachedNear(const Block* s, const Block* in) {
+  if (s == in)
+    return true;
   const Block* seen[16] = {s};
   for (u32 k = 0, n = 1; k < n; k++)
     for (const Block* p : seen[k]->preds) {
@@ -1448,14 +1450,14 @@ static bool reachedNear(const Block* s, const Block* in) {
 }
 
 void cutFrom(IRFunc* f, Block* b, const Block* in) {
+  if (f->hasTraps || f->ehPads.n)
+    return cutUnreachable(f);
   static thread_local Vec<Block*> work;
   work.clear();
   work.push(b);
   while (work.n) {
     b = work.back();
     work.pop();
-    if (f->hasTraps || f->padOf(b))
-      return cutUnreachable(f);
     while (b->succs.n) {
       Block* s = b->succs[0];
       removeEdge(f, b, s);

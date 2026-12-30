@@ -423,7 +423,7 @@ struct BfinEmit : Emitter {
         if ((T.ext & WA_245) && k < LOAD_SHADOW && (wildLoad(x) || x.op == OP_ASM))
           atLeast(LOAD_SHADOW - k);
         bool ind = x.op == JMPX || x.op == CALLR;
-        if ((T.ext & WA_426) && ind && k < IND_SHADOW)
+        if ((T.ext & WA_426) && (ind || x.op == OP_ASM) && k < IND_SHADOW)
           atLeast(IND_SHADOW - k);
         if (ind || x.op == P_J || x.op == CALL || x.op == P_TAIL || x.op == P_RET || x.op == EXCPT || x.op == LC0_BR)
           return need;
@@ -1199,22 +1199,38 @@ void BFIN::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     };
     // Allocates and zeroes an abi::IoRing of 1344 bytes, at a multiple of 64, submits kExit (opcode 5)
     static constexpr u16 krnlExit[] = {
-        0x3038,                  // R7 = R0: exit code
-        0x3046, 0x6201, 0x5408,  // R0 = SP; R1 = -64; R0 = R0 & R1
-        0x3230,                  // SP = R0
-        0xe12a, 0xfac0, 0x5b96,  // P2 = -1344; SP = SP + P2
-        0x324e, 0xe12a, 336,     // P1 = SP; P2 = 336
-        0x6001,                  // R1 = 0
-        0x9209, 0x6ffa,          // 1: [P1++] = R1; P2 += -1
-        0x0c42, 0x13fd,          // CC = P2 == 0; IF !CC JUMP 1b
-        0x6009, 0xb071,          // R1 = 1; [SP + 4] = R1: sq_tail
-        0x6081, 0xb131,          // R1 = 16; [SP + 16] = R1: capacity
-        0x6079, 0xb171,          // R1 = 15; [SP + 20] = R1: mask
-        0x6029, 0xe631, 0x0010,  // R1 = 5; [SP + 64] = R1: opcode
-        0xe637, 0x0017,          // [SP + 92] = R7: op_flags
-        0x3046, 0x6001,          // R0 = SP; R1 = 0
-        0x6808, 0x00a0,          // P0 = 1; EXCPT 0
-        0x2000,                  // JUMP.S to itself
+        0x3038,  // R7 = R0: exit code
+        0x3046,
+        0x6201,
+        0x5408,  // R0 = SP; R1 = -64; R0 = R0 & R1
+        0x3230,  // SP = R0
+        0xe12a,
+        0xfac0,
+        0x5b96,  // P2 = -1344; SP = SP + P2
+        0x324e,
+        0xe12a,
+        336,     // P1 = SP; P2 = 336
+        0x6001,  // R1 = 0
+        0x9209,
+        0x6ffa,  // 1: [P1++] = R1; P2 += -1
+        0x0c42,
+        0x13fd,  // CC = P2 == 0; IF !CC JUMP 1b
+        0x6009,
+        0xb071,  // R1 = 1; [SP + 4] = R1: sq_tail
+        0x6081,
+        0xb131,  // R1 = 16; [SP + 16] = R1: capacity
+        0x6079,
+        0xb171,  // R1 = 15; [SP + 20] = R1: mask
+        0x6029,
+        0xe631,
+        0x0010,  // R1 = 5; [SP + 64] = R1: opcode
+        0xe637,
+        0x0017,  // [SP + 92] = R7: op_flags
+        0x3046,
+        0x6001,  // R0 = SP; R1 = 0
+        0x6808,
+        0x00a0,  // P0 = 1; EXCPT 0
+        0x2000,  // JUMP.S to itself
     };
     if (args)
       for (u16 w : krnlArgs)

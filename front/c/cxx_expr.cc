@@ -2593,6 +2593,8 @@ Expr* CParser::primary() {
     at += 2;
     const i64 level = constInt("a level");
     expect(T_RPAREN);
+    if (level < 0)
+      cError(l, "negative level for '__builtin_return_address'");
     if (T.cc == CC_BPF)
       cError(l, "a program for target '%s' cannot read its return address", T.name);
     // of the callers' frames nothing is known
@@ -3767,11 +3769,17 @@ Expr* CParser::cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<E
   }
   // an aligned part of malloc's memory, whose address is before it
   Type* pp = types.ptr(types.ptr(types.tvoid));
-  Vec<Stmt*> ss;
+  Vec<Stmt*> ss, ok;
   Var *all = newVar(0, tuintptr(), l), *at = newVar(0, tuintptr(), l);
   ss.push(let(all, retype(cxxAllocCall(mkBin(T_PLUS, bytes, align(), tuintptr(), l), l), tuintptr()), l));
-  ss.push(let(at, mkBin(T_AMP, mkBin(T_PLUS, nameOf(all, l), align(), tuintptr(), l), num(~(u64)(t->align() - 1), tuintptr(), l), tuintptr(), l), l));
-  ss.push(store(deref(retype(mkBin(T_MINUS, nameOf(at, l), num(types.ptrBytes, tuintptr(), l), tuintptr(), l), pp), l), retype(nameOf(all, l), pp->elem)));
+  ss.push(let(at, num(0, tuintptr(), l), l));
+  ok.push(store(nameOf(at, l), mkBin(T_AMP, mkBin(T_PLUS, nameOf(all, l), align(), tuintptr(), l), num(~(u64)(t->align() - 1), tuintptr(), l), tuintptr(), l)));
+  ok.push(store(deref(retype(mkBin(T_MINUS, nameOf(at, l), num(types.ptrBytes, tuintptr(), l), tuintptr(), l), pp), l), retype(nameOf(all, l), pp->elem)));
+  Stmt* ifs = mkS(SK::If, l);
+  ifs->e = mkBin(T_NE, nameOf(all, l), num(0, tuintptr(), l), types.tbool, l);
+  ifs->then_ = mkS(SK::Block, l);
+  ifs->then_->body = A.slice(ok);
+  ss.push(ifs);
   return seq(ss, retype(nameOf(at, l), pp->elem));
 }
 
@@ -4091,7 +4099,7 @@ Expr* CParser::cxxDeleteExpr(const Loc& l) {
         Var* whole = newVar(strtab.internf("__del_raw_%u", statics++), types.ptr(types.tvoid), l);
         body.push(let(whole, cxxCastTo(K_dynamic_cast, nameOf(pv, l), whole->ty, l), l));
         body.push(cxxDestruct(cs, nameOf(pv, l), l, true));
-        body.push(cxxDeleteCall(elemTy, nameOf(whole, l), sz, false, true, l));
+        body.push(cxxDeleteCall(elemTy, nameOf(whole, l), nullptr, false, true, l));
       } else {
         // the deleting destructor (ABI 2.5.2) knows the class's operator delete
         args.push(nameOf(pv, l));

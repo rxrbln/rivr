@@ -2864,6 +2864,23 @@ bool Opt::simplifyInst(Inst* i) {
       replace(i, a->args[0]);
       return true;
     }
+    // i converts the integer x back, with imm 2 the high one of two words
+    auto toWord = [&](Inst* x) {
+      if (i->imm != 2) {
+        replace(i, x);
+      } else if (!i->sign) {
+        toConst(i, 0, IT_W);
+      } else {
+        dropArgs(i);
+        i->op = Op::ShrA;
+        i->imm = 0;
+        i->sign = false;
+        addArg(i, x);
+        addArg(i, entryConst(f, i, M->wordBits - 1, IT_W));
+        changed = true;
+      }
+      return true;
+    };
     if (i->op == Op::FToI && a->op == Op::IToF && a->args.n == 1 && i->sign == a->sign &&
         i->ty == a->args[0]->ty && (a->ty == IT_F64 || a->ty == IT_F32)) {
       Inst* ax = a->args[0];
@@ -2894,10 +2911,8 @@ bool Opt::simplifyInst(Inst* i) {
         if (isBoundedIv(ax->args[0], ax->args[1]) || isBoundedIv(ax->args[1], ax->args[0]))
           ok = true;
       }
-      if (ok) {
-        replace(i, ax);
-        return true;
-      }
+      if (ok)
+        return toWord(ax);
     }
     if (i->op == Op::FAbs) {
       if (a->op == Op::FAbs) {
@@ -2935,30 +2950,6 @@ bool Opt::simplifyInst(Inst* i) {
                                                                        : 64u))) {
       replace(i, a->args[0]);
       return true;
-    }
-    // i converts the integer x back, with imm 2 the high one of two words
-    auto toWord = [&](Inst* x) {
-      if (i->imm != 2) {
-        replace(i, x);
-      } else if (!i->sign) {
-        toConst(i, 0, IT_W);
-      } else {
-        dropArgs(i);
-        i->op = Op::ShrA;
-        i->imm = 0;
-        addArg(i, x);
-        addArg(i, entryConst(f, i, M->wordBits - 1, IT_W));
-        changed = true;
-      }
-      return true;
-    };
-    if (i->op == Op::FToI && a->op == Op::IToF && i->args.n == 1 && a->args.n == 1 &&
-        i->ty == IT_W && a->args[0]->ty == IT_W && i->sign == a->sign &&
-        (a->ty == IT_F64 || a->ty == IT_F32)) {
-      u32 mb = a->ty == IT_F64 ? 53u : 24u;
-      ValBounds vb = bounds(a->args[0]);
-      if (vb.fits(mb, i->sign))
-        return toWord(a->args[0]);
     }
     if (i->op == Op::FToI && a->op == Op::Phi && i->args.n == 1 && i->ty == IT_W &&
         (a->ty == IT_F64 || a->ty == IT_F32) && a->bb && a->args.n >= 2) {

@@ -331,7 +331,7 @@ struct Bfin {
         const size_t d = e + 1;
         i64 v = 0;
         e = d + 1;
-        if (!t.number(s.substr(d, 1), v))
+        if (!t.number(s.substr(d, 1), v) || v < 0 || v > (text.back() == 'r' ? 7 : 5))
           t.bad("invalid range of registers", s);
         val.back() = v;
         continue;
@@ -459,7 +459,7 @@ struct Bfin {
           x = x.substr(0, x.size() - 3);
       }
     }
-    if (x.size() < 3 || x[0] != '[' || x.back() != ']')
+    if (x.size() < 3 || x[0] != '[' || x.back() != ']' || val.n < 2)
       return false;
     x = x.substr(1, x.size() - 2);
     const u32 v = (u32)val[store ? val.n - 1 : 0], base = (u32)val[store ? 0 : 1], w = store;
@@ -473,7 +473,7 @@ struct Bfin {
       return false;
     if (rest < 3 && !(kind != 'd' && !store && rest < 2 && v == base))
       return out(0x9000 | sz << 10 | w << 9 | rest << 7 | z << 6 | base << 3 | v), true;
-    if (x.substr(1) != "+#")
+    if (x.substr(1) != "+#" || val.n < 3)
       return false;
     const i64 off = val[store ? 1 : 2], n = off >> (2 - sz);
     if (off & ((4 >> sz) - 1) || n < -32768 || n > 32767)

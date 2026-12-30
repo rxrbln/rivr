@@ -113,7 +113,7 @@ struct AsmText {
         if ((shift && s[i - 1] != c) || left.empty() || std::string_view("+-|&^*/<>~(").find(left.back()) != std::string_view::npos)
           continue;
         const u64 a = (u64)constant(left, depth + 1), b = (u64)constant(asmTrim(s.substr(i + 1)), depth + 1);
-        if ((c == '/' && (!b || b == ~0ull)) || (shift && b > 63))
+        if ((c == '/' && (!b || ((i64)a == INT64_MIN && b == ~0ull))) || (shift && b > 63))
           bad("not a constant", s);
         return (i64)(c == '+'   ? a + b
                      : c == '-' ? a - b

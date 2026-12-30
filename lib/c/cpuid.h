@@ -64,7 +64,9 @@ static __inline unsigned __get_cpuid_max(unsigned ext, unsigned* sig) {
   /* a CPU with CPUID lets bit 21 of EFLAGS change */
   __asm__("pushfl\n\tpushfl\n\tpopl %0\n\tmovl %0, %1\n\txorl $0x200000, %0\n\tpushl %0\n\tpopfl\n\t"
           "pushfl\n\tpopl %0\n\tpopfl"
-          : "=&r"(a), "=&r"(b));
+          : "=&r"(a), "=&r"(b)
+          :
+          : "cc");
   if (!((a ^ b) & 0x200000)) return 0;
 #endif
   __cpuid(ext, a, b, c, d);

@@ -698,10 +698,10 @@ void ISel::absAddress(Addr& r, u32 size) {
     absBlock = here;
     absN = 0;
   }
-  const i64 n = canonW(r.base->imm + r.disp, M.wordBits);
+  const i64 n = canonW((i64)((u64)r.base->imm + (u64)r.disp), M.wordBits);
   size = size ? size : 1;  // a prefetch
   for (u32 k = 0; k < absN; k++)
-    if (i64 d = canonW(n - absBase[k].imm, M.wordBits); dataNear(d, size)) {
+    if (i64 d = canonW((i64)((u64)n - (u64)absBase[k].imm), M.wordBits); dataNear(d, size)) {
       r.base = &absBase[k];
       r.disp = d;
       return;
@@ -714,7 +714,7 @@ void ISel::absAddress(Addr& r, u32 size) {
   u32 least = cost(n);
   for (u32 bits = 16; bits > 4; bits--)
     for (bool sgn : {false, true}) {
-      i64 d = extConst(n, bits, sgn), v = canonW(n - d, M.wordBits);
+      i64 d = extConst(n, bits, sgn), v = canonW((i64)((u64)n - (u64)d), M.wordBits);
       if (dataNear(d, size) && cost(v) < least) {
         best = v;
         least = cost(v);
@@ -722,12 +722,13 @@ void ISel::absAddress(Addr& r, u32 size) {
     }
   Inst& b = absBase[absN];
   b.op = Op::Const;
+  b.ty = IT_W;
   b.id = r.base->id;
   b.bb = r.base->bb;
   b.imm = best;
   absReg[absN++] = 0;
   r.base = &b;
-  r.disp = canonW(n - best, M.wordBits);
+  r.disp = canonW((i64)((u64)n - (u64)best), M.wordBits);
 }
 
 ISel::Addr ISel::address(Inst* a, u32 size, bool self) {

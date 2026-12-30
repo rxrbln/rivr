@@ -181,13 +181,13 @@ CxxScope* CParser::cxxLookupScope(Sym s) const {
   };
   // the function's own types hide those of its class and namespace, a local class's members its function's
   CxxScope *type = scopeOf(name), *local = type && fn && name->depth >= fnBaseDepth ? type : nullptr;
-  if (!local && tag && tag->depth > 1)
+  if (!local && tag && fn && tag->depth >= fnBaseDepth)
     local = scopeOf(tag);
   if (local)
     return local;
   if (type && (name->outer || name->depth > 1))
     local = type;
-  else if (tag && tag->outer)
+  else if (tag && (tag->outer || tag->depth > 1))
     local = scopeOf(tag);
   for (CxxScope* csc = curClass ? curClass->scope : nullptr; csc && csc->isClass; csc = csc->parent) {
     if (CxxScope* r = cxxLookupScopeIn(csc, s))

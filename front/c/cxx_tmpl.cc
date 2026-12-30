@@ -92,7 +92,9 @@ u32 CParser::cxxAutoParams() {
     } else if (tk == T_LPAREN || tk == T_LBRACK) {
       const u32 end = skipGroup(i) - 1;
       for (u32 j = i + 1; tk == T_LPAREN && j < end; j++)
-        if (toks[j].k == T_LPAREN || toks[j].k == T_LBRACE)
+        if (toks[j].k == T_ASSIGN)
+          j = cxxFindTop(T_COMMA, j + 1, end);
+        else if (toks[j].k == T_LPAREN || toks[j].k == T_LBRACE)
           j = skipGroup(j) - 1;
         else if (toks[j].k == T_IDENT && (kwAt(j) == K_auto || invented.find(toks[j].s)))
           return i;

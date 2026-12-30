@@ -830,6 +830,9 @@ static bool riscvBuiltinOp(const ::Target& T, std::string_view n, u32& op, u32& 
   // of 32 bits on a 64-bit processor: the lower halves, clmulh the upper one of clmul's
   if (word && n != "orc_b" && n != "brev8" && n != "clmul")
     n = n == "clz" ? "clzw" : n == "ctz"  ? "ctzw"
+                          : n == "cpop"   ? "cpopw"
+                          : n == "rol"    ? "rolw"
+                          : n == "ror"    ? "rorw"
                           : n == "clmulh" ? "clmul"
                                           : "";
   return riscvOp(n, w64, op, sources, last);

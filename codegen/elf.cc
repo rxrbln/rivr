@@ -515,7 +515,7 @@ static void addressRelocs(ElfFile& e, const Obj& o, ObjTarget& T, const Layout& 
   Vec<ElfReloc> rs;
   for (const Reloc& r : o.relocs) {
     u64 S = symAddr(o, L, r.skind, r.sym);
-    if (!(T.keepRelocs >> r.kind & 1) || !S || (r.skind == RS_DATA && o.dataTls[r.sym]))
+    if (r.kind >= 32 || !(T.keepRelocs >> r.kind & 1) || !S || (r.skind == RS_DATA && o.dataTls[r.sym]))
       continue;
     rs.clear();
     T.elfRelocs(r, rs);
