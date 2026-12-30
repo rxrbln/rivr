@@ -7969,6 +7969,13 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (!(arr->flags & ARR_BIG_SPARSE))
       arr->flags &= ~ARR_SPARSE;
   }
+  if (s < e && !(arr->flags & (ARR_BIG_SPARSE | ARR_SPARSE))) {
+    rt->arrEnsure(arr, (u32)e);
+    JSVal* dp = arr->data;
+    for (int64_t i = s; i < e; i++)
+      dp[i] = val;
+    return th;
+  }
   for (int64_t i = s; i < e; i++)
     rt->arrSetAt(arr, (u32)i, val);
   return th;
@@ -19213,14 +19220,22 @@ struct JsonParser {
   JSRuntime& rt;
   std::string_view s;
   size_t pos = 0;
-  // Small direct-mapped property-name intern cache avoiding std::string allocations for repeated keys
-  static constexpr size_t KCACHE = 256, VCACHE = 64;
+  // Small direct-mapped property-name & shape-transition caches avoiding repeated lookups
+  static constexpr size_t KCACHE = 256, VCACHE = 64, TCACHE = 256;
   struct KEnt {
     uint32_t hash = 0;
     u32 pid = ~0u;
   };
+  struct TEnt {
+    u32 prevSid = ~0u;
+    uint32_t hash = 0;
+    u32 pid = ~0u;
+    u32 nextSid = 0;
+    u32 slot = 0;
+  };
   KEnt kcache[KCACHE];
   JSVal* vcache = nullptr;  // GC-rooted short string value cache owned by caller frame
+  TEnt tcache[TCACHE];
 
   inline JSVal internShortVal(std::string_view sv) {
     u32 n = (u32)sv.size();
@@ -19264,6 +19279,25 @@ struct JsonParser {
   bool tryParseSimpleStr(std::string_view& out) {
     const char* d = s.data();
     size_t n = s.size(), p = pos + 1;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (p + 8 <= n) {
+      uint64_t w;
+      std::memcpy(&w, d + p, 8);
+      uint64_t q = w ^ 0x2222222222222222ULL;
+      uint64_t bs = w ^ 0x5c5c5c5c5c5c5c5cULL;
+      uint64_t hit = (((q - 0x0101010101010101ULL) & ~q) | ((bs - 0x0101010101010101ULL) & ~bs)) & 0x8080808080808080ULL;
+      if (hit) {
+        p += (size_t)(__builtin_ctzll(hit) >> 3);
+        if (d[p] == '"') {
+          out = std::string_view(d + pos + 1, p - pos - 1);
+          pos = p + 1;
+          return true;
+        }
+        return false;
+      }
+      p += 8;
+    }
+#endif
     while (p < n) {
       char c = d[p];
       if (c == '"') {
@@ -19323,12 +19357,13 @@ struct JsonParser {
       pos++;
       JSObject* o = rt.newObject(0, rt.objProto);
       JSVal ov = fromPtr(TAG_OBJ, o);
-      GcFrame gf{rt.gcTop, &ov, 1};
-      rt.gcTop = &gf;
+      if (__builtin_expect(rt.vtop >= rt.vstack.size(), 0))
+        rt.vstack.resize(std::max<size_t>(rt.vstack.size() * 2, rt.vtop + 64), JS_UNDEF);
+      rt.vstack[rt.vtop++] = ov;
       skipWs();
       if (pos < s.size() && s[pos] == '}') {
         pos++;
-        rt.gcTop = gf.prev;
+        rt.vtop--;
         return ov;
       }
       u32 sid = 0;
@@ -19337,24 +19372,65 @@ struct JsonParser {
         if (pos >= s.size() || s[pos] != '"')
           rt.throwSyntaxError("Expected property name or '}' in JSON");
         std::string_view ksv;
-        u32 pid = tryParseSimpleStr(ksv) ? internKeyView(ksv) : rt.internProp(parseRawStr());
+        bool simpleKey = tryParseSimpleStr(ksv);
+        uint32_t kh = simpleKey ? vmHashBytes(ksv.data(), ksv.size()) : 0u;
+        TEnt* te = nullptr;
+        u32 pid = ~0u;
+        bool tHit = false;
+        if (simpleKey) {
+          te = &tcache[(sid * 2654435761u ^ kh) & (TCACHE - 1)];
+          if (te->prevSid == sid && te->hash == kh && te->pid != ~0u) {
+            const std::string& nm = rt.propNames[te->pid];
+            if (nm.size() == ksv.size() && vmStrBytesEq(nm.data(), ksv.data(), nm.size())) {
+              pid = te->pid;
+              tHit = true;
+            }
+          }
+        }
+        if (!tHit) {
+          if (simpleKey) {
+            KEnt& e = kcache[kh & (KCACHE - 1)];
+            if (e.pid != ~0u && e.hash == kh) {
+              const std::string& nm = rt.propNames[e.pid];
+              if (nm.size() == ksv.size() && vmStrBytesEq(nm.data(), ksv.data(), nm.size()))
+                pid = e.pid;
+            }
+            if (pid == ~0u) {
+              pid = rt.internPropView(ksv.data(), (u32)ksv.size(), kh);
+              e = KEnt{kh, pid};
+            }
+          } else {
+            pid = rt.internProp(parseRawStr());
+          }
+        }
         skipWs();
         if (pos >= s.size() || s[pos++] != ':')
           rt.throwSyntaxError("Expected ':' after property name in JSON");
         JSVal v = parseVal();
-        // Fast direct inline-slot transition when key is new and fits in INLINE_SLOTS
-        const Shape& sh = rt.shapes[sid];
-        u32 nsid = sh.trans.find(pid);
-        if (nsid != SmallU32Map::EMPTY && rt.shapes[nsid].nslots <= INLINE_SLOTS) {
-          u32 slot = rt.shapes[nsid].nslots - 1;
+        if (tHit) {
+          u32 nsid = te->nextSid, slot = te->slot;
           o->shapeId = sid = nsid;
           o->inlineSlots[slot] = v;
           if (isHeapVal(v))
             o->flags |= OBJ_HAS_HEAP;
           rt.noteShapeWrite(nsid, slot, v);
         } else {
-          rt.setObjProp(o, pid, v);
-          sid = o->shapeId;
+          // Fast direct inline-slot transition when key is new and fits in INLINE_SLOTS
+          const Shape& sh = rt.shapes[sid];
+          u32 nsid = sh.trans.find(pid);
+          if (nsid != SmallU32Map::EMPTY && rt.shapes[nsid].nslots <= INLINE_SLOTS) {
+            u32 slot = rt.shapes[nsid].nslots - 1;
+            if (te)
+              *te = TEnt{sid, kh, pid, nsid, slot};
+            o->shapeId = sid = nsid;
+            o->inlineSlots[slot] = v;
+            if (isHeapVal(v))
+              o->flags |= OBJ_HAS_HEAP;
+            rt.noteShapeWrite(nsid, slot, v);
+          } else {
+            rt.setObjProp(o, pid, v);
+            sid = o->shapeId;
+          }
         }
         skipWs();
         if (pos < s.size() && s[pos] == ',') {
@@ -19367,19 +19443,20 @@ struct JsonParser {
         }
         rt.throwSyntaxError("Expected ',' or '}' after property value in JSON");
       }
-      rt.gcTop = gf.prev;
+      rt.vtop--;
       return ov;
     }
     if (c == '[') {
       pos++;
       JSArray* a = rt.newArray(0);
       JSVal av = fromPtr(TAG_ARR, a);
-      GcFrame gf{rt.gcTop, &av, 1};
-      rt.gcTop = &gf;
+      if (__builtin_expect(rt.vtop >= rt.vstack.size(), 0))
+        rt.vstack.resize(std::max<size_t>(rt.vstack.size() * 2, rt.vtop + 64), JS_UNDEF);
+      rt.vstack[rt.vtop++] = av;
       skipWs();
       if (pos < s.size() && s[pos] == ']') {
         pos++;
-        rt.gcTop = gf.prev;
+        rt.vtop--;
         return av;
       }
       for (;;) {
@@ -19399,7 +19476,7 @@ struct JsonParser {
         }
         rt.throwSyntaxError("Expected ',' or ']' after array element in JSON");
       }
-      rt.gcTop = gf.prev;
+      rt.vtop--;
       return av;
     }
     if (c == 't' && s.compare(pos, 4, "true") == 0) {
@@ -19414,7 +19491,7 @@ struct JsonParser {
       pos += 4;
       return JS_NULL;
     }
-    // Fast integer path before falling back to std::strtod
+    // Fast integer and Clinger exact decimal float path before falling back to std::strtod
     const char* d = s.data();
     size_t n = s.size(), p = pos;
     bool neg = false;
@@ -19424,14 +19501,32 @@ struct JsonParser {
     }
     if (p < n && d[p] >= '0' && d[p] <= '9') {
       int64_t val = 0;
-      size_t startD = p;
-      while (p < n && d[p] >= '0' && d[p] <= '9' && (p - startD) < 15) {
+      u32 sig = 0;
+      while (p < n && d[p] >= '0' && d[p] <= '9' && sig < 15) {
         val = val * 10 + (d[p] - '0');
         p++;
+        sig++;
       }
       if (p == n || (d[p] != '.' && d[p] != 'e' && d[p] != 'E' && (d[p] < '0' || d[p] > '9'))) {
         pos = p;
         return fromNum(neg ? -(double)val : (double)val);
+      }
+      if (p < n && d[p] == '.' && sig < 15) {
+        size_t p2 = p + 1;
+        u32 frac = 0;
+        while (p2 < n && d[p2] >= '0' && d[p2] <= '9' && sig < 15) {
+          val = val * 10 + (d[p2] - '0');
+          p2++;
+          sig++;
+          frac++;
+        }
+        if (frac > 0 && (p2 == n || (d[p2] != 'e' && d[p2] != 'E' && (d[p2] < '0' || d[p2] > '9')))) {
+          static constexpr double kPow10[16] = {
+              1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+          pos = p2;
+          double dv = (double)val / kPow10[frac];
+          return fromNum(neg ? -dv : dv);
+        }
       }
     }
     const char* beg = s.data() + pos;
@@ -19947,7 +20042,7 @@ static JSVal natJsonParse(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       roots[2 + i] = JS_UNDEF;
     GcFrame gf{rt->gcTop, roots, countof(roots)};
     rt->gcTop = &gf;
-    JsonParser jp{*rt, strView(js), 0, {}, roots + 2};
+    JsonParser jp{*rt, strView(js), 0, {}, roots + 2, {}};
     res = jp.parseVal();
     jp.skipWs();
     if (jp.pos != jp.s.size())
@@ -19955,7 +20050,7 @@ static JSVal natJsonParse(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->gcTop = gf.prev;
   } else {
     std::string s = rt->toString(a[0]);
-    JsonParser jp{*rt, s, 0, {}};
+    JsonParser jp{*rt, s, 0, {}, nullptr, {}};
     res = jp.parseVal();
     jp.skipWs();
     if (jp.pos != jp.s.size())
@@ -31421,7 +31516,17 @@ static JSVal js_unop(JSRuntime* rt, uint64_t sub, JSVal v) {
   rt->gcTop = gf.prev;
   return res;
 }
-static double js_fmod(double a, double b) { return std::fmod(a, b); }
+static double js_fmod(double a, double b) {
+  if (__builtin_expect(b > 0.0 && a >= 0.0 && !std::signbit(a) && a < 4503599627370496.0, 1)) {
+    int64_t bi = (int64_t)b;
+    if ((double)bi == b) {
+      int64_t ai = (int64_t)a;
+      if ((double)ai == a)
+        return (double)((bi & (bi - 1)) == 0 ? (ai & (bi - 1)) : (ai % bi));
+    }
+  }
+  return std::fmod(a, b);
+}
 static double js_pow(double a, double b) {
   if (b == 0.5 && a >= 0.0)
     return a == 0.0 ? 0.0 : std::sqrt(a);
@@ -53020,17 +53125,13 @@ struct JitLower {
             break;
           }
           if (!coldFb) {
-            Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
-            Inst* bAddr = kW(f, cur, (i64)(uintptr_t)&rt.uvBump);
-            Inst* eAddr = kW(f, cur, (i64)(uintptr_t)&rt.uvEnd);
-            Inst* uvp = ld(f, cur, bAddr, IT_W, 8, false, TC_GC_STATE);
-            Inst* uve = ld(f, cur, eAddr, IT_W, 8, false, TC_GC_STATE);
-            condBr(f, cur, binW(f, cur, Op::LtU, uvp, uve), bFast, bSlow, 999);
-            st(f, bFast, bAddr, binC(f, bFast, Op::Add, uvp, (i64)sizeof(Upval)), 8, TC_GC_STATE);
-            st(f, bFast, uvp, kW(f, bFast, (i64)JS_UNDEF), 8, TC_UPVAL_VAL);
-            stOff(f, bFast, uvp, (i64)offsetof(Upval, flags), kW(f, bFast, GC_LIVE), 4, TC_ANY);
-            Inst* rF = binC(f, bFast, Op::Or, uvp, (i64)TAG_UPVAL);
-            br(f, bFast, bM);
+            Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+            Inst* uvp = VmIRBuilder{f}.emitFastBumpAlloc(cur, bSlow, &rt.uvBump, &rt.uvEnd, &rt.uvPool.freeList,
+                                                         sizeof(Upval), offsetof(Upval, nextFree), TC_BUMP, TC_UPVAL_VAL);
+            st(f, cur, uvp, kW(f, cur, (i64)JS_UNDEF), 8, TC_UPVAL_VAL);
+            stOff(f, cur, uvp, (i64)offsetof(Upval, flags), kW(f, cur, GC_LIVE), 4, TC_ANY);
+            Inst* rF = binC(f, cur, Op::Or, uvp, (i64)TAG_UPVAL);
+            br(f, cur, bM);
             Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA});
             br(f, bSlow, bM);
             cur = bM;
@@ -55866,46 +55967,49 @@ struct JitLower {
             }
             auto emitFastClosure = [&]() __attribute__((noinline, cold)) -> Inst* {
               u32 nup = (u32)sub->upvalDescs.size();
-              Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
-              Inst* bAddr = kW(f, cur, (i64)(uintptr_t)&rt.clBump);
-              Inst* eAddr = kW(f, cur, (i64)(uintptr_t)&rt.clEnd);
-              Inst* clp = ld(f, cur, bAddr, IT_W, 8, false, TC_GC_STATE);
-              Inst* cle = ld(f, cur, eAddr, IT_W, 8, false, TC_GC_STATE);
-              Inst* ok = binW(f, cur, Op::LtU, clp, cle);
+              Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+              Inst* ok = nullptr;
               Inst* curUvs = nullptr;
               Inst* capUvs[CL_INLINE_UPVALS] = {};
               for (u32 ui = 0; ui < nup; ui++) {
                 const UpvalDesc& d = sub->upvalDescs[ui];
+                Inst* chk = nullptr;
                 if (d.inLocal) {
                   Inst* lv = ld(f, cur, localPtrs[d.idx], IT_W, 8, false, TC_LOCAL_W);
-                  ok = binW(f, cur, Op::And, ok, tagEq(f, cur, lv, TAG_UPVAL));
+                  chk = tagEq(f, cur, lv, TAG_UPVAL);
                   capUvs[ui] = ptrOf(f, cur, lv);
                 } else {
                   if (!curUvs)
                     curUvs = ldOff(f, cur, clA, (i64)offsetof(JSClosure, upvals), IT_W, 8, false, TC_UPVAL_PTR);
                   Inst* uv = ldOff(f, cur, curUvs, (i64)d.idx * 8, IT_W, 8, false, TC_UPVAL_PTR);
-                  ok = binW(f, cur, Op::And, ok, binC(f, cur, Op::Ne, uv, 0));
+                  chk = binC(f, cur, Op::Ne, uv, 0);
                   capUvs[ui] = uv;
                 }
+                ok = ok ? binW(f, cur, Op::And, ok, chk) : chk;
               }
-              condBr(f, cur, ok, bFast, bSlow, 999);
-              st(f, bFast, bAddr, binC(f, bFast, Op::Add, clp, (i64)sizeof(JSClosure)), 8, TC_GC_STATE);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, proto), kW(f, bFast, (i64)(uintptr_t)sub), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, native), kW(f, bFast, 0), 8, TC_ANY);
-              Inst* uvPtr = nup ? binC(f, bFast, Op::Add, clp, (i64)offsetof(JSClosure, inlineUpvals)) : kW(f, bFast, 0);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, upvals), uvPtr, 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, nupvals), kW(f, bFast, nup), 4, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, flags), kW(f, bFast, GC_LIVE), 4, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, props), kW(f, bFast, 0), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, superCtor), kW(f, bFast, (i64)JS_UNDEF), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, superProto), kW(f, bFast, 0), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, homeObj), kW(f, bFast, (i64)JS_UNDEF), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, nativeName), kW(f, bFast, 0), 8, TC_ANY);
-              stOff(f, bFast, clp, (i64)offsetof(JSClosure, nativeLen), kW(f, bFast, 0), 1, TC_ANY);
+              Block* bAlloc = cur;
+              if (ok) {
+                bAlloc = f->newBlock(nullptr);
+                condBr(f, cur, ok, bAlloc, bSlow, 999);
+              }
+              Inst* clp = VmIRBuilder{f}.emitFastBumpAlloc(bAlloc, bSlow, &rt.clBump, &rt.clEnd, &rt.clPool.freeList,
+                                                           sizeof(JSClosure), offsetof(JSClosure, nextFree), TC_BUMP, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, proto), kW(f, bAlloc, (i64)(uintptr_t)sub), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, native), kW(f, bAlloc, 0), 8, TC_ANY);
+              Inst* uvPtr = nup ? binC(f, bAlloc, Op::Add, clp, (i64)offsetof(JSClosure, inlineUpvals)) : kW(f, bAlloc, 0);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, upvals), uvPtr, 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, nupvals), kW(f, bAlloc, nup), 4, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, flags), kW(f, bAlloc, GC_LIVE), 4, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, props), kW(f, bAlloc, 0), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, superCtor), kW(f, bAlloc, (i64)JS_UNDEF), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, superProto), kW(f, bAlloc, 0), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, homeObj), kW(f, bAlloc, (i64)JS_UNDEF), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, nativeName), kW(f, bAlloc, 0), 8, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, nativeLen), kW(f, bAlloc, 0), 1, TC_ANY);
               for (u32 ui = 0; ui < nup; ui++)
-                stOff(f, bFast, clp, (i64)offsetof(JSClosure, inlineUpvals) + (i64)ui * 8, capUvs[ui], 8, TC_ANY);
-              Inst* rF = binC(f, bFast, Op::Or, clp, (i64)TAG_FUNC);
-              br(f, bFast, bM);
+                stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, inlineUpvals) + (i64)ui * 8, capUvs[ui], 8, TC_ANY);
+              Inst* rF = binC(f, bAlloc, Op::Or, clp, (i64)TAG_FUNC);
+              br(f, bAlloc, bM);
               for (u32 i = 0; i < jf->nlocals; i++)
                 if (!numLoc[i] && intLoc[i] == IL_NONE && !stackUvSlots[i])
                   stOff(f, bSlow, argBuf, (i64)i * 8, ld(f, bSlow, localPtrs[i], IT_W, 8, false, TC_LOCAL_W), 8, TC_GC_STATE);
