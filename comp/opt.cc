@@ -2778,13 +2778,39 @@ bool Opt::simplifyInst(Inst* i) {
           a->args.n == 1 && b->args.n == 1 && a->ty == b->ty && a->sign == b->sign &&
           (a->ty == IT_F64 || a->ty == IT_F32) && a->args[0]->ty == IT_W && b->args[0]->ty == IT_W) {
         u32 mb = a->ty == IT_F64 ? 53u : 24u;
-        if (bounds(a->args[0]).fits(mb, a->sign) && bounds(b->args[0]).fits(mb, b->sign)) {
+        Inst *ax = a->args[0], *bx = b->args[0];
+        bool ok = bounds(ax).fits(mb, a->sign) && bounds(bx).fits(mb, b->sign);
+        // Unit/small-step ascending signed loop IV: phi(init, add(phi, k)) guarded by flt/fle against a <=51-bit bound stays exact in f64
+        if (!ok && a->ty == IT_F64 && a->sign && (i->op == Op::FLt || i->op == Op::FLe) &&
+            ax->op == Op::Phi && ax->args.n == 2 && bounds(bx).fits(51u, true)) {
+          auto isIvStep = [&](Inst* initV, Inst* stepV, Block* stepPred) -> bool {
+            if (!bounds(initV).fits(51u, true))
+              return false;
+            if (stepV->op != Op::Add || stepV->args.n != 2)
+              return false;
+            Inst* k = (stepV->args[0] == ax && isC(stepV->args[1]))   ? stepV->args[1]
+                      : (stepV->args[1] == ax && isC(stepV->args[0])) ? stepV->args[0]
+                                                                      : nullptr;
+            if (!k || k->imm <= 0 || k->imm > 65536)
+              return false;
+            Block* cb = i->bb;
+            if (!cb->insts.n || cb->insts.back()->op != Op::CondBr || cb->insts.back()->args[0] != i || cb->succs.n < 2)
+              return false;
+            ensureDominators(f);
+            return irDominates(f, cb->succs[0], stepPred);
+          };
+          Block* pb = ax->bb;
+          if (pb->preds.n == 2 && (isIvStep(ax->args[0], ax->args[1], pb->preds[1]) ||
+                                   isIvStep(ax->args[1], ax->args[0], pb->preds[0])))
+            ok = true;
+        }
+        if (ok) {
           Op nop = i->op == Op::FEq   ? Op::Eq
                    : i->op == Op::FNe ? Op::Ne
                    : i->op == Op::FLt ? (a->sign ? Op::LtS : Op::LtU)
                                       : (a->sign ? Op::LeS : Op::LeU);
           i->imm = 0;
-          return mutate2(i, nop, a->args[0], b->args[0]);
+          return mutate2(i, nop, ax, bx);
         }
       }
       break;
@@ -2817,6 +2843,41 @@ bool Opt::simplifyInst(Inst* i) {
     if ((i->op == Op::Neg || i->op == Op::Not || i->op == Op::FNeg) && a->op == i->op) {
       replace(i, a->args[0]);
       return true;
+    }
+    if (i->op == Op::FToI && a->op == Op::IToF && a->args.n == 1 && i->sign == a->sign &&
+        i->ty == a->args[0]->ty && (a->ty == IT_F64 || a->ty == IT_F32)) {
+      Inst* ax = a->args[0];
+      bool ok = bounds(ax).fits(a->ty == IT_F64 ? 53u : 24u, a->sign);
+      // Small-step ascending loop IV dominated by an integer upper-bound compare (e.g. `i < arr.length`) fits in f64
+      if (!ok && a->ty == IT_F64 && a->sign && ax->op == Op::Phi && ax->args.n == 2 && ax->bb->preds.n == 2) {
+        auto isBoundedIv = [&](Inst* initV, Inst* stepV) -> bool {
+          if (!bounds(initV).fits(51u, true) || stepV->op != Op::Add || stepV->args.n != 2)
+            return false;
+          Inst* k = (stepV->args[0] == ax && isC(stepV->args[1]))   ? stepV->args[1]
+                    : (stepV->args[1] == ax && isC(stepV->args[0])) ? stepV->args[0]
+                                                                    : nullptr;
+          if (!k || k->imm <= 0 || k->imm > 65536)
+            return false;
+          ensureDominators(f);
+          for (Inst* u : ax->users) {
+            if (u->dead || (u->op != Op::LtS && u->op != Op::LtU && u->op != Op::LeS && u->op != Op::LeU) || u->args[0] != ax)
+              continue;
+            if (!bounds(u->args[1]).fits(51u, true))
+              continue;
+            Block* cb = u->bb;
+            if (cb->insts.n && cb->insts.back()->op == Op::CondBr && cb->insts.back()->args[0] == u && cb->succs.n >= 2 &&
+                irDominates(f, cb->succs[0], i->bb))
+              return true;
+          }
+          return false;
+        };
+        if (isBoundedIv(ax->args[0], ax->args[1]) || isBoundedIv(ax->args[1], ax->args[0]))
+          ok = true;
+      }
+      if (ok) {
+        replace(i, ax);
+        return true;
+      }
     }
     if (i->op == Op::FAbs) {
       if (a->op == Op::FAbs) {
@@ -9507,9 +9568,14 @@ void Opt::run() {
     }
     if (M->size < 2 && !M->jitFast && any && PASS(loadPRE)) {
       follow(CLEAN);
-      // A load phi can make a repeated branch decidable on one edge.
+      // A load phi can make a repeated branch decidable on one edge, and CSE'd addresses expose redundant loads.
       if (full && PASS(thread))
         follow(CLEAN);
+      if (PASS(forwardLoads)) {
+        follow(TIDY);
+        if (PASS(dominatingConditions) | PASS(foldBranches))
+          follow(TIDY);
+      }
       tidy();
     }
     if (full && PASS(sinkLoopStores))

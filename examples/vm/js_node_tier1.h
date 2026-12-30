@@ -399,7 +399,7 @@ static JSVal natDefineLiveExport(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* o = asPtr<JSObject>(a[0]);
   u32 pid = rt->propKeyId(a[1]);
   rt->defineAccessor(o, pid, a[2], false);
-  o->flags |= OBJ_HAS_META;
+  rt->setObjSlowFlags(o, OBJ_HAS_META);
   rt->propMeta[o][pid] = PropMeta{true, true, true};
   return JS_UNDEF;
 }

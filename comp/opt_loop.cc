@@ -2725,6 +2725,235 @@ bool Opt::hoistInvariants(bool pureOnly) {
       }
     }
   }
+  // Hoist loop-invariant exit guards from a loop header to its single preheader without duplicating the loop.
+  if (!pureOnly) {
+    bool didGuard = false;
+    for (u32 guardRound = 0; guardRound < 4; guardRound++) {
+      bool roundHit = false;
+      if (guardRound > 0)
+        dominators();
+      for (u32 r = rpo.n; r-- > 0;) {
+        Block* H = rpo[r];
+        if (H == f->blocks[0] || !loopAt(H, L) || L.P->succs.n != 1 || L.P->succs[0] != H || !L.P->term() ||
+            L.P->term()->op != Op::Br)
+          continue;
+        Inst* t = H->term();
+        if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+          continue;
+        bool t0In = L.in[t->tgt[0]->id], t1In = L.in[t->tgt[1]->id];
+        if (t0In == t1In)
+          continue;
+        u32 inIdx = t0In ? 0 : 1;
+        Block *inTgt = t->tgt[inIdx], *outTgt = t->tgt[1 - inIdx];
+        if (inTgt == H || outTgt->preds.n != 1 || outTgt->preds[0] != H)
+          continue;
+        Inst* cond = t->args[0];
+        if (isC(cond) || !liftable(L, cond))
+          continue;
+        bool ok = true;
+        Vec<Inst*> liftOut;
+        for (Inst* x : H->insts) {
+          if (x->dead || x->op == Op::Phi || x->op == Op::DbgValue || x == t)
+            continue;
+          if (mayTrap(x) || x->op == Op::Store || x->op == Op::VStore || x->op == Op::Call ||
+              x->op == Op::CallInd || x->op == Op::Syscall || isMemBarrier(x->op) || x->vol) {
+            ok = false;
+            break;
+          }
+          bool usedOut = false;
+          for (Inst* u : x->users)
+            if (!u->dead && u->op != Op::DbgValue && !L.in[u->bb->id]) {
+              usedOut = true;
+              break;
+            }
+          if (usedOut) {
+            if (!liftable(L, x)) {
+              ok = false;
+              break;
+            }
+            liftOut.push(x);
+          }
+        }
+        if (!ok)
+          continue;
+        Vec<Block*> outDom, extSuccs;
+        for (Block* b : f->blocks)
+          if (order[b->id] >= 0 && dominates(outTgt, b))
+            outDom.push(b);
+        for (Block* d : outDom) {
+          if (L.in[d->id]) {
+            ok = false;
+            break;
+          }
+          for (Block* s : d->succs) {
+            if (dominates(outTgt, s))
+              continue;
+            if (s->succs.n != 0) {
+              ok = false;
+              break;
+            }
+            bool seen = false;
+            for (Block* es : extSuccs)
+              if (es == s)
+                seen = true;
+            if (!seen)
+              extSuccs.push(s);
+          }
+          if (!ok)
+            break;
+        }
+        if (!ok)
+          continue;
+        for (Block* s : extSuccs) {
+          for (Inst* u : s->insts) {
+            if (u->dead || u->op == Op::Phi || u->op == Op::DbgValue)
+              continue;
+            for (Inst* a : u->args)
+              if (a->bb == H) {
+                ok = false;
+                break;
+              }
+            if (!ok)
+              break;
+          }
+          if (!ok)
+            break;
+        }
+        if (!ok)
+          continue;
+        if (L.in[cond->bb->id])
+          cond = hoistExpr(L, cond, L.P);
+        for (Inst* x : liftOut)
+          if (L.in[x->bb->id])
+            hoistExpr(L, x, L.P);
+        for (Inst* p : H->insts) {
+          if (p->op != Op::Phi)
+            break;
+          if (p->dead)
+            continue;
+          Inst* preV = p->args[L.pk];
+          for (Block* d : outDom)
+            for (Inst* u : d->insts)
+              if (!u->dead)
+                for (u32 k = 0; k < u->args.n; k++)
+                  if (u->args[k] == p)
+                    setArg(u, k, preV);
+          for (Block* s : extSuccs)
+            for (Inst* q : s->insts) {
+              if (q->op != Op::Phi)
+                break;
+              if (q->dead)
+                continue;
+              for (u32 k = 0; k < q->args.n; k++)
+                if (q->args[k] == p && dominates(outTgt, s->preds[k]))
+                  setArg(q, k, preV);
+            }
+        }
+        for (Block* d : outDom)
+          for (Inst* u : d->insts)
+            if (!u->dead && u->op == Op::DbgValue && u->args.n && u->args[0]->bb == H)
+              dropArgs(u);
+        Block* Pnew = splitEdge(H, L.pk);
+        Inst* pt = L.P->term();
+        pt->op = Op::CondBr;
+        pt->aux = t->aux;
+        pt->loc = t->loc;
+        addArg(pt, cond);
+        pt->tgt[0] = (inIdx == 0) ? Pnew : outTgt;
+        pt->tgt[1] = (inIdx == 0) ? outTgt : Pnew;
+        L.P->succs.clear();
+        L.P->succs.push(pt->tgt[0]);
+        L.P->succs.push(pt->tgt[1]);
+        outTgt->preds[0] = L.P;
+        dropArgs(t);
+        t->op = Op::Br;
+        t->tgt[0] = inTgt;
+        t->tgt[1] = nullptr;
+        t->aux = 0;
+        H->succs.clear();
+        H->succs.push(inTgt);
+        if (inTgt->preds.n == 1 && inTgt->preds[0] == H && inTgt != H) {
+          H->insts.pop();
+          t->dead = true;
+          for (Inst* x : inTgt->insts) {
+            if (x->dead)
+              continue;
+            if (x->op == Op::Phi) {
+              replace(x, x->args[0]);
+              continue;
+            }
+            x->bb = H;
+            H->insts.push(x);
+          }
+          H->succs.clear();
+          for (Block* s : inTgt->succs) {
+            H->succs.push(s);
+            for (u32 pi = 0; pi < s->preds.n; pi++)
+              if (s->preds[pi] == inTgt)
+                s->preds[pi] = H;
+          }
+          inTgt->insts.clear();
+          inTgt->preds.clear();
+          inTgt->succs.clear();
+        }
+        f->cfgEpoch++;
+        any = changed = didGuard = roundHit = true;
+        break;
+      }
+      if (!roundHit)
+        break;
+      // Re-hoist newly exposed invariant loads (e.g. array length after hoisted tag guard) into the new preheader.
+      dominators();
+      for (u32 r = rpo.n; r-- > 0;) {
+        if (!loopAt(rpo[r], L) || L.P->succs.n != 1)
+          continue;
+        rpoBlocks.clear();
+        for (Block* b : L.blocks)
+          if (order[b->id] >= 0)
+            rpoBlocks.push(b);
+        clobbers.clear();
+        for (Block* b : rpoBlocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && (i->op == Op::Store || i->op == Op::VStore || isMemBarrier(i->op) || i->vol || i->op == Op::SlotEnd))
+              clobbers.push(i);
+        auto invAddr2 = [&](Inst* a) -> bool {
+          if (!L.in[a->bb->id] || isC(a))
+            return true;
+          return a->op == Op::Add && a->args.n == 2 && isC(a->args[1]) &&
+                 (!L.in[a->args[0]->bb->id] || isC(a->args[0]));
+        };
+        xs.clear();
+        for (Inst* x : L.H->insts)
+          xs.push(x);
+        bool trapped2 = false;
+        for (Inst* x : xs) {
+          if (x->dead)
+            continue;
+          if (invariantOp(L, x, !trapped2)) {
+            hoistExpr(L, x, L.P);
+            any = changed = true;
+          } else if (x->op == Op::Load && !trapped2 && !x->vol && x->size && !isVecTy(x->ty) && invAddr2(x->args[0])) {
+            Inst* obj = addrObj(x->args[0]);
+            bool aliased = false;
+            for (Inst* cl : clobbers)
+              if (overwrites(cl, x, obj)) {
+                aliased = true;
+                break;
+              }
+            if (!aliased) {
+              hoistExpr(L, x, L.P);
+              any = changed = true;
+            } else {
+              trapped2 |= mayTrap(x);
+            }
+          } else if (!trapped2) {
+            trapped2 |= mayTrap(x);
+          }
+        }
+      }
+    }
+    (void)didGuard;
+  }
   return any;
 }
 

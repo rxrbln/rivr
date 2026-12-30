@@ -68,7 +68,7 @@ inline constexpr u8 kVmPtrSz = static_cast<u8>(sizeof(void*));
 inline constexpr u32 kVmPtrShift = kVmIs64 ? 3u : 2u;
 inline constexpr IType kVmValTy = kVmIs64 ? IT_W : IT_I64;
 
-inline constexpr u32 VM_MAX_PIC = 6;
+inline constexpr u32 VM_MAX_PIC = 8;
 
 inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThresh, size_t mul = 4,
                                     size_t prevAlloc = 0, size_t curThresh = 0, size_t infantCap = 0) {
