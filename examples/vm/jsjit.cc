@@ -3426,8 +3426,8 @@ struct JSRuntime {
         b.len = b.neg = 0;
       });
     size_t liveAll = objPool.live + arrPool.live + taPool.live + strPool.live + clPool.live + uvPool.live + biPool.live;
-    gcThreshold = vmAdaptiveGcThreshold(liveAll, 131072, 4194304, 4, prevAlloc, gcThreshold, 524288);
-    gcByteThreshold = vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), 48u << 20, 192u << 20, 4);
+    gcThreshold = vmAdaptiveGcThreshold(liveAll, 131072, 4194304, 4, prevAlloc, gcThreshold, 1048576);
+    gcByteThreshold = vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), 48u << 20, 256u << 20, 4);
     if (liveAll > 6000000 || propNames.size() > 500000 || shapes.size() > 500000)
       throwRangeError("Out of memory");
   }
@@ -32080,6 +32080,24 @@ static JSVal js_binop(JSRuntime* rt, uint64_t sub, JSVal a, JSVal b) {
       if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
         JSString* sa = asPtr<JSString>(a);
         JSString* sb = asPtr<JSString>(b);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        u32 tot = sa->len + sb->len;
+        if (tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
+          u64 w = 0;
+          if (sa->len)
+            memcpy(&w, sa->data, sa->len);
+          if (sb->len)
+            memcpy((char*)&w + sa->len, sb->data, sb->len);
+          u64 key = w | ((u64)tot << 56);
+          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
+          if (rt->shortStrCache->entries[ci].key == key)
+            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          JSString* s = rt->newStringConcatRaw(sa, sb->data, sb->len, true, a, b);
+          rt->shortStrCache->entries[ci] = {key, s};
+          rt->shortStrCacheDirty = true;
+          return fromPtr(TAG_STR, s);
+        }
+#endif
         return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, a, b));
       }
     } else if (isTag(a, TAG_STR) && isNum(b)) {
@@ -32111,7 +32129,25 @@ static JSVal js_binop(JSRuntime* rt, uint64_t sub, JSVal a, JSVal b) {
         } else {
           nlen = JSRuntime::jsNumToBuf(bd, nbuf);
         }
-        return fromPtr(TAG_STR, rt->newStringConcatRaw(asPtr<JSString>(a), nbuf, nlen, true, a, b));
+        JSString* sa = asPtr<JSString>(a);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        u32 tot = sa->len + nlen;
+        if (tot <= 7u && (sa->flags & STR_ASCII)) {
+          u64 w = 0;
+          if (sa->len)
+            memcpy(&w, sa->data, sa->len);
+          memcpy((char*)&w + sa->len, nbuf, nlen);
+          u64 key = w | ((u64)tot << 56);
+          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
+          if (rt->shortStrCache->entries[ci].key == key)
+            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
+          rt->shortStrCache->entries[ci] = {key, s};
+          rt->shortStrCacheDirty = true;
+          return fromPtr(TAG_STR, s);
+        }
+#endif
+        return fromPtr(TAG_STR, rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b));
       }
     }
   }
