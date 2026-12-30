@@ -231,8 +231,11 @@ static JSVal natFnToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_FUNC))
     rt->throwTypeError("Function.prototype.toString requires that 'this' be a Function");
   JSClosure* cl = asPtr<JSClosure>(th);
-  if (!cl->native && cl->proto && !cl->proto->source.empty())
-    return fromPtr(TAG_STR, rt->newString(cl->proto->source));
+  if (!cl->native && cl->proto) {
+    std::string_view sv = cl->proto->sourceView();
+    if (!sv.empty())
+      return fromPtr(TAG_STR, rt->newString(sv));
+  }
   std::string nm;
   if (!cl->native && cl->proto && !cl->proto->name.empty() && cl->proto->name[0] != '<')
     nm = cl->proto->name;
@@ -1010,6 +1013,7 @@ static JSVal natTimerRefresh(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       if (tm.id == id) {
         tm.fireAtMs = vmNowMs() + tm.delayMs;
         tm.seq = rt->nextTimerSeq++;
+        std::make_heap(rt->timers.begin(), rt->timers.end(), JSRuntime::timerHeapLater);
         break;
       }
   }
@@ -1054,7 +1058,7 @@ static JSVal natSetImmediate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   for (u32 i = 1; i < n; i++)
     tm.args.push_back(a[i]);
   u32 id = tm.id;
-  rt->timers.push_back(std::move(tm));
+  rt->pushTimer(std::move(tm));
   return makeTimerHandleObj(rt, id);
 }
 
