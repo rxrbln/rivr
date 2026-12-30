@@ -6803,7 +6803,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S, Repair* r, Vec<Pair<Block*, Bloc
   // T without a way in left: so is what only it reached, whose edges go
   // before the repair walks predecessors
   if (!T->preds.n)
-    cutUnreachable(f);
+    cutFrom(f, T, p);
   // T's values now also come from Tp
   for (Inst* i : T->insts)
     if (!i->dead && i != T->term() && has(i->id) && map[i->id])

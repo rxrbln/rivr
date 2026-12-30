@@ -1365,6 +1365,8 @@ bool pruneDeadEh(IRFunc* f, const Vec<u8>* noThrow = nullptr);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks
 void cutUnreachable(IRFunc* f);
+// the same after b, a block of f without edges in, was the only one that lost any; in is reached
+void cutFrom(IRFunc* f, Block* b, const Block* in);
 // whether the address of x (a Slot, Global or Arg) may reach other code: all
 // values derived from it by adding integers must be addresses of loads and
 // stores into it, or compared; with uses, the escaping uses are collected instead
