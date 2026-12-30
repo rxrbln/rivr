@@ -4517,34 +4517,42 @@ static void* jvmStrSubShort(const char* p, int32_t n) {
   size_t len = (size_t)n;
   if (__builtin_expect(gMultiThreaded.load(std::memory_order_acquire) || len > GcHeap::kShortSubMaxLen, 0))
     return jvmNewStringWithHash(p, len);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   if (len <= 7) {
     uint64_t w = 0;
     if (len >= 4) {
-      uint32_t lo = 0, hi = 0;
-      memcpy(&lo, p, 4);
-      memcpy(&hi, p + len - 4, 4);
-      w = (uint64_t)lo | ((uint64_t)hi << ((len - 4) * 8));
+      uint32_t w0 = 0, w1 = 0;
+      memcpy(&w0, p, 4);
+      memcpy(&w1, p + len - 4, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+      w = ((uint64_t)w0 << ((len - 4u) * 8u)) | (uint64_t)w1;
+#else
+      w = (uint64_t)w0 | ((uint64_t)w1 << ((len - 4u) * 8u));
+#endif
     } else {
       const uint8_t* b = (const uint8_t*)p;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+      w = (uint64_t)b[0];
+      if (len >= 2)
+        w = (w << 8) | (uint64_t)b[1];
+      if (len == 3)
+        w = (w << 8) | (uint64_t)b[2];
+#else
       w = (uint64_t)b[0];
       if (len >= 2)
         w |= (uint64_t)b[1] << 8;
       if (len == 3)
         w |= (uint64_t)b[2] << 16;
+#endif
     }
     uint64_t tag = w | ((uint64_t)len << 56);
     size_t ci = (size_t)((tag * 0x9e3779b97f4a7c15ULL) >> (64 - GcHeap::kShortSubCacheBits));
     GcHeap::ShortSubEnt& ent = gHeap.shortSubCache.entries[ci];
     if (ent.tag == tag && ent.str)
       return ent.str;
-    char tmp[8];
-    memcpy(tmp, &w, 8);
-    JHeader* ns = jvmNewStringWithHash(tmp, len);
+    JHeader* ns = jvmNewStringWithHash(p, len);
     gHeap.shortSubCache.entries[ci] = {tag, ns};
     return ns;
   }
-#endif
   uint64_t h64 = 0;
   if (len <= 8) {
     uint64_t w = 0;
@@ -44927,7 +44935,7 @@ struct JvmJit {
               Inst* kA = irB.ld(cmpB, sA, IT_W, TC_RO, 4, false);
               Inst* kB = irB.ld(cmpB, sB, IT_W, TC_RO, 4, false);
               Inst* okFlat = irB.bin(cmpB, Op::And, IT_W, irB.cmp(cmpB, Op::Eq, irB.bin(cmpB, Op::And, IT_W, kA, irB.cW(cmpB, 0xff)), irB.cW(cmpB, HK_STRING)), irB.cmp(cmpB, Op::Eq, irB.bin(cmpB, Op::And, IT_W, kB, irB.cW(cmpB, 0xff)), irB.cW(cmpB, HK_STRING)));
-              if (!M.bigEndian) {
+              {
                 Block* cmp8B = f->newBlock(nullptr);
                 Block* hiChkB = inline16 ? f->newBlock(nullptr) : fbTgt;
                 Inst* fast8 = irB.bin(cmpB, Op::And, IT_W, okFlat, irB.cmp(cmpB, Op::LeU, lenV, irB.cW(cmpB, 8)));
@@ -44939,7 +44947,7 @@ struct JvmJit {
                 wB->aux = 1;
                 wB->tc = TC_RO;
                 Inst* sh = irB.bin(cmp8B, Op::Shl, IT_W, irB.bin(cmp8B, Op::Sub, IT_W, irB.cW(cmp8B, 8), lenV), irB.cW(cmp8B, 3));
-                Inst* shifted = irB.bin(cmp8B, Op::Shl, IT_W, irB.bin(cmp8B, Op::Xor, IT_W, wA, wB), sh);
+                Inst* shifted = irB.bin(cmp8B, M.bigEndian ? Op::ShrL : Op::Shl, IT_W, irB.bin(cmp8B, Op::Xor, IT_W, wA, wB), sh);
                 Inst* diff = irB.sel(cmp8B, irB.cmp(cmp8B, Op::Eq, lenV, irB.cW(cmp8B, 0)), irB.cW(cmp8B, 0), shifted, IT_W);
                 irB.condBr(cmp8B, irB.cmp(cmp8B, Op::Eq, diff, irB.cW(cmp8B, 0)), eqTgt, neTgt, VM_PROB_LIKELY);
                 if (inline16) {
@@ -44962,8 +44970,6 @@ struct JvmJit {
                   Inst* d16 = irB.bin(cmp16B, Op::Or, IT_W, irB.bin(cmp16B, Op::Xor, IT_W, wA0, wB0), irB.bin(cmp16B, Op::Xor, IT_W, wA1, wB1));
                   irB.condBr(cmp16B, irB.cmp(cmp16B, Op::Eq, d16, irB.cW(cmp16B, 0)), eqTgt, neTgt, VM_PROB_LIKELY);
                 }
-              } else {
-                irB.br(cmpB, fbTgt);
               }
             };
             auto emitClsGuard = [&](Inst* obj, JClass* expectedCls, bool isExact, Block* slowB) __attribute__((noinline, cold)) {
@@ -45221,7 +45227,7 @@ struct JvmJit {
                   Inst* srcP = irB.bin(notFullB, Op::Add, IT_W, irB.bin(notFullB, Op::Add, IT_W, ca[0], irB.cW(notFullB, kStrBytesOff)), ca[1]);
                   Block* chkShortB = f->newBlock(nullptr);
                   irB.condBr(notFullB, irB.cmp(notFullB, Op::LeU, subLen, irB.cW(notFullB, (i64)GcHeap::kShortSubMaxLen)), chkShortB, allocB, VM_PROB_LIKELY);
-                  if (!M.bigEndian) {
+                  {
                     // Inline 8192-entry direct-mapped cache for 1..7-byte slices (zero C++ call / zero GC alloc on hit!).
                     Block *shortProbeB = f->newBlock(nullptr), *shortHitB = f->newBlock(nullptr);
                     Inst* can1_7 = irB.bin(chkShortB, Op::And, IT_W, irB.bin(chkShortB, Op::And, IT_W, irB.cmp(chkShortB, Op::LtS, irB.cW(chkShortB, 0), subLen), irB.cmp(chkShortB, Op::LeS, subLen, irB.cW(chkShortB, 7))), irB.cmp(chkShortB, Op::LeS, irB.bin(chkShortB, Op::Add, IT_W, ca[1], irB.cW(chkShortB, 8)), lenV));
@@ -45230,18 +45236,19 @@ struct JvmJit {
                     raw->aux = 1;
                     raw->tc = TC_RO;
                     Inst* sh = irB.bin(shortProbeB, Op::Sub, IT_W, irB.cW(shortProbeB, 64), irB.bin(shortProbeB, Op::Shl, IT_W, subLen, irB.cW(shortProbeB, 3)));
-                    Inst* key = irB.bin(shortProbeB, Op::Or, IT_W, irB.bin(shortProbeB, Op::And, IT_W, raw, f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc, irB.cW(shortProbeB, -1), sh)), irB.bin(shortProbeB, Op::Shl, IT_W, subLen, irB.cW(shortProbeB, 56)));
+                    Inst* bytes = M.bigEndian
+                                      ? f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc, raw, sh)
+                                      : irB.bin(shortProbeB, Op::And, IT_W, raw, f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc, irB.cW(shortProbeB, -1), sh));
+                    Inst* key = irB.bin(shortProbeB, Op::Or, IT_W, bytes, irB.bin(shortProbeB, Op::Shl, IT_W, subLen, irB.cW(shortProbeB, 56)));
                     Inst* ci = f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc,
                                           irB.bin(shortProbeB, Op::Mul, IT_W, key, irB.cW(shortProbeB, (i64)0x9e3779b97f4a7c15ULL)),
                                           irB.cW(shortProbeB, 64 - GcHeap::kShortSubCacheBits));
                     Inst* ep = irB.bin(shortProbeB, Op::Add, IT_W, irB.cW(shortProbeB, (intptr_t)&gHeap.shortSubCache.entries[0]), irB.bin(shortProbeB, Op::Shl, IT_W, ci, irB.cW(shortProbeB, 4)));
                     Inst* etag = irB.ld(shortProbeB, ep, IT_W, kTcSubCache, 8, false);
                     irB.condBr(shortProbeB, irB.cmp(shortProbeB, Op::Eq, etag, key), shortHitB, shortCallB, VM_PROB_LIKELY);
-                    Inst* hitS = irB.ldOff(shortHitB, ep, 8, IT_W, kTcSubCache, 8, false);
+                    Inst* hitS = irB.ldOff(shortHitB, ep, (i64)offsetof(GcHeap::ShortSubEnt, str), IT_W, kTcSubCache, 8, false);
                     storeTo(shortHitB, resSlot, hitS);
                     irB.br(shortHitB, joinB);
-                  } else {
-                    irB.br(chkShortB, shortCallB);
                   }
                   Inst* scRes = emitRawHostCall(shortCallB, "jvm_str_sub_short", IT_W, {srcP, subLen});
                   storeTo(shortCallB, resSlot, scRes);

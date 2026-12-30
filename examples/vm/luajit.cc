@@ -19745,19 +19745,17 @@ static u64 hostConcat(VM* vm, u64 a, u64 b) {
   return r;
 }
 static inline void cacheShortStr(VM* vm, LuaString* ls) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
   size_t n = ls->len;
   if (n >= 1 && n <= 7) {
     u64 w = 0;
     std::memcpy(&w, ls->inlineBuf, n);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    w >>= (64u - n * 8u);
+#endif
     u64 key = w | ((u64)n << 56);
     size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ull) >> (64 - decltype(vm->shortStrCache)::kBits));
     vm->shortStrCache.entries[ci] = {key, ls};
   }
-#else
-  (void)vm;
-  (void)ls;
-#endif
 }
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
@@ -31442,7 +31440,6 @@ struct ExtJitSym {
           Inst* data = hstr.ptr ? hstr.ptr : B.ldOff(fastRng, sp, (i64)offsetof(LuaString, ptr), IT_W, TC_RO);
           Inst* ptr = B.bin(fastRng, Op::Add, IT_W, data, i0);
           Inst* sl = B.bin(fastRng, Op::Sub, IT_W, jj, i0);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
           Block *shortChk = B.nb(), *shortHit = B.nb();
           B.condBr(fastRng, B.cmpC(fastRng, Op::Eq, sl, 1), scChk, shortChk);
           Inst* ch = B.ld(scChk, ptr, IT_W, TC_RO, 1);
@@ -31454,26 +31451,24 @@ struct ExtJitSym {
           Inst* canShort = B.andW(shortChk, B.cmpC(shortChk, Op::LeU, sl, 7), B.cmp(shortChk, Op::LeU, B.binC(shortChk, Op::Add, i0, 8), slen));
           B.condBr(shortChk, canShort, shortHit, sliceBB);
           Inst* raw = B.ld(shortHit, ptr, IT_W, TC_RO);
+          raw->aux = 1;
           Inst* sh = B.bin(shortHit, Op::Sub, IT_W, B.cW(shortHit, 64), B.binC(shortHit, Op::Shl, sl, 3));
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+          Inst* key = B.bin(shortHit, Op::Or, IT_W, B.bin(shortHit, Op::ShrL, IT_W, raw, sh),
+                            B.binC(shortHit, Op::Shl, sl, 56));
+#else
           Inst* key = B.bin(shortHit, Op::Or, IT_W,
                             B.andW(shortHit, raw, B.bin(shortHit, Op::ShrL, IT_W, B.cW(shortHit, -1), sh)),
                             B.binC(shortHit, Op::Shl, sl, 56));
+#endif
           Inst* ci = B.binC(shortHit, Op::ShrL, B.binC(shortHit, Op::Mul, key, (i64)0x9e3779b97f4a7c15ull), 64 - decltype(vm.shortStrCache)::kBits);
           Inst* ep = B.elemPtr(shortHit, B.cW(shortHit, (i64)(uintptr_t)vm.shortStrCache.entries), ci, 4);
           Inst* ek = B.ld(shortHit, ep, IT_W, TC_VM_STATE);
           Block* shortOk = B.nb();
           B.condBr(shortHit, B.cmp(shortHit, Op::Eq, ek, key), shortOk, sliceBB, VM_PROB_LIKELY);
-          Inst* cls = B.ldOff(shortOk, ep, 8, IT_W, TC_VM_STATE);
+          Inst* cls = B.ldOff(shortOk, ep, (i64)offsetof(VM::ShortStrEnt, ls), IT_W, TC_VM_STATE);
           st(shortOk, bc.a, B.binC(shortOk, Op::Or, cls, (i64)TAG_STR));
           B.br(shortOk, mrg);
-#else
-          B.condBr(fastRng, B.cmpC(fastRng, Op::Eq, sl, 1), scChk, sliceBB);
-          Inst* ch = B.ld(scChk, ptr, IT_W, TC_RO, 1);
-          Inst* sc = B.ld(scChk, B.elemPtr(scChk, B.cW(scChk, (i64)(uintptr_t)&vm.singleChar[0]), ch), IT_W, TC_VM_STATE);
-          B.guard(scChk, B.cmpC(scChk, Op::Ne, sc, 0), subCall);
-          st(scChk, bc.a, B.binC(scChk, Op::Or, sc, (i64)TAG_STR));
-          B.br(scChk, mrg);
-#endif
           st(sliceBB, bc.a, H.call3(B, sliceBB, HID_STR_SUB_SLICE, vmA, ptr, sl));
           B.br(sliceBB, mrg);
         } else {
@@ -31554,16 +31549,25 @@ struct ExtJitSym {
         B.guard(cur, ok, slow);
         Inst* data = B.ldOff(cur, sp, (i64)offsetof(LuaString, ptr), IT_W, TC_RO);
         Inst* baseP = B.bin(cur, Op::Add, IT_W, data, B.binC(cur, Op::Sub, ii, 1));
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
         if (ic->nwant == 4) {
           Inst* w = B.ld(cur, baseP, IT_W, TC_RO, 4);
+          w->aux = 1;
           Inst* cff = B.cW(cur, 255);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+          Inst* bs[4] = {
+              B.binC(cur, Op::ShrL, w, 24),
+              B.andW(cur, B.binC(cur, Op::ShrL, w, 16), cff),
+              B.andW(cur, B.binC(cur, Op::ShrL, w, 8), cff),
+              B.andW(cur, w, cff),
+          };
+#else
           Inst* bs[4] = {
               B.andW(cur, w, cff),
               B.andW(cur, B.binC(cur, Op::ShrL, w, 8), cff),
               B.andW(cur, B.binC(cur, Op::ShrL, w, 16), cff),
               B.binC(cur, Op::ShrL, w, 24),
           };
+#endif
           for (u16 k = 0; k < 4; k++) {
             st(cur, bc.a + k, B.bitcastW(cur, B.iToF(cur, bs[k])));
             if (useDeopt) {
@@ -31571,9 +31575,7 @@ struct ExtJitSym {
               setKnownInt(bc.a + k, bs[k], 0, 255);
             }
           }
-        } else
-#endif
-        {
+        } else {
           for (u16 k = 0; k < ic->nwant; k++) {
             Inst* bv = B.ld(cur, B.off(cur, baseP, (i64)k), IT_W, TC_RO, 1);
             st(cur, bc.a + k, B.bitcastW(cur, B.iToF(cur, bv)));
@@ -37389,6 +37391,33 @@ function core8_test()
     assert(tostring(1LL % 0LL) == "-9223372036854775808LL")
     assert(tostring((-1LL) ^ (-1)) == "-1LL" and tostring((-1LL) ^ (-2)) == "1LL")
     assert(tostring(1LL ^ (-2)) == "1LL" and tostring(0LL ^ (-1)) == "9223372036854775807LL")
+    score = score + 100
+  end
+
+  -- 6. Endian-neutral JIT string.sub shortStrCache (1..8B, aligned/unaligned) & string.byte 4-byte load
+  do
+    local hay = "0123456789abcdefXYZ!@#"
+    local function sub_hot(s, a, b)
+      local r = ""
+      for i = 1, 60 do r = string.sub(s, a, b) end
+      return r
+    end
+    local function byte4_hot(s, i)
+      local sum = 0
+      for k = 1, 60 do
+        local b0, b1, b2, b3 = string.byte(s, i, i + 3)
+        sum = sum + b0 * 16777216 + b1 * 65536 + b2 * 256 + b3
+      end
+      return sum
+    end
+    for off = 1, 8 do
+      for len = 1, 8 do
+        assert(sub_hot(hay, off, off + len - 1) == string.sub(hay, off, off + len - 1))
+      end
+    end
+    assert(byte4_hot(hay, 1) == 60 * (48 * 16777216 + 49 * 65536 + 50 * 256 + 51))
+    assert(byte4_hot(hay, 2) == 60 * (49 * 16777216 + 50 * 65536 + 51 * 256 + 52))
+    assert(byte4_hot(hay, 4) == 60 * (51 * 16777216 + 52 * 65536 + 53 * 256 + 54))
     score = score + 100
   end
 
