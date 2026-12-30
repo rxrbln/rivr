@@ -28,16 +28,22 @@
 
 inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #ifdef __linux__
-  pthread_attr_t attr;
-  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-    void* addr = nullptr;
-    size_t sz = 0;
-    uintptr_t lim = 0;
-    if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr && sz > 256u * 1024u)
-      lim = (uintptr_t)addr + (sz > reserveBytes * 2u ? reserveBytes : sz / 4u);
-    pthread_attr_destroy(&attr);
-    return lim;
+  static thread_local uintptr_t cachedBase = 0;
+  static thread_local size_t cachedSz = 0;
+  if (!cachedBase) {
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+      void* addr = nullptr;
+      size_t sz = 0;
+      if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr && sz > 256u * 1024u) {
+        cachedBase = (uintptr_t)addr;
+        cachedSz = sz;
+      }
+      pthread_attr_destroy(&attr);
+    }
   }
+  if (cachedBase)
+    return cachedBase + (cachedSz > reserveBytes * 2u ? reserveBytes : cachedSz / 4u);
 #endif
   return 0;
 }

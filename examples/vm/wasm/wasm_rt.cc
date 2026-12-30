@@ -18,6 +18,11 @@
 #if defined(__linux__) || defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #define RIVR_WASM_HAS_MMAP 1
+#define WASM_SETJMP(env) _setjmp(env)
+#define WASM_LONGJMP(env, val) _longjmp(env, val)
+#else
+#define WASM_SETJMP(env) setjmp(env)
+#define WASM_LONGJMP(env, val) longjmp(env, val)
 #endif
 
 #if defined(__linux__) && UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
@@ -120,7 +125,7 @@ void wasmSigsegvHandler(int sig, siginfo_t* si, void* uctx) {
     }
     if (inGuard) {
       tf->activeCtx->trap = TRAP_OOB_MEM;
-      longjmp(tf->env, TRAP_OOB_MEM);
+      WASM_LONGJMP(tf->env, TRAP_OOB_MEM);
     }
   }
   sigaction(SIGSEGV, &gPrevSigsegv, nullptr);
@@ -225,6 +230,16 @@ struct ConstReader {
 };
 
 }  // namespace
+
+void saveFrames(void*& trap, void*& exn) {
+  trap = gTrapFrame;
+  exn = gExnFrame;
+}
+
+void restoreFrames(void* trap, void* exn) {
+  gTrapFrame = static_cast<TrapFrame*>(trap);
+  gExnFrame = static_cast<ExnFrame*>(exn);
+}
 
 // ============================================================================
 // Memory (unshared growable + shared fixed-base atomic with wait/notify)
@@ -393,6 +408,7 @@ int64_t Memory::grow(uint64_t delta) {
     }
     newBase = _base;
     shared = _shared;
+    _gen.fetch_add(1, std::memory_order_release);
     cbs = _callbacks;
   }
 
@@ -518,6 +534,7 @@ int32_t Table::grow(uint32_t delta, const TableEntry& init) {
   if (delta > MAX_TABLE_ENTRIES || cur > MAX_TABLE_ENTRIES - delta)
     return -1;
   _entries.resize((size_t)cur + delta, init);
+  _gen++;
   return (int32_t)cur;
 }
 
@@ -739,7 +756,10 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   _globalPtrs.clear();
   _memViews.clear();
   _tableViews.clear();
+  _memGens.clear();
+  _tableGens.clear();
   _hostFuncs.clear();
+  _fastHosts.clear();
   _dataDropped.clear();
   _elemDropped.clear();
   _elemValues.clear();
@@ -760,6 +780,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
           return fail("func import type mismatch: " + key);
       }
       _hostFuncs.push_back(it->second);
+      auto fit = imports.fastFuncs.find(key);
+      _fastHosts.push_back(fit != imports.fastFuncs.end() ? fit->second : FastHost{});
       break;
     }
     case 1: {  // table
@@ -969,15 +991,19 @@ void Instance::syncCtx() {
     _globalPtrs[i] = _globals[i] ? _globals[i]->storage : nullptr;
 
   _memViews.resize(_mems.size());
+  _memGens.resize(_mems.size());
   for (size_t i = 0; i < _mems.size(); i++) {
     _memViews[i].base = _mems[i] ? _mems[i]->data() : nullptr;
     _memViews[i].size = _mems[i] ? _mems[i]->byteSize() : 0;
+    _memGens[i] = _mems[i] ? _mems[i]->gen() : 0;
   }
 
   _tableViews.resize(_tables.size());
+  _tableGens.resize(_tables.size());
   for (size_t i = 0; i < _tables.size(); i++) {
     _tableViews[i].entries = _tables[i] ? _tables[i]->data() : nullptr;
     _tableViews[i].len = _tables[i] ? _tables[i]->size() : 0;
+    _tableGens[i] = _tables[i] ? _tables[i]->gen() : 0;
   }
 
   _ctx.memBase = (!_mems.empty() && _mems[0]) ? _mems[0]->data() : nullptr;
@@ -995,6 +1021,36 @@ void Instance::syncCtx() {
   _ctx.numMems = (uint32_t)_memViews.size();
   _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
   _ctx.stackLimit = vmGetStackLimit();
+  _ctx.fastHosts = _fastHosts.empty() ? nullptr : _fastHosts.data();
+  _ctx.exnDepth = 0;
+}
+
+void Instance::syncFastCtx() {
+  _ctx.trap = 0;
+  for (size_t i = 0; i < _mems.size(); i++) {
+    if (_mems[i]) {
+      uint64_t g = _mems[i]->gen();
+      if (__builtin_expect(g != _memGens[i], 0)) {
+        _memGens[i] = g;
+        _memViews[i].base = _mems[i]->data();
+        _memViews[i].size = _mems[i]->byteSize();
+        if (i == 0) {
+          _ctx.memBase = _memViews[0].base;
+          _ctx.memSize = _memViews[0].size;
+        }
+      }
+    }
+  }
+  for (size_t i = 0; i < _tables.size(); i++) {
+    if (_tables[i]) {
+      uint64_t g = _tables[i]->gen();
+      if (__builtin_expect(g != _tableGens[i], 0)) {
+        _tableGens[i] = g;
+        _tableViews[i].entries = _tables[i]->data();
+        _tableViews[i].len = _tables[i]->size();
+      }
+    }
+  }
 }
 
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes) {
@@ -1003,7 +1059,7 @@ void Instance::syncCtx() {
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
-  int code = setjmp(frame.env);
+  int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
@@ -1021,13 +1077,13 @@ void Instance::syncCtx() {
       *outError = "invalid wasm function pointer";
     return false;
   }
-  syncCtx();
+  syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
-  int code = setjmp(frame.env);
+  int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
@@ -1048,13 +1104,13 @@ void Instance::syncCtx() {
       *outError = "invalid wasm function pointer";
     return false;
   }
-  syncCtx();
+  syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
-  int code = setjmp(frame.env);
+  int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
@@ -1075,13 +1131,13 @@ void Instance::syncCtx() {
       *outError = "invalid wasm function pointer";
     return false;
   }
-  syncCtx();
+  syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
-  int code = setjmp(frame.env);
+  int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
@@ -1102,13 +1158,13 @@ void Instance::syncCtx() {
       *outError = "invalid wasm function pointer";
     return false;
   }
-  syncCtx();
+  syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
-  int code = setjmp(frame.env);
+  int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
@@ -1291,7 +1347,7 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
       _retBuf[2 * i + 1] = 0;
     }
   }
-  syncCtx();
+  syncFastCtx();
 }
 
 void Instance::throwTag(uint32_t tagIdx) {
@@ -1318,7 +1374,7 @@ void Instance::throwTag(uint32_t tagIdx) {
     ExnFrame* f = gExnFrame;
     gExnFrame = f->prev;
     f->caughtExn = ex.get();
-    longjmp(f->env, TRAP_EXCEPTION);
+    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
   }
   rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
 }
@@ -1344,7 +1400,7 @@ void Instance::throwRef(uint64_t exnRef) {
     ExnFrame* f = gExnFrame;
     gExnFrame = f->prev;
     f->caughtExn = ex;
-    longjmp(f->env, TRAP_EXCEPTION);
+    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
   }
   rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
 }
@@ -1426,7 +1482,7 @@ void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
   if (ctx)
     ctx->trap = code;
   if (gTrapFrame)
-    longjmp(gTrapFrame->env, code ? code : 1);
+    WASM_LONGJMP(gTrapFrame->env, code ? code : 1);
   std::abort();
 }
 
@@ -1516,14 +1572,16 @@ float rivr_wasm_f32_nearest(float x) {
 // Exception handling (Wasm 3.0 try_table / throw / throw_ref)
 
 void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
-  (void)ctx;
+  if (ctx)
+    ctx->exnDepth++;
   frame->prev = gExnFrame;
   frame->caughtExn = nullptr;
   gExnFrame = frame;
 }
 
 void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
-  (void)ctx;
+  if (ctx && ctx->exnDepth)
+    ctx->exnDepth--;
   if (gExnFrame == frame)
     gExnFrame = frame->prev;
 }
@@ -1548,7 +1606,7 @@ void rivr_wasm_exn_rethrow(WasmCtx* ctx, ExnFrame* frame) {
     ExnFrame* f = gExnFrame;
     gExnFrame = f->prev;
     f->caughtExn = ex;
-    longjmp(f->env, TRAP_EXCEPTION);
+    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
   }
   rivr_wasm_trap(ctx, TRAP_EXCEPTION);
 }

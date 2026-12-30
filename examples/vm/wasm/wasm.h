@@ -299,6 +299,7 @@ public:
   bool is64() const { return _is64; }
   bool isGuarded() const { return _guarded; }
   size_t reservedBytes() const { return _reservedBytes; }
+  uint64_t gen() const { return _gen.load(std::memory_order_acquire); }
 
   using GrowCallback = std::function<void(uint8_t* newBase, size_t newBytes, bool shared)>;
   void addGrowCallback(GrowCallback cb);
@@ -313,6 +314,7 @@ private:
   uint8_t* _base = nullptr;
   size_t _reservedBytes = 0;
   std::atomic<uint64_t> _pages{0};
+  std::atomic<uint64_t> _gen{0};
   uint64_t _maxPages = MAX_PAGES;
   bool _hasMax = false;
   bool _shared = false;
@@ -341,7 +343,7 @@ struct alignas(8) TableEntry {
   uint32_t pad0 = 0;           // offset 4
 #endif
   uint64_t rawRef = REF_NULL;  // offset 8
-  uint32_t canonType = 0;      // offset 16
+  uint32_t canonType = ~0u;    // offset 16: ~0u sentinel for null/uninitialized entry
   uint32_t pad = 0;            // offset 20
   void* ownerCtx = nullptr;    // offset 24
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
@@ -366,6 +368,7 @@ public:
   bool hasMax() const { return _hasMax; }
   TableEntry* data() { return _entries.data(); }
   const TableEntry* data() const { return _entries.data(); }
+  uint64_t gen() const { return _gen; }
 
   int32_t grow(uint32_t delta, const TableEntry& init);
   bool get(uint32_t idx, TableEntry& out) const;
@@ -377,6 +380,7 @@ private:
   ValType _elemType = ValType::FuncRef;
   uint32_t _max = 0xFFFFFFFFu;
   bool _hasMax = false;
+  uint64_t _gen = 0;
   std::vector<TableEntry> _entries;
 };
 
@@ -445,6 +449,14 @@ const char* trapMessage(int32_t code);
 
 class Instance;
 
+struct FastHost {
+  void* fn = nullptr;  // offset 0: direct C-ABI callback (WasmCtx*, void* ud, args...)
+  void* ud = nullptr;  // offset 8: opaque host user data
+};
+static_assert(sizeof(FastHost) == 16);
+static_assert(offsetof(FastHost, fn) == 0);
+static_assert(offsetof(FastHost, ud) == 8);
+
 // Runtime context passed as hidden arg 0 to every JIT-compiled Wasm function.
 struct alignas(16) WasmCtx {
   uint8_t* memBase = nullptr;        // offset 0: cached memory 0 base
@@ -462,6 +474,8 @@ struct alignas(16) WasmCtx {
   uint32_t numMems = 0;              // offset 84
   MemView* mems = nullptr;           // offset 88: multi-memory views
   uintptr_t stackLimit = 0;          // offset 96: stack overflow guard limit
+  FastHost* fastHosts = nullptr;     // offset 104: direct typed host import callbacks
+  uint32_t exnDepth = 0;             // offset 112: active try_table nesting depth
 };
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
@@ -480,6 +494,8 @@ static_assert(offsetof(WasmCtx, numFuncs) == 80);
 static_assert(offsetof(WasmCtx, numMems) == 84);
 static_assert(offsetof(WasmCtx, mems) == 88);
 static_assert(offsetof(WasmCtx, stackLimit) == 96);
+static_assert(offsetof(WasmCtx, fastHosts) == 104);
+static_assert(offsetof(WasmCtx, exnDepth) == 112);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -491,6 +507,7 @@ struct CompiledModule {
   std::vector<void*> entryFns;
   std::vector<uint32_t> funcTypeIds;
   std::vector<uint32_t> fnCanonTypes;
+  std::vector<uint8_t> fnNoTrap;
   uint32_t numImportedFuncs = 0;
   uint32_t maxParams = 0;
   uint32_t maxResults = 0;
@@ -502,6 +519,7 @@ using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>
 
 struct HostImports {
   std::unordered_map<std::string, HostFunc> funcs;
+  std::unordered_map<std::string, FastHost> fastFuncs;
   std::unordered_map<std::string, FuncType> funcTypes;
   std::unordered_map<std::string, std::shared_ptr<Memory>> memories;
   std::unordered_map<std::string, std::shared_ptr<Table>> tables;
@@ -530,6 +548,9 @@ public:
   void* directJitFn(uint32_t funcIdx) const {
     return (_compiled && funcIdx < _compiled->jitFns.size()) ? _compiled->jitFns[funcIdx] : nullptr;
   }
+  bool fnNoTrap(uint32_t funcIdx) const {
+    return _compiled && funcIdx < _compiled->fnNoTrap.size() && _compiled->fnNoTrap[funcIdx] != 0;
+  }
   const FuncType* funcTypeOf(uint32_t funcIdx) const {
     if (!_compiled || funcIdx >= _compiled->funcTypeIds.size())
       return nullptr;
@@ -554,6 +575,7 @@ public:
   void throwRef(uint64_t exnRef);
   uint64_t matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef);
   void syncCtx();
+  void syncFastCtx();
 
   std::shared_ptr<Module> module() const { return _mod; }
   std::shared_ptr<Memory> memory(uint32_t idx = 0) const { return idx < _mems.size() ? _mems[idx] : nullptr; }
@@ -578,7 +600,10 @@ private:
   std::vector<uint64_t*> _globalPtrs;
   std::vector<MemView> _memViews;
   std::vector<TableView> _tableViews;
+  std::vector<uint64_t> _memGens;
+  std::vector<uint64_t> _tableGens;
   std::vector<HostFunc> _hostFuncs;
+  std::vector<FastHost> _fastHosts;
   std::vector<uint64_t> _argBuf;
   std::vector<uint64_t> _retBuf;
   std::vector<bool> _dataDropped;
@@ -588,6 +613,10 @@ private:
   std::shared_ptr<WasmException> _lastExn;
   WasmCtx _ctx{};
 };
+
+// Save/restore active Wasm trap/exception frames across host exception unwinds.
+void saveFrames(void*& trap, void*& exn);
+void restoreFrames(void* trap, void* exn);
 
 // Host helper symbols exposed to JIT-compiled Wasm code.
 extern "C" {

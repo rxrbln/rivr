@@ -929,6 +929,8 @@ struct ErrFrame {
   size_t savedCallDepth = 0;
   u32 savedRecDepth = 0, savedProtoDepth = 0, savedToStrDepth = 0;
   size_t savedJoinDepth = 0, savedJsonDepth = 0;
+  void* savedWasmTrap = nullptr;
+  void* savedWasmExn = nullptr;
   u32 catchPc = 0;
 };
 
@@ -1587,6 +1589,10 @@ static void markWasmRoots(JSRuntime* rt);
 static void sweepWasmExternRefs(JSRuntime* rt);
 static void markWasmNativeObj(JSRuntime* rt, JSObject* o);
 static void destroyWasmNativeObj(JSObject& o);
+namespace rivr_wasm {
+void saveFrames(void*& trap, void*& exn);
+void restoreFrames(void* trap, void* exn);
+}  // namespace rivr_wasm
 static void destroyWasmState(JSWasmState* st);
 static void drainWasmAsyncJobs(JSRuntime* rt);
 static inline bool wasmHasReadyAsync(const JSRuntime* rt);
@@ -1975,6 +1981,9 @@ struct JSRuntime {
     ef.savedToStrDepth = toStrDepth;
     ef.savedJoinDepth = joinActive.size();
     ef.savedJsonDepth = jsonVisited.size();
+#ifdef RIVR_JS_WASM
+    rivr_wasm::saveFrames(ef.savedWasmTrap, ef.savedWasmExn);
+#endif
     errTop = &ef;
   }
   inline JSVal arrProtoValFor(JSArray* a) const {
@@ -3680,10 +3689,9 @@ struct JSRuntime {
         raw = objOwnKeys(o);
       auto ait = accessors.find(const_cast<JSObject*>(o));
       if (ait != accessors.end()) {
-        for (const auto& kv : ait->second) {
+        for (const auto& kv : ait->second)
           if (std::find(raw.begin(), raw.end(), kv.first) == raw.end())
             raw.push_back(kv.first);
-        }
       }
     } else if (o->flags & OBJ_DICT) {
       raw = asDict(o)->orderedKeys();
@@ -7633,6 +7641,9 @@ struct JSRuntime {
         joinActive.resize(errTop->savedJoinDepth);
       if (jsonVisited.size() > errTop->savedJsonDepth)
         jsonVisited.resize(errTop->savedJsonDepth);
+#ifdef RIVR_JS_WASM
+      rivr_wasm::restoreFrames(errTop->savedWasmTrap, errTop->savedWasmExn);
+#endif
       longjmp(errTop->env, 1);
     }
     static bool inUncaughtPrint = false;
@@ -12272,10 +12283,9 @@ static JSVal natObjectAssign(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     roots.push_back(a[i]);
   GcFrame gf{rt->gcTop, roots.data(), (u32)roots.size()};
   rt->gcTop = &gf;
-  for (u32 i = 1; i < n; i++) {
+  for (u32 i = 1; i < n; i++)
     if (!isNullish(roots[i]))
       copyOwnEnumProps(rt, roots[0], roots[i], nullptr, true);
-  }
   rt->gcTop = gf.prev;
   return roots[0];
 }
@@ -19811,43 +19821,43 @@ struct JsonParser {
           rt.throwSyntaxError("Unterminated string in JSON");
         char e = d[pos++];
         switch (e) {
-          case '"': out.push_back('"'); break;
-          case '\\': out.push_back('\\'); break;
-          case '/': out.push_back('/'); break;
-          case 'b': out.push_back('\b'); break;
-          case 'f': out.push_back('\f'); break;
-          case 'n': out.push_back('\n'); break;
-          case 'r': out.push_back('\r'); break;
-          case 't': out.push_back('\t'); break;
-          case 'u': {
-            if (pos + 4 > n)
-              rt.throwSyntaxError("Bad Unicode escape in JSON");
-            int h0 = vmHexVal((uint8_t)d[pos]);
-            int h1 = vmHexVal((uint8_t)d[pos + 1]);
-            int h2 = vmHexVal((uint8_t)d[pos + 2]);
-            int h3 = vmHexVal((uint8_t)d[pos + 3]);
-            if ((h0 | h1 | h2 | h3) < 0)
-              rt.throwSyntaxError("Bad Unicode escape in JSON");
-            uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) | ((uint32_t)h2 << 4) | (uint32_t)h3;
-            pos += 4;
-            if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= n && d[pos] == '\\' && d[pos + 1] == 'u') {
-              int l0 = vmHexVal((uint8_t)d[pos + 2]);
-              int l1 = vmHexVal((uint8_t)d[pos + 3]);
-              int l2 = vmHexVal((uint8_t)d[pos + 4]);
-              int l3 = vmHexVal((uint8_t)d[pos + 5]);
-              if ((l0 | l1 | l2 | l3) >= 0) {
-                uint32_t lo = ((uint32_t)l0 << 12) | ((uint32_t)l1 << 8) | ((uint32_t)l2 << 4) | (uint32_t)l3;
-                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                  cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                  pos += 6;
-                }
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u': {
+          if (pos + 4 > n)
+            rt.throwSyntaxError("Bad Unicode escape in JSON");
+          int h0 = vmHexVal((uint8_t)d[pos]);
+          int h1 = vmHexVal((uint8_t)d[pos + 1]);
+          int h2 = vmHexVal((uint8_t)d[pos + 2]);
+          int h3 = vmHexVal((uint8_t)d[pos + 3]);
+          if ((h0 | h1 | h2 | h3) < 0)
+            rt.throwSyntaxError("Bad Unicode escape in JSON");
+          uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) | ((uint32_t)h2 << 4) | (uint32_t)h3;
+          pos += 4;
+          if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= n && d[pos] == '\\' && d[pos + 1] == 'u') {
+            int l0 = vmHexVal((uint8_t)d[pos + 2]);
+            int l1 = vmHexVal((uint8_t)d[pos + 3]);
+            int l2 = vmHexVal((uint8_t)d[pos + 4]);
+            int l3 = vmHexVal((uint8_t)d[pos + 5]);
+            if ((l0 | l1 | l2 | l3) >= 0) {
+              uint32_t lo = ((uint32_t)l0 << 12) | ((uint32_t)l1 << 8) | ((uint32_t)l2 << 4) | (uint32_t)l3;
+              if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                pos += 6;
               }
             }
-            vmUtf8Encode(cp, out, true);
-            break;
           }
-          default:
-            rt.throwSyntaxError("Bad escaped character in JSON");
+          vmUtf8Encode(cp, out, true);
+          break;
+        }
+        default:
+          rt.throwSyntaxError("Bad escaped character in JSON");
         }
       } else {
         out.push_back((char)c);
@@ -32592,8 +32602,11 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
         rt->installAsyncJit();
     } else {
       u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
-      if (dc >= 2u)
+      if (dc >= 2u) {
         proto->noSpecDeopt = true;
+        proto->osrEntries.clear();
+        proto->osrTried.clear();
+      }
       if (dc <= 2u) {
         if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, true, std::max<u8>(proto->jitTier, 2u), true, true)) {
           proto->noSpecDeopt = true;
@@ -42524,6 +42537,38 @@ struct JitLower {
   std::unordered_map<u64, std::pair<u32, bool>> specHoFuncs;
   std::vector<PendingHoSpec> pendingHoSpecs;
   u32 jitEntryCallSig = UINT32_MAX;
+  u32 wasmCallSig[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+
+  u32 getWasmCallSig(u8 fastKind) {
+    u32 idx = (u32)(fastKind - 1);
+    if (wasmCallSig[idx] != UINT32_MAX)
+      return wasmCallSig[idx];
+    bool isI32 = (fastKind == 1 || fastKind == 2);
+    u32 nArgs = (fastKind == 1 || fastKind == 3) ? 1u : 2u;
+    Vec<AbiArg> abiP;
+    abiP.resize(1 + nArgs);
+    abiP[0].ty = IT_W;
+    abiP[0].size = M.wordBits / 8;
+    for (u32 k = 0; k < nArgs; k++) {
+      abiP[1 + k].ty = isI32 ? IT_W : IT_F64;
+      abiP[1 + k].size = isI32 ? kPtrSz : 8;
+    }
+    AbiArg abiR;
+    abiR.ty = isI32 ? IT_W : IT_F64;
+    abiR.size = isI32 ? kPtrSz : 8;
+    AbiSig asig;
+    abiSignature(M, abiP, abiR, asig);
+    CallSig cs;
+    cs.locs = std::move(asig.locs);
+    cs.rets = std::move(asig.rets);
+    cs.locFirst = std::move(asig.locFirst);
+    cs.retTy.push(abiR.ty);
+    cs.argStack = asig.argStack;
+    cs.pop = asig.pop;
+    wasmCallSig[idx] = M.sigs.n;
+    M.sigs.push(std::move(cs));
+    return wasmCallSig[idx];
+  }
 
   static constexpr IType kValTy = kVmValTy;
   static constexpr u8 kPtrSz = kVmPtrSz;
@@ -47410,7 +47455,8 @@ struct JitLower {
                                                   const std::unordered_map<u32, u8>* globalTaKinds = nullptr,
                                                   const std::unordered_map<u32, u8>* upvalTaKinds = nullptr,
                                                   u64 hoistedIntUvMask = 0, u32 assumedI32Params = 0,
-                                                  u64 pureIntArrLocMask = 0, JSRuntime* rtPtr = nullptr) {
+                                                  u64 pureIntArrLocMask = 0, JSRuntime* rtPtr = nullptr,
+                                                  bool allowWasmI32 = false) {
     u32 n = (u32)jf->code.size(), nl = jf->nlocals;
     LocalTypes out{std::vector<bool>(nl, false), std::vector<u8>(nl, 0x7f), std::vector<u8>(nl, IL_NONE),
                    std::vector<bool>(nl, false), std::vector<u8>(nl, 64), 0u, 0u, 0u};
@@ -48078,6 +48124,36 @@ struct JitLower {
         case BcOp::Ret:
         case BcOp::Throw:
           return pc;
+        case BcOp::CallVal:
+        case BcOp::CallMethod: {
+#ifdef RIVR_JS_WASM
+          if (allowWasmI32 && !hasBigInt && rtPtr && in.imm < jf->callICs.size()) {
+            const CallIC& cic = jf->callICs[in.imm];
+            if (!cic.mega && cic.count == 1) {
+              if (JSWasmFunc* wf = asWasmFuncVal(cic.targets[0]);
+                  wf && wf->noTrap && wf->directFn && wf->inst && wf->fastKind >= 1 && wf->fastKind <= 4) {
+                u32 wantArgc = (wf->fastKind == 1 || wf->fastKind == 3) ? 1u : 2u;
+                bool isI32 = (wf->fastKind == 1 || wf->fastKind == 2);
+                if (in.aux == wantArgc) {
+                  u32 pops = in.aux + (in.op == BcOp::CallMethod ? 2u : 1u);
+                  for (u32 k = 0; k < pops; k++)
+                    popV();
+                  stk.push_back({isI32 ? (u8)LT_I32 : (u8)LT_NUM, false, 0x7f, -1, -1, -1, false, false,
+                                 isI32 ? (u8)32 : (u8)64});
+                  break;
+                }
+              }
+            }
+          }
+#endif
+          int del = stackDelta(jf, in);
+          while (del < 0 && !stk.empty()) {
+            stk.pop_back();
+            del++;
+          }
+          stk.push_back({});
+          break;
+        }
         default: {
           int del = stackDelta(jf, in);
           while (del < 0 && !stk.empty()) {
@@ -48815,6 +48891,10 @@ struct JitLower {
     const auto& code = jf->code;
     u32 n = (u32)code.size();
     u32 entryPc = (osrPc == UINT32_MAX || unifiedOsr) ? 0u : osrPc;
+    std::unordered_set<u32> fnStoresGlobal;
+    for (const BcInst& bi : code)
+      if (bi.op == BcOp::StoreGlobal)
+        fnStoresGlobal.insert(bi.imm);
     u32 entryNumArrMask = 0;
     std::vector<std::pair<u32, JSVal>> numArrUvGuards;
     std::vector<u32> jfNumUvGuards;
@@ -49276,10 +49356,14 @@ struct JitLower {
                                          ? (assumedMask & ~pFloatUseMask & ~jf->nonIntParamMask & ~coercedI32Mask)
                                          : 0u);
       u32 assumedFloatMask = assumedMask & ~assumedI32Mask;
+      bool allowWasmI32 = !inl && !selfIn && !spec && !isGen &&
+                          (fixedArity || osrPc != UINT32_MAX) && !jf->hasTry && !jf->hasArguments &&
+                          !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() && jf->code.size() <= 320u &&
+                          jf->nlocals <= 32u && !jf->noSpecDeopt;
       lt = inferLocalTypes(jf, rt.hasAnyBigInt, assumedFloatMask, entryNumArrMask, coercedI32Mask,
                            safeGlobalTaKinds.empty() ? nullptr : &safeGlobalTaKinds,
                            safeUpvalTaKinds.empty() ? nullptr : &safeUpvalTaKinds, jfIntUvMask,
-                           assumedI32Mask, pureIntArrLocMask, &rt);
+                           assumedI32Mask, pureIntArrLocMask, &rt, allowWasmI32);
       if ((assumedFloatMask && lt.verifiedNumParams != assumedFloatMask) ||
           ((coercedI32Mask | assumedI32Mask) && lt.verifiedI32Params != (coercedI32Mask | assumedI32Mask))) {
         u32 vCoerced = lt.verifiedI32Params & coercedI32Mask;
@@ -49287,7 +49371,7 @@ struct JitLower {
         lt = inferLocalTypes(jf, rt.hasAnyBigInt, lt.verifiedNumParams, entryNumArrMask, vCoerced,
                              safeGlobalTaKinds.empty() ? nullptr : &safeGlobalTaKinds,
                              safeUpvalTaKinds.empty() ? nullptr : &safeUpvalTaKinds, jfIntUvMask,
-                             vExact, pureIntArrLocMask, &rt);
+                             vExact, pureIntArrLocMask, &rt, allowWasmI32);
       }
     }
     std::vector<bool> numLoc = lt.numLoc;
@@ -50932,7 +51016,7 @@ struct JitLower {
       for (u32 pc = 0; pc < n; pc++) {
         const BcInst& bi = code[pc];
         if (bi.op == BcOp::LoadGlobal && bi.imm < rt.globals.size() &&
-            bi.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[bi.imm]) {
+            bi.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[bi.imm] && !fnStoresGlobal.count(bi.imm)) {
           JSVal gv = rt.globals[bi.imm];
           if (isTag(gv, TAG_OBJ) || isTag(gv, TAG_FUNC)) {
             constAtPc[pc] = {true, gv};
@@ -52893,7 +52977,13 @@ struct JitLower {
                       !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
                       jf->code.size() <= 320u && jf->nlocals <= 32u && stackPtrs.size() <= 32u &&
                       !anyStackElidedUv && eaCands.empty() && !jf->noSpecDeopt;
-    Inst* bailBufSlot = (specShapeGuard || canIcDeopt) ? mkSlot((jf->nlocals + (u32)stackPtrs.size() + 2u) * 8u) : nullptr;
+    bool canWasmDeopt = !inl && !selfIn && !spec && !isGen && (fixedArity || osrPc != UINT32_MAX) &&
+                        !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest &&
+                        jf->evalSites.empty() && jf->code.size() <= 320u && jf->nlocals <= 32u &&
+                        stackPtrs.size() <= 32u && !anyStackElidedUv && eaCands.empty() && !jf->noSpecDeopt;
+    Inst* bailBufSlot = (specShapeGuard || canIcDeopt || canWasmDeopt)
+                            ? mkSlot((jf->nlocals + (u32)stackPtrs.size() + 2u) * 8u)
+                            : nullptr;
     for (u32 startPc = 0; startPc < n; startPc++) {
       if (!bbAt[startPc])
         continue;
@@ -54718,7 +54808,7 @@ struct JitLower {
         case BcOp::LoadGlobal: {
           JSVal* gSlot = rt.globalSlotAddr(in.imm);
           bool immGlobal = !rt.anyGlobalDeleted && jf->evalSites.empty() && in.imm < rt.globalConst.size() &&
-                           in.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[in.imm] &&
+                           in.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[in.imm] && !fnStoresGlobal.count(in.imm) &&
                            (rt.globalConst[in.imm] == 1 ||
                             (*gSlot != JS_TDZ && *gSlot != JS_UNDEF && (in.imm < rt.builtinGlobalCount || rt.globalConst[in.imm] == 2)));
           if (immGlobal) {
@@ -58941,6 +59031,94 @@ struct JitLower {
             }
             break;
           }
+
+          // Direct zero-overhead JS->Wasm JIT call for provably trap-free exported Wasm functions!
+#ifdef RIVR_JS_WASM
+          if (!coldFb && !ic->mega && ic->count == 1 && !anyEaArg) {
+            if (JSWasmFunc* wf = asWasmFuncVal(ic->targets[0]);
+                wf && wf->noTrap && wf->directFn && wf->inst && wf->fastKind >= 1 && wf->fastKind <= 4) {
+              u32 wantArgc = (wf->fastKind == 1 || wf->fastKind == 3) ? 1u : 2u;
+              bool isI32 = (wf->fastKind == 1 || wf->fastKind == 2);
+              if (argc == wantArgc) {
+                bool useDeopt = canWasmDeopt && bailBufSlot != nullptr;
+                if (useDeopt)
+                  for (size_t vi = 0; vi < vst.size(); vi++)
+                    if (vst[vi].elidedClosure || vst[vi].eaId >= 0)
+                      useDeopt = false;
+                Block *bChk = f->newBlock(nullptr), *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr);
+                Inst* g0 = binC(f, cur, Op::Eq, callee, (i64)ic->targets[0]);
+                for (u32 k = 0; k < wantArgc; k++)
+                  if (argItems[k].kind != VK_INT && argItems[k].kind != VK_NUM)
+                    g0 = binW(f, cur, Op::And, g0, isNumIR(f, cur, args[k]));
+                condBr(f, cur, g0, bChk, bSlow, 999);
+                Inst* wArgs[2] = {nullptr, nullptr};
+                if (isI32) {
+                  Inst* okRng = nullptr;
+                  for (u32 k = 0; k < wantArgc; k++) {
+                    if (argItems[k].kind == VK_INT) {
+                      wArgs[k] = truncW(f, bFast, argItems[k].val);
+                    } else {
+                      Inst* fv = asF64(bChk, argItems[k]);
+                      Inst* r = binW(f, bChk, Op::And, bin(f, bChk, Op::FLe, IT_W, kF(f, bChk, -2147483648.0), fv),
+                                     bin(f, bChk, Op::FLe, IT_W, fv, kF(f, bChk, 2147483647.0)));
+                      okRng = okRng ? binW(f, bChk, Op::And, okRng, r) : r;
+                      wArgs[k] = truncW(f, bFast, fToI(f, bFast, fv));
+                    }
+                  }
+                  if (okRng)
+                    condBr(f, bChk, okRng, bFast, bSlow, 999);
+                  else
+                    br(f, bChk, bFast);
+                } else {
+                  for (u32 k = 0; k < wantArgc; k++)
+                    wArgs[k] = asF64(bFast, argItems[k]);
+                  br(f, bChk, bFast);
+                }
+                Inst* cW = f->emitEnd(bFast, Op::CallInd, isI32 ? IT_W : IT_F64);
+                cW->imm = getWasmCallSig(wf->fastKind);
+                addArg(cW, kW(f, bFast, (i64)(uintptr_t)wf->directFn));
+                addArg(cW, kW(f, bFast, (i64)(uintptr_t)wf->inst->ctx()));
+                for (u32 k = 0; k < wantArgc; k++)
+                  addArg(cW, wArgs[k]);
+                auto wasmI32ToValInt = [&](Block* blk, Inst* wv) -> Inst* {
+                  if constexpr (kIs64) {
+                    Inst* s32 = f->emitEnd(blk, Op::SExt, IT_W, IRFunc::zeroLoc, wv);
+                    s32->imm = 32;
+                    return s32;
+                  } else {
+                    return sext64(f, blk, wv);
+                  }
+                };
+                if (useDeopt) {
+                  emitBailoutExit(bSlow, pc, vst.size(), nullptr, true);
+                  cur = bFast;
+                  vst.resize(baseKeep);
+                  if (isI32) {
+                    VItem resIt{wasmI32ToValInt(cur, cW), VK_INT};
+                    resIt.intBits = 32;
+                    vst.push_back(resIt);
+                  } else {
+                    vst.push_back({cW, VK_NUM});
+                  }
+                  break;
+                }
+                Block* bM = f->newBlock(nullptr);
+                Inst* rF = isI32 ? bitcastW(f, bFast, iToF(f, bFast, wasmI32ToValInt(bFast, cW)))
+                                 : bitcastW(f, bFast, cW);
+                br(f, bFast, bM);
+                for (u32 k = 0; k < argc; k++)
+                  stOffVal(f, bSlow, argBuf, (i64)k * 8, args[k], TC_GC_STATE);
+                Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_CALLV),
+                                         {rtA, callee, tv, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                br(f, bSlow, bM);
+                cur = bM;
+                vst.resize(baseKeep);
+                vst.push_back({phi2(f, bM, kValTy, rF, rS), VK_ANY});
+                break;
+              }
+            }
+          }
+#endif
 
           [&]() __attribute__((noinline, cold)) {
             struct DispTgt {

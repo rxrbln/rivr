@@ -2277,6 +2277,60 @@ struct Inliner {
           }
           inlined = true;
         }
+        // Bounded 1-level self-inlining for tiny acyclic self-recursive functions (e.g. fib, tak):
+        // cuts dynamic recursive call count by ~2-3x while preserving stack growth for overflow checks.
+        if (!M.size && M.level >= 2 && !f->noinline && !f->cold && !own[fi] && !f->hasEh && !f->variadic &&
+            f->blocks.n > 0 && f->blocks.n <= 12 && !f->blocks[0]->preds.n && costs[fi] <= 36 && !hasLoop(f)) {
+          Vec<Inst*> selfCalls;
+          for (Block* b : f->blocks)
+            for (u32 ii = b->insts.n; ii-- > 0;) {
+              Inst* i = b->insts[ii];
+              if (!i->dead && i->op == Op::Call && (u32)i->imm == fi)
+                selfCalls.push(i);
+            }
+          if (selfCalls.n >= 1 && selfCalls.n <= 2) {
+            IRFunc snap;
+            snap.name = f->name;
+            snap.loc = f->loc;
+            snap.index = f->index;
+            snap.nparams = f->nparams;
+            snap.retVal = f->retVal;
+            snap.retTy = f->retTy;
+            for (u8 t : f->paramTy)
+              snap.paramTy.push(t);
+            for (Slot& s : f->slots)
+              snap.slots.push(s);
+            for (InlineSite s : f->sites)
+              snap.sites.push(s);
+            for (DbgVar v : f->dbgVars)
+              snap.dbgVars.push(v);
+            Vec<Block*> bm;
+            for (u32 k = 0; k < f->blocks.n; k++) {
+              f->blocks[k]->id = k;
+              Block* nb = block(&snap, nullptr);
+              nb->id = k;
+              bm.push(nb);
+              snap.blocks.push(nb);
+            }
+            Vec<Inst*> im;
+            im.resize(f->nextId);
+            cloneRegion(
+                &snap, f->blocks, bm, im, [](Block*, Inst*) { return false; }, [](Block*) { return true; },
+                [&](Block*, Inst* i) {
+                  Inst* c = im[i->id];
+                  for (Inst* a : i->args)
+                    addArg(c, im[a->id]);
+                });
+            for (Inst* sc : selfCalls)
+              if (!sc->dead && sc->bb->reachable) {
+                inlineCall(f, sc, &snap);
+                inlined = true;
+                cleanup = true;
+              }
+            if (inlined)
+              costs[fi] = cost(M, f);
+          }
+        }
         if (f->callDeopts.n) {
           if (f->blocks.n)
             irCleanup(f);
