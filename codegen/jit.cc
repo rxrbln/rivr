@@ -16,9 +16,6 @@
 #include <float.h>
 #endif
 #include <sys/mman.h>
-#if defined(__linux__)
-#include <sys/syscall.h>
-#endif
 #include <unistd.h>
 #if defined(__powerpc64__) && defined(__linux__)
 #include <sys/auxv.h>
@@ -622,10 +619,10 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
   }
   u64 page = hostPageSize();
   u64 sz = alignUp(std::max(chunkBytes, need), page);
-#if defined(__linux__) && defined(SYS_memfd_create)
+#ifdef MFD_CLOEXEC
   // Strict W^X via dual-mapped memfd: permanent RX alias near .text + separate RW alias.
   // Never maps RWX pages and remains thread-safe for concurrent async JIT compilation.
-  int fd = (int)syscall(SYS_memfd_create, "rivr-jit", 1u /* MFD_CLOEXEC */);
+  int fd = memfd_create("rivr-jit", MFD_CLOEXEC);
   if (fd >= 0) {
     if (ftruncate(fd, (off_t)sz) == 0) {
       void* rx = mapNearText(sz, PROT_READ | PROT_EXEC, MAP_SHARED, fd);
