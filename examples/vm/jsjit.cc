@@ -389,6 +389,7 @@ struct Shape {
   bool sawTrans = false;
   bool multiProto = false;
   bool hasSlowSet = false;
+  bool hasAcc = false; // see accessorShapeFor()
   u32 slowSetClone = 0;
   JSObject* uniqueProto = nullptr;
   u64 nonNumMask = 0;
@@ -2941,7 +2942,7 @@ struct JSRuntime {
   // Common property & symbol ids
   u32 propLength = 0, propByteLength = 0, propByteOffset = 0, propBuffer = 0, propCallee = 0;
   u32 idxPids[16] = {};
-  u32 argsShapes[13] = {};
+  std::vector<u32> argsShapes[2]; // by the number of arguments, sloppy and strict
   JSString* strArguments = nullptr;
   JSVal valTypeUndef = JS_UNDEF, valTypeBool = JS_UNDEF, valTypeNum = JS_UNDEF, valTypeStr = JS_UNDEF;
   JSVal valTypeObj = JS_UNDEF, valTypeFunc = JS_UNDEF, valTypeSym = JS_UNDEF, valTypeBigint = JS_UNDEF;
@@ -5621,10 +5622,26 @@ struct JSRuntime {
     outIdx = (u32)val;
     return true;
   }
+  // Strict arguments objects get their accessor `callee` when somebody looks at it
+  [[gnu::noinline, gnu::cold]] void makeArgsCallee(JSObject* o) {
+    if (!(o->flags & OBJ_ARGS_META) || accessors.count(o))
+      return;
+    std::vector<u32> ord = objOwnKeys(o);
+    ord.insert(std::find(ord.begin(), ord.end(), propSymIterator), propCallee);
+    ownPropOrder[o] = std::move(ord);
+    Accessor& acc = accessors[o][propCallee];
+    acc.getter = acc.setter = throwTypeErrorFn;
+    wbObj(o);
+  }
+  inline auto findAccessors(JSObject* o, u32 pid) {
+    if (__builtin_expect(pid == propCallee, 0))
+      makeArgsCallee(o);
+    return accessors.find(o);
+  }
   inline bool objHasOwnAcc(const JSObject* o, u32 pid) const {
     if (!(o->flags & OBJ_HAS_ACC))
       return false;
-    auto it = accessors.find(const_cast<JSObject*>(o));
+    auto it = const_cast<JSRuntime*>(this)->findAccessors(const_cast<JSObject*>(o), pid);
     return it != accessors.end() && it->second.count(pid) != 0;
   }
   inline bool objHasOwnAny(const JSObject* o, u32 pid) const {
@@ -5655,6 +5672,7 @@ struct JSRuntime {
   std::vector<u32> objAllOwnKeys(const JSObject* o, bool includeStr = true, bool includeSym = true) const {
     std::vector<u32> raw;
     if (o->flags & OBJ_HAS_ACC) {
+      const_cast<JSRuntime*>(this)->findAccessors(const_cast<JSObject*>(o), propCallee);
       auto oit = ownPropOrder.find(const_cast<JSObject*>(o));
       if (oit != ownPropOrder.end())
         raw = oit->second;
@@ -6173,6 +6191,40 @@ struct JSRuntime {
     pushShapeMeta(ns.nslots, ns.nonNumMask);
     shapes.push_back(std::move(ns));
     return (u32)shapes.size() - 1;
+  }
+  // Objects with own accessors have shapes of their own, shared by all that got there from the same shape. A key that
+  // had a slot loses it; which accessors there are is not in the shape
+  static constexpr u32 SHAPE_ACC_KEY = 0x80000000u, SHAPE_ACC_ANY = 0xfffffffdu;
+  u32 accessorTransKey(u32 sid, u32 pid) const {
+    return shapes[sid].propSlot.find(pid) != SmallU32Map::EMPTY ? SHAPE_ACC_KEY | pid : SHAPE_ACC_ANY;
+  }
+  u32 accessorShapeFor(u32 sid, u32 pid) {
+    const u32 key = accessorTransKey(sid, pid);
+    if (shapes[sid].hasAcc && key == SHAPE_ACC_ANY)
+      return sid;
+    u32 nsid = shapes[sid].trans.find(key);
+    if (nsid != SmallU32Map::EMPTY) {
+      u64 inherited = shapes[sid].nonNumMask;
+      if ((shapes[nsid].nonNumMask & inherited) != inherited)
+        markShapeNonNum(nsid, inherited);
+      return nsid;
+    }
+    Shape ns = shapes[sid];
+    nsid = (u32)shapes.size();
+    ns.id = ns.slowSetClone = nsid;
+    ns.hasSlowSet = ns.hasAcc = true;
+    ns.hoistedWatched = false;
+    ns.sawTrans = false;
+    ns.trans.clear();
+    if (ns.propSlot.erase(pid))
+      ns.propOrder.erase(std::remove(ns.propOrder.begin(), ns.propOrder.end(), pid), ns.propOrder.end());
+    shapes[sid].trans.set(key, nsid);
+    pushShapeMeta(ns.nslots, ns.nonNumMask);
+    shapes.push_back(std::move(ns));
+    return nsid;
+  }
+  inline bool shapeTransFull(u32 sid, u32 key) const {
+    return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && (shapes[sid].trans.count >= 512u || shapes.size() >= 65536u);
   }
   void markProtoChain(JSObject* p) {
     while (p && !(p->flags & OBJ_PROTO)) {
@@ -7544,32 +7596,30 @@ struct JSRuntime {
     pidHasAccessor[pid] = 1;
     invalidateMegaSetTrans();
     recordOwnKey(o, pid);
-    if (o->flags & OBJ_DICT) {
-      setObjSlowFlags(o, OBJ_HAS_ACC);
-      ObjSlabPool::markSlow(o);
-      asDict(o)->erase(pid);
-    } else {
-      if (!(o->flags & OBJ_HAS_ACC)) {
-        o->flags |= OBJ_HAS_ACC;
-        ObjSlabPool::markSlow(o);
-        Shape ns = shapes[o->shapeId];
-        ns.hoistedWatched = false;
-        ns.sawTrans = false;
-        ns.hasSlowSet = true;
-        ns.trans.clear();
-        u32 nsid = (u32)shapes.size();
-        ns.id = nsid;
-        ns.slowSetClone = nsid;
-        pushShapeMeta(ns.nslots, ns.nonNumMask);
-        shapes.push_back(std::move(ns));
+    if (o->flags & OBJ_ARGS_META)
+      materializeArgsMeta(o);
+    if (!objHasOwnAcc(o, pid)) {
+      const u32 slot = (o->flags & OBJ_DICT) ? SmallU32Map::EMPTY : shapes[o->shapeId].propSlot.find(pid);
+      if (!(o->flags & OBJ_DICT) && (slot != SmallU32Map::EMPTY || !shapes[o->shapeId].hasAcc) &&
+          shapeTransFull(o->shapeId, accessorTransKey(o->shapeId, pid))) {
         noteObjShapeGuardMut(o);
-        o->shapeId = nsid;
+        convertToDict(o);
         bumpObjMetaEpoch();
       }
-      if (shapes[o->shapeId].propSlot.erase(pid)) {
-        auto& ord = shapes[o->shapeId].propOrder;
-        ord.erase(std::remove(ord.begin(), ord.end(), pid), ord.end());
+      if (o->flags & OBJ_DICT) {
+        asDict(o)->erase(pid);
+        setObjSlowFlags(o, OBJ_HAS_ACC);
+      } else {
+        o->flags |= OBJ_HAS_ACC;
+        noteObjShapeGuardMut(o);
+        o->shapeId = accessorShapeFor(o->shapeId, pid);
+        if (slot != SmallU32Map::EMPTY) {
+          o->slots[slot] = JS_UNDEF;
+          noteShapeWrite(o->shapeId, slot, JS_UNDEF);
+        }
+        bumpObjMetaEpoch();
       }
+      ObjSlabPool::markSlow(o);
     }
     if (o->flags & OBJ_PROTO) {
       bumpProtoEpochProp(pid);
@@ -7662,6 +7712,8 @@ struct JSRuntime {
   void materializeArgsMeta(JSObject* o) {
     if (!(o->flags & OBJ_ARGS_META))
       return;
+    if (o->flags & OBJ_HAS_ACC)
+      makeArgsCallee(o);
     o->flags = (o->flags & ~OBJ_ARGS_META) | OBJ_HAS_META;
     ensureObjSlowSet(o);
     ObjSlabPool::markSlow(o);
@@ -7749,7 +7801,7 @@ struct JSRuntime {
       if (isTag(target, TAG_OBJ)) {
         JSObject* to = asPtr<JSObject>(target);
         u32 pid = propKeyId(roots[3]);
-        bool hasAcc = (to->flags & OBJ_HAS_ACC) && accessors.count(to) && accessors[to].count(pid);
+        bool hasAcc = objHasOwnAcc(to, pid);
         JSVal tv = JS_UNDEF;
         bool hasData = !hasAcc && objGetOwn(to, pid, tv);
         if ((hasData || hasAcc) && !isPropConfigurable(to, pid)) {
@@ -7789,7 +7841,7 @@ struct JSRuntime {
       if (ok && isTag(target, TAG_OBJ)) {
         JSObject* to = asPtr<JSObject>(target);
         u32 pid = propKeyId(roots[3]);
-        bool hasAcc = (to->flags & OBJ_HAS_ACC) && accessors.count(to) && accessors[to].count(pid);
+        bool hasAcc = objHasOwnAcc(to, pid);
         JSVal tv = JS_UNDEF;
         bool hasData = !hasAcc && objGetOwn(to, pid, tv);
         if ((hasData || hasAcc) && !isPropConfigurable(to, pid)) {
@@ -7834,7 +7886,7 @@ struct JSRuntime {
       if (!ok && isTag(target, TAG_OBJ)) {
         JSObject* to = asPtr<JSObject>(target);
         u32 pid = propKeyId(roots[3]);
-        bool hasOwn = objHasOwn(to, pid) || ((to->flags & OBJ_HAS_ACC) && accessors.count(to) && accessors[to].count(pid));
+        bool hasOwn = objHasOwn(to, pid) || objHasOwnAcc(to, pid);
         if (hasOwn && (!isPropConfigurable(to, pid) || (to->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)))) {
           gcTop = gf.prev;
           throwTypeError("Proxy 'has' trap returned false for non-configurable or non-extensible target property");
@@ -7866,7 +7918,7 @@ struct JSRuntime {
       if (ok && isTag(target, TAG_OBJ)) {
         JSObject* to = asPtr<JSObject>(target);
         u32 pid = propKeyId(roots[3]);
-        bool hasOwn = objHasOwn(to, pid) || ((to->flags & OBJ_HAS_ACC) && accessors.count(to) && accessors[to].count(pid));
+        bool hasOwn = objHasOwn(to, pid) || objHasOwnAcc(to, pid);
         if (hasOwn && (!isPropConfigurable(to, pid) || (to->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)))) {
           gcTop = gf.prev;
           throwTypeError("Proxy 'deleteProperty' trap returned true for non-configurable or non-extensible target property");
@@ -8032,7 +8084,7 @@ struct JSRuntime {
         o->nativeKind == NK_REGEXP && o->shapeId == 0 && o->proto == reProto && !reLastIndexCustom)
       return fromNum((double)static_cast<JSRegExp*>(o->nativeData)->lastIndex);
     if ((o->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-      auto ait = accessors.find(o);
+      auto ait = findAccessors(o, pid);
       if (ait != accessors.end()) {
         auto pit = ait->second.find(pid);
         if (pit != ait->second.end()) {
@@ -8077,7 +8129,7 @@ struct JSRuntime {
         return r;
       }
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-        auto ait = accessors.find(p);
+        auto ait = findAccessors(p, pid);
         if (ait != accessors.end()) {
           auto pit = ait->second.find(pid);
           if (pit != ait->second.end()) {
@@ -8160,7 +8212,7 @@ struct JSRuntime {
         } else if ((a->flags & ARR_HAS_PROPS) && a->propsObj) {
           JSObject* po = a->propsObj;
           if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(po);
+            auto ait = findAccessors(po, pid);
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end())
@@ -8204,7 +8256,7 @@ struct JSRuntime {
         if (cl->props) {
           JSObject* po = cl->props;
           if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(po);
+            auto ait = findAccessors(po, pid);
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end())
@@ -8239,7 +8291,7 @@ struct JSRuntime {
           return proxyHas(p, propKeyToVal(pid));
         if (objHasOwn(p, pid))
           return true;
-        if ((p->flags & OBJ_HAS_ACC) && accessors.count(p) && accessors[p].count(pid))
+        if (objHasOwnAcc(p, pid))
           return true;
         if ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_PRIM_BOX) {
           JSVal bv = static_cast<JSPrimBox*>(p->nativeData)->val;
@@ -8281,7 +8333,7 @@ struct JSRuntime {
             return true;
         } else if ((a->flags & ARR_HAS_PROPS) && a->propsObj) {
           if (objHasOwn(a->propsObj, pid) ||
-              ((a->propsObj->flags & OBJ_HAS_ACC) && accessors.count(a->propsObj) && accessors[a->propsObj].count(pid)))
+              objHasOwnAcc(a->propsObj, pid))
             return true;
         }
         pv = arrProtoValFor(a);
@@ -8311,7 +8363,7 @@ struct JSRuntime {
         if (pid == propPrototype && funcHasLazyProto(cl))
           return true;
         if (cl->props && (objHasOwn(cl->props, pid) ||
-                          ((cl->props->flags & OBJ_HAS_ACC) && accessors.count(cl->props) && accessors[cl->props].count(pid))))
+                          objHasOwnAcc(cl->props, pid)))
           return true;
         pv = getProtoVal(pv);
         continue;
@@ -8329,7 +8381,7 @@ struct JSRuntime {
         if (p->flags & OBJ_PROXY)
           return proxySet(p, propKeyToVal(pid), val, rec) ? 1 : 0;
         if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-          auto ait = accessors.find(p);
+          auto ait = findAccessors(p, pid);
           if (ait != accessors.end()) {
             auto pit = ait->second.find(pid);
             if (pit != ait->second.end()) {
@@ -8358,7 +8410,7 @@ struct JSRuntime {
         if ((a->flags & ARR_HAS_PROPS) && a->propsObj) {
           JSObject* po = a->propsObj;
           if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(po);
+            auto ait = findAccessors(po, pid);
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
@@ -8391,7 +8443,7 @@ struct JSRuntime {
         if (cl->props) {
           JSObject* po = cl->props;
           if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(po);
+            auto ait = findAccessors(po, pid);
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
@@ -8519,7 +8571,7 @@ struct JSRuntime {
           if (objGetOwn(a->propsObj, pid, v))
             return v;
           if ((a->propsObj->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(a->propsObj);
+            auto ait = findAccessors(a->propsObj, pid);
             if (ait != accessors.end() && ait->second.count(pid))
               return getObjProp(a->propsObj, pid, nullptr, objVal);
           }
@@ -8603,7 +8655,7 @@ struct JSRuntime {
           if (objGetOwn(pr, pid, v))
             return v;
           if ((pr->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-            auto ait = accessors.find(pr);
+            auto ait = findAccessors(pr, pid);
             if (ait != accessors.end() && ait->second.count(pid))
               return getObjProp(pr, pid, nullptr, objVal);
           }
@@ -8832,7 +8884,7 @@ struct JSRuntime {
         return r;
       }
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-        auto ait = accessors.find(p);
+        auto ait = findAccessors(p, pid);
         if (ait != accessors.end()) {
           auto pit = ait->second.find(pid);
           if (pit != ait->second.end()) {
@@ -8910,7 +8962,7 @@ struct JSRuntime {
           return ok;
         }
         if ((ro->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-          auto ait = accessors.find(ro);
+          auto ait = findAccessors(ro, pid);
           if (ait != accessors.end() && ait->second.count(pid))
             return false;
         }
@@ -8924,7 +8976,7 @@ struct JSRuntime {
         }
         JSObject* ro = cl->props;
         if ((ro->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-          auto ait = accessors.find(ro);
+          auto ait = findAccessors(ro, pid);
           if (ait != accessors.end() && ait->second.count(pid))
             return false;
         }
@@ -9009,8 +9061,7 @@ struct JSRuntime {
     u32 oldSid = o->shapeId;
     u32 dictThresh = ((o->flags & OBJ_PROTO) || ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
     if (shapes[oldSid].nslots >= dictThresh ||
-        (shapes[oldSid].trans.find(pid) == SmallU32Map::EMPTY &&
-         (shapes[oldSid].trans.count >= 512u || shapes.size() >= 65536u))) {
+        shapeTransFull(oldSid, pid)) {
       noteObjShapeGuardMut(o);
       convertToDict(o);
       bumpObjMetaEpoch();
@@ -9157,7 +9208,7 @@ struct JSRuntime {
         wbArr(a);
       }
       if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
-        auto ait = accessors.find(po);
+        auto ait = findAccessors(po, pid);
         if (ait != accessors.end() && ait->second.count(pid))
           return setObjPropBool(po, pid, val, nullptr, objVal);
       }
@@ -9340,7 +9391,7 @@ struct JSRuntime {
         static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi] = nullptr;
       }
     }
-    if ((o->flags & OBJ_HAS_ACC) && accessors.count(o) && accessors[o].count(pid)) {
+    if (objHasOwnAcc(o, pid)) {
       if (!isPropConfigurable(o, pid))
         return finish(false);
       accessors[o].erase(pid);
@@ -9399,19 +9450,8 @@ struct JSRuntime {
     u32 sid = (o->flags & OBJ_SLOW_SET) ? slowSetShapeFor(0) : 0;
     for (auto& kv : keep)
       sid = transitionShape(sid, kv.first);
-    if ((o->flags & OBJ_HAS_ACC) && accessors.count(o) && !accessors[o].empty()) {
-      Shape ns = shapes[sid];
-      ns.hoistedWatched = false;
-      ns.sawTrans = false;
-      ns.hasSlowSet = true;
-      ns.trans.clear();
-      u32 nsid = (u32)shapes.size();
-      ns.id = nsid;
-      ns.slowSetClone = nsid;
-      pushShapeMeta(ns.nslots, ns.nonNumMask);
-      shapes.push_back(std::move(ns));
-      sid = nsid;
-    }
+    if (o->flags & OBJ_HAS_ACC)
+      sid = accessorShapeFor(sid, pid);
     noteObjShapeGuardMut(o);
     o->shapeId = sid;
     bumpObjMetaEpoch();
@@ -9495,7 +9535,7 @@ struct JSRuntime {
         if (__builtin_expect((a->flags & ARR_HAS_PROPS) && a->propsObj && (a->propsObj->flags & OBJ_HAS_ACC), 0)) {
           u32 apid = propKeyId(idxVal);
           if (hasAnyAccessor(apid)) {
-            auto ait = accessors.find(a->propsObj);
+            auto ait = findAccessors(a->propsObj, apid);
             if (ait != accessors.end() && ait->second.count(apid))
               return getObjProp(a->propsObj, apid, nullptr, objVal);
           }
@@ -9533,7 +9573,7 @@ struct JSRuntime {
         if (__builtin_expect((a->flags & ARR_HAS_PROPS) && a->propsObj && (a->propsObj->flags & OBJ_HAS_ACC), 0)) {
           u32 apid = internProp(std::to_string(i));
           if (hasAnyAccessor(apid)) {
-            auto ait = accessors.find(a->propsObj);
+            auto ait = findAccessors(a->propsObj, apid);
             if (ait != accessors.end() && ait->second.count(apid))
               return getObjProp(a->propsObj, apid, nullptr, objVal);
           }
@@ -9696,7 +9736,7 @@ struct JSRuntime {
         for (u32 hops = 0; isTag(ap, TAG_OBJ) && hops < 128; hops++) {
           JSObject* po = asPtr<JSObject>(ap);
           if (po->flags & OBJ_HAS_ACC) {
-            auto ait = accessors.find(po);
+            auto ait = findAccessors(po, pid);
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
@@ -9868,7 +9908,7 @@ struct JSRuntime {
         }
         return false;
       }
-      if (objHasOwn(p, pid) || ((p->flags & OBJ_HAS_ACC) && accessors.count(p) && accessors[p].count(pid))) {
+      if (objHasOwn(p, pid) || objHasOwnAcc(p, pid)) {
         out = getObjProp(base, pid, nullptr, globalThisVal);
         return true;
       }
@@ -9912,7 +9952,7 @@ struct JSRuntime {
     for (JSObject* p = gt->proto; p; p = p->proto) {
       if (p->flags & OBJ_PROXY)
         break;
-      if ((p->flags & OBJ_HAS_ACC) && accessors.count(p) && accessors[p].count(pid)) {
+      if (objHasOwnAcc(p, pid)) {
         const auto& acc = accessors[p][pid];
         if (isTag(acc.setter, TAG_FUNC)) {
           call(acc.setter, globalThisVal, &val, 1);
@@ -10514,7 +10554,7 @@ struct JSRuntime {
             return proxyHas(p, propKeyToVal(pid));
           if (objHasOwn(p, pid))
             return true;
-          if ((p->flags & OBJ_HAS_ACC) && accessors.count(p) && accessors[p].count(pid))
+          if (objHasOwnAcc(p, pid))
             return true;
           if ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_PRIM_BOX) {
             JSVal bv = static_cast<JSPrimBox*>(p->nativeData)->val;
@@ -15572,7 +15612,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
     u32 pid = rt->propKeyId(key);
     if (rt->objHasOwn(o, pid))
       return true;
-    if ((o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid))
+    if (rt->objHasOwnAcc(o, pid))
       return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(key) && rt->toString(key) == "lastIndex")
       return true;
@@ -15716,7 +15756,7 @@ static JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     }
     u32 pid = rt->propKeyId(key);
     bool exists = rt->objHasOwn(o, pid) ||
-                  ((o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid));
+                  rt->objHasOwnAcc(o, pid);
     return (exists && rt->isPropEnumerable(o, pid)) ? JS_TRUE : JS_FALSE;
   }
   if (isTag(th, TAG_ARR)) {
@@ -15805,7 +15845,7 @@ static JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u
                                       : (isTag(cur, TAG_FUNC) ? asPtr<JSClosure>(cur)->props : nullptr);
     if (p) {
       if (p->flags & OBJ_HAS_ACC) {
-        auto ait = rt->accessors.find(p);
+        auto ait = rt->findAccessors(p, pid);
         if (ait != rt->accessors.end()) {
           auto pit = ait->second.find(pid);
           if (pit != ait->second.end())
@@ -25335,9 +25375,11 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   u32 pid = rt->propKeyId(keyVal);
   if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && rt->isPropConstFolded(pid), 0))
     rt->noteConstObjMut(o, pid);
+  if (o->flags & OBJ_ARGS_META)
+    rt->materializeArgsMeta(o);
   if (isTag(objVal, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(objVal);
-    bool ownAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
+    bool ownAcc = rt->objHasOwnAcc(o, pid);
     if (!ownAcc && !rt->objHasOwn(o, pid)) {
       JSVal dpRoots[6] = {objVal, keyVal, descVal, dGet, dSet, dVal};
       GcFrame gf{rt->gcTop, dpRoots, 6};
@@ -25371,7 +25413,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       rt->gcTop = gf.prev;
     }
   }
-  bool curIsAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
+  bool curIsAcc = rt->objHasOwnAcc(o, pid);
   bool curIsData = !curIsAcc && rt->objHasOwn(o, pid);
   bool exists = curIsAcc || curIsData;
   if (!exists) {
@@ -25393,8 +25435,6 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       o->proto = savedProto;
       o->flags |= savedFlags;
     }
-    if (o->flags & OBJ_ARGS_META)
-      rt->materializeArgsMeta(o);
     rt->setObjSlowFlags(o, OBJ_HAS_META);
     ObjSlabPool::markSlow(o);
     rt->propMeta[o][pid] = pm;
@@ -25417,8 +25457,6 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
     return true;
   }
   // Existing property: ES262 §10.1.6.3 ValidateAndApplyPropertyDescriptor
-  if (o->flags & OBJ_ARGS_META)
-    rt->materializeArgsMeta(o);
   PropMeta curPm{true, true, true};
   if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     curPm = rt->propMeta[o][pid];
@@ -25595,7 +25633,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     JSClosure* cl = asPtr<JSClosure>(a[0]);
     u32 pid = rt->propKeyId(a[1]);
     if (cl->props && (rt->objHasOwn(cl->props, pid) ||
-                      ((cl->props->flags & OBJ_HAS_ACC) && rt->accessors.count(cl->props) && rt->accessors[cl->props].count(pid)))) {
+                      rt->objHasOwnAcc(cl->props, pid))) {
       JSVal na[2] = {fromPtr(TAG_OBJ, cl->props), a[1]};
       return natObjectGetOwnPropDesc(rt, JS_UNDEF, na, 2);
     }
@@ -25637,7 +25675,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   u32 pid = rt->propKeyId(a[1]);
   JSVal ownVal = JS_UNDEF;
   bool isData = rt->objGetOwn(o, pid, ownVal);
-  bool isAcc = (o->flags & OBJ_HAS_ACC) && rt->accessors.count(o) && rt->accessors[o].count(pid);
+  bool isAcc = rt->objHasOwnAcc(o, pid);
   if (!isData && !isAcc)
     return JS_UNDEF;
   PropMeta pm;
@@ -33212,7 +33250,7 @@ static JSVal natExportStar(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     dst = asPtr<JSObject>(roots[0]);
     if (rt->objHasOwn(dst, pid))
       continue;
-    if ((dst->flags & OBJ_HAS_ACC) && rt->accessors.count(dst) && rt->accessors[dst].count(pid))
+    if (rt->objHasOwnAcc(dst, pid))
       continue;
     JSClosure* gcl = rt->newClosure(nullptr, natExportStarGetter, 2);
     gcl->upvals[0] = rt->newUpval(roots[1]);
@@ -33381,19 +33419,6 @@ void JSRuntime::initBuiltins() {
   valTypeBigint = fromPtr(TAG_STR, newString("bigint", true));
   for (u32 i = 0; i < countof(idxPids); i++)
     idxPids[i] = internProp(std::to_string(i));
-  for (u32 k = 0; k < countof(argsShapes); k++) {
-    u32 sid = slowSetShapeFor(0);
-    for (u32 i = 0; i < k; i++)
-      sid = transitionShape(sid, idxPids[i]);
-    sid = transitionShape(sid, propLength);
-    sid = transitionShape(sid, propCallee);
-    sid = transitionShape(sid, propSymIterator);
-    sid = transitionShape(sid, propSymToStringTag);
-    shapes[sid].nonNumMask = ~0ULL;
-    if (sid < shapeNonNum.size())
-      shapeNonNum[sid] = ~0ULL;
-    argsShapes[k] = sid;
-  }
   {
     JSClosure* tc = newClosure(nullptr, natThrowTypeError);
     tc->nativeName = "";
@@ -33402,6 +33427,9 @@ void JSRuntime::initBuiltins() {
     defineAccessor(fnProto, pidCaller, throwTypeErrorFn, false);
     defineAccessor(fnProto, pidCaller, throwTypeErrorFn, true);
     defineAccessor(fnProto, pidArgs, throwTypeErrorFn, false);
+    if (propCallee >= pidHasAccessor.size())
+      pidHasAccessor.resize(propCallee + 1, 0);
+    pidHasAccessor[propCallee] = 1;
     defineAccessor(fnProto, pidArgs, throwTypeErrorFn, true);
     propMeta[fnProto][pidCaller] = PropMeta{false, false, true};
     propMeta[fnProto][pidArgs] = PropMeta{false, false, true};
@@ -37375,6 +37403,32 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   rt->throwTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 }
+// The shape that all arguments objects of this length have; a strict one has no slot for the accessor `callee`
+[[gnu::noinline, gnu::cold]] static u32 makeArgsShape(JSRuntime* rt, u32 argc, bool strict) {
+  auto& tbl = rt->argsShapes[strict];
+  if (argc >= tbl.size())
+    tbl.resize(argc + 1, 0);
+  Shape s = rt->shapes[rt->slowSetShapeFor(0)];
+  s.id = s.slowSetClone = (u32)rt->shapes.size();
+  s.trans.clear();
+  s.hasIdxKey = argc > 0;
+  s.hasAcc = strict;
+  auto add = [&](u32 pid) {
+    s.propSlot.set(pid, s.nslots++);
+    s.propOrder.push_back(pid);
+  };
+  for (u32 i = 0; i < argc; i++)
+    add(i < countof(rt->idxPids) ? rt->idxPids[i] : rt->propKeyId(fromNum((double)i)));
+  add(rt->propLength);
+  if (!strict)
+    add(rt->propCallee);
+  add(rt->propSymIterator);
+  add(rt->propSymToStringTag);
+  s.nonNumMask = ~0ULL;
+  rt->pushShapeMeta(s.nslots, s.nonNumMask);
+  rt->shapes.push_back(std::move(s));
+  return tbl[argc] = (u32)rt->shapes.size() - 1;
+}
 [[gnu::noinline, gnu::cold]] static JSVal js_make_arguments(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc) {
   JSVal clRoot = cl ? fromPtr(TAG_FUNC, cl) : JS_UNDEF;
   GcFrame gfCl{rt->gcTop, &clRoot, 1};
@@ -37383,21 +37437,30 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (args && argc)
     rt->gcTop = &gfArgs;
   rt->maybeGC();
-  bool isSloppySimple = cl && cl->proto && !cl->proto->isStrict && !cl->proto->hasNonSimpleParams;
-  if (isSloppySimple && argc < countof(rt->argsShapes)) {
+  const bool strict = cl && cl->proto && (cl->proto->isStrict || cl->proto->hasNonSimpleParams);
+  if (cl && cl->proto && argc < 512) { // more properties than that go into a table, as in setObjPropBool()
     if (__builtin_expect(rt->cachedArrIterEpoch != rt->protoEpoch, 0)) {
       rt->cachedArrIter = rt->getObjProp(rt->arrProto, rt->propSymIterator);
       rt->cachedArrIterEpoch = rt->protoEpoch;
     }
-    JSObject* o = rt->newObject(rt->argsShapes[argc], rt->objProto);
-    for (u32 i = 0; i < (u32)argc; i++)
-      o->slots[i] = args[i];
-    o->slots[argc] = fromNum((double)argc);
-    o->slots[argc + 1] = fromPtr(TAG_FUNC, cl);
-    o->slots[argc + 2] = rt->cachedArrIter;
-    o->slots[argc + 3] = fromPtr(TAG_STR, rt->strArguments);
+    const auto& tbl = rt->argsShapes[strict];
+    u32 sid = argc < tbl.size() ? tbl[argc] : 0;
+    if (__builtin_expect(sid == 0, 0))
+      sid = makeArgsShape(rt, (u32)argc, strict);
+    JSObject* o = rt->newObject(sid, rt->objProto);
+    std::copy_n(args, argc, o->slots);
+    JSVal* sl = o->slots + argc;
+    *sl++ = fromNum((double)argc);
+    if (!strict)
+      *sl++ = fromPtr(TAG_FUNC, cl);
+    *sl++ = rt->cachedArrIter;
+    *sl = fromPtr(TAG_STR, rt->strArguments);
     o->flags |= OBJ_HAS_HEAP | OBJ_ARGS_META;
-    if (paramCells && !cl->proto->mappedArgSlots.empty() && argc > 0) {
+    if (strict) {
+      o->flags |= OBJ_HAS_ACC; // see makeArgsCallee()
+      ObjSlabPool::markSlow(o);
+    }
+    if (!strict && paramCells && !cl->proto->mappedArgSlots.empty() && argc > 0) {
       size_t mc = std::min<size_t>((size_t)argc, cl->proto->mappedArgSlots.size());
       JSMappedArgs ma;
       ma.cells.assign(mc, nullptr);
@@ -37436,7 +37499,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   rt->setObjProp(o, rt->propLength, fromNum((double)argc));
   u32 pidCallee = rt->propCallee;
-  if (cl && cl->proto && (cl->proto->isStrict || cl->proto->hasNonSimpleParams)) {
+  if (strict) {
     JSVal tte = rt->throwTypeErrorFn;
     rt->defineAccessor(o, pidCallee, tte, false);
     rt->defineAccessor(o, pidCallee, tte, true);
@@ -38319,7 +38382,7 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
       dst = clFunc->props;
     }
     if (dst) {
-      bool ownAcc = (dst->flags & OBJ_HAS_ACC) && rt->accessors.count(dst) && rt->accessors[dst].count(p);
+      bool ownAcc = rt->objHasOwnAcc(dst, p);
       bool hasOwn = ownAcc || rt->objHasOwn(dst, p);
       if (!hasOwn && clFunc && p == rt->propPrototype && JSRuntime::funcHasLazyProto(clFunc))
         rt->throwTypeError("Cannot redefine non-configurable property");
@@ -78154,6 +78217,65 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// Arguments objects of strict code and objects with own accessors, all of one kind have to share their shapes
+static const char* const kSharedShapeScript = R"JS(
+  var bad = '', esc;
+  const is = (what, got, want) => { if (got !== want) bad += what + '=' + got + ';'; };
+  const strict = function () { 'use strict'; return arguments; }, def = function (a = 1) { return arguments; }, sloppy = function () { return arguments; };
+  const names = a => Object.getOwnPropertyNames(a).join(), throws = f => { try { f(); return 'no'; } catch (e) { return e.name; } };
+  for (const [n, f] of [['strict', strict], ['def', def]])
+    for (const c of [0, 1, 12, 13, 600]) {
+      const mk = () => f(...Array.from({ length: c }, (_, i) => i)), a = mk(), b = mk(), d = Object.getOwnPropertyDescriptor(b, 'callee');
+      is(n + c + ' values', [a.length, [...a].length, a[c - 1], a[c]].join(), [c, c, c ? c - 1 : undefined, undefined].join());
+      is(n + c + ' callee', throws(() => a.callee) + throws(() => { a.callee = 1; }) + ('callee' in mk()) + mk().hasOwnProperty('callee'), 'TypeErrorTypeErrortruetrue');
+      is(n + c + ' descriptor', d.get === d.set && typeof d.get + d.enumerable + d.configurable, 'functionfalsefalse');
+      is(n + c + ' names', c > 20 || names(mk()), c > 20 || [...Array(c).keys(), 'length', 'callee'].join());
+      is(n + c + ' keys', Object.keys(mk()).length, c);
+      is(n + c + ' define', throws(() => Object.defineProperty(mk(), 'callee', { value: 1 })), 'TypeError');
+      const g = Object.defineProperty(mk(), 'foo', { get() { return this.length; } });
+      is(n + c + ' getter', g.foo + names(g).slice(-17), c + 'length,callee,foo');
+    }
+  is('sloppy', sloppy(1).callee === sloppy && names(sloppy(1, 2)), '0,1,length,callee');
+  // A key that is a data property, an accessor and data again, in objects that came the same way
+  const get = { get() { return 'V'; }, configurable: true };
+  for (let i = 0; i < 3; i++) {
+    const o = { v: 1 }, q = Object.defineProperty({ v: 1 }, 'g', { get() { return 5; }, configurable: true });
+    Object.defineProperty(o, 'v', get);
+    o.g = 8;
+    for (let k = 0; k < 2; k++) { delete o.v; o.v = 12; }
+    is('data', o.v + names(o), '12g,v');
+    Object.defineProperty(o, 'v', get);
+    Object.defineProperty(q, 'g', { value: 8, configurable: true, writable: true, enumerable: true });
+    delete q.v;
+    q.v = 12;
+    is('changed', [o.v, o.g, q.v, q.g, names(o), names(q), JSON.stringify(q)].join(), 'V,8,12,8,g,v,g,v,{"g":8,"v":12}');
+  }
+  function many(n) {
+    for (let i = 0; i < n; i++) {
+      esc = strict(i); esc = strict(i, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13); esc = def(i);
+      esc = Object.defineProperty({ a: i }, 'g', get); esc = { a: i, get g() { return 1; }, b: 2 };
+      Object.defineProperty(esc, 'a', get); esc.c = 3; delete esc.g;
+    }
+  }
+  many(10);
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runSharedShapeRegressions(bool verifyIr) {
+  bool ok = runScriptRegressions("shared shape", {kSharedShapeScript}, verifyIr);
+  for (bool jit : {false, true}) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = jit;
+    ok &= evalRegression(rt, kSharedShapeScript, false);
+    size_t before = rt.shapes.size();
+    ok &= evalRegression(rt, "many(1000);", false);
+    if (rt.shapes.size() > before + 20) {
+      fprintf(stderr, "FAIL shared shapes (jit=%d): %zu more after 1000 rounds\n", jit, rt.shapes.size() - before);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -81486,7 +81608,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
