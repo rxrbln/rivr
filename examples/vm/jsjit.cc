@@ -477,7 +477,8 @@ struct JSTypedArray {
 };
 static_assert(std::is_standard_layout_v<JSTypedArray>, "JSTypedArray must be standard layout");
 
-struct JSBigInt {
+// alignas: a BigInt value keeps its address without the low bits, see fromBigIntPtr
+struct alignas(8) JSBigInt {
   uint32_t* limbs;
   u32 len;
   u32 neg;
@@ -485,8 +486,11 @@ struct JSBigInt {
   JSBigInt* nextFree;
 };
 static_assert(std::is_standard_layout_v<JSBigInt>, "JSBigInt must be standard layout");
-static inline JSVal fromBigIntPtr(JSBigInt* b) { return TAG_BIGINT_PREFIX | ((uintptr_t)b & BIGINT_PTR_MASK); }
-static inline JSBigInt* asBigIntPtr(JSVal v) { return (JSBigInt*)(uintptr_t)(v & BIGINT_PTR_MASK); }
+// 47 bits are left beside the tag, too few for an address of 48 bits: Linux on arm64 puts the heap above 2^47
+static constexpr unsigned BIGINT_PTR_SHIFT = 3;
+static_assert(alignof(JSBigInt) == (1u << BIGINT_PTR_SHIFT), "JSBigInt addresses must have BIGINT_PTR_SHIFT low zero bits");
+static inline JSVal fromBigIntPtr(JSBigInt* b) { return TAG_BIGINT_PREFIX | (((uint64_t)(uintptr_t)b >> BIGINT_PTR_SHIFT) & BIGINT_PTR_MASK); }
+static inline JSBigInt* asBigIntPtr(JSVal v) { return (JSBigInt*)(uintptr_t)((v & BIGINT_PTR_MASK) << BIGINT_PTR_SHIFT); }
 
 static constexpr u32 STR_INLINE_MAX = 23;
 static constexpr u32 SMALL_STR_CAP = 115;
