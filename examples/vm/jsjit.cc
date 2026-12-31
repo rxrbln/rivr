@@ -949,9 +949,47 @@ struct SwitchTable {
 };
 
 struct ReEngine;
+// Names of a source and what LazyScan knows of them at its current position
+struct LazyNames {
+  std::deque<std::string> names;
+  std::unordered_map<std::string_view, u32> ids;
+  std::vector<u32> declared;            // number of open scopes with the name
+  std::vector<u32> lexFunc, lexScope;   // function and scope of the innermost let, const or class
+  std::vector<u32> fnScope;             // last scope with a function of that name
+  std::vector<u8> freeUse;              // 1=used, 2=assigned
+  u32 serial = 0;
+  u32 id(const std::string& s) {
+    if (auto it = ids.find(s); it != ids.end())
+      return it->second;
+    u32 n = (u32)names.size();
+    names.push_back(s);
+    ids.emplace(names.back(), n);
+    declared.push_back(0);
+    lexFunc.push_back(0);
+    lexScope.push_back(0);
+    fnScope.push_back(0);
+    freeUse.push_back(0);
+    return n;
+  }
+};
+// A function body that was parsed for its errors and free names only, the first call compiles it
+struct LazyBody {
+  struct FreeName {
+    u32 id : 31;
+    u32 assigned : 1;
+  };
+  u32 off = 0, end = 0;
+  u32 line = 1, endLine = 1;
+  size_t lineStart = 0, endLineStart = 0;
+  bool strict = false;      // has the directive
+  bool strictKeep = false;  // to compile at once in strict code, which has an error there
+  std::shared_ptr<LazyNames> names;
+  std::vector<FreeName> freeNames;
+  std::vector<std::shared_ptr<const LazyBody>> inner;
+};
 struct LazyFuncInfo {
   std::shared_ptr<const std::string> srcBuf;
-  u32 bodyOff = 0, bodyLen = 0;
+  std::shared_ptr<const LazyBody> body;
   std::vector<std::string> paramNames;
   std::vector<std::string> upvalNames;
   std::vector<u8> upvalIsConst;
@@ -1043,6 +1081,24 @@ struct JSProto {
     loops.shrink_to_fit();
     switches.shrink_to_fit();
     evalSites.shrink_to_fit();
+  }
+  // Undoes a compilation that ended early, the captured variables stay
+  void resetCode() {
+    nlocals = 0;
+    code.clear();
+    nums.clear();
+    vals.clear();
+    objLits.clear();
+    objLitShapes.clear();
+    regexLits.clear();
+    subProtos.clear();
+    propICs.clear();
+    elemICs.clear();
+    callICs.clear();
+    loops.clear();
+    switches.clear();
+    evalSites.clear();
+    mappedArgSlots.clear();
   }
   JitEntryFn jitEntry = nullptr;
   JitGenFn jitGen = nullptr;
@@ -2868,6 +2924,7 @@ struct JSRuntime {
   bool inNewErr = false, inPrepStack = false, inUncaughtPrint = false;  // against recursion while an error is created or shown
   std::string currentDir = ".";
   std::string currentParseFile;
+  size_t lazyMinSource = 4096;  // functions of a source of this size are compiled at their first call
   JSVal alsContext = JS_UNDEF;
   Tier1State* tier1 = nullptr;
 
@@ -38139,8 +38196,8 @@ static constexpr int
 
 struct Lexer {
   std::string_view src;
-  size_t pos = 0, tokStart = 0, prevEnd = 0, lineStart = 0;
-  u32 line = 1, tokLine = 1, tokCol = 1;
+  size_t pos = 0, tokStart = 0, prevEnd = 0, lineStart = 0, prevLineStart = 0;
+  u32 line = 1, tokLine = 1, tokCol = 1, prevLine = 1;
   int kind = T_EOF;
   bool hadNewline = false, allowRegex = true;
   std::string text, rawText, flagsStr;
@@ -38161,6 +38218,8 @@ struct Lexer {
         pos++;
     next();
   }
+  // Starts within a source
+  Lexer(std::string_view s, size_t pos_, u32 line_, size_t lineStart_) : src(s), pos(pos_), lineStart(lineStart_), line(line_) { next(); }
   static bool canStartRegexAfter(int k) {
     return !(k == T_ID || k == T_PRIV_ID || k == T_NUM || k == T_BIGINT || k == T_STR || k == T_REGEX ||
              k == T_TRUE || k == T_FALSE || k == T_NULL || k == T_UNDEF || k == T_THIS ||
@@ -38404,6 +38463,8 @@ struct Lexer {
 
   int next() {
     prevEnd = pos;
+    prevLine = line;
+    prevLineStart = lineStart;
     hadNewline = false;
     const char* data = src.data();
     const size_t sz = src.size();
@@ -38852,8 +38913,7 @@ struct AstExtra {
   u32 nameOff = 0;   // see JSProto
   std::shared_ptr<const std::string> srcBuf;
   u32 srcOff = 0, srcLen = 0;
-  u32 lazyBodyOff = 0, lazyBodyLen = 0;
-  u8 lazyFlags = 0;  // 1=eval, 2=args, 4=nt, 8=strict, 16=this
+  std::shared_ptr<const LazyBody> lazy;  // instead of the body
   std::vector<std::string> strList, rawList;
   std::vector<Param> params;
   std::vector<ObjProp> props;
@@ -38890,6 +38950,7 @@ struct Ast {
   const std::vector<VarItem>& vars() const { return ext ? ext->vars : kEmptyAstVars; }
   const std::vector<MethodDef>& methods() const { return ext ? ext->methods : kEmptyAstMethods; }
   const std::vector<ImportSpec>& imports() const { return ext ? ext->imports : kEmptyAstImports; }
+  const LazyBody* lazy() const { return ext ? ext->lazy.get() : nullptr; }
 };
 
 struct Parser {
@@ -38901,7 +38962,11 @@ struct Parser {
   std::deque<Ast> pool;
   std::deque<AstExtra> extraPool;
   std::shared_ptr<const std::string> sharedSrc;
-  u32 srcBaseOff = 0;
+  size_t lazyMinSource = 4096;
+  std::shared_ptr<LazyNames> lazyNames;
+  std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
+  std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
+  bool keepBody = false;                                               // (function, it is probably called at once
   AstExtra& extOf(Ast* n) {
     if (!n->ext) {
       extraPool.emplace_back();
@@ -38915,7 +38980,7 @@ struct Parser {
         sharedSrc = std::make_shared<const std::string>(lex.src);
       AstExtra& ex = extOf(fn);
       ex.srcBuf = sharedSrc;
-      ex.srcOff = srcBaseOff + (u32)st;
+      ex.srcOff = (u32)st;
       ex.srcLen = (u32)(en - st);
     }
   }
@@ -38931,7 +38996,17 @@ struct Parser {
   };
   bool allowAwait() const { return inAsync || fnDepth == 0; }
 
-  explicit Parser(std::string_view src, JSRuntime* r = nullptr) : lex(src), rt(r) {}
+  explicit Parser(std::string_view src, JSRuntime* r = nullptr) : lex(src), rt(r) {
+    if (r)
+      lazyMinSource = r->lazyMinSource;
+  }
+  // For the body of a function that was skipped, with known ends of the functions in it
+  Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
+      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart), rt(r), fnDepth(1), sharedSrc(buf),
+        lazyMinSource(0), lazyNames(b.names) {
+    for (const auto& i : b.inner)
+      lazyKnown.emplace(i->off, i);
+  }
   Ast* mk(AstKind k) {
     pool.emplace_back();
     Ast* n = &pool.back();
@@ -39105,288 +39180,53 @@ struct Parser {
         nameAnon(m.fn, name);
   }
 
-  // Fast balanced-token pre-parser for lazy function bodies (V8 PreParser style).
-  // Returns true and advances lex past '}' if the body can be lazily compiled on first call;
-  // returns false if the body contains eval/super/#priv/\u-escaped ident or reaches EOF early.
-  bool skipFuncBody(u32& outOff, u32& outLen, u8& outFlags) {
-    if (lex.kind != '{')
-      return false;
-    const char* data = lex.src.data();
-    const size_t sz = lex.src.size();
-    size_t startOff = lex.tokStart;
-    size_t p = lex.pos;
-    u32 curLine = lex.line;
-    size_t curLineStart = lex.lineStart;
-    int braceDepth = 1;
-    bool allowRegex = true;
-    bool firstStmt = true;
-    outFlags = 0;
-    std::vector<int> tplBraces;
-
-    auto scanTplTail = [&]() -> bool {
-      while (p < sz) {
-        char ch = data[p++];
-        if (ch == '\\') {
-          if (p < sz) {
-            if (data[p] == '\n') {
-              curLine++;
-              curLineStart = p + 1;
-            } else if (data[p] == '\r') {
-              if (p + 1 < sz && data[p + 1] == '\n')
-                p++;
-              curLine++;
-              curLineStart = p + 1;
-            }
-            p++;
-          }
-          continue;
-        }
-        if (ch == '`') {
-          allowRegex = false;
-          return true;
-        }
-        if (ch == '$' && p < sz && data[p] == '{') {
-          p++;
-          tplBraces.push_back(braceDepth);
-          braceDepth++;
-          allowRegex = true;
-          return true;
-        }
-        if (ch == '\n') {
-          curLine++;
-          curLineStart = p;
-        } else if (ch == '\r') {
-          if (p < sz && data[p] == '\n')
-            p++;
-          curLine++;
-          curLineStart = p;
-        }
-      }
-      return false;
-    };
-
-    while (p < sz) {
-      unsigned char uc = (unsigned char)data[p];
-      if (uc == ' ' || uc == '\t' || uc == '\v' || uc == '\f') {
-        p++;
-        continue;
-      }
-      if (uc == '\n') {
-        p++;
-        curLine++;
-        curLineStart = p;
-        continue;
-      }
-      if (uc == '\r') {
-        p++;
-        if (p < sz && data[p] == '\n')
-          p++;
-        curLine++;
-        curLineStart = p;
-        continue;
-      }
-      if (uc == '/' && p + 1 < sz && data[p + 1] == '/') {
-        p += 2;
-        while (p < sz && data[p] != '\n' && data[p] != '\r')
-          p++;
-        continue;
-      }
-      if (uc == '/' && p + 1 < sz && data[p + 1] == '*') {
-        p += 2;
-        while (p + 1 < sz && !(data[p] == '*' && data[p + 1] == '/')) {
-          if (data[p] == '\n') {
-            p++;
-            curLine++;
-            curLineStart = p;
-          } else if (data[p] == '\r') {
-            p++;
-            if (p < sz && data[p] == '\n')
-              p++;
-            curLine++;
-            curLineStart = p;
-          } else {
-            p++;
-          }
-        }
-        if (p + 1 >= sz)
-          return false;
-        p += 2;
-        continue;
-      }
-      if (uc == '"' || uc == '\'') {
-        size_t qStart = p++;
-        bool hasEsc = false;
-        while (p < sz && data[p] != (char)uc) {
-          if (data[p] == '\\') {
-            hasEsc = true;
-            p++;
-            if (p < sz) {
-              if (data[p] == '\n') {
-                curLine++;
-                curLineStart = p + 1;
-              } else if (data[p] == '\r') {
-                if (p + 1 < sz && data[p + 1] == '\n')
-                  p++;
-                curLine++;
-                curLineStart = p + 1;
-              }
-              p++;
-            }
-          } else if (data[p] == '\n' || data[p] == '\r') {
-            return false;
-          } else {
-            p++;
-          }
-        }
-        if (p >= sz)
-          return false;
-        size_t qEnd = p++;
-        if (firstStmt && braceDepth == 1 && !hasEsc && qEnd - qStart - 1 == 10 &&
-            std::memcmp(data + qStart + 1, "use strict", 10) == 0) {
-          size_t q2 = p;
-          while (q2 < sz && (data[q2] == ' ' || data[q2] == '\t'))
-            q2++;
-          if (q2 < sz && (data[q2] == ';' || data[q2] == '\n' || data[q2] == '\r' || data[q2] == '}'))
-            outFlags |= 8u;
-        }
-        firstStmt = false;
-        allowRegex = false;
-        continue;
-      }
-      firstStmt = false;
-      if (uc == '`') {
-        p++;
-        if (!scanTplTail())
-          return false;
-        continue;
-      }
-      if (uc == '/' && allowRegex) {
-        p++;
-        bool inCls = false;
-        while (p < sz) {
-          char ch = data[p++];
-          if (ch == '\\' && p < sz) {
-            if (data[p] == '\n' || data[p] == '\r')
-              return false;
-            p++;
-            continue;
-          }
-          if (ch == '\n' || ch == '\r')
-            return false;
-          if (ch == '[')
-            inCls = true;
-          else if (ch == ']')
-            inCls = false;
-          else if (ch == '/' && !inCls)
-            break;
-        }
-        while (p < sz && ((data[p] >= 'a' && data[p] <= 'z') || (data[p] >= 'A' && data[p] <= 'Z')))
-          p++;
-        allowRegex = false;
-        continue;
-      }
-      if (Lexer::id0Ascii(uc)) {
-        size_t s = p++;
-        while (p < sz && Lexer::id1Ascii((unsigned char)data[p]))
-          p++;
-        if (p < sz && (data[p] == '\\' || (unsigned char)data[p] >= 0x80))
-          return false;
-        size_t len = p - s;
-        int kw = Lexer::matchKeyword(data + s, len);
-        if (kw == T_SUPER)
-          return false;
-        if (kw == T_THIS)
-          outFlags |= 16u;
-        else if (kw == T_ID) {
-          if (len == 4 && std::memcmp(data + s, "eval", 4) == 0)
-            return false;
-          if (len == 9 && std::memcmp(data + s, "arguments", 9) == 0)
-            outFlags |= 2u;
-          else if (len == 6 && std::memcmp(data + s, "target", 6) == 0)
-            outFlags |= 4u;
-        }
-        allowRegex = Lexer::canStartRegexAfter(kw);
-        continue;
-      }
-      if (uc >= 0x80) {
-        if (uc == 0xe2 && p + 2 < sz && (unsigned char)data[p + 1] == 0x80 &&
-            ((unsigned char)data[p + 2] == 0xa8 || (unsigned char)data[p + 2] == 0xa9)) {
-          p += 3;
-          curLine++;
-          curLineStart = p;
-          continue;
-        }
-        p++;
-        while (p < sz && Lexer::id1(data[p]))
-          p++;
-        allowRegex = false;
-        continue;
-      }
-      if (uc == '\\' && p + 1 < sz && data[p + 1] == 'u')
-        return false;
-      if (uc == '#' && p + 1 < sz && Lexer::id0(data[p + 1]))
-        return false;
-      if (uc >= '0' && uc <= '9') {
-        p++;
-        while (p < sz) {
-          char ch = data[p];
-          if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '.')
-            p++;
-          else if ((ch == '+' || ch == '-') && (data[p - 1] == 'e' || data[p - 1] == 'E'))
-            p++;
-          else
-            break;
-        }
-        allowRegex = false;
-        continue;
-      }
-      if (uc == '{') {
-        p++;
-        braceDepth++;
-        allowRegex = true;
-        continue;
-      }
-      if (uc == '}') {
-        p++;
-        braceDepth--;
-        if (!tplBraces.empty() && braceDepth == tplBraces.back()) {
-          tplBraces.pop_back();
-          if (!scanTplTail())
-            return false;
-          continue;
-        }
-        if (braceDepth == 0) {
-          outOff = (u32)startOff;
-          outLen = (u32)(p - startOff);
-          lex.pos = p;
-          lex.line = curLine;
-          lex.lineStart = curLineStart;
-          lex.prevEnd = p;
-          lex.allowRegex = false;
-          lex.next();
-          return true;
-        }
-        allowRegex = false;
-        continue;
-      }
-      if (uc == ')' || uc == ']') {
-        p++;
-        allowRegex = false;
-        continue;
-      }
-      if ((uc == '+' && p + 1 < sz && data[p + 1] == '+') || (uc == '-' && p + 1 < sz && data[p + 1] == '-')) {
-        p += 2;
-        allowRegex = false;
-        continue;
-      }
-      p++;
-      allowRegex = true;
-    }
-    return false;
+  void skipKnownBody(Ast* fn, const std::shared_ptr<const LazyBody>& b) {
+    extOf(fn).lazy = b;
+    lazyInner.push_back(b);
+    lex.pos = b->end;
+    lex.line = b->endLine;
+    lex.lineStart = b->endLineStart;
+    lex.allowRegex = false;
+    lex.kind = '}';
+    lex.next();
   }
+  // Parses a body and drops the tree again, unless the compiler has to see it at once, see LazyScan
+  void parseLazyBody(Ast* fn) {
+    u32 off = (u32)lex.tokStart, line = lex.tokLine;
+    size_t lineStart = lex.lineStart;
+    if (auto it = lazyKnown.find(off); it != lazyKnown.end()) {
+      auto b = it->second;
+      skipKnownBody(fn, b);
+      return;
+    }
+    const size_t poolSz = pool.size(), extSz = extraPool.size(), innerSz = lazyInner.size();
+    fn->a = parseBlock();
+    auto b = std::make_shared<LazyBody>();
+    if (!lazyNames)
+      lazyNames = std::make_shared<LazyNames>();
+    b->names = lazyNames;
+    if (!scanLazyBody(fn, *b))
+      return;
+    fn->a = nullptr;
+    pool.resize(poolSz);
+    extraPool.resize(extSz);
+    b->off = off;
+    b->line = line;
+    b->lineStart = lineStart;
+    b->end = (u32)lex.prevEnd;
+    b->endLine = lex.prevLine;
+    b->endLineStart = lex.prevLineStart;
+    b->inner.assign(std::make_move_iterator(lazyInner.begin() + (ptrdiff_t)innerSz), std::make_move_iterator(lazyInner.end()));
+    lazyInner.resize(innerSz);
+    lazyInner.push_back(b);
+    lazyKnown.emplace(off, b);
+    extOf(fn).lazy = std::move(b);
+  }
+  static bool scanLazyBody(const Ast* fn, LazyBody& b);
 
   [[gnu::noinline, gnu::cold]] Ast* parseFunc(bool needName, bool isAsync = false, size_t srcStart = SIZE_MAX, u32 sln = 0, u32 scol = 0) {
     Ast* fn = mk(AstKind::Func);
+    const bool keep = std::exchange(keepBody, false);
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     fn->startLine = sln ? sln : lex.tokLine;
     fn->startCol = scol ? scol : lex.tokCol;
@@ -39415,31 +39255,11 @@ struct Parser {
         simpleParams = false;
         break;
       }
-    bool didLazy = false;
-    // Off until the scanner knows all of the syntax: it lost names behind `...` and ended bodies within a RegExp
-    static constexpr bool kSkipBodies = false;
-    if (kSkipBodies && simpleParams && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= 4096u) {
-      Lexer savedLex = lex;
-      u32 bOff = 0, bLen = 0;
-      u8 lFlags = 0;
-      if (skipFuncBody(bOff, bLen, lFlags)) {
-        size_t en = lex.prevEnd;
-        setFuncSource(fn, st, en);
-        AstExtra& ex = extOf(fn);
-        ex.lazyBodyOff = srcBaseOff + bOff;
-        ex.lazyBodyLen = bLen;
-        ex.lazyFlags = lFlags;
-        fn->a = nullptr;
-        didLazy = true;
-      } else {
-        lex = savedLex;
-      }
-    }
-    if (!didLazy) {
+    if (simpleParams && !keep && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= lazyMinSource)
+      parseLazyBody(fn);
+    else
       fn->a = parseBlock();
-      size_t en = lex.prevEnd;
-      setFuncSource(fn, st, en);
-    }
+    setFuncSource(fn, st, lex.prevEnd);
     fnDepth--;
     inAsync = prevA;
     inGen = prevG;
@@ -40758,6 +40578,7 @@ struct Parser {
       return n;
     }
     if (match('(')) {
+      keepBody = lex.kind == T_FN;
       Ast* e = parseExpr();
       expect(')');
       if (e->kind == AstKind::Logical)
@@ -41171,14 +40992,6 @@ struct Compiler {
     };
     if (n->kind == AstKind::Func) {
       fl |= SF_FUNC;
-      if (!n->a && n->ext && n->ext->lazyBodyLen > 0) {
-        u8 lf = n->ext->lazyFlags;
-        fl |= (lf & SF_EVAL);
-        if (n->flag)
-          fl |= (lf & (SF_ARGS | SF_NT));
-        n->scanFlags = fl | SF_SCANNED;
-        return fl;
-      }
       bool stopLex = !n->flag;
       for (const auto& par : n->params()) {
         merge(par.pat, stopLex);
@@ -41228,140 +41041,6 @@ struct Compiler {
     return (precomputeAstFlags(const_cast<Ast*>(n), depth) & SF_EVAL) != 0;
   }
 
-  // Fast byte-level identifier scanner for lazily pre-parsed function bodies.
-  template <class Fn>
-  static void scanLazyBodyIdents(std::string_view body, Fn&& cb) {
-    const char* data = body.data();
-    const size_t sz = body.size();
-    size_t p = 0;
-    bool allowRegex = true;
-    char prevSig = '{';
-    bool prevIncDec = false;
-    while (p < sz) {
-      unsigned char uc = (unsigned char)data[p];
-      if (uc <= ' ') {
-        p++;
-        continue;
-      }
-      if (uc == '/' && p + 1 < sz && data[p + 1] == '/') {
-        p += 2;
-        while (p < sz && data[p] != '\n' && data[p] != '\r')
-          p++;
-        continue;
-      }
-      if (uc == '/' && p + 1 < sz && data[p + 1] == '*') {
-        p += 2;
-        while (p + 1 < sz && !(data[p] == '*' && data[p + 1] == '/'))
-          p++;
-        p = std::min(sz, p + 2);
-        continue;
-      }
-      if (uc == '"' || uc == '\'') {
-        p++;
-        while (p < sz && data[p] != (char)uc) {
-          if (data[p] == '\\' && p + 1 < sz)
-            p += 2;
-          else
-            p++;
-        }
-        if (p < sz)
-          p++;
-        allowRegex = false;
-        prevSig = '"';
-        prevIncDec = false;
-        continue;
-      }
-      if (uc == '`') {
-        p++;
-        while (p < sz) {
-          char ch = data[p++];
-          if (ch == '\\' && p < sz) {
-            p++;
-            continue;
-          }
-          if (ch == '`' || (ch == '$' && p < sz && data[p] == '{')) {
-            if (ch == '$')
-              p++;
-            break;
-          }
-        }
-        allowRegex = true;
-        prevSig = '`';
-        prevIncDec = false;
-        continue;
-      }
-      if (uc == '/' && allowRegex) {
-        p++;
-        bool inCls = false;
-        while (p < sz) {
-          char ch = data[p++];
-          if (ch == '\\' && p < sz) {
-            p++;
-            continue;
-          }
-          if (ch == '[')
-            inCls = true;
-          else if (ch == ']')
-            inCls = false;
-          else if (ch == '/' && !inCls)
-            break;
-        }
-        while (p < sz && ((data[p] >= 'a' && data[p] <= 'z') || (data[p] >= 'A' && data[p] <= 'Z')))
-          p++;
-        allowRegex = false;
-        prevSig = '/';
-        prevIncDec = false;
-        continue;
-      }
-      if (Lexer::id0Ascii(uc)) {
-        size_t s = p++;
-        while (p < sz && Lexer::id1Ascii((unsigned char)data[p]))
-          p++;
-        size_t len = p - s;
-        int kw = Lexer::matchKeyword(data + s, len);
-        if (kw == T_ID && prevSig != '.') {
-          size_t q = p;
-          while (q < sz && (unsigned char)data[q] <= ' ')
-            q++;
-          bool mut = prevIncDec;
-          if (!mut && q < sz) {
-            char nc = data[q];
-            char nc2 = q + 1 < sz ? data[q + 1] : '\0';
-            if ((nc == '=' && nc2 != '=') || (nc == '+' && nc2 == '+') || (nc == '-' && nc2 == '-') ||
-                ((nc == '+' || nc == '-' || nc == '*' || nc == '/' || nc == '%' || nc == '&' || nc == '|' || nc == '^') && nc2 == '=') ||
-                ((nc == '<' || nc == '>' || nc == '&' || nc == '|' || nc == '?') && nc2 == nc))
-              mut = true;
-          }
-          cb(std::string_view(data + s, len), mut);
-        }
-        allowRegex = Lexer::canStartRegexAfter(kw);
-        prevSig = 'a';
-        prevIncDec = false;
-        continue;
-      }
-      if (uc >= '0' && uc <= '9') {
-        p++;
-        while (p < sz && (Lexer::id1Ascii((unsigned char)data[p]) || data[p] == '.'))
-          p++;
-        allowRegex = false;
-        prevSig = '0';
-        prevIncDec = false;
-        continue;
-      }
-      if ((uc == '+' && p + 1 < sz && data[p + 1] == '+') || (uc == '-' && p + 1 < sz && data[p + 1] == '-')) {
-        p += 2;
-        allowRegex = false;
-        prevSig = (char)uc;
-        prevIncDec = true;
-        continue;
-      }
-      allowRegex = (uc != ')' && uc != ']' && uc != '}');
-      prevSig = (char)uc;
-      prevIncDec = false;
-      p++;
-    }
-  }
-
   // Pre-scan AST inside a function to find names referenced by any nested function/arrow/class.
   static void collectRefs(const Ast* n, std::unordered_set<std::string_view>& refs, bool inInner, int depth = 0) {
     if (!n || depth > 4096)
@@ -41385,19 +41064,10 @@ struct Compiler {
         collectRefs(p.pat, refs, true, depth + 1);
         collectRefs(p.def, refs, true, depth + 1);
       }
-      if (!n->a && n->ext && n->ext->lazyBodyLen > 0 && n->ext->srcBuf) {
-        u8 lf = n->ext->lazyFlags;
-        if (lf & 16u)
-          refs.insert("<this>");
-        if (lf & 4u)
-          refs.insert("<new.target>");
-        if (lf & 2u)
-          refs.insert("arguments");
-        std::string_view body(n->ext->srcBuf->data() + n->ext->lazyBodyOff, n->ext->lazyBodyLen);
-        scanLazyBodyIdents(body, [&](std::string_view id, bool) { refs.insert(id); });
-      } else {
-        collectRefs(n->a, refs, true, depth + 1);
-      }
+      if (const LazyBody* b = n->lazy())
+        for (LazyBody::FreeName f : b->freeNames)
+          refs.insert(b->names->names[f.id]);
+      collectRefs(n->a, refs, true, depth + 1);
       return;
     }
     if (n->kind == AstKind::Class) {
@@ -42390,16 +42060,15 @@ struct Compiler {
                                                         JSProto* reuseProto = nullptr,
                                                         const LazyFuncInfo* lazyInfo = nullptr) {
     // Handle lazily pre-parsed function bodies: defer AST & bytecode compilation until first call!
-    if (!reuseProto && !fnAst->a && fnAst->ext && fnAst->ext->lazyBodyLen > 0 && fnAst->ext->srcBuf) {
+    if (const LazyBody* lb = fnAst->lazy(); lb && !fnAst->a) {
+      bool outerStrict = (fc && fc->proto && fc->proto->isStrict) || !classScopes.empty();
       bool mustEager = isIife || isCtor || isDerivedCtor || !classScopes.empty() ||
                        !baseFieldsInitVar.empty() || !derivedFieldsInitVar.empty() ||
-                       (fc && (fc->boxAllLocals || !fc->withSlots.empty() || !fc->liveImports.empty() ||
-                               (fc->isGlobal && !fc->scopes.empty())));
+                       (fc && (fc->boxAllLocals || !fc->withSlots.empty() || importSeq != 0 ||
+                               (fc->isGlobal && !fc->scopes.empty()))) ||
+                       (lb->strictKeep && outerStrict);
       if (mustEager) {
-        std::string_view bsrc(fnAst->ext->srcBuf->data() + fnAst->ext->lazyBodyOff, fnAst->ext->lazyBodyLen);
-        Parser lp(bsrc, &rt);
-        lp.sharedSrc = fnAst->ext->srcBuf;
-        lp.srcBaseOff = fnAst->ext->lazyBodyOff;
+        Parser lp(fnAst->ext->srcBuf, *lb, &rt);
         Ast* bodyBlk = lp.parseBlock();
         Ast syn = *fnAst;
         syn.a = bodyBlk;
@@ -42417,7 +42086,7 @@ struct Compiler {
       p->startCol = fnAst->startCol;
       p->isArrow = fnAst->flag;
       p->isMethod = fnAst->flag2;
-      bool hasDirective = (fnAst->ext->lazyFlags & 8u) != 0;
+      bool hasDirective = lb->strict;
       p->isStrict = (fc && fc->proto && fc->proto->isStrict) || hasDirective;
       bool hasNonSimpleParams = false;
       u32 nfixed = 0;
@@ -42437,8 +42106,7 @@ struct Compiler {
         rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
       auto li = std::make_unique<LazyFuncInfo>();
       li->srcBuf = fnAst->ext->srcBuf;
-      li->bodyOff = fnAst->ext->lazyBodyOff;
-      li->bodyLen = fnAst->ext->lazyBodyLen;
+      li->body = fnAst->ext->lazy;
       li->hasRest = p->hasRest;
       li->isStrict = p->isStrict;
       li->paramNames.reserve(fnAst->params().size());
@@ -42555,16 +42223,16 @@ struct Compiler {
               }
             }
           };
-          u8 lf = fnAst->ext->lazyFlags;
-          if (lf & 16u)
-            captureOuter("<this>", false);
-          if (lf & 4u)
-            captureOuter("<new.target>", false);
-          if (lf & 2u)
-            captureOuter("arguments", false);
-          std::string_view body(li->srcBuf->data() + li->bodyOff, li->bodyLen);
-          scanLazyBodyIdents(body, captureOuter);
+          for (LazyBody::FreeName f : lb->freeNames)
+            captureOuter(lb->names->names[f.id], f.assigned != 0);
         }
+      }
+      for (LazyBody::FreeName f : lb->freeNames) {
+        const std::string& nm = lb->names->names[f.id];
+        if (!f.assigned || std::find(li->upvalNames.begin(), li->upvalNames.end(), nm) != li->upvalNames.end())
+          continue;
+        if (u32 gid = rt.internGlobal(nm); gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid])
+          rt.globalMutInFn[gid] = 1;
       }
       p->lazy = std::move(li);
       p->isLazy = true;
@@ -47176,6 +46844,591 @@ JSVal JSRuntime::enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
   return pv;
 }
 
+// Finds the free names of a function body. `keep` asks for the tree: the compiler has to report an error in it
+// before the script runs, or eval code needs all variables
+struct LazyScan {
+  using C = Compiler;
+  static constexpr u32 kStrictOnly = 1u << 31;  // of lexFunc: a conflict in strict code only
+  LazyNames& t;
+  bool keep = false, strictKeep = false;
+  bool strict = false, superOk = false;
+  std::vector<u32> freeIds;
+  struct Undo {
+    u32 id, lexFunc, lexScope;
+  };
+  std::vector<Undo> undo;
+  u32 fnSerial = 0, scopeSerial = 0;
+  struct Label {
+    const std::string* name;
+    bool loop;
+  };
+  struct Jumps {
+    std::vector<Label> labels;
+    u32 pending = 0;  // labels directly before the current statement
+    u32 loops = 0, switches = 0;
+  } jumps;
+  std::vector<std::unordered_set<std::string_view>> priv;
+  int depth = 0;
+
+  explicit LazyScan(LazyNames& names) : t(names) {}
+
+  struct Scope {
+    LazyScan& s;
+    size_t mark;
+    u32 outer;
+    explicit Scope(LazyScan& s_) : s(s_), mark(s_.undo.size()), outer(s_.scopeSerial) { s.scopeSerial = ++s.t.serial; }
+    ~Scope() {
+      for (; s.undo.size() > mark; s.undo.pop_back()) {
+        const Undo& u = s.undo.back();
+        s.t.declared[u.id]--;
+        s.t.lexFunc[u.id] = u.lexFunc;
+        s.t.lexScope[u.id] = u.lexScope;
+      }
+      s.scopeSerial = outer;
+    }
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+  };
+  // State that does not reach into a function
+  struct FuncState {
+    LazyScan& s;
+    u32 fnSerial;
+    bool strict, superOk;
+    Jumps jumps;
+    explicit FuncState(LazyScan& s_) : s(s_), fnSerial(s_.fnSerial), strict(s_.strict), superOk(s_.superOk), jumps(std::move(s_.jumps)) {
+      s.fnSerial = ++s.t.serial;
+      s.jumps = {};
+    }
+    ~FuncState() {
+      s.fnSerial = fnSerial;
+      s.strict = strict;
+      s.superOk = superOk;
+      s.jumps = std::move(jumps);
+    }
+    FuncState(const FuncState&) = delete;
+    FuncState& operator=(const FuncState&) = delete;
+  };
+
+  void strictError() { (strict ? keep : strictKeep) = true; }
+  void bindName(const std::string& nm) {
+    if (C::isStrictBadIdent(nm))
+      strictError();
+  }
+  void use(u32 id, bool assigned) {
+    if (t.declared[id])
+      return;
+    if (!t.freeUse[id])
+      freeIds.push_back(id);
+    t.freeUse[id] |= assigned ? 3 : 1;
+  }
+  void declare(u32 id) {
+    undo.push_back({id, t.lexFunc[id], t.lexScope[id]});
+    t.declared[id]++;
+  }
+  void declareLexical(const std::string& nm) {
+    if (nm.empty())
+      return;
+    bindName(nm);
+    u32 id = t.id(nm);
+    if (t.lexScope[id] == scopeSerial)
+      keep = true;
+    declare(id);
+    t.lexFunc[id] = fnSerial;
+    t.lexScope[id] = scopeSerial;
+  }
+  void varName(const std::string& nm) {
+    if (nm.empty())
+      return;
+    bindName(nm);
+    u32 lf = t.lexFunc[t.id(nm)];
+    if (lf == fnSerial)
+      keep = true;
+    else if (lf == (fnSerial | kStrictOnly))
+      strictError();
+  }
+  void assignName(const std::string& nm) {
+    if (nm.empty())
+      return;
+    bindName(nm);
+    use(t.id(nm), true);
+  }
+  void hoistVars(const Ast* body) {
+    std::vector<std::string> vars;
+    C::hoistVarDecls(body, vars, 0, true);
+    for (const auto& v : vars)
+      if (!v.empty())
+        declare(t.id(v));
+  }
+
+  // Binding pattern (decl is its keyword) or target of an assignment (0)
+  void pattern(const Ast* p, int decl) {
+    if (!p || keep)
+      return;
+    switch (p->kind) {
+    case AstKind::Ident:
+      if (!decl)
+        assignName(p->str);
+      else if (decl == T_VAR)
+        varName(p->str);
+      return;
+    case AstKind::AssignPat:
+    case AstKind::Assign:
+      if (p->kind == AstKind::Assign && (decl || p->op != '='))
+        break;
+      pattern(p->a, decl);
+      visit(p->b);
+      return;
+    case AstKind::Member:
+    case AstKind::Index:
+      if (decl)
+        break;
+      visit(p);
+      return;
+    case AstKind::ArrPat:
+    case AstKind::ArrLit:
+      if (p->kind == AstKind::ArrLit && p->flag)
+        break;
+      for (size_t i = 0; i < p->list.size(); i++) {
+        const Ast* el = p->list[i];
+        bool rest = el && (el->kind == AstKind::RestPat || el->kind == AstKind::Spread);
+        if (rest && i + 1 < p->list.size())
+          keep = true;
+        pattern(rest ? el->a : el, decl);
+      }
+      return;
+    case AstKind::ObjPat:
+    case AstKind::ObjLit:
+      if (p->kind == AstKind::ObjLit && p->flag)
+        break;
+      for (size_t i = 0; i < p->props().size(); i++) {
+        const ObjProp& pr = p->props()[i];
+        if (pr.accKind || pr.isMethod || (pr.isSpread && (i + 1 < p->props().size() || !pr.val ||
+                                                          (pr.val->kind != AstKind::Ident && pr.val->kind != AstKind::Member && pr.val->kind != AstKind::Index))))
+          keep = true;
+        visit(pr.keyExpr);
+        pattern(pr.val, decl);
+      }
+      return;
+    default: break;
+    }
+    keep = true;
+  }
+
+  void func(const Ast* f, bool method) {
+    if (const LazyBody* b = f->lazy(); b && !f->a) {
+      if (b->strictKeep)
+        strictError();
+      if (!method)
+        bindName(f->str);
+      for (LazyBody::FreeName n : b->freeNames)
+        use(n.id, n.assigned != 0);
+      return;
+    }
+    FuncState state(*this);
+    bool arrow = f->flag, directive = C::hasUseStrictDirective(f->a), simple = true;
+    strict |= directive;
+    if (!arrow)
+      superOk = method;
+    if (!method && !arrow)
+      bindName(f->str);
+    for (const auto& par : f->params())
+      if (par.pat || par.def || par.isRest) {
+        simple = false;
+        if (par.def && (f->isAsync || f->isGen))
+          keep = true;
+      }
+    if (directive && !simple)
+      keep = true;
+    Scope outer(*this);
+    if (!arrow)
+      declare(t.id(kArguments));
+    std::vector<u32> params;
+    {
+      auto add = [&](const std::string& nm) {
+        if (nm.empty())
+          return;
+        bindName(nm);
+        u32 id = t.id(nm);
+        if (t.fnScope[id] == scopeSerial) {
+          if (arrow || !simple)
+            keep = true;
+          else
+            strictError();
+        }
+        t.fnScope[id] = scopeSerial;
+        params.push_back(id);
+        declare(id);
+      };
+      for (const auto& par : f->params())
+        if (par.pat)
+          C::forEachPatName(par.pat, add);
+        else
+          add(par.name);
+    }
+    for (const auto& par : f->params()) {
+      pattern(par.pat, T_LET);
+      visit(par.def);
+    }
+    Scope body(*this);
+    hoistVars(f->a);
+    block(f->a ? f->a->list : std::vector<Ast*>{}, &params, true);
+  }
+
+  // Functions of a block are visible in it only, the assignment to the variable around it counts as a use
+  void block(const std::vector<Ast*>& list, const std::vector<u32>* noLexical = nullptr, bool top = false) {
+    if (!top)
+      for (const Ast* s : list)
+        if (s && s->kind == AstKind::Func)
+          use(t.id(s->str), true);
+    Scope sc(*this);
+    bool lexical = false;
+    for (const Ast* s : list)
+      if (s && s->kind == AstKind::VarDecl && s->op != T_VAR) {
+        lexical = true;
+        for (const auto& v : s->vars())
+          if (v.pat)
+            C::forEachPatName(v.pat, [&](const std::string& nm) { declareLexical(nm); });
+          else
+            declareLexical(v.name);
+      } else if (s && s->kind == AstKind::Class) {
+        lexical = true;
+        declareLexical(s->str);
+      }
+    if (lexical && noLexical)
+      for (u32 id : *noLexical)
+        if (t.lexScope[id] == scopeSerial)
+          keep = true;
+    for (const Ast* s : list)
+      if (s && s->kind == AstKind::Func) {
+        u32 id = t.id(s->str);
+        if (t.lexScope[id] == scopeSerial)
+          keep = true;
+        if (top)
+          continue;
+        if (t.fnScope[id] == scopeSerial)
+          strictError();
+        t.fnScope[id] = scopeSerial;
+        declare(id);
+        if (t.lexFunc[id] != fnSerial)
+          t.lexFunc[id] = fnSerial | kStrictOnly;
+      }
+    for (const Ast* s : list)
+      visit(s);
+  }
+
+  void classBody(const Ast* c) {
+    bool prevStrict = std::exchange(strict, true);
+    {
+      Scope sc(*this);
+      if (!c->str.empty()) {
+        bindName(c->str);
+        declare(t.id(c->str));
+      }
+      visit(c->a);
+      priv.emplace_back();
+      for (const auto& m : c->methods())
+        if (m.isPrivate)
+          priv.back().insert(m.name);
+      for (const auto& m : c->methods()) {
+        visit(m.keyExpr);
+        if (!m.fn)
+          continue;
+        if (m.elemKind == 0) {
+          func(m.fn, true);
+          continue;
+        }
+        FuncState state(*this);
+        superOk = true;
+        Scope in(*this);
+        if (m.elemKind == 2) {
+          hoistVars(m.fn);
+          block(m.fn->list, nullptr, true);
+        } else {
+          visit(m.fn);
+        }
+      }
+      priv.pop_back();
+    }
+    strict = prevStrict;
+  }
+
+  void privateName(const std::string& nm) {
+    for (const auto& names : priv)
+      if (names.count(nm))
+        return;
+    keep = true;
+  }
+
+  void loopBody(const Ast* s) {
+    for (size_t i = jumps.labels.size() - jumps.pending; i < jumps.labels.size(); i++)
+      jumps.labels[i].loop = true;
+    jumps.pending = 0;
+    jumps.loops++;
+    visit(s);
+    jumps.loops--;
+  }
+
+  void visit(const Ast* n) {
+    if (!n || keep)
+      return;
+    if (++depth > 1000)
+      keep = true;
+    else
+      node(n);
+    depth--;
+  }
+  void node(const Ast* n) {
+    u32 pending = 0;
+    if (n->kind == AstKind::Labeled || n->kind == AstKind::For || n->kind == AstKind::ForOf || n->kind == AstKind::ForIn ||
+        n->kind == AstKind::While || n->kind == AstKind::DoWhile)
+      pending = jumps.pending;
+    jumps.pending = 0;
+    switch (n->kind) {
+    case AstKind::Ident:
+      use(t.id(n->str), false);
+      return;
+    case AstKind::Func:
+      func(n, n->flag2);
+      return;
+    case AstKind::Class:
+      classBody(n);
+      return;
+    case AstKind::Block:
+      block(n->list);
+      return;
+    case AstKind::Super:
+      if (!superOk)
+        keep = true;
+      return;
+    case AstKind::PrivIdent:
+      keep = true;
+      return;
+    case AstKind::Import:
+    case AstKind::Export:
+      keep = true;
+      return;
+    case AstKind::Call:
+      if (n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
+        keep = true;
+      break;
+    case AstKind::Member:
+      if (n->flag2)
+        privateName(n->str);
+      break;
+    case AstKind::Binary: {
+      // Long sums lean to the left
+      const Ast* l = n;
+      for (; l && l->kind == AstKind::Binary; l = l->a) {
+        visit(l->b);
+        if (l->a && l->a->kind == AstKind::PrivIdent) {
+          privateName(l->a->str);
+          if (l->op != T_IN)
+            keep = true;
+          return;
+        }
+      }
+      visit(l);
+      return;
+    }
+    case AstKind::Assign:
+      if (n->op != '=' && n->a && n->a->kind != AstKind::Ident && n->a->kind != AstKind::Member && n->a->kind != AstKind::Index)
+        keep = true;
+      pattern(n->a, 0);
+      visit(n->b);
+      return;
+    case AstKind::Update:
+      if (n->a && n->a->kind != AstKind::Ident && n->a->kind != AstKind::Member && n->a->kind != AstKind::Index)
+        keep = true;
+      pattern(n->a, 0);
+      return;
+    case AstKind::Unary:
+      if (n->op == T_DELETE && n->a) {
+        if (n->a->kind == AstKind::Member && n->a->flag2)
+          keep = true;
+        if (n->a->kind == AstKind::Ident)
+          strictError();
+      }
+      break;
+    case AstKind::ObjLit: {
+      bool proto = false;
+      for (const auto& p : n->props()) {
+        if (p.val && p.val->kind == AstKind::AssignPat)
+          keep = true;
+        if (!p.keyExpr && !p.isSpread && p.accKind == 0 && !p.isMethod && !p.isShorthand && p.key == "__proto__" && std::exchange(proto, true))
+          keep = true;
+      }
+      break;
+    }
+    case AstKind::VarDecl:
+      for (const auto& v : n->vars()) {
+        if (v.pat)
+          pattern(v.pat, n->op);
+        else if (n->op == T_VAR)
+          varName(v.name);
+        visit(v.init);
+      }
+      return;
+    case AstKind::With:
+      strictError();
+      break;
+    case AstKind::If: {
+      const Ast* i = n;
+      for (; i && i->kind == AstKind::If; i = i->c) {
+        visit(i->a);
+        subStmt(i->b);
+      }
+      subStmt(i);
+      return;
+    }
+    case AstKind::Labeled: {
+      for (const Label& l : jumps.labels)
+        if (*l.name == n->str)
+          keep = true;
+      jumps.labels.push_back({&n->str, false});
+      jumps.pending = pending + 1;
+      subStmt(n->a);
+      jumps.labels.pop_back();
+      return;
+    }
+    case AstKind::While:
+    case AstKind::DoWhile:
+      visit(n->a);
+      jumps.pending = pending;
+      loopBody(n->b);
+      return;
+    case AstKind::For: {
+      Scope sc(*this);
+      if (n->a && n->a->kind == AstKind::VarDecl)
+        loopNames(n->a);
+      visit(n->a);
+      visit(n->b);
+      visit(n->c);
+      jumps.pending = pending;
+      loopBody(n->d);
+      return;
+    }
+    case AstKind::ForOf:
+    case AstKind::ForIn: {
+      if (n->d)
+        strictError();
+      visit(n->d);
+      visit(n->a);
+      Scope sc(*this);
+      if (n->op && n->op != T_VAR) {
+        if (n->c)
+          C::forEachPatName(n->c, [&](const std::string& nm) { declareLexical(nm); });
+        else
+          declareLexical(n->str);
+      } else if (!n->c) {
+        n->op ? varName(n->str) : assignName(n->str);
+      }
+      pattern(n->c, n->op);
+      jumps.pending = pending;
+      loopBody(n->b);
+      return;
+    }
+    case AstKind::Switch: {
+      visit(n->a);
+      std::vector<Ast*> all;
+      for (const Ast* c : n->list) {
+        visit(c->a);
+        all.insert(all.end(), c->list.begin(), c->list.end());
+      }
+      jumps.switches++;
+      block(all);
+      jumps.switches--;
+      return;
+    }
+    case AstKind::Break:
+    case AstKind::Continue: {
+      bool cont = n->kind == AstKind::Continue, found = false;
+      if (n->str.empty())
+        found = jumps.loops || (!cont && jumps.switches);
+      for (const Label& l : jumps.labels)
+        found |= *l.name == n->str && (l.loop || !cont);
+      if (!found)
+        keep = true;
+      return;
+    }
+    case AstKind::Try: {
+      visit(n->a);
+      if (n->b) {
+        Scope sc(*this);
+        std::vector<u32> names;
+        auto add = [&](const std::string& nm) {
+          bindName(nm);
+          u32 id = t.id(nm);
+          if (std::exchange(t.fnScope[id], scopeSerial) == scopeSerial)
+            keep = true;
+          names.push_back(id);
+          declare(id);
+        };
+        if (n->d) {
+          C::forEachPatName(n->d, add);
+          for (u32 id : names)
+            t.lexFunc[id] = fnSerial;
+          pattern(n->d, T_LET);
+        } else if (!n->str.empty()) {
+          add(n->str);
+        }
+        if (n->b->kind == AstKind::Block)
+          block(n->b->list, &names);
+        else
+          visit(n->b);
+      }
+      visit(n->c);
+      return;
+    }
+    default: break;
+    }
+    visit(n->a);
+    visit(n->b);
+    visit(n->c);
+    visit(n->d);
+    for (const Ast* ch : n->list)
+      visit(ch);
+    for (const auto& p : n->props()) {
+      visit(p.keyExpr);
+      if (p.val && p.val->kind == AstKind::Func && (p.accKind || p.isMethod))
+        func(p.val, true);
+      else
+        visit(p.val);
+    }
+  }
+  void loopNames(const Ast* d) {
+    if (d->op == T_VAR)
+      return;
+    for (const auto& v : d->vars())
+      if (v.pat)
+        C::forEachPatName(v.pat, [&](const std::string& nm) { declareLexical(nm); });
+      else
+        declareLexical(v.name);
+  }
+  // A single statement can be a function, too
+  void subStmt(const Ast* s) {
+    if (s && s->kind == AstKind::Func) {
+      use(t.id(s->str), true);
+      func(s, false);
+    } else {
+      visit(s);
+    }
+  }
+
+  static const std::string kArguments;
+};
+const std::string LazyScan::kArguments = "arguments";
+
+bool Parser::scanLazyBody(const Ast* fn, LazyBody& b) {
+  LazyScan s(*b.names);
+  s.func(fn, false);
+  b.strict = Compiler::hasUseStrictDirective(fn->a);
+  b.strictKeep = s.strictKeep;
+  b.freeNames.reserve(s.freeIds.size());
+  for (u32 id : s.freeIds)
+    b.freeNames.push_back({id, (std::exchange(b.names->freeUse[id], (u8)0) & 2u) ? 1u : 0u});
+  return !s.keep;
+}
+
 JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr) {
   double t0 = stats ? vmNowMs() : 0.0;
   Parser parser(src, this);
@@ -47515,12 +47768,18 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   if (!p || !p->isLazy || !p->lazy)
     return;
   double t0 = stats ? vmNowMs() : 0.0;
-  std::unique_ptr<LazyFuncInfo> li = std::move(p->lazy);
-  p->isLazy = false;
-  std::string_view bsrc(li->srcBuf->data() + li->bodyOff, li->bodyLen);
-  Parser parser(bsrc, this);
-  parser.sharedSrc = li->srcBuf;
-  parser.srcBaseOff = li->bodyOff;
+  LazyFuncInfo* li = p->lazy.get();
+  // A lack of stack is an error of this call only
+  std::string prevFile = std::exchange(currentParseFile, p->fileName);
+  ErrFrame ef;
+  pushErrFrame(ef);
+  if (setjmp(ef.env) != 0) {
+    errTop = ef.prev;
+    currentParseFile = std::move(prevFile);
+    p->resetCode();
+    throwVal(thrownVal);
+  }
+  Parser parser(li->srcBuf, *li->body, this);
   Ast* bodyBlk = parser.parseBlock();
   double t1 = stats ? vmNowMs() : 0.0;
   Ast* syn = parser.mk(AstKind::Func);
@@ -47539,7 +47798,11 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     pv.push_back(std::move(pr));
   }
   Compiler comp(*this);
-  comp.compileFuncBody(syn, false, {}, {}, false, false, p, li.get());
+  comp.compileFuncBody(syn, false, {}, {}, false, false, p, li);
+  errTop = ef.prev;
+  currentParseFile = std::move(prevFile);
+  p->isLazy = false;
+  p->lazy.reset();
   if (stats) {
     double t2 = vmNowMs();
     parseMs += t1 - t0;
@@ -47557,8 +47820,15 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
   if (callDepth >= 2048)
     throwRangeError("Maximum call stack size exceeded");
   JSProto* proto = cl->proto;
-  if (__builtin_expect(proto->isLazy, 0))
+  if (__builtin_expect(proto->isLazy, 0)) {
+    // The compiler allocates
+    JSVal lazyRoots[2] = {fromPtr(TAG_FUNC, cl), thisVal};
+    GcFrame gfLazy{gcTop, lazyRoots, 2};
+    GcFrame gfLazyArgs{&gfLazy, const_cast<JSVal*>(args), args ? argc : 0};
+    gcTop = &gfLazyArgs;
     materializeLazyProto(proto);
+    gcTop = gfLazy.prev;
+  }
   if (!proto->isStrict && !proto->isArrow && !isTag(thisVal, TAG_OBJ)) {
     proto->sawNonObjThis = true;
     if (!isObjectLike(thisVal))
@@ -75805,6 +76075,51 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
 )JS",
 };
 
+// Functions that are compiled at their first call. Direct eval, which keeps all functions around it, is not in the
+// second script
+static const char* const kLazyFuncScripts[] = {
+    R"JS(
+var bad = [];
+function T(name, f, want) { let got; try { got = f(); } catch (e) { got = String(e); } if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
+T("eval", function () { const e = 8, o = 5; function f(s) { return eval(s); } function g() { return function () { return (() => eval("e + o"))(); }; } return f("e") + g()(); }, "21");
+)JS",
+    R"JS(
+const outer = [3, 9, 4], o = 5, élan = 7, late = 5; let a = 1, b = 2;
+T("spread", function () { return Math.max(...outer) + [...outer].length + { ...outer }[1]; }, "21");
+T("template", function () { return `${a} don't` + late + `x${`y${a}'`}"` + o + `${{ q: a }.q}}'{` + o; }, "1 don't5xy1'\"51}'{5");
+T("RegExp after )", function () { if (a) /['"}]/.test(a); return o; }, "5");
+T("RegExp with }", function () { if (a) /}/.test(a); if (a) { } /}/.test(a); return o; }, "5");
+T("RegExp after }", function () { if (a) { } /['"{]/.test(a); return o; }, "5");
+T("name", function () { return élan + \u006f; }, "12");
+T("number", function () { return [0x1e+arguments.length, 0x1e+o, 1.+o, a?.5:o]; }, "30,35,6,0.5");
+T("comment", function () { let x = o; x
+--> it's {
+<!-- } it's
+/* ' } */ return x; /* { */ }, "5");
+T("assign", function () { function g() { return [a, b].join(); } function f(i) { [a, b] = [b, i]; ({ x: a } = { x: i }); for (b of [i, i + 1]); } for (let i = 0; i < 3000; i++) { f(i); if (g() !== i + "," + (i + 1)) return i; } a = 1; b = 2; return "ok"; }, "ok");
+T("own name", function () { let k = function me(n) { return n ? n * me(n - 1) : 1; }, h = function (n) { return n ? h(n - 1) + 1 : 0; }; const j = k; k = null; return j(5) + h(3); }, "123");
+T("block", function () { const l = []; for (let i = 0; i < 3; i++) { l.push(function () { return i++; }); } for (const x of [1, 2]) { let y = x * 2; l.push(function () { return x + y++; }); } return l.map(function (f) { return f() + "" + f(); }).join(); }, "01,12,23,34,67");
+T("shadow", function () { const v = 1; function p(v) { return v; } function q() { let v = 3; return v; } function r() { { let v = 4; } return v; } function s() { try { throw 5; } catch (v) { return v; } } function t() { return u; var u; } var u = 6; return [p(2), q(), r(), s(), t()].join(); }, "2,3,1,5,");
+T("TDZ", function () { const f = function () { return z; }; let r; try { f(); } catch (e) { r = e.name; } let z = 3; return r + f(); }, "ReferenceError3");
+T("class", function () { class K { #p = o; static s = function () { return o; }; x = function () { return o; }; m() { const t = this; return function () { return t.#p + o; }(); } } return new K().m() + K.s() + new K().x(); }, "20");
+T("await", function () { var await = 3; return await + o; }, "8");
+T("block function", function () { function f() { { function g() { return o; } return g(); } } return f(); }, "5");
+T("arguments", function () { function f(x) { arguments[0] = 9; return x + (() => arguments.length)(); } return f(1, 2) + (function (x, ...r) { return r.length + o; })(1, 2, 3); }, "18");
+T("this", function () { return function () { return (() => this.v)() + function () { "use strict"; return typeof this; }(); }.call({ v: 3 }); }, "3undefined");
+T("many", function () { let n = 0; const add = function () { n += o; }; for (let i = 0; i < 5000; i++) add(); return n; }, "25000");
+T("deep", function () { let d = 0; function f() { try { f(); } catch (e) { d++; } } function late() { return o; } f(); return (d > 0) + "" + late() + late(); }, "true55");
+// An error in a function that is never called rejects the script, the same code without the error runs
+const E = (code, want) => { for (const c of [code, "(function () { " + code + " })", "(function () { 'use strict'; function g() { " + code + " } })", "class Q { m() { return function () { " + code + " }; } }"]) {
+  globalThis.ran = 0; let got = "ok"; try { (0, eval)("ran = 1; (function () { function f() { " + c + "\n} })();"); } catch (e) { got = e.name; } if (got !== want || globalThis.ran !== +(want === "ok")) bad.push("early error: " + c + " gives " + got + " ran " + globalThis.ran); } };
+for (const c of ["let x; let x;", "let x; var x;", "{ let x; { var x; } }", "{ function x() {} let x; }", "const x = 1; for (var x of []);", "let [x, x] = [];", "try {} catch (x) { let x; }", "try {} catch ([x]) { var x; }",
+  "break;", "continue;", "x: { continue x; }", "x: { (function () { break x; }); }", "for (;;) { (() => { break; }); }", "1 = 2;", "a + 1 = 2;", "({ a = 1 });", "[...b, a] = [];", "({ ...{ a } } = {});", "({ a: 1 } = {});",
+  "({ __proto__: 1, __proto__: 2 });", "((x, x) => {});", "(function (x, [x]) {});", "(function (x) { let x; });", "(function (x = 1) { 'use strict'; });", "class K { m() { with (a) {} } }", "class K { m() { delete a; } }", "class K { m() { this.#x; } }",
+  "a.#x;", "x => { let x; };", "({ get x() { let y; let y; } });", "class K { static { let x; let x; } }", "function* g(x = yield) {}", "return; } (", "x = 'abc", "'use strict'; with (a) {}", "'use strict'; eval = 1;", "'use strict'; function arguments() {}", "'use strict'; delete a;"]) E(c, "SyntaxError");
+for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", "{ var y; } var y; function y() {}", "while (1) { break; continue; }", "x: y: for (;;) { continue x; }", "switch (1) { case 1: break; }", "({ a = 1 } = {});", "[a, ...b] = [];", "({ __proto__: 1, __proto__() {} });",
+  "(function (x) { var x; { let x; } });", "class K { #x; m() { return function (q) { return #x in q && q.#x; }; } }", "({ m() { super.x; } });", "class K extends L { constructor() { super(); } }", "x => { var x; };", "const x = 1; function g() { x = 2; }", "for (let i of []) { let i; }", "if (a) /}/.test(b); if (a) {} /}\"/.test(b);"]) E(c, "ok");
+)JS",
+};
+
 // Runs a script of a regression test, an uncaught exception is reported as a failure
 [[gnu::noinline, gnu::cold]] static bool evalRegression(JSRuntime& rt, const char* src, bool returnLastExpr) {
   ErrFrame ef;
@@ -75818,18 +76133,41 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
   return ok;
 }
 
-// Runs scripts of one runtime as interpreter and JIT, script and eval code, they collect failures in `bad`
+// Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
+// their first call, they collect failures in `bad`
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr) {
   bool ok = true;
-  for (int mode = 0; mode < 4; mode++) {
+  for (int mode = 0; mode < 8; mode++) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
     for (const char* src : srcs)
       ok &= evalRegression(rt, src, (mode & 2) != 0);
     std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
     if (!bad.empty()) {
       fprintf(stderr, "FAIL %s regressions (mode=%d): %s\n", what, mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+[[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
+  bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
+  // One large function around everything, as bundlers write it, and the size that a source needs by default
+  std::string bundle = std::string("(function () { function never() {} ") + kLazyFuncScripts[1] + "/*" + std::string(8192, '}') + "*/ })();";
+  for (bool jit : {false, true}) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = jit;
+    ok &= evalRegression(rt, kLazyFuncScripts[0], false) && evalRegression(rt, bundle.c_str(), false);
+    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+    size_t skipped = 0;
+    for (const auto& p : rt.protos)
+      skipped += p->isLazy;
+    if (!bad.empty() || !skipped) {
+      fprintf(stderr, "FAIL lazy functions of a bundle (jit=%d, %zu not compiled): %s\n", jit, skipped, bad.c_str());
       ok = false;
     }
   }
@@ -78362,11 +78700,14 @@ var bad = out.every(x => x === true) ? '' : out.join();
     // 20. Detached ArrayBuffers
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
-    // 21. Runtimes on several threads, run above
+    // 21. Functions compiled at their first call
+    if (!runLazyFuncRegressions(verifyIr))
+      ok = false;
+    // 22. Runtimes on several threads, run above
     if (!threadsOk)
       ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/threads): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
@@ -78384,6 +78725,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
 #ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
   bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false;
+  size_t lazyMinSource = 4096;
   int fileIdx = -1;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -78398,10 +78740,14 @@ int main(int argc, char** argv) {
         verifyIr = true;
       else if (a == "--stats")
         showStats = true;
+      else if (a == "--lazy")
+        lazyMinSource = 0;
+      else if (a == "--no-lazy")
+        lazyMinSource = SIZE_MAX;
       else if (a == "--bench" || a == "--test")
         runTest = true;
       else if (a == "-h" || a == "--help")
-        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [file.js [args...]]\n"), 0;
+        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [file.js [args...]]\n"), 0;
       else {
         fileIdx = i;
         break;
@@ -78420,6 +78766,7 @@ int main(int argc, char** argv) {
   rt.dumpIr = dumpIr;
   rt.stats = showStats;
   rt.jitEnabled = !forceInterp;
+  rt.lazyMinSource = lazyMinSource;
   {
     std::string fpath(argv[fileIdx]);
     std::string dir = std::filesystem::path(fpath).parent_path().string();
@@ -78432,6 +78779,7 @@ int main(int argc, char** argv) {
 
   double tStart = vmNowMs();
   Parser parser(src);
+  parser.lazyMinSource = lazyMinSource;
   Ast* prog = parser.parseProgram();
   Compiler comp(rt);
   JSProto* mainP = comp.compileProgram(prog);
