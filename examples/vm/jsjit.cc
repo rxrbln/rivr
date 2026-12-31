@@ -15806,22 +15806,59 @@ static JSVal natFnToStringProxyAware(JSRuntime* rt, JSVal th, const JSVal*, u32)
     return fromPtr(TAG_STR, rt->newString("function () { [native code] }"));
   rt->throwTypeError("Function.prototype.toString requires that 'this' be a Function");
 }
+static JSVal natSymToString(JSRuntime* rt, JSVal th, const JSVal*, u32);
+// Text for the console, which never throws: a value that cannot be shown has its kind instead
+template <class F>
+static std::string consoleGuard(JSRuntime* rt, JSVal v, F&& text) {
+  std::string out;
+  JSVal roots[2] = {v, rt->thrownVal};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  const size_t visited = rt->jsonVisited.size();
+  ErrFrame ef;
+  rt->pushErrFrame(ef);
+  if (setjmp(ef.env) == 0) {
+    text(out);
+    rt->errTop = ef.prev;
+  } else {
+    rt->errTop = ef.prev;
+    out = isTag(v, TAG_ARR) ? "[object Array]" : isTag(v, TAG_FUNC) ? "[object Function]" : "[object Object]";
+  }
+  rt->jsonVisited.resize(visited);
+  rt->thrownVal = roots[1];
+  rt->gcTop = gf.prev;
+  return out;
+}
+static std::string consoleStr(JSRuntime* rt, JSVal v) {
+  if (isSym(v))
+    return rt->toString(natSymToString(rt, v, nullptr, 0));
+  if (!isObjectLike(v))
+    return rt->toString(v);
+  return consoleGuard(rt, v, [&](std::string& out) { out = rt->toString(v); });
+}
+static std::string consoleJson(JSRuntime* rt, JSVal v) {
+  if (!isObjectLike(v) && !isTag(v, TAG_STR))
+    return consoleStr(rt, v) + (isBigInt(v) ? "n" : "");
+  return consoleGuard(rt, v, [&](std::string& out) {
+    if (!jsonStringifyVal(rt, v, out, rt->jsonVisited.size()))
+      out = rt->toString(v);
+  });
+}
 static std::string formatConsoleVal(JSRuntime* rt, JSVal v, bool includeErrStack) {
   if (includeErrStack && isTag(v, TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(v);
-    bool isErr = (o->flags & OBJ_ERROR) || isErrorProtoChain(rt, o);
-    if (!isErr && !(o->flags & OBJ_PROXY)) {
-      JSVal mv = rt->getObjProp(o, rt->propMessage);
-      if (isTag(mv, TAG_STR))
-        isErr = true;
-    }
-    if (isErr) {
-      JSVal st = rt->getProp(v, rt->propStack);
-      if (isTag(st, TAG_STR) && asPtr<JSString>(st)->len > 0)
-        return std::string(strView(asPtr<JSString>(st)));
-    }
+    bool hasStack = false;
+    const std::string stack = consoleGuard(rt, v, [&](std::string& out) {
+      JSObject* o = asPtr<JSObject>(v);
+      if ((o->flags & OBJ_ERROR) || isErrorProtoChain(rt, o) || (!(o->flags & OBJ_PROXY) && isTag(rt->getObjProp(o, rt->propMessage), TAG_STR)))
+        if (const JSVal st = rt->getProp(v, rt->propStack); isTag(st, TAG_STR) && asPtr<JSString>(st)->len > 0) {
+          out = strView(asPtr<JSString>(st));
+          hasStack = true;
+        }
+    });
+    if (hasStack)
+      return stack;
   }
-  return rt->toString(v);
+  return consoleStr(rt, v);
 }
 static std::string formatConsoleArgs(JSRuntime* rt, const JSVal* a, u32 n, bool includeErrStack = false) {
   if (n == 0)
@@ -15839,10 +15876,17 @@ static std::string formatConsoleArgs(JSRuntime* rt, const JSVal* a, u32 n, bool 
           i++;
           continue;
         }
+        if (idx < n && sp == 'c') {  // a style
+          idx++;
+          i++;
+          continue;
+        }
         if (idx < n && (sp == 's' || sp == 'd' || sp == 'i' || sp == 'f' || sp == 'j' || sp == 'o' || sp == 'O')) {
           JSVal v = a[idx++];
           if (sp == 's') {
-            out += rt->toString(v);
+            out += consoleStr(rt, v);
+          } else if ((sp == 'd' || sp == 'i' || sp == 'f') && (isObjectLike(v) || isSym(v))) {
+            out += "NaN";
           } else if (sp == 'd' || sp == 'f') {
             if (isBigInt(v))
               out += rt->toString(v) + "n";
@@ -15856,12 +15900,7 @@ static std::string formatConsoleArgs(JSRuntime* rt, const JSVal* a, u32 n, bool 
               out += std::isfinite(d) ? rt->toString(fromNum(std::trunc(d))) : "NaN";
             }
           } else {
-            std::string js;
-            size_t baseDepth = rt->jsonVisited.size();
-            if (!jsonStringifyVal(rt, v, js, baseDepth))
-              js = rt->toString(v);
-            rt->jsonVisited.resize(baseDepth);
-            out += js;
+            out += consoleJson(rt, v);
           }
           i++;
           continue;
@@ -15942,11 +15981,7 @@ static JSVal natConsoleDir(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     fputs("undefined\n", stdout);
     return JS_UNDEF;
   }
-  std::string js;
-  size_t baseDepth = rt->jsonVisited.size();
-  if (!jsonStringifyVal(rt, a[0], js, baseDepth))
-    js = rt->toString(a[0]);
-  rt->jsonVisited.resize(baseDepth);
+  const std::string js = consoleJson(rt, a[0]);
   fwrite(js.data(), 1, js.size(), stdout);
   fputc('\n', stdout);
   return JS_UNDEF;
@@ -78132,6 +78167,15 @@ static const char* const kParseMsgScript = R"JS(
   try { (0, eval)('var ok = 1;\n  var b = ];'); } catch (e) { if (e.message !== "Unexpected token ']'" || !e.stack.includes(':2:11')) bad += e.message + ' ' + e.stack + ';'; }
   try { (0, eval)('function f() {'); } catch (e) { if (e.message !== 'Unexpected end of input') bad += e.message + ';'; }
 )JS";
+// the console takes circles, symbols and objects that throw
+static const char* const kConsoleScript = R"JS(
+  var bad = '';
+  const T = (f) => { try { f(); } catch (e) { bad += f + ' throws ' + e + ';'; } };
+  const c = { a: 1 }; c.me = c; const evil = { toString() { throw new Error('no'); }, get message() { throw new Error('no'); }, toJSON() { throw new Error('no'); } };
+  T(() => console.log('%o %O', c, c)); T(() => console.dir(c)); T(() => console.log(evil)); T(() => console.error(evil)); T(() => console.log('%s %j %d %i', evil, evil, evil, evil)); T(() => console.log(Symbol('x'))); T(() => console.log('%s %d', Symbol('x'), Symbol('y')));
+  T(() => console.log('%c styled', 'color: red')); T(() => console.dir(5n)); T(() => console.log('%o', 5n)); T(() => console.error(Object.create(null))); T(() => console.log(new Proxy({}, { get() { throw new Error('no'); } })));
+  T(() => JSON.stringify([1, { b: 2 }])); try { JSON.stringify(c); bad += 'a circle in JSON;'; } catch (e) { if (e.name !== 'TypeError') bad += e; }
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82307,7 +82351,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
