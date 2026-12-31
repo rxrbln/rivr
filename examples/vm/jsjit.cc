@@ -8930,24 +8930,16 @@ struct JSRuntime {
     return (pr && isTag(pr->target, TAG_OBJ)) ? asPtr<JSObject>(pr->target) : nullptr;
   }
   // Globals with accessors or a read-only value are properties of the global target, their slot stays JS_TDZ
-  bool hasTargetProp(JSObject* gt, u32 pid) {
-    if (objHasOwn(gt, pid))
-      return true;
-    if (!(gt->flags & OBJ_HAS_ACC))
-      return false;
-    auto it = accessors.find(gt);
-    return it != accessors.end() && it->second.count(pid) != 0;
-  }
   bool hasGlobalTargetProp(u32 gid) {
     JSObject* gt = gid < globalNames.size() ? globalTargetObj() : nullptr;
-    return gt && (gt->shapeId != 0 || (gt->flags & OBJ_HAS_ACC)) && hasTargetProp(gt, internProp(globalNames[gid]));
+    return gt && (gt->shapeId != 0 || (gt->flags & OBJ_HAS_ACC)) && objHasOwnAny(gt, internProp(globalNames[gid]));
   }
   bool loadGlobalFallback(u32 gid, JSVal& out) {
     if (gid >= globalNames.size())
       return false;
     u32 pid = internProp(globalNames[gid]);
     JSObject* gt = globalTargetObj();
-    if (gt && hasTargetProp(gt, pid)) {
+    if (gt && objHasOwnAny(gt, pid)) {
       out = getObjProp(gt, pid, nullptr, globalThisVal);
       return true;
     }
@@ -9003,7 +8995,7 @@ struct JSRuntime {
     if (!gt)
       return false;
     u32 pid = internProp(globalNames[gid]);
-    if (!globalLexical[gid] && hasTargetProp(gt, pid)) {
+    if (!globalLexical[gid] && objHasOwnAny(gt, pid)) {
       if (!setObjPropBool(gt, pid, val, nullptr, globalThisVal) && strict)
         throwTypeError(objHasOwn(gt, pid) ? "Cannot assign to read only property '" + globalNames[gid] + "'"
                                           : "Cannot set property " + globalNames[gid] + " which has only a getter");
@@ -30185,7 +30177,7 @@ static JSVal natFspWrap(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 // Whether property `pid` of globalThis is on the target `tv` and not in the slot of global `gid`
 static bool globalOnTarget(JSRuntime* rt, JSVal tv, u32 pid, u32 gid) {
-  return isTag(tv, TAG_OBJ) && rt->hasTargetProp(asPtr<JSObject>(tv), pid) &&
+  return isTag(tv, TAG_OBJ) && rt->objHasOwnAny(asPtr<JSObject>(tv), pid) &&
          (gid >= rt->globals.size() || rt->globals[gid] == JS_TDZ || rt->globalLexical[gid]);
 }
 static u32 findGlobal(JSRuntime* rt, const std::string& k) {
@@ -30268,7 +30260,7 @@ static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* gt = asPtr<JSObject>(a[0]);
     u32 pid = rt->internProp(k);
-    if (rt->hasTargetProp(gt, pid))
+    if (rt->objHasOwnAny(gt, pid))
       return JS_TRUE;
     if (gt->flags & OBJ_EXOTIC_PROTO) {
       auto eit = rt->exoticProtos.find(gt);
