@@ -10224,7 +10224,7 @@ struct JSRuntime {
         return fromNum((double)((uint32_t)xi >> (yi & 31)));
       return fromNum((double)(sub == B_OR ? (xi | yi) : sub == B_XOR ? (xi ^ yi)
                                                     : sub == B_AND   ? (xi & yi)
-                                                    : sub == B_SHL   ? (xi << (yi & 31))
+                                                    : sub == B_SHL   ? (int32_t)((uint32_t)xi << (yi & 31))
                                                                      : (xi >> (yi & 31))));
     }
     bool r = (sub == B_EQ || sub == B_SEQ)   ? (x == y)
@@ -10457,7 +10457,7 @@ struct JSRuntime {
         return fromNum((double)((uint32_t)x >> (y & 31)));
       return fromNum((double)(sub == B_OR ? (x | y) : sub == B_XOR ? (x ^ y)
                                                   : sub == B_AND   ? (x & y)
-                                                  : sub == B_SHL   ? (x << (y & 31))
+                                                  : sub == B_SHL   ? (int32_t)((uint32_t)x << (y & 31))
                                                                    : (x >> (y & 31))));
     }
     if (isTag(a, TAG_OBJ) && isTag(b, TAG_OBJ) && valObjToStr != JS_UNDEF &&
@@ -49276,6 +49276,91 @@ struct JitLower {
   }
   [[gnu::noinline]] static Inst* fToI(IRFunc* f, Block* b, Inst* x) { return VmIRBuilder{f}.fToI(b, x, true, kValTy); }
   [[gnu::noinline]] static Inst* fToW(IRFunc* f, Block* b, Inst* x) { return VmIRBuilder{f}.fToI(b, x, true, IT_W); }
+
+  // n with |x| < 2^n, as far as the instructions show it
+  static u32 magBits(const Inst* x, u32 depth = 0) {
+    constexpr u32 kAny = 4096;
+    if (depth > 8)
+      return kAny;
+    auto arg = [&](u32 k) { return magBits(x->args[k], depth + 1); };
+    switch (x->op) {
+    case Op::Const:
+      if (isFloatTy(x->ty)) {
+        double d;
+        memcpy(&d, &x->imm, 8);
+        return x->ty != IT_F64 || !std::isfinite(d) ? kAny : (u32)std::max(0, std::ilogb(d) + 1);
+      }
+      return x->imm == INT64_MIN ? 64 : 64 - (u32)__builtin_clzll((u64)std::abs(x->imm) | 1);
+    case Op::IToF: return x->args.n == 1 && x->sign ? arg(0) : kAny;
+    case Op::FNeg:
+    case Op::FAbs: return arg(0);
+    case Op::FAdd:
+    case Op::FSub: return std::max(arg(0), arg(1)) + 1;
+    case Op::FMul: return arg(0) + arg(1);
+    case Op::Select: return std::max(arg(1), arg(2));
+    case Op::ShrL: return x->args[0]->op == Op::ZExt ? arg(0) : 64;
+    case Op::SExt:
+    case Op::ZExt: return x->imm && x->imm < 64 ? (u32)x->imm : 64;
+    case Op::Load:
+      // A local that is kept as an integer is exact, and so below 2^53
+      return isFloatTy(x->ty) ? kAny : x->tc == TC_LOCAL_W ? 53 : x->size && x->size < 8 ? 8u * x->size : 64;
+    default: return isFloatTy(x->ty) ? kAny : 64;
+    }
+  }
+  // An integer with the low 32 bits of ToInt32(x). expandToInt32() adds the numbers from 2^63 on
+  [[gnu::noinline]] static Inst* fToI32(IRFunc* f, Block* b, Inst* x) {
+    if (x->op == Op::Const && x->ty == IT_F64) {
+      double d;
+      memcpy(&d, &x->imm, 8);
+      return kVal(f, b, vmToInt32(d));
+    }
+    Inst* r = fToI(f, b, x);
+    r->aux = magBits(x) > 63;
+    return r;
+  }
+  static void expandToInt32(IRFunc* f) {
+    for (u32 bi = 0; bi < f->blocks.n; bi++) {
+      Block* b = f->blocks[bi];
+      for (u32 k = 0; k < b->insts.n; k++) {
+        Inst* iv = b->insts[k];
+        if (iv->op != Op::FToI || !iv->aux)
+          continue;
+        iv->aux = 0;
+        Block *rest = f->newBlock(b), *big = f->newBlock(b);
+        rest->isDeopt = big->isDeopt = b->isDeopt;
+        for (u32 j = k + 1; j < b->insts.n; j++) {
+          b->insts[j]->bb = rest;
+          rest->insts.push(b->insts[j]);
+        }
+        b->insts.n = k + 1;
+        for (Block* s : b->succs) {
+          rest->succs.push(s);
+          for (Block*& p : s->preds)
+            if (p == b)
+              p = rest;
+        }
+        b->succs.clear();
+        Inst *x = iv->args[0], *r = f->emitAt(rest, 0, Op::Phi, kValTy);
+        replaceAllUses(iv, r);
+        // A 64-bit processor gives the least or the greatest integer for what does not fit
+        Inst* fits = kVmIs64 ? bin(f, b, Op::LtU, IT_W, kW(f, b, 1), binC(f, b, Op::Sub, iv, INT64_MAX))
+                             : bin(f, b, Op::FLt, IT_W, un(f, b, Op::FAbs, IT_F64, x), kF(f, b, 0x1p63));
+        condBr(f, b, fits, rest, big, 999);
+        // The mantissa shifted by the exponent, which is 11 or more here, without what is above
+        Inst* bits = bitcastW(f, big, x);
+        Inst* sh = truncW(f, big, binC(f, big, Op::Sub, binC(f, big, Op::And, binC(f, big, Op::ShrL, bits, 52), 0x7ff), 1075));
+        Inst* man = binC(f, big, Op::Or, binC(f, big, Op::And, bits, (1LL << 52) - 1), 1LL << 52);
+        Inst* low = sel(f, big, binC(f, big, Op::LtU, sh, 32), bin(f, big, Op::Shl, kValTy, man, binC(f, big, Op::And, sh, 31)), kVal(f, big, 0));
+        Inst* neg = binC(f, big, Op::ShrA, bits, 63);
+        low = bin(f, big, Op::Sub, kValTy, bin(f, big, Op::Xor, kValTy, low, neg), neg);
+        br(f, big, rest);
+        addArg(r, iv);
+        addArg(r, low);
+        f->cfgEpoch++;
+        break;
+      }
+    }
+  }
   [[gnu::noinline]] static Inst* iToF(IRFunc* f, Block* b, Inst* x) { return VmIRBuilder{f}.iToF(b, x, true, IT_F64); }
   [[gnu::noinline]] static Inst* uToF(IRFunc* f, Block* b, Inst* x) { return VmIRBuilder{f}.iToF(b, x, false, IT_F64); }
   [[gnu::noinline]] static Inst* ext32(IRFunc* f, Block* b, Op op, Inst* x) {
@@ -49331,7 +49416,7 @@ struct JitLower {
   [[gnu::noinline]] static Inst* emitBinF64(IRFunc* f, Block* b, u32 sub, Inst* af, Inst* bf) {
     if (sub <= B_DIV)
       return emitFpBinOp(f, b, sub, IT_F64, af, bf);
-    return iToF(f, b, emitBitwiseInt(f, b, sub, fToI(f, b, af), fToI(f, b, bf)));
+    return iToF(f, b, emitBitwiseInt(f, b, sub, fToI32(f, b, af), fToI32(f, b, bf)));
   }
 
   // Exact bit-identical inline fmod for positive integer domain (0 <= a < 2^52 on 64-bit, 0 <= a < 2^31 on 32-bit);
@@ -49399,12 +49484,12 @@ struct JitLower {
     if (sub == M_FROUND)
       return un(f, b, Op::FConv, IT_F64, un(f, b, Op::FConv, IT_F32, a));
     if (sub == M_CLZ32) {
-      Inst* c = un(f, b, Op::Clz, IT_W, ext32(f, b, Op::ZExt, truncW(f, b, fToI(f, b, a))));
+      Inst* c = un(f, b, Op::Clz, IT_W, ext32(f, b, Op::ZExt, truncW(f, b, fToI32(f, b, a))));
       c->imm = 32;
       return iToF(f, b, c);
     }
     if (sub == M_IMUL)
-      return iToF(f, b, ext32(f, b, Op::SExt, bin(f, b, Op::Mul, IT_W, truncW(f, b, fToI(f, b, a)), truncW(f, b, fToI(f, b, y)))));
+      return iToF(f, b, ext32(f, b, Op::SExt, bin(f, b, Op::Mul, IT_W, truncW(f, b, fToI32(f, b, a)), truncW(f, b, fToI32(f, b, y)))));
     Inst* r = bin(f, b, sub == M_MIN ? Op::FMin : Op::FMax, ty, a, y);
     r->imm = FMM_IEEE;
     return r;
@@ -49674,7 +49759,7 @@ struct JitLower {
           if (in.imm == U_NEG)
             st.back() = un(f, b, Op::FNeg, IT_F64, st.back());
           else if (in.imm == U_BNOT)
-            st.back() = iToF(f, b, ext32(f, b, Op::SExt, un(f, b, Op::Not, IT_W, fToI(f, b, st.back()))));
+            st.back() = iToF(f, b, ext32(f, b, Op::SExt, un(f, b, Op::Not, IT_W, fToI32(f, b, st.back()))));
         } else if (in.op == BcOp::Math) {
           if (in.imm <= M_CLZ32)
             st.back() = emitMathOp(f, b, in.imm, IT_F64, st.back());
@@ -49829,7 +49914,7 @@ struct JitLower {
           if (in.imm == U_NEG)
             stV.back() = un(f, b, Op::FNeg, IT_F64, stV.back());
           else if (in.imm == U_BNOT)
-            stV.back() = iToF(f, b, ext32(f, b, Op::SExt, un(f, b, Op::Not, IT_W, fToI(f, b, stV.back()))));
+            stV.back() = iToF(f, b, ext32(f, b, Op::SExt, un(f, b, Op::Not, IT_W, fToI32(f, b, stV.back()))));
           else if (in.imm == U_NOT) {
             Inst* cond = stB.back() ? stV.back()
                                     : binW(f, b, Op::Or, bin(f, b, Op::FLt, IT_W, stV.back(), kF(f, b, 0.0)),
@@ -50707,6 +50792,9 @@ struct JitLower {
           return kVal(f, curB, (i64)it.cval);
         return fToI(f, curB, it.val ? it.val : kF(f, curB, it.cval));
       };
+      auto asI32 = [&](const FItem& it) -> Inst* {
+        return it.intVal || it.iv.valid || it.isIntConst ? asI(it) : fToI32(f, curB, it.val ? it.val : kF(f, curB, it.cval));
+      };
       auto asF = [&](const FItem& it) -> Inst* {
         if (it.val)
           return it.val;
@@ -50780,14 +50868,14 @@ struct JitLower {
           if (resIv.valid)
             fst.back() = FItem{nullptr, nullptr, -1, -1, resIv, false, false, 0.0};
           else if (in.imm >= B_OR && in.imm <= B_USHR)
-            fst.back() = FItem{nullptr, emitBitwiseInt(f, curB, in.imm, asI(a), asI(b)), -1, -1, IvExpr{}, false, false, 0.0};
+            fst.back() = FItem{nullptr, emitBitwiseInt(f, curB, in.imm, asI32(a), asI32(b)), -1, -1, IvExpr{}, false, false, 0.0};
           else if ((in.imm == B_ADD || in.imm == B_SUB) && isPureIntItem(a) && isPureIntItem(b))
             fst.back() = FItem{nullptr, bin(f, curB, in.imm == B_ADD ? Op::Add : Op::Sub, kValTy, asI(a), asI(b)), -1, -1, IvExpr{}, false, false, 0.0};
           else
             fst.back() = FItem{emitBinF64(f, curB, in.imm, asF(a), asF(b)), nullptr, -1, -1, IvExpr{}, false, false, 0.0};
         } else if (in.op == BcOp::UnOp) {
           if (in.imm == U_BNOT) {
-            fst.back() = FItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, un(f, curB, Op::Not, IT_W, truncW(f, curB, asI(fst.back()))))), -1, -1, IvExpr{}, false, false, 0.0};
+            fst.back() = FItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, un(f, curB, Op::Not, IT_W, truncW(f, curB, asI32(fst.back()))))), -1, -1, IvExpr{}, false, false, 0.0};
           } else if (isUnPos(in.imm)) {
             // keep as-is
           } else {
@@ -50795,13 +50883,13 @@ struct JitLower {
           }
         } else if (in.op == BcOp::Math) {
           if (in.imm == M_CLZ32) {
-            Inst* c = un(f, curB, Op::Clz, IT_W, ext32(f, curB, Op::ZExt, truncW(f, curB, asI(fst.back()))));
+            Inst* c = un(f, curB, Op::Clz, IT_W, ext32(f, curB, Op::ZExt, truncW(f, curB, asI32(fst.back()))));
             c->imm = 32;
             fst.back() = FItem{nullptr, zext64(f, curB, c), -1, -1, IvExpr{}, false, false, 0.0};
           } else if (in.imm == M_IMUL) {
             FItem b = fst.back();
             fst.pop_back();
-            fst.back() = FItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, bin(f, curB, Op::Mul, IT_W, truncW(f, curB, asI(fst.back())), truncW(f, curB, asI(b))))), -1, -1, IvExpr{}, false, false, 0.0};
+            fst.back() = FItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, bin(f, curB, Op::Mul, IT_W, truncW(f, curB, asI32(fst.back())), truncW(f, curB, asI32(b))))), -1, -1, IvExpr{}, false, false, 0.0};
           } else if (in.imm <= M_CLZ32) {
             fst.back() = FItem{emitMathOp(f, curB, in.imm, IT_F64, asF(fst.back())), nullptr, -1, -1, IvExpr{}, false, false, 0.0};
           } else {
@@ -50855,7 +50943,7 @@ struct JitLower {
               emitTaStore(f, curB, k, addr, vf);
               fst.back() = FItem{vf, nullptr, -1, -1, IvExpr{}, false, false, 0.0};
             } else {
-              Inst* vi = (k == TA_U8 && valItem.isConst) ? kVal(f, curB, (i32)valItem.cval & 0xff) : asI(valItem);
+              Inst* vi = (k == TA_U8 && valItem.isConst) ? kVal(f, curB, (i32)valItem.cval & 0xff) : asI32(valItem);
               emitTaStore(f, curB, k, addr, vi);
               fst.back() = FItem{nullptr, vi, -1, -1, IvExpr{}, k == TA_U8 && valItem.isConst, k == TA_U8 && valItem.isIntConst, valItem.cval};
             }
@@ -51242,6 +51330,7 @@ struct JitLower {
         return kVal(f, curB, (i64)it.cv);
       return fToI(f, curB, it.vf ? it.vf : kF(f, curB, it.cv));
     };
+    auto asI32 = [&](const OfItem& it) -> Inst* { return it.vi || it.isIntC ? asI(it) : fToI32(f, curB, it.vf ? it.vf : kF(f, curB, it.cv)); };
     auto asF = [&](const OfItem& it) -> Inst* {
       if (it.vf)
         return it.vf;
@@ -51281,25 +51370,25 @@ struct JitLower {
         fst.pop_back();
         OfItem a = fst.back();
         if (in.imm >= B_OR && in.imm <= B_USHR)
-          fst.back() = OfItem{nullptr, emitBitwiseInt(f, curB, in.imm, asI(a), asI(b)), false, 0.0};
+          fst.back() = OfItem{nullptr, emitBitwiseInt(f, curB, in.imm, asI32(a), asI32(b)), false, 0.0};
         else if ((in.imm == B_ADD || in.imm == B_SUB) && !a.vf && !b.vf && (a.vi || a.isIntC) && (b.vi || b.isIntC))
           fst.back() = OfItem{nullptr, bin(f, curB, in.imm == B_ADD ? Op::Add : Op::Sub, kValTy, asI(a), asI(b)), false, 0.0};
         else
           fst.back() = OfItem{emitBinF64(f, curB, in.imm, asF(a), asF(b)), nullptr, false, 0.0};
       } else if (in.op == BcOp::UnOp) {
         if (in.imm == U_BNOT)
-          fst.back() = OfItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, un(f, curB, Op::Not, IT_W, truncW(f, curB, asI(fst.back()))))), false, 0.0};
+          fst.back() = OfItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, un(f, curB, Op::Not, IT_W, truncW(f, curB, asI32(fst.back()))))), false, 0.0};
         else if (in.imm == U_NEG)
           fst.back() = OfItem{un(f, curB, Op::FNeg, IT_F64, asF(fst.back())), nullptr, false, 0.0};
       } else if (in.op == BcOp::Math) {
         if (in.imm == M_CLZ32) {
-          Inst* c = un(f, curB, Op::Clz, IT_W, ext32(f, curB, Op::ZExt, truncW(f, curB, asI(fst.back()))));
+          Inst* c = un(f, curB, Op::Clz, IT_W, ext32(f, curB, Op::ZExt, truncW(f, curB, asI32(fst.back()))));
           c->imm = 32;
           fst.back() = OfItem{nullptr, zext64(f, curB, c), false, 0.0};
         } else if (in.imm == M_IMUL) {
           OfItem b = fst.back();
           fst.pop_back();
-          fst.back() = OfItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, bin(f, curB, Op::Mul, IT_W, truncW(f, curB, asI(fst.back())), truncW(f, curB, asI(b))))), false, 0.0};
+          fst.back() = OfItem{nullptr, sext64(f, curB, ext32(f, curB, Op::SExt, bin(f, curB, Op::Mul, IT_W, truncW(f, curB, asI32(fst.back())), truncW(f, curB, asI32(b))))), false, 0.0};
         } else if (in.imm <= M_CLZ32) {
           fst.back() = OfItem{emitMathOp(f, curB, in.imm, IT_F64, asF(fst.back())), nullptr, false, 0.0};
         } else {
@@ -51867,7 +51956,7 @@ struct JitLower {
           } else if (bi.imm == U_NEG) {
             est.back() = {un(f, ec, Op::FNeg, IT_F64, eAsF(ec, va)), VK_NUM, nullptr};
           } else if (bi.imm == U_BNOT) {
-            est.back() = {sext64(f, ec, ext32(f, ec, Op::SExt, un(f, ec, Op::Not, IT_W, truncW(f, ec, va.kind == VK_INT ? va.val : fToI(f, ec, eAsF(ec, va)))))), VK_INT, nullptr};
+            est.back() = {sext64(f, ec, ext32(f, ec, Op::SExt, un(f, ec, Op::Not, IT_W, truncW(f, ec, va.kind == VK_INT ? va.val : fToI32(f, ec, eAsF(ec, va)))))), VK_INT, nullptr};
           }
         } else if (bi.op == BcOp::Jmp) {
           br(f, ec, epBB[bi.imm - epBeg]);
@@ -63276,7 +63365,7 @@ struct JitLower {
           } else if (bi.op == BcOp::UnOp) {
             Inst* a = fst.back().first;
             Inst* r = bi.imm == U_NEG ? un(f, fastB, Op::FNeg, IT_F64, a) : isUnPos(bi.imm) ? a
-                                                                                            : iToF(f, fastB, ext32(f, fastB, Op::SExt, un(f, fastB, Op::Not, kValTy, fToI(f, fastB, a))));
+                                                                                            : iToF(f, fastB, ext32(f, fastB, Op::SExt, un(f, fastB, Op::Not, kValTy, fToI32(f, fastB, a))));
             fst.back() = {r, -1};
           } else if (bi.op == BcOp::Math) {
             if (bi.imm <= M_CLZ32)
@@ -63712,7 +63801,7 @@ struct JitLower {
                 fCur = okB;
                 Inst *af = asF64(fCur, va), *bf = asF64(fCur, vb);
                 if (sub >= B_OR && sub <= B_USHR)
-                  fst.back() = {{emitBitwiseInt(f, fCur, sub, fToI(f, fCur, af), fToI(f, fCur, bf)), VK_INT}, -1, -1, -1};
+                  fst.back() = {{emitBitwiseInt(f, fCur, sub, fToI32(f, fCur, af), fToI32(f, fCur, bf)), VK_INT}, -1, -1, -1};
                 else
                   fst.back() = {{emitBinF64(f, fCur, sub, af, bf), VK_NUM}, -1, -1, -1};
               } else {
@@ -63721,7 +63810,7 @@ struct JitLower {
                     [&](Block*& bl) {
                       Inst *af = asF64(bl, va), *bf = asF64(bl, vb);
                       if (sub >= B_OR && sub <= B_USHR)
-                        return bitcastW(f, bl, iToF(f, bl, emitBitwiseInt(f, bl, sub, fToI(f, bl, af), fToI(f, bl, bf))));
+                        return bitcastW(f, bl, iToF(f, bl, emitBitwiseInt(f, bl, sub, fToI32(f, bl, af), fToI32(f, bl, bf))));
                       return bitcastW(f, bl, emitBinF64(f, bl, sub, af, bf));
                     },
                     [&](Block*& bl) { return callColdAlloc(bl, 0, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)}); },
@@ -63732,14 +63821,14 @@ struct JitLower {
               Inst* af = fEnsureNum(va);
               Inst* bf = fEnsureNum(vb);
               if (sub >= B_OR && sub <= B_USHR)
-                fst.back() = {{emitBitwiseInt(f, fCur, sub, fToI(f, fCur, af), fToI(f, fCur, bf)), VK_INT}, -1, -1, -1};
+                fst.back() = {{emitBitwiseInt(f, fCur, sub, fToI32(f, fCur, af), fToI32(f, fCur, bf)), VK_INT}, -1, -1, -1};
               else
                 fst.back() = {{emitBinF64(f, fCur, sub, af, bf), VK_NUM}, -1, -1, -1};
             }
           } else if (bi.op == BcOp::UnOp) {
             VItem va = fst.back().v;
             if (bi.imm == U_BNOT) {
-              Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI(f, fCur, fEnsureNum(va));
+              Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI32(f, fCur, fEnsureNum(va));
               fst.back() = {{ext32(f, fCur, Op::SExt, un(f, fCur, Op::Not, kValTy, ai)), VK_INT}, -1, -1, -1};
             } else if (isUnPos(bi.imm)) {
               fst.back() = {{fEnsureNum(va), VK_NUM}, -1, -1, -1};
@@ -63832,7 +63921,7 @@ struct JitLower {
               } else {
                 bool isFltTa = (bk == TA_F64 || bk == TA_F32);
                 Inst* sv = isFltTa ? fEnsureNum(vval)
-                                   : ((vval.kind == VK_INT || vval.kind == VK_INT_UNDEF) ? vval.val : fToI(f, fCur, fEnsureNum(vval)));
+                                   : ((vval.kind == VK_INT || vval.kind == VK_INT_UNDEF) ? vval.val : fToI32(f, fCur, fEnsureNum(vval)));
                 emitTaStore(f, fCur, bk, addr, sv);
               }
               fst.back() = {vval, -1, -1, -1};
@@ -64950,8 +65039,8 @@ struct JitLower {
             }
             if (bothNum) {
               if (sub >= B_OR && sub <= B_USHR) {
-                Inst* ai = va.kind == VK_INT ? va.val : fToI(f, cur, va.val);
-                Inst* bi = vb.kind == VK_INT ? vb.val : fToI(f, cur, vb.val);
+                Inst* ai = va.kind == VK_INT ? va.val : fToI32(f, cur, va.val);
+                Inst* bi = vb.kind == VK_INT ? vb.val : fToI32(f, cur, vb.val);
                 VItem res{emitBitwiseInt(f, cur, sub, ai, bi), VK_INT};
                 setBitwiseMeta(res, sub, va, vb);
                 vst.back() = res;
@@ -64969,8 +65058,8 @@ struct JitLower {
             if (!rt.hasAnyBigInt && sub >= B_OR && sub <= B_USHR &&
                 (va.kind == VK_INT || va.kind == VK_INT_UNDEF || va.kind == VK_NUM) &&
                 (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF || vb.kind == VK_NUM)) {
-              Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI(f, cur, va.val);
-              Inst* bi = (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF) ? vb.val : fToI(f, cur, vb.val);
+              Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI32(f, cur, va.val);
+              Inst* bi = (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF) ? vb.val : fToI32(f, cur, vb.val);
               vst.back() = {emitBitwiseInt(f, cur, sub, ai, bi), VK_INT};
               return;
             }
@@ -65235,7 +65324,7 @@ struct JitLower {
                                   if ((va.kind == VK_INT || va.kind == VK_INT_UNDEF) &&
                                       (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF) && sub != B_MUL)
                                     return ext32(f, bl, Op::SExt, binVal(f, bl, sub == B_ADD ? Op::Add : Op::Sub, va.val, vb.val));
-                                  return ext32(f, bl, Op::SExt, fToI(f, bl, emitBinF64(f, bl, sub, asF64(bl, va), asF64(bl, vb))));
+                                  return ext32(f, bl, Op::SExt, fToI32(f, bl, emitBinF64(f, bl, sub, asF64(bl, va), asF64(bl, vb))));
                                 },
                                 [&](Block*& bl) {
                                   Inst *ab = asBoxed(bl, va), *bb = asBoxed(bl, vb);
@@ -65288,8 +65377,8 @@ struct JitLower {
               vst.back() = {fastSlow(
                                 f, cur, bchk,
                                 [&](Block*& bl) {
-                                  Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI(f, bl, asF64(bl, va));
-                                  Inst* bi = (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF) ? vb.val : fToI(f, bl, asF64(bl, vb));
+                                  Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI32(f, bl, asF64(bl, va));
+                                  Inst* bi = (vb.kind == VK_INT || vb.kind == VK_INT_UNDEF) ? vb.val : fToI32(f, bl, asF64(bl, vb));
                                   return emitBitwiseInt(f, bl, sub, ai, bi);
                                 },
                                 [&](Block*& bl) {
@@ -65361,11 +65450,11 @@ struct JitLower {
             if (va.kind == VK_INT || va.kind == VK_INT_UNDEF)
               vst.back() = {ext32(f, cur, Op::SExt, un(f, cur, Op::Not, kValTy, va.val)), VK_INT};
             else if (va.kind == VK_NUM)
-              vst.back() = {ext32(f, cur, Op::SExt, un(f, cur, Op::Not, kValTy, fToI(f, cur, va.val))), VK_INT};
+              vst.back() = {ext32(f, cur, Op::SExt, un(f, cur, Op::Not, kValTy, fToI32(f, cur, va.val))), VK_INT};
             else if (rt.hasAnyBigInt)
-              vst.back() = {fastSlow(f, cur, isNumChk(cur, va), [&](Block*& bl) { return bitcastW(f, bl, iToF(f, bl, ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI(f, bl, asF64(bl, va)))))); }, [&](Block*& bl) { return callColdAlloc(bl, vst.size() - 1, getH(H_UNOP), {rtA, kW(f, bl, U_BNOT), asBoxed(bl, va)}); }, 999, kValTy), VK_ANY};
+              vst.back() = {fastSlow(f, cur, isNumChk(cur, va), [&](Block*& bl) { return bitcastW(f, bl, iToF(f, bl, ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI32(f, bl, asF64(bl, va)))))); }, [&](Block*& bl) { return callColdAlloc(bl, vst.size() - 1, getH(H_UNOP), {rtA, kW(f, bl, U_BNOT), asBoxed(bl, va)}); }, 999, kValTy), VK_ANY};
             else
-              vst.back() = {fastSlow(f, cur, isNumChk(cur, va), [&](Block*& bl) { return ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI(f, bl, asF64(bl, va)))); }, [&](Block*& bl) { return fToI(f, bl, un(f, bl, Op::Bitcast, IT_F64, callH(f, bl, getH(H_UNOP), {rtA, kW(f, bl, U_BNOT), asBoxed(bl, va)}))); }, 999, kValTy), VK_INT};
+              vst.back() = {fastSlow(f, cur, isNumChk(cur, va), [&](Block*& bl) { return ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI32(f, bl, asF64(bl, va)))); }, [&](Block*& bl) { return fToI(f, bl, un(f, bl, Op::Bitcast, IT_F64, callH(f, bl, getH(H_UNOP), {rtA, kW(f, bl, U_BNOT), asBoxed(bl, va)}))); }, 999, kValTy), VK_INT};
           } else if (in.imm == U_TYPEOF) {
             // Fused `typeof x === "..."` / `!==` / `==` / `!=` into direct NaN-box tag check
             if (!coldFb && pc + 2 < n && !leader[pc + 1] && !leader[pc + 2] &&
@@ -67691,7 +67780,7 @@ struct JitLower {
                 Inst* addr = emitTaAddr(f, bF, bbTaData[(u32)taSrc], ii, k);
                 cur = bF;
                 if (isSet) {
-                  Inst* sv = (k == TA_F64 || k == TA_F32) ? asF64(bF, vval) : (valRawInt ? vval.val : fToI(f, bF, asF64(bF, vval)));
+                  Inst* sv = (k == TA_F64 || k == TA_F32) ? asF64(bF, vval) : (valRawInt ? vval.val : fToI32(f, bF, asF64(bF, vval)));
                   emitTaStore(f, bF, k, addr, sv);
                   vst.back() = vval;
                 } else if (k == TA_F64 || k == TA_F32) {
@@ -67791,7 +67880,7 @@ struct JitLower {
               }
               Inst* rF = nullptr;
               if (isSet) {
-                Inst* sv = (k == TA_F64 || k == TA_F32) ? asF64(bF, vval) : (valRawInt ? vval.val : fToI(f, bF, asF64(bF, vval)));
+                Inst* sv = (k == TA_F64 || k == TA_F32) ? asF64(bF, vval) : (valRawInt ? vval.val : fToI32(f, bF, asF64(bF, vval)));
                 emitTaStore(f, bF, k, addr, sv);
               } else {
                 Inst* lv = emitTaLoad(f, bF, k, addr, retRawTaInt);
@@ -68755,7 +68844,7 @@ struct JitLower {
               ai = va.val;
             else {
               Inst* af = ensureF64(cur, va, vst.size() - 1);
-              ai = fToI(f, cur, af);
+              ai = fToI32(f, cur, af);
             }
             Inst* aiW = kVmIs64 ? ext32(f, cur, Op::ZExt, ai) : truncW(f, cur, ai);
             Inst* c = un(f, cur, Op::Clz, IT_W, aiW);
@@ -68769,7 +68858,7 @@ struct JitLower {
               ai = va.val;
             else {
               Inst* af = ensureF64(cur, va, vst.size());
-              ai = fToI(f, cur, af);
+              ai = fToI32(f, cur, af);
             }
             vst.pop_back();
             Inst* bi = nullptr;
@@ -68777,7 +68866,7 @@ struct JitLower {
               bi = vb.val;
             else {
               Inst* bf = ensureF64(cur, vb, vst.size() - 1);
-              bi = fToI(f, cur, bf);
+              bi = fToI32(f, cur, bf);
             }
             Inst* prod = kVmIs64 ? ext32(f, cur, Op::SExt, binVal(f, cur, Op::Mul, ai, bi))
                                  : sext64(f, cur, binW(f, cur, Op::Mul, truncW(f, cur, ai), truncW(f, cur, bi)));
@@ -69355,7 +69444,7 @@ struct JitLower {
                   return {bin(f, bl, op, IT_F64, fa, fb), VK_NUM};
                 }
                 if (sub >= B_OR && sub <= B_USHR)
-                  return {emitBitwiseInt(f, bl, sub, fToI(f, bl, fa), fToI(f, bl, fb)), VK_INT};
+                  return {emitBitwiseInt(f, bl, sub, fToI32(f, bl, fa), fToI32(f, bl, fb)), VK_INT};
                 if (sub >= B_LT && sub <= B_GE) {
                   Inst* c = (sub == B_LT)   ? bin(f, bl, Op::FLt, IT_W, fa, fb)
                             : (sub == B_LE) ? bin(f, bl, Op::FLe, IT_W, fa, fb)
@@ -69424,7 +69513,7 @@ struct JitLower {
                       rstk.back() = {boxBool(f, bl, nt), VK_BOOL, 0x7f, nt};
                     } else {
                       Inst* nf = toNumF(bl, rva);
-                      rstk.back() = {ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI(f, bl, nf))), VK_INT};
+                      rstk.back() = {ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI32(f, bl, nf))), VK_INT};
                     }
                     q++;
                     break;
@@ -69726,7 +69815,7 @@ struct JitLower {
                     pstk.back() = {toNumF(b, va), VK_NUM};
                   } else {
                     Inst* nf = toNumF(b, va);
-                    pstk.back() = {ext32(f, b, Op::SExt, un(f, b, Op::Not, kValTy, fToI(f, b, nf))), VK_INT};
+                    pstk.back() = {ext32(f, b, Op::SExt, un(f, b, Op::Not, kValTy, fToI32(f, b, nf))), VK_INT};
                   }
                   p++;
                   break;
@@ -70380,7 +70469,7 @@ struct JitLower {
                   if (a0.kind != VK_INT && a0.kind != VK_NUM)
                     ok = binW(f, cur, Op::And, ok, isNumIR(f, cur, args[0]));
                   condBr(f, cur, ok, bChk, bSlow, 999);
-                  Inst* ci = truncW(f, bChk, binC(f, bChk, Op::And, (a0.kind == VK_INT) ? a0.val : fToI(f, bChk, asF64(bChk, a0)), 0xffff));
+                  Inst* ci = truncW(f, bChk, binC(f, bChk, Op::And, (a0.kind == VK_INT) ? a0.val : fToI32(f, bChk, asF64(bChk, a0)), 0xffff));
                   condBr(f, bChk, binC(f, bChk, Op::LtU, ci, rt.hasNonAsciiStr ? 256 : 128), bIn, bSlow, 999);
                   Inst* sc = ldPtr(f, bIn, elemPtr(f, bIn, kW(f, bIn, (i64)(uintptr_t)&rt.asciiStrs[0]), ci, kPtrSh), TC_RO);
                   Inst* rIn = boxPtr(f, bIn, sc, TAG_STR);
@@ -70596,7 +70685,7 @@ struct JitLower {
                     Inst* boff = ldOff(f, bFast, dv, (i64)offsetof(JSDataView, byteOffset), IT_W, 4, false, TC_RO);
                     Inst* base = ldOffPtr(f, bFast, ldOffPtr(f, bFast, abObj, (i64)offsetof(JSObject, nativeData), TC_RO), (i64)offsetof(JSArrayBuffer, data), TC_RO);
                     Inst* addr = binW(f, bFast, Op::Add, binW(f, bFast, Op::Add, base, boff), truncW(f, bFast, offI));
-                    Inst* valI = isSet ? ((valIt.kind == VK_INT) ? valIt.val : fToI(f, bFast, asF64(bFast, valIt))) : nullptr;
+                    Inst* valI = isSet ? ((valIt.kind == VK_INT) ? valIt.val : fToI32(f, bFast, asF64(bFast, valIt))) : nullptr;
                     Inst* rF = emitWord32Op(f, bFast, addr, isSet, isSigned, constLeKnown, constLe, hasLe ? args[leArgIdx] : nullptr, valI);
                     if (isSet)
                       rF = kVal(f, bFast, (i64)JS_UNDEF);
@@ -70633,7 +70722,7 @@ struct JitLower {
                                      binW(f, bChk, Op::And, binW(f, bChk, Op::LtU, offI, tlen), binW(f, bChk, Op::LeU, offEnd, tlen)));
                     condBr(f, bChk, ok2, bFast, bSlow, 999);
                     Inst* addr = binW(f, bFast, Op::Add, ldOffPtr(f, bFast, tp, (i64)offsetof(JSTypedArray, data), TC_RO), truncW(f, bFast, offI));
-                    Inst* valI = isBufWr ? ((valIt.kind == VK_INT) ? valIt.val : fToI(f, bFast, asF64(bFast, valIt))) : nullptr;
+                    Inst* valI = isBufWr ? ((valIt.kind == VK_INT) ? valIt.val : fToI32(f, bFast, asF64(bFast, valIt))) : nullptr;
                     Inst* rF = emitWord32Op(f, bFast, addr, isBufWr, isSigned, true, isLE, nullptr, valI);
                     if (isBufWr)
                       rF = bitcastW(f, bFast, iToF(f, bFast, offEnd));
@@ -73884,6 +73973,8 @@ struct JitLower {
     opt.noLoopVec = true;
     opt.noSlp = true;
   }
+  for (IRFunc* g : M.funcs)
+    JitLower::expandToInt32(g);
   opt.strictAlias = 1;
   opt.contract = false;
   opt.assoc = 1;
@@ -74283,7 +74374,7 @@ static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) 
         if (in.imm == U_NEG)
           st.back() = JitLower::un(f, b, Op::FNeg, IT_F64, st.back());
         else if (in.imm == U_BNOT) {
-          Inst* iv = VmIRBuilder{f}.fToI(b, st.back(), true, IT_W);
+          Inst* iv = JitLower::truncW(f, b, JitLower::fToI32(f, b, st.back()));
           st.back() = VmIRBuilder{f}.iToF(b, JitLower::ext32(f, b, Op::SExt, JitLower::un(f, b, Op::Not, IT_W, iv)),
                                           true, IT_F64);
         }
@@ -74322,6 +74413,7 @@ static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) 
   opt.verifyIr = rt->verifyIr;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
+  JitLower::expandToInt32(f);
   if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
     return cacheNone();
   void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_pure");
@@ -77470,6 +77562,76 @@ for (const b of ["let x = { p: a }; b.x = x; return x.p + 1", "let x = { p: a };
 }
 )JS"};
 
+static const char* const kToInt32Script = R"JS(
+var bad = "", nC = 0;
+// ToInt32 and its relatives for numbers around 2^31, 2^32, 2^53, 2^63, 2^64 and far above
+const BIG = [0, -0, NaN, Infinity, -Infinity, 1.9, -1.9, 1e300, -1e300, 5e-324, 1.7976931348623157e308];
+for (const e of [31, 32, 33, 52, 53, 54, 62, 63, 64, 65, 70, 83, 84, 85, 95, 96]) for (const k of [0, 1, 3, 1048577]) { const u = Math.max(1, 2 ** (e - 52)); BIG.push(2 ** e + k * u, -(2 ** e) - k * u, 2 ** e - k * u / 2, 2 ** e + k * u + 0.5); }
+for (let i = 0, s = 12345; i < 60; i++) { s = (Math.imul(s, 1103515245) + 12345) >>> 0; BIG.push(s * (s ^ 0x5bd1e995 >>> 0), -s * 4294967295, s * 2 ** (i % 40)); }
+const modular = d => { if (!Number.isFinite(d)) return 0; return Number(BigInt.asIntN(32, BigInt(Math.trunc(d)))); };
+const W = new Map(BIG.map(v => [v, modular(v)]));
+const F = {
+  or: [v => v | 0, i => i], or1: [v => 0 | v, i => i], xor: [v => v ^ 5, i => i ^ 5], and: [v => v & -16, i => i & -16], both: [v => v & v, i => i], not: [v => ~v, i => ~i], notnot: [v => ~~v, i => i],
+  shl: [v => v << 4, i => i << 4], shr: [v => v >> 3, i => i >> 3], ushr: [v => v >>> 0, i => i >>> 0], ushr5: [v => v >>> 5, i => i >>> 5],
+  byShl: [v => 1 << v, i => 1 << i], byShr: [v => -123456789 >> v, i => -123456789 >> i], byUshr: [v => -1 >>> v, i => -1 >>> i],
+  sum: [v => (v + 0) | 0, i => i], neg: [v => -v | 0, i => -i | 0], mul: [v => (v * 1) | 0, i => i], half: [v => (v / 2 * 2) | 0, i => i], loc: [v => { let x = v; x |= 0; return x; }, i => i], loop: [v => { let x = 0; for (let i = 0; i < 3; i++) x += v | 0; return x; }, i => 3 * i], acc: [v => { let x = 0; for (let i = 0; i < 3; i++) x ^= v; return x; }, i => i], loopNot: [v => { let x = 0; for (let i = 0; i < 4; i++) x = ~v; return x; }, i => ~i],
+  cond: [v => (v & 1) ? 1 : 2, i => i & 1 ? 1 : 2], cmp: [v => (v | 0) < 0, i => i < 0], sel: [v => { const x = v | 0; return x > 5 ? x : 5; }, i => i > 5 ? i : 5], idx: [v => [7, 8, 9, 6][v & 3], i => [7, 8, 9, 6][i & 3]],
+  imul: [v => Math.imul(v, 3), i => Math.imul(i, 3)], imul2: [v => Math.imul(v, v), i => Math.imul(i, i)], clz: [v => Math.clz32(v), i => Math.clz32(i)], abs: [v => Math.abs(v | 0), i => Math.abs(i)],
+  chr: [v => String.fromCharCode(v).charCodeAt(0), i => i & 65535], chr2: [v => String.fromCharCode(65, v).charCodeAt(1), i => i & 65535],
+};
+const A = { Int32Array: i => i, Uint32Array: i => i >>> 0, Int16Array: i => i << 16 >> 16, Uint16Array: i => i & 65535, Int8Array: i => i << 24 >> 24, Uint8Array: i => i & 255 };
+const G = globalThis, S = {};
+for (const n in A) {
+  const w = A[n], D = n.slice(0, -5);
+  F["set " + n] = [new Function("T", "return v => { T[1] = v; return T[1]; }")(new G[n](4)), w];
+  F["loop " + n] = [new Function("T", "return v => { for (let i = 0; i < T.length; i++) T[i] = v; return T[3]; }")(new G[n](4)), w];
+  F["or " + n] = [new Function("T", "return v => { T[0] = 0; T[0] |= v; return T[0]; }")(new G[n](4)), w];
+  F["fill " + n] = [new Function("T", "return v => T.fill(v)[2]")(new G[n](4)), w];
+  F["of " + n] = [new Function("T", "return v => T.of(v)[0]")(G[n]), w];
+  F["from " + n] = [new Function("T", "return v => new T([v])[0]")(G[n]), w];
+  F["copy " + n] = [new Function("T", "return v => new T(new Float64Array([v]))[0]")(G[n]), w];
+  F["with " + n] = [new Function("T", "return v => T.with(1, v)[1]")(new G[n](4)), w];
+  F["view " + n] = [new Function("d", `return v => { d.set${D}(1, v); return d.get${D}(1); }`)(new DataView(new ArrayBuffer(16))), w];
+  F["view le " + n] = [new Function("d", `return v => { d.set${D}(1, v, true); return d.get${D}(1, true); }`)(new DataView(new ArrayBuffer(16))), w];
+  F["store " + n] = [new Function("T", "return v => { Atomics.store(T, 1, v); return T[1]; }")(new G[n](4)), w];
+  F["xchg " + n] = [new Function("T", "return v => { T[1] = 0; Atomics.exchange(T, 1, v); return Atomics.load(T, 1); }")(new G[n](4)), w];
+  F["add " + n] = [new Function("T", "return v => { T[1] = 0; Atomics.add(T, 1, v); return T[1]; }")(new G[n](4)), w];
+}
+const cl = v => { if (!(v > 0)) return 0; if (v >= 255) return 255; const f = Math.floor(v), d = v - f; return d < 0.5 ? f : d > 0.5 ? f + 1 : f + f % 2; };
+{ const T = new Uint8ClampedArray(4); F["set clamped"] = [v => { T[1] = v; return T[1]; }, null, cl]; F["loop clamped"] = [v => { for (let i = 0; i < 4; i++) T[i] = v; return T[2]; }, null, cl]; F["fill clamped"] = [v => T.fill(v)[2], null, cl]; F["from clamped"] = [v => new Uint8ClampedArray([v])[0], null, cl]; }
+const show = v => Object.is(v, -0) ? "-0" : String(v);
+for (const k in F) {
+  const [f, w, own] = F[k], t = String(f);
+  for (const round of ["cold", "hot", "hot big"]) {
+    for (const v of BIG) { nC++; const want = show(own ? own(v) : w(W.get(v))), got = show(f(v)); if (got !== want && bad.length < 400) bad += `${k} ${round} ${show(v)}: ${got} instead of ${want}; `; }
+    for (let i = 0; i < 600; i++) f(round === "cold" ? i % 9 + 0.5 : BIG[i % BIG.length]);
+  }
+}
+// constants
+for (const v of BIG) for (const op of ["C | 0", "~C", "C << 4", "C >>> 0", "1 << C", "Math.imul(C, 7)", "Math.clz32(C)", "x | C", "(x + C) | 0"]) {
+  nC++; const s = show(v), c = Object.is(v, -0) ? "(-0)" : `(${s})`, i = W.get(v), f = new Function("x", `return ${op.replace("C", c)};`), want = show(new Function("i", `return ${op.replace("C", "i").replace("x +", "0 +").replace("x |", "0 |")};`)(i));
+  let got; for (let t = 0; t < 90; t++) got = f(0); if (show(got) !== want && bad.length < 400) bad += `${op} const ${s}: ${show(got)} instead of ${want}; `;
+}
+// whole loops over arrays of such numbers
+{
+  const N = 256, src = Array.from({ length: N }, (_, i) => BIG[i % BIG.length]), sum = f => src.reduce((s, v) => (s + f(W.get(v))) | 0, 0);
+  const L = {
+    or: ["let s = 0; for (let i = 0; i < a.length; i++) s = (s + (a[i] | 0)) | 0; return s", i => i], ushr: ["let s = 0; for (let i = 0; i < a.length; i++) s = (s + (a[i] >>> 3)) | 0; return s", i => i >>> 3], not: ["let s = 0; for (let i = 0; i < a.length; i++) s = (s + ~a[i]) | 0; return s", i => ~i], xor: ["let s = 0; for (let i = 0; i < a.length; i++) s ^= a[i]; return s", null],
+    imul: ["let s = 0; for (let i = 0; i < a.length; i++) s = (s + Math.imul(a[i], 3)) | 0; return s", i => Math.imul(i, 3)], clz: ["let s = 0; for (let i = 0; i < a.length; i++) s = (s + Math.clz32(a[i])) | 0; return s", i => Math.clz32(i)], of: ["let s = 0; for (const v of a) s = (s + (v | 0)) | 0; return s", i => i], each: ["let s = 0; a.forEach(v => { s = (s + (v & 1023)) | 0; }); return s", i => i & 1023],
+    copy: ["const t = new Int32Array(a.length); for (let i = 0; i < a.length; i++) t[i] = a[i]; let s = 0; for (let i = 0; i < t.length; i++) s = (s + t[i]) | 0; return s", i => i], copy8: ["const t = new Uint8Array(a.length); for (let i = 0; i < a.length; i++) t[i] = a[i]; let s = 0; for (let i = 0; i < t.length; i++) s = (s + t[i]) | 0; return s", i => i & 255], copy16: ["const t = new Int16Array(a.length); for (let i = 0; i < a.length; i++) t[i] = a[i]; let s = 0; for (let i = 0; i < t.length; i++) s = (s + t[i]) | 0; return s", i => i << 16 >> 16],
+    map: ["const t = a.map(v => v | 0); let s = 0; for (let i = 0; i < t.length; i++) s = (s + (t[i] | 0)) | 0; return s", i => i],
+  };
+  for (const k in L) for (const [n, mk, small] of [["array", () => src.slice(), i => i * 1.5], ["float64", () => new Float64Array(src), i => i * 1.5]]) {
+    const f = new Function("a", L[k][0]), want = L[k][1] ? sum(L[k][1]) : src.reduce((s, v) => s ^ W.get(v), 0), a = mk(), warm = a.map((_, i) => small(i));
+    for (const first of [warm, a]) { for (let t = 0; t < 400; t++) f(first); nC++; const got = f(a); if (got !== want) bad += `loop ${k} ${n} ${first === a}: ${got} instead of ${want}; `; }
+  }
+  // hashes with products up to 2^64
+  let x = 1, y = 1n, z = 1, w = 1n; const step = (x, i) => (x * 4294967291 + i) >>> 0, stepS = (x, i) => (x * 4294967291 * 3 + i) | 0;
+  for (let i = 0; i < 3000; i++) { x = step(x, i); y = BigInt.asUintN(32, BigInt(Number(y) * 4294967291 + i)); z = stepS(z, i); w = BigInt.asIntN(32, BigInt(Number(w) * 4294967291 * 3 + i)); }
+  nC++; if (x !== Number(y) || z !== Number(w)) bad += `hash: ${x} ${z} instead of ${y} ${w}; `;
+}
+)JS";
+
 // Loops over strings that are longer than the stack is large, and over other lists
 static const char* const kStringLoopScript = R"JS(
 var bad = "";
@@ -79551,6 +79713,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 23. Unset locals, elements and properties that are not numbers
     if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
