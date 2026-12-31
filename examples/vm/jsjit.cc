@@ -1801,6 +1801,8 @@ struct JSRuntime {
   std::vector<uint8_t> globalWatched;  // 1 if JIT EA/TA guards rely on gid immutability
   std::vector<uint8_t> globalIsConst;
   std::vector<uint8_t> globalNonConfig;
+  std::vector<uint8_t> globalNonEnum;
+  std::vector<uint8_t> globalLexical;  // 1 for let, const and class, which are not properties of globalThis
   std::vector<uint8_t> propMutInFn;
   std::vector<uint8_t> propConstFolded;
   inline void markPropMutInFn(u32 pid) {
@@ -5231,6 +5233,8 @@ struct JSRuntime {
       globalWatched.push_back(0);
       globalIsConst.push_back(0);
       globalNonConfig.push_back(0);
+      globalNonEnum.push_back(0);
+      globalLexical.push_back(0);
       if (lazyGlobalsReady)
         initLazyGlobal(s, it->second);
     }
@@ -8923,27 +8927,27 @@ struct JSRuntime {
     auto* pr = asNative<JSProxy, NK_PROXY>(gp);
     return (pr && isTag(pr->target, TAG_OBJ)) ? asPtr<JSObject>(pr->target) : nullptr;
   }
-  bool hasGlobalAccessor(u32 gid) {
-    if (gid >= globalNames.size())
+  // Globals with accessors or a read-only value are properties of the global target, their slot stays JS_TDZ
+  bool hasTargetProp(JSObject* gt, u32 pid) {
+    if (objHasOwn(gt, pid))
+      return true;
+    if (!(gt->flags & OBJ_HAS_ACC))
       return false;
-    JSObject* gt = globalTargetObj();
-    if (!gt || !(gt->flags & OBJ_HAS_ACC))
-      return false;
-    u32 pid = internProp(globalNames[gid]);
     auto it = accessors.find(gt);
     return it != accessors.end() && it->second.count(pid) != 0;
+  }
+  bool hasGlobalTargetProp(u32 gid) {
+    JSObject* gt = gid < globalNames.size() ? globalTargetObj() : nullptr;
+    return gt && (gt->shapeId != 0 || (gt->flags & OBJ_HAS_ACC)) && hasTargetProp(gt, internProp(globalNames[gid]));
   }
   bool loadGlobalFallback(u32 gid, JSVal& out) {
     if (gid >= globalNames.size())
       return false;
     u32 pid = internProp(globalNames[gid]);
     JSObject* gt = globalTargetObj();
-    if (gt && (gt->flags & OBJ_HAS_ACC)) {
-      auto it = accessors.find(gt);
-      if (it != accessors.end() && it->second.count(pid)) {
-        out = getObjProp(gt, pid, nullptr, globalThisVal);
-        return true;
-      }
+    if (gt && hasTargetProp(gt, pid)) {
+      out = getObjProp(gt, pid, nullptr, globalThisVal);
+      return true;
     }
     if (gt && (gt->flags & OBJ_EXOTIC_PROTO)) {
       auto eit = exoticProtos.find(gt);
@@ -8997,13 +9001,11 @@ struct JSRuntime {
     if (!gt)
       return false;
     u32 pid = internProp(globalNames[gid]);
-    if (gt->flags & OBJ_HAS_ACC) {
-      auto it = accessors.find(gt);
-      if (it != accessors.end() && it->second.count(pid)) {
-        if (!setObjPropBool(gt, pid, val, nullptr, globalThisVal) && strict)
-          throwTypeError("Cannot set property " + globalNames[gid] + " which has only a getter");
-        return true;
-      }
+    if (!globalLexical[gid] && hasTargetProp(gt, pid)) {
+      if (!setObjPropBool(gt, pid, val, nullptr, globalThisVal) && strict)
+        throwTypeError(objHasOwn(gt, pid) ? "Cannot assign to read only property '" + globalNames[gid] + "'"
+                                          : "Cannot set property " + globalNames[gid] + " which has only a getter");
+      return true;
     }
     for (JSObject* p = gt->proto; p; p = p->proto) {
       if (p->flags & OBJ_PROXY)
@@ -14762,6 +14764,19 @@ static JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   } else
     return JS_UNDEF;
   u32 pid = rt->propKeyId(a[0]);
+  if (o->flags & OBJ_PROXY) {
+    JSObject* d = rt->newObject(0, rt->objProto);
+    JSVal dv = fromPtr(TAG_OBJ, d);
+    GcFrame gf{rt->gcTop, &dv, 1};
+    rt->gcTop = &gf;
+    rt->setObjProp(d, rt->internProp(isSet ? "set" : "get"), a[1]);
+    rt->setObjProp(d, rt->internProp("enumerable"), JS_TRUE);
+    rt->setObjProp(d, rt->internProp("configurable"), JS_TRUE);
+    if (!rt->proxyDefineProperty(o, rt->propKeyToVal(pid), dv))
+      rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
+    rt->gcTop = gf.prev;
+    return JS_UNDEF;
+  }
   if (o->flags & OBJ_ARGS_META)
     rt->materializeArgsMeta(o);
   rt->defineAccessor(o, pid, a[1], isSet);
@@ -26334,7 +26349,8 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
       throwTypeError("Proxy 'defineProperty' trap is not a function");
     JSVal a[3] = {target, keyVal, descVal};
     bool ok = isTruthy(call(trap, handler, a, 3));
-    if (ok) {
+    bool isGlobalProxy = isTag(globalThisVal, TAG_OBJ) && pObj == asPtr<JSObject>(globalThisVal);
+    if (ok && !isGlobalProxy) {
       bool tgtExt = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
       JSVal ga[2] = {target, keyVal};
       JSVal tgtDesc = natObjectGetOwnPropDesc(this, JS_UNDEF, ga, 2);
@@ -30165,22 +30181,48 @@ static JSVal natFspWrap(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return wrapFsPromise(rt, SyncFn, a, n);
 }
 
+// Whether property `pid` of globalThis is on the target `tv` and not in the slot of global `gid`
+static bool globalOnTarget(JSRuntime* rt, JSVal tv, u32 pid, u32 gid) {
+  return isTag(tv, TAG_OBJ) && rt->hasTargetProp(asPtr<JSObject>(tv), pid) &&
+         (gid >= rt->globals.size() || rt->globals[gid] == JS_TDZ || rt->globalLexical[gid]);
+}
+static u32 findGlobal(JSRuntime* rt, const std::string& k) {
+  auto it = rt->globalIds.find(k);
+  if (it != rt->globalIds.end())
+    return it->second;
+  return rt->lazyGlobalsReady ? rt->internGlobal(k) : UINT32_MAX;
+}
+static void storeGlobalSlot(JSRuntime* rt, u32 gid, JSVal v) {
+  if (isTag(rt->globals[gid], TAG_TYPED) || isTag(v, TAG_TYPED))
+    rt->taEpoch++;
+  rt->globals[gid] = v;
+  rt->markGlobalConstMut(gid);
+  rt->globalMutInFn[gid] = 255;
+  if (rt->globalWatched[gid])
+    rt->bumpProtoEpochAll();
+}
+static void clearGlobalSlot(JSRuntime* rt, u32 gid) {
+  bool wasInit = rt->globals[gid] != JS_TDZ;
+  storeGlobalSlot(rt, gid, JS_TDZ);
+  if (wasInit && !rt->anyGlobalDeleted) {
+    rt->anyGlobalDeleted = true;
+    rt->invalidateAllJit();
+  }
+}
 static JSVal natGlobalGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2)
     return JS_UNDEF;
   if (isSym(a[1]))
     return rt->getObjProp(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]));
   std::string k = rt->toString(a[1]);
-  auto it = rt->globalIds.find(k);
-  if (it != rt->globalIds.end()) {
-    JSVal v = rt->globals[it->second];
-    if (v != JS_TDZ)
-      return v;
-  } else if (rt->lazyGlobalsReady) {
-    u32 gid = rt->internGlobal(k);
-    if (rt->globals[gid] != JS_TDZ)
-      return rt->globals[gid];
-  }
+  u32 gid = findGlobal(rt, k);
+  bool inSlot = gid != UINT32_MAX && rt->globals[gid] != JS_TDZ;
+  if (inSlot && !rt->globalLexical[gid])
+    return rt->globals[gid];
+  if (u32 pid = rt->internProp(k); globalOnTarget(rt, a[0], pid, gid))
+    return rt->getObjProp(asPtr<JSObject>(a[0]), pid, nullptr, n > 2 ? a[2] : rt->globalThisVal);
+  if (inSlot)
+    return rt->globals[gid];
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* gt = asPtr<JSObject>(a[0]);
     if (gt->flags & OBJ_EXOTIC_PROTO) {
@@ -30197,15 +30239,10 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (isSym(a[1]))
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]), a[2]) ? JS_TRUE : JS_FALSE;
   std::string k = rt->toString(a[1]);
-  u32 gid = rt->internGlobal(k);
-  if (isTag(rt->globals[gid], TAG_TYPED) || isTag(a[2], TAG_TYPED))
-    rt->taEpoch++;
-  rt->globals[gid] = a[2];
-  rt->markGlobalConstMut(gid);
-  if (gid < rt->globalMutInFn.size())
-    rt->globalMutInFn[gid] = 255;
-  if (gid < rt->globalWatched.size() && rt->globalWatched[gid])
-    rt->bumpProtoEpochAll();
+  u32 gid = rt->internGlobal(k), pid = rt->internProp(k);
+  if (globalOnTarget(rt, a[0], pid, gid))
+    return rt->setObjPropBool(asPtr<JSObject>(a[0]), pid, a[2], nullptr, n > 3 ? a[3] : rt->globalThisVal) ? JS_TRUE : JS_FALSE;
+  storeGlobalSlot(rt, gid, a[2]);
   return JS_TRUE;
 }
 static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -30229,7 +30266,7 @@ static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* gt = asPtr<JSObject>(a[0]);
     u32 pid = rt->internProp(k);
-    if ((gt->flags & OBJ_HAS_ACC) && rt->accessors.count(gt) && rt->accessors[gt].count(pid))
+    if (rt->hasTargetProp(gt, pid))
       return JS_TRUE;
     if (gt->flags & OBJ_EXOTIC_PROTO) {
       auto eit = rt->exoticProtos.find(gt);
@@ -30241,26 +30278,19 @@ static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return JS_FALSE;
 }
 static JSVal natGlobalDel(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || isSym(a[1]))
+  if (n < 2)
     return JS_TRUE;
-  auto it = rt->globalIds.find(rt->toString(a[1]));
-  if (it != rt->globalIds.end()) {
-    u32 gid = it->second;
-    if (gid < rt->globalNonConfig.size() && rt->globalNonConfig[gid])
+  if (isSym(a[1]))
+    return rt->delProp(a[0], rt->propKeyId(a[1]));
+  std::string k = rt->toString(a[1]);
+  auto it = rt->globalIds.find(k);
+  u32 gid = it != rt->globalIds.end() ? it->second : UINT32_MAX;
+  if (u32 pid = rt->internProp(k); globalOnTarget(rt, a[0], pid, gid))
+    return rt->delProp(a[0], pid);
+  if (gid != UINT32_MAX) {
+    if (rt->globalNonConfig[gid])
       return JS_FALSE;
-    bool wasInit = rt->globals[gid] != JS_TDZ;
-    if (isTag(rt->globals[gid], TAG_TYPED))
-      rt->taEpoch++;
-    rt->globals[gid] = JS_TDZ;
-    rt->markGlobalConstMut(gid);
-    if (gid < rt->globalMutInFn.size())
-      rt->globalMutInFn[gid] = 1;
-    if (gid < rt->globalWatched.size() && rt->globalWatched[gid])
-      rt->bumpProtoEpochAll();
-    if (wasInit && !rt->anyGlobalDeleted) {
-      rt->anyGlobalDeleted = true;
-      rt->invalidateAllJit();
-    }
+    clearGlobalSlot(rt, gid);
   }
   return JS_TRUE;
 }
@@ -30272,29 +30302,69 @@ static JSVal natGlobalGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n
     return natObjectGetOwnPropDesc(rt, JS_UNDEF, na, 2);
   }
   std::string k = rt->toString(a[1]);
-  auto it = rt->globalIds.find(k);
-  u32 gid = UINT32_MAX;
-  if (it != rt->globalIds.end())
-    gid = it->second;
-  else if (rt->lazyGlobalsReady)
-    gid = rt->internGlobal(k);
+  u32 gid = findGlobal(rt, k);
+  if (globalOnTarget(rt, a[0], rt->internProp(k), gid))
+    return natObjectGetOwnPropDesc(rt, JS_UNDEF, a, 2);
   if (gid == UINT32_MAX || rt->globals[gid] == JS_TDZ)
     return JS_UNDEF;
-  bool nonCfg = gid < rt->globalNonConfig.size() && rt->globalNonConfig[gid] != 0;
+  bool nonCfg = rt->globalNonConfig[gid] != 0;
   bool isImmutable = (k == "undefined" || k == "NaN" || k == "Infinity");
   bool wr = !isImmutable && !(gid < rt->globalIsConst.size() && rt->globalIsConst[gid]);
-  bool en = gid >= rt->builtinGlobalCount;
-  return makeDataDesc(rt, rt->globals[gid], wr, en, !nonCfg && !isImmutable);
+  return makeDataDesc(rt, rt->globals[gid], wr, !rt->globalNonEnum[gid], !nonCfg && !isImmutable);
 }
-static JSVal natGlobalOwnKeys(JSRuntime* rt, JSVal, const JSVal*, u32) {
+static JSVal natGlobalDefineProp(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (n < 3 || !isTag(a[0], TAG_OBJ))
+    return JS_FALSE;
+  if (isSym(a[1]))
+    return definePropertyCore(rt, a[0], a[1], a[2], false) ? JS_TRUE : JS_FALSE;
+  std::string k = rt->toString(a[1]);
+  u32 gid = rt->internGlobal(k), pid = rt->internProp(k);
+  if (rt->globalLexical[gid])
+    return definePropertyCore(rt, a[0], a[1], a[2], false) ? JS_TRUE : JS_FALSE;
+  // The descriptor is applied to a copy of the property, its result decides about the place
+  JSVal roots[3] = {natGlobalGetOwnPropDesc(rt, JS_UNDEF, a, 2), JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  JSObject* copy = rt->newObject(0, nullptr);
+  copy->proto = nullptr;
+  roots[1] = fromPtr(TAG_OBJ, copy);
+  bool ok = roots[0] != JS_UNDEF ? definePropertyCore(rt, roots[1], a[1], roots[0], false) : natObjectIsExtensible(rt, JS_UNDEF, a, 1) == JS_TRUE;
+  ok = ok && definePropertyCore(rt, roots[1], a[1], a[2], false);
+  if (ok) {
+    JSVal da[2] = {roots[1], a[1]};
+    roots[2] = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
+    bool onTarget = globalOnTarget(rt, a[0], pid, gid);
+    if (isTruthy(rt->getProp(roots[2], rt->internProp("writable")))) {
+      if (onTarget)
+        rt->delProp(a[0], pid);
+      storeGlobalSlot(rt, gid, rt->getProp(roots[2], rt->propValue));
+      rt->globalNonEnum[gid] = !isTruthy(rt->getProp(roots[2], rt->internProp("enumerable")));
+      rt->globalNonConfig[gid] = !isTruthy(rt->getProp(roots[2], rt->internProp("configurable")));
+    } else {
+      ok = definePropertyCore(rt, a[0], a[1], roots[2], false);
+      if (ok && !onTarget)
+        clearGlobalSlot(rt, gid);
+    }
+  }
+  rt->gcTop = gf.prev;
+  return ok ? JS_TRUE : JS_FALSE;
+}
+static JSVal natGlobalOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSArray* out = rt->newArray(0);
   JSVal ov = fromPtr(TAG_ARR, out);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   for (const auto& kv : rt->globalIds) {
-    if (rt->globals[kv.second] == JS_TDZ)
+    if (rt->globals[kv.second] == JS_TDZ || (n > 0 && globalOnTarget(rt, a[0], rt->internProp(kv.first), kv.second)))
       continue;
     rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(kv.first)));
+  }
+  if (n > 0) {
+    JSVal keys = natReflectOwnKeys(rt, JS_UNDEF, a, 1);
+    GcFrame gfK{rt->gcTop, &keys, 1};
+    rt->gcTop = &gfK;
+    for (u32 i = 0; i < asPtr<JSArray>(keys)->len; i++)
+      rt->arrAppend(out, asPtr<JSArray>(keys)->data[i]);
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -33224,6 +33294,7 @@ void JSRuntime::initBuiltins() {
                          {"has", natGlobalHas},
                          {"deleteProperty", natGlobalDel},
                          {"getOwnPropertyDescriptor", natGlobalGetOwnPropDesc},
+                         {"defineProperty", natGlobalDefineProp},
                          {"ownKeys", natGlobalOwnKeys}});
   JSObject* gtProxy = newObject(proxyShapeId, nullptr);
   gtProxy->flags |= OBJ_PROXY;
@@ -33314,6 +33385,7 @@ void JSRuntime::initBuiltins() {
   initWebAssemblyGlobal(this);
 #endif
   builtinGlobalCount = (u32)globals.size();
+  std::fill(globalNonEnum.begin(), globalNonEnum.end(), 1);
   lazyGlobalsReady = true;
   gcEnabled = true;
 }
@@ -35026,7 +35098,7 @@ static JSVal js_throw_const(JSRuntime* rt, uintptr_t kind) {
 static JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintptr_t aux) {
   u32 id = (u32)gid;
   if (aux == 2) {
-    if (rt->globals[id] == JS_TDZ && !rt->hasGlobalAccessor(id)) {
+    if (rt->globals[id] == JS_TDZ && !rt->hasGlobalTargetProp(id)) {
       if (isTag(val, TAG_TYPED))
         rt->taEpoch++;
       rt->globals[id] = val;
@@ -35980,8 +36052,10 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 static JSVal js_del_global(JSRuntime* rt, uintptr_t gid64) {
   u32 gid = (u32)gid64;
-  if (gid >= rt->globals.size() || rt->globals[gid] == JS_TDZ)
+  if (gid >= rt->globals.size())
     return JS_TRUE;
+  if (rt->globals[gid] == JS_TDZ)
+    return rt->hasGlobalTargetProp(gid) ? rt->delProp(fromPtr(TAG_OBJ, rt->globalTargetObj()), rt->internProp(rt->globalNames[gid])) : JS_TRUE;
   if (gid < rt->globalNonConfig.size() && rt->globalNonConfig[gid])
     return JS_FALSE;
   rt->globals[gid] = JS_TDZ;
@@ -35995,12 +36069,8 @@ static JSVal js_del_global(JSRuntime* rt, uintptr_t gid64) {
     rt->anyGlobalDeleted = true;
     rt->invalidateAllJit();
   }
-  if (isTag(rt->globalThisVal, TAG_OBJ)) {
-    JSObject* g = asPtr<JSObject>(rt->globalThisVal);
-    u32 pid = rt->internProp(rt->globalNames[gid]);
-    if (rt->objHasOwn(g, pid))
-      rt->delProp(rt->globalThisVal, pid, false);
-  }
+  if (rt->hasGlobalTargetProp(gid))
+    rt->delProp(fromPtr(TAG_OBJ, rt->globalTargetObj()), rt->internProp(rt->globalNames[gid]));
   return JS_TRUE;
 }
 static JSVal js_get_new_target(JSRuntime* rt, JSClosure* cl) {
@@ -40425,8 +40495,11 @@ struct Compiler {
       hoistVarDecls(prog, hvars, 0, true);
       for (const auto& vn : hvars) {
         u32 gid = rt.internGlobal(vn);
-        if (rt.globals[gid] == JS_TDZ)
+        if (rt.globals[gid] == JS_TDZ) {
+          if (rt.hasGlobalTargetProp(gid))
+            continue;
           rt.globals[gid] = JS_UNDEF;
+        }
         if (!returnLastExpr && gid < rt.globalNonConfig.size())
           rt.globalNonConfig[gid] = 1;
       }
@@ -41212,7 +41285,9 @@ struct Compiler {
       fc->localInitDone[exprNameSlot] = true;
     } else if (!asExpr && !cl->str.empty()) {
       if (atGlobal) {
-        emitStoreDeclGlobal(rt.internGlobal(cl->str));
+        u32 gid = rt.internGlobal(cl->str);
+        rt.globalLexical[gid] = 1;
+        emitStoreDeclGlobal(gid);
       } else if (!fc->scopes.empty() && fc->scopes.back().count(cl->str)) {
         u32 s = fc->scopes.back()[cl->str];
         emit(fc->localCaptured[s] ? BcOp::StoreCell : BcOp::StoreLocal, s);
@@ -41452,6 +41527,8 @@ struct Compiler {
       u32 gid = rt.internGlobal(name);
       if (isConst && fc->loops.empty())
         rt.globalIsConst[gid] = 1;
+      if (!isVar)
+        rt.globalLexical[gid] = 1;
       if (fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
         rt.globalNonConfig[gid] = 1;
       if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && rt.globalConst[gid] == 0)
@@ -44521,7 +44598,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
     }
     case BcOp::StoreGlobal:
       if (in.aux == 2) {
-        if (globals[in.imm] == JS_TDZ && !hasGlobalAccessor(in.imm)) {
+        if (globals[in.imm] == JS_TDZ && !hasGlobalTargetProp(in.imm)) {
           if (isTag(top(), TAG_TYPED))
             taEpoch++;
           globals[in.imm] = top();
@@ -70196,6 +70273,61 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
   return ok;
 }
 
+// Properties defined on globalThis are the variables of the same name, in code compiled before and after
+static const char* const kGlobalPropScripts[] = {
+    R"JS(
+var bad = [], hits = 0, st = 5, G = globalThis, D = Object.defineProperty;
+function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
+function E(f) { try { return String(f()); } catch (e) { return e.name; } }
+function rd() { return acc; } function ty() { return typeof acc; } function wr(v) { acc = v; } function wrS(v) { "use strict"; acc = v; }
+T("before", [E(rd), ty()], "ReferenceError,undefined");
+D(G, "acc", { get() { hits++; return st; }, set(v) { st = v * 2; }, configurable: true });
+T("read", [acc, G.acc, rd(), G["ac" + "c"], typeof acc, ty(), hits], "5,5,5,5,number,number,6");
+acc = 1; T("write", [st, wr(2), st, wrS(3), st, G.acc = 4, st, acc++, st, acc += 1, st], "2,,4,,6,4,8,8,18,19,38");
+T("desc", [typeof Object.getOwnPropertyDescriptor(G, "acc").get, "acc" in G, Object.keys(G).includes("acc"), Reflect.ownKeys(G).filter(k => k === "acc").length], "function,true,false,1");
+var dyn = Function("return acc"); T("dynamic", [dyn(), (0, eval)("acc"), eval("acc")], "38,38,38");
+T("delete", [delete G.acc, E(rd), ty(), "acc" in G, G.acc], "true,ReferenceError,undefined,false,");
+D(G, "acc", { get: () => 7, configurable: true }); T("delete-name", [rd(), delete acc, E(rd)], "7,true,ReferenceError");
+D(G, "acc", { get: () => 1 }); acc = 4; T("getter-only", [acc, E(() => wrS(5)), delete G.acc, delete acc, E(() => D(G, "acc", { get: () => 9 })), rd()], "1,TypeError,false,false,TypeError,1");
+D(G, "ro", { value: 3 }); ro = 4; T("read-only", [ro, G.ro, E(() => { "use strict"; ro = 5; }), E(() => { "use strict"; G.ro = 5; }), JSON.stringify(Object.getOwnPropertyDescriptor(G, "ro"))], '3,3,TypeError,TypeError,{"value":3,"writable":false,"enumerable":false,"configurable":false}');
+D(G, "dv", { value: 1, writable: true, configurable: true }); dv++; T("data", [dv, G.dv, Object.keys(G).includes("dv"), D(G, "dv", { enumerable: true }) === G, Object.keys(G).includes("dv"), dv, D(G, "dv", { get: () => 8 }) === G, dv, delete G.dv, typeof dv], "2,2,false,true,true,2,true,8,true,undefined");
+Object.defineProperties(G, { p1: { get() { return 11; } }, p2: { value: 12 } }); Reflect.defineProperty(G, "p3", { get: () => 13 }); G.__defineGetter__("p4", () => 14); G.__defineSetter__("p4", v => { st = v; }); p4 = 5;
+T("others", [p1, p2, p3, p4, st], "11,12,13,14,5");
+D(G, "self", { get() { return this === G; } }); T("receiver", [self, G.self], "true,true");
+var n = 0; D(G, "lazy", { configurable: true, get() { n++; D(G, "lazy", { value: 5, writable: true }); return 5; } }); T("lazy", [lazy, lazy, n, lazy = 6, G.lazy], "5,5,1,6,6");
+D(G, "thrower", { get() { throw new RangeError("x"); } }); T("throw", [E(() => thrower), E(() => typeof thrower), E(() => G.thrower)], "RangeError,RangeError,RangeError");
+G.hot = 1; function loop() { let s = 0; for (let i = 0; i < 20000; i++) s += hot; return s; } T("hot-data", [loop(), loop()], "20000,20000");
+n = 0; D(G, "hot", { get() { n++; return 2; }, configurable: true }); T("hot-getter", [loop(), n, loop(), n], "40000,20000,40000,40000");
+D(G, "hot", { value: 3, writable: true }); T("hot-value", [loop(), n], "60000,40000");
+var sw = 1; function swLoop() { let s = 0; for (let i = 0; i < 30000; i++) { if (i == 20000) D(G, "swp", { get: () => 2 }); s += swp; } return s; } G.swp = 1; T("change-in-loop", swLoop(), "40000");
+let lex = 1; const lexC = 2; D(G, "lex", { value: 5, configurable: true }); D(G, "lexC", { get: () => 6, configurable: true }); T("lexical", [lex, G.lex, lexC, G.lexC, ++lex, G.lex], "1,5,2,6,2,5");
+const sym = Symbol(); D(G, sym, { get: () => 1, configurable: true }); T("symbol", [G[sym], Reflect.ownKeys(G).includes(sym), delete G[sym], G[sym]], "1,true,true,");
+D(G, "decl", { get: () => 1, set(v) { st = v; }, configurable: true }); st = 0;
+)JS",
+    // Declarations keep an existing property
+    R"JS(
+var decl; T("var", [decl, st, typeof Object.getOwnPropertyDescriptor(G, "decl").get], "1,0,function");
+var decl = 3; T("var-init", [decl, st], "1,3");
+)JS",
+};
+
+[[gnu::noinline, gnu::cold]] static bool runGlobalPropRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    for (const char* src : kGlobalPropScripts)
+      ok &= evalRegression(rt, src, (mode & 2) != 0);
+    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+    if (!bad.empty()) {
+      fprintf(stderr, "FAIL globalThis property regressions (mode=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
   static const char* const kUse =
@@ -71689,8 +71821,11 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
     // 12. No state of a destroyed runtime reaches the next one at its address
     if (!runRuntimeReuseRegressions(verifyIr))
       ok = false;
+    // 13. Object.defineProperty() on globalThis
+    if (!runGlobalPropRegressions(verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
