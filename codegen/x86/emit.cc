@@ -119,6 +119,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   dwarfSP = 7;
   dwarfRA = 16;
   cfaEntry = 8;
+  framePtr = true;
   elfMachine = 62;  // EM_X86_64
   // FT_ANDN: two-operand code gains nothing from the form without it
   fences = FENCES_TSO;
@@ -1997,7 +1998,7 @@ void X86::finalize(MFunc& f) {
         off += W;
       }
   // SysV x86-64 128-byte red zone for small leaf functions (not Windows or kernel)
-  if (!m32 && !pe && !krnl && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !f.asmPush && !saved.n && !savedX.n && off > 0) {
+  if (!m32 && !pe && !krnl && !noRedZone && !realign && !f.hasCalls && !f.hasAlloca && !f.hasEh && !f.asmPush && !saved.n && !savedX.n && off > 0) {
     i64 rzOff = maxSlotAlign > W ? (i64)alignUp(off, 16) + 8 : (i64)alignUp(off, W);
     if (rzOff <= 128) {
       for (MSlot& s : f.slots)
@@ -2029,7 +2030,7 @@ void X86::finalize(MFunc& f) {
   // Windows grows a stack through its guard page: a frame that could pass
   // it first writes to each of its pages downwards (as the system's __chkstk)
   auto probe = [&](i64 n) {
-    if (!pe || n + 2 * W <= (i64)pageSize)
+    if (!pe || noStackProbe || n + 2 * W <= (i64)pageSize)
       return;
     if (n > 4 * (i64)pageSize && n <= INT32_MAX - 0x1000) {
       MInst& p = pushP(pro, WINPROBE);
@@ -2046,7 +2047,7 @@ void X86::finalize(MFunc& f) {
   if (realign)
     need[0] = 1;  // ANDI RSP clobbers live EFLAGS; keep realignment at entry
   else {
-    if (pe && F > 4 * (i64)pageSize)
+    if (pe && !noStackProbe && F > 4 * (i64)pageSize)
       need[0] = 1;  // WINPROBE clobbers live EFLAGS (and RAX on Win64); keep at entry
     for (auto& s : saved)
       cand.set(s.first);
@@ -3642,7 +3643,7 @@ void X86::emit(MFunc& f, Obj& o) {
   e.fma4 = ext & EXT_FMA4;
   e.pic = pic;
   e.fixedLow = fixedLow;
-  e.gottpoff = object;
+  e.gottpoff = object && !localExecTLS;
   e.pe = pe;
   e.x32 = ptr32;
   // the thunk of the PC base (the anchor of the code that precedes it in

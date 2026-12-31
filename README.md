@@ -334,6 +334,13 @@ Backends that supply runtime helpers declare which generic operations
 they replace alongside the helper source. The compiler adds the remaining
 software fallbacks from `comp/prelude.cc`.
 
+### Freestanding x86-64 code generation
+
+Use `-mno-red-zone` to keep leaf frames above the stack pointer and
+`-mgeneral-regs-only` to avoid vector instructions. Windows targets also
+accept `-mno-stack-arg-probe`. Use `-mtls-local-exec` for static ELF TLS.
+Run `make test-freestanding` to exercise these options.
+
 ### krnl targets
 
 For C++ objects, use `rivr --target x86-64-krnl -ffreestanding -std=c++20 -c file.cc`

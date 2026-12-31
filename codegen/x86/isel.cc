@@ -4710,6 +4710,9 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: break;
     case ::Op::CallRes: retCopy(v(i), callSig(i->args[0]).rets[(u32)i->imm], i->ty); break;
+    // Base of the incoming frame, one word below the saved return address.
+    // MF_INARG accounts for the prologue and dynamic stack allocation.
+    case ::Op::Fp: putI(LEA, v(i), RSP, -8).flags |= MF_INARG; break;
     case ::Op::Sp: putMov(v(i), RSP); break;
     case ::Op::EhPtr: putMov(v(i), RAX); break;
     case ::Op::EhSel: putMov(v(i), RDX); break;
@@ -4719,7 +4722,7 @@ struct Sel : ISel {
       putMov(sz, reg(a));
       put2i(ADDI, sz, 15 + (i64)out);
       put2i(ANDI, sz, -16);
-      if (tgt->pe) {
+      if (tgt->pe && !T->noStackProbe) {
         putMov(RAX, sz);
         putP(WINPROBE).flags |= MF_SIDE;
       } else {

@@ -289,6 +289,11 @@ test test-all: test-sections
 test-sections: $(BUILD)/rivr
 	RIVR=$< tests/sections.sh
 
+.PHONY: test-freestanding
+test test-all: test-freestanding
+test-freestanding: $(BUILD)/rivr
+	RIVR=$< tests/x86-freestanding.sh
+
 .PHONY: test-scaling
 test test-all: test-scaling
 test-scaling: $(BUILD)/rivr

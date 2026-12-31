@@ -1773,12 +1773,18 @@ struct CParser : ConstHooks {
       if (loc && (loc->outer || loc->depth > 1) && csc->cls && (csc->cls->localId || csc->cls->isLambda))
         return loc;
     }
-    for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
-      if (Ent* r = cxxLookupInScope(blockUsedNs[i].second, s, false))
-        return r;
     for (CxxScope* sc = curNs; sc; sc = sc->parent) {
       if (Ent* r = cxxLookupInScope(sc, s, false))
         return r;
+      for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;) {
+        CxxScope* ns = blockUsedNs[i].second;
+        CxxScope* parent = ns;
+        while (parent && parent != sc)
+          parent = parent->parent;
+        if (parent || !ns->parent)
+          if (Ent* r = cxxLookupInScope(ns, s, false))
+            return r;
+      }
       if (sc != globalNs && sc->findTag(s))
         return nullptr;  // hides what is outside
     }
@@ -2798,7 +2804,10 @@ struct CParser : ConstHooks {
   enum : u8 { VEC_SHUFFLE,
               VEC_SHUFFLE_LIST,
               VEC_CONVERT,
-              VEC_MACHINE };
+              VEC_MACHINE,
+              VEC_MOVMSKPS,
+              VEC_MINPS,
+              VEC_MAXPS };
   Vec<Type*> vecTypes;
   Vec<VecX*> vecs;  // by Expr::ival of their values, from 1
   Loc vecAttr;      // of the attribute read last, until a type takes it
@@ -2831,7 +2840,7 @@ struct CParser : ConstHooks {
   Expr* vecSelect(Expr* c, Expr* a, Expr* b, const Loc& l);
   Expr* vecConvert(Expr* e, Type* t, bool expl);
   Expr* vecBuiltin(u8 what, const Loc& l);
-  Expr* vecMachine(const Loc& l);
+  Expr* vecMachine(const Loc& l, u8 what);
   // __int128 (wide.cc): CStruct::wide, 0 for other types
   Type* wideTypes[2] = {};
   // is d no class for the language?
@@ -2973,10 +2982,10 @@ struct CParser : ConstHooks {
   Expr* after(Expr* e, Expr* r) {
     Vec<Stmt*> ss;
     ss.push(effect(e));
-    if (!cxx || !isLval(r) || isBits(r) || r->ty->plain()->kind == Type::Array)
+    if (!cxx || !isLval(r) || isBits(r))
       return seq(ss, rv(r));
     Expr* x;
-    if (r->ty->plain()->kind != Type::Struct && !r->ty->atom && !isVla(r->ty) && !isFnType(r->ty))
+    if (r->ty->plain()->kind != Type::Struct && r->ty->plain()->kind != Type::Array && !r->ty->atom && !isVla(r->ty) && !isFnType(r->ty))
       x = seq(ss, r);
     else
       x = deref(seq(ss, addrOf(r, types.ptr(r->ty->unqual()))), r->loc);
@@ -3585,6 +3594,12 @@ struct CParser : ConstHooks {
     u32 text, off, end;  // in Module::texts
     bool global;
   };
+  struct AsmData {
+    Sym name, bytes;
+    Loc loc;
+    bool global;
+  };
+  Vec<AsmData> asmData;
   Vec<AsmFunc> asmFuncs;
   void bindAsmFuncs();
   // control does not go on after s

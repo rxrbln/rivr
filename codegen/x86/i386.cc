@@ -229,7 +229,26 @@ bool X86::machineOption(std::string_view name) {
     peGui = name == "windows";
     return true;
   }
-  if (!m32 || (name != "ieee" && name != "no-ieee"))
+  if (!m32) {
+    if (name == "no-red-zone")
+      noRedZone = true;
+    else if (name == "no-stack-arg-probe" && pe)
+      noStackProbe = true;
+    else if (name == "tls-local-exec" && !pe && !macho)
+      localExecTLS = true;
+    else if (name == "no-mmx")
+      ext &= ~(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT);
+    else if (name == "no-sse" || name == "no-sse2" || name == "soft-float" || name == "general-regs-only") {
+      // The x86-64 vector unit requires SSE2. Keep all compiler-generated
+      // code in integer registers, including bulk copies and scalar FP.
+      softFloat = true;
+      features &= ~(FT_VEC | FT_FSQRT | FT_FDIV | FT_FROUND | FT_FRINT | FT_FMINMAX | FT_FMA | FT_FMOVE);
+      vec = VecUnit();
+    } else
+      return false;
+    return true;
+  }
+  if (name != "ieee" && name != "no-ieee")
     return false;
   ieee = name == "ieee";
   excessFloat = !ieee && !(ext & EXT_SSE2);

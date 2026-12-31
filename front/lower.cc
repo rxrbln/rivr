@@ -1792,6 +1792,8 @@ struct Lower {
 
   // --- memory ---
   RIVR_NOINLINE Inst* slotAddr(Var* v) {
+    if (v->asmLabel)
+      return vnEmit(Op::Func, nullptr, nullptr, IT_W, idOf(v->asmLabel));
     if (v->global)
       return vnEmit(Op::Global, nullptr, nullptr, IT_W, idOf(v));
     return v->inRet ? sretPtr : slotAt(slotOf[v->id]);
@@ -2135,12 +2137,13 @@ struct Lower {
       return;
     }
     if (e->k == EK::Addr) {
-      bool fn = e->fn;
-      if (fn)
+      Func* fn = e->fn ? e->fn : e->var ? e->var->asmLabel
+                                        : nullptr;
+      if (e->fn)
         addressed(e);
-      u32 idx = fn ? idOf(e->fn) : e->var ? idOf(e->var)
-                                          : strIndex(e->sym);
-      M.globals[gi].refs.push(GlobalRef{(u32)at, fn, idx, (i64)e->ival});
+      u32 idx = fn ? idOf(fn) : e->var ? idOf(e->var)
+                                       : strIndex(e->sym);
+      M.globals[gi].refs.push(GlobalRef{(u32)at, fn != nullptr, idx, (i64)e->ival});
       return;
     }
     Vec<u8>& out = M.globals[gi].data;
@@ -3313,7 +3316,8 @@ struct Lower {
     case EK::Null: return cnst(0);
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
     case EK::Addr: {
-      Inst* g = e->fn ? fnAddr(e) : vnEmit(Op::Global, nullptr, nullptr, IT_W, e->var ? idOf(e->var) : strIndex(e->sym));
+      Inst* g = e->fn ? fnAddr(e) : e->var ? slotAddr(e->var)
+                                           : vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
       return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
     }
     case EK::Name:

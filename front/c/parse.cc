@@ -5722,11 +5722,11 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
   const bool inl = lsp.selectAny || (cxx && (sp.inlObj || (sp.inl && (d.instLink || (d.qualScope && d.qualScope->isClass)))));
   bool stat = lsp.store == K_static || (mangled && isInAnonNs(around)) ||
               (cxx && !out &&
-               (isInAnonNs(d.qualScope ? d.qualScope : curNs) ||
+               ((!externCDepth && isInAnonNs(d.qualScope ? d.qualScope : curNs)) ||
                 ((d.cnst || sp.isConstexpr) && !rt && sp.store != K_extern && !inl && !d.instLink &&
                  !(d.qualScope && d.qualScope->isClass))));
   bool init = autoInit || k() == T_ASSIGN;
-  if (cxx && !out && !rt && sp.isAuto && d.ty->kind == Type::Void && (init || k() == T_LPAREN || k() == T_LBRACE)) {
+  if (cxx && !out && !rt && sp.isAuto && !autoInit && (init || k() == T_LPAREN || k() == T_LBRACE)) {
     const u16 open = toks[at++].k;
     autoInit = rv(assignment());
     if (open != T_ASSIGN)
@@ -5734,6 +5734,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     init = true;
     d.ty = cxxAutoType(d.ty, autoInit->ty->unqual(), d.loc);
   }
+  const bool definition = sp.store != K_extern || init || (cxx && (k() == T_LPAREN || k() == T_LBRACE));
   CxxScope* vsc = cxx && !out ? (d.qualScope ? d.qualScope : curNs) : nullptr;
   Ent* old = d.instLink ? nullptr : (cxx && !out && vsc) ? vsc->findEnt(d.name)
                                                          : get(names, d.name);
@@ -5779,7 +5780,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
     v->weak = true;
   }
   // (the wrapper of a constinit one is for the other objects where they do not know that it needs none)
-  if (lsp.isTlsClass && (!lsp.isConstinit || (object && (T.pe || T.macho) && (sp.store != K_extern || init))))
+  if (lsp.isTlsClass && (!lsp.isConstinit || (object && (T.pe || T.macho) && definition)))
     cxxTlsVar(v);
   if (!x) {
     x = A.make<Extern>();
@@ -5843,7 +5844,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
       x = A.make<Extern>();
     }
   }
-  if (sp.store != K_extern || init)
+  if (definition)
     x->tentative = true;
   v->keep |= lsp.selectAny;
   struct ExitGuard {
@@ -5870,7 +5871,7 @@ void CParser::variable(Declor& d, const Spec& sp, Vec<Stmt*>* out) {
         }
       }
     }
-  } eg{*this, cxx && !out && (sp.store != K_extern || init) ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol(), sp.isConstexpr, lsp.initPrio};
+  } eg{*this, cxx && !out && definition ? v : nullptr, x, d.loc, cxxGlobalInits.n, cxxGlobalInitVars.n, d.cnst && !d.ty->anyVol(), sp.isConstexpr, lsp.initPrio};
   struct QualInitGuard {
     CParser& p;
     CxxScope* sns;

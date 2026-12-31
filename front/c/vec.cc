@@ -511,10 +511,16 @@ Expr* CParser::vecConvert(Expr* e, Type* t, bool expl) {
 // after the '(' of __builtin_machine_vector(T, i, a[, b]): the T that the target's instruction
 // i makes of the vectors, for headers of its intrinsic functions; (T, 0, a): the scalar a in every lane.
 // Integers go in general registers
-Expr* CParser::vecMachine(const Loc& l) {
-  Type* t = typeName_();
-  expect(T_COMMA);
-  const i64 insn = constInt("an instruction");
+Expr* CParser::vecMachine(const Loc& l, u8 what) {
+  const bool packed = what != VEC_MACHINE;
+  const bool movmsk = what == VEC_MOVMSKPS;
+  Type* t = movmsk ? tint : packed ? vecType(types.tf32, 16, l)
+                                   : typeName_();
+  if (!packed)
+    expect(T_COMMA);
+  const i64 insn = movmsk ? (0x450 | x86::XM_UNARY) : what == VEC_MINPS ? 0x45d
+                                                  : what == VEC_MAXPS   ? 0x45f
+                                                                        : constInt("an instruction");
   const bool vec = vecElemOf(t), memory = insn & x86::XM_MEM;
   if (!x86::vecMachine(T))
     cError(l, "'__builtin_machine_vector' is not supported on this target");
@@ -528,8 +534,12 @@ Expr* CParser::vecMachine(const Loc& l) {
     ss.push(let(r, nullptr, l));
   args.push(num((u64)insn, types.tu64, l));
   args.push(vec ? at(r) : num(0, types.tu32, l));
-  while (args.n < 8 && accept(T_COMMA)) {
+  while (packed ? args.n < (movmsk ? 3u : 4u) : args.n < 8 && accept(T_COMMA)) {
+    if (packed && args.n > 2)
+      expect(T_COMMA);
     Expr* e = rv(assignment());
+    if (packed && (!vecElemOf(e->ty) || e->ty->size() != 16 || vecElemOf(e->ty)->plain() != types.tf32))
+      cError(l, "expected a vector of four floats");
     if (Type* et = vecElemOf(t); !insn && et && args.n == 2 && !vecElemOf(e->ty)) {
       e = cast(e, et);
       if (t->size() > (et->isFloat() ? T.vec.maxBytes() : T.vec.bytes)) {
@@ -565,8 +575,8 @@ Expr* CParser::vecSqrt(Expr* v, const Loc& l) { return vecValue(vecNode(VEC_SQRT
 
 // after the '(' of __builtin_shuffle, __builtin_shufflevector or __builtin_convertvector
 Expr* CParser::vecBuiltin(u8 what, const Loc& l) {
-  if (what == VEC_MACHINE)
-    return vecMachine(l);
+  if (what == VEC_MACHINE || what == VEC_MOVMSKPS || what == VEC_MINPS || what == VEC_MAXPS)
+    return vecMachine(l, what);
   auto operand = [&] {
     Expr* e = rv(assignment());
     if (!vecElemOf(e->ty))
