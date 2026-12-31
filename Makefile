@@ -214,6 +214,11 @@ test test-all: test-pgo
 test-pgo: $(BUILD)/rivr
 	RIVR=$< tests/pgo/run.sh
 
+.PHONY: test-linux-runtime
+test test-all: test-linux-runtime
+test-linux-runtime: $(BUILD)/rivr
+	RIVR=$< tests/linux-runtime.sh
+
 .PHONY: test-jit-api
 test test-all: test-jit-api
 test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc

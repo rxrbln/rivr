@@ -9,4 +9,8 @@ struct rlimit {
 #define RLIMIT_STACK 3
 #define RLIM_INFINITY (~(rlim_t)0)
 extern "C" int getrlimit(int what, rlimit* r);
+#ifdef RIVR_SELFHOST_LINUX
+extern "C" int setrlimit(int what, const rlimit* r);
+#else
 static inline int setrlimit(int, const rlimit*) { return -1; }
+#endif

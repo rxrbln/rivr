@@ -3318,32 +3318,34 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       Vec<const char*> dirs;
       for (const char* d : opt.importDirs)
         dirs.push(d);
-      StrBuf inc;
-      defaultLibDir(inc);
-      inc.put("/c");
-      dirs.push(S(inc.intern()));
-      const char* host = hostTarget();
-      if (host && std::string_view(host) == T.name) {
+      if (!opt.noStdInc) {
+        StrBuf inc;
+        defaultLibDir(inc);
+        inc.put("/c");
+        dirs.push(S(inc.intern()));
+        const char* host = hostTarget();
+        if (host && std::string_view(host) == T.name) {
 #ifdef RIVR_MULTIARCH
-        dirs.push("/usr/include/" RIVR_MULTIARCH);
+          dirs.push("/usr/include/" RIVR_MULTIARCH);
 #endif
 #ifdef __APPLE__
-        const char* sdk = getenv("SDKROOT");  // xcrun's, else the command line tools'
-        dirs.push(S(StrBuf().put(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk").put("/usr/include").intern()));
+          const char* sdk = getenv("SDKROOT");  // xcrun's, else the command line tools'
+          dirs.push(S(StrBuf().put(sdk ? sdk : "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk").put("/usr/include").intern()));
 #else
-        dirs.push("/usr/include");
+          dirs.push("/usr/include");
+#endif
+        }
+#ifdef _WIN32
+        // the C runtime's and the SDK's headers, as Microsoft's compiler finds them
+        if (const char* p = T.pe ? getenv("INCLUDE") : nullptr)
+          for (std::string_view s = p; s.size();) {
+            size_t n = std::min(s.find(';'), s.size());
+            if (n)
+              dirs.push(S(strtab.intern(svSub(s, 0, n))));
+            s.remove_prefix(std::min(n + 1, s.size()));
+          }
 #endif
       }
-#ifdef _WIN32
-      // the C runtime's and the SDK's headers, as Microsoft's compiler finds them
-      if (const char* p = T.pe ? getenv("INCLUDE") : nullptr)
-        for (std::string_view s = p; s.size();) {
-          size_t n = std::min(s.find(';'), s.size());
-          if (n)
-            dirs.push(S(strtab.intern(svSub(s, 0, n))));
-          s.remove_prefix(std::min(n + 1, s.size()));
-        }
-#endif
       Vec<const char*> defines;
       if (!T.pe) {  // GNU C's, for inline functions in the C library's headers
         defines.push(opt.optLevel ? "__OPTIMIZE__=1" : "__NO_INLINE__=1");

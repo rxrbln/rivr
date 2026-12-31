@@ -4,7 +4,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#ifdef __POWERPC__
+#ifdef RIVR_SELFHOST_LINUX
+typedef unsigned jmp_buf[16];
+#elif defined(__POWERPC__)
 typedef unsigned jmp_buf[58];
 #elif defined(__m68k__)
 typedef unsigned jmp_buf[13];
