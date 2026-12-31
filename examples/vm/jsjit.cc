@@ -2142,10 +2142,16 @@ struct JSRuntime {
   JSVal webStreamsVal = JS_UNDEF, webFetchVal = JS_UNDEF, tcpNativeVal = JS_UNDEF;
   JSVal ioTickFn = JS_UNDEF;
   JSObject* requireCacheObj = nullptr;
-  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0;
+  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0;
+  // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
+  struct ReProtoFn {
+    u64 epoch = 0;
+    bool isDefault = false;
+  };
+  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn;
   // Common method property ids & pinned builtin method closures for JIT inlining
   u32 propPush = 0, propPop = 0, propForEach = 0, propCharCodeAt = 0, propCharAt = 0, propIndexOf = 0, propSlice = 0, propSubstring = 0, propReplace = 0;
-  u32 propLastIndex = 0, propExec = 0, propTest = 0, propIndex = 0, propInput = 0, propGroups = 0, propCall = 0;
+  u32 propLastIndex = 0, propExec = 0, propTest = 0, propIndex = 0, propInput = 0, propGroups = 0, propIndices = 0, propCall = 0;
   JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
         fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
   JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
@@ -3024,9 +3030,12 @@ struct JSRuntime {
     propIndex = internProp("index");
     propInput = internProp("input");
     propGroups = internProp("groups");
+    propIndices = internProp("indices");
     propToJSON = internProp("toJSON");
     iterResultShapeId = transitionShape(transitionShape(0, propValue), propDone);
     markShapeNonNum(iterResultShapeId, 3ULL);
+    matchPropsShapeId = transitionShape(transitionShape(transitionShape(0, propIndex), propInput), propGroups);
+    markShapeNonNum(matchPropsShapeId, 6ULL);
     if (autoInitBuiltins)
       initBuiltins();
   }
@@ -20495,13 +20504,6 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
   return fromPtr(TAG_OBJ, o);
 }
 
-static inline u32 cachedReProp(JSRuntime* rt, u32& slot, const char* name, size_t nlen) {
-  if (slot < rt->propNames.size() && rt->propNames[slot].size() == nlen &&
-      std::memcmp(rt->propNames[slot].data(), name, nlen) == 0)
-    return slot;
-  return slot = rt->internProp(name);
-}
-
 static inline ReEngine& ensureReCompiled(JSRegExp& re) {
   if (re.rawCompiled)
     return *re.rawCompiled;
@@ -20580,25 +20582,8 @@ static JSVal makeGroupsObj(JSRuntime* rt, const JSRegExp& re, std::string_view s
   return gv;
 }
 
-static inline u32 getMatchArrayPropShape(JSRuntime* rt, u32 pidIndex, u32 pidInput, u32 pidGroups) {
-  static const JSRuntime* cachedRt = nullptr;
-  static u32 cachedSid = 0;
-  if (cachedRt == rt && cachedSid < rt->shapes.size() && rt->shapes[cachedSid].propOrder.size() == 3 &&
-      rt->shapes[cachedSid].propOrder[0] == pidIndex && rt->shapes[cachedSid].propOrder[1] == pidInput &&
-      rt->shapes[cachedSid].propOrder[2] == pidGroups)
-    return cachedSid;
-  u32 s1 = rt->transitionShape(0, pidIndex);
-  u32 s2 = rt->transitionShape(s1, pidInput);
-  u32 s3 = rt->transitionShape(s2, pidGroups);
-  rt->shapes[s3].nonNumMask |= 6ULL;
-  cachedRt = rt;
-  cachedSid = s3;
-  return s3;
-}
-
 static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStrV, bool isAscii, std::string_view s,
                                const int32_t* grps, u32 ngrps) {
-  static u32 pidIndex = UINT32_MAX, pidInput = UINT32_MAX, pidGroups = UINT32_MAX, pidIndices = UINT32_MAX;
   ReEngine* eng = re.engPtr();
   bool hasNamedGrps = eng && !eng->uniqueGroupNames.empty();
   size_t slen = s.size();
@@ -20715,11 +20700,7 @@ static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStr
     grpObj = makeGroupsObjRaw(rt, re, s, grps, ngrps);
     roots[2] = grpObj;
   }
-  u32 pIdx = cachedReProp(rt, pidIndex, "index", 5);
-  u32 pInp = cachedReProp(rt, pidInput, "input", 5);
-  u32 pGrp = cachedReProp(rt, pidGroups, "groups", 6);
-  u32 sid = getMatchArrayPropShape(rt, pIdx, pInp, pGrp);
-  JSObject* po = rt->newObject(sid, nullptr);
+  JSObject* po = rt->newObject(rt->matchPropsShapeId, nullptr);
   po->proto = nullptr;
   po->slots[0] = fromNum((double)idxU16);
   po->slots[1] = roots[1];
@@ -20766,8 +20747,8 @@ static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStr
       }
       rt->gcTop = gf3.prev;
     }
-    rt->setProp(iv, cachedReProp(rt, pidGroups, "groups", 6), igv);
-    rt->setProp(roots[0], cachedReProp(rt, pidIndices, "indices", 7), iv);
+    rt->setProp(iv, rt->propGroups, igv);
+    rt->setProp(roots[0], rt->propIndices, iv);
     rt->gcTop = gf2.prev;
   }
   rt->gcTop = gf.prev;
@@ -20886,14 +20867,13 @@ static inline bool isSimpleReObj(const JSRuntime* rt, JSVal v) {
          !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_SEALED));
 }
 static inline bool isDefaultReProtoFn(JSRuntime* rt, u32 pid, JSVal (*expected)(JSRuntime*, JSVal, const JSVal*, u32),
-                                      const JSRuntime*& cRt, u64& cEpoch, bool& cOk) {
-  if (cRt == rt && cEpoch == rt->protoEpoch)
-    return cOk;
+                                      JSRuntime::ReProtoFn& c) {
+  if (c.epoch == rt->protoEpoch)
+    return c.isDefault;
   JSVal fn = rt->getProp(fromPtr(TAG_OBJ, rt->reProto), pid);
-  cOk = isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->native == expected;
-  cRt = rt;
-  cEpoch = rt->protoEpoch;
-  return cOk;
+  c.isDefault = isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->native == expected;
+  c.epoch = rt->protoEpoch;
+  return c.isDefault;
 }
 static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -20903,13 +20883,9 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal roots[2] = {th, strV};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  static u32 pidExec = UINT32_MAX, pidLI = UINT32_MAX;
-  static const JSRuntime* cExecRt = nullptr;
-  static u64 cExecEpoch = 0;
-  static bool cExecOk = false;
   bool simple = isSimpleReObj(rt, roots[0]);
-  if (!simple || !isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk)) {
-    JSVal execFn = rt->getProp(roots[0], cachedReProp(rt, pidExec, "exec", 4));
+  if (!simple || !isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn)) {
+    JSVal execFn = rt->getProp(roots[0], rt->propExec);
     if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec) {
       JSVal res = rt->call(execFn, roots[0], &roots[1], 1);
       rt->gcTop = gf.prev;
@@ -20935,7 +20911,7 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (fastLI) {
       lastIdx = re->lastIndex;
     } else {
-      liPid = cachedReProp(rt, pidLI, "lastIndex", 9);
+      liPid = rt->propLastIndex;
       double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
       lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
     }
@@ -21043,14 +21019,13 @@ static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   bool isAscii = (jsStr->flags & STR_ASCII) != 0;
   bool fastLI = useLast && isSimpleReObj(rt, roots[0]);
   size_t from = 0;
-  static u32 pidLI = UINT32_MAX;
   u32 liPid = 0;
   if (useLast) {
     uint64_t lastIdx = 0;
     if (fastLI) {
       lastIdx = re->lastIndex;
     } else {
-      liPid = cachedReProp(rt, pidLI, "lastIndex", 9);
+      liPid = rt->propLastIndex;
       double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
       lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
     }
@@ -21218,15 +21193,8 @@ static JSVal natStrSplitReFast(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0]);
   if (!re || !isSimpleReObj(rt, a[0]))
     return JS_TDZ;
-  static u32 pidExec = UINT32_MAX;
-  static const JSRuntime* cSplRt = nullptr;
-  static u64 cSplEpoch = 0;
-  static bool cSplOk = false;
-  static const JSRuntime* cExecRt = nullptr;
-  static u64 cExecEpoch = 0;
-  static bool cExecOk = false;
-  if (!isDefaultReProtoFn(rt, rt->propSymSplit, natReSymSplit, cSplRt, cSplEpoch, cSplOk) ||
-      !isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk))
+  if (!isDefaultReProtoFn(rt, rt->propSymSplit, natReSymSplit, rt->reSplitFn) ||
+      !isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn))
     return JS_TDZ;
   u32 lim = (n > 1 && a[1] != JS_UNDEF) ? (u32)toInt32(a[1]) : UINT32_MAX;
   JSArray* out = rt->newArray(0);
@@ -21292,15 +21260,8 @@ static JSVal natStrMatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Cannot convert undefined or null to object");
   if (n > 0 && isTag(th, TAG_STR) && !isNullish(a[0]) && isObjectLike(a[0])) {
     if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0]); re && isSimpleReObj(rt, a[0])) {
-      static u32 pidExec = UINT32_MAX;
-      static const JSRuntime* cMatRt = nullptr;
-      static u64 cMatEpoch = 0;
-      static bool cMatOk = false;
-      static const JSRuntime* cExecRt = nullptr;
-      static u64 cExecEpoch = 0;
-      static bool cExecOk = false;
-      if (isDefaultReProtoFn(rt, rt->propSymMatch, natReSymMatch, cMatRt, cMatEpoch, cMatOk) &&
-          isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk)) {
+      if (isDefaultReProtoFn(rt, rt->propSymMatch, natReSymMatch, rt->reMatchFn) &&
+          isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn)) {
         JSString* jsStr = asPtr<JSString>(th);
         std::string_view sv = strView(jsStr);
         bool isAscii = (jsStr->flags & STR_ASCII) != 0;
@@ -21718,26 +21679,8 @@ static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    static const JSRuntime* cCombRt = nullptr;
-    static u64 cCombEpoch = 0;
-    static bool cCombOk = false;
-    bool protoOk;
-    if (cCombRt == rt && cCombEpoch == rt->protoEpoch) {
-      protoOk = cCombOk;
-    } else {
-      static u32 pidExec = UINT32_MAX;
-      static const JSRuntime* cRepRt = nullptr;
-      static u64 cRepEpoch = 0;
-      static bool cRepOk = false;
-      static const JSRuntime* cExecRt = nullptr;
-      static u64 cExecEpoch = 0;
-      static bool cExecOk = false;
-      protoOk = isDefaultReProtoFn(rt, rt->propSymReplace, natReSymReplace, cRepRt, cRepEpoch, cRepOk) &&
-                isDefaultReProtoFn(rt, cachedReProp(rt, pidExec, "exec", 4), natReExec, cExecRt, cExecEpoch, cExecOk);
-      cCombRt = rt;
-      cCombEpoch = rt->protoEpoch;
-      cCombOk = protoOk;
-    }
+    bool protoOk = isDefaultReProtoFn(rt, rt->propSymReplace, natReSymReplace, rt->reReplaceFn) &&
+                   isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn);
     bool fastSym = protoOk && asNativeVal<JSRegExp, NK_REGEXP>(a[0]) && isSimpleReObj(rt, a[0]);
     if (!fastSym) {
       JSVal fn = rt->getProp(a[0], rt->propSymReplace);
@@ -70253,6 +70196,31 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
   return ok;
 }
 
+// A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
+[[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
+  static const char* const kUse =
+      "var reuseRes = [/x/.test('x'), 'axb'.match(/x/) !== null, 'axb'.split(/x/).length, 'axb'.replace(/x/, '-'), calls].join();";
+  static const char* const kSetup[] = {
+      "var calls = 0; RegExp.prototype.exec = RegExp.prototype.exec;",
+      "var calls = 0; RegExp.prototype.exec = function () { calls++; return null; };",
+  };
+  static const char* const kWant[] = {"true,true,2,a-b,0", "false,false,1,axb,6"};
+  std::unique_ptr<void, decltype(&std::free)> mem(std::aligned_alloc(alignof(JSRuntime), sizeof(JSRuntime)), &std::free);
+  bool ok = true;
+  for (u32 i = 0; i < countof(kSetup); i++) {
+    JSRuntime* rt = new (mem.get()) JSRuntime(false);
+    rt->verifyIr = verifyIr;
+    ok &= evalRegression(*rt, kSetup[i], false) && evalRegression(*rt, kUse, false);
+    std::string got = rt->toString(*rt->globalSlotAddr(rt->internGlobal("reuseRes")));
+    if (got != kWant[i]) {
+      fprintf(stderr, "FAIL runtime reuse regression %u: got %s, want %s\n", i, got.c_str(), kWant[i]);
+      ok = false;
+    }
+    rt->~JSRuntime();
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   JSRuntime rt;
   rt.verifyIr = verifyIr;
@@ -71718,8 +71686,11 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
     // 11. Scopes at the top level of a script
     if (!runTopScopeRegressions(verifyIr))
       ok = false;
+    // 12. No state of a destroyed runtime reaches the next one at its address
+    if (!runRuntimeReuseRegressions(verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
