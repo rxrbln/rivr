@@ -19363,8 +19363,14 @@ JSRuntime::MatchText& JSRuntime::matchText(const JSString* str, bool units) {
   } else {
     const u8 *p = (const u8*)sv.data(), *end = p + sv.size();
     while (p < end) {
+      for (uint64_t w; end - p >= 8 && (memcpy(&w, p, 8), !(w & 0x8080808080808080ULL));)
+        p += 8;
+      while (p < end && *p < 128)
+        p++;
+      if (p == end)
+        break;
       const u32 n = reCharLen(p, end);
-      valid &= n > 1 || *p < 128;
+      valid &= n > 1;
       wide |= n == 4;
       p += n;
     }
