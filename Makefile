@@ -269,6 +269,11 @@ test test-all: test-codegen
 test-codegen: $(BUILD)/rivr
 	RIVR=$< tests/codegen/run.sh
 
+.PHONY: test-binutils
+test test-all: test-binutils
+test-binutils: $(BUILD)/rivr
+	RIVR=$< tests/binutils.sh
+
 .PHONY: test-opt-stats
 test test-all: test-opt-stats
 test-opt-stats: $(BUILD)/rivr
