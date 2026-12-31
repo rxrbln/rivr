@@ -5661,6 +5661,24 @@ struct JSRuntime {
     t->bufferObj = ab;
     return ab;
   }
+  // The caller has freed or moved the data. The views get empty here, compiled code reads their length directly.
+  void detachArrayBuffer(JSObject* abObj) {
+    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj);
+    ab->data = nullptr;
+    ab->byteLen = 0;
+    ab->detached = true;
+    taPool.forEachChunk([abObj](JSTypedArray* c, size_t n) {
+      for (size_t i = 0; i < n; i++) {
+        JSTypedArray& t = c[i];
+        if (!(t.flags & GC_LIVE) || (t.bufferObj != abObj && (!t.backing || t.backing->bufferObj != abObj)))
+          continue;
+        t.bufferObj = abObj;
+        t.data = nullptr;
+        t.len = t.byteOffset = 0;
+      }
+    });
+    taEpoch++;
+  }
   u32 internGlobal(const std::string& s) {
     auto [it, ins] = globalIds.emplace(s, (u32)globals.size());
     if (ins) {
@@ -26225,11 +26243,7 @@ static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (copyLen && ab->data)
     memcpy(asNative<JSArrayBuffer, NK_ARRAYBUFFER>(out)->data, ab->data, copyLen);
   std::free(ab->data);
-  ab->data = nullptr;
-  ab->byteLen = 0;
-  ab->detached = true;
-  rt->taEpoch++;
-  rt->detachBufferViews(asPtr<JSObject>(th));
+  rt->detachArrayBuffer(asPtr<JSObject>(th));
   return fromPtr(TAG_OBJ, out);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natAbTransfer(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -26585,12 +26599,18 @@ static JSVal natDvBuffer(JSRuntime*, JSVal th, const JSVal*, u32) {
   auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
   return dv ? fromPtr(TAG_OBJ, dv->bufferObj) : JS_UNDEF;
 }
-static JSVal natDvByteOffset(JSRuntime*, JSVal th, const JSVal*, u32) {
+static JSDataView* dvAttached(JSRuntime* rt, JSVal th) {
   auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
+  if (dv && asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj)->detached)
+    rt->throwTypeError("ArrayBuffer is detached");
+  return dv;
+}
+static JSVal natDvByteOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  auto* dv = dvAttached(rt, th);
   return fromNum(dv ? (double)dv->byteOffset : 0.0);
 }
-static JSVal natDvByteLength(JSRuntime*, JSVal th, const JSVal*, u32) {
-  auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
+static JSVal natDvByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  auto* dv = dvAttached(rt, th);
   return fromNum(dv ? (double)dv->byteLen : 0.0);
 }
 static inline bool hostIsLittleEndian() {
@@ -76052,6 +76072,26 @@ T("other property", a => { a.foo = 1; let n = 0; a.forEach(() => n++); return n 
 { const a = far([1, 2], 200000), h = [1, , 3]; let n = 0; a.forEach(() => n++); const r = [n, a.indexOf(undefined), a.indexOf("e"), a.lastIndexOf(2), a.findIndex(x => x === undefined), a.filter(() => true).length, Object.keys(a.map(() => 1)), a.reduce((x, y) => x + y, ""), h.pop(), h.pop(), h.length, h.pop(), h.pop()].join(); if (r !== "3,-1,200000,1,2,3,0,1,200000,12e,3,,1,1,") bad.push("elements=" + r); }
 )JS";
 
+// Views of a detached ArrayBuffer
+static const char* const kDetachScript = R"JS(
+var bad = [];
+function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
+const L = t => [t.length, t.byteLength, t.byteOffset, t[0], 0 in t, Object.keys(t).length];
+{ const b = new ArrayBuffer(16), u = new Uint8Array(b, 4, 8), f = new Float64Array(b), s = u.subarray(2), d = new DataView(b, 2), o = new Uint8Array(4), z = new Uint32Array(b, 4, 0);
+  u.fill(1); o.fill(5);
+  T("before", () => [L(u), L(s), z.byteOffset, d.byteLength, d.byteOffset], "8,8,4,1,true,8,6,6,6,1,true,6,4,14,2");
+  const c = b.transfer();
+  T("array", () => L(u), "0,0,0,,false,0"); T("float", () => L(f), "0,0,0,,false,0"); T("subarray", () => L(s), "0,0,0,,false,0"); T("empty", () => L(z), "0,0,0,,false,0");
+  T("buffer", () => [u.buffer === b, s.buffer === b, b.detached, b.byteLength, c.byteLength, new Uint8Array(c)[4]], "true,true,true,0,16,1");
+  T("other", () => L(o), "4,4,0,5,true,4"); T("write", () => { u[0] = 7; u[100] = 7; return [u[0], u.length]; }, ",0");
+  T("dv length", () => d.byteLength, "TypeError"); T("dv offset", () => d.byteOffset, "TypeError"); T("dv buffer", () => d.buffer === b, "true"); T("dv get", () => d.getInt8(0), "TypeError"); }
+{ const u = new Int32Array([1, 2, 3, 4]), s = u.subarray(1), r = u.subarray(2); u.buffer.transferToFixedLength(); T("own buffer", () => [L(u), L(s), s.buffer === u.buffer, r.buffer === u.buffer], "0,0,0,,false,0,0,0,0,,false,0,true,true"); }
+{ const b = new ArrayBuffer(8, { maxByteLength: 16 }), u = new Uint8Array(b, 0, 8); const c = b.transfer(12); T("resizable", () => [L(u), c.byteLength, c.resizable], "0,0,0,,false,0,12,true"); }
+{ const len = t => t.length, sum = t => { let s = 0; for (let i = 0; i < t.length; i++) s += t[i]; return s; }, at = (t, i) => t[i], u = new Uint8Array(64).fill(1); let n = 0; for (let i = 0; i < 20000; i++) n += len(u) + sum(u) + at(u, i & 63);
+  u.buffer.transfer(); T("hot", () => [n, len(u), sum(u), at(u, 0), at(u, 63)], "2580000,0,0,,"); }
+{ const u = new Float64Array(1000).fill(2), step = i => { if (i === 5000) u.buffer.transfer(); return u.length; }; let n = 0, un = 0; for (let i = 0; i < 10000; i++) { const l = step(i); if (u[i % 1000] === undefined) un++; n += l; } T("in the loop", () => [n, un], "5000000,5000"); }
+)JS";
+
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
   static const char* const kUse =
@@ -77948,8 +77988,11 @@ T("other property", a => { a.foo = 1; let n = 0; a.forEach(() => n++); return n 
     // 19. Sparse arrays
     if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
       ok = false;
+    // 20. Detached ArrayBuffers
+    if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
