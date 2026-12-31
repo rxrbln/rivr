@@ -162,7 +162,7 @@ void enableHostExts(Target& T, bool allowWide) {
   unsigned long hwcap2 = getauxval(AT_HWCAP2);
   if (hwcap & 0x10000000ul)  // PPC_FEATURE_HAS_ALTIVEC
     T.enableExt({"altivec"});
-  if (hwcap & 0x00001000ul) {  // PPC_FEATURE_ARCH_2_05
+  if (hwcap & 0x00001100ul) {  // PPC_FEATURE_ARCH_2_05 (of that level only) or 2_06 and later
     T.enableExt({"fsqrt"});
     T.enableExt({"fprnd"});
   }
