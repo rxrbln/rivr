@@ -2599,6 +2599,12 @@ struct JSRuntime {
       }
     });
   }
+  // An empty view keeps its place as long as the buffer reaches it
+  u32 taLiveOffset(JSTypedArray* t) const {
+    if (!t->len && t->bufferObj && t->byteOffset > asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj)->byteLen)
+      return 0;
+    return !t->len || taLiveLen(t) ? t->byteOffset : 0;
+  }
   inline JSVal arrGetAt(JSArray* a, u32 idx) const {
     if (a->flags & ARR_I32)
       return (idx < a->len && idx < a->cap) ? fromNum((double)reinterpret_cast<const int32_t*>(a->data)[idx]) : JS_UNDEF;
@@ -7971,7 +7977,7 @@ struct JSRuntime {
         if (pid == propByteLength)
           return fromNum((double)taLiveLen(t) * taElemSize(t->kind));
         if (pid == propByteOffset)
-          return fromNum((double)(taLiveLen(t) ? t->byteOffset : 0u));
+          return fromNum((double)taLiveOffset(t));
         if (pid == propBuffer)
           return fromPtr(TAG_OBJ, getTypedBuffer(t));
         pv = taProtoValFor(t);
@@ -8321,7 +8327,7 @@ struct JSRuntime {
       if (pid == propByteLength)
         return fromNum((double)taLiveLen(t) * taElemSize(t->kind));
       if (pid == propByteOffset)
-        return fromNum((double)(taLiveLen(t) ? t->byteOffset : 0u));
+        return fromNum((double)taLiveOffset(t));
       if (pid == propBuffer)
         return fromPtr(TAG_OBJ, getTypedBuffer(t));
       JSVal prVal = taProtoValFor(t);
@@ -26679,7 +26685,7 @@ static JSVal natTaByteOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.byteOffset requires a TypedArray");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  return fromNum((double)(rt->taLiveLen(t) ? t->byteOffset : 0u));
+  return fromNum((double)rt->taLiveOffset(t));
 }
 static JSVal natTaLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
@@ -76386,6 +76392,7 @@ static const char* const kDetachScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
 const L = t => [t.length, t.byteLength, t.byteOffset, t[0], 0 in t, Object.keys(t).length];
+T("empty views", () => { const b = new ArrayBuffer(8), a = [new Uint16Array(b, 4, 0), new Uint8Array(b, 8), new Float32Array(4).subarray(2, 2)], r = a.map(t => t.byteOffset); b.transfer(); return [r, a.map(t => t.byteOffset)]; }, "4,8,8,0,0,8");
 { const b = new ArrayBuffer(16), u = new Uint8Array(b, 4, 8), f = new Float64Array(b), s = u.subarray(2), d = new DataView(b, 2), o = new Uint8Array(4), z = new Uint32Array(b, 4, 0);
   u.fill(1); o.fill(5);
   T("before", () => [L(u), L(s), z.byteOffset, d.byteLength, d.byteOffset], "8,8,4,1,true,8,6,6,6,1,true,6,4,14,2");
