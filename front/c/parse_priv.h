@@ -3993,7 +3993,7 @@ struct CParser : ConstHooks {
     bool body = cf->bodyTok || cf->initListTok;
     if (cf->isDefaulted && cf->bodyClass())
       cxxEmitDefaultedFn(cf->bodyClass(), cf);
-    else if (body && cf->isTmplInst)
+    else if (body && (cf->isTmplInst || (!cf->autoRet && cf->bodyClass() && cxxOfTmpl(cf->bodyClass()->scope))))
       cxxDefineAtEnd(cf);
     else if (body && !cf->autoRet && (cxxInstOpen() || !cxxClassesDone(cf)))
       // [temp.point]/8: the body may need classes that are not complete yet
