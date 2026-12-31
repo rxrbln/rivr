@@ -1033,6 +1033,7 @@ struct ReEngine;
 // Names of a source and what LazyScan knows of them at its current position
 struct LazyNames {
   std::string hiddenPrefix;             // see Parser
+  bool idlClasses = false;
   std::deque<std::string> names;
   std::unordered_map<std::string_view, u32> ids;
   std::vector<u32> declared;            // number of open scopes with the name
@@ -36213,9 +36214,8 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
     }
     return obj;
   }
-  if (isTag(obj, TAG_OBJ)) {
-    rt->defineAccessor(asPtr<JSObject>(obj), p, fn, isSet != 0);
-  } else if (isTag(obj, TAG_FUNC)) {
+  JSObject* dst = isTag(obj, TAG_OBJ) ? asPtr<JSObject>(obj) : nullptr;
+  if (isTag(obj, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(obj);
     if (!cl->props) {
       JSVal roots[2] = {obj, fn};
@@ -36225,7 +36225,16 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
       JSRuntime::wbClosure(cl);
       rt->gcTop = gf.prev;
     }
-    rt->defineAccessor(cl->props, p, fn, isSet != 0);
+    dst = cl->props;
+  }
+  if (!dst)
+    return obj;
+  rt->defineAccessor(dst, p, fn, (isSet & 1) != 0);
+  // isSet & 4: an accessor of a class is not enumerable
+  if (isSet & 4) {
+    rt->setObjSlowFlags(dst, OBJ_HAS_META);
+    ObjSlabPool::markSlow(dst);
+    rt->propMeta[dst][p] = PropMeta{false, false, true};
   }
   return obj;
 }
@@ -37298,6 +37307,7 @@ struct Parser {
   size_t lazyMinSource = 4096;
   std::shared_ptr<LazyNames> lazyNames;
   std::string hiddenPrefix;  // of a script of the host: goes before each member name with one leading underscore
+  bool idlClasses = false;   // of a script of the host: methods and accessors of classes are enumerable, as Web IDL has them
   std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
   std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
   bool keepBody = false;                                               // (function, it is probably called at once
@@ -37337,7 +37347,7 @@ struct Parser {
   // For the body of a function that was skipped, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
       : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart), rt(r), fnDepth(1), sharedSrc(buf),
-        lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()) {
+        lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), idlClasses(b.names && b.names->idlClasses) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
   }
@@ -37572,8 +37582,11 @@ struct Parser {
     const size_t poolSz = pool.size(), extSz = extraPool.size(), innerSz = lazyInner.size();
     fn->a = parseBlock();
     auto b = std::make_shared<LazyBody>();
-    if (!lazyNames)
-      (lazyNames = std::make_shared<LazyNames>())->hiddenPrefix = hiddenPrefix;
+    if (!lazyNames) {
+      lazyNames = std::make_shared<LazyNames>();
+      lazyNames->hiddenPrefix = hiddenPrefix;
+      lazyNames->idlClasses = idlClasses;
+    }
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
       return;
@@ -37638,6 +37651,7 @@ struct Parser {
 
   [[gnu::noinline, gnu::cold]] Ast* parseClass(bool needName, size_t srcStart = SIZE_MAX) {
     Ast* cl = mk(AstKind::Class);
+    cl->flag2 = idlClasses;
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
       Lexer sv = lex;
@@ -41710,16 +41724,16 @@ struct Compiler {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 3);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 1u : 0u);
+            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 5u : 4u);
           else
             emit(BcOp::DefAccessorDyn, 2u);
         } else {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 2);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessor, rt.internProp(m.name), m.accKind == 2 ? 1u : 0u);
+            emit(BcOp::DefAccessor, rt.internProp(m.name), (m.accKind == 2 ? 1u : 0u) | (cl->flag2 ? 0u : 4u));
           else
-            emit(BcOp::DefAccessor, rt.internProp(m.name), 2u);
+            emit(BcOp::DefAccessor, rt.internProp(m.name), cl->flag2 ? 3u : 2u);
         }
         emit(BcOp::Pop);
         emit(BcOp::LoadLocal, tmpP);
@@ -41730,16 +41744,16 @@ struct Compiler {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 3);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 1u : 0u);
+            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 5u : 4u);
           else
             emit(BcOp::DefAccessorDyn, 2u);
         } else {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 2);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessor, rt.internProp(m.name), m.accKind == 2 ? 1u : 0u);
+            emit(BcOp::DefAccessor, rt.internProp(m.name), (m.accKind == 2 ? 1u : 0u) | (cl->flag2 ? 0u : 4u));
           else
-            emit(BcOp::DefAccessor, rt.internProp(m.name), 2u);
+            emit(BcOp::DefAccessor, rt.internProp(m.name), cl->flag2 ? 3u : 2u);
         }
         emit(BcOp::Pop);
       }
@@ -79072,6 +79086,17 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Getters and setters of classes are not enumerable
+static const char* const kClassAccessorScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = JSON.stringify(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; }, G = Object.getOwnPropertyDescriptor;
+  for (let round = 0; round < 40; round++) {
+    class A { get x() { return 1; } set x(v) { } static get y() { return 2; } get ['z' + 1]() { return 3; } static set [Symbol.iterator](v) { } get #p() { return 7; } m() { return this.#p; } get 6() { return 6; } static set w(v) { this.ww = v; } }
+    T(() => { const l = []; for (const k in new A()) l.push(k); return [l, Object.keys(A), Object.keys(A.prototype), { ...A.prototype }, Object.assign({}, A), new A().m(), new A().x, new A()[6]]; }, '[[],[],[],{},{},7,1,6]');
+    T(() => [G(A.prototype, 'x'), G(A, 'y'), G(A.prototype, 'z1'), G(A, Symbol.iterator)].map(d => [d.enumerable, d.configurable, typeof d.get]), '[[false,true,"function"],[false,true,"function"],[false,true,"function"],[false,true,"undefined"]]');
+    T(() => { class B extends A { get x() { return 9; } static x() { } static get x() { return 4; } } A.w = 5; const o = { get a() { return 1; }, ['b']: 2, get c() { return 3; } }; return [new B().x, B.x, Object.keys(B), Object.keys(A), o, Object.keys(o)]; }, '[9,4,[],["ww"],{"a":1,"b":2,"c":3},["a","b","c"]]');
+  }
+)JS";
 // A script of the host whose names with one leading underscore are hidden; the page looks at its objects
 static const char* const kHostScript = R"JS(
   class Node_ {
@@ -83158,6 +83183,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+        !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
