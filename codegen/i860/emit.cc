@@ -109,6 +109,7 @@ static const RelocRow relocRows[] = {
 I860::I860() {
   setRelocs(relocRows);
   stackAlign = 16;
+  hasEarlyDef = hasBranchDef = hasWritesRA = true;
   name = "i860";
   is64 = false;
   elfMachine = 7;  // EM_860

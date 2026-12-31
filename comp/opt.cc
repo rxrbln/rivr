@@ -10147,8 +10147,9 @@ void Opt::run() {
   if (M->level >= 2) {
     verify("opt-control");
     changed = false;
-    bool any = false;
+    bool any = false, lateLoads = false;
     if (step(PS_forwardLoads, [&] { any = loads(!M->jitFast && M->size < 2); return changed; })) {
+      lateLoads = true;
       follow(TIDY);
       if (PASS(dominatingConditions) | PASS(foldBranches)) {
         PASS(mergeBlocks);
@@ -10158,7 +10159,8 @@ void Opt::run() {
     // copies of vectors before a merge makes phis of their words
     if (full && (M->features & FT_VEC) && PASS(wholeCopies)) {
       follow(CLEAN);
-      PASS(forwardLoads);
+      if (PASS(forwardLoads))
+        lateLoads = true;
       PASS(promoteVectors);
       follow(CLEAN);
     }
@@ -10168,6 +10170,7 @@ void Opt::run() {
       if (full && PASS(thread))
         follow(CLEAN);
       if (PASS(forwardLoads)) {
+        lateLoads = true;
         follow(TIDY);
         if (PASS(dominatingConditions) | PASS(foldBranches)) {
           PASS(mergeBlocks);
@@ -10175,6 +10178,13 @@ void Opt::run() {
         }
       }
       tidy();
+    }
+    if (lateLoads) {
+      bool ch = PASS(narrow);
+      if (PASS(narrowLoads))
+        ch = true;
+      if (ch)
+        follow(CLEAN);
     }
     if (full && PASS(sinkLoopStores))
       follow(RELOAD);

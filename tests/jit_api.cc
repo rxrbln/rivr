@@ -2043,6 +2043,392 @@ static bool testBackendAndLoopOpts(Target& T) {
   return true;
 }
 
+// Verify late narrowLoads (Load.u32 + SExt32 -> Load.s32), x86-64 generalized
+// multi-compare & float-compare F_COND branch fusion (including NaN), u32Mask
+// TESTMI, cross-block SETCC, and general invariant-pointer sinkLoopStores.
+static bool testUltraCodegenOpts(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.cc = T.cc;
+  const u8 wordSz = (u8)(M.wordBits / 8);
+  auto linkEdge = [](Block* a, Block* b) {
+    a->succs.push(b);
+    b->preds.push(a);
+  };
+
+  // 1. Late narrowLoads: u32 load used by (x & 0x3fff) and SExt32(x) >> 14
+  //    (with a second s32 load forwarded from the first by forwardLoads).
+  {
+    IRFunc* f = addFunc(M, "late_narrow_load_sext", IT_W, {IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* b1 = f->newBlock(nullptr);
+    Inst* p = f->emitEnd(b0, Op::Arg, IT_W);
+    p->imm = 0;
+    Inst* q = f->emitEnd(b0, Op::Arg, IT_W);
+    q->imm = 1;
+    Inst* lu = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p);
+    lu->size = 4;
+    lu->sign = false;
+    lu->tc = TC_INT + 2;
+    Inst* cMask = f->emitConstEnd(b0, 0x3fff, IT_W);
+    Inst* lo = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, lu, cMask);
+    Inst* st = f->emitEnd(b0, Op::Store, IT_VOID, IRFunc::zeroLoc, q, lo);
+    st->size = wordSz;
+    st->tc = TC_FLOAT + 3;  // disjoint TBAA class so forwardLoads merges ls with lu
+    Inst* j0 = f->emitEnd(b0, Op::Br, IT_VOID);
+    j0->tgt[0] = b1;
+    linkEdge(b0, b1);
+
+    Inst* ls = f->emitEnd(b1, Op::Load, IT_W, IRFunc::zeroLoc, p);
+    ls->size = 4;
+    ls->sign = true;
+    ls->tc = TC_INT + 2;
+    Inst* c14 = f->emitConstEnd(b1, 14, IT_W);
+    Inst* hi = f->emitEnd(b1, Op::ShrA, IT_W, IRFunc::zeroLoc, ls, c14);
+    Inst* sum = f->emitEnd(b1, Op::Add, IT_W, IRFunc::zeroLoc, lo, hi);
+    f->emitEnd(b1, Op::Ret, IT_VOID, IRFunc::zeroLoc, sum);
+  }
+
+  // 2. Biased 3-way And guard mixing integer LtU + float FEq + float FLt (NaN-safe).
+  {
+    IRFunc* f = addFunc(M, "cond_tree_and_fp", IT_W, {IT_W, IT_W, IT_F64, IT_F64}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bOk = f->newBlock(nullptr);
+    Block* bDeopt = f->newBlock(nullptr);
+    bDeopt->isDeopt = true;
+
+    Inst* idx = f->emitEnd(b0, Op::Arg, IT_W);
+    idx->imm = 0;
+    Inst* len = f->emitEnd(b0, Op::Arg, IT_W);
+    len->imm = 1;
+    Inst* d = f->emitEnd(b0, Op::Arg, IT_F64);
+    d->imm = 2;
+    Inst* lim = f->emitEnd(b0, Op::Arg, IT_F64);
+    lim->imm = 3;
+
+    Inst* c1 = f->emitEnd(b0, Op::LtU, IT_W, IRFunc::zeroLoc, idx, len);
+    Inst* di = f->emitEnd(b0, Op::FToI, IT_W, IRFunc::zeroLoc, d);
+    di->sign = true;
+    Inst* df = f->emitEnd(b0, Op::IToF, IT_F64, IRFunc::zeroLoc, di);
+    df->sign = true;
+    Inst* c2 = f->emitEnd(b0, Op::FEq, IT_W, IRFunc::zeroLoc, df, d);
+    Inst* c3 = f->emitEnd(b0, Op::FLt, IT_W, IRFunc::zeroLoc, d, lim);
+    Inst* a12 = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, c1, c2);
+    Inst* all = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, a12, c3);
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, all);
+    br->aux = 995;
+    br->tgt[0] = bOk;
+    br->tgt[1] = bDeopt;
+    linkEdge(b0, bOk);
+    linkEdge(b0, bDeopt);
+
+    f->emitEnd(bOk, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bOk, 1, IT_W));
+    f->emitEnd(bDeopt, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bDeopt, 0, IT_W));
+  }
+
+  // 3. Biased 3-way Or with FNe + 2-way And with FNe in first slot (swap-to-last + NaN).
+  {
+    IRFunc* f = addFunc(M, "cond_tree_or_fne", IT_W, {IT_W, IT_W, IT_F64, IT_F64}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bT = f->newBlock(nullptr);
+    Block* bF = f->newBlock(nullptr);
+    Inst* a = f->emitEnd(b0, Op::Arg, IT_W);
+    a->imm = 0;
+    Inst* b = f->emitEnd(b0, Op::Arg, IT_W);
+    b->imm = 1;
+    Inst* x = f->emitEnd(b0, Op::Arg, IT_F64);
+    x->imm = 2;
+    Inst* y = f->emitEnd(b0, Op::Arg, IT_F64);
+    y->imm = 3;
+    Inst* z = f->emitConstEnd(b0, 0, IT_W);
+    Inst* c1 = f->emitEnd(b0, Op::Eq, IT_W, IRFunc::zeroLoc, a, z);
+    Inst* c2 = f->emitEnd(b0, Op::FNe, IT_W, IRFunc::zeroLoc, x, y);
+    Inst* c3 = f->emitEnd(b0, Op::LtS, IT_W, IRFunc::zeroLoc, b, z);
+    Inst* o12 = f->emitEnd(b0, Op::Or, IT_W, IRFunc::zeroLoc, c1, c2);
+    Inst* any = f->emitEnd(b0, Op::Or, IT_W, IRFunc::zeroLoc, o12, c3);
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, any);
+    br->aux = 950;
+    br->tgt[0] = bT;
+    br->tgt[1] = bF;
+    linkEdge(b0, bT);
+    linkEdge(b0, bF);
+    f->emitEnd(bT, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bT, 1, IT_W));
+    f->emitEnd(bF, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bF, 0, IT_W));
+  }
+  {
+    IRFunc* f = addFunc(M, "cond_tree_and_fne", IT_W, {IT_W, IT_W, IT_F64, IT_F64}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bT = f->newBlock(nullptr);
+    Block* bF = f->newBlock(nullptr);
+    Inst* a = f->emitEnd(b0, Op::Arg, IT_W);
+    a->imm = 0;
+    Inst* b = f->emitEnd(b0, Op::Arg, IT_W);
+    b->imm = 1;
+    Inst* x = f->emitEnd(b0, Op::Arg, IT_F64);
+    x->imm = 2;
+    Inst* y = f->emitEnd(b0, Op::Arg, IT_F64);
+    y->imm = 3;
+    Inst* c1 = f->emitEnd(b0, Op::FNe, IT_W, IRFunc::zeroLoc, x, y);
+    Inst* c2 = f->emitEnd(b0, Op::LtU, IT_W, IRFunc::zeroLoc, a, b);
+    Inst* both = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, c1, c2);
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, both);
+    br->tgt[0] = bT;
+    br->tgt[1] = bF;
+    linkEdge(b0, bT);
+    linkEdge(b0, bF);
+    f->emitEnd(bT, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bT, 1, IT_W));
+    f->emitEnd(bF, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bF, 0, IT_W));
+  }
+
+  // 4. u32Mask TESTMI on memory load (0x80010000u) + cross-block SETCC value.
+  {
+    IRFunc* f = addFunc(M, "testmi_u32mask", IT_W, {IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* b1 = f->newBlock(nullptr);
+    Block* b2 = f->newBlock(nullptr);
+    Inst* p = f->emitEnd(b0, Op::Arg, IT_W);
+    p->imm = 0;
+    Inst* k = f->emitEnd(b0, Op::Arg, IT_W);
+    k->imm = 1;
+    Inst* c7 = f->emitConstEnd(b0, 7, IT_W);
+    Inst* eq7 = f->emitEnd(b0, Op::Eq, IT_W, IRFunc::zeroLoc, k, c7);
+    Inst* ld = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p);
+    ld->size = wordSz;
+    Inst* mask = f->emitConstEnd(b0, (i64)0x80010000u, IT_W);
+    Inst* masked = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, ld, mask);
+    Inst* z = f->emitConstEnd(b0, 0, IT_W);
+    Inst* nz = f->emitEnd(b0, Op::Ne, IT_W, IRFunc::zeroLoc, masked, z);
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, nz);
+    br->tgt[0] = b1;
+    br->tgt[1] = b2;
+    linkEdge(b0, b1);
+    linkEdge(b0, b2);
+    Inst* r1 = f->emitEnd(b1, Op::Add, IT_W, IRFunc::zeroLoc, eq7, f->emitConstEnd(b1, 10, IT_W));
+    f->emitEnd(b1, Op::Ret, IT_VOID, IRFunc::zeroLoc, r1);
+    f->emitEnd(b2, Op::Ret, IT_VOID, IRFunc::zeroLoc, eq7);
+  }
+
+  // 5. General invariant-pointer sinkLoopStores:
+  //    (a) unconditional store in header H (with cold isDeopt exit flushing acc)
+  //    (b) dominating store in preheader L.P with conditional store inside loop
+  {
+    IRFunc* f = addFunc(M, "sink_ptr_hdr", IT_VOID, {IT_W, IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bH = f->newBlock(nullptr);
+    Block* bDeopt = f->newBlock(nullptr);
+    Block* bExit = f->newBlock(nullptr);
+    bDeopt->isDeopt = true;
+
+    Inst* acc = f->emitEnd(b0, Op::Arg, IT_W);
+    acc->imm = 0;
+    Inst* arr = f->emitEnd(b0, Op::Arg, IT_W);
+    arr->imm = 1;
+    Inst* n = f->emitEnd(b0, Op::Arg, IT_W);
+    n->imm = 2;
+    Inst* c0 = f->emitConstEnd(b0, 0, IT_W);
+    Inst* gt0 = f->emitEnd(b0, Op::LtS, IT_W, IRFunc::zeroLoc, c0, n);
+    Inst* br0 = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, gt0);
+    br0->tgt[0] = bH;
+    br0->tgt[1] = bExit;
+    linkEdge(b0, bH);
+    linkEdge(b0, bExit);
+
+    Inst* iPhi = f->newInst(Op::Phi, IT_W, bH);
+    bH->insts.push(iPhi);
+    const u8 tcWord = (u8)(TC_INT + (wordSz == 8 ? 3 : 2));
+    Inst* cur = f->emitEnd(bH, Op::Load, IT_W, IRFunc::zeroLoc, acc);
+    cur->size = wordSz;
+    cur->tc = tcWord;
+    Inst* c1 = f->emitConstEnd(bH, 1, IT_W);
+    Inst* nxt = f->emitEnd(bH, Op::Add, IT_W, IRFunc::zeroLoc, cur, c1);
+    Inst* st = f->emitEnd(bH, Op::Store, IT_VOID, IRFunc::zeroLoc, acc, nxt);
+    st->size = wordSz;
+    st->tc = tcWord;
+    Inst* off = f->emitEnd(bH, Op::Shl, IT_W, IRFunc::zeroLoc, iPhi, f->emitConstEnd(bH, 2, IT_W));
+    Inst* elem = f->emitEnd(bH, Op::Load, IT_W, IRFunc::zeroLoc, f->emitEnd(bH, Op::Add, IT_W, IRFunc::zeroLoc, arr, off));
+    elem->size = 4;
+    elem->sign = true;
+    elem->tc = TC_FLOAT + 2;
+    Inst* neg = f->emitEnd(bH, Op::LtS, IT_W, IRFunc::zeroLoc, elem, c0);
+    Block* bStep = f->newBlock(nullptr);
+    Inst* brD = f->emitEnd(bH, Op::CondBr, IT_VOID, IRFunc::zeroLoc, neg);
+    brD->tgt[0] = bDeopt;
+    brD->tgt[1] = bStep;
+    linkEdge(bH, bDeopt);
+    linkEdge(bH, bStep);
+
+    Inst* cur2 = f->emitEnd(bStep, Op::Load, IT_W, IRFunc::zeroLoc, acc);
+    cur2->size = wordSz;
+    cur2->tc = tcWord;
+    Inst* nxt2 = f->emitEnd(bStep, Op::Add, IT_W, IRFunc::zeroLoc, cur2, elem);
+    Inst* st2 = f->emitEnd(bStep, Op::Store, IT_VOID, IRFunc::zeroLoc, acc, nxt2);
+    st2->size = wordSz;
+    st2->tc = tcWord;
+    Inst* iNext = f->emitEnd(bStep, Op::Add, IT_W, IRFunc::zeroLoc, iPhi, c1);
+    Inst* more = f->emitEnd(bStep, Op::LtS, IT_W, IRFunc::zeroLoc, iNext, n);
+    Inst* brL = f->emitEnd(bStep, Op::CondBr, IT_VOID, IRFunc::zeroLoc, more);
+    brL->tgt[0] = bH;
+    brL->tgt[1] = bExit;
+    linkEdge(bStep, bH);
+    linkEdge(bStep, bExit);
+
+    addArg(iPhi, c0);
+    addArg(iPhi, iNext);
+    f->emitEnd(bDeopt, Op::Ret, IT_VOID);
+    f->emitEnd(bExit, Op::Ret, IT_VOID);
+  }
+  {
+    IRFunc* f = addFunc(M, "sink_ptr_pre", IT_VOID, {IT_W, IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bH = f->newBlock(nullptr);
+    Block* bAdd = f->newBlock(nullptr);
+    Block* bStep = f->newBlock(nullptr);
+    Block* bExit = f->newBlock(nullptr);
+
+    Inst* acc = f->emitEnd(b0, Op::Arg, IT_W);
+    acc->imm = 0;
+    Inst* arr = f->emitEnd(b0, Op::Arg, IT_W);
+    arr->imm = 1;
+    Inst* n = f->emitEnd(b0, Op::Arg, IT_W);
+    n->imm = 2;
+    const u8 tcWord = (u8)(TC_INT + (wordSz == 8 ? 3 : 2));
+    Inst* c0 = f->emitConstEnd(b0, 0, IT_W);
+    Inst* st0 = f->emitEnd(b0, Op::Store, IT_VOID, IRFunc::zeroLoc, acc, c0);
+    st0->size = wordSz;
+    st0->tc = tcWord;
+    Inst* gt0 = f->emitEnd(b0, Op::LtS, IT_W, IRFunc::zeroLoc, c0, n);
+    Inst* br0 = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, gt0);
+    br0->tgt[0] = bH;
+    br0->tgt[1] = bExit;
+    linkEdge(b0, bH);
+    linkEdge(b0, bExit);
+
+    Inst* iPhi = f->newInst(Op::Phi, IT_W, bH);
+    bH->insts.push(iPhi);
+    Inst* off = f->emitEnd(bH, Op::Shl, IT_W, IRFunc::zeroLoc, iPhi, f->emitConstEnd(bH, 2, IT_W));
+    Inst* elem = f->emitEnd(bH, Op::Load, IT_W, IRFunc::zeroLoc, f->emitEnd(bH, Op::Add, IT_W, IRFunc::zeroLoc, arr, off));
+    elem->size = 4;
+    elem->sign = true;
+    elem->tc = TC_FLOAT + 2;
+    Inst* pos = f->emitEnd(bH, Op::LtS, IT_W, IRFunc::zeroLoc, c0, elem);
+    Inst* brP = f->emitEnd(bH, Op::CondBr, IT_VOID, IRFunc::zeroLoc, pos);
+    brP->tgt[0] = bAdd;
+    brP->tgt[1] = bStep;
+    linkEdge(bH, bAdd);
+    linkEdge(bH, bStep);
+
+    Inst* cur = f->emitEnd(bAdd, Op::Load, IT_W, IRFunc::zeroLoc, acc);
+    cur->size = wordSz;
+    cur->tc = tcWord;
+    Inst* nxt = f->emitEnd(bAdd, Op::Add, IT_W, IRFunc::zeroLoc, cur, elem);
+    Inst* st = f->emitEnd(bAdd, Op::Store, IT_VOID, IRFunc::zeroLoc, acc, nxt);
+    st->size = wordSz;
+    st->tc = tcWord;
+    Inst* jA = f->emitEnd(bAdd, Op::Br, IT_VOID);
+    jA->tgt[0] = bStep;
+    linkEdge(bAdd, bStep);
+
+    Inst* iNext = f->emitEnd(bStep, Op::Add, IT_W, IRFunc::zeroLoc, iPhi, f->emitConstEnd(bStep, 1, IT_W));
+    Inst* more = f->emitEnd(bStep, Op::LtS, IT_W, IRFunc::zeroLoc, iNext, n);
+    Inst* brL = f->emitEnd(bStep, Op::CondBr, IT_VOID, IRFunc::zeroLoc, more);
+    brL->tgt[0] = bH;
+    brL->tgt[1] = bExit;
+    linkEdge(bStep, bH);
+    linkEdge(bStep, bExit);
+
+    addArg(iPhi, c0);
+    addArg(iPhi, iNext);
+    f->emitEnd(bExit, Op::Ret, IT_VOID);
+  }
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.verifyIr = true;
+  opt.verifyMir = true;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testUltraCodegenOpts compile failed: %s\n", err.c_str());
+    return false;
+  }
+
+  auto narrowFn = (intptr_t (*)(const i32*, intptr_t*))img.lookup(o, "late_narrow_load_sext");
+  auto andFpFn = (intptr_t (*)(uintptr_t, uintptr_t, double, double))img.lookup(o, "cond_tree_and_fp");
+  auto orFneFn = (intptr_t (*)(intptr_t, intptr_t, double, double))img.lookup(o, "cond_tree_or_fne");
+  auto andFneFn = (intptr_t (*)(uintptr_t, uintptr_t, double, double))img.lookup(o, "cond_tree_and_fne");
+  auto testmiFn = (intptr_t (*)(const uintptr_t*, intptr_t))img.lookup(o, "testmi_u32mask");
+  auto sinkHdrFn = (void (*)(intptr_t*, const i32*, intptr_t))img.lookup(o, "sink_ptr_hdr");
+  auto sinkPreFn = (void (*)(intptr_t*, const i32*, intptr_t))img.lookup(o, "sink_ptr_pre");
+  if (!narrowFn || !andFpFn || !orFneFn || !andFneFn || !testmiFn || !sinkHdrFn || !sinkPreFn) {
+    fprintf(stderr, "testUltraCodegenOpts missing symbol\n");
+    return false;
+  }
+
+  {
+    intptr_t sink = 0;
+    i32 vPos = (123 << 14) | 456, vNeg = (i32)((u32)-32768 | 7u);
+    if (narrowFn(&vPos, &sink) != (456 + 123) || sink != 456 ||
+        narrowFn(&vNeg, &sink) != (7 + (vNeg >> 14)) || sink != 7) {
+      fprintf(stderr, "testUltraCodegenOpts late_narrow_load_sext failed\n");
+      return false;
+    }
+  }
+  {
+    volatile double z = 0.0;
+    double nan = z / z;
+    if (andFpFn(2, 5, 3.0, 10.0) != 1 || andFpFn(5, 5, 3.0, 10.0) != 0 ||
+        andFpFn(2, 5, 3.5, 10.0) != 0 || andFpFn(2, 5, nan, 10.0) != 0 ||
+        andFpFn(2, 5, 10.0, 10.0) != 0 || andFpFn(2, 5, 3.0, nan) != 0) {
+      fprintf(stderr, "testUltraCodegenOpts cond_tree_and_fp failed\n");
+      return false;
+    }
+    if (orFneFn(1, 2, 3.0, 3.0) != 0 || orFneFn(0, 2, 3.0, 3.0) != 1 ||
+        orFneFn(1, -1, 3.0, 3.0) != 1 || orFneFn(1, 2, 3.0, 4.0) != 1 ||
+        orFneFn(1, 2, nan, 3.0) != 1 || orFneFn(1, 2, nan, nan) != 1) {
+      fprintf(stderr, "testUltraCodegenOpts cond_tree_or_fne failed\n");
+      return false;
+    }
+    if (andFneFn(1, 5, 2.0, 3.0) != 1 || andFneFn(1, 5, 2.0, 2.0) != 0 ||
+        andFneFn(5, 5, 2.0, 3.0) != 0 || andFneFn(1, 5, nan, 2.0) != 1 ||
+        andFneFn(5, 5, nan, 2.0) != 0) {
+      fprintf(stderr, "testUltraCodegenOpts cond_tree_and_fne failed\n");
+      return false;
+    }
+  }
+  {
+    uintptr_t hi = (uintptr_t)0x80000000u, lo = (uintptr_t)0x0000ffffu;
+    if (testmiFn(&hi, 7) != 11 || testmiFn(&hi, 3) != 10 || testmiFn(&lo, 7) != 1 || testmiFn(&lo, 3) != 0) {
+      fprintf(stderr, "testUltraCodegenOpts testmi_u32mask failed\n");
+      return false;
+    }
+  }
+  {
+    const i32 a1[] = {3, 5, 7, 9};
+    const i32 a2[] = {3, 5, -1, 9};
+    intptr_t acc = 10;
+    sinkHdrFn(&acc, a1, 4);
+    if (acc != 10 + 4 + (3 + 5 + 7 + 9)) {
+      fprintf(stderr, "testUltraCodegenOpts sink_ptr_hdr full failed (%lld)\n", (long long)acc);
+      return false;
+    }
+    acc = 10;
+    sinkHdrFn(&acc, a2, 4);
+    if (acc != 21) {
+      fprintf(stderr, "testUltraCodegenOpts sink_ptr_hdr deopt flush failed (%lld)\n", (long long)acc);
+      return false;
+    }
+    const i32 a3[] = {-2, 4, 0, 7, -5, 11};
+    acc = 999;
+    sinkPreFn(&acc, a3, 6);
+    if (acc != 22) {
+      fprintf(stderr, "testUltraCodegenOpts sink_ptr_pre failed (%lld)\n", (long long)acc);
+      return false;
+    }
+  }
+  return true;
+}
+
 #ifdef __linux__
 // Exercise the single-mapping fallback even on hosts with memfd_create.
 static bool testSingleMapping() {
@@ -2088,6 +2474,8 @@ int main() {
   if (!testDynamicCodegenOpts(*T))
     return 1;
   if (!testBackendAndLoopOpts(*T))
+    return 1;
+  if (!testUltraCodegenOpts(*T))
     return 1;
   if (!testTierFast(*T))
     return 1;

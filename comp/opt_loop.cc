@@ -5060,6 +5060,35 @@ bool Opt::sinkLoopStores() {
                      off >= 0 && (u64)off + s->size <= gl.size;
         } else if (base->op == Op::Slot) {
           writable = off >= 0 && (u64)off + s->size <= f->slots[(u32)base->imm].size;
+        } else {
+          // A general loop-invariant pointer is dereferenceable and writable at L.P if
+          // H unconditionally stores to X before any trap/call/other-memory op, or L.P
+          // already stores to X with no intervening barrier.
+          for (Inst* i : H->insts) {
+            if (i->dead || i->op == Op::DbgValue)
+              continue;
+            if (i->op == Op::Store && !i->vol && i->size == s->size && sameBaseOff(i->args[0], X)) {
+              writable = true;
+              break;
+            }
+            if (i->op == Op::Load && !i->vol && i->size == s->size && sameBaseOff(i->args[0], X))
+              continue;
+            if (!isPure(i->op) || i->vol || i->op == Op::Load || i->op == Op::VLoad ||
+                i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
+              break;
+          }
+          if (!writable)
+            for (u32 k = L.P->insts.n; k-- > 0;) {
+              Inst* i = L.P->insts[k];
+              if (i->dead || i->op == Op::DbgValue)
+                continue;
+              if (isMemBarrier(i->op) || i->op == Op::SlotEnd || i->vol)
+                break;
+              if (i->op == Op::Store && i->size == s->size && sameBaseOff(i->args[0], X)) {
+                writable = true;
+                break;
+              }
+            }
         }
         u8 ty = s->args[1]->ty;
         if (writable && (isFloatTy(ty) ? floatBits(ty) == s->size * 8 : ty == IT_W && s->size * 8 <= M->wordBits))

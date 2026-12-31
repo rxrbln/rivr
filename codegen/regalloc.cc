@@ -1271,19 +1271,24 @@ void Allocator::walk() {
   // the intervals (nor the allocation)
   u32 ni = 0;
   bool hasInArgStore = false;
-  for (u32 b = 0; b < nb; b++) {
-    first[b] = ni;
-    for (const MInst& m : f.blocks[b].insts) {
-      u8 fl = m.flags;
-      ni += !(fl & MF_DBG);
-      if ((fl & (MF_DBG | MF_INARG)) == MF_INARG && !m.nd)
-        hasInArgStore = true;
+  if (!f.hasDbg) {
+    for (u32 b = 0; b < nb; b++) {
+      first[b] = ni;
+      ni += f.blocks[b].insts.n;
     }
+    first[nb] = ni;
+    sc.dbg = false;
+  } else {
+    for (u32 b = 0; b < nb; b++) {
+      first[b] = ni;
+      for (const MInst& m : f.blocks[b].insts)
+        ni += !(m.flags & MF_DBG);
+    }
+    first[nb] = ni;
+    sc.dbg = false;
+    for (u32 b = 0; b < nb && !sc.dbg; b++)
+      sc.dbg = first[b + 1] - first[b] != f.blocks[b].insts.n;
   }
-  first[nb] = ni;
-  sc.dbg = false;
-  for (u32 b = 0; b < nb && !sc.dbg; b++)
-    sc.dbg = first[b + 1] - first[b] != f.blocks[b].insts.n;
 
   vregLiveness(f, T);
   Vec<u32>& uses = sc.uses;
@@ -1417,6 +1422,7 @@ void Allocator::walk() {
     }
   }
   u32 fixEnd[NPHYS];
+  const bool hasEarly = T.hasEarlyDef, hasBDef = T.hasBranchDef, hasWRA = T.hasWritesRA;
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
     double freq = bfreq ? (*bfreq)[b] : 1.0;
@@ -1432,19 +1438,22 @@ void Allocator::walk() {
     u32 csStart = callSites.n;
     for (u32 k = mb.insts.n; k-- > 0;) {
       MInst& m = mb.insts[k];
-      if (m.flags & MF_DBG)
+      u16 fl = m.flags;
+      if (fl & MF_DBG)
         continue;
+      if ((fl & MF_INARG) && !m.nd)
+        hasInArgStore = true;
       u32 idx = first[b] + --real, pu = 2 * idx, pd = pu + 1;
-      if (m.index && m.shift && !m.imm && !(m.flags & MF_DATA) && isVreg(m.r[m.base]))
+      if (m.index && m.shift && !m.imm && !(fl & MF_DATA) && isVreg(m.r[m.base]))
         sc.zeroBase[m.r[m.base] - VREG0] = 1;
       InstOpsView ov = instOperandsView(T, f, m, uses, defs);
       bool splitCall = !baseMode && ov.clobber && !m.pred && !m.nd;
       // as frameNeed's
-      if (!baseMode && !apart && dom.has(b) && (ov.clobber || mb.isEhPad || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)))
+      if (!baseMode && !apart && dom.has(b) && (ov.clobber || mb.isEhPad || (fl & (MF_FRAME | MF_INARG)) || (hasWRA && T.writesRA(m))))
         frameAdd(sc.frameAt0, sc.frameSum0, b);
       if (splitCall)
         callSites.pushFast(CallSite{idx, pu, pd, freq});
-      u32 pv = T.earlyDef(m) ? pu : pd;
+      u32 pv = (hasEarly && T.earlyDef(m)) ? pu : pd;
       u32 cd, cs;
       bool mayCopy = m.nd == 1 && (m.nu == 1 || (m.nu == 2 && m.r[1] == m.r[2]));
       if (mayCopy && T.isCopy(m, cd, cs) && cd != cs) {
@@ -1459,18 +1468,17 @@ void Allocator::walk() {
         u32 d = ov.dp[j];
         if (isVreg(d)) {
           u32 x = d - VREG0;
-          weight[x] += freq;
           defFreq[x] += freq;
           if (!baseMode && !b)
             sc.defEntry[x] += freq;
           lastDef[x] = pv;
-          pinned[x] |= T.branchDef(m);
-          if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
-              (!(m.flags & MF_INARG) || !hasInArgStore)) {
+          if (hasBDef)
+            pinned[x] |= T.branchDef(m);
+          if (!ndefs[x]++ && !(fl & MF_HERE) && m.nd == 1 && m.r[0] == d && T.remat(m)) {
             rdefIdx[x] = (i32)rematLoc.n;
             rematLoc.pushFast(makePair(b, k));
-            rematKind.pushFast((m.flags & MF_INARG) ? (u8)3 : T.rematCost(m) > 1 ? (u8)2
-                                                                                 : (u8)1);
+            rematKind.pushFast((fl & MF_INARG) ? (u8)3 : T.rematCost(m) > 1 ? (u8)2
+                                                                            : (u8)1);
           }
           if (openEnd[x] != NONE) {
             live[x].push(Range{pv, openEnd[x]});
@@ -1520,7 +1528,6 @@ void Allocator::walk() {
         u32 u = ov.up[j];
         if (isVreg(u)) {
           u32 x = u - VREG0;
-          weight[x] += freq;
           useFreq[x] += freq;
           if (hasDeopt && !coldDeopt[b])
             hotUse[x] = 1;
@@ -1577,14 +1584,16 @@ void Allocator::walk() {
   Vec<u8>& remat = sc.remat;
   remat.resize(nv);
   for (u32 x = 0; x < nv; x++) {
-    remat[x] = rdefIdx[x] >= 0 && ndefs[x] == 1;
+    double w = useFreq[x] + defFreq[x];
+    remat[x] = rdefIdx[x] >= 0 && ndefs[x] == 1 && (!hasInArgStore || rematKind[(u32)rdefIdx[x]] != 3);
     if (remat[x]) {
       u8 rk = rematKind[(u32)rdefIdx[x]];
-      weight[x] *= rk == 3 ? 0.85 : rk == 2 ? 0.65
-                                            : 0.25;
+      w *= rk == 3 ? 0.85 : rk == 2 ? 0.65
+                                    : 0.25;
     } else if (hasDeopt && !hotUse[x] && useFreq[x] > 0) {
-      weight[x] *= 0.05;
+      w *= 0.05;
     }
+    weight[x] = w;
   }
   if (hasDeopt) {
     if (coldDeopt.cap > 16384)
@@ -2087,7 +2096,7 @@ void Allocator::linearScan() {
         memset(inactHintCnt[c], 0, (size_t)maxR * sizeof(u32));
     RegSet inactHintSet[RC_COUNT];
     u32 inactHintTotal[RC_COUNT] = {};
-    u32 minInactEvent = NONE;
+    u32 minInactEvent = NONE, minActiveEv = NONE, maxLastUse = 0;
     for (u32 r = 0; r < maxR; r++) {
       inactByReg[r].clear();
       inactMinEv[r] = NONE;
@@ -2097,13 +2106,25 @@ void Allocator::linearScan() {
       fixedCur[r] = 0;
       fixedNoCallCur[r] = 0;
     }
+    auto setLastUse = [&](u32 r, u32 e) {
+      if (e > lastUse[r]) {
+        lastUse[r] = e;
+        if (e > maxLastUse)
+          maxLastUse = e;
+      }
+    };
     auto pushActive = [&](u32 y, u32 r) {
       const Ranges& iy = liveP[y];
       u32 cur = liveCur.p[y];
-      active.pushFast(AllocScratch::ActiveEnt{y, liveEnd.p[y], iy[cur].e, (u16)r, f.vclass.p[y], (u8)(iy.n > 1)});
+      u32 le = liveEnd.p[y], ce = iy[cur].e;
+      u8 hh = (u8)(iy.n > 1);
+      active.pushFast(AllocScratch::ActiveEnt{y, le, ce, (u16)r, f.vclass.p[y], hh});
       activeRegs.set(r);
       if (ri.alias[r].n)
         activeAliased++;
+      u32 ev = hh ? ce : le;
+      if (ev < minActiveEv)
+        minActiveEv = ev;
     };
     auto dropActive = [&](u32 k, u32 r) {
       activeRegs.clr(r);
@@ -2144,30 +2165,40 @@ void Allocator::linearScan() {
     // the last use of y's register before pos
     auto leave = [&](u32 y, u32 pos) {
       u32 e = live[y].endBeforeFrom(pos, liveCur[y]);
-      if (assign[y] >= 0 && e > lastUse[assign[y]])
-        lastUse[assign[y]] = e;
+      if (assign[y] >= 0)
+        setLastUse((u32)assign[y], e);
     };
     for (u32 x : order) {
       const Ranges& ix = liveP[x];
       u32 pos = ix.start(), end = liveEnd.p[x];
-      for (u32 k = 0; k < active.n;) {
-        AllocScratch::ActiveEnt& ae = active.p[k];
-        if (ae.end < pos) {
-          if (ae.end > lastUse[ae.reg])
-            lastUse[ae.reg] = ae.end;
-          dropActive(k, ae.reg);
-        } else if (ae.hasHoles && ae.curEnd < pos) {
-          u32 y = ae.y, ry = ae.reg;
-          if (!liveP[y].coversFrom(pos, liveCur.p[y])) {
-            leave(y, pos);
-            addInact(ry, AllocScratch::Inact{y, ae.end, liveP[y][liveCur.p[y]].s, ae.cls});
-            dropActive(k, ry);
+      if (pos > minActiveEv) {
+        u32 nextMin = NONE;
+        for (u32 k = 0; k < active.n;) {
+          AllocScratch::ActiveEnt& ae = active.p[k];
+          if (ae.end < pos) {
+            setLastUse(ae.reg, ae.end);
+            dropActive(k, ae.reg);
+          } else if (ae.hasHoles && ae.curEnd < pos) {
+            u32 y = ae.y, ry = ae.reg;
+            if (!liveP[y].coversFrom(pos, liveCur.p[y])) {
+              leave(y, pos);
+              addInact(ry, AllocScratch::Inact{y, ae.end, liveP[y][liveCur.p[y]].s, ae.cls});
+              dropActive(k, ry);
+            } else {
+              u32 ce = liveP[y][liveCur.p[y]].e;
+              ae.curEnd = ce;
+              if (ce < nextMin)
+                nextMin = ce;
+              k++;
+            }
           } else {
-            ae.curEnd = liveP[y][liveCur.p[y]].e;
+            u32 ev = ae.hasHoles ? ae.curEnd : ae.end;
+            if (ev < nextMin)
+              nextMin = ev;
             k++;
           }
-        } else
-          k++;
+        }
+        minActiveEv = nextMin;
       }
       if (pos >= minInactEvent) {
         minInactEvent = NONE;
@@ -2184,8 +2215,7 @@ void Allocator::linearScan() {
             for (u32 k = 0; k < v.n;) {
               AllocScratch::Inact& it = v[k];
               if (it.end < pos) {
-                if (it.end > lastUse[r])
-                  lastUse[r] = it.end;
+                setLastUse(r, it.end);
                 dropInact(r, k);
               } else if (it.nextLo <= pos) {
                 u32 y = it.y;
@@ -2345,28 +2375,41 @@ void Allocator::linearScan() {
             k++;
           return ri.shortEnc.has(r) && (k == at.n || at[k] > end) ? 2u : 1u;
         };
+        bool hasJustFreed = maxLastUse + 1 == pos;
         for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
+          RegSet candMask;
+          u64 anyCand = 0;
+          for (u32 w = 0; w < countof(inOrd[c].w); w++) {
+            u64 m = inOrd[c].w[w] & ~activeBlocked.w[w];
+            if (!pass)
+              m &= ~inact.w[w];
+            candMask.w[w] = m;
+            anyCand |= m;
+          }
+          if (!anyCand)
+            continue;
           i32 lru = -1, lruSave = -1, low = -1;
           u32 at = 0, atSave = 0;
           bool lruPref = false;
           u32 fit = 0;
           double lowCost = 0;
           for (u32 r : ord(c)) {
-            if (activeBlocked.has(r))
+            if (!candMask.hasFast(r))
               continue;
+            candMask.w[r >> 6] &= ~(1ull << (r & 63));
             if (fit) {
-              if ((fit == 2 && lastUse[r] + 1 != pos) || ri.calleeSaved.has(r) != ri.calleeSaved.has((u32)pick) || rank(r) <= fit)
+              if ((fit == 2 && lastUse[r] + 1 != pos) || ri.calleeSaved.hasFast(r) != ri.calleeSaved.hasFast((u32)pick) || rank(r) <= fit)
                 continue;
             }
-            if ((pass || ((!avoid || !inSub(r)) && !inact.has(r))) && allowed(x, r) && checkFree(r)) {
+            if ((pass || !avoid || !inSub(r)) && allowed(x, r) && checkFree(r)) {
               if (pick < 0)
                 pick = (i32)r;
               // of the callee-saved registers the one that costs the least to save
-              double oc = (f.baseline || f.jitCC) ? 0.0 : apart     ? openCost(x, r)
-                                                      : used.has(r) ? frameSave(x, r, used, usedCS)
-                                                                    : 0.0;
+              double oc = (f.baseline || f.jitCC) ? 0.0 : apart         ? openCost(x, r)
+                                                      : used.hasFast(r) ? frameSave(x, r, used, usedCS)
+                                                                        : 0.0;
               if (!spread) {
-                if (sc.zeroBase[x] && ri.needsDisp.has(r))
+                if (sc.zeroBase[x] && ri.needsDisp.hasFast(r))
                   continue;
                 if (oc > 0) {
                   if (low < 0 || oc < lowCost) {
@@ -2377,8 +2420,18 @@ void Allocator::linearScan() {
                 }
                 pick = (i32)r;
                 fit = rank(r);
-                if (fit == 3 || !brief[c])
+                if (fit == 3 || !brief[c] || (fit == 2 && !hasJustFreed))
                   break;
+                if (fit == 1 && !hasJustFreed) {
+                  if (f.baseline)
+                    break;
+                  bool pickCS = ri.calleeSaved.hasFast((u32)pick);
+                  u64 moreShort = 0;
+                  for (u32 w = 0; w < countof(candMask.w); w++)
+                    moreShort |= candMask.w[w] & ri.shortEnc.w[w] & (pickCS ? ri.calleeSaved.w[w] : ~ri.calleeSaved.w[w]);
+                  if (!moreShort)
+                    break;
+                }
                 continue;
               }
               u32 fe = fixedCur[r] ? fixed[r][fixedCur[r] - 1].e : 0;

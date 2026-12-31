@@ -480,6 +480,7 @@ void markSpillWrites(MFunc& f, Target& T) {
         k.file = m.file;
         k.site = m.site;
         out.push(k);
+        f.hasDbg = true;
       }
     }
     b.insts = std::move(out);

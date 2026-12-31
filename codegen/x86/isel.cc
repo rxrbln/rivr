@@ -1137,7 +1137,12 @@ struct Sel : ISel {
     if (l->ty == IT_W && u->op == ::Op::And && folded[u->id] == F_AND && l->size <= W &&
         (l->size == 1 || l->size == 2 || l->size == 4 || l->size == 8)) {
       Inst* x = a == l ? b : a;
-      if (x == l || !cImm(x))
+      if (x == l)
+        return false;
+      bool u32m = !m32 && isC(x) && !isFloatTy(x->ty) && (u64)x->imm > 0x7fffffffu && (u64)x->imm <= 0xffffffffu;
+      if (u32m)
+        return l->size >= 4;
+      if (!cImm(x))
         return false;
       if (l->size == 8)
         return fits32(x->imm);
@@ -1671,15 +1676,69 @@ struct Sel : ISel {
     if (m32)
       putMv(d, dst);
   }
+  // Collect single-use compare leaves of an And/Or tree feeding CondBr in b.
+  bool condTree(Inst* root, Block* b, u32 maxLeaves, bool checkUnfolded, SmallVec<Inst*, 8>& leaves,
+                SmallVec<Inst*, 8>& nodes) {
+    ::Op comb = root->op;
+    bool any = comb == ::Op::Or;
+    auto okInst = [&](Inst* x) {
+      return x->bb == b && realUsers(x) == 1 && (checkUnfolded ? !folded[x->id] : folded[x->id] == F_COND);
+    };
+    auto walk = [&](auto&& self, Inst* x) -> bool {
+      if (!okInst(x))
+        return false;
+      if (x->op == comb && x->ty == IT_W) {
+        nodes.push(x);
+        return self(self, x->args[0]) && self(self, x->args[1]);
+      }
+      if (leaves.n >= maxLeaves)
+        return false;
+      bool ic = isCmp(x->op) && x->ty == IT_W;
+      bool fc = !ic && sseCmp(x);
+      if (!ic && !fc)
+        return false;
+      leaves.push(x);
+      return true;
+    };
+    if (!walk(walk, root) || leaves.n < 2)
+      return false;
+    // FNe in And (!FNe == FEq) and FEq in Or require two flags for a single branch,
+    // so at most one such leaf may appear and it is placed last.
+    i32 lastOnly = -1;
+    for (u32 k = 0; k < leaves.n; k++) {
+      ::Op op = leaves[k]->op;
+      if ((!any && op == ::Op::FNe) || (any && op == ::Op::FEq)) {
+        if (lastOnly >= 0)
+          return false;
+        lastOnly = (i32)k;
+      }
+    }
+    if (lastOnly >= 0 && (u32)lastOnly != leaves.n - 1)
+      std::swap(leaves[(u32)lastOnly], leaves[leaves.n - 1]);
+    return true;
+  }
+  static bool localUsersOnly(Inst* i) {
+    for (Inst* u : i->users)
+      if (!u->dead && u->op != ::Op::DbgValue && u->bb != i->bb)
+        return false;
+    return true;
+  }
   void prepare(Block* b) override {
     fmasks.clear();
-    // a branch by two compares joined by and or or: a branch each
+    // a branch by compares joined by and or or: a branch each (2-way always,
+    // up to 8-way for biased guards / deopt branches, including SSE float compares)
     Inst* t = M.level ? b->term() : nullptr;
     Inst* c = t && t->op == ::Op::CondBr ? t->args[0] : nullptr;
-    auto alone = [&](Inst* x) { return x->bb == b && !folded[x->id] && realUsers(x) == 1; };
-    if (c && (c->op == ::Op::And || c->op == ::Op::Or) && c->ty == IT_W && alone(c) && isCmp(c->args[0]->op) &&
-        isCmp(c->args[1]->op) && alone(c->args[0]) && alone(c->args[1]))
-      folded[c->id] = folded[c->args[0]->id] = folded[c->args[1]->id] = F_COND;
+    if (c && (c->op == ::Op::And || c->op == ::Op::Or) && c->ty == IT_W) {
+      bool biased = (t->aux && (t->aux >= 901 || t->aux <= 101)) || t->tgt[0]->isDeopt || t->tgt[1]->isDeopt;
+      SmallVec<Inst*, 8> leaves, nodes;
+      if (condTree(c, b, biased ? 8u : 2u, true, leaves, nodes)) {
+        for (Inst* n : nodes)
+          folded[n->id] = F_COND;
+        for (Inst* lf : leaves)
+          folded[lf->id] = F_COND;
+      }
+    }
     if (!m32)
       for (Inst* i : b->insts) {
         Inst* hx = nullptr;
@@ -2247,11 +2306,43 @@ struct Sel : ISel {
       cc = fcc;
     } else if (folded[c->id] == F_COND && (c->op == ::Op::And || c->op == ::Op::Or)) {
       bool any = c->op == ::Op::Or;
-      u8 first = cmp(c->args[0]);
-      MInst& p = putP(JCC);
-      p.imm = any ? first : first ^ 1;
-      p.sym = t->tgt[any ? 0 : 1]->id;
-      cc = cmp(c->args[1]);
+      SmallVec<Inst*, 8> leaves, nodes;
+      condTree(c, t->bb, 8u, false, leaves, nodes);
+      u32 shortTgt = t->tgt[any ? 0 : 1]->id;
+      for (u32 k = 0; k + 1 < leaves.n; k++) {
+        Inst* lf = leaves[k];
+        if (isFCmp(lf->op)) {
+          u8 lcc = fcmp(lf);
+          if ((!any && lf->op == ::Op::FEq) || (any && lf->op == ::Op::FNe)) {
+            MInst& p0 = putP(JCC);
+            p0.imm = CP;
+            p0.sym = shortTgt;
+            MInst& p1 = putP(JCC);
+            p1.imm = CNE;
+            p1.sym = shortTgt;
+          } else {
+            MInst& p = putP(JCC);
+            p.imm = any ? lcc : lcc ^ 1;
+            p.sym = shortTgt;
+          }
+        } else {
+          u8 lcc = cmp(lf);
+          MInst& p = putP(JCC);
+          p.imm = any ? lcc : lcc ^ 1;
+          p.sym = shortTgt;
+        }
+      }
+      Inst* last = leaves[leaves.n - 1];
+      if (isFCmp(last->op)) {
+        cc = fcmp(last);
+        if (last->op == ::Op::FEq || last->op == ::Op::FNe) {
+          MInst& p = putP(JCC);
+          p.imm = CP;
+          p.sym = t->tgt[last->op == ::Op::FEq ? 1 : 0]->id;
+        }
+      } else {
+        cc = cmp(last);
+      }
     } else if (folded[c->id]) {
       cc = cmp(c);
     } else {
@@ -5107,7 +5198,7 @@ struct Sel : ISel {
       if (!folded[i->id]) {
         u32 pos = cb->insts.n;
         u8 cc = cmp(i);
-        if (cb->insts.n > pos)
+        if (cb->insts.n > pos && localUsersOnly(i))
           setFlagZero(v(i), pos, cc);
         else
           setFlag(i, cc);

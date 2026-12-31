@@ -1028,6 +1028,7 @@ bool X86::enableExt(ExtQuery q) {
   if (!pf && !(m32 ? enableExt32(q) : enableExt64(q)))
     return false;
   prefetch |= q.name == "all" || pf;
+  hasEarlyDef = (ext & EXT_AVX512) != 0;
   syncFeatures();
   // the -O3 prefetching: SSE's prefetcht0 (x86-64's baseline), 3DNow!'s
   // prefetch and prefetchw

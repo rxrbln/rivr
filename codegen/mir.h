@@ -22,6 +22,7 @@ struct RegSet {
       w[r >> 6] &= ~(1ull << (r & 63));
   }
   bool has(u32 r) const { return r < NPHYS && (w[r >> 6] >> (r & 63) & 1); }
+  bool hasFast(u32 r) const { return (w[r >> 6] >> (r & 63) & 1) != 0; }
 };
 
 // register files; a new class (f128 pairs) only needs RegInfo entries;
@@ -283,6 +284,7 @@ struct MFunc {
   bool jitCC = false;             // CC_JIT calling convention: trampoline saves callee-saved regs
   bool baseline = false;          // Tier-1 baseline compile: single-pass regalloc, skip heavy opts
   bool hasTraps = false;          // contains MF_TRAP instructions referencing handler blocks in m.coff
+  bool hasDbg = false;            // contains MF_DBG instructions (OP_DBG markers)
   RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   u8 size = 0;                    // 1: -Os, 2: -Oz: no alignment padding
   u8 level = 0;                   // -O level

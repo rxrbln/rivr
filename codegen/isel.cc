@@ -2657,6 +2657,7 @@ void ISel::safepoint(Inst* i) {
 }
 
 void ISel::dbg(Inst* i) {
+  mf.hasDbg = true;
   MInst m;
   m.op = OP_DBG;
   m.flags = MF_DBG;

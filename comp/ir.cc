@@ -1887,37 +1887,57 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
       Block* b = f->blocks[bi];
       Inst** ip = b->insts.p;
       u32 ni = b->insts.n;
-      for (u32 idx = ni; idx-- > 0;) {
-        Inst* i = ip[idx];
-        if (i->dead) {
-          if (i->op == Op::Slot)
-            slotDead = true;
-          dSp[bi] = dirtyGen;
-          deadAny = true;
-          continue;
-        }
-        Op op = i->op;
-        if (hasSlots) {
-          if (op == Op::Slot)
-            slotInsts.pushFast(i);
-          else if (op == Op::SlotEnd) {
-            slotEnds.pushFast(i);
+      if (!hasSlots && !hasDbg) {
+        for (u32 idx = ni; idx-- > 0;) {
+          Inst* i = ip[idx];
+          if (i->dead) {
+            dSp[bi] = dirtyGen;
+            deadAny = true;
+            continue;
+          }
+          if (i->users.n) {
             alive++;
             continue;
           }
-        } else if (op == Op::SlotEnd) {
-          alive++;
-          continue;
+          Op op = i->op;
+          if (isPure(op) && !i->vol)
+            killDead(i);
+          else
+            alive++;
         }
-        if (!hasDbg && i->users.n) {
-          alive++;
-          continue;
-        }
-        if (op != Op::DbgValue && isPure(op) && !i->vol && (!hasDbg || !hasRealUser(i)))
-          killDead(i);
-        else {
-          alive++;
-          dbgAlive += op == Op::DbgValue;
+      } else {
+        for (u32 idx = ni; idx-- > 0;) {
+          Inst* i = ip[idx];
+          if (i->dead) {
+            if (i->op == Op::Slot)
+              slotDead = true;
+            dSp[bi] = dirtyGen;
+            deadAny = true;
+            continue;
+          }
+          Op op = i->op;
+          if (hasSlots) {
+            if (op == Op::Slot)
+              slotInsts.pushFast(i);
+            else if (op == Op::SlotEnd) {
+              slotEnds.pushFast(i);
+              alive++;
+              continue;
+            }
+          } else if (op == Op::SlotEnd) {
+            alive++;
+            continue;
+          }
+          if (!hasDbg && i->users.n) {
+            alive++;
+            continue;
+          }
+          if (op != Op::DbgValue && isPure(op) && !i->vol && (!hasDbg || !hasRealUser(i)))
+            killDead(i);
+          else {
+            alive++;
+            dbgAlive += op == Op::DbgValue;
+          }
         }
       }
       if (!sawPhi && canCyclePhi(b)) {

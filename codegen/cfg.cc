@@ -575,7 +575,7 @@ static void transpose(u32 nb, Vec<u32>& listOff, Vec<u32>& list, Vec<u32>& off, 
   for (u32 x = 0; x + 1 < listOff.n; x++)
     for (u32 k = listOff[x]; k < listOff[x + 1]; k++)
       data[off[list[k] + 1]++] = x;
-  list.reset();
+  list.clear();
 }
 
 // one vreg at a time (Appel, "Modern Compiler Implementation", 10.1;
