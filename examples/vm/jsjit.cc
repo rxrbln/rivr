@@ -15911,6 +15911,8 @@ static JSVal natFnToStringProxyAware(JSRuntime* rt, JSVal th, const JSVal*, u32)
     }
     if (nm.empty() && cl->nativeName && cl->nativeName[0])
       nm = cl->nativeName;
+    if (!cl->native && cl->proto && cl->proto->isCtor)
+      return fromPtr(TAG_STR, rt->newString(nm.empty() ? "class { [native code] }" : ("class " + nm + " { [native code] }")));
     return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
   }
   if (th == fromPtr(TAG_OBJ, rt->fnProto) || JSRuntime::isCallableTarget(th))
@@ -39253,8 +39255,9 @@ struct Parser {
     return fn;
   }
 
-  [[gnu::noinline, gnu::cold]] Ast* parseClass(bool needName) {
+  [[gnu::noinline, gnu::cold]] Ast* parseClass(bool needName, size_t srcStart = SIZE_MAX) {
     Ast* cl = mk(AstKind::Class);
+    size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
       Lexer sv = lex;
       lex.next();
@@ -39386,6 +39389,7 @@ struct Parser {
       extOf(cl).methods.push_back(MethodDef{mname, keyExpr, fn, isStatic, accKind, 0, isPrivate});
     }
     expect('}');
+    setFuncSource(cl, st, lex.prevEnd);
     return cl;
   }
 
@@ -39511,7 +39515,7 @@ struct Parser {
           eatSemi();
         }
       } else if (match(T_CLASS))
-        n->a = parseClass(false);
+        n->a = parseClass(false, fStart);
       else {
         n->a = parseAssign();
         eatSemi();
@@ -39594,7 +39598,7 @@ struct Parser {
       lex = save;
     }
     if (match(T_CLASS)) {
-      n->a = parseClass(true);
+      n->a = parseClass(true, fStart);
       return n;
     }
     err("unexpected export declaration");
@@ -39664,8 +39668,11 @@ struct Parser {
         return parseFunc(true, true, st);
       lex = save;
     }
-    if (match(T_CLASS))
-      return parseClass(true);
+    if (lex.kind == T_CLASS) {
+      size_t st = lex.tokStart;
+      lex.next();
+      return parseClass(true, st);
+    }
     if (match(T_RET)) {
       Ast* n = mk(AstKind::Return);
       if (lex.kind != ';' && lex.kind != '}' && lex.kind != T_EOF && !lex.hadNewline)
@@ -40556,8 +40563,11 @@ struct Parser {
         return parseFunc(false, true, st);
       lex = save;
     }
-    if (match(T_CLASS))
-      return parseClass(false);
+    if (k == T_CLASS) {
+      size_t st = lex.tokStart;
+      lex.next();
+      return parseClass(false, st);
+    }
     if (k == T_ID || k == T_LET) {
       Ast* n = mk(AstKind::Ident);
       n->str = lex.text;
@@ -42874,6 +42884,12 @@ struct Compiler {
       }
     } else
       compileFuncExpr(ctorAst, true, baseF, derF, cl->a != nullptr);
+    if (cl->ext && cl->ext->srcBuf && !fc->proto->subProtos.empty()) {
+      JSProto* ctorProto = fc->proto->subProtos.back();
+      ctorProto->sourceBuf = cl->ext->srcBuf;
+      ctorProto->sourceOff = cl->ext->srcOff;
+      ctorProto->sourceLen = cl->ext->srcLen;
+    }
     // Stack: [ctor]
     emit(BcOp::Dup);
     if (cl->a)
@@ -76694,6 +76710,13 @@ T("new.target", [new B().t, new C().t], "B,C"); T("descriptor", JSON.stringify(O
 try { new F(); } catch (e) { T("stack", /^Error: x\n\s+at (new )?F\b(?!\.)/.test(e.stack), "true"); }
 try { ({ f: () => null.x }).f(); } catch (e) { T("stack-arrow", /\n\s+at (Object\.)?f\b/.test(e.stack), "true"); }
 let self = function () { self = null; return typeof self; }; T("no-binding", self(), "object"); let cls = class { constructor() { cls = 1; } }; new cls(); T("no-class-binding", cls, "1");
+class Baz extends Array {}
+function normFn(a) { return a; }
+T("class-toString-anon", /\bclass\b/.test((class{}).toString()), "true");
+T("class-toString-expr", (class Foo { m() {} }).toString().startsWith("class Foo"), "true");
+T("class-toString-ctor", (class Bar { constructor(x) { this.x = x; } }).toString().startsWith("class Bar"), "true");
+T("class-toString-decl", Baz.toString().startsWith("class Baz"), "true");
+T("fn-toString-normal", normFn.toString().startsWith("function normFn"), "true");
 )JS";
 
 // Loops compiled while they run: what is before the loop happens once

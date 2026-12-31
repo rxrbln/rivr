@@ -244,6 +244,8 @@ static JSVal natFnToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     if (isTag(nv, TAG_STR))
       nm = std::string(strView(asPtr<JSString>(nv)));
   }
+  if (!cl->native && cl->proto && cl->proto->isCtor)
+    return fromPtr(TAG_STR, rt->newString(nm.empty() ? "class { [native code] }" : ("class " + nm + " { [native code] }")));
   return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
 }
 

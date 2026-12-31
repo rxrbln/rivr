@@ -42,7 +42,7 @@ inline u32 vmAvailableCpus() {
 }
 
 inline uintptr_t vmCurrentStackPtr() {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
   return (uintptr_t)__builtin_frame_address(0);
 #else
   volatile char sp = 0;
