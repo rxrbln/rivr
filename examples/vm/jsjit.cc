@@ -10760,6 +10760,13 @@ struct JSRuntime {
     return std::string(buf, n);
   }
 
+  // ToString of ECMA-262; toString() also describes symbols, for console and messages
+  std::string toText(JSVal v) {
+    if (__builtin_expect(isSym(v) && !describing, 0))
+      throwTypeError("Cannot convert a Symbol value to a string");
+    return toString(v);
+  }
+  bool describing = false;
   // Whether toString() and join() of an array are the built-in ones
   bool joinsAsBuiltin(JSVal arr);
   std::string toString(JSVal v) {
@@ -10795,7 +10802,7 @@ struct JSRuntime {
           out.push_back(',');
         JSVal ev = arrGetAt(a, i);
         if (!isNullish(ev))
-          out += toString(ev);
+          out += toText(ev);
         if (out.size() > 67108864u) {
           joinActive.pop_back();
           throwRangeError("Invalid string length");
@@ -11026,7 +11033,7 @@ struct JSRuntime {
         return fromPtr(TAG_STR, newStringConcatRaw(asPtr<JSString>(a), nbuf, nlen, true, a, b));
       }
       if (isTag(a, TAG_STR) || isTag(b, TAG_STR)) {
-        std::string sa = toString(a), sb = toString(b);
+        std::string sa = toText(a), sb = toText(b);
         if (sa.size() + sb.size() > kMaxStrLen)
           throwRangeError("Invalid string length");
         if (sa.size() + sb.size() > (1u << 20))
@@ -12142,7 +12149,7 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         out.append(sep);
       JSVal v = rt->getElem(th, fromNum((double)i));
       if (!isNullish(v))
-        out += rt->toString(v);
+        out += rt->toText(v);
       if (out.size() > 67108864u)
         rt->throwRangeError("Invalid string length");
     }
@@ -12185,7 +12192,7 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         rt->flattenRope(s);
       out.append(s->data, s->len);
     } else if (!isNullish(v)) {
-      out += rt->toString(v);
+      out += rt->toText(v);
     }
     if (out.size() > 67108864u)
       rt->throwRangeError("Invalid string length");
@@ -13464,7 +13471,7 @@ static JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (isNullish(el))
       continue;
     c.roots[2] = rt->getProp(el, rt->internProp("toLocaleString"));
-    out += rt->toString(rt->call(c.roots[2], el, a, n));
+    out += rt->toText(rt->call(c.roots[2], el, a, n));
   }
   if (arr)
     rt->joinActive.pop_back();
@@ -14451,7 +14458,7 @@ static JSVal natArrayFromAsync(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return pv;
 }
 static JSVal natEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  const std::string s = rt->toString(n > 0 ? a[0] : JS_UNDEF);
+  const std::string s = rt->toText(n > 0 ? a[0] : JS_UNDEF);
   static const char hx[] = "0123456789ABCDEF";
   std::string out;
   out.reserve(s.size());
@@ -14468,7 +14475,7 @@ static JSVal natEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 static JSVal natUnescape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = rt->toString(n > 0 ? a[0] : JS_UNDEF);
+  std::string s = rt->toText(n > 0 ? a[0] : JS_UNDEF);
   auto hv = [](char ch) -> int {
     if (ch >= '0' && ch <= '9')
       return ch - '0';
@@ -15635,7 +15642,7 @@ static JSVal makeNamedError(JSRuntime* rt, JSVal th, const char* nm, const JSVal
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   if (n > msgIdx && a[msgIdx] != JS_UNDEF)
-    rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(rt->toString(a[msgIdx]))));
+    rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(rt->toText(a[msgIdx]))));
   captureErrorStackTier1(rt, o);
   u32 optIdx = msgIdx + 1;
   if (n > optIdx && isTag(a[optIdx], TAG_OBJ)) {
@@ -15894,6 +15901,7 @@ static std::string consoleGuard(JSRuntime* rt, JSVal v, F&& text) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   const size_t visited = rt->jsonVisited.size();
+  const bool described = std::exchange(rt->describing, true);
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
@@ -15903,6 +15911,7 @@ static std::string consoleGuard(JSRuntime* rt, JSVal v, F&& text) {
     rt->errTop = ef.prev;
     out = isTag(v, TAG_ARR) ? "[object Array]" : isTag(v, TAG_FUNC) ? "[object Function]" : "[object Object]";
   }
+  rt->describing = described;
   rt->jsonVisited.resize(visited);
   rt->thrownVal = roots[1];
   rt->gcTop = gf.prev;
@@ -16549,7 +16558,7 @@ static double nowUtcMs() {
 }
 static JSVal natDateNow(JSRuntime*, JSVal, const JSVal*, u32) { return fromNum(nowUtcMs()); }
 static JSVal natDateParse(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  return fromNum(n > 0 ? parseDateString(rt->toString(a[0])) : std::nan(""));
+  return fromNum(n > 0 ? parseDateString(rt->toText(a[0])) : std::nan(""));
 }
 static JSVal natDateUTC(JSRuntime*, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
@@ -19770,8 +19779,8 @@ static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-  std::string fl = (n > 1 && a[1] != JS_UNDEF) ? rt->toString(a[1]) : "";
+  std::string pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "";
+  std::string fl = (n > 1 && a[1] != JS_UNDEF) ? rt->toText(a[1]) : "";
   if (n > 0) {
     if (auto* src = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
       pat = src->patStr();
@@ -19928,8 +19937,8 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     pat = src->patStr();
     fl = src->flagsStr();
   } else {
-    pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-    fl = (n > 1 && a[1] != JS_UNDEF) ? rt->toString(a[1]) : "";
+    pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "";
+    fl = (n > 1 && a[1] != JS_UNDEF) ? rt->toText(a[1]) : "";
   }
   JSVal tmp = makeRegExpObj(rt, pat, fl);
   auto* tre = asNativeVal<JSRegExp, NK_REGEXP>(tmp);
@@ -23793,7 +23802,7 @@ static JSVal natObjectIs(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 // --- Symbol Builtins ---
 static JSVal natSymCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   bool hasDesc = n > 0 && a[0] != JS_UNDEF;
-  std::string desc = hasDesc ? rt->toString(a[0]) : "";
+  std::string desc = hasDesc ? rt->toText(a[0]) : "";
   return fromSym(rt->newSymbol(std::move(desc), hasDesc));
 }
 static JSVal natSymFor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -23812,14 +23821,19 @@ static JSVal natSymKeyFor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto it = rt->symKeyById.find(asSym(a[0]));
   return it != rt->symKeyById.end() ? fromPtr(TAG_STR, rt->newString(it->second)) : JS_UNDEF;
 }
-static JSVal natSymToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(rt->toString(th)));
+static JSVal thisSymbol(JSRuntime* rt, JSVal th, const char* what) {
+  const JSVal v = unwrapPrimBox(th);
+  if (!isSym(v))
+    rt->throwTypeError("Symbol.prototype" + std::string(what) + " requires that 'this' be a Symbol");
+  return v;
 }
-static JSVal natSymValueOf(JSRuntime*, JSVal th, const JSVal*, u32) { return unwrapPrimBox(th); }
+static JSVal natSymToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  return fromPtr(TAG_STR, rt->newString(rt->toString(thisSymbol(rt, th, ".toString"))));
+}
+static JSVal natSymValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) { return thisSymbol(rt, th, ".valueOf"); }
+static JSVal natSymToPrimitive(JSRuntime* rt, JSVal th, const JSVal*, u32) { return thisSymbol(rt, th, " [ @@toPrimitive ]"); }
 static JSVal natSymDescription(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isSym(th))
-    return JS_UNDEF;
-  const JSSymbol& s = rt->symbols[asSym(th)];
+  const JSSymbol& s = rt->symbols[asSym(thisSymbol(rt, th, ".description"))];
   return s.hasDesc ? fromPtr(TAG_STR, rt->newString(s.desc)) : JS_UNDEF;
 }
 
@@ -27063,26 +27077,26 @@ static std::string uriDecodeImpl(JSRuntime* rt, std::string_view s, bool fullUri
   return out;
 }
 static JSVal natEncodeURI(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string s = n > 0 ? rt->toText(a[0]) : "undefined";
   return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(rt, s, true)));
 }
 static JSVal natDecodeURI(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string s = n > 0 ? rt->toText(a[0]) : "undefined";
   return fromPtr(TAG_STR, rt->newString(uriDecodeImpl(rt, s, true)));
 }
 static JSVal natEncodeURIComponent(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string s = n > 0 ? rt->toText(a[0]) : "undefined";
   return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(rt, s, false)));
 }
 static JSVal natDecodeURIComponent(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string s = n > 0 ? rt->toText(a[0]) : "undefined";
   return fromPtr(TAG_STR, rt->newString(uriDecodeImpl(rt, s, false)));
 }
 
 static JSVal natBtoa(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     rt->throwTypeError("btoa requires 1 argument");
-  std::string s = rt->toString(a[0]);
+  std::string s = rt->toText(a[0]);
   std::vector<uint8_t> bytes;
   bytes.reserve(s.size());
   for (size_t i = 0; i < s.size();) {
@@ -27097,7 +27111,7 @@ static JSVal natBtoa(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natAtob(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     rt->throwTypeError("atob requires 1 argument");
-  std::string raw = rt->toString(a[0]);
+  std::string raw = rt->toText(a[0]);
   std::string clean;
   clean.reserve(raw.size());
   for (char c : raw)
@@ -27142,14 +27156,14 @@ static JSVal natTextEncEncoding(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return fromPtr(TAG_STR, rt->newString("utf-8"));
 }
 static JSVal natTextEncEncode(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
+  std::string s = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "";
   JSTypedArray* u8 = rt->newTypedArray(TA_U8, (u32)s.size());
   if (!s.empty())
     memcpy(u8->data, s.data(), s.size());
   return fromPtr(TAG_TYPED, u8);
 }
 static JSVal natTextEncEncodeInto(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
+  std::string s = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "";
   if (n < 2 || !isTag(a[1], TAG_TYPED) || asPtr<JSTypedArray>(a[1])->kind != TA_U8)
     rt->throwTypeError("TextEncoder.encodeInto requires a Uint8Array destination");
   JSTypedArray* dst = asPtr<JSTypedArray>(a[1]);
@@ -27339,7 +27353,7 @@ static JSUrlParams* requireUrlParams(JSRuntime* rt, JSVal th) {
         auto pair = rt->iterableToVec(rt->arrGetAt(arr, i));
         if (pair.size() != 2)
           rt->throwTypeError("URLSearchParams pair must have length 2");
-        up->entries.push_back({rt->toString(pair[0]), rt->toString(pair[1])});
+        up->entries.push_back({rt->toText(pair[0]), rt->toText(pair[1])});
       }
     } else if (isTag(a[0], TAG_OBJ)) {
       JSObject* so = asPtr<JSObject>(a[0]);
@@ -27348,18 +27362,18 @@ static JSUrlParams* requireUrlParams(JSRuntime* rt, JSVal th) {
           auto pair = rt->iterableToVec(item);
           if (pair.size() != 2)
             rt->throwTypeError("URLSearchParams pair must have length 2");
-          up->entries.push_back({rt->toString(pair[0]), rt->toString(pair[1])});
+          up->entries.push_back({rt->toText(pair[0]), rt->toText(pair[1])});
         }
       } else {
         for (u32 pid : rt->objAllOwnKeys(so, true, false)) {
           if (!rt->objHasOwnAny(so, pid) || !rt->isPropEnumerable(so, pid))
             continue;
           JSVal v = rt->getObjProp(so, pid);
-          up->entries.push_back({rt->propNames[pid], rt->toString(v)});
+          up->entries.push_back({rt->propNames[pid], rt->toText(v)});
         }
       }
     } else {
-      parseQueryIntoParams(*up, rt->toString(a[0]));
+      parseQueryIntoParams(*up, rt->toText(a[0]));
     }
     rt->gcTop = gf.prev;
   }
@@ -27367,7 +27381,7 @@ static JSUrlParams* requireUrlParams(JSRuntime* rt, JSVal th) {
 }
 static JSVal natUrlParamsGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* up = requireUrlParams(rt, th);
-  std::string k = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string k = n > 0 ? rt->toText(a[0]) : "undefined";
   for (const auto& kv : up->entries)
     if (kv.first == k)
       return fromPtr(TAG_STR, rt->newString(kv.second));
@@ -27375,7 +27389,7 @@ static JSVal natUrlParamsGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 static JSVal natUrlParamsGetAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* up = requireUrlParams(rt, th);
-  std::string k = n > 0 ? rt->toString(a[0]) : "undefined";
+  std::string k = n > 0 ? rt->toText(a[0]) : "undefined";
   JSArray* out = rt->newArray(0);
   JSVal ov = fromPtr(TAG_ARR, out);
   GcFrame gf{rt->gcTop, &ov, 1};
@@ -27388,8 +27402,8 @@ static JSVal natUrlParamsGetAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
 }
 static JSVal natUrlParamsSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* up = requireUrlParams(rt, th);
-  std::string k = n > 0 ? rt->toString(a[0]) : "undefined";
-  std::string v = n > 1 ? rt->toString(a[1]) : "undefined";
+  std::string k = n > 0 ? rt->toText(a[0]) : "undefined";
+  std::string v = n > 1 ? rt->toText(a[1]) : "undefined";
   bool found = false;
   std::vector<std::pair<std::string, std::string>> next;
   next.reserve(up->entries.size() + 1);
@@ -30647,13 +30661,13 @@ static JSVal natEval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
   std::string params, body;
   if (n > 0) {
-    body = rt->toString(a[n - 1]);
+    body = rt->toText(a[n - 1]);
     if (body.size() > (16u << 20))
       rt->throwRangeError("Invalid string length");
     for (u32 i = 0; i + 1 < n; i++) {
       if (i)
         params += ", ";
-      std::string p = rt->toString(a[i]);
+      std::string p = rt->toText(a[i]);
       if (params.size() + p.size() + body.size() > (16u << 20))
         rt->throwRangeError("Invalid string length");
       params += p;
@@ -31237,7 +31251,7 @@ void JSRuntime::initBuiltins() {
   fnStrSlice = getObjProp(strProto, propSlice);
   fnStrSubstring = getObjProp(strProto, propSubstring);
   fnStrReplace = getObjProp(strProto, propReplace);
-  setObjProp(strProto, propSymIterator, mkFn(natStrIter));
+  setBuiltinProp(strProto, propSymIterator, mkFn(natStrIter));
 
   addMethods(numProto, {{"toFixed", natNumToFixed},
                         {"toExponential", natNumToExponential},
@@ -31537,6 +31551,9 @@ void JSRuntime::initBuiltins() {
 
   addMethods(symProto, {{"toString", natSymToString}, {"valueOf", natSymValueOf}});
   defBuiltAcc(symProto, "description", natSymDescription, false);
+  JSClosure* symToPrimCl = newClosure(nullptr, natSymToPrimitive);
+  symToPrimCl->nativeName = "[Symbol.toPrimitive]";
+  setBuiltinProp(symProto, propSymToPrimitive, fromPtr(TAG_FUNC, symToPrimCl));
 
   addMethods(bigIntProto, {{"toString", natBigIntToString},
                            {"toLocaleString", natBigIntToLocaleString},
@@ -36353,7 +36370,7 @@ static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
 static JSVal js_tostr(JSRuntime* rt, JSVal v) {
   if (isTag(v, TAG_STR))
     return v;
-  return fromPtr(TAG_STR, rt->newString(rt->toString(v)));
+  return fromPtr(TAG_STR, rt->newString(rt->toText(v)));
 }
 static JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
   GcFrame gf{rt->gcTop, vals, n};
@@ -36407,7 +36424,7 @@ static JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
         appendBytes(tmp.data(), tmp.size());
       }
     } else {
-      std::string tmp = rt->toString(v);
+      std::string tmp = rt->toText(v);
       appendBytes(tmp.data(), tmp.size());
     }
   }
@@ -78798,6 +78815,15 @@ static const char* const kWithScript = R"JS(
   T({ a: 9 }, 'with (o) return [1, 2].map(n => () => (a += n) + x).map(f => f())', '[[17,19],{"a":12}]');
   { let s = '0', q = ''; for (let i = 0; i < 40; i++) { s = 'f(' + s + ')'; q += 'a = '; } T({ a: 0, f: n => n + 1 }, 'with (o) { ' + q + '7; return ' + s + ' }', '[40,{"a":7}]'); }
 )JS";
+// Only String() and toString() make a text of a symbol
+static const char* const kSymbolTextScript = R"JS(
+  var bad = '';
+  const S = Symbol('s'), T = (f, want = 'TypeError') => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  for (const f of [() => S + '', () => '' + S, () => `${S}`, () => `a${1}${S}b`, () => 'a'.concat(S), () => [S].join(), () => String([1, [S]]), () => { let q = 'x'; q += S; return q; }, () => encodeURIComponent(S), () => escape(S), () => new Error(S), () => new RegExp(S), () => Symbol(S), () => new Function(S), () => Date.parse(S), () => Object(S) + '', () => 'abc'.indexOf(S), () => [1, S].toString()]) for (let i = 0; i < 200; i++) T(f);
+  T(() => String(S), 'Symbol(s)'); T(() => S.toString(), 'Symbol(s)'); T(() => ({ [S]: 7 })[S], '7'); T(() => JSON.stringify({ a: S, b: [S] }), '{"b":[null]}'); T(() => S == 's', 'false'); T(() => { const o = {}; o[S] = 1; return S in o && delete o[S] && !(S in o); }, 'true'); T(() => new Proxy({}, { get: (t, k) => k === S })[S], 'true');
+  const o = Object.create(Symbol.prototype); for (const f of [() => o + '', () => `${o}`, () => o.toString(), () => o.valueOf(), () => o.description, () => Symbol.prototype + '']) T(f);
+  T(() => Object(S).toString() + Object(S).description, 'Symbol(s)s'); T(() => Symbol.prototype[Symbol.toPrimitive].call(S) === S && Object(S) == S, 'true'); T(() => Symbol.prototype[Symbol.toPrimitive].name, '[Symbol.toPrimitive]'); T(() => Object.getOwnPropertyDescriptor(String.prototype, Symbol.iterator).enumerable, 'false');
+)JS";
 // new.target has to be a constructor
 static const char* const kNewTargetKindScript = R"JS(
   var bad = '';
@@ -83075,6 +83101,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
         !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
+        !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
