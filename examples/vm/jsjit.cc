@@ -11091,12 +11091,12 @@ static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->arrEnsure(arr, arr->len + n);
   if (arr->flags & ARR_SPARSE) {
     u32 len = arr->len;
+    if (len && n)
+      memmove(arr->data + n, arr->data, (size_t)len * sizeof(JSVal));
+    for (u32 i = 0; i < n; i++)
+      arr->data[i] = JS_HOLE;
+    arr->holeCount += n;
     arr->len = len + n;
-    for (u32 k = len; k > 0; k--)
-      if (rt->isArrHole(arr, k - 1))
-        rt->markArrHole(arr, k - 1 + n);
-      else
-        rt->arrSetAt(arr, k - 1 + n, rt->arrGetAt(arr, k - 1));
     for (u32 i = 0; i < n; i++)
       rt->arrSetAt(arr, i, a[i]);
     return fromNum((double)arr->len);
@@ -42158,10 +42158,12 @@ struct Compiler {
       if (fc && !fc->isGlobal) {
         size_t curBaseSz = (fc->scopes.empty() ? 0 : fc->scopes[0].size()) + fc->upvalMap.size();
         if (fc->outerNamesBaseSz == SIZE_MAX) {
-          for (FnCtx* c = fc->parent; c && !c->isGlobal; c = c->parent) {
+          for (FnCtx* c = fc->parent; c; c = c->parent) {
             for (const auto& sc : c->scopes)
               for (const auto& kv : sc)
                 fc->outerNamesBase.insert(kv.first);
+            if (c->isGlobal)
+              break;
             for (const auto& kv : c->upvalMap)
               fc->outerNamesBase.insert(kv.first);
           }
@@ -73436,8 +73438,11 @@ struct JitLower {
   opt.assoc = 1;
   opt.verifyIr = verifyIr;
   opt.dumpIr = dumpIr;
+  if (!asyncOnly && execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)
+    return false;
   if (!asyncOnly && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled &&
-      maxFuncBlocks > (protos.size() >= 600u ? 560u : 768u)) {
+      (maxFuncBlocks > (protos.size() >= 600u ? 560u : 768u) ||
+       totalBlocks > (protos.size() >= 600u ? 960u : 1536u))) {
     asyncOnly = true;
     asyncTier = isBaselineTier ? 0 : 1;
   }
@@ -76219,11 +76224,17 @@ for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", 
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
   std::string bundle = std::string("(function () { function never() {} ") + kLazyFuncScripts[1] + "/*" + std::string(8192, '}') + "*/ })();";
+  // Browserify-style top-level named function expression & top-level block lexical captured by lazy inner function
+  std::string nfeBundle =
+      "!function t(e,n,a){ function i(o){ return t === o ? 1 : 0; } if (i(t) !== 1) bad += 'nfe-self;'; return i; }({},{},[]);"
+      "{ let topLex = 42; function outerL(){ function innerL(){ return topLex; } return innerL(); } if (outerL() !== 42) bad += 'top-lex-lazy;'; }"
+      "/*" + std::string(6000, 'x') + "*/";
   for (bool jit : {false, true}) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = jit;
-    ok &= evalRegression(rt, kLazyFuncScripts[0], false) && evalRegression(rt, bundle.c_str(), false);
+    ok &= evalRegression(rt, kLazyFuncScripts[0], false) && evalRegression(rt, bundle.c_str(), false) &&
+          evalRegression(rt, nfeBundle.c_str(), false);
     std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
     size_t skipped = 0;
     for (const auto& p : rt.protos)

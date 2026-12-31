@@ -152,11 +152,35 @@ void Emitter::fallthrough() {
     MInst* last = nullptr;
     to[b] = b && real(b, &last) == 1 && jump(*last) ? (i32)last->sym : -1;
   }
-  auto final = [&](u32 b) {
+  Vec<i32> resolved;
+  resolved.assign(nb, -1);
+  Vec<u32> chain;
+  auto final = [&](u32 b) -> u32 {
+    if (b >= nb)
+      return b;
+    if (resolved[b] >= 0)
+      return (u32)resolved[b];
+    chain.clear();
     u32 x = b;
-    for (u32 k = 0; k < nb && to[x] >= 0; k++)
+    while (x < nb && to[x] >= 0 && resolved[x] == -1) {
+      resolved[x] = -2;
+      chain.push(x);
       x = (u32)to[x];
-    return to[x] >= 0 ? b : x;  // a cycle of jumps stays
+    }
+    if (x < nb && resolved[x] == -2) {
+      // Cycle of jumps: stem resolves to cycle entry x; cycle nodes stay at themselves.
+      bool inCycle = false;
+      for (u32 c : chain) {
+        if (c == x)
+          inCycle = true;
+        resolved[c] = inCycle ? (i32)c : (i32)x;
+      }
+      return (u32)resolved[b];
+    }
+    u32 target = (x < nb && resolved[x] >= 0) ? (u32)resolved[x] : x;
+    for (u32 c : chain)
+      resolved[c] = (i32)target;
+    return target;
   };
   Vec<u32>& refs = emitScratch.refs;
   refs.assign(nb, 0);
@@ -181,12 +205,30 @@ void Emitter::fallthrough() {
         in[k++] = m;
     in.resize(k);
   }
-  // the block that follows b in the code, past empty ones
-  auto next = [&](u32 b) {
+  // the block that follows b in the code, past empty ones (path-compressed O(1) amortized)
+  Vec<u32> nextNonEmpty;
+  nextNonEmpty.resize(nb + 1);
+  for (u32 i = 0; i <= nb; i++)
+    nextNonEmpty[i] = i;
+  auto next = [&](u32 b) -> u32 {
     u32 x = b + 1;
     MInst* last;
-    while (x < nb && !real(x, &last))
+    while (x < nb) {
+      u32 r = nextNonEmpty[x];
+      if (r != x) {
+        x = r;
+        continue;
+      }
+      if (real(x, &last))
+        break;
+      nextNonEmpty[x] = x + 1;
       x++;
+    }
+    for (u32 y = b + 1; y < x;) {
+      u32 ny = nextNonEmpty[y];
+      nextNonEmpty[y] = x;
+      y = (ny > y) ? ny : (y + 1);
+    }
     return x;
   };
   for (u32 b = 0; b < nb; b++) {
