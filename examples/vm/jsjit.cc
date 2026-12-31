@@ -55467,7 +55467,6 @@ struct JitLower {
     SimpleCtorInfo retCtor;
     bool thisEscapes = false;
     u32 paramEscMask = 0;
-    std::vector<u8> mustThrow;
     std::vector<std::pair<u32, JSVal>> globalGuards;
     std::vector<JSObject*> protoMarkObjs;
     std::vector<std::pair<Upval*, JSVal>> extUvGuards;
@@ -55484,31 +55483,6 @@ struct JitLower {
       return false;
     const auto& cc = mp->code;
     u32 cn = (u32)cc.size();
-    out.mustThrow.assign(cn, 0);
-    for (u32 pc = 0; pc < cn; pc++)
-      if (cc[pc].op == BcOp::Throw)
-        out.mustThrow[pc] = 1;
-    for (bool chg = true; chg;) {
-      chg = false;
-      for (int pc = (int)cn - 1; pc >= 0; pc--) {
-        if (out.mustThrow[(u32)pc])
-          continue;
-        const BcInst& in = cc[(u32)pc];
-        bool t = false;
-        if (in.op == BcOp::Jmp)
-          t = (in.imm < cn && out.mustThrow[in.imm]);
-        else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish)
-          t = (in.imm < cn && out.mustThrow[in.imm] && (u32)pc + 1 < cn && out.mustThrow[(u32)pc + 1]);
-        else if (in.op != BcOp::Ret && in.op != BcOp::Throw && in.op != BcOp::Switch)
-          t = ((u32)pc + 1 < cn && out.mustThrow[(u32)pc + 1]);
-        if (t) {
-          out.mustThrow[(u32)pc] = 1;
-          chg = true;
-        }
-      }
-    }
-    if (out.mustThrow[0])
-      return false;
     struct AbsSlot {
       int tag = -1;
       JSVal cval = JS_UNDEF;
@@ -55831,8 +55805,6 @@ struct JitLower {
       break;
     }
     while (pc < cn && ++steps <= 128) {
-      if (out.mustThrow[pc])
-        return false;
       const BcInst& bi = cc[pc];
       switch (bi.op) {
       case BcOp::PushThis:
@@ -56226,17 +56198,6 @@ struct JitLower {
         if (stk.empty() || isFreshTag(stk.back().tag))
           return false;
         stk.pop_back();
-        bool tgtThrow = (bi.imm < cn && out.mustThrow[bi.imm]) ||
-                        (bi.op == BcOp::JmpTrue && bi.imm + 1 < cn && cc[bi.imm].op == BcOp::JmpFalse && out.mustThrow[bi.imm + 1]);
-        bool fallThrow = (pc + 1 < cn && out.mustThrow[pc + 1]);
-        if (tgtThrow && !fallThrow) {
-          pc = pc + 1;
-          break;
-        }
-        if (fallThrow && !tgtThrow) {
-          pc = bi.imm;
-          break;
-        }
         u32 elsePc = bi.imm;
         if (pc > 0 && cc[pc - 1].op == BcOp::Dup && !stk.empty() && !isFreshTag(stk.back().tag) &&
             elsePc > pc + 2 && elsePc < cn && cc[pc + 1].op == BcOp::Pop &&
@@ -69053,8 +69014,6 @@ struct JitLower {
                   batchObjs.push_back({oW, sid, {{sl, &pic}}, {}, false, false});
                 };
                 for (u32 q = 1; q < cn && !pmi.mutatesThis; q++) {
-                  if (pmi.mustThrow[q])
-                    continue;
                   BcOp qop = cc[q].op;
                   if (qop == BcOp::JmpFalse || qop == BcOp::JmpTrue || qop == BcOp::CallMethod || qop == BcOp::CallVal) {
                     for (auto& bo : batchObjs)
@@ -69694,30 +69653,6 @@ struct JitLower {
                 case BcOp::JmpTrue: {
                   VItem cv = pstk.back();
                   pstk.pop_back();
-                  bool tgtThrow = (bi.imm < cn && pmi.mustThrow[bi.imm]) ||
-                                  (bi.op == BcOp::JmpTrue && bi.imm + 1 < cn && cc[bi.imm].op == BcOp::JmpFalse && pmi.mustThrow[bi.imm + 1]);
-                  bool fallThrow = (p + 1 < cn && pmi.mustThrow[p + 1]);
-                  if (tgtThrow || fallThrow) {
-                    u32 nextPc = tgtThrow ? (p + 1) : bi.imm;
-                    if (cv.rawCond && cv.rawCond->op == Op::Const) {
-                      bool tr = cv.rawCond->imm != 0;
-                      bool willThrow = (bi.op == BcOp::JmpFalse) ? (tgtThrow ? !tr : tr) : (tgtThrow ? tr : !tr);
-                      if (!willThrow) {
-                        p = nextPc;
-                        break;
-                      }
-                    }
-                    Inst* tr = cv.rawCond ? cv.rawCond : emitTruthy(f, b, asBoxed(b, cv), cv.kind == VK_BOOL);
-                    Inst* throwCond = (bi.op == BcOp::JmpFalse) ? (tgtThrow ? binC(f, b, Op::Xor, tr, 1) : tr)
-                                                                : (tgtThrow ? tr : binC(f, b, Op::Xor, tr, 1));
-                    Block *bOk = f->newBlock(nullptr), *bThr = f->newBlock(nullptr);
-                    condBr(f, b, throwCond, bThr, bOk, 1);
-                    callH(f, bThr, getH(H_THROW_CONST), {rtA, kW(f, bThr, 0)});
-                    br(f, bThr, bOk);
-                    b = bOk;
-                    p = nextPc;
-                    break;
-                  }
                   u32 elsePc = bi.imm;
                   if (p > 0 && cc[p - 1].op == BcOp::Dup && elsePc > p + 2 && elsePc < cn &&
                       cc[p + 1].op == BcOp::Pop && !(cc[elsePc - 1].op == BcOp::Jmp && cc[elsePc - 1].imm > elsePc)) {
@@ -76567,6 +76502,25 @@ for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", 
   return ok;
 }
 
+// Small methods whose code goes into the caller: o.m() with one and with three classes, each compared with a single call
+static const char* const kInlineMethodScript = R"JS(
+var bad = []; const ge = eval; let id = 0;
+const bodies = ["Math.abs(this.x)", "Math.max(this.x, this.y)", "this.z || 5", "this.z || this.y", "this.x && this.y", "this.u ?? this.y", "this.x > 1 ? Math.floor(this.x) : 2", "this.x > 0 ? (this.z || 6) : 2",
+  "this.x > 0 ? (this.x && 6) : 2", "this.x > 0 ? gg : 2", "this.x > 9 ? 3 : gg", "this.x > 0 ? go.k : 2", "this.x > 0 ? -gg : 2", "this.z || gg", "this.x && go.k", "gg", "~this.x", "~this.big", "this.big | 0", "this.y % 3", "this.y ** 2",
+  "Math.sqrt(this.y)", "uv() + 1", "this.up() + 1", "this.x > 0 ? this.up() : 1", "this.h() * 2", "ff(this.x)", "this.arr[0]", "this.arr.length", "new Q(this.x).q", "new Q(this.x).get()", "this.x > 0 ? (this.y > 0 ? 5 : 6) : 7",
+  "(this.x > 0 ? 1 : 2) + (this.y > 9 ? gg : 4)", "this.s + 1", "!this.x", "this.x > 0 ? undefined : 1", "this.x > 0 ? null : 1", "this.x > 0 ? !this.y : 1", "(this.x, this.y)"];
+const forms = [b => `return ${b};`, b => `const v = ${b}; return v;`, b => `if (this.x === 99) throw new Error("e"); return ${b};`, b => `if (this.x > 1) return ${b}; return 3;`, b => `if (!p) p = 4; return ${b};`, b => `if (this.x > 1) { this.r = 1; } else { this.r = 2; } return ${b};`];
+for (const b of bodies) for (const form of forms) for (const kinds of [1, 3]) for (const arg of ["", "aa++"]) {
+  const n = "_" + id++, t = s => s.replace(/\b(gg|go|ff|aa|uv|Q|os|f|K\d)\b/g, "$1" + n);
+  ge(t("var gg = 5, aa = 1, go = { k: 8 }, ff = function (x) { return x + 1; }, uv = (function (u) { return function () { return u; }; })(3); function Q(q) { this.q = q; } Q.prototype.get = function () { return this.q; };"));
+  for (let k = 0; k < kinds; k++) ge(t(`function K${k}() { this.f${k} = 1; this.x = 1.5; this.y = 5; this.z = 0; this.u = null; this.big = 1e10; this.s = "a"; this.arr = [4, 5]; this.r = 0; } K${k}.prototype.m = function (p) { ${form(b)} }; K${k}.prototype.h = function () { return this.y; }; K${k}.prototype.up = uv;`));
+  ge(t(`var os = [new K0(), new K${kinds >> 1}(), new K${kinds - 1}()]; function f(i) { return os[i % 3].m(${arg}); }`));
+  const l = ge(t("(() => { const l = []; for (let i = 0; i < 900; i++) l.push(f(i)); return l; })"))(), want = ge(t(`(function () { const p = 4; ${form(b)} })`)).call(ge("os" + n)[0]);
+  if (form(b).includes("throw")) { ge("os" + n)[0].x = 99; const e = ge(t("(() => { let e; for (let i = 0; i < 300; i++) try { e = f(0); } catch (x) { e = x.message; } return e; })"))(); if (e !== "e") bad.push(form(b) + " " + kinds + "(" + arg + ") gives " + e + " in place of the exception"); }
+  const i = l.findIndex(x => !Object.is(x, want)); if (i >= 0) bad.push(form(b) + " " + kinds + "(" + arg + ") call " + i + ": " + String(l[i]) + " want " + String(want));
+}
+)JS";
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -79226,7 +79180,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr))
+    if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
