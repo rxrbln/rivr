@@ -2633,12 +2633,71 @@ struct JSRuntime {
         arrPackI32(a);
       return;
     } else {
-      a->flags |= ARR_BIG_SPARSE;
+      a->flags |= ARR_SPARSE | ARR_BIG_SPARSE;
       ArraySlabPool::markDirty(a);
       arrSparse[a][idx] = v;
     }
     a->flags |= arrValFlags(v);
     wbArrVal(a, v);
+  }
+
+  // Lengthens an array with holes, what is behind the dense part goes to arrSparse
+  [[gnu::noinline, gnu::cold]] void arrGrowSparse(JSArray* a, u32 len) {
+    if (a->flags & ARR_I32)
+      arrUnpackI32(a);
+    if (a->flags & ARR_RE_MATCH)
+      materializeReMatchProps(a);
+    if (u32 dEnd = std::min(len, a->cap); a->len < dEnd) {
+      std::fill(a->data + a->len, a->data + dEnd, JS_HOLE);
+      a->holeCount += dEnd - a->len;
+    }
+    a->flags |= ARR_SPARSE | ARR_BIG_SPARSE;
+    ArraySlabPool::markDirty(a);
+    a->len = len;
+  }
+  // An array of holes only
+  [[gnu::noinline, gnu::cold]] void arrSetHoles(JSArray* a, u32 len) {
+    a->len = a->holeCount = 0;
+    if ((a->flags & ARR_BIG_SPARSE) || len > kMaxDenseArr) {
+      arrSparse.erase(a);
+      arrGrowSparse(a, len);
+    } else if (len) {
+      arrEnsure(a, len);
+      std::fill(a->data, a->data + len, JS_HOLE);
+      a->flags |= ARR_SPARSE;
+      a->len = a->holeCount = len;
+    }
+  }
+  // Puts ins holes in place of del elements at start and moves the elements behind them
+  [[gnu::noinline, gnu::cold]] void arrSpliceSparse(JSArray* a, u32 start, u32 del, u32 ins) {
+    arrGrowSparse(a, a->len);
+    const int64_t cap = a->cap, tail = (int64_t)start + del, delta = (int64_t)ins - del, len = a->len + delta;
+    const int64_t dEnd = std::min<int64_t>(a->len, cap), stay = std::min(dEnd, cap - delta);
+    std::unordered_map<u32, JSVal>& far = arrSparse[a];
+    std::unordered_map<u32, JSVal> moved;
+    for (const auto& [k, v] : far)
+      if (k < start || k >= tail)
+        moved.emplace(k < start ? k : (u32)(k + delta), v);
+    for (int64_t i = std::max(stay, tail); i < dEnd; i++)
+      if (a->data[i] != JS_HOLE)
+        moved.emplace((u32)(i + delta), a->data[i]);
+    if (stay > tail)
+      memmove(a->data + tail + delta, a->data + tail, (size_t)(stay - tail) * sizeof(JSVal));
+    auto fillHoles = [&](int64_t from, int64_t to) {
+      if (to = std::min({to, len, cap}); from < to)
+        std::fill(a->data + from, a->data + to, JS_HOLE);
+    };
+    fillHoles(start, tail + delta);
+    fillHoles(std::max(stay, tail) + delta, len);
+    for (auto it = moved.begin(); it != moved.end();)
+      if (it->first < cap) {
+        a->data[it->first] = it->second;
+        it = moved.erase(it);
+      } else {
+        ++it;
+      }
+    far = std::move(moved);
+    a->len = (u32)len;
   }
 
   inline bool isArrHole(JSArray* a, u32 idx) const {
@@ -6108,8 +6167,10 @@ struct JSRuntime {
     } else if (n > kMaxDenseArr) {
       a->data = a->inlineData;
       a->cap = ARR_INLINE_CAP;
+      std::fill_n(a->data, ARR_INLINE_CAP, JS_HOLE);
+      a->holeCount = ARR_INLINE_CAP;
       a->len = n;
-      a->flags = GC_LIVE | ARR_BIG_SPARSE | baseFl;
+      a->flags = GC_LIVE | ARR_SPARSE | ARR_BIG_SPARSE | baseFl;
       ArraySlabPool::markDirty(a);
     } else {
       JSVal* mem = (JSVal*)std::malloc((size_t)n * sizeof(JSVal));
@@ -8727,8 +8788,7 @@ struct JSRuntime {
             a->holeCount += nlen - a->len;
             std::fill(a->data + a->len, a->data + nlen, JS_HOLE);
           } else {
-            a->flags |= ARR_BIG_SPARSE;
-            ArraySlabPool::markDirty(a);
+            arrGrowSparse(a, nlen);
           }
         } else if (nlen < a->len) {
           if (a->flags & ARR_SPARSE) {
@@ -9371,7 +9431,10 @@ struct JSRuntime {
           a->len = ui + 1;
           a->data[ui] = val;
         } else {
-          a->len = ui + 1;
+          if ((a->flags & ARR_BIG_SPARSE) && a->len >= a->cap)
+            a->len = ui + 1;
+          else
+            arrGrowSparse(a, ui + 1);
           arrSetAt(a, ui, val);
         }
       } else {
@@ -10176,6 +10239,14 @@ struct JSRuntime {
       }
       if (isTag(b, TAG_ARR)) {
         JSArray* arr = asPtr<JSArray>(b);
+        // No strings for the elements, loops ask for every hole
+        if (isNum(a) && asNum(a) >= 0.0 && asNum(a) < arr->len && (double)(u32)asNum(a) == asNum(a)) {
+          if (!isArrHole(arr, (u32)asNum(a)))
+            return JS_TRUE;
+          const bool ownAcc = (arr->flags & ARR_HAS_PROPS) && arr->propsObj && (arr->propsObj->flags & OBJ_HAS_ACC);
+          if (!arrProtoHasElem && !(arr->flags & ARR_CUSTOM_PROTO) && !ownAcc)
+            return JS_FALSE;
+        }
         if (!isSym(a)) {
           std::string ks = isTag(a, TAG_STR) ? std::string(strView(asPtr<JSString>(a))) : toString(a);
           if (ks == "length")
@@ -10776,22 +10847,17 @@ static JSVal natArrPop(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->invalidateArrVal(arr);
   if (!arr->len)
     return JS_UNDEF;
-  u32 idx = --arr->len;
-  if (arr->flags & ARR_I32)
-    return fromNum((double)reinterpret_cast<const int32_t*>(arr->data)[idx]);
-  if ((arr->flags & ARR_SPARSE) && rt->isArrHole(arr, idx)) {
-    JSVal r = rt->getElem(th, fromNum((double)idx));
+  if (!(arr->flags & ARR_SPARSE)) {
+    u32 idx = --arr->len;
+    return (arr->flags & ARR_I32) ? fromNum((double)reinterpret_cast<const int32_t*>(arr->data)[idx]) : arr->data[idx];
+  }
+  u32 idx = arr->len - 1;
+  JSVal r = rt->isArrHole(arr, idx) ? rt->getElem(th, fromNum((double)idx)) : rt->arrGetAt(arr, idx);
+  if (idx < arr->cap)
     rt->clearArrHole(arr, idx);
-    return r;
-  }
-  if (!(arr->flags & ARR_BIG_SPARSE) && idx < arr->cap)
-    return arr->data[idx];
-  JSVal r = rt->arrGetAt(arr, idx);
-  if (arr->flags & ARR_BIG_SPARSE) {
-    auto it = rt->arrSparse.find(arr);
-    if (it != rt->arrSparse.end())
-      it->second.erase(idx);
-  }
+  else if (auto it = rt->arrSparse.find(arr); it != rt->arrSparse.end())
+    it->second.erase(idx);
+  arr->len = idx;
   return r;
 }
 static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -10819,6 +10885,11 @@ static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!arr->len)
     return JS_UNDEF;
   rt->invalidateArrVal(arr);
+  if (arr->flags & ARR_BIG_SPARSE) {
+    JSVal first = rt->getElem(th, fromNum(0.0));
+    rt->arrSpliceSparse(arr, 0, 1, 0);
+    return first;
+  }
   if (arr->flags & ARR_SPARSE) {
     u32 len = arr->len;
     JSVal first = rt->getElem(th, fromNum(0.0));
@@ -10836,25 +10907,6 @@ static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       arr->data[len - 1] = JS_UNDEF;
     arr->len = len - 1;
     return first;
-  }
-  if (arr->flags & ARR_BIG_SPARSE) {
-    JSVal r = rt->arrGetAt(arr, 0);
-    if (arr->cap > 1)
-      memmove(arr->data, arr->data + 1, (arr->cap - 1) * sizeof(JSVal));
-    if (arr->cap)
-      arr->data[arr->cap - 1] = JS_UNDEF;
-    auto it = rt->arrSparse.find(arr);
-    if (it != rt->arrSparse.end()) {
-      std::unordered_map<u32, JSVal> shifted;
-      for (const auto& kv : it->second)
-        if (kv.first == arr->cap && arr->cap > 0)
-          arr->data[arr->cap - 1] = kv.second;
-        else if (kv.first > 0)
-          shifted[kv.first - 1] = kv.second;
-      it->second = std::move(shifted);
-    }
-    arr->len--;
-    return r;
   }
   if (arr->flags & ARR_I32) {
     int32_t* dp = reinterpret_cast<int32_t*>(arr->data);
@@ -10897,6 +10949,12 @@ static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwRangeError("Invalid array length");
   if (arr->flags & ARR_I32)
     rt->arrUnpackI32(arr);
+  if ((arr->flags & ARR_BIG_SPARSE) || arr->len + n > kMaxDenseArr) {
+    rt->arrSpliceSparse(arr, 0, 0, n);
+    for (u32 i = 0; i < n; i++)
+      rt->arrSetAt(arr, i, a[i]);
+    return fromNum((double)arr->len);
+  }
   rt->arrEnsure(arr, arr->len + n);
   if (arr->flags & ARR_SPARSE) {
     u32 len = arr->len;
@@ -11103,11 +11161,11 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
         }
       }
     } else {
-      res->len = cnt;
+      rt->arrSetHoles(res, cnt);
       if (arr->flags & ARR_BIG_SPARSE) {
         u32 dEnd = std::min<u32>(arr->cap, (u32)e);
         for (u32 idx = (u32)s; idx < dEnd; idx++)
-          if (arr->data[idx] != JS_UNDEF)
+          if (arr->data[idx] != JS_HOLE)
             rt->arrSetAt(res, idx - (u32)s, arr->data[idx]);
         auto it = rt->arrSparse.find(arr);
         if (it != rt->arrSparse.end()) {
@@ -11406,7 +11464,6 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
       std::fill(arr->data + nVals + nUndef, arr->data + dense, JS_HOLE);
     } else {
       arr->holeCount = 0;
-      arr->flags &= ~ARR_SPARSE;
     }
     rt->gcTop = gf.prev;
     return th;
@@ -12200,37 +12257,20 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       }
     }
   } else {
-    auto it = rt->arrSparse.find(arr);
-    if (it != rt->arrSparse.end())
+    rt->arrSetHoles(removed, (u32)del);
+    for (int64_t i = start, dEnd = std::min<int64_t>(arr->cap, start + del); i < dEnd; i++)
+      if (arr->data[i] != JS_HOLE)
+        rt->arrSetAt(removed, (u32)(i - start), arr->data[i]);
+    if (auto it = rt->arrSparse.find(arr); it != rt->arrSparse.end())
       for (const auto& kv : it->second)
         if ((int64_t)kv.first >= start && (int64_t)kv.first < start + del)
           rt->arrSetAt(removed, kv.first - (u32)start, kv.second);
   }
   u32 newLen = (u32)(len - del + ins);
   if ((arr->flags & ARR_BIG_SPARSE) || newLen > kMaxDenseArr) {
-    int64_t delta = (int64_t)ins - del;
-    std::unordered_map<u32, JSVal> nextSp;
-    for (u32 i = 0; i < std::min(arr->cap, arr->len); i++) {
-      if ((int64_t)i < start)
-        continue;
-      if ((int64_t)i >= start + del && arr->data[i] != JS_UNDEF)
-        nextSp[(u32)((int64_t)i + delta)] = arr->data[i];
-      arr->data[i] = JS_UNDEF;
-    }
-    auto it = rt->arrSparse.find(arr);
-    if (it != rt->arrSparse.end()) {
-      for (const auto& kv : it->second)
-        if ((int64_t)kv.first < start)
-          nextSp[kv.first] = kv.second;
-        else if ((int64_t)kv.first >= start + del)
-          nextSp[(u32)((int64_t)kv.first + delta)] = kv.second;
-      it->second.clear();
-    }
-    for (const auto& kv : nextSp)
-      rt->arrSetAt(arr, kv.first, kv.second);
+    rt->arrSpliceSparse(arr, (u32)start, (u32)del, ins);
     for (u32 i = 0; i < ins; i++)
       rt->arrSetAt(arr, (u32)start + i, a[2 + i]);
-    arr->len = newLen;
     return fromPtr(TAG_ARR, removed);
   }
   if (newLen > arr->cap)
@@ -25301,6 +25341,8 @@ static JSVal natObjectGetOwnPropDescs(JSRuntime* rt, JSVal, const JSVal* a, u32 
     bool frz = (arr->flags & ARR_FROZEN) != 0;
     bool sld = (arr->flags & (ARR_FROZEN | ARR_SEALED)) != 0;
     for (u32 i = 0; i < arr->len; i++) {
+      if (rt->isArrHole(arr, i))
+        continue;
       JSObject* d = rt->newObject(0, rt->objProto);
       rt->setObjProp(d, rt->propValue, rt->arrGetAt(arr, i));
       rt->setObjProp(d, rt->internProp("writable"), frz ? JS_FALSE : JS_TRUE);
@@ -26854,7 +26896,8 @@ static JSVal natReflectOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
   } else if (isTag(a[0], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[0]);
-    rt->arrEnsure(out, arr->len + 1);
+    if (!(arr->flags & ARR_SPARSE))
+      rt->arrEnsure(out, arr->len + 1);
     for (u32 i = 0; i < arr->len; i++)
       if (!rt->isArrHole(arr, i))
         rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(std::to_string(i))));
@@ -75972,6 +76015,43 @@ o = {}; o.__proto__ = { p: 9 }; T("assignment", S(o), "false::9");
 Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2, "n": 3}')), '{"toString":1,"__proto__":2,"n":3}');
 )JS";
 
+// Arrays with holes and with elements far behind the others
+static const char* const kSparseArrayScript = R"JS(
+var bad = [];
+const D = a => Array.isArray(a) ? a.length + "{" + Object.keys(a).map(k => k + ":" + String(a[k])).join() + "}" : String(a);
+const far = (a, i, v = "e") => { a[i] = v; return a; };
+const M = { holey: () => [1, , 3], empty: () => far([], 5000000), some: () => far(far([1, , undefined, 4], 5000000), 300000, "f"), full: () => far([12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], 200000, 0), dbl: () => far([1.5, , 2.5], 4999999, 1), len: () => { const a = [1, 2]; a.length = 5000000; return a; }, ctor: () => far(new Array(5000000), 100, "h") };
+function T(name, f, want) { let i = 0; for (const m in M) { const a = M[m](); let r; try { r = D(f(a)) + ">" + D(a); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(name + "/" + m + "=" + r + " want " + want[i]); i++; } }
+T("none", a => 0, ["0>3{0:1,2:3}","0>5000001{5000000:e}","0>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","0>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","0>5000000{0:1.5,2:2.5,4999999:1}","0>5000000{0:1,1:2}","0>5000000{100:h}"]);
+T("pop", a => a.pop(), ["3>2{0:1}","e>5000000{}","e>5000000{0:1,2:undefined,3:4,300000:f}","0>200000{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1}","1>4999999{0:1.5,2:2.5}","undefined>4999999{0:1,1:2}","undefined>4999999{100:h}"]);
+T("pop twice", a => [a.pop(), a.pop()], ["2{0:3,1:undefined}>1{0:1}","2{0:e,1:undefined}>4999999{}","2{0:e,1:undefined}>4999999{0:1,2:undefined,3:4,300000:f}","2{0:0,1:undefined}>199999{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1}","2{0:1,1:undefined}>4999998{0:1.5,2:2.5}","2{0:undefined,1:undefined}>4999998{0:1,1:2}","2{0:undefined,1:undefined}>4999998{100:h}"]);
+T("shift", a => a.shift(), ["1>2{1:3}","undefined>5000000{4999999:e}","1>5000000{1:undefined,2:4,299999:f,4999999:e}","12>200000{0:11,1:10,2:9,3:8,4:7,5:6,6:5,7:4,8:3,9:2,10:1,199999:0}","1.5>4999999{1:2.5,4999998:1}","1>4999999{0:2}","undefined>4999999{99:h}"]);
+T("shift twice", a => [a.shift(), a.shift()], ["2{0:1,1:undefined}>1{0:3}","2{0:undefined,1:undefined}>4999999{4999998:e}","2{0:1,1:undefined}>4999999{0:undefined,1:4,299998:f,4999998:e}","2{0:12,1:11}>199999{0:10,1:9,2:8,3:7,4:6,5:5,6:4,7:3,8:2,9:1,199998:0}","2{0:1.5,1:undefined}>4999998{0:2.5,4999997:1}","2{0:1,1:2}>4999998{}","2{0:undefined,1:undefined}>4999998{98:h}"]);
+T("unshift", a => a.unshift('x'), ["4>4{0:x,1:1,3:3}","5000002>5000002{0:x,5000001:e}","5000002>5000002{0:x,1:1,3:undefined,4:4,300001:f,5000001:e}","200002>200002{0:x,1:12,2:11,3:10,4:9,5:8,6:7,7:6,8:5,9:4,10:3,11:2,12:1,200001:0}","5000001>5000001{0:x,1:1.5,3:2.5,5000000:1}","5000001>5000001{0:x,1:1,2:2}","5000001>5000001{0:x,101:h}"]);
+T("unshift 15", a => a.unshift(...'abcdefghijklmno'), ["18>18{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,15:1,17:3}","5000016>5000016{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,5000015:e}","5000016>5000016{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,15:1,17:undefined,18:4,300015:f,5000015:e}","200016>200016{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,15:12,16:11,17:10,18:9,19:8,20:7,21:6,22:5,23:4,24:3,25:2,26:1,200015:0}","5000015>5000015{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,15:1.5,17:2.5,5000014:1}","5000015>5000015{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,15:1,16:2}","5000015>5000015{0:a,1:b,2:c,3:d,4:e,5:f,6:g,7:h,8:i,9:j,10:k,11:l,12:m,13:n,14:o,115:h}"]);
+T("push", a => a.push('p', 'q'), ["5>5{0:1,2:3,3:p,4:q}","5000003>5000003{5000000:e,5000001:p,5000002:q}","5000003>5000003{0:1,2:undefined,3:4,300000:f,5000000:e,5000001:p,5000002:q}","200003>200003{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0,200001:p,200002:q}","5000002>5000002{0:1.5,2:2.5,4999999:1,5000000:p,5000001:q}","5000002>5000002{0:1,1:2,5000000:p,5000001:q}","5000002>5000002{100:h,5000000:p,5000001:q}"]);
+T("splice", a => a.splice(1, 1), ["1{}>2{0:1,1:3}","1{}>5000000{4999999:e}","1{}>5000000{0:1,1:undefined,2:4,299999:f,4999999:e}","1{0:11}>200000{0:12,1:10,2:9,3:8,4:7,5:6,6:5,7:4,8:3,9:2,10:1,199999:0}","1{}>4999999{0:1.5,1:2.5,4999998:1}","1{0:2}>4999999{0:1}","1{}>4999999{99:h}"]);
+T("splice insert", a => a.splice(1, 0, 'i', 'j'), ["0{}>5{0:1,1:i,2:j,4:3}","0{}>5000003{1:i,2:j,5000002:e}","0{}>5000003{0:1,1:i,2:j,4:undefined,5:4,300002:f,5000002:e}","0{}>200003{0:12,1:i,2:j,3:11,4:10,5:9,6:8,7:7,8:6,9:5,10:4,11:3,12:2,13:1,200002:0}","0{}>5000002{0:1.5,1:i,2:j,4:2.5,5000001:1}","0{}>5000002{0:1,1:i,2:j,3:2}","0{}>5000002{1:i,2:j,102:h}"]);
+T("splice end", a => a.splice(-1), ["1{0:3}>2{0:1}","1{0:e}>5000000{}","1{0:e}>5000000{0:1,2:undefined,3:4,300000:f}","1{0:0}>200000{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1}","1{0:1}>4999999{0:1.5,2:2.5}","1{}>4999999{0:1,1:2}","1{}>4999999{100:h}"]);
+T("splice rest", a => a.splice(2), ["1{0:3}>2{0:1}","4999999{4999998:e}>2{}","4999999{0:undefined,1:4,299998:f,4999998:e}>2{0:1}","199999{0:10,1:9,2:8,3:7,4:6,5:5,6:4,7:3,8:2,9:1,199998:0}>2{0:12,1:11}","4999998{0:2.5,4999997:1}>2{0:1.5}","4999998{}>2{0:1,1:2}","4999998{98:h}>2{}"]);
+T("splice many", a => a.splice(1, 100000, 'z'), ["2{1:3}>2{0:1,1:z}","100000{}>4900002{1:z,4900001:e}","100000{1:undefined,2:4}>4900002{0:1,1:z,200001:f,4900001:e}","100000{0:11,1:10,2:9,3:8,4:7,5:6,6:5,7:4,8:3,9:2,10:1}>100002{0:12,1:z,100001:0}","100000{1:2.5}>4900001{0:1.5,1:z,4900000:1}","100000{0:2}>4900001{0:1,1:z}","100000{99:h}>4900001{1:z}"]);
+T("slice", a => a.slice(1), ["2{1:3}>3{0:1,2:3}","5000000{4999999:e}>5000001{5000000:e}","5000000{1:undefined,2:4,299999:f,4999999:e}>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","200000{0:11,1:10,2:9,3:8,4:7,5:6,6:5,7:4,8:3,9:2,10:1,199999:0}>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","4999999{1:2.5,4999998:1}>5000000{0:1.5,2:2.5,4999999:1}","4999999{0:2}>5000000{0:1,1:2}","4999999{99:h}>5000000{100:h}"]);
+T("slice begin", a => a.slice(0, 5), ["3{0:1,2:3}>3{0:1,2:3}","5{}>5000001{5000000:e}","5{0:1,2:undefined,3:4}>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","5{0:12,1:11,2:10,3:9,4:8}>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","5{0:1.5,2:2.5}>5000000{0:1.5,2:2.5,4999999:1}","5{0:1,1:2}>5000000{0:1,1:2}","5{}>5000000{100:h}"]);
+T("slice end", a => a.slice(-3), ["3{0:1,2:3}>3{0:1,2:3}","3{2:e}>5000001{5000000:e}","3{2:e}>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","3{2:0}>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","3{2:1}>5000000{0:1.5,2:2.5,4999999:1}","3{}>5000000{0:1,1:2}","3{}>5000000{100:h}"]);
+T("longer", a => { a.length = 1; a.length = 4500000; }, ["undefined>4500000{0:1}","undefined>4500000{}","undefined>4500000{0:1}","undefined>4500000{0:12}","undefined>4500000{0:1.5}","undefined>4500000{0:1}","undefined>4500000{}"]);
+T("longer dense", a => { a.length = 1; a.length = 8; }, ["undefined>8{0:1}","undefined>8{}","undefined>8{0:1}","undefined>8{0:12}","undefined>8{0:1.5}","undefined>8{0:1}","undefined>8{}"]);
+T("delete", a => { delete a[0]; delete a[a.length - 1]; }, ["undefined>3{}","undefined>5000001{}","undefined>5000001{2:undefined,3:4,300000:f}","undefined>200001{1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1}","undefined>5000000{2:2.5}","undefined>5000000{1:2}","undefined>5000000{100:h}"]);
+T("set", a => { a[1] = 's'; a[11] = 't'; a[12] = 'u'; a[a.length] = 'v'; a[a.length + 5] = 'w'; }, ["undefined>20{0:1,1:s,2:3,11:t,12:u,13:v,19:w}","undefined>5000008{1:s,11:t,12:u,5000000:e,5000001:v,5000007:w}","undefined>5000008{0:1,1:s,2:undefined,3:4,11:t,12:u,300000:f,5000000:e,5000001:v,5000007:w}","undefined>200008{0:12,1:s,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:t,12:u,200000:0,200001:v,200007:w}","undefined>5000007{0:1.5,1:s,2:2.5,11:t,12:u,4999999:1,5000000:v,5000006:w}","undefined>5000007{0:1,1:s,11:t,12:u,5000000:v,5000006:w}","undefined>5000007{1:s,11:t,12:u,100:h,5000000:v,5000006:w}"]);
+T("sort", a => a.sort().length, ["3>3{0:1,1:3}","5000001>5000001{0:e}","5000001>5000001{0:1,1:4,2:e,3:f,4:undefined}","200001>200001{0:0,1:1,2:10,3:11,4:12,5:2,6:3,7:4,8:5,9:6,10:7,11:8,12:9}","5000000>5000000{0:1,1:1.5,2:2.5}","5000000>5000000{0:1,1:2}","5000000>5000000{0:h}"]);
+T("reverse", a => a.reverse().length, ["3>3{0:3,2:1}","5000001>5000001{0:e}","5000001>5000001{0:e,4700000:f,4999997:4,4999998:undefined,5000000:1}","200001>200001{0:0,199989:1,199990:2,199991:3,199992:4,199993:5,199994:6,199995:7,199996:8,199997:9,199998:10,199999:11,200000:12}","5000000>5000000{0:1,4999997:2.5,4999999:1.5}","5000000>5000000{4999998:2,4999999:1}","5000000>5000000{4999899:h}"]);
+T("define", a => { Object.defineProperty(a, 7000000, { value: 'D', enumerable: true, configurable: true, writable: true }); }, ["undefined>7000001{0:1,2:3,7000000:D}","undefined>7000001{5000000:e,7000000:D}","undefined>7000001{0:1,2:undefined,3:4,300000:f,5000000:e,7000000:D}","undefined>7000001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0,7000000:D}","undefined>7000001{0:1.5,2:2.5,4999999:1,7000000:D}","undefined>7000001{0:1,1:2,7000000:D}","undefined>7000001{100:h,7000000:D}"]);
+T("in", a => [0 in a, 1 in a, 11 in a, 12 in a, a.length - 1 in a, a.hasOwnProperty(5), a.length in a], ["7{0:true,1:false,2:false,3:false,4:true,5:false,6:false}>3{0:1,2:3}","7{0:false,1:false,2:false,3:false,4:true,5:false,6:false}>5000001{5000000:e}","7{0:true,1:false,2:false,3:false,4:true,5:false,6:false}>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","7{0:true,1:true,2:true,3:false,4:true,5:true,6:false}>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","7{0:true,1:false,2:false,3:false,4:true,5:false,6:false}>5000000{0:1.5,2:2.5,4999999:1}","7{0:true,1:true,2:false,3:false,4:false,5:false,6:false}>5000000{0:1,1:2}","7{0:false,1:false,2:false,3:false,4:false,5:false,6:false}>5000000{100:h}"]);
+T("for in", a => { let s = ''; for (const k in a) s += k + ','; return s; }, ["0,2,>3{0:1,2:3}","5000000,>5000001{5000000:e}","0,2,3,300000,5000000,>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","0,1,2,3,4,5,6,7,8,9,10,11,200000,>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","0,2,4999999,>5000000{0:1.5,2:2.5,4999999:1}","0,1,>5000000{0:1,1:2}","100,>5000000{100:h}"]);
+T("copies", a => JSON.stringify([Object.entries(a), Object.assign({}, a), { ...a }, Object.getOwnPropertyNames(a), Reflect.ownKeys(a).length, Object.getOwnPropertyDescriptor(a, 9), Object.keys(Object.getOwnPropertyDescriptors(a))]), ["[[[\"0\",1],[\"2\",3]],{\"0\":1,\"2\":3},{\"0\":1,\"2\":3},[\"0\",\"2\",\"length\"],3,null,[\"0\",\"2\",\"length\"]]>3{0:1,2:3}","[[[\"5000000\",\"e\"]],{\"5000000\":\"e\"},{\"5000000\":\"e\"},[\"5000000\",\"length\"],2,null,[\"5000000\",\"length\"]]>5000001{5000000:e}","[[[\"0\",1],[\"2\",null],[\"3\",4],[\"300000\",\"f\"],[\"5000000\",\"e\"]],{\"0\":1,\"3\":4,\"300000\":\"f\",\"5000000\":\"e\"},{\"0\":1,\"3\":4,\"300000\":\"f\",\"5000000\":\"e\"},[\"0\",\"2\",\"3\",\"300000\",\"5000000\",\"length\"],6,null,[\"0\",\"2\",\"3\",\"300000\",\"5000000\",\"length\"]]>5000001{0:1,2:undefined,3:4,300000:f,5000000:e}","[[[\"0\",12],[\"1\",11],[\"2\",10],[\"3\",9],[\"4\",8],[\"5\",7],[\"6\",6],[\"7\",5],[\"8\",4],[\"9\",3],[\"10\",2],[\"11\",1],[\"200000\",0]],{\"0\":12,\"1\":11,\"2\":10,\"3\":9,\"4\":8,\"5\":7,\"6\":6,\"7\":5,\"8\":4,\"9\":3,\"10\":2,\"11\":1,\"200000\":0},{\"0\":12,\"1\":11,\"2\":10,\"3\":9,\"4\":8,\"5\":7,\"6\":6,\"7\":5,\"8\":4,\"9\":3,\"10\":2,\"11\":1,\"200000\":0},[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"200000\",\"length\"],14,{\"value\":3,\"writable\":true,\"enumerable\":true,\"configurable\":true},[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"200000\",\"length\"]]>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0}","[[[\"0\",1.5],[\"2\",2.5],[\"4999999\",1]],{\"0\":1.5,\"2\":2.5,\"4999999\":1},{\"0\":1.5,\"2\":2.5,\"4999999\":1},[\"0\",\"2\",\"4999999\",\"length\"],4,null,[\"0\",\"2\",\"4999999\",\"length\"]]>5000000{0:1.5,2:2.5,4999999:1}","[[[\"0\",1],[\"1\",2]],{\"0\":1,\"1\":2},{\"0\":1,\"1\":2},[\"0\",\"1\",\"length\"],3,null,[\"0\",\"1\",\"length\"]]>5000000{0:1,1:2}","[[[\"100\",\"h\"]],{\"100\":\"h\"},{\"100\":\"h\"},[\"100\",\"length\"],2,null,[\"100\",\"length\"]]>5000000{100:h}"]);
+T("other property", a => { a.foo = 1; let n = 0; a.forEach(() => n++); return n + Object.keys(a).pop() + Object.getOwnPropertyNames(a).length; }, ["2foo4>3{0:1,2:3,foo:1}","1foo3>5000001{5000000:e,foo:1}","5foo7>5000001{0:1,2:undefined,3:4,300000:f,5000000:e,foo:1}","13foo15>200001{0:12,1:11,2:10,3:9,4:8,5:7,6:6,7:5,8:4,9:3,10:2,11:1,200000:0,foo:1}","3foo5>5000000{0:1.5,2:2.5,4999999:1,foo:1}","2foo4>5000000{0:1,1:2,foo:1}","1foo3>5000000{100:h,foo:1}"]);
+{ const a = far([1, 2], 200000), h = [1, , 3]; let n = 0; a.forEach(() => n++); const r = [n, a.indexOf(undefined), a.indexOf("e"), a.lastIndexOf(2), a.findIndex(x => x === undefined), a.filter(() => true).length, Object.keys(a.map(() => 1)), a.reduce((x, y) => x + y, ""), h.pop(), h.pop(), h.length, h.pop(), h.pop()].join(); if (r !== "3,-1,200000,1,2,3,0,1,200000,12e,3,,1,1,") bad.push("elements=" + r); }
+)JS";
+
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
   static const char* const kUse =
@@ -77865,8 +77945,11 @@ Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2
     // 18. Indirect call tables, speculative numeric globals, and coalesced TA bounds checks
     if (!runScriptRegressions("indirect call table", {kIndirectCallTableScript}, verifyIr))
       ok = false;
+    // 19. Sparse arrays
+    if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
