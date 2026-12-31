@@ -37108,9 +37108,30 @@ struct Parser {
     return n;
   }
   [[noreturn]] void err(const char* msg) {
-    if (rt)
-      rt->throwSyntaxError(std::string(msg) + " near '" + lex.text + "'");
-    fprintf(stderr, "jsjit: parse error (%s) near '%s' (tok=%d)\n", msg, lex.text.c_str(), lex.kind);
+    size_t len = lex.pos > lex.tokStart ? std::min<size_t>(lex.pos - lex.tokStart, 80) : 0;
+    while (len && lex.tokStart + len < lex.src.size() && ((u8)lex.src[lex.tokStart + len] & 0xc0) == 0x80)
+      len--;
+    const std::string_view tok = lex.src.substr(std::min(lex.tokStart, lex.src.size()), len);
+    const std::string_view m = msg;
+    std::string text;
+    if (lex.kind == T_EOF && (m == "unexpected token" || m == "unexpected expression"))
+      text = "Unexpected end of input";
+    else if (m == "unexpected token" || m == "unexpected expression")
+      text = lex.kind == T_STR ? "Unexpected string" : lex.kind == T_NUM || lex.kind == T_BIGINT ? "Unexpected number"
+             : (lex.kind == T_ID ? "Unexpected identifier '" : "Unexpected token '") + std::string(tok) + "'";
+    else
+      text = std::string(m) + (tok.empty() ? std::string() : " near '" + std::string(tok) + "'");
+    if (rt) {
+      JSVal e = rt->newErrorObj("SyntaxError", text);
+      GcFrame gf{rt->gcTop, &e, 1};
+      rt->gcTop = &gf;
+      std::string stack = rt->toString(rt->getProp(e, rt->propStack));
+      stack.insert(std::min(stack.size(), text.size() + 13), "\n    at <anonymous>:" + std::to_string(lex.tokLine) + ":" + std::to_string(lex.tokCol));
+      rt->setHiddenProp(asPtr<JSObject>(e), rt->propStack, fromPtr(TAG_STR, rt->newString(stack)));
+      rt->gcTop = gf.prev;
+      rt->throwVal(e);
+    }
+    fprintf(stderr, "jsjit: parse error (%s) at %u:%u\n", text.c_str(), lex.tokLine, lex.tokCol);
     exit(1);
   }
   void expect(int k) {
@@ -78103,6 +78124,14 @@ static const char* const kElemKeyScript = R"JS(
   T(() => { let n = 0; const u = new Uint8Array(1); u[5] = { valueOf() { n++; return 1; } }; return n; }, '1'); T(() => { new Uint8Array(1)[5] = Symbol(); }, 'TypeError'); T(() => { new Float64Array(1)[0] = 1n; }, 'TypeError'); T(() => { new BigInt64Array(1)[9] = 1; }, 'TypeError');
   T(() => { const b = new BigInt64Array(3); b[0] = '12'; b[1] = true; b[2] = { valueOf: () => 5n }; return b.join(); }, '12,1,5'); T(() => new BigUint64Array(2).fill('3').join(), '3,3'); T(() => { new BigInt64Array(1)[0] = 'x'; }, 'SyntaxError'); T(() => String(BigInt.asIntN(8, '255')), '-1'); T(() => new Float64Array(1).fill({ valueOf: () => 4 })[0], '4');
 )JS";
+// syntax errors name the token and its place
+static const char* const kParseMsgScript = R"JS(
+  var bad = '';
+  const T = (src, want) => { let r = 'nothing'; try { new Function(src); } catch (e) { r = e.name + ': ' + e.message; } if (r !== 'SyntaxError: ' + want) bad += src + ' gives ' + r + ', not ' + want + ';'; };
+  T('var a = ;', "Unexpected token ';'"); T('if (1) { a(1, ; }', "Unexpected token ';'"); T('return [1, 2', 'Unexpected end of input'.replace('end of input', "token '}'")); T('a = if', "Unexpected token 'if'"); T('x = )', "Unexpected token ')'");
+  try { (0, eval)('var ok = 1;\n  var b = ];'); } catch (e) { if (e.message !== "Unexpected token ']'" || !e.stack.includes(':2:11')) bad += e.message + ' ' + e.stack + ';'; }
+  try { (0, eval)('function f() {'); } catch (e) { if (e.message !== 'Unexpected end of input') bad += e.message + ';'; }
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82278,7 +82307,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
