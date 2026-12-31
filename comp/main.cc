@@ -13,11 +13,16 @@
 #include <sys/resource.h>
 #endif
 
+#ifndef RIVR_VERSION
+#define RIVR_VERSION "unknown"
+#endif
+
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv... (or C sources, file.c)\n"
           "       rivr --format [-i | -w | --check] file.rv...: formatted (STYLE.md) to\n"
           "                stdout, in place, or the names of files that differ\n"
+          "  --version     print the compiler's Git commit and commit date\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory and before the default lib/;\n"
@@ -358,7 +363,10 @@ extern "C"
       }
     if (matched)
       continue;
-    if (a == "--list-targets" || a == "--list-cpus" || a == "--list-features") {
+    if (a == "--version") {
+      puts("rivr " RIVR_VERSION);
+      return 0;
+    } else if (a == "--list-targets" || a == "--list-cpus" || a == "--list-features") {
       if (!listing.empty())
         fatal("specify only one listing option");
       listing = a;
