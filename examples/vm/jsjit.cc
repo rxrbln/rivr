@@ -10394,8 +10394,10 @@ struct JSRuntime {
         throwRangeError("Maximum call stack size exceeded");
       v = requireProxy(asPtr<JSObject>(v))->target;
     }
-    return isTag(v, TAG_ARR);
+    return isTag(v, TAG_ARR) || isArrayProto(v);
   }
+  // Array.prototype is an array itself, here an object with a length
+  bool isArrayProto(JSVal v) const { return v == fromPtr(TAG_OBJ, arrProto); }
   JSVal boxPrimitive(JSVal v) {
     JSObject* proto = isNum(v) ? numProto : isTag(v, TAG_STR)             ? strProto
                                         : (v == JS_TRUE || v == JS_FALSE) ? boolProto
@@ -21435,7 +21437,7 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
     if (__builtin_expect(((o0->flags & OBJ_PROXY) && JSRuntime::isCallableTarget(v)) || o0 == rt->fnProto, 0))
       return false;
   }
-  bool isProxyArr = isTag(v, TAG_OBJ) && __builtin_expect((asPtr<JSObject>(v)->flags & OBJ_PROXY) != 0, 0) && rt->isArrayVal(v);
+  bool isProxyArr = isTag(v, TAG_OBJ) && __builtin_expect((asPtr<JSObject>(v)->flags & OBJ_PROXY) != 0 || rt->isArrayProto(v), 0) && rt->isArrayVal(v);
   if (isTag(v, TAG_ARR) || isProxyArr) {
     checkCircular();
     rt->jsonVisited.push_back(v);
@@ -21756,7 +21758,7 @@ struct JsonStringifyOpts {
       rt->gcTop = gf.prev;
       rt->throwTypeError("Converting circular structure to JSON");
     }
-  bool isProxyArr = isTag(roots[2], TAG_OBJ) && (asPtr<JSObject>(roots[2])->flags & OBJ_PROXY) && rt->isArrayVal(roots[2]);
+  bool isProxyArr = isTag(roots[2], TAG_OBJ) && rt->isArrayVal(roots[2]);
   stk.push_back(v);
   std::string stepBack = indent;
   std::string nextIndent = indent + opts.gap;
@@ -30965,6 +30967,8 @@ void JSRuntime::initBuiltins() {
   auto setBuiltinProp = [&](JSObject* o, u32 pid, JSVal val) { setBuiltinPropH(this, o, pid, val); };
   objProto = newBuiltinObj(nullptr);
   arrProto = newBuiltinObj(objProto);
+  setBuiltinProp(arrProto, propLength, fromNum(0.0));
+  propMeta[arrProto][propLength] = PropMeta{true, false, false};
   taProto = newBuiltinObj(objProto);
   u8Proto = newBuiltinObj(taProto);
   bufProto = enableNodeHostAPIs ? newBuiltinObj(u8Proto) : nullptr;
@@ -79172,6 +79176,19 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Array.prototype is an array
+static const char* const kArrayProtoScript = R"JS(
+  var bad = '';
+  const AP = Array.prototype, T = (f, want) => { let r; try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  for (let round = 0; round < 40; round++) {
+    T(() => [Array.isArray(AP), AP.length, AP.concat([7, 8]), [1].concat(AP, 2), [[1], AP].flat(), [...AP], AP.slice()], '[true,0,[7,8],[1,2],[1],[],[]]');
+    T(() => Object.prototype.toString.call(AP) + JSON.stringify(AP) + JSON.stringify({ a: AP }) + JSON.stringify([AP], null, 1) + AP, '[object Array][]{"a":[]}[\n []\n]');
+    T(() => Object.getOwnPropertyDescriptor(AP, 'length'), '{"value":0,"writable":true,"enumerable":false,"configurable":false}'); T(() => [Object.keys(AP), Object.getOwnPropertyNames(AP)[0]], '[[],"length"]');
+    T(() => { const o = Object.create(AP), l = [o.length, 'length' in o, Array.isArray(o)]; o.push(1, 2); return [...l, o.length, Object.keys(o).join()]; }, '[0,true,false,2,"0,1,length"]');
+    T(() => { class S extends Array { } return [S.prototype.length, Array.isArray(S.prototype), new S(1, 2).length]; }, '[0,false,2]'); T(() => { function L() { } L.prototype = AP; const l = new L(); l.push(3); return [l.length, l]; }, '[1,{"0":3,"length":1}]');
+    T(() => { 'use strict'; delete AP.length; }, 'TypeError'); T(() => { Object.defineProperty(AP, 'length', { value: 1, configurable: true }); }, 'TypeError');
+  }
+)JS";
 // Assignment to super.name and super[..], and `this` of the accessors
 static const char* const kSuperScript = R"JS(
   var bad = '';
@@ -83294,6 +83311,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
