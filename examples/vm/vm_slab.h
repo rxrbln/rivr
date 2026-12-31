@@ -310,7 +310,7 @@ struct VmAlignedSlabPool {
     void* raw = nullptr;
     if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
       return nullptr;
-    std::memset(raw, 0, ALIGN);
+    std::memset(raw, 0, kUseBitmap ? HDR_BYTES : ALIGN);
     ChunkHdr* h = (ChunkHdr*)raw;
     h->chunkIdx = (u32)chunks.size();
     h->hasYoung = 1;
@@ -535,27 +535,62 @@ struct VmAlignedSlabPool {
       h->hasYoung = 0;
       return out;
     }
-    T *head = nullptr, *tail = nullptr;
+    T dummy{};
+    T* tail = &dummy;
     size_t freed = 0;
     if (!h->hasDirty) {
-      for (u32 w = 0; w < nWords; w++) {
-        u64 unm = ~h->markBits[w];
-        if (!stickyMarks)
-          h->markBits[w] = 0;
-        if (w + 1 == nWords && (limit & 63u))
-          unm &= (1ULL << (limit & 63u)) - 1ULL;
-        u32 base = w << 6;
-        while (unm) {
-          u32 b = (u32)__builtin_ctzll(unm);
-          unm &= unm - 1;
-          T& o = c[base + b];
-          o.flags = 0;
-          if (buildFreeList) {
-            o.nextFree = head;
-            head = &o;
-            if (!tail)
-              tail = &o;
+      if (buildFreeList) {
+        for (u32 w = 0; w < nWords; w++) {
+          u64 unm = ~h->markBits[w];
+          if (!stickyMarks)
+            h->markBits[w] = 0;
+          if (w + 1 == nWords && (limit & 63u))
+            unm &= (1ULL << (limit & 63u)) - 1ULL;
+          u32 base = w << 6;
+          if (unm == ~0ULL) {
+            T* p = &c[base];
+            tail->nextFree = p;
+            for (u32 i = 0; i < 63; i++) {
+              p[i].flags = 0;
+              p[i].nextFree = &p[i + 1];
+            }
+            p[63].flags = 0;
+            tail = &p[63];
+            freed += 64;
+            continue;
+          }
+          if (!unm)
+            continue;
+          while (unm) {
+            u32 b = (u32)__builtin_ctzll(unm);
+            unm &= unm - 1;
+            if (b + 4 < 64)
+              __builtin_prefetch(&c[base + b + 4], 1, 0);
+            T& o = c[base + b];
+            o.flags = 0;
+            tail->nextFree = &o;
+            tail = &o;
             freed++;
+          }
+        }
+      } else {
+        for (u32 w = 0; w < nWords; w++) {
+          u64 unm = ~h->markBits[w];
+          if (!stickyMarks)
+            h->markBits[w] = 0;
+          if (w + 1 == nWords && (limit & 63u))
+            unm &= (1ULL << (limit & 63u)) - 1ULL;
+          u32 base = w << 6;
+          if (unm == ~0ULL) {
+            T* p = &c[base];
+            for (u32 i = 0; i < 64; i++)
+              p[i].flags = 0;
+            continue;
+          }
+          while (unm) {
+            u32 b = (u32)__builtin_ctzll(unm);
+            unm &= unm - 1;
+            c[base + b].flags = 0;
           }
         }
       }
@@ -567,13 +602,13 @@ struct VmAlignedSlabPool {
         if (w + 1 == nWords && (limit & 63u))
           unm &= (1ULL << (limit & 63u)) - 1ULL;
         u32 base = w << 6;
+        if (!unm)
+          continue;
         while (unm) {
           u32 b = (u32)__builtin_ctzll(unm);
           unm &= unm - 1;
-          if (unm) {
-            u32 nb = (u32)__builtin_ctzll(unm);
-            __builtin_prefetch(&c[base + nb], 1, 0);
-          }
+          if (b + 4 < 64)
+            __builtin_prefetch(&c[base + b + 4], 1, 0);
           T& o = c[base + b];
           u32 fl = o.flags;
           if (fl & liveMask) {
@@ -584,10 +619,8 @@ struct VmAlignedSlabPool {
             o.flags = 0;
           }
           if (buildFreeList) {
-            o.nextFree = head;
-            head = &o;
-            if (!tail)
-              tail = &o;
+            tail->nextFree = &o;
+            tail = &o;
             freed++;
           }
         }
@@ -596,14 +629,13 @@ struct VmAlignedSlabPool {
     if (buildFreeList && limit < CHUNK) {
       for (u32 i = limit; i < CHUNK; i++) {
         c[i].flags = 0;
-        c[i].nextFree = head;
-        head = &c[i];
-        if (!tail)
-          tail = &c[i];
+        tail->nextFree = &c[i];
+        tail = &c[i];
         freed++;
       }
       h->bumpUsed = (u32)CHUNK;
     }
+    tail->nextFree = nullptr;
     if (!stickyMarks) {
       h->hasMarked = 0;
     } else {
@@ -611,8 +643,10 @@ struct VmAlignedSlabPool {
       h->hasOld = 1;
     }
     h->hasYoung = 0;
-    out.head = head;
-    out.tail = tail;
+    if (tail != &dummy) {
+      out.head = dummy.nextFree;
+      out.tail = tail;
+    }
     out.freed = freed;
     return out;
   }
