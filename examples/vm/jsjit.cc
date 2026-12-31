@@ -5656,17 +5656,23 @@ struct JSRuntime {
         o, JSArrayBuffer{data, byteLen, shared, resizable ? allocLen : byteLen, resizable, false});
     return o;
   }
+  // An old typed array may get a young buffer object
+  void setTypedBuffer(JSTypedArray* t, JSObject* ab) {
+    if (t->bufferObj != ab && (t->flags & GC_MARK))
+      dirtyTAs.push_back(t);
+    t->bufferObj = ab;
+  }
   JSObject* getTypedBuffer(JSTypedArray* t) {
     if (t->bufferObj)
       return t->bufferObj;
     if (t->backing) {
-      t->bufferObj = getTypedBuffer(t->backing);
+      setTypedBuffer(t, getTypedBuffer(t->backing));
       return t->bufferObj;
     }
     JSObject* ab = newObject(0, abProto);
     u32 bl = t->len * taElemSize(t->kind);
     attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(ab, JSArrayBuffer{(uint8_t*)t->data, bl, false, bl, false, false});
-    t->bufferObj = ab;
+    setTypedBuffer(t, ab);
     return ab;
   }
   // The caller has freed or moved the data. The views get empty here, compiled code reads their length directly.
@@ -5675,12 +5681,12 @@ struct JSRuntime {
     ab->data = nullptr;
     ab->byteLen = 0;
     ab->detached = true;
-    taPool.forEachChunk([abObj](JSTypedArray* c, size_t n) {
+    taPool.forEachChunk([this, abObj](JSTypedArray* c, size_t n) {
       for (size_t i = 0; i < n; i++) {
         JSTypedArray& t = c[i];
         if (!(t.flags & GC_LIVE) || (t.bufferObj != abObj && (!t.backing || t.backing->bufferObj != abObj)))
           continue;
-        t.bufferObj = abObj;
+        setTypedBuffer(&t, abObj);
         t.data = nullptr;
         t.len = t.byteOffset = 0;
       }
