@@ -48357,7 +48357,7 @@ struct JitLower {
     return jitFastCallSig[argc];
   }
 
-  static bool isSpecializableHoMethod(const JSProto* M, u32 cbParam, int depth = 0) {
+  static bool isSpecializableHoMethod(const JSProto* M, u32 cbParam, int depth = 0, bool allowDeleg = true) {
     if (depth > 2 || !M || M->hasTry || M->isAsync || M->isGen || M->hasRest || M->hasArguments ||
         M->nparams == 0 || M->nparams > 4 || cbParam >= M->nparams || M->code.empty() || M->code.size() > 96u)
       return false;
@@ -48367,6 +48367,8 @@ struct JitLower {
     ldr[0] = 1;
     for (u32 pc = 0; pc < n; pc++) {
       BcOp op = cc[pc].op;
+      if (op == BcOp::DirectEval || op == BcOp::WithObj || op == BcOp::WithHas)
+        return false;
       if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) {
         if (cc[pc].imm < n)
           ldr[cc[pc].imm] = 1;
@@ -48380,11 +48382,20 @@ struct JitLower {
           ldr[pc + 1] = 1;
       }
     }
+    auto anyTainted = [](const std::vector<u8>& v) -> bool {
+      for (u8 t : v)
+        if (t)
+          return true;
+      return false;
+    };
     bool hasUse = false;
     std::vector<u8> sim;
     for (u32 pc = 0; pc < n; pc++) {
-      if (ldr[pc])
+      if (ldr[pc]) {
+        if (anyTainted(sim))
+          return false;
         sim.clear();
+      }
       const BcInst& in = cc[pc];
       if ((in.op == BcOp::StoreLocal || in.op == BcOp::AllocUpval || in.op == BcOp::LoadCell || in.op == BcOp::StoreCell) &&
           in.imm == cbParam)
@@ -48409,7 +48420,10 @@ struct JitLower {
           sim.resize(sim.size() - ac - 1);
           sim.push_back(0);
         } else {
+          if (anyTainted(sim))
+            return false;
           sim.clear();
+          sim.push_back(0);
         }
       } else if (in.op == BcOp::CallMethod) {
         u32 ac = in.aux;
@@ -48419,7 +48433,7 @@ struct JitLower {
           int cbArg = -1;
           for (u32 k = 0; k < ac; k++) {
             if (sim[sim.size() - ac + k]) {
-              if (cbArg >= 0)
+              if (!allowDeleg || cbArg >= 0)
                 return false;
               cbArg = (int)k;
             }
@@ -48429,30 +48443,39 @@ struct JitLower {
             if (cic.mega || cic.count != 1 || !isTag(cic.targets[0], TAG_FUNC))
               return false;
             JSProto* tgt = asPtr<JSClosure>(cic.targets[0])->proto;
-            if (!tgt || tgt == M || !isSpecializableHoMethod(tgt, (u32)cbArg, depth + 1))
+            if (!tgt || tgt == M || !isSpecializableHoMethod(tgt, (u32)cbArg, depth + 1, allowDeleg))
               return false;
             hasUse = true;
           }
           sim.resize(sim.size() - ac - 2);
           sim.push_back(0);
         } else {
+          if (anyTainted(sim))
+            return false;
           sim.clear();
+          sim.push_back(0);
         }
       } else if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue ||
                  in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw) {
-        if (!sim.empty() && sim.back())
+        if (anyTainted(sim))
           return false;
         sim.clear();
       } else {
         int del = stackDelta(M, in);
-        int pops = del < 0 ? -del : 0;
-        if (in.op == BcOp::StoreLocal || in.op == BcOp::StoreCell || in.op == BcOp::StoreUpval || in.op == BcOp::StoreGlobal) {
-          if (!sim.empty() && sim.back())
+        int pops = 1 - del;
+        if (in.op == BcOp::Swap || in.op == BcOp::Dup2 || in.op == BcOp::SetHomeObj)
+          pops = 2;
+        else if (in.op == BcOp::StoreLocal || in.op == BcOp::StoreCell || in.op == BcOp::StoreUpval || in.op == BcOp::StoreGlobal)
+          pops = 1;
+        else if (in.op == BcOp::SetProp)
+          pops = 2;
+        else if (in.op == BcOp::SetElem)
+          pops = 3;
+        if (pops > (int)sim.size()) {
+          if (anyTainted(sim))
             return false;
         } else {
-          if (in.op == BcOp::SetProp || in.op == BcOp::SetElem)
-            pops = in.op == BcOp::SetProp ? 2 : 3;
-          for (int k = 0; k < pops && k < (int)sim.size(); k++)
+          for (int k = 0; k < pops; k++)
             if (sim[sim.size() - 1 - (size_t)k])
               return false;
         }
@@ -48468,7 +48491,7 @@ struct JitLower {
           sim.back() = 0;
       }
     }
-    return hasUse;
+    return hasUse && !anyTainted(sim);
   }
 
   u32 requestHoSpec(JSProto* method, u32 cbParam, JSProto* cbProto, bool& outCanAlloc) {
@@ -57015,7 +57038,7 @@ struct JitLower {
           return false;
         if (isConstRetMethod(tp))
           continue;
-        if (!isSpecializableHoMethod(tp, cbArg))
+        if (!isSpecializableHoMethod(tp, cbArg, 0, false))
           return false;
         anyHo = true;
       }
@@ -62000,7 +62023,7 @@ struct JitLower {
               condBr(f, bl, binC(f, bl, Op::Eq, cep, (i64)pe.epoch), bEp, bailB, 999);
               bl = bEp;
             }
-            if (!(ov.val == mThis.val && knownThisSid == pe.shapeId)) {
+            if (!(ov.val == mThis.val && knownThisSid == pe.shapeId && rt.shapeImpliesProto(pe.shapeId, pe.proto))) {
               Inst* oW = asBoxed(bl, ov);
               Block *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr);
               condBr(f, bl, tagEq(f, bl, oW, TAG_OBJ), bChk, bailB, 999);
@@ -62023,6 +62046,11 @@ struct JitLower {
                         ns ? VK_NUM : VK_ANY};
               }
             }
+            br(f, bl, bailB);
+            bl = f->newBlock(nullptr);
+            return {kVal(f, bl, (i64)JS_UNDEF), VK_ANY};
+          }
+          if (pic.count == 0) {
             br(f, bl, bailB);
             bl = f->newBlock(nullptr);
             return {kVal(f, bl, (i64)JS_UNDEF), VK_ANY};
@@ -62146,6 +62174,10 @@ struct JitLower {
               rstk.push_back(plocs[rbi.imm]);
               q++;
               break;
+            case BcOp::Dup:
+              rstk.push_back(rstk.back());
+              q++;
+              break;
             case BcOp::LoadGlobal: {
               JSVal gv = rt.globals[rbi.imm];
               Block* bOk = f->newBlock(nullptr);
@@ -62200,11 +62232,42 @@ struct JitLower {
             case BcOp::JmpTrue: {
               VItem cv = rstk.back();
               rstk.pop_back();
-              u32 elsePc = rbi.imm, mergePc = cc[elsePc - 1].imm;
+              u32 elsePc = rbi.imm;
               Inst* tr = cv.rawCond ? cv.rawCond : emitTruthy(f, bl, asBoxed(bl, cv), cv.kind == VK_BOOL);
+              if (q > from && cc[q - 1].op == BcOp::Dup && elsePc > q + 2 && elsePc <= to &&
+                  cc[q + 1].op == BcOp::Pop && !(cc[elsePc - 1].op == BcOp::Jmp && cc[elsePc - 1].imm > elsePc)) {
+                VItem lhsV = rstk.back();
+                Block *bRhs = f->newBlock(nullptr), *bLhs = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
+                condBr(f, bl, tr, rbi.op == BcOp::JmpFalse ? bRhs : bLhs, rbi.op == BcOp::JmpFalse ? bLhs : bRhs, 500);
+                VItem rhsV = selfR(selfR, bRhs, q + 2, elsePc, false);
+                bool bothBool = (lhsV.kind == VK_BOOL && lhsV.rawCond) && (rhsV.kind == VK_BOOL && rhsV.rawCond);
+                bool bothNum = !bothBool && (lhsV.kind == VK_NUM || lhsV.kind == VK_INT) && (rhsV.kind == VK_NUM || rhsV.kind == VK_INT);
+                Inst* lv = bothBool ? lhsV.rawCond : (bothNum ? asF64(bLhs, lhsV) : asBoxed(bLhs, lhsV));
+                Inst* rv = bothBool ? rhsV.rawCond : (bothNum ? asF64(bRhs, rhsV) : asBoxed(bRhs, rhsV));
+                br(f, bLhs, bJoin);
+                br(f, bRhs, bJoin);
+                bl = bJoin;
+                if (bothBool) {
+                  Inst* bc = phi2(f, bJoin, IT_W, lv, rv);
+                  rstk.back() = {boxBool(f, bJoin, bc), VK_BOOL, 0x7f, bc};
+                } else {
+                  rstk.back() = {phi2(f, bJoin, bothNum ? IT_F64 : kValTy, lv, rv), bothNum ? VK_NUM : VK_ANY};
+                }
+                q = elsePc;
+                break;
+              }
+              u32 mergePc = cc[elsePc - 1].imm;
+              auto hasInlineThisSlot = [&](const PropIC& pic) -> bool {
+                for (u8 k = 0; k < pic.count; k++)
+                  if (pic.entries[k].kind == PK_OWN && pic.entries[k].shapeId == knownThisSid &&
+                      rt.shapes[pic.entries[k].shapeId].nslots <= INLINE_SLOTS)
+                    return true;
+                return false;
+              };
               if (rbi.op == BcOp::JmpFalse && knownThisSid != 0 && elsePc == q + 4 && mergePc == elsePc + 2 &&
                   cc[q + 1].op == BcOp::PushThis && cc[q + 2].op == BcOp::GetProp &&
-                  cc[elsePc].op == BcOp::PushThis && cc[elsePc + 1].op == BcOp::GetProp) {
+                  cc[elsePc].op == BcOp::PushThis && cc[elsePc + 1].op == BcOp::GetProp &&
+                  hasInlineThisSlot(mp->propICs[cc[q + 2].imm]) && hasInlineThisSlot(mp->propICs[cc[elsePc + 1].imm])) {
                 VItem vt = readPropP(bl, mThis, mp->propICs[cc[q + 2].imm]);
                 VItem ve = readPropP(bl, mThis, mp->propICs[cc[elsePc + 1].imm]);
                 rstk.push_back({sel(f, bl, tr, asBoxed(bl, vt), asBoxed(bl, ve)), VK_ANY});
@@ -62337,8 +62400,31 @@ struct JitLower {
           case BcOp::JmpTrue: {
             VItem cv = pstk.back();
             pstk.pop_back();
-            u32 elsePc = bi.imm, mergePc = cc[elsePc - 1].imm;
+            u32 elsePc = bi.imm;
             Inst* tr = cv.rawCond ? cv.rawCond : emitTruthy(f, b, asBoxed(b, cv), cv.kind == VK_BOOL);
+            if (p > 0 && cc[p - 1].op == BcOp::Dup && elsePc > p + 2 && elsePc <= cn &&
+                cc[p + 1].op == BcOp::Pop && !(cc[elsePc - 1].op == BcOp::Jmp && cc[elsePc - 1].imm > elsePc)) {
+              VItem lhsV = pstk.back();
+              Block *bRhs = f->newBlock(nullptr), *bLhs = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
+              condBr(f, b, tr, bi.op == BcOp::JmpFalse ? bRhs : bLhs, bi.op == BcOp::JmpFalse ? bLhs : bRhs, 500);
+              VItem rhsV = evalRangeP(evalRangeP, bRhs, p + 2, elsePc, false);
+              bool bothBool = (lhsV.kind == VK_BOOL && lhsV.rawCond) && (rhsV.kind == VK_BOOL && rhsV.rawCond);
+              bool bothNum = !bothBool && (lhsV.kind == VK_NUM || lhsV.kind == VK_INT) && (rhsV.kind == VK_NUM || rhsV.kind == VK_INT);
+              Inst* lv = bothBool ? lhsV.rawCond : (bothNum ? asF64(bLhs, lhsV) : asBoxed(bLhs, lhsV));
+              Inst* rv = bothBool ? rhsV.rawCond : (bothNum ? asF64(bRhs, rhsV) : asBoxed(bRhs, rhsV));
+              br(f, bLhs, bJoin);
+              br(f, bRhs, bJoin);
+              b = bJoin;
+              if (bothBool) {
+                Inst* bc = phi2(f, bJoin, IT_W, lv, rv);
+                pstk.back() = {boxBool(f, bJoin, bc), VK_BOOL, 0x7f, bc};
+              } else {
+                pstk.back() = {phi2(f, bJoin, bothNum ? IT_F64 : kValTy, lv, rv), bothNum ? VK_NUM : VK_ANY};
+              }
+              p = elsePc;
+              break;
+            }
+            u32 mergePc = cc[elsePc - 1].imm;
             if (bi.op == BcOp::JmpFalse && pstk.empty() && mergePc + 2 == cn && cc[mergePc].op == BcOp::PushVal && cc[mergePc + 1].op == BcOp::Ret) {
               Block *bT = f->newBlock(nullptr), *bE = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               condBr(f, b, tr, bT, bE, 500);
@@ -62350,9 +62436,17 @@ struct JitLower {
               p = mergePc;
               break;
             }
+            auto hasInlineThisSlot = [&](const PropIC& pic) -> bool {
+              for (u8 k = 0; k < pic.count; k++)
+                if (pic.entries[k].kind == PK_OWN && pic.entries[k].shapeId == knownThisSid &&
+                    rt.shapes[pic.entries[k].shapeId].nslots <= INLINE_SLOTS)
+                  return true;
+              return false;
+            };
             if (bi.op == BcOp::JmpFalse && knownThisSid != 0 && elsePc == p + 4 && mergePc == elsePc + 2 &&
                 cc[p + 1].op == BcOp::PushThis && cc[p + 2].op == BcOp::GetProp &&
-                cc[elsePc].op == BcOp::PushThis && cc[elsePc + 1].op == BcOp::GetProp) {
+                cc[elsePc].op == BcOp::PushThis && cc[elsePc + 1].op == BcOp::GetProp &&
+                hasInlineThisSlot(mp->propICs[cc[p + 2].imm]) && hasInlineThisSlot(mp->propICs[cc[elsePc + 1].imm])) {
               VItem vt = readPropP(b, mThis, mp->propICs[cc[p + 2].imm]);
               VItem ve = readPropP(b, mThis, mp->propICs[cc[elsePc + 1].imm]);
               pstk.push_back({sel(f, b, tr, asBoxed(b, vt), asBoxed(b, ve)), VK_ANY});
@@ -65671,6 +65765,217 @@ struct JitLower {
                                        (code[callPc + 1].op == BcOp::UnOp && code[callPc + 1].imm == U_NOT));
                   if (useDeopt && !isTail && !wantBoolCond && pureArgs == 0 && grps.size() >= 1 && grps.size() <= 4 &&
                       (skipProtoEp || allCurEp)) {
+                    auto canEmitPureDeoptBody = [&](auto& selfC, const JSProto* mp, u32 depth) -> bool {
+                      if (depth > 2 || !mp || mp->code.empty() || mp->code.size() > 48u || !mp->upvalDescs.empty() ||
+                          mp->hasTry || mp->isAsync || mp->isGen || mp->hasRest || mp->hasArguments)
+                        return false;
+                      const auto& cc = mp->code;
+                      u32 cn = (u32)cc.size();
+                      auto checkRange = [&](auto& selfR, u32 from, u32 to, bool isFinalSet) -> bool {
+                        if (from >= to || to > cn)
+                          return false;
+                        size_t d = 0;
+                        for (u32 q = from; q < to;) {
+                          const BcInst& rbi = cc[q];
+                          switch (rbi.op) {
+                          case BcOp::PushThis:
+                          case BcOp::PushNum:
+                          case BcOp::PushVal:
+                          case BcOp::LoadLocal:
+                            d++;
+                            q++;
+                            break;
+                          case BcOp::LoadGlobal:
+                            if (rbi.imm >= rt.globals.size() || rt.isGlobalDeleted(rbi.imm))
+                              return false;
+                            d++;
+                            q++;
+                            break;
+                          case BcOp::Dup:
+                            if (d < 1)
+                              return false;
+                            d++;
+                            q++;
+                            break;
+                          case BcOp::GetProp:
+                            if (d < 1 || mp->propICs[rbi.imm].count == 0)
+                              return false;
+                            q++;
+                            break;
+                          case BcOp::SetProp:
+                            if (d < 2 || mp->propICs[rbi.imm].count == 0)
+                              return false;
+                            d--;
+                            q++;
+                            break;
+                          case BcOp::Pop:
+                            if (d < 1)
+                              return false;
+                            d--;
+                            q++;
+                            break;
+                          case BcOp::BinOp:
+                            if (d < 2 || rbi.imm == B_MOD || rbi.imm == B_POW || rbi.imm > B_GE)
+                              return false;
+                            d--;
+                            q++;
+                            break;
+                          case BcOp::UnOp:
+                            if (d < 1)
+                              return false;
+                            q++;
+                            break;
+                          case BcOp::JmpFalse:
+                          case BcOp::JmpTrue: {
+                            if (d < 1)
+                              return false;
+                            u32 elsePc = rbi.imm;
+                            if (q > from && cc[q - 1].op == BcOp::Dup && elsePc > q + 2 && elsePc <= to &&
+                                cc[q + 1].op == BcOp::Pop && !(cc[elsePc - 1].op == BcOp::Jmp && cc[elsePc - 1].imm > elsePc)) {
+                              if (d < 2 || !selfR(selfR, q + 2, elsePc, false))
+                                return false;
+                              d--;
+                              q = elsePc;
+                              break;
+                            }
+                            if (elsePc <= q + 1 || elsePc >= to || cc[elsePc - 1].op != BcOp::Jmp)
+                              return false;
+                            u32 mergePc = cc[elsePc - 1].imm;
+                            if (mergePc <= elsePc || mergePc > to)
+                              return false;
+                            if (!selfR(selfR, q + 1, elsePc - 1, false) || !selfR(selfR, elsePc, mergePc, false))
+                              return false;
+                            q = mergePc;
+                            break;
+                          }
+                          default:
+                            return false;
+                          }
+                        }
+                        return isFinalSet ? (d == 0) : (d >= 1);
+                      };
+                      size_t d = 0;
+                      for (u32 p = 0; p < cn;) {
+                        const BcInst& bi = cc[p];
+                        switch (bi.op) {
+                        case BcOp::PushThis:
+                        case BcOp::PushNum:
+                        case BcOp::PushVal:
+                        case BcOp::LoadLocal:
+                          d++;
+                          p++;
+                          break;
+                        case BcOp::LoadGlobal:
+                          if (bi.imm >= rt.globals.size() || rt.isGlobalDeleted(bi.imm))
+                            return false;
+                          d++;
+                          p++;
+                          break;
+                        case BcOp::Pop:
+                          if (d < 1)
+                            return false;
+                          d--;
+                          p++;
+                          break;
+                        case BcOp::Dup:
+                          if (d < 1)
+                            return false;
+                          d++;
+                          p++;
+                          break;
+                        case BcOp::Dup2:
+                          if (d < 2)
+                            return false;
+                          d += 2;
+                          p++;
+                          break;
+                        case BcOp::Swap:
+                          if (d < 2)
+                            return false;
+                          p++;
+                          break;
+                        case BcOp::StoreLocal:
+                          if (d < 1)
+                            return false;
+                          p++;
+                          break;
+                        case BcOp::GetProp:
+                          if (d < 1 || mp->propICs[bi.imm].count == 0)
+                            return false;
+                          p++;
+                          break;
+                        case BcOp::SetProp:
+                          if (d < 2 || mp->propICs[bi.imm].count == 0)
+                            return false;
+                          d--;
+                          p++;
+                          break;
+                        case BcOp::BinOp:
+                          if (d < 2 || bi.imm == B_MOD || bi.imm == B_POW || bi.imm > B_GE)
+                            return false;
+                          d--;
+                          p++;
+                          break;
+                        case BcOp::UnOp:
+                          if (d < 1)
+                            return false;
+                          p++;
+                          break;
+                        case BcOp::CallMethod:
+                        case BcOp::CallVal: {
+                          bool isM = (bi.op == BcOp::CallMethod);
+                          size_t need = (size_t)bi.aux + (isM ? 2u : 1u);
+                          if (d < need)
+                            return false;
+                          const CallIC& cic = mp->callICs[bi.imm];
+                          if (cic.mega || cic.count != 1 || !isTag(cic.targets[0], TAG_FUNC))
+                            return false;
+                          JSProto* subP = asPtr<JSClosure>(cic.targets[0])->proto;
+                          if (!subP || !selfC(selfC, subP, depth + 1))
+                            return false;
+                          d = d - need + 1u;
+                          p++;
+                          break;
+                        }
+                        case BcOp::JmpFalse:
+                        case BcOp::JmpTrue: {
+                          if (d < 1)
+                            return false;
+                          u32 elsePc = bi.imm;
+                          if (p > 0 && cc[p - 1].op == BcOp::Dup && elsePc > p + 2 && elsePc <= cn &&
+                              cc[p + 1].op == BcOp::Pop && !(cc[elsePc - 1].op == BcOp::Jmp && cc[elsePc - 1].imm > elsePc)) {
+                            if (d < 2 || !checkRange(checkRange, p + 2, elsePc, false))
+                              return false;
+                            d--;
+                            p = elsePc;
+                            break;
+                          }
+                          if (elsePc <= p + 1 || elsePc >= cn || cc[elsePc - 1].op != BcOp::Jmp)
+                            return false;
+                          u32 mergePc = cc[elsePc - 1].imm;
+                          if (mergePc <= elsePc || mergePc > cn)
+                            return false;
+                          if (bi.op == BcOp::JmpFalse && d == 1 && mergePc + 2 == cn &&
+                              cc[mergePc].op == BcOp::PushVal && cc[mergePc + 1].op == BcOp::Ret) {
+                            if (!checkRange(checkRange, p + 1, elsePc - 1, true) || !checkRange(checkRange, elsePc, mergePc, true))
+                              return false;
+                            d = 0;
+                            p = mergePc;
+                            break;
+                          }
+                          if (!checkRange(checkRange, p + 1, elsePc - 1, false) || !checkRange(checkRange, elsePc, mergePc, false))
+                            return false;
+                          p = mergePc;
+                          break;
+                        }
+                        case BcOp::Ret:
+                          return true;
+                        default:
+                          return false;
+                        }
+                      }
+                      return true;
+                    };
                     bool allPurePoly = true, anyNonConst = false;
                     for (const ProtoGrp& g : grps) {
                       if (g.isConstRet)
@@ -65686,7 +65991,10 @@ struct JitLower {
                         break;
                       }
                       PureMethInfo pmi;
-                      if (!analyzePureMethod(tp, pmi) || pmi.returnsFresh || pmi.usesArr || pmi.mutatesThis) {
+                      if (!analyzePureMethod(tp, pmi) || pmi.returnsFresh || pmi.usesArr || pmi.mutatesThis ||
+                          pmi.mutatesAny || !pmi.extUvGuards.empty() || !pmi.noPropsGuards.empty() ||
+                          pmi.needsFnProtoMark || !pmi.protoMarkObjs.empty() ||
+                          !canEmitPureDeoptBody(canEmitPureDeoptBody, tp, 0)) {
                         allPurePoly = false;
                         break;
                       }
@@ -68972,6 +69280,12 @@ struct JitLower {
                     rstk.push_back(plocs[rbi.imm]);
                     q++;
                     break;
+                  case BcOp::LoadGlobal: {
+                    JSVal gv = rt.globals[rbi.imm];
+                    rstk.push_back(isNum(gv) ? VItem{kF(f, bl, asNum(gv)), VK_NUM} : VItem{kVal(f, bl, (i64)gv), VK_ANY});
+                    q++;
+                    break;
+                  }
                   case BcOp::Dup:
                     rstk.push_back(rstk.back());
                     q++;
@@ -69727,7 +70041,13 @@ struct JitLower {
           }
 
           // Inline JIT fast paths for hot builtin methods (Array.push/pop, String.charCodeAt/slice/substring, Map/Set, DataView/Buffer, Gen.next)
-          if (isMeth && [&]() __attribute__((noinline, cold)) -> bool {
+          bool anyElidedBuiltinArg = false;
+          for (u32 k = 0; k < argc; k++)
+            if (argItems[k].elidedClosure) {
+              anyElidedBuiltinArg = true;
+              break;
+            }
+          if (isMeth && !anyElidedBuiltinArg && [&]() __attribute__((noinline, cold)) -> bool {
                 auto emitSlowMeth = [&](Block* bSlow) -> Inst* {
                   for (u32 k = 0; k < argc; k++)
                     stOffVal(f, bSlow, argBuf, (i64)k * 8, args[k]);
@@ -70474,10 +70794,21 @@ struct JitLower {
                   tgts[w++] = tgts[i];
               tgts.resize(w);
             }
+            bool canElideHo = allHoSpec && hoCbArg >= 0;
+            if (canElideHo) {
+              for (const auto& dt : tgts) {
+                if (dt.isConstRet)
+                  continue;
+                if (!dt.cl || !isSpecializableHoMethod(dt.cl->proto, (u32)hoCbArg, 0, false)) {
+                  canElideHo = false;
+                  break;
+                }
+              }
+            }
             bool hasElidedArg = false;
             for (u32 k = 0; k < argc; k++)
               if (argItems[k].elidedClosure) {
-                if (!allHoSpec || (int)k != hoCbArg) {
+                if (!canElideHo || (int)k != hoCbArg) {
                   args[k] = emitMatClosure(cur, argItems[k].knownCbProto, vst.size());
                   argItems[k].val = args[k];
                   argItems[k].elidedClosure = false;
@@ -76846,6 +77177,61 @@ T("empty views", () => { const b = new ArrayBuffer(8), a = [new Uint16Array(b, 4
 { const u = new Float64Array(1000).fill(2), step = i => { if (i === 5000) u.buffer.transfer(); return u.length; }; let n = 0, un = 0; for (let i = 0; i < 10000; i++) { const l = step(i); if (u[i % 1000] === undefined) un++; n += l; } T("in the loop", () => [n, un], "5000000,5000"); }
 )JS";
 
+static const char* const kJitSafetyScript = R"JS(
+var bad = [];
+// 1. Polymorphic pure-method deopt with short-circuit && / ||, Math, %, default params, mustThrow, LoadGlobal-in-ternary
+{
+  const G_OBJ = { x: 7 };
+  class A1 { constructor(a, b) { this.a = a; this.b = b; } m() { return this.a && this.b; } }
+  class A2 { constructor(a, b) { this.a = a; this.b = b; } m() { return this.a || false; } }
+  class A3 { constructor(x) { this.x = x; } m(y = 3) { return this.x + y; } }
+  class A4 { constructor(x) { this.x = x; } m() { return this.x % 2; } }
+  class A5 { constructor(x) { this.x = x; } m() { return Math.sin(this.x); } }
+  class A6 { constructor(f) { this.f = f; } m() { return this.f ? G_OBJ.x : 0; } }
+  class A7 { constructor(ok, x) { this.ok = ok; this.x = x; } m() { if (!this.ok) throw 1; return this.x; } }
+  function callPoly(list) {
+    let s = 0;
+    for (let i = 0; i < list.length; i++) s += +list[i].m();
+    return s;
+  }
+  const arr1 = [new A1(1, 5), new A2(0, 2), new A1(0, 9), new A2(3, 0)];
+  const arr2 = [new A3(4), new A4(5), new A5(0), new A6(true), new A7(true, 10)];
+  let r1 = 0, r2 = 0;
+  for (let it = 0; it < 600; it++) {
+    r1 = callPoly(arr1);
+    r2 = callPoly(arr2);
+  }
+  if (r1 !== 8) bad.push("poly-sc=" + r1);
+  if (r2 !== 25) bad.push("poly-misc=" + r2);
+}
+// 2. CL_STACK escape analysis: [cb], optional-chain push(cb), delegated CallMethod IC miss + GC
+{
+  let leakedArr = null;
+  const h1 = { run(cb) { leakedArr = [cb]; return cb(1); } };
+  const h2 = { q: [], run(cb) { this.q?.push(cb); return cb(2); } };
+  const leakedDeleg = [];
+  const proto = { run(cb) { return this.inner(cb); }, inner(cb) { return cb(3); } };
+  const oA = Object.create(proto);
+  const oB = Object.create(proto);
+  oB.inner = function(cb) { leakedDeleg.push(cb); return 0; };
+  function c1(x) { return h1.run(v => v + x); }
+  function c2(x) { return h2.run(v => v + x); }
+  function c3(o, x) { return o.run(v => v + x); }
+  let sum = 0;
+  for (let i = 0; i < 400; i++) {
+    sum += c1(i) + c2(i) + c3(oA, i);
+  }
+  c3(oB, 42);
+  // Trigger minor + major GC pressure while leaked closures are reachable in heap arrays
+  const trash = [];
+  for (let i = 0; i < 20000; i++) trash.push({ a: i });
+  if (leakedArr[0](10) !== 409) bad.push("leak1=" + leakedArr[0](10));
+  if (h2.q[h2.q.length - 1](10) !== 409) bad.push("leak2=" + h2.q[h2.q.length - 1](10));
+  if (leakedDeleg[0](10) !== 52) bad.push("leak3=" + leakedDeleg[0](10));
+  if (sum <= 0) bad.push("sum=" + sum);
+}
+)JS";
+
 static const char* const kWithClosureScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name + ":" + e.message; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -78828,8 +79214,11 @@ var bad = out.every(x => x === true) ? '' : out.join();
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
       ok = false;
+    // 25. Pure-method deopt & CL_STACK escape safety
+    if (!runScriptRegressions("jit safety", {kJitSafetyScript}, verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads/with closures/numbers): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads/with closures/numbers/jit safety): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
