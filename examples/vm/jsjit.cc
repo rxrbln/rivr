@@ -10311,6 +10311,23 @@ struct JSRuntime {
     }
     return gt->proto ? hasProtoValProp(fromPtr(TAG_OBJ, gt->proto), pid) : false;
   }
+  // let, const or class takes the slot of a global; a property of that name lives on in the object
+  void makeGlobalLexical(u32 gid) {
+    if (globalLexical[gid])
+      return;
+    JSObject* gt = globals[gid] != JS_TDZ ? globalTargetObj() : nullptr;
+    if (gt) {
+      const u32 pid = internProp(globalNames[gid]);
+      setObjProp(gt, pid, globals[gid]);
+      gt->flags |= OBJ_HAS_META;
+      ObjSlabPool::markSlow(gt);
+      propMeta[gt][pid] = PropMeta{!globalIsConst[gid], !globalNonEnum[gid], !globalNonConfig[gid]};
+      globals[gid] = JS_TDZ;
+      markGlobalConstMut(gid);
+      noteGlobalDeleted(gid);
+    }
+    globalLexical[gid] = 1;
+  }
   bool storeGlobalAccessor(u32 gid, JSVal val, bool strict) {
     if (gid >= globalNames.size())
       return false;
@@ -28390,6 +28407,8 @@ static u32 findGlobal(JSRuntime* rt, const std::string& k) {
     return it->second;
   return rt->lazyGlobalsReady ? rt->internGlobal(k) : UINT32_MAX;
 }
+// Whether the slot of a global is a property of globalThis: not so for let, const and class
+static bool globalIsProp(JSRuntime* rt, u32 gid) { return gid != UINT32_MAX && rt->globals[gid] != JS_TDZ && !rt->globalLexical[gid]; }
 static void storeGlobalSlot(JSRuntime* rt, u32 gid, JSVal v) {
   if (isTag(rt->globals[gid], TAG_TYPED) || isTag(v, TAG_TYPED))
     rt->taEpoch++;
@@ -28412,13 +28431,10 @@ static JSVal natGlobalGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return rt->getObjProp(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]));
   std::string k = rt->toString(a[1]);
   u32 gid = findGlobal(rt, k);
-  bool inSlot = gid != UINT32_MAX && rt->globals[gid] != JS_TDZ;
-  if (inSlot && !rt->globalLexical[gid])
+  if (globalIsProp(rt, gid))
     return rt->globals[gid];
   if (u32 pid = rt->internProp(k); globalOnTarget(rt, a[0], pid, gid))
     return rt->getObjProp(asPtr<JSObject>(a[0]), pid, nullptr, n > 2 ? a[2] : rt->globalThisVal);
-  if (inSlot)
-    return rt->globals[gid];
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* gt = asPtr<JSObject>(a[0]);
     if (gt->flags & OBJ_EXOTIC_PROTO) {
@@ -28436,7 +28452,7 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]), a[2]) ? JS_TRUE : JS_FALSE;
   std::string k = rt->toString(a[1]);
   u32 gid = rt->internGlobal(k), pid = rt->internProp(k);
-  if (globalOnTarget(rt, a[0], pid, gid))
+  if (rt->globalLexical[gid] || globalOnTarget(rt, a[0], pid, gid))
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), pid, a[2], nullptr, n > 3 ? a[3] : rt->globalThisVal) ? JS_TRUE : JS_FALSE;
   storeGlobalSlot(rt, gid, a[2]);
   return JS_TRUE;
@@ -28450,15 +28466,8 @@ static JSVal natGlobalHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return rt->hasProtoValProp(a[0], rt->propKeyId(a[1])) ? JS_TRUE : JS_FALSE;
   }
   std::string k = rt->toString(a[1]);
-  auto it = rt->globalIds.find(k);
-  if (it != rt->globalIds.end()) {
-    if (rt->globals[it->second] != JS_TDZ)
-      return JS_TRUE;
-  } else if (rt->lazyGlobalsReady) {
-    u32 gid = rt->internGlobal(k);
-    if (rt->globals[gid] != JS_TDZ)
-      return JS_TRUE;
-  }
+  if (globalIsProp(rt, findGlobal(rt, k)))
+    return JS_TRUE;
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* gt = asPtr<JSObject>(a[0]);
     u32 pid = rt->internProp(k);
@@ -28483,7 +28492,7 @@ static JSVal natGlobalDel(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   u32 gid = it != rt->globalIds.end() ? it->second : UINT32_MAX;
   if (u32 pid = rt->internProp(k); globalOnTarget(rt, a[0], pid, gid))
     return rt->delProp(a[0], pid);
-  if (gid != UINT32_MAX) {
+  if (globalIsProp(rt, gid)) {
     if (rt->globalNonConfig[gid])
       return JS_FALSE;
     clearGlobalSlot(rt, gid);
@@ -28501,7 +28510,7 @@ static JSVal natGlobalGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n
   u32 gid = findGlobal(rt, k);
   if (globalOnTarget(rt, a[0], rt->internProp(k), gid))
     return natObjectGetOwnPropDesc(rt, JS_UNDEF, a, 2);
-  if (gid == UINT32_MAX || rt->globals[gid] == JS_TDZ)
+  if (!globalIsProp(rt, gid))
     return JS_UNDEF;
   bool nonCfg = rt->globalNonConfig[gid] != 0;
   bool isImmutable = (k == "undefined" || k == "NaN" || k == "Infinity");
@@ -28550,10 +28559,11 @@ static JSVal natGlobalOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal ov = fromPtr(TAG_ARR, out);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
-  for (const auto& kv : rt->globalIds) {
-    if (rt->globals[kv.second] == JS_TDZ || (n > 0 && globalOnTarget(rt, a[0], rt->internProp(kv.first), kv.second)))
+  for (u32 gid = 0; gid < rt->globals.size(); gid++) {
+    const std::string name = rt->globalNames[gid];
+    if (!globalIsProp(rt, gid) || (n > 0 && globalOnTarget(rt, a[0], rt->internProp(name), gid)))
       continue;
-    rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(kv.first)));
+    rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(name)));
   }
   if (n > 0) {
     JSVal keys = natReflectOwnKeys(rt, JS_UNDEF, a, 1);
@@ -40653,7 +40663,7 @@ struct Compiler {
     } else if (!asExpr && !cl->str.empty()) {
       if (atGlobal) {
         u32 gid = rt.internGlobal(cl->str);
-        rt.globalLexical[gid] = 1;
+        rt.makeGlobalLexical(gid);
         emitStoreDeclGlobal(gid);
       } else if (!fc->scopes.empty() && fc->scopes.back().count(cl->str)) {
         u32 s = fc->scopes.back()[cl->str];
@@ -40892,10 +40902,10 @@ struct Compiler {
     }
     if (atGlobalScope() || (isVar && fc->isGlobal)) {
       u32 gid = rt.internGlobal(name);
+      if (!isVar)
+        rt.makeGlobalLexical(gid);
       if (isConst && fc->loops.empty())
         rt.globalIsConst[gid] = 1;
-      if (!isVar)
-        rt.globalLexical[gid] = 1;
       if (fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
         rt.globalNonConfig[gid] = 1;
       if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && rt.globalConst[gid] == 0)
@@ -77314,6 +77324,17 @@ static const char* const kIdentifierScript = R"JS(
   T('5,6', 'var o = { v\\u0061r: 5 }; o.\\u0069f = 6; return [o.var, o.if].join()'); T('7', 'var l\\u0065t = 7; return l\\u0065t'); T('3', '\ufeffvar\u00a0a\u3000=\u16803\u2028;return\u2003a');
   T('\u2028', 'return "\u2028"'); T('2', 'var a = 4, g = 2; return a\u2028/2/1\u2029/1');
 )JS";
+// let, const and class are visible to other scripts, but no properties of globalThis
+static const char* const kLexicalDecls = R"JS(let gl = 1; const gc = 2; class GK {} var gv = 3; function gf() {} globalThis.gp = 1; let WeakSet = typeof globalThis.WeakSet === 'function' ? 5 : 6;)JS";
+static const char* const kLexicalScript = R"JS(
+  var bad = '';
+  const T = (what, want, got) => { if (String(got) !== want) bad += what + ' is ' + got + ';'; };
+  T('own keys', 'gv,gf,gp', Object.keys(globalThis).filter(k => /^g[lvfpc]$/.test(k)).join());
+  T('lexical names', ',,,false,false', [globalThis.gl, globalThis['g' + 'c'], globalThis.GK, 'gl' in globalThis, Object.hasOwn(globalThis, 'GK')].join());
+  T('names', '1,2,function,3', [gl, gc, typeof GK, gv].join());
+  globalThis.gl = 7; T('both', '1,7', [gl, globalThis.gl].join()); delete globalThis.gl;
+  T('shadowed', '5,function,1,false', [WeakSet, typeof globalThis.WeakSet, new globalThis.WeakSet([{}]).has({}) ? 0 : 1, Object.getOwnPropertyDescriptor(globalThis, 'WeakSet').enumerable].join());
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -81413,7 +81434,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
