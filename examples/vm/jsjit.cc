@@ -11,6 +11,7 @@
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
+#include "examples/vm/vm_timezone.h"
 #include "examples/vm/vm_url.h"
 #include "examples/vm/vm_unitext.h"
 #include "examples/vm/vm_utf16.h"
@@ -1572,8 +1573,10 @@ struct JSIntlNumFmt {
 struct JSIntlDateTimeFmt {
   std::string locale = "en-US";
   std::string dateStyle, timeStyle;
-  std::string year, month, day, weekday, hour, minute, second;
+  std::string year, month, day, weekday, hour, minute, second, era, dayPeriod, timeZoneName;
   std::string timeZone;
+  std::shared_ptr<const VmTimeZone> zone;  // null for the one of the system
+  int fraction = 0;                        // digits of the second
   bool hasHour12 = false;
   bool hour12 = true;
   bool hasExplicitFields = false;
@@ -16286,10 +16289,52 @@ static std::string formatUtcDate(double t) {
            kDays[p.wday], p.day, kMons[p.month], (long long)p.year, p.hour, p.min, p.sec);
   return buf;
 }
-static std::string localZoneName(double t) {
+static std::string gmtOffsetText(int seconds, bool full) {
+  char buf[24];
+  const int m = std::abs(seconds) / 60;
+  if (full ? seconds == 0 && m == 0 : m == 0)
+    return "GMT";
+  snprintf(buf, sizeof buf, full ? "GMT%c%02d:%02d" : m % 60 ? "GMT%c%d:%02d" : "GMT%c%d", seconds < 0 ? '-' : '+', m / 60, m % 60);
+  return buf;
+}
+// English name of a zone by its abbreviation; those of the same abbreviation are told apart by the offset
+static std::string zoneLongName(const std::string& abbr, int seconds) {
+  static constexpr struct {
+    const char* abbr;
+    int minutes;
+    const char* name;
+  } kNames[] = {{"UTC", 0, "Coordinated Universal Time"}, {"GMT", 0, "Greenwich Mean Time"}, {"BST", 60, "British Summer Time"}, {"IST", 60, "Irish Standard Time"},
+                {"WET", 0, "Western European Standard Time"}, {"WEST", 60, "Western European Summer Time"}, {"CET", 60, "Central European Standard Time"},
+                {"CEST", 120, "Central European Summer Time"}, {"EET", 120, "Eastern European Standard Time"}, {"EEST", 180, "Eastern European Summer Time"},
+                {"MSK", 180, "Moscow Standard Time"}, {"SAST", 120, "South Africa Standard Time"}, {"CAT", 120, "Central Africa Time"}, {"EAT", 180, "East Africa Time"},
+                {"WAT", 60, "West Africa Standard Time"}, {"IST", 120, "Israel Standard Time"}, {"IDT", 180, "Israel Daylight Time"}, {"IST", 330, "India Standard Time"},
+                {"PKT", 300, "Pakistan Standard Time"}, {"WIB", 420, "Western Indonesia Time"}, {"CST", 480, "China Standard Time"}, {"HKT", 480, "Hong Kong Standard Time"},
+                {"PST", 480, "Philippine Standard Time"}, {"JST", 540, "Japan Standard Time"}, {"KST", 540, "Korean Standard Time"}, {"AWST", 480, "Australian Western Standard Time"},
+                {"ACST", 570, "Australian Central Standard Time"}, {"ACDT", 630, "Australian Central Daylight Time"}, {"AEST", 600, "Australian Eastern Standard Time"},
+                {"AEDT", 660, "Australian Eastern Daylight Time"}, {"NZST", 720, "New Zealand Standard Time"}, {"NZDT", 780, "New Zealand Daylight Time"},
+                {"NST", -210, "Newfoundland Standard Time"}, {"NDT", -150, "Newfoundland Daylight Time"}, {"AST", -240, "Atlantic Standard Time"}, {"ADT", -180, "Atlantic Daylight Time"},
+                {"EST", -300, "Eastern Standard Time"}, {"EDT", -240, "Eastern Daylight Time"}, {"CST", -360, "Central Standard Time"}, {"CDT", -300, "Central Daylight Time"},
+                {"MST", -420, "Mountain Standard Time"}, {"MDT", -360, "Mountain Daylight Time"}, {"PST", -480, "Pacific Standard Time"}, {"PDT", -420, "Pacific Daylight Time"},
+                {"AKST", -540, "Alaska Standard Time"}, {"AKDT", -480, "Alaska Daylight Time"}, {"HST", -600, "Hawaii-Aleutian Standard Time"}};
+  for (const auto& z : kNames)
+    if (abbr == z.abbr && seconds == z.minutes * 60)
+      return z.name;
+  return gmtOffsetText(seconds, true);
+}
+static VmTimeZone::Offset localZoneOffset(double t) {
   std::time_t tt = (std::time_t)std::floor(t / 1000.0);
   std::tm lt{};
-  return localtime_r(&tt, &lt) && lt.tm_zone ? lt.tm_zone : "UTC";
+  if (!localtime_r(&tt, &lt))
+    return {0, false, "UTC"};
+#ifdef _WIN32
+  return {(int)std::lround((localPartsMs(t) - t) / 1000.0), lt.tm_isdst > 0, ""};
+#else
+  return {(int)lt.tm_gmtoff, lt.tm_isdst > 0, lt.tm_zone ? lt.tm_zone : ""};
+#endif
+}
+static std::string localZoneName(double t) {
+  const VmTimeZone::Offset o = localZoneOffset(t);
+  return zoneLongName(o.abbr, o.seconds);
 }
 // The three forms of Date.prototype.toString(): 1 the day, 2 the time, 3 both
 static std::string formatLocalDate(double t, int parts) {
@@ -17505,10 +17550,27 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
                  {"hour", &JSIntlDateTimeFmt::hour, true},
                  {"minute", &JSIntlDateTimeFmt::minute, true},
                  {"second", &JSIntlDateTimeFmt::second, true},
+                 {"dayPeriod", &JSIntlDateTimeFmt::dayPeriod, true},
+                 {"era", &JSIntlDateTimeFmt::era, false},
+                 {"timeZoneName", &JSIntlDateTimeFmt::timeZoneName, false},
                  {"timeZone", &JSIntlDateTimeFmt::timeZone, false}};
     for (const auto& o : kOpts)
       if (intlReadOptStr(rt, optVal, o.k, dt.*o.dst) && o.field)
         dt.hasExplicitFields = true;
+    if (!dt.timeZone.empty() || rt->getProp(optVal, rt->internProp("timeZone")) != JS_UNDEF) {
+      dt.zone = VmTimeZone::find(dt.timeZone);
+      if (!dt.zone)
+        rt->throwRangeError("Invalid time zone specified: " + dt.timeZone);
+      dt.timeZone = dt.zone->name;
+    }
+    JSVal frac = rt->getProp(optVal, rt->internProp("fractionalSecondDigits"));
+    if (frac != JS_UNDEF) {
+      const double d = std::floor(rt->toNumberVal(frac));
+      if (!(d >= 1 && d <= 3))
+        rt->throwRangeError("fractionalSecondDigits value is out of range.");
+      dt.fraction = (int)d;
+      dt.hasExplicitFields = true;
+    }
     JSVal h12 = rt->getProp(optVal, rt->internProp("hour12"));
     if (h12 != JS_UNDEF) {
       dt.hasHour12 = true;
@@ -17526,13 +17588,38 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     dt.month = "numeric";
     dt.day = "numeric";
   }
+  if (dt.timeZone.empty())
+    dt.timeZone = VmTimeZone::systemName(localZoneOffset(nowUtcMs()).seconds);
   return dt;
 }
-[[gnu::noinline, gnu::cold]] static std::string intlFormatDateTime(const JSIntlDateTimeFmt& dt, double ms) {
-  if (!std::isfinite(ms))
-    return "Invalid Date";
-  bool useUtc = intlInList(dt.timeZone, "UTC|GMT|Etc/UTC|utc");
-  DateParts p = useUtc ? utcPartsFromMs(ms) : localPartsFromMs(ms);
+struct IntlParts {
+  std::vector<std::pair<const char*, std::string>> list;
+  void add(const char* type, std::string text) { list.emplace_back(type, std::move(text)); }
+  void literal(std::string_view text) {
+    if (!list.empty() && !strcmp(list.back().first, "literal"))
+      list.back().second += text;
+    else
+      list.emplace_back("literal", text);
+  }
+  std::string text() const {
+    std::string out;
+    for (const auto& p : list)
+      out += p.second;
+    return out;
+  }
+};
+static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
+  if (dt.hasHour12)
+    return dt.hour12;
+  if (intlLangPrefix(dt.locale) != "en")
+    return false;
+  const size_t sep = dt.locale.find_first_of("-_");
+  return sep == std::string::npos || !intlInList(std::string_view(dt.locale).substr(sep + 1), "GB|IE|ZA|DE|NL|BE|CH|DK|FI|SE|AT|IL|SI");
+}
+[[gnu::noinline, gnu::cold]] static IntlParts intlDateTimeParts(const JSIntlDateTimeFmt& dt, double ms) {
+  const VmTimeZone::Offset off = dt.zone ? dt.zone->at((int64_t)std::floor(ms / 1000.0)) : localZoneOffset(ms);
+  DateParts p = utcPartsFromMs(ms + off.seconds * 1000.0);
+  IntlParts out;
   static const char* const kWkLong[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
   static const char* const kWkShort[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
   static const char* const kWkNar[] = {"S", "M", "T", "W", "T", "F", "S"};
@@ -17559,32 +17646,29 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       second = "2-digit";
   }
   std::string lang = intlLangPrefix(dt.locale);
-  bool use12 = dt.hasHour12 ? dt.hour12 : (lang == "en");
+  const bool use12 = intlUses12Hours(dt);
   char buf[64];
-  std::string dateOut, timeOut;
   bool textMonth = (month == "long" || month == "short" || month == "narrow");
   if (!weekday.empty() || !year.empty() || !month.empty() || !day.empty()) {
     if (!weekday.empty()) {
-      dateOut += (weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday]
-                                                                              : kWkLong[p.wday]);
+      out.add("weekday", weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday] : kWkLong[p.wday]);
       if (textMonth || !year.empty() || !month.empty() || !day.empty())
-        dateOut += ", ";
+        out.literal(", ");
     }
     if (textMonth) {
-      dateOut += (month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month]
-                                                                            : kMonLong[p.month]);
+      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month] : kMonLong[p.month]);
       if (!day.empty()) {
-        snprintf(buf, sizeof buf, day == "2-digit" ? " %02d" : " %d", p.day);
-        dateOut += buf;
+        snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
+        out.literal(" ");
+        out.add("day", buf);
       }
       if (!year.empty()) {
-        snprintf(buf, sizeof buf, year == "2-digit" ? ", %02lld" : ", %04lld",
-                 year == "2-digit" ? (long long)(std::llabs(p.year) % 100) : (long long)p.year);
-        dateOut += buf;
+        snprintf(buf, sizeof buf, year == "2-digit" ? "%02lld" : "%lld", year == "2-digit" ? std::llabs(p.year) % 100 : (long long)p.year);
+        out.literal(day.empty() ? " " : ", ");
+        out.add("year", buf);
       }
     } else {
-      char sep = (lang == "de") ? '.' : intlInList(lang, "ja|zh|sv") ? '-'
-                                                                     : '/';
+      const char* sep = lang == "de" ? "." : lang == "sv" ? "-" : "/";
       int order = intlInList(lang, "ja|zh|sv") ? 0 : intlInList(lang, "de|fr|es|it") ? 1
                                                                                      : 2;
       static constexpr int kOrd[3][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0}};
@@ -17595,65 +17679,108 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
         if (sty[idx].empty())
           continue;
         if (!first)
-          dateOut.push_back(sep);
+          out.literal(sep);
         first = false;
         if (sty[idx] == "2-digit")
           snprintf(buf, sizeof buf, "%02lld", (long long)(idx == 0 ? (std::llabs(val[idx]) % 100) : val[idx]));
         else if (idx == 0)
-          snprintf(buf, sizeof buf, "%04lld", (long long)val[idx]);
+          snprintf(buf, sizeof buf, "%lld", (long long)val[idx]);
         else
           snprintf(buf, sizeof buf, "%lld", (long long)val[idx]);
-        dateOut += buf;
+        static constexpr const char* kTypes[3] = {"year", "month", "day"};
+        out.add(kTypes[idx], buf);
       }
     }
-  }
-  if (!hour.empty() || !minute.empty() || !second.empty()) {
-    int h = p.hour;
-    const char* ampm = nullptr;
-    if (use12 && !hour.empty()) {
-      ampm = h >= 12 ? " PM" : " AM";
-      h = h % 12;
-      if (h == 0)
-        h = 12;
+    if (!dt.era.empty()) {
+      out.literal(" ");
+      out.add("era", dt.era == "long" ? p.year > 0 ? "Anno Domini" : "Before Christ" : dt.era == "narrow" ? p.year > 0 ? "A" : "B" : p.year > 0 ? "AD" : "BC");
     }
-    auto addTimePart = [&](std::string_view sty, int v, bool padForce) {
-      if (sty.empty())
-        return;
-      if (!timeOut.empty())
-        timeOut.push_back(':');
-      snprintf(buf, sizeof buf, (sty == "2-digit" || padForce) ? "%02d" : "%d", v);
-      timeOut += buf;
+  }
+  if (!hour.empty() || !minute.empty() || !second.empty() || dt.fraction) {
+    if (!out.list.empty())
+      out.literal(lang == "en" && month == "long" ? " at " : intlInList(lang, "fr|ja|zh|sv") ? " " : ", ");
+    const char* prev = nullptr;
+    auto add = [&](const char* type, int v, bool pad) {
+      if (prev)
+        out.literal(prev);
+      snprintf(buf, sizeof buf, pad ? "%02d" : "%d", v);
+      out.add(type, buf);
+      prev = ":";
     };
-    addTimePart(hour, h, false);
-    addTimePart(minute, p.min, !hour.empty());
-    addTimePart(second, p.sec, !minute.empty());
-    if (ampm)
-      timeOut += ampm;
-    if (useUtc && (dt.timeStyle == "long" || dt.timeStyle == "full"))
-      timeOut += " UTC";
+    if (!hour.empty()) {
+      const int h = use12 ? (p.hour + 11) % 12 + 1 : p.hour;
+      add("hour", h, hour == "2-digit" || (!use12 && !intlInList(lang, "es|ja|fi|cs")));
+    }
+    if (!minute.empty())
+      add("minute", p.min, !hour.empty() || !second.empty());
+    if (!second.empty())
+      add("second", p.sec, !minute.empty());
+    if (dt.fraction) {
+      if (prev)
+        prev = lang == "en" ? "." : ",";
+      static constexpr int kDiv[] = {100, 10, 1};
+      if (prev)
+        out.literal(prev);
+      snprintf(buf, sizeof buf, "%0*d", dt.fraction, p.ms / kDiv[dt.fraction - 1]);
+      out.add("fractionalSecond", buf);
+    }
+    if (use12 && !hour.empty()) {
+      out.literal(" ");
+      out.add("dayPeriod", p.hour >= 12 ? "PM" : "AM");
+    }
   }
-  if (!dateOut.empty() && !timeOut.empty()) {
-    dateOut += ", ";
-    dateOut += timeOut;
-    return dateOut;
+  std::string_view zoneStyle = dt.timeZoneName;
+  if (zoneStyle.empty() && dt.timeStyle == "full")
+    zoneStyle = "long";
+  else if (zoneStyle.empty() && dt.timeStyle == "long")
+    zoneStyle = "short";
+  if (!zoneStyle.empty()) {
+    if (!out.list.empty())
+      out.literal(hour.empty() && minute.empty() && second.empty() ? ", " : " ");
+    // Only the abbreviations of the United States are known to English readers
+    const bool known = intlInList(off.abbr, "UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST") && off.seconds <= 0;
+    out.add("timeZoneName", zoneStyle == "long" || zoneStyle == "longGeneric" ? zoneLongName(off.abbr, off.seconds)
+                            : zoneStyle == "longOffset"                       ? gmtOffsetText(off.seconds, true)
+                            : zoneStyle != "shortOffset" && known             ? off.abbr
+                                                                              : gmtOffsetText(off.seconds, false));
   }
-  return !dateOut.empty() ? dateOut : timeOut;
+  return out;
+}
+static std::string intlFormatDateTime(const JSIntlDateTimeFmt& dt, double ms) { return intlDateTimeParts(dt, ms).text(); }
+static double intlDateArg(JSRuntime* rt, const JSVal* a, u32 n) {
+  if (n == 0 || a[0] == JS_UNDEF)
+    return nowUtcMs();
+  auto* d = asNativeVal<JSDate, NK_DATE>(a[0]);
+  const double ms = d ? d->ms : rt->toNumberVal(a[0]);
+  if (!std::isfinite(ms) || std::fabs(ms) > 8.64e15)
+    rt->throwRangeError("Invalid time value");
+  return std::trunc(ms);
+}
+static JSVal natIntlDtFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th);
+  if (!dt)
+    rt->throwTypeError("Incompatible receiver");
+  JSVal roots[2] = {th, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  const IntlParts parts = intlDateTimeParts(*dt, intlDateArg(rt, a, n));
+  JSArray* out = rt->newArray(0);
+  roots[1] = fromPtr(TAG_ARR, out);
+  for (const auto& [type, text] : parts.list) {
+    JSVal o = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    rt->arrAppend(out, o);
+    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("type"), fromPtr(TAG_STR, rt->newString(type)));
+    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("value"), fromPtr(TAG_STR, rt->newString(text)));
+  }
+  rt->gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal natIntlDtFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal self = rt->curNativeCl->upvals[0]->val;
   auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(self);
   if (!dt)
     rt->throwTypeError("Invalid Intl.DateTimeFormat");
-  double ms = nowUtcMs();
-  if (n > 0 && a[0] != JS_UNDEF) {
-    if (auto* d = asNativeVal<JSDate, NK_DATE>(a[0]))
-      ms = d->ms;
-    else
-      ms = rt->toNumberVal(a[0]);
-  }
-  if (!std::isfinite(ms))
-    rt->throwRangeError("Invalid time value");
-  return fromPtr(TAG_STR, rt->newString(intlFormatDateTime(*dt, ms)));
+  return fromPtr(TAG_STR, rt->newString(intlFormatDateTime(*dt, intlDateArg(rt, a, n))));
 }
 static JSVal natIntlDtGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th))
@@ -17666,15 +17793,41 @@ static JSVal natIntlDtGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th);
   if (!dt)
     rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(dt->locale)));
-  if (!dt->timeZone.empty())
-    rt->setObjProp(o, rt->internProp("timeZone"), fromPtr(TAG_STR, rt->newString(dt->timeZone)));
-  if (!dt->dateStyle.empty())
-    rt->setObjProp(o, rt->internProp("dateStyle"), fromPtr(TAG_STR, rt->newString(dt->dateStyle)));
-  if (!dt->timeStyle.empty())
-    rt->setObjProp(o, rt->internProp("timeStyle"), fromPtr(TAG_STR, rt->newString(dt->timeStyle)));
-  return fromPtr(TAG_OBJ, o);
+  JSVal root = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+  GcFrame gf{rt->gcTop, &root, 1};
+  rt->gcTop = &gf;
+  auto put = [&](const char* k, std::string_view v) {
+    if (!v.empty())
+      rt->setObjProp(asPtr<JSObject>(root), rt->internProp(k), fromPtr(TAG_STR, rt->newString(v)));
+  };
+  put("locale", dt->locale);
+  put("calendar", "gregory");
+  put("numberingSystem", "latn");
+  put("timeZone", dt->timeZone);
+  const bool hour = !dt->hour.empty(), use12 = intlUses12Hours(*dt);
+  if (hour || !dt->timeStyle.empty()) {
+    put("hourCycle", use12 ? "h12" : "h23");
+    rt->setObjProp(asPtr<JSObject>(root), rt->internProp("hour12"), use12 ? JS_TRUE : JS_FALSE);
+  }
+  put("weekday", dt->weekday);
+  put("era", dt->era);
+  put("year", dt->year);
+  put("month", dt->month);
+  put("day", dt->day);
+  put("dayPeriod", use12 ? dt->dayPeriod : std::string());
+  if (hour)
+    put("hour", use12 ? std::string_view(dt->hour) : "2-digit");
+  if (!dt->minute.empty())
+    put("minute", hour || !dt->second.empty() ? "2-digit" : "numeric");
+  if (!dt->second.empty())
+    put("second", dt->minute.empty() ? "numeric" : "2-digit");
+  if (dt->fraction)
+    rt->setObjProp(asPtr<JSObject>(root), rt->internProp("fractionalSecondDigits"), fromNum(dt->fraction));
+  put("timeZoneName", dt->timeZoneName);
+  put("dateStyle", dt->dateStyle);
+  put("timeStyle", dt->timeStyle);
+  rt->gcTop = gf.prev;
+  return root;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSIntlDateTimeFmt dt = parseIntlDtOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
@@ -31020,6 +31173,7 @@ void JSRuntime::initBuiltins() {
 
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);
   addMethod(intlDtProto, "resolvedOptions", natIntlDtResolved);
+  addMethod(intlDtProto, "formatToParts", natIntlDtFormatToParts);
   setBuiltinProp(intlDtProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DateTimeFormat", true)));
 
   defBuiltAcc(intlColProto, "compare", natIntlColGetCompare, false);
@@ -77738,6 +77892,20 @@ static const char* const kClassProtoScript = R"JS(
   T(() => Object.assign({}, A).prototype, 'undefined'); T(() => JSON.stringify(Object.getOwnPropertyNames(A).filter(k => k === 'prototype')), '["prototype"]');
   T(() => { let r = 0; for (let i = 0; i < 300; i++) { class K { static x = i; } r += Object.keys(K).length; } return r; }, '300');
 )JS";
+// Intl.DateTimeFormat in the time zones of the system
+static const char* const kIntlZoneScript = R"JS(
+  var bad = '';
+  const F = (z, t, o) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: z, ...o }).format(t); } catch (e) { return e.name; } };
+  const N = { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }, s = Date.UTC(2024, 2, 31, 1), a = Date.UTC(2024, 9, 27, 1);
+  const L = [['UTC', 0, '1/1/1970, 12:00 AM'], ['Nowhere/Land', 0, 'RangeError'], ['../etc/passwd', 0, 'RangeError'], ['', 0, 'RangeError']];
+  if (F('Europe/Berlin', 0) !== 'RangeError')  // a system without zone files knows UTC only
+    L.push(['Europe/Berlin', s - 1, '3/31/2024, 1:59 AM'], ['Europe/Berlin', s, '3/31/2024, 3:00 AM'], ['europe/berlin', a - 1, '10/27/2024, 2:59 AM'], ['Europe/Berlin', a, '10/27/2024, 2:00 AM'],
+      ['Europe/Berlin', Date.UTC(2150, 6, 1), '7/1/2150, 2:00 AM'], ['America/New_York', s, '3/30/2024, 9:00 PM'], ['Asia/Kolkata', s, '3/31/2024, 6:30 AM'], ['Australia/Lord_Howe', s, '3/31/2024, 12:00 PM']);
+  for (const [z, t, w] of L) if (F(z, t, N) !== w) bad += z + ' ' + F(z, t, N) + ' not ' + w + ';';
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).formatToParts(0).map(x => x.type + '=' + x.value).join('|');
+  if (p !== 'hour=12|literal=:|minute=00|literal= |dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
+  if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -81899,7 +82067,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||

@@ -1,0 +1,305 @@
+// Time zones of the system: TZif files (RFC 8536) with the rules that follow the last transition.
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+struct VmTimeZone {
+  struct Offset {
+    int seconds = 0;  // east of UTC
+    bool dst = false;
+    std::string abbr;
+  };
+
+  std::string name;
+
+  const Offset& at(int64_t utc) const {
+    auto it = std::upper_bound(transitions.begin(), transitions.end(), utc, [](int64_t t, const auto& tr) { return t < tr.first; });
+    if (it == transitions.end() && hasRule)
+      return ruleAt(utc);
+    if (it != transitions.begin())
+      return types[std::prev(it)->second];
+    // Before the first transition: the first type that is no summer time
+    for (const Offset& o : types)
+      if (!o.dst)
+        return o;
+    return types.front();
+  }
+
+  // The zone of a name in any case, or of an offset such as +02:00. Null if there is none
+  static std::shared_ptr<const VmTimeZone> find(std::string_view id) {
+    static std::mutex mu;
+    static std::map<std::string, std::shared_ptr<const VmTimeZone>, std::less<>> known;
+    std::string key(id);
+    for (char& c : key)
+      c = lower(c);
+    std::lock_guard<std::mutex> lock(mu);
+    if (auto it = known.find(key); it != known.end())
+      return it->second;
+    auto z = load(key);
+    if (z)
+      known.emplace(std::move(key), z);
+    return z;
+  }
+
+  // Name of the zone of the system. offsetNow is for a system that only has rules without a name
+  static std::string systemName(int offsetNow) {
+    std::string id;
+    if (const char* tz = getenv("TZ"); tz && *tz) {
+      id = *tz == ':' ? tz + 1 : tz;
+      if (size_t p = id.rfind("zoneinfo/"); p != std::string::npos)
+        id.erase(0, p + 9);
+    } else {
+      std::error_code ec;
+      const std::string target = std::filesystem::canonical("/etc/localtime", ec).string();
+      const std::string link = std::filesystem::read_symlink("/etc/localtime", ec).string();
+      for (const std::string& path : {link, target})
+        if (size_t p = path.find("zoneinfo/"); id.empty() && p != std::string::npos)
+          id = path.substr(p + 9);
+      if (id.empty())
+        std::getline(std::ifstream("/etc/timezone") >> std::ws, id);
+    }
+    for (const char* sub : {"posix/", "right/"})
+      if (id.compare(0, 6, sub) == 0)
+        id.erase(0, 6);
+    if (auto z = find(id); z && !id.empty())
+      return z->name;
+    const int h = offsetNow / 3600;
+    return h == 0 ? "UTC" : std::string("Etc/GMT") + (h > 0 ? "-" : "+") + std::to_string(std::abs(h));
+  }
+
+private:
+  struct RuleDate {
+    char kind = 'M';  // M month.week.day, J day without 29 February, 0 day of the year
+    int month = 0, week = 0, day = 0, time = 7200;
+  };
+
+  std::vector<std::pair<int64_t, uint8_t>> transitions;
+  std::vector<Offset> types;
+  bool hasRule = false;
+  Offset ruleStd, ruleDst;  // without summer time ruleDst has no name
+  RuleDate toDst, toStd;
+
+  static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+
+  static int64_t daysFromCivil(int64_t y, int m, int d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400, doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+  }
+  static int64_t yearOf(int64_t utc) {
+    int64_t days = utc / 86400 - (utc % 86400 < 0), y = 1970 + days / 366;
+    while (daysFromCivil(y + 1, 1, 1) <= days)
+      y++;
+    while (daysFromCivil(y, 1, 1) > days)
+      y--;
+    return y;
+  }
+  static bool isLeap(int64_t y) { return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0); }
+
+  // Local seconds since 1970 of the change in a year
+  static int64_t ruleTime(const RuleDate& r, int64_t y) {
+    int64_t day;
+    if (r.kind == 'M') {
+      const int64_t first = daysFromCivil(y, r.month, 1);
+      const int wday = (int)(((first + 4) % 7 + 7) % 7);
+      day = first + (r.day - wday + 7) % 7 + (r.week - 1) * 7;
+      const int64_t next = r.month == 12 ? daysFromCivil(y + 1, 1, 1) : daysFromCivil(y, r.month + 1, 1);
+      while (day >= next)
+        day -= 7;
+    } else {
+      day = daysFromCivil(y, 1, 1) + (r.kind == 'J' ? r.day - 1 + (isLeap(y) && r.day >= 60) : r.day);
+    }
+    return day * 86400 + r.time;
+  }
+  const Offset& ruleAt(int64_t utc) const {
+    if (ruleDst.abbr.empty())
+      return ruleStd;
+    const int64_t y = yearOf(utc + ruleStd.seconds);
+    const int64_t on = ruleTime(toDst, y) - ruleStd.seconds, off = ruleTime(toStd, y) - ruleDst.seconds;
+    const bool dst = on < off ? utc >= on && utc < off : utc >= on || utc < off;
+    return dst ? ruleDst : ruleStd;
+  }
+
+  struct RuleReader {
+    std::string_view s;
+    bool eat(char c) {
+      if (s.empty() || s[0] != c)
+        return false;
+      s.remove_prefix(1);
+      return true;
+    }
+    bool number(int& v) {
+      size_t n = 0;
+      for (v = 0; n < s.size() && n < 4 && s[n] >= '0' && s[n] <= '9'; n++)
+        v = v * 10 + (s[n] - '0');
+      s.remove_prefix(n);
+      return n > 0;
+    }
+    bool abbr(std::string& out) {
+      const bool quoted = eat('<');
+      size_t n = 0;
+      while (n < s.size() && (quoted ? s[n] != '>' : (s[n] >= 'A' && s[n] <= 'Z') || (s[n] >= 'a' && s[n] <= 'z')))
+        n++;
+      out = s.substr(0, n);
+      s.remove_prefix(n);
+      return n > 0 && (!quoted || eat('>'));
+    }
+    bool seconds(int& v) {
+      const bool neg = eat('-');
+      if (!neg)
+        eat('+');
+      int h = 0, m = 0, sec = 0;
+      if (!number(h) || (eat(':') && (!number(m) || (eat(':') && !number(sec)))))
+        return false;
+      v = (h * 3600 + m * 60 + sec) * (neg ? -1 : 1);
+      return true;
+    }
+    bool date(RuleDate& d) {
+      if (eat('M')) {
+        if (!number(d.month) || !eat('.') || !number(d.week) || !eat('.') || !number(d.day) || d.month < 1 || d.month > 12 || d.day > 6)
+          return false;
+      } else {
+        d.kind = eat('J') ? 'J' : '0';
+        if (!number(d.day))
+          return false;
+      }
+      return !eat('/') || seconds(d.time);
+    }
+  };
+  bool parseRule(std::string_view text) {
+    RuleReader r{text};
+    int off = 0;
+    if (!r.abbr(ruleStd.abbr) || !r.seconds(off))
+      return false;
+    ruleStd.seconds = -off;
+    if (r.s.empty())
+      return true;
+    ruleDst.dst = true;
+    if (!r.abbr(ruleDst.abbr))
+      return false;
+    ruleDst.seconds = ruleStd.seconds + 3600;
+    if (!r.s.empty() && r.s[0] != ',') {
+      if (!r.seconds(off))
+        return false;
+      ruleDst.seconds = -off;
+    }
+    return r.eat(',') && r.date(toDst) && r.eat(',') && r.date(toStd) && r.s.empty();
+  }
+
+  bool parseFile(const std::string& f) {
+    auto be = [&](size_t p, int n) {
+      uint64_t v = 0;
+      for (int i = 0; i < n; i++)
+        v = v << 8 | (uint8_t)f[p + (size_t)i];
+      return n == 4 ? (int64_t)(int32_t)v : (int64_t)v;
+    };
+    size_t pos = 0;
+    for (int size = 4;; size = 8) {
+      if (f.size() < pos + 44 || f.compare(pos, 4, "TZif") != 0)
+        return false;
+      const char version = f[pos + 4];
+      size_t n[6];
+      for (int i = 0; i < 6; i++)
+        n[i] = (size_t)(uint32_t)be(pos + 20 + (size_t)i * 4, 4);
+      const auto [utCnt, stdCnt, leapCnt, timeCnt, typeCnt, charCnt] = n;
+      const size_t times = pos + 44, idx = times + timeCnt * (size_t)size, tt = idx + timeCnt, chars = tt + typeCnt * 6;
+      const size_t end = chars + charCnt + leapCnt * ((size_t)size + 4) + stdCnt + utCnt;
+      if (end > f.size())
+        return false;
+      if (size == 4 && version >= '2') {
+        pos = end;
+        continue;
+      }
+      if (typeCnt == 0)
+        return false;
+      for (size_t i = 0; i < typeCnt; i++) {
+        const size_t a = (uint8_t)f[tt + i * 6 + 5];
+        types.push_back({(int)be(tt + i * 6, 4), f[tt + i * 6 + 4] != 0, a < charCnt ? std::string(f.c_str() + chars + a) : std::string()});
+      }
+      for (size_t i = 0; i < timeCnt; i++) {
+        const uint8_t type = (uint8_t)f[idx + i];
+        if (type >= typeCnt)
+          return false;
+        transitions.emplace_back(be(times + i * (size_t)size, size), type);
+      }
+      if (size == 8 && end < f.size() && f[end] == '\n')
+        if (size_t nl = f.find('\n', end + 1); nl != std::string::npos)
+          hasRule = parseRule(std::string_view(f).substr(end + 1, nl - end - 1));
+      return true;
+    }
+  }
+
+  static std::shared_ptr<const VmTimeZone> load(const std::string& key) {
+    auto z = std::make_shared<VmTimeZone>();
+    auto fixed = [&](std::string name, int seconds) {
+      z->types.push_back({seconds, false, name});
+      z->name = std::move(name);
+      return z;
+    };
+    for (const char* utc : {"utc", "gmt", "etc/utc", "etc/gmt", "etc/uct", "uct", "zulu", "etc/zulu", "universal", "etc/universal", "greenwich", "etc/greenwich"})
+      if (key == utc)
+        return fixed("UTC", 0);
+    if (!key.empty() && (key[0] == '+' || key[0] == '-')) {
+      std::string d;
+      for (size_t i = 1; i < key.size(); i++) {
+        if (key[i] == ':' && i == 3 && key.size() == 6)
+          continue;
+        if (key[i] < '0' || key[i] > '9')
+          return nullptr;
+        d += key[i];
+      }
+      if (d.size() == 2)
+        d += "00";
+      if (d.size() != 4 || d.substr(0, 2) > "23" || d.substr(2) > "59")
+        return nullptr;
+      const int sec = std::stoi(d.substr(0, 2)) * 3600 + std::stoi(d.substr(2)) * 60;
+      return fixed((key[0] == '-' && sec ? "-" : "+") + d.substr(0, 2) + ":" + d.substr(2), key[0] == '-' ? -sec : sec);
+    }
+    // Each part of the name is looked up in its directory, which also finds the spelling
+    std::error_code ec;
+    std::filesystem::path path;
+    for (const char* dir : {"/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"})
+      if (path.empty() && std::filesystem::is_directory(dir, ec))
+        path = dir;
+    if (path.empty())
+      return nullptr;
+    for (size_t start = 0; start <= key.size();) {
+      const size_t end = std::min(key.find('/', start), key.size());
+      const std::string_view part = std::string_view(key).substr(start, end - start);
+      std::string found;
+      if (!part.empty() && part[0] != '.')
+        for (const auto& e : std::filesystem::directory_iterator(path, ec)) {
+          const std::string f = e.path().filename().string();
+          if (f.size() == part.size() && std::equal(f.begin(), f.end(), part.begin(), [](char a, char b) { return lower(a) == b; })) {
+            found = f;
+            break;
+          }
+        }
+      if (found.empty())
+        return nullptr;
+      path /= found;
+      z->name += (start ? "/" : "") + found;
+      start = end + 1;
+    }
+    if (!std::filesystem::is_regular_file(path, ec))
+      return nullptr;
+    std::ifstream in(path, std::ios::binary);
+    const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return z->parseFile(data) ? z : nullptr;
+  }
+};
