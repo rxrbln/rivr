@@ -862,6 +862,38 @@ For the original Raspberry Pi, `--target arm --cpu armv6` selects ARM11
 with VFPv2 and uses literal loads for addresses and large constants. The
 default `arm` target retains its ARMv7-A and VFPv3 instruction set.
 
+### Linking x86 ELF objects
+
+`rivr ld` reads ELF object files and regular archives directly.
+
+**ELF64.** The linker selects archive members on demand, resolves weak and
+strong symbols, selects COMDAT groups and follows relocation references
+for `--gc-sections`. It builds static executables, self-relocating PIEs,
+shared libraries and PIEs with an interpreter. Dynamic links use eager
+binding, a System V hash table and the initial-exec TLS model. Static
+links support local-exec TLS. The script subset used by krnl's
+`user64.ld` and `user_pie.ld` includes `ENTRY`, `SECTIONS`, location counter
+assignments, alignment, trailing wildcards, `KEEP`, initializer priority,
+provided symbols, the TLS alignment assertion and `/DISCARD/`.
+
+```sh
+build/rivr ld -o app --gc-sections start.o lib.a
+build/rivr ld -shared -z now --soname=libfoo.so -o libfoo.so foo.o
+build/rivr ld -pie --dynamic-linker=/boot/ld.so -o client crt1.o client.o libfoo.so
+```
+
+**ELF32.** The i386 flat binary mode accepts one relocatable object with
+one nonempty allocatable code section, as used by krnl's setup stub.
+
+```sh
+build/rivr ld -m elf_i386 --image-base=0x0 --oformat binary -Ttext 0x0 -o setup.bin setup.o
+```
+
+The linker covers krnl's x86 ELF link commands. General GNU scripts, thin
+archives, symbol version scripts and lazy binding are unsupported.
+Run `make test-ldelf` with Clang, llvm-ar, llvm-readobj and ld.lld on PATH.
+The flat binary test uses ld.lld for comparison.
+
 ### CPU model calibration
 
 `make calibrate` builds a standalone tool linked to rivr's scheduler costs.

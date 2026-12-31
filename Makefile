@@ -279,6 +279,12 @@ test test-all: test-fences
 test-fences: $(BUILD)/rivr
 	RIVR=$< tests/fences.sh
 
+.PHONY: test-ldelf
+test test-all: test-ldelf
+test-ldelf: $(BUILD)/rivr
+	RIVR=$< tests/ldelf.sh
+	RIVR=$< tests/ldstub.sh
+
 .PHONY: test-rv32
 test test-all: test-rv32
 test-rv32: $(BUILD)/rivr

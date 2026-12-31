@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "comp/compile.h"
 #include "codegen/jit.h"
+#include "codegen/ldelf.h"
 #include "codegen/target.h"
 #include "comp/diag.h"
 #include "codegen/cpu.h"
@@ -16,6 +17,7 @@
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv... (or C sources, file.c)\n"
+          "       rivr ld -o FILE [options] file.o... (x86 ELF, see rivr ld --help)\n"
           "       rivr --format [-i | -w | --check] file.rv...: formatted (STYLE.md) to\n"
           "                stdout, in place, or the names of files that differ\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
@@ -196,6 +198,8 @@ extern "C"
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
   stackRoom(true);
+  if (argc > 1 && std::string_view(argv[1]) == "ld" && ldelf::accepts(argc - 2, argv + 2))
+    return ldelf::run(argc - 2, argv + 2);
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
   struct Cli {

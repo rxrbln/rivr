@@ -113,6 +113,7 @@ u32 pltRelocType(const ObjTarget& T);
 // eager-bound PLT stub size (0 if unsupported) and emitter: jumps indirect through gotSlotVA
 u32 pltStubSize(const ObjTarget& T);
 bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA);
+u32 elfHash(const char* s);
 bool writeFile(const char* path, const Vec<u8>& img, bool exec);
 void putULEB(Vec<u8>& b, u64 v);
 void putSLEB(Vec<u8>& b, i64 v);
