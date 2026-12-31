@@ -39416,7 +39416,9 @@ struct Parser {
         break;
       }
     bool didLazy = false;
-    if (simpleParams && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= 4096u) {
+    // Off until the scanner knows all of the syntax: it lost names behind `...` and ended bodies within a RegExp
+    static constexpr bool kSkipBodies = false;
+    if (kSkipBodies && simpleParams && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= 4096u) {
       Lexer savedLex = lex;
       u32 bOff = 0, bLen = 0;
       u8 lFlags = 0;
