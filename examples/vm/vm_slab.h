@@ -487,10 +487,11 @@ struct VmAlignedSlabPool {
     std::vector<T*> deadSlow;
   };
 
-  // Race-free offline sweep of any non-pinned bitmap chunk (even when hasDirty == 1).
+  // Offline sweep of any non-pinned bitmap chunk. dirty is its hasDirty from before the sweep was handed to a worker:
+  // the owner may set hasDirty meanwhile, but only for living objects, and this only looks at dead ones.
   // tryOfflineFin(o, fl) returns true if finalized safely on the worker thread; false queues o in deadSlow.
   template <class OfflineFinFn>
-  static SweptChunk sweepChunkOffline(size_t ci, ChunkHdr* h, u32 liveMask, OfflineFinFn&& tryOfflineFin,
+  static SweptChunk sweepChunkOffline(size_t ci, ChunkHdr* h, bool dirty, u32 liveMask, OfflineFinFn&& tryOfflineFin,
                                       bool buildFreeList = true, bool stickyMarks = false) {
     T* c = elemsOf(h);
     u32 limit = h->bumpUsed;
@@ -501,7 +502,7 @@ struct VmAlignedSlabPool {
         chunkLive += (size_t)__builtin_popcountll(h->markBits[w]);
     SweptChunk out{ci, nullptr, nullptr, 0, chunkLive, false, {}};
     if (chunkLive == 0) {
-      if (h->hasDirty) {
+      if (dirty) {
         for (u32 i = 0; i < limit; i++) {
           if (i + 4 < limit)
             __builtin_prefetch(&c[i + 4], 1, 0);
@@ -538,7 +539,7 @@ struct VmAlignedSlabPool {
     T dummy{};
     T* tail = &dummy;
     size_t freed = 0;
-    if (!h->hasDirty) {
+    if (!dirty) {
       if (buildFreeList) {
         for (u32 w = 0; w < nWords; w++) {
           u64 unm = ~h->markBits[w];

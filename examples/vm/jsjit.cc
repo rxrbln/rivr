@@ -2137,6 +2137,7 @@ struct JSRuntime {
     size_t ci;
     void* hdr;
     u8 poolKind;  // 0 = obj, 1 = arr, 2 = str
+    bool dirty;
   };
   std::vector<ConcSweepJob> gcSweepJobs;
   size_t gcSweepCursor = 0;
@@ -4015,7 +4016,7 @@ struct JSRuntime {
         if (job.poolKind == 0) {
           SweptObjChunk wo{};
           wo.sc = ObjSlabPool::sweepChunkOffline(
-              job.ci, static_cast<ObjChunkHdr*>(job.hdr), GC_LIVE,
+              job.ci, static_cast<ObjChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
               [&](JSObject& o, u32 fl) -> bool {
                 if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
                   return false;
@@ -4039,7 +4040,7 @@ struct JSRuntime {
         } else if (job.poolKind == 1) {
           SweptArrChunk wa{};
           wa.sc = ArraySlabPool::sweepChunkOffline(
-              job.ci, static_cast<ArrayChunkHdr*>(job.hdr), GC_LIVE,
+              job.ci, static_cast<ArrayChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
               [&](JSArray& a, u32 fl) -> bool {
                 if (fl & (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO))
                   return false;
@@ -4064,7 +4065,7 @@ struct JSRuntime {
         } else {
           SweptStrChunk ws{};
           ws.sc = StrSlabPool::sweepChunkOffline(
-              job.ci, static_cast<StrSlabPool::ChunkHdr*>(job.hdr), GC_LIVE,
+              job.ci, static_cast<StrSlabPool::ChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
               [&](JSString& s, u32 fl) -> bool {
                 if (fl & STR_HAS_U16)
                   return false;
@@ -4136,7 +4137,7 @@ struct JSRuntime {
         size_t ci = pool.unsweptChunks[i];
         auto* h = pool.chunks[ci];
         if (!h->hasPinned)
-          dst.push_back(ConcSweepJob{ci, h, kind});
+          dst.push_back(ConcSweepJob{ci, h, kind, h->hasDirty != 0});
         else
           pool.unsweptChunks[w++] = ci;
       }
@@ -6140,7 +6141,7 @@ struct JSRuntime {
       }
       if (got) {
         auto sc = ObjSlabPool::sweepChunkOffline(
-            job.ci, static_cast<ObjChunkHdr*>(job.hdr), GC_LIVE,
+            job.ci, static_cast<ObjChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
             [&](JSObject& o, u32 fl) -> bool {
               if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
                 return false;
