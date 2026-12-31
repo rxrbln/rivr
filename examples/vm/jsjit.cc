@@ -22181,6 +22181,14 @@ static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 // --- JSON.parse & JSON.stringify ---
 
+// ECMA-262 CreateDataProperty on an ordinary object, `__proto__` and other members of its prototype have no effect
+static inline void createDataProp(JSRuntime& rt, JSObject* o, u32 pid, JSVal v) {
+  if (__builtin_expect(rt.hasAnyAccessor(pid) || rt.hasAnyRO(pid) || rt.anyFrozenObj, 0) && rt.objHasOwnAny(rt.objProto, pid))
+    js_def_accessor(&rt, fromPtr(TAG_OBJ, o), pid, v, 3);
+  else
+    rt.setObjProp(o, pid, v);
+}
+
 struct JsonParser {
   JSRuntime& rt;
   std::string_view s;
@@ -22437,7 +22445,7 @@ struct JsonParser {
               o->flags |= OBJ_HAS_HEAP;
             rt.noteShapeWrite(nsid, slot, v);
           } else {
-            rt.setObjProp(o, pid, v);
+            createDataProp(rt, o, pid, v);
             sid = o->shapeId;
           }
         }
@@ -23037,7 +23045,7 @@ static JSVal jsonReviveWalk(JSRuntime* rt, JSVal reviver, JSVal holder, JSVal na
       if (nv == JS_UNDEF)
         rt->delProp(val, pid);
       else
-        rt->setObjProp(o, pid, nv);
+        createDataProp(*rt, o, pid, nv);
     }
   }
   JSVal ca[2] = {name, val};
@@ -24075,11 +24083,11 @@ static JSVal natObjectFromEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         JSArray* p = asPtr<JSArray>(it);
         JSVal k = p->len > 0 ? p->data[0] : JS_UNDEF;
         JSVal v = p->len > 1 ? p->data[1] : JS_UNDEF;
-        rt->setObjProp(o, rt->propKeyId(k), v);
+        createDataProp(*rt, o, rt->propKeyId(k), v);
       } else if (isObjectLike(it)) {
         JSVal k = rt->getElem(it, fromNum(0.0));
         JSVal v = rt->getElem(it, fromNum(1.0));
-        rt->setObjProp(o, rt->propKeyId(k), v);
+        createDataProp(*rt, o, rt->propKeyId(k), v);
       }
     }
   }
@@ -70439,6 +70447,27 @@ T("async generator", () => { let r = "bad"; (async function* () { inn++; while (
 inn = n = 0; inn++; while (true) { if (++n > N) break; } if (inn !== 1) bad.push("top " + inn);
 )JS";
 
+// Members of Object.prototype as keys of parsed objects
+static const char* const kJsonKeyScript = R"JS(
+var bad = [];
+function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
+const S = o => (Object.getPrototypeOf(o) === Object.prototype) + ":" + Object.keys(o).join() + ":" + o.p, P = JSON.parse, J = JSON.stringify;
+let o = P('{"__proto__": {"p": 1}}'); T("parse", [S(o), J(o), o.__proto__.p], 'true:__proto__:undefined,{"__proto__":{"p":1}},1');
+o = P('{"b": 1, "__proto__": null, "c": {"z": [{"__proto__": 5, "p": 2}]}}'); T("nested", [S(o), S(o.c), S(o.c.z[0]), J(o)], 'true:b,__proto__,c:undefined,true:z:undefined,true:__proto__,p:2,{"b":1,"__proto__":null,"c":{"z":[{"__proto__":5,"p":2}]}}');
+o = P('[{"x":1,"__proto__":1},{"x":1,"__proto__":{"p":2}},{"x":3},{"\\u005f_proto__":4}]'); T("repeated", [o.map(S), J(o[1])], 'true:x,__proto__:undefined,true:x,__proto__:undefined,true:x:undefined,true:__proto__:undefined,{"x":1,"__proto__":{"p":2}}');
+T("duplicate", J(P('{"__proto__": 1, "__proto__": 2}')), '{"__proto__":2}');
+o = P('{"__proto__": {"p": 1}, "b": 2}', (k, v) => typeof v === "number" ? v + 1 : v); T("reviver", [S(o), J(o)], 'true:__proto__,b:undefined,{"__proto__":{"p":2},"b":3}');
+o = P('{"__proto__": 1, "b": 2}', (k, v) => k === "__proto__" ? undefined : k === "b" ? { p: 1 } : v); T("reviver-delete", [S(o), J(o)], 'true:b:undefined,{"b":{"p":1}}');
+o = P('{"a": {"__proto__": 1}}', (k, v) => k === "__proto__" ? { p: 3 } : v); T("reviver-replace", [S(o.a), J(o)], 'true:__proto__:undefined,{"a":{"__proto__":{"p":3}}}');
+o = P('{' + Array.from({ length: 40 }, (_, i) => '"k' + i + '":' + i).join() + ',"__proto__":{"p":1},"z":1}'); T("many", [S(o).slice(-21), o.z, o.k39], "__proto__,z:undefined,1,39");
+o = P('{"toString": 1, "constructor": 2, "p": 0}'); T("members", [Object.keys(o), o.toString, o.constructor], "toString,constructor,p,1,2");
+o = Object.fromEntries([["__proto__", { p: 1 }], ["b", 2]]); T("fromEntries", [S(o), J(o)], 'true:__proto__,b:undefined,{"__proto__":{"p":1},"b":2}');
+let hit = 0; Object.defineProperty(Object.prototype, "sett", { set() { hit++; }, configurable: true }); Object.defineProperty(Object.prototype, "ro", { value: 1, configurable: true });
+o = P('{"sett": 1, "ro": 2}'); T("inherited", [hit, J(o)], '0,{"sett":1,"ro":2}'); delete Object.prototype.sett; delete Object.prototype.ro;
+o = {}; o.__proto__ = { p: 9 }; T("assignment", S(o), "false::9");
+Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2, "n": 3}')), '{"toString":1,"__proto__":2,"n":3}');
+)JS";
+
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
   static const char* const kUse =
@@ -71941,8 +71970,11 @@ inn = n = 0; inn++; while (true) { if (++n > N) break; } if (inn !== 1) bad.push
     // 15. Start of a loop compiled while it runs
     if (!runScriptRegressions("loop entry", {kLoopEntryScript}, verifyIr))
       ok = false;
+    // 16. JSON.parse() creates own properties
+    if (!runScriptRegressions("JSON key", {kJsonKeyScript}, verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
