@@ -474,6 +474,7 @@ struct JSTypedArray {
   JSTypedArray* nextFree;
   JSObject* bufferObj;
   u32 byteOffset;
+  JSObject* namedProps;
 };
 static_assert(std::is_standard_layout_v<JSTypedArray>, "JSTypedArray must be standard layout");
 
@@ -4641,6 +4642,8 @@ struct JSRuntime {
       markTyped(t->backing);
     if (t->bufferObj)
       markObj(t->bufferObj);
+    if (t->namedProps)
+      markObj(t->namedProps);
   }
   void markStr(JSString* s) {
     if (!s || (s->flags & GC_PIN) || !StrSlabPool::testAndSetMark(s))
@@ -4979,6 +4982,8 @@ struct JSRuntime {
         markTyped(t->backing);
       if (t->bufferObj)
         markObj(t->bufferObj);
+      if (t->namedProps)
+        markObj(t->namedProps);
     }
     dirtyTAs.clear();
   }
@@ -6576,6 +6581,15 @@ struct JSRuntime {
       std::fill(a->data + copyN, a->data + ncap, JS_UNDEF);
     a->cap = ncap;
   }
+  JSObject* typedNamedProps(JSTypedArray* t) {
+    if (!t->namedProps) {
+      t->namedProps = newObject(0, nullptr);
+      t->namedProps->proto = nullptr;
+      if (t->flags & GC_MARK)
+        dirtyTAs.push_back(t);
+    }
+    return t->namedProps;
+  }
   JSTypedArray* newTypedArray(u32 k, u32 len) {
     u32 esz = taElemSize(k);
     if ((uint64_t)len > (uint64_t)SIZE_MAX / (uint64_t)esz)
@@ -6599,6 +6613,7 @@ struct JSRuntime {
     t->backing = nullptr;
     t->flags = GC_LIVE;
     t->bufferObj = nullptr;
+    t->namedProps = nullptr;
     t->byteOffset = 0;
     return t;
   }
@@ -6612,6 +6627,7 @@ struct JSRuntime {
     t->backing = nullptr;
     t->flags = GC_LIVE;
     t->bufferObj = abObj;
+    t->namedProps = nullptr;
     t->byteOffset = byteOff;
     return t;
   }
@@ -6625,6 +6641,7 @@ struct JSRuntime {
     t->backing = base->backing ? base->backing : base;
     t->flags = GC_LIVE | (base->flags & TA_BUFFER);
     t->bufferObj = base->bufferObj;
+    t->namedProps = nullptr;
     t->byteOffset = base->byteOffset + off * taElemSize(base->kind);
     return t;
   }
@@ -8058,6 +8075,8 @@ struct JSRuntime {
       }
       if (isTag(pv, TAG_TYPED)) {
         JSTypedArray* t = asPtr<JSTypedArray>(pv);
+        if (t->namedProps && objHasOwnAny(t->namedProps, pid))
+          return getObjProp(t->namedProps, pid, nullptr, rec);
         if (pid < propNames.size() && !propIsSym[pid]) {
           double dn = 0.0;
           if (isCanonicalNumericIndex(propNames[pid], dn)) {
@@ -8169,6 +8188,8 @@ struct JSRuntime {
       }
       if (isTag(pv, TAG_TYPED)) {
         JSTypedArray* t = asPtr<JSTypedArray>(pv);
+        if (t->namedProps && objHasOwnAny(t->namedProps, pid))
+          return true;
         if (pid < propNames.size() && !propIsSym[pid]) {
           double dn = 0.0;
           if (isCanonicalNumericIndex(propNames[pid], dn)) {
@@ -8256,6 +8277,8 @@ struct JSRuntime {
       }
       if (isTag(pv, TAG_TYPED)) {
         JSTypedArray* t = asPtr<JSTypedArray>(pv);
+        if (t->namedProps && objHasOwnAny(t->namedProps, pid))
+          return checkExoticProtoSet(fromPtr(TAG_OBJ, t->namedProps), pid, val, rec);
         if (pid < propNames.size() && !propIsSym[pid]) {
           double dn = 0.0;
           if (isCanonicalNumericIndex(propNames[pid], dn))
@@ -8410,6 +8433,8 @@ struct JSRuntime {
     }
     if (isTag(objVal, TAG_TYPED)) {
       JSTypedArray* t = asPtr<JSTypedArray>(objVal);
+      if (t->namedProps && objHasOwnAny(t->namedProps, pid))
+        return getObjProp(t->namedProps, pid, nullptr, objVal);
       if (pid == propLength) {
         if (ic)
           ic->icFlags |= 8u;
@@ -8935,6 +8960,18 @@ struct JSRuntime {
   bool setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr) {
     if (isTag(objVal, TAG_OBJ))
       return setObjPropBool(asPtr<JSObject>(objVal), pid, val, ic);
+    if (isTag(objVal, TAG_TYPED)) {
+      JSTypedArray* t = asPtr<JSTypedArray>(objVal);
+      if (!t->namedProps || !objHasOwnAny(t->namedProps, pid)) {
+        if (pid == propLength || pid == propBuffer || pid == propByteLength || pid == propByteOffset)
+          return false;
+        int inherited = checkExoticProtoSet(taProtoValFor(t), pid, val, objVal);
+        if (inherited >= 0)
+          return inherited != 0;
+      }
+      JSObject* props = typedNamedProps(t);
+      return setObjPropBool(props, pid, val, nullptr, objHasOwnAcc(props, pid) ? objVal : 0);
+    }
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
       if (a->flags & ARR_FROZEN)
@@ -9162,6 +9199,10 @@ struct JSRuntime {
       if (cl->props)
         return delProp(fromPtr(TAG_OBJ, cl->props), pid, strict);
       return JS_TRUE;
+    }
+    if (isTag(objVal, TAG_TYPED)) {
+      auto* props = asPtr<JSTypedArray>(objVal)->namedProps;
+      return props ? delProp(fromPtr(TAG_OBJ, props), pid, strict) : JS_TRUE;
     }
     if (!isTag(objVal, TAG_OBJ))
       return JS_TRUE;
@@ -10438,7 +10479,9 @@ struct JSRuntime {
           if (ks == "length" || ks == "byteLength" || ks == "byteOffset" || ks == "buffer")
             return JS_TRUE;
         }
-        return hasProtoValProp(taProtoValFor(t), propKeyId(a)) ? JS_TRUE : JS_FALSE;
+        u32 pid = propKeyId(a);
+        return ((t->namedProps && objHasOwnAny(t->namedProps, pid)) ||
+                hasProtoValProp(taProtoValFor(t), pid)) ? JS_TRUE : JS_FALSE;
       }
       return JS_FALSE;
     }
@@ -11940,10 +11983,10 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = &gf;
   JSClosure* ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, len);
-  bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
+  // Snapshot the iteration limit, but callbacks may shrink the array or create holes.
   for (u32 i = 0; i < len; i++) {
     JSVal el;
-    if (hasHoles && rt->isArrHole(arr, i)) {
+    if (i >= arr->len || rt->isArrHole(arr, i)) {
       JSVal iv = fromNum((double)i);
       if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
         continue;
@@ -15119,6 +15162,8 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
     for (u32 i = 0; i < t->len; i++)
       pushKey(fromPtr(TAG_STR, rt->newString(std::to_string(i))));
+    if (t->namedProps)
+      pushObjKeys(t->namedProps);
   } else if (isTag(a[0], TAG_STR)) {
     JSString* s = asPtr<JSString>(a[0]);
     u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
@@ -15443,12 +15488,11 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
     JSTypedArray* t = asPtr<JSTypedArray>(obj);
     if (!isSym(key)) {
       std::string ks = rt->toString(key);
-      char* end = nullptr;
-      long long idx = std::strtoll(ks.c_str(), &end, 10);
-      if (end && *end == '\0' && idx >= 0 && (uint64_t)idx < t->len)
-        return true;
+      double d;
+      if (rt->isCanonicalNumericIndex(ks, d))
+        return !std::signbit(d) && d < rt->taLiveLen(t) && d == (u32)d;
     }
-    return false;
+    return t->namedProps && rt->objHasOwnAny(t->namedProps, rt->propKeyId(key));
   }
   if (isTag(obj, TAG_STR)) {
     JSString* s = asPtr<JSString>(obj);
@@ -25120,21 +25164,21 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   if (isTag(objVal, TAG_TYPED)) {
     if (!isSym(keyVal)) {
       std::string ks = rt->toString(keyVal);
-      double d = strToNum(ks);
-      int64_t ii = (int64_t)d;
-      if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks) {
+      double d;
+      if (rt->isCanonicalNumericIndex(ks, d)) {
         JSTypedArray* t = asPtr<JSTypedArray>(objVal);
-        if ((uint64_t)ii >= t->len || isAccDesc) {
+        if (std::signbit(d) || !(d < rt->taLiveLen(t)) || d != (u32)d || isAccDesc) {
           if (throwOnFail)
             rt->throwTypeError("Cannot define indexed property on TypedArray");
           return false;
         }
         if (hasVal)
-          rt->setElem(objVal, fromNum((double)ii), dVal);
+          rt->setElem(objVal, fromNum(d), dVal);
         return true;
       }
     }
-    return true;
+    JSObject* props = rt->typedNamedProps(asPtr<JSTypedArray>(objVal));
+    return definePropertyCore(rt, fromPtr(TAG_OBJ, props), keyVal, descVal, throwOnFail);
   }
   JSObject* o = nullptr;
   if (isTag(objVal, TAG_OBJ)) {
@@ -25403,10 +25447,16 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
     if (!isSym(a[1])) {
       std::string ks = rt->toString(a[1]);
-      double d = strToNum(ks);
-      int64_t ii = (int64_t)d;
-      if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks && (uint64_t)ii < t->len)
-        return makeDataDesc(rt, rt->getElem(a[0], fromNum((double)ii)), true, true, true);
+      double d;
+      if (rt->isCanonicalNumericIndex(ks, d)) {
+        if (!std::signbit(d) && d < rt->taLiveLen(t) && d == (u32)d)
+          return makeDataDesc(rt, rt->getElem(a[0], fromNum(d)), true, true, true);
+        return JS_UNDEF;
+      }
+    }
+    if (t->namedProps) {
+      JSVal args[] = {fromPtr(TAG_OBJ, t->namedProps), a[1]};
+      return natObjectGetOwnPropDesc(rt, JS_UNDEF, args, 2);
     }
     return JS_UNDEF;
   }
@@ -77163,7 +77213,28 @@ T("other property", a => { a.foo = 1; let n = 0; a.forEach(() => n++); return n 
 { const a = far([1, 2], 200000), h = [1, , 3]; let n = 0; a.forEach(() => n++); const r = [n, a.indexOf(undefined), a.indexOf("e"), a.lastIndexOf(2), a.findIndex(x => x === undefined), a.filter(() => true).length, Object.keys(a.map(() => 1)), a.reduce((x, y) => x + y, ""), h.pop(), h.pop(), h.length, h.pop(), h.pop()].join(); if (r !== "3,-1,200000,1,2,3,0,1,200000,12e,3,,1,1,") bad.push("elements=" + r); }
 )JS";
 
-// Views of a detached ArrayBuffer
+static const char* const kViewAndForEachScript = R"JS(
+var bad = [];
+const a = new Float32Array(6), b = a.subarray(0);
+a.components = 3;
+a.put = function(x) { this[0] = x; };
+Object.defineProperty(a, "count", {get() { return this.length / this.components; },
+                                   set(n) { this.components = this.length / n; }});
+a.put(12);
+if (a.count !== 2 || b[0] !== 12 || "put" in b || !("put" in a)) bad.push("view");
+a.count = 3;
+if (a.components !== 2 || !Object.hasOwn(a, "put") || !Object.keys(a).includes("put") ||
+    Object.getOwnPropertyDescriptor(a, "put").value !== a.put) bad.push("properties");
+if (Object.create(a).components !== 2) bad.push("inherited");
+if (!delete a.put || "put" in a || Reflect.defineProperty(a, "-1", {value: 3})) bad.push("delete/index");
+const seen = [];
+[1, 2, 3].forEach((v, i, arr) => { seen.push(v); if (!i) arr.splice(0, 1); });
+if (seen.join() !== "1,3") bad.push("splice");
+seen.length = 0;
+[1, 2, 3].forEach((v, i, arr) => { seen.push(v); if (!i) { delete arr[1]; arr.push(4); } });
+if (seen.join() !== "1,3") bad.push("delete/push");
+)JS";
+
 // Script changes an array while a method works on it, expected values from node
 static const char* const kArrayChangeScript = R"JS(
 // what: script which changes an array while a method works on it; the wanted values are from node
@@ -77650,6 +77721,7 @@ for (const [kind, c] of [["one byte", "x"], ["two bytes", "é"], ["pair", "\u{1F
 T("other lists", function () { const l = Array.from({ length: 100000 }, (_, i) => i), r = []; for (const x of [l, new Array(100000), l.map(String), new Map(l.map(e => [e, e])), new Set(l), new Float32Array(l), l[Symbol.iterator]()]) { let n = 0; for (const e of x) n++; r.push(n); } return r.join(); }(), "100000,100000,100000,100000,100000,100000,100000");
 )JS";
 
+// Views of a detached ArrayBuffer
 static const char* const kDetachScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -79689,6 +79761,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 19. Sparse arrays
     if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("typed properties and forEach", {kViewAndForEachScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("array change", {kArrayChangeScript}, verifyIr))
       ok = false;
