@@ -36529,12 +36529,17 @@ struct Lexer {
   }
   static int hexVal(char c) { return vmHexVal((uint8_t)c); }
 
+  void nextLine() {
+    line++;
+    lineStart = pos;
+  }
   void readEscape(std::string& out, std::string* rawOut = nullptr) {
     if (pos >= src.size())
       return;
     size_t escStart = pos;
     char e = src[pos++];
     if (e == '\n') {
+      nextLine();
       if (rawOut) {
         rawOut->push_back('\\');
         rawOut->push_back('\n');
@@ -36544,6 +36549,7 @@ struct Lexer {
     if (e == '\r') {
       if (pos < src.size() && src[pos] == '\n')
         pos++;
+      nextLine();
       if (rawOut) {
         rawOut->push_back('\\');
         rawOut->push_back('\n');
@@ -36646,12 +36652,15 @@ struct Lexer {
         pos++;
         if (pos < src.size() && src[pos] == '\n')
           pos++;
+        nextLine();
         text.push_back('\n');
         rawText.push_back('\n');
       } else {
         text.push_back(c);
         rawText.push_back(c);
         pos++;
+        if (c == '\n')
+          nextLine();
       }
     }
     return kind = T_TPL_TAIL;
@@ -37019,12 +37028,15 @@ struct Lexer {
           pos++;
           if (pos < src.size() && src[pos] == '\n')
             pos++;
+          nextLine();
           text.push_back('\n');
           rawText.push_back('\n');
         } else {
           text.push_back(ch);
           rawText.push_back(ch);
           pos++;
+          if (ch == '\n')
+            nextLine();
         }
       }
       return finish(T_TPL_FULL);
@@ -78706,6 +78718,7 @@ static const char* const kErrorPropScript = R"JS(
   T(() => { const e = structuredClone(new E3('c', {})), t = new RangeError('r', { cause: { k: 1 } }); t.extra = 1; const c = structuredClone(t); return [e.name, e.constructor.name, e.message, c instanceof RangeError, c.cause.k, c.extra, typeof c.stack, all(c)].join(); }, 'Error,Error,c,true,1,,string,');
   T(() => { const e = structuredClone(new DOMException('m', 'DataCloneError')); return [e instanceof DOMException, e.name, e.code, e.message].join(); }, 'true,DataCloneError,25,m');
   T(() => { const o = {}; Error.captureStackTrace(o); return typeof o.stack + JSON.stringify(o); }, 'string{}');
+  T(() => ['1', '`a\nb`', '`a\r\nb${1}\n\n`', '`${`\n`}`', "'a\\\nb'", '`\\\n`', '/* \n */'].map(s => (0, eval)(s + '; (function () { return new Error("x").stack; })()').split('\n')[1].match(/(\d+):(\d+)\)?$/).slice(1).join()).join(' '), '1,14 2,15 4,14 2,16 2,15 2,14 2,16');
 )JS";
 // A var with the name of a parameter that closures of the parameter list use
 static const char* const kParamVarScript = R"JS(
