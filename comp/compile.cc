@@ -1164,7 +1164,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.an.valid = 0;
   mf.asms = &M.asms;
   mf.size = opt.optSize;
-  mf.level = opt.tierFast ? 0 : (u8)opt.optLevel;
+  mf.level = (opt.tierFast || baseline) ? 0 : (u8)opt.optLevel;
   mf.counted = f->pgoEntry > 0;
   mf.verify = opt.verifyMir;
   // Pc: the backends' address of a function, of this one at the

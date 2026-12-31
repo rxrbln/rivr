@@ -436,7 +436,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
     }
     case 1: {  // Type
       uint32_t cnt = 0;
-      if (!s.readU32(cnt))
+      if (!s.readU32(cnt) || cnt > s.n - s.pos)
         return fail("bad type section");
       out.types.resize(cnt);
       for (uint32_t i = 0; i < cnt; i++) {
@@ -444,13 +444,13 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (!s.readByte(tag) || tag != 0x60)
           return fail("bad func type tag");
         uint32_t np = 0, nr = 0;
-        if (!s.readU32(np))
+        if (!s.readU32(np) || np > s.n - s.pos)
           return fail("bad param count");
         out.types[i].params.resize(np);
         for (uint32_t j = 0; j < np; j++)
           if (!s.readValType(out.types[i].params[j]))
             return fail("bad param type");
-        if (!s.readU32(nr))
+        if (!s.readU32(nr) || nr > s.n - s.pos)
           return fail("bad result count");
         out.types[i].results.resize(nr);
         for (uint32_t j = 0; j < nr; j++)
@@ -469,32 +469,40 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (imp.kind == 0) {
           if (!s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
             return "bad func import";
-          out.numImportedFuncs++;
         } else if (imp.kind == 1) {
           if (!s.readRefType(imp.tableElemType) || !s.readTableLimits(imp.tableLimits))
             return "bad table import";
-          out.numImportedTables++;
         } else if (imp.kind == 2) {
           if (!s.readMemLimits(imp.memLimits))
             return "bad memory import";
-          out.numImportedMems++;
         } else if (imp.kind == 3) {
           uint8_t mut = 0;
           if (!s.readValType(imp.globalType) || !s.readByte(mut) || mut > 1)
             return "bad global import";
           imp.globalMut = (mut != 0);
-          out.numImportedGlobals++;
         } else if (imp.kind == 4) {
           uint8_t attr = 0;
           if (!s.readByte(attr) || attr != 0x00 || !s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
             return "bad tag import";
           if (!out.types[imp.typeIdx].results.empty())
             return "tag type must have empty results";
-          out.numImportedTags++;
         } else {
           return "unknown import kind";
         }
         return nullptr;
+      };
+      auto pushImport = [&](Import&& imp) {
+        if (imp.kind == 0)
+          out.numImportedFuncs++;
+        else if (imp.kind == 1)
+          out.numImportedTables++;
+        else if (imp.kind == 2)
+          out.numImportedMems++;
+        else if (imp.kind == 3)
+          out.numImportedGlobals++;
+        else if (imp.kind == 4)
+          out.numImportedTags++;
+        out.imports.push_back(std::move(imp));
       };
       for (uint32_t i = 0; i < cnt; i++) {
         std::string modName, fldName;
@@ -504,7 +512,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (fldName.empty() && kind == 0x7F) {
           // Compact import group: shared module, per-item (name, desc)
           uint32_t subCnt = 0;
-          if (!s.readU32(subCnt))
+          if (!s.readU32(subCnt) || subCnt > s.n - s.pos)
             return fail("bad compact import count");
           for (uint32_t k = 0; k < subCnt; k++) {
             Import imp;
@@ -513,12 +521,12 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
               return fail("bad compact import item");
             if (const char* e = readImportDesc(imp))
               return fail(e);
-            out.imports.push_back(std::move(imp));
+            pushImport(std::move(imp));
           }
         } else if (fldName.empty() && kind == 0x7E) {
           // Compact import group: shared module and shared desc
           uint32_t subCnt = 0;
-          if (!s.readU32(subCnt))
+          if (!s.readU32(subCnt) || subCnt > s.n - s.pos)
             return fail("bad compact import count");
           std::vector<std::string> names(subCnt);
           for (uint32_t k = 0; k < subCnt; k++)
@@ -533,19 +541,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
           for (uint32_t k = 0; k < subCnt; k++) {
             Import imp = tmpl;
             imp.name = std::move(names[k]);
-            if (k > 0) {
-              if (imp.kind == 0)
-                out.numImportedFuncs++;
-              else if (imp.kind == 1)
-                out.numImportedTables++;
-              else if (imp.kind == 2)
-                out.numImportedMems++;
-              else if (imp.kind == 3)
-                out.numImportedGlobals++;
-              else if (imp.kind == 4)
-                out.numImportedTags++;
-            }
-            out.imports.push_back(std::move(imp));
+            pushImport(std::move(imp));
           }
         } else {
           Import imp;
@@ -554,7 +550,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
           imp.kind = kind;
           if (const char* e = readImportDesc(imp))
             return fail(e);
-          out.imports.push_back(std::move(imp));
+          pushImport(std::move(imp));
         }
       }
       if (!s.eof())
@@ -563,7 +559,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
     }
     case 3: {  // Function
       uint32_t cnt = 0;
-      if (!s.readU32(cnt))
+      if (!s.readU32(cnt) || cnt > s.n - s.pos)
         return fail("bad function section");
       funcTypeIndices.resize(cnt);
       for (uint32_t i = 0; i < cnt; i++)
@@ -703,7 +699,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         }
 
         uint32_t nElems = 0;
-        if (!s.readU32(nElems))
+        if (!s.readU32(nElems) || nElems > s.n - s.pos)
           return fail("bad element count");
         if (!seg.usesExprs) {
           seg.funcIndices.resize(nElems);
@@ -1370,7 +1366,7 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
       }
       case 0x0E: {  // br_table
         uint32_t cnt = 0;
-        if (!r.readU32(cnt))
+        if (!r.readU32(cnt) || cnt > r.n - r.pos)
           return fail("invalid br_table count");
         std::vector<uint32_t> targets(cnt);
         for (uint32_t i = 0; i < cnt; i++)

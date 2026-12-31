@@ -1172,17 +1172,24 @@ struct WasmCompiler {
           sr.readU32(u);
         } else if (sop == 0x0E) {
           uint32_t cnt = 0, u = 0;
-          if (sr.readU32(cnt))
-            for (uint32_t k = 0; k <= cnt; k++)
-              sr.readU32(u);
+          if (sr.readU32(cnt) && cnt <= sr.n - sr.pos) {
+            for (uint32_t k = 0; k < cnt; k++)
+              if (!sr.readU32(u))
+                break;
+            sr.readU32(u);
+          }
         } else if (sop == 0x13) {
+          hasCall = true;
+          hasComplex = true;
+          if (loopDepth > 0)
+            hasCallInLoop = true;
           noTrap = false;
           uint32_t u1 = 0, u2 = 0;
           sr.readU32(u1);
           sr.readU32(u2);
         } else if (sop == 0x1C) {
           uint32_t cnt = 0;
-          if (sr.readU32(cnt))
+          if (sr.readU32(cnt) && cnt <= sr.n - sr.pos)
             for (uint32_t k = 0; k < cnt; k++)
               skipVT(sr);
         } else if (sop >= 0x28 && sop <= 0x3E) {
@@ -1611,7 +1618,7 @@ struct WasmCompiler {
           return false;
         }
         uint32_t numCatches = 0;
-        if (!r.readU32(numCatches)) {
+        if (!r.readU32(numCatches) || numCatches > r.n - r.pos) {
           err = "invalid try_table catch count";
           return false;
         }
@@ -1803,18 +1810,20 @@ struct WasmCompiler {
             return false;
         } else if (op == 0x0E) {
           uint32_t cnt = 0;
-          if (!r.readU32(cnt))
+          if (!r.readU32(cnt) || cnt > r.n - r.pos)
             return false;
-          for (uint32_t k = 0; k <= cnt; k++)
+          for (uint32_t k = 0; k < cnt; k++)
             if (!r.readU32(u))
               return false;
+          if (!r.readU32(u))
+            return false;
         } else if (op == 0x11 || op == 0x13) {
           uint32_t t = 0, tbl = 0;
           if (!r.readU32(t) || !r.readU32(tbl))
             return false;
         } else if (op == 0x1C) {
           uint32_t cnt = 0;
-          if (!r.readU32(cnt))
+          if (!r.readU32(cnt) || cnt > r.n - r.pos)
             return false;
           for (uint32_t k = 0; k < cnt; k++)
             if (!skipValType(r))
@@ -1982,7 +1991,7 @@ struct WasmCompiler {
       }
       case 0x0E: {  // br_table
         uint32_t cnt = 0;
-        if (!r.readU32(cnt))
+        if (!r.readU32(cnt) || cnt > r.n - r.pos)
           return false;
         std::vector<uint32_t> targets(cnt);
         for (uint32_t k = 0; k < cnt; k++)
@@ -2350,6 +2359,14 @@ struct WasmCompiler {
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
                      TRAP_UNDEF_ELEM);
         Inst* refIdx = truncI64ToW(f, cur, ref.first);
+        Inst* nFuncs = loadField(f, cur, ctx, offsetof(WasmCtx, numFuncs), 4, IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, nFuncs, refIdx), TRAP_UNDEF_ELEM);
+        Inst* canonTys = loadField(f, cur, ctx, offsetof(WasmCtx, fnCanonTypes), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        Inst* actualTy = loadField(
+            f, cur, emit(f, cur, Op::Add, IT_W, canonTys, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, 2))), 0, 4,
+            IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Ne, IT_W, actualTy, cnst(f, cur, mod.canonType[typeIdx])),
+                     TRAP_INDIRECT_TYPE);
         Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* fnPtr = loadField(
             f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, kPtrShift))),
@@ -2379,6 +2396,14 @@ struct WasmCompiler {
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
                      TRAP_UNDEF_ELEM);
         Inst* refIdx = truncI64ToW(f, cur, ref.first);
+        Inst* nFuncs = loadField(f, cur, ctx, offsetof(WasmCtx, numFuncs), 4, IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, nFuncs, refIdx), TRAP_UNDEF_ELEM);
+        Inst* canonTys = loadField(f, cur, ctx, offsetof(WasmCtx, fnCanonTypes), kPtrSz, IT_W, false, false, TC_WASM_CTX);
+        Inst* actualTy = loadField(
+            f, cur, emit(f, cur, Op::Add, IT_W, canonTys, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, 2))), 0, 4,
+            IT_W, false, false, TC_WASM_CTX);
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Ne, IT_W, actualTy, cnst(f, cur, mod.canonType[typeIdx])),
+                     TRAP_INDIRECT_TYPE);
         Inst* jitFns = loadField(f, cur, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* fnPtr = loadField(
             f, cur, emit(f, cur, Op::Add, IT_W, jitFns, emit(f, cur, Op::Shl, IT_W, refIdx, cnst(f, cur, kPtrShift))),
@@ -2542,18 +2567,21 @@ struct WasmCompiler {
         emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, tlen, idx64), TRAP_OOB_TABLE);
         Inst* entries = loadField(f, cur, tvPtr, offsetof(TableView, entries), kPtrSz);
         Inst* entryPtr = emit(f, cur, Op::Add, IT_W, entries, emit(f, cur, Op::Shl, IT_W, idx64, cnst(f, cur, 5)));
-        storeField(f, cur, entryPtr, offsetof(TableEntry, rawRef), val.first, 8);
         if (tableElemTypes[tblIdx] == ValType::FuncRef) {
           Block* nullB = newBlk(f);
           Block* fnB = newBlk(f);
           Block* doneB = newBlk(f);
           Inst* isNull = emit(f, cur, Op::Eq, IT_W, val.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
           condBr(f, cur, isNull, nullB, fnB);
+          storeField(f, nullB, entryPtr, offsetof(TableEntry, rawRef), val.first, 8);
           storeField(f, nullB, entryPtr, offsetof(TableEntry, jitFn), cnst(f, nullB, 0), kPtrSz);
           storeField(f, nullB, entryPtr, offsetof(TableEntry, canonType), cnst(f, nullB, (i64)0xFFFFFFFFu), 4);
           storeField(f, nullB, entryPtr, offsetof(TableEntry, ownerCtx), cnst(f, nullB, 0), kPtrSz);
           br(f, nullB, doneB);
           Inst* fnIdxW = truncI64ToW(f, fnB, val.first);
+          Inst* nFuncs = loadField(f, fnB, ctx, offsetof(WasmCtx, numFuncs), 4, IT_W, false, false, TC_WASM_CTX);
+          emitCondTrap(f, fnB, ctx, emit(f, fnB, Op::LeU, IT_W, nFuncs, fnIdxW), TRAP_UNDEF_ELEM);
+          storeField(f, fnB, entryPtr, offsetof(TableEntry, rawRef), val.first, 8);
           Inst* jitFns = loadField(f, fnB, ctx, offsetof(WasmCtx, jitFns), kPtrSz, IT_W, false, false, TC_WASM_CTX);
           Inst* fnPtr = loadField(
               f, fnB, emit(f, fnB, Op::Add, IT_W, jitFns, emit(f, fnB, Op::Shl, IT_W, fnIdxW, cnst(f, fnB, kPtrShift))),
@@ -2568,6 +2596,8 @@ struct WasmCompiler {
           storeField(f, fnB, entryPtr, offsetof(TableEntry, ownerCtx), ctx, kPtrSz);
           br(f, fnB, doneB);
           cur = doneB;
+        } else {
+          storeField(f, cur, entryPtr, offsetof(TableEntry, rawRef), val.first, 8);
         }
         break;
       }
@@ -4990,16 +5020,19 @@ struct WasmCompiler {
           cr.readU32(u);
         } else if (op == 0x0E) {
           uint32_t cnt = 0, u = 0;
-          if (cr.readU32(cnt))
-            for (uint32_t k = 0; k <= cnt; k++)
-              cr.readU32(u);
+          if (cr.readU32(cnt) && cnt <= cr.n - cr.pos) {
+            for (uint32_t k = 0; k < cnt; k++)
+              if (!cr.readU32(u))
+                break;
+            cr.readU32(u);
+          }
         } else if (op == 0x11 || op == 0x13) {
           uint32_t u1 = 0, u2 = 0;
           cr.readU32(u1);
           cr.readU32(u2);
         } else if (op == 0x1C) {
           uint32_t cnt = 0;
-          if (cr.readU32(cnt))
+          if (cr.readU32(cnt) && cnt <= cr.n - cr.pos)
             for (uint32_t k = 0; k < cnt; k++) {
               uint8_t b = 0;
               if (cr.readByte(b) && (b == 0x63 || b == 0x64)) {

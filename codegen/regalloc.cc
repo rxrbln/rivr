@@ -1798,7 +1798,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   // the cheapest occupants of a register preserved across the calls. A call
   // that throws does not return to the reload after it: not into a landing pad.
   if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL || byMem)) {
-    if (f.level > 0 && !sp.temp[x] && !sc.intoPad[x] && callSites.n && callHit &&
+    if (f.level > 0 && !f.baseline && !sp.temp[x] && callSites.n && !sc.intoPad[x] && callHit &&
         (sc.remat[x] || c != RC_VEC || T.vecSpills())) {
       const Range* rp = ix.data();
       u32 rn = ix.n;

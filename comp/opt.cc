@@ -1185,13 +1185,11 @@ RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
             bool arith = anyNeg || anySigned;
             // Drop DbgValue users so -g never observes the shifted value or alters codegen.
             for (u32 q = i->users.n; q-- > 0;) {
+              if (q >= i->users.n)
+                continue;
               Inst* u = i->users[q];
-              if (u->op == Op::DbgValue && !u->dead) {
-                for (Inst* a : u->args)
-                  if (a != i)
-                    removeUser(a, u);
-                u->args.clear();
-              }
+              if (u->op == Op::DbgValue && !u->dead)
+                dropArgs(u);
             }
             i->op = arith ? Op::ShrA : Op::ShrL;
             setArg(i, 0, x);
