@@ -92,8 +92,9 @@ static inline T* asPtr(JSVal v) { return (T*)(uintptr_t)(v & PTR_MASK); }
 
 static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HAS_ACC = 16, OBJ_NATIVE = 32;
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
-static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288;
+static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
+static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
 static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072;
 static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_I32;
@@ -3330,6 +3331,11 @@ struct JSRuntime {
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;
   void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
+  // Called in every collection when all that is reachable is marked, and again until neither it nor a WeakMap marks
+  // more. It may ask isValMarked() and mark, and returns whether it marked something. hostMarked has the objects with
+  // OBJ_HOST that were scanned since it was last cleared; old ones that a minor collection does not scan are missing
+  bool (*hostMarkStep)(JSRuntime*, void*) = nullptr;
+  std::vector<JSObject*> hostMarked;
   void (*hostPostGcSweep)(JSRuntime*, void*) = nullptr;
   void (*hostUnhandledRejection)(JSRuntime*, JSObject*, JSVal, void*) = nullptr;
   void* hostMarkData = nullptr;
@@ -3596,6 +3602,8 @@ struct JSRuntime {
     }
   }
   [[gnu::noinline]] void markObjExtra(JSObject* o) {
+    if ((o->flags & OBJ_HOST) && hostMarkStep)
+      hostMarked.push_back(o);
     if (o->flags & OBJ_EXOTIC_PROTO) {
       auto it = exoticProtos.find(o);
       if (it != exoticProtos.end())
@@ -3761,7 +3769,7 @@ struct JSRuntime {
     std::vector<JSString*> strQ;
     objQ.reserve(512);
     arrQ.reserve(128);
-    constexpr u32 kSlowObjMask = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_DICT;
+    constexpr u32 kSlowObjMask = OBJ_MARK_EXTRA | OBJ_DICT;
     constexpr u32 kArrScanMask = ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO;
     auto markStrPar = [&](JSString* cs) {
       if (!(cs->flags & GC_PIN) && StrSlabPool::atomicTestAndSetMark(cs)) {
@@ -4225,7 +4233,7 @@ struct JSRuntime {
       for (JSObject* o : st.slowObjs) {
         if (o->flags & OBJ_DICT)
           markObjDict(o);
-        if (o->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO))
+        if (o->flags & OBJ_MARK_EXTRA)
           markObjExtra(o);
       }
       for (JSArray* a : st.slowArrs) {
@@ -4321,7 +4329,7 @@ struct JSRuntime {
             markObjDict(cur);
           }
         }
-        if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) != 0, 0))
+        if (__builtin_expect((fl & OBJ_MARK_EXTRA) != 0, 0))
           markObjExtra(cur);
       }
       if (qh > 0)
@@ -4368,7 +4376,7 @@ struct JSRuntime {
                     if (ObjSlabPool::testAndSetMark(ch)) {
                       gcMarkedLive++;
                       u32 cfl = ch->flags;
-                      if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) ||
+                      if ((cfl & (OBJ_HAS_HEAP | OBJ_MARK_EXTRA)) ||
                           (!(cfl & OBJ_DICT) && nnArr[ch->shapeId])) {
                         if (next)
                           gcMarkQ.push_back(next);
@@ -4411,7 +4419,7 @@ struct JSRuntime {
               markObjDict(cur);
             }
           }
-          if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) != 0, 0))
+          if (__builtin_expect((fl & OBJ_MARK_EXTRA) != 0, 0))
             markObjExtra(cur);
           if (!next && !gcMarkQ.empty())
             __builtin_prefetch(gcMarkQ.back(), 0, 1);
@@ -4446,7 +4454,7 @@ struct JSRuntime {
                 if (ObjSlabPool::testAndSetMark(ch)) {
                   gcMarkedLive++;
                   u32 cfl = ch->flags;
-                  if ((cfl & (OBJ_HAS_HEAP | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) ||
+                  if ((cfl & (OBJ_HAS_HEAP | OBJ_MARK_EXTRA)) ||
                       (!(cfl & OBJ_DICT) && nnArr[ch->shapeId])) {
                     gcMarkQ.push_back(ch);
                   } else if (JSObject* cpr = ch->proto; __builtin_expect(cpr && !(cpr->flags & GC_PIN) && ObjSlabPool::testAndSetMark(cpr), 0)) {
@@ -4857,7 +4865,7 @@ struct JSRuntime {
         markObjDict(cur);
       }
     }
-    if (__builtin_expect((fl & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) != 0, 0))
+    if (__builtin_expect((fl & OBJ_MARK_EXTRA) != 0, 0))
       markObjExtra(cur);
   }
   void scanOldArr(JSArray* a) {
@@ -5072,6 +5080,7 @@ struct JSRuntime {
       dirtyTAs.clear();
     }
 
+    hostMarked.clear();
     // Batch all remembered-card & root pushes before draining the mark stack once
     gcMarking = true;
     if (!isMajor) {
@@ -5089,8 +5098,8 @@ struct JSRuntime {
     gcMarking = false;
     drainMarkQ(!isMajor);
 
-    // Ephemeron fixed-point marking for live WeakMaps & private fields/accessors
-    if (!liveWeakMaps.empty() || !privFields.empty() || !privAcc.empty()) {
+    // Ephemeron fixed-point marking for live WeakMaps, private fields/accessors & objects of the host
+    if (!liveWeakMaps.empty() || !privFields.empty() || !privAcc.empty() || hostMarkStep) {
       for (bool chg = true; chg;) {
         chg = false;
         for (size_t wi = 0; wi < liveWeakMaps.size(); wi++) {
@@ -5128,6 +5137,12 @@ struct JSRuntime {
               }
             }
           }
+        }
+        if (hostMarkStep) {
+          gcMarking = true;
+          chg |= hostMarkStep(this, hostMarkData);
+          gcMarking = false;
+          drainMarkQ(!isMajor);
         }
       }
     }
@@ -76713,6 +76728,116 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// References that only the host knows: chains of a host edge, a property and a WeakMap entry in turn, a wide level that
+// is marked in parallel, and edges from old to young objects
+struct HostEdges {
+  std::unordered_map<JSObject*, JSObject*> to;
+  std::vector<JSObject*> gone;
+  size_t calls = 0;
+};
+[[gnu::noinline, gnu::cold]] static bool runHostMarkRegressions() {
+  JSRuntime rt(false);
+  HostEdges he;
+  rt.hostMarkData = &he;
+  rt.hostMarkStep = [](JSRuntime* r, void* data) {
+    auto* h = static_cast<HostEdges*>(data);
+    bool any = false;
+    auto follow = [&](JSObject* o) {
+      auto it = h->to.find(o);
+      if (it == h->to.end() || r->isValMarked(fromPtr(TAG_OBJ, it->second)))
+        return;
+      r->markObj(it->second);
+      any = true;
+    };
+    // the first call of a collection also has to look at old objects, they are marked and not scanned
+    if (!h->calls++)
+      for (const auto& e : h->to)
+        if (r->isValMarked(fromPtr(TAG_OBJ, e.first)))
+          follow(e.first);
+    for (JSObject* o : r->hostMarked)
+      follow(o);
+    r->hostMarked.clear();
+    return any;
+  };
+  rt.hostPostGcSweep = [](JSRuntime* r, void* data) {
+    auto* h = static_cast<HostEdges*>(data);
+    for (auto it = h->to.begin(); it != h->to.end();) {
+      if (!r->isValMarked(fromPtr(TAG_OBJ, it->first))) {
+        h->gone.push_back(it->first);
+        it = h->to.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  };
+  bool ok = evalRegression(rt, R"JS(
+    var wm = new WeakMap(), live, dead, old, all, wide;
+    function chain(n) {
+      const a = [];
+      for (let i = 0; i < n; i++) a.push({ id: i });
+      for (let i = 0; i + 1 < n; i++) if (i % 3 === 1) a[i].next = a[i + 1]; else if (i % 3 === 2) wm.set(a[i], a[i + 1]);
+      return a;
+    }
+    function level(n) { const a = []; for (let i = 0; i < n; i++) a.push({ id: i }); return a; })JS", false);
+  auto global = [&](const char* name) -> JSVal& { return *rt.globalSlotAddr(rt.internGlobal(name)); };
+  // Host edges of the objects in the array `all`: from every step-th one to its successor
+  auto link = [&](u32 step) {
+    JSArray* a = asPtr<JSArray>(global("all"));
+    std::vector<JSObject*> objs;
+    for (u32 i = 0; i < a->len; i++)
+      objs.push_back(asPtr<JSObject>(a->data[i]));
+    for (u32 i = 0; i + 1 < a->len; i += step) {
+      objs[i]->flags |= OBJ_HOST;
+      he.to[objs[i]] = objs[i + 1];
+    }
+    return objs;
+  };
+  auto check = [&](const char* what, const std::vector<JSObject*>& objs, bool major) {
+    u32 minors = rt.gcMinorRuns;
+    he.calls = 0;
+    rt.collectGC(major);
+    size_t bad = major ? 0 : (size_t)(rt.gcMinorRuns != minors + 1);
+    for (size_t i = 0; i < objs.size(); i++)
+      bad += !rt.isValMarked(fromPtr(TAG_OBJ, objs[i])) || rt.getProp(fromPtr(TAG_OBJ, objs[i]), rt.internProp("id")) != fromNum((double)i);
+    if (bad) {
+      fprintf(stderr, "FAIL host references: %s, %zu of %zu objects lost\n", what, bad, objs.size());
+      ok = false;
+    }
+  };
+  ok &= evalRegression(rt, "all = chain(301); live = all[0];", false);
+  std::vector<JSObject*> live = link(3);
+  ok &= evalRegression(rt, "all = chain(301);", false);
+  std::vector<JSObject*> dead = link(3);
+  ok &= evalRegression(rt, "all = null;", false);
+  size_t deadEdges = he.to.size() / 2;
+  check("major", live, true);
+  if (he.gone.size() != deadEdges || he.to.size() != deadEdges) {
+    fprintf(stderr, "FAIL host references: %zu of %zu unreachable objects collected\n", he.gone.size(), deadEdges);
+    ok = false;
+  }
+  // The chain is old now, its last object leads to a young one
+  ok &= evalRegression(rt, "all = chain(31);", false);
+  std::vector<JSObject*> young = link(3);
+  live.back()->flags |= OBJ_HOST;
+  he.to[live.back()] = young[0];
+  ok &= evalRegression(rt, "all = null;", false);
+  check("minor", young, false);
+  check("minor, old chain", live, false);
+  check("major after minor", young, true);
+  ok &= evalRegression(rt, "all = level(120000); wide = all.filter((o, i) => i % 2 === 0);", false);
+  std::vector<JSObject*> wide = link(2);
+  ok &= evalRegression(rt, "all = null;", false);
+  check("parallel", wide, true);
+  ok &= evalRegression(rt, "live = wide = null;", false);
+  he.calls = 0;
+  rt.collectGC(true);
+  if (!he.to.empty()) {
+    fprintf(stderr, "FAIL host references: %zu objects not collected\n", he.to.size());
+    ok = false;
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runMicrotaskTimeoutRegressions(bool verifyIr) {
   volatile bool ok = true;
   {
@@ -79378,6 +79503,9 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 25. Pure-method deopt & CL_STACK escape safety
     if (!runScriptRegressions("jit safety", {kJitSafetyScript}, verifyIr))
+      ok = false;
+    // 26. References of the host
+    if (!runHostMarkRegressions())
       ok = false;
     if (ok)
       printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads/with closures/numbers/jit safety): OK\n");
