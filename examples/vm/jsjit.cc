@@ -25048,6 +25048,30 @@ static bool inheritsIterProto(JSRuntime* rt, JSVal v) {
   }
   return false;
 }
+// Iterator.prototype[Symbol.toStringTag]: scripts older than Iterator give objects that inherit from it a tag by assignment
+static JSVal natIterTagGet(JSRuntime* rt, JSVal, const JSVal*, u32) { return fromPtr(TAG_STR, rt->newString("Iterator")); }
+static JSVal natIterTagSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  const JSVal v = n > 0 ? a[0] : JS_UNDEF, key = rt->propKeyToVal(rt->propSymToStringTag);
+  if (!isObjectLike(th))
+    rt->throwTypeError("set Iterator.prototype[Symbol.toStringTag] called on non-object");
+  if (th == fromPtr(TAG_OBJ, rt->iterProto))
+    rt->throwTypeError("Cannot assign to read only property 'Symbol(Symbol.toStringTag)' of Iterator.prototype");
+  if (hasOwnVal(rt, th, key)) {
+    rt->setProp(th, rt->propSymToStringTag, v, nullptr, true);
+    return JS_UNDEF;
+  }
+  JSVal roots[5] = {th, key, JS_UNDEF, v, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  JSObject* d = rt->newObject(0, rt->objProto);
+  roots[2] = fromPtr(TAG_OBJ, d);
+  rt->setObjProp(d, rt->propValue, v);
+  for (const char* attr : {"writable", "enumerable", "configurable"})
+    rt->setObjProp(d, rt->internProp(attr), JS_TRUE);
+  natObjectDefineProperty(rt, JS_UNDEF, roots, 3);
+  rt->gcTop = gf.prev;
+  return JS_UNDEF;
+}
 static JSVal natIteratorCtor(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_FUNC) || asPtr<JSClosure>(th) == rt->iteratorCtor)
     rt->throwTypeError("Abstract class Iterator cannot be directly constructed");
@@ -30757,7 +30781,13 @@ void JSRuntime::initBuiltins() {
   iterProto->flags |= OBJ_HAS_META;
   ObjSlabPool::markSlow(iterProto);
   propMeta[iterProto][propSymIterator] = PropMeta{true, false, true};
-  setBuiltinProp(iterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator", true)));
+  for (const bool isSet : {false, true}) {
+    JSClosure* cl = newClosure(nullptr, isSet ? natIterTagSet : natIterTagGet);
+    cl->nativeName = isSet ? "set [Symbol.toStringTag]" : "get [Symbol.toStringTag]";
+    cl->nativeLen = isSet;
+    defineAccessor(iterProto, propSymToStringTag, fromPtr(TAG_FUNC, cl), isSet);
+  }
+  propMeta[iterProto][propSymToStringTag] = PropMeta{false, false, true};
   iterHelperProto = newBuiltinObj(iterProto);
   setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", true)));
   arrIterProto = newBuiltinObj(iterProto);
@@ -76997,6 +77027,18 @@ for (const b of bodies) for (const form of forms) for (const kinds of [1, 3]) fo
   const i = l.findIndex(x => !Object.is(x, want)); if (i >= 0) bad.push(form(b) + " " + kinds + "(" + arg + ") call " + i + ": " + String(l[i]) + " want " + String(want));
 }
 )JS";
+// Objects that inherit from Iterator.prototype get a tag by assignment
+static const char* const kIterTagScript = R"JS(
+  var bad = '';
+  // As the regenerator runtime does it
+  (function () {
+    'use strict';
+    const tag = Symbol.toStringTag, I = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())), g = Object.create(I);
+    g[tag] = 'a'; g[tag] = 'Generator'; const d = Object.getOwnPropertyDescriptor(g, tag);
+    if (String(g) !== '[object Generator]' || !d.writable || !d.enumerable || !d.configurable || I[tag] !== 'Iterator') bad += 'tag for an heir of Iterator;';
+    for (const o of [I, Object.freeze(Object.create(I))]) try { o[tag] = 'x'; bad += 'tag that is read-only;'; } catch (e) { if (e.name !== 'TypeError') bad += e; }
+  })();
+)JS";
 
 // Code that relies on something (W) is reached in several ways (E) from a compiled function f, then another script changes it
 static const char* const kCodeDepScript = R"JS(
@@ -81436,6 +81478,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
+        !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
         !runDeoptRegressions(verifyIr))
