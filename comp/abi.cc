@@ -302,7 +302,7 @@ struct Abi {
       return;
     }
     for (u32 e = 0; e < words(a.size); e++) {
-      bool any = false, intg = false;
+      bool any = false, intg = M.softFloat;
       u32 bytes = 0, first = ~0u;
       for (const AbiLeaf& l : a.leaves) {
         if (l.kind == AK_VEC && l.off < 8 * e + 8 && l.off + l.size > 8 * e) {
@@ -1112,6 +1112,9 @@ struct Abi {
   }
   // the next register of a class, else a stack word
   RIVR_NOINLINE void place(bool fp) {
+    // Choose the integer register number before softFloatSigs lowers the type.
+    if (M.cc == CC_SYSV_X64 && M.softFloat)
+      fp = false;
     // Microsoft x64: an argument's position selects the register of either class
     if (M.cc == CC_MS_X64) {
       if (g < ngpr())
@@ -1663,6 +1666,9 @@ struct Abi {
     const bool slots = cc.sk == SK_ELFV2 || cc.sk == SK_DW_ABOVE || cc.sk == SK_DW_HOME;
     sig.ngr = (u8)std::min(slots ? dw : g, 255u);
     sig.nfr = M.cc == CC_ALPHA ? sig.ngr : (u8)fr;
+    // With no SSE there is no XMM save area to populate or read from va_list.
+    if (M.cc == CC_SYSV_X64 && M.softFloat)
+      sig.nfr = vaX64.regs[1].n;
     const VaDesc* va = vaDesc(M.cc, false);
     const bool array = va && !va->slot && (cc.sk != SK_ST || g < va->regs[0].n);
     sig.vaOff = array ? va->regs[0].off + va->regs[0].step * ((i32)(slots ? dw : g) - (va->regs[0].step < 0)) : (i32)st + (M.cc == CC_PPC32 ? 8 : 0);

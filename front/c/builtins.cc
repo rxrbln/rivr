@@ -64,6 +64,9 @@ static const CBuiltin builtins[] = {
     {"shuffle", BK_VEC, CParser::VEC_SHUFFLE},
     {"shufflevector", BK_VEC, CParser::VEC_SHUFFLE_LIST},
     {"convertvector", BK_VEC, CParser::VEC_CONVERT},
+    {"ia32_minps", BK_VEC, CParser::VEC_MINPS},
+    {"ia32_maxps", BK_VEC, CParser::VEC_MAXPS},
+    {"ia32_movmskps", BK_VEC, CParser::VEC_MOVMSKPS},
     {"machine_vector", BK_VEC, CParser::VEC_MACHINE},
     {"ia32_crc32qi", BK_CRC, 8},
     {"ia32_crc32hi", BK_CRC, 16},
@@ -597,7 +600,11 @@ Expr* CParser::vaArg(Expr* ap, Type* ty, const Loc& l) {
   }
   u32 n[2] = {};  // integer and float registers
   // the upper half of a long double is in the register of the lower
-  auto inFloat = [&](u32 j) { return locs.n ? locs[j].fp : isFloatTy(part.pieces[j].ty); };
+  auto inFloat = [&](u32 j) {
+    if (T.cc == CC_SYSV_X64 && T.softFloat)
+      return false;
+    return locs.n ? locs[j].fp : isFloatTy(part.pieces[j].ty);
+  };
   auto upper = [&](u32 j) { return locs.n && locs[j].high; };
   for (u32 j = 0; j < part.pieces.n; j++)
     n[inFloat(j)] += !upper(j);

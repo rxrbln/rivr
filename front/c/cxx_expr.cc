@@ -818,6 +818,13 @@ Expr* CParser::unaryExpr() {
         Ent* fe = cxxLookupInScope(qsc, fnm, false);
         if (Vec<CxxFunc*> fns; fe && fe->k == Ent::Overload)
           cxxCollectMethods(qsc->cls, fnm, fns);
+        if (fe && fe->ftmpls && k(nextOff + 1) == T_LT) {
+          Expr* e = castExpr();
+          if (isFnName(e) && e->fn)
+            if (auto* f = namedFns.find(e->fn->name); f && f->member == MK_METHOD)
+              return cxxMemberFnPtr(f, l);
+          return e;
+        }
         if (fe && fe->overloads && fe->overloads->n == 1 && !fe->ftmpls && (*fe->overloads)[0]->member == MK_METHOD) {
           Expr* e = castExpr();
           return isFnName(e) ? cxxMemberFnPtr((*fe->overloads)[0], l) : e;
@@ -2590,19 +2597,19 @@ Expr* CParser::primary() {
     e->args = A.slice(args);
     return e;
   }
-  if (s == "__builtin_return_address" && k(1) == T_LPAREN) {
+  if ((s == "__builtin_return_address" || s == "__builtin_frame_address") && k(1) == T_LPAREN) {
     at += 2;
     const i64 level = constInt("a level");
     expect(T_RPAREN);
     if (level < 0)
-      cError(l, "negative level for '__builtin_return_address'");
+      cError(l, "negative level for '%s'", s.data());
     if (T.cc == CC_BPF)
       cError(l, "a program for target '%s' cannot read its return address", T.name);
     // of the callers' frames nothing is known
     Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
     if (level)
       return cast(num(0, tuintptr(), l), e->ty);
-    e->builtin = BI_RETURN_ADDRESS;
+    e->builtin = s == "__builtin_frame_address" ? BI_FRAME_POINTER : BI_RETURN_ADDRESS;
     return e;
   }
   if (s == "__builtin_unreachable") {
@@ -3528,11 +3535,21 @@ Ent* CParser::cxxFnsIn(CxxScope* sc, Ent* e) const {
 void CParser::cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const {
   auto add = [&](const Ent* e, bool) { addFns(e, cands, tmpls); };
   const u32 gen = ++scopeVisitGen;
-  for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;)
-    cxxEachNs(blockUsedNs[i].second, name, true, gen, add);
-  for (CxxScope* sc = curNs; sc; sc = sc->parent)
-    if (cxxEachNs(sc, name, true, gen, add))
+  // A block using-directive contributes at the nearest namespace
+  // enclosing both the directive and the nominated namespace.
+  for (CxxScope* sc = curNs; sc; sc = sc->parent) {
+    bool found = cxxEachNs(sc, name, true, gen, add);
+    for (u32 i = blockUsedNs.n; i-- > 0 && blockUsedNs[i].second;) {
+      CxxScope* ns = blockUsedNs[i].second;
+      CxxScope* parent = ns;
+      while (parent && parent != sc)
+        parent = parent->parent;
+      if (parent)
+        found |= cxxEachNs(ns, name, true, gen, add);
+    }
+    if (found)
       return;
+  }
 }
 
 // the functions of the namespaces associated with types ([basic.lookup.argdep])

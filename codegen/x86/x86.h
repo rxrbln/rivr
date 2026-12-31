@@ -262,6 +262,7 @@ struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }
   bool m32 = false;   // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
   bool krnl = false;  // krnl microkernel: int $0x80 IoRing ABI, baseAddr 0x1000000000
+  bool noRedZone = false, noStackProbe = false, localExecTLS = false;
   u8 flagsCache[OP_COUNT] = {};
   void initFlagsCache();
   explicit X86(bool i386 = false, bool macos = false, bool krnl = false, bool windows = false, bool ilp32 = false,

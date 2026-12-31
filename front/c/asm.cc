@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "asm_text.h"
+#include "comp/compile.h"
 #include "codegen/arm/arm.h"
 #include "codegen/x86/x86.h"
 
@@ -94,7 +95,17 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     return p;
   };
 
+  static const char* const conds[][3] = {{"o"}, {"no"}, {"b", "c", "nae"}, {"ae", "nb", "nc"}, {"e", "z"}, {"ne", "nz"}, {"be", "na"}, {"a", "nbe"}, {"s"}, {"ns"}, {"p", "pe"}, {"np", "po"}, {"l", "nge"}, {"ge", "nl"}, {"le", "ng"}, {"g", "nle"}};
+  auto cond = [&](std::string_view n) -> u32 {
+    for (u32 cc = 0; cc < countof(conds); cc++)
+      for (const char* c : conds[cc])
+        if (c && n == c)
+          return cc;
+    return countof(conds);
+  };
+
   struct ParsedOp {
+    u32 flag = countof(conds);
     Sym symName = 0;
     std::string_view constr;
     Loc loc;
@@ -354,6 +365,11 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     }
     if (cs.empty())
       cError(op.loc, "empty inline assembly constraint");
+    if (isX86 && op.isOut && op.constr.substr(0, 4) == "=@cc" && isInt(op.e->ty->plain())) {
+      op.flag = cond(op.constr.substr(4));
+      if (op.flag < countof(conds))
+        cs = "q";
+    }
     if (cs[0] == '@')
       cError(op.loc, "unsupported inline assembly constraint '%.*s'", (int)op.constr.size(), op.constr.data());
     if (!op.isOut && ((cs[0] >= '0' && cs[0] <= '9') || cs[0] == '[')) {
@@ -371,6 +387,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       }
       if (ti >= nOuts)
         cError(op.loc, "tied operand '%.*s' is no output", (int)op.constr.size(), op.constr.data());
+      if (ops[ti].flag < countof(conds))
+        cError(op.loc, "cannot tie input operand to a condition code");
       if (ops[ti].isMem || ops[ti].isImm)
         cError(op.loc, "cannot tie input operand to memory or immediate output %u", ti);
       if (ops[ti].hasTie || ops[ti].isRW)
@@ -627,6 +645,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     }
     if (oi >= ops.n)
       bad("invalid operand reference", s);
+    if (ops[oi].flag < countof(conds))
+      bad("a condition code cannot appear as an operand", s);
     return ops[oi];
   };
   std::string_view pct = basic ? "%" : "%%";
@@ -938,6 +958,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
 
   // at file scope: the names of .globl
   Vec<Sym> globls;
+  Vec<Label> dataLabels;
+  Vec<u8> data;
+  bool rodata = false;
+  Vec<bool> sections;
   auto symbolName = [&](std::string_view s) -> Sym {
     if (std::string_view pre = T.symPrefix; pre.size() && s.substr(0, pre.size()) == pre)
       s.remove_prefix(pre.size());
@@ -960,8 +984,15 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         line = line.substr(0, c);
     line = trim(line);
     for (size_t c; (c = line.find(':')) != std::string_view::npos && isName(line.substr(0, c)); line = trim(line.substr(c + 1)))
-      locals.push(Label{line.substr(0, c), code.n});
+      (rodata ? dataLabels : locals).push(Label{line.substr(0, c), rodata ? data.n : code.n});
     lock = isX86 && line.substr(0, 4) == "lock" && (line.size() == 4 || line[4] == ' ' || line[4] == '\t');
+    if (isX86 && line.size() > 4 && line.substr(0, 3) == "rep" && (line[3] == ' ' || line[3] == '\t')) {
+      line = trim(line.substr(4));
+      auto op = line.substr(0, line.size() - 1);
+      if (op != "movs" && op != "stos" && op != "lods" && op != "outs" && op != "ins")
+        bad("invalid repeat prefix", line);
+      emitB(0xf3);
+    }
     if (lock)
       line = trim(line.substr(4));
     if (lock && line.empty())
@@ -1000,7 +1031,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
           u8 b[8];
           setN(b, (u64)text.constant(s), n, T.bigEndian);
           for (u32 j = 0; j < n; j++)
-            emitB(b[j]);
+            if (rodata)
+              data.push(b[j]);
+            else
+              emitB(b[j]);
         }
         dataLine = true;
       }
@@ -1020,7 +1054,37 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         pos = std::min(tmpl.find_first_of(";\n", end), tmpl.size());
         continue;
       }
-      if (mn == ".text" || mn == ".type" || mn == ".size" || mn == ".align" || mn == ".cfi_startproc" || mn == ".cfi_endproc")
+      if ((mn == ".pushsection" || mn == ".section") && na && (argStrs[0] == ".text" || argStrs[0] == ".rodata")) {
+        if (mn == ".pushsection")
+          sections.push(rodata);
+        rodata = argStrs[0] == ".rodata";
+        continue;
+      }
+      if (mn == ".popsection") {
+        if (!sections.n)
+          bad("'.popsection' without '.pushsection'", line);
+        rodata = sections.back();
+        sections.pop();
+        continue;
+      }
+      if (mn == ".text") {
+        rodata = false;
+        continue;
+      }
+      if (mn == ".incbin" && na == 1 && rest.size() > 2 && rest.front() == '"' && rest.back() == '"') {
+        u32 len;
+        char* buf = readFile(S(strtab.intern(rest.substr(1, rest.size() - 2))), len);
+        for (u32 j = 0; j < len; j++)
+          if (rodata)
+            data.push((u8)buf[j]);
+          else
+            emitB((u8)buf[j]);
+        free(buf);
+        continue;
+      }
+      if (rodata)
+        bad("unsupported directive in .rodata", line);
+      if (mn == ".type" || mn == ".size" || mn == ".align" || mn == ".cfi_startproc" || mn == ".cfi_endproc")
         continue;
     }
 
@@ -1040,7 +1104,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         const char* mn;
         u32 opc;
         u8 n, mode;  // mode: 0 both, 1 only 64-bit, 2 only 32-bit
-      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"pushf", 0x9C, 1, 0}, {"pushfq", 0x9C, 1, 1}, {"pushfl", 0x9C, 1, 2}, {"popf", 0x9D, 1, 0}, {"popfq", 0x9D, 1, 1}, {"popfl", 0x9D, 1, 2}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
+      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"pushf", 0x9C, 1, 0}, {"pushfq", 0x9C, 1, 1}, {"pushfl", 0x9C, 1, 2}, {"popf", 0x9D, 1, 0}, {"popfq", 0x9D, 1, 1}, {"popfl", 0x9D, 1, 2}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}, {"movsb", 0xa4, 1, 0}, {"movsw", 0x66a5, 2, 0}, {"movsl", 0xa5, 1, 0}, {"movsq", 0x48a5, 2, 1}, {"stosb", 0xaa, 1, 0}, {"stosw", 0x66ab, 2, 0}, {"stosl", 0xab, 1, 0}, {"stosq", 0x48ab, 2, 1}, {"lodsb", 0xac, 1, 0}, {"lodsw", 0x66ad, 2, 0}, {"lodsl", 0xad, 1, 0}, {"lodsq", 0x48ad, 2, 1}, {"rdmsr", 0x0f32, 2, 0}, {"wrmsr", 0x0f30, 2, 0}, {"wbinvd", 0x0f09, 2, 0}, {"clts", 0x0f06, 2, 0}, {"xsetbv", 0x0f01d1, 3, 0}, {"fninit", 0xdbe3, 2, 0}, {"swapgs", 0x0f01f8, 3, 1}, {"monitor", 0x0f01c8, 3, 0}, {"mwait", 0x0f01c9, 3, 0}, {"vmxoff", 0x0f01c4, 3, 0}, {"stgi", 0x0f01dc, 3, 0}, {"clgi", 0x0f01dd, 3, 0}};
       bool done = false;
       for (const auto& p : plain)
         if (mn == p.mn && !na && !lock && p.mode != (isX64 ? 2 : 1)) {
@@ -1051,14 +1115,100 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         }
       if (done)
         continue;
-      static const char* const conds[][3] = {{"o"}, {"no"}, {"b", "c", "nae"}, {"ae", "nb", "nc"}, {"e", "z"}, {"ne", "nz"}, {"be", "na"}, {"a", "nbe"}, {"s"}, {"ns"}, {"p", "pe"}, {"np", "po"}, {"l", "nge"}, {"ge", "nl"}, {"le", "ng"}, {"g", "nle"}};
-      auto cond = [&](std::string_view n) -> u32 {
-        for (u32 cc = 0; cc < countof(conds); cc++)
-          for (const char* c : conds[cc])
-            if (c && n == c)
-              return cc;
-        return countof(conds);
-      };
+      if (!lock && na == 1) {
+        if (mn == "int") {
+          XOp op = xOp(argStrs[0]);
+          if (op.k != XOp::Imm || op.imm < 0 || op.imm > 255)
+            bad("expected an interrupt vector", line);
+          emitB(0xcd);
+          emitB((u8)op.imm);
+          continue;
+        }
+        if (mn == "rdrand" || mn == "rdseed" || mn == "ltr" || mn == "str" || mn == "lldt" || mn == "sldt") {
+          XOp op = xOp(argStrs[0]);
+          bool rand = mn == "rdrand" || mn == "rdseed";
+          if (op.k != XOp::Reg || op.width < 2 || (!rand && op.width != 2))
+            bad("unsupported operands", line);
+          u32 ext = rand ? (mn == "rdrand" ? 6 : 7) : mn == "ltr" ? 3
+                                                  : mn == "lldt"  ? 2
+                                                  : mn == "str"   ? 1
+                                                                  : 0;
+          xEnc(rand ? op.width : ext < 2 ? 2
+                                         : 4,
+               0, rand ? 0x0fc7 : 0x0f00, nullptr, ext, op, false, 0, 0);
+          continue;
+        }
+        if (isX64 && (mn == "rdfsbase" || mn == "rdgsbase" || mn == "wrfsbase" || mn == "wrgsbase")) {
+          XOp op = xOp(argStrs[0]);
+          if (op.k != XOp::Reg || op.width < 4)
+            bad("unsupported operands", line);
+          xEnc(op.width, 0xf3, 0x0fae, nullptr, (mn[0] == 'w' ? 2 : 0) + (mn[2] == 'g'), op, false, 0, 0);
+          continue;
+        }
+        if (mn == "vmload" || mn == "vmsave" || mn == "vmrun") {
+          XOp op = xOp(argStrs[0]);
+          if (op.k != XOp::Reg || op.reg != 0 || op.width != (isX64 ? 8 : 4))
+            bad("unsupported operands", line);
+          emitB(0x0f);
+          emitB(1);
+          emitB(mn == "vmload" ? 0xda : mn == "vmsave" ? 0xdb
+                                                       : 0xd8);
+          continue;
+        }
+        if ((mn == "call" || mn == "callq" || mn == "jmp" || mn == "jmpq") && argStrs[0].size() > 1 && argStrs[0][0] == '*') {
+          XOp op = xOp(argStrs[0].substr(1));
+          if ((!isX64 && mn.back() == 'q') || (op.k != XOp::Mem && !(op.k == XOp::Reg && op.width == (isX64 ? 8 : 4))))
+            bad("unsupported operands", line);
+          xEnc(4, 0, 0xff, nullptr, mn[0] == 'j' ? 4 : 2, op, false, 0, 0);
+          continue;
+        }
+      }
+      if (!lock && na == 2 && (mn == "invept" || mn == "invvpid" || mn == "invpcid" || mn == "vmread" || mn == "vmwrite")) {
+        bool inv = mn[0] == 'i', read = mn == "vmread";
+        XOp field = xOp(argStrs[!read]), value = xOp(argStrs[read]);
+        if (field.k != XOp::Reg || field.width != (isX64 ? 8 : 4) || !(value.k == XOp::Mem || (!inv && value.k == XOp::Reg && value.width == field.width)))
+          bad("unsupported operands", line);
+        u32 opcode = inv    ? (mn == "invept" ? 0x0f3880 : mn == "invvpid" ? 0x0f3881
+                                                                           : 0x0f3882)
+                     : read ? 0x0f78
+                            : 0x0f79;
+        xEnc(4, inv ? 0x66 : 0, opcode, &field, 0, value, false, 0, 0);
+        continue;
+      }
+      if (!lock && na == 2 && (mn == "mov" || mn == "movq" || mn == "movl" || mn == "movw")) {
+        for (u32 i = 0; i < 2; i++) {
+          auto name = argStrs[i];
+          if (name.substr(0, pct.size()) != pct)
+            continue;
+          name.remove_prefix(pct.size());
+          if (name.size() == 3 && (name[0] == 'c' || name[0] == 'd') && name[1] == 'r' && name[2] >= '0' && name[2] <= '8') {
+            XOp reg = xOp(argStrs[1 - i]);
+            if (reg.k != XOp::Reg || reg.width != (isX64 ? 8 : 4) || (mn != "mov" && mn != (isX64 ? "movq" : "movl")) || (name[2] == '8' && (!isX64 || name[0] == 'd')))
+              bad("unsupported operands", line);
+            xEnc(4, 0, 0x0f20 + (name[0] == 'd') + 2 * i, nullptr, name[2] - '0', reg, false, 0, 0);
+            done = true;
+            break;
+          }
+          if (name.size() > 3 && (name.substr(0, 3) == "gs:" || name.substr(0, 3) == "fs:")) {
+            emitB(name[0] == 'g' ? 0x65 : 0x64);
+            argStrs[i] = name.substr(3);
+            break;
+          }
+          static const char* const segments[] = {"es", "cs", "ss", "ds", "fs", "gs"};
+          for (u32 k = 0; k < countof(segments); k++)
+            if (name == segments[k]) {
+              XOp reg = xOp(argStrs[1 - i]);
+              if (reg.k != XOp::Reg || reg.width < 2 || (i && k == 1))
+                bad("unsupported operands", line);
+              xEnc(i ? 4 : reg.width, 0, i ? 0x8e : 0x8c, nullptr, k, reg, false, 0, 0);
+              done = true;
+            }
+          if (done)
+            break;
+        }
+        if (done)
+          continue;
+      }
       if (u32 cc = countof(conds); mn.substr(0, 3) == "set" && na == 1 && !lock && (cc = cond(mn.substr(3))) < countof(conds)) {
         XOp o = xOp(argStrs[0]);
         if (o.k == XOp::Mem || (o.k == XOp::Reg && o.width == 1)) {
@@ -1092,13 +1242,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       static const struct {
         const char* mn;
         u32 opc, ext;
-      } prefetches[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}, {"ldmxcsr", 0x0FAE, 2}, {"stmxcsr", 0x0FAE, 3}, {"clflush", 0x0FAE, 7}};
-      for (const auto& p : prefetches)
+        u8 prefix = 0, width = 4;
+      } memOps[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}, {"ldmxcsr", 0x0FAE, 2}, {"stmxcsr", 0x0FAE, 3}, {"clflush", 0x0FAE, 7}, {"fnstcw", 0xd9, 7}, {"fldcw", 0xd9, 5}, {"fnstsw", 0xdd, 7}, {"fnstenv", 0xd9, 6}, {"fldenv", 0xd9, 4}, {"lgdt", 0x0f01, 2}, {"lidt", 0x0f01, 3}, {"sgdt", 0x0f01, 0}, {"sidt", 0x0f01, 1}, {"invlpg", 0x0f01, 7}, {"vmxon", 0x0fc7, 6, 0xf3}, {"vmclear", 0x0fc7, 6, 0x66}, {"vmptrld", 0x0fc7, 6}, {"xsaveopt64", 0x0fae, 6, 0, 8}, {"xsave64", 0x0fae, 4, 0, 8}, {"xrstor64", 0x0fae, 5, 0, 8}, {"fxsave64", 0x0fae, 0, 0, 8}, {"fxrstor64", 0x0fae, 1, 0, 8}};
+      for (const auto& p : memOps)
         if (mn == p.mn && na == 1 && !lock) {
           XOp o = xOp(argStrs[0]);
-          if (o.k != XOp::Mem)
+          if (o.k != XOp::Mem || (p.width == 8 && !isX64))
             bad("unsupported operands", line);
-          xEnc(4, 0, p.opc, nullptr, p.ext, o, false, 0, 0);
+          xEnc(p.width, p.prefix, p.opc, nullptr, p.ext, o, false, 0, 0);
           done = true;
         }
       if (done)
@@ -1322,6 +1473,19 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     bad("unsupported instruction", line);
   }
 
+  // SETcc and MOVZX preserve flags, including for multiple flag outputs.
+  for (const ParsedOp& op : ops)
+    if (op.flag < countof(conds)) {
+      XOp dst;
+      dst.k = XOp::Reg;
+      dst.reg = op.phys;
+      dst.rex8 = op.phys >= 4;
+      lock = false;
+      xEnc(1, 0, 0x0f90 + op.flag, nullptr, 0, dst, false, 0, 0);
+      if (op.e->ty->size() > 1)
+        xEnc(4, 0, 0x0fb6, &dst, 0, dst, false, 0, 0);
+    }
+
   // the labels jumped to set a number, 0 at the template's end, by which the
   // statements after the asm go on
   Var* sel = nullptr;
@@ -1424,6 +1588,21 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       code[j.at + k].val |= (u8)(v >> 8 * (big ? n - 1 - k : k));
   }
   if (!out) {
+    if (sections.n)
+      cError(l, "'.pushsection' without '.popsection'");
+    if (data.n && (!dataLabels.n || dataLabels[0].at))
+      cError(l, "expected a label before data in '.rodata'");
+    for (u32 j = 0; j < dataLabels.n; j++) {
+      const Label& d = dataLabels[j];
+      u32 end = j + 1 < dataLabels.n ? dataLabels[j + 1].at : data.n;
+      if (end == d.at)
+        cError(l, "empty data in '.rodata'");
+      Sym bytes = strtab.intern(std::string_view((const char*)data.p + d.at, end - d.at));
+      AsmData a{symbolName(d.name), bytes, l, false};
+      for (Sym g : globls)
+        a.global |= g == a.name;
+      asmData.push(a);
+    }
     if (!code.n)
       return;
     Vec<u8> bytes;
@@ -1465,11 +1644,37 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   }
 }
 
-// the functions of the asm at a file's scope, declared by the file or not
+// Bind file-scope assembly after all the declarations in its file.
 void CParser::bindAsmFuncs() {
+  for (const AsmData& a : asmData) {
+    Extern* x = ext(a.name);
+    if (isDefined(x) || x->fn)
+      cError(a.loc, "redefinition of '%s'", S(a.name));
+    if (x->var && x->var->ty->size() && x->var->ty->size() != strtab.len(a.bytes))
+      cError(a.loc, "size of '%s' disagrees with assembly definition", S(a.name));
+    Type* t = types.array(types.tu8, strtab.len(a.bytes));
+    Var* v = x->var ? x->var : newVar(a.name, t, a.loc);
+    v->ty = t;
+    v->mut = false;
+    v->global = true;
+    v->pub = a.global;
+    v->section = strtab.intern(".rodata");
+    x->var = v;
+    x->defined = true;
+    Expr* e = mk(EK::Str, t, a.loc);
+    e->sym = a.bytes;
+    Vec<Expr*> bytes;
+    bytes.push(e);
+    Expr* init = mk(EK::ArrayLit, t, a.loc);
+    init->args = A.slice(bytes);
+    addGlobal(v, init);
+  }
+  asmData.clear();
   for (const AsmFunc& a : asmFuncs) {
     Extern* x = ext(a.name);
-    if (isDefined(x) || x->var)
+    if (!x->fn && cxx)
+      x->fn = internalFns.find(a.name);
+    if (isDefined(x) || (x->fn && x->fn->checked) || (x->var && x->var->ty->kind != Type::Array))
       cError(a.loc, "redefinition of '%s'", S(a.name));
     if (!x->fn) {
       x->fn = A.make<Func>();
@@ -1480,6 +1685,9 @@ void CParser::bindAsmFuncs() {
       x->fn->ret = types.tvoid;
     }
     Func* f = x->fn;
+    // An instruction label can be declared as an array to name its address.
+    if (x->var)
+      x->var->asmLabel = f;
     f->loc = a.loc;
     f->pub = a.global;
     f->text = (i32)a.text;
