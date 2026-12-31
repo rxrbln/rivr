@@ -66782,7 +66782,8 @@ struct JitLower {
                         (cb.op == BcOp::UnOp && (cb.imm == U_NEG || isUnPos(cb.imm) || cb.imm == U_BNOT)) ||
                         cb.op == BcOp::Math || cb.op == BcOp::Switch ||
                         (cb.op == BcOp::StoreLocal && (numLoc[cb.imm] || intLoc[cb.imm] == IL_EXACT)))
-                      retOwnNumF64 = true;
+                      // Without a way out the slow path converts, and these depend on the type
+                      retOwnNumF64 = useDeopt || !(cb.op == BcOp::Switch || (cb.op == BcOp::BinOp && (cb.imm == B_ADD || cb.imm >= B_EQ)));
                     else if (useDeopt && cb.op == BcOp::SetProp) {
                       const PropIC& sic = jf->propICs[cb.imm];
                       if (!sic.mega && sic.count > 0) {
@@ -77456,6 +77457,17 @@ for (const b of ["s += z; z = a;", "s += z * i; z = b; s += z;", "z = a; s += z;
 // a property that held numbers only, in an object that is made with another value
 for (const b of ["let x = { p: a }; b.x = x; return x.p + 1", "let x = { p: a }; b.x = x; return x.p < 1", "let x = { p: a }; b.x = x; let s = 0; for (let i = 0; i < 5; i++) s += x.p; return s", "let x = { p: 1, q: a }; b.x = x; return x.q + x.p", "let x = { p: 1, q: 2, r: 3, s: 4, t: 5, u: 6, v: 7, w: 8, y: 9, z: a }; b.x = x; return x.z + x.p", "let x = { p: a }; for (let i = 0; i < 5; i++) { } return x.p + b.y[2]"])
   for (const v of [null, undefined, true, "s"]) same(b + "; // " + v, [() => [3, { x: 0, y: [1, 2, 3] }]], [() => [v, { x: 0, y: [0, 0, v] }]]);
+)JS", R"JS(
+// a property that held numbers only, read by code that keeps an object in registers and so cannot be left
+{
+  let id = 0;
+  const T = { valueOf() { return "7"; } };
+  for (const b of ["return o.P + 1", "return 1 + o.P", "return o.P + o.P", "return o.P < '10'", "return '5' > o.P", "return o.P <= b", "return o.P == 'b'", "return o.P === '7'", "return o.P != null", "return o.P !== undefined", "switch (o.P) { case 1.5: return 1; case 'b': return 2; case null: return 3; } return 4", "switch (o.P) { case 1: return 1; case 2: return 2; case 7: return 7; case 0: return 0; } return 4", "let x = o.P; return x + 1", "let x = 0; x = o.P; return x", "let x = 0; for (let i = 0; i < 5; i++) x += o.P; return x", "let x; for (let i = 0; i < 5; i++) x = x + o.P; return x", "let x = 0; for (let i = 0; i < 5; i++) x = o.P; return x", "let x = 0; for (let i = 0; i < 5; i++) if (o.P < i) x++; return x", "return o.P - 1", "return -o.P", "return o.P | 0", "return Math.floor(o.P)", "return o.P ? 1 : 2", "o.q = o.P; return o.q", "return [o.P][0]", "return u.p + o.P"])
+    for (const v of ["b", "7", null, undefined, true, T]) {
+      const P = "np" + id++, a = v => () => [{ [P]: v, q: 1 }, 1];
+      same(`const o = a, u = { p: b }; ${b.replaceAll("P", P)}; // ${v === T ? "T" : v}`, [a(1.5), a(2)], [a(v)]);
+    }
+}
 )JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
@@ -79512,7 +79524,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!threadsOk)
       ok = false;
     // 23. Unset locals, elements and properties that are not numbers
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5]}, verifyIr))
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
