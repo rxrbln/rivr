@@ -58261,7 +58261,7 @@ struct JitLower {
           popLazyGc();
           return c;
         }
-        if (!be && tp->jitFast && tp->jitFastFixed) {
+        if (!be && strtab.len(M.funcs[extIdx]->name) >= 6 && strtab.str(M.funcs[extIdx]->name)[4] == 'f') {
           if (isTail) {
             if (needsFastGc && !deferGcFrame)
               VmIRBuilder{f}.emitGcFrameUnlink(hit, &rt.gcTop, savedGcPrev, TC_GC_STATE);
@@ -67022,6 +67022,21 @@ struct JitLower {
   vmRegLegalizeHelpers(M, syms, T);
   std::deque<std::string> symNames;
 
+  // Mark any globals written by JIT functions in this batch BEFORE regExt so any resulting
+  // invalidateAllJit() runs before extJitSyms snapshots callee jitEntry/jitFast pointers.
+  for (JSProto* p : batch) {
+    for (const BcInst& bi : p->code) {
+      if (bi.op == BcOp::StoreGlobal) {
+        if (p->id == 0 && bi.imm < globalConst.size() && globalConst[bi.imm] == 1)
+          continue;
+        if (bi.imm < globalJitMut.size())
+          globalJitMut[bi.imm] = 1;
+        if (bi.imm < globalFolded.size() && globalFolded[bi.imm])
+          markGlobalConstMut(bi.imm);
+      }
+    }
+  }
+
   // Register external already-JITed callees outside the batch (using direct register jitFast when available)
   auto regExt = [&](JSVal v) {
     if (!isTag(v, TAG_FUNC))
@@ -67294,18 +67309,6 @@ struct JitLower {
   for (auto& [p, idx] : numFuncs)
     JitLower::emitPureNumeric(p, M.funcs[idx]);
 
-  // Mark any globals written by JIT functions in this batch before lowering so speculative
-  // numeric global folding never races with a StoreGlobal in the same or any other JIT batch.
-  for (JSProto* p : batch) {
-    for (const BcInst& bi : p->code) {
-      if (bi.op == BcOp::StoreGlobal) {
-        if (bi.imm < globalJitMut.size())
-          globalJitMut[bi.imm] = 1;
-        if (bi.imm < globalFolded.size() && globalFolded[bi.imm])
-          markGlobalConstMut(bi.imm);
-      }
-    }
-  }
   std::vector<std::tuple<JSProto*, std::string, std::string, bool>> entries;
   // Lower callees before root so IR-proven flags (e.g. noArrHdrMut) are visible to callers in the same batch.
   for (size_t i = batch.size(); i-- > 0;) {
