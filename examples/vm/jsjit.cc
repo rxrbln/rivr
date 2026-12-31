@@ -44254,8 +44254,9 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (it == os.osrEntries.end())
     return false;
-  std::vector<JSVal> locCopy(vstack.begin() + (ptrdiff_t)locBase,
-                             vstack.begin() + (ptrdiff_t)(locBase + proto->nlocals));
+  // The code shared with the normal entry takes a null pointer for a start of the function, so never pass one
+  std::vector<JSVal> locCopy(std::max(proto->nlocals, 1u), JS_UNDEF);
+  std::copy_n(vstack.begin() + (ptrdiff_t)locBase, proto->nlocals, locCopy.begin());
   GcFrame gf{gcTop, locCopy.data(), locCopy.size()};
   gcTop = &gf;
   JSVal r = it->second(this, cl, thisVal, locCopy.data());
@@ -70388,6 +70389,64 @@ try { ({ f: () => null.x }).f(); } catch (e) { T("stack-arrow", /\n\s+at (Object
 let self = function () { self = null; return typeof self; }; T("no-binding", self(), "object"); let cls = class { constructor() { cls = 1; } }; new cls(); T("no-class-binding", cls, "1");
 )JS";
 
+// Loops compiled while they run: what is before the loop happens once
+static const char* const kLoopEntryScript = R"JS(
+var bad = [], inn = 0, out = 0, n = 0, N = 30000, up = 0, o = { v: 1 }, arr = [1, 2, 3];
+function T(name, f, ...a) { for (let r = 0; r < 3; r++) { inn = out = n = up = 0; let res; try { res = f(...a); } catch (e) { res = e; } if (inn !== 1 || out > 1 || n !== N + 1 || String(res) !== "ok") bad.push(name + "#" + r + "=" + [inn, out, n, res]); } }
+T("return", function () { inn++; while (true) { if (++n > N) return "ok"; } });
+T("throw", function () { inn++; while (true) { if (++n > N) throw "ok"; } });
+T("break", function () { inn++; while (true) { if (++n > N) break; } out++; return "ok"; });
+T("condition", function () { inn++; while (++n <= N); out++; return "ok"; });
+T("do", function () { inn++; do { if (++n > N) return "ok"; } while (true); });
+T("for", function () { inn++; for (;;) if (++n > N) return "ok"; });
+T("call before", function () { arr.push(inn++); arr.pop(); while (true) { if (++n > N) return "ok"; } });
+T("property", function () { inn++; o.v = 1; while (true) { o.v++; if (++n > N) return o.v === N + 2 ? "ok" : o.v; } });
+T("continue", function () { inn++; while (true) { if (++n <= N) continue; return "ok"; } });
+T("this", function () { inn++; while (true) { if (++n > this.N) return this.r; } }.bind({ N, r: "ok" }));
+T("method", (m => () => m.f())({ f() { inn++; while (true) { if (++n > N) return "ok"; } } }));
+T("params", function (a, b) { inn++; while (true) { a++; if (++n > N) return a === N + 2 ? b : a; } }, 1, "ok");
+T("unused params", function (a, b) { inn++; while (true) { if (++n > N) return "ok"; } }, 1, "ok");
+T("param read", function (a, b) { inn++; while (true) { if (++n > a) return b; } }, N, "ok");
+T("seven params", function (a, b, c, d, e, f, g) { inn++; while (true) { g += a; if (++n > N) return g === N + 8 ? "ok" : g; } }, 1, 2, 3, 4, 5, 6, 7);
+T("default", function (a = inn++) { while (true) { if (++n > N) return "ok"; } });
+T("rest", function (...a) { inn++; while (true) { if (++n > N) return a[1]; } }, 1, "ok");
+T("arguments", function () { inn++; while (true) { if (++n > arguments[0]) return arguments[1]; } }, N, "ok");
+T("arguments length", function () { inn++; while (true) { up += arguments.length; if (++n > N) return up === 2 * N + 2 ? "ok" : up; } }, N, "ok");
+T("mapped arguments", function (a) { inn++; while (true) { a++; if (++n > N) return arguments[0] === N + 2 ? "ok" : arguments[0]; } }, 1);
+T("locals", function () { inn++; var i = 0, s = 0.5, t; while (true) { i++; s += 1; t = i; if (++n > N) return s === N + 1.5 && t === i ? "ok" : s; } });
+T("unused local", function () { inn++; var i; while (true) { if (++n > N) return "ok"; } });
+T("upvalues", (() => { let u = 0, v = "ok"; return function () { inn++; u = 0; while (true) { u++; if (++n > N) return u === N + 1 ? v : u; } }; })());
+T("arrow", (() => { let u = "ok"; return () => { inn++; while (true) { if (++n > N) return u; } }; })());
+T("captured local", function () { inn++; let i = 0; const f = () => ++i; while (true) { f(); if (++n > N) return i === N + 1 ? "ok" : i; } });
+T("getter", () => ({ get g() { inn++; while (true) { if (++n > N) return "ok"; } } }).g);
+T("constructor", () => new (function () { inn++; while (true) { if (++n > N) return { toString() { return "ok"; } }; } })());
+T("class", () => new (class { constructor() { inn++; while (true) { if (++n > N) break; } this.r = "ok"; } })().r);
+T("derived", () => new (class extends Object { constructor() { super(); inn++; while (true) { if (++n > N) return this; } } toString() { return "ok"; } })());
+T("nested", function () { inn++; while (true) { while (true) { if (++n % 100 === 0) break; if (n > N) return "ok"; } } });
+T("nested outer", function () { inn++; for (;;) { for (;;) { if (++n > N) return "ok"; if (n % 3 === 0) break; } up++; } });
+T("two loops", function () { inn++; while (true) { if (++n > N / 2) break; } out++; while (true) { if (++n > N) return "ok"; } });
+T("label", function () { inn++; l: while (true) { while (true) { if (++n > N) break l; if (n & 1) continue l; } } return "ok"; });
+T("try around", function () { inn++; try { while (true) { if (++n > N) throw "ok"; } } catch (e) { out++; return e; } });
+T("try finally", function () { inn++; try { while (true) { if (++n > N) return "ok"; } } finally { out++; } });
+T("try in", function () { inn++; while (true) { try { if (++n > N) return "ok"; } catch { } } });
+T("caller try", () => { try { (function () { inn++; while (true) { if (++n > N) throw "ok"; } })(); } catch (e) { out++; return e; } });
+T("switch", function () { inn++; while (true) { switch (++n > N) { case true: return "ok"; } } });
+T("for of", function () { inn++; for (const x of { *[Symbol.iterator]() { while (true) yield 1; } }) { if (++n > N) return "ok"; } });
+T("callee", function () { inn++; while (true) { if (cal()) return "ok"; } }); function cal() { return ++n > N; }
+T("inlined callee", () => { let r; for (let i = 0; i < 1; i++) r = lp(); return r; }); function lp() { inn++; while (true) { if (++n > N) return "ok"; } }
+T("callee with loop", function () { inn++; while (true) { if (short() > N) return "ok"; } }); function short() { while (true) { if (++n % 2 || n > N) return n; } }
+T("many calls", function () { let k = 0; for (let i = 0; i < N; i++) k += once(); inn++; n++; return k === N ? "ok" : k; }); function once() { up++; while (true) { n++; return 1; } }
+T("recursive", () => { const f = d => { up++; while (true) { if (d < 3) return f(d + 1); if (++n > N) return "ok"; } }; const r = f(0); inn++; return up === 4 ? r : up; });
+T("generator", () => { const g = (function* () { inn++; while (true) { if (++n > N) return "ok"; } })(); return g.next().value; });
+T("generator yield", () => { const g = (function* () { inn++; while (true) { yield; if (++n > N) return "ok"; } })(); let r; do r = g.next(); while (!r.done); return r.value; });
+T("eval", () => { inn++; return (0, eval)("while (true) { if (++n > N) break; } 'ok'"); });
+T("eval in", function () { inn++; while (true) { if (++n > N) return eval("'ok'"); } });
+T("Function", new Function("inn++; while (true) { if (++n > N) return 'ok'; }"));
+T("async", () => { let r = "bad"; (async function () { inn++; while (true) { if (++n > N) { r = "ok"; return; } } })(); return r; });
+T("async generator", () => { let r = "bad"; (async function* () { inn++; while (true) { if (++n > N) { r = "ok"; return; } } })().next(); return r; });
+inn = n = 0; inn++; while (true) { if (++n > N) break; } if (inn !== 1) bad.push("top " + inn);
+)JS";
+
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
   static const char* const kUse =
@@ -71887,8 +71946,11 @@ let self = function () { self = null; return typeof self; }; T("no-binding", sel
     // 14. Function and class names
     if (!runScriptRegressions("function name", {kFuncNameScript}, verifyIr))
       ok = false;
+    // 15. Start of a loop compiled while it runs
+    if (!runScriptRegressions("loop entry", {kLoopEntryScript}, verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
