@@ -52,38 +52,25 @@ static inline bool isAsciiView(std::string_view s) {
   return (hi & 0x80) == 0;
 }
 
-static u32 utf16LenOfUtf8(std::string_view s) {
-  u32 n = 0;
-  for (size_t i = 0; i < s.size();) {
-    uint32_t cp = decodeWtf8Cp(s, i);
-    n += (cp > 0xffff) ? 2u : 1u;
-  }
-  return n;
-}
+static u32 utf16LenOfUtf8(std::string_view s) { return (u32)vmUtf16Len(s); }
 
 static inline u32 strUtf16Len(const JSString* s) {
   return (s->flags & STR_ASCII) ? s->len : utf16LenOfUtf8(strView(s));
 }
 
-static int32_t utf16CharCodeAt(std::string_view s, int64_t target) {
-  if (target < 0)
+// The unit at a place that vm_utf16.h gave, `next` becomes the one behind it; -1 behind the end
+static inline int32_t utf16UnitAt(std::string_view s, VmUtf16Pos at, VmUtf16Pos* next = nullptr) {
+  if (at.byte >= s.size())
     return -1;
-  int64_t pos = 0;
-  for (size_t i = 0; i < s.size();) {
-    uint32_t cp = decodeWtf8Cp(s, i);
-    if (cp <= 0xffff) {
-      if (pos == target)
-        return (int32_t)cp;
-      pos++;
-    } else {
-      if (pos == target)
-        return (int32_t)(0xd800 + ((cp - 0x10000) >> 10));
-      if (pos + 1 == target)
-        return (int32_t)(0xdc00 + ((cp - 0x10000) & 0x3ff));
-      pos += 2;
-    }
-  }
-  return -1;
+  size_t i = at.byte;
+  const uint32_t cp = decodeWtf8Cp(s, i);
+  if (next)
+    *next = cp > 0xffff && !at.low ? VmUtf16Pos{at.byte, true} : VmUtf16Pos{i, false};
+  return (int32_t)(cp <= 0xffff ? cp : at.low ? 0xdc00 + (cp & 0x3ff) : 0xd800 + ((cp - 0x10000) >> 10));
+}
+
+static int32_t utf16CharCodeAt(std::string_view s, int64_t target) {
+  return target < 0 ? -1 : utf16UnitAt(s, vmUtf16ToByte(s, (size_t)target));
 }
 
 static std::string utf16UnitToStr(int32_t cu) {
@@ -94,124 +81,72 @@ static std::string utf16UnitToStr(int32_t cu) {
 }
 
 static std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en) {
-  if (en <= st)
-    return "";
-  std::string out;
-  int64_t pos = 0;
-  for (size_t i = 0; i < s.size() && pos < en;) {
-    size_t prev = i;
-    uint32_t cp = decodeWtf8Cp(s, i);
-    if (cp <= 0xffff) {
-      if (pos >= st)
-        out.append(s.data() + prev, i - prev);
-      pos++;
-    } else {
-      if (pos >= st && pos + 2 <= en) {
-        out.append(s.data() + prev, i - prev);
-      } else {
-        if (pos >= st && pos < en)
-          appendWtf8Cp(out, 0xd800 + ((cp - 0x10000) >> 10));
-        if (pos + 1 >= st && pos + 1 < en)
-          appendWtf8Cp(out, 0xdc00 + ((cp - 0x10000) & 0x3ff));
-      }
-      pos += 2;
+  return en <= st ? std::string() : vmUtf16Slice(s, (size_t)st, (size_t)en);
+}
+
+// Order of two texts by UTF-16 units: that of the bytes, but characters beyond U+FFFF come before U+E000 to U+FFFF
+[[gnu::noinline]] static int utf16CompareWide(std::string_view a, std::string_view b) {
+  const size_t n = std::min(a.size(), b.size());
+  size_t i = 0;
+  while (i < n && a[i] == b[i])
+    i++;
+  if (i == n)
+    return a.size() < b.size() ? -1 : a.size() > b.size();
+  const uint8_t x = (uint8_t)a[i], y = (uint8_t)b[i];
+  if (std::max(x, y) < 0xf0 || std::min(x, y) < 0xed || std::min(x, y) >= 0xf0)
+    return x < y ? -1 : 1;
+  const VmUtf16Pos at{i, false};
+  VmUtf16Pos p = at, q = at;
+  for (;;) {
+    const int32_t c = utf16UnitAt(a, p, &p), d = utf16UnitAt(b, q, &q);
+    if (c != d)
+      return c < d ? -1 : 1;
+  }
+}
+static inline int utf16Compare(std::string_view a, std::string_view b) {
+  const size_t n = std::min(a.size(), b.size());
+  const int c = n ? std::memcmp(a.data(), b.data(), n) : 0;
+  if (c == 0)
+    return a.size() < b.size() ? -1 : a.size() > b.size();
+  return !isAsciiView(a) && !isAsciiView(b) ? utf16CompareWide(a, b) : c;
+}
+
+// Does `sub` stand at this place?
+static bool utf16HasAt(std::string_view s, VmUtf16Pos at, std::string_view sub) {
+  if (!at.low && !vmEndsWithHigh(sub))
+    return s.size() - at.byte >= sub.size() && std::memcmp(s.data() + at.byte, sub.data(), sub.size()) == 0;
+  for (VmUtf16Pos q; q.byte < sub.size();)
+    if (utf16UnitAt(sub, q, &q) != utf16UnitAt(s, at, &at))
+      return false;
+  return true;
+}
+
+// Where `sub` begins and which of its two halves, searched from `from` on or backwards from there
+static bool utf16Find(std::string_view s, std::string_view sub, VmUtf16Pos from, bool back, VmUtf16Pos& at) {
+  if (!vmStartsWithLow(sub) && !vmEndsWithHigh(sub)) {
+    const size_t f = back ? s.rfind(sub, from.byte) : s.find(sub, from.byte + from.low);
+    at = {f, false};
+    return f != s.npos;
+  }
+  // Halves of characters: they may be found within one of four bytes
+  if (!back) {
+    for (at = from; at.byte < s.size(); utf16UnitAt(s, at, &at))
+      if (utf16HasAt(s, at, sub))
+        return true;
+    return false;
+  }
+  for (at = from;;) {
+    if (at.byte < s.size() && utf16HasAt(s, at, sub))
+      return true;
+    if (at.low) {
+      at.low = false;
+      continue;
     }
+    if (at.byte == 0)
+      return false;
+    at.byte = vmUtf8Start(s, at.byte - 1);
+    at.low = (uint8_t)s[at.byte] >= 0xf0;
   }
-  return out;
-}
-
-static size_t utf16ToUtf8ByteOff(std::string_view s, size_t u16Off) {
-  size_t pos = 0, i = 0;
-  while (i < s.size() && pos < u16Off) {
-    uint32_t cp = decodeWtf8Cp(s, i);
-    pos += (cp > 0xffff) ? 2u : 1u;
-  }
-  return i;
-}
-
-static std::vector<uint16_t> utf8ToUtf16Units(std::string_view s) {
-  std::vector<uint16_t> u;
-  u.reserve(s.size());
-  for (size_t i = 0; i < s.size();) {
-    uint32_t cp = decodeWtf8Cp(s, i);
-    if (cp <= 0xffff) {
-      u.push_back((uint16_t)cp);
-    } else {
-      uint32_t v = cp - 0x10000;
-      u.push_back((uint16_t)(0xd800 + (v >> 10)));
-      u.push_back((uint16_t)(0xdc00 + (v & 0x3ff)));
-    }
-  }
-  return u;
-}
-
-static int64_t utf16IndexOf(std::string_view s, std::string_view sub, int64_t fromU16) {
-  auto su = utf8ToUtf16Units(s);
-  auto qu = utf8ToUtf16Units(sub);
-  int64_t slen = (int64_t)su.size(), qlen = (int64_t)qu.size();
-  int64_t start = std::max<int64_t>(0, std::min<int64_t>(fromU16, slen));
-  if (qlen == 0)
-    return start;
-  if (qlen > slen)
-    return -1;
-  for (int64_t i = start; i <= slen - qlen; i++) {
-    bool ok = true;
-    for (int64_t j = 0; j < qlen; j++)
-      if (su[(size_t)(i + j)] != qu[(size_t)j]) {
-        ok = false;
-        break;
-      }
-    if (ok)
-      return i;
-  }
-  return -1;
-}
-
-static int64_t utf16LastIndexOf(std::string_view s, std::string_view sub, int64_t fromU16, bool hasFrom) {
-  auto su = utf8ToUtf16Units(s);
-  auto qu = utf8ToUtf16Units(sub);
-  int64_t slen = (int64_t)su.size(), qlen = (int64_t)qu.size();
-  int64_t start = hasFrom ? std::max<int64_t>(0, std::min<int64_t>(fromU16, slen)) : slen;
-  if (qlen == 0)
-    return start;
-  if (qlen > slen)
-    return -1;
-  int64_t hi = std::min<int64_t>(start, slen - qlen);
-  for (int64_t i = hi; i >= 0; i--) {
-    bool ok = true;
-    for (int64_t j = 0; j < qlen; j++)
-      if (su[(size_t)(i + j)] != qu[(size_t)j]) {
-        ok = false;
-        break;
-      }
-    if (ok)
-      return i;
-  }
-  return -1;
-}
-
-static JSVal natStrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string tmpS, tmpSub;
-  std::string_view s = asStrViewOrTmp(rt, th, tmpS);
-  std::string_view sub = n > 0 ? asStrViewOrTmp(rt, a[0], tmpSub) : std::string_view("undefined");
-  bool isAsc = (isTag(th, TAG_STR) ? (asPtr<JSString>(th)->flags & STR_ASCII) != 0 : isAsciiView(s)) &&
-               (n > 0 && isTag(a[0], TAG_STR) ? (asPtr<JSString>(a[0])->flags & STR_ASCII) != 0 : isAsciiView(sub));
-  bool hasPos = (n > 1 && a[1] != JS_UNDEF);
-  double posD = hasPos ? toNumber(a[1]) : 0.0;
-  if (hasPos && std::isnan(posD))
-    hasPos = false;
-  if (isAsc) {
-    size_t slen = s.size();
-    size_t pos = hasPos ? (posD < 0.0 ? 0u : (size_t)std::min<double>(posD, (double)slen)) : slen;
-    if (sub.empty())
-      return fromNum((double)pos);
-    if (sub.size() > slen)
-      return fromNum(-1.0);
-    size_t f = s.rfind(sub, pos);
-    return fromNum(f == std::string_view::npos ? -1.0 : (double)f);
-  }
-  int64_t fromU16 = hasPos ? (int64_t)std::floor(posD) : 0;
-  return fromNum((double)utf16LastIndexOf(s, sub, fromU16, hasPos));
 }
 
 // --- Function.prototype.toString & Error.captureStackTrace / Error.prepareStackTrace ---

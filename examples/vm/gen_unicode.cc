@@ -26,7 +26,8 @@ struct Props {
   std::map<std::string, bool> bin;
   std::string gc = "Cn", sc = "Zzzz", scx;
   uint32_t suc = kMax, slc = kMax, scf = kMax;
-  std::string uc, lc;
+  std::string uc, lc, dm, dt;
+  uint32_t ccc = 0;
 };
 
 [[noreturn]] static void fail(const std::string& what) {
@@ -130,6 +131,12 @@ int main(int argc, char** argv) {
         p.uc = same ? "" : v;
       else if (k == "lc")
         p.lc = same ? "" : v;
+      else if (k == "dm")
+        p.dm = same ? "" : v;
+      else if (k == "dt")
+        p.dt = v;
+      else if (k == "ccc")
+        p.ccc = (uint32_t)strtoul(v.c_str(), nullptr, 10);
     }
   };
   while (std::getline(in, line)) {
@@ -234,7 +241,12 @@ int main(int argc, char** argv) {
          "struct UniSeqs {\n  const char* name;\n  uint32_t off, n;\n};\n"
          "// count characters from lo on, step apart, map to themselves + delta\n"
          "struct UniCaseRun {\n  uint32_t lo;\n  uint16_t count, step;\n  int32_t delta;\n};\n"
-         "struct UniCaseFull {\n  uint32_t cp;\n  uint16_t to[3];\n};\n\n");
+         "struct UniCaseFull {\n  uint32_t cp;\n  uint16_t to[3];\n};\n"
+         "// count characters from lo on have this combining class\n"
+         "struct UniCccRun {\n  uint32_t lo;\n  uint16_t count, ccc;\n};\n"
+         "// Full decompositions in kUniDecompTo: canonical at off with n characters, compatible at koff with kn\n"
+         "struct UniDecomp {\n  uint32_t cp;\n  uint16_t off, koff;\n  uint8_t n, kn;\n};\n"
+         "struct UniCompose {\n  uint32_t a, b, to;\n};\n\n");
   printf("// Sets: places where one begins or ends, as differences, 7 bits in a byte. Sequences: length, code points\n"
          "inline constexpr uint8_t kUniData[] = {");
   for (size_t i = 0; i < data.size(); i++)
@@ -280,7 +292,8 @@ int main(int argc, char** argv) {
   printf("\ninline constexpr UniSeqs kUniSeqs[] = {\n");
   for (const auto& s : seqTab)
     printf("    {\"%s\", %zu, %zu},\n", s.name.c_str(), s.off, s.n);
-  printf("};\n\ninline constexpr uint32_t kUniCased = %zu, kUniCaseIgnorable = %zu;\n", binIdx["Cased"], binIdx["CI"]);
+  printf("};\n\ninline constexpr uint32_t kUniCased = %zu, kUniCaseIgnorable = %zu, kUniSoftDotted = %zu, kUniIdStart = %zu, kUniIdContinue = %zu;\n",
+         binIdx["Cased"], binIdx["CI"], binIdx["SD"], binIdx["IDS"], binIdx["IDC"]);
 
   auto runs = [&](const char* tab, uint32_t Props::*m) {
     printf("\ninline constexpr UniCaseRun %s[] = {", tab);
@@ -321,5 +334,58 @@ int main(int argc, char** argv) {
   printf("\n// Mappings to more than one character, those that depend on nothing else");
   full("kUniUpperFull", &Props::uc, &Props::suc);
   full("kUniLowerFull", &Props::lc, &Props::slc);
+
+  // Normalization, without the syllables of Hangul that are composed by a formula
+  auto hangul = [](uint32_t c) { return c >= 0xac00 && c < 0xac00 + 11172; };
+  printf("\ninline constexpr UniCccRun kUniCcc[] = {");
+  size_t col = 0;
+  for (uint32_t c = 0, n; c < kMax; c += n) {
+    for (n = 1; c + n < kMax && cp[c + n].ccc == cp[c].ccc && n < 0xffff;)
+      n++;
+    if (cp[c].ccc)
+      printf("%s{0x%x, %u, %u},", col++ % 8 ? " " : "\n    ", c, n, cp[c].ccc);
+  }
+  printf("\n};\n");
+  auto expand = [&](auto& self, uint32_t c, bool compat, std::vector<uint32_t>& out) -> void {
+    if (cp[c].dm.empty() || hangul(c) || (!compat && cp[c].dt != "Can"))
+      return out.push_back(c);
+    for (uint32_t d : cps(cp[c].dm))
+      self(self, d, compat, out);
+  };
+  std::vector<uint32_t> pool;
+  auto place = [&](const std::vector<uint32_t>& v) {
+    auto it = std::search(pool.begin(), pool.end(), v.begin(), v.end());
+    const size_t at = (size_t)(it - pool.begin());
+    if (it == pool.end())
+      pool.insert(pool.end(), v.begin(), v.end());
+    return at;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, uint32_t> pairs;
+  std::string rows;
+  col = 0;
+  for (uint32_t c = 0; c < kMax; c++) {
+    if (cp[c].dm.empty() || hangul(c))
+      continue;
+    std::vector<uint32_t> can, com;
+    expand(expand, c, false, can);
+    expand(expand, c, true, com);
+    const size_t a = place(can), b = place(com);
+    if (std::max(a, b) > 0xffff || std::max(can.size(), com.size()) > 255)
+      fail("decomposition is too long");
+    char row[80];
+    snprintf(row, sizeof(row), "%s{0x%x, %zu, %zu, %zu, %zu},", col++ % 5 ? " " : "\n    ", c, a, b, can.size(), com.size());
+    rows += row;
+    const auto two = cps(cp[c].dm);
+    if (cp[c].dt == "Can" && two.size() == 2 && !cp[c].bin["Comp_Ex"])
+      pairs[{two[0], two[1]}] = c;
+  }
+  printf("\ninline constexpr uint32_t kUniDecompTo[] = {");
+  for (size_t i = 0; i < pool.size(); i++)
+    printf("%s0x%x,", i % 16 ? " " : "\n    ", pool[i]);
+  printf("\n};\n\ninline constexpr UniDecomp kUniDecomp[] = {%s\n};\n\ninline constexpr UniCompose kUniCompose[] = {", rows.c_str());
+  col = 0;
+  for (const auto& [ab, c] : pairs)
+    printf("%s{0x%x, 0x%x, 0x%x},", col++ % 6 ? " " : "\n    ", ab.first, ab.second, c);
+  printf("\n};\n");
   return 0;
 }

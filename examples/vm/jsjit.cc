@@ -12,6 +12,7 @@
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_url.h"
+#include "examples/vm/vm_unitext.h"
 #include "examples/vm/vm_utf16.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
@@ -227,8 +228,10 @@ static u32 utf16LenOfUtf8(std::string_view s);
 static int32_t utf16CharCodeAt(std::string_view s, int64_t target);
 static std::string utf16UnitToStr(int32_t cu);
 static std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en);
-static size_t utf16ToUtf8ByteOff(std::string_view s, size_t u16Off);
-static int64_t utf16IndexOf(std::string_view s, std::string_view sub, int64_t fromU16);
+static inline int utf16Compare(std::string_view a, std::string_view b);
+static int32_t utf16UnitAt(std::string_view s, VmUtf16Pos at, VmUtf16Pos* next);
+static bool utf16HasAt(std::string_view s, VmUtf16Pos at, std::string_view sub);
+static bool utf16Find(std::string_view s, std::string_view sub, VmUtf16Pos from, bool back, VmUtf16Pos& at);
 static void captureErrorStackTier1(JSRuntime* rt, JSObject* target, JSVal ctorOpt = JS_UNDEF);
 static JSVal makeTimerHandleObj(JSRuntime* rt, u32 id);
 static JSVal makeImportMetaObj(JSRuntime* rt, const std::string& absPath, const std::string& modDir);
@@ -2637,14 +2640,13 @@ struct JSRuntime {
     megaGetHasProto = anyProto;
   }
   std::unordered_map<JSArray*, std::unordered_map<u32, JSVal>> arrSparse;
-  struct StrUtf16Ckpt {
-    u32 u16Pos, byteOff;
-  };
+  // Units of a long string: a table, and the place behind the unit that was read last
   struct StrUtf16Info {
-    u32 utf16Len = 0, lastU16 = 0, lastByte = 0;
-    bool hasIdx = false;
-    std::vector<StrUtf16Ckpt> ckpt;
-    std::vector<uint8_t> latin1;
+    std::vector<uint8_t> latin1;          // the units, if none is above U+00FF
+    std::unique_ptr<VmUtf16Index> index;  // otherwise, and for offsets of bytes
+    bool hasIdx = false;                  // one of them is made
+    u32 utf16Len = 0, lastU16 = 0;
+    VmUtf16Pos last;
   };
   std::unordered_map<JSString*, StrUtf16Info> strUtf16Cache;
   struct U16FastEnt {
@@ -2696,10 +2698,13 @@ struct JSRuntime {
     }
     return false;
   }
-  StrUtf16Info& getStrUtf16Info(JSString* s, bool wantIdx = true);
+  StrUtf16Info& getStrUtf16Info(JSString* s, bool wantIdx);
+  const VmUtf16Index& strU16Index(JSString* s);
   u32 strU16Len(JSString* s);
   int32_t strU16CharCodeAt(JSString* s, int64_t target);
   std::string strU16Slice(JSString* s, int64_t st, int64_t en);
+  VmUtf16Pos strU16ToByte(JSString* s, size_t unit);
+  u32 strByteToU16(JSString* s, VmUtf16Pos at);
   std::vector<JSArray*> joinActive;
   u32 callDepth = 0, protoDepth = 0, toStrDepth = 0;
   uintptr_t cStackLimit = 0;
@@ -8398,7 +8403,7 @@ struct JSRuntime {
               if ((uint64_t)ii < s->len)
                 return fromPtr(TAG_STR, newStringRaw(s->data + ii, 1));
             } else {
-              int32_t cu = utf16CharCodeAt(strView(s), ii);
+              int32_t cu = strU16CharCodeAt(s, ii);
               if (cu >= 0)
                 return fromPtr(TAG_STR, newString(utf16UnitToStr(cu)));
             }
@@ -8666,7 +8671,7 @@ struct JSRuntime {
             double d = strToNum(propNames[pid]);
             int64_t ii = (int64_t)d;
             JSString* s = asPtr<JSString>(bv);
-            u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+            u32 slen = strU16Len(s);
             if (ii >= 0 && (double)ii == d && std::to_string(ii) == propNames[pid] && (uint64_t)ii < slen)
               return true;
           }
@@ -9696,7 +9701,7 @@ struct JSRuntime {
         double d = strToNum(propNames[pid]);
         int64_t idx = (int64_t)d;
         JSString* s = asPtr<JSString>(objVal);
-        u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+        u32 slen = strU16Len(s);
         if (idx >= 0 && (double)idx == d && std::to_string(idx) == propNames[pid] && (uint64_t)idx < slen)
           return finish(false);
       }
@@ -9744,7 +9749,7 @@ struct JSRuntime {
           double d = strToNum(propNames[pid]);
           int64_t idx = (int64_t)d;
           JSString* s = asPtr<JSString>(bv);
-          u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+          u32 slen = strU16Len(s);
           if (idx >= 0 && (double)idx == d && std::to_string(idx) == propNames[pid] && (uint64_t)idx < slen)
             return finish(false);
         }
@@ -10224,7 +10229,7 @@ struct JSRuntime {
     JSObject* o = newObject(0, proto);
     attachNative<JSPrimBox, NK_PRIM_BOX>(o, JSPrimBox{v});
     if (isTag(v, TAG_STR)) {
-      setObjProp(o, propLength, fromNum((double)utf16LenOfUtf8(strView(asPtr<JSString>(v)))));
+      setObjProp(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
       setObjSlowFlags(o, OBJ_HAS_META);
       ObjSlabPool::markSlow(o);
       propMeta[o][propLength] = PropMeta{false, false, false};
@@ -10938,7 +10943,7 @@ struct JSRuntime {
               double d = strToNum(propNames[pid]);
               int64_t ii = (int64_t)d;
               JSString* s = asPtr<JSString>(bv);
-              u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+              u32 slen = strU16Len(s);
               if (ii >= 0 && (double)ii == d && std::to_string(ii) == propNames[pid] && (uint64_t)ii < slen)
                 return true;
             }
@@ -11072,10 +11077,10 @@ struct JSRuntime {
     if (isObjectLike(b))
       b = toPrimitive(b, "number");
     if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
-      auto sa = strView(asPtr<JSString>(a)), sb = strView(asPtr<JSString>(b));
-      bool r = sub == B_LT ? sa < sb : sub == B_LE ? sa <= sb
-                                   : sub == B_GT   ? sa > sb
-                                                   : sa >= sb;
+      const int c = utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b)));
+      const bool r = sub == B_LT ? c < 0 : sub == B_LE ? c <= 0
+                                       : sub == B_GT   ? c > 0
+                                                       : c >= 0;
       return r ? JS_TRUE : JS_FALSE;
     }
     double x = toNumberVal(a), y = toNumberVal(b);
@@ -11979,53 +11984,6 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return fromPtr(TAG_STR, rt->newString(out));
 }
-static bool utf16CodeUnitLess(std::string_view a, std::string_view b) {
-  auto has4Byte = [](std::string_view s) {
-    for (unsigned char c : s)
-      if (c >= 0xf0)
-        return true;
-    return false;
-  };
-  if (!has4Byte(a) && !has4Byte(b))
-    return a < b;
-  size_t ia = 0, ib = 0;
-  auto nextU16 = [](std::string_view s, size_t& i, uint16_t& pending) -> int {
-    if (pending) {
-      uint16_t r = pending;
-      pending = 0;
-      return r;
-    }
-    if (i >= s.size())
-      return -1;
-    unsigned char c0 = (unsigned char)s[i++];
-    uint32_t cp = c0;
-    if (c0 < 0x80) {
-      return (int)cp;
-    } else if ((c0 & 0xe0) == 0xc0 && i < s.size()) {
-      cp = ((c0 & 0x1f) << 6) | ((unsigned char)s[i++] & 0x3f);
-    } else if ((c0 & 0xf0) == 0xe0 && i + 1 < s.size()) {
-      cp = ((c0 & 0x0f) << 12) | (((unsigned char)s[i] & 0x3f) << 6) | ((unsigned char)s[i + 1] & 0x3f);
-      i += 2;
-    } else if ((c0 & 0xf8) == 0xf0 && i + 2 < s.size()) {
-      cp = ((c0 & 0x07) << 18) | (((unsigned char)s[i] & 0x3f) << 12) | (((unsigned char)s[i + 1] & 0x3f) << 6) |
-           ((unsigned char)s[i + 2] & 0x3f);
-      i += 3;
-    }
-    if (cp <= 0xffff)
-      return (int)cp;
-    cp -= 0x10000;
-    pending = (uint16_t)(0xdc00 | (cp & 0x3ff));
-    return (int)(0xd800 | (cp >> 10));
-  };
-  uint16_t pa = 0, pb = 0;
-  for (;;) {
-    int ua = nextU16(a, ia, pa), ub = nextU16(b, ib, pb);
-    if (ua != ub)
-      return ua < ub;
-    if (ua < 0)
-      return false;
-  }
-}
 // Single shared O(n log n) bottom-up stable merge sort over indices (replaces 3 std::stable_sort instantiations).
 [[gnu::noinline, gnu::cold]] static void stableSortIndices(std::vector<size_t>& idx, bool (*less)(void*, size_t, size_t),
                                                            void* ud) {
@@ -12159,7 +12117,7 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
         }
       if (allStr) {
         stableSortValsFn(vals, [](JSVal x, JSVal y) {
-          return utf16CodeUnitLess(strView(asPtr<JSString>(x)), strView(asPtr<JSString>(y)));
+          return utf16Compare(strView(asPtr<JSString>(x)), strView(asPtr<JSString>(y))) < 0;
         });
       } else {
         std::vector<std::string> keys;
@@ -12171,7 +12129,7 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
         }
         stableSortIndices(idx, [](void* ud, size_t a, size_t b) {
           const auto& ks = *static_cast<const std::vector<std::string>*>(ud);
-          return utf16CodeUnitLess(ks[a], ks[b]); }, &keys);
+          return utf16Compare(ks[a], ks[b]) < 0; }, &keys);
         std::vector<JSVal> out(nVals);
         for (u32 i = 0; i < nVals; i++)
           out[i] = vals[idx[i]];
@@ -14214,122 +14172,6 @@ static JSString* nextStrCodePoint(JSRuntime* rt, JSString* s, u32& idx) {
   idx = (u32)next;
   return rt->newStringRaw(s->data + start, idx - start);
 }
-static JSVal natStrCodePointAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string s = rt->toString(th);
-  int64_t pos = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
-  if (pos < 0)
-    return JS_UNDEF;
-  int64_t u16Idx = 0;
-  size_t i = 0;
-  while (i < s.size()) {
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
-    if (cp <= 0xffff) {
-      if (u16Idx == pos) {
-        if (cp >= 0xd800u && cp <= 0xdbffu && i < s.size()) {
-          size_t next = i;
-          uint32_t lo = 0;
-          decodeUtf8Cp(s, next, lo);
-          if (lo >= 0xdc00u && lo <= 0xdfffu)
-            return fromNum((double)(0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u))));
-        }
-        return fromNum((double)cp);
-      }
-      u16Idx++;
-    } else {
-      if (u16Idx == pos)
-        return fromNum((double)cp);
-      if (u16Idx + 1 == pos)
-        return fromNum((double)(0xdc00 + ((cp - 0x10000) & 0x3ff)));
-      u16Idx += 2;
-    }
-  }
-  return JS_UNDEF;
-}
-static inline std::string_view asStrViewOrTmp(JSRuntime* rt, JSVal v, std::string& tmp) {
-  if (isTag(v, TAG_STR))
-    return strView(asPtr<JSString>(v));
-  tmp = rt->toString(v);
-  return tmp;
-}
-static JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
-  bool isAsc = js && (js->flags & STR_ASCII);
-  int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  int64_t idx = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
-  if (idx < 0)
-    idx += len;
-  if (idx < 0 || idx >= len)
-    return JS_UNDEF;
-  if (isAsc)
-    return fromPtr(TAG_STR, rt->newStringRaw(s.data() + idx, 1));
-  int32_t cu = js ? rt->strU16CharCodeAt(js, idx) : utf16CharCodeAt(s, idx);
-  return fromPtr(TAG_STR, rt->newString(utf16UnitToStr(cu)));
-}
-static JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  int64_t i = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
-  if (isTag(th, TAG_STR)) {
-    JSString* js = asPtr<JSString>(th);
-    if (__builtin_expect(js->flags & STR_ROPE, 0))
-      rt->flattenRope(js);
-    if (js->flags & STR_ASCII)
-      return (i >= 0 && i < (int64_t)js->len) ? fromNum((double)(uint8_t)js->data[i]) : fromNum(std::nan(""));
-    int32_t cu = rt->strU16CharCodeAt(js, i);
-    return cu >= 0 ? fromNum((double)cu) : fromNum(std::nan(""));
-  }
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  int32_t cu = utf16CharCodeAt(s, i);
-  return cu >= 0 ? fromNum((double)cu) : fromNum(std::nan(""));
-}
-static JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  int64_t i = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
-  if (isTag(th, TAG_STR)) {
-    JSString* js = asPtr<JSString>(th);
-    if (__builtin_expect(js->flags & STR_ROPE, 0))
-      rt->flattenRope(js);
-    if (js->flags & STR_ASCII) {
-      if (i < 0 || i >= (int64_t)js->len)
-        return fromPtr(TAG_STR, rt->newStringRaw("", 0));
-      return fromPtr(TAG_STR, rt->newStringRaw(js->data + i, 1));
-    }
-    int32_t cu = rt->strU16CharCodeAt(js, i);
-    return cu < 0 ? fromPtr(TAG_STR, rt->newStringRaw("", 0)) : fromPtr(TAG_STR, rt->newString(utf16UnitToStr(cu)));
-  }
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  int32_t cu = utf16CharCodeAt(s, i);
-  return cu < 0 ? fromPtr(TAG_STR, rt->newStringRaw("", 0)) : fromPtr(TAG_STR, rt->newString(utf16UnitToStr(cu)));
-}
-static JSVal natStrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
-  bool isAsc = js && (js->flags & STR_ASCII);
-  int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  int64_t st = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t en = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
-  if (isAsc)
-    return fromPtr(TAG_STR, en > st ? rt->newStringRaw(s.data() + st, (u32)(en - st)) : rt->newStringRaw("", 0));
-  return fromPtr(TAG_STR, rt->newString(js ? rt->strU16Slice(js, st, en) : utf16SliceStr(s, st, en)));
-}
-static JSVal natStrSubstring(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
-  bool isAsc = js && (js->flags & STR_ASCII);
-  int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  auto clamp0 = [&](int64_t x) { return x < 0 ? 0 : (x > len ? len : x); };
-  int64_t st = n > 0 && a[0] != JS_UNDEF ? clamp0(idxFromNum(toNumber(a[0]))) : 0;
-  int64_t en = n > 1 && a[1] != JS_UNDEF ? clamp0(idxFromNum(toNumber(a[1]))) : len;
-  if (st > en)
-    std::swap(st, en);
-  if (isAsc)
-    return fromPtr(TAG_STR, en > st ? rt->newStringRaw(s.data() + st, (u32)(en - st)) : rt->newStringRaw("", 0));
-  return fromPtr(TAG_STR, rt->newString(js ? rt->strU16Slice(js, st, en) : utf16SliceStr(s, st, en)));
-}
 static JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal lhs = n > 0 ? a[0] : JS_UNDEF;
   if (!JSRuntime::isCallableTarget(th) && th != fromPtr(TAG_OBJ, rt->fnProto))
@@ -14372,41 +14214,19 @@ static JSVal natArrayFromAsync(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return pv;
 }
 static JSVal natEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string s = rt->toString(n > 0 ? a[0] : JS_UNDEF);
+  const std::string s = rt->toString(n > 0 ? a[0] : JS_UNDEF);
   static const char hx[] = "0123456789ABCDEF";
   std::string out;
   out.reserve(s.size());
-  for (size_t i = 0; i < s.size();) {
-    uint32_t cp = 0;
-    unsigned char c = (unsigned char)s[i];
-    if (c < 0x80) {
-      cp = c;
-      i++;
-    } else if ((c & 0xe0) == 0xc0 && i + 1 < s.size()) {
-      cp = ((c & 0x1f) << 6) | ((unsigned char)s[i + 1] & 0x3f);
-      i += 2;
-    } else if ((c & 0xf0) == 0xe0 && i + 2 < s.size()) {
-      cp = ((c & 0x0f) << 12) | (((unsigned char)s[i + 1] & 0x3f) << 6) | ((unsigned char)s[i + 2] & 0x3f);
-      i += 3;
-    } else {
-      cp = c;
-      i++;
+  int32_t c;
+  for (VmUtf16Pos at; (c = utf16UnitAt(s, at, &at)) >= 0;) {
+    if (c && c < 128 && (std::isalnum(c) || std::strchr("@*_+-./", c))) {
+      out += (char)c;
+      continue;
     }
-    bool safe = (cp < 128) && ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9') ||
-                               cp == '@' || cp == '*' || cp == '_' || cp == '+' || cp == '-' || cp == '.' || cp == '/');
-    if (safe)
-      out.push_back((char)cp);
-    else if (cp < 256) {
-      out.push_back('%');
-      out.push_back(hx[(cp >> 4) & 15]);
-      out.push_back(hx[cp & 15]);
-    } else {
-      out += "%u";
-      out.push_back(hx[(cp >> 12) & 15]);
-      out.push_back(hx[(cp >> 8) & 15]);
-      out.push_back(hx[(cp >> 4) & 15]);
-      out.push_back(hx[cp & 15]);
-    }
+    out += c < 256 ? "%" : "%u";
+    for (int sh = c < 256 ? 4 : 12; sh >= 0; sh -= 4)
+      out += hx[c >> sh & 15];
   }
   return fromPtr(TAG_STR, rt->newString(out));
 }
@@ -14486,559 +14306,15 @@ static JSVal natStrHtml(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   out += '>';
   return fromPtr(TAG_STR, rt->newString(out));
 }
-static JSVal natStrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.concat called on null or undefined");
-  std::string out = rt->toString(th);
-  for (u32 i = 0; i < n; i++) {
-    std::string part = rt->toString(a[i]);
-    if (out.size() + part.size() > kMaxStrLen)
-      rt->throwRangeError("Invalid string length");
-    out += part;
-  }
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-static JSVal natStrSubstr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.substr called on null or undefined");
-  std::string tmp;
-  std::string_view s = asStrViewOrTmp(rt, th, tmp);
-  JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
-  bool isAsc = js && (js->flags & STR_ASCII);
-  int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  int64_t st = n > 0 ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t cnt = n > 1 && a[1] != JS_UNDEF ? std::clamp<int64_t>(idxFromNum(toNumber(a[1])), 0, len - st) : len - st;
-  if (cnt == 0)
-    return fromPtr(TAG_STR, rt->emptyStr);
-  if (isAsc)
-    return fromPtr(TAG_STR, rt->newStringRaw(s.data() + st, (u32)cnt));
-  return fromPtr(TAG_STR, rt->newString(js ? rt->strU16Slice(js, st, st + cnt) : utf16SliceStr(s, st, st + cnt)));
-}
-static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string tmpS, tmpSub;
-  std::string_view s = asStrViewOrTmp(rt, th, tmpS);
-  std::string_view sub = n > 0 ? asStrViewOrTmp(rt, a[0], tmpSub) : std::string_view("undefined");
-  int64_t pos = n > 1 ? std::max<int64_t>(0, idxFromNum(toNumber(a[1]))) : 0;
-  if (isTag(th, TAG_STR) && (asPtr<JSString>(th)->flags & STR_ASCII) &&
-      (n == 0 || (isTag(a[0], TAG_STR) && (asPtr<JSString>(a[0])->flags & STR_ASCII)))) {
-    if ((size_t)pos > s.size())
-      return fromNum(sub.empty() ? (double)s.size() : -1.0);
-    size_t f = s.find(sub, (size_t)pos);
-    return fromNum(f == std::string_view::npos ? -1.0 : (double)f);
-  }
-  return fromNum((double)utf16IndexOf(s, sub, pos));
-}
 static double intlCompareStrings(const JSIntlCollator& col, std::string_view a, std::string_view b);
 static JSIntlCollator parseIntlCollatorOpts(JSRuntime* rt, JSVal locVal, JSVal optVal);
 
-static JSVal natStrIsWellFormed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (isTag(th, TAG_STR) && (asPtr<JSString>(th)->flags & (STR_ASCII | STR_ROPE_ASCII)))
-    return JS_TRUE;
-  std::string s = rt->toString(th);
-  size_t i = 0;
-  while (i < s.size()) {
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
-    if (cp >= 0xd800 && cp <= 0xdbff) {
-      size_t j = i;
-      uint32_t lo = 0;
-      if (!decodeUtf8Cp(s, j, lo) || lo < 0xdc00 || lo > 0xdfff)
-        return JS_FALSE;
-      i = j;
-    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
-      return JS_FALSE;
-    }
-  }
-  return JS_TRUE;
-}
-static JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (isTag(th, TAG_STR) && (asPtr<JSString>(th)->flags & (STR_ASCII | STR_ROPE_ASCII)))
-    return th;
-  std::string s = rt->toString(th);
-  std::string out;
-  out.reserve(s.size());
-  size_t i = 0;
-  while (i < s.size()) {
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
-    if (cp >= 0xd800 && cp <= 0xdbff) {
-      size_t j = i;
-      uint32_t lo = 0;
-      if (decodeUtf8Cp(s, j, lo) && lo >= 0xdc00 && lo <= 0xdfff) {
-        encodeUtf8Cp(out, 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u)));
-        i = j;
-      } else {
-        encodeUtf8Cp(out, 0xfffdu);
-      }
-    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
-      encodeUtf8Cp(out, 0xfffdu);
-    } else {
-      encodeUtf8Cp(out, cp);
-    }
-  }
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-static JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  std::string s = rt->toString(th);
-  std::string other = n > 0 ? rt->toString(a[0]) : "undefined";
-  JSIntlCollator col = parseIntlCollatorOpts(rt, n > 1 ? a[1] : JS_UNDEF, n > 2 ? a[2] : JS_UNDEF);
-  return fromNum(intlCompareStrings(col, s, other));
-}
-
-// UAX #15 Unicode Normalization (NFC, NFD, NFKC, NFKD)
-[[gnu::noinline, gnu::cold]] static uint8_t uniCombineClass(uint32_t cp) {
-  if (cp < 0x0300)
-    return 0;
-  if (cp <= 0x036F) {
-    if (cp == 0x0327 || cp == 0x0328)
-      return 202;  // cedilla, ogonek
-    if (cp == 0x031B || cp == 0x0321 || cp == 0x0322)
-      return 216;  // horn
-    if (cp >= 0x0316 && cp <= 0x0333 && cp != 0x031A && cp != 0x031B && cp != 0x0321 && cp != 0x0322 && cp != 0x0327 && cp != 0x0328)
-      return 220;  // below (dot below 0x0323, etc.)
-    if (cp >= 0x0334 && cp <= 0x0338)
-      return 1;  // overlay
-    if (cp >= 0x0339 && cp <= 0x033C)
-      return 220;
-    if (cp == 0x0345)
-      return 240;  // Greek ypogegrammeni
-    return 230;    // above (grave, acute, circumflex, tilde, macron, breve, dot above, diaeresis, ring, caron, etc.)
-  }
-  if (cp == 0x05B0 || (cp >= 0x05B1 && cp <= 0x05BD))
-    return (uint8_t)(cp - 0x05B0 + 10);
-  if (cp == 0x3099 || cp == 0x309A)
-    return 8;  // Kana voiced marks
-  return 0;
-}
-
-struct UniCanonDecomp {
-  uint16_t src, a, b;
-};
-static constexpr UniCanonDecomp kUniCanonDecomp[] = {
-    // Latin-1 Supplement (0x00C0..0x00FF)
-    {0x00C0, 'A', 0x0300},
-    {0x00C1, 'A', 0x0301},
-    {0x00C2, 'A', 0x0302},
-    {0x00C3, 'A', 0x0303},
-    {0x00C4, 'A', 0x0308},
-    {0x00C5, 'A', 0x030A},
-    {0x00C7, 'C', 0x0327},
-    {0x00C8, 'E', 0x0300},
-    {0x00C9, 'E', 0x0301},
-    {0x00CA, 'E', 0x0302},
-    {0x00CB, 'E', 0x0308},
-    {0x00CC, 'I', 0x0300},
-    {0x00CD, 'I', 0x0301},
-    {0x00CE, 'I', 0x0302},
-    {0x00CF, 'I', 0x0308},
-    {0x00D1, 'N', 0x0303},
-    {0x00D2, 'O', 0x0300},
-    {0x00D3, 'O', 0x0301},
-    {0x00D4, 'O', 0x0302},
-    {0x00D5, 'O', 0x0303},
-    {0x00D6, 'O', 0x0308},
-    {0x00D9, 'U', 0x0300},
-    {0x00DA, 'U', 0x0301},
-    {0x00DB, 'U', 0x0302},
-    {0x00DC, 'U', 0x0308},
-    {0x00DD, 'Y', 0x0301},
-    {0x00E0, 'a', 0x0300},
-    {0x00E1, 'a', 0x0301},
-    {0x00E2, 'a', 0x0302},
-    {0x00E3, 'a', 0x0303},
-    {0x00E4, 'a', 0x0308},
-    {0x00E5, 'a', 0x030A},
-    {0x00E7, 'c', 0x0327},
-    {0x00E8, 'e', 0x0300},
-    {0x00E9, 'e', 0x0301},
-    {0x00EA, 'e', 0x0302},
-    {0x00EB, 'e', 0x0308},
-    {0x00EC, 'i', 0x0300},
-    {0x00ED, 'i', 0x0301},
-    {0x00EE, 'i', 0x0302},
-    {0x00EF, 'i', 0x0308},
-    {0x00F1, 'n', 0x0303},
-    {0x00F2, 'o', 0x0300},
-    {0x00F3, 'o', 0x0301},
-    {0x00F4, 'o', 0x0302},
-    {0x00F5, 'o', 0x0303},
-    {0x00F6, 'o', 0x0308},
-    {0x00F9, 'u', 0x0300},
-    {0x00FA, 'u', 0x0301},
-    {0x00FB, 'u', 0x0302},
-    {0x00FC, 'u', 0x0308},
-    {0x00FD, 'y', 0x0301},
-    {0x00FF, 'y', 0x0308},
-    // Latin Extended-A common precomposed chars
-    {0x0100, 'A', 0x0304},
-    {0x0101, 'a', 0x0304},
-    {0x0102, 'A', 0x0306},
-    {0x0103, 'a', 0x0306},
-    {0x0104, 'A', 0x0328},
-    {0x0105, 'a', 0x0328},
-    {0x0106, 'C', 0x0301},
-    {0x0107, 'c', 0x0301},
-    {0x0108, 'C', 0x0302},
-    {0x0109, 'c', 0x0302},
-    {0x010C, 'C', 0x030C},
-    {0x010D, 'c', 0x030C},
-    {0x010E, 'D', 0x030C},
-    {0x010F, 'd', 0x030C},
-    {0x0112, 'E', 0x0304},
-    {0x0113, 'e', 0x0304},
-    {0x0118, 'E', 0x0328},
-    {0x0119, 'e', 0x0328},
-    {0x011A, 'E', 0x030C},
-    {0x011B, 'e', 0x030C},
-    {0x011E, 'G', 0x0306},
-    {0x011F, 'g', 0x0306},
-    {0x012A, 'I', 0x0304},
-    {0x012B, 'i', 0x0304},
-    {0x0130, 'I', 0x0307},
-    {0x0143, 'N', 0x0301},
-    {0x0144, 'n', 0x0301},
-    {0x0147, 'N', 0x030C},
-    {0x0148, 'n', 0x030C},
-    {0x014C, 'O', 0x0304},
-    {0x014D, 'o', 0x0304},
-    {0x0150, 'O', 0x030B},
-    {0x0151, 'o', 0x030B},
-    {0x0158, 'R', 0x030C},
-    {0x0159, 'r', 0x030C},
-    {0x015A, 'S', 0x0301},
-    {0x015B, 's', 0x0301},
-    {0x015E, 'S', 0x0327},
-    {0x015F, 's', 0x0327},
-    {0x0160, 'S', 0x030C},
-    {0x0161, 's', 0x030C},
-    {0x0164, 'T', 0x030C},
-    {0x0165, 't', 0x030C},
-    {0x016A, 'U', 0x0304},
-    {0x016B, 'u', 0x0304},
-    {0x016E, 'U', 0x030A},
-    {0x016F, 'u', 0x030A},
-    {0x0170, 'U', 0x030B},
-    {0x0171, 'u', 0x030B},
-    {0x0178, 'Y', 0x0308},
-    {0x0179, 'Z', 0x0301},
-    {0x017A, 'z', 0x0301},
-    {0x017B, 'Z', 0x0307},
-    {0x017C, 'z', 0x0307},
-    {0x017D, 'Z', 0x030C},
-    {0x017E, 'z', 0x030C},
-    // Latin Extended Additional (recursive multi-accent examples like Vietnamese / dot below)
-    {0x1E68, 0x1E62, 0x0307},
-    {0x1E69, 0x1E63, 0x0307},
-    {0x1E62, 'S', 0x0323},
-    {0x1E63, 's', 0x0323},
-    {0x1EA0, 'A', 0x0323},
-    {0x1EA1, 'a', 0x0323},
-    {0x1EB8, 'E', 0x0323},
-    {0x1EB9, 'e', 0x0323},
-    {0x1EC6, 0x00CA, 0x0323},
-    {0x1EC7, 0x00EA, 0x0323},
-    // Cyrillic & Greek & Kana voiced
-    {0x0401, 0x0415, 0x0308},
-    {0x0451, 0x0435, 0x0308},
-    {0x0419, 0x0418, 0x0306},
-    {0x0439, 0x0438, 0x0306},
-    {0x0386, 0x0391, 0x0301},
-    {0x03AC, 0x03B1, 0x0301},
-    {0x03AD, 0x03B5, 0x0301},
-    {0x03CE, 0x03C9, 0x0301},
-    {0x304C, 0x304B, 0x3099},
-    {0x304E, 0x304D, 0x3099},
-    {0x3050, 0x304F, 0x3099},
-};
-
-[[gnu::noinline, gnu::cold]] static void uniDecomposeCp(uint32_t cp, bool compat, std::vector<uint32_t>& out) {
-  // Hangul algorithmic decomposition (UAX #15 §12)
-  if (cp >= 0xAC00 && cp <= 0xD7A3) {
-    uint32_t sIdx = cp - 0xAC00;
-    uint32_t l = 0x1100 + sIdx / 588;
-    uint32_t v = 0x1161 + (sIdx % 588) / 28;
-    uint32_t t = sIdx % 28;
-    out.push_back(l);
-    out.push_back(v);
-    if (t)
-      out.push_back(0x11A7 + t);
-    return;
-  }
-  // Canonical singletons
-  if (cp == 0x212B) {
-    uniDecomposeCp(0x00C5, compat, out);
-    return;
-  }
-  if (cp == 0x2126) {
-    out.push_back(0x03A9);
-    return;
-  }
-  if (cp == 0x212A) {
-    out.push_back('K');
-    return;
-  }
-  // Compatibility decompositions (NFKD / NFKC)
-  if (compat) {
-    if (cp >= 0xFF01 && cp <= 0xFF5E) {
-      out.push_back(cp - 0xFEE0);
-      return;
-    }
-    if (cp == 0x3000 || cp == 0x00A0) {
-      out.push_back(' ');
-      return;
-    }
-    if (cp == 0x00B2) {
-      out.push_back('2');
-      return;
-    }
-    if (cp == 0x00B3) {
-      out.push_back('3');
-      return;
-    }
-    if (cp == 0x00B9) {
-      out.push_back('1');
-      return;
-    }
-    if (cp == 0x00AA) {
-      out.push_back('a');
-      return;
-    }
-    if (cp == 0x00BA) {
-      out.push_back('o');
-      return;
-    }
-    if (cp == 0x00B5) {
-      out.push_back(0x03BC);
-      return;
-    }
-    if (cp == 0x00BC) {
-      out.push_back('1');
-      out.push_back(0x2044);
-      out.push_back('4');
-      return;
-    }
-    if (cp == 0x00BD) {
-      out.push_back('1');
-      out.push_back(0x2044);
-      out.push_back('2');
-      return;
-    }
-    if (cp == 0x00BE) {
-      out.push_back('3');
-      out.push_back(0x2044);
-      out.push_back('4');
-      return;
-    }
-    if (cp == 0x2122) {
-      out.push_back('T');
-      out.push_back('M');
-      return;
-    }
-    if (cp == 0x2116) {
-      out.push_back('N');
-      out.push_back('o');
-      return;
-    }
-    if (cp == 0xFB00) {
-      out.push_back('f');
-      out.push_back('f');
-      return;
-    }
-    if (cp == 0xFB01) {
-      out.push_back('f');
-      out.push_back('i');
-      return;
-    }
-    if (cp == 0xFB02) {
-      out.push_back('f');
-      out.push_back('l');
-      return;
-    }
-    if (cp == 0xFB03) {
-      out.push_back('f');
-      out.push_back('f');
-      out.push_back('i');
-      return;
-    }
-    if (cp == 0xFB04) {
-      out.push_back('f');
-      out.push_back('f');
-      out.push_back('l');
-      return;
-    }
-    if (cp == 0xFB05 || cp == 0xFB06) {
-      out.push_back('s');
-      out.push_back('t');
-      return;
-    }
-    if (cp == 0x2070) {
-      out.push_back('0');
-      return;
-    }
-    if (cp >= 0x2074 && cp <= 0x2079) {
-      out.push_back('0' + (cp - 0x2070));
-      return;
-    }
-    if (cp >= 0x2080 && cp <= 0x2089) {
-      out.push_back('0' + (cp - 0x2080));
-      return;
-    }
-    if (cp >= 0x2460 && cp <= 0x2468) {
-      out.push_back('1' + (cp - 0x2460));
-      return;
-    }
-  }
-  for (const auto& d : kUniCanonDecomp) {
-    if (d.src == cp) {
-      uniDecomposeCp(d.a, compat, out);
-      uniDecomposeCp(d.b, compat, out);
-      return;
-    }
-  }
-  out.push_back(cp);
-}
-
-[[gnu::noinline, gnu::cold]] static uint32_t uniComposePair(uint32_t a, uint32_t b) {
-  // Hangul algorithmic composition (L+V -> LV, LV+T -> LVT)
-  if (a >= 0x1100 && a <= 0x1112 && b >= 0x1161 && b <= 0x1175)
-    return 0xAC00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28;
-  if (a >= 0xAC00 && a <= 0xD7A3 && ((a - 0xAC00) % 28) == 0 && b >= 0x11A8 && b <= 0x11C2)
-    return a + (b - 0x11A7);
-  for (const auto& d : kUniCanonDecomp)
-    if (d.a == a && d.b == b)
-      return d.src;
-  return 0;
-}
-
-[[gnu::noinline, gnu::cold]] static JSVal natStrNormalize(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  std::string s = rt->toString(th);
-  std::string form = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "NFC";
-  bool compat = false, compose = false;
-  if (form == "NFC") {
-    compose = true;
-  } else if (form == "NFD") {
-    compose = false;
-  } else if (form == "NFKC") {
-    compat = true;
-    compose = true;
-  } else if (form == "NFKD") {
-    compat = true;
-    compose = false;
-  } else {
-    rt->throwRangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD.");
-  }
-  bool ascii = true;
-  for (unsigned char c : s)
-    if (c >= 0x80) {
-      ascii = false;
-      break;
-    }
-  if (ascii)
-    return fromPtr(TAG_STR, rt->newString(s));
-  std::vector<uint32_t> cps;
-  cps.reserve(s.size());
-  for (size_t i = 0; i < s.size();) {
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
-    uniDecomposeCp(cp, compat, cps);
-  }
-  // Canonical Ordering (stable bubble/insertion sort within non-starter runs)
-  for (size_t i = 1; i < cps.size(); i++) {
-    uint8_t ci = uniCombineClass(cps[i]);
-    if (ci == 0)
-      continue;
-    size_t j = i;
-    while (j > 0) {
-      uint8_t cpPrev = uniCombineClass(cps[j - 1]);
-      if (cpPrev == 0 || cpPrev <= ci)
-        break;
-      std::swap(cps[j - 1], cps[j]);
-      j--;
-    }
-  }
-  // Canonical Composition (UAX #15)
-  if (compose && cps.size() > 1) {
-    size_t starterIdx = 0;
-    bool hasStarter = (uniCombineClass(cps[0]) == 0);
-    uint8_t lastCcc = hasStarter ? 0 : uniCombineClass(cps[0]);
-    size_t wi = 1;
-    for (size_t i = 1; i < cps.size(); i++) {
-      uint32_t ch = cps[i];
-      uint8_t cc = uniCombineClass(ch);
-      if (hasStarter && (lastCcc == 0 || lastCcc < cc)) {
-        uint32_t comp = uniComposePair(cps[starterIdx], ch);
-        if (comp != 0) {
-          cps[starterIdx] = comp;
-          continue;
-        }
-      }
-      if (cc == 0) {
-        starterIdx = wi;
-        hasStarter = true;
-        lastCcc = 0;
-      } else {
-        lastCcc = cc;
-      }
-      cps[wi++] = ch;
-    }
-    cps.resize(wi);
-  }
-  std::string out;
-  out.reserve(s.size());
-  for (uint32_t cp : cps)
-    encodeUtf8Cp(out, cp);
-  return fromPtr(TAG_STR, rt->newString(out));
-}
+static bool isRegExpArg(JSRuntime* rt, JSVal v);
+static JSVal toStrVal(JSRuntime* rt, JSVal v);
+static std::vector<std::string> canonicalizeLocaleList(JSRuntime* rt, JSVal locales);
+#include "examples/vm/js_string.h"
 
 static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-static JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.repeat called on null or undefined");
-  std::string s = rt->toString(th);
-  double d = n > 0 ? toNumber(a[0]) : 0.0;
-  if (std::isnan(d) || d == 0.0)
-    return fromPtr(TAG_STR, rt->emptyStr);
-  if (d < 0.0 || !std::isfinite(d))
-    rt->throwRangeError("Invalid count value");
-  double tr = std::trunc(d);
-  if (s.empty() || tr == 0.0)
-    return fromPtr(TAG_STR, rt->emptyStr);
-  if (tr * (double)s.size() > (double)kMaxStrLen)
-    rt->throwRangeError("Invalid string length");
-  int64_t cnt = (int64_t)tr;
-  std::string out;
-  out.reserve(s.size() * (size_t)cnt);
-  for (int64_t i = 0; i < cnt; i++)
-    out += s;
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-static JSVal natStrToUpper(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  std::string s = rt->toString(th);
-  for (char& c : s)
-    if (c >= 'a' && c <= 'z')
-      c = (char)(c - 32);
-  return fromPtr(TAG_STR, rt->newString(s));
-}
-static JSVal natStrToLower(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  std::string s = rt->toString(th);
-  for (char& c : s)
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c + 32);
-  return fromPtr(TAG_STR, rt->newString(s));
-}
-template <bool Head, bool Tail>
-static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  std::string s = rt->toString(th);
-  return fromPtr(TAG_STR, rt->newString(std::string(trimWs(s, Head, Tail))));
-}
 static bool isRegExpArg(JSRuntime* rt, JSVal v) {
   if (!isObjectLike(v))
     return false;
@@ -15046,101 +14322,6 @@ static bool isRegExpArg(JSRuntime* rt, JSVal v) {
   if (m != JS_UNDEF)
     return isTruthy(m);
   return asNativeVal<JSRegExp, NK_REGEXP>(v) != nullptr;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natStrStartsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.startsWith called on null or undefined");
-  std::string s = rt->toString(th);
-  if (n > 0 && isRegExpArg(rt, a[0]))
-    rt->throwTypeError("First argument to String.prototype.startsWith must not be a regular expression");
-  std::string p = n > 0 ? rt->toString(a[0]) : "undefined";
-  size_t sU16 = utf16LenOfUtf8(s), pU16 = utf16LenOfUtf8(p);
-  double pd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
-  size_t pos = (std::isnan(pd) || pd <= 0.0) ? 0 : (pd >= (double)sU16 ? sU16 : (size_t)std::trunc(pd));
-  if (pos + pU16 > sU16)
-    return JS_FALSE;
-  size_t bOff = utf16ToUtf8ByteOff(s, pos);
-  return (bOff + p.size() <= s.size() && s.compare(bOff, p.size(), p) == 0) ? JS_TRUE : JS_FALSE;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natStrEndsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.endsWith called on null or undefined");
-  std::string s = rt->toString(th);
-  if (n > 0 && isRegExpArg(rt, a[0]))
-    rt->throwTypeError("First argument to String.prototype.endsWith must not be a regular expression");
-  std::string p = n > 0 ? rt->toString(a[0]) : "undefined";
-  size_t sU16 = utf16LenOfUtf8(s), pU16 = utf16LenOfUtf8(p);
-  size_t endPos = sU16;
-  if (n > 1 && a[1] != JS_UNDEF) {
-    double ed = rt->toNumberVal(a[1]);
-    endPos = (std::isnan(ed) || ed <= 0.0) ? 0 : (ed >= (double)sU16 ? sU16 : (size_t)std::trunc(ed));
-  }
-  if (pU16 > endPos)
-    return JS_FALSE;
-  size_t bOff = utf16ToUtf8ByteOff(s, endPos - pU16);
-  return (bOff + p.size() <= s.size() && s.compare(bOff, p.size(), p) == 0) ? JS_TRUE : JS_FALSE;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natStrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.includes called on null or undefined");
-  std::string s = rt->toString(th);
-  if (n > 0 && isRegExpArg(rt, a[0]))
-    rt->throwTypeError("First argument to String.prototype.includes must not be a regular expression");
-  std::string p = n > 0 ? rt->toString(a[0]) : "undefined";
-  size_t sU16 = utf16LenOfUtf8(s);
-  double pd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
-  size_t pos = (std::isnan(pd) || pd <= 0.0) ? 0 : (pd >= (double)sU16 ? sU16 : (size_t)std::trunc(pd));
-  return utf16IndexOf(s, p, (int64_t)pos) >= 0 ? JS_TRUE : JS_FALSE;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natStrPadStart(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.padStart called on null or undefined");
-  std::string s = rt->toString(th);
-  double td = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
-  int64_t target = (std::isnan(td) || td <= 0.0) ? 0 : (td > (double)kMaxStrLen ? (int64_t)kMaxStrLen + 1 : (int64_t)std::trunc(td));
-  int64_t sU16 = (int64_t)utf16LenOfUtf8(s);
-  if (sU16 >= target)
-    return fromPtr(TAG_STR, rt->newString(s));
-  std::string pad = (n > 1 && a[1] != JS_UNDEF) ? rt->toString(a[1]) : " ";
-  if (pad.empty())
-    return fromPtr(TAG_STR, rt->newString(s));
-  if ((size_t)target > kMaxStrLen)
-    rt->throwRangeError("Invalid string length");
-  size_t need = (size_t)(target - sU16), padU16 = utf16LenOfUtf8(pad);
-  std::string pre;
-  size_t curU16 = 0;
-  while (curU16 + padU16 <= need) {
-    pre += pad;
-    curU16 += padU16;
-  }
-  if (curU16 < need)
-    pre += utf16SliceStr(pad, 0, (int64_t)(need - curU16));
-  return fromPtr(TAG_STR, rt->newString(pre + s));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natStrPadEnd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("String.prototype.padEnd called on null or undefined");
-  std::string s = rt->toString(th);
-  double td = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
-  int64_t target = (std::isnan(td) || td <= 0.0) ? 0 : (td > (double)kMaxStrLen ? (int64_t)kMaxStrLen + 1 : (int64_t)std::trunc(td));
-  int64_t sU16 = (int64_t)utf16LenOfUtf8(s);
-  if (sU16 >= target)
-    return fromPtr(TAG_STR, rt->newString(s));
-  std::string pad = (n > 1 && a[1] != JS_UNDEF) ? rt->toString(a[1]) : " ";
-  if (pad.empty())
-    return fromPtr(TAG_STR, rt->newString(s));
-  if ((size_t)target > kMaxStrLen)
-    rt->throwRangeError("Invalid string length");
-  size_t need = (size_t)(target - sU16), padU16 = utf16LenOfUtf8(pad);
-  std::string suf;
-  size_t curU16 = 0;
-  while (curU16 + padU16 <= need) {
-    suf += pad;
-    curU16 += padU16;
-  }
-  if (curU16 < need)
-    suf += utf16SliceStr(pad, 0, (int64_t)(need - curU16));
-  return fromPtr(TAG_STR, rt->newString(s + suf));
 }
 
 // Number & Global builtins
@@ -15554,7 +14735,7 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
       if (isTag(bv, TAG_STR)) {
         JSString* s = asPtr<JSString>(bv);
-        u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+        u32 slen = rt->strU16Len(s);
         for (u32 i = 0; i < slen; i++)
           pushKey(fromPtr(TAG_STR, rt->newString(std::to_string(i))));
       }
@@ -15605,7 +14786,7 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       pushObjKeys(t->namedProps);
   } else if (isTag(a[0], TAG_STR)) {
     JSString* s = asPtr<JSString>(a[0]);
-    u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+    u32 slen = rt->strU16Len(s);
     for (u32 i = 0; i < slen; i++)
       pushKey(fromPtr(TAG_STR, rt->newString(std::to_string(i))));
     if (!onlyEnum)
@@ -15750,7 +14931,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         JSVal bv = static_cast<JSPrimBox*>(s->nativeData)->val;
         if (isTag(bv, TAG_STR)) {
           JSString* str = asPtr<JSString>(bv);
-          u32 slen = (str->flags & STR_ASCII) ? str->len : (u32)utf16LenOfUtf8(strView(str));
+          u32 slen = rt->strU16Len(str);
           for (u32 i = 0; i < slen; i++) {
             u32 pid = rt->internProp(std::to_string(i));
             if (isExcluded(pid))
@@ -15773,7 +14954,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
   } else if (isTag(roots[1], TAG_STR)) {
     JSString* str = asPtr<JSString>(roots[1]);
-    u32 slen = (str->flags & STR_ASCII) ? str->len : (u32)utf16LenOfUtf8(strView(str));
+    u32 slen = rt->strU16Len(str);
     for (u32 i = 0; i < slen; i++) {
       u32 pid = rt->internProp(std::to_string(i));
       if (isExcluded(pid))
@@ -15893,7 +15074,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
         if (ks == "length")
           return true;
         JSString* s = asPtr<JSString>(bv);
-        u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+        u32 slen = rt->strU16Len(s);
         double d = strToNum(ks);
         int64_t ii = (int64_t)d;
         if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks && (uint64_t)ii < slen)
@@ -19851,20 +19032,9 @@ JSRuntime::MatchText& JSRuntime::matchText(const JSString* str, bool units) {
 }
 
 // Units of a string, and a part of it between two units
-static size_t strUnits(JSRuntime* rt, JSVal v) {
-  const JSString* s = asPtr<JSString>(v);
-  const std::string_view sv = strView(s);
-  return s->flags & STR_ASCII ? sv.size() : sv.size() < 512 ? vmUtf16Len(sv) : rt->matchText(s, false).units();
-}
+static size_t strUnits(JSRuntime* rt, JSVal v) { return rt->strU16Len(asPtr<JSString>(v)); }
 static std::string strPart(JSRuntime* rt, JSVal v, size_t from, size_t to) {
-  const JSString* s = asPtr<JSString>(v);
-  const std::string_view sv = strView(s);
-  if (s->flags & STR_ASCII)
-    return from < to ? std::string(sv.substr(from, to - from)) : std::string();
-  if (sv.size() < 512)
-    return vmUtf16Slice(sv, from, to);
-  JSRuntime::MatchText& t = rt->matchText(s, false);
-  return vmUtf16Between(sv, t.byteOf(from), t.byteOf(to));
+  return rt->strU16Slice(asPtr<JSString>(v), (int64_t)from, (int64_t)to);
 }
 
 static const ReHost reHostOf(JSRuntime* rt) {
@@ -20714,7 +19884,7 @@ static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   roots[1] = toStrVal(rt, roots[1]);
   JSArray* out = rt->newArray(0);
   roots[3] = fromPtr(TAG_ARR, out);
-  const std::string_view sep = strView(asPtr<JSString>(roots[1]));
+  std::string_view sep = strView(asPtr<JSString>(roots[1]));
   JSString* str = asPtr<JSString>(roots[0]);
   std::string_view s = strView(str);
   const bool ascii = (str->flags & STR_ASCII) != 0;
@@ -20731,8 +19901,11 @@ static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
                                                    : fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from), false, ascii)));
     return out->len < lim;
   };
-  if (units)
+  std::string halves;
+  if (units) {
     s = rt->matchText(str, true).text;
+    sep = halves = vmSplitSurrogates(sep);
+  }
   if (lim == 0) {
   } else if (noSep) {
     rt->arrAppend(out, roots[0]);
@@ -21054,12 +20227,15 @@ static JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isFn)
     roots[2] = toStrVal(rt, roots[2]);
   JSString* str = asPtr<JSString>(roots[1]);
-  const std::string_view pat = strView(asPtr<JSString>(roots[0]));
+  std::string_view pat = strView(asPtr<JSString>(roots[0]));
   std::string_view s = strView(str);
   const bool ascii = (str->flags & STR_ASCII) != 0;
   const bool units = !ascii && ((All && pat.empty()) || vmStartsWithLow(pat) || vmEndsWithHigh(pat));
-  if (units)
+  std::string halves;
+  if (units) {
     s = rt->matchText(str, true).text;
+    pat = halves = vmSplitSurrogates(pat);
+  }
   auto findNext = [&](size_t pos) {
     if (pos > s.size() || s.size() - pos < pat.size())
       return s.npos;
@@ -22910,7 +22086,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
         JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
         if (isTag(bv, TAG_STR)) {
           JSString* str = asPtr<JSString>(bv);
-          u32 slen = (str->flags & STR_ASCII) ? str->len : (u32)utf16LenOfUtf8(strView(str));
+          u32 slen = rt->strU16Len(str);
           for (u32 i = 0; i < slen; i++) {
             JSVal ks = entries ? fromPtr(TAG_STR, rt->newString(std::to_string(i))) : JS_UNDEF;
             pushItem(ks, rt->getElem(bv, fromNum((double)i)));
@@ -22979,7 +22155,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
     }
   } else if (isTag(roots[0], TAG_STR)) {
     JSString* s = asPtr<JSString>(roots[0]);
-    u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+    u32 slen = rt->strU16Len(s);
     rt->arrEnsure(asPtr<JSArray>(roots[1]), slen);
     for (u32 i = 0; i < slen; i++) {
       JSVal ks = entries ? fromPtr(TAG_STR, rt->newString(std::to_string(i))) : JS_UNDEF;
@@ -23484,7 +22660,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     JSString* s = asPtr<JSString>(a[0]);
     if (!isSym(a[1])) {
       std::string ks = rt->toString(a[1]);
-      u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+      u32 slen = rt->strU16Len(s);
       if (ks == "length")
         return makeDataDesc(rt, fromNum((double)slen), false, false, false);
       double d = strToNum(ks);
@@ -23543,7 +22719,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     if (isTag(bv, TAG_STR) && !isSym(a[1])) {
       std::string ks = rt->toString(a[1]);
       JSString* s = asPtr<JSString>(bv);
-      u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+      u32 slen = rt->strU16Len(s);
       if (ks == "length")
         return makeDataDesc(rt, fromNum((double)slen), false, false, false);
       double d = strToNum(ks);
@@ -27246,11 +26422,14 @@ static bool isUriUnescaped(unsigned char c, bool fullUri) {
     return true;
   return false;
 }
-static std::string uriEncodeImpl(std::string_view s, bool fullUri) {
+static std::string uriEncodeImpl(JSRuntime* rt, std::string_view s, bool fullUri) {
   static const char* hex = "0123456789ABCDEF";
   std::string out;
   out.reserve(s.size());
-  for (unsigned char c : s) {
+  for (size_t i = 0; i < s.size(); i++) {
+    const unsigned char c = (unsigned char)s[i];
+    if (c == 0xed && i + 3 <= s.size() && vmIsSurrogateAt(s.data() + i, 0xa0, 0xbf))
+      rt->throwURIError("URI malformed");
     if (isUriUnescaped(c, fullUri))
       out.push_back((char)c);
     else {
@@ -27324,7 +26503,7 @@ static std::string uriDecodeImpl(JSRuntime* rt, std::string_view s, bool fullUri
 }
 static JSVal natEncodeURI(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
-  return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(s, true)));
+  return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(rt, s, true)));
 }
 static JSVal natDecodeURI(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
@@ -27332,7 +26511,7 @@ static JSVal natDecodeURI(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal natEncodeURIComponent(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
-  return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(s, false)));
+  return fromPtr(TAG_STR, rt->newString(uriEncodeImpl(rt, s, false)));
 }
 static JSVal natDecodeURIComponent(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string s = n > 0 ? rt->toString(a[0]) : "undefined";
@@ -31443,12 +30622,12 @@ void JSRuntime::initBuiltins() {
                         {"strike", natStrHtml<10>, 0},
                         {"sub", natStrHtml<11>, 0},
                         {"sup", natStrHtml<12>, 0},
-                        {"toLocaleLowerCase", natStrToLower, 0},
-                        {"toLocaleUpperCase", natStrToUpper, 0},
+                        {"toLocaleLowerCase", natStrCase<false, true>, 0},
+                        {"toLocaleUpperCase", natStrCase<true, true>, 0},
                         {"split", natStrSplit, 2},
                         {"repeat", natStrRepeat, 1},
-                        {"toUpperCase", natStrToUpper, 0},
-                        {"toLowerCase", natStrToLower, 0},
+                        {"toUpperCase", natStrCase<true, false>, 0},
+                        {"toLowerCase", natStrCase<false, false>, 0},
                         {"trim", natStrTrimEnds<true, true>, 0},
                         {"trimStart", natStrTrimEnds<true, false>, 0},
                         {"trimLeft", natStrTrimEnds<true, false>, 0},
@@ -31457,8 +30636,8 @@ void JSRuntime::initBuiltins() {
                         {"startsWith", natStrStartsWith, 1},
                         {"endsWith", natStrEndsWith, 1},
                         {"includes", natStrIncludes, 1},
-                        {"padStart", natStrPadStart, 1},
-                        {"padEnd", natStrPadEnd, 1},
+                        {"padStart", natStrPad<true>, 1},
+                        {"padEnd", natStrPad<false>, 1},
                         {"match", natStrMatch, 1},
                         {"matchAll", natStrMatchAll, 1},
                         {"replace", natStrReplace, 2},
@@ -35902,63 +35081,43 @@ static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n64) {
 }
 static JSVal js_str_slice(JSRuntime* rt, JSVal strVal, JSVal a0, JSVal a1, uintptr_t isSubstr) {
   JSString* s = asPtr<JSString>(strVal);
+  if (__builtin_expect((!isNum(a0) && a0 != JS_UNDEF) || (!isNum(a1) && a1 != JS_UNDEF), 0)) {
+    const JSVal args[2] = {a0, a1};
+    return isSubstr ? natStrSubstring(rt, strVal, args, 2) : natStrSlice(rt, strVal, args, 2);
+  }
   if (__builtin_expect(s->flags & STR_ROPE, 0))
     rt->flattenRope(s);
-  bool isAsc = (s->flags & STR_ASCII) != 0;
-  int64_t len = isAsc ? (int64_t)s->len : (int64_t)utf16LenOfUtf8(strView(s));
-  int64_t st = 0, en = len;
+  const int64_t len = rt->strU16Len(s);
+  int64_t st = a0 != JS_UNDEF ? idxFromNum(asNum(a0)) : 0, en = a1 != JS_UNDEF ? idxFromNum(asNum(a1)) : len;
   if (isSubstr) {
-    auto clamp0 = [&](int64_t x) { return x < 0 ? 0 : (x > len ? len : x); };
-    st = a0 != JS_UNDEF ? clamp0(idxFromNum(toNumber(a0))) : 0;
-    en = a1 != JS_UNDEF ? clamp0(idxFromNum(toNumber(a1))) : len;
+    st = std::clamp<int64_t>(st, 0, len);
+    en = std::clamp<int64_t>(en, 0, len);
     if (st > en)
       std::swap(st, en);
   } else {
-    st = a0 != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a0)), len) : 0;
-    en = a1 != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a1)), len) : len;
+    st = clampIdx(st, len);
+    en = clampIdx(en, len);
   }
-  if (isAsc)
+  if (s->flags & STR_ASCII)
     return en > st ? hostStrSliceAscii(rt, s->data + st, (u32)(en - st)) : fromPtr(TAG_STR, rt->emptyStr);
-  return fromPtr(TAG_STR, rt->newString(utf16SliceStr(strView(s), st, en)));
+  return fromPtr(TAG_STR, rt->newString(rt->strU16Slice(s, st, en)));
 }
 static JSVal js_str_charcodeat(JSRuntime* rt, JSVal strVal, JSVal idxVal) {
   JSString* s = asPtr<JSString>(strVal);
   double d = asNum(idxVal);
-  int64_t idx = std::isnan(d) ? 0 : ((d < 0.0 || d > 2147483647.0) ? -1 : (int64_t)d);
+  int64_t idx = std::isnan(d) ? 0 : ((d <= -1.0 || d > 2147483647.0) ? -1 : (int64_t)d);
   if (idx < 0)
     return fromNum(std::nan(""));
-  if (__builtin_expect(!(s->flags & STR_ROPE), 1)) {
-    const auto& fe = rt->u16Fast[JSRuntime::u16FastSlot(s)];
-    if (fe.s == s) {
-      if (fe.latin1)
-        return (u32)idx < fe.utf16Len ? fromNum((double)fe.latin1[(u32)idx]) : fromNum(std::nan(""));
-      if (fe.info) {
-        JSRuntime::StrUtf16Info& info = *fe.info;
-        if ((u32)idx == info.lastU16 && info.lastByte < s->len) {
-          const uint8_t* p = reinterpret_cast<const uint8_t*>(s->data);
-          uint8_t b0 = p[info.lastByte];
-          if (b0 < 0x80u) {
-            info.lastU16++;
-            info.lastByte++;
-            return fromNum((double)b0);
-          }
-          if ((b0 & 0xe0u) == 0xc0u && info.lastByte + 1 < s->len) {
-            int32_t cp = (int32_t)(((b0 & 0x1fu) << 6) | (p[info.lastByte + 1] & 0x3fu));
-            info.lastU16++;
-            info.lastByte += 2;
-            return fromNum((double)cp);
-          }
-        }
-      }
-    }
-  }
+  if (__builtin_expect(!(s->flags & STR_ROPE), 1))
+    if (const auto& fe = rt->u16Fast[JSRuntime::u16FastSlot(s)]; fe.s == s && fe.latin1)
+      return (u32)idx < fe.utf16Len ? fromNum((double)fe.latin1[(u32)idx]) : fromNum(std::nan(""));
   int32_t cu = rt->strU16CharCodeAt(s, idx);
   return cu >= 0 ? fromNum((double)cu) : fromNum(std::nan(""));
 }
 static JSVal js_str_charat(JSRuntime* rt, JSVal strVal, JSVal idxVal) {
   JSString* s = asPtr<JSString>(strVal);
   double d = asNum(idxVal);
-  int64_t idx = std::isnan(d) ? 0 : ((d < 0.0 || d > 2147483647.0) ? -1 : (int64_t)d);
+  int64_t idx = std::isnan(d) ? 0 : ((d <= -1.0 || d > 2147483647.0) ? -1 : (int64_t)d);
   if (idx < 0)
     return fromPtr(TAG_STR, rt->emptyStr);
   int32_t cu = rt->strU16CharCodeAt(s, idx);
@@ -36034,7 +35193,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
         JSVal bv = static_cast<JSPrimBox*>(p->nativeData)->val;
         if (isTag(bv, TAG_STR)) {
           JSString* s = asPtr<JSString>(bv);
-          u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+          u32 slen = rt->strU16Len(s);
           for (u32 i = 0; i < slen; i++)
             emitKey(rt->internProp(std::to_string(i)), true);
         }
@@ -36163,7 +35322,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
     walkValChain(obj);
   } else if (isTag(obj, TAG_STR)) {
     JSString* s = asPtr<JSString>(obj);
-    u32 slen = (s->flags & STR_ASCII) ? s->len : (u32)utf16LenOfUtf8(strView(s));
+    u32 slen = rt->strU16Len(s);
     for (u32 i = 0; i < slen; i++)
       emitKey(rt->internProp(std::to_string(i)), true);
     walkObjChain(rt->strProto);
@@ -46662,129 +45821,46 @@ void JSRuntime::safeCleanupTier1() {
   ::operator delete(t);
 }
 
+// The units of a text that has none above U+00FF; false if it has
+static bool latin1Units(std::string_view s, std::vector<uint8_t>& out) {
+  size_t two = 0;
+  for (const char ch : s) {
+    const uint8_t c = (uint8_t)ch;
+    if (c > 0xc3)
+      return false;
+    two += c >= 0xc0;
+  }
+  out.resize(s.size() - two);
+  uint8_t* to = out.data();
+  for (size_t i = 0; i < s.size(); i++)
+    if ((uint8_t)s[i] < 0x80)
+      *to++ = (uint8_t)s[i];
+    else if (!vmUtf8Cont(s[i]) && i + 1 < s.size() && vmUtf8Cont(s[i + 1]) && to < out.data() + out.size())
+      *to++ = (uint8_t)((s[i] & 3) << 6 | (s[i + 1] & 0x3f)), i++;
+    else
+      break;
+  if (to == out.data() + out.size())
+    return true;
+  out = {};
+  return false;
+}
+// wantIdx: the units too, not only their number
 JSRuntime::StrUtf16Info& JSRuntime::getStrUtf16Info(JSString* s, bool wantIdx) {
   U16FastEnt& fe = u16Fast[u16FastSlot(s)];
   if (fe.s == s && fe.info && (!wantIdx || fe.info->hasIdx))
     return *fe.info;
-  auto [it, ins] = strUtf16Cache.emplace(s, StrUtf16Info{});
+  const std::string_view sv = strView(s);
+  auto [it, ins] = strUtf16Cache.try_emplace(s);
   StrUtf16Info& info = it->second;
-  if (ins || (wantIdx && !info.hasIdx)) {
-    std::string_view sv = strView(s);
-    if (ins) {
-      s->flags |= STR_HAS_U16;
-      StrSlabPool::markDirty(s);
-    }
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(sv.data());
-    size_t n = sv.size();
-    if (!wantIdx) {
-      u32 u16 = 0;
-      for (size_t i = 0; i < n;) {
-        if (i + 8 <= n) {
-          uint64_t w;
-          memcpy(&w, p + i, 8);
-          if ((w & 0x8080808080808080ULL) == 0) {
-            i += 8;
-            u16 += 8;
-            continue;
-          }
-        }
-        uint8_t b = p[i];
-        if (b < 0x80u) {
-          i += 1;
-          u16 += 1;
-        } else if ((b & 0xe0u) == 0xc0u && i + 1 < n && (p[i + 1] & 0xc0u) == 0x80u) {
-          i += 2;
-          u16 += 1;
-        } else if ((b & 0xf0u) == 0xe0u && i + 2 < n && (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u) {
-          i += 3;
-          u16 += 1;
-        } else if ((b & 0xf8u) == 0xf0u && i + 3 < n && (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u &&
-                   (p[i + 3] & 0xc0u) == 0x80u) {
-          i += 4;
-          u16 += 2;
-        } else {
-          i += 1;
-          u16 += 1;
-        }
-      }
-      info.utf16Len = u16;
-    } else {
-      bool latOk = (n > 0 && n <= (4u << 20));
-      if (latOk) {
-        info.latin1.resize(n);
-        uint8_t* dst = info.latin1.data();
-        for (size_t i = 0; i < n;) {
-          if (i + 8 <= n) {
-            uint64_t w;
-            memcpy(&w, p + i, 8);
-            if ((w & 0x8080808080808080ULL) == 0) {
-              memcpy(dst, p + i, 8);
-              dst += 8;
-              i += 8;
-              continue;
-            }
-          }
-          uint8_t b = p[i];
-          if (b < 0x80u) {
-            *dst++ = b;
-            i += 1;
-          } else if ((b == 0xc2u || b == 0xc3u) && i + 1 < n && (p[i + 1] & 0xc0u) == 0x80u) {
-            *dst++ = (uint8_t)(((b & 0x1fu) << 6) | (p[i + 1] & 0x3fu));
-            i += 2;
-          } else {
-            latOk = false;
-            std::vector<uint8_t>().swap(info.latin1);
-            break;
-          }
-        }
-        if (latOk) {
-          u32 u16 = (u32)(dst - info.latin1.data());
-          info.latin1.resize(u16);
-          info.utf16Len = u16;
-        }
-      }
-      if (!latOk) {
-        if (n > 64)
-          info.ckpt.reserve((n >> 6) + 2);
-        u32 u16 = 0;
-        u32 nextCkpt = 0;
-        for (size_t i = 0; i < n;) {
-          if (n > 64 && u16 >= nextCkpt) {
-            info.ckpt.push_back({u16, (u32)i});
-            nextCkpt = ((u16 >> 6) + 1u) << 6;
-          }
-          if (i + 8 <= n && (n <= 64 || u16 + 8 <= nextCkpt)) {
-            uint64_t w;
-            memcpy(&w, p + i, 8);
-            if ((w & 0x8080808080808080ULL) == 0) {
-              i += 8;
-              u16 += 8;
-              continue;
-            }
-          }
-          uint8_t b = p[i];
-          if (b < 0x80u) {
-            i += 1;
-            u16 += 1;
-          } else if ((b & 0xe0u) == 0xc0u && i + 1 < n && (p[i + 1] & 0xc0u) == 0x80u) {
-            i += 2;
-            u16 += 1;
-          } else if ((b & 0xf0u) == 0xe0u && i + 2 < n && (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u) {
-            i += 3;
-            u16 += 1;
-          } else if ((b & 0xf8u) == 0xf0u && i + 3 < n && (p[i + 1] & 0xc0u) == 0x80u && (p[i + 2] & 0xc0u) == 0x80u &&
-                     (p[i + 3] & 0xc0u) == 0x80u) {
-            i += 4;
-            u16 += 2;
-          } else {
-            i += 1;
-            u16 += 1;
-          }
-        }
-        info.utf16Len = u16;
-      }
-      info.hasIdx = true;
-    }
+  if (ins) {
+    s->flags |= STR_HAS_U16;
+    StrSlabPool::markDirty(s);
+    info.utf16Len = (u32)vmUtf16Len(sv);
+  }
+  if (wantIdx && !info.hasIdx) {
+    if (!info.index && !latin1Units(sv, info.latin1))
+      info.index = std::make_unique<VmUtf16Index>(sv);
+    info.hasIdx = true;
   }
   fe.s = s;
   fe.info = &info;
@@ -46792,82 +45868,52 @@ JSRuntime::StrUtf16Info& JSRuntime::getStrUtf16Info(JSString* s, bool wantIdx) {
   fe.utf16Len = info.utf16Len;
   return info;
 }
+const VmUtf16Index& JSRuntime::strU16Index(JSString* s) {
+  StrUtf16Info& info = getStrUtf16Info(s, false);
+  if (!info.index)
+    info.index = std::make_unique<VmUtf16Index>(strView(s));
+  return *info.index;
+}
 
 u32 JSRuntime::strU16Len(JSString* s) {
   if (s->flags & (STR_ASCII | STR_ROPE_ASCII))
     return s->len;
-  if (s->len < 8)
+  if (s->len <= 64)
     return utf16LenOfUtf8(strView(s));
   return getStrUtf16Info(s, false).utf16Len;
+}
+
+VmUtf16Pos JSRuntime::strU16ToByte(JSString* s, size_t unit) {
+  std::string_view sv = strView(s);
+  if (s->flags & STR_ASCII)
+    return {std::min(unit, sv.size()), false};
+  return s->len <= 64 ? vmUtf16ToByte(sv, unit) : strU16Index(s).toByte(sv, unit);
+}
+
+u32 JSRuntime::strByteToU16(JSString* s, VmUtf16Pos at) {
+  std::string_view sv = strView(s);
+  if (s->flags & STR_ASCII)
+    return (u32)at.byte;
+  return (u32)(s->len <= 64 ? vmByteToUtf16(sv, at.byte) : strU16Index(s).toUnit(sv, at.byte)) + at.low;
 }
 
 int32_t JSRuntime::strU16CharCodeAt(JSString* s, int64_t target) {
   if (target < 0)
     return -1;
-  if (__builtin_expect(s->flags & STR_ROPE, 0))
-    flattenRope(s);
-  if (s->flags & STR_ASCII)
-    return (u32)target < s->len ? (int32_t)(uint8_t)s->data[target] : -1;
   std::string_view sv = strView(s);
+  if (s->flags & STR_ASCII)
+    return (uint64_t)target < sv.size() ? (int32_t)(uint8_t)sv[(size_t)target] : -1;
   if (s->len < 8)
     return utf16CharCodeAt(sv, target);
-  StrUtf16Info& info = getStrUtf16Info(s);
+  StrUtf16Info& info = getStrUtf16Info(s, true);
   if ((uint64_t)target >= info.utf16Len)
     return -1;
   if (!info.latin1.empty())
-    return (int32_t)info.latin1[(u32)target];
-  if ((u32)target == info.lastU16 && info.lastByte < sv.size()) {
-    const uint8_t* d = reinterpret_cast<const uint8_t*>(sv.data());
-    uint8_t b0 = d[info.lastByte];
-    if (b0 < 0x80u) {
-      info.lastU16++;
-      info.lastByte++;
-      return (int32_t)b0;
-    }
-    if ((b0 & 0xe0u) == 0xc0u && info.lastByte + 1 < sv.size()) {
-      int32_t cp = (int32_t)(((b0 & 0x1fu) << 6) | (d[info.lastByte + 1] & 0x3fu));
-      info.lastU16++;
-      info.lastByte += 2;
-      return cp;
-    }
-  }
-  u32 pos = 0;
-  size_t i = 0;
-  if ((u32)target >= info.lastU16 && (u32)target < info.lastU16 + 64u) {
-    pos = info.lastU16;
-    i = info.lastByte;
-  } else if (!info.ckpt.empty()) {
-    size_t ci = std::min((size_t)((u32)target >> 6), info.ckpt.size() - 1);
-    while (ci > 0 && info.ckpt[ci].u16Pos > (u32)target)
-      ci--;
-    pos = info.ckpt[ci].u16Pos;
-    i = info.ckpt[ci].byteOff;
-  }
-  while (i < sv.size()) {
-    size_t prev = i;
-    uint32_t cp = decodeWtf8Cp(sv, i);
-    if (cp <= 0xffff) {
-      if (pos == (u32)target) {
-        info.lastU16 = pos + 1;
-        info.lastByte = (u32)i;
-        return (int32_t)cp;
-      }
-      pos++;
-    } else {
-      if (pos == (u32)target) {
-        info.lastU16 = pos;
-        info.lastByte = (u32)prev;
-        return (int32_t)(0xd800 + ((cp - 0x10000) >> 10));
-      }
-      if (pos + 1 == (u32)target) {
-        info.lastU16 = pos + 2;
-        info.lastByte = (u32)i;
-        return (int32_t)(0xdc00 + ((cp - 0x10000) & 0x3ff));
-      }
-      pos += 2;
-    }
-  }
-  return -1;
+    return info.latin1[(size_t)target];
+  if ((u32)target != info.lastU16)
+    info.last = info.index->toByte(sv, (size_t)target);
+  info.lastU16 = (u32)target + 1;
+  return utf16UnitAt(sv, info.last, &info.last);
 }
 
 std::string JSRuntime::strU16Slice(JSString* s, int64_t st, int64_t en) {
@@ -46876,56 +45922,8 @@ std::string JSRuntime::strU16Slice(JSString* s, int64_t st, int64_t en) {
   std::string_view sv = strView(s);
   if (s->len <= 64)
     return utf16SliceStr(sv, st, en);
-  StrUtf16Info& info = getStrUtf16Info(s, true);
-  if (st >= (int64_t)info.utf16Len)
-    return "";
-  if (en > (int64_t)info.utf16Len)
-    en = info.utf16Len;
-  if (!info.latin1.empty()) {
-    std::string out;
-    out.reserve((size_t)(en - st) * 2u);
-    const uint8_t* lp = info.latin1.data();
-    for (int64_t k = st; k < en; k++) {
-      uint8_t c = lp[(size_t)k];
-      if (c < 0x80u) {
-        out.push_back((char)c);
-      } else {
-        out.push_back((char)(0xc0u | (c >> 6)));
-        out.push_back((char)(0x80u | (c & 0x3fu)));
-      }
-    }
-    return out;
-  }
-  u32 pos = 0;
-  size_t i = 0;
-  if (!info.ckpt.empty()) {
-    size_t ci = std::min((size_t)((u32)st >> 6), info.ckpt.size() - 1);
-    while (ci > 0 && info.ckpt[ci].u16Pos > (u32)st)
-      ci--;
-    pos = info.ckpt[ci].u16Pos;
-    i = info.ckpt[ci].byteOff;
-  }
-  std::string out;
-  while (i < sv.size() && (int64_t)pos < en) {
-    size_t prev = i;
-    uint32_t cp = decodeWtf8Cp(sv, i);
-    if (cp <= 0xffff) {
-      if ((int64_t)pos >= st)
-        out.append(sv.data() + prev, i - prev);
-      pos++;
-    } else {
-      if ((int64_t)pos >= st && (int64_t)pos + 2 <= en) {
-        out.append(sv.data() + prev, i - prev);
-      } else {
-        if ((int64_t)pos >= st && (int64_t)pos < en)
-          appendWtf8Cp(out, 0xd800 + ((cp - 0x10000) >> 10));
-        if ((int64_t)pos + 1 >= st && (int64_t)pos + 1 < en)
-          appendWtf8Cp(out, 0xdc00 + ((cp - 0x10000) & 0x3ff));
-      }
-      pos += 2;
-    }
-  }
-  return out;
+  const VmUtf16Index& ix = strU16Index(s);
+  return vmUtf16Between(sv, ix.toByte(sv, (size_t)st), ix.toByte(sv, (size_t)en));
 }
 
 // --- High-Performance RIR SSA JIT Compiler (using librivr.a) ---
@@ -71275,7 +70273,8 @@ struct JitLower {
                   Inst* ch = ld(f, bIn, binW(f, bIn, Op::Add, ldPtr(f, bIn, sp, TC_ANY), truncW(f, bIn, ii)), IT_W, 1, false, TC_ANY);
                   Inst* rIn = bitcastW(f, bIn, uToF(f, bIn, ch));
                   br(f, bIn, bM);
-                  Inst* rOob = kVal(f, bOob, (i64)fromNum(std::nan("")));
+                  // NaN is place 0
+                  Inst* rOob = a0.kind == VK_INT ? kVal(f, bOob, (i64)fromNum(std::nan(""))) : callH(f, bOob, getH(H_STR_CHARCODEAT), {rtA, tv, args[0]});
                   br(f, bOob, bM);
                   auto [fe, feHit] = emitU16FastProbe(bU16Chk, sp);
                   Inst* lat = ldOffPtr(f, bU16Chk, fe, (i64)offsetof(JSRuntime::U16FastEnt, latin1), TC_HASH_DATA);
@@ -71316,7 +70315,8 @@ struct JitLower {
                   Inst* sc = ldPtr(f, bIn, elemPtr(f, bIn, kW(f, bIn, (i64)(uintptr_t)&rt.asciiStrs[0]), ch, kPtrSh), TC_RO);
                   Inst* rIn = boxPtr(f, bIn, sc, TAG_STR);
                   br(f, bIn, bM);
-                  Inst* rOob = kVal(f, bOob, (i64)fromPtr(TAG_STR, rt.emptyStr));
+                  Inst* rOob = a0.kind == VK_INT ? kVal(f, bOob, (i64)fromPtr(TAG_STR, rt.emptyStr))
+                                                 : callColdAlloc(bOob, vst.size(), getH(H_STR_CHARAT), {rtA, tv, args[0]});
                   br(f, bOob, bM);
                   auto [fe, feHit] = emitU16FastProbe(bU16Chk, sp);
                   Inst* lat = ldOffPtr(f, bU16Chk, fe, (i64)offsetof(JSRuntime::U16FastEnt, latin1), TC_HASH_DATA);
@@ -78257,6 +77257,50 @@ static const char* const kDebuggerScript = R"JS(
   if ({ debugger: 2 }.debugger !== 2 || Function('debugger; return 5')() !== 5 || n !== 1) bad += 'statement;';
   for (const s of ['debugger 1', '(debugger)', 'x = debugger']) try { Function(s); bad += s + ';'; } catch (e) { if (e.name !== 'SyntaxError') bad += e + ';'; }
 )JS";
+// Methods of String on texts of characters of 1 to 4 bytes and lone halves: sums of the results as V8 has them
+static const char* const kStringUnitScript = R"JS(
+  let st = 11; const rnd = n => (st = (Math.imul(st, 1664525) + 1013904223) >>> 0, Math.floor(st / 4294967296 * n)), pick = a => a[rnd(a.length)];
+  const CH = ['a', 'b', 'B', 'I', 'i', 's', ' ', '-', '1', '\t', 'ü', 'Ü', 'ß', 'ẞ', 'é', 'e\u0301', '\u0301', '\u0323', 'σ', 'ς', 'Σ', 'İ', 'ı', 'ŉ', 'ǰ', 'ﬁ', 'ǆ', 'ǅ', '€', '中', '한', '각', '\u1100\u1161', '\u212b', 'Å', '\ufeff', '\u00a0', '\u3000', '\u2028', '😀', '👨\u200d👩', '𐐀', '𐐨', '𝒳', '\ud83d', '\ude00', '\ud801', '\uffff', '\ue000', '\ufb1d', 'Ω', '\u2126', 'ﬃ', 'Å'];
+  const text = n => { let s = ''; for (let i = rnd(n + 1); i > 0; i--) s += rnd(3) ? CH[rnd(11)] : pick(CH); return s; };
+  const hx = s => { let r = ''; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); r += c > 32 && c < 127 && c !== 37 ? s[i] : '%' + c.toString(16) + ';'; } return r; };
+  const show = v => typeof v === 'string' ? "'" + hx(v) + "'" : Array.isArray(v) ? '[' + v.map(show).join() + ']' : Object.is(v, -0) ? '-0' : v && typeof v === 'object' ? '{' + Object.keys(v).map(k => hx(k) + ':' + show(v[k])).join() + '}' : String(v);
+  const I = s => pick([rnd(s.length + 3) - 1, rnd(s.length + 1), -rnd(s.length + 2), undefined, 1.7, NaN]);
+  const sub = s => { const a = rnd(s.length + 1); return rnd(3) ? s.slice(a, a + 1 + rnd(3)) : text(2); };
+  const F = {
+    length: s => s.length, charAt: s => [s.charAt(I(s)), s.charAt()], charCodeAt: s => s.charCodeAt(I(s)), codePointAt: s => [s.codePointAt(I(s)), s.codePointAt()], at: s => s.at(I(s)), index: s => [s[rnd(s.length + 1)], s[0], s[s.length - 1]],
+    slice: s => [s.slice(I(s), I(s)), s.slice(I(s))], substring: s => [s.substring(I(s), I(s)), s.substring(I(s))], substr: s => [s.substr(I(s), I(s)), s.substr(I(s))],
+    indexOf: s => [s.indexOf(sub(s)), s.indexOf(sub(s), I(s)), s.indexOf('', I(s))], lastIndexOf: s => [s.lastIndexOf(sub(s)), s.lastIndexOf(sub(s), I(s)), s.lastIndexOf('', I(s))],
+    includes: s => [s.includes(sub(s)), s.includes(sub(s), I(s))], startsWith: s => [s.startsWith(sub(s)), s.startsWith(sub(s), I(s)), s.startsWith(s.slice(0, 1))], endsWith: s => [s.endsWith(sub(s)), s.endsWith(sub(s), I(s)), s.endsWith(s.slice(-1))],
+    split: s => [s.split(''), s.split('', 3), s.split(sub(s)), s.split(), s.split(sub(s), 2)], concat: s => s.concat(sub(s), text(3)), repeat: s => s.repeat(rnd(4)),
+    padStart: s => [s.padStart(rnd(20), text(4)), s.padStart(rnd(12))], padEnd: s => [s.padEnd(rnd(20), text(4)), s.padEnd(rnd(12))],
+    toUpperCase: s => s.toUpperCase(), toLowerCase: s => s.toLowerCase(), localeUpper: s => [s.toLocaleUpperCase('tr'), s.toLocaleUpperCase('de'), s.toLocaleUpperCase('lt'), s.toLocaleUpperCase('az')], localeLower: s => [s.toLocaleLowerCase('tr'), s.toLocaleLowerCase('en'), s.toLocaleLowerCase('lt'), s.toLocaleLowerCase(['az'])],
+    trim: s => [s.trim(), s.trimStart(), s.trimEnd()], nfc: s => s.normalize(), nfd: s => s.normalize('NFD'), nfkc: s => s.normalize('NFKC'), nfkd: s => s.normalize('NFKD'),
+    wellFormed: s => [s.isWellFormed(), s.toWellFormed()], iterate: s => [[...s], Array.from(s, c => c.length), [...s].reverse().join('')], forIn: s => { let r = []; for (const k in s) r.push(k); return r.length; },
+    keys: s => [Object.keys(s), Object.values(s), Object.getOwnPropertyNames(s).length, 1 in Object(s), Object.entries(s).length], compare: s => { const t = rnd(2) ? sub(s) : text(6); return [s < t, s > t, s <= t, s >= t, s === t, s == t]; },
+    sort: s => [[...s, ...text(6)].sort(), s.split('').sort()], json: s => [JSON.stringify(s), JSON.stringify({ [s]: s }), JSON.parse(JSON.stringify([s]))[0] === s], uri: s => { try { return encodeURIComponent(s); } catch (e) { return e.name; } }, uri2: s => { try { return decodeURIComponent(encodeURI(s)) === s; } catch (e) { return e.name; } },
+    escape: s => [escape(s), unescape(escape(s)) === s], raw: s => String.raw({ raw: [s, sub(s), 'x'] }, sub(s), text(2)), prop: s => { const o = { [s]: 1 }; o[s + 'x'] = 2; return [o, Object.keys(o), s in o]; }, template: s => `${s}${sub(s)}|${text(3)}`,
+    replace: s => [s.replace(sub(s), '<$&$`$\'>'), s.replaceAll(sub(s), '.'), s.replace(sub(s), (m, i) => i + m)], html: s => s.anchor(s), search: s => s.search(/[^a-z]/), number: s => [Number(s), parseInt(s), parseFloat(s)],
+    codes: s => { const u = []; for (let i = 0; i < s.length; i++) u.push(s.charCodeAt(i)); return [String.fromCharCode(...u) === s, String.fromCodePoint(...[...s].map(c => c.codePointAt())) === s]; },
+    symbol: s => [Symbol(s).description === s, Symbol.for(s) === Symbol.for(s.slice(0, 1) + s.slice(1)), String(Symbol(s))], map: s => new Map([[s, 1]]).get(s.slice(0, 2) + s.slice(2)), join: s => s.split('').join('') === s,
+    lines: s => new RegExp(s.replace(/[^\w]/g, '.')).test(s), btoa: s => { try { return atob(btoa(s)) === s; } catch (e) { return 'x'; } }, tagged: s => ((a, ...b) => [a[0], a.raw[0], b])`ü😀\u{1f600}\ud83d${s}`
+  };
+  const sums = {};
+  for (const k in F) { let h = 0; for (let i = 0; i < 100; i++) { const s = text(i % 10 ? 8 : 90); let r; try { r = show(F[k](s)); } catch (e) { r = e.name; } for (let c = 0; c < r.length; c++) h = (Math.imul(h, 31) + r.charCodeAt(c)) | 0; } sums[k] = h; }
+  const want = {length: -1007695026, charAt: -306653418, charCodeAt: -980535500, codePointAt: -521428391, at: 1750846103, index: 1795496144, slice: 2129155021, substring: -1842018203, substr: -929395309, indexOf: -1856841330, lastIndexOf: -1247275162, includes: 919890183, startsWith: -668217885, endsWith: 1496015676, split: -904937186, concat: 456452432, repeat: -591049287, padStart: -1458486322, padEnd: 1636832432, toUpperCase: -875135084, toLowerCase: -1202244349, localeUpper: 1897953978, localeLower: 1330664702, trim: 441119171, nfc: 624404616, nfd: 6351215, nfkc: -536574274, nfkd: 1579343247, wellFormed: -621428878, iterate: 2025528600, forIn: -1807621333, keys: 1740096386, compare: 1138334208, sort: -1017623967, json: -1766831908, uri: 1927356357, uri2: 817082368, escape: 1510805567, raw: 1477909972, prop: -464073284, template: -791669928, replace: 228381909, html: -1395465760, search: 1011600673, number: -1155331027, codes: -1633986304, symbol: -1557294027, map: 722070080, join: -1097797256, lines: -1902419908, btoa: -758275868, tagged: -491053701};
+  var bad = Object.keys(want).filter(k => sums[k] !== want[k]).join();
+  const T = (want, f) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad += want + ' is ' + r + ' in ' + f + ';'; };
+  let log = '';
+  const v = n => ({ valueOf() { log += n; return n; }, toString() { log += 's'; return 'b'; } }), s = 'abcabc', P = String.prototype;
+  T('bc,bc,bca,b,b,98,98', () => [s.slice(v(1), v(3)), s.substring(v(1), v(3)), s.substr(v(1), v(3)), s.at(v(1)), s.charAt(v(1)), s.charCodeAt(v(1)), s.codePointAt(v(1))]);
+  T('4,1,abcabcabcabc,bbbabcabc,1313131111s2s229s', () => [s.indexOf(v(0), v(2)), s.lastIndexOf(v(0), v(2)), s.repeat(v(2)), s.padStart(v(9), v(0)), log]);
+  for (const m of ['at', 'slice', 'indexOf', 'lastIndexOf', 'charAt', 'charCodeAt', 'codePointAt', 'substring', 'toUpperCase', 'toLocaleLowerCase', 'trim', 'concat', 'includes', 'normalize', 'localeCompare']) T('TypeError', () => P[m].call(null, 'a'));
+  T('TypeError', () => s.slice(Symbol())); T('TypeError', () => s.slice(1n)); T('TypeError', () => s.concat(Symbol())); T('RangeError', () => s.normalize('x')); T('RangeError', () => s.toLocaleUpperCase('x-')); T('TypeError', () => s.toLocaleUpperCase(null));
+  T('\u0130,I', () => ['i'.toLocaleUpperCase('TR-latn'), 'i'.toLocaleUpperCase(['de', 'tr'])]);
+  T('RangeError', () => s.repeat(-1)); T('RangeError', () => s.repeat(Infinity)); T('RangeError', () => s.padEnd(2 ** 40));
+  const long = 'aü€😀'.repeat(20000); let sum = 0;
+  for (let i = 0; i < long.length; i++) sum += long.charCodeAt(i) + long[i].length + long.codePointAt(i) + long.slice(i, i + 2).length + long.indexOf('€', i);
+  T('11299429993', () => sum);
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82356,7 +81400,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
