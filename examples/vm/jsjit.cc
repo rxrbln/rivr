@@ -3707,6 +3707,21 @@ struct JSRuntime {
   u32 tier3Compiles = 0;
   double firstJitMs = 0.0;
   double jitCompileMs = 0.0, parseMs = 0.0, bcCompileMs = 0.0;
+  // Large programs: this thread builds code for a fifth of the time at most, with 50 ms in reserve; meanwhile functions
+  // are interpreted
+  double jitShareMs = 50.0, jitShareAt = 0.0;
+  struct JitShare {
+    JSRuntime* rt;
+    double from = vmNowMs();
+    ~JitShare() { rt->jitShareMs -= vmNowMs() - from; }
+  };
+  bool isLargeForJit() const { return protos.size() >= 600u && asyncJit.enabled && !verifyIr && !dumpIr; }
+  [[gnu::noinline]] bool jitShareLeft() {
+    const double now = vmNowMs();
+    jitShareMs = std::min(50.0, jitShareMs + (now - jitShareAt) * 0.2);
+    jitShareAt = now;
+    return jitShareMs > 0.0;
+  }
   size_t jitCompiles = 0, asyncEpochDrops = 0;
   double startTimeMs;
   double execDeadlineMs = 0.0;
@@ -44844,7 +44859,10 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       }
     }
     if (++os.backedgeHits[tgt] >= thresh) {
-      if (((proto->code.size() > 8192u) || (proto->code.size() > 2048u && protos.size() >= 600u)) && !verifyIr && !dumpIr && asyncJit.enabled) {
+      const bool isLarge = isLargeForJit();
+      if (isLarge && !jitShareLeft()) {
+        os.backedgeHits[tgt] = 0;
+      } else if ((isLarge || (proto->code.size() > 8192u) || (proto->code.size() > 2048u && protos.size() >= 600u)) && !verifyIr && !dumpIr && asyncJit.enabled) {
         if (!proto->jitEntry && !proto->asyncQueued && !isOwnAsyncJitFull()) {
           os.osrTried.insert(tgt);
           if (asyncJit.maxWorkers() >= 2u && !proto->hasArguments && !proto->hasRest && proto->elideArgsLocal == UINT32_MAX)
@@ -47010,10 +47028,11 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                                  : (++proto->callCount >= (proto->hasHoClosure ? 32u : (isTinyLeaf ? 128u : 512u)));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0) {
       if (ready && !proto->asyncQueued) {
-        if (protos.size() >= 600u && proto->code.size() >= 2048u && !verifyIr && !dumpIr &&
-            asyncJit.enabled && !isOwnAsyncJitFull())
-          jitCompileBatch(proto, UINT32_MAX, true, 0, false, true);
-        else
+        if (isLargeForJit()) {
+          // Asks again after twice as many calls, so the functions that are called most come first
+          if ((proto->callCount & (proto->callCount - 1u)) == 0 && !isOwnAsyncJitFull() && jitShareLeft())
+            jitCompileBatch(proto, UINT32_MAX, true, proto->code.size() < 2048u, false, true);
+        } else
           jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
       } else if (!proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled && !isOwnAsyncJitFull() &&
                  proto->code.size() >= 300u && !proto->isCtor &&
@@ -47032,7 +47051,8 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                proto->callCount >= ((!proto->jitFastFixed && proto->nparams <= 6 && protos.size() < 480u)
                                         ? 32u
                                         : ((jitCompiles >= 48u || protos.size() >= 480u) ? 16384u : 4096u)))))
-      jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
+      if (!isLargeForJit() || ((proto->callCount & 63u) == 0 && jitShareLeft()))
+        jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
     if (proto->jitEntry) {
       callStack.push_back(proto);
       ++callDepth;
@@ -74375,6 +74395,13 @@ struct JitLower {
     return false;
   };
   bool isGenRoot = root->isGen;
+  if (!asyncOnly && isLargeForJit()) {
+    if (!jitShareLeft())
+      return false;
+    if (!isGenRoot && osrPc == UINT32_MAX)
+      return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
+  }
+  const JitShare share{this};
   bool isMedSuite = !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled &&
                     protos.size() >= 480u && protos.size() < 600u;
   bool isFastO2Suite = isMedSuite && !asyncOnly && !icRecompile;
