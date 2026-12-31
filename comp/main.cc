@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "comp/compile.h"
+#include "codegen/ld.h"
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/diag.h"
@@ -19,6 +20,7 @@ static void usage() {
           "       rivr --format [-i | -w | --check] file.rv...: formatted (STYLE.md) to\n"
           "                stdout, in place, or the names of files that differ\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
+          "       rivr ld /entry:NAME /out:FILE OBJECT... (x86-64 COFF to PE32+, see rivr ld /?)\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory and before the default lib/;\n"
           "                for C sources the headers; -isystem DIR: after those\n"
@@ -198,6 +200,8 @@ extern "C"
   stackRoom(true);
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
+  if (argc > 1 && std::string_view(argv[1]) == "ld")
+    return ld::run(argc - 2, argv + 2);
   struct Cli {
     const char *out = nullptr, *soname = nullptr, *interp = nullptr, *manifest = nullptr, *icon = nullptr,
                *target = nullptr, *osVersion = nullptr;

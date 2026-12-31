@@ -274,6 +274,11 @@ test test-all: test-opt-stats
 test-opt-stats: $(BUILD)/rivr
 	RIVR=$< tests/opt-stats.sh
 
+.PHONY: test-ld
+test test-all: test-ld
+test-ld: $(BUILD)/rivr
+	RIVR=$< tests/ld.sh
+
 .PHONY: test-fences
 test test-all: test-fences
 test-fences: $(BUILD)/rivr
