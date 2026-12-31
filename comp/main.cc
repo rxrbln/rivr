@@ -25,6 +25,7 @@ static void usage() {
           "  -D NAME[=V]   C sources: define a macro (1 without V); -U NAME undefines one\n"
           "  -include FILE C sources: pre-include FILE before each input\n"
           "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
+          "  -nostdinc     omit default header directories for C and C++\n"
           "  -ffreestanding  C sources: no hosted implementation (__STDC_HOSTED__ is 0)\n"
           "  -std=STD      C or C++ dialect (c89/c99/c11/c17/c23, c++11 to c++23, gnu*)\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
@@ -140,6 +141,9 @@ static void usage() {
 }
 
 int formatMain(int argc, char** argv);
+#ifdef RIVR_SELFHOST_LINUX
+extern "C" long runLinuxGuest(const void*, size_t, const char**);
+#endif
 
 // the stack for walks over long expressions (MAX_CHAIN), which grows up to the soft
 // limit; back to the program's own for --jit (Windows: the linker's /STACK, msvc.bat)
@@ -377,6 +381,8 @@ extern "C"
       systemDirs.push(need("-isystem"));
     else if (a.size() > 8 && svSub(a, 0, 8) == "-isystem")
       systemDirs.push(argv[i] + 8);
+    else if (a == "-nostdinc")
+      opt.noStdInc = true;
     else if (a == "-ffreestanding") {
       opt.defines.push("__STDC_HOSTED__=0");
       freestanding = true;
@@ -660,6 +666,13 @@ extern "C"
     fatal("target '%s': no position-independent code yet, %s is not supported", target, shared ? "-shared" : "-pie");
   if (object && pic && !T->picObjects)
     fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target);
+#ifdef RIVR_SELFHOST_LINUX
+  // A guest requesting shared libraries needs its own dynamic loader and
+  // TLS. Keep the image in memory and let Linux load it in this process.
+  bool dynamicGuest = jit && needed.n;
+  if (dynamicGuest)
+    jit = false;
+#endif
   bool dynElf = !T->macho && !T->pe && (pie || needed.n || interp);
   // a DLL's addresses are moved by the loader (base relocations)
   T->pic = ((shared || pie) && !T->pe) || pic;
@@ -740,6 +753,20 @@ extern "C"
   if (cli.emitIr)
     return done(0);
 
+#ifdef RIVR_SELFHOST_LINUX
+  if (dynamicGuest) {
+    Vec<u8> image;
+    buildElfDynamic(image, o, *T, ElfDynOpts{false, false, base, nullptr, nullptr, &needed}, opt.debug);
+    Vec<const char*> args;
+    args.push(inputs[0]);
+    for (int i = progArgs; i < argc; i++)
+      args.push(argv[i]);
+    args.push(nullptr);
+    stackRoom(false);
+    fflush(nullptr);
+    fatal("cannot execute in-memory ELF (errno %ld)", -runLinuxGuest(image.p, image.n, args.p));
+  }
+#endif
   if (jit) {
     // until the process ends: libc's exit() calls the program's hooks
     JitImage& img = *new JitImage;

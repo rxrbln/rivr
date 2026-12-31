@@ -28,7 +28,30 @@ extern "C" word* __rv_args(const char* line, word n, word sp, word needs);
 extern "C" word* __rv_args();
 #endif
 
-#ifdef _WIN32
+#ifdef RIVR_SELFHOST_LINUX
+#include <sys/syscall.h>
+// Linux x86-64, as in lib/sys/x86-64.rv. Terminate the whole process on exit.
+enum { SYS_read = 0,
+       SYS_write = 1,
+       SYS_close = 3,
+       SYS_mmap = 9,
+       SYS_mprotect = 10,
+       SYS_munmap = 11,
+       SYS_ioctl = 16,
+       SYS_access = 21,
+       SYS_getpid = 39,
+       SYS_ftruncate = 77,
+       SYS_getcwd = 79,
+       SYS_fchmod = 91,
+       SYS_exit = 231,
+       SYS_openat = 257,
+       SYS_unlinkat = 263,
+       SYS_readlinkat = 267,
+       SYS_prlimit64 = 302,
+       SYS_renameat2 = 316,
+       SYS_statx = 332 };
+extern "C" void __rv_fini();
+#elif defined(_WIN32)
 // lib/sys/windows.rv's
 enum { SYS_exit = 1,
        SYS_read,
@@ -67,7 +90,12 @@ enum { SYS_getcwd = 17,
        SYS_statx = 291 };
 #endif
 
+#ifdef RIVR_SELFHOST_LINUX
+static thread_local int errorCode;
+extern "C" int* __errno_location() { return &errorCode; }
+#else
 int errno;
+#endif
 
 // the others of math.h are lib/math.rv's
 double sqrt(double x) { return __builtin_sqrt(x); }
@@ -258,6 +286,18 @@ static u32 sizeClass(size_t total) {
   return 8 * sizeof(size_t) - (sizeof(size_t) == 8 ? (u32)__builtin_clzll(total - 1) : (u32)__builtin_clz(total - 1));
 }
 
+#ifdef RIVR_SELFHOST_LINUX
+struct HeapLock {
+  static bool held;
+  HeapLock() {
+    while (__atomic_exchange_n(&held, true, __ATOMIC_ACQUIRE)) {
+    }
+  }
+  ~HeapLock() { __atomic_store_n(&held, false, __ATOMIC_RELEASE); }
+};
+bool HeapLock::held;
+#endif
+
 extern "C" {
 
 void* malloc(size_t n) {
@@ -268,6 +308,9 @@ void* malloc(size_t n) {
   if (total > BIG) {
     p = mapped(total);
   } else {
+#ifdef RIVR_SELFHOST_LINUX
+    HeapLock lock;
+#endif
     u32 k = sizeClass(total);
     total = (size_t)1 << k;
     if (Free* f = freeList[k]) {
@@ -295,6 +338,9 @@ void free(void* p) {
     munmap((char*)p - HEAD, total);
     return;
   }
+#ifdef RIVR_SELFHOST_LINUX
+  HeapLock lock;
+#endif
   Free* f = (Free*)p;
   u32 k = sizeClass(total);
   f->next = freeList[k];
@@ -322,6 +368,9 @@ void* realloc(void* p, size_t n) {
 // --- the process ---
 
 void exit(int code) {
+#ifdef RIVR_SELFHOST_LINUX
+  __rv_fini();
+#endif
   fflush(nullptr);
   for (;;)
     sys(SYS_exit, code);
@@ -340,6 +389,10 @@ int getrlimit(int what, rlimit* r) {
   r->rlim_max = v[1] < RLIM_INFINITY ? (rlim_t)v[1] : RLIM_INFINITY;
   return 0;
 }
+
+#ifdef RIVR_SELFHOST_LINUX
+int setrlimit(int what, const rlimit* r) { return (int)sys(SYS_prlimit64, 0, what, (word)r); }
+#endif
 
 char* getenv(const char* name) {
   static char** env;
@@ -370,7 +423,25 @@ int unlink(const char* path) { return (int)sys(SYS_unlinkat, -100, (word)path, 0
 int rename(const char* from, const char* to) { return (int)sys(SYS_renameat2, -100, (word)from, -100, (word)to); }
 char* getcwd(char* p, size_t n) { return sys(SYS_getcwd, (word)p, (word)n) < 0 ? nullptr : p; }
 ssize_t readlink(const char* path, char* p, size_t n) { return sys(SYS_readlinkat, -100, (word)path, (word)p, (word)n); }
+#ifdef RIVR_SELFHOST_LINUX
+int fchmod(int fd, mode_t mode) { return (int)sys(SYS_fchmod, fd, mode); }
+int ftruncate(int fd, off_t n) { return (int)sys(SYS_ftruncate, fd, n); }
+// The JIT creates its dual-mapped backing file via syscall().
+long syscall(long nr, ...) {
+  if (nr != SYS_memfd_create) {
+    errno = ENOSYS;
+    return -1;
+  }
+  va_list ap;
+  va_start(ap, nr);
+  const char* name = va_arg(ap, const char*);
+  unsigned flags = va_arg(ap, unsigned);
+  va_end(ap);
+  return sys(nr, (word)name, flags);
+}
+#else
 int fchmod(int, mode_t) { return 0; }
+#endif
 
 // with TERM set: a console shows escape sequences only with a driver for them
 int isatty(int fd) {
@@ -390,6 +461,49 @@ int stat(const char* path, struct stat* st) {
   return 0;
 }
 
+#ifdef RIVR_SELFHOST_LINUX
+int access(const char* path, int mode) { return (int)sys(SYS_access, (word)path, mode); }
+
+// O_PATH follows symlinks without opening devices or blocking on FIFOs.
+// Ask procfs for the resolved path of the pinned descriptor.
+char* realpath(const char* path, char* out) {
+  int fd = open(path, 010000000 /* O_PATH */ | 02000000 /* O_CLOEXEC */);
+  if (fd < 0)
+    return nullptr;
+  char link[48];
+  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+  size_t cap = out ? 4096 : 256;
+  char* p = out;
+  for (;;) {
+    if (!out) {
+      p = (char*)malloc(cap);
+      if (!p) {
+        errno = ENOMEM;
+        break;
+      }
+    }
+    ssize_t n = readlink(link, p, cap);
+    if (n >= 0 && (size_t)n < cap) {
+      p[n] = 0;
+      close(fd);
+      return p;
+    }
+    if (!out)
+      free(p);
+    if (n < 0)
+      break;
+    if (out || cap > (size_t)-1 / 2) {
+      errno = ENAMETOOLONG;
+      break;
+    }
+    cap *= 2;
+  }
+  int saved = errno;
+  close(fd);
+  errno = saved;
+  return nullptr;
+}
+#else
 int access(const char* path, int) {
   struct stat st;
   return stat(path, &st);
@@ -492,6 +606,8 @@ char* realpath(const char* path, char* out) {
         r[i] |= 32;
   return r;
 }
+
+#endif
 
 // the standard streams write what each call prints, other files gather it
 struct FILE {
@@ -1214,7 +1330,9 @@ static void format(Out& o, const char* f, va_list ap) {
     case 'f':
     case 'F':
     case 'g':
-    case 'G': formatFloat(o, c, va_arg(ap, double), conv); continue;
+    case 'G':
+      formatFloat(o, c, f[-1] == 'L' ? (double)va_arg(ap, long double) : va_arg(ap, double), conv);
+      continue;
     case 'd':
     case 'i':
     case 'u':

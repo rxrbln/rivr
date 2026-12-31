@@ -23,6 +23,7 @@ struct CompileOptions {
   bool noInline = false;   // -fno-inline
   bool noLoopVec = false;  // -fno-tree-vectorize
   bool noSlp = false;      // -fno-tree-slp-vectorize
+  bool noStdInc = false;
   bool forceC = false;     // -x c
   bool forceCxx = false;   // -x c++
   u32 cStd = 2011;         // -std=STD (1989/1999/2011/2017/2023)

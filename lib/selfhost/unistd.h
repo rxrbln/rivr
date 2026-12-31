@@ -9,6 +9,10 @@
 #define R_OK 4
 #define _SC_PAGESIZE 30
 extern "C" {
+#ifdef RIVR_SELFHOST_LINUX
+long syscall(long nr, ...);
+int ftruncate(int fd, off_t n);
+#endif
 int close(int fd);
 ssize_t read(int fd, void* p, size_t n);
 ssize_t write(int fd, const void* p, size_t n);

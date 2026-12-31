@@ -34,7 +34,7 @@
 #endif
 #ifndef RIVR_NO_THREADS
 #define TLS_BLOCKS  // the thread-local variables of JIT code
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RIVR_SELFHOST_LINUX)
 #include <pthread.h>
 #endif
 #endif
@@ -370,6 +370,20 @@ struct ThreadWord {
   bool set(void* p) const { return write(key, p); }
   void drop() const { release(key); }
 };
+#elif defined(RIVR_SELFHOST_LINUX)
+#define THREAD_CALL
+#define BLOCK_CALL
+// The static compiler runs a single thread. Each JIT image owns its block.
+struct ThreadWord {
+  void* value = nullptr;
+  bool create(void (*)(void*)) { return true; }
+  void* get() const { return value; }
+  bool set(void* p) {
+    value = p;
+    return true;
+  }
+  void drop() const {}
+};
 #else
 #define THREAD_CALL
 #define BLOCK_CALL
@@ -655,6 +669,10 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
                     JitCodeCache* cache) {
   if (base)
     fatal("internal: JitImage already loaded");
+#ifdef RIVR_SELFHOST_LINUX
+  if (needed && needed->n)
+    fatal("the static JIT requires explicit host symbol bindings");
+#endif
   if (hasTlsData(o))
     fatal("TLS is not supported in JIT (%s)", T.name);
 

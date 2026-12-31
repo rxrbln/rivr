@@ -929,6 +929,27 @@ conversion in a double to single to double round trip. Loop control and
 setup contribute to the measurements. Investigate differences before
 adjusting scheduler costs.
 
+### Static Linux runtime
+
+Use `make test-linux-runtime` on x86-64 Linux with GNU as and ld.bfd to exercise the bundled runtime independently.
+
+The runtime test links Rivr's own headers, C runtime and math library
+into a static executable. It has no ELF interpreter or shared-library
+dependencies. Linux supplies system calls and procfs for canonical paths.
+The single-threaded startup code sets up the thread pointer, runs global
+constructors and calls thread-local and global destructors on exit.
+The bundled C library covers the compiler's needs. Its printf formats
+long double arguments at double precision.
+
+The compiler can still use installed system headers for user programs.
+`MULTIARCH` sets the header directory under `/usr/include` for those
+programs. Plain `--jit` runs in process. With explicit `-l` libraries the
+static compiler instead builds the guest ELF in a memory file and uses
+`execveat` to run it. The guest needs its requested libraries and the
+Linux dynamic loader. This mode requires executable memfds and uses the
+guest's ELF debug information instead of GDB's JIT interface.
+The embedded static JIT accepts explicit host symbol bindings.
+
 ## Performance Snapshot
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):

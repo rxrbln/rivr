@@ -6,6 +6,10 @@
 #define PROT_READ 1
 #define PROT_WRITE 2
 #define PROT_EXEC 4
+#ifdef RIVR_SELFHOST_LINUX
+#define MAP_SHARED 1
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 #define MAP_PRIVATE 2
 #define MAP_ANONYMOUS 0x20
 #define MAP_FAILED ((void*)-1)
