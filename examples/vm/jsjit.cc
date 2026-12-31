@@ -77469,6 +77469,30 @@ for (const b of ["let x = { p: a }; b.x = x; return x.p + 1", "let x = { p: a };
     }
 }
 )JS"};
+
+// Loops over strings that are longer than the stack is large, and over other lists
+static const char* const kStringLoopScript = R"JS(
+var bad = "";
+function T(name, got, want) { if (String(got) !== want) bad += name + ": " + String(got).slice(0, 40) + " instead of " + want + "; "; }
+for (const [kind, c] of [["one byte", "x"], ["two bytes", "é"], ["pair", "\u{1F600}"]]) {
+  const s = c.repeat(300000), long = c.repeat(5000000 / c.length);
+  T(kind + " of", function () { let n = 0; for (const e of s) n += e === c; return n; }(), "300000");
+  T(kind + " long", function () { let n = 0; for (const e of long) n++; return n; }(), String(5000000 / c.length));
+  T(kind + " spread", function () { const a = [...s]; return a.length + a[299999]; }(), "300000" + c);
+  T(kind + " long spread", function () { return [...long.slice(0, 4000000)].length; }(), String(4000000 / c.length));
+  T(kind + " String", function () { let n = 0; for (const e of new String(s)) n++; return n; }(), "300000");
+  T(kind + " break", function () { let n = 0; for (const e of s) { if (n & 1) { n++; continue; } if (++n > 250000) break; } return n; }(), "250001");
+  T(kind + " throw", function () { let n = 0; try { for (const e of s) if (++n === 250000) throw n; } catch (e) { return "caught " + e; } finally { n = 0; } }(), "caught 250000");
+  T(kind + " return", function () { let n = 0; for (const e of s) if (++n === 250000) return n; }(), "250000");
+  T(kind + " nested", function () { let n = 0; for (const e of c.repeat(600)) for (const f of c.repeat(500)) n += e === f; return n; }(), "300000");
+  T(kind + " labels", function () { let n = 0; a: for (const e of s) { for (const f of "abc") { n++; if (f === "b") continue a; } } return n; }(), "600000");
+  T(kind + " mixed", function () { let n = 0; for (const l of [s, [1, 2], new Set([1]), s, new Uint8Array(3)]) for (const e of l) n++; return n; }(), "600006");
+  T(kind + " yield*", function () { let n = 0; for (const e of function* () { yield* s; }()) n++; return n; }(), "300000");
+  T(kind + " calls", function () { let n = 0; for (let i = 0; i < 30000; i++) n += ((...a) => a.length)(...(c + "bc")); return n; }(), "90000");
+}
+T("other lists", function () { const l = Array.from({ length: 100000 }, (_, i) => i), r = []; for (const x of [l, new Array(100000), l.map(String), new Map(l.map(e => [e, e])), new Set(l), new Float32Array(l), l[Symbol.iterator]()]) { let n = 0; for (const e of x) n++; r.push(n); } return r.join(); }(), "100000,100000,100000,100000,100000,100000,100000");
+)JS";
+
 static const char* const kDetachScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -79510,6 +79534,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("array change", {kArrayChangeScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("string loop", {kStringLoopScript}, verifyIr))
       ok = false;
     // 20. Detached ArrayBuffers
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
