@@ -2736,6 +2736,32 @@ struct JSRuntime {
         it->second.erase(idx);
     }
   }
+  // Whether reading, setting or deleting elements of an array can run script or see elements of its prototypes
+  bool arrElemsRunScript(JSArray* a) const {
+    if ((a->flags & ARR_HAS_PROPS) && a->propsObj && (a->propsObj->flags & OBJ_HAS_ACC))
+      return true;
+    if (!(a->flags & ARR_SPARSE))
+      return false;
+    return arrProtoHasElem || ((a->flags & ARR_CUSTOM_PROTO) && customArrProtoHasElem(a));
+  }
+  [[gnu::noinline, gnu::cold]] bool customArrProtoHasElem(JSArray* a) const {
+    for (JSVal v = arrProtoValFor(a); v != JS_NULL;) {
+      if (!isTag(v, TAG_OBJ))
+        return true;
+      const JSObject* o = asPtr<JSObject>(v);
+      if (o == arrProto)
+        return false;
+      if ((o->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO | OBJ_DICT | OBJ_NATIVE)) || shapes[o->shapeId].hasIdxKey)
+        return true;
+      if (o->flags & OBJ_HAS_ACC)
+        if (auto it = accessors.find(const_cast<JSObject*>(o)); it != accessors.end())
+          for (const auto& kv : it->second)
+            if (kv.first < propArrIdx.size() && propArrIdx[kv.first] != UINT32_MAX)
+              return true;
+      v = o->proto ? fromPtr(TAG_OBJ, o->proto) : JS_NULL;
+    }
+    return false;
+  }
   inline void clearArrHole(JSArray* a, u32 idx) {
     if (!(a->flags & ARR_SPARSE))
       return;
@@ -6173,7 +6199,10 @@ struct JSRuntime {
       return arrPool.popFree();
     return refillArrSlot();
   }
+  // The callers write n elements to data, longer arrays are made by newArrayOfLen()
   JSArray* newArray(u32 n = 0, bool hasHeap = true) {
+    if (n > kMaxDenseArr)
+      throwRangeError("Invalid array length");
     JSArray* a = allocArrSlot();
     a->holeCount = 0;
     u32 baseFl = (n > 0 && hasHeap) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT) : 0u;
@@ -6196,14 +6225,6 @@ struct JSRuntime {
       a->len = n;
       a->flags = GC_LIVE | ARR_POOLED_DATA | baseFl;
       ArraySlabPool::markDirty(a);
-    } else if (n > kMaxDenseArr) {
-      a->data = a->inlineData;
-      a->cap = ARR_INLINE_CAP;
-      std::fill_n(a->data, ARR_INLINE_CAP, JS_HOLE);
-      a->holeCount = ARR_INLINE_CAP;
-      a->len = n;
-      a->flags = GC_LIVE | ARR_SPARSE | ARR_BIG_SPARSE | baseFl;
-      ArraySlabPool::markDirty(a);
     } else {
       JSVal* mem = (JSVal*)std::malloc((size_t)n * sizeof(JSVal));
       if (!mem)
@@ -6217,6 +6238,29 @@ struct JSRuntime {
       ArraySlabPool::markDirty(a);
     }
     return a;
+  }
+  // An array of any length, a long one consists of holes
+  JSArray* newArrayOfLen(u32 n) {
+    if (n <= kMaxDenseArr)
+      return newArray(n);
+    JSArray* a = newArray(0);
+    arrSetHoles(a, n);
+    return a;
+  }
+  // ECMA-262 CreateDataPropertyOrThrow for an element
+  void arrDefineElem(JSArray* a, u32 idx, JSVal v) {
+    const bool absent = idx >= a->len || isArrHole(a, idx);
+    if ((a->flags & ARR_FROZEN) || (absent && (a->flags & (ARR_SEALED | ARR_NONEXT))) ||
+        (idx >= a->len && (a->flags & ARR_LEN_NONWRITABLE)))
+      throwTypeError("Cannot define property " + std::to_string(idx) + " of array");
+    invalidateArrVal(a);
+    if (idx == a->len && idx < kMaxDenseArr && !(a->flags & (ARR_SPARSE | ARR_BIG_SPARSE))) {
+      arrAppend(a, v);
+      return;
+    }
+    if (idx >= a->len)
+      setPropBool(fromPtr(TAG_ARR, a), propLength, fromNum((double)idx + 1.0));
+    arrSetAt(a, idx, v);
   }
   [[gnu::noinline]] void arrPackI32(JSArray* a) {
     constexpr u32 kDeny = ARR_I32 | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_INT | ARR_HAS_NON_NUM | ARR_HAS_HEAP |
@@ -10768,8 +10812,10 @@ static JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (!std::isfinite(d) || d < 0.0 || d != std::trunc(d) || d > 4294967295.0)
       rt->throwRangeError("Invalid array length");
     u32 len = (u32)d;
+    if (len > kMaxDenseArr)
+      return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
     JSArray* arr = rt->newArray(len, false);
-    if (len > 0 && len <= arr->cap) {
+    if (len > 0) {
       arr->flags |= ARR_SPARSE;
       arr->holeCount = len;
       std::fill(arr->data, arr->data + len, JS_HOLE);
@@ -10861,17 +10907,20 @@ static JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromNum((double)arr->len);
 }
 static JSVal natArrPop(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_ARR)) {
+  if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th))) {
     uint64_t len = toGenericLen(rt, th);
     if (len == 0) {
       rt->setProp(th, rt->propLength, fromNum(0.0), nullptr, true);
       return JS_UNDEF;
     }
     JSVal idxV = fromNum((double)(len - 1));
-    JSVal el = rt->getElem(th, idxV);
+    JSVal roots[2] = {th, rt->getElem(th, idxV)};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
     rt->delElem(th, idxV, true);
     rt->setProp(th, rt->propLength, fromNum((double)(len - 1)), nullptr, true);
-    return el;
+    rt->gcTop = gf.prev;
+    return roots[1];
   }
   JSArray* arr = asPtr<JSArray>(th);
   if (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED))
@@ -10884,7 +10933,7 @@ static JSVal natArrPop(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     return (arr->flags & ARR_I32) ? fromNum((double)reinterpret_cast<const int32_t*>(arr->data)[idx]) : arr->data[idx];
   }
   u32 idx = arr->len - 1;
-  JSVal r = rt->isArrHole(arr, idx) ? rt->getElem(th, fromNum((double)idx)) : rt->arrGetAt(arr, idx);
+  JSVal r = rt->isArrHole(arr, idx) ? JS_UNDEF : rt->arrGetAt(arr, idx);
   if (idx < arr->cap)
     rt->clearArrHole(arr, idx);
   else if (auto it = rt->arrSparse.find(arr); it != rt->arrSparse.end())
@@ -10893,13 +10942,15 @@ static JSVal natArrPop(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return r;
 }
 static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_ARR)) {
+  if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th))) {
     uint64_t len = toGenericLen(rt, th);
     if (len == 0) {
       rt->setProp(th, rt->propLength, fromNum(0.0), nullptr, true);
       return JS_UNDEF;
     }
-    JSVal first = rt->getElem(th, fromNum(0.0));
+    JSVal roots[2] = {th, rt->getElem(th, fromNum(0.0))};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
     for (uint64_t k = 1; k < len; k++) {
       JSVal fromV = fromNum((double)k), toV = fromNum((double)(k - 1));
       if (rt->evalBin(B_IN, fromV, th) == JS_TRUE)
@@ -10909,7 +10960,8 @@ static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     }
     rt->delElem(th, fromNum((double)(len - 1)), true);
     rt->setProp(th, rt->propLength, fromNum((double)(len - 1)), nullptr, true);
-    return first;
+    rt->gcTop = gf.prev;
+    return roots[1];
   }
   JSArray* arr = asPtr<JSArray>(th);
   if (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED))
@@ -10918,22 +10970,18 @@ static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     return JS_UNDEF;
   rt->invalidateArrVal(arr);
   if (arr->flags & ARR_BIG_SPARSE) {
-    JSVal first = rt->getElem(th, fromNum(0.0));
+    JSVal first = rt->isArrHole(arr, 0) ? JS_UNDEF : rt->arrGetAt(arr, 0);
     rt->arrSpliceSparse(arr, 0, 1, 0);
     return first;
   }
   if (arr->flags & ARR_SPARSE) {
     u32 len = arr->len;
-    JSVal first = rt->getElem(th, fromNum(0.0));
-    for (u32 k = 1; k < len; k++) {
-      JSVal fromV = fromNum((double)k);
-      if (rt->evalBin(B_IN, fromV, th) == JS_TRUE) {
-        JSVal fv = rt->getElem(th, fromV);
-        rt->arrSetAt(arr, k - 1, fv);
-      } else {
+    JSVal first = rt->isArrHole(arr, 0) ? JS_UNDEF : rt->arrGetAt(arr, 0);
+    for (u32 k = 1; k < len; k++)
+      if (rt->isArrHole(arr, k))
         rt->markArrHole(arr, k - 1);
-      }
-    }
+      else
+        rt->arrSetAt(arr, k - 1, rt->arrGetAt(arr, k));
     rt->clearArrHole(arr, len - 1);
     if (len - 1 < arr->cap)
       arr->data[len - 1] = JS_UNDEF;
@@ -10955,8 +11003,10 @@ static JSVal natArrShift(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return r;
 }
 static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_ARR)) {
+  if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th))) {
     uint64_t len = toGenericLen(rt, th);
+    GcFrame gfT{rt->gcTop, &th, 1}, gf{&gfT, const_cast<JSVal*>(a), n};
+    rt->gcTop = &gf;
     if (n > 0) {
       if (len + n > 9007199254740991ULL)
         rt->throwTypeError("Invalid array length");
@@ -10971,6 +11021,7 @@ static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         rt->setElem(th, fromNum((double)j), a[j], nullptr, true);
     }
     rt->setProp(th, rt->propLength, fromNum((double)(len + n)), nullptr, true);
+    rt->gcTop = gfT.prev;
     return fromNum((double)(len + n));
   }
   JSArray* arr = asPtr<JSArray>(th);
@@ -10991,15 +11042,11 @@ static JSVal natArrUnshift(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (arr->flags & ARR_SPARSE) {
     u32 len = arr->len;
     arr->len = len + n;
-    for (u32 k = len; k > 0; k--) {
-      JSVal fromV = fromNum((double)(k - 1));
-      if (rt->evalBin(B_IN, fromV, th) == JS_TRUE) {
-        JSVal fv = rt->getElem(th, fromV);
-        rt->arrSetAt(arr, k - 1 + n, fv);
-      } else {
+    for (u32 k = len; k > 0; k--)
+      if (rt->isArrHole(arr, k - 1))
         rt->markArrHole(arr, k - 1 + n);
-      }
-    }
+      else
+        rt->arrSetAt(arr, k - 1 + n, rt->arrGetAt(arr, k - 1));
     for (u32 i = 0; i < n; i++)
       rt->arrSetAt(arr, i, a[i]);
     return fromNum((double)arr->len);
@@ -11077,68 +11124,41 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->arrSetAt(arr, (u32)i, val);
   return th;
 }
-static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
+static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = nullptr) {
+  if (plain)
+    *plain = true;
   JSVal ctor = rt->getProp(orig, rt->propConstructor);
   if (ctor == JS_UNDEF || ctor == fromPtr(TAG_FUNC, rt->arrayCtor))
-    return fromPtr(TAG_ARR, rt->newArray(len));
+    return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
   if (!isObjectLike(ctor))
     rt->throwTypeError("Species constructor is not an object");
   JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
   if (isNullish(sp))
-    return fromPtr(TAG_ARR, rt->newArray(len));
+    return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
   if (!isTag(sp, TAG_FUNC))
     rt->throwTypeError("Symbol.species is not a constructor");
+  if (plain)
+    *plain = false;
   JSVal lenV = fromNum((double)len);
   return rt->construct(sp, &lenV, 1);
 }
 [[gnu::noinline]] static JSVal natArrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.slice called on null or undefined");
-  if (!isTag(th, TAG_ARR)) {
-    if (!isObjectLike(th))
-      th = rt->boxPrimitive(th);
-    uint64_t len = toGenericLen(rt, th);
-    int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), (int64_t)len) : 0;
-    int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), (int64_t)len) : (int64_t)len;
-    u32 cnt = e > s ? (u32)std::min<int64_t>(e - s, (int64_t)kMaxDenseArr) : 0;
-    JSVal outV = arrSpeciesCreate(rt, th, cnt);
-    JSVal roots[2] = {th, outV};
-    GcFrame gf{rt->gcTop, roots, 2};
-    rt->gcTop = &gf;
-    for (u32 i = 0; i < cnt; i++) {
-      JSVal iv = fromNum((double)(s + i));
-      if (rt->evalBin(B_IN, iv, th) == JS_TRUE) {
-        JSVal ev = rt->getElem(th, iv);
-        if (isTag(outV, TAG_ARR)) {
-          JSArray* res = asPtr<JSArray>(outV);
-          rt->arrEnsure(res, cnt);
-          res->data[i] = ev;
-          res->flags |= arrValFlags(ev);
-          JSRuntime::wbArrVal(res, ev);
-        } else {
-          rt->setElem(outV, fromNum((double)i), ev, nullptr, true);
-        }
-      } else if (isTag(outV, TAG_ARR)) {
-        rt->markArrHole(asPtr<JSArray>(outV), i);
-      }
-    }
-    if (isTag(outV, TAG_ARR))
-      asPtr<JSArray>(outV)->len = cnt;
-    else
-      rt->setProp(outV, rt->propLength, fromNum((double)cnt), nullptr, true);
-    rt->gcTop = gf.prev;
-    return outV;
-  }
-  JSArray* arr = asPtr<JSArray>(th);
-  int64_t len = arr->len;
+  if (!isObjectLike(th))
+    th = rt->boxPrimitive(th);
+  JSArray* arr = isTag(th, TAG_ARR) ? asPtr<JSArray>(th) : nullptr;
+  const int64_t len = arr ? arr->len : (int64_t)toGenericLen(rt, th);
   int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), len) : 0;
   int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), len) : len;
-  u32 cnt = e > s ? (u32)(e - s) : 0;
-  JSVal outV = arrSpeciesCreate(rt, th, cnt);
+  u32 cnt = e > s ? (u32)std::min<int64_t>(e - s, arr ? UINT32_MAX : kMaxDenseArr) : 0;
+  bool plain = false;
+  JSVal outV = arrSpeciesCreate(rt, th, cnt, &plain);
   JSVal roots[2] = {th, outV};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  if (isTag(outV, TAG_ARR)) {
+  // The arguments and the constructor may have changed the array
+  if (plain && arr && arr->len >= e && !rt->arrElemsRunScript(arr)) {
     JSArray* res = asPtr<JSArray>(outV);
     if (cnt <= kMaxDenseArr && !(arr->flags & ARR_BIG_SPARSE)) {
       rt->arrEnsure(res, cnt);
@@ -11158,7 +11178,7 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
         for (u32 i = 0; i < cnt; i++)
           dst[i] = fromNum((double)src[i]);
         res->flags &= ~(ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT);
-      } else if (hasHoles && !(arr->flags & ARR_I32) && !rt->arrProtoHasElem && us + cnt <= arr->cap) {
+      } else if (hasHoles && !(arr->flags & ARR_I32) && us + cnt <= arr->cap) {
         const JSVal* src = arr->data + us;
         JSVal* dst = res->data;
         u32 holes = 0;
@@ -11176,15 +11196,8 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
         for (u32 i = 0; i < cnt; i++) {
           u32 idx = us + i;
           if (hasHoles && rt->isArrHole(arr, idx)) {
-            JSVal iv = fromNum((double)idx);
-            if (rt->evalBin(B_IN, iv, th) == JS_TRUE) {
-              res->data[i] = rt->getElem(th, iv);
-              res->flags |= arrValFlags(res->data[i]);
-              JSRuntime::wbArrVal(res, res->data[i]);
-            } else {
-              res->data[i] = JS_UNDEF;
-              rt->markArrHole(res, i);
-            }
+            res->data[i] = JS_UNDEF;
+            rt->markArrHole(res, i);
           } else {
             res->data[i] = rt->arrGetAt(arr, idx);
             res->flags |= arrValFlags(res->data[i]);
@@ -11210,10 +11223,21 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len) {
     rt->gcTop = gf.prev;
     return outV;
   }
+  JSArray* out = isTag(outV, TAG_ARR) ? asPtr<JSArray>(outV) : nullptr;
+  if (plain)
+    rt->arrSetHoles(out, cnt);
   for (u32 i = 0; i < cnt; i++) {
-    JSVal iv = fromNum((double)(s + i));
-    if (rt->evalBin(B_IN, iv, th) == JS_TRUE)
-      rt->setElem(outV, fromNum((double)i), rt->getElem(th, iv), nullptr, true);
+    JSVal iv = fromNum((double)(s + i)), ev;
+    if (arr && s + i < arr->len && !rt->isArrHole(arr, (u32)(s + i)) && !rt->arrElemsRunScript(arr))
+      ev = rt->arrGetAt(arr, (u32)(s + i));
+    else if (rt->evalBin(B_IN, iv, th) == JS_TRUE)
+      ev = rt->getElem(th, iv);
+    else
+      continue;
+    if (out)
+      rt->arrDefineElem(out, i, ev);
+    else
+      rt->setElem(outV, fromNum((double)i), ev, nullptr, true);
   }
   rt->setProp(outV, rt->propLength, fromNum((double)cnt), nullptr, true);
   rt->gcTop = gf.prev;
@@ -11387,7 +11411,8 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
   if (cmp != JS_UNDEF && !isTag(cmp, TAG_FUNC))
     rt->throwTypeError("The comparison function must be either a function or undefined");
   JSArray* arr = asPtr<JSArray>(th);
-  if (arr->len <= 1)
+  const u32 len = arr->len;
+  if (len <= 1)
     return th;
   rt->invalidateArrVal(arr);
   JSVal roots[2] = {th, cmp};
@@ -11396,7 +11421,7 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
   if (arr->flags & ARR_I32)
     rt->arrUnpackI32(arr);
   bool sparse = (arr->flags & (ARR_SPARSE | ARR_BIG_SPARSE)) != 0 || arr->len > arr->cap;
-  u32 nHoles = 0, nUndef = 0, nVals = 0;
+  u32 nUndef = 0, nVals = 0;
   std::vector<JSVal> vals;
   if (arr->flags & ARR_BIG_SPARSE) {
     u32 dense = std::min(arr->len, arr->cap);
@@ -11419,18 +11444,21 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
           vals.push_back(kv.second);
       }
     }
-    nHoles = arr->len - (u32)vals.size() - nUndef;
   } else {
     vals.reserve(std::min(arr->len, arr->cap));
     for (u32 i = 0; i < arr->len; i++)
       if (sparse && rt->isArrHole(arr, i))
-        nHoles++;
+        continue;
       else if (arr->data[i] == JS_UNDEF)
         nUndef++;
       else
         vals.push_back(arr->data[i]);
   }
   nVals = (u32)vals.size();
+  // The comparison may take the values out of the array
+  std::vector<JSVal> keep = vals;
+  GcFrame gfKeep{rt->gcTop, keep.data(), keep.size()};
+  rt->gcTop = &gfKeep;
   if (nVals > 1) {
     if (isTag(cmp, TAG_FUNC)) {
       JSClosure* ccl = asPtr<JSClosure>(cmp);
@@ -11483,20 +11511,35 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
   }
   if (arr->flags & ARR_RE_MATCH)
     rt->materializeReMatchProps(arr);
+  const u32 nItems = nVals + nUndef;
+  if (arr->len != len || (arr->flags & (ARR_FROZEN | ARR_SEALED | ARR_NONEXT)) || rt->arrElemsRunScript(arr)) {
+    for (u32 i = 0; i < nItems; i++)
+      rt->setElem(th, fromNum((double)i), i < nVals ? vals[i] : JS_UNDEF, nullptr, true);
+    std::vector<u32> rest;
+    for (u32 i = nItems, dEnd = std::min({len, arr->len, arr->cap}); i < dEnd; i++)
+      rest.push_back(i);
+    if (auto it = rt->arrSparse.find(arr); it != rt->arrSparse.end())
+      for (const auto& kv : it->second)
+        if (kv.first >= nItems && kv.first < len)
+          rest.push_back(kv.first);
+    for (u32 i : rest)
+      rt->delElem(th, fromNum((double)i), true);
+    rt->gcTop = gf.prev;
+    return th;
+  }
+  if (arr->flags & ARR_I32)
+    rt->arrUnpackI32(arr);
+  rt->invalidateArrVal(arr);
+  for (JSVal v : vals)
+    arr->flags |= arrValFlags(v);
   if (arr->flags & ARR_BIG_SPARSE) {
     rt->arrSparse.erase(arr);
-    u32 dense = std::min(arr->len, arr->cap);
-    for (u32 i = 0; i < nVals; i++)
-      rt->arrSetAt(arr, i, vals[i]);
-    for (u32 i = nVals; i < dense; i++)
-      arr->data[i] = JS_UNDEF;
-    if (nVals + nUndef < dense) {
-      arr->flags |= ARR_SPARSE;
-      arr->holeCount = dense - (nVals + nUndef);
-      std::fill(arr->data + nVals + nUndef, arr->data + dense, JS_HOLE);
-    } else {
-      arr->holeCount = 0;
-    }
+    u32 dense = std::min(len, arr->cap);
+    for (u32 i = 0; i < nItems; i++)
+      rt->arrSetAt(arr, i, i < nVals ? vals[i] : JS_UNDEF);
+    arr->holeCount = nItems < dense ? dense - nItems : 0;
+    if (nItems < dense)
+      std::fill(arr->data + nItems, arr->data + dense, JS_HOLE);
     rt->gcTop = gf.prev;
     return th;
   }
@@ -11504,17 +11547,13 @@ static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
     arr->data[i] = vals[i];
     JSRuntime::wbArrVal(arr, vals[i]);
   }
-  for (u32 i = nVals; i < arr->len; i++)
-    arr->data[i] = JS_UNDEF;
-  if (sparse || nHoles > 0) {
-    if (nHoles == 0) {
-      arr->holeCount = 0;
-      arr->flags &= ~ARR_SPARSE;
-    } else {
-      arr->flags |= ARR_SPARSE;
-      arr->holeCount = arr->len - (nVals + nUndef);
-      std::fill(arr->data + nVals + nUndef, arr->data + arr->len, JS_HOLE);
-    }
+  std::fill(arr->data + nVals, arr->data + nItems, JS_UNDEF);
+  arr->holeCount = len - nItems;
+  if (nItems < len) {
+    arr->flags |= ARR_SPARSE;
+    std::fill(arr->data + nItems, arr->data + len, JS_HOLE);
+  } else {
+    arr->flags &= ~ARR_SPARSE;
   }
   rt->gcTop = gf.prev;
   return th;
@@ -11898,16 +11937,19 @@ static JSVal natArrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natArrReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.reverse called on null or undefined");
-  if (!isTag(th, TAG_ARR)) {
+  if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th))) {
+    JSVal roots[3] = {th, JS_UNDEF, JS_UNDEF};
+    GcFrame gf{rt->gcTop, roots, 3};
+    rt->gcTop = &gf;
     uint64_t len = toGenericLen(rt, th);
     uint64_t mid = len / 2;
     for (uint64_t lo = 0; lo < mid; lo++) {
       uint64_t hi = len - 1 - lo;
       JSVal loV = fromNum((double)lo), hiV = fromNum((double)hi);
       bool loEx = rt->evalBin(B_IN, loV, th) == JS_TRUE;
-      JSVal loVal = loEx ? rt->getElem(th, loV) : JS_UNDEF;
+      JSVal loVal = roots[1] = loEx ? rt->getElem(th, loV) : JS_UNDEF;
       bool hiEx = rt->evalBin(B_IN, hiV, th) == JS_TRUE;
-      JSVal hiVal = hiEx ? rt->getElem(th, hiV) : JS_UNDEF;
+      JSVal hiVal = roots[2] = hiEx ? rt->getElem(th, hiV) : JS_UNDEF;
       if (loEx && hiEx) {
         rt->setElem(th, loV, hiVal, nullptr, true);
         rt->setElem(th, hiV, loVal, nullptr, true);
@@ -11919,6 +11961,7 @@ static JSVal natArrReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
         rt->setElem(th, hiV, loVal, nullptr, true);
       }
     }
+    rt->gcTop = gf.prev;
     return th;
   }
   JSArray* arr = asPtr<JSArray>(th);
@@ -11951,11 +11994,8 @@ static JSVal natArrReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     u32 len = arr->len, mid = len / 2;
     for (u32 lo = 0; lo < mid; lo++) {
       u32 hi = len - 1 - lo;
-      JSVal loV = fromNum((double)lo), hiV = fromNum((double)hi);
-      bool loEx = rt->evalBin(B_IN, loV, th) == JS_TRUE;
-      JSVal loVal = loEx ? rt->getElem(th, loV) : JS_UNDEF;
-      bool hiEx = rt->evalBin(B_IN, hiV, th) == JS_TRUE;
-      JSVal hiVal = hiEx ? rt->getElem(th, hiV) : JS_UNDEF;
+      bool loEx = !rt->isArrHole(arr, lo), hiEx = !rt->isArrHole(arr, hi);
+      JSVal loVal = loEx ? rt->arrGetAt(arr, lo) : JS_UNDEF, hiVal = hiEx ? rt->arrGetAt(arr, hi) : JS_UNDEF;
       if (loEx && hiEx) {
         rt->arrSetAt(arr, lo, hiVal);
         rt->arrSetAt(arr, hi, loVal);
@@ -12253,15 +12293,45 @@ static JSVal natArrToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     out->data[i] = rt->arrGetAt(src, src->len - 1 - i);
   return fromPtr(TAG_ARR, out);
 }
+// ECMA-262 Array.prototype.splice step by step, for arrays which script changes meanwhile
+[[gnu::noinline, gnu::cold]] static JSVal arrSpliceSteps(JSRuntime* rt, JSVal th, int64_t len, int64_t start, int64_t del, const JSVal* items, u32 ins) {
+  JSArray* removed = rt->newArrayOfLen((u32)del);
+  rt->arrSetHoles(removed, (u32)del);
+  JSVal roots[2] = {th, fromPtr(TAG_ARR, removed)};
+  GcFrame gfT{rt->gcTop, roots, 2}, gf{&gfT, const_cast<JSVal*>(items), ins};
+  rt->gcTop = &gf;
+  auto move = [&](int64_t from, int64_t to) {
+    JSVal fromV = fromNum((double)from), toV = fromNum((double)to);
+    if (rt->evalBin(B_IN, fromV, th) == JS_TRUE)
+      rt->setElem(th, toV, rt->getElem(th, fromV), nullptr, true);
+    else
+      rt->delElem(th, toV, true);
+  };
+  for (int64_t i = 0; i < del; i++)
+    if (JSVal iv = fromNum((double)(start + i)); rt->evalBin(B_IN, iv, th) == JS_TRUE)
+      rt->arrDefineElem(removed, (u32)i, rt->getElem(th, iv));
+  const int64_t newLen = len - del + ins;
+  if (ins < del) {
+    for (int64_t k = start; k < len - del; k++)
+      move(k + del, k + ins);
+    for (int64_t k = len; k > newLen; k--)
+      rt->delElem(th, fromNum((double)(k - 1)), true);
+  } else if (ins > del) {
+    for (int64_t k = len - del; k > start; k--)
+      move(k + del - 1, k + ins - 1);
+  }
+  for (u32 i = 0; i < ins; i++)
+    rt->setElem(th, fromNum((double)(start + i)), items[i], nullptr, true);
+  rt->setProp(th, rt->propLength, fromNum((double)newLen), nullptr, true);
+  rt->gcTop = gfT.prev;
+  return roots[1];
+}
 static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_ARR))
     return fromPtr(TAG_ARR, rt->newArray(0));
   JSArray* arr = asPtr<JSArray>(th);
   if (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED))
     rt->throwTypeError("Cannot splice frozen, sealed, or non-writable-length array");
-  if (arr->flags & ARR_I32)
-    rt->arrUnpackI32(arr);
-  rt->invalidateArrVal(arr);
   int64_t len = arr->len;
   int64_t start = n > 0 ? clampIdx((int64_t)rt->toNumberVal(a[0]), len) : 0;
   int64_t del = 0;
@@ -12276,7 +12346,13 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   u32 ins = n > 2 ? n - 2 : 0;
   if ((int64_t)len - del + ins > 4294967295LL)
     rt->throwRangeError("Invalid array length");
-  JSArray* removed = rt->newArray((u32)del);
+  // The arguments may have changed the array
+  if (arr->len != len || (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED)) || rt->arrElemsRunScript(arr))
+    return arrSpliceSteps(rt, th, len, start, del, a + (ins ? 2 : 0), ins);
+  if (arr->flags & ARR_I32)
+    rt->arrUnpackI32(arr);
+  rt->invalidateArrVal(arr);
+  JSArray* removed = rt->newArrayOfLen((u32)del);
   if (del <= kMaxDenseArr && !(arr->flags & ARR_BIG_SPARSE)) {
     for (int64_t i = 0; i < del; i++) {
       JSVal v = arr->data[(size_t)(start + i)];
@@ -12336,8 +12412,7 @@ static JSVal natArrToSpliced(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     del = std::isnan(d) ? 0 : std::clamp<int64_t>((int64_t)std::trunc(d), 0, len - start);
   }
   u32 ins = n > 2 ? n - 2 : 0;
-  u32 newLen = (u32)(len - del + ins);
-  JSArray* out = rt->newArray(newLen);
+  JSArray* out = rt->newArray((u32)std::min<int64_t>(len - del + ins, UINT32_MAX));
   u32 w = 0;
   for (int64_t i = 0; i < start; i++)
     out->data[w++] = rt->arrGetAt(src, (u32)i);
@@ -25498,14 +25573,27 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
   };
   if (isTag(v, TAG_ARR)) {
     JSArray* src = asPtr<JSArray>(v);
-    JSArray* dst = rt->newArray(src->len);
+    // A getter of an element may change src
+    const u32 len = src->len, dEnd = std::min(len, src->cap);
+    JSArray* dst = rt->newArrayOfLen(len);
+    if (src->flags & ARR_SPARSE)
+      rt->arrSetHoles(dst, len);
     JSVal dv = fromPtr(TAG_ARR, dst);
     seen[v] = dv;
     keepRoot(dv);
-    for (u32 i = 0; i < src->len; i++) {
-      dst->data[i] = structuredCloneRec(rt, rt->arrGetAt(src, i), seen);
-      JSRuntime::wbArrVal(dst, dst->data[i]);
-    }
+    std::vector<u32> far;
+    if (auto it = rt->arrSparse.find(src); it != rt->arrSparse.end())
+      for (const auto& kv : it->second)
+        far.push_back(kv.first);
+    std::sort(far.begin(), far.end());
+    auto clone = [&](u32 i) {
+      if (i < src->len && !rt->isArrHole(src, i))
+        rt->arrSetAt(dst, i, structuredCloneRec(rt, rt->arrGetAt(src, i), seen));
+    };
+    for (u32 i = 0; i < dEnd; i++)
+      clone(i);
+    for (u32 i : far)
+      clone(i);
     return dv;
   }
   if (isTag(v, TAG_TYPED)) {
@@ -76086,6 +76174,214 @@ T("other property", a => { a.foo = 1; let n = 0; a.forEach(() => n++); return n 
 )JS";
 
 // Views of a detached ArrayBuffer
+// Script changes an array while a method works on it, expected values from node
+static const char* const kArrayChangeScript = R"JS(
+// what: script which changes an array while a method works on it; the wanted values are from node
+var out = '';
+const acts = {
+  empty(a) { a.length = 0; }, one(a) { a.length = 1; }, longer(a) { a.length += 3; }, push(a) { a.push('p'); },
+  far(a) { a[200000] = 'f'; }, ints(a) { a.length = 0; a.push(5, 6, 7, 8); }
+};
+const show = r => Array.isArray(r) ? r.length + '[' + Object.keys(r).slice(0, 9).map(k => k + ':' + (r[k] && r[k].v || r[k])) + ']' : '' + (r && r.v || r);
+function R(name, a, f) {
+  let r;
+  try { r = show(f(a)); } catch (e) { r = e.name; }
+  out += name + ' ' + r + ' ' + show(a) + '\n';
+}
+const make = far => { const a = [{ v: 1 }, , { v: 3 }, { v: 4 }]; if (far) a[20000] = 'e'; a.length++; return a; };
+const ops = {
+  pop: a => a.pop(), shift: a => a.shift(), unshift: a => a.unshift('x', 'y'), splice: a => a.splice(0, 3),
+  insert: a => a.splice(1, 1, 'x', 'y', 'z'), slice: a => a.slice(), reverse: a => a.reverse()
+};
+for (const far of [false, true]) for (const act in acts) {
+  if (far && (act === 'longer' || act === 'far')) continue;
+  // `ints` pushes, which the setter below takes
+  if (act !== 'ints') for (const op in ops) {
+    const a = make(far), i = op === 'pop' ? a.length - 1 : 1;
+    let n = 0;
+    Object.defineProperty(Array.prototype, i, { configurable: true, get() { if (!n++) acts[act](a); return 'g'; }, set(v) {} });
+    try { R([op, act, far].join(), a, ops[op]); } finally { delete Array.prototype[i]; }
+  }
+  const arg = (a, v) => ({ valueOf() { acts[act](a); return v; } });
+  R(['splice arg', act, far].join(), make(far), a => a.splice(arg(a, 0), 3, 'x'));
+  R(['splice count', act, far].join(), make(far), a => a.splice(0, arg(a, 3)));
+  R(['slice arg', act, far].join(), make(far), a => a.slice(arg(a, 0), 4));
+  R(['slice end', act, far].join(), make(far), a => a.slice(0, arg(a, 4)));
+  let n = 0;
+  R(['sort', act, far].join(), make(far), a => a.sort((x, y) => { if (!n++) acts[act](a); return (y.v || 0) - (x.v || 0); }));
+}
+for (const act in acts) {
+  R('ints splice ' + act, [1, 2, 3, 4], a => a.splice({ valueOf() { acts[act](a); return 1; } }, 2));
+  R('ints slice ' + act, [1, 2, 3, 4], a => a.slice({ valueOf() { acts[act](a); return 1; } }, 3));
+}
+// a constructor which gives the array itself, or changes it
+R('species same', [1, , 3], a => { a.constructor = { [Symbol.species]: function () { return a; } }; return a.slice(1); });
+R('species empty', [1, , { v: 3 }], a => { a.constructor = { [Symbol.species]: function (n) { a.length = 0; return new Array(n); } }; return a.slice(0); });
+R('species class', new (class A extends Array { })(1, 2, 3), a => a.slice(1));
+// own accessors of elements
+for (const op in ops) if (op !== 'unshift' && op !== 'insert') R('own ' + op, [1, 2, 3, 4], a => { Object.defineProperty(a, op === 'pop' ? 3 : 1, { configurable: true, get() { a.length = 1; return 'o'; }, set() { } }); return ops[op](a); });
+// all values stay alive while the comparison runs
+{
+  const a = [];
+  for (let i = 0; i < 2000; i++) a.push({ v: 'k' + (i * 7919) % 2000 });
+  let n = 0;
+  a.sort((x, y) => { if (!n++) a.length = 0; const t = []; for (let i = 0; i < 20; i++) t.push({ i, s: 's' + i }); return +x.v.slice(1) - +y.v.slice(1) + t.length - 20; });
+  out += 'alive ' + a.every((o, i) => o.v === 'k' + i) + ' ' + a.length + '\n';
+}
+{
+  const a = []; a[5000000] = 'l'; a[3] = { v: 2 };
+  const c = structuredClone(a);
+  out += [c.length, Object.keys(c), c[3].v] + '\n';
+}
+{
+  // buffers of old typed arrays
+  const views = [];
+  for (let i = 0; i < 50; i++) views.push(new Uint8Array(8));
+  const fill = n => { let l; for (let i = 0; i < n; i++) l = { i, l: [i] }; return l; };
+  fill(300000);
+  views.forEach((v, i) => { v.buffer.tag = 't' + i; v[0] = i; });
+  fill(300000);
+  out += 'buffers ' + views.every((v, i) => v.buffer.tag === 't' + i && new Uint8Array(v.buffer)[0] === i) + '\n';
+}
+// more elements than an array can hold in its dense part
+for (const f of [a => a.toSpliced(0, 1), a => a.with(0, 1), a => a.toReversed(), a => a.toSorted()]) {
+  let r; try { const a = []; a[5000000] = 1; r = f(a).length > 4999999; } catch (e) { r = e.name === 'RangeError'; }
+  out += r ? '' : 'long copy\n';
+}
+const want = `pop,empty,false g 4[]
+shift,empty,false 1 4[0:g]
+unshift,empty,false 7 7[0:x,3:g]
+splice,empty,false 3[0:1,1:g] 2[]
+insert,empty,false 1[0:g] 7[2:y,3:z]
+slice,empty,false 5[0:1,1:g] 0[]
+reverse,empty,false 4[3:g] 4[3:g]
+splice arg,empty,false 3[] 3[0:x]
+splice count,empty,false 3[] 2[]
+slice arg,empty,false 4[] 0[]
+slice end,empty,false 4[] 0[]
+sort,empty,false 3[0:4,1:3,2:1] 3[0:4,1:3,2:1]
+pop,one,false g 4[0:1]
+shift,one,false 1 4[0:g]
+unshift,one,false 7 7[0:x,2:1,3:g]
+splice,one,false 3[0:1,1:g] 2[]
+insert,one,false 1[0:g] 7[0:1,2:y,3:z]
+slice,one,false 5[0:1,1:g] 1[0:1]
+reverse,one,false 4[3:g] 4[3:g]
+splice arg,one,false 3[0:1] 3[0:x]
+splice count,one,false 3[0:1] 2[]
+slice arg,one,false 4[0:1] 1[0:1]
+slice end,one,false 4[0:1] 1[0:1]
+sort,one,false 3[0:4,1:3,2:1] 3[0:4,1:3,2:1]
+pop,longer,false g 4[0:1,2:3,3:4]
+shift,longer,false 1 4[0:g,2:4]
+unshift,longer,false 7 7[0:x,2:1,3:g,4:3,5:4]
+splice,longer,false 3[0:1,1:g,2:3] 2[0:4]
+insert,longer,false 1[0:g] 7[0:1,2:y,3:z,4:3,5:4]
+slice,longer,false 5[0:1,1:g,2:3,3:4] 8[0:1,2:3,3:4]
+reverse,longer,false 8[2:3,3:g,4:1] 8[2:3,3:g,4:1]
+splice arg,longer,false 3[0:1,2:3] 3[0:x,1:4]
+splice count,longer,false 3[0:1,2:3] 2[0:4]
+slice arg,longer,false 4[0:1,2:3,3:4] 8[0:1,2:3,3:4]
+slice end,longer,false 4[0:1,2:3,3:4] 8[0:1,2:3,3:4]
+sort,longer,false 8[0:4,1:3,2:1] 8[0:4,1:3,2:1]
+pop,push,false g 4[0:1,2:3,3:4]
+shift,push,false 1 4[0:g,2:4]
+unshift,push,false 7 7[0:x,2:1,3:g,4:3,5:4,6:p]
+splice,push,false 3[0:1,1:g,2:3] 2[0:4]
+insert,push,false 1[0:g] 7[0:1,2:y,3:z,4:3,5:4]
+slice,push,false 5[0:1,1:g,2:3,3:4] 6[0:1,2:3,3:4,5:p]
+reverse,push,false 6[2:3,3:g,4:1,5:p] 6[2:3,3:g,4:1,5:p]
+splice arg,push,false 3[0:1,2:3] 3[0:x,1:4]
+splice count,push,false 3[0:1,2:3] 2[0:4]
+slice arg,push,false 4[0:1,2:3,3:4] 6[0:1,2:3,3:4,5:p]
+slice end,push,false 4[0:1,2:3,3:4] 6[0:1,2:3,3:4,5:p]
+sort,push,false 6[0:4,1:3,2:1,5:p] 6[0:4,1:3,2:1,5:p]
+pop,far,false g 4[0:1,2:3,3:4]
+shift,far,false 1 4[0:g,2:4]
+unshift,far,false 7 7[0:x,2:1,3:g,4:3,5:4]
+splice,far,false 3[0:1,1:g,2:3] 2[0:4]
+insert,far,false 1[0:g] 7[0:1,2:y,3:z,4:3,5:4]
+slice,far,false 5[0:1,1:g,2:3,3:4] 200001[0:1,2:3,3:4,200000:f]
+reverse,far,false 200001[2:3,3:g,4:1,200000:f] 200001[2:3,3:g,4:1,200000:f]
+splice arg,far,false 3[0:1,2:3] 3[0:x,1:4]
+splice count,far,false 3[0:1,2:3] 2[0:4]
+slice arg,far,false 4[0:1,2:3,3:4] 200001[0:1,2:3,3:4,200000:f]
+slice end,far,false 4[0:1,2:3,3:4] 200001[0:1,2:3,3:4,200000:f]
+sort,far,false 200001[0:4,1:3,2:1,200000:f] 200001[0:4,1:3,2:1,200000:f]
+splice arg,ints,false 3[0:5,1:6,2:7] 3[0:x,1:8]
+splice count,ints,false 3[0:5,1:6,2:7] 2[0:8]
+slice arg,ints,false 4[0:5,1:6,2:7,3:8] 4[0:5,1:6,2:7,3:8]
+slice end,ints,false 4[0:5,1:6,2:7,3:8] 4[0:5,1:6,2:7,3:8]
+sort,ints,false 4[0:4,1:3,2:1] 4[0:4,1:3,2:1]
+pop,empty,true g 20001[]
+shift,empty,true 1 20001[0:g]
+unshift,empty,true 20004 20004[0:x,3:g]
+splice,empty,true 3[0:1,1:g] 19999[]
+insert,empty,true 1[0:g] 20004[2:y,3:z]
+slice,empty,true 20002[0:1,1:g] 0[]
+reverse,empty,true 20001[20000:g] 20001[20000:g]
+splice arg,empty,true 3[] 20000[0:x]
+splice count,empty,true 3[] 19999[]
+slice arg,empty,true 4[] 0[]
+slice end,empty,true 4[] 0[]
+sort,empty,true 4[0:4,1:3,2:1,3:e] 4[0:4,1:3,2:1,3:e]
+pop,one,true g 20001[0:1]
+shift,one,true 1 20001[0:g]
+unshift,one,true 20004 20004[0:x,2:1,3:g]
+splice,one,true 3[0:1,1:g] 19999[]
+insert,one,true 1[0:g] 20004[0:1,2:y,3:z]
+slice,one,true 20002[0:1,1:g] 1[0:1]
+reverse,one,true 20001[20000:g] 20001[20000:g]
+splice arg,one,true 3[0:1] 20000[0:x]
+splice count,one,true 3[0:1] 19999[]
+slice arg,one,true 4[0:1] 1[0:1]
+slice end,one,true 4[0:1] 1[0:1]
+sort,one,true 4[0:4,1:3,2:1,3:e] 4[0:4,1:3,2:1,3:e]
+pop,push,true g 20001[0:1,2:3,3:4,20000:e]
+shift,push,true 1 20001[0:g,2:4,19999:e]
+unshift,push,true 20004 20004[0:x,2:1,3:g,4:3,5:4,20002:e,20003:p]
+splice,push,true 3[0:1,1:g,2:3] 19999[0:4,19997:e]
+insert,push,true 1[0:g] 20004[0:1,2:y,3:z,4:3,5:4,20002:e]
+slice,push,true 20002[0:1,1:g,2:3,3:4,20000:e] 20003[0:1,2:3,3:4,20000:e,20002:p]
+reverse,push,true 20003[19998:4,19999:3,20000:g,20001:1,20002:p] 20003[19998:4,19999:3,20000:g,20001:1,20002:p]
+splice arg,push,true 3[0:1,2:3] 20000[0:x,1:4,19998:e]
+splice count,push,true 3[0:1,2:3] 19999[0:4,19997:e]
+slice arg,push,true 4[0:1,2:3,3:4] 20003[0:1,2:3,3:4,20000:e,20002:p]
+slice end,push,true 4[0:1,2:3,3:4] 20003[0:1,2:3,3:4,20000:e,20002:p]
+sort,push,true 20003[0:4,1:3,2:1,3:e,20002:p] 20003[0:4,1:3,2:1,3:e,20002:p]
+splice arg,ints,true 3[0:5,1:6,2:7] 20000[0:x,1:8]
+splice count,ints,true 3[0:5,1:6,2:7] 19999[0:8]
+slice arg,ints,true 4[0:5,1:6,2:7,3:8] 4[0:5,1:6,2:7,3:8]
+slice end,ints,true 4[0:5,1:6,2:7,3:8] 4[0:5,1:6,2:7,3:8]
+sort,ints,true 4[0:4,1:3,2:1,3:e] 4[0:4,1:3,2:1,3:e]
+ints splice empty 2[] 2[]
+ints slice empty 2[] 0[]
+ints splice one 2[] 2[0:1]
+ints slice one 2[] 1[0:1]
+ints splice longer 2[0:2,1:3] 2[0:1,1:4]
+ints slice longer 2[0:2,1:3] 7[0:1,1:2,2:3,3:4]
+ints splice push 2[0:2,1:3] 2[0:1,1:4]
+ints slice push 2[0:2,1:3] 5[0:1,1:2,2:3,3:4,4:p]
+ints splice far 2[0:2,1:3] 2[0:1,1:4]
+ints slice far 2[0:2,1:3] 200001[0:1,1:2,2:3,3:4,200000:f]
+ints splice ints 2[0:6,1:7] 2[0:5,1:8]
+ints slice ints 2[0:6,1:7] 4[0:5,1:6,2:7,3:8]
+species same 2[0:1,1:3,constructor:[object Object]] 2[0:1,1:3,constructor:[object Object]]
+species empty 3[] 0[constructor:[object Object]]
+species class 2[0:2,1:3] 3[0:1,1:2,2:3]
+own pop o 3[0:1]
+own shift 1 3[0:o]
+own splice 3[0:1,1:o] 1[]
+own slice 4[0:1,1:o] 1[0:1]
+own reverse 3[0:4,2:o] 3[0:4,2:o]
+alive true 2000
+5000001,3,5000000,2
+buffers true
+`;
+const got = out.split('\n');
+var bad = want.split('\n').map((w, i) => got[i] === w ? '' : got[i] + ' want ' + w).filter(x => x).join('; ');
+)JS";
+
 static const char* const kDetachScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -78051,6 +78347,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 19. Sparse arrays
     if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("array change", {kArrayChangeScript}, verifyIr))
       ok = false;
     // 20. Detached ArrayBuffers
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
