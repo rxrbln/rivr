@@ -1216,6 +1216,38 @@ __attribute__((noinline, cold)) static bool writeZipFile(const std::string& path
 static int runJarTarget(const std::string& jarPath, const std::vector<std::string>& extraClassPaths,
                         const std::vector<std::string>& cliArgs, bool useJit, bool verifyIr, bool dumpIr);
 
+// Text of class files, streams and character sets; the results are those of OpenJDK
+static int runJvmTextTests() {
+  const auto hex = [](const auto& bytes) {
+    std::string out;
+    char b[3];
+    for (auto c : bytes)
+      snprintf(b, sizeof b, "%02x", (uint8_t)c), out += b;
+    return out;
+  };
+  const auto bytes = [&](std::string_view s) { return charsetDecodeBytesToUtf8("UTF-8", (const uint8_t*)s.data(), s.size()); };
+  const std::string smile = "\xf0\x9f\x98\x80x", halves = "\xed\xa0\xbd\xed\xb8\x80x", nul("\0z", 2);
+  const struct {
+    const char* what;
+    std::string got, want;
+  } cases[] = {
+      {"constant beyond U+FFFF", jvmFromModifiedUtf8(halves), smile},
+      {"constant with U+0000", jvmFromModifiedUtf8("\xc0\x80z"), nul},
+      {"writeUTF", hex(encodeModifiedUtf8(smile + nul)), "eda0bdedb88078c0807a"},
+      {"UTF-16LE", hex(charsetEncodeBytes("UTF-16LE", smile)), "3dd800de7800"},
+      {"US-ASCII", hex(charsetEncodeBytes("US-ASCII", smile)), "3f78"},
+      {"ISO-8859-1", hex(charsetEncodeBytes("ISO-8859-1", "\xc3\xa9\xe2\x82\xac")), "e93f"},
+      {"lone half", hex(charsetEncodeBytes("UTF-8", "\xed\xa0\xbdx")), "3f78"},
+      {"damaged byte", hex(bytes("a\xff""b")), "61efbfbd62"},
+      {"cut character", hex(bytes("\xe2\x82""a")), "efbfbd61"},
+      {"longer than needed", hex(bytes("\xc1\xb1")), "efbfbdefbfbd"},
+  };
+  for (const auto& c : cases)
+    if (c.got != c.want)
+      return fprintf(stderr, "FAIL JVM text, %s: %s\n", c.what, hex(c.got).c_str()), 1;
+  return 0;
+}
+
 __attribute__((noinline, cold)) static int runCoreFeatureTests(bool verifyIr, bool dumpIr = false) {
   // 1. Test JAR (STORED + DEFLATE fixed + DEFLATE dynamic + MANIFEST.MF + -jar & -cp).
   {
@@ -16121,6 +16153,8 @@ __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr
   printf("ALL TESTS PASSED (interpreter == RIR JIT; gcRuns=%zu, slabs=%zu)\n", gHeap.gcRuns, gHeap.slabs.size());
   gHeap.freeAll();
   if (!bench) {
+    if (runJvmTextTests() != 0)
+      return 1;
     if (runCoreFeatureTests(verifyIr, dumpIr) != 0)
       return 1;
     printf("CORE FEATURE TESTS PASSED (JAR/DEFLATE, threads/sync/wait-notify, reflection/LineNumberTable, java.io, collections/BigInteger/regex, JIT try/catch)\n");

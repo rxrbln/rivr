@@ -9,6 +9,7 @@
 #include "vm_hash.h"
 #include "vm_jit.h"
 #include "vm_regex_jit.h"
+#include "vm_text.h"
 #include "vm_url.h"
 #include "vm_zlib.h"
 #include <algorithm>
@@ -1370,6 +1371,29 @@ __attribute__((noinline, cold)) static void parseRuntimeVisibleAnnotations(BinRe
   }
 }
 
+// The text of a class file or DataInput: U+0000 is C0 80 there, and characters beyond U+FFFF are two halves
+static std::string jvmFromModifiedUtf8(std::string s) {
+  const size_t ascii = utf8::ascii_prefix(s.data(), s.size());
+  if (ascii == s.size())
+    return s;
+  for (size_t i = ascii; (i = s.find("\xc0\x80", i)) != std::string::npos; i++)
+    s.replace(i, 2, 1, '\0');
+  s.resize(utf8::join_halves(s.data(), s.size()));
+  return s;
+}
+// The chars of a string
+template <class Char> static void jvmAppendUnits(std::vector<Char>& out, std::string_view s) {
+  for (size_t i = 0; i < s.size();) {
+    const u32 c = vmTakeChar(s, i);
+    if (c < 0x10000u) {
+      out.push_back((Char)c);
+    } else {
+      out.push_back((Char)(0xD800u + ((c - 0x10000u) >> 10)));
+      out.push_back((Char)(0xDC00u + (c & 0x3FFu)));
+    }
+  }
+}
+
 __attribute__((noinline, cold)) static bool parseClassFile(const uint8_t* data, size_t len, JClass& c) {
   BinReader r{data, len};
   if (r.u4() != 0xCAFEBABEu)
@@ -1381,7 +1405,7 @@ __attribute__((noinline, cold)) static bool parseClassFile(const uint8_t* data, 
     uint8_t tag = r.u1();
     c.cp[i].tag = tag;
     if (tag == CP_Utf8)
-      c.cp[i].str = r.str(r.u2());
+      c.cp[i].str = jvmFromModifiedUtf8(r.str(r.u2()));
     else if (tag == CP_Integer)
       c.cp[i].i64 = (int32_t)r.u4();
     else if (tag == CP_Float) {
@@ -6004,19 +6028,16 @@ static bool isJavaWs(uint32_t cp) {
          cp == 0x2028 || cp == 0x2029 || cp == 0x205f || cp == 0x3000;
 }
 static size_t utf8LeadWsLen(const uint8_t* p, size_t n) {
-  size_t i = 0, nxt = 0;
-  u32 cp = 0;
-  while (i < n && vmUtf8Decode((const char*)p, n, i, cp, nxt) && isJavaWs(cp))
-    i = nxt;
+  const std::string_view s((const char*)p, n);
+  size_t i = 0;
+  for (size_t next = 0; i < n && isJavaWs(vmTakeChar(s, next)); i = next)
+    ;
   return i;
 }
 static size_t utf8TrailWsPos(const uint8_t* p, size_t lo, size_t hi) {
   while (hi > lo) {
-    size_t st = hi - 1, nxt = 0;
-    while (st > lo && (p[st] & 0xc0) == 0x80)
-      st--;
-    u32 cp = 0;
-    if (!vmUtf8Decode((const char*)p, hi, st, cp, nxt) || nxt != hi || !isJavaWs(cp))
+    size_t st = lo + utf8::last_start((const char*)p + lo, hi - lo), next = st;
+    if (!isJavaWs(vmTakeChar({(const char*)p, hi}, next)))
       break;
     hi = st;
   }
@@ -6226,28 +6247,9 @@ static void* jvmStrToCharArray(void* s) {
   return arr;
 }
 __attribute__((noinline, cold)) static int32_t jvmStrCompareToUtf16(const uint8_t* pa, int32_t la, const uint8_t* pb, int32_t lb) {
-  auto toUtf16 = [](const uint8_t* p, int32_t n) {
-    std::vector<uint16_t> u;
-    u.reserve((size_t)n);
-    for (size_t i = 0, un = (size_t)n; i < un;) {
-      u32 cp = 0;
-      size_t nxt = i;
-      if (vmUtf8Decode((const char*)p, un, i, cp, nxt)) {
-        i = nxt;
-        if (cp <= 0xffffu) {
-          u.push_back((uint16_t)cp);
-        } else {
-          cp -= 0x10000u;
-          u.push_back((uint16_t)(0xD800u | (cp >> 10)));
-          u.push_back((uint16_t)(0xDC00u | (cp & 0x3FFu)));
-        }
-      } else {
-        u.push_back(p[i++]);
-      }
-    }
-    return u;
-  };
-  auto ua = toUtf16(pa, la), ub = toUtf16(pb, lb);
+  std::vector<uint16_t> ua, ub;
+  jvmAppendUnits(ua, {(const char*)pa, (size_t)la});
+  jvmAppendUnits(ub, {(const char*)pb, (size_t)lb});
   size_t m = std::min(ua.size(), ub.size());
   for (size_t i = 0; i < m; i++)
     if (ua[i] != ub[i])
@@ -6806,7 +6808,7 @@ __attribute__((noinline, cold)) static std::string javaFormat(const char* fmt, s
       if (conv == 'C' && cp >= 'a' && cp <= 'z')
         cp = cp - 'a' + 'A';
       std::string cs;
-      vmUtf8Encode((u32)cp, cs, true);
+      utf8::append(cs, (u32)cp);
       out += padAlign(cs, "", "", width, fLeft, false);
       continue;
     }
@@ -9074,7 +9076,7 @@ __attribute__((noinline, cold)) static void* jvmRecordToString(void* infoPtr, vo
     if (g.rawTy == 'Z')
       s += v.i() ? "true" : "false";
     else if (g.rawTy == 'C')
-      vmUtf8Encode((u32)(uint16_t)v.i(), s, true);
+      utf8::append(s, (u32)(uint16_t)v.i());
     else if (g.rawTy == 'I' || g.rawTy == 'B' || g.rawTy == 'S')
       s += i64ToStr(v.i());
     else if (g.rawTy == 'J')
@@ -17565,29 +17567,12 @@ __attribute__((cold)) static void jvmPipeStreamClose(void* s, bool isWriter) {
 __attribute__((cold)) static std::vector<uint8_t> encodeModifiedUtf8(const std::string& s) {
   std::vector<uint8_t> out;
   out.reserve(s.size());
-  size_t i = 0;
-  while (i < s.size()) {
-    uint8_t c = (uint8_t)s[i];
-    if (c == 0) {
+  for (char c : vmSplitSurrogates(s)) {
+    if (c) {
+      out.push_back((uint8_t)c);
+    } else {
       out.push_back(0xc0);
       out.push_back(0x80);
-      i++;
-    } else if (c < 0x80) {
-      out.push_back(c);
-      i++;
-    } else if ((c & 0xe0) == 0xc0 && i + 1 < s.size()) {
-      out.push_back(c);
-      out.push_back((uint8_t)s[i + 1]);
-      i += 2;
-    } else if ((c & 0xf0) == 0xe0 && i + 2 < s.size()) {
-      out.push_back(c);
-      out.push_back((uint8_t)s[i + 1]);
-      out.push_back((uint8_t)s[i + 2]);
-      i += 3;
-    } else {
-      out.push_back((uint8_t)(0xc0 | (c >> 6)));
-      out.push_back((uint8_t)(0x80 | (c & 0x3f)));
-      i++;
     }
   }
   return out;
@@ -17605,12 +17590,8 @@ __attribute__((cold)) static std::string decodeModifiedUtf8(const uint8_t* p, si
     } else if ((c & 0xe0) == 0xc0) {
       if (i + 1 >= n || (p[i + 1] & 0xc0) != 0x80)
         jvmThrowNew("java/io/UTFDataFormatException", "Malformed modified UTF-8");
-      if (c == 0xc0 && p[i + 1] == 0x80) {
-        out.push_back('\0');
-      } else {
-        out.push_back((char)c);
-        out.push_back((char)p[i + 1]);
-      }
+      out.push_back((char)c);
+      out.push_back((char)p[i + 1]);
       i += 2;
     } else if ((c & 0xf0) == 0xe0) {
       if (i + 2 >= n || (p[i + 1] & 0xc0) != 0x80 || (p[i + 2] & 0xc0) != 0x80)
@@ -17623,7 +17604,7 @@ __attribute__((cold)) static std::string decodeModifiedUtf8(const uint8_t* p, si
       jvmThrowNew("java/io/UTFDataFormatException", "Malformed modified UTF-8");
     }
   }
-  return out;
+  return jvmFromModifiedUtf8(std::move(out));
 }
 
 template <typename ReadByteFn>
@@ -18382,7 +18363,7 @@ __attribute__((cold)) static std::string unescapeProp(const std::string& s) {
           cp = (cp << 4) | (hv < 0 ? 0 : hv);
         }
         if (ok) {
-          vmUtf8Encode((u32)cp, out, true);
+          utf8::append(out, (u32)cp);
           i += 4;
         }
       } else
@@ -19879,30 +19860,18 @@ __attribute__((noinline, cold)) static std::string charsetNameFromArg(void* arg)
 __attribute__((noinline, cold)) static std::vector<uint8_t> charsetEncodeBytes(const std::string& csName, const std::string& s) {
   std::vector<uint8_t> bytes;
   if (csName == "UTF-8") {
-    bytes.assign(s.begin(), s.end());
-  } else if (csName == "US-ASCII") {
-    bytes.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
-      uint8_t b = (uint8_t)s[i];
-      if (b < 0x80) {
-        bytes.push_back(b);
-        i++;
-      } else {
+      const size_t from = i;
+      if (utf8::is_surrogate(vmTakeChar(s, i)))
         bytes.push_back('?');
-        i += vmUtf8SeqLen(b);
-      }
+      else
+        bytes.insert(bytes.end(), s.begin() + from, s.begin() + i);
     }
-  } else if (csName == "ISO-8859-1") {
+  } else if (csName == "US-ASCII" || csName == "ISO-8859-1") {
+    const u32 end = csName == "US-ASCII" ? 0x80 : 0x100;
     for (size_t i = 0; i < s.size();) {
-      u32 cp = 0;
-      size_t nxt = i;
-      if (vmUtf8Decode(s.data(), s.size(), i, cp, nxt)) {
-        bytes.push_back(cp <= 0xffu ? (uint8_t)cp : (uint8_t)'?');
-        i = nxt;
-      } else {
-        bytes.push_back('?');
-        i += vmUtf8SeqLen((uint8_t)s[i]);
-      }
+      const u32 c = vmTakeChar(s, i);
+      bytes.push_back(c < end ? (uint8_t)c : (uint8_t)'?');
     }
   } else {
     bool le = (csName == "UTF-16LE");
@@ -19919,32 +19888,19 @@ __attribute__((noinline, cold)) static std::vector<uint8_t> charsetEncodeBytes(c
         bytes.push_back((uint8_t)(u & 0xff));
       }
     };
-    for (size_t i = 0; i < s.size();) {
-      u32 cp = 0;
-      size_t nxt = i;
-      if (vmUtf8Decode(s.data(), s.size(), i, cp, nxt))
-        i = nxt;
-      else
-        cp = (uint8_t)s[i++];
-      if (cp <= 0xffffu) {
-        pushU16((uint16_t)cp);
-      } else if (cp <= 0x10ffffu) {
-        uint32_t u = cp - 0x10000u;
-        pushU16((uint16_t)(0xD800u | (u >> 10)));
-        pushU16((uint16_t)(0xDC00u | (u & 0x3FFu)));
-      } else {
-        pushU16('?');
-      }
-    }
+    std::vector<uint16_t> units;
+    jvmAppendUnits(units, s);
+    for (uint16_t u : units)
+      pushU16(u);
   }
   return bytes;
 }
 
 __attribute__((noinline, cold)) static std::string charsetDecodeBytesToUtf8(const std::string& csName, const uint8_t* p, size_t len) {
   if (csName == "UTF-8")
-    return std::string((const char*)p, len);
+    return vmDecodeUtf8({(const char*)p, len});
   std::string out;
-  auto emitCp = [&](uint32_t cp) { vmUtf8Encode(cp, out, true); };
+  auto emitCp = [&](uint32_t cp) { utf8::append(out, cp); };
   if (csName == "US-ASCII") {
     out.reserve(len);
     for (size_t i = 0; i < len; i++)
@@ -20019,19 +19975,9 @@ __attribute__((cold)) static JHeader* charsetDecodeToCharBuf(const std::string& 
     } else if (csName == "ISO-8859-1" || csName == "US-ASCII") {
       chars.reserve((size_t)len);
       for (int32_t i = 0; i < len; i++)
-        chars.push_back(csName == "US-ASCII" && p[i] >= 128 ? (uint16_t)'?' : (uint16_t)p[i]);
+        chars.push_back(csName == "US-ASCII" && p[i] >= 128 ? (uint16_t)0xFFFD : (uint16_t)p[i]);
     } else {
-      for (size_t i = 0, un = (size_t)len; i < un;) {
-        u32 cp = 0;
-        size_t nxt = i;
-        if (vmUtf8Decode((const char*)p, un, i, cp, nxt) && cp <= 0xffffu) {
-          chars.push_back((uint16_t)cp);
-          i = nxt;
-        } else {
-          chars.push_back('?');
-          i++;
-        }
-      }
+      jvmAppendUnits(chars, vmDecodeUtf8({(const char*)p, (size_t)len}));
     }
     bf->pos = bf->lim;
   }
@@ -20054,7 +20000,8 @@ __attribute__((cold)) static std::string charBufToStdString(void* obj) {
   const uint16_t* p = (const uint16_t*)(cf->hb + 1);
   std::string out;
   for (int32_t i = cf->pos; i < cf->lim; i++)
-    vmUtf8Encode(p[i], out, true);
+    utf8::append(out, p[i]);
+  out.resize(utf8::join_halves(out.data(), out.size()));
   return out;
 }
 
@@ -24951,23 +24898,10 @@ __attribute__((noinline, cold)) static bool tryBuiltinNioAndTime(JvmRuntime& rt,
         return retInt(out, 1);
       }
       std::string s = objectToStdString(ca[1].p());
-      if (csName == "US-ASCII") {
-        for (unsigned char c : s)
-          if (c >= 128)
+      if (csName == "US-ASCII" || csName == "ISO-8859-1") {
+        for (size_t i = 0; i < s.size();)
+          if (vmTakeChar(s, i) >= (csName == "US-ASCII" ? 0x80u : 0x100u))
             return retInt(out, 0);
-      } else if (csName == "ISO-8859-1") {
-        for (size_t i = 0; i < s.size();) {
-          uint8_t b = (uint8_t)s[i];
-          if (b < 0x80)
-            i++;
-          else if ((b & 0xe0) == 0xc0 && i + 1 < s.size()) {
-            uint32_t cp = ((uint32_t)(b & 0x1f) << 6) | ((uint8_t)s[i + 1] & 0x3f);
-            if (cp > 0xff)
-              return retInt(out, 0);
-            i += 2;
-          } else
-            return retInt(out, 0);
-        }
       }
       return retInt(out, 1);
     }
@@ -31313,34 +31247,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore3(JvmRuntime& rt, cons
         jvmThrowNpe();
       std::string s = objectToStdString(ca[0].p());
       std::vector<uint16_t> chars;
-      chars.reserve(s.size());
-      for (size_t i = 0; i < s.size();) {
-        uint8_t c = (uint8_t)s[i];
-        uint32_t cp = c;
-        if (c < 0x80)
-          i++;
-        else if ((c & 0xe0) == 0xc0 && i + 1 < s.size()) {
-          cp = ((uint32_t)(c & 0x1f) << 6) | ((uint8_t)s[i + 1] & 0x3f);
-          i += 2;
-        } else if ((c & 0xf0) == 0xe0 && i + 2 < s.size()) {
-          cp = ((uint32_t)(c & 0x0f) << 12) | (((uint8_t)s[i + 1] & 0x3f) << 6) | ((uint8_t)s[i + 2] & 0x3f);
-          i += 3;
-        } else if ((c & 0xf8) == 0xf0 && i + 3 < s.size()) {
-          cp = ((uint32_t)(c & 0x07) << 18) | (((uint8_t)s[i + 1] & 0x3f) << 12) | (((uint8_t)s[i + 2] & 0x3f) << 6) |
-               ((uint8_t)s[i + 3] & 0x3f);
-          i += 4;
-        } else {
-          cp = 0xfffd;
-          i++;
-        }
-        if (cp <= 0xffff)
-          chars.push_back((uint16_t)cp);
-        else {
-          cp -= 0x10000;
-          chars.push_back((uint16_t)(0xd800 + (cp >> 10)));
-          chars.push_back((uint16_t)(0xdc00 + (cp & 0x3ff)));
-        }
-      }
+      jvmAppendUnits(chars, s);
       int32_t n = (int32_t)chars.size();
       int32_t st = pRaw.size() >= 3 ? ca[1].i() : 0;
       int32_t en = pRaw.size() >= 3 ? ca[2].i() : n;
@@ -37649,7 +37556,8 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
             std::string dec = charsetDecodeBytesToUtf8(csName, (const uint8_t*)(arr + 1) + off, (size_t)len);
             jvmStrBoxSet(ca[0].p(), jvmNewString(dec.data(), dec.size()));
           } else {
-            jvmStrBoxSet(ca[0].p(), jvmNewString((const char*)(arr + 1) + off, (size_t)len));
+            const std::string dec = vmDecodeUtf8({(const char*)(arr + 1) + off, (size_t)len});
+            jvmStrBoxSet(ca[0].p(), jvmNewString(dec.data(), dec.size()));
           }
         }
         return true;
@@ -37874,28 +37782,12 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
       size_t len = (size_t)sh->len;
       std::vector<int32_t> vals;
       vals.reserve(len);
-      bool isCp = (mn == "codePoints");
-      for (size_t i = 0; i < len;) {
-        uint32_t cp = p[i++];
-        if (cp >= 0x80) {
-          if ((cp & 0xe0u) == 0xc0u && i < len)
-            cp = ((cp & 0x1fu) << 6) | (p[i++] & 0x3fu);
-          else if ((cp & 0xf0u) == 0xe0u && i + 1 < len) {
-            cp = ((cp & 0x0fu) << 12) | ((uint32_t)(p[i] & 0x3fu) << 6) | (p[i + 1] & 0x3fu);
-            i += 2;
-          } else if ((cp & 0xf8u) == 0xf0u && i + 2 < len) {
-            cp = ((cp & 0x07u) << 18) | ((uint32_t)(p[i] & 0x3fu) << 12) | ((uint32_t)(p[i + 1] & 0x3fu) << 6) | (p[i + 2] & 0x3fu);
-            i += 3;
-          }
-        }
-        if (!isCp && cp >= 0x10000u) {
-          uint32_t u = cp - 0x10000u;
-          vals.push_back((int32_t)(0xD800u + (u >> 10)));
-          vals.push_back((int32_t)(0xDC00u + (u & 0x3ffu)));
-        } else {
-          vals.push_back((int32_t)cp);
-        }
-      }
+      const std::string_view text((const char*)p, len);
+      if (mn == "chars")
+        jvmAppendUnits(vals, text);
+      else
+        for (size_t i = 0; i < len;)
+          vals.push_back((int32_t)vmTakeChar(text, i));
       JHeader* arr = (JHeader*)jvmNewArray(10, (int32_t)vals.size());
       if (!vals.empty())
         memcpy(arr + 1, vals.data(), vals.size() * sizeof(int32_t));
@@ -38281,7 +38173,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore(JvmRuntime& rt, const
     if (mn == "toString") {
       int32_t cp = pRaw.empty() ? jvmUnboxChar(ca[0].p()) : ca[0].i();
       std::string u8;
-      vmUtf8Encode((u32)cp, u8, true);
+      utf8::append(u8, (u32)cp);
       return retStr(out, u8);
     }
   } else if (cn == "java/lang/Float") {
