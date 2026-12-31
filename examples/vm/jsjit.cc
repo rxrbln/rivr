@@ -41951,6 +41951,32 @@ struct Compiler {
       collectRefs(v.init, refs, inInner, depth + 1);
     }
   }
+  // Names that a pattern binds, in the order of evaluation; `refs` gets what its defaults and computed keys used so far
+  template <class Fn>
+  static void walkPatBinds(const Ast* pat, std::unordered_set<std::string_view>& refs, bool& eval, Fn& fn) {
+    if (!pat)
+      return;
+    auto use = [&](const Ast* e) {
+      collectRefs(e, refs, true);
+      eval |= hasDirectEval(e);
+    };
+    if (pat->kind == AstKind::Ident) {
+      if (!pat->str.empty())
+        fn(pat->str);
+    } else if (pat->kind == AstKind::ObjPat || pat->kind == AstKind::ObjLit) {
+      for (const auto& p : pat->props()) {
+        use(p.keyExpr);
+        walkPatBinds(p.val, refs, eval, fn);
+      }
+    } else if (pat->kind == AstKind::ArrPat || pat->kind == AstKind::ArrLit) {
+      for (const Ast* el : pat->list)
+        walkPatBinds(el, refs, eval, fn);
+    } else {
+      if (pat->kind == AstKind::AssignPat || pat->kind == AstKind::Assign)
+        use(pat->b);
+      walkPatBinds(pat->a, refs, eval, fn);
+    }
+  }
   static void collectPatNames(const Ast* pat, std::vector<std::string>& out, int depth = 0) {
     if (!pat || depth > 256)
       return;
@@ -43293,39 +43319,90 @@ struct Compiler {
         emit(BcOp::Pop);
       }
     }
-    // Collect rest parameter if present
-    if (p->hasRest) {
-      u32 rs = paramSlots.back().first;
-      bool rcap = paramSlots.back().second;
-      if (rcap) {
-        u32 tmp = allocLocal();
-        emit(BcOp::CollectRest, nfixed, tmp);
-        emit(BcOp::AllocUpval, rs);
-        emit(BcOp::LoadLocal, tmp);
-        emit(BcOp::StoreCell, rs);
+    // Names of the parameter list that a default uses before their turn are uninitialized until then: its closures need
+    // the final cell, any other use has to throw. `held` is where the argument waits
+    std::vector<u32> held(fnAst->params().size(), UINT32_MAX);
+    bool lateRest = false;
+    if (hasNonSimpleParams) {
+      std::unordered_set<std::string_view> refs;
+      bool eval = false;
+      auto uninit = [&](u32 s, bool cap) {
+        if (cap)
+          emit(BcOp::AllocUpval, s);
+        emitVal(JS_TDZ);
+        emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, s);
         emit(BcOp::Pop);
+      };
+      auto bindName = [&](const std::string& nm) {
+        if ((eval || refs.count(nm)) && !ctx.scopes[0].count(nm)) {
+          bool cap = shouldBox(nm);
+          uninit(allocLocal(nm, cap, false, true, false), cap);
+        }
+      };
+      for (size_t i = 0; i < held.size(); i++) {
+        const auto& par = fnAst->params()[i];
+        collectRefs(par.def, refs, true);
+        eval |= hasDirectEval(par.def);
+        lateRest |= !par.isRest && (par.def || par.pat);
+        if (par.pat) {
+          walkPatBinds(par.pat, refs, eval, bindName);
+        } else if (eval || refs.count(par.name)) {
+          u32 s = paramSlots[i].first;
+          held[i] = allocLocal();
+          emit(BcOp::LoadLocal, s);
+          emit(BcOp::StoreLocal, held[i]);
+          emit(BcOp::Pop);
+          uninit(s, paramSlots[i].second);
+          fc->localIsLexical[s] = true;
+          fc->localInitDone[s] = false;
+        }
+      }
+    }
+    auto collectRest = [&] {
+      u32 rs = paramSlots.back().first, tmp = held.back();
+      bool rcap = paramSlots.back().second;
+      if (rcap || tmp != UINT32_MAX) {
+        const bool inPlace = tmp != UINT32_MAX;
+        if (!inPlace)
+          tmp = allocLocal();
+        emit(BcOp::CollectRest, nfixed, tmp);
+        if (!inPlace)
+          emit(BcOp::AllocUpval, rs);
+        emit(BcOp::LoadLocal, tmp);
+        emit(rcap ? BcOp::StoreCell : BcOp::StoreLocal, rs);
+        emit(BcOp::Pop);
+        fc->localInitDone[rs] = true;
       } else
         emit(BcOp::CollectRest, nfixed, rs);
       if (fnAst->params().back().pat) {
         emit(BcOp::LoadLocal, rs);
         compilePatBind(fnAst->params().back().pat, true, T_LET);
       }
-    }
+    };
+    if (p->hasRest && !lateRest)
+      collectRest();
     // Box captured fixed params, evaluate default values, and bind destructuring params
     for (u32 i = 0; i < nfixed; i++) {
       u32 s = paramSlots[i].first;
       bool cap = paramSlots[i].second;
+      const bool early = held[i] != UINT32_MAX;
       if (fnAst->params()[i].def) {
-        emit(BcOp::LoadLocal, s);
+        const u32 v = early ? held[i] : s;
+        emit(BcOp::LoadLocal, v);
         emitVal(JS_UNDEF);
         emit(BcOp::BinOp, B_SEQ);
         u32 jf = emit(BcOp::JmpFalse);
         compileExpr(fnAst->params()[i].def);
-        emit(BcOp::StoreLocal, s);
+        emit(BcOp::StoreLocal, v);
         emit(BcOp::Pop);
         patch(jf, curPc());
       }
-      if (fnAst->params()[i].pat) {
+      if (early) {
+        emit(BcOp::LoadLocal, held[i]);
+        emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, s);
+        emit(BcOp::Pop);
+        fc->localInitDone[s] = true;
+      } else if (fnAst->params()[i].pat) {
         emit(BcOp::LoadLocal, s);
         compilePatBind(fnAst->params()[i].pat, true, T_LET);
       } else if (cap) {
@@ -43339,6 +43416,11 @@ struct Compiler {
         emit(BcOp::Pop);
       }
     }
+    if (p->hasRest && lateRest)
+      collectRest();
+    for (size_t i = 0; i < held.size(); i++)
+      if (held[i] != UINT32_MAX)
+        fc->localIsLexical[paramSlots[i].first] = false;
     if (deferredArgsSlot != UINT32_MAX) {
       if (deferredArgsCap) {
         u32 tmp = allocLocal();
@@ -80273,6 +80355,52 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// Default parameters: closures see the final variables, a use before the turn of a parameter throws
+static const char* const kParamScopeScript = R"JS(
+  var bad = '';
+  const T = (want, f) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += want + ' is ' + r + ' in ' + f + ';'; };
+  const TDZ = 'ReferenceError';
+  function round() {
+    T('function', () => (function (j = () => typeof j) { return j(); })());
+    T('7', () => (function (a = () => b, b = 7) { return a; })()());
+    T('3', () => (function (a = () => b, b = 7) { return a; })(undefined, 3)());
+    T('1', () => (function (j = n => n ? j(n - 1) : 1) { return j(2); })());
+    T('16', () => ((a = () => b, b = 7) => { b++; return a() + b; })());
+    T('9', () => ((a = () => b++, b = 7) => { a(); a(); return b; })());
+    T('40', () => ((a = () => { b = 40; }, b = 7) => { a(); return b; })());
+    T(TDZ, () => ((a = b, b = 7) => a)());
+    T('8', () => ((a = b, b = 7) => a + b)(1));
+    T(TDZ, () => ((a = a) => a)());
+    T('4', () => ((a = a) => a)(4));
+    T(TDZ, () => ((a = (() => b)(), b = 7) => a)());
+    T(TDZ, () => ((a = typeof b, b) => a)());
+    T(TDZ, () => ((a = (b = 3), b) => a)());
+    T('5', () => ((f = () => x, { x } = { x: 5 }) => f())());
+    T('11', () => ((f = () => x, [x, y = () => x + 1] = [5]) => f() + y())());
+    T(TDZ, () => ((f = x, { x } = { x: 5 }) => f)());
+    T(TDZ, () => (({ a = b, b }) => a)({}));
+    T('2', () => (({ a = b, b }) => a)({ a: 2 }));
+    T('2', () => (({ a, b = a }) => b)({ a: 2 }));
+    T('9', () => (({ a, b = () => a }) => { a = 9; return b(); })({ a: 2 }));
+    T('5', () => (({ a = () => b, b = 4 }) => { b++; return a(); })({}));
+    T(TDZ, () => (({ [k]: a }, k = 'x') => a)({ x: 1 }));
+    T('1', () => ((k, { [k]: a }) => a)('x', { x: 1 }));
+    T('3', () => ((f = () => r, ...r) => f().length)(undefined, 1, 2, 3));
+    T(TDZ, () => ((f = r, ...r) => f)(undefined, 1));
+    T('4', () => ((f = () => r.length, ...r) => { r.push(1); return f(); })(undefined, 1, 2, 3));
+    T('6', () => ((a = 1, ...[b, c = () => b]) => c() + a)(undefined, 5));
+    T('abcd', () => { let log = ''; const l = c => (log += c, {}); ((a = l('a'), { b = l('b') } = {}, c = l('c'), ...[d = l('d')]) => 0)(); return log; });
+    T('2,333', () => (function (a = () => b, b = 7) { return arguments.length + ',' + arguments[1] + a() + b; })(undefined, 3));
+    T('3', () => (function (a = () => arguments.length, b = a()) { return b; })(undefined, undefined, 3));
+    T('3', () => { class A { constructor(a = () => b, b = 2) { this.r = a(); } } class B extends A { constructor(f = () => g, g = 1) { super(); this.q = f() + this.r; } } return new B().q; });
+    T('3,8', () => { function* g(a = () => b, b = 3) { yield a(); b = 8; yield a(); } return [...g()]; });
+    T('10', () => { function f(n, g = () => n > 0 ? f(n - 1) + h : 0, h = 2) { return g(); } return f(5); });
+    T('7', () => (function (a = () => eval('b'), b = 7) { return a(); })());
+    T('8', () => (function (a = () => c, b = () => { c = c + 1; return a(); }, c = 1) { return b() + b() + c; })());
+    T('435', () => (function (a = () => b, b = 1) { let s = 0; for (let i = 0; i < 30; i++) { b = i; s += a(); } return s; })());
+  }
+  for (let i = 0; i < 30; i++) round();
+)JS";
 static const char* const kJsonParseScript = R"JS(
   // JSON.parse against a parser written here and against stringify: many key sets, one shape inside itself, collections
   var bad = '';
@@ -84188,7 +84316,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
