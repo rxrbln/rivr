@@ -3,6 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/link.h"
+#include "codegen/ldelf.h"
 #include <algorithm>
 #include "codegen/dwarf.h"
 #include <sys/stat.h>
@@ -1646,7 +1647,7 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
 }
 
 // the hash function of DT_HASH (System V gABI, "Hash Table")
-static u32 elfHash(const char* s) {
+u32 elfHash(const char* s) {
   u32 h = 0;
   for (; *s; s++) {
     h = (h << 4) + (u8)*s;
@@ -2189,3 +2190,114 @@ bool writeElfShared(const char* path, Obj& o, ObjTarget& T, const char* soname, 
   buildElfShared(img, o, T, soname, debug, needed);
   return writeFile(path, img, true);
 }
+
+// Linked objects use the same ELF header, symbol and section writer as the compiler.
+namespace ldelf {
+u32 Image::add(Name name, u32 type, u64 flags, u64 align, u64 entsize) {
+  Output& s = sections.add();
+  s.name = name;
+  s.type = type;
+  s.flags = flags;
+  s.align = align;
+  s.entsize = entsize;
+  return sections.n - 1;
+}
+
+void Image::write(const Options& opts, u64 entry) {
+  struct Machine : ObjTarget {
+    u32 dwarfReg(u32 r) override { return r; }
+  } target;
+  target.elfMachine = EM_X86_64;
+  ElfFile e(target);
+  Vec<Seg> segs;
+  bool headers = opts.shared || !opts.interp.empty();
+  if (headers) {
+    segs.push(Seg{PT_PHDR, PF_R, 64, 64, 0});
+    if (!opts.interp.empty())
+      segs.push(Seg{PT_INTERP, PF_R, 0, 0, 0});
+    segs.push(Seg{PT_LOAD, PF_R, 0, 0, 4096});
+  }
+  u64 pos = 4096, end = 0;
+  Seg tls{PT_TLS, PF_R, 0, 0, 0}, dyn{PT_DYNAMIC, PF_R | PF_W, 0, 0, 0};
+  for (u32 i = 1; i < sections.n; i++) {
+    Output& s = sections[i];
+    bool zero = s.type == SHT_NOBITS;
+    if (!s.size)
+      s.size = s.data.n;
+    if ((!zero && s.size != s.data.n) || s.size > UINT32_MAX || s.addr + s.size < s.addr)
+      fatal("ld: invalid output section size for %.*s: %llu vs %u", (int)s.name.size(), s.name.data(), (unsigned long long)s.size, s.data.n);
+    u64 off = pos;
+    if (s.size && (s.flags & SHF_ALLOC)) {
+      u32 flags = PF_R | ((s.flags & SHF_WRITE) ? PF_W : 0) | ((s.flags & SHF_EXECINSTR) ? PF_X : 0);
+      if (s.addr < end || (headers && s.addr < 4096))
+        fatal("ld: overlapping ELF sections at %.*s", (int)s.name.size(), s.name.data());
+      if (!end || segs.back().flags != flags || (segs.back().mem > segs.back().size && !zero)) {
+        off = pos + ((s.addr - pos) & 4095);
+        // A file-empty load still needs an offset within the ELF file.
+        pos = off;
+        segs.push(Seg{PT_LOAD, flags, off, s.addr, 0});
+      }
+      Seg& seg = segs.back();
+      off = seg.off + (s.addr - seg.va);
+      end = s.addr + s.size;
+      seg.mem = end - seg.va;
+      if (!zero) {
+        if (off > UINT32_MAX - s.size)
+          fatal("ld: ELF image too large");
+        pos = off + s.size;
+        seg.size = pos - seg.off;
+      }
+      if (s.flags & SHF_TLS) {
+        if (!tls.mem) {
+          tls.va = s.addr;
+          tls.off = off;
+        }
+        tls.mem = end - tls.va;
+        if (!zero)
+          tls.size = tls.mem;
+        if (s.align > tls.align)
+          tls.align = s.align;
+      }
+      if (s.type == SHT_DYNAMIC)
+        dyn = {PT_DYNAMIC, flags, off, s.addr, s.size, 0, ~0ull, 8};
+      if (s.name == ".interp" && !opts.interp.empty())
+        segs[1] = {PT_INTERP, PF_R, off, s.addr, s.size};
+    }
+    e.secs.push(Sec{putZStr(e.shstr, s.name), s.type, s.flags, s.addr, off, s.size, s.link, s.info, s.align, s.entsize,
+                    !s.size || (zero && off != segs.back().off) ? nullptr : &s.data, bool(s.flags & SHF_ALLOC)});
+  }
+  if (dyn.size)
+    segs.push(dyn);
+  if (tls.mem)
+    segs.push(tls);
+  if (relroEnd > relroStart) {
+    for (const Seg& seg : segs)
+      if (seg.type == PT_LOAD && relroStart >= seg.va && relroStart < seg.va + seg.mem) {
+        segs.push(Seg{PT_GNU_RELRO, PF_R, seg.off + relroStart - seg.va, relroStart, relroEnd - relroStart, 0, ~0ull, 1});
+        break;
+      }
+  }
+  segs.push(Seg{PT_GNU_STACK, PF_R | PF_W, 0, 0, 0});
+  if (headers)
+    segs[0].size = segs.n * 56;
+  if (inputs) {
+    auto emit = [&](const Symbol& s) {
+      if (s.name.empty() || !s.sec || !s.sec->live || !s.sec->out || s.def != &s)
+        return;
+      u64 value = address(s) - (s.type == 6 ? tls.va : 0);
+      ElfSym sym{putZStr(e.str, s.name), (u8)(s.bind << 4 | s.type), s.sec->out, value, s.size, s.visibility};
+      (s.bind ? e.globals : e.locals).push(sym);
+    };
+    for (auto& obj : inputs->objects)
+      if (obj.active && !obj.shared)
+        for (auto& s : obj.symbols)
+          emit(s);
+    for (auto& s : inputs->synthetic)
+      emit(s);
+  }
+  Vec<u8> file;
+  e.finish(file, opts.pie || opts.shared ? ET_DYN : ET_EXEC, entry, segs);
+  if (!writeFile(opts.output, file, true))
+    fatal("ld: cannot write %s", opts.output);
+}
+}  // namespace ldelf
