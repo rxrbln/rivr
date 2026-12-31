@@ -12323,25 +12323,61 @@ template <bool IsTa, int Mode>
 static JSVal natSeqPred(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return seqPredLoop(rt, th, a, n, IsTa, Mode);
 }
+// The array or array-like object that toSorted, toReversed, toSpliced and with copy, and the copy
+struct ArrCopy {
+  JSRuntime* rt;
+  JSVal roots[2];
+  GcFrame gf;
+  int64_t len;
+  ArrCopy(JSRuntime* r, JSVal th, const char* what) : rt(r), roots{th, JS_UNDEF} {
+    if (isNullish(th))
+      rt->throwTypeError(std::string("Array.prototype.") + what + " called on null or undefined");
+    if (!isObjectLike(th))
+      roots[0] = rt->boxPrimitive(th);
+    gf = {rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    len = isTag(roots[0], TAG_ARR) ? asPtr<JSArray>(roots[0])->len : (int64_t)std::min<uint64_t>(toGenericLen(rt, roots[0]), 1ULL << 53);
+  }
+  ArrCopy(const ArrCopy&) = delete;
+  void create(int64_t n) {
+    if (n > (int64_t)UINT32_MAX)
+      rt->throwRangeError("Invalid array length");
+    roots[1] = fromPtr(TAG_ARR, rt->newArray((u32)n));
+  }
+  // Script that ran since may have changed the array
+  JSVal get(int64_t i) const {
+    if (isTag(roots[0], TAG_ARR)) {
+      JSArray* arr = asPtr<JSArray>(roots[0]);
+      if (i < arr->len && !rt->arrElemsRunScript(arr) && !rt->isArrHole(arr, (u32)i))
+        return rt->arrGetAt(arr, (u32)i);
+    }
+    return rt->getElem(roots[0], fromNum((double)i));
+  }
+  void put(int64_t i, JSVal v) {
+    JSArray* out = asPtr<JSArray>(roots[1]);
+    out->data[i] = v;
+    JSRuntime::wbArrVal(out, v);
+  }
+  JSVal done() {
+    rt->gcTop = gf.prev;
+    return roots[1];
+  }
+};
 static JSVal natArrToSorted(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_ARR))
-    return fromPtr(TAG_ARR, rt->newArray(0));
   if (n > 0 && a[0] != JS_UNDEF && !isTag(a[0], TAG_FUNC))
     rt->throwTypeError("The comparison function must be a function or undefined");
-  JSArray* src = asPtr<JSArray>(th);
-  JSArray* out = rt->newArray(src->len);
-  for (u32 i = 0; i < src->len; i++)
-    out->data[i] = rt->arrGetAt(src, i);
-  return natArrSort(rt, fromPtr(TAG_ARR, out), a, n);
+  ArrCopy c(rt, th, "toSorted");
+  c.create(c.len);
+  for (int64_t i = 0; i < c.len; i++)
+    c.put(i, c.get(i));
+  return natArrSort(rt, c.done(), a, n);
 }
 static JSVal natArrToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_ARR))
-    return fromPtr(TAG_ARR, rt->newArray(0));
-  JSArray* src = asPtr<JSArray>(th);
-  JSArray* out = rt->newArray(src->len);
-  for (u32 i = 0; i < src->len; i++)
-    out->data[i] = rt->arrGetAt(src, src->len - 1 - i);
-  return fromPtr(TAG_ARR, out);
+  ArrCopy c(rt, th, "toReversed");
+  c.create(c.len);
+  for (int64_t i = 0; i < c.len; i++)
+    c.put(i, c.get(c.len - 1 - i));
+  return c.done();
 }
 // ECMA-262 Array.prototype.splice step by step, for arrays which script changes meanwhile
 [[gnu::noinline, gnu::cold]] static JSVal arrSpliceSteps(JSRuntime* rt, JSVal th, int64_t len, int64_t start, int64_t del, const JSVal* items, u32 ins) {
@@ -12447,47 +12483,33 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromPtr(TAG_ARR, removed);
 }
 static JSVal natArrToSpliced(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_ARR))
-    return fromPtr(TAG_ARR, rt->newArray(0));
-  JSArray* src = asPtr<JSArray>(th);
-  int64_t len = src->len;
-  int64_t start = n > 0 ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t del = 0;
-  if (n == 0)
-    del = 0;
-  else if (n == 1)
-    del = len - start;
-  else {
-    double d = toNumber(a[1]);
-    del = std::isnan(d) ? 0 : std::clamp<int64_t>(idxFromNum(d), 0, len - start);
-  }
-  u32 ins = n > 2 ? n - 2 : 0;
-  JSArray* out = rt->newArray((u32)std::min<int64_t>(len - del + ins, UINT32_MAX));
-  u32 w = 0;
+  ArrCopy c(rt, th, "toSpliced");
+  const int64_t start = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), c.len) : 0;
+  int64_t del = n == 1 ? c.len - start : 0;
+  if (n > 1)
+    del = std::clamp<int64_t>(idxFromNum(rt->toNumberVal(a[1])), 0, c.len - start);
+  const int64_t ins = n > 2 ? n - 2 : 0;
+  c.create(c.len - del + ins);
+  int64_t w = 0;
   for (int64_t i = 0; i < start; i++)
-    out->data[w++] = rt->arrGetAt(src, (u32)i);
-  for (u32 i = 0; i < ins; i++)
-    out->data[w++] = a[2 + i];
-  for (int64_t i = start + del; i < len; i++)
-    out->data[w++] = rt->arrGetAt(src, (u32)i);
-  return fromPtr(TAG_ARR, out);
+    c.put(w++, c.get(i));
+  for (int64_t i = 0; i < ins; i++)
+    c.put(w++, a[2 + i]);
+  for (int64_t i = start + del; i < c.len; i++)
+    c.put(w++, c.get(i));
+  return c.done();
 }
 static JSVal natArrWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_ARR))
-    rt->throwTypeError("Array.prototype.with called on non-array");
-  JSArray* src = asPtr<JSArray>(th);
-  int64_t len = src->len;
-  double d = n > 0 ? toNumber(a[0]) : 0.0;
-  int64_t idx = std::isnan(d) ? 0 : idxFromNum(d);
+  ArrCopy c(rt, th, "with");
+  int64_t idx = n > 0 ? idxFromNum(rt->toNumberVal(a[0])) : 0;
   if (idx < 0)
-    idx += len;
-  if (idx < 0 || idx >= len)
+    idx += c.len;
+  if (idx < 0 || idx >= c.len)
     rt->throwRangeError("Invalid index in Array.prototype.with");
-  JSArray* out = rt->newArray(src->len);
-  for (u32 i = 0; i < src->len; i++)
-    out->data[i] = rt->arrGetAt(src, i);
-  out->data[(size_t)idx] = n > 1 ? a[1] : JS_UNDEF;
-  return fromPtr(TAG_ARR, out);
+  c.create(c.len);
+  for (int64_t i = 0; i < c.len; i++)
+    c.put(i, i == idx ? (n > 1 ? a[1] : JS_UNDEF) : c.get(i));
+  return c.done();
 }
 static JSVal natArrCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
@@ -13362,16 +13384,22 @@ static JSVal natTaWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.with called on non-TypedArray");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t len = t->len;
-  double d = n > 0 ? toNumber(a[0]) : 0.0;
-  int64_t idx = std::isnan(d) ? 0 : idxFromNum(d);
+  const u32 len = rt->taLiveLen(t);
+  int64_t idx = n > 0 ? idxFromNum(rt->toNumberVal(a[0])) : 0;
   if (idx < 0)
     idx += len;
-  if (idx < 0 || idx >= len)
+  JSVal v = n > 1 ? a[1] : JS_UNDEF;
+  if (t->kind != TA_I64 && t->kind != TA_U64)
+    v = fromNum(rt->toNumberVal(v));
+  // The conversions may have made the buffer shorter
+  const u32 live = std::min(rt->taLiveLen(t), len);
+  if (idx < 0 || idx >= live)
     rt->throwRangeError("Invalid index in TypedArray.prototype.with");
-  JSVal copy = taClonePlain(rt, th);
-  rt->setElem(copy, fromNum((double)idx), n > 1 ? a[1] : JS_UNDEF);
-  return copy;
+  JSTypedArray* out = rt->newTypedArray(t->kind, len);
+  if (live)
+    memcpy(out->data, t->data, (size_t)live * taElemSize(t->kind));
+  rt->setElem(fromPtr(TAG_TYPED, out), fromNum((double)idx), v);
+  return fromPtr(TAG_TYPED, out);
 }
 static JSVal natTaMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
@@ -77462,6 +77490,26 @@ var bad = "";
   if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += v + " instead of " + W[i] + "; "; });
 }
 )JS";
+static const char* const kArrayCopyScript = R"JS(
+// toSpliced, with, toSorted, toReversed
+var bad = "", nT = 0;
+{
+  const show = r => Array.isArray(r) || ArrayBuffer.isView(r) ? r.length + "[" + Array.from({ length: Math.min(r.length, 12) }, (_, i) => (i in r ? "" : "-") + (Object.is(r[i], -0) ? "-0" : r[i] && r[i].k || String(r[i]))).join() + "]" : String(r);
+  const T = (name, f, want) => { let r; try { r = show(f()); } catch (e) { r = e.name; } nT++; if (r !== want) bad += name + ": " + r + " instead of " + want + "; "; };
+  const O = () => [{ k: 1 }, { k: 2 }, { k: 3 }], V = (a, v, len) => ({ valueOf() { if (len !== undefined) a.length = len; return v; } });
+  const num = [[NaN, "NaN"], [Infinity, "Inf"], [-Infinity, "-Inf"], [-0, "-0"], [1.9, "1.9"], [-1.9, "-1.9"], [undefined, "undefined"], [null, "null"], ["1", "'1'"], ["x", "'x'"], [true, "true"], [4294967296, "2^32"], [4294967297, "2^32+1"], [-4294967295, "-2^32+1"], [1e300, "1e300"]];
+  const W = ["0[]","3[1,2,3]","4[7,8,2,3]","3[9,2,3]","3[9,2,3]","3[1,0,3]","3[1,2,3]","1[1]","5[1,2,3,7,8]","RangeError","RangeError","3[1,0,3]","0[]","3[1,2,3]","4[7,8,2,3]","RangeError","RangeError","3[1,0,3]","0[]","3[1,2,3]","4[7,8,2,3]","3[9,2,3]","3[9,2,3]","3[1,0,3]","1[1]","2[1,3]","4[1,7,8,3]","3[1,9,3]","3[1,9,3]","3[1,1,3]","2[1,2]","3[1,2,3]","4[1,2,7,8]","3[1,2,9]","3[1,2,9]","3[1,-1,3]","0[]","3[1,2,3]","4[7,8,2,3]","3[9,2,3]","3[9,2,3]","3[1,0,3]","0[]","3[1,2,3]","4[7,8,2,3]","3[9,2,3]","3[9,2,3]","3[1,0,3]","1[1]","2[1,3]","4[1,7,8,3]","3[1,9,3]","3[1,9,3]","3[1,1,3]","0[]","3[1,2,3]","4[7,8,2,3]","3[9,2,3]","3[9,2,3]","3[1,0,3]","1[1]","2[1,3]","4[1,7,8,3]","3[1,9,3]","3[1,9,3]","3[1,1,3]","3[1,2,3]","1[1]","5[1,2,3,7,8]","RangeError","RangeError","3[1,0,3]","3[1,2,3]","1[1]","5[1,2,3,7,8]","RangeError","RangeError","3[1,1,3]","0[]","3[1,2,3]","4[7,8,2,3]","RangeError","RangeError","3[1,1,3]","3[1,2,3]","1[1]","5[1,2,3,7,8]","RangeError","RangeError","3[1,0,3]","2[undefined,undefined]","4[5,undefined,undefined,undefined]","2[undefined,undefined]","3[undefined,4,undefined]","3[undefined,6,undefined]","3[undefined,undefined,6]","2[1,undefined]","4[5,1,undefined,undefined]","2[undefined,undefined]","3[1,4,undefined]","3[1,6,undefined]","3[1,undefined,6]","2[1,undefined]","4[5,1,2,undefined]","2[2,undefined]","3[1,4,undefined]","3[1,6,undefined]","3[1,2,6]","2[1,3]","4[5,1,2,3]","2[2,3]","3[1,4,undefined]","3[1,6,3]","3[1,2,6]","1[1]","3[s,d,i]","2[1,2]","0[]","TypeError","TypeError","RangeError","RangeError","1[undefined]","2[undefined,3]","2[P,3]","2[G,undefined]","2[undefined,a]","2[a,b]","TypeError","2[4,3]","2[-0,2.5]","3[5,undefined,3]","3[5,P,3]","3[5,G,undefined]","3[5,undefined,a]","3[5,a,b]","TypeError","3[5,4,3]","3[5,-0,2.5]","3[1,3,undefined]","3[1,3,P]","3[3,G,undefined]","3[a,b,undefined]","3[a,b,c]","TypeError","3[3,4,5]","3[-0,0.5,2.5]","3[3,undefined,1]","3[3,P,1]","3[1,G,3]","3[a,undefined,b]","3[b,a,c]","TypeError","3[3,4,5]","3[2.5,-0,0.5]","3[3,2,1]","4[1,2,3,0]","TypeError","TypeError","1999[1,2,3,5,G,7,8,9,10,11,12,13]","5[o,1.5,2,3,e]","2[5,2]","TypeError","3[i,v,RangeError]"];
+  const C = [];
+  for (const [v, n] of num) for (const [k, f] of Object.entries({ at: a => a.toSpliced(v), del: a => a.toSpliced(1, v), ins: a => a.toSpliced(v, 1, 7, 8), "with": a => a.with(v, 9), ta: () => new Int16Array([1, 2, 3]).with(v, 9), taV: () => new Int16Array([1, 2, 3]).with(1, v) })) C.push([k + " " + n, () => f([1, 2, 3])]);
+  for (const len of [0, 1, 2, 5]) for (const [k, f] of Object.entries({ start: a => a.toSpliced(V(a, 1, len), 1), start0: a => a.toSpliced(V(a, 0, len), 0, 5), del: a => a.toSpliced(0, V(a, 1, len)), both: a => a.toSpliced(V(a, 1, len), V(a, 1, 1), 4), "with": a => a.with(V(a, 1, len), 6), last: a => a.with(V(a, -1, len), 6) })) C.push([k + " to " + len, () => f(O())]);
+  C.push(["push", () => { const a = [1, 2]; return a.toSpliced({ valueOf() { a.push(3, 4); return 1; } }, 1); }], ["order", () => { const o = [], a = [1, 2, 3], c = (n, v) => ({ valueOf() { o.push(n); return v; } }); a.toSpliced(c("s", 0), c("d", 1), { valueOf() { o.push("x"); } }); a.with(c("i", 0), { valueOf() { o.push("y"); } }); return o; }]);
+  C.push(["no args", () => [1, 2].toSpliced()], ["undefined", () => [1, 2].toSpliced(undefined)], ["bigint", () => [1].toSpliced(1n)], ["symbol", () => [1].with(Symbol(), 1)], ["throw", () => [1].toSpliced({ valueOf() { throw new RangeError(); } })], ["empty with", () => [].with(0, 1)], ["no value", () => [1].with(0)]);
+  const H = f => () => { Array.prototype[1] = "P"; try { return f([1, , 3]); } finally { delete Array.prototype[1]; } };
+  for (const [k, f] of Object.entries({ spliced: a => a.toSpliced(0, 1), "with": a => a.with(0, 5), sorted: a => a.toSorted(), reversed: a => a.toReversed() })) C.push(["hole " + k, () => f([1, , 3])], ["inherited " + k, H(f)], ["accessor " + k, () => { const a = [3, 2, 1]; Object.defineProperty(a, 1, { get() { a.length = 2; return "G"; } }); return f(a); }], ["like " + k, () => { const f2 = Array.prototype[{ spliced: "toSpliced", "with": "with", sorted: "toSorted", reversed: "toReversed" }[k]]; return f2.call({ length: 3, 0: "b", 2: "a" }, ...(k === "with" ? [0, 5] : k === "spliced" ? [0, 1] : [])); }], ["string " + k, () => { const f2 = Array.prototype[{ spliced: "toSpliced", "with": "with", sorted: "toSorted", reversed: "toReversed" }[k]]; return f2.call("cab", ...(k === "with" ? [0, 5] : k === "spliced" ? [0, 1] : [])); }], ["null " + k, () => Array.prototype[{ spliced: "toSpliced", "with": "with", sorted: "toSorted", reversed: "toReversed" }[k]].call(null, 0, 1)], ["ints " + k, () => f([5, 4, 3])], ["doubles " + k, () => f([0.5, -0, 2.5])]);
+  C.push(["compare", () => [3, 1, 2].toSorted((a, b) => b - a)], ["compare change", () => { const a = [3, 1, 2]; return a.toSorted((x, y) => { a.length = 0; return x - y; }).concat(a.length); }], ["compare bad", () => [1].toSorted(5)], ["compare null", () => [1].toSorted(null)], ["gc", () => { const a = Array.from({ length: 2000 }, (_, i) => ({ k: i + 1 })); Object.defineProperty(a, 5, { get() { let t; for (let i = 0; i < 20000; i++) t = [i, { i }]; return "G"; } }); let r; for (let i = 0; i < 20; i++) r = a.toSpliced(3, 1); return r; }], ["later write", () => { const r = [1, 2, 3].toSpliced(0, 1, { k: "o" }, 1.5); r.push("e"); return r; }], ["ta bigint", () => new BigInt64Array([1n, 2n]).with(0, 5n)], ["ta mixed", () => new BigInt64Array([1n]).with(0, 5)], ["ta order", () => { const o = []; try { new Int8Array(1).with({ valueOf() { o.push("i"); return 5; } }, { valueOf() { o.push("v"); return 1; } }); } catch (e) { o.push(e.name); } return o; }]);
+  for (const round of ["", " again"]) for (const [i, [n, f]] of C.entries()) if (W) T(n + round, f, W[i]); else if (!round) { let r; try { r = show(f()); } catch (e) { r = e.name; } (globalThis.out ||= []).push(r); }
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79562,6 +79610,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("string", {kObjectStringScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
       ok = false;
