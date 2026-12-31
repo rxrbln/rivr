@@ -8124,9 +8124,8 @@ void JSRuntime::initTier1Builtins() {
   auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
   auto addM = [&](JSObject* o, const char* nm, JSNativeFn fn) { setObjProp(o, internProp(nm), mkFn(fn)); };
 
-  // Function.prototype.toString, String.prototype.lastIndexOf, Error.captureStackTrace & stackTraceLimit
+  // Function.prototype.toString, Error.captureStackTrace & stackTraceLimit
   addM(fnProto, "toString", natFnToString);
-  addM(strProto, "lastIndexOf", natStrLastIndexOf);
   addM(errorCtor->props, "captureStackTrace", natErrorCaptureStackTrace);
   setObjProp(errorCtor->props, internProp("stackTraceLimit"), fromNum(10.0));
 

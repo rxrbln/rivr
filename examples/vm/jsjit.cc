@@ -2005,6 +2005,7 @@ struct JSRuntime {
   std::vector<JSSymbol> symbols;
   std::unordered_map<std::string, u32> symRegistry;
   std::unordered_map<u32, std::string> symKeyById;
+  std::deque<std::string> builtinAccNames;
   std::deque<JSVal> globals;
   std::vector<std::string> globalNames;
   std::vector<uint8_t> globalConst;    // 0=mutable/unset, 1=top-level const, 2=reassigned, 3=mutated-after-fold
@@ -30953,6 +30954,18 @@ struct BuiltinAccSpec {
   rt->propMeta[protoObj][rt->propConstructor] = PropMeta{true, false, true};
   return cl;
 }
+[[gnu::noinline]] static JSVal newBuiltinAccFn(JSRuntime* rt, u32 pid, JSNativeFn fn, bool isSet) {
+  std::string name = rt->propKeyText(pid);
+  if (rt->propIsSym[pid] == 1)
+    name = "[" + name.substr(7, name.size() - 8) + "]";
+  JSClosure* cl = rt->newClosure(nullptr, fn);
+  cl->nativeName = rt->builtinAccNames.emplace_back((isSet ? "set " : "get ") + name).c_str();
+  cl->nativeLen = isSet;
+  return fromPtr(TAG_FUNC, cl);
+}
+[[gnu::noinline]] static void defineBuiltinAccH(JSRuntime* rt, JSObject* o, u32 pid, JSNativeFn fn, bool isSet) {
+  rt->defineAccessor(o, pid, newBuiltinAccFn(rt, pid, fn, isSet), isSet);
+}
 [[gnu::noinline]] static void defBuiltinAccH(JSRuntime* rt, JSObject* o, const char* name, JSNativeFn fn, bool isSet) {
   u32 pid = rt->internProp(name);
   rt->recordOwnKey(o, pid);
@@ -30963,7 +30976,7 @@ struct BuiltinAccSpec {
   rt->pidHasAccessor[pid] = 1;
   rt->invalidateMegaSetTrans();
   Accessor& acc = rt->accessors[o][pid];
-  JSVal fv = fromPtr(TAG_FUNC, rt->newClosure(nullptr, fn));
+  JSVal fv = newBuiltinAccFn(rt, pid, fn, isSet);
   if (isSet)
     acc.setter = fv;
   else
@@ -31156,20 +31169,25 @@ void JSRuntime::initBuiltins() {
   propSymSplit = symbols[symSplit].propId;
   propSymUnscopables = symbols[symUnscopables].propId;
 
-  auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
-  auto addMethod = [&](JSObject* o, const char* name, JSNativeFn fn) { addBuiltinMethodH(this, o, name, fn); };
+  auto mkNamed = [&](JSNativeFn fn, const char* name, int8_t len = 0) {
+    JSClosure* cl = newClosure(nullptr, fn);
+    cl->nativeName = name;
+    cl->nativeLen = len;
+    return fromPtr(TAG_FUNC, cl);
+  };
+  auto addMethod = [&](JSObject* o, const char* name, JSNativeFn fn, int8_t len = 0) { addBuiltinMethodH(this, o, name, fn, len); };
   auto addMethods = [&](JSObject* o, std::initializer_list<BuiltinMethodSpec> ms) { addBuiltinMethodsH(this, o, ms); };
   auto mkCtor = [&](const char* name, JSNativeFn fn, JSObject* protoObj) { return mkBuiltinCtorH(this, name, fn, protoObj); };
   auto defBuiltAcc = [&](JSObject* o, const char* name, JSNativeFn fn, bool isSet) { defBuiltinAccH(this, o, name, fn, isSet); };
   auto addAccs = [&](JSObject* o, std::initializer_list<BuiltinAccSpec> as) { addBuiltinAccsH(this, o, as); };
 
-  addMethods(objProto, {{"hasOwnProperty", natObjHasOwn},
-                        {"propertyIsEnumerable", natObjPropIsEnum},
-                        {"isPrototypeOf", natObjIsPrototypeOf},
-                        {"__defineGetter__", natObjDefineGetter},
-                        {"__defineSetter__", natObjDefineSetter},
-                        {"__lookupGetter__", natObjLookupGetter},
-                        {"__lookupSetter__", natObjLookupSetter},
+  addMethods(objProto, {{"hasOwnProperty", natObjHasOwn, 1},
+                        {"propertyIsEnumerable", natObjPropIsEnum, 1},
+                        {"isPrototypeOf", natObjIsPrototypeOf, 1},
+                        {"__defineGetter__", natObjDefineGetter, 2},
+                        {"__defineSetter__", natObjDefineSetter, 2},
+                        {"__lookupGetter__", natObjLookupGetter, 1},
+                        {"__lookupSetter__", natObjLookupSetter, 1},
                         {"valueOf", natObjValueOf},
                         {"toLocaleString", natObjToLocaleString},
                         {"toString", natObjToString}});
@@ -31189,7 +31207,7 @@ void JSRuntime::initBuiltins() {
   fnFnCall = getObjProp(fnProto, propCall);
   setBuiltinProp(fnProto, propName, fromPtr(TAG_STR, newString("", true)));
   setBuiltinProp(fnProto, propLength, fromNum(0.0));
-  fnHasInstance = mkFn(natFnHasInstance);
+  fnHasInstance = mkNamed(natFnHasInstance, "[Symbol.hasInstance]", 1);
   setBuiltinProp(fnProto, propSymHasInstance, fnHasInstance);
   customHasInstance = false;
   propCallee = internProp("callee");
@@ -31274,48 +31292,48 @@ void JSRuntime::initBuiltins() {
   fnArrIter = getObjProp(arrProto, internProp("values"));
   setBuiltinProp(arrProto, propSymIterator, fnArrIter);
 
-  addMethods(taProto, {{"fill", natTaFill},
-                       {"subarray", natTaSubarray},
-                       {"slice", natTaSlice},
-                       {"set", natTaSet},
-                       {"at", natTaAt},
-                       {"indexOf", natTaIndexOf},
-                       {"lastIndexOf", natArrLastIndexOf},
-                       {"includes", natTaIncludes},
-                       {"join", natTaJoin},
+  addMethods(taProto, {{"fill", natTaFill, 1},
+                       {"subarray", natTaSubarray, 2},
+                       {"slice", natTaSlice, 2},
+                       {"set", natTaSet, 1},
+                       {"at", natTaAt, 1},
+                       {"indexOf", natTaIndexOf, 1},
+                       {"lastIndexOf", natArrLastIndexOf, 1},
+                       {"includes", natTaIncludes, 1},
+                       {"join", natTaJoin, 1},
                        {"toString", natTaJoin},
                        {"toLocaleString", natArrToLocaleString},
                        {"reverse", natTaReverse},
                        {"copyWithin", natTaCopyWithin, 2},
-                       {"sort", natTaSort},
-                       {"toSorted", natTaToSorted},
+                       {"sort", natTaSort, 1},
+                       {"toSorted", natTaToSorted, 1},
                        {"toReversed", natTaToReversed},
-                       {"with", natTaWith},
-                       {"map", natTaMap},
-                       {"filter", natTaFilter},
-                       {"reduce", natTaReduce},
-                       {"reduceRight", natArrReduceRight},
-                       {"forEach", natSeqPred<true, 0>},
-                       {"every", natSeqPred<true, 1>},
-                       {"some", natSeqPred<true, 2>},
-                       {"find", natSeqPred<true, 3>},
-                       {"findIndex", natSeqPred<true, 4>},
-                       {"findLast", natSeqPred<true, 5>},
-                       {"findLastIndex", natSeqPred<true, 6>},
+                       {"with", natTaWith, 2},
+                       {"map", natTaMap, 1},
+                       {"filter", natTaFilter, 1},
+                       {"reduce", natTaReduce, 1},
+                       {"reduceRight", natArrReduceRight, 1},
+                       {"forEach", natSeqPred<true, 0>, 1},
+                       {"every", natSeqPred<true, 1>, 1},
+                       {"some", natSeqPred<true, 2>, 1},
+                       {"find", natSeqPred<true, 3>, 1},
+                       {"findIndex", natSeqPred<true, 4>, 1},
+                       {"findLast", natSeqPred<true, 5>, 1},
+                       {"findLastIndex", natSeqPred<true, 6>, 1},
                        {"values", natArrIter},
                        {"keys", natArrKeys},
                        {"entries", natArrEntries}});
-  defineAccessor(taProto, propBuffer, mkFn(natTaBuffer), false);
-  defineAccessor(taProto, propByteLength, mkFn(natTaByteLength), false);
-  defineAccessor(taProto, propByteOffset, mkFn(natTaByteOffset), false);
-  defineAccessor(taProto, propLength, mkFn(natTaLength), false);
-  defineAccessor(taProto, propSymToStringTag, mkFn(natTaToStringTag), false);
+  defineBuiltinAccH(this, taProto, propBuffer, natTaBuffer, false);
+  defineBuiltinAccH(this, taProto, propByteLength, natTaByteLength, false);
+  defineBuiltinAccH(this, taProto, propByteOffset, natTaByteOffset, false);
+  defineBuiltinAccH(this, taProto, propLength, natTaLength, false);
+  defineBuiltinAccH(this, taProto, propSymToStringTag, natTaToStringTag, false);
   setBuiltinProp(taProto, propSymIterator, getObjProp(taProto, internProp("values")));
 
   addMethods(u8Proto, {{"toBase64", natUint8ToBase64},
-                       {"setFromBase64", natUint8SetFromBase64},
+                       {"setFromBase64", natUint8SetFromBase64, 1},
                        {"toHex", natUint8ToHex},
-                       {"setFromHex", natUint8SetFromHex}});
+                       {"setFromHex", natUint8SetFromHex, 1}});
 
   JSObject* arrUnsc = newBuiltinObj(nullptr, false);
   for (const char* uk : {"at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"})
@@ -31333,6 +31351,7 @@ void JSRuntime::initBuiltins() {
                         {"slice", natStrSlice, 2},
                         {"substring", natStrSubstring, 2},
                         {"indexOf", natStrIndexOf, 1},
+                        {"lastIndexOf", natStrLastIndexOf, 1},
                         {"concat", natStrConcat, 1},
                         {"substr", natStrSubstr, 2},
                         {"anchor", natStrHtml<0>, 1},
@@ -31356,9 +31375,7 @@ void JSRuntime::initBuiltins() {
                         {"toLowerCase", natStrCase<false, false>, 0},
                         {"trim", natStrTrimEnds<true, true>, 0},
                         {"trimStart", natStrTrimEnds<true, false>, 0},
-                        {"trimLeft", natStrTrimEnds<true, false>, 0},
                         {"trimEnd", natStrTrimEnds<false, true>, 0},
-                        {"trimRight", natStrTrimEnds<false, true>, 0},
                         {"startsWith", natStrStartsWith, 1},
                         {"endsWith", natStrEndsWith, 1},
                         {"includes", natStrIncludes, 1},
@@ -31381,27 +31398,29 @@ void JSRuntime::initBuiltins() {
   fnStrSlice = getObjProp(strProto, propSlice);
   fnStrSubstring = getObjProp(strProto, propSubstring);
   fnStrReplace = getObjProp(strProto, propReplace);
-  setBuiltinProp(strProto, propSymIterator, mkFn(natStrIter));
+  for (const auto& [old, name] : {std::pair{"trimLeft", "trimStart"}, std::pair{"trimRight", "trimEnd"}})
+    setBuiltinProp(strProto, internProp(old), getObjProp(strProto, internProp(name)));
+  setBuiltinProp(strProto, propSymIterator, mkNamed(natStrIter, "[Symbol.iterator]"));
 
-  addMethods(numProto, {{"toFixed", natNumToFixed},
-                        {"toExponential", natNumToExponential},
-                        {"toPrecision", natNumToPrecision},
-                        {"toString", natNumToString},
+  addMethods(numProto, {{"toFixed", natNumToFixed, 1},
+                        {"toExponential", natNumToExponential, 1},
+                        {"toPrecision", natNumToPrecision, 1},
+                        {"toString", natNumToString, 1},
                         {"toLocaleString", natNumToLocaleString},
                         {"valueOf", natNumValueOf}});
   addMethods(boolProto, {{"valueOf", natBoolValueOf}, {"toString", natBoolToString}});
 
-  addMethods(mapProto, {{"set", natMapSet},
-                        {"get", natMapGet},
-                        {"has", natMapHas},
-                        {"delete", natMapDelete},
+  addMethods(mapProto, {{"set", natMapSet, 2},
+                        {"get", natMapGet, 1},
+                        {"has", natMapHas, 1},
+                        {"delete", natMapDelete, 1},
                         {"clear", natMapClear},
                         {"forEach", natMapForEach, 1},
                         {"entries", natMapEntries},
                         {"keys", natMapKeys},
                         {"values", natMapValues},
-                        {"getOrInsert", natMapGetOrInsert},
-                        {"getOrInsertComputed", natMapGetOrInsertComputed}});
+                        {"getOrInsert", natMapGetOrInsert, 2},
+                        {"getOrInsertComputed", natMapGetOrInsertComputed, 2}});
   fnMapSet = getObjProp(mapProto, propSet);
   fnMapGet = getObjProp(mapProto, propGet);
   fnMapHas = getObjProp(mapProto, propHas);
@@ -31410,20 +31429,20 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(mapProto, propSymIterator, getObjProp(mapProto, internProp("entries")));
   setBuiltinProp(mapProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map", true)));
 
-  addMethods(setProto, {{"add", natSetAdd},
-                        {"has", natSetHas},
-                        {"delete", natSetDelete},
+  addMethods(setProto, {{"add", natSetAdd, 1},
+                        {"has", natSetHas, 1},
+                        {"delete", natSetDelete, 1},
                         {"clear", natSetClear},
                         {"forEach", natSetForEach, 1},
                         {"values", natSetValues},
                         {"entries", natSetEntries},
-                        {"union", natSetUnion},
-                        {"intersection", natSetIntersection},
-                        {"difference", natSetDifference},
-                        {"symmetricDifference", natSetSymmetricDifference},
-                        {"isSubsetOf", natSetIsSubsetOf},
-                        {"isSupersetOf", natSetIsSupersetOf},
-                        {"isDisjointFrom", natSetIsDisjointFrom}});
+                        {"union", natSetUnion, 1},
+                        {"intersection", natSetIntersection, 1},
+                        {"difference", natSetDifference, 1},
+                        {"symmetricDifference", natSetSymmetricDifference, 1},
+                        {"isSubsetOf", natSetIsSubsetOf, 1},
+                        {"isSupersetOf", natSetIsSupersetOf, 1},
+                        {"isDisjointFrom", natSetIsDisjointFrom, 1}});
   fnSetHas = getObjProp(setProto, propHas);
   defBuiltAcc(setProto, "size", natSetSize, false);
   // ES2015 §23.2.3.8 & §23.2.3.11: Set.prototype.keys === Set.prototype[@@iterator] === Set.prototype.values
@@ -31446,13 +31465,13 @@ void JSRuntime::initBuiltins() {
                     {"hasIndices", natReFlag<&JSRegExp::hasIndices>, nullptr},
                     {"unicode", natReFlag<&JSRegExp::unicode>, nullptr},
                     {"unicodeSets", natReFlag<&JSRegExp::unicodeSets>, nullptr}});
-  setBuiltinProp(reProto, propSymMatch, mkFn(natReSymMatch));
-  setBuiltinProp(reProto, propSymMatchAll, mkFn(natReSymMatchAll));
-  setBuiltinProp(reProto, propSymReplace, mkFn(natReSymReplace));
-  setBuiltinProp(reProto, propSymSearch, mkFn(natReSymSearch));
-  setBuiltinProp(reProto, propSymSplit, mkFn(natReSymSplit));
+  setBuiltinProp(reProto, propSymMatch, mkNamed(natReSymMatch, "[Symbol.match]", 1));
+  setBuiltinProp(reProto, propSymMatchAll, mkNamed(natReSymMatchAll, "[Symbol.matchAll]", 1));
+  setBuiltinProp(reProto, propSymReplace, mkNamed(natReSymReplace, "[Symbol.replace]", 2));
+  setBuiltinProp(reProto, propSymSearch, mkNamed(natReSymSearch, "[Symbol.search]", 1));
+  setBuiltinProp(reProto, propSymSplit, mkNamed(natReSymSplit, "[Symbol.split]", 2));
 
-  addMethods(promiseProto, {{"then", natPromiseThen}, {"catch", natPromiseCatch}, {"finally", natPromiseFinally}});
+  addMethods(promiseProto, {{"then", natPromiseThen, 2}, {"catch", natPromiseCatch, 1}, {"finally", natPromiseFinally, 1}});
   setBuiltinProp(promiseProto, propSymToStringTag, fromPtr(TAG_STR, newString("Promise", true)));
 
   addMethods(iterProto, {{"map", natIterMap, 1},
@@ -31495,12 +31514,12 @@ void JSRuntime::initBuiltins() {
   addMethod(setIterProto, "next", natSeqIterNext<SIK_SET>);
   setBuiltinProp(setIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set Iterator", true)));
 
-  addMethods(genProto, {{"next", natGenNext}, {"return", natGenReturn}, {"throw", natGenThrow}});
+  addMethods(genProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
   fnGenNext = getObjProp(genProto, propNext);
   setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", true)));
 
-  setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkFn(natSelfIter));
-  addMethods(asyncGenProto, {{"next", natGenNext}, {"return", natGenReturn}, {"throw", natGenThrow}});
+  setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkNamed(natSelfIter, "[Symbol.asyncIterator]"));
+  addMethods(asyncGenProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
   setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", true)));
 
   addMethod(errorProto, "toString", natErrorToString);
@@ -31523,7 +31542,7 @@ void JSRuntime::initBuiltins() {
     setBuiltinProp(e.p, propName, fromPtr(TAG_STR, newString(e.n, true)));
 
   addMethod(weakRefProto, "deref", natWeakRefDeref);
-  addMethods(finRegProto, {{"register", natFinRegRegister}, {"unregister", natFinRegUnregister}});
+  addMethods(finRegProto, {{"register", natFinRegRegister, 2}, {"unregister", natFinRegUnregister, 1}});
 
   if (enableNodeHostAPIs) {
     addMethods(eventEmitterProto, {{"on", natEeOn},
@@ -31540,9 +31559,9 @@ void JSRuntime::initBuiltins() {
   addMethods(eventProto, {{"preventDefault", natEventPreventDefault},
                           {"stopPropagation", natEventStopProp},
                           {"stopImmediatePropagation", natEventStopImm}});
-  addMethods(eventTargetProto, {{"addEventListener", natEtAddListener},
-                                {"removeEventListener", natEtRemoveListener},
-                                {"dispatchEvent", natEtDispatchEvent}});
+  addMethods(eventTargetProto, {{"addEventListener", natEtAddListener, 2},
+                                {"removeEventListener", natEtRemoveListener, 2},
+                                {"dispatchEvent", natEtDispatchEvent, 1}});
 
   addAccs(abortSignalProto, {{"aborted", natAbortSignalAborted, nullptr},
                              {"reason", natAbortSignalReason, nullptr},
@@ -31552,7 +31571,7 @@ void JSRuntime::initBuiltins() {
 
   addMethods(dateProto, {{"getTime", natDateGetTime},
                          {"valueOf", natDateGetTime},
-                         {"setTime", natDateSetTime},
+                         {"setTime", natDateSetTime, 1},
                          {"getUTCFullYear", natDateGetField<true, 0>},
                          {"getUTCMonth", natDateGetField<true, 1>},
                          {"getUTCDate", natDateGetField<true, 2>},
@@ -31570,24 +31589,24 @@ void JSRuntime::initBuiltins() {
                          {"getSeconds", natDateGetField<false, 6>},
                          {"getMilliseconds", natDateGetField<false, 7>},
                          {"getTimezoneOffset", natDateGetTzOffset},
-                         {"setFullYear", natDateSetField<false, 0>},
-                         {"setUTCFullYear", natDateSetField<true, 0>},
-                         {"setMonth", natDateSetField<false, 1>},
-                         {"setUTCMonth", natDateSetField<true, 1>},
-                         {"setDate", natDateSetField<false, 2>},
-                         {"setUTCDate", natDateSetField<true, 2>},
-                         {"setHours", natDateSetField<false, 3>},
-                         {"setUTCHours", natDateSetField<true, 3>},
-                         {"setMinutes", natDateSetField<false, 4>},
-                         {"setUTCMinutes", natDateSetField<true, 4>},
-                         {"setSeconds", natDateSetField<false, 5>},
-                         {"setUTCSeconds", natDateSetField<true, 5>},
-                         {"setMilliseconds", natDateSetField<false, 6>},
-                         {"setUTCMilliseconds", natDateSetField<true, 6>},
+                         {"setFullYear", natDateSetField<false, 0>, 3},
+                         {"setUTCFullYear", natDateSetField<true, 0>, 3},
+                         {"setMonth", natDateSetField<false, 1>, 2},
+                         {"setUTCMonth", natDateSetField<true, 1>, 2},
+                         {"setDate", natDateSetField<false, 2>, 1},
+                         {"setUTCDate", natDateSetField<true, 2>, 1},
+                         {"setHours", natDateSetField<false, 3>, 4},
+                         {"setUTCHours", natDateSetField<true, 3>, 4},
+                         {"setMinutes", natDateSetField<false, 4>, 3},
+                         {"setUTCMinutes", natDateSetField<true, 4>, 3},
+                         {"setSeconds", natDateSetField<false, 5>, 2},
+                         {"setUTCSeconds", natDateSetField<true, 5>, 2},
+                         {"setMilliseconds", natDateSetField<false, 6>, 1},
+                         {"setUTCMilliseconds", natDateSetField<true, 6>, 1},
                          {"getYear", natDateGetYear, 0},
                          {"setYear", natDateSetYear, 1},
                          {"toISOString", natDateToISOString},
-                         {"toJSON", natDateToJSON},
+                         {"toJSON", natDateToJSON, 1},
                          {"toUTCString", natDateToUTCString},
                          {"toDateString", natDateToString<1>},
                          {"toTimeString", natDateToString<2>},
@@ -31603,31 +31622,31 @@ void JSRuntime::initBuiltins() {
 
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);
   addMethod(intlDtProto, "resolvedOptions", natIntlDtResolved);
-  addMethod(intlDtProto, "formatToParts", natIntlDtFormatToParts);
+  addMethod(intlDtProto, "formatToParts", natIntlDtFormatToParts, 1);
   setBuiltinProp(intlDtProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DateTimeFormat", true)));
 
   defBuiltAcc(intlColProto, "compare", natIntlColGetCompare, false);
   addMethod(intlColProto, "resolvedOptions", natIntlColResolved);
   setBuiltinProp(intlColProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Collator", true)));
 
-  addMethods(intlPlurProto, {{"select", natIntlPluralSelect}, {"resolvedOptions", natIntlPluralResolved}});
+  addMethods(intlPlurProto, {{"select", natIntlPluralSelect, 1}, {"resolvedOptions", natIntlPluralResolved}});
   setBuiltinProp(intlPlurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.PluralRules", true)));
 
-  addMethods(intlListProto, {{"format", natIntlListFormat},
-                             {"formatToParts", natIntlListFormatToParts},
+  addMethods(intlListProto, {{"format", natIntlListFormat, 1},
+                             {"formatToParts", natIntlListFormatToParts, 1},
                              {"resolvedOptions", natIntlListResolved}});
   setBuiltinProp(intlListProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.ListFormat", true)));
 
-  addMethods(intlRtfProto, {{"format", natIntlRtfFormat},
-                            {"formatToParts", natIntlRtfFormatToParts},
+  addMethods(intlRtfProto, {{"format", natIntlRtfFormat, 2},
+                            {"formatToParts", natIntlRtfFormatToParts, 2},
                             {"resolvedOptions", natIntlRtfResolved}});
   setBuiltinProp(intlRtfProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.RelativeTimeFormat", true)));
 
-  addMethods(intlSegProto, {{"segment", natIntlSegSegment}, {"resolvedOptions", natIntlSegResolved}});
+  addMethods(intlSegProto, {{"segment", natIntlSegSegment, 1}, {"resolvedOptions", natIntlSegResolved}});
   setBuiltinProp(intlSegProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Segmenter", true)));
-  addMethods(intlDispProto, {{"of", natIntlDispOf}, {"resolvedOptions", natIntlDispResolved}});
+  addMethods(intlDispProto, {{"of", natIntlDispOf, 1}, {"resolvedOptions", natIntlDispResolved}});
   setBuiltinProp(intlDispProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DisplayNames", true)));
-  addMethods(intlDurProto, {{"format", natIntlDurFormat}, {"formatToParts", natIntlDurFormatToParts}, {"resolvedOptions", natIntlDurResolved}});
+  addMethods(intlDurProto, {{"format", natIntlDurFormat, 1}, {"formatToParts", natIntlDurFormatToParts, 1}, {"resolvedOptions", natIntlDurResolved}});
   setBuiltinProp(intlDurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DurationFormat", true)));
 
   defBuiltAcc(intlLocaleProto, "baseName", natIntlLocaleBaseName, false);
@@ -31645,18 +31664,18 @@ void JSRuntime::initBuiltins() {
                                {"minimize", natIntlLocaleMinimize}});
   setBuiltinProp(intlLocaleProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Locale", true)));
 
-  addMethods(urlParamsProto, {{"get", natUrlParamsGet},
-                              {"getAll", natUrlParamsGetAll},
-                              {"set", natUrlParamsSet},
-                              {"append", natUrlParamsAppend},
-                              {"delete", natUrlParamsDelete},
-                              {"has", natUrlParamsHas},
+  addMethods(urlParamsProto, {{"get", natUrlParamsGet, 1},
+                              {"getAll", natUrlParamsGetAll, 1},
+                              {"set", natUrlParamsSet, 2},
+                              {"append", natUrlParamsAppend, 2},
+                              {"delete", natUrlParamsDelete, 1},
+                              {"has", natUrlParamsHas, 1},
                               {"sort", natUrlParamsSort},
                               {"toString", natUrlParamsToString},
                               {"entries", natUrlParamsEntries},
                               {"keys", natUrlParamsKeys},
                               {"values", natUrlParamsValues},
-                              {"forEach", natUrlParamsForEach}});
+                              {"forEach", natUrlParamsForEach, 1}});
   defBuiltAcc(urlParamsProto, "size", natUrlParamsSize, false);
   setBuiltinProp(urlParamsProto, propSymIterator, getObjProp(urlParamsProto, internProp("entries")));
 
@@ -31675,7 +31694,7 @@ void JSRuntime::initBuiltins() {
   addMethods(urlProto, {{"toString", natUrlGetHref}, {"toJSON", natUrlGetHref}});
 
   defBuiltAcc(textEncoderProto, "encoding", natTextEncEncoding, false);
-  addMethods(textEncoderProto, {{"encode", natTextEncEncode}, {"encodeInto", natTextEncEncodeInto}});
+  addMethods(textEncoderProto, {{"encode", natTextEncEncode}, {"encodeInto", natTextEncEncodeInto, 2}});
 
   addAccs(textDecoderProto, {{"encoding", natTextDecEncoding, nullptr}, {"fatal", natTextDecFatal, nullptr}});
   addMethod(textDecoderProto, "decode", natTextDecDecode);
@@ -31698,48 +31717,48 @@ void JSRuntime::initBuiltins() {
   addMethods(bigIntProto, {{"toString", natBigIntToString},
                            {"toLocaleString", natBigIntToLocaleString},
                            {"valueOf", natBigIntValueOf}});
-  addMethods(weakMapProto, {{"set", natWeakMapSet},
-                            {"get", natWeakMapGet},
-                            {"has", natWeakMapHas},
-                            {"delete", natWeakMapDelete},
-                            {"getOrInsert", natWeakMapGetOrInsert},
-                            {"getOrInsertComputed", natWeakMapGetOrInsertComputed}});
-  addMethods(weakSetProto, {{"add", natWeakSetAdd}, {"has", natWeakSetHas}, {"delete", natWeakSetDelete}});
+  addMethods(weakMapProto, {{"set", natWeakMapSet, 2},
+                            {"get", natWeakMapGet, 1},
+                            {"has", natWeakMapHas, 1},
+                            {"delete", natWeakMapDelete, 1},
+                            {"getOrInsert", natWeakMapGetOrInsert, 2},
+                            {"getOrInsertComputed", natWeakMapGetOrInsertComputed, 2}});
+  addMethods(weakSetProto, {{"add", natWeakSetAdd, 1}, {"has", natWeakSetHas, 1}, {"delete", natWeakSetDelete, 1}});
 
-  defineAccessor(abProto, propByteLength, mkFn(natAbByteLength), false);
+  defineBuiltinAccH(this, abProto, propByteLength, natAbByteLength, false);
   addAccs(abProto, {{"maxByteLength", natAbMaxByteLength, nullptr},
                     {"resizable", natAbResizable, nullptr},
                     {"detached", natAbDetached, nullptr}});
-  addMethods(abProto, {{"slice", natAbSlice},
-                       {"resize", natAbResize},
+  addMethods(abProto, {{"slice", natAbSlice, 2},
+                       {"resize", natAbResize, 1},
                        {"transfer", natAbTransfer},
                        {"transferToFixedLength", natAbTransferToFixedLength}});
 
-  defineAccessor(dvProto, propBuffer, mkFn(natDvBuffer), false);
-  defineAccessor(dvProto, propByteOffset, mkFn(natDvByteOffset), false);
-  defineAccessor(dvProto, propByteLength, mkFn(natDvByteLength), false);
-  addMethods(dvProto, {{"getInt8", dvGetImpl<int8_t>},
-                       {"getUint8", dvGetImpl<uint8_t>},
-                       {"getInt16", dvGetImpl<int16_t>},
-                       {"getUint16", dvGetImpl<uint16_t>},
-                       {"getInt32", dvGetImpl<int32_t>},
-                       {"getUint32", dvGetImpl<uint32_t>},
-                       {"getFloat32", dvGetImpl<float>},
-                       {"getFloat64", dvGetImpl<double>},
-                       {"getFloat16", natDvGetFloat16},
-                       {"setInt8", dvSetImpl<int8_t>},
-                       {"setUint8", dvSetImpl<uint8_t>},
-                       {"setInt16", dvSetImpl<int16_t>},
-                       {"setUint16", dvSetImpl<uint16_t>},
-                       {"setInt32", dvSetImpl<int32_t>},
-                       {"setUint32", dvSetImpl<uint32_t>},
-                       {"setFloat32", dvSetImpl<float>},
-                       {"setFloat64", dvSetImpl<double>},
-                       {"setFloat16", natDvSetFloat16},
-                       {"getBigInt64", dvGetBig64Impl<true>},
-                       {"getBigUint64", dvGetBig64Impl<false>},
-                       {"setBigInt64", natDvSetBig64},
-                       {"setBigUint64", natDvSetBig64}});
+  defineBuiltinAccH(this, dvProto, propBuffer, natDvBuffer, false);
+  defineBuiltinAccH(this, dvProto, propByteOffset, natDvByteOffset, false);
+  defineBuiltinAccH(this, dvProto, propByteLength, natDvByteLength, false);
+  addMethods(dvProto, {{"getInt8", dvGetImpl<int8_t>, 1},
+                       {"getUint8", dvGetImpl<uint8_t>, 1},
+                       {"getInt16", dvGetImpl<int16_t>, 1},
+                       {"getUint16", dvGetImpl<uint16_t>, 1},
+                       {"getInt32", dvGetImpl<int32_t>, 1},
+                       {"getUint32", dvGetImpl<uint32_t>, 1},
+                       {"getFloat32", dvGetImpl<float>, 1},
+                       {"getFloat64", dvGetImpl<double>, 1},
+                       {"getFloat16", natDvGetFloat16, 1},
+                       {"setInt8", dvSetImpl<int8_t>, 2},
+                       {"setUint8", dvSetImpl<uint8_t>, 2},
+                       {"setInt16", dvSetImpl<int16_t>, 2},
+                       {"setUint16", dvSetImpl<uint16_t>, 2},
+                       {"setInt32", dvSetImpl<int32_t>, 2},
+                       {"setUint32", dvSetImpl<uint32_t>, 2},
+                       {"setFloat32", dvSetImpl<float>, 2},
+                       {"setFloat64", dvSetImpl<double>, 2},
+                       {"setFloat16", natDvSetFloat16, 2},
+                       {"getBigInt64", dvGetBig64Impl<true>, 1},
+                       {"getBigUint64", dvGetBig64Impl<false>, 1},
+                       {"setBigInt64", natDvSetBig64, 2},
+                       {"setBigUint64", natDvSetBig64, 2}});
   fnDvGetI32 = getObjProp(dvProto, internProp("getInt32"));
   fnDvGetU32 = getObjProp(dvProto, internProp("getUint32"));
   fnDvSetI32 = getObjProp(dvProto, internProp("setInt32"));
@@ -31762,17 +31781,17 @@ void JSRuntime::initBuiltins() {
                                  {"groupBy", natObjectGroupBy, 2},
                                  {"freeze", natObjectFreeze, 1},
                                  {"isFrozen", natObjectIsFrozen, 1},
-                                 {"seal", natObjectSeal},
-                                 {"isSealed", natObjectIsSealed},
-                                 {"preventExtensions", natObjectPreventExtensions},
-                                 {"isExtensible", natObjectIsExtensible},
-                                 {"getPrototypeOf", natObjectGetProto},
-                                 {"setPrototypeOf", natObjectSetProto},
-                                 {"is", natObjectIs}});
+                                 {"seal", natObjectSeal, 1},
+                                 {"isSealed", natObjectIsSealed, 1},
+                                 {"preventExtensions", natObjectPreventExtensions, 1},
+                                 {"isExtensible", natObjectIsExtensible, 1},
+                                 {"getPrototypeOf", natObjectGetProto, 1},
+                                 {"setPrototypeOf", natObjectSetProto, 2},
+                                 {"is", natObjectIs, 2}});
 
   arrayCtor = mkCtor("Array", natArrayCtor, arrProto);
   addMethods(arrayCtor->props, {{"isArray", natArrayIsArray, 1}, {"from", natArrayFrom, 1}, {"fromAsync", natArrayFromAsync, 1}, {"of", natArrayOf, 0}});
-  defineAccessor(arrayCtor->props, propSymSpecies, mkFn(natSelfIter), false);
+  defineBuiltinAccH(this, arrayCtor->props, propSymSpecies, natSelfIter, false);
 
   fnCtor = mkCtor("Function", natFunctionCtor, fnProto);
   setBuiltinProp(fnProto, propConstructor, fromPtr(TAG_FUNC, fnCtor));
@@ -31791,7 +31810,7 @@ void JSRuntime::initBuiltins() {
 
   taCtor = mkHiddenCtor("TypedArray", [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwTypeError("Abstract class TypedArray not directly constructable"); }, taProto);
   addMethods(taCtor->props, {{"from", natTaFrom, 1}, {"of", natTaOf, 0}});
-  defineAccessor(taCtor->props, propSymSpecies, mkFn(natSelfIter), false);
+  defineBuiltinAccH(this, taCtor->props, propSymSpecies, natSelfIter, false);
   u32 pidBpe = internProp("BYTES_PER_ELEMENT");
   auto mkTaCtor = [&](u32 kind, const char* name, JSNativeFn fn, JSObject* proto, double bpe) {
     JSObject* tp = (proto == u8Proto) ? u8Proto : newBuiltinObj(taProto);
@@ -31800,15 +31819,16 @@ void JSRuntime::initBuiltins() {
     c->flags |= CL_NEW_ONLY;
     c->superCtor = fromPtr(TAG_FUNC, taCtor);
     c->props->proto = taCtor->props;
+    c->nativeLen = 3;
     setBuiltinProp(c->props, pidBpe, fromNum(bpe));
     setBuiltinProp(tp, pidBpe, fromNum(bpe));
-    defineAccessor(c->props, propSymSpecies, mkFn(natSelfIter), false);
+    defineBuiltinAccH(this, c->props, propSymSpecies, natSelfIter, false);
     return c;
   };
   f64Ctor = mkTaCtor(TA_F64, "Float64Array", natTaCtor<TA_F64>, taProto, 8.0);
   i32Ctor = mkTaCtor(TA_I32, "Int32Array", natTaCtor<TA_I32>, taProto, 4.0);
   u8Ctor = mkTaCtor(TA_U8, "Uint8Array", natTaCtor<TA_U8>, u8Proto, 1.0);
-  addMethods(u8Ctor->props, {{"fromBase64", natUint8FromBase64}, {"fromHex", natUint8FromHex}});
+  addMethods(u8Ctor->props, {{"fromBase64", natUint8FromBase64, 1}, {"fromHex", natUint8FromHex, 1}});
   u8cCtor = mkTaCtor(TA_U8C, "Uint8ClampedArray", natTaCtor<TA_U8C>, taProto, 1.0);
   f32Ctor = mkTaCtor(TA_F32, "Float32Array", natTaCtor<TA_F32>, taProto, 4.0);
   u32Ctor = mkTaCtor(TA_U32, "Uint32Array", natTaCtor<TA_U32>, taProto, 4.0);
@@ -31832,14 +31852,14 @@ void JSRuntime::initBuiltins() {
 
   mapCtor = mkCtor("Map", natMapCtor, mapProto);
   mapCtor->flags |= CL_NEW_ONLY;
-  defineAccessor(mapCtor->props, propSymSpecies, mkFn(natSelfIter), false);
-  addMethod(mapCtor->props, "groupBy", natMapGroupBy);
+  defineBuiltinAccH(this, mapCtor->props, propSymSpecies, natSelfIter, false);
+  addMethod(mapCtor->props, "groupBy", natMapGroupBy, 2);
   setCtor = mkCtor("Set", natSetCtor, setProto);
   setCtor->flags |= CL_NEW_ONLY;
-  defineAccessor(setCtor->props, propSymSpecies, mkFn(natSelfIter), false);
+  defineBuiltinAccH(this, setCtor->props, propSymSpecies, natSelfIter, false);
   reCtor = mkCtor("RegExp", natRegExpCtor, reProto);
-  defineAccessor(reCtor->props, propSymSpecies, mkFn(natSelfIter), false);
-  addMethod(reCtor->props, "escape", natRegExpEscape);
+  defineBuiltinAccH(this, reCtor->props, propSymSpecies, natSelfIter, false);
+  addMethod(reCtor->props, "escape", natRegExpEscape, 1);
   addAccs(reCtor->props, {{"input", natReLegacyProp<0>, nullptr},
                           {"$_", natReLegacyProp<0>, nullptr},
                           {"lastMatch", natReLegacyProp<1>, nullptr},
@@ -31861,25 +31881,25 @@ void JSRuntime::initBuiltins() {
                           {"$9", natReLegacyProp<13>, nullptr}});
 
   iteratorCtor = mkCtor("Iterator", natIteratorCtor, iterProto);
-  addMethods(iteratorCtor->props, {{"from", natIteratorFrom}, {"concat", natIteratorConcat}});
+  addMethods(iteratorCtor->props, {{"from", natIteratorFrom, 1}, {"concat", natIteratorConcat}});
   dispStackCtor = mkCtor("DisposableStack", natDispStackCtor, dispStackProto);
   asyncDispStackCtor = mkCtor("AsyncDisposableStack", natAsyncDispStackCtor, asyncDispStackProto);
 
   promiseCtor = mkCtor("Promise", natPromiseCtor, promiseProto);
   promiseCtor->flags |= CL_NEW_ONLY;
-  defineAccessor(promiseCtor->props, propSymSpecies, mkFn(natSelfIter), false);
-  addMethods(promiseCtor->props, {{"resolve", natPromiseResolve},
-                                  {"reject", natPromiseReject},
-                                  {"all", natPromiseAll},
-                                  {"race", natPromiseRace},
-                                  {"allSettled", natPromiseAllSettled},
-                                  {"any", natPromiseAny},
+  defineBuiltinAccH(this, promiseCtor->props, propSymSpecies, natSelfIter, false);
+  addMethods(promiseCtor->props, {{"resolve", natPromiseResolve, 1},
+                                  {"reject", natPromiseReject, 1},
+                                  {"all", natPromiseAll, 1},
+                                  {"race", natPromiseRace, 1},
+                                  {"allSettled", natPromiseAllSettled, 1},
+                                  {"any", natPromiseAny, 1},
                                   {"withResolvers", natPromiseWithResolvers},
-                                  {"try", natPromiseTry}});
+                                  {"try", natPromiseTry, 1}});
 
   symCtor = mkCtor("Symbol", natSymCtor, symProto);
   symCtor->flags &= ~CL_CTOR;
-  addMethods(symCtor->props, {{"for", natSymFor}, {"keyFor", natSymKeyFor}});
+  addMethods(symCtor->props, {{"for", natSymFor, 1}, {"keyFor", natSymKeyFor, 1}});
   struct SymProp {
     const char* name;
     u32 id;
@@ -31930,8 +31950,8 @@ void JSRuntime::initBuiltins() {
 
   abCtor = mkCtor("ArrayBuffer", natAbCtor, abProto);
   abCtor->flags |= CL_NEW_ONLY;
-  defineAccessor(abCtor->props, propSymSpecies, mkFn(natSelfIter), false);
-  addMethod(abCtor->props, "isView", natAbIsView);
+  defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
+  addMethod(abCtor->props, "isView", natAbIsView, 1);
   setBuiltinProp(abProto, propSymToStringTag, fromPtr(TAG_STR, newString("ArrayBuffer", true)));
   dvCtor = mkCtor("DataView", natDvCtor, dvProto);
   dvCtor->flags |= CL_NEW_ONLY;
@@ -31942,23 +31962,23 @@ void JSRuntime::initBuiltins() {
   proxyCtor->nativeName = "Proxy";
   proxyCtor->nativeLen = 2;
   proxyCtor->props = newBuiltinObj(fnProto);
-  addMethod(proxyCtor->props, "revocable", natProxyRevocable);
+  addMethod(proxyCtor->props, "revocable", natProxyRevocable, 2);
   globals[internGlobal("Proxy")] = fromPtr(TAG_FUNC, proxyCtor);
 
   JSObject* reflObj = newBuiltinObj(objProto, false);
-  addMethods(reflObj, {{"get", natReflectGet},
-                       {"set", natReflectSet},
-                       {"has", natReflectHas},
-                       {"deleteProperty", natReflectDel},
-                       {"apply", natReflectApply},
-                       {"construct", natReflectConstruct},
-                       {"ownKeys", natReflectOwnKeys},
-                       {"getPrototypeOf", natReflectGetProtoOf},
-                       {"setPrototypeOf", natReflectSetProtoOf},
-                       {"isExtensible", natReflectIsExtensible},
-                       {"preventExtensions", natReflectPreventExtensions},
-                       {"getOwnPropertyDescriptor", natReflectGetOwnPropDesc},
-                       {"defineProperty", natReflectDefineProperty}});
+  addMethods(reflObj, {{"get", natReflectGet, 2},
+                       {"set", natReflectSet, 3},
+                       {"has", natReflectHas, 2},
+                       {"deleteProperty", natReflectDel, 2},
+                       {"apply", natReflectApply, 3},
+                       {"construct", natReflectConstruct, 2},
+                       {"ownKeys", natReflectOwnKeys, 1},
+                       {"getPrototypeOf", natReflectGetProtoOf, 1},
+                       {"setPrototypeOf", natReflectSetProtoOf, 2},
+                       {"isExtensible", natReflectIsExtensible, 1},
+                       {"preventExtensions", natReflectPreventExtensions, 1},
+                       {"getOwnPropertyDescriptor", natReflectGetOwnPropDesc, 2},
+                       {"defineProperty", natReflectDefineProperty, 3}});
   setBuiltinProp(reflObj, propSymToStringTag, fromPtr(TAG_STR, newString("Reflect", true)));
   reflectVal = fromPtr(TAG_OBJ, reflObj);
   globals[internGlobal("Reflect")] = reflectVal;
@@ -31972,6 +31992,7 @@ void JSRuntime::initBuiltins() {
   intlRtfCtor = mkHiddenCtor("RelativeTimeFormat", natIntlRtfCtor, intlRtfProto);
   intlSegCtor = mkHiddenCtor("Segmenter", natIntlSegCtor, intlSegProto);
   intlDispCtor = mkHiddenCtor("DisplayNames", natIntlDispCtor, intlDispProto);
+  intlDispCtor->nativeLen = 2;
   intlDurCtor = mkHiddenCtor("DurationFormat", natIntlDurCtor, intlDurProto);
   intlLocaleCtor = mkHiddenCtor("Locale", natIntlLocaleCtor, intlLocaleProto);
   intlLocaleCtor->flags |= CL_NEW_ONLY;
@@ -31981,7 +32002,7 @@ void JSRuntime::initBuiltins() {
   };
   for (JSClosure* ic : {intlNumCtor, intlDtCtor, intlColCtor, intlPlurCtor, intlListCtor,
                         intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor})
-    addMethod(ic->props, "supportedLocalesOf", natIntlSupportedLocalesOf);
+    addMethod(ic->props, "supportedLocalesOf", natIntlSupportedLocalesOf, 1);
   setBuiltinProp(intlObj, internProp("NumberFormat"), fromPtr(TAG_FUNC, intlNumCtor));
   setBuiltinProp(intlObj, internProp("DateTimeFormat"), fromPtr(TAG_FUNC, intlDtCtor));
   setBuiltinProp(intlObj, internProp("Collator"), fromPtr(TAG_FUNC, intlColCtor));
@@ -31999,7 +32020,7 @@ void JSRuntime::initBuiltins() {
   globals[internGlobal("Intl")] = intlVal;
 
   JSObject* jsonObj = newBuiltinObj(objProto, false);
-  addMethods(jsonObj, {{"parse", natJsonParse}, {"stringify", natJsonStringify}});
+  addMethods(jsonObj, {{"parse", natJsonParse, 2}, {"stringify", natJsonStringify, 3}});
   setBuiltinProp(jsonObj, propSymToStringTag, fromPtr(TAG_STR, newString("JSON", true)));
   jsonVal = fromPtr(TAG_OBJ, jsonObj);
   globals[internGlobal("JSON")] = jsonVal;
@@ -32030,12 +32051,10 @@ void JSRuntime::initBuiltins() {
   fnStrFromCharCode = getObjProp(stringCtor->props, internProp("fromCharCode"));
 
   numberCtor = mkCtor("Number", natNumberCtor, numProto);
-  addMethods(numberCtor->props, {{"isNaN", natNumIsNaN},
-                                 {"isFinite", natNumIsFinite},
-                                 {"isInteger", natNumIsInt},
-                                 {"isSafeInteger", natNumIsSafeInt},
-                                 {"parseInt", natParseInt},
-                                 {"parseFloat", natParseFloat}});
+  addMethods(numberCtor->props, {{"isNaN", natNumIsNaN, 1},
+                                 {"isFinite", natNumIsFinite, 1},
+                                 {"isInteger", natNumIsInt, 1},
+                                 {"isSafeInteger", natNumIsSafeInt, 1}});
   struct NumConst {
     const char* name;
     double val;
@@ -32051,7 +32070,7 @@ void JSRuntime::initBuiltins() {
     setObjProp(numberCtor->props, internProp(nc.name), fromNum(nc.val));
 
   errorCtor = mkCtor("Error", natErrorCtor, errorProto);
-  addMethod(errorCtor->props, "isError", natErrorIsError);
+  addMethod(errorCtor->props, "isError", natErrorIsError, 1);
   typeErrorCtor = mkCtor("TypeError", natTypeErrorCtor, typeErrorProto);
   rangeErrorCtor = mkCtor("RangeError", natRangeErrorCtor, rangeErrorProto);
   refErrorCtor = mkCtor("ReferenceError", natRefErrorCtor, refErrorProto);
@@ -32184,7 +32203,7 @@ void JSRuntime::initBuiltins() {
   globals[internGlobal("console")] = consoleVal;
 
   dateCtor = mkCtor("Date", natDateCtor, dateProto);
-  addMethods(dateCtor->props, {{"now", natDateNow}, {"parse", natDateParse}, {"UTC", natDateUTC}});
+  addMethods(dateCtor->props, {{"now", natDateNow}, {"parse", natDateParse, 1}, {"UTC", natDateUTC, 7}});
   dateVal = fromPtr(TAG_FUNC, dateCtor);
 
   urlCtor = mkCtor("URL", natUrlCtor, urlProto);
@@ -32205,26 +32224,28 @@ void JSRuntime::initBuiltins() {
   perfVal = fromPtr(TAG_OBJ, pf);
   globals[internGlobal("performance")] = perfVal;
 
-  for (const auto& gf : std::initializer_list<BuiltinMethodSpec>{{"parseInt", natParseInt},
-                                                                 {"parseFloat", natParseFloat},
-                                                                 {"isNaN", natIsNaN},
-                                                                 {"isFinite", natIsFinite},
-                                                                 {"encodeURI", natEncodeURI},
-                                                                 {"decodeURI", natDecodeURI},
-                                                                 {"encodeURIComponent", natEncodeURIComponent},
-                                                                 {"decodeURIComponent", natDecodeURIComponent},
+  for (const auto& gf : std::initializer_list<BuiltinMethodSpec>{{"parseInt", natParseInt, 2},
+                                                                 {"parseFloat", natParseFloat, 1},
+                                                                 {"isNaN", natIsNaN, 1},
+                                                                 {"isFinite", natIsFinite, 1},
+                                                                 {"encodeURI", natEncodeURI, 1},
+                                                                 {"decodeURI", natDecodeURI, 1},
+                                                                 {"encodeURIComponent", natEncodeURIComponent, 1},
+                                                                 {"decodeURIComponent", natDecodeURIComponent, 1},
                                                                  {"escape", natEscape, 1},
                                                                  {"unescape", natUnescape, 1},
-                                                                 {"atob", natAtob},
-                                                                 {"btoa", natBtoa},
-                                                                 {"structuredClone", natStructuredClone},
-                                                                 {"queueMicrotask", natQueueMicrotask},
-                                                                 {"setTimeout", natSetTimeout},
+                                                                 {"atob", natAtob, 1},
+                                                                 {"btoa", natBtoa, 1},
+                                                                 {"structuredClone", natStructuredClone, 1},
+                                                                 {"queueMicrotask", natQueueMicrotask, 1},
+                                                                 {"setTimeout", natSetTimeout, 1},
                                                                  {"clearTimeout", natClearTimeout},
-                                                                 {"setInterval", natSetInterval},
+                                                                 {"setInterval", natSetInterval, 1},
                                                                  {"clearInterval", natClearTimeout}}) {
-    JSVal fnv = mkFn(gf.fn);
+    JSVal fnv = mkNamed(gf.fn, gf.name, gf.len);
     globals[internGlobal(gf.name)] = fnv;
+    if (gf.fn == natParseInt || gf.fn == natParseFloat)
+      setBuiltinProp(numberCtor->props, internProp(gf.name), fnv);
     if (gf.fn == natParseInt)
       fnParseInt = fnv;
   }
@@ -32236,7 +32257,12 @@ void JSRuntime::initBuiltins() {
     globalIsConst[gNaN] = globalIsConst[gInf] = globalIsConst[gUnd] = 1;
     globalConst[gNaN] = globalConst[gInf] = globalConst[gUnd] = 1;
   }
-  evalFnVal = mkFn(natEval);
+  for (const auto& [name, len] : std::initializer_list<std::pair<const char*, int>>{
+           {"Array", 1}, {"ArrayBuffer", 1}, {"BigInt", 1}, {"Boolean", 1}, {"DataView", 1}, {"Date", 7}, {"FinalizationRegistry", 1}, {"Function", 1}, {"Number", 1}, {"Object", 1}, {"Promise", 1}, {"RegExp", 2}, {"String", 1}, {"WeakRef", 1}, {"Event", 1}, {"URL", 1}})
+    asPtr<JSClosure>(globals[internGlobal(name)])->nativeLen = (int8_t)len;
+  for (JSClosure* c : {asyncFnCtor, genFnCtor, asyncGenFnCtor})
+    c->nativeLen = 1;
+  evalFnVal = mkNamed(natEval, "eval", 1);
   globals[internGlobal("eval")] = evalFnVal;
 
   JSObject* gtTarget = newBuiltinObj(objProto, false);
@@ -32456,21 +32482,13 @@ void JSRuntime::initDispProtos() {
   gcEnabled = false;
   auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
   auto addM = [&](JSObject* o, const char* name, JSNativeFn fn) { setObjProp(o, internProp(name), mkFn(fn)); };
-  defineAccessor(dispStackProto, internProp("disposed"), mkFn(natDispStackDisposed), false);
-  addM(dispStackProto, "use", natDispUse);
-  addM(dispStackProto, "adopt", natDispAdopt);
-  addM(dispStackProto, "defer", natDispDefer);
-  addM(dispStackProto, "dispose", natDispDispose);
-  addM(dispStackProto, "move", natDispMove);
+  defineBuiltinAccH(this, dispStackProto, internProp("disposed"), natDispStackDisposed, false);
+  addBuiltinMethodsH(this, dispStackProto, {{"use", natDispUse, 1}, {"adopt", natDispAdopt, 2}, {"defer", natDispDefer, 1}, {"dispose", natDispDispose}, {"move", natDispMove}});
   addM(dispStackProto, "__disposeWithErr", natDispDisposeWithErr);
   setObjProp(dispStackProto, propSymDispose, mkFn(natDispDispose));
 
-  defineAccessor(asyncDispStackProto, internProp("disposed"), mkFn(natDispStackDisposed), false);
-  addM(asyncDispStackProto, "use", natAsyncDispUse);
-  addM(asyncDispStackProto, "adopt", natAsyncDispAdopt);
-  addM(asyncDispStackProto, "defer", natAsyncDispDefer);
-  addM(asyncDispStackProto, "disposeAsync", natAsyncDispDispose);
-  addM(asyncDispStackProto, "move", natAsyncDispMove);
+  defineBuiltinAccH(this, asyncDispStackProto, internProp("disposed"), natDispStackDisposed, false);
+  addBuiltinMethodsH(this, asyncDispStackProto, {{"use", natAsyncDispUse, 1}, {"adopt", natAsyncDispAdopt, 2}, {"defer", natAsyncDispDefer, 1}, {"disposeAsync", natAsyncDispDispose}, {"move", natAsyncDispMove}});
   addM(asyncDispStackProto, "__disposeWithErr", natAsyncDispDisposeWithErr);
   setObjProp(asyncDispStackProto, propSymAsyncDispose, mkFn(natAsyncDispDispose));
   hideBuiltinClassH(this, dispStackProto);
@@ -33685,21 +33703,19 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
     return;
   bool prevGc = gcEnabled;
   gcEnabled = false;
-  auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
-  auto addM = [&](JSObject* o, const char* nm, JSNativeFn fn) { setObjProp(o, internProp(nm), mkFn(fn)); };
   if (name == "SharedArrayBuffer") {
     if (!sabCtor) {
       sabProto = newObject(0, objProto);
       setObjSlowFlags(sabProto, OBJ_PROTO);
-      defineAccessor(sabProto, propByteLength, mkFn(natAbByteLength), false);
-      defineAccessor(sabProto, internProp("maxByteLength"), mkFn(natAbMaxByteLength), false);
-      defineAccessor(sabProto, internProp("growable"), mkFn(natSabGrowable), false);
-      addM(sabProto, "slice", natAbSlice);
-      addM(sabProto, "grow", natSabGrow);
+      defineBuiltinAccH(this, sabProto, propByteLength, natAbByteLength, false);
+      defineBuiltinAccH(this, sabProto, internProp("maxByteLength"), natAbMaxByteLength, false);
+      defineBuiltinAccH(this, sabProto, internProp("growable"), natSabGrowable, false);
+      addBuiltinMethodsH(this, sabProto, {{"slice", natAbSlice, 2}, {"grow", natSabGrow, 1}});
       setObjProp(sabProto, propSymToStringTag, fromPtr(TAG_STR, newString("SharedArrayBuffer", true)));
       sabCtor = newClosure(nullptr, natSabCtor);
       sabCtor->flags |= CL_CTOR | CL_NEW_ONLY;
       sabCtor->nativeName = "SharedArrayBuffer";
+      sabCtor->nativeLen = 1;
       sabCtor->props = newObject(0, fnProto);
       setObjProp(sabCtor->props, propPrototype, fromPtr(TAG_OBJ, sabProto));
       setObjProp(sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
@@ -33713,19 +33729,19 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
     if (atomicsVal == JS_UNDEF) {
       JSObject* ao = newBuiltinObjH(this, objProto, false);
       addBuiltinMethodsH(this, ao,
-                         {{"load", natAtomicsOp<AT_LOAD>},
-                          {"store", natAtomicsOp<AT_STORE>},
-                          {"add", natAtomicsOp<AT_ADD>},
-                          {"sub", natAtomicsOp<AT_SUB>},
-                          {"and", natAtomicsOp<AT_AND>},
-                          {"or", natAtomicsOp<AT_OR>},
-                          {"xor", natAtomicsOp<AT_XOR>},
-                          {"exchange", natAtomicsOp<AT_EXCHANGE>},
-                          {"compareExchange", natAtomicsOp<AT_CMPXCHG>},
-                          {"isLockFree", natAtomicsIsLockFree},
-                          {"wait", natAtomicsWait},
-                          {"waitAsync", natAtomicsWaitAsync},
-                          {"notify", natAtomicsNotify},
+                         {{"load", natAtomicsOp<AT_LOAD>, 2},
+                          {"store", natAtomicsOp<AT_STORE>, 3},
+                          {"add", natAtomicsOp<AT_ADD>, 3},
+                          {"sub", natAtomicsOp<AT_SUB>, 3},
+                          {"and", natAtomicsOp<AT_AND>, 3},
+                          {"or", natAtomicsOp<AT_OR>, 3},
+                          {"xor", natAtomicsOp<AT_XOR>, 3},
+                          {"exchange", natAtomicsOp<AT_EXCHANGE>, 3},
+                          {"compareExchange", natAtomicsOp<AT_CMPXCHG>, 4},
+                          {"isLockFree", natAtomicsIsLockFree, 1},
+                          {"wait", natAtomicsWait, 4},
+                          {"waitAsync", natAtomicsWaitAsync, 4},
+                          {"notify", natAtomicsNotify, 3},
                           {"pause", natAtomicsPause}});
       setObjProp(ao, propSymToStringTag, fromPtr(TAG_STR, newString("Atomics", true)));
       hideBuiltinPropsH(this, ao);
@@ -79285,6 +79301,14 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Names and lengths of the functions of the language
+static const char* const kBuiltinNamesScript = R"JS(
+  var bad = '';
+  const G = Object.getOwnPropertyDescriptor, K = k => typeof k === 'symbol' ? '[' + k.description + ']' : k, C = (n, f, name, len) => { if (f.name !== name || f.length !== len) bad += n + ' is ' + JSON.stringify(f.name) + ' ' + f.length + ';'; };
+  for (const n of ['Map', 'Set', 'RegExp', 'ArrayBuffer', 'DataView', 'Uint8Array', 'Symbol', 'Promise', 'Array', 'Intl.Collator', 'Intl.NumberFormat', 'Intl.Locale']) { const c = n.split('.').reduce((o, k) => o[k], globalThis); for (const o of [c, c.prototype, Object.getPrototypeOf(c.prototype)]) for (const k of Reflect.ownKeys(o)) { const d = G(o, k); if (/^(\$|input|last|left|right|caller|arguments)/.test(K(k))) continue; if (d.get) C(n, d.get, 'get ' + K(k), 0); if (d.set) C(n, d.set, 'set ' + K(k), 1); } }
+  for (const [f, name, len] of [[parseInt, 'parseInt', 2], [decodeURIComponent, 'decodeURIComponent', 1], [eval, 'eval', 1], [Array, 'Array', 1], [Date, 'Date', 7], [RegExp, 'RegExp', 2], [Uint8Array, 'Uint8Array', 3], [Map, 'Map', 0], [Promise, 'Promise', 1], [Object.assign, 'assign', 2], [Object.defineProperty, 'defineProperty', 3], [Math.max, 'max', 2], [Math.pow, 'pow', 2], [JSON.stringify, 'stringify', 3], [Reflect.apply, 'apply', 3], [[].slice, 'slice', 2], [[].push, 'push', 1], [''.replace, 'replace', 2], [''.lastIndexOf, 'lastIndexOf', 1], [Function.prototype.call, 'call', 1], [Function.prototype.apply, 'apply', 2], [Promise.prototype.then, 'then', 2], [new Date().setHours, 'setHours', 4], [''[Symbol.iterator], '[Symbol.iterator]', 0], [/a/[Symbol.replace], '[Symbol.replace]', 2], [Function.prototype[Symbol.hasInstance], '[Symbol.hasInstance]', 1], [(async () => 0).constructor, 'AsyncFunction', 1], [Atomics.wait, 'wait', 4], [Atomics.or, 'or', 3], [SharedArrayBuffer, 'SharedArrayBuffer', 1], [SharedArrayBuffer.prototype.slice, 'slice', 2], [Intl.Collator.supportedLocalesOf, 'supportedLocalesOf', 1], [Intl.DisplayNames, 'DisplayNames', 2], [Uint8Array.fromHex, 'fromHex', 1], [DataView.prototype.getInt8, 'getInt8', 1], [DataView.prototype.setFloat64, 'setFloat64', 2]]) C(name, f, name, len);
+  if (Number.parseInt !== parseInt || Number.parseFloat !== parseFloat || ''.trimLeft !== ''.trimStart || ''.trimRight.name !== 'trimEnd') bad += 'aliases;'; if (String(G(Map.prototype, 'size').get).replace(/\s+/g, ' ') !== 'function get size() { [native code] }') bad += G(Map.prototype, 'size').get;
+)JS";
 // Rounding, compact forms and formatToParts() of Intl.NumberFormat
 static const char* const kNumberPartsScript = R"JS(
   var bad = '';
@@ -83455,6 +83479,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr) ||
         !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
         !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
