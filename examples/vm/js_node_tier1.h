@@ -5,8 +5,12 @@
 #pragma once
 
 #include <csignal>
+#if defined(__APPLE__)
+#include <sys/event.h>
+#else
 #include <sys/epoll.h>
 #include <sys/inotify.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/un.h>
 #include <termios.h>
@@ -609,6 +613,12 @@ struct OpenSSLBridge : VmOpenSSLCrypto {
 
 // --- Per-Runtime Tier 1 State (epoll, signals, inotify, TLS/cipher handles, cached modules) ---
 
+#if defined(__APPLE__)
+// macOS: the reactor is a kqueue (epollFd), and fs.watch a kqueue per watch with an
+// EVFILT_VNODE filter on the open file wd; the readiness kinds keep their epoll values
+enum : uint32_t { EPOLLIN = 0x001, EPOLLOUT = 0x004 };
+#endif
+
 static volatile sig_atomic_t gTier1SigWriteFd = -1;
 static void tier1SignalHandler(int sig) {
   int fd = (int)gTier1SigWriteFd;
@@ -656,6 +666,18 @@ struct Tier1FsWatch {
   int64_t lastMtimeNs = 0;
   off_t lastSize = 0;
 };
+
+// the kqueue of a watch on macOS keeps its vnode filter only while wd, the watched file, is open
+static inline void closeFsWatchVnode(Tier1FsWatch& w) {
+#if defined(__APPLE__)
+  if (w.wd >= 0) {
+    ::close(w.wd);
+    w.wd = -1;
+  }
+#else
+  (void)w;
+#endif
+}
 
 struct Tier1State {
   int epollFd = -1;
@@ -719,6 +741,43 @@ struct Tier1State {
                    1000.0;
   }
 
+#if defined(__APPLE__)
+  int ensureEpoll() {
+    if (epollFd < 0) {
+      epollFd = ::kqueue();
+      if (epollFd >= 0)
+        ::fcntl(epollFd, F_SETFD, FD_CLOEXEC);
+    }
+    return epollFd;
+  }
+
+  // one change per call: a failed EV_DELETE of a filter never added must not drop the others
+  static void kqChange(int kq, int fd, int16_t filter, uint16_t flags) {
+    struct kevent kev;
+    EV_SET(&kev, (uintptr_t)fd, filter, flags, 0, 0, nullptr);
+    ::kevent(kq, &kev, 1, nullptr, 0, nullptr);
+  }
+
+  void watchFd(int fd, uint32_t events = EPOLLIN) {
+    if (fd < 0)
+      return;
+    int kq = ensureEpoll();
+    if (kq < 0)
+      return;
+    kqChange(kq, fd, EVFILT_READ, (events & EPOLLIN) ? EV_ADD : EV_DELETE);
+    kqChange(kq, fd, EVFILT_WRITE, (events & EPOLLOUT) ? EV_ADD : EV_DELETE);
+    watchedFds.insert(fd);
+  }
+
+  void unwatchFd(int fd) {
+    if (fd < 0)
+      return;
+    if (epollFd >= 0 && watchedFds.erase(fd)) {
+      kqChange(epollFd, fd, EVFILT_READ, EV_DELETE);
+      kqChange(epollFd, fd, EVFILT_WRITE, EV_DELETE);
+    }
+  }
+#else
   int ensureEpoll() {
     if (epollFd < 0)
       epollFd = ::epoll_create1(EPOLL_CLOEXEC);
@@ -746,6 +805,7 @@ struct Tier1State {
     if (epollFd >= 0 && watchedFds.erase(fd))
       ::epoll_ctl(epollFd, EPOLL_CTL_DEL, fd, nullptr);
   }
+#endif
 
   bool ensureSigPipe() {
     if (sigPipe[0] >= 0)
@@ -801,6 +861,7 @@ struct Tier1State {
         unwatchFd(w.fd);
         ::close(w.fd);
         w.fd = -1;
+        closeFsWatchVnode(w);
         w.closed = true;
       }
     }
@@ -1099,7 +1160,9 @@ void JSRuntime::runEventLoopTier1() {
     // 2. Dispatch pending inotify (or stat-fallback) fs.watch events
     bool hasPollWatch = false;
     if (tier1 && !tier1->fsWatches.empty()) {
+#if !defined(__APPLE__)
       char ibuf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+#endif
       for (size_t wi = 0; wi < tier1->fsWatches.size(); wi++) {
         if (tier1->fsWatches[wi].closed)
           continue;
@@ -1127,6 +1190,38 @@ void JSRuntime::runEventLoopTier1() {
         if (tier1->fsWatches[wi].fd < 0)
           continue;
         int ifd = tier1->fsWatches[wi].fd;
+#if defined(__APPLE__)
+        // a vnode filter names no entry: a directory's write is a "rename" of one in it
+        // (as Node on macOS reports it), a file is named by itself
+        for (;;) {
+          struct kevent kevs[16];
+          const struct timespec zero{0, 0};
+          int nk = ::kevent(ifd, nullptr, 0, kevs, (int)countof(kevs), &zero);
+          if (nk <= 0)
+            break;
+          struct stat wst{};
+          bool isDir = ::fstat(tier1->fsWatches[wi].wd, &wst) == 0 && S_ISDIR(wst.st_mode);
+          for (int k = 0; k < nk; k++) {
+            u32 ff = kevs[k].fflags;
+            const char* et = (ff & (NOTE_DELETE | NOTE_RENAME | NOTE_REVOKE | NOTE_LINK)) || (isDir && (ff & NOTE_WRITE))
+                                 ? "rename"
+                                 : "change";
+            std::string bn = std::filesystem::path(tier1->fsWatches[wi].path).filename().string();
+            JSVal ea[3] = {fromPtr(TAG_STR, newString("change")), fromPtr(TAG_STR, newString(et)),
+                           isDir ? JS_NULL : fromPtr(TAG_STR, newString(bn))};
+            GcFrame gf{gcTop, ea, 3};
+            gcTop = &gf;
+            natEeEmit(this, wObj, ea, 3);
+            gcTop = gf.prev;
+            // a listener may have closed the watch, or another watch grew the vector
+            if (wi >= tier1->fsWatches.size() || tier1->fsWatches[wi].closed)
+              break;
+          }
+          drainMicrotasks();
+          if (wi >= tier1->fsWatches.size() || tier1->fsWatches[wi].closed)
+            break;
+        }
+#else
         for (;;) {
           ssize_t len = ::read(ifd, ibuf, sizeof(ibuf));
           if (len <= 0)
@@ -1146,6 +1241,7 @@ void JSRuntime::runEventLoopTier1() {
           }
           drainMicrotasks();
         }
+#endif
       }
     }
 
@@ -1268,8 +1364,14 @@ void JSRuntime::runEventLoopTier1() {
     if (tier1 && tier1->epollFd >= 0 && !tier1->watchedFds.empty()) {
       if ((hasIo || hasPollWatch) && (waitMs < 0 || waitMs > 10))
         waitMs = 10;
+#if defined(__APPLE__)
+      struct kevent evs[32];
+      struct timespec ts{waitMs / 1000, (long)(waitMs % 1000) * 1000000L};
+      ::kevent(tier1->epollFd, nullptr, 0, evs, (int)countof(evs), waitMs < 0 ? nullptr : &ts);
+#else
       struct epoll_event evs[32];
       ::epoll_wait(tier1->epollFd, evs, (int)countof(evs), waitMs);
+#endif
     } else if (hasIo || hasPollWatch) {
       int nap = (waitMs >= 0 && waitMs < 5) ? waitMs : 5;
       if (nap > 0)
@@ -2159,6 +2261,7 @@ static JSVal natFsWatchClose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
         rt->tier1->unwatchFd(w.fd);
         ::close(w.fd);
         w.fd = -1;
+        closeFsWatchVnode(w);
       }
       JSVal ev = fromPtr(TAG_STR, rt->newString("close"));
       natEeEmit(rt, th, &ev, 1);
@@ -2201,12 +2304,34 @@ static JSVal natFsWatch(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (n > 2 && isTag(a[2], TAG_FUNC))
       listener = a[2];
   }
+#if defined(__APPLE__)
+  int ifd = ::kqueue();
+#else
   int ifd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+#endif
   int wd = -1;
   bool pollFb = false;
   int64_t lastMt = 0;
   off_t lastSz = 0;
   if (ifd >= 0) {
+#if defined(__APPLE__)
+    ::fcntl(ifd, F_SETFD, FD_CLOEXEC);
+    wd = ::open(p.c_str(), O_EVTONLY | O_CLOEXEC);
+    struct kevent kev;
+    EV_SET(&kev, (uintptr_t)wd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+           NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME | NOTE_LINK | NOTE_REVOKE, 0, nullptr);
+    if (wd < 0 || ::kevent(ifd, &kev, 1, nullptr, 0, nullptr) < 0) {
+      int e = errno;
+      if (wd >= 0)
+        ::close(wd);
+      wd = -1;
+      ::close(ifd);
+      ifd = -1;
+      if (e != EMFILE && e != ENFILE)
+        throwFsErrno(rt, "watch", p, e);
+      pollFb = true;
+    }
+#else
     wd = ::inotify_add_watch(ifd, p.c_str(), IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE);
     if (wd < 0) {
       int e = errno;
@@ -2216,6 +2341,7 @@ static JSVal natFsWatch(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         throwFsErrno(rt, "watch", p, e);
       pollFb = true;
     }
+#endif
   } else {
     pollFb = true;
   }

@@ -44,6 +44,12 @@
 #ifdef __linux__
 #include <sys/sysinfo.h>
 #endif
+#if defined(__APPLE__)
+// the POSIX.1-2008 time stamps of struct stat by their macOS names
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#endif
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <thread>
@@ -48147,6 +48153,7 @@ void JSRuntime::safeCleanupTier1() {
       t->unwatchFd(w.fd);
       ::close(w.fd);
       w.fd = -1;
+      closeFsWatchVnode(w);
       w.closed = true;
     }
   }
