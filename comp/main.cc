@@ -5,6 +5,7 @@
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/diag.h"
+#include "codegen/asm.h"
 #include "codegen/cpu.h"
 #include <cerrno>
 #ifdef _MSC_VER
@@ -26,6 +27,7 @@ static void usage() {
           "  -include FILE C sources: pre-include FILE before each input\n"
           "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
           "  -ffreestanding  C sources: no hosted implementation (__STDC_HOSTED__ is 0)\n"
+          "  krnl-cc       compile freestanding x86-64 krnl sources (rivr krnl-cc [options])\n"
           "  -std=STD      C or C++ dialect (c89/c99/c11/c17/c23, c++11 to c++23, gnu*)\n"
           "  -c            relocatable ELF object (default FILE.o of the first input);\n"
           "                all functions are exported, main is optional\n"
@@ -204,6 +206,16 @@ extern "C"
     bool jit = false, object = false, shared = false, pie = false, pic = false, noPic = false, emitIr = false;
     CompileOptions opt;
   } cli;
+  bool krnlCC = argc > 1 && std::string_view(argv[1]) == "krnl-cc", dep = false, phony = false;
+  if (krnlCC) {
+    for (int i = 2; i < argc; i++) {
+      std::string_view arg = argv[i];
+      if (arg.size() >= 2 && svSub(arg, arg.size() - 2) == ".S")
+        return asmMain(argc - 2, argv + 2);
+    }
+    argc--;
+    argv++;
+  }
   const char* host = hostTarget();
   cli.target = host ? host : "rv64";
   std::string_view listing;
@@ -338,6 +350,34 @@ extern "C"
     if (a == "--") {
       progArgs = i + 1;
       break;
+    }
+    if (krnlCC) {
+      if (a == "--target=x86_64-unknown-windows") {
+        target = "x86-64-windows";
+        continue;
+      }
+      if (a == "--target=x86_64-unknown-none-elf") {
+        target = "x86-64-krnl";
+        continue;
+      }
+      if (a == "-MMD") {
+        dep = true;
+        continue;
+      }
+      if (a == "-MP") {
+        phony = true;
+        continue;
+      }
+      if (a == "-ftls-model=local-exec") {
+        mopts.push("tls-local-exec");
+        continue;
+      }
+      // Both krnl layouts place code and data within RIP-relative range.
+      if (a == "-mcmodel=large" || a == "-mcmodel=small" || a == "-ftls-model=initial-exec" ||
+          a == "-fno-use-cxa-atexit" || a == "-fno-c++-static-destructors" || a == "-nostdinc++" ||
+          a == "-Wall" || a == "-Wextra" || a == "-Werror" || a == "-Wno-error" || a == "-Wno-unused-parameter" ||
+          a == "-Wno-missing-field-initializers" || a == "-Wno-unused-function")
+        continue;
     }
     bool matched = false;
     for (const OptSpec& o : optSpecs)
@@ -680,7 +720,7 @@ extern "C"
   T->loadAddr = jit ? ~0ull : base;
   T->jit = jit;
   const u64 LOW = 1u << 30;  // code from below here is in reach of 31-bit addresses
-  T->fixedLow = !T->pic && !T->pe && !T->macho && !T->hunk && !jit && !shared && (object ? cli.noPic : base < LOW);
+  T->fixedLow = !T->pic && !T->pe && !T->macho && !T->hunk && !jit && !shared && (object ? cli.noPic && !krnlCC : base < LOW);
 
   // destroyed only with --free-at-exit: the exit frees them faster than
   // their destructors (as clang's -disable-free)
@@ -797,6 +837,8 @@ extern "C"
                                  : writeElfObject(path.c_str(), o, *T, opt.debug));
     if (!ok)
       fatal("cannot write '%s'", path.c_str());
+    if (dep)
+      writeDependencies(path.c_str(), phony);
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out)
       out = "a.out";

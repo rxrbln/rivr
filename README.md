@@ -428,6 +428,32 @@ The krnl overlay supplies smaller stack scratch space and DEFLATE buffers
 to fit the guest stack and heap mapping limits. Linux retains its original
 sizes for them.
 
+### Building x86-64 krnl with rivr
+
+From a fresh krnl checkout with this version of rivr at `./rivr`, run:
+
+```sh
+make -C rivr -j8 CXX=g++
+rivr/scripts/krnl-x86-64.sh -j8 all
+```
+
+The first command bootstraps the host compiler. The script reuses
+`rivr/build/rivr` if present, so rebuild it after changing rivr. Use a clean
+krnl build directory when switching compilers. The script passes make goals
+and variables through, so the same command accepts `SELFTEST=1` or `run`.
+It substitutes rivr for the literal `llvm-nm` in krnl's heap check in memory.
+The default build includes the native rivr compiler and tools, the EFI image
+and the bzImage with its 32-bit setup stub. It uses krnl's usual packaging
+tools, including Python and zstd. No Clang, LLD or LLVM utilities are needed.
+
+* `rivr krnl-cc` accepts krnl's freestanding x86-64 C++ flags and emits
+  COFF for the kernel and ELF for userspace. The driver accepts the build's
+  warning switches without emulating Clang diagnostics. Both code models
+  assume code and data within RIP-relative reach, including high addresses.
+* `rivr as` and `rivr krnl-cc` on `.S` files support the preprocessed
+  AT&T syntax, macros, directives and mixed 16/32/64-bit instructions used
+  by krnl. Use `-MMD -MP` for make dependencies.
+
 ## I/O Buffers
 
 `std.iobuf` sizes the read and write buffers of `std.bufio` and the tools
@@ -968,6 +994,23 @@ T-Head C906 (Allwinner D1, `rv64 --cpu c906`, vs `gcc 13.1 -mcpu=thead-c906`, wh
 - **Image / NN16 (RVV 0.7.1)**: 2.1× (`ycbcr`) to 8.6× (`thresh`), `rgba-y` 4.7×; half precision in lanes: `matmul` 487 MFLOPS, `gelu` 49 and `softmax` 45 Melem/s (5.4× and 7.5× rivr without vectors)
 
 See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i386, AArch64, RISC-V, PowerPC, IA-64, Alpha, SPARC, PA-RISC, MIPS, m68k, SH-4, i860, and Blackfin.
+
+### Self-hosting on x86-64 Linux
+
+From an x86-64 Linux rivr seed with the assembler and static linker, run
+
+```sh
+make -j8 -f scripts/selfhost-linux.mk RIVR=build/rivr check
+```
+
+This builds `build/rivr-selfhost` with all backends, tests the runtime,
+rebuilds the compiler with itself, compares the two binaries byte for
+byte and compiles a rivr source file. Omit `check` for just the first
+build. Set `OUT` to change the output path. Keep it separate from the seed.
+For a seed predating `-nostdinc`, pass `STDINC=` on the first invocation.
+The second build always disables default include paths. To produce the
+compiler for the krnl build from an external seed, run
+`make -j8 -f scripts/selfhost-linux.mk RIVR=/path/to/seed OUT=build/rivr`.
 
 ## Repository Layout
 

@@ -209,6 +209,11 @@ bench-deflate:
 	@mkdir -p build/bench
 	BENCH_OPT="$(BENCH_OPT)" tests/bench/deflate.sh
 
+.PHONY: test-krnl-cc
+test test-all: test-krnl-cc
+test-krnl-cc: $(BUILD)/rivr
+	RIVR=$< tests/krnl-tools.sh
+
 .PHONY: test-pgo
 test test-all: test-pgo
 test-pgo: $(BUILD)/rivr
