@@ -1794,7 +1794,7 @@ struct JSRuntime {
   std::vector<std::string> globalNames;
   std::vector<uint8_t> globalConst;    // 0=mutable/unset, 1=top-level const, 2=reassigned
   std::vector<uint8_t> globalFolded;   // 1 if JIT folded globalConst[gid]==1 or hoisted TA gid
-  std::vector<uint8_t> globalMutInFn;  // 1 if any non-global function or dynamic global set/del mutates gid
+  std::vector<uint8_t> globalMutInFn;  // count of non-global StoreGlobal sites (255 = loop/dynamic)
   std::vector<uint8_t> globalJitMut;   // 1 if any JIT-compiled function lowers StoreGlobal for gid
   std::vector<uint8_t> globalWatched;  // 1 if JIT EA/TA guards rely on gid immutability
   std::vector<uint8_t> globalIsConst;
@@ -30147,7 +30147,7 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->globals[gid] = a[2];
   rt->markGlobalConstMut(gid);
   if (gid < rt->globalMutInFn.size())
-    rt->globalMutInFn[gid] = 1;
+    rt->globalMutInFn[gid] = 255;
   if (gid < rt->globalWatched.size() && rt->globalWatched[gid])
     rt->bumpProtoEpochAll();
   return JS_TRUE;
@@ -34975,10 +34975,13 @@ static JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintpt
   if (aux == 1 && !rt->hasGlobalProtoBinding(id))
     rt->throwRefError(id < rt->globalNames.size() ? (rt->globalNames[id] + " is not defined") : "ReferenceError");
   if (id < rt->globalFolded.size() && rt->globalFolded[id]) {
-    rt->markGlobalConstMut(id);
-    if (id < rt->globalMutInFn.size())
-      rt->globalMutInFn[id] = 1;
-  } else if (id < rt->globalConst.size() && rt->globalConst[id] == 1 && rt->globals[id] != JS_UNDEF && rt->globals[id] != JS_TDZ)
+    if (rt->globals[id] != val) {
+      rt->markGlobalConstMut(id);
+      if (id < rt->globalMutInFn.size())
+        rt->globalMutInFn[id] = 255;
+    }
+  } else if (id < rt->globalConst.size() && rt->globalConst[id] == 1 && rt->globals[id] != JS_UNDEF && rt->globals[id] != JS_TDZ &&
+             rt->globals[id] != val)
     rt->markGlobalConstMut(id);
   if (isTag(rt->globals[id], TAG_TYPED) || isTag(val, TAG_TYPED))
     rt->taEpoch++;
@@ -35922,7 +35925,7 @@ static JSVal js_del_global(JSRuntime* rt, uintptr_t gid64) {
   if (gid < rt->globalConst.size())
     rt->markGlobalConstMut(gid);
   if (gid < rt->globalMutInFn.size())
-    rt->globalMutInFn[gid] = 1;
+    rt->globalMutInFn[gid] = 255;
   if (gid < rt->globalWatched.size() && rt->globalWatched[gid])
     rt->bumpProtoEpochAll();
   if (!rt->anyGlobalDeleted) {
@@ -39301,8 +39304,12 @@ struct Compiler {
           rt.markPropMutInFn(bi.imm);
     }
     if (!fc->isGlobal || !fc->loops.empty()) {
-      if (op == BcOp::StoreGlobal && imm < rt.globalMutInFn.size())
-        rt.globalMutInFn[imm] = 1;
+      if (op == BcOp::StoreGlobal && imm < rt.globalMutInFn.size()) {
+        if (!fc->loops.empty())
+          rt.globalMutInFn[imm] = 255;
+        else if (rt.globalMutInFn[imm] < 255)
+          rt.globalMutInFn[imm]++;
+      }
     }
     if (!(fc->isGlobal || fc->proto->isIife) || !fc->loops.empty()) {
       if (op == BcOp::SetProp && imm < fc->proto->propICs.size())
@@ -44416,15 +44423,18 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
           throwRefError(in.imm < globalNames.size() ? (globalNames[in.imm] + " is not defined") : "ReferenceError");
       }
       if (in.imm < globalFolded.size() && globalFolded[in.imm]) {
-        markGlobalConstMut(in.imm);
-        if (in.imm < globalMutInFn.size())
-          globalMutInFn[in.imm] = 1;
-      } else if (in.imm < globalConst.size() && globalConst[in.imm] == 1 && globals[in.imm] != JS_UNDEF && globals[in.imm] != JS_TDZ)
+        if (globals[in.imm] != top()) {
+          markGlobalConstMut(in.imm);
+          if (in.imm < globalMutInFn.size())
+            globalMutInFn[in.imm] = 255;
+        }
+      } else if (in.imm < globalConst.size() && globalConst[in.imm] == 1 && globals[in.imm] != JS_UNDEF && globals[in.imm] != JS_TDZ &&
+                 globals[in.imm] != top())
         markGlobalConstMut(in.imm);
       if (isTag(globals[in.imm], TAG_TYPED) || isTag(top(), TAG_TYPED))
         taEpoch++;
       if (in.imm < globalWatched.size() && globalWatched[in.imm]) {
-        globalMutInFn[in.imm] = 1;
+        globalMutInFn[in.imm] = 255;
         bumpProtoEpochAll();
       }
       globals[in.imm] = top();
@@ -59601,9 +59611,11 @@ struct JitLower {
                            (rt.globalConst[in.imm] == 1 ||
                             (*gSlot != JS_TDZ && *gSlot != JS_UNDEF && (in.imm < rt.builtinGlobalCount || rt.globalConst[in.imm] == 2)));
           // Speculatively fold once-initialized numeric globals (e.g. startup config constants) when
-          // no JIT function writes them and they have not been mutated after folding (globalConst != 3).
-          bool specNumGlobal = !immGlobal && !rt.anyGlobalDeleted && jf->evalSites.empty() &&
-                               in.imm < rt.globalConst.size() && rt.globalConst[in.imm] != 3 &&
+          // not in Tier-1 baseline, written by at most a few non-loop sites, never written by JIT
+          // functions, and never reassigned at runtime (globalConst <= 1).
+          bool specNumGlobal = !immGlobal && !emitTier1Counter && !rt.anyGlobalDeleted && jf->evalSites.empty() &&
+                               in.imm < rt.globalConst.size() && rt.globalConst[in.imm] <= 1 &&
+                               in.imm < rt.globalMutInFn.size() && rt.globalMutInFn[in.imm] <= 3 &&
                                in.imm < rt.globalJitMut.size() && !rt.globalJitMut[in.imm] &&
                                !fnStoresGlobal.count(in.imm) && isNum(*gSlot);
           if (immGlobal || specNumGlobal) {
@@ -67462,8 +67474,10 @@ struct JitLower {
   bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
                         totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
   if (isBaselineTier || tier1FastStart) {
-    opt.tierFast = true;
-    opt.optLevel = 1;
+    bool useTierFast = (totalBlocks <= 1500u && maxFuncBlocks <= 1500u);
+    opt.tierFast = useTierFast;
+    opt.baseline = !useTierFast;
+    opt.optLevel = useTierFast ? 1u : 0u;
     opt.optSize = 0;
     opt.jitFast = false;
     opt.noInline = true;
