@@ -7008,6 +7008,17 @@ void CParser::statement(Vec<Stmt*>& out) {
             fn->ty = types.fn(fn->ret, fn->ty->params);
             curCxxFn->autoRet = false;
           }
+          // [class.copy.elision]: a converting constructor can also move from a
+          // named local. Before C++23, retry as an lvalue if resolution fails.
+          if (cxx && cxxStd >= 2011 && fn->ret->plain()->kind == Type::Struct && !(curCxxFn && curCxxFn->retRef) &&
+              e->ty->plain()->kind == Type::Struct && e->ty->plain() != fn->ret->plain() && !e->ty->vol &&
+              isLval(e) && cxxLocalObj(e)) {
+            CxxParam p;
+            p.ty = fn->ret->plain();
+            e->cXval = true;
+            if (cxxStd < 2023 && !cxxUserConv(e, false, e->cConst, p).conv)
+              e->cXval = false;
+          }
           if (!cxx && fn->ret->kind == Type::Void && e->ty->kind != Type::Void)
             cError(l, "a value returned from a void function");
           if (fn->ret->kind == Type::Void)

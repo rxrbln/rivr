@@ -1952,7 +1952,7 @@ Var* CParser::cxxLocalObj(Expr* e) const {
     return e->var;
   if (e->k == EK::Deref && e->a->k == EK::Name && e->a->var && e->a->var->param && curCxxFn)
     for (const CxxParam& cp : curCxxFn->params)
-      if (cp.name == e->a->var->name && !cp.isRef)
+      if (cp.name == e->a->var->name && !cp.isRef && cp.ty->plain() == e->ty->plain())
         return e->a->var;
   return nullptr;
 }

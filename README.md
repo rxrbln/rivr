@@ -763,6 +763,10 @@ function, block and instruction. An analysis kept with the function
 Use `--dump-mir` to inspect the input
 to register allocation.
 
+In C++ a return statement can move a named local or by-value parameter into
+a different class through a converting constructor. Through C++20 the compiler
+can retry overload resolution with an lvalue if the move fails.
+
 ELF objects support `__attribute__((weak))` on C and C++ functions: an absent
 one has a null address, and another object's strong definition replaces a weak
 one, so the compiler assumes nothing about its body (`Func::replaceable`; among
