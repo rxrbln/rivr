@@ -8124,6 +8124,22 @@ struct JSRuntime {
     auto pit = it->second.find(pid);
     return pit == it->second.end() ? true : pit->second.enumerable;
   }
+  // Whether the key is the place of a unit in a String object, which cannot change
+  [[gnu::noinline]] bool isBoxedUnit(const JSObject* o, u32 pid) {
+    const JSVal v = static_cast<const JSPrimBox*>(o->nativeData)->val;
+    if (!isTag(v, TAG_STR) || pid >= propNames.size() || propIsSym[pid])
+      return false;
+    const std::string_view k = propNames[pid];
+    if (k.empty() || k.size() > 10 || (k[0] == '0' && k.size() > 1))
+      return false;
+    uint64_t i = 0;
+    for (char c : k) {
+      if (c < '0' || c > '9')
+        return false;
+      i = i * 10 + (uint64_t)(c - '0');
+    }
+    return i < strU16Len(asPtr<JSString>(v));
+  }
   bool isPropWritable(JSObject* o, u32 pid) {
     if (o->flags & OBJ_FROZEN)
       return false;
@@ -9237,6 +9253,8 @@ struct JSRuntime {
         }
       }
     }
+    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX && isBoxedUnit(o, pid))
+      return false;
     if (o->flags & OBJ_PROXY) {
       if (isTag(globalThisVal, TAG_OBJ) && o == asPtr<JSObject>(globalThisVal) &&
           (receiver == 0 || receiver == globalThisVal) && trySetGlobalThisFast(pid, val))
@@ -22720,6 +22738,13 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       }
       rt->gcTop = gf.prev;
     }
+  }
+  if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX && rt->isBoxedUnit(o, pid)) {
+    const bool same = !isAccDesc && !(hasConf && dC) && !(hasEnum && !dE) && !(hasW && dW) &&
+                      (!hasVal || sameValEq(rt, dVal, rt->getObjProp(o, pid)));
+    if (!same && throwOnFail)
+      rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
+    return same;
   }
   bool curIsAcc = rt->objHasOwnAcc(o, pid);
   bool curIsData = !curIsAcc && rt->objHasOwn(o, pid);
@@ -77892,6 +77917,12 @@ static const char* const kClassProtoScript = R"JS(
   T(() => Object.assign({}, A).prototype, 'undefined'); T(() => JSON.stringify(Object.getOwnPropertyNames(A).filter(k => k === 'prototype')), '["prototype"]');
   T(() => { let r = 0; for (let i = 0; i < 300; i++) { class K { static x = i; } r += Object.keys(K).length; } return r; }, '300');
 )JS";
+// the characters of a String object cannot be written
+static const char* const kStringObjectScript = R"JS(
+  var bad = '';
+  (function () { 'use strict'; const w = new String('abc'), no = f => { try { f(); return 0; } catch (e) { return e.name === 'TypeError'; } };
+    if (!no(() => { w[0] = 'x'; }) || !no(() => Object.defineProperty(w, 0, { value: 'q' })) || Reflect.set(w, 1, 'z') || String([w[0], w[1]]) !== 'a,b' || Object.keys(w).join() !== '0,1,2' || (w[5] = 1, w[5]) !== 1) bad += 'String object;'; })();
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82067,7 +82098,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
