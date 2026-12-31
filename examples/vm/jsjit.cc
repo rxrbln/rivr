@@ -1129,6 +1129,11 @@ struct JSProto {
   std::vector<PropIC> propICs;
   std::vector<ElemIC> elemICs;
   std::vector<CallIC> callICs;
+  struct CalleeText {
+    u32 off = 0, end = 0;
+  };
+  std::vector<CalleeText> callees;           // by call IC: where the expression of the callee is in sourceBuf, or in calleeBuf
+  std::unique_ptr<std::string> calleeBuf;  // of code without sourceBuf
   std::vector<ForLoopHint> loops;
   std::vector<SwitchTable> switches;
   std::vector<EvalSite> evalSites;
@@ -1157,6 +1162,7 @@ struct JSProto {
     propICs.shrink_to_fit();
     elemICs.shrink_to_fit();
     callICs.shrink_to_fit();
+    callees.shrink_to_fit();
     loops.shrink_to_fit();
     switches.shrink_to_fit();
     evalSites.shrink_to_fit();
@@ -1174,6 +1180,8 @@ struct JSProto {
     propICs.clear();
     elemICs.clear();
     callICs.clear();
+    callees.clear();
+    calleeBuf.reset();
     loops.clear();
     switches.clear();
     evalSites.clear();
@@ -9616,8 +9624,47 @@ struct JSRuntime {
       throwTypeError("Cannot assign to read only property '" + (pid < propNames.size() ? propNames[pid] : std::string()) + "'");
   }
 
-  [[gnu::noinline, gnu::cold]] void throwNullishProp(JSVal v) {
-    throwTypeError(v == JS_NULL ? "Cannot read properties of null" : "Cannot read properties of undefined");
+  std::string propKeyText(u32 pid) const {
+    if (pid >= propNames.size())
+      return {};
+    if (!propIsSym[pid])
+      return propNames[pid];
+    for (const auto& sy : symbols)
+      if (sy.propId == pid)
+        return "Symbol(" + sy.desc + ")";
+    return "Symbol()";
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwNullishKey(JSVal v, const std::string* key, bool set) {
+    std::string msg = std::string(set ? "Cannot set" : "Cannot read") + " properties of " + (v == JS_NULL ? "null" : "undefined");
+    if (key)
+      msg += (set ? " (setting '" : " (reading '") + *key + "')";
+    throwTypeError(msg);
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwNullishProp(JSVal v, u32 pid, bool set = false) {
+    const std::string key = propKeyText(pid);
+    throwNullishKey(v, &key, set);
+  }
+  // The key of an object is not computed, that would run code
+  [[noreturn, gnu::noinline, gnu::cold]] void throwNullishElem(JSVal v, JSVal key, bool set = false) {
+    const std::string text = isObjectLike(key) ? std::string() : toString(key);
+    throwNullishKey(v, isObjectLike(key) ? nullptr : &text, set);
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwNotIterable(JSVal v) {
+    std::string what = isNullish(v) ? toString(v) : std::string(strView(asPtr<JSString>(evalTypeof(v))));
+    if (isTag(v, TAG_STR))
+      what += " \"" + toString(v) + "\"";
+    else if (!isNullish(v) && !isObjectLike(v))
+      what += " " + toString(v);
+    throwTypeError(what + " is not iterable (cannot read property Symbol(Symbol.iterator))");
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwTdz(u32 name) {
+    throwRefError(name ? "Cannot access '" + propNames[name - 1] + "' before initialization" : "Cannot access variable before initialization");
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwNotCallable(JSVal v, bool isNew, const CallIC* site = nullptr);
+  // Before a call that would fail, while the place is known
+  void checkCallee(JSVal v, bool isNew, const CallIC* site) {
+    if (__builtin_expect(!isTag(v, TAG_FUNC), 0) && !(isTag(v, TAG_OBJ) && (v == fromPtr(TAG_OBJ, fnProto) || (asPtr<JSObject>(v)->flags & OBJ_PROXY))))
+      throwNotCallable(v, isNew, site);
   }
 
   bool isCanonicalNumericIndex(std::string_view sv, double& outD) {
@@ -9699,7 +9746,7 @@ struct JSRuntime {
       return ok ? JS_TRUE : JS_FALSE;
     };
     if (isNullish(objVal))
-      throwNullishProp(objVal);
+      throwTypeError("Cannot convert undefined or null to object");
     if (isTag(objVal, TAG_STR)) {
       if (pid == propLength)
         return finish(false);
@@ -10025,7 +10072,7 @@ struct JSRuntime {
         throwTypeError("Cannot assign to read only property");
     };
     if (isNullish(objVal))
-      throwNullishProp(objVal);
+      throwNullishElem(objVal, idxVal, true);
     if (isTag(objVal, TAG_TYPED)) {
       JSTypedArray* t = asPtr<JSTypedArray>(objVal);
       double dn = 0.0;
@@ -10374,7 +10421,7 @@ struct JSRuntime {
 
   JSVal delElem(JSVal objVal, JSVal idxVal, bool strict = false) {
     if (isNullish(objVal))
-      throwNullishProp(objVal);
+      throwTypeError("Cannot convert undefined or null to object");
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
       if (a->flags & (ARR_FROZEN | ARR_SEALED)) {
@@ -24849,7 +24896,7 @@ static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 JSVal JSRuntime::getIterator(JSVal iterable) {
   if (isNullish(iterable))
-    throwTypeError("Value is not iterable");
+    throwNotIterable(iterable);
   if (isTag(iterable, TAG_OBJ) && asNative<JSGenObj, NK_GEN>(asPtr<JSObject>(iterable))) {
     JSVal fn = getObjProp(asPtr<JSObject>(iterable), propSymIterator);
     if (isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->native == natSelfIter)
@@ -24857,7 +24904,7 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
   }
   JSVal fn = getProp(iterable, propSymIterator);
   if (!isTag(fn, TAG_FUNC))
-    throwTypeError("Value is not iterable");
+    throwNotIterable(iterable);
   JSNativeFn nat = asPtr<JSClosure>(fn)->native;
   if (((isTag(iterable, TAG_ARR) || isTag(iterable, TAG_TYPED)) && nat == natArrIter) ||
       (isTag(iterable, TAG_STR) && (nat == natStrIter || nat == natArrIter)))
@@ -24881,14 +24928,14 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt-
 [[gnu::noinline, gnu::cold]] std::vector<JSVal> JSRuntime::iterableToVec(JSVal iterable) {
   std::vector<JSVal> out;
   if (isNullish(iterable))
-    throwTypeError("Value is not iterable");
+    throwNotIterable(iterable);
   JSVal roots[5] = {iterable, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
   GcFrame gf{gcTop, roots, 5};
   gcTop = &gf;
   JSVal fn = getProp(roots[0], propSymIterator);
   if (!isTag(fn, TAG_FUNC)) {
     gcTop = gf.prev;
-    throwTypeError("Value is not iterable");
+    throwNotIterable(roots[0]);
   }
   JSNativeFn nat = asPtr<JSClosure>(fn)->native;
   if (nat == natArrIter || nat == natStrIter) {
@@ -25061,7 +25108,7 @@ static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings)
   if (allowStrings && isTag(obj, TAG_STR))
     return rt->makeArrayIter(obj);
   if (!isObjectLike(obj))
-    rt->throwTypeError("Value is not iterable");
+    rt->throwNotIterable(obj);
   JSVal symFn = rt->getProp(obj, rt->propSymIterator);
   if (isTag(symFn, TAG_FUNC))
     return rt->call(symFn, obj, nullptr, 0);
@@ -25070,7 +25117,7 @@ static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings)
     if (isTag(nf, TAG_FUNC))
       return obj;
   }
-  rt->throwTypeError("Value is not iterable");
+  rt->throwNotIterable(obj);
 }
 static bool inheritsIterProto(JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_OBJ))
@@ -33298,7 +33345,7 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
     }
   }
   if (isNullish(o))
-    rt->throwNullishProp(o);
+    rt->throwNullishProp(o, ic->propId);
   JSVal r = rt->getProp(o, ic->propId, ic);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
@@ -33356,7 +33403,7 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
     return v;
   }
   if (isNullish(o))
-    rt->throwNullishProp(o);
+    rt->throwNullishProp(o, ic->propId, true);
   rt->setProp(o, ic->propId, v, ic, false);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
@@ -33415,7 +33462,7 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
     return v;
   }
   if (isNullish(o))
-    rt->throwNullishProp(o);
+    rt->throwNullishProp(o, ic->propId, true);
   rt->setProp(o, ic->propId, v, ic, true);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
@@ -33424,7 +33471,7 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
 static JSVal js_delprop(JSRuntime* rt, JSVal o, uintptr_t pid, uintptr_t strict) { return rt->delProp(o, (u32)pid, strict != 0); }
 static JSVal js_getelem(JSRuntime* rt, JSVal o, JSVal i, ElemIC* ic) {
   if (isNullish(o))
-    rt->throwNullishProp(o);
+    rt->throwNullishElem(o, i);
   JSVal r = rt->getElem(o, i, ic);
   // Compiled code that expects numbers leaves with such a value, the next one shall not
   if (r >= (JSVal)TAG_OBJ)
@@ -33439,8 +33486,8 @@ static JSVal js_setelem_strict(JSRuntime* rt, JSVal o, JSVal i, JSVal v, ElemIC*
   rt->setElem(o, i, v, ic, true);
   return v;
 }
-static JSVal js_throw_tdz(JSRuntime* rt) {
-  rt->throwRefError("Cannot access variable before initialization");
+static JSVal js_throw_tdz(JSRuntime* rt, uintptr_t name) {
+  rt->throwTdz((u32)name);
 }
 static JSVal js_check_deadline(JSRuntime* rt) {
   rt->checkExecDeadlineSlow();
@@ -34801,6 +34848,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
     }
   }
 slow:
+  rt->checkCallee(callee, false, ic);
   rt->recCall(ic, callee);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
@@ -34858,12 +34906,14 @@ static uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
 }
 static JSVal js_call_apply_args_jit(JSRuntime* rt, JSVal* info, JSClosure* curCl,
                                     const JSVal* origArgs, uintptr_t origArgc, CallIC* ic) {
+  rt->checkCallee(info[0], false, ic);
   rt->recCall(ic, info[0]);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
   return js_call_apply_args(rt, info[0], info[1], info[2], curCl, origArgs, origArgc);
 }
 static JSVal js_construct(JSRuntime* rt, JSVal ctor, uintptr_t argc, JSVal* args, CallIC* ic) {
+  rt->checkCallee(ctor, true, ic);
   rt->recCall(ic, ctor);
   if (__builtin_expect(ic && (ic->icFlags & 2u), 0))
     rt->noteIcStaleHit(ic->owner);
@@ -34919,7 +34969,8 @@ static JSVal js_call_super_spread(JSRuntime* rt, JSClosure* cl, JSVal thisVal, J
   rt->gcTop = gf.prev;
   return r;
 }
-static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal, JSVal argArr) {
+static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal, JSVal argArr, CallIC* ic) {
+  rt->checkCallee(callee, mode == 2, ic);
   if (!isTag(argArr, TAG_ARR))
     return JS_UNDEF;
   JSVal roots[3] = {callee, thisVal, argArr};
@@ -35455,10 +35506,10 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
 }
 [[gnu::noinline, gnu::cold]] static JSVal js_iter_start(JSRuntime* rt, JSVal v) {
   if (isNullish(v))
-    rt->throwTypeError("Value is not iterable");
+    rt->throwNotIterable(v);
   JSVal fn = rt->getProp(v, rt->propSymIterator);
   if (!isTag(fn, TAG_FUNC))
-    rt->throwTypeError("Value is not iterable");
+    rt->throwNotIterable(v);
   JSNativeFn nat = asPtr<JSClosure>(fn)->native;
   if (nat == natArrIter) {
     if (isTag(v, TAG_ARR) || isTag(v, TAG_TYPED))
@@ -36628,7 +36679,7 @@ struct Ast {
   bool isAsync = false, isGen = false;
   u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
   int op = 0;
-  u32 startLine = 1, startCol = 1;
+  u32 startLine = 1, startCol = 1;  // of a call: offsets of start and end of the callee
   double num = 0.0;
   std::string str;
   Ast *a = nullptr, *b = nullptr, *c = nullptr, *d = nullptr;
@@ -36645,6 +36696,77 @@ struct Ast {
   const std::vector<ImportSpec>& imports() const { return ext ? ext->imports : kEmptyAstImports; }
   const LazyBody* lazy() const { return ext ? ext->lazy.get() : nullptr; }
 };
+
+// Shows what is called in an error message, in the form of V8
+static void appendCalleeText(const Ast* e, std::string& out, int depth = 0) {
+  static constexpr const char* kOther = "(intermediate value)";
+  if (!e || depth > 16) {
+    out += kOther;
+    return;
+  }
+  auto sub = [&](const Ast* a) { appendCalleeText(a, out, depth + 1); };
+  switch (e->kind) {
+  case AstKind::Ident: out += e->str; return;
+  case AstKind::This: out += "this"; return;
+  case AstKind::Null: out += "null"; return;
+  case AstKind::Undef: out += "undefined"; return;
+  case AstKind::Bool: out += e->flag ? "true" : "false"; return;
+  case AstKind::Num: out += JSRuntime::jsNumToStr(e->num); return;
+  case AstKind::Str:
+    out += '"';
+    if (size_t n = 80; e->str.size() > n) {
+      while (((unsigned char)e->str[n] & 0xc0) == 0x80)
+        n--;
+      out.append(e->str, 0, n) += "...";
+    } else {
+      out += e->str;
+    }
+    out += '"';
+    return;
+  case AstKind::Member:
+    sub(e->a);
+    (out += e->flag ? "?." : ".") += e->str;
+    return;
+  case AstKind::Index:
+    sub(e->a);
+    if (e->b && e->b->kind == AstKind::Str) {
+      (out += e->flag ? "?." : ".") += e->b->str;
+      return;
+    }
+    out += e->flag ? "?.[" : "[";
+    sub(e->b);
+    out += ']';
+    return;
+  case AstKind::Call:
+    sub(e->a);
+    out += "(...)";
+    return;
+  case AstKind::Seq:
+    out += '(';
+    for (size_t i = 0; i < e->list.size() && i < 16; i++) {
+      if (i)
+        out += " , ";
+      sub(e->list[i]);
+    }
+    out += ')';
+    return;
+  case AstKind::Binary:
+  case AstKind::Logical: {
+    const char one[2] = {(char)e->op, 0};
+    const char* op = e->op == T_OROR ? "||" : e->op == T_ANDAND ? "&&" : e->op == T_NULLISH ? "??" : e->op > ' ' && e->op < 127 ? one : nullptr;
+    if (!op)
+      break;
+    out += '(';
+    sub(e->a);
+    ((out += ' ') += op) += ' ';
+    sub(e->b);
+    out += ')';
+    return;
+  }
+  default: break;
+  }
+  out += kOther;
+}
 
 struct Parser {
   Lexer lex;
@@ -38046,15 +38168,7 @@ struct Parser {
     return tt;
   }
 
-  Ast* parseNew() {
-    DepthScope ds(this);
-    expect(T_NEW);
-    if (match('.')) {
-      if (!(lex.kind == T_ID && lex.text == "target"))
-        err("expected 'target' after 'new.'");
-      lex.next();
-      return mk(AstKind::NewTarget);
-    }
+  Ast* parseNewCallee() {
     Ast* callee = (lex.kind == T_NEW) ? parseNew() : parsePrimary();
     while (lex.kind == '.' || lex.kind == '[' || lex.kind == T_TPL_FULL || lex.kind == T_TPL_HEAD) {
       if (match('.')) {
@@ -38078,16 +38192,32 @@ struct Parser {
         callee = parseTaggedTemplate(callee);
       }
     }
+    return callee;
+  }
+  Ast* parseNew() {
+    DepthScope ds(this);
+    expect(T_NEW);
+    const size_t start = lex.tokStart;
+    if (match('.')) {
+      if (!(lex.kind == T_ID && lex.text == "target"))
+        err("expected 'target' after 'new.'");
+      lex.next();
+      return mk(AstKind::NewTarget);
+    }
+    Ast* callee = parseNewCallee();
     Ast* n = mk(AstKind::New);
     n->a = callee;
+    n->startLine = (u32)start;
+    n->startCol = (u32)lex.prevEnd;
     if (lex.kind == '(')
       parseArgList(n->list);
     return n;
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parsePostfix() {
+    const size_t start = lex.tokStart;
     Ast* e = (lex.kind == T_NEW) ? parseNew() : parsePrimary();
-    for (;;)
+    for (size_t end; end = lex.prevEnd, true;)
       if (match(T_QDOT)) {
         if (e->kind == AstKind::Super)
           err("Invalid optional chain from super property");
@@ -38102,6 +38232,8 @@ struct Parser {
           Ast* c = mk(AstKind::Call);
           c->flag = true;
           c->a = e;
+          c->startLine = (u32)start;
+          c->startCol = (u32)end;
           parseArgList(c->list);
           e = c;
         } else if (lex.kind == T_PRIV_ID) {
@@ -38139,6 +38271,8 @@ struct Parser {
       } else if (lex.kind == '(') {
         Ast* c = mk(AstKind::Call);
         c->a = e;
+        c->startLine = (u32)start;
+        c->startCol = (u32)end;
         parseArgList(c->list);
         e = c;
       } else if (lex.kind == T_TPL_FULL || lex.kind == T_TPL_HEAD) {
@@ -38639,11 +38773,24 @@ struct Compiler {
     fc->proto->elemICs.push_back(ElemIC{IC_UNINIT});
     return idx;
   }
-  u32 addCallIC() {
-    u32 idx = (u32)fc->proto->callICs.size();
+  u32 addCallIC(const Ast* call = nullptr) {
+    JSProto* p = fc->proto;
+    u32 idx = (u32)p->callICs.size();
     CallIC ic;
-    ic.owner = fc->proto;
-    fc->proto->callICs.push_back(ic);
+    ic.owner = p;
+    p->callICs.push_back(ic);
+    if (call && call->startLine < call->startCol) {
+      p->callees.resize(idx + 1);
+      if (p->sourceBuf) {
+        p->callees[idx] = {call->startLine, call->startCol};
+      } else {
+        if (!p->calleeBuf)
+          p->calleeBuf = std::make_unique<std::string>();
+        u32 off = (u32)p->calleeBuf->size();
+        appendCalleeText(call->a, *p->calleeBuf);
+        p->callees[idx] = {off, (u32)p->calleeBuf->size()};
+      }
+    }
     return idx;
   }
   u32 allocLocal(const std::string& name = "", bool captured = false, bool isConst = false, bool isLex = false, bool initDone = true) {
@@ -38912,7 +39059,9 @@ struct Compiler {
   struct VarRef {
     VarKind kind;
     u32 idx;
+    u32 tdzName = 0;  // property id + 1 if it may be read before its declaration
   };
+  u32 tdzNameOf(const std::string& name, bool mayTdz) { return mayTdz && !name.empty() && name[0] != '<' ? rt.internProp(name) + 1 : 0; }
 
   int findLocalIn(FnCtx* ctx, const std::string& name) {
     for (int i = (int)ctx->scopes.size() - 1; i >= 0; i--)
@@ -38993,10 +39142,11 @@ struct Compiler {
       rt.markHasBigInt();
     int loc = findLocalIn(fc, name);
     if (loc >= 0)
-      return {fc->localCaptured[(size_t)loc] ? VarKind::Cell : VarKind::Local, (u32)loc};
+      return {fc->localCaptured[(size_t)loc] ? VarKind::Cell : VarKind::Local, (u32)loc,
+              tdzNameOf(name, (size_t)loc < fc->localInitDone.size() && !fc->localInitDone[(size_t)loc])};
     if (!fc->isGlobal)
       if (int uv = resolveUpvalIn(fc, name); uv >= 0)
-        return {VarKind::Upval, (u32)uv};
+        return {VarKind::Upval, (u32)uv, tdzNameOf(name, (size_t)uv < fc->upvalMayTdz.size() && fc->upvalMayTdz[(size_t)uv])};
     return {VarKind::Global, rt.internGlobal(name)};
   }
 
@@ -39004,15 +39154,15 @@ struct Compiler {
     if (r.kind == VarKind::Local) {
       emit(BcOp::LoadLocal, r.idx);
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
-        emit(BcOp::CheckTdz);
+        emit(BcOp::CheckTdz, r.tdzName);
     } else if (r.kind == VarKind::Cell) {
       emit(BcOp::LoadCell, r.idx);
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
-        emit(BcOp::CheckTdz);
+        emit(BcOp::CheckTdz, r.tdzName);
     } else if (r.kind == VarKind::Upval) {
       emit(BcOp::LoadUpval, r.idx);
       if (r.idx < fc->upvalMayTdz.size() && fc->upvalMayTdz[r.idx])
-        emit(BcOp::CheckTdz);
+        emit(BcOp::CheckTdz, r.tdzName);
     } else {
       emit(BcOp::LoadGlobal, r.idx);
     }
@@ -39048,7 +39198,7 @@ struct Compiler {
     if (r.kind == VarKind::Local || r.kind == VarKind::Cell) {
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx]) {
         emit(r.kind == VarKind::Cell ? BcOp::LoadCell : BcOp::LoadLocal, r.idx);
-        emit(BcOp::CheckTdz);
+        emit(BcOp::CheckTdz, r.tdzName);
         emit(BcOp::Pop);
       }
       if (r.idx < fc->localIsConst.size() && fc->localIsConst[r.idx]) {
@@ -39061,7 +39211,7 @@ struct Compiler {
     } else if (r.kind == VarKind::Upval) {
       if (r.idx < fc->upvalMayTdz.size() && fc->upvalMayTdz[r.idx]) {
         emit(BcOp::LoadUpval, r.idx);
-        emit(BcOp::CheckTdz);
+        emit(BcOp::CheckTdz, r.tdzName);
         emit(BcOp::Pop);
       }
       if (r.idx < fc->upvalIsConst.size() && fc->upvalIsConst[r.idx]) {
@@ -42478,11 +42628,11 @@ struct Compiler {
         if (sp) {
           emit(BcOp::Swap);
           compileSpreadArray(e->list);
-          emit(BcOp::CallSpread, 1);
+          emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
             compileExpr(a);
-          emit(BcOp::CallMethod, addCallIC(), (u32)e->list.size());
+          emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
         }
         return;
       }
@@ -42507,11 +42657,11 @@ struct Compiler {
         if (sp) {
           emit(BcOp::Swap);
           compileSpreadArray(e->list);
-          emit(BcOp::CallSpread, 1);
+          emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
             compileExpr(a);
-          emit(BcOp::CallMethod, addCallIC(), (u32)e->list.size());
+          emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
         }
         return;
       }
@@ -42524,11 +42674,11 @@ struct Compiler {
       if (sp) {
         emitVal(JS_UNDEF);
         compileSpreadArray(e->list);
-        emit(BcOp::CallSpread, 0);
+        emit(BcOp::CallSpread, 0, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
           compileExpr(a);
-        emit(BcOp::CallVal, addCallIC(), (u32)e->list.size());
+        emit(BcOp::CallVal, addCallIC(e), (u32)e->list.size());
       }
       return;
     }
@@ -43403,11 +43553,11 @@ struct Compiler {
       if (hasSpread(e->list)) {
         emitVal(JS_UNDEF);
         compileSpreadArray(e->list);
-        emit(BcOp::CallSpread, 2);
+        emit(BcOp::CallSpread, 2, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
           compileExpr(a);
-        emit(BcOp::Construct, addCallIC(), (u32)e->list.size());
+        emit(BcOp::Construct, addCallIC(e), (u32)e->list.size());
       }
       return;
     }
@@ -43503,11 +43653,11 @@ struct Compiler {
         if (sp) {
           emit(BcOp::Swap);
           compileSpreadArray(e->list);
-          emit(BcOp::CallSpread, 1);
+          emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
             compileExpr(a);
-          emit(BcOp::CallMethod, addCallIC(), (u32)e->list.size());
+          emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
         }
         return;
       }
@@ -43525,11 +43675,11 @@ struct Compiler {
         if (sp) {
           emit(BcOp::Swap);
           compileSpreadArray(e->list);
-          emit(BcOp::CallSpread, 1);
+          emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
             compileExpr(a);
-          emit(BcOp::CallMethod, addCallIC(), (u32)e->list.size());
+          emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
         }
         return;
       }
@@ -43602,14 +43752,14 @@ struct Compiler {
             emit(BcOp::GetProp, addPropIC(pid));
             for (const Ast* a : e->list)
               compileExpr(a);
-            emit(BcOp::CallMethod, addCallIC(), (u32)e->list.size());
+            emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
             doneJmps.push_back(emit(BcOp::Jmp));
             patch(jMiss, curPc());
           }
           emitLoadVar(resolveVar(e->a->str));
           for (const Ast* a : e->list)
             compileExpr(a);
-          emit(BcOp::CallVal, addCallIC(), (u32)e->list.size());
+          emit(BcOp::CallVal, addCallIC(e), (u32)e->list.size());
           u32 endP = curPc();
           for (u32 j : doneJmps)
             patch(j, endP);
@@ -43624,11 +43774,11 @@ struct Compiler {
       if (sp) {
         emitVal(JS_UNDEF);
         compileSpreadArray(e->list);
-        emit(BcOp::CallSpread, 0);
+        emit(BcOp::CallSpread, 0, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
           compileExpr(a);
-        emit(BcOp::CallVal, addCallIC(), (u32)e->list.size());
+        emit(BcOp::CallVal, addCallIC(e), (u32)e->list.size());
       }
       return;
     }
@@ -43864,7 +44014,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       push(js_call_super_spread(this, cl, tv, argArr, curNT));
     } else {
       JSVal argArr = pop(), tv = pop(), callee = pop();
-      push(js_call_spread(this, in.imm, callee, tv, argArr));
+      push(js_call_spread(this, in.imm, callee, tv, argArr, &proto->callICs[in.aux]));
     }
     break;
   }
@@ -43922,7 +44072,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   case BcOp::WithHas: top() = js_with_has(this, top(), in.imm); break;
   case BcOp::CheckTdz:
     if (top() == JS_TDZ)
-      throwRefError("Cannot access variable before initialization");
+      throwTdz(in.imm);
     break;
   case BcOp::ThrowConst:
     if (in.imm == 1)
@@ -44299,7 +44449,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
         }
       }
       if (isNullish(o))
-        throwNullishProp(o);
+        throwNullishProp(o, ic.propId);
       top() = getProp(o, ic.propId, &ic);
       break;
     }
@@ -44325,7 +44475,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
         }
       }
       if (isNullish(o))
-        throwNullishProp(o);
+        throwNullishProp(o, ic.propId, true);
       setProp(o, ic.propId, v, &ic, proto->isStrict);
       pop();
       top() = v;
@@ -44375,7 +44525,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
         }
       }
       if (isNullish(o))
-        throwNullishProp(o);
+        throwNullishElem(o, idx);
       JSVal r = getElem(o, idx, &eic);
       pop();
       top() = r;
@@ -44392,6 +44542,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
     case BcOp::CallVal: {
       u32 n = in.aux;
       JSVal callee = peek(n + 1);
+      checkCallee(callee, false, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], callee);
       push(withArgs(n, 1, [&](JSVal* p) { return call(callee, JS_UNDEF, p, n); }));
       break;
@@ -44399,6 +44550,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
     case BcOp::CallMethod: {
       u32 n = in.aux;
       JSVal tv = peek(n + 2), callee = peek(n + 1);
+      checkCallee(callee, false, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], callee);
       if (n == 2 && proto->elideArgsLocal != UINT32_MAX && pc >= 2 &&
           code[pc - 2].op == BcOp::LoadLocal && code[pc - 2].imm == proto->elideArgsLocal) {
@@ -44413,6 +44565,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
     case BcOp::Construct: {
       u32 n = in.aux;
       JSVal ctor = peek(n + 1);
+      checkCallee(ctor, true, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], ctor);
       push(withArgs(n, 1, [&](JSVal* p) { return construct(ctor, p, n); }));
       break;
@@ -45490,12 +45643,12 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
   if (callee == fromPtr(TAG_OBJ, fnProto))
     return JS_UNDEF;
   if (!isTag(callee, TAG_FUNC))
-    throwTypeError("Value is not a function");
+    throwNotCallable(callee, false);
   JSClosure* cl = asPtr<JSClosure>(callee);
   if (cl->flags & CL_NEW_ONLY)
-    throwTypeError("Constructor requires 'new'");
+    throwTypeError("Constructor " + toString(getProp(callee, propName)) + " requires 'new'");
   if (cl->proto && cl->proto->isCtor)
-    throwTypeError("Class constructor cannot be invoked without 'new'");
+    throwTypeError("Class constructor " + std::string(cl->proto->jsName()) + " cannot be invoked without 'new'");
   if (cl->native) {
     ++callDepth;
     JSClosure* prev = curNativeCl;
@@ -45557,6 +45710,31 @@ JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
   gcTop = gf.prev;
   return r;
 }
+void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
+  std::string text;
+  const JSProto* p = site ? site->owner : nullptr;
+  const size_t idx = p ? (size_t)(site - p->callICs.data()) : 0;
+  if (p && idx < p->callees.size() && p->callees[idx].off < p->callees[idx].end) {
+    const auto [off, end] = p->callees[idx];
+    if (p->calleeBuf) {
+      text = p->calleeBuf->substr(off, end - off);
+    } else if (p->sourceBuf && end <= p->sourceBuf->size()) {
+      ErrFrame ef;
+      pushErrFrame(ef);
+      if (setjmp(ef.env) == 0) {
+        Parser parser(std::string_view(*p->sourceBuf).substr(off, end - off), this);
+        parser.inAsync = p->isAsync;
+        parser.inGen = p->isGen;
+        const Ast* callee = isNew ? parser.parseNewCallee() : parser.parsePostfix();
+        appendCalleeText(callee, text);
+      }
+      errTop = ef.prev;
+    }
+  }
+  if (text.empty())
+    text = isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>" : toString(v);
+  throwTypeError(text + (isNew ? " is not a constructor" : " is not a function"));
+}
 
 JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget) {
   checkStack();
@@ -45570,7 +45748,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     return r;
   }
   if (!isTag(ctorVal, TAG_FUNC))
-    throwTypeError("Value is not a constructor");
+    throwNotCallable(ctorVal, true);
   JSClosure* cl = asPtr<JSClosure>(ctorVal);
   if (cl->proto && (cl->proto->isArrow || cl->proto->isMethod || cl->proto->isGen || cl->proto->isAsync))
     throwTypeError("Function is not a constructor");
@@ -46627,7 +46805,7 @@ struct JitLower {
         {"js_construct", (void*)&js_construct, kValTy, 5, {IT_W, kValTy, IT_W, IT_W, IT_W}},
         {"js_call_super", (void*)&js_call_super, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, kValTy}},
         {"js_call_super_spread", (void*)&js_call_super_spread, kValTy, 5, {IT_W, IT_W, kValTy, kValTy, kValTy}},
-        {"js_call_spread", (void*)&js_call_spread, kValTy, 5, {IT_W, IT_W, kValTy, kValTy, kValTy}},
+        {"js_call_spread", (void*)&js_call_spread, kValTy, 6, {IT_W, IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_collect_rest", (void*)&js_collect_rest, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
         {"js_arr_push", (void*)&js_arr_push, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_pack_i32_arr", (void*)&js_pack_i32_arr, IT_VOID, 2, {IT_W, IT_W}},
@@ -46662,7 +46840,7 @@ struct JitLower {
         {"js_tostr", (void*)&js_tostr, kValTy, 2, {IT_W, kValTy}},
         {"js_concat", (void*)&js_concat, kValTy, 3, {IT_W, IT_W, IT_W}},
         {"js_throw", (void*)&js_throw, kValTy, 2, {IT_W, kValTy}},
-        {"js_throw_tdz", (void*)&js_throw_tdz, kValTy, 1, {IT_W}},
+        {"js_throw_tdz", (void*)&js_throw_tdz, kValTy, 2, {IT_W, IT_W}},
         {"js_throw_const", (void*)&js_throw_const, kValTy, 2, {IT_W, IT_W}},
         {"js_store_global_tdz", (void*)&js_store_global_tdz, kValTy, 4, {IT_W, IT_W, kValTy, IT_W}},
         {"js_coerce_sloppy_this", (void*)&js_coerce_sloppy_this, kValTy, 2, {IT_W, kValTy}},
@@ -68798,7 +68976,7 @@ struct JitLower {
             break;
           Block *bErr = f->newBlock(nullptr), *bOk = f->newBlock(nullptr);
           condBr(f, cur, binC(f, cur, Op::Eq, asBoxed(cur, vst.back()), (i64)JS_TDZ), bErr, bOk, 1);
-          callH(f, bErr, getH(H_THROW_TDZ), {rtA});
+          callH(f, bErr, getH(H_THROW_TDZ), {rtA, kW(f, bErr, in.imm)});
           br(f, bErr, bOk);
           cur = bOk;
           break;
@@ -72501,7 +72679,7 @@ struct JitLower {
             Inst* callee = asBoxed(cur, vst.back());
             vst.pop_back();
             flushRoots(cur, vst.size());
-            vst.push_back({callH(f, cur, getH(H_CALLSPR), {rtA, kW(f, cur, in.imm), callee, tv, argArr}), VK_ANY});
+            vst.push_back({callH(f, cur, getH(H_CALLSPR), {rtA, kW(f, cur, in.imm), callee, tv, argArr, kW(f, cur, (i64)(uintptr_t)&jf->callICs[in.aux])}), VK_ANY});
           }
           refreshHoistedArrs(cur);
           break;
@@ -77247,6 +77425,34 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// Messages of errors name what is missing, in the words of V8
+static const char* const kErrorNameScript = R"JS(
+  var bad = '', un, nu = null, ob = { b: { c: 1 }, o: {} }, arr = [1], key = 'k', fn = () => ({}), top1, msgTop = '';
+  try { ob.top.x(); } catch (e) { msgTop = e.message; }
+  if (msgTop !== "Cannot read properties of undefined (reading 'x')") bad += msgTop + ';';
+  try { ob.top(5)(); } catch (e) { msgTop = e.message; }
+  if (msgTop !== 'ob.top is not a function') bad += msgTop + ';';
+  const read = (k, v) => 'Cannot read properties of ' + v + " (reading '" + k + "')", set = (k, v) => 'Cannot set properties of ' + v + " (setting '" + k + "')";
+  const cases = [
+    [() => un.x, read('x', un)], [() => nu.x, read('x', nu)], [() => ob.zz.x, read('x', un)], [() => un[0], read(0, un)], [() => un[key], read('k', un)],
+    [() => un[Symbol('d')], read('Symbol(d)', un)], [() => { un.x = 1; }, set('x', un)], [() => { nu[3] = 1; }, set(3, nu)], [() => { 'use strict'; un.x = 1; }, set('x', un)],
+    [() => un[{ toString() { bad += 'key was computed;'; return ''; } }], 'Cannot read properties of undefined'], [() => delete un.x, 'Cannot convert undefined or null to object'],
+    [() => un(), 'un is not a function'], [() => ob.b.zz(1, 2), 'ob.b.zz is not a function'], [() => ob['b'](), 'ob.b is not a function'], [() => ob[key](), 'ob[key] is not a function'],
+    [() => ob[0](), 'ob[0] is not a function'], [() => fn(1, 2).x(), 'fn(...).x is not a function'], [() => ob.o.x(...arr), 'ob.o.x is not a function'], [() => un(...arr), 'un is not a function'],
+    [() => new un(), 'un is not a constructor'], [() => new ob.b(1), 'ob.b is not a constructor'], [() => new ob.b(...arr), 'ob.b is not a constructor'], [() => new (ob.o.zz)(3), 'ob.o.zz is not a constructor'],
+    [() => (0, ob.b)(), '(0 , ob.b) is not a function'], [() => (un || nu)(), '(un || nu) is not a function'], [() => 'str'.foo(), '"str".foo is not a function'], [() => (5).foo(), '5.foo is not a function'],
+    [() => ob?.b(), 'ob?.b is not a function'], [() => ob.b?.zz(), 'ob.b?.zz is not a function'], [() => ob . b . /* c */ zz ( ), 'ob.b.zz is not a function'], [function () { this.foo(); }.bind({}), 'this.foo is not a function'],
+    [() => (function () { })()(), '(intermediate value)(...) is not a function'], [() => ob.ü(), 'ob.ü is not a function'], [() => Reflect.construct(5, []), '5 is not a constructor'],
+    [() => { q; let q = 1; }, "Cannot access 'q' before initialization"], [() => { const g = () => q; g(); const q = 1; }, "Cannot access 'q' before initialization"],
+    [() => { class K { } K(); }, "Class constructor K cannot be invoked without 'new'"], [() => Map(), "Constructor Map requires 'new'"],
+    [() => new Map(5), 'number 5 is not iterable (cannot read property Symbol(Symbol.iterator))'], [() => new Set({}), 'object is not iterable (cannot read property Symbol(Symbol.iterator))'],
+    [() => { for (let j = 0; j < 300; j++) (j < 299 ? { m() { } } : ob).o.m(); }, read('m', un)], [() => { function g(o) { return o.p.q; } for (let j = 0; j < 300; j++) g(j < 299 ? { p: { q: 1 } } : ob); }, read('q', un)],
+    [() => { function g(o) { return o.m(); } for (let j = 0; j < 300; j++) g(j < 299 ? { m() { return 1; } } : ob); }, 'o.m is not a function'],
+    [() => { function g(o) { return new o.m(); } for (let j = 0; j < 300; j++) g(j < 299 ? { m: function () { } } : ob); }, 'o.m is not a constructor'],
+    [function* () { yield 1; }().foo ?? (() => { (function* () { ob.g(yield); })().next(); ob.g(); }), 'ob.g is not a function']
+  ];
+  for (const [f, want] of cases) { let got = 'nothing'; try { f(); } catch (e) { got = e.message; } if (got !== want) bad += got + ' for ' + want + ';'; }
+)JS";
 // Date.parse() of the forms that pages write; those without a zone are local and compared with a date from numbers
 static const char* const kDateParseScript = R"JS(
   var bad = '';
@@ -81693,7 +81899,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
