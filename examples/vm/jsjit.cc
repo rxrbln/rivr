@@ -29108,7 +29108,7 @@ static JSVal natUrlParamsSort(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     idx[i] = i;
   stableSortIndices(idx, [](void* ud, size_t a, size_t b) {
     const auto& es = *static_cast<const std::vector<std::pair<std::string, std::string>>*>(ud);
-    return es[a].first < es[b].first; }, &up->entries);
+    return utf16Compare(es[a].first, es[b].first) < 0; }, &up->entries);
   std::vector<std::pair<std::string, std::string>> out;
   out.reserve(n);
   for (size_t i = 0; i < n; i++)
