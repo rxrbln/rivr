@@ -2880,38 +2880,13 @@ bool Opt::simplifyInst(Inst* i) {
     case Op::FLe:
     case Op::FEq:
     case Op::FNe:
-      // Exact integer comparison through IToF: flt(itof(x), itof(y)) -> lts/ltu(x, y)
+      // Integer comparison through IToF, one side exact: rounding the other does not move it past that one
       if (i->ty == IT_W && a->op == Op::IToF && b->op == Op::IToF &&
           a->args.n == 1 && b->args.n == 1 && a->ty == b->ty && a->sign == b->sign &&
           (a->ty == IT_F64 || a->ty == IT_F32) && a->args[0]->ty == IT_W && b->args[0]->ty == IT_W) {
         u32 mb = a->ty == IT_F64 ? 53u : 24u;
         Inst *ax = a->args[0], *bx = b->args[0];
-        bool ok = bounds(ax).fits(mb, a->sign) && bounds(bx).fits(mb, b->sign);
-        // Unit/small-step ascending signed loop IV: phi(init, add(phi, k)) guarded by flt/fle against a <=51-bit bound stays exact in f64
-        if (!ok && a->ty == IT_F64 && a->sign && (i->op == Op::FLt || i->op == Op::FLe) &&
-            ax->op == Op::Phi && ax->args.n == 2 && bounds(bx).fits(51u, true)) {
-          auto isIvStep = [&](Inst* initV, Inst* stepV, Block* stepPred) -> bool {
-            if (!bounds(initV).fits(51u, true))
-              return false;
-            if (stepV->op != Op::Add || stepV->args.n != 2)
-              return false;
-            Inst* k = (stepV->args[0] == ax && isC(stepV->args[1]))   ? stepV->args[1]
-                      : (stepV->args[1] == ax && isC(stepV->args[0])) ? stepV->args[0]
-                                                                      : nullptr;
-            if (!k || k->imm <= 0 || k->imm > 65536)
-              return false;
-            Block* cb = i->bb;
-            if (!cb->insts.n || cb->insts.back()->op != Op::CondBr || cb->insts.back()->args[0] != i || cb->succs.n < 2)
-              return false;
-            ensureDominators(f);
-            return irDominates(f, cb->succs[0], stepPred);
-          };
-          Block* pb = ax->bb;
-          if (pb->preds.n == 2 && (isIvStep(ax->args[0], ax->args[1], pb->preds[1]) ||
-                                   isIvStep(ax->args[1], ax->args[0], pb->preds[0])))
-            ok = true;
-        }
-        if (ok) {
+        if (bounds(ax).fits(mb, a->sign) || bounds(bx).fits(mb, b->sign)) {
           Op nop = i->op == Op::FEq   ? Op::Eq
                    : i->op == Op::FNe ? Op::Ne
                    : i->op == Op::FLt ? (a->sign ? Op::LtS : Op::LtU)
@@ -3003,11 +2978,11 @@ bool Opt::simplifyInst(Inst* i) {
           for (Inst* u : ax->users) {
             if (u->dead || (u->op != Op::LtS && u->op != Op::LtU && u->op != Op::LeS && u->op != Op::LeU) || u->args[0] != ax)
               continue;
-            if (!bounds(u->args[1]).fits(51u, true))
+            if ((u->imm && (u32)u->imm < M->wordBits) || !bounds(u->args[1]).fits(51u, u->op == Op::LtS || u->op == Op::LeS))
               continue;
             Block* cb = u->bb;
-            if (cb->insts.n && cb->insts.back()->op == Op::CondBr && cb->insts.back()->args[0] == u && cb->succs.n >= 2 &&
-                irDominates(f, cb->succs[0], i->bb))
+            if (cb->insts.n && cb->insts.back()->op == Op::CondBr && cb->insts.back()->args[0] == u &&
+                cb->succs[0]->preds.n == 1 && irDominates(f, cb->succs[0], i->bb))
               return true;
           }
           return false;
