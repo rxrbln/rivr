@@ -22876,35 +22876,35 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   } else if (o->flags & OBJ_SEALED) {
     curPm.configurable = false;
   }
-  auto fail = [&](const char* msg) -> bool {
+  auto fail = [&]() -> bool {
     if (throwOnFail)
-      rt->throwTypeError(msg);
+      rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
     return false;
   };
   if (!curPm.configurable) {
     if (hasConf && dC)
-      return fail("Cannot redefine non-configurable property");
+      return fail();
     if (hasEnum && dE != curPm.enumerable)
-      return fail("Cannot redefine non-configurable property");
+      return fail();
     if (isAccDesc && !curIsAcc)
-      return fail("Cannot redefine non-configurable property");
+      return fail();
     if (isDataDesc && !curIsData)
-      return fail("Cannot redefine non-configurable property");
+      return fail();
     if (curIsData) {
       JSVal curVal = JS_UNDEF;
       rt->objGetOwn(o, pid, curVal);
       if (!curPm.writable) {
         if (hasW && dW)
-          return fail("Cannot redefine non-configurable property");
+          return fail();
         if (hasVal && !sameValEq(rt, dVal, curVal))
-          return fail("Cannot redefine non-configurable property");
+          return fail();
       }
     } else if (curIsAcc) {
       Accessor& curAcc = rt->accessors[o][pid];
       if (hasGet && !sameValEq(rt, dGet, curAcc.getter))
-        return fail("Cannot redefine non-configurable property");
+        return fail();
       if (hasSet && !sameValEq(rt, dSet, curAcc.setter))
-        return fail("Cannot redefine non-configurable property");
+        return fail();
     }
   }
   PropMeta pm = curPm;
