@@ -476,8 +476,11 @@ pub fn i64 spawn_shell(*u8 cmd, i64 input, i64 output, i64 error, u32 flags = 0)
     spawn_boot_shell(args.c(), input, output, error, KRNL_SPAWN_ARGV | flags, args.len())
 }
 
-pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) return spawn_shell(cmd, -1, pipes[1] as i64,
-    pipes[1] as i64);
+pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes = null) {
+    if (pipes == null)
+        return spawn_shell(cmd, -1, 1, -1);
+    spawn_shell(cmd, -1, pipes[1] as i64, pipes[1] as i64)
+}
 
 pub fn i64 run_sh(*u8 cmd, **u8 envp) {
     i64 tid = spawn_shell(cmd, -1, 1, -1);

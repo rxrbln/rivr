@@ -215,14 +215,16 @@ fn i64 start_with(*u8 cmd, **u8 argv, **u8 envp, i64 input, i64 output) {
     pid
 }
 
-pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) {
+pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes = null) {
     i64 pid = fork();
     if pid == 0 {
-        close(pipes[0] as i64);
-        dup2(pipes[1] as i64, stdout);
-        dup2(pipes[1] as i64, stderr);
-        if (pipes[1] > 2)
-            close(pipes[1] as i64);
+        if pipes != null {
+            close(pipes[0] as i64);
+            dup2(pipes[1] as i64, stdout);
+            dup2(pipes[1] as i64, stderr);
+            if (pipes[1] > 2)
+                close(pipes[1] as i64);
+        }
         [4]*u8 args = ["/bin/sh", "-c", cmd, null];
         execve("/bin/sh", &args[0], envp);
         exit(127);
