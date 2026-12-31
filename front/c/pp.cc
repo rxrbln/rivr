@@ -98,6 +98,7 @@ struct Lexer {
   const Sym* punctSym;
   StrBuf buf;
   bool cxx = false;
+  bool assembly = false;
 
   Lexer(const char* t, u32 n, u32 file, const Sym* ps, bool cxx = false)
       : p(t), end(t + n), line(t), punctSym(ps), cxx(cxx) {
@@ -353,7 +354,8 @@ struct Lexer {
       }
       return true;
     }
-    if (idStart(c) || isUcn()) {
+    // In AT&T syntax the immediate prefix in $NAME must leave NAME expandable.
+    if ((idStart(c) && !(assembly && c == '$')) || isUcn()) {
       while (p < end && idCont(*p))
         p++;
       if (p < end && *p == '\\' && (isSplice() || isUcn())) {
@@ -556,6 +558,7 @@ struct PP {
   bool unsignedChar = false;
   bool c23 = false;
   bool cxx = false;
+  bool assembly = false;
 
   explicit PP(const Vec<const char*>& d) : dirs(d) {
     for (const Punct& x : puncts)
@@ -750,6 +753,7 @@ struct PP {
     sf.owned = true;
     sf.imported = srcFiles.n > 0;
     File* f = A.make<File>(path, pathSym, sf.text, sf.len, addFile(sf, l), punctSym, cxx);
+    f->lx.assembly = assembly;
     Src& s = srcs.add();
     s.f = f;
   }
@@ -1970,11 +1974,12 @@ u32 cEscape(const char*& p) {
 }
 
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx) {
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx, bool assembly) {
   PP pp(dirs);
   pp.target = &T;
   pp.c23 = c23;
   pp.cxx = cxx;
+  pp.assembly = assembly;
   Lexer lx(defs.data(), (u32)defs.size(), 0, pp.punctSym);
   Vec<CTok> line;
   CTok t;

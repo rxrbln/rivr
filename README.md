@@ -638,6 +638,16 @@ guest with no active swap. Supply the guest-visible IPv4 address and
 port of the DNS fixture in `tests/tools/lib/dns-server.c`. Install the shared
 rivr versions of all seven commands for this test.
 
+## x86 assembler
+
+`rivr as --target x86-64 -c input.S -o input.o` preprocesses AT&T assembly
+and emits an ELF object. Use `--target x86-64-windows` for COFF and
+`--target i386` for ELF32 boot code. The assembler supports the macros,
+directives and mixed 16/32/64-bit instructions used by krnl. Use
+`-MMD -MP` for make dependencies, including binary inputs to `.incbin`.
+
+Run `make test-as` with ld.lld and lld-link to check the generated objects.
+
 ## Building and Testing
 
 Use `BUILD=objs/check` to build and run the suites with `objs/check/rivr`.
