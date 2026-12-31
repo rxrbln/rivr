@@ -14,6 +14,7 @@
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_timezone.h"
+#include "examples/vm/vm_whatwg_url.h"
 #include "examples/vm/vm_url.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
@@ -1813,8 +1814,7 @@ struct JSRegExp {
 struct JSDate {
   double ms = 0.0;
 };
-struct JSUrl {
-  std::string protocol, username, password, hostname, port, pathname, search, hash;
+struct JSUrl : VmUrl {
   JSObject* paramsObj = nullptr;
 };
 struct JSUrlParams {
@@ -12737,6 +12737,8 @@ struct JSRuntime {
   bool (*hostAllowsEval)(JSRuntime* rt, JSVal source) = nullptr;
   // Whether bytes may become a WebAssembly module, asked before they are parsed, but not by validate()
   bool (*hostAllowsWasm)(JSRuntime* rt) = nullptr;
+  // Host names of class URL with other letters than ASCII, percent-decoded, or with xn--: the ASCII form (UTS 46), or false
+  bool (*hostNameToAscii)(std::string_view name, std::string& out) = nullptr;
   std::string resolveModulePath(std::string_view reqPath, const std::string& fromDir);
   JSVal loadModuleImpl(std::string_view reqPath, JSObject** outAsyncPromise);
   JSVal requireModule(std::string_view reqPath);
@@ -28971,7 +28973,8 @@ static void syncParamsToUrl(JSUrlParams& up) {
     return;
   if (auto* u = asNative<JSUrl, NK_URL>(up.parentUrl)) {
     std::string s = serializeParams(up);
-    u->search = s.empty() ? "" : ("?" + s);
+    u->hasQuery = !s.empty();
+    u->query = std::move(s);
   }
 }
 static JSUrlParams* requireUrlParams(JSRuntime* rt, JSVal th) {
@@ -29163,171 +29166,11 @@ static JSVal natUrlParamsForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   return JS_UNDEF;
 }
 
-[[gnu::noinline, gnu::cold]] static std::string normalizeUrlPath(std::string_view p) {
-  std::string out = vmRemoveDotSegments(p);
-  if (out.empty())
-    return "/";
-  if (!p.empty() && p[0] == '/' && out[0] != '/')
-    out.insert(out.begin(), '/');
-  return out;
-}
-static bool isDefaultUrlPort(std::string_view proto, std::string_view port) {
-  int dp = vmDefaultPortForScheme(proto);
-  if (dp < 0 || port.empty())
-    return false;
-  char buf[16];
-  snprintf(buf, sizeof buf, "%d", dp);
-  return port == buf;
-}
-static bool isSpecialScheme(std::string_view proto) {
-  return vmDefaultPortForScheme(proto) >= 0 || proto == "file:";
-}
-[[gnu::noinline, gnu::cold]] static bool parseUrlAuthority(std::string_view raw, bool strictPort, JSUrl& out) {
-  out.username.clear();
-  out.password.clear();
-  out.hostname.clear();
-  out.port.clear();
-  size_t sl = raw.find('/');
-  std::string_view auth = (sl == std::string_view::npos) ? raw : raw.substr(0, sl);
-  std::string_view path = (sl == std::string_view::npos) ? "/" : raw.substr(sl);
-  if (size_t at = auth.rfind('@'); at != std::string_view::npos) {
-    std::string_view ui = auth.substr(0, at);
-    auth = auth.substr(at + 1);
-    if (size_t cp = ui.find(':'); cp != std::string_view::npos) {
-      out.username.assign(ui.substr(0, cp));
-      out.password.assign(ui.substr(cp + 1));
-    } else {
-      out.username.assign(ui);
-    }
-  }
-  if (!auth.empty() && auth[0] == '[') {
-    size_t rb = auth.find(']');
-    if (rb == std::string_view::npos)
-      return false;
-    out.hostname.assign(auth.substr(0, rb + 1));
-    if (rb + 1 < auth.size()) {
-      if (auth[rb + 1] != ':')
-        return false;
-      out.port.assign(auth.substr(rb + 2));
-    }
-  } else if (size_t pp = auth.rfind(':'); pp != std::string_view::npos) {
-    out.hostname.assign(auth.substr(0, pp));
-    out.port.assign(auth.substr(pp + 1));
-  } else {
-    out.hostname.assign(auth);
-  }
-  for (char& c : out.hostname)
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c + 32);
-  if (!out.port.empty()) {
-    if (strictPort) {
-      for (char c : out.port)
-        if (c < '0' || c > '9')
-          return false;
-      if (std::strtoll(out.port.c_str(), nullptr, 10) > 65535)
-        return false;
-    }
-    if (isDefaultUrlPort(out.protocol, out.port))
-      out.port.clear();
-  }
-  if (out.protocol != "file:" && out.hostname.empty())
-    return false;
-  out.pathname = normalizeUrlPath(path);
-  return true;
-}
-[[gnu::noinline, gnu::cold]] static bool parseUrlParts(std::string_view raw, const JSUrl* base, JSUrl& out) {
-  while (!raw.empty() && (unsigned char)raw.front() <= ' ')
-    raw.remove_prefix(1);
-  while (!raw.empty() && (unsigned char)raw.back() <= ' ')
-    raw.remove_suffix(1);
-  std::string hash, search;
-  if (size_t hp = raw.find('#'); hp != std::string_view::npos) {
-    hash.assign(raw.substr(hp));
-    raw = raw.substr(0, hp);
-  }
-  if (size_t qp = raw.find('?'); qp != std::string_view::npos) {
-    search.assign(raw.substr(qp));
-    raw = raw.substr(0, qp);
-  }
-  size_t colon = raw.find(':');
-  bool hasScheme = false;
-  if (colon != std::string_view::npos && colon > 0) {
-    hasScheme = ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z'));
-    for (size_t i = 1; hasScheme && i < colon; i++) {
-      char c = raw[i];
-      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))
-        hasScheme = false;
-    }
-  }
-  if (!hasScheme) {
-    if (!base)
-      return false;
-    out.protocol = base->protocol;
-    out.username = base->username;
-    out.password = base->password;
-    out.hostname = base->hostname;
-    out.port = base->port;
-    out.hash = std::move(hash);
-    if (raw.size() >= 2 && raw[0] == '/' && raw[1] == '/') {
-      out.search = std::move(search);
-      return parseUrlAuthority(raw.substr(2), false, out);
-    }
-    if (raw.empty()) {
-      out.pathname = base->pathname;
-      out.search = search.empty() ? base->search : std::move(search);
-      return true;
-    }
-    out.search = std::move(search);
-    if (raw[0] == '/') {
-      out.pathname = normalizeUrlPath(raw);
-    } else {
-      size_t lastSl = base->pathname.rfind('/');
-      std::string joined = (lastSl == std::string::npos) ? "/" : base->pathname.substr(0, lastSl + 1);
-      joined.append(raw);
-      out.pathname = normalizeUrlPath(joined);
-    }
-    return true;
-  }
-  out.protocol.assign(raw.substr(0, colon + 1));
-  for (char& c : out.protocol)
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c + 32);
-  out.username.clear();
-  out.password.clear();
-  out.hostname.clear();
-  out.port.clear();
-  out.search = std::move(search);
-  out.hash = std::move(hash);
-  std::string_view rest = raw.substr(colon + 1);
-  if (rest.size() >= 2 && rest[0] == '/' && rest[1] == '/')
-    return parseUrlAuthority(rest.substr(2), true, out);
-  out.pathname.assign(rest);
-  return true;
-}
-[[gnu::noinline, gnu::cold]] static std::string formatUrlHref(const JSUrl& u) {
-  std::string s = u.protocol;
-  if (!u.hostname.empty() || isSpecialScheme(u.protocol)) {
-    s += "//";
-    if (!u.username.empty() || !u.password.empty()) {
-      s += u.username;
-      if (!u.password.empty()) {
-        s.push_back(':');
-        s += u.password;
-      }
-      s.push_back('@');
-    }
-    s += u.hostname;
-    if (!u.port.empty()) {
-      s.push_back(':');
-      s += u.port;
-    }
-  }
-  s += u.pathname;
-  if (u.search.size() > 1)
-    s += u.search;
-  if (u.hash.size() > 1)
-    s += u.hash;
-  return s;
+static VmUrl::ToAscii urlToAscii(JSRuntime* rt) { return rt->hostNameToAscii ? rt->hostNameToAscii : utf8::host_to_ascii; }
+static void updateUrlParams(JSUrl& u) {
+  if (u.paramsObj)
+    if (auto* up = asNative<JSUrlParams, NK_URL_PARAMS>(u.paramsObj))
+      parseQueryIntoParams(*up, u.query);
 }
 static JSUrl* requireUrl(JSRuntime* rt, JSVal th) {
   auto* u = asNativeVal<JSUrl, NK_URL>(th);
@@ -29335,20 +29178,19 @@ static JSUrl* requireUrl(JSRuntime* rt, JSVal th) {
     rt->throwTypeError("URL method called on incompatible receiver");
   return u;
 }
+// Errors of toString() leave these functions without destructors: no URL may be alive in them then
 [[gnu::noinline, gnu::cold]] static bool tryParseUrlArgs(JSRuntime* rt, const JSVal* a, u32 n, JSUrl& out) {
-  std::string input = rt->toString(a[0]);
-  JSUrl baseParts;
-  const JSUrl* basePtr = nullptr;
-  if (n > 1 && a[1] != JS_UNDEF) {
-    if (auto* bu = asNativeVal<JSUrl, NK_URL>(a[1]))
-      basePtr = bu;
-    else {
-      if (!parseUrlParts(rt->toString(a[1]), nullptr, baseParts))
-        return false;
-      basePtr = &baseParts;
-    }
-  }
-  return parseUrlParts(input, basePtr, out);
+  JSVal roots[2] = {toStrVal(rt, a[0]), JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (n > 1 && a[1] != JS_UNDEF)
+    roots[1] = toStrVal(rt, a[1]);
+  rt->gcTop = gf.prev;
+  VmUrl base;
+  const bool hasBase = roots[1] != JS_UNDEF;
+  if (hasBase && !base.parse(strView(asPtr<JSString>(roots[1])), nullptr, urlToAscii(rt)))
+    return false;
+  return out.parse(strView(asPtr<JSString>(roots[0])), hasBase ? &base : nullptr, urlToAscii(rt));
 }
 [[gnu::noinline, gnu::cold]] static JSVal makeUrlObjFromParts(JSRuntime* rt, JSUrl&& parsed) {
   JSObject* o = rt->newObject(0, rt->urlProto);
@@ -29359,7 +29201,7 @@ static JSUrl* requireUrl(JSRuntime* rt, JSVal th) {
   JSObject* po = rt->newObject(0, rt->urlParamsProto);
   auto* up = attachNative<JSUrlParams, NK_URL_PARAMS>(po);
   up->parentUrl = o;
-  parseQueryIntoParams(*up, u->search);
+  parseQueryIntoParams(*up, u->query);
   u->paramsObj = po;
   rt->gcTop = gf.prev;
   return ov;
@@ -29387,239 +29229,122 @@ static JSUrl* requireUrl(JSRuntime* rt, JSVal th) {
   return makeUrlObjFromParts(rt, std::move(parsed));
 }
 static JSVal natUrlGetProtocol(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->protocol));
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->scheme + ":"));
 }
 static JSVal natUrlSetProtocol(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n > 0) {
-    std::string v = rt->toString(a[0]);
-    if (size_t cp = v.find(':'); cp != std::string::npos)
-      v = v.substr(0, cp);
-    for (char& c : v)
-      if (c >= 'A' && c <= 'Z')
-        c = (char)(c + 32);
-    if (!v.empty())
-      u->protocol = v + ":";
-  }
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setProtocol(v, urlToAscii(rt));
   return JS_UNDEF;
-}
-static JSVal natUrlGetHostname(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->hostname));
-}
-static JSVal natUrlSetHostname(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n > 0) {
-    u->hostname = rt->toString(a[0]);
-    for (char& c : u->hostname)
-      if (c >= 'A' && c <= 'Z')
-        c = (char)(c + 32);
-  }
-  return JS_UNDEF;
-}
-static JSVal natUrlGetPort(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->port));
-}
-static JSVal natUrlSetPort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n > 0) {
-    std::string p = rt->toString(a[0]);
-    u->port = isDefaultUrlPort(u->protocol, p) ? "" : p;
-  }
-  return JS_UNDEF;
-}
-static JSVal natUrlGetHost(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* u = requireUrl(rt, th);
-  return fromPtr(TAG_STR, rt->newString(u->port.empty() ? u->hostname : (u->hostname + ":" + u->port)));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natUrlSetHost(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n == 0 || (u->hostname.empty() && !isSpecialScheme(u->protocol)))
-    return JS_UNDEF;
-  std::string raw = rt->toString(a[0]);
-  std::string v;
-  v.reserve(raw.size());
-  for (char c : raw)
-    if (c != '\t' && c != '\r' && c != '\n')
-      v.push_back(c);
-  bool special = isSpecialScheme(u->protocol);
-  size_t stop = v.size();
-  for (size_t i = 0; i < v.size(); i++) {
-    if (v[i] == '/' || v[i] == '?' || v[i] == '#' || (special && v[i] == '\\')) {
-      stop = i;
-      break;
-    }
-  }
-  std::string_view sv(v.data(), stop);
-  std::string newHost;
-  bool hasPort = false;
-  std::string_view portView;
-  if (!sv.empty() && sv[0] == '[') {
-    size_t rb = sv.find(']');
-    if (rb == std::string_view::npos)
-      return JS_UNDEF;
-    newHost.assign(sv.substr(0, rb + 1));
-    if (rb + 1 < sv.size()) {
-      if (sv[rb + 1] != ':')
-        return JS_UNDEF;
-      hasPort = true;
-      portView = sv.substr(rb + 2);
-    }
-  } else {
-    size_t cp = sv.find(':');
-    if (cp != std::string_view::npos) {
-      if (sv.find(':', cp + 1) != std::string_view::npos)
-        return JS_UNDEF;
-      newHost.assign(sv.substr(0, cp));
-      hasPort = true;
-      portView = sv.substr(cp + 1);
-    } else {
-      newHost.assign(sv);
-    }
-  }
-  if (newHost.empty() && u->protocol != "file:")
-    return JS_UNDEF;
-  if (newHost.empty() || newHost[0] != '[') {
-    for (unsigned char c : newHost)
-      if (c <= 0x20 || c == 0x7F || c == '#' || c == '/' || c == ':' || c == '<' || c == '>' || c == '?' ||
-          c == '@' || c == '[' || c == '\\' || c == ']' || c == '^' || c == '|')
-        return JS_UNDEF;
-  } else {
-    for (size_t i = 1; i + 1 < newHost.size(); i++) {
-      unsigned char c = (unsigned char)newHost[i];
-      bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.';
-      if (!ok)
-        return JS_UNDEF;
-    }
-  }
-  for (char& c : newHost)
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c + 32);
-  u->hostname = std::move(newHost);
-  if (hasPort && !portView.empty() && u->protocol != "file:") {
-    uint64_t pnum = 0;
-    for (char c : portView) {
-      if (c < '0' || c > '9')
-        return JS_UNDEF;
-      pnum = pnum * 10 + (uint64_t)(c - '0');
-      if (pnum > 65535)
-        return JS_UNDEF;
-    }
-    std::string normPort = std::to_string(pnum);
-    u->port = isDefaultUrlPort(u->protocol, normPort) ? "" : std::move(normPort);
-  }
-  return JS_UNDEF;
-}
-static JSVal natUrlGetPathname(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->pathname));
-}
-static JSVal natUrlSetPathname(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n > 0) {
-    std::string p = rt->toString(a[0]);
-    if (p.empty() || p[0] != '/')
-      p.insert(p.begin(), '/');
-    u->pathname = normalizeUrlPath(p);
-  }
-  return JS_UNDEF;
-}
-static JSVal natUrlGetSearch(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* u = requireUrl(rt, th);
-  return fromPtr(TAG_STR, rt->newString(u->search.size() > 1 ? u->search : ""));
-}
-static JSVal natUrlSetSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  std::string s = n > 0 ? rt->toString(a[0]) : "";
-  if (s.empty() || s == "?")
-    u->search.clear();
-  else
-    u->search = (s[0] == '?') ? s : ("?" + s);
-  if (u->paramsObj)
-    if (auto* up = asNative<JSUrlParams, NK_URL_PARAMS>(u->paramsObj))
-      parseQueryIntoParams(*up, u->search);
-  return JS_UNDEF;
-}
-static JSVal natUrlGetHash(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* u = requireUrl(rt, th);
-  return fromPtr(TAG_STR, rt->newString(u->hash.size() > 1 ? u->hash : ""));
-}
-static JSVal natUrlSetHash(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  std::string h = n > 0 ? rt->toString(a[0]) : "";
-  if (h.empty() || h == "#")
-    u->hash.clear();
-  else
-    u->hash = (h[0] == '#') ? h : ("#" + h);
-  return JS_UNDEF;
-}
-static JSVal natUrlGetHref(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(formatUrlHref(*requireUrl(rt, th))));
-}
-static JSVal natUrlSetHref(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (n > 0) {
-    JSUrl parsed;
-    if (!parseUrlParts(rt->toString(a[0]), nullptr, parsed))
-      rt->throwTypeError("Invalid URL");
-    JSObject* po = u->paramsObj;
-    *u = std::move(parsed);
-    u->paramsObj = po;
-    if (po)
-      if (auto* up = asNative<JSUrlParams, NK_URL_PARAMS>(po))
-        parseQueryIntoParams(*up, u->search);
-  }
-  return JS_UNDEF;
-}
-static JSVal natUrlGetOrigin(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* u = requireUrl(rt, th);
-  if (u->protocol == "http:" || u->protocol == "https:" || u->protocol == "ws:" || u->protocol == "wss:" || u->protocol == "ftp:") {
-    std::string orig = u->protocol + "//" + u->hostname;
-    if (!u->port.empty())
-      orig += ":" + u->port;
-    return fromPtr(TAG_STR, rt->newString(orig));
-  }
-  return fromPtr(TAG_STR, rt->newString("null"));
-}
-static JSVal natUrlGetSearchParams(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* u = requireUrl(rt, th);
-  return u->paramsObj ? fromPtr(TAG_OBJ, u->paramsObj) : JS_UNDEF;
-}
-[[gnu::noinline, gnu::cold]] static std::string percentEncodeUrlUserinfo(std::string_view s) {
-  static constexpr char kHex[] = "0123456789ABCDEF";
-  std::string out;
-  out.reserve(s.size());
-  for (unsigned char c : s) {
-    bool enc = (c <= 0x20 || c >= 0x7F || c == '"' || c == '#' || c == '<' || c == '>' || c == '?' ||
-                c == '`' || c == '{' || c == '}' || c == '/' || c == ':' || c == ';' || c == '=' ||
-                c == '@' || c == '[' || c == '\\' || c == ']' || c == '^' || c == '|');
-    if (enc) {
-      out.push_back('%');
-      out.push_back(kHex[c >> 4]);
-      out.push_back(kHex[c & 15]);
-    } else {
-      out.push_back((char)c);
-    }
-  }
-  return out;
 }
 static JSVal natUrlGetUsername(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->username));
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->username));
 }
 static JSVal natUrlSetUsername(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (u->hostname.empty() || u->protocol == "file:")
-    return JS_UNDEF;
-  u->username = n > 0 ? percentEncodeUrlUserinfo(rt->toString(a[0])) : "";
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setUsername(v);
   return JS_UNDEF;
 }
 static JSVal natUrlGetPassword(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return fromPtr(TAG_STR, rt->newString(requireUrl(rt, th)->password));
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->password));
 }
 static JSVal natUrlSetPassword(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* u = requireUrl(rt, th);
-  if (u->hostname.empty() || u->protocol == "file:")
-    return JS_UNDEF;
-  u->password = n > 0 ? percentEncodeUrlUserinfo(rt->toString(a[0])) : "";
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setPassword(v);
   return JS_UNDEF;
+}
+static JSVal natUrlGetHostname(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->host));
+}
+static JSVal natUrlSetHostname(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setHost(v, urlToAscii(rt), true);
+  return JS_UNDEF;
+}
+static JSVal natUrlGetHost(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->hostPort()));
+}
+static JSVal natUrlSetHost(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setHost(v, urlToAscii(rt), false);
+  return JS_UNDEF;
+}
+static JSVal natUrlGetPort(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->port));
+}
+static JSVal natUrlSetPort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setPort(v, urlToAscii(rt));
+  return JS_UNDEF;
+}
+static JSVal natUrlGetPathname(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->pathname()));
+}
+static JSVal natUrlSetPathname(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setPathname(v, urlToAscii(rt));
+  return JS_UNDEF;
+}
+static JSVal natUrlGetSearch(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->query.empty() ? std::string() : "?" + u->query));
+}
+static JSVal natUrlSetSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setSearch(v, urlToAscii(rt));
+  updateUrlParams(*u);
+  return JS_UNDEF;
+}
+static JSVal natUrlGetHash(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->fragment.empty() ? std::string() : "#" + u->fragment));
+}
+static JSVal natUrlSetHash(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const std::string_view v = strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF)));
+  u->setHash(v, urlToAscii(rt));
+  return JS_UNDEF;
+}
+static JSVal natUrlGetHref(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->href()));
+}
+static JSVal natUrlSetHref(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSUrl* u = requireUrl(rt, th);
+  const JSVal v = toStrVal(rt, n > 0 ? a[0] : JS_UNDEF);
+  bool ok;
+  {
+    VmUrl next;
+    ok = next.parse(strView(asPtr<JSString>(v)), nullptr, urlToAscii(rt));
+    if (ok)
+      static_cast<VmUrl&>(*u) = std::move(next);
+  }
+  if (!ok)
+    rt->throwTypeError("Invalid URL");
+  updateUrlParams(*u);
+  return JS_UNDEF;
+}
+static JSVal natUrlGetOrigin(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return fromPtr(TAG_STR, rt->newString(u->origin()));
+}
+static JSVal natUrlGetSearchParams(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSUrl* u = requireUrl(rt, th);
+  return u->paramsObj ? fromPtr(TAG_OBJ, u->paramsObj) : JS_UNDEF;
 }
 
 static JSVal natQueueMicrotask(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -84057,6 +83782,18 @@ static const char* const kTextBytesScript = R"JS(
   T(() => escape(new URLSearchParams('a=%ff%e2%82&b=%F0%9F%98%80').get('a')) + escape(new URLSearchParams('b=%F0%9F%98%80').get('b')), '%uFFFD%uFFFD%uD83D%uDE00');
   T(() => encodeURIComponent('\u{1f600}') + new URLSearchParams([['k', '\ud83d']]), '%F0%9F%98%80k=%EF%BF%BD');
 )JS";
+// URLs of the URL Standard
+static const char* const kUrlScript = R"JS(
+  var bad = '';
+  const E = (w, ...a) => { let r; try { r = new URL(...a).href; } catch (e) { r = e.name; } if (r !== w) bad += a.join(' + ') + ' gives ' + r + ';'; };
+  E('http://xn--mnchen-3ya.de/%C3%A4?%C3%BC#%C3%B6', 'http://M\u00fcnchen.de/\u00e4?\u00fc#\u00f6'); E('http://xn--fsq.xn--p1ai/', 'http://\u4f8b\u3002\u0440\u0444'); E('http://a.com/', 'http://\uff41.com'); E('http://xn--e28h.com/', 'http://\ud83d\ude00.com'); E('http://xn--fa-hia.de/', 'http://fa\u00df.de');
+  E('http://a.b/x%20y/%F0%9F%98%80?a%20b%27#%60', ' http://A.b/x y/\ud83d\ude00?a b\'#` '); E('http://h/%EF%BF%BD', 'http://h/\ud800'); E('http://example.com/%41', 'http://ex%41mple.com/%41'); E('TypeError', 'http://a b.com'); E('TypeError', 'http://%zz/'); E('TypeError', 'http://a:65536/'); E('TypeError', '/x');
+  E('http://127.0.0.1/', 'http://0x7f.1'); E('http://[1::8]/', 'http://[1:0:0:0:0:0:0:8]:80'); E('http://a.b/c', '\\\\a.b\\c', 'http://x'); E('https://a/b/d?q', '../d?q', 'https://a/b/c/e?x#y'); E('https://a/b?x#z', '#z', 'https://a/b?x#y'); E('file:///C:/x', 'C|/x', 'file:///D:/y'); E('foo:a b', 'foo:a b'); E('http://a/%7B%7D', 'http://a/{}'); E('data:text/html,<p>\u0020x', 'data:text/html,<p> x'); E('http://a/b/', 'http://a/b/c/%2e%2E/');
+  const u = new URL('http://u:p@h:81/p?q=1#f'); u.hash = '\u00e4 b'; u.search = '?\u00e4=1&b=2'; u.pathname = 'x y'; u.host = 'M\u00dc.de:80'; u.username = 'a@b'; u.port = '99x'; u.hostname = 'no/w';
+  if (u.href !== 'http://a%40b:p@no:99/x%20y?%C3%A4=1&b=2#%C3%A4%20b') bad += u.href + ';'; if (u.searchParams.get('\u00e4') !== '1') bad += 'searchParams;'; u.searchParams.set('b', '\u00fc'); if (u.search !== '?%C3%A4=1&b=%C3%BC' || u.origin !== 'http://no:99' || u.protocol !== 'http:') bad += u.search;
+  u.search = ''; u.hash = ''; u.protocol = 'https'; u.port = ''; u.password = ''; if (u.href !== 'https://a%40b@no/x%20y') bad += u.href + ';'; u.host = 'a b'; u.port = 'x'; u.protocol = 'foo'; if (u.href !== 'https://a%40b@no/x%20y') bad += 'wrong value: ' + u.href;
+  if (URL.canParse('http://a b') || !URL.canParse('x', 'http://a') || URL.parse('x') !== null) bad += 'canParse;';
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -89574,6 +89311,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
