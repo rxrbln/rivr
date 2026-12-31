@@ -1508,7 +1508,7 @@ RIVR_NOINLINE bool Opt::splitTrips() {
   while (J->preds.n > 1) {
     Block* from = J->preds.back();
     Vec<Block*> copy;
-    Vec<Inst*> map;
+    IdVec<Inst*> map;
     map.resize(f->nextId);
     for (u32 r = 0; r < region.n; r++)
       copy.push(f->newBlock(region[r]));
@@ -1582,7 +1582,7 @@ static Block* latchEnd(Block* L) {
 // and take a counted test off the latch.
 static thread_local GenMark rotMark;
 
-RIVR_NOINLINE bool Opt::rotate(Block* H) {
+RIVR_NOINLINE bool Opt::rotate(Block* H, LoopHeaders& loops, Repair& r) {
   Inst* t = H->term();
   if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0] || H->preds.n < 2)
     return false;
@@ -1592,7 +1592,7 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
     trimVec(outside);
     trimVec(work);
   }};
-  splitPreds(H, latches, outside);
+  splitPreds(H, latches, outside, &loops);
   if (!latches.n || !outside.n)
     return false;
   // the loop: blocks that reach a latch without passing H
@@ -1624,28 +1624,21 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
   // H dominates the loop and what follows it once it is the guard, so
   // its operations on invariants (no memory access) are shared, not copied
   Block* H2 = blockAfter(L);
-  Vec<Inst*> map;
+  IdVec<Inst*> map;
   map.resize(f->nextId);
-  Vec<u8> shared;
-  shared.resize(f->nextId);
   for (Inst* i : H->insts) {
     if (i->dead)
       continue;
     bool inv = i->op != Op::Phi && i != t && i->op != Op::DbgValue && isPure(i->op) && i->op != Op::Load &&
                i->op != Op::VLoad;
     for (Inst* a : i->args)
-      inv = inv && (a->bb == H ? shared[a->id] != 0 : !rotMark.has(a->bb->id));
-    if (inv) {
-      shared[i->id] = 1;
-      map[i->id] = i;
-      continue;
-    }
-    map.resize(f->nextId + 1);
-    map[i->id] = clone(i, H2);
+      inv = inv && (a->bb == H ? map[a->id] == a : !rotMark.has(a->bb->id));
+    map[i->id] = inv ? i : clone(i, H2);
   }
+  auto shared = [&](Inst* i) { return map[i->id] == i; };
   auto mapped = [&](Inst* a) { return a->bb == H && a->id < map.n && map[a->id] ? map[a->id] : a; };
   for (Inst* i : H->insts) {
-    if (i->dead || shared[i->id])
+    if (i->dead || shared(i))
       continue;
     if (i->op == Op::Phi)
       addArg(map[i->id], i->args[lk]);
@@ -1666,9 +1659,8 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
   }
   // the latch continues at H2
   moveEdge(f, L, H, H2);
-  Repair r(*this);
   for (Inst* i : H->insts) {
-    if (i->dead || i == t || i->op == Op::DbgValue || shared[i->id])
+    if (i->dead || i == t || i->op == Op::DbgValue || shared(i))
       continue;
     bool outsideUse = false;
     for (Inst* u : i->users)
@@ -1823,7 +1815,7 @@ RIVR_NOINLINE bool Opt::passes(Inst* v, Inst* x, u32 depth) {
   return true;
 }
 
-RIVR_NOINLINE bool Opt::separateNested(Block* H) {
+RIVR_NOINLINE bool Opt::separateNested(Block* H, LoopHeaders& loops) {
   if (H->preds.n < 2)
     return false;
   Vec<u8> latch;
@@ -1831,7 +1823,7 @@ RIVR_NOINLINE bool Opt::separateNested(Block* H) {
   u32 nl = 0;
   for (u32 k = 0; k < H->preds.n; k++) {
     Block* p = H->preds[k];
-    latch[k] = order[p->id] >= 0 && dominates(H, p);
+    latch[k] = loops.dominates(H, p);
     nl += latch[k];
     Inst* pt = p->term();
     if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr))
@@ -1863,46 +1855,26 @@ RIVR_NOINLINE bool Opt::separateNested(Block* H) {
 }
 
 bool Opt::rotateLoops() {
-  Vec<Block*> heads = loopHeads(), orig;
-  bool fresh = true, any = false, haveOrig = false;
-  auto saveOrig = [&]() {
-    if (haveOrig)
-      return;
-    orig.resize(f->blocks.n);
-    for (u32 i = 0; i < f->blocks.n; i++)
-      orig[i] = f->blocks[i];
-    haveOrig = true;
-  };
+  Vec<Block*> heads = loopHeads();
+  bool any = false;
+  if (!heads.n)
+    return false;
+  // H stays before all that it was before, so the dominators hold for the blocks of now
+  LoopHeaders loops(f, M->verifyIr);
+  loops.compute();
+  Repair r(*this);
+  r.numbered = true;  // the blocks keep their ids
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (h->preds.n < 2)
+    if (h->preds.n < 2 || order[h->id] < 0)
       continue;
-    if (!fresh) {
-      dominators();
-      fresh = true;
-    }
-    if (order[h->id] < 0)
-      continue;
-    saveOrig();
-    if (separateNested(h)) {
-      dominators();
-      any = true;
-    }
-    if (rotate(h)) {
-      fresh = false;
+    any |= separateNested(h, loops);
+    if (rotate(h, loops, r)) {
       any = true;
       Inst* t = h->term();
       if (t && t->op == Op::CondBr)
         for (Block* b : {t->tgt[0], t->tgt[1]})
-          if (b->id > h->id && b->preds.n >= 2) {
-            bool isOrig = false;
-            for (Block* o : orig)
-              if (o == b) {
-                isOrig = true;
-                break;
-              }
-            if (!isOrig)
-              continue;
+          if (b->id > h->id && b->preds.n >= 2 && loops.known(b)) {
             bool seen = false;
             for (u32 k = hi + 1; k < heads.n; k++)
               if (heads[k] == b) {
@@ -1922,6 +1894,10 @@ bool Opt::rotateLoops() {
     }
   }
   rotMark.trim();
+  for (u32 k = 0; k < f->blocks.n; k++)
+    f->blocks[k]->id = k;
+  if (any && M->verifyIr)
+    loops.check();
   return any;
 }
 
@@ -2731,7 +2707,6 @@ bool Opt::hoistInvariants(bool pureOnly) {
   }
   // Hoist loop-invariant exit guards from a loop header to its single preheader without duplicating the loop.
   if (!pureOnly) {
-    bool didGuard = false;
     for (u32 guardRound = 0; guardRound < 4; guardRound++) {
       bool roundHit = false;
       if (guardRound > 0)
@@ -2901,7 +2876,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
           inTgt->succs.clear();
         }
         f->cfgEpoch++;
-        any = changed = didGuard = roundHit = true;
+        any = changed = roundHit = true;
         break;
       }
       if (!roundHit)
@@ -2956,7 +2931,6 @@ bool Opt::hoistInvariants(bool pureOnly) {
         }
       }
     }
-    (void)didGuard;
   }
   return any;
 }
@@ -3391,7 +3365,7 @@ RIVR_NOINLINE void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X
 // the exit compare and those reach it (through the arithmetic of terms)
 // (with L: only its uses in L count; with X: the uses of iv and its step
 // xs outside X, whose exit values are rewritten)
-RIVR_NOINLINE bool Opt::dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth, const Loop* L, const Loop* X,
+RIVR_NOINLINE bool Opt::dies(Inst* v, Inst* iv, Inst* cmp, const IdVec<u8>& gone, u32 depth, const Loop* L, const Loop* X,
                              Inst* xs) {
   for (Inst* u : v->users) {
     if (u->dead || u->op == Op::DbgValue || u == iv || u == cmp || gone[u->id] || (L && !L->in[u->bb->id]))
@@ -3502,8 +3476,8 @@ RIVR_NOINLINE static bool collectIVGroups(Opt& O, const Opt::Loop& L, Inst* iv, 
 }
 
 RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst* x, Inst* sr, i64 c, Inst* cmp, Inst* n,
-                                     bool down, Block* T, Vec<Opt::Group>& gs, Vec<u8>& rwMode, Vec<u8>& gone, Vec<i64>& ms,
-                                     Vec<Inst*>& syms, u32& bestMask, bool& bestScaled, bool& bestRw) {
+                                     bool down, Block* T, Vec<Opt::Group>& gs, Vec<u8>& rwMode, IdVec<u8>& gone, Vec<i64>& ms,
+                                     Vec<Inst*>& syms, u32& bestMask, bool& bestScaled, bool& bestRw, i32 live) {
   for (Opt::Group& g : gs)
     O.costs(g, L, c, sr, x->bb, gs, T);
   // exit values: the
@@ -3575,7 +3549,7 @@ RIVR_NOINLINE static bool pickIVPlan(Opt& O, const Opt::Loop& L, Inst* iv, Inst*
   i64 bestCost = -1;
   i32 bestRegs = 0;
   // beyond the old margin what the loop's register pressure leaves
-  i32 slack = O.M->addr.intRegs >= 24 ? 1 : 0, room = (i32)O.M->addr.intRegs - loopValues(O.f, L.in);
+  i32 slack = O.M->addr.intRegs >= 24 ? 1 : 0, room = (i32)O.M->addr.intRegs - loopValues(O.f, L.blocks, L.in, live);
   slack = room > slack ? room : slack;
   for (u32 mask = 0; mask < 1u << gs.n; mask++)
     for (u32 sc = 0; sc < 2; sc++) {
@@ -3873,11 +3847,13 @@ bool Opt::reduceIVs() {
   bool any = false;
   Loop L;
   Vec<Group> gs;
-  Vec<u8> gone, rwMode;
+  Vec<u8> rwMode;
+  IdVec<u8> gone;
   Vec<i64> ms;
   Vec<Inst*> scaled, syms;
   Vec<Sym> sym;
   Vec<u8> busy;  // by block, this round: 1 in a loop that changed or waits, 2 its header
+  Vec<i32> live;
   while (work.n) {
     bool changed = false, bounds = false;
     u32 left = 0;
@@ -3920,10 +3896,12 @@ bool Opt::reduceIVs() {
         u32 bestMask = 0;
         bool bestScaled = false, bestRw = false;
         // the round's changes keep every value, and so its zeroAbove
-        if (!bounds)
+        if (!bounds) {
           setZeroAbove();
+          liveValues(f, live);
+        }
         bounds = true;
-        if (!pickIVPlan(*this, L, iv, x, sr, c, cmp, n, down, T, gs, rwMode, gone, ms, syms, bestMask, bestScaled, bestRw))
+        if (!pickIVPlan(*this, L, iv, x, sr, c, cmp, n, down, T, gs, rwMode, gone, ms, syms, bestMask, bestScaled, bestRw, live[H->id]))
           continue;
         Inst *rwQ = nullptr, *rwBase = nullptr;
         u32 rwS = 0;
@@ -4290,7 +4268,8 @@ RIVR_NOINLINE void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Blo
   skip.resize(f->blocks.n);
   for (u32 q = 0; q < body.n; q++)
     skip[body[q]->id] = skip[cb[q]->id] = 1;
-  Vec<Inst*> map, out;
+  IdVec<Inst*> map;
+  Vec<Inst*> out;
   for (Block* b : body)
     for (Inst* x : b->insts)
       if (!x->dead) {

@@ -45,9 +45,9 @@ Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm, bool push
     b->insts.push(c);
   return c;
 }
-void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec<Inst*>& map, Block* H, Inst* stop) {
+void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, IdVec<Inst*>& map, Block* H, Inst* stop) {
   f->cfgEpoch++;
-  Vec<i32> at;
+  IdVec<i32> at;
   at.assign(f->blocks.n, -1);
   for (u32 q = 0; q < body.n; q++)
     at[body[q]->id] = (i32)q;
@@ -2638,6 +2638,7 @@ void LoopHeaders::compute() {
     return;
   ensureDominators(f);
   epoch = f->domEpoch;
+  made.clear();
   at.resize(f->blocks.n);
   for (u32 k = 0; k < at.n; k++)
     at[k] = f->blocks[k];
@@ -2646,7 +2647,6 @@ void LoopHeaders::compute() {
 bool LoopHeaders::is(Block* h) {
   if (h->preds.n < 2)
     return false;
-  auto known = [&](Block* b) { return b->id < at.n && at[b->id] == b; };
   bool quick = f->domEpoch == epoch && h->preds.n == 2 && h->reachable && known(h);
   for (Block* p : h->preds)
     quick &= known(p);
@@ -2658,6 +2658,51 @@ bool LoopHeaders::is(Block* h) {
   if (quick && !loop)
     fatal("verify-ir in '%s' B%u: a loop by old dominators only", S(f->name), h->id);
   return loop;
+}
+
+// a block made since has the dominators of its predecessors' nearest common one
+Block* LoopHeaders::then(Block* b) {
+  if (known(b))
+    return b;
+  if (made.n <= b->id)
+    made.resize(f->blocks.n);
+  if (made[b->id])
+    return made[b->id];
+  Block* d = nullptr;
+  for (Block* p : b->preds) {
+    Block* q = then(p);
+    if (q->id >= f->domIn.n || !f->domIn[q->id])
+      continue;
+    d = d ? d : q;
+    while (!irDominates(f, d, q))
+      d = at[(u32)f->domIdom[d->id]];
+  }
+  return d ? made[b->id] = d : b;
+}
+
+// under --verify-ir: the blocks of then still have the dominators among them that they had
+void LoopHeaders::check() {
+  const Vec<Block*> was = std::move(at);
+  Vec<Block*> up;
+  up.assign(was.n, nullptr);
+  for (u32 k = 1; k < was.n; k++)
+    if (f->domIn[k])
+      up[k] = was[(u32)f->domIdom[k]];
+  compute();
+  Vec<u8> old;
+  old.assign(at.n, 0);
+  for (Block* b : was)
+    old[b->id] = 1;
+  for (u32 k = 1; k < was.n; k++) {
+    Block* d = was[k];
+    if (!up[k] || !f->domIn[d->id])
+      continue;
+    do
+      d = at[(u32)f->domIdom[d->id]];
+    while (!old[d->id]);
+    if (d != up[k])
+      fatal("verify-ir in '%s' B%u: other dominators after a change of loops", S(f->name), was[k]->id);
+  }
 }
 
 // Clear ehPadIdx on blocks that cannot throw; drop f->hasEh when none remain.
@@ -2904,7 +2949,59 @@ void removeOutEdges(IRFunc* f, Block* from) {
 // loop live at once in one block (a value of another block from the
 // block's start, one used in another block to its end)
 static bool intVal(Inst* i) { return i->ty != IT_VOID && !isFloatTy(i->ty) && !isVecTy(i->ty) && i->op != Op::Const; }
-i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
+static bool takesReg(Inst* i) { return intVal(i) && i->op != Op::Slot && i->op != Op::Global && i->op != Op::Func; }
+
+// up from each use to the definition, which dominates it (Boissinot, Brandner, Darte, Dupont de Dinechin and Rastello,
+// "A Non-Iterative Data-Flow Algorithm for Computing Liveness Sets in Strict SSA Programs", APLAS 2011)
+void liveValues(IRFunc* f, Vec<i32>& count) {
+  ensureDominators(f);
+  count.assign(f->blocks.n, 0);
+  Vec<u32> last;  // by block: the value counted there last, its id and one
+  last.assign(f->blocks.n, 0);
+  Vec<Block*> work;
+  // by value: the blocks where phis read it, from the side of the phis (one of many arguments has many users in one)
+  struct Edge {
+    Block* from;
+    u32 next;
+  };
+  Vec<Edge> edges;
+  Vec<u32> reads;
+  edges.push(Edge{nullptr, 0});
+  reads.assign(f->nextId, 0);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      for (u32 k = 0; !i->dead && i->op == Op::Phi && k < i->args.n; k++)
+        if (takesReg(i->args[k])) {
+          edges.push(Edge{b->preds[k], reads[i->args[k]->id]});
+          reads[i->args[k]->id] = edges.n - 1;
+        }
+  for (Block* b : f->blocks)
+    for (Inst* v : b->insts) {
+      if (v->dead || !takesReg(v))
+        continue;
+      auto live = [&](Block* at) {
+        if (at == b || last[at->id] == v->id + 1)
+          return;
+        last[at->id] = v->id + 1;
+        count[at->id]++;
+        work.push(at);
+      };
+      for (Inst* u : v->users)
+        if (!u->dead && u->op != Op::DbgValue && u->op != Op::Phi)
+          live(u->bb);
+      for (u32 e = reads[v->id]; e; e = edges[e].next)
+        live(edges[e].from);
+      while (work.n) {
+        Block* at = work.back();
+        work.pop();
+        for (Block* p : at->preds)
+          if (!irDominates(f, at, p))
+            live(p);
+      }
+    }
+}
+
+i32 loopValues(IRFunc* f, const Vec<Block*>& blocks, const Vec<u8>& in, i32 live, bool indexed) {
   static thread_local Vec<u32> seen;  // gen: a value of outside, gen + 1: one inside, else neither
   static thread_local Vec<i32> from, to, delta;
   static thread_local Vec<Inst*> vals;
@@ -2931,9 +3028,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     return any;
   };
   i32 inv = 0, most = 0;
-  for (Block* b : f->blocks) {
-    if (!in[b->id])
-      continue;
+  for (Block* b : blocks) {
     vals.clear();
     // positions count instructions, not debug markers: -g must not change them
     i32 n = 0;
@@ -2953,7 +3048,10 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
       if (!intVal(a))
         return;
       if (!in[a->bb->id]) {
-        inv += seen[a->id] != gen;
+        if (seen[a->id] != gen) {
+          inv++;
+          live -= takesReg(a);  // of those at the header
+        }
         seen[a->id] = gen;
       } else
         touch(a, a->bb == b ? k : 0, k);
@@ -2986,103 +3084,15 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
       delta[(u32)from[v->id]]++;
       delta[(u32)(to[v->id] > from[v->id] ? to[v->id] : to[v->id] + 1)]--;
     }
-    i32 live = 0;
+    i32 now = 0;
     for (i32 k = 0; k <= n; k++) {
-      live += delta[(u32)k];
-      most = live > most ? live : most;
+      now += delta[(u32)k];
+      most = now > most ? now : most;
     }
-  }
-  // values defined outside in that are live through in (used after its exits
-  // or in an enclosing outer loop)
-  if (!liveThrough) {
-    trimVec(delta);
-    trimVec(vals);
-    return inv + most;
-  }
-  Block* hdr = nullptr;
-  for (Block* b : f->blocks)
-    if (in[b->id])
-      for (Block* p : b->preds)
-        if (!in[p->id]) {
-          hdr = b;
-          break;
-        }
-  if (hdr) {
-    static thread_local Vec<Block*> doms, q;
-    doms.clear();
-    q.clear();
-    ensureDominators(f);
-    const Vec<i32>& idom = f->domIdom;
-    static thread_local Vec<u32> dom;
-    dom.assign(f->blocks.n, 0);
-    for (i32 x = (i32)hdr->id; idom[(u32)x] >= 0 && idom[(u32)x] != x; x = idom[(u32)x])
-      doms.push(f->blocks[(u32)idom[(u32)x]]);
-    for (u32 k = 0; k < doms.n; k++)
-      dom[doms[doms.n - 1 - k]->id] = k + 1;
-    static thread_local Vec<u8> reach, hdrHit;
-    reach.assign(f->blocks.n, 0);
-    hdrHit.assign(doms.n + 2, 0);
-    auto visit = [&](Block* s) {
-      if (in[s->id])
-        return;
-      if (dom[s->id])
-        hdrHit[dom[s->id]] = 1;
-      else if (!reach[s->id]) {
-        reach[s->id] = 1;
-        q.push(s);
-      }
-    };
-    for (Block* b : f->blocks)
-      if (in[b->id])
-        for (Block* s : b->succs)
-          visit(s);
-    for (u32 qi = 0; qi < q.n; qi++)
-      for (Block* s : q[qi]->succs)
-        visit(s);
-    auto liveAt = [&](u32 dd, Block* b) {
-      if (reach[b->id])
-        return true;
-      for (u32 k = dd + 1; k <= dom[b->id]; k++)
-        if (hdrHit[k])
-          return true;
-      return false;
-    };
-    for (Block* d : doms) {
-      u32 dd = dom[d->id];
-      for (Inst* a : d->insts) {
-        if (a->dead || !intVal(a) || a->op == Op::Slot || a->op == Op::Global || a->op == Op::Func || seen[a->id] == gen)
-          continue;
-        bool lt = false;
-        for (Inst* u : a->users) {
-          if (u->dead || u->op == Op::DbgValue || in[u->bb->id])
-            continue;
-          if (u->op == Op::Phi) {
-            for (u32 k = 0; k < u->args.n && !lt; k++)
-              if (u->args[k] == a) {
-                Block* p = u->bb->preds[k];
-                lt = in[p->id] || liveAt(dd, p);
-              }
-          } else {
-            lt = liveAt(dd, u->bb);
-          }
-          if (lt)
-            break;
-        }
-        if (lt) {
-          seen[a->id] = gen;
-          inv++;
-        }
-      }
-    }
-    trimVec(doms);
-    trimVec(q);
-    trimVec(dom);
-    trimVec(reach);
-    trimVec(hdrHit);
   }
   trimVec(delta);
   trimVec(vals);
-  return inv + most;
+  return inv + most + (live > 0 ? live : 0);
 }
 
 // A value used where a way through a landing pad goes around its definition (a try

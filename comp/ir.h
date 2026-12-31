@@ -1331,7 +1331,7 @@ Inst* irCloneInst(IRFunc* f, Inst* i, Block* b, const Vec<Block*>* bm = nullptr,
 // the blocks of body copied to cb with the edges among them and those that leave (whose phis take
 // the copies' values), map: the copies by id. Phis of H with an entry in map are not copied, nor
 // stop and its edges; the edges into H's copy are the caller's
-void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, Vec<Inst*>& map, Block* H, Inst* stop = nullptr);
+void irCopyRegion(IRFunc* f, const Vec<Block*>& body, const Vec<Block*>& cb, IdVec<Inst*>& map, Block* H, Inst* stop = nullptr);
 void releaseBody(IRFunc* f);
 // detaches u from its operands
 void dropArgs(Inst* u);
@@ -1439,10 +1439,16 @@ struct LoopHeaders {
   IRFunc* f;
   bool verify;
   Vec<Block*> at;  // the blocks by their ids then
+  IdVec<Block*> made;  // by id, of a block made since: the one of then with its dominators
   u64 epoch = 0;
   LoopHeaders(IRFunc* f, bool verify) : f(f), verify(verify) {}
   void compute();
   bool is(Block* h);
+  bool known(const Block* b) const { return b->id < at.n && at[b->id] == b; }
+  Block* then(Block* b);
+  // where the changes add no way between the blocks of then: whether a, one of them, dominates b
+  bool dominates(Block* a, Block* b) { return irDominates(f, a, then(b)); }
+  void check();
 };
 // natural loop of back edge latch -> header: marks members in `in`, and if
 // body is given fills it in rpo order (if rpo is provided) or reverse walk order
@@ -1495,7 +1501,11 @@ struct Rewriter {
 const Vec<Block*>& irRPO(IRFunc* f);
 void reversePostorder(IRFunc* f, Vec<Block*>& rpo);
 // the integer registers a loop (its blocks marked in by id) takes
-i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed = false, bool liveThrough = true);
+// live: the count of liveValues at its header, -1 to leave out what lives through the loop
+i32 loopValues(IRFunc* f, const Vec<Block*>& blocks, const Vec<u8>& in, i32 live, bool indexed = false);
+// by block: the integer values of other blocks that take a register and are used from its start on, in the same round of
+// the loops around it
+void liveValues(IRFunc* f, Vec<i32>& count);
 // removes one CFG edge and the matching phi operands
 void removeEdge(IRFunc* f, Block* from, Block* to);
 void removeOutEdges(IRFunc* f, Block* from);

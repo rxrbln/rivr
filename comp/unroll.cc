@@ -33,8 +33,11 @@ struct Unroller {
   LoopTest::Rel rel = LoopTest::LT;
   Op lt = Op::LtS;
   Loc loc;
+  // the dominators of before the first loop changed: those of the others stay, and guarded asks for branches that are
+  // the only way in now
+  LoopHeaders loops;
 
-  Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn), loops(fn, m.verifyIr) {}
 
   u64 absStep() const { return step < 0 ? (u64)(0 - (u64)step) : (u64)step; }
 
@@ -109,7 +112,7 @@ struct Unroller {
       if (b->rem)
         return false;
       for (Block* s : b->succs)
-        if (in[s->id] ? (s == H ? b != L : f->domOrder[s->id] <= f->domOrder[b->id]) : b != L)
+        if (in[s->id] ? !loops.known(s) || (s == H ? b != L : f->domOrder[s->id] <= f->domOrder[b->id]) : b != L)
           return false;
       for (Block* p : b->preds)
         if (b != H && !in[p->id])
@@ -259,7 +262,7 @@ struct Unroller {
   // entered from its guard): the values tested before stay
   bool onlyFrom(Block* c, Block* d) {
     for (Block* p : c->preds)
-      if (p != d && !(f->domOrder[p->id] >= 0 && dom(c, p)))
+      if (p != d && !(loops.known(p) && f->domOrder[p->id] >= 0 && dom(c, p)))
         return false;
     return true;
   }
@@ -328,7 +331,7 @@ struct Unroller {
   RIVR_NOINLINE bool guarded(Inst* i0) {
     if (constTrips())
       return true;
-    for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)f->domIdom[d->id]]) {
+    for (Block *c = H, *d = P;; c = d, d = loops.at[(u32)f->domIdom[d->id]]) {
       Inst* t = d->term();
       if (c != H && !onlyFrom(c, d))
         t = nullptr;
@@ -574,7 +577,7 @@ struct Unroller {
     Block* XE = nullptr;
     Vec<Inst*> outs, xphis, users;
     Vec<Inst*> outUsers;  // exact: each once
-    Vec<u8> isUser;
+    IdVec<u8> isUser;
     isUser.resize(f->nextId);
     if (!exact) {
       // the exit X gets a block of its own, with phis of the loop's values used after it
@@ -660,7 +663,8 @@ struct Unroller {
       PE->preds.push(P);
     }
 
-    Vec<Inst*> hphis, map, hv, phis0, accIds;
+    Vec<Inst*> hphis, hv, phis0, accIds;
+    IdVec<Inst*> map;
     for (Inst* x : H->insts)
       if (!x->dead && x->op == Op::Phi)
         hphis.push(x);
@@ -756,7 +760,7 @@ struct Unroller {
       prevL->succs.push(nt->tgt[1]);
       replace(H->preds, L, prevL);
       replace(X->preds, L, prevL);
-      Vec<Inst*> redComb;
+      IdVec<Inst*> redComb;
       redComb.assign(f->nextId, nullptr);
       for (u32 q = 0; q < hphis.n; q++) {
         Inst* x = hphis[q];
@@ -779,7 +783,7 @@ struct Unroller {
         }
       }
       // at once: a value of the last iteration may be another's of the one before
-      Vec<Inst*> last;
+      IdVec<Inst*> last;
       last.resize(f->nextId);
       for (Inst* v : outs)
         last[v->id] = v->id < redComb.n && redComb[v->id] ? redComb[v->id] : mapped(v);
@@ -832,7 +836,7 @@ struct Unroller {
         }
         none.push(z);
       }
-      Vec<Inst*> redComb;
+      IdVec<Inst*> redComb;
       redComb.assign(f->nextId, nullptr);
       if (iExit)
         redComb[inc->id] = iExit;
@@ -924,16 +928,12 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
   }
   if (!heads.n)
     return false;
-  bool any = false, stale = true, free = (m.features & FT_CLOOP) && (m.cloop & CL_LATCH);
+  bool any = false, free = (m.features & FT_CLOOP) && (m.cloop & CL_LATCH);
   Unroller u(m, f);
-  for (Block* h : heads) {
-    if (!h->reachable || h->rem || h->preds.n != 2)
-      continue;
-    if (stale) {
-      ensureDominators(f);
-      stale = false;
-    }
-    if (!u.analyze(h))
+  Vec<i32> live;  // by head: the values live there, all counted before the first loop changes
+  for (u32 hi = 0; hi < heads.n; hi++) {
+    Block* h = heads[hi];
+    if (!h->reachable || h->rem || h->preds.n != 2 || !u.loops.is(h) || !u.analyze(h))
       continue;
     u64 ctc = u.constTrips();
     if (m.unrollKnown && !ctc)
@@ -977,7 +977,12 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
     u32 rs = u.streams();
     bool indexed = (m.features & FT_INDEXED) != 0;
     i32 regs = (i32)m.addr.intRegs;
-    i32 room = regs - loopValues(f, u.in, indexed, !exact);
+    if (!live.n) {
+      liveValues(f, live);
+      for (u32 k = 0; k < heads.n; k++)
+        live[k] = live[heads[k]->id];  // (in the order of their ids)
+    }
+    i32 room = regs - loopValues(f, u.body, u.in, exact ? -1 : live[hi], indexed);
     if (rs) {
       while (K >= 2 && (i32)((K - 1) * rs) > room)
         K /= 2;
@@ -999,7 +1004,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       if (K < 2)
         continue;
     } else if (!exact && room < (regs < 8 ? -2 : 0) &&
-               (!u.reuseTemps(K) || loopValues(f, u.in, indexed, false) >= regs)) {
+               (!u.reuseTemps(K) || loopValues(f, u.body, u.in, -1, indexed) >= regs)) {
       continue;
     }
     bool doExact = exact && ctc >= K && !(ctc % K);
@@ -1007,7 +1012,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       continue;
     u.transform(K, room, doExact);
     f->cfgEpoch++;
-    any = stale = true;
+    any = true;
   }
   return any;
 }

@@ -628,12 +628,12 @@ struct Opt : OptEpochs {
   bool recognizeCrc32Bit(bool& hasCrc);
   bool widenCrc32Loops();
   bool recognizeCrc32();
-  bool rotate(Block* H);
+  bool rotate(Block* H, LoopHeaders& loops, Repair& r);
   Block* splitEdge(Block* S, u32 k);
   Block* edgeBlock(Block* S, u32 k, u32 j);
   bool splitCritical();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);
-  bool separateNested(Block* H);
+  bool separateNested(Block* H, LoopHeaders& loops);
   bool rotateLoops();
   u32 needs(Inst* u, u32 k, u32 du);
   // signed widths cached in stab (signWidths)
@@ -881,11 +881,11 @@ struct Opt : OptEpochs {
   void sinkSums();
   void preheaders();
   // a header's predecessors: the latches (back edges) and the others, by dominators LoopHeaders may have kept
-  void splitPreds(Block* H, Vec<Block*>& latches, Vec<Block*>& outside) {
+  void splitPreds(Block* H, Vec<Block*>& latches, Vec<Block*>& outside, LoopHeaders* kept = nullptr) {
     latches.clear();
     outside.clear();
     for (Block* p : H->preds)
-      (irDominates(f, H, p) ? latches : outside).push(p);
+      ((kept ? kept->dominates(H, p) : irDominates(f, H, p)) ? latches : outside).push(p);
   }
   void frequencies(Vec<double>& freq, bool stats = false);
   void layout();
@@ -969,7 +969,7 @@ struct Opt : OptEpochs {
   static bool sameSym(const Vec<Sym>& a, const Vec<Sym>& b);
   void accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out, u32 depth = 0);
   void costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T);
-  bool dies(Inst* v, Inst* iv, Inst* cmp, const Vec<u8>& gone, u32 depth = 0, const Loop* L = nullptr, const Loop* X = nullptr,
+  bool dies(Inst* v, Inst* iv, Inst* cmp, const IdVec<u8>& gone, u32 depth = 0, const Loop* L = nullptr, const Loop* X = nullptr,
             Inst* xs = nullptr);
   bool testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, const Vec<Group>& gs, bool testPre = false);
 

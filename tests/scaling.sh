@@ -108,5 +108,11 @@ awk 'BEGIN {
 	print "  return r;\n}" }' > "$d/k.c"
 src=k.c
 compile "a sum joined after 64000 calls" -O2
+# loops one after the other, each with a test to move out of it and to unroll
+awk 'BEGIN {
+	print "void g(int);\nvoid f(int x, int n, int *a) {"
+	for (i = 0; i < 2000; i++) print "  for (int i = 0; i < n; i++) { if (x == " i ") { g(" i "); break; } a[i] += " i "; }"
+	print "}" }' > "$d/k.c"
+compile "2000 loops" -O2
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails
