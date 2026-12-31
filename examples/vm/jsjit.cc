@@ -60019,6 +60019,8 @@ struct JitLower {
           const PropIC& pic = jf->propICs[bi.imm];
           if (pic.mega || pic.count == 0)
             postProtoChkAt[k] = 1;
+        } else if (bi.op == BcOp::NewObj && jf->objLits[bi.imm].size() > INLINE_SLOTS) {
+          postProtoChkAt[k] = 1;
         }
       }
     }
@@ -68572,6 +68574,15 @@ struct JitLower {
             spillTo(bS, cnt);
             flushRoots(bS, vst.size() - cnt);
             Inst* rS = callH(f, bS, getH(H_NEWO), {rtA, kW(f, bS, (i64)(uintptr_t)jf), kW(f, bS, in.imm), argBuf});
+            if (ok && elideProtoWatch && pc + 1 < n && watchedReach[pc + 1] && canDeoptHere(vst.size() - cnt)) {
+              // A slot that this code reads as a number may have got another value
+              Block *bEpOk = f->newBlock(nullptr), *bEpBail = f->newBlock(nullptr);
+              Inst* ep = ld(f, bS, kW(f, bS, (i64)(uintptr_t)&watchProto->jitProtoEpoch), IT_W, 4, false, TC_EPOCH);
+              condBr(f, bS, binC(f, bS, Op::Eq, ep, (i64)watchProtoEpochSnap), bEpOk, bEpBail, 999);
+              VItem made{rS, VK_ANY};
+              emitBailoutExit(bEpBail, pc + 1, vst.size() - cnt, &made, true);
+              bS = bEpOk;
+            }
             br(f, bS, bM);
             cur = bM;
             Inst* phi = f->emitEnd(bM, Op::Phi, kValTy);
@@ -77441,6 +77452,10 @@ same("const [c, d, e, f, g, h, k] = b; let x = 0, y = 0; for (let i = 0; i < 3; 
 // a copy within a loop that is read before it is assigned, or not at all
 const M = [() => [3, 2], () => [0.5, -1]];
 for (const b of ["s += z; z = a;", "s += z * i; z = b; s += z;", "z = a; s += z;", "z = a; s += i;", "z = a;", "z = a; z = b;", "s = z; z = a;"]) for (const z of ["5", "'q'", "undefined"]) { same(`let z = ${z}, s = 0; for (let i = 0; i < 4; i++) { ${b} } return s;`, M); same(`let z = ${z}, s = 0; for (let i = 0; i < 4; i++) { ${b} } return z;`, M); }
+)JS", R"JS(
+// a property that held numbers only, in an object that is made with another value
+for (const b of ["let x = { p: a }; b.x = x; return x.p + 1", "let x = { p: a }; b.x = x; return x.p < 1", "let x = { p: a }; b.x = x; let s = 0; for (let i = 0; i < 5; i++) s += x.p; return s", "let x = { p: 1, q: a }; b.x = x; return x.q + x.p", "let x = { p: 1, q: 2, r: 3, s: 4, t: 5, u: 6, v: 7, w: 8, y: 9, z: a }; b.x = x; return x.z + x.p", "let x = { p: a }; for (let i = 0; i < 5; i++) { } return x.p + b.y[2]"])
+  for (const v of [null, undefined, true, "s"]) same(b + "; // " + v, [() => [3, { x: 0, y: [1, 2, 3] }]], [() => [v, { x: 0, y: [0, 0, v] }]]);
 )JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
@@ -79496,8 +79511,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
       ok = false;
-    // 23. Unset locals and elements that are not numbers
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4]}, verifyIr))
+    // 23. Unset locals, elements and properties that are not numbers
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5]}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
