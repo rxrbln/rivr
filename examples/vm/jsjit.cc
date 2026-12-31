@@ -63493,6 +63493,10 @@ struct JitLower {
       int idxAliasLoc = -1;
       i32 idxAliasOff = 0;
     };
+    // The condition of a VK_BOOL item: those of locals, constants and calls have only the value
+    auto condOf = [](IRFunc* fn, Block* blk, const VItem& v) -> Inst* {
+      return v.rawCond ? v.rawCond : binC(fn, blk, Op::Eq, v.val, (i64)JS_TRUE);
+    };
     auto emitStackClosure = [&](Block* blk, JSProto* sub, bool isHo = false) -> Inst* {
       Inst* clSlot = mkSlot((u32)sizeof(JSClosure));
       stPtr(f, blk, clSlot, kW(f, blk, (i64)(uintptr_t)sub), TC_ANY);
@@ -67229,12 +67233,12 @@ struct JitLower {
             if (!rt.hasAnyBigInt && sub <= B_USHR && sub != B_MOD && sub != B_POW) {
               bool isBit = (sub >= B_OR && sub <= B_USHR);
               if (va.kind == VK_BOOL && (isBit || vb.kind == VK_INT || vb.kind == VK_NUM || vb.kind == VK_BOOL)) {
-                va = {zext64(f, cur, va.rawCond ? va.rawCond : binC(f, cur, Op::Eq, va.val, (i64)JS_TRUE)), VK_INT};
+                va = {zext64(f, cur, condOf(f, cur, va)), VK_INT};
                 va.intBits = 1;
                 va.intNonNeg = true;
               }
               if (vb.kind == VK_BOOL && (isBit || va.kind == VK_INT || va.kind == VK_NUM || va.kind == VK_BOOL)) {
-                vb = {zext64(f, cur, vb.rawCond ? vb.rawCond : binC(f, cur, Op::Eq, vb.val, (i64)JS_TRUE)), VK_INT};
+                vb = {zext64(f, cur, condOf(f, cur, vb)), VK_INT};
                 vb.intBits = 1;
                 vb.intNonNeg = true;
               }
@@ -67587,9 +67591,7 @@ struct JitLower {
             if (sub == B_EQ || sub == B_NE) {
               bool ne = (sub == B_NE);
               if (va.kind == VK_BOOL && vb.kind == VK_BOOL) {
-                Inst* ra = va.rawCond ? va.rawCond : binC(f, cur, Op::Eq, asBoxed(cur, va), (i64)JS_TRUE);
-                Inst* rb = vb.rawCond ? vb.rawCond : binC(f, cur, Op::Eq, asBoxed(cur, vb), (i64)JS_TRUE);
-                Inst* rc = binW(f, cur, ne ? Op::Ne : Op::Eq, ra, rb);
+                Inst* rc = binW(f, cur, ne ? Op::Ne : Op::Eq, condOf(f, cur, va), condOf(f, cur, vb));
                 vst.back() = {boxBool(f, cur, rc), VK_BOOL, 0x7f, rc};
                 return;
               }
@@ -67620,10 +67622,8 @@ struct JitLower {
                 else
                   return nullptr;
                 bool isTrue = (k == JS_TRUE);
-                if (ov.kind == VK_BOOL) {
-                  Inst* oc = ov.rawCond ? ov.rawCond : binC(f, cur, Op::Eq, asBoxed(cur, ov), (i64)JS_TRUE);
-                  return (isTrue != ne) ? oc : binC(f, cur, Op::Xor, oc, 1);
-                }
+                if (ov.kind == VK_BOOL)
+                  return (isTrue != ne) ? condOf(f, cur, ov) : binC(f, cur, Op::Xor, condOf(f, cur, ov), 1);
                 if (ov.kind == VK_NUM || ov.kind == VK_INT)
                   return binW(f, cur, ne ? Op::FNe : Op::FEq, asF64(cur, ov), kF(f, cur, isTrue ? 1.0 : 0.0));
                 if (coldFb || rt.hasAnyBigInt)
@@ -72720,9 +72720,7 @@ struct JitLower {
                 if (sub == B_EQ || sub == B_NE) {
                   bool ne = (sub == B_NE);
                   if (va.kind == VK_BOOL && vb.kind == VK_BOOL) {
-                    Inst* ra = va.rawCond ? va.rawCond : binC(f, bl, Op::Eq, asBoxed(bl, va), (i64)JS_TRUE);
-                    Inst* rb = vb.rawCond ? vb.rawCond : binC(f, bl, Op::Eq, asBoxed(bl, vb), (i64)JS_TRUE);
-                    Inst* c = binW(f, bl, ne ? Op::Ne : Op::Eq, ra, rb);
+                    Inst* c = binW(f, bl, ne ? Op::Ne : Op::Eq, condOf(f, bl, va), condOf(f, bl, vb));
                     return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
                   }
                   if ((va.kind == VK_NUM || va.kind == VK_INT) && (vb.kind == VK_NUM || vb.kind == VK_INT)) {
@@ -72745,9 +72743,7 @@ struct JitLower {
                     return {boxBool(f, bl, rc), VK_BOOL, 0x7f, rc};
                   if ((va.kind == VK_BOOL && (vb.kind == VK_NUM || vb.kind == VK_INT)) ||
                       (vb.kind == VK_BOOL && (va.kind == VK_NUM || va.kind == VK_INT))) {
-                    const VItem& bv = (va.kind == VK_BOOL) ? va : vb;
-                    Inst* bc = bv.rawCond ? bv.rawCond : binC(f, bl, Op::Eq, asBoxed(bl, bv), (i64)JS_TRUE);
-                    Inst* bf = iToF(f, bl, zext64(f, bl, bc));
+                    Inst* bf = iToF(f, bl, zext64(f, bl, condOf(f, bl, va.kind == VK_BOOL ? va : vb)));
                     Inst* nf = asF64(bl, (va.kind == VK_BOOL) ? vb : va);
                     Inst* c = bin(f, bl, ne ? Op::FNe : Op::FEq, IT_W, bf, nf);
                     return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
@@ -80664,6 +80660,27 @@ static const char* const kDateParseScript = R"JS(
   }
   if (Math.abs(Date.parse(Date()) - Date.now()) > 2000 || String(new Date(NaN)) !== 'Invalid Date') bad += 'Date();';
 )JS";
+// == and != of booleans that come from variables, operators, calls and constants
+static const char* const kBoolEqScript = R"JS(
+  var bad = '';
+  const ge = eval;
+  const src = { local: 'x > 3', in: "'k' + x in o", del: 'delete o.k1', constT: 'true', constF: 'false', not: '!x', call: 'is(x)', num: 'x & 1', nul: 'null' };
+  globalThis.is = v => v > 2;
+  const names = Object.keys(src), sets = [[1, 5], [5, 1], [0, 0], [4, 7]];
+  for (const l of names) for (const r of names) {
+    const make = () => ge('(x, y, o) => { let a = ' + src[l] + ', s = 0; { let x = y, b = ' + src[r] + '; for (let i = 0; i < 3; i++) s = s * 9 + (a == b ? 1 : 0) + (a != b ? 2 : 0) + ((b == a) !== (b != a) ? 4 : 0); } return s; }');
+    const val = (k, x, o) => k === 'local' ? x > 3 : k === 'in' ? 'k' + x in o : k === 'del' ? true : k === 'constT' ? true : k === 'constF' ? false : k === 'not' ? !x : k === 'call' ? x > 2 : k === 'num' ? x & 1 : null;
+    const f = make();
+    for (let i = 0; i < 400; i++) {
+      const [x, y] = sets[i & 3], u = { k1: 1, k5: 1 };
+      const a = val(l, x, u); if (l === 'del') delete u.k1;
+      const b = val(r, y, u);
+      const same = a === null || b === null ? a === b : +a === +b, one = (same ? 1 : 2) + 4;
+      const got = f(x, y, { k1: 1, k5: 1 });
+      if (got !== one * 91) { bad += l + ' ' + r + ' ' + x + ',' + y + ' is ' + got + ';'; break; }
+    }
+  }
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -84763,7 +84780,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
