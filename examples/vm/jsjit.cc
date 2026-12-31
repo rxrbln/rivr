@@ -16676,12 +16676,12 @@ static DateParts localPartsFromMs(double t) {
   }
   return utcPartsFromMs(t);
 }
-static double makeUtcMs(double y, double m, double d, double h, double mn, double s, double ms) {
+static double makeUtcMs(double y, double m, double d, double h, double mn, double s, double ms, bool shortYear = true) {
   if (!std::isfinite(y) || !std::isfinite(m) || !std::isfinite(d) || !std::isfinite(h) ||
       !std::isfinite(mn) || !std::isfinite(s) || !std::isfinite(ms))
     return std::nan("");
   int64_t yi = (int64_t)std::trunc(y);
-  if (yi >= 0 && yi <= 99)
+  if (shortYear && yi >= 0 && yi <= 99)
     yi += 1900;
   int64_t mi = (int64_t)std::trunc(m);
   int64_t di = (int64_t)std::trunc(d);
@@ -16690,12 +16690,12 @@ static double makeUtcMs(double y, double m, double d, double h, double mn, doubl
              std::trunc(s) * 1000.0 + std::trunc(ms);
   return dateTimeClip(t);
 }
-static double makeLocalMs(double y, double m, double d, double h, double mn, double s, double ms) {
-  double utcGuess = makeUtcMs(y, m, d, h, mn, s, ms);
+static double makeLocalMs(double y, double m, double d, double h, double mn, double s, double ms, bool shortYear = true) {
+  double utcGuess = makeUtcMs(y, m, d, h, mn, s, ms, shortYear);
   if (std::isnan(utcGuess))
     return std::nan("");
   int64_t yi = (int64_t)std::trunc(y);
-  if (yi >= 0 && yi <= 99)
+  if (shortYear && yi >= 0 && yi <= 99)
     yi += 1900;
   std::tm lt{};
   lt.tm_year = (int)(yi - 1900);
@@ -16710,98 +16710,294 @@ static double makeLocalMs(double y, double m, double d, double h, double mn, dou
     return utcGuess;
   return dateTimeClip((double)tt * 1000.0 + std::trunc(ms));
 }
-static double parseDateString(std::string_view sv) {
-  while (!sv.empty() && (unsigned char)sv.front() <= ' ')
-    sv.remove_prefix(1);
-  while (!sv.empty() && (unsigned char)sv.back() <= ' ')
-    sv.remove_suffix(1);
-  if (sv.empty())
-    return std::nan("");
-  // ISO-8601: [±YYYYYY|YYYY][-MM[-DD]][T| HH:mm[:ss[.sss]][Z|±HH:mm]]
-  size_t p = 0;
-  auto readDigits = [&](size_t cnt, int64_t& out) -> bool {
-    if (p + cnt > sv.size())
-      return false;
-    int64_t v = 0;
-    for (size_t i = 0; i < cnt; i++) {
-      if (sv[p + i] < '0' || sv[p + i] > '9')
-        return false;
-      v = v * 10 + (sv[p + i] - '0');
-    }
-    p += cnt;
-    out = v;
-    return true;
+// Dates as V8 reads them: the format of ECMA-262, and after its first deviation the forms of the old browsers, which
+// take day, month, year, time, zone and AM/PM in nearly any order ("Thu, 31 Dec 2026 18:50:20 GMT", "12/31/2026 10:00 PM")
+struct DateReader {
+  enum Kind : u8 { End, Num, Sym, Space, Month, AmPm, Zone, TimeSep, Word, Other };
+  struct Tok {
+    Kind kind = End;
+    int val = 0, len = 0;
+    bool is(char c) const { return kind == Sym && val == c; }
+    bool fixed(int l, int lo, int hi) const { return kind == Num && len == l && val >= lo && val <= hi; }
+    bool sign() const { return is('+') || is('-'); }
+    bool isZ() const { return kind == Zone && len == 1; }
   };
-  int64_t sign = 1, year = 0, mon = 1, day = 1, hour = 0, min = 0, sec = 0, ms = 0;
-  bool hasSign = false;
-  if (sv[p] == '+' || sv[p] == '-') {
-    hasSign = true;
-    sign = (sv[p++] == '-') ? -1 : 1;
+  static constexpr int NONE = std::numeric_limits<int>::min();
+  std::string s;
+  size_t pos = 0;
+  Tok cur;
+  std::vector<int> day, time;
+  int month = NONE, halfDay = NONE, zoneSign = NONE, zoneH = NONE, zoneM = NONE;
+  bool iso = false;
+
+  explicit DateReader(std::string_view sv) {
+    // Characters outside of ASCII are white space or parts of words
+    for (size_t i = 0; i < sv.size();) {
+      uint32_t c = 0;
+      decodeUtf8Cp(sv, i, c);
+      bool ws = c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
+                c == 0x3000 || c == 0xfeff;
+      s.push_back(c < 0x80 ? (char)c : ws ? ' ' : '\x7f');
+    }
+    cur = scan();
   }
-  if (readDigits(hasSign ? 6 : 4, year)) {
-    year *= sign;
-    bool hasTime = false, hasTz = false;
-    int tzOffMin = 0;
-    if (p < sv.size() && sv[p] == '-') {
-      p++;
-      if (!readDigits(2, mon) || mon < 1 || mon > 12)
-        return std::nan("");
-      if (p < sv.size() && sv[p] == '-') {
-        p++;
-        if (!readDigits(2, day) || day < 1 || day > 31)
-          return std::nan("");
+  static bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+  Tok scan() {
+    if (pos >= s.size())
+      return {};
+    size_t st = pos;
+    char c = s[pos];
+    if (c >= '0' && c <= '9') {
+      while (pos < s.size() && s[pos] == '0')
+        pos++;
+      int v = 0;
+      for (int digits = 0; pos < s.size() && s[pos] >= '0' && s[pos] <= '9'; pos++)
+        if (digits++ < 9)
+          v = v * 10 + (s[pos] - '0');
+      return {Num, v, (int)(pos - st)};
+    }
+    if (c == ':' || c == '-' || c == '+' || c == '.' || c == ')')
+      return pos++, Tok{Sym, c, 1};
+    if (c >= 'A') {
+      std::string w;
+      for (; pos < s.size() && s[pos] >= 'A'; pos++)
+        w.push_back(s[pos] <= 'Z' ? (char)(s[pos] + 32) : s[pos]);
+      static constexpr const char* kMonths = "janfebmaraprmayjunjulaugsepoctnovdec";
+      static constexpr struct {
+        const char* name;
+        Kind kind;
+        int val;
+      } kWords[] = {{"am", AmPm, 0},  {"pm", AmPm, 12},  {"ut", Zone, 0},   {"utc", Zone, 0},  {"z", Zone, 0},
+                    {"gmt", Zone, 0}, {"cdt", Zone, -5}, {"cst", Zone, -6}, {"edt", Zone, -4}, {"est", Zone, -5},
+                    {"mdt", Zone, -6}, {"mst", Zone, -7}, {"pdt", Zone, -7}, {"pst", Zone, -8}, {"t", TimeSep, 0}};
+      const int len = (int)w.size();
+      for (int m = 0; m < 12 && len >= 3; m++)
+        if (w.compare(0, 3, kMonths + m * 3, 3) == 0)
+          return {Month, m + 1, len};
+      for (const auto& k : kWords)
+        if (w == k.name)
+          return {k.kind, k.val, len};
+      return {Word, 0, len};
+    }
+    if (isSpace(c)) {
+      while (pos < s.size() && isSpace(s[pos]))
+        pos++;
+      return {Space, 0, (int)(pos - st)};
+    }
+    pos++;
+    if (c == '(')
+      for (int depth = 1; depth > 0 && pos < s.size(); pos++)
+        depth += s[pos] == '(' ? 1 : s[pos] == ')' ? -1 : 0;
+    return {Other, 0, 1};
+  }
+  Tok next() { return std::exchange(cur, scan()); }
+  bool skip(char c) {
+    if (!cur.is(c))
+      return false;
+    next();
+    return true;
+  }
+  static int millis(const Tok& t) {
+    int v = t.val, l = std::min(t.len, 9);
+    for (; l < 3; l++)
+      v *= 10;
+    for (; l > 3; l--)
+      v /= 10;
+    return v;
+  }
+  // False if the text is neither form; `t` is the token where the second form goes on
+  bool readIso(Tok& t) {
+    auto other = [&] {
+      t = next();
+      return true;
+    };
+    if (cur.sign()) {
+      Tok sg = next();
+      if (!cur.fixed(6, 0, 999999) || (sg.is('-') && cur.val == 0)) {
+        t = sg;
+        return true;
+      }
+      const int y = next().val;
+      day.push_back(sg.is('-') ? -y : y);
+    } else if (cur.fixed(4, 0, 9999)) {
+      day.push_back(next().val);
+    } else {
+      return other();
+    }
+    for (int hi : {12, 31}) {
+      if (!skip('-'))
+        break;
+      if (!cur.fixed(2, 1, hi))
+        return other();
+      day.push_back(next().val);
+    }
+    if (cur.kind != TimeSep) {
+      if (cur.kind != End)
+        return other();
+      setZone(0);
+      iso = true;
+      return true;
+    }
+    next();
+    if (!cur.fixed(2, 0, 24))
+      return false;
+    const int maxMin = cur.val == 24 ? 0 : 59;
+    time.push_back(next().val);
+    if (!skip(':') || !cur.fixed(2, 0, maxMin))
+      return false;
+    time.push_back(next().val);
+    if (skip(':')) {
+      if (!cur.fixed(2, 0, maxMin))
+        return false;
+      time.push_back(next().val);
+      if (skip('.')) {
+        if (cur.kind != Num || (!maxMin && cur.val > 0))
+          return false;
+        time.push_back(millis(next()));
       }
     }
-    if (p < sv.size() && (sv[p] == 'T' || sv[p] == 't' || sv[p] == ' ')) {
-      hasTime = true;
-      p++;
-      if (!readDigits(2, hour) || hour > 24 || p >= sv.size() || sv[p++] != ':' || !readDigits(2, min) || min > 59)
-        return std::nan("");
-      if (p < sv.size() && sv[p] == ':') {
-        p++;
-        if (!readDigits(2, sec) || sec > 59)
-          return std::nan("");
-        if (p < sv.size() && sv[p] == '.') {
-          p++;
-          int scale = 100;
-          while (p < sv.size() && sv[p] >= '0' && sv[p] <= '9') {
-            if (scale > 0) {
-              ms += (sv[p] - '0') * scale;
-              scale /= 10;
-            }
-            p++;
+    if (cur.isZ()) {
+      next();
+      setZone(0);
+    } else if (cur.sign()) {
+      zoneSign = next().is('-') ? -1 : 1;
+      if (cur.kind == Num && cur.len == 4) {
+        const int hm = next().val;
+        zoneH = hm / 100;
+        zoneM = hm % 100;
+      } else {
+        if (!cur.fixed(2, 0, 23))
+          return false;
+        zoneH = next().val;
+        if (!skip(':') || !cur.fixed(2, 0, 59))
+          return false;
+        zoneM = next().val;
+      }
+      if (zoneH > 23 || zoneM > 59)
+        return false;
+    }
+    iso = true;
+    return cur.kind == End;
+  }
+  void setZone(int h) {
+    zoneSign = h < 0 ? -1 : 1;
+    zoneH = std::abs(h);
+    zoneM = 0;
+  }
+  void endTime(int n) {
+    time.push_back(n);
+    time.resize(4, 0);
+  }
+  bool timeExpects(int n) const { return time.size() == 3 ? n < 1000 : (time.size() == 1 || time.size() == 2) && n < 60; }
+  bool readRest(Tok t) {
+    bool sawNum = !day.empty();
+    for (; t.kind != End; t = next()) {
+      if (t.kind == Num) {
+        sawNum = true;
+        const int n = t.val;
+        if (skip(':')) {
+          if (skip(':')) { // hh:: is hh:00:
+            if (!time.empty())
+              return false;
+            time = {n, 0};
+          } else {
+            if (time.size() >= 4)
+              return false;
+            time.push_back(n);
+            skip('.');
           }
+        } else if (cur.is('.') && timeExpects(n)) {
+          next();
+          time.push_back(n);
+          if (cur.kind != Num)
+            return false;
+          endTime(millis(next()));
+        } else if (zoneH != NONE && zoneM == NONE && n < 60) {
+          zoneM = n;
+        } else if (timeExpects(n)) {
+          endTime(n);
+          if (cur.kind != End && cur.kind != Space && !cur.isZ() && !cur.sign())
+            return false;
+        } else {
+          if (day.size() >= 3)
+            return false;
+          day.push_back(n);
+          skip('-');
         }
-      }
-      if (p < sv.size() && (sv[p] == 'Z' || sv[p] == 'z')) {
-        hasTz = true;
-        p++;
-      } else if (p < sv.size() && (sv[p] == '+' || sv[p] == '-')) {
-        hasTz = true;
-        int tzs = (sv[p++] == '-') ? -1 : 1;
-        int64_t tzh = 0, tzm = 0;
-        if (!readDigits(2, tzh))
-          return std::nan("");
-        if (p < sv.size() && sv[p] == ':')
-          p++;
-        if (p < sv.size() && !readDigits(2, tzm))
-          return std::nan("");
-        tzOffMin = tzs * (int)(tzh * 60 + tzm);
+      } else if (t.kind == AmPm && !time.empty()) {
+        halfDay = t.val;
+      } else if (t.kind == Month) {
+        month = t.val;
+        skip('-');
+      } else if (t.kind == Zone && sawNum) {
+        setZone(t.val);
+      } else if (t.kind == AmPm || t.kind == Zone || t.kind == TimeSep || t.kind == Word) {
+        // Other words may only stand before the first number, and not next to it
+        if (sawNum || cur.kind == Num)
+          return false;
+      } else if (t.sign() && ((zoneH == 0 && zoneM == 0) || !time.empty())) {
+        zoneSign = t.is('-') ? -1 : 1;
+        const Tok o = cur.kind == Num ? next() : Tok{};
+        sawNum = true;
+        if (cur.is(':')) {
+          zoneH = o.val;
+          zoneM = NONE;
+        } else if (o.len == 1 || o.len == 2) {
+          zoneH = o.val;
+          zoneM = 0;
+        } else if (o.len == 3 || o.len == 4) {
+          zoneH = o.val / 100;
+          zoneM = o.val % 100;
+        } else {
+          return false;
+        }
+      } else if ((t.sign() || t.is(')')) && sawNum) {
+        return false;
       }
     }
-    if (p == sv.size()) {
-      // Date-only ISO strings are UTC; date-time without TZ is local per ES2015+
-      if (!hasTime || hasTz) {
-        int64_t days = daysFromCivil(year, mon, day);
-        double t = (double)days * 86400000.0 + (double)hour * 3600000.0 + (double)min * 60000.0 +
-                   (double)sec * 1000.0 + (double)ms - (double)tzOffMin * 60000.0;
-        return dateTimeClip(t);
-      }
-      return makeLocalMs((double)year, (double)(mon - 1), (double)day, (double)hour, (double)min, (double)sec, (double)ms);
-    }
+    return true;
   }
-  return std::nan("");
-}
+  double value() {
+    if (day.empty())
+      return std::nan("");
+    day.resize(3, 1);
+    auto isDay = [](int n) { return n >= 1 && n <= 31; };
+    int y = 0, m = month, d = 0;
+    if (month == NONE) {
+      const bool ymd = iso || !isDay(day[0]);
+      y = day[ymd ? 0 : 2];
+      m = day[ymd ? 1 : 0];
+      d = day[ymd ? 2 : 1];
+    } else {
+      const bool yearFirst = !isDay(day[0]);
+      y = day[yearFirst ? 0 : 1];
+      d = day[yearFirst ? 1 : 0];
+    }
+    if (!iso && y >= 0 && y < 100)
+      y += y < 50 ? 2000 : 1900;
+    if (m < 1 || m > 12 || !isDay(d))
+      return std::nan("");
+    time.resize(4, 0);
+    int h = time[0];
+    if (halfDay != NONE) {
+      if (h > 12)
+        return std::nan("");
+      h = h % 12 + halfDay;
+    }
+    const bool midnight = h == 24 && !time[1] && !time[2] && !time[3];
+    if ((h > 23 || time[1] > 59 || time[2] > 59 || time[3] > 999) && !midnight)
+      return std::nan("");
+    if (zoneSign == NONE)
+      return makeLocalMs(y, m - 1, d, h, time[1], time[2], time[3], false);
+    const double off = zoneSign * ((zoneH == NONE ? 0 : zoneH) * 60.0 + (zoneM == NONE ? 0 : zoneM)) * 60000.0;
+    return dateTimeClip((double)daysFromCivil(y, m, d) * 864e5 + h * 36e5 + time[1] * 6e4 + time[2] * 1e3 + time[3] - off);
+  }
+  double read() {
+    Tok t;
+    return readIso(t) && readRest(t) ? value() : std::nan("");
+  }
+};
+static double parseDateString(std::string_view sv) { return DateReader(sv).read(); }
 static std::string formatIsoDate(double t) {
   DateParts p = utcPartsFromMs(t);
   char buf[64];
@@ -16827,6 +17023,34 @@ static std::string formatUtcDate(double t) {
            kDays[p.wday], p.day, kMons[p.month], (long long)p.year, p.hour, p.min, p.sec);
   return buf;
 }
+static std::string localZoneName(double t) {
+  std::time_t tt = (std::time_t)std::floor(t / 1000.0);
+  std::tm lt{};
+  return localtime_r(&tt, &lt) && lt.tm_zone ? lt.tm_zone : "UTC";
+}
+// The three forms of Date.prototype.toString(): 1 the day, 2 the time, 3 both
+static std::string formatLocalDate(double t, int parts) {
+  if (std::isnan(t))
+    return "Invalid Date";
+  static const char* kDays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static const char* kMons[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  DateParts p = localPartsFromMs(t);
+  char buf[96];
+  std::string out;
+  if (parts & 1) {
+    snprintf(buf, sizeof buf, "%s %s %02d %s%04lld", kDays[p.wday], kMons[p.month], p.day, p.year < 0 ? "-" : "",
+             (long long)std::abs(p.year));
+    out = buf;
+  }
+  if (parts & 2) {
+    double local = (double)daysFromCivil(p.year, p.month + 1, p.day) * 864e5 + p.hour * 36e5 + p.min * 6e4 + p.sec * 1e3 + p.ms;
+    int off = (int)std::trunc((local - t) / 6e4), a = std::abs(off);
+    snprintf(buf, sizeof buf, "%s%02d:%02d:%02d GMT%c%02d%02d", out.empty() ? "" : " ", p.hour, p.min, p.sec, off < 0 ? '-' : '+', a / 60, a % 60);
+    out += buf;
+    out += " (" + localZoneName(t) + ")";
+  }
+  return out;
+}
 static double nowUtcMs() {
   return (double)std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
@@ -16850,7 +17074,7 @@ static JSVal natDateUTC(JSRuntime*, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal natDateCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (th != JS_TRUE)
-    return fromPtr(TAG_STR, rt->newString(formatUtcDate(nowUtcMs())));
+    return fromPtr(TAG_STR, rt->newString(formatLocalDate(nowUtcMs(), 3)));
   double ms = 0.0;
   if (n == 0) {
     ms = nowUtcMs();
@@ -17029,29 +17253,9 @@ template <bool IsUtc, int Field>
 static JSVal natDateSetField(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return dateSetHelper(rt, th, a, n, IsUtc, Field);
 }
-static JSVal natDateToDateString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  double t = requireDate(rt, th)->ms;
-  if (std::isnan(t))
-    return fromPtr(TAG_STR, rt->newString("Invalid Date"));
-  static const char* kDays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-  static const char* kMons[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  DateParts p = localPartsFromMs(t);
-  char buf[64];
-  snprintf(buf, sizeof buf, "%s %s %02d %04lld", kDays[p.wday], kMons[p.month], p.day, (long long)p.year);
-  return fromPtr(TAG_STR, rt->newString(buf));
-}
-static JSVal natDateToTimeString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  double t = requireDate(rt, th)->ms;
-  if (std::isnan(t))
-    return fromPtr(TAG_STR, rt->newString("Invalid Date"));
-  DateParts lp = localPartsFromMs(t);
-  double localAsUtc = makeUtcMsExact((double)lp.year, (double)lp.month, (double)lp.day, (double)lp.hour, (double)lp.min, (double)lp.sec, (double)lp.ms);
-  int offMin = (int)std::llround((localAsUtc - t) / 60000.0);
-  char sign = offMin >= 0 ? '+' : '-';
-  int aOff = offMin >= 0 ? offMin : -offMin;
-  char buf[64];
-  snprintf(buf, sizeof buf, "%02d:%02d:%02d GMT%c%02d%02d", lp.hour, lp.min, lp.sec, sign, aOff / 60, aOff % 60);
-  return fromPtr(TAG_STR, rt->newString(buf));
+template <int Parts>
+static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  return fromPtr(TAG_STR, rt->newString(formatLocalDate(requireDate(rt, th)->ms, Parts)));
 }
 
 // --- Core Intl Builtins (Locale, getCanonicalLocales, supportedValuesOf, NumberFormat, DateTimeFormat, Collator, PluralRules) ---
@@ -34085,12 +34289,12 @@ void JSRuntime::initBuiltins() {
                          {"toISOString", natDateToISOString},
                          {"toJSON", natDateToJSON},
                          {"toUTCString", natDateToUTCString},
-                         {"toDateString", natDateToDateString},
-                         {"toTimeString", natDateToTimeString},
+                         {"toDateString", natDateToString<1>},
+                         {"toTimeString", natDateToString<2>},
                          {"toLocaleString", natDateToLocale<0>},
                          {"toLocaleDateString", natDateToLocale<1>},
                          {"toLocaleTimeString", natDateToLocale<2>},
-                         {"toString", natDateToUTCString}});
+                         {"toString", natDateToString<3>}});
   setBuiltinProp(dateProto, internProp("toGMTString"), getObjProp(dateProto, internProp("toUTCString")));
 
   defBuiltAcc(intlNumProto, "format", natIntlNumGetFormat, false);
@@ -80355,6 +80559,31 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// Date.parse() of the forms that pages write; those without a zone are local and compared with a date from numbers
+static const char* const kDateParseScript = R"JS(
+  var bad = '';
+  const L = (...a) => new Date(...a).getTime(), U = Date.UTC, T = U(2026, 11, 31, 18, 50, 20), N = NaN;
+  const cases = {
+    'Thu, 31 Dec 2026 18:50:20 GMT': T, '31 Dec 2026 18:50:20 GMT': T, 'Thu Dec 31 2026 19:50:20 GMT+0100 (CET)': T,
+    'Dec 31, 2026 10:50:20 AM PST': T, '31 Dec 2026 18:50:20 z': T, '1 Jan 2027 00:20:20 +5:30': T, '2026-12-31 18:50:20Z': T,
+    'Dec 31, 2026': L(2026, 11, 31), '31. December 2026': L(2026, 11, 31), '31 December 2026': L(2026, 11, 31), 'Sunday, March 5, 2023': L(2023, 2, 5),
+    '12/31/2026 10:00 PM': L(2026, 11, 31, 22), '12/31/2026 10 PM': N, '12:00 am 1/1/2020': L(2020, 0, 1), '12:30 pm 1/1/2020': L(2020, 0, 1, 12, 30),
+    '13:00 pm 1/1/2020': N, 'Dec 31, 2026, 7:50:20\u202fPM': L(2026, 11, 31, 19, 50, 20), '2026/1/2 3:4:5': L(2026, 0, 2, 3, 4, 5),
+    '1/2/49': L(2049, 0, 2), '1/2/50': L(1950, 0, 2), '2026-1-1': L(2026, 0, 1), 'Jan 1': L(2001, 0, 1), 'Dec-31-2026': L(2026, 11, 31),
+    '(a (b)) 1 Jan 2020 10:00': L(2020, 0, 1, 10), '1 Jan 2020 10:20:30.5': L(2020, 0, 1, 10, 20, 30, 500), '1 Jan 2020 at 10:00': N,
+    '2026-12-31': U(2026, 11, 31), '2026-12': U(2026, 11), '2026': U(2026, 0), '2026-12-31T10:00': L(2026, 11, 31, 10), '2026-12-31 10:00': L(2026, 11, 31, 10),
+    '2026-12-31T10:00Z': U(2026, 11, 31, 10), '2026-12-31T10:00:00.1234567Z': U(2026, 11, 31, 10, 0, 0, 123), '2026-12-31T10:00:00+0130': U(2026, 11, 31, 8, 30),
+    '2026-01-01T24:00Z': U(2026, 0, 2), '2026-01-01T24:01Z': N, '2026-13-01': N, '+002026-01-01': U(2026, 0), '+275760-09-13': 864e13,
+    '': N, 'x': N, '13/13/2026': N, 'foo 1 2 2026': L(2026, 0, 2), 'foo 1 2026': N, '1 foo 2026': N, '1 2 3 4': N
+  };
+  for (const [s, want] of Object.entries(cases)) if (!Object.is(Date.parse(s), want) || !Object.is(new Date(s).getTime(), want)) bad += s + ' is ' + Date.parse(s) + ';';
+  for (const t of [0, 1e12, -1e12, 1798743020000, 951782400000, 1751328000000]) {
+    const d = new Date(t);
+    if (Date.parse(String(d)) !== t || Date.parse(d.toUTCString()) !== t || String(d) !== d.toDateString() + ' ' + d.toTimeString()) bad += String(d) + ';';
+    if (!/^[A-Z][a-z]{2} [A-Z][a-z]{2} \d\d \d{4} \d\d:\d\d:\d\d GMT[+-]\d{4} \(.+\)$/.test(d) || String(d).slice(16, 18) !== String(d.getHours()).padStart(2, '0')) bad += 'form ' + d + ';';
+  }
+  if (Math.abs(Date.parse(Date()) - Date.now()) > 2000 || String(new Date(NaN)) !== 'Invalid Date') bad += 'Date();';
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -84316,7 +84545,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
