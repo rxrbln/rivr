@@ -20913,10 +20913,11 @@ JSRuntime::MatchText& JSRuntime::findMatchText(const JSString* str, bool units) 
         p++;
       if (p == end)
         break;
-      const u32 n = reCharLen(p, end);
-      valid &= n > 1;
-      wide |= n == 4;
-      p += n;
+      const char* q = (const char*)p;
+      const u32 c = utf8::take_wtf(q, (const char*)end);
+      valid &= c != utf8::kInvalid;
+      wide |= c > 0xffff && c != utf8::kInvalid;
+      p = (const u8*)q;
     }
   }
   t.orig = sv.data();
@@ -37991,18 +37992,18 @@ struct Lexer {
         pos++;
         if (peek() != 'u' || !readEscape(ch))
           return T_BAD;
-        const u8* q = (const u8*)ch.data();
-        if (ch.empty() || reCharLen(q, q + ch.size()) != ch.size() || !idChar(reCharAt(q, (u32)ch.size()), first))
+        size_t next = 0;
+        if (ch.empty() || !idChar(vmTakeChar(ch, next), first) || next != ch.size())
           return T_BAD;
         text += ch;
         esc = true;
         continue;
       }
-      const u32 n = reCharLen(p, end);
-      if ((n == 1 && *p > 127) || !idChar(reCharAt(p, n), first))
+      const u8* q = p;
+      if (!idChar(reTakeChar(q, end), first))
         break;
-      text.append((const char*)p, n);
-      pos += n;
+      text.append((const char*)p, (const char*)q);
+      pos += (size_t)(q - p);
     }
     if (text.size() == skip)
       return T_BAD;
@@ -38128,8 +38129,9 @@ struct Lexer {
     const u8 *p = (const u8*)src.data() + pos, *end = (const u8*)src.data() + src.size();
     if (*p < 128)
       return id1Ascii(*p) || *p == '\\' ? T_BAD : k;
-    const u32 n = reCharLen(p, end);
-    return n > 1 && idChar(reCharAt(p, n), true) ? T_BAD : k;
+    const u8* q = p;
+    const u32 c = reTakeChar(q, end);
+    return q - p > 1 && idChar(c, true) ? T_BAD : k;
   }
   int scanNumber() {
     const char c = src[pos], x = c == '0' ? (char)(peek(1) | 32) : '\0';

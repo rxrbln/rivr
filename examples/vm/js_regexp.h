@@ -168,26 +168,17 @@ static void reCloseCase(CpSet& s, bool uni) {
   }
 }
 
-// Bytes of the character that begins at p, 1 where the text is not WTF-8
-static inline u32 reCharLen(const u8* p, const u8* end) {
-  const u8 c = *p;
-  if (c < 0xc0)
-    return 1;
-  const u32 n = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-  if ((size_t)(end - p) < n)
-    return 1;
-  for (u32 i = 1; i < n; i++)
-    if ((p[i] & 0xc0) != 0x80)
-      return 1;
-  return n;
+// The character at p, which goes on to the next one; U+FFFD for bytes that are none
+static inline u32 reTakeChar(const u8*& p, const u8* end) {
+  const char* q = (const char*)p;
+  const u32 c = utf8::take_wtf(q, (const char*)end);
+  p = (const u8*)q;
+  return c == utf8::kInvalid ? utf8::kReplacement : c;
 }
-static inline u32 reCharAt(const u8* p, u32 n) {
-  switch (n) {
-  case 1: return *p < 128 ? *p : 0xfffd;
-  case 2: return (u32)(*p & 31) << 6 | (p[1] & 63);
-  case 3: return (u32)(*p & 15) << 12 | (u32)(p[1] & 63) << 6 | (p[2] & 63);
-  default: return (u32)(*p & 7) << 18 | (u32)(p[1] & 63) << 12 | (u32)(p[2] & 63) << 6 | (p[3] & 63);
-  }
+static inline u32 reCharLen(const u8* p, const u8* end) {
+  const u8* q = p;
+  reTakeChar(q, end);
+  return (u32)(q - p);
 }
 
 // A set prepared for matching: by the first byte where that decides, below U+0800 by a bit, otherwise by the ranges
@@ -220,8 +211,8 @@ struct ReCharSet {
 
 // For compiled expressions: bytes of the character at p if it is in the set, otherwise 0
 static int64_t reSetStep(const void* set, const char* p) {
-  const u32 n = reCharLen((const u8*)p, (const u8*)p + 4);
-  return ((const ReCharSet*)set)->has(reCharAt((const u8*)p, n)) ? n : 0;
+  const u8* q = (const u8*)p;
+  return ((const ReCharSet*)set)->has(reTakeChar(q, q + 4)) ? q - (const u8*)p : 0;
 }
 
 static constexpr bool reLineEnd(u32 c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
@@ -1052,8 +1043,7 @@ struct ReParser {
     pat.reserve(src.size());
     const u8 *p = (const u8*)src.data(), *end = p + src.size();
     while (p < end) {
-      const u32 n = reCharLen(p, end), c = reCharAt(p, n);
-      p += n;
+      const u32 c = reTakeChar(p, end);
       if (c > 0xffff && !uni) {
         pat.push_back(0xd800 + ((c - 0x10000) >> 10));
         pat.push_back(0xdc00 + (c & 0x3ff));
@@ -1570,19 +1560,16 @@ private:
       }
     }
     const u8* prevChar(const u8* p) const {
-      const u8* q = p - 1;
-      for (int i = 0; i < 3 && q > base && (*q & 0xc0) == 0x80; i++)
-        q--;
-      return q + reCharLen(q, end) == p ? q : p - 1;
+      return base + utf8::last_start((const char*)base, (size_t)(p - base));
     }
     // One character from p on, or before p; false if there is none
     bool next(const u8*& p, bool back, u32& c) const {
       if (p == (back ? base : end))
         return false;
-      const u8* q = back ? prevChar(p) : p;
-      const u32 n = back ? (u32)(p - q) : reCharLen(p, end);
-      c = reCharAt(q, n);
-      p = back ? q : p + n;
+      if (back)
+        p = prevChar(p);
+      const u8* q = p;
+      c = reTakeChar(back ? q : p, end);
       return true;
     }
     bool matches(const ReInsn& i, u32 c) const {

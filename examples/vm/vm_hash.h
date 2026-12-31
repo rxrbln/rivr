@@ -163,6 +163,7 @@ inline u32 vmUtf8SeqLen(uint8_t lead) {
   return 1;
 }
 
+// Lua's utf8 library counts up to 2^31, which lib/unicode does not: these two stay for it
 inline bool vmUtf8Encode(u32 cp, std::string& out, bool lax = false) {
   if (cp < 0x80) {
     out.push_back((char)cp);
