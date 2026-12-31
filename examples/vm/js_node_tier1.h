@@ -120,17 +120,6 @@ static std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en) {
   return out;
 }
 
-static size_t utf8ByteOffToUtf16(std::string_view s, size_t byteOff) {
-  if (byteOff > s.size())
-    byteOff = s.size();
-  size_t u16 = 0;
-  for (size_t i = 0; i < byteOff;) {
-    uint32_t cp = decodeWtf8Cp(s, i);
-    u16 += (cp > 0xffff) ? 2u : 1u;
-  }
-  return u16;
-}
-
 static size_t utf16ToUtf8ByteOff(std::string_view s, size_t u16Off) {
   size_t pos = 0, i = 0;
   while (i < s.size() && pos < u16Off) {

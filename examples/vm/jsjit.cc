@@ -5,12 +5,14 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_url.h"
+#include "examples/vm/vm_utf16.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -225,7 +227,6 @@ static u32 utf16LenOfUtf8(std::string_view s);
 static int32_t utf16CharCodeAt(std::string_view s, int64_t target);
 static std::string utf16UnitToStr(int32_t cu);
 static std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en);
-static size_t utf8ByteOffToUtf16(std::string_view s, size_t byteOff);
 static size_t utf16ToUtf8ByteOff(std::string_view s, size_t u16Off);
 static int64_t utf16IndexOf(std::string_view s, std::string_view sub, int64_t fromU16);
 static void captureErrorStackTier1(JSRuntime* rt, JSObject* target, JSVal ctorOpt = JS_UNDEF);
@@ -591,11 +592,27 @@ static_assert(sizeof(JSString) == 48, "JSString must stay 48 bytes");
 static_assert(sizeof(JSString) == 44, "JSString must stay 44 bytes on 32-bit");
 #endif
 using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false, true, true>;
-static void jsStrCopyRope(const JSString* root, char* dst) {
+// Appends to the text that begins at `begin`; the two halves of a character that meet there become one of four bytes
+static inline char* jsStrPut(const char* begin, char* out, const char* p, u32 len) {
+  if (len >= 3 && out - begin >= 3 && vmIsSurrogateAt(p, 0xb0, 0xbf) && vmIsSurrogateAt(out - 3, 0xa0, 0xaf)) {
+    char h[6];
+    std::memcpy(h, out - 3, 3);
+    std::memcpy(h + 3, p, 3);
+    vmJoinPair(h, out - 3);
+    out++;
+    p += 3;
+    len -= 3;
+  }
+  std::memcpy(out, p, len);
+  return out + len;
+}
+static char* jsStrCopyRope(const JSString* root, char* dst, const char* begin = nullptr) {
   const JSString* smallStk[64];
   u32 sp = 0;
   std::vector<const JSString*> overflow;
   char* out = dst;
+  if (!begin)
+    begin = dst;
   const JSString* cur = root;
   auto pushNode = [&](const JSString* p) {
     if (sp < countof(smallStk))
@@ -614,8 +631,7 @@ static void jsStrCopyRope(const JSString* root, char* dst) {
         continue;
       }
     } else if (cur->len) {
-      std::memcpy(out, cur->data, cur->len);
-      out += cur->len;
+      out = jsStrPut(begin, out, cur->data, cur->len);
     }
     if (!overflow.empty()) {
       cur = overflow.back();
@@ -623,7 +639,7 @@ static void jsStrCopyRope(const JSString* root, char* dst) {
     } else if (sp > 0) {
       cur = smallStk[--sp];
     } else {
-      break;
+      return out;
     }
   }
 }
@@ -1462,11 +1478,6 @@ using JSSet = JSOrderedHash<JSVal>;
 static_assert(std::is_standard_layout_v<JSMap>, "JSMap must be standard layout");
 static_assert(std::is_standard_layout_v<JSSet>, "JSSet must be standard layout");
 
-struct ReMatch {
-  bool ok = false;
-  size_t start = 0, end = 0;
-  std::vector<std::pair<int, int>> groups;
-};
 struct ReEngine;
 struct JSRegExp {
   std::string pattern, flags;
@@ -2501,7 +2512,7 @@ struct JSRuntime {
   std::unordered_map<JSVal, std::unordered_map<u32, PrivFieldVal>> privFields;
   std::unordered_map<JSVal, std::unordered_map<u32, Accessor>> privAcc;
   JSVal lastReInputVal = JS_UNDEF;
-  std::string lastReInput;
+  bool lastReUnits = false;  // the offsets are in the text of units
   size_t lastReStart = 0, lastReEnd = 0;
   u32 lastReNCaps = 0;
   int32_t lastReGrps[18] = {};
@@ -2509,6 +2520,40 @@ struct JSRuntime {
     std::string pat, flags;
     std::shared_ptr<ReEngine> eng;
   };
+  // Texts that are not ASCII, as patterns and offsets in UTF-16 units need them. A collection drops them
+  struct MatchText {
+    const JSString* str = nullptr;
+    const char* orig = nullptr;
+    size_t origLen = 0;
+    bool split = false, valid = true, wide = false;  // in halves, proper WTF-8, has characters beyond U+FFFF
+    std::string own;
+    std::string_view text;
+    std::unique_ptr<VmUtf16Index> index;
+    size_t lastUnit = 0, lastByte = 0;
+    bool indexed() {
+      if (!index && text.size() >= 512)
+        index = std::make_unique<VmUtf16Index>(text);
+      return index != nullptr;
+    }
+    size_t units() { return indexed() ? index->units() : vmUtf16Len(text); }
+    // Most calls go on from the place of the last one; byte is the start of a character or the end
+    size_t unitOf(size_t byte) {
+      const size_t unit = byte >= lastByte && byte - lastByte < 1024 ? lastUnit + vmUtf16Count(text.data() + lastByte, byte - lastByte)
+                          : indexed()                                ? index->toUnit(text, byte)
+                                                                     : vmByteToUtf16(text, byte);
+      lastUnit = unit;
+      lastByte = byte;
+      return unit;
+    }
+    VmUtf16Pos byteOf(size_t unit) {
+      if (unit == lastUnit)
+        return {lastByte, false};
+      return indexed() ? index->toByte(text, unit) : vmUtf16ToByte(text, unit);
+    }
+  };
+  std::array<MatchText, 16> matchTexts;
+  size_t matchTextTurn[2] = {0, 0};
+  MatchText& matchText(const JSString* str, bool units);
   static constexpr size_t RE_CACHE_SIZE = 1024;
   std::vector<ReCacheEntry> reCache;
   size_t reEvictCtr = 0;
@@ -5349,6 +5394,9 @@ struct JSRuntime {
   }
 
   [[gnu::noinline]] void collectGC(bool forceMajor = true) {
+    for (MatchText& t : matchTexts)
+      if (t.str)
+        t = MatchText();
     if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
       installAsyncJit();
     // Finish any remaining unswept chunks from previous GC before setting new mark bits.
@@ -7176,6 +7224,15 @@ struct JSRuntime {
         hi |= (uint8_t)s->data[i];
       isAsc = (hi & 0x80u) == 0;
     }
+    if (const u32 n = isAsc ? len : (u32)vmJoinSurrogates(s->data, len); n < len) {
+      memset(s->data + n, 0, len - n);
+      if (n <= STR_INLINE_MAX && len > STR_INLINE_MAX) {
+        moveInline(s, n, bufFlag);
+        bufFlag = 0;
+      }
+      len = n;
+      h = vmHashBytes(s->data, len);
+    }
     s->len = len;
     s->hash = h;
     s->flags = GC_LIVE | STR_HAS_HASH | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
@@ -7187,6 +7244,21 @@ struct JSRuntime {
       hasNonAsciiStr = true;
     s->cachedPid = ~0u;
     return s;
+  }
+  // A text that has become short by the join: strings of this length are compared by their inline bytes
+  void moveInline(JSString* s, u32 len, u32 bufFlag) {
+    char t[STR_INLINE_MAX + 1] = {};
+    memcpy(t, s->data, len);
+    s->flags = bufFlag;
+    freeStrData(*s);
+    memcpy(s->inlineBuf, t, sizeof(s->inlineBuf));
+    s->data = s->inlineBuf;
+  }
+  // A string never has the two halves of a character next to each other, so that equal strings have equal bytes
+  static u32 joinInline(JSString* s, u32 len) {
+    const u32 n = (u32)vmJoinSurrogates(s->inlineBuf, len);
+    memset(s->inlineBuf + n, 0, len - n);
+    return n;
   }
   [[gnu::noinline]] JSString* newStringRaw(const char* p, u32 len, bool pin = false, bool knownAscii = false) {
     if (len == 0 && emptyStr)
@@ -7207,6 +7279,8 @@ struct JSRuntime {
         memcpy(&w1, s->inlineBuf + 8, 8);
         memcpy(&w2, s->inlineBuf + 16, 8);
         isAsc = ((w0 | w1 | w2) & 0x8080808080808080ULL) == 0;
+        if (!isAsc)
+          len = joinInline(s, len);
       }
       s->len = len;
       s->hash = 0;
@@ -7254,6 +7328,14 @@ struct JSRuntime {
       for (; i < len; i++)
         hi |= (uint8_t)mem[i];
       isAsc = (hi & 0x80u) == 0;
+      if (!isAsc) {
+        len = (u32)vmJoinSurrogates(mem, len);
+        mem[len] = '\0';
+        if (len <= STR_INLINE_MAX) {
+          moveInline(s, len, bufFlag);
+          bufFlag = 0;
+        }
+      }
     }
     s->len = len;
     s->hash = 0;
@@ -7304,6 +7386,16 @@ struct JSRuntime {
     StrSlabPool::markDirty(s);
     return dst;
   }
+  // First or last piece of a string that may be a rope
+  static std::string_view ropeEnd(const JSString* s, bool last) {
+    while (s->flags & STR_ROPE)
+      s = !last ? s->rope.left : s->rope.tail ? s->rope.tail : s->rope.right;
+    return std::string_view(s->data ? s->data : "", s->len);
+  }
+  static bool halvesMeet(const JSString* a, const JSString* b) {
+    return !(a->flags & (STR_ASCII | STR_ROPE_ASCII)) && !(b->flags & (STR_ASCII | STR_ROPE_ASCII)) && vmStartsWithLow(ropeEnd(b, false)) &&
+           vmEndsWithHigh(ropeEnd(a, true));
+  }
   JSString* newStringRope(JSString* sa, JSString* sb, JSString* sc, JSVal rootA, JSVal rootB, JSVal rootC) {
     if (sc && sc->len == 0) {
       sc = nullptr;
@@ -7333,6 +7425,9 @@ struct JSRuntime {
     bool isAsc = ((sa->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0) &&
                  ((sb->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0) &&
                  (!sc || (sc->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0);
+    // Where halves meet the text gets shorter, jsStrPut() joins them
+    const u32 seams = isAsc ? 0 : (u32)halvesMeet(sa, sb) + (sc && halvesMeet(sb, sc));
+    tot -= 2 * seams;
     auto allocStrRooted3 = [&]() -> JSString* {
       if (__builtin_expect(strBump < strEnd, 1))
         return strBump++;
@@ -7356,13 +7451,8 @@ struct JSRuntime {
       s->data = s->inlineBuf;
       char* dst = s->inlineBuf;
       auto copyPart = [&](const JSString* part) {
-        if (!part || !part->len)
-          return;
-        if (part->flags & STR_ROPE)
-          jsStrCopyRope(part, dst);
-        else
-          memcpy(dst, part->data, part->len);
-        dst += part->len;
+        if (part && part->len)
+          dst = part->flags & STR_ROPE ? jsStrCopyRope(part, dst, s->inlineBuf) : jsStrPut(s->inlineBuf, dst, part->data, part->len);
       };
       copyPart(sa);
       copyPart(sb);
@@ -7375,11 +7465,11 @@ struct JSRuntime {
       s->cachedPid = ~0u;
       return s;
     }
-    if (!sc && !(sa->flags & STR_ROPE) && !(sb->flags & STR_ROPE) &&
+    if (!sc && !seams && !(sa->flags & STR_ROPE) && !(sb->flags & STR_ROPE) &&
         ((sa->flags & STR_BUF_TAIL) ? sb->len <= 32u : (sa->len <= 64u && sb->len <= 8u))) {
       return newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, rootA, rootB);
     }
-    if (!sc && (sa->flags & STR_BUF_TAIL) && !(sb->flags & STR_ROPE)) {
+    if (!sc && !seams && (sa->flags & STR_BUF_TAIL) && !(sb->flags & STR_ROPE)) {
       StrChunk* ch = reinterpret_cast<StrChunk*>(sa->data - offsetof(StrChunk, buf));
       if (tot <= ch->cap) {
         JSString* r = allocStrRooted3();
@@ -14433,7 +14523,6 @@ static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return fromNum((double)utf16IndexOf(s, sub, pos));
 }
-static ReMatch runRegExp(JSRegExp& re, std::string_view s, size_t from);
 static double intlCompareStrings(const JSIntlCollator& col, std::string_view a, std::string_view b);
 static JSIntlCollator parseIntlCollatorOpts(JSRuntime* rt, JSVal locVal, JSVal optVal);
 
@@ -14904,112 +14993,7 @@ static constexpr UniCanonDecomp kUniCanonDecomp[] = {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 
-static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-static bool hasCustomReExec(JSRuntime* rt, JSVal rx, JSVal& outExec) {
-  if (!isObjectLike(rx))
-    return false;
-  outExec = rt->getProp(rx, rt->internProp("exec"));
-  if (!isTag(outExec, TAG_FUNC))
-    return false;
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(rx);
-  return !re || asPtr<JSClosure>(outExec)->native != natReExec;
-}
-
-static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-static JSVal natStrSplitReFast(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-[[gnu::noinline, gnu::cold]] static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n > 0 && isTag(th, TAG_STR) && !isNullish(a[0]) && isObjectLike(a[0]) && asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    JSVal fast = natStrSplitReFast(rt, th, a, n);
-    if (fast != JS_TDZ)
-      return fast;
-  }
-  if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    JSVal spl = rt->getProp(a[0], rt->propSymSplit);
-    if (!isNullish(spl)) {
-      if (!isTag(spl, TAG_FUNC))
-        rt->throwTypeError("Symbol.split is not a function");
-      JSVal tmpExec = JS_UNDEF;
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(spl)->native != natReSymSplit ||
-          hasCustomReExec(rt, a[0], tmpExec)) {
-        JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
-        return rt->call(spl, a[0], ca, 2);
-      }
-    }
-  }
-  std::string s = rt->toString(th);
-  u32 lim = (n > 1 && a[1] != JS_UNDEF) ? (u32)toInt32(a[1]) : UINT32_MAX;
-  JSArray* out = rt->newArray(0);
-  if (lim == 0)
-    return fromPtr(TAG_ARR, out);
-  JSVal roots[2] = {fromPtr(TAG_ARR, out), n > 0 ? a[0] : JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  auto pushStr = [&](std::string_view sv) {
-    if (out->len >= lim)
-      return;
-    JSVal svVal = fromPtr(TAG_STR, rt->newString(sv));
-    rt->arrAppend(out, svVal);
-  };
-  if (n == 0 || a[0] == JS_UNDEF) {
-    pushStr(s);
-  } else if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    // ES2015 §21.2.5.11 RegExp.prototype[@@split]
-    if (s.empty()) {
-      ReMatch m = runRegExp(*re, s, 0);
-      if (!m.ok)
-        pushStr(s);
-    } else {
-      size_t p = 0, q = 0;
-      while (q < s.size() && out->len < lim) {
-        ReMatch m = runRegExp(*re, s, q);
-        if (!m.ok || m.start >= s.size())
-          break;
-        size_t e = m.end;
-        if (e == p) {
-          q = m.start + 1;
-          continue;
-        }
-        pushStr(std::string_view(s.data() + p, m.start - p));
-        if (out->len >= lim)
-          break;
-        p = e;
-        for (size_t gi = 1; gi < m.groups.size() && out->len < lim; gi++) {
-          auto [gs, ge] = m.groups[gi];
-          if (gs >= 0)
-            pushStr(std::string_view(s.data() + (size_t)gs, (size_t)(ge - gs)));
-          else {
-            rt->arrEnsure(out, out->len + 1);
-            out->data[out->len++] = JS_UNDEF;
-          }
-        }
-        q = p;
-      }
-      if (out->len < lim)
-        pushStr(std::string_view(s.data() + p, s.size() - p));
-    }
-  } else {
-    std::string sep = rt->toString(a[0]);
-    if (sep.empty()) {
-      for (size_t i = 0; i < s.size() && out->len < lim; i++)
-        pushStr(std::string_view(s.data() + i, 1));
-    } else {
-      size_t pos = 0;
-      while (out->len < lim) {
-        size_t f = s.find(sep, pos);
-        if (f == std::string::npos) {
-          pushStr(std::string_view(s.data() + pos, s.size() - pos));
-          break;
-        }
-        pushStr(std::string_view(s.data() + pos, f - pos));
-        pos = f + sep.size();
-      }
-    }
-  }
-  rt->gcTop = gf.prev;
-  return roots[0];
-}
+static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("String.prototype.repeat called on null or undefined");
@@ -18648,6 +18632,16 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->setObjProp(o, rt->internProp("type"), fromPtr(TAG_STR, rt->newString(pr->type)));
   return fromPtr(TAG_OBJ, o);
 }
+static bool uniHas(const char* prop, uint32_t cp) {
+  static thread_local std::map<std::string_view, CpSet> sets;
+  CpSet& set = sets[prop];
+  if (set.r.empty())
+    uniProperty(prop, set);
+  return set.has(cp);
+}
+static bool matchUniLetter(uint32_t cp) { return uniHas("L", cp); }
+static bool matchUniDecimal(uint32_t cp) { return uniHas("Nd", cp); }
+
 static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSIntlPluralRules pr;
   if (n > 0)
@@ -18665,8 +18659,6 @@ static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   attachNative<JSIntlPluralRules, NK_INTL_PLUR>(o, std::move(pr));
   return fromPtr(TAG_OBJ, o);
 }
-static bool matchUniLetter(uint32_t cp);
-static bool matchUniDecimal(uint32_t cp);
 
 // --- Intl.ListFormat, Intl.RelativeTimeFormat, Intl.Segmenter ---
 [[gnu::noinline, gnu::cold]] static void intlListParts(const JSIntlListFmt& lf, const std::vector<std::string>& items,
@@ -19629,2261 +19621,7 @@ static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return fromNum(vmNowMs() - rt->startTimeMs);
 }
 
-// --- Compact Backtracking RegExp Engine (with Unicode /u & \p{...} / \P{...}) ---
-
-enum ReUniProp : u8 {
-  UP_NONE = 0,
-  UP_LETTER,
-  UP_CASED_LETTER,
-  UP_UPPER,
-  UP_LOWER,
-  UP_TITLE,
-  UP_MOD_LETTER,
-  UP_OTHER_LETTER,
-  UP_MARK,
-  UP_NUMBER,
-  UP_DECIMAL,
-  UP_LETTER_NUM,
-  UP_OTHER_NUM,
-  UP_PUNCT,
-  UP_CONN_PUNCT,
-  UP_DASH_PUNCT,
-  UP_SYMBOL,
-  UP_MATH_SYM,
-  UP_CURRENCY_SYM,
-  UP_SEPARATOR,
-  UP_SPACE_SEP,
-  UP_OTHER,
-  UP_CONTROL,
-  UP_FORMAT,
-  UP_SURROGATE,
-  UP_PRIVATE_USE,
-  UP_ASCII,
-  UP_ASCII_HEX,
-  UP_HEX_DIGIT,
-  UP_WHITESPACE,
-  UP_ALPHABETIC,
-  UP_ID_START,
-  UP_ID_CONTINUE,
-  UP_EMOJI,
-  UP_ANY,
-  UP_ASSIGNED,
-  UP_DEFAULT_IGNORABLE,
-  UP_NONCHARACTER,
-  UP_LATIN,
-  UP_GREEK,
-  UP_CYRILLIC,
-  UP_HAN,
-  UP_HIRAGANA,
-  UP_KATAKANA,
-  UP_HANGUL,
-  UP_ARABIC,
-  UP_HEBREW,
-  UP_DEVANAGARI,
-  UP_THAI,
-  UP_COMMON,
-  UP_INHERITED,
-  UP_PATTERN_SYNTAX,
-  UP_PATTERN_WHITESPACE,
-};
-
-static ReUniProp parseUniPropName(std::string_view nm) {
-  if (nm.size() > 3 && nm.compare(0, 3, "gc=") == 0)
-    nm.remove_prefix(3);
-  else if (nm.size() > 17 && nm.compare(0, 17, "General_Category=") == 0)
-    nm.remove_prefix(17);
-  if (nm == "L" || nm == "Letter")
-    return UP_LETTER;
-  if (nm == "LC" || nm == "Cased_Letter")
-    return UP_CASED_LETTER;
-  if (nm == "Lu" || nm == "Uppercase_Letter" || nm == "Uppercase" || nm == "Upper")
-    return UP_UPPER;
-  if (nm == "Ll" || nm == "Lowercase_Letter" || nm == "Lowercase" || nm == "Lower")
-    return UP_LOWER;
-  if (nm == "Lt" || nm == "Titlecase_Letter")
-    return UP_TITLE;
-  if (nm == "Lm" || nm == "Modifier_Letter")
-    return UP_MOD_LETTER;
-  if (nm == "Lo" || nm == "Other_Letter")
-    return UP_OTHER_LETTER;
-  if (nm == "M" || nm == "Mark" || nm == "Combining_Mark" || nm == "Mn" || nm == "Nonspacing_Mark" ||
-      nm == "Mc" || nm == "Spacing_Mark" || nm == "Me" || nm == "Enclosing_Mark" || nm == "Diacritic" || nm == "Dia")
-    return UP_MARK;
-  if (nm == "N" || nm == "Number")
-    return UP_NUMBER;
-  if (nm == "Nd" || nm == "Decimal_Number" || nm == "digit")
-    return UP_DECIMAL;
-  if (nm == "Nl" || nm == "Letter_Number")
-    return UP_LETTER_NUM;
-  if (nm == "No" || nm == "Other_Number")
-    return UP_OTHER_NUM;
-  if (nm == "P" || nm == "Punctuation" || nm == "punct" || nm == "Ps" || nm == "Open_Punctuation" ||
-      nm == "Pe" || nm == "Close_Punctuation" || nm == "Pi" || nm == "Initial_Punctuation" ||
-      nm == "Pf" || nm == "Final_Punctuation" || nm == "Po" || nm == "Other_Punctuation" ||
-      nm == "Quotation_Mark" || nm == "QMark" || nm == "Terminal_Punctuation" || nm == "Term" ||
-      nm == "Sentence_Terminal" || nm == "STerm")
-    return UP_PUNCT;
-  if (nm == "Pc" || nm == "Connector_Punctuation")
-    return UP_CONN_PUNCT;
-  if (nm == "Pd" || nm == "Dash_Punctuation" || nm == "Dash")
-    return UP_DASH_PUNCT;
-  if (nm == "S" || nm == "Symbol" || nm == "Sk" || nm == "Modifier_Symbol" || nm == "So" || nm == "Other_Symbol")
-    return UP_SYMBOL;
-  if (nm == "Sm" || nm == "Math_Symbol" || nm == "Math")
-    return UP_MATH_SYM;
-  if (nm == "Sc" || nm == "Currency_Symbol")
-    return UP_CURRENCY_SYM;
-  if (nm == "Z" || nm == "Separator" || nm == "Zl" || nm == "Line_Separator" || nm == "Zp" || nm == "Paragraph_Separator")
-    return UP_SEPARATOR;
-  if (nm == "Zs" || nm == "Space_Separator")
-    return UP_SPACE_SEP;
-  if (nm == "C" || nm == "Other" || nm == "Cn" || nm == "Unassigned")
-    return UP_OTHER;
-  if (nm == "Cc" || nm == "Control" || nm == "cntrl")
-    return UP_CONTROL;
-  if (nm == "Cf" || nm == "Format" || nm == "Bidi_Control" || nm == "Bidi_C" || nm == "Join_Control" || nm == "Join_C")
-    return UP_FORMAT;
-  if (nm == "Cs" || nm == "Surrogate")
-    return UP_SURROGATE;
-  if (nm == "Co" || nm == "Private_Use")
-    return UP_PRIVATE_USE;
-  if (nm == "ASCII")
-    return UP_ASCII;
-  if (nm == "ASCII_Hex_Digit" || nm == "AHex")
-    return UP_ASCII_HEX;
-  if (nm == "Hex_Digit" || nm == "Hex")
-    return UP_HEX_DIGIT;
-  if (nm == "White_Space" || nm == "WSpace" || nm == "space")
-    return UP_WHITESPACE;
-  if (nm == "Alphabetic" || nm == "Alpha")
-    return UP_ALPHABETIC;
-  if (nm == "ID_Start" || nm == "IDS" || nm == "XID_Start" || nm == "XIDS")
-    return UP_ID_START;
-  if (nm == "ID_Continue" || nm == "IDC" || nm == "XID_Continue" || nm == "XIDC")
-    return UP_ID_CONTINUE;
-  if (nm == "Pattern_Syntax" || nm == "Pat_Syn")
-    return UP_PATTERN_SYNTAX;
-  if (nm == "Pattern_White_Space" || nm == "Pat_WS")
-    return UP_PATTERN_WHITESPACE;
-  if (nm == "Emoji" || nm == "Extended_Pictographic" || nm == "Emoji_Presentation" ||
-      nm == "Emoji_Modifier" || nm == "Emoji_Modifier_Base" || nm == "Emoji_Component")
-    return UP_EMOJI;
-  if (nm == "Any")
-    return UP_ANY;
-  if (nm == "Assigned")
-    return UP_ASSIGNED;
-  if (nm == "Default_Ignorable_Code_Point" || nm == "DI" || nm == "Variation_Selector" || nm == "VS")
-    return UP_DEFAULT_IGNORABLE;
-  if (nm == "Noncharacter_Code_Point" || nm == "NChar")
-    return UP_NONCHARACTER;
-  if (nm == "Unified_Ideograph" || nm == "UIdeo")
-    return UP_HAN;
-  if (nm.size() > 7 && nm.compare(0, 7, "Script=") == 0)
-    nm.remove_prefix(7);
-  else if (nm.size() > 3 && nm.compare(0, 3, "sc=") == 0)
-    nm.remove_prefix(3);
-  else if (nm.size() > 18 && nm.compare(0, 18, "Script_Extensions=") == 0)
-    nm.remove_prefix(18);
-  else if (nm.size() > 4 && nm.compare(0, 4, "scx=") == 0)
-    nm.remove_prefix(4);
-  else
-    return UP_NONE;
-  if (nm == "Latin" || nm == "Latn")
-    return UP_LATIN;
-  if (nm == "Greek" || nm == "Grek")
-    return UP_GREEK;
-  if (nm == "Cyrillic" || nm == "Cyrl")
-    return UP_CYRILLIC;
-  if (nm == "Han" || nm == "Hani")
-    return UP_HAN;
-  if (nm == "Hiragana" || nm == "Hira")
-    return UP_HIRAGANA;
-  if (nm == "Katakana" || nm == "Kana")
-    return UP_KATAKANA;
-  if (nm == "Hangul" || nm == "Hang")
-    return UP_HANGUL;
-  if (nm == "Arabic" || nm == "Arab")
-    return UP_ARABIC;
-  if (nm == "Hebrew" || nm == "Hebr")
-    return UP_HEBREW;
-  if (nm == "Devanagari" || nm == "Deva")
-    return UP_DEVANAGARI;
-  if (nm == "Thai")
-    return UP_THAI;
-  if (nm == "Common" || nm == "Zyyy")
-    return UP_COMMON;
-  if (nm == "Inherited" || nm == "Zinh")
-    return UP_INHERITED;
-  return UP_NONE;
-}
-
-static bool matchUniMark(uint32_t cp) {
-  return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0483 && cp <= 0x0489) ||
-         (cp >= 0x0591 && cp <= 0x05BD) || cp == 0x05BF || (cp >= 0x05C1 && cp <= 0x05C2) ||
-         (cp >= 0x0610 && cp <= 0x061A) || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 ||
-         (cp >= 0x0900 && cp <= 0x0903) || (cp >= 0x093A && cp <= 0x094F) || (cp >= 0x0951 && cp <= 0x0957) ||
-         (cp >= 0x0E31 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) ||
-         (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
-         (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0x302A && cp <= 0x302F) ||
-         (cp >= 0x3099 && cp <= 0x309A) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
-         (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0xE0100 && cp <= 0xE01EF);
-}
-
-static bool matchUniLetterNum(uint32_t cp) {
-  return (cp >= 0x16EE && cp <= 0x16F0) || (cp >= 0x2160 && cp <= 0x2182) ||
-         (cp >= 0x2185 && cp <= 0x2188) || cp == 0x3007 ||
-         (cp >= 0x3021 && cp <= 0x3029) || (cp >= 0x3038 && cp <= 0x303A);
-}
-
-static bool matchUniConnPunct(uint32_t cp) {
-  return cp == '_' || cp == 0x203F || cp == 0x2040 || cp == 0x2054 ||
-         cp == 0xFE33 || cp == 0xFE34 || (cp >= 0xFE4D && cp <= 0xFE4F) || cp == 0xFF3F;
-}
-
-static bool matchUniDashPunct(uint32_t cp) {
-  return cp == '-' || cp == 0x058A || cp == 0x05BE || cp == 0x1400 || cp == 0x1806 ||
-         (cp >= 0x2010 && cp <= 0x2015) || cp == 0x2E17 || cp == 0x2E1A || cp == 0x2E3A ||
-         cp == 0x2E3B || cp == 0x2E40 || cp == 0x301C || cp == 0x3030 || cp == 0x30A0 ||
-         cp == 0xFE31 || cp == 0xFE32 || cp == 0xFE58 || cp == 0xFE63 || cp == 0xFF0D;
-}
-
-static bool matchUniMathSym(uint32_t cp) {
-  return cp == '+' || (cp >= '<' && cp <= '>') || cp == '|' || cp == '~' ||
-         cp == 0x00AC || cp == 0x00B1 || cp == 0x00D7 || cp == 0x00F7 ||
-         (cp >= 0x2190 && cp <= 0x2194) || (cp >= 0x2200 && cp <= 0x22FF) ||
-         (cp >= 0x2A00 && cp <= 0x2AFF);
-}
-
-static bool matchUniCurrencySym(uint32_t cp) {
-  return cp == '$' || (cp >= 0x00A2 && cp <= 0x00A5) || (cp >= 0x20A0 && cp <= 0x20CF) ||
-         cp == 0xFE69 || cp == 0xFF04 || cp == 0xFFE0 || cp == 0xFFE1 || cp == 0xFFE5 || cp == 0xFFE6;
-}
-
-static bool matchUniSymbol(uint32_t cp) {
-  return matchUniMathSym(cp) || matchUniCurrencySym(cp) || cp == '^' || cp == '`' ||
-         cp == 0x00A6 || cp == 0x00A8 || cp == 0x00A9 || cp == 0x00AE || cp == 0x00AF ||
-         cp == 0x00B0 || cp == 0x00B4 || cp == 0x00B8 ||
-         (cp >= 0x02C2 && cp <= 0x02DF) || (cp >= 0x2100 && cp <= 0x214F) ||
-         (cp >= 0x2190 && cp <= 0x21FF) || (cp >= 0x2300 && cp <= 0x27BF) ||
-         (cp >= 0x2B00 && cp <= 0x2BFF) || (cp >= 0x1F000 && cp <= 0x1FAFF);
-}
-
-static bool matchUniUpper(uint32_t cp) {
-  if (cp >= 'A' && cp <= 'Z')
-    return true;
-  if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE))
-    return true;
-  if (cp >= 0x0100 && cp <= 0x017E)
-    return (cp <= 0x0137 ? (cp % 2 == 0) : (cp >= 0x0139 && cp <= 0x0148 ? (cp % 2 == 1) : (cp >= 0x014A && cp <= 0x0177 ? (cp % 2 == 0) : (cp == 0x0178 || (cp >= 0x0179 && cp % 2 == 1)))));
-  if ((cp >= 0x0391 && cp <= 0x03A1) || (cp >= 0x03A3 && cp <= 0x03AB) || cp == 0x0386 || (cp >= 0x0388 && cp <= 0x038A) || cp == 0x038C || cp == 0x038E || cp == 0x038F)
-    return true;
-  if ((cp >= 0x0400 && cp <= 0x042F))
-    return true;
-  if (cp >= 0xFF21 && cp <= 0xFF3A)
-    return true;
-  return false;
-}
-
-static bool matchUniLower(uint32_t cp) {
-  if (cp >= 'a' && cp <= 'z')
-    return true;
-  if ((cp >= 0x00DF && cp <= 0x00F6) || (cp >= 0x00F8 && cp <= 0x00FF) || cp == 0x00B5)
-    return true;
-  if (cp >= 0x0100 && cp <= 0x017F)
-    return !matchUniUpper(cp);
-  if ((cp >= 0x03AC && cp <= 0x03CE) || cp == 0x0390 || cp == 0x03B0)
-    return true;
-  if (cp >= 0x0430 && cp <= 0x045F)
-    return true;
-  if (cp >= 0xFF41 && cp <= 0xFF5A)
-    return true;
-  return false;
-}
-
-static bool matchUniDecimal(uint32_t cp) {
-  return (cp >= '0' && cp <= '9') || (cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9) ||
-         (cp >= 0x0966 && cp <= 0x096F) || (cp >= 0xFF10 && cp <= 0xFF19);
-}
-
-static bool matchUniLetter(uint32_t cp) {
-  if (matchUniUpper(cp) || matchUniLower(cp))
-    return true;
-  if (cp == 0x00AA || cp == 0x00BA || (cp >= 0x0180 && cp <= 0x02AF) || (cp >= 0x02B0 && cp <= 0x02C1) ||
-      (cp >= 0x0370 && cp <= 0x03FF && cp != 0x037E && cp != 0x0384 && cp != 0x0385 && cp != 0x0387) ||
-      (cp >= 0x0460 && cp <= 0x052F) || (cp >= 0x0531 && cp <= 0x0587) || (cp >= 0x05D0 && cp <= 0x05EA) ||
-      (cp >= 0x0620 && cp <= 0x064A) || (cp >= 0x0671 && cp <= 0x06D3) || (cp >= 0x0904 && cp <= 0x0939) ||
-      (cp >= 0x0E01 && cp <= 0x0E30) || (cp >= 0x1E00 && cp <= 0x1EFF) || (cp >= 0x3041 && cp <= 0x3096) ||
-      (cp >= 0x30A1 && cp <= 0x30FA) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
-      (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x2A6DF))
-    return true;
-  return false;
-}
-
-static bool matchUniProp(ReUniProp prop, uint32_t cp) {
-  switch (prop) {
-  case UP_LETTER: return matchUniLetter(cp);
-  case UP_CASED_LETTER: return matchUniUpper(cp) || matchUniLower(cp);
-  case UP_UPPER: return matchUniUpper(cp);
-  case UP_LOWER: return matchUniLower(cp);
-  case UP_TITLE: return cp == 0x01C5 || cp == 0x01C8 || cp == 0x01CB || cp == 0x01F2 || (cp >= 0x1F88 && cp <= 0x1FAF);
-  case UP_MOD_LETTER: return (cp >= 0x02B0 && cp <= 0x02C1) || (cp >= 0x02C6 && cp <= 0x02D1) || cp == 0x02E0 || cp == 0x02E4 || cp == 0x3005 || cp == 0x30FC;
-  case UP_OTHER_LETTER: return matchUniLetter(cp) && !matchUniUpper(cp) && !matchUniLower(cp);
-  case UP_MARK: return matchUniMark(cp);
-  case UP_DECIMAL: return matchUniDecimal(cp);
-  case UP_LETTER_NUM: return matchUniLetterNum(cp);
-  case UP_OTHER_NUM:
-    return (cp >= 0x00B2 && cp <= 0x00B3) || cp == 0x00B9 || (cp >= 0x00BC && cp <= 0x00BE) ||
-           (cp >= 0x2150 && cp <= 0x215F) || (cp >= 0x2460 && cp <= 0x249B);
-  case UP_NUMBER:
-    return matchUniDecimal(cp) || matchUniLetterNum(cp) || (cp >= 0x00B2 && cp <= 0x00B3) || cp == 0x00B9 ||
-           (cp >= 0x00BC && cp <= 0x00BE) || (cp >= 0x2150 && cp <= 0x218B) || (cp >= 0x2460 && cp <= 0x249B);
-  case UP_ASCII: return cp <= 0x7F;
-  case UP_ASCII_HEX: return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F');
-  case UP_HEX_DIGIT:
-    return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'f') || (cp >= 'A' && cp <= 'F') ||
-           (cp >= 0xFF10 && cp <= 0xFF19) || (cp >= 0xFF21 && cp <= 0xFF26) || (cp >= 0xFF41 && cp <= 0xFF46);
-  case UP_WHITESPACE:
-    return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
-           (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
-  case UP_SPACE_SEP:
-    return cp == 0x20 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
-           cp == 0x202F || cp == 0x205F || cp == 0x3000;
-  case UP_SEPARATOR:
-    return cp == 0x20 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
-           cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000;
-  case UP_PUNCT:
-    return (cp >= 0x21 && cp <= 0x23) || (cp >= 0x25 && cp <= 0x2A) || (cp >= 0x2C && cp <= 0x2F) ||
-           (cp >= 0x3A && cp <= 0x3B) || (cp >= 0x3F && cp <= 0x40) || (cp >= 0x5B && cp <= 0x5D) ||
-           cp == 0x5F || cp == 0x7B || cp == 0x7D || cp == 0xA1 || cp == 0xA7 || cp == 0xAB || cp == 0xB6 ||
-           cp == 0xB7 || cp == 0xBB || cp == 0xBF || (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2030 && cp <= 0x205E) ||
-           (cp >= 0x3001 && cp <= 0x3003) || (cp >= 0x3008 && cp <= 0x3011) || (cp >= 0x3014 && cp <= 0x301F) ||
-           (cp >= 0xFF01 && cp <= 0xFF0F) || (cp >= 0xFF1A && cp <= 0xFF20);
-  case UP_CONN_PUNCT: return matchUniConnPunct(cp);
-  case UP_DASH_PUNCT: return matchUniDashPunct(cp);
-  case UP_SYMBOL: return matchUniSymbol(cp);
-  case UP_MATH_SYM: return matchUniMathSym(cp);
-  case UP_CURRENCY_SYM: return matchUniCurrencySym(cp);
-  case UP_CONTROL: return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F);
-  case UP_FORMAT:
-    return cp == 0x00AD || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
-           (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF;
-  case UP_SURROGATE: return cp >= 0xD800 && cp <= 0xDFFF;
-  case UP_PRIVATE_USE: return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) || (cp >= 0x100000 && cp <= 0x10FFFD);
-  case UP_OTHER:
-    return cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F) || cp == 0x00AD || (cp >= 0x200B && cp <= 0x200F) ||
-           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF ||
-           (cp >= 0xD800 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0x10FFFF);
-  case UP_ALPHABETIC: return matchUniLetter(cp) || matchUniLetterNum(cp);
-  case UP_ID_START:
-    return matchUniLetter(cp) || matchUniLetterNum(cp) || cp == 0x1885 || cp == 0x1886 ||
-           cp == 0x2118 || cp == 0x212E || cp == 0x309B || cp == 0x309C;
-  case UP_ID_CONTINUE:
-    return matchUniProp(UP_ID_START, cp) || matchUniDecimal(cp) || matchUniMark(cp) || matchUniConnPunct(cp) ||
-           cp == 0x00B7 || cp == 0x0387 || (cp >= 0x1369 && cp <= 0x1371) || cp == 0x19DA;
-  case UP_EMOJI:
-    return (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x1F000 && cp <= 0x1FAFF);
-  case UP_ANY: return cp <= 0x10FFFF;
-  case UP_ASSIGNED: return cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF) && (cp & 0xFFFE) != 0xFFFE && !(cp >= 0xFDD0 && cp <= 0xFDEF);
-  case UP_DEFAULT_IGNORABLE:
-    return cp == 0x00AD || cp == 0x034F || cp == 0x061C || (cp >= 0x200B && cp <= 0x200F) ||
-           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) ||
-           (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF || (cp >= 0xE0100 && cp <= 0xE01EF);
-  case UP_NONCHARACTER: return (cp >= 0xFDD0 && cp <= 0xFDEF) || ((cp & 0xFFFE) == 0xFFFE && cp <= 0x10FFFF);
-  case UP_LATIN:
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x00C0 && cp <= 0x024F) || (cp >= 0x1E00 && cp <= 0x1EFF);
-  case UP_GREEK: return (cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x1F00 && cp <= 0x1FFF);
-  case UP_CYRILLIC: return (cp >= 0x0400 && cp <= 0x052F);
-  case UP_HAN: return (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x20000 && cp <= 0x2A6DF);
-  case UP_HIRAGANA: return (cp >= 0x3040 && cp <= 0x309F);
-  case UP_KATAKANA: return (cp >= 0x30A0 && cp <= 0x30FF);
-  case UP_HANGUL: return (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) || (cp >= 0xAC00 && cp <= 0xD7AF);
-  case UP_ARABIC: return (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF);
-  case UP_HEBREW: return (cp >= 0x0590 && cp <= 0x05FF);
-  case UP_DEVANAGARI: return (cp >= 0x0900 && cp <= 0x097F);
-  case UP_THAI: return (cp >= 0x0E00 && cp <= 0x0E7F);
-  case UP_INHERITED: return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x200C && cp <= 0x200D) || (cp >= 0xFE00 && cp <= 0xFE0F);
-  case UP_COMMON: return cp <= 0x7F && !((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'));
-  case UP_PATTERN_SYNTAX:
-    if (cp <= 0x7E)
-      return (cp >= 0x0021 && cp <= 0x002F) || (cp >= 0x003A && cp <= 0x0040) ||
-             (cp >= 0x005B && cp <= 0x005E) || cp == 0x0060 || (cp >= 0x007B && cp <= 0x007E);
-    if (cp <= 0x00FF)
-      return (cp >= 0x00A1 && cp <= 0x00A7) || cp == 0x00A9 || cp == 0x00AB || cp == 0x00AC ||
-             cp == 0x00AE || cp == 0x00B0 || cp == 0x00B1 || cp == 0x00B6 || cp == 0x00BB ||
-             cp == 0x00BF || cp == 0x00D7 || cp == 0x00F7;
-    return (cp >= 0x2010 && cp <= 0x2027) || (cp >= 0x2030 && cp <= 0x203E) ||
-           (cp >= 0x2041 && cp <= 0x2053) || (cp >= 0x2055 && cp <= 0x205E) ||
-           (cp >= 0x2190 && cp <= 0x245F) || (cp >= 0x2500 && cp <= 0x2775) ||
-           (cp >= 0x2794 && cp <= 0x2BFF) || (cp >= 0x2E00 && cp <= 0x2E7F) ||
-           (cp >= 0x3001 && cp <= 0x3003) || (cp >= 0x3008 && cp <= 0x3020) ||
-           cp == 0x3030 || cp == 0xFD3E || cp == 0xFD3F || cp == 0xFE45 || cp == 0xFE46;
-  case UP_PATTERN_WHITESPACE:
-    return (cp >= 0x0009 && cp <= 0x000D) || cp == 0x0020 || cp == 0x0085 ||
-           cp == 0x200E || cp == 0x200F || cp == 0x2028 || cp == 0x2029;
-  default: return false;
-  }
-}
-
-static uint32_t uniFoldLower(uint32_t cp) {
-  if (cp >= 'A' && cp <= 'Z')
-    return cp + 32;
-  if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE))
-    return cp + 32;
-  if ((cp >= 0x0391 && cp <= 0x03A1) || (cp >= 0x03A3 && cp <= 0x03AB))
-    return cp + 32;
-  if (cp >= 0x0410 && cp <= 0x042F)
-    return cp + 32;
-  return cp;
-}
-
-static constexpr u8 RE_F_I = 1, RE_F_M = 2, RE_F_S = 4;
-
-struct ReClassSet {
-  enum Op : u8 { Union = 0,
-                 Inter = 1,
-                 Sub = 2 } op = Union;
-  bool neg = false;
-  std::vector<std::pair<uint32_t, uint32_t>> ranges;
-  std::vector<std::pair<ReUniProp, bool>> props;
-  std::vector<char> shorts;
-  std::vector<std::string> strings;
-  std::vector<ReClassSet*> kids;
-};
-
-struct ReNode {
-  enum Kind : u8 { Seq,
-                   Alt,
-                   Rep,
-                   Group,
-                   ModGroup,
-                   ClassSet,
-                   Backref,
-                   Lookahead,
-                   Lookbehind,
-                   ExactPos,
-                   Lit,
-                   Dot,
-                   Bol,
-                   Eol,
-                   WordB,
-                   Class,
-                   Short,
-                   UniProp } kind = Seq;
-  bool neg = false, lazy = false;
-  char ch = 0;
-  u8 addFlags = 0, remFlags = 0;
-  uint32_t cp = 0;
-  ReUniProp uniProp = UP_NONE;
-  u32 minR = 1, maxR = 1, grpIdx = 0;
-  std::string refName;
-  std::vector<u32> refGroups;
-  std::vector<std::pair<uint32_t, uint32_t>> ranges;
-  std::vector<std::pair<ReUniProp, bool>> props;
-  ReClassSet* cs = nullptr;
-  std::vector<std::string> csStrings;
-  std::vector<ReNode*> kids;
-  bool hasAsciiMask = false;
-  bool hasGroup = false;
-  uint64_t asciiMask[4] = {0, 0, 0, 0};
-};
-
-#include "examples/vm/vm_regex_jit.h"
-
-struct ReEngine {
-  std::string_view pat;
-  size_t pos = 0;
-  u32 ngroups = 0;
-  bool icase = false, multiline = false, dotAll = false, unicode = false, unicodeSets = false;
-  u8 initFlags = 0;
-  bool anchoredBol = false, anchoredMlBol = false, isPureLit = false, hasFirstMask = false;
-  int firstSingleByte = -1;
-  std::string prefix;
-  std::string reqSub;
-  size_t reqMinOff = 0, reqMaxOff = SIZE_MAX;
-  uint64_t firstMask[4] = {0, 0, 0, 0};
-  std::string error;
-  std::unordered_map<std::string, std::vector<u32>> groupNameMap;
-  std::vector<std::string> uniqueGroupNames;
-  std::vector<std::unique_ptr<ReNode>> pool;
-  std::vector<std::unique_ptr<ReClassSet>> csPool;
-  const ReNode* root = nullptr;
-  VmReProg jitProg;
-  u32 parseDepth = 0;
-  bool parseFailed = false;
-
-  ReNode* mk(ReNode::Kind k) {
-    if (pool.size() >= 65536) {
-      parseFailed = true;
-      return pool.back().get();
-    }
-    pool.push_back(std::make_unique<ReNode>());
-    ReNode* n = pool.back().get();
-    n->kind = k;
-    return n;
-  }
-  ReClassSet* mkCs(ReClassSet::Op op = ReClassSet::Union) {
-    csPool.push_back(std::make_unique<ReClassSet>());
-    ReClassSet* c = csPool.back().get();
-    c->op = op;
-    return c;
-  }
-  static unsigned char low(unsigned char c) { return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c; }
-  static bool isWord(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
-  static bool isSpace(uint32_t c) { return matchUniProp(UP_WHITESPACE, c); }
-  static bool isDigit(uint32_t c) { return c >= '0' && c <= '9'; }
-  static int hexDigit(char c) { return vmHexVal((uint8_t)c); }
-  bool cpMode() const { return unicode || unicodeSets; }
-  uint32_t readCodepoint(std::string_view s, size_t& i) const {
-    if (cpMode()) {
-      uint32_t cp = 0;
-      decodeUtf8Cp(s, i, cp);
-      return cp;
-    }
-    return (unsigned char)s[i++];
-  }
-  uint32_t readEscCodepoint(char e) {
-    if (e == 'n')
-      return '\n';
-    if (e == 't')
-      return '\t';
-    if (e == 'r')
-      return '\r';
-    if (e == 'f')
-      return '\f';
-    if (e == 'v')
-      return '\v';
-    if (e == '0')
-      return '\0';
-    if (e == 'x' && pos + 1 < pat.size()) {
-      int a = hexDigit(pat[pos]), b = hexDigit(pat[pos + 1]);
-      if (a >= 0 && b >= 0) {
-        pos += 2;
-        return (uint32_t)((a << 4) | b);
-      }
-    }
-    if (e == 'u') {
-      if (pos < pat.size() && pat[pos] == '{') {
-        size_t p2 = pos + 1;
-        uint32_t v = 0;
-        bool ok = false;
-        while (p2 < pat.size() && pat[p2] != '}') {
-          int h = hexDigit(pat[p2++]);
-          if (h < 0) {
-            ok = false;
-            break;
-          }
-          v = (v << 4) | (uint32_t)h;
-          ok = true;
-        }
-        if (ok && p2 < pat.size() && pat[p2] == '}' && v <= 0x10ffff) {
-          pos = p2 + 1;
-          return v;
-        }
-      } else if (pos + 3 < pat.size()) {
-        uint32_t v = 0;
-        bool ok = true;
-        for (int i = 0; i < 4; i++) {
-          int h = hexDigit(pat[pos + (size_t)i]);
-          if (h < 0)
-            ok = false;
-          v = (v << 4) | (uint32_t)(h & 15);
-        }
-        if (ok) {
-          pos += 4;
-          if (cpMode() && v >= 0xd800 && v <= 0xdbff && pos + 5 < pat.size() && pat[pos] == '\\' && pat[pos + 1] == 'u') {
-            uint32_t lo = 0;
-            bool ok2 = true;
-            for (int i = 0; i < 4; i++) {
-              int h = hexDigit(pat[pos + 2 + (size_t)i]);
-              if (h < 0)
-                ok2 = false;
-              lo = (lo << 4) | (uint32_t)(h & 15);
-            }
-            if (ok2 && lo >= 0xdc00 && lo <= 0xdfff) {
-              pos += 6;
-              v = 0x10000 + (((v - 0xd800) << 10) | (lo - 0xdc00));
-            }
-          }
-          return v;
-        }
-      }
-    }
-    return (unsigned char)e;
-  }
-
-  // --- RegExp /v Unicode Sets Parser & Matcher ---
-  ReClassSet* parseClassSetOperand() {
-    if (pos >= pat.size())
-      return mkCs();
-    if (pat[pos] == '[') {
-      pos++;
-      return parseClassSet();
-    }
-    ReClassSet* leaf = mkCs();
-    if (pat[pos] == '\\' && pos + 1 < pat.size()) {
-      char e = pat[pos + 1];
-      if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
-        pos += 2;
-        leaf->shorts.push_back(e);
-        return leaf;
-      }
-      if ((e == 'p' || e == 'P') && pos + 2 < pat.size() && pat[pos + 2] == '{') {
-        bool isNegP = (e == 'P');
-        pos += 3;
-        size_t ns = pos;
-        while (pos < pat.size() && pat[pos] != '}')
-          pos++;
-        ReUniProp up = parseUniPropName(pat.substr(ns, pos - ns));
-        if (pos < pat.size() && pat[pos] == '}')
-          pos++;
-        if (up != UP_NONE)
-          leaf->props.push_back({up, isNegP});
-        return leaf;
-      }
-      if (e == 'q' && pos + 2 < pat.size() && pat[pos + 2] == '{') {
-        pos += 3;
-        std::string cur;
-        while (pos < pat.size() && pat[pos] != '}') {
-          if (pat[pos] == '|') {
-            leaf->strings.push_back(std::move(cur));
-            cur.clear();
-            pos++;
-          } else if (pat[pos] == '\\' && pos + 1 < pat.size()) {
-            pos++;
-            uint32_t cp = readEscCodepoint(pat[pos++]);
-            encodeUtf8Cp(cur, cp);
-          } else {
-            uint32_t cp = readCodepoint(pat, pos);
-            encodeUtf8Cp(cur, cp);
-          }
-        }
-        leaf->strings.push_back(std::move(cur));
-        if (pos < pat.size() && pat[pos] == '}')
-          pos++;
-        return leaf;
-      }
-    }
-    uint32_t lo = readClassChar();
-    if (pos + 1 < pat.size() && pat[pos] == '-' && pat[pos + 1] != ']' && pat[pos + 1] != '-') {
-      pos++;
-      uint32_t hi = readClassChar();
-      leaf->ranges.push_back({lo, hi});
-    } else {
-      leaf->ranges.push_back({lo, lo});
-    }
-    return leaf;
-  }
-
-  ReClassSet* parseClassSet() {
-    ReClassSet* rootCs = mkCs(ReClassSet::Union);
-    if (pos < pat.size() && pat[pos] == '^') {
-      rootCs->neg = true;
-      pos++;
-    }
-    if (pos < pat.size() && pat[pos] == ']') {
-      pos++;
-      return rootCs;
-    }
-    ReClassSet* first = parseClassSetOperand();
-    if (pos + 1 < pat.size() && pat[pos] == '&' && pat[pos + 1] == '&') {
-      rootCs->op = ReClassSet::Inter;
-      rootCs->kids.push_back(first);
-      while (pos + 1 < pat.size() && pat[pos] == '&' && pat[pos + 1] == '&') {
-        pos += 2;
-        rootCs->kids.push_back(parseClassSetOperand());
-      }
-    } else if (pos + 1 < pat.size() && pat[pos] == '-' && pat[pos + 1] == '-') {
-      rootCs->op = ReClassSet::Sub;
-      rootCs->kids.push_back(first);
-      while (pos + 1 < pat.size() && pat[pos] == '-' && pat[pos + 1] == '-') {
-        pos += 2;
-        rootCs->kids.push_back(parseClassSetOperand());
-      }
-    } else {
-      rootCs->op = ReClassSet::Union;
-      rootCs->kids.push_back(first);
-      while (pos < pat.size() && pat[pos] != ']') {
-        if (pos + 1 < pat.size() && ((pat[pos] == '&' && pat[pos + 1] == '&') || (pat[pos] == '-' && pat[pos + 1] == '-'))) {
-          error = "Cannot mix set operators in character class without nested brackets";
-          break;
-        }
-        rootCs->kids.push_back(parseClassSetOperand());
-      }
-    }
-    if (pos < pat.size() && pat[pos] == ']')
-      pos++;
-    return rootCs;
-  }
-
-  static void collectCsStrings(const ReClassSet* cs, std::vector<std::string>& out) {
-    if (!cs)
-      return;
-    for (const auto& s : cs->strings)
-      out.push_back(s);
-    for (const ReClassSet* k : cs->kids)
-      collectCsStrings(k, out);
-  }
-
-  static bool csStrEq(std::string_view a, std::string_view b, bool ic) {
-    if (!ic)
-      return a == b;
-    size_t ia = 0, ib = 0;
-    while (ia < a.size() && ib < b.size()) {
-      uint32_t ca = 0, cb = 0;
-      decodeUtf8Cp(a, ia, ca);
-      decodeUtf8Cp(b, ib, cb);
-      if (uniFoldLower(ca) != uniFoldLower(cb))
-        return false;
-    }
-    return ia == a.size() && ib == b.size();
-  }
-
-  static bool matchCsCp(const ReClassSet* cs, uint32_t ch, bool ic) {
-    bool hit = false;
-    if (cs->op == ReClassSet::Union) {
-      uint32_t cl = ic ? uniFoldLower(ch) : ch;
-      for (auto [lo, hi] : cs->ranges) {
-        if (ic) {
-          if (hi - lo <= 128) {
-            for (uint32_t x = lo; x <= hi; x++)
-              if (uniFoldLower(x) == cl) {
-                hit = true;
-                break;
-              }
-          } else if (cl >= uniFoldLower(lo) && cl <= uniFoldLower(hi))
-            hit = true;
-        } else if (ch >= lo && ch <= hi)
-          hit = true;
-        if (hit)
-          break;
-      }
-      if (!hit) {
-        for (char sc : cs->shorts) {
-          bool r = (sc == 'd' || sc == 'D') ? isDigit(ch) : (sc == 'w' || sc == 'W') ? isWord(ch)
-                                                                                     : isSpace(ch);
-          if ((sc >= 'A' && sc <= 'Z') ? !r : r) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      if (!hit) {
-        for (auto [up, negP] : cs->props) {
-          bool m = matchUniProp(up, ch);
-          if (negP ? !m : m) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      if (!hit && !cs->strings.empty()) {
-        std::string tmp;
-        encodeUtf8Cp(tmp, ch);
-        for (const auto& st : cs->strings)
-          if (csStrEq(st, tmp, ic)) {
-            hit = true;
-            break;
-          }
-      }
-      if (!hit) {
-        for (const ReClassSet* k : cs->kids)
-          if (matchCsCp(k, ch, ic)) {
-            hit = true;
-            break;
-          }
-      }
-    } else if (cs->op == ReClassSet::Inter) {
-      hit = !cs->kids.empty();
-      for (const ReClassSet* k : cs->kids)
-        if (!matchCsCp(k, ch, ic)) {
-          hit = false;
-          break;
-        }
-    } else {  // Sub
-      hit = !cs->kids.empty() && matchCsCp(cs->kids[0], ch, ic);
-      for (size_t i = 1; hit && i < cs->kids.size(); i++)
-        if (matchCsCp(cs->kids[i], ch, ic))
-          hit = false;
-    }
-    return cs->neg ? !hit : hit;
-  }
-
-  static bool matchCsStr(const ReClassSet* cs, std::string_view cand, bool ic) {
-    // Check if cand is a single code point
-    size_t i = 0;
-    uint32_t singleCp = 0;
-    bool isSingle = false;
-    if (!cand.empty()) {
-      decodeUtf8Cp(cand, i, singleCp);
-      isSingle = (i == cand.size());
-    }
-    if (isSingle)
-      return matchCsCp(cs, singleCp, ic);
-    // Multi-cp or empty string cannot be matched by negated class
-    if (cs->neg)
-      return false;
-    if (cs->op == ReClassSet::Union) {
-      for (const auto& st : cs->strings)
-        if (csStrEq(st, cand, ic))
-          return true;
-      for (const ReClassSet* k : cs->kids)
-        if (matchCsStr(k, cand, ic))
-          return true;
-      return false;
-    }
-    if (cs->op == ReClassSet::Inter) {
-      if (cs->kids.empty())
-        return false;
-      for (const ReClassSet* k : cs->kids)
-        if (!matchCsStr(k, cand, ic))
-          return false;
-      return true;
-    }
-    // Sub
-    if (cs->kids.empty() || !matchCsStr(cs->kids[0], cand, ic))
-      return false;
-    for (size_t k = 1; k < cs->kids.size(); k++)
-      if (matchCsStr(cs->kids[k], cand, ic))
-        return false;
-    return true;
-  }
-
-  ReNode* parseAlt(std::unordered_set<std::string>& scope) {
-    if (parseFailed || ++parseDepth > 200) {
-      parseFailed = true;
-      if (parseDepth)
-        --parseDepth;
-      return mk(ReNode::Seq);
-    }
-    struct PDG {
-      u32& d;
-      ~PDG() {
-        if (d)
-          --d;
-      }
-    } pdg{parseDepth};
-    std::unordered_set<std::string> baseScope = scope;
-    std::unordered_set<std::string> branchScope = baseScope;
-    ReNode* first = parseSeq(branchScope);
-    if (pos >= pat.size() || pat[pos] != '|') {
-      scope = std::move(branchScope);
-      return first;
-    }
-    std::unordered_set<std::string> unionScope = std::move(branchScope);
-    ReNode* a = mk(ReNode::Alt);
-    a->kids.push_back(first);
-    while (pos < pat.size() && pat[pos] == '|') {
-      pos++;
-      std::unordered_set<std::string> bScope = baseScope;
-      a->kids.push_back(parseSeq(bScope));
-      unionScope.insert(bScope.begin(), bScope.end());
-    }
-    scope = std::move(unionScope);
-    return a;
-  }
-  ReNode* parseSeq(std::unordered_set<std::string>& scope) {
-    ReNode* seq = mk(ReNode::Seq);
-    while (pos < pat.size() && pat[pos] != '|' && pat[pos] != ')')
-      seq->kids.push_back(parseQuant(scope));
-    return seq->kids.size() == 1 ? seq->kids[0] : seq;
-  }
-  ReNode* parseQuant(std::unordered_set<std::string>& scope) {
-    ReNode* atom = parseAtom(scope);
-    if (pos < pat.size() && (pat[pos] == '*' || pat[pos] == '+' || pat[pos] == '?' || pat[pos] == '{')) {
-      u32 lo = 0, hi = UINT32_MAX;
-      size_t save = pos;
-      bool valid = true;
-      if (pat[pos] == '*') {
-        pos++;
-      } else if (pat[pos] == '+') {
-        lo = 1;
-        pos++;
-      } else if (pat[pos] == '?') {
-        hi = 1;
-        pos++;
-      } else {
-        pos++;
-        u32 v = 0;
-        bool hasD = false;
-        while (pos < pat.size() && isDigit((unsigned char)pat[pos])) {
-          v = v * 10 + (u32)(pat[pos++] - '0');
-          hasD = true;
-        }
-        if (!hasD)
-          valid = false;
-        lo = v;
-        if (valid && pos < pat.size() && pat[pos] == ',') {
-          pos++;
-          if (pos < pat.size() && pat[pos] == '}') {
-            hi = UINT32_MAX;
-            pos++;
-          } else {
-            u32 v2 = 0;
-            bool hasD2 = false;
-            while (pos < pat.size() && isDigit((unsigned char)pat[pos])) {
-              v2 = v2 * 10 + (u32)(pat[pos++] - '0');
-              hasD2 = true;
-            }
-            if (!hasD2 || pos >= pat.size() || pat[pos] != '}')
-              valid = false;
-            else {
-              hi = v2;
-              pos++;
-            }
-          }
-        } else if (valid && pos < pat.size() && pat[pos] == '}') {
-          hi = lo;
-          pos++;
-        } else
-          valid = false;
-        if (!valid)
-          pos = save;
-      }
-      if (valid) {
-        ReNode* r = mk(ReNode::Rep);
-        r->minR = lo;
-        r->maxR = hi;
-        if (pos < pat.size() && pat[pos] == '?') {
-          r->lazy = true;
-          pos++;
-        }
-        r->kids.push_back(atom);
-        return r;
-      }
-    }
-    return atom;
-  }
-  uint32_t readClassChar() {
-    if (pat[pos] == '\\' && pos + 1 < pat.size()) {
-      pos++;
-      return readEscCodepoint(pat[pos++]);
-    }
-    return readCodepoint(pat, pos);
-  }
-  [[gnu::noinline, gnu::cold]] ReNode* parseAtom(std::unordered_set<std::string>& scope) {
-    if ((unsigned char)pat[pos] >= 0x80 && cpMode()) {
-      uint32_t cp = readCodepoint(pat, pos);
-      ReNode* l = mk(ReNode::Lit);
-      l->cp = cp;
-      return l;
-    }
-    char c = pat[pos++];
-    if (c == '^')
-      return mk(ReNode::Bol);
-    if (c == '$')
-      return mk(ReNode::Eol);
-    if (c == '.')
-      return mk(ReNode::Dot);
-    if (c == '(') {
-      if (pos < pat.size() && pat[pos] == '?') {
-        if (pos + 1 < pat.size() && pat[pos + 1] == ':') {
-          pos += 2;
-          ReNode* inner = parseAlt(scope);
-          if (pos < pat.size() && pat[pos] == ')')
-            pos++;
-          return inner;
-        }
-        if (pos + 1 < pat.size() && (pat[pos + 1] == '=' || pat[pos + 1] == '!')) {
-          bool isNeg = (pat[pos + 1] == '!');
-          pos += 2;
-          ReNode* inner = parseAlt(scope);
-          if (pos < pat.size() && pat[pos] == ')')
-            pos++;
-          ReNode* la = mk(ReNode::Lookahead);
-          la->neg = isNeg;
-          la->kids.push_back(inner);
-          return la;
-        }
-        if (pos + 2 < pat.size() && pat[pos + 1] == '<' && (pat[pos + 2] == '=' || pat[pos + 2] == '!')) {
-          bool isNeg = (pat[pos + 2] == '!');
-          pos += 3;
-          ReNode* inner = parseAlt(scope);
-          if (pos < pat.size() && pat[pos] == ')')
-            pos++;
-          ReNode* lb = mk(ReNode::Lookbehind);
-          lb->neg = isNeg;
-          lb->kids.push_back(inner);
-          return lb;
-        }
-        if (pos + 1 < pat.size() && pat[pos + 1] == '<') {
-          pos += 2;
-          size_t ns = pos;
-          while (pos < pat.size() && pat[pos] != '>')
-            pos++;
-          std::string gname(pat.substr(ns, pos - ns));
-          if (pos < pat.size() && pat[pos] == '>')
-            pos++;
-          if (scope.count(gname))
-            error = "Duplicate capture group name: " + gname;
-          scope.insert(gname);
-          u32 gi = ++ngroups;
-          if (groupNameMap.find(gname) == groupNameMap.end())
-            uniqueGroupNames.push_back(gname);
-          groupNameMap[gname].push_back(gi);
-          ReNode* inner = parseAlt(scope);
-          if (pos < pat.size() && pat[pos] == ')')
-            pos++;
-          ReNode* g = mk(ReNode::Group);
-          g->grpIdx = gi;
-          g->kids.push_back(inner);
-          return g;
-        }
-        // ES2025 inline modifiers: (?ims-ims:...)
-        if (pos + 1 < pat.size() &&
-            (pat[pos + 1] == 'i' || pat[pos + 1] == 'm' || pat[pos + 1] == 's' || pat[pos + 1] == '-')) {
-          pos++;
-          u8 addF = 0, remF = 0;
-          bool inRem = false;
-          auto flagBit = [](char ch) -> u8 {
-            return ch == 'i' ? RE_F_I : ch == 'm' ? RE_F_M
-                                    : ch == 's'   ? RE_F_S
-                                                  : 0;
-          };
-          while (pos < pat.size() && pat[pos] != ':') {
-            char mc = pat[pos++];
-            if (mc == '-') {
-              if (inRem) {
-                error = "Invalid inline modifier";
-                break;
-              }
-              inRem = true;
-              continue;
-            }
-            u8 b = flagBit(mc);
-            if (!b || ((addF | remF) & b)) {
-              error = "Invalid inline modifier flag";
-              break;
-            }
-            if (inRem)
-              remF |= b;
-            else
-              addF |= b;
-          }
-          if ((addF | remF) == 0 || pos >= pat.size() || pat[pos] != ':')
-            error = "Invalid inline modifier group";
-          if (pos < pat.size() && pat[pos] == ':')
-            pos++;
-          ReNode* inner = parseAlt(scope);
-          if (pos < pat.size() && pat[pos] == ')')
-            pos++;
-          ReNode* mg = mk(ReNode::ModGroup);
-          mg->addFlags = addF;
-          mg->remFlags = remF;
-          mg->kids.push_back(inner);
-          return mg;
-        }
-      }
-      u32 gi = ++ngroups;
-      ReNode* inner = parseAlt(scope);
-      if (pos < pat.size() && pat[pos] == ')')
-        pos++;
-      ReNode* g = mk(ReNode::Group);
-      g->grpIdx = gi;
-      g->kids.push_back(inner);
-      return g;
-    }
-    if (c == '[') {
-      if (unicodeSets) {
-        ReNode* n = mk(ReNode::ClassSet);
-        n->cs = parseClassSet();
-        collectCsStrings(n->cs, n->csStrings);
-        // Sort longest first (per ES2024 string matching order) & deduplicate
-        std::sort(n->csStrings.begin(), n->csStrings.end(),
-                  [](const std::string& a, const std::string& b) { return a.size() != b.size() ? a.size() > b.size() : a < b; });
-        n->csStrings.erase(std::unique(n->csStrings.begin(), n->csStrings.end()), n->csStrings.end());
-        if (n->cs->neg) {
-          for (const auto& st : n->csStrings) {
-            size_t si = 0;
-            uint32_t d = 0;
-            if (!st.empty())
-              decodeUtf8Cp(st, si, d);
-            if (st.empty() || si != st.size()) {
-              error = "Negated character class with /v cannot contain strings";
-              break;
-            }
-          }
-        }
-        return n;
-      }
-      ReNode* cl = mk(ReNode::Class);
-      if (pos < pat.size() && pat[pos] == '^') {
-        cl->neg = true;
-        pos++;
-      }
-      while (pos < pat.size() && pat[pos] != ']') {
-        if (pat[pos] == '\\' && pos + 1 < pat.size() &&
-            (pat[pos + 1] == 'd' || pat[pos + 1] == 'D' ||
-             pat[pos + 1] == 'w' || pat[pos + 1] == 'W' ||
-             pat[pos + 1] == 's' || pat[pos + 1] == 'S')) {
-          char sc = pat[pos + 1];
-          pos += 2;
-          if (sc == 'd')
-            cl->ranges.push_back({'0', '9'});
-          else if (sc == 'D') {
-            cl->ranges.push_back({0, '0' - 1});
-            cl->ranges.push_back({'9' + 1, 0x10FFFF});
-          } else if (sc == 'w') {
-            cl->ranges.push_back({'a', 'z'});
-            cl->ranges.push_back({'A', 'Z'});
-            cl->ranges.push_back({'0', '9'});
-            cl->ranges.push_back({'_', '_'});
-          } else if (sc == 'W') {
-            cl->ranges.push_back({0, '0' - 1});
-            cl->ranges.push_back({'9' + 1, 'A' - 1});
-            cl->ranges.push_back({'Z' + 1, '_' - 1});
-            cl->ranges.push_back({'_' + 1, 'a' - 1});
-            cl->ranges.push_back({'z' + 1, 0x10FFFF});
-          } else if (sc == 's') {
-            cl->props.push_back({UP_WHITESPACE, false});
-          } else {
-            cl->props.push_back({UP_WHITESPACE, true});
-          }
-        } else if (pat[pos] == '\\' && pos + 2 < pat.size() && (pat[pos + 1] == 'p' || pat[pos + 1] == 'P') && pat[pos + 2] == '{') {
-          bool isNegP = (pat[pos + 1] == 'P');
-          pos += 3;
-          size_t ns = pos;
-          while (pos < pat.size() && pat[pos] != '}')
-            pos++;
-          ReUniProp up = parseUniPropName(pat.substr(ns, pos - ns));
-          if (pos < pat.size() && pat[pos] == '}')
-            pos++;
-          if (up != UP_NONE)
-            cl->props.push_back({up, isNegP});
-        } else {
-          uint32_t lo = readClassChar();
-          if (pos + 1 < pat.size() && pat[pos] == '-' && pat[pos + 1] != ']') {
-            pos++;
-            uint32_t hi = readClassChar();
-            cl->ranges.push_back({lo, hi});
-          } else
-            cl->ranges.push_back({lo, lo});
-        }
-      }
-      if (pos < pat.size() && pat[pos] == ']')
-        pos++;
-      return cl;
-    }
-    if (c == '\\' && pos < pat.size()) {
-      char e = pat[pos++];
-      if (e == 'b' || e == 'B') {
-        ReNode* n = mk(ReNode::WordB);
-        n->neg = (e == 'B');
-        return n;
-      }
-      if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
-        ReNode* n = mk(ReNode::Short);
-        n->ch = e;
-        return n;
-      }
-      if ((e == 'p' || e == 'P') && pos < pat.size() && pat[pos] == '{') {
-        pos++;
-        size_t ns = pos;
-        while (pos < pat.size() && pat[pos] != '}')
-          pos++;
-        ReUniProp up = parseUniPropName(pat.substr(ns, pos - ns));
-        if (pos < pat.size() && pat[pos] == '}')
-          pos++;
-        ReNode* n = mk(ReNode::UniProp);
-        n->uniProp = up;
-        n->neg = (e == 'P');
-        return n;
-      }
-      if (e == 'k' && pos < pat.size() && pat[pos] == '<') {
-        pos++;
-        size_t ns = pos;
-        while (pos < pat.size() && pat[pos] != '>')
-          pos++;
-        std::string nm(pat.substr(ns, pos - ns));
-        if (pos < pat.size() && pat[pos] == '>')
-          pos++;
-        ReNode* br = mk(ReNode::Backref);
-        br->refName = std::move(nm);
-        return br;
-      }
-      if (e >= '1' && e <= '9') {
-        u32 idx = (u32)(e - '0');
-        while (pos < pat.size() && pat[pos] >= '0' && pat[pos] <= '9')
-          idx = idx * 10 + (u32)(pat[pos++] - '0');
-        ReNode* br = mk(ReNode::Backref);
-        br->grpIdx = idx;
-        return br;
-      }
-      ReNode* l = mk(ReNode::Lit);
-      l->cp = readEscCodepoint(e);
-      return l;
-    }
-    ReNode* l = mk(ReNode::Lit);
-    l->cp = (unsigned char)c;
-    return l;
-  }
-
-  bool matchChar(const ReNode* n, uint32_t ch, u8 flags) const {
-    bool ic = (flags & RE_F_I) != 0;
-    bool da = (flags & RE_F_S) != 0;
-    if (n->kind == ReNode::Lit)
-      return ic ? (uniFoldLower(ch) == uniFoldLower(n->cp)) : (ch == n->cp);
-    if (n->kind == ReNode::Dot)
-      return da || (ch != '\n' && ch != '\r');
-    if (n->kind == ReNode::Short) {
-      bool r = (n->ch == 'd' || n->ch == 'D')   ? isDigit(ch)
-               : (n->ch == 'w' || n->ch == 'W') ? isWord(ch)
-                                                : isSpace(ch);
-      return (n->ch >= 'A' && n->ch <= 'Z') ? !r : r;
-    }
-    if (n->kind == ReNode::UniProp) {
-      bool hit = matchUniProp(n->uniProp, ch) ||
-                 (ic && (matchUniProp(n->uniProp, uniFoldLower(ch)) ||
-                         (ch >= 'a' && ch <= 'z' && matchUniProp(n->uniProp, ch - 32))));
-      return n->neg ? !hit : hit;
-    }
-    if (n->kind == ReNode::Class) {
-      bool hit = false;
-      uint32_t cl = ic ? uniFoldLower(ch) : ch;
-      for (auto [lo, hi] : n->ranges) {
-        if (ic) {
-          if (hi - lo <= 128) {
-            for (uint32_t x = lo; x <= hi; x++)
-              if (uniFoldLower(x) == cl) {
-                hit = true;
-                break;
-              }
-          } else if (cl >= uniFoldLower(lo) && cl <= uniFoldLower(hi))
-            hit = true;
-        } else if (ch >= lo && ch <= hi)
-          hit = true;
-        if (hit)
-          break;
-      }
-      if (!hit) {
-        for (auto [up, negP] : n->props) {
-          bool m = matchUniProp(up, ch) ||
-                   (ic && (matchUniProp(up, uniFoldLower(ch)) ||
-                           (ch >= 'a' && ch <= 'z' && matchUniProp(up, ch - 32))));
-          if (negP ? !m : m) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      return n->neg ? !hit : hit;
-    }
-    return false;
-  }
-
-  // Stack-linked continuation backtracking matcher (zero heap allocations per step)
-  struct Cont {
-    const ReNode* const* nodes = nullptr;
-    size_t idx = 0, len = 0;
-    u8 flags = 0;
-    const Cont* next = nullptr;
-    const ReNode* repNode = nullptr;
-    u32 repCnt = 0;
-    size_t repStart = 0;
-  };
-  struct GrpSave {
-    static constexpr u32 kInline = 32;
-    std::pair<int, int> buf[kInline];
-    std::vector<std::pair<int, int>> heap;
-    void save(const std::pair<int, int>* src, u32 n) {
-      if (n <= kInline)
-        std::copy_n(src, n, buf);
-      else
-        heap.assign(src, src + n);
-    }
-    void restore(std::pair<int, int>* dst, u32 n) const {
-      std::copy_n(n <= kInline ? buf : heap.data(), n, dst);
-    }
-  };
-  static inline bool testMask(const uint64_t m[4], unsigned char c) {
-    return ((m[c >> 6] >> (c & 63)) & 1ULL) != 0;
-  }
-  static void clearSubGroups(const ReNode* n, std::pair<int, int>* grps, u32 ngrps) {
-    if (!n)
-      return;
-    if (n->kind == ReNode::Group && !n->neg && n->grpIdx > 0 && n->grpIdx < ngrps)
-      grps[n->grpIdx] = {-1, -1};
-    for (const ReNode* k : n->kids)
-      clearSubGroups(k, grps, ngrps);
-  }
-  bool exec(std::string_view s, size_t sp, const ReNode* const* nodes, size_t si, size_t len, const Cont* nextCont,
-            u8 flags, std::pair<int, int>* grps, u32 ngrps, size_t& outEnd, int& budget, int depth = 0) const {
-    if (--budget <= 0 || depth > 1024)
-      return false;
-    for (;;) {
-      while (si == len) {
-        if (!nextCont) {
-          outEnd = sp;
-          return true;
-        }
-        if (nextCont->repNode) {
-          const ReNode* r = nextCont->repNode;
-          if (sp == nextCont->repStart && nextCont->repCnt > r->minR)
-            return false;
-          return execRep(s, sp, r, nextCont->repCnt, nextCont->next, nextCont->flags, grps, ngrps, outEnd, budget, depth + 1);
-        }
-        nodes = nextCont->nodes;
-        si = nextCont->idx;
-        len = nextCont->len;
-        flags = nextCont->flags;
-        nextCont = nextCont->next;
-      }
-      const ReNode* n = nodes[si++];
-      switch (n->kind) {
-      case ReNode::Seq: {
-        if (si == len) {
-          nodes = n->kids.data();
-          si = 0;
-          len = n->kids.size();
-          break;
-        }
-        Cont tail{nodes, si, len, flags, nextCont};
-        return exec(s, sp, n->kids.data(), 0, n->kids.size(), &tail, flags, grps, ngrps, outEnd, budget, depth + 1);
-      }
-      case ReNode::Alt: {
-        Cont tail{nodes, si, len, flags, nextCont};
-        for (const ReNode* alt : n->kids)
-          if (exec(s, sp, &alt, 0, 1, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-            return true;
-        return false;
-      }
-      case ReNode::Group: {
-        if (n->neg) {
-          grps[n->grpIdx].second = (int)sp;
-          break;
-        }
-        int prevS = grps[n->grpIdx].first, prevE = grps[n->grpIdx].second;
-        grps[n->grpIdx].first = (int)sp;
-        ReNode closeNode;
-        closeNode.kind = ReNode::Group;
-        closeNode.grpIdx = n->grpIdx;
-        closeNode.neg = true;
-        const ReNode* pair[2] = {n->kids[0], &closeNode};
-        Cont tail{nodes, si, len, flags, nextCont};
-        if (exec(s, sp, pair, 0, 2, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-          return true;
-        grps[n->grpIdx] = {prevS, prevE};
-        return false;
-      }
-      case ReNode::ModGroup: {
-        u8 innerFlags = (u8)((flags | n->addFlags) & ~n->remFlags);
-        Cont tail{nodes, si, len, flags, nextCont};
-        return exec(s, sp, &n->kids[0], 0, 1, &tail, innerFlags, grps, ngrps, outEnd, budget, depth + 1);
-      }
-      case ReNode::ClassSet: {
-        bool ic = (flags & RE_F_I) != 0;
-        Cont tail{nodes, si, len, flags, nextCont};
-        // First try matching candidate multi-cp (and empty) strings longest-first
-        for (const auto& cand : n->csStrings) {
-          size_t ci = 0;
-          uint32_t dummyCp = 0;
-          bool isSingle = false;
-          if (!cand.empty()) {
-            decodeUtf8Cp(cand, ci, dummyCp);
-            isSingle = (ci == cand.size());
-          }
-          if (isSingle)
-            continue;
-          if (!matchCsStr(n->cs, cand, ic))
-            continue;
-          if (!ic) {
-            if (sp + cand.size() <= s.size() && s.compare(sp, cand.size(), cand) == 0) {
-              if (exec(s, sp + cand.size(), nullptr, 0, 0, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-                return true;
-            }
-          } else {
-            size_t pi = sp, qi = 0;
-            bool ok = true;
-            while (qi < cand.size()) {
-              if (pi >= s.size()) {
-                ok = false;
-                break;
-              }
-              uint32_t ca = 0, cb = 0;
-              decodeUtf8Cp(s, pi, ca);
-              decodeUtf8Cp(cand, qi, cb);
-              if (uniFoldLower(ca) != uniFoldLower(cb)) {
-                ok = false;
-                break;
-              }
-            }
-            if (ok) {
-              if (exec(s, pi, nullptr, 0, 0, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-                return true;
-            }
-          }
-        }
-        // Try matching a single code point
-        if (sp >= s.size())
-          return false;
-        size_t nextSp = sp;
-        uint32_t cp = readCodepoint(s, nextSp);
-        if (!matchCsCp(n->cs, cp, ic))
-          return false;
-        sp = nextSp;
-        break;
-      }
-      case ReNode::Backref: {
-        u32 gi = n->grpIdx;
-        if (!n->refGroups.empty()) {
-          gi = 0;
-          for (u32 cand : n->refGroups) {
-            if (cand > 0 && cand < ngrps && grps[cand].first >= 0 && grps[cand].second >= grps[cand].first) {
-              gi = cand;
-              break;
-            }
-          }
-        }
-        if (gi > 0 && gi < ngrps) {
-          auto [gs, ge] = grps[gi];
-          if (gs >= 0 && ge >= gs) {
-            bool ic = (flags & RE_F_I) != 0;
-            size_t blen = (size_t)(ge - gs);
-            if (sp + blen > s.size())
-              return false;
-            for (size_t k = 0; k < blen; k++) {
-              unsigned char a = (unsigned char)s[sp + k], b = (unsigned char)s[(size_t)gs + k];
-              if (ic ? (low(a) != low(b)) : (a != b))
-                return false;
-            }
-            sp += blen;
-          }
-        }
-        break;
-      }
-      case ReNode::Lookahead: {
-        bool hasG = n->kids[0]->hasGroup;
-        GrpSave saved;
-        if (hasG)
-          saved.save(grps, ngrps);
-        size_t dummyEnd = sp;
-        const ReNode* inner = n->kids[0];
-        bool ok = exec(s, sp, &inner, 0, 1, nullptr, flags, grps, ngrps, dummyEnd, budget, depth + 1);
-        if (n->neg) {
-          if (hasG && ok)
-            saved.restore(grps, ngrps);
-          if (ok)
-            return false;
-        } else {
-          if (!ok)
-            return false;
-          if (hasG) {
-            Cont tail{nodes, si, len, flags, nextCont};
-            if (exec(s, sp, nullptr, 0, 0, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-              return true;
-            saved.restore(grps, ngrps);
-            return false;
-          }
-        }
-        break;
-      }
-      case ReNode::Lookbehind: {
-        ReNode exactNode;
-        exactNode.kind = ReNode::ExactPos;
-        exactNode.minR = (u32)sp;
-        const ReNode* pair[2] = {n->kids[0], &exactNode};
-        bool matched = false;
-        bool hasG = n->kids[0]->hasGroup;
-        GrpSave saved;
-        if (hasG)
-          saved.save(grps, ngrps);
-        for (size_t lbStart = 0; lbStart <= sp; lbStart++) {
-          size_t dummyEnd = lbStart;
-          if (exec(s, lbStart, pair, 0, 2, nullptr, flags, grps, ngrps, dummyEnd, budget, depth + 1)) {
-            matched = true;
-            break;
-          }
-        }
-        if (n->neg) {
-          if (hasG && matched)
-            saved.restore(grps, ngrps);
-          if (matched)
-            return false;
-        } else {
-          if (!matched)
-            return false;
-          if (hasG) {
-            Cont tail{nodes, si, len, flags, nextCont};
-            if (exec(s, sp, nullptr, 0, 0, &tail, flags, grps, ngrps, outEnd, budget, depth + 1))
-              return true;
-            saved.restore(grps, ngrps);
-            return false;
-          }
-        }
-        break;
-      }
-      case ReNode::ExactPos:
-        if (sp != (size_t)n->minR)
-          return false;
-        break;
-      case ReNode::Rep: {
-        Cont tail{nodes, si, len, flags, nextCont};
-        return execRep(s, sp, n, 0, &tail, flags, grps, ngrps, outEnd, budget, depth + 1);
-      }
-      case ReNode::Bol:
-        if (!(sp == 0 || ((flags & RE_F_M) && sp > 0 && s[sp - 1] == '\n')))
-          return false;
-        break;
-      case ReNode::Eol:
-        if (!(sp == s.size() || ((flags & RE_F_M) && s[sp] == '\n')))
-          return false;
-        break;
-      case ReNode::WordB: {
-        bool l = sp > 0 && isWord((unsigned char)s[sp - 1]);
-        bool r = sp < s.size() && isWord((unsigned char)s[sp]);
-        if ((l != r) == n->neg)
-          return false;
-        break;
-      }
-      default: {
-        if (sp >= s.size())
-          return false;
-        if (n->hasAsciiMask && flags == initFlags) {
-          if (!testMask(n->asciiMask, (unsigned char)s[sp]))
-            return false;
-          sp++;
-          break;
-        }
-        size_t nextSp = sp;
-        uint32_t cp = readCodepoint(s, nextSp);
-        if (!matchChar(n, cp, flags))
-          return false;
-        sp = nextSp;
-        break;
-      }
-      }
-    }
-  }
-
-  bool execRep(std::string_view s, size_t sp, const ReNode* r, u32 cnt, const Cont* rest, u8 flags,
-               std::pair<int, int>* grps, u32 ngrps, size_t& outEnd, int& budget, int depth = 0) const {
-    if (--budget <= 0 || depth > 1024)
-      return false;
-    const ReNode* atom = r->kids[0];
-    // Iterative fast path for single-character atom repetitions (O(1) C++ stack, zero heap allocs in byte mode)
-    if (atom->kind >= ReNode::Lit) {
-      bool fastByte = atom->hasAsciiMask && flags == initFlags;
-      if (fastByte) {
-        size_t cur = sp;
-        u32 c = cnt;
-        const uint64_t* mask = atom->asciiMask;
-        while (c < r->minR) {
-          if (cur >= s.size() || --budget <= 0 || !testMask(mask, (unsigned char)s[cur]))
-            return false;
-          cur++;
-          c++;
-        }
-        if (r->lazy) {
-          for (;;) {
-            if (exec(s, cur, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-              return true;
-            if (c >= r->maxR || cur >= s.size() || --budget <= 0 || !testMask(mask, (unsigned char)s[cur]))
-              return false;
-            cur++;
-            c++;
-          }
-        }
-        size_t minPos = cur;
-        size_t maxAdv = std::min<size_t>((size_t)(r->maxR - c), s.size() - cur);
-        if (maxAdv > 65536)
-          maxAdv = 65536;
-        size_t endLimit = cur + maxAdv;
-        while (cur < endLimit && testMask(mask, (unsigned char)s[cur]))
-          cur++;
-        budget -= (int)(cur - minPos);
-        if (budget <= 0)
-          budget = 1;
-        // Fast fail when immediately followed solely by non-multiline `$` (smaller p can never reach end-of-string)
-        if (!(flags & RE_F_M) && rest && !rest->repNode && !rest->next && rest->idx + 1 == rest->len &&
-            rest->nodes[rest->idx]->kind == ReNode::Eol) {
-          if (cur == s.size()) {
-            outEnd = cur;
-            return true;
-          }
-          return false;
-        }
-        for (size_t p = cur;; p--) {
-          if (exec(s, p, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-            return true;
-          if (p == minPos)
-            break;
-        }
-        return false;
-      }
-      size_t cur = sp;
-      u32 c = cnt;
-      while (c < r->minR) {
-        if (cur >= s.size() || --budget <= 0)
-          return false;
-        size_t nextSp = cur;
-        uint32_t cp = readCodepoint(s, nextSp);
-        if (!matchChar(atom, cp, flags))
-          return false;
-        cur = nextSp;
-        c++;
-      }
-      if (r->lazy) {
-        for (;;) {
-          if (exec(s, cur, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-            return true;
-          if (c >= r->maxR || cur >= s.size() || --budget <= 0)
-            return false;
-          size_t nextSp = cur;
-          uint32_t cp = readCodepoint(s, nextSp);
-          if (!matchChar(atom, cp, flags))
-            return false;
-          cur = nextSp;
-          c++;
-        }
-      }
-      if (!cpMode()) {
-        size_t startCur = cur;
-        size_t steps = 0;
-        while (c < r->maxR && cur < s.size() && steps < 65536) {
-          if (--budget <= 0)
-            break;
-          uint32_t cp = (unsigned char)s[cur];
-          if (!matchChar(atom, cp, flags))
-            break;
-          cur++;
-          c++;
-          steps++;
-        }
-        for (size_t p = cur;; p--) {
-          if (exec(s, p, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-            return true;
-          if (p == startCur)
-            break;
-        }
-        return false;
-      }
-      size_t stackPos[64];
-      size_t nPos = 0;
-      std::vector<size_t> heapPos;
-      auto pushPos = [&](size_t v) {
-        if (heapPos.empty() && nPos < countof(stackPos)) {
-          stackPos[nPos++] = v;
-        } else {
-          if (heapPos.empty())
-            heapPos.assign(stackPos, stackPos + nPos);
-          heapPos.push_back(v);
-        }
-      };
-      pushPos(cur);
-      while (c < r->maxR && cur < s.size() && (heapPos.empty() ? nPos : heapPos.size()) < 65536) {
-        if (--budget <= 0)
-          break;
-        size_t nextSp = cur;
-        uint32_t cp = readCodepoint(s, nextSp);
-        if (!matchChar(atom, cp, flags))
-          break;
-        cur = nextSp;
-        c++;
-        pushPos(cur);
-      }
-      const size_t* posData = heapPos.empty() ? stackPos : heapPos.data();
-      size_t posCnt = heapPos.empty() ? nPos : heapPos.size();
-      for (size_t i = posCnt; i-- > 0;)
-        if (exec(s, posData[i], nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-          return true;
-      return false;
-    }
-    auto tryMore = [&]() -> bool {
-      if (cnt >= r->maxR)
-        return false;
-      bool needClear = atom->hasGroup;
-      GrpSave saved;
-      if (needClear) {
-        saved.save(grps, ngrps);
-        clearSubGroups(atom, grps, ngrps);
-      }
-      Cont afterAtom{nullptr, 0, 0, flags, rest, r, cnt + 1, sp};
-      if (exec(s, sp, &atom, 0, 1, &afterAtom, flags, grps, ngrps, outEnd, budget, depth + 1))
-        return true;
-      if (needClear)
-        saved.restore(grps, ngrps);
-      return false;
-    };
-    if (cnt < r->minR)
-      return tryMore();
-    if (r->lazy) {
-      if (exec(s, sp, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1))
-        return true;
-      return tryMore();
-    }
-    if (tryMore())
-      return true;
-    return exec(s, sp, nullptr, 0, 0, rest, flags, grps, ngrps, outEnd, budget, depth + 1);
-  }
-
-  static bool isAsciiLetter(uint32_t c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-  static bool markHasGroup(ReNode* n, int d = 0) {
-    if (!n)
-      return false;
-    if (d > 256) {
-      n->hasGroup = true;
-      return true;
-    }
-    bool g = (n->kind == ReNode::Group);
-    for (ReNode* k : n->kids)
-      if (markHasGroup(k, d + 1))
-        g = true;
-    n->hasGroup = g;
-    return g;
-  }
-  static bool extractPrefix(const ReNode* n, std::string& out, bool& pureLit, bool ic, int d = 0) {
-    if (!n || d > 32) {
-      pureLit = false;
-      return false;
-    }
-    if (n->kind == ReNode::Lit) {
-      if (n->cp < 256 && (!ic || !isAsciiLetter(n->cp))) {
-        out.push_back((char)(unsigned char)n->cp);
-        return true;
-      }
-      pureLit = false;
-      return false;
-    }
-    if (n->kind == ReNode::WordB || n->kind == ReNode::Bol) {
-      pureLit = false;
-      return true;
-    }
-    if (n->kind == ReNode::Group && !n->kids.empty()) {
-      pureLit = false;
-      return extractPrefix(n->kids[0], out, pureLit, ic, d + 1);
-    }
-    if (n->kind == ReNode::Seq) {
-      for (const ReNode* k : n->kids)
-        if (!extractPrefix(k, out, pureLit, ic, d + 1))
-          return false;
-      return true;
-    }
-    if (n->kind == ReNode::Rep && !n->kids.empty() && n->minR >= 1 && n->kids[0]->kind == ReNode::Lit &&
-        n->kids[0]->cp < 256 && (!ic || !isAsciiLetter(n->kids[0]->cp))) {
-      u32 rep = std::min<u32>(n->minR, 32u);
-      out.append(rep, (char)(unsigned char)n->kids[0]->cp);
-      if (n->minR != n->maxR || n->minR > 32u)
-        pureLit = false;
-      return n->minR == n->maxR && n->minR <= 32u;
-    }
-    pureLit = false;
-    return false;
-  }
-
-  // Compute (minBytes, maxBytes) for a byte-mode node; maxBytes == SIZE_MAX means unbounded.
-  static std::pair<size_t, size_t> nodeLenBounds(const ReNode* n, int d = 0) {
-    if (!n || d > 32)
-      return {0, SIZE_MAX};
-    switch (n->kind) {
-    case ReNode::Bol:
-    case ReNode::Eol:
-    case ReNode::WordB:
-    case ReNode::Lookahead:
-    case ReNode::Lookbehind:
-      return {0, 0};
-    case ReNode::Lit:
-    case ReNode::Dot:
-    case ReNode::Short:
-    case ReNode::Class:
-    case ReNode::UniProp:
-      return {1, 1};
-    case ReNode::Group:
-      return n->kids.empty() ? std::pair<size_t, size_t>{0, 0} : nodeLenBounds(n->kids[0], d + 1);
-    case ReNode::Seq: {
-      size_t mn = 0, mx = 0;
-      for (const ReNode* k : n->kids) {
-        auto [a, b] = nodeLenBounds(k, d + 1);
-        mn += a;
-        mx = (mx == SIZE_MAX || b == SIZE_MAX) ? SIZE_MAX : (mx + b);
-      }
-      return {mn, mx};
-    }
-    case ReNode::Alt: {
-      if (n->kids.empty())
-        return {0, 0};
-      size_t mn = SIZE_MAX, mx = 0;
-      for (const ReNode* a : n->kids) {
-        auto [x, y] = nodeLenBounds(a, d + 1);
-        mn = std::min(mn, x);
-        mx = (mx == SIZE_MAX || y == SIZE_MAX) ? SIZE_MAX : std::max(mx, y);
-      }
-      return {mn, mx};
-    }
-    case ReNode::Rep: {
-      if (n->kids.empty())
-        return {0, 0};
-      auto [a, b] = nodeLenBounds(n->kids[0], d + 1);
-      size_t mn = a * n->minR;
-      size_t mx = (n->maxR == UINT32_MAX || b == SIZE_MAX) ? SIZE_MAX : b * n->maxR;
-      return {mn, mx};
-    }
-    default:
-      return {0, SIZE_MAX};
-    }
-  }
-
-  // Extract longest required exact literal substring from a top-level Seq (for memmem pre-filtering)
-  void extractReqSub(const ReNode* n) {
-    const ReNode* cur = n;
-    while (cur && cur->kind == ReNode::Group && !cur->kids.empty())
-      cur = cur->kids[0];
-    if (!cur || cur->kind != ReNode::Seq)
-      return;
-    size_t offMin = 0, offMax = 0;
-    std::string run;
-    size_t runMin = 0, runMax = 0;
-    auto flushRun = [&]() {
-      if (run.empty())
-        return;
-      bool better = reqSub.empty() || (run.size() > reqSub.size()) ||
-                    (run.size() == reqSub.size() && runMax < reqMaxOff);
-      if (better) {
-        reqSub = run;
-        reqMinOff = runMin;
-        reqMaxOff = runMax;
-      }
-      run.clear();
-    };
-    for (const ReNode* k : cur->kids) {
-      const ReNode* u = k;
-      while (u && u->kind == ReNode::Group && !u->kids.empty())
-        u = u->kids[0];
-      if (u && u->kind == ReNode::Lit && u->cp < 256 && (!icase || !isAsciiLetter(u->cp))) {
-        if (run.empty()) {
-          runMin = offMin;
-          runMax = offMax;
-        }
-        run.push_back((char)(unsigned char)u->cp);
-        offMin += 1;
-        if (offMax != SIZE_MAX)
-          offMax += 1;
-      } else {
-        flushRun();
-        auto [a, b] = nodeLenBounds(k);
-        offMin += a;
-        offMax = (offMax == SIZE_MAX || b == SIZE_MAX) ? SIZE_MAX : (offMax + b);
-      }
-    }
-    flushRun();
-  }
-
-  static bool computeFirstMask(const ReNode* n, uint64_t out[4], int d = 0) {
-    if (!n || d > 32)
-      return false;
-    if (n->hasAsciiMask) {
-      for (int i = 0; i < 4; i++)
-        out[i] |= n->asciiMask[i];
-      return true;
-    }
-    if (n->kind == ReNode::Group && !n->kids.empty())
-      return computeFirstMask(n->kids[0], out, d + 1);
-    if (n->kind == ReNode::Rep && !n->kids.empty())
-      return n->minR >= 1 ? computeFirstMask(n->kids[0], out, d + 1) : false;
-    if (n->kind == ReNode::Alt && !n->kids.empty()) {
-      uint64_t acc[4] = {0, 0, 0, 0};
-      for (const ReNode* a : n->kids) {
-        uint64_t sub[4] = {0, 0, 0, 0};
-        if (!computeFirstMask(a, sub, d + 1))
-          return false;
-        for (int i = 0; i < 4; i++)
-          acc[i] |= sub[i];
-      }
-      for (int i = 0; i < 4; i++)
-        out[i] |= acc[i];
-      return true;
-    }
-    if (n->kind == ReNode::Seq) {
-      uint64_t acc[4] = {0, 0, 0, 0};
-      for (const ReNode* k : n->kids) {
-        if (k->kind == ReNode::Bol || k->kind == ReNode::WordB || k->kind == ReNode::Lookahead)
-          continue;
-        if (k->kind == ReNode::Rep && k->minR == 0 && !k->kids.empty()) {
-          uint64_t sub[4] = {0, 0, 0, 0};
-          if (!computeFirstMask(k->kids[0], sub, d + 1))
-            return false;
-          for (int i = 0; i < 4; i++)
-            acc[i] |= sub[i];
-          continue;
-        }
-        uint64_t sub[4] = {0, 0, 0, 0};
-        if (!computeFirstMask(k, sub, d + 1))
-          return false;
-        for (int i = 0; i < 4; i++)
-          out[i] |= acc[i] | sub[i];
-        return true;
-      }
-      return false;
-    }
-    return false;
-  }
-
-  void compile(std::string_view p, bool ic, bool ml, bool da = false, bool uni = false, bool vMode = false) {
-    pat = p;
-    pos = 0;
-    ngroups = 0;
-    icase = ic;
-    multiline = ml;
-    dotAll = da;
-    unicode = uni;
-    unicodeSets = vMode;
-    initFlags = (u8)((ic ? RE_F_I : 0) | (ml ? RE_F_M : 0) | (da ? RE_F_S : 0));
-    anchoredBol = anchoredMlBol = isPureLit = hasFirstMask = false;
-    firstSingleByte = -1;
-    prefix.clear();
-    reqSub.clear();
-    reqMinOff = 0;
-    reqMaxOff = SIZE_MAX;
-    memset(firstMask, 0, sizeof(firstMask));
-    error.clear();
-    groupNameMap.clear();
-    uniqueGroupNames.clear();
-    pool.clear();
-    csPool.clear();
-    parseDepth = 0;
-    parseFailed = false;
-    std::unordered_set<std::string> scope;
-    ReNode* rootMut = parseAlt(scope);
-    root = rootMut;
-    if (parseFailed && error.empty())
-      error = "Regular expression too large";
-    if (parseFailed || !error.empty()) {
-      jitProg.supported = false;
-      return;
-    }
-    markHasGroup(rootMut);
-    for (auto& up : pool) {
-      if (up->kind == ReNode::Backref && !up->refName.empty()) {
-        auto it = groupNameMap.find(up->refName);
-        if (it != groupNameMap.end()) {
-          up->refGroups = it->second;
-          if (!it->second.empty())
-            up->grpIdx = it->second[0];
-        }
-      }
-      if (!cpMode() && (up->kind == ReNode::Lit || up->kind == ReNode::Dot || up->kind == ReNode::Short ||
-                        up->kind == ReNode::Class || up->kind == ReNode::UniProp)) {
-        memset(up->asciiMask, 0, sizeof(up->asciiMask));
-        for (uint32_t c = 0; c < 256; c++)
-          if (matchChar(up.get(), c, initFlags))
-            up->asciiMask[c >> 6] |= (1ULL << (c & 63));
-        up->hasAsciiMask = true;
-      }
-    }
-    bool startsBol = mustStartAtBol(root);
-    anchoredBol = !multiline && startsBol;
-    anchoredMlBol = multiline && startsBol;
-    jitProg = VmReProg{};
-    if (!cpMode()) {
-      bool pure = (ngroups == 0);
-      extractPrefix(root, prefix, pure, icase);
-      isPureLit = pure && !prefix.empty();
-      if (!isPureLit) {
-        extractReqSub(root);
-        if (reqSub.size() <= prefix.size())
-          reqSub.clear();
-        if (prefix.empty() && computeFirstMask(root, firstMask)) {
-          if (~(firstMask[0] & firstMask[1] & firstMask[2] & firstMask[3]) != 0) {
-            hasFirstMask = true;
-            int pop = __builtin_popcountll(firstMask[0]) + __builtin_popcountll(firstMask[1]) +
-                      __builtin_popcountll(firstMask[2]) + __builtin_popcountll(firstMask[3]);
-            if (pop == 1) {
-              for (int w = 0; w < 4; w++)
-                if (firstMask[w])
-                  firstSingleByte = w * 64 + __builtin_ctzll(firstMask[w]);
-            }
-          }
-        }
-      }
-      buildJitProg();
-    } else {
-      jitProg.supported = false;
-    }
-  }
-
-  u32 lowerNodeToVmRe(const ReNode* n, u8 flags, int depth) {
-    if (!n || !jitProg.supported || depth > 128 || jitProg.nodes.size() >= VmReProg::kMaxNodes) {
-      jitProg.supported = false;
-      return 0;
-    }
-    switch (n->kind) {
-    case ReNode::Lit: {
-      if (n->cp < 256) {
-        u32 id = jitProg.addNode(VmReNode::Lit);
-        jitProg.nodes[id].ch = (u8)n->cp;
-        jitProg.nodes[id].icase = (flags & RE_F_I) != 0;
-        return id;
-      }
-      return jitProg.addNode(VmReNode::ClassMask);
-    }
-    case ReNode::Dot: {
-      u32 id = jitProg.addNode(VmReNode::Dot);
-      jitProg.nodes[id].dotAll = (flags & RE_F_S) != 0;
-      return id;
-    }
-    case ReNode::Short:
-    case ReNode::Class:
-    case ReNode::UniProp: {
-      u32 id = jitProg.addNode(VmReNode::ClassMask);
-      if (flags == initFlags && n->hasAsciiMask) {
-        std::memcpy(jitProg.nodes[id].mask, n->asciiMask, 32);
-      } else {
-        for (uint32_t c = 0; c < 256; c++)
-          if (matchChar(n, c, flags))
-            VmReProg::setBit(jitProg.nodes[id].mask, (u8)c);
-      }
-      return id;
-    }
-    case ReNode::Bol: {
-      u32 id = jitProg.addNode(VmReNode::Bol);
-      jitProg.nodes[id].multiline = (flags & RE_F_M) != 0;
-      return id;
-    }
-    case ReNode::Eol: {
-      u32 id = jitProg.addNode(VmReNode::Eol);
-      jitProg.nodes[id].multiline = (flags & RE_F_M) != 0;
-      return id;
-    }
-    case ReNode::WordB: {
-      u32 id = jitProg.addNode(VmReNode::WordB);
-      jitProg.nodes[id].neg = n->neg;
-      return id;
-    }
-    case ReNode::Seq: {
-      u32 id = jitProg.addNode(VmReNode::Seq);
-      std::vector<u32> ks;
-      ks.reserve(n->kids.size());
-      for (const ReNode* k : n->kids)
-        ks.push_back(lowerNodeToVmRe(k, flags, depth + 1));
-      jitProg.nodes[id].kids = std::move(ks);
-      return id;
-    }
-    case ReNode::Alt: {
-      u32 id = jitProg.addNode(VmReNode::Alt);
-      std::vector<u32> ks;
-      ks.reserve(n->kids.size());
-      for (const ReNode* k : n->kids)
-        ks.push_back(lowerNodeToVmRe(k, flags, depth + 1));
-      jitProg.nodes[id].kids = std::move(ks);
-      return id;
-    }
-    case ReNode::Rep: {
-      u32 id = jitProg.addNode(VmReNode::Rep);
-      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
-      jitProg.nodes[id].minR = n->minR;
-      jitProg.nodes[id].maxR = n->maxR;
-      jitProg.nodes[id].lazy = n->lazy;
-      jitProg.nodes[id].kids.push_back(kid);
-      return id;
-    }
-    case ReNode::Group: {
-      u32 id = jitProg.addNode(VmReNode::Group);
-      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
-      jitProg.nodes[id].grpIdx = n->grpIdx;
-      jitProg.nodes[id].kids.push_back(kid);
-      return id;
-    }
-    case ReNode::ModGroup: {
-      u8 innerF = (u8)((flags | n->addFlags) & ~n->remFlags);
-      return lowerNodeToVmRe(n->kids[0], innerF, depth + 1);
-    }
-    case ReNode::Lookahead: {
-      u32 id = jitProg.addNode(VmReNode::Lookahead);
-      u32 kid = lowerNodeToVmRe(n->kids[0], flags, depth + 1);
-      jitProg.nodes[id].neg = n->neg;
-      jitProg.nodes[id].kids.push_back(kid);
-      return id;
-    }
-    default:
-      jitProg.supported = false;
-      return 0;
-    }
-  }
-
-  void buildJitProg() {
-    jitProg.ngroups = ngroups;
-    jitProg.icase = icase;
-    jitProg.multiline = multiline;
-    jitProg.dotAll = dotAll;
-    jitProg.allowFullMatch = false;
-    jitProg.supported = (ngroups <= VmReProg::kMaxGroups && pool.size() <= VmReProg::kMaxNodes);
-    if (!jitProg.supported)
-      return;
-    jitProg.root = lowerNodeToVmRe(root, initFlags, 0);
-    jitProg.prepare();
-  }
-
-  static bool mustStartAtBol(const ReNode* n, int d = 0) {
-    if (!n || d > 16)
-      return false;
-    if (n->kind == ReNode::Bol)
-      return true;
-    if (n->kind == ReNode::Seq && !n->kids.empty())
-      return mustStartAtBol(n->kids[0], d + 1);
-    if ((n->kind == ReNode::Group || (n->kind == ReNode::ModGroup && !(n->addFlags & RE_F_M)) ||
-         (n->kind == ReNode::Lookahead && !n->neg)) &&
-        !n->kids.empty())
-      return mustStartAtBol(n->kids[0], d + 1);
-    if (n->kind == ReNode::Alt && !n->kids.empty()) {
-      for (const ReNode* a : n->kids)
-        if (!mustStartAtBol(a, d + 1))
-          return false;
-      return true;
-    }
-    return false;
-  }
-
-  bool searchInto(std::string_view s, size_t from, bool sticky, int32_t* outGrps, u32 maxGrps,
-                  bool verifyIr = false) const {
-    if (parseFailed || !error.empty())
-      return false;
-    if (anchoredBol && from > 0)
-      return false;
-    u32 ngrps = ngroups + 1;
-#ifndef BRWSR_NO_NATIVE_JIT
-    if (jitProg.supported && maxGrps >= ngrps) {
-      int64_t jr = vmReJitExec(jitProg, s.data(), s.size(), from, sticky ? 1 : 0, outGrps, maxGrps, verifyIr);
-      if (jr >= 0)
-        return true;
-      if (jr == -1)
-        return false;
-    }
-#endif
-    if (isPureLit) {
-      size_t plen = prefix.size();
-      if (from + plen > s.size())
-        return false;
-      if (sticky || anchoredBol) {
-        if (memcmp(s.data() + from, prefix.data(), plen) == 0) {
-          outGrps[0] = (int32_t)from;
-          outGrps[1] = (int32_t)(from + plen);
-          return true;
-        }
-        return false;
-      }
-      const void* found = (plen == 1) ? memchr(s.data() + from, (unsigned char)prefix[0], s.size() - from)
-                                      : vmReFastMemmem(s.data() + from, s.size() - from, prefix.data(), plen);
-      if (!found)
-        return false;
-      size_t posFound = (size_t)((const char*)found - s.data());
-      outGrps[0] = (int32_t)posFound;
-      outGrps[1] = (int32_t)(posFound + plen);
-      return true;
-    }
-    std::pair<int, int> stackGrps[GrpSave::kInline];
-    std::vector<std::pair<int, int>> heapGrps;
-    std::pair<int, int>* grps = stackGrps;
-    if (ngrps > GrpSave::kInline) {
-      heapGrps.resize(ngrps, {-1, -1});
-      grps = heapGrps.data();
-    }
-    size_t limit = (sticky || anchoredBol) ? from : s.size();
-    bool canSkip = !sticky && !anchoredBol && !cpMode();
-    size_t plen = prefix.size();
-    size_t rlen = reqSub.size();
-    // Quick whole-string pre-check for required substring (even for anchored/unbounded patterns!)
-    if (rlen > 0 && !cpMode()) {
-      if (from + reqMinOff + rlen > s.size())
-        return false;
-      const void* rf = (rlen == 1) ? memchr(s.data() + from + reqMinOff, (unsigned char)reqSub[0], s.size() - (from + reqMinOff))
-                                   : vmReFastMemmem(s.data() + from + reqMinOff, s.size() - (from + reqMinOff), reqSub.data(), rlen);
-      if (!rf)
-        return false;
-      if (canSkip && reqMaxOff != SIZE_MAX) {
-        size_t hit = (size_t)((const char*)rf - s.data());
-        if (hit > reqMaxOff && hit - reqMaxOff > from)
-          from = hit - reqMaxOff;
-      }
-    }
-    size_t nextReqHit = SIZE_MAX;
-    for (size_t i = from; i <= limit;) {
-      if (canSkip) {
-        if (rlen > 0 && reqMaxOff != SIZE_MAX) {
-          if (nextReqHit == SIZE_MAX || i + reqMinOff > nextReqHit) {
-            if (i + reqMinOff + rlen > s.size())
-              break;
-            const void* rf = (rlen == 1) ? memchr(s.data() + i + reqMinOff, (unsigned char)reqSub[0], s.size() - (i + reqMinOff))
-                                         : vmReFastMemmem(s.data() + i + reqMinOff, s.size() - (i + reqMinOff), reqSub.data(), rlen);
-            if (!rf)
-              break;
-            nextReqHit = (size_t)((const char*)rf - s.data());
-          }
-          if (nextReqHit > reqMaxOff && nextReqHit - reqMaxOff > i)
-            i = nextReqHit - reqMaxOff;
-        }
-        if (plen >= 2) {
-          if (i + plen > s.size())
-            break;
-          const void* found = vmReFastMemmem(s.data() + i, s.size() - i, prefix.data(), plen);
-          if (!found)
-            break;
-          i = (size_t)((const char*)found - s.data());
-        } else if (plen == 1 || firstSingleByte >= 0) {
-          if (i >= s.size())
-            break;
-          int ch = (plen == 1) ? (unsigned char)prefix[0] : firstSingleByte;
-          const void* found = memchr(s.data() + i, ch, s.size() - i);
-          if (!found)
-            break;
-          i = (size_t)((const char*)found - s.data());
-        } else if (hasFirstMask) {
-          while (i < limit && !testMask(firstMask, (unsigned char)s[i]))
-            i++;
-          if (i >= s.size())
-            break;
-        }
-      }
-      for (u32 g = 0; g < ngrps; g++)
-        grps[g] = {-1, -1};
-      size_t endP = i;
-      int budget = 200000;
-      if (exec(s, i, &root, 0, 1, nullptr, initFlags, grps, ngrps, endP, budget)) {
-        grps[0] = {(int)i, (int)endP};
-        u32 copyN = std::min(ngrps, maxGrps);
-        for (u32 g = 0; g < copyN; g++) {
-          outGrps[g * 2] = grps[g].first;
-          outGrps[g * 2 + 1] = grps[g].second;
-        }
-        return true;
-      }
-      if (i == limit)
-        break;
-      if (anchoredMlBol && !sticky) {
-        const void* nl = memchr(s.data() + i, '\n', s.size() - i);
-        if (!nl)
-          break;
-        i = (size_t)((const char*)nl - s.data()) + 1;
-        if (i > limit)
-          break;
-      } else if (cpMode()) {
-        uint32_t dummy = 0;
-        decodeUtf8Cp(s, i, dummy);
-      } else {
-        i++;
-      }
-    }
-    return false;
-  }
-
-  ReMatch search(std::string_view s, size_t from, bool sticky = false, bool verifyIr = false) const {
-    u32 ngrps = ngroups + 1;
-    int32_t stackBuf[GrpSave::kInline * 2];
-    std::vector<int32_t> heapBuf;
-    int32_t* buf = stackBuf;
-    if (ngrps > GrpSave::kInline) {
-      heapBuf.resize(ngrps * 2, -1);
-      buf = heapBuf.data();
-    }
-    if (!searchInto(s, from, sticky, buf, ngrps, verifyIr))
-      return ReMatch{};
-    ReMatch m;
-    m.ok = true;
-    m.start = (size_t)buf[0];
-    m.end = (size_t)buf[1];
-    m.groups.resize(ngrps);
-    for (u32 g = 0; g < ngrps; g++)
-      m.groups[g] = {buf[g * 2], buf[g * 2 + 1]};
-    return m;
-  }
-};
+// --- RegExp ---
 
 JSRegExp::~JSRegExp() = default;
 
@@ -22021,7 +19759,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
   }
   if (!eng) {
     eng = std::make_shared<ReEngine>();
-    eng->compile(pat, ic, ml, da, u, v);
+    eng->compile(pat, {ic, ml, da}, u, v);
     if (!eng->error.empty()) {
       std::string errMsg = std::move(eng->error);
       eng.reset();
@@ -22031,7 +19769,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
     rt->reCache[dst].pat = pat;
     rt->reCache[dst].flags = flags;
     rt->reCache[dst].eng = eng;
-    rt->allocBytes += eng->pool.size() * sizeof(ReNode) + 256;
+    rt->allocBytes += eng->memSize();
     if (rt->allocBytes >= (16u << 20))
       rt->maybeGC();
   }
@@ -22060,85 +19798,186 @@ static inline ReEngine& ensureReCompiled(JSRegExp& re) {
     return *re.rawCompiled;
   if (!re.compiled) {
     re.compiled = std::make_shared<ReEngine>();
-    re.compiled->compile(re.patStr(), re.icase, re.multiline, re.dotAll, re.unicode, re.unicodeSets);
+    re.compiled->compile(re.patStr(), {re.icase, re.multiline, re.dotAll}, re.unicode, re.unicodeSets);
   }
   return *re.compiled;
 }
 
-static ReMatch runRegExp(JSRegExp& re, std::string_view s, size_t from) {
-  return ensureReCompiled(re).search(s, from, re.sticky);
+// The text for a pattern: without /u and /v one of UTF-16 units, where the characters beyond U+FFFF are in two halves
+JSRuntime::MatchText& JSRuntime::matchText(const JSString* str, bool units) {
+  const std::string_view sv = strView(str);
+  const MatchText* whole = nullptr;
+  for (MatchText& t : matchTexts) {
+    if (t.str != str || t.orig != sv.data() || t.origLen != sv.size())
+      continue;
+    if (t.split == (units && t.wide))
+      return t;
+    if (!t.split)
+      whole = &t;
+  }
+  const bool split = whole != nullptr;
+  bool valid = !whole || whole->valid, wide = split;
+  // Small texts come and go in places of their own, so that they do not push out a long one
+  const bool small = sv.size() < 1024;
+  constexpr size_t kPlaces = std::tuple_size_v<decltype(matchTexts)> / 2;
+  MatchText& t = matchTexts[matchTextTurn[small]++ % kPlaces + (small ? kPlaces : 0)];
+  t.str = nullptr;
+  t.index.reset();
+  t.lastUnit = t.lastByte = 0;
+  if (split) {
+    t.own = vmSplitSurrogates(sv);
+  } else {
+    const u8 *p = (const u8*)sv.data(), *end = p + sv.size();
+    while (p < end) {
+      const u32 n = reCharLen(p, end);
+      valid &= n > 1 || *p < 128;
+      wide |= n == 4;
+      p += n;
+    }
+  }
+  t.orig = sv.data();
+  t.origLen = sv.size();
+  t.split = split;
+  t.valid = valid;
+  t.wide = wide;
+  t.text = split ? std::string_view(t.own) : sv;
+  t.str = str;
+  return units && !split && wide ? matchText(str, true) : t;
 }
 
-static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, const int32_t* grps, u32 ngrps) {
-  auto it = eng.groupNameMap.find(name);
-  if (it == eng.groupNameMap.end())
-    return -1;
-  for (u32 idx : it->second)
-    if (idx < ngrps && grps[idx * 2] >= 0)
-      return (int)idx;
+// Units of a string, and a part of it between two units
+static size_t strUnits(JSRuntime* rt, JSVal v) {
+  const JSString* s = asPtr<JSString>(v);
+  const std::string_view sv = strView(s);
+  return s->flags & STR_ASCII ? sv.size() : sv.size() < 512 ? vmUtf16Len(sv) : rt->matchText(s, false).units();
+}
+static std::string strPart(JSRuntime* rt, JSVal v, size_t from, size_t to) {
+  const JSString* s = asPtr<JSString>(v);
+  const std::string_view sv = strView(s);
+  if (s->flags & STR_ASCII)
+    return from < to ? std::string(sv.substr(from, to - from)) : std::string();
+  if (sv.size() < 512)
+    return vmUtf16Slice(sv, from, to);
+  JSRuntime::MatchText& t = rt->matchText(s, false);
+  return vmUtf16Between(sv, t.byteOf(from), t.byteOf(to));
+}
+
+static const ReHost reHostOf(JSRuntime* rt) {
+  return {rt, [](void* ctx, bool full) {
+            if (full)
+              ((JSRuntime*)ctx)->throwRangeError("Maximum call stack size exceeded");
+            ((JSRuntime*)ctx)->checkExecDeadlineSlow();
+          }};
+}
+
+// One pattern on one string, with the groups of the last match as byte offsets in `s`. The caller holds the string
+struct ReRun {
+  JSRuntime* rt;
+  const ReEngine& eng;
+  JSString* str;
+  const bool ascii;
+  std::string_view s;
+  const u32 ngrps;
+  int32_t* grps;
+  std::vector<int32_t> more;
+  int32_t few[ReEngine::kInlineGrps * 2];
+
+  ReRun(JSRuntime* r, JSRegExp& re, JSVal strV)
+      : rt(r), eng(ensureReCompiled(re)), str(asPtr<JSString>(strV)), ascii((strView(str), (str->flags & STR_ASCII) != 0)), s(strView(str)),
+        ngrps(eng.ngroups + 1) {
+    if (__builtin_expect(ngrps > ReEngine::kInlineGrps, 0))
+      more.resize(ngrps * 2);
+    grps = more.empty() ? few : more.data();
+    if (!ascii)
+      s = text().text;
+  }
+  // Not kept, because a collection or another match may replace it
+  JSRuntime::MatchText& text() const { return rt->matchText(str, !eng.uni); }
+  bool find(size_t from, bool sticky) {
+    if (ascii)
+      return eng.search(s, from, sticky, true, rt->jitEnabled, grps, reHostOf(rt), rt->verifyIr);
+    const JSRuntime::MatchText& t = text();
+    s = t.text;
+    return eng.search(s, from, sticky, false, rt->jitEnabled && t.valid, grps, reHostOf(rt), rt->verifyIr);
+  }
+  size_t units() const { return ascii ? s.size() : text().units(); }
+  size_t unitOf(size_t byte) const {
+    if (ascii)
+      return byte;
+    JSRuntime::MatchText& t = text();
+    return t.unitOf(byte);
+  }
+  // With /u the second half of a character counts as the character
+  size_t byteOf(size_t unit) const {
+    if (ascii)
+      return unit;
+    JSRuntime::MatchText& t = text();
+    return t.byteOf(unit).byte;
+  }
+  size_t step(size_t byte) {
+    if (ascii || byte >= s.size())
+      return byte + 1;
+    s = text().text;
+    return byte + reCharLen((const u8*)s.data() + byte, (const u8*)s.data() + s.size());
+  }
+  JSVal sub(int32_t from, int32_t to) {
+    if (from < 0)
+      return JS_UNDEF;
+    if (ascii) {
+      if (from == 0 && (size_t)to == s.size())
+        return fromPtr(TAG_STR, str);
+      return fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from), false, true));
+    }
+    const JSRuntime::MatchText& t = text();
+    s = t.text;
+    if (from == 0 && (size_t)to == s.size())
+      return fromPtr(TAG_STR, str);
+    // A collection may take the text of units away
+    return fromPtr(TAG_STR, t.split ? rt->newString(std::string(s.substr((size_t)from, (size_t)(to - from))))
+                                    : rt->newString(s.substr((size_t)from, (size_t)(to - from))));
+  }
+  JSVal group(u32 i) { return sub(grps[i * 2], grps[i * 2 + 1]); }
+  JSVal finish(const std::string& out, bool isAscii) {
+    if (out.size() > kMaxStrLen)
+      rt->throwRangeError("Invalid string length");
+    return fromPtr(TAG_STR, rt->newStringRaw(out.data(), (u32)out.size(), false, isAscii));
+  }
+};
+
+// The group with the name that took part in the match, or -1
+template <typename Start>
+static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, Start&& start) {
+  if (auto it = eng.groupNameMap.find(name); it != eng.groupNameMap.end())
+    for (u32 idx : it->second)
+      if (start(idx) >= 0)
+        return (int)idx;
   return -1;
 }
 
-static int findMatchedGroupIdx(const ReEngine& eng, const std::string& name, const ReMatch& m) {
-  auto it = eng.groupNameMap.find(name);
-  if (it == eng.groupNameMap.end())
-    return -1;
-  for (u32 idx : it->second)
-    if (idx < m.groups.size() && m.groups[idx].first >= 0)
-      return (int)idx;
-  return -1;
-}
-
-static JSVal makeGroupsObjRaw(JSRuntime* rt, const JSRegExp& re, std::string_view s, const int32_t* grps, u32 ngrps) {
-  ReEngine* eng = re.engPtr();
-  if (!eng || eng->uniqueGroupNames.empty())
+template <typename Start, typename Make>
+static JSVal makeGroupsObj(JSRuntime* rt, const ReEngine& eng, Start&& start, Make&& make) {
+  if (eng.uniqueGroupNames.empty())
     return JS_UNDEF;
   JSObject* go = rt->newObject(0, nullptr);
   go->proto = nullptr;
   JSVal gv = fromPtr(TAG_OBJ, go);
   GcFrame gf{rt->gcTop, &gv, 1};
   rt->gcTop = &gf;
-  for (const auto& name : eng->uniqueGroupNames) {
-    JSVal val = JS_UNDEF;
-    int idx = findMatchedGroupIdx(*eng, name, grps, ngrps);
-    if (idx >= 0) {
-      int gs = grps[(size_t)idx * 2], ge = grps[(size_t)idx * 2 + 1];
-      val = fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs))));
-    }
-    rt->setObjProp(go, rt->internProp(name), val);
+  for (const auto& name : eng.uniqueGroupNames) {
+    const int idx = findMatchedGroupIdx(eng, name, start);
+    rt->setObjProp(go, rt->internProp(name), idx < 0 ? JS_UNDEF : make((u32)idx));
   }
   rt->gcTop = gf.prev;
   return gv;
 }
 
-static JSVal makeGroupsObj(JSRuntime* rt, const JSRegExp& re, std::string_view s, const ReMatch& m) {
-  ReEngine* eng = re.engPtr();
-  if (!eng || eng->uniqueGroupNames.empty())
-    return JS_UNDEF;
-  JSObject* go = rt->newObject(0, nullptr);
-  go->proto = nullptr;
-  JSVal gv = fromPtr(TAG_OBJ, go);
-  GcFrame gf{rt->gcTop, &gv, 1};
-  rt->gcTop = &gf;
-  for (const auto& name : eng->uniqueGroupNames) {
-    JSVal val = JS_UNDEF;
-    int idx = findMatchedGroupIdx(*eng, name, m);
-    if (idx >= 0) {
-      auto [gs, ge] = m.groups[(size_t)idx];
-      val = fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs))));
-    }
-    rt->setObjProp(go, rt->internProp(name), val);
-  }
-  rt->gcTop = gf.prev;
-  return gv;
-}
-
-static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStrV, bool isAscii, std::string_view s,
-                               const int32_t* grps, u32 ngrps) {
-  ReEngine* eng = re.engPtr();
-  bool hasNamedGrps = eng && !eng->uniqueGroupNames.empty();
-  size_t slen = s.size();
-  if (isAscii && isTag(inputStrV, TAG_STR) && !hasNamedGrps && !re.hasIndices &&
+static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputStrV) {
+  const u32 ngrps = run.ngrps;
+  const int32_t* grps = run.grps;
+  const std::string_view s = run.s;
+  const bool hasNamedGrps = !run.eng.uniqueGroupNames.empty();
+  const size_t slen = s.size();
+  if (run.ascii && !hasNamedGrps && !re.hasIndices &&
       ngrps <= SmallArrDataPool::kMaxCap && rt->arrBump < rt->arrEnd &&
       rt->strBump + ngrps <= rt->strEnd) {
     bool allShort = true;
@@ -22201,59 +20040,33 @@ static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStr
     }
   }
   JSArray* arr = rt->newArray(ngrps, true);
-  JSVal grpObj = JS_UNDEF;
   JSVal roots[3] = {fromPtr(TAG_ARR, arr), inputStrV, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (u32 i = 0; i < ngrps; i++) {
-    int gs = grps[i * 2], ge = grps[i * 2 + 1];
-    if (gs < 0)
-      arr->data[i] = JS_UNDEF;
-    else if (gs == ge && rt->emptyStr)
-      arr->data[i] = fromPtr(TAG_STR, rt->emptyStr);
-    else if (gs == 0 && (size_t)ge == slen && isTag(roots[1], TAG_STR))
-      arr->data[i] = roots[1];
-    else if (i > 0 && gs == grps[(i - 1) * 2] && ge == grps[(i - 1) * 2 + 1])
+    const int gs = grps[i * 2], ge = grps[i * 2 + 1];
+    if (i > 0 && gs >= 0 && gs == grps[(i - 1) * 2] && ge == grps[(i - 1) * 2 + 1])
       arr->data[i] = arr->data[i - 1];
-    else if (i > 0 && gs == grps[0] && ge == grps[1])
+    else if (i > 0 && gs >= 0 && gs == grps[0] && ge == grps[1])
       arr->data[i] = arr->data[0];
-    else if (ge - gs == 1 && (uint8_t)s[(size_t)gs] < 128 && rt->asciiStrs[(uint8_t)s[(size_t)gs]])
-      arr->data[i] = fromPtr(TAG_STR, rt->asciiStrs[(uint8_t)s[(size_t)gs]]);
-    else if (isAscii && (u32)(ge - gs) <= STR_INLINE_MAX && rt->strBump < rt->strEnd) {
-      u32 gl = (u32)(ge - gs);
-      JSString* st = rt->strBump++;
-      static constexpr uint64_t kZero[3] = {0, 0, 0};
-      std::memcpy(st->inlineBuf, kZero, sizeof(kZero));
-      st->data = st->inlineBuf;
-      std::memcpy(st->inlineBuf, s.data() + gs, gl);
-      st->len = gl;
-      st->hash = 0;
-      st->flags = GC_LIVE | STR_ASCII;
-      st->cachedPid = ~0u;
-      arr->data[i] = fromPtr(TAG_STR, st);
-    } else
-      arr->data[i] = fromPtr(TAG_STR, rt->newStringRaw(s.data() + gs, (u32)(ge - gs), false, isAscii));
+    else
+      arr->data[i] = run.group(i);
+    JSRuntime::wbArr(arr);
   }
-  size_t mStart = (size_t)grps[0];
-  size_t idxU16 = isAscii ? mStart : utf8ByteOffToUtf16(s, mStart);
-  JSVal inpV = isTag(roots[1], TAG_STR) ? roots[1] : fromPtr(TAG_STR, rt->newStringRaw(s.data(), (u32)s.size(), false, isAscii));
-  roots[1] = inpV;
+  const size_t index = run.unitOf((size_t)grps[0]);
   if (!hasNamedGrps && !re.hasIndices) {
     arr->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT | ARR_RE_MATCH;
     arr->reInput = asPtr<JSString>(roots[1]);
-    arr->holeCount = (u32)idxU16;
+    arr->holeCount = (u32)index;
     ArraySlabPool::markDirty(arr);
     JSRuntime::wbArr(arr);
     rt->gcTop = gf.prev;
     return roots[0];
   }
-  if (hasNamedGrps) {
-    grpObj = makeGroupsObjRaw(rt, re, s, grps, ngrps);
-    roots[2] = grpObj;
-  }
+  roots[2] = makeGroupsObj(rt, run.eng, [&](u32 i) { return grps[i * 2]; }, [&](u32 i) { return run.group(i); });
   JSObject* po = rt->newObject(rt->matchPropsShapeId, nullptr);
   po->proto = nullptr;
-  po->slots[0] = fromNum((double)idxU16);
+  po->slots[0] = fromNum((double)index);
   po->slots[1] = roots[1];
   po->slots[2] = roots[2];
   arr->propsObj = po;
@@ -22261,66 +20074,28 @@ static JSVal makeMatchArrayRaw(JSRuntime* rt, const JSRegExp& re, JSVal inputStr
   ArraySlabPool::markDirty(arr);
   JSRuntime::wbArr(arr);
   if (re.hasIndices) {
+    auto pair = [&](u32 i) {
+      JSArray* p = rt->newArray(2);
+      p->data[0] = fromNum((double)run.unitOf((size_t)grps[i * 2]));
+      p->data[1] = fromNum((double)run.unitOf((size_t)grps[i * 2 + 1]));
+      return fromPtr(TAG_ARR, p);
+    };
     JSArray* ind = rt->newArray(ngrps);
-    JSVal iv = fromPtr(TAG_ARR, ind);
-    GcFrame gf2{rt->gcTop, &iv, 1};
+    JSVal keep[2] = {fromPtr(TAG_ARR, ind), JS_UNDEF};
+    GcFrame gf2{rt->gcTop, keep, 2};
     rt->gcTop = &gf2;
     for (u32 i = 0; i < ngrps; i++) {
-      int gs = grps[i * 2], ge = grps[i * 2 + 1];
-      if (gs >= 0) {
-        JSArray* pair = rt->newArray(2);
-        pair->data[0] = fromNum((double)(isAscii ? (size_t)gs : utf8ByteOffToUtf16(s, (size_t)gs)));
-        pair->data[1] = fromNum((double)(isAscii ? (size_t)ge : utf8ByteOffToUtf16(s, (size_t)ge)));
-        ind->data[i] = fromPtr(TAG_ARR, pair);
-        JSRuntime::wbArr(ind);
-      } else {
-        ind->data[i] = JS_UNDEF;
-      }
+      ind->data[i] = grps[i * 2] < 0 ? JS_UNDEF : pair(i);
+      JSRuntime::wbArr(ind);
     }
-    JSVal igv = JS_UNDEF;
-    if (eng && !eng->uniqueGroupNames.empty()) {
-      JSObject* go = rt->newObject(0, nullptr);
-      go->proto = nullptr;
-      igv = fromPtr(TAG_OBJ, go);
-      GcFrame gf3{rt->gcTop, &igv, 1};
-      rt->gcTop = &gf3;
-      for (const auto& name : eng->uniqueGroupNames) {
-        JSVal val = JS_UNDEF;
-        int idx = findMatchedGroupIdx(*eng, name, grps, ngrps);
-        if (idx >= 0) {
-          JSArray* pair = rt->newArray(2);
-          size_t gs = (size_t)grps[(size_t)idx * 2], ge = (size_t)grps[(size_t)idx * 2 + 1];
-          pair->data[0] = fromNum((double)(isAscii ? gs : utf8ByteOffToUtf16(s, gs)));
-          pair->data[1] = fromNum((double)(isAscii ? ge : utf8ByteOffToUtf16(s, ge)));
-          val = fromPtr(TAG_ARR, pair);
-        }
-        rt->setObjProp(go, rt->internProp(name), val);
-      }
-      rt->gcTop = gf3.prev;
-    }
-    rt->setProp(iv, rt->propGroups, igv);
-    rt->setProp(roots[0], rt->propIndices, iv);
-    rt->gcTop = gf2.prev;
+    keep[1] = makeGroupsObj(rt, run.eng, [&](u32 i) { return grps[i * 2]; }, [&](u32 i) { return ind->data[i]; });
+    rt->setProp(keep[0], rt->propGroups, keep[1]);
+    rt->setProp(roots[0], rt->propIndices, keep[0]);
   }
   rt->gcTop = gf.prev;
   return roots[0];
 }
 
-static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, std::string_view s, const ReMatch& m) {
-  u32 ngrps = (u32)m.groups.size();
-  int32_t stackBuf[ReEngine::GrpSave::kInline * 2] = {};
-  std::vector<int32_t> heapBuf;
-  int32_t* buf = stackBuf;
-  if (ngrps > ReEngine::GrpSave::kInline) {
-    heapBuf.resize(ngrps * 2);
-    buf = heapBuf.data();
-  }
-  for (u32 i = 0; i < ngrps; i++) {
-    buf[i * 2] = m.groups[i].first;
-    buf[i * 2 + 1] = m.groups[i].second;
-  }
-  return makeMatchArrayRaw(rt, re, JS_UNDEF, false, s, buf, ngrps);
-}
 
 static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isTag(a[0], TAG_STR))
@@ -22382,33 +20157,16 @@ static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return makeRegExpObj(rt, std::move(pat), std::move(fl));
 }
-static inline void recordLegacyReMatchRaw(JSRuntime* rt, JSVal inputStrV, std::string_view sv, const int32_t* grps, u32 ngrps) {
-  if (isTag(inputStrV, TAG_STR)) {
-    rt->lastReInputVal = inputStrV;
-  } else {
-    rt->lastReInputVal = JS_UNDEF;
-    rt->lastReInput.assign(sv.data(), sv.size());
-  }
-  rt->lastReStart = (size_t)grps[0];
-  rt->lastReEnd = (size_t)grps[1];
-  u32 nCaps = ngrps > 1 ? std::min<u32>(ngrps - 1, 9u) : 0u;
+static inline void recordLegacyReMatch(ReRun& run) {
+  JSRuntime* rt = run.rt;
+  rt->lastReInputVal = fromPtr(TAG_STR, run.str);
+  rt->lastReUnits = !run.ascii && !run.eng.uni;
+  rt->lastReStart = (size_t)run.grps[0];
+  rt->lastReEnd = (size_t)run.grps[1];
+  const u32 nCaps = std::min<u32>(run.ngrps - 1, 9u);
   rt->lastReNCaps = nCaps;
   if (nCaps)
-    std::memcpy(rt->lastReGrps, grps + 2, (size_t)nCaps * 2 * sizeof(int32_t));
-}
-static void recordLegacyReMatch(JSRuntime* rt, const std::string& s, const ReMatch& m) {
-  int32_t tmp[20];
-  u32 ngrps = std::min<u32>((u32)m.groups.size(), 10u);
-  for (u32 i = 0; i < ngrps; i++) {
-    tmp[i * 2] = m.groups[i].first;
-    tmp[i * 2 + 1] = m.groups[i].second;
-  }
-  if (ngrps == 0) {
-    tmp[0] = (int32_t)m.start;
-    tmp[1] = (int32_t)m.end;
-    ngrps = 1;
-  }
-  recordLegacyReMatchRaw(rt, JS_UNDEF, s, tmp, ngrps);
+    std::memcpy(rt->lastReGrps, run.grps + 2, (size_t)nCaps * 2 * sizeof(int32_t));
 }
 static inline bool isSimpleReObj(const JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_OBJ))
@@ -22426,199 +20184,103 @@ static inline bool isDefaultReProtoFn(JSRuntime* rt, u32 pid, JSVal (*expected)(
   c.epoch = rt->protoEpoch;
   return c.isDefault;
 }
-static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+static JSVal toStrVal(JSRuntime* rt, JSVal v) { return isTag(v, TAG_STR) ? v : fromPtr(TAG_STR, rt->newString(rt->toString(v))); }
+static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y);
+static double toLengthNum(JSRuntime* rt, JSVal v) {
+  const double d = rt->toNumberVal(v);
+  return !(d > 0) ? 0 : std::min(std::trunc(d), 9007199254740991.0);
+}
+static double toIntegerNum(JSRuntime* rt, JSVal v) {
+  const double d = rt->toNumberVal(v);
+  return std::isnan(d) ? 0 : std::trunc(d);
+}
+
+static double reLastIndex(JSRuntime* rt, JSVal rx) {
+  return isSimpleReObj(rt, rx) ? asNativeVal<JSRegExp, NK_REGEXP>(rx)->lastIndex : toLengthNum(rt, rt->getProp(rx, rt->propLastIndex));
+}
+static void setReLastIndex(JSRuntime* rt, JSVal rx, double v) {
+  if (isSimpleReObj(rt, rx))
+    asNativeVal<JSRegExp, NK_REGEXP>(rx)->lastIndex = (u32)std::min(v, 4294967295.0);
+  else
+    rt->setProp(rx, rt->propLastIndex, fromNum(v), nullptr, true);
+}
+
+// Holds the compiled expression while scripts run that may call compile() on the object
+static JSVal holdEngine(JSRuntime* rt, JSVal rx) {
+  const JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(rx);
+  if (re->rawCompiled || !re->compiled)
+    return rx;
+  JSObject* o = rt->newObject(0, rt->reProto);
+  JSRegExp* copy = allocReNative();
+  o->flags |= OBJ_NATIVE;
+  ObjSlabPool::markSlow(o);
+  o->nativeKind = NK_REGEXP;
+  o->nativeData = copy;
+  copy->compiled = re->compiled;
+  return fromPtr(TAG_OBJ, o);
+}
+
+// ECMA-262 RegExpBuiltinExec up to the match; roots: expression, string, free. `done` gets the match
+template <typename Done>
+static JSVal reBuiltinExec(JSRuntime* rt, JSVal* roots, JSVal none, Done&& done) {
+  JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
+  const bool simple = isSimpleReObj(rt, roots[0]);
+  const double li = !simple || re->global || re->sticky ? reLastIndex(rt, roots[0]) : 0;
+  const bool useLast = re->global || re->sticky;
+  ReRun run(rt, *re, roots[1]);
+  if (useLast && li > 0 && li > (double)run.units()) {
+    setReLastIndex(rt, roots[0], 0);
+    return none;
+  }
+  if (!run.find(useLast ? run.byteOf((size_t)li) : 0, re->sticky)) {
+    if (useLast)
+      setReLastIndex(rt, roots[0], 0);
+    return none;
+  }
+  recordLegacyReMatch(run);
+  if (useLast && !simple)
+    roots[2] = holdEngine(rt, roots[0]);
+  if (useLast)
+    setReLastIndex(rt, roots[0], (double)run.unitOf((size_t)run.grps[1]));
+  return done(*re, run);
+}
+
+static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!asNativeVal<JSRegExp, NK_REGEXP>(th))
+    rt->throwTypeError("Method RegExp.prototype.exec called on incompatible receiver");
+  JSVal roots[3] = {th, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  JSVal res = reBuiltinExec(rt, roots, JS_NULL, [&](const JSRegExp& re, ReRun& run) { return makeMatchArray(rt, re, run, roots[1]); });
+  rt->gcTop = gf.prev;
+  return res;
+}
+
+// ECMA-262 RegExpExec; the string is one already
+static JSVal reExec(JSRuntime* rt, JSVal rx, JSVal strV) {
+  JSVal exec = rt->getProp(rx, rt->propExec);
+  if (JSRuntime::isCallableTarget(exec) && !(isTag(exec, TAG_FUNC) && asPtr<JSClosure>(exec)->native == natReExec)) {
+    JSVal res = rt->call(exec, rx, &strV, 1);
+    if (res != JS_NULL && !isObjectLike(res))
+      rt->throwTypeError("The exec method of a RegExp must return an object or null");
+    return res;
+  }
+  return natReExec(rt, rx, &strV, 1);
+}
+
 static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isObjectLike(th))
     rt->throwTypeError("RegExp.prototype.test called on non-object");
-  JSVal strV = (n > 0 && isTag(a[0], TAG_STR)) ? a[0] : fromPtr(TAG_STR, rt->newString(n > 0 ? rt->toString(a[0]) : "undefined"));
-  JSVal roots[2] = {th, strV};
-  GcFrame gf{rt->gcTop, roots, 2};
+  JSVal roots[3] = {th, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  bool simple = isSimpleReObj(rt, roots[0]);
-  if (!simple || !isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn)) {
-    JSVal execFn = rt->getProp(roots[0], rt->propExec);
-    if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec) {
-      JSVal res = rt->call(execFn, roots[0], &roots[1], 1);
-      rt->gcTop = gf.prev;
-      if (res != JS_NULL && !isObjectLike(res))
-        rt->throwTypeError("RegExp exec method returned something other than an Object or null");
-      return res != JS_NULL ? JS_TRUE : JS_FALSE;
-    }
-  }
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
-  if (!re) {
-    rt->gcTop = gf.prev;
-    rt->throwTypeError("Method RegExp.prototype.test called on incompatible receiver");
-  }
-  JSString* jsStr = asPtr<JSString>(roots[1]);
-  std::string_view sv = strView(jsStr);
-  bool isAscii = (jsStr->flags & STR_ASCII) != 0;
-  bool useLast = re->global || re->sticky;
-  bool fastLI = useLast && isSimpleReObj(rt, roots[0]);
-  size_t from = 0;
-  u32 liPid = 0;
-  if (useLast) {
-    uint64_t lastIdx = 0;
-    if (fastLI) {
-      lastIdx = re->lastIndex;
-    } else {
-      liPid = rt->propLastIndex;
-      double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
-      lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
-    }
-    size_t sU16Len = isAscii ? sv.size() : utf16LenOfUtf8(sv);
-    if (lastIdx > sU16Len) {
-      if (fastLI)
-        re->lastIndex = 0;
-      else
-        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
-      rt->gcTop = gf.prev;
-      return JS_FALSE;
-    }
-    from = isAscii ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
-  }
-  ReEngine& eng = ensureReCompiled(*re);
-  u32 ngrps = eng.ngroups + 1;
-  int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-  std::vector<int32_t> heapGrps;
-  int32_t* grps = stackGrps;
-  if (ngrps > ReEngine::GrpSave::kInline) {
-    heapGrps.resize(ngrps * 2, -1);
-    grps = heapGrps.data();
-  }
-  bool ok = eng.searchInto(sv, from, re->sticky, grps, ngrps, rt->verifyIr);
-  if (ok) {
-    recordLegacyReMatchRaw(rt, roots[1], sv, grps, ngrps);
-    if (useLast) {
-      size_t endU16 = isAscii ? (size_t)grps[1] : utf8ByteOffToUtf16(sv, (size_t)grps[1]);
-      if (fastLI)
-        re->lastIndex = (u32)endU16;
-      else
-        rt->setProp(roots[0], liPid, fromNum((double)endU16), nullptr, true);
-    }
-  } else if (useLast) {
-    if (fastLI)
-      re->lastIndex = 0;
-    else
-      rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
-  }
-  rt->gcTop = gf.prev;
-  return ok ? JS_TRUE : JS_FALSE;
-}
-static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th);
-  if (!re)
-    rt->throwTypeError("Method RegExp.prototype.exec called on incompatible receiver");
-  bool useLast = re->global || re->sticky;
-  if ((!useLast || isSimpleReObj(rt, th)) && n > 0 && isTag(a[0], TAG_STR)) {
-    JSString* jsStr = asPtr<JSString>(a[0]);
-    std::string_view sv = strView(jsStr);
-    bool isAscii = (jsStr->flags & STR_ASCII) != 0;
-    size_t from = 0;
-    if (useLast) {
-      size_t li = re->lastIndex;
-      size_t sU16Len = isAscii ? sv.size() : utf16LenOfUtf8(sv);
-      if (li > sU16Len) {
-        re->lastIndex = 0;
-        return JS_NULL;
-      }
-      from = isAscii ? li : utf16ToUtf8ByteOff(sv, li);
-    }
-    ReEngine& eng = ensureReCompiled(*re);
-    u32 ngrps = eng.ngroups + 1;
-    if (__builtin_expect(ngrps <= ReEngine::GrpSave::kInline, 1)) {
-      int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-      if (!eng.searchInto(sv, from, re->sticky, stackGrps, ngrps, rt->verifyIr)) {
-        if (useLast)
-          re->lastIndex = 0;
-        return JS_NULL;
-      }
-      recordLegacyReMatchRaw(rt, a[0], sv, stackGrps, ngrps);
-      if (useLast)
-        re->lastIndex = (u32)(isAscii ? (size_t)stackGrps[1] : utf8ByteOffToUtf16(sv, (size_t)stackGrps[1]));
-      if (!re->hasIndices && eng.uniqueGroupNames.empty())
-        return makeMatchArrayRaw(rt, *re, a[0], isAscii, sv, stackGrps, ngrps);
-      JSVal roots[2] = {th, a[0]};
-      GcFrame gf{rt->gcTop, roots, 2};
-      rt->gcTop = &gf;
-      JSVal res = makeMatchArrayRaw(rt, *re, roots[1], isAscii, sv, stackGrps, ngrps);
-      rt->gcTop = gf.prev;
-      return res;
-    }
-    std::vector<int32_t> heapGrps(ngrps * 2, -1);
-    if (!eng.searchInto(sv, from, re->sticky, heapGrps.data(), ngrps, rt->verifyIr)) {
-      if (useLast)
-        re->lastIndex = 0;
-      return JS_NULL;
-    }
-    recordLegacyReMatchRaw(rt, a[0], sv, heapGrps.data(), ngrps);
-    if (useLast)
-      re->lastIndex = (u32)(isAscii ? (size_t)heapGrps[1] : utf8ByteOffToUtf16(sv, (size_t)heapGrps[1]));
-    JSVal roots[2] = {th, a[0]};
-    GcFrame gf{rt->gcTop, roots, 2};
-    rt->gcTop = &gf;
-    JSVal res = makeMatchArrayRaw(rt, *re, roots[1], isAscii, sv, heapGrps.data(), ngrps);
-    rt->gcTop = gf.prev;
-    return res;
-  }
-  JSVal strV = (n > 0 && isTag(a[0], TAG_STR)) ? a[0] : fromPtr(TAG_STR, rt->newString(n > 0 ? rt->toString(a[0]) : "undefined"));
-  JSVal roots[2] = {th, strV};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  JSString* jsStr = asPtr<JSString>(roots[1]);
-  std::string_view sv = strView(jsStr);
-  bool isAscii = (jsStr->flags & STR_ASCII) != 0;
-  bool fastLI = useLast && isSimpleReObj(rt, roots[0]);
-  size_t from = 0;
-  u32 liPid = 0;
-  if (useLast) {
-    uint64_t lastIdx = 0;
-    if (fastLI) {
-      lastIdx = re->lastIndex;
-    } else {
-      liPid = rt->propLastIndex;
-      double liD = rt->toNumberVal(rt->getProp(roots[0], liPid));
-      lastIdx = (std::isnan(liD) || liD <= 0.0) ? 0ULL : (liD >= 9007199254740991.0 ? 9007199254740991ULL : (uint64_t)std::trunc(liD));
-    }
-    size_t sU16Len = isAscii ? sv.size() : utf16LenOfUtf8(sv);
-    if (lastIdx > sU16Len) {
-      if (fastLI)
-        re->lastIndex = 0;
-      else
-        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
-      rt->gcTop = gf.prev;
-      return JS_NULL;
-    }
-    from = isAscii ? (size_t)lastIdx : utf16ToUtf8ByteOff(sv, (size_t)lastIdx);
-  }
-  ReEngine& eng = ensureReCompiled(*re);
-  u32 ngrps = eng.ngroups + 1;
-  int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-  std::vector<int32_t> heapGrps;
-  int32_t* grps = stackGrps;
-  if (ngrps > ReEngine::GrpSave::kInline) {
-    heapGrps.resize(ngrps * 2, -1);
-    grps = heapGrps.data();
-  }
-  if (!eng.searchInto(sv, from, re->sticky, grps, ngrps, rt->verifyIr)) {
-    if (useLast) {
-      if (fastLI)
-        re->lastIndex = 0;
-      else
-        rt->setProp(roots[0], liPid, fromNum(0.0), nullptr, true);
-    }
-    rt->gcTop = gf.prev;
-    return JS_NULL;
-  }
-  recordLegacyReMatchRaw(rt, roots[1], sv, grps, ngrps);
-  if (useLast) {
-    size_t endU16 = isAscii ? (size_t)grps[1] : utf8ByteOffToUtf16(sv, (size_t)grps[1]);
-    if (fastLI)
-      re->lastIndex = (u32)endU16;
-    else
-      rt->setProp(roots[0], liPid, fromNum((double)endU16), nullptr, true);
-  }
-  JSVal res = makeMatchArrayRaw(rt, *re, roots[1], isAscii, sv, grps, ngrps);
+  roots[1] = toStrVal(rt, roots[1]);
+  JSVal res;
+  if (asNativeVal<JSRegExp, NK_REGEXP>(roots[0]) && isSimpleReObj(rt, roots[0]) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn))
+    res = reBuiltinExec(rt, roots, JS_FALSE, [](const JSRegExp&, ReRun&) { return JS_TRUE; });
+  else
+    res = reExec(rt, roots[0], roots[1]) != JS_NULL ? JS_TRUE : JS_FALSE;
   rt->gcTop = gf.prev;
   return res;
 }
@@ -22658,27 +20320,21 @@ static JSVal natReExec(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 template <int Which>
 static JSVal natReLegacyProp(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  std::string_view inp = isTag(rt->lastReInputVal, TAG_STR) ? strView(asPtr<JSString>(rt->lastReInputVal)) : std::string_view(rt->lastReInput);
+  if (!isTag(rt->lastReInputVal, TAG_STR))
+    return fromPtr(TAG_STR, rt->newString(""));
   if constexpr (Which == 0)
-    return isTag(rt->lastReInputVal, TAG_STR) ? rt->lastReInputVal : fromPtr(TAG_STR, rt->newString(inp));
+    return rt->lastReInputVal;
+  const std::string_view inp = rt->lastReUnits ? rt->matchText(asPtr<JSString>(rt->lastReInputVal), true).text : strView(asPtr<JSString>(rt->lastReInputVal));
+  size_t from = 0, to = 0;
   if constexpr (Which == 1)
-    return fromPtr(TAG_STR, rt->newString(rt->lastReEnd <= inp.size() ? inp.substr(rt->lastReStart, rt->lastReEnd - rt->lastReStart) : std::string_view()));
-  if constexpr (Which == 3)
-    return fromPtr(TAG_STR, rt->newString(rt->lastReStart <= inp.size() ? inp.substr(0, rt->lastReStart) : std::string_view()));
-  if constexpr (Which == 4)
-    return fromPtr(TAG_STR, rt->newString(rt->lastReEnd <= inp.size() ? inp.substr(rt->lastReEnd) : std::string_view()));
-  u32 nCaps = rt->lastReNCaps;
-  auto sliceCap = [&](u32 ci) -> JSVal {
-    if (ci >= nCaps)
-      return fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
-    int32_t gs = rt->lastReGrps[ci * 2], ge = rt->lastReGrps[ci * 2 + 1];
-    if (gs < 0 || ge < gs || (size_t)ge > inp.size())
-      return fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
-    return fromPtr(TAG_STR, rt->newString(std::string_view(inp.data() + gs, (size_t)(ge - gs))));
-  };
-  if constexpr (Which == 2)
-    return nCaps ? sliceCap(nCaps - 1) : fromPtr(TAG_STR, rt->emptyStr ? rt->emptyStr : rt->newString(""));
-  return sliceCap((u32)(Which - 5));
+    from = rt->lastReStart, to = rt->lastReEnd;
+  else if constexpr (Which == 3)
+    to = rt->lastReStart;
+  else if constexpr (Which == 4)
+    from = rt->lastReEnd, to = inp.size();
+  else if (const u32 i = Which == 2 ? rt->lastReNCaps - 1 : (u32)(Which - 5); i < rt->lastReNCaps && rt->lastReGrps[i * 2] >= 0)
+    from = (size_t)rt->lastReGrps[i * 2], to = (size_t)rt->lastReGrps[i * 2 + 1];
+  return fromPtr(TAG_STR, rt->newString(std::string(inp.substr(from, to - from))));
 }
 static JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_OBJ))
@@ -22716,9 +20372,9 @@ static JSVal natReGetLastIndex(JSRuntime*, JSVal th, const JSVal*, u32) {
   auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th);
   return fromNum(re ? (double)re->lastIndex : 0.0);
 }
-static JSVal natReSetLastIndex(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
+static JSVal natReSetLastIndex(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th); re && n > 0)
-    re->lastIndex = (u32)std::max<int64_t>(0, (int64_t)toNumber(a[0]));
+    re->lastIndex = (u32)std::min(toLengthNum(rt, a[0]), 4294967295.0);
   return JS_UNDEF;
 }
 template <bool JSRegExp::* F>
@@ -22740,986 +20396,711 @@ static JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
-static JSVal natStrSplitReFast(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0]);
-  if (!re || !isSimpleReObj(rt, a[0]))
-    return JS_TDZ;
-  if (!isDefaultReProtoFn(rt, rt->propSymSplit, natReSymSplit, rt->reSplitFn) ||
-      !isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn))
-    return JS_TDZ;
-  u32 lim = (n > 1 && a[1] != JS_UNDEF) ? (u32)toInt32(a[1]) : UINT32_MAX;
-  JSArray* out = rt->newArray(0);
-  if (lim == 0)
-    return fromPtr(TAG_ARR, out);
-  JSVal roots[3] = {fromPtr(TAG_ARR, out), th, a[0]};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  JSString* jsStr = asPtr<JSString>(roots[1]);
-  std::string_view sv = strView(jsStr);
-  bool isAscii = (jsStr->flags & STR_ASCII) != 0;
-  ReEngine& eng = ensureReCompiled(*re);
-  u32 ngrps = eng.ngroups + 1;
-  int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-  std::vector<int32_t> heapGrps;
-  int32_t* grps = stackGrps;
-  if (ngrps > ReEngine::GrpSave::kInline) {
-    heapGrps.resize(ngrps * 2, -1);
-    grps = heapGrps.data();
+// An expression whose methods and flags nobody has changed
+static bool isPlainRe(JSRuntime* rt, JSVal v) {
+  return isSimpleReObj(rt, v) && asNativeVal<JSRegExp, NK_REGEXP>(v) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn);
+}
+static void checkReMethod(JSRuntime* rt, JSVal fn) {
+  if (!JSRuntime::isCallableTarget(fn))
+    rt->throwTypeError(rt->toString(fn) + " is not a function");
+}
+// The method of an argument that takes over a method of String, or JS_UNDEF
+static JSVal stringDelegate(JSRuntime* rt, const JSVal* a, u32 n, u32 sym) {
+  if (n == 0 || !isObjectLike(a[0]))
+    return JS_UNDEF;
+  JSVal fn = rt->getProp(a[0], sym);
+  if (isNullish(fn))
+    return JS_UNDEF;
+  checkReMethod(rt, fn);
+  return fn;
+}
+static JSVal stringToRe(JSRuntime* rt, const JSVal* a, u32 n, const char* flags) {
+  return makeRegExpObj(rt, n > 0 && a[0] != JS_UNDEF ? rt->toString(a[0]) : std::string(), flags);
+}
+struct ReFlagBits {
+  bool global = false, uni = false, sticky = false;
+};
+static ReFlagBits reFlagBits(JSRuntime* rt, JSVal rx) {
+  const std::string f = rt->toString(rt->getProp(rx, rt->internProp("flags")));
+  return {f.find('g') != f.npos, f.find_first_of("uv") != f.npos, f.find('y') != f.npos};
+}
+// A match without characters does not end a search for all: the next begins one character later
+static void stepReLastIndex(JSRuntime* rt, JSVal rx, JSVal strV, bool uni) {
+  const double li = toLengthNum(rt, rt->getProp(rx, rt->propLastIndex));
+  double next = li + 1;
+  if (JSString* s = asPtr<JSString>(strV); uni && (strView(s), !(s->flags & STR_ASCII))) {
+    JSRuntime::MatchText& t = rt->matchText(s, false);
+    if (li + 1 < (double)t.units() && t.byteOf((size_t)li + 1).low)
+      next++;
   }
-  auto pushSv = [&](const char* p, size_t l) {
-    if (out->len >= lim)
-      return;
-    JSVal svVal = fromPtr(TAG_STR, rt->newStringRaw(p, (u32)l, false, isAscii));
-    rt->arrAppend(out, svVal);
-  };
-  if (sv.empty()) {
-    if (!eng.searchInto(sv, 0, re->sticky, grps, ngrps, rt->verifyIr))
-      pushSv("", 0);
-  } else {
-    size_t p = 0, q = 0;
-    while (q < sv.size() && out->len < lim) {
-      if (!eng.searchInto(sv, q, re->sticky, grps, ngrps, rt->verifyIr) || (size_t)grps[0] >= sv.size())
-        break;
-      size_t ms = (size_t)grps[0], e = (size_t)grps[1];
-      if (e == p) {
-        q = ms + 1;
-        continue;
+  rt->setProp(rx, rt->propLastIndex, fromNum(next), nullptr, true);
+}
+
+static JSVal natReSymMatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isObjectLike(th))
+    rt->throwTypeError("RegExp.prototype.@@match called on non-object");
+  JSVal roots[4] = {th, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  JSVal res = JS_NULL;
+  if (isPlainRe(rt, roots[0])) {
+    JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
+    if (!re->global) {
+      res = natReExec(rt, roots[0], &roots[1], 1);
+    } else {
+      ReRun run(rt, *re, roots[1]);
+      for (size_t pos = 0; pos <= run.s.size() && run.find(pos, re->sticky);) {
+        if (roots[2] == JS_UNDEF)
+          roots[2] = fromPtr(TAG_ARR, rt->newArray(0));
+        rt->arrAppend(asPtr<JSArray>(roots[2]), run.group(0));
+        recordLegacyReMatch(run);
+        pos = run.grps[1] > run.grps[0] ? (size_t)run.grps[1] : run.step((size_t)run.grps[1]);
       }
-      pushSv(sv.data() + p, ms - p);
-      if (out->len >= lim)
-        break;
-      p = e;
-      for (u32 gi = 1; gi < ngrps && out->len < lim; gi++) {
-        int gs = grps[gi * 2], ge = grps[gi * 2 + 1];
-        if (gs >= 0)
-          pushSv(sv.data() + gs, (size_t)(ge - gs));
-        else {
-          rt->arrEnsure(out, out->len + 1);
-          out->data[out->len++] = JS_UNDEF;
-        }
-      }
-      q = p;
+      re->lastIndex = 0;
+      res = roots[2] == JS_UNDEF ? JS_NULL : roots[2];
     }
-    if (out->len < lim)
-      pushSv(sv.data() + p, sv.size() - p);
+  } else if (const ReFlagBits fl = reFlagBits(rt, roots[0]); !fl.global) {
+    res = reExec(rt, roots[0], roots[1]);
+  } else {
+    rt->setProp(roots[0], rt->propLastIndex, fromNum(0.0), nullptr, true);
+    while ((roots[3] = reExec(rt, roots[0], roots[1])) != JS_NULL) {
+      roots[3] = toStrVal(rt, rt->getElem(roots[3], fromNum(0.0)));
+      if (roots[2] == JS_UNDEF)
+        roots[2] = fromPtr(TAG_ARR, rt->newArray(0));
+      rt->arrAppend(asPtr<JSArray>(roots[2]), roots[3]);
+      if (asPtr<JSString>(roots[3])->len == 0)
+        stepReLastIndex(rt, roots[0], roots[1], fl.uni);
+    }
+    res = roots[2] == JS_UNDEF ? JS_NULL : roots[2];
   }
   rt->gcTop = gf.prev;
-  return roots[0];
+  return res;
 }
 static JSVal natStrMatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n > 0 && isTag(th, TAG_STR) && !isNullish(a[0]) && isObjectLike(a[0])) {
-    if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0]); re && isSimpleReObj(rt, a[0])) {
-      if (isDefaultReProtoFn(rt, rt->propSymMatch, natReSymMatch, rt->reMatchFn) &&
-          isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn)) {
-        JSString* jsStr = asPtr<JSString>(th);
-        std::string_view sv = strView(jsStr);
-        bool isAscii = (jsStr->flags & STR_ASCII) != 0;
-        ReEngine& eng = ensureReCompiled(*re);
-        u32 ngrps = eng.ngroups + 1;
-        int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-        std::vector<int32_t> heapGrps;
-        int32_t* grps = stackGrps;
-        if (ngrps > ReEngine::GrpSave::kInline) {
-          heapGrps.resize(ngrps * 2, -1);
-          grps = heapGrps.data();
-        }
-        if (!re->global) {
-          size_t from = re->sticky ? (isAscii ? (size_t)re->lastIndex : utf16ToUtf8ByteOff(sv, re->lastIndex)) : 0;
-          if (from > sv.size()) {
-            if (re->sticky)
-              re->lastIndex = 0;
-            return JS_NULL;
-          }
-          if (!eng.searchInto(sv, from, re->sticky, grps, ngrps, rt->verifyIr)) {
-            if (re->sticky)
-              re->lastIndex = 0;
-            return JS_NULL;
-          }
-          recordLegacyReMatchRaw(rt, th, sv, grps, ngrps);
-          if (re->sticky)
-            re->lastIndex = (u32)(isAscii ? (size_t)grps[1] : utf8ByteOffToUtf16(sv, (size_t)grps[1]));
-          JSVal roots[2] = {th, a[0]};
-          GcFrame gf{rt->gcTop, roots, 2};
-          rt->gcTop = &gf;
-          JSVal res = makeMatchArrayRaw(rt, *re, roots[0], isAscii, sv, grps, ngrps);
-          rt->gcTop = gf.prev;
-          return res;
-        }
-        if (!eng.searchInto(sv, 0, re->sticky, grps, ngrps, rt->verifyIr)) {
-          re->lastIndex = 0;
-          return JS_NULL;
-        }
-        JSArray* out = rt->newArray(0);
-        JSVal roots[3] = {fromPtr(TAG_ARR, out), th, a[0]};
-        GcFrame gf{rt->gcTop, roots, 3};
-        rt->gcTop = &gf;
-        size_t pos = 0;
-        for (;;) {
-          JSVal mv = fromPtr(TAG_STR, rt->newStringRaw(sv.data() + grps[0], (u32)(grps[1] - grps[0]), false, isAscii));
-          rt->arrAppend(out, mv);
-          pos = (size_t)grps[1] > pos ? (size_t)grps[1] : pos + 1;
-          if (pos > sv.size() || !eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr))
-            break;
-        }
-        re->lastIndex = 0;
-        rt->gcTop = gf.prev;
-        return roots[0];
-      }
-    }
-  }
-  if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    JSVal fn = rt->getProp(a[0], rt->propSymMatch);
-    if (!isNullish(fn)) {
-      if (!isTag(fn, TAG_FUNC))
-        rt->throwTypeError("Symbol.match is not a function");
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymMatch)
-        return rt->call(fn, a[0], &th, 1);
-    }
-  }
-  std::string s = rt->toString(th);
-  JSRegExp tmp;
-  JSRegExp* re = (n > 0) ? asNativeVal<JSRegExp, NK_REGEXP>(a[0]) : nullptr;
-  if (re) {
-    JSVal execFn = rt->getProp(a[0], rt->internProp("exec"));
-    if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec && !re->global) {
-      JSVal strV = fromPtr(TAG_STR, rt->newString(s));
-      return rt->call(execFn, a[0], &strV, 1);
-    }
-  }
-  if (!re) {
-    tmp.pattern = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-    re = &tmp;
-  }
-  if (!re->global) {
-    size_t from = re->sticky ? re->lastIndex : 0;
-    if (from > s.size()) {
-      if (re->sticky)
-        re->lastIndex = 0;
-      return JS_NULL;
-    }
-    ReMatch m = runRegExp(*re, s, from);
-    if (m.ok)
-      recordLegacyReMatch(rt, s, m);
-    if (re->sticky)
-      re->lastIndex = m.ok ? (u32)m.end : 0;
-    if (!m.ok)
-      return JS_NULL;
-    return makeMatchArray(rt, *re, s, m);
-  }
-  JSArray* out = rt->newArray(0);
-  JSVal roots[2] = {fromPtr(TAG_ARR, out), n > 0 ? a[0] : JS_UNDEF};
+    rt->throwTypeError("String.prototype.match called on null or undefined");
+  if (n > 0 && isTag(th, TAG_STR) && isPlainRe(rt, a[0]) && isDefaultReProtoFn(rt, rt->propSymMatch, natReSymMatch, rt->reMatchFn))
+    return natReSymMatch(rt, a[0], &th, 1);
+  if (JSVal fn = stringDelegate(rt, a, n, rt->propSymMatch); fn != JS_UNDEF)
+    return rt->call(fn, a[0], &th, 1);
+  JSVal roots[2] = {toStrVal(rt, th), JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  size_t pos = 0;
-  while (pos <= s.size()) {
-    ReMatch m = runRegExp(*re, s, pos);
-    if (!m.ok)
-      break;
-    JSVal mv = fromPtr(TAG_STR, rt->newString(s.substr(m.start, m.end - m.start)));
-    rt->arrAppend(out, mv);
-    pos = m.end > pos ? m.end : pos + 1;
-  }
-  re->lastIndex = 0;
+  roots[1] = stringToRe(rt, a, n, "");
+  JSVal res = rt->call(rt->getProp(roots[1], rt->propSymMatch), roots[1], &roots[0], 1);
   rt->gcTop = gf.prev;
-  return out->len ? roots[0] : JS_NULL;
+  return res;
 }
 
+// next() of the iterator of matchAll; upvalues: expression (undefined at the end), string
 static JSVal natMatchAllNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[2]->val == JS_TRUE)
+  JSVal roots[4] = {fromPtr(TAG_FUNC, cl), cl->upvals[0]->val, cl->upvals[1]->val, JS_UNDEF};
+  if (roots[1] == JS_UNDEF)
     return rt->makeIterResult(JS_UNDEF, true);
-  JSVal strV = cl->upvals[0]->val;
-  JSVal reV = cl->upvals[1]->val;
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(reV);
-  std::string s = rt->toString(strV);
-  if (!re || re->lastIndex > s.size()) {
-    cl->upvals[2]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  size_t from = re->lastIndex;
-  ReMatch m = runRegExp(*re, s, from);
-  if (!m.ok) {
-    cl->upvals[2]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  if (m.end == m.start) {
-    if (m.end < s.size())
-      re->lastIndex = (u32)(m.end + 1);
-    else {
-      re->lastIndex = (u32)(s.size() + 1);
-      cl->upvals[2]->val = JS_TRUE;
-    }
-  } else {
-    re->lastIndex = (u32)m.end;
-  }
-  return rt->makeIterResult(makeMatchArray(rt, *re, s, m), false);
-}
-
-static JSVal natStrMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n > 0 && !isNullish(a[0])) {
-    if (isRegExpArg(rt, a[0])) {
-      JSVal flV = rt->getProp(a[0], rt->internProp("flags"));
-      if (isNullish(flV))
-        rt->throwTypeError("RegExp flags property is null or undefined");
-      if (rt->toString(flV).find('g') == std::string::npos)
-        rt->throwTypeError("String.prototype.matchAll called with a non-global RegExp argument");
-    }
-    JSVal fn = rt->getProp(a[0], rt->propSymMatchAll);
-    if (!isNullish(fn)) {
-      if (!isTag(fn, TAG_FUNC))
-        rt->throwTypeError("Symbol.matchAll is not a function");
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymMatchAll)
-        return rt->call(fn, a[0], &th, 1);
-    } else if (isTag(rt->getObjProp(rt->reProto, rt->propSymMatchAll), TAG_FUNC) == false) {
-      rt->throwTypeError("RegExp.prototype[Symbol.matchAll] is not a function");
-    }
-  }
-  JSVal strV = fromPtr(TAG_STR, rt->newString(rt->toString(th)));
-  JSVal reClone = JS_UNDEF;
-  if (n > 0 && asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    auto* src = asNativeVal<JSRegExp, NK_REGEXP>(a[0]);
-    if (!src->global)
-      rt->throwTypeError("String.prototype.matchAll called with a non-global RegExp argument");
-    reClone = makeRegExpObj(rt, src->patStr(), src->flagsStr());
-    asNativeVal<JSRegExp, NK_REGEXP>(reClone)->lastIndex = src->lastIndex;
-  } else {
-    std::string pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-    reClone = makeRegExpObj(rt, std::move(pat), "g");
-  }
-  JSVal roots[2] = {strV, reClone};
-  GcFrame gf{rt->gcTop, roots, 2};
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSObject* it = rt->newObject(0, rt->iterProto);
-  JSVal iv = fromPtr(TAG_OBJ, it);
-  JSVal r2[3] = {strV, reClone, iv};
-  GcFrame gf2{rt->gcTop, r2, 3};
-  rt->gcTop = &gf2;
-  JSClosure* nxt = rt->newClosure(nullptr, natMatchAllNext, 3);
-  nxt->upvals[0] = rt->newUpval(strV);
-  nxt->upvals[1] = rt->newUpval(reClone);
-  nxt->upvals[2] = rt->newUpval(JS_FALSE);
-  rt->setObjProp(it, rt->propNext, fromPtr(TAG_FUNC, nxt));
+  const bool global = cl->upvals[2]->val == JS_TRUE, uni = cl->upvals[3]->val == JS_TRUE;
+  roots[3] = reExec(rt, roots[1], roots[2]);
+  if (roots[3] == JS_NULL || !global)
+    cl->upvals[0]->val = JS_UNDEF;
+  else if (rt->toString(rt->getElem(roots[3], fromNum(0.0))).empty())
+    stepReLastIndex(rt, roots[1], roots[2], uni);
+  JSVal res = roots[3] == JS_NULL ? rt->makeIterResult(JS_UNDEF, true) : rt->makeIterResult(roots[3], false);
   rt->gcTop = gf.prev;
-  return iv;
+  return res;
 }
-
-static void expandReplInto(std::string& out, std::string_view repl, std::string_view src, const int32_t* grps,
-                           u32 ngrps, const ReEngine* eng = nullptr) {
-  size_t mStart = (size_t)grps[0], mEnd = (size_t)grps[1];
-  for (size_t i = 0; i < repl.size(); i++) {
-    if (repl[i] == '$' && i + 1 < repl.size()) {
-      char c = repl[i + 1];
-      if (c == '$') {
-        out.push_back('$');
-        i++;
-      } else if (c == '&') {
-        out.append(src.data() + mStart, mEnd - mStart);
-        i++;
-      } else if (c == '`') {
-        out.append(src.data(), mStart);
-        i++;
-      } else if (c == '\'') {
-        out.append(src.data() + mEnd, src.size() - mEnd);
-        i++;
-      } else if (c == '<' && eng && !eng->groupNameMap.empty()) {
-        size_t close = repl.find('>', i + 2);
-        if (close != std::string_view::npos) {
-          std::string nm(repl.substr(i + 2, close - (i + 2)));
-          int idx = findMatchedGroupIdx(*eng, nm, grps, ngrps);
-          if (idx >= 0) {
-            int gs = grps[(size_t)idx * 2], ge = grps[(size_t)idx * 2 + 1];
-            out.append(src.data() + gs, (size_t)(ge - gs));
-          }
-          i = close;
-        } else {
-          out.push_back('$');
-        }
-      } else if (c >= '1' && c <= '9') {
-        u32 gi = (u32)(c - '0');
-        if (i + 2 < repl.size() && repl[i + 2] >= '0' && repl[i + 2] <= '9') {
-          u32 gi2 = gi * 10 + (u32)(repl[i + 2] - '0');
-          if (gi2 < ngrps) {
-            gi = gi2;
-            i++;
-          }
-        }
-        if (gi < ngrps && grps[gi * 2] >= 0) {
-          int gs = grps[gi * 2], ge = grps[gi * 2 + 1];
-          out.append(src.data() + gs, (size_t)(ge - gs));
-        }
-        i++;
-      } else
-        out.push_back('$');
-    } else
-      out.push_back(repl[i]);
+// A new expression from one with other flags, by the constructor that the old one names
+static JSVal reSpeciesNew(JSRuntime* rt, JSVal rx, JSVal flags) {
+  JSVal ctor = rt->getProp(rx, rt->propConstructor), species = JS_UNDEF;
+  if (ctor != JS_UNDEF) {
+    if (!isObjectLike(ctor))
+      rt->throwTypeError("The .constructor property is not an object");
+    species = rt->getProp(ctor, rt->propSymSpecies);
   }
-}
-
-static std::string expandRepl(std::string_view repl, std::string_view src, const ReMatch& m, const ReEngine* eng = nullptr) {
-  std::string out;
-  u32 ngrps = (u32)m.groups.size();
-  int32_t stackBuf[ReEngine::GrpSave::kInline * 2] = {};
-  std::vector<int32_t> heapBuf;
-  int32_t* buf = stackBuf;
-  if (ngrps > ReEngine::GrpSave::kInline) {
-    heapBuf.resize(ngrps * 2);
-    buf = heapBuf.data();
-  }
-  for (u32 i = 0; i < ngrps; i++) {
-    buf[i * 2] = m.groups[i].first;
-    buf[i * 2 + 1] = m.groups[i].second;
-  }
-  expandReplInto(out, repl, src, buf, ngrps, eng);
-  return out;
-}
-
-static JSVal natStrSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    JSVal fn = rt->getProp(a[0], rt->propSymSearch);
-    if (!isNullish(fn)) {
-      if (!isTag(fn, TAG_FUNC))
-        rt->throwTypeError("Symbol.search is not a function");
-      if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymSearch)
-        return rt->call(fn, a[0], &th, 1);
-    }
-  }
-  std::string s = rt->toString(th);
-  JSRegExp tmp;
-  JSRegExp* re = (n > 0) ? asNativeVal<JSRegExp, NK_REGEXP>(a[0]) : nullptr;
-  if (re) {
-    JSVal execFn = rt->getProp(a[0], rt->internProp("exec"));
-    if (isTag(execFn, TAG_FUNC) && asPtr<JSClosure>(execFn)->native != natReExec) {
-      u32 pidLI = rt->internProp("lastIndex");
-      JSVal prevLI = rt->getProp(a[0], pidLI);
-      if (rt->evalBin(B_SEQ, prevLI, fromNum(0.0)) != JS_TRUE)
-        rt->setProp(a[0], pidLI, fromNum(0.0), nullptr, true);
-      JSVal strV = fromPtr(TAG_STR, rt->newString(s));
-      JSVal res = rt->call(execFn, a[0], &strV, 1);
-      if (rt->evalBin(B_SEQ, rt->getProp(a[0], pidLI), prevLI) != JS_TRUE)
-        rt->setProp(a[0], pidLI, prevLI, nullptr, true);
-      if (res == JS_NULL)
-        return fromNum(-1.0);
-      return rt->getProp(res, rt->internProp("index"));
-    }
-  }
-  if (!re) {
-    tmp.pattern = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-    re = &tmp;
-  }
-  ReMatch m = runRegExp(*re, s, 0);
-  if (m.ok)
-    recordLegacyReMatch(rt, s, m);
-  return fromNum(m.ok ? (double)utf8ByteOffToUtf16(s, m.start) : -1.0);
-}
-static JSVal natReSymMatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal s = n > 0 ? a[0] : JS_UNDEF;
-  return natStrMatch(rt, s, &th, 1);
+  JSVal roots[3] = {rx, flags, isNullish(species) ? fromPtr(TAG_FUNC, rt->reCtor) : species};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  JSVal res = rt->construct(roots[2], roots, 2);
+  rt->gcTop = gf.prev;
+  return res;
 }
 static JSVal natReSymMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal s = n > 0 ? a[0] : JS_UNDEF;
-  return natStrMatchAll(rt, s, &th, 1);
+  if (!isObjectLike(th))
+    rt->throwTypeError("RegExp.prototype.@@matchAll called on non-object");
+  JSVal roots[5] = {th, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  roots[2] = toStrVal(rt, rt->getProp(roots[0], rt->internProp("flags")));
+  const std::string_view fl = strView(asPtr<JSString>(roots[2]));
+  const bool global = fl.find('g') != fl.npos, uni = fl.find_first_of("uv") != fl.npos;
+  roots[2] = reSpeciesNew(rt, roots[0], roots[2]);
+  rt->setProp(roots[2], rt->propLastIndex, fromNum(toLengthNum(rt, rt->getProp(roots[0], rt->propLastIndex))), nullptr, true);
+  roots[3] = fromPtr(TAG_OBJ, rt->newObject(0, rt->iterProto));
+  JSClosure* nxt = rt->newClosure(nullptr, natMatchAllNext, 4);
+  roots[4] = fromPtr(TAG_FUNC, nxt);
+  const JSVal up[4] = {roots[2], roots[1], global ? JS_TRUE : JS_FALSE, uni ? JS_TRUE : JS_FALSE};
+  for (u32 i = 0; i < 4; i++)
+    nxt->upvals[i] = rt->newUpval(up[i]);
+  rt->setObjProp(asPtr<JSObject>(roots[3]), rt->propNext, roots[4]);
+  rt->gcTop = gf.prev;
+  return roots[3];
 }
+static JSVal natStrMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isNullish(th))
+    rt->throwTypeError("String.prototype.matchAll called on null or undefined");
+  if (n > 0 && isRegExpArg(rt, a[0])) {
+    JSVal flV = rt->getProp(a[0], rt->internProp("flags"));
+    if (isNullish(flV))
+      rt->throwTypeError("RegExp flags property is null or undefined");
+    if (rt->toString(flV).find('g') == std::string::npos)
+      rt->throwTypeError("String.prototype.matchAll called with a non-global RegExp argument");
+  }
+  if (JSVal fn = stringDelegate(rt, a, n, rt->propSymMatchAll); fn != JS_UNDEF)
+    return rt->call(fn, a[0], &th, 1);
+  JSVal roots[2] = {toStrVal(rt, th), JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  roots[1] = stringToRe(rt, a, n, "g");
+  JSVal fn = rt->getProp(roots[1], rt->propSymMatchAll);
+  checkReMethod(rt, fn);
+  JSVal res = rt->call(fn, roots[1], &roots[0], 1);
+  rt->gcTop = gf.prev;
+  return res;
+}
+
 static JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal s = n > 0 ? a[0] : JS_UNDEF;
-  return natStrSearch(rt, s, &th, 1);
-}
-static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal sVal = n > 0 ? a[0] : JS_UNDEF;
-  JSVal limVal = n > 1 ? a[1] : JS_UNDEF;
-  JSVal customExec = JS_UNDEF;
-  bool customRx = !asNativeVal<JSRegExp, NK_REGEXP>(th) || hasCustomReExec(rt, th, customExec);
-  if (customRx && isObjectLike(th)) {
-    // ES2015 §21.2.5.11 RegExp.prototype[@@split] with custom exec / species
-    std::string S = rt->toString(sVal);
-    u32 lim = (limVal == JS_UNDEF) ? UINT32_MAX : (u32)toInt32(limVal);
-    JSVal arrV = fromPtr(TAG_ARR, rt->newArray(0));
-    if (lim == 0)
-      return arrV;
-
-    // Resolve splitter via Symbol.species if present, otherwise use th directly when custom exec
-    JSVal splitter = th;
-    JSVal ctor = rt->getProp(th, rt->propConstructor);
-    if (isObjectLike(ctor)) {
-      JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
-      if (!isNullish(sp) && isTag(sp, TAG_FUNC)) {
-        std::string flags = rt->toString(rt->getProp(th, rt->internProp("flags")));
-        if (flags.find('y') == std::string::npos)
-          flags.push_back('y');
-        JSVal ca[2] = {th, fromPtr(TAG_STR, rt->newString(flags))};
-        splitter = rt->construct(sp, ca, 2);
-      }
+  if (!isObjectLike(th))
+    rt->throwTypeError("RegExp.prototype.@@search called on non-object");
+  JSVal roots[4] = {th, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  JSVal res = fromNum(-1.0);
+  if (isPlainRe(rt, roots[0])) {
+    JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
+    ReRun run(rt, *re, roots[1]);
+    if (run.find(0, re->sticky)) {
+      recordLegacyReMatch(run);
+      res = fromNum((double)run.unitOf((size_t)run.grps[0]));
     }
-
-    JSVal execFn = rt->getProp(splitter, rt->internProp("exec"));
-    if (!isTag(execFn, TAG_FUNC))
-      rt->throwTypeError("RegExp exec is not a function");
-
-    JSVal strObj = fromPtr(TAG_STR, rt->newString(S));
-    JSVal roots[4] = {arrV, splitter, execFn, strObj};
-    GcFrame gf{rt->gcTop, roots, 4};
-    rt->gcTop = &gf;
-    auto* arr = asPtr<JSArray>(arrV);
-    auto pushVal = [&](JSVal v) {
-      rt->arrAppend(arr, v);
+  } else {
+    auto setIfOther = [&](JSVal v) {
+      if (!sameValEq(rt, rt->getProp(roots[0], rt->propLastIndex), v))
+        rt->setProp(roots[0], rt->propLastIndex, v, nullptr, true);
     };
+    roots[2] = rt->getProp(roots[0], rt->propLastIndex);
+    setIfOther(fromNum(0.0));
+    roots[3] = reExec(rt, roots[0], roots[1]);
+    setIfOther(roots[2]);
+    if (roots[3] != JS_NULL)
+      res = rt->getProp(roots[3], rt->propIndex);
+  }
+  rt->gcTop = gf.prev;
+  return res;
+}
+static JSVal natStrSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isNullish(th))
+    rt->throwTypeError("String.prototype.search called on null or undefined");
+  if (JSVal fn = stringDelegate(rt, a, n, rt->propSymSearch); fn != JS_UNDEF)
+    return rt->call(fn, a[0], &th, 1);
+  JSVal roots[2] = {toStrVal(rt, th), JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  roots[1] = stringToRe(rt, a, n, "");
+  JSVal res = rt->call(rt->getProp(roots[1], rt->propSymSearch), roots[1], &roots[0], 1);
+  rt->gcTop = gf.prev;
+  return res;
+}
 
-    if (S.empty()) {
-      rt->setProp(splitter, rt->internProp("lastIndex"), fromNum(0.0), nullptr, true);
-      JSVal z = rt->call(execFn, splitter, &strObj, 1);
-      if (z == JS_NULL)
-        pushVal(strObj);
-      rt->gcTop = gf.prev;
-      return arrV;
-    }
-
-    u32 pidLI = rt->internProp("lastIndex");
-    size_t p = 0, q = 0, len = S.size();
-    bool sticky = isTruthy(rt->getProp(splitter, rt->internProp("sticky")));
-    while (q < len) {
-      rt->setProp(splitter, pidLI, fromNum((double)q), nullptr, true);
-      JSVal z = rt->call(execFn, splitter, &strObj, 1);
-      if (z == JS_NULL) {
-        if (!sticky)
-          break;
-        ++q;
-        continue;
-      }
-      size_t mIdx = q;
-      JSVal idxV = rt->getProp(z, rt->internProp("index"));
-      if (isNum(idxV) && asNum(idxV) >= 0.0)
-        mIdx = std::min(len, (size_t)asNum(idxV));
-      std::string m0 = rt->toString(rt->getElem(z, fromNum(0.0)));
-      size_t e = std::min(len, mIdx + m0.size());
-      JSVal liAfter = rt->getProp(splitter, pidLI);
-      if (isNum(liAfter) && asNum(liAfter) > (double)e)
-        e = std::min(len, (size_t)asNum(liAfter));
+static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isObjectLike(th))
+    rt->throwTypeError("RegExp.prototype.@@split called on non-object");
+  JSVal roots[6] = {th, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 6};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  const bool plain = isPlainRe(rt, roots[0]) && rt->getProp(roots[0], rt->propConstructor) == fromPtr(TAG_FUNC, rt->reCtor);
+  bool uni = false;
+  if (!plain) {
+    roots[3] = toStrVal(rt, rt->getProp(roots[0], rt->internProp("flags")));
+    const std::string_view fl = strView(asPtr<JSString>(roots[3]));
+    uni = fl.find_first_of("uv") != fl.npos;
+    if (fl.find('y') == fl.npos)
+      roots[3] = fromPtr(TAG_STR, rt->newString(std::string(fl) + 'y'));
+    roots[3] = reSpeciesNew(rt, roots[0], roots[3]);
+  }
+  const u32 lim = roots[2] == JS_UNDEF ? UINT32_MAX : (u32)vmToInt32(rt->toNumberVal(roots[2]));
+  JSArray* out = rt->newArray(0);
+  roots[4] = fromPtr(TAG_ARR, out);
+  auto push = [&](JSVal v) {
+    rt->arrAppend(out, v);
+    return out->len < lim;
+  };
+  if (lim == 0) {
+  } else if (plain && isPlainRe(rt, roots[0])) {
+    ReRun run(rt, *asNativeVal<JSRegExp, NK_REGEXP>(roots[0]), roots[1]);
+    const size_t size = run.s.size();
+    size_t p = 0;
+    bool more = true;
+    if (size == 0)
+      more = !run.find(0, true);
+    for (size_t q = 0; more && q < size && run.find(q, false) && (size_t)run.grps[0] < size;) {
+      const size_t at = (size_t)run.grps[0], e = (size_t)run.grps[1];
       if (e == p) {
-        ++q;
+        q = run.step(at);
         continue;
       }
-      pushVal(fromPtr(TAG_STR, rt->newString(S.substr(p, mIdx - p))));
-      if (arr->len >= lim) {
-        rt->gcTop = gf.prev;
-        return arrV;
+      more = push(run.sub((int32_t)p, (int32_t)at));
+      p = q = e;
+      for (u32 i = 1; more && i < run.ngrps; i++)
+        more = push(run.group(i));
+    }
+    if (more)
+      push(run.sub((int32_t)p, (int32_t)size));
+  } else {
+    const size_t size = strUnits(rt, roots[1]);
+    bool more = size > 0 || reExec(rt, roots[3], roots[1]) == JS_NULL;
+    size_t p = 0;
+    for (size_t q = 0; more && q < size;) {
+      rt->setProp(roots[3], rt->propLastIndex, fromNum((double)q), nullptr, true);
+      roots[5] = reExec(rt, roots[3], roots[1]);
+      size_t e = p;
+      if (roots[5] != JS_NULL)
+        e = (size_t)std::min(toLengthNum(rt, rt->getProp(roots[3], rt->propLastIndex)), (double)size);
+      if (e == p) {
+        q++;
+        if (uni && !(asPtr<JSString>(roots[1])->flags & STR_ASCII))
+          q += rt->matchText(asPtr<JSString>(roots[1]), false).byteOf(q).low;
+        continue;
       }
+      more = push(fromPtr(TAG_STR, rt->newString(strPart(rt, roots[1], p, q))));
       p = e;
-      size_t ncap = (size_t)std::max(0.0, toNumber(rt->getProp(z, rt->propLength)));
-      for (size_t ci = 1; ci < ncap && arr->len < lim; ++ci)
-        pushVal(rt->getElem(z, fromNum((double)ci)));
-      if (arr->len >= lim) {
-        rt->gcTop = gf.prev;
-        return arrV;
-      }
+      const double caps = toLengthNum(rt, rt->getProp(roots[5], rt->propLength));
+      for (double i = 1; more && i < caps; i++)
+        more = push(rt->getElem(roots[5], fromNum(i)));
       q = p;
     }
-    pushVal(fromPtr(TAG_STR, rt->newString(S.substr(p))));
-    rt->gcTop = gf.prev;
-    return arrV;
+    if (more)
+      push(fromPtr(TAG_STR, rt->newString(strPart(rt, roots[1], p, size))));
   }
-  JSVal ca[2] = {th, limVal};
-  return natStrSplit(rt, sVal, ca, n > 1 ? 2 : 1);
+  rt->gcTop = gf.prev;
+  return roots[4];
+}
+static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isNullish(th))
+    rt->throwTypeError("String.prototype.split called on null or undefined");
+  if (n > 0 && isPlainRe(rt, a[0]) && isDefaultReProtoFn(rt, rt->propSymSplit, natReSymSplit, rt->reSplitFn)) {
+    JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
+    return natReSymSplit(rt, a[0], ca, 2);
+  }
+  if (JSVal fn = stringDelegate(rt, a, n, rt->propSymSplit); fn != JS_UNDEF) {
+    JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
+    return rt->call(fn, a[0], ca, 2);
+  }
+  JSVal roots[4] = {th, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  roots[0] = toStrVal(rt, roots[0]);
+  const u32 lim = roots[2] == JS_UNDEF ? UINT32_MAX : (u32)vmToInt32(rt->toNumberVal(roots[2]));
+  const bool noSep = roots[1] == JS_UNDEF;
+  roots[1] = toStrVal(rt, roots[1]);
+  JSArray* out = rt->newArray(0);
+  roots[3] = fromPtr(TAG_ARR, out);
+  const std::string_view sep = strView(asPtr<JSString>(roots[1]));
+  JSString* str = asPtr<JSString>(roots[0]);
+  std::string_view s = strView(str);
+  const bool ascii = (str->flags & STR_ASCII) != 0;
+  // Half a character is found in the middle of a whole one, too
+  const bool units = !ascii && (sep.empty() || vmStartsWithLow(sep) || vmEndsWithHigh(sep));
+  auto push = [&](size_t from, size_t to) {
+    if (units)
+      s = rt->matchText(str, true).text;
+    std::string part;
+    if (units)
+      part = s.substr(from, to - from);
+    rt->arrAppend(out, from == 0 && to == s.size() ? roots[0]
+                       : units                     ? fromPtr(TAG_STR, rt->newString(part))
+                                                   : fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from), false, ascii)));
+    return out->len < lim;
+  };
+  if (units)
+    s = rt->matchText(str, true).text;
+  if (lim == 0) {
+  } else if (noSep) {
+    rt->arrAppend(out, roots[0]);
+  } else if (sep.empty()) {
+    for (size_t i = 0, e; i < s.size(); i = e) {
+      e = ascii ? i + 1 : i + reCharLen((const u8*)s.data() + i, (const u8*)s.data() + s.size());
+      if (!push(i, e))
+        break;
+    }
+  } else {
+    for (size_t pos = 0;;) {
+      const void* f = s.size() - pos >= sep.size() ? vmReFastMemmem(s.data() + pos, s.size() - pos, sep.data(), sep.size()) : nullptr;
+      const size_t at = f ? (size_t)((const char*)f - s.data()) : s.size();
+      if (!push(pos, at) || !f)
+        break;
+      pos = at + sep.size();
+    }
+  }
+  rt->gcTop = gf.prev;
+  return roots[3];
 }
 
-static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isNullish(th))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n > 0 && !isNullish(a[0]) && isObjectLike(a[0])) {
-    bool protoOk = isDefaultReProtoFn(rt, rt->propSymReplace, natReSymReplace, rt->reReplaceFn) &&
-                   isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn);
-    bool fastSym = protoOk && asNativeVal<JSRegExp, NK_REGEXP>(a[0]) && isSimpleReObj(rt, a[0]);
-    if (!fastSym) {
-      JSVal fn = rt->getProp(a[0], rt->propSymReplace);
-      if (!isNullish(fn)) {
-        if (!isTag(fn, TAG_FUNC))
-          rt->throwTypeError("Symbol.replace is not a function");
-        JSVal tmpExec = JS_UNDEF;
-        if (!asNativeVal<JSRegExp, NK_REGEXP>(a[0]) || asPtr<JSClosure>(fn)->native != natReSymReplace ||
-            hasCustomReExec(rt, a[0], tmpExec)) {
-          JSVal ca[2] = {th, n > 1 ? a[1] : JS_UNDEF};
-          return rt->call(fn, a[0], ca, 2);
-        }
-      }
-    }
-  }
-  bool isFn = n >= 2 && isTag(a[1], TAG_FUNC);
-  if (n < 2)
-    return isTag(th, TAG_STR) ? th : fromPtr(TAG_STR, rt->newString(rt->toString(th)));
-  if (!isFn && isTag(th, TAG_STR)) {
-    if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-      std::string replOwned;
-      std::string_view replSv;
-      bool outAsc;
-      JSVal strRoot = th;
-      if (isTag(a[1], TAG_STR)) {
-        JSString* rs = asPtr<JSString>(a[1]);
-        replSv = strView(rs);
-        outAsc = (asPtr<JSString>(th)->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0 &&
-                 (rs->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0;
+// ECMA-262 GetSubstitution. group(i) and named(name) append and return false if there is no such group
+template <typename Matched, typename Before, typename After, typename Group, typename Named>
+static void expandReplacement(std::string& out, std::string_view repl, u32 ngroups, bool hasNames, Matched&& matched, Before&& before, After&& after,
+                              Group&& group, Named&& named) {
+  for (size_t i = 0; i < repl.size();) {
+    const char* d = (const char*)std::memchr(repl.data() + i, '$', repl.size() - i);
+    const size_t at = d ? (size_t)(d - repl.data()) : repl.size();
+    out.append(repl, i, at - i);
+    if (!d)
+      return;
+    i = at + 1;
+    const char c = i < repl.size() ? repl[i] : 0;
+    auto digit = [&](size_t k) { return k < repl.size() && repl[k] >= '0' && repl[k] <= '9' ? (u32)(repl[k] - '0') : 100u; };
+    if (c == '$') {
+      out += '$';
+      i++;
+    } else if (c == '&') {
+      matched();
+      i++;
+    } else if (c == '`') {
+      before();
+      i++;
+    } else if (c == '\'') {
+      after();
+      i++;
+    } else if (c >= '0' && c <= '9') {
+      const u32 one = digit(i), two = digit(i + 1) < 10 ? one * 10 + digit(i + 1) : 100;
+      if (two >= 1 && two <= 99 && two <= ngroups) {
+        group(two);
+        i += 2;
+      } else if (one >= 1 && one <= ngroups) {
+        group(one);
+        i++;
       } else {
-        JSVal rRoot[3] = {th, a[0], a[1]};
-        GcFrame rgf{rt->gcTop, rRoot, 3};
-        rt->gcTop = &rgf;
-        replOwned = rt->toString(rRoot[2]);
-        replSv = replOwned;
-        strRoot = rRoot[0];
-        re = asNativeVal<JSRegExp, NK_REGEXP>(rRoot[1]);
-        outAsc = false;
-        rt->gcTop = rgf.prev;
+        out += '$';
       }
-      std::string_view sv = strView(asPtr<JSString>(strRoot));
-      size_t pos = re->sticky && !re->global ? re->lastIndex : 0;
-      if (pos > sv.size()) {
-        re->lastIndex = 0;
-        return strRoot;
-      }
-      ReEngine& eng = ensureReCompiled(*re);
-      bool hasDollar = !replSv.empty() && std::memchr(replSv.data(), '$', replSv.size()) != nullptr;
-
-      static thread_local std::string tlsReplOut;
-      char sbuf[512];
-      size_t sl = 0;
-      bool spilled = false;
-      auto outAppend = [&](const char* p, size_t l) {
-        if (!l)
-          return;
-        if (!spilled && sl + l <= sizeof(sbuf)) {
-          std::memcpy(sbuf + sl, p, l);
-          sl += l;
-        } else {
-          if (!spilled) {
-            tlsReplOut.assign(sbuf, sl);
-            spilled = true;
-          }
-          tlsReplOut.append(p, l);
-        }
-      };
-      auto finishOut = [&]() -> JSVal {
-        const char* dp = spilled ? tlsReplOut.data() : sbuf;
-        size_t dl = spilled ? tlsReplOut.size() : sl;
-        if (dl == 0 && rt->emptyStr)
-          return fromPtr(TAG_STR, rt->emptyStr);
-        if (outAsc && dl <= STR_INLINE_MAX && rt->strBump < rt->strEnd) {
-          JSString* st = rt->strBump++;
-          static constexpr uint64_t kZero[3] = {0, 0, 0};
-          std::memcpy(st->inlineBuf, kZero, sizeof(kZero));
-          st->data = st->inlineBuf;
-          std::memcpy(st->inlineBuf, dp, dl);
-          st->len = (u32)dl;
-          st->hash = 0;
-          st->flags = GC_LIVE | STR_ASCII;
-          st->cachedPid = ~0u;
-          return fromPtr(TAG_STR, st);
-        }
-        return fromPtr(TAG_STR, rt->newStringRaw(dp, (u32)dl, false, outAsc));
-      };
-
-      // Ultra-fast pure literal replace when replacement has no '$'
-      if (eng.isPureLit && !hasDollar && !re->sticky && !eng.anchoredBol) {
-        size_t plen = eng.prefix.size();
-        if (pos + plen > sv.size()) {
-          if (re->global)
-            re->lastIndex = 0;
-          return strRoot;
-        }
-        const char* pdata = eng.prefix.data();
-        const char* sdata = sv.data();
-        size_t slen = sv.size();
-        auto findNext = [&](size_t fromPos, size_t bestOff, unsigned char cb, unsigned char c0, size_t tail) -> const char* {
-          if (plen == 1) {
-            size_t rem = slen - fromPos;
-            if (rem <= 16) {
-              const char* p = sdata + fromPos;
-              for (size_t k = 0; k < rem; k++)
-                if ((unsigned char)p[k] == c0)
-                  return p + k;
-              return nullptr;
-            }
-            return (const char*)std::memchr(sdata + fromPos, c0, rem);
-          }
-          const char* scan = sdata + fromPos + bestOff;
-          const char* scanEnd = sdata + slen - tail;
-          while (scan < scanEnd) {
-            const char* f = (const char*)std::memchr(scan, cb, (size_t)(scanEnd - scan));
-            if (!f)
-              return nullptr;
-            const char* cand = f - bestOff;
-            if ((unsigned char)cand[0] == c0 && std::memcmp(cand + 1, pdata + 1, plen - 1) == 0)
-              return cand;
-            scan = f + 1;
-          }
-          return nullptr;
-        };
-        size_t bestOff = plen > 1 ? vmRePickNeedleByte(eng.prefix) : 0;
-        unsigned char cb = (unsigned char)pdata[bestOff];
-        unsigned char c0 = (unsigned char)pdata[0];
-        size_t tail = plen - 1 - bestOff;
-        const char* hit = findNext(pos, bestOff, cb, c0, tail);
-        if (!hit) {
-          if (re->global)
-            re->lastIndex = 0;
-          return strRoot;
-        }
-        if (pos > 0)
-          outAppend(sdata, pos);
-        for (;;) {
-          size_t ms = (size_t)(hit - sdata);
-          outAppend(sdata + pos, ms - pos);
-          if (!replSv.empty())
-            outAppend(replSv.data(), replSv.size());
-          pos = ms + plen;
-          if (!re->global || pos + plen > slen) {
-            outAppend(sdata + pos, slen - pos);
-            break;
-          }
-          hit = findNext(pos, bestOff, cb, c0, tail);
-          if (!hit) {
-            outAppend(sdata + pos, slen - pos);
-            break;
-          }
-        }
-        if (re->global)
-          re->lastIndex = 0;
-        return finishOut();
-      }
-
-      u32 ngrps = eng.ngroups + 1;
-      int32_t stackGrps[ReEngine::GrpSave::kInline * 2];
-      std::vector<int32_t> heapGrps;
-      int32_t* grps = stackGrps;
-      if (ngrps > ReEngine::GrpSave::kInline) {
-        heapGrps.resize(ngrps * 2, -1);
-        grps = heapGrps.data();
-      }
-      if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr)) {
-        if (re->sticky || re->global)
-          re->lastIndex = 0;
-        return strRoot;
-      }
-      if (!hasDollar) {
-        size_t copied = 0;
-        bool changed = false;
-        for (;;) {
-          size_t ms = (size_t)grps[0], me = (size_t)grps[1];
-          if (me != ms || !replSv.empty()) {
-            changed = true;
-            outAppend(sv.data() + copied, ms - copied);
-            if (!replSv.empty())
-              outAppend(replSv.data(), replSv.size());
-            copied = me;
-          }
-          pos = me;
-          if (!re->global) {
-            if (re->sticky)
-              re->lastIndex = (u32)pos;
-            break;
-          }
-          if (me == ms) {
-            if (pos < sv.size())
-              pos++;
-            else
-              break;
-          }
-          if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr))
-            break;
-        }
-        if (re->global)
-          re->lastIndex = 0;
-        if (!changed)
-          return strRoot;
-        outAppend(sv.data() + copied, sv.size() - copied);
-        return finishOut();
-      }
-      tlsReplOut.clear();
-      if (pos > 0)
-        tlsReplOut.append(sv.data(), pos);
-      for (;;) {
-        size_t ms = (size_t)grps[0], me = (size_t)grps[1];
-        if (ms > pos)
-          tlsReplOut.append(sv.data() + pos, ms - pos);
-        expandReplInto(tlsReplOut, replSv, sv, grps, ngrps, &eng);
-        pos = me;
-        if (!re->global) {
-          if (re->sticky)
-            re->lastIndex = (u32)pos;
-          if (pos < sv.size())
-            tlsReplOut.append(sv.data() + pos, sv.size() - pos);
-          break;
-        }
-        if (me == ms) {
-          if (pos < sv.size())
-            tlsReplOut.push_back(sv[pos++]);
-          else
-            break;
-        }
-        if (!eng.searchInto(sv, pos, re->sticky, grps, ngrps, rt->verifyIr)) {
-          if (pos < sv.size())
-            tlsReplOut.append(sv.data() + pos, sv.size() - pos);
-          break;
-        }
-      }
-      if (re->global)
-        re->lastIndex = 0;
-      return (tlsReplOut.empty() && rt->emptyStr)
-                 ? fromPtr(TAG_STR, rt->emptyStr)
-                 : fromPtr(TAG_STR, rt->newStringRaw(tlsReplOut.data(), (u32)tlsReplOut.size(), false, outAsc));
+    } else if (size_t close; c == '<' && hasNames && (close = repl.find('>', i)) != repl.npos) {
+      named(std::string(repl.substr(i + 1, close - i - 1)));
+      i = close + 1;
+    } else {
+      out += '$';
     }
   }
-  JSVal replFn = a[1];
-  std::string s = rt->toString(th);
-  std::string replStr = isFn ? "" : rt->toString(replFn);
-  auto callRepl = [&](const ReMatch& m, const JSRegExp* rePtr) -> std::string {
-    ReEngine* reng = rePtr ? rePtr->engPtr() : nullptr;
-    if (!isFn)
-      return expandRepl(replStr, s, m, reng);
-    std::vector<JSVal> ca;
-    for (auto [gs, ge] : m.groups)
-      ca.push_back(gs >= 0 ? fromPtr(TAG_STR, rt->newString(s.substr((size_t)gs, (size_t)(ge - gs)))) : JS_UNDEF);
-    ca.push_back(fromNum((double)utf8ByteOffToUtf16(s, m.start)));
-    ca.push_back(th);
-    if (reng && !reng->uniqueGroupNames.empty())
-      ca.push_back(makeGroupsObj(rt, *rePtr, s, m));
-    GcFrame gf{rt->gcTop, ca.data(), ca.size()};
-    rt->gcTop = &gf;
-    JSVal r = rt->call(replFn, JS_UNDEF, ca.data(), (u32)ca.size());
-    rt->gcTop = gf.prev;
-    return rt->toString(r);
-  };
-  if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    JSVal rRoot[3] = {th, a[0], a[1]};
-    GcFrame rgf{rt->gcTop, rRoot, 3};
-    rt->gcTop = &rgf;
-    size_t pos = re->sticky && !re->global ? re->lastIndex : 0;
-    if (pos > s.size()) {
+}
+
+// Replaces with an expression whose methods nobody has changed; roots: expression, string, string or function
+static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
+  JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
+  const bool isFn = !isTag(roots[2], TAG_STR), global = re->global, sticky = re->sticky;
+  ReRun run(rt, *re, roots[1]);
+  size_t pos = 0;
+  if (global) {
+    re->lastIndex = 0;
+  } else if (sticky && re->lastIndex) {
+    if (re->lastIndex > run.units()) {
       re->lastIndex = 0;
-      rt->gcTop = rgf.prev;
-      return isTag(rRoot[0], TAG_STR) ? rRoot[0] : fromPtr(TAG_STR, rt->newString(s));
+      return roots[1];
     }
-    ReMatch m = runRegExp(*re, s, pos);
-    if (!m.ok) {
-      if (re->sticky || re->global)
-        re->lastIndex = 0;
-      rt->gcTop = rgf.prev;
-      return isTag(rRoot[0], TAG_STR) ? rRoot[0] : fromPtr(TAG_STR, rt->newString(s));
+    pos = run.byteOf(re->lastIndex);
+  }
+  std::string_view repl = isFn ? std::string_view() : strView(asPtr<JSString>(roots[2]));
+  const bool outAscii = !isFn && run.ascii && (asPtr<JSString>(roots[2])->flags & STR_ASCII);
+  const bool dollar = !repl.empty() && std::memchr(repl.data(), '$', repl.size());
+  static thread_local std::string out;
+  out.clear();
+  if (out.capacity() > (1u << 20))
+    out.shrink_to_fit();
+
+  if (!isFn && !dollar && !sticky && run.eng.isPureLit && !run.eng.prefix.empty()) {
+    const std::string& lit = run.eng.prefix;
+    size_t from = 0;
+    while (const void* f = run.s.size() - from >= lit.size() ? vmReFastMemmem(run.s.data() + from, run.s.size() - from, lit.data(), lit.size()) : nullptr) {
+      const size_t at = (size_t)((const char*)f - run.s.data());
+      out.append(run.s, from, at - from).append(repl);
+      from = at + lit.size();
+      if (!global)
+        break;
     }
-    std::string out;
-    out.reserve(s.size());
-    if (pos > 0)
-      out.append(s, 0, pos);
+    if (!from)
+      return roots[1];
+    run.grps[0] = (int32_t)(from - lit.size());
+    run.grps[1] = (int32_t)from;
+    recordLegacyReMatch(run);
+    out.append(run.s, from);
+    return run.finish(out, outAscii);
+  }
+
+  if (!run.find(pos, sticky)) {
+    if (sticky)
+      re->lastIndex = 0;
+    return roots[1];
+  }
+  const bool hasNames = !run.eng.uniqueGroupNames.empty();
+  size_t copied = 0;
+  if (!isFn) {
     for (;;) {
-      out.append(s, pos, m.start - pos);
-      out += callRepl(m, re);
-      pos = m.end;
-      if (!re->global) {
-        if (re->sticky)
-          re->lastIndex = (u32)pos;
-        out.append(s, pos, s.size() - pos);
+      const size_t b = (size_t)run.grps[0], e = (size_t)run.grps[1];
+      out.append(run.s, copied, b - copied);
+      auto put = [&](u32 g) {
+        if (run.grps[g * 2] >= 0)
+          out.append(run.s, (size_t)run.grps[g * 2], (size_t)(run.grps[g * 2 + 1] - run.grps[g * 2]));
+      };
+      if (!dollar)
+        out += repl;
+      else
+        expandReplacement(
+            out, repl, run.ngrps - 1, hasNames, [&] { put(0); }, [&] { out.append(run.s, 0, b); }, [&] { out.append(run.s, e); }, put,
+            [&](const std::string& name) {
+              if (const int g = findMatchedGroupIdx(run.eng, name, [&](u32 i) { return run.grps[i * 2]; }); g >= 0)
+                put((u32)g);
+            });
+      copied = e;
+      recordLegacyReMatch(run);
+      if (!global || !run.find(e > b ? e : run.step(e), sticky))
         break;
-      }
-      if (m.end == m.start) {
-        if (pos < s.size())
-          out.push_back(s[pos++]);
-        else
-          break;
-      }
-      m = runRegExp(*re, s, pos);
-      if (!m.ok) {
-        out.append(s, pos, s.size() - pos);
-        break;
-      }
     }
-    if (re->global)
-      re->lastIndex = 0;
-    rt->gcTop = rgf.prev;
-    return fromPtr(TAG_STR, rt->newString(out));
+    if (!global && sticky)
+      re->lastIndex = (u32)run.unitOf(copied);
+    out.append(run.s, copied);
+    return run.finish(out, outAscii);
   }
-  std::string pat = rt->toString(a[0]);
-  size_t f = s.find(pat);
-  if (f == std::string::npos)
-    return fromPtr(TAG_STR, rt->newString(s));
-  ReMatch m{true, f, f + pat.size(), {{(int)f, (int)(f + pat.size())}}};
-  std::string out = s.substr(0, f) + callRepl(m, nullptr) + s.substr(f + pat.size());
-  return fromPtr(TAG_STR, rt->newString(out));
+
+  // All matches are found before the first call. What outlives a call is an array, as a call may leave by an exception
+  JSVal keep[4] = {holdEngine(rt, roots[0]), JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, keep, 4};
+  rt->gcTop = &gf;
+  const u32 ngrps = run.ngrps;
+  JSArray* found = rt->newArray(0);
+  keep[1] = fromPtr(TAG_ARR, found);
+  do {
+    for (u32 i = 0; i < ngrps * 2; i++)
+      rt->arrAppend(found, fromNum((double)run.grps[i]));
+    recordLegacyReMatch(run);
+  } while (global && run.find(run.grps[1] > run.grps[0] ? (size_t)run.grps[1] : run.step((size_t)run.grps[1]), sticky));
+  if (!global && sticky)
+    re->lastIndex = (u32)run.unitOf((size_t)run.grps[1]);
+  std::vector<int32_t>().swap(run.more);
+  JSArray* args = rt->newArray(ngrps + 3);
+  keep[2] = fromPtr(TAG_ARR, args);
+  JSArray* results = rt->newArray(0);
+  keep[3] = fromPtr(TAG_ARR, results);
+  auto off = [&](size_t at) { return (int32_t)asNum(found->data[at]); };
+  for (size_t at = 0; at < found->len; at += ngrps * 2) {
+    auto set = [&](u32 i, JSVal v) {
+      args->data[i] = v;
+      JSRuntime::wbArr(args);
+    };
+    u32 k = 0;
+    for (; k < ngrps; k++)
+      set(k, run.sub(off(at + k * 2), off(at + k * 2 + 1)));
+    set(k++, fromNum((double)run.unitOf((size_t)off(at))));
+    set(k++, roots[1]);
+    if (hasNames) {
+      set(k, makeGroupsObj(rt, run.eng, [&](u32 i) { return off(at + i * 2); }, [&](u32 i) { return args->data[i]; }));
+      k++;
+    }
+    rt->arrAppend(results, toStrVal(rt, rt->call(roots[2], JS_UNDEF, args->data, k)));
+  }
+  if (!run.ascii)
+    run.s = run.text().text;
+  out.clear();
+  bool allAscii = run.ascii;
+  for (u32 i = 0; i < results->len; i++) {
+    const JSString* r = asPtr<JSString>(results->data[i]);
+    out.append(run.s, copied, (size_t)off((size_t)i * ngrps * 2) - copied).append(strView(r));
+    allAscii &= (r->flags & STR_ASCII) != 0;
+    copied = (size_t)off((size_t)i * ngrps * 2 + 1);
+    if (out.size() > kMaxStrLen)
+      rt->throwRangeError("Invalid string length");
+  }
+  out.append(run.s, copied);
+  rt->gcTop = gf.prev;
+  return run.finish(out, allAscii);
 }
 
 static JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal sVal = n > 0 ? a[0] : JS_UNDEF;
-  JSVal repVal = n > 1 ? a[1] : JS_UNDEF;
-  JSVal execFn = JS_UNDEF;
-  if (hasCustomReExec(rt, th, execFn)) {
-    // ES2018 §21.2.5.8 RegExp.prototype[@@replace] with custom exec & named capture groups
-    std::string S = rt->toString(sVal);
-    bool isFn = isTag(repVal, TAG_FUNC);
-    std::string replStr = isFn ? "" : rt->toString(repVal);
-    bool global = isTruthy(rt->getProp(th, rt->internProp("global")));
-    u32 pidLI = rt->internProp("lastIndex");
-    if (global)
-      rt->setProp(th, pidLI, fromNum(0.0), nullptr, true);
-
-    JSVal strObj = fromPtr(TAG_STR, rt->newString(S));
-    JSVal roots[3] = {th, execFn, strObj};
-    GcFrame gf{rt->gcTop, roots, 3};
-    rt->gcTop = &gf;
-
-    std::vector<JSVal> results;
-    for (int guard = 0; guard < 100000; ++guard) {
-      JSVal res = rt->call(execFn, th, &strObj, 1);
-      if (res == JS_NULL)
-        break;
-      results.push_back(res);
-      if (!global)
-        break;
-      std::string m0 = rt->toString(rt->getElem(res, fromNum(0.0)));
-      if (m0.empty()) {
-        double li = toNumber(rt->getProp(th, pidLI));
-        rt->setProp(th, pidLI, fromNum(li + 1.0), nullptr, true);
-      }
-    }
-
-    std::string out;
-    size_t nextSrc = 0;
-    for (JSVal res : results) {
-      std::string matched = rt->toString(rt->getElem(res, fromNum(0.0)));
-      double posD = toNumber(rt->getProp(res, rt->internProp("index")));
-      size_t pos = (posD > 0.0) ? std::min(S.size(), (size_t)posD) : 0;
-      size_t ncap = (size_t)std::max(0.0, toNumber(rt->getProp(res, rt->propLength)));
-      std::vector<JSVal> caps;
-      for (size_t ci = 1; ci < ncap; ++ci)
-        caps.push_back(rt->getElem(res, fromNum((double)ci)));
-      JSVal groups = rt->getProp(res, rt->internProp("groups"));
-
-      std::string replacement;
-      if (isFn) {
-        std::vector<JSVal> fargs;
-        fargs.push_back(fromPtr(TAG_STR, rt->newString(matched)));
-        for (JSVal cv : caps)
-          fargs.push_back(cv);
-        fargs.push_back(fromNum((double)pos));
-        fargs.push_back(strObj);
-        if (groups != JS_UNDEF)
-          fargs.push_back(groups);
-        replacement = rt->toString(rt->call(repVal, JS_UNDEF, fargs.data(), (u32)fargs.size()));
-      } else {
-        for (size_t i = 0; i < replStr.size(); ++i) {
-          if (replStr[i] == '$' && i + 1 < replStr.size()) {
-            char c = replStr[i + 1];
-            if (c == '$') {
-              replacement.push_back('$');
-              ++i;
-            } else if (c == '&') {
-              replacement += matched;
-              ++i;
-            } else if (c == '`') {
-              replacement += S.substr(0, pos);
-              ++i;
-            } else if (c == '\'') {
-              replacement += S.substr(std::min(S.size(), pos + matched.size()));
-              ++i;
-            } else if (c == '<' && groups != JS_UNDEF && isObjectLike(groups)) {
-              size_t gt = replStr.find('>', i + 2);
-              if (gt != std::string::npos) {
-                std::string gname = replStr.substr(i + 2, gt - (i + 2));
-                JSVal gv = rt->getProp(groups, rt->internProp(gname));
-                if (gv != JS_UNDEF)
-                  replacement += rt->toString(gv);
-                i = gt;
-              } else {
-                replacement.push_back('$');
-              }
-            } else if (c >= '0' && c <= '9') {
-              size_t idx = (size_t)(c - '0');
-              size_t adv = 1;
-              if (i + 2 < replStr.size() && replStr[i + 2] >= '0' && replStr[i + 2] <= '9') {
-                size_t idx2 = idx * 10 + (size_t)(replStr[i + 2] - '0');
-                if (idx2 >= 1 && idx2 <= caps.size()) {
-                  idx = idx2;
-                  adv = 2;
-                }
-              }
-              if (idx >= 1 && idx <= caps.size()) {
-                if (caps[idx - 1] != JS_UNDEF)
-                  replacement += rt->toString(caps[idx - 1]);
-                i += adv;
-              } else {
-                replacement.push_back('$');
-              }
-            } else {
-              replacement.push_back('$');
-            }
-          } else {
-            replacement.push_back(replStr[i]);
-          }
-        }
-      }
-      if (pos >= nextSrc) {
-        out += S.substr(nextSrc, pos - nextSrc);
-        out += replacement;
-        nextSrc = std::min(S.size(), pos + matched.size());
-      }
-    }
-    out += S.substr(nextSrc);
+  if (!isObjectLike(th))
+    rt->throwTypeError("RegExp.prototype.@@replace called on non-object");
+  JSVal roots[5] = {th, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[1] = toStrVal(rt, roots[1]);
+  const bool isFn = JSRuntime::isCallableTarget(roots[2]);
+  if (!isFn)
+    roots[2] = toStrVal(rt, roots[2]);
+  JSVal res;
+  if (isPlainRe(rt, roots[0])) {
+    res = rePlainReplace(rt, roots);
     rt->gcTop = gf.prev;
-    return fromPtr(TAG_STR, rt->newString(out));
+    return res;
   }
-  JSVal ca[2] = {th, repVal};
-  return natStrReplace(rt, sVal, ca, 2);
-}
-
-static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  std::string s = rt->toString(th);
-  if (n < 2)
-    return fromPtr(TAG_STR, rt->newString(s));
-  if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-    if (!re->global)
-      rt->throwTypeError("String.prototype.replaceAll called with a non-global RegExp argument");
-    return natStrReplace(rt, th, a, n);
+  const ReFlagBits fl = reFlagBits(rt, roots[0]);
+  if (fl.global)
+    rt->setProp(roots[0], rt->propLastIndex, fromNum(0.0), nullptr, true);
+  JSArray* results = rt->newArray(0);
+  roots[3] = fromPtr(TAG_ARR, results);
+  while ((roots[4] = reExec(rt, roots[0], roots[1])) != JS_NULL) {
+    rt->arrAppend(results, roots[4]);
+    if (!fl.global)
+      break;
+    if (rt->toString(rt->getElem(roots[4], fromNum(0.0))).empty())
+      stepReLastIndex(rt, roots[0], roots[1], fl.uni);
   }
-  JSVal replVal = a[1];
-  std::string pat = rt->toString(a[0]);
-  bool isFn = isTag(replVal, TAG_FUNC);
-  std::string replStr = isFn ? "" : rt->toString(replVal);
-  JSVal rRoot[2] = {th, replVal};
-  GcFrame rgf{rt->gcTop, rRoot, 2};
-  rt->gcTop = &rgf;
-  auto callRepl = [&](size_t start, size_t end) -> std::string {
-    ReMatch m{true, start, end, {{(int)start, (int)end}}};
-    if (!isFn)
-      return expandRepl(replStr, s, m, nullptr);
-    JSVal ca[3] = {fromPtr(TAG_STR, rt->newString(s.substr(start, end - start))), fromNum((double)start), th};
-    GcFrame gf{rt->gcTop, ca, 3};
-    rt->gcTop = &gf;
-    JSVal r = rt->call(rRoot[1], JS_UNDEF, ca, 3);
-    rt->gcTop = gf.prev;
-    return rt->toString(r);
-  };
+  const size_t size = strUnits(rt, roots[1]);
+  JSArray* pieces = rt->newArray(0);
+  JSVal keep[3] = {fromPtr(TAG_ARR, pieces), JS_UNDEF, JS_UNDEF};  // parts of the result, arguments, named groups
+  GcFrame gf2{rt->gcTop, keep, 3};
+  rt->gcTop = &gf2;
+  size_t next = 0;
+  for (u32 i = 0; i < results->len; i++) {
+    roots[4] = results->data[i];
+    const double caps = std::max(toLengthNum(rt, rt->getProp(roots[4], rt->propLength)) - 1, 0.0);
+    JSArray* args = rt->newArray(0);
+    keep[1] = fromPtr(TAG_ARR, args);
+    rt->arrAppend(args, toStrVal(rt, rt->getElem(roots[4], fromNum(0.0))));
+    const size_t len = strUnits(rt, args->data[0]);
+    const size_t pos = (size_t)std::clamp(toIntegerNum(rt, rt->getProp(roots[4], rt->propIndex)), 0.0, (double)size);
+    for (double k = 1; k <= caps; k++) {
+      JSVal c = rt->getElem(roots[4], fromNum(k));
+      rt->arrAppend(args, c == JS_UNDEF ? c : toStrVal(rt, c));
+    }
+    keep[2] = rt->getProp(roots[4], rt->propGroups);
+    JSVal piece;
+    if (isFn) {
+      rt->arrAppend(args, fromNum((double)pos));
+      rt->arrAppend(args, roots[1]);
+      if (keep[2] != JS_UNDEF)
+        rt->arrAppend(args, keep[2]);
+      piece = toStrVal(rt, rt->call(roots[2], JS_UNDEF, args->data, args->len));
+    } else {
+      if (keep[2] == JS_NULL)
+        rt->throwTypeError("Cannot convert undefined or null to object");
+      std::string text;
+      auto put = [&](JSVal v) {
+        if (v != JS_UNDEF)
+          text += strView(asPtr<JSString>(v));
+      };
+      expandReplacement(
+          text, strView(asPtr<JSString>(roots[2])), (u32)std::min(caps, 99.0), keep[2] != JS_UNDEF, [&] { put(args->data[0]); },
+          [&] { text += strPart(rt, roots[1], 0, pos); }, [&] { text += strPart(rt, roots[1], std::min(pos + len, size), size); },
+          [&](u32 g) { put(args->data[g]); },
+          [&](const std::string& name) {
+            JSVal v = rt->getProp(keep[2], rt->internProp(name));
+            if (v != JS_UNDEF)
+              text += rt->toString(v);
+          });
+      piece = fromPtr(TAG_STR, rt->newString(text));
+    }
+    if (pos >= next) {
+      keep[2] = piece;
+      rt->arrAppend(pieces, fromPtr(TAG_STR, rt->newString(strPart(rt, roots[1], next, pos))));
+      rt->arrAppend(pieces, keep[2]);
+      next = pos + len;
+    }
+  }
   std::string out;
-  if (pat.empty()) {
-    for (size_t i = 0; i <= s.size(); i++) {
-      out += callRepl(i, i);
-      if (i < s.size())
-        out.push_back(s[i]);
+  for (u32 i = 0; i < pieces->len; i++)
+    out += strView(asPtr<JSString>(pieces->data[i]));
+  if (next < size)
+    out += strPart(rt, roots[1], next, size);
+  res = fromPtr(TAG_STR, rt->newString(out));
+  rt->gcTop = gf.prev;
+  return res;
+}
+
+template <bool All>
+static JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isNullish(th))
+    rt->throwTypeError(All ? "String.prototype.replaceAll called on null or undefined" : "String.prototype.replace called on null or undefined");
+  JSVal roots[4] = {n > 0 ? a[0] : JS_UNDEF, th, n > 1 ? a[1] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  JSVal res;
+  if (isObjectLike(roots[0])) {
+    if (All && isRegExpArg(rt, roots[0])) {
+      JSVal flV = rt->getProp(roots[0], rt->internProp("flags"));
+      if (isNullish(flV) || rt->toString(flV).find('g') == std::string::npos)
+        rt->throwTypeError("replaceAll must be called with a global RegExp");
     }
-  } else {
-    size_t pos = 0;
-    for (;;) {
-      size_t f = s.find(pat, pos);
-      if (f == std::string::npos) {
-        out.append(s, pos, s.size() - pos);
-        break;
-      }
-      out.append(s, pos, f - pos);
-      out += callRepl(f, f + pat.size());
-      pos = f + pat.size();
+    JSVal fn = JS_UNDEF;
+    if (!isPlainRe(rt, roots[0]) || !isDefaultReProtoFn(rt, rt->propSymReplace, natReSymReplace, rt->reReplaceFn))
+      fn = stringDelegate(rt, roots, 1, rt->propSymReplace);
+    else {
+      res = natReSymReplace(rt, roots[0], &roots[1], 2);
+      rt->gcTop = gf.prev;
+      return res;
+    }
+    if (fn != JS_UNDEF) {
+      res = rt->call(fn, roots[0], &roots[1], 2);
+      rt->gcTop = gf.prev;
+      return res;
     }
   }
-  rt->gcTop = rgf.prev;
-  return fromPtr(TAG_STR, rt->newString(out));
+  roots[1] = toStrVal(rt, roots[1]);
+  roots[0] = toStrVal(rt, roots[0]);
+  const bool isFn = JSRuntime::isCallableTarget(roots[2]);
+  if (!isFn)
+    roots[2] = toStrVal(rt, roots[2]);
+  JSString* str = asPtr<JSString>(roots[1]);
+  const std::string_view pat = strView(asPtr<JSString>(roots[0]));
+  std::string_view s = strView(str);
+  const bool ascii = (str->flags & STR_ASCII) != 0;
+  const bool units = !ascii && ((All && pat.empty()) || vmStartsWithLow(pat) || vmEndsWithHigh(pat));
+  if (units)
+    s = rt->matchText(str, true).text;
+  auto findNext = [&](size_t pos) {
+    if (pos > s.size() || s.size() - pos < pat.size())
+      return s.npos;
+    const void* f = pat.empty() ? s.data() + pos : vmReFastMemmem(s.data() + pos, s.size() - pos, pat.data(), pat.size());
+    return f ? (size_t)((const char*)f - s.data()) : s.npos;
+  };
+  auto after = [&](size_t at) {
+    return !All ? s.npos : at + (!pat.empty() ? pat.size() : at == s.size() ? 1 : reCharLen((const u8*)s.data() + at, (const u8*)s.data() + s.size()));
+  };
+  size_t at = findNext(0);
+  if (at == s.npos) {
+    rt->gcTop = gf.prev;
+    return roots[1];
+  }
+  JSArray* results = nullptr;
+  if (isFn) {
+    results = rt->newArray(0);
+    roots[3] = fromPtr(TAG_ARR, results);
+    for (size_t p = at; p != s.npos; p = findNext(after(p))) {
+      JSVal args[3] = {roots[0], fromNum((double)(ascii ? p : rt->matchText(str, units).unitOf(p))), roots[1]};
+      rt->arrAppend(results, toStrVal(rt, rt->call(roots[2], JS_UNDEF, args, 3)));
+      if (units)
+        s = rt->matchText(str, true).text;
+    }
+  }
+  std::string out;
+  size_t copied = 0;
+  for (u32 i = 0; at != s.npos; at = findNext(after(at)), i++) {
+    out.append(s, copied, at - copied);
+    copied = at + pat.size();
+    if (isFn)
+      out += strView(asPtr<JSString>(results->data[i]));
+    else
+      expandReplacement(
+          out, strView(asPtr<JSString>(roots[2])), 0, false, [&] { out += pat; }, [&] { out.append(s, 0, at); }, [&] { out.append(s, copied); }, [](u32) {},
+          [](const std::string&) {});
+    if (out.size() > kMaxStrLen)
+      rt->throwRangeError("Invalid string length");
+  }
+  out.append(s, copied);
+  res = fromPtr(TAG_STR, rt->newString(out));
+  rt->gcTop = gf.prev;
+  return res;
 }
+static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return natStrReplaceImpl<false>(rt, th, a, n); }
+static JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return natStrReplaceImpl<true>(rt, th, a, n); }
 
 // --- JSON.parse & JSON.stringify ---
 
@@ -80687,6 +78068,53 @@ static const char* const kTwoByteScript = R"JS(
   const T = '\t xx zz \t\tq '.repeat(20);
   for (const [p, n] of [['\\tI', 0], ['\\t ', 20], ['\\t\\t', 20], ['(\\tI)', 0], ['zq', 0], ['q ', 20], ['x*\\tI', 0]]) { const re = new RegExp(p, 'g'), got = (T.match(re) || []).length; if (got !== n || T.replace(re, '').length !== T.length - 2 * n) bad += re + ' ' + got + ' times;'; }
 )JS";
+// Patterns see UTF-16 units, with /u and /v code points; offsets are in units
+static const char* const kRegExpUnitScript = R"JS(
+  var bad = '';
+  const show = v => typeof v === 'string' ? [...Array(v.length).keys()].map(i => v.charCodeAt(i) < 128 ? v[i] : '%' + v.charCodeAt(i).toString(16)).join('') : v && typeof v === 'object' ? '[' + Array.from(v, show).join() + ']' : String(v);
+  const T = (f, want) => { const r = show(f()); if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  T(() => /./.exec('ü'), "[%fc]");
+  T(() => /^.$/.test('😀') + '' + /^..$/.test('😀') + /^.$/u.test('😀'), "falsetruetrue");
+  T(() => /[^a]/.exec('€b'), "[%20ac]");
+  T(() => /[\s\S]b/.exec('€b'), "[%20acb]");
+  T(() => /[^]{2}$/.exec('a😀'), "[%d83d%de00]");
+  T(() => /./g[Symbol.match]('ü😀'), "[%fc,%d83d,%de00]");
+  T(() => 'ü€😀x'.match(/./gu), "[%fc,%20ac,%d83d%de00,x]");
+  T(() => 'üöb€'.split(/[öx]/), "[%fc,b%20ac]");
+  T(() => 'a😀b'.split(/(?:)/), "[a,%d83d,%de00,b]");
+  T(() => 'a😀b'.split(/(?:)/u), "[a,%d83d%de00,b]");
+  T(() => 'üa€a'.replace(/a/g, (m, i, s) => i + s.length), "%fc5%20ac7");
+  T(() => 'x€y'.replace(/€/, "[$&$`$']"), "x[%20acxy]y");
+  T(() => 'ÄÖ'.replace(/(.)(.)/, '$2$1'), "%d6%c4");
+  T(() => 'éa'.search(/a/), "1");
+  T(() => [...'é1😀2'.matchAll(/\d/g)].map(m => m.index), "[1,4]");
+  T(() => ((r) => [r.exec('üaüa').index, r.lastIndex, r.exec('üaüa').index, r.lastIndex])(/a/g), "[1,2,3,4]");
+  T(() => ((r) => { r.lastIndex = 1; return [r.test('üa'), r.lastIndex, r.test('üa'), r.lastIndex]; })(/a/y), "[true,2,false,0]");
+  T(() => ((r) => { r.lastIndex = 1; return [r.exec('😀a')[0], r.lastIndex]; })(/./gu), "[%d83d%de00,2]");
+  T(() => ((r) => { r.lastIndex = 1; return [r.exec('😀a')[0], r.lastIndex]; })(/./g), "[%de00,2]");
+  T(() => /(?<=€)x/.exec('ax€x').index, "3");
+  T(() => /(?<=[^a])b/.exec('ab€b').index, "3");
+  T(() => /(?<!ü)b/.exec('übb').index, "2");
+  T(() => /äÖ/i.test('Äö') + '' + /[à-ý]/i.test('Þ') + /σ/i.test('ς') + /ß/i.test('ẞ') + /ß/iu.test('ẞ') + /k/i.test('\u212a') + /k/iu.test('\u212a'), "truefalsetruefalsetruefalsetrue");
+  T(() => /𐐀/i.test('𐐨') + '' + /𐐀/iu.test('𐐨') + /[😀-😂]/u.test('😁') + /[^😁]/u.test('😁'), "falsetruetruefalse");
+  T(() => /\ud83d/.test('😀') + '' + /\ud83d/u.test('😀') + /\ud83d\ude00/u.test('😀') + /\u{1f600}/u.test('😀') + /^[\ud800-\udbff][\udc00-\udfff]$/.test('😀'), "truefalsetruetruetrue");
+  T(() => /(\ud83d)(\ude00)/.exec('a😀').slice(1).map(s => s.length + s.charCodeAt(0)), "[55358,56833]");
+  T(() => '😀'.replace(/\ud83d/g, 'x').charCodeAt(1), "56832");
+  T(() => { for (let n = 0; n < 60; n++) { const s = 'aü'.slice(0, n % 3) + '😀'.repeat(n % 7) + '€'.repeat(n / 5), t = s.split('').join(''); if (t !== s || new Map([[s, 5]]).get(t) !== 5 || ({ [s]: 6 })[t] !== 6) return n; } return 'ok'; }, "ok");
+  T(() => { let s = '', t = ''; const b = '€'.repeat(100) + '\ud83d'; for (let i = 0; i < 9000; i++) { s += b; s += '\ude00abc'; t = '\ude00x' + t; t = 'y\ud83d' + t; } return [s.length, s === ('€'.repeat(100) + '😀abc').repeat(9000), t === 'y😀x'.repeat(9000)]; }, "[945000,true,true]");
+  T(() => '😀😀'.replace(/(\ude00)(\ud83d)/, '$1$2'), "%d83d%de00%d83d%de00");
+  T(() => /\p{Lu}+/u.exec('aÄÖü') + /\p{Script=Greek}/u.exec('aλ') + /\P{L}/u.exec('ü1'), "%c4%d6%3bb1");
+  T(() => [/\p{scx=Arab}/u.test('\u0628'), /\p{scx=Arab}/u.test('\u0640'), /\p{Script_Extensions=Greek}/u.test('\u03b1'), /\p{scx=Zyyy}/u.test(' '), /\p{scx=Grek}/u.test('a')].join(), 'true,true,true,true,false');
+  T(() => /\w+/.exec('éab') + /\bé/.test('aé') + /\s/.test('\u00a0\ufeff'.slice(1)), "abtruetrue");
+  T(() => /(ü+)?€\1/.exec('üü€üü') , "[%fc%fc%20ac%fc%fc,%fc%fc]");
+  T(() => /(?<n>ö)|x/d.exec('üö').indices.groups.n, "[1,2]");
+  T(() => [RegExp.$1, RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, /(€.)/.test('😀ü€xy')].concat(RegExp.$1, RegExp.leftContext, RegExp.rightContext), "[%f6,%f6,%fc,,true,%20acx,%d83d%de00%fc,y]");
+  T(() => 'ü'.repeat(3000).replace(/ü/g, (m, i) => i % 1000 ? '' : i + ','), "0,1000,2000,");
+  T(() => 'a.b'.replaceAll('', '€') + 'ü€ü'.replaceAll('ü', (m, i) => i) + '😀'.replaceAll('', '-').length, "%20aca%20ac.%20acb%20ac0%20ac25");
+  T(() => /^(?:ü|€)*$/.test('ü€€ü') + '' + /[ü€]{2,3}?x/.exec('ü€üx') + /[^\x00-\x7f]+/.exec('aü€b'), "true%fc%20ac%fcx%fc%20ac");
+  for (const [s, p, w] of [['\t ', '\tI', ''], ['\u2028B\u00fc', 'Ba', ''], ['BiBa\ud835\udcb3\ud801\udc00', '\ud835\udcb3\ud801', 'BiBa.\udc00'], ['1 s\ud83d', 's\ud83d', '1 .']]) {
+    const want = w || s; if (s.replace(p, '.') !== want || s.replaceAll(p, '.') !== want || s.split(p).join('.') !== want || s.replace(new RegExp(p), '.') !== want) bad += 'text ' + escape(p) + ' in ' + escape(s) + ';'; }
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -84786,7 +82214,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||

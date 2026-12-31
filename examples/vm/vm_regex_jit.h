@@ -44,6 +44,7 @@ struct VmReNode {
   bool canMatchEmpty = false;
   bool isSingleByte = false;
   bool deterministic = false;
+  bool wide = false;  // of a character that can have more than one byte: `mask` decides by the first one, `part` not
   u8 ch = 0;
   u32 minR = 1, maxR = 1;
   u32 grpIdx = 0;
@@ -51,6 +52,8 @@ struct VmReNode {
   size_t minBytes = 0, maxBytes = 0;
   uint64_t groupMask = 0;
   uint64_t mask[4] = {0, 0, 0, 0};
+  uint64_t part[4] = {0, 0, 0, 0};
+  const void* set = nullptr;  // for VmReProg::setStep where `part` holds
   std::vector<u32> kids;
 };
 
@@ -66,6 +69,10 @@ struct VmReProg {
   bool multiline = false, dotAll = false, icase = false;
   bool allowFullMatch = false;
   bool supported = true;
+  bool wide = false;     // the text is WTF-8, and a match begins and ends between characters
+  bool jsLines = false;  // lines end with \n, \r, U+2028 or U+2029
+  int64_t (*setStep)(const void* set, const char* p) = nullptr;                 // bytes of the character at p, 0: not in it
+  const void* (*nextLineEnd)(const char* p, const char* end) = nullptr;  // last byte of the next line end
 
   bool anchoredBol = false, anchoredMlBol = false, isPureLit = false, hasFirstMask = false;
   int firstSingleByte = -1;
@@ -90,6 +97,11 @@ struct VmReProg {
   static u8 toLowerAscii(u8 c) { return (c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c; }
   static void setBit(uint64_t m[4], u8 c) { m[c >> 6] |= 1ULL << (c & 63); }
   static bool testBit(const uint64_t m[4], u8 c) { return ((m[c >> 6] >> (c & 63)) & 1ULL) != 0; }
+  // The bytes that a character of a leaf can begin with
+  static void leafFirst(const VmReNode& n, uint64_t out[4]) {
+    for (int i = 0; i < 4; i++)
+      out[i] = n.mask[i] | n.part[i];
+  }
   static bool masksDisjoint(const uint64_t a[4], const uint64_t b[4]) {
     return ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) == 0;
   }
@@ -195,7 +207,7 @@ struct VmReProg {
       bool allSingle = !nodes[idx].kids.empty();
       for (u32 k : nodes[idx].kids) {
         auto kk = nodes[k].kind;
-        if (kk != VmReNode::Lit && kk != VmReNode::Dot && kk != VmReNode::ClassMask) {
+        if ((kk != VmReNode::Lit && kk != VmReNode::Dot && kk != VmReNode::ClassMask) || nodes[k].wide) {
           allSingle = false;
           break;
         }
@@ -240,7 +252,8 @@ struct VmReProg {
     case VmReNode::Dot:
     case VmReNode::ClassMask:
       n.isSingleByte = true;
-      n.minBytes = n.maxBytes = 1;
+      n.minBytes = 1;
+      n.maxBytes = n.wide ? 4 : 1;
       break;
     case VmReNode::LitStr:
       n.minBytes = n.maxBytes = n.strLen;
@@ -461,7 +474,7 @@ struct VmReProg {
     const VmReNode& n = nodes[idx];
     if (n.isSingleByte) {
       for (int i = 0; i < 4; i++)
-        out[i] |= n.mask[i];
+        out[i] |= n.mask[i] | n.part[i];
       return true;
     }
     if (n.kind == VmReNode::LitStr && n.strLen > 0) {
@@ -674,7 +687,7 @@ struct VmReJitBuilder {
   bool usesRepState = false;
   u32 numRepStates = 0;
   u32 numLaSlots = 0;
-  u32 memchrFn = UINT32_MAX, memmemFn = UINT32_MAX;
+  u32 memchrFn = UINT32_MAX, memmemFn = UINT32_MAX, setStepFn = UINT32_MAX, nextLineFn = UINT32_MAX;
 
   struct MaskGlob {
     uint64_t m[4];
@@ -697,6 +710,17 @@ struct VmReJitBuilder {
     if (memmemFn == UINT32_MAX)
       memmemFn = vmRegHost(M, syms, "__vmre_memmem", (void*)&vmReHostMemmem, IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
     return memmemFn;
+  }
+
+  u32 getSetStep() {
+    if (setStepFn == UINT32_MAX)
+      setStepFn = vmRegHost(M, syms, "__vmre_setstep", (void*)prog.setStep, IT_W, {IT_W, IT_W}, true);
+    return setStepFn;
+  }
+  u32 getNextLineEnd() {
+    if (nextLineFn == UINT32_MAX)
+      nextLineFn = vmRegHost(M, syms, "__vmre_nextline", (void*)prog.nextLineEnd, IT_W, {IT_W, IT_W}, true);
+    return nextLineFn;
   }
 
   u32 addRoData(const void* data, size_t sz, u32 align = 8) {
@@ -854,6 +878,214 @@ struct VmReJitBuilder {
     Inst* word = B.ld(b, B.elemPtr(b, base, wIdx, 3), IT_W, TC_RO, 8);
     Inst* bIdx = B.bin(b, Op::And, IT_W, ch, B.cW(b, 63));
     return B.bin(b, Op::And, IT_W, B.bin(b, Op::ShrL, IT_W, word, bIdx), B.cW(b, 1));
+  }
+
+  Inst* isByte(Block* b, Inst* c, i64 v) const { return B.cmp(b, Op::Eq, c, B.cW(b, v)); }
+
+  // Whether c, the byte before or at sp, belongs to the end of a line
+  void emitLineEnd(Block* b, Inst* c, Inst* sp, bool before, Block* yesB, Block* noB) {
+    if (!prog.jsLines) {
+      B.condBr(b, isByte(b, c, '\n'), yesB, noB);
+      return;
+    }
+    Inst* ascii = B.bin(b, Op::Or, IT_W, isByte(b, c, '\n'), isByte(b, c, '\r'));
+    if (!prog.wide) {
+      B.condBr(b, ascii, yesB, noB);
+      return;
+    }
+    // U+2028 and U+2029 are E2 80 A8 and E2 80 A9
+    Block *bMore = f->newBlock(nullptr), *bAll = f->newBlock(nullptr);
+    B.condBr(b, ascii, yesB, bMore);
+    Inst* room = before ? B.cmp(bMore, Op::LeU, B.cW(bMore, 3), sp)
+                        : B.cmp(bMore, Op::LeU, B.bin(bMore, Op::Add, IT_W, sp, B.cW(bMore, 3)), argLen);
+    B.condBr(bMore, B.bin(bMore, Op::And, IT_W, room, B.cmp(bMore, Op::LeU, B.cW(bMore, 0x80), c)), bAll, noB);
+    Inst* at = B.bin(bAll, Op::Add, IT_W, argS, sp);
+    Inst* b0 = B.ldOff(bAll, at, before ? -3 : 0, IT_W, TC_ANY, 1, false);
+    Inst* b1 = B.ldOff(bAll, at, before ? -2 : 1, IT_W, TC_ANY, 1, false);
+    Inst* b2 = B.ldOff(bAll, at, before ? -1 : 2, IT_W, TC_ANY, 1, false);
+    Inst* hit = B.bin(bAll, Op::And, IT_W, isByte(bAll, b0, 0xe2), isByte(bAll, b1, 0x80));
+    hit = B.bin(bAll, Op::And, IT_W, hit, isByte(bAll, B.bin(bAll, Op::Or, IT_W, b2, B.cW(bAll, 1)), 0xa9));
+    B.condBr(bAll, hit, yesB, noB);
+  }
+
+  static bool anyBit(const uint64_t m[4]) { return (m[0] | m[1] | m[2] | m[3]) != 0; }
+
+  // Where the character at p ends if it belongs to a leaf that is `wide`; p is within the text, b goes on after it
+  Inst* emitWideStep(Block*& b, Inst* p, const VmReNode& n, Block* failB) {
+    Inst* ch = B.ld(b, B.bin(b, Op::Add, IT_W, argS, p), IT_W, TC_ANY, 1, false);
+    const bool part = anyBit(n.part);
+    Block *bFull = f->newBlock(nullptr), *bRest = part ? f->newBlock(nullptr) : failB;
+    B.condBr(b, emitTestMask(b, ch, n.mask), bFull, bRest);
+    Inst* len = B.cW(bFull, 1);
+    for (i64 lead : {0xc0, 0xe0, 0xf0})
+      len = B.bin(bFull, Op::Add, IT_W, len, B.cmp(bFull, Op::LeU, B.cW(bFull, lead), ch));
+    Inst* pFull = B.bin(bFull, Op::Add, IT_W, p, len);
+    if (!part) {
+      b = bFull;
+      return pFull;
+    }
+    Block *bCall = f->newBlock(nullptr), *bPart = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
+    B.br(bFull, bJoin);
+    B.condBr(bRest, emitTestMask(bRest, ch, n.part), bCall, failB);
+    Inst* step = emitSetStep(bCall, p, n);
+    B.condBr(bCall, B.cmp(bCall, Op::Ne, step, B.cW(bCall, 0)), bPart, failB);
+    Inst* pPart = B.bin(bPart, Op::Add, IT_W, p, step);
+    B.br(bPart, bJoin);
+    b = bJoin;
+    return B.phi2(bJoin, IT_W, pFull, pPart);
+  }
+  Inst* emitSetStep(Block* b, Inst* p, const VmReNode& n) {
+    return B.call(b, getSetStep(), IT_W, {B.cW(b, (i64)(uintptr_t)n.set), B.bin(b, Op::Add, IT_W, argS, p)});
+  }
+
+  // The same as emitSingleByteRep() for a leaf that is `wide`: limits count characters, a step back goes over one
+  Block* emitWideRep(Block* b, Block* nextB, Block* failB, const VmReNode& r, const VmReNode& atom, const u32* follow,
+                     size_t followN, bool tailEnd) {
+    auto inside = [&](Block*& at, Inst* p, Block* endB) {
+      Block* bIn = f->newBlock(nullptr);
+      B.condBr(at, B.cmp(at, Op::LtU, p, argLen), bIn, endB, VM_PROB_LIKELY);
+      at = bIn;
+    };
+    if (r.minR > 0 && r.minR <= 3) {
+      for (u32 k = 0; k < r.minR; k++) {
+        Inst* sp = ldSp(b);
+        inside(b, sp, failB);
+        Inst* q = emitWideStep(b, sp, atom, failB);
+        stSp(b, q);
+      }
+    } else if (r.minR > 0) {
+      Inst *sp0 = ldSp(b), *zero = B.cW(b, 0);
+      Block *bHdr = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
+      B.br(b, bHdr);
+      Inst *pPhi = f->emitEnd(bHdr, Op::Phi, IT_W), *nPhi = f->emitEnd(bHdr, Op::Phi, IT_W);
+      addArg(pPhi, sp0);
+      addArg(nPhi, zero);
+      Block* at = bHdr;
+      inside(at, pPhi, failB);
+      Inst* q = emitWideStep(at, pPhi, atom, failB);
+      Inst* n1 = B.bin(at, Op::Add, IT_W, nPhi, B.cW(at, 1));
+      B.condBr(at, B.cmp(at, Op::LtU, n1, B.cW(at, (i64)r.minR)), bHdr, bDone, VM_PROB_LOOP);
+      addArg(pPhi, q);
+      addArg(nPhi, n1);
+      stSp(bDone, q);
+      b = bDone;
+    }
+    if (r.minR == r.maxR) {
+      B.br(b, nextB);
+      return b;
+    }
+
+    const bool bounded = r.maxR != UINT32_MAX;
+    const i64 extra = (i64)r.maxR - (i64)r.minR;
+    Inst* minPos = ldSp(b);
+    if (r.lazy) {
+      // Frame: how many more characters it may take, where it is
+      Block* bHandler = f->newBlock(nullptr);
+      const i64 stId = allocState(bHandler);
+      b = emitBtPush3(b, B.cW(b, bounded ? extra : 0), minPos, stId);
+      B.br(b, nextB);
+
+      Inst* top = B.ldPtr(bHandler, btTopSlot, TC_RE_BTTOP);
+      Inst* curP = B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), kVmPtrShift);
+      Inst* cntP = B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), kVmPtrShift);
+      Inst *cur = B.ldPtr(bHandler, curP, TC_RE_BTBUF), *left = B.ldPtr(bHandler, cntP, TC_RE_BTBUF);
+      Block *bNoMore = f->newBlock(nullptr), *bKeep = f->newBlock(nullptr), *bGo = f->newBlock(nullptr);
+      Block* at = bHandler;
+      inside(at, cur, bNoMore);
+      Inst* q = emitWideStep(at, cur, atom, bNoMore);
+      B.stPtr(bNoMore, btTopSlot, B.bin(bNoMore, Op::Sub, IT_W, top, B.cW(bNoMore, 2)), TC_RE_BTTOP);
+      B.br(bNoMore, btPopB);
+      stSp(at, q);
+      Inst* left1 = B.bin(at, Op::Sub, IT_W, left, B.cW(at, 1));
+      if (bounded) {
+        Block* bPop = f->newBlock(nullptr);
+        B.condBr(at, B.cmp(at, Op::Ne, left1, B.cW(at, 0)), bKeep, bPop);
+        B.stPtr(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP);
+        B.br(bPop, bGo);
+      } else {
+        B.br(at, bKeep);
+      }
+      B.stPtr(bKeep, curP, q, TC_RE_BTBUF);
+      B.stPtr(bKeep, cntP, left1, TC_RE_BTBUF);
+      B.stPtr(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP);
+      B.br(bKeep, bGo);
+      B.br(bGo, nextB);
+      return b;
+    }
+
+    Block *bHdr = f->newBlock(nullptr), *bExit = f->newBlock(nullptr);
+    Inst* zero = bounded ? B.cW(b, 0) : nullptr;
+    B.br(b, bHdr);
+    Inst* pPhi = f->emitEnd(bHdr, Op::Phi, IT_W);
+    addArg(pPhi, minPos);
+    Block* at = bHdr;
+    if (bounded) {
+      Inst* nPhi = f->emitEnd(bHdr, Op::Phi, IT_W);
+      addArg(nPhi, zero);
+      Block* bIn = f->newBlock(nullptr);
+      B.condBr(at, B.cmp(at, Op::LtU, nPhi, B.cW(at, extra)), bIn, bExit, VM_PROB_LOOP);
+      at = bIn;
+      inside(at, pPhi, bExit);
+      Inst* q = emitWideStep(at, pPhi, atom, bExit);
+      Inst* n1 = B.bin(at, Op::Add, IT_W, nPhi, B.cW(at, 1));
+      B.br(at, bHdr);
+      addArg(pPhi, q);
+      addArg(nPhi, n1);
+    } else {
+      // Byte by byte: what follows the first byte of a character that is taken is taken as well
+      uint64_t loop[4] = {atom.mask[0], atom.mask[1], atom.mask[2] | ~0ULL, atom.mask[3]};
+      inside(at, pPhi, bExit);
+      Inst* ch = B.ld(at, B.bin(at, Op::Add, IT_W, argS, pPhi), IT_W, TC_ANY, 1, false);
+      Inst* p1 = B.bin(at, Op::Add, IT_W, pPhi, B.cW(at, 1));
+      const bool part = anyBit(atom.part);
+      Block* bRest = part ? f->newBlock(nullptr) : bExit;
+      B.condBr(at, emitTestMask(at, ch, loop), bHdr, bRest, VM_PROB_LOOP);
+      addArg(pPhi, p1);
+      if (part) {
+        Block *bCall = f->newBlock(nullptr), *bOn = f->newBlock(nullptr);
+        B.condBr(bRest, emitTestMask(bRest, ch, atom.part), bCall, bExit);
+        Inst* step = emitSetStep(bCall, pPhi, atom);
+        B.condBr(bCall, B.cmp(bCall, Op::Ne, step, B.cW(bCall, 0)), bOn, bExit);
+        Inst* p2 = B.bin(bOn, Op::Add, IT_W, pPhi, step);
+        B.br(bOn, bHdr);
+        addArg(pPhi, p2);
+      }
+    }
+    stSp(bExit, pPhi);
+    if (isPossessiveFollow(atom, follow, followN, tailEnd)) {
+      B.br(bExit, nextB);
+      return bExit;
+    }
+
+    // Frame: the least position, the one tried last
+    Block *bPush = f->newBlock(nullptr), *bGoNext = f->newBlock(nullptr), *bHandler = f->newBlock(nullptr);
+    const i64 stId = allocState(bHandler);
+    B.condBr(bExit, B.cmp(bExit, Op::LtU, minPos, pPhi), bPush, bGoNext);
+    bPush = emitBtPush3(bPush, minPos, pPhi, stId);
+    B.br(bPush, bGoNext);
+    B.br(bGoNext, nextB);
+
+    Inst* top = B.ldPtr(bHandler, btTopSlot, TC_RE_BTTOP);
+    Inst* curP = B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 1)), kVmPtrShift);
+    Inst* cur = B.ldPtr(bHandler, curP, TC_RE_BTBUF);
+    Inst* minP = B.ldPtr(bHandler, B.elemPtr(bHandler, btBufSlot, B.bin(bHandler, Op::Sub, IT_W, top, B.cW(bHandler, 2)), kVmPtrShift),
+                         TC_RE_BTBUF);
+    Block *bBack = f->newBlock(nullptr), *bAt = f->newBlock(nullptr), *bKeep = f->newBlock(nullptr), *bPop = f->newBlock(nullptr);
+    B.br(bHandler, bBack);
+    Inst* qPhi = f->emitEnd(bBack, Op::Phi, IT_W);
+    addArg(qPhi, cur);
+    Inst* q = B.bin(bBack, Op::Sub, IT_W, qPhi, B.cW(bBack, 1));
+    Inst* c = B.ld(bBack, B.bin(bBack, Op::Add, IT_W, argS, q), IT_W, TC_ANY, 1, false);
+    B.condBr(bBack, B.cmp(bBack, Op::Eq, B.bin(bBack, Op::And, IT_W, c, B.cW(bBack, 0xc0)), B.cW(bBack, 0x80)), bBack, bAt);
+    addArg(qPhi, q);
+    stSp(bAt, q);
+    B.condBr(bAt, B.cmp(bAt, Op::LtU, minP, q), bKeep, bPop, VM_PROB_LOOP);
+    B.stPtr(bKeep, curP, q, TC_RE_BTBUF);
+    B.stPtr(bKeep, btTopSlot, B.bin(bKeep, Op::Add, IT_W, top, B.cW(bKeep, 1)), TC_RE_BTTOP);
+    B.br(bKeep, nextB);
+    B.stPtr(bPop, btTopSlot, B.bin(bPop, Op::Sub, IT_W, top, B.cW(bPop, 2)), TC_RE_BTTOP);
+    B.br(bPop, nextB);
+    return bGoNext;
   }
 
   // Emit exact or ASCII-icase literal string comparison at s + sp; advances sp and returns updated block
@@ -1052,15 +1284,18 @@ struct VmReJitBuilder {
   }
 
   // Check if a greedy single-byte Rep followed by optional nextSibling (or end-of-regex) is statically possessive
-  bool isPossessiveFollow(const uint64_t atomMask[4], const u32* followNodes, size_t followCount, bool tailEnd) const {
+  bool isPossessiveFollow(const VmReNode& atom, const u32* followNodes, size_t followCount, bool tailEnd) const {
     if (followCount == 0)
       return tailEnd;
     const VmReNode& fn = prog.nodes[followNodes[0]];
     if (followCount == 1 && tailEnd && fn.kind == VmReNode::Eol && !fn.multiline)
       return true;
     uint64_t fMask[4] = {0, 0, 0, 0};
-    if (prog.computeFirstMaskRec(followNodes[0], fMask, false))
+    if (prog.computeFirstMaskRec(followNodes[0], fMask, false)) {
+      uint64_t atomMask[4];
+      VmReProg::leafFirst(atom, atomMask);
       return VmReProg::masksDisjoint(atomMask, fMask);
+    }
     return false;
   }
 
@@ -1088,7 +1323,7 @@ struct VmReJitBuilder {
     case VmReNode::Rep: {
       const VmReNode& atom = prog.nodes[n.kids[0]];
       if (atom.isSingleByte)
-        return n.minR != n.maxR && (n.lazy || !isPossessiveFollow(atom.mask, follow, followN, tailEnd));
+        return n.minR != n.maxR && (n.lazy || !isPossessiveFollow(atom, follow, followN, tailEnd));
       return true;
     }
     case VmReNode::Lookahead:
@@ -1131,7 +1366,7 @@ struct VmReJitBuilder {
       if (atom.isSingleByte) {
         if (n.minR == n.maxR)
           return;
-        if (!n.lazy && isPossessiveFollow(atom.mask, follow, followN, tailEnd))
+        if (!n.lazy && isPossessiveFollow(atom, follow, followN, tailEnd))
           return;
         needsBt = true;
         return;
@@ -1254,7 +1489,7 @@ struct VmReJitBuilder {
     addArg(pPhi, pNext);
 
     stSp(bExit, pPhi);
-    if (isPossessiveFollow(atom.mask, follow, followN, tailEnd)) {
+    if (isPossessiveFollow(atom, follow, followN, tailEnd)) {
       B.br(bExit, nextB);
       return bExit;
     }
@@ -1406,6 +1641,12 @@ struct VmReJitBuilder {
       Inst* sp = ldSp(b);
       Block* bChk = f->newBlock(nullptr);
       B.condBr(b, B.cmp(b, Op::LtU, sp, argLen), bChk, failB, VM_PROB_LIKELY);
+      if (n.wide) {
+        Inst* q = emitWideStep(bChk, sp, n, failB);
+        stSp(bChk, q);
+        B.br(bChk, nextB);
+        return;
+      }
       Inst* ch = B.ld(bChk, B.bin(bChk, Op::Add, IT_W, argS, sp), IT_W, TC_ANY, 1, false);
       Block* bAdv = f->newBlock(nullptr);
       B.condBr(bChk, emitTestMask(bChk, ch, n.mask), bAdv, failB);
@@ -1422,7 +1663,7 @@ struct VmReJitBuilder {
         B.condBr(b, B.cmp(b, Op::Eq, sp, B.cW(b, 0)), nextB, bPrev);
         Inst* prevC = B.ld(bPrev, B.bin(bPrev, Op::Add, IT_W, argS, B.bin(bPrev, Op::Sub, IT_W, sp, B.cW(bPrev, 1))),
                            IT_W, TC_ANY, 1, false);
-        B.condBr(bPrev, B.cmp(bPrev, Op::Eq, prevC, B.cW(bPrev, '\n')), nextB, failB);
+        emitLineEnd(bPrev, prevC, sp, true, nextB, failB);
       }
       return;
     }
@@ -1434,7 +1675,7 @@ struct VmReJitBuilder {
         Block* bCur = f->newBlock(nullptr);
         B.condBr(b, B.cmp(b, Op::Eq, sp, argLen), nextB, bCur);
         Inst* curC = B.ld(bCur, B.bin(bCur, Op::Add, IT_W, argS, sp), IT_W, TC_ANY, 1, false);
-        B.condBr(bCur, B.cmp(bCur, Op::Eq, curC, B.cW(bCur, '\n')), nextB, failB);
+        emitLineEnd(bCur, curC, sp, false, nextB, failB);
       }
       return;
     }
@@ -1527,6 +1768,10 @@ struct VmReJitBuilder {
     }
     case VmReNode::Rep: {
       const VmReNode& atom = prog.nodes[n.kids[0]];
+      if (atom.wide) {
+        emitWideRep(b, nextB, failB, n, atom, follow, followN, tailEnd);
+        return;
+      }
       if (atom.isSingleByte) {
         emitSingleByteRep(b, nextB, failB, n, atom, follow, followN, tailEnd);
         return;
@@ -1957,6 +2202,19 @@ struct VmReJitBuilder {
       B.br(outerLoopB, bAttempt);
     }
 
+    // A step or a skip may have led into a character
+    if (prog.wide) {
+      Block *bIn = f->newBlock(nullptr), *bTest = f->newBlock(nullptr), *bMove = f->newBlock(nullptr);
+      Inst* p = B.ldPtr(bAttempt, posSlot, TC_RE_POS);
+      B.condBr(bAttempt, B.cmp(bAttempt, Op::LtU, p, argLen), bTest, bIn, VM_PROB_LIKELY);
+      Inst* c = B.ld(bTest, B.bin(bTest, Op::Add, IT_W, argS, p), IT_W, TC_ANY, 1, false);
+      B.condBr(bTest, B.cmp(bTest, Op::Eq, B.bin(bTest, Op::And, IT_W, c, B.cW(bTest, 0xc0)), B.cW(bTest, 0x80)), bMove, bIn);
+      Inst* p1 = B.bin(bMove, Op::Add, IT_W, p, B.cW(bMove, 1));
+      B.stPtr(bMove, posSlot, p1, TC_RE_POS);
+      B.condBr(bMove, B.cmp(bMove, Op::LeU, p1, B.ldPtr(bMove, limSlot, TC_RE_LIM)), outerLoopB, retNoMatchB, VM_PROB_LOOP);
+      bAttempt = bIn;
+    }
+
     // Initialize attempt state at pos
     Inst* startPos = B.ldPtr(bAttempt, posSlot, TC_RE_POS);
     stSp(bAttempt, startPos);
@@ -2003,9 +2261,10 @@ struct VmReJitBuilder {
       Block* bStep = f->newBlock(nullptr);
       B.condBr(attemptFailB, B.cmp(attemptFailB, Op::LtU, curP, lim), bStep, retNoMatchB, VM_PROB_LOOP);
       if (prog.anchoredMlBol) {
-        Inst* nl = B.call(bStep, getMemchr(), IT_W,
-                          {B.bin(bStep, Op::Add, IT_W, argS, curP), B.cW(bStep, '\n'),
-                           B.bin(bStep, Op::Sub, IT_W, argLen, curP)});
+        Inst* at = B.bin(bStep, Op::Add, IT_W, argS, curP);
+        Inst* nl = prog.jsLines ? B.call(bStep, getNextLineEnd(), IT_W, {at, B.bin(bStep, Op::Add, IT_W, argS, argLen)})
+                                : B.call(bStep, getMemchr(), IT_W,
+                                         {at, B.cW(bStep, '\n'), B.bin(bStep, Op::Sub, IT_W, argLen, curP)});
         Block* bNlHit = f->newBlock(nullptr);
         B.condBr(bStep, B.cmp(bStep, Op::Ne, nl, B.cW(bStep, 0)), bNlHit, retNoMatchB);
         Inst* nxtP = B.bin(bNlHit, Op::Add, IT_W, B.bin(bNlHit, Op::Sub, IT_W, nl, argS), B.cW(bNlHit, 1));
