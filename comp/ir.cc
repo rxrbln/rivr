@@ -862,24 +862,26 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   if (user->op != Op::DbgValue && irRealUsers(v, 5) <= 4)
     for (Inst* u : v->users)
       u->touched = true;
-  if (v->users.n == 1) {
-    if (v->users.p[0] == user)
+  Inst** up = v->users.p;
+  u32 n = v->users.n;
+  if (n == 1) {
+    if (up[0] == user)
       v->users.n = 0;
     return;
   }
-  for (u32 k = v->users.n; k-- > 0;)
-    if (v->users[k] == user) {
+  for (u32 k = n; k-- > 0;)
+    if (up[k] == user) {
       if (user->op == Op::DbgValue) {
         v->users.erase(k);
         return;
       }
       // swap with the last non-DbgValue user so -g never changes user order
-      u32 last = v->users.n;
-      while (last > k + 1 && v->users[last - 1]->op == Op::DbgValue)
+      u32 last = n;
+      while (last > k + 1 && up[last - 1]->op == Op::DbgValue)
         last--;
-      v->users[k] = v->users[last - 1];
-      if (last == v->users.n)
-        v->users.pop();
+      up[k] = up[last - 1];
+      if (last == n)
+        v->users.n = n - 1;
       else
         v->users.erase(last - 1);
       return;
@@ -906,19 +908,75 @@ void replaceAllUses(Inst* old, Inst* nw) {
   if (old == nw)
     return;
   irEpoch++;
+  u32 nu = old->users.n;
   bool mem = isMemOrAddrOp(old->op) || isMemOrAddrOp(nw->op);
-  for (Inst* u : old->users) {
-    mem |= isMemOrAddrOp(u->op);
-    u->touched = true;
-    for (Inst*& a : u->args)
-      if (a == old) {
-        a = nw;
-        nw->users.push(u);
+  if (!nu) {
+    if (mem)
+      memEpoch++;
+    return;
+  }
+  nw->users.reserve(nw->users.n + nu);
+  Inst** up = old->users.p;
+  Inst* prev = nullptr;
+  static thread_local Vec<Inst*> repHt;
+  static thread_local Vec<u32> repUsed;
+  bool useHt = nu >= 8;
+  u32 mask = 0;
+  if (useHt) {
+    u32 need = 64;
+    while (need < nu * 2)
+      need *= 2;
+    if (repHt.n < need)
+      repHt.assign(need, nullptr);
+    mask = repHt.n - 1;
+    repUsed.clear();
+  }
+  Inst** ht = repHt.p;
+  for (u32 k = 0; k < nu; k++) {
+    Inst* u = up[k];
+    if (u == prev)
+      continue;
+    prev = u;
+    if (useHt) {
+      u32 h = (u32)(((uintptr_t)u >> 4) * 2654435761u) & mask;
+      bool dup = false;
+      while (ht[h]) {
+        if (ht[h] == u) {
+          dup = true;
+          break;
+        }
+        h = (h + 1) & mask;
       }
+      if (dup)
+        continue;
+      ht[h] = u;
+      repUsed.push(h);
+    }
+    if (!mem && isMemOrAddrOp(u->op))
+      mem = true;
+    u->touched = true;
+    Inst** ap = u->args.p;
+    u32 na = u->args.n;
+    for (u32 j = 0; j < na; j++)
+      if (ap[j] == old) {
+        ap[j] = nw;
+        if (nw->users.n < nw->users.cap)
+          nw->users.p[nw->users.n++] = u;
+        else
+          nw->users.push(u);
+      }
+  }
+  if (useHt) {
+    for (u32 s : repUsed)
+      ht[s] = nullptr;
+    if (repHt.cap > 16384)
+      repHt.reset();
+    if (repUsed.cap > 8192)
+      repUsed.reset();
   }
   if (mem)
     memEpoch++;
-  old->users.clear();
+  old->users.n = 0;
 }
 
 void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users) {

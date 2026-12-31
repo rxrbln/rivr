@@ -288,7 +288,7 @@ u32 MFunc::newVreg(u8 cls) {
 }
 
 MInst& ISel::put(const MInst& m) {
-  cb->insts.push(m);
+  cb->insts.pushFast(m);
   return finish(cb->insts.back());
 }
 
@@ -2902,6 +2902,8 @@ void ISel::run() {
         predAt[b->preds[k]->id] = k;
   for (Block* b : order) {
     cb = &mf.blocks[b->id];
+    if (b->insts.n)
+      cb->insts.reserve(b->insts.n * 2 + 4);
     flagsCond = nullptr;
     Inst* tail = b->ehPadIdx ? nullptr : sibling(b);
     if (tail) {

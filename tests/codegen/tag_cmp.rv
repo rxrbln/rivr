@@ -1,0 +1,155 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// AArch64 and RISC-V 64 high-bit NaN-box tag-compare folding: masked tag
+// equality and ordered high-bit compares fold to shift + immediate compare
+// without materializing 64-bit tag constants.
+// exit: 0
+// codegen: arm64 - is_num sbfm cmpi !movz !movk ops<=5
+// codegen: arm64 - is_not_num sbfm cmpi !movz !movk ops<=5
+// codegen: arm64 - is_num_le sbfm cmpi !movn !movk ops<=5
+// codegen: arm64 - is_tag_obj sbfm cmpi !andi !movz !movk ops<=5
+// codegen: arm64 - is_tag_obj_val sbfm cmpi !andi !movz !movk ops<=5
+// codegen: arm64 - is_pos_tag ubfm cmpi !andi !movz !movk ops<=5
+// codegen: arm64 - is_pos_lt ubfm cmpi !movz !movk ops<=5
+// codegen: arm64 - is_mid_lt sbfm cmpi !movz !movk ops<=5
+// codegen: arm64 - is_signed_lt sbfm cmpi !movz !movk ops<=5
+// codegen: rv64 - is_num srai bltu !slli !lui ops<=9
+// codegen: rv64 - is_num_val srai sltiu !slli !lui ops<=4
+// codegen: rv64 - is_num_le srai bgeu !slli !lui ops<=9
+// codegen: rv64 - is_num_le_val srai sltiu !slli !lui ops<=4
+// codegen: rv64 - is_tag_obj srai beq !slli !and !lui ops<=9
+// codegen: rv64 - is_tag_obj_val srai xori sltiu !slli !and !lui ops<=5
+// codegen: rv64 - is_pos_tag srli xori sltiu !slli !and !lui ops<=5
+// codegen: rv64 - is_pos_lt srli sltiu !slli !lui ops<=4
+// codegen: rv64 - is_mid_lt srai sltiu !slli !lui ops<=4
+// codegen: rv64 - is_signed_lt srai blt !slli !lui ops<=9
+// codegen: rv64 rva23 is_num srai sltiu !slli !lui ops<=6
+// codegen: rv64 rva23 is_tag_obj srai xori !slli !and !lui ops<=7
+
+pub [13]u64 vals = [
+    0,
+    1,
+    0x7FEFFFFFFFFFFFFF,
+    0x7FF0000000000000,
+    0x7FF0000000000001,
+    0x7FFFFFFFFFFFFFFF,
+    0x8000000000000000,
+    0xFFF7FFFFFFFFFFFF,
+    0xFFF8000000000000,
+    0xFFF87FFFFFFFFFFF,
+    0xFFF8800000000000,
+    0xFFF9000000000000,
+    0xFFFFFFFFFFFFFFFF,
+];
+
+pub fn i64 is_num(u64 v) {
+    if (v < 0xFFF8000000000000)
+        return 1;
+    0
+}
+
+pub fn i64 is_num_val(u64 v) {
+    (v < 0xFFF8000000000000) as i64
+}
+
+pub fn i64 is_not_num(u64 v) {
+    if (v >= 0xFFF8000000000000)
+        return 1;
+    0
+}
+
+pub fn i64 is_num_le(u64 v) {
+    if (v <= 0xFFF7FFFFFFFFFFFF)
+        return 1;
+    0
+}
+
+pub fn i64 is_num_le_val(u64 v) {
+    (v <= 0xFFF7FFFFFFFFFFFF) as i64
+}
+
+pub fn i64 is_not_num_gt(u64 v) {
+    if (v > 0xFFF7FFFFFFFFFFFF)
+        return 1;
+    0
+}
+
+pub fn i64 is_tag_obj(u64 v) {
+    if ((v & 0xFFFF000000000000) == 0xFFF9000000000000)
+        return 1;
+    0
+}
+
+pub fn i64 is_tag_obj_val(u64 v) {
+    ((v & 0xFFFF000000000000) == 0xFFF9000000000000) as i64
+}
+
+pub fn i64 is_not_tag_obj_val(u64 v) {
+    ((v & 0xFFFF000000000000) != 0xFFF9000000000000) as i64
+}
+
+pub fn i64 is_pos_tag(u64 v) {
+    ((v & 0xFFF0000000000000) == 0x7FE0000000000000) as i64
+}
+
+pub fn i64 is_pos_lt(u64 v) {
+    (v < 0x7FF0000000000000) as i64
+}
+
+pub fn i64 is_mid_lt(u64 v) {
+    (v < 0xFFF8800000000000) as i64
+}
+
+pub fn i64 is_signed_lt(i64 v) {
+    if (v < -2251799813685248)
+        return 1;
+    0
+}
+
+pub fn i64 is_signed_ge(i64 v) {
+    if (v >= -2251799813685248)
+        return 1;
+    0
+}
+
+pub fn isize main() {
+    for (usize i = 0; i < countof(vals); i += 1) {
+        u64 v = vals[i];
+        i64 expect_num = if (i < 8) 1 else 0;
+        i64 expect_obj = if (i == 11) 1 else 0;
+        i64 expect_pos_tag = if (i == 2) 1 else 0;
+        i64 expect_pos_lt = if (i < 3) 1 else 0;
+        i64 expect_mid_lt = if (i < 10) 1 else 0;
+        if (is_num(v) != expect_num)
+            return 1;
+        if (is_num_val(v) != expect_num)
+            return 2;
+        if (is_not_num(v) != 1 - expect_num)
+            return 3;
+        if (is_num_le(v) != expect_num)
+            return 4;
+        if (is_num_le_val(v) != expect_num)
+            return 5;
+        if (is_not_num_gt(v) != 1 - expect_num)
+            return 6;
+        if (is_tag_obj(v) != expect_obj)
+            return 7;
+        if (is_tag_obj_val(v) != expect_obj)
+            return 8;
+        if (is_not_tag_obj_val(v) != 1 - expect_obj)
+            return 9;
+        if (is_pos_tag(v) != expect_pos_tag)
+            return 10;
+        if (is_pos_lt(v) != expect_pos_lt)
+            return 11;
+        if (is_mid_lt(v) != expect_mid_lt)
+            return 12;
+        i64 sv = v as i64;
+        i64 expect_slt = if (i == 6 || i == 7) 1 else 0;
+        if (is_signed_lt(sv) != expect_slt)
+            return 13;
+        if (is_signed_ge(sv) != 1 - expect_slt)
+            return 14;
+    }
+    0
+}

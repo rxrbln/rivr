@@ -506,16 +506,20 @@ bool LiveSets::liveIn(u32 b, u32 x) const {
 }
 
 void LiveSets::rename(const Vec<u32>& to) {
-  Vec<u32> seen;
-  seen.assign(to.n, 0);
-  u32 stamp = 0;
+  static thread_local Vec<u32> seen;
+  static thread_local u32 stamp = 0;
+  if (seen.n < to.n)
+    seen.resize(to.n);
   for (Vec<u32>* v : {&in, &out}) {
     Vec<u32>& off = v == &in ? inOff : outOff;
     u32 w = 0;
     for (u32 b = 0, k = 0; b + 1 < off.n; b++) {
       u32 from = w;
       bool sorted = true;
-      stamp++;
+      if (++stamp == 0) {
+        seen.fill(0);
+        stamp = 1;
+      }
       for (; k < off[b + 1]; k++) {
         u32 x = to[(*v)[k]];
         if (seen[x] == stamp)
@@ -529,6 +533,10 @@ void LiveSets::rename(const Vec<u32>& to) {
       off[b + 1] = w;
     }
     v->resize(w);
+  }
+  if (seen.cap > 16384) {
+    seen.reset();
+    stamp = 0;
   }
 }
 

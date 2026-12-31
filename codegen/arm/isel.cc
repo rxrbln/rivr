@@ -1172,6 +1172,76 @@ struct Sel : ISel {
     put(m);
     return cond(c->op, swap);
   }
+  // ((x & mask) == tag) / != tag where mask = ~((1ULL << k) - 1), k in [33, 63],
+  // (tag & ~mask) == 0, and (tag >> k) or ((i64)tag >> k) fits in CMPI/CMN
+  bool highTagShift(Inst* c, Inst*& x, u32& sh, i64& imm, bool& sgn) const {
+    if ((c->op != ::Op::Eq && c->op != ::Op::Ne) || c->imm == 32)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isC(b) || !b->imm || a->op != ::Op::And || a->ty != IT_W || a->bb != c->bb || realUsers(a) != 1)
+      return false;
+    Inst *ax = a->args[0], *am = a->args[1];
+    if (isC(ax))
+      std::swap(ax, am);
+    if (!isC(am) || isC(ax))
+      return false;
+    u64 m = (u64)am->imm, tv = (u64)b->imm;
+    if (!m || (tv & ~m))
+      return false;
+    u32 k = (u32)__builtin_ctzll(m);
+    if (k < 33 || k > 63 || m != (~0ull << k))
+      return false;
+    u64 uhi = tv >> k;
+    if (addImm((i64)uhi)) {
+      x = ax;
+      sh = k;
+      imm = (i64)uhi;
+      sgn = false;
+      return true;
+    }
+    i64 shi = (i64)tv >> k;
+    if (addImm(shi)) {
+      x = ax;
+      sh = k;
+      imm = shi;
+      sgn = true;
+      return true;
+    }
+    return false;
+  }
+  // ordered compare against a 64-bit constant with low s zeros (< / >=) or
+  // ones (<= / >) whose high bits fit in CMPI/CMN -> lsr/asr + cmp/cmn
+  bool highImmCmp(Inst* c, bool swapped, u64 k, u32& sh, i64& imm, bool& sgn) const {
+    if (c->imm == 32 || c->op < ::Op::LtS || c->op > ::Op::LeU || addImm((i64)k))
+      return false;
+    bool uns = c->op == ::Op::LtU || c->op == ::Op::LeU;
+    bool lowZero = (c->op == ::Op::LtS || c->op == ::Op::LtU) != swapped;
+    u64 bits = lowZero ? k : ~k;
+    if (!bits)
+      return false;
+    u32 tz = (u32)__builtin_ctzll(bits);
+    if (tz < 32)
+      return false;
+    if (uns) {
+      u64 uhi = k >> tz;
+      if (addImm((i64)uhi)) {
+        sh = tz;
+        imm = (i64)uhi;
+        sgn = false;
+        return true;
+      }
+    }
+    i64 shi = (i64)k >> tz;
+    if (addImm(shi)) {
+      sh = tz;
+      imm = shi;
+      sgn = true;
+      return true;
+    }
+    return false;
+  }
   // the flags of compare c (fcmp for floats), their w registers for imm 32
   // (aux 1); its condition, of the operands swapped when a constant comes
   // first; (x & y) == 0 as tst
@@ -1183,6 +1253,22 @@ struct Sel : ISel {
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
       testAnd(t, w);
       return cond(c->op, false);
+    }
+    Inst* hx = nullptr;
+    u32 hsh = 0;
+    i64 himm = 0;
+    bool hsgn = false;
+    if (highTagShift(c, hx, hsh, himm, hsgn)) {
+      Inst* ha = isC(c->args[0]) ? c->args[1] : c->args[0];
+      if (folded[ha->id] == F_TAG) {
+        u32 t = newV();
+        putI(hsgn ? SBFM : UBFM, t, reg(hx), hsh | 63 << 8);
+        MInst& m = putP(CMPI);
+        m.nu = 1;
+        m.r[0] = t;
+        m.imm = himm;
+        return cond(c->op, false);
+      }
     }
     bool swap = isC(a) && !isC(b);
     if (swap)
@@ -1204,6 +1290,15 @@ struct Sel : ISel {
       u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
                                                              : 2u;
       putS(CMP, reg(a), reg(s->args[0]), (s->args[1]->imm & 63) | sh << 8).aux = w;
+      return cond(c->op, swap);
+    }
+    if (!w && isC(b) && !isC(a) && highImmCmp(c, swap, (u64)b->imm, hsh, himm, hsgn)) {
+      u32 t = newV();
+      putI(hsgn ? SBFM : UBFM, t, reg(a), hsh | 63 << 8);
+      MInst& m = putP(CMPI);
+      m.nu = 1;
+      m.r[0] = t;
+      m.imm = himm;
       return cond(c->op, swap);
     }
     putS(CMP, reg(a), reg(b)).aux = w;
@@ -1458,6 +1553,17 @@ struct Sel : ISel {
   }
   void prepare(Block* b) override {
     orderedAccesses(b);
+    for (Inst* i : b->insts) {
+      Inst* hx = nullptr;
+      u32 hsh = 0;
+      i64 himm = 0;
+      bool hsgn = false;
+      if (!i->dead && highTagShift(i, hx, hsh, himm, hsgn)) {
+        Inst* ha = isC(i->args[0]) ? i->args[1] : i->args[0];
+        if (!folded[ha->id])
+          folded[ha->id] = F_TAG;
+      }
+    }
   }
   // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc),
   // x - (a <u b) as cmp + sbc (sbc d, x, xzr)

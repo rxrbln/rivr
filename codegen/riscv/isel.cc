@@ -578,8 +578,150 @@ struct Sel : ISel {
     putR(opr, v(d), ra, rb);
   }
 
+  // ((x & mask) == tag) / != tag where mask = ~((1ULL << k) - 1), k in [33, 63],
+  // (tag & ~mask) == 0, and (tag >> k) or ((i64)tag >> k) fits in simm12
+  bool highTagShift(Inst* c, Inst*& x, u32& sh, i64& imm, bool& sgn) const {
+    if (!w64 || (c->op != ::Op::Eq && c->op != ::Op::Ne) || c->imm == 32)
+      return false;
+    Inst *a = c->args[0], *b = c->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isC(b) || !b->imm || a->op != ::Op::And || a->ty != IT_W || a->bb != c->bb || realUsers(a) != 1)
+      return false;
+    Inst *ax = a->args[0], *am = a->args[1];
+    if (isC(ax))
+      std::swap(ax, am);
+    if (!isC(am) || isC(ax))
+      return false;
+    u64 m = (u64)am->imm, tv = (u64)b->imm;
+    if (!m || (tv & ~m))
+      return false;
+    u32 k = (u32)__builtin_ctzll(m);
+    if (k < 33 || k > 63 || m != (~0ull << k))
+      return false;
+    u64 uhi = tv >> k;
+    if (fits12((i64)uhi)) {
+      x = ax;
+      sh = k;
+      imm = (i64)uhi;
+      sgn = false;
+      return true;
+    }
+    i64 shi = (i64)tv >> k;
+    if (fits12(shi)) {
+      x = ax;
+      sh = k;
+      imm = shi;
+      sgn = true;
+      return true;
+    }
+    return false;
+  }
+  // ordered compare against a 64-bit constant with low s zeros (< / >=) or
+  // ones (<= / >) whose high bits fit in simm12 -> srli/srai + slti/sltiu/branch
+  bool highImmCmp(Inst* c, bool uns, bool swapped, u64 k, u32& sh, i64& imm, bool& sgn) const {
+    if (!w64 || c->imm == 32 || c->op < ::Op::LtS || c->op > ::Op::LeU || fits12((i64)k))
+      return false;
+    if (!swapped && (c->op == ::Op::LeS || c->op == ::Op::LeU)) {
+      bool maxv = uns ? k == UINT64_MAX : (i64)k == INT64_MAX;
+      if (!maxv && fits12((i64)(k + 1)))
+        return false;
+    }
+    bool lowZero = (c->op == ::Op::LtS || c->op == ::Op::LtU) != swapped;
+    u64 bits = lowZero ? k : ~k;
+    if (!bits)
+      return false;
+    u32 tz = (u32)__builtin_ctzll(bits);
+    if (tz < 32)
+      return false;
+    if (uns) {
+      u64 uhi = k >> tz;
+      if (fits12((i64)uhi)) {
+        sh = tz;
+        imm = (i64)uhi;
+        sgn = false;
+        return true;
+      }
+    }
+    i64 shi = (i64)k >> tz;
+    if (fits12(shi)) {
+      sh = tz;
+      imm = shi;
+      sgn = true;
+      return true;
+    }
+    return false;
+  }
+  void prepare(Block* b) override {
+    if (!w64)
+      return;
+    for (Inst* i : b->insts) {
+      Inst* hx = nullptr;
+      u32 hsh = 0;
+      i64 himm = 0;
+      bool hsgn = false;
+      if (!i->dead && highTagShift(i, hx, hsh, himm, hsgn)) {
+        Inst* ha = isC(i->args[0]) ? i->args[1] : i->args[0];
+        if (!folded[ha->id])
+          folded[ha->id] = F_TAG;
+      }
+    }
+  }
+
   RIVR_NOINLINE void setcc(Inst* d, ::Op op, Inst* a, Inst* b) {
     u32 rd = v(d);
+    Inst* hx = nullptr;
+    u32 hsh = 0;
+    i64 himm = 0;
+    bool hsgn = false;
+    if (highTagShift(d, hx, hsh, himm, hsgn)) {
+      Inst* ha = isC(a) ? b : a;
+      if (folded[ha->id] == F_TAG) {
+        u32 t = newV(), x = newV();
+        putI(hsgn ? SRAI : SRLI, t, reg(hx), hsh);
+        putI(XORI, x, t, himm);
+        if (op == ::Op::Eq)
+          putI(SLTIU, rd, x, 1);
+        else
+          putR(SLTU, rd, ZERO, x);
+        return;
+      }
+    }
+    if (op >= ::Op::LtS && op <= ::Op::LeU && isC(a) != isC(b)) {
+      bool swapped = isC(a);
+      bool uns = op == ::Op::LtU || op == ::Op::LeU;
+      Inst *vx = swapped ? b : a, *kc = swapped ? a : b;
+      if (highImmCmp(d, uns, swapped, (u64)kc->imm, hsh, himm, hsgn)) {
+        u32 t = newV();
+        putI(hsgn ? SRAI : SRLI, t, reg(vx), hsh);
+        if (!swapped) {
+          if (op == ::Op::LtS || op == ::Op::LtU) {
+            putI(uns ? SLTIU : SLTI, rd, t, himm);
+            return;
+          }
+          bool maxv = uns ? (u64)himm == UINT64_MAX : himm == INT64_MAX;
+          i64 p1 = (i64)((u64)himm + 1);
+          if (!maxv && fits12(p1)) {
+            putI(uns ? SLTIU : SLTI, rd, t, p1);
+            return;
+          }
+          u32 rk = newV();
+          putI(ADDI, rk, ZERO, himm);
+          putR(uns ? SLTU : SLT, rd, rk, t);
+          putI(XORI, rd, rd, 1);
+          return;
+        }
+        if (op == ::Op::LtS || op == ::Op::LtU) {
+          u32 rk = newV();
+          putI(ADDI, rk, ZERO, himm);
+          putR(uns ? SLTU : SLT, rd, rk, t);
+          return;
+        }
+        putI(uns ? SLTIU : SLTI, rd, t, himm);
+        putI(XORI, rd, rd, 1);
+        return;
+      }
+    }
     switch (op) {
     case ::Op::LtS: rri(SLT, SLTI, d, a, b, false); break;
     case ::Op::LtU: rri(SLTU, SLTIU, d, a, b, false); break;
@@ -858,9 +1000,6 @@ struct Sel : ISel {
       putRI(FEQ, r, ra, rb, fpFmt(c->args[0]->ty));
       putBr2(BEQ, r, ZERO, tb);
     } else if (folded[c->id]) {
-      Inst *a = c->args[0], *b = c->args[1];
-      u32 ra = reg(a);
-      u32 rb = reg(b);
       static const struct {
         u16 op;
         bool swap;
@@ -875,6 +1014,30 @@ struct Sel : ISel {
       if (c->op < ::Op::Eq || c->op > ::Op::LeU)
         fatal("internal: bad folded compare");
       const auto& br = brTbl[(int)c->op - (int)::Op::Eq];
+      Inst *a = c->args[0], *b = c->args[1];
+      Inst* hx = nullptr;
+      u32 hsh = 0;
+      i64 himm = 0;
+      bool hsgn = false;
+      u32 ra = 0, rb = 0;
+      if (highTagShift(c, hx, hsh, himm, hsgn) && folded[(isC(a) ? b : a)->id] == F_TAG) {
+        ra = newV();
+        rb = newV();
+        putI(hsgn ? SRAI : SRLI, ra, reg(hx), hsh);
+        putI(ADDI, rb, ZERO, himm);
+      } else if (c->op >= ::Op::LtS && c->op <= ::Op::LeU && isC(a) != isC(b) &&
+                 highImmCmp(c, c->op == ::Op::LtU || c->op == ::Op::LeU, isC(a),
+                            (u64)(isC(a) ? a : b)->imm, hsh, himm, hsgn)) {
+        bool swapped = isC(a);
+        u32 rv = newV(), rk = newV();
+        putI(hsgn ? SRAI : SRLI, rv, reg(swapped ? b : a), hsh);
+        putI(ADDI, rk, ZERO, himm);
+        ra = swapped ? rk : rv;
+        rb = swapped ? rv : rk;
+      } else {
+        ra = reg(a);
+        rb = reg(b);
+      }
       putBr2(br.op, br.swap ? rb : ra, br.swap ? ra : rb, tb);
     } else {
       putBr2(BNE, reg(c), ZERO, tb);
@@ -2098,8 +2261,17 @@ struct Sel : ISel {
       u32 c = 0;
       if (folded[a->id]) {
         Inst *ca = a->args[0], *cb2 = a->args[1];
+        Inst* hx = nullptr;
+        u32 hsh = 0;
+        i64 himm = 0;
+        bool hsgn = false;
         if (a->op == ::Op::Eq || a->op == ::Op::Ne) {
-          if (isK0(cb2) || isK0(ca)) {
+          if (highTagShift(a, hx, hsh, himm, hsgn) && folded[(isC(ca) ? cb2 : ca)->id] == F_TAG) {
+            u32 t = newV();
+            putI(hsgn ? SRAI : SRLI, t, reg(hx), hsh);
+            c = newV();
+            putI(XORI, c, t, himm);
+          } else if (isK0(cb2) || isK0(ca)) {
             c = reg(isK0(cb2) ? ca : cb2);
           } else {
             c = newV();
@@ -2117,15 +2289,36 @@ struct Sel : ISel {
         } else {
           // LeS / LeU: use slti/sltiu when imm+1 fits, else slt/sltu(b, a) and swap arms
           bool sgn = a->op == ::Op::LeS;
-          bool maxv = isC(cb2) && (sgn ? cb2->imm == INT64_MAX : (u64)cb2->imm == UINT64_MAX);
-          i64 p1 = isC(cb2) ? (i64)((u64)cb2->imm + 1) : 0;
           c = newV();
-          if (isC(cb2) && !maxv && fits12(p1)) {
-            putI(sgn ? SLTI : SLTIU, c, reg(ca), p1);
+          if (isC(ca) != isC(cb2) && highImmCmp(a, !sgn, isC(ca), (u64)(isC(ca) ? ca : cb2)->imm, hsh, himm, hsgn)) {
+            bool swapped = isC(ca);
+            u32 t = newV();
+            putI(hsgn ? SRAI : SRLI, t, reg(swapped ? cb2 : ca), hsh);
+            if (!swapped) {
+              bool maxv = sgn ? himm == INT64_MAX : (u64)himm == UINT64_MAX;
+              i64 p1 = (i64)((u64)himm + 1);
+              if (!maxv && fits12(p1)) {
+                putI(sgn ? SLTI : SLTIU, c, t, p1);
+              } else {
+                u32 rk = newV();
+                putI(ADDI, rk, ZERO, himm);
+                putR(sgn ? SLT : SLTU, c, rk, t);
+                std::swap(b, y);
+              }
+            } else {
+              putI(sgn ? SLTI : SLTIU, c, t, himm);
+              std::swap(b, y);
+            }
           } else {
-            u32 ra = reg(ca), rb = reg(cb2);
-            putR(sgn ? SLT : SLTU, c, rb, ra);
-            std::swap(b, y);
+            bool maxv = isC(cb2) && (sgn ? cb2->imm == INT64_MAX : (u64)cb2->imm == UINT64_MAX);
+            i64 p1 = isC(cb2) ? (i64)((u64)cb2->imm + 1) : 0;
+            if (isC(cb2) && !maxv && fits12(p1)) {
+              putI(sgn ? SLTI : SLTIU, c, reg(ca), p1);
+            } else {
+              u32 ra = reg(ca), rb = reg(cb2);
+              putR(sgn ? SLT : SLTU, c, rb, ra);
+              std::swap(b, y);
+            }
           }
         }
       } else {

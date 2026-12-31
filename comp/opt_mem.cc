@@ -477,11 +477,15 @@ void Opt::promote() {
   bad.assign(ns, 0);
   kind.assign(ns, 0);
   sizes.assign(ns, 0);
-  static thread_local Vec<Vec<Inst*>> acc;
-  if (acc.n < ns)
+  static thread_local Vec<Vec<Inst*>> acc, slotDefs;
+  if (acc.n < ns) {
     acc.resize(ns);
-  for (u32 s = 0; s < ns; s++)
+    slotDefs.resize(ns);
+  }
+  for (u32 s = 0; s < ns; s++) {
     acc[s].n = 0;
+    slotDefs[s].n = 0;
+  }
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead)
@@ -495,6 +499,7 @@ void Opt::promote() {
       if (i->op != Op::Slot)
         continue;
       u32 s = (u32)i->imm;
+      slotDefs[s].push(i);
       for (Inst* u : i->users) {
         if (u->op == Op::DbgValue)
           continue;
@@ -528,26 +533,39 @@ void Opt::promote() {
     }
   if (!any) {
     trimNestedVec(acc, 64, 1024);
+    trimNestedVec(slotDefs, 64, 1024);
     return;
   }
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   // the place of each access in its block, and the blocks of a slot by the order of their first access
-  Vec<u32> place, rank, seenBy;
-  place.assign(f->nextId, 0);
-  rank.assign(f->blocks.n, 0);
+  static thread_local Vec<u32> place, rank, seenBy;
+  static thread_local Vec<Pair<u64, Inst*>> order;
+  static thread_local Vec<Inst*> zeros;
+  if (place.n < f->nextId)
+    place.resize(f->nextId);
+  if (rank.n < f->blocks.n)
+    rank.resize(f->blocks.n);
   seenBy.assign(f->blocks.n, 0);
   for (Block* b : f->blocks)
     for (u32 k = 0; k < b->insts.n; k++)
       if (Inst* i = b->insts[k]; i->op == Op::Load || i->op == Op::Store || i->op == Op::SlotEnd)
         place[i->id] = k;
-  Vec<Pair<u64, Inst*>> order;
   Repair r(*this);
-  Vec<Inst*> zeros;
+  zeros.clear();
   bool promoted = false;
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !kind[s] || !acc[s].n)
       continue;
+    // All non-DbgValue users of slot s's Op::Slot defs are in acc[s] and about
+    // to be detached; stripping them once avoids O(n^2) removeUser scans.
+    for (Inst* si : slotDefs[s]) {
+      u32 w = 0;
+      for (Inst* u : si->users)
+        if (u->op == Op::DbgValue)
+          si->users[w++] = u;
+      si->users.n = w;
+    }
     u8 ty = (u8)(kind[s] - 1);
     r.reset(ty);
     Block* entry = f->blocks[0];
@@ -647,6 +665,12 @@ void Opt::promote() {
     memcpy(entry->insts.p + ins, zeros.p, zeros.n * sizeof(Inst*));
   }
   trimNestedVec(acc, 64, 1024);
+  trimNestedVec(slotDefs, 64, 1024);
+  trimVec(place, 65536);
+  trimVec(rank, 65536);
+  trimVec(seenBy, 65536);
+  trimVec(order, 65536);
+  trimVec(zeros, 65536);
 }
 
 // a load of full lanes that only stores of the same lanes use: of any lane type
@@ -3355,18 +3379,42 @@ RIVR_NOINLINE void Opt::dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes
 // comes before anything that may read it (by address and type class).
 RIVR_NOINLINE void Opt::deadStoresTo() {
   const u32 BUDGET = 512;
-  for (Block* b : rpo)
-    for (u32 j = 0; j < b->insts.n && (blkMem[b->id].flags & BM_NONVOL_STORE); j++) {
+  static thread_local Vec<u32> stSeen;
+  static thread_local u32 stGen = 0;
+  if (stSeen.n < f->nextId)
+    stSeen.resize(f->nextId);
+  for (Block* b : rpo) {
+    if (!(blkMem[b->id].flags & BM_NONVOL_STORE))
+      continue;
+    if (stGen > UINT32_MAX - 3) {
+      stSeen.fill(0);
+      stGen = 0;
+    }
+    stGen += 2;
+    u32 g1 = stGen, g2 = stGen + 1;
+    bool anyMulti = false;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Store || i->vol || isC(i->args[0]))
+        continue;
+      u32 id = i->args[0]->id;
+      if (stSeen[id] == g1) {
+        stSeen[id] = g2;
+        anyMulti = true;
+      } else if (stSeen[id] != g2)
+        stSeen[id] = g1;
+    }
+    if (!anyMulti)
+      continue;
+    for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (i->dead || i->op != Op::Store || i->vol || isC(i->args[0]))
+        continue;
+      if (stSeen[i->args[0]->id] != g2)
         continue;
       auto covers = [&](Inst* u) {
         return !u->dead && u != i && u->bb == b && u->op == Op::Store && u->args[0] == i->args[0] && u->size >= i->size;
       };
-      bool other = false;
-      for (u32 k = 0; k < i->args[0]->users.n && !other; k++)
-        other = covers(i->args[0]->users[k]);
-      for (u32 k = j + 1, steps = 0; other && k < b->insts.n && steps < BUDGET; k++) {
+      for (u32 k = j + 1, steps = 0; k < b->insts.n && steps < BUDGET; k++) {
         Inst* u = b->insts[k];
         if (u->dead || u->op == Op::DbgValue)
           continue;
@@ -3381,6 +3429,8 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
         }
       }
     }
+  }
+  trimVec(stSeen, 262144);
 }
 
 void Opt::deadStores() {
