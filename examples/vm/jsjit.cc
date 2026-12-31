@@ -17733,6 +17733,7 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
   static const char* const kMonNar[] = {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"};
   std::string_view year = dt.year, month = dt.month, day = dt.day, weekday = dt.weekday;
   std::string_view hour = dt.hour, minute = dt.minute, second = dt.second;
+  const bool gb = dt.locale == "en-GB" || dt.locale.compare(0, 6, "en-GB-") == 0;
   if (!dt.dateStyle.empty()) {
     if (dt.dateStyle == "full")
       weekday = "long", month = "long", day = "numeric", year = "numeric";
@@ -17741,7 +17742,7 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
     else if (dt.dateStyle == "medium")
       month = "short", day = "numeric", year = "numeric";
     else
-      month = "numeric", day = "numeric", year = "2-digit";
+      month = "numeric", day = "numeric", year = gb ? "numeric" : "2-digit";
   }
   if (!dt.timeStyle.empty()) {
     hour = "numeric";
@@ -17757,9 +17758,24 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
     if (!weekday.empty()) {
       out.add("weekday", weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday] : kWkLong[p.wday]);
       if (textMonth || !year.empty() || !month.empty() || !day.empty())
-        out.literal(", ");
+        out.literal(gb && year.empty() ? " " : ", ");
     }
-    if (textMonth) {
+    if (gb && !textMonth && !month.empty() && (!year.empty() || !day.empty()) &&
+        (day.empty() || !weekday.empty() || (day == "numeric" && month == "numeric")))
+      month = "2-digit", day = day.empty() ? day : "2-digit";
+    if (textMonth && gb) {
+      if (!day.empty()) {
+        snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
+        out.add("day", buf);
+        out.literal(" ");
+      }
+      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month] : kMonLong[p.month]);
+      if (!year.empty()) {
+        snprintf(buf, sizeof buf, year == "2-digit" ? "%02lld" : "%lld", year == "2-digit" ? std::llabs(p.year) % 100 : (long long)p.year);
+        out.literal(" ");
+        out.add("year", buf);
+      }
+    } else if (textMonth) {
       out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month] : kMonLong[p.month]);
       if (!day.empty()) {
         snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
@@ -17773,7 +17789,7 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
       }
     } else {
       const char* sep = lang == "de" ? "." : lang == "sv" ? "-" : "/";
-      int order = intlInList(lang, "ja|zh|sv") ? 0 : intlInList(lang, "de|fr|es|it") ? 1
+      int order = intlInList(lang, "ja|zh|sv") ? 0 : gb || intlInList(lang, "de|fr|es|it") ? 1
                                                                                      : 2;
       static constexpr int kOrd[3][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0}};
       std::string_view sty[3] = {year, month, day};
@@ -17830,7 +17846,7 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
     }
     if (use12 && !hour.empty()) {
       out.literal(" ");
-      out.add("dayPeriod", p.hour >= 12 ? "PM" : "AM");
+      out.add("dayPeriod", p.hour >= 12 ? gb ? "pm" : "PM" : gb ? "am" : "AM");
     }
   }
   std::string_view zoneStyle = dt.timeZoneName;
@@ -78229,6 +78245,15 @@ static const char* const kIntlZoneScript = R"JS(
   if (p !== 'hour=12|literal=:|minute=00|literal= |dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
+// Dates as they are written in Great Britain
+static const char* const kBritishDateScript = R"JS(
+  var bad = '';
+  const d = new Date(Date.UTC(2026, 1, 3, 14, 5, 6)), n = 'numeric', T = (o, want, l = 'en-GB') => { const r = d.toLocaleString(l, { timeZone: 'UTC', ...o }); if (r !== want) bad += JSON.stringify(o) + ' gives ' + r + ';'; };
+  T({}, '03/02/2026, 14:05:06'); T({ dateStyle: 'short' }, '03/02/2026'); T({ dateStyle: 'medium' }, '3 Feb 2026'); T({ dateStyle: 'full' }, 'Tuesday, 3 February 2026'); T({ year: n, month: 'long', day: n, hour: n, minute: n }, '3 February 2026 at 14:05');
+  T({ weekday: 'short', day: n, month: 'short' }, 'Tue 3 Feb'); T({ weekday: 'short', year: n, month: n, day: n }, 'Tue, 03/02/2026'); T({ day: n, month: n }, '03/02'); T({ year: n, month: n }, '02/2026'); T({ month: 'long', year: n }, 'February 2026'); T({ month: n }, '2'); T({ day: n }, '3');
+  T({ hour: n, minute: n, hour12: true }, '2:05 pm'); T({ year: '2-digit', month: '2-digit', day: n }, '3/02/26'); T({}, '2/3/2026, 2:05:06 PM', 'en-US'); T({ dateStyle: 'full' }, 'Tuesday, February 3, 2026', 'en-US');
+  if (d.toLocaleDateString('en-GB', { timeZone: 'UTC' }) !== '03/02/2026' || new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC' }).formatToParts(d).map(p => p.type).join() !== 'day,literal,month,literal,year') bad += 'parts;';
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82390,7 +82415,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
