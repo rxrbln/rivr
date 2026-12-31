@@ -945,6 +945,7 @@ struct WasmCompiler {
       pArgs[k] = a;
     }
     if (isFastHostType(ft) && typeIdx < fastHostSigIdx.size() && fastHostSigIdx[typeIdx] != UINT32_MAX) {
+      f->inlineHint = true;
       Inst* fhs = loadField(f, b, ctx, offsetof(WasmCtx, fastHosts), kPtrSz, IT_W, false, false, TC_RO);
       Block *bChk = newBlk(f), *bFast = newBlk(f), *bSlow = newBlk(f);
       vmEmitCondBrProb(f, b, emit(f, b, Op::Ne, IT_W, fhs, cnst(f, b, 0)), bChk, bSlow, VM_PROB_LIKELY);
@@ -5153,7 +5154,7 @@ struct WasmCompiler {
     return true;
   }
 
-  bool compile(CompiledModule& out, bool verifyIR, std::string& err) {
+  bool compile(CompiledModule& out, bool verifyIR, std::string& err, bool tierFast = false) {
     auto T = vmMakeHostTarget(true);
     if (!T) {
       err = "no host JIT target";
@@ -5167,7 +5168,8 @@ struct WasmCompiler {
 
     // 5. Compile to native machine code via librivr-host.a
     CompileOptions opt;
-    opt.optLevel = 2;
+    opt.optLevel = tierFast ? 1 : 2;
+    opt.tierFast = tierFast;
     opt.contract = false;   // Wasm forbids contracting separate mul+add into FMA
     opt.mathErrno = false;  // Wasm f32/f64.sqrt never sets errno (direct hardware sqrtss/sqrtsd)
     opt.verifyIr = verifyIR;
@@ -5197,9 +5199,10 @@ struct WasmCompiler {
 
 }  // namespace
 
-bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0) {
+bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0,
+                   bool tierFast) {
   WasmCompiler comp(mod, guardMem0);
-  return comp.compile(out, verifyIR, err);
+  return comp.compile(out, verifyIR, err, tierFast);
 }
 
 }  // namespace rivr_wasm

@@ -5587,6 +5587,7 @@ void Opt::Repair::reset(u8 t) {
     defGen.resize(n);
   }
   ends.clear();
+  phis.clear();
   if (!++gen) {
     endGen.fill(0);
     phiGen.fill(0);
@@ -5634,13 +5635,46 @@ Inst* Opt::Repair::atEntry(Block* b, bool make) {
   if (!v) {
     Inst* ph = getPhi(at->id);
     if (!ph) {
-      Inst* x = o.f->emitAt(at, 0, Op::Phi, ty, at->insts.n ? at->insts[0]->loc : Loc());
+      Inst* x = o.f->newInst(Op::Phi, ty, at, at->insts.n ? at->insts[0]->loc : Loc());
       setPhi(at->id, x);
       if (!isDef(at->id))
         setEnd(at->id, x);
       for (Block* p : at->preds)
         o.addArg(x, atEnd(p));
-      ph = x;
+      // Braun et al. (CC 2013), Algorithm 2: collapse trivial phi before inserting into at->insts.
+      Inst* same = nullptr;
+      bool trivial = true;
+      for (Inst* a : x->args) {
+        if (a == x || a == same)
+          continue;
+        if (same) {
+          trivial = false;
+          break;
+        }
+        same = a;
+      }
+      if (trivial) {
+        if (!same)
+          same = dead ? dead : none;
+        if (same) {
+          setPhi(at->id, same);
+          if (!isDef(at->id) && getEnd(at->id) == x)
+            setEnd(at->id, same);
+          if (x->users.n) {
+            subst(x, same);
+            o.replace(x, same);
+          } else {
+            o.kill(x);
+          }
+          ph = same;
+        } else {
+          at->insts.insert(0, x);
+          ph = x;
+        }
+      } else {
+        at->insts.insert(0, x);
+        ph = x;
+      }
     }
     v = ph;
   }
@@ -9470,6 +9504,27 @@ RIVR_NOINLINE void Opt::combineAccesses(bool consts) {
   }
 }
 
+void Opt::runFast() {
+  laneReads = false;
+  if (!f->blocks.n)
+    return;
+  if (f->hasEh && pruneDeadEh(f))
+    irCleanup(f);
+  changed = false;
+  PASS(sroa);
+  PASS(promote);
+  if (changed)
+    irCleanup(f, false);
+  changed = false;
+  PASS(simplify);
+  PASS(foldBranches);
+  PASS(mergeBlocks);
+  PASS(forward);
+  if (changed)
+    irCleanup(f, false);
+  setZeroAbove();
+}
+
 void Opt::run() {
   laneReads = false;
   if (!f->blocks.n)
@@ -9891,6 +9946,14 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
   }
   Opt& o = getOpt(m, f);
   o.run();
+  o.trimScratch();
+}
+
+void optimizeFast(IRModule& m, IRFunc* f) {
+  Opt& o = getOpt(m, f);
+  o.runFast();
+  if (f->slots.n)
+    dropSlotEnds(f);
   o.trimScratch();
 }
 

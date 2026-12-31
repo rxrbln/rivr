@@ -567,11 +567,15 @@ void Opt::promote() {
       si->users.n = w;
     }
     u8 ty = (u8)(kind[s] - 1);
-    r.reset(ty);
     Block* entry = f->blocks[0];
-    Inst* zero = f->newConst(0, ty, entry, f->loc);
-    zeros.push(zero);
-    r.none = zero;
+    Inst* zero = nullptr;
+    auto getZero = [&]() -> Inst* {
+      if (!zero) {
+        zero = f->newConst(0, ty, entry, f->loc);
+        zeros.push(zero);
+      }
+      return zero;
+    };
     // in block order: the last store of each block defines its end
     order.clear();
     u32 nb = 0;
@@ -584,19 +588,54 @@ void Opt::promote() {
       order.push(makePair((u64)rank[id] << 32 | place[a->id], a));
     }
     std::sort(order.p, order.p + order.n, [](const Pair<u64, Inst*>& x, const Pair<u64, Inst*>& y) { return x.first < y.first; });
-    for (const Pair<u64, Inst*>& p : order)
-      if (Inst* i = p.second; i->op == Op::Store) {
-        Inst* sv = i->args[1];
-        if (sv->ty != ty) {
-          u32 k = place[i->id];
-          while (i->bb->insts[k] != i)
-            k++;
-          sv = insertAt(i->bb, k, Op::Bitcast, ty, i->loc, sv);
-          setArg(i, 1, sv);
+    // Fast paths for single-block / store-before-load / entry-only defined slots (avoid CFG walk & phis).
+    u32 nDefBlks = 0;
+    Block *onlyDefBlk = nullptr, *scanBlk = nullptr;
+    Inst* entryEndVal = nullptr;
+    bool loadStored = false, sawDefInBlk = false, anyLoadBeforeDef = false;
+    for (const Pair<u64, Inst*>& p : order) {
+      Inst* i = p.second;
+      if (i->bb != scanBlk) {
+        scanBlk = i->bb;
+        sawDefInBlk = false;
+      }
+      if (i->op == Op::Store || i->op == Op::SlotEnd) {
+        sawDefInBlk = true;
+        if (i->bb != onlyDefBlk) {
+          nDefBlks++;
+          onlyDefBlk = i->bb;
         }
-        r.define(i->bb, sv);
-      } else if (i->op == Op::SlotEnd)
-        r.define(i->bb, zero);
+        if (i->op == Op::Store) {
+          Inst* sv = i->args[1];
+          if (sv->op == Op::Load && sv->args[0]->op == Op::Slot && (u32)sv->args[0]->imm == s)
+            loadStored = true;
+          if (sv->ty != ty) {
+            u32 k = place[i->id];
+            while (i->bb->insts[k] != i)
+              k++;
+            sv = insertAt(i->bb, k, Op::Bitcast, ty, i->loc, sv);
+            setArg(i, 1, sv);
+          }
+          if (i->bb == entry)
+            entryEndVal = sv;
+        } else if (i->bb == entry) {
+          entryEndVal = getZero();
+        }
+      } else if (!sawDefInBlk) {
+        anyLoadBeforeDef = true;
+      }
+    }
+    const bool domEntryDef = (nDefBlks == 0 || (nDefBlks == 1 && onlyDefBlk == entry));
+    const bool useRepair = anyLoadBeforeDef && !domEntryDef;
+    if (useRepair) {
+      r.reset(ty);
+      r.none = getZero();
+      for (const Pair<u64, Inst*>& p : order)
+        if (Inst* i = p.second; i->op == Op::Store)
+          r.define(i->bb, i->args[1]);
+        else if (i->op == Op::SlotEnd)
+          r.define(i->bb, r.none);
+    }
     Vec<i32> vars;
     if (M->debug)
       for (u32 v = 0; v < f->dbgVars.n; v++)
@@ -615,7 +654,7 @@ void Opt::promote() {
       if (i->dead)
         continue;
       if (i->op == Op::SlotEnd) {
-        cur = zero;
+        cur = getZero();
         kill(i);
         continue;
       }
@@ -634,7 +673,9 @@ void Opt::promote() {
         kill(i);
         continue;
       }
-      Inst* v = cur ? cur : r.atEntry(b);
+      Inst* v = cur;
+      if (!v)
+        v = useRepair ? r.atEntry(b) : ((b == entry || !entryEndVal) ? getZero() : entryEndVal);
       if (i->ty != ty) {
         i->size = 0;
         i->sign = 0;
@@ -644,7 +685,10 @@ void Opt::promote() {
         mutate1(i, Op::Bitcast, v);
         memEpoch++;
       } else if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
-        r.subst(i, v);
+        if (loadStored && useRepair)
+          r.subst(i, v);
+        if (domEntryDef && entryEndVal == i)
+          entryEndVal = v;
         replace(i, v);
       } else
         toExt(i, v);

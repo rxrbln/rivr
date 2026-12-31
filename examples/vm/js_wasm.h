@@ -67,6 +67,9 @@ struct JSWasmState {
   std::shared_ptr<AsyncQueue> asyncQueue;
   std::unordered_map<uint64_t, PendingJob> pendingJobs;
   uint64_t nextJobId = 1;
+  std::vector<std::unique_ptr<JitBundle>> wasmBridgeBundles;
+  std::unordered_map<uint64_t, void*> wasmPureHostCache;
+  void* wasmDirectThunk[5] = {};
 };
 
 struct JSWasmModule {
@@ -105,7 +108,10 @@ struct JSWasmFastHostCtx {
   JSRuntime* rt = nullptr;
   JSVal fnVal = JS_UNDEF;
   JSClosure* cl = nullptr;
+  void* const* jitFastPtr = nullptr;
+  const bool* jitFastFixedPtr = nullptr;
 };
+static_assert(std::is_standard_layout_v<JSWasmFastHostCtx>, "JSWasmFastHostCtx must be standard layout");
 
 struct JSWasmInstance {
   JSRuntime* rt = nullptr;
@@ -1349,6 +1355,21 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
   return 0.0;
 }
 
+[[gnu::noinline, gnu::cold]] static int32_t wasmF64ToI32Slow(double d) { return vmToInt32(d); }
+[[gnu::noinline, gnu::cold]] static int32_t wasmJsRetToI32Slow(JSRuntime* rt, JSVal ret) { return wasmJsRetToI32(rt, ret); }
+[[gnu::noinline, gnu::cold]] static double wasmJsRetToF64Slow(JSRuntime* rt, JSVal ret) {
+  return isNum(ret) ? asNum(ret) : rt->toNumberVal(ret);
+}
+static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind);
+static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind);
+
+static inline void wasmMaybeSyncFastCtx(rivr_wasm::WasmCtx* ctx) {
+  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0 &&
+                           rivr_wasm::gGrowEpoch.load(std::memory_order_acquire) != ctx->lastGrowEpoch,
+                       0))
+    ctx->inst->syncFastCtx();
+}
+
 static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = wasmI32ToJsNum(a0);
@@ -1363,8 +1384,7 @@ static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) 
                                                                                                 v0);
   else
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, &v0, 1);
-  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0, 0))
-    ctx->inst->syncFastCtx();
+  wasmMaybeSyncFastCtx(ctx);
   return wasmJsRetToI32(fh->rt, ret);
 }
 
@@ -1386,8 +1406,7 @@ static int32_t wasmFastHostI32_2(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0, 
     JSVal ca[2] = {v0, v1};
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, ca, 2);
   }
-  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0, 0))
-    ctx->inst->syncFastCtx();
+  wasmMaybeSyncFastCtx(ctx);
   return wasmJsRetToI32(fh->rt, ret);
 }
 
@@ -1405,8 +1424,7 @@ static double wasmFastHostF64_1(rivr_wasm::WasmCtx* ctx, void* ud, double a0) {
                                                                                                 v0);
   else
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, &v0, 1);
-  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0, 0))
-    ctx->inst->syncFastCtx();
+  wasmMaybeSyncFastCtx(ctx);
   return isNum(ret) ? asNum(ret) : fh->rt->toNumberVal(ret);
 }
 
@@ -1428,8 +1446,7 @@ static double wasmFastHostF64_2(rivr_wasm::WasmCtx* ctx, void* ud, double a0, do
     JSVal ca[2] = {v0, v1};
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, ca, 2);
   }
-  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0, 0))
-    ctx->inst->syncFastCtx();
+  wasmMaybeSyncFastCtx(ctx);
   return isNum(ret) ? asNum(ret) : fh->rt->toNumberVal(ret);
 }
 
@@ -1548,22 +1565,40 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       rivr_wasm::FuncType ft = mod->types[imp.typeIdx];
       if (ft.results.size() == 1 && !ft.params.empty() && ft.params.size() <= 2) {
         void* ffn = nullptr;
+        uint8_t fk = 0;
         if (ft.results[0] == rivr_wasm::ValType::I32) {
-          if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::I32)
+          if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::I32) {
             ffn = (void*)wasmFastHostI32_1;
-          else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::I32 &&
-                   ft.params[1] == rivr_wasm::ValType::I32)
+            fk = 1;
+          } else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::I32 &&
+                     ft.params[1] == rivr_wasm::ValType::I32) {
             ffn = (void*)wasmFastHostI32_2;
+            fk = 2;
+          }
         } else if (ft.results[0] == rivr_wasm::ValType::F64) {
-          if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::F64)
+          if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::F64) {
             ffn = (void*)wasmFastHostF64_1;
-          else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::F64 &&
-                   ft.params[1] == rivr_wasm::ValType::F64)
+            fk = 3;
+          } else if (ft.params.size() == 2 && ft.params[0] == rivr_wasm::ValType::F64 &&
+                     ft.params[1] == rivr_wasm::ValType::F64) {
             ffn = (void*)wasmFastHostF64_2;
+            fk = 4;
+          }
         }
         if (ffn) {
           JSClosure* fcl = isTag(val, TAG_FUNC) ? asPtr<JSClosure>(val) : nullptr;
-          wi->fastHostCtxs.push_back(JSWasmFastHostCtx{rt, val, fcl});
+          JSProto* fp = fcl ? fcl->proto : nullptr;
+          if (fp && !fp->isCtor && !fp->isGen && !fp->isAsync && !fp->hasRest && !fp->hasArguments &&
+              !fp->usesNewTarget) {
+            if (void* pureFn = jsCompileWasmPureHost(rt, fp, fk))
+              ffn = pureFn;
+            else if (fp->nparams == ft.params.size()) {
+              if (void* thunk = jsGetWasmDirectThunk(rt, fk))
+                ffn = thunk;
+            }
+          }
+          wi->fastHostCtxs.push_back(
+              JSWasmFastHostCtx{rt, val, fcl, fp ? &fp->jitFast : nullptr, fp ? &fp->jitFastFixed : nullptr});
           hostImports.fastFuncs[key] = rivr_wasm::FastHost{ffn, &wi->fastHostCtxs.back()};
         }
       }

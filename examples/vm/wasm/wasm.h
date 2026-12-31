@@ -615,7 +615,10 @@ struct alignas(16) WasmCtx {
   uintptr_t stackLimit = 0;          // offset 96: stack overflow guard limit
   FastHost* fastHosts = nullptr;     // offset 104: direct typed host import callbacks
   uint32_t exnDepth = 0;             // offset 112: active try_table nesting depth
+  uint32_t lastGrowEpoch = 0;        // offset 116: cached gGrowEpoch from last sync
 };
+
+extern std::atomic<uint32_t> gGrowEpoch;
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
 static_assert(offsetof(WasmCtx, memBase) == 0);
@@ -635,6 +638,7 @@ static_assert(offsetof(WasmCtx, mems) == 88);
 static_assert(offsetof(WasmCtx, stackLimit) == 96);
 static_assert(offsetof(WasmCtx, fastHosts) == 104);
 static_assert(offsetof(WasmCtx, exnDepth) == 112);
+static_assert(offsetof(WasmCtx, lastGrowEpoch) == 116);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -652,7 +656,8 @@ struct CompiledModule {
   uint32_t maxResults = 0;
 };
 
-bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0 = false);
+bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0 = false,
+                   bool tierFast = false);
 
 using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>;
 
@@ -771,6 +776,7 @@ void rivr_wasm_table_copy(WasmCtx* ctx, uint32_t dstTbl, uint32_t srcTbl, uint32
 int32_t rivr_wasm_table_grow(WasmCtx* ctx, uint32_t tblIdx, uint64_t initRef, uint32_t delta);
 void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
+void rivr_wasm_sync_fast_ctx(WasmCtx* ctx);
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);
 // Exception handling helpers (Wasm 3.0 try_table / throw / throw_ref)

@@ -35706,7 +35706,7 @@ static uintptr_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
   if (!p || p->jitTier >= 2 || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
   if (rt->isOwnAsyncJitFull()) {
-    p->tier1Hits = p->hasLoops ? 2u : 48u;
+    p->tier1Hits = p->hasLoops ? 8u : 192u;
     return 0;
   }
   if (!rt->jitCompileBatch(p, UINT32_MAX, true, 2, false, true) && !p->asyncQueued)
@@ -45099,7 +45099,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
     else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
              asyncJit.enabled && !isOwnAsyncJitFull() &&
-             ((proto->jitTier == 1 && proto->callCount >= 256u) ||
+             ((proto->jitTier == 1 && (jitCompiles >= 48u ? proto->tier1Hits >= (proto->hasLoops ? 32u : 256u) : proto->callCount >= 256u)) ||
               (proto->jitTier == 2 && proto->hasLoops && proto->callCount >= (jitCompiles >= 48u ? 16384u : 4096u))))
       jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
     if (proto->jitEntry) {
@@ -55476,7 +55476,7 @@ struct JitLower {
     }
     if (emitTier1Counter && !inl && !selfIn && !isGen && (osrPc == UINT32_MAX || unifiedOsr)) {
       static_assert(sizeof(rt.asyncJit.hasReady) == 1, "hasReady must be 1 byte for portable IR load");
-      u32 thresh = jf->hasLoops ? 8u : 64u;
+      u32 thresh = jf->hasLoops ? 32u : 256u;
       Inst* hp = kW(f, initB, (i64)(uintptr_t)&jf->tier1Hits);
       Inst* hv = binC(f, initB, Op::Add, ld(f, initB, hp, IT_W, 4, false, TC_EPOCH), 1);
       st(f, initB, hp, hv, 4, TC_EPOCH);
@@ -65842,8 +65842,10 @@ struct JitLower {
       u32 maxT0B = tightDeadline ? 4096u : 12288u;
       if (totalBlocks > maxT0B || maxFuncBlocks > maxT0B)
         return false;
-      opt.baseline = true;
-      opt.optLevel = 0;
+      bool useTierFast = (totalBlocks <= 1500u && maxFuncBlocks <= 1500u);
+      opt.tierFast = useTierFast;
+      opt.baseline = !useTierFast;
+      opt.optLevel = useTierFast ? 1u : 0u;
       opt.optSize = 0;
       opt.jitFast = false;
       opt.noInline = true;
@@ -65936,16 +65938,12 @@ struct JitLower {
   }
   bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
                         totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
-  if (isBaselineTier) {
-    opt.baseline = true;
-    opt.optLevel = 0;
-    opt.optSize = 0;
-    opt.jitFast = false;
-    opt.noInline = true;
-  } else if (tier1FastStart) {
+  if (isBaselineTier || tier1FastStart) {
+    opt.tierFast = true;
     opt.optLevel = 1;
     opt.optSize = 0;
     opt.jitFast = false;
+    opt.noInline = true;
   }
   if (opt.optLevel == 1)
     opt.noInline = true;
@@ -65962,7 +65960,7 @@ struct JitLower {
   if (stats)
     fprintf(stderr, "  [jit] %-20s osr=%4d funcs=%2zu blocks=%3u maxB=%3u O%u%s jf=%d bc=%zu time=%6.2f ms\n", root->name.c_str(),
             osrPc == UINT32_MAX ? -1 : (int)osrPc, batch.size(), totalBlocks, maxFuncBlocks, opt.optLevel,
-            opt.optSize ? "s" : "", (int)opt.jitFast, root->code.size(), cms);
+            opt.tierFast ? "f" : (opt.optSize ? "s" : ""), (int)opt.jitFast, root->code.size(), cms);
   u8 installedTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
   if (isGenRoot) {
     if (void* ptr = bundle->img.lookup(bundle->obj, "js_gen_0")) {
@@ -66007,6 +66005,450 @@ struct JitLower {
   jitBundles.push_back(std::move(bundle));
   return true;
 }
+
+#ifdef RIVR_JS_WASM
+// Direct Wasm->JS JIT Bridge: compiles pure-numeric JS callbacks straight into native Wasm-ABI
+// machine code (zero C++ trampoline, zero boxing, zero exnDepth/syncFastCtx), and compiles 4
+// universal direct Wasm-ABI thunks for general jitFastFixed JS callbacks.
+static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) {
+  if (!rt || !rt->wasmState || !p || fastKind < 1 || fastKind > 4)
+    return nullptr;
+  const uint64_t key = ((uint64_t)p->id << 3) | (uint64_t)fastKind;
+  if (auto it = rt->wasmState->wasmPureHostCache.find(key); it != rt->wasmState->wasmPureHostCache.end())
+    return it->second;
+
+  const bool isI32 = (fastKind == 1 || fastKind == 2);
+  const u32 wasmParams = (fastKind == 1 || fastKind == 3) ? 1u : 2u;
+  auto cacheNone = [&]() -> void* {
+    rt->wasmState->wasmPureHostCache.emplace(key, nullptr);
+    return nullptr;
+  };
+  if (p->hasTry || p->hasRest || p->hasArguments || p->usesNewTarget || p->isCtor || p->isGen || p->isAsync ||
+      !p->upvalDescs.empty() || !p->evalSites.empty() || p->nparams > wasmParams || p->code.size() > 64)
+    return cacheNone();
+
+  // Validate pure straight-line numeric bytecode, local initialization, and exact i32 eligibility.
+  std::vector<u8> initLoc(p->nlocals, 0);
+  for (u32 i = 0; i < p->nparams && i < p->nlocals; i++)
+    initLoc[i] = 1;
+  int depth = 0;
+  bool hasRet = false;
+  bool pureI32 = isI32;
+  u32 addSubCnt = 0;
+  for (const BcInst& in : p->code) {
+    if (in.op == BcOp::PushNum) {
+      if (in.imm >= p->nums.size())
+        return cacheNone();
+      double d = p->nums[in.imm];
+      if (pureI32 && !(std::isfinite(d) && d >= -2147483648.0 && d <= 2147483647.0 && (double)(int32_t)d == d))
+        pureI32 = false;
+      depth++;
+    } else if (in.op == BcOp::Pop) {
+      if (depth < 1)
+        return cacheNone();
+      depth--;
+    } else if (in.op == BcOp::Dup) {
+      if (depth < 1)
+        return cacheNone();
+      depth++;
+    } else if (in.op == BcOp::LoadLocal) {
+      if (in.imm >= p->nlocals || !initLoc[in.imm])
+        return cacheNone();
+      depth++;
+    } else if (in.op == BcOp::StoreLocal) {
+      if (in.imm >= p->nlocals || depth < 1)
+        return cacheNone();
+      initLoc[in.imm] = 1;
+    } else if (in.op == BcOp::BinOp && in.imm <= B_USHR && in.imm != B_MOD && in.imm != B_POW) {
+      if (depth < 2)
+        return cacheNone();
+      depth--;
+      if (pureI32) {
+        if (in.imm == B_ADD || in.imm == B_SUB) {
+          if (++addSubCnt > 16)
+            pureI32 = false;
+        } else if (in.imm == B_MUL || in.imm == B_DIV) {
+          pureI32 = false;
+        }
+      }
+    } else if (in.op == BcOp::UnOp && (in.imm == U_NEG || isUnPos(in.imm) || in.imm == U_BNOT)) {
+      if (depth < 1)
+        return cacheNone();
+      if (pureI32 && in.imm == U_NEG && ++addSubCnt > 16)
+        pureI32 = false;
+    } else if (in.op == BcOp::Math) {
+      const bool unary = (in.imm <= M_CLZ32);
+      if (depth < (unary ? 1 : 2))
+        return cacheNone();
+      if (!unary)
+        depth--;
+      if (pureI32 && in.imm != M_IMUL && in.imm != M_CLZ32)
+        pureI32 = false;
+    } else if (in.op == BcOp::Ret) {
+      if (depth < 1)
+        return cacheNone();
+      hasRet = true;
+      break;
+    } else {
+      return cacheNone();
+    }
+  }
+  if (!hasRet)
+    return cacheNone();
+
+  if (!rt->jitTarget)
+    rt->jitTarget = vmMakeHostTarget(true);
+  if (!rt->jitTarget)
+    return nullptr;
+  Target& T = *rt->jitTarget;
+
+  IRModule M;
+  vmInitModule(M, T);
+  Vec<JitSym> syms;
+  vmRegLegalizeHelpers(M, syms, T);
+
+  u32 hF64ToI32 = UINT32_MAX;
+  if (isI32 && !pureI32) {
+    syms.push(JitSym{"wasm_f64_to_i32_slow", (void*)&wasmF64ToI32Slow});
+    hF64ToI32 = vmAddIRFunc(M, "wasm_f64_to_i32_slow", IT_W, {IT_F64}, false)->index;
+  }
+
+  const u8 argTy = isI32 ? IT_W : IT_F64;
+  IRFunc* f = wasmParams == 2 ? vmAddIRFunc(M, "wasm_js_pure", argTy, {IT_W, IT_W, argTy, argTy}, true)
+                              : vmAddIRFunc(M, "wasm_js_pure", argTy, {IT_W, IT_W, argTy}, true);
+  Block* b = f->newBlock(nullptr);
+  Inst* argCtx = f->emitEnd(b, Op::Arg, IT_W);
+  argCtx->imm = 0;
+  Inst* argUd = f->emitEnd(b, Op::Arg, IT_W);
+  argUd->imm = 1;
+  (void)argCtx;
+  (void)argUd;
+  Inst* wArgs[2] = {nullptr, nullptr};
+  for (u32 i = 0; i < wasmParams; i++) {
+    wArgs[i] = f->emitEnd(b, Op::Arg, argTy);
+    wArgs[i]->imm = 2 + i;
+  }
+
+  if (pureI32) {
+    std::vector<Inst*> locs(p->nlocals, JitLower::kW(f, b, 0));
+    for (u32 i = 0; i < p->nparams; i++)
+      locs[i] = JitLower::ext32(f, b, Op::SExt, wArgs[i]);
+    std::vector<Inst*> st;
+    for (const BcInst& in : p->code) {
+      if (in.op == BcOp::PushNum) {
+        st.push_back(JitLower::kW(f, b, (i64)(int32_t)p->nums[in.imm]));
+      } else if (in.op == BcOp::Pop) {
+        st.pop_back();
+      } else if (in.op == BcOp::Dup) {
+        st.push_back(st.back());
+      } else if (in.op == BcOp::LoadLocal) {
+        st.push_back(locs[in.imm]);
+      } else if (in.op == BcOp::StoreLocal) {
+        locs[in.imm] = st.back();
+      } else if (in.op == BcOp::BinOp) {
+        Inst* y = st.back();
+        st.pop_back();
+        Inst* x = st.back();
+        if (in.imm == B_ADD)
+          st.back() = JitLower::binW(f, b, Op::Add, x, y);
+        else if (in.imm == B_SUB)
+          st.back() = JitLower::binW(f, b, Op::Sub, x, y);
+        else if (in.imm == B_AND)
+          st.back() = JitLower::binW(f, b, Op::And, x, y);
+        else if (in.imm == B_OR)
+          st.back() = JitLower::binW(f, b, Op::Or, x, y);
+        else if (in.imm == B_XOR)
+          st.back() = JitLower::binW(f, b, Op::Xor, x, y);
+        else if (in.imm == B_SHL)
+          st.back() = JitLower::binW(f, b, Op::Shl, x, JitLower::binW(f, b, Op::And, y, JitLower::kW(f, b, 31)));
+        else if (in.imm == B_SHR)
+          st.back() = JitLower::binW(f, b, Op::ShrA, JitLower::ext32(f, b, Op::SExt, x),
+                                     JitLower::binW(f, b, Op::And, y, JitLower::kW(f, b, 31)));
+        else
+          st.back() = JitLower::binW(f, b, Op::ShrL, JitLower::ext32(f, b, Op::ZExt, x),
+                                     JitLower::binW(f, b, Op::And, y, JitLower::kW(f, b, 31)));
+      } else if (in.op == BcOp::UnOp) {
+        if (in.imm == U_NEG)
+          st.back() = JitLower::binW(f, b, Op::Sub, JitLower::kW(f, b, 0), st.back());
+        else if (in.imm == U_BNOT)
+          st.back() = JitLower::un(f, b, Op::Not, IT_W, st.back());
+      } else if (in.op == BcOp::Math) {
+        if (in.imm == M_IMUL) {
+          Inst* y = st.back();
+          st.pop_back();
+          st.back() = JitLower::binW(f, b, Op::Mul, st.back(), y);
+        } else {
+          Inst* c = JitLower::un(f, b, Op::Clz, IT_W, JitLower::ext32(f, b, Op::ZExt, st.back()));
+          c->imm = 32;
+          st.back() = c;
+        }
+      } else if (in.op == BcOp::Ret) {
+        f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, JitLower::ext32(f, b, Op::ZExt, st.back()));
+        break;
+      }
+    }
+  } else {
+    std::vector<Inst*> locs(p->nlocals, JitLower::kF(f, b, 0.0));
+    for (u32 i = 0; i < p->nparams; i++)
+      locs[i] = isI32 ? VmIRBuilder{f}.iToF(b, JitLower::ext32(f, b, Op::SExt, wArgs[i]), true, IT_F64) : wArgs[i];
+    std::vector<Inst*> st;
+    for (const BcInst& in : p->code) {
+      if (in.op == BcOp::PushNum) {
+        st.push_back(JitLower::kF(f, b, p->nums[in.imm]));
+      } else if (in.op == BcOp::Pop) {
+        st.pop_back();
+      } else if (in.op == BcOp::Dup) {
+        st.push_back(st.back());
+      } else if (in.op == BcOp::LoadLocal) {
+        st.push_back(locs[in.imm]);
+      } else if (in.op == BcOp::StoreLocal) {
+        locs[in.imm] = st.back();
+      } else if (in.op == BcOp::BinOp) {
+        Inst* y = st.back();
+        st.pop_back();
+        st.back() = JitLower::emitBinF64(f, b, in.imm, st.back(), y);
+      } else if (in.op == BcOp::UnOp) {
+        if (in.imm == U_NEG)
+          st.back() = JitLower::un(f, b, Op::FNeg, IT_F64, st.back());
+        else if (in.imm == U_BNOT) {
+          Inst* iv = VmIRBuilder{f}.fToI(b, st.back(), true, IT_W);
+          st.back() = VmIRBuilder{f}.iToF(b, JitLower::ext32(f, b, Op::SExt, JitLower::un(f, b, Op::Not, IT_W, iv)),
+                                          true, IT_F64);
+        }
+      } else if (in.op == BcOp::Math) {
+        if (in.imm <= M_CLZ32)
+          st.back() = JitLower::emitMathOp(f, b, in.imm, IT_F64, st.back());
+        else {
+          Inst* y = st.back();
+          st.pop_back();
+          st.back() = JitLower::emitMathOp(f, b, in.imm, IT_F64, st.back(), y);
+        }
+      } else if (in.op == BcOp::Ret) {
+        Inst* res = st.back();
+        if (!isI32) {
+          f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+        } else {
+          Inst* iv = VmIRBuilder{f}.fToI(b, res, true, IT_W);
+          Inst* iv32 = JitLower::ext32(f, b, Op::SExt, iv);
+          Inst* back = VmIRBuilder{f}.iToF(b, iv32, true, IT_F64);
+          Block *bOk = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr);
+          JitLower::condBr(f, b, JitLower::bin(f, b, Op::FEq, IT_W, back, res), bOk, bSlow, 999);
+          f->emitEnd(bOk, Op::Ret, IT_VOID, IRFunc::zeroLoc, JitLower::ext32(f, bOk, Op::ZExt, iv32));
+          Inst* sc = f->emitEnd(bSlow, Op::Call, IT_W, IRFunc::zeroLoc, res);
+          sc->imm = hF64ToI32;
+          f->emitEnd(bSlow, Op::Ret, IT_VOID, IRFunc::zeroLoc, JitLower::ext32(f, bSlow, Op::ZExt, sc));
+        }
+        break;
+      }
+    }
+  }
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.contract = false;
+  opt.mathErrno = false;
+  opt.verifyIr = rt->verifyIr;
+  auto bundle = std::make_unique<JitBundle>();
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+    return cacheNone();
+  void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_pure");
+  if (!ptr)
+    return cacheNone();
+  rt->wasmState->wasmBridgeBundles.push_back(std::move(bundle));
+  rt->wasmState->wasmPureHostCache.emplace(key, ptr);
+  return ptr;
+}
+
+static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
+  static_assert(sizeof(std::atomic<uint32_t>) == 4, "atomic<uint32_t> must be 4 bytes");
+  static_assert(sizeof(bool) == 1, "bool must be 1 byte");
+  if (!rt || !rt->wasmState || fastKind < 1 || fastKind > 4)
+    return nullptr;
+  if (rt->wasmState->wasmDirectThunk[fastKind])
+    return rt->wasmState->wasmDirectThunk[fastKind];
+  if (!rt->jitTarget)
+    rt->jitTarget = vmMakeHostTarget(true);
+  if (!rt->jitTarget)
+    return nullptr;
+  Target& T = *rt->jitTarget;
+
+  const bool isI32 = (fastKind == 1 || fastKind == 2);
+  const u32 nArgs = (fastKind == 1 || fastKind == 3) ? 1u : 2u;
+  const u8 argTy = isI32 ? IT_W : IT_F64;
+  constexpr u8 kPtrSz = (u8)sizeof(void*);
+
+  IRModule M;
+  vmInitModule(M, T);
+  Vec<JitSym> syms;
+  vmRegLegalizeHelpers(M, syms, T);
+
+  void* fallbackFn = fastKind == 1   ? (void*)&wasmFastHostI32_1
+                     : fastKind == 2 ? (void*)&wasmFastHostI32_2
+                     : fastKind == 3 ? (void*)&wasmFastHostF64_1
+                                     : (void*)&wasmFastHostF64_2;
+  syms.push(JitSym{"wasm_host_fb", fallbackFn});
+  u32 hFallback = (nArgs == 2 ? vmAddIRFunc(M, "wasm_host_fb", argTy, {IT_W, IT_W, argTy, argTy}, false)
+                              : vmAddIRFunc(M, "wasm_host_fb", argTy, {IT_W, IT_W, argTy}, false))
+                      ->index;
+
+  syms.push(JitSym{"rivr_wasm_sync_fast_ctx", (void*)&rivr_wasm::rivr_wasm_sync_fast_ctx});
+  u32 hSync = vmAddIRFunc(M, "rivr_wasm_sync_fast_ctx", IT_VOID, {IT_W}, false)->index;
+
+  u32 hRetSlow = UINT32_MAX;
+  if (isI32) {
+    syms.push(JitSym{"wasm_js_ret_i32_slow", (void*)&wasmJsRetToI32Slow});
+    hRetSlow = vmAddIRFunc(M, "wasm_js_ret_i32_slow", IT_W, {IT_W, kVmValTy}, false)->index;
+  } else {
+    syms.push(JitSym{"wasm_js_ret_f64_slow", (void*)&wasmJsRetToF64Slow});
+    hRetSlow = vmAddIRFunc(M, "wasm_js_ret_f64_slow", IT_F64, {IT_W, kVmValTy}, false)->index;
+  }
+
+  // Register CallSig for JSProto::jitFast: JSVal (*)(JSRuntime*, JSClosure*, JSVal this, JSVal a0 [, JSVal a1])
+  CallSig& cs = M.sigs.add();
+  Vec<AbiArg> ps;
+  ps.resize(3u + nArgs);
+  ps[0].ty = IT_W;
+  ps[0].size = kPtrSz;
+  ps[1].ty = IT_W;
+  ps[1].size = kPtrSz;
+  for (u32 k = 0; k < 1u + nArgs; k++) {
+    ps[2u + k].ty = kVmValTy;
+    ps[2u + k].size = 8;
+  }
+  AbiArg retA;
+  retA.ty = kVmValTy;
+  retA.size = 8;
+  AbiSig asig;
+  abiSignature(M, ps, retA, asig);
+  cs.locs = std::move(asig.locs);
+  cs.rets = std::move(asig.rets);
+  cs.locFirst = std::move(asig.locFirst);
+  cs.retTy.push(kVmValTy);
+  cs.argStack = asig.argStack;
+  cs.pop = asig.pop;
+  const u32 jitFastSigIdx = M.sigs.n - 1;
+
+  IRFunc* f = nArgs == 2 ? vmAddIRFunc(M, "wasm_js_direct", argTy, {IT_W, IT_W, argTy, argTy}, true)
+                         : vmAddIRFunc(M, "wasm_js_direct", argTy, {IT_W, IT_W, argTy}, true);
+  Block *bEntry = f->newBlock(nullptr), *bChkFixed = f->newBlock(nullptr), *bFast = f->newBlock(nullptr),
+        *bSlow = f->newBlock(nullptr), *bSync = f->newBlock(nullptr), *bUnbox = f->newBlock(nullptr),
+        *bNum = f->newBlock(nullptr), *bRetSlow = f->newBlock(nullptr);
+
+  Inst* ctx = f->emitEnd(bEntry, Op::Arg, IT_W);
+  ctx->imm = 0;
+  Inst* ud = f->emitEnd(bEntry, Op::Arg, IT_W);
+  ud->imm = 1;
+  Inst* a0 = f->emitEnd(bEntry, Op::Arg, argTy);
+  a0->imm = 2;
+  Inst* a1 = nullptr;
+  if (nArgs == 2) {
+    a1 = f->emitEnd(bEntry, Op::Arg, argTy);
+    a1->imm = 3;
+  }
+
+  // 1. Guard ctx->exnDepth == 0
+  Inst* exnD = JitLower::ldOff(f, bEntry, ctx, (i64)offsetof(rivr_wasm::WasmCtx, exnDepth), IT_W, 4, false, TC_ANY);
+  JitLower::condBr(f, bEntry, JitLower::binW(f, bEntry, Op::Eq, exnD, JitLower::kW(f, bEntry, 0)), bChkFixed, bSlow,
+                   999);
+
+  // 2. Guard *fh->jitFastFixedPtr != 0
+  Inst* fixPtr = JitLower::ldOff(f, bChkFixed, ud, (i64)offsetof(JSWasmFastHostCtx, jitFastFixedPtr), IT_W, kPtrSz,
+                                 false, TC_RO);
+  Inst* isFixed = JitLower::ldOff(f, bChkFixed, fixPtr, 0, IT_W, 1, false, TC_ANY);
+  JitLower::condBr(f, bChkFixed, JitLower::binW(f, bChkFixed, Op::Ne, isFixed, JitLower::kW(f, bChkFixed, 0)), bFast,
+                   bSlow, 999);
+
+  // Slow path: tail-call wasmFastHost* (handles exnDepth, warmup -> JS JIT, or deopted proto)
+  Inst* fbCall = f->emitEnd(bSlow, Op::Call, argTy);
+  fbCall->imm = hFallback;
+  addArg(fbCall, ctx);
+  addArg(fbCall, ud);
+  addArg(fbCall, a0);
+  if (a1)
+    addArg(fbCall, a1);
+  if (isI32)
+    fbCall = JitLower::ext32(f, bSlow, Op::ZExt, fbCall);
+  f->emitEnd(bSlow, Op::Ret, IT_VOID, IRFunc::zeroLoc, fbCall);
+
+  // 3. Fast path: load rt, cl, *jitFastPtr, box args in registers, call jitFast directly
+  Inst* rtPtr = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, rt), IT_W, kPtrSz, false, TC_RO);
+  Inst* clPtr = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, cl), IT_W, kPtrSz, false, TC_RO);
+  Inst* jfSlot = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, jitFastPtr), IT_W, kPtrSz, false, TC_RO);
+  Inst* jfFn = JitLower::ldOff(f, bFast, jfSlot, 0, IT_W, kPtrSz, false, TC_ANY);
+
+  auto boxArg = [&](Inst* a) -> Inst* {
+    if (isI32) {
+      Inst* df = VmIRBuilder{f}.iToF(bFast, JitLower::ext32(f, bFast, Op::SExt, a), true, IT_F64);
+      return JitLower::bitcastW(f, bFast, df);
+    }
+    Inst* raw = JitLower::bitcastW(f, bFast, a);
+    Inst* canon = JitLower::kVal(f, bFast, (i64)0x7ff8000000000000ULL);
+    return JitLower::sel(f, bFast, JitLower::isNumIR(f, bFast, raw), raw, canon, kVmValTy);
+  };
+  Inst* v0 = boxArg(a0);
+  Inst* v1 = a1 ? boxArg(a1) : nullptr;
+
+  Inst* jcall = f->emitEnd(bFast, Op::CallInd, kVmValTy);
+  jcall->imm = jitFastSigIdx;
+  addArg(jcall, jfFn);
+  addArg(jcall, rtPtr);
+  addArg(jcall, clPtr);
+  addArg(jcall, JitLower::kVal(f, bFast, (i64)JS_UNDEF));
+  addArg(jcall, v0);
+  if (v1)
+    addArg(jcall, v1);
+
+  // 4. Sync WasmCtx only if global grow epoch advanced
+  Inst* gEpPtr = JitLower::kW(f, bFast, (i64)(uintptr_t)&rivr_wasm::gGrowEpoch);
+  Inst* curEp = JitLower::ldOff(f, bFast, gEpPtr, 0, IT_W, 4, false, TC_ANY);
+  Inst* lastEp =
+      JitLower::ldOff(f, bFast, ctx, (i64)offsetof(rivr_wasm::WasmCtx, lastGrowEpoch), IT_W, 4, false, TC_ANY);
+  JitLower::condBr(f, bFast, JitLower::binW(f, bFast, Op::Eq, curEp, lastEp), bUnbox, bSync, 999);
+
+  Inst* syCall = f->emitEnd(bSync, Op::Call, IT_VOID, IRFunc::zeroLoc, ctx);
+  syCall->imm = hSync;
+  JitLower::br(f, bSync, bUnbox);
+
+  // 5. Unbox JSVal return inline
+  JitLower::condBr(f, bUnbox, JitLower::isNumIR(f, bUnbox, jcall), bNum, bRetSlow, 999);
+  Inst* df = JitLower::bitcastF(f, bNum, jcall);
+  if (!isI32) {
+    f->emitEnd(bNum, Op::Ret, IT_VOID, IRFunc::zeroLoc, df);
+  } else {
+    Inst* iv = VmIRBuilder{f}.fToI(bNum, df, true, IT_W);
+    Inst* iv32 = JitLower::ext32(f, bNum, Op::SExt, iv);
+    Inst* back = VmIRBuilder{f}.iToF(bNum, iv32, true, IT_F64);
+    Block* bExact = f->newBlock(nullptr);
+    JitLower::condBr(f, bNum, JitLower::bin(f, bNum, Op::FEq, IT_W, back, df), bExact, bRetSlow, 999);
+    f->emitEnd(bExact, Op::Ret, IT_VOID, IRFunc::zeroLoc, JitLower::ext32(f, bExact, Op::ZExt, iv32));
+  }
+
+  Inst* rs = f->emitEnd(bRetSlow, Op::Call, argTy);
+  rs->imm = hRetSlow;
+  addArg(rs, rtPtr);
+  addArg(rs, jcall);
+  if (isI32)
+    rs = JitLower::ext32(f, bRetSlow, Op::ZExt, rs);
+  f->emitEnd(bRetSlow, Op::Ret, IT_VOID, IRFunc::zeroLoc, rs);
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.contract = false;
+  opt.mathErrno = false;
+  opt.verifyIr = rt->verifyIr;
+  auto bundle = std::make_unique<JitBundle>();
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+    return nullptr;
+  void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_direct");
+  if (!ptr)
+    return nullptr;
+  rt->wasmState->wasmBridgeBundles.push_back(std::move(bundle));
+  rt->wasmState->wasmDirectThunk[fastKind] = ptr;
+  return ptr;
+}
+#endif
 
 // --- Built-in Verification Suite & Microbenchmark ---
 

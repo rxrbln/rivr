@@ -934,8 +934,9 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   if (opt.cpu && opt.cpu->narrowAvx && M.vec.fpBytes > 16)
     M.vec.fpBytes = T.vec.fpBytes = 0;
   M.size = opt.optSize;
-  M.level = (u8)opt.optLevel;
+  M.level = opt.tierFast ? 1u : (u8)opt.optLevel;
   M.jitFast = opt.jitFast;
+  M.tierFast = opt.tierFast;
   M.verifyIr = opt.verifyIr;
   M.branchStats = opt.branchStats;
   M.contract = opt.contract;
@@ -1163,7 +1164,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   mf.an.valid = 0;
   mf.asms = &M.asms;
   mf.size = opt.optSize;
-  mf.level = (u8)opt.optLevel;
+  mf.level = opt.tierFast ? 0 : (u8)opt.optLevel;
   mf.counted = f->pgoEntry > 0;
   mf.verify = opt.verifyMir;
   // Pc: the backends' address of a function, of this one at the
@@ -1555,6 +1556,16 @@ RIVR_NOINLINE static void lowerTls(IRModule& M, IRFunc* f) {
   }
 }
 
+static void expandFast(IRModule& M, IRFunc* f) {
+  if (M.tlsBlock >= 0 || M.tlsEach)
+    lowerTls(M, f);
+  expand(M, f);
+  expandProducts(M, f);
+  expandLoneSwaps(M, f);
+  if (f->hasEh)
+    demoteOverPads(M, f);
+}
+
 static void expandFunc(IRModule& M, IRFunc* f, u32 optLevel) {
   if (M.tlsBlock >= 0 || M.tlsEach)
     lowerTls(M, f);
@@ -1681,20 +1692,23 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   compiled.assign(M.funcs.n, 0);
   Vec<u32> extra;
   auto pushExtra = [&](u32 fi) { extra.push(fi); };
+  const bool fastTier = opt.baseline || opt.tierFast;
   auto compileOne = [&](u32 idx) {
     if (idx >= done.n || !done[idx] || compiled[idx])
       return;
     compiled[idx] = 1;
     IRFunc* f = M.funcs[idx];
     u32 before = opt.optStats ? irSize(f) : 0;
-    if (!opt.baseline)
+    if (opt.tierFast)
+      optimizeFast(M, f);
+    else if (!opt.baseline)
       optimize(M, f, opt.optLevel);
     IRStats stats{};
     if (opt.optStats)
       stats = {before, irSize(f)};
     if (opt.verifyIr)
       irVerify(M, f, "opt");
-    if (!opt.baseline && opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
+    if (!fastTier && opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
       bool pure = true, cst = true;
       checkPureConstFunc(M, f, nullptr, 0, bcolor, pure, cst);
       if (pure) {
@@ -1704,17 +1718,10 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
       }
     }
     buildErrorsFunc(M, f, true);
-    if (opt.baseline) {
-      if (M.tlsBlock >= 0)
-        lowerTls(M, f);
-      expand(M, f);
-      expandProducts(M, f);
-      expandLoneSwaps(M, f);
-      if (f->hasEh)
-        demoteOverPads(M, f);
-    } else {
+    if (fastTier)
+      expandFast(M, f);
+    else
       expandFunc(M, f, opt.optLevel);
-    }
     if (opt.verifyIr)
       irVerify(M, f, "expand");
     for (Block* b : f->blocks)
@@ -1729,9 +1736,9 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
           markGlobalLive(M, (u32)i->imm, liveGlob, live, pushExtra);
         }
       }
-    if (!opt.baseline && opt.optLevel)
+    if (!fastTier && opt.optLevel)
       updateNoCapture(M, f);
-    codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr, known, opt.baseline);
+    codegenFunc(M, T, opt, o, f, opt.optStats ? &stats : nullptr, known, fastTier);
   };
   for (u32 idx : ord)
     compileOne(idx);
@@ -1754,14 +1761,18 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
   if (opt.optStats)
     stats.resize(M.funcs.n);
   Vec<u8> bcolor;
+  const bool fastTier = opt.baseline || opt.tierFast;
   for (IRFunc* f : M.funcs)
     if (done[f->index]) {
       if (opt.optStats)
         stats[f->index].before = irSize(f);
-      optimize(M, f, opt.optLevel);
+      if (opt.tierFast)
+        optimizeFast(M, f);
+      else if (!opt.baseline)
+        optimize(M, f, opt.optLevel);
       if (opt.optStats)
         stats[f->index].after = irSize(f);
-      if (opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
+      if (!fastTier && opt.optLevel && !f->exported && f->blocks.n && !f->isConst) {
         bool pure = true, cst = true;
         checkPureConstFunc(M, f, nullptr, 0, bcolor, pure, cst);
         if (pure) {
@@ -1770,20 +1781,24 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
             f->isConst = true;
         }
       }
-      if (opt.optLevel)
+      if (!fastTier && opt.optLevel)
         updateNoCapture(M, f);
     }
   verifyIR(M, opt, "opt", &done);
   reach(M, lib, false, M.reach);
   buildErrors(M, done);
   for (IRFunc* f : M.funcs)
-    if (done[f->index])
-      expandFunc(M, f, opt.optLevel);
+    if (done[f->index]) {
+      if (fastTier)
+        expandFast(M, f);
+      else
+        expandFunc(M, f, opt.optLevel);
+    }
   verifyIR(M, opt, "expand", &done);
   if (opt.dumpIr)
     irPrint(M, stdout, &done);
   reach(M, lib, false, live);
-  if (M.cc == CC_I386 && opt.optLevel)
+  if (M.cc == CC_I386 && opt.optLevel && !fastTier)
     i386Regparm(M);
 
   Vec<RegSet> known;
@@ -1797,15 +1812,15 @@ RIVR_NOINLINE static void compileBatch(IRModule& M, Target& T, const CompileOpti
     for (u32 fi : ord)
       if (fi < M.funcs.n && live[fi] && M.funcs[fi]->blocks.n) {
         emitted[fi] = 1;
-        codegenFunc(M, T, opt, o, M.funcs[fi], opt.optStats ? &stats[fi] : nullptr, known);
+        codegenFunc(M, T, opt, o, M.funcs[fi], opt.optStats ? &stats[fi] : nullptr, known, fastTier);
       }
     for (IRFunc* f : M.funcs)
       if (live[f->index] && !emitted[f->index] && f->blocks.n)
-        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
+        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known, fastTier);
   } else {
     for (IRFunc* f : M.funcs)
       if (live[f->index] && f->blocks.n)
-        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known);
+        codegenFunc(M, T, opt, o, f, opt.optStats ? &stats[f->index] : nullptr, known, fastTier);
   }
 }
 
@@ -3014,11 +3029,12 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     for (IRFunc* f : M.funcs)
       if (f->exported && !f->alwaysInline)
         f->noinline = true;
-  if (!opt.baseline && opt.optLevel)
+  const bool fastTier = opt.baseline || opt.tierFast;
+  if (!fastTier && opt.optLevel)
     for (IRFunc* f : M.funcs)
       if (f->blocks.n)
         signedSteps(M, f);
-  const bool inliner = !opt.baseline && opt.optLevel && !opt.noInline;
+  const bool inliner = !fastTier && opt.optLevel && !opt.noInline;
   if (!inliner && std::any_of(M.funcs.begin(), M.funcs.end(), [](const IRFunc* f) { return f->alwaysInline; })) {
     inlineAlways(M);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
@@ -3029,7 +3045,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     promoteArgs(M, firstNew);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
   }
-  if (!opt.baseline && opt.optLevel)
+  if (!fastTier && opt.optLevel)
     escapeAnalysis(M, !lib && !opt.dynamic);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
@@ -3080,7 +3096,7 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
         legalize(M, f);
     verifyIR(M, opt, "legalize", &done);
   }
-  if (!opt.baseline && opt.optLevel)
+  if (!fastTier && opt.optLevel)
     inferPureConst(M, done);
   if (T.gpWindow && opt.startStub && M.hasMain && !opt.object)
     nearGlobals(M, T, done, o);
@@ -3149,8 +3165,12 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   f->cleanDbg = 0;
 
   CompileOptions opt;
-  bool baseline = optLevel < 0;
-  opt.optLevel = optLevel > 0 ? 2u : 0u;
+  bool tierFast = (optLevel == -2);
+  bool baseline = (optLevel == -1);
+  bool fastTier = baseline || tierFast;
+  opt.tierFast = tierFast;
+  opt.baseline = baseline;
+  opt.optLevel = optLevel > 0 ? 2u : (tierFast ? 1u : 0u);
   opt.jitFast = (optLevel == 1);
   opt.startStub = false;
 
@@ -3184,21 +3204,16 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   if (T.wordBits() < 64)
     legalize(M, f);
 
-  if (optLevel > 0) {
+  if (tierFast) {
+    optimizeFast(M, f);
+  } else if (optLevel > 0) {
     signedSteps(M, f);
     optimize(M, f, opt.optLevel);
   }
-  if (baseline) {
-    if (M.tlsBlock >= 0)
-      lowerTls(M, f);
-    expand(M, f);
-    expandProducts(M, f);
-    expandLoneSwaps(M, f);
-    if (f->hasEh)
-      demoteOverPads(M, f);
-  } else {
+  if (fastTier)
+    expandFast(M, f);
+  else
     expandFunc(M, f, opt.optLevel);
-  }
   if (T.softFloat || T.softDouble || T.wordBits() < 64 || optLevel > 0 || M.funcBySymN > 0)
     prepRefs();
 
@@ -3208,7 +3223,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   if (out.funcs.n < M.funcs.n)
     out.funcs.resize(M.funcs.n);
   Vec<RegSet> known;
-  codegenFunc(M, T, opt, out, f, nullptr, known, baseline);
+  codegenFunc(M, T, opt, out, f, nullptr, known, fastTier);
   for (u32 k = 0; k < M.funcs.n; k++)
     if (ObjFunc& of = out.funcs[k]; !of.emitted) {
       of.name = M.funcs[k]->name;

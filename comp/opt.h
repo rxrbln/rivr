@@ -382,7 +382,7 @@ struct Opt : OptEpochs {
     u8 ty = 0;
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
     Vec<u32> endGen, phiGen, defGen;
-    Vec<u32> ends;  // the blocks with a value at the end
+    Vec<u32> ends, phis;  // the blocks with a value at the end / phi at entry
     Vec<Inst*> us, own;
     Vec<u32> seen;
     Vec<Block*> chain;
@@ -403,6 +403,8 @@ struct Opt : OptEpochs {
       endGen[id] = gen;
     }
     void setPhi(u32 id, Inst* v) {
+      if (phiGen[id] != gen)
+        phis.push(id);
       phi[id] = v;
       phiGen[id] = gen;
     }
@@ -414,6 +416,9 @@ struct Opt : OptEpochs {
       for (u32 k : ends)
         if (end[k] == old)
           end[k] = nw;
+      for (u32 k : phis)
+        if (phi[k] == old)
+          phi[k] = nw;
     }
     Inst* atEnd(Block* b) {
       Inst* v = getEnd(b->id);
@@ -1145,6 +1150,7 @@ struct Opt : OptEpochs {
 
   void trimScratch();
   void run();
+  void runFast();
 };
 
 Opt& getOpt(IRModule& m, IRFunc* f);

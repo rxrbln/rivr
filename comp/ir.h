@@ -1224,6 +1224,7 @@ struct IRModule {
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
   bool unrollKnown = false;         // only those of constant trip counts
   bool jitFast = false;             // fast JIT opt tier: SROA/CSE/inline/hoist/loads, skip heavy AOT passes
+  bool tierFast = false;            // Tier-1.5 fast SSA baseline: 1-pass SROA/fold/simplify + fast regalloc
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
   i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
   Vec<u32> vecConsts;               // by Sym, the bytes in a name: the global with that vector, index + 1
@@ -1505,6 +1506,7 @@ void lowerSwitches(IRModule& m, IRFunc* f);
 // before any other transformation
 void signedSteps(IRModule& m, IRFunc* f);
 void optimize(IRModule& m, IRFunc* f, u32 level);
+void optimizeFast(IRModule& m, IRFunc* f);
 bool disablePass(std::string_view name);  // false: no pass of that name
 void printPassStats(FILE* out);
 // inlines calls bottom-up over the call graph (-O1); program: no exported

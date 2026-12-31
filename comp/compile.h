@@ -14,6 +14,7 @@ struct CompileOptions {
   u32 optLevel = 0;
   u8 optSize = 0;          // 1: -Os (small code), 2: -Oz (smallest code)
   bool jitFast = false;    // fast JIT compile tier (keep SROA/CSE/inline/loads, skip heavy AOT passes)
+  bool tierFast = false;   // Tier-1.5 fast SSA baseline (1-pass SROA/fold/simplify + fast linear-scan regalloc)
   bool baseline = false;   // Tier-1 baseline compile (skip optimize/inline, single-pass fast regalloc)
   bool contract = true;    // -ffp-contract=fast (off: false)
   i8 assoc = -1;           // -f[no-]associative-math; -1: from -O3 on, or -ffast-math

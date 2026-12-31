@@ -409,6 +409,7 @@ int64_t Memory::grow(uint64_t delta) {
     newBase = _base;
     shared = _shared;
     _gen.fetch_add(1, std::memory_order_release);
+    gGrowEpoch.fetch_add(1, std::memory_order_release);
     cbs = _callbacks;
   }
 
@@ -535,6 +536,7 @@ int32_t Table::grow(uint32_t delta, const TableEntry& init) {
     return -1;
   _entries.resize((size_t)cur + delta, init);
   _gen++;
+  gGrowEpoch.fetch_add(1, std::memory_order_release);
   return (int32_t)cur;
 }
 
@@ -1018,10 +1020,15 @@ void Instance::syncCtx() {
   _ctx.stackLimit = vmGetStackLimit();
   _ctx.fastHosts = _fastHosts.empty() ? nullptr : _fastHosts.data();
   _ctx.exnDepth = 0;
+  _ctx.lastGrowEpoch = gGrowEpoch.load(std::memory_order_acquire);
 }
 
 void Instance::syncFastCtx() {
   _ctx.trap = 0;
+  uint32_t curEpoch = gGrowEpoch.load(std::memory_order_acquire);
+  if (__builtin_expect(curEpoch == _ctx.lastGrowEpoch, 1))
+    return;
+  _ctx.lastGrowEpoch = curEpoch;
   for (size_t i = 0; i < _mems.size(); i++) {
     if (_mems[i]) {
       uint64_t g = _mems[i]->gen();
@@ -1058,7 +1065,9 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
-    return _ctx.trap ? _ctx.trap : code;
+    int tcode = _ctx.trap ? _ctx.trap : code;
+    _ctx.trap = 0;
+    return tcode;
   }
   entry(&_ctx, rawArgs, rawRes);
   gExnFrame = savedExn;
@@ -1082,8 +1091,10 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    int tcode = _ctx.trap ? _ctx.trap : code;
+    _ctx.trap = 0;
     if (outError)
-      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+      *outError = trapMessage(tcode);
     return false;
   }
   int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t)>(fn)(&_ctx, a0);
@@ -1109,8 +1120,10 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    int tcode = _ctx.trap ? _ctx.trap : code;
+    _ctx.trap = 0;
     if (outError)
-      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+      *outError = trapMessage(tcode);
     return false;
   }
   int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t, int32_t)>(fn)(&_ctx, a0, a1);
@@ -1136,8 +1149,10 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    int tcode = _ctx.trap ? _ctx.trap : code;
+    _ctx.trap = 0;
     if (outError)
-      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+      *outError = trapMessage(tcode);
     return false;
   }
   double res = reinterpret_cast<double (*)(WasmCtx*, double)>(fn)(&_ctx, a0);
@@ -1163,8 +1178,10 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    int tcode = _ctx.trap ? _ctx.trap : code;
+    _ctx.trap = 0;
     if (outError)
-      *outError = trapMessage(_ctx.trap ? _ctx.trap : code);
+      *outError = trapMessage(tcode);
     return false;
   }
   double res = reinterpret_cast<double (*)(WasmCtx*, double, double)>(fn)(&_ctx, a0, a1);
@@ -1502,7 +1519,14 @@ inline uint64_t doAtomicCmpxchg(uint8_t* ptr, uint64_t expected, uint64_t rep) {
 
 }  // namespace
 
+std::atomic<uint32_t> gGrowEpoch{1};
+
 extern "C" {
+
+void rivr_wasm_sync_fast_ctx(WasmCtx* ctx) {
+  if (ctx && ctx->inst)
+    ctx->inst->syncFastCtx();
+}
 
 void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
   if (ctx)

@@ -1445,6 +1445,101 @@ static bool testMixedSlotPromote(Target& T) {
   return true;
 }
 
+static bool testTierFast(Target& T) {
+  auto buildSum = [&](IRModule& M) -> IRFunc* {
+    M.wordBits = T.wordBits();
+    M.cc = T.cc;
+    const u32 W = M.wordBits / 8;
+    IRFunc* f = addFunc(M, "sum_slots", IT_W, {IT_W}, true);
+    f->slots.push(Slot{W, W});  // slot 0: sum
+    f->slots.push(Slot{W, W});  // slot 1: i
+    Block *b0 = f->newBlock(nullptr), *bHdr = f->newBlock(nullptr), *bBody = f->newBlock(nullptr),
+          *bExit = f->newBlock(nullptr);
+    Inst* n = f->emitEnd(b0, Op::Arg, IT_W);
+    n->imm = 0;
+    Inst* sSum = f->emitEnd(b0, Op::Slot, IT_W);
+    sSum->imm = 0;
+    Inst* sI = f->emitEnd(b0, Op::Slot, IT_W);
+    sI->imm = 1;
+    Inst* z = f->emitEnd(b0, Op::Const, IT_W);
+    z->imm = 0;
+    Inst* st0 = f->emitEnd(b0, Op::Store, IT_VOID, IRFunc::zeroLoc, sSum, z);
+    st0->size = (u8)W;
+    Inst* st1 = f->emitEnd(b0, Op::Store, IT_VOID, IRFunc::zeroLoc, sI, z);
+    st1->size = (u8)W;
+    f->emitEnd(b0, Op::Br, IT_VOID)->tgt[0] = bHdr;
+    b0->succs.push(bHdr);
+    bHdr->preds.push(b0);
+
+    Inst* iv = f->emitEnd(bHdr, Op::Load, IT_W, IRFunc::zeroLoc, sI);
+    iv->size = (u8)W;
+    Inst* cmp = f->emitEnd(bHdr, Op::LtS, IT_W, IRFunc::zeroLoc, iv, n);
+    Inst* cbr = f->emitEnd(bHdr, Op::CondBr, IT_VOID, IRFunc::zeroLoc, cmp);
+    cbr->tgt[0] = bBody;
+    cbr->tgt[1] = bExit;
+    bHdr->succs.push(bBody);
+    bHdr->succs.push(bExit);
+    bBody->preds.push(bHdr);
+    bExit->preds.push(bHdr);
+
+    Inst* curS = f->emitEnd(bBody, Op::Load, IT_W, IRFunc::zeroLoc, sSum);
+    curS->size = (u8)W;
+    Inst* nxtS = f->emitEnd(bBody, Op::Add, IT_W, IRFunc::zeroLoc, curS, iv);
+    Inst* stS = f->emitEnd(bBody, Op::Store, IT_VOID, IRFunc::zeroLoc, sSum, nxtS);
+    stS->size = (u8)W;
+    Inst* one = f->emitEnd(bBody, Op::Const, IT_W);
+    one->imm = 1;
+    Inst* nxtI = f->emitEnd(bBody, Op::Add, IT_W, IRFunc::zeroLoc, iv, one);
+    Inst* stI = f->emitEnd(bBody, Op::Store, IT_VOID, IRFunc::zeroLoc, sI, nxtI);
+    stI->size = (u8)W;
+    f->emitEnd(bBody, Op::Br, IT_VOID)->tgt[0] = bHdr;
+    bBody->succs.push(bHdr);
+    bHdr->preds.push(bBody);
+
+    Inst* res = f->emitEnd(bExit, Op::Load, IT_W, IRFunc::zeroLoc, sSum);
+    res->size = (u8)W;
+    f->emitEnd(bExit, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+    return f;
+  };
+  {
+    IRModule M;
+    buildSum(M);
+    CompileOptions opt;
+    opt.optLevel = 1;
+    opt.tierFast = true;
+    opt.verifyIr = true;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err)) {
+      fprintf(stderr, "testTierFast compileIR failed: %s\n", err.c_str());
+      return false;
+    }
+    auto fn = (intptr_t (*)(intptr_t))img.lookup(o, "sum_slots");
+    if (!fn || fn(100) != 4950) {
+      fprintf(stderr, "testTierFast compileIR wrong result\n");
+      return false;
+    }
+  }
+  {
+    IRModule M;
+    IRFunc* f = buildSum(M);
+    Obj o;
+    if (!jitCompileFunc(M, f, T, o, -2)) {
+      fprintf(stderr, "testTierFast jitCompileFunc(-2) failed\n");
+      return false;
+    }
+    JitImage img;
+    img.load(o, T, false);
+    auto fn = (intptr_t (*)(intptr_t))img.lookup(o, "sum_slots");
+    if (!fn || fn(100) != 4950) {
+      fprintf(stderr, "testTierFast jitCompileFunc(-2) wrong result\n");
+      return false;
+    }
+  }
+  return true;
+}
+
 int main() {
   if (!testArmPlt() || !testIa64Plt())
     return 1;
@@ -1459,6 +1554,8 @@ int main() {
     return 1;
   }
   if (!testScalarAndVec(*T))
+    return 1;
+  if (!testTierFast(*T))
     return 1;
   if (!testMixedSlotPromote(*T))
     return 1;
