@@ -15545,7 +15545,7 @@ static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     JSArray* arr = asPtr<JSArray>(a[1]);
     if (arr->len > 65536u)
       rt->throwRangeError("Maximum call stack size exceeded");
-    if (!(arr->flags & ARR_BIG_SPARSE))
+    if (!(arr->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32)))
       return rt->call(th, thisArg, arr->data, arr->len);
     std::vector<JSVal> tmp(arr->len);
     for (u32 i = 0; i < arr->len; i++)
@@ -17009,10 +17009,14 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
     return loc->tag;
   if (isTag(locVal, TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(locVal);
-    if (arr->len > 0 && arr->data[0] != JS_UNDEF) {
-      locVal = arr->data[0];
-      if (auto* loc = asNativeVal<JSIntlLocale, NK_INTL_LOCALE>(locVal))
-        return loc->tag;
+    if (arr->len > 0) {
+      JSVal first = rt->arrGetAt(arr, 0);
+      if (first != JS_UNDEF) {
+        locVal = first;
+        if (auto* loc = asNativeVal<JSIntlLocale, NK_INTL_LOCALE>(locVal))
+          return loc->tag;
+      } else
+        return "en-US";
     } else
       return "en-US";
   }
@@ -26622,17 +26626,34 @@ static JSVal natProxyRevocable(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natReflectConstruct(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2)
     rt->throwTypeError("Reflect.construct requires at least 2 arguments");
+  if (!isObjectLike(a[1]))
+    rt->throwTypeError("CreateListFromArrayLike called on non-object");
   std::vector<JSVal> args;
   if (isTag(a[1], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[1]);
-    args.assign(arr->data, arr->data + arr->len);
+    if (arr->len > 65536u)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize(arr->len);
+    for (u32 i = 0; i < arr->len; i++)
+      args[i] = rt->arrGetAt(arr, i);
   } else {
-    u32 len = (u32)std::max<int64_t>(0, (int64_t)toNumber(rt->getProp(a[1], rt->propLength)));
-    for (u32 i = 0; i < len; i++)
-      args.push_back(rt->getElem(a[1], fromNum((double)i)));
+    double ld = toNumber(rt->getProp(a[1], rt->propLength));
+    int64_t len = std::isnan(ld) || ld < 0 ? 0 : (ld > 65536.0 ? 65537 : (int64_t)ld);
+    if (len > 65536)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize((size_t)len, JS_UNDEF);
+    GcFrame gfBuild{rt->gcTop, args.data(), args.size()};
+    rt->gcTop = &gfBuild;
+    for (u32 i = 0; i < (u32)len; i++)
+      args[i] = rt->getElem(a[1], fromNum((double)i));
+    rt->gcTop = gfBuild.prev;
   }
+  GcFrame gf{rt->gcTop, args.data(), args.size()};
+  rt->gcTop = &gf;
   JSVal nt = n > 2 ? a[2] : a[0];
-  return rt->construct(a[0], args.empty() ? nullptr : args.data(), (u32)args.size(), nt);
+  JSVal r = rt->construct(a[0], args.empty() ? nullptr : args.data(), (u32)args.size(), nt);
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal natReflectGetProtoOf(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isObjectLike(a[0]))
@@ -26729,17 +26750,34 @@ static JSVal natReflectDel(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natReflectApply(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 3)
     rt->throwTypeError("Reflect.apply requires 3 arguments");
+  if (!isObjectLike(a[2]))
+    rt->throwTypeError("CreateListFromArrayLike called on non-object");
   JSVal target = a[0], thisArg = a[1];
   std::vector<JSVal> args;
   if (isTag(a[2], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[2]);
-    args.assign(arr->data, arr->data + arr->len);
+    if (arr->len > 65536u)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize(arr->len);
+    for (u32 i = 0; i < arr->len; i++)
+      args[i] = rt->arrGetAt(arr, i);
   } else {
-    u32 len = (u32)std::max<int64_t>(0, (int64_t)toNumber(rt->getProp(a[2], rt->propLength)));
-    for (u32 i = 0; i < len; i++)
-      args.push_back(rt->getElem(a[2], fromNum((double)i)));
+    double ld = toNumber(rt->getProp(a[2], rt->propLength));
+    int64_t len = std::isnan(ld) || ld < 0 ? 0 : (ld > 65536.0 ? 65537 : (int64_t)ld);
+    if (len > 65536)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize((size_t)len, JS_UNDEF);
+    GcFrame gfBuild{rt->gcTop, args.data(), args.size()};
+    rt->gcTop = &gfBuild;
+    for (u32 i = 0; i < (u32)len; i++)
+      args[i] = rt->getElem(a[2], fromNum((double)i));
+    rt->gcTop = gfBuild.prev;
   }
-  return rt->call(target, thisArg, args.empty() ? nullptr : args.data(), (u32)args.size());
+  GcFrame gf{rt->gcTop, args.data(), args.size()};
+  rt->gcTop = &gf;
+  JSVal r = rt->call(target, thisArg, args.empty() ? nullptr : args.data(), (u32)args.size());
+  rt->gcTop = gf.prev;
+  return r;
 }
 static JSVal natReflectOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isObjectLike(a[0]))
@@ -36906,8 +36944,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
       }
       if (__builtin_expect(ic && ic->icFlags, 0))
         rt->onCallIcTrack(ic, callee);
-      if (__builtin_expect(vmStackOverflow((uintptr_t)__builtin_frame_address(0), rt->cStackLimit), 0))
-        rt->throwRangeError("Maximum call stack size exceeded");
+      rt->checkStack();
       return p->jitEntry(rt, cl, thisVal, args, (u32)argc);
     }
   }
@@ -62618,6 +62655,9 @@ struct JitLower {
         std::vector<BaseReq> bases;
         std::unordered_set<u32> writtenLocs, baseLocSet;
         auto findOrAddBase = [&](u32 loc, u32 kind, int cIdx, int vIdxLoc, bool isSet) -> int {
+          // Bursts use JSVal slots. Hoisted packed arrays need the element emitter's four-byte addressing.
+          if (kind == EK_ARR && (hoistedArrIntBail[loc] || hoistedArrI32[loc]))
+            return -1;
           for (size_t i = 0; i < bases.size(); i++) {
             if (bases[i].loc == loc) {
               if (bases[i].kind != kind)
@@ -73841,6 +73881,15 @@ function test_symbol_bigint_ab_meta() {
     deleteProperty(t, k) { return Reflect.deleteProperty(t, k); }
   });
   prx.c = 5;
+  // Indexed writes to an empty array can select packed int32 storage.
+  const packedArgs = [];
+  packedArgs[0] = 3;
+  packedArgs[1] = -7;
+  function checkArgs(x, y) { return x === 3 && y === -7; }
+  function ArgsCtor(x, y) { this.ok = checkArgs(x, y); }
+  if (!checkArgs.apply(null, packedArgs) || !Reflect.apply(checkArgs, null, packedArgs) ||
+      !Reflect.construct(ArgsCtor, packedArgs).ok)
+    throw new Error("packed argument list");
   const fnP = new Proxy((x, y) => x + y, { apply(t, th, args) { return Reflect.apply(t, th, args) * 2; } });
   const metaRes = `${Object.keys(mo).join(",")}:${mo.h}:${frz.x}:${frz.y}:${Object.isFrozen(frz)}:${Object.is(NaN, NaN)}:${Object.is(+0, -0)}|${prx.a},${prx.c},${prx.z},${"b" in prx},${delete prx.b},${"b" in tgt},${fnP(3, 4)},${Reflect.ownKeys({ a: 1, [s1]: 2 }).length}`;
 
@@ -76718,6 +76767,44 @@ Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2
       chk(Object.is(rAt(b, 5), -0) && Object.is(b[5], -0));
       wAt(b, 2, 2147483648); wAt(b, 3, -2147483649); wAt(b, 4, 1.5); wAt(b, 6, "s");
       chk(rAt(b, 2) === 2147483648 && rAt(b, 3) === -2147483649 && rAt(b, 4) === 1.5 && rAt(b, 6) === "s");
+
+      const packedSize = 128;
+      function makePacked() {
+        var a = [];
+        for (var i = 0; i < packedSize; i++) a[i] = i;
+        return a;
+      }
+      function writePair(a, n) {
+        for (var i = 0; i < n; i++) {
+          a[1] = 42;
+          a[2] = 43;
+        }
+      }
+      function readPair(a, n) {
+        var sum = 0;
+        for (var i = 0; i < n; i++) sum += a[1] + a[2];
+        return sum;
+      }
+      function swapPair(a, i, j, n) {
+        for (var k = 0; k < n; k++) {
+          var t = a[i];
+          a[i] = a[j];
+          a[j] = t;
+        }
+      }
+      var reads = makePacked(), writes = makePacked(), swaps = makePacked();
+      for (var r = 0; r < 500; r++) {
+        chk(readPair(reads, 10) === 30);
+        writePair(writes, 10);
+        swapPair(swaps, 1, 3, 3);
+      }
+      swapPair(swaps, 1, 3, 3);
+      chk(writes.length === packedSize && swaps.length === packedSize);
+      for (var i = 0; i < packedSize; i++) {
+        chk(writes[i] === (i === 1 ? 42 : i === 2 ? 43 : i));
+        chk(swaps[i] === (i === 1 ? 3 : i === 3 ? 1 : i));
+      }
+
       var p = [];
       var k = 32; while (--k >= 0) p[k] = k * 2;
       p[0.5] = 99; p[-1] = 88; delete p[4]; p[80] = 7;
