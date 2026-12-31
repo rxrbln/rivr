@@ -769,6 +769,9 @@ one, so the compiler assumes nothing about its body (`Func::replaceable`; among
 files compiled together a strong definition is chosen at once). Weak variables
 are not supported yet.
 
+The C++ front end preserves the selected operand's value category when
+constructing a class object from nested conditional expressions.
+
 `__int128` (C and C++, 64-bit targets) is a structure of two words in the front
 end (`front/c/wide.cc`), passed as the ABIs pass such a structure (checked
 against GCC on x86-64 and AArch64); division and conversions from and to
