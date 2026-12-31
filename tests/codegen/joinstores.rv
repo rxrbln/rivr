@@ -9,6 +9,9 @@
 // codegen: x86-64 - partial st16
 // codegen: arm64 - pair !strw
 // codegen: rv64 - pair !sw
+// codegen: rv64 - apart sw !sb
+// codegen: sparc64 - apart st|stw !stb
+// codegen: x86-64 - apart !st32
 
 struct Pair {
     i32 x, y;
@@ -33,6 +36,11 @@ pub fn Pair pair(Pair p, i32 k) {
 pub fn Pair tagged(i32 v) {
     Pair r = { 7, v };
     r
+}
+
+// aligned for its members, not for the register
+pub fn apart(*Pair p, fn Pair(i32) f) {
+    p[0] = f(-4);
 }
 
 pub fn Pair constants() {
@@ -106,6 +114,11 @@ fn isize main() {
     p = tf(-4);
     if (p.x != 7 || p.y != -4)
         return 2;
+    fn (*Pair, fn Pair(i32)) sf = apart;
+    [3]i32 a = [1, 2, 3];
+    sf(&a[1] as *Pair, tagged);
+    if (a[0] != 1 || a[1] != 7 || a[2] != -4)
+        return 10;
     fn Pair() cf = constants;
     p = cf();
     if (p.x != -2 || p.y != 3)

@@ -4745,7 +4745,8 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
       if (of)
         continue;
       u32 order = elemOrder(off, sh, n, es);
-      if (!order || (es > 1 && ((order == 2) != M->bigEndian)))
+      // (without misaligned accesses the expansion stores bytes, more than these)
+      if (!order || (es > 1 && ((order == 2) != M->bigEndian || !(M->features & FT_MISALIGNED))))
         continue;
       // the wide store takes the place of the last narrow store
       u32 at = last[n - 1] + 1;
