@@ -78,7 +78,7 @@ struct PackAt {
 // and macros expanded; defs: "NAME VALUE" (or "- NAME" to undef) lines defined
 // before the file; includes: headers pre-included in order before path
 void cPreprocess(const char* path, std::string_view defs, const Vec<const char*>& dirs,
-                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx);
+                 const Vec<const char*>& includes, Vec<CTok>& out, Vec<PackAt>& packs, const Target& T, bool c23, bool cxx, bool assembly = false);
 
 // C sources (and the headers they name, looked for in dirs), typed and
 // checked, with defines (NAME or NAME=VALUE, -NAME to undef) and pre-includes,

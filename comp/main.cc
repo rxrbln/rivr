@@ -5,6 +5,7 @@
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/diag.h"
+#include "codegen/asm.h"
 #include "codegen/cpu.h"
 #include <cerrno>
 #ifdef _MSC_VER
@@ -18,6 +19,7 @@ static void usage() {
           "usage: rivr [options] file.rv... (or C sources, file.c)\n"
           "       rivr --format [-i | -w | --check] file.rv...: formatted (STYLE.md) to\n"
           "                stdout, in place, or the names of files that differ\n"
+          "       rivr as [options] (x86 assembly)\n"
           "  -o FILE       output executable (default a.out), object or shared object\n"
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory and before the default lib/;\n"
@@ -195,6 +197,13 @@ extern "C"
   _set_fmode(_O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
 #endif
+  if (argc > 1) {
+    std::string_view tool = argv[1];
+    if (tool == "as") {
+      stackRoom(true);
+      return asmMain(argc - 2, argv + 2);
+    }
+  }
   stackRoom(true);
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
