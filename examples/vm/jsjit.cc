@@ -67685,7 +67685,7 @@ struct JitLower {
                                     Inst* sIdx = binC(f, bFin, Op::DivU, sOff, (i64)sizeof(JSString));
                                     Inst* sDbA = binW(f, bFin, Op::Add,
                                                       binC(f, bFin, Op::Add, sHdr, (i64)offsetof(StrSlabPool::ChunkHdr, dirtyBits)),
-                                                      binC(f, bFin, Op::Shl, binC(f, bFin, Op::ShrU, sIdx, 6), 3));
+                                                      binC(f, bFin, Op::Shl, binC(f, bFin, Op::ShrL, sIdx, 6), 3));
                                     Inst* sBit = bin(f, bFin, Op::Shl, IT_I64, kVal(f, bFin, 1),
                                                      zext64(f, bFin, binC(f, bFin, Op::And, sIdx, 63)));
                                     st(f, bFin, sDbA, bin(f, bFin, Op::Or, IT_I64, ld(f, bFin, sDbA, IT_I64, 8, false, TC_GC_CARD), sBit), 8, TC_GC_CARD);
