@@ -11628,8 +11628,15 @@ static JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natArrayIsArray(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return (n > 0 && rt->isArrayVal(a[0])) ? JS_TRUE : JS_FALSE;
 }
+// Whether Array.of() and Array.from() make their result with this
+static bool isOwnArrayCtor(JSRuntime* rt, JSVal th) {
+  if (!isTag(th, TAG_FUNC))
+    return isTag(th, TAG_OBJ) && (asPtr<JSObject>(th)->flags & OBJ_PROXY) && JSRuntime::isCallableTarget(th);
+  const JSProto* p = asPtr<JSClosure>(th)->proto;
+  return asPtr<JSClosure>(th) != rt->arrayCtor && !(p && (p->isArrow || p->isMethod || p->isAsync || p->isGen));
+}
 static JSVal natArrayOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (isTag(th, TAG_FUNC) && asPtr<JSClosure>(th) != rt->arrayCtor) {
+  if (isOwnArrayCtor(rt, th)) {
     JSVal lenV = fromNum((double)n);
     JSVal out = rt->construct(th, &lenV, 1);
     GcFrame gf{rt->gcTop, &out, 1};
@@ -13820,16 +13827,6 @@ static JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return th;
 }
-static JSVal natTaSubarray(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    return JS_UNDEF;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t len = t->len;
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
-  u32 cnt = e > s ? (u32)(e - s) : 0;
-  return fromPtr(TAG_TYPED, rt->newTypedView(t, (u32)s, cnt));
-}
 static JSClosure* taDefaultCtor(JSRuntime* rt, u32 kind) {
   switch (kind) {
   case TA_F64: return rt->f64Ctor;
@@ -13846,23 +13843,51 @@ static JSClosure* taDefaultCtor(JSRuntime* rt, u32 kind) {
   default: return rt->i8Ctor;
   }
 }
-static JSVal taSpeciesCreate(JSRuntime* rt, JSVal orig, u32 kind, u32 len) {
+// The constructor of new typed arrays made from this one, undefined for the built-in one of the kind
+static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) {
   JSVal ctor = rt->getProp(orig, rt->propConstructor);
   JSClosure* defC = taDefaultCtor(rt, kind);
   if (ctor == JS_UNDEF || ctor == fromPtr(TAG_FUNC, defC))
-    return fromPtr(TAG_TYPED, rt->newTypedArray(kind, len));
+    return JS_UNDEF;
   if (!isObjectLike(ctor))
     rt->throwTypeError("Species constructor is not an object");
   JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
   if (isNullish(sp) || sp == fromPtr(TAG_FUNC, defC))
-    return fromPtr(TAG_TYPED, rt->newTypedArray(kind, len));
+    return JS_UNDEF;
   if (!isTag(sp, TAG_FUNC))
     rt->throwTypeError("Symbol.species is not a constructor");
+  return sp;
+}
+static JSVal taSpeciesCreate(JSRuntime* rt, JSVal orig, u32 kind, u32 len) {
+  const JSVal sp = taSpeciesCtor(rt, orig, kind);
+  if (sp == JS_UNDEF)
+    return fromPtr(TAG_TYPED, rt->newTypedArray(kind, len));
   JSVal lenV = fromNum((double)len);
   JSVal res = rt->construct(sp, &lenV, 1);
   if (!isTag(res, TAG_TYPED) || asPtr<JSTypedArray>(res)->len < len)
     rt->throwTypeError("TypedArray species constructor did not return a valid TypedArray");
   return res;
+}
+static JSVal natTaSubarray(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isTag(th, TAG_TYPED))
+    rt->throwTypeError("TypedArray.prototype.subarray called on non-TypedArray");
+  JSTypedArray* t = asPtr<JSTypedArray>(th);
+  int64_t len = t->len;
+  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
+  u32 cnt = e > s ? (u32)(e - s) : 0;
+  if (const JSVal sp = taSpeciesCtor(rt, th, t->kind); sp != JS_UNDEF) {
+    const double off = toNumber(rt->getProp(th, rt->internProp("byteOffset")));
+    JSVal args[3] = {rt->getProp(th, rt->internProp("buffer")), fromNum(off + (double)s * taElemSize(t->kind)), fromNum((double)cnt)};
+    GcFrame gf{rt->gcTop, args, 3};
+    rt->gcTop = &gf;
+    const JSVal out = rt->construct(sp, args, 3);
+    rt->gcTop = gf.prev;
+    if (!isTag(out, TAG_TYPED))
+      rt->throwTypeError("TypedArray species constructor did not return a valid TypedArray");
+    return out;
+  }
+  return fromPtr(TAG_TYPED, rt->newTypedView(t, (u32)s, cnt));
 }
 static JSVal taClonePlain(JSRuntime* rt, JSVal th) {
   JSTypedArray* t = asPtr<JSTypedArray>(th);
@@ -14349,7 +14374,7 @@ static JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return JS_FALSE;
 }
-static JSVal natArrayFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static JSVal natArrayFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natArrayFromAsync(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSObject* p = rt->newPromise();
   JSVal pv = fromPtr(TAG_OBJ, p);
@@ -22549,61 +22574,87 @@ static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return ov;
 }
-[[gnu::noinline, gnu::cold]] static JSVal natArrayFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSArray* out = rt->newArray(0);
-  if (n == 0)
-    return fromPtr(TAG_ARR, out);
-  JSVal src = a[0], mapFn = (n > 1 && isTag(a[1], TAG_FUNC)) ? a[1] : JS_UNDEF;
-  JSVal ov = fromPtr(TAG_ARR, out);
-  JSVal roots[3] = {src, mapFn, ov};
-  GcFrame gf{rt->gcTop, roots, 3};
+static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+[[gnu::noinline, gnu::cold]] static JSVal natArrayFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  const JSVal src = n > 0 ? a[0] : JS_UNDEF, mapFn = n > 1 ? a[1] : JS_UNDEF, thisArg = n > 2 ? a[2] : JS_UNDEF;
+  if (mapFn != JS_UNDEF && !JSRuntime::isCallableTarget(mapFn))
+    rt->throwTypeError("Array.from: the mapping function is not callable");
+  if (isNullish(src))
+    rt->throwNotIterable(src);
+  JSVal roots[6] = {src, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};  // source, result, iterator, next, last
+  GcFrame gf{rt->gcTop, roots, 6};
   rt->gcTop = &gf;
-  auto pushItem = [&](JSVal v, u32 idx) {
+  const bool own = isOwnArrayCtor(rt, th);
+  uint64_t at = 0;
+  auto create = [&](const JSVal* len) { roots[1] = own ? rt->construct(th, len, len ? 1 : 0) : fromPtr(TAG_ARR, rt->newArray(0)); };
+  auto add = [&](JSVal v) {
     if (mapFn != JS_UNDEF) {
-      JSVal ca[2] = {v, fromNum((double)idx)};
-      v = rt->call(mapFn, JS_UNDEF, ca, 2);
+      JSVal ca[2] = {v, fromNum((double)at)};
+      v = rt->call(mapFn, thisArg, ca, 2);
     }
-    rt->arrAppend(out, v);
-  };
-  if (isTag(src, TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(src);
-    for (u32 i = 0; i < arr->len; i++)
-      pushItem(rt->arrGetAt(arr, i), i);
-  } else if (isTag(src, TAG_TYPED)) {
-    JSTypedArray* t = asPtr<JSTypedArray>(src);
-    for (u32 i = 0; i < t->len; i++)
-      pushItem(rt->getElem(src, fromNum((double)i)), i);
-  } else if (isTag(src, TAG_STR)) {
-    JSString* s = asPtr<JSString>(src);
-    u32 pos = 0, k = 0;
-    while (pos < s->len) {
-      JSString* ch = nextStrCodePoint(rt, s, pos);
-      pushItem(fromPtr(TAG_STR, ch), k++);
-    }
-  } else if (asNativeVal<JSSet, NK_SET>(src)) {
-    JSVal vals = setValuesArr(rt, src);
-    JSArray* sa = asPtr<JSArray>(vals);
-    for (u32 i = 0; i < sa->len; i++)
-      pushItem(sa->data[i], i);
-  } else if (asNativeVal<JSMap, NK_MAP>(src)) {
-    JSVal ents = mapEntriesArr(rt, src);
-    JSArray* ma = asPtr<JSArray>(ents);
-    for (u32 i = 0; i < ma->len; i++)
-      pushItem(ma->data[i], i);
-  } else if (isTag(src, TAG_OBJ)) {
-    JSVal iterFn = rt->getObjProp(asPtr<JSObject>(src), rt->propSymIterator);
-    if (isTag(iterFn, TAG_FUNC)) {
-      auto items = rt->iterableToVec(src);
-      for (u32 i = 0; i < (u32)items.size(); i++)
-        pushItem(items[i], i);
+    if (own) {
+      roots[5] = v;
+      rt->setElem(roots[1], fromNum((double)at), v, nullptr, true);
     } else {
-      u32 len = (u32)std::max<int64_t>(0, (int64_t)toNumber(rt->getProp(src, rt->propLength)));
-      for (u32 i = 0; i < len; i++)
-        pushItem(rt->getElem(src, fromNum((double)i)), i);
+      if (at >= kMaxDenseArr)
+        rt->throwRangeError("Invalid array length");
+      rt->arrAppend(asPtr<JSArray>(roots[1]), v);
+    }
+    at++;
+  };
+  auto finish = [&]() {
+    if (own)
+      rt->setProp(roots[1], rt->propLength, fromNum((double)at), nullptr, true);
+    rt->gcTop = gf.prev;
+    return roots[1];
+  };
+  roots[2] = rt->getProp(src, rt->propSymIterator);
+  if (isNullish(roots[2])) {
+    const uint64_t len = toGenericLen(rt, src);
+    const JSVal lenV = fromNum((double)len);
+    create(&lenV);
+    while (at < len)
+      add(rt->getElem(src, fromNum((double)at)));
+    return finish();
+  }
+  if (!JSRuntime::isCallableTarget(roots[2]))
+    rt->throwNotIterable(src);
+  create(nullptr);
+  const JSNativeFn nat = isTag(roots[2], TAG_FUNC) ? asPtr<JSClosure>(roots[2])->native : nullptr;
+  if (nat == natArrIter || nat == natStrIter || nat == natMapIter || nat == natSetIter) {
+    auto items = rt->iterableToVec(src);
+    GcFrame gfI{rt->gcTop, items.data(), items.size()};
+    rt->gcTop = &gfI;
+    for (JSVal v : items)
+      add(v);
+    return finish();
+  }
+  roots[2] = rt->call(roots[2], src, nullptr, 0);
+  if (!isObjectLike(roots[2]))
+    rt->throwTypeError("Result of the Symbol.iterator method is not an object");
+  roots[3] = rt->getProp(roots[2], rt->propNext);
+  for (;;) {
+    rt->checkStack();
+    const JSVal res = roots[4] = rt->call(roots[3], roots[2], nullptr, 0);
+    if (!isObjectLike(res))
+      rt->throwTypeError("Iterator result is not an object");
+    if (isTruthy(rt->getProp(res, rt->propDone)))
+      return finish();
+    roots[4] = rt->getProp(res, rt->propValue);
+    ErrFrame ef;
+    rt->pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      add(roots[4]);
+      rt->errTop = ef.prev;
+    } else {
+      rt->errTop = ef.prev;
+      rt->closeIterator(roots[2], true);
+      rt->throwVal(rt->thrownVal);
     }
   }
-  rt->gcTop = gf.prev;
-  return ov;
 }
 
 // --- Object Meta-API, Symbol, BigInt, WeakMap/WeakSet, ArrayBuffer/DataView, Proxy/Reflect ---
@@ -78046,6 +78097,19 @@ static const char* const kParamVarScript = R"JS(
   T(() => (function ({ a, c = () => a }, ...r) { { var a = 4; } for (var c2 of [1]) ; return [a, c(), r]; })({ a: 3 }, 1, 2), '4,3,1,2'); T(() => ((a, b = () => a) => { if (0) { var a; } a = 6; return [a, b()]; })(1), '6,1');
   T(() => (function (a = 1) { var a; return a; })() + (function (a, b = a) { var a = 3; return [a, b]; })(2), '13,2'); T(() => { const g = function* (a, b = () => a) { var a; yield a; a = 2; yield b(); yield a; }; return [...g(1)]; }, '1,1,2');
 )JS";
+// Array.from(), Array.of() and subarray() with constructors of the script
+static const char* const kArrayFromScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name; } if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  class A extends Array { constructor(...a) { super(...a); this.args = a.length; } sum() { return this.reduce((x, y) => x + y, 0); } } class U extends Uint8Array {}
+  T(() => { const a = A.from([1, 2, 3]); return [a instanceof A, a.sum(), a.length, a.args].join(); }, 'true,6,3,0'); T(() => { const a = A.from({ length: 2, 0: 5, 1: 6 }, x => x * 2); return [a instanceof A, a.sum(), a.args].join(); }, 'true,22,1'); T(() => A.of(7, 8).sum() + '' + (A.of(1) instanceof A), '15true');
+  T(() => Array.from(null), 'TypeError'); T(() => Array.from(), 'TypeError'); T(() => Array.from([1], 5), 'TypeError'); T(() => Array.from(5), '[]'); T(() => Array.from([1, 2], function (x, i) { return this.k + x + i; }, { k: 10 }), '[11,13]'); T(() => Array.from([1, , 3]).hasOwnProperty(1), 'true');
+  T(() => Array.from('a😀b'), '["a","😀","b"]'); T(() => Array.from(new Map([[1, 2]]), ([k, v]) => k + v), '[3]'); T(() => Array.from({ length: 3 }, (_, i) => i * i), '[0,1,4]'); T(() => Array.from(Object.assign((a, b) => 0, { 0: 'f', 1: 'g' })), '["f","g"]');
+  T(() => { let n = 0, closed = 0; const it = { [Symbol.iterator]() { return { next: () => ({ value: n++, done: false }), return() { closed++; return {}; } }; } }; try { Array.from(it, x => { if (x > 4) throw new RangeError('stop'); return x; }); } catch (e) { return e.name + n + closed; } }, 'RangeError61');
+  T(() => { const o = { from: Array.from, of: Array.of }; return [o.from([1]).length, o.of(2)[0], [[1, 2]].map(Array.from)[0].length].join(); }, 'TypeError'); T(() => { const { from, of } = Array; return [from([1]).length, of(2)[0]].join(); }, '1,2');
+  T(() => { const u = U.from([1, 2, 300, 4]), s = u.subarray(1, 3); s[0] = 9; return [u instanceof U, s instanceof U, s.length, s.byteOffset, u[1], s[1], s.subarray(1).byteOffset].join(); }, 'true,true,2,1,9,44,2'); T(() => new Uint16Array([1, 2, 3]).subarray(-2).join() + (new Uint16Array(3).subarray(1) instanceof Uint16Array), '2,3true');
+  T(() => Uint8Array.prototype.subarray.call([1, 2]), 'TypeError'); T(() => { if (typeof Buffer === 'undefined') return 'bctrue'; const b = Buffer.from('abcdef').subarray(1, 3); return b.toString() + Buffer.isBuffer(b); }, 'bctrue');
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82221,7 +82285,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
