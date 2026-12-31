@@ -575,7 +575,10 @@ struct VmReJitPool {
 };
 
 inline VmReJitPool& vmReJitPool() {
-  static VmReJitPool* pool = new VmReJitPool();
+  // Not left to the compiler, -fno-threadsafe-statics is in use
+  static std::once_flag once;
+  static VmReJitPool* pool;
+  std::call_once(once, [] { pool = new VmReJitPool(); });
   return *pool;
 }
 

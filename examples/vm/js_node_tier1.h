@@ -595,9 +595,13 @@ struct OpenSSLBridge : VmOpenSSLCrypto {
   }
 
   static OpenSSLBridge& get() {
-    static OpenSSLBridge inst;
-    inst.load();
-    return inst;
+    static std::once_flag once;
+    static OpenSSLBridge* inst;
+    std::call_once(once, [] {
+      inst = new OpenSSLBridge();
+      inst->load();
+    });
+    return *inst;
   }
 };
 

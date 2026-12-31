@@ -11,21 +11,23 @@
 #include <string>
 #include <vector>
 
-inline uint32_t vmCrc32Update(uint32_t crc, const uint8_t* data, size_t len) {
-  static uint32_t tab[256];
-  static bool ready = false;
-  if (!ready) {
+struct VmCrc32Table {
+  uint32_t v[256] = {};
+  constexpr VmCrc32Table() {
     for (uint32_t i = 0; i < 256; i++) {
       uint32_t c = i;
       for (int k = 0; k < 8; k++)
         c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-      tab[i] = c;
+      v[i] = c;
     }
-    ready = true;
   }
+};
+inline constexpr VmCrc32Table kVmCrc32Table;
+
+inline uint32_t vmCrc32Update(uint32_t crc, const uint8_t* data, size_t len) {
   uint32_t c = crc ^ 0xFFFFFFFFu;
   for (size_t i = 0; i < len; i++)
-    c = tab[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
+    c = kVmCrc32Table.v[(c ^ data[i]) & 0xFFu] ^ (c >> 8);
   return c ^ 0xFFFFFFFFu;
 }
 

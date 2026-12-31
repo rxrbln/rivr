@@ -2388,6 +2388,14 @@ struct JSRuntime {
   };
   static constexpr size_t RE_CACHE_SIZE = 1024;
   std::vector<ReCacheEntry> reCache;
+  size_t reEvictCtr = 0;
+  // Math.random(), every runtime of the process has a sequence of its own
+  static uint64_t newRandomState() {
+    static std::atomic<uint64_t> n{0};
+    uint64_t s = 88172645463325252ULL + n.fetch_add(1, std::memory_order_relaxed) * 0x9E3779B97F4A7C15ULL;
+    return s ? s : 1;
+  }
+  uint64_t randomState = newRandomState();
   std::vector<u8> pidHasAccessor;
   std::vector<u8> pidHasRO;
   bool anyFrozenObj = false;
@@ -10630,8 +10638,8 @@ static JSVal natMathMax(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return fromNum(hasNaN ? std::nan("") : r);
 }
-static JSVal natMathRandom(JSRuntime*, JSVal, const JSVal*, u32) {
-  static uint64_t s = 88172645463325252ULL;
+static JSVal natMathRandom(JSRuntime* rt, JSVal, const JSVal*, u32) {
+  uint64_t& s = rt->randomState;
   s ^= s << 13;
   s ^= s >> 7;
   s ^= s << 17;
@@ -21126,8 +21134,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
       eng.reset();
       rt->throwVal(rt->newErrorObj("SyntaxError", errMsg));
     }
-    static size_t reEvictCtr = 0;
-    size_t dst = (emptySlot != SIZE_MAX) ? emptySlot : ((ch + (++reEvictCtr & 7u)) & mask);
+    size_t dst = (emptySlot != SIZE_MAX) ? emptySlot : ((ch + (++rt->reEvictCtr & 7u)) & mask);
     rt->reCache[dst].pat = pat;
     rt->reCache[dst].flags = flags;
     rt->reCache[dst].eng = eng;
@@ -47581,9 +47588,9 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
 #include "examples/vm/js_node_tier1.h"
 
 static bool hostHasOpenSSL() {
-  static int cached = -1;
-  if (cached >= 0)
-    return cached != 0;
+  static std::atomic<int> cached{-1};
+  if (int c = cached.load(std::memory_order_relaxed); c >= 0)
+    return c != 0;
   bool ok = false;
 #ifndef RIVR_NO_DLOPEN
   if (void* hc = ::dlopen("libcrypto.so.3", RTLD_LAZY | RTLD_LOCAL)) {
@@ -76136,7 +76143,58 @@ const L = t => [t.length, t.byteLength, t.byteOffset, t[0], 0 in t, Object.keys(
   return ok;
 }
 
+// Scripts and RegExps compiled by several runtimes at the same time, one per thread. For ThreadSanitizer too.
+static const char* const kThreadScript = R"JS(
+var out = [];
+function hot(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * ID; return s; }
+{ const a = Array.from({ length: 200 }, (_, i) => i); let t = 0; for (let k = 0; k < 400; k++) t += hot(a); out.push(t === 19900 * 400 * ID); }
+class P { constructor(x) { this['p' + ID] = x; this.x = x; } get g() { return this.x + 1; } }
+{ let t = 0; for (let k = 0; k < 20000; k++) t += new P(k).g; out.push(t === 200010000); }
+for (let k = 0; k < 6; k++) { const re = new RegExp('(a|b' + ID + ')+(?<n' + k + '>[x-z' + ID + ']{1,' + (k + 2) + '})c*', 'gu'), s = ('ab' + ID + 'zzc--').repeat(50); let n = 0; for (const m of s.matchAll(re)) n += m.groups['n' + k].length; out.push(n === 100); out.push(s.replace(re, '#').length === 50 * 3); }
+{ const m = {}; for (let k = 0; k < 3000; k++) m['key' + ID + '_' + k] = k; out.push(Object.keys(JSON.parse(JSON.stringify(m))).length === 3000); }
+{ let e; try { null.x; } catch (x) { e = x; } out.push(e.message !== '' && String(e.stack).length > 10); out.push('Straße Ünï'.toLowerCase().length === 10, (1234.5).toFixed(1) === '1234.5', new Date(0).toISOString() === '1970-01-01T00:00:00.000Z', parseFloat('1.25e3') === 1250, [3, 1, 2].sort((a, b) => a - b).join() === '1,2,3', Math.random() < 1, 2n ** 70n > 2n, typeof new Intl.NumberFormat('en-US').format(1.5) === 'string'); }
+var bad = out.every(x => x === true) ? '' : out.join();
+)JS";
+
+[[gnu::noinline, gnu::cold]] static bool runThreadRegressions(bool verifyIr) {
+  constexpr int kThreads = 4;
+  std::atomic<int> waiting{kThreads}, failed{0};
+  auto work = [&](int id) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    // All of them compile their first RegExp together
+    waiting--;
+    while (waiting > 0)
+      std::this_thread::yield();
+    std::string src = "/(a|b)+c/.test('abc'); var ID = " + std::to_string(id + 1) + ";";
+    bool ok = evalRegression(rt, src.c_str(), false) && evalRegression(rt, kThreadScript, false);
+    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+    if (!ok || !bad.empty()) {
+      fprintf(stderr, "FAIL thread regressions (thread=%d): %s\n", id, bad.c_str());
+      failed++;
+    }
+  };
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreads; i++)
+    threads.emplace_back(work, i);
+  for (std::thread& t : threads)
+    t.join();
+
+  // Math.random() of one runtime does not move that of another one
+  auto draw = [](JSRuntime& rt) { return natMathRandom(&rt, JS_UNDEF, nullptr, 0); };
+  JSRuntime a(false), b(false);
+  b.randomState = a.randomState;
+  JSVal a1 = draw(a), a2 = draw(a);
+  if (draw(b) != a1 || draw(b) != a2) {
+    fprintf(stderr, "FAIL thread regressions: runtimes share Math.random()\n");
+    failed++;
+  }
+  return failed == 0;
+}
+
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
+  // First of all, while nothing of the process is set up yet
+  const bool threadsOk = runThreadRegressions(verifyIr);
   JSRuntime rt;
   rt.verifyIr = verifyIr;
   rt.dumpIr = dumpIr;
@@ -77991,8 +78049,11 @@ const L = t => [t.length, t.byteLength, t.byteOffset, t[0], 0 in t, Object.keys(
     // 20. Detached ArrayBuffers
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
+    // 21. Runtimes on several threads, run above
+    if (!threadsOk)
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/threads): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
