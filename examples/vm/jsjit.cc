@@ -1033,7 +1033,7 @@ struct ReEngine;
 // Names of a source and what LazyScan knows of them at its current position
 struct LazyNames {
   std::string hiddenPrefix;             // see Parser
-  bool idlClasses = false;
+  bool hostScript = false;
   std::deque<std::string> names;
   std::unordered_map<std::string_view, u32> ids;
   std::vector<u32> declared;            // number of open scopes with the name
@@ -1087,6 +1087,7 @@ struct JSProto {
   std::string_view jsName() const { return std::string_view(name).substr(nameOff); }
   std::shared_ptr<const std::string> sourceBuf;
   u32 sourceOff = 0, sourceLen = 0;
+  bool isHostScript = false;  // see Parser::hostScript
   std::string_view sourceView() const {
     if (!sourceBuf || sourceLen == 0 || sourceOff >= sourceBuf->size())
       return {};
@@ -15906,28 +15907,23 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return bv;
 }
+static JSVal fnText(JSRuntime* rt, const JSClosure* cl) {
+  const JSProto* p = cl->native ? nullptr : cl->proto;
+  if (p && !p->isHostScript && !p->sourceView().empty())
+    return fromPtr(TAG_STR, rt->newString(p->sourceView()));
+  std::string nm(p ? p->jsName() : std::string_view());
+  if (nm.empty() && cl->props)
+    if (JSVal nv = rt->getObjProp(cl->props, rt->propName); isTag(nv, TAG_STR))
+      nm = std::string(strView(asPtr<JSString>(nv)));
+  if (nm.empty() && cl->nativeName)
+    nm = cl->nativeName;
+  if (p && p->isCtor && !p->isHostScript)
+    return fromPtr(TAG_STR, rt->newString("class " + nm + (nm.empty() ? "" : " ") + "{ [native code] }"));
+  return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
+}
 static JSVal natFnToStringProxyAware(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (isTag(th, TAG_FUNC)) {
-    JSClosure* cl = asPtr<JSClosure>(th);
-    if (!cl->native && cl->proto) {
-      std::string_view sv = cl->proto->sourceView();
-      if (!sv.empty())
-        return fromPtr(TAG_STR, rt->newString(sv));
-    }
-    std::string nm;
-    if (!cl->native && cl->proto && !cl->proto->jsName().empty())
-      nm = cl->proto->jsName();
-    else if (cl->props) {
-      JSVal nv = rt->getObjProp(cl->props, rt->propName);
-      if (isTag(nv, TAG_STR))
-        nm = std::string(strView(asPtr<JSString>(nv)));
-    }
-    if (nm.empty() && cl->nativeName && cl->nativeName[0])
-      nm = cl->nativeName;
-    if (!cl->native && cl->proto && cl->proto->isCtor)
-      return fromPtr(TAG_STR, rt->newString(nm.empty() ? "class { [native code] }" : ("class " + nm + " { [native code] }")));
-    return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
-  }
+  if (isTag(th, TAG_FUNC))
+    return fnText(rt, asPtr<JSClosure>(th));
   if (th == fromPtr(TAG_OBJ, rt->fnProto) || JSRuntime::isCallableTarget(th))
     return fromPtr(TAG_STR, rt->newString("function () { [native code] }"));
   rt->throwTypeError("Function.prototype.toString requires that 'this' be a Function");
@@ -37349,6 +37345,7 @@ struct AstExtra {
   u32 nameOff = 0;   // see JSProto
   std::shared_ptr<const std::string> srcBuf;
   u32 srcOff = 0, srcLen = 0;
+  bool hostScript = false;
   std::shared_ptr<const LazyBody> lazy;  // instead of the body
   std::vector<std::string> strList, rawList;
   std::vector<Param> params;
@@ -37472,7 +37469,8 @@ struct Parser {
   size_t lazyMinSource = 4096;
   std::shared_ptr<LazyNames> lazyNames;
   std::string hiddenPrefix;  // of a script of the host: goes before each member name with one leading underscore
-  bool idlClasses = false;   // of a script of the host: methods and accessors of classes are enumerable, as Web IDL has them
+  // Of the host: its functions show as native code, methods and accessors of its classes are enumerable, as Web IDL has them
+  bool hostScript = false;
   std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
   std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
   bool keepBody = false;                                               // (function, it is probably called at once
@@ -37490,6 +37488,7 @@ struct Parser {
       AstExtra& ex = extOf(fn);
       ex.srcBuf = sharedSrc;
       ex.srcOff = (u32)st;
+      ex.hostScript = hostScript;
       ex.srcLen = (u32)(en - st);
     }
   }
@@ -37512,7 +37511,7 @@ struct Parser {
   // For the body of a function that was skipped, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
       : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart), rt(r), fnDepth(1), sharedSrc(buf),
-        lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), idlClasses(b.names && b.names->idlClasses) {
+        lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), hostScript(b.names && b.names->hostScript) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
   }
@@ -37750,7 +37749,7 @@ struct Parser {
     if (!lazyNames) {
       lazyNames = std::make_shared<LazyNames>();
       lazyNames->hiddenPrefix = hiddenPrefix;
-      lazyNames->idlClasses = idlClasses;
+      lazyNames->hostScript = hostScript;
     }
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
@@ -37816,7 +37815,7 @@ struct Parser {
 
   [[gnu::noinline, gnu::cold]] Ast* parseClass(bool needName, size_t srcStart = SIZE_MAX) {
     Ast* cl = mk(AstKind::Class);
-    cl->flag2 = idlClasses;
+    cl->flag2 = hostScript;
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
       Lexer sv = lex;
@@ -41031,6 +41030,7 @@ struct Compiler {
         p->nameOff = fnAst->str.empty() ? (u32)p->name.size() : (fnAst->ext ? fnAst->ext->nameOff : 0);
       p->sourceBuf = fnAst->ext->srcBuf;
       p->sourceOff = fnAst->ext->srcOff;
+      p->isHostScript = fnAst->ext->hostScript;
       p->sourceLen = fnAst->ext->srcLen;
       p->fileName = rt.currentParseFile;
       p->startLine = fnAst->startLine;
@@ -41201,6 +41201,7 @@ struct Compiler {
       if (fnAst->ext && fnAst->ext->srcBuf) {
         p->sourceBuf = fnAst->ext->srcBuf;
         p->sourceOff = fnAst->ext->srcOff;
+        p->isHostScript = fnAst->ext->hostScript;
         p->sourceLen = fnAst->ext->srcLen;
       }
       p->fileName = rt.currentParseFile;
@@ -41883,6 +41884,7 @@ struct Compiler {
       JSProto* ctorProto = fc->proto->subProtos.back();
       ctorProto->sourceBuf = cl->ext->srcBuf;
       ctorProto->sourceOff = cl->ext->srcOff;
+      ctorProto->isHostScript = cl->ext->hostScript;
       ctorProto->sourceLen = cl->ext->srcLen;
     }
     // Stack: [ctor]
@@ -79397,6 +79399,7 @@ static const char* const kHostScript = R"JS(
     constructor(_x) { this._x = _x; this._X = class { _q = 6; }; }
     _m() { return this._a + (this?._a) + this['c']; }
     get _g() { return this._gg; } set _g(v) { this._gg = v; }
+    static make() { } static inner() { return function deep() { }; } get attr() { return 1; } set attr(v) { }
     big() { const { _a, _x: y, ...rest } = this, _z = 9, o = { _a, _z, _f() { return this._z; }, _n: () => 1, get _y() { return 4; } }; ({ _z: this._w = 0 } = o); this._w++;
       return [_a, y, this._w, this._m(), new this._X()._q, o._f(), o._y, o._f.name, o._n.name, this._m.name, Node_._s, Object.keys(o).length, Object.keys(rest).join('+'), super._none === undefined, a => { a._bad(); }, () => { this._m.call(null); }]; }
   }
@@ -79414,6 +79417,7 @@ static const char* const kHostScript = R"JS(
     if (setjmp(ef.env) == 0) {
       Parser parser(kHostScript, &rt);
       parser.hiddenPrefix = rt.hiddenPrefix;
+      parser.hostScript = true;
       parser.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
       const Ast* prog = parser.parseProgram();
       Compiler comp(rt);
@@ -79427,9 +79431,13 @@ static const char* const kHostScript = R"JS(
       for (let i = 0; i < 60; i++) {
         node._gg = 'page'; node._g = 8; const r = node.big(), bad = r.splice(14), msg = []; for (const f of bad) try { f({}); } catch (e) { msg.push(e.message + (e.stack.includes('\x01') ? ' prefix' : '')); }
         const got = r.join() + '|' + Object.getOwnPropertyNames(node) + '|' + Object.getOwnPropertyNames(Object.getPrototypeOf(node)) + '|' + Object.getOwnPropertyNames(node.constructor) + '|' + JSON.stringify(node) + '|' + node._a + node._m + '|' + msg.join();
-        const want = '1,7,10,5,6,9,4,_f,_n,_m,5,0,__b+c,true|__b,c,_gg,_g|constructor,big|length,name,prototype|{"__b":2,"c":3,"_gg":"page","_g":8}|undefinedundefined|a._bad is not a function,Cannot read properties of null (reading \'_a\')';
+        const want = '1,7,10,5,6,9,4,_f,_n,_m,5,0,__b+c+_gg+_g,true|__b,c,_gg,_g|constructor,attr,big|length,name,prototype,make,inner|{"__b":2,"c":3,"_gg":"page","_g":8}|undefinedundefined|a._bad is not a function,Cannot read properties of null (reading \'_a\')';
         if (got !== want) throw new Error(got);
-      })JS", false);
+      }
+      class Page { get x() { return 1; } m() { } }
+      const G = Object.getOwnPropertyDescriptor, P = Object.getPrototypeOf(node), N = node.constructor, l = []; for (const k in P) l.push(k); for (const k in new Page()) l.push(k);
+      const text = [l, String(P.big), P.big.toString(), String(N), String(G(P, 'attr').get), String(G(P, 'attr').set), N.make + '', String(N.inner()), String(Page).slice(0, 10), String(class { })].map(t => String(t).replace(/\s+/g, ' ')).join('|');
+      if (text !== 'attr,big|function big() { [native code] }|function big() { [native code] }|function Node_() { [native code] }|function get attr() { [native code] }|function set attr() { [native code] }|function make() { [native code] }|function deep() { [native code] }|class Page|class { }') throw new Error(text);)JS", false);
   }
   return ok;
 }

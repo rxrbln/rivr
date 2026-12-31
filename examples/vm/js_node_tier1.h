@@ -154,23 +154,7 @@ static bool utf16Find(std::string_view s, std::string_view sub, VmUtf16Pos from,
 static JSVal natFnToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_FUNC))
     rt->throwTypeError("Function.prototype.toString requires that 'this' be a Function");
-  JSClosure* cl = asPtr<JSClosure>(th);
-  if (!cl->native && cl->proto) {
-    std::string_view sv = cl->proto->sourceView();
-    if (!sv.empty())
-      return fromPtr(TAG_STR, rt->newString(sv));
-  }
-  std::string nm;
-  if (!cl->native && cl->proto && !cl->proto->jsName().empty())
-    nm = cl->proto->jsName();
-  else if (cl->props) {
-    JSVal nv = rt->getObjProp(cl->props, rt->propName);
-    if (isTag(nv, TAG_STR))
-      nm = std::string(strView(asPtr<JSString>(nv)));
-  }
-  if (!cl->native && cl->proto && cl->proto->isCtor)
-    return fromPtr(TAG_STR, rt->newString(nm.empty() ? "class { [native code] }" : ("class " + nm + " { [native code] }")));
-  return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
+  return fnText(rt, asPtr<JSClosure>(th));
 }
 
 static JSVal natCallSiteGetProp(JSRuntime* rt, JSVal th, const char* key) {
