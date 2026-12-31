@@ -941,6 +941,7 @@ struct ElemIC {
   bool sawNonNum = false;
   bool sawOob = false;
   bool sawI32 = false;
+  bool sawOther = false;  // the object was neither an array nor a typed array
 };
 struct CallIC {
   u8 count = 0;
@@ -9410,7 +9411,11 @@ struct JSRuntime {
         ic->sawOob = true;
       return getProp(objVal, propKeyId(idxVal));
     }
+    if (ic)
+      ic->sawOther = true;
     if (isTag(objVal, TAG_STR)) {
+      if (ic)
+        ic->sawNonNum = true;
       if (isSym(idxVal))
         return getProp(objVal, propKeyId(idxVal));
       JSString* s = asPtr<JSString>(objVal);
@@ -36016,7 +36021,11 @@ static JSVal js_delprop(JSRuntime* rt, JSVal o, uintptr_t pid, uintptr_t strict)
 static JSVal js_getelem(JSRuntime* rt, JSVal o, JSVal i, ElemIC* ic) {
   if (isNullish(o))
     rt->throwNullishProp(o);
-  return rt->getElem(o, i, ic);
+  JSVal r = rt->getElem(o, i, ic);
+  // Compiled code that expects numbers leaves with such a value, the next one shall not
+  if (r >= (JSVal)TAG_OBJ)
+    ic->sawNonNum = true;
+  return r;
 }
 static JSVal js_setelem(JSRuntime* rt, JSVal o, JSVal i, JSVal v, ElemIC* ic) {
   rt->setElem(o, i, v, ic, false);
@@ -46613,6 +46622,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
               JSVal v = a->data[ui];
               if (__builtin_expect(v != JS_HOLE, 1)) {
                 recElem(&eic, EK_ARR);
+                if (v >= (JSVal)TAG_OBJ)
+                  eic.sawNonNum = true;
                 pop();
                 top() = v;
                 break;
@@ -68112,7 +68123,7 @@ struct JitLower {
                 Inst* iv = sext64(f, bF, ld(f, bF, addr, IT_W, 4, true, TC_ARR_DATA));
                 Inst* fv = iToF(f, bF, iv);
                 if (useDenseI32 && !useHoistArr && !useDenseCache && !startDenseCache && !retHoistInt &&
-                    !retHoistNumF64 && !retDenseNumF64 && !eic->sawSparse && !eic->sawOob && canDeoptHere(vst.size(), &vidx)) {
+                    !retHoistNumF64 && !retDenseNumF64 && !eic->sawSparse && !eic->sawOob && !eic->sawOther && canDeoptHere(vst.size(), &vidx)) {
                   br(f, bF, bM);
                   emitBailoutExit(bS, pc, vst.size(), &vidx, true);
                   cur = bM;
@@ -68125,7 +68136,7 @@ struct JitLower {
                 rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : kValTy, 8, false, TC_ARR_DATA);
                 bool useElemDeopt = !useHoistArr && !useDenseCache && !startDenseCache && !retHoistInt &&
                                     !retHoistNumF64 && !retDenseNumF64 && !inlineHoleUndef && !eic->sawSparse &&
-                                    !eic->sawOob && canDeoptHere(vst.size(), &vidx);
+                                    !eic->sawOob && !eic->sawOther && canDeoptHere(vst.size(), &vidx);
                 if (useElemDeopt) {
                   condBr(f, bF, binC(f, bF, Op::Ne, rF, (i64)JS_HOLE), bM, bS, 999);
                   emitBailoutExit(bS, pc, vst.size(), &vidx, true);
@@ -76641,6 +76652,28 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   }
 )JS";
 
+// Compiled code that meets a string where it expected an array or a number leaves at most once per place for good, the
+// code after that expects both
+[[gnu::noinline, gnu::cold]] static bool runDeoptRegressions(bool verifyIr) {
+  bool ok = true;
+  for (const char* arg : {"'zz'", "['z']", "new String('zz')"}) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    const std::string src = std::string("var n = 0; function get(t, p) { if (p in t) return t[p]; if (p === 'length') return 0; return p[0] >= '0' && p[0] <= '9' ? 1 : 2; }"
+                                        "const o = { x: 1 }, p = ") + arg +
+                            "; for (let r = 0; r < 60; r++) { for (let i = 0; i < 100; i++) n += get(o, 'x'); for (let i = 0; i < 100; i++) n += get(o, p); }";
+    ok &= evalRegression(rt, src.c_str(), false);
+    const double n = toNumber(*rt.globalSlotAddr(rt.internGlobal("n")));
+    for (const auto& p : rt.protos)
+      if (n != 18000 || (p->name == "get" && p->deoptCount > 2)) {
+        fprintf(stderr, "FAIL string where a number was expected (%s): %g, %u times\n", arg, n, p->deoptCount);
+        ok = false;
+        break;
+      }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -79668,7 +79701,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
-        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr))
+        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
+        !runDeoptRegressions(verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
