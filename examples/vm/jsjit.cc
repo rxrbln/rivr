@@ -49402,14 +49402,19 @@ struct JitLower {
 
   // Check if a small function is pure numeric (straight-line f64 -> f64, e.g. spectralnorm A(i, j))
   static bool isPureNumeric(const JSProto* p) {
-    if (p->hasTry || p->hasRest || !p->upvalDescs.empty() || !p->evalSites.empty() || p->nparams > 4 || p->code.size() > 64 || p->code.empty())
+    if (p->hasTry || p->hasRest || !p->upvalDescs.empty() || !p->evalSites.empty() || p->nparams > 4 || p->code.size() > 64 || p->code.empty() || p->nlocals > 64)
       return false;
     u32 n = (u32)p->code.size();
+    // Locals with a value on all paths, any other one is undefined and not a number
+    std::vector<u64> isSet(n, ~0ull);
+    isSet[0] = (1ull << p->nparams) - 1;
     std::vector<int> depth(n, -1);
     std::vector<u32> mask(n, 0);  // bit i = 1 if stack slot i is IT_W bool, 0 if IT_F64
+    u64 sets = 0;
     auto join = [&](u32 tgt, int d, u32 m) -> bool {
       if (tgt >= n || d < 0 || d > 24)
         return false;
+      isSet[tgt] &= sets;
       if (depth[tgt] < 0) {
         depth[tgt] = d;
         mask[tgt] = m;
@@ -49425,6 +49430,11 @@ struct JitLower {
       int d = depth[pc];
       u32 m = mask[pc];
       const BcInst& in = p->code[pc];
+      sets = isSet[pc];
+      if (in.op == BcOp::LoadLocal && !((sets >> in.imm) & 1u))
+        return false;
+      if (in.op == BcOp::StoreLocal)
+        sets |= 1ull << in.imm;
       auto topIsBool = [&]() { return d > 0 && ((m >> (d - 1)) & 1u) != 0; };
       auto pushT = [&](bool isB) -> bool {
         if (d >= 24)
@@ -76728,6 +76738,31 @@ const got = out.split('\n');
 var bad = want.split('\n').map((w, i) => got[i] === w ? '' : got[i] + ' want ' + w).filter(x => x).join('; ');
 )JS";
 
+// Values that are not numbers in code that expects them
+static const char* const kNumberScripts[] = {R"JS(
+var bad = "", nT = 0;
+function T(name, got, want) { nT++; if (got !== want && bad.length < 400) bad += name + ": " + got + " instead of " + want + "; "; }
+// What a function gives when it was compiled, against its first call in the interpreter
+function same(body, args, more) {
+  const show = v => typeof v + " " + (Object.is(v, -0) ? "-0" : String(v)), f = new Function("a", "b", body), g = new Function("f", "a", "b", "let r; for (let i = 0; i < 300; i++) r = f(a, b); return r;");
+  const want = v => show(new Function("a", "b", body)(...v()));
+  let r;
+  for (let i = 0; i < 400; i++) r = f(...args[i % args.length]());
+  for (const v of args.concat(more || [])) { T(body, show(f(...v())), want(v)); T("inlined " + body, show(g(f, ...v())), want(v)); }
+}
+)JS", R"JS(
+const OPS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "<", ">", "<=", ">=", "==", "!=", "===", "!=="], N = [() => [1, 2], () => [7, 0.5], () => [-3, 8]];
+for (const op of OPS) {
+  same(`var x; return a ${op} x;`, N); same(`let x; return x ${op} a;`, N);
+  same(`let x; if (a > 5) x = b; return a ${op} x;`, N); same(`var x; if (a > 5) x = b; else a = b; return x ${op} a;`, N);
+}
+for (const v of ["null", "undefined", "true", "false"]) for (const op of ["+", "*", "<", "=="]) same(`let x = ${v}; if (a > 5) x = b; return x ${op} a;`, N);
+for (const e of ["x", "-x", "+x", "!x", "~x", "x ? 1 : 2", "typeof x", "x || a", "x && a", "Math.abs(x)", "Math.max(a, x)"]) { same(`var x; return ${e};`, N); same(`let x; if (a > 5) x = b; return ${e};`, N); }
+for (const d of ["var x, y = 0;", "let x, y = 0;"]) {
+  same(d + " for (let i = 0; i < 40; i++) { y += x; if (i > 60) x = i; } return y;", N); same(d + " for (let i = 0; i < 40; i++) { if (i === 30) y = x; if (i === 35) x = i; } return y;", N);
+  same(d + " for (let i = 0; i < 9000; i++) { if (x < i) y++; if (i > 8000) x = i; } return y + ' ' + x;", N); same(d + " do { if (a > 5) x = a; y++; } while (y < 9000); return x * 2;", N);
+}
+)JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -78705,6 +78740,9 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
+      ok = false;
+    // 22. Unset locals
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1]}, verifyIr))
       ok = false;
     if (ok)
       printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads): OK\n");
