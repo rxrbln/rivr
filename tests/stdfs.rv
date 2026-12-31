@@ -51,7 +51,7 @@ fn main() {
     }
     printf("entries=%d moved=%d sub=%d ok=%d\n", count, files, dirs, d.ok() as i64);
 
-    [2]i32 p;
+    [2]i32 p = [-1, -1];  // stay so on systems without pipes
     [8]u8 buf;
     printf("pipe=%d ", pipe(&p[0]));
     write(p[1] as i64, "ping", 4);

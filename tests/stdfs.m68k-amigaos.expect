@@ -6,5 +6,5 @@ rename=0 size=3
 getcwd=1 small=1 chdir=0 rel=0 back=0
 entries=2 moved=1 sub=1 ok=1
 pipe=-38 read=-9  end=-9
-dup=0 to=1 from=1 logged
+dup=1 to=1 from=1 logged
 rm=0,0,0,-16
