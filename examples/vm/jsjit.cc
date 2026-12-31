@@ -927,7 +927,9 @@ struct SwitchTable {
 
 struct ReEngine;
 struct JSProto {
-  std::string name;
+  std::string name;  // as shown in stack traces, `K.m` for a method of a class
+  u32 nameOff = 0;   // start of the `name` property in it
+  std::string_view jsName() const { return std::string_view(name).substr(nameOff); }
   std::shared_ptr<const std::string> sourceBuf;
   u32 sourceOff = 0, sourceLen = 0;
   std::string_view sourceView() const {
@@ -7389,7 +7391,7 @@ struct JSRuntime {
             return fromPtr(TAG_OBJ, fp);
         }
         if (pid == propName)
-          return fromPtr(TAG_STR, newString(cl->proto ? cl->proto->name : (cl->nativeName ? cl->nativeName : "")));
+          return fromPtr(TAG_STR, newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
         if (pid == propLength)
           return fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
         pv = getProtoVal(pv);
@@ -7794,7 +7796,7 @@ struct JSRuntime {
       }
       if (pid == propName) {
         if (cl->proto)
-          return fromPtr(TAG_STR, newString(cl->proto->name));
+          return fromPtr(TAG_STR, newString(cl->proto->jsName()));
         return fromPtr(TAG_STR, newString(cl->nativeName ? cl->nativeName : ""));
       }
       if (pid == propLength) {
@@ -15131,8 +15133,8 @@ static JSVal natFnToStringProxyAware(JSRuntime* rt, JSVal th, const JSVal*, u32)
         return fromPtr(TAG_STR, rt->newString(sv));
     }
     std::string nm;
-    if (!cl->native && cl->proto && !cl->proto->name.empty() && cl->proto->name[0] != '<')
-      nm = cl->proto->name;
+    if (!cl->native && cl->proto && !cl->proto->jsName().empty())
+      nm = cl->proto->jsName();
     else if (cl->props) {
       JSVal nv = rt->getObjProp(cl->props, rt->propName);
       if (isTag(nv, TAG_STR))
@@ -24337,7 +24339,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
         ObjSlabPool::markSlow(o);
         rt->propMeta[o][pid] = PropMeta{false, false, true};
       } else if (pid == rt->propName) {
-        JSVal nameV = fromPtr(TAG_STR, rt->newString(cl->proto ? cl->proto->name : (cl->nativeName ? cl->nativeName : "")));
+        JSVal nameV = fromPtr(TAG_STR, rt->newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
         u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
         JSObject* savedProto = o->proto;
         o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
@@ -37592,10 +37594,12 @@ struct MethodDef {
   u8 accKind = 0;   // 0=method, 1=get, 2=set
   u8 elemKind = 0;  // 0=method, 1=field, 2=staticBlock
   bool isPrivate = false;
+  bool isCtor() const { return !isStatic && elemKind == 0 && accKind == 0 && !isPrivate && !keyExpr && name == "constructor"; }
 };
 
 struct AstExtra {
-  std::string str2;
+  std::string str2;  // also the name that an anonymous function or class gets from its context
+  u32 nameOff = 0;   // see JSProto
   std::shared_ptr<const std::string> srcBuf;
   u32 srcOff = 0, srcLen = 0;
   std::vector<std::string> strList, rawList;
@@ -37748,6 +37752,7 @@ struct Parser {
           Ast* ap = mk(AstKind::AssignPat);
           ap->a = el;
           ap->b = parseAssign();
+          nameAnon(ap->b, el->str);
           el = ap;
         }
         p->list.push_back(el);
@@ -37786,6 +37791,7 @@ struct Parser {
           Ast* ap = mk(AstKind::AssignPat);
           ap->a = pr.val;
           ap->b = parseAssign();
+          nameAnon(ap->b, pr.val->str);
           pr.val = ap;
         }
         extOf(p).props.push_back(pr);
@@ -37815,8 +37821,10 @@ struct Parser {
         p.name = lex.text;
         expect(T_ID);
       }
-      if (!p.isRest && match('='))
+      if (!p.isRest && match('=')) {
         p.def = parseAssign();
+        nameAnon(p.def, p.name);
+      }
       ps.push_back(std::move(p));
       if (p.isRest || !match(','))
         break;
@@ -37832,6 +37840,16 @@ struct Parser {
       blk->list.push_back(parseStmt());
     expect('}');
     return blk;
+  }
+
+  // ECMA-262 NamedEvaluation: an anonymous function or class takes the name of its binding or property
+  void nameAnon(Ast* v, const std::string& name) {
+    if (!v || (v->kind != AstKind::Func && v->kind != AstKind::Class) || (!v->str.empty() && !v->flag) || !v->str2().empty())
+      return;
+    extOf(v).str2 = name;
+    for (const auto& m : v->methods())
+      if (m.isCtor())
+        nameAnon(m.fn, name);
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parseFunc(bool needName, bool isAsync = false, size_t srcStart = SIZE_MAX, u32 sln = 0, u32 scol = 0) {
@@ -37944,6 +37962,8 @@ struct Parser {
         inAsync = prevA;
         inGen = prevG;
         eatSemi();
+        if (!keyExpr)
+          nameAnon(init, mname);
         extOf(cl).methods.push_back(MethodDef{mname, keyExpr, init, isStatic, 0, 1, isPrivate});
         continue;
       }
@@ -37952,7 +37972,15 @@ struct Parser {
       fn->startCol = lex.tokCol;
       fn->isAsync = mAsync;
       fn->isGen = mGen;
-      fn->str = cl->str.empty() ? (mname.empty() ? "<method>" : mname) : (cl->str + "." + (mname.empty() ? "<method>" : mname));
+      if (!isStatic && !isPrivate && !keyExpr && accKind == 0 && mname == "constructor") {
+        fn->str = cl->str;
+      } else {
+        std::string prefix = cl->str.empty() ? "" : cl->str + ".";
+        fn->str = prefix + (accKind == 1 ? "get " : accKind == 2 ? "set "
+                                                                 : "") +
+                  (keyExpr ? "<method>" : mname);
+        extOf(fn).nameOff = (u32)(keyExpr ? fn->str.size() : prefix.size());
+      }
       bool prevA = inAsync, prevG = inGen;
       inAsync = mAsync;
       inGen = mGen;
@@ -37971,8 +37999,10 @@ struct Parser {
           p.name = lex.text;
           expect(T_ID);
         }
-        if (match('='))
+        if (match('=')) {
           p.def = parseAssign();
+          nameAnon(p.def, p.name);
+        }
         extOf(fn).params.push_back(std::move(p));
         expect(')');
       } else {
@@ -38005,8 +38035,10 @@ struct Parser {
       } else {
         expect(T_ID);
       }
-      if (match('='))
+      if (match('=')) {
         vi.init = parseAssign();
+        nameAnon(vi.init, vi.name);
+      }
       extOf(n).vars.push_back(std::move(vi));
     } while (match(','));
     if (eatS)
@@ -38115,6 +38147,7 @@ struct Parser {
         n->a = parseAssign();
         eatSemi();
       }
+      nameAnon(n->a, "default");
       return n;
     }
     if (match('*')) {
@@ -38640,6 +38673,7 @@ struct Parser {
     fn->flag = true;  // isArrow
     fn->isAsync = isAsync;
     fn->str = "<arrow>";
+    extOf(fn).nameOff = (u32)fn->str.size();
     bool prevA = inAsync, prevG = inGen;
     inAsync = isAsync;
     inGen = false;
@@ -38742,6 +38776,8 @@ struct Parser {
         n->op = f.op;
         n->a = f.a;
         n->b = cur;
+        if (f.a->kind == AstKind::Ident && (f.op == '=' || f.op == T_ANDANDEQ || f.op == T_OROREQ || f.op == T_NULLISHEQ))
+          nameAnon(cur, f.a->str);
       }
       cur = n;
       frames.pop_back();
@@ -39231,7 +39267,9 @@ struct Parser {
             }
             Ast* fn = mk(AstKind::Func);
             fn->flag2 = true;
-            fn->str = p.key.empty() ? "<accessor>" : p.key;
+            fn->str = (ak == 1 ? "get " : "set ") + (p.keyExpr ? "<accessor>" : p.key);
+            if (p.keyExpr)
+              extOf(fn).nameOff = (u32)fn->str.size();
             bool prevA = inAsync, prevG = inGen;
             inAsync = false;
             inGen = false;
@@ -39250,8 +39288,10 @@ struct Parser {
                 sp.name = lex.text;
                 expect(T_ID);
               }
-              if (match('='))
+              if (match('=')) {
                 sp.def = parseAssign();
+                nameAnon(sp.def, sp.name);
+              }
               extOf(fn).params.push_back(std::move(sp));
               expect(')');
             }
@@ -39278,6 +39318,7 @@ struct Parser {
             fn->isAsync = mAsync;
             fn->isGen = mGen;
             fn->str = "<method>";
+            extOf(fn).nameOff = (u32)fn->str.size();
             bool prevA = inAsync, prevG = inGen;
             inAsync = mAsync;
             inGen = mGen;
@@ -39315,12 +39356,15 @@ struct Parser {
             p.val = fn;
           } else if (match(':')) {
             p.val = parseAssign();
+            if (p.key != "__proto__")
+              nameAnon(p.val, p.key);
           } else if (match('=')) {
             Ast* ap = mk(AstKind::AssignPat);
             Ast* id = mk(AstKind::Ident);
             id->str = p.key;
             ap->a = id;
             ap->b = parseAssign();
+            nameAnon(ap->b, p.key);
             p.val = ap;
           } else {
             p.isShorthand = true;
@@ -40623,8 +40667,11 @@ struct Compiler {
                                                         const std::string& baseFieldsInitVar = {},
                                                         const std::string& derivedFieldsInitVar = {},
                                                         bool isDerivedCtor = false, bool isIife = false) {
-    std::string nm = fnAst->str.empty() ? "<anon>" : fnAst->str;
-    JSProto* p = newProto(nm);
+    const std::string& ctxName = fnAst->str2();
+    JSProto* p = newProto(!ctxName.empty() ? ctxName : fnAst->str.empty() ? "<anon>"
+                                                                          : fnAst->str);
+    if (ctxName.empty())
+      p->nameOff = fnAst->str.empty() ? (u32)p->name.size() : (fnAst->ext ? fnAst->ext->nameOff : 0);
     p->isIife = isIife && !hasDirectEval(fnAst);
     if (fnAst->ext && fnAst->ext->srcBuf) {
       p->sourceBuf = fnAst->ext->srcBuf;
@@ -41124,7 +41171,8 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
     // Set up lexical private-member scope for this class
     ClassScope cscope;
-    std::string cPrefix = cl->str.empty() ? "<class>" : cl->str;
+    const std::string& clName = cl->str.empty() ? cl->str2() : cl->str;
+    std::string cPrefix = clName.empty() ? "<class>" : clName;
     for (const auto& m : cl->methods())
       if (m.isPrivate && !cscope.privPids.count(m.name))
         cscope.privPids[m.name] = rt.newPrivateId(cPrefix + "." + m.name);
@@ -41167,7 +41215,7 @@ struct Compiler {
 
     const Ast* ctorAst = nullptr;
     for (const auto& m : cl->methods())
-      if (!m.isStatic && m.elemKind == 0 && !m.isPrivate && !m.keyExpr && m.name == "constructor")
+      if (m.isCtor())
         ctorAst = m.fn;
     const std::string baseF = (!cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
     const std::string derF = (cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
@@ -41176,11 +41224,12 @@ struct Compiler {
     Ast synthBlk;
     if (!ctorAst) {
       synthCtor.kind = AstKind::Func;
-      synthCtor.str = cl->str.empty() ? "<ctor>" : cl->str;
+      synthCtor.str = clName.empty() ? "<ctor>" : clName;
+      synthCtor.ext = &synthCtorExt;
+      synthCtorExt.nameOff = clName.empty() ? (u32)synthCtor.str.size() : 0;
       synthBlk.kind = AstKind::Block;
       if (cl->a) {
         // Synthetic super(...args)
-        synthCtor.ext = &synthCtorExt;
         synthCtorExt.params.push_back(Param{"__args", nullptr, nullptr, true});
         Ast sup, call, sp, id, es;
         sup.kind = AstKind::Super;
@@ -70131,7 +70180,7 @@ async function run_round7_async() {
 )JS";
 
 // Block, loop and class scopes of a script's top level: a binding per evaluation, none of them a global
-static const char* const kTopScopeScripts[] = {
+static const std::initializer_list<const char*> kTopScopeScripts = {
     R"JS(
 var bad = [], A, w, s;
 function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
@@ -70203,17 +70252,18 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
   return ok;
 }
 
-[[gnu::noinline, gnu::cold]] static bool runTopScopeRegressions(bool verifyIr) {
+// Runs scripts of one runtime as interpreter and JIT, script and eval code, they collect failures in `bad`
+[[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr) {
   bool ok = true;
   for (int mode = 0; mode < 4; mode++) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
-    for (const char* src : kTopScopeScripts)
+    for (const char* src : srcs)
       ok &= evalRegression(rt, src, (mode & 2) != 0);
     std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
     if (!bad.empty()) {
-      fprintf(stderr, "FAIL top-level scope regressions (mode=%d): %s\n", mode, bad.c_str());
+      fprintf(stderr, "FAIL %s regressions (mode=%d): %s\n", what, mode, bad.c_str());
       ok = false;
     }
   }
@@ -70274,7 +70324,7 @@ A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(st
 }
 
 // Properties defined on globalThis are the variables of the same name, in code compiled before and after
-static const char* const kGlobalPropScripts[] = {
+static const std::initializer_list<const char*> kGlobalPropScripts = {
     R"JS(
 var bad = [], hits = 0, st = 5, G = globalThis, D = Object.defineProperty;
 function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
@@ -70311,22 +70361,32 @@ var decl = 3; T("var-init", [decl, st], "1,3");
 )JS",
 };
 
-[[gnu::noinline, gnu::cold]] static bool runGlobalPropRegressions(bool verifyIr) {
-  bool ok = true;
-  for (int mode = 0; mode < 4; mode++) {
-    JSRuntime rt(false);
-    rt.verifyIr = verifyIr;
-    rt.jitEnabled = (mode & 1) != 0;
-    for (const char* src : kGlobalPropScripts)
-      ok &= evalRegression(rt, src, (mode & 2) != 0);
-    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
-    if (!bad.empty()) {
-      fprintf(stderr, "FAIL globalThis property regressions (mode=%d): %s\n", mode, bad.c_str());
-      ok = false;
-    }
-  }
-  return ok;
-}
+// Names of functions and classes, from their declaration or context
+static const char* const kFuncNameScript = R"JS(
+var bad = [];
+function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
+const N = (...fs) => fs.map(f => f.name).join(), G = (o, k, w) => Object.getOwnPropertyDescriptor(o, k)[w || "get"].name;
+class E1 { constructor() {} } class E2 {} class E3 extends E1 { constructor() { super(); } } class E4 extends E1 {}
+T("declaration", N(E1, E2, E3, E4, new E1().constructor, new E3().constructor, E4.prototype.constructor), "E1,E2,E3,E4,E1,E3,E4");
+const X1 = class { constructor() {} }, X2 = class {}, X3 = class In { constructor() {} self() { return In.name; } }, X5 = class extends E1 { constructor() { super(); } }; let X4; X4 = class { constructor() {} }; X4 ||= 0; var X6; X6 ??= class { constructor() {} };
+T("expression", [N(X1, X2, X3, X4, X5, X6), new X3().self()], "X1,X2,In,X4,X5,X6,In");
+T("anonymous", N(class { constructor() {} }, class {}, class extends E1 {}, () => {}, function () {}, async () => {}), ",,,,,");
+class S1 { static name = "own"; constructor() {} } class S2 { static name() {} constructor() {} } class S3 { static get name() { return "g"; } constructor() {} } class S4 { static { this.n = this.name; } constructor() {} } class S5 { static x = this.name; constructor() {} } const S6 = class { static x = this.name; };
+T("static", [S1.name, typeof S2.name, S3.name, S4.n, S5.x, S6.x], "own,function,g,S4,S5,S6");
+const o = { K: class { constructor() {} }, f: class Q { constructor() {} }, a: () => {}, m() {}, get g() { return 1; }, set g(v) {}, async am() {}, *gm() {}, "a.b"() {}, "x y": function () {}, 7: () => {} };
+T("property", [N(o.K, o.f, o.a, o.m, o.am, o.gm, o["a.b"], o["x y"], o[7]), G(o, "g"), G(o, "g", "set")], "K,Q,a,m,am,gm,a.b,x y,7,get g,set g");
+const { d1 = class { constructor() {} }, z: d2 = () => {} } = {}, [d3 = function () {}] = []; let d4, d5; [d4 = () => {}] = []; ({ d5 = class {} } = {});
+T("default", [N(d1, d2, d3, d4, d5), ((a = class { constructor() {} }) => a.name)(), (function (b = () => {}) { return b.name; })()], "d1,d2,d3,d4,d5,a,b");
+class M { constructor() {} m() {} static s() {} get g() { return 1; } static set t(v) {} #p() {} pn() { return this.#p.name; } async am() {} *gm() {} "a.b"() {} constructor2() {} fld = () => {}; #pf = () => {}; static sf = class { constructor() {} }; pf() { return this.#pf.name; } }
+const mi = new M(); T("method", [N(mi.m, M.s, mi.am, mi.gm, mi["a.b"], mi.constructor2, mi.fld, M.sf), G(M.prototype, "g"), G(M, "t", "set"), mi.pn(), mi.pf()], "m,s,am,gm,a.b,constructor2,fld,sf,get g,set t,#p,#pf");
+class R1 extends Error { constructor(m) { super(m); this.name = this.constructor.name; } } class R2 extends R1 { constructor(m) { super(m); } }
+T("error", [new R1("a").name, new R2("b")], "R1,R2: b");
+class B { constructor() { this.t = new.target.name; } } class C extends B { constructor() { super(); } } const F = class { constructor() { throw new Error("x"); } };
+T("new.target", [new B().t, new C().t], "B,C"); T("descriptor", JSON.stringify(Object.getOwnPropertyDescriptor(E1, "name")), '{"value":"E1","writable":false,"enumerable":false,"configurable":true}');
+try { new F(); } catch (e) { T("stack", /^Error: x\n\s+at (new )?F\b(?!\.)/.test(e.stack), "true"); }
+try { ({ f: () => null.x }).f(); } catch (e) { T("stack-arrow", /\n\s+at (Object\.)?f\b/.test(e.stack), "true"); }
+let self = function () { self = null; return typeof self; }; T("no-binding", self(), "object"); let cls = class { constructor() { cls = 1; } }; new cls(); T("no-class-binding", cls, "1");
+)JS";
 
 // A runtime at the address of a destroyed one, with an equal protoEpoch, must not see its cached RegExp methods
 [[gnu::noinline, gnu::cold]] static bool runRuntimeReuseRegressions(bool verifyIr) {
@@ -71816,16 +71876,19 @@ var decl = 3; T("var-init", [decl, st], "1,3");
     if (!runMicrotaskTimeoutRegressions(verifyIr))
       ok = false;
     // 11. Scopes at the top level of a script
-    if (!runTopScopeRegressions(verifyIr))
+    if (!runScriptRegressions("top-level scope", kTopScopeScripts, verifyIr))
       ok = false;
     // 12. No state of a destroyed runtime reaches the next one at its address
     if (!runRuntimeReuseRegressions(verifyIr))
       ok = false;
     // 13. Object.defineProperty() on globalThis
-    if (!runGlobalPropRegressions(verifyIr))
+    if (!runScriptRegressions("globalThis property", kGlobalPropScripts, verifyIr))
+      ok = false;
+    // 14. Function and class names
+    if (!runScriptRegressions("function name", {kFuncNameScript}, verifyIr))
       ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)

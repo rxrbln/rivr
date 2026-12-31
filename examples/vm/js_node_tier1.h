@@ -237,8 +237,8 @@ static JSVal natFnToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       return fromPtr(TAG_STR, rt->newString(sv));
   }
   std::string nm;
-  if (!cl->native && cl->proto && !cl->proto->name.empty() && cl->proto->name[0] != '<')
-    nm = cl->proto->name;
+  if (!cl->native && cl->proto && !cl->proto->jsName().empty())
+    nm = cl->proto->jsName();
   else if (cl->props) {
     JSVal nv = rt->getObjProp(cl->props, rt->propName);
     if (isTag(nv, TAG_STR))
