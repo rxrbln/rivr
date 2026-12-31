@@ -180,9 +180,25 @@ void enableHostExts(Target& T, bool allowWide) {
     T.enableExt({"isa3"});
   if (hwcap2 & 0x00040000ul)  // PPC_FEATURE2_ARCH_3_1
     T.enableExt({"isa31"});
-#elif defined(__riscv) && __riscv_xlen == 32
-  // RV32's baseline extensions (baseExts) are options: those of the host
+#elif defined(__riscv)
   (void)allowWide;
+#ifdef __linux__
+  // riscv_hwprobe (Linux 6.4): RISCV_HWPROBE_KEY_IMA_EXT_0, what all harts have
+  static const struct {
+    const char* name;
+    u8 bit;
+  } exts[] = {{"zba", 3}, {"zbb", 4}, {"zbs", 5}, {"zbc", 7}, {"zfh", 27}, {"zfhmin", 28}, {"zfa", 32}, {"zicond", 35}, {"zcb", 44}};
+  struct {
+    int64_t key;
+    uint64_t value;
+  } probe = {4, 0};
+  if (!syscall(258, &probe, 1, 0, nullptr, 0) && probe.key == 4)
+    for (auto& e : exts)
+      if (probe.value >> e.bit & 1)
+        T.enableExt({e.name});
+#endif
+#if __riscv_xlen == 32
+  // RV32's baseline extensions (baseExts) are options: those of the host
 #if defined(__riscv_mul)
   T.enableExt({"m"});
 #endif
@@ -194,6 +210,7 @@ void enableHostExts(Target& T, bool allowWide) {
 #endif
 #if defined(__riscv_flen) && __riscv_flen >= 64
   T.enableExt({"d"});
+#endif
 #endif
 #elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH < 7
   (void)allowWide;
