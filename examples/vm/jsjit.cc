@@ -57801,6 +57801,9 @@ struct JitLower {
         std::vector<BaseReq> bases;
         std::unordered_set<u32> writtenLocs, baseLocSet;
         auto findOrAddBase = [&](u32 loc, u32 kind, int cIdx, int vIdxLoc, bool isSet) -> int {
+          // Bursts use JSVal slots. Hoisted packed arrays need the element emitter's four-byte addressing.
+          if (kind == EK_ARR && (hoistedArrIntBail[loc] || hoistedArrI32[loc]))
+            return -1;
           for (size_t i = 0; i < bases.size(); i++) {
             if (bases[i].loc == loc) {
               if (bases[i].kind != kind)
@@ -68599,6 +68602,44 @@ async function run_round7_async() {
       chk(Object.is(rAt(b, 5), -0) && Object.is(b[5], -0));
       wAt(b, 2, 2147483648); wAt(b, 3, -2147483649); wAt(b, 4, 1.5); wAt(b, 6, "s");
       chk(rAt(b, 2) === 2147483648 && rAt(b, 3) === -2147483649 && rAt(b, 4) === 1.5 && rAt(b, 6) === "s");
+
+      const packedSize = 128;
+      function makePacked() {
+        var a = [];
+        for (var i = 0; i < packedSize; i++) a[i] = i;
+        return a;
+      }
+      function writePair(a, n) {
+        for (var i = 0; i < n; i++) {
+          a[1] = 42;
+          a[2] = 43;
+        }
+      }
+      function readPair(a, n) {
+        var sum = 0;
+        for (var i = 0; i < n; i++) sum += a[1] + a[2];
+        return sum;
+      }
+      function swapPair(a, i, j, n) {
+        for (var k = 0; k < n; k++) {
+          var t = a[i];
+          a[i] = a[j];
+          a[j] = t;
+        }
+      }
+      var reads = makePacked(), writes = makePacked(), swaps = makePacked();
+      for (var r = 0; r < 500; r++) {
+        chk(readPair(reads, 10) === 30);
+        writePair(writes, 10);
+        swapPair(swaps, 1, 3, 3);
+      }
+      swapPair(swaps, 1, 3, 3);
+      chk(writes.length === packedSize && swaps.length === packedSize);
+      for (var i = 0; i < packedSize; i++) {
+        chk(writes[i] === (i === 1 ? 42 : i === 2 ? 43 : i));
+        chk(swaps[i] === (i === 1 ? 3 : i === 3 ? 1 : i));
+      }
+
       var p = [];
       var k = 32; while (--k >= 0) p[k] = k * 2;
       p[0.5] = 99; p[-1] = 88; delete p[4]; p[80] = 7;

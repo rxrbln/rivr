@@ -655,6 +655,10 @@ make test-host                               # same code from a g++ and a clang+
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+`make test-vm` runs the VM suites with IR verification. The JavaScript suite
+warms up packed integer array reads, writes and swaps under default tiering,
+which collects the feedback that selects the four-byte element access path.
+
 `make test-host` checks that the compiler writes the same code whatever C++
 compiler built it. It builds a second compiler with `HOST_CXX` (`clang++`
 beside a `g++` build and the reverse) in `objs/host`, compiles the suite's
