@@ -11,6 +11,9 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 struct VmGcFrame {
   VmGcFrame* prev;
@@ -226,7 +229,11 @@ struct VmAlignedSlabPool {
 
   ~VmAlignedSlabPool() {
     for (ChunkHdr* h : chunks)
+#ifdef _WIN32
+      _aligned_free(h);
+#else
       std::free(h);
+#endif
   }
 
   static inline ChunkHdr* chunkOf(T* p) { return (ChunkHdr*)((uintptr_t)p & ~(uintptr_t)(ALIGN - 1u)); }
@@ -308,8 +315,14 @@ struct VmAlignedSlabPool {
       return elemsOf(h);
     }
     void* raw = nullptr;
+#ifdef _WIN32
+    raw = _aligned_malloc(ALIGN, ALIGN);
+    if (!raw)
+      return nullptr;
+#else
     if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
       return nullptr;
+#endif
     std::memset(raw, 0, kUseBitmap ? HDR_BYTES : ALIGN);
     ChunkHdr* h = (ChunkHdr*)raw;
     h->chunkIdx = (u32)chunks.size();

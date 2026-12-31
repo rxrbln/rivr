@@ -50,8 +50,18 @@ inline uintptr_t vmCurrentStackPtr() {
 #endif
 }
 
+#ifdef _WIN32
+extern "C" __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(uintptr_t*, uintptr_t*);
+#endif
+
 inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
-#ifdef __linux__
+#ifdef _WIN32
+  uintptr_t low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  if (high > low)
+    return low + std::min(reserveBytes, (size_t)(high - low) / 4u);
+  return 0;
+#elif defined(__linux__)
   static thread_local uintptr_t cachedBase = 0;
   static thread_local size_t cachedSz = 0;
   if (!cachedBase) {

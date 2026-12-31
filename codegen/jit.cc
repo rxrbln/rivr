@@ -1002,12 +1002,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   u64 textSize = alignUp(o.text.n, page);
   u64 rwSize = alignUp(alignUp(o.data.n, bssAl) + o.bss, page);
   // writable and zeroed data stay read-write, the mapping is zeroed
-  // PE: the imported functions' address words follow the data, x86-64's
-  // unwind infos and function table follow those
+  // Recompiled JS functions update their callers through extGot. Keep
+  // these slots in writable data, before the read-only PE import and
+  // unwind tables. The executable pages remain read-only.
   Vec<u8> xdata, pdata;
-  u64 iatOff = textSize + roSize + rwSize;
-  u64 extGotOff = alignUp(iatOff + sizeof(void*) * o.imports.n, gotEnt);
-  u64 xdataOff = alignUp(extGotOff + (u64)gotEnt * extFns.n, 4), pdataOff = xdataOff;
+  u64 extGotOff = textSize + roSize + rwSize;
+  u64 iatOff = alignUp(extGotOff + (u64)gotEnt * extFns.n, page);
+  u64 xdataOff = alignUp(iatOff + sizeof(void*) * o.imports.n, 4), pdataOff = xdataOff;
   if (T.pe && T.is64) {
     buildUnwind(xdata, pdata, o, 0, (u32)xdataOff);
     pdataOff = alignUp(xdataOff + xdata.n, 4);

@@ -688,7 +688,7 @@ struct VmReJitBuilder {
 
   u32 getMemchr() {
     if (memchrFn == UINT32_MAX) {
-      const void* (*mc)(const void*, int, size_t) = &std::memchr;
+      const void* (*mc)(const void*, int, size_t) = &vmReHostMemchr;
       memchrFn = vmRegHost(M, syms, "__vmre_memchr", (void*)mc, IT_W, {IT_W, IT_W, IT_W}, true);
     }
     return memchrFn;
