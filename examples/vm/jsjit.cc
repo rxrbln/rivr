@@ -35758,7 +35758,9 @@ static constexpr int
     T_POW = 196, T_ARROW = 197, T_DOT3 = 198, T_QDOT = 199, T_REGEX = 200,
     T_BIGINT = 201, T_IMPORT = 202, T_EXPORT = 203,
     T_ANDANDEQ = 204, T_OROREQ = 205, T_NULLISHEQ = 206, T_PRIV_ID = 207,
-    T_USING = 208, T_AWAIT_USING = 209;
+    T_USING = 208, T_AWAIT_USING = 209,
+    T_ESC_KW = 210,  // a keyword with an escape in it: only good as the name of a property
+    T_BAD = 211, T_DEBUGGER = 212;
 
 struct Lexer {
   std::string_view src;
@@ -35796,10 +35798,41 @@ struct Lexer {
       vmUtf8Encode(cp, out, true);
   }
   char peek(size_t o = 0) const { return pos + o < src.size() ? src[pos + o] : '\0'; }
-  static bool id0(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (unsigned char)c >= 0x80;
+  static bool idChar(u32 c, bool first) {
+    return c < 128 ? (first ? id0Ascii((u8)c) : id1Ascii((u8)c))
+                   : (first ? uniInSet<kUniIdStart>(c) : c == 0x200c || c == 0x200d || uniInSet<kUniIdContinue>(c));
   }
-  static bool id1(char c) { return id0(c) || (c >= '0' && c <= '9'); }
+  // The characters of an identifier from here on go to `text`, which has `skip` bytes that do not belong to it
+  int readIdent(size_t skip, int kw) {
+    bool esc = false;
+    while (pos < src.size()) {
+      const u8 *p = (const u8*)src.data() + pos, *end = (const u8*)src.data() + src.size();
+      const bool first = text.size() == skip;
+      if (*p == '\\') {
+        std::string ch;
+        pos++;
+        if (peek() == 'u')
+          readEscape(ch);
+        const u8* q = (const u8*)ch.data();
+        if (ch.empty() || reCharLen(q, q + ch.size()) != ch.size() || !idChar(reCharAt(q, (u32)ch.size()), first))
+          return T_BAD;
+        text += ch;
+        esc = true;
+        continue;
+      }
+      const u32 n = reCharLen(p, end);
+      if ((n == 1 && *p > 127) || !idChar(reCharAt(p, n), first))
+        break;
+      text.append((const char*)p, n);
+      pos += n;
+    }
+    if (text.size() == skip)
+      return T_BAD;
+    if (kw != T_ID)
+      return kw;
+    const int k = matchKeyword(text.data(), text.size());
+    return !esc ? k : k == T_ID || k == T_LET || k == T_OF || k == T_UNDEF ? T_ID : T_ESC_KW;
+  }
   static int hexVal(char c) { return vmHexVal((uint8_t)c); }
 
   void readEscape(std::string& out, std::string* rawOut = nullptr) {
@@ -36017,6 +36050,8 @@ struct Lexer {
         return T_FN;
       if (p[0] == 'c' && std::memcmp(p, "continue", 8) == 0)
         return T_CONT;
+      if (p[0] == 'd' && std::memcmp(p, "debugger", 8) == 0)
+        return T_DEBUGGER;
       return T_ID;
     case 10:
       if (p[0] == 'i' && std::memcmp(p, "instanceof", 10) == 0)
@@ -36094,21 +36129,13 @@ struct Lexer {
         } else {
           break;
         }
-      } else if (uc == 0xc2 && pos + 1 < sz && (unsigned char)data[pos + 1] == 0xa0) {
-        pos += 2;
-      } else if (uc == 0xef && pos + 2 < sz && (unsigned char)data[pos + 1] == 0xbb && (unsigned char)data[pos + 2] == 0xbf) {
-        pos += 3;
-      } else if (uc == 0xe2 && pos + 2 < sz && (unsigned char)data[pos + 1] == 0x80 &&
-                 ((unsigned char)data[pos + 2] == 0xa8 || (unsigned char)data[pos + 2] == 0xa9)) {
+      } else if (isLineTermAt(pos)) {
         hadNewline = true;
         pos += 3;
         line++;
         lineStart = pos;
-      } else if ((uc == 0xe2 && pos + 2 < sz && (unsigned char)data[pos + 1] == 0x80 &&
-                  (((unsigned char)data[pos + 2] >= 0x80 && (unsigned char)data[pos + 2] <= 0x8a) || (unsigned char)data[pos + 2] == 0xaf)) ||
-                 (uc == 0xe2 && pos + 2 < sz && (unsigned char)data[pos + 1] == 0x81 && (unsigned char)data[pos + 2] == 0x9f) ||
-                 (uc == 0xe3 && pos + 2 < sz && (unsigned char)data[pos + 1] == 0x80 && (unsigned char)data[pos + 2] == 0x80)) {
-        pos += 3;
+      } else if (const size_t n = wsHead(src.substr(pos))) {
+        pos += n;
       } else {
         break;
       }
@@ -36140,28 +36167,15 @@ struct Lexer {
         return finish(matchKeyword(data + s, len));
       }
       text.assign(data + s, pos - s);
-      bool hadEsc = false;
-      while (pos < sz) {
-        if (data[pos] == '\\' && peek(1) == 'u') {
-          hadEsc = true;
-          pos++;
-          readEscape(text);
-        } else if (id1(data[pos])) {
-          text.push_back(data[pos++]);
-        } else {
-          break;
-        }
-      }
-      if (!hadEsc)
-        return finish(matchKeyword(text.data(), text.size()));
-      return finish(T_ID);
+      return finish(readIdent(0, T_ID));
     }
     if (c == '/' && allowRegex && peek(1) != '/' && peek(1) != '*') {
       pos++;
       bool inCls = false;
-      while (pos < sz) {
+      bool closed = false;
+      while (pos < sz && !isLineTermAt(pos)) {
         char ch = data[pos++];
-        if (ch == '\\' && pos < sz) {
+        if (ch == '\\' && pos < sz && !isLineTermAt(pos)) {
           text.push_back(ch);
           text.push_back(data[pos++]);
           continue;
@@ -36170,37 +36184,27 @@ struct Lexer {
           inCls = true;
         else if (ch == ']')
           inCls = false;
-        else if (ch == '/' && !inCls)
+        else if (ch == '/' && !inCls) {
+          closed = true;
           break;
+        }
         text.push_back(ch);
       }
+      if (!closed)
+        return finish(T_BAD);
       while (pos < sz && ((data[pos] >= 'a' && data[pos] <= 'z') || (data[pos] >= 'A' && data[pos] <= 'Z')))
         flagsStr.push_back(data[pos++]);
       return finish(T_REGEX);
     }
-    if (c == '#' && id0(peek(1))) {
-      size_t s = pos++;
-      while (pos < sz && id1(data[pos]))
-        pos++;
-      text.assign(data + s, pos - s);
-      return finish(T_PRIV_ID);
+    if (c == '#' && (id0Ascii((u8)peek(1)) || peek(1) == '\\' || (u8)peek(1) > 127)) {
+      pos++;
+      text = '#';
+      return finish(readIdent(1, T_PRIV_ID));
     }
-    if (id0(c) || (c == '\\' && peek(1) == 'u')) {
-      bool hadEsc = false;
-      while (pos < sz) {
-        if (data[pos] == '\\' && peek(1) == 'u') {
-          hadEsc = true;
-          pos++;
-          readEscape(text);
-        } else if (text.empty() ? id0(data[pos]) : id1(data[pos])) {
-          text.push_back(data[pos++]);
-        } else {
-          break;
-        }
-      }
-      if (!hadEsc)
-        return finish(matchKeyword(text.data(), text.size()));
-      return finish(T_ID);
+    if (c == '\\' || (u8)c > 127) {
+      const int k = readIdent(0, T_ID);
+      pos = std::max(pos, tokStart + 1);
+      return finish(k);
     }
     if ((c >= '0' && c <= '9') || (c == '.' && peek(1) >= '0' && peek(1) <= '9')) {
       if (c == '0' && (peek(1) == 'x' || peek(1) == 'X' || peek(1) == 'b' || peek(1) == 'B' || peek(1) == 'o' || peek(1) == 'O')) {
@@ -36373,7 +36377,7 @@ struct Lexer {
     if (c == '>')
       return finish(eat('>') ? (eat('>') ? (eat('=') ? T_USHREQ : T_USHR) : (eat('=') ? T_SHREQ : T_SHR)) : eat('=') ? T_GE
                                                                                                                      : '>');
-    return finish((unsigned char)c);
+    return finish((u8)c < 128 ? c : T_BAD);
   }
 };
 
@@ -36597,7 +36601,7 @@ struct Parser {
   }
   bool isPropName() const {
     return lex.kind == T_ID || (lex.kind >= T_LET && lex.kind <= T_UNDEF) ||
-           lex.kind == T_IMPORT || lex.kind == T_EXPORT;
+           lex.kind == T_IMPORT || lex.kind == T_EXPORT || lex.kind == T_ESC_KW || lex.kind == T_DEBUGGER;
   }
   std::string eatPropName() {
     if (isPropName() || lex.kind == T_STR) {
@@ -37215,7 +37219,7 @@ struct Parser {
       if (isDecl)
         return parseVarDecl(true);
     }
-    if (lex.kind == T_ID && lex.text == "debugger") {
+    if (lex.kind == T_DEBUGGER) {
       lex.next();
       if (lex.kind != ';' && lex.kind != '}' && lex.kind != T_EOF && !lex.hadNewline)
         err("expected ';' after 'debugger'");
@@ -38139,8 +38143,6 @@ struct Parser {
       lex.next();
       return parseFunc(false, false, st);
     }
-    if (k == T_ID && lex.text == "debugger")
-      err("Unexpected token 'debugger'");
     if (k == T_ID && lex.text == "async") {
       Lexer save = lex;
       size_t st = lex.tokStart;
@@ -77255,7 +77257,7 @@ static const char* const kDebuggerScript = R"JS(
   debugger
   for (;;) { debugger; n++; break }
   if ({ debugger: 2 }.debugger !== 2 || Function('debugger; return 5')() !== 5 || n !== 1) bad += 'statement;';
-  for (const s of ['debugger 1', '(debugger)', 'x = debugger']) try { Function(s); bad += s + ';'; } catch (e) { if (e.name !== 'SyntaxError') bad += e + ';'; }
+  for (const s of ['debugger 1', '(debugger)', 'x = debugger', 'var debugger = 1', 'function debugger() {}', 'class debugger {}', 'debugger: 1', 'debugger => 1']) try { Function(s); bad += s + ';'; } catch (e) { if (e.name !== 'SyntaxError') bad += e + ';'; }
 )JS";
 // Methods of String on texts of characters of 1 to 4 bytes and lone halves: sums of the results as V8 has them
 static const char* const kStringUnitScript = R"JS(
@@ -77300,6 +77302,17 @@ static const char* const kStringUnitScript = R"JS(
   const long = 'aü€😀'.repeat(20000); let sum = 0;
   for (let i = 0; i < long.length; i++) sum += long.charCodeAt(i) + long[i].length + long.codePointAt(i) + long.slice(i, i + 2).length + long.indexOf('€', i);
   T('11299429993', () => sum);
+)JS";
+// Names with letters beyond ASCII and with escapes
+static const char* const kIdentifierScript = R"JS(
+  var bad = '';
+  const run = s => { try { return String(Function(s)()); } catch (e) { return e.name; } };
+  const T = (want, s) => { const r = run(s); if (r !== want) bad += JSON.stringify(s) + ' is ' + r + ', not ' + want + ';'; };
+  T('18', 'var é = 5, ﬁ = 6, 𝒳 = 7; return é + ﬁ + 𝒳'); T('17', 'var \\u0061b = 8, \\u{1d4b3}c = 9; return ab + 𝒳c'); T('1,2,3', 'var o = { ünï: 1, 𝒳: 2, \\u0062: 3 }; return [o.ünï, o.𝒳, o.b].join()');
+  T('4,5', 'class Q { #ä = 4; #\\u0062 = 5; g() { return [this.#ä, this.#b].join(); } } return new Q().g()'); T('1', 'var a· = 1; return a·'); T('1', 'var a\u200c = 1, ℮ = 2, ゛ = 3; return a\u200c');
+  for (const s of ['var 😀 = 1', 'var a😀 = 1', 'var ·a = 1', 'var \\u{1f600} = 1', 'var \\u0031 = 1', 'var a\\u002d = 1', 'v\\u0061r x = 1', 'var v\\u0061r = 1', 'var \ud83d = 1', 'var a\\x61 = 1', 'var \\u{110000} = 1', 'x\u2027y', '/\u2028/', '/a\n/', '/\\\n/', '"\n"', '({v\\u0061r})', 'n\\u0065w Date', 'var {\\u0069f} = {}']) T('SyntaxError', s);
+  T('5,6', 'var o = { v\\u0061r: 5 }; o.\\u0069f = 6; return [o.var, o.if].join()'); T('7', 'var l\\u0065t = 7; return l\\u0065t'); T('3', '\ufeffvar\u00a0a\u3000=\u16803\u2028;return\u2003a');
+  T('\u2028', 'return "\u2028"'); T('2', 'var a = 4, g = 2; return a\u2028/2/1\u2029/1');
 )JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
@@ -81400,7 +81413,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
