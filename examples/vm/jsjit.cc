@@ -9933,6 +9933,29 @@ struct JSRuntime {
     return JS_TRUE;
   }
 
+  JSVal toBigIntValue(JSVal v);
+  // The key of an array element: a number for an index, any other key as a string or symbol
+  [[gnu::noinline]] JSVal elemKey(JSVal k, JSVal obj, JSVal val = JS_UNDEF) {
+    if (isNum(k) || isSym(k))
+      return k;
+    if (!isTag(k, TAG_STR)) {
+      JSVal roots[3] = {k, obj, val};
+      GcFrame gf{gcTop, roots, 3};
+      gcTop = &gf;
+      k = fromPtr(TAG_STR, newString(toString(k)));
+      gcTop = gf.prev;
+    }
+    const std::string_view sv = strView(asPtr<JSString>(k));
+    if (sv.empty() || sv.size() > 10 || (sv[0] == '0' && sv.size() > 1))
+      return k;
+    uint64_t i = 0;
+    for (char c : sv) {
+      if (c < '0' || c > '9')
+        return k;
+      i = i * 10 + (uint64_t)(c - '0');
+    }
+    return i <= 4294967294ull ? fromNum((double)i) : k;
+  }
   JSVal getElem(JSVal objVal, JSVal idxVal, ElemIC* ic = nullptr) {
     if (isTag(objVal, TAG_TYPED)) {
       JSTypedArray* t = asPtr<JSTypedArray>(objVal);
@@ -9970,50 +9993,10 @@ struct JSRuntime {
     }
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
-      if (isSym(idxVal))
-        return getProp(objVal, propKeyId(idxVal));
-      if (isTag(idxVal, TAG_STR)) {
-        std::string_view sv = strView(asPtr<JSString>(idxVal));
-        if (sv == "length")
-          return fromNum((double)a->len);
-        double sd = strToNum(sv);
-        int64_t si = (int64_t)sd;
-        if (!(si >= 0 && si <= 4294967294LL && (double)si == sd && std::to_string(si) == sv))
+      if (!isNum(idxVal)) {
+        idxVal = elemKey(idxVal, objVal);
+        if (!isNum(idxVal))
           return getProp(objVal, propKeyId(idxVal));
-        recElem(ic, EK_ARR);
-        if (ic) {
-          if (a->flags & ARR_SPARSE)
-            ic->sawSparse = true;
-          if (a->flags & ARR_HAS_NON_INT)
-            ic->sawNonInt = true;
-          if (a->flags & ARR_HAS_NON_NUM)
-            ic->sawNonNum = true;
-          if (a->flags & ARR_I32)
-            ic->sawI32 = true;
-        }
-        if (__builtin_expect((a->flags & ARR_HAS_PROPS) && a->propsObj && (a->propsObj->flags & OBJ_HAS_ACC), 0)) {
-          u32 apid = propKeyId(idxVal);
-          if (hasAnyAccessor(apid)) {
-            auto ait = findAccessors(a->propsObj, apid);
-            if (ait != accessors.end() && ait->second.count(apid))
-              return getObjProp(a->propsObj, apid, nullptr, objVal);
-          }
-        }
-        if ((uint64_t)si < a->len) {
-          if ((a->flags & ARR_SPARSE) && isArrHole(a, (u32)si)) {
-            if (!arrProtoHasElem && !(a->flags & ARR_CUSTOM_PROTO))
-              return JS_UNDEF;
-            JSVal ap = arrProtoValFor(a);
-            return isObjectLike(ap) ? getProtoValProp(ap, propKeyId(idxVal), objVal) : JS_UNDEF;
-          }
-          return arrGetAt(a, (u32)si);
-        }
-        if (ic)
-          ic->sawOob = true;
-        if (!arrProtoHasElem && !(a->flags & ARR_CUSTOM_PROTO))
-          return JS_UNDEF;
-        JSVal ap = arrProtoValFor(a);
-        return isObjectLike(ap) ? getProtoValProp(ap, propKeyId(idxVal), objVal) : JS_UNDEF;
       }
       recElem(ic, EK_ARR);
       if (ic) {
@@ -10026,9 +10009,9 @@ struct JSRuntime {
         if (a->flags & ARR_I32)
           ic->sawI32 = true;
       }
-      double d = toNumber(idxVal);
+      double d = asNum(idxVal);
       int64_t i = (int64_t)d;
-      if (i >= 0 && (double)i == d) {
+      if (i >= 0 && i <= 4294967294LL && (double)i == d) {
         if (__builtin_expect((a->flags & ARR_HAS_PROPS) && a->propsObj && (a->propsObj->flags & OBJ_HAS_ACC), 0)) {
           u32 apid = internProp(std::to_string(i));
           if (hasAnyAccessor(apid)) {
@@ -10123,6 +10106,19 @@ struct JSRuntime {
         }
       }
       recElem(ic, t->kind);
+      // The value is converted first: that can run code, and it can throw for an index outside too
+      if (!isNum(val)) {
+        JSVal roots[2] = {objVal, val};
+        GcFrame gf{gcTop, roots, 2};
+        gcTop = &gf;
+        if (t->kind == TA_I64 || t->kind == TA_U64)
+          val = toBigIntValue(val);
+        else
+          val = fromNum(toNumberVal(val));
+        gcTop = gf.prev;
+      } else if (t->kind == TA_I64 || t->kind == TA_U64) {
+        toBigIntValue(val);
+      }
       u32 llen = taLiveLen(t);
       if (!std::isfinite(dn) || dn < 0.0 || dn >= (double)llen)
         return;
@@ -10139,31 +10135,15 @@ struct JSRuntime {
       case TA_I16: ((int16_t*)t->data)[i] = (int16_t)toInt32(val); break;
       case TA_U16: ((uint16_t*)t->data)[i] = (uint16_t)toInt32(val); break;
       case TA_F16: ((uint16_t*)t->data)[i] = vmF64ToF16(toNumber(val)); break;
-      case TA_I64: {
-        if (!isBigInt(val))
-          throwTypeError("Cannot convert value to a BigInt");
-        ((int64_t*)t->data)[i] = bigFromVal(val).toI64();
-        break;
-      }
-      case TA_U64: {
-        if (!isBigInt(val))
-          throwTypeError("Cannot convert value to a BigInt");
-        ((uint64_t*)t->data)[i] = (uint64_t)bigFromVal(val).toI64();
-        break;
-      }
+      case TA_I64:
+      case TA_U64: ((int64_t*)t->data)[i] = bigFromVal(val).toI64(); break;
       default: ((int8_t*)t->data)[i] = (int8_t)toInt32(val); break;
       }
     } else if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
-      if (isSym(idxVal)) {
-        setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-        return;
-      }
-      if (isTag(idxVal, TAG_STR)) {
-        std::string_view sv = strView(asPtr<JSString>(idxVal));
-        double d = strToNum(sv);
-        int64_t ii = (int64_t)d;
-        if (sv == "length" || !(ii >= 0 && (double)ii == d && std::to_string(ii) == sv)) {
+      if (!isNum(idxVal)) {
+        idxVal = elemKey(idxVal, objVal, val);
+        if (!isNum(idxVal)) {
           setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
           return;
         }
@@ -10183,7 +10163,7 @@ struct JSRuntime {
         if (a->flags & ARR_I32)
           ic->sawI32 = true;
       }
-      double dn = toNumber(idxVal);
+      double dn = asNum(idxVal);
       int64_t i = (int64_t)dn;
       if (i < 0 || i > 4294967294LL || (double)i != dn) {
         setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
@@ -10458,12 +10438,13 @@ struct JSRuntime {
       throwTypeError("Cannot convert undefined or null to object");
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
+      idxVal = elemKey(idxVal, objVal);
       if (a->flags & (ARR_FROZEN | ARR_SEALED)) {
         if (strict)
           throwTypeError("Cannot delete property of frozen or sealed array");
         return JS_FALSE;
       }
-      double d = toNumber(idxVal);
+      double d = isNum(idxVal) ? asNum(idxVal) : -1.0;
       int64_t i = (int64_t)d;
       if (std::isfinite(d) && d >= 0.0 && d <= 4294967294.0 && (double)i == d) {
         if (a->flags & ARR_HAS_PROPS) {
@@ -13768,19 +13749,19 @@ static JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
     return th;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t len = t->len;
+  int64_t len = rt->taLiveLen(t);
+  const bool big = t->kind == TA_I64 || t->kind == TA_U64;
+  const int64_t bv = big ? bigFromVal(rt->toBigIntValue(n > 0 ? a[0] : JS_UNDEF)).toI64() : 0;
+  const double dv = big ? 0.0 : n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
   int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
   int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
-  if (t->kind == TA_I64 || t->kind == TA_U64) {
-    if (n == 0 || !isBigInt(a[0]))
-      rt->throwTypeError("Cannot convert value to a BigInt");
-    int64_t bv = bigFromVal(a[0]).toI64();
+  e = std::min<int64_t>(e, rt->taLiveLen(t));  // the conversions can change the buffer
+  if (big) {
     for (int64_t i = s; i < e; i++)
       ((int64_t*)t->data)[i] = bv;
     return th;
   }
-  double dv = n > 0 ? toNumber(a[0]) : std::nan("");
-  int32_t iv = n > 0 ? toInt32(a[0]) : 0;
+  const int32_t iv = vmToInt32(dv);
   switch (t->kind) {
   case TA_F64:
     for (int64_t i = s; i < e; i++)
@@ -23712,12 +23693,10 @@ static JSVal natBigIntWrapImpl(JSRuntime* rt, const JSVal* a, u32 n, bool isSign
   bd = std::isnan(bd) ? 0.0 : std::trunc(bd);
   if (bd < 0.0 || !std::isfinite(bd) || bd > 9007199254740991.0)
     rt->throwRangeError("Invalid bits");
-  if (n < 2 || !isBigInt(a[1]))
-    rt->throwTypeError("Cannot convert value to a BigInt");
   uint64_t bits = (uint64_t)bd;
+  VmBigInt x = bigFromVal(rt->toBigIntValue(n > 1 ? a[1] : JS_UNDEF));
   if (bits == 0)
     return JS_BIGINT_ZERO;
-  VmBigInt x = bigFromVal(a[1]);
   if (x.isZero() || ((!x.neg || isSigned) && bits > (uint64_t)x.d.size() * 32ULL))
     return rt->newBigInt(x);
   if (bits > 1048576ULL)
@@ -23760,6 +23739,21 @@ static JSVal natBigIntWrapImpl(JSRuntime* rt, const JSVal* a, u32 n, bool isSign
 template <bool Signed>
 static JSVal natBigIntWrapN(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return natBigIntWrapImpl(rt, a, n, Signed);
+}
+JSVal JSRuntime::toBigIntValue(JSVal v) {
+  if (isObjectLike(v))
+    v = toPrimitive(v, "number");
+  if (isBigInt(v))
+    return v;
+  if (v == JS_TRUE || v == JS_FALSE)
+    return newBigInt(VmBigInt::fromI64(v == JS_TRUE));
+  if (!isTag(v, TAG_STR))
+    throwTypeError((isSym(v) ? std::string("Cannot convert symbol") : "Cannot convert " + toString(v)) + " to a BigInt");
+  bool ok = false;
+  const VmBigInt b = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+  if (!ok)
+    throwSyntaxError("Cannot convert " + toString(v) + " to a BigInt");
+  return newBigInt(b);
 }
 static JSVal natBigIntCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->markHasBigInt();
@@ -24232,9 +24226,8 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
   if (op != AT_LOAD) {
     JSVal vArg = stored;
     if (isBig) {
-      if (!isBigInt(vArg))
-        rt->throwTypeError("Cannot convert value to a BigInt");
-      uv = (uint64_t)bigFromVal(vArg).toI64();
+      stored = rt->toBigIntValue(vArg);
+      uv = (uint64_t)bigFromVal(stored).toI64();
     } else {
       const double d = rt->toNumberVal(vArg);
       uv = (uint64_t)(int64_t)toInt32(fromNum(d));
@@ -24244,9 +24237,7 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
   if (op == AT_CMPXCHG) {
     JSVal rArg = n > 3 ? a[3] : JS_UNDEF;
     if (isBig) {
-      if (!isBigInt(rArg))
-        rt->throwTypeError("Cannot convert value to a BigInt");
-      urep = (uint64_t)bigFromVal(rArg).toI64();
+      urep = (uint64_t)bigFromVal(rt->toBigIntValue(rArg)).toI64();
     } else {
       urep = (uint64_t)(int64_t)toInt32(fromNum(rt->toNumberVal(rArg)));
     }
@@ -24295,9 +24286,7 @@ static JSVal natAtomicsIsLockFree(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 [[gnu::noinline, gnu::cold]] static bool atomicsMatchesExpected(JSRuntime* rt, JSTypedArray* t, size_t idx,
                                                                 JSVal expVal) {
   if (t->kind == TA_I64) {
-    if (!isBigInt(expVal))
-      rt->throwTypeError("Cannot convert value to a BigInt");
-    int64_t exp = bigFromVal(expVal).toI64();
+    int64_t exp = bigFromVal(rt->toBigIntValue(expVal)).toI64();
     int64_t cur = __atomic_load_n((int64_t*)t->data + idx, __ATOMIC_SEQ_CST);
     return cur == exp;
   }
@@ -24567,10 +24556,8 @@ static JSVal natDvSetFloat16(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 static JSVal natDvSetBig64(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (n < 2 || !isBigInt(a[1]))
-    rt->throwTypeError("Cannot convert value to a BigInt");
+  const uint64_t u = (uint64_t)bigFromVal(rt->toBigIntValue(n > 1 ? a[1] : JS_UNDEF)).toI64();
   uint8_t* p = dvBytePtr(rt, th, a, n, 8);
-  uint64_t u = (uint64_t)bigFromVal(a[1]).toI64();
   copyEndian(p, &u, 8, n > 2 && isTruthy(a[2]));
   return JS_UNDEF;
 }
@@ -67960,6 +67947,8 @@ struct JitLower {
                                    taMayMutateGids.count(hoistedGtaList[(u32)taSrc - jf->nlocals].gid) != 0 &&
                                    bailBufSlot != nullptr;
               Inst* g2 = binW(f, b2, Op::LtU, ii, zext64(f, b2, len));
+              if (!idxRawInt)
+                g2 = binW(f, b2, Op::And, g2, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), asF64(b2, vidx)));
               if (!provenTa && !useHoistTa)
                 g2 = binW(f, b2, Op::And, binC(f, b2, Op::Eq, ld(f, b2, p, IT_W, 4, false, TC_RO), k), g2);
               if (fastTaSlot && b2 == cur && !bbTaData[(u32)taSrc])
@@ -68125,6 +68114,9 @@ struct JitLower {
               bool valMayNonNum = isSet && vval.kind != VK_NUM && vval.kind != VK_INT &&
                                   !(vval.kind == VK_ANY && vval.val && vval.val->op == Op::Const && isNum((JSVal)vval.val->imm));
               Inst* inBnd = binW(f, b2, Op::LtU, ii, zext64(f, b2, len));
+              Inst* idxExact = idxRawInt ? nullptr : bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), asF64(b2, vidx));
+              if (idxExact)
+                inBnd = binW(f, b2, Op::And, inBnd, idxExact);
               if (useHoistArrNum && valMayNonNum)
                 inBnd = binW(f, b2, Op::And, inBnd, isNumIR(f, b2, asBoxed(b2, vval)));
               bool retDenseNumF64 = false;
@@ -68159,11 +68151,7 @@ struct JitLower {
               Inst* i32ValFlagOk = nullptr;
               Inst* hoistI32AppOk = nullptr;
               if (isSet && useDenseI32 && !useHoistArr && !useDenseCache) {
-                Inst* ok = kW(f, b2, 1);
-                if (!idxRawInt) {
-                  Inst* idxF = asF64(b2, vidx);
-                  ok = bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), idxF);
-                }
+                Inst* ok = idxExact ? idxExact : kW(f, b2, 1);
                 if (valProvenI32Set) {
                   denseI32Val = (vval.kind == VK_INT || vval.kind == VK_INT_UNDEF)
                                     ? vval.val
@@ -68191,17 +68179,8 @@ struct JitLower {
                 i32ValFlagOk = binW(f, b2, Op::And, ok, binC(f, b2, Op::Eq, binC(f, b2, Op::And, afl, i32Mask), ARR_I32));
                 inBnd = binW(f, b2, Op::And, inBnd, i32ValFlagOk);
               } else {
-                if ((isSet && useDenseI32 && !idxRawInt) || (!isSet && useHoistArrI32 && !idxRawInt)) {
-                  Inst* idxF = asF64(b2, vidx);
-                  inBnd = binW(f, b2, Op::And, inBnd, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), idxF));
-                }
                 if (isSet && (useHoistArrI32 || useDenseI32)) {
-                  Inst* okH = kW(f, b2, 1);
-                  if (useHoistArrI32 && !idxRawInt) {
-                    Inst* idxF = asF64(b2, vidx);
-                    okH = bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), idxF);
-                    inBnd = binW(f, b2, Op::And, inBnd, okH);
-                  }
+                  Inst* okH = idxExact ? idxExact : kW(f, b2, 1);
                   if (valProvenI32Set) {
                     denseI32Val = (vval.kind == VK_INT || vval.kind == VK_INT_UNDEF)
                                       ? vval.val
@@ -78110,6 +78089,20 @@ static const char* const kArrayFromScript = R"JS(
   T(() => { const u = U.from([1, 2, 300, 4]), s = u.subarray(1, 3); s[0] = 9; return [u instanceof U, s instanceof U, s.length, s.byteOffset, u[1], s[1], s.subarray(1).byteOffset].join(); }, 'true,true,2,1,9,44,2'); T(() => new Uint16Array([1, 2, 3]).subarray(-2).join() + (new Uint16Array(3).subarray(1) instanceof Uint16Array), '2,3true');
   T(() => Uint8Array.prototype.subarray.call([1, 2]), 'TypeError'); T(() => { if (typeof Buffer === 'undefined') return 'bctrue'; const b = Buffer.from('abcdef').subarray(1, 3); return b.toString() + Buffer.isBuffer(b); }, 'bctrue');
 )JS";
+// null, booleans, fractions and objects as the index, and what is stored in typed arrays
+static const char* const kElemKeyScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; for (let k = 0; k < 2; k++) { try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name; } if (r !== want) { bad += f + ' is ' + r + ', not ' + want + ';'; break; } } };
+  const get = (a, k) => a[k], put = (a, k, v) => { a[k] = v; return a[k]; }, del = (a, k) => delete a[k];
+  for (let i = 0; i < 900; i++) { get([1, 2, 3], i % 3); get(['a', {}, 1.5], i % 3); get(new Float64Array(3), i % 3); put([1, 2, 3], i % 3, i); put(new Float64Array(3), i % 3, i); put(new Uint8Array(3), i % 3, i); }
+  const odd = [null, true, false, undefined, 1.25, -0.5, NaN, -1, 4294967295, '01', '1.0', ''];
+  for (const mk of [() => [10, 20, 30], () => ['a', {}, 1.5], () => new Float64Array([1, 2, 3]), () => new Uint8Array([1, 2, 3])]) for (const k of odd) { const a = mk(); if (get(a, k) !== undefined) bad += a.constructor.name + '[' + k + '] is ' + get(a, k) + ';'; }
+  for (const k of odd) { const a = [1, 2, 3]; put(a, k, 7); if (a.join() !== '1,2,3' || a[k] !== 7 || a.length !== 3 || Object.keys(a)[3] !== String(k)) bad += 'a[' + k + '] = 7 gives ' + Object.keys(a) + ' ' + a + ';'; if (!del(a, k) || k in a || a.join() !== '1,2,3') bad += 'delete a[' + k + '];'; }
+  T(() => { const a = [1, 2, 3]; return [get(a, [1]), get(a, { toString: () => '2' }), get(a, '1'), get(a, 'length'), get(a, -0)].join(); }, '2,3,2,3,1'); T(() => { const a = [1, 2, 3]; delete a[[1]]; return 1 in a; }, 'false'); T(() => { const a = [1, 2, 3]; delete a[null]; delete a[true]; return a.join(); }, '1,2,3');
+  T(() => { const f = new Float64Array(3); put(f, 0, true); put(f, 1, '2.5'); put(f, 2, { valueOf: () => 7 }); return f.join(); }, '1,2.5,7'); T(() => put(new Float64Array(1), 0, null), '0');
+  T(() => { let n = 0; const u = new Uint8Array(1); u[5] = { valueOf() { n++; return 1; } }; return n; }, '1'); T(() => { new Uint8Array(1)[5] = Symbol(); }, 'TypeError'); T(() => { new Float64Array(1)[0] = 1n; }, 'TypeError'); T(() => { new BigInt64Array(1)[9] = 1; }, 'TypeError');
+  T(() => { const b = new BigInt64Array(3); b[0] = '12'; b[1] = true; b[2] = { valueOf: () => 5n }; return b.join(); }, '12,1,5'); T(() => new BigUint64Array(2).fill('3').join(), '3,3'); T(() => { new BigInt64Array(1)[0] = 'x'; }, 'SyntaxError'); T(() => String(BigInt.asIntN(8, '255')), '-1'); T(() => new Float64Array(1).fill({ valueOf: () => 4 })[0], '4');
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82285,7 +82278,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
