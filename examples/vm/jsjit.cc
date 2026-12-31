@@ -1012,8 +1012,10 @@ struct EvalBinding {
   bool inLocal = false;
   bool isLexical = false;
   u32 idx = 0;
+  u32 withs = 0;  // objects of `with` that come before it
 };
 struct EvalSite {
+  std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
   bool isStrict = false;
   bool isGlobal = false;
   std::vector<EvalBinding> bindings;
@@ -39102,6 +39104,9 @@ struct Compiler {
       size_t scopeDepth = 0;
     };
     std::vector<WithBinding> withSlots;
+    const EvalSite* evalSite = nullptr;  // of an eval in `with`
+    std::vector<u32> withTemps;          // locals of emitWithBase() and emitStoreWith(), used as a stack
+    size_t withTempsUsed = 0;
     struct LiveImportRef {
       std::string modVar;
       u32 propId = 0;
@@ -39125,7 +39130,7 @@ struct Compiler {
 
   bool hasAnyWith() const {
     for (const FnCtx* cur = fc; cur; cur = cur->parent)
-      if (!cur->withSlots.empty())
+      if (!cur->withSlots.empty() || cur->evalSite)
         return true;
     return false;
   }
@@ -39488,11 +39493,19 @@ struct Compiler {
   enum class VarKind { Local,
                        Cell,
                        Upval,
-                       Global };
+                       Global,
+                       With };  // property of an object of `with`, or what the name is without them
+  struct WithRef;
   struct VarRef {
     VarKind kind;
-    u32 idx;
-    u32 tdzName = 0;  // property id + 1 if it may be read before its declaration
+    u32 idx;            // With: property id
+    u32 tdzName = 0;    // property id + 1 if it may be read before its declaration
+    std::shared_ptr<const WithRef> with = nullptr;
+  };
+  struct WithRef {
+    std::vector<VarRef> objs;  // innermost first
+    std::vector<std::string> names;
+    VarRef inner;
   };
   u32 tdzNameOf(const std::string& name, bool mayTdz) { return mayTdz && !name.empty() && name[0] != '<' ? rt.internProp(name) + 1 : 0; }
 
@@ -39508,10 +39521,22 @@ struct Compiler {
     return -1;
   }
 
-  std::vector<VarRef> collectWithChain(const std::string& identName) {
-    std::vector<VarRef> out;
+  // The objects of `with` that a name is looked up in before its own binding
+  WithRef collectWithChain(const std::string& identName) {
+    WithRef out;
     if (!hasAnyWith())
       return out;
+    auto add = [&](FnCtx* cur, const std::string& name, u32 slot) {
+      if (cur == fc && slot != UINT32_MAX) {
+        out.objs.push_back(VarRef{VarKind::Cell, slot});
+      } else {
+        int uv = resolveUpvalIn(fc, name);
+        if (uv < 0)
+          return;
+        out.objs.push_back(VarRef{VarKind::Upval, (u32)uv});
+      }
+      out.names.push_back(name);
+    };
     for (FnCtx* cur = fc; cur; cur = cur->parent) {
       int matchScope = -1;
       for (int i = (int)cur->scopes.size() - 1; i >= 0; i--) {
@@ -39524,18 +39549,110 @@ struct Compiler {
         const auto& wb = cur->withSlots[(size_t)wi];
         if (matchScope >= (int)wb.scopeDepth)
           break;
-        if (cur == fc) {
-          out.push_back(VarRef{VarKind::Cell, wb.slot});
-        } else {
-          int uv = resolveUpvalIn(fc, wb.name);
-          if (uv >= 0)
-            out.push_back(VarRef{VarKind::Upval, (u32)uv});
-        }
+        add(cur, wb.name, wb.slot);
       }
       if (matchScope >= 0)
         break;
+      if (cur->evalSite) {
+        size_t n = cur->evalSite->withs.size();
+        for (const EvalBinding& b : cur->evalSite->bindings)
+          if (b.name == identName)
+            n = b.withs;
+        for (size_t i = 0; i < n; i++)
+          add(cur, cur->evalSite->withs[i], UINT32_MAX);
+        break;
+      }
     }
     return out;
+  }
+  // What a name of the program refers to
+  VarRef resolveRef(const std::string& name) {
+    if (WithRef w = collectWithChain(name); !w.objs.empty()) {
+      w.inner = resolveVar(name);
+      return VarRef{VarKind::With, rt.internProp(name), 0, std::make_shared<const WithRef>(std::move(w))};
+    }
+    return resolveVar(name);
+  }
+  u32 takeWithTemp() {
+    if (fc->withTempsUsed == fc->withTemps.size())
+      fc->withTemps.push_back(allocLocal());
+    return fc->withTemps[fc->withTempsUsed++];
+  }
+  // Emits hit(object) for the first object that has the name, else miss()
+  template <typename Hit, typename Miss>
+  void emitWithLookup(const VarRef& r, Hit hit, Miss miss) {
+    std::vector<u32> done;
+    for (const VarRef& obj : r.with->objs) {
+      emitLoadVar(obj);
+      emit(BcOp::WithHas, r.idx);
+      const u32 jMiss = emit(BcOp::JmpFalse);
+      hit(obj);
+      done.push_back(emit(BcOp::Jmp));
+      patch(jMiss, curPc());
+    }
+    miss();
+    for (u32 j : done)
+      patch(j, curPc());
+  }
+  // The object of an assignment is found before its value: puts it, or undefined, in a local
+  u32 emitWithBase(const VarRef& r) {
+    if (r.kind != VarKind::With)
+      return UINT32_MAX;
+    emitWithLookup(r, [&](const VarRef& obj) { emitLoadVar(obj); }, [&] { emitVal(JS_UNDEF); });
+    const u32 base = takeWithTemp();
+    emit(BcOp::StoreLocal, base);
+    emit(BcOp::Pop);
+    return base;
+  }
+  void emitLoadRef(const VarRef& r, u32 base) {
+    if (base == UINT32_MAX)
+      return emitLoadVar(r);
+    emit(BcOp::LoadLocal, base);
+    const u32 jMiss = emit(BcOp::JmpFalse);
+    emit(BcOp::LoadLocal, base);
+    emit(BcOp::GetProp, addPropIC(r.idx));
+    const u32 jEnd = emit(BcOp::Jmp);
+    patch(jMiss, curPc());
+    emitLoadVar(r.with->inner);
+    patch(jEnd, curPc());
+  }
+  // Assigns the value on the stack, which stays there, and gives the local of the base back
+  void emitAssignRef(const VarRef& r, u32 base) {
+    if (base == UINT32_MAX)
+      return emitAssignVar(r);
+    const u32 val = takeWithTemp();
+    emit(BcOp::StoreLocal, val);
+    emit(BcOp::Pop);
+    emit(BcOp::LoadLocal, base);
+    const u32 jMiss = emit(BcOp::JmpFalse);
+    emit(BcOp::LoadLocal, base);
+    emit(BcOp::LoadLocal, val);
+    emit(BcOp::SetProp, addPropIC(r.idx));
+    const u32 jEnd = emit(BcOp::Jmp);
+    patch(jMiss, curPc());
+    emit(BcOp::LoadLocal, val);
+    emitAssignVar(r.with->inner);
+    patch(jEnd, curPc());
+    fc->withTempsUsed -= 2;
+  }
+  // Function to call and the `this` for it
+  void emitLoadCallee(const VarRef& r) {
+    if (r.kind == VarKind::With) {
+      emitWithLookup(
+          r,
+          [&](const VarRef& obj) {
+            emitLoadVar(obj);
+            emit(BcOp::Dup);
+            emit(BcOp::GetProp, addPropIC(r.idx));
+          },
+          [&] {
+            emitVal(JS_UNDEF);
+            emitLoadVar(r.with->inner);
+          });
+    } else {
+      emitVal(JS_UNDEF);
+      emitLoadVar(r);
+    }
   }
 
   int resolveUpvalIn(FnCtx* ctx, const std::string& name) {
@@ -39583,8 +39700,16 @@ struct Compiler {
     return {VarKind::Global, rt.internGlobal(name)};
   }
 
-  void emitLoadVar(const VarRef& r) {
-    if (r.kind == VarKind::Local) {
+  void emitLoadVar(const VarRef& r, bool forTypeof = false) {
+    if (r.kind == VarKind::With) {
+      emitWithLookup(
+          r,
+          [&](const VarRef& obj) {
+            emitLoadVar(obj);
+            emit(BcOp::GetProp, addPropIC(r.idx));
+          },
+          [&] { emitLoadVar(r.with->inner, forTypeof); });
+    } else if (r.kind == VarKind::Local) {
       emit(BcOp::LoadLocal, r.idx);
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
         emit(BcOp::CheckTdz, r.tdzName);
@@ -39596,6 +39721,8 @@ struct Compiler {
       emit(BcOp::LoadUpval, r.idx);
       if (r.idx < fc->upvalMayTdz.size() && fc->upvalMayTdz[r.idx])
         emit(BcOp::CheckTdz, r.tdzName);
+    } else if (forTypeof) {
+      emit(BcOp::LoadGlobal, r.idx, 1u);
     } else {
       emit(BcOp::LoadGlobal, r.idx);
     }
@@ -39628,6 +39755,24 @@ struct Compiler {
     }
   }
   void emitAssignVar(const VarRef& r) {
+    if (r.kind == VarKind::With) {
+      const u32 val = takeWithTemp();
+      emit(BcOp::StoreLocal, val);
+      emit(BcOp::Pop);
+      emitWithLookup(
+          r,
+          [&](const VarRef& obj) {
+            emitLoadVar(obj);
+            emit(BcOp::LoadLocal, val);
+            emit(BcOp::SetProp, addPropIC(r.idx));
+          },
+          [&] {
+            emit(BcOp::LoadLocal, val);
+            emitAssignVar(r.with->inner);
+          });
+      fc->withTempsUsed--;
+      return;
+    }
     if (r.kind == VarKind::Local || r.kind == VarKind::Cell) {
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx]) {
         emit(r.kind == VarKind::Cell ? BcOp::LoadCell : BcOp::LoadLocal, r.idx);
@@ -40231,7 +40376,8 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] JSProto* compileEval(const Ast* prog, const std::vector<std::string>& envNames, bool parentStrict, bool parentGlobal,
                                                     const std::unordered_set<std::string>& localEnvNames = {},
                                                     const std::unordered_set<std::string>& lexEnvNames = {},
-                                                    const std::unordered_map<std::string, u32>* privEnv = nullptr) {
+                                                    const EvalSite* site = nullptr) {
+    const auto* privEnv = site ? &site->privPids : nullptr;
     JSProto* evalP = newProto("__eval__");
     evalP->isStrict = parentStrict || hasUseStrictDirective(prog);
     if (!evalP->isStrict && !lexEnvNames.empty()) {
@@ -40252,6 +40398,8 @@ struct Compiler {
     root.isEval = !root.isGlobal;
     root.evalParentGlobal = parentGlobal;
     root.evalLocalUpvals = localEnvNames;
+    if (site && !site->withs.empty())
+      root.evalSite = site;
     root.boxAllLocals = hasDirectEval(prog);
     if (!root.isGlobal) {
       root.scopes.emplace_back();
@@ -41606,12 +41754,25 @@ struct Compiler {
     emitDisposeSlot(dispSlot, isAsyncUsing);
   }
 
+  // var a = 1 in `with` assigns to the property a, if there is one
+  bool emitVarInWith(const std::string& name) {
+    if (!hasAnyWith())
+      return false;
+    const VarRef r = resolveRef(name);
+    if (r.kind != VarKind::With)
+      return false;
+    emitAssignVar(r);
+    emit(BcOp::Pop);
+    return true;
+  }
   void emitBindName(const std::string& name, bool isDecl, int declOp) {
     if (!isDecl) {
-      emitAssignVar(resolveVar(name));
+      emitAssignVar(resolveRef(name));
       emit(BcOp::Pop);
       return;
     }
+    if (declOp == T_VAR && emitVarInWith(name))
+      return;
     bool isConst = (declOp == T_CONST || declOp == T_USING || declOp == T_AWAIT_USING);
     bool isVar = (declOp == T_VAR);
     if (isVar && fc->isGlobal && findLocalIn(fc, name) >= 0) {  // `catch (e) { var e = 1; }`
@@ -41896,6 +42057,16 @@ struct Compiler {
         emit(BcOp::CallMethod, addCallIC(), 1);
         emitBindName(vi.name, true, T_CONST);
         continue;
+      }
+      if (s->op == T_VAR && vi.init && hasAnyWith()) {
+        const VarRef r = resolveRef(vi.name);
+        if (r.kind == VarKind::With) {
+          const u32 base = emitWithBase(r);
+          compileExpr(vi.init);
+          emitAssignRef(r, base);
+          emit(BcOp::Pop);
+          continue;
+        }
       }
       if (!atGlobalScope() && !(s->op == T_VAR && (fc->isGlobal || (fc->isEval && !fc->proto->isStrict))) && vi.init && shouldBox(vi.name)) {
         bool isVar = (s->op == T_VAR);
@@ -42283,7 +42454,7 @@ struct Compiler {
       fc->loops.pop_back();
 
       // Detect counted for-loop for hoisted-bounds unboxed TypedArray JIT!
-      if (s->b && s->c && jf != ~0u && s->b->kind == AstKind::Binary &&
+      if (!hasAnyWith() && s->b && s->c && jf != ~0u && s->b->kind == AstKind::Binary &&
           (s->b->op == '<' || s->b->op == T_LE) && s->b->a->kind == AstKind::Ident) {
         VarRef iv = resolveVar(s->b->a->str);
         if (iv.kind == VarKind::Local) {
@@ -42383,7 +42554,7 @@ struct Compiler {
           } else if (s->op != 0 && fc->isGlobal) {
             vref = {VarKind::Global, rt.internGlobal(s->str)};
           } else
-            vref = resolveVar(s->str);
+            vref = resolveRef(s->str);
         }
         u32 hdr = curPc();
         emit(BcOp::LoadLocal, iterS);
@@ -42431,7 +42602,7 @@ struct Compiler {
         } else {
           if (s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
             emit(BcOp::AllocUpval, vref.idx);
-          if (s->op != 0)
+          if (s->op != 0 && vref.kind != VarKind::With)
             emitStoreVar(vref);
           else
             emitAssignVar(vref);
@@ -42489,7 +42660,7 @@ struct Compiler {
         } else if (s->op != 0 && fc->isGlobal) {
           vref = {VarKind::Global, rt.internGlobal(s->str)};
         } else
-          vref = resolveVar(s->str);
+          vref = resolveRef(s->str);
       }
       u32 hdr = curPc();
       u32 jf = ~0u, jIterDone = ~0u;
@@ -42579,7 +42750,7 @@ struct Compiler {
       } else {
         if (s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
           emit(BcOp::AllocUpval, vref.idx);
-        if (s->op != 0)
+        if (s->op != 0 && vref.kind != VarKind::With)
           emitStoreVar(vref);
         else
           emitAssignVar(vref);
@@ -43120,6 +43291,27 @@ struct Compiler {
         }
         return;
       }
+      if (e->a->kind == AstKind::Ident && hasAnyWith() && !findLiveImport(e->a->str)) {
+        emitLoadCallee(resolveRef(e->a->str));
+        if (e->flag) {
+          emit(BcOp::Dup);
+          u32 jOk = emit(BcOp::JmpNotNullish);
+          emit(BcOp::Pop);
+          emit(BcOp::Pop);
+          shortJmps.push_back(emit(BcOp::Jmp));
+          patch(jOk, curPc());
+        }
+        if (sp) {
+          emit(BcOp::Swap);
+          compileSpreadArray(e->list);
+          emit(BcOp::CallSpread, 1, addCallIC(e));
+        } else {
+          for (const Ast* a : e->list)
+            compileExpr(a);
+          emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
+        }
+        return;
+      }
       if (hasOptInChain(e->a))
         compileOptNode(e->a, shortJmps);
       else
@@ -43298,23 +43490,11 @@ struct Compiler {
       emit(BcOp::DynImport, fc->proto->referrer);
       return;
     case AstKind::Ident:
-      if (auto wchain = collectWithChain(e->str); !wchain.empty()) {
-        u32 pid = rt.internProp(e->str);
-        std::vector<u32> doneJmps;
-        for (const VarRef& wref : wchain) {
-          emitLoadVar(wref);
-          emit(BcOp::WithHas, pid);
-          u32 jMiss = emit(BcOp::JmpFalse);
-          emitLoadVar(wref);
-          emit(BcOp::GetProp, addPropIC(pid));
-          doneJmps.push_back(emit(BcOp::Jmp));
-          patch(jMiss, curPc());
+      if (hasAnyWith()) {
+        if (const VarRef r = resolveRef(e->str); r.kind == VarKind::With) {
+          emitLoadVar(r);
+          return;
         }
-        emitLoadVar(resolveVar(e->str));
-        u32 endP = curPc();
-        for (u32 j : doneJmps)
-          patch(j, endP);
-        return;
       }
       if (const FnCtx::LiveImportRef* li = findLiveImport(e->str)) {
         emitLoadLiveImport(*li);
@@ -43374,6 +43554,9 @@ struct Compiler {
         emit(BcOp::Dup);
         compileExpr(e->a->b);
         emit(BcOp::GetElem, addElemIC());
+      } else if (e->a->kind == AstKind::Ident && hasAnyWith() && !findLiveImport(e->a->str)) {
+        emitLoadCallee(resolveRef(e->a->str));
+        isMethod = true;
       } else {
         compileExpr(e->a);
       }
@@ -43520,33 +43703,23 @@ struct Compiler {
         } else if (e->a->kind == AstKind::Ident) {
           if (fc->proto->isStrict)
             rt.throwSyntaxError("Delete of an unqualified identifier in strict mode");
-          if (auto wchain = collectWithChain(e->a->str); !wchain.empty()) {
-            u32 pid = rt.internProp(e->a->str);
-            std::vector<u32> doneJmps;
-            for (const VarRef& wref : wchain) {
-              emitLoadVar(wref);
-              emit(BcOp::WithHas, pid);
-              u32 jMiss = emit(BcOp::JmpFalse);
-              emitLoadVar(wref);
-              emit(BcOp::DelProp, pid, 0u);
-              doneJmps.push_back(emit(BcOp::Jmp));
-              patch(jMiss, curPc());
-            }
-            VarRef r = resolveVar(e->a->str);
-            if (r.kind == VarKind::Global)
-              emit(BcOp::DelGlobal, r.idx);
+          const VarRef r = resolveRef(e->a->str);
+          auto delPlain = [&](const VarRef& v) {
+            if (v.kind == VarKind::Global)
+              emit(BcOp::DelGlobal, v.idx);
             else
               emitVal(JS_FALSE);
-            u32 endP = curPc();
-            for (u32 j : doneJmps)
-              patch(j, endP);
-          } else {
-            VarRef r = resolveVar(e->a->str);
-            if (r.kind == VarKind::Global)
-              emit(BcOp::DelGlobal, r.idx);
-            else
-              emitVal(JS_FALSE);
-          }
+          };
+          if (r.kind == VarKind::With)
+            emitWithLookup(
+                r,
+                [&](const VarRef& obj) {
+                  emitLoadVar(obj);
+                  emit(BcOp::DelProp, r.idx, 0u);
+                },
+                [&] { delPlain(r.with->inner); });
+          else
+            delPlain(r);
         } else {
           compileExpr(e->a);
           emit(BcOp::Pop);
@@ -43556,35 +43729,12 @@ struct Compiler {
       }
       if (e->op == T_TYPEOF && e->a->kind == AstKind::Ident) {
         // typeof undeclared global safely returns "undefined"
-        if (auto wchain = collectWithChain(e->a->str); !wchain.empty()) {
-          u32 pid = rt.internProp(e->a->str);
-          std::vector<u32> doneJmps;
-          for (const VarRef& wref : wchain) {
-            emitLoadVar(wref);
-            emit(BcOp::WithHas, pid);
-            u32 jMiss = emit(BcOp::JmpFalse);
-            emitLoadVar(wref);
-            emit(BcOp::GetProp, addPropIC(pid));
-            doneJmps.push_back(emit(BcOp::Jmp));
-            patch(jMiss, curPc());
-          }
-          VarRef r = resolveVar(e->a->str);
-          if (r.kind == VarKind::Global)
-            emit(BcOp::LoadGlobal, r.idx, 1u);
-          else
-            emitLoadVar(r);
-          u32 endP = curPc();
-          for (u32 j : doneJmps)
-            patch(j, endP);
-        } else if (const FnCtx::LiveImportRef* li = findLiveImport(e->a->str))
+        if (const VarRef r = resolveRef(e->a->str); r.kind == VarKind::With)
+          emitLoadVar(r, true);
+        else if (const FnCtx::LiveImportRef* li = findLiveImport(e->a->str))
           emitLoadLiveImport(*li);
-        else {
-          VarRef r = resolveVar(e->a->str);
-          if (r.kind == VarKind::Global)
-            emit(BcOp::LoadGlobal, r.idx, 1u);
-          else
-            emitLoadVar(r);
-        }
+        else
+          emitLoadVar(r, true);
         emit(BcOp::UnOp, U_TYPEOF);
         return;
       }
@@ -43609,59 +43759,15 @@ struct Compiler {
       if (e->a->kind == AstKind::Ident) {
         if (fc->proto->isStrict && isStrictBadIdent(e->a->str))
           rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
-        if (auto wchain = collectWithChain(e->a->str); !wchain.empty()) {
-          u32 pid = rt.internProp(e->a->str);
-          std::vector<u32> doneJmps;
-          for (const VarRef& wref : wchain) {
-            emitLoadVar(wref);
-            emit(BcOp::WithHas, pid);
-            u32 jMiss = emit(BcOp::JmpFalse);
-            emitLoadVar(wref);
-            if (pre) {
-              emit(BcOp::Dup);
-              emit(BcOp::GetProp, addPropIC(pid));
-              emit(BcOp::UnOp, U_TONUMERIC);
-              emitNum(1.0);
-              emit(BcOp::BinOp, sub, 1);
-              emit(BcOp::SetProp, addPropIC(pid));
-            } else {
-              u32 told = allocLocal();
-              emit(BcOp::Dup);
-              emit(BcOp::GetProp, addPropIC(pid));
-              emit(BcOp::UnOp, U_TONUMERIC);
-              emit(BcOp::StoreLocal, told);
-              emitNum(1.0);
-              emit(BcOp::BinOp, sub, 1);
-              emit(BcOp::SetProp, addPropIC(pid));
-              emit(BcOp::Pop);
-              emit(BcOp::LoadLocal, told);
-            }
-            doneJmps.push_back(emit(BcOp::Jmp));
-            patch(jMiss, curPc());
-          }
-          VarRef r = resolveVar(e->a->str);
-          emitLoadVar(r);
-          emit(BcOp::UnOp, U_TONUMERIC);
-          if (!pre)
-            emit(BcOp::Dup);
-          emitNum(1.0);
-          emit(BcOp::BinOp, sub, 1);
-          emitAssignVar(r);
-          if (!pre)
-            emit(BcOp::Pop);
-          u32 endP = curPc();
-          for (u32 j : doneJmps)
-            patch(j, endP);
-          return;
-        }
-        VarRef r = resolveVar(e->a->str);
-        emitLoadVar(r);
+        const VarRef r = resolveRef(e->a->str);
+        const u32 base = emitWithBase(r);
+        emitLoadRef(r, base);
         emit(BcOp::UnOp, U_TONUMERIC);
         if (!pre)
           emit(BcOp::Dup);
         emitNum(1.0);
         emit(BcOp::BinOp, sub, 1);
-        emitAssignVar(r);
+        emitAssignRef(r, base);
         if (!pre)
           emit(BcOp::Pop);
       } else if (e->a->kind == AstKind::Member) {
@@ -43786,13 +43892,14 @@ struct Compiler {
         BcOp jmpOp = (e->op == T_OROREQ) ? BcOp::JmpTrue : (e->op == T_ANDANDEQ) ? BcOp::JmpFalse
                                                                                  : BcOp::JmpNotNullish;
         if (e->a->kind == AstKind::Ident) {
-          VarRef r = resolveVar(e->a->str);
-          emitLoadVar(r);
+          const VarRef r = resolveRef(e->a->str);
+          const u32 base = emitWithBase(r);
+          emitLoadRef(r, base);
           emit(BcOp::Dup);
           u32 jSkip = emit(jmpOp);
           emit(BcOp::Pop);
           compileExpr(e->b);
-          emitAssignVar(r);
+          emitAssignRef(r, base);
           patch(jSkip, curPc());
         } else if (e->a->kind == AstKind::Member) {
           bool isPriv = e->a->flag2;
@@ -43845,44 +43952,14 @@ struct Compiler {
       if (e->a->kind == AstKind::Ident) {
         if (fc->proto->isStrict && isStrictBadIdent(e->a->str))
           rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
-        if (auto wchain = collectWithChain(e->a->str); !wchain.empty()) {
-          u32 pid = rt.internProp(e->a->str);
-          std::vector<u32> doneJmps;
-          for (const VarRef& wref : wchain) {
-            emitLoadVar(wref);
-            emit(BcOp::WithHas, pid);
-            u32 jMiss = emit(BcOp::JmpFalse);
-            emitLoadVar(wref);
-            if (comp) {
-              emit(BcOp::Dup);
-              emit(BcOp::GetProp, addPropIC(pid));
-            }
-            compileExpr(e->b);
-            if (comp)
-              emit(BcOp::BinOp, sub);
-            emit(BcOp::SetProp, addPropIC(pid));
-            doneJmps.push_back(emit(BcOp::Jmp));
-            patch(jMiss, curPc());
-          }
-          VarRef r = resolveVar(e->a->str);
-          if (comp)
-            emitLoadVar(r);
-          compileExpr(e->b);
-          if (comp)
-            emit(BcOp::BinOp, sub);
-          emitAssignVar(r);
-          u32 endP = curPc();
-          for (u32 j : doneJmps)
-            patch(j, endP);
-          return;
-        }
-        VarRef r = resolveVar(e->a->str);
+        const VarRef r = resolveRef(e->a->str);
+        const u32 base = emitWithBase(r);
         if (comp)
-          emitLoadVar(r);
+          emitLoadRef(r, base);
         compileExpr(e->b);
         if (comp)
           emit(BcOp::BinOp, sub);
-        emitAssignVar(r);
+        emitAssignRef(r, base);
       } else if (e->a->kind == AstKind::Member) {
         bool isPriv = e->a->flag2;
         u32 pidOrIc = isPriv ? resolvePriv(e->a->str) : addPropIC(rt.internProp(e->a->str));
@@ -44139,7 +44216,7 @@ struct Compiler {
         return;
       }
       // Direct eval(...) call (ES §13.3.6.1): capture enclosing lexical/local scope & strictness!
-      if (!sp && e->a->kind == AstKind::Ident && e->a->str == "eval" && !hasAnyWith()) {
+      if (!sp && e->a->kind == AstKind::Ident && e->a->str == "eval") {
         EvalSite site;
         site.isStrict = fc->proto->isStrict;
         site.isGlobal = fc->isGlobal;
@@ -44178,9 +44255,21 @@ struct Compiler {
             if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second)
               site.bindings.push_back(EvalBinding{kv.first, false, false, kv.second});
         }
+        if (hasAnyWith()) {
+          const WithRef all = collectWithChain("");
+          for (size_t i = 0; i < all.objs.size(); i++) {
+            site.bindings.erase(std::remove_if(site.bindings.begin(), site.bindings.end(), [&](const EvalBinding& b) { return b.name == all.names[i]; }),
+                                site.bindings.end());
+            site.bindings.push_back(EvalBinding{all.names[i], all.objs[i].kind == VarKind::Cell, false, all.objs[i].idx});
+          }
+          site.withs = all.names;
+          for (EvalBinding& b : site.bindings)
+            if (b.name[0] != '\x01')
+              b.withs = (u32)collectWithChain(b.name).objs.size();
+        }
         u32 siteIdx = (u32)fc->proto->evalSites.size();
         fc->proto->evalSites.push_back(std::move(site));
-        emitLoadVar(resolveVar("eval"));
+        emitLoadVar(resolveRef("eval"));
         if (e->list.empty()) {
           emitVal(JS_UNDEF);
         } else {
@@ -44194,30 +44283,18 @@ struct Compiler {
         return;
       }
       // Inside with(obj), calling an identifier `f(args)` passes `obj` as `this` if `f` is on `obj`
-      if (!sp && e->a->kind == AstKind::Ident) {
-        if (auto wchain = collectWithChain(e->a->str); !wchain.empty()) {
-          u32 pid = rt.internProp(e->a->str);
-          std::vector<u32> doneJmps;
-          for (const VarRef& wref : wchain) {
-            emitLoadVar(wref);
-            emit(BcOp::WithHas, pid);
-            u32 jMiss = emit(BcOp::JmpFalse);
-            emitLoadVar(wref);
-            emit(BcOp::Dup);
-            emit(BcOp::GetProp, addPropIC(pid));
+      if (e->a->kind == AstKind::Ident && hasAnyWith()) {
+        if (const VarRef r = resolveRef(e->a->str); r.kind == VarKind::With) {
+          emitLoadCallee(r);
+          if (sp) {
+            emit(BcOp::Swap);
+            compileSpreadArray(e->list);
+            emit(BcOp::CallSpread, 1, addCallIC(e));
+          } else {
             for (const Ast* a : e->list)
               compileExpr(a);
             emit(BcOp::CallMethod, addCallIC(e), (u32)e->list.size());
-            doneJmps.push_back(emit(BcOp::Jmp));
-            patch(jMiss, curPc());
           }
-          emitLoadVar(resolveVar(e->a->str));
-          for (const Ast* a : e->list)
-            compileExpr(a);
-          emit(BcOp::CallVal, addCallIC(e), (u32)e->list.size());
-          u32 endP = curPc();
-          for (u32 j : doneJmps)
-            patch(j, endP);
           return;
         }
       }
@@ -45998,7 +46075,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   double t1 = rt->stats ? vmNowMs() : 0.0;
   Compiler comp(*rt);
   JSProto* ep = comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
-                                 site.privPids.empty() ? nullptr : &site.privPids);
+                                 &site);
   rt->compileReferrer = prevRef;
   if (rt->stats) {
     double t2 = vmNowMs();
@@ -78490,6 +78567,22 @@ static const char* const kWholeIndexScript = R"JS(
   for (const k in F) for (const hot of [0, 400]) { for (let i = 0; i < hot; i++) F[k](i % 9, 4); for (const i of [0, 5, 7, -3, -0, 2.5, NaN, Infinity, 1e17, 2 ** 53]) for (const m of [4, 1, 3, 0, 1.5, -2, NaN, 1e300]) if (F[k](i, m) !== W[k](i, m)) bad += k + '(' + i + ',' + m + ') is ' + F[k](i, m) + ';'; }
   if (A.length !== 8 || Object.keys(A).length !== 8) bad += 'keys;';
 )JS";
+// names in the statement with
+static const char* const kWithScript = R"JS(
+  var bad = '';
+  const T = (o, s, w) => { let r; try { r = JSON.stringify([Function('o', 'x', s)(o, 7), o]); } catch (e) { r = e.name; } if (r !== w) bad += s + ' gives ' + r + ', not ' + w + ';'; };
+  T({ a: 0, c: null, d: 1 }, 'with (o) { a ||= 5; c ??= 6; d &&= 7; x ??= 1 } return x', '[7,{"a":5,"c":6,"d":7}]');
+  T({ a: 0, c: 0, d: 0, e: 0 }, 'with (o) { [a, c] = [1, 2]; ({ d } = { d: 3 }); ({ e = 4 } = {}) }', '[null,{"a":1,"c":2,"d":3,"e":4}]');
+  T({ a: 0, c: 0 }, 'with (o) { for (a in { q: 1 }); for (c of [5]); }', '[null,{"a":"q","c":5}]');
+  T({ a: 0, c: 0 }, 'with (o) { var a = 3; for (var c of [4]); var [x] = [9] } return [a, x]', '[[null,9],{"a":3,"c":4}]');
+  T({ a: 1, b: { a: 3 }, c: 2 }, 'with (o) with (b) { a += c; a++; return [a--, typeof a, delete a, a, typeof zz] }', '[[6,"number",true,1,"undefined"],{"a":1,"b":{},"c":2}]');
+  T({ f(s, v) { return v + this.k; }, k: 5 }, 'with (o) { return [f`a${1}`, f(...[0, 2]), f(0, 3), f?.(0, 4)] }', '[[6,7,8,9],{"k":5}]');
+  T({ a: 9 }, 'with (o) { let c = 2; return [eval("a + c + x"), eval("a = 1; (() => eval(\\"a + x\\"))()"), eval("var x = 3; x"), x] }', '[[18,8,3,3],{"a":1}]');
+  T({ a: 9, x: 1 }, 'with (o) { let a = 2; with ({ q: 5 }) { q = a = 4; return eval("[a, x, typeof q]") } }', '[[4,1,"number"],{"a":9,"x":1}]');
+  T({ i: 0, n: 3 }, 'var s = 0; with (o) { for (i = 0; i < n; i++) s += i } return s', '[3,{"i":3,"n":3}]');
+  T({ a: 9 }, 'with (o) return [1, 2].map(n => () => (a += n) + x).map(f => f())', '[[17,19],{"a":12}]');
+  { let s = '0', q = ''; for (let i = 0; i < 40; i++) { s = 'f(' + s + ')'; q += 'a = '; } T({ a: 0, f: n => n + 1 }, 'with (o) { ' + q + '7; return ' + s + ' }', '[40,{"a":7}]'); }
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82684,6 +82777,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runHiddenPropRegressions(verifyIr) ||
+        !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
