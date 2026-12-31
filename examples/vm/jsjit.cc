@@ -6187,8 +6187,10 @@ struct JSRuntime {
       globalNonConfig.push_back(0);
       globalNonEnum.push_back(0);
       globalLexical.push_back(0);
-      if (lazyGlobalsReady)
+      if (lazyGlobalsReady) {
         initLazyGlobal(s, it->second);
+        globalNonEnum[it->second] = globals[it->second] != JS_TDZ;
+      }
     }
     return it->second;
   }
@@ -19376,7 +19378,15 @@ static inline bool isDefaultReProtoFn(JSRuntime* rt, u32 pid, JSVal (*expected)(
   c.epoch = rt->protoEpoch;
   return c.isDefault;
 }
-static JSVal toStrVal(JSRuntime* rt, JSVal v) { return isTag(v, TAG_STR) ? v : fromPtr(TAG_STR, rt->newString(rt->toString(v))); }
+static JSVal toStrVal(JSRuntime* rt, JSVal v) {
+  if (isTag(v, TAG_STR))
+    return v;
+  if (isObjectLike(v))
+    v = rt->toPrimitive(v, "string");
+  if (isSym(v))
+    rt->throwTypeError("Cannot convert a Symbol value to a string");
+  return isTag(v, TAG_STR) ? v : fromPtr(TAG_STR, rt->newString(rt->toString(v)));
+}
 static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y);
 static double toLengthNum(JSRuntime* rt, JSVal v) {
   const double d = rt->toNumberVal(v);
@@ -30311,6 +30321,29 @@ struct BuiltinAccSpec {
   }
 }
 
+// What an object of ECMA-262 has is not enumerable; `fixed`: its numbers and symbols are constants, too
+[[gnu::noinline, gnu::cold]] static void hideBuiltinPropsH(JSRuntime* rt, JSObject* o, bool fixed = false) {
+  if (!o)
+    return;
+  o->flags |= OBJ_HAS_META;
+  ObjSlabPool::markSlow(o);
+  auto& meta = rt->propMeta[o];
+  for (u32 pid : rt->objOwnKeys(o)) {
+    const JSVal v = rt->getObjProp(o, pid);
+    const bool constant = fixed && (isNum(v) || isSym(v));
+    meta.emplace(pid, PropMeta{!constant && pid != rt->propSymToStringTag, false, !constant});
+  }
+  if (auto it = rt->accessors.find(o); it != rt->accessors.end())
+    for (const auto& kv : it->second)
+      meta.emplace(kv.first, PropMeta{true, false, true});
+}
+// A prototype and the constructor that it names
+[[gnu::noinline, gnu::cold]] static void hideBuiltinClassH(JSRuntime* rt, JSObject* proto, bool fixed = false) {
+  hideBuiltinPropsH(rt, proto, fixed);
+  if (const JSVal c = proto ? rt->getObjProp(proto, rt->propConstructor) : JS_UNDEF; isTag(c, TAG_FUNC) && asPtr<JSClosure>(c)->props)
+    hideBuiltinPropsH(rt, asPtr<JSClosure>(c)->props, fixed);
+}
+
 [[gnu::noinline, gnu::cold]] static JSVal natThrowTypeError(JSRuntime* rt, JSVal, const JSVal*, u32);
 static JSVal natExportStarGetter(JSRuntime* rt, JSVal, const JSVal*, u32) {
   JSClosure* cl = rt->curNativeCl;
@@ -31617,6 +31650,19 @@ void JSRuntime::initBuiltins() {
 #ifdef RIVR_JS_WASM
   initWebAssemblyGlobal(this);
 #endif
+  for (JSObject* o : {objProto, fnProto, arrProto, strProto, boolProto, dateProto, reProto, mapProto, setProto, weakMapProto, weakSetProto,
+                      weakRefProto, finRegProto, promiseProto, bigIntProto, abProto, dvProto, taProto, errorProto, typeErrorProto,
+                      rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
+                      iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto, genProto, asyncGenProto,
+                      asyncFnProto, genFnProto, asyncGenFnProto, dispStackProto, asyncDispStackProto, intlNumProto, intlDtProto, intlColProto,
+                      intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto})
+    hideBuiltinClassH(this, o);
+  for (JSObject* o : {numProto, symProto})
+    hideBuiltinClassH(this, o, true);
+  for (JSObject* o : taProtos)
+    hideBuiltinClassH(this, o, true);
+  for (JSObject* o : {proxyCtor->props, reflObj, intlObj, jsonObj, math})
+    hideBuiltinPropsH(this, o, true);
   builtinGlobalCount = (u32)globals.size();
   std::fill(globalNonEnum.begin(), globalNonEnum.end(), 1);
   lazyGlobalsReady = true;
@@ -31741,6 +31787,8 @@ void JSRuntime::initDispProtos() {
   addM(asyncDispStackProto, "move", natAsyncDispMove);
   addM(asyncDispStackProto, "__disposeWithErr", natAsyncDispDisposeWithErr);
   setObjProp(asyncDispStackProto, propSymAsyncDispose, mkFn(natAsyncDispDispose));
+  hideBuiltinClassH(this, dispStackProto);
+  hideBuiltinClassH(this, asyncDispStackProto);
   gcEnabled = prevGc;
 }
 
@@ -32973,6 +33021,7 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       ObjSlabPool::markSlow(sabProto);
       propMeta[sabProto][propConstructor] = PropMeta{true, false, true};
     }
+    hideBuiltinClassH(this, sabProto);
     globals[gid] = fromPtr(TAG_FUNC, sabCtor);
   } else if (name == "Atomics") {
     if (atomicsVal == JS_UNDEF) {
@@ -32993,6 +33042,7 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
                           {"notify", natAtomicsNotify},
                           {"pause", natAtomicsPause}});
       setObjProp(ao, propSymToStringTag, fromPtr(TAG_STR, newString("Atomics", true)));
+      hideBuiltinPropsH(this, ao);
       atomicsVal = fromPtr(TAG_OBJ, ao);
     }
     globals[gid] = atomicsVal;
@@ -77377,6 +77427,24 @@ static const char* const kLexicalScript = R"JS(
   globalThis.gl = 7; T('both', '1,7', [gl, globalThis.gl].join()); delete globalThis.gl;
   T('shadowed', '5,function,1,false', [WeakSet, typeof globalThis.WeakSet, new globalThis.WeakSet([{}]).has({}) ? 0 : 1, Object.getOwnPropertyDescriptor(globalThis, 'WeakSet').enumerable].join());
 )JS";
+// Built-in properties are not enumerable
+static const char* const kHiddenScript = R"JS(
+  var bad = '';
+  const T = (what, want, got) => { if (String(got) !== want) bad += what + ' is ' + got + ';'; };
+  const all = o => { const r = []; for (const k in o) r.push(k); return r.join(); };
+  T('for of a string', '0,1', all('ab'));
+  T('for of a String', '0,1', all(new String('ab')));
+  T('for of others', '', [all(5), all(new Date()), all(/a/g), all(new Map()), all(Promise.resolve()), all([][Symbol.iterator]()), all(Symbol()), all(new Error('x')), all(new ArrayBuffer(8))].join(''));
+  const L = [Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Date, Map, Set, WeakMap, WeakSet, WeakRef, Promise, Error, TypeError, AggregateError, ArrayBuffer, SharedArrayBuffer, Uint8Array, Float64Array, DataView, Iterator, FinalizationRegistry, Intl.NumberFormat, Intl.DateTimeFormat];
+  for (const c of L) T(c.name, '', Object.keys(c).concat(Object.keys(c.prototype)).join());
+  T('namespaces', '', [Math, JSON, Reflect, Atomics, Intl].map(o => Object.keys(o).join()).join(''));
+  const D = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return [d.writable, d.enumerable, d.configurable].join(); };
+  T('Math.PI', 'false,false,false', D(Math, 'PI')); T('Math.max', 'true,false,true', D(Math, 'max')); T('String.prototype.at', 'true,false,true', D(String.prototype, 'at'));
+  T('Symbol.iterator', 'false,false,false', D(Symbol, 'iterator')); T('BYTES_PER_ELEMENT', 'false,false,false', D(Uint8Array.prototype, 'BYTES_PER_ELEMENT')); T('toStringTag', 'false,false,true', D(Map.prototype, Symbol.toStringTag));
+  T('copy', '{}', JSON.stringify(Object.assign({}, Math, JSON, String.prototype)));
+  String.prototype.zz = 1; T('for of an extended string', '0,zz', all('a')); delete String.prototype.zz;
+  T('globalThis', '', Object.keys(globalThis).filter(k => /^[A-Z]/.test(k) && typeof globalThis[k] === 'function' && /native/.test(globalThis[k])).join());
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -81476,7 +81544,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
