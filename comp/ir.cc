@@ -3120,6 +3120,10 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("unknown fence", b, i);
       if ((i->op == Op::FMin || i->op == Op::FMax) && (u64)i->imm >= FMM_COUNT)
         fail("invalid FMin/FMax mode", b, i);
+      const bool binary = (i->op >= Op::Add && i->op <= Op::ShrA) || isCmp(i->op) || (i->op >= Op::FAdd && i->op <= Op::FDiv) ||
+                          (i->op >= Op::FEq && i->op <= Op::FLe);
+      if (binary && i->args.n != 2)
+        fail("operation needs two operands", b, i);
       if (i->op == Op::FToI && (i->args.n != 1 || !i->args[0] || (!isFloatTy(i->args[0]->ty) && !isVecFloat(i->args[0]->ty))))
         fail("FToI operand must be float or float vector", b, i);
       if (i->op == Op::IToF && (i->args.n < 1 || i->args.n > 2 || !i->args[0] || isFloatTy(i->args[0]->ty) || isVecFloat(i->args[0]->ty)))
