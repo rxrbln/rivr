@@ -130,4 +130,44 @@ printf '== missing target\n'
 $PROG --no-print-directory -C $d/proj no_such_target >/dev/null 2>&1
 echo "-- exit $?"
 
+echo "== parallel pattern rules and included dependencies"
+mkdir -p "$d/proj/src" "$d/proj/build"
+for f in b skip a; do echo "$f" > "$d/proj/src/$f.cc"; done
+echo header > "$d/proj/input.h"
+echo 'build/a.o: input.h' > "$d/proj/build/a.d"
+cat > "$d/proj/parallel.mk" <<'MAKE'
+S := $(filter-out src/skip.cc,$(wildcard src/*.cc))
+O := $(patsubst src/%.cc,build/%.o,$(S))
+all: $(O)
+	@cat $^
+build/%.o: src/%.cc
+	@touch $(@D)/$*.started
+	@i=0; while [ ! -e build/a.started ] || [ ! -e build/b.started ]; do \
+		i=$$((i + 1)); [ "$$i" -lt 100 ] || exit 1; sleep 0.02; done
+	@echo "$@ $< $^ $*" > $@
+-include build/*.d
+MAKE
+run "parallel" -C "$d/proj" -j2 -f parallel.mk
+
+# Content checks are a rivr extension. Keep the GNU comparison independent.
+if [ "$PROG" != /usr/bin/make ]; then
+	cat > "$d/proj/content.mk" <<'MAKE'
+all: build/check.o
+build/%.o: src/a.cc
+	@cat $< input.h > $@
+	@echo "$@: $< input.h" > $(@D)/$*.d
+	@echo compiled >> log
+MAKE
+	check_content() {
+		$PROG -C "$d/proj" -j 2 --check-content=build/state -f content.mk "$@" >/dev/null
+	}
+	check_content && check_content && [ "$(cat "$d/proj/log")" = compiled ] ||
+		echo "FAIL unchanged build"
+	printf 'edited\n' > "$d/proj/input.h"
+	touch -d '2020-01-01 00:00:00' "$d/proj/input.h"
+	check_content -n && check_content && check_content &&
+		[ "$(cat "$d/proj/build/check.o")" = "$(printf 'a\nedited')" ] &&
+		[ "$(wc -l < "$d/proj/log")" -eq 2 ] || echo "FAIL content dependency"
+fi
+
 rm -rf $d

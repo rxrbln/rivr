@@ -65,3 +65,8 @@ circular detected
 == missing target exits 2
 == missing target
 -- exit 2
+== parallel pattern rules and included dependencies
+== parallel
+build/a.o src/a.cc src/a.cc input.h a
+build/b.o src/b.cc src/b.cc b
+-- exit 0
