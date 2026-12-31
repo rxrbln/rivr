@@ -68979,6 +68979,29 @@ struct JitLower {
             };
             constexpr int EA_FRESH_BASE = -100;
             PureFreshPool freshPool;
+            // Values of the methods being inlined that a collection in a call has to find
+            std::vector<const std::vector<VItem>*> pureLive;
+            struct PureLiveScope {
+              std::vector<const std::vector<VItem>*>& live;
+              size_t n = live.size();
+              ~PureLiveScope() { live.resize(n); }
+            };
+            auto callPure = [&](Block* bl, u32 hIdx, std::initializer_list<Inst*> args, u8 retTy = kValTy) -> Inst* {
+              std::vector<Inst*> roots;
+              auto add = [&](const std::vector<VItem>& l) {
+                for (const VItem& v : l)
+                  if (v.val && v.kind == VK_ANY && !v.knownNum && v.eaId < 0)
+                    roots.push_back(v.val);
+              };
+              for (const auto* l : pureLive)
+                add(*l);
+              for (const auto& l : freshPool.vals)
+                add(l);
+              for (size_t k = 1; k < args.size(); k++)
+                if (args.begin()[k]->ty == kValTy)
+                  roots.push_back(args.begin()[k]);
+              return callColdAlloc(bl, vst.size(), hIdx, args, retTy, &roots);
+            };
             auto evalPure = [&](auto& self, Block*& b, const JSProto* mp, const VItem& mThis, const std::vector<VItem>& mArgs, int targetEa, u32 depth, bool topLevel) -> VItem {
               PureMethInfo pmi;
               analyzePureMethod(mp, pmi, depth);
@@ -68990,6 +69013,9 @@ struct JitLower {
                 plocs[k] = (k < mArgs.size()) ? mArgs[k] : VItem{kVal(f, b, (i64)JS_UNDEF), VK_ANY};
               for (u32 k = mp->nparams; k < mp->nlocals; k++)
                 plocs[k] = {kVal(f, b, (i64)JS_UNDEF), VK_ANY};
+              PureLiveScope liveScope{pureLive};
+              const std::vector<VItem> thisLive{mThis};
+              pureLive.insert(pureLive.end(), {&pstk, &plocs, &thisLive});
               auto isFreshV = [&](const VItem& v) { return v.eaId <= EA_FRESH_BASE; };
               auto freshIdx = [&](const VItem& v) -> size_t { return (size_t)(EA_FRESH_BASE - v.eaId); };
               auto isEntryNumShapeSlot = [&](u32 hsid, u32 sl) -> bool {
@@ -69127,7 +69153,7 @@ struct JitLower {
                   Inst* ln = zext64(f, bAH, ldOff(f, bAH, ptrOf(f, bAH, oW), (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR));
                   Inst* rH = bitcastW(f, bAH, iToF(f, bAH, ln));
                   br(f, bAH, bAM);
-                  Inst* rS = callH(f, bAS, getH(H_GETP), {rtA, oW, kW(f, bAS, (i64)(uintptr_t)&pic)});
+                  Inst* rS = callPure(bAS, getH(H_GETP), {rtA, oW, kW(f, bAS, (i64)(uintptr_t)&pic)});
                   br(f, bAS, bAM);
                   bl = bAM;
                   return {phi2(f, bAM, kValTy, rH, rS), VK_ANY};
@@ -69163,16 +69189,16 @@ struct JitLower {
                           u32 fsl = bo.fields[fi].slot;
                           bool ns = isEntryNumShapeSlot(bo.sid, fsl);
                           rHs[fi] = ldOff(f, bHit, op, (i64)offsetof(JSObject, inlineSlots) + (i64)fsl * 8, ns ? IT_F64 : kValTy, 8, false, shapeSlotTbaa(bo.sid, fsl));
-                          Inst* sv = callH(f, bSlow, getH(H_GETP), {rtA, oW, kW(f, bSlow, (i64)(uintptr_t)bo.fields[fi].pic)});
-                          rSs[fi] = ns ? callH(f, bSlow, getH(H_TONUM), {rtA, sv}, IT_F64) : sv;
+                          Inst* sv = callPure(bSlow, getH(H_GETP), {rtA, oW, kW(f, bSlow, (i64)(uintptr_t)bo.fields[fi].pic)});
+                          rSs[fi] = sv;
+                          if (ns)
+                            rHs[fi] = bitcastW(f, bHit, rHs[fi]);
                         }
                         br(f, bHit, bM);
                         br(f, bSlow, bM);
                         bl = bM;
-                        for (size_t fi = 0; fi < bo.fields.size(); fi++) {
-                          bool ns = isEntryNumShapeSlot(bo.sid, bo.fields[fi].slot);
-                          bo.vals[fi] = {phi2(f, bM, ns ? IT_F64 : kValTy, rHs[fi], rSs[fi]), ns ? VK_NUM : VK_ANY};
-                        }
+                        for (size_t fi = 0; fi < bo.fields.size(); fi++)
+                          bo.vals[fi] = {phi2(f, bM, kValTy, rHs[fi], rSs[fi]), VK_ANY};
                       }
                       for (size_t fi = 0; fi < bo.fields.size(); fi++)
                         if (bo.fields[fi].slot == e.slot)
@@ -69189,13 +69215,13 @@ struct JitLower {
                   rH = ldOff(f, bHit, op, (i64)offsetof(JSObject, inlineSlots) + (i64)e.slot * 8, numSlot ? IT_F64 : kValTy, 8, false, shapeSlotTbaa(e.shapeId, e.slot));
                 else
                   rH = ldOff(f, bHit, ldOffPtr(f, bHit, op, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR), (i64)e.slot * 8, numSlot ? IT_F64 : kValTy, 8, false, shapeSlotTbaa(e.shapeId, e.slot));
+                if (numSlot) // only in objects of this shape
+                  rH = bitcastW(f, bHit, rH);
                 br(f, bHit, bM);
-                Inst* rS = callH(f, bSlow, getH(H_GETP), {rtA, oW, kW(f, bSlow, (i64)(uintptr_t)&pic)});
-                if (numSlot)
-                  rS = callH(f, bSlow, getH(H_TONUM), {rtA, rS}, IT_F64);
+                Inst* rS = callPure(bSlow, getH(H_GETP), {rtA, oW, kW(f, bSlow, (i64)(uintptr_t)&pic)});
                 br(f, bSlow, bM);
                 bl = bM;
-                return {phi2(f, bM, numSlot ? IT_F64 : kValTy, rH, rS), numSlot ? VK_NUM : VK_ANY};
+                return {phi2(f, bM, kValTy, rH, rS), VK_ANY};
               };
               auto toNumF = [&](Block*& bl, const VItem& v) -> Inst* {
                 if (v.kind == VK_NUM)
@@ -69203,7 +69229,7 @@ struct JitLower {
                 if (v.kind == VK_INT)
                   return iToF(f, bl, v.val);
                 Inst* vw = asBoxed(bl, v);
-                return fastSlow(f, bl, isNumIR(f, bl, vw), [&](Block*& b1) { return bitcastF(f, b1, vw); }, [&](Block*& b1) { return callH(f, b1, getH(H_TONUM), {rtA, vw}, IT_F64); }, 999, IT_F64);
+                return fastSlow(f, bl, isNumIR(f, bl, vw), [&](Block*& b1) { return bitcastF(f, b1, vw); }, [&](Block*& b1) { return callPure(b1, getH(H_TONUM), {rtA, vw}, IT_F64); }, 999, IT_F64);
               };
               auto evalPureBin = [&](Block*& bl, u32 sub, const VItem& va, const VItem& vb) -> VItem {
                 if (sub == B_SEQ || sub == B_SNE) {
@@ -69223,7 +69249,7 @@ struct JitLower {
                         return fastSlow(
                             f, b1, fastOk,
                             [&](Block*& b2) { return binW(f, b2, ne ? Op::Ne : Op::Eq, ab, bb); },
-                            [&](Block*& b2) { return binC(f, b2, Op::Eq, callH(f, b2, getH(H_BIN), {rtA, kW(f, b2, sub), ab, bb}), (i64)JS_TRUE); },
+                            [&](Block*& b2) { return binC(f, b2, Op::Eq, callPure(b2, getH(H_BIN), {rtA, kW(f, b2, sub), ab, bb}), (i64)JS_TRUE); },
                             950);
                       },
                       500);
@@ -69235,8 +69261,37 @@ struct JitLower {
                     Inst* c = bin(f, bl, ne ? Op::FNe : Op::FEq, IT_W, asF64(bl, va), asF64(bl, vb));
                     return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
                   }
-                  Inst* r = callH(f, bl, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)});
+                  Inst* r = callPure(bl, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)});
                   Inst* c = binC(f, bl, Op::Eq, r, (i64)JS_TRUE);
+                  return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
+                }
+                auto isNumItem = [](const VItem& v) { return v.kind == VK_NUM || v.kind == VK_INT; };
+                if ((sub == B_ADD || (sub >= B_LT && sub <= B_GE)) && !(isNumItem(va) && isNumItem(vb))) {
+                  // Not as numbers when an operand is a string or an object
+                  Inst *ab = asBoxed(bl, va), *bb = asBoxed(bl, vb);
+                  Inst* okA = isNumItem(va) ? nullptr : isNumIR(f, bl, ab);
+                  Inst* okB = isNumItem(vb) ? nullptr : isNumIR(f, bl, bb);
+                  Inst* bothNum = !okA ? okB : !okB ? okA : binW(f, bl, Op::And, okA, okB);
+                  auto numOp = [&](Block* b1) -> Inst* {
+                    Inst *na = isNumItem(va) ? asF64(b1, va) : bitcastF(f, b1, ab), *nb = isNumItem(vb) ? asF64(b1, vb) : bitcastF(f, b1, bb);
+                    if (sub == B_ADD)
+                      return bin(f, b1, Op::FAdd, IT_F64, na, nb);
+                    return sub == B_LT   ? bin(f, b1, Op::FLt, IT_W, na, nb)
+                           : sub == B_LE ? bin(f, b1, Op::FLe, IT_W, na, nb)
+                           : sub == B_GT ? bin(f, b1, Op::FLt, IT_W, nb, na)
+                                         : bin(f, b1, Op::FLe, IT_W, nb, na);
+                  };
+                  if (pureBailB) {
+                    Block* bNum = f->newBlock(nullptr);
+                    condBr(f, bl, bothNum, bNum, pureBailB, 999);
+                    bl = bNum;
+                    Inst* r = numOp(bl);
+                    return sub == B_ADD ? VItem{r, VK_NUM} : VItem{boxBool(f, bl, r), VK_BOOL, 0x7f, r};
+                  }
+                  auto slow = [&](Block* b1) { return callPure(b1, getH(H_BIN), {rtA, kW(f, b1, sub), ab, bb}); };
+                  if (sub == B_ADD)
+                    return {fastSlow(f, bl, bothNum, [&](Block*& b1) { return bitcastW(f, b1, numOp(b1)); }, [&](Block*& b1) { return slow(b1); }, 999, kValTy), VK_ANY};
+                  Inst* c = fastSlow(f, bl, bothNum, [&](Block*& b1) { return numOp(b1); }, [&](Block*& b1) { return binC(f, b1, Op::Eq, slow(b1), (i64)JS_TRUE); }, 999);
                   return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
                 }
                 Inst* fa = toNumF(bl, va);
@@ -69256,10 +69311,12 @@ struct JitLower {
                                             : bin(f, bl, Op::FLe, IT_W, fb, fa);
                   return {boxBool(f, bl, c), VK_BOOL, 0x7f, c};
                 }
-                return {callH(f, bl, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)}), VK_ANY};
+                return {callPure(bl, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)}), VK_ANY};
               };
               auto evalScalarRange = [&](auto& selfR, Block*& bl, u32 from, u32 to) -> VItem {
                 std::vector<VItem> rstk;
+                PureLiveScope rangeScope{pureLive};
+                pureLive.push_back(&rstk);
                 u32 q = from;
                 while (q < to) {
                   const BcInst& rbi = cc[q];
@@ -69875,7 +69932,8 @@ struct JitLower {
                 condBr(f, bObj, okS, bHit, bSlow, 999);
               }
               VItem resF = evalPure(evalPure, bHit, topMp, tvItem, argItems, -1, 0, true);
-              bool keepNum = (resF.kind == VK_NUM || resF.kind == VK_INT);
+              // The call may give something else than the body here: the code is left with that value
+              bool keepNum = (resF.kind == VK_NUM || resF.kind == VK_INT) && !anyEaArg && canDeoptHere(baseKeep);
               Inst* rFast = keepNum ? asF64(bHit, resF) : asBoxed(bHit, resF);
               br(f, bHit, bM);
               std::vector<Inst*> slowRoots = {calW};
@@ -69906,13 +69964,19 @@ struct JitLower {
               for (u32 k = 0; k < argc; k++)
                 stOffVal(f, bSlow, argBuf, (i64)k * 8, slowArgs[k], TC_GC_STATE);
               Inst* rSlow = callColdAlloc(bSlow, baseKeep, getH(H_CALLV), {rtA, calW, tvW, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)}, kValTy, &slowRoots);
-              if (keepNum)
-                rSlow = callH(f, bSlow, getH(H_TONUM), {rtA, rSlow}, IT_F64);
+              vst.resize(baseKeep);
+              if (keepNum) {
+                Block *bNum = f->newBlock(nullptr), *bOther = f->newBlock(nullptr);
+                condBr(f, bSlow, isNumIR(f, bSlow, rSlow), bNum, bOther, 900);
+                VItem other{rSlow, VK_ANY};
+                emitBailoutExit(bOther, pc + 1, baseKeep, &other, true);
+                bSlow = bNum;
+                rSlow = bitcastF(f, bSlow, rSlow);
+              }
               br(f, bSlow, bM);
               cur = bM;
               for (auto& eh : eaHas)
                 std::fill(eh.begin(), eh.end(), 0);
-              vst.resize(baseKeep);
               vst.push_back({phi2(f, bM, keepNum ? IT_F64 : kValTy, rFast, rSlow), keepNum ? VK_NUM : VK_ANY});
               refreshHoistedArrs(cur);
             } else {
@@ -76571,6 +76635,33 @@ for (const [body, want] of [["return this ? 3 : 1;", 3], ["return p ? this === g
 }
 )JS";
 
+// What an inlined body reads is no number any more
+static const char* const kResultTypeScript = R"JS(
+var bad = []; const ge = eval; let id = 0;
+const show = x => typeof x + (Array.isArray(x) ? "[" + show(x[0]) + "]" : String(x));
+const values = ["text", "7", null, undefined, true, { toString() { return "o"; } }, 7.5];
+// an undeclared global: two numbers, then something else, always from another script
+for (const body of ["return G;", "return p ? G : 2;", "return p ? 2 : G;", "return G + 1;", "const v = G; return v;", "return p && G;", "return this ? G : 1;", "return G < '6';", "return p ? G > 5 : 0;"]) for (const meth of [false, true]) for (const steps of [[0, 5], [5], [1.5, 2], [0, 5, 6, 2.5]]) for (const v of values) {
+  const n = "_" + id++, t = s => s.replace(/\b(G|K|n|L)\b/g, "$1" + n), p = body.includes("? 2") ? 0 : 1;
+  ge(t(`G = ${steps[0]}; var K = class { m(p) { ${body} } }; function n(p) { ${meth ? "return new K().m(p);" : body} } var L = k => { let r; for (let i = 0; i < k; i++) r = n(${p}); return r; };`));
+  const L = ge(t("L"));
+  L(900); for (const s of steps.slice(1)) { ge(t("G = " + s)); L(900); }
+  ge("tmpv = 0"); globalThis.tmpv = v; ge(t("G = tmpv"));
+  const want = show(body.includes("+ 1") ? v + 1 : body.includes("<") ? v < "6" : body.includes(">") ? v > 5 : v), got = [show(L(1)), show(L(900))];
+  if (got[0] !== want || got[1] !== want) bad.push(body + " " + meth + " " + steps + " gives " + got + " for " + want);
+}
+// a field that held numbers only, read by an inlined method in an object of another class
+for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? this.x : G;", "G; return this.x + 1;", "this.c = 1; return this.x === G2;", "return new Q(this.x).q;", "return p.x + G;", "this.c = p.x; return this.c;", "this.c = 1; return p.x + p.y;", "G; return p.x || 3;"])
+  for (const call of ["o.m(o)", "o.m(o) + 1", "o.m(o) === 7", "[o.m(o)]"]) for (const v of values) {
+    const n = "_" + id++, t = s => s.replace(/\b(G2|G|Q|C|D|n|L)\b/g, "$1" + n);
+    ge(t(`G = 0; G2 = "text"; function Q(q) { this.q = q; } var C = class { constructor(x) { this.c = 0; this.x = x; this.y = 2; } m(p) { ${body} } }; var D = class extends C { constructor(x) { super(2); this.z = 1; this.x = x; } }; function n(o) { return ${call}; } var L = (k, o) => { let r; for (let i = 0; i < k; i++) r = n(o); return r; };`));
+    const [L, C, D] = ge(t("[L, C, D]")); ge(t("G = 5")); L(900, new C(1.5));
+    const o = new D(v); o.m0 = new Function("p", "G", "G2", "Q", body); // called once, so never compiled
+    const want = show(new Function("o", "Q", "return " + call.replace("o.m(o)", "o.m0(o, 5, 'text', Q)"))(o, function (q) { this.q = q; })), got = [show(L(1, new D(v))), show(L(500, new D(v)))];
+    if (got[0] !== want || got[1] !== want) bad.push(body + " " + call + " gives " + got + " for " + want);
+  }
+)JS";
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -79232,7 +79323,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
-        !runScriptRegressions("this as value", {kThisValueScript}, verifyIr))
+        !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
+        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
