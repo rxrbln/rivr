@@ -17603,110 +17603,220 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
   out.push_back(' ');
   return out;
 }
-[[gnu::noinline, gnu::cold]] static std::string intlFormatNumber(const JSIntlNumFmt& nf, double val) {
-  if (std::isnan(val))
-    return "NaN";
-  bool neg = std::signbit(val);
-  double av = std::fabs(val);
-  if (av == 0.0 && neg && nf.signDisplay != "auto")
-    neg = false;
-  const char* signStr = "";
-  if (nf.signDisplay != "never") {
-    if (neg)
-      signStr = "-";
-    else if (nf.signDisplay == "always" || (nf.signDisplay == "exceptZero" && av > 0.0))
-      signStr = "+";
+struct IntlParts {
+  std::vector<std::pair<const char*, std::string>> list;
+  void add(const char* type, std::string text) { list.emplace_back(type, std::move(text)); }
+  void literal(std::string_view text) {
+    if (!list.empty() && !strcmp(list.back().first, "literal"))
+      list.back().second += text;
+    else
+      list.emplace_back("literal", text);
   }
-  if (std::isinf(av))
-    return std::string(signStr) + "\xe2\x88\x9e";
-  std::string lang = intlLangPrefix(nf.locale);
-  bool euroSep = intlInList(lang, "de|es|it|pt|nl|da");
-  bool spaceSep = intlInList(lang, "fr|ru|fi|sv|pl");
-  char grpSep = euroSep ? '.' : (spaceSep ? ' ' : ',');
-  char decSep = (euroSep || spaceSep) ? ',' : '.';
-  double scaled = (nf.style == "percent") ? av * 100.0 : av;
-  const char* compactSuffix = "";
-  if (nf.notation == "compact") {
-    bool lng = (nf.compactDisplay == "long");
-    static constexpr struct {
-      double div;
-      const char* sh;
-      const char* lo;
-    } kComp[] = {{1e12, "T", " trillion"}, {1e9, "B", " billion"}, {1e6, "M", " million"}, {1e3, "K", " thousand"}};
-    for (const auto& c : kComp) {
-      if (scaled >= c.div) {
-        scaled /= c.div;
-        compactSuffix = lng ? c.lo : c.sh;
-        break;
-      }
-    }
-  } else if (nf.notation == "scientific") {
-    char buf[64];
-    snprintf(buf, sizeof buf, "%.*E", nf.maxFrac >= 0 ? nf.maxFrac : 3, scaled);
-    std::string s(signStr);
-    s += buf;
-    if (decSep != '.')
-      for (char& c : s)
-        if (c == '.')
-          c = decSep;
-    return s;
-  }
-  int curDef = (nf.currency == "JPY" || nf.currency == "KRW") ? 0 : 2;
-  int minF = nf.minFrac >= 0 ? nf.minFrac : (nf.style == "currency" ? curDef : 0);
-  int defMax = nf.style == "currency" ? curDef : (nf.style == "percent" ? 0 : (nf.notation == "compact" ? 1 : 3));
-  int maxF = std::clamp(nf.maxFrac >= 0 ? nf.maxFrac : std::max(minF, defMax), minF, 20);
-  char buf[128];
-  snprintf(buf, sizeof buf, "%.*f", maxF, scaled);
-  std::string numStr = buf;
-  size_t dotPos = numStr.find('.');
-  std::string intPart = dotPos == std::string::npos ? numStr : numStr.substr(0, dotPos);
-  std::string fracPart = dotPos == std::string::npos ? "" : numStr.substr(dotPos + 1);
-  while ((int)fracPart.size() > minF && !fracPart.empty() && fracPart.back() == '0')
-    fracPart.pop_back();
-  if ((int)intPart.size() < nf.minInt)
-    intPart.insert(0, (size_t)(nf.minInt - (int)intPart.size()), '0');
-  if (nf.useGrouping && nf.notation != "compact" && intPart.size() > 3) {
-    std::string grouped;
-    grouped.reserve(intPart.size() + intPart.size() / 3);
-    size_t rem = intPart.size() % 3;
-    for (size_t i = 0; i < intPart.size(); i++) {
-      if (i > 0 && (i % 3) == rem)
-        grouped.push_back(grpSep);
-      grouped.push_back(intPart[i]);
-    }
-    intPart = std::move(grouped);
-  }
-  std::string body = std::move(intPart);
-  if (!fracPart.empty()) {
-    body.push_back(decSep);
-    body += fracPart;
-  }
-  body += compactSuffix;
-  std::string out(signStr);
-  if (nf.style == "currency") {
-    std::string sym = intlCurrencySymbol(nf.currency, nf.currencyDisplay);
-    if (euroSep || spaceSep) {
-      out += body;
-      out.push_back(' ');
-      out += sym;
-    } else {
-      out += sym;
-      out += body;
-    }
+  std::string text() const {
+    std::string out;
+    for (const auto& p : list)
+      out += p.second;
     return out;
   }
-  out += body;
+};
+static JSVal intlPartsArray(JSRuntime* rt, const IntlParts& parts) {
+  JSArray* out = rt->newArray(0);
+  JSVal root = fromPtr(TAG_ARR, out);
+  GcFrame gf{rt->gcTop, &root, 1};
+  rt->gcTop = &gf;
+  for (const auto& [type, text] : parts.list) {
+    JSVal o = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    rt->arrAppend(out, o);
+    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("type"), fromPtr(TAG_STR, rt->newString(type)));
+    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("value"), fromPtr(TAG_STR, rt->newString(text)));
+  }
+  rt->gcTop = gf.prev;
+  return root;
+}
+// The shortest decimal digits of a finite number, 0.DIGITS * 10^point
+struct IntlDecimal {
+  std::string digits;
+  int point = 0;
+  // The digits of a BigInt
+  explicit IntlDecimal(std::string_view integer) : digits(integer), point((int)integer.size()) { trim(); }
+  explicit IntlDecimal(double av) {
+    if (av == 0.0)
+      return;
+    char buf[40];
+    const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), av, std::chars_format::scientific);
+    const char* e = std::find(buf, end, 'e');
+    std::from_chars(e + (e[1] == '+' ? 2 : 1), end, point);
+    point++;
+    digits.assign(buf, (size_t)(e - buf));
+    if (digits.size() > 1)
+      digits.erase(1, 1);
+    trim();
+  }
+  bool isZero() const { return digits.empty(); }
+  void trim() {
+    digits.resize(digits.find_last_not_of('0') + 1);
+    if (digits.empty())
+      point = 0;
+  }
+  // Halves go up
+  void round(int fractionDigits) {
+    const int keep = point + fractionDigits;
+    if (keep >= (int)digits.size())
+      return;
+    const bool up = keep >= 0 && digits[(size_t)keep] >= '5';
+    digits.resize((size_t)std::max(keep, 0));
+    if (up) {
+      size_t i = digits.size();
+      while (i > 0 && digits[i - 1] == '9')
+        digits[--i] = '0';
+      if (i > 0) {
+        digits[i - 1]++;
+      } else {
+        digits.insert(0, 1, '1');
+        point++;
+      }
+    }
+    trim();
+  }
+  std::string integer() const {
+    if (point <= 0)
+      return "0";
+    std::string out = digits.substr(0, (size_t)point);
+    out.resize((size_t)point, '0');
+    return out;
+  }
+  std::string fraction(int least) const {
+    std::string out((size_t)std::max(isZero() ? 0 : -point, 0), '0');
+    if ((int)digits.size() > point)
+      out += digits.substr((size_t)std::max(point, 0));
+    if ((int)out.size() < least)
+      out.resize((size_t)least, '0');
+    return out;
+  }
+};
+// A number, or a BigInt with all its digits
+struct IntlNumber {
+  double val;
+  std::string big;
+  IntlNumber(double v) : val(v) {}
+  explicit IntlNumber(const VmBigInt& b) : val(b.neg ? -1.0 : 1.0), big(b.toStr()) {
+    if (b.neg)
+      big.erase(0, 1);
+  }
+};
+[[gnu::noinline, gnu::cold]] static IntlParts intlNumberParts(const JSIntlNumFmt& nf, const IntlNumber& number) {
+  const double val = number.val;
+  const double av = std::fabs(val);
+  const std::string lang = intlLangPrefix(nf.locale);
+  const bool pointGroups = intlInList(lang, "de|es|it|pt|nl|da"), spaceGroups = intlInList(lang, "fr|ru|fi|sv|pl");
+  const char *group = pointGroups ? "." : spaceGroups ? " " : ",", *decimal = pointGroups || spaceGroups ? "," : ".";
+  const bool currency = nf.style == "currency", currencyLast = currency && (pointGroups || spaceGroups);
+  std::string symbol = currency ? intlCurrencySymbol(nf.currency, nf.currencyDisplay) : std::string();
+  const bool symbolSpace = !symbol.empty() && symbol.back() == ' ';
+  if (symbolSpace)
+    symbol.pop_back();
+  IntlParts out;
+  bool zero = std::isnan(val);
+  if (std::isnan(val)) {
+    out.add("nan", "NaN");
+  } else if (std::isinf(av)) {
+    out.add("infinity", "\xe2\x88\x9e");
+  } else {
+    IntlDecimal num = number.big.empty() ? IntlDecimal(av) : IntlDecimal(number.big);
+    if (nf.style == "percent" && !num.isZero())
+      num.point += 2;
+    std::string compact;
+    int exponent = 0;
+    const bool scientific = nf.notation == "scientific", isCompact = nf.notation == "compact";
+    if (scientific) {
+      exponent = num.isZero() ? 0 : num.point - 1;
+      num.point = 1;
+    }
+    const int curDef = nf.currency == "JPY" || nf.currency == "KRW" ? 0 : 2;
+    const int minF = nf.minFrac >= 0 ? nf.minFrac : currency && !scientific && !isCompact ? curDef : 0;
+    const int defMax = currency && !scientific ? curDef : nf.style == "percent" && !scientific ? 0 : 3;
+    const int maxF = std::max(nf.maxFrac >= 0 ? nf.maxFrac : defMax, minF);
+    if (isCompact) {
+      static constexpr const char* kUnits[][2] = {{"", ""}, {"K", "thousand"}, {"M", "million"}, {"B", "billion"}, {"T", "trillion"}};
+      size_t unit = num.isZero() || num.point < 1 ? 0 : std::min<size_t>((size_t)(num.point - 1) / 3, countof(kUnits) - 1);
+      num.point -= (int)unit * 3;
+      // Two digits, or all those before the point
+      num.round(nf.maxFrac >= 0 || nf.minFrac >= 0 ? maxF : num.isZero() ? 0 : std::max(2 - num.point, 0));
+      if (num.point > 3 && unit + 1 < countof(kUnits)) {
+        num.point -= 3;
+        unit++;
+      }
+      compact = kUnits[unit][nf.compactDisplay == "long"];
+    } else if (num.round(maxF); scientific && num.point > 1) {
+      num.point = 1;
+      exponent++;
+    }
+    zero = num.isZero();
+    std::string integer = num.integer(), fraction = num.fraction(minF);
+    if ((int)integer.size() < nf.minInt)
+      integer.insert(0, (size_t)nf.minInt - integer.size(), '0');
+    size_t first = nf.useGrouping && (!isCompact || integer.size() > 4) ? (integer.size() - 1) % 3 + 1 : integer.size();
+    out.add("integer", integer.substr(0, first));
+    for (; first < integer.size(); first += 3) {
+      out.add("group", group);
+      out.add("integer", integer.substr(first, 3));
+    }
+    if (!fraction.empty()) {
+      out.add("decimal", decimal);
+      out.add("fraction", std::move(fraction));
+    }
+    if (scientific) {
+      out.add("exponentSeparator", "E");
+      if (exponent < 0)
+        out.add("exponentMinusSign", "-");
+      out.add("exponentInteger", std::to_string(std::abs(exponent)));
+    }
+    if (!compact.empty()) {
+      if (nf.compactDisplay == "long")
+        out.literal(" ");
+      out.add("compact", std::move(compact));
+    }
+  }
   if (nf.style == "percent")
-    out.push_back('%');
-  return out;
+    out.add("percentSign", "%");
+  if (currencyLast) {
+    out.literal(" ");
+    out.add("currency", std::move(symbol));
+  }
+  // What stands before the number; its sign is known after rounding only
+  IntlParts all;
+  const bool always = nf.signDisplay == "always", nonZero = nf.signDisplay == "exceptZero" && !zero;
+  if (std::signbit(val) && !std::isnan(val) && (always || nonZero || nf.signDisplay == "auto" || (nf.signDisplay == "negative" && !zero)))
+    all.add("minusSign", "-");
+  else if (always || (nonZero && !std::signbit(val)))
+    all.add("plusSign", "+");
+  if (currency && !currencyLast) {
+    all.add("currency", std::move(symbol));
+    if (symbolSpace)
+      all.literal(" ");
+  }
+  all.list.insert(all.list.end(), std::make_move_iterator(out.list.begin()), std::make_move_iterator(out.list.end()));
+  return all;
+}
+static std::string intlFormatNumber(const JSIntlNumFmt& nf, const IntlNumber& number) { return intlNumberParts(nf, number).text(); }
+static IntlNumber intlNumArg(JSRuntime* rt, const JSVal* a, u32 n) {
+  if (n == 0)
+    return std::nan("");
+  const JSVal v = rt->toPrimitive(a[0], "number");
+  return isBigInt(v) ? IntlNumber(bigFromVal(v)) : IntlNumber(rt->toNumberVal(v));
+}
+static JSVal natIntlNumFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th);
+  if (!nf)
+    rt->throwTypeError("Incompatible receiver for Intl.NumberFormat.prototype.formatToParts");
+  return intlPartsArray(rt, intlNumberParts(*nf, intlNumArg(rt, a, n)));
 }
 static JSVal natIntlNumFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal self = rt->curNativeCl->upvals[0]->val;
   auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(self);
   if (!nf)
     rt->throwTypeError("Invalid Intl.NumberFormat");
-  double v = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
-  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(*nf, v)));
+  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(*nf, intlNumArg(rt, a, n))));
 }
 static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th))
@@ -17831,22 +17941,6 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     dt.timeZone = VmTimeZone::systemName(localZoneOffset(nowUtcMs()).seconds);
   return dt;
 }
-struct IntlParts {
-  std::vector<std::pair<const char*, std::string>> list;
-  void add(const char* type, std::string text) { list.emplace_back(type, std::move(text)); }
-  void literal(std::string_view text) {
-    if (!list.empty() && !strcmp(list.back().first, "literal"))
-      list.back().second += text;
-    else
-      list.emplace_back("literal", text);
-  }
-  std::string text() const {
-    std::string out;
-    for (const auto& p : list)
-      out += p.second;
-    return out;
-  }
-};
 static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
   if (dt.hasHour12)
     return dt.hour12;
@@ -18015,20 +18109,7 @@ static JSVal natIntlDtFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32
   auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th);
   if (!dt)
     rt->throwTypeError("Incompatible receiver");
-  JSVal roots[2] = {th, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  const IntlParts parts = intlDateTimeParts(*dt, intlDateArg(rt, a, n));
-  JSArray* out = rt->newArray(0);
-  roots[1] = fromPtr(TAG_ARR, out);
-  for (const auto& [type, text] : parts.list) {
-    JSVal o = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
-    rt->arrAppend(out, o);
-    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("type"), fromPtr(TAG_STR, rt->newString(type)));
-    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("value"), fromPtr(TAG_STR, rt->newString(text)));
-  }
-  rt->gcTop = gf.prev;
-  return roots[1];
+  return intlPartsArray(rt, intlDateTimeParts(*dt, intlDateArg(rt, a, n)));
 }
 static JSVal natIntlDtFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal self = rt->curNativeCl->upvals[0]->val;
@@ -24015,7 +24096,7 @@ static JSVal natBigIntToString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isBigInt(pv))
     rt->throwTypeError("BigInt.prototype.toLocaleString requires that 'this' be a BigInt");
   JSIntlNumFmt nf = parseIntlNumOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(nf, bigFromVal(pv).toDouble())));
+  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(nf, IntlNumber(bigFromVal(pv)))));
 }
 static JSVal natBigIntValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSVal pv = unwrapPrimBox(th);
@@ -31517,7 +31598,7 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(dateProto, internProp("toGMTString"), getObjProp(dateProto, internProp("toUTCString")));
 
   defBuiltAcc(intlNumProto, "format", natIntlNumGetFormat, false);
-  addMethod(intlNumProto, "resolvedOptions", natIntlNumResolved);
+  addMethods(intlNumProto, {{"formatToParts", natIntlNumFormatToParts, 1}, {"resolvedOptions", natIntlNumResolved}});
   setBuiltinProp(intlNumProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.NumberFormat", true)));
 
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);
@@ -79204,6 +79285,17 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Rounding, compact forms and formatToParts() of Intl.NumberFormat
+static const char* const kNumberPartsScript = R"JS(
+  var bad = '';
+  const N = (o, v, want) => { const n = new Intl.NumberFormat('en-US', o), p = n.formatToParts(v), r = p.map(x => x.type + ':' + x.value).join('|'), t = p.map(x => x.value).join(''); if (r !== want || t !== n.format(v)) bad += JSON.stringify(o) + v + ' gives ' + r + ' ' + n.format(v) + ';'; };
+  N({}, 1234567.891, 'integer:1|group:,|integer:234|group:,|integer:567|decimal:.|fraction:891'); N({ maximumFractionDigits: 0 }, 2.5, 'integer:3'); N({ maximumFractionDigits: 2 }, 1.005, 'integer:1|decimal:.|fraction:01'); N({ style: 'percent' }, 0.145, 'integer:15|percentSign:%'); N({ style: 'percent' }, 0, 'integer:0|percentSign:%');
+  N({ style: 'currency', currency: 'USD' }, -1234.5, 'minusSign:-|currency:$|integer:1|group:,|integer:234|decimal:.|fraction:50'); N({ style: 'currency', currency: 'JPY' }, 5000.5, 'currency:\xa5|integer:5|group:,|integer:001'); N({ style: 'currency', currency: 'USD' }, NaN, 'currency:$|nan:NaN'); N({}, -Infinity, 'minusSign:-|infinity:\u221e');
+  N({ notation: 'compact' }, 12345, 'integer:12|compact:K'); N({ notation: 'compact' }, 1234, 'integer:1|decimal:.|fraction:2|compact:K'); N({ notation: 'compact' }, 999999, 'integer:1|compact:M'); N({ notation: 'compact' }, 999.9, 'integer:1|compact:K'); N({ notation: 'compact', compactDisplay: 'long' }, 2e6, 'integer:2|literal: |compact:million'); N({ notation: 'compact', maximumFractionDigits: 1 }, 12345, 'integer:12|decimal:.|fraction:3|compact:K');
+  N({ notation: 'scientific' }, 12345, 'integer:1|decimal:.|fraction:235|exponentSeparator:E|exponentInteger:4'); N({ notation: 'scientific' }, 0.0099999, 'integer:1|exponentSeparator:E|exponentMinusSign:-|exponentInteger:2'); N({ signDisplay: 'exceptZero' }, 0.0001, 'integer:0'); N({ signDisplay: 'always' }, 3, 'plusSign:+|integer:3'); N({}, 12345678901234567890n, 'integer:12|group:,|integer:345|group:,|integer:678|group:,|integer:901|group:,|integer:234|group:,|integer:567|group:,|integer:890');
+  if ((12345678901234567890n).toLocaleString() !== "12,345,678,901,234,567,890" || (-0n).toLocaleString() !== "0" || (-1500n).toLocaleString("de-DE") !== "-1.500") bad += "BigInt;";
+  if (Intl.NumberFormat.prototype.formatToParts.length !== 1) bad += 'length';
+)JS";
 // Date.prototype[Symbol.toPrimitive] and dates with a valueOf() of their own
 static const char* const kDateToPrimitiveScript = R"JS(
   var bad = '';
@@ -83363,6 +83455,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
         !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
