@@ -673,32 +673,65 @@ static inline std::string_view strView(const JSString* s) {
   return std::string_view(s->data ? s->data : "", s->len);
 }
 
+// Bytes of the ECMA-262 white space or line terminator that s starts with, 0 if there is none
+static inline size_t wsHead(std::string_view s) {
+  auto is = [&](std::string_view w) { return s.substr(0, w.size()) == w; };
+  if (s.empty())
+    return 0;
+  const u8 c = (u8)s[0];
+  if (c < 0x80)
+    return c == ' ' || (c >= '\t' && c <= '\r');
+  if (c == 0xe2 && is("\xe2\x80") && s.size() > 2) {
+    const u8 l = (u8)s[2];
+    return l <= 0x8a || l == 0xa8 || l == 0xa9 || l == 0xaf ? 3 : 0;
+  }
+  return is("\xc2\xa0") ? 2 : is("\xe1\x9a\x80") || is("\xe2\x81\x9f") || is("\xe3\x80\x80") || is("\xef\xbb\xbf") ? 3 : 0;
+}
+static inline std::string_view trimWs(std::string_view s, bool head = true, bool tail = true) {
+  while (size_t n = head ? wsHead(s) : 0)
+    s.remove_prefix(n);
+  while (tail && !s.empty()) {
+    size_t n = (u8)s.back() < 0x80 ? 1 : s.size() > 1 && (u8)s[s.size() - 2] == 0xc2 ? 2 : 3;
+    if (n > s.size() || wsHead(s.substr(s.size() - n)) != n)
+      break;
+    s.remove_suffix(n);
+  }
+  return s;
+}
 static inline double strToNum(std::string_view sv) {
+  sv = trimWs(sv);
   size_t b = 0, e = sv.size();
-  while (b < e && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\n' || sv[b] == '\r'))
-    b++;
-  while (e > b && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\n' || sv[e - 1] == '\r'))
-    e--;
   if (b == e)
     return 0.0;
   double d = 0.0;
   if (vmFastParseDecimal(sv.data() + b, e - b, d))
     return d;
-  std::string tmp(sv.substr(b, e - b));
-  if (tmp == "Infinity" || tmp == "+Infinity")
-    return INFINITY;
-  if (tmp == "-Infinity")
-    return -INFINITY;
+  // StringNumericLiteral: strtod() and strtoull() take more, "inf", "0x-5" or what follows a zero byte
+  const std::string_view w = sv.substr(b, e - b), u = w.substr(w[0] == '+' || w[0] == '-');
+  if (u == "Infinity")
+    return w[0] == '-' ? -INFINITY : INFINITY;
+  if (w.size() > 2 && w[0] == '0' && !(w[1] >= '0' && w[1] <= '9') && w[1] != '.' && (w[1] | 32) != 'e') {
+    const int bits = (w[1] | 32) == 'x' ? 4 : (w[1] | 32) == 'o' ? 3 : (w[1] | 32) == 'b' ? 1 : 0;
+    uint64_t m = 0;
+    int ex = 0;
+    for (char c : w.substr(2)) {
+      const int dg = vmHexVal((uint8_t)c);
+      if (!bits || dg < 0 || dg >> bits)
+        return std::nan("");
+      if (m >> 60) {  // the lowest bit keeps whether anything was cut off, for the rounding
+        m |= dg != 0;
+        ex = std::min(ex + bits, 4096);
+      } else
+        m = m << bits | (uint64_t)dg;
+    }
+    return std::ldexp((double)m, ex);
+  }
+  if (w.find_first_not_of("0123456789.eE+-") != w.npos)
+    return std::nan("");
+  const std::string tmp(w);
   char* end = nullptr;
-  if (tmp.size() > 2 && tmp[0] == '0' && (tmp[1] == 'x' || tmp[1] == 'X'))
-    d = (double)std::strtoull(tmp.c_str() + 2, &end, 16);
-  else if (tmp.size() > 2 && tmp[0] == '0' && (tmp[1] == 'b' || tmp[1] == 'B'))
-    d = (double)std::strtoull(tmp.c_str() + 2, &end, 2);
-  else if (tmp.size() > 2 && tmp[0] == '0' && (tmp[1] == 'o' || tmp[1] == 'O'))
-    d = (double)std::strtoull(tmp.c_str() + 2, &end, 8);
-  else
-    d = std::strtod(tmp.c_str(), &end);
-  return (end && *end == '\0') ? d : std::nan("");
+  d = std::strtod(tmp.c_str(), &end);
+  return end == tmp.c_str() + tmp.size() ? d : std::nan("");
 }
 
 static inline double toNumber(JSVal v) {
@@ -13875,18 +13908,18 @@ static JSVal natStrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natStrSubstr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("String.prototype.substr called on null or undefined");
-  std::string s = rt->toString(th);
-  int64_t slen = (int64_t)s.size();
-  int64_t st = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
-  if (st < 0)
-    st = std::max<int64_t>(0, slen + st);
-  if (st >= slen)
+  std::string tmp;
+  std::string_view s = asStrViewOrTmp(rt, th, tmp);
+  JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
+  bool isAsc = js && (js->flags & STR_ASCII);
+  int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
+  int64_t st = n > 0 ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t cnt = n > 1 && a[1] != JS_UNDEF ? std::clamp<int64_t>(idxFromNum(toNumber(a[1])), 0, len - st) : len - st;
+  if (cnt == 0)
     return fromPtr(TAG_STR, rt->emptyStr);
-  int64_t len = (n > 1 && a[1] != JS_UNDEF) ? idxFromNum(toNumber(a[1])) : (slen - st);
-  if (len <= 0)
-    return fromPtr(TAG_STR, rt->emptyStr);
-  len = std::min(len, slen - st);
-  return fromPtr(TAG_STR, rt->newStringRaw(s.data() + st, (u32)len));
+  if (isAsc)
+    return fromPtr(TAG_STR, rt->newStringRaw(s.data() + st, (u32)cnt));
+  return fromPtr(TAG_STR, rt->newString(js ? rt->strU16Slice(js, st, st + cnt) : utf16SliceStr(s, st, st + cnt)));
 }
 static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   std::string tmpS, tmpSub;
@@ -14514,28 +14547,10 @@ static JSVal natStrToLower(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       c = (char)(c + 32);
   return fromPtr(TAG_STR, rt->newString(s));
 }
-static JSVal natStrTrim(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+template <bool Head, bool Tail>
+static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   std::string s = rt->toString(th);
-  size_t b = 0, e = s.size();
-  while (b < e && (unsigned char)s[b] <= ' ')
-    b++;
-  while (e > b && (unsigned char)s[e - 1] <= ' ')
-    e--;
-  return fromPtr(TAG_STR, rt->newString(s.substr(b, e - b)));
-}
-static JSVal natStrTrimStart(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  std::string s = rt->toString(th);
-  size_t b = 0;
-  while (b < s.size() && (unsigned char)s[b] <= ' ')
-    b++;
-  return fromPtr(TAG_STR, rt->newString(s.substr(b)));
-}
-static JSVal natStrTrimEnd(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  std::string s = rt->toString(th);
-  size_t e = s.size();
-  while (e > 0 && (unsigned char)s[e - 1] <= ' ')
-    e--;
-  return fromPtr(TAG_STR, rt->newString(s.substr(0, e)));
+  return fromPtr(TAG_STR, rt->newString(std::string(trimWs(s, Head, Tail))));
 }
 static bool isRegExpArg(JSRuntime* rt, JSVal v) {
   if (!isObjectLike(v))
@@ -14900,9 +14915,7 @@ static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       return fromNum(std::trunc(d));
   }
   std::string s = rt->toString(a[0]);
-  size_t i = 0;
-  while (i < s.size() && (unsigned char)s[i] <= ' ')
-    i++;
+  size_t i = s.size() - trimWs(s, true, false).size();
   bool neg = false;
   if (i < s.size() && (s[i] == '-' || s[i] == '+'))
     neg = (s[i++] == '-');
@@ -14935,9 +14948,7 @@ static JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     return fromNum(std::nan(""));
   std::string s = rt->toString(a[0]);
-  size_t i = 0, len = s.size();
-  while (i < len && (unsigned char)s[i] <= ' ')
-    i++;
+  size_t len = s.size(), i = len - trimWs(s, true, false).size();
   if (i >= len)
     return fromNum(std::nan(""));
   size_t start = i;
@@ -33328,11 +33339,11 @@ void JSRuntime::initBuiltins() {
                         {"repeat", natStrRepeat, 1},
                         {"toUpperCase", natStrToUpper, 0},
                         {"toLowerCase", natStrToLower, 0},
-                        {"trim", natStrTrim, 0},
-                        {"trimStart", natStrTrimStart, 0},
-                        {"trimLeft", natStrTrimStart, 0},
-                        {"trimEnd", natStrTrimEnd, 0},
-                        {"trimRight", natStrTrimEnd, 0},
+                        {"trim", natStrTrimEnds<true, true>, 0},
+                        {"trimStart", natStrTrimEnds<true, false>, 0},
+                        {"trimLeft", natStrTrimEnds<true, false>, 0},
+                        {"trimEnd", natStrTrimEnds<false, true>, 0},
+                        {"trimRight", natStrTrimEnds<false, true>, 0},
                         {"startsWith", natStrStartsWith, 1},
                         {"endsWith", natStrEndsWith, 1},
                         {"includes", natStrIncludes, 1},
@@ -77527,6 +77538,19 @@ var bad = "";
   });
 }
 )JS";
+static const char* const kWhiteSpaceScript = R"JS(
+// White space of ECMA-262 and substr() by UTF-16 units
+var bad = "";
+{
+  const b = (function () { return "bound"; }).bind(null), W = ["a","é","a","56832","1","😀","a","é","本","本","日本","","本語","","b","7","5","0","-5","NaN","0","0","à","1","1","31","true","true","NaN","NaN","NaN","NaN","NaN","NaN","NaN","NaN","4.722366482869645e+21","NaN","NaN","NaN","15","NaN","NaN","Infinity","-Infinity","NaN","0.5","5","5","NaN","NaN","NaN","NaN","NaN","NaN","NaN","31","31","9007199254740992","9007199254740996","Infinity","Infinity","-Infinity","NaN","NaN","true","12","0","144115188075855900","1.2379400392853805e+27","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","1,2,2,1","1,1,1.5,0","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2","3,3,3,3","NaN,NaN,NaN,2"], E = ["'éa'.substr(1,1)", "'éa'.substr(0,1)", "'éa'.substr(-1)", "'\\u{1F600}a'.substr(1,1).charCodeAt(0)", "'\\u{1F600}a'.substr(1,1).length", "'\\u{1F600}a'.substr(0,2)", "'\\u{1F600}a'.substr(2)", "'aéb'.substr(1.9,1)", "'日本語'.substr(1,1)", "'日本語'.substr(-2,1)", "'日本語'.substr(-9,2)", "'日本語'.substr(3)", "'日本語'.substr(1)", "''.substr(0,1)", "'abc'.substr(-2,1)", "parseInt({valueOf(){return 3},toString(){return '7'}})", "'\\0 a \\0'.trim().length", "Number('\\u00a0')", "Number('\\u00a0-5\\ufeff')", "Number('1\\u00a02')", "+'\\u2003'", "'\\u2003 \\n'.trim().length", "'à'.trim()", "'\\u3042\\u3000'.trimEnd().length", "'\\u200b'.trim().length", "parseInt('\\u2028 0x1f')", "'5\\u00a0' == 5", "isNaN('\\u180e1')", "Number('inf')", "Number('nan')", "Number('INFINITY')", "Number('infinity')", "Number('0x')", "Number('0x1p3')", "Number('0x-5')", "Number('0x 5')", "Number('0xffffffffffffffffff')", "Number('0b2')", "Number('0b')", "Number('0o18')", "Number('0o17')", "Number('-0x5')", "Number('+0b1')", "Number('1e1000')", "Number('-1e1000')", "Number('.')", "Number('.5')", "Number('5.')", "Number('+.5e1')", "Number('e5')", "Number('1e')", "Number('1_000')", "Number('1\\0')", "Number('\\0')", "Number('--1')", "Number('+ 1')", "Number('0x1F')", "Number('0X1f')", "Number('0x20000000000001')", "Number('0x20000000000003')", "Number('0x1'+'0'.repeat(300))", "Number('0b1'+'0'.repeat(1100))", "Number('-Infinity')", "Number('Infinityx')", "Number('- Infinity')", "Object.is(Number('-0'),-0)", "Number('00012')", "Number('1e-400')", "Number('0x20000000000001'+'8')", "Number('0x40000000000002'+'0'.repeat(8)+'1')"];
+  for (const c of [9, 10, 11, 12, 13, 32, 160, 0x1680, 0x2000, 0x2003, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff, 0x200b, 0x85, 0x180e, 0, 1, 31, 127]) { const w = "String.fromCharCode(" + c + ")"; E.push(`[(${w}+"a"+${w}).trim(), (${w}+"a"+${w}).trimStart(), (${w}+"a"+${w}).trimEnd(), (${w}+"é"+${w}).trim()].map(s => s.length).join()`, `[Number(${w}+"1"+${w}), parseInt(${w}+"1"), parseFloat(${w}+"1.5"), (${w}+${w}).trim().length].join()`); }
+  E.forEach((e, k) => {
+    const f = new Function("b", "return " + e), show = () => { try { return String(f(b)); } catch (x) { return x.name; } };
+    let r = show(); for (let i = 0; i < 150 && W && r === W[k]; i++) r = show();
+    if (!W) (globalThis.out ||= []).push(r); else if (r !== W[k]) bad += e + ": " + r + " instead of " + W[k] + "; ";
+  });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79624,7 +79648,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
       ok = false;
-    if (!runScriptRegressions("string", {kObjectStringScript, kStringRestScript}, verifyIr))
+    if (!runScriptRegressions("string", {kObjectStringScript, kStringRestScript, kWhiteSpaceScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
       ok = false;
