@@ -1008,12 +1008,13 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
     v->users.erase(last - 1);
 }
 
-// removes v's dead users in one pass (removeUser of each is quadratic for
+// removes v's users that are gone in one pass (removeUser of each is quadratic for
 // many), the others keep their order
-void removeDeadUsers(Inst* v) {
+template <class F>
+static void removeUsers(Inst* v, F gone) {
   u32 w = 0;
   for (Inst* u : v->users) {
-    if (!u->dead) {
+    if (!gone(u)) {
       v->users[w++] = u;
       continue;
     }
@@ -1022,6 +1023,20 @@ void removeDeadUsers(Inst* v) {
       memEpoch++;
   }
   v->users.n = w;
+}
+void removeDeadUsers(Inst* v) {
+  removeUsers(v, [](Inst* u) { return u->dead; });
+}
+void removeFormerUsers(Inst* v) {
+  removeUsers(v, [&](Inst* u) {
+    for (Inst* a : u->args)
+      if (a == v)
+        return false;
+    return true;
+  });
+  if (irRealUsers(v, 4) <= 3)  // (as removeUser)
+    for (Inst* u : v->users)
+      u->touched = true;
 }
 
 void replaceAllUses(Inst* old, Inst* nw) {

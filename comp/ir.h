@@ -1317,6 +1317,7 @@ void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void irResetUserPlaces();  // of removeUser(), before another module
 void removeDeadUsers(Inst* v);
+void removeFormerUsers(Inst* v);  // those that take other values since
 void replaceAllUses(Inst* old, Inst* nw);
 void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users);
 inline void irAddEdge(Block* from, Block* to) {

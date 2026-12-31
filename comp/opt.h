@@ -116,7 +116,7 @@ struct Opt : OptEpochs {
   void replace(Inst* i, Inst* by);
   void toConst(Inst* i, i64 v, u8 ty);
   Inst* constBefore(Inst* at, i64 v, u8 ty);
-  void setArg(Inst* i, u32 n, Inst* v);
+  void setArg(Inst* i, u32 n, Inst* v, bool remove = true);  // remove: i from the users of its operand
   void addArg(Inst* i, Inst* v);
   static bool binary(Op o);
   static bool unary(Op o);

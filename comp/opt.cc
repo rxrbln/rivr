@@ -177,8 +177,9 @@ static Inst* entryConst(IRFunc* f, Inst* at, i64 v, u8 ty) {
   return k;
 }
 
-RIVR_NOINLINE void Opt::setArg(Inst* i, u32 n, Inst* v) {
-  removeUser(i->args[n], i);
+RIVR_NOINLINE void Opt::setArg(Inst* i, u32 n, Inst* v, bool remove) {
+  if (remove)
+    removeUser(i->args[n], i);
   i->args[n] = v;
   v->users.push(i);
   readArg(i, n);
@@ -7975,10 +7976,13 @@ RIVR_NOINLINE void Opt::narrow() {
         continue;
       us.resize(a->users.n);
       memcpy(us.p, a->users.p, (size_t)a->users.n * sizeof(Inst*));
+      bool former = false;
       for (Inst* u : us) {
         if (u->dead || u->op == Op::DbgValue || u->id >= dem.n)
           continue;
-        u32 du = u->ty == IT_W ? demP[u->id] : W;
+        u32 du = u->ty == IT_W ? demP[u->id] : W, uses = 0;
+        for (Inst* x : u->args)
+          uses += x == a;
         for (u32 k = 0; k < u->args.n; k++) {
           if (u->args[k] != a)
             continue;
@@ -8001,11 +8005,14 @@ RIVR_NOINLINE void Opt::narrow() {
                 x = a->args[j];
           }
           if (x && x->ty == IT_W) {
-            setArg(u, k, x);
+            setArg(u, k, x, uses > 1);
+            former |= uses == 1;
             changed = true;
           }
         }
       }
+      if (former)
+        removeFormerUsers(a);
     }
     trimVec(us);
   }
