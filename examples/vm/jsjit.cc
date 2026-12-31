@@ -37893,6 +37893,11 @@ static JSVal js_slice_rest(JSRuntime* rt, JSVal src, uintptr_t from) {
       for (u32 i = 0; i < cnt; i++)
         rt->arrAppend(out, rt->getElem(src, fromNum((double)(from + i))));
     }
+  } else if (isTag(src, TAG_STR)) {
+    // js_iter_start() gives strings whose code points are their elements as they are
+    const u32 len = (u32)rt->strU16Len(asPtr<JSString>(src));
+    for (uintptr_t i = from; i < len; i++)
+      rt->arrAppend(out, rt->getElem(src, fromNum((double)i)));
   }
   rt->gcTop = gf.prev;
   return roots[1];
@@ -77510,6 +77515,18 @@ var bad = "", nT = 0;
   for (const round of ["", " again"]) for (const [i, [n, f]] of C.entries()) if (W) T(n + round, f, W[i]); else if (!round) { let r; try { r = show(f()); } catch (e) { r = e.name; } (globalThis.out ||= []).push(r); }
 }
 )JS";
+static const char* const kStringRestScript = R"JS(
+// The rest of a string in a pattern
+var bad = "";
+{
+  const b = (function () { return "bound"; }).bind(null), W = ["3","b,c","70000","é,b","0","ba"], E = ["[...'abc'].length", "(([x, ...y]) => y.join())('abc')", "(([...y]) => y.length)('x'.repeat(70000))", "(([x, ...y]) => y.join())('aéb')", "(([, , ...y]) => y.length)('ab')", "(([...[p, q]]) => q + p)('ab')"];
+  E.forEach((e, k) => {
+    const f = new Function("b", "return " + e), show = () => { try { return String(f(b)); } catch (x) { return x.name; } };
+    let r = show(); for (let i = 0; i < 150 && W && r === W[k]; i++) r = show();
+    if (!W) (globalThis.out ||= []).push(r); else if (r !== W[k]) bad += e + ": " + r + " instead of " + W[k] + "; ";
+  });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79607,7 +79624,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
       ok = false;
-    if (!runScriptRegressions("string", {kObjectStringScript}, verifyIr))
+    if (!runScriptRegressions("string", {kObjectStringScript, kStringRestScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
       ok = false;
