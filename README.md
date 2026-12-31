@@ -439,6 +439,15 @@ several short reads, since a fast pipe also returns some. The short read
 before the end of a file keeps the size. The size does not grow again;
 `IoSize.reset` starts over for another stream.
 
+## x86 binary tools
+
+* `rivr ar rcs ARCHIVE OBJECT...` creates a new indexed regular archive
+  from x86-64 ELF or COFF objects. Remove an older archive before rebuilding it.
+* `rivr nm [-A] FILE...` lists x86-64 ELF symbols.
+* `rivr strip -o OUTPUT INPUT` strips an x86-64 ELF executable or shared object.
+
+Run `make test-binutils` to check ELF and COFF archive indexes and ELF stripping.
+
 ## Unix tools
 
 The Unix utilities in `tests/tools/` share the ELF32 and ELF64 reader in

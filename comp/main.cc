@@ -13,6 +13,8 @@
 #include <sys/resource.h>
 #endif
 
+int binaryTool(std::string_view tool, int argc, char** argv);
+
 static void usage() {
   fprintf(stderr,
           "usage: rivr [options] file.rv... (or C sources, file.c)\n"
@@ -22,6 +24,7 @@ static void usage() {
           "  -I DIR        look for imports (import a.b; is a/b.rv) in DIR, after the\n"
           "                importing file's directory and before the default lib/;\n"
           "                for C sources the headers; -isystem DIR: after those\n"
+          "  ar|nm|strip   x86-64 archive and ELF utilities\n"
           "  -D NAME[=V]   C sources: define a macro (1 without V); -U NAME undefines one\n"
           "  -include FILE C sources: pre-include FILE before each input\n"
           "  -x c|c++      treat inputs (including '-' for stdin) as C or C++ sources\n"
@@ -206,6 +209,11 @@ extern "C"
   } cli;
   const char* host = hostTarget();
   cli.target = host ? host : "rv64";
+  if (argc > 1) {
+    std::string_view tool = argv[1];
+    if (tool == "ar" || tool == "strip" || tool == "nm")
+      return binaryTool(tool, argc - 2, argv + 2);
+  }
   std::string_view listing;
   bool haveBase = false, freestanding = false;
   u64 base = 0;
