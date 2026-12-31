@@ -13,28 +13,6 @@
 
 // --- UTF-16 Code-Unit Helpers (Zero-Overhead ASCII Fast Path, WTF-8 Lone Surrogate Support) ---
 
-// Decode one UTF-8/WTF-8 code point (including 3-byte WTF-8 lone surrogates 0xD800..0xDFFF).
-static inline uint32_t decodeWtf8Cp(std::string_view s, size_t& i) {
-  uint8_t b0 = (uint8_t)s[i];
-  if (b0 < 0x80) {
-    i++;
-    return b0;
-  }
-  u32 cp = 0;
-  size_t next = i;
-  if (b0 < 0xf8 && vmUtf8Decode(s.data(), s.size(), i, cp, next, true)) {
-    i = next;
-    return cp;
-  }
-  i++;
-  return 0xfffd;
-}
-
-static inline void appendWtf8Cp(std::string& out, uint32_t cp) {
-  if (cp <= 0x10ffff)
-    vmUtf8Encode(cp, out, true);
-}
-
 static inline bool isAsciiView(std::string_view s) {
   const char* p = s.data();
   size_t i = 0, n = s.size();
@@ -58,12 +36,12 @@ static inline u32 strUtf16Len(const JSString* s) {
   return (s->flags & STR_ASCII) ? s->len : utf16LenOfUtf8(strView(s));
 }
 
-// The unit at a place that vm_utf16.h gave, `next` becomes the one behind it; -1 behind the end
+// The unit at a place in UTF-16 units, `next` becomes the one behind it; -1 behind the end
 static inline int32_t utf16UnitAt(std::string_view s, VmUtf16Pos at, VmUtf16Pos* next = nullptr) {
   if (at.byte >= s.size())
     return -1;
   size_t i = at.byte;
-  const uint32_t cp = decodeWtf8Cp(s, i);
+  const uint32_t cp = vmTakeChar(s, i);
   if (next)
     *next = cp > 0xffff && !at.low ? VmUtf16Pos{at.byte, true} : VmUtf16Pos{i, false};
   return (int32_t)(cp <= 0xffff ? cp : at.low ? 0xdc00 + (cp & 0x3ff) : 0xd800 + ((cp - 0x10000) >> 10));
@@ -76,39 +54,21 @@ static int32_t utf16CharCodeAt(std::string_view s, int64_t target) {
 static std::string utf16UnitToStr(int32_t cu) {
   std::string out;
   if (cu >= 0)
-    appendWtf8Cp(out, (uint32_t)cu);
+    utf8::append(out, (uint32_t)cu);
   return out;
 }
 
 static std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en) {
-  return en <= st ? std::string() : vmUtf16Slice(s, (size_t)st, (size_t)en);
+  return en <= st ? std::string() : utf8::slice_units(s, (size_t)st, (size_t)en);
 }
 
 // Order of two texts by UTF-16 units: that of the bytes, but characters beyond U+FFFF come before U+E000 to U+FFFF
-[[gnu::noinline]] static int utf16CompareWide(std::string_view a, std::string_view b) {
-  const size_t n = std::min(a.size(), b.size());
-  size_t i = 0;
-  while (i < n && a[i] == b[i])
-    i++;
-  if (i == n)
-    return a.size() < b.size() ? -1 : a.size() > b.size();
-  const uint8_t x = (uint8_t)a[i], y = (uint8_t)b[i];
-  if (std::max(x, y) < 0xf0 || std::min(x, y) < 0xed || std::min(x, y) >= 0xf0)
-    return x < y ? -1 : 1;
-  const VmUtf16Pos at{i, false};
-  VmUtf16Pos p = at, q = at;
-  for (;;) {
-    const int32_t c = utf16UnitAt(a, p, &p), d = utf16UnitAt(b, q, &q);
-    if (c != d)
-      return c < d ? -1 : 1;
-  }
-}
 static inline int utf16Compare(std::string_view a, std::string_view b) {
   const size_t n = std::min(a.size(), b.size());
   const int c = n ? std::memcmp(a.data(), b.data(), n) : 0;
   if (c == 0)
     return a.size() < b.size() ? -1 : a.size() > b.size();
-  return !isAsciiView(a) && !isAsciiView(b) ? utf16CompareWide(a, b) : c;
+  return !isAsciiView(a) && !isAsciiView(b) ? utf8::compare_units(a.data(), a.size(), b.data(), b.size()) : c;
 }
 
 // Does `sub` stand at this place?

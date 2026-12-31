@@ -15,8 +15,6 @@
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_timezone.h"
 #include "examples/vm/vm_url.h"
-#include "examples/vm/vm_unitext.h"
-#include "examples/vm/vm_utf16.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -635,11 +633,11 @@ static_assert(sizeof(JSString) == 44, "JSString must stay 44 bytes on 32-bit");
 using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false, true, true>;
 // Appends to the text that begins at `begin`; the two halves of a character that meet there become one of four bytes
 static inline char* jsStrPut(const char* begin, char* out, const char* p, u32 len) {
-  if (len >= 3 && out - begin >= 3 && vmIsSurrogateAt(p, 0xb0, 0xbf) && vmIsSurrogateAt(out - 3, 0xa0, 0xaf)) {
+  if (utf8::is_half(p, len, true) && out - begin >= 3 && utf8::is_half(out - 3, 3, false)) {
     char h[6];
     std::memcpy(h, out - 3, 3);
     std::memcpy(h + 3, p, 3);
-    vmJoinPair(h, out - 3);
+    std::memcpy(out - 3, h, utf8::join_halves(h, 6));
     out++;
     p += 3;
     len -= 3;
@@ -3023,8 +3021,8 @@ struct JSRuntime {
     size_t units() { return indexed() ? index->units() : vmUtf16Len(text); }
     // Most calls go on from the place of the last one; byte is the start of a character or the end
     size_t unitOf(size_t byte) {
-      const size_t unit = byte >= lastByte && byte - lastByte < 1024 ? lastUnit + vmUtf16Count(text.data() + lastByte, byte - lastByte)
-                          : indexed()                                ? index->toUnit(text, byte)
+      const size_t unit = byte >= lastByte && byte - lastByte < 1024 ? lastUnit + utf8::units(text.data() + lastByte, byte - lastByte)
+                          : indexed()                                ? index->toUnit(byte)
                                                                      : vmByteToUtf16(text, byte);
       lastUnit = unit;
       lastByte = byte;
@@ -3033,7 +3031,7 @@ struct JSRuntime {
     VmUtf16Pos byteOf(size_t unit) {
       if (unit == lastUnit)
         return {lastByte, false};
-      return indexed() ? index->toByte(text, unit) : vmUtf16ToByte(text, unit);
+      return indexed() ? index->toByte(unit) : vmUtf16ToByte(text, unit);
     }
   };
   std::array<MatchText, 16> matchTexts;
@@ -8301,7 +8299,7 @@ struct JSRuntime {
         hi |= (uint8_t)s->data[i];
       isAsc = (hi & 0x80u) == 0;
     }
-    if (const u32 n = isAsc ? len : (u32)vmJoinSurrogates(s->data, len); n < len) {
+    if (const u32 n = isAsc ? len : (u32)utf8::join_halves(s->data, len); n < len) {
       memset(s->data + n, 0, len - n);
       if (n <= STR_INLINE_MAX && len > STR_INLINE_MAX) {
         moveInline(s, n, bufFlag);
@@ -8333,7 +8331,7 @@ struct JSRuntime {
   }
   // A string never has the two halves of a character next to each other, so that equal strings have equal bytes
   static u32 joinInline(JSString* s, u32 len) {
-    const u32 n = (u32)vmJoinSurrogates(s->inlineBuf, len);
+    const u32 n = (u32)utf8::join_halves(s->inlineBuf, len);
     memset(s->inlineBuf + n, 0, len - n);
     return n;
   }
@@ -8431,7 +8429,7 @@ struct JSRuntime {
         hi |= (uint8_t)p[i];
       isAsc = (hi & 0x80u) == 0;
       if (!isAsc) {
-        len = (u32)vmJoinSurrogates(mem, len);
+        len = (u32)utf8::join_halves(mem, len);
         mem[len] = '\0';
         if (len <= STR_INLINE_MAX) {
           moveInline(s, len, bufFlag);
@@ -15611,28 +15609,6 @@ static JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 
 // String builtins
-static bool decodeUtf8Cp(std::string_view s, size_t& i, uint32_t& cp) {
-  if (i >= s.size())
-    return false;
-  unsigned char b0 = (unsigned char)s[i];
-  if (b0 < 0x80) {
-    cp = b0;
-    i++;
-    return true;
-  }
-  size_t next = i;
-  if (b0 < 0xf8 && vmUtf8Decode(s.data(), s.size(), i, cp, next, true)) {
-    i = next;
-    return true;
-  }
-  cp = b0;
-  i++;
-  return true;
-}
-static void encodeUtf8Cp(std::string& out, uint32_t cp) {
-  if (cp <= 0x10ffff)
-    vmUtf8Encode(cp, out, true);
-}
 static JSVal natStringCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(n > 0 ? rt->toString(a[0]) : ""));
 }
@@ -15690,7 +15666,7 @@ static JSVal natStringFromCharCode(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
         i++;
       }
     }
-    encodeUtf8Cp(out, u);
+    utf8::append(out, u);
   }
   return fromPtr(TAG_STR, rt->newString(out));
 }
@@ -15701,7 +15677,7 @@ static JSVal natStringFromCodePoint(JSRuntime* rt, JSVal, const JSVal* a, u32 n)
     double d = rt->toNumberVal(a[i]);
     if (!std::isfinite(d) || std::floor(d) != d || d < 0.0 || d > 0x10ffff)
       rt->throwRangeError("Invalid code point");
-    encodeUtf8Cp(out, (uint32_t)d);
+    utf8::append(out, (uint32_t)d);
   }
   return fromPtr(TAG_STR, rt->newString(out));
 }
@@ -15714,16 +15690,14 @@ static JSString* nextStrCodePoint(JSRuntime* rt, JSString* s, u32& idx) {
   }
   std::string_view sv = strView(s);
   size_t next = idx;
-  uint32_t cp = 0;
-  decodeUtf8Cp(sv, next, cp);
+  const uint32_t cp = vmTakeChar(sv, next);
   if (cp >= 0xd800u && cp <= 0xdbffu && next < sv.size()) {
     size_t afterLo = next;
-    uint32_t lo = 0;
-    decodeUtf8Cp(sv, afterLo, lo);
+    const uint32_t lo = vmTakeChar(sv, afterLo);
     if (lo >= 0xdc00u && lo <= 0xdfffu) {
       uint32_t fullCp = 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u));
       std::string out;
-      encodeUtf8Cp(out, fullCp);
+      utf8::append(out, fullCp);
       idx = (u32)afterLo;
       return rt->newString(out);
     }
@@ -17476,8 +17450,7 @@ struct DateReader {
   explicit DateReader(std::string_view sv) {
     // Characters outside of ASCII are white space or parts of words
     for (size_t i = 0; i < sv.size();) {
-      uint32_t c = 0;
-      decodeUtf8Cp(sv, i, c);
+      const uint32_t c = vmTakeChar(sv, i);
       bool ws = c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
                 c == 0x3000 || c == 0xfeff;
       s.push_back(c < 0x80 ? (char)c : ws ? ' ' : '\x7f');
@@ -19599,8 +19572,7 @@ static double intlCompareStrings(const JSIntlCollator& col, std::string_view a, 
     std::vector<uint32_t> out;
     size_t i = 0;
     while (i < s.size()) {
-      uint32_t cp = 0;
-      decodeUtf8Cp(s, i, cp);
+      const uint32_t cp = vmTakeChar(s, i);
       if (col.ignorePunctuation && cp < 128 && (std::ispunct((unsigned char)cp) || cp == ' '))
         continue;
       out.push_back(cp);
@@ -19734,15 +19706,8 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   intlSetRounding(rt, o, *pr);
   return fromPtr(TAG_OBJ, o);
 }
-static bool uniHas(const char* prop, uint32_t cp) {
-  static thread_local std::map<std::string_view, CpSet> sets;
-  CpSet& set = sets[prop];
-  if (set.r.empty())
-    uniProperty(prop, set);
-  return set.has(cp);
-}
-static bool matchUniLetter(uint32_t cp) { return uniHas("L", cp); }
-static bool matchUniDecimal(uint32_t cp) { return uniHas("Nd", cp); }
+static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
+static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
 
 static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSIntlPluralRules pr;
@@ -20133,8 +20098,7 @@ struct IntlSegItem {
   u32 u16Pos = 0;
   for (size_t i = 0; i < s.size();) {
     size_t bs = i;
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
+    const uint32_t cp = vmTakeChar(s, i);
     u32 ul = cp > 0xFFFF ? 2u : 1u;
     cps.push_back({cp, bs, i, u16Pos, ul});
     u16Pos += ul;
@@ -21218,7 +21182,7 @@ static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   while (i < s.size()) {
     uint32_t cp = 0;
     size_t prev = i;
-    decodeUtf8Cp(s, i, cp);
+    cp = vmTakeChar(s, i);
     if (first && ((cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z'))) {
       appendHex(cp);
     } else if (cp == '^' || cp == '$' || cp == '\\' || cp == '.' || cp == '*' || cp == '+' || cp == '?' ||
@@ -22385,7 +22349,7 @@ struct JsonParser {
               }
             }
           }
-          vmUtf8Encode(cp, out, true);
+          utf8::append(out, cp);
           break;
         }
         default:
@@ -28694,7 +28658,7 @@ static std::string uriEncodeImpl(JSRuntime* rt, std::string_view s, bool fullUri
   out.reserve(s.size());
   for (size_t i = 0; i < s.size(); i++) {
     const unsigned char c = (unsigned char)s[i];
-    if (c == 0xed && i + 3 <= s.size() && vmIsSurrogateAt(s.data() + i, 0xa0, 0xbf))
+    if (c == 0xed && utf8::find_half(s.data() + i, std::min<size_t>(3, s.size() - i)) == 0)
       rt->throwURIError("URI malformed");
     if (isUriUnescaped(c, fullUri))
       out.push_back((char)c);
@@ -28791,8 +28755,7 @@ static JSVal natBtoa(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::vector<uint8_t> bytes;
   bytes.reserve(s.size());
   for (size_t i = 0; i < s.size();) {
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
+    const uint32_t cp = vmTakeChar(s, i);
     if (cp > 0xff)
       rt->throwVal(makeDomError(rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range"));
     bytes.push_back((uint8_t)cp);
@@ -28824,14 +28787,14 @@ static JSVal natAtob(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (c0 < 0 || c1 < 0 || c2 == -1 || c3 == -1)
       invalid();
     uint32_t b0 = (uint32_t)((c0 << 2) | (c1 >> 4));
-    encodeUtf8Cp(out, b0);
+    utf8::append(out, b0);
     if (c2 != -2) {
       uint32_t b1 = (uint32_t)(((c1 & 15) << 4) | (c2 >> 2));
-      encodeUtf8Cp(out, b1);
+      utf8::append(out, b1);
     }
     if (c3 != -2) {
       uint32_t b2 = (uint32_t)(((c2 & 3) << 6) | c3);
-      encodeUtf8Cp(out, b2);
+      utf8::append(out, b2);
     }
   }
   return fromPtr(TAG_STR, rt->newString(out));
@@ -28862,8 +28825,7 @@ static JSVal natTextEncEncodeInto(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   u32 cap = dst->len, written = 0, readU16 = 0;
   for (size_t i = 0; i < s.size();) {
     size_t prev = i;
-    uint32_t cp = 0;
-    decodeUtf8Cp(s, i, cp);
+    const uint32_t cp = vmTakeChar(s, i);
     u32 byteLen = (u32)(i - prev);
     if (written + byteLen > cap)
       break;
@@ -29757,7 +29719,7 @@ static std::string encodeBytes(const uint8_t* data, size_t len, std::string_view
     std::string out;
     out.reserve(len);
     for (size_t i = 0; i < len; i++)
-      encodeUtf8Cp(out, data[i]);
+      utf8::append(out, data[i]);
     return out;
   }
   if (enc == "ascii") {
@@ -29795,8 +29757,7 @@ static std::vector<uint8_t> decodeBytes(std::string_view s, std::string_view enc
   if (enc == "latin1" || enc == "binary" || enc == "ascii") {
     size_t i = 0;
     while (i < s.size()) {
-      uint32_t cp = 0;
-      decodeUtf8Cp(s, i, cp);
+      const uint32_t cp = vmTakeChar(s, i);
       out.push_back((uint8_t)(cp & 0xff));
     }
     return out;
@@ -38306,7 +38267,7 @@ struct Lexer {
   }
   static void appendUtf8(std::string& out, uint32_t cp) {
     if (cp <= 0x10ffff)
-      vmUtf8Encode(cp, out, true);
+      utf8::append(out, cp);
   }
   int peekPast() const {
     Lexer l = *this;
@@ -38315,7 +38276,7 @@ struct Lexer {
   char peek(size_t o = 0) const { return pos + o < src.size() ? src[pos + o] : '\0'; }
   static bool idChar(u32 c, bool first) {
     return c < 128 ? (first ? id0Ascii((u8)c) : id1Ascii((u8)c))
-                   : (first ? uniInSet<kUniIdStart>(c) : c == 0x200c || c == 0x200d || uniInSet<kUniIdContinue>(c));
+                   : utf8::has(c, first ? utf8::Property::ID_Start : utf8::Property::ID_Continue) || (!first && (c == 0x200c || c == 0x200d));
   }
   // The characters of an identifier from here on go to `text`, which has `skip` bytes that do not belong to it
   int readIdent(size_t skip, int kw) {
@@ -49671,27 +49632,15 @@ void JSRuntime::safeCleanupTier1() {
 }
 
 // The units of a text that has none above U+00FF; false if it has
-static bool latin1Units(std::string_view s, std::vector<uint8_t>& out) {
-  size_t two = 0;
-  for (const char ch : s) {
-    const uint8_t c = (uint8_t)ch;
-    if (c > 0xc3)
-      return false;
-    two += c >= 0xc0;
-  }
-  out.resize(s.size() - two);
-  uint8_t* to = out.data();
-  for (size_t i = 0; i < s.size(); i++)
-    if ((uint8_t)s[i] < 0x80)
-      *to++ = (uint8_t)s[i];
-    else if (!vmUtf8Cont(s[i]) && i + 1 < s.size() && vmUtf8Cont(s[i + 1]) && to < out.data() + out.size())
-      *to++ = (uint8_t)((s[i] & 3) << 6 | (s[i + 1] & 0x3f)), i++;
-    else
-      break;
-  if (to == out.data() + out.size())
-    return true;
-  out = {};
-  return false;
+static bool latin1Units(std::string_view s, size_t units, std::vector<uint8_t>& out) {
+  if (std::any_of(s.begin(), s.end(), [](char c) { return (uint8_t)c > 0xc3; }))
+    return false;
+  out.resize(units);
+  size_t n = 0;
+  const bool ok = utf8::to_utf16(s.data(), s.size(), [&](uint32_t c) { out[n++] = (uint8_t)c; });
+  if (!ok || n != units)
+    out = {};
+  return !out.empty();
 }
 // wantIdx: the units too, not only their number
 JSRuntime::StrUtf16Info& JSRuntime::getStrUtf16Info(JSString* s, bool wantIdx) {
@@ -49707,7 +49656,7 @@ JSRuntime::StrUtf16Info& JSRuntime::getStrUtf16Info(JSString* s, bool wantIdx) {
     info.utf16Len = (u32)vmUtf16Len(sv);
   }
   if (wantIdx && !info.hasIdx) {
-    if (!info.index && !latin1Units(sv, info.latin1))
+    if (!info.index && !latin1Units(sv, info.utf16Len, info.latin1))
       info.index = std::make_unique<VmUtf16Index>(sv);
     info.hasIdx = true;
   }
@@ -49736,14 +49685,14 @@ VmUtf16Pos JSRuntime::strU16ToByte(JSString* s, size_t unit) {
   std::string_view sv = strView(s);
   if (s->flags & STR_ASCII)
     return {std::min(unit, sv.size()), false};
-  return s->len <= 64 ? vmUtf16ToByte(sv, unit) : strU16Index(s).toByte(sv, unit);
+  return s->len <= 64 ? vmUtf16ToByte(sv, unit) : strU16Index(s).toByte(unit);
 }
 
 u32 JSRuntime::strByteToU16(JSString* s, VmUtf16Pos at) {
   std::string_view sv = strView(s);
   if (s->flags & STR_ASCII)
     return (u32)at.byte;
-  return (u32)(s->len <= 64 ? vmByteToUtf16(sv, at.byte) : strU16Index(s).toUnit(sv, at.byte)) + at.low;
+  return (u32)(s->len <= 64 ? vmByteToUtf16(sv, at.byte) : strU16Index(s).toUnit(at.byte)) + at.low;
 }
 
 int32_t JSRuntime::strU16CharCodeAt(JSString* s, int64_t target) {
@@ -49770,7 +49719,7 @@ int32_t JSRuntime::strU16CharCodeAt(JSString* s, int64_t target) {
   if (!info.latin1.empty())
     return info.latin1[(size_t)target];
   if ((u32)target != info.lastU16)
-    info.last = info.index->toByte(sv, (size_t)target);
+    info.last = info.index->toByte((size_t)target);
   info.lastU16 = (u32)target + 1;
   return utf16UnitAt(sv, info.last, &info.last);
 }
@@ -49782,7 +49731,7 @@ std::string JSRuntime::strU16Slice(JSString* s, int64_t st, int64_t en) {
   if (s->len <= 64)
     return utf16SliceStr(sv, st, en);
   const VmUtf16Index& ix = strU16Index(s);
-  return vmUtf16Between(sv, ix.toByte(sv, (size_t)st), ix.toByte(sv, (size_t)en));
+  return vmUtf16Between(sv, ix.toByte((size_t)st), ix.toByte((size_t)en));
 }
 
 // --- High-Performance RIR SSA JIT Compiler (using librivr.a) ---

@@ -9,7 +9,7 @@
 #include "vm_crypto.h"
 #include "vm_hash.h"
 #include "vm_regex_jit.h"
-#include "vm_unicode.h"
+#include "vm_text.h"
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -78,84 +78,20 @@ struct CpSet {
   bool single() const { return r.size() == 1 && r[0].first == r[0].second; }
 };
 
-// --- Tables of vm_unicode.h ---
-static inline u32 uniNum(const uint8_t*& p) {
-  u32 v = 0, sh = 0;
-  while (*p & 128) {
-    v |= (u32)(*p++ & 127) << sh;
-    sh += 7;
-  }
-  return v | (u32)*p++ << sh;
+static bool addUniSet(utf8::Set set, CpSet& out) {
+  utf8::each(set, [&](u32 lo, u32 hi) { out.add(lo, hi); });
+  return (bool)set;
 }
-
-static CpSet uniSet(u32 idx) {
-  CpSet o;
-  const uint8_t* p = kUniData + kUniSets[idx].off;
-  u32 at = 0;
-  for (u32 k = 0; k < kUniSets[idx].n; k += 2) {
-    const u32 lo = at += uniNum(p);
-    at += uniNum(p);
-    o.add(lo, at - 1);
-  }
-  return o;
-}
-
-template <size_t N>
-static const UniName* uniFind(const UniName (&tab)[N], std::string_view name) {
-  auto it = std::lower_bound(tab, tab + N, name, [](const UniName& e, std::string_view v) { return e.name < v; });
-  return it != tab + N && name == it->name ? it : nullptr;
-}
-
 // \p{name} or \p{name=value} as ECMA-262 has them, false if there is no such property
 static bool uniProperty(std::string_view name, CpSet& out) {
   const size_t eq = name.find('=');
-  auto category = [&](std::string_view v) {
-    const UniName* e = uniFind(kUniGcNames, v);
-    for (u32 b = 0; e && b < 32; b++)
-      if (e->v >> b & 1)
-        out.add(uniSet(b));
-    out.norm();
-    return e != nullptr;
-  };
-  if (eq != name.npos) {
-    const std::string_view k = name.substr(0, eq), v = name.substr(eq + 1);
-    if (k == "General_Category" || k == "gc")
-      return category(v);
-    const bool ext = k == "Script_Extensions" || k == "scx";
-    if (!ext && k != "Script" && k != "sc")
-      return false;
-    const UniName* e = ext ? uniFind(kUniScxNames, v) : uniFind(kUniScNames, v);
-    if (e)
-      out = uniSet(e->v);
-    return e != nullptr;
-  }
-  if (name == "Any")
-    out = CpSet{{0, kUniMax}};
-  else if (name == "ASCII")
-    out = CpSet{{0, 127}};
-  else if (name == "Assigned")
-    out = uniSet((u32)__builtin_ctz(uniFind(kUniGcNames, "Cn")->v)).inverted();
-  else if (const UniName* e = uniFind(kUniBinNames, name))
-    out = uniSet(e->v);
-  else
-    return category(name);
-  return true;
-}
-
-template <size_t N>
-static u32 uniCase(const UniCaseRun (&tab)[N], u32 c) {
-  auto it = std::upper_bound(tab, tab + N, c, [](u32 v, const UniCaseRun& e) { return v < e.lo; });
-  if (it == tab)
-    return c;
-  --it;
-  const u32 d = c - it->lo;
-  return d % it->step == 0 && d / it->step < it->count ? c + (u32)it->delta : c;
-}
-
-template <size_t N>
-static const UniCaseFull* uniCaseFull(const UniCaseFull (&tab)[N], u32 c) {
-  auto it = std::lower_bound(tab, tab + N, c, [](const UniCaseFull& e, u32 v) { return e.cp < v; });
-  return it != tab + N && it->cp == c ? it : nullptr;
+  if (eq == name.npos)
+    return addUniSet(utf8::property_set(name.data(), name.size()), out) || addUniSet(utf8::category_set(name.data(), name.size()), out);
+  const std::string_view k = name.substr(0, eq), v = name.substr(eq + 1);
+  if (k == "General_Category" || k == "gc")
+    return addUniSet(utf8::category_set(v.data(), v.size()), out);
+  const bool ext = k == "Script_Extensions" || k == "scx";
+  return (ext || k == "Script" || k == "sc") && addUniSet(utf8::script_set(v.data(), v.size(), ext), out);
 }
 
 // Canonicalize() of ECMA-262: simple case folding with /u and /v, otherwise toUpperCase() where that is one unit
@@ -163,11 +99,9 @@ static u32 reCanon(u32 c, bool uni) {
   if (c < 128)
     return uni ? (c >= 'A' && c <= 'Z' ? c + 32 : c) : (c >= 'a' && c <= 'z' ? c - 32 : c);
   if (uni)
-    return uniCase(kUniFold, c);
-  if (c > 0xffff || uniCaseFull(kUniUpperFull, c))
-    return c;
-  const u32 u = uniCase(kUniUpper, c);
-  return u < 128 || u > 0xffff ? c : u;
+    return utf8::simple_fold(c);
+  u32 to[3];
+  return c > 0xffff || utf8::full_upper(c, to) != 1 || to[0] < 128 || to[0] > 0xffff ? c : to[0];
 }
 
 // The characters that are equal to others without regard to case, sorted by what they become
@@ -179,18 +113,17 @@ static const ReCaseTab& reCaseTab(bool uni) {
   static ReCaseTab* tab[2];
   std::call_once(once[uni], [uni] {
     auto* t = new ReCaseTab();
-    auto put = [&](u32 c) { t->e.push_back({reCanon(c, uni), c}); };
-    auto runs = [&](const auto& tb) {
-      for (const UniCaseRun& u : tb)
-        for (u32 k = 0; k < u.count; k++) {
-          put(u.lo + k * u.step);
-          put(u.lo + k * u.step + (u32)u.delta);
-        }
+    auto put = [&](u32 c, u32 to) {
+      if (c != to) {
+        t->e.push_back({to, c});
+        t->e.push_back({to, to});
+      }
     };
     if (uni)
-      runs(kUniFold);
+      utf8::each_fold(put);
     else
-      runs(kUniUpper);
+      for (u32 c = 0; c < 0x10000; c++)
+        put(c, reCanon(c, false));
     std::sort(t->e.begin(), t->e.end());
     t->e.erase(std::unique(t->e.begin(), t->e.end()), t->e.end());
     size_t n = 0;
@@ -464,14 +397,12 @@ struct ReParser {
     if (!sets || !fl.icase)
       return;
     CpSet from, to;
-    for (const UniCaseRun& u : kUniFold)
-      for (u32 k = 0; k < u.count; k++) {
-        const u32 c = u.lo + k * u.step;
-        if (s.has(c)) {
-          from.add(c, c);
-          to.add(c + (u32)u.delta, c + (u32)u.delta);
-        }
+    utf8::each_fold([&](u32 c, u32 folded) {
+      if (s.has(c)) {
+        from.add(c, c);
+        to.add(folded, folded);
       }
+    });
     if (from.r.empty())
       return;
     from.norm();
@@ -511,7 +442,7 @@ struct ReParser {
       u32 c = pat[i];
       if (!uni && (c & ~0x3ffu) == 0xd800 && i + 1 < to && (pat[i + 1] & ~0x3ffu) == 0xdc00)
         c = 0x10000 + ((c - 0xd800) << 10) + (pat[++i] - 0xdc00);
-      vmUtf8Encode(c, o, true);
+      utf8::append(o, c);
     }
     return o;
   }
@@ -626,18 +557,9 @@ struct ReParser {
         out.s = invert(out.s);
       return true;
     }
-    bool found = false;
-    for (const UniSeqs& q : kUniSeqs)
-      if (sets && !neg && (name == q.name || (name == "RGI_Emoji"))) {
-        found = true;
-        const uint8_t* p = kUniData + q.off;
-        for (u32 i = 0; i < q.n; i++) {
-          std::vector<u32> s(uniNum(p));
-          for (u32& c : s)
-            c = uniNum(p);
-          addString(out, std::move(s));
-        }
-      }
+    const bool found = sets && !neg && utf8::each_string(name.data(), name.size(), [&](const u32* c, size_t n) {
+      addString(out, std::vector<u32>(c, c + n));
+    });
     out.s.norm();
     if (!found)
       fail("Invalid property name");
@@ -970,7 +892,7 @@ struct ReParser {
         c = 0x10000 + ((c - 0xd800) << 10) + (pat[pos++] - 0xdc00);
       if (!identifier(c, first))
         break;
-      vmUtf8Encode(c, o, true);
+      utf8::append(o, c);
     }
     pos = from;
     return false;
@@ -978,7 +900,7 @@ struct ReParser {
   static bool identifier(u32 c, bool first) {
     if (c < 128)
       return letter(c) || c == '_' || c == '$' || (!first && digit(c));
-    return uniSet(uniFind(kUniBinNames, first ? "IDS" : "IDC")->v).has(c) || (!first && (c == 0x200c || c == 0x200d));
+    return utf8::has(c, first ? utf8::Property::ID_Start : utf8::Property::ID_Continue) || (!first && (c == 0x200c || c == 0x200d));
   }
   ReNode* parseGroup(Names& names, bool& canRepeat) {
     auto close = [&] {
@@ -1414,7 +1336,7 @@ private:
   }
 
   // --- What a match begins with, in bytes ---
-  static void addUtf8(u32 c, std::string& o) { vmUtf8Encode(c, o, true); }
+  static void addUtf8(u32 c, std::string& o) { utf8::append(o, c); }
   // Appends to the prefix; false if it ends within n. pure: nothing but the prefix is matched
   bool findPrefix(const ReNode* n, bool& pure) {
     switch (n->kind) {

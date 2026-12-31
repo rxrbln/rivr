@@ -228,13 +228,13 @@ static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 template <bool Upper, bool Locale>
 static JSVal natStrCase(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, Upper ? (Locale ? "toLocaleUpperCase" : "toUpperCase") : (Locale ? "toLocaleLowerCase" : "toLowerCase"));
-  char lang = 0;
+  utf8::Language lang = utf8::Language::Other;
   if (Locale && c.arg(0) != JS_UNDEF)
     if (const auto list = canonicalizeLocaleList(rt, c.arg(0)); !list.empty())
-      lang = uniCaseLang(list[0]);
+      lang = utf8::language(list[0].data(), list[0].size());
   const std::string_view s = c.text();
-  if (!c.ascii() || lang == 't')
-    return c.done(fromPtr(TAG_STR, rt->newString(Upper ? uniUpper(s, lang) : uniLower(s, lang))));
+  if (!c.ascii() || lang == utf8::Language::Turkish)
+    return c.done(fromPtr(TAG_STR, rt->newString(Upper ? utf8::to_upper(s, lang) : utf8::to_lower(s, lang))));
   size_t i = 0;
   while (i < s.size() && !(Upper ? s[i] >= 'a' && s[i] <= 'z' : s[i] >= 'A' && s[i] <= 'Z'))
     i++;
@@ -248,12 +248,7 @@ static JSVal natStrCase(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 static bool strHasLoneHalf(const StrCall& c) {
   const std::string_view s = c.text();
-  if (c.ascii())
-    return false;
-  for (size_t i = 0; (i = s.find('\xed', i)) != s.npos && i + 3 <= s.size(); i++)
-    if (vmIsSurrogateAt(s.data() + i, 0xa0, 0xbf))
-      return true;
-  return false;
+  return !c.ascii() && utf8::find_half(s.data(), s.size()) < s.size();
 }
 static JSVal natStrIsWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "isWellFormed");
@@ -261,7 +256,11 @@ static JSVal natStrIsWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
 }
 static JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "toWellFormed");
-  return c.done(strHasLoneHalf(c) ? fromPtr(TAG_STR, rt->newString(vmToWellFormed(c.text()))) : c.roots[0]);
+  if (!strHasLoneHalf(c))
+    return c.done(c.roots[0]);
+  std::string out(c.text());
+  vmReplaceHalves(out);
+  return c.done(fromPtr(TAG_STR, rt->newString(out)));
 }
 static JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "localeCompare");
@@ -272,8 +271,9 @@ static JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
 static JSVal natStrNormalize(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "normalize");
   const std::string_view form = c.arg(0) == JS_UNDEF ? std::string_view("NFC") : strView(c.string(0));
-  const bool compat = form == "NFKC" || form == "NFKD";
-  if (!compat && form != "NFC" && form != "NFD")
+  using utf8::Form;
+  const Form to = form == "NFC" ? Form::C : form == "NFD" ? Form::D : form == "NFKC" ? Form::KC : Form::KD;
+  if (to == Form::KD && form != "NFKD")
     rt->throwRangeError("The normalization form should be one of NFC, NFD, NFKC, NFKD.");
-  return c.done(c.ascii() ? c.roots[0] : fromPtr(TAG_STR, rt->newString(uniNormalize(c.text(), compat, form.back() == 'C'))));
+  return c.done(c.ascii() ? c.roots[0] : fromPtr(TAG_STR, rt->newString(utf8::normalized(c.text(), to))));
 }
