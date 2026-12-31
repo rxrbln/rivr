@@ -49951,11 +49951,14 @@ struct JitLower {
     std::unordered_map<u32, IvExpr> locAff;
     // Detect compiler-generated loop-local aliases (`LoadLocal src; StoreLocal tmp; Pop;` from `a[i] op= v`)
     {
+      // a load ahead of the store sees the value of the previous iteration, as one outside the body does
       std::vector<u32> inStores(jf->nlocals, 0), outLoads(jf->nlocals, 0);
       for (u32 pc = 0; pc < (u32)code.size(); pc++) {
         if (pc >= lp.bodyPc && pc < lp.stepPc) {
           if (code[pc].op == BcOp::StoreLocal)
             inStores[code[pc].imm]++;
+          else if (code[pc].op == BcOp::LoadLocal && !inStores[code[pc].imm])
+            outLoads[code[pc].imm]++;
         } else if (code[pc].op == BcOp::LoadLocal) {
           outLoads[code[pc].imm]++;
         }
@@ -50728,6 +50731,8 @@ struct JitLower {
           else if (intSlots.count(eff))
             fst.push_back(FItem{nullptr, ldVal(f, curB, intSlots[eff], TC_LOCAL_W), -1, (int)eff,
                                 bodyLocIv.count(eff) ? bodyLocIv[eff] : IvExpr{}, false, false, 0.0});
+          else if (!numSlots.count(eff))  // only copied to an alias
+            fst.push_back(FItem{nullptr, nullptr, -1, (int)eff, IvExpr{}, false, false, 0.0});
           else {
             IvExpr lv = bodyLocIv.count(eff) ? bodyLocIv[eff] : IvExpr{};
             fst.push_back(FItem{ld(f, curB, numSlots[eff], IT_F64, 8, false, TC_LOCAL_F), nullptr, -1, (int)eff, lv, false, false, 0.0});
@@ -77306,6 +77311,10 @@ for (const e of ["é", "7", { valueOf: () => "v" }, null, true, 2]) for (const b
 // the same for an array that is only read outside loops, and for more arrays than get their guards in advance
 for (const b of ["for (let i = 0; i < 3; i++) b[i] = 'q'; x = a[1]; return x", "for (let i = 0; i < 3; i++) b[i] = !i; x = a[1]; return x + 1", "for (let i = 0; i < 3; i++) b[i] = {}; x = a[1]; return x | 0"]) same("let x = 0; " + b, [num], MORE);
 same("const [c, d, e, f, g, h, k] = b; let x = 0, y = 0; for (let i = 0; i < 3; i++) { y += c[i] + d[i] + e[i] + f[i] + g[i] + h[i]; x = k[i]; } return x + ' ' + y;", [() => [0, Array(7).fill([1, 2, 3])]], VALS.map(v => () => [0, [v, v, v, v, v, v, v]]).concat(VALS.map(v => () => [0, Array(6).fill([1, 2, 3]).concat([v])])));
+)JS", R"JS(
+// a copy within a loop that is read before it is assigned, or not at all
+const M = [() => [3, 2], () => [0.5, -1]];
+for (const b of ["s += z; z = a;", "s += z * i; z = b; s += z;", "z = a; s += z;", "z = a; s += i;", "z = a;", "z = a; z = b;", "s = z; z = a;"]) for (const z of ["5", "'q'", "undefined"]) { same(`let z = ${z}, s = 0; for (let i = 0; i < 4; i++) { ${b} } return s;`, M); same(`let z = ${z}, s = 0; for (let i = 0; i < 4; i++) { ${b} } return z;`, M); }
 )JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
@@ -79362,7 +79371,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!threadsOk)
       ok = false;
     // 23. Unset locals and elements that are not numbers
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3]}, verifyIr))
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4]}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
