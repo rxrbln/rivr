@@ -1032,6 +1032,7 @@ struct SwitchTable {
 struct ReEngine;
 // Names of a source and what LazyScan knows of them at its current position
 struct LazyNames {
+  std::string hiddenPrefix;             // see Parser
   std::deque<std::string> names;
   std::unordered_map<std::string_view, u32> ids;
   std::vector<u32> declared;            // number of open scopes with the name
@@ -6078,7 +6079,7 @@ struct JSRuntime {
                                                                                    : newStringRaw(s, len, true);
     js->cachedPid = pid;
     propStrs.push_back(js);
-    propIsSym.push_back(0);
+    propIsSym.push_back(!hiddenPrefix.empty() && std::string_view(s, len).substr(0, hiddenPrefix.size()) == hiddenPrefix ? 3 : 0);
     propSymId.push_back(0);
     u32 arrIdx = UINT32_MAX;
     if (len >= 1 && len <= 10 && s[0] >= '0' && s[0] <= '9') {
@@ -6125,8 +6126,10 @@ struct JSRuntime {
     anyHiddenProp = true;
     return pid;
   }
+  // All names that start with it are hidden, see hideProp(); to set before the first of them is used
+  std::string hiddenPrefix;
   bool anyHiddenProp = false;
-  bool isHiddenKey(JSVal k) { return anyHiddenProp && isTag(k, TAG_STR) && isHiddenProp(propKeyId(k)); }
+  bool isHiddenKey(JSVal k) { return (anyHiddenProp || !hiddenPrefix.empty()) && isTag(k, TAG_STR) && isHiddenProp(propKeyId(k)); }
   bool isHiddenProp(u32 pid) const { return pid < propIsSym.size() && propIsSym[pid] == 3; }
   u32 newPrivateId(const std::string& desc) {
     u32 pid = (u32)propNames.size();
@@ -9731,14 +9734,21 @@ struct JSRuntime {
 
   void setProp(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr, bool strict = false) {
     if (!setPropBool(objVal, pid, val, ic) && strict)
-      throwTypeError("Cannot assign to read only property '" + (pid < propNames.size() ? propNames[pid] : std::string()) + "'");
+      throwTypeError("Cannot assign to read only property '" + propKeyText(pid) + "'");
   }
 
+  // For messages
+  std::string withoutHiddenPrefix(std::string s) const {
+    if (!hiddenPrefix.empty())
+      for (size_t at = 0; (at = s.find(hiddenPrefix, at)) != std::string::npos;)
+        s.erase(at, hiddenPrefix.size());
+    return s;
+  }
   std::string propKeyText(u32 pid) const {
     if (pid >= propNames.size())
       return {};
     if (!propIsSym[pid] || propIsSym[pid] == 3)
-      return propNames[pid];
+      return withoutHiddenPrefix(propNames[pid]);
     for (const auto& sy : symbols)
       if (sy.propId == pid)
         return "Symbol(" + sy.desc + ")";
@@ -37287,6 +37297,7 @@ struct Parser {
   std::shared_ptr<const std::string> sharedSrc;
   size_t lazyMinSource = 4096;
   std::shared_ptr<LazyNames> lazyNames;
+  std::string hiddenPrefix;  // of a script of the host: goes before each member name with one leading underscore
   std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
   std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
   bool keepBody = false;                                               // (function, it is probably called at once
@@ -37326,7 +37337,7 @@ struct Parser {
   // For the body of a function that was skipped, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
       : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart), rt(r), fnDepth(1), sharedSrc(buf),
-        lazyMinSource(0), lazyNames(b.names) {
+        lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
   }
@@ -37384,6 +37395,10 @@ struct Parser {
   void keyIsName(int kind, const std::string& key) {
     if ((kind != T_ID && kind != T_LET && kind != T_OF && kind != T_UNDEF) || key == "enum")
       err("the key is no name");
+  }
+  // The property behind a name in the source; functions keep the name of the source
+  std::string memberName(std::string name) const {
+    return !hiddenPrefix.empty() && name.size() > 1 && name[0] == '_' && name[1] != '_' ? hiddenPrefix + name : name;
   }
   std::string eatPropName() {
     if (isPropName() || lex.kind == T_STR) {
@@ -37468,6 +37483,7 @@ struct Parser {
             id->str = pr.key;
             pr.val = id;
           }
+          pr.key = memberName(pr.key);
         }
         if (match('=')) {
           Ast* ap = mk(AstKind::AssignPat);
@@ -37557,7 +37573,7 @@ struct Parser {
     fn->a = parseBlock();
     auto b = std::make_shared<LazyBody>();
     if (!lazyNames)
-      lazyNames = std::make_shared<LazyNames>();
+      (lazyNames = std::make_shared<LazyNames>())->hiddenPrefix = hiddenPrefix;
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
       return;
@@ -37701,7 +37717,7 @@ struct Parser {
         eatSemi();
         if (!keyExpr)
           nameAnon(init, mname);
-        extOf(cl).methods.push_back(MethodDef{mname, keyExpr, init, isStatic, 0, 1, isPrivate});
+        extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, init, isStatic, 0, 1, isPrivate});
         continue;
       }
       Ast* fn = mk(AstKind::Func);
@@ -37751,7 +37767,7 @@ struct Parser {
       fnDepth--;
       inAsync = prevA;
       inGen = prevG;
-      extOf(cl).methods.push_back(MethodDef{mname, keyExpr, fn, isStatic, accKind, 0, isPrivate});
+      extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, fn, isStatic, accKind, 0, isPrivate});
     }
     expect('}');
     setFuncSource(cl, st, lex.prevEnd);
@@ -38718,7 +38734,7 @@ struct Parser {
           m->str = lex.text;
           lex.next();
         } else {
-          m->str = eatPropName();
+          m->str = memberName(eatPropName());
         }
         callee = m;
       } else if (match('[')) {
@@ -38787,7 +38803,7 @@ struct Parser {
           Ast* m = mk(AstKind::Member);
           m->flag = true;
           m->a = e;
-          m->str = eatPropName();
+          m->str = memberName(eatPropName());
           e = m;
         }
       } else if (match('.')) {
@@ -38798,7 +38814,7 @@ struct Parser {
           m->str = lex.text;
           lex.next();
         } else {
-          m->str = eatPropName();
+          m->str = memberName(eatPropName());
         }
         e = m;
       } else if (match('[')) {
@@ -39032,6 +39048,7 @@ struct Parser {
             Ast* fn = mk(AstKind::Func);
             fn->flag2 = true;
             fn->str = (ak == 1 ? "get " : "set ") + (p.keyExpr ? "<accessor>" : p.key);
+            p.key = memberName(p.key);
             if (p.keyExpr)
               extOf(fn).nameOff = (u32)fn->str.size();
             bool prevA = inAsync, prevG = inGen;
@@ -39139,6 +39156,7 @@ struct Parser {
             id->str = p.key;
             p.val = id;
           }
+          p.key = memberName(p.key);
         }
         extOf(o).props.push_back(p);
         if (!match(','))
@@ -46480,6 +46498,7 @@ void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
       errTop = ef.prev;
     }
   }
+  text = withoutHiddenPrefix(std::move(text));
   if (text.empty())
     text = isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>" : toString(v);
   throwTypeError(text + (isNew ? " is not a constructor" : " is not a function"));
@@ -79053,6 +79072,50 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// A script of the host whose names with one leading underscore are hidden; the page looks at its objects
+static const char* const kHostScript = R"JS(
+  class Node_ {
+    _a = 1; __b = 2; c = 3; static _s = 5;
+    constructor(_x) { this._x = _x; this._X = class { _q = 6; }; }
+    _m() { return this._a + (this?._a) + this['c']; }
+    get _g() { return this._gg; } set _g(v) { this._gg = v; }
+    big() { const { _a, _x: y, ...rest } = this, _z = 9, o = { _a, _z, _f() { return this._z; }, _n: () => 1, get _y() { return 4; } }; ({ _z: this._w = 0 } = o); this._w++;
+      return [_a, y, this._w, this._m(), new this._X()._q, o._f(), o._y, o._f.name, o._n.name, this._m.name, Node_._s, Object.keys(o).length, Object.keys(rest).join('+'), super._none === undefined, a => { a._bad(); }, () => { this._m.call(null); }]; }
+  }
+  var node = new Node_(7);
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runHiddenPrefixRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.hiddenPrefix = "\x01h";
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      Parser parser(kHostScript, &rt);
+      parser.hiddenPrefix = rt.hiddenPrefix;
+      parser.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+      const Ast* prog = parser.parseProgram();
+      Compiler comp(rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+    } else {
+      fprintf(stderr, "FAIL script of the host: %s\n", rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+    rt.errTop = ef.prev;
+    ok &= evalRegression(rt, R"JS(
+      for (let i = 0; i < 60; i++) {
+        node._gg = 'page'; node._g = 8; const r = node.big(), bad = r.splice(14), msg = []; for (const f of bad) try { f({}); } catch (e) { msg.push(e.message + (e.stack.includes('\x01') ? ' prefix' : '')); }
+        const got = r.join() + '|' + Object.getOwnPropertyNames(node) + '|' + Object.getOwnPropertyNames(Object.getPrototypeOf(node)) + '|' + Object.getOwnPropertyNames(node.constructor) + '|' + JSON.stringify(node) + '|' + node._a + node._m + '|' + msg.join();
+        const want = '1,7,10,5,6,9,4,_f,_n,_m,5,0,__b+c,true|__b,c,_gg,_g|constructor,big|length,name,prototype|{"__b":2,"c":3,"_gg":"page","_g":8}|undefinedundefined|a._bad is not a function,Cannot read properties of null (reading \'_a\')';
+        if (got !== want) throw new Error(got);
+      })JS", false);
+  }
+  return ok;
+}
+
 // for-in lists names in the order in which the object has them
 static const char* const kForInOrderScript = R"JS(
   var bad = '';
@@ -83095,6 +83158,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+        !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
