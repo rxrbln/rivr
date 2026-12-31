@@ -10016,6 +10016,7 @@ RIVR_NOINLINE void Opt::combineAccesses(bool consts) {
   for (Block* b : f->blocks) {
     combineLoads(b);
     combineStores(b);
+    combineCopies(b);
     if (consts)
       combineConstStores(b);
   }

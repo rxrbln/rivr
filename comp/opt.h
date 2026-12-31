@@ -788,7 +788,7 @@ struct Opt : OptEpochs {
                  Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr);
   static bool isVolatileMem(const Inst* i) { return i->vol && !isCall(i->op); }
   static bool clobbers(Inst* i) {
-    return i->op == Op::Store || i->op == Op::VStore || i->op == Op::SlotEnd || isMemBarrier(i->op) || isVolatileMem(i);
+    return i->op == Op::Store || i->op == Op::VStore || i->op == Op::SlotEnd || i->op == Op::LoadTrap || isMemBarrier(i->op) || isVolatileMem(i);
   }
   static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
   // element offsets d[k] (multiple of es) cover 0..n-1 once each, shifts are
@@ -810,8 +810,11 @@ struct Opt : OptEpochs {
   bool storedBytes(Inst* st);
   bool byteTree(Inst* i);
   bool rotation(Inst* i);
+  Vec<u32> stretchOf;  // by id: the last stretch without a store or call combineLoads found it in
+  u32 stretch = 0;
   void combineLoads(Block* b);
   void combineStores(Block* b);
+  void combineCopies(Block* b);
 
   // --- block placement ---
 

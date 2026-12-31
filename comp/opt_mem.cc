@@ -4586,6 +4586,7 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
 // by elemOrder) have zero carries so Add and Or are equivalent.
 RIVR_NOINLINE void Opt::combineLoads(Block* b) {
   Vec<Inst*>&leaves = scrInsts, &stack = scrInsts2;
+  u32 clean = ~0u;  // no store or call from there to the last sum looked at
   for (u32 j = b->insts.n; j--;) {
     Inst* r = b->insts[j];
     if (r->dead || (r->op != Op::Or && r->op != Op::Add) || r->ty != IT_W || !irRealUsers(r, 1))
@@ -4605,7 +4606,8 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     u32 n = leaves.n;
     if (stack.n || (n != 2 && n != 4 && n != 8) || n * 8 > M->wordBits)
       continue;
-    Inst *ld[WIDE_BYTES], *base = nullptr;
+    Inst* ld[WIDE_BYTES];
+    ScaledAddr base;
     i64 off[WIDE_BYTES], o0 = INT64_MAX;
     u32 sh[WIDE_BYTES], es = 0, swapped = 0;
     bool ok = true;
@@ -4633,9 +4635,10 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
       if (!ok)
         break;
       es = x->size;
-      Inst* bs = addrBase(x->args[0], off[k]);
-      ok = !base || bs == base;
-      base = bs;
+      ScaledAddr a = decomposeScaledAddr(x->args[0], true);
+      ok = !base.base || a.near(base);
+      base = a;
+      off[k] = a.off;
       ld[k] = x;
       if (off[k] < o0)
         o0 = off[k];
@@ -4653,21 +4656,16 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     if (!order || (es > 1 && (((order == 2) != M->bigEndian) != (swapped != 0) || !(M->features & FT_MISALIGNED))))
       continue;
     // no store or call from the first load on
-    bool clob = false;
-    u32 rem = n;
-    for (u32 q = j; q-- > 0 && rem;) {
-      Inst* y = b->insts[q];
-      if (clobbers(y)) {
-        clob = true;
-        break;
-      }
-      for (u32 k = 0; k < n; k++)
-        if (y == ld[k]) {
-          rem--;
-          break;
-        }
+    if (j < clean) {
+      if (stretchOf.n < f->nextId)
+        stretchOf.resize(f->nextId);
+      stretch++;
+      for (clean = j; clean && !clobbers(b->insts[clean - 1]); clean--)
+        stretchOf[b->insts[clean - 1]->id] = stretch;
     }
-    if (clob)
+    for (u32 k = 0; k < n; k++)
+      ok &= stretchOf[ld[k]->id] == stretch;
+    if (!ok)
       continue;
     u32 at = j;
     Inst* l = insertAt(b, at++, Op::Load, IT_W, r->loc);
@@ -4707,8 +4705,9 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
     };
     u32 t0;
     Inst* v = source(s, t0);
-    i64 o;
-    Inst* base = addrBase(s->args[0], o);
+    i64 off[WIDE_BYTES];
+    ScaledAddr base = decomposeScaledAddr(s->args[0], true);
+    off[0] = base.off;
     g.clear();
     g.push(s);
     u32 maxN = WIDE_BYTES / es;
@@ -4719,10 +4718,12 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
         continue;
       if (y->op == Op::Load || y->op == Op::VLoad || clobbers(y)) {
         u32 t;
-        i64 oy;
-        if (y->op != Op::Store || y->vol || y->size != es || y->args[1]->ty != IT_W || source(y, t) != v ||
-            addrBase(y->args[0], oy) != base)
+        if (y->op != Op::Store || y->vol || y->size != es || y->args[1]->ty != IT_W || source(y, t) != v)
           break;
+        ScaledAddr a = decomposeScaledAddr(y->args[0], true);
+        if (!a.near(base))
+          break;
+        off[g.n] = a.off;
         last[g.n] = q;
         g.push(y);
       }
@@ -4730,21 +4731,20 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
     for (u32 n = maxN; n >= 2; n /= 2) {
       if (n > g.n || n * es * 8 > M->wordBits)
         continue;
-      i64 off[WIDE_BYTES], o0 = INT64_MAX;
+      i64 rel[WIDE_BYTES], o0 = INT64_MAX;
       u32 sh[WIDE_BYTES];
       for (u32 k = 0; k < n; k++) {
         source(g[k], sh[k]);
-        addrBase(g[k]->args[0], off[k]);
         if (off[k] < o0)
           o0 = off[k];
       }
       u32 first = 0;
       bool of = false;
       for (u32 k = 0; k < n && !of; k++)
-        of = __builtin_sub_overflow(off[k], o0, &off[k]), first = off[k] ? first : k;
+        of = __builtin_sub_overflow(off[k], o0, &rel[k]), first = rel[k] ? first : k;
       if (of)
         continue;
-      u32 order = elemOrder(off, sh, n, es);
+      u32 order = elemOrder(rel, sh, n, es);
       // (without misaligned accesses the expansion stores bytes, more than these)
       if (!order || (es > 1 && ((order == 2) != M->bigEndian || !(M->features & FT_MISALIGNED))))
         continue;
@@ -4761,6 +4761,100 @@ RIVR_NOINLINE void Opt::combineStores(Block* b) {
       w->aux = 1;
       addArg(w, g[first]->args[0]);
       addArg(w, val);
+      for (u32 k = 0; k < n; k++)
+        kill(g[k]);
+      break;
+    }
+  }
+}
+
+// Consecutive bytes or halfwords that are only copied move as one wide load,
+// at the last of their loads, and one wide store, at the last of their
+// stores; their order in memory stays, whatever the byte order.
+RIVR_NOINLINE void Opt::combineCopies(Block* b) {
+  if (!(M->features & FT_MISALIGNED))
+    return;
+  constexpr u32 SPAN = 128;  // instructions from the first load to the last store
+  auto copied = [b](Inst* s) -> Inst* {
+    Inst* v = s->args[1];
+    if (keepsBits(v, 8 * s->size) && irSoleUser(v))
+      v = v->args[0];
+    return v->op == Op::Load && !v->vol && v->size == s->size && v->ty == IT_W && v->bb == b && irSoleUser(v) ? v : nullptr;
+  };
+  Vec<Inst*>& g = scrInsts;
+  for (u32 j = 0; j < b->insts.n; j++) {
+    Inst* s = b->insts[j];
+    if (s->dead || s->op != Op::Store || s->vol || s->size > 2)
+      continue;
+    Inst* ld[WIDE_BYTES] = {copied(s)};
+    if (!ld[0])
+      continue;
+    u32 es = s->size, maxN = M->wordBits / 8 / es, last[WIDE_BYTES] = {j};
+    i64 off[WIDE_BYTES];
+    ScaledAddr to = decomposeScaledAddr(s->args[0], true), from = decomposeScaledAddr(ld[0]->args[0], true);
+    off[0] = to.off;
+    g.clear();
+    g.push(s);
+    for (u32 q = j + 1; q < b->insts.n && g.n < maxN; q++) {
+      Inst* y = b->insts[q];
+      if (y->dead)
+        continue;
+      if (y->op == Op::Load && !y->vol) {
+        bool hit = false;
+        for (Inst* x : g)
+          hit |= mayAlias(x->args[0], es, y->args[0], y->size, b);
+        if (hit)
+          break;
+      } else if (y->op == Op::Load || y->op == Op::VLoad || clobbers(y)) {
+        Inst* l = y->op == Op::Store && !y->vol && y->size == es ? copied(y) : nullptr;
+        if (!l)
+          break;
+        ScaledAddr d = decomposeScaledAddr(y->args[0], true), a = decomposeScaledAddr(l->args[0], true);
+        if (!d.near(to) || !a.near(from) || (u64)a.off - (u64)d.off != (u64)from.off - (u64)to.off)
+          break;
+        ld[g.n] = l;
+        off[g.n] = d.off;
+        last[g.n] = q;
+        g.push(y);
+      }
+    }
+    for (u32 n = maxN; n >= 2; n /= 2) {
+      if (n > g.n)
+        continue;
+      u32 first = 0, seen = 0;
+      for (u32 k = 1; k < n; k++)
+        if (off[k] < off[first])
+          first = k;
+      for (u32 k = 0; k < n; k++) {
+        u64 d = (u64)off[k] - (u64)off[first];
+        if (d % es == 0 && d / es < n)
+          seen |= 1u << (d / es);
+      }
+      if (seen != (1u << n) - 1)
+        continue;
+      // from the first load to the last one only stores of the group, which
+      // do not write what later ones read
+      u32 rem = n, at = 0;
+      for (u32 q = last[n - 1], steps = 0; q-- > 0 && rem && steps < SPAN;) {
+        Inst* y = b->insts[q];
+        if (y->dead || y->op == Op::DbgValue)
+          continue;
+        steps++;
+        bool load = false, store = false;
+        for (u32 k = 0; k < n; k++)
+          load |= y == ld[k], store |= y == g[k];
+        if (load) {
+          at = at ? at : q + 1;
+          rem--;
+        } else if (at && !store && clobbers(y))
+          break;
+      }
+      if (rem)
+        continue;
+      Inst* l = insertAt(b, at, Op::Load, IT_W, s->loc, ld[first]->args[0]);
+      Inst* w = insertAt(b, last[n - 1] + 2, Op::Store, IT_VOID, s->loc, g[first]->args[0], l);
+      l->size = w->size = (u8)(n * es);
+      l->aux = w->aux = 1;
       for (u32 k = 0; k < n; k++)
         kill(g[k]);
       break;

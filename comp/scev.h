@@ -27,6 +27,7 @@ struct ScaledAddr {
   Inst* idx = nullptr;
   u32 sh = 0;
   i64 off = 0;
+  bool near(const ScaledAddr& a) const { return base == a.base && idx == a.idx && sh == a.sh; }  // only the offsets differ
 };
 
 // constant or fixed object address, valid anywhere in the function

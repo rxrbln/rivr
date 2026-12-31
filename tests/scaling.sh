@@ -114,5 +114,12 @@ awk 'BEGIN {
 	for (i = 0; i < 2000; i++) print "  for (int i = 0; i < n; i++) { if (x == " i ") { g(" i "); break; } a[i] += " i "; }"
 	print "}" }' > "$d/k.c"
 compile "2000 loops" -O2
+# all bytes read first, then the sums of each word's
+awk 'BEGIN {
+	print "unsigned f(const unsigned char *p) {\n  unsigned s = 0;"
+	for (i = 0; i < 24000; i++) print "  unsigned b" i " = p[" i "];"
+	for (i = 0; i < 24000; i += 4) print "  s = s * 5 ^ (b" i " | b" i + 1 " << 8 | b" i + 2 " << 16 | b" i + 3 " << 24);"
+	print "  return s;\n}" }' > "$d/k.c"
+compile "6000 words from bytes read before" -O2
 [ $fails = 0 ] && echo "scaling passed"
 exit $fails
