@@ -2024,6 +2024,7 @@ struct JSRuntime {
   // long as it does. Number 0 is globalThis.
   struct ScriptScope {
     JSObject* obj = nullptr;           // null once it is gone
+    JSVal self = JS_UNDEF;             // `this` of its scripts and sloppy functions
     std::unordered_map<u32, u32> gids;  // by property id
     std::unordered_set<u32> lexical;    // property ids
   };
@@ -5528,12 +5529,18 @@ struct JSRuntime {
       for (bool chg = true; chg;) {
         chg = false;
         for (const auto& so : scriptScopeIds)
-          if (ObjSlabPool::isMarkedBit(so.first))
-            for (const auto& g : scriptScopes[so.second].gids)
+          if (ObjSlabPool::isMarkedBit(so.first)) {
+            const ScriptScope& sc = scriptScopes[so.second];
+            if (isHeapVal(sc.self) && !isValMarked(sc.self)) {
+              markVal(sc.self);
+              chg = true;
+            }
+            for (const auto& g : sc.gids)
               if (isHeapVal(globals[g.second]) && !isValMarked(globals[g.second])) {
                 markVal(globals[g.second]);
                 chg = true;
               }
+          }
         for (size_t wi = 0; wi < liveWeakMaps.size(); wi++) {
           JSObject* wo = liveWeakMaps[wi];
           if (!ObjSlabPool::isMarkedBit(wo))
@@ -6262,7 +6269,7 @@ struct JSRuntime {
     });
     taEpoch++;
   }
-  u32 scriptScopeFor(JSVal obj) {
+  u32 scriptScopeFor(JSVal obj, JSVal self) {
     if (!isTag(obj, TAG_OBJ) || obj == globalThisVal)
       return 0;
     auto [it, ins] = scriptScopeIds.emplace(asPtr<JSObject>(obj), (u32)scriptScopes.size());
@@ -6271,7 +6278,7 @@ struct JSRuntime {
       scriptScopes.resize(1);
     }
     if (ins)
-      scriptScopes.push_back(ScriptScope{asPtr<JSObject>(obj), {}, {}});
+      scriptScopes.push_back(ScriptScope{asPtr<JSObject>(obj), isObjectLike(self) ? self : obj, {}, {}});
     return it->second;
   }
   JSVal scriptScopeObj(u32 scope) const { return scope && scriptScopes[scope].obj ? fromPtr(TAG_OBJ, scriptScopes[scope].obj) : globalThisVal; }
@@ -11513,7 +11520,8 @@ struct JSRuntime {
   // Runs a script. `referrer` is for import() in it if that is not currentParseFile. Does not ask hostAllowsEval
   // With `globalObject` its names are the properties of that object, and `this` is the object. let, const and class are
   // shared by the scripts of the object
-  JSVal evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer = {}, JSVal globalObject = JS_UNDEF);
+  JSVal evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer = {}, JSVal globalObject = JS_UNDEF,
+                   JSVal thisValue = JS_UNDEF);
   JSVal evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope);
   void checkEvalAllowed(std::string_view src);
   u32 activeReferrerId() const { return callStack.empty() || !callStack.back() ? ~0u : callStack.back()->referrer; }
@@ -11523,6 +11531,8 @@ struct JSRuntime {
   }
   // Script or module of the innermost function that is on record; only good as referrer
   std::string activeReferrer() const { return referrerName(activeReferrerId()); }
+  // Value of a name that neither the scripts nor the global object of evalSource() have, or false
+  bool (*hostMissingGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name, JSVal& out) = nullptr;
   // import() of the host: returns the promise, an exception becomes a rejection
   JSVal (*hostImport)(JSRuntime* rt, JSVal specifier, const std::string& referrer) = nullptr;
   // Whether text may become code, asked by eval() and the constructors of functions before it is parsed
@@ -36232,12 +36242,40 @@ static JSVal js_with_obj(JSRuntime* rt, JSVal v) {
 // Kinds of WithHas for the global object of a script, in its operand beside the property id
 static constexpr u32 WITH_GLOBAL = 1u << 31;  // no Symbol.unscopables, let and const come first
 static constexpr u32 WITH_STORE = 1u << 30;   // assignment in sloppy code, which makes the property
-static constexpr u32 WITH_THIS = 1u << 29;    // the `this` of a call: the object for native functions, else undefined
+static constexpr u32 WITH_THIS = 1u << 29;    // the `this` of a call: that of the script for functions of the host, else undefined
 static constexpr u32 WITH_PID = WITH_THIS - 1;
+static constexpr u32 WITH_SELF = WITH_GLOBAL | WITH_THIS;     // `this` of the script
+static constexpr u32 WITH_MISSING = WITH_STORE | WITH_THIS;   // value of a name that the object does not have
+static constexpr u32 WITH_MISSING_TYPEOF = WITH_MISSING | WITH_GLOBAL;
+static JSVal js_with_missing(JSRuntime* rt, JSVal obj, u32 pid, bool forTypeof) {
+  const auto it = rt->scriptScopeIds.find(asPtr<JSObject>(obj));
+  if (it != rt->scriptScopeIds.end() && rt->scriptScopes[it->second].lexical.count(pid)) {
+    const auto& gids = rt->scriptScopes[it->second].gids;
+    if (const auto g = gids.find(pid); g != gids.end() && rt->globals[g->second] != JS_TDZ)
+      return rt->globals[g->second];
+    rt->throwRefError("Cannot access '" + rt->propNames[pid] + "' before initialization");
+  }
+  JSVal out[2] = {JS_UNDEF, obj};
+  GcFrame gf{rt->gcTop, out, 2};
+  rt->gcTop = &gf;
+  const bool found = rt->hostMissingGlobal && rt->hostMissingGlobal(rt, obj, rt->propKeyToVal(pid), out[0]);
+  rt->gcTop = gf.prev;
+  if (!found && !forTypeof)
+    rt->throwRefError(rt->propNames[pid] + " is not defined");
+  return found ? out[0] : JS_UNDEF;
+}
 static JSVal js_with_has(JSRuntime* rt, JSVal obj, uintptr_t pid) {
   if (pid & WITH_THIS) {
-    const JSVal fn = rt->getProp(obj, (u32)pid & WITH_PID);
-    return isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->proto ? JS_UNDEF : obj;
+    const u32 kind = (u32)pid & ~WITH_PID, id = (u32)pid & WITH_PID;
+    if (kind == WITH_MISSING || kind == WITH_MISSING_TYPEOF)
+      return js_with_missing(rt, obj, id, kind == WITH_MISSING_TYPEOF);
+    if (kind == WITH_THIS) {
+      const JSVal fn = rt->getProp(obj, id);
+      if (isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->proto && !asPtr<JSClosure>(fn)->proto->isHostScript)
+        return JS_UNDEF;
+    }
+    const auto it = rt->scriptScopeIds.find(asPtr<JSObject>(obj));
+    return it != rt->scriptScopeIds.end() ? rt->scriptScopes[it->second].self : obj;
   }
   if (pid & WITH_GLOBAL) {
     const u32 id = (u32)pid & WITH_PID;
@@ -39982,7 +40020,7 @@ struct Compiler {
           },
           [&] {
             emitVal(JS_UNDEF);
-            emitLoadVar(r.with->inner);
+            emitLoadMissing(r, false);
           });
     } else {
       emitVal(JS_UNDEF);
@@ -40035,6 +40073,14 @@ struct Compiler {
     return {VarKind::Global, rt.internScopeGlobal(name)};
   }
 
+  // A name that no object of `with` has, nor the global object of the script
+  void emitLoadMissing(const VarRef& r, bool forTypeof) {
+    if (r.with->inner.kind == VarKind::Global && r.with->objs.back().scriptGlobal) {
+      emitLoadVar(r.with->objs.back());
+      emit(BcOp::WithHas, r.idx | (forTypeof ? WITH_MISSING_TYPEOF : WITH_MISSING));
+    } else
+      emitLoadVar(r.with->inner, forTypeof);
+  }
   void emitLoadVar(const VarRef& r, bool forTypeof = false) {
     if (r.kind == VarKind::With) {
       emitWithLookup(
@@ -40043,7 +40089,7 @@ struct Compiler {
             emitLoadVar(obj);
             emit(BcOp::GetProp, addPropIC(r.idx));
           },
-          [&] { emitLoadVar(r.with->inner, forTypeof); });
+          [&] { emitLoadMissing(r, forTypeof); });
     } else if (r.kind == VarKind::Local) {
       emit(BcOp::LoadLocal, r.idx);
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
@@ -40864,13 +40910,18 @@ struct Compiler {
   }
 
   void emitGlobalThis() {
-    if (const WithRef w = collectWithChain(""); rt.compileScope && !w.objs.empty())
+    if (const WithRef w = collectWithChain(""); rt.compileScope && !w.objs.empty()) {
       emitLoadVar(w.objs.back());
-    else
+      emit(BcOp::WithHas, WITH_SELF);
+    } else
       emit(BcOp::LoadGlobal, rt.internGlobal("globalThis"));
   }
   // Sloppy functions called without an object have globalThis: that of their script
   void emitPushThis() {
+    if (fc->isGlobal && !fc->withSlots.empty() && fc->withSlots[0].name == kScriptGlobal) {
+      emitGlobalThis();
+      return;
+    }
     emit(BcOp::PushThis);
     if (!rt.compileScope || fc->proto->isStrict || fc->isGlobal)
       return;
@@ -46480,8 +46531,8 @@ void JSRuntime::checkEvalAllowed(std::string_view src) {
   if (!ok)
     throwVal(newErrorObj("EvalError", "Code generation from strings disallowed for this context"));
 }
-JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer, JSVal globalObject) {
-  return evalInScope(src, returnLastExpr, referrer.empty() ? ~0u : internProp(referrer), scriptScopeFor(globalObject));
+JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer, JSVal globalObject, JSVal thisValue) {
+  return evalInScope(src, returnLastExpr, referrer.empty() ? ~0u : internProp(referrer), scriptScopeFor(globalObject, thisValue));
 }
 JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope) {
   JSVal self = scope ? scriptScopeObj(scope) : JS_UNDEF;
@@ -46569,6 +46620,9 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   ecl->superCtor = cl->superCtor;
   ecl->superProto = cl->superProto;
   ecl->homeObj = cl->homeObj;
+  // A program with a global object has the object itself as `this`
+  if (const u32 sc = cl->proto->scope; sc && site.isGlobal && roots[2] == rt->scriptScopeObj(sc))
+    roots[2] = rt->scriptScopes[sc].self;
   JSVal res = rt->runFunc(ecl, roots[2], nullptr, 0);
   rt->gcTop = gf.prev;
   return res;
@@ -79582,6 +79636,57 @@ static const char* const kHiddenPropScript = R"JS(
   return ok;
 }
 
+// `this` that is not the global object itself, names that only the host knows, and functions of the host called by name
+[[gnu::noinline, gnu::cold]] static bool runScriptThisRegressions(bool verifyIr) {
+  static const char* const kFrame = R"JS(
+    var log = []; function self() { return this; } const strict = function () { 'use strict'; return this; }, arrow = () => this;
+    let mine = 5, w = this; function many() { let n = 0; for (let i = 0; i < 300; i++) n += (self() === window) + (whoami() === window) + (named === 'el:named') + (typeof gone === 'undefined'); return n; }
+    log.push(this === window, self() === window, strict(), arrow() === window, eval('this') === window && eval('eval("this")') === window && (() => eval('this'))() === window, whoami() === window, window.whoami() === window, many(), many());
+    log.push(named, typeof named, typeof gone, 'named' in window); try { gone; } catch (e) { log.push(e.name + ': ' + e.message); } try { gone(); } catch (e) { log.push(e.message); }
+    named = 'own'; log.push(named, window.named); var viaVar = 1; log.push(window.viaVar, Object.keys(window).includes('mine')); log.join();
+  )JS";
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    rt.hostMissingGlobal = [](JSRuntime* r, JSVal, JSVal name, JSVal& out) {
+      if (r->toString(name) != "named")
+        return false;
+      out = fromPtr(TAG_STR, r->newString("el:named"));
+      return true;
+    };
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      Parser parser("const common = { Object, eval, whoami() { return this; } }; var frame = Object.create(common), win = new Proxy(frame, {}); frame.window = win;", &rt);
+      parser.hostScript = true;
+      const Ast* prog = parser.parseProgram();
+      Compiler comp(rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+      const std::string res = rt.toString(rt.evalSource(kFrame, true, "", *rt.globalSlotAddr(rt.internGlobal("frame")), *rt.globalSlotAddr(rt.internGlobal("win"))));
+      if (res != "true,true,,true,true,true,true,1200,1200,el:named,string,undefined,false,ReferenceError: gone is not defined,gone is not defined,own,own,1,false") {
+        fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, res.c_str());
+        ok = false;
+      }
+      rt.errTop = ef.prev;
+    } else {
+      rt.errTop = ef.prev;
+      fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+    rt.collectGC();
+    const size_t before = rt.scriptScopeIds.size();
+    ok &= evalRegression(rt, "frame = win = null;", false);
+    rt.collectGC();
+    if (before != 1 || !rt.scriptScopeIds.empty()) {
+      fprintf(stderr, "FAIL this of a script with a global object (jit=%d): the object is kept\n", mode);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runSharedShapeRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("shared shape", {kSharedShapeScript}, verifyIr);
   for (bool jit : {false, true}) {
@@ -83511,6 +83616,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+        !runScriptThisRegressions(verifyIr) ||
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
