@@ -40705,6 +40705,28 @@ struct Compiler {
     // Hoist all `var` declarations to function entry so captured vars inside branches always have valid cells!
     {
       std::vector<std::string> hvars;
+      // A variable with the name of a parameter is one of its own if closures of the parameter list use that parameter
+      if (hasNonSimpleParams) {
+        std::unordered_set<std::string_view> refs;
+        for (const auto& par : fnAst->params()) {
+          collectRefs(par.def, refs, false);
+          collectRefs(par.pat, refs, false);
+        }
+        if (!refs.empty())
+          hoistVarDecls(fnAst->a, hvars, 0, true);
+        for (const auto& vn : hvars)
+          if (ctx.scopes[0].count(vn) && refs.erase(vn)) {
+            emitLoadVar(resolveVar(vn));
+            const bool cap = shouldBox(vn);
+            const u32 slot = allocLocal("", cap);
+            ctx.scopes[0][vn] = slot;
+            if (cap)
+              emit(BcOp::AllocUpval, slot);
+            emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, slot);
+            emit(BcOp::Pop);
+          }
+        hvars.clear();
+      }
       hoistVarDecls(fnAst->a, hvars);
       for (const auto& vn : hvars) {
         if (ctx.scopes[0].count(vn))
@@ -78015,6 +78037,15 @@ static const char* const kErrorPropScript = R"JS(
   T(() => { const e = structuredClone(new DOMException('m', 'DataCloneError')); return [e instanceof DOMException, e.name, e.code, e.message].join(); }, 'true,DataCloneError,25,m');
   T(() => { const o = {}; Error.captureStackTrace(o); return typeof o.stack + JSON.stringify(o); }, 'string{}');
 )JS";
+// A var with the name of a parameter that closures of the parameter list use
+static const char* const kParamVarScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { for (let i = 0; i < 40; i++) r = String(f()); } catch (e) { r = String(e); } if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  T(() => (function (a = 1, b = () => a) { var a; const x = a; a = 5; return [x, b(), a]; })(), '1,1,5'); T(() => (function (a, b = () => a) { var a = 2; return [a, b()]; })(7), '2,7'); T(() => (function (a, b = () => a) { a = 2; return [a, b()]; })(7), '2,2');
+  T(() => (function (a, b = v => a = v) { var a; b(9); const g = () => a; a++; return [a, g(), b(3), a]; })(7), '8,8,3,8'); T(() => (function (a, b = () => typeof a) { function a() {} return [typeof a, b()]; })(7), 'function,number');
+  T(() => (function ({ a, c = () => a }, ...r) { { var a = 4; } for (var c2 of [1]) ; return [a, c(), r]; })({ a: 3 }, 1, 2), '4,3,1,2'); T(() => ((a, b = () => a) => { if (0) { var a; } a = 6; return [a, b()]; })(1), '6,1');
+  T(() => (function (a = 1) { var a; return a; })() + (function (a, b = a) { var a = 3; return [a, b]; })(2), '13,2'); T(() => { const g = function* (a, b = () => a) { var a; yield a; a = 2; yield b(); yield a; }; return [...g(1)]; }, '1,1,2');
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82190,7 +82221,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
