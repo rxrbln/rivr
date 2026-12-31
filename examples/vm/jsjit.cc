@@ -713,6 +713,8 @@ static inline double toNumber(JSVal v) {
   return std::nan("");
 }
 static inline int32_t toInt32(JSVal v) { return vmToInt32(toNumber(v)); }
+// ECMA-262 ToIntegerOrInfinity for an index: what is beyond every length stays there
+static inline int64_t idxFromNum(double d) { return std::isnan(d) ? 0 : (int64_t)std::clamp(d, -0x1p60, 0x1p60); }
 static inline bool isTruthy(JSVal v) {
   if (v == JS_UNDEF || v == JS_NULL || v == JS_FALSE || v == JS_BIGINT_ZERO)
     return false;
@@ -11138,8 +11140,8 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_ARR)) {
     uint64_t len = toGenericLen(rt, th);
     JSVal val = n > 0 ? a[0] : JS_UNDEF;
-    int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), (int64_t)len) : 0;
-    int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[2]), (int64_t)len) : (int64_t)len;
+    int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), (int64_t)len) : 0;
+    int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), (int64_t)len) : (int64_t)len;
     JSVal roots[2] = {th, val};
     GcFrame gf{rt->gcTop, roots, 2};
     rt->gcTop = &gf;
@@ -11152,8 +11154,8 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->invalidateArrVal(arr);
   JSVal val = n > 0 ? a[0] : JS_UNDEF;
   int64_t len = arr->len;
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), len) : 0;
-  int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[2]), len) : len;
+  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
   if (e > s && (u32)(e - s) > kMaxDenseArr)
     rt->throwRangeError("Invalid array length");
   if (s < e && (arr->flags & ARR_FROZEN))
@@ -11215,8 +11217,8 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = 
     th = rt->boxPrimitive(th);
   JSArray* arr = isTag(th, TAG_ARR) ? asPtr<JSArray>(th) : nullptr;
   const int64_t len = arr ? arr->len : (int64_t)toGenericLen(rt, th);
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), len) : len;
+  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
   u32 cnt = e > s ? (u32)std::min<int64_t>(e - s, arr ? UINT32_MAX : kMaxDenseArr) : 0;
   bool plain = false;
   JSVal outV = arrSpeciesCreate(rt, th, cnt, &plain);
@@ -11958,7 +11960,7 @@ static JSVal natArrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (len == 0)
     return fromNum(-1.0);
   double fd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
-  int64_t s = std::isnan(fd) ? 0 : clampIdx((int64_t)std::trunc(fd), len);
+  int64_t s = std::isnan(fd) ? 0 : clampIdx(idxFromNum(fd), len);
   bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
   for (u32 i = (u32)s; i < len; i++) {
     JSVal el;
@@ -11991,7 +11993,7 @@ static JSVal natArrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = asPtr<JSArray>(th);
   u32 len = arr->len;
   double fd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
-  int64_t s = std::isnan(fd) ? 0 : clampIdx((int64_t)std::trunc(fd), len);
+  int64_t s = std::isnan(fd) ? 0 : clampIdx(idxFromNum(fd), len);
   bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
   for (u32 i = (u32)s; i < len; i++) {
     JSVal el = (hasHoles && rt->isArrHole(arr, i)) ? rt->getElem(th, fromNum((double)i)) : rt->arrGetAt(arr, i);
@@ -12177,7 +12179,7 @@ static JSVal natArrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_ARR))
     return JS_UNDEF;
   JSArray* arr = asPtr<JSArray>(th);
-  int64_t idx = n > 0 ? (int64_t)rt->toNumberVal(a[0]) : 0;
+  int64_t idx = n > 0 ? idxFromNum(rt->toNumberVal(a[0])) : 0;
   if (idx < 0)
     idx += (int64_t)arr->len;
   return (idx >= 0 && (uint64_t)idx < arr->len) ? rt->arrGetAt(arr, (u32)idx) : JS_UNDEF;
@@ -12399,7 +12401,7 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED))
     rt->throwTypeError("Cannot splice frozen, sealed, or non-writable-length array");
   int64_t len = arr->len;
-  int64_t start = n > 0 ? clampIdx((int64_t)rt->toNumberVal(a[0]), len) : 0;
+  int64_t start = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
   int64_t del = 0;
   if (n == 0)
     del = 0;
@@ -12407,7 +12409,7 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     del = len - start;
   else {
     double d = rt->toNumberVal(a[1]);
-    del = std::isnan(d) ? 0 : std::clamp<int64_t>((int64_t)std::trunc(d), 0, len - start);
+    del = std::isnan(d) ? 0 : std::clamp<int64_t>(idxFromNum(d), 0, len - start);
   }
   u32 ins = n > 2 ? n - 2 : 0;
   if ((int64_t)len - del + ins > 4294967295LL)
@@ -12467,7 +12469,7 @@ static JSVal natArrToSpliced(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return fromPtr(TAG_ARR, rt->newArray(0));
   JSArray* src = asPtr<JSArray>(th);
   int64_t len = src->len;
-  int64_t start = n > 0 ? clampIdx((int64_t)toNumber(a[0]), len) : 0;
+  int64_t start = n > 0 ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
   int64_t del = 0;
   if (n == 0)
     del = 0;
@@ -12475,7 +12477,7 @@ static JSVal natArrToSpliced(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     del = len - start;
   else {
     double d = toNumber(a[1]);
-    del = std::isnan(d) ? 0 : std::clamp<int64_t>((int64_t)std::trunc(d), 0, len - start);
+    del = std::isnan(d) ? 0 : std::clamp<int64_t>(idxFromNum(d), 0, len - start);
   }
   u32 ins = n > 2 ? n - 2 : 0;
   JSArray* out = rt->newArray((u32)std::min<int64_t>(len - del + ins, UINT32_MAX));
@@ -12494,7 +12496,7 @@ static JSVal natArrWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* src = asPtr<JSArray>(th);
   int64_t len = src->len;
   double d = n > 0 ? toNumber(a[0]) : 0.0;
-  int64_t idx = std::isnan(d) ? 0 : (int64_t)std::trunc(d);
+  int64_t idx = std::isnan(d) ? 0 : idxFromNum(d);
   if (idx < 0)
     idx += len;
   if (idx < 0 || idx >= len)
@@ -12510,9 +12512,9 @@ static JSVal natArrCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Array.prototype.copyWithin called on null or undefined");
   if (!isTag(th, TAG_ARR) || (asPtr<JSArray>(th)->flags & (ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32))) {
     uint64_t len = isTag(th, TAG_ARR) ? asPtr<JSArray>(th)->len : toGenericLen(rt, th);
-    int64_t to = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), (int64_t)len) : 0;
-    int64_t from = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), (int64_t)len) : 0;
-    int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[2]), (int64_t)len) : (int64_t)len;
+    int64_t to = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), (int64_t)len) : 0;
+    int64_t from = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), (int64_t)len) : 0;
+    int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), (int64_t)len) : (int64_t)len;
     int64_t cnt = std::min(fin - from, (int64_t)len - to);
     int64_t dir = 1;
     if (from < to && to < from + cnt) {
@@ -12535,9 +12537,9 @@ static JSVal natArrCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = asPtr<JSArray>(th);
   rt->invalidateArrVal(arr);
   int64_t len = arr->len;
-  int64_t to = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[0]), len) : 0;
-  int64_t from = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), len) : 0;
-  int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[2]), len) : len;
+  int64_t to = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  int64_t from = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
   int64_t cnt = std::min(fin - from, len - to);
   if (cnt > 0)
     memmove(arr->data + to, arr->data + from, (size_t)cnt * sizeof(JSVal));
@@ -12559,9 +12561,9 @@ static JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (std::isnan(d))
       s = 0;
     else if (d < 0)
-      s = (int64_t)len + (int64_t)std::trunc(d);
+      s = (int64_t)len + idxFromNum(d);
     else
-      s = std::min<int64_t>((int64_t)len - 1, (int64_t)std::trunc(d));
+      s = std::min<int64_t>((int64_t)len - 1, idxFromNum(d));
   }
   JSArray* arr = isArr ? asPtr<JSArray>(th) : nullptr;
   bool hasHoles = isArr && (arr->flags & ARR_SPARSE) != 0;
@@ -13020,8 +13022,8 @@ static JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return th;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
   int64_t len = t->len;
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[1]), len) : 0;
-  int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx((int64_t)rt->toNumberVal(a[2]), len) : len;
+  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
   if (t->kind == TA_I64 || t->kind == TA_U64) {
     if (n == 0 || !isBigInt(a[0]))
       rt->throwTypeError("Cannot convert value to a BigInt");
@@ -13083,8 +13085,8 @@ static JSVal natTaSubarray(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return JS_UNDEF;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
   int64_t len = t->len;
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[0]), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[1]), len) : len;
+  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
   u32 cnt = e > s ? (u32)(e - s) : 0;
   return fromPtr(TAG_TYPED, rt->newTypedView(t, (u32)s, cnt));
 }
@@ -13140,8 +13142,8 @@ static JSVal natTaSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->throwTypeError("TypedArray buffer is detached");
   }
   int64_t len = llen;
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[0]), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[1]), len) : len;
+  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
   u32 cnt = e > s ? (u32)(e - s) : 0;
   JSVal ov = taSpeciesCreate(rt, th, t->kind, cnt);
   if (!isTag(ov, TAG_TYPED))
@@ -13212,7 +13214,7 @@ static JSVal natTaAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
     return JS_UNDEF;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t idx = n > 0 ? (int64_t)toNumber(a[0]) : 0;
+  int64_t idx = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (idx < 0)
     idx += (int64_t)t->len;
   return (idx >= 0 && (uint64_t)idx < t->len) ? rt->getElem(th, fromNum((double)idx)) : JS_UNDEF;
@@ -13221,7 +13223,7 @@ static JSVal natTaIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1)
     return fromNum(-1.0);
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[1]), t->len) : 0;
+  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), t->len) : 0;
   for (u32 i = (u32)s; i < t->len; i++)
     if (rt->evalBin(B_SEQ, rt->getElem(th, fromNum((double)i)), a[0]) == JS_TRUE)
       return fromNum((double)i);
@@ -13231,7 +13233,7 @@ static JSVal natTaIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED) || n < 1)
     return JS_FALSE;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[1]), t->len) : 0;
+  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), t->len) : 0;
   for (u32 i = (u32)s; i < t->len; i++)
     if (jsSameValueZero(rt->getElem(th, fromNum((double)i)), a[0]))
       return JS_TRUE;
@@ -13365,7 +13367,7 @@ static JSVal natTaWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSTypedArray* t = asPtr<JSTypedArray>(th);
   int64_t len = t->len;
   double d = n > 0 ? toNumber(a[0]) : 0.0;
-  int64_t idx = std::isnan(d) ? 0 : (int64_t)std::trunc(d);
+  int64_t idx = std::isnan(d) ? 0 : idxFromNum(d);
   if (idx < 0)
     idx += len;
   if (idx < 0 || idx >= len)
@@ -13563,7 +13565,7 @@ static JSString* nextStrCodePoint(JSRuntime* rt, JSString* s, u32& idx) {
 }
 static JSVal natStrCodePointAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   std::string s = rt->toString(th);
-  int64_t pos = n > 0 ? (int64_t)toNumber(a[0]) : 0;
+  int64_t pos = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (pos < 0)
     return JS_UNDEF;
   int64_t u16Idx = 0;
@@ -13605,7 +13607,7 @@ static JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
   bool isAsc = js && (js->flags & STR_ASCII);
   int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  int64_t idx = n > 0 ? (int64_t)toNumber(a[0]) : 0;
+  int64_t idx = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (idx < 0)
     idx += len;
   if (idx < 0 || idx >= len)
@@ -13616,7 +13618,7 @@ static JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(utf16UnitToStr(cu)));
 }
 static JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  int64_t i = n > 0 ? (int64_t)toNumber(a[0]) : 0;
+  int64_t i = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (isTag(th, TAG_STR)) {
     JSString* js = asPtr<JSString>(th);
     if (__builtin_expect(js->flags & STR_ROPE, 0))
@@ -13632,7 +13634,7 @@ static JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return cu >= 0 ? fromNum((double)cu) : fromNum(std::nan(""));
 }
 static JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  int64_t i = n > 0 ? (int64_t)toNumber(a[0]) : 0;
+  int64_t i = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (isTag(th, TAG_STR)) {
     JSString* js = asPtr<JSString>(th);
     if (__builtin_expect(js->flags & STR_ROPE, 0))
@@ -13656,8 +13658,8 @@ static JSVal natStrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSString* js = isTag(th, TAG_STR) ? asPtr<JSString>(th) : nullptr;
   bool isAsc = js && (js->flags & STR_ASCII);
   int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
-  int64_t st = n > 0 && a[0] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[0]), len) : 0;
-  int64_t en = n > 1 && a[1] != JS_UNDEF ? clampIdx((int64_t)toNumber(a[1]), len) : len;
+  int64_t st = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t en = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
   if (isAsc)
     return fromPtr(TAG_STR, en > st ? rt->newStringRaw(s.data() + st, (u32)(en - st)) : rt->newStringRaw("", 0));
   return fromPtr(TAG_STR, rt->newString(js ? rt->strU16Slice(js, st, en) : utf16SliceStr(s, st, en)));
@@ -13669,8 +13671,8 @@ static JSVal natStrSubstring(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   bool isAsc = js && (js->flags & STR_ASCII);
   int64_t len = isAsc ? (int64_t)s.size() : (js ? (int64_t)rt->strU16Len(js) : (int64_t)utf16LenOfUtf8(s));
   auto clamp0 = [&](int64_t x) { return x < 0 ? 0 : (x > len ? len : x); };
-  int64_t st = n > 0 && a[0] != JS_UNDEF ? clamp0((int64_t)toNumber(a[0])) : 0;
-  int64_t en = n > 1 && a[1] != JS_UNDEF ? clamp0((int64_t)toNumber(a[1])) : len;
+  int64_t st = n > 0 && a[0] != JS_UNDEF ? clamp0(idxFromNum(toNumber(a[0]))) : 0;
+  int64_t en = n > 1 && a[1] != JS_UNDEF ? clamp0(idxFromNum(toNumber(a[1]))) : len;
   if (st > en)
     std::swap(st, en);
   if (isAsc)
@@ -13850,12 +13852,12 @@ static JSVal natStrSubstr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("String.prototype.substr called on null or undefined");
   std::string s = rt->toString(th);
   int64_t slen = (int64_t)s.size();
-  int64_t st = n > 0 ? (int64_t)std::trunc(toNumber(a[0])) : 0;
+  int64_t st = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
   if (st < 0)
     st = std::max<int64_t>(0, slen + st);
   if (st >= slen)
     return fromPtr(TAG_STR, rt->emptyStr);
-  int64_t len = (n > 1 && a[1] != JS_UNDEF) ? (int64_t)std::trunc(toNumber(a[1])) : (slen - st);
+  int64_t len = (n > 1 && a[1] != JS_UNDEF) ? idxFromNum(toNumber(a[1])) : (slen - st);
   if (len <= 0)
     return fromPtr(TAG_STR, rt->emptyStr);
   len = std::min(len, slen - st);
@@ -13865,7 +13867,7 @@ static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   std::string tmpS, tmpSub;
   std::string_view s = asStrViewOrTmp(rt, th, tmpS);
   std::string_view sub = n > 0 ? asStrViewOrTmp(rt, a[0], tmpSub) : std::string_view("undefined");
-  int64_t pos = n > 1 ? std::max<int64_t>(0, (int64_t)toNumber(a[1])) : 0;
+  int64_t pos = n > 1 ? std::max<int64_t>(0, idxFromNum(toNumber(a[1]))) : 0;
   if (isTag(th, TAG_STR) && (asPtr<JSString>(th)->flags & STR_ASCII) &&
       (n == 0 || (isTag(a[0], TAG_STR) && (asPtr<JSString>(a[0])->flags & STR_ASCII)))) {
     if ((size_t)pos > s.size())
@@ -18408,7 +18410,7 @@ struct IntlSegItem {
   double idx = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
   if (std::isnan(idx))
     idx = 0.0;
-  int64_t ti = (int64_t)std::trunc(idx);
+  int64_t ti = idxFromNum(idx);
   if (ti < 0)
     return JS_UNDEF;
   for (u32 i = 0; i < arr->len; i++) {
@@ -26428,8 +26430,8 @@ static JSVal natAbSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (ab->detached)
     rt->throwTypeError("Cannot slice a detached ArrayBuffer");
   int64_t len = ab->byteLen;
-  int64_t s = (n > 0 && a[0] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[0]), len) : 0;
-  int64_t e = (n > 1 && a[1] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[1]), len) : len;
+  int64_t s = (n > 0 && a[0] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
+  int64_t e = (n > 1 && a[1] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
   u32 cnt = e > s ? (u32)(e - s) : 0;
   JSObject* out = rt->newArrayBuffer(cnt, ab->shared);
   if (cnt)
@@ -30393,8 +30395,8 @@ static JSVal natBufToString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSTypedArray* b = requireBuffer(rt, th);
   std::string enc = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "utf8";
   int64_t len = b->len;
-  int64_t s = (n > 1 && a[1] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[1]), len) : 0;
-  int64_t e = (n > 2 && a[2] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[2]), len) : len;
+  int64_t s = (n > 1 && a[1] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[1])), len) : 0;
+  int64_t e = (n > 2 && a[2] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[2])), len) : len;
   size_t cnt = e > s ? (size_t)(e - s) : 0;
   return fromPtr(TAG_STR, rt->newString(encodeBytes((const uint8_t*)b->data + s, cnt, enc)));
 }
@@ -30450,10 +30452,10 @@ static JSVal natBufCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   size_t l2 = 0;
   if (n == 0 || !extractByteView(a[0], p2, l2))
     rt->throwTypeError("Buffer.prototype.compare requires a Buffer or Uint8Array");
-  int64_t tStart = (n > 1 && a[1] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[1]), (int64_t)l2) : 0;
-  int64_t tEnd = (n > 2 && a[2] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[2]), (int64_t)l2) : (int64_t)l2;
-  int64_t sStart = (n > 3 && a[3] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[3]), b->len) : 0;
-  int64_t sEnd = (n > 4 && a[4] != JS_UNDEF) ? clampIdx((int64_t)toNumber(a[4]), b->len) : (int64_t)b->len;
+  int64_t tStart = (n > 1 && a[1] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[1])), (int64_t)l2) : 0;
+  int64_t tEnd = (n > 2 && a[2] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[2])), (int64_t)l2) : (int64_t)l2;
+  int64_t sStart = (n > 3 && a[3] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[3])), b->len) : 0;
+  int64_t sEnd = (n > 4 && a[4] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[4])), b->len) : (int64_t)b->len;
   size_t slen = sEnd > sStart ? (size_t)(sEnd - sStart) : 0;
   size_t tlen = tEnd > tStart ? (size_t)(tEnd - tStart) : 0;
   return fromNum((double)cmpBytesLex((const uint8_t*)b->data + sStart, slen, p2 + tStart, tlen));
@@ -30463,9 +30465,9 @@ static JSVal natBufCopy(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (n == 0 || !isTag(a[0], TAG_TYPED) || asPtr<JSTypedArray>(a[0])->kind != TA_U8)
     rt->throwTypeError("Buffer.prototype.copy requires a Buffer or Uint8Array target");
   JSTypedArray* dst = asPtr<JSTypedArray>(a[0]);
-  int64_t tStart = (n > 1 && a[1] != JS_UNDEF) ? std::max<int64_t>(0, (int64_t)toNumber(a[1])) : 0;
-  int64_t sStart = (n > 2 && a[2] != JS_UNDEF) ? std::max<int64_t>(0, (int64_t)toNumber(a[2])) : 0;
-  int64_t sEnd = (n > 3 && a[3] != JS_UNDEF) ? std::min<int64_t>(src->len, std::max<int64_t>(0, (int64_t)toNumber(a[3]))) : (int64_t)src->len;
+  int64_t tStart = (n > 1 && a[1] != JS_UNDEF) ? std::max<int64_t>(0, idxFromNum(toNumber(a[1]))) : 0;
+  int64_t sStart = (n > 2 && a[2] != JS_UNDEF) ? std::max<int64_t>(0, idxFromNum(toNumber(a[2]))) : 0;
+  int64_t sEnd = (n > 3 && a[3] != JS_UNDEF) ? std::min<int64_t>(src->len, std::max<int64_t>(0, idxFromNum(toNumber(a[3])))) : (int64_t)src->len;
   if (tStart >= (int64_t)dst->len || sStart >= sEnd)
     return fromNum(0.0);
   size_t cnt = (size_t)std::min<int64_t>(sEnd - sStart, (int64_t)dst->len - tStart);
@@ -37577,13 +37579,13 @@ static JSVal js_str_slice(JSRuntime* rt, JSVal strVal, JSVal a0, JSVal a1, uintp
   int64_t st = 0, en = len;
   if (isSubstr) {
     auto clamp0 = [&](int64_t x) { return x < 0 ? 0 : (x > len ? len : x); };
-    st = a0 != JS_UNDEF ? clamp0((int64_t)toNumber(a0)) : 0;
-    en = a1 != JS_UNDEF ? clamp0((int64_t)toNumber(a1)) : len;
+    st = a0 != JS_UNDEF ? clamp0(idxFromNum(toNumber(a0))) : 0;
+    en = a1 != JS_UNDEF ? clamp0(idxFromNum(toNumber(a1))) : len;
     if (st > en)
       std::swap(st, en);
   } else {
-    st = a0 != JS_UNDEF ? clampIdx((int64_t)toNumber(a0), len) : 0;
-    en = a1 != JS_UNDEF ? clampIdx((int64_t)toNumber(a1), len) : len;
+    st = a0 != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a0)), len) : 0;
+    en = a1 != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a1)), len) : len;
   }
   if (isAsc)
     return en > st ? hostStrSliceAscii(rt, s->data + st, (u32)(en - st)) : fromPtr(TAG_STR, rt->emptyStr);
@@ -77632,6 +77634,19 @@ for (const v of BIG) for (const op of ["C | 0", "~C", "C << 4", "C >>> 0", "1 <<
 }
 )JS";
 
+static const char* const kFarIndexScript = R"JS(
+// Infinity and numbers beyond 2^63 as a position
+var bad = "";
+{
+  const a = [1, 2, 3], s = "abc", t = new Int8Array(a), I = Infinity, W = ["[]","[1,2,3]","[1,2,3]","[1,2,3]","[]","[1,2,3]","[1,2,3]","[0,0,0]","[2,3,3]","0","-1","2","-1","true","false","undefined","undefined","2","[1,2,3]","[]","[1,2,3]","[1,1,1]","undefined","0","abc","","abc","abc","abc","undefined","","-1","2","0","abcxx","true","true","NaN","undefined","4","RangeError","0","1","RangeError","false","undefined","[1]","[2,3]","[2,3,3]","2","false","ab","abc","bc","0","false","false","","a","a","abc","[1,2,3]","0","[4,5]","[5,6]","-1","7"];
+  ["a.slice(I)", "a.slice(-I)", "a.slice(0,I)", "a.slice(0,1e300)", "[1,2,3].splice(I)", "[1,2,3].splice(0,I)", "[1,2,3].fill(0,I)", "[1,2,3].fill(0,0,I)", "[1,2,3].copyWithin(0,1,I)", "a.indexOf(1,-I)", "a.indexOf(1,I)", "a.lastIndexOf(3,I)", "a.lastIndexOf(1,-I)", "a.includes(1,-I)", "a.includes(1,I)", "a.at(I)", "a.at(-I)", "[[1,[2]]].flat(I).length", "t.slice(0,I)", "t.slice(I)", "t.subarray(0,I)", "t.fill(1,0,I)", "t.at(I)", "t.indexOf(1,-I)", "s.slice(0,I)", "s.slice(I)", "s.substring(0,I)", "s.substr(0,I)", "s.substr(-I)", "s.at(I)", "s.charAt(I)", "s.indexOf('a',I)", "s.lastIndexOf('c',I)", "s.lastIndexOf('a',-I)", "s.padEnd(5.9,'x')", "s.startsWith('a',-I)", "s.endsWith('c',I)", "s.charCodeAt(-I)", "s.codePointAt(I)", "new ArrayBuffer(4).slice(0,I).byteLength", "'x'.repeat(I)", "s.split('',I).length", "s.split('',4294967297).length", "(5).toString(I)", "s.includes('a',I)", "a.at(1e300)", "[1,2,3].splice(-I,1)", "[1,2,3].splice(1,1e19)", "t.copyWithin(0,1,I)", "t.lastIndexOf(3,I)", "t.includes(1,I)", "s.slice(-1e19,2)", "s.substring(I,0)", "s.substr(1,1e19)", "s.lastIndexOf('a',I)", "s.startsWith('a',I)", "s.endsWith('a',-I)", "s.charAt(-I)", "s.charAt(NaN)", "s.at(NaN)", "s.slice(NaN,I)", "a.slice(NaN,I)", "a.lastIndexOf(1,NaN)", "a.concat(4,5).slice(-2.9,I)", "Array.prototype.slice.call({length:2,0:5,1:6},0,I)", "Array.prototype.indexOf.call({length:2,0:5,1:6},5,I)", "Array.prototype.fill.call({length:2},7,0,I)[1]"].forEach((e, k) => {
+    const f = new Function("a", "s", "t", "I", "return " + e), show = () => { try { const r = f(a, s, new Int8Array(t), I); return ArrayBuffer.isView(r) || Array.isArray(r) ? "[" + r.join() + "]" : String(r); } catch (x) { return x.name; } };
+    let r = show(); for (let i = 0; i < 300 && W && r === W[k]; i++) r = show();
+    if (!W) (globalThis.out ||= []).push(r); else if (r !== W[k]) bad += e + ": " + r + " instead of " + W[k] + "; ";
+  });
+}
+)JS";
+
 // Loops over strings that are longer than the stack is large, and over other lists
 static const char* const kStringLoopScript = R"JS(
 var bad = "";
@@ -79715,6 +79730,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr))
       ok = false;
     if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("far index", {kFarIndexScript}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
