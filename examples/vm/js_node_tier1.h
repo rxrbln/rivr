@@ -332,9 +332,8 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     frames.push_back(rt->callStack[(size_t)i]);
 
   JSVal targV = fromPtr(TAG_OBJ, target);
-  static bool inPrepStack = false;
-  if (isTag(prepFn, TAG_FUNC) && !inPrepStack && rt->callDepth < 320) {
-    inPrepStack = true;
+  if (isTag(prepFn, TAG_FUNC) && !rt->inPrepStack && rt->callDepth < 320) {
+    rt->inPrepStack = true;
     JSArray* sites = rt->newArray((u32)frames.size());
     JSVal roots[3] = {targV, prepFn, fromPtr(TAG_ARR, sites)};
     GcFrame gf{rt->gcTop, roots, 3};
@@ -350,12 +349,12 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
       JSVal res = rt->call(roots[1], fromPtr(TAG_FUNC, rt->errorCtor), ca, 2);
       rt->errTop = ef.prev;
       rt->setObjProp(target, rt->propStack, res);
-      inPrepStack = false;
+      rt->inPrepStack = false;
       rt->gcTop = gf.prev;
       return;
     }
     rt->errTop = ef.prev;
-    inPrepStack = false;
+    rt->inPrepStack = false;
     rt->gcTop = gf.prev;
   }
   JSVal nv = rt->getObjProp(target, rt->propName);

@@ -2548,6 +2548,7 @@ struct JSRuntime {
   }
   bool hasNonAsciiStr = false;
   bool anyGlobalDeleted = false;
+  bool inNewErr = false, inPrepStack = false, inUncaughtPrint = false;  // against recursion while an error is created or shown
   std::string currentDir = ".";
   std::string currentParseFile;
   JSVal alsContext = JS_UNDEF;
@@ -6804,7 +6805,6 @@ struct JSRuntime {
     JSVal ov = fromPtr(TAG_OBJ, o);
     GcFrame gf{gcTop, &ov, 1};
     gcTop = &gf;
-    static bool inNewErr = false;
     if (!inNewErr) {
       inNewErr = true;
       ErrFrame ef;
@@ -9832,7 +9832,6 @@ struct JSRuntime {
 #endif
       longjmp(errTop->env, 1);
     }
-    static bool inUncaughtPrint = false;
     if (inUncaughtPrint) {
       fprintf(stderr, "Uncaught exception\n");
       shutdownAsyncJit();
@@ -70493,6 +70492,25 @@ Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2
   return ok;
 }
 
+// An error of one runtime while another one is about to create its own, as with a runtime per thread
+[[gnu::noinline, gnu::cold]] static bool runErrorFlagRegressions(bool verifyIr) {
+  static JSRuntime* inner = nullptr;
+  JSRuntime rt(false), rt2(false);
+  rt.verifyIr = rt2.verifyIr = verifyIr;
+  inner = &rt2;
+  rt.globals[rt.internGlobal("probe")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal*, u32) -> JSVal {
+    evalRegression(*inner, "Error.prepareStackTrace = (e, s) => 'own'; try { null.x; } catch (e) { var res = e.name + (e.message !== '') + e.stack; }", false);
+    return JS_UNDEF;
+  }));
+  bool ok = evalRegression(rt, "Error.prepareStackTrace = (e, s) => { probe(); return 'st'; }; try { null.x; } catch (e) { var res = e.stack; }", false);
+  for (auto [r, want] : {std::pair(&rt, "st"), std::pair(&rt2, "TypeErrortrueown")})
+    if (std::string got = r->toString(*r->globalSlotAddr(r->internGlobal("res"))); got != want) {
+      fprintf(stderr, "FAIL error flag regression: got %s, want %s\n", got.c_str(), want);
+      ok = false;
+    }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   JSRuntime rt;
   rt.verifyIr = verifyIr;
@@ -71973,8 +71991,11 @@ Object.freeze(Object.prototype); T("frozen", J(P('{"toString": 1, "__proto__": 2
     // 16. JSON.parse() creates own properties
     if (!runScriptRegressions("JSON key", {kJsonKeyScript}, verifyIr))
       ok = false;
+    // 17. Errors of two runtimes
+    if (!runErrorFlagRegressions(verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
