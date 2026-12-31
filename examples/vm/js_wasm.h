@@ -700,11 +700,7 @@ static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory
       ab->byteLen = (u32)newBytes;
       st->rt->taEpoch++;
     } else {
-      ab->detached = true;
-      ab->data = nullptr;
-      ab->byteLen = 0;
-      st->rt->taEpoch++;
-      st->rt->detachBufferViews(st->bufferObj);
+      st->rt->detachArrayBuffer(st->bufferObj);
       st->bufferObj = nullptr;
     }
   });

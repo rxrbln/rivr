@@ -2642,19 +2642,6 @@ struct JSRuntime {
     }
     return t->len;
   }
-  void detachBufferViews(JSObject* abObj) {
-    if (!abObj || !taPool.live)
-      return;
-    taPool.forEachChunk([abObj](JSTypedArray* c, size_t n) {
-      for (size_t i = 0; i < n; i++) {
-        if ((c[i].flags & GC_LIVE) && c[i].bufferObj == abObj) {
-          c[i].data = nullptr;
-          c[i].len = 0;
-          c[i].byteOffset = 0;
-        }
-      }
-    });
-  }
   // An empty view keeps its place as long as the buffer reaches it
   u32 taLiveOffset(JSTypedArray* t) const {
     if (!t->len && t->bufferObj && t->byteOffset > asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj)->byteLen)
