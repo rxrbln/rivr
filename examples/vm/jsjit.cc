@@ -20974,6 +20974,9 @@ struct ReRun {
     s = t.text;
     return eng.search(s, from, sticky, false, rt->jitEnabled && t.valid, grps, reHostOf(rt), rt->verifyIr);
   }
+  // Of the match. Two loads: one for both would wait, as the matcher has just stored them one by one
+  size_t start() const { return (size_t)*const_cast<const volatile int32_t*>(grps); }
+  size_t end() const { return (size_t)*const_cast<const volatile int32_t*>(grps + 1); }
   size_t units() const { return ascii ? s.size() : text().units(); }
   size_t unitOf(size_t byte) const {
     if (ascii)
@@ -21231,12 +21234,13 @@ static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return makeRegExpObj(rt, std::move(pat), std::move(fl));
 }
-static inline void recordLegacyReMatch(ReRun& run) {
+// For RegExp.$1 and the like
+static inline void recordLegacyReMatch(ReRun& run, size_t start, size_t end) {
   JSRuntime* rt = run.rt;
   rt->lastReInputVal = fromPtr(TAG_STR, run.str);
   rt->lastReUnits = !run.ascii && !run.eng.uni;
-  rt->lastReStart = (size_t)run.grps[0];
-  rt->lastReEnd = (size_t)run.grps[1];
+  rt->lastReStart = start;
+  rt->lastReEnd = end;
   const u32 nCaps = std::min<u32>(run.ngrps - 1, 9u);
   rt->lastReNCaps = nCaps;
   if (nCaps)
@@ -21319,11 +21323,11 @@ static JSVal reBuiltinExec(JSRuntime* rt, JSVal* roots, JSVal none, Done&& done)
       setReLastIndex(rt, roots[0], 0);
     return none;
   }
-  recordLegacyReMatch(run);
+  recordLegacyReMatch(run, run.start(), run.end());
   if (useLast && !simple)
     roots[2] = holdEngine(rt, roots[0]);
   if (useLast)
-    setReLastIndex(rt, roots[0], (double)run.unitOf((size_t)run.grps[1]));
+    setReLastIndex(rt, roots[0], (double)run.unitOf(run.end()));
   return done(*re, run);
 }
 
@@ -21532,13 +21536,18 @@ static JSVal natReSymMatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       res = natReExec(rt, roots[0], &roots[1], 1);
     } else {
       ReRun run(rt, *re, roots[1]);
+      size_t b = 0, e = 0;
       for (size_t pos = 0; pos <= run.s.size() && run.find(pos, re->sticky);) {
         if (roots[2] == JS_UNDEF)
           roots[2] = fromPtr(TAG_ARR, rt->newArray(0));
+        b = run.start(), e = run.end();
+        if (run.ngrps > 1)
+          recordLegacyReMatch(run, b, e);
         rt->arrAppend(asPtr<JSArray>(roots[2]), run.group(0));
-        recordLegacyReMatch(run);
-        pos = run.grps[1] > run.grps[0] ? (size_t)run.grps[1] : run.step((size_t)run.grps[1]);
+        pos = e > b ? e : run.step(e);
       }
+      if (run.ngrps == 1 && roots[2] != JS_UNDEF)
+        recordLegacyReMatch(run, b, e);
       re->lastIndex = 0;
       res = roots[2] == JS_UNDEF ? JS_NULL : roots[2];
     }
@@ -21665,8 +21674,8 @@ static JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
     ReRun run(rt, *re, roots[1]);
     if (run.find(0, re->sticky)) {
-      recordLegacyReMatch(run);
-      res = fromNum((double)run.unitOf((size_t)run.grps[0]));
+      recordLegacyReMatch(run, run.start(), run.end());
+      res = fromNum((double)run.unitOf(run.start()));
     }
   } else {
     auto setIfOther = [&](JSVal v) {
@@ -21729,8 +21738,8 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     bool more = true;
     if (size == 0)
       more = !run.find(0, true);
-    for (size_t q = 0; more && q < size && run.find(q, false) && (size_t)run.grps[0] < size;) {
-      const size_t at = (size_t)run.grps[0], e = (size_t)run.grps[1];
+    for (size_t q = 0; more && q < size && run.find(q, false) && run.start() < size;) {
+      const size_t at = run.start(), e = run.end();
       if (e == p) {
         q = run.step(at);
         continue;
@@ -21915,9 +21924,7 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
     }
     if (!from)
       return roots[1];
-    run.grps[0] = (int32_t)(from - lit.size());
-    run.grps[1] = (int32_t)from;
-    recordLegacyReMatch(run);
+    recordLegacyReMatch(run, from - lit.size(), from);
     out.append(run.s, from);
     return run.finish(out, outAscii);
   }
@@ -21931,7 +21938,7 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
   size_t copied = 0;
   if (!isFn) {
     for (;;) {
-      const size_t b = (size_t)run.grps[0], e = (size_t)run.grps[1];
+      const size_t b = run.start(), e = run.end();
       out.append(run.s, copied, b - copied);
       auto put = [&](u32 g) {
         if (run.grps[g * 2] >= 0)
@@ -21947,9 +21954,13 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
                 put((u32)g);
             });
       copied = e;
-      recordLegacyReMatch(run);
-      if (!global || !run.find(e > b ? e : run.step(e), sticky))
+      if (run.ngrps > 1)
+        recordLegacyReMatch(run, b, e);
+      if (!global || !run.find(e > b ? e : run.step(e), sticky)) {
+        if (run.ngrps == 1)
+          recordLegacyReMatch(run, b, e);
         break;
+      }
     }
     if (!global && sticky)
       re->lastIndex = (u32)run.unitOf(copied);
@@ -21967,10 +21978,10 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
   do {
     for (u32 i = 0; i < ngrps * 2; i++)
       rt->arrAppend(found, fromNum((double)run.grps[i]));
-    recordLegacyReMatch(run);
-  } while (global && run.find(run.grps[1] > run.grps[0] ? (size_t)run.grps[1] : run.step((size_t)run.grps[1]), sticky));
+    recordLegacyReMatch(run, run.start(), run.end());
+  } while (global && run.find(run.grps[1] > run.grps[0] ? run.end() : run.step(run.end()), sticky));
   if (!global && sticky)
-    re->lastIndex = (u32)run.unitOf((size_t)run.grps[1]);
+    re->lastIndex = (u32)run.unitOf(run.end());
   std::vector<int32_t>().swap(run.more);
   JSArray* args = rt->newArray(ngrps + 3);
   keep[2] = fromPtr(TAG_ARR, args);
