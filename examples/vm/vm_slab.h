@@ -564,15 +564,15 @@ struct VmAlignedSlabPool {
           while (unm) {
             u32 b = (u32)__builtin_ctzll(unm);
             unm &= unm - 1;
-            if (b + 4 < 64)
-              __builtin_prefetch(&c[base + b + 4], 1, 0);
+            if (unm)
+              __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
             T& o = c[base + b];
             o.flags = 0;
             tail->nextFree = &o;
             tail = &o;
-            freed++;
           }
         }
+        freed = limit - chunkLive;
       } else {
         for (u32 w = 0; w < nWords; w++) {
           u64 unm = ~h->markBits[w];
@@ -607,8 +607,8 @@ struct VmAlignedSlabPool {
         while (unm) {
           u32 b = (u32)__builtin_ctzll(unm);
           unm &= unm - 1;
-          if (b + 4 < 64)
-            __builtin_prefetch(&c[base + b + 4], 1, 0);
+          if (unm)
+            __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
           T& o = c[base + b];
           u32 fl = o.flags;
           if (fl & liveMask) {
