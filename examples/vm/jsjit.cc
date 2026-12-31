@@ -13250,6 +13250,21 @@ static JSVal natTaReverse(JSRuntime*, JSVal th, const JSVal*, u32) {
   }
   return th;
 }
+static JSVal natTaCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isTag(th, TAG_TYPED))
+    rt->throwTypeError("this is not a typed array.");
+  JSTypedArray* t = asPtr<JSTypedArray>(th);
+  const int64_t len = rt->taLiveLen(t);
+  int64_t to = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  int64_t from = n > 1 ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
+  // valueOf() of an argument may have detached or shrunk the buffer
+  const int64_t now = std::min<int64_t>(len, rt->taLiveLen(t)), cnt = std::min({fin - from, len - to, now - from, now - to});
+  const size_t esz = taElemSize(t->kind);
+  if (cnt > 0)
+    memmove((char*)t->data + to * esz, (const char*)t->data + from * esz, (size_t)cnt * esz);
+  return th;
+}
 template <class T>
 static int cmpIntElem(const void* a, const void* b) {
   T x = *(const T*)a, y = *(const T*)b;
@@ -13606,7 +13621,7 @@ static JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (__builtin_expect(js->flags & STR_ROPE, 0))
       rt->flattenRope(js);
     if (js->flags & STR_ASCII)
-      return (i >= 0 && (u32)i < js->len) ? fromNum((double)(uint8_t)js->data[i]) : fromNum(std::nan(""));
+      return (i >= 0 && i < (int64_t)js->len) ? fromNum((double)(uint8_t)js->data[i]) : fromNum(std::nan(""));
     int32_t cu = rt->strU16CharCodeAt(js, i);
     return cu >= 0 ? fromNum((double)cu) : fromNum(std::nan(""));
   }
@@ -13622,7 +13637,7 @@ static JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (__builtin_expect(js->flags & STR_ROPE, 0))
       rt->flattenRope(js);
     if (js->flags & STR_ASCII) {
-      if (i < 0 || (u32)i >= js->len)
+      if (i < 0 || i >= (int64_t)js->len)
         return fromPtr(TAG_STR, rt->newStringRaw("", 0));
       return fromPtr(TAG_STR, rt->newStringRaw(js->data + i, 1));
     }
@@ -33217,6 +33232,7 @@ void JSRuntime::initBuiltins() {
                        {"toString", natTaJoin},
                        {"toLocaleString", natArrToLocaleString},
                        {"reverse", natTaReverse},
+                       {"copyWithin", natTaCopyWithin, 2},
                        {"sort", natTaSort},
                        {"toSorted", natTaToSorted},
                        {"toReversed", natTaToReversed},
@@ -77628,6 +77644,24 @@ var bad = "";
   });
 }
 )JS";
+static const char* const kFarIndexScript2 = R"JS(
+// Positions from 2^31 on in strings, arrays and typed arrays; copyWithin of typed arrays
+var bad = "";
+{
+  const W = [",NaN,,,,,,-1,1,false,false,false,",",NaN,,,,,,-1,1,false,false,false,",",NaN,,,,,,-1,1,false,false,false,",",NaN,,,abc,abc,abc,1,-1,false,false,true,",",NaN,,,,,,-1,1,false,false,false,",",NaN,,,,,,-1,1,false,false,false,",",NaN,,,,,,-1,1,false,false,false,",",NaN,,,abc,abc,abc,1,-1,false,false,true,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,aéb,aéb,aéb,2,-1,false,false,true,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,,,,-1,2,false,true,false,",",NaN,,,aéb,aéb,aéb,2,-1,false,false,true,","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","||-1|2|false|1,2,3|1,2,3|","|1,2,3|2|-1|true|0,0,0|1,2,3|","4,5,6,4,5,6true4,6,4,5,6,6","1,2,1,2,3,4true1,1,2,3,4,4","1,1,2,3,5,6true1,2,3,5,6,6","1,2,3,4,1,2true1,3,4,1,2,2","5,2,3,4,5,6true5,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","2,3,4,5,6,6true2,4,5,6,6,6","2,3,4,5,6,6true2,4,5,6,6,6","1,2,3,4,5,6true1,3,4,5,6,6","4,5,6,4,5,6true4,6,4,5,6,6","1,2,1,2,3,4true1,1,2,3,4,4","1,1,2,3,5,6true1,2,3,5,6,6","1,2,3,4,1,2true1,3,4,1,2,2","5,2,3,4,5,6true5,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","2,3,4,5,6,6true2,4,5,6,6,6","2,3,4,5,6,6true2,4,5,6,6,6","1,2,3,4,5,6true1,3,4,5,6,6","4,5,6,4,5,6true4,6,4,5,6,6","1,2,1,2,3,4true1,1,2,3,4,4","1,1,2,3,5,6true1,2,3,5,6,6","1,2,3,4,1,2true1,3,4,1,2,2","5,2,3,4,5,6true5,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","2,3,4,5,6,6true2,4,5,6,6,6","2,3,4,5,6,6true2,4,5,6,6,6","1,2,3,4,5,6true1,3,4,5,6,6","4,5,6,4,5,6true4,6,4,5,6,6","1,2,1,2,3,4true1,1,2,3,4,4","1,1,2,3,5,6true1,2,3,5,6,6","1,2,3,4,1,2true1,3,4,1,2,2","5,2,3,4,5,6true5,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","2,3,4,5,6,6true2,4,5,6,6,6","2,3,4,5,6,6true2,4,5,6,6,6","1,2,3,4,5,6true1,3,4,5,6,6","4,5,6,4,5,6true4,6,4,5,6,6","1,2,1,2,3,4true1,1,2,3,4,4","1,1,2,3,5,6true1,2,3,5,6,6","1,2,3,4,1,2true1,3,4,1,2,2","5,2,3,4,5,6true5,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","1,2,3,4,5,6true1,3,4,5,6,6","2,3,4,5,6,6true2,4,5,6,6,6","2,3,4,5,6,6true2,4,5,6,6,6","1,2,3,4,5,6true1,3,4,5,6,6",2,"copyWithin","TypeError"], o = [], I = [4294967296, 4294967297, 8589934593, -4294967295, 1e12, 2147483648, 2147483649, -2147483649];
+  for (const s of ["abc", "aéb"])
+    for (const i of I) o.push([s.charAt(i), s.charCodeAt(i), s.codePointAt(i), s.at(i), s.slice(i), s.substring(i), s.substr(i), s.indexOf("b", i), s.lastIndexOf("b", i), s.startsWith("b", i), s.endsWith("b", i), s.includes("b", i), s[i]].join());
+  for (const a of [[1, 2, 3], new Int8Array([1, 2, 3]), new Float64Array([1, 2, 3])])
+    for (const i of I) o.push([a.at(i), a.slice(i), a.indexOf(3, i), a.lastIndexOf(3, i), a.includes(3, i), a.slice().fill(0, i), a.slice().copyWithin(0, i), a[i]].join("|"));
+  for (const T of [Int8Array, Uint16Array, Float32Array, Float64Array, BigInt64Array]) {
+    const t = T.from([1, 2, 3, 4, 5, 6], x => T === BigInt64Array ? BigInt(x) : x);
+    for (const [x, y, z] of [[0, 3], [2, 0], [1, 0, 3], [-2, 0], [0, -2, -1], [3, 3], [0, 9], [undefined, 1], [0, 1, undefined], [2, 0, -9]]) { const u = t.slice(); o.push(u.copyWithin(x, y, z).join() + (u.subarray(1).copyWithin(0, 1) instanceof T) + u.join()); }
+  }
+  o.push(Int8Array.prototype.copyWithin.length, Int8Array.prototype.copyWithin.name);
+  try { Int8Array.prototype.copyWithin.call([1], 0, 1); o.push("none"); } catch (e) { o.push(e.name); }
+  if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += i + ": " + v + " instead of " + W[i] + "; "; });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79727,7 +79761,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     if (!runScriptRegressions("string", {kObjectStringScript}, verifyIr))
       ok = false;
-    if (!runScriptRegressions("far index", {kFarIndexScript}, verifyIr))
+    if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
