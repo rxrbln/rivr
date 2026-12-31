@@ -10834,6 +10834,10 @@ struct JSRuntime {
     return r ? JS_TRUE : JS_FALSE;
   }
 
+  // ++ and --, sub is B_ADD or B_SUB; the instruction for them has aux 1
+  JSVal evalStep(u32 sub, JSVal a) {
+    return isBigInt(a) ? evalBigIntBin(sub, a, newBigInt(VmBigInt::fromI64(1))) : evalBin(sub, a, fromNum(1.0));
+  }
   JSVal evalBin(u32 sub, JSVal a, JSVal b) {
     if (isNum(a) && isNum(b) && sub <= B_GE)
       return evalBinNum(sub, a, b);
@@ -34246,7 +34250,11 @@ static inline void storeSmallNum4(char* dst, u64 nw, u32 nlen) {
   memcpy(dst, &nw, 4);
 #endif
 }
+// Added to B_ADD and B_SUB for ++ and --, whose right side is 1 in the type of the left one
+static constexpr u32 kBinStep = 256;
 static JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
+  if (__builtin_expect(sub >= kBinStep, 0))
+    return rt->evalStep((u32)(sub - kBinStep), a);
   if (sub == B_ADD) {
     if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
       JSString* sa = asPtr<JSString>(a);
@@ -43713,16 +43721,18 @@ struct Compiler {
             if (pre) {
               emit(BcOp::Dup);
               emit(BcOp::GetProp, addPropIC(pid));
+              emit(BcOp::UnOp, U_TONUMERIC);
               emitNum(1.0);
-              emit(BcOp::BinOp, sub);
+              emit(BcOp::BinOp, sub, 1);
               emit(BcOp::SetProp, addPropIC(pid));
             } else {
               u32 told = allocLocal();
               emit(BcOp::Dup);
               emit(BcOp::GetProp, addPropIC(pid));
+              emit(BcOp::UnOp, U_TONUMERIC);
               emit(BcOp::StoreLocal, told);
               emitNum(1.0);
-              emit(BcOp::BinOp, sub);
+              emit(BcOp::BinOp, sub, 1);
               emit(BcOp::SetProp, addPropIC(pid));
               emit(BcOp::Pop);
               emit(BcOp::LoadLocal, told);
@@ -43732,10 +43742,11 @@ struct Compiler {
           }
           VarRef r = resolveVar(e->a->str);
           emitLoadVar(r);
+          emit(BcOp::UnOp, U_TONUMERIC);
           if (!pre)
             emit(BcOp::Dup);
           emitNum(1.0);
-          emit(BcOp::BinOp, sub);
+          emit(BcOp::BinOp, sub, 1);
           emitAssignVar(r);
           if (!pre)
             emit(BcOp::Pop);
@@ -43750,7 +43761,7 @@ struct Compiler {
         if (!pre)
           emit(BcOp::Dup);
         emitNum(1.0);
-        emit(BcOp::BinOp, sub);
+        emit(BcOp::BinOp, sub, 1);
         emitAssignVar(r);
         if (!pre)
           emit(BcOp::Pop);
@@ -43763,7 +43774,7 @@ struct Compiler {
           emit(isPriv ? BcOp::GetPriv : BcOp::GetProp, pidOrIc);
           emit(BcOp::UnOp, U_TONUMERIC);
           emitNum(1.0);
-          emit(BcOp::BinOp, sub);
+          emit(BcOp::BinOp, sub, 1);
           emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
         } else {
           u32 to = allocLocal(), told = allocLocal();
@@ -43775,7 +43786,7 @@ struct Compiler {
           emit(BcOp::LoadLocal, to);
           emit(BcOp::LoadLocal, told);
           emitNum(1.0);
-          emit(BcOp::BinOp, sub);
+          emit(BcOp::BinOp, sub, 1);
           emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
           emit(BcOp::Pop);
           emit(BcOp::LoadLocal, told);
@@ -43799,7 +43810,7 @@ struct Compiler {
         emit(BcOp::LoadLocal, ti);
         emit(BcOp::LoadLocal, told);
         emitNum(1.0);
-        emit(BcOp::BinOp, sub);
+        emit(BcOp::BinOp, sub, 1);
         emit(BcOp::SetElem, ic);
         if (!pre) {
           emit(BcOp::Pop);
@@ -44864,7 +44875,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
       }
       if (in.imm == B_ADD)
         proto->sawStrAdd = true;
-      JSVal r = evalBin(in.imm, a, b);
+      JSVal r = in.aux ? evalStep(in.imm, a) : evalBin(in.imm, a, b);
       pop();
       top() = r;
       break;
@@ -62574,7 +62585,7 @@ struct JitLower {
           } else if (bi.op == BcOp::BinOp) {
             Inst* b = sst.back();
             sst.pop_back();
-            sst.back() = callColdAlloc(slowB, 0, getH(H_BIN), {rtA, kW(f, slowB, bi.imm), sst.back(), b}, kValTy, &sst);
+            sst.back() = callColdAlloc(slowB, 0, getH(H_BIN), {rtA, kW(f, slowB, bi.aux ? bi.imm + kBinStep : bi.imm), sst.back(), b}, kValTy, &sst);
           } else if (bi.op == BcOp::UnOp) {
             Inst* a = sst.back();
             sst.back() = callColdAlloc(slowB, 0, getH(H_UNOP), {rtA, kW(f, slowB, bi.imm), a}, kValTy, &sst);
@@ -63363,7 +63374,7 @@ struct JitLower {
                         return bitcastW(f, bl, iToF(f, bl, emitBitwiseInt(f, bl, sub, fToI32(f, bl, af), fToI32(f, bl, bf))));
                       return bitcastW(f, bl, emitBinF64(f, bl, sub, af, bf));
                     },
-                    [&](Block*& bl) { return callColdAlloc(bl, 0, getH(H_BIN), {rtA, kW(f, bl, sub), asBoxed(bl, va), asBoxed(bl, vb)}); },
+                    [&](Block*& bl) { return callColdAlloc(bl, 0, getH(H_BIN), {rtA, kW(f, bl, bi.aux ? sub + kBinStep : sub), asBoxed(bl, va), asBoxed(bl, vb)}); },
                     999, kValTy);
                 fst.back() = {{r, VK_ANY}, -1, -1, -1};
               }
@@ -63374,6 +63385,29 @@ struct JitLower {
                 fst.back() = {{emitBitwiseInt(f, fCur, sub, fToI32(f, fCur, af), fToI32(f, fCur, bf)), VK_INT}, -1, -1, -1};
               else
                 fst.back() = {{emitBinF64(f, fCur, sub, af, bf), VK_NUM}, -1, -1, -1};
+            }
+          } else if (bi.op == BcOp::UnOp && rt.hasAnyBigInt && fst.back().v.kind != VK_NUM && fst.back().v.kind != VK_INT) {
+            VItem va = fst.back().v;
+            auto numOp = [&](Block* bl) {
+              Inst* a = asF64(bl, va);
+              return bi.imm == U_BNOT ? iToF(f, bl, ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI32(f, bl, a)))) : bi.imm == U_NEG ? un(f, bl, Op::FNeg, IT_F64, a)
+                                                                                                                                            : a;
+            };
+            Inst* chk = isNumChk(fCur, va);
+            if (!bestAnyMut) {
+              Block* okB = f->newBlock(nullptr);
+              condBr(f, fCur, chk, okB, slowB, 999);
+              fCur = okB;
+              fst.back() = {{numOp(fCur), VK_NUM}, -1, -1, -1};
+            } else {
+              std::vector<Inst*> ex;
+              for (const auto& fv : fst)
+                if (fv.baseLoc < 0 && fv.v.kind == VK_ANY)
+                  ex.push_back(fv.v.val);
+              Inst* r = fastSlow(
+                  f, fCur, chk, [&](Block*& bl) { return bitcastW(f, bl, numOp(bl)); },
+                  [&](Block*& bl) { return callColdAlloc(bl, 0, getH(H_UNOP), {rtA, kW(f, bl, bi.imm), asBoxed(bl, va)}, kValTy, &ex); }, 999, kValTy);
+              fst.back() = {{r, VK_ANY}, -1, -1, -1};
             }
           } else if (bi.op == BcOp::UnOp) {
             VItem va = fst.back().v;
@@ -65274,7 +65308,7 @@ struct JitLower {
             bool isCmp = sub >= B_EQ;
             size_t keep = vst.size() - 1;
             if (coldFb) {
-              vst.back() = {callColdAlloc(cur, keep, getH(H_BIN), {rtA, kW(f, cur, sub), asBoxed(cur, va), asBoxed(cur, vb)}), isCmp ? VK_BOOL : VK_ANY};
+              vst.back() = {callColdAlloc(cur, keep, getH(H_BIN), {rtA, kW(f, cur, in.aux ? sub + kBinStep : sub), asBoxed(cur, va), asBoxed(cur, vb)}), isCmp ? VK_BOOL : VK_ANY};
               return;
             }
             bool isIntBit = !rt.hasAnyBigInt && sub >= B_OR && sub <= B_USHR;
@@ -65335,7 +65369,7 @@ struct JitLower {
                                 },
                                 [&](Block*& bl) {
                                   Inst *ab = asBoxed(bl, va), *bb = asBoxed(bl, vb);
-                                  if (sub == B_ADD && jf->sawStrAdd && emitTierCounter != 1u && resTy == kValTy) {
+                                  if (sub == B_ADD && !in.aux && jf->sawStrAdd && emitTierCounter != 1u && resTy == kValTy) {
                                     Block *bStr = f->newBlock(nullptr), *bRetB = f->newBlock(nullptr), *bChkB0 = f->newBlock(nullptr),
                                           *bRetA = f->newBlock(nullptr), *bChkTail = f->newBlock(nullptr), *bChkCap = f->newBlock(nullptr),
                                           *bAppend = f->newBlock(nullptr), *bB2 = f->newBlock(nullptr), *bFin = f->newBlock(nullptr),
@@ -65405,7 +65439,7 @@ struct JitLower {
                                     bl = bStrM;
                                     return phiN(f, bStrM, {bb, ab, rNew, rSlow});
                                   }
-                                  Inst* r = callColdAlloc(bl, keep, getH(H_BIN), {rtA, kW(f, bl, sub), ab, bb});
+                                  Inst* r = callColdAlloc(bl, keep, getH(H_BIN), {rtA, kW(f, bl, in.aux ? sub + kBinStep : sub), ab, bb});
                                   checkColdProto(bl, r, VK_ANY);
                                   return resTy == IT_F64 ? bitcastF(f, bl, r) : r;
                                 },
@@ -65955,7 +65989,7 @@ struct JitLower {
                             q++;
                             break;
                           case BcOp::BinOp:
-                            if (d < 2 || rbi.imm == B_MOD || rbi.imm == B_POW || rbi.imm > B_GE)
+                            if (d < 2 || rbi.imm == B_MOD || rbi.imm == B_POW || rbi.imm > B_GE || (rbi.aux && rt.hasAnyBigInt))
                               return false;
                             d--;
                             q++;
@@ -66051,7 +66085,7 @@ struct JitLower {
                           p++;
                           break;
                         case BcOp::BinOp:
-                          if (d < 2 || bi.imm == B_MOD || bi.imm == B_POW || bi.imm > B_GE)
+                          if (d < 2 || bi.imm == B_MOD || bi.imm == B_POW || bi.imm > B_GE || (bi.aux && rt.hasAnyBigInt))
                             return false;
                           d--;
                           p++;
@@ -78171,6 +78205,40 @@ static const char* const kNewTargetScript = R"JS(
   const Er = es5(Error, ['text']), x = new Er();
   T('error', x.message === 'text' && String(x) === 'Error: text' && typeof x.stack === 'string');
 )JS";
+// ++ and -- keep the type of a BigInt
+static const char* const kBigIntStepScript = R"JS(
+  var bad = '';
+  const T = (want, f) => { let r; try { r = f(); } catch (e) { r = e.name; } r = [].concat(r).map(x => typeof x === 'bigint' ? x + 'n' : String(x)).join(); if (r !== want) bad += want + ' is ' + r + ' in ' + f + ';'; };
+  var g = 9n, ga = [0n];
+  class C { #p = 2n; static s = 1n; f() { this.#p++; return [--this.#p, C.s++, C.s]; } }
+  function count(from, to) { let s = 0n; for (let i = from; i < to; i++) s += i; return s; }
+  function loop(o, n) { for (let i = 0; i < n; i++) { o.v++; --o.w; } return [o.v, o.w]; }
+  function round() {
+    T('2n', () => { let r = 3n; --r; return r; });
+    T('3n,4n', () => { let r = 3n; const o = r++; return [o, r]; });
+    T('1n,1n,1n', () => { const o = { v: 1n }, a = o.v--, b = ++o.v; return [a, b, o.v]; });
+    T('5n,5n,5n', () => { const o = [5n], a = o[0]++, b = --o[0]; return [a, b, o[0]]; });
+    T('-5n,-6n,5n,-4n', () => { const o = [5n], a = -o[0], b = ~o[0]; return [a, b, -(-o[0]), -o[0] + 1n]; });
+    T('5n,7n,-7n', () => { ga[0] = 5n; const a = ga[0]++, o = { a: ga }; ++o.a[0]; return [a, ga[0], -o.a[0]]; });
+    T('9n,-9n,NaN,-2', () => { const o = [0n, 'x', '1'], i = 0; for (let k = 0; k < 9; k++) o[i]++; return [o[i], -o[i], -o[1], ~o[2]]; });
+    T('27n', () => { let r = 4n, n = 1n; for (; --r;) n *= 3n; return n; });
+    T('3,4', () => { let r = '3'; const o = r++; return [o, r]; });
+    T('7n,6n', () => { let r = { valueOf() { return 7n; } }; const o = r--; return [o, r]; });
+    T('3n', () => { let r = 1n; const f = () => ++r; f(); f(); return r; });
+    T('11n,10n', () => { g = 9n; g++; ++g; return [g--, g]; });
+    T('TypeError', () => { let r = Symbol(); r++; });
+    T('TypeError', () => 1n + 1);
+    T('TypeError', () => { let r = 1n; r += 1; });
+    T('2n,1n,2n', () => { C.s = 1n; return new C().f(); });
+    T('4950n', () => count(0n, 100n));
+    T('TypeError', () => count(0, 100));
+    T('1n,-1n', () => { const a = new BigInt64Array(2); a[0]++; a[1]--; return [a[0], a[1]]; });
+    T('NaN,-1', () => { let u, n = null; u++; n--; return [u, n]; });
+    T('50n,-50n,51,-49.5', () => [...loop({ v: 0n, w: 0n }, 50), ...loop({ v: '1', w: .5 }, 50)]);
+    T('1n,2n', () => { const o = { x: 1n }; return Function('o', 'with (o) { return [x++, x]; }')(o); });
+  }
+  for (let i = 0; i < 60; i++) round();
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82270,7 +82338,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
