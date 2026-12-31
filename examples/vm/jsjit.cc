@@ -36782,6 +36782,8 @@ struct Lexer {
       char q = data[pos++];
       size_t seg = pos;
       while (pos < sz && data[pos] != q) {
+        if (data[pos] == '\n' || data[pos] == '\r')
+          return finish(T_BAD);
         if (data[pos] == '\\') {
           if (pos > seg)
             text.append(data + seg, pos - seg);
@@ -36794,8 +36796,9 @@ struct Lexer {
       }
       if (pos > seg)
         text.append(data + seg, pos - seg);
-      if (pos < sz)
-        pos++;
+      if (pos >= sz)
+        return finish(T_BAD);
+      pos++;
       return finish(T_STR);
     }
     if (c == '`') {
@@ -37156,7 +37159,9 @@ struct Parser {
     const std::string_view tok = lex.src.substr(std::min(lex.tokStart, lex.src.size()), len);
     const std::string_view m = msg;
     std::string text;
-    if (lex.kind == T_EOF && (m == "unexpected token" || m == "unexpected expression"))
+    if (lex.kind == T_BAD)
+      text = "Invalid or unexpected token";
+    else if (lex.kind == T_EOF && (m == "unexpected token" || m == "unexpected expression"))
       text = "Unexpected end of input";
     else if (m == "unexpected token" || m == "unexpected expression")
       text = lex.kind == T_STR ? "Unexpected string" : lex.kind == T_NUM || lex.kind == T_BIGINT ? "Unexpected number"
@@ -37182,9 +37187,10 @@ struct Parser {
     lex.next();
   }
   bool match(int k) { return lex.kind == k ? (lex.next(), true) : false; }
+  // The end of a statement: a semicolon, or a place where one can be left out
   void eatSemi() {
-    if (lex.kind == ';')
-      lex.next();
+    if (!match(';') && lex.kind != '}' && lex.kind != T_EOF && !lex.hadNewline)
+      err("unexpected token");
   }
   bool isPropName() const {
     return lex.kind == T_ID || (lex.kind >= T_LET && lex.kind <= T_UNDEF) ||
@@ -37956,7 +37962,7 @@ struct Parser {
       expect('(');
       n->a = parseExpr();
       expect(')');
-      eatSemi();
+      match(';');
       return n;
     }
     if (match(T_FOR)) {
@@ -78183,9 +78189,11 @@ static const char* const kElemKeyScript = R"JS(
 static const char* const kParseMsgScript = R"JS(
   var bad = '';
   const T = (src, want) => { let r = 'nothing'; try { new Function(src); } catch (e) { r = e.name + ': ' + e.message; } if (r !== 'SyntaxError: ' + want) bad += src + ' gives ' + r + ', not ' + want + ';'; };
-  T('var a = ;', "Unexpected token ';'"); T('if (1) { a(1, ; }', "Unexpected token ';'"); T('return [1, 2', 'Unexpected end of input'.replace('end of input', "token '}'")); T('a = if', "Unexpected token 'if'"); T('x = )', "Unexpected token ')'");
+  T('var a = ;', "Unexpected token ';'"); T('if (1) { a(1, ; }', "Unexpected token ';'"); T('return [1, 2', 'Unexpected end of input'.replace('end of input', "token '}'")); T("a = 'x' 'y'", 'Unexpected string'); T('a = 1 2', 'Unexpected number'); T('a = 1 b', "Unexpected identifier 'b'"); T('a = if', "Unexpected token 'if'"); T('x = )', "Unexpected token ')'");
   try { (0, eval)('var ok = 1;\n  var b = ];'); } catch (e) { if (e.message !== "Unexpected token ']'" || !e.stack.includes(':2:11')) bad += e.message + ' ' + e.stack + ';'; }
   try { (0, eval)('function f() {'); } catch (e) { if (e.message !== 'Unexpected end of input') bad += e.message + ';'; }
+  T("a = 'x\ny'", 'Invalid or unexpected token'); T("a = 'x", 'Invalid or unexpected token'); T('return 1 2', 'Unexpected number'); T('var a b', "Unexpected identifier 'b'"); T('throw a b', "Unexpected identifier 'b'"); T('class A { x = 1 y = 2 }', "Unexpected identifier 'y'");
+  for (const t of ['do x: y; while (0) z', 'a\nb', 'a /*\n*/ b', '{ a } b', 'if (a) b; else c', 'var f = function () {}\nvar g', 'class A { x = 1\n y = 2; z }', 'a = `x${1}`\nb', 'a = /x/g\nb', 'x: { break x } y', 'for (;;) { continue } a', "a = 'x\\\ny'; b", 'return\n1', 'let a = b => { }\nlet c', 'function f() {} a', 'a = 1 // x\nb']) try { Function(t); } catch (e) { bad += t + ' ' + e.message + ';'; }
 )JS";
 // the console takes circles, symbols and objects that throw
 static const char* const kConsoleScript = R"JS(
