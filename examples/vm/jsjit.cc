@@ -16468,8 +16468,8 @@ static std::string formatUtcDate(double t) {
   static const char* kMons[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
   DateParts p = utcPartsFromMs(t);
   char buf[64];
-  snprintf(buf, sizeof buf, "%s, %02d %s %04lld %02d:%02d:%02d GMT",
-           kDays[p.wday], p.day, kMons[p.month], (long long)p.year, p.hour, p.min, p.sec);
+  snprintf(buf, sizeof buf, "%s, %02d %s %s%04lld %02d:%02d:%02d GMT",
+           kDays[p.wday], p.day, kMons[p.month], p.year < 0 ? "-" : "", std::llabs((long long)p.year), p.hour, p.min, p.sec);
   return buf;
 }
 static std::string gmtOffsetText(int seconds, bool full) {
@@ -24741,9 +24741,33 @@ static JSVal natProxyRevocable(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return rv;
 }
+// IsConstructor of ECMA-262: also of Symbol and BigInt, which only refuse the call
+static bool isConstructorVal(const JSRuntime* rt, JSVal v) {
+  for (;;) {
+    if (isTag(v, TAG_OBJ)) {
+      const auto* px = (asPtr<JSObject>(v)->flags & OBJ_PROXY) ? asNativeVal<JSProxy, NK_PROXY>(v) : nullptr;
+      if (!px)
+        return false;
+      v = px->target;
+      continue;
+    }
+    if (!isTag(v, TAG_FUNC))
+      return false;
+    const JSClosure* cl = asPtr<JSClosure>(v);
+    if (cl->proto)
+      return !(cl->proto->isArrow || cl->proto->isMethod || cl->proto->isGen || cl->proto->isAsync);
+    if (cl->native == natBoundFn && cl->nupvals >= 3) {
+      v = cl->upvals[0]->val;
+      continue;
+    }
+    return (cl->flags & CL_CTOR) || cl == rt->symCtor || cl == rt->bigIntCtor;
+  }
+}
 static JSVal natReflectConstruct(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2)
     rt->throwTypeError("Reflect.construct requires at least 2 arguments");
+  if (n > 2 && !isConstructorVal(rt, a[2]))
+    rt->throwTypeError("The new.target of Reflect.construct is not a constructor");
   if (!isObjectLike(a[1]))
     rt->throwTypeError("CreateListFromArrayLike called on non-object");
   std::vector<JSVal> args;
@@ -78774,6 +78798,15 @@ static const char* const kWithScript = R"JS(
   T({ a: 9 }, 'with (o) return [1, 2].map(n => () => (a += n) + x).map(f => f())', '[[17,19],{"a":12}]');
   { let s = '0', q = ''; for (let i = 0; i < 40; i++) { s = 'f(' + s + ')'; q += 'a = '; } T({ a: 0, f: n => n + 1 }, 'with (o) { ' + q + '7; return ' + s + ' }', '[40,{"a":7}]'); }
 )JS";
+// new.target has to be a constructor
+static const char* const kNewTargetKindScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  for (const x of [parseInt, () => 0, Math.max, { m() { } }.m, function* () { }, async function () { }, {}, 1, new Proxy(() => 0, {}), (() => 0).bind(1)]) T(() => Reflect.construct(Object, [], x), 'TypeError');
+  T(() => Object.getPrototypeOf(Reflect.construct(Object, [], Symbol)) === Symbol.prototype, 'true'); T(() => Object.getPrototypeOf(Reflect.construct(function () { }, [], BigInt)) === BigInt.prototype, 'true'); T(() => Reflect.construct(Symbol, []), 'TypeError'); T(() => { let c = 0; try { Reflect.construct(function () { c++; }, [], parseInt); } catch (e) { } return c; }, '0');
+  T(() => { function A() { this.t = new.target; } const B = A.bind(null), P = new Proxy(B, {}); return [Reflect.construct(A, [], B).t === B, Reflect.construct(Object, [], P) instanceof Object]; }, 'true,true');
+  T(() => new Date(-62198755200000).toUTCString() + new Date(-1e15).toUTCString(), 'Fri, 01 Jan -0001 00:00:00 GMTTue, 05 Apr -29719 22:13:20 GMT');
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -83042,6 +83075,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
         !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
+        !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
