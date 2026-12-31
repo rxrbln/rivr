@@ -37268,8 +37268,11 @@ struct Lexer {
     rawText.clear();
     flagsStr.clear();
     auto finish = [&](int k) {
+      // Property names after `.` or `?.` (including keywords like `obj.default / 60`)
+      // are IdentifierName expressions, so a following `/` is division, never a RegExp.
+      const bool afterDot = (kind == '.' || kind == T_QDOT);
       kind = k;
-      allowRegex = canStartRegexAfter(k);
+      allowRegex = afterDot ? false : canStartRegexAfter(k);
       return k;
     };
     if (pos >= src.size())
@@ -43187,6 +43190,7 @@ struct Compiler {
         cooked->propsObj->flags |= GC_PIN;
         ObjSlabPool::markSlow(cooked->propsObj);
         rt.setObjSlowFlags(cooked->propsObj, OBJ_FROZEN | OBJ_SEALED);
+        rt.jitPinnedRoots.push_back(fromPtr(TAG_OBJ, cooked->propsObj));
       }
       cooked->flags |= ARR_FROZEN | ARR_SEALED;
 
@@ -71469,6 +71473,18 @@ async function run_round7_async() {
         const jpStr = jitLeafPatch("x");
         jpAcc += jitCallerPatch(100);
         checks.push(jpAcc === 65650 && jpStr === "x1");
+
+        // 19. TaggedTemplate .raw propsObj survives heavy GC (coinmarketcap.com / String.raw)
+        const ttTag = (s, v) => String.raw(s, v);
+        const ttFn = (v) => ttTag`hello\n${v}world`;
+        const ttBefore = ttFn(1);
+        for (let i = 0; i < 60000; i++) { const tmp = [{i}, [i]]; if (tmp.length === 0) break; }
+        const ttAfter = ttFn(2);
+        checks.push(ttBefore === "hello\\n1world" && ttAfter === "hello\\n2world");
+
+        // 20. Division after keyword property access (`obj.default/60`, Radioeins audio.min.js)
+        const kwObj = { default: 300, return: 120 };
+        checks.push(kwObj.default/60 === 5 && kwObj?.return/60 === 2);
 
         return checks.every(Boolean) ? `OK:${checks.length}`
                                      : `FAIL:${checks.map((v, i) => v ? "" : "r" + i).filter(Boolean).join(",")}`;
