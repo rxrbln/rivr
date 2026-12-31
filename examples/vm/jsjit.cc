@@ -38056,6 +38056,13 @@ struct Parser {
       if (isDecl)
         return parseVarDecl(true);
     }
+    if (lex.kind == T_ID && lex.text == "debugger") {
+      lex.next();
+      if (lex.kind != ';' && lex.kind != '}' && lex.kind != T_EOF && !lex.hadNewline)
+        err("expected ';' after 'debugger'");
+      eatSemi();
+      return mk(AstKind::Block);
+    }
     if (lex.kind == T_ID && lex.text == "using") {
       Lexer save = lex;
       lex.next();
@@ -38973,6 +38980,8 @@ struct Parser {
       lex.next();
       return parseFunc(false, false, st);
     }
+    if (k == T_ID && lex.text == "debugger")
+      err("Unexpected token 'debugger'");
     if (k == T_ID && lex.text == "async") {
       Lexer save = lex;
       size_t st = lex.tokStart;
@@ -78239,6 +78248,15 @@ static const char* const kBigIntStepScript = R"JS(
   }
   for (let i = 0; i < 60; i++) round();
 )JS";
+// debugger is a statement that does nothing here
+static const char* const kDebuggerScript = R"JS(
+  var bad = '', n = 0;
+  debugger; if (n) debugger
+  debugger
+  for (;;) { debugger; n++; break }
+  if ({ debugger: 2 }.debugger !== 2 || Function('debugger; return 5')() !== 5 || n !== 1) bad += 'statement;';
+  for (const s of ['debugger 1', '(debugger)', 'x = debugger']) try { Function(s); bad += s + ';'; } catch (e) { if (e.name !== 'SyntaxError') bad += e + ';'; }
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82338,7 +82356,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
