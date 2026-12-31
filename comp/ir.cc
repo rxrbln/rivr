@@ -1597,6 +1597,16 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
   bool cfgSame = f->cleanCfgEpoch == f->cfgEpoch && f->cleanBlocks == f->blocks.n;
   if (cfgSame && f->cleanEpoch == irEpoch && f->cleanDbg == dbgEpoch && f->cleanNext == f->realIds && (!cyclicDce || f->cleanCyclic))
     return;
+  struct CleanupScratch {
+    Vec<i32> rpoOrd;
+    Vec<Block*> phiBlocks;
+    Vec<Inst*> deadWl, wl, slotInsts, slotEnds, dirtyUsers;
+    Vec<u32> dirtyStamp;
+    Vec<u8> used, live;
+    u32 dirtyGen = 0;
+    u8 liveMark = 0;
+  };
+  static thread_local CleanupScratch cs;
   bool hasPhi = false;
   if (!cfgSame) {
     if (f->blocks.n <= 1) {
@@ -1625,6 +1635,10 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
           b->reachable = false;
         for (Block* b : rpo)
           b->reachable = true;
+        Vec<Inst*>& dirtyUsers = cs.dirtyUsers;
+        dirtyUsers.clear();
+        u8 mark = 0;
+        u8* uMarkP = nullptr;
         for (Block* b : f->blocks) {
           if (b->reachable)
             continue;
@@ -1633,9 +1647,36 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
               removePred(s, b);
           for (Inst* i : b->insts) {
             bump(i);
+            i->dead = true;
             for (Inst* a : i->args)
-              if (a->bb->reachable)
-                removeUser(a, i);
+              if (a->bb->reachable) {
+                if (manyUsers(a)) {
+                  if (isMemOrAddrOp(i->op) || isMemOrAddrOp(a->op))
+                    memEpoch++;
+                  if (!uMarkP) {
+                    Vec<u8>& uMarkVec = cs.live;
+                    u8& uMark = cs.liveMark;
+                    uMark += 2;
+                    if (uMark == 0) {
+                      uMark = 2;
+                      if (uMarkVec.n)
+                        memset(uMarkVec.p, 0, uMarkVec.n);
+                    }
+                    if (uMarkVec.n < f->nextId) {
+                      u32 old = uMarkVec.n;
+                      uMarkVec.resize(f->nextId);
+                      memset(uMarkVec.p + old, 0, f->nextId - old);
+                    }
+                    mark = uMark;
+                    uMarkP = uMarkVec.p;
+                  }
+                  if (uMarkP[a->id] != mark) {
+                    uMarkP[a->id] = mark;
+                    dirtyUsers.push(a);
+                  }
+                } else
+                  removeUser(a, i);
+              }
             i->args.reset();
             // debug markers that stay lose the value (only they can use one
             // of a block no path reaches)
@@ -1645,9 +1686,15 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
                 dropArgs(u);
             }
             i->users.reset();
-            i->dead = true;
           }
         }
+        for (Inst* a : dirtyUsers) {
+          removeDeadUsers(a);
+          if (irRealUsers(a, 5) <= 4)
+            for (Inst* u : a->users)
+              u->touched = true;
+        }
+        dirtyUsers.clear();
         u32 nb = 0;
         for (Block* b : f->blocks)
           if (b->reachable)
@@ -1660,16 +1707,6 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     }
   }
 
-  struct CleanupScratch {
-    Vec<i32> rpoOrd;
-    Vec<Block*> phiBlocks;
-    Vec<Inst*> deadWl, wl, slotInsts, slotEnds, dirtyUsers;
-    Vec<u32> dirtyStamp;
-    Vec<u8> used, live;
-    u32 dirtyGen = 0;
-    u8 liveMark = 0;
-  };
-  static thread_local CleanupScratch cs;
   u32 nb = f->blocks.n;
   if (!cfgSame)
     for (u32 bi = 0; bi < nb; bi++)

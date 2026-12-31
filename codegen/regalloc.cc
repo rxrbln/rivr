@@ -83,16 +83,16 @@ static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
 // sorted, disjoint ranges
 struct Ranges {
   static constexpr bool relocatable = true;
-  Range inl[2];
+  Range inl[4];
   u32 n = 0;
   Vec<Range> ext;
   const Range* data() const { return ext.n ? ext.p : inl; }
   Range* data() { return ext.n ? ext.p : inl; }
   const Range& operator[](u32 i) const { return data()[i]; }
   Range& operator[](u32 i) { return data()[i]; }
-  RIVR_NOINLINE void clear() {
+  inline void clear() {
     n = 0;
-    ext.clear();
+    ext.n = 0;
   }
   RIVR_NOINLINE void trim(u32 maxBytes = 4096) {
     n = 0;
@@ -101,33 +101,59 @@ struct Ranges {
     else
       ext.clear();
   }
-  [[gnu::noinline]] void push(Range x) {
+  [[gnu::noinline]] void pushSlow(Range x) {
     if (!ext.n) {
-      if (n < 2) {
-        inl[n++] = x;
-        return;
-      }
-      ext.reserve(4);
-      ext.push(inl[0]);
-      ext.push(inl[1]);
+      ext.reserve(countof(inl) * 2);
+      for (u32 k = 0; k < n; k++)
+        ext.push(inl[k]);
     }
     ext.push(x);
     n = ext.n;
+  }
+  inline void push(Range x) {
+    if (n) {
+      Range& last = (ext.n ? ext.p : inl)[n - 1];
+      if (x.s <= last.e + 1 && last.s <= x.e + 1) {
+        if (x.s < last.s)
+          last.s = x.s;
+        if (x.e > last.e)
+          last.e = x.e;
+        return;
+      }
+    }
+    if (!ext.n && n < countof(inl)) {
+      inl[n++] = x;
+      return;
+    }
+    pushSlow(x);
   }
   [[gnu::noinline]] void finish() {
     if (n <= 1)
       return;
     if (!ext.n) {
-      if (inl[1].s < inl[0].s) {
-        Range tmp = inl[0];
-        inl[0] = inl[1];
-        inl[1] = tmp;
+      if (n == 2) {
+        if (inl[1].s < inl[0].s) {
+          Range tmp = inl[0];
+          inl[0] = inl[1];
+          inl[1] = tmp;
+        }
+        if (inl[1].s <= inl[0].e + 1) {
+          if (inl[1].e > inl[0].e)
+            inl[0].e = inl[1].e;
+          n = 1;
+        }
+        return;
       }
-      if (inl[1].s <= inl[0].e + 1) {
-        if (inl[1].e > inl[0].e)
-          inl[0].e = inl[1].e;
-        n = 1;
+      sortRanges(inl, n);
+      u32 k = 0;
+      for (u32 i = 0; i < n; i++) {
+        if (k && inl[i].s <= inl[k - 1].e + 1) {
+          if (inl[i].e > inl[k - 1].e)
+            inl[k - 1].e = inl[i].e;
+        } else
+          inl[k++] = inl[i];
       }
+      n = k;
       return;
     }
     Range* p = ext.p;
@@ -141,7 +167,7 @@ struct Ranges {
       } else
         p[k++] = p[i];
     }
-    if (k <= 2) {
+    if (k <= countof(inl)) {
       for (u32 i = 0; i < k; i++)
         inl[i] = p[i];
       ext.clear();
@@ -245,9 +271,15 @@ struct Ranges {
       if (a.s >= limit || b.s >= limit)
         return NONE;
       if (a.e < b.s)
-        i++;
+        if (rn - i > 16 * (u64)(on - j))
+          i = lowerBoundIdx(i + 1, rn, [&](u32 m) { return rp[m].e < b.s; });
+        else
+          i++;
       else if (b.e < a.s)
-        j++;
+        if (on - j > 16 * (u64)(rn - i))
+          j = lowerBoundIdx(j + 1, on, [&](u32 m) { return op[m].e < a.s; });
+        else
+          j++;
       else
         return a.s > b.s ? a.s : b.s;
     }
@@ -471,11 +503,10 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
   for (const MBlock& mb : f.blocks)
     for (u32 s : mb.succs)
       npred[s]++;
+  static thread_local Vec<MInst> spOut;
   u32 pos = 0;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
-    Vec<MInst> o;
-    o.reserve(mb.insts.n);
     // the recent temporaries stay those of a block that only the end of the block before it enters
     bool follows = false;
     if (b && npred[b] == 1 && !mb.isEhPad && sideJump(T, f.blocks[b - 1].insts) == f.blocks[b - 1].insts.n)
@@ -485,6 +516,58 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       clearLast();
       pos = 0;
     }
+    bool hasSpill = false;
+    for (const MInst& m : mb.insts) {
+      if (m.flags & MF_DBG) {
+        if (loopTemp.n) {
+          for (u32 p = 0; p < dbgPieces(m); p++)
+            if (dbgKind(m, p) == DK_REG && held(m.r[p], b, true)) {
+              hasSpill = true;
+              break;
+            }
+          if (hasSpill)
+            break;
+        }
+        continue;
+      }
+      if (m.op == OP_SAFEPOINT) {
+        for (u32 j = 0; j < m.nu; j++)
+          if (in(m.r[j])) {
+            hasSpill = true;
+            break;
+          }
+        if (hasSpill)
+          break;
+        continue;
+      }
+      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+        if (in(m.r[j])) {
+          hasSpill = true;
+          break;
+        }
+      if (hasSpill)
+        break;
+    }
+    if (!hasSpill) {
+      if (pos > 0) {
+        for (const MInst& m : mb.insts) {
+          if (m.flags & MF_DBG)
+            continue;
+          pos++;
+          if (m.op == OP_SAFEPOINT)
+            continue;
+          if (instOperandsView(T, f, m, us, ds).clobber) {
+            clearLast();
+            pos = 0;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    spOut.clear();
+    spOut.reserve(mb.insts.n);
+    Vec<MInst>& o = spOut;
     u32 next = 2 * first[b];  // the position after the instruction
     for (MInst m : mb.insts) {
       u32 cd, cs;
@@ -616,8 +699,11 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           clearLast();
       }
     }
-    mb.insts = std::move(o);
+    mb.insts.resize(o.n);
+    if (o.n)
+      memcpy(mb.insts.p, o.p, (size_t)o.n * sizeof(MInst));
   }
+  trimVec(spOut, 262144);
   while (sp.home.n < f.nvregs - VREG0)
     sp.home.push(-1);
   for (auto& p : promoted)
@@ -820,14 +906,14 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.rwOpDefs),
       TRIM_VEC(asc.rwAfter),
   };
-  trimVecs(rVecs, countof(rVecs));
-  trimVecs(aVecs, countof(aVecs));
-  if ((size_t)asc.live.cap * sizeof(Ranges) > 16384)
+  trimVecs(rVecs, countof(rVecs), 262144);
+  trimVecs(aVecs, countof(aVecs), 262144);
+  if ((size_t)asc.live.cap * sizeof(Ranges) > 262144)
     asc.live.reset();
   else
     for (u32 i = 0; i < asc.live.n; i++)
-      asc.live[i].trim();
-  if ((size_t)asc.coalMore.cap * sizeof(Ranges) > 16384)
+      asc.live[i].trim(16384);
+  if ((size_t)asc.coalMore.cap * sizeof(Ranges) > 262144)
     asc.coalMore.reset();
   else {
     for (u32 i = 0; i < asc.coalMore.n; i++)
@@ -1159,10 +1245,15 @@ void Allocator::walk() {
   // positions count instructions, not debug markers: -g must not change
   // the intervals (nor the allocation)
   u32 ni = 0;
+  bool hasInArgStore = false;
   for (u32 b = 0; b < nb; b++) {
     first[b] = ni;
-    for (MInst& m : f.blocks[b].insts)
-      ni += !(m.flags & MF_DBG);
+    for (const MInst& m : f.blocks[b].insts) {
+      u8 fl = m.flags;
+      ni += !(fl & MF_DBG);
+      if ((fl & (MF_DBG | MF_INARG)) == MF_INARG && !m.nd)
+        hasInArgStore = true;
+    }
   }
   first[nb] = ni;
   sc.dbg = false;
@@ -1256,11 +1347,6 @@ void Allocator::walk() {
   for (u32 r = 0; r < NPHYS; r++)
     if (ri.hasAny(allocCallerSaved, r))
       callClobSet.set(r);
-  bool hasInArgStore = false;
-  for (const MBlock& mb : f.blocks)
-    for (const MInst& m : mb.insts)
-      if (!(m.flags & MF_DBG) && (m.flags & MF_INARG) && !m.nd)
-        hasInArgStore = true;
   Vec<u32>& openEnd = sc.openEnd;
   Vec<u32>& opened = sc.opened;
   openEnd.assign(nv, NONE);
@@ -1624,14 +1710,28 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL || byMem)) {
     if (f.level > 0 && !sp.temp[x] && !sc.intoPad[x] && callSites.n && callHit &&
         (sc.remat[x] || c != RC_VEC || T.vecSpills())) {
-      u32 lo = lowerBoundIdx(0, callSites.n, [&](u32 m) { return callSites[m].pd < pos; });
+      const Range* rp = ix.data();
+      u32 rn = ix.n;
+      u32 k = lowerBoundIdx(0, callSites.n, [&](u32 m) { return callSites[m].pd < pos; });
       double callFreq = 0;
       u32 nCrossed = 0;
-      for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
-        if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
-          callFreq += callSites[k].freq;
-          nCrossed++;
+      for (u32 ri = 0; ri < rn && k < callSites.n; ri++) {
+        u32 rs = rp[ri].s, re = rp[ri].e;
+        if (callSites[k].pd < rs) {
+          if (callSites.n - k > 8)
+            k = lowerBoundIdx(k, callSites.n, [&](u32 m) { return callSites[m].pd < rs; });
+          else
+            while (k < callSites.n && callSites[k].pd < rs)
+              k++;
         }
+        while (k < callSites.n && callSites[k].pd <= re) {
+          if (callSites[k].pu >= rs) {
+            callFreq += callSites[k].freq;
+            nCrossed++;
+          }
+          k++;
+        }
+      }
       double spillCost = sc.remat[x] ? sc.useFreq[x] : sc.useFreq[x] + sc.defFreq[x];
       double callCost = sc.remat[x] ? sc.defFreq[x] + callFreq : 2.0 * callFreq;
       if (nCrossed && callCost < spillCost && (save == 0 || (callCost < alt && (nCrossed == 1 || callFreq < 0.1 * freqs.freq[0])))) {
@@ -1776,9 +1876,10 @@ void Allocator::linearScan() {
   u32 inactMinEv[NPHYS], inactMinNextLo[NPHYS];
   double cost[NPHYS], mem[NPHYS];
   bool brief[RC_COUNT] = {};  // classes with registers in RegInfo::shortEnc; an order all of MFunc's is a choice already
-  for (u32 c = 0; c < RC_COUNT; c++)
-    for (u32 r : ri.order[c])
-      brief[c] |= ri.shortEnc.has(r);
+  if (!f.baseline)
+    for (u32 c = 0; c < RC_COUNT; c++)
+      for (u32 r : ri.order[c])
+        brief[c] |= ri.shortEnc.has(r);
   for (bool again = true; again;) {
     RegSet inOrd[RC_COUNT], used, activeRegs, inactNonEmpty;
     u32 usedCS[RC_COUNT] = {};
@@ -1821,12 +1922,14 @@ void Allocator::linearScan() {
       sc.saveAt[r].clear();
       sc.saveSum[r] = 0;
     }
-    for (u32 r = 0; r < maxR; r++)
-      sc.partners[r].clear();
-    for (u32 x : order)
-      for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
-        if (!isVreg(hints[h]) && hints[h] < maxR && ri.shortEnc.has(hints[h]))
-          sc.partners[hints[h]].push(live[x].start());
+    if (!f.baseline) {
+      for (u32 r = 0; r < maxR; r++)
+        sc.partners[r].clear();
+      for (u32 x : order)
+        for (u32 h = hintAt[x]; h < hintAt[x + 1]; h++)
+          if (!isVreg(hints[h]) && hints[h] < maxR && ri.shortEnc.has(hints[h]))
+            sc.partners[hints[h]].push(live[x].start());
+    }
     for (u32 x = 0; x < nv; x++)
       effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
@@ -2069,7 +2172,8 @@ void Allocator::linearScan() {
         // related vregs keep the first fit, which their partners may share,
         // unless float or vector ones all in one block and x first (two-address
         // copies); not the x87 stack, whose stackifier reorders by fxch instead
-        bool spread = (T.spreadRegs >> c & 1) && c != RC_X87 && (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
+        bool spread = !f.baseline && (T.spreadRegs >> c & 1) && c != RC_X87 &&
+                      (hintAt[x] == hintAt[x + 1] || (c != RC_INT && local(ix)));
         for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
           spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                    blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
@@ -2079,6 +2183,8 @@ void Allocator::linearScan() {
         auto rank = [&](u32 r) {
           if (lastUse[r] + 1 == pos)
             return 3u;
+          if (f.baseline)
+            return 1u;
           const Vec<u32>& at = sc.partners[r];
           u32& k = partnerCur[r];
           while (k < at.n && at[k] <= pos)
@@ -2311,7 +2417,9 @@ void Allocator::linearScan() {
       };
       auto leave = [&](u32 x) {
         Vec<AllocScratch::RegSpan>& oldv = byReg[assign[x]];
-        for (u32 j = 0; j < oldv.n; j++)
+        u32 xs = live[x].start();
+        u32 j = lowerBoundIdx(0, oldv.n, [&](u32 m) { return oldv[m].s < xs; });
+        for (; j < oldv.n && oldv[j].s == xs; j++)
           if (oldv[j].y == x) {
             oldv.erase(j);
             u32 m = j ? oldv[j - 1].maxE : 0;
@@ -2357,11 +2465,26 @@ void Allocator::linearScan() {
         auto aroundCalls = [&](u32 y) {
           const Ranges& iy = live[y];
           double freq = 0;
-          if (calls.n && iy.intersect(calls) != NONE)
-            for (u32 k = lowerBoundIdx(0, sc.callSites.n, [&](u32 m) { return sc.callSites[m].pd < iy.start(); });
-                 k < sc.callSites.n && sc.callSites[k].pd <= iy.end(); k++)
-              if (iy.covers(sc.callSites[k].pu) && iy.covers(sc.callSites[k].pd))
-                freq += sc.callSites[k].freq;
+          if (calls.n && iy.intersect(calls) != NONE) {
+            const Range* rp = iy.data();
+            u32 rn = iy.n;
+            u32 k = lowerBoundIdx(0, sc.callSites.n, [&](u32 m) { return sc.callSites[m].pd < rp[0].s; });
+            for (u32 rIdx = 0; rIdx < rn && k < sc.callSites.n; rIdx++) {
+              u32 rs = rp[rIdx].s, re = rp[rIdx].e;
+              if (sc.callSites[k].pd < rs) {
+                if (sc.callSites.n - k > 8)
+                  k = lowerBoundIdx(k, sc.callSites.n, [&](u32 m) { return sc.callSites[m].pd < rs; });
+                else
+                  while (k < sc.callSites.n && sc.callSites[k].pd < rs)
+                    k++;
+              }
+              while (k < sc.callSites.n && sc.callSites[k].pd <= re) {
+                if (sc.callSites[k].pu >= rs)
+                  freq += sc.callSites[k].freq;
+                k++;
+              }
+            }
+          }
           return sc.remat[y] ? sc.defFreq[y] + freq : 2.0 * freq;
         };
         // what the values of q cost that x would put out, false: x cannot take q
@@ -3062,11 +3185,60 @@ void Allocator::rewriteOperands() {
     after.clear();
     afterRegs.clear();
   };
+  static thread_local Vec<MInst> rwOut;
   u32 csIdx = 0;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
-    Vec<MInst> out;
-    out.reserve(mb.insts.n);
+    bool fastBlk = !(splitVregs.n && csIdx < callSites.n && callSites[csIdx].idx < sc.first[b + 1]);
+    if (fastBlk) {
+      for (const MInst& m : mb.insts) {
+        if (m.flags & MF_DBG) {
+          if (nsv) {
+            fastBlk = false;
+            break;
+          }
+          continue;
+        }
+        if (m.op == OP_SAFEPOINT || ((m.flags & MF_SPILL) && m.sym < sp.isHome.n && sp.isHome[m.sym])) {
+          fastBlk = false;
+          break;
+        }
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+          if (spilled(m.r[j])) {
+            fastBlk = false;
+            break;
+          }
+        if (!fastBlk)
+          break;
+      }
+    }
+    if (fastBlk) {
+      u32 w = 0;
+      for (u32 i = 0; i < mb.insts.n; i++) {
+        MInst& m = mb.insts[i];
+        if (m.flags & MF_DBG) {
+          mapDbg(m, nullptr, callSlot);
+          if (w != i)
+            mb.insts[w] = m;
+          w++;
+          continue;
+        }
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+          if (isVreg(m.r[j]))
+            m.r[j] = (u32)assign[m.r[j] - VREG0];
+        u32 d, s;
+        if (!(T.isCopy(m, d, s) && d == s)) {
+          if (w != i)
+            mb.insts[w] = m;
+          w++;
+        }
+      }
+      mb.insts.resize(w);
+      continue;
+    }
+    rwOut.clear();
+    rwOut.reserve(mb.insts.n);
+    Vec<MInst>& out = rwOut;
     if (nsv) {
       curDbg.resize(nsv);
       for (u32 k = 0; k < nsv; k++)
@@ -3474,8 +3646,11 @@ void Allocator::rewriteOperands() {
       }
     }
     flush(out);
-    mb.insts = std::move(out);
+    mb.insts.resize(out.n);
+    if (out.n)
+      memcpy(mb.insts.p, out.p, (size_t)out.n * sizeof(MInst));
   }
+  trimVec(rwOut, 262144);
 }
 
 // one linear scan; false after rewriting spilled vregs, to run again
@@ -4209,7 +4384,7 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
         else
           stats->folded++;
       }
-  if (f.nvregs - VREG0 > 2048)
+  if (f.nvregs - VREG0 > 8192)
     trimRegallocScratch();
   return first;
 }

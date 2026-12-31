@@ -539,9 +539,10 @@ void Opt::promote() {
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   // the place of each access in its block, and the blocks of a slot by the order of their first access
-  static thread_local Vec<u32> place, rank, seenBy;
+  static thread_local Vec<u32> place, rank, seenBy, dirtyValMark;
+  static thread_local u32 dirtyValGen = 0;
   static thread_local Vec<Pair<u64, Inst*>> order;
-  static thread_local Vec<Inst*> zeros;
+  static thread_local Vec<Inst*> zeros, dirtyVals;
   if (place.n < f->nextId)
     place.resize(f->nextId);
   if (rank.n < f->blocks.n)
@@ -551,9 +552,69 @@ void Opt::promote() {
     for (u32 k = 0; k < b->insts.n; k++)
       if (Inst* i = b->insts[k]; i->op == Op::Load || i->op == Op::Store || i->op == Op::SlotEnd)
         place[i->id] = k;
-  Repair r(*this);
   zeros.clear();
-  bool promoted = false;
+  dirtyVals.clear();
+  if (++dirtyValGen == 0) {
+    dirtyValMark.fill(0);
+    dirtyValGen = 1;
+  }
+  auto killPromotedStore = [&](Inst* st) {
+    irEpoch++;
+    memEpoch++;
+    for (Inst* u : st->users)
+      if (u->op == Op::DbgValue && !u->dead) {
+        for (Inst* a : u->args)
+          if (a != st)
+            removeUser(a, u);
+        u->args.clear();
+      }
+    Inst* sv = st->args[1];
+    st->args.clear();
+    st->dead = true;
+    if (!sv->dead) {
+      if (sv->users.n >= 32) {
+        if (sv->id >= dirtyValMark.n) {
+          u32 old = dirtyValMark.n;
+          dirtyValMark.resize(f->nextId > sv->id + 1 ? f->nextId : sv->id + 1);
+          memset(dirtyValMark.p + old, 0, (dirtyValMark.n - old) * sizeof(u32));
+        }
+        if (dirtyValMark[sv->id] != dirtyValGen) {
+          dirtyValMark[sv->id] = dirtyValGen;
+          dirtyVals.push(sv);
+        }
+      } else
+        removeUser(sv, st);
+    }
+  };
+  auto flushDirtyVals = [&]() {
+    for (Inst* v : dirtyVals) {
+      removeDeadUsers(v);
+      if (irRealUsers(v, 5) <= 4)
+        for (Inst* u : v->users)
+          u->touched = true;
+    }
+    dirtyVals.clear();
+    if (++dirtyValGen == 0) {
+      dirtyValMark.fill(0);
+      dirtyValGen = 1;
+    }
+  };
+  struct MultiSlot {
+    u32 slot;
+    u8 ty;
+    u32 accOff, accN;
+    u32 defOff, defN;
+    u32 useOff, useN;
+    Inst* zero;
+  };
+  static thread_local Vec<MultiSlot> multi;
+  static thread_local Vec<Inst*> multiAcc;
+  static thread_local Vec<u32> multiDefs, multiUses;
+  multi.clear();
+  multiAcc.clear();
+  multiDefs.clear();
+  multiUses.clear();
+  Block* entry = f->blocks[0];
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !kind[s] || !acc[s].n)
       continue;
@@ -567,7 +628,6 @@ void Opt::promote() {
       si->users.n = w;
     }
     u8 ty = (u8)(kind[s] - 1);
-    Block* entry = f->blocks[0];
     Inst* zero = nullptr;
     auto getZero = [&]() -> Inst* {
       if (!zero) {
@@ -592,7 +652,9 @@ void Opt::promote() {
     u32 nDefBlks = 0;
     Block *onlyDefBlk = nullptr, *scanBlk = nullptr;
     Inst* entryEndVal = nullptr;
-    bool loadStored = false, sawDefInBlk = false, anyLoadBeforeDef = false;
+    bool sawDefInBlk = false, anyLoadBeforeDef = false;
+    u32 defOff = multiDefs.n, useOff = multiUses.n;
+    u32 lastUseBlk = ~0u;
     for (const Pair<u64, Inst*>& p : order) {
       Inst* i = p.second;
       if (i->bb != scanBlk) {
@@ -600,6 +662,8 @@ void Opt::promote() {
         sawDefInBlk = false;
       }
       if (i->op == Op::Store || i->op == Op::SlotEnd) {
+        if (!sawDefInBlk)
+          multiDefs.push(i->bb->id);
         sawDefInBlk = true;
         if (i->bb != onlyDefBlk) {
           nDefBlks++;
@@ -607,8 +671,6 @@ void Opt::promote() {
         }
         if (i->op == Op::Store) {
           Inst* sv = i->args[1];
-          if (sv->op == Op::Load && sv->args[0]->op == Op::Slot && (u32)sv->args[0]->imm == s)
-            loadStored = true;
           if (sv->ty != ty) {
             u32 k = place[i->id];
             while (i->bb->insts[k] != i)
@@ -623,19 +685,22 @@ void Opt::promote() {
         }
       } else if (!sawDefInBlk) {
         anyLoadBeforeDef = true;
+        if (lastUseBlk != i->bb->id) {
+          lastUseBlk = i->bb->id;
+          multiUses.push(i->bb->id);
+        }
       }
     }
     const bool domEntryDef = (nDefBlks == 0 || (nDefBlks == 1 && onlyDefBlk == entry));
-    const bool useRepair = anyLoadBeforeDef && !domEntryDef;
-    if (useRepair) {
-      r.reset(ty);
-      r.none = getZero();
+    if (anyLoadBeforeDef && !domEntryDef) {
+      u32 accOff = multiAcc.n;
       for (const Pair<u64, Inst*>& p : order)
-        if (Inst* i = p.second; i->op == Op::Store)
-          r.define(i->bb, i->args[1]);
-        else if (i->op == Op::SlotEnd)
-          r.define(i->bb, r.none);
+        multiAcc.push(p.second);
+      multi.push(MultiSlot{s, ty, accOff, order.n, defOff, multiDefs.n - defOff, useOff, multiUses.n - useOff, zero});
+      continue;
     }
+    multiDefs.n = defOff;
+    multiUses.n = useOff;
     Vec<i32> vars;
     if (M->debug)
       for (u32 v = 0; v < f->dbgVars.n; v++)
@@ -670,12 +735,10 @@ void Opt::promote() {
             d->imm = v;
           }
         }
-        kill(i);
+        killPromotedStore(i);
         continue;
       }
-      Inst* v = cur;
-      if (!v)
-        v = useRepair ? r.atEntry(b) : ((b == entry || !entryEndVal) ? getZero() : entryEndVal);
+      Inst* v = cur ? cur : ((b == entry || !entryEndVal) ? getZero() : entryEndVal);
       if (i->ty != ty) {
         i->size = 0;
         i->sign = 0;
@@ -685,8 +748,6 @@ void Opt::promote() {
         mutate1(i, Op::Bitcast, v);
         memEpoch++;
       } else if (i->size * 8u >= M->wordBits || isFloatTy(ty)) {
-        if (loadStored && useRepair)
-          r.subst(i, v);
         if (domEntryDef && entryEndVal == i)
           entryEndVal = v;
         replace(i, v);
@@ -695,10 +756,346 @@ void Opt::promote() {
     }
     f->slots[s].size = 0;
     f->slots[s].align = 1;
-    changed = promoted = true;
+    changed = true;
+  }
+  flushDirtyVals();
+
+  // Multi-def slots: Cytron et al. (1991) / Cooper-Harvey-Kennedy (2001) pruned
+  // IDF phi placement + single-pass dominator-tree renaming over all slots.
+  if (multi.n) {
+    ensureDomKids();
+    u32 nb = f->blocks.n, nm = multi.n;
+    auto getMZero = [&](u32 mi) -> Inst* {
+      if (!multi[mi].zero) {
+        multi[mi].zero = f->newConst(0, multi[mi].ty, entry, f->loc);
+        zeros.push(multi[mi].zero);
+      }
+      return multi[mi].zero;
+    };
+    // Dominance frontiers for all reachable blocks (Cooper-Harvey-Kennedy 2001).
+    static thread_local Vec<Vec<u32>> df;
+    static thread_local Vec<u32> dfMark, defMark, liveMark, phiMark, wlMark, wl;
+    if (df.n < nb)
+      df.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      df[b].n = 0;
+    dfMark.assign(nb, 0);
+    for (Block* b : rpo) {
+      if (b->preds.n < 2)
+        continue;
+      u32 bid = b->id;
+      i32 ib = idom[bid];
+      for (Block* p : b->preds) {
+        if (this->order[p->id] < 0)
+          continue;
+        i32 run = (i32)p->id;
+        while (run >= 0 && run != ib) {
+          if (dfMark[(u32)run] != bid + 1) {
+            dfMark[(u32)run] = bid + 1;
+            df[(u32)run].push(bid);
+          }
+          if (idom[(u32)run] == run)
+            break;
+          run = idom[(u32)run];
+        }
+      }
+    }
+    defMark.assign(nb, 0);
+    liveMark.assign(nb, 0);
+    phiMark.assign(nb, 0);
+    wlMark.assign(nb, 0);
+    struct SlotPhi {
+      u32 mi;
+      Inst* phi;
+    };
+    static thread_local Vec<Vec<SlotPhi>> blkPhis;
+    static thread_local Vec<Inst*> createdPhis;
+    if (blkPhis.n < nb)
+      blkPhis.resize(nb);
+    for (u32 b = 0; b < nb; b++)
+      blkPhis[b].n = 0;
+    createdPhis.clear();
+    for (u32 mi = 0; mi < nm; mi++) {
+      u32 gen = mi + 1;
+      const MultiSlot& ms = multi[mi];
+      for (u32 k = 0; k < ms.defN; k++) {
+        u32 bid = multiDefs[ms.defOff + k];
+        if (this->order[bid] >= 0)
+          defMark[bid] = gen;
+      }
+      // Sparse backward live-in from blocks that load before any local def.
+      wl.clear();
+      for (u32 k = 0; k < ms.useN; k++) {
+        u32 bid = multiUses[ms.useOff + k];
+        if (this->order[bid] >= 0 && liveMark[bid] != gen) {
+          liveMark[bid] = gen;
+          wl.push(bid);
+        }
+      }
+      while (wl.n) {
+        u32 bid = wl.back();
+        wl.pop();
+        for (Block* p : f->blocks[bid]->preds) {
+          u32 pid = p->id;
+          if (this->order[pid] >= 0 && defMark[pid] != gen && liveMark[pid] != gen) {
+            liveMark[pid] = gen;
+            wl.push(pid);
+          }
+        }
+      }
+      // Iterated dominance frontier, pruned to live-in blocks.
+      wl.clear();
+      for (u32 k = 0; k < ms.defN; k++) {
+        u32 bid = multiDefs[ms.defOff + k];
+        if (this->order[bid] >= 0 && wlMark[bid] != gen) {
+          wlMark[bid] = gen;
+          wl.push(bid);
+        }
+      }
+      while (wl.n) {
+        u32 w = wl.back();
+        wl.pop();
+        for (u32 y : df[w]) {
+          if (phiMark[y] != gen && liveMark[y] == gen) {
+            phiMark[y] = gen;
+            Block* yb = f->blocks[y];
+            Inst* phi = f->newInst(Op::Phi, ms.ty, yb, yb->insts.n ? yb->insts[0]->loc : Loc());
+            phi->args.assign(yb->preds.n, nullptr);
+            blkPhis[y].push(SlotPhi{mi, phi});
+            createdPhis.push(phi);
+            if (wlMark[y] != gen) {
+              wlMark[y] = gen;
+              wl.push(y);
+            }
+          }
+        }
+      }
+    }
+    // Batch-insert created phis at the front of each block in one memmove.
+    for (u32 b = 0; b < nb; b++) {
+      u32 pn = blkPhis[b].n;
+      if (!pn)
+        continue;
+      Block* bb = f->blocks[b];
+      u32 oldN = bb->insts.n;
+      bb->insts.resize(oldN + pn);
+      if (oldN)
+        memmove(bb->insts.p + pn, bb->insts.p, oldN * sizeof(Inst*));
+      for (u32 k = 0; k < pn; k++)
+        bb->insts.p[k] = blkPhis[b][k].phi;
+    }
+    // Collect per-block accesses for reachable blocks; dispose unreachable accesses directly.
+    static thread_local Vec<u32> blkAccOff, blkAccCur;
+    static thread_local Vec<Pair<u32, Inst*>> blkAcc;
+    blkAccOff.assign(nb + 1, 0);
+    for (u32 mi = 0; mi < nm; mi++) {
+      const MultiSlot& ms = multi[mi];
+      for (u32 k = 0; k < ms.accN; k++) {
+        Inst* i = multiAcc[ms.accOff + k];
+        if (this->order[i->bb->id] >= 0) {
+          blkAccOff[i->bb->id + 1]++;
+        } else if (!i->dead) {
+          if (i->op == Op::SlotEnd)
+            kill(i);
+          else if (i->op == Op::Store)
+            killPromotedStore(i);
+          else {
+            Inst* v = getMZero(mi);
+            if (i->ty != ms.ty) {
+              i->size = 0;
+              i->sign = 0;
+              i->vol = 0;
+              i->tc = 0;
+              i->imm = 0;
+              mutate1(i, Op::Bitcast, v);
+              memEpoch++;
+            } else if (i->size * 8u >= M->wordBits || isFloatTy(ms.ty))
+              replace(i, v);
+            else
+              toExt(i, v);
+          }
+        }
+      }
+    }
+    for (u32 b = 0; b < nb; b++)
+      blkAccOff[b + 1] += blkAccOff[b];
+    blkAcc.resize(blkAccOff[nb]);
+    blkAccCur.resize(nb);
+    memcpy(blkAccCur.p, blkAccOff.p, nb * sizeof(u32));
+    for (u32 mi = 0; mi < nm; mi++) {
+      const MultiSlot& ms = multi[mi];
+      for (u32 k = 0; k < ms.accN; k++) {
+        Inst* i = multiAcc[ms.accOff + k];
+        u32 bid = i->bb->id;
+        if (this->order[bid] >= 0)
+          blkAcc[blkAccCur[bid]++] = makePair(mi, i);
+      }
+    }
+    for (u32 b = 0; b < nb; b++) {
+      u32 lo = blkAccOff[b], hi = blkAccOff[b + 1];
+      if (hi - lo > 1)
+        std::sort(blkAcc.p + lo, blkAcc.p + hi,
+                  [&](const Pair<u32, Inst*>& x, const Pair<u32, Inst*>& y) { return place[x.second->id] < place[y.second->id]; });
+    }
+    // Debug variable mapping for multi-def slots (only when -g is active).
+    Vec<Vec<i32>> mDbgVars;
+    if (M->debug && f->dbgVars.n) {
+      mDbgVars.resize(nm);
+      Vec<i32> slotToMi;
+      slotToMi.assign(ns, -1);
+      for (u32 mi = 0; mi < nm; mi++)
+        slotToMi[multi[mi].slot] = (i32)mi;
+      for (u32 v = 0; v < f->dbgVars.n; v++) {
+        i32 sl = f->dbgVars[v].slot;
+        if (sl >= 0 && (u32)sl < ns && slotToMi[(u32)sl] >= 0) {
+          mDbgVars[(u32)slotToMi[(u32)sl]].push((i32)v);
+          f->dbgVars[v].slot = -1;
+        }
+      }
+    }
+    // Single dominator-tree DFS renaming pass across all multi-def slots.
+    static thread_local Vec<Inst*> curVal;
+    static thread_local Vec<Pair<u32, Inst*>> undo;
+    static thread_local Vec<u32> marks;
+    curVal.assign(nm, nullptr);
+    undo.clear();
+    marks.clear();
+    domWalk(
+        [&](Block* b) {
+          marks.push(undo.n);
+          u32 bid = b->id;
+          for (const SlotPhi& sp : blkPhis[bid]) {
+            undo.push(makePair(sp.mi, curVal[sp.mi]));
+            curVal[sp.mi] = sp.phi;
+          }
+          for (u32 ak = blkAccOff[bid], ae = blkAccOff[bid + 1]; ak < ae; ak++) {
+            u32 mi = blkAcc[ak].first;
+            Inst* i = blkAcc[ak].second;
+            if (i->dead)
+              continue;
+            if (i->op == Op::SlotEnd) {
+              undo.push(makePair(mi, curVal[mi]));
+              curVal[mi] = getMZero(mi);
+              kill(i);
+              continue;
+            }
+            if (i->op == Op::Store) {
+              Inst* sv = i->args[1];
+              undo.push(makePair(mi, curVal[mi]));
+              curVal[mi] = sv;
+              if (mDbgVars.n && mDbgVars[mi].n) {
+                u32 k = place[i->id];
+                while (b->insts[k] != i)
+                  k++;
+                for (i32 v : mDbgVars[mi]) {
+                  Inst* d = f->emitAt(b, ++k, Op::DbgValue, IT_VOID, i->loc, sv);
+                  d->imm = v;
+                }
+              }
+              killPromotedStore(i);
+              continue;
+            }
+            Inst* v = curVal[mi] ? curVal[mi] : getMZero(mi);
+            u8 ty = multi[mi].ty;
+            if (i->ty != ty) {
+              i->size = 0;
+              i->sign = 0;
+              i->vol = 0;
+              i->tc = 0;
+              i->imm = 0;
+              mutate1(i, Op::Bitcast, v);
+              memEpoch++;
+            } else if (i->size * 8u >= M->wordBits || isFloatTy(ty))
+              replace(i, v);
+            else
+              toExt(i, v);
+          }
+          for (Block* s : b->succs) {
+            u32 sid = s->id;
+            if (!blkPhis[sid].n)
+              continue;
+            for (u32 pk = 0; pk < s->preds.n; pk++) {
+              if (s->preds[pk] != b)
+                continue;
+              for (const SlotPhi& sp : blkPhis[sid]) {
+                if (!sp.phi->args[pk]) {
+                  Inst* v = curVal[sp.mi] ? curVal[sp.mi] : getMZero(sp.mi);
+                  sp.phi->args[pk] = v;
+                  v->users.push(sp.phi);
+                }
+              }
+            }
+          }
+        },
+        [&]() {
+          u32 mark = marks.back();
+          marks.pop();
+          while (undo.n > mark) {
+            curVal[undo.back().first] = undo.back().second;
+            undo.pop();
+          }
+        });
+    // Fill any unreachable-predecessor phi inputs with zero.
+    for (u32 b = 0; b < nb; b++)
+      for (const SlotPhi& sp : blkPhis[b])
+        for (u32 pk = 0; pk < sp.phi->args.n; pk++)
+          if (!sp.phi->args[pk]) {
+            Inst* v = getMZero(sp.mi);
+            sp.phi->args[pk] = v;
+            v->users.push(sp.phi);
+          }
+    // Collapse any trivial phis created by IDF (same value on all non-self arms).
+    bool phiProg = createdPhis.n != 0;
+    while (phiProg) {
+      phiProg = false;
+      u32 w = 0;
+      for (u32 k = 0; k < createdPhis.n; k++) {
+        Inst* ph = createdPhis[k];
+        if (ph->dead)
+          continue;
+        Inst* same = nullptr;
+        bool trivial = true;
+        for (Inst* a : ph->args) {
+          if (a == ph || a == same)
+            continue;
+          if (same) {
+            trivial = false;
+            break;
+          }
+          same = a;
+        }
+        if (trivial && same) {
+          replace(ph, same);
+          phiProg = true;
+        } else
+          createdPhis[w++] = ph;
+      }
+      createdPhis.n = w;
+    }
+    for (u32 mi = 0; mi < nm; mi++) {
+      u32 s = multi[mi].slot;
+      f->slots[s].size = 0;
+      f->slots[s].align = 1;
+    }
+    changed = true;
+    flushDirtyVals();
+    trimNestedVec(df, 64, 1024);
+    trimNestedVec(blkPhis, 64, 1024);
+    trimVec(dfMark, 65536);
+    trimVec(defMark, 65536);
+    trimVec(liveMark, 65536);
+    trimVec(phiMark, 65536);
+    trimVec(wlMark, 65536);
+    trimVec(wl, 65536);
+    trimVec(createdPhis, 65536);
+    trimVec(blkAccOff, 65536);
+    trimVec(blkAccCur, 65536);
+    trimVec(blkAcc, 65536);
+    trimVec(curVal, 65536);
+    trimVec(undo, 65536);
+    trimVec(marks, 65536);
   }
   if (zeros.n) {
-    Block* entry = f->blocks[0];
     u32 ins = 0;
     while (ins < entry->insts.n && (entry->insts[ins]->op == Op::Phi || entry->insts[ins]->op == Op::Arg))
       ins++;
@@ -713,8 +1110,14 @@ void Opt::promote() {
   trimVec(place, 65536);
   trimVec(rank, 65536);
   trimVec(seenBy, 65536);
+  trimVec(dirtyValMark, 65536);
+  trimVec(dirtyVals, 65536);
   trimVec(order, 65536);
   trimVec(zeros, 65536);
+  trimVec(multi, 65536);
+  trimVec(multiAcc, 65536);
+  trimVec(multiDefs, 65536);
+  trimVec(multiUses, 65536);
 }
 
 // a load of full lanes that only stores of the same lanes use: of any lane type
@@ -1963,6 +2366,11 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
   if (sameObject(bs, bl))
     return constOffsetsOverlap(*M, ds, n, dl, m);
+  if (n && m && isC(bs) && isC(bl)) {
+    u64 mask = lowMask(M->ptrBits);
+    u64 a = ((u64)bs->imm + (u64)ds) & mask, b = ((u64)bl->imm + (u64)dl) & mask;
+    return (((a - b) & mask) < (u64)m) || (((b - a) & mask) < (u64)n);
+  }
   ScaledAddr sa = decomposeScaledAddr(s, true), la = decomposeScaledAddr(l, true);
   if (sa.idx && sa.idx == la.idx && sa.sh == la.sh && sameObject(sa.base, la.base))
     return constOffsetsOverlap(*M, sa.off, n, la.off, m);
@@ -3438,7 +3846,7 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
     u32 g1 = stGen, g2 = stGen + 1;
     bool anyMulti = false;
     for (Inst* i : b->insts) {
-      if (i->dead || i->op != Op::Store || i->vol || isC(i->args[0]))
+      if (i->dead || i->op != Op::Store || i->vol || (isC(i->args[0]) && !i->args[0]->imm))
         continue;
       u32 id = i->args[0]->id;
       if (stSeen[id] == g1) {
@@ -3451,7 +3859,7 @@ RIVR_NOINLINE void Opt::deadStoresTo() {
       continue;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
-      if (i->dead || i->op != Op::Store || i->vol || isC(i->args[0]))
+      if (i->dead || i->op != Op::Store || i->vol || (isC(i->args[0]) && !i->args[0]->imm))
         continue;
       if (stSeen[i->args[0]->id] != g2)
         continue;

@@ -1,0 +1,74 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// General optimizer checks for IEEE-754 finite/non-NaN float bitcast bounds
+// and multi-user high-bit masked tag compares across 64-bit targets.
+// exit: 0
+// codegen: x86-64 - itof_s_is_num !cmp !cmpi !cvtsi2sd ops<=3
+// codegen: x86-64 - itof_u_is_pos !cmp !cmpi !cvtsi2sd ops<=3
+// codegen: x86-64 - dom_nonnan_num ucomi cmov !cmp !cmpi ops<=7
+// codegen: x86-64 - multi_tag_neg sari cmpi !and ops<=12
+// codegen: x86-64 - multi_tag_pos shri cmpi !and ops<=8
+// codegen: arm64 - itof_s_is_num !cmp !movk ops<=3
+// codegen: arm64 - multi_tag_neg sbfm cmpi !movk ops<=12
+// codegen: rv64 - itof_s_is_num !sltu !lui ops<=3
+// codegen: rv64 - multi_tag_neg srai !lui ops<=12
+// codegen: ppc64be - itof_s_is_num !cmpld !lis ops<=3
+
+pub fn i64 itof_s_is_num(i64 x) {
+    f64 d = x as f64;
+    u64 bits = bitcast(d);
+    (bits < 0xFFF9000000000000) as i64
+}
+
+pub fn i64 itof_u_is_pos(u64 x) {
+    f64 d = x as f64;
+    u64 bits = bitcast(d);
+    (bits < 0x7FF0000000000000) as i64
+}
+
+pub fn i64 dom_nonnan_num(f64 d) {
+    if d >= 0.0 {
+        u64 bits = bitcast(d);
+        return (bits < 0xFFF9000000000000) as i64;
+    }
+    2
+}
+
+pub fn i64 multi_tag_neg(u64 v) {
+    u64 t = v & 0xFFFF000000000000;
+    if (t == 0xFFFA000000000000 || t == 0xFFFD000000000000)
+        return 1;
+    0
+}
+
+pub fn i64 multi_tag_pos(u64 v) {
+    u64 t = v & 0xFFF0000000000000;
+    if (t == 0x7FE0000000000000 || t == 0x7FD0000000000000)
+        return 1;
+    0
+}
+
+pub fn isize main() {
+    if (itof_s_is_num(0) != 1 || itof_s_is_num(-1) != 1 ||
+            itof_s_is_num(-9223372036854775807 - 1) != 1)
+        return 1;
+    if (itof_u_is_pos(0) != 1 || itof_u_is_pos(0xFFFFFFFFFFFFFFFF) != 1)
+        return 2;
+    f64 neg0 = -0.0;
+    f64 pos0 = 0.0;
+    f64 posinf = 1.0 / pos0;
+    f64 nanv = pos0 / pos0;
+    if (dom_nonnan_num(pos0) != 1 || dom_nonnan_num(neg0) != 1 || dom_nonnan_num(posinf) != 1)
+        return 3;
+    if (dom_nonnan_num(-1.0) != 2 || dom_nonnan_num(nanv) != 2)
+        return 4;
+    if (multi_tag_neg(0xFFFA000000001234) != 1 || multi_tag_neg(0xFFFD000000005678) != 1)
+        return 5;
+    if (multi_tag_neg(0xFFF9000000000000) != 0 || multi_tag_neg(0x7FF0000000000000) != 0)
+        return 6;
+    if (multi_tag_pos(0x7FE0000000001234) != 1 || multi_tag_pos(0x7FD0000000005678) != 1)
+        return 7;
+    if (multi_tag_pos(0x7FF0000000000000) != 0 || multi_tag_pos(0xFFFE000000000000) != 0)
+        return 8;
+    0
+}

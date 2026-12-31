@@ -622,14 +622,19 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   outs.clear();
   insOff.clear();
   outsOff.clear();
+  insOff.reserve(nv);
+  outsOff.reserve(nv);
   for (u32 x = 0; x < nv; x++) {
-    insOff.push(ins.n);
-    outsOff.push(outs.n);
+    insOff.pushFast(ins.n);
+    outsOff.pushFast(outs.n);
+    u32 g0 = genOff[x], g1 = genOff[x + 1];
+    if (g0 == g1)
+      continue;
     u32 stamp = x + 1;
     for (u32 k = defOff[x]; k < defOff[x + 1]; k++)
       defMark[defBlk[k]] = stamp;
     work.clear();
-    for (u32 k = genOff[x]; k < genOff[x + 1]; k++) {
+    for (u32 k = g0; k < g1; k++) {
       inMark[genBlk[k]] = stamp;
       work.push(genBlk[k]);
     }
@@ -651,11 +656,11 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
   }
   transpose(nb, insOff, ins, L.inOff, L.in);
   transpose(nb, outsOff, outs, L.outOff, L.out);
-  if (f.level || nb > 512 || nv > 2048) {
+  if (nb > 2048 || nv > 8192) {
     for (Vec<u32>* v : {&genAt, &defAt, &genOff, &genBlk, &defOff, &defBlk, &inMark, &outMark, &defMark, &work, &uses, &defs, &ins, &outs, &insOff, &outsOff})
-      trimVec(*v);
-    trimVec(genPairs);
-    trimVec(defPairs);
+      trimVec(*v, 262144);
+    trimVec(genPairs, 262144);
+    trimVec(defPairs, 262144);
   }
 }
 

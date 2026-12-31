@@ -1148,6 +1148,68 @@ RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
         }
       }
     }
+    // High-bit masked tag compares: (x & (~0ULL << k)) op tag -> (x >> k) op (tag >> k)
+    // across all comparing users (eliminates 64-bit mask & tag constants on all 64-bit ISAs).
+    if (M->wordBits == 64 && i->args.n == 2) {
+      Inst *x = i->args[0], *km = i->args[1];
+      if (isC(x))
+        std::swap(x, km);
+      if (isC(km) && !isC(x) && km->imm) {
+        u64 m = (u64)km->imm;
+        u32 k = (u32)__builtin_ctzll(m);
+        if (k >= 33 && k <= 63 && m == (~0ull << k)) {
+          bool ok = true, anyNonZero = false, anyNeg = false, anySigned = false;
+          u32 nReal = 0;
+          for (Inst* u : i->users) {
+            if (u->dead || u->op == Op::DbgValue)
+              continue;
+            nReal++;
+            if (!isCmp(u->op) || u->imm || u->args.n != 2) {
+              ok = false;
+              break;
+            }
+            Inst* c = u->args[0] == i ? u->args[1] : u->args[0];
+            if (!isC(c) || ((u64)c->imm & ~m)) {
+              ok = false;
+              break;
+            }
+            if (c->imm)
+              anyNonZero = true;
+            if (c->imm < 0)
+              anyNeg = true;
+            if (u->op == Op::LtS || u->op == Op::LeS)
+              anySigned = true;
+          }
+          // Multi-user masked tag compares (single-user lets each backend pick its ISA-optimal shift/imm).
+          if (ok && nReal >= 2 && anyNonZero) {
+            bool arith = anyNeg || anySigned;
+            // Drop DbgValue users so -g never observes the shifted value or alters codegen.
+            for (u32 q = i->users.n; q-- > 0;) {
+              Inst* u = i->users[q];
+              if (u->op == Op::DbgValue && !u->dead) {
+                for (Inst* a : u->args)
+                  if (a != i)
+                    removeUser(a, u);
+                u->args.clear();
+              }
+            }
+            i->op = arith ? Op::ShrA : Op::ShrL;
+            setArg(i, 0, x);
+            setArg(i, 1, entryConst(f, i, (i64)k, IT_W));
+            for (Inst* u : i->users) {
+              if (u->dead || u->op == Op::DbgValue)
+                continue;
+              u32 ci = u->args[0] == i ? 1 : 0;
+              i64 cv = u->args[ci]->imm;
+              i64 nv = arith ? (cv >> k) : (i64)((u64)cv >> k);
+              setArg(u, ci, entryConst(f, u, nv, IT_W));
+            }
+            changed = true;
+            return true;
+          }
+        }
+      }
+    }
     return false;
   case Op::ZExt:
     if (bounds(i->args[0]).fitsU((u32)i->imm)) {
@@ -1271,6 +1333,29 @@ RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
     u32 w = i->imm ? (u32)i->imm : M->wordBits;
     bool lhsC = isC(a);
     Inst *x = lhsC ? b : a, *k = lhsC ? a : b;
+    // IEEE-754: bitcast of an integer-to-float conversion is always finite
+    // (f64 <= 0xffefffffffffffff, unsigned <= 0x7fefffffffffffff; f32 <= 0xff7fffff / 0x7f7fffff).
+    if ((i->op == Op::LtU || i->op == Op::LeU) && w == M->wordBits && x->op == Op::Bitcast &&
+        x->args.n == 1 && x->args[0]->op == Op::IToF) {
+      u8 ft = x->args[0]->ty;
+      u64 hi = 0;
+      if (ft == IT_F64 && w == 64)
+        hi = x->args[0]->sign ? 0xffefffffffffffffull : 0x7fefffffffffffffull;
+      else if (ft == IT_F32 && w == 32)
+        hi = x->args[0]->sign ? 0xff7fffffull : 0x7f7fffffull;
+      if (hi) {
+        bool lt = i->op == Op::LtU;
+        u64 u = (u64)k->imm & lowMask(w);
+        if (lhsC ? (lt ? u >= hi : u > hi) : (lt ? u == 0 : false)) {
+          toConst(i, 0, IT_W);
+          return true;
+        }
+        if (lhsC ? (!lt && u == 0) : (lt ? u > hi : u >= hi)) {
+          toConst(i, 1, IT_W);
+          return true;
+        }
+      }
+    }
     u32 wx = width(x);
     if (wx >= w)
       return false;
@@ -6345,11 +6430,38 @@ void Opt::dominatingConditions() {
       return;
     if (nu <= 16) {
       bool any = false;
-      for (Inst* u : x->users)
-        if (!u->dead && u->op != Op::Phi && u->op != Op::DbgValue && u->op != Op::BuildError && dominates(b, u->bb)) {
+      for (Inst* u : x->users) {
+        if (u->dead || u->op == Op::DbgValue || u->op == Op::BuildError)
+          continue;
+        if (u->op == Op::Phi) {
+          for (u32 pk = 0; pk < u->args.n && pk < u->bb->preds.n; pk++)
+            if (u->args[pk] == x && order[u->bb->preds[pk]->id] >= 0 && dominates(b, u->bb->preds[pk])) {
+              any = true;
+              break;
+            }
+          if (any)
+            break;
+          continue;
+        }
+        if (dominates(b, u->bb)) {
           any = true;
           break;
         }
+        if (u->op == Op::Select && u->args.n == 3 && u->args[0] == x) {
+          for (Inst* su : u->users)
+            if (!su->dead && su->op == Op::Phi) {
+              for (u32 pk = 0; pk < su->args.n && pk < su->bb->preds.n; pk++)
+                if (su->args[pk] == u && order[su->bb->preds[pk]->id] >= 0 && dominates(b, su->bb->preds[pk])) {
+                  any = true;
+                  break;
+                }
+              if (any)
+                break;
+            }
+          if (any)
+            break;
+        }
+      }
       if (!any)
         return;
     }
@@ -6529,6 +6641,44 @@ void Opt::dominatingConditions() {
         i64 k, v = 0;
         bool sw;
         if (cmpConst(i->op, i->args[0], i->args[1], sum, k, sw)) {
+          // IEEE-754: a dominating true ordered float comparison (or false FNe)
+          // proves its float operands are non-NaN (f64 bits <= 0xfff0000000000000,
+          // f32 bits <= 0xff800000), folding dominated NaN-box range guards.
+          if (nf && !i->imm && sum->op == Op::Bitcast && sum->args.n == 1 && isFloatTy(sum->args[0]->ty) &&
+              hasFact(sum->args[0])) {
+            Inst* fv = sum->args[0];
+            u64 hi = 0;
+            if (fv->ty == IT_F64 && M->wordBits == 64)
+              hi = 0xfff0000000000000ull;
+            else if (fv->ty == IT_F32 && M->wordBits == 32)
+              hi = 0xff800000ull;
+            if (hi) {
+              bool nonNan = false;
+              for (u32 fi = 0; fi < nf; fi++) {
+                const Fact& F = fp[fi];
+                if (F.c->args.n == 2 && (F.c->args[0] == fv || F.c->args[1] == fv) &&
+                    ((F.v && (F.c->op == Op::FEq || F.c->op == Op::FLt || F.c->op == Op::FLe)) ||
+                     (!F.v && F.c->op == Op::FNe))) {
+                  nonNan = true;
+                  break;
+                }
+              }
+              if (nonNan) {
+                bool lt = i->op == Op::LtU;
+                u64 u = (u64)k & wmask();
+                if (sw ? (lt ? u >= hi : u > hi) : (lt ? u == 0 : false)) {
+                  toConst(i, 0, IT_W);
+                  changed = true;
+                  continue;
+                }
+                if (sw ? (!lt && u == 0) : (lt ? u > hi : u >= hi)) {
+                  toConst(i, 1, IT_W);
+                  changed = true;
+                  continue;
+                }
+              }
+            }
+          }
           // unsigned compare of zext_n(x) against c < 2^(n-1) (or <= 2^(n-1) for
           // strict z < c / c <= z) matches x directly when x is sign-extended from n bits
           if (!i->imm && sum->op == Op::ZExt && sum->imm > 0 && (u32)sum->imm < M->wordBits &&
@@ -6616,6 +6766,32 @@ void Opt::dominatingConditions() {
                       decides(fp, nf, c->op, c->args[0], c->args[1], (u32)c->imm, v, true)))
         continue;
       setK(i, 0, v);
+    }
+    // Substitute known edge equalities (and Select conditions) into successor Phis.
+    if (eqs.n) {
+      for (Block* s : b->succs) {
+        if (!s->insts.n || (!s->insts[0]->dead && s->insts[0]->op != Op::Phi))
+          continue;
+        for (u32 pk = 0; pk < s->preds.n; pk++) {
+          if (s->preds[pk] != b)
+            continue;
+          for (Inst* p : s->insts) {
+            if (p->dead)
+              continue;
+            if (p->op != Op::Phi)
+              break;
+            Inst* a = p->args[pk];
+            if (a->ty == IT_W && !isC(a) && a->id < maxId && eqSlotP[a->id] >= 0) {
+              setArg(p, pk, entryConst(f, p, eqs.p[eqSlotP[a->id]].v, IT_W));
+              changed = true;
+            } else if (a->op == Op::Select && a->args.n == 3 && a->args[0]->ty == IT_W && !isC(a->args[0]) &&
+                       a->args[0]->id < maxId && eqSlotP[a->args[0]->id] >= 0) {
+              setArg(p, pk, eqs.p[eqSlotP[a->args[0]->id]].v ? a->args[1] : a->args[2]);
+              changed = true;
+            }
+          }
+        }
+      }
     }
   };
   domWalk(enter, [&] {
