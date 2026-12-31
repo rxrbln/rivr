@@ -15523,8 +15523,14 @@ static JSVal natSuppressedErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32
   return ov;
 }
 static JSVal makeDomError(JSRuntime* rt, std::string_view name, std::string_view msg) {
-  JSVal args[2] = {fromPtr(TAG_STR, rt->newString(msg)), fromPtr(TAG_STR, rt->newString(name))};
-  return natDomExceptionCtor(rt, JS_UNDEF, args, 2);
+  JSVal args[2] = {JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, args, 2};
+  rt->gcTop = &gf;
+  args[0] = fromPtr(TAG_STR, rt->newString(msg));
+  args[1] = fromPtr(TAG_STR, rt->newString(name));
+  JSVal err = natDomExceptionCtor(rt, JS_UNDEF, args, 2);
+  rt->gcTop = gf.prev;
+  return err;
 }
 static JSVal natFnCall(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal thisArg = n > 0 ? a[0] : JS_UNDEF;
@@ -26598,7 +26604,7 @@ static JSVal natBtoa(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     uint32_t cp = 0;
     decodeUtf8Cp(s, i, cp);
     if (cp > 0xff)
-      rt->throwVal(rt->newErrorObj("InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range"));
+      rt->throwVal(makeDomError(rt, "InvalidCharacterError", "The string to be encoded contains characters outside of the Latin1 range"));
     bytes.push_back((uint8_t)cp);
   }
   return fromPtr(TAG_STR, rt->newString(vmBase64Encode(bytes.data(), bytes.size())));
@@ -26612,19 +26618,21 @@ static JSVal natAtob(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   for (char c : raw)
     if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f')
       clean.push_back(c);
-  if ((clean.size() % 4) == 1)
-    rt->throwVal(rt->newErrorObj("InvalidCharacterError", "Invalid base64 string"));
-  while ((clean.size() % 4) != 0)
-    clean.push_back('=');
+  auto invalid = [&]() { rt->throwVal(makeDomError(rt, "InvalidCharacterError", "The string to be decoded is not correctly encoded")); };
+  // Only full groups of four may have padding
+  if (clean.size() % 4 == 0)
+    for (int k = 0; k < 2 && !clean.empty() && clean.back() == '='; k++)
+      clean.pop_back();
+  if (clean.size() % 4 == 1 || clean.find('=') != std::string::npos)
+    invalid();
+  clean.append((4 - clean.size() % 4) % 4, '=');
   std::string out;
   for (size_t i = 0; i < clean.size(); i += 4) {
     int c0 = vmBase64Val((uint8_t)clean[i], false), c1 = vmBase64Val((uint8_t)clean[i + 1], false);
     int c2 = clean[i + 2] == '=' ? -2 : vmBase64Val((uint8_t)clean[i + 2], false);
     int c3 = clean[i + 3] == '=' ? -2 : vmBase64Val((uint8_t)clean[i + 3], false);
-    if (c0 < 0 || c1 < 0 || c2 == -1 || c3 == -1 || (c2 == -2 && c3 != -2))
-      rt->throwVal(rt->newErrorObj("InvalidCharacterError", "Invalid base64 character"));
-    if ((c2 == -2 || c3 == -2) && i + 4 < clean.size())
-      rt->throwVal(rt->newErrorObj("InvalidCharacterError", "Invalid base64 padding"));
+    if (c0 < 0 || c1 < 0 || c2 == -1 || c3 == -1)
+      invalid();
     uint32_t b0 = (uint32_t)((c0 << 2) | (c1 >> 4));
     encodeUtf8Cp(out, b0);
     if (c2 != -2) {
@@ -77497,6 +77505,15 @@ static const char* const kHiddenScript = R"JS(
   String.prototype.zz = 1; T('for of an extended string', '0,zz', all('a')); delete String.prototype.zz;
   T('globalThis', '', Object.keys(globalThis).filter(k => /^[A-Z]/.test(k) && typeof globalThis[k] === 'function' && /native/.test(globalThis[k])).join());
 )JS";
+// atob() and btoa() refuse with a DOMException
+static const char* const kBase64Script = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = JSON.stringify(f()); } catch (e) { r = [e instanceof DOMException, e instanceof Error, e.name, e.code, e.constructor === DOMException].join(); } if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  const no = 'true,true,InvalidCharacterError,5,true';
+  T(() => atob('YWI='), '"ab"'); T(() => atob(' YW\n I\t='), '"ab"'); T(() => atob('YWI'), '"ab"'); T(() => atob('YQ'), '"a"'); T(() => atob('YQ=='), '"a"'); T(() => atob(''), '""'); T(() => atob('/+8='), '"ÿï"');
+  for (const s of ['a', '=', '==', '====', 'YQ=', 'YWI==', 'YQ===', 'Y=Q=', 'YW=I', 'YWI=YWI=', 'YQ-_', 'é', 'YWJj=', 'A===', undefined + '!']) T(() => atob(s), no);
+  T(() => btoa('ÿa'), '"/2E="'); T(() => btoa('€'), no); T(() => btoa('\ud83d'), no); T(() => btoa(''), '""'); T(() => btoa(null), '"bnVsbA=="'); T(() => atob(null), '"\x9eée"');
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -81658,7 +81675,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
