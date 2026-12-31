@@ -180,6 +180,16 @@ struct VmSlabPool {
   }
 };
 
+static inline u32 vmPopcnt64(u64 x) {
+#ifdef __POPCNT__
+  return (u32)__builtin_popcountll(x);
+#else
+  x -= (x >> 1) & 0x5555555555555555ULL;
+  x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+  return (u32)(((x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL) * 0x0101010101010101ULL >> 56);
+#endif
+}
+
 // Power-of-two aligned bumpable GC slab pool with O(1) chunk header lookup, optional per-chunk mark bitmap,
 // optional zero-table in-header card marking for sticky-bit generational minor GC, and O(1) dead-chunk reclaim.
 template <class T, size_t ALIGN_BYTES = 262144u, bool kDirtyFreeList = false, bool kUseBitmap = false,
@@ -209,6 +219,7 @@ struct VmAlignedSlabPool {
     u32 hasYoung;
     u32 hasOld;
     u64 markBits[BM_WORDS];
+    u64 dirtyBits[BM_WORDS];
   };
   static constexpr size_t HDR_SLOTS = (sizeof(ChunkHdr) + sizeof(T) - 1u) / sizeof(T);
   static constexpr size_t HDR_BYTES = HDR_SLOTS * sizeof(T);
@@ -240,8 +251,18 @@ struct VmAlignedSlabPool {
   static inline T* elemsOf(ChunkHdr* h) { return (T*)((char*)h + HDR_BYTES); }
   static inline const T* elemsOf(const ChunkHdr* h) { return (const T*)((const char*)h + HDR_BYTES); }
   static inline u32 slotIdxOf(const ChunkHdr* h, const T* p) { return (u32)(p - elemsOf(h)); }
-  static inline void markDirty(T* p) { chunkOf(p)->hasDirty = 1; }
-  static inline void markSlow(T* p) { chunkOf(p)->hasDirty = 1; }
+  static inline void markDirty(T* p) {
+    ChunkHdr* h = chunkOf(p);
+    if constexpr (kUseBitmap) {
+      u32 idx = slotIdxOf(h, p);
+      u64 bit = 1ULL << (idx & 63u);
+      if (!(__atomic_load_n(&h->dirtyBits[idx >> 6], __ATOMIC_RELAXED) & bit))
+        __atomic_fetch_or(&h->dirtyBits[idx >> 6], bit, __ATOMIC_RELAXED);
+    }
+    if (!__atomic_load_n(&h->hasDirty, __ATOMIC_RELAXED))
+      __atomic_store_n(&h->hasDirty, 1u, __ATOMIC_RELAXED);
+  }
+  static inline void markSlow(T* p) { markDirty(p); }
   static inline void markChunk(T* p) { chunkOf(p)->hasMarked = 1; }
   static inline void markPinned(T* p) {
     ChunkHdr* h = chunkOf(p);
@@ -363,6 +384,78 @@ struct VmAlignedSlabPool {
     for (size_t ci = 0; ci < chunks.size(); ci++)
       if (!chunkEmpty[ci])
         fn(elemsOf(chunks[ci]), chunks[ci]->bumpUsed);
+  }
+
+  template <class Fn>
+  void forEachDirtyChunk(Fn&& fn) {
+    for (size_t ci = 0; ci < chunks.size(); ci++)
+      if (!chunkEmpty[ci] && chunks[ci]->hasDirty)
+        fn(elemsOf(chunks[ci]), chunks[ci]->bumpUsed);
+  }
+
+  template <class Fn>
+  void forEachDirtySlot(Fn&& fn) {
+    for (size_t ci = 0; ci < chunks.size(); ci++) {
+      if (chunkEmpty[ci] || !chunks[ci]->hasDirty)
+        continue;
+      ChunkHdr* h = chunks[ci];
+      T* elems = elemsOf(h);
+      u32 limit = h->bumpUsed;
+      if constexpr (kUseBitmap) {
+        u32 nWords = (limit + 63u) >> 6;
+        for (u32 w = 0; w < nWords; w++) {
+          u64 dm = h->dirtyBits[w];
+          if (!dm)
+            continue;
+          u32 base = w << 6;
+          while (dm) {
+            u32 b = (u32)__builtin_ctzll(dm);
+            dm &= dm - 1;
+            u32 idx = base + b;
+            if (idx >= limit)
+              break;
+            fn(elems[idx]);
+          }
+        }
+      } else {
+        for (u32 i = 0; i < limit; i++)
+          fn(elems[i]);
+      }
+    }
+  }
+
+  inline size_t chunkLiveCount(size_t ci) const {
+    if constexpr (!kUseBitmap)
+      return CHUNK;
+    const ChunkHdr* h = chunks[ci];
+    if (!h->hasMarked)
+      return 0;
+    u32 nWords = (h->bumpUsed + 63u) >> 6;
+    size_t n = 0;
+    for (u32 w = 0; w < nWords; w++)
+      n += (size_t)vmPopcnt64(h->markBits[w]);
+    return n;
+  }
+
+  inline void selectSparsestUnswept() {
+    if constexpr (!kUseBitmap)
+      return;
+    size_t n = unsweptChunks.size();
+    if (n <= 1)
+      return;
+    size_t scan = n < 16u ? n : 16u;
+    size_t bestIdx = n - 1u;
+    size_t bestLive = chunkLiveCount(unsweptChunks[bestIdx]);
+    for (size_t k = 1; k < scan && bestLive > 0; k++) {
+      size_t idx = n - 1u - k;
+      size_t lv = chunkLiveCount(unsweptChunks[idx]);
+      if (lv < bestLive) {
+        bestLive = lv;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx != n - 1u)
+      std::swap(unsweptChunks[bestIdx], unsweptChunks[n - 1u]);
   }
 
   // Clear all sticky mark bits and cards before a major GC so every live object is re-marked and every chunk swept.
@@ -505,26 +598,37 @@ struct VmAlignedSlabPool {
   // tryOfflineFin(o, fl) returns true if finalized safely on the worker thread; false queues o in deadSlow.
   template <class OfflineFinFn>
   static SweptChunk sweepChunkOffline(size_t ci, ChunkHdr* h, bool dirty, u32 liveMask, OfflineFinFn&& tryOfflineFin,
-                                      bool buildFreeList = true, bool stickyMarks = false) {
+                                      bool buildFreeList = true, bool stickyMarks = false, bool clearDeadFlags = true) {
     T* c = elemsOf(h);
     u32 limit = h->bumpUsed;
     u32 nWords = (limit + 63u) >> 6;
     size_t chunkLive = 0;
     if (h->hasMarked)
       for (u32 w = 0; w < nWords; w++)
-        chunkLive += (size_t)__builtin_popcountll(h->markBits[w]);
+        chunkLive += (size_t)vmPopcnt64(h->markBits[w]);
     SweptChunk out{ci, nullptr, nullptr, 0, chunkLive, false, {}};
     if (chunkLive == 0) {
       if (dirty) {
-        for (u32 i = 0; i < limit; i++) {
-          if (i + 4 < limit)
-            __builtin_prefetch(&c[i + 4], 1, 0);
-          u32 fl = c[i].flags;
-          if (fl & liveMask) {
-            if (tryOfflineFin(c[i], fl))
-              c[i].flags = 0;
-            else
-              out.deadSlow.push_back(&c[i]);
+        for (u32 w = 0; w < nWords; w++) {
+          u64 dm = __atomic_load_n(&h->dirtyBits[w], __ATOMIC_RELAXED);
+          if (!dm)
+            continue;
+          __atomic_store_n(&h->dirtyBits[w], 0ULL, __ATOMIC_RELAXED);
+          u32 base = w << 6;
+          while (dm) {
+            u32 b = (u32)__builtin_ctzll(dm);
+            dm &= dm - 1;
+            u32 idx = base + b;
+            if (idx >= limit)
+              break;
+            T& o = c[idx];
+            u32 fl = o.flags;
+            if (fl & liveMask) {
+              if (tryOfflineFin(o, fl))
+                o.flags = 0;
+              else
+                out.deadSlow.push_back(&o);
+            }
           }
         }
       }
@@ -587,7 +691,7 @@ struct VmAlignedSlabPool {
           }
         }
         freed = limit - chunkLive;
-      } else {
+      } else if (clearDeadFlags) {
         for (u32 w = 0; w < nWords; w++) {
           u64 unm = ~h->markBits[w];
           if (!stickyMarks)
@@ -607,6 +711,33 @@ struct VmAlignedSlabPool {
             c[base + b].flags = 0;
           }
         }
+      } else if (!stickyMarks) {
+        std::memset(h->markBits, 0, nWords * sizeof(u64));
+      }
+    } else if (!buildFreeList && !clearDeadFlags) {
+      for (u32 w = 0; w < nWords; w++) {
+        u64 unm = ~h->markBits[w];
+        if (!stickyMarks)
+          h->markBits[w] = 0;
+        if (w + 1 == nWords && (limit & 63u))
+          unm &= (1ULL << (limit & 63u)) - 1ULL;
+        u64 dm = __atomic_load_n(&h->dirtyBits[w], __ATOMIC_RELAXED) & unm;
+        if (!dm)
+          continue;
+        __atomic_fetch_and(&h->dirtyBits[w], ~dm, __ATOMIC_RELAXED);
+        u32 base = w << 6;
+        while (dm) {
+          u32 b = (u32)__builtin_ctzll(dm);
+          dm &= dm - 1;
+          T& o = c[base + b];
+          u32 fl = o.flags;
+          if (fl & liveMask) {
+            if (!tryOfflineFin(o, fl))
+              out.deadSlow.push_back(&o);
+            else
+              o.flags = 0;
+          }
+        }
       }
     } else {
       for (u32 w = 0; w < nWords; w++) {
@@ -615,21 +746,61 @@ struct VmAlignedSlabPool {
           h->markBits[w] = 0;
         if (w + 1 == nWords && (limit & 63u))
           unm &= (1ULL << (limit & 63u)) - 1ULL;
-        u32 base = w << 6;
         if (!unm)
           continue;
+        u64 dm = __atomic_load_n(&h->dirtyBits[w], __ATOMIC_RELAXED) & unm;
+        u32 base = w << 6;
+        if (!dm) {
+          if (buildFreeList) {
+            if (unm == ~0ULL) {
+              T* p = &c[base];
+              tail->nextFree = p;
+              for (u32 i = 0; i < 63; i++) {
+                p[i].flags = 0;
+                p[i].nextFree = &p[i + 1];
+              }
+              p[63].flags = 0;
+              tail = &p[63];
+              freed += 64;
+              continue;
+            }
+            while (unm) {
+              u32 b = (u32)__builtin_ctzll(unm);
+              unm &= unm - 1;
+              if (unm)
+                __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
+              T& o = c[base + b];
+              o.flags = 0;
+              tail->nextFree = &o;
+              tail = &o;
+              freed++;
+            }
+          } else {
+            while (unm) {
+              u32 b = (u32)__builtin_ctzll(unm);
+              unm &= unm - 1;
+              c[base + b].flags = 0;
+            }
+          }
+          continue;
+        }
+        __atomic_fetch_and(&h->dirtyBits[w], ~dm, __ATOMIC_RELAXED);
         while (unm) {
           u32 b = (u32)__builtin_ctzll(unm);
           unm &= unm - 1;
           if (unm)
             __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
           T& o = c[base + b];
-          u32 fl = o.flags;
-          if (fl & liveMask) {
-            if (!tryOfflineFin(o, fl)) {
-              out.deadSlow.push_back(&o);
-              continue;
+          if ((dm >> b) & 1ULL) {
+            u32 fl = o.flags;
+            if (fl & liveMask) {
+              if (!tryOfflineFin(o, fl)) {
+                out.deadSlow.push_back(&o);
+                continue;
+              }
+              o.flags = 0;
             }
+          } else {
             o.flags = 0;
           }
           if (buildFreeList) {
@@ -675,6 +846,9 @@ struct VmAlignedSlabPool {
         p->flags = 0;
       }
       ChunkHdr* h = chunks[sc.ci];
+      if constexpr (kUseBitmap)
+        if (h->hasDirty)
+          std::memset(h->dirtyBits, 0, sizeof(h->dirtyBits));
       h->hasDirty = 0;
       h->bumpUsed = 0;
       h->hasOld = 0;
@@ -700,14 +874,25 @@ struct VmAlignedSlabPool {
       }
       extraFreed++;
     }
+    ChunkHdr* h = chunks[sc.ci];
+    if constexpr (kUseBitmap) {
+      if (h->hasDirty) {
+        u32 nWords = (h->bumpUsed + 63u) >> 6;
+        u64 anyD = 0;
+        for (u32 w = 0; w < nWords; w++)
+          anyD |= h->dirtyBits[w];
+        if (!anyD)
+          h->hasDirty = 0;
+      }
+    }
     if (anyFreeAdded)
-      chunks[sc.ci]->hasYoung = 1;
+      h->hasYoung = 1;
     return sc.freed + extraFreed;
   }
 
   template <class FinalizeFn, class DirtyFn>
   size_t sweepChunk(size_t ci, u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
-                    bool buildFreeList = true, bool stickyMarks = false) {
+                    bool buildFreeList = true, bool stickyMarks = false, bool clearDeadFlags = true) {
     ChunkHdr* h = chunks[ci];
     T* c = elemsOf(h);
     u32 limit = h->bumpUsed;
@@ -717,15 +902,25 @@ struct VmAlignedSlabPool {
         size_t chunkLive = 0;
         if (h->hasMarked)
           for (u32 w = 0; w < nWords; w++)
-            chunkLive += (size_t)__builtin_popcountll(h->markBits[w]);
+            chunkLive += (size_t)vmPopcnt64(h->markBits[w]);
         if (chunkLive == 0) {
           if (h->hasDirty) {
-            for (u32 i = 0; i < limit; i++) {
-              if (i + 4 < limit)
-                __builtin_prefetch(&c[i + 4], 1, 0);
-              if (c[i].flags & liveMask) {
-                finalize(c[i]);
-                c[i].flags = 0;
+            for (u32 w = 0; w < nWords; w++) {
+              u64 dm = h->dirtyBits[w];
+              if (!dm)
+                continue;
+              h->dirtyBits[w] = 0;
+              u32 base = w << 6;
+              while (dm) {
+                u32 b = (u32)__builtin_ctzll(dm);
+                dm &= dm - 1;
+                u32 idx = base + b;
+                if (idx >= limit)
+                  break;
+                if (c[idx].flags & liveMask) {
+                  finalize(c[idx]);
+                  c[idx].flags = 0;
+                }
               }
             }
           }
@@ -755,52 +950,146 @@ struct VmAlignedSlabPool {
         }
         size_t freed = 0;
         if (!h->hasDirty) {
-          for (u32 w = 0; w < nWords; w++) {
-            u64 unm = ~h->markBits[w];
+          if (!buildFreeList && !clearDeadFlags) {
             if (!stickyMarks)
-              h->markBits[w] = 0;
-            if (w + 1 == nWords && (limit & 63u))
-              unm &= (1ULL << (limit & 63u)) - 1ULL;
-            u32 base = w << 6;
-            while (unm) {
-              u32 b = (u32)__builtin_ctzll(unm);
-              unm &= unm - 1;
-              T& o = c[base + b];
-              o.flags = 0;
-              if (buildFreeList) {
-                o.nextFree = freeList;
-                freeList = &o;
+              std::memset(h->markBits, 0, nWords * sizeof(u64));
+          } else if (buildFreeList) {
+            T dummy{};
+            T* tail = &dummy;
+            for (u32 w = 0; w < nWords; w++) {
+              u64 unm = ~h->markBits[w];
+              if (!stickyMarks)
+                h->markBits[w] = 0;
+              if (w + 1 == nWords && (limit & 63u))
+                unm &= (1ULL << (limit & 63u)) - 1ULL;
+              u32 base = w << 6;
+              if (unm == ~0ULL) {
+                T* p = &c[base];
+                tail->nextFree = p;
+                for (u32 i = 0; i < 63; i++) {
+                  p[i].flags = 0;
+                  p[i].nextFree = &p[i + 1];
+                }
+                p[63].flags = 0;
+                tail = &p[63];
+                freed += 64;
+                continue;
+              }
+              if (!unm)
+                continue;
+              while (unm) {
+                u32 b = (u32)__builtin_ctzll(unm);
+                unm &= unm - 1;
+                if (unm)
+                  __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
+                T& o = c[base + b];
+                o.flags = 0;
+                tail->nextFree = &o;
+                tail = &o;
                 freed++;
               }
             }
+            if (tail != &dummy) {
+              tail->nextFree = freeList;
+              freeList = dummy.nextFree;
+            }
+          } else {
+            for (u32 w = 0; w < nWords; w++) {
+              u64 unm = ~h->markBits[w];
+              if (!stickyMarks)
+                h->markBits[w] = 0;
+              if (w + 1 == nWords && (limit & 63u))
+                unm &= (1ULL << (limit & 63u)) - 1ULL;
+              u32 base = w << 6;
+              while (unm) {
+                u32 b = (u32)__builtin_ctzll(unm);
+                unm &= unm - 1;
+                c[base + b].flags = 0;
+              }
+            }
           }
-        } else {
+        } else if (!buildFreeList && !clearDeadFlags) {
+          u64 anyLiveDirty = 0;
           for (u32 w = 0; w < nWords; w++) {
             u64 unm = ~h->markBits[w];
             if (!stickyMarks)
               h->markBits[w] = 0;
             if (w + 1 == nWords && (limit & 63u))
               unm &= (1ULL << (limit & 63u)) - 1ULL;
+            u64 dm = h->dirtyBits[w] & unm;
+            if (dm) {
+              h->dirtyBits[w] &= ~dm;
+              u32 base = w << 6;
+              while (dm) {
+                u32 b = (u32)__builtin_ctzll(dm);
+                dm &= dm - 1;
+                T& o = c[base + b];
+                if (o.flags & liveMask) {
+                  finalize(o);
+                  o.flags = 0;
+                }
+              }
+            }
+            anyLiveDirty |= h->dirtyBits[w];
+          }
+          if (!anyLiveDirty)
+            h->hasDirty = 0;
+        } else {
+          T dummy{};
+          T* tail = &dummy;
+          u64 anyLiveDirty = 0;
+          for (u32 w = 0; w < nWords; w++) {
+            u64 unm = ~h->markBits[w];
+            if (!stickyMarks)
+              h->markBits[w] = 0;
+            if (w + 1 == nWords && (limit & 63u))
+              unm &= (1ULL << (limit & 63u)) - 1ULL;
+            u64 dm = h->dirtyBits[w] & unm;
+            if (dm)
+              h->dirtyBits[w] &= ~dm;
+            anyLiveDirty |= h->dirtyBits[w];
+            if (!unm)
+              continue;
             u32 base = w << 6;
+            if (!dm && buildFreeList && unm == ~0ULL) {
+              T* p = &c[base];
+              tail->nextFree = p;
+              for (u32 i = 0; i < 63; i++) {
+                p[i].flags = 0;
+                p[i].nextFree = &p[i + 1];
+              }
+              p[63].flags = 0;
+              tail = &p[63];
+              freed += 64;
+              continue;
+            }
             while (unm) {
               u32 b = (u32)__builtin_ctzll(unm);
               unm &= unm - 1;
-              if (unm) {
-                u32 nb = (u32)__builtin_ctzll(unm);
-                __builtin_prefetch(&c[base + nb], 1, 0);
-              }
+              if (unm)
+                __builtin_prefetch(&c[base + (u32)__builtin_ctzll(unm)], 1, 0);
               T& o = c[base + b];
-              if (o.flags & liveMask) {
-                finalize(o);
+              if ((dm >> b) & 1ULL) {
+                if (o.flags & liveMask) {
+                  finalize(o);
+                  o.flags = 0;
+                }
+              } else {
                 o.flags = 0;
               }
               if (buildFreeList) {
-                o.nextFree = freeList;
-                freeList = &o;
+                tail->nextFree = &o;
+                tail = &o;
                 freed++;
               }
             }
           }
+          if (buildFreeList && tail != &dummy) {
+            tail->nextFree = freeList;
+            freeList = dummy.nextFree;
+          }
+          if (!anyLiveDirty)
+            h->hasDirty = 0;
         }
         if (buildFreeList && limit < CHUNK) {
           for (u32 i = limit; i < CHUNK; i++) {
@@ -854,6 +1143,7 @@ struct VmAlignedSlabPool {
           }
           chunkLive++;
         } else {
+          h->dirtyBits[i >> 6] &= ~(1ULL << (i & 63u));
           finalize(o);
           o.flags = 0;
           if (buildFreeList && chunkLive) {
@@ -873,6 +1163,8 @@ struct VmAlignedSlabPool {
       h->hasPinned = stillPinned ? 1u : 0u;
       live += chunkLive;
       if (chunkLive == 0) {
+        if (h->hasDirty)
+          std::memset(h->dirtyBits, 0, sizeof(h->dirtyBits));
         h->hasDirty = 0;
         h->bumpUsed = 0;
         h->hasOld = 0;
@@ -968,23 +1260,23 @@ struct VmAlignedSlabPool {
 
   template <class FinalizeFn, class DirtyFn>
   size_t sweepOneChunk(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
-                       bool buildFreeList = true, bool stickyMarks = false) {
+                       bool buildFreeList = true, bool stickyMarks = false, bool clearDeadFlags = true) {
     if (unsweptChunks.empty())
       return 0;
     size_t ci = unsweptChunks.back();
     unsweptChunks.pop_back();
     return sweepChunk(ci, liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize),
-                      std::forward<DirtyFn>(isDirty), buildFreeList, stickyMarks);
+                      std::forward<DirtyFn>(isDirty), buildFreeList, stickyMarks, clearDeadFlags);
   }
 
   template <class FinalizeFn, class DirtyFn>
   void finishLazySweep(u32 liveMask, u32 keepMask, u32 clearMask, FinalizeFn&& finalize, DirtyFn&& isDirty,
-                       bool buildFreeList = false, bool stickyMarks = false) {
+                       bool buildFreeList = false, bool stickyMarks = false, bool clearDeadFlags = true) {
     while (!unsweptChunks.empty()) {
       size_t ci = unsweptChunks.back();
       unsweptChunks.pop_back();
       sweepChunk(ci, liveMask, keepMask, clearMask, std::forward<FinalizeFn>(finalize),
-                 std::forward<DirtyFn>(isDirty), buildFreeList, stickyMarks);
+                 std::forward<DirtyFn>(isDirty), buildFreeList, stickyMarks, clearDeadFlags);
     }
   }
 
