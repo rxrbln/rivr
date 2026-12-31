@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "../vm_text.h"
 #include "wasm.h"
 #include <cmath>
 #include <cstdint>
@@ -86,23 +87,6 @@ struct JsonParser {
     }
     return true;
   }
-  static void appendUtf8(std::string& out, uint32_t cp) {
-    if (cp <= 0x7Fu) {
-      out.push_back((char)cp);
-    } else if (cp <= 0x7FFu) {
-      out.push_back((char)(0xC0u | (cp >> 6)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0xFFFFu) {
-      out.push_back((char)(0xE0u | (cp >> 12)));
-      out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    } else {
-      out.push_back((char)(0xF0u | (cp >> 18)));
-      out.push_back((char)(0x80u | ((cp >> 12) & 0x3Fu)));
-      out.push_back((char)(0x80u | ((cp >> 6) & 0x3Fu)));
-      out.push_back((char)(0x80u | (cp & 0x3Fu)));
-    }
-  }
   bool parseString(std::string& out) {
     skipWs();
     if (p >= n || s[p] != '"')
@@ -140,7 +124,7 @@ struct JsonParser {
               cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
             }
           }
-          appendUtf8(out, cp);
+          utf8::append(out, cp);
           break;
         }
         default: return false;

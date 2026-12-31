@@ -28706,34 +28706,18 @@ static std::string uriDecodeImpl(JSRuntime* rt, std::string_view s, bool fullUri
       else
         out.push_back((char)b0);
     } else {
-      int nBytes = 0;
-      uint32_t cp = 0, minCp = 0;
-      if ((b0 & 0xe0) == 0xc0) {
-        nBytes = 2;
-        cp = (uint32_t)(b0 & 0x1f);
-        minCp = 0x80;
-      } else if ((b0 & 0xf0) == 0xe0) {
-        nBytes = 3;
-        cp = (uint32_t)(b0 & 0x0f);
-        minCp = 0x800;
-      } else if ((b0 & 0xf8) == 0xf0) {
-        nBytes = 4;
-        cp = (uint32_t)(b0 & 0x07);
-        minCp = 0x10000;
-      } else {
-        rt->throwURIError("URI malformed");
+      utf8::Decoder d;
+      uint32_t c = utf8::kInvalid;
+      const auto put = [&](uint32_t got) { c = got; };
+      for (d.feed((char)b0, put); d.pending();) {
+        const char byte = (char)readPct(i);
+        if (!d.fits(byte))
+          break;
+        d.feed(byte, put);
       }
-      unsigned char seq[4] = {(unsigned char)b0, 0, 0, 0};
-      for (int k = 1; k < nBytes; k++) {
-        int bk = readPct(i);
-        if ((bk & 0xc0) != 0x80)
-          rt->throwURIError("URI malformed");
-        seq[k] = (unsigned char)bk;
-        cp = (cp << 6) | (uint32_t)(bk & 0x3f);
-      }
-      if (cp < minCp || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+      if (c == utf8::kInvalid)
         rt->throwURIError("URI malformed");
-      out.append((const char*)seq, (size_t)nBytes);
+      utf8::append(out, c);
     }
   }
   return out;

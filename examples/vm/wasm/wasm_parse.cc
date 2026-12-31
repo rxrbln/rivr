@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "../vm_text.h"
 #include "wasm.h"
 #include <unordered_set>
 
@@ -188,40 +189,11 @@ struct Reader {
     return true;
   }
 
-  static bool isValidUtf8(const uint8_t* s, size_t len) {
-    size_t i = 0;
-    while (i < len) {
-      uint8_t c = s[i];
-      if (c < 0x80) {
-        i++;
-      } else if ((c & 0xE0) == 0xC0) {
-        if (i + 1 >= len || (s[i + 1] & 0xC0) != 0x80 || c < 0xC2)
-          return false;
-        i += 2;
-      } else if ((c & 0xF0) == 0xE0) {
-        if (i + 2 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80)
-          return false;
-        if ((c == 0xE0 && s[i + 1] < 0xA0) || (c == 0xED && s[i + 1] >= 0xA0))
-          return false;
-        i += 3;
-      } else if ((c & 0xF8) == 0xF0) {
-        if (i + 3 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
-          return false;
-        if ((c == 0xF0 && s[i + 1] < 0x90) || (c == 0xF4 && s[i + 1] >= 0x90) || c > 0xF4)
-          return false;
-        i += 4;
-      } else {
-        return false;
-      }
-    }
-    return true;
-  }
-
   bool readStr(std::string& out) {
     uint32_t len = 0;
     if (!readU32(len) || len > n - pos)
       return false;
-    if (!isValidUtf8(p + pos, len))
+    if (!utf8::is_valid((const char*)p + pos, len))
       return false;
     out.assign((const char*)(p + pos), len);
     pos += len;
