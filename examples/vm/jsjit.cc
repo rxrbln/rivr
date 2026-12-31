@@ -50411,20 +50411,15 @@ struct JitLower {
     Block* bailB = taIndirect.empty() ? nullptr : f->newBlock(nullptr);
 
     // General fixed-width IT_VF64 vector loop (e.g. 8-wide AVX-512 / 4-wide AVX2) for unit-stride
-    // pure-Float64Array loops with FAdd reductions and/or non-overlapping stores + pure-numeric callees!
+    // pure-Float64Array loops with non-overlapping stores + pure-numeric callees. No sums: JavaScript fixes their order.
     u32 vecLanes = vmSimdF64Lanes(T, VC_FLOAT);
     bool canVecF64 = vecLanes >= 2 && lp.stepLocal == UINT32_MAX && lp.stepConst == 1 && taIndirect.empty() &&
-                     allUnitPlain && !hasMathNativeCall && unswitchLoc < 0;
-    for (u32 w : written)
-      if (intSlots.count(w))
-        canVecF64 = false;
+                     allUnitPlain && !hasMathNativeCall && unswitchLoc < 0 && written.empty();
     std::unordered_set<u32> taReadSet, taWriteSet;
-    std::unordered_set<u32> redLocs;
     if (canVecF64) {
       for (auto& [loc, k] : taKind)
         if (k != TA_F64)
           canVecF64 = false;
-      std::unordered_map<u32, u32> wrReadCnt, wrStoreCnt;
       auto checkPureVecProto = [&](const JSProto* cp) -> bool {
         for (const BcInst& bi : cp->code) {
           if (bi.op == BcOp::BinOp && bi.imm > B_DIV)
@@ -50436,7 +50431,7 @@ struct JitLower {
         }
         return true;
       };
-      // Verify every body op is pure f64 and every written scalar local is a pure FAdd reduction
+      // Verify every body op is pure f64
       std::vector<int> vsim;  // >=0 local, -2 ta, -1 expr
       for (u32 pc = lp.bodyPc; pc < lp.stepPc && canVecF64; pc++) {
         const BcInst& bi = code[pc];
@@ -50450,61 +50445,32 @@ struct JitLower {
           vsim.push_back(-1);
         } else if (bi.op == BcOp::LoadLocal) {
           u32 eff = taAlias.count(bi.imm) ? taAlias[bi.imm] : bi.imm;
-          if (taKind.count(eff))
-            vsim.push_back((int)eff);
-          else {
-            if (isWr[eff])
-              wrReadCnt[eff]++;
-            vsim.push_back((int)eff);
-          }
+          vsim.push_back((int)eff);
         } else if (bi.op == BcOp::StoreLocal) {
           if (taAlias.count(bi.imm))
             continue;
-          wrStoreCnt[bi.imm]++;
-          // Must be `loc = loc + expr` (previous op was BinOp(B_ADD) with one operand == loc)
-          if (vsim.back() != -(int)(bi.imm + 100))
-            canVecF64 = false;
-          vsim.back() = -1;
+          canVecF64 = false;
         } else if (bi.op == BcOp::BinOp) {
           if (bi.imm > B_DIV) {
             canVecF64 = false;
             break;
           }
-          int sb = vsim.back();
           vsim.pop_back();
-          int sa = vsim.back();
-          if (bi.imm == B_ADD && sa >= 0 && isWr[(u32)sa] && sb < 0)
-            vsim.back() = -(sa + 100);
-          else if (bi.imm == B_ADD && sb >= 0 && isWr[(u32)sb] && sa < 0)
-            vsim.back() = -(sb + 100);
-          else if ((sa >= 0 && isWr[(u32)sa]) || (sb >= 0 && isWr[(u32)sb]))
-            canVecF64 = false;
-          else
-            vsim.back() = -1;
+          vsim.back() = -1;
         } else if (bi.op == BcOp::UnOp) {
           if (bi.imm != U_NEG && !isUnPos(bi.imm))
-            canVecF64 = false;
-          if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
             canVecF64 = false;
           vsim.back() = -1;
         } else if (bi.op == BcOp::Math) {
           if (bi.imm == M_FROUND || bi.imm == M_CLZ32 || bi.imm == M_IMUL)
             canVecF64 = false;
-          if (bi.imm >= M_MIN) {
-            if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-              canVecF64 = false;
+          if (bi.imm >= M_MIN)
             vsim.pop_back();
-          }
-          if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-            canVecF64 = false;
           vsim.back() = -1;
         } else if (bi.op == BcOp::CallVal) {
           JSProto* cp = asPtr<JSClosure>(jf->callICs[bi.imm].targets[0])->proto;
           if (!checkPureVecProto(cp))
             canVecF64 = false;
-          for (u32 k = 0; k < bi.aux; k++)
-            if (vsim[vsim.size() - bi.aux + k] >= 0 && isWr[(u32)vsim[vsim.size() - bi.aux + k]])
-              canVecF64 = false;
           vsim.resize(vsim.size() - bi.aux);
           vsim.back() = -1;
         } else if (bi.op == BcOp::GetElem) {
@@ -50512,18 +50478,11 @@ struct JitLower {
           taReadSet.insert((u32)vsim.back());
           vsim.back() = -1;
         } else if (bi.op == BcOp::SetElem) {
-          if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-            canVecF64 = false;
           vsim.pop_back();
           vsim.pop_back();
           taWriteSet.insert((u32)vsim.back());
           vsim.back() = -1;
         }
-      }
-      for (u32 w : written) {
-        if (wrReadCnt[w] != 1 || wrStoreCnt[w] != 1)
-          canVecF64 = false;
-        redLocs.insert(w);
       }
       for (u32 al : taWriteSet)
         if (taReadSet.count(al))
@@ -50569,8 +50528,6 @@ struct JitLower {
         return vmEmitVSplatF64(f, b, 0.0);
       };
 
-      std::vector<u32> redVec(redLocs.begin(), redLocs.end());
-
       Block *vPre = f->newBlock(nullptr), *vHdr = f->newBlock(nullptr),
             *vBody = f->newBlock(nullptr), *vExit = f->newBlock(nullptr);
       Block* vChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
@@ -50599,21 +50556,15 @@ struct JitLower {
       Inst* vStep = vmEmitVSplatF64(f, vPre, (double)vecLanes);
       std::unordered_map<u32, Inst*> vLiveIn;
       for (u32 loc : liveIn)
-        if (!redLocs.count(loc)) {
+        {
           Inst* lv = intSlots.count(loc) ? iToF(f, vPre, ldVal(f, vPre, intSlots[loc], TC_LOCAL_W))
                                          : ld(f, vPre, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F);
           vLiveIn[loc] = vmEmitVSplatF64(f, vPre, lv);
         }
       br(f, vPre, vHdr);
 
-      // Keep vector induction variable and reduction accumulators in SSA Phis (registers, no stack spills)
+      // Keep vector induction variable in an SSA Phi (registers, no stack spills)
       Inst* vIvPhi = f->emitEnd(vHdr, Op::Phi, IT_VF64);
-      std::unordered_map<u32, Inst*> vRedPhi, vRedCur;
-      for (u32 loc : redVec) {
-        Inst* rp = f->emitEnd(vHdr, Op::Phi, IT_VF64);
-        vRedPhi[loc] = rp;
-        vRedCur[loc] = rp;
-      }
       Inst* vIvI = ldVal(f, vHdr, ivSlot, TC_LOCAL_W);
       condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vIterLim), vBody, vExit, 999);
       Inst* vIvF = vIvPhi;
@@ -50622,7 +50573,6 @@ struct JitLower {
         int taLoc = -1;
         bool isIv = false;
         i32 ivOff = 0;
-        int redLoc = -1;
       };
       std::vector<VLoopItem> vstk;
       auto asV = [&](const VLoopItem& it) -> Inst* {
@@ -50630,14 +50580,12 @@ struct JitLower {
           return it.vec;
         if (it.isIv)
           return it.ivOff ? bin(f, vBody, Op::FAdd, IT_VF64, vIvF, vmEmitVSplatF64(f, vBody, (double)it.ivOff)) : vIvF;
-        if (it.redLoc >= 0)
-          return vRedCur[(u32)it.redLoc];
         return vZero;
       };
       for (u32 pc = lp.bodyPc; pc < lp.stepPc; pc++) {
         const BcInst& bi = code[pc];
         if (bi.op == BcOp::PushNum) {
-          vstk.push_back(VLoopItem{vmEmitVSplatF64(f, vBody, jf->nums[bi.imm]), -1, false, 0, -1});
+          vstk.push_back(VLoopItem{vmEmitVSplatF64(f, vBody, jf->nums[bi.imm]), -1, false, 0});
         } else if (bi.op == BcOp::Pop) {
           vstk.pop_back();
         } else if (bi.op == BcOp::Dup) {
@@ -50647,21 +50595,15 @@ struct JitLower {
         } else if (bi.op == BcOp::LoadLocal) {
           u32 eff = taAlias.count(bi.imm) ? taAlias[bi.imm] : bi.imm;
           if (eff == lp.ivLocal)
-            vstk.push_back(VLoopItem{nullptr, -1, true, 0, -1});
+            vstk.push_back(VLoopItem{nullptr, -1, true, 0});
           else if (taKind.count(eff))
-            vstk.push_back(VLoopItem{nullptr, (int)eff, false, 0, -1});
+            vstk.push_back(VLoopItem{nullptr, (int)eff, false, 0});
           else if (localCalleeGuards.count(eff))
             vstk.push_back(VLoopItem{});
-          else if (redLocs.count(eff))
-            vstk.push_back(VLoopItem{nullptr, -1, false, 0, (int)eff});
           else
-            vstk.push_back(VLoopItem{vLiveIn[eff], -1, false, 0, -1});
+            vstk.push_back(VLoopItem{vLiveIn[eff], -1, false, 0});
         } else if (bi.op == BcOp::StoreLocal) {
-          if (taAlias.count(bi.imm))
-            continue;
-          Inst* v = asV(vstk.back());
-          vRedCur[bi.imm] = v;
-          vstk.back() = VLoopItem{v, -1, false, 0, -1};
+          continue;  // of an alias, see above
         } else if (bi.op == BcOp::BinOp) {
           VLoopItem b = vstk.back();
           vstk.pop_back();
@@ -50671,21 +50613,21 @@ struct JitLower {
             double cv = 0.0;
             memcpy(&cv, &b.vec->args[0]->imm, 8);
             if (cv >= -1024 && cv <= 1024 && (double)(i32)cv == cv) {
-              vstk.back() = VLoopItem{nullptr, -1, true, a.ivOff + (bi.imm == B_ADD ? (i32)cv : -(i32)cv), -1};
+              vstk.back() = VLoopItem{nullptr, -1, true, a.ivOff + (bi.imm == B_ADD ? (i32)cv : -(i32)cv)};
               continue;
             }
           }
-          vstk.back() = VLoopItem{emitFpBinOp(f, vBody, bi.imm, IT_VF64, asV(a), asV(b)), -1, false, 0, -1};
+          vstk.back() = VLoopItem{emitFpBinOp(f, vBody, bi.imm, IT_VF64, asV(a), asV(b)), -1, false, 0};
         } else if (bi.op == BcOp::UnOp) {
           Inst* a = asV(vstk.back());
-          vstk.back() = VLoopItem{bi.imm == U_NEG ? un(f, vBody, Op::FNeg, IT_VF64, a) : a, -1, false, 0, -1};
+          vstk.back() = VLoopItem{bi.imm == U_NEG ? un(f, vBody, Op::FNeg, IT_VF64, a) : a, -1, false, 0};
         } else if (bi.op == BcOp::Math) {
           if (bi.imm <= M_CEIL)
-            vstk.back() = VLoopItem{emitMathOp(f, vBody, bi.imm, IT_VF64, asV(vstk.back())), -1, false, 0, -1};
+            vstk.back() = VLoopItem{emitMathOp(f, vBody, bi.imm, IT_VF64, asV(vstk.back())), -1, false, 0};
           else {
             Inst* b = asV(vstk.back());
             vstk.pop_back();
-            vstk.back() = VLoopItem{emitMathOp(f, vBody, bi.imm, IT_VF64, asV(vstk.back()), b), -1, false, 0, -1};
+            vstk.back() = VLoopItem{emitMathOp(f, vBody, bi.imm, IT_VF64, asV(vstk.back()), b), -1, false, 0};
           }
         } else if (bi.op == BcOp::CallVal) {
           u32 argc = bi.aux;
@@ -50695,7 +50637,7 @@ struct JitLower {
             ca.push_back(asV(vstk[vstk.size() - argc + k]));
           Inst* r = emitVecPureProto(vBody, cp, ca);
           vstk.resize(vstk.size() - argc);
-          vstk.back() = VLoopItem{r, -1, false, 0, -1};
+          vstk.back() = VLoopItem{r, -1, false, 0};
         } else if (bi.op == BcOp::GetElem || bi.op == BcOp::SetElem) {
           bool isSet = bi.op == BcOp::SetElem;
           VLoopItem valItem;
@@ -50711,9 +50653,9 @@ struct JitLower {
           if (isSet) {
             Inst* vv = asV(valItem);
             vmEmitVStore(f, vBody, addr, vv, vecLanes, TC_TA_DATA);
-            vstk.back() = VLoopItem{vv, -1, false, 0, -1};
+            vstk.back() = VLoopItem{vv, -1, false, 0};
           } else {
-            vstk.back() = VLoopItem{vmEmitVLoad(f, vBody, addr, vecLanes, TC_TA_DATA), -1, false, 0, -1};
+            vstk.back() = VLoopItem{vmEmitVLoad(f, vBody, addr, vecLanes, TC_TA_DATA), -1, false, 0};
           }
         }
       }
@@ -50722,15 +50664,6 @@ struct JitLower {
       br(f, vBody, vHdr);
       addArg(vIvPhi, vIvInit);
       addArg(vIvPhi, vIvNext);
-      for (u32 loc : redVec) {
-        addArg(vRedPhi[loc], vZero);
-        addArg(vRedPhi[loc], vRedCur[loc]);
-      }
-
-      for (u32 loc : redVec) {
-        Inst* rs = vmEmitVRedFAdd(f, vExit, T, vRedPhi[loc], vecLanes, TC_LOCAL_F);
-        st(f, vExit, numSlots[loc], bin(f, vExit, Op::FAdd, IT_F64, ld(f, vExit, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F), rs), 8, TC_LOCAL_F);
-      }
       Inst* vIvAfter = ldVal(f, vExit, ivSlot, TC_LOCAL_W);
       st(f, vExit, ivfSlot, iToF(f, vExit, vIvAfter), 8, TC_LOCAL_F);
       if (emitDeadline) {
@@ -50989,7 +50922,7 @@ struct JitLower {
   }
 
   // Hoisted-bounds unboxed `for (const x of arr/typedArray)` loop JIT!
-  // Eliminates iterator/len checks & per-element boxing; auto-vectorizes Float64Array FAdd reductions!
+  // Eliminates iterator/len checks & per-element boxing;
   [[gnu::cold]] bool tryEmitForOfFastLoop(const JSProto* jf, IRFunc* f, const ForLoopHint& lp, Block* pre, Block* genHdr, Block* endBlk,
                                           const std::vector<Inst*>& localPtrs, const std::vector<bool>& numLoc,
                                           const std::vector<u8>& intLoc, const std::vector<u8>& taLoc,
@@ -51125,162 +51058,7 @@ struct JitLower {
     Block *fHdr = f->newBlock(nullptr), *fBody = f->newBlock(nullptr), *fExit = f->newBlock(nullptr);
     Block* bailB = (obsKind == EK_ARR) ? f->newBlock(nullptr) : nullptr;
 
-    // Auto-vectorize pure Float64Array for..of FAdd reductions!
-    u32 vecLanes = vmSimdF64Lanes(T, VC_FLOAT);
-    bool canVecF64 = (obsKind == TA_F64) && vecLanes >= 2;
-    std::unordered_set<u32> redLocs;
-    for (u32 w : written)
-      if (intSlots.count(w))
-        canVecF64 = false;
-    if (canVecF64) {
-      std::unordered_map<u32, u32> wrReadCnt, wrStoreCnt;
-      std::vector<int> vsim;
-      for (u32 pc = lp.bodyPc; pc < lp.stepPc && canVecF64; pc++) {
-        const BcInst& bi = code[pc];
-        if (bi.op == BcOp::PushNum)
-          vsim.push_back(-1);
-        else if (bi.op == BcOp::Pop)
-          vsim.pop_back();
-        else if (bi.op == BcOp::Dup)
-          vsim.push_back(vsim.back());
-        else if (bi.op == BcOp::LoadLocal) {
-          if (isWr[bi.imm])
-            wrReadCnt[bi.imm]++;
-          vsim.push_back((int)bi.imm);
-        } else if (bi.op == BcOp::StoreLocal) {
-          wrStoreCnt[bi.imm]++;
-          if (vsim.back() != -(int)(bi.imm + 100))
-            canVecF64 = false;
-          vsim.back() = -1;
-        } else if (bi.op == BcOp::BinOp) {
-          if (bi.imm > B_DIV) {
-            canVecF64 = false;
-            break;
-          }
-          int sb = vsim.back();
-          vsim.pop_back();
-          int sa = vsim.back();
-          if (bi.imm == B_ADD && sa >= 0 && isWr[(u32)sa] && sb < 0)
-            vsim.back() = -(sa + 100);
-          else if (bi.imm == B_ADD && sb >= 0 && isWr[(u32)sb] && sa < 0)
-            vsim.back() = -(sb + 100);
-          else if ((sa >= 0 && isWr[(u32)sa]) || (sb >= 0 && isWr[(u32)sb]))
-            canVecF64 = false;
-          else
-            vsim.back() = -1;
-        } else if (bi.op == BcOp::UnOp) {
-          if (bi.imm != U_NEG && !isUnPos(bi.imm))
-            canVecF64 = false;
-          if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-            canVecF64 = false;
-          vsim.back() = -1;
-        } else if (bi.op == BcOp::Math) {
-          if (bi.imm == M_FROUND || bi.imm == M_CLZ32 || bi.imm == M_IMUL)
-            canVecF64 = false;
-          if (bi.imm >= M_MIN) {
-            if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-              canVecF64 = false;
-            vsim.pop_back();
-          }
-          if (vsim.back() >= 0 && isWr[(u32)vsim.back()])
-            canVecF64 = false;
-          vsim.back() = -1;
-        }
-      }
-      for (u32 w : written) {
-        if (wrReadCnt[w] != 1 || wrStoreCnt[w] != 1)
-          canVecF64 = false;
-        redLocs.insert(w);
-      }
-    }
-
-    if (canVecF64) {
-      std::vector<u32> redVec(redLocs.begin(), redLocs.end());
-      Block *vPre = f->newBlock(nullptr), *vHdr = f->newBlock(nullptr),
-            *vBody = f->newBlock(nullptr), *vExit = f->newBlock(nullptr);
-      Block* vChunkHdr = emitDeadline ? f->newBlock(nullptr) : nullptr;
-      Inst* vecLim = bin(f, cur, Op::Sub, kValTy, bnI, kVal(f, cur, vecLanes));
-      condBr(f, cur, bin(f, cur, Op::LeS, IT_W, ivI, vecLim), emitDeadline ? vChunkHdr : vPre, fHdr, 999);
-      Inst* vIterLim = vecLim;
-      if (emitDeadline) {
-        Inst* ivNow = ldVal(f, vChunkHdr, ivSlot, TC_LOCAL_W);
-        Inst* cRaw = binC(f, vChunkHdr, Op::Add, ivNow, 65536);
-        vIterLim = sel(f, vChunkHdr, bin(f, vChunkHdr, Op::LtS, IT_W, cRaw, vecLim), cRaw, vecLim, kValTy);
-        br(f, vChunkHdr, vPre);
-      }
-      Inst* vZero = vmEmitVSplatF64(f, vPre, 0.0);
-      std::unordered_map<u32, Inst*> vLiveIn;
-      for (u32 loc : liveIn)
-        if (!redLocs.count(loc)) {
-          Inst* lv = intSlots.count(loc) ? iToF(f, vPre, ldVal(f, vPre, intSlots[loc], TC_LOCAL_W))
-                                         : ld(f, vPre, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F);
-          vLiveIn[loc] = vmEmitVSplatF64(f, vPre, lv);
-        }
-      br(f, vPre, vHdr);
-      std::unordered_map<u32, Inst*> vRedPhi, vRedCur;
-      for (u32 loc : redVec) {
-        Inst* rp = f->emitEnd(vHdr, Op::Phi, IT_VF64);
-        vRedPhi[loc] = rp;
-        vRedCur[loc] = rp;
-      }
-      Inst* vIvI = ldVal(f, vHdr, ivSlot, TC_LOCAL_W);
-      condBr(f, vHdr, bin(f, vHdr, Op::LeS, IT_W, vIvI, vIterLim), vBody, vExit, 999);
-      Inst* vElem = vmEmitVLoad(f, vBody, elemPtr(f, vBody, dp, vIvI, 3), vecLanes, TC_TA_DATA);
-      std::vector<Inst*> vstk;
-      for (u32 pc = lp.bodyPc; pc < lp.stepPc; pc++) {
-        const BcInst& bi = code[pc];
-        if (bi.op == BcOp::PushNum)
-          vstk.push_back(vmEmitVSplatF64(f, vBody, jf->nums[bi.imm]));
-        else if (bi.op == BcOp::Pop)
-          vstk.pop_back();
-        else if (bi.op == BcOp::Dup)
-          vstk.push_back(vstk.back());
-        else if (bi.op == BcOp::LoadLocal) {
-          if (bi.imm == lp.elemLocal)
-            vstk.push_back(vElem);
-          else if (redLocs.count(bi.imm))
-            vstk.push_back(vRedCur[bi.imm]);
-          else
-            vstk.push_back(vLiveIn[bi.imm]);
-        } else if (bi.op == BcOp::StoreLocal) {
-          vRedCur[bi.imm] = vstk.back();
-        } else if (bi.op == BcOp::BinOp) {
-          Inst* y = vstk.back();
-          vstk.pop_back();
-          vstk.back() = emitFpBinOp(f, vBody, bi.imm, IT_VF64, vstk.back(), y);
-        } else if (bi.op == BcOp::UnOp) {
-          if (bi.imm == U_NEG)
-            vstk.back() = un(f, vBody, Op::FNeg, IT_VF64, vstk.back());
-        } else if (bi.op == BcOp::Math) {
-          if (bi.imm <= M_CEIL)
-            vstk.back() = emitMathOp(f, vBody, bi.imm, IT_VF64, vstk.back());
-          else {
-            Inst* y = vstk.back();
-            vstk.pop_back();
-            vstk.back() = emitMathOp(f, vBody, bi.imm, IT_VF64, vstk.back(), y);
-          }
-        }
-      }
-      stVal(f, vBody, ivSlot, bin(f, vBody, Op::Add, kValTy, vIvI, kVal(f, vBody, vecLanes)), TC_LOCAL_W);
-      br(f, vBody, vHdr);
-      for (u32 loc : redVec) {
-        addArg(vRedPhi[loc], vZero);
-        addArg(vRedPhi[loc], vRedCur[loc]);
-        Inst* rs = vmEmitVRedFAdd(f, vExit, T, vRedPhi[loc], vecLanes, TC_LOCAL_F);
-        st(f, vExit, numSlots[loc], bin(f, vExit, Op::FAdd, IT_F64, ld(f, vExit, numSlots[loc], IT_F64, 8, false, TC_LOCAL_F), rs), 8, TC_LOCAL_F);
-      }
-      if (emitDeadline) {
-        Inst* vIvAfter = ldVal(f, vExit, ivSlot, TC_LOCAL_W);
-        Block* vChk = f->newBlock(nullptr);
-        condBr(f, vExit, bin(f, vExit, Op::LeS, IT_W, vIvAfter, vecLim), vChk, fHdr, 1);
-        callH(f, vChk, getH(H_CHECK_DEADLINE), {kW(f, vChk, (i64)(uintptr_t)&rt)});
-        br(f, vChk, vChunkHdr);
-      } else {
-        br(f, vExit, fHdr);
-      }
-    } else {
-      br(f, cur, fHdr);
-    }
+    br(f, cur, fHdr);
 
     Block* forOfInHdr = fHdr;
     Block* forOfInExit = fExit;
@@ -73977,7 +73755,7 @@ struct JitLower {
     JitLower::expandToInt32(g);
   opt.strictAlias = 1;
   opt.contract = false;
-  opt.assoc = 1;
+  opt.assoc = 0;
   opt.verifyIr = verifyIr;
   opt.dumpIr = dumpIr;
   if (!asyncOnly && execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)
@@ -77662,6 +77440,28 @@ var bad = "";
   if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += i + ": " + v + " instead of " + W[i] + "; "; });
 }
 )JS";
+static const char* const kFloatOrderScript = R"JS(
+// The order of additions and multiplications of doubles is the one of the program
+var bad = "";
+{
+  const W = ["index1 10000000000000000","index3 10000000000000000","index4 12500000000000000","index7 13928571428571428","index8 13928571428571428","index9 13928571428571428","index17 16322802197802206","index31 18383386944125516","index40 19197774861454636","index64 20718530031449308","index1 10000000000000000","index3 10000000000000000","index4 12500000000000000","index7 13928571428571428","index8 13928571428571428","index9 13928571428571428","index17 16322802197802206","index31 18383386944125516","index40 19197774861454636","index64 20718530031449308","index1 10000000272564224","index3 10000000272564224","index4 12500000340705280","index7 13928571827388416","index8 13928571827388416","index9 13928571827388416","index17 16322802621612040","index31 18383387370717216","index40 19197775279292470","index64 20718530437578880","length1 20718530031449308","length3 20718530031449308","length4 20718530031449308","length7 20718530031449308","length8 20718530031449308","length9 20718530031449308","length17 20718530031449308","length31 20718530031449308","length40 20718530031449308","length64 20718530031449308","length1 20718530031449308","length3 20718530031449308","length4 20718530031449308","length7 20718530031449308","length8 20718530031449308","length9 20718530031449308","length17 20718530031449308","length31 20718530031449308","length40 20718530031449308","length64 20718530031449308","length1 20718530437578880","length3 20718530437578880","length4 20718530437578880","length7 20718530437578880","length8 20718530437578880","length9 20718530437578880","length17 20718530437578880","length31 20718530437578880","length40 20718530437578880","length64 20718530437578880","of1 20718530031449308","of3 20718530031449308","of4 20718530031449308","of7 20718530031449308","of8 20718530031449308","of9 20718530031449308","of17 20718530031449308","of31 20718530031449308","of40 20718530031449308","of64 20718530031449308","of1 20718530031449308","of3 20718530031449308","of4 20718530031449308","of7 20718530031449308","of8 20718530031449308","of9 20718530031449308","of17 20718530031449308","of31 20718530031449308","of40 20718530031449308","of64 20718530031449308","of1 20718530437578880","of3 20718530437578880","of4 20718530437578880","of7 20718530437578880","of8 20718530437578880","of9 20718530437578880","of17 20718530437578880","of31 20718530437578880","of40 20718530437578880","of64 20718530437578880","ofSquare1 1.1166448444037566e+32","ofSquare3 1.1166448444037566e+32","ofSquare4 1.1166448444037566e+32","ofSquare7 1.1166448444037566e+32","ofSquare8 1.1166448444037566e+32","ofSquare9 1.1166448444037566e+32","ofSquare17 1.1166448444037566e+32","ofSquare31 1.1166448444037566e+32","ofSquare40 1.1166448444037566e+32","ofSquare64 1.1166448444037566e+32","ofSquare1 1.1166448444037566e+32","ofSquare3 1.1166448444037566e+32","ofSquare4 1.1166448444037566e+32","ofSquare7 1.1166448444037566e+32","ofSquare8 1.1166448444037566e+32","ofSquare9 1.1166448444037566e+32","ofSquare17 1.1166448444037566e+32","ofSquare31 1.1166448444037566e+32","ofSquare40 1.1166448444037566e+32","ofSquare64 1.1166448444037566e+32","ofSquare1 1.1166449041966276e+32","ofSquare3 1.1166449041966276e+32","ofSquare4 1.1166449041966276e+32","ofSquare7 1.1166449041966276e+32","ofSquare8 1.1166449041966276e+32","ofSquare9 1.1166449041966276e+32","ofSquare17 1.1166449041966276e+32","ofSquare31 1.1166449041966276e+32","ofSquare40 1.1166449041966276e+32","ofSquare64 1.1166449041966276e+32","dot1 1e+32","dot3 1e+32","dot4 1.0625e+32","dot7 1.0829081632653061e+32","dot8 1.0829081632653061e+32","dot9 1.0829081632653061e+32","dot17 1.1027315730286198e+32","dot31 1.1114838647640006e+32","dot40 1.1137043768570345e+32","dot64 1.1166448444037566e+32","dot1 1e+32","dot3 1e+32","dot4 1.0625e+32","dot7 1.0829081632653061e+32","dot8 1.0829081632653061e+32","dot9 1.0829081632653061e+32","dot17 1.1027315730286198e+32","dot31 1.1114838647640006e+32","dot40 1.1137043768570345e+32","dot64 1.1166448444037566e+32","dot1 1.0000000545128455e+32","dot3 1.0000000545128455e+32","dot4 1.0625000579198984e+32","dot7 1.082908222845539e+32","dot8 1.082908222845539e+32","dot9 1.082908222845539e+32","dot17 1.1027316328841767e+32","dot31 1.1114839246567482e+32","dot40 1.1137044367047817e+32","dot64 1.1166449041966276e+32","sub1 -10000000000000000","sub3 -10000000000000000","sub4 -12500000000000000","sub7 -13928571428571428","sub8 -13928571428571428","sub9 -13928571428571428","sub17 -16322802197802206","sub31 -18383386944125516","sub40 -19197774861454636","sub64 -20718530031449308","sub1 -10000000000000000","sub3 -10000000000000000","sub4 -12500000000000000","sub7 -13928571428571428","sub8 -13928571428571428","sub9 -13928571428571428","sub17 -16322802197802206","sub31 -18383386944125516","sub40 -19197774861454636","sub64 -20718530031449308","sub1 -10000000272564224","sub3 -10000000272564224","sub4 -12500000340705280","sub7 -13928571827388416","sub8 -13928571827388416","sub9 -13928571827388416","sub17 -16322802621612040","sub31 -18383387370717216","sub40 -19197775279292470","sub64 -20718530437578880","two1 10000000000000000,3000000000000001","two3 10000000000000000,3000000000000001","two4 12500000000000000,3750000000000001","two7 13928571428571428,4178571428571429.5","two8 13928571428571428,4178571428571429.5","two9 13928571428571428,4178571428571429.5","two17 16322802197802206,4896840659340661","two31 18383386944125516,5515016083237655","two40 19197774861454636,5759332458436389","two64 20718530031449308,6215559009434793","two1 10000000000000000,3000000000000001","two3 10000000000000000,3000000000000001","two4 12500000000000000,3750000000000001","two7 13928571428571428,4178571428571429.5","two8 13928571428571428,4178571428571429.5","two9 13928571428571428,4178571428571429.5","two17 16322802197802206,4896840659340661","two31 18383386944125516,5515016083237655","two40 19197774861454636,5759332458436389","two64 20718530031449308,6215559009434793","two1 10000000272564224,3000000081769268","two3 10000000272564224,3000000081769268","two4 12500000340705280,3750000102211585","two7 13928571827388416,4178571548216526","two8 13928571827388416,4178571548216526","two9 13928571827388416,4178571548216526","two17 16322802621612040,4896840786483611","two31 18383387370717216,5515016211215165","two40 19197775279292470,5759332583787740","two64 20718530437578880,6215559131273665","down1 10000000000000000","down3 10000000000000000","down4 12500000000000000","down7 13928571428571430","down8 13928571428571430","down9 13928571428571432","down17 16322802197802206","down31 18383386944125510","down40 19197774861454628","down64 20718530031449310","down1 10000000000000000","down3 10000000000000000","down4 12500000000000000","down7 13928571428571430","down8 13928571428571430","down9 13928571428571432","down17 16322802197802206","down31 18383386944125510","down40 19197774861454628","down64 20718530031449310","down1 10000000272564224","down3 10000000272564224","down4 12500000340705280","down7 13928571827388416","down8 13928571827388418","down9 13928571827388418","down17 16322802621612040","down31 18383387370717216","down40 19197775279292464","down64 20718530437578880","prod1 1.4300000000000002","prod3 10.8537","prod4 46.67091","prod7 11375.894299769998","prod8 94419.92268809098","prod9 878105.2809992462","prod17 1031526015326780.5","prod31 2.8412616001551843e+34","prod40 3.0390554937129316e+48","prod64 5.43201606907693e+89","prod1 1.4300000000000002","prod3 10.8537","prod4 46.67091","prod7 11375.894299769998","prod8 94419.92268809098","prod9 878105.2809992462","prod17 1031526015326780.5","prod31 2.8412616001551843e+34","prod40 3.0390554937129316e+48","prod64 5.43201606907693e+89","prod1 1.4300000000000002","prod3 10.8537","prod4 46.67091","prod7 11375.894299769998","prod8 94419.92268809098","prod9 878105.2809992462","prod17 1031526015326780.5","prod31 2.8412616001551843e+34","prod40 3.0390554937129316e+48","prod64 5.43201606907693e+89","poly1 4.999999999999999e+31","poly3 4.999999999999999e+31","poly4 5.312499999999999e+31","poly7 5.41454081632653e+31","poly8 5.41454081632653e+31","poly9 5.41454081632653e+31","poly17 5.513657865143097e+31","poly31 5.557419323820001e+31","poly40 5.5685218842851705e+31","poly64 5.583224222018781e+31","poly1 4.999999999999999e+31","poly3 4.999999999999999e+31","poly4 5.312499999999999e+31","poly7 5.41454081632653e+31","poly8 5.41454081632653e+31","poly9 5.41454081632653e+31","poly17 5.513657865143097e+31","poly31 5.557419323820001e+31","poly40 5.5685218842851705e+31","poly64 5.583224222018781e+31","poly1 5.000000272564227e+31","poly3 5.000000272564227e+31","poly4 5.312500289599491e+31","poly7 5.414541114227694e+31","poly8 5.414541114227694e+31","poly9 5.414541114227694e+31","poly17 5.513658164420883e+31","poly31 5.55741962328374e+31","poly40 5.568522183523908e+31","poly64 5.583224520983137e+31","step1 10428593740152854","step3 10428593740152898","step4 10428593740152920","step7 10428593740152986","step8 10428593740153008","step9 10428593740153030","step17 10428593740153206","step31 10428593740153514","step40 10428593740153712","step64 10428593740154240","step1 10428593740152854","step3 10428593740152898","step4 10428593740152920","step7 10428593740152986","step8 10428593740153008","step9 10428593740153030","step17 10428593740153206","step31 10428593740153514","step40 10428593740153712","step64 10428593740154240","step1 10428593740152854","step3 10428593740152898","step4 10428593740152920","step7 10428593740152986","step8 10428593740153008","step9 10428593740153030","step17 10428593740153206","step31 10428593740153514","step40 10428593740153712","step64 10428593740154240","small1 10428593740152832","small3 10428593740152832","small4 10428593740152832","small7 10428593740152832","small8 10428593740152832","small9 10428593740152832","small17 10428593740152832","small31 10428593740152832","small40 10428593740152832","small64 10428593740152832","small1 10428593740152832","small3 10428593740152832","small4 10428593740152832","small7 10428593740152832","small8 10428593740152832","small9 10428593740152832","small17 10428593740152832","small31 10428593740152832","small40 10428593740152832","small64 10428593740152832","small1 10428593740152832","small3 10428593740152832","small4 10428593740152832","small7 10428593740152832","small8 10428593740152832","small9 10428593740152832","small17 10428593740152832","small31 10428593740152832","small40 10428593740152832","small64 10428593740152832","pair1 10428593740152832","pair3 10428593740152832","pair4 10428593740152832","pair7 10428593740152832","pair8 10428593740152832","pair9 10428593740152832","pair17 10428593740152832","pair31 10428593740152832","pair40 10428593740152832","pair64 10428593740152832","pair1 10428593740152832","pair3 10428593740152832","pair4 10428593740152832","pair7 10428593740152832","pair8 10428593740152832","pair9 10428593740152832","pair17 10428593740152832","pair31 10428593740152832","pair40 10428593740152832","pair64 10428593740152832","pair1 10428593740152832","pair3 10428593740152832","pair4 10428593740152832","pair7 10428593740152832","pair8 10428593740152832","pair9 10428593740152832","pair17 10428593740152832","pair31 10428593740152832","pair40 10428593740152832","pair64 10428593740152832","late1 10428593740152832","late3 10428593740152876","late4 10428593740152898","late7 10428593740152964","late8 10428593740152986","late9 10428593740153008","late17 10428593740153184","late31 10428593740153492","late40 10428593740153690","late64 10428593740154218","late1 10428593740152832","late3 10428593740152876","late4 10428593740152898","late7 10428593740152964","late8 10428593740152986","late9 10428593740153008","late17 10428593740153184","late31 10428593740153492","late40 10428593740153690","late64 10428593740154218","late1 10428593740152832","late3 10428593740152876","late4 10428593740152898","late7 10428593740152964","late8 10428593740152986","late9 10428593740153008","late17 10428593740153184","late31 10428593740153492","late40 10428593740153690","late64 10428593740154218","iv1 10000000000000000","iv3 10000000000000002","iv4 10000000000000004","iv7 10000000000000014","iv8 10000000000000018","iv9 10000000000000024","iv17 10000000000000094","iv31 10000000000000324","iv40 10000000000000546","iv64 10000000000001412","iv1 10000000000000000","iv3 10000000000000002","iv4 10000000000000004","iv7 10000000000000014","iv8 10000000000000018","iv9 10000000000000024","iv17 10000000000000094","iv31 10000000000000324","iv40 10000000000000546","iv64 10000000000001412","iv1 10000000000000000","iv3 10000000000000002","iv4 10000000000000004","iv7 10000000000000014","iv8 10000000000000018","iv9 10000000000000024","iv17 10000000000000094","iv31 10000000000000324","iv40 10000000000000546","iv64 10000000000001412","chain1 0","chain3 0","chain4 12500000000000000","chain7 12500000000000000","chain8 13928571428571430","chain9 13928571428571430","chain17 16322802197802204","chain31 18060806298964220","chain40 19197774861454628","chain64 20718530031449308","chain1 0","chain3 0","chain4 12500000000000000","chain7 12500000000000000","chain8 13928571428571430","chain9 13928571428571430","chain17 16322802197802204","chain31 18060806298964220","chain40 19197774861454628","chain64 20718530031449308","chain1 0","chain3 0","chain4 12500000340705280","chain7 12500000340705280","chain8 13928571827388418","chain9 13928571827388418","chain17 16322802621612038","chain31 18060806738411544","chain40 19197775279292468","chain64 20718530437578880","max1 -Infinity","max3 -Infinity","max4 -Infinity","max7 -Infinity","max8 -Infinity","max9 -Infinity","max17 -Infinity","max31 -Infinity","max40 -Infinity","max64 -Infinity","max1 -Infinity","max3 -Infinity","max4 -Infinity","max7 -Infinity","max8 -Infinity","max9 -Infinity","max17 -Infinity","max31 -Infinity","max40 -Infinity","max64 -Infinity","max1 -Infinity","max3 -Infinity","max4 -Infinity","max7 -Infinity","max8 -Infinity","max9 -Infinity","max17 -Infinity","max31 -Infinity","max40 -Infinity","max64 -Infinity","store1 1000000000000000.5","store3 1000000000000000.5,0.51,0.52","store4 1000000000000000.5,0.51,0.52,250000000000000.5","store7 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34","store8 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001","store9 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001","store17 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66","store31 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53","store40 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53,0.81,0.8200000000000001,29411764705882.85,0.8400000000000001,0.8500000000000001,27027027027027.53,0.8700000000000001,0.8800000000000001,25000000000000.5","store64 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53,0.81,0.8200000000000001,29411764705882.85,0.8400000000000001,0.8500000000000001,27027027027027.53,0.8700000000000001,0.8800000000000001,25000000000000.5,0.9000000000000001,0.9100000000000001,23255813953488.875,0.9299999999999999,0.9400000000000002,21739130434783.11,0.9600000000000002,0.97,20408163265306.62,0.99,1,19230769230769.73,1.02,1.0300000000000002,18181818181818.684,1.05,1.06,17241379310345.328,1.08,1.09,16393442622951.32,1.11,1.12,15625000000000.5","store1 1000000000000000.5","store3 1000000000000000.5,0.51,0.52","store4 1000000000000000.5,0.51,0.52,250000000000000.5","store7 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34","store8 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001","store9 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001","store17 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66","store31 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53","store40 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53,0.81,0.8200000000000001,29411764705882.85,0.8400000000000001,0.8500000000000001,27027027027027.53,0.8700000000000001,0.8800000000000001,25000000000000.5","store64 1000000000000000.5,0.51,0.52,250000000000000.5,0.54,0.55,142857142857143.34,0.5700000000000001,0.5800000000000001,100000000000000.5,0.6000000000000001,0.6100000000000001,76923076923077.42,0.63,0.64,62500000000000.5,0.66,0.67,52631578947368.92,0.69,0.7,45454545454545.96,0.72,0.73,40000000000000.5,0.75,0.76,35714285714286.21,0.78,0.79,32258064516129.53,0.81,0.8200000000000001,29411764705882.85,0.8400000000000001,0.8500000000000001,27027027027027.53,0.8700000000000001,0.8800000000000001,25000000000000.5,0.9000000000000001,0.9100000000000001,23255813953488.875,0.9299999999999999,0.9400000000000002,21739130434783.11,0.9600000000000002,0.97,20408163265306.62,0.99,1,19230769230769.73,1.02,1.0300000000000002,18181818181818.684,1.05,1.06,17241379310345.328,1.08,1.09,16393442622951.32,1.11,1.12,15625000000000.5","store1 1000000027256423","store3 1000000027256423,0.5100000001490116,0.5200000002980232","store4 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12","store7 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1","store8 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072","store9 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072,0.5800000011920929","store17 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072,0.5800000011920929,99999998699110.9,0.6000000000000001,0.6100000023841858,76923079019725.3,0.6299999952316284,0.6399999976158142,62500001703526.91,0.6600000023841859","store31 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072,0.5800000011920929,99999998699110.9,0.6000000000000001,0.6100000023841858,76923079019725.3,0.6299999952316284,0.6399999976158142,62500001703526.91,0.6600000023841859,0.6700000047683716,52631579498906.1,0.6899999976158142,0.7,45454544863232.5,0.7200000047683717,0.7299999952316285,40000000150733.305,0.75,0.7599999904632568,35714287167078.9,0.7799999952316284,0.7900000095367432,32258063230566.902","store40 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072,0.5800000011920929,99999998699110.9,0.6000000000000001,0.6100000023841858,76923079019725.3,0.6299999952316284,0.6399999976158142,62500001703526.91,0.6600000023841859,0.6700000047683716,52631579498906.1,0.6899999976158142,0.7,45454544863232.5,0.7200000047683717,0.7299999952316285,40000000150733.305,0.75,0.7599999904632568,35714287167078.9,0.7799999952316284,0.7900000095367432,32258063230566.902,0.8099999904632569,0.8200000047683715,29411764915405.3,0.8400000095367433,0.8500000000000001,27027026267341.3,0.8700000047683716,0.8799999952316284,24999999674778.1","store64 1000000027256423,0.5100000001490116,0.5200000002980232,250000006814106.12,0.5400000005960465,0.55,142857148668314.1,0.5699999988079072,0.5800000011920929,99999998699110.9,0.6000000000000001,0.6100000023841858,76923079019725.3,0.6299999952316284,0.6399999976158142,62500001703526.91,0.6600000023841859,0.6700000047683716,52631579498906.1,0.6899999976158142,0.7,45454544863232.5,0.7200000047683717,0.7299999952316285,40000000150733.305,0.75,0.7599999904632568,35714287167078.9,0.7799999952316284,0.7900000095367432,32258063230566.902,0.8099999904632569,0.8200000047683715,29411764915405.3,0.8400000095367433,0.8500000000000001,27027026267341.3,0.8700000047683716,0.8799999952316284,24999999674778.1,0.9000000000000001,0.909999990463257,23255813455872.5,0.9300000190734863,0.9400000095367431,21739129641370.1,0.9599999904632568,0.9699999809265136,20408162897101.3,0.9900000095367432,1,19230769754931.7,1.0199999809265137,1.0300000190734864,18181817945293.3,1.05,1.0599999904632569,17241379491021.3,1.0800000190734864,1.0900000095367433,16393442217165.3,1.109999990463257,1.1199999809265138,15625000425882.102","reduce1 20718530031449308","reduce3 20718530031449308","reduce4 20718530031449308","reduce7 20718530031449308","reduce8 20718530031449308","reduce9 20718530031449308","reduce17 20718530031449308","reduce31 20718530031449308","reduce40 20718530031449308","reduce64 20718530031449308","reduce1 20718530031449308","reduce3 20718530031449308","reduce4 20718530031449308","reduce7 20718530031449308","reduce8 20718530031449308","reduce9 20718530031449308","reduce17 20718530031449308","reduce31 20718530031449308","reduce40 20718530031449308","reduce64 20718530031449308","reduce1 20718530437578880","reduce3 20718530437578880","reduce4 20718530437578880","reduce7 20718530437578880","reduce8 20718530437578880","reduce9 20718530437578880","reduce17 20718530437578880","reduce31 20718530437578880","reduce40 20718530437578880","reduce64 20718530437578880"], o = [], A = Array.from({ length: 64 }, (_, i) => i % 3 ? 0.1 * i : 1e16 / (i + 1)), T = new Float64Array(A), F = new Float32Array(A), V = 10428593740152832;
+  const f = {
+    index: (T, n) => { let y = 0; for (let i = 0; i < n; i++) y += T[i]; return y; }, length: T => { let y = 0; for (let i = 0; i < T.length; i++) y += T[i]; return y; },
+    of: T => { let y = 0; for (const x of T) y += x; return y; }, ofSquare: T => { let y = 1; for (const x of T) y += x * x; return y; }, dot: (T, n) => { let y = 0; for (let i = 0; i < n; i++) y += T[i] * T[i]; return y; },
+    sub: (T, n) => { let y = 0; for (let i = 0; i < n; i++) y -= T[i]; return y; }, two: (T, n) => { let y = 0, z = 1; for (let i = 0; i < n; i++) { y += T[i]; z += T[i] * 0.3; } return y + "," + z; },
+    down: (T, n) => { let y = 0; for (let i = n - 1; i >= 0; i--) y += T[i]; return y; }, prod: (T, n) => { let y = 1.1; for (let i = 0; i < n; i++) y *= 1.3 + i; return y; }, poly: (T, n) => { let y = 0; for (let i = 0; i < n; i++) { const x = T[i]; y += x * x * 0.5 - x; } return y; },
+    step: (T, n) => { let y = V; for (let i = 0; i < n; i++) y += 21.125; return y; }, small: (T, n) => { let y = V; for (let i = 0; i < n; i++) y += 0.7; return y; }, pair: (T, n) => { let y = V; for (let i = 0; i < n; i++) { y += 0.1; y += 0.2; } return y; },
+    late: (T, n) => { let y = 0, z = V; for (let i = 0; i < n; i++) { y += z; z = 21.125; } return y; }, iv: (T, n) => { let y = 1e16; for (let i = 0; i < n; i++) y += i * 0.7; return y; }, chain: (T, n) => { let y = 0; for (let i = 0; i + 4 <= n; i += 4) y += T[i] + T[i + 1] + T[i + 2] + T[i + 3]; return y; },
+    max: (T, n) => { let y = -0; for (let i = 0; i < n; i++) y = Math.max(y, -T[i]); return 1 / y; }, store: (T, n) => { const u = new Float64Array(n); for (let i = 0; i < n; i++) u[i] = T[i] * 0.1 + 0.2 + 0.3; return u.join(); }, reduce: T => T.reduce((a, b) => a + b, 0)
+  };
+  for (const k in f)
+    for (const a of [T, A, F]) {
+      for (let i = 0; i < 400; i++) f[k](a, 5 + i % 60);
+      for (const n of [1, 3, 4, 7, 8, 9, 17, 31, 40, 64]) o.push(k + n + " " + f[k](a, n));
+    }
+  if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += v + " instead of " + W[i] + "; "; });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79760,6 +79560,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
       ok = false;
     if (!runScriptRegressions("string", {kObjectStringScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
       ok = false;
