@@ -1160,10 +1160,14 @@ struct Sel : ISel {
           break;
         }
       u32 bits = l->size * 8;
-      if (!isC(x))
-        return !l->sign && x->zeroAbove && x->zeroAbove <= bits &&
+      if (!isC(x)) {
+        if (l->sign)
+          return ((x->signBits && x->signBits <= bits) || (x->zeroAbove && x->zeroAbove < bits)) &&
+                 (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtS || u->op == ::Op::LeS);
+        return x->zeroAbove && x->zeroAbove <= bits &&
                (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) &&
                !(b == l && u->op == ::Op::LtU && realUsers(u) == 1 && realUser(u)->op == ::Op::Select);
+      }
       if (l->sign)
         return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtS || u->op == ::Op::LeS) &&
                x->imm >= -(1ll << (bits - 1)) && x->imm < (1ll << (bits - 1));

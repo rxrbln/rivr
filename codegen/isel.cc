@@ -8,8 +8,8 @@
 namespace {
 struct ISelScratch {
   Vec<u32> vr, tables, at, bitIdx, insAt, predAt, gMark, gCost, gReg;
-  Vec<u8> folded, addrUse, inLoop, slotEsc;
-  Vec<Inst*> products, updStep;
+  Vec<u8> folded, addrUse, blkVisited, inLoop, slotEsc;
+  Vec<Inst*> products, updStep, constAnchor;
   Vec<ISel::Bit> bits;
   Vec<ISel::Insert> ins;
   Vec<ISel::InsSrc> insSrc;
@@ -42,10 +42,12 @@ ISel::ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) {
   takeScratch(gCost, iselScratch.gCost);
   takeScratch(gReg, iselScratch.gReg);
   takeScratch(addrUse, iselScratch.addrUse);
+  takeScratch(blkVisited, iselScratch.blkVisited);
   takeScratch(inLoop, iselScratch.inLoop);
   takeScratch(slotEsc, iselScratch.slotEsc);
   takeScratch(products, iselScratch.products);
   takeScratch(updStep, iselScratch.updStep);
+  takeScratch(constAnchor, iselScratch.constAnchor);
   takeScratch(bits, iselScratch.bits);
   takeScratch(ins, iselScratch.ins);
   takeScratch(insSrc, iselScratch.insSrc);
@@ -63,10 +65,12 @@ ISel::~ISel() {
   returnScratch(iselScratch.gCost, gCost);
   returnScratch(iselScratch.gReg, gReg);
   returnScratch(iselScratch.addrUse, addrUse);
+  returnScratch(iselScratch.blkVisited, blkVisited);
   returnScratch(iselScratch.inLoop, inLoop);
   returnScratch(iselScratch.slotEsc, slotEsc);
   returnScratch(iselScratch.products, products);
   returnScratch(iselScratch.updStep, updStep);
+  returnScratch(iselScratch.constAnchor, constAnchor);
   returnScratch(iselScratch.bits, bits);
   returnScratch(iselScratch.ins, ins);
   returnScratch(iselScratch.insSrc, insSrc);
@@ -731,6 +735,59 @@ void ISel::absAddress(Addr& r, u32 size) {
   r.disp = canonW((i64)((u64)n - (u64)best), M.wordBits);
 }
 
+void ISel::initConstAnchors() {
+  if (!M.level || M.wordBits != 64 || M.ptrBits != 64 || !f.blocks.n)
+    return;
+  static thread_local Vec<Inst*> cands;
+  cands.clear();
+  for (Block* b : f.blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::Const || i->ty != IT_W || dispOk(i->imm) || (u64)i->imm <= 0xffffffffull)
+        continue;
+      bool addr = false;
+      for (Inst* u : i->users) {
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        if ((isAccess(u->op) && u->args[0] == i) ||
+            (u->op == Op::Add && u->ty == IT_W && (u->args[0] == i || u->args[1] == i) && addressed(u))) {
+          addr = true;
+          break;
+        }
+      }
+      if (addr)
+        cands.push(i);
+    }
+  if (cands.n < 2)
+    return;
+  msort(cands, [](Inst* a, Inst* b) { return (u64)a->imm < (u64)b->imm; });
+  for (u32 lo = 0; lo < cands.n;) {
+    u64 baseV = (u64)cands[lo]->imm;
+    u32 hi = lo + 1;
+    while (hi < cands.n && (u64)cands[hi]->imm - baseV <= 65536ull)
+      hi++;
+    if (hi - lo >= 2) {
+      Inst* anc = cands[lo];
+      u32 bestU = anc->users.n;
+      for (u32 k = lo + 1; k < hi; k++)
+        if (cands[k]->users.n > bestU) {
+          bestU = cands[k]->users.n;
+          anc = cands[k];
+        }
+      for (u32 k = lo; k < hi; k++) {
+        if (cands[k]->imm == anc->imm)
+          continue;
+        i64 off = (i64)((u64)cands[k]->imm - (u64)anc->imm);
+        if (!dispOk(off))
+          continue;
+        if (!constAnchor.n)
+          constAnchor.assign(f.nextId, nullptr);
+        constAnchor[cands[k]->id] = anc;
+      }
+    }
+    lo = hi;
+  }
+}
+
 ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   Addr r;
   Inst* top = a;
@@ -744,6 +801,15 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
   }
   r.base = a;
   if (isC(a)) {
+    if (constAnchor.n && a->id < constAnchor.n && constAnchor[a->id]) {
+      Inst* anc = constAnchor[a->id];
+      i64 off = (i64)((u64)a->imm - (u64)anc->imm), nd;
+      if (!__builtin_add_overflow(r.disp, off, &nd) && dispOk(nd)) {
+        r.base = anc;
+        r.disp = nd;
+        return r;
+      }
+    }
     if (absBlock != ~0u)
       absAddress(r, size);
     return r;
@@ -803,12 +869,20 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     if (!s && (x->op == Op::Shl || b->op == Op::Shl) && !fixedAddr(x) && !fixedAddr(b) &&
         irSoleUser(x) == a && irSoleUser(b) == a && !irSoleUser(a) && (addrUses(a) & A_CROSS))
       return r;
-    if (x->op == Op::Slot || absorbed(x))
+    if (x->op == Op::Slot || absorbed(x) || (!s && isC(x) && !isC(b)))
       continue;
     if (indexDisp() && !(self && leaOfThree(b)))
       b = peel(b, d);
     if (absorbed(b) || !nearObject(b, d, true))
       continue;
+    if (constAnchor.n && b->id < constAnchor.n && constAnchor[b->id] && indexDisp()) {
+      Inst* anc = constAnchor[b->id];
+      i64 off = (i64)((u64)b->imm - (u64)anc->imm);
+      if (!__builtin_add_overflow(d, off, &nd) && dispOk(nd)) {
+        b = anc;
+        d = nd;
+      }
+    }
     // without displacements a slot base becomes a register, sp + offset
     bool slot = b->op == Op::Slot && indexDisp();
     if (d && !indexDisp())
@@ -1580,10 +1654,12 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
   // Other users may still need the low bits. The narrowed definition
   // also supplies the target's extension without a separate instruction.
   for (Inst* u : i->users)
-    if (u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id] && !vr[u->id]) {
+    if (u->op == ext32() && u->imm == 32 && (u->bb == i->bb || !blkVisited[u->bb->id]) && !folded[u->id] && !vr[u->id]) {
       vr[u->id] = r;
       folded[u->id] = F_EXT32;
     }
+  if (ext32() == Op::ZExt && i->signBits && (!i->zeroAbove || i->zeroAbove > 31))
+    i->signBits = 0;
 }
 
 // True if every use of i in u reads at most bits 0..31 of i.
@@ -1730,7 +1806,7 @@ RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
     if (u->dead || u->op == Op::DbgValue)
       continue;
     nUsers++;
-    if (u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id]) {
+    if (u->op == ext32() && u->imm == 32 && (u->bb == i->bb || (!blkVisited[u->bb->id] && !vr[u->id])) && !folded[u->id]) {
       if (!x && (!vr[i->id] || !vr[u->id] || vr[i->id] == vr[u->id]))
         x = u;
       continue;
@@ -2900,7 +2976,10 @@ void ISel::run() {
     if (b->insts.n && b->insts[0]->op == Op::Phi)
       for (u32 k = b->preds.n; k-- > 0;)
         predAt[b->preds[k]->id] = k;
+  initConstAnchors();
+  blkVisited.assign(f.blocks.n, 0);
   for (Block* b : order) {
+    blkVisited[b->id] = 1;
     cb = &mf.blocks[b->id];
     if (b->insts.n)
       cb->insts.reserve(b->insts.n * 2 + 4);
@@ -3004,7 +3083,7 @@ void ISel::run() {
       // extension still runs on that vreg
       if (Inst* x = fuse32(i)) {
         if (!vr[i->id])
-          vr[i->id] = v(x);
+          vr[i->id] = x->bb == i->bb ? v(x) : newV();
         u32 from = cb->insts.n;
         select(i);
         if (tryW32(vr[i->id], from, false, false)) {
@@ -3014,7 +3093,8 @@ void ISel::run() {
           if (vr[x->id] == r)
             folded[x->id] = F_EXT32;
           for (Inst* u : i->users)
-            if (u != x && !u->dead && u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id] && !vr[u->id]) {
+            if (u != x && !u->dead && u->op == ext32() && u->imm == 32 &&
+                (u->bb == i->bb || !blkVisited[u->bb->id]) && !folded[u->id] && !vr[u->id]) {
               vr[u->id] = r;
               folded[u->id] = F_EXT32;
             }

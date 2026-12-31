@@ -180,6 +180,9 @@ struct ISel {
               A_ONLY_SEEN = 8,
               A_ONLY = 16 };
   Vec<u8> addrUse;
+  Vec<u8> blkVisited;
+  Vec<Inst*> constAnchor;  // by Const id: nearby large address constant anchor
+  void initConstAnchors();
   u8 addrUses(Inst* a);
   // the address a as the target can encode it, for an access of size bytes
   // an instruction a user absorbs (AArch64 madd), without a register of

@@ -809,6 +809,8 @@ struct AllocScratch {
   Vec<i32> rdefIdx, assign, spill;
   Vec<i32> spare[RC_COUNT];  // spill slots of values that took a register after all
   Vec<MInst> rematDefs;
+  Vec<Pair<u32, u32>> rematLoc;
+  Vec<u8> rematKind;
   Vec<u8> pinned, remat, callSplit, zeroBase, intoPad;
   Vec<CallSite> callSites;
   Vec<u32> partners[NPHYS];  // by register of RegInfo::shortEnc: where its copy partners start to live, ascending
@@ -887,6 +889,8 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.frameAt),
       TRIM_VEC(asc.frameAt0),
       TRIM_VEC(asc.rematDefs),
+      TRIM_VEC(asc.rematLoc),
+      TRIM_VEC(asc.rematKind),
       TRIM_VEC(asc.pinned),
       TRIM_VEC(asc.zeroBase),
       TRIM_VEC(asc.intoPad),
@@ -1331,11 +1335,13 @@ void Allocator::walk() {
   lastDef.assign(nv, 0);
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
-  Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
+  Vec<Pair<u32, u32>>& rematLoc = sc.rematLoc;  // (block, inst) of constant loads defining rematerializable vregs
+  Vec<u8>& rematKind = sc.rematKind;            // 1: cheap, 2: rematCost > 1, 3: MF_INARG
   Vec<u8>& pinned = sc.pinned;
   ndefs.assign(nv, 0);
   rdefIdx.assign(nv, -1);
-  rematDefs.clear();
+  rematLoc.clear();
+  rematKind.clear();
   pinned.assign(nv, 0);
   sc.zeroBase.assign(nv, 0);
   Vec<CallSite>& callSites = sc.callSites;
@@ -1376,6 +1382,40 @@ void Allocator::walk() {
   Vec<u32>& openEnd = sc.openEnd;
   Vec<u32>& opened = sc.opened;
   openEnd.assign(nv, NONE);
+  static thread_local Vec<u8> coldDeopt, hotUse;
+  bool hasDeopt = false;
+  if (!baseMode) {
+    for (u32 b = 0; b < nb; b++)
+      if (f.blocks[b].isDeopt) {
+        hasDeopt = true;
+        break;
+      }
+    if (hasDeopt) {
+      coldDeopt.assign(nb, 0);
+      for (u32 b = 0; b < nb; b++)
+        coldDeopt[b] = f.blocks[b].isDeopt ? 1 : 0;
+      for (u32 pass = 0; pass < 3; pass++) {
+        bool ch = false;
+        for (u32 b = nb; b-- > 1;) {
+          if (coldDeopt[b] || !f.blocks[b].succs.n)
+            continue;
+          bool allCold = true;
+          for (u32 s : f.blocks[b].succs)
+            if (!coldDeopt[s]) {
+              allCold = false;
+              break;
+            }
+          if (allCold) {
+            coldDeopt[b] = 1;
+            ch = true;
+          }
+        }
+        if (!ch)
+          break;
+      }
+      hotUse.assign(nv, 0);
+    }
+  }
   u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
@@ -1427,8 +1467,10 @@ void Allocator::walk() {
           pinned[x] |= T.branchDef(m);
           if (!ndefs[x]++ && !(m.flags & MF_HERE) && T.remat(m) && m.r[0] == d &&
               (!(m.flags & MF_INARG) || !hasInArgStore)) {
-            rdefIdx[x] = (i32)rematDefs.n;
-            rematDefs.pushFast(m);
+            rdefIdx[x] = (i32)rematLoc.n;
+            rematLoc.pushFast(makePair(b, k));
+            rematKind.pushFast((m.flags & MF_INARG) ? (u8)3 : T.rematCost(m) > 1 ? (u8)2
+                                                                                 : (u8)1);
           }
           if (openEnd[x] != NONE) {
             live[x].push(Range{pv, openEnd[x]});
@@ -1480,6 +1522,8 @@ void Allocator::walk() {
           u32 x = u - VREG0;
           weight[x] += freq;
           useFreq[x] += freq;
+          if (hasDeopt && !coldDeopt[b])
+            hotUse[x] = 1;
           if (!baseMode && !b)
             sc.useEntry[x] += freq;
           if (freq > peakFreq[x])
@@ -1534,8 +1578,19 @@ void Allocator::walk() {
   remat.resize(nv);
   for (u32 x = 0; x < nv; x++) {
     remat[x] = rdefIdx[x] >= 0 && ndefs[x] == 1;
-    if (remat[x])
-      weight[x] *= (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG) ? 0.85 : 0.25;
+    if (remat[x]) {
+      u8 rk = rematKind[(u32)rdefIdx[x]];
+      weight[x] *= rk == 3 ? 0.85 : rk == 2 ? 0.65
+                                            : 0.25;
+    } else if (hasDeopt && !hotUse[x] && useFreq[x] > 0) {
+      weight[x] *= 0.05;
+    }
+  }
+  if (hasDeopt) {
+    if (coldDeopt.cap > 16384)
+      coldDeopt.reset();
+    if (hotUse.cap > 16384)
+      hotUse.reset();
   }
 }
 
@@ -1857,9 +1912,9 @@ void Allocator::linearScan() {
         maxStart = s;
       order.pushFast(x);
     }
-  // stable sort by start position (preserves vreg id order on ties): O(N) counting sort when dense
+  // stable sort by start position (preserves vreg id order on ties): O(N) counting/radix sort
   if (!sorted && order.n > 1) {
-    if (maxStart <= 4 * order.n + 64) {
+    if (maxStart <= 16 * order.n + 256) {
       static thread_local Vec<u32> cnt, tmp;
       cnt.assign(maxStart + 2, 0);
       u32* cp = cnt.p;
@@ -1879,17 +1934,40 @@ void Allocator::linearScan() {
       if (tmp.cap > 65536)
         tmp.reset();
     } else {
-      static thread_local Vec<u64> keys;
-      keys.resize(order.n);
+      static thread_local Vec<u32> tmp;
+      tmp.resize(order.n);
+      u32 c0[256] = {}, c1[256] = {}, c2[256] = {}, c3[256] = {};
       for (u32 k = 0; k < order.n; k++) {
-        u32 x = order.p[k];
-        keys.p[k] = ((u64)liveP[x].start() << 32) | x;
+        u32 s = liveP[order.p[k]].start();
+        c0[s & 255]++;
+        c1[(s >> 8) & 255]++;
+        c2[(s >> 16) & 255]++;
+        c3[s >> 24]++;
       }
-      std::sort(keys.p, keys.p + keys.n);
-      for (u32 k = 0; k < order.n; k++)
-        order.p[k] = (u32)keys.p[k];
-      if (keys.cap > 65536)
-        keys.reset();
+      u32* cs[4] = {c0, c1, c2, c3};
+      u32* src = order.p;
+      u32* dst = tmp.p;
+      for (u32 pass = 0; pass < 4; pass++) {
+        u32 sh = pass * 8;
+        if (pass && !(maxStart >> sh))
+          break;
+        u32* c = cs[pass];
+        u32 sum = 0;
+        for (u32 i = 0; i < 256; i++) {
+          u32 v = c[i];
+          c[i] = sum;
+          sum += v;
+        }
+        for (u32 k = 0; k < order.n; k++) {
+          u32 x = src[k];
+          dst[c[(liveP[x].start() >> sh) & 255]++] = x;
+        }
+        std::swap(src, dst);
+      }
+      if (src != order.p)
+        memcpy(order.p, src, (size_t)order.n * sizeof(u32));
+      if (tmp.cap > 65536)
+        tmp.reset();
     }
   }
   Vec<i32>& assign = sc.assign;
@@ -2685,6 +2763,17 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   Vec<u8>& remat = sc.remat;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;
+  bool needRemat = false;
+  for (u32 x = 0; x < nv && !needRemat; x++)
+    needRemat = split[x] && remat[x];
+  if (needRemat) {
+    rematDefs.resize(sc.rematLoc.n);
+    for (u32 x = 0; x < nv; x++)
+      if (split[x] && remat[x]) {
+        Pair<u32, u32> loc = sc.rematLoc[(u32)rdefIdx[x]];
+        rematDefs[(u32)rdefIdx[x]] = f.blocks[loc.first].insts[loc.second];
+      }
+  }
   Vec<double>& weight = sc.weight;
   Vec<double>& raw = sc.raw;
   Vec<u32>& first = sc.first;
@@ -2747,8 +2836,8 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   while (sp.within.n < nv)
     sp.within.push(-1);
   for (u32 x = 0; x < nv; x++)
-    if (split[x] && (!remat[x] || (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG)) && !sp.temp[x] &&
-        (useAt[x].n || (allowSplit && !remat[x] && defBlocks[x].n)))
+    if (split[x] && (!remat[x] || sc.rematKind[(u32)rdefIdx[x]] >= 2) &&
+        !sp.temp[x] && (useAt[x].n || (allowSplit && !remat[x] && defBlocks[x].n)))
       cand.push(x);
   msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
   Vec<Vec<AroundLoop>> idle;  // by loop the values that cost less stored around it
@@ -3136,6 +3225,17 @@ void Allocator::rewriteOperands() {
   Vec<u8>& remat = sc.remat;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;
+  bool needRemat = false;
+  for (u32 x = 0; x < nv && !needRemat; x++)
+    needRemat = remat[x] && (assign[x] < 0 || sc.callSplit[x]);
+  if (needRemat) {
+    rematDefs.resize(sc.rematLoc.n);
+    for (u32 x = 0; x < nv; x++)
+      if (remat[x] && (assign[x] < 0 || sc.callSplit[x])) {
+        Pair<u32, u32> loc = sc.rematLoc[(u32)rdefIdx[x]];
+        rematDefs[(u32)rdefIdx[x]] = f.blocks[loc.first].insts[loc.second];
+      }
+  }
   Vec<Ranges>& live = sc.live;
   Vec<CallSite>& callSites = sc.callSites;
 

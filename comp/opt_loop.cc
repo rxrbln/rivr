@@ -3025,12 +3025,18 @@ RIVR_NOINLINE bool Opt::countedAt(const Loop& L, Block* b, Counted& c) {
 // the exit test of a loop with one latch: such a branch (of T) on the step x: x < n for a
 // step of +1, n < x for -1 (down), with multi for any step of that sign, a register (up)
 // or x != n (of the phi too) for a constant one; its compare, nullptr if none
-RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
+RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi, bool* contOut) {
   bool reg = !isC(x->args[1]);
   i64 step = reg ? 0 : x->args[1]->imm;
   Counted c;
   for (Block* b : L.blocks) {
-    if (!countedAt(L, b, c) || c.r.add != x || c.t.rel == LoopTest::LE || irRealUsers(c.t.cmp, 2) != 1)
+    bool ok = false;
+    if (contOut)
+      ok = L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) && loopTest(b, L.in, c.t) &&
+           counted(c.t, L.H, !L.pk, c) && !L.in[c.n->bb->id];
+    else
+      ok = countedAt(L, b, c);
+    if (!ok || c.r.add != x || c.t.rel == LoopTest::LE || irRealUsers(c.t.cmp, 2) != 1)
       continue;
     bool ne = c.t.rel == LoopTest::NE, dn = ne ? step < 0 : c.down;
     if (ne ? !multi || !step || (c.x != x && c.x != c.r.iv)
@@ -3040,6 +3046,8 @@ RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, 
     down = dn;
     n = c.n;
     T = b;
+    if (contOut)
+      *contOut = c.t.cont;
     return c.t.cmp;
   }
   return nullptr;
@@ -3048,14 +3056,16 @@ RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, 
 // the exit test compares words: a 32-bit compare of i0 and n extended
 // from 32 bits as it compares (the counter runs between them)
 RIVR_NOINLINE bool Opt::wordTest(Inst* c, Inst* i0, Inst* n) {
-  bool sign = c->op == Op::LtS;
+  bool sign = c->op == Op::LtS || c->op == Op::LeS;
   return !c->imm || (c->imm == 32 && extendedFrom(i0, 32, sign) && extendedFrom(n, 32, sign));
 }
 
 // or of steps of one from i0 to n where n extended before the loop does: they meet it
 RIVR_NOINLINE bool Opt::wordSteps(Inst* c, Inst* i0, Inst* n, i64 step) {
-  return wordTest(c, i0, n) || (c->imm == 32 && (step == 1 || step == -1) && (c->op == Op::LtS || c->op == Op::LtU) &&
-                                extendedFrom(i0, 32, c->op == Op::LtS));
+  bool sign = c->op == Op::LtS || c->op == Op::LeS;
+  return wordTest(c, i0, n) || (c->imm == 32 && (step == 1 || step == -1) &&
+                                (c->op == Op::LtS || c->op == Op::LtU || c->op == Op::LeS || c->op == Op::LeU) &&
+                                extendedFrom(i0, 32, sign));
 }
 
 // P is entered only where a < b holds (compare c's kind): the branch of
@@ -3063,6 +3073,8 @@ RIVR_NOINLINE bool Opt::wordSteps(Inst* c, Inst* i0, Inst* n, i64 step) {
 // own branch into to); with ranges (current dominators) also the facts at
 // P's entry (factsAt) that hold either or decide it (unsigned 0 < b: b != 0)
 RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
+  bool isSgn = c->op == Op::LtS || c->op == Op::LeS;
+  Op lt = isSgn ? Op::LtS : Op::LtU, le = isSgn ? Op::LeS : Op::LeU;
   // or constants that hold it, a constant below every constant of phis
   u32 sh = 64 - (c->imm ? (u32)c->imm : M->wordBits);
   auto holds = [&](auto& self, Inst* y, u32 depth) -> bool {
@@ -3072,7 +3084,7 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
           return false;
       return true;
     }
-    return isC(y) && (c->op == Op::LtS ? (i64)((u64)a->imm << sh) < (i64)((u64)y->imm << sh) : (u64)a->imm << sh < (u64)y->imm << sh);
+    return isC(y) && (isSgn ? (i64)((u64)a->imm << sh) < (i64)((u64)y->imm << sh) : (u64)a->imm << sh < (u64)y->imm << sh);
   };
   if (isC(a) && holds(holds, b, 4))
     return true;
@@ -3082,17 +3094,16 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
                                               : nullptr;
   to = to ? to : P;
   Inst* g = gt && gt->op == Op::CondBr && gt->tgt[0] != gt->tgt[1] ? gt->args[0] : nullptr;
-  Op le = c->op == Op::LtS ? Op::LeS : Op::LeU;
   if (g && g->imm == c->imm &&
-      ((g->op == c->op && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
+      ((g->op == lt && g->args[0] == a && g->args[1] == b && gt->tgt[0] == to) ||
        (g->op == le && g->args[0] == b && g->args[1] == a && gt->tgt[1] == to) ||
-       (c->op == Op::LtU && isK(a, 0) &&
+       (!isSgn && isK(a, 0) &&
         ((g->op == Op::Ne && gt->tgt[0] == to) || (g->op == Op::Eq && gt->tgt[1] == to)) &&
         ((g->args[0] == b && isK(g->args[1], 0)) || (g->args[1] == b && isK(g->args[0], 0))))))
     return true;
   // d >=u (1 << s) implies 0 <u (d >> s); a 32-bit unsigned lower bound on d
   // also lower-bounds the full word since upper bits can only add >= 0
-  if (g && (g->imm == c->imm || (!c->imm && g->imm == 32)) && c->op == Op::LtU && isK(a, 0) && b->op == Op::ShrL &&
+  if (g && (g->imm == c->imm || (!c->imm && g->imm == 32)) && !isSgn && isK(a, 0) && b->op == Op::ShrL &&
       isC(b->args[1])) {
     u32 w = g->imm ? (u32)g->imm : M->wordBits;
     if ((u64)b->args[1]->imm < w) {
@@ -3177,8 +3188,28 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
   for (const Fact& F : fs)
     if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
       return true;
-  if (decides(fs, c->op, a, b, (u32)c->imm, v))
+  if (decides(fs, lt, a, b, (u32)c->imm, v))
     return v;
+  // 64-bit compare of 32-bit extended values matches a dominating 32-bit compare of their operands
+  if (!c->imm && M->wordBits > 32) {
+    auto unwrap32 = [&](Inst* y) -> Inst* {
+      if (isSgn) {
+        if (y->op == Op::SExt && y->imm == 32)
+          return y->args[0];
+        if (isC(y) && y->imm == (i64)(i32)y->imm)
+          return y;
+      } else {
+        if (y->op == Op::ZExt && y->imm == 32)
+          return y->args[0];
+        if (isC(y) && (u64)y->imm <= 0xffffffffull)
+          return y;
+      }
+      return nullptr;
+    };
+    Inst *a32 = unwrap32(a), *b32 = unwrap32(b);
+    if (a32 && b32 && (a32 != a || b32 != b) && decides(fs, lt, a32, b32, 32, v))
+      return v;
+  }
   // a phi whose every incoming value holds it on its edge, b defined above
   // the phi's block (the same value on each)
   if (a->op != Op::Phi || guardDepth >= 2)
@@ -3941,10 +3972,10 @@ bool Opt::lftr() {
       if (sr && !posRegStep(sr))
         continue;
       Inst* n = nullptr;
-      bool down = false;
+      bool down = false, cont = true;
       Block* T = nullptr;
-      Inst* cmp = x ? exitTest(L, x, n, down, T, true) : nullptr;
-      if (!cmp)
+      Inst* cmp = x ? exitTest(L, x, n, down, T, true, &cont) : nullptr;
+      if (!cmp || (!cont && sr))
         continue;
       bool only = true;
       for (Inst* u : iv->users)
@@ -3952,10 +3983,11 @@ bool Opt::lftr() {
       for (Inst* u : x->users)
         only &= u == iv || u == cmp || u->op == Op::DbgValue;
       Inst* i0 = iv->args[L.pk];
-      bool neSafe = cmp->op == Op::Ne && !sr && wordTest(cmp, i0, n) &&
+      bool isEqNe = cmp->op == (cont ? Op::Ne : Op::Eq);
+      bool neSafe = isEqNe && !sr && wordTest(cmp, i0, n) &&
                     (!down || !cmp->imm || (x->args[1]->imm == -1 && isK(n, 0)));
       if (!only || !wordSteps(cmp, i0, n, sr ? 0 : x->args[1]->imm) ||
-          (cmp->op != Op::Ne ? !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true) : !neSafe))
+          (!isEqNe ? !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true) : !neSafe))
         continue;
       bool testPre = neSafe && (cmp->args[0] == iv || cmp->args[1] == iv);
       i64 step = sr ? 0 : x->args[1]->imm;
@@ -3989,7 +4021,7 @@ bool Opt::lftr() {
           return true;
         return isC(b) && !b->imm && isMult(a, s);
       };
-      if (!sr && cmp->op != Op::Ne && !diffMult(down ? i0 : n, down ? n : i0, astep))
+      if (!sr && !isEqNe && !diffMult(down ? i0 : n, down ? n : i0, astep))
         continue;
       auto ptrAccess = [&](auto& self, Inst* p) -> bool {
         for (Inst* u : p->users) {
@@ -4047,7 +4079,7 @@ bool Opt::lftr() {
           while (e < 63 && (1ull << e) < a)
             e++;
           Inst *lo = down ? n : i0, *hi = down ? i0 : n;
-          bool fits = cmp->op != Op::Ne && isC(lo) && !lo->imm && hi->op == Op::ShrL && isC(hi->args[1]) &&
+          bool fits = !isEqNe && isC(lo) && !lo->imm && hi->op == Op::ShrL && isC(hi->args[1]) &&
                       hi->args[1]->imm >= (i64)e && hi->args[1]->imm < M->wordBits;
           if (e >= 63 || (1ull << e) != a || e >= k || (e && !fits && !everyIteration(L, p) && !everyIteration(L, s)))
             continue;
@@ -4057,13 +4089,19 @@ bool Opt::lftr() {
         qUnsigned = pUnsigned;
         k = e;
       }
-      if (!q)
+      if (!q) {
+        if (!sr && !isEqNe && astep == 1 && isK(n, 0)) {
+          cmp->op = cont ? Op::Ne : Op::Eq;
+          any = true;
+          break;
+        }
         continue;
+      }
       Loc loc = cmp->loc;
       Block* P = L.P;
       u32 j = P->insts.n - 1;
       if (!wordTest(cmp, i0, n)) {
-        n = op2(cmp->op == Op::LtS ? Op::SExt : Op::ZExt, n, nullptr, P, j, loc);
+        n = op2((cmp->op == Op::LtS || cmp->op == Op::LeS) ? Op::SExt : Op::ZExt, n, nullptr, P, j, loc);
         n->imm = 32;
       }
       Inst* q0 = q->args[L.pk];
@@ -4084,13 +4122,17 @@ bool Opt::lftr() {
             dominates(n->args[0]->bb, P)) {
           Inst* mask = f->emitConstAt(P, j++, -(i64)(1ull << k), IT_W, loc);
           span = op2(Op::And, n->args[0], mask, P, j, loc);
+        } else if (!up && down && isK(n, 0)) {
+          span = scaleK(i0, (i64)(1ull << k), P, j, loc);
+          up = true;
         } else
           span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
         end = op2(up ? Op::Add : Op::Sub, q0, span, P, j, loc);
       }
       Inst* t = T->term();
       u32 jt = T->insts.n - 1;
-      Inst* ne = op2(sr ? (qUnsigned ? Op::LtU : cmp->op) : Op::Ne, testPre ? q : y, end, T, jt, loc);
+      Op top = sr ? (qUnsigned ? Op::LtU : cmp->op) : (cont ? Op::Ne : Op::Eq);
+      Inst* ne = op2(top, testPre ? q : y, end, T, jt, loc);
       setArg(t, 0, ne);
       any = true;
       break;

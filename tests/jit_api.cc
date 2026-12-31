@@ -1764,6 +1764,285 @@ static bool testDynamicCodegenOpts(Target& T) {
   return true;
 }
 
+static bool testBackendAndLoopOpts(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.cc = T.cc;
+
+  auto linkEdge = [](Block* a, Block* b) {
+    a->succs.push(b);
+    b->preds.push(a);
+  };
+
+  // 1. Signed narrow (8/16-bit) memory-operand compare folding & sign-mismatch safety
+  {
+    IRFunc* f = addFunc(M, "cmp_narrow_mem", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Inst* p8 = f->emitEnd(b0, Op::Arg, IT_W);
+    p8->imm = 0;
+    Inst* q8 = f->emitEnd(b0, Op::Arg, IT_W);
+    q8->imm = 1;
+    Inst* p16 = f->emitEnd(b0, Op::Arg, IT_W);
+    p16->imm = 2;
+    Inst* q16 = f->emitEnd(b0, Op::Arg, IT_W);
+    q16->imm = 3;
+
+    Inst* a8 = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p8);
+    a8->size = 1;
+    a8->sign = true;
+    Inst* b8 = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, q8);
+    b8->size = 1;
+    b8->sign = true;
+    Inst* eqS = f->emitEnd(b0, Op::Eq, IT_W, IRFunc::zeroLoc, a8, b8);
+
+    Inst* a8b = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p8);
+    a8b->size = 1;
+    a8b->sign = true;
+    Inst* b8b = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, q8);
+    b8b->size = 1;
+    b8b->sign = true;
+    Inst* ltS = f->emitEnd(b0, Op::LtS, IT_W, IRFunc::zeroLoc, a8b, b8b);
+
+    Inst* a8c = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p8);
+    a8c->size = 1;
+    a8c->sign = true;
+    Inst* b8u = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, q8);
+    b8u->size = 1;
+    b8u->sign = false;
+    Inst* eqMix = f->emitEnd(b0, Op::Eq, IT_W, IRFunc::zeroLoc, a8c, b8u);
+
+    Inst* a16 = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, p16);
+    a16->size = 2;
+    a16->sign = true;
+    Inst* b16 = f->emitEnd(b0, Op::Load, IT_W, IRFunc::zeroLoc, q16);
+    b16->size = 2;
+    b16->sign = true;
+    Inst* lt16 = f->emitEnd(b0, Op::LtS, IT_W, IRFunc::zeroLoc, a16, b16);
+
+    Inst* c1 = f->emitConstEnd(b0, 1, IT_W);
+    Inst* c2 = f->emitConstEnd(b0, 2, IT_W);
+    Inst* c3 = f->emitConstEnd(b0, 3, IT_W);
+    Inst* r1 = f->emitEnd(b0, Op::Or, IT_W, IRFunc::zeroLoc, eqS, f->emitEnd(b0, Op::Shl, IT_W, IRFunc::zeroLoc, ltS, c1));
+    Inst* r2 = f->emitEnd(b0, Op::Or, IT_W, IRFunc::zeroLoc, r1, f->emitEnd(b0, Op::Shl, IT_W, IRFunc::zeroLoc, eqMix, c2));
+    Inst* r3 = f->emitEnd(b0, Op::Or, IT_W, IRFunc::zeroLoc, r2, f->emitEnd(b0, Op::Shl, IT_W, IRFunc::zeroLoc, lt16, c3));
+    f->emitEnd(b0, Op::Ret, IT_VOID, IRFunc::zeroLoc, r3);
+  }
+
+  // 2. Dominated unsigned range check SExt -> ZExt + cross-block narrow32 + anchor-shared constant base
+  static i8 heapBuf[32];
+  for (int i = 0; i < 32; i++)
+    heapBuf[i] = (i8)(i - 10);
+  {
+    IRFunc* f = addFunc(M, "guarded_sext_anchor", IT_W, {IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bHit = f->newBlock(nullptr);
+    Block* bMiss = f->newBlock(nullptr);
+    Inst* a = f->emitEnd(b0, Op::Arg, IT_W);
+    a->imm = 0;
+    Inst* b = f->emitEnd(b0, Op::Arg, IT_W);
+    b->imm = 1;
+    Inst* sum = f->emitEnd(b0, Op::Add, IT_W, IRFunc::zeroLoc, a, b);
+    Inst* lim = f->emitConstEnd(b0, 24, IT_W);
+    Inst* ok = f->emitEnd(b0, Op::LtU, IT_W, IRFunc::zeroLoc, sum, lim);
+    if (M.wordBits == 64)
+      ok->imm = 32;
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, ok);
+    br->tgt[0] = bHit;
+    br->tgt[1] = bMiss;
+    linkEdge(b0, bHit);
+    linkEdge(b0, bMiss);
+
+    Inst* idx = sum;
+    if (M.wordBits == 64) {
+      idx = f->emitEnd(bHit, Op::SExt, IT_W, IRFunc::zeroLoc, sum);
+      idx->imm = 32;
+    }
+    uintptr_t baseAddr = (uintptr_t)heapBuf;
+    Inst* acc = f->emitConstEnd(bHit, 0, IT_W);
+    for (int off = 0; off < 4; off++) {
+      Inst* cBase = f->emitConstEnd(bHit, (i64)(baseAddr + (uintptr_t)off), IT_W);
+      Inst* ptr = f->emitEnd(bHit, Op::Add, IT_W, IRFunc::zeroLoc, idx, cBase);
+      Inst* ld = f->emitEnd(bHit, Op::Load, IT_W, IRFunc::zeroLoc, ptr);
+      ld->size = 1;
+      ld->sign = true;
+      acc = f->emitEnd(bHit, Op::Add, IT_W, IRFunc::zeroLoc, acc, ld);
+    }
+    f->emitEnd(bHit, Op::Ret, IT_VOID, IRFunc::zeroLoc, acc);
+
+    f->emitEnd(bMiss, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bMiss, -999, IT_W));
+  }
+
+  // 3. Exact IEEE-754 IToF simplifications: ne(bitcast(itof.s(x)), -0.0),
+  //    feq(itof.s(sext32(ftoi.s(itof.s(x)))), itof.s(x)), and dominated ftoi.s(itof.s(x)) -> x
+  if (M.wordBits == 64) {
+    IRFunc* f = addFunc(M, "itof_exact_rules", IT_W, {IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bIn = f->newBlock(nullptr);
+    Block* bOut = f->newBlock(nullptr);
+    Inst* x = f->emitEnd(b0, Op::Arg, IT_W);
+    x->imm = 0;
+    Inst* dx = f->emitEnd(b0, Op::IToF, IT_F64, IRFunc::zeroLoc, x);
+    dx->sign = true;
+    Inst* bits = f->emitEnd(b0, Op::Bitcast, IT_W, IRFunc::zeroLoc, dx);
+    Inst* negZero = f->emitConstEnd(b0, (i64)0x8000000000000000ull, IT_W);
+    Inst* notNegZero = f->emitEnd(b0, Op::Ne, IT_W, IRFunc::zeroLoc, bits, negZero);
+    Inst* fti = f->emitEnd(b0, Op::FToI, IT_W, IRFunc::zeroLoc, dx);
+    fti->sign = true;
+    Inst* sx = f->emitEnd(b0, Op::SExt, IT_W, IRFunc::zeroLoc, fti);
+    sx->imm = 32;
+    Inst* dsx = f->emitEnd(b0, Op::IToF, IT_F64, IRFunc::zeroLoc, sx);
+    dsx->sign = true;
+    Inst* isI32 = f->emitEnd(b0, Op::FEq, IT_W, IRFunc::zeroLoc, dsx, dx);
+    Inst* both = f->emitEnd(b0, Op::And, IT_W, IRFunc::zeroLoc, notNegZero, isI32);
+    Inst* br = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, both);
+    br->tgt[0] = bIn;
+    br->tgt[1] = bOut;
+    linkEdge(b0, bIn);
+    linkEdge(b0, bOut);
+
+    Inst* c1 = f->emitConstEnd(bIn, 1, IT_W);
+    Inst* res = f->emitEnd(bIn, Op::Add, IT_W, IRFunc::zeroLoc, fti, c1);
+    f->emitEnd(bIn, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+
+    f->emitEnd(bOut, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bOut, -777, IT_W));
+  }
+
+  // 4. Countdown LeS exit-on-true loop with 32-bit guard + sext32 IV (Opt::guarded + Opt::lftr)
+  //    plus a cold isDeopt exit carrying live values (deopt register-pressure relief).
+  {
+    IRFunc* f = addFunc(M, "lftr_countdown_deopt", IT_W, {IT_W, IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* bPre = f->newBlock(nullptr);
+    Block* bLoop = f->newBlock(nullptr);
+    Block* bLatch = f->newBlock(nullptr);
+    Block* bExit = f->newBlock(nullptr);
+    Block* bDeopt = f->newBlock(nullptr);
+    bDeopt->isDeopt = true;
+
+    Inst* arr = f->emitEnd(b0, Op::Arg, IT_W);
+    arr->imm = 0;
+    Inst* nArg = f->emitEnd(b0, Op::Arg, IT_W);
+    nArg->imm = 1;
+    Inst* tag = f->emitEnd(b0, Op::Arg, IT_W);
+    tag->imm = 2;
+    Inst* c0 = f->emitConstEnd(b0, 0, IT_W);
+    Inst* le0 = f->emitEnd(b0, Op::LeS, IT_W, IRFunc::zeroLoc, nArg, c0);
+    if (M.wordBits == 64)
+      le0->imm = 32;
+    Inst* br0 = f->emitEnd(b0, Op::CondBr, IT_VOID, IRFunc::zeroLoc, le0);
+    br0->tgt[0] = bExit;
+    br0->tgt[1] = bPre;
+    linkEdge(b0, bExit);
+    linkEdge(b0, bPre);
+
+    Inst* nExt = nArg;
+    if (M.wordBits == 64) {
+      nExt = f->emitEnd(bPre, Op::SExt, IT_W, IRFunc::zeroLoc, nArg);
+      nExt->imm = 32;
+    }
+    Inst* cBad = f->emitConstEnd(bPre, 12345, IT_W);
+    Inst* isBad = f->emitEnd(bPre, Op::Eq, IT_W, IRFunc::zeroLoc, tag, cBad);
+    Inst* brPre = f->emitEnd(bPre, Op::CondBr, IT_VOID, IRFunc::zeroLoc, isBad);
+    brPre->tgt[0] = bDeopt;
+    brPre->tgt[1] = bLoop;
+    linkEdge(bPre, bDeopt);
+    linkEdge(bPre, bLoop);
+
+    Inst* pPhi = f->newInst(Op::Phi, IT_W, bLoop);
+    Inst* cPhi = f->newInst(Op::Phi, IT_W, bLoop);
+    Inst* sPhi = f->newInst(Op::Phi, IT_W, bLoop);
+    bLoop->insts.push(pPhi);
+    bLoop->insts.push(cPhi);
+    bLoop->insts.push(sPhi);
+    Inst* elem = f->emitEnd(bLoop, Op::Load, IT_W, IRFunc::zeroLoc, pPhi);
+    elem->size = 4;
+    elem->sign = true;
+    Inst* sNext = f->emitEnd(bLoop, Op::Add, IT_W, IRFunc::zeroLoc, sPhi, elem);
+    Inst* c4 = f->emitConstEnd(bLoop, 4, IT_W);
+    Inst* pNext = f->emitEnd(bLoop, Op::Add, IT_W, IRFunc::zeroLoc, pPhi, c4);
+    Inst* cm1 = f->emitConstEnd(bLoop, -1, IT_W);
+    Inst* cNext = f->emitEnd(bLoop, Op::Add, IT_W, IRFunc::zeroLoc, cPhi, cm1);
+    Inst* done = f->emitEnd(bLoop, Op::LeS, IT_W, IRFunc::zeroLoc, cNext, c0);
+    Inst* brL = f->emitEnd(bLoop, Op::CondBr, IT_VOID, IRFunc::zeroLoc, done);
+    brL->tgt[0] = bExit;
+    brL->tgt[1] = bLatch;
+    linkEdge(bLoop, bExit);
+    linkEdge(bLoop, bLatch);
+
+    Inst* brLatch = f->emitEnd(bLatch, Op::Br, IT_VOID, IRFunc::zeroLoc);
+    brLatch->tgt[0] = bLoop;
+    linkEdge(bLatch, bLoop);
+
+    addArg(pPhi, arr);
+    addArg(pPhi, pNext);
+    addArg(cPhi, nExt);
+    addArg(cPhi, cNext);
+    addArg(sPhi, c0);
+    addArg(sPhi, sNext);
+
+    Inst* rPhi = f->newInst(Op::Phi, IT_W, bExit);
+    bExit->insts.push(rPhi);
+    addArg(rPhi, c0);
+    addArg(rPhi, sNext);
+    f->emitEnd(bExit, Op::Ret, IT_VOID, IRFunc::zeroLoc, rPhi);
+
+    Inst* dSum = f->emitEnd(bDeopt, Op::Add, IT_W, IRFunc::zeroLoc, nExt, tag);
+    f->emitEnd(bDeopt, Op::Ret, IT_VOID, IRFunc::zeroLoc, dSum);
+  }
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.verifyIr = true;
+  opt.verifyMir = true;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testBackendAndLoopOpts compile failed: %s\n", err.c_str());
+    return false;
+  }
+
+  auto cmpFn = (intptr_t (*)(const i8*, const i8*, const i16*, const i16*))img.lookup(o, "cmp_narrow_mem");
+  auto extFn = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, "guarded_sext_anchor");
+  auto lftrFn = (intptr_t (*)(const i32*, intptr_t, intptr_t))img.lookup(o, "lftr_countdown_deopt");
+  if (!cmpFn || !extFn || !lftrFn) {
+    fprintf(stderr, "testBackendAndLoopOpts missing symbol\n");
+    return false;
+  }
+
+  {
+    i8 a = -1, b = -1, c = 1, d = -128;
+    i16 h1 = -300, h2 = 50;
+    if (cmpFn(&a, &b, &h1, &h2) != 9 || cmpFn(&d, &c, &h2, &h1) != 2 || cmpFn(&c, &c, &h1, &h1) != 5) {
+      fprintf(stderr, "testBackendAndLoopOpts cmp_narrow_mem failed\n");
+      return false;
+    }
+  }
+  if (extFn(2, 3) != -14 || extFn(12, 8) != 46 || extFn(-1, 0) != -999 || extFn(24, 0) != -999) {
+    fprintf(stderr, "testBackendAndLoopOpts guarded_sext_anchor failed\n");
+    return false;
+  }
+  if (M.wordBits == 64) {
+    auto itofFn = (i64 (*)(i64))img.lookup(o, "itof_exact_rules");
+    if (!itofFn || itofFn(0) != 1 || itofFn(-1) != 0 || itofFn(INT32_MIN) != (i64)INT32_MIN + 1 ||
+        itofFn(INT32_MAX) != (i64)INT32_MAX + 1 || itofFn((i64)INT32_MAX + 1) != -777 ||
+        itofFn((i64)INT32_MIN - 1) != -777 || itofFn(INT64_MIN) != -777 || itofFn(INT64_MAX) != -777) {
+      fprintf(stderr, "testBackendAndLoopOpts itof_exact_rules failed\n");
+      return false;
+    }
+  }
+  {
+    const i32 vals[] = {3, -5, 11, 20, -4, 7};
+    if (lftrFn(vals, 0, 0) != 0 || lftrFn(vals, -3, 0) != 0 || lftrFn(vals, 1, 0) != 3 ||
+        lftrFn(vals, 6, 0) != 32 || lftrFn(vals, 4, 12345) != 12349) {
+      fprintf(stderr, "testBackendAndLoopOpts lftr_countdown_deopt failed\n");
+      return false;
+    }
+  }
+  return true;
+}
+
 #ifdef __linux__
 // Exercise the single-mapping fallback even on hosts with memfd_create.
 static bool testSingleMapping() {
@@ -1807,6 +2086,8 @@ int main() {
   if (!testScalarAndVec(*T))
     return 1;
   if (!testDynamicCodegenOpts(*T))
+    return 1;
+  if (!testBackendAndLoopOpts(*T))
     return 1;
   if (!testTierFast(*T))
     return 1;

@@ -477,7 +477,17 @@ struct Licm {
                    (!calls || callKept.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r))));
       }
     // a one-instruction chain equal to a held one merges into it: no register
-    Vec<u32> kept;
+    Vec<u32> kept, rematCands;
+    if (!calls)
+      for (u32 c = 0; c < cand.n; c++) {
+        const MInst& mc = at(c);
+        if (mc.nd == 1 && isVreg(mc.r[0])) {
+          VReg& x = v[mc.r[0] - VREG0];
+          if (x.ok && x.nIn == 1 && x.cost > 1 && T.remat(mc))
+            rematCands.push(c);
+        }
+      }
+    u32 rematHoist[RC_COUNT] = {};
     for (u32 c = cand.n; c-- > 0;) {
       ops(at(c));
       bool all = true;
@@ -498,7 +508,19 @@ struct Licm {
                 n += w == u;
               frees |= v[u - VREG0].reads == v[u - VREG0].mreads + n;
             }
-          x.ok = dup || (!(x.cost < 2 && calls && held) && (!held || frees || most[cl] < room[cl]));
+          bool sharedRemat = false;
+          if (!dup && held && !frees && !calls && most[cl] >= room[cl] && rematHoist[cl] < 2 &&
+              x.nIn == 1 && x.cost > 1 && T.remat(at(c)) && rematCands.n >= 3) {
+            u32 cnt = 0;
+            for (u32 k : rematCands)
+              if (k <= c && sameOne(at(c), at(k)) && ++cnt >= 3) {
+                sharedRemat = true;
+                break;
+              }
+          }
+          x.ok = dup || sharedRemat || (!(x.cost < 2 && calls && held) && (!held || frees || most[cl] < room[cl]));
+          if (sharedRemat)
+            rematHoist[cl]++;
           most[cl] += x.ok && held && !dup && !frees;
           if (x.ok && held && !dup && x.nIn == 1)
             kept.push(c);

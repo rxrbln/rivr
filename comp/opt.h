@@ -932,7 +932,7 @@ struct Opt : OptEpochs {
   static bool invOp(const Loop& L, Inst* s);
   Inst* invCopy(const Loop& L, Inst* s, Block* P, u32& j);
   using Sym = SymTerm;
-  Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
+  Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false, bool* contOut = nullptr);
   bool countedAt(const Loop& L, Block* b, Counted& c);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
   bool wordSteps(Inst* c, Inst* i0, Inst* n, i64 step);

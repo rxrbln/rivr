@@ -306,6 +306,11 @@ struct X86 : Target {
       return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }
+  u32 rematCost(const MInst& m) override {
+    if (!m32 && m.op == MOVRI && !fits32(m.imm) && (u64)m.imm > 0xffffffffull)
+      return 2;
+    return 1;
+  }
   bool invariant(const MInst& m) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
   bool enableExt(ExtQuery q) override;

@@ -2855,6 +2855,14 @@ bool Opt::simplifyInst(Inst* i) {
     case Op::Ne:
       if (((i->op == Op::Eq && isK(b, 0)) || (i->op == Op::Ne && isK(b, 1))) && invertCmp())
         return true;
+      // IToF never produces -0.0 (0 converts to +0.0)
+      if (intScalar && i->ty == IT_W && !i->imm && isC(b) && a->op == Op::Bitcast && a->args.n == 1 &&
+          a->args[0]->op == Op::IToF &&
+          ((W == 64 && a->args[0]->ty == IT_F64 && (u64)b->imm == 0x8000000000000000ull) ||
+           (W == 32 && a->args[0]->ty == IT_F32 && (u32)b->imm == 0x80000000u))) {
+        toConst(i, i->op == Op::Ne ? 1 : 0, IT_W);
+        return true;
+      }
       if (intScalar && i->ty == IT_W && isK(b, 0) && (bitValue(i) || shiftMaskZero(a, i->imm ? (u32)i->imm : W)))
         return true;
       return cmpSameAddr();
@@ -2916,6 +2924,23 @@ bool Opt::simplifyInst(Inst* i) {
                                       : (a->sign ? Op::LeS : Op::LeU);
           i->imm = 0;
           return mutate2(i, nop, ax, bx);
+        }
+        // feq(itof.s(ext_w(ftoi.s(itof.s(x)))), itof.s(x)) == eq(ext_w(x), x)
+        // Exact for all 64-bit signed x when w <= 32 because every w-bit integer
+        // and its boundaries +/-2^(w-1) (or 2^w) are exact in f64.
+        if (W == 64 && a->ty == IT_F64 && a->sign && (i->op == Op::FEq || i->op == Op::FNe)) {
+          for (u32 side = 0; side < 2; side++) {
+            Inst *ex = side ? bx : ax, *raw = side ? a : b;
+            if ((ex->op == Op::SExt || ex->op == Op::ZExt) && ex->imm > 0 && ex->imm <= 32 &&
+                ex->args[0]->op == Op::FToI && ex->args[0]->sign && ex->args[0]->args.n == 1 &&
+                ex->args[0]->args[0] == raw) {
+              Inst* rx = raw->args[0];
+              Inst* ne = insertAt(i->bb, indexOf(i->bb, i), ex->op, IT_W, i->loc, rx);
+              ne->imm = ex->imm;
+              i->imm = 0;
+              return mutate2(i, i->op == Op::FEq ? Op::Eq : Op::Ne, ne, rx);
+            }
+          }
         }
       }
       break;
@@ -6730,13 +6755,19 @@ void Opt::dominatingConditions() {
             setK(i, ai, eqs.p[ei].v);
         }
       }
-      bool div = false, nonNeg = false, ucmp = false, cmp = false, cz = false;
+      bool div = false, nonNeg = false, ucmp = false, cmp = false, cz = false, ext = false;
       switch (i->op) {
       case Op::DivS:
       case Op::RemS:
         div = isC(i->args[1]) && (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
         if (!div)
           continue;
+        break;
+      case Op::SExt:
+      case Op::ZExt:
+        if (i->ty != IT_W || i->imm <= 0 || (u32)i->imm >= M->wordBits)
+          continue;
+        ext = true;
         break;
       case Op::ShrA:
       case Op::Abs:
@@ -6891,6 +6922,34 @@ void Opt::dominatingConditions() {
         if (decides(fp, nf, i->op, i->args[0], i->args[1], (u32)i->imm, v, true)) {
           toConst(i, v, IT_W);
           changed = true;
+        }
+        continue;
+      }
+      if (ext) {
+        Inst* a = i->args[0];
+        if (!hasFact(a))
+          continue;
+        u32 bw = (u32)i->imm;
+        i64 v = 0;
+        if (i->op == Op::SExt) {
+          Inst halfK{};
+          halfK.op = Op::Const;
+          halfK.ty = IT_W;
+          halfK.imm = (i64)(1ull << (bw - 1));
+          if ((bw == 32 && decides(fp, nf, Op::LtU, a, &halfK, 32, v, true) && v) ||
+              (decides(fp, nf, Op::LtU, a, &halfK, 0, v, true) && v)) {
+            i->op = Op::ZExt;
+            changed = true;
+          }
+        } else {
+          Inst fullK{};
+          fullK.op = Op::Const;
+          fullK.ty = IT_W;
+          fullK.imm = (i64)(1ull << bw);
+          if (decides(fp, nf, Op::LtU, a, &fullK, 0, v, true) && v) {
+            replace(i, a);
+            changed = true;
+          }
         }
         continue;
       }
@@ -10356,7 +10415,79 @@ void Opt::finish(u32 level) {
         follow(CLEAN);
       PASS(placeLate);
     }
-    if (PASS(narrowCompares)) {  // of expanded minima
+    // Narrow SExt -> ZExt when a single-predecessor unsigned range check proves the sign bit is 0
+    // (catches SExt instructions sunk into guarded blocks by placeLate after narrowCompares).
+    bool guardedExt = false;
+    for (Block* b : f->blocks) {
+      if (b->preds.n != 1 || !b->insts.n)
+        continue;
+      Block* p = b->preds[0];
+      Inst* br = p->term();
+      if (!br || br->op != Op::CondBr || br->tgt[0] == br->tgt[1])
+        continue;
+      bool taken = br->tgt[0] == b;
+      Inst* conds[2] = {br->args[0], nullptr};
+      u32 nc = 1;
+      if (taken && conds[0]->op == Op::And && conds[0]->args.n == 2) {
+        conds[1] = conds[0]->args[1];
+        conds[0] = conds[0]->args[0];
+        nc = 2;
+      }
+      for (u32 ci = 0; ci < nc; ci++) {
+        Inst* c = conds[ci];
+        if (!c || c->dead || c->args.n != 2 || c->args[0]->ty != IT_W)
+          continue;
+        if (M->wordBits == 64 && ((taken && c->op == Op::Eq) || (!taken && c->op == Op::Ne)) && !c->imm) {
+          Inst* rx = nullptr;
+          bool rxZExt = false;
+          for (u32 side = 0; side < 2 && !rx; side++) {
+            Inst *ex = c->args[side], *ov = c->args[1 - side];
+            if ((ex->op == Op::SExt || ex->op == Op::ZExt) && ex->imm > 0 && ex->imm <= 32 && ex->args[0] == ov) {
+              rx = ov;
+              rxZExt = ex->op == Op::ZExt;
+            }
+          }
+          if (rx) {
+            for (Inst* i : b->insts)
+              if (!i->dead && i->op == Op::FToI && i->ty == IT_W && !i->imm &&
+                  i->args[0]->op == Op::IToF && i->args[0]->ty == IT_F64 && i->args[0]->args.n == 1 &&
+                  i->args[0]->args[0] == rx && i->sign == i->args[0]->sign && (i->sign || rxZExt)) {
+                replace(i, rx);
+                guardedExt = true;
+              }
+          }
+        }
+        Inst* x = nullptr;
+        u64 lim = 0;
+        bool strict = false;
+        u32 cw = c->imm == 32 ? 32u : M->wordBits;
+        u64 cm = lowMask(cw);
+        if (taken && (c->op == Op::LtU || c->op == Op::LeU) && isC(c->args[1])) {
+          x = c->args[0];
+          lim = (u64)c->args[1]->imm & cm;
+          strict = c->op == Op::LtU;
+        } else if (!taken && (c->op == Op::LtU || c->op == Op::LeU) && isC(c->args[0])) {
+          x = c->args[1];
+          lim = (u64)c->args[0]->imm & cm;
+          strict = c->op == Op::LeU;
+        }
+        if (!x || isC(x))
+          continue;
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op != Op::SExt || i->ty != IT_W || i->args[0] != x || i->imm <= 0 || (u32)i->imm > cw ||
+              (u32)i->imm >= M->wordBits)
+            continue;
+          u64 half = 1ull << ((u32)i->imm - 1);
+          if (strict ? lim <= half : lim < half) {
+            i->op = Op::ZExt;
+            guardedExt = true;
+          }
+        }
+      }
+    }
+    if (guardedExt)
+      irEpoch++;
+    if (PASS(narrowCompares) || guardedExt) {  // of expanded minima and guarded extensions
       PASS(narrow);
       follow(CLEAN);
     }
