@@ -26517,6 +26517,14 @@ enum AtomicOpKind : u8 {
   AT_CMPXCHG = 8,
 };
 
+// Not __atomic_fetch_and/or/xor: GCC 16.1 loses the operand when the result goes to the same variable
+template <class T, class Fn>
+static T atomicUpdate(T* p, Fn next) {
+  T old = __atomic_load_n(p, __ATOMIC_SEQ_CST);
+  while (!__atomic_compare_exchange_n(p, &old, (T)next(old), true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+  }
+  return old;
+}
 template <class T>
 static T execAtomicPrim(T* p, AtomicOpKind op, T val, T rep) {
   switch (op) {
@@ -26524,9 +26532,9 @@ static T execAtomicPrim(T* p, AtomicOpKind op, T val, T rep) {
   case AT_STORE: __atomic_store_n(p, val, __ATOMIC_SEQ_CST); return val;
   case AT_ADD: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
   case AT_SUB: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-  case AT_AND: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-  case AT_OR: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-  case AT_XOR: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
+  case AT_AND: return atomicUpdate(p, [&](T old) { return old & val; });
+  case AT_OR: return atomicUpdate(p, [&](T old) { return old | val; });
+  case AT_XOR: return atomicUpdate(p, [&](T old) { return old ^ val; });
   case AT_EXCHANGE: return __atomic_exchange_n(p, val, __ATOMIC_SEQ_CST);
   case AT_CMPXCHG: {
     T expected = val;
@@ -26543,19 +26551,22 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
   JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
   if (t->kind == TA_F32 || t->kind == TA_F64 || t->kind == TA_F16)
     rt->throwTypeError("Atomics does not support floating-point TypedArrays");
-  int64_t idx = (int64_t)rt->toNumberVal(a[1]);
+  int64_t idx = idxFromNum(rt->toNumberVal(a[1]));
   if (idx < 0 || (uint64_t)idx >= t->len)
     rt->throwRangeError("Atomics index out of range");
   bool isBig = (t->kind == TA_I64 || t->kind == TA_U64);
   uint64_t uv = 0, urep = 0;
+  JSVal stored = n > 2 ? a[2] : JS_UNDEF;  // the result of store() is the value before it is cut to the element
   if (op != AT_LOAD) {
-    JSVal vArg = n > 2 ? a[2] : JS_UNDEF;
+    JSVal vArg = stored;
     if (isBig) {
       if (!isBigInt(vArg))
         rt->throwTypeError("Cannot convert value to a BigInt");
       uv = (uint64_t)bigFromVal(vArg).toI64();
     } else {
-      uv = (uint64_t)(int64_t)toInt32(fromNum(rt->toNumberVal(vArg)));
+      const double d = rt->toNumberVal(vArg);
+      uv = (uint64_t)(int64_t)toInt32(fromNum(d));
+      stored = fromNum(std::isnan(d) ? 0.0 : std::trunc(d) + 0.0);
     }
   }
   if (op == AT_CMPXCHG) {
@@ -26568,17 +26579,19 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
       urep = (uint64_t)(int64_t)toInt32(fromNum(rt->toNumberVal(rArg)));
     }
   }
+  JSVal res = JS_UNDEF;
   switch (t->kind) {
-  case TA_I8: return fromNum((double)execAtomicPrim<int8_t>((int8_t*)t->data + idx, op, (int8_t)uv, (int8_t)urep));
-  case TA_U8: return fromNum((double)execAtomicPrim<uint8_t>((uint8_t*)t->data + idx, op, (uint8_t)uv, (uint8_t)urep));
-  case TA_I16: return fromNum((double)execAtomicPrim<int16_t>((int16_t*)t->data + idx, op, (int16_t)uv, (int16_t)urep));
-  case TA_U16: return fromNum((double)execAtomicPrim<uint16_t>((uint16_t*)t->data + idx, op, (uint16_t)uv, (uint16_t)urep));
-  case TA_I32: return fromNum((double)execAtomicPrim<int32_t>((int32_t*)t->data + idx, op, (int32_t)uv, (int32_t)urep));
-  case TA_U32: return fromNum((double)execAtomicPrim<uint32_t>((uint32_t*)t->data + idx, op, (uint32_t)uv, (uint32_t)urep));
-  case TA_I64: return rt->newBigInt(VmBigInt::fromI64(execAtomicPrim<int64_t>((int64_t*)t->data + idx, op, (int64_t)uv, (int64_t)urep)));
-  case TA_U64: return rt->newBigInt(VmBigInt::fromU64(execAtomicPrim<uint64_t>((uint64_t*)t->data + idx, op, uv, urep)));
-  default: return JS_UNDEF;
+  case TA_I8: res = fromNum((double)execAtomicPrim<int8_t>((int8_t*)t->data + idx, op, (int8_t)uv, (int8_t)urep)); break;
+  case TA_U8: res = fromNum((double)execAtomicPrim<uint8_t>((uint8_t*)t->data + idx, op, (uint8_t)uv, (uint8_t)urep)); break;
+  case TA_I16: res = fromNum((double)execAtomicPrim<int16_t>((int16_t*)t->data + idx, op, (int16_t)uv, (int16_t)urep)); break;
+  case TA_U16: res = fromNum((double)execAtomicPrim<uint16_t>((uint16_t*)t->data + idx, op, (uint16_t)uv, (uint16_t)urep)); break;
+  case TA_I32: res = fromNum((double)execAtomicPrim<int32_t>((int32_t*)t->data + idx, op, (int32_t)uv, (int32_t)urep)); break;
+  case TA_U32: res = fromNum((double)execAtomicPrim<uint32_t>((uint32_t*)t->data + idx, op, (uint32_t)uv, (uint32_t)urep)); break;
+  case TA_I64: res = rt->newBigInt(VmBigInt::fromI64(execAtomicPrim<int64_t>((int64_t*)t->data + idx, op, (int64_t)uv, (int64_t)urep))); break;
+  case TA_U64: res = rt->newBigInt(VmBigInt::fromU64(execAtomicPrim<uint64_t>((uint64_t*)t->data + idx, op, uv, urep))); break;
+  default: break;
   }
+  return op == AT_STORE ? stored : res;
 }
 template <AtomicOpKind Op>
 static JSVal natAtomicsOp(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -26600,7 +26613,7 @@ static JSVal natAtomicsIsLockFree(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   isShared = (ab && ab->shared);
   if (requireShared && !isShared)
     rt->throwTypeError("Atomics.wait/waitAsync requires a SharedArrayBuffer");
-  int64_t idx = (int64_t)rt->toNumberVal(a[1]);
+  int64_t idx = idxFromNum(rt->toNumberVal(a[1]));
   if (idx < 0 || (uint64_t)idx >= t->len)
     rt->throwRangeError("Atomics index out of range");
   outTa = t;
@@ -77551,6 +77564,23 @@ var bad = "";
   });
 }
 )JS";
+static const char* const kAtomicsScript = R"JS(
+// Atomics on every integer array
+var bad = "";
+{
+  const W = ["add 5 0,8,0 8","add -1 0,-128,0 -128","add 0 0,7,0 7","add -1 0,0,0 0","add -1 0,0,0 0","add -1 0,0,0 0","sub 5 0,2,0 2","sub -1 0,126,0 126","sub 0 0,-7,0 -7","sub -1 0,-2,0 -2","sub -1 0,-2,0 -2","sub -1 0,-2,0 -2","and 5 0,1,0 1","and -1 0,-127,0 -127","and 0 0,0,0 0","and -1 0,1,0 1","and -1 0,1,0 1","and -1 0,1,0 1","or 5 0,7,0 7","or -1 0,-1,0 -1","or 0 0,7,0 7","or -1 0,-1,0 -1","or -1 0,-1,0 -1","or -1 0,-1,0 -1","xor 5 0,6,0 6","xor -1 0,126,0 126","xor 0 0,7,0 7","xor -1 0,-2,0 -2","xor -1 0,-2,0 -2","xor -1 0,-2,0 -2","exchange 5 0,3,0 3","exchange -1 0,-127,0 -127","exchange 0 0,7,0 7","exchange -1 0,1,0 1","exchange -1 0,1,0 1","exchange -1 0,1,0 1","store 3 0,3,0 3","store 129 0,-127,0 -127","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,1,0 1","store 2147483649 0,1,0 1","5 9 9 9","add 5 0,8,0 8","add 255 0,128,0 128","add 0 0,7,0 7","add 255 0,0,0 0","add 255 0,0,0 0","add 255 0,0,0 0","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,249,0 249","sub 255 0,254,0 254","sub 255 0,254,0 254","sub 255 0,254,0 254","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and 255 0,1,0 1","and 255 0,1,0 1","and 255 0,1,0 1","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or 255 0,255,0 255","or 255 0,255,0 255","or 255 0,255,0 255","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor 255 0,254,0 254","xor 255 0,254,0 254","xor 255 0,254,0 254","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange 255 0,1,0 1","exchange 255 0,1,0 1","exchange 255 0,1,0 1","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,1,0 1","store 2147483649 0,1,0 1","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add -1 0,0,0 0","add -1 0,-32768,0 -32768","add -1 0,0,0 0","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,-7,0 -7","sub -1 0,-2,0 -2","sub -1 0,32766,0 32766","sub -1 0,-2,0 -2","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and -1 0,1,0 1","and -1 0,-32767,0 -32767","and -1 0,1,0 1","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or -1 0,-1,0 -1","or -1 0,-1,0 -1","or -1 0,-1,0 -1","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor -1 0,-2,0 -2","xor -1 0,32766,0 32766","xor -1 0,-2,0 -2","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange -1 0,1,0 1","exchange -1 0,-32767,0 -32767","exchange -1 0,1,0 1","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,-32767,0 -32767","store 2147483649 0,1,0 1","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add 65535 0,0,0 0","add 65535 0,32768,0 32768","add 65535 0,0,0 0","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,65529,0 65529","sub 65535 0,65534,0 65534","sub 65535 0,32766,0 32766","sub 65535 0,65534,0 65534","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and 65535 0,1,0 1","and 65535 0,32769,0 32769","and 65535 0,1,0 1","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or 65535 0,65535,0 65535","or 65535 0,65535,0 65535","or 65535 0,65535,0 65535","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor 65535 0,65534,0 65534","xor 65535 0,32766,0 32766","xor 65535 0,65534,0 65534","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange 65535 0,1,0 1","exchange 65535 0,32769,0 32769","exchange 65535 0,1,0 1","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,32769,0 32769","store 2147483649 0,1,0 1","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add -1 0,0,0 0","add 65535 0,98304,0 98304","add -1 0,-2147483648,0 -2147483648","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,-7,0 -7","sub -1 0,-2,0 -2","sub 65535 0,32766,0 32766","sub -1 0,2147483646,0 2147483646","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and -1 0,1,0 1","and 65535 0,32769,0 32769","and -1 0,-2147483647,0 -2147483647","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or -1 0,-1,0 -1","or 65535 0,65535,0 65535","or -1 0,-1,0 -1","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor -1 0,-2,0 -2","xor 65535 0,32766,0 32766","xor -1 0,2147483646,0 2147483646","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange -1 0,1,0 1","exchange 65535 0,32769,0 32769","exchange -1 0,-2147483647,0 -2147483647","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,32769,0 32769","store 2147483649 0,-2147483647,0 -2147483647","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add 4294967295 0,0,0 0","add 65535 0,98304,0 98304","add 4294967295 0,2147483648,0 2147483648","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,4294967289,0 4294967289","sub 4294967295 0,4294967294,0 4294967294","sub 65535 0,32766,0 32766","sub 4294967295 0,2147483646,0 2147483646","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and 4294967295 0,1,0 1","and 65535 0,32769,0 32769","and 4294967295 0,2147483649,0 2147483649","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or 4294967295 0,4294967295,0 4294967295","or 65535 0,65535,0 65535","or 4294967295 0,4294967295,0 4294967295","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor 4294967295 0,4294967294,0 4294967294","xor 65535 0,32766,0 32766","xor 4294967295 0,2147483646,0 2147483646","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange 4294967295 0,1,0 1","exchange 65535 0,32769,0 32769","exchange 4294967295 0,2147483649,0 2147483649","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,32769,0 32769","store 2147483649 0,2147483649,0 2147483649","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add -1 0,0,0 0","add 65535 0,98304,0 98304","add 4294967295 0,6442450944,0 6442450944","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,-7,0 -7","sub -1 0,-2,0 -2","sub 65535 0,32766,0 32766","sub 4294967295 0,2147483646,0 2147483646","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and -1 0,1,0 1","and 65535 0,32769,0 32769","and 4294967295 0,2147483649,0 2147483649","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or -1 0,-1,0 -1","or 65535 0,65535,0 65535","or 4294967295 0,4294967295,0 4294967295","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor -1 0,-2,0 -2","xor 65535 0,32766,0 32766","xor 4294967295 0,2147483646,0 2147483646","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange -1 0,1,0 1","exchange 65535 0,32769,0 32769","exchange 4294967295 0,2147483649,0 2147483649","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,32769,0 32769","store 2147483649 0,2147483649,0 2147483649","5 9 9 9","add 5 0,8,0 8","add 255 0,384,0 384","add 0 0,7,0 7","add 18446744073709551615 0,0,0 0","add 65535 0,98304,0 98304","add 4294967295 0,6442450944,0 6442450944","sub 5 0,2,0 2","sub 255 0,126,0 126","sub 0 0,18446744073709551609,0 18446744073709551609","sub 18446744073709551615 0,18446744073709551614,0 18446744073709551614","sub 65535 0,32766,0 32766","sub 4294967295 0,2147483646,0 2147483646","and 5 0,1,0 1","and 255 0,129,0 129","and 0 0,0,0 0","and 18446744073709551615 0,1,0 1","and 65535 0,32769,0 32769","and 4294967295 0,2147483649,0 2147483649","or 5 0,7,0 7","or 255 0,255,0 255","or 0 0,7,0 7","or 18446744073709551615 0,18446744073709551615,0 18446744073709551615","or 65535 0,65535,0 65535","or 4294967295 0,4294967295,0 4294967295","xor 5 0,6,0 6","xor 255 0,126,0 126","xor 0 0,7,0 7","xor 18446744073709551615 0,18446744073709551614,0 18446744073709551614","xor 65535 0,32766,0 32766","xor 4294967295 0,2147483646,0 2147483646","exchange 5 0,3,0 3","exchange 255 0,129,0 129","exchange 0 0,7,0 7","exchange 18446744073709551615 0,1,0 1","exchange 65535 0,32769,0 32769","exchange 4294967295 0,2147483649,0 2147483649","store 3 0,3,0 3","store 129 0,129,0 129","store 7 0,7,0 7","store 1 0,1,0 1","store 32769 0,32769,0 32769","store 2147483649 0,2147483649,0 2147483649","5 9 9 9","false 1 0,1","false -1 0,255","false 0 0,0","false 0 0,0","false 0 0,0","false Infinity 0,0","false -Infinity 0,0","false 0 0,0","false 0 0,0","false 7 0,7","false 1099511627776 0,0","1180591620717411303424 0 18446744073709551615 -1","at undefined 4","at NaN 4","at 0.9 4","at -0.5 4","at 1 5","at -1 RangeError","at 2 RangeError","at Infinity RangeError","at -Infinity RangeError","at 4294967296 RangeError","at 18446744073709552000 RangeError"], o = [];
+  for (const T of [Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array]) {
+    const b = T === BigInt64Array || T === BigUint64Array, n = x => b ? BigInt(x) : x, t = new T(3);
+    for (const k of ["add", "sub", "and", "or", "xor", "exchange", "store"])
+      for (const [x, y] of [[5, 3], [255, 129], [0, 7], [-1, 1], [65535, 32769], [4294967295, 2147483649]]) { t[1] = n(x); o.push(k + " " + Atomics[k](t, 1, n(y)) + " " + t.join() + " " + Atomics.load(t, 1)); }
+    t[1] = n(5); o.push(Atomics.compareExchange(t, 1, n(5), n(9)) + " " + t[1] + " " + Atomics.compareExchange(t, 1, n(5), n(1)) + " " + t[1]);
+  }
+  for (const v of [1.7, -1.7, -0, -0.5, NaN, Infinity, -Infinity, undefined, "x", "7", 2 ** 40]) { const t = new Uint8Array(2), r = Atomics.store(t, 1, v); o.push(Object.is(r, -0) + " " + r + " " + t); }
+  { const t = new BigInt64Array(1); o.push(Atomics.store(t, 0, 1n << 70n) + " " + t + " " + Atomics.store(t, 0, (1n << 64n) - 1n) + " " + t); }
+  for (const i of [undefined, NaN, 0.9, -0.5, "1", -1, 2, Infinity, -Infinity, 2 ** 32, 2 ** 64]) { let r; try { r = Atomics.add(new Int8Array([4, 5]), i, 1); } catch (e) { r = e.name; } o.push("at " + i + " " + r); }
+  if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += i + ": " + v + " instead of " + W[i] + "; "; });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79653,6 +79683,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("Atomics", {kAtomicsScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
       ok = false;
