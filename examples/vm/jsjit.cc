@@ -14986,7 +14986,7 @@ static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     JSArray* arr = asPtr<JSArray>(a[1]);
     if (arr->len > 65536u)
       rt->throwRangeError("Maximum call stack size exceeded");
-    if (!(arr->flags & ARR_BIG_SPARSE))
+    if (!(arr->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32)))
       return rt->call(th, thisArg, arr->data, arr->len);
     std::vector<JSVal> tmp(arr->len);
     for (u32 i = 0; i < arr->len; i++)
@@ -26124,7 +26124,11 @@ static JSVal natReflectConstruct(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::vector<JSVal> args;
   if (isTag(a[1], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[1]);
-    args.assign(arr->data, arr->data + arr->len);
+    if (arr->len > 65536u)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize(arr->len);
+    for (u32 i = 0; i < arr->len; i++)
+      args[i] = rt->arrGetAt(arr, i);
   } else {
     u32 len = (u32)std::max<int64_t>(0, (int64_t)toNumber(rt->getProp(a[1], rt->propLength)));
     for (u32 i = 0; i < len; i++)
@@ -26232,7 +26236,11 @@ static JSVal natReflectApply(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::vector<JSVal> args;
   if (isTag(a[2], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[2]);
-    args.assign(arr->data, arr->data + arr->len);
+    if (arr->len > 65536u)
+      rt->throwRangeError("Maximum call stack size exceeded");
+    args.resize(arr->len);
+    for (u32 i = 0; i < arr->len; i++)
+      args[i] = rt->arrGetAt(arr, i);
   } else {
     u32 len = (u32)std::max<int64_t>(0, (int64_t)toNumber(rt->getProp(a[2], rt->propLength)));
     for (u32 i = 0; i < len; i++)
@@ -68455,6 +68463,15 @@ function test_symbol_bigint_ab_meta() {
     deleteProperty(t, k) { return Reflect.deleteProperty(t, k); }
   });
   prx.c = 5;
+  // Indexed writes to an empty array can select packed int32 storage.
+  const packedArgs = [];
+  packedArgs[0] = 3;
+  packedArgs[1] = -7;
+  function checkArgs(x, y) { return x === 3 && y === -7; }
+  function ArgsCtor(x, y) { this.ok = checkArgs(x, y); }
+  if (!checkArgs.apply(null, packedArgs) || !Reflect.apply(checkArgs, null, packedArgs) ||
+      !Reflect.construct(ArgsCtor, packedArgs).ok)
+    throw new Error("packed argument list");
   const fnP = new Proxy((x, y) => x + y, { apply(t, th, args) { return Reflect.apply(t, th, args) * 2; } });
   const metaRes = `${Object.keys(mo).join(",")}:${mo.h}:${frz.x}:${frz.y}:${Object.isFrozen(frz)}:${Object.is(NaN, NaN)}:${Object.is(+0, -0)}|${prx.a},${prx.c},${prx.z},${"b" in prx},${delete prx.b},${"b" in tgt},${fnP(3, 4)},${Reflect.ownKeys({ a: 1, [s1]: 2 }).length}`;
 

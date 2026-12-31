@@ -966,6 +966,8 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
 
 ## Repository Layout
 
+- `examples/vm/jsjit.cc` — JavaScript VM. Argument lists for `Function.prototype.apply`,
+  `Reflect.apply` and `Reflect.construct` expand packed integers into tagged values.
 - `front/` — lexer, parser, semantic analysis, generics/RAII, SSA lowering, formatter; `front/c/` the C front end
 - `comp/` — SSA IR, optimizer passes, loop/SLP vectorizer, ABI, expansion, legalization, CLI driver
 - `codegen/` — target-independent ISel, regalloc, LICM, scheduler, delay slots, ELF/DWARF/JIT, and per-ISA backends
