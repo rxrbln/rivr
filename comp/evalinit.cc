@@ -315,6 +315,25 @@ struct Eval {
       r.push(a[0]);
       return fill(a[0], a[1], a[2]);
     }
+    if (a.n == 3 && n == "memcmp" && !a[2].obj) {
+      const u64 len = (u64)a[2].v;
+      if (!len) {
+        r.push(Val{0, 0});
+        return true;
+      }
+      const Obj *x = at(a[0], len, false), *y = at(a[1], len, false);
+      auto bytes = [](u32) { return false; };
+      if (!x || !y || !eachPtr(*x, (u64)a[0].v, len, bytes) || !eachPtr(*y, (u64)a[1].v, len, bytes))
+        return false;
+      int cmp = 0;
+      for (u64 i = 0; i < len && !cmp; i++) {
+        if (++steps > limit)
+          return false;
+        cmp = x->data[(u32)(a[0].v + i)] - y->data[(u32)(a[1].v + i)];
+      }
+      r.push(Val{cmp, 0});
+      return true;
+    }
     if (a.n == 1 && n == "strlen") {
       Val c = a[0];
       Obj* o = at(c, 1, false);

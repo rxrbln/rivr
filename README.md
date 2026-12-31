@@ -335,6 +335,14 @@ software fallbacks from `comp/prelude.cc`.
 
 ### krnl targets
 
+For C++ objects, use `rivr --target x86-64-krnl -ffreestanding -std=c++20 -c file.cc`
+with the target's include directories. In freestanding mode the compiler's
+`limits.h` supplies the numeric limits without searching for a second system
+header. The C++ front end deduces pointers to fixed-size arrays such as
+`auto (*rows)[4]` and supports C++20 parenthesized aggregate initialization in
+placement new. Constant evaluation handles `__builtin_memcmp` on byte ranges,
+including comparisons in `constexpr` string views.
+
 On `i386-krnl`, the entry stub skips the return address and task argument that
 krnl places below the aligned process stack. This gives `main` the loader's
 `argc` and `argv` and preserves stack alignment for calls.

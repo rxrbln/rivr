@@ -2184,7 +2184,7 @@ void CParser::declarator(Type* t, bool cnst, Declor& d, bool initRef, bool initR
     u32 in = at;
     skipParens();
     Vec<Param_> ps;
-    t = suffix(t, &ps, cnst, false, isRef, &d, isRvalRef);
+    t = suffix(t, &ps, cnst, false, isRef, &d, isRvalRef, d.attrs && d.attrs->isAuto && t->kind == Type::Void);
     u32 end = at;
     at = in + 1;
     declarator(t, cnst, d);
@@ -2304,7 +2304,7 @@ void CParser::cxxFnSpecs(const Vec<Param_>& ps, Declor& d, Type*& t) {
 }
 
 Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool retRef, Declor* decl,
-                      bool retRvalRef) {
+                      bool retRvalRef, bool autoArray) {
   Loc l = loc();
   Depth _d(*this, l);
   if (k(1) != T_LBRACK && accept(T_LBRACK)) {
@@ -2341,11 +2341,12 @@ Type* CParser::suffix(Type* t, Vec<Param_>* params, bool cnst, bool param, bool 
       }
     }
     expect(T_RBRACK);
-    t = suffix(t, nullptr, cnst);
+    t = suffix(t, nullptr, cnst, false, false, nullptr, false, autoArray);
     if (isFnType(t))
       cError(l, "an array of functions");
     // Windows' headers have parameters '[]' of structs not complete yet
-    if (!(param && T.pe && !complete(t)))
+    // In auto (*p)[N] the element type is a placeholder until the initializer.
+    if (!autoArray && !(param && T.pe && !complete(t)))
       needComplete(t, l);
     if (vlaLen || isVla(t))
       return vlaArray(t, vlaLen ? vlaLen : num(n, tuintptr(), l));
