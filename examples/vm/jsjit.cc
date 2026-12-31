@@ -23449,7 +23449,7 @@ struct JsonParser {
         bool simpleKey = tryParseSimpleStr(ksv);
         uint32_t kh = simpleKey ? vmHashBytes(ksv.data(), ksv.size()) : 0u;
         TEnt* te = nullptr;
-        u32 pid = ~0u;
+        u32 pid = ~0u, hitSid = 0, hitSlot = 0;
         bool tHit = false;
         if (simpleKey) {
           te = &tcache[(sid * 2654435761u ^ kh) & (TCACHE - 1)];
@@ -23457,6 +23457,8 @@ struct JsonParser {
             const std::string& nm = rt.propNames[te->pid];
             if (nm.size() == ksv.size() && vmStrBytesEq(nm.data(), ksv.data(), nm.size())) {
               pid = te->pid;
+              hitSid = te->nextSid; // the value may reuse the entry
+              hitSlot = te->slot;
               tHit = true;
             }
           }
@@ -23482,12 +23484,13 @@ struct JsonParser {
           rt.throwSyntaxError("Expected ':' after property name in JSON");
         JSVal v = parseVal();
         if (tHit) {
-          u32 nsid = te->nextSid, slot = te->slot;
-          o->shapeId = sid = nsid;
-          o->inlineSlots[slot] = v;
-          if (isHeapVal(v))
+          o->shapeId = sid = hitSid;
+          o->inlineSlots[hitSlot] = v;
+          if (isHeapVal(v)) {
             o->flags |= OBJ_HAS_HEAP;
-          rt.noteShapeWrite(nsid, slot, v);
+            JSRuntime::wbObj(o);
+          }
+          rt.noteShapeWrite(hitSid, hitSlot, v);
         } else {
           // Fast direct inline-slot transition when key is new and fits in INLINE_SLOTS
           const Shape& sh = rt.shapes[sid];
@@ -23498,8 +23501,10 @@ struct JsonParser {
               *te = TEnt{sid, kh, pid, nsid, slot};
             o->shapeId = sid = nsid;
             o->inlineSlots[slot] = v;
-            if (isHeapVal(v))
+            if (isHeapVal(v)) {
               o->flags |= OBJ_HAS_HEAP;
+              JSRuntime::wbObj(o);
+            }
             rt.noteShapeWrite(nsid, slot, v);
           } else {
             createDataProp(rt, o, pid, v);
@@ -78217,6 +78222,90 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+static const char* const kJsonParseScript = R"JS(
+  // JSON.parse against a parser written here and against stringify: many key sets, one shape inside itself, collections
+  var bad = '';
+  function slow(s) {
+    let p = 0;
+    const ws = () => { while (' \n\t\r'.includes(s[p]) && p < s.length) p++; };
+    const esc = { n: '\n', t: '\t', b: '\b', f: '\f', r: '\r' };
+    const str = () => {
+      let r = '';
+      for (p++; s[p] !== '"';) {
+        if (s[p] !== '\\') { r += s[p++]; continue; }
+        const c = s[++p]; p++;
+        r += c === 'u' ? String.fromCharCode(parseInt(s.slice(p, p += 4), 16)) : esc[c] || c;
+      }
+      p++;
+      return r;
+    };
+    const val = () => {
+      ws();
+      const c = s[p], r = [];
+      if (c === '{') {
+        p++; ws();
+        if (s[p] === '}') { p++; return { o: r }; }
+        for (;;) {
+          ws(); const k = str(); ws(); p++;
+          const v = val(), i = r.findIndex(e => e[0] === k);
+          if (i < 0) r.push([k, v]); else r[i][1] = v;
+          ws(); if (s[p++] === '}') return { o: r };
+        }
+      }
+      if (c === '[') {
+        p++; ws();
+        if (s[p] === ']') { p++; return r; }
+        for (;;) { r.push(val()); ws(); if (s[p++] === ']') return r; }
+      }
+      if (c === '"') return str();
+      for (const [t, v] of [['true', true], ['false', false], ['null', null]]) if (s.slice(p, p + t.length) === t) { p += t.length; return v; }
+      const q = p;
+      while (p < s.length && '+-.eE0123456789'.includes(s[p])) p++;
+      return Number(s.slice(q, p));
+    };
+    return val();
+  }
+  function same(a, b) {
+    if (b && b.o) {
+      if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+      const k = Object.keys(a), idx = k.some(x => String(x >>> 0) === x);
+      return k.length === b.o.length && b.o.every(([n, v], i) => (idx || k[i] === n) && Object.hasOwn(a, n) && same(a[n], v));
+    }
+    if (Array.isArray(b)) return Array.isArray(a) && a.length === b.length && b.every((v, i) => same(a[i], v));
+    return Object.is(a, b);
+  }
+  let seed = 1;
+  const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const leaf = () => ['1', '-2.5', '"s' + rnd(40) + '"', '"long string ' + rnd(1e6) + '"', 'true', 'null', '"a\\n\\u00e9"', '1e3', '{}', '[]'][rnd(10)];
+  function text(depth, kinds, keys) {
+    const t = rnd(10), a = [];
+    if (!depth || t > 6) return leaf();
+    if (t > 4) { for (let i = rnd(4); i >= 0; i--) a.push(text(depth - 1, kinds, keys)); return '[' + a.join(', ') + ']'; }
+    const k = rnd(kinds), n = 1 + (k * 7) % keys;
+    for (let i = 0; i < n; i++) a.push('"' + (i % 5 === 4 ? 'k' : 'k' + k % 11 + '_') + i + '":' + text(depth - 1, kinds, keys));
+    if (!rnd(9)) a.push('"k0":1');
+    if (!rnd(9)) a.push('"\\u0061' + k + '" : ' + text(depth - 1, kinds, keys));
+    if (!rnd(20)) a.push('"7":2');
+    return '{' + a.join() + '}';
+  }
+  const check = (what, s) => {
+    const v = JSON.parse(s), t = JSON.stringify(v);
+    if (!same(v, slow(s))) bad += what + ';';
+    if (JSON.stringify(JSON.parse(t)) !== t) bad += what + ' twice;';
+  };
+  for (const [kinds, keys] of [[1, 6], [3, 4], [50, 6], [300, 9], [2000, 14], [40, 40]])
+    for (let i = 0; i < 2; i++) check(kinds + '/' + keys, '[' + Array.from({ length: 30 }, () => text(4, kinds, keys)).join() + ']');
+  let deep = '0';
+  for (let i = 0; i < 300; i++) deep = '{"id":' + i + ',"child":' + deep + ',"next":[' + (i % 3 ? '' : '{"id":1,"child":null,"next":[]}') + ']}';
+  check('deep', deep);
+  // Many objects: every one has to come out as it went in
+  const kinds = Array.from({ length: 50 }, (_, k) => Array.from({ length: 6 }, (_, i) => 'p' + k + '_' + i));
+  let c = 0;
+  const mk = (k, d) => { const o = {}; for (const n of kinds[k % 50]) o[n] = d && n.endsWith('2') ? mk(k * 7 + d + c++, d - 1) : 'value ' + c++; return o; };
+  const js = JSON.stringify(Array.from({ length: 400 }, (_, i) => mk(i, 3)));
+  for (let i = 0; i < 2; i++) if (JSON.stringify(JSON.parse(js)) !== js) bad += 'kinds;';
+  if (JSON.stringify(JSON.parse(js, (k, v) => v)) !== js) bad += 'reviver;';
+)JS";
 // Arguments objects of strict code and objects with own accessors, all of one kind have to share their shapes
 static const char* const kSharedShapeScript = R"JS(
   var bad = '', esc;
@@ -81608,7 +81697,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
