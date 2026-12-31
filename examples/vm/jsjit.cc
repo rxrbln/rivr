@@ -37190,6 +37190,11 @@ struct Parser {
     return lex.kind == T_ID || (lex.kind >= T_LET && lex.kind <= T_UNDEF) ||
            lex.kind == T_IMPORT || lex.kind == T_EXPORT || lex.kind == T_ESC_KW || lex.kind == T_DEBUGGER;
   }
+  // {a} and {a = 1}: the key is a name as well
+  void keyIsName(int kind, const std::string& key) {
+    if ((kind != T_ID && kind != T_LET && kind != T_OF && kind != T_UNDEF) || key == "enum")
+      err("the key is no name");
+  }
   std::string eatPropName() {
     if (isPropName() || lex.kind == T_STR) {
       std::string s = lex.text;
@@ -37263,10 +37268,12 @@ struct Parser {
           expect(':');
           pr.val = parsePattern();
         } else {
+          const int kind = lex.kind;
           pr.key = eatPropName();
           if (match(':')) {
             pr.val = parsePattern();
           } else {
+            keyIsName(kind, pr.key);
             Ast* id = mk(AstKind::Ident);
             id->str = pr.key;
             pr.val = id;
@@ -38813,7 +38820,7 @@ struct Parser {
         if (lex.kind == T_ID && lex.text == "async") {
           Lexer save = lex;
           lex.next();
-          if (!lex.hadNewline && lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(')
+          if (!lex.hadNewline && lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=')
             mAsync = true;
           else
             lex = save;
@@ -38824,7 +38831,7 @@ struct Parser {
           Lexer save = lex;
           u8 ak = lex.text == "get" ? 1 : 2;
           lex.next();
-          if (lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(') {
+          if (lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=') {
             p.accKind = ak;
             if (match('[')) {
               p.keyExpr = parseAssign();
@@ -38902,6 +38909,7 @@ struct Parser {
             p.val = parseAssign();
           }
         } else {
+          const int kind = lex.kind;
           p.key = eatPropName();
           if (lex.kind == '(') {
             p.isMethod = true;
@@ -38926,6 +38934,7 @@ struct Parser {
             if (p.key != "__proto__")
               nameAnon(p.val, p.key);
           } else if (match('=')) {
+            keyIsName(kind, p.key);
             Ast* ap = mk(AstKind::AssignPat);
             Ast* id = mk(AstKind::Ident);
             id->str = p.key;
@@ -38934,6 +38943,7 @@ struct Parser {
             nameAnon(ap->b, p.key);
             p.val = ap;
           } else {
+            keyIsName(kind, p.key);
             p.isShorthand = true;
             Ast* id = mk(AstKind::Ident);
             id->str = p.key;
@@ -78040,6 +78050,9 @@ static const char* const kIdentifierScript = R"JS(
   for (const s of ['var 😀 = 1', 'var a😀 = 1', 'var ·a = 1', 'var \\u{1f600} = 1', 'var \\u0031 = 1', 'var a\\u002d = 1', 'v\\u0061r x = 1', 'var v\\u0061r = 1', 'var \ud83d = 1', 'var a\\x61 = 1', 'var \\u{110000} = 1', 'x\u2027y', '/\u2028/', '/a\n/', '/\\\n/', '"\n"', '({v\\u0061r})', 'n\\u0065w Date', 'var {\\u0069f} = {}']) T('SyntaxError', s);
   T('5,6', 'var o = { v\\u0061r: 5 }; o.\\u0069f = 6; return [o.var, o.if].join()'); T('7', 'var l\\u0065t = 7; return l\\u0065t'); T('3', '\ufeffvar\u00a0a\u3000=\u16803\u2028;return\u2003a');
   T('\u2028', 'return "\u2028"'); T('2', 'var a = 4, g = 2; return a\u2028/2/1\u2029/1');
+  for (const [s, ok] of [['({K})', 0], ['({K = 1} = {})', 0], ['var {K} = {}', 0], ['function f({K = 2}) {}', 0], ['({K: 1})', 1], ['({K() {}})', 1], ['var {K: x} = {}', 1], ['({get K() {}})', 1]]) {
+    for (const k of ['if', 'null', 'this', 'class', 'enum', 'new', 'debugger']) { let r = 1; try { Function(s.replace('K', k)); } catch (e) { r = 0; } if (r !== ok) bad += s + ' with ' + k + ';'; }
+    for (const k of ['async', 'get', 'set', 'of', 'undefined', 'static']) try { Function(s.replace('K', k)); } catch (e) { bad += s + ' with ' + k + ' ' + e + ';'; } }
 )JS";
 // let, const and class are visible to other scripts, but no properties of globalThis
 static const char* const kLexicalDecls = R"JS(let gl = 1; const gc = 2; class GK {} var gv = 3; function gf() {} globalThis.gp = 1; let WeakSet = typeof globalThis.WeakSet === 'function' ? 5 : 6;)JS";
