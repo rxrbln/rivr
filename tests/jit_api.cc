@@ -1084,39 +1084,143 @@ static bool testPhase2FastCompileFunc(Target& T) {
   return true;
 }
 
+// a module of T's with one function, whose body build makes, compiled and loaded into img; null on failure
+template <class F>
+static void* jitOne(Target& T, IRModule& M, JitImage& img, Obj& o, int lvl, u8 ret, std::initializer_list<u8> params, F build,
+                    const Vec<JitSym>* syms = nullptr) {
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.cc = T.cc;
+  IRFunc* f = addFunc(M, "one", ret, params, true);
+  Block* b = f->newBlock(nullptr);
+  Vec<Inst*> args;
+  for (u8 ty : params) {
+    Inst* x = f->emitEnd(b, Op::Arg, ty);
+    x->imm = args.n;
+    args.push(x);
+  }
+  Inst* r = build(f, b, args);
+  f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, r);
+  if (!jitCompileFunc(M, f, T, o, lvl))
+    return nullptr;
+  img.load(o, T, false, nullptr, syms);
+  return img.lookup(o, "one");
+}
+
 // what the target lacks: calls of this process's helpers
 static bool testHostHelpers(Target& T) {
   const u8 I64 = T.wordBits() == 64 ? (u8)IT_W : (u8)IT_I64;
   const u64 all = T.features;
-  T.features &= ~(u64)(FT_DIV | FT_REM | FT_FSQRT);
-  bool ok = true;
-  for (int lvl : {-1, 2}) {
-    IRModule M;
-    M.wordBits = T.wordBits();
-    M.ptrBits = T.ptrBits();
-    M.cc = T.cc;
-    IRFunc* f = addFunc(M, "root_and_quotient", IT_F64, {I64, I64}, true);
-    Block* b = f->newBlock(nullptr);
-    Inst *x = f->emitEnd(b, Op::Arg, I64), *y = f->emitEnd(b, Op::Arg, I64);
-    x->imm = 0, y->imm = 1;
-    Inst* q = f->emitEnd(b, Op::DivS, I64, IRFunc::zeroLoc, x, y);
-    Inst* d = f->emitEnd(b, Op::IToF, IT_F64, IRFunc::zeroLoc, q);
-    d->sign = true;
-    f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitEnd(b, Op::FSqrt, IT_F64, IRFunc::zeroLoc, d));
-    Obj o;
-    if (!jitCompileFunc(M, f, T, o, lvl)) {
-      ok = false;
-      break;
+  T.features &= ~(u64)(FT_DIV | FT_REM | FT_FSQRT | FT_FMA | FT_FMAF | FT_MADD | FT_FROUND | FT_FDIV | FT_F16 | FT_F16CVT);
+  const Loc& L = IRFunc::zeroLoc;
+  const char* bad = nullptr;
+  for (int lvl : {-1, 0, 2}) {
+    {
+      IRModule M;
+      JitImage img;
+      Obj o;
+      auto fn = (double (*)(i64, i64))jitOne(T, M, img, o, lvl, IT_F64, {I64, I64}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+        Inst* d = f->emitEnd(b, Op::IToF, IT_F64, L, f->emitEnd(b, Op::DivS, I64, L, x[0], x[1]));
+        d->sign = true;
+        return f->emitEnd(b, Op::FSqrt, IT_F64, L, d);
+      });
+      if (!fn || fn(-((i64)6 << 40), -((i64)3 << 37)) != 4)
+        bad = "a root and a quotient";
     }
-    JitImage img;
-    img.load(o, T, false);
-    auto fn = (double (*)(i64, i64))img.lookup(o, "root_and_quotient");
-    ok = ok && fn && fn(-(i64)6 << 40, -(i64)3 << 37) == 4;
+    for (Op div : {Op::DivS, Op::DivU}) {
+      IRModule M;
+      JitImage img;
+      Obj o;
+      auto fn = (i64 (*)(i64, i64))jitOne(T, M, img, o, lvl, I64, {I64, I64}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+        Inst* q = f->emitEnd(b, div, I64, L, x[0], x[1]);
+        return f->emitEnd(b, Op::Xor, I64, L, q, f->emitEnd(b, div == Op::DivS ? Op::RemS : Op::RemU, I64, L, x[0], x[1]));
+      });
+      const i64 n = ((i64)5 << 40) + 7, d = ((i64)1 << 33) + 1;
+      if (!fn || fn(n, d) != ((n / d) ^ (n % d)))
+        bad = "a quotient and its remainder";
+    }
+    for (u32 mode = 0; mode < FR_COUNT; mode++) {
+      static const double want[FR_COUNT] = {2 - 2, 2 - 3, 3 - 2, 3 - 3, 2 - 2};  // of 2.5 and -2.5
+      IRModule M;
+      JitImage img;
+      Obj o;
+      auto fn = (double (*)(double, float))jitOne(T, M, img, o, lvl, IT_F64, {IT_F64, IT_F32}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+        Inst *r = f->emitEnd(b, Op::FRound, IT_F64, L, x[0]), *s = f->emitEnd(b, Op::FRound, IT_F32, L, x[1]);
+        r->imm = s->imm = mode;
+        return f->emitEnd(b, Op::FAdd, IT_F64, L, r, f->emitEnd(b, Op::FConv, IT_F64, L, s));
+      });
+      if (!fn || fn(2.5, -2.5f) != want[mode])
+        bad = "FRound";
+    }
+    {
+      IRModule M;
+      JitImage img;
+      Obj o;
+      auto fn = (double (*)(double, double, double))jitOne(T, M, img, o, lvl, IT_F64, {IT_F64, IT_F64, IT_F64}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+        return f->emitEnd(b, Op::FDiv, IT_F64, L, f->emitEnd(b, Op::FMA, IT_F64, L, x[0], x[1], x[2]), x[2]);
+      });
+      const double e = 1.0 / (1 << 30);
+      if (!fn || fn(1 + e, 1 - e, -1) != e * e)  // the product is not rounded
+        bad = "FMA";
+    }
+    {
+      IRModule M;
+      JitImage img;
+      Obj o;
+      auto fn = (float (*)(float))jitOne(T, M, img, o, lvl, IT_F32, {IT_F32}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+        Inst* h = f->emitEnd(b, Op::FConv, IT_F16, L, x[0]);
+        return f->emitEnd(b, Op::FConv, IT_F32, L, f->emitEnd(b, Op::FAdd, IT_F16, L, h, h));
+      });
+      if (!fn || fn(1 + 1.0f / 4096) != 2)
+        bad = "f16";
+    }
   }
   T.features = all;
-  if (!ok)
-    fprintf(stderr, "testHostHelpers failed\n");
-  return ok;
+  if (bad)
+    fprintf(stderr, "testHostHelpers: %s failed\n", bad);
+  return !bad;
+}
+
+// floats where the default signature has integer registers, as parameters and as arguments
+static bool testFloatsInWords(Target& T) {
+  const Loc& L = IRFunc::zeroLoc;
+  for (int lvl : {-1, 0, 2}) {
+    IRModule M, N, W;
+    JitImage img, outer, mixed;
+    Obj o, p, q;
+    using Ten = double (*)(double, double, double, double, double, double, double, double, double, float);
+    const std::initializer_list<u8> ten = {IT_F64, IT_F64, IT_F64, IT_F64, IT_F64, IT_F64, IT_F64, IT_F64, IT_F64, IT_F32};
+    auto fn = (Ten)jitOne(T, M, img, o, lvl, IT_F64, ten, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+      return f->emitEnd(b, Op::FSub, IT_F64, L, x[8], f->emitEnd(b, Op::FConv, IT_F64, L, x[9]));
+    });
+    if (!fn || fn(1, 2, 3, 4, 5, 6, 7, 8, 90, 100) != -10) {
+      fprintf(stderr, "testFloatsInWords: parameters failed\n");
+      return false;
+    }
+    auto two = (double (*)(int, double, float))jitOne(T, W, mixed, q, lvl, IT_F64, {IT_W, IT_F64, IT_F32}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+      return f->emitEnd(b, Op::FSub, IT_F64, L, x[1], f->emitEnd(b, Op::FConv, IT_F64, L, x[2]));
+    });
+    if (!two || two(1, 90, 100) != -10) {
+      fprintf(stderr, "testFloatsInWords: after an integer failed\n");
+      return false;
+    }
+    IRFunc* g = addFunc(N, "ten", IT_F64, ten, false);
+    g->imported = true;
+    Vec<JitSym> syms;
+    syms.push(JitSym{"ten", (void*)fn});
+    auto call = (double (*)(double, float))jitOne(T, N, outer, p, lvl, IT_F64, {IT_F64, IT_F32}, [&](IRFunc* f, Block* b, Vec<Inst*>& x) {
+      Inst* c = f->emitEnd(b, Op::Call, IT_F64, L);
+      c->imm = g->index;
+      for (u32 k = 0; k < 10; k++)
+        addArg(c, x[k == 9]);
+      return c;
+    }, &syms);
+    if (!call || call(3, 5) != -2) {
+      fprintf(stderr, "testFloatsInWords: arguments failed\n");
+      return false;
+    }
+  }
+  return true;
 }
 
 #if defined(__x86_64__) && defined(__linux__)
@@ -1254,6 +1358,36 @@ static bool testPhase2PatchAndTrap(Target& T) {
         return false;
       }
 #endif
+      // byte stores on both sides of it stay there, constants' and copied ones
+      for (bool copied : {false, true}) {
+        IRModule M2;
+        JitImage img2;
+        Obj o2;
+        auto fn2 = (intptr_t (*)(u8*, const u8*))jitOne(T, M2, img2, o2, lvl, IT_W, {IT_W, IT_W}, [&](IRFunc* f2, Block* b, Vec<Inst*>& x) {
+          Inst* mid = nullptr;
+          Block* end = f2->newBlock(nullptr);
+          for (i64 k = 0; k < 4; k++) {
+            auto at = [&](Inst* base) { return f2->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, base, f2->emitConstEnd(b, k, IT_W)); };
+            Inst* v = copied ? f2->emitEnd(b, Op::Load, IT_W, IRFunc::zeroLoc, at(x[1])) : f2->emitConstEnd(b, k + 1, IT_W);
+            if (copied)
+              v->size = 1;
+            f2->emitEnd(b, Op::Store, IT_VOID, IRFunc::zeroLoc, at(x[0]), v)->size = 1;
+            if (k == 1) {
+              mid = f2->emitEnd(b, Op::LoadTrap, IT_W, IRFunc::zeroLoc, x[0]);
+              mid->size = 1;
+              mid->tgt[0] = end;
+            }
+          }
+          f2->emitEnd(end, Op::Ret, IT_VOID, IRFunc::zeroLoc, x[0]);
+          return mid;
+        });
+        u8 to[4] = {9, 9, 9, 9};
+        const u8 from[4] = {1, 2, 3, 4};
+        if (!fn2 || fn2(to, from) != 1 || memcmp(to, from, 4)) {
+          fprintf(stderr, "testPhase2PatchAndTrap(LoadTrap lvl=%d): stores moved over it\n", lvl);
+          return false;
+        }
+      }
     }
   }
   return true;
@@ -2562,7 +2696,7 @@ int main() {
 #endif
   if (!testPhase2FastCompileFunc(*T))
     return 1;
-  if (!testHostHelpers(*T))
+  if (!testHostHelpers(*T) || !testFloatsInWords(*T))
     return 1;
   if (!testPhase2PatchAndTrap(*T))
     return 1;
