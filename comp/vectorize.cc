@@ -111,29 +111,30 @@ bool decrementNegative(Inst* x) {
 // whether p is in a loop without h (if h is null: in any loop):
 // code placed in p for h's loop would run in that loop. Natural loops of
 // the back edges t -> d (d dominates t): d and what reaches t avoiding d
-bool otherLoop(IRFunc* f, Block* p, Block* h) {
-  ensureDominators(f);
-  const Vec<i32>& idom = f->domIdom;
-  if (p->id >= f->domOrder.n || f->domOrder[p->id] < 0)
+bool otherLoop(IRFunc* f, Block* p, Block* h, LoopHeaders* kept = nullptr) {
+  LoopHeaders now(f, false);
+  LoopHeaders& loops = kept ? *kept : now;
+  if (!loops.holds())
+    loops.compute();
+  Block* d = loops.then(p);
+  if (!loops.known(d) || !f->domIn[d->id])
     return false;
   // the headers d of such loops dominate p: p's dominator chain
   Vec<u8> in;
-  for (Block* d = p;;) {
+  for (;;) {
     for (Block* t : d->preds)
-      if (t->id < f->domOrder.n && f->domOrder[t->id] >= 0 && irDominates(f, d, t)) {
+      if (loops.dominates(d, t)) {
         irLoopBody(f, d, t, in);
         if (in[p->id] && (!h || !in[h->id]))
           return true;
       }
-    i32 id = idom[d->id];
+    i32 id = f->domIdom[d->id];
     if (id < 0 || (u32)id == d->id)
       break;
-    d = f->blocks[(u32)id];
+    d = loops.at[(u32)id];
   }
   return false;
 }
-
-bool inAnyLoop(IRFunc* f, Block* b) { return otherLoop(f, b, nullptr); }
 
 bool collectHeaderLoop(IRFunc* f, Block* h, Vec<u8>& in) {
   if (h->preds.n < 2 || h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
@@ -571,7 +572,9 @@ struct Vectorizer : VecBase {
   bool ralFree = true;
   u32 ncarry = 0;
 
-  Vectorizer(IRModule& m, IRFunc* fn) : VecBase(m, fn) {}
+  LoopHeaders& loops;
+
+  Vectorizer(IRModule& m, IRFunc* fn, LoopHeaders& loops) : VecBase(m, fn), loops(loops) {}
 
   RIVR_NOINLINE bool isHoisted(Inst* x) const {
     for (Inst* h : headerHoist)
@@ -3091,7 +3094,7 @@ struct Vectorizer : VecBase {
   // outside, or for a P that runs in a loop before, so code before H runs once
   // (own: a block of its own unless P leads nowhere else)
   void preheader(bool own = false) {
-    if (H->preds.n == 2 && (P->succs.n == 1 || (!own && !otherLoop(f, P, H))))
+    if (H->preds.n == 2 && (P->succs.n == 1 || (!own && !otherLoop(f, P, H, &loops))))
       return;
     Vec<u32> ks;
     for (u32 k = 0; k < H->preds.n; k++)
@@ -6352,7 +6355,7 @@ struct Vectorizer : VecBase {
       for (u32 j = 0; j < mem.n; j++)
         if (mem[j].op->op == Op::Store) {
           if (mem[j].base->op == Op::Load)
-            halfPeelBaseInLoop = inAnyLoop(f, mem[j].base->bb);
+            halfPeelBaseInLoop = otherLoop(f, mem[j].base->bb, nullptr, &loops);
           break;
         }
     }
@@ -8201,7 +8204,7 @@ struct OuterLoop : Vectorizer {
   // the starts and ends of inner loops that may be vector loops
   Vec<Pair<Inst*, Inst*>> counts;
 
-  OuterLoop(IRModule& m, IRFunc* fn, bool wide) : Vectorizer(m, fn), wide(wide) {}
+  OuterLoop(IRModule& m, IRFunc* fn, LoopHeaders& loops, bool wide) : Vectorizer(m, fn, loops), wide(wide) {}
 
   // whether x is a word, by d more in each step
   bool word(Inst* x, i64& d) {
@@ -8637,7 +8640,7 @@ struct OuterLoop : Vectorizer {
   RIVR_NOINLINE bool innerBetter() {
     bool better = false;
     auto vectors = [&](Block* b) {
-      Vectorizer v(M, f);
+      Vectorizer v(M, f, loops);
       if (!v.analyze(b) || !v.feasible() || !v.profitable())
         return false;
       if (!v.i0)  // entered from several blocks
@@ -8876,10 +8879,10 @@ bool Opt::vectorize() {
 }
 
 // the loop at h in the narrowest lanes whose vectors fit the registers, of a body rolled up from copies
-static bool vectorizeLoop(IRModule& m, IRFunc* f, Block* h, u32 copies = 1) {
+static bool vectorizeLoop(IRModule& m, IRFunc* f, Block* h, LoopHeaders& loops, u32 copies = 1) {
   u32 least = 0;
   do {
-    Vectorizer v(m, f);
+    Vectorizer v(m, f, loops);
     v.rolled = copies;
     v.least = least;
     if (!v.analyze(h))
@@ -8906,8 +8909,9 @@ bool Opt::vectorizeOuter(bool wide) {
   for (Block* b : f->rpo)
     if (b->preds.n >= 2 && irLoopHeader(f, b))
       heads.push(b);
+  LoopHeaders loops(f, M->verifyIr);
   for (u32 k = heads.n > 1 ? heads.n : 0; k-- > 0;) {
-    OuterLoop o(*M, f, wide);
+    OuterLoop o(*M, f, loops, wide);
     const u32 blocks = f->blocks.n;
     bool take = o.takes(heads[k]);
     if (take && f->blocks.n == blocks && o.E->preds.n > 1)
@@ -8940,22 +8944,22 @@ bool Opt::vectorizeLoops() {
   LoopHeaders loops(f, m.verifyIr);
   if (anyMultiPred)
     for (Block* b : f->blocks)
-      if (loops.is(b))
+      if (loops.is(b, true))
         heads.push(b);
   bool any = false;
   u64 epoch = f->cfgEpoch;  // of heads
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (f->cfgEpoch != epoch && !loops.is(h))
+    if (f->cfgEpoch != epoch && !loops.is(h, true))
       continue;
-    if (vectorizeLoop(m, f, h)) {
+    if (vectorizeLoop(m, f, h, loops)) {
       any = true;
       continue;
     }
     // pointers and further counters as functions of one counter
     Linear ln;
     bool lin = linearize(m, f, h, ln);
-    if (lin && vectorizeLoop(m, f, h)) {
+    if (lin && vectorizeLoop(m, f, h, loops)) {
       any = true;
       continue;
     }
@@ -8966,7 +8970,7 @@ bool Opt::vectorizeLoops() {
     Inst* enter = nullptr;
     if (Block* c = copy ? o.promotedCopy(h, enter) : nullptr) {
       Linear lc;
-      if (vectorizeLoop(m, f, c) || (linearize(m, f, c, lc) && vectorizeLoop(m, f, c))) {
+      if (vectorizeLoop(m, f, c, loops) || (linearize(m, f, c, lc) && vectorizeLoop(m, f, c, loops))) {
         enter->imm = 0;
         h->rem = any = true;
         continue;
@@ -8976,7 +8980,7 @@ bool Opt::vectorizeLoops() {
       o.foldBranches();
       irCleanup(f, false);
       loops.compute();
-      if (!loops.is(h))
+      if (!loops.is(h, true))
         continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
@@ -8984,7 +8988,7 @@ bool Opt::vectorizeLoops() {
     if (!reroll(m, f, h, r))
       continue;
     any = true;
-    if (!vectorizeLoop(m, f, r.head, r.copies))
+    if (!vectorizeLoop(m, f, r.head, loops, r.copies))
       unreroll(f, r);
   }
   if (any)

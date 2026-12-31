@@ -1434,7 +1434,7 @@ inline bool irLoopHeader(const IRFunc* f, Block* b) {
   return false;
 }
 // Loop headers in a function whose loops change one after the other. The dominators of before answer for a header of two
-// edges from blocks they were computed for: one back stays so, as no change of a loop makes a way into another, and
+// edges: one back from a block they were computed for stays so, as no change of a loop makes a way into another, and
 // the other enters. Else they are computed anew.
 struct LoopHeaders {
   IRFunc* f;
@@ -1444,7 +1444,8 @@ struct LoopHeaders {
   u64 epoch = 0;
   LoopHeaders(IRFunc* f, bool verify) : f(f), verify(verify) {}
   void compute();
-  bool is(Block* h);
+  bool holds() const { return at.n && f->domEpoch == epoch; }
+  bool is(Block* h, bool fresh = false);  // fresh: a block made since may enter the loop
   bool known(const Block* b) const { return b->id < at.n && at[b->id] == b; }
   Block* then(Block* b);
   // where the changes add no way between the blocks of then: whether a, one of them, dominates b

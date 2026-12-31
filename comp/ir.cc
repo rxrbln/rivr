@@ -2659,12 +2659,12 @@ void LoopHeaders::compute() {
     at[k] = f->blocks[k];
 }
 
-bool LoopHeaders::is(Block* h) {
+bool LoopHeaders::is(Block* h, bool fresh) {
   if (h->preds.n < 2)
     return false;
-  bool quick = f->domEpoch == epoch && h->preds.n == 2 && h->reachable && known(h);
+  bool quick = holds() && h->preds.n == 2 && h->reachable && known(h);
   for (Block* p : h->preds)
-    quick &= known(p);
+    quick = quick && (known(p) || (fresh && !dominates(h, p)));
   quick = quick && irLoopHeader(f, h);
   if (quick && !verify)
     return true;
@@ -2675,22 +2675,38 @@ bool LoopHeaders::is(Block* h) {
   return loop;
 }
 
-// a block made since has the dominators of its predecessors' nearest common one
+// a block made since: the blocks of then that lead to it through others made since dominate it together
 Block* LoopHeaders::then(Block* b) {
   if (known(b))
     return b;
-  if (made.n <= b->id)
+  if (made.n < f->blocks.n)
     made.resize(f->blocks.n);
   if (made[b->id])
     return made[b->id];
+  IdVec<u8> seen;
+  seen.resize(f->blocks.n);
+  Vec<Block*> work;
+  auto visit = [&](Block* x) {
+    if (!seen[x->id])
+      work.push(x);
+    seen[x->id] = 1;
+  };
+  visit(b);
   Block* d = nullptr;
-  for (Block* p : b->preds) {
-    Block* q = then(p);
-    if (q->id >= f->domIn.n || !f->domIn[q->id])
-      continue;
-    d = d ? d : q;
-    while (!irDominates(f, d, q))
-      d = at[(u32)f->domIdom[d->id]];
+  for (u32 k = 0; k < work.n; k++) {
+    const Block* x = work[k];
+    for (Block* p : x->preds) {
+      Block* q = known(p) ? p : made[p->id];
+      if (!q) {
+        visit(p);
+        continue;
+      }
+      if (!f->domIn[q->id])
+        continue;
+      d = d ? d : q;
+      while (!irDominates(f, d, q))
+        d = at[(u32)f->domIdom[d->id]];
+    }
   }
   return d ? made[b->id] = d : b;
 }
