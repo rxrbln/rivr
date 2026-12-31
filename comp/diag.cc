@@ -59,14 +59,28 @@ static thread_local State st;
 
 const char* esc(const char* c) { return st.color ? c : ""; }
 
+// the text without the mark of exact assembler names
+Vec<char> message(const char* fmt, va_list ap) {
+  va_list again;
+  va_copy(again, ap);
+  Vec<char> s;
+  int len = vsnprintf(nullptr, 0, fmt, ap);
+  s.resize(len > 0 ? (u32)len + 1 : 1);
+  vsnprintf(s.begin(), s.n, fmt, again);
+  va_end(again);
+  u32 n = 0;
+  for (char c : s)
+    if (c != '\1')
+      s[n++] = c;
+  s.resize(n);
+  return s;
+}
+
 void report(const char* kind, const char* color, const Loc& l, const char* flag, const char* fmt, va_list ap) {
   st.setup();
+  Vec<char> msg = message(fmt, ap);
   if (StrBuf* tb = fatalTrapBuf()) {
-    char buf[512];
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    tb->put("rivr: ").put(kind).put(": ");
-    if (n > 0)
-      tb->put(std::string_view(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1));
+    tb->put("rivr: ").put(kind).put(": ").put(msg.begin());
     if (flag)
       tb->put(" [").put(flag).put(']');
     tb->put('\n');
@@ -78,7 +92,7 @@ void report(const char* kind, const char* color, const Loc& l, const char* flag,
   else
     fprintf(stderr, "%srivr: ", esc("\033[1m"));
   fprintf(stderr, "%s%s:%s%s ", esc(color), kind, esc("\033[0m"), esc("\033[1m"));
-  vfprintf(stderr, fmt, ap);
+  fputs(msg.begin(), stderr);
   if (flag)
     fprintf(stderr, " [%s]", flag);
   fprintf(stderr, "%s\n", esc("\033[0m"));

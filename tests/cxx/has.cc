@@ -23,14 +23,19 @@ struct Holder {
   int x;
 };
 static_assert(sizeof(Holder) == sizeof(int));
+#ifdef __APPLE__  // dyld aligns by its pages
+#define FAR 4096
+#else
+#define FAR 8192
+#endif
 struct Far {
-  alignas(8192) char c;
+  alignas(FAR) char c;
 };
 Far far[2];
 [[gnu::noinline]] int pick(int x) { return __builtin_expect_with_probability(x > 3, 1, 0.1) ? x * 2 : x; }
 
 int main() {
-  I(((unsigned long long)&far[1]) % 8192);
+  I(((unsigned long long)&far[1]) % FAR);
   I(pick(3) + pick(5));
   NL;
 }
