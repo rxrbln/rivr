@@ -9,8 +9,8 @@
 namespace {
 struct EmitterScratch {
   Vec<MInst*> list;
-  Vec<u32> off, size, boff, pad, refs, res;
-  Vec<i32> to;
+  Vec<u32> off, size, boff, pad, refs, res, chain, nextNonEmpty;
+  Vec<i32> to, resolved;
   Vec<u8> reaches, aligns;
   Vec<Pair<u32, u32>> fixed;
 };
@@ -36,6 +36,12 @@ Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndia
 Emitter::~Emitter() {
   if (emitScratch.to.cap > 4096)
     emitScratch.to.reset();
+  if (emitScratch.resolved.cap > 4096)
+    emitScratch.resolved.reset();
+  if (emitScratch.chain.cap > 4096)
+    emitScratch.chain.reset();
+  if (emitScratch.nextNonEmpty.cap > 4096)
+    emitScratch.nextNonEmpty.reset();
   if (emitScratch.refs.cap > 4096)
     emitScratch.refs.reset();
   if (emitScratch.aligns.cap > 4096)
@@ -152,9 +158,9 @@ void Emitter::fallthrough() {
     MInst* last = nullptr;
     to[b] = b && real(b, &last) == 1 && jump(*last) ? (i32)last->sym : -1;
   }
-  Vec<i32> resolved;
+  Vec<i32>& resolved = emitScratch.resolved;
   resolved.assign(nb, -1);
-  Vec<u32> chain;
+  Vec<u32>& chain = emitScratch.chain;
   auto final = [&](u32 b) -> u32 {
     if (b >= nb)
       return b;
@@ -164,7 +170,7 @@ void Emitter::fallthrough() {
     u32 x = b;
     while (x < nb && to[x] >= 0 && resolved[x] == -1) {
       resolved[x] = -2;
-      chain.push(x);
+      chain.pushFast(x);
       x = (u32)to[x];
     }
     if (x < nb && resolved[x] == -2) {
@@ -191,7 +197,7 @@ void Emitter::fallthrough() {
         refs[m.sym]++;
       }
       if (m.flags & MF_TRAP) {
-        m.coff = (i32)final((u32)m.coff);
+        m.coff = (i32) final((u32)m.coff);
         refs[(u32)m.coff]++;
       }
     }
@@ -206,7 +212,7 @@ void Emitter::fallthrough() {
     in.resize(k);
   }
   // the block that follows b in the code, past empty ones (path-compressed O(1) amortized)
-  Vec<u32> nextNonEmpty;
+  Vec<u32>& nextNonEmpty = emitScratch.nextNonEmpty;
   nextNonEmpty.resize(nb + 1);
   for (u32 i = 0; i <= nb; i++)
     nextNonEmpty[i] = i;
@@ -304,10 +310,10 @@ void Emitter::fallthrough() {
 // jump), innermost loops first, and chains join again. From the entry's
 // chain on, the next is the one the placed blocks reach by the heaviest
 // edge; jump tables stay last.
-static double edgeBranchCost(const Vec<u32>& to, i32 nx, double w0, double w1) {
-  if (to.n == 1)
+static double edgeBranchCost(const u32* to, u32 n, i32 nx, double w0, double w1) {
+  if (n == 1)
     return (i32)to[0] == nx ? 0.0 : 2 * w0;
-  if (to.n != 2 || to[0] == to[1])
+  if (n != 2 || to[0] == to[1])
     return 0.0;
   if ((i32)to[0] == nx)
     return w1;
@@ -328,11 +334,22 @@ void placeBlocks(MFunc& f, Target& T) {
     const MBlock& B = f.blocks[b];
     return B.weight.n == B.succs.n ? B.weight[k] : 0.0;
   };
+  struct Edge {
+    double w;
+    u32 from, to, seq;
+  };
+  struct PlaceScratch {
+    Vec<u8> table, skip, placed;
+    Vec<u32> toOff, toData, outOff, outData, outCur, heap, order, pos, byLoopSize, run, in;
+    Vec<i32> next, prev, head, tail;
+    Vec<Edge> es;
+  };
+  static thread_local PlaceScratch ps;
   // jump tables; blocks of only a jump, which emission bypasses (to: the
-  // successors past them)
-  Vec<u8> table, skip;
-  table.resize(nb);
-  skip.resize(nb);
+  // successors past them, stored flat in CSR)
+  Vec<u8>&table = ps.table, &skip = ps.skip;
+  table.assign(nb, 0);
+  skip.assign(nb, 0);
   for (u32 b = 0; b < nb; b++) {
     u32 n = 0;
     const MInst* last = nullptr;
@@ -344,28 +361,33 @@ void placeBlocks(MFunc& f, Target& T) {
       }
     skip[b] = b && n == 1 && f.blocks[b].succs.n == 1 && last->op != OP_TABLE && last->op != OP_ASM && T.symKind(last->op) == SYM_BLOCK;
   }
-  Vec<Vec<u32>> to;
-  to.resize(nb);
-  for (u32 b = 0; b < nb; b++)
+  Vec<u32>&toOff = ps.toOff, &toData = ps.toData;
+  toOff.resize(nb + 1);
+  toData.clear();
+  for (u32 b = 0; b < nb; b++) {
+    toOff[b] = toData.n;
     for (u32 s : f.blocks[b].succs) {
       for (u32 k = 0; k < nb && skip[s]; k++)
         s = f.blocks[s].succs[0];
-      to[b].push(s);
+      toData.pushFast(s);
     }
-  struct Edge {
-    double w;
-    u32 from, to, seq;
-  };
-  Vec<Edge> es;
+  }
+  toOff[nb] = toData.n;
+  Vec<Edge>& es = ps.es;
+  es.clear();
   for (u32 b = 0; b < nb; b++)
-    for (u32 k = 0; k < to[b].n && !skip[b]; k++) {
-      u32 s = to[b][k];
-      if (s != b && s && !table[s] && !skip[s] && (!loops.n || !blockDominators(f).dominates(s, b)))
-        es.push(Edge{w(b, k) * (to[b].n == 1 ? 2 : 1), b, s, es.n});
+    if (!skip[b]) {
+      u32 s0 = toOff[b], s1 = toOff[b + 1], ns = s1 - s0;
+      for (u32 k = 0; k < ns; k++) {
+        u32 s = toData[s0 + k];
+        if (s != b && s && !table[s] && !skip[s] && (f.blocks[b].isDeopt || !f.blocks[s].isDeopt) &&
+            (!loops.n || !blockDominators(f).dominates(s, b)))
+          es.pushFast(Edge{w(b, k) * (ns == 1 ? 2 : 1), b, s, es.n});
+      }
     }
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
   // chains as linked blocks: next, prev, the chain's head and tail
-  Vec<i32> next, prev, head, tail;
+  Vec<i32>&next = ps.next, &prev = ps.prev, &head = ps.head, &tail = ps.tail;
   next.assign(nb, -1);
   prev.assign(nb, -1);
   head.resize(nb);
@@ -397,8 +419,8 @@ void placeBlocks(MFunc& f, Target& T) {
   auto cost = [&](i32 b, i32 nx) {
     if (b < 0)
       return 0.0;
-    const Vec<u32>& S = to[(u32)b];
-    u32 n = S.n;
+    u32 s0 = toOff[(u32)b], n = toOff[(u32)b + 1] - s0;
+    const u32* S = toData.p + s0;
     if (nx < 0) {
       double bw = -1;
       for (u32 k = 0; k < n; k++) {
@@ -409,14 +431,15 @@ void placeBlocks(MFunc& f, Target& T) {
         }
       }
     }
-    return edgeBranchCost(S, nx, n ? w((u32)b, 0) : 0, n > 1 ? w((u32)b, 1) : 0);
+    return edgeBranchCost(S, n, nx, n ? w((u32)b, 0) : 0, n > 1 ? w((u32)b, 1) : 0);
   };
-  Vec<u32> byLoopSize, run;
+  Vec<u32>&byLoopSize = ps.byLoopSize, &run = ps.run;
+  byLoopSize.clear();
   for (u32 l = 0; l < loops.n; l++)
-    byLoopSize.push(l);
+    byLoopSize.pushFast(l);
   msort(byLoopSize, [&](u32 x, u32 y) { return loops[x].n < loops[y].n; });
-  Vec<u32> in;  // by block: the last loop with it, plus 1
-  in.resize(nb);
+  Vec<u32>& in = ps.in;  // by block: the last loop with it, plus 1
+  in.assign(nb, 0);
   bool rotated = false;
   for (u32 l : byLoopSize) {
     const Vec<u32>& body = loops[l];
@@ -427,15 +450,15 @@ void placeBlocks(MFunc& f, Target& T) {
       in[b] = l + 1;
     run.clear();
     for (i32 x = (i32)h; x >= 0 && in[(u32)x] == l + 1; x = next[(u32)x])
-      run.push((u32)x);
+      run.pushFast((u32)x);
     // run[0 .. j-1] moves behind latch run[m]: p, run[j .. m], run[0 .. j-1], nx
     i32 p = prev[h];
     u32 bj = 0, bm = 0;
     double best = 0;
     for (u32 m = 1; m < run.n; m++) {
       bool latch = false;
-      for (u32 x : to[run[m]])
-        latch |= x == h;
+      for (u32 k = toOff[run[m]], e = toOff[run[m] + 1]; k < e; k++)
+        latch |= toData[k] == h;
       if (!latch)
         continue;
       i32 nx = next[run[m]];
@@ -471,9 +494,9 @@ void placeBlocks(MFunc& f, Target& T) {
       tail[c] = (i32)last;
     // a block that branches into the rotated loop, not to its first block,
     // ends its chain: its other successor may follow it
-    bool falls = p < 0 || to[(u32)p].n != 2;
+    bool falls = p < 0 || toOff[(u32)p + 1] - toOff[(u32)p] != 2;
     for (u32 k = 0; !falls && k < 2; k++)
-      falls = to[(u32)p][k] == first;
+      falls = toData[toOff[(u32)p] + k] == first;
     if (!falls) {
       next[(u32)p] = prev[first] = -1;
       tail[first] = tail[c];
@@ -484,16 +507,26 @@ void placeBlocks(MFunc& f, Target& T) {
   }
   if (rotated)
     join();
-  // chains placed from the entry's, jump tables last
-  Vec<Vec<u32>> out;
-  out.resize(nb);
+  // chains placed from the entry's, jump tables last (CSR out-edges)
+  Vec<u32>&outOff = ps.outOff, &outData = ps.outData, &outCur = ps.outCur;
+  outOff.assign(nb + 1, 0);
   for (u32 i = 0; i < es.n; i++)
     if (head[es[i].to] == (i32)es[i].to)
-      out[es[i].from].push(i);
-  Vec<u32> heap;
+      outOff[es[i].from + 1]++;
+  for (u32 b = 0; b < nb; b++)
+    outOff[b + 1] += outOff[b];
+  outData.resize(outOff[nb]);
+  outCur.resize(nb);
+  if (nb)
+    memcpy(outCur.p, outOff.p, (size_t)nb * sizeof(u32));
+  for (u32 i = 0; i < es.n; i++)
+    if (head[es[i].to] == (i32)es[i].to)
+      outData[outCur[es[i].from]++] = i;
+  Vec<u32>& heap = ps.heap;
+  heap.clear();
   auto pushHeap = [&](u32 v) {
     u32 i = heap.n;
-    heap.push(v);
+    heap.pushFast(v);
     while (i && heap[(i - 1) / 2] > v) {
       heap[i] = heap[(i - 1) / 2];
       i = (i - 1) / 2;
@@ -520,17 +553,20 @@ void placeBlocks(MFunc& f, Target& T) {
     }
     return r;
   };
-  Vec<u8> placed;
-  placed.resize(nb);
-  Vec<u32> order;
-  u32 scan = 0;
+  Vec<u8>& placed = ps.placed;
+  placed.assign(nb, 0);
+  Vec<u32>& order = ps.order;
+  order.clear();
+  u32 scan = 0, deoptScan = 0;
   for (u32 c = 0;;) {
     for (i32 x = (i32)c; x >= 0; x = next[(u32)x]) {
       placed[(u32)x] = 1;
-      order.push((u32)x);
-      for (u32 i : out[(u32)x])
+      order.pushFast((u32)x);
+      for (u32 k = outOff[(u32)x], e = outOff[(u32)x + 1]; k < e; k++) {
+        u32 i = outData[k];
         if (!placed[es[i].to])
           pushHeap(i);
+      }
     }
     i32 pick = -1;
     while (heap.n) {
@@ -541,27 +577,44 @@ void placeBlocks(MFunc& f, Target& T) {
       }
     }
     for (; scan < nb && pick < 0; scan++)
-      if (!placed[scan] && !table[scan] && !skip[scan] && head[scan] == (i32)scan)
+      if (!placed[scan] && !table[scan] && !skip[scan] && !f.blocks[scan].isDeopt && head[scan] == (i32)scan)
         pick = (i32)scan;
+    for (; deoptScan < nb && pick < 0; deoptScan++)
+      if (!placed[deoptScan] && !table[deoptScan] && !skip[deoptScan] && head[deoptScan] == (i32)deoptScan)
+        pick = (i32)deoptScan;
     if (pick < 0)
       break;
     c = (u32)pick;
   }
   for (u32 k = 0; k < nb; k++)
     if (skip[k])
-      order.push(k);
+      order.pushFast(k);
   for (u32 k = 0; k < nb; k++)
     if (table[k])
-      order.push(k);
-  if (order.n != nb)
+      order.pushFast(k);
+  auto trimPlace = [&]() {
+    if (nb > 1024) {
+      const TrimVec vs[] = {
+          TRIM_VEC(ps.table), TRIM_VEC(ps.skip), TRIM_VEC(ps.placed), TRIM_VEC(ps.toOff), TRIM_VEC(ps.toData),
+          TRIM_VEC(ps.outOff), TRIM_VEC(ps.outData), TRIM_VEC(ps.outCur), TRIM_VEC(ps.heap), TRIM_VEC(ps.order),
+          TRIM_VEC(ps.pos), TRIM_VEC(ps.byLoopSize), TRIM_VEC(ps.run), TRIM_VEC(ps.in), TRIM_VEC(ps.next),
+          TRIM_VEC(ps.prev), TRIM_VEC(ps.head), TRIM_VEC(ps.tail), TRIM_VEC(ps.es)};
+      trimVecs(vs, countof(vs));
+    }
+  };
+  if (order.n != nb) {
+    trimPlace();
     return;
+  }
   bool same = true;
   for (u32 k = 0; k < nb; k++)
     same &= order[k] == k;
-  if (same)
+  if (same) {
+    trimPlace();
     return;
+  }
   // the blocks in their new order, block references renamed
-  Vec<u32> pos;
+  Vec<u32>& pos = ps.pos;
   pos.resize(nb);
   for (u32 k = 0; k < nb; k++)
     pos[order[k]] = k;
@@ -593,6 +646,7 @@ void placeBlocks(MFunc& f, Target& T) {
       at.push(f.frameAt[order[k]]);
     f.frameAt = std::move(at);
   }
+  trimPlace();
 }
 
 // the cost of block B's branches to the blocks to (B's successors past
@@ -600,7 +654,7 @@ void placeBlocks(MFunc& f, Target& T) {
 static double branchCost(const MBlock& B, const Vec<u32>& to, u32 nx, double scale) {
   if (B.weight.n != B.succs.n || !to.n)
     return 0;
-  return edgeBranchCost(to, (i32)nx, B.weight[0] * scale, to.n > 1 ? B.weight[1] * scale : 0);
+  return edgeBranchCost(to.p, to.n, (i32)nx, B.weight[0] * scale, to.n > 1 ? B.weight[1] * scale : 0);
 }
 
 // Tail duplication after the placement (Mueller and Whalley, "Avoiding
@@ -1322,127 +1376,127 @@ void Emitter::run() {
           nops(pp);
       }
       u32 before = o.text.n;
-    if ((wrapped || regs) && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
-      first = false;
-      u8 a = wrapped ? f.frameAt[cb] : (u8)FA_NONE;
-      bool want = a == FA_NONE ? body : a == FA_IN || a == FA_LEAVE;
-      if (want != body)
-        for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) {
-          e.off = before;
-          of.cfi.push(e);
+      if ((wrapped || regs) && first && !(m.flags & MF_DBG) && m.op != OP_TABLE) {
+        first = false;
+        u8 a = wrapped ? f.frameAt[cb] : (u8)FA_NONE;
+        bool want = a == FA_NONE ? body : a == FA_IN || a == FA_LEAVE;
+        if (want != body)
+          for (CfiEvent e : want ? f.cfiBody : f.cfiEntry) {
+            e.off = before;
+            of.cfi.push(e);
+          }
+        body = want;
+        // the registers saved apart that the block starts with
+        u32 in = f.blocks[cb].savedIn;
+        for (u32 k = 0; in != saved && k < f.savedCfi.n; k++) {
+          const CfiEvent& e = f.savedCfi[k];
+          bool w = f.savedSets[in].has(e.off);
+          if (w != f.savedSets[saved].has(e.off))
+            of.cfi.push(w ? CfiEvent{before, CFI_SAVE, e.reg, e.val} : CfiEvent{before, CFI_RESTORE, e.reg, 0});
         }
-      body = want;
-      // the registers saved apart that the block starts with
-      u32 in = f.blocks[cb].savedIn;
-      for (u32 k = 0; in != saved && k < f.savedCfi.n; k++) {
-        const CfiEvent& e = f.savedCfi[k];
-        bool w = f.savedSets[in].has(e.off);
-        if (w != f.savedSets[saved].has(e.off))
-          of.cfi.push(w ? CfiEvent{before, CFI_SAVE, e.reg, e.val} : CfiEvent{before, CFI_RESTORE, e.reg, 0});
+        saved = in;
       }
-      saved = in;
-    }
-    if (m.flags & MF_DBG) {
-      if (m.op == OP_SAFEPOINT) {
-        if (!o.safepoints.n || o.safepoints.back().off != before || o.safepoints.back().id != m.sym)
-          o.safepoints.push(SafepointEntry{before, m.sym, o.safepointLocs.n, 0});
-        SafepointEntry& sp = o.safepoints.back();
-        for (u32 j = 0; j < m.nu; j++) {
-          if (m.aux & (1u << j))
-            o.safepointLocs.push(SafepointLoc{1, 0, (i32)f.slots[m.r[j]].offset});
-          else
-            o.safepointLocs.push(SafepointLoc{0, (u8)m.r[j], 0});
-          sp.locCnt++;
+      if (m.flags & MF_DBG) {
+        if (m.op == OP_SAFEPOINT) {
+          if (!o.safepoints.n || o.safepoints.back().off != before || o.safepoints.back().id != m.sym)
+            o.safepoints.push(SafepointEntry{before, m.sym, o.safepointLocs.n, 0});
+          SafepointEntry& sp = o.safepoints.back();
+          for (u32 j = 0; j < m.nu; j++) {
+            if (m.aux & (1u << j))
+              o.safepointLocs.push(SafepointLoc{1, 0, (i32)f.slots[m.r[j]].offset});
+            else
+              o.safepointLocs.push(SafepointLoc{0, (u8)m.r[j], 0});
+            sp.locCnt++;
+          }
+          continue;
+        }
+        closeVar(m.sym);
+        if (dbgPieces(m)) {
+          VarRange r{m.sym, before, before, (u8)dbgPieces(m), {0, 0}, {0, 0}, {0, 0}};
+          for (u32 p = 0; p < r.pieces; p++) {
+            r.kind[p] = (u8)dbgKind(m, p);
+            i64 val = p ? m.coff : m.imm;
+            switch (r.kind[p]) {
+            case DK_REG: r.reg[p] = m.r[p]; break;
+            case DK_SPILL:
+              // a slot sized at run time has no frame offset
+              if (f.slots[m.r[p]].scalable)
+                r.kind[p] = DK_NONE;
+              r.val[p] = f.slots[m.r[p]].offset - f.cfaFromSP;
+              break;
+            case DK_SLOTADDR: r.val[p] = f.slots[(u32)val].offset - f.cfaFromSP; break;
+            default: r.val[p] = val;
+            }
+          }
+          if (open.n <= m.sym) {
+            u32 n = open.n;
+            open.resize(m.sym + 1);
+            for (u32 v = n; v < open.n; v++)
+              open[v] = -1;
+          }
+          open[m.sym] = (i32)of.vars.n;
+          of.vars.push(r);
         }
         continue;
       }
-      closeVar(m.sym);
-      if (dbgPieces(m)) {
-        VarRange r{m.sym, before, before, (u8)dbgPieces(m), {0, 0}, {0, 0}, {0, 0}};
-        for (u32 p = 0; p < r.pieces; p++) {
-          r.kind[p] = (u8)dbgKind(m, p);
-          i64 val = p ? m.coff : m.imm;
-          switch (r.kind[p]) {
-          case DK_REG: r.reg[p] = m.r[p]; break;
-          case DK_SPILL:
-            // a slot sized at run time has no frame offset
-            if (f.slots[m.r[p]].scalable)
-              r.kind[p] = DK_NONE;
-            r.val[p] = f.slots[m.r[p]].offset - f.cfaFromSP;
-            break;
-          case DK_SLOTADDR: r.val[p] = f.slots[(u32)val].offset - f.cfaFromSP; break;
-          default: r.val[p] = val;
-          }
-        }
-        if (open.n <= m.sym) {
-          u32 n = open.n;
-          open.resize(m.sym + 1);
-          for (u32 v = n; v < open.n; v++)
-            open[v] = -1;
-        }
-        open[m.sym] = (i32)of.vars.n;
-        of.vars.push(r);
+      // a row where the source line changes and where the body starts, behind the
+      // entry's first instruction and its saves; one address keeps its last row
+      bool starts = !began && k && size[k] && m.line && !(m.cfi & (CFI_DEF | CFI_SAVE));
+      if (m.line && (m.line != lastLine || m.file != lastFile || starts)) {
+        began |= starts;
+        LineRow r{before, m.file, m.line, starts};
+        if (o.lines.n && o.lines.back().off == before)
+          o.lines.back() = r;
+        else
+          o.lines.push(r);
+        lastLine = m.line;
+        lastFile = m.file;
       }
-      continue;
-    }
-    // a row where the source line changes and where the body starts, behind the
-    // entry's first instruction and its saves; one address keeps its last row
-    bool starts = !began && k && size[k] && m.line && !(m.cfi & (CFI_DEF | CFI_SAVE));
-    if (m.line && (m.line != lastLine || m.file != lastFile || starts)) {
-      began |= starts;
-      LineRow r{before, m.file, m.line, starts};
-      if (o.lines.n && o.lines.back().off == before)
-        o.lines.back() = r;
-      else
-        o.lines.push(r);
-      lastLine = m.line;
-      lastFile = m.file;
-    }
-    if (m.cfi & CFI_REMEMBER)
-      of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
-    u32 nrel = o.relocs.n;
-    if (m.op == OP_TABLE && m.imm)
-      tableAbs(boff[m.sym]);
-    else if (m.op == OP_TABLE)
-      b32((u32)(boff[m.sym] - boff[m.aux]));
-    else if (m.op == OP_ASM)
-      for (u8 byte : (*f.asms)[m.sym].bytes)
-        b8(byte);
-    else {
-      if (m.flags & MF_PATCH)
-        o.patchSites.push(PatchSite{before, (u32)m.coff});
-      if (m.flags & MF_TRAP)
-        o.trapTable.push(TrapSite{before, base + boff[(u32)m.coff]});
-      encode(m, reaches[k], off[k]);
-    }
-    if (m.flags & MF_HERE)
-      for (u32 r = nrel; r < o.relocs.n; r++)
-        o.relocs[r].addend += before - start;
-    if (o.text.n - before != size[k])
-      fatal("internal: instruction size changed during emission");
-    u32 after = o.text.n;
-    if (m.site && after > before) {
-      if (of.sites.n && of.sites.back().site == m.site && of.sites.back().end == before)
-        of.sites.back().end = after;
-      else
-        of.sites.push(SiteRange{m.site, before, after});
-    }
-    if (m.flags & MF_TERM)
-      term.push(makePair(before - start, after - start));
-    if (m.cfi & CFI_DEF)
-      of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
-    if (m.cfi & CFI_SAVE)
-      of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, (m.cfi & CFI_DEF) ? -m.coff : m.coff});
-    if (m.cfi & CFI_RESTORE)
-      of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
-    if (m.cfi & CFI_RESTATE)
-      of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
-    if (m.cfi & CFI_WINDOW)
-      of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
-    if (m.cfi & CFI_REG)
-      of.cfi.push(CfiEvent{after, CFI_REG, m.creg, m.coff});
-    if (m.cfi & CFI_CFAREG)
-      of.cfi.push(CfiEvent{after, CFI_CFAREG, m.creg, m.coff});
+      if (m.cfi & CFI_REMEMBER)
+        of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
+      u32 nrel = o.relocs.n;
+      if (m.op == OP_TABLE && m.imm)
+        tableAbs(boff[m.sym]);
+      else if (m.op == OP_TABLE)
+        b32((u32)(boff[m.sym] - boff[m.aux]));
+      else if (m.op == OP_ASM)
+        for (u8 byte : (*f.asms)[m.sym].bytes)
+          b8(byte);
+      else {
+        if (m.flags & MF_PATCH)
+          o.patchSites.push(PatchSite{before, (u32)m.coff});
+        if (m.flags & MF_TRAP)
+          o.trapTable.push(TrapSite{before, base + boff[(u32)m.coff]});
+        encode(m, reaches[k], off[k]);
+      }
+      if (m.flags & MF_HERE)
+        for (u32 r = nrel; r < o.relocs.n; r++)
+          o.relocs[r].addend += before - start;
+      if (o.text.n - before != size[k])
+        fatal("internal: instruction size changed during emission");
+      u32 after = o.text.n;
+      if (m.site && after > before) {
+        if (of.sites.n && of.sites.back().site == m.site && of.sites.back().end == before)
+          of.sites.back().end = after;
+        else
+          of.sites.push(SiteRange{m.site, before, after});
+      }
+      if (m.flags & MF_TERM)
+        term.push(makePair(before - start, after - start));
+      if (m.cfi & CFI_DEF)
+        of.cfi.push(CfiEvent{after, CFI_DEF, 0, m.coff});
+      if (m.cfi & CFI_SAVE)
+        of.cfi.push(CfiEvent{after, CFI_SAVE, m.creg, (m.cfi & CFI_DEF) ? -m.coff : m.coff});
+      if (m.cfi & CFI_RESTORE)
+        of.cfi.push(CfiEvent{after, CFI_RESTORE, m.creg, 0});
+      if (m.cfi & CFI_RESTATE)
+        of.cfi.push(CfiEvent{after, CFI_RESTATE, 0, 0});
+      if (m.cfi & CFI_WINDOW)
+        of.cfi.push(CfiEvent{after, CFI_WINDOW, m.creg, m.coff});
+      if (m.cfi & CFI_REG)
+        of.cfi.push(CfiEvent{after, CFI_REG, m.creg, m.coff});
+      if (m.cfi & CFI_CFAREG)
+        of.cfi.push(CfiEvent{after, CFI_CFAREG, m.creg, m.coff});
     }
   }
   for (u32 v = 0; v < open.n; v++)

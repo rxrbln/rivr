@@ -2940,6 +2940,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   // 3: private slot, 4: read only
   struct AvailEnt {
     Inst* inst;
+    Inst* val;
     u32 oi, bh, oh;
     i32 basePrev, baseNext, objPrev, objNext, clsPrev, clsNext;
     u8 cls;
@@ -2950,13 +2951,6 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   while (bkt < ops.n)
     bkt <<= 1;
   u32 mask = bkt - 1;
-  Vec<AvailEnt> ents;
-  Vec<i32> baseHead, objHead;
-  baseHead.assign(bkt, -1);
-  objHead.assign(bkt, -1);
-  i32 clsHead[CLASSES] = {-1, -1, -1, -1, -1};
-  u32 live = 0;
-  Block* at = nullptr;  // where the aliasing holds
   enum : u8 { INSERT,
               REMOVE,
               MIX };
@@ -2964,7 +2958,23 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     i32 s;
     u8 what;
   };
-  Vec<Undo> undo;
+  struct WalkLoadsScratch {
+    Vec<AvailEnt> ents;
+    Vec<i32> baseHead, objHead;
+    Vec<Undo> undo;
+    Vec<u32> marks;
+  };
+  static thread_local WalkLoadsScratch wls;
+  Vec<AvailEnt>& ents = wls.ents;
+  Vec<i32>&baseHead = wls.baseHead, &objHead = wls.objHead;
+  ents.clear();
+  baseHead.assign(bkt, -1);
+  objHead.assign(bkt, -1);
+  i32 clsHead[CLASSES] = {-1, -1, -1, -1, -1};
+  u32 live = 0;
+  Block* at = nullptr;  // where the aliasing holds
+  Vec<Undo>& undo = wls.undo;
+  undo.clear();
 
   auto linkHead = [](i32& head, i32 s, auto prev, auto next) {
     i32 h = head;
@@ -3002,7 +3012,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   auto remove = [&](i32 s) {
     lists(s, unlinkList);
     live--;
-    undo.push(Undo{s, REMOVE});
+    undo.pushFast(Undo{s, REMOVE});
   };
   // each entry of a list that test accepts goes
   auto removeIf = [&](i32 s, auto next, auto test) {
@@ -3013,7 +3023,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       s = n;
     }
   };
-  auto insert = [&](u32 oi) {
+  auto insert = [&](u32 oi, Inst* val = nullptr) {
     if (ops[oi].obj == &anyObj)
       return;
     // searches stay short: of too many accesses the older half is forgotten
@@ -3023,6 +3033,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     const MemOp& xm = ops[oi];
     AvailEnt e{};
     e.inst = xm.i;
+    e.val = val ? val : xm.i;
     e.oi = oi;
     e.bh = baseHash(xm.base) & mask;
     e.oh = xm.obj && !xm.ro ? objHash(xm.obj->op, xm.obj->imm) & mask : ~0u;
@@ -3031,10 +3042,10 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
                     : xm.priv                                                                                      ? 2
                                                                                                                    : 1;
     i32 s = (i32)ents.n;
-    ents.push(e);
+    ents.pushFast(e);
     lists(s, linkHead);
     live++;
-    undo.push(Undo{s, INSERT});
+    undo.pushFast(Undo{s, INSERT});
   };
   auto undoTo = [&](u32 n) {
     while (undo.n > n) {
@@ -3054,13 +3065,13 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
   };
   auto privateAt = [&](Inst* o, bool priv) { return priv || (o->op == Op::Slot && slotPrivateAt((u32)o->imm, at)); };
 
-  auto isRedundantStore = [this](Inst* x, Inst* i) RIVR_NOINLINE -> bool {
+  auto isRedundantStore = [this](Inst* x, Inst* xv, Inst* i) RIVR_NOINLINE -> bool {
     return x->size == i->size && covers(x, i) && sameAddr(x->args[0], i->args[0]) &&
            ((x->op == Op::Store &&
              (x->args[1] == i->args[1] ||
               (isC(x->args[1]) && isC(i->args[1]) && x->args[1]->ty == i->args[1]->ty &&
                x->args[1]->imm == i->args[1]->imm))) ||
-            (x->op == Op::Load && x == i->args[1]));
+            (x->op == Op::Load && xv == i->args[1]));
   };
 
   auto matchAvailLoad = [this](Inst* i, Inst* a, const MemOp* im, const MemOp* am, Inst*& st, Inst*& same,
@@ -3247,8 +3258,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     for (i32 s = baseHead[baseHash(im.base) & mask]; s >= 0; s = ents[(u32)s].baseNext) {
       AvailEnt& e = ents[(u32)s];
       const MemOp& xm = ops[e.oi];
-      if (!e.inst->dead && (xm.base == im.base || (fixed && xm.base->op == im.base->op && xm.base->imm == im.base->imm)) && take(e, xm))
-        return e.inst;
+      if (!e.inst->dead && !e.val->dead && (xm.base == im.base || (fixed && xm.base->op == im.base->op && xm.base->imm == im.base->imm)) && take(e, xm))
+        return e.val;
     }
     return (Inst*)nullptr;
   };
@@ -3366,11 +3377,24 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     find(im, [&](AvailEnt& e, const MemOp& am) {
       if (am.off != im.off) {
         i64 iend = 0, aend = 0;
-        if (e.inst->size <= i->size || !i->size || am.off > im.off || __builtin_add_overflow(im.off, (i64)i->size, &iend) ||
+        if (e.val != e.inst || e.inst->size <= i->size || !i->size || am.off > im.off ||
+            __builtin_add_overflow(im.off, (i64)i->size, &iend) ||
             __builtin_add_overflow(am.off, (i64)e.inst->size, &aend) || iend > aend)
           return false;
       }
-      return (!e.mixed || covers(e.inst, i)) && matchAvailLoad(i, e.inst, &im, &am, st, same, wid);
+      if (e.mixed && !covers(e.inst, i))
+        return false;
+      if (!matchAvailLoad(i, e.inst, &im, &am, st, same, wid))
+        return false;
+      if (e.val != e.inst) {
+        if (same) {
+          same = e.val;
+          return true;
+        }
+        wid = nullptr;
+        return false;
+      }
+      return true;
     });
     if (!st && !same && !wid && i->op == Op::VLoad)
       return apply && find(im, [&](AvailEnt& e, const MemOp& am) { return !e.mixed && am.off == im.off && forwardCopies(i, e.inst); });
@@ -3429,6 +3453,120 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       }
     }
     at = b;
+    // Existing-phi load availability: if every predecessor of join block b
+    // leaves a dominating address holding the corresponding incoming value of
+    // an existing Phi p, then memory at that address holds p on entry to b.
+    if (apply && !b->isEhPad && b->preds.n >= 2 && b->preds.n <= 8 && b->insts.n && b->insts[0]->op == Op::Phi) {
+      auto clobbersPhiLoad = [&](const MemOp& xm, Inst* l0, const MemOp& lm, Block* cur) -> bool {
+        Inst* mi = xm.i;
+        if (mi->dead || xm.noop)
+          return false;
+        Op op = mi->op;
+        if (op == Op::SlotEnd)
+          return lm.obj && lm.obj->op == Op::Slot && mi->imm == lm.obj->imm;
+        if (op == Op::MemCopy || op == Op::MemSet)
+          return !isC(mi->args[2]) || mi->args[2]->imm != 0;
+        if (isMemBarrier(op) || isVolatileMem(mi)) {
+          if (isPureCall(*M, mi))
+            return false;
+          if (lm.ro)
+            return false;
+          if (lm.obj && (lm.priv || (lm.obj->op == Op::Slot && slotPrivateAt((u32)lm.obj->imm, cur))))
+            return isMemBarrier(op) ? !lm.obj || lm.obj->op != Op::Slot : mayAlias(mi->args[0], xm.size, l0->args[0], lm.size, cur);
+          return true;
+        }
+        if (op == Op::Store || op == Op::VStore) {
+          if (sameObject(xm.base, lm.base))
+            return constOffsetsOverlap(*M, xm.off, xm.size, lm.off, lm.size);
+          return mayAlias(mi->args[0], xm.size, l0->args[0], lm.size, cur, TC_ANY, TC_ANY);
+        }
+        return false;
+      };
+      for (Inst* p : b->insts) {
+        if (p->dead)
+          continue;
+        if (p->op != Op::Phi)
+          break;
+        if ((p->ty != IT_W && !isFloatTy(p->ty)) || p->args.n != b->preds.n)
+          continue;
+        Inst* l0 = nullptr;
+        for (Inst* a : p->args)
+          if (!a->dead && a != p && phiLoad(a) && a->ty == p->ty && a->size && !a->aux && !a->imm) {
+            Inst* ad = a->args[0];
+            if (isC(ad) || ad->op == Op::Global || (ad->bb != b && order[ad->bb->id] >= 0 && dominates(ad->bb, b))) {
+              l0 = a;
+              break;
+            }
+          }
+        if (!l0)
+          continue;
+        u32 l0Oi = ~0u;
+        for (u32 q = first[l0->bb->id]; q < first[l0->bb->id + 1]; q++)
+          if (ops[q].i == l0) {
+            l0Oi = q;
+            break;
+          }
+        if (l0Oi == ~0u || ops[l0Oi].obj == &anyObj)
+          continue;
+        const MemOp& lm = ops[l0Oi];
+        Inst* ad = l0->args[0];
+        bool ok = true;
+        for (u32 k = 0; k < b->preds.n && ok; k++) {
+          Block* pr = b->preds[k];
+          Inst* v = p->args[k];
+          if (order[pr->id] < 0 || v->dead || v == p) {
+            ok = false;
+            break;
+          }
+          bool matchLoad = v->op == Op::Load && !v->vol && v->ty == l0->ty && v->size == l0->size && v->sign == l0->sign &&
+                           v->aux == l0->aux && v->imm == l0->imm && v->tc == l0->tc && sameAddr(v->args[0], ad);
+          bool edgeOk = false;
+          Block* cur = pr;
+          for (u32 hop = 0; hop < 4 && cur; hop++) {
+            if (cur->isEhPad)
+              break;
+            bool found = false, clob = false;
+            u32 q0 = first[cur->id], q1 = first[cur->id + 1];
+            if (q1 - q0 > 32)
+              break;
+            for (u32 q = q1; q-- > q0;) {
+              const MemOp& xm = ops[q];
+              Inst* mi = xm.i;
+              if (mi->dead || xm.noop)
+                continue;
+              if (matchLoad && mi == v) {
+                found = true;
+                break;
+              }
+              if (mi->op == Op::Store && !mi->vol && mi->size == l0->size && mi->args[1] == v && mi->args[1]->ty == l0->ty &&
+                  (l0->ty != IT_W || l0->size * 8u >= M->wordBits) && (l0->tc == TC_ANY || mi->tc == l0->tc) &&
+                  sameAddr(mi->args[0], ad)) {
+                found = true;
+                break;
+              }
+              if (clobbersPhiLoad(xm, l0, lm, cur)) {
+                clob = true;
+                break;
+              }
+            }
+            if (found) {
+              edgeOk = true;
+              break;
+            }
+            if (clob)
+              break;
+            if (cur->preds.n == 1 && cur->preds[0] != b && order[cur->preds[0]->id] >= 0)
+              cur = cur->preds[0];
+            else
+              break;
+          }
+          if (!edgeOk)
+            ok = false;
+        }
+        if (ok)
+          insert(l0Oi, p);
+      }
+    }
     for (u32 q = first[b->id]; q < first[b->id + 1]; q++) {
       MemOp& im = ops[q];
       Inst* i = im.i;
@@ -3449,7 +3587,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       }
       // a store of the exact value already held at the address is a no-op
       if (i->op == Op::Store && !i->vol &&
-          find(im, [&](AvailEnt& e, const MemOp& xm) { return !e.mixed && xm.off == im.off && isRedundantStore(e.inst, i); })) {
+          find(im, [&](AvailEnt& e, const MemOp& xm) { return !e.mixed && xm.off == im.off && isRedundantStore(e.inst, e.val, i); })) {
         im.noop = true;
         if (apply)
           kill(i);
@@ -3496,18 +3634,26 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     }
   };
 
-  Vec<u32> marks;
+  Vec<u32>& marks = wls.marks;
+  marks.clear();
   bool had = changed;
   changed = false;
   domWalk(
       [&](Block* b) {
-        marks.push(undo.n);
+        marks.pushFast(undo.n);
         visit(b);
       },
       [&] {
         undoTo(marks.back());
         marks.pop();
       });
+  if (bkt > 4096 || ents.cap > 4096 || undo.cap > 8192) {
+    trimVec(wls.ents, 65536);
+    trimVec(wls.baseHead, 32768);
+    trimVec(wls.objHead, 32768);
+    trimVec(wls.undo, 65536);
+    trimVec(wls.marks, 16384);
+  }
   changed |= had;
   return true;
 }

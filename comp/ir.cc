@@ -1856,7 +1856,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         }
         if (uMarkP[a->id] != mark) {
           uMarkP[a->id] = mark;
-          dirtyUsers.push(a);
+          dirtyUsers.pushFast(a);
         }
         return true;
       }
@@ -1878,7 +1878,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
       i->users.reset();
       for (Inst* a : i->args)
         if (!a->dead && !detachUser(a, i) && (!hasDbg ? !a->users.n : !hasRealUser(a)) && isPure(a->op) && !a->vol)
-          deadWl.push(a);
+          deadWl.pushFast(a);
       i->args.reset();
       dSp[i->bb->id] = dirtyGen;
       deadAny = true;
@@ -1899,9 +1899,9 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         Op op = i->op;
         if (hasSlots) {
           if (op == Op::Slot)
-            slotInsts.push(i);
+            slotInsts.pushFast(i);
           else if (op == Op::SlotEnd) {
-            slotEnds.push(i);
+            slotEnds.pushFast(i);
             alive++;
             continue;
           }

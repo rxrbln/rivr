@@ -74,7 +74,8 @@ struct ISel {
               F_BIT = 10,
               F_MAC = 11,
               F_RAL = 12,
-              F_TAG = 13 };  // a high-bit mask+tag compare folded to shr+cmp32
+              F_TAG = 13,     // a high-bit mask+tag compare folded to shr+cmp32
+              F_TAGM = 14 };  // a multi-user/cross-block high-bit mask shifted once to shr+cmp32
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 cachedSlot(i32& slot, u32 size = 8, u32 align = 8) {
     if (slot < 0) {

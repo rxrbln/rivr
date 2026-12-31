@@ -1074,7 +1074,7 @@ static void trimMFunc(MFunc& mf, Vec<MBlock>& blockPool) {
       trimVec(b.succs, 1024);
       b.weight.clear();
       trimVec(b.weight, 1024);
-      b.rem = b.isEhPad = false;
+      b.rem = b.isEhPad = b.isDeopt = false;
       b.ehPad = -1;
       b.ehAction = b.savedIn = b.savedOut = 0;
       blockPool.push(std::move(b));
@@ -3035,21 +3035,25 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
       if (f->blocks.n)
         signedSteps(M, f);
   const bool inliner = !fastTier && opt.optLevel && !opt.noInline;
+  bool didInline = false;
   if (!inliner && std::any_of(M.funcs.begin(), M.funcs.end(), [](const IRFunc* f) { return f->alwaysInline; })) {
     inlineAlways(M);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
+    didInline = true;
   }
   if (inliner) {
     u32 firstNew = M.funcs.n;
     inlineCalls(M, !lib, !opt.dumpIr);
     promoteArgs(M, firstNew);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
+    didInline = true;
   }
   if (!fastTier && opt.optLevel)
     escapeAnalysis(M, !lib && !opt.dynamic);
   // without floating point, functions with float operations that nothing
   // reaches are left out (the runtime's printing), the others are errors
-  reach(M, lib, true, live);
+  if (opt.dumpIr || didInline)
+    reach(M, lib, true, live);
   for (IRFunc* f : M.funcs)
     if (f->undef && live[f->index])
       errorAt(f->loc, "'%s' is not defined in the files given", S(f->name));

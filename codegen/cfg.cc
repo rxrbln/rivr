@@ -370,11 +370,15 @@ const Freqs& blockFreqs(const MFunc& f) {
             guess[mb.succs[k]] = 1;
         }
     }
-    // the others weigh 0: a profile's paths never taken, landing pads
+    // the others weigh 0: a profile's paths never taken, landing pads, deopt exits
     const double RARE = 1e-6;
     for (u32 b = 0; b < nb; b++)
       if (F.freq[b] <= 0)
         F.freq[b] = pow8(F.depth[b]) * (!b || guess[b] ? 1 : RARE);
+    double deoptCap = (nb && F.freq[0] > 0 ? F.freq[0] : 1.0) * RARE;
+    for (u32 b = 1; b < nb; b++)
+      if (f.blocks[b].isDeopt && F.freq[b] > deoptCap)
+        F.freq[b] = deoptCap;
   });
 }
 
@@ -598,14 +602,14 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
         u32 u = ops.up[k];
         if (isVreg(u) && defAt[u - VREG0] != b + 1 && genAt[u - VREG0] != b + 1) {
           genAt[u - VREG0] = b + 1;
-          genPairs.push((u64)(u - VREG0) << 32 | b);
+          genPairs.pushFast((u64)(u - VREG0) << 32 | b);
         }
       }
       for (u32 k = 0; k < ops.dn; k++) {
         u32 d = ops.dp[k];
         if (isVreg(d) && defAt[d - VREG0] != b + 1) {
           defAt[d - VREG0] = b + 1;
-          defPairs.push((u64)(d - VREG0) << 32 | b);
+          defPairs.pushFast((u64)(d - VREG0) << 32 | b);
         }
       }
     }
@@ -636,20 +640,20 @@ static void solveVregs(const MFunc& f, Target& T, LiveSets& L) {
     work.clear();
     for (u32 k = g0; k < g1; k++) {
       inMark[genBlk[k]] = stamp;
-      work.push(genBlk[k]);
+      work.pushFast(genBlk[k]);
     }
     while (work.n) {
       u32 b = work.back();
       work.pop();
-      ins.push(b);
+      ins.pushFast(b);
       for (u32 p : preds[b]) {
         if (outMark[p] != stamp) {
           outMark[p] = stamp;
-          outs.push(p);
+          outs.pushFast(p);
         }
         if (defMark[p] != stamp && inMark[p] != stamp) {
           inMark[p] = stamp;
-          work.push(p);
+          work.pushFast(p);
         }
       }
     }

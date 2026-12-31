@@ -621,6 +621,25 @@ struct Sel : ISel {
       return cw == 32 ? (i32)x->imm >= 0 : x->imm >= 0;
     return x->zeroAbove && x->zeroAbove < cw;
   }
+  // x & mask where mask = ~((1ULL << k) - 1), k in [33, 63]
+  bool highTagMask(Inst* a, Inst*& x, u32& sh) const {
+    if (m32 || a->op != ::Op::And || a->ty != IT_W || a->args.n != 2)
+      return false;
+    Inst *ax = a->args[0], *am = a->args[1];
+    if (isC(ax))
+      std::swap(ax, am);
+    if (!isC(am) || isC(ax))
+      return false;
+    u64 m = (u64)am->imm;
+    if (!m)
+      return false;
+    u32 k = (u32)__builtin_ctzll(m);
+    if (k < 33 || k > 63 || m != (~0ull << k))
+      return false;
+    x = ax;
+    sh = k;
+    return true;
+  }
   // ((x & mask) == tag) / != tag where mask = ~((1ULL << k) - 1), k in [33, 63],
   // and (tag & ~mask) == 0 folds to (x >> k) == (tag >> k) with a 32-bit immediate
   bool highTagShift(Inst* c, Inst*& x, u32& sh, u32& tag) const {
@@ -629,22 +648,12 @@ struct Sel : ISel {
     Inst *a = c->args[0], *b = c->args[1];
     if (isC(a))
       std::swap(a, b);
-    if (!isC(b) || !b->imm || a->op != ::Op::And || a->ty != IT_W || a->bb != c->bb || realUsers(a) != 1)
+    if (!isC(b) || !b->imm || a->bb != c->bb || realUsers(a) != 1 || !highTagMask(a, x, sh))
       return false;
-    Inst *ax = a->args[0], *am = a->args[1];
-    if (isC(ax))
-      std::swap(ax, am);
-    if (!isC(am) || isC(ax))
+    u64 m = ~0ull << sh, tv = (u64)b->imm;
+    if (tv & ~m)
       return false;
-    u64 m = (u64)am->imm, tv = (u64)b->imm;
-    if (!m || (tv & ~m))
-      return false;
-    u32 k = (u32)__builtin_ctzll(m);
-    if (k < 33 || k > 63 || m != (~0ull << k))
-      return false;
-    x = ax;
-    sh = k;
-    tag = (u32)(tv >> k);
+    tag = (u32)(tv >> sh);
     return true;
   }
   RIVR_NOINLINE u8 cmp(Inst* c, bool cmov = false) {
@@ -687,6 +696,19 @@ struct Sel : ISel {
     }
     Inst* hx = nullptr;
     u32 hsh = 0, htag = 0;
+    if (!self && !m32 && (c->op == ::Op::Eq || c->op == ::Op::Ne) && !c->imm) {
+      Inst *ha = isC(c->args[0]) ? c->args[1] : c->args[0],
+           *hb = isC(c->args[0]) ? c->args[0] : c->args[1];
+      if (isC(hb) && !isC(ha) && folded[ha->id] == F_TAGM && highTagMask(ha, hx, hsh)) {
+        MInst cm = mP(CMPI);
+        cm.r[0] = reg(ha);
+        cm.nu = 1;
+        cm.imm = (i64)((u64)hb->imm >> hsh);
+        cm.aux = 1;
+        put(cm);
+        return cond(c->op);
+      }
+    }
     if (!self && highTagShift(c, hx, hsh, htag)) {
       Inst* ha = isC(c->args[0]) ? c->args[1] : c->args[0];
       if (folded[ha->id] == F_TAG) {
@@ -1776,7 +1798,7 @@ struct Sel : ISel {
     return c->imm ? (c->sign ? CGE : CAE) : (c->sign ? CL : CB);
   }
   // x + c and x - c by adc and sbb, -c by sbb d, d (c as the carry flag)
-  bool testsAnd(Inst*, Inst*) override { return true; }
+  bool testsAnd(Inst* a, Inst*) override { return folded[a->id] != F_TAGM; }
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     bool inv;
@@ -4920,6 +4942,14 @@ struct Sel : ISel {
     case ::Op::RemS: divide(i, true, true); break;
     case ::Op::RemU: divide(i, false, true); break;
     case ::Op::And:
+      if (folded[i->id] == F_TAGM) {
+        Inst* hx = nullptr;
+        u32 hsh = 0;
+        highTagMask(i, hx, hsh);
+        putMv(v(i), reg(hx));
+        put2i(SHRI, v(i), (i64)hsh);
+        break;
+      }
       if (folded[i->id])  // by its branch
         break;
       if (const Bit* r = bitAt(i))
@@ -5520,6 +5550,38 @@ struct Sel : ISel {
     }
     if (m32)
       entry32();
+    else {
+      // Multi-user / cross-block high-tag mask: mark before any block runs so
+      // rotated layouts see F_TAGM before selecting any user block.
+      for (Block* bb : f.blocks)
+        for (Inst* i : bb->insts) {
+          Inst* hx = nullptr;
+          u32 hsh = 0;
+          if (i->dead || folded[i->id] || !highTagMask(i, hx, hsh))
+            continue;
+          u64 loMask = ~(~0ull << hsh);
+          u32 nu = 0;
+          Inst* sole = nullptr;
+          bool ok = true;
+          for (Inst* u : i->users) {
+            if (u->dead || u->op == ::Op::DbgValue)
+              continue;
+            nu++;
+            sole = u;
+            if ((u->op != ::Op::Eq && u->op != ::Op::Ne) || u->imm || u->args.n != 2) {
+              ok = false;
+              break;
+            }
+            Inst* o = u->args[0] == i ? u->args[1] : u->args[0];
+            if (!isC(o) || ((u64)o->imm & loMask)) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok && (nu > 1 || (nu == 1 && sole->bb != bb)))
+            folded[i->id] = F_TAGM;
+        }
+    }
   }
 
   // --- i386 floats: the x87 on virtual registers (x87.cc makes stack code)

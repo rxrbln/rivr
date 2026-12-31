@@ -1544,6 +1544,226 @@ static bool testTierFast(Target& T) {
   return true;
 }
 
+// Verify dynamic-codegen SSA and backend optimizations:
+// 1) Existing-phi load availability across join blocks
+// 2) Known-bits / tristate dominated guard elimination & bitwise-subset bounds
+// 3) Multi-user cross-block high-tag shift fusion (F_TAGM on x86-64)
+// 4) Deopt-aware cold block propagation (Block::isDeopt -> MBlock::isDeopt)
+static bool testDynamicCodegenOpts(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.cc = T.cc;
+  const u8 ptrSz = (u8)(T.ptrBits() / 8);
+  auto linkEdge = [](Block* a, Block* b) {
+    a->succs.push(b);
+    b->preds.push(a);
+  };
+
+  // 1) phi_load_avail(ptr, cond): load *ptr on both arms, merge via Phi, then
+  // reload *ptr and return (phi + reloaded).
+  {
+    IRFunc* f = addFunc(M, "phi_load_avail", IT_W, {IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* b1 = f->newBlock(nullptr);
+    Block* b2 = f->newBlock(nullptr);
+    Block* b3 = f->newBlock(nullptr);
+    Block* b4 = f->newBlock(nullptr);
+    Inst* p = f->newInst(Op::Arg, IT_W, b0);
+    p->imm = 0;
+    b0->insts.push(p);
+    Inst* c = f->newInst(Op::Arg, IT_W, b0);
+    c->imm = 1;
+    b0->insts.push(c);
+    Inst* z = f->newConst(0, IT_W, b0);
+    b0->insts.push(z);
+    Inst* nz = f->newInst(Op::Ne, IT_W, b0, IRFunc::zeroLoc, c, z);
+    b0->insts.push(nz);
+    Inst* br0 = f->newInst(Op::CondBr, IT_VOID, b0, IRFunc::zeroLoc, nz);
+    br0->tgt[0] = b1;
+    br0->tgt[1] = b2;
+    b0->insts.push(br0);
+    linkEdge(b0, b1);
+    linkEdge(b0, b2);
+
+    Inst* l1 = f->newInst(Op::Load, IT_W, b1, IRFunc::zeroLoc, p);
+    l1->size = ptrSz;
+    b1->insts.push(l1);
+    Inst* j1 = f->newInst(Op::Br, IT_VOID, b1);
+    j1->tgt[0] = b3;
+    b1->insts.push(j1);
+    linkEdge(b1, b3);
+
+    Inst* l2 = f->newInst(Op::Load, IT_W, b2, IRFunc::zeroLoc, p);
+    l2->size = ptrSz;
+    b2->insts.push(l2);
+    Inst* j2 = f->newInst(Op::Br, IT_VOID, b2);
+    j2->tgt[0] = b3;
+    b2->insts.push(j2);
+    linkEdge(b2, b3);
+
+    Inst* phi = f->newInst(Op::Phi, IT_W, b3, IRFunc::zeroLoc, l1, l2);
+    b3->insts.push(phi);
+    Inst* j3 = f->newInst(Op::Br, IT_VOID, b3);
+    j3->tgt[0] = b4;
+    b3->insts.push(j3);
+    linkEdge(b3, b4);
+
+    Inst* l3 = f->newInst(Op::Load, IT_W, b4, IRFunc::zeroLoc, p);
+    l3->size = ptrSz;
+    b4->insts.push(l3);
+    Inst* sum = f->newInst(Op::Add, IT_W, b4, IRFunc::zeroLoc, phi, l3);
+    b4->insts.push(sum);
+    b4->insts.push(f->newInst(Op::Ret, IT_VOID, b4, IRFunc::zeroLoc, sum));
+  }
+
+  // 2) tag_dispatch(val, idx, len): exercises known-bits dominated guard elimination,
+  // bitwise-subset unsigned bounds, multi-user cross-block high-tag shift (F_TAGM),
+  // and Block::isDeopt cold exit placement.
+  {
+    IRFunc* f = addFunc(M, "tag_dispatch", IT_W, {IT_W, IT_W, IT_W}, true);
+    Block* b0 = f->newBlock(nullptr);
+    Block* b1 = f->newBlock(nullptr);
+    Block* b2 = f->newBlock(nullptr);
+    Block* b3 = f->newBlock(nullptr);
+    Block* bObj = f->newBlock(nullptr);
+    Block* bStr = f->newBlock(nullptr);
+    Block* bFun = f->newBlock(nullptr);
+    Block* bDeopt = f->newBlock(nullptr);
+    bDeopt->isDeopt = true;
+
+    const bool w64 = T.wordBits() == 64;
+    const i64 maskV = w64 ? (i64)0xffff000000000000ull : (i64)0xffff0000u;
+    const i64 tagObj = w64 ? (i64)0xfffa000000000000ull : (i64)0xfffa0000u;
+    const i64 tagStr = w64 ? (i64)0xfffb000000000000ull : (i64)0xfffb0000u;
+    const i64 tagFun = w64 ? (i64)0xfffc000000000000ull : (i64)0xfffc0000u;
+    const i64 nullV = w64 ? (i64)0xfff9000000000001ull : (i64)0xfff90001u;
+
+    Inst* val = f->newInst(Op::Arg, IT_W, b0);
+    val->imm = 0;
+    b0->insts.push(val);
+    Inst* idx = f->newInst(Op::Arg, IT_W, b0);
+    idx->imm = 1;
+    b0->insts.push(idx);
+    Inst* len = f->newInst(Op::Arg, IT_W, b0);
+    len->imm = 2;
+    b0->insts.push(len);
+
+    Inst* cMask = f->newConst(maskV, IT_W, b0);
+    b0->insts.push(cMask);
+    Inst* tag = f->newInst(Op::And, IT_W, b0, IRFunc::zeroLoc, val, cMask);
+    b0->insts.push(tag);
+    Inst* cObj = f->newConst(tagObj, IT_W, b0);
+    b0->insts.push(cObj);
+    Inst* isObj = f->newInst(Op::Eq, IT_W, b0, IRFunc::zeroLoc, tag, cObj);
+    b0->insts.push(isObj);
+    Inst* br0 = f->newInst(Op::CondBr, IT_VOID, b0, IRFunc::zeroLoc, isObj);
+    br0->tgt[0] = bObj;
+    br0->tgt[1] = b1;
+    b0->insts.push(br0);
+    linkEdge(b0, bObj);
+    linkEdge(b0, b1);
+
+    Inst* cNull = f->newConst(nullV, IT_W, bObj);
+    bObj->insts.push(cNull);
+    Inst* isNull = f->newInst(Op::Eq, IT_W, bObj, IRFunc::zeroLoc, val, cNull);
+    bObj->insts.push(isNull);
+    Inst* brNull = f->newInst(Op::CondBr, IT_VOID, bObj, IRFunc::zeroLoc, isNull);
+    brNull->tgt[0] = bDeopt;
+    brNull->tgt[1] = b3;
+    bObj->insts.push(brNull);
+    linkEdge(bObj, bDeopt);
+    linkEdge(bObj, b3);
+
+    Inst* lt = f->newInst(Op::LtU, IT_W, b3, IRFunc::zeroLoc, idx, len);
+    b3->insts.push(lt);
+    Block* bIn = f->newBlock(nullptr);
+    Inst* brIn = f->newInst(Op::CondBr, IT_VOID, b3, IRFunc::zeroLoc, lt);
+    brIn->tgt[0] = bIn;
+    brIn->tgt[1] = bDeopt;
+    b3->insts.push(brIn);
+    linkEdge(b3, bIn);
+    linkEdge(b3, bDeopt);
+
+    Inst* c7 = f->newConst(7, IT_W, bIn);
+    bIn->insts.push(c7);
+    Inst* masked = f->newInst(Op::And, IT_W, bIn, IRFunc::zeroLoc, idx, c7);
+    bIn->insts.push(masked);
+    Inst* subLt = f->newInst(Op::LtU, IT_W, bIn, IRFunc::zeroLoc, masked, len);
+    bIn->insts.push(subLt);
+    Inst* c10 = f->newConst(10, IT_W, bIn);
+    bIn->insts.push(c10);
+    Inst* rObj = f->newInst(Op::Add, IT_W, bIn, IRFunc::zeroLoc, subLt, c10);
+    bIn->insts.push(rObj);
+    bIn->insts.push(f->newInst(Op::Ret, IT_VOID, bIn, IRFunc::zeroLoc, rObj));
+
+    Inst* cStr = f->newConst(tagStr, IT_W, b1);
+    b1->insts.push(cStr);
+    Inst* isStr = f->newInst(Op::Eq, IT_W, b1, IRFunc::zeroLoc, tag, cStr);
+    b1->insts.push(isStr);
+    Inst* br1 = f->newInst(Op::CondBr, IT_VOID, b1, IRFunc::zeroLoc, isStr);
+    br1->tgt[0] = bStr;
+    br1->tgt[1] = b2;
+    b1->insts.push(br1);
+    linkEdge(b1, bStr);
+    linkEdge(b1, b2);
+
+    Inst* c20 = f->newConst(20, IT_W, bStr);
+    bStr->insts.push(c20);
+    bStr->insts.push(f->newInst(Op::Ret, IT_VOID, bStr, IRFunc::zeroLoc, c20));
+
+    Inst* cFun = f->newConst(tagFun, IT_W, b2);
+    b2->insts.push(cFun);
+    Inst* isFun = f->newInst(Op::Eq, IT_W, b2, IRFunc::zeroLoc, tag, cFun);
+    b2->insts.push(isFun);
+    Inst* br2 = f->newInst(Op::CondBr, IT_VOID, b2, IRFunc::zeroLoc, isFun);
+    br2->tgt[0] = bFun;
+    br2->tgt[1] = bDeopt;
+    b2->insts.push(br2);
+    linkEdge(b2, bFun);
+    linkEdge(b2, bDeopt);
+
+    Inst* c30 = f->newConst(30, IT_W, bFun);
+    bFun->insts.push(c30);
+    bFun->insts.push(f->newInst(Op::Ret, IT_VOID, bFun, IRFunc::zeroLoc, c30));
+
+    Inst* cNeg = f->newConst(-1, IT_W, bDeopt);
+    bDeopt->insts.push(cNeg);
+    bDeopt->insts.push(f->newInst(Op::Ret, IT_VOID, bDeopt, IRFunc::zeroLoc, cNeg));
+  }
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.verifyIr = true;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, img, o, &err)) {
+    fprintf(stderr, "testDynamicCodegenOpts compile failed: %s\n", err.c_str());
+    return false;
+  }
+  auto phiFn = (intptr_t (*)(intptr_t*, intptr_t))img.lookup(o, "phi_load_avail");
+  auto tagFn = (intptr_t (*)(uintptr_t, uintptr_t, uintptr_t))img.lookup(o, "tag_dispatch");
+  if (!phiFn || !tagFn) {
+    fprintf(stderr, "testDynamicCodegenOpts missing symbol\n");
+    return false;
+  }
+  intptr_t cell = 42;
+  if (phiFn(&cell, 0) != 84 || phiFn(&cell, 1) != 84) {
+    fprintf(stderr, "testDynamicCodegenOpts phi_load_avail failed\n");
+    return false;
+  }
+  const uintptr_t objV = sizeof(uintptr_t) == 8 ? (uintptr_t)0xfffa000000001234ull : (uintptr_t)0xfffa1234u;
+  const uintptr_t strV = sizeof(uintptr_t) == 8 ? (uintptr_t)0xfffb000000005678ull : (uintptr_t)0xfffb5678u;
+  const uintptr_t funV = sizeof(uintptr_t) == 8 ? (uintptr_t)0xfffc000000009abcu : (uintptr_t)0xfffc9abcu;
+  const uintptr_t badV = sizeof(uintptr_t) == 8 ? (uintptr_t)0xfff9000000000001ull : (uintptr_t)0xfff90001u;
+  if (tagFn(objV, 5, 16) != 11 || tagFn(objV, 20, 16) != -1 ||
+      tagFn(strV, 0, 1) != 20 || tagFn(funV, 0, 1) != 30 || tagFn(badV, 0, 1) != -1) {
+    fprintf(stderr, "testDynamicCodegenOpts tag_dispatch failed\n");
+    return false;
+  }
+  return true;
+}
+
 #ifdef __linux__
 // Exercise the single-mapping fallback even on hosts with memfd_create.
 static bool testSingleMapping() {
@@ -1585,6 +1805,8 @@ int main() {
     return 1;
   }
   if (!testScalarAndVec(*T))
+    return 1;
+  if (!testDynamicCodegenOpts(*T))
     return 1;
   if (!testTierFast(*T))
     return 1;

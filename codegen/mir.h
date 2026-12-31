@@ -233,6 +233,7 @@ struct MBlock {
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
   bool rem = false;    // a remainder loop's block (Block::rem): its head is not aligned
   bool isEhPad = false;
+  bool isDeopt = false;  // cold speculative deoptimization exit (Block::isDeopt)
   i32 ehPad = -1;
   u32 ehAction = 0;
   // the registers saved apart from the frame (MFunc::savedSets' index) that

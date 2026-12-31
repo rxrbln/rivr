@@ -423,7 +423,7 @@ bool ISel::writesFlags(const MInst& m) {
 u32 ISel::vNow(Inst* i) {
   if (i == physTmp)
     return physReg;
-  if (folded[i->id] >= F_MEM)
+  if (folded[i->id] >= F_MEM && folded[i->id] != F_TAGM)
     fatal("internal: '%s' is folded into memory operands", opName(i->op));
   if (!vr[i->id])
     vr[i->id] = newV(cls(i));
@@ -2995,7 +2995,7 @@ void ISel::run() {
         tailCall(i);
         break;
       }
-      if (folded[i->id] >= F_EXT32)
+      if (folded[i->id] >= F_EXT32 && folded[i->id] != F_TAGM)
         continue;  // computed by its operand's 32-bit form, or its user
       // a condition in a register, no compare folded into its user
       if ((i->op == Op::CondBr || i->op == Op::Select) && folded[i->args[0]->id] == F_EXT32)
@@ -3031,7 +3031,7 @@ void ISel::run() {
       // and clear the upper one: exact where only the low half is read,
       // or where the value fits in it (not Abs: the sign is its operand's top bit)
       bool fits = i->zeroAbove && i->zeroAbove <= 32;
-      if (short32() && i->ty == IT_W && i->op != ::Op::Abs && ((i->lowBits && i->lowBits <= 32) || fits))
+      if (short32() && folded[i->id] != F_TAGM && i->ty == IT_W && i->op != ::Op::Abs && ((i->lowBits && i->lowBits <= 32) || fits))
         narrow32(i, from, fits);
       if (i->vol)
         for (u32 mi = from; mi < cb->insts.n; mi++)
@@ -3058,6 +3058,7 @@ void ISel::run() {
     }
     cb->rem = b->rem;
     cb->isEhPad = b->isEhPad;
+    cb->isDeopt = b->isDeopt;
     Block* ep = f.padOf(b);
     cb->ehPad = ep ? (i32)ep->id : -1;
     cb->ehAction = b->ehAction;
