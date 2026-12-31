@@ -12,6 +12,7 @@ double ceil(double x);
 double round(double x);
 double trunc(double x);
 double nearbyint(double x);
+double rint(double x);
 double fma(double x, double y, double z);
 float fmaf(float x, float y, float z);
 double fmod(double x, double y);

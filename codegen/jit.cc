@@ -504,6 +504,8 @@ static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, const 
 #endif
   if (const JitSym* s = hostSyms.find(name); s && s->addr)
     return s->addr;
+  if (const HostHelper* h = hostHelper(name))  // libgcc's pass floats in integer registers on ARM
+    return h->addr;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : libs)
     if (void* p = dlsym(h, name))

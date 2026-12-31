@@ -72,6 +72,8 @@ int errno;
 // the others of math.h are lib/math.rv's
 double sqrt(double x) { return __builtin_sqrt(x); }
 float sqrtf(float x) { return __builtin_sqrtf(x); }
+double fma(double x, double y, double z) { return __builtin_fma(x, y, z); }
+float fmaf(float x, float y, float z) { return __builtin_fmaf(x, y, z); }
 
 static word sys(word nr, word a = 0, word b = 0, word c = 0, word d = 0, word e = 0, word f = 0) {
   word r = __rv_syscall(nr, a, b, c, d, e, f);

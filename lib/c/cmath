@@ -50,8 +50,11 @@ using ::floor;
 using ::ceil;
 using ::round;
 using ::trunc;
+using ::nearbyint;
+using ::rint;
 using ::fma;
 using ::fmaf;
+inline float fma(float x, float y, float z) { return fmaf(x, y, z); }
 using ::ldexp;
 }
 #endif

@@ -3199,6 +3199,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   u64 features = T.features & ~opt.noFeatures;
   configureIRModule(M, T, opt, features, false);
   M.wholeProgram = false;
+  M.hostHelpers = true;
   auto prepFn = [&](IRFunc* g) {
     fillDefaultAbi(M, g);
     g->imported = !g->blocks.n && g->text < 0;

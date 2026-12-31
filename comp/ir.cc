@@ -4,10 +4,85 @@
 #include "graph.h"
 #include "fold.h"
 #include "scev.h"
+#include <cmath>
 
 IRFunc::~IRFunc() = default;
 
-u32 helperFunc(const IRModule& m, std::string_view name) {
+#if defined(__arm__) && defined(__ARM_FP) && !defined(__ARM_PCS_VFP)
+#define HOST_PCS __attribute__((pcs("aapcs-vfp")))  // JIT code's floats, whatever the program's ABI
+#else
+#define HOST_PCS
+#endif
+template <class T>
+struct HostInt {
+  HOST_PCS static T mul(T a, T b) { return a * b; }
+  HOST_PCS static T div(T a, T b) { return a / b; }
+  HOST_PCS static T mod(T a, T b) { return a % b; }
+  HOST_PCS static T divmod(T a, T b, T* rem) {
+    *rem = a % b;
+    return a / b;
+  }
+};
+template <class F>
+struct HostFloat {
+  HOST_PCS static F sqrt(F a) { return std::sqrt(a); }
+  HOST_PCS static F fma(F a, F b, F c) { return std::fma(a, b, c); }
+  HOST_PCS static F div(F a, F b) { return a / b; }
+  HOST_PCS static F trunc(F a) { return std::trunc(a); }
+  HOST_PCS static F floor(F a) { return std::floor(a); }
+  HOST_PCS static F ceil(F a) { return std::ceil(a); }
+  HOST_PCS static F round(F a) { return std::round(a); }
+  HOST_PCS static F rint(F a) { return std::rint(a); }
+  HOST_PCS static u32 half(F a) { return (u32)encodeFloat(IT_F16, a); }
+  template <class T>
+  HOST_PCS static F from(T a) { return (F)a; }
+  template <class T>
+  HOST_PCS static T to(F a) { return (T)a; }
+};
+HOST_PCS static float fromHalf(u32 h) { return (float)decodeFloat(IT_F16, h); }
+
+template <class T>
+static constexpr u8 hostType() {
+  if (std::is_floating_point_v<T>)
+    return sizeof(T) == 8 ? IT_F64 : IT_F32;
+  return sizeof(T) == 8 ? IT_I64 : IT_W;
+}
+template <class R, class... A>
+static HostHelper host(const char* name, R(HOST_PCS* f)(A...)) {
+  return {name, (void*)f, hostType<R>(), sizeof...(A), {hostType<A>()...}};
+}
+
+const HostHelper* hostHelper(std::string_view name) {
+  using F = HostFloat<float>;
+  using D = HostFloat<double>;
+  static const HostHelper helpers[] = {
+      host("__mulsi3", HostInt<u32>::mul), host("__muldi3", HostInt<u64>::mul),
+      host("__divsi3", HostInt<i32>::div), host("__divdi3", HostInt<i64>::div),
+      host("__udivsi3", HostInt<u32>::div), host("__udivdi3", HostInt<u64>::div),
+      host("__modsi3", HostInt<i32>::mod), host("__moddi3", HostInt<i64>::mod),
+      host("__umodsi3", HostInt<u32>::mod), host("__umoddi3", HostInt<u64>::mod),
+      host("__divmoddi4", HostInt<i64>::divmod), host("__udivmoddi4", HostInt<u64>::divmod),
+      host("__rv_sqrt", D::sqrt), host("__rv_sqrtf", F::sqrt),
+      host("__rv_fma", D::fma), host("__rv_fmaf", F::fma),
+      host("__rv_fdiv", D::div), host("__rv_fdivf", F::div),
+      host("__rv_trunc", D::trunc), host("__rv_truncf", F::trunc),
+      host("__rv_floor", D::floor), host("__rv_floorf", F::floor),
+      host("__rv_ceil", D::ceil), host("__rv_ceilf", F::ceil),
+      host("__rv_round", D::round), host("__rv_roundf", F::round),
+      host("__rv_rint", D::rint), host("__rv_rintf", F::rint),
+      host("__floatdidf", D::from<i64>), host("__floatdisf", F::from<i64>),
+      host("__floatundidf", D::from<u64>), host("__floatundisf", F::from<u64>),
+      host("__fixdfdi", D::to<i64>), host("__fixsfdi", F::to<i64>),
+      host("__fixunsdfdi", D::to<u64>), host("__fixunssfdi", F::to<u64>),
+      host("__truncdfhf2", D::half), host("__truncsfhf2", F::half),
+      host("__extendhfsf2", fromHalf)};
+  for (const HostHelper& h : helpers)
+    if (name == h.name)
+      return &h;
+  return nullptr;
+}
+
+u32 helperFunc(IRModule& m, std::string_view name) {
   if (m.funcBySymN > m.funcs.n) {
     m.funcBySym.clear();
     m.funcBySymN = 0;
@@ -23,6 +98,19 @@ u32 helperFunc(const IRModule& m, std::string_view name) {
   Sym s = strtab.intern(name);
   if (s < m.funcBySym.n && m.funcBySym[s])
     return m.funcBySym[s] - 1;
+  if (const HostHelper* h = m.hostHelpers ? hostHelper(name) : nullptr) {
+    IRFunc* f = m.A.make<IRFunc>();
+    f->name = s;
+    f->index = m.funcs.n;
+    f->imported = f->retVal = true;
+    auto type = [&](u8 ty) { return ty == IT_I64 && m.wordBits == 64 ? (u8)IT_W : ty; };
+    f->retTy = type(h->ret);
+    f->nparams = h->nparams;
+    for (u32 k = 0; k < f->nparams; k++)
+      f->paramTy.push(type(h->param[k]));
+    m.funcs.push(f);
+    return f->index;
+  }
   fatal("internal: runtime helper '%.*s' missing", (int)name.size(), name.data());
 }
 

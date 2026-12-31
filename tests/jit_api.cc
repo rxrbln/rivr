@@ -1084,6 +1084,41 @@ static bool testPhase2FastCompileFunc(Target& T) {
   return true;
 }
 
+// what the target lacks: calls of this process's helpers
+static bool testHostHelpers(Target& T) {
+  const u8 I64 = T.wordBits() == 64 ? (u8)IT_W : (u8)IT_I64;
+  const u64 all = T.features;
+  T.features &= ~(u64)(FT_DIV | FT_REM | FT_FSQRT);
+  bool ok = true;
+  for (int lvl : {-1, 2}) {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.cc = T.cc;
+    IRFunc* f = addFunc(M, "root_and_quotient", IT_F64, {I64, I64}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst *x = f->emitEnd(b, Op::Arg, I64), *y = f->emitEnd(b, Op::Arg, I64);
+    x->imm = 0, y->imm = 1;
+    Inst* q = f->emitEnd(b, Op::DivS, I64, IRFunc::zeroLoc, x, y);
+    Inst* d = f->emitEnd(b, Op::IToF, IT_F64, IRFunc::zeroLoc, q);
+    d->sign = true;
+    f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitEnd(b, Op::FSqrt, IT_F64, IRFunc::zeroLoc, d));
+    Obj o;
+    if (!jitCompileFunc(M, f, T, o, lvl)) {
+      ok = false;
+      break;
+    }
+    JitImage img;
+    img.load(o, T, false);
+    auto fn = (double (*)(i64, i64))img.lookup(o, "root_and_quotient");
+    ok = ok && fn && fn(-(i64)6 << 40, -(i64)3 << 37) == 4;
+  }
+  T.features = all;
+  if (!ok)
+    fprintf(stderr, "testHostHelpers failed\n");
+  return ok;
+}
+
 #if defined(__x86_64__) && defined(__linux__)
 static const JitImage* gTrapImg = nullptr;
 static const Obj* gTrapObj = nullptr;
@@ -2493,6 +2528,7 @@ int main() {
     fprintf(stderr, "jit_api: targetByName(%s) failed\n", host);
     return 1;
   }
+  T->machineOption("ieee");  // Alpha: NaNs do not trap
   if (!testScalarAndVec(*T))
     return 1;
   if (!testDynamicCodegenOpts(*T))
@@ -2525,6 +2561,8 @@ int main() {
     return 1;
 #endif
   if (!testPhase2FastCompileFunc(*T))
+    return 1;
+  if (!testHostHelpers(*T))
     return 1;
   if (!testPhase2PatchAndTrap(*T))
     return 1;

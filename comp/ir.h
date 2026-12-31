@@ -1231,10 +1231,18 @@ struct IRModule {
   bool hasPgo = false;              // profile-guided optimization data loaded (-fprofile-use)
   i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
   Vec<u32> vecConsts;               // by Sym, the bytes in a name: the global with that vector, index + 1
-  mutable Vec<u32> funcBySym;       // by Sym: func index + 1 (0 none)
-  mutable u32 funcBySymN = 0;
+  bool hostHelpers = false;         // runtime helpers it lacks are this process's
+  Vec<u32> funcBySym;               // by Sym: func index + 1 (0 none)
+  u32 funcBySymN = 0;
 };
-u32 helperFunc(const IRModule& m, std::string_view name);
+u32 helperFunc(IRModule& m, std::string_view name);
+// this process's version of a runtime helper, for JIT code compiled without the preludes
+struct HostHelper {
+  const char* name;
+  void* addr;
+  u8 ret, nparams, param[3];
+};
+const HostHelper* hostHelper(std::string_view name);
 u32 findGlobal(const IRModule& m, Sym name);
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }

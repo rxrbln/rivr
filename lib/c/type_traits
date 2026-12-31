@@ -31,6 +31,9 @@ template <typename T> struct remove_cv { typedef typename remove_const<typename 
 template <typename T> using remove_cv_t = typename remove_cv<T>::type;
 template <typename T> struct is_void : is_same<void, remove_cv_t<T>> {};
 template <typename T> static constexpr bool is_void_v = is_void<T>::value;
+template <typename T> struct is_floating_point
+    : integral_constant<bool, is_same_v<remove_cv_t<T>, float> || is_same_v<remove_cv_t<T>, double> || is_same_v<remove_cv_t<T>, long double>> {};
+template <typename T> static constexpr bool is_floating_point_v = is_floating_point<T>::value;
 template <typename T> struct decay { typedef typename remove_cv<typename remove_reference<T>::type>::type type; };
 template <typename T> using decay_t = typename decay<T>::type;
 
