@@ -1919,6 +1919,9 @@ static void initWebAssemblyGlobal(JSRuntime* rt);
 static std::mutex gJsAsyncRegMu;
 static std::vector<const JSRuntime*> gJsAsyncRegRts;
 
+static JSVal natDateGetTime(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natDateToPrimitive(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+
 struct JSRuntime {
   ObjSlabPool objPool;
   ArraySlabPool arrPool;
@@ -6169,6 +6172,11 @@ struct JSRuntime {
         numPropIds[idx] = pid;
         return pid;
       }
+    }
+    if (isObjectLike(k)) {
+      k = toPrimitive(k, "string");
+      if (isSym(k))
+        return symbols[asSym(k)].propId;
     }
     std::string str = toString(k);
     return internPropView(str.data(), (u32)str.size(), vmHashBytes(str.data(), str.size()));
@@ -10658,8 +10666,10 @@ struct JSRuntime {
     if (o && valObjToStr != JS_UNDEF && isPlainDefaultToPrim(o))
       return valObjToStr;
     JSVal fn = getProp(v, propSymToPrimitive);
+    if (isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->native == natDateToPrimitive)
+      return ordinaryToPrimitive(v, std::string_view(hint) != "number");
     if (!isNullish(fn)) {
-      if (!isTag(fn, TAG_FUNC))
+      if (!isCallableTarget(fn))
         throwTypeError("Symbol.toPrimitive is not a function");
       JSVal h = fromPtr(TAG_STR, newString(hint));
       JSVal r = call(fn, v, &h, 1);
@@ -10667,21 +10677,15 @@ struct JSRuntime {
         throwTypeError("Cannot convert object to primitive value");
       return r;
     }
-    bool strFirst = (std::string_view(hint) == "string");
-    if (o) {
-      if (auto* d = asNative<JSDate, NK_DATE>(o)) {
-        if (std::string_view(hint) == "number")
-          return fromNum(d->ms);
-        JSVal toStr = getObjProp(o, propToString);
-        if (isTag(toStr, TAG_FUNC))
-          return call(toStr, v, nullptr, 0);
-        return fromNum(d->ms);
-      }
-    }
+    return ordinaryToPrimitive(v, std::string_view(hint) == "string");
+  }
+  JSVal ordinaryToPrimitive(JSVal v, bool strFirst) {
     const u32 order[2] = {strFirst ? propToString : propValueOf, strFirst ? propValueOf : propToString};
     for (int k = 0; k < 2; k++) {
       JSVal m = getProp(v, order[k]);
-      if (isTag(m, TAG_FUNC)) {
+      if (isTag(m, TAG_FUNC) && asPtr<JSClosure>(m)->native == natDateGetTime)
+        return natDateGetTime(this, v, nullptr, 0);
+      if (isCallableTarget(m)) {
         JSVal r = call(m, v, nullptr, 0);
         if (!isObjectLike(r))
           return r;
@@ -16641,6 +16645,14 @@ static JSDate* requireDate(JSRuntime* rt, JSVal th) {
   return d;
 }
 static JSVal natDateGetTime(JSRuntime* rt, JSVal th, const JSVal*, u32) { return fromNum(requireDate(rt, th)->ms); }
+static JSVal natDateToPrimitive(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isObjectLike(th))
+    rt->throwTypeError("Date.prototype[Symbol.toPrimitive] called on non-object");
+  const std::string hint = n > 0 && isTag(a[0], TAG_STR) ? rt->toString(a[0]) : std::string();
+  if (hint != "default" && hint != "string" && hint != "number")
+    rt->throwTypeError("Invalid hint: " + rt->toString(n > 0 ? a[0] : JS_UNDEF));
+  return rt->ordinaryToPrimitive(th, hint != "number");
+}
 static JSVal natDateSetTime(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* d = requireDate(rt, th);
   d->ms = n > 0 ? dateTimeClip(rt->toNumberVal(a[0])) : std::nan("");
@@ -31592,6 +31604,15 @@ void JSRuntime::initBuiltins() {
   JSClosure* symToPrimCl = newClosure(nullptr, natSymToPrimitive);
   symToPrimCl->nativeName = "[Symbol.toPrimitive]";
   setBuiltinProp(symProto, propSymToPrimitive, fromPtr(TAG_FUNC, symToPrimCl));
+  JSClosure* dateToPrimCl = newClosure(nullptr, natDateToPrimitive);
+  dateToPrimCl->nativeName = "[Symbol.toPrimitive]";
+  setBuiltinProp(dateProto, propSymToPrimitive, fromPtr(TAG_FUNC, dateToPrimCl));
+  symToPrimCl->nativeLen = dateToPrimCl->nativeLen = 1;
+  for (JSObject* p : {symProto, dateProto}) {
+    p->flags |= OBJ_HAS_META;
+    ObjSlabPool::markSlow(p);
+    propMeta[p][propSymToPrimitive] = PropMeta{false, false, true};
+  }
 
   addMethods(bigIntProto, {{"toString", natBigIntToString},
                            {"toLocaleString", natBigIntToLocaleString},
@@ -79183,6 +79204,18 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Date.prototype[Symbol.toPrimitive] and dates with a valueOf() of their own
+static const char* const kDateToPrimitiveScript = R"JS(
+  var bad = '';
+  const P = Symbol.toPrimitive, T = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  for (let round = 0; round < 40; round++) {
+    T(() => { const d = new Date(5); d.valueOf = () => 7; d.toString = () => 's'; return [d + 1, d * 1, d - 0, `${d}`, d == 's', d < 7]; }, 's1,7,7,s,true,false'); T(() => { class D extends Date { valueOf() { return 9; } } const d = new D(5); return [d - 1, +d, d.getTime()]; }, '8,9,5');
+    T(() => [new Date(8)[P]('number'), new Date(NaN)[P]('default'), new Date(9) - new Date(4), +new Date(3), new Date(NaN) + ''], '8,Invalid Date,5,3,Invalid Date'); T(() => new Date(0)[P]('q'), 'TypeError'); T(() => new Date(0)[P](), 'TypeError'); T(() => Date.prototype[P].call(1, 'number'), 'TypeError');
+    T(() => [Date.prototype[P].call({ valueOf: () => 1, toString: () => 'x' }, 'default'), Date.prototype[P].call({ valueOf: () => 1, toString: () => ({}) }, 'string')], 'x,1'); T(() => { const d = new Date(5); d.valueOf = d.toString = null; return d * 1; }, 'TypeError');
+    T(() => { const d = new Date(6); Object.defineProperty(d, P, { value: h => h }); return [d + '', `${d}`, +d]; }, 'default,string,NaN'); T(() => { const s = Symbol('k'), o = { [Object(Symbol.iterator)]: 1 }; return [s[P]() === s, Object(s)[P]('x') === s, Object.getOwnPropertySymbols(o)[0] === Symbol.iterator]; }, 'true,true,true');
+    T(() => [Date, Symbol].map(C => { const d = Object.getOwnPropertyDescriptor(C.prototype, P); return [d.writable, d.enumerable, d.configurable, d.value.name, d.value.length]; }), 'false,false,true,[Symbol.toPrimitive],1,false,false,true,[Symbol.toPrimitive],1');
+  }
+)JS";
 // The constructors of the errors inherit from Error
 static const char* const kErrorCtorScript = R"JS(
   var bad = '';
@@ -83330,6 +83363,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
