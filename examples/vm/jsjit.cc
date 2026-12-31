@@ -67877,6 +67877,10 @@ struct JitLower {
               if (useHoistArrNum && valMayNonNum)
                 inBnd = binW(f, b2, Op::And, inBnd, isNumIR(f, b2, asBoxed(b2, vval)));
               bool retDenseNumF64 = false;
+              // + and comparisons take strings and objects as they are: the slow path leaves with them
+              bool rawBail = !isSet && canDeoptHere(vst.size() - 1);
+              auto isRawBin = [](const BcInst& bi) { return bi.op == BcOp::BinOp && (bi.imm == B_ADD || (bi.imm >= B_LT && bi.imm <= B_GE)); };
+              bool rawUse = false;
               if (!isSet && !useHoistArr && !useDenseCache && !startDenseCache && (!eic->sawSparse || wantDenseI32) && !eic->sawNonNum && !rt.hasAnyBigInt) {
                 u32 cp = findBlockConsumer(jf, leader, pc);
                 if (cp < n) {
@@ -67888,6 +67892,9 @@ struct JitLower {
                   else if (cb.op == BcOp::BinOp && cb.imm == B_ADD && cp == pc + 1 && vst.size() >= 2 &&
                            (vst[vst.size() - 2].kind == VK_NUM || vst[vst.size() - 2].kind == VK_INT))
                     retDenseNumF64 = true;
+                  rawUse = isRawBin(cb);
+                  if (rawUse && !rawBail)
+                    retDenseNumF64 = false;
                 }
               }
               bool inlineHoleUndef = !isSet && !useHoistArr && !useDenseCache && !startDenseCache && !retDenseNumF64 && !rt.arrProtoHasElem && (eic->sawSparse || eic->kind == IC_UNINIT);
@@ -68073,6 +68080,9 @@ struct JitLower {
                         }
                       }
                     }
+                    rawUse = isRawBin(cb);
+                    if (rawUse && !rawBail)
+                      retHoistNumF64 = false;
                   }
                 }
               }
@@ -68202,8 +68212,16 @@ struct JitLower {
               Inst* rS = retHoistInt ? kVal(f, bS, (i64)JS_UNDEF)
                                      : (isSet ? callH(f, bS, getH(jf->isStrict ? H_SETE_STRICT : H_SETE), {rtA, obj, asBoxed(bS, vidx), asBoxed(bS, vval), kW(f, bS, (i64)(uintptr_t)eic)})
                                               : callH(f, bS, getH(H_GETE), {rtA, obj, asBoxed(bS, vidx), kW(f, bS, (i64)(uintptr_t)eic)}));
-              if (!retHoistInt && retHoistNumF64)
+              if (!retHoistInt && retHoistNumF64) {
+                if (rawUse) {
+                  Block *bRaw = f->newBlock(nullptr), *bPrim = f->newBlock(nullptr);
+                  condBr(f, bS, binC(f, bS, Op::LtU, rS, (i64)TAG_OBJ), bPrim, bRaw, 500);
+                  VItem raw{rS, VK_ANY};
+                  emitBailoutExit(bRaw, pc + 1, vst.size() - 1, &raw, true);
+                  bS = bPrim;
+                }
                 rS = callH(f, bS, getH(H_TONUM), {rtA, rS}, IT_F64);
+              }
               if (isSet && !hoistedArrList.empty()) {
                 if (hoistedArrList.size() <= 2) {
                   refreshHoistedArrs(bS);
@@ -77274,6 +77292,15 @@ for (const d of ["var x, y = 0;", "let x, y = 0;"]) {
   same(d + " for (let i = 0; i < 40; i++) { y += x; if (i > 60) x = i; } return y;", N); same(d + " for (let i = 0; i < 40; i++) { if (i === 30) y = x; if (i === 35) x = i; } return y;", N);
   same(d + " for (let i = 0; i < 9000; i++) { if (x < i) y++; if (i > 8000) x = i; } return y + ' ' + x;", N); same(d + " do { if (a > 5) x = a; y++; } while (y < 9000); return x * 2;", N);
 }
+)JS", R"JS(
+// elements of other types than those the function was compiled with
+const num = () => [[1, 2, 3], [2, 2, 2]], VALS = [["b", "c", "d"], ["7", "8", "10"], [{ valueOf() { return "v"; } }, {}, { toString() { return "9"; } }], [null, null, null], [undefined, true, false], [[1], [], [3]], [1, , ,], [1.5, -0, 3], [1, "2", "x"], [1]];
+const MORE = VALS.flatMap(v => [() => [v.slice(), [2, 2, 2]], () => [v.slice(), ["a", "b", "e"]], () => [[1, 2, 3], v.slice()]]);
+for (const b of ["return 1 + a[2]", "return a.length + a[2]", "return a[2] + a[1] + 1", "return (a[0] + b[0]) * 2", "return a[2] < b[2]", "return b[2] >= a[2]", "return a[2] < 'zz'", "return a[2] - b[1]", "return Math.max(1, a[2])", "let x = 0.5; x += a[2]; return x", "let x = 0; x = a[1]; return x",
+  "let x = 0; for (let i = 0; i < 3; i++) x += a[i]; return x", "let x = 0; for (let i = 0; i < 3; i++) x += (a[i] + b[i]) * 2; return x", "let x = 0; for (let i = 0; i < 3; i++) if (a[i] < b[i]) x++; return x",
+  "let x = 0; for (let i = 0; i < 3; i++) x = a[i]; return x"]) same(b, [num], MORE);
+// code that was never reached before the loop ahead of it was replaced on the stack
+for (const e of ["é", "7", { valueOf: () => "v" }, null, true, 2]) for (const b of ["1 + a[2]", "k + a[2]", "a[2] + 1", "a[2] < 'zz'", "a[1] + a[2]", "1 - a[2]"]) T("after a loop " + b, String(new Function("a", "let k = 0; while (k < 30000) k++; return " + b)([e, e, e])), String(new Function("a", "let k = 30000; return " + b)([e, e, e])));
 )JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
@@ -79329,8 +79356,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
       ok = false;
-    // 23. Unset locals
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1]}, verifyIr))
+    // 23. Unset locals and elements that are not numbers
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2]}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
