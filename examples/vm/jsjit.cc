@@ -5949,7 +5949,7 @@ struct JSRuntime {
     strKeys.reserve(raw.size());
     for (u32 pid : raw) {
       u8 sk = propIsSym[pid];
-      if (sk == 2)
+      if (sk >= 2)
         continue;
       if (sk == 0) {
         if (!includeStr)
@@ -6081,6 +6081,17 @@ struct JSRuntime {
     symbols.push_back(JSSymbol{std::move(desc), hasDesc, pid});
     return id;
   }
+  // Property of the host: used like any other one, also in frozen objects, but no script can list it, and a Proxy passes
+  // it to its target without a trap. To be called before an object has a property of that name
+  u32 hideProp(std::string_view name) {
+    const u32 pid = internPropView(name.data(), (u32)name.size(), vmHashBytes(name.data(), name.size()));
+    propIsSym[pid] = 3;
+    anyHiddenProp = true;
+    return pid;
+  }
+  bool anyHiddenProp = false;
+  bool isHiddenKey(JSVal k) { return anyHiddenProp && isTag(k, TAG_STR) && isHiddenProp(propKeyId(k)); }
+  bool isHiddenProp(u32 pid) const { return pid < propIsSym.size() && propIsSym[pid] == 3; }
   u32 newPrivateId(const std::string& desc) {
     u32 pid = (u32)propNames.size();
     propNames.push_back(desc);
@@ -6122,7 +6133,7 @@ struct JSRuntime {
     return internPropView(str.data(), (u32)str.size(), vmHashBytes(str.data(), str.size()));
   }
   JSVal propKeyToVal(u32 pid) {
-    if (pid < propIsSym.size() && propIsSym[pid])
+    if (pid < propIsSym.size() && propIsSym[pid] && propIsSym[pid] != 3)
       return fromSym(propSymId[pid]);
     return fromPtr(TAG_STR, propStrs[pid]);
   }
@@ -8155,7 +8166,7 @@ struct JSRuntime {
   }
   bool isPropWritable(JSObject* o, u32 pid) {
     if (o->flags & OBJ_FROZEN)
-      return false;
+      return isHiddenProp(pid);
     if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
       return true;
     if (o->flags & OBJ_ARGS_META)
@@ -8168,7 +8179,7 @@ struct JSRuntime {
   }
   bool isPropConfigurable(JSObject* o, u32 pid) {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED))
-      return false;
+      return isHiddenProp(pid);
     if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
       return true;
     if (o->flags & OBJ_ARGS_META)
@@ -8203,7 +8214,7 @@ struct JSRuntime {
     JSVal roots[6] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 6};
     gcTop = &gf;
-    JSVal trap = getProp(roots[2], propGet);
+    JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propGet);
     if (!isNullish(trap)) {
       if (!isTag(trap, TAG_FUNC)) {
         gcTop = gf.prev;
@@ -8244,7 +8255,7 @@ struct JSRuntime {
     JSVal roots[7] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, val, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 7};
     gcTop = &gf;
-    JSVal trap = getProp(roots[2], propSet);
+    JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propSet);
     if (!isNullish(trap)) {
       if (!isTag(trap, TAG_FUNC)) {
         gcTop = gf.prev;
@@ -8289,7 +8300,7 @@ struct JSRuntime {
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
     gcTop = &gf;
-    JSVal trap = getProp(roots[2], propHas);
+    JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propHas);
     if (!isNullish(trap)) {
       if (!isTag(trap, TAG_FUNC)) {
         gcTop = gf.prev;
@@ -8321,7 +8332,7 @@ struct JSRuntime {
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
     gcTop = &gf;
-    JSVal trap = getProp(roots[2], propDeleteProperty);
+    JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propDeleteProperty);
     if (!isNullish(trap)) {
       if (!isTag(trap, TAG_FUNC)) {
         gcTop = gf.prev;
@@ -9407,7 +9418,7 @@ struct JSRuntime {
         return true;
       }
     }
-    if (o->flags & OBJ_FROZEN) {
+    if ((o->flags & OBJ_FROZEN) && !isHiddenProp(pid)) {
       if (ic)
         ic->mega = true;
       return false;
@@ -9451,7 +9462,7 @@ struct JSRuntime {
         e->val = val;
         return true;
       }
-      if (o->flags & (OBJ_SEALED | OBJ_NONEXT)) {
+      if ((o->flags & (OBJ_SEALED | OBJ_NONEXT)) && !isHiddenProp(pid)) {
         if (ic)
           ic->mega = true;
         return false;
@@ -9473,7 +9484,7 @@ struct JSRuntime {
         recPropOwn(ic, o->shapeId, sl);
       return true;
     }
-    if (o->flags & (OBJ_SEALED | OBJ_NONEXT)) {
+    if ((o->flags & (OBJ_SEALED | OBJ_NONEXT)) && !isHiddenProp(pid)) {
       if (ic)
         ic->mega = true;
       return false;
@@ -9661,7 +9672,7 @@ struct JSRuntime {
   std::string propKeyText(u32 pid) const {
     if (pid >= propNames.size())
       return {};
-    if (!propIsSym[pid])
+    if (!propIsSym[pid] || propIsSym[pid] == 3)
       return propNames[pid];
     for (const auto& sy : symbols)
       if (sy.propId == pid)
@@ -23313,13 +23324,13 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
     if (!(o->flags & (frozen ? (OBJ_SEALED | OBJ_NONEXT) : OBJ_NONEXT)))
       return JS_FALSE;
     for (u32 pid : rt->objOwnKeys(o))
-      if (rt->propIsSym[pid] != 2 && (rt->isPropConfigurable(o, pid) || (frozen && rt->isPropWritable(o, pid))))
+      if (rt->propIsSym[pid] < 2 && (rt->isPropConfigurable(o, pid) || (frozen && rt->isPropWritable(o, pid))))
         return JS_FALSE;
     if (o->flags & OBJ_HAS_ACC) {
       auto ait = rt->accessors.find(o);
       if (ait != rt->accessors.end())
         for (const auto& kv : ait->second)
-          if (rt->propIsSym[kv.first] != 2 && rt->isPropConfigurable(o, kv.first))
+          if (rt->propIsSym[kv.first] < 2 && rt->isPropConfigurable(o, kv.first))
             return JS_FALSE;
     }
     return JS_TRUE;
@@ -78713,6 +78724,39 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Names that the host has hidden
+static const char* const kHiddenPropScript = R"JS(
+  var bad = '';
+  const T = (n, r, want) => { if (String(r) !== want) bad += n + ' gives ' + String(r) + ';'; };
+  class A { constructor() { this._h1 = 1; this.a = 2; } get _h2() { return this._h1 + 1; } set _h2(v) { this._h1 = v; } _h3() { return 'm' + this._h1; } }
+  for (let round = 0; round < 40; round++) {
+    const o = new A(), keys = []; o._h2 = 7; for (const k in o) keys.push(k); const { a, ...rest } = o;
+    T('used', [o._h1, o._h2, o._h3(), '_h1' in o, o._h4], '7,8,m7,true,');
+    T('listed', [keys, Object.keys(o), Reflect.ownKeys(o), Object.getOwnPropertyNames(o), Object.entries(o).length, JSON.stringify(o), JSON.stringify([o], null, 1).length, Reflect.ownKeys(Object.getOwnPropertyDescriptors(o)), Object.getOwnPropertyNames(A.prototype)], 'a,a,a,a,1,{"a":2},18,a,constructor');
+    T('copied', [{ ...o }, Object.assign({}, o), rest, structuredClone(o)].map(c => c._h1 + Reflect.ownKeys(c).join()), 'undefineda,undefineda,undefined,undefineda');
+    delete o._h1; T('deleted', o._h1, 'undefined');
+    for (const f of [Object.freeze, Object.seal, Object.preventExtensions]) { (function () { 'use strict'; const p = f(new A()); p._h1 = 5; p._h4 = 6; p._h2 = 8; T(f.name, [p._h1, p._h4, delete p._h4, p._h4, f(Object.create(p))._h1], '8,6,true,,8'); })(); }
+    T('frozen', [Object.isFrozen(Object.freeze(o)), Object.isFrozen(Object.preventExtensions({ _h1: 1 }))], 'true,true');
+    const seen = [], h = {}; for (const t of ['get', 'set', 'has', 'deleteProperty', 'ownKeys', 'defineProperty', 'getOwnPropertyDescriptor']) h[t] = (...x) => { seen.push(t + String(x[1])); return Reflect[t](...x); };
+    const t = new A(), p = new Proxy(t, h); p._h1 = 3; T('proxy', [p._h1, t._h1, p._h3(), '_h1' in p, delete p._h1, '_h1' in t, seen.length], '3,3,m3,true,true,false,0');
+    const fn = () => 1; fn._h1 = 4; const arr = [1, 2]; arr._h1 = 5; T('others', [fn._h1, Reflect.ownKeys(fn).includes('_h1'), arr._h1, Reflect.ownKeys(arr)], '4,false,5,0,1,length');
+    const big = {}; for (let i = 0; i < 1500; i++) big['k' + i] = i; big._h1 = 'd'; T('dictionary', [big._h1, Object.keys(big).length, '_h1' in big], 'd,1500,true');
+  }
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runHiddenPropRegressions(bool verifyIr) {
+  bool ok = true;
+  for (bool jit : {false, true}) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = jit;
+    for (const char* name : {"_h1", "_h2", "_h3", "_h4"})
+      rt.hideProp(name);
+    ok &= evalRegression(rt, kHiddenPropScript, false);
+    ok &= evalRegression(rt, "if (bad) throw new Error(bad); let msg; try { null._h1; } catch (e) { msg = e.message; } if (!msg.includes('_h1')) throw new Error(msg);", false);
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runSharedShapeRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("shared shape", {kSharedShapeScript}, verifyIr);
   for (bool jit : {false, true}) {
@@ -82639,7 +82683,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
+    if (!runHiddenPropRegressions(verifyIr) ||
+        !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
