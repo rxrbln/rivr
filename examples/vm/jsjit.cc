@@ -31411,7 +31411,8 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", true)));
 
   addMethod(errorProto, "toString", natErrorToString);
-  setBuiltinProp(errorProto, propMessage, fromPtr(TAG_STR, newString("", true)));
+  for (JSObject* p : {errorProto, typeErrorProto, rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto})
+    setBuiltinProp(p, propMessage, fromPtr(TAG_STR, newString("", true)));
   struct ErrName {
     JSObject* p;
     const char* n;
@@ -31957,6 +31958,12 @@ void JSRuntime::initBuiltins() {
   evalErrorCtor = mkCtor("EvalError", [](JSRuntime* r, JSVal th, const JSVal* a, u32 n) -> JSVal { return makeNamedError(r, th, "EvalError", a, n); }, evalErrorProto);
   aggErrorCtor = mkCtor("AggregateError", natAggregateErrorCtor, aggErrorProto);
   suppressedErrorCtor = mkCtor("SuppressedError", natSuppressedErrorCtor, suppressedErrorProto);
+  errorCtor->nativeLen = 1;
+  for (JSClosure* c : {typeErrorCtor, rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor, evalErrorCtor, aggErrorCtor, suppressedErrorCtor}) {
+    c->superCtor = fromPtr(TAG_FUNC, errorCtor);
+    c->props->proto = errorCtor->props;
+    c->nativeLen = c == suppressedErrorCtor ? 3 : c == aggErrorCtor ? 2 : 1;
+  }
   domExceptionCtor = mkCtor("DOMException", natDomExceptionCtor, domExceptionProto);
   for (const auto& dc : std::initializer_list<NumConst>{{"INDEX_SIZE_ERR", 1},
                                                         {"NOT_FOUND_ERR", 8},
@@ -79176,6 +79183,18 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// The constructors of the errors inherit from Error
+static const char* const kErrorCtorScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  for (let round = 0; round < 40; round++) {
+    for (const [C, n] of [[TypeError, 1], [RangeError, 1], [SyntaxError, 1], [ReferenceError, 1], [EvalError, 1], [URIError, 1], [AggregateError, 2], [SuppressedError, 3]])
+      T(() => [Object.getPrototypeOf(C) === Error, C.length === n, Object.hasOwn(C.prototype, 'message'), C.prototype.message === '', C.isError === Error.isError, Object.hasOwn(C, 'isError')], 'true,true,true,true,true,false');
+    T(() => { Error.foo = 5; const r = [TypeError.foo, Object.keys(TypeError).length]; delete Error.foo; return [...r, TypeError.foo]; }, '5,0,');
+    T(() => { class A extends TypeError { } return [Object.getPrototypeOf(A) === TypeError, new A('x') instanceof Error, new A('x').message, A.isError === Error.isError, A.length]; }, 'true,true,x,true,0');
+    T(() => [TypeError('a') instanceof TypeError, TypeError.call(null, 'b').message, typeof TypeError.bind, TypeError.name, Error.length, 'x' in RangeError], 'true,b,function,TypeError,1,false');
+  }
+)JS";
 // Array.prototype is an array
 static const char* const kArrayProtoScript = R"JS(
   var bad = '';
@@ -83311,6 +83330,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
