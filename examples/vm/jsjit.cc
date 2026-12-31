@@ -1089,6 +1089,7 @@ struct JSProto {
     return std::string_view(*sourceBuf).substr(sourceOff, len);
   }
   std::string fileName;
+  u32 referrer = ~0u;  // name of the script or module that import() in this function starts from, see referrerName()
   u32 startLine = 1, startCol = 1;
   u32 id = 0, nparams = 0, nlocals = 0, callCount = 0, closureCount = 0;
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
@@ -1217,6 +1218,7 @@ struct ErrFrame {
   void* savedWasmExn = nullptr;
   u32 savedWasmCallDepth = 0;
   u32 catchPc = 0;
+  u32 savedCompileReferrer = ~0u;
 };
 
 struct Accessor {
@@ -2735,6 +2737,7 @@ struct JSRuntime {
     ef.savedVTop = vtop;
     ef.savedCallDepth = callStack.size();
     ef.savedRecDepth = callDepth;
+    ef.savedCompileReferrer = compileReferrer;
     ef.savedProtoDepth = protoDepth;
     ef.savedToStrDepth = toStrDepth;
     ef.savedJoinDepth = joinActive.size();
@@ -3092,6 +3095,7 @@ struct JSRuntime {
   bool inNewErr = false, inPrepStack = false, inUncaughtPrint = false;  // against recursion while an error is created or shown
   std::string currentDir = ".";
   std::string currentParseFile;
+  u32 compileReferrer = ~0u;  // for code of eval() and new Function: the referrer of the caller
   size_t lazyMinSource = 4096;  // functions of a source of this size are compiled at their first call
   JSVal alsContext = JS_UNDEF;
   Tier1State* tier1 = nullptr;
@@ -11208,6 +11212,7 @@ struct JSRuntime {
       if (callStack.size() > errTop->savedCallDepth)
         callStack.resize(errTop->savedCallDepth);
       callDepth = errTop->savedRecDepth;
+      compileReferrer = errTop->savedCompileReferrer;
       protoDepth = errTop->savedProtoDepth;
       toStrDepth = errTop->savedToStrDepth;
       if (joinActive.size() > errTop->savedJoinDepth)
@@ -11303,11 +11308,25 @@ struct JSRuntime {
   JSVal getIterator(JSVal iterable);
   JSVal getAsyncIterator(JSVal iterable);
   std::vector<JSVal> iterableToVec(JSVal iterable);
-  JSVal evalSource(std::string_view src, bool returnLastExpr);
+  // Runs a script. `referrer` is for import() in it if that is not currentParseFile. Does not ask hostAllowsEval
+  JSVal evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer = {});
+  JSVal evalWithReferrer(std::string_view src, bool returnLastExpr, u32 referrer);
+  void checkEvalAllowed(std::string_view src);
+  u32 activeReferrerId() const { return callStack.empty() || !callStack.back() ? ~0u : callStack.back()->referrer; }
+  const std::string& referrerName(u32 id) const {
+    static const std::string none;
+    return id < propNames.size() ? propNames[id] : none;
+  }
+  // Script or module of the innermost function that is on record; only good as referrer
+  std::string activeReferrer() const { return referrerName(activeReferrerId()); }
+  // import() of the host: returns the promise, an exception becomes a rejection
+  JSVal (*hostImport)(JSRuntime* rt, JSVal specifier, const std::string& referrer) = nullptr;
+  // Whether text may become code, asked by eval() and the constructors of functions before it is parsed
+  bool (*hostAllowsEval)(JSRuntime* rt, JSVal source) = nullptr;
   std::string resolveModulePath(std::string_view reqPath, const std::string& fromDir);
   JSVal loadModuleImpl(std::string_view reqPath, JSObject** outAsyncPromise);
   JSVal requireModule(std::string_view reqPath);
-  JSVal dynImport(std::string_view reqPath);
+  JSVal dynImport(JSVal spec, u32 referrer);
 };
 
 // --- Standard Builtins ---
@@ -30128,7 +30147,9 @@ static JSVal natEval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return JS_UNDEF;
   if (!isTag(a[0], TAG_STR))
     return a[0];
-  return rt->evalSource(strView(asPtr<JSString>(a[0])), true);
+  std::string_view src = strView(asPtr<JSString>(a[0]));
+  rt->checkEvalAllowed(src);
+  return rt->evalWithReferrer(src, true, rt->activeReferrerId());
 }
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
   std::string params, body;
@@ -30146,7 +30167,8 @@ static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 
     }
   }
   std::string src = "(" + std::string(prefix) + " anonymous(" + params + ") {\n" + body + "\n})";
-  return rt->evalSource(src, true);
+  rt->checkEvalAllowed(src);
+  return rt->evalWithReferrer(src, true, rt->activeReferrerId());
 }
 static JSVal natFunctionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return makeDynFunc(rt, "function", a, n);
@@ -35665,8 +35687,8 @@ static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, 
   rt->gcTop = gf.prev;
   return js_def_accessor(rt, roots[0], pid, roots[2], isSet);
 }
-static JSVal js_dyn_import(JSRuntime* rt, JSVal spec) {
-  return rt->dynImport(rt->toString(spec));
+static JSVal js_dyn_import(JSRuntime* rt, JSVal spec, uintptr_t referrer) {
+  return rt->dynImport(spec, (u32)referrer);
 }
 static JSVal js_get_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
   if (!isObjectLike(obj))
@@ -38544,6 +38566,7 @@ struct Compiler {
   JSProto* newProto(const std::string& name) {
     rt.protos.push_back(std::make_unique<JSProto>());
     JSProto* p = rt.protos.back().get();
+    p->referrer = rt.compileReferrer != ~0u ? rt.compileReferrer : rt.currentParseFile.empty() ? ~0u : rt.internProp(rt.currentParseFile);
     p->name = name;
     p->id = (u32)rt.protos.size() - 1;
     return p;
@@ -42656,7 +42679,7 @@ struct Compiler {
       return;
     case AstKind::DynImport:
       compileExpr(e->a);
-      emit(BcOp::DynImport);
+      emit(BcOp::DynImport, fc->proto->referrer);
       return;
     case AstKind::Ident:
       if (auto wchain = collectWithChain(e->str); !wchain.empty()) {
@@ -43911,7 +43934,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     top() = js_def_accessor_dyn(this, top(), key, fn, in.imm);
     break;
   }
-  case BcOp::DynImport: top() = js_dyn_import(this, top()); break;
+  case BcOp::DynImport: top() = js_dyn_import(this, top(), in.imm); break;
   case BcOp::GetPriv: top() = js_get_priv(this, top(), in.imm); break;
   case BcOp::SetPriv: {
     JSVal v = pop();
@@ -45278,13 +45301,29 @@ bool Parser::scanLazyBody(const Ast* fn, LazyBody& b) {
   return !s.keep;
 }
 
-JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr) {
+void JSRuntime::checkEvalAllowed(std::string_view src) {
+  if (!hostAllowsEval)
+    return;
+  JSVal sv = fromPtr(TAG_STR, newString(src));
+  GcFrame gf{gcTop, &sv, 1};
+  gcTop = &gf;
+  bool ok = hostAllowsEval(this, sv);
+  gcTop = gf.prev;
+  if (!ok)
+    throwVal(newErrorObj("EvalError", "Code generation from strings disallowed for this context"));
+}
+JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer) {
+  return evalWithReferrer(src, returnLastExpr, referrer.empty() ? ~0u : internProp(referrer));
+}
+JSVal JSRuntime::evalWithReferrer(std::string_view src, bool returnLastExpr, u32 referrer) {
   double t0 = stats ? vmNowMs() : 0.0;
+  const u32 prevRef = std::exchange(compileReferrer, referrer); // an error frame restores it, too
   Parser parser(src, this);
   Ast* prog = parser.parseProgram();
   double t1 = stats ? vmNowMs() : 0.0;
   Compiler comp(*this);
   JSProto* p = comp.compileProgram(prog, returnLastExpr);
+  compileReferrer = prevRef;
   if (stats) {
     double t2 = vmNowMs();
     parseMs += t1 - t0;
@@ -45332,13 +45371,16 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   GcFrame gfUv{rt->gcTop, uvRoots.data(), uvRoots.size()};
   rt->gcTop = &gfUv;
   std::string src(strView(asPtr<JSString>(roots[1])));
+  rt->checkEvalAllowed(src);
   double t0 = rt->stats ? vmNowMs() : 0.0;
+  const u32 prevRef = std::exchange(rt->compileReferrer, cl->proto->referrer);
   Parser parser(src, rt);
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
   Compiler comp(*rt);
   JSProto* ep = comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
                                  site.privPids.empty() ? nullptr : &site.privPids);
+  rt->compileReferrer = prevRef;
   if (rt->stats) {
     double t2 = vmNowMs();
     rt->parseMs += t1 - t0;
@@ -45372,16 +45414,23 @@ JSVal JSRuntime::requireModule(std::string_view reqPath) {
   return loadModuleImpl(reqPath, nullptr);
 }
 
-JSVal JSRuntime::dynImport(std::string_view reqPath) {
-  JSObject* p = newPromise();
-  JSVal pv = fromPtr(TAG_OBJ, p);
-  GcFrame gf{gcTop, &pv, 1};
+JSVal JSRuntime::dynImport(JSVal spec, u32 referrer) {
+  JSVal dRoots[2] = {spec, JS_UNDEF};
+  GcFrame gf{gcTop, dRoots, 2};
   gcTop = &gf;
+  JSObject* p = newPromise();
+  JSVal pv = dRoots[1] = fromPtr(TAG_OBJ, p);
   ErrFrame ef;
   pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
+    if (hostImport) {
+      JSVal hp = hostImport(this, spec, referrerName(referrer));
+      errTop = ef.prev;
+      gcTop = gf.prev;
+      return hp;
+    }
     JSObject* asyncP = nullptr;
-    JSVal m = loadModuleTier1(reqPath, &asyncP, true);
+    JSVal m = loadModuleTier1(toString(spec), &asyncP, true);
     errTop = ef.prev;
     if (asyncP) {
       resolvePromise(p, fromPtr(TAG_OBJ, asyncP));
@@ -45663,11 +45712,13 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   LazyFuncInfo* li = p->lazy.get();
   // A lack of stack is an error of this call only
   std::string prevFile = std::exchange(currentParseFile, p->fileName);
+  const u32 prevRef = std::exchange(compileReferrer, p->referrer);
   ErrFrame ef;
   pushErrFrame(ef);
   if (setjmp(ef.env) != 0) {
     errTop = ef.prev;
     currentParseFile = std::move(prevFile);
+    compileReferrer = prevRef;
     p->resetCode();
     throwVal(thrownVal);
   }
@@ -45693,6 +45744,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   comp.compileFuncBody(syn, false, {}, {}, false, false, p, li);
   errTop = ef.prev;
   currentParseFile = std::move(prevFile);
+  compileReferrer = prevRef;
   p->isLazy = false;
   p->lazy.reset();
   if (stats) {
@@ -46591,7 +46643,7 @@ struct JitLower {
         {"js_copy_props", (void*)&js_copy_props, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_def_accessor", (void*)&js_def_accessor, kValTy, 5, {IT_W, kValTy, IT_W, kValTy, IT_W}},
         {"js_def_accessor_dyn", (void*)&js_def_accessor_dyn, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
-        {"js_dyn_import", (void*)&js_dyn_import, kValTy, 2, {IT_W, kValTy}},
+        {"js_dyn_import", (void*)&js_dyn_import, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_get_priv", (void*)&js_get_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_set_priv", (void*)&js_set_priv, kValTy, 5, {IT_W, kValTy, IT_W, kValTy, IT_W}},
         {"js_has_priv", (void*)&js_has_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
@@ -68776,7 +68828,7 @@ struct JitLower {
         }
         case BcOp::DynImport:
           flushRoots(cur, vst.size());
-          vst.back() = {callH(f, cur, getH(H_DYNIMP), {rtA, asBoxed(cur, vst.back())}), VK_ANY};
+          vst.back() = {callH(f, cur, getH(H_DYNIMP), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), VK_ANY};
           break;
         case BcOp::GetPriv:
           flushRoots(cur, vst.size());
@@ -77617,6 +77669,68 @@ static const char* const kSharedShapeScript = R"JS(
   }
   many(10);
 )JS";
+// import() and code from strings with the hooks of a host: the referrer comes from the script that calls
+[[gnu::noinline, gnu::cold]] static bool runHostHookRegressions(bool verifyIr) {
+  static const char* const kLib = R"JS(
+    var fromLib = {
+      imp(x) { return import(x); }, make(s) { return new Function('x', s); }, indirect(s) { return (0, eval)(s); }, direct(s) { let x = 'local'; return eval(s); },
+      nested() { return new Function('return new Function("return import(\'n\')")()')(); }, late() { return Promise.resolve().then(() => import('late')); }
+    };
+    var topLevel = import('top'), topEval = eval("import('topEval')");
+    var hot = []; for (let i = 0; i < 300; i++) hot.push(fromLib.imp('h' + i));
+  )JS";
+  static const char* const kPage = R"JS(
+    var log = [], bad = [];
+    const note = (n, p) => p.then(v => log.push(n + ':' + v), e => log.push(n + '!' + e.name));
+    (async () => {
+      await note('imp', fromLib.imp('a')); await note('make', fromLib.make('return import(x)')('b')); await note('indirect', fromLib.indirect("import('c')"));
+      await note('direct', fromLib.direct('import(x)')); await note('nested', fromLib.nested()); await note('late', fromLib.late());
+      await note('top', topLevel); await note('topEval', topEval); await note('own', import('o')); await note('throws', import('throw'));
+      await note('symbol', import({ toString() { throw new RangeError('x'); } }));
+      const h = await Promise.all(hot); if (h.length !== 300 || h.some((v, i) => v !== 'h' + i + '@lib.js')) bad.push('hot');
+      try { eval('1 +'); bad.push('no error'); } catch (e) { if (e.name !== 'SyntaxError') bad.push(e.name); }
+      await note('after', import('p'));
+      const refused = f => { try { f(); bad.push('allowed ' + f); } catch (e) { if (!(e instanceof EvalError)) bad.push(String(e)); } };
+      refused(() => eval('1 + /*forbidden*/ 1')); refused(() => (0, eval)('/*forbidden*/')); refused(() => new Function('/*forbidden*/'));
+      refused(() => new (async function () {}).constructor('forbidden', '')); if (eval(5) !== 5 || eval('2 + 3') !== 5) bad.push('eval');
+    })();
+  )JS";
+  static const char* const kWant = "imp:a@lib.js,make:b@lib.js,indirect:c@lib.js,direct:local@lib.js,nested:n@lib.js,late:late@lib.js,top:top@lib.js,"
+                                   "topEval:topEval@lib.js,own:o@page.js,throws!TypeError,symbol!RangeError,after:p@page.js|";
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+    rt.hostImport = [](JSRuntime* r, JSVal spec, const std::string& referrer) -> JSVal {
+      std::string name = r->toString(spec);
+      if (name == "throw")
+        r->throwTypeError("refused");
+      JSVal root = fromPtr(TAG_OBJ, r->newPromise());
+      GcFrame gf{r->gcTop, &root, 1};
+      r->gcTop = &gf;
+      r->resolvePromise(asPtr<JSObject>(root), fromPtr(TAG_STR, r->newString(name + "@" + referrer)));
+      r->gcTop = gf.prev;
+      return root;
+    };
+    rt.hostAllowsEval = [](JSRuntime* r, JSVal src) { return r->toString(src).find("forbidden") == std::string::npos; };
+    rt.currentParseFile = "lib.js";
+    ok &= evalRegression(rt, kLib, false);
+    rt.currentParseFile = "page.js";
+    ok &= evalRegression(rt, kPage, false);
+    rt.currentParseFile = "other.js";
+    rt.drainMicrotasks();
+    ok &= evalRegression(rt, "var res = log.join() + '|' + bad.join();", false);
+    std::string res = rt.toString(*rt.globalSlotAddr(rt.internGlobal("res")));
+    if (res != kWant) {
+      fprintf(stderr, "FAIL hooks of the host (mode %d): %s\n", mode, res.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runSharedShapeRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("shared shape", {kSharedShapeScript}, verifyIr);
   for (bool jit : {false, true}) {
@@ -81543,7 +81657,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
+    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
