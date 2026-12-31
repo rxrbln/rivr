@@ -55466,6 +55466,8 @@ struct JitLower {
     u32 mutThisSid = 0;
     SimpleCtorInfo retCtor;
     bool thisEscapes = false;
+    bool sloppyThis = false;      // reads this, and is no strict code
+    bool sloppyThisValue = false; // uses it as a value: right for an object only
     u32 paramEscMask = 0;
     std::vector<std::pair<u32, JSVal>> globalGuards;
     std::vector<JSObject*> protoMarkObjs;
@@ -55496,9 +55498,10 @@ struct JitLower {
     for (u32 k = 0; k < mp->nparams; k++)
       locs[k] = {(int)k, JS_UNDEF};
     auto markEsc = [&](const AbsSlot& a) {
-      if (a.tag == -2)
+      if (a.tag == -2) {
         out.thisEscapes = true;
-      else if (a.tag >= 0)
+        out.sloppyThisValue |= !mp->isStrict;
+      } else if (a.tag >= 0)
         out.paramEscMask |= (1u << (u32)a.tag);
     };
     auto analyzeScalarRange = [&](auto& selfR, u32 from, u32 to, const std::vector<AbsSlot>& rlocs) -> bool {
@@ -55510,6 +55513,7 @@ struct JitLower {
         switch (bi.op) {
         case BcOp::PushThis:
           rstk.push_back({-2, JS_UNDEF});
+          out.sloppyThis |= !mp->isStrict;
           p++;
           break;
         case BcOp::PushNum:
@@ -55621,8 +55625,7 @@ struct JitLower {
             return false;
           if (isFreshTag(rstk.back().tag))
             return false;
-          if (bi.imm != U_NOT)
-            markEsc(rstk.back());
+          markEsc(rstk.back());
           rstk.back() = {-1, JS_UNDEF};
           p++;
           break;
@@ -55644,6 +55647,7 @@ struct JitLower {
         case BcOp::JmpTrue: {
           if (rstk.empty() || isFreshTag(rstk.back().tag))
             return false;
+          markEsc(rstk.back());
           rstk.pop_back();
           u32 elsePc = bi.imm;
           if (p > from && cc[p - 1].op == BcOp::Dup && !rstk.empty() && !isFreshTag(rstk.back().tag) &&
@@ -55669,7 +55673,10 @@ struct JitLower {
           return false;
         }
       }
-      return p == to && rstk.size() == 1 && !isFreshTag(rstk[0].tag);
+      if (p != to || rstk.size() != 1 || isFreshTag(rstk[0].tag))
+        return false;
+      markEsc(rstk[0]);
+      return true;
     };
     auto analyzeFinalSetRange = [&](u32 from, u32 to, const std::vector<AbsSlot>& rlocs) -> bool {
       if (to < from + 3 || cc[to - 1].op != BcOp::Pop || cc[to - 2].op != BcOp::SetProp)
@@ -55682,6 +55689,7 @@ struct JitLower {
         switch (bi.op) {
         case BcOp::PushThis:
           rstk.push_back({-2, JS_UNDEF});
+          out.sloppyThis |= !mp->isStrict;
           p++;
           break;
         case BcOp::PushNum:
@@ -55749,13 +55757,16 @@ struct JitLower {
         case BcOp::BinOp:
           if (rstk.size() < 2 || bi.imm > B_GE || bi.imm == B_IN || bi.imm == B_INSTANCEOF)
             return false;
+          markEsc(rstk.back());
           rstk.pop_back();
+          markEsc(rstk.back());
           rstk.back() = {-1, JS_UNDEF};
           p++;
           break;
         case BcOp::UnOp:
           if (rstk.empty() || (bi.imm != U_NEG && !isUnPos(bi.imm) && bi.imm != U_NOT && bi.imm != U_BNOT))
             return false;
+          markEsc(rstk.back());
           rstk.back() = {-1, JS_UNDEF};
           p++;
           break;
@@ -55765,6 +55776,7 @@ struct JitLower {
       }
       if (p != to - 2 || rstk.size() != 2)
         return false;
+      markEsc(rstk.back());
       const PropIC& spic = mp->propICs[cc[to - 2].imm];
       return !spic.mega && spic.count == 1 && spic.entries[0].kind == PK_OWN &&
              rt.shapes[spic.entries[0].shapeId].nslots <= INLINE_SLOTS;
@@ -55809,6 +55821,7 @@ struct JitLower {
       switch (bi.op) {
       case BcOp::PushThis:
         stk.push_back({-2, JS_UNDEF});
+        out.sloppyThis |= !mp->isStrict;
         pc++;
         break;
       case BcOp::PushNum:
@@ -55909,6 +55922,8 @@ struct JitLower {
           return false;
         if (bi.imm != U_NOT)
           markEsc(stk.back());
+        else if (stk.back().tag == -2 && !mp->isStrict)
+          out.sloppyThisValue = true;
         stk.back() = {-1, JS_UNDEF};
         pc++;
         break;
@@ -56133,6 +56148,15 @@ struct JitLower {
           return false;
         if (sub.returnsFresh && freshCtors.size() >= 8)
           return false;
+        if (sub.sloppyThis && !isM)
+          return false;
+        if (sub.sloppyThisValue) {
+          int tt = stk[stk.size() - ac - 2].tag;
+          if (tt == -2)
+            out.sloppyThisValue = true;
+          else if (tt != -4 && !isFreshTag(tt))
+            return false;
+        }
         if (sub.mutatesThis) {
           if (!isM)
             return false;
@@ -56197,6 +56221,7 @@ struct JitLower {
       case BcOp::JmpTrue: {
         if (stk.empty() || isFreshTag(stk.back().tag))
           return false;
+        markEsc(stk.back());
         stk.pop_back();
         u32 elsePc = bi.imm;
         if (pc > 0 && cc[pc - 1].op == BcOp::Dup && !stk.empty() && !isFreshTag(stk.back().tag) &&
@@ -58918,7 +58943,7 @@ struct JitLower {
             JSClosure* tcl = asPtr<JSClosure>(cic.targets[0]);
             if (tcl->proto) {
               const PureMethInfo& pmi = getPm(tcl->proto);
-              if (pmi.valid) {
+              if (pmi.valid && (bi.op == BcOp::CallMethod || !pmi.sloppyThis)) {
                 int pp = calleeProdPc[pc];
                 bool constCallee = (pp >= 0 && constAtPc[(u32)pp].first && constAtPc[(u32)pp].second == cic.targets[0]);
                 bool protoMethOnObj = (bi.op == BcOp::CallMethod && pp >= 0 && code[(u32)pp].op == BcOp::GetProp);
@@ -69779,18 +69804,23 @@ struct JitLower {
                                         (!topPmi.protoMarkObjs.empty() || !topPmi.globalGuards.empty() ||
                                          !topPmi.extUvGuards.empty() || !topPmi.noPropsGuards.empty() ||
                                          topPmi.needsFnProtoMark || topPmi.returnsFresh);
+            bool needObjThisGuard = topPmi.sloppyThisValue && !needMutThisGuard && tvItem.eaId < 0;
             if (usePureBail) {
-              if (needCalleeGuard) {
-                Inst* calW = asBoxed(cur, calleeItem);
+              if (needCalleeGuard || needObjThisGuard) {
+                Inst* gOk = needCalleeGuard ? binC(f, cur, Op::Eq, asBoxed(cur, calleeItem), (i64)ic->targets[0]) : nullptr;
+                if (needObjThisGuard) {
+                  Inst* okT = tagEq(f, cur, asBoxed(cur, tvItem), TAG_OBJ);
+                  gOk = gOk ? binW(f, cur, Op::And, gOk, okT) : okT;
+                }
                 Block* bHit = f->newBlock(nullptr);
-                condBr(f, cur, binC(f, cur, Op::Eq, calW, (i64)ic->targets[0]), bHit, pureBailB, 999);
+                condBr(f, cur, gOk, bHit, pureBailB, 999);
                 cur = bHit;
               }
               VItem resF = evalPure(evalPure, cur, topMp, tvItem, argItems, -1, 0, true);
               vst.resize(baseKeep);
               vst.push_back(resF);
               skipPostProtoHere = true;
-            } else if (needCalleeGuard || needMutThisGuard || needStandaloneGuards) {
+            } else if (needCalleeGuard || needMutThisGuard || needStandaloneGuards || needObjThisGuard) {
               if (needStandaloneGuards) {
                 for (JSObject* mo : topPmi.protoMarkObjs)
                   rt.setObjSlowFlags(mo, OBJ_PROTO);
@@ -69802,8 +69832,12 @@ struct JitLower {
               Inst* calW = asBoxed(cur, calleeItem);
               Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Block* bChk = cur;
-              if (needCalleeGuard || needStandaloneGuards) {
+              if (needCalleeGuard || needStandaloneGuards || needObjThisGuard) {
                 Inst* gOk = needCalleeGuard ? binC(f, bChk, Op::Eq, calW, (i64)ic->targets[0]) : nullptr;
+                if (needObjThisGuard) {
+                  Inst* okT = tagEq(f, bChk, asBoxed(bChk, tvItem), TAG_OBJ);
+                  gOk = gOk ? binW(f, bChk, Op::And, gOk, okT) : okT;
+                }
                 if (needStandaloneGuards) {
                   if (!topPmi.protoMarkObjs.empty() || topPmi.needsFnProtoMark || topPmi.returnsFresh) {
                     Inst* epOk = binC(f, bChk, Op::Eq, ldVal(f, bChk, kW(f, bChk, (i64)(uintptr_t)&rt.protoEpoch), TC_EPOCH), (i64)rt.protoEpoch);
@@ -76516,6 +76550,27 @@ for (const w in W) for (const e in E) {
 }
 )JS";
 
+// An inlined method uses this as a value, also when the object is kept in registers
+static const char* const kThisValueScript = R"JS(
+var bad = []; const ge = eval; let id = 0;
+// an object that is not made because only an inlined method uses it: there it is a value too
+for (const [body, want] of [["return this ? 3 : 1;", 3], ["return this && 3;", 3], ["return (this || 3).x;", 4], ["return p ? !this : 3;", false], ["return p && !this;", false], ["return this ? this.x : 1;", 4], ["return (p ? this : 3).x;", 4], ["return (p && this).x;", 4], ["return p ? this === p : 3;", false], ["return p ? this == null : 3;", false], ["return p ? this + '' : 3;", "o"], ["if (this) this.x = 7; else this.x = 6; return this.x;", 7], ["if (p) this.x = this ? 7 : 6; else this.x = 5; return this.x;", 7], ["return p.x ? 1 : 2;", 1], ["return this.x ? p : 2;", "o"], ["return p ? 3 : 1;", 3], ["return p || 3;", "o"]]) for (const arg of ["1", "new K()"]) {
+  if (arg === "1" && (want === "o" && !body.includes("+ ''") || body.includes("p.x"))) continue;
+  const n = "_" + id++, t = s => s.replace(/\b(K|n|L)\b/g, "$1" + n);
+  ge(t(`var K = class { constructor() { this.x = 4; } m(p) { ${body} } toString() { return "o"; } }; function n(q) { return new K().m(${arg}); } var L = k => { let r; for (let i = 0; i < k; i++) r = n(1); return r; }`));
+  const L = ge(t("L"));
+  for (const k of [900, 900]) { const r = L(k), g = typeof r === "object" ? String(r) : r; if (g !== want) bad.push(body + " (" + arg + ") gives " + String(g)); }
+}
+// this in code that is not strict: globalThis, or the object of a number or a string
+for (const [body, want] of [["return this ? 3 : 1;", 3], ["return p ? this === globalThis : 1;", true], ["return this && 3;", 3], ["return !this;", false], ["return p ? typeof this : 1;", "object"], ["const t = this; return t ? p : 2;", 1], ["return this ? G : 1;", 5]]) for (const kind of ["f", "h", "s", "z"]) {
+  if (kind !== "f" && body.includes("globalThis")) continue;
+  const n = "_" + id++, t = s => s.replace(/\b(G|H|f|n|L)\b/g, "$1" + n);
+  ge(t(`G = 5; function f(p) { ${body} } function H(p) { return f(p); } ${kind === "s" ? "String" : "Number"}.prototype.f = f; function n(o) { return ${kind === "f" ? "f(1)" : kind === "h" ? "H(1)" : "o.f(1)"}; } var L = k => { let r; for (let i = 0; i < k; i++) r = n(${kind === "s" ? "''" : "0"}); return r; }`));
+  const L = ge(t("L"));
+  for (const k of [900, 900]) { const r = L(k); if (r !== want) bad.push(body + " " + kind + " gives " + String(r)); }
+}
+)JS";
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -79176,7 +79231,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
-        !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr))
+        !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
+        !runScriptRegressions("this as value", {kThisValueScript}, verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
