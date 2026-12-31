@@ -9859,24 +9859,15 @@ struct JSRuntime {
       }
     }
     const u32 order[2] = {strFirst ? propToString : propValueOf, strFirst ? propValueOf : propToString};
-    bool skippedDefaultToStr = false;
     for (int k = 0; k < 2; k++) {
       JSVal m = getProp(v, order[k]);
       if (isTag(m, TAG_FUNC)) {
-        JSClosure* mc = asPtr<JSClosure>(m);
-        if (o && mc->native && order[k] == propToString && strFirst && o->proto == objProto &&
-            !objHasOwn(o, propToString)) {
-          skippedDefaultToStr = true;
-          continue;
-        }
         JSVal r = call(m, v, nullptr, 0);
         if (!isObjectLike(r))
           return r;
       }
     }
-    if (!skippedDefaultToStr)
-      throwTypeError("Cannot convert object to primitive value");
-    return v;
+    throwTypeError("Cannot convert object to primitive value");
   }
   double toNumberVal(JSVal v) {
     if (isNum(v))
@@ -9984,6 +9975,8 @@ struct JSRuntime {
     return std::string(buf, n);
   }
 
+  // Whether toString() and join() of an array are the built-in ones
+  bool joinsAsBuiltin(JSVal arr);
   std::string toString(JSVal v) {
     if (isNum(v))
       return jsNumToStr(asNum(v));
@@ -10003,7 +9996,7 @@ struct JSRuntime {
       const JSSymbol& s = symbols[asSym(v)];
       return "Symbol(" + (s.hasDesc ? s.desc : std::string()) + ")";
     }
-    if (isTag(v, TAG_ARR)) {
+    if (isTag(v, TAG_ARR) && joinsAsBuiltin(v)) {
       JSArray* a = asPtr<JSArray>(v);
       for (JSArray* act : joinActive)
         if (act == a)
@@ -10026,36 +10019,20 @@ struct JSRuntime {
       joinActive.pop_back();
       return out;
     }
-    if (isTag(v, TAG_OBJ)) {
+    if (isTag(v, TAG_TYPED) && (asPtr<JSTypedArray>(v)->flags & TA_BUFFER)) {
+      JSTypedArray* t = asPtr<JSTypedArray>(v);
+      return std::string((const char*)t->data, t->len);
+    }
+    if (isObjectLike(v)) {
       if (toStrDepth >= 64)
         throwRangeError("Maximum call stack size exceeded");
       ++toStrDepth;
-      JSObject* o = asPtr<JSObject>(v);
-      JSVal prim = toPrimitive(v, "string");
-      if (prim != v) {
-        std::string r = toString(prim);
-        if (toStrDepth)
-          --toStrDepth;
-        return r;
-      }
+      std::string r = toString(toPrimitive(v, "string"));
       if (toStrDepth)
         --toStrDepth;
-      JSVal nm = getObjProp(o, propName);
-      JSVal ms = getObjProp(o, propMessage);
-      if (isTag(nm, TAG_STR) && isTag(ms, TAG_STR))
-        return std::string(strView(asPtr<JSString>(nm))) + ": " + std::string(strView(asPtr<JSString>(ms)));
-      JSVal tag = getObjProp(o, propSymToStringTag);
-      if (isTag(tag, TAG_STR))
-        return "[object " + std::string(strView(asPtr<JSString>(tag))) + "]";
-      return "[object Object]";
+      return r;
     }
-    if (isTag(v, TAG_TYPED)) {
-      JSTypedArray* t = asPtr<JSTypedArray>(v);
-      if (t->flags & TA_BUFFER)
-        return std::string((const char*)t->data, t->len);
-      return "[object TypedArray]";
-    }
-    return "[Function]";
+    return "";
   }
 
   bool isInstanceOf(JSVal lhs, JSVal rhs) {
@@ -11669,6 +11646,11 @@ static JSVal natArrToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isTag(joinFn, TAG_FUNC))
     return rt->call(joinFn, th, nullptr, 0);
   return rt->call(rt->getObjProp(rt->objProto, rt->internProp("toString")), th, nullptr, 0);
+}
+bool JSRuntime::joinsAsBuiltin(JSVal arr) {
+  JSVal s = getProp(arr, internProp("toString")), j = getProp(arr, internProp("join"));
+  return isTag(s, TAG_FUNC) && asPtr<JSClosure>(s)->native == natArrToString && isTag(j, TAG_FUNC) &&
+         asPtr<JSClosure>(j)->native == natArrJoin;
 }
 static inline void maybeJitArrCb(JSRuntime* rt, JSClosure* ccl, u32 len) {
   if (ccl->proto && !ccl->proto->jitEntry && !ccl->proto->jitTried && len >= 32 && rt->jitEnabled)
@@ -77634,6 +77616,18 @@ for (const v of BIG) for (const op of ["C | 0", "~C", "C << 4", "C >>> 0", "1 <<
 }
 )JS";
 
+static const char* const kObjectStringScript = R"JS(
+// Objects as strings: toString() before valueOf(), proxies
+var bad = "";
+{
+  const b = (function () { return "bound"; }).bind(null), W = ["[object Object]","[object Object]","t","v","v","v","string","string","TypeError","1,[object Object]","[object Object]","[object Object]","x[object Object]","1","bound","bound","bound","bound","true","1,2","4,5","[object Null]","[object Array]","q","q","Invalid Date","Symbol(d)","g","[object Object]","pt","v","1","%5Bobject%20Object%5D","1","[object Object]","[object Object]","{\"a\":\"q\"}","[object Object]","[object Object]","[object Object]","Error: e","[object T]","[object T]","[object Object]","[object Math]","[object JSON]","RangeError","2","0,0,0","0,0","1.5","function f(a){return a}","(a)=>a+1","function(){}","function max() { [native code] }","async function*g(){}","function () { [native code] }","0,0","[object DataView]","own","own","own","function Map() { [native code] }","1,2,3,,","0,0","1"], E = ["String({valueOf(){return 'v'}})", "`${{valueOf(){return 'v'}}}`", "String({toString(){return 't'},valueOf(){return 'v'}})", "'' + {valueOf(){return 'v'}}", "String({toString:null,valueOf(){return 'v'}})", "String({toString(){return {}},valueOf(){return 'v'}})", "String({[Symbol.toPrimitive](h){return h}})", "`${{[Symbol.toPrimitive](h){return h}}}`", "String(Object.create(null))", "String([1,{valueOf(){return 'v'}}])", "[{valueOf(){return 'v'}}].join()", "({valueOf(){return 'v'}}).toString()", "'x'.concat({valueOf(){return 'v'}})", "({[{valueOf(){return 'k'},toString(){return 's'}}]:1}).s", "String(new Proxy({}, {get(t,k){return k==='toString'?b:undefined}}))", "String(new Proxy({toString:b},{}))", "String({toString:b})", "`${{toString:b}}`", "String(new Proxy(function(){},{get(t,k){return k==='toString'?Function.prototype.toString.bind(t):undefined}})).length>5", "String(new Proxy([1,2],{}))", "String({toString:Array.prototype.join.bind([4,5])})", "String({toString: Object.prototype.toString.bind(null)})", "String(new Proxy({},{get(t,k){return k===Symbol.toPrimitive?undefined:k==='toString'?Object.prototype.toString.bind([]):1}}))", "String(new String('q'))", "String(Object('q'))", "String(new Date(NaN))", "String(Symbol('d'))", "String({get toString(){return ()=>'g'}})", "String(Object.create({valueOf(){return 'pv'}}))", "String(Object.create({toString(){return 'pt'}}))", "({valueOf(){return 'v'}}) + ''", "new Map([[{},1]]).size", "encodeURIComponent({valueOf(){return 'v'}})", "'v[object Object]'.indexOf({valueOf(){return 'v'}})", "Symbol({valueOf(){return 'v'}}).description", "new Error({valueOf(){return 'v'}}).message", "JSON.stringify({a:new String('q')})", "RegExp({valueOf(){return 'v'}}).source", "String({name:'n',message:'m'})", "String(Object.assign(Object.create({}),{name:'n',message:'m'}))", "String(new Error('e'))", "String({[Symbol.toStringTag]:'T'})", "String(Object.create({[Symbol.toStringTag]:'T'}))", "String(new (class Q { valueOf() { return 1; } }))", "String(Math)", "String(JSON)", "(() => { const o = {}; o.toString = () => String(o); return String(o); })().length", "'a,b'.split({toString(){return ','},valueOf(){return 'x'}}).length", "String(new Int8Array(3))", "[new Int8Array(2)].join()", "`${new Float64Array([1.5])}`", "String(function f(a){return a})", "`${(a)=>a+1}`", "[function(){}].join()", "String(Math.max)", "String(async function*g(){})", "String(function(){}.bind(null))", "''+new Uint8Array(2)", "String(new DataView(new ArrayBuffer(1)))", "String(Object.assign(function(){}, {toString(){return 'own'}}))", "String(Object.assign([1], {toString(){return 'own'}}))", "String(Object.assign([1], {join(){return 'own'}}))", "'x'.replace('x', String(Map))", "String([1,[2,[3]],null,undefined])", "new Error(new Int8Array(2)).message", "({[new Int8Array(2)]:1})['0,0']"];
+  E.forEach((e, k) => {
+    const f = new Function("b", "return " + e), show = () => { try { return String(f(b)); } catch (x) { return x.name; } };
+    let r = show(); for (let i = 0; i < 150 && W && r === W[k]; i++) r = show();
+    if (!W) (globalThis.out ||= []).push(r); else if (r !== W[k]) bad += e + ": " + r + " instead of " + W[k] + "; ";
+  });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -79730,6 +79724,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr))
       ok = false;
     if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("string", {kObjectStringScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("far index", {kFarIndexScript}, verifyIr))
       ok = false;
