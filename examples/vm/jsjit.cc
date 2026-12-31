@@ -36074,8 +36074,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
                          1)) {
       if (__builtin_expect(ic && ic->icFlags, 0))
         rt->onCallIcTrack(ic, callee);
-      if (__builtin_expect(vmStackOverflow((uintptr_t)__builtin_frame_address(0), rt->cStackLimit), 0))
-        rt->throwRangeError("Maximum call stack size exceeded");
+      rt->checkStack();
       return p->jitEntry(rt, cl, thisVal, args, (u32)argc);
     }
   }

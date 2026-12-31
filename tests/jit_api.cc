@@ -11,6 +11,10 @@
 #include <memory>
 #ifndef _WIN32
 #include <pthread.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <signal.h>
 #include <ucontext.h>
 #endif
@@ -1540,7 +1544,34 @@ static bool testTierFast(Target& T) {
   return true;
 }
 
+#ifdef __linux__
+// Exercise the single-mapping fallback even on hosts with memfd_create.
+static bool testSingleMapping() {
+  const long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0)
+    return false;
+  const u64 size = 3 * (u64)page;
+  void* mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED)
+    return false;
+  JitCodeCache cache;
+  cache.chunks.push(JitCodeCache::Chunk{(u8*)mem, nullptr, size, 0});
+  for (int i = 0; i < 3; ++i) {
+    if (cache.reserve(16) != (u8*)mem + i * page)
+      return false;
+    cache.commit(16);
+  }
+  return true;
+}
+#endif
+
 int main() {
+#ifdef __linux__
+  if (!testSingleMapping()) {
+    fprintf(stderr, "jit_api: single-mapping page isolation failed\n");
+    return 1;
+  }
+#endif
   if (!testArmPlt() || !testIa64Plt())
     return 1;
   const char* host = hostTarget();

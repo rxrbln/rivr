@@ -588,7 +588,9 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
   u64 need = alignUp(bytes, 64);
   if (chunks.n) {
     Chunk& c = chunks.back();
-    u64 at = alignUp(c.used, 64);
+    // A single mapping is made writable during emission. Do not remove execute
+    // permission from a page containing an already published function.
+    u64 at = alignUp(c.used, c.rwBase ? 64 : hostPageSize());
     if (at + need <= c.size) {
       if (outRw)
         *outRw = c.rwBase ? (c.rwBase + at) : nullptr;
@@ -636,7 +638,7 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
 
 void JitCodeCache::commit(u64 bytes) {
   Chunk& c = chunks.back();
-  c.used = alignUp(c.used, 64) + alignUp(bytes, 64);
+  c.used = alignUp(c.used, c.rwBase ? 64 : hostPageSize()) + alignUp(bytes, 64);
 }
 
 u8* JitCodeCache::rwFor(const void* rx) const {

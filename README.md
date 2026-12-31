@@ -969,6 +969,8 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
 - `front/` — lexer, parser, semantic analysis, generics/RAII, SSA lowering, formatter; `front/c/` the C front end
 - `comp/` — SSA IR, optimizer passes, loop/SLP vectorizer, ABI, expansion, legalization, CLI driver
 - `codegen/` — target-independent ISel, regalloc, LICM, scheduler, delay slots, ELF/DWARF/JIT, and per-ISA backends
+  Single-mapped JIT caches start each bundle on a fresh page so emitting new code
+  leaves published functions executable. Dual-mapped caches retain 64-byte alignment.
 - `lib/arch/` — `import arch.foo` selects `arch/<target>/foo.rv` with `arch/foo.rv` as the portable fallback.
   Local modules and explicit `-I` directories take precedence. The compiler benchmarks use
   `-I lib` to keep SHA-256 on the portable implementation for comparison with C.
