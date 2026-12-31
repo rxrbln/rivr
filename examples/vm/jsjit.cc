@@ -47739,6 +47739,49 @@ struct JitLower {
     default: return isFloatTy(x->ty) ? kAny : 64;
     }
   }
+  // x has no fraction, as far as the instructions show it; nanOk: or is NaN or infinite
+  bool isWhole(const Inst* x, bool nanOk, u32 depth = 0) {
+    if (depth > 8 || x->ty != IT_F64)
+      return false;
+    auto arg = [&](u32 k) { return isWhole(x->args[k], nanOk, depth + 1); };
+    switch (x->op) {
+    case Op::Const: {
+      double d;
+      memcpy(&d, &x->imm, 8);
+      return std::isfinite(d) && d == std::trunc(d);
+    }
+    case Op::IToF: return true;
+    case Op::FRound: return nanOk || arg(0);
+    case Op::FNeg:
+    case Op::FAbs: return arg(0);
+    case Op::FAdd:
+    case Op::FSub:
+    case Op::FMul: return (nanOk || magBits(x) < 1024) && arg(0) && arg(1);
+    case Op::Select: return arg(1) && arg(2);
+    case Op::Phi:
+      if (x->args.n < 2 || x->args.n != x->bb->preds.n)
+        return false;
+      for (u32 k = 0; k < x->args.n; k++)
+        if (!arg(k))
+          return false;
+      return true;
+    case Op::Call: {
+      double d = 0;
+      if (x->imm != (i64)h[H_FMOD] || !arg(0) || !arg(1))
+        return false;
+      if (x->args[1]->op == Op::Const)
+        memcpy(&d, &x->args[1]->imm, 8);
+      return nanOk || d != 0;
+    }
+    case Op::Bitcast: {
+      // The remainder with the sign of the dividend, of emitFmodF64()
+      const Inst* o = x->args[0];
+      return o->op == Op::Or && o->args[1]->op == Op::And && o->args[1]->args[1]->op == Op::Const && o->args[1]->args[1]->imm == INT64_MIN &&
+             o->args[0]->op == Op::Bitcast && isWhole(o->args[0]->args[0], nanOk, depth + 1);
+    }
+    default: return false;
+    }
+  }
   // An integer with the low 32 bits of ToInt32(x). expandToInt32() adds the numbers from 2^63 on
   [[gnu::noinline]] static Inst* fToI32(IRFunc* f, Block* b, Inst* x) {
     if (x->op == Op::Const && x->ty == IT_F64) {
@@ -68215,7 +68258,13 @@ struct JitLower {
               bool valMayNonNum = isSet && vval.kind != VK_NUM && vval.kind != VK_INT &&
                                   !(vval.kind == VK_ANY && vval.val && vval.val->op == Op::Const && isNum((JSVal)vval.val->imm));
               Inst* inBnd = binW(f, b2, Op::LtU, ii, zext64(f, b2, len));
-              Inst* idxExact = idxRawInt ? nullptr : bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), asF64(b2, vidx));
+              // NaN and the infinite numbers become an integer above each length, but not on all processors
+#if defined(__x86_64__)
+              constexpr bool kNanIsLarge = true;
+#else
+              constexpr bool kNanIsLarge = false;
+#endif
+              Inst* idxExact = idxRawInt || isWhole(asF64(b2, vidx), kNanIsLarge) ? nullptr : bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), asF64(b2, vidx));
               if (idxExact)
                 inBnd = binW(f, b2, Op::And, inBnd, idxExact);
               if (useHoistArrNum && valMayNonNum)
@@ -78254,6 +78303,15 @@ static const char* const kBritishDateScript = R"JS(
   T({ hour: n, minute: n, hour12: true }, '2:05 pm'); T({ year: '2-digit', month: '2-digit', day: n }, '3/02/26'); T({}, '2/3/2026, 2:05:06 PM', 'en-US'); T({ dateStyle: 'full' }, 'Tuesday, February 3, 2026', 'en-US');
   if (d.toLocaleDateString('en-GB', { timeZone: 'UTC' }) !== '03/02/2026' || new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC' }).formatToParts(d).map(p => p.type).join() !== 'day,literal,month,literal,year') bad += 'parts;';
 )JS";
+// Indexes of which the compiler knows, or not, that they are whole numbers
+static const char* const kWholeIndexScript = R"JS(
+  var bad = '';
+  const A = [10, 11, 12, 13, 14, 15, 16, 17], M = 3, F = { mod: (i, m) => A[i % 3], modM: (i, m) => A[i % M], modV: (i, m) => A[i % m], mod4: (i, m) => A[i % 4], floor: (i, m) => A[Math.floor(i / m)], ceil: (i, m) => A[Math.ceil(i / m) - 1], sum: (i, m) => A[(i % m) * 2 + 1], half: (i, m) => A[(i % 3) - 0.5], quot: (i, m) => A[i / m], neg: (i, m) => A[-(i % m)], big: (i, m) => A[i * 1e300 * m], pick: (i, m) => A[i > m ? i % m : Math.floor(m)], h: (i, m) => { let s = 0; for (let k = 0; k < 9; k++) s += A[(i + k) % m] === undefined ? 1 : A[(i + k) % m]; return s; } };
+  const at = k => Number.isInteger(k) && k >= 0 && k < 8 ? 10 + k : undefined;
+  const W = { mod: (i, m) => at(i % 3), modM: (i, m) => at(i % 3), modV: (i, m) => at(i % m), mod4: (i, m) => at(i % 4), floor: (i, m) => at(Math.floor(i / m)), ceil: (i, m) => at(Math.ceil(i / m) - 1), sum: (i, m) => at((i % m) * 2 + 1), half: (i, m) => at((i % 3) - 0.5), quot: (i, m) => at(i / m), neg: (i, m) => at(-(i % m)), big: (i, m) => at(i * 1e300 * m), pick: (i, m) => at(i > m ? i % m : Math.floor(m)), h: (i, m) => { let s = 0; for (let k = 0; k < 9; k++) s += at((i + k) % m) ?? 1; return s; } };
+  for (const k in F) for (const hot of [0, 400]) { for (let i = 0; i < hot; i++) F[k](i % 9, 4); for (const i of [0, 5, 7, -3, -0, 2.5, NaN, Infinity, 1e17, 2 ** 53]) for (const m of [4, 1, 3, 0, 1.5, -2, NaN, 1e300]) if (F[k](i, m) !== W[k](i, m)) bad += k + '(' + i + ',' + m + ') is ' + F[k](i, m) + ';'; }
+  if (A.length !== 8 || Object.keys(A).length !== 8) bad += 'keys;';
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82415,7 +82473,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
