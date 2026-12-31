@@ -34570,6 +34570,9 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
     ctor->props->proto = nullptr;
   rt->setObjProp(ctor->props, rt->propPrototype, fromPtr(TAG_OBJ, protoObj));
   ctor->props->proto = baseCtorExotic != JS_UNDEF ? nullptr : baseCtorProps;
+  rt->setObjSlowFlags(ctor->props, OBJ_HAS_META);
+  ObjSlabPool::markSlow(ctor->props);
+  rt->propMeta[ctor->props][rt->propPrototype] = PropMeta{false, false, false};
   JSRuntime::wbObj(ctor->props);
   JSRuntime::wbClosure(ctor);
   rt->bumpProtoEpochAll();
@@ -77514,6 +77517,21 @@ static const char* const kBase64Script = R"JS(
   for (const s of ['a', '=', '==', '====', 'YQ=', 'YWI==', 'YQ===', 'Y=Q=', 'YW=I', 'YWI=YWI=', 'YQ-_', 'é', 'YWJj=', 'A===', undefined + '!']) T(() => atob(s), no);
   T(() => btoa('ÿa'), '"/2E="'); T(() => btoa('€'), no); T(() => btoa('\ud83d'), no); T(() => btoa(''), '""'); T(() => btoa(null), '"bnVsbA=="'); T(() => atob(null), '"\x9eée"');
 )JS";
+// The property prototype of a class is fixed and hidden
+static const char* const kClassProtoScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  const at = (o, k) => { const d = Object.getOwnPropertyDescriptor(o, k); return d ? [d.enumerable, d.configurable, d.writable].join() : 'none'; };
+  class A { static s = 1; static m() {} } class B extends A {} function f() {} async function g() {} function* h() {} const w = () => 0, o = { m() {} };
+  T(() => at(A, 'prototype'), 'false,false,false'); T(() => at(B, 'prototype'), 'false,false,false'); T(() => at(f, 'prototype'), 'false,false,true'); T(() => at(h, 'prototype'), 'false,false,true');
+  T(() => [at(g, 'prototype'), at(w, 'prototype'), at(o.m, 'prototype')], 'none,none,none');
+  T(() => Object.keys(A).join(), 's'); T(() => { const r = []; for (const k in B) r.push(k); return r; }, 's'); T(() => Object.keys(f).length, '0');
+  T(() => { 'use strict'; A.prototype = {}; }, 'TypeError'); T(() => { const p = A.prototype; try { A.prototype = {}; } catch {} return p === A.prototype; }, 'true');
+  T(() => { 'use strict'; return delete A.prototype; }, 'TypeError'); T(() => { Object.defineProperty(A, 'prototype', { value: {} }); }, 'TypeError');
+  T(() => { const p = {}; f.prototype = p; return new f() instanceof f && Object.getPrototypeOf(new f()) === p; }, 'true'); T(() => at(f, 'prototype'), 'false,false,true');
+  T(() => Object.assign({}, A).prototype, 'undefined'); T(() => JSON.stringify(Object.getOwnPropertyNames(A).filter(k => k === 'prototype')), '["prototype"]');
+  T(() => { let r = 0; for (let i = 0; i < 300; i++) { class K { static x = i; } r += Object.keys(K).length; } return r; }, '300');
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -81675,7 +81693,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
