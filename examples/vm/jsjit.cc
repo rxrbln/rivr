@@ -57053,7 +57053,7 @@ struct JitLower {
                           (fixedArity || osrPc != UINT32_MAX) && !jf->hasTry && !jf->hasArguments &&
                           !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() && jf->code.size() <= 320u &&
                           jf->nlocals <= 32u && !jf->noSpecDeopt;
-      if (!inl && emitTierCounter != 1u && !selfIn && !spec && !isGen && (fixedArity || (osrPc != UINT32_MAX && !unifiedOsr)) &&
+      if (!inl && !selfIn && !spec && !isGen && (fixedArity || (osrPc != UINT32_MAX && !unifiedOsr)) &&
           !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest &&
           jf->evalSites.empty() && !jf->noHoistObj && !jf->noSpecDeopt && !jf->sawTaOob &&
           jf->code.size() <= 8192u && jf->nlocals <= 64u &&
@@ -75161,7 +75161,7 @@ struct JitLower {
     opt.optLevel = 2;
     isDispatchBatch = !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop;
     bool fullOopLoop = !tightDeadline && isDispatchBatch && anyLoops &&
-                       (totalBlocks <= 480u || (protos.size() < 480u && hasNoAllocLoop && totalBlocks <= 1000u)) &&
+                       (totalBlocks <= 480u || (osrPc == UINT32_MAX && protos.size() < 480u && hasNoAllocLoop && totalBlocks <= 1000u)) &&
                        maxFuncBlocks <= (protos.size() < 480u ? 200u : 145u);
     bool o2NoAllocLoop = !tightDeadline && isDispatchBatch && anyLoops &&
                          ((allNoAllocBatch && maxFuncBlocks <= 160u) ||
@@ -75177,7 +75177,7 @@ struct JitLower {
   } else if (anyLoops && totalBlocks <= (tightDeadline ? 1500u : 4500u) && maxFuncBlocks <= (tightDeadline ? 1200u : 4500u)) {
     bool singleNumericLoop = (batch.size() == 1 && root->hasLoops && (jl.usedTypedArrayLoop || jl.usedUnboxedLoop) &&
                               totalBlocks <= 1200u && maxFuncBlocks <= 1200u);
-    bool fullSmallOopLoop = (!tightDeadline && protos.size() < 480u && hasNoAllocLoop &&
+    bool fullSmallOopLoop = (!tightDeadline && osrPc == UINT32_MAX && protos.size() < 480u && hasNoAllocLoop &&
                              !jl.usedUnboxedLoop && !jl.usedFloatUnboxedLoop && !jl.usedSpmdLoop && !jl.usedVec2ObjLoop &&
                              totalBlocks <= 1300u && maxFuncBlocks <= 185u);
     opt.optLevel = 2;
