@@ -2044,7 +2044,7 @@ bool Opt::transientUse(Inst* u, u32 s) {
   if (g->exported || (!g->blocks.n && !g->noCapture.n) || g->nparams != u->args.n)
     return false;
   auto& nc = g->noCapture;
-  if (!nc.n)
+  if (nc.n < g->nparams)
     nc.resize(g->nparams);
   bool found = false;
   for (u32 j = 0; j < u->args.n; j++) {

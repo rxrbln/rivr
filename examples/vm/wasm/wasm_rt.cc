@@ -1327,6 +1327,7 @@ void Instance::tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_
 }
 
 void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
+  auto keepSelf = weak_from_this().lock();
   if (importIdx >= _hostFuncs.size() || !_hostFuncs[importIdx])
     rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[importIdx]];
@@ -1340,7 +1341,8 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
     }
   }
   std::vector<Val> res;
-  if (!_hostFuncs[importIdx](args, res))
+  auto hostFn = _hostFuncs[importIdx];
+  if (!hostFn(args, res))
     rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
   if (_retBuf.size() < ft.results.size() * 2)
     _retBuf.resize(ft.results.size() * 2, 0);

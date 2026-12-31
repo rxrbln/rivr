@@ -146,6 +146,15 @@ static void destroyWasmState(JSWasmState* st) {
   delete st;
 }
 
+static u32 wasmGetCallDepth(const JSWasmState* st) {
+  return st ? st->wasmCallDepth : 0;
+}
+
+static void wasmSetCallDepth(JSWasmState* st, u32 d) {
+  if (st)
+    st->wasmCallDepth = d;
+}
+
 static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
   if (ref == rivr_wasm::REF_NULL || ref == 0 || !rt->wasmState)
     return;
@@ -154,6 +163,29 @@ static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
   if (idx < refs.size() && refs[idx].alive && !refs[idx].marked) {
     refs[idx].marked = true;
     rt->markVal(refs[idx].val);
+  }
+}
+
+static void wasmMarkTable(JSRuntime* rt, const rivr_wasm::Table* tbl) {
+  if (!tbl)
+    return;
+  const auto* ents = tbl->data();
+  uint32_t sz = tbl->size();
+  if (tbl->elemType() == rivr_wasm::ValType::ExternRef) {
+    for (uint32_t i = 0; i < sz; i++)
+      wasmMarkExternRef(rt, ents[i].rawRef);
+  } else if (tbl->elemType() == rivr_wasm::ValType::FuncRef && rt->wasmState) {
+    const auto& im = rt->wasmState->instMap;
+    for (uint32_t i = 0; i < sz; i++) {
+      if (ents[i].ownerCtx) {
+        auto* ctx = static_cast<rivr_wasm::WasmCtx*>(ents[i].ownerCtx);
+        if (ctx->inst) {
+          auto it = im.find(ctx->inst);
+          if (it != im.end() && it->second)
+            rt->markObj(it->second);
+        }
+      }
+    }
   }
 }
 
@@ -172,6 +204,13 @@ static void markWasmRoots(JSRuntime* rt, bool minor) {
   for (const auto& kv : st->pendingJobs) {
     rt->markObj(kv.second.promiseObj);
     rt->markVal(kv.second.importObj);
+  }
+  if ((minor || st->wasmCallDepth > 0) && !st->instMap.empty()) {
+    // Keep live Wasm instances rooted during minor GC (JIT table.set / cross-instance element
+    // segments do not emit JS generational write barriers) and during major GC while Wasm JIT
+    // frames (including call_indirect targets) are active on the C stack.
+    for (const auto& kv : st->instMap)
+      rt->markObj(kv.second);
   }
   if (!st->externRefs.empty()) {
     if (minor || st->wasmCallDepth > 0) {
@@ -226,12 +265,8 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
   }
   case NK_WASM_TABLE: {
     auto* wt = static_cast<JSWasmTable*>(o->nativeData);
-    if (wt && wt->table && wt->table->elemType() == rivr_wasm::ValType::ExternRef) {
-      const auto* ents = wt->table->data();
-      uint32_t sz = wt->table->size();
-      for (uint32_t i = 0; i < sz; i++)
-        wasmMarkExternRef(rt, ents[i].rawRef);
-    }
+    if (wt && wt->table)
+      wasmMarkTable(rt, wt->table.get());
     break;
   }
   case NK_WASM_GLOBAL: {
@@ -273,12 +308,8 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
         uint32_t nTables = mod->totalTables();
         for (uint32_t ti = 0; ti < nTables; ti++) {
           auto tbl = wi->inst->table(ti);
-          if (tbl && tbl->elemType() == rivr_wasm::ValType::ExternRef) {
-            const auto* ents = tbl->data();
-            uint32_t sz = tbl->size();
-            for (uint32_t i = 0; i < sz; i++)
-              wasmMarkExternRef(rt, ents[i].rawRef);
-          }
+          if (tbl)
+            wasmMarkTable(rt, tbl.get());
         }
         uint32_t nGlobals = mod->numImportedGlobals + (uint32_t)mod->globals.size();
         for (uint32_t gi = 0; gi < nGlobals; gi++) {
@@ -673,6 +704,7 @@ static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory
       ab->data = nullptr;
       ab->byteLen = 0;
       st->rt->taEpoch++;
+      st->rt->detachBufferViews(st->bufferObj);
       st->bufferObj = nullptr;
     }
   });
@@ -744,6 +776,7 @@ static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     GcFrame gf{rt->gcTop, &selfV, 1};
     rt->gcTop = &gf;
     wasmEnsureMemoryBuffer(rt, wm);
+    ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
     rt->gcTop = gf.prev;
   }
   return is64 ? rt->newBigInt(VmBigInt::fromU64((uint64_t)oldPages)) : fromNum((double)oldPages);
@@ -830,6 +863,7 @@ static JSVal natWasmTableSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     ent = wasmJsToTableEntry(rt, a[1], wt->table->elemType());
   if (!wt->table->set(idx, ent))
     rt->throwRangeError("WebAssembly.Table.set(): index out of range");
+  ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
   return JS_UNDEF;
 }
 
@@ -846,6 +880,7 @@ static JSVal natWasmTableGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   int32_t oldLen = wt->table->grow(delta, ent);
   if (oldLen < 0)
     rt->throwRangeError("WebAssembly.Table.grow(): unable to grow table");
+  ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
   return fromNum((double)oldLen);
 }
 
@@ -901,6 +936,7 @@ static JSVal natWasmGlobalSetValue(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   wg->global->setVal(wv);
   if (wg->global->type == rivr_wasm::ValType::FuncRef)
     wg->refVal = v;
+  ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
   return JS_UNDEF;
 }
 
@@ -1139,31 +1175,54 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (!wf || !wf->inst)
     wasmThrowRuntimeError(rt, "Invalid WebAssembly exported function");
 
+  // Pin closure, instance object (and its hostFuncRoots/fastHostCtxs), and native Instance
+  // across argument coercion, Wasm execution, and re-entrant JS host imports that may trigger GC.
+  JSVal keepRoots[2] = {fromPtr(TAG_FUNC, cl), wf->instObj ? fromPtr(TAG_OBJ, wf->instObj) : JS_UNDEF};
+  GcFrame keepGf{rt->gcTop, keepRoots, 2};
+  rt->gcTop = &keepGf;
+  struct WasmGcGuard {
+    JSRuntime* rt;
+    GcFrame* prev;
+    ~WasmGcGuard() { rt->gcTop = prev; }
+  } keepGuard{rt, keepGf.prev};
+  std::shared_ptr<rivr_wasm::Instance> keepInst = wf->inst;
+
   if (wf->directFn && wf->fastKind != 0) {
+    JSWasmState* st = rt->wasmState;
+    struct WasmDepthGuard {
+      JSWasmState* st;
+      ~WasmDepthGuard() { st->wasmCallDepth--; }
+    };
     std::string err;
     switch (wf->fastKind) {
     case 1: {
       int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
       int32_t res = 0;
-      if (wf->inst->callFastI32_1(wf->directFn, p0, res, &err))
+      st->wasmCallDepth++;
+      WasmDepthGuard dg{st};
+      if (keepInst->callFastI32_1(wf->directFn, p0, res, &err))
         return fromNum((double)res);
-      wasmThrowCallFailure(rt, wf->inst.get(), err);
+      wasmThrowCallFailure(rt, keepInst.get(), err);
     }
     case 2: {
       int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
       int32_t p1 = n > 1 ? vmToInt32(isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : 0;
       int32_t res = 0;
-      if (wf->inst->callFastI32_2(wf->directFn, p0, p1, res, &err))
+      st->wasmCallDepth++;
+      WasmDepthGuard dg{st};
+      if (keepInst->callFastI32_2(wf->directFn, p0, p1, res, &err))
         return fromNum((double)res);
-      wasmThrowCallFailure(rt, wf->inst.get(), err);
+      wasmThrowCallFailure(rt, keepInst.get(), err);
     }
     case 3: {
       double p0 =
           n > 0 ? (isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : std::numeric_limits<double>::quiet_NaN();
       double res = 0.0;
-      if (wf->inst->callFastF64_1(wf->directFn, p0, res, &err))
+      st->wasmCallDepth++;
+      WasmDepthGuard dg{st};
+      if (keepInst->callFastF64_1(wf->directFn, p0, res, &err))
         return fromNum(res);
-      wasmThrowCallFailure(rt, wf->inst.get(), err);
+      wasmThrowCallFailure(rt, keepInst.get(), err);
     }
     case 4: {
       double p0 =
@@ -1171,9 +1230,11 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       double p1 =
           n > 1 ? (isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : std::numeric_limits<double>::quiet_NaN();
       double res = 0.0;
-      if (wf->inst->callFastF64_2(wf->directFn, p0, p1, res, &err))
+      st->wasmCallDepth++;
+      WasmDepthGuard dg{st};
+      if (keepInst->callFastF64_2(wf->directFn, p0, p1, res, &err))
         return fromNum(res);
-      wasmThrowCallFailure(rt, wf->inst.get(), err);
+      wasmThrowCallFailure(rt, keepInst.get(), err);
     }
     default: break;
     }
@@ -1235,10 +1296,10 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
   std::string err;
   st->wasmCallDepth++;
-  bool ok = wf->inst->callFuncIndex(wf->funcIdx, *wArgsPtr, wRes, &err);
+  bool ok = keepInst->callFuncIndex(wf->funcIdx, *wArgsPtr, wRes, &err);
   if (!ok) {
     st->wasmCallDepth--;
-    wasmThrowCallFailure(rt, wf->inst.get(), err);
+    wasmThrowCallFailure(rt, keepInst.get(), err);
   }
 
   if (wRes.empty()) {
@@ -1291,8 +1352,11 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (resSrc[i].type != rivr_wasm::ValType::ExternRef)
       jsResPtr[i] = wasmValToJs(rt, resSrc[i]);
   JSArray* out = rt->newArray((u32)resCnt);
-  for (size_t i = 0; i < resCnt; i++)
+  for (size_t i = 0; i < resCnt; i++) {
     out->data[i] = jsResPtr[i];
+    out->flags |= arrValFlags(jsResPtr[i]);
+    JSRuntime::wbArrVal(out, jsResPtr[i]);
+  }
   rt->gcTop = rgf.prev;
   return fromPtr(TAG_ARR, out);
 }
@@ -1511,6 +1575,7 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
   rt->setObjProp(cl->props, rt->propName, fromPtr(TAG_STR, rt->newString(std::to_string(funcIdx))));
   JSVal fnVal = fromPtr(TAG_FUNC, cl);
   wi->funcWrappers[funcIdx] = fnVal;
+  ObjSlabPool::writeBarrier(instObj);
   rt->gcTop = gf.prev;
   return fnVal;
 }
@@ -1604,49 +1669,51 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       }
       hostImports.funcs[key] = [rt, val, ft](const std::vector<rivr_wasm::Val>& args,
                                              std::vector<rivr_wasm::Val>& results) -> bool {
-        if (wasmFuncTypeHasV128(ft)) {
-          rt->wasmState->pendingHostErr = rt->newErrorObj("TypeError", "Cannot pass v128 to JavaScript import");
-          rt->wasmState->hasPendingHostErr = true;
+        JSRuntime* const curRt = rt;
+        const rivr_wasm::FuncType curFt = ft;
+        if (wasmFuncTypeHasV128(curFt)) {
+          curRt->wasmState->pendingHostErr = curRt->newErrorObj("TypeError", "Cannot pass v128 to JavaScript import");
+          curRt->wasmState->hasPendingHostErr = true;
           return false;
         }
+        const size_t nArgs = args.size();
+        JSVal stackJsArgs[9];
+        std::vector<JSVal> heapJsArgs;
+        if (nArgs + 1 > 9) {
+          heapJsArgs.assign(nArgs + 1, JS_UNDEF);
+        } else {
+          for (size_t i = 1; i <= nArgs; i++)
+            stackJsArgs[i] = JS_UNDEF;
+        }
         ErrFrame ef;
-        rt->pushErrFrame(ef);
+        curRt->pushErrFrame(ef);
         if (setjmp(ef.env) == 0) {
-          const size_t nArgs = args.size();
-          JSVal stackJsArgs[9];
-          std::vector<JSVal> heapJsArgs;
-          JSVal* jsArgsPtr = stackJsArgs;
-          if (nArgs + 1 > 9) {
-            heapJsArgs.assign(nArgs + 1, JS_UNDEF);
-            jsArgsPtr = heapJsArgs.data();
-          } else {
-            for (size_t i = 1; i <= nArgs; i++)
-              stackJsArgs[i] = JS_UNDEF;
-          }
+          JSVal* jsArgsPtr = (nArgs + 1 > 9) ? heapJsArgs.data() : stackJsArgs;
           jsArgsPtr[0] = val;
-          GcFrame hgf{rt->gcTop, jsArgsPtr, nArgs + 1};
-          rt->gcTop = &hgf;
+          GcFrame hgf{curRt->gcTop, jsArgsPtr, nArgs + 1};
+          curRt->gcTop = &hgf;
           for (size_t i = 0; i < nArgs; i++)
-            jsArgsPtr[i + 1] = wasmValToJs(rt, args[i]);
-          JSVal ret = rt->call(jsArgsPtr[0], JS_UNDEF, nArgs == 0 ? nullptr : jsArgsPtr + 1, (u32)nArgs);
+            jsArgsPtr[i + 1] = wasmValToJs(curRt, args[i]);
+          JSVal ret = curRt->call(jsArgsPtr[0], JS_UNDEF, nArgs == 0 ? nullptr : jsArgsPtr + 1, (u32)nArgs);
           results.clear();
-          if (ft.results.size() == 1) {
-            results.push_back(wasmJsToVal(rt, ret, ft.results[0]));
-          } else if (ft.results.size() > 1) {
-            auto items = rt->iterableToVec(ret);
-            if (items.size() != ft.results.size())
-              rt->throwTypeError("Imported function returned wrong number of values");
-            results.reserve(ft.results.size());
-            for (size_t i = 0; i < ft.results.size(); i++)
-              results.push_back(wasmJsToVal(rt, items[i], ft.results[i]));
+          if (curFt.results.size() == 1) {
+            results.push_back(wasmJsToVal(curRt, ret, curFt.results[0]));
+          } else if (curFt.results.size() > 1) {
+            auto items = curRt->iterableToVec(ret);
+            if (items.size() != curFt.results.size())
+              curRt->throwTypeError("Imported function returned wrong number of values");
+            results.reserve(curFt.results.size());
+            for (size_t i = 0; i < curFt.results.size(); i++)
+              results.push_back(wasmJsToVal(curRt, items[i], curFt.results[i]));
           }
-          rt->gcTop = hgf.prev;
-          rt->errTop = ef.prev;
+          curRt->gcTop = hgf.prev;
+          curRt->errTop = ef.prev;
           return true;
         } else {
-          rt->errTop = ef.prev;
-          rt->wasmState->pendingHostErr = rt->thrownVal;
-          rt->wasmState->hasPendingHostErr = true;
+          curRt->gcTop = ef.savedGcTop;
+          curRt->errTop = ef.prev;
+          curRt->wasmState->pendingHostErr = curRt->thrownVal;
+          curRt->wasmState->hasPendingHostErr = true;
           return false;
         }
       };
@@ -1716,11 +1783,13 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     }
   }
 
+  rt->wasmState->instMap[inst.get()] = instObj;
   std::string err;
   rt->wasmState->wasmCallDepth++;
   bool instOk = inst->instantiate(mod, hostImports, &err);
   rt->wasmState->wasmCallDepth--;
   if (!instOk) {
+    rt->wasmState->instMap.erase(inst.get());
     JSWasmState* st = rt->wasmState;
     if (st->hasPendingHostErr) {
       JSVal e = st->pendingHostErr;
@@ -1739,8 +1808,6 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       wasmThrowRuntimeError(rt, err);
     wasmThrowLinkError(rt, err.empty() ? "WebAssembly instantiation failed" : err);
   }
-
-  rt->wasmState->instMap[inst.get()] = instObj;
 
   uint32_t totalMems = mod->numImportedMems + (uint32_t)mod->memories.size();
   wi->memWrappers.resize(totalMems, nullptr);
@@ -1797,6 +1864,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     rt->setObjProp(expObj, rt->internProp(exp.name), expVal);
   }
 
+  ObjSlabPool::writeBarrier(instObj);
   rt->gcTop = gf.prev;
   return instObj;
 }
@@ -2568,6 +2636,58 @@ static int runWasmJsTests(bool verifyIr) {
       for (let i = 0; i < 50000; i++) s64 = addF64(s64, 0.5);
       check("fast_f64_50k", s64 === 25000);
       check("fast_trap", catches(() => divI32(10, 0), WebAssembly.RuntimeError));
+
+      // 11. Cross-instance WebAssembly.Table funcref GC retention + call_indirect across GC & host callback GC
+      {
+        const sharedTbl = new WebAssembly.Table({ element: "anyfunc", initial: 2 });
+        const churnGc = () => {
+          let sink = null;
+          for (let i = 0; i < 4000; i++) sink = { a: i, b: "str_" + i, c: [i, i + 1] };
+          return sink;
+        };
+        // Module B: imports sharedTbl and hostFn(i32)->i32, defines fn(x) = hostFn(x) + 100, registers fn at slot 0 via active elem
+        const modBBytes = mod([
+          sec(1, vec([ftype([I32], [I32])])),
+          sec(2, vec([
+            [...str("e"), ...str("t"), 0x01, 0x70, 0x00, 1],
+            [...str("e"), ...str("h"), 0x00, 0],
+          ])),
+          sec(3, vec([[0]])),
+          sec(9, vec([[0x00, 0x41, 0, 0x0b, 1, 1]])),
+          sec(10, vec([body([], [0x20, 0, 0x10, 0, 0x41, 0xe4, 0x00, 0x6a])])),
+        ]);
+        // Module A: imports sharedTbl, exports call0(x) = call_indirect(type 0, tbl 0, x, 0)
+        const modABytes = mod([
+          sec(1, vec([ftype([I32], [I32])])),
+          sec(2, vec([[...str("e"), ...str("t"), 0x01, 0x70, 0x00, 1]])),
+          sec(3, vec([[0]])),
+          sec(7, vec([[...str("call0"), 0x00, 0]])),
+          sec(10, vec([body([], [0x20, 0, 0x41, 0, 0x11, 0, 0])])),
+        ]);
+        const modA = new WebAssembly.Module(modABytes);
+        const modB = new WebAssembly.Module(modBBytes);
+        let clearDuringCall = false;
+        (() => {
+          new WebAssembly.Instance(modB, {
+            e: {
+              t: sharedTbl,
+              h: (x) => {
+                if (clearDuringCall) sharedTbl.set(0, null);
+                churnGc();
+                return x * 2;
+              },
+            },
+          });
+        })();
+        // Force multiple GC cycles while only sharedTbl retains Module B's instance
+        for (let r = 0; r < 6; r++) churnGc();
+        const instA = new WebAssembly.Instance(modA, { e: { t: sharedTbl } });
+        check("tbl_gc_keep", instA.exports.call0(21) === 142);
+        // Even clearing the table entry + triggering GC inside Module B's active host call must not UAF Module B mid-call
+        clearDuringCall = true;
+        check("tbl_gc_midcall", instA.exports.call0(7) === 114);
+        check("tbl_gc_cleared", catches(() => instA.exports.call0(1), WebAssembly.RuntimeError));
+      }
 
       globalThis.wasmJsTestRes = fails.length === 0 ? "OK" : "FAIL:" + fails.join(",");
     })().catch((e) => {

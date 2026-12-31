@@ -673,7 +673,7 @@ struct HostImports {
 
 using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res);
 
-class Instance {
+class Instance : public std::enable_shared_from_this<Instance> {
 public:
   Instance() = default;
 
