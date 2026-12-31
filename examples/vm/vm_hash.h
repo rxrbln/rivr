@@ -507,6 +507,16 @@ inline double vmFastFmod(double a, double b) {
         return (double)((bi & (bi - 1)) == 0 ? (ai & (bi - 1)) : (ai % bi));
     }
   }
+  if (__builtin_expect(b > 0.0 && std::isfinite(a), 1)) {
+    uint64_t bb = 0;
+    std::memcpy(&bb, &b, 8);
+    uint64_t bexp = bb >> 52;
+    if ((bb & 0x000FFFFFFFFFFFFFULL) == 0 && bexp > 0 && bexp < 2047) {
+      double q = a / b;
+      double r = a - std::trunc(q) * b;
+      return (r == 0.0 && std::signbit(a)) ? -0.0 : r;
+    }
+  }
   return std::fmod(a, b);
 }
 
