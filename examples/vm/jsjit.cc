@@ -23349,7 +23349,7 @@ static JSVal natStrReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
             if (!f)
               return nullptr;
             const char* cand = f - bestOff;
-            if ((unsigned char)cand[0] == c0 && (plen <= 2 || std::memcmp(cand + 1, pdata + 1, plen - 1) == 0))
+            if ((unsigned char)cand[0] == c0 && std::memcmp(cand + 1, pdata + 1, plen - 1) == 0)
               return cand;
             scan = f + 1;
           }
@@ -80681,6 +80681,12 @@ static const char* const kBoolEqScript = R"JS(
     }
   }
 )JS";
+// a search for two bytes looked at the first one only
+static const char* const kTwoByteScript = R"JS(
+  var bad = '';
+  const T = '\t xx zz \t\tq '.repeat(20);
+  for (const [p, n] of [['\\tI', 0], ['\\t ', 20], ['\\t\\t', 20], ['(\\tI)', 0], ['zq', 0], ['q ', 20], ['x*\\tI', 0]]) { const re = new RegExp(p, 'g'), got = (T.match(re) || []).length; if (got !== n || T.replace(re, '').length !== T.length - 2 * n) bad += re + ' ' + got + ' times;'; }
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -84780,7 +84786,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||

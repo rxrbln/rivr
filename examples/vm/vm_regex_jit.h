@@ -628,7 +628,7 @@ inline const void* vmReFastMemmem(const void* h, size_t hl, const void* nd, size
     if (!f)
       return nullptr;
     const char* cand = f - bestOff;
-    if ((unsigned char)cand[0] == c0 && (nl <= 2 || std::memcmp(cand + 1, n + 1, nl - 1) == 0))
+    if ((unsigned char)cand[0] == c0 && std::memcmp(cand + 1, n + 1, nl - 1) == 0)
       return cand;
     scan = f + 1;
   }
