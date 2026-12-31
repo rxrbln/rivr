@@ -660,6 +660,9 @@ make test-host                               # same code from a g++ and a clang+
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+`build/rivr --version` prints the compiler's Git commit hash and commit date
+(`YYYY-MM-DD`). Builds without Git metadata print `rivr unknown`.
+
 `make test-host` checks that the compiler writes the same code whatever C++
 compiler built it. It builds a second compiler with `HOST_CXX` (`clang++`
 beside a `g++` build and the reverse) in `objs/host`, compiles the suite's

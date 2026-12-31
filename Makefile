@@ -23,6 +23,9 @@ SRC := $(shell find comp front -name "*.cc" | sort) \
 BUILD ?= build
 OBJ := $(SRC:%.cc=$(BUILD)/%.o)
 
+RIVR_VERSION := $(or $(if $(wildcard .git),$(shell git log -1 --format='%H %cs' HEAD 2>/dev/null)),unknown)
+RIVR_VERSION_FLAG := '-DRIVR_VERSION="$(RIVR_VERSION)"'
+
 # Match the ABI of the compiler we build, including cross builds and -m32.
 # Clang exposes its multiarch directory in the header search list.
 MULTIARCH := $(shell $(CXX) $(CXXFLAGS) -print-multiarch 2>/dev/null || \
@@ -34,12 +37,16 @@ endif
 
 all: $(BUILD)/rivr
 
+$(BUILD)/comp/main.o: private override CXX += $(RIVR_VERSION_FLAG)
+$(BUILD)/comp/main.o: $(BUILD)/.version
+
 # Update each stamp only when its command changes, including removed backends.
 .PHONY: FORCE
 $(BUILD)/.compile: export RIVR_COMMAND := $(CXX) $(RIVR_CXXFLAGS)
 $(BUILD)/.compile-host: export RIVR_COMMAND := $(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS)
 $(BUILD)/.link: export RIVR_COMMAND := $(CXX) $(LDFLAGS) $(OBJ)
-$(BUILD)/.compile $(BUILD)/.compile-host $(BUILD)/.link $(BUILD)/.tools: FORCE
+$(BUILD)/.version: export RIVR_COMMAND := $(RIVR_VERSION)
+$(BUILD)/.compile $(BUILD)/.compile-host $(BUILD)/.link $(BUILD)/.tools $(BUILD)/.version: FORCE
 	@mkdir -p $(BUILD)
 	@printf '%s\n' "$$RIVR_COMMAND" >$@.tmp && \
 		if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
@@ -89,7 +96,7 @@ DOS_SRC := $(filter comp/% front/% codegen/x86/%,$(SRC)) $(sort $(wildcard codeg
            lib/selfhost/libc.cc lib/selfhost/i386.rv lib/math.rv lib/sys/i386-dos.rv
 $(BUILD)/rivr.exe: $(BUILD)/rivr $(DOS_SRC) $(wildcard lib/selfhost/* lib/selfhost/sys/*)
 	$(BUILD)/rivr --target i386-dos -mieee -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
-		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-dos"' -o $@ $(DOS_SRC)
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-dos"' $(RIVR_VERSION_FLAG) -o $@ $(DOS_SRC)
 
 # and for Windows: rivr9x.exe for 95, 98 and Me, rivrxp.exe from XP on; the JIT
 # loads DLLs through lib/selfhost/dl.rv
@@ -99,21 +106,21 @@ $(BUILD)/rivrxp.exe: OS_VERSION := 5.1
 $(BUILD)/rivr9x.exe $(BUILD)/rivrxp.exe: $(BUILD)/rivr $(WIN_SRC) $(wildcard lib/selfhost/* lib/selfhost/sys/*)
 	$(BUILD)/rivr --target i386-windows --os-version $(OS_VERSION) -mieee -O2 -w -std=c++17 -I . -I comp -I lib/selfhost \
 		-DRIVR_NO_DLOPEN -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-windows"' \
-		'-DRIVR_HOST_OS_VERSION="$(OS_VERSION)"' -o $@ $(WIN_SRC)
+		'-DRIVR_HOST_OS_VERSION="$(OS_VERSION)"' $(RIVR_VERSION_FLAG) -o $@ $(WIN_SRC)
 
 # and for Mac OS X on PowerPC
 MACPPC_SRC := $(filter comp/% front/% codegen/ppc/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
               lib/selfhost/libc.cc lib/selfhost/ppc.rv lib/math.rv lib/sys/ppc-macos.rv
 $(BUILD)/rivr-ppc-macos: $(BUILD)/rivr $(MACPPC_SRC) $(wildcard lib/selfhost/* lib/selfhost/*/*)
 	$(BUILD)/rivr --target ppc-macos -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
-		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_PPC '-DRIVR_HOST_TARGET="ppc-macos"' -o $@ $(MACPPC_SRC)
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_PPC '-DRIVR_HOST_TARGET="ppc-macos"' $(RIVR_VERSION_FLAG) -o $@ $(MACPPC_SRC)
 
 # and for AmigaOS, without an FPU
 AMIGA_SRC := $(filter comp/% front/% codegen/m68k/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
              lib/selfhost/libc.cc lib/selfhost/m68k.rv lib/math.rv lib/sys/m68k-amigaos.rv
 $(BUILD)/rivr-m68k-amigaos: $(BUILD)/rivr $(AMIGA_SRC) $(wildcard lib/selfhost/* lib/selfhost/*/*)
 	$(BUILD)/rivr --target m68k-amigaos --cpu -fpu -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
-		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_M68K '-DRIVR_HOST_TARGET="m68k-amigaos"' -o $@ $(AMIGA_SRC)
+		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_M68K '-DRIVR_HOST_TARGET="m68k-amigaos"' $(RIVR_VERSION_FLAG) -o $@ $(AMIGA_SRC)
 
 $(BUILD)/%.o: %.cc $(BUILD)/.compile
 	@mkdir -p $(dir $@)
