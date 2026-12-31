@@ -73593,10 +73593,29 @@ struct JitLower {
   for (size_t si = 0; si < jl.pendingHoSpecs.size(); si++) {
     auto sp = jl.pendingHoSpecs[si];
     JitLower::SpecCbCtx sctx{sp.cbParam, sp.cbProto};
-    curWatchProto = root;
+    curWatchProto = sp.method;
     jl.lowerFunc(sp.method, sp.irFunc, true, sp.canAlloc, UINT32_MAX, false, nullptr, false, true, &sctx);
     curWatchProto = nullptr;
   }
+  // Who has to go when one of the batch does: the root, and each function that has a call of it in its own code.
+  // Read from the code before calls are inlined, not from the ICs: super() has none.
+  for (size_t bi = 1; bi < batch.size(); bi++)
+    addDepProto(batch[bi]->batchCallers, root);
+  std::vector<JSProto*> irOwner(M.funcs.n, nullptr);
+  for (JSProto* p : batch)
+    if (u32 fi = batchMap[p].fastIdx; fi != UINT32_MAX)
+      irOwner[fi] = p;
+  for (const auto& [p, fi] : numFuncs)
+    irOwner[fi] = p;
+  for (const auto& sp : jl.pendingHoSpecs)
+    irOwner[sp.irFunc->index] = sp.method;
+  for (u32 fi = 0; fi < M.funcs.n; fi++)
+    if (JSProto* caller = irOwner[fi])
+      for (const Block* b : M.funcs[fi]->blocks)
+        for (const Inst* in : b->insts)
+          if (in->op == Op::Call && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller)
+            addDepProto(irOwner[in->imm]->batchCallers, caller);
+
   if (verifyIr)
     JitLower::verifyIrTypes(M);
 
@@ -73809,30 +73828,6 @@ struct JitLower {
                        (u64)root->tier1Hits * 2ull);
     job->tier = icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
     job->prio = (root->hasLoops || osrPc != UINT32_MAX || asyncTier <= 2 || icRecompile) ? 0 : 1;
-    for (size_t bi = 1; bi < batch.size(); bi++) {
-      auto& bc = batch[bi]->batchCallers;
-      if (std::find(bc.begin(), bc.end(), root) == bc.end())
-        bc.push_back(root);
-    }
-    if (batch.size() > 2) {
-      for (size_t ci = 1; ci < batch.size(); ci++) {
-        JSProto* cp = batch[ci];
-        auto linkCallee = [&](JSVal v) {
-          if (!isTag(v, TAG_FUNC))
-            return;
-          JSProto* tp = asPtr<JSClosure>(v)->proto;
-          if (tp && tp != cp && inBatch.count(tp))
-            addDepProto(tp->batchCallers, cp);
-        };
-        for (const CallIC& cic : cp->callICs)
-          for (u8 k = 0; k < cic.count; k++)
-            linkCallee(cic.targets[k]);
-        for (const PropIC& pic : cp->propICs)
-          for (u8 k = 0; k < pic.count; k++)
-            if (pic.entries[k].kind == PK_PROTO || pic.entries[k].kind == PK_GETTER || pic.entries[k].kind == PK_SETTER)
-              linkCallee(pic.entries[k].cachedVal);
-      }
-    }
     job->opt = std::move(opt);
     job->M = std::move(Mptr);
     job->copySyms(syms);
@@ -73895,30 +73890,6 @@ struct JitLower {
     if (void* ptr = bundle->img.lookup(bundle->obj, "js_gen_0")) {
       root->jitGen = (JitGenFn)ptr;
       root->jitCanAlloc = canAlloc[root];
-    }
-  }
-  for (size_t bi = 1; bi < batch.size(); bi++) {
-    auto& bc = batch[bi]->batchCallers;
-    if (std::find(bc.begin(), bc.end(), root) == bc.end())
-      bc.push_back(root);
-  }
-  if (batch.size() > 2) {
-    for (size_t ci = 1; ci < batch.size(); ci++) {
-      JSProto* cp = batch[ci];
-      auto linkCallee = [&](JSVal v) {
-        if (!isTag(v, TAG_FUNC))
-          return;
-        JSProto* tp = asPtr<JSClosure>(v)->proto;
-        if (tp && tp != cp && inBatch.count(tp))
-          addDepProto(tp->batchCallers, cp);
-      };
-      for (const CallIC& cic : cp->callICs)
-        for (u8 k = 0; k < cic.count; k++)
-          linkCallee(cic.targets[k]);
-      for (const PropIC& pic : cp->propICs)
-        for (u8 k = 0; k < pic.count; k++)
-          if (pic.entries[k].kind == PK_PROTO || pic.entries[k].kind == PK_GETTER || pic.entries[k].kind == PK_SETTER)
-            linkCallee(pic.entries[k].cachedVal);
     }
   }
   for (auto& [p, en, fnName, pAlloc] : entries) {
@@ -76518,6 +76489,30 @@ for (const b of bodies) for (const form of forms) for (const kinds of [1, 3]) fo
   const l = ge(t("(() => { const l = []; for (let i = 0; i < 900; i++) l.push(f(i)); return l; })"))(), want = ge(t(`(function () { const p = 4; ${form(b)} })`)).call(ge("os" + n)[0]);
   if (form(b).includes("throw")) { ge("os" + n)[0].x = 99; const e = ge(t("(() => { let e; for (let i = 0; i < 300; i++) try { e = f(0); } catch (x) { e = x.message; } return e; })"))(); if (e !== "e") bad.push(form(b) + " " + kinds + "(" + arg + ") gives " + e + " in place of the exception"); }
   const i = l.findIndex(x => !Object.is(x, want)); if (i >= 0) bad.push(form(b) + " " + kinds + "(" + arg + ") call " + i + ": " + String(l[i]) + " want " + String(want));
+}
+)JS";
+
+// Code that relies on something (W) is reached in several ways (E) from a compiled function f, then another script changes it
+static const char* const kCodeDepScript = R"JS(
+var bad = []; const ge = eval; let id = 0;
+const W = { global: ["var gK = 5;", "gK", "gK = 'new';"], number: ["var gK = 5;", "gK * 2", "gK = 7;"], deleted: ["globalThis.gK = 5;", "gK", "delete globalThis.gK;"],
+  method: ["function PK() { this.a = 1; } PK.prototype.g = function () { return 1; }; var oK = new PK();", "oK.g()", "PK.prototype.g = function () { return 2; };"],
+  proto: ["function PK() { this.a = 1; } PK.prototype.v = 3; var oK = new PK();", "oK.v", "PK.prototype.v = 4;"], own: ["function PK() { this.a = 1; } PK.prototype.v = 3; var oK = new PK();", "oK.v", "oK.v = 9;"],
+  object: ["var oK = { kk: 5, ll: 6 };", "oK.kk + oK.ll", "oK.kk = 50;"], call: ["function cK() { return 1; }", "cK()", "cK = function () { return 2; };"], closure: ["var mk = v => function () { return v; }; var fK = mk(1);", "fK()", "globalThis.gg = mk(2); fK = gg;"] };
+const pad = "let z = 0; for (let i = 0; i < 2; i++) z += i; ", big = "let y = 1; " + "y = y * 3 + 1; ".repeat(12), C = "class C { constructor() { " + pad + "this.c = @; } } ", D = "globalThis.D = class D extends C { constructor() { " + big + "super(); this.d = 1; } };";
+const E = { call: `function B() { ${pad} return @; } function f() { ${big} return B(); }`, getter: `globalThis.M = class { get m() { ${pad} return @; } }; var mm = new M(); function f() { ${big} return mm.m; }`,
+  super: `globalThis.C = ${C}; ${D} function f() { ${big} return new D().c; }`, simple: `globalThis.C = class { constructor() { this.c = @; } m() {} }; globalThis.D = class extends C { constructor() { super(); } }; function f(q) { ${big} const v = new D(q, q = 1); let s = Object.keys(v).join() + v.c; v.m(q); return v.c; }`,
+  implicit: `globalThis.C = ${C}; globalThis.D = class extends C { }; function f() { ${big} return new D().c; }`, supermethod: `globalThis.C = class { m() { ${pad} return @; } }; globalThis.D = class extends C { m() { ${big} return super.m(); } }; var dd = new D(); function f() { ${big} return dd.m(); }`,
+  forward: `function mkc(init) { function K() { this.initialize.apply(this, arguments); } K.prototype.initialize = init; return K; } var K = mkc(function (a) { ${pad} this.c = @; }); function f() { ${big} return new K(1).c; }`,
+  callback: `globalThis.L = class { constructor() { this.a = [1, 2]; } each(cb) { for (let i = 0; i < this.a.length; i++) cb(this.a[i]); } }; var lL = new L(), out; function cb(x) { ${pad} out = @; } function f() { ${big} lL.each(cb); return out; }`,
+  caller: `globalThis.L = class { constructor() { this.a = [1, 2]; } each(cb) { let r; for (let i = 0; i < this.a.length; i++) { cb(this.a[i]); r = @; } return r; } }; var lL = new L(), out; function f() { ${big} return lL.each(x => { out = x; }); }`,
+  iife: `function f() { ${big} return (function () { ${pad} return @; })(); }`, deep: `globalThis.C = ${C}; ${D} globalThis.F = class extends D { constructor() { ${big} super(); } }; function k1() { ${big} return new F(); } function k2() { ${big} return k1().c; } function f() { ${big} return k2(); }` };
+for (const w in W) for (const e in E) {
+  const n = "_" + id++, t = s => s.replace(/\b(gK|oK|PK|cK|fK|mk|gg|B|C|D|F|L|M|K|mkc|mm|dd|lL|out|cb|k1|k2|f)\b/g, "$1" + n), [init, x, change] = W[w];
+  ge(t(init)); ge(t(E[e].replace("@", x)));
+  const run = (k, c) => ge(t(`(() => { let l; for (let i = 0; i < ${c}; i++) { try { l = f(i); } catch (x) { l = x.name; } } return l; }) //${k}`))(), want = () => ge(`(() => { try { return ${t(x)}; } catch (x) { return x.name; } })()`);
+  const a = run(1, 1200), wa = want(); ge(t(`(() => { ${change} })()`)); const wb = want(), b = run(2, 3), c = run(3, 300);
+  if (a !== wa || b !== wb || c !== wb) bad.push(w + " by " + e + ": " + [a, b, c].map(String) + " want " + [wa, wb].map(String));
 }
 )JS";
 
@@ -79180,7 +79175,8 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr))
+    if (!runLazyFuncRegressions(verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
