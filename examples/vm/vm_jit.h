@@ -108,6 +108,22 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
     return cachedBase + res;
 #endif
   }
+#elif defined(__APPLE__)
+  // macOS gives the top of the stack, which grows down; a std::thread has 512 KiB of it
+  static thread_local uintptr_t cachedBase = 0;
+  static thread_local size_t cachedSz = 0;
+  if (!cachedBase) {
+    uintptr_t top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    size_t sz = pthread_get_stacksize_np(pthread_self());
+    if (top > sz && sz > 256u * 1024u) {
+      cachedBase = top - sz;
+      cachedSz = sz;
+    }
+  }
+  if (cachedBase) {
+    size_t res = cachedSz > reserveBytes * 2u ? reserveBytes : cachedSz / 4u;
+    return cachedBase + res;
+  }
 #endif
 #ifndef _WIN32
   // The system does not tell: half of the usual size for threads, from where this one is at the first call
