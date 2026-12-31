@@ -789,7 +789,10 @@ private:
       }
     }
     std::unique_ptr<VmAsyncJob> job = std::move(q[best]);
-    q.erase(q.begin() + (ptrdiff_t)best);
+    // Shift left and pop_back to preserve FIFO order among equal-heat jobs (works on krnl's deque too).
+    for (size_t i = best + 1; i < q.size(); ++i)
+      q[i - 1] = std::move(q[i]);
+    q.pop_back();
     return job;
   }
 
