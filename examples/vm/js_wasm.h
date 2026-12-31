@@ -374,13 +374,13 @@ static JSVal makeWasmErrorObj(JSRuntime* rt, JSVal th, JSObject* proto, const ch
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   std::string msg = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
-  rt->setObjProp(o, rt->propName, fromPtr(TAG_STR, rt->newString(nm)));
-  rt->setObjProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(msg)));
+  rt->setErrorName(o, nm);
+  rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(msg)));
   captureErrorStackTier1(rt, o);
   if (n > 1 && isTag(a[1], TAG_OBJ)) {
     JSObject* opt = asPtr<JSObject>(a[1]);
     if (rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[rt->propCause]), a[1]) == JS_TRUE)
-      rt->setObjProp(o, rt->propCause, rt->getObjProp(opt, rt->propCause));
+      rt->setHiddenProp(o, rt->propCause, rt->getObjProp(opt, rt->propCause));
   }
   rt->gcTop = gf.prev;
   return ov;

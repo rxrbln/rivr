@@ -274,7 +274,7 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
       JSVal ca[2] = {roots[0], roots[2]};
       JSVal res = rt->call(roots[1], fromPtr(TAG_FUNC, rt->errorCtor), ca, 2);
       rt->errTop = ef.prev;
-      rt->setObjProp(target, rt->propStack, res);
+      rt->setHiddenProp(target, rt->propStack, res);
       rt->inPrepStack = false;
       rt->gcTop = gf.prev;
       return;
@@ -306,7 +306,7 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
   }
   if (frames.empty())
     st += "\n    at <main>";
-  rt->setObjProp(target, rt->propStack, fromPtr(TAG_STR, rt->newString(st)));
+  rt->setHiddenProp(target, rt->propStack, fromPtr(TAG_STR, rt->newString(st)));
 }
 
 static JSVal natErrorCaptureStackTrace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {

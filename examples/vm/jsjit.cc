@@ -8057,6 +8057,19 @@ struct JSRuntime {
       st += "\n    at <main>";
     return st;
   }
+  // An own property that is not enumerable, as the ones of errors
+  [[gnu::noinline]] void setHiddenProp(JSObject* o, u32 pid, JSVal v) {
+    setObjProp(o, pid, v);
+    setObjSlowFlags(o, OBJ_HAS_META);
+    ObjSlabPool::markSlow(o);
+    propMeta[o][pid] = PropMeta{true, false, true};
+  }
+  // The name of an error comes from its prototype, errors of the host without a class have their own
+  void setErrorName(JSObject* o, std::string_view name) {
+    const JSVal have = getObjProp(o, propName);
+    if (!isTag(have, TAG_STR) || strView(asPtr<JSString>(have)) != name)
+      setHiddenProp(o, propName, fromPtr(TAG_STR, newString(name)));
+  }
   [[gnu::noinline]] JSVal newErrorObj(const char* name, std::string_view msg) {
     JSObject* p = errorProtoFor(name);
     JSObject* o = newObject(0, p ? p : objProto);
@@ -8069,8 +8082,8 @@ struct JSRuntime {
       ErrFrame ef;
       pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
-        setObjProp(o, propName, fromPtr(TAG_STR, newString(name)));
-        setObjProp(o, propMessage, fromPtr(TAG_STR, newString(msg)));
+        setErrorName(o, name);
+        setHiddenProp(o, propMessage, fromPtr(TAG_STR, newString(msg)));
         captureErrorStackTier1(this, o);
         errTop = ef.prev;
       } else {
@@ -15536,15 +15549,14 @@ static JSVal makeNamedError(JSRuntime* rt, JSVal th, const char* nm, const JSVal
   JSVal ov = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
-  std::string msg = (n > msgIdx && a[msgIdx] != JS_UNDEF) ? rt->toString(a[msgIdx]) : "";
-  rt->setObjProp(o, rt->propName, fromPtr(TAG_STR, rt->newString(nm)));
-  rt->setObjProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(msg)));
+  if (n > msgIdx && a[msgIdx] != JS_UNDEF)
+    rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(rt->toString(a[msgIdx]))));
   captureErrorStackTier1(rt, o);
   u32 optIdx = msgIdx + 1;
   if (n > optIdx && isTag(a[optIdx], TAG_OBJ)) {
     JSObject* opt = asPtr<JSObject>(a[optIdx]);
     if (rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[rt->propCause]), a[optIdx]) == JS_TRUE)
-      rt->setObjProp(o, rt->propCause, rt->getObjProp(opt, rt->propCause));
+      rt->setHiddenProp(o, rt->propCause, rt->getObjProp(opt, rt->propCause));
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -15581,7 +15593,7 @@ static JSVal natAggregateErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   JSArray* ea = rt->newArray((u32)items.size());
   for (u32 i = 0; i < (u32)items.size(); i++)
     ea->data[i] = items[i];
-  rt->setObjProp(asPtr<JSObject>(err), rt->internProp("errors"), fromPtr(TAG_ARR, ea));
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("errors"), fromPtr(TAG_ARR, ea));
   rt->gcTop = gf.prev;
   return err;
 }
@@ -15590,8 +15602,8 @@ static JSVal natSuppressedErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32
   JSVal roots[3] = {err, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  rt->setObjProp(asPtr<JSObject>(err), rt->internProp("error"), roots[1]);
-  rt->setObjProp(asPtr<JSObject>(err), rt->internProp("suppressed"), roots[2]);
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("error"), roots[1]);
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("suppressed"), roots[2]);
   rt->gcTop = gf.prev;
   return err;
 }
@@ -15616,9 +15628,9 @@ static JSVal natSuppressedErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32
   rt->gcTop = &gf;
   std::string msg = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : "";
   std::string nm = (n > 1 && a[1] != JS_UNDEF) ? rt->toString(a[1]) : "Error";
-  rt->setObjProp(o, rt->propName, fromPtr(TAG_STR, rt->newString(nm)));
-  rt->setObjProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(msg)));
-  rt->setObjProp(o, rt->internProp("code"), fromNum((double)domExceptionLegacyCode(nm)));
+  rt->setHiddenProp(o, rt->propName, fromPtr(TAG_STR, rt->newString(nm)));
+  rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(msg)));
+  rt->setHiddenProp(o, rt->internProp("code"), fromNum((double)domExceptionLegacyCode(nm)));
   captureErrorStackTier1(rt, o);
   rt->gcTop = gf.prev;
   return ov;
@@ -23380,8 +23392,25 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
         rt->throwVal(rt->newErrorObj("DataCloneError", "Object could not be cloned"));
       }
     }
-    JSObject* proto = isErrorProtoChain(rt, o) ? o->proto : rt->objProto;
-    JSObject* d = rt->newObject(0, proto);
+    if (o->flags & OBJ_ERROR) {
+      bool dom = false;
+      for (JSObject* p = o->proto; p && !dom; p = p->proto)
+        dom = p == rt->domExceptionProto;
+      const JSVal nv = rt->getProp(v, rt->propName);
+      const std::string name = nv == JS_UNDEF ? "Error" : rt->toString(nv);
+      JSObject* d = rt->newObject(0, dom ? rt->domExceptionProto : name == "DOMException" ? rt->errorProto : rt->errorProtoFor(name.c_str()));
+      d->flags |= OBJ_ERROR;
+      const JSVal dv = seen[v] = fromPtr(TAG_OBJ, d);
+      keepRoot(v);
+      keepRoot(dv);
+      if (dom)
+        rt->setHiddenProp(d, rt->propName, fromPtr(TAG_STR, rt->newString(name)));
+      for (u32 pid : {rt->propMessage, rt->propStack, rt->propCause, rt->internProp(dom ? "code" : "errors")})
+        if (rt->objHasOwn(o, pid))
+          rt->setHiddenProp(d, pid, structuredCloneRec(rt, rt->getObjProp(o, pid), seen));
+      return dv;
+    }
+    JSObject* d = rt->newObject(0, rt->objProto);
     JSVal dv = fromPtr(TAG_OBJ, d);
     seen[v] = dv;
     keepRoot(v);
@@ -77971,6 +78000,21 @@ static const char* const kArrayLikeScript = R"JS(
     if (h !== sums[m]) bad += m + ' ' + h + ' is ' + parts.join(' | ') + ';'; }
   let calls = 0; Array.prototype.map.call(new Set([1, 2]), () => calls++); if (calls) bad += 'map of a Set'; try { new Set().map(x => x); bad += 'Set.map'; } catch (e) { if (e.name !== 'TypeError') bad += e; }
 )JS";
+// Own properties of errors are not enumerable, the name is that of the prototype
+static const char* const kErrorPropScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = String(e); } if (r !== want) bad += f + ' is ' + r + ', not ' + want + ';'; };
+  const own = e => Object.getOwnPropertyNames(e).sort().join(), all = e => { const r = []; for (const k in e) r.push(k); return r.join(); };
+  class E2 extends Error { constructor(m) { super(m); this.code = 5; } } class E3 extends TypeError { constructor(m) { super(m); this.name = 'E3'; } }
+  T(() => JSON.stringify(new Error('m', { cause: 1 })), '{}'); T(() => own(new Error('m', { cause: 1 })), 'cause,message,stack'); T(() => own(new RangeError()), 'stack'); T(() => all(new Error('m')) + Object.keys(new TypeError('x')), '');
+  T(() => all(new E2('q')) + JSON.stringify(new E2('q')), 'code{"code":5}'); T(() => all(new E3('q')) + new E3('q'), 'nameE3: q'); T(() => new E2('q') + new E2().message + new E2().name, 'Error: qError');
+  T(() => { try { null.x; } catch (e) { return own(e) + all(e) + e.name + e.hasOwnProperty('name') + (e instanceof TypeError); } }, 'message,stackTypeErrorfalsetrue');
+  T(() => Object.getOwnPropertyDescriptor(new Error('d'), 'message'), '{"value":"d","writable":true,"enumerable":false,"configurable":true}'); T(() => Object.assign({}, new Error('x')), '{}'); T(() => own(new AggregateError([1], 'x')) + all(new AggregateError([1], 'x')), 'errors,message,stack');
+  T(() => { const e = new Error('a'); e.message = 'b'; e.x = 1; delete e.stack; return e + own(e) + all(e); }, 'Error: bmessage,xx'); T(() => Object.keys(new DOMException('a', 'AbortError')) + String(new DOMException('a', 'AbortError')), 'AbortError: a');
+  T(() => { const e = structuredClone(new E3('c', {})), t = new RangeError('r', { cause: { k: 1 } }); t.extra = 1; const c = structuredClone(t); return [e.name, e.constructor.name, e.message, c instanceof RangeError, c.cause.k, c.extra, typeof c.stack, all(c)].join(); }, 'Error,Error,c,true,1,,string,');
+  T(() => { const e = structuredClone(new DOMException('m', 'DataCloneError')); return [e instanceof DOMException, e.name, e.code, e.message].join(); }, 'true,DataCloneError,25,m');
+  T(() => { const o = {}; Error.captureStackTrace(o); return typeof o.stack + JSON.stringify(o); }, 'string{}');
+)JS";
 // Intl.DateTimeFormat in the time zones of the system
 static const char* const kIntlZoneScript = R"JS(
   var bad = '';
@@ -82146,7 +82190,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
