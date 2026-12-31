@@ -1563,6 +1563,7 @@ struct JSProxy {
   JSVal target = JS_UNDEF, handler = JS_UNDEF;
   bool revoked = false;
   bool isCallable = false;
+  bool isSuper = false;  // reference to `super`: access to the target, null too, with `handler` as this
 };
 struct JSIntlNumFmt {
   std::string locale = "en-US";
@@ -8277,9 +8278,26 @@ struct JSRuntime {
     }
     return isTag(v, TAG_FUNC);
   }
+  JSVal superGet(JSVal proto, u32 pid, JSVal thisVal) {
+    if (!isTag(proto, TAG_OBJ))
+      throwNullishProp(JS_NULL, pid);
+    return getObjProp(asPtr<JSObject>(proto), pid, nullptr, thisVal);
+  }
+  bool superSet(JSObject* ref, const JSProxy* pr, u32 pid, JSVal val) {
+    if (!isTag(pr->target, TAG_OBJ))
+      throwNullishProp(JS_NULL, pid, true);
+    JSVal roots[2] = {fromPtr(TAG_OBJ, ref), val};
+    GcFrame gf{gcTop, roots, 2};
+    gcTop = &gf;
+    const bool ok = setObjPropBool(asPtr<JSObject>(pr->target), pid, roots[1], nullptr, pr->handler);
+    gcTop = gf.prev;
+    return ok;
+  }
   [[gnu::noinline, gnu::cold]] JSVal proxyGet(JSObject* pObj, JSVal keyVal, JSVal receiver) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
+    if (pr->isSuper)
+      return superGet(pr->target, propKeyId(keyVal), pr->handler);
     JSVal roots[6] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 6};
     gcTop = &gf;
@@ -8321,6 +8339,8 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] bool proxySet(JSObject* pObj, JSVal keyVal, JSVal val, JSVal receiver) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
+    if (pr->isSuper)
+      return superSet(pObj, pr, propKeyId(keyVal), val);
     JSVal roots[7] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, val, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 7};
     gcTop = &gf;
@@ -8398,6 +8418,8 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] bool proxyDelete(JSObject* pObj, JSVal keyVal) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
+    if (pr->isSuper)
+      throwRefError("Unsupported reference to 'super'");
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
     gcTop = &gf;
@@ -35173,13 +35195,27 @@ static JSObject* resolveSuperProto(JSRuntime* rt, JSClosure* cl) {
   }
   return cl->superProto;
 }
+// In place of a name: gives a reference to `super`, on which assignments and other keys work as on an object
+static constexpr u32 kSuperRef = UINT32_MAX;
+[[gnu::noinline, gnu::cold]] static JSVal makeSuperRef(JSRuntime* rt, JSObject* proto, JSVal thisVal) {
+  JSVal roots[2] = {proto ? fromPtr(TAG_OBJ, proto) : JS_NULL, thisVal};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  JSObject* p = rt->newObject(rt->proxyShapeId, nullptr);
+  p->flags |= OBJ_PROXY;
+  attachNative<JSProxy, NK_PROXY>(p, JSProxy{roots[0], roots[1], false, false, true});
+  rt->gcTop = gf.prev;
+  return fromPtr(TAG_OBJ, p);
+}
 static JSVal js_get_super_prop(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_t pid) {
   JSObject* sp = resolveSuperProto(rt, cl);
-  return sp ? rt->getObjProp(sp, (u32)pid, nullptr, thisVal) : JS_UNDEF;
+  if (__builtin_expect((u32)pid == kSuperRef, 0))
+    return makeSuperRef(rt, sp, thisVal);
+  return rt->superGet(sp ? fromPtr(TAG_OBJ, sp) : JS_NULL, (u32)pid, thisVal);
 }
 static JSVal js_get_super_elem(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal key) {
   JSObject* sp = resolveSuperProto(rt, cl);
-  return sp ? rt->getObjProp(sp, rt->propKeyId(key), nullptr, thisVal) : JS_UNDEF;
+  return rt->superGet(sp ? fromPtr(TAG_OBJ, sp) : JS_NULL, rt->propKeyId(key), thisVal);
 }
 static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isTag(th, TAG_FUNC)) {
@@ -38927,8 +38963,11 @@ struct Parser {
       return mk(AstKind::Undef);
     if (match(T_THIS))
       return mk(AstKind::This);
-    if (match(T_SUPER))
+    if (match(T_SUPER)) {
+      if (lex.kind != '(' && lex.kind != '.' && lex.kind != '[')
+        err("'super' keyword unexpected here");
       return mk(AstKind::Super);
+    }
     if (k == T_IMPORT) {
       lex.next();
       if (match('.')) {
@@ -40709,6 +40748,38 @@ struct Compiler {
         emitLoadVar(r);
     } else
       emitPushThis();
+  }
+
+  // super.name, or a reference to super. Arrow functions and constructors of derived classes have `this` in a variable;
+  // loaded: it is on the stack and stays there
+  void emitSuperProp(u32 pid, bool loaded = false) {
+    if (fc->isArrow || (fc->proto && fc->proto->isDerivedCtor)) {
+      if (loaded)
+        emit(BcOp::Dup);
+      else
+        emitLoadThis();
+      emit(BcOp::GetSuperElem, pid, 1);
+    } else {
+      emit(BcOp::GetSuperProp, pid);
+    }
+  }
+  void emitSuperElem(const Ast* key, bool loaded = false) {
+    if (fc->isArrow || (fc->proto && fc->proto->isDerivedCtor)) {
+      emitSuperProp(kSuperRef, loaded);
+      compileExpr(key);
+      emit(BcOp::GetElem, addElemIC());
+    } else {
+      compileExpr(key);
+      emit(BcOp::GetSuperElem);
+    }
+  }
+  // The object and the function of a call with super[..] or super.name
+  void emitSuperMethod(const Ast* m) {
+    emitLoadThis();
+    if (m->kind == AstKind::Member)
+      emitSuperProp(rt.internProp(m->str), true);
+    else
+      emitSuperElem(m->b, true);
   }
 
   void emitInstanceFields(const std::vector<FieldInit>& fields) {
@@ -43471,17 +43542,21 @@ struct Compiler {
     }
     if (e->kind == AstKind::Call) {
       bool sp = hasSpread(e->list);
+      const bool sup = e->a->a && e->a->a->kind == AstKind::Super;
       if (e->a->kind == AstKind::Member) {
-        if (hasOptInChain(e->a->a))
+        if (sup)
+          emitSuperMethod(e->a);
+        else if (hasOptInChain(e->a->a))
           compileOptNode(e->a->a, shortJmps);
         else
           compileExpr(e->a->a);
         if (e->a->flag)
           checkOpt();
-        emit(BcOp::Dup);
+        if (!sup)
+          emit(BcOp::Dup);
         if (e->a->flag2)
           emit(BcOp::GetPriv, resolvePriv(e->a->str));
-        else
+        else if (!sup)
           emit(BcOp::GetProp, addPropIC(rt.internProp(e->a->str)));
         if (e->flag) {
           emit(BcOp::Dup);
@@ -43503,15 +43578,19 @@ struct Compiler {
         return;
       }
       if (e->a->kind == AstKind::Index) {
-        if (hasOptInChain(e->a->a))
+        if (sup)
+          emitSuperMethod(e->a);
+        else if (hasOptInChain(e->a->a))
           compileOptNode(e->a->a, shortJmps);
         else
           compileExpr(e->a->a);
         if (e->a->flag)
           checkOpt();
-        emit(BcOp::Dup);
-        compileExpr(e->a->b);
-        emit(BcOp::GetElem, addElemIC());
+        if (!sup) {
+          emit(BcOp::Dup);
+          compileExpr(e->a->b);
+          emit(BcOp::GetElem, addElemIC());
+        }
         if (e->flag) {
           emit(BcOp::Dup);
           u32 jOk = emit(BcOp::JmpNotNullish);
@@ -43719,6 +43798,9 @@ struct Compiler {
     case AstKind::This:
       emitLoadThis();
       return;
+    case AstKind::Super:
+      emitSuperProp(kSuperRef);
+      return;
     case AstKind::NewTarget:
       if (fc->isGlobal)
         emitVal(JS_UNDEF);
@@ -43779,8 +43861,7 @@ struct Compiler {
       bool isMethod = (e->a->kind == AstKind::Member || e->a->kind == AstKind::Index);
       if (e->a->kind == AstKind::Member) {
         if (e->a->a->kind == AstKind::Super) {
-          emitLoadThis();
-          emit(BcOp::GetSuperProp, rt.internProp(e->a->str));
+          emitSuperMethod(e->a);
         } else {
           compileExpr(e->a->a);
           emit(BcOp::Dup);
@@ -43790,10 +43871,14 @@ struct Compiler {
             emit(BcOp::GetProp, addPropIC(rt.internProp(e->a->str)));
         }
       } else if (e->a->kind == AstKind::Index) {
-        compileExpr(e->a->a);
-        emit(BcOp::Dup);
-        compileExpr(e->a->b);
-        emit(BcOp::GetElem, addElemIC());
+        if (e->a->a->kind == AstKind::Super) {
+          emitSuperMethod(e->a);
+        } else {
+          compileExpr(e->a->a);
+          emit(BcOp::Dup);
+          compileExpr(e->a->b);
+          emit(BcOp::GetElem, addElemIC());
+        }
       } else if (e->a->kind == AstKind::Ident && hasAnyWith() && !findLiveImport(e->a->str)) {
         emitLoadCallee(resolveRef(e->a->str));
         isMethod = true;
@@ -44260,7 +44345,7 @@ struct Compiler {
         return;
       }
       if (e->a->kind == AstKind::Super) {
-        emit(BcOp::GetSuperProp, rt.internProp(e->str));
+        emitSuperProp(rt.internProp(e->str));
         return;
       }
       compileExpr(e->a);
@@ -44281,8 +44366,7 @@ struct Compiler {
         return;
       }
       if (e->a->kind == AstKind::Super) {
-        compileExpr(e->b);
-        emit(BcOp::GetSuperElem);
+        emitSuperElem(e->b);
         return;
       }
       compileExpr(e->a);
@@ -44412,8 +44496,7 @@ struct Compiler {
       // Method calls: obj.m(args) / super.m(args) / obj[k](args)
       if (e->a->kind == AstKind::Member) {
         if (e->a->a->kind == AstKind::Super) {
-          emitLoadThis();
-          emit(BcOp::GetSuperProp, rt.internProp(e->a->str));
+          emitSuperMethod(e->a);
         } else {
           compileExpr(e->a->a);
           emit(BcOp::Dup);
@@ -44435,9 +44518,7 @@ struct Compiler {
       }
       if (e->a->kind == AstKind::Index) {
         if (e->a->a->kind == AstKind::Super) {
-          emitLoadThis();
-          compileExpr(e->a->b);
-          emit(BcOp::GetSuperElem);
+          emitSuperMethod(e->a);
         } else {
           compileExpr(e->a->a);
           emit(BcOp::Dup);
@@ -44729,7 +44810,9 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     break;
   }
   case BcOp::GetSuperProp: push(js_get_super_prop(this, cl, thisVal, in.imm)); break;
-  case BcOp::GetSuperElem: top() = js_get_super_elem(this, cl, thisVal, top()); break;
+  case BcOp::GetSuperElem:
+    top() = in.aux ? js_get_super_prop(this, cl, top(), in.imm) : js_get_super_elem(this, cl, thisVal, top());
+    break;
   case BcOp::SetHomeObj: js_set_home_obj(this, peek(in.imm), top()); break;
   case BcOp::MakeArguments: {
     if (in.imm == proto->elideArgsLocal) {
@@ -69334,7 +69417,10 @@ struct JitLower {
           break;
         case BcOp::GetSuperElem:
           flushRoots(cur, vst.size());
-          vst.back() = {callH(f, cur, getH(H_GETSUPE), {rtA, clA, thisA, asBoxed(cur, vst.back())}), VK_ANY};
+          if (in.aux)
+            vst.back() = {callH(f, cur, getH(H_GETSUP), {rtA, clA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), VK_ANY};
+          else
+            vst.back() = {callH(f, cur, getH(H_GETSUPE), {rtA, clA, thisA, asBoxed(cur, vst.back())}), VK_ANY};
           break;
         case BcOp::SetHomeObj:
           callH(f, cur, getH(H_SETHOME), {rtA, asBoxed(cur, vst[vst.size() - in.imm]), asBoxed(cur, vst.back())});
@@ -79086,6 +79172,28 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// Assignment to super.name and super[..], and `this` of the accessors
+static const char* const kSuperScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  const other = { o: 1 };
+  class A { constructor(k) { if (k) return other; this.a = 1; } get g() { return this._g; } set g(v) { this._g = 'A' + v; } get me() { return this; } who() { return this; } m() { return 'm' + this.a; } get ro() { return 1; } tag(s, v) { return s[0] + v + (this === other); } }
+  for (let round = 0; round < 60; round++) {
+    T(() => { class B extends A { constructor() { super(), super.s = 1, super['t'] = 2; super.s += 5; super.a++; super.g = 7; this.r = super.g; [super.u, super.v] = [3, 4]; ({ x: super.w } = { x: 5 }); (() => { super.y = 6; })(); } } return new B(); }, '{"a":null,"s":null,"t":2,"_g":"A7","r":"A7","u":3,"v":4,"w":5,"y":6}');
+    T(() => { class B extends A { k() { super.s = 8; super.g = 9; return super.m() + super['m'](); } } const b = new B(); return [b.k(), b]; }, '["m1m1",{"a":1,"s":8,"_g":"A9"}]');
+    T(() => { let r; class B extends A { constructor() { super(1); const f = () => [super.me === other, super['me'] === other, super.who() === other, super['who']() === other, super.who?.() === other, super.nix?.() === undefined, super.tag`q${1}`, super['tag']`q${2}`]; r = [f(), super.me === other, super.who() === other]; } } new B(); return r; }, '[[true,true,true,true,true,true,"q1true","q2true"],true,true]');
+    T(() => { class B extends A { f() { return [1].map(() => [super.me === this, super['me'] === this, super.who() === this, super.who?.() === this]); } } return new B().f(); }, '[[true,true,true,true]]');
+    T(() => { const o = { x: 1, __proto__: { x: 2, n: 0, m: 5, set z(v) { this.q = v; } }, f() { super.x = 5; const l = [this.x, super.x]; for (super.z of [1, 2, 3]); l.push(this.q); for (super.z in { a: 1 }); super.n ||= 3; super.m &&= 6; super.u ??= 7; super['n']++; ++super.m; eval('super.z = 4'); return [...l, this.q, this.n, this.m, this.u, super.m--, super['m']]; } }; return o.f(); }, '[5,2,3,4,1,6,7,5,5]');
+    T(() => { const l = [], o = { __proto__: {}, f() { super[(l.push('k'), { toString() { l.push('s'); return 'x'; } })] = (l.push('v'), 1); return l; } }; return o.f(); }, '["k","v","s"]');
+    T(() => { class C { static set k(v) { this.kk = v; } } class B extends C { static f() { super.k = 1; super.l = 2; return [this.kk, this.l, Object.keys(C)]; } } return B.f(); }, '[1,2,[]]');
+    T(() => { const o = { __proto__: { set z(v) { this.q = v; } }, *f() { super.z = yield 1; return this.q; } }, g = o.f(); g.next(); return g.next(8).value; }, '8');
+    T(() => { const o = { __proto__: { get r() { return 1; } }, f() { return super.r = 5; } }; return o.f(); }, '5');
+    T(() => { class B extends A { f() { super.ro = 1; } } new B().f(); }, 'TypeError'); T(() => { class B extends A { f() { super.new = 1; } } Object.freeze(new B()).f(); }, 'TypeError');
+    T(() => { class B extends A { f() { delete super.me; } } new B().f(); }, 'ReferenceError'); T(() => { class B extends A { f() { delete super['me']; } } new B().f(); }, 'ReferenceError');
+    T(() => { class B { f() { return super.x; } } Object.setPrototypeOf(B.prototype, null); new B().f(); }, 'TypeError'); T(() => { class B { f() { super.x = 1; } } Object.setPrototypeOf(B.prototype, null); new B().f(); }, 'TypeError');
+    for (const s of ['super', 'super + 1', '(super).x', 'super?.x']) T(() => Function('return { f() { ' + s + '; } }')(), 'SyntaxError');
+  }
+)JS";
 // Getters and setters of classes are not enumerable
 static const char* const kClassAccessorScript = R"JS(
   var bad = '';
@@ -83186,6 +83294,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
                !runScriptScopeRegressions(verifyIr) ||
+        !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
