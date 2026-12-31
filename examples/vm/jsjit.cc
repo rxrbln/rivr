@@ -1096,6 +1096,7 @@ struct JSProto {
   }
   std::string fileName;
   u32 scope = 0;       // its global object, see ScriptScope
+  u32 callScope = 0;   // the same, or kAnyScope for functions of the host, which work for their caller
   u32 referrer = ~0u;  // name of the script or module that import() in this function starts from, see referrerName()
   u32 startLine = 1, startCol = 1;
   u32 id = 0, nparams = 0, nlocals = 0, callCount = 0, closureCount = 0;
@@ -1235,6 +1236,8 @@ struct ErrFrame {
   u32 catchPc = 0;
   u32 savedCompileReferrer = ~0u;
   u32 savedCompileScope = 0;
+  u32 savedCurScope = 0;
+  void* savedScopeTop = nullptr;
 };
 
 struct Accessor {
@@ -2027,8 +2030,14 @@ struct JSRuntime {
     JSVal self = JS_UNDEF;             // `this` of its scripts and sloppy functions
     std::unordered_map<u32, u32> gids;  // by property id
     std::unordered_set<u32> lexical;    // property ids
+    std::vector<JSVal> pinned;          // what compiled code of its functions needs
   };
+  static constexpr u32 kAnyScope = 0x7fffffff;
   std::vector<ScriptScope> scriptScopes;
+  bool hasScriptScopes = false;  // calls into another scope then go through runFunc(), which sets curScope
+  u32 curScope = 0;              // of the innermost function that is not of the host
+  struct ScopeSwitch;
+  ScopeSwitch* scopeTop = nullptr;
   std::unordered_map<const JSObject*, u32> scriptScopeIds;
   std::vector<u32> globalScope;  // number of the scope of each global
   u32 compileScope = 0;          // for the code that is being compiled
@@ -2419,6 +2428,7 @@ struct JSRuntime {
   }
   std::vector<std::unique_ptr<JSProto>> protos;
   std::vector<JSProto*> rootProtos;
+  std::vector<JSProto*> gcScopedProtos;  // of them, those that are roots only while their global object lives
   inline void noteRootProto(JSProto* p) {
     if (!p)
       return;
@@ -2774,6 +2784,8 @@ struct JSRuntime {
     ef.savedRecDepth = callDepth;
     ef.savedCompileReferrer = compileReferrer;
     ef.savedCompileScope = compileScope;
+    ef.savedCurScope = curScope;
+    ef.savedScopeTop = scopeTop;
     ef.savedProtoDepth = protoDepth;
     ef.savedToStrDepth = toStrDepth;
     ef.savedJoinDepth = joinActive.size();
@@ -5233,26 +5245,57 @@ struct JSRuntime {
           markVal(a);
       }
     }
+    gcScopedProtos.clear();
     for (JSProto* p : rootProtos) {
       if (minor && !p->minorDirty)
         continue;
-      p->minorDirty = false;
-      if (p->singleClosure)
-        markClosure(p->singleClosure);
-      if (p->hasUnpinnedVals)
-        for (JSVal v : p->vals)
-          markVal(v);
-      for (const PropIC& ic : p->propICs)
-        for (u8 i = 0; i < ic.count; i++) {
-          if (ic.entries[i].proto)
-            markObj(ic.entries[i].proto);
-          if (isHeapVal(ic.entries[i].cachedVal))
-            markVal(ic.entries[i].cachedVal);
-        }
-      for (const CallIC& ic : p->callICs)
-        for (u8 i = 0; i < ic.count; i++)
-          markVal(ic.targets[i]);
+      if (p->scope)
+        gcScopedProtos.push_back(p);
+      else
+        markRootProto(p);
     }
+    if (curScope)
+      markObj(scriptScopes[curScope].obj);
+    for (const ScopeSwitch* s = scopeTop; s; s = s->up)
+      if (s->prev)
+        markObj(scriptScopes[s->prev].obj);
+  }
+  void markRootProto(JSProto* p) {
+    p->minorDirty = false;
+    if (p->singleClosure)
+      markClosure(p->singleClosure);
+    if (p->hasUnpinnedVals)
+      for (JSVal v : p->vals)
+        markVal(v);
+    for (const PropIC& ic : p->propICs)
+      for (u8 i = 0; i < ic.count; i++) {
+        if (ic.entries[i].proto)
+          markObj(ic.entries[i].proto);
+        if (isHeapVal(ic.entries[i].cachedVal))
+          markVal(ic.entries[i].cachedVal);
+      }
+    for (const CallIC& ic : p->callICs)
+      for (u8 i = 0; i < ic.count; i++)
+        markVal(ic.targets[i]);
+  }
+  // Functions of a global object that is gone never run again
+  void dropScopedProtos() {
+    size_t w = 0;
+    for (JSProto* p : rootProtos) {
+      if (!p->scope || scriptScopes[p->scope].obj) {
+        rootProtos[w++] = p;
+        continue;
+      }
+      p->inRootProtos = false;
+      p->singleClosure = nullptr;
+      p->jitTried = true;
+      std::fill(p->vals.begin(), p->vals.end(), JS_UNDEF);
+      for (PropIC& ic : p->propICs)
+        ic.count = 0;
+      for (CallIC& ic : p->callICs)
+        ic.count = 0;
+    }
+    rootProtos.resize(w);
   }
 
   void scanOldObj(JSObject* cur) {
@@ -5540,6 +5583,20 @@ struct JSRuntime {
                 markVal(globals[g.second]);
                 chg = true;
               }
+            for (JSVal v : sc.pinned)
+              if (!isValMarked(v)) {
+                markVal(v);
+                chg = true;
+              }
+          }
+        for (size_t i = 0; i < gcScopedProtos.size();)
+          if (JSProto* p = gcScopedProtos[i]; scriptScopes[p->scope].obj && ObjSlabPool::isMarkedBit(scriptScopes[p->scope].obj)) {
+            gcScopedProtos[i] = gcScopedProtos.back();
+            gcScopedProtos.pop_back();
+            markRootProto(p);
+            chg = true;
+          } else {
+            i++;
           }
         for (size_t wi = 0; wi < liveWeakMaps.size(); wi++) {
           JSObject* wo = liveWeakMaps[wi];
@@ -5594,6 +5651,7 @@ struct JSRuntime {
           vec[w++] = vec[i];
       vec.resize(w);
     };
+    const size_t nScopes = scriptScopeIds.size();
     for (auto it = scriptScopeIds.begin(); it != scriptScopeIds.end();)
       if (!ObjSlabPool::isMarkedBit(it->first)) {
         ScriptScope& sc = scriptScopes[it->second];
@@ -5604,6 +5662,8 @@ struct JSRuntime {
       } else {
         ++it;
       }
+    if (scriptScopeIds.size() != nScopes)
+      dropScopedProtos();
     pruneWeakVec(liveWeakMaps);
     pruneWeakVec(liveWeakSets);
     pruneWeakVec(liveWeakRefs);
@@ -6273,16 +6333,54 @@ struct JSRuntime {
     if (!isTag(obj, TAG_OBJ) || obj == globalThisVal)
       return 0;
     auto [it, ins] = scriptScopeIds.emplace(asPtr<JSObject>(obj), (u32)scriptScopes.size());
+    if (!hasScriptScopes)
+      startScriptScopes();
     if (ins && scriptScopes.empty()) {
       it->second = 1;
       scriptScopes.resize(1);
     }
     if (ins)
-      scriptScopes.push_back(ScriptScope{asPtr<JSObject>(obj), isObjectLike(self) ? self : obj, {}, {}});
+      scriptScopes.push_back(ScriptScope{asPtr<JSObject>(obj), isObjectLike(self) ? self : obj, {}, {}, {}});
     return it->second;
   }
   JSVal scriptScopeObj(u32 scope) const { return scope && scriptScopes[scope].obj ? fromPtr(TAG_OBJ, scriptScopes[scope].obj) : globalThisVal; }
-  u32 activeScope() const { return callStack.empty() || !callStack.back() ? 0 : callStack.back()->scope; }
+  u32 activeScope() const { return curScope; }
+  // Whether a call has to set curScope
+  bool isOtherScope(const JSProto* callee, u32 from) const {
+    return hasScriptScopes && callee->callScope != kAnyScope && callee->callScope != from;
+  }
+  // Sets curScope while `callee` runs and keeps its global object alive; an exception sets both back
+  struct ScopeSwitch {
+    JSRuntime* rt;
+    ScopeSwitch* const up;
+    const u32 prev;
+    ScopeSwitch(JSRuntime* r, const JSProto* callee) : rt(r), up(r->scopeTop), prev(r->curScope) {
+      if (callee && r->isOtherScope(callee, prev)) {
+        r->curScope = callee->callScope;
+        r->scopeTop = this;
+      }
+    }
+    ~ScopeSwitch() {
+      rt->curScope = prev;
+      rt->scopeTop = up;
+    }
+    ScopeSwitch(const ScopeSwitch&) = delete;
+    ScopeSwitch& operator=(const ScopeSwitch&) = delete;
+  };
+  // From now on compiled code minds the scopes, and call caches have no functions of another one
+  [[gnu::noinline, gnu::cold]] void startScriptScopes() {
+    hasScriptScopes = true;
+    for (const auto& p : protos)
+      if (p)
+        for (CallIC& ic : p->callICs)
+          for (u8 i = 0; i < ic.count; i++)
+            if (isTag(ic.targets[i], TAG_FUNC) && asPtr<JSClosure>(ic.targets[i])->proto && isOtherScope(asPtr<JSClosure>(ic.targets[i])->proto, p->callScope)) {
+              ic.mega = true;
+              ic.count = 0;
+              break;
+            }
+    invalidateAllJit("script scopes");
+  }
   // Slot of a let, const or class of the script that is being compiled, or of a global
   u32 internScopeGlobal(const std::string& s) {
     if (!compileScope)
@@ -7892,7 +7990,7 @@ struct JSRuntime {
     JSClosure* prevSingle = p->singleClosure;
     p->singleClosure = nullptr;
     if (p->singleClosurePinned || p->singleClosureSpec)
-      jitPinnedRoots.push_back(fromPtr(TAG_FUNC, prevSingle));
+      (p->scope && scriptScopes[p->scope].obj ? scriptScopes[p->scope].pinned : jitPinnedRoots).push_back(fromPtr(TAG_FUNC, prevSingle));
     if (p->singleClosureSpec) {
       p->singleClosureSpec = false;
       invalidateSingleClosure(p);
@@ -8067,6 +8165,11 @@ struct JSRuntime {
     if (cl->flags & CL_STACK)
       return false;
     JSProto* p = cl->proto;
+    if (p && ic->owner && isOtherScope(p, ic->owner->callScope)) {
+      ic->mega = true;
+      ic->icFlags &= (u8)~1u;
+      return true;
+    }
     bool dedupProto = (p && p->singleClosure == nullptr);
     for (u8 i = 0; i < ic->count; i++) {
       if (ic->targets[i] == callee)
@@ -11422,6 +11525,8 @@ struct JSRuntime {
       callDepth = errTop->savedRecDepth;
       compileReferrer = errTop->savedCompileReferrer;
       compileScope = errTop->savedCompileScope;
+      curScope = errTop->savedCurScope;
+      scopeTop = static_cast<ScopeSwitch*>(errTop->savedScopeTop);
       protoDepth = errTop->savedProtoDepth;
       toStrDepth = errTop->savedToStrDepth;
       if (joinActive.size() > errTop->savedJoinDepth)
@@ -11529,6 +11634,8 @@ struct JSRuntime {
     static const std::string none;
     return id < propNames.size() ? propNames[id] : none;
   }
+  // Global object of the script whose function runs; functions of the host work for their caller
+  JSVal activeGlobal() const { return scriptScopeObj(curScope); }
   // Script or module of the innermost function that is on record; only good as referrer
   std::string activeReferrer() const { return referrerName(activeReferrerId()); }
   // Value of a name that neither the scripts nor the global object of evalSource() have, or false
@@ -12372,6 +12479,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   if (nVals > 1) {
     if (isTag(cmp, TAG_FUNC)) {
       JSClosure* ccl = asPtr<JSClosure>(cmp);
+      const JSRuntime::ScopeSwitch scope(rt, ccl->proto);
       if (ccl->proto && !ccl->proto->jitEntry && !ccl->proto->jitTried && nVals >= 16 && rt->jitEnabled)
         rt->jitCompileBatch(ccl->proto, UINT32_MAX, false, 2, false, true);
       if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
@@ -12469,6 +12577,10 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   return th;
 }
 static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal thisArg = JS_UNDEF) {
+  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl->proto, rt->curScope), 0)) {
+    JSVal sa[] = {a0, a1, a2};
+    return rt->call(cb, thisArg, sa, countof(sa));
+  }
   if (thisArg == JS_UNDEF && ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed) {
     u32 np = ccl->proto->nparams;
     if (np == 1)
@@ -12486,6 +12598,10 @@ static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
   return rt->call(cb, thisArg, ca, 3);
 }
 static inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal a3) {
+  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl->proto, rt->curScope), 0)) {
+    JSVal sa[] = {a0, a1, a2, a3};
+    return rt->call(cb, JS_UNDEF, sa, countof(sa));
+  }
   if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed) {
     u32 np = ccl->proto->nparams;
     if (np == 2)
@@ -34511,7 +34627,7 @@ static JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
   if (gp->isAsyncGen)
     return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, arg);
   JSProto* p = gp->cl->proto;
-  if (__builtin_expect(p->jitGen != nullptr && gp->stack.empty() &&
+  if (__builtin_expect(p->jitGen != nullptr && gp->stack.empty() && !rt->isOtherScope(p, rt->curScope) &&
                            (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD),
                        1)) {
     JSVal roots[2] = {th, arg};
@@ -35536,7 +35652,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
   if (__builtin_expect(isTag(callee, TAG_FUNC), 1)) {
     JSClosure* cl = asPtr<JSClosure>(callee);
     JSProto* p = cl->proto;
-    if (__builtin_expect(p && p->jitEntry && !(cl->flags & CL_NEW_ONLY) && !p->isCtor, 1)) {
+    if (__builtin_expect(p && p->jitEntry && !(cl->flags & CL_NEW_ONLY) && !p->isCtor && !rt->isOtherScope(p, rt->curScope), 1)) {
       if (!p->isStrict && !p->isArrow && !isObjectLike(thisVal)) {
         if (__builtin_expect(thisVal == JS_UNDEF || thisVal == JS_NULL, 1))
           thisVal = rt->globalThisVal;
@@ -39509,7 +39625,7 @@ struct Compiler {
     rt.protos.push_back(std::make_unique<JSProto>());
     JSProto* p = rt.protos.back().get();
     p->referrer = rt.compileReferrer != ~0u ? rt.compileReferrer : rt.currentParseFile.empty() ? ~0u : rt.internProp(rt.currentParseFile);
-    p->scope = rt.compileScope;
+    p->scope = p->callScope = rt.compileScope;
     p->name = name;
     p->id = (u32)rt.protos.size() - 1;
     return p;
@@ -41097,6 +41213,8 @@ struct Compiler {
       p->sourceBuf = fnAst->ext->srcBuf;
       p->sourceOff = fnAst->ext->srcOff;
       p->isHostScript = fnAst->ext->hostScript;
+      if (p->isHostScript)
+        p->callScope = JSRuntime::kAnyScope;
       p->sourceLen = fnAst->ext->srcLen;
       p->fileName = rt.currentParseFile;
       p->startLine = fnAst->startLine;
@@ -41268,6 +41386,8 @@ struct Compiler {
         p->sourceBuf = fnAst->ext->srcBuf;
         p->sourceOff = fnAst->ext->srcOff;
         p->isHostScript = fnAst->ext->hostScript;
+        if (p->isHostScript)
+          p->callScope = JSRuntime::kAnyScope;
         p->sourceLen = fnAst->ext->srcLen;
       }
       p->fileName = rt.currentParseFile;
@@ -41951,6 +42071,8 @@ struct Compiler {
       ctorProto->sourceBuf = cl->ext->srcBuf;
       ctorProto->sourceOff = cl->ext->srcOff;
       ctorProto->isHostScript = cl->ext->hostScript;
+      if (ctorProto->isHostScript)
+        ctorProto->callScope = JSRuntime::kAnyScope;
       ctorProto->sourceLen = cl->ext->srcLen;
     }
     // Stack: [ctor]
@@ -45740,6 +45862,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
     gcTop = gf.prev;
     return makeIterResult(JS_UNDEF, true);
   }
+  const ScopeSwitch scope(this, gp->cl->proto);
   if (gp->state == JSGenObj::GEN_EXECUTING) {
     gcTop = gf.prev;
     throwTypeError("Generator is already executing");
@@ -47013,6 +47136,10 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
 
 JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
+  if (__builtin_expect(isOtherScope(cl->proto, curScope), 0)) {
+    const ScopeSwitch scope(this, cl->proto);
+    return runFunc(cl, thisVal, args, argc);
+  }
   if (__builtin_expect(execDeadlineMs > 0.0, 0)) {
     if (__builtin_expect(hasNoDeadlineJit, 0))
       invalidateAllJit();
@@ -70194,6 +70321,13 @@ struct JitLower {
           VItem calleeItem = vst[vst.size() - argc - 1];
           std::vector<VItem> argItems(argc);
           std::vector<Inst*> args(argc);
+          // A callee known at run time only: `ok`, and it does not need another curScope
+          auto sameScope = [&](Block* blk, Inst* proto, Inst* ok) -> Inst* {
+            if (!rt.hasScriptScopes)
+              return ok;
+            Inst* cs = ldOff(f, blk, proto, (i64)((const char*)&jf->callScope - (const char*)jf), IT_W, 4, false, TC_RO);
+            return binW(f, blk, Op::And, ok, binW(f, blk, Op::Or, binC(f, blk, Op::Eq, cs, (i64)jf->callScope), binC(f, blk, Op::Eq, cs, (i64)JSRuntime::kAnyScope)));
+          };
           auto emitMatClosure = [&](Block* blk, JSProto* sub, size_t rootKeep) -> Inst* {
             std::vector<Inst*> matUvs;
             std::vector<u32> matLocs;
@@ -71605,7 +71739,7 @@ struct JitLower {
                   Inst* isCls = ldOff(f, bJit, tp, ctorOff, IT_W, 1, false, TC_RO);
                   Inst* okCall = binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0),
                                       binW(f, bJit, Op::And, binC(f, bJit, Op::Eq, isCls, 0), tagEq(f, bJit, args[0], TAG_OBJ)));
-                  condBr(f, bJit, okCall, bHit, bSlow, 999);
+                  condBr(f, bJit, sameScope(bJit, tp, okCall), bHit, bSlow, 999);
                   for (u32 k = 1; k < argc; k++)
                     stOffVal(f, bHit, argBuf, (i64)(k - 1) * 8, args[k], TC_GC_STATE);
                   Inst* prevGc = nullptr;
@@ -72272,7 +72406,7 @@ struct JitLower {
                   tgts.push_back({t, tcl, nullptr, 0, mn});
                 return;
               }
-              if (tcl->proto->isCtor)
+              if (tcl->proto->isCtor || rt.isOtherScope(tcl->proto, jf->callScope))
                 return;
               JSVal cRetV = JS_UNDEF;
               if (isConstRetMethod(tcl->proto, &cRetV)) {
@@ -72956,7 +73090,7 @@ struct JitLower {
               i64 ctorOff = (i64)((const char*)&jf->isCtor - (const char*)jf);
               Inst* je = ldOffPtr(f, bJit, tp, jeOff, TC_ANY);
               Inst* isCls = ldOff(f, bJit, tp, ctorOff, IT_W, 1, false, TC_RO);
-              condBr(f, bJit, binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0), binC(f, bJit, Op::Eq, isCls, 0)), bHit, bSlow, 950);
+              condBr(f, bJit, sameScope(bJit, tp, binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0), binC(f, bJit, Op::Eq, isCls, 0))), bHit, bSlow, 950);
               Inst* effTv = tv;
               if (!isMeth) {
                 i64 stOffs = (i64)((const char*)&jf->isStrict - (const char*)jf);
@@ -79687,6 +79821,75 @@ static const char* const kHiddenPropScript = R"JS(
   return ok;
 }
 
+// Which global object is the current one, through all kinds of calls between the scripts of three
+[[gnu::noinline, gnu::cold]] static bool runActiveGlobalRegressions(bool verifyIr) {
+  static const char* const kMade = R"JS(
+    var id = who(); function plain(a) { return who() + a; } const arrow = () => who(); class K { constructor() { this.w = who(); } get g() { return who(); } m() { return who(); } }
+    function* gen() { yield who(); yield who(); } function thrower() { if (who()) throw who(); } const indirect = eval, viaEval = () => indirect('typeof id === "undefined" ? "none" : id'), viaFn = () => new Function('return id')();
+    function back(f) { return who() + f('') + who(); } async function later(log) { log.push(who()); await null; log.push(who()); }
+    share[id] = { plain, arrow, K, gen, thrower, viaEval, viaFn, back, later, cmp: (a, b) => (share.seen[who()] = 1, a - b), each: x => who() + x };
+  )JS";
+  static const char* const kUse = R"JS(
+    function round() {
+      let r = '';
+      for (const n of ['P', 'A', 'B']) {
+        const o = share[n], f = o.plain, k = new o.K(), one = () => who(), it = o.gen(); share.seen = {};
+        r += n + ':' + f('') + o.plain('') + o.arrow() + k.w + k.g + k.m() + it.next().value + it.next().value + o.viaEval() + o.viaFn() + '-' + o.back(one) + '-' + hostCall(o.plain) + hostCall(one) + '-' + [1, 2].map(o.each) + '-' + f.call(null, '') + f.apply(null, ['']);
+        try { o.thrower(); } catch (e) { r += '-' + e + who(); } [3, 1, 2].sort(o.cmp); r += '-' + Object.keys(share.seen) + who() + ' ';
+      }
+      return r;
+    }
+    const direct = share.B.plain; function hot() { let n = 0; for (let i = 0; i < 400; i++) if (direct('') !== 'B' || who() !== id) n++; return n; }
+    let r0 = round(), diff = 0; for (let i = 0; i < 700; i++) if (round() !== r0) diff++; for (let i = 0; i < 20; i++) diff += hot();
+    out.push(who() + diff + ' ' + r0); share.A.later(out);
+  )JS";
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      const JSVal who = newBuiltinAccFn(&rt, rt.internProp("who"), [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { return r->getProp(r->activeGlobal(), r->internProp("tag")); }, false);
+      rt.globals[rt.internGlobal("who")] = who;
+      Parser parser("var hostCall = f => f(''), share = {}, out = [], tag = 'P'; const common = { who, hostCall, share, out, eval, Function, Object }; var A = Object.create(common), B = Object.create(common); A.tag = 'A'; B.tag = 'B';", &rt);
+      parser.hostScript = true;
+      const Ast* prog = parser.parseProgram();
+      Compiler comp(rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+      const JSVal a = *rt.globalSlotAddr(rt.internGlobal("A")), b = *rt.globalSlotAddr(rt.internGlobal("B"));
+      rt.evalSource(kMade, false);
+      // Compiled before there is another global
+      rt.evalSource("for (let i = 0; i < 3000; i++) if (hostCall(plain) !== 'P' || hostCall(arrow) !== 'P') throw 'before'", false);
+      for (JSVal g : {a, b})
+        rt.evalSource(kMade, false, "", g);
+      rt.evalSource(kUse, false);
+      for (JSVal g : {a, b})
+        rt.evalSource(kUse, false, "", g);
+      rt.drainMicrotasks();
+      const auto want = [](const std::string& me) {
+        std::string r;
+        for (const char* n : {"P", "A", "B"}) {
+          const std::string o = n;
+          r += o + ":" + std::string(10, n[0]) + "-" + o + me + o + "-" + o + me + "-" + o + "1," + o + "2-" + o + o + "-" + o + me + "-" + o + me + " ";
+        }
+        return me + "0 " + r;
+      };
+      const std::string res = rt.toString(rt.evalSource("out.join('|')", true)), exp = want("P") + "|A|" + want("A") + "|A|" + want("B") + "|A|A|A|A";
+      if (res != exp || rt.curScope != 0) {
+        fprintf(stderr, "FAIL current global (jit=%d): %s\n           instead of %s\n", mode, res.c_str(), exp.c_str());
+        ok = false;
+      }
+    } else {
+      fprintf(stderr, "FAIL current global (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+    rt.errTop = ef.prev;
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runSharedShapeRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("shared shape", {kSharedShapeScript}, verifyIr);
   for (bool jit : {false, true}) {
@@ -83616,6 +83819,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runHiddenPropRegressions(verifyIr) ||
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+        !runActiveGlobalRegressions(verifyIr) ||
         !runScriptThisRegressions(verifyIr) ||
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
