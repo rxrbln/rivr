@@ -41,6 +41,15 @@ inline u32 vmAvailableCpus() {
   return hc ? (u32)hc : 1u;
 }
 
+inline uintptr_t vmCurrentStackPtr() {
+#if defined(__GNUC__) || defined(__clang__)
+  return (uintptr_t)__builtin_frame_address(0);
+#else
+  volatile char sp = 0;
+  return (uintptr_t)&sp;
+#endif
+}
+
 inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #ifdef __linux__
   static thread_local uintptr_t cachedBase = 0;
@@ -65,8 +74,7 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
       effSz = std::min<size_t>(8u * 1024u * 1024u, (size_t)(UINTPTR_MAX - cachedBase));
     size_t res = effSz > reserveBytes * 2u ? reserveBytes : effSz / 4u;
     uintptr_t lim = cachedBase + effSz - res;
-    volatile char probe = 0;
-    uintptr_t sp = (uintptr_t)&probe;
+    uintptr_t sp = vmCurrentStackPtr();
     return (sp >= cachedBase && sp < lim) ? lim : 0;
 #else
     size_t res = cachedSz > reserveBytes * 2u ? reserveBytes : cachedSz / 4u;

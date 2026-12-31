@@ -128,18 +128,20 @@ struct VmReProg {
       supported = false;
       return;
     }
-    VmReNode& n = nodes[idx];
-    if (n.kind == VmReNode::Lit || n.kind == VmReNode::Dot) {
-      fillLeafMask(n);
+    if (nodes[idx].kind == VmReNode::Lit || nodes[idx].kind == VmReNode::Dot) {
+      fillLeafMask(nodes[idx]);
       return;
     }
-    for (u32 k : n.kids)
+    // Iterate by index because recursive fuseNode() calls may invoke addNode() and reallocate `nodes`.
+    for (size_t ki = 0; ki < nodes[idx].kids.size(); ki++) {
+      u32 k = nodes[idx].kids[ki];
       fuseNode(k, depth + 1);
+    }
     if (!supported)
       return;
-    if (n.kind == VmReNode::Seq) {
+    if (nodes[idx].kind == VmReNode::Seq) {
       std::vector<u32> flat;
-      for (u32 k : n.kids) {
+      for (u32 k : nodes[idx].kids) {
         if (nodes[k].kind == VmReNode::Empty)
           continue;
         if (nodes[k].kind == VmReNode::Seq)
@@ -183,15 +185,15 @@ struct VmReProg {
       } else {
         nodes[idx].kids = std::move(fused);
       }
-    } else if (n.kind == VmReNode::Alt) {
-      if (n.kids.size() == 1) {
-        VmReNode single = std::move(nodes[n.kids[0]]);
+    } else if (nodes[idx].kind == VmReNode::Alt) {
+      if (nodes[idx].kids.size() == 1) {
+        VmReNode single = std::move(nodes[nodes[idx].kids[0]]);
         nodes[idx] = std::move(single);
         return;
       }
       // Fuse alternation of pure single-byte character matchers into one ClassMask
-      bool allSingle = !n.kids.empty();
-      for (u32 k : n.kids) {
+      bool allSingle = !nodes[idx].kids.empty();
+      for (u32 k : nodes[idx].kids) {
         auto kk = nodes[k].kind;
         if (kk != VmReNode::Lit && kk != VmReNode::Dot && kk != VmReNode::ClassMask) {
           allSingle = false;
@@ -200,7 +202,7 @@ struct VmReProg {
       }
       if (allSingle) {
         uint64_t merged[4] = {0, 0, 0, 0};
-        for (u32 k : n.kids)
+        for (u32 k : nodes[idx].kids)
           for (int w = 0; w < 4; w++)
             merged[w] |= nodes[k].mask[w];
         nodes[idx].kind = VmReNode::ClassMask;
