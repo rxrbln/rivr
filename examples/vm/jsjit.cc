@@ -11245,6 +11245,7 @@ struct JSRuntime {
   void setCliArgs(const char* prog, int argc, char** argv, int fileIdx);
   JSVal call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc);
   JSVal construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget = JS_UNDEF);
+  JSVal protoFromNewTarget(JSVal r, JSVal newTarget);
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
   JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
@@ -35561,9 +35562,8 @@ static JSVal js_construct(JSRuntime* rt, JSVal ctor, uintptr_t argc, JSVal* args
 static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_t argc, JSVal* args, JSVal curNT) {
   JSVal prevNT = rt->pendingNewTarget;
   JSClosure* prevCl = rt->pendingNewTargetCl;
-  JSVal roots[6] = {fromPtr(TAG_FUNC, cl), thisVal, curNT, prevNT,
-                    prevCl ? fromPtr(TAG_FUNC, prevCl) : JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 6};
+  JSVal roots[5] = {fromPtr(TAG_FUNC, cl), thisVal, curNT, prevNT, prevCl ? fromPtr(TAG_FUNC, prevCl) : JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
   GcFrame gfArgs{rt->gcTop, args, args ? argc : 0};
   if (args && argc)
@@ -35584,28 +35584,6 @@ static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_
                           : rt->runFunc(supCl, thisVal, args, (u32)argc);
   rt->pendingNewTarget = prevNT;
   rt->pendingNewTargetCl = prevCl;
-  roots[5] = r;
-  if (supCl->native && isTag(curNT, TAG_FUNC)) {
-    JSVal cp = rt->getProp(curNT, rt->propPrototype);
-    if (isTag(cp, TAG_OBJ)) {
-      JSObject* subProto = asPtr<JSObject>(cp);
-      if (isTag(r, TAG_OBJ)) {
-        asPtr<JSObject>(r)->proto = subProto;
-        JSRuntime::wbObj(asPtr<JSObject>(r));
-      } else if (isTag(r, TAG_ARR)) {
-        JSArray* a = asPtr<JSArray>(r);
-        a->flags |= ARR_CUSTOM_PROTO;
-        ArraySlabPool::markDirty(a);
-        rt->exoticProtos[a] = fromPtr(TAG_OBJ, subProto);
-        JSRuntime::wbArr(a);
-      } else if (isTag(r, TAG_TYPED)) {
-        JSTypedArray* t = asPtr<JSTypedArray>(r);
-        t->flags |= TA_CUSTOM_PROTO;
-        rt->exoticProtos[t] = fromPtr(TAG_OBJ, subProto);
-        rt->dirtyTAs.push_back(t);
-      }
-    }
-  }
   rt->gcTop = gf.prev;
   if (!supCl->native)
     return isObjectLike(r) ? r : thisVal;
@@ -46210,6 +46188,45 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
   return runFunc(cl, thisVal, args, argc);
 }
 
+// ES262 10.1.13 OrdinaryCreateFromConstructor for the result of a native constructor: the prototype is that of new.target
+JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
+  if (!isObjectLike(r) || (isTag(r, TAG_OBJ) && (asPtr<JSObject>(r)->flags & OBJ_PROXY)))
+    return r;
+  JSVal roots[2] = {r, newTarget};
+  GcFrame gf{gcTop, roots, 2};
+  gcTop = &gf;
+  JSVal pv = getProp(newTarget, propPrototype);
+  if (isTag(pv, TAG_OBJ) && !(asPtr<JSObject>(pv)->flags & OBJ_PROXY)) {
+    JSObject* np = asPtr<JSObject>(pv);
+    if (isTag(r, TAG_OBJ) && !(asPtr<JSObject>(r)->flags & (OBJ_EXOTIC_PROTO | OBJ_CONST_FOLDED))) {
+      JSObject* o = asPtr<JSObject>(r);
+      if (o->proto != np) {
+        o->proto = np;
+        wbObj(o);
+        noteShapeProto(o->shapeId, np);
+      }
+    } else if (isTag(r, TAG_ARR)) {
+      JSArray* a = asPtr<JSArray>(r);
+      a->flags |= ARR_CUSTOM_PROTO;
+      ArraySlabPool::markDirty(a);
+      exoticProtos[a] = pv;
+      wbArr(a);
+    } else if (isTag(r, TAG_TYPED)) {
+      JSTypedArray* t = asPtr<JSTypedArray>(r);
+      t->flags |= TA_CUSTOM_PROTO;
+      exoticProtos[t] = pv;
+      dirtyTAs.push_back(t);
+    } else {
+      setProtoCore(this, r, pv, false);
+    }
+    markProtoChain(np);
+  } else if (isObjectLike(pv)) {
+    setProtoCore(this, r, pv, false);
+  }
+  gcTop = gf.prev;
+  return r;
+}
+
 JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget) {
   checkStack();
   if (callDepth >= 2048)
@@ -46286,10 +46303,14 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
       gcTop = &gf;
       JSVal r = cl->native(this, ov, args, argc);
       gcTop = gfNat.prev;
-      return isObjectLike(r) ? r : ov;
+      if (!isObjectLike(r))
+        r = ov;
+      return effNT == ctorVal ? r : protoFromNewTarget(r, effNT);
     }
     JSVal r;
-    if (cl == dateCtor || cl == proxyCtor)
+    if (cl == objectCtor && effNT != ctorVal)
+      r = fromPtr(TAG_OBJ, newObject(0, objProto));
+    else if (cl == dateCtor || cl == proxyCtor)
       r = cl->native(this, JS_TRUE, args, argc);
     else if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
       r = boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
@@ -46298,7 +46319,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     else
       r = cl->native(this, JS_UNDEF, args, argc);
     gcTop = gfNat.prev;
-    return r;
+    return effNT == ctorVal ? r : protoFromNewTarget(r, effNT);
   }
   JSVal prevNT = pendingNewTarget;
   JSClosure* prevNTCl = pendingNewTargetCl;
@@ -78115,6 +78136,41 @@ static const char* const kRegExpUnitScript = R"JS(
   for (const [s, p, w] of [['\t ', '\tI', ''], ['\u2028B\u00fc', 'Ba', ''], ['BiBa\ud835\udcb3\ud801\udc00', '\ud835\udcb3\ud801', 'BiBa.\udc00'], ['1 s\ud83d', 's\ud83d', '1 .']]) {
     const want = w || s; if (s.replace(p, '.') !== want || s.replaceAll(p, '.') !== want || s.split(p).join('.') !== want || s.replace(new RegExp(p), '.') !== want) bad += 'text ' + escape(p) + ' in ' + escape(s) + ';'; }
 )JS";
+// Reflect.construct with another new.target, as classes compiled to ES5 use it
+static const char* const kNewTargetScript = R"JS(
+  var bad = '';
+  const T = (what, ok) => { if (!ok) bad += what + ';'; };
+  // Classes as swc and babel compile them to ES5
+  const es5 = (Base, args) => {
+    function D() { const o = Reflect.construct(Base, args || arguments, D); return o; }
+    D.prototype = Object.create(Base.prototype, { constructor: { value: D, writable: true, configurable: true } });
+    Object.setPrototypeOf(D, Base);
+    D.prototype.own = function () { return 'own'; };
+    return D;
+  };
+  const bases = { Map: [], Set: [[1, 2]], WeakMap: [], WeakSet: [], Array: [1, 2, 3], Error: ['m'], TypeError: ['m'], RangeError: ['m'], AggregateError: [[], 'm'], Promise: [() => {}], Uint8Array: [2], Float64Array: [[1, 2]],
+    ArrayBuffer: [8], DataView: [new ArrayBuffer(8)], Date: [5], RegExp: ['a', 'g'], EventTarget: [], Event: ['x'], Number: [5], String: ['ab'], Boolean: [true], Object: [], Function: ['return 5'], WeakRef: [{}], URL: ['http://a.b/c'] };
+  function round() {
+    for (const k in bases) {
+      const D = es5(globalThis[k], bases[k]), d = new D(), E = es5(D, bases[k]), e = Reflect.construct(globalThis[k], bases[k], E);
+      T(k, d instanceof D && d instanceof globalThis[k] && Object.getPrototypeOf(d) === D.prototype && d.own() === 'own' && Object.getPrototypeOf(e) === E.prototype && e.own() === 'own');
+      const p = Reflect.construct(globalThis[k], bases[k]);
+      T(k + ' itself', Object.getPrototypeOf(p) === globalThis[k].prototype && p.own === undefined);
+      class C extends globalThis[k] { own() { return 'c'; } }
+      const c = new C(...bases[k]);
+      T('class of ' + k, c.own() === 'c' && Object.getPrototypeOf(c) === C.prototype);
+      function N() {} N.prototype = 5;
+      T(k + ' without prototype', Object.getPrototypeOf(Reflect.construct(globalThis[k], bases[k], N)) === globalThis[k].prototype);
+    }
+  }
+  for (let i = 0; i < 40; i++) round();
+  const M = es5(Map, [[['a', 1]]]), m = new M(); m.set('b', 2);
+  T('map', m.size === 2 && m.get('a') === 1 && [...m].length === 2);
+  const A = es5(Array, [1, 2, 3]), r = new A(); r.push(4);
+  T('array', r.length === 4 && r[3] === 4 && Array.isArray(r) && r.map(x => x + 1).join() === '2,3,4,5');
+  const Er = es5(Error, ['text']), x = new Er();
+  T('error', x.message === 'text' && String(x) === 'Error: text' && typeof x.stack === 'string');
+)JS";
 // Default parameters: closures see the final variables, a use before the turn of a parameter throws
 static const char* const kParamScopeScript = R"JS(
   var bad = '';
@@ -82214,7 +82270,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
         !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
