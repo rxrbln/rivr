@@ -37604,7 +37604,7 @@ struct Ast {
   AstKind kind;
   bool flag = false, flag2 = false;  // prefix/post, isArrow, isOptional, isDelegate, isDefaultExport, isForAwait, isPrivate, isParen
   bool isAsync = false, isGen = false;
-  u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned
+  u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
   int op = 0;
   u32 startLine = 1, startCol = 1;
   double num = 0.0;
@@ -39390,6 +39390,10 @@ struct Compiler {
     std::unordered_map<const Ast*, std::string> preImpModVars;
     std::unordered_set<const Ast*> preEmittedEsm;
     u32 tryDepth = 0;
+    const Ast* prog = nullptr;       // script or eval body
+    const Ast* scopeRoot = nullptr;  // outermost statement of a script that has a scope
+    bool scopeRefsPending = false, progLexDone = false;
+    std::unordered_set<std::string> progLexNames;
   };
   FnCtx* fc = nullptr;
   std::vector<ClassScope> classScopes;
@@ -39490,15 +39494,41 @@ struct Compiler {
     return s;
   }
 
-  bool shouldBox(const std::string& name) const {
-    return fc && (fc->boxAllLocals || fc->capturedNames.count(name) != 0);
+  // Declarations of a script are globals only outside of every block, loop, switch and catch
+  bool atGlobalScope() const { return fc->isGlobal && fc->scopes.empty(); }
+  bool inBlockScope() const { return fc->scopes.size() > (fc->isGlobal ? 0u : 1u); }
+  bool isVarGlobal(const std::string& name) const {
+    return fc->isGlobal || (fc->isEval && !fc->proto->isStrict && fc->evalParentGlobal && !fc->evalLocalUpvals.count(name));
   }
-  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16;
+  void setScopeRoot(const Ast* s) {
+    fc->scopeRoot = s;
+    fc->scopeRefsPending = true;
+  }
+  void pushScope(const Ast* s) {
+    if (atGlobalScope())
+      setScopeRoot(s);
+    fc->scopes.emplace_back();
+  }
+
+  bool shouldBox(const std::string& name) {
+    if (fc->scopeRefsPending) {
+      fc->scopeRefsPending = false;
+      u8 fl = precomputeAstFlags(const_cast<Ast*>(fc->scopeRoot));
+      fc->boxAllLocals = (fl & SF_EVAL) != 0;
+      fc->capturedNames.clear();
+      if (fl & SF_FUNC)
+        collectRefs(fc->scopeRoot, fc->capturedNames, false);
+    }
+    return fc->boxAllLocals || fc->capturedNames.count(name) != 0;
+  }
+  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64;
   static u8 precomputeAstFlags(Ast* n, int depth = 0) {
-    if (!n || depth > 4096)
+    if (!n)
       return 0;
+    if (depth > 4096)
+      return findTopLevelAwait(n) ? SF_AWAIT : 0;
     if (n->scanFlags & SF_SCANNED)
-      return n->scanFlags & (SF_EVAL | SF_ARGS | SF_NT | SF_USER_NT);
+      return n->scanFlags & ~SF_SCANNED;
     u8 fl = 0;
     if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
       fl |= SF_EVAL;
@@ -39508,26 +39538,31 @@ struct Compiler {
       fl |= SF_NT | SF_USER_NT;
     else if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super)
       fl |= SF_NT;
-    auto merge = [&](Ast* ch, bool stopLex) {
+    if (isAwaitNode(n))
+      fl |= SF_AWAIT;
+    auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT) {
       if (!ch)
         return;
       u8 cf = precomputeAstFlags(ch, depth + 1);
-      fl |= (cf & SF_EVAL);
+      fl |= (cf & pass);
       if (!stopLex)
         fl |= (cf & (SF_ARGS | SF_NT | SF_USER_NT));
     };
     if (n->kind == AstKind::Func) {
+      fl |= SF_FUNC;
       bool stopLex = !n->flag;
       for (const auto& par : n->params()) {
         merge(par.pat, stopLex);
         merge(par.def, stopLex);
       }
       merge(n->a, stopLex);
+      fl &= ~SF_AWAIT;
     } else if (n->kind == AstKind::Class) {
+      fl |= SF_FUNC;
       merge(n->a, false);
       for (const auto& m : n->methods()) {
         merge(m.keyExpr, false);
-        merge(m.fn, m.elemKind != 1);
+        merge(m.fn, m.elemKind != 1, SF_EVAL | SF_FUNC);
       }
     } else {
       merge(n->a, false);
@@ -39726,14 +39761,12 @@ struct Compiler {
   VarRef resolveVar(const std::string& name) {
     if (name == "BigInt")
       rt.markHasBigInt();
-    if (!fc->isGlobal) {
-      int loc = findLocalIn(fc, name);
-      if (loc >= 0)
-        return {fc->localCaptured[(size_t)loc] ? VarKind::Cell : VarKind::Local, (u32)loc};
-      int uv = resolveUpvalIn(fc, name);
-      if (uv >= 0)
+    int loc = findLocalIn(fc, name);
+    if (loc >= 0)
+      return {fc->localCaptured[(size_t)loc] ? VarKind::Cell : VarKind::Local, (u32)loc};
+    if (!fc->isGlobal)
+      if (int uv = resolveUpvalIn(fc, name); uv >= 0)
         return {VarKind::Upval, (u32)uv};
-    }
     return {VarKind::Global, rt.internGlobal(name)};
   }
 
@@ -39939,7 +39972,7 @@ struct Compiler {
       } else if (s->kind == AstKind::Func && !s->str.empty()) {
         if (strict && isStrictBadIdent(s->str))
           rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
-        if (strict && fc && !fc->isGlobal && fc->scopes.size() > 1)
+        if (strict && fc && inBlockScope())
           addLex(s->str);
         else
           varNames.insert(s->str);
@@ -39960,8 +39993,10 @@ struct Compiler {
   }
 
   const FnCtx::LiveImportRef* findLiveImport(const std::string& name) {
+    if (importSeq == 0)
+      return nullptr;
     for (FnCtx* ctx = fc; ctx; ctx = ctx->parent) {
-      if (!ctx->isGlobal && findLocalIn(ctx, name) >= 0)
+      if (findLocalIn(ctx, name) >= 0)
         return nullptr;
       if (auto it = ctx->liveImports.find(name); it != ctx->liveImports.end())
         return &it->second;
@@ -40099,6 +40134,52 @@ struct Compiler {
     emit(BcOp::Pop);
   }
 
+  void declareFn(const std::string& name) {
+    bool varGlobal = isVarGlobal(name), inBlock = inBlockScope();
+    if (varGlobal && !inBlock) {
+      rt.internGlobal(name);
+    } else if ((inBlock && (varGlobal || fc->proto->isStrict)) ? !fc->scopes.back().count(name)
+                                                               : findLocalIn(fc, name) < 0) {
+      bool cap = shouldBox(name);
+      u32 slot = allocLocal(name, cap);
+      if (cap)
+        emit(BcOp::AllocUpval, slot);
+    }
+  }
+
+  // ECMA-262 B.3.2.2: a function declaration in a sloppy block, when evaluated, also assigns the `var` of its name
+  void emitBlockFnVar(const Ast* fn) {
+    if (fc->proto->isStrict || !inBlockScope() || fn->isAsync || fn->isGen || !isVarGlobal(fn->str))
+      return;
+    for (size_t i = 0; i + 1 < fc->scopes.size(); i++)
+      if (auto it = fc->scopes[i].find(fn->str); it != fc->scopes[i].end() && fc->localIsLexical[it->second])
+        return;
+    if (!fc->progLexDone && fc->prog) {
+      auto add = [&](const std::string& nm) { fc->progLexNames.insert(nm); };
+      for (const Ast* s : fc->prog->list)
+        if (s->kind == AstKind::Class)
+          add(s->str);
+        else if (s->kind == AstKind::VarDecl && s->op != T_VAR)
+          for (const auto& v : s->vars())
+            v.pat ? forEachPatName(v.pat, add) : add(v.name);
+      fc->progLexDone = true;
+    }
+    u32 gid = rt.internGlobal(fn->str);
+    if (fc->progLexNames.count(fn->str) || (gid < rt.globalIsConst.size() && rt.globalIsConst[gid]))
+      return;
+    emitLoadVar(resolveVar(fn->str));
+    emitStoreDeclGlobal(gid);
+    emit(BcOp::Pop);
+  }
+
+  void emitStoreDeclGlobal(u32 gid) {
+    if (fc->loops.empty() && rt.globalConst[gid] == 0)
+      rt.globalConst[gid] = 1;
+    else
+      rt.markGlobalConstMut(gid);
+    emit(BcOp::StoreGlobal, gid);
+  }
+
   void hoistBlockDecls(const Ast* blk) {
     if (!blk || blk->kind != AstKind::Block)
       return;
@@ -40110,22 +40191,11 @@ struct Compiler {
         return s->a;
       return nullptr;
     };
-    for (const Ast* s : blk->list) {
-      if (const Ast* fn = isHoistedFn(s)) {
-        if (fc->isGlobal)
-          rt.internGlobal(fn->str);
-        else if ((fc->proto->isStrict && fc->scopes.size() > 1)
-                     ? !fc->scopes.back().count(fn->str)
-                     : (findLocalIn(fc, fn->str) < 0)) {
-          bool cap = shouldBox(fn->str);
-          u32 slot = allocLocal(fn->str, cap);
-          if (cap)
-            emit(BcOp::AllocUpval, slot);
-        }
-      }
-    }
+    for (const Ast* s : blk->list)
+      if (const Ast* fn = isHoistedFn(s))
+        declareFn(fn->str);
     // Pre-declare all block-scoped lexical (let/const/using/class) bindings for TDZ & hoisting!
-    if (!fc->isGlobal && !fc->scopes.empty()) {
+    if (!fc->scopes.empty()) {
       auto preDeclLex = [&](const std::string& nm, bool isConst, size_t declIdx, const Ast* selfInit) {
         if (nm.empty() || fc->scopes.back().count(nm))
           return;
@@ -40195,16 +40265,10 @@ struct Compiler {
     for (const Ast* s : blk->list) {
       if (const Ast* fn = isHoistedFn(s)) {
         compileFuncExpr(fn);
-        if (fc->isGlobal) {
-          u32 gid = rt.internGlobal(fn->str);
-          if (fc->loops.empty() && fc->scopes.empty() && rt.globalConst[gid] == 0)
-            rt.globalConst[gid] = 1;
-          else
-            rt.markGlobalConstMut(gid);
-          emit(BcOp::StoreGlobal, gid);
-        } else {
+        if (atGlobalScope())
+          emitStoreDeclGlobal(rt.internGlobal(fn->str));
+        else
           emitStoreVar(resolveVar(fn->str));
-        }
         emit(BcOp::Pop);
       }
     }
@@ -40317,38 +40381,39 @@ struct Compiler {
     return false;
   }
 
-  static bool hasTopLevelAwait(const Ast* n) {
+  static bool isAwaitNode(const Ast* n) {
+    return n->kind == AstKind::Await || (n->kind == AstKind::ForOf && (n->flag || n->op == T_AWAIT_USING)) ||
+           (n->kind == AstKind::VarDecl && n->op == T_AWAIT_USING);
+  }
+  static bool findTopLevelAwait(const Ast* n) {
     if (!n)
       return false;
-    if (n->kind == AstKind::Await)
-      return true;
-    if (n->kind == AstKind::ForOf && (n->flag || n->op == T_AWAIT_USING))
-      return true;
-    if (n->kind == AstKind::VarDecl && n->op == T_AWAIT_USING)
+    if (isAwaitNode(n))
       return true;
     if (n->kind == AstKind::Func)
       return false;
     if (n->kind == AstKind::Class) {
-      if (hasTopLevelAwait(n->a))
+      if (findTopLevelAwait(n->a))
         return true;
       for (const auto& m : n->methods())
-        if (hasTopLevelAwait(m.keyExpr))
+        if (findTopLevelAwait(m.keyExpr))
           return true;
       return false;
     }
-    if (hasTopLevelAwait(n->a) || hasTopLevelAwait(n->b) || hasTopLevelAwait(n->c) || hasTopLevelAwait(n->d))
+    if (findTopLevelAwait(n->a) || findTopLevelAwait(n->b) || findTopLevelAwait(n->c) || findTopLevelAwait(n->d))
       return true;
     for (const Ast* ch : n->list)
-      if (hasTopLevelAwait(ch))
+      if (findTopLevelAwait(ch))
         return true;
     for (const auto& p : n->props())
-      if (hasTopLevelAwait(p.keyExpr) || hasTopLevelAwait(p.val))
+      if (findTopLevelAwait(p.keyExpr) || findTopLevelAwait(p.val))
         return true;
     for (const auto& v : n->vars())
-      if (hasTopLevelAwait(v.pat) || hasTopLevelAwait(v.init))
+      if (findTopLevelAwait(v.pat) || findTopLevelAwait(v.init))
         return true;
     return false;
   }
+  static bool hasTopLevelAwait(const Ast* n) { return (precomputeAstFlags(const_cast<Ast*>(n)) & SF_AWAIT) != 0; }
 
   [[gnu::noinline, gnu::cold]] JSProto* compileEval(const Ast* prog, const std::vector<std::string>& envNames, bool parentStrict, bool parentGlobal,
                                                     const std::unordered_set<std::string>& localEnvNames = {},
@@ -40381,6 +40446,7 @@ struct Compiler {
         root.upvalMap[envNames[i]] = i;
       collectRefs(prog, root.capturedNames, false);
     }
+    root.prog = prog;
     fc = &root;
     root.evalResSlot = allocLocal();
     emitVal(JS_UNDEF);
@@ -40403,6 +40469,7 @@ struct Compiler {
     FnCtx root;
     root.proto = mainP;
     root.isGlobal = true;
+    root.prog = prog;
     fc = &root;
     if (returnLastExpr) {
       root.evalResSlot = allocLocal();
@@ -40987,7 +41054,7 @@ struct Compiler {
                        bool isDerivedCtor = false, bool bindSelfName = false, bool isIife = false) {
     u32 selfNameSlot = UINT32_MAX;
     if (bindSelfName && !fnAst->flag && !fnAst->str.empty()) {
-      fc->scopes.emplace_back();
+      pushScope(fnAst);
       selfNameSlot = allocLocal(fnAst->str, true, true, true, false);
       fc->localIsConst[selfNameSlot] = 2u;
       fc->localInitDone[selfNameSlot] = true;
@@ -41025,6 +41092,19 @@ struct Compiler {
     }
   }
 
+  // Pops a value every evaluation of the class keeps for its constructor into a cell of its own.
+  void emitBindClassCell(const Ast* cl, const std::string& name) {
+    if (atGlobalScope())
+      pushScope(cl);
+    u32 slot = allocLocal(name, true), tmp = allocLocal();
+    emit(BcOp::StoreLocal, tmp);
+    emit(BcOp::Pop);
+    emit(BcOp::AllocUpval, slot);
+    emit(BcOp::LoadLocal, tmp);
+    emit(BcOp::StoreCell, slot);
+    emit(BcOp::Pop);
+  }
+
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
     // Set up lexical private-member scope for this class
     ClassScope cscope;
@@ -41033,9 +41113,11 @@ struct Compiler {
       if (m.isPrivate && !cscope.privPids.count(m.name))
         cscope.privPids[m.name] = rt.newPrivateId(cPrefix + "." + m.name);
     classScopes.push_back(std::move(cscope));
+    const bool atGlobal = atGlobalScope();
+    const size_t outerScopes = fc->scopes.size();
     u32 exprNameSlot = UINT32_MAX;
     if (asExpr && !cl->str.empty()) {
-      fc->scopes.emplace_back();
+      pushScope(cl);
       exprNameSlot = allocLocal(cl->str, true, true, true, false);
       emit(BcOp::AllocUpval, exprNameSlot);
     }
@@ -41053,19 +41135,7 @@ struct Compiler {
         if (m.elemKind == 1 && m.keyExpr) {
           fi.computedKeyVar = "__ck$" + std::to_string(++computedKeySeq);
           compileExpr(m.keyExpr);
-          if (fc->isGlobal) {
-            u32 gid = rt.internGlobal(fi.computedKeyVar);
-            emit(BcOp::StoreGlobal, gid);
-          } else {
-            u32 slot = allocLocal(fi.computedKeyVar, true);
-            u32 tmp = allocLocal();
-            emit(BcOp::StoreLocal, tmp);
-            emit(BcOp::Pop);
-            emit(BcOp::AllocUpval, slot);
-            emit(BcOp::LoadLocal, tmp);
-            emit(BcOp::StoreCell, slot);
-          }
-          emit(BcOp::Pop);
+          emitBindClassCell(cl, fi.computedKeyVar);
         }
         instFields.push_back(std::move(fi));
       }
@@ -41076,19 +41146,7 @@ struct Compiler {
     if (!instFields.empty()) {
       fieldsInitVar = "__fi$" + std::to_string(++computedKeySeq);
       compileInstanceFieldsClosure(instFields, cPrefix);
-      if (fc->isGlobal) {
-        u32 gid = rt.internGlobal(fieldsInitVar);
-        emit(BcOp::StoreGlobal, gid);
-      } else {
-        u32 slot = allocLocal(fieldsInitVar, true);
-        u32 tmp = allocLocal();
-        emit(BcOp::StoreLocal, tmp);
-        emit(BcOp::Pop);
-        emit(BcOp::AllocUpval, slot);
-        emit(BcOp::LoadLocal, tmp);
-        emit(BcOp::StoreCell, slot);
-      }
-      emit(BcOp::Pop);
+      emitBindClassCell(cl, fieldsInitVar);
     }
 
     const Ast* ctorAst = nullptr;
@@ -41210,13 +41268,8 @@ struct Compiler {
       emit(BcOp::StoreCell, exprNameSlot);
       fc->localInitDone[exprNameSlot] = true;
     } else if (!asExpr && !cl->str.empty()) {
-      if (fc->isGlobal) {
-        u32 gid = rt.internGlobal(cl->str);
-        if (fc->loops.empty() && fc->scopes.empty() && rt.globalConst[gid] == 0)
-          rt.globalConst[gid] = 1;
-        else
-          rt.markGlobalConstMut(gid);
-        emit(BcOp::StoreGlobal, gid);
+      if (atGlobal) {
+        emitStoreDeclGlobal(rt.internGlobal(cl->str));
       } else if (!fc->scopes.empty() && fc->scopes.back().count(cl->str)) {
         u32 s = fc->scopes.back()[cl->str];
         emit(fc->localCaptured[s] ? BcOp::StoreCell : BcOp::StoreLocal, s);
@@ -41292,8 +41345,7 @@ struct Compiler {
       }
     }
 
-    if (exprNameSlot != UINT32_MAX)
-      fc->scopes.pop_back();
+    fc->scopes.resize(outerScopes);
     classScopes.pop_back();
     if (!asExpr && !cl->str.empty())
       emit(BcOp::Pop);
@@ -41327,6 +41379,7 @@ struct Compiler {
       fc->activeFinallies.assign(saved.begin(), saved.begin() + (ptrdiff_t)(i - 1));
       if (item.finAst) {
         std::vector<std::unordered_map<std::string, u32>> savedScopes;
+        const Ast* savedRoot = fc->scopeRoot;
         if (item.scopeDepth < fc->scopes.size()) {
           savedScopes.assign(std::make_move_iterator(fc->scopes.begin() + (ptrdiff_t)item.scopeDepth),
                              std::make_move_iterator(fc->scopes.end()));
@@ -41340,9 +41393,12 @@ struct Compiler {
         compileStmt(item.finAst);
         if (!savedWith.empty())
           fc->withSlots.insert(fc->withSlots.end(), savedWith.begin(), savedWith.end());
-        if (!savedScopes.empty())
+        if (!savedScopes.empty()) {
+          if (atGlobalScope())
+            setScopeRoot(savedRoot);
           fc->scopes.insert(fc->scopes.end(), std::make_move_iterator(savedScopes.begin()),
                             std::make_move_iterator(savedScopes.end()));
+        }
       } else if (item.dispSlot != UINT32_MAX) {
         emitDisposeSlot(item.dispSlot, item.isAsync);
       } else if (item.iterSlot != UINT32_MAX) {
@@ -41397,6 +41453,8 @@ struct Compiler {
                            ch->a->kind == AstKind::Func && !ch->a->str.empty());
         if (!wasHoisted)
           compileStmt(ch);
+        else if (ch->kind == AstKind::Func)
+          emitBlockFnVar(ch);
       }
       return;
     }
@@ -41416,6 +41474,8 @@ struct Compiler {
                          ch->a->kind == AstKind::Func && !ch->a->str.empty());
       if (!wasHoisted)
         compileStmt(ch);
+      else if (ch->kind == AstKind::Func)
+        emitBlockFnVar(ch);
     }
     fc->tryDepth--;
     emit(BcOp::PopTry);
@@ -41439,13 +41499,19 @@ struct Compiler {
       return;
     }
     bool isConst = (declOp == T_CONST || declOp == T_USING || declOp == T_AWAIT_USING);
-    if (fc->isGlobal) {
+    bool isVar = (declOp == T_VAR);
+    if (isVar && fc->isGlobal && findLocalIn(fc, name) >= 0) {  // `catch (e) { var e = 1; }`
+      emitStoreVar(resolveVar(name));
+      emit(BcOp::Pop);
+      return;
+    }
+    if (atGlobalScope() || (isVar && fc->isGlobal)) {
       u32 gid = rt.internGlobal(name);
-      if (isConst && fc->loops.empty() && fc->scopes.empty())
+      if (isConst && fc->loops.empty())
         rt.globalIsConst[gid] = 1;
       if (fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
         rt.globalNonConfig[gid] = 1;
-      if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && fc->scopes.empty() && rt.globalConst[gid] == 0)
+      if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && rt.globalConst[gid] == 0)
         rt.globalConst[gid] = 1;
       else
         rt.markGlobalConstMut(gid);
@@ -41453,7 +41519,6 @@ struct Compiler {
       emit(BcOp::Pop);
       return;
     }
-    bool isVar = (declOp == T_VAR);
     if (isVar && fc->isEval && !fc->proto->isStrict) {
       if (fc->evalLocalUpvals.count(name)) {
         if (auto it = fc->upvalMap.find(name); it != fc->upvalMap.end()) {
@@ -41716,7 +41781,7 @@ struct Compiler {
         emitBindName(vi.name, true, T_CONST);
         continue;
       }
-      if (!fc->isGlobal && !(s->op == T_VAR && fc->isEval && !fc->proto->isStrict) && vi.init && shouldBox(vi.name)) {
+      if (!atGlobalScope() && !(s->op == T_VAR && (fc->isGlobal || (fc->isEval && !fc->proto->isStrict))) && vi.init && shouldBox(vi.name)) {
         bool isVar = (s->op == T_VAR);
         bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
         u32 slot = 0;
@@ -41754,7 +41819,7 @@ struct Compiler {
         continue;
       }
       if (s->op == T_VAR && !vi.init) {
-        if (fc->isGlobal || (fc->isEval && !fc->proto->isStrict && fc->evalParentGlobal && !fc->evalLocalUpvals.count(vi.name))) {
+        if (isVarGlobal(vi.name)) {
           u32 gid = rt.internGlobal(vi.name);
           if (fc->isGlobal && fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
             rt.globalNonConfig[gid] = 1;
@@ -41763,7 +41828,7 @@ struct Compiler {
           emitVal(JS_UNDEF);
           emit(BcOp::StoreGlobal, gid, 2u);
           emit(BcOp::Pop);
-        } else if (!fc->isGlobal && !fc->scopes.empty() && !fc->scopes[0].count(vi.name)) {
+        } else if (!fc->scopes.empty() && !fc->scopes[0].count(vi.name)) {
           bool cap = shouldBox(vi.name);
           u32 slot = fc->proto->nlocals++;
           fc->localCaptured.push_back(cap);
@@ -41793,11 +41858,9 @@ struct Compiler {
       return;
     switch (s->kind) {
     case AstKind::Block:
-      if (!fc->isGlobal)
-        fc->scopes.emplace_back();
+      pushScope(s);
       compileBlockBody(s, false);
-      if (!fc->isGlobal)
-        fc->scopes.pop_back();
+      fc->scopes.pop_back();
       return;
     case AstKind::VarDecl:
       compileVarDecl(s);
@@ -42039,13 +42102,21 @@ struct Compiler {
       fc->proto->hasLoops = true;
       auto lbls = std::move(fc->pendingLabels);
       fc->pendingLabels.clear();
-      if (!fc->isGlobal)
-        fc->scopes.emplace_back();
+      pushScope(s);
+      // ES6 §13.7.4.8 per-iteration lexical environment for captured `for (let/const ...)` bindings
       std::vector<u32> perIterCells;
+      auto copyIterCells = [&]() {
+        for (u32 csl : perIterCells) {
+          emit(BcOp::LoadCell, csl);
+          emit(BcOp::AllocUpval, csl);
+          emit(BcOp::StoreCell, csl);
+          emit(BcOp::Pop);
+        }
+      };
       if (s->a) {
         if (s->a->kind == AstKind::VarDecl) {
           compileVarDecl(s->a);
-          if (!fc->isGlobal && (s->a->op == T_LET || s->a->op == T_CONST) && !fc->scopes.empty()) {
+          if (s->a->op == T_LET || s->a->op == T_CONST) {
             auto addCell = [&](const std::string& nm) {
               auto it = fc->scopes.back().find(nm);
               if (it != fc->scopes.back().end() && fc->localCaptured[it->second])
@@ -42062,6 +42133,13 @@ struct Compiler {
           emit(BcOp::Pop);
         }
       }
+      // Closures of the initializer keep its environment, the first iteration gets a copy
+      if (!perIterCells.empty()) {
+        std::unordered_set<std::string> initRefs;
+        collectRefs(s->a, initRefs, false);
+        if (!initRefs.empty() || hasDirectEval(s->a))
+          copyIterCells();
+      }
       u32 hdr = curPc(), jf = ~0u;
       if (s->b) {
         compileExpr(s->b);
@@ -42071,13 +42149,7 @@ struct Compiler {
       fc->loops.push_back(LoopCtx{false, false, fc->tryDepth, fc->activeFinallies.size(), std::move(lbls), {}, {}});
       compileStmt(s->d);
       u32 stepPc = curPc();
-      // ES6 §13.7.4.8 per-iteration lexical environment for captured `for (let/const ...)` bindings
-      for (u32 csl : perIterCells) {
-        emit(BcOp::LoadCell, csl);
-        emit(BcOp::AllocUpval, csl);
-        emit(BcOp::StoreCell, csl);
-        emit(BcOp::Pop);
-      }
+      copyIterCells();
       if (s->c) {
         compileExpr(s->c);
         emit(BcOp::Pop);
@@ -42093,7 +42165,7 @@ struct Compiler {
       fc->loops.pop_back();
 
       // Detect counted for-loop for hoisted-bounds unboxed TypedArray JIT!
-      if (!fc->isGlobal && s->b && s->c && jf != ~0u && s->b->kind == AstKind::Binary &&
+      if (s->b && s->c && jf != ~0u && s->b->kind == AstKind::Binary &&
           (s->b->op == '<' || s->b->op == T_LE) && s->b->a->kind == AstKind::Ident) {
         VarRef iv = resolveVar(s->b->a->str);
         if (iv.kind == VarKind::Local) {
@@ -42156,8 +42228,7 @@ struct Compiler {
                                                    s->b->op == T_LE, stepConst, bndConst, false, UINT32_MAX, UINT32_MAX, bndUv});
         }
       }
-      if (!fc->isGlobal)
-        fc->scopes.pop_back();
+      fc->scopes.pop_back();
       return;
     }
     case AstKind::ForOf:
@@ -42173,8 +42244,7 @@ struct Compiler {
         compileExpr(s->d);
         emitBindName(s->str, true, T_VAR);
       }
-      if (!fc->isGlobal)
-        fc->scopes.emplace_back();
+      pushScope(s);
       if (isForAwait) {
         bool isUsingFor = (s->op == T_USING || s->op == T_AWAIT_USING);
         bool isAsyncUsingFor = (s->op == T_AWAIT_USING);
@@ -42185,7 +42255,7 @@ struct Compiler {
         emit(BcOp::Pop);
         VarRef vref{};
         if (!s->c) {
-          if (s->op != 0 && s->op != T_VAR && !fc->isGlobal) {
+          if (s->op != 0 && s->op != T_VAR) {
             bool cap = shouldBox(s->str);
             bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
             u32 vs = allocLocal(s->str, cap, isConst, true, true);
@@ -42233,7 +42303,7 @@ struct Compiler {
           emit(BcOp::GetProp, addPropIC(rt.propValue));
         }
         if (s->c) {
-          if (!fc->isGlobal && s->op != 0 && s->op != T_VAR && !fc->scopes.empty())
+          if (s->op != 0 && s->op != T_VAR)
             forEachPatName(s->c, [&](const std::string& nm) {
               auto it = fc->scopes.back().find(nm);
               if (it != fc->scopes.back().end() && fc->localCaptured[it->second])
@@ -42241,7 +42311,7 @@ struct Compiler {
             });
           compilePatBind(s->c, s->op != 0, s->op);
         } else {
-          if (!fc->isGlobal && s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
+          if (s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
             emit(BcOp::AllocUpval, vref.idx);
           if (s->op != 0)
             emitStoreVar(vref);
@@ -42276,8 +42346,7 @@ struct Compiler {
           patch(p, contPc);
         fc->loops.pop_back();
         fc->activeFinallies.pop_back();
-        if (!fc->isGlobal)
-          fc->scopes.pop_back();
+        fc->scopes.pop_back();
         return;
       }
       u32 iterS = allocLocal(), lenS = allocLocal(), idxS = allocLocal();
@@ -42292,7 +42361,7 @@ struct Compiler {
       emit(BcOp::Pop);
       VarRef vref{};
       if (!s->c) {
-        if (s->op != 0 && s->op != T_VAR && !fc->isGlobal) {
+        if (s->op != 0 && s->op != T_VAR) {
           bool cap = shouldBox(s->str);
           bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
           u32 vs = allocLocal(s->str, cap, isConst, true, true);
@@ -42382,7 +42451,7 @@ struct Compiler {
         emit(BcOp::CallMethod, addCallIC(), 1);
       }
       if (s->c) {
-        if (!fc->isGlobal && s->op != 0 && s->op != T_VAR && !fc->scopes.empty())
+        if (s->op != 0 && s->op != T_VAR)
           forEachPatName(s->c, [&](const std::string& nm) {
             auto it = fc->scopes.back().find(nm);
             if (it != fc->scopes.back().end() && fc->localCaptured[it->second])
@@ -42390,7 +42459,7 @@ struct Compiler {
           });
         compilePatBind(s->c, s->op != 0, s->op);
       } else {
-        if (!fc->isGlobal && s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
+        if (s->op != 0 && s->op != T_VAR && vref.kind == VarKind::Cell)
           emit(BcOp::AllocUpval, vref.idx);
         if (s->op != 0)
           emitStoreVar(vref);
@@ -42438,11 +42507,10 @@ struct Compiler {
       fc->loops.pop_back();
       if (isOf)
         fc->activeFinallies.pop_back();
-      if (isOf && !fc->isGlobal && !isUsingFor && !s->c && vref.kind == VarKind::Local && noBreakCont)
+      if (isOf && !isUsingFor && !s->c && vref.kind == VarKind::Local && noBreakCont)
         fc->proto->loops.push_back(ForLoopHint{hdr, forOfBodyPc, forOfStepPc, endPc, idxS, lenS, UINT32_MAX,
                                                false, 1, 0.0, true, iterS, vref.idx});
-      if (!fc->isGlobal)
-        fc->scopes.pop_back();
+      fc->scopes.pop_back();
       return;
     }
     case AstKind::Switch: {
@@ -42491,8 +42559,6 @@ struct Compiler {
         }
       }
       auto hoistSwitchDecls = [&]() -> bool {
-        if (fc->isGlobal || fc->scopes.empty())
-          return false;
         Ast synthBlk;
         synthBlk.kind = AstKind::Block;
         bool hasAny = false;
@@ -42537,14 +42603,7 @@ struct Compiler {
               else if (!vi.name.empty())
                 preDeclLex(vi.name, isConst);
           } else if (st->kind == AstKind::Func && !st->str.empty()) {
-            if ((fc->proto->isStrict && fc->scopes.size() > 1)
-                    ? !fc->scopes.back().count(st->str)
-                    : (findLocalIn(fc, st->str) < 0)) {
-              bool cap = shouldBox(st->str);
-              u32 slot = allocLocal(st->str, cap);
-              if (cap)
-                emit(BcOp::AllocUpval, slot);
-            }
+            declareFn(st->str);
           }
         }
         for (const Ast* st : synthBlk.list) {
@@ -42559,26 +42618,23 @@ struct Compiler {
       i64 span = (allConstI32 && nCases >= 4) ? ((i64)maxV - (i64)minV + 1) : -1;
       if (allConstI32 && nCases >= 4 && span > 0 && span <= 2048 && span <= (i64)nCases * 4 + 16) {
         bool hasSwDecls = false;
-        if (!fc->isGlobal) {
-          for (const Ast* cs : s->list)
-            for (const Ast* st : cs->list)
-              if (st && ((st->kind == AstKind::VarDecl && st->op != T_VAR) ||
-                         (st->kind == AstKind::Class && !st->str.empty()) ||
-                         (st->kind == AstKind::Func && !st->str.empty())))
-                hasSwDecls = true;
-        }
+        for (const Ast* cs : s->list)
+          for (const Ast* st : cs->list)
+            if (st && ((st->kind == AstKind::VarDecl && st->op != T_VAR) ||
+                       (st->kind == AstKind::Class && !st->str.empty()) ||
+                       (st->kind == AstKind::Func && !st->str.empty())))
+              hasSwDecls = true;
         if (hasSwDecls) {
           u32 disc = allocLocal();
           compileExpr(s->a);
           emit(BcOp::StoreLocal, disc);
           emit(BcOp::Pop);
-          fc->scopes.emplace_back();
+          pushScope(s);
           hoistSwitchDecls();
           emit(BcOp::LoadLocal, disc);
         } else {
           compileExpr(s->a);
-          if (!fc->isGlobal)
-            fc->scopes.emplace_back();
+          pushScope(s);
         }
         u32 swIdx = (u32)fc->proto->switches.size();
         fc->proto->switches.emplace_back();
@@ -42600,6 +42656,8 @@ struct Compiler {
           for (const Ast* st : s->list[i]->list)
             if (!(hasSwDecls && st && st->kind == AstKind::Func && !st->str.empty()))
               compileStmt(st);
+            else
+              emitBlockFnVar(st);
         }
         u32 endPc = curPc();
         SwitchTable& sw = fc->proto->switches[swIdx];
@@ -42617,19 +42675,15 @@ struct Compiler {
         for (u32 p : fc->loops.back().breaks)
           patch(p, endPc);
         fc->loops.pop_back();
-        if (!fc->isGlobal)
-          fc->scopes.pop_back();
+        fc->scopes.pop_back();
         return;
       }
       u32 disc = allocLocal();
       compileExpr(s->a);
       emit(BcOp::StoreLocal, disc);
       emit(BcOp::Pop);
-      bool hoistedSwFns = false;
-      if (!fc->isGlobal) {
-        fc->scopes.emplace_back();
-        hoistedSwFns = hoistSwitchDecls();
-      }
+      pushScope(s);
+      bool hoistedSwFns = hoistSwitchDecls();
       std::vector<u32> caseJmps(s->list.size(), ~0u);
       defIdx = -1;
       for (size_t i = 0; i < s->list.size(); i++) {
@@ -42657,6 +42711,8 @@ struct Compiler {
         for (const Ast* st : s->list[i]->list)
           if (!(hoistedSwFns && st && st->kind == AstKind::Func && !st->str.empty()))
             compileStmt(st);
+          else
+            emitBlockFnVar(st);
       }
       u32 endPc = curPc();
       if (defIdx < 0)
@@ -42664,8 +42720,7 @@ struct Compiler {
       for (u32 p : fc->loops.back().breaks)
         patch(p, endPc);
       fc->loops.pop_back();
-      if (!fc->isGlobal)
-        fc->scopes.pop_back();
+      fc->scopes.pop_back();
       return;
     }
     case AstKind::Break: {
@@ -42719,8 +42774,7 @@ struct Compiler {
         u32 ptCatch = hasFin ? emit(BcOp::PushTry, 0, 1u) : ~0u;
         if (hasFin)
           fc->tryDepth++;
-        if (!fc->isGlobal)
-          fc->scopes.emplace_back();
+        pushScope(s);
         std::unordered_set<std::string> catchNames;
         if (s->d) {
           forEachPatName(s->d, [&](const std::string& nm) {
@@ -42735,21 +42789,13 @@ struct Compiler {
           if (fc->proto->isStrict && isStrictBadIdent(s->str))
             rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
           catchNames.insert(s->str);
-          if (fc->isGlobal) {
-            u32 gid = rt.internGlobal(s->str);
-            rt.markGlobalConstMut(gid);
-            emit(BcOp::GetThrown);
-            emit(BcOp::StoreGlobal, gid);
-            emit(BcOp::Pop);
-          } else {
-            bool cap = shouldBox(s->str);
-            u32 cs = allocLocal(s->str, cap);
-            if (cap)
-              emit(BcOp::AllocUpval, cs);
-            emit(BcOp::GetThrown);
-            emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, cs);
-            emit(BcOp::Pop);
-          }
+          bool cap = shouldBox(s->str);
+          u32 cs = allocLocal(s->str, cap);
+          if (cap)
+            emit(BcOp::AllocUpval, cs);
+          emit(BcOp::GetThrown);
+          emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, cs);
+          emit(BcOp::Pop);
         }
         if (!catchNames.empty() && s->b && s->b->kind == AstKind::Block) {
           validateBlockEarlyErrors(s->b, &catchNames);
@@ -42762,8 +42808,7 @@ struct Compiler {
           }
         }
         compileStmt(s->b);
-        if (!fc->isGlobal)
-          fc->scopes.pop_back();
+        fc->scopes.pop_back();
         if (hasFin) {
           fc->tryDepth--;
           emit(BcOp::PopTry);
@@ -43959,7 +44004,7 @@ struct Compiler {
           for (const auto& kv : cs.privPids)
             site.privPids[kv.first] = kv.second;
         std::unordered_set<std::string> seenNames;
-        if (!fc->isGlobal) {
+        if (!atGlobalScope()) {
           for (int si = (int)fc->scopes.size() - 1; si >= 0; si--) {
             for (const auto& kv : fc->scopes[(size_t)si])
               if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second &&
@@ -70065,6 +70110,96 @@ async function run_round7_async() {
 }
 )JS";
 
+// Block, loop and class scopes of a script's top level: a binding per evaluation, none of them a global
+static const char* const kTopScopeScripts[] = {
+    R"JS(
+var bad = [], A, w, s;
+function T(name, got, want) { if (String(got) !== want) bad.push(name + "=" + got + " want " + want); }
+function call(a) { return a.map(f => f()).join(); }
+A = []; for (let i = 0; i < 3; i++) A.push(() => i); T("for-let", call(A), "0,1,2");
+A = []; for (const n of ["a", "b", "c"]) A.push(() => n); T("for-of", call(A), "a,b,c");
+A = []; for (const n of new Set([1, 2, 3])) A.push(() => n); T("for-of-iter", call(A), "1,2,3");
+A = []; for (const k in { x: 1, y: 2 }) A.push(() => k); T("for-in", call(A), "x,y");
+A = []; for (var j = 0; j < 3; j++) { const c = j; A.push(() => c); } T("block", call(A), "0,1,2");
+A = []; w = 0; while (w < 3) { let c = w++; A.push(() => c); } T("while", call(A), "0,1,2");
+A = []; w = 0; do { let c = w++; A.push(() => c++); } while (w < 3); T("do", call(A) + "/" + call(A), "0,1,2/1,2,3");
+A = []; for (let i = 0; i < 3; i++) A.push(() => i++); T("closure-write", call(A) + "/" + call(A), "0,1,2/1,2,3");
+A = []; for (let i = 0; i < 6; i++) { A.push(() => i); i++; } T("body-write", call(A), "1,3,5");
+A = []; for (let i = 0, g = () => i; i < 4; i += 2) { i++; A.push(g); } T("init-closure", call(A), "0,0");
+A = []; for (let i = 0; A.push(() => i), i < 2; A.push(() => i), i++); T("head-closures", call(A), "0,1,1,2,2");
+A = []; for (let [a, { b, ...r }] of [[1, { b: 2, c: 3 }], [4, { b: 5, d: 6 }]]) A.push(() => a + b + JSON.stringify(r));
+T("destructuring-of", call(A), '3{"c":3},9{"d":6}');
+A = []; for (let [a, b] = [0, 5]; a < 2; a++, b--) A.push(() => a + ":" + b); T("destructuring-for", call(A), "0:5,1:4");
+A = []; for (let i = 0; i < 3; i++) for (let k = 0; k < 2; k++) { const m = i * k; A.push(() => "" + i + k + m); }
+T("nested", call(A), "000,010,100,111,200,212");
+A = []; outer: for (let i = 0; i < 4; i++) { let t = i * 10; for (let k = 0; k < 4; k++) { if (k == 1) continue; if (k == 3) continue outer; if (i == 3) break outer; A.push(() => t + k); } }
+T("labels", call(A), "0,2,10,12,20,22");
+A = []; for (var j = 0; j < 3; j++) { switch (j) { case 0: case 1: let q = j * 3; A.push(() => q); break; default: const u = "d" + j; A.push(() => u); } } T("switch", call(A), "0,3,d2");
+A = []; for (var j = 0; j < 6; j++) { switch (j) { case 0: case 1: A.push(() => "n" + j); break; case 2: function sf() { return "sf" + q; } case 3: case 4: let q = "x" + j; A.push(sf); break; default: } }
+T("switch-table", call(A), "n6,n6,sfx2,sfx3,sfx4");
+A = []; for (var j = 0; j < 3; j++) { class C { v() { return c; } static w = j; } const c = j; A.push(() => new C().v() + "" + C.w); } T("class", call(A), "00,11,22");
+A = []; for (let i = 0; i < 3; i++) A.push(class { v = i; [("k" + i)] = i; }); T("class-fields", A.map(C => JSON.stringify(new C())), '{"v":0,"k0":0},{"v":1,"k1":1},{"v":2,"k2":2}');
+A = []; w = 0; while (w < 3) A.push(class { [("k" + w++)] = 1; }); T("class-computed-key", A.map(C => Object.keys(new C())), "k0,k1,k2");
+A = []; for (var j = 0; j < 3; j++) { const c = j; function bf() { return c; } A.push(bf); } T("function", call(A) + "/" + bf(), "0,1,2/2");
+A = []; for (let i = 0; i < 3; i++) { try { throw i; } catch (e) { A.push(() => e); } finally { let q = i + 10; A.push(() => q); } } T("catch", call(A), "0,10,1,11,2,12");
+A = []; for (let i = 0; i < 3; i++) { try { let z = i; if (i == 1) continue; A.push(() => z); } finally { const q = "f" + i; A.push(() => q); } } T("finally", call(A), "0,f0,f1,2,f2");
+var o = 1; { let o = 2; { const o = 3; T("shadow", o, "3"); } o++; T("shadow", o, "3"); } T("shadow", o, "1");
+try { throw 7; } catch (o) { o++; } T("catch-param", o, "1");
+try { throw 7; } catch (o) { var o = 9; T("catch-var", o, "9"); } T("catch-var", o, "1");
+{ let blockOnly = 1; } for (let loopOnly = 0; loopOnly < 1; loopOnly++); T("no-leak", typeof blockOnly + typeof loopOnly, "undefinedundefined");
+if (true) { function annexB() { return 1; } annexB = null; } T("function-var", annexB(), "1");
+let lexF = 1; { function lexF() {} } T("function-lexical", lexF, "1");
+try { { tdz1; let tdz1 = 1; } } catch (e) { T("tdz", e.name, "ReferenceError"); }
+A = []; for (let i = 0; i < 3; i++) A.push(eval("() => i")); T("eval-closure", call(A), "0,1,2");
+A = []; (0, eval)("for (let i = 0; i < 3; i++) { const c = i; A.push(() => c + i); }"); T("eval-loop", call(A), "0,2,4");
+{ let e1 = 4; eval("var ev1 = e1 + 1; function ev2() { return e1; } { function ev3() { return 3; } }"); e1 = 5; } T("eval-var", [ev1, ev2(), ev3()], "5,5,3");
+A = []; for (let i = 0; i < 2; i++) with ({ p: i * 5 }) { let q = p; A.push(() => q + i); } T("with", call(A), "0,6");
+s = 0; for (let i = 0; i < 300000; i++) { const c = i & 3; s += c; } T("hot", s, "450000");
+A = []; s = 0; for (let i = 0; i < 60000; i++) { const c = i, f = () => c + i; s += f(); if (i % 20000 == 0) A.push(f); } T("hot-closure", s + "/" + call(A), "3599940000/0,40000,80000");
+A = []; s = 0; for (const v of Array.from({ length: 50000 }, (_, i) => i)) { let d = v * 2; if (v % 19999 == 0) A.push(() => v + ":" + d++); s += d; }
+T("hot-of", s + "/" + call(A) + "/" + call(A), "2499950000/0:0,19999:39998,39998:79996/0:1,19999:39999,39998:79997");
+A = []; w = s = 0; while (w < 40000) { let u = w++; function hf() { return u; } if (u % 15838 == 0) A.push(hf); s += hf(); } T("hot-while", s + "/" + call(A), "799980000/0,15838,31676");
+let topLet = 1; const topConst = 2; class TopClass { x = 1; } function topRead() { return topLet + topConst; }
+)JS",
+    // A later script sees the lexical declarations outside of blocks, and its classes keep their own fields
+    R"JS("use strict";
+class TopClass2 { y = 2; }
+topLet++;
+T("later-script", [topLet, topConst, topRead(), Object.keys(new TopClass()), Object.keys(new TopClass2())], "2,2,4,x,y");
+A = []; for (let i = 0; i < 3; i++) { function strictF() { return i; } A.push(strictF); } T("strict", call(A) + typeof strictF, "0,1,2undefined");
+)JS",
+};
+
+// Runs a script of a regression test, an uncaught exception is reported as a failure
+[[gnu::noinline, gnu::cold]] static bool evalRegression(JSRuntime& rt, const char* src, bool returnLastExpr) {
+  ErrFrame ef;
+  rt.pushErrFrame(ef);
+  bool ok = setjmp(ef.env) == 0;
+  if (ok)
+    rt.evalSource(src, returnLastExpr);
+  rt.errTop = ef.prev;
+  if (!ok)
+    fprintf(stderr, "FAIL uncaught %s\n", rt.toString(rt.thrownVal).c_str());
+  return ok;
+}
+
+[[gnu::noinline, gnu::cold]] static bool runTopScopeRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    for (const char* src : kTopScopeScripts)
+      ok &= evalRegression(rt, src, (mode & 2) != 0);
+    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+    if (!bad.empty()) {
+      fprintf(stderr, "FAIL top-level scope regressions (mode=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runMicrotaskTimeoutRegressions(bool verifyIr) {
   volatile bool ok = true;
   {
@@ -71580,8 +71715,11 @@ async function run_round7_async() {
     // 10. M-4 Microtask deadline & uncatchable timeout guard
     if (!runMicrotaskTimeoutRegressions(verifyIr))
       ok = false;
+    // 11. Scopes at the top level of a script
+    if (!runTopScopeRegressions(verifyIr))
+      ok = false;
     if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask): OK\n");
+      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes): OK\n");
   }
   if (hasOpenSSL) {
     if (runTier1SelfTests(dumpIr, verifyIr) != 0)
