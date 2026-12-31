@@ -57894,7 +57894,8 @@ struct JitLower {
         }
       }
       for (u32 i = 0; i < jf->nlocals; i++) {
-        bool isEntryArr = (i < jf->nparams && i < 32 && (entryNumArrMask & (1u << i)) != 0);
+        // The types of other locals rely on the guards of these, however seldom they are read
+        bool isEntryArr = (i < jf->nparams && i < 32 && (entryNumArrMask & (1u << i)) != 0) || (i < 64 && (pureIntArrLocMask & (1ULL << i)) != 0);
         if ((taLoc[i] & 0x80) || captured[i] || numLoc[i] || intLoc[i] != IL_NONE || (hotUses[i] == 0 && !isEntryArr))
           continue;
         bool isInv = (i < jf->nparams) ? (storeCnt[i] == 0) : (storeCnt[i] == 1 && !inAnyBackLoop(defPc[i]));
@@ -77301,6 +77302,10 @@ for (const b of ["return 1 + a[2]", "return a.length + a[2]", "return a[2] + a[1
   "let x = 0; for (let i = 0; i < 3; i++) x = a[i]; return x"]) same(b, [num], MORE);
 // code that was never reached before the loop ahead of it was replaced on the stack
 for (const e of ["é", "7", { valueOf: () => "v" }, null, true, 2]) for (const b of ["1 + a[2]", "k + a[2]", "a[2] + 1", "a[2] < 'zz'", "a[1] + a[2]", "1 - a[2]"]) T("after a loop " + b, String(new Function("a", "let k = 0; while (k < 30000) k++; return " + b)([e, e, e])), String(new Function("a", "let k = 30000; return " + b)([e, e, e])));
+)JS", R"JS(
+// the same for an array that is only read outside loops, and for more arrays than get their guards in advance
+for (const b of ["for (let i = 0; i < 3; i++) b[i] = 'q'; x = a[1]; return x", "for (let i = 0; i < 3; i++) b[i] = !i; x = a[1]; return x + 1", "for (let i = 0; i < 3; i++) b[i] = {}; x = a[1]; return x | 0"]) same("let x = 0; " + b, [num], MORE);
+same("const [c, d, e, f, g, h, k] = b; let x = 0, y = 0; for (let i = 0; i < 3; i++) { y += c[i] + d[i] + e[i] + f[i] + g[i] + h[i]; x = k[i]; } return x + ' ' + y;", [() => [0, Array(7).fill([1, 2, 3])]], VALS.map(v => () => [0, [v, v, v, v, v, v, v]]).concat(VALS.map(v => () => [0, Array(6).fill([1, 2, 3]).concat([v])])));
 )JS"};
 static const char* const kDetachScript = R"JS(
 var bad = [];
@@ -79357,7 +79362,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!threadsOk)
       ok = false;
     // 23. Unset locals and elements that are not numbers
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2]}, verifyIr))
+    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3]}, verifyIr))
       ok = false;
     // 24. Nested closures inside with()
     if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
