@@ -417,17 +417,18 @@ Expr* CParser::select(Expr* c, Expr* a, Expr* b, const Loc& l) {
       Var* tmp = newVar(strtab.internf("__cond_%u", statics++), t, l);
       tmp->mem = true;
       ss.push(let(tmp, nullptr, l));
-      Vec<Expr*> arms;
-      arms.push(a);
-      arms.push(b);
-      TempArgs* sel = A.make<TempArgs>();
-      sel->args = A.slice(arms);
-      sel->c = c;
-      tempArgs.set(tmp->name, sel);
+      // Use the same value category when eliding this temporary into an outer initializer.
       Vec<Stmt*> ts, es;
       Vec<Expr*> ta, ea;
       ta.push(a->k == EK::Cast && a->a && a->a->ty->plain() == t ? a->a : a);
       ea.push(b->k == EK::Cast && b->a && b->a->ty->plain() == t ? b->a : b);
+      Vec<Expr*> arms;
+      arms.push(ta[0]);
+      arms.push(ea[0]);
+      TempArgs* sel = A.make<TempArgs>();
+      sel->args = A.slice(arms);
+      sel->c = c;
+      tempArgs.set(tmp->name, sel);
       cxxConstruct(cs, addrOf(nameOf(tmp, l), types.ptr(t)), ta, l, ts);
       cxxConstruct(cs, addrOf(nameOf(tmp, l), types.ptr(t)), ea, l, es);
       Stmt* tb = mkS(SK::Block, l);

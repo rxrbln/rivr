@@ -28,12 +28,29 @@ struct Size {
   int a[of()];
 };
 
+// The implicit destructor of Tree uses Owner<Node> before Node is complete.
+struct Node;
+static int destroyed;
+template <class T>
+struct Owner {
+  ~Owner() { destroyed += sizeof(T); }
+};
+struct Tree {
+  Owner<Node> root;
+};
+struct Node {
+  int data[3];
+};
+
 int main() {
   {
     Whole<int> w;
     I(w.k);
   }
   I(sizeof(Size<long long>) == 8 * sizeof(int));
+  {
+    Tree t;
+  }
   NL;
-  return 0;
+  return destroyed != sizeof(Node);
 }

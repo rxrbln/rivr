@@ -2038,7 +2038,7 @@ struct CParser : ConstHooks {
   void cxxFnSpecs(const Vec<Param_>& ps, Declor& d, Type*& t);
   void cxxLambdaDeclor(Declor& d, Spec& sp);
   Type* suffix(Type* t, Vec<Param_>* params, bool cnst, bool param = false, bool retRef = false, Declor* decl = nullptr,
-               bool retRvalRef = false);
+               bool retRvalRef = false, bool autoArray = false);
   // T name[n]: the outermost length of a parameter may be anything
   void paramDeclarator(Type* t, bool cnst, Declor& d, bool initRef = false, bool initRvalRef = false);
 
@@ -3496,6 +3496,13 @@ struct CParser : ConstHooks {
         t = volatOf(t);
       return full(t, p->id.cnst);
     }
+    if (p->kind == Type::Array) {
+      if (t->kind != Type::Array)
+        cError(l, "cannot deduce 'auto' array from non-array %s", tn(t));
+      if (!p->len || p->len != t->len)
+        cError(l, "array bounds differ in 'auto' deduction");
+      return types.array(cxxAutoType(p->elem, t->elem, l), t->len);
+    }
     if (p->kind == Type::Fn && t->kind == Type::Fn)
       return t;
     if (p->kind == Type::Ptr && t->kind == Type::Fn && p->elem->plain()->kind == Type::Void && !p->elem->elem)
@@ -3993,7 +4000,7 @@ struct CParser : ConstHooks {
     bool body = cf->bodyTok || cf->initListTok;
     if (cf->isDefaulted && cf->bodyClass())
       cxxEmitDefaultedFn(cf->bodyClass(), cf);
-    else if (body && cf->isTmplInst)
+    else if (body && (cf->isTmplInst || (!cf->autoRet && cf->bodyClass() && cxxOfTmpl(cf->bodyClass()->scope))))
       cxxDefineAtEnd(cf);
     else if (body && !cf->autoRet && (cxxInstOpen() || !cxxClassesDone(cf)))
       // [temp.point]/8: the body may need classes that are not complete yet
@@ -4450,7 +4457,7 @@ struct CParser : ConstHooks {
   void cxxInitOnce(Var* v, u32 from, const Loc& l);
   void cxxInitLate(const Var* v, u32 from);
   void cxxLateInits();
-  void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
+  void cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out, bool parens = false);
   void cxxElement(Expr* p, Type* t, bool base, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out);
   Var* cxxUndo(Expr* dst, const Loc& l, Vec<Stmt*>& out);
   Stmt* countDown(Var* n, const Vec<Stmt*>& body, const Loc& l);

@@ -1952,7 +1952,7 @@ Var* CParser::cxxLocalObj(Expr* e) const {
     return e->var;
   if (e->k == EK::Deref && e->a->k == EK::Name && e->a->var && e->a->var->param && curCxxFn)
     for (const CxxParam& cp : curCxxFn->params)
-      if (cp.name == e->a->var->name && !cp.isRef)
+      if (cp.name == e->a->var->name && !cp.isRef && cp.ty->plain() == e->ty->plain())
         return e->a->var;
   return nullptr;
 }
@@ -3202,9 +3202,9 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
       return;
     }
   }
-  if (fromBraced && !d->hasUserCtor && !d->hasVptr) {
+  if ((fromBraced || cxxStd >= 2020) && !d->hasUserCtor && !d->hasVptr) {
     u32 used = 0;
-    cxxAggregate(d, deref(objPtr, l), args, used, l, out);
+    cxxAggregate(d, deref(objPtr, l), args, used, l, out, !fromBraced);
     if (used < args.n)
       cError(l, "too many initializers");
     return;
@@ -3213,7 +3213,11 @@ void CParser::cxxConstruct(CStruct* d, Expr* objPtr, Vec<Expr*>& args, const Loc
 }
 
 // the members and bases of the aggregate object o of class d from args, from i on [dcl.init.aggr]
-void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out) {
+void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, const Loc& l, Vec<Stmt*>& out, bool parens) {
+  if (parens)
+    for (const CStruct::BaseSub& b : d->cxxBases)
+      if (b.access || b.isVirtual)
+        cError(l, "not an aggregate");
   Vec<const Member_*> elems;
   for (const Member_& mb : d->members)
     if (takesInit(mb) && (!d->isUnion || !elems.n))
@@ -3222,12 +3226,20 @@ void CParser::cxxAggregate(CStruct* d, Expr* o, const Vec<Expr*>& args, u32& i, 
   Stmt* undo = nullptr;
   for (const Member_* mb : elems) {
     Expr* p = place(*mb);
+    if (parens && (mb->access || mb->isVirtBase))
+      cError(l, "not an aggregate");
     if (i >= args.n && mb->defInitTok) {
       cxxEmitMemberDefInit(*mb, p, out, l);
     } else if (mb->isRef) {
       if (i >= args.n)
         cError(l, "reference member '%s' requires one initializer", S(mb->name));
       out.push(store(p, cxxBindRef(args[i++], mb->ty, mb->isConst, out, l, mb->isRvalRef)));
+    } else if (parens && i < args.n && mb->ty->plain()->kind == Type::Array && args[i]->k != EK::Str && !isBraces(args[i])) {
+      cError(l, "array member requires a braced initializer");
+    } else if (parens && i < args.n && mb->ty->plain()->kind == Type::Struct && !isBraces(args[i])) {
+      // [dcl.init]: each expression initializes one element, without brace elision.
+      CStruct* c = (CStruct*)mb->ty->plain()->sd;
+      cxxCopyConstruct(c, addrOf(p, types.ptr(c->ty)), args[i++], l, out);
     } else {
       cxxElement(p, mb->ty->unqual(), mb->isBase, args, i, l, out);
     }
