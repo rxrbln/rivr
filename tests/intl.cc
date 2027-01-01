@@ -2,7 +2,7 @@
 // Copyright (C) 2027 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-#include "intl/calendar.h"
+#include "intl/collation.h"
 #include "intl/date.h"
 #include "intl/duration.h"
 #include "intl/names.h"
@@ -374,6 +374,123 @@ static void phrase_tests() {
     });
 }
 
+static Locale locale_of(std::string_view name) { return best_available(name); }
+static std::string sorted(std::string_view name, std::vector<std::string_view> texts, const CollationOptions& o = {}, std::string_view type = {}) {
+    const uint8_t order = find_order(locale_of(name), type);
+    CHECK(order != kNoOrder);
+    const Collator c(order, o);
+    std::stable_sort(texts.begin(), texts.end(), [&](std::string_view a, std::string_view b) { return c.compare(a, b) < 0; });
+    std::string out;
+    for (size_t i = 0; i < texts.size(); i++) out.append(i == 0 ? "" : c.compare(texts[i - 1], texts[i]) ? " " : "=").append(texts[i]);
+    return out;
+}
+
+static void collation_tests() {
+    same("sorting, en", sorted("en", {"z", "Z", "a", "\u00e4", "A", "o", "\u00e9", "e", "b", "\u00df", "ss", "10", "2", "-", "_", " "}), "  _ - 10 2 a A \u00e4 b e \u00e9 o ss \u00df z Z");
+    same("sorting, sv", sorted("sv", {"\u00f6", "\u00e4", "\u00e5", "z", "a", "o"}), "a o z \u00e5 \u00e4 \u00f6");
+    same("sorting, da", sorted("da", {"aa", "z", "a", "b", "\u00e5", "\u00e6"}), "a b z \u00e6 \u00e5 aa");
+    same("sorting, cs", sorted("cs", {"ch", "i", "h", "c", "\u010d", "cz"}), "c cz \u010d h ch i");
+    same("sorting, tr", sorted("tr", {"i", "\u0131", "h", "j"}), "h \u0131 i j");
+    same("sorting, es", sorted("es", {"o", "\u00f1", "nz", "ch", "cz"}), "ch cz nz \u00f1 o");
+    same("old sorting, es", sorted("es", {"o", "\u00f1", "nz", "ch", "cz"}, {}, "trad"), "cz ch nz \u00f1 o");
+    same("sorting, de", sorted("de", {"af", "\u00e4", "ad", "az"}), "\u00e4 ad af az");
+    same("sorting as in a phone book, de", sorted("de", {"af", "\u00e4", "ad", "az"}, {}, "phonebk"), "ad \u00e4 af az");
+    same("sorting, fr", sorted("fr", {"cot\u00e9", "c\u00f4te", "cote", "c\u00f4t\u00e9"}), "cote cot\u00e9 c\u00f4te c\u00f4t\u00e9");
+    same("sorting, fr-CA", sorted("fr-CA", {"cot\u00e9", "c\u00f4te", "cote", "c\u00f4t\u00e9"}), "cote c\u00f4te cot\u00e9 c\u00f4t\u00e9");
+    same("scripts, en", sorted("en", {"\u0436", "\u03b1", "a", "\uac00", "\u4e00", "\u3042"}), "a \u03b1 \u0436 \uac00 \u3042 \u4e00");
+    same("no characters, en", sorted("en", {"\uffff", "\u0378", "\ufffd", "z", "\ufffe", "\ue000", "\U0010fffd", "!"}), "\ufffe ! z \u0378 \ue000 \U0010fffd \ufffd \uffff");
+    same("no characters, ja", sorted("ja", {"\uffff", "\u0378", "\u4e00"}), "\u4e00 \u0378 \uffff");
+    same("scripts, ru", sorted("ru", {"\u0436", "\u03b1", "a"}), "\u0436 a \u03b1");
+    same("marks over others, vi", sorted("vi", {"\u1ead", "a\u0323\u0302", "a\u0302\u0323", "\u1ea5", "\u0103"}), "\u0103 \u1ea5 \u1ead=a\u0323\u0302=a\u0302\u0323");
+    same("prefix, ja", sorted("ja", {"\u304b\u30fc", "\u304b\u3042", "\u304b\u3044"}), "\u304b\u30fc \u304b\u3042 \u304b\u3044");
+#if LIB_INTL_IDEOGRAPHS
+    same("sorting, zh", sorted("zh", {"\u4e2d", "\u963f", "\u5317", "a"}), "\u963f \u5317 \u4e2d a");
+    same("sorting, zh-TW", sorted("zh-TW", {"\u4e2d", "\u963f", "\u5317"}), "\u4e2d \u5317 \u963f");
+    same("sorting, ko", sorted("ko", {"\uac01", "\u5bb6", "\uac00"}), "\uac00 \u5bb6 \uac01");
+#endif
+    CollationOptions o;
+    o.numeric = true;
+    same("numbers", sorted("en", {"a10", "a2", "a02", "a1b", "a100000000000000000001", "a100000000000000000000", "a\u0663"}, o), "a1b a2=a02 a\u0663 a10 a100000000000000000000 a100000000000000000001");
+    same("numbers at the end", sorted("en", {"12", "1", "012", "00", "0"}, o), "00=0 1 12=012");
+    o = {};
+    o.sensitivity = Sensitivity::Base;
+    same("base letters", sorted("en", {"b", "A", "\u00e4", "a"}, o), "A=\u00e4=a b");
+    o.sensitivity = Sensitivity::Accent;
+    same("accents", sorted("en", {"b", "\u00e4", "A", "a"}, o), "A=a \u00e4 b");
+    o.sensitivity = Sensitivity::Case;
+    same("cases", sorted("en", {"b", "A", "\u00e4", "a"}, o), "\u00e4=a A b");
+    o = {};
+    o.case_first = CaseFirst::Upper;
+    same("capitals first", sorted("en", {"b", "a", "B", "A"}, o), "A a B b");
+    o = {};
+    o.ignore_punctuation = true;
+    same("without punctuation", sorted("en", {"a-b", "ac", "a b", "ab"}, o), "a-b=a b=ab ac");
+    CHECK(Collator::ignores_punctuation(find_order(locale_of("th"), {})));
+    CHECK(find_order(kRoot, "phonebk") == kNoOrder && find_order(kRoot, "foo") == kNoOrder);
+    for (const data::Collation& c : data::kCollations) CHECK(collation_of(c.locale, c.type) == static_cast<size_t>(&c - data::kCollations));
+
+    // Each order, for texts of the fast way and, with a character that has no weight, for the same in the other one
+    uint32_t seed = 1;
+    const auto random = [&](uint32_t n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+    static const char* const kParts[] = {"a", "b", "c", "ch", "d", "dz", "e", "g", "h", "i", "j", "l", "n", "o", "s", "z", "A", "Z", "\u00e4", "\u00e9", "\u00f8", "\u0111", "\u0131", "\u00df", "\u00b7", "-", " ", "1", "20", "0"};
+    for (uint8_t order = 0; order < std::size(data::kOrders); order++) {
+        for (int round = 0; round < 6; round++) {
+            CollationOptions options;
+            options.numeric = round == 1;
+            options.ignore_punctuation = round == 2;
+            options.sensitivity = round == 3 ? Sensitivity::Accent : round == 4 ? Sensitivity::Case : round == 5 ? Sensitivity::Base : Sensitivity::Variant;
+            const Collator c(order, options);
+            std::string texts[40];
+            for (std::string& text : texts)
+                for (uint32_t n = 1 + random(4); n > 0; n--) text += kParts[random(std::size(kParts))];
+            bool right = true;
+            for (const std::string& a : texts)
+                for (const std::string& b : texts) {
+                    const int is = c.compare(a, b);
+                    right &= is == -c.compare(b, a) && is == c.compare(a + "\u200b", b + "\u200b") && is == c.compare("x\u200b" + a, "x\u200b" + b);
+                }
+            std::sort(std::begin(texts), std::end(texts), [&](const std::string& a, const std::string& b) { return c.compare(a, b) < 0; });
+            for (size_t i = 0; i < std::size(texts); i++)
+                for (size_t k = i + 1; k < std::size(texts); k++) right &= c.compare(texts[i], texts[k]) <= 0;
+            CHECK(right);
+        }
+    }
+    // What NFD takes apart is the same as its parts, and the table of Latin letters is that of the block
+    const Collator root;
+    const sorting::Tailored& order = sorting::tailored(0);
+    for (uint32_t c = 0; c < 0x110000; c++) {
+        if (c >= 0xD800 && c < 0xE000) continue;
+        char text[utf8::kMostBytes];
+        const std::string one(text, utf8::encode(c, text)), parts = utf8::normalized(one, utf8::Form::D);
+        if (parts != one) CHECK(root.compare(one, parts + "\u200b") == 0);
+        data::Order::Entry e;
+        const size_t place = sorting::latin_place(c);
+        if (parts != one || place >= std::size(data::kLatin) || (data::kLatinRest[place] & 7u) == sorting::kSlow || !collations.sheet(0).find(c, e)) continue;
+        const sorting::Found found = order.find(c);
+        if (e.contexts) CHECK(e.count == 1 && e.contexts->count <= found.count && (e.contexts->count == 0 || *collations.sheet(0).weights(*e.contexts) == found.first));
+        else CHECK(found.count == 1 && found.first == e.weight);
+    }
+
+    // Blocks with one bit changed, and cut: without entries, or with others, but nothing behind their ends
+    for (const size_t of : {size_t{0}, static_cast<size_t>(data::kOrders[find_order(locale_of("hu"), {})].block)}) {
+        const data::Block& block = data::kCollationsBlocks[of];
+        const size_t end = data::kCollationsBlocks[of + 1].at;
+        std::vector<uint64_t> words(std::begin(data::kCollationsPacked), std::begin(data::kCollationsPacked) + end / 8 + 1);
+        CHECK(!data::Order(words.data(), block, end).empty());
+        for (size_t at = block.at; at < end; at += of ? 1 : 997) {
+            words[at / 8] ^= uint64_t{1} << (at % 8 * 8 + at % 7);
+            const data::Order changed(words.data(), block, end);
+            const sorting::Tailored other(&changed, nullptr);
+            for (const char* text : {"dzs", "\u00e4\u0323", "\u0438\u0306", "\u4e00\U000323af"}) {
+                sorting::Full weights(other, text, false);
+                for (Weight w; weights.next(w);) {}
+            }
+            words[at / 8] ^= uint64_t{1} << (at % 8 * 8 + at % 7);
+            CHECK(data::Order(words.data(), block, at).empty());
+        }
+    }
+}
+
 int main() {
     CHECK(data::subtags.sheet(0).count() == data::kSubtagsBlocks[0].count);
     tags();
@@ -549,6 +666,7 @@ int main() {
         return false;
     });
     date_tests();
+    collation_tests();
     std::printf("intl: %d checks, %d failed\n", checked, failed);
     return failed != 0;
 }

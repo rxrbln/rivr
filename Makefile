@@ -344,7 +344,7 @@ test-intl:
 	python3 scripts/make-intl.py --check $(INTL_SOURCE)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Ilib tests/intl.cc -o $(BUILD)/test-intl
 	@$(BUILD)/test-intl
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -DLIB_INTL_CURRENCIES=0 -DLIB_INTL_UNITS=0 -DLIB_INTL_CALENDARS=0 -DLIB_INTL_LANGUAGES=0 -DLIB_INTL_REGIONS=0 -DLIB_INTL_ZONES=0 -Ilib tests/intl.cc -o $(BUILD)/test-intl
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -DLIB_INTL_CURRENCIES=0 -DLIB_INTL_UNITS=0 -DLIB_INTL_CALENDARS=0 -DLIB_INTL_LANGUAGES=0 -DLIB_INTL_REGIONS=0 -DLIB_INTL_ZONES=0 -DLIB_INTL_IDEOGRAPHS=0 -Ilib tests/intl.cc -o $(BUILD)/test-intl
 	@$(BUILD)/test-intl
 
 .PHONY: test-deflate
