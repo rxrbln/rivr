@@ -1358,6 +1358,7 @@ struct JSProto {
   }
   JitEntryFn jitEntry = nullptr;
   JitEntryFn jitTryInner = nullptr;
+  u8 jitTryOk = 2;  // canJitTryProto(), 2: not asked yet
   JitGenFn jitGen = nullptr;
   void* jitFast = nullptr;
   u32 jitFastKey = 0;  // 0=not fast-callable; else (nparams+1) | (jitCanAlloc ? 0x80000000u : 0u)
@@ -50448,7 +50449,9 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     gcTop = gfGen.prev;
     return gRoots[2];
   }
-  if (jitEnabled && (!proto->hasTry || canJitTryProto(proto))) {
+  if (jitEnabled && proto->hasTry && proto->jitTryOk > 1)
+    proto->jitTryOk = canJitTryProto(proto);
+  if (jitEnabled && (!proto->hasTry || proto->jitTryOk)) {
     if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
