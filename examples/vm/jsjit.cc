@@ -3789,6 +3789,7 @@ struct JSRuntime {
           img->patchCallSym(sym, fastPtr);
     }
   }
+  static void* reenterFixedFor(u32 nparams);
   void reconcileJitPatchSites(JitImage& img);
   [[gnu::noinline, gnu::cold]] void installAsyncJit() {
     std::vector<std::unique_ptr<VmAsyncResult>> ready;
@@ -3802,13 +3803,35 @@ struct JSRuntime {
         asyncEpochDrops++;
         continue;
       }
-      u64 lastDec = 0;
+      bool batchStale = false;
       for (const auto& ex : res->exports) {
         if (!ex.target)
           continue;
         JSProto* p = reinterpret_cast<JSProto*>(ex.target);
-        if (!ex.ptr || ex.protoEpoch != p->jitProtoEpoch)
+        if (!ex.ptr || ex.protoEpoch != p->jitProtoEpoch) {
+          batchStale = true;
+          break;
+        }
+      }
+      if (batchStale) {
+        u64 lastDec = 0;
+        for (const auto& ex : res->exports) {
+          if (!ex.target || ex.target == lastDec)
+            continue;
+          lastDec = ex.target;
+          JSProto* p = reinterpret_cast<JSProto*>(ex.target);
+          if (p->asyncQueued)
+            p->asyncQueued--;
+        }
+        asyncEpochDrops++;
+        continue;
+      }
+      u64 lastDec = 0;
+      for (size_t ei = 0; ei < res->exports.size(); ei++) {
+        const auto& ex = res->exports[ei];
+        if (!ex.target)
           continue;
+        JSProto* p = reinterpret_cast<JSProto*>(ex.target);
         if (ex.target != lastDec) {
           lastDec = ex.target;
           if (p->asyncQueued)
@@ -3828,7 +3851,15 @@ struct JSRuntime {
           p->jitNoShapeMut = (ex.kind & 8u) != 0;
           p->patchedOut = false;
           clearIcStale(p);
-          patchJitCallers(p, ex.ptr, nullptr);
+          bool hasFastEx = (ei + 1 < res->exports.size() && res->exports[ei + 1].target == ex.target &&
+                            (res->exports[ei + 1].kind & 3u) == 1u);
+          void* ffb = nullptr;
+          if (!hasFastEx) {
+            p->jitFast = nullptr;
+            p->jitFastFixed = false;
+            ffb = reenterFixedFor(p->nparams);
+          }
+          patchJitCallers(p, ex.ptr, ffb);
         } else if (ek == 1) {
           if (!forceInst && res->tier < p->jitTier)
             continue;
@@ -35572,6 +35603,9 @@ static void* const kJsCallReenterFixed[11] = {
     (void*)&js_call_reenter_0, (void*)&js_call_reenter_1, (void*)&js_call_reenter_2, (void*)&js_call_reenter_3,
     (void*)&js_call_reenter_4, (void*)&js_call_reenter_5, (void*)&js_call_reenter_6, (void*)&js_call_reenter_7,
     (void*)&js_call_reenter_8, (void*)&js_call_reenter_9, (void*)&js_call_reenter_10};
+void* JSRuntime::reenterFixedFor(u32 nparams) {
+  return nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[nparams] : nullptr;
+}
 void JSRuntime::reconcileJitPatchSites(JitImage& img) {
   auto refresh = [&](Sym s) {
     const char* nm = S(s);
@@ -35587,13 +35621,12 @@ void JSRuntime::reconcileJitPatchSites(JitImage& img) {
       return;
     JSProto* tp = protos[id].get();
     if (nm[4] == 'e') {
-      void* target = tp->jitEntry ? (void*)tp->jitEntry : (tp->patchedOut ? (void*)&js_call_reenter : nullptr);
-      if (target)
-        img.patchCallSym(s, target);
+      void* target = tp->jitEntry ? (void*)tp->jitEntry : (void*)&js_call_reenter;
+      img.patchCallSym(s, target);
     } else {
       void* target = (tp->jitFast && tp->jitFastFixed)
                          ? tp->jitFast
-                         : ((tp->patchedOut && tp->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[tp->nparams] : nullptr);
+                         : (tp->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[tp->nparams] : nullptr);
       if (target)
         img.patchCallSym(s, target);
     }
@@ -35629,11 +35662,9 @@ void JSRuntime::invalidateProtos(const std::vector<JSProto*>& roots) {
   scopedInvalProtos += wl.size();
   for (JSProto* p : wl) {
     ++p->jitProtoEpoch;
-    if (p->jitEntry || p->jitFast) {
-      void* ffb = (p->jitFastFixed && p->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[p->nparams] : nullptr;
-      patchJitCallers(p, (void*)&js_call_reenter, ffb);
-      p->patchedOut = true;
-    }
+    void* ffb = (p->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[p->nparams] : nullptr;
+    patchJitCallers(p, (void*)&js_call_reenter, ffb);
+    p->patchedOut = true;
     p->jitEntry = nullptr;
     p->jitFast = nullptr;
     p->jitFastFixed = false;
@@ -78905,11 +78936,15 @@ struct JitLower {
           p->jitFast = fp;
           p->jitFastFixed = true;
         }
+      } else {
+        p->jitFast = nullptr;
+        p->jitFastFixed = false;
       }
-      if (p->deoptCount || p->hoistBails || p->sawNonObjThis || p->patchedOut) {
-        p->patchedOut = false;
-        patchJitCallers(p, ptr, p->jitFastFixed ? p->jitFast : nullptr);
-      }
+      void* ffb = (p->jitFast && p->jitFastFixed)
+                      ? p->jitFast
+                      : (p->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[p->nparams] : nullptr);
+      p->patchedOut = false;
+      patchJitCallers(p, ptr, ffb);
     }
   }
   if (!osrName.empty()) {
