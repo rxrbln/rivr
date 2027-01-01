@@ -126,6 +126,7 @@ static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16;
 static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF = 64, STR_BUF_TAIL = 128,
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192;
 static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024, UV_STACK = 2048, CL_STACK_HO = 4096;
+static constexpr u32 CL_OWN_PROPS = 8192;  // name and length are in props like other properties, or deleted
 static constexpr u32 INLINE_SLOTS = 7;
 enum NativeKind : u8 {
   NK_NONE = 0,
@@ -9324,10 +9325,8 @@ struct JSRuntime {
           if (JSObject* fp = ensureFuncProto(cl))
             return fromPtr(TAG_OBJ, fp);
         }
-        if (pid == propName)
-          return fromPtr(TAG_STR, newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
-        if (pid == propLength)
-          return fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
+        if (isFuncBuiltin(cl, pid))
+          return funcBuiltin(cl, pid);
         pv = getProtoVal(pv);
         continue;
       }
@@ -9411,7 +9410,7 @@ struct JSRuntime {
       }
       if (isTag(pv, TAG_FUNC)) {
         JSClosure* cl = asPtr<JSClosure>(pv);
-        if (pid == propName || pid == propLength)
+        if (isFuncBuiltin(cl, pid))
           return true;
         if (pid == propPrototype && funcHasLazyProto(cl))
           return true;
@@ -9533,6 +9532,53 @@ struct JSRuntime {
   static inline bool funcHasLazyProto(const JSClosure* cl) {
     return cl && !cl->native && cl->proto && !cl->proto->isArrow && !cl->proto->isMethod &&
            (!cl->proto->isAsync || cl->proto->isGen);
+  }
+  // Whether `pid` is a property that the function has without an entry in props
+  bool isFuncBuiltin(const JSClosure* cl, u32 pid) const {
+    return (pid == propName || pid == propLength) && !(cl->flags & CL_OWN_PROPS);
+  }
+  JSVal funcBuiltin(JSClosure* cl, u32 pid) {
+    if (pid == propLength)
+      return fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
+    return fromPtr(TAG_STR, newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
+  }
+  JSObject* funcProps(JSClosure* cl) {
+    if (!cl->props) {
+      cl->props = newObject(0, funcProtoFor(cl));
+      wbClosure(cl);
+    }
+    return cl->props;
+  }
+  // Puts name or length into the props of a function that `objVal` of the caller keeps alive
+  void addFuncBuiltin(JSClosure* cl, u32 pid) {
+    JSVal v = funcBuiltin(cl, pid);
+    GcFrame gf{gcTop, &v, 1};
+    gcTop = &gf;
+    JSObject* o = funcProps(cl);
+    constexpr u32 kRestrict = OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO;
+    const u32 savedFlags = o->flags & kRestrict;
+    JSObject* savedProto = o->proto;
+    o->flags &= ~kRestrict;
+    o->proto = nullptr;
+    setObjProp(o, pid, v);
+    o->proto = savedProto;
+    setObjSlowFlags(o, savedFlags | OBJ_HAS_META);
+    ObjSlabPool::markSlow(o);
+    propMeta[o][pid] = PropMeta{false, false, true};
+    markPidRO(pid);
+    gcTop = gf.prev;
+  }
+  // All that a function has becomes an entry in props, so that it can be deleted or frozen
+  JSObject* ownFuncProps(JSClosure* cl) {
+    JSObject* o = funcProps(cl);
+    ensureFuncProto(cl);
+    if (!(cl->flags & CL_OWN_PROPS)) {
+      for (u32 pid : {propLength, propName})
+        if (!objHasOwnAny(o, pid))
+          addFuncBuiltin(cl, pid);
+      cl->flags |= CL_OWN_PROPS;
+    }
+    return o;
   }
   JSObject* ensureFuncProto(JSClosure* cl) {
     if (!funcHasLazyProto(cl))
@@ -9733,15 +9779,11 @@ struct JSRuntime {
           return fromPtr(TAG_OBJ, fp);
         }
       }
-      if (pid == propName) {
-        if (cl->proto)
-          return fromPtr(TAG_STR, newString(cl->proto->jsName()));
-        return fromPtr(TAG_STR, newString(cl->nativeName ? cl->nativeName : ""));
-      }
-      if (pid == propLength) {
-        if (cl->proto)
-          return fromNum((double)cl->proto->nparams);
-        return fromNum((double)cl->nativeLen);
+      if (pid == propName || pid == propLength) {
+        if (isFuncBuiltin(cl, pid))
+          return funcBuiltin(cl, pid);
+        if (isTag(cl->superCtor, TAG_FUNC))
+          return getProtoValProp(cl->superCtor, pid, objVal);
       }
       if (cl->props) {
         if (cl->props->flags & OBJ_EXOTIC_PROTO) {
@@ -10477,6 +10519,8 @@ struct JSRuntime {
       JSClosure* cl = asPtr<JSClosure>(objVal);
       if (pid == propPrototype && funcHasLazyProto(cl))
         return finish(false);
+      if (isFuncBuiltin(cl, pid))
+        ownFuncProps(cl);
       if (cl->props)
         return delProp(fromPtr(TAG_OBJ, cl->props), pid, strict);
       return JS_TRUE;
@@ -11755,7 +11799,7 @@ struct JSRuntime {
       if (isTag(b, TAG_FUNC)) {
         JSClosure* cl = asPtr<JSClosure>(b);
         u32 pid = propKeyId(a);
-        if (pid == propName || pid == propLength)
+        if (isFuncBuiltin(cl, pid))
           return JS_TRUE;
         if (pid == propPrototype && funcHasLazyProto(cl))
           return JS_TRUE;
@@ -15633,7 +15677,7 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto pushKey = [&](JSVal kv) {
     rt->arrAppend(asPtr<JSArray>(roots[1]), kv);
   };
-  auto pushObjKeys = [&](JSObject* o) {
+  auto pushObjKeys = [&](JSObject* o, bool ofFunc = false) {
     if (o->flags & OBJ_PROXY) {
       roots[2] = rt->proxyOwnKeys(o);
       if (isTag(roots[2], TAG_ARR)) {
@@ -15664,7 +15708,8 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     auto ord = rt->objAllOwnKeys(o, true, false);
     for (u32 pid : ord)
-      if (!onlyEnum || rt->isPropEnumerable(o, pid))
+      if (!onlyEnum ? !ofFunc || (pid != rt->propLength && pid != rt->propName && pid != rt->propPrototype)
+                    : rt->isPropEnumerable(o, pid))
         pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
   };
   if (isTag(a[0], TAG_OBJ)) {
@@ -15715,17 +15760,13 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propLength]));
   } else if (isTag(a[0], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(a[0]);
-    if (!onlyEnum) {
-      if (!cl->props || !rt->objHasOwn(cl->props, rt->propLength))
-        pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propLength]));
-      if (!cl->props || !rt->objHasOwn(cl->props, rt->propName))
-        pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propName]));
-      if (JSRuntime::funcHasLazyProto(cl) &&
-          (!cl->props || !rt->objHasOwn(cl->props, rt->propPrototype)))
-        pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propPrototype]));
-    }
+    if (!onlyEnum)
+      for (u32 pid : {rt->propLength, rt->propName, rt->propPrototype})
+        if (rt->isFuncBuiltin(cl, pid) || (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl)) ||
+            (cl->props && rt->objHasOwnAny(cl->props, pid)))
+          pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
     if (cl->props)
-      pushObjKeys(cl->props);
+      pushObjKeys(cl->props, true);
   }
   rt->gcTop = gf.prev;
   return outV;
@@ -16055,7 +16096,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
   if (isTag(obj, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(obj);
     u32 pid = rt->propKeyId(key);
-    if (pid == rt->propName || pid == rt->propLength)
+    if (rt->isFuncBuiltin(cl, pid))
       return true;
     if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl))
       return true;
@@ -24005,28 +24046,8 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
       if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl)) {
         rt->ensureFuncProto(cl);
         o = cl->props;
-      } else if (pid == rt->propLength) {
-        JSVal lenV = fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
-        u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
-        JSObject* savedProto = o->proto;
-        o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
-        o->proto = nullptr;
-        rt->setObjProp(o, pid, lenV);
-        o->proto = savedProto;
-        rt->setObjSlowFlags(o, savedFlags | OBJ_HAS_META);
-        ObjSlabPool::markSlow(o);
-        rt->propMeta[o][pid] = PropMeta{false, false, true};
-      } else if (pid == rt->propName) {
-        JSVal nameV = fromPtr(TAG_STR, rt->newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
-        u32 savedFlags = o->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
-        JSObject* savedProto = o->proto;
-        o->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
-        o->proto = nullptr;
-        rt->setObjProp(o, pid, nameV);
-        o->proto = savedProto;
-        rt->setObjSlowFlags(o, savedFlags | OBJ_HAS_META);
-        ObjSlabPool::markSlow(o);
-        rt->propMeta[o][pid] = PropMeta{false, false, true};
+      } else if (rt->isFuncBuiltin(cl, pid)) {
+        rt->addFuncBuiltin(cl, pid);
       }
       rt->gcTop = gf.prev;
     }
@@ -24263,14 +24284,10 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
       JSVal na[2] = {fromPtr(TAG_OBJ, cl->props), a[1]};
       return natObjectGetOwnPropDesc(rt, JS_UNDEF, na, 2);
     }
-    bool isFrz = cl->props && (cl->props->flags & OBJ_FROZEN);
-    bool isSeal = cl->props && (cl->props->flags & OBJ_SEALED);
-    if (pid == rt->propName)
-      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, !(isFrz || isSeal));
-    if (pid == rt->propLength)
-      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, !(isFrz || isSeal));
+    if (rt->isFuncBuiltin(cl, pid))
+      return makeDataDesc(rt, rt->getProp(a[0], pid), false, false, true);
     if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl))
-      return makeDataDesc(rt, rt->getProp(a[0], pid), !isFrz, false, false);
+      return makeDataDesc(rt, rt->getProp(a[0], pid), true, false, false);
     return JS_UNDEF;
   }
   if (!isTag(a[0], TAG_OBJ))
@@ -24435,13 +24452,28 @@ static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u3
     arr->flags |= arrFl;
     if ((arr->flags & ARR_HAS_PROPS) && arr->propsObj)
       rt->setObjSlowFlags(arr->propsObj, objFl);
-  } else if (objFl == OBJ_NONEXT && isTag(a[0], TAG_FUNC)) {
-    JSClosure* cl = asPtr<JSClosure>(a[0]);
-    if (!cl->props) {
-      cl->props = rt->newObject(0, rt->funcProtoFor(cl));
-      JSRuntime::wbClosure(cl);
+  } else if (isTag(a[0], TAG_FUNC) || isTag(a[0], TAG_TYPED)) {
+    JSObject* o;
+    if (isTag(a[0], TAG_TYPED)) {
+      JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
+      o = rt->typedNamedProps(t);
+      if (objFl != OBJ_NONEXT && rt->taLiveLen(t)) {
+        rt->setObjSlowFlags(o, OBJ_NONEXT);
+        rt->throwTypeError(objFl & OBJ_FROZEN ? "Cannot freeze array buffer views with elements"
+                                              : "Cannot seal array buffer views with elements");
+      }
+    } else {
+      JSClosure* cl = asPtr<JSClosure>(a[0]);
+      o = objFl == OBJ_NONEXT ? rt->funcProps(cl) : rt->ownFuncProps(cl);
+      // Cached accesses know the shape only, so it has to be another one
+      rt->bumpObjMetaEpochObj(o);
+      rt->shapeGuardEpoch++;
     }
-    rt->setObjSlowFlags(cl->props, OBJ_NONEXT);
+    rt->setObjSlowFlags(o, objFl);
+    if (objFl & OBJ_FROZEN) {
+      rt->anyFrozenObj = true;
+      rt->invalidateMegaSetTrans();
+    }
   }
   return a[0];
 }
@@ -24467,6 +24499,20 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
             return JS_FALSE;
     }
     return JS_TRUE;
+  }
+  if (isTag(a[0], TAG_FUNC)) {
+    JSClosure* cl = asPtr<JSClosure>(a[0]);
+    if (!cl->props || !(cl->props->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)) || !(cl->flags & CL_OWN_PROPS))
+      return JS_FALSE;
+    const JSVal props = fromPtr(TAG_OBJ, cl->props);
+    return objIsRestrictedImpl(rt, &props, 1, frozen);
+  }
+  if (isTag(a[0], TAG_TYPED)) {
+    JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
+    if (!t->namedProps || rt->taLiveLen(t))
+      return JS_FALSE;
+    const JSVal props = fromPtr(TAG_OBJ, t->namedProps);
+    return objIsRestrictedImpl(rt, &props, 1, frozen);
   }
   if (isTag(a[0], TAG_ARR) && (asPtr<JSArray>(a[0])->flags & (ARR_HOST_LIST | ARR_SEALED)) == ARR_HOST_LIST)
     return JS_FALSE;
@@ -24499,6 +24545,10 @@ static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   if (isTag(a[0], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(a[0]);
     return (cl->props && (cl->props->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT))) ? JS_FALSE : JS_TRUE;
+  }
+  if (isTag(a[0], TAG_TYPED)) {
+    const JSObject* o = asPtr<JSTypedArray>(a[0])->namedProps;
+    return (o && (o->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT))) ? JS_FALSE : JS_TRUE;
   }
   return isObjectLike(a[0]) ? JS_TRUE : JS_FALSE;
 }
@@ -25896,27 +25946,8 @@ static JSVal natReflectPreventExtensions(JSRuntime* rt, JSVal, const JSVal* a, u
     JSObject* o = asPtr<JSObject>(a[0]);
     if (o->flags & OBJ_PROXY)
       return rt->proxyPreventExtensions(o) ? JS_TRUE : JS_FALSE;
-    rt->setObjSlowFlags(o, OBJ_NONEXT);
-    rt->bumpObjMetaEpochObj(o);
-    if (o->flags & OBJ_PROTO) {
-      rt->bumpProtoEpochAll();
-      rt->shapeGuardEpoch++;
-    }
-  } else if (isTag(a[0], TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(a[0]);
-    if (arr->flags & ARR_RE_MATCH)
-      rt->materializeReMatchProps(arr);
-    arr->flags |= ARR_NONEXT;
-    if ((arr->flags & ARR_HAS_PROPS) && arr->propsObj)
-      rt->setObjSlowFlags(arr->propsObj, OBJ_NONEXT);
-  } else if (isTag(a[0], TAG_FUNC)) {
-    JSClosure* cl = asPtr<JSClosure>(a[0]);
-    if (!cl->props) {
-      cl->props = rt->newObject(0, rt->funcProtoFor(cl));
-      JSRuntime::wbClosure(cl);
-    }
-    rt->setObjSlowFlags(cl->props, OBJ_NONEXT);
   }
+  natObjectPreventExtensions(rt, JS_UNDEF, a, 1);
   return JS_TRUE;
 }
 static JSVal natReflectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -83976,9 +84007,14 @@ static const char* const kHiddenPropScript = R"JS(
   static const char* const kArraySetters = R"JS([
     ["(() => { const out = []; const mk = () => { const hits = [], P = Object.create(Array.prototype); Object.defineProperty(P, 'zz', { set(v) { hits.push([v, this.length]); }, get() { return 9; }, configurable: true }); Object.defineProperty(P, 'ro', { value: 1, configurable: true }); Object.defineProperty(P, 'go', { get() { return 2; }, configurable: true }); const a = [1, 2]; Object.setPrototypeOf(a, P); return [a, hits, P]; };\nconst t = f => { try { return f(); } catch (e) { return e.name; } };\n{ const [a, h] = mk(); a.zz = 6; a['z' + 'z'] = 7; out.push(Object.hasOwn(a, 'zz'), JSON.stringify(h), a.zz, Reflect.set(a, 'zz', 8), JSON.stringify(h), Object.keys(a).join()); }\n{ const [a] = mk(); a.ro = 5; a.go = 5; out.push(a.ro, a.go, Object.hasOwn(a, 'ro'), Object.hasOwn(a, 'go'), Reflect.set(a, 'ro', 1), Reflect.set(a, 'go', 1)); }\n{ const [a] = mk(); out.push(t(() => { 'use strict'; a.ro = 1; }), t(() => { 'use strict'; a.go = 1; }), t(() => { 'use strict'; a['r' + 'o'] = 1; })); }\n{ const [a] = mk(); a.own = 3; a.own = 4; out.push(a.own, Object.keys(a).join()); Object.defineProperty(a, 'zz', { value: 1, writable: true, configurable: true }); a.zz = 2; out.push(a.zz); }\n{ const [a, h] = mk(); const f = x => { x.zz = 1; }; for (let i = 0; i < 2000; i++) f(a); const b = []; for (let i = 0; i < 2000; i++) f(b); f(a); out.push(h.length, b.zz, Object.hasOwn(a, 'zz')); }\n{ class L extends Array { set val(v) { this.got = v; } get val() { return this.got; } } const l = new L(); l.val = 5; out.push(l.got, l.val, Object.hasOwn(l, 'val'), l.length); }\n{ const [a, h, P] = mk(); const Q = Object.create(P), c = []; Object.setPrototypeOf(c, Q); c.zz = 4; out.push(JSON.stringify(h), Object.hasOwn(c, 'zz')); a.zz += 1; out.push(JSON.stringify(h)); a.zz++; out.push(h.length); }\n{ Object.defineProperty(Array.prototype, 'glob', { set(v) { this.g2 = v; }, configurable: true }); const a = []; a.glob = 3; out.push(a.g2, Object.hasOwn(a, 'glob')); delete Array.prototype.glob; const b = []; b.glob = 3; out.push(Object.hasOwn(b, 'glob')); }\n{ Object.defineProperty(Object.prototype, 'og', { set(v) { this.g3 = v; }, configurable: true }); const a = []; a.og = 3; out.push(a.g3, Object.hasOwn(a, 'og')); delete Object.prototype.og; }\n{ const a = []; Object.setPrototypeOf(a, new Proxy(Array.prototype, { set(t, k, v, r) { out.push('trap ' + String(k) + ' ' + (r === a)); return true; } })); a.px = 1; out.push(Object.hasOwn(a, 'px')); }\n{ const a = []; Object.setPrototypeOf(a, null); a.nn = 1; out.push(a.nn); }\n{ const [a, h] = mk(); Object.freeze(a); a.zz = 3; out.push(h.length, t(() => { 'use strict'; a.zz = 4; }), h.length); }\n{ class T extends Uint8Array { set val(v) { this.got = v; } get only() { return 1; } } const d = new T(4); d.val = 3; d.val = 4; d.only = 2; d.own = 5; out.push(d.got, Object.hasOwn(d, \"val\"), d.only, d.own, Object.keys(d).join()); const u = new Uint8Array(2); u.nm = 1; u.nm = 2; out.push(u.nm); }\n{ const m = /a/.exec(\"a\"); Object.setPrototypeOf(m, mk()[2]); m.index = 7; m.zz = 1; out.push(m.index, Object.hasOwn(m, \"zz\")); }\nreturn out.join(' | '); })()", "\"false | [[6,2],[7,2]] | 9 | true | [[6,2],[7,2],[8,2]] | 0,1 | 1 | 2 | false | false | false | false | TypeError | TypeError | TypeError | 4 | 0,1,own | 2 | 2001 | 1 | false | 5 | 5 | false | 0 | [[4,0]] | false | [[4,0],[10,2]] | 3 | 3 | false | true | 3 | false | trap px true | false | 1 | 1 |  | 2 | 4 | false | 1 | 5 | 0,1,2,3,got,own | 2 | 7 | false\""],
     ["(() => { const out = []; const a = [1, 2, 3]; Object.defineProperty(a, 'k', { value: 1 }); out.push(Reflect.set(a, 'k', 2), Reflect.set(a, 0, 5), Reflect.set(a, 'length', 1), a.length);\nObject.freeze(a); out.push(Reflect.set(a, 0, 1), Reflect.set(a, 'n', 1), Reflect.set(a, 'length', 0)); const s = Object.seal([1]); out.push(Reflect.set(s, 0, 2), Reflect.set(s, 1, 2), Reflect.set(s, 'x', 2));\nconst u = new Uint8Array(2); out.push(Reflect.set(u, 0, 5), Reflect.set(u, 9, 5), Reflect.set(u, 'n', 5), Reflect.set(u, 'length', 5)); function f() {} out.push(Reflect.set(f, 'name', 1), Reflect.set(f, 'q', 1));\nconst P = Object.create(Array.prototype, { ro: { value: 1 }, s: { set(v) { this.got = v; } } }); const b = Object.setPrototypeOf([], P), r = {}; out.push(Reflect.set(b, 's', 4, r), r.got, b.got, Reflect.set(b, 'plain', 4, r), r.plain, b.plain, Reflect.set(b, 'ro', 4, r), r.ro);\n{ class L extends Array { set val(v) { out.push(this === p); this.got = v; } } const l = new L(), p = new Proxy(l, { set(t, k, v, r) { return Reflect.set(t, k, v, r); } }); p.val = 3; p[0] = 1; p.push(2); p.n = 4; out.push(l.length, l.got, l.n, JSON.stringify(l)); }\n{ const seen = [], l = [], p = new Proxy(l, { set: (t, k, v, r) => Reflect.set(t, k, v, r), defineProperty(t, k, d) { seen.push(String(k), Object.keys(d).length); return Reflect.defineProperty(t, k, d); } }); p[0] = 1; p[0] = 2; p.x = 3; out.push(seen.join('/'), l[0], l.x); }\n{ const P = Object.create({ set k(v) { out.push('k' + v, this === f); } }); function f() {} Object.setPrototypeOf(f, P); out.push(Reflect.set(f, 'k', 2), Object.hasOwn(f, 'k')); const t = {}; out.push(Reflect.set(f, 'own', 1, t), t.own, f.own, Reflect.set([1], 0, 9, t), t[0], Reflect.set([], 'a', 1, 5), Reflect.set(t, 'own', 2, [])); }\n{ const a = []; Object.defineProperty(a, 'acc', { get() { return 1; } }); const o = {}; out.push(Reflect.set(a, 'acc', 1, o), Reflect.set([], 'q', 1, Object.freeze({})), Reflect.set([], 'q', 1, Object.defineProperty({}, 'q', { value: 2 })), Reflect.set([], 'q', 3, Object.defineProperty({}, 'q', { value: 2, writable: true })), Reflect.set(new Uint8Array(1), 'q', 3, o), o.q); }\nreturn out.join(); })()", "\"false,true,true,1,false,false,false,true,false,false,true,true,true,false,false,true,true,4,,true,4,,false,,true,2,3,4,[1,2],0/4/0/1/x/4,2,3,k2,true,true,false,true,1,,true,9,false,true,false,false,false,true,true,3\""]])JS";
+  static const char* const kFrozen = R"JS([
+    ["(() => { 'use strict'; const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); const out = []; for (const mk of [() => function () {}, () => class {}, () => () => 1, () => Math.max, () => function () {}.bind()]) for (const h of [Object.freeze, Object.seal, Object.preventExtensions]) { const f = h(mk()); let e = 'none'; try { f.z = 1; } catch (x) { e = x.name; } out.push([e, Reflect.set(f, 'z', 1), 'z' in f, Object.isExtensible(f)].join('/')); } print(out.join('\\n')); return logged.join('~'); })()", "\"TypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\\nTypeError/false/false/false\""],
+    ["(() => { 'use strict'; const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); const out = []; const t = f => { try { return String(f()); } catch (x) { return x.name; } }; const mks = { fn: () => function nm(a, b) {}, cls: () => class C { static s = 1; static m() {} static get g() { return 1; } static set g(v) { out.push('set' + v); } }, arrow: () => () => 1, nat: () => Array.prototype.concat.bind, bound: () => function () {}.bind(), gen: () => function* () {}, asy: () => async () => {}, meth: () => ({ m() {} }).m }; const hs = { freeze: Object.freeze, seal: Object.seal, prevent: Object.preventExtensions, reflect: f => (Reflect.preventExtensions(f), f) }; for (const k in mks) for (const h in hs) {   let f = mks[k](); if (k === 'nat') f = Object.assign(Function.prototype.toString.bind, {}); if (k === 'nat' && h !== 'prevent' && h !== 'reflect') f = new Proxy(f, {}) && ({ freeze: Map.prototype.get, seal: Map.prototype.set })[h]; if (k === 'nat' && (h === 'prevent' || h === 'reflect')) f = { prevent: Map.prototype.has, reflect: Map.prototype.delete }[h];   f.own = 1; hs[h](f);   out.push([k, h, t(() => f.z = 1), t(() => f.own = 2), t(() => f.own), t(() => delete f.own), t(() => f.prototype = 5), t(() => typeof f.prototype), t(() => f.name = 'q'), t(() => delete f.name), t(() => Object.defineProperty(f, 'name', { value: 'r' }).name), t(() => Object.defineProperty(f, 'y', { value: 1 }) && 1), t(() => Object.setPrototypeOf(f, null) && 1),     Object.isFrozen(f), Object.isSealed(f), Object.isExtensible(f), JSON.stringify(Object.getOwnPropertyDescriptors(f), (k, v) => typeof v === 'function' ? 'F' : v)].join(' '));   if (k === 'cls') out.push(t(() => f.g = 4), t(() => f.g), t(() => delete f.g), t(() => delete f.m), t(() => f.m = 1)); } for (const v of [class {}, () => 1, function () {}.bind()]) { out.push(Object.isFrozen(v), Object.isSealed(v)); Object.preventExtensions(v); out.push(Object.isFrozen(v), Object.isSealed(v)); delete v.name; delete v.length; out.push(Object.isFrozen(v), Object.isSealed(v)); } { const u = new Uint8Array(2); u.q = 1; out.push(t(() => Object.freeze(new Uint8Array(0)) && 1), t(() => Object.seal(new Uint8Array(0)) && 1), t(() => Object.freeze(u)), t(() => u[0] = 3), u[0], Object.isFrozen(u)); const e = Object.freeze(new Uint8Array(0)); out.push(Object.isFrozen(e), t(() => e.q = 1)); const p = Object.preventExtensions(new Uint8Array(1)); out.push(Object.isExtensible(p), t(() => p.q = 1)); } print(out.join('\\n')); return logged.join('~'); })()", "\"fn freeze TypeError TypeError 1 TypeError TypeError object TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":2,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"nm\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nfn seal TypeError 2 2 TypeError 5 number TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":2,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"nm\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nfn prevent TypeError 2 2 true 5 number TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":2,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false}}\\nfn reflect TypeError 2 2 true 5 number TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":2,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false}}\\ncls freeze TypeError TypeError 1 TypeError TypeError object TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"C\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"m\\\":{\\\"value\\\":\\\"F\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"g\\\":{\\\"get\\\":\\\"F\\\",\\\"set\\\":\\\"F\\\",\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"s\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nset4\\n4\\n1\\nTypeError\\nTypeError\\nTypeError\\ncls seal TypeError 2 2 TypeError TypeError object TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"C\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"m\\\":{\\\"value\\\":\\\"F\\\",\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"g\\\":{\\\"get\\\":\\\"F\\\",\\\"set\\\":\\\"F\\\",\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"s\\\":{\\\"value\\\":1,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nset4\\n4\\n1\\nTypeError\\nTypeError\\n1\\ncls prevent TypeError 2 2 true TypeError object TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"m\\\":{\\\"value\\\":\\\"F\\\",\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"g\\\":{\\\"get\\\":\\\"F\\\",\\\"set\\\":\\\"F\\\",\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"s\\\":{\\\"value\\\":1,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":true}}\\nset4\\n4\\n1\\ntrue\\ntrue\\nTypeError\\ncls reflect TypeError 2 2 true TypeError object TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"m\\\":{\\\"value\\\":\\\"F\\\",\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"g\\\":{\\\"get\\\":\\\"F\\\",\\\"set\\\":\\\"F\\\",\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"s\\\":{\\\"value\\\":1,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":true}}\\nset4\\n4\\n1\\ntrue\\ntrue\\nTypeError\\narrow freeze TypeError TypeError 1 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\narrow seal TypeError 2 2 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\narrow prevent TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\narrow reflect TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nnat freeze TypeError TypeError 1 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"get\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nnat seal TypeError 2 2 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":2,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"set\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nnat prevent TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nnat reflect TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nbound freeze TypeError TypeError 1 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"bound \\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nbound seal TypeError 2 2 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"bound \\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nbound prevent TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nbound reflect TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\ngen freeze TypeError TypeError 1 TypeError TypeError object TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":{},\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\ngen seal TypeError 2 2 TypeError 5 number TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\ngen prevent TypeError 2 2 true 5 number TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false}}\\ngen reflect TypeError 2 2 true 5 number TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true},\\\"prototype\\\":{\\\"value\\\":5,\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":false}}\\nasy freeze TypeError TypeError 1 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nasy seal TypeError 2 2 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nasy prevent TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nasy reflect TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nmeth freeze TypeError TypeError 1 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError true true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"m\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":1,\\\"writable\\\":false,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nmeth seal TypeError 2 2 TypeError TypeError undefined TypeError TypeError TypeError TypeError TypeError false true false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"name\\\":{\\\"value\\\":\\\"m\\\",\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":false},\\\"own\\\":{\\\"value\\\":2,\\\"writable\\\":true,\\\"enumerable\\\":true,\\\"configurable\\\":false}}\\nmeth prevent TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nmeth reflect TypeError 2 2 true TypeError undefined TypeError true TypeError TypeError TypeError false false false {\\\"length\\\":{\\\"value\\\":0,\\\"writable\\\":false,\\\"enumerable\\\":false,\\\"configurable\\\":true}}\\nfalse\\nfalse\\nfalse\\nfalse\\ntrue\\ntrue\\nfalse\\nfalse\\nfalse\\nfalse\\ntrue\\ntrue\\nfalse\\nfalse\\nfalse\\nfalse\\ntrue\\ntrue\\n1\\n1\\nTypeError\\n3\\n3\\nfalse\\ntrue\\nTypeError\\nfalse\\nTypeError\""],
+    ["(() => { const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); const out = []; for (const v of [new ArrayBuffer(4), new DataView(new ArrayBuffer(4)), new Map([[1, 2]]), new Date(0), /a/g, Object(1), Promise.resolve(1)]) { Object.freeze(v); v.zz = 1; out.push(v.zz, Object.isFrozen(v), Object.isExtensible(v)); } { class A { static s = 1; } class B extends A { static t = 2; } delete B.name; delete B.length; out.push(B.name, B.length, 'name' in B, Object.keys(B)); delete A.name; out.push(B.name, 'name' in B, Object.getOwnPropertyNames(B)); Object.freeze(B); A.s = 7; B.s = 8; out.push(B.s, Object.hasOwn(B, 's'), B.t, new B() instanceof A); } { class N { static name = 'own'; static length() { return 3; } static get prototypes() { return 1; } } out.push(N.name, N.length(), Object.getOwnPropertyNames(N), Object.keys(N), delete N.name, N.name, JSON.stringify(Object.getOwnPropertyDescriptor(N, 'name'))); } { function f(a, b) {} f.x = 1; const g = o => o.length + ':' + o.name + o.x; for (let i = 0; i < 30000; i++) g(f); out.push(g(f)); delete f.length; out.push(g(f)); delete f.name; out.push(g(f)); delete f.x; out.push(g(f)); } { class C { static n = 0; static inc() { C.n++; } } for (let i = 0; i < 30000; i++) C.inc(); Object.freeze(C); try { C.inc(); } catch (e) { out.push(e.name); } out.push(C.n); function k() { 'use strict'; C.n = 1; } try { k(); } catch (e) { out.push(e.name); } } { const f = () => 1; Object.defineProperty(f, 'name', { value: 'zed' }); Object.freeze(f); out.push(f.name, f(), Object.isFrozen(f), f.toString()); const c = Object.create(f); c.q = 1; c.name = 2; out.push(c.q, c.name); delete Math.max.name; out.push(Math.max.name, Math.max.length, Math.max(1, 2)); } { const u = new Uint8Array(2), q = Object.preventExtensions(u); q[0] = 5; q.set([1, 2]); out.push(q.join(), Object.isExtensible(q), (q.a = 1, q.a), Object.getOwnPropertyNames(q)); out.push(Object.getOwnPropertyNames(function () {}), Object.getOwnPropertyNames(() => 1), Reflect.ownKeys(class { static [Symbol.iterator]() {} static b() {} }).map(String)); } print(JSON.stringify(out)); return logged.join('~'); })()", "\"[null,true,false,null,true,false,null,true,false,null,true,false,null,true,false,null,true,false,null,true,false,\\\"A\\\",0,true,[\\\"t\\\"],\\\"\\\",true,[\\\"prototype\\\",\\\"t\\\"],7,false,2,true,\\\"own\\\",3,[\\\"length\\\",\\\"name\\\",\\\"prototype\\\",\\\"prototypes\\\"],[\\\"name\\\"],true,\\\"\\\",null,\\\"2:f1\\\",\\\"0:f1\\\",\\\"0:1\\\",\\\"0:undefined\\\",\\\"TypeError\\\",30000,\\\"TypeError\\\",\\\"zed\\\",1,true,\\\"() => 1\\\",1,\\\"zed\\\",\\\"max\\\",2,2,\\\"1,2\\\",false,null,[\\\"0\\\",\\\"1\\\"],[\\\"length\\\",\\\"name\\\",\\\"prototype\\\"],[\\\"length\\\",\\\"name\\\"],[\\\"length\\\",\\\"name\\\",\\\"prototype\\\",\\\"b\\\",\\\"Symbol(Symbol.iterator)\\\"]]\""],
+    ["(() => { const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); function nm(a) {} delete nm.name; print(nm.name, Object.hasOwn(nm, 'name'), Object.getOwnPropertyNames(nm).join(), Reflect.ownKeys(nm).length, 'name' in nm); delete nm.length; print(nm.length, Object.hasOwn(nm, 'length'), Object.getOwnPropertyDescriptor(nm, 'name'), Object.getOwnPropertyNames(nm).join()); return logged.join('~'); })()", "\" false length,prototype 2 true~0 false undefined prototype\""]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}, {"forms of arrow functions and for statements", kForms}, {"setters of the prototypes of arrays", kArraySetters}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}, {"forms of arrow functions and for statements", kForms}, {"setters of the prototypes of arrays", kArraySetters}, {"frozen functions and typed arrays", kFrozen}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
