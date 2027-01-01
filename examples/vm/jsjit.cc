@@ -3041,7 +3041,8 @@ struct JSRuntime {
     size_t limit, next;  // entries of callStack to come
     bool withHost;
     bool compiled = false;  // since the last entry
-    std::vector<PlacedFrame> out;
+    const JSProto* interpreted = nullptr;  // function of the last entry, which may have begun as compiled code
+    std::vector<PlacedFrame> out = {};
     void add(const JSProto* p, u32 off) {
       if (withHost || !p || !p->isHostScript)
         out.push_back({p, off});
@@ -3051,9 +3052,10 @@ struct JSRuntime {
       for (; next && out.size() < limit && (rt->callStack[next - 1].at & ~(uintptr_t)1) < addr; next--) {
         const CallFrame& f = rt->callStack[next - 1];
         const volatile size_t* const pc = f.pc();
-        if (!(f.at & 1) || !compiled)
+        if (!(f.at & 1) || !(compiled || (f.proto && f.proto == interpreted)))
           add(f.proto, f.proto && pc && *pc ? f.proto->placeAt((u32)*pc - 1) : ~0u);
         compiled = false;
+        interpreted = f.at & 1 ? nullptr : f.proto;
       }
     }
     void code(uintptr_t ip) {
@@ -3075,7 +3077,7 @@ struct JSRuntime {
   };
   // The innermost first. Functions of host scripts are no more to be seen by a page than native ones
   [[gnu::noinline, gnu::cold]] std::vector<PlacedFrame> framesNow(size_t limit, bool withHost = false) {
-    FrameWalk w{this, limit, callStack.size(), withHost, false, {}};
+    FrameWalk w{this, limit, callStack.size(), withHost};
 #ifdef JS_UNWIND
     if (!jitCodeAt.empty() && limit) {
       for (const auto& c : jitCodeAt)
@@ -36233,8 +36235,11 @@ static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const
       rt->vstack[locBase + i] = locBuf[i];
     rt->vtop = locBase + nloc;
     rt->gcTop = gfTry.prev;
-    return rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop,
-                                   catchPc, false, &tf);
+    rt->callStack.emplace_back(proto);
+    const JSVal res = rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop, catchPc, false, &tf);
+    if (!rt->callStack.empty())
+      rt->callStack.pop_back();
+    return res;
   }
   JSVal rv = proto->jitTryInner(rt, cl, thisVal, args, argc);
   rt->errTop = tf.ef.prev;
