@@ -5,7 +5,7 @@
 """make-unicode.py DIR            writes the files
 make-unicode.py --check [DIR]  fails if a file was changed by hand, or with DIR if it is not what DIR gives
 make-unicode.py --copy         writes lib/unicode/copy.h only, after a change of another header there
-make-unicode.py --rivr DIR     prints rivr/lib/std/uwidth.rv, the columns of characters
+make-unicode.py --rivr DIR     prints lib/std/uwidth.rv, the columns of characters
 
 DIR holds ppucd.txt, emoji-sequences.txt, emoji-zwj-sequences.txt and norm2/uts46.txt."""
 import hashlib
@@ -594,7 +594,7 @@ def rivr_columns(directory):
     return f"""// rivr - std.uwidth: the characters without a column, and those with two (Unicode {db.version})
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
-// Made by krnl's scripts/make-unicode.py
+// Made by scripts/make-unicode.py
 
 // first << 11 | (last - first)
 pub const []u32 UTF8_ZERO = [

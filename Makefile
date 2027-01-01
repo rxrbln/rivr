@@ -327,6 +327,16 @@ $(BUILD)/calibrate: $(BUILD)/tests/bench/calibrate.o $(BUILD)/codegen/cpu.o $(BU
 test-calibrate: $(BUILD)/calibrate
 	tests/bench/calibrate.sh $<
 
+# UNICODE_SOURCE=icu/source: the unpacked ICU that lib/unicode/data is made from, for the tests against its files
+.PHONY: test-unicode
+test-unicode:
+	@mkdir -p $(BUILD)
+	python3 scripts/make-unicode.py --check $(addsuffix /data/unidata,$(UNICODE_SOURCE))
+ifneq ($(UNICODE_SOURCE),)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -Ilib tests/unicode.cc -o $(BUILD)/test-unicode
+	@$(BUILD)/test-unicode $(UNICODE_SOURCE)
+endif
+
 clean:
 	rm -rf build
 
