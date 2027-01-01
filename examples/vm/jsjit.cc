@@ -30573,6 +30573,18 @@ static JSVal natGlobalGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return rt->objProto ? rt->getObjProp(rt->objProto, rt->internProp(k), nullptr, n > 2 ? a[2] : rt->globalThisVal) : JS_UNDEF;
 }
+// Whether an object inherits an accessor or a read-only property, which decides about a write
+static bool inheritsSetRule(JSRuntime* rt, const JSObject* o, u32 pid) {
+  if (!rt->hasAnyAccessor(pid) && !rt->anyFrozenObj && !rt->hasAnyRO(pid))
+    return false;
+  for (JSObject* p = o->proto; p && !(p->flags & OBJ_PROXY); p = p->proto) {
+    if (rt->objHasOwnAcc(p, pid))
+      return true;
+    if (rt->objHasOwn(p, pid))
+      return (p->flags & OBJ_FROZEN) || ((p->flags & OBJ_HAS_META) && !rt->isPropWritable(p, pid));
+  }
+  return false;
+}
 static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 3)
     return JS_TRUE;
@@ -30580,7 +30592,8 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]), a[2]) ? JS_TRUE : JS_FALSE;
   std::string k = rt->toString(a[1]);
   u32 gid = rt->internGlobal(k), pid = rt->internProp(k);
-  if (rt->globalLexical[gid] || globalOnTarget(rt, a[0], pid, gid))
+  if (rt->globalLexical[gid] || globalOnTarget(rt, a[0], pid, gid) ||
+      (rt->globals[gid] == JS_TDZ && isTag(a[0], TAG_OBJ) && inheritsSetRule(rt, asPtr<JSObject>(a[0]), pid)))
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), pid, a[2], nullptr, n > 3 ? a[3] : rt->globalThisVal) ? JS_TRUE : JS_FALSE;
   if (rt->globalIsConst[gid])
     return JS_FALSE;
@@ -30690,8 +30703,11 @@ static JSVal natGlobalOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
   for (u32 gid = 0; gid < rt->globals.size(); gid++) {
+    if (!globalIsProp(rt, gid))
+      continue;
     const std::string name = rt->globalNames[gid];
-    if (!globalIsProp(rt, gid) || (n > 0 && globalOnTarget(rt, a[0], rt->internProp(name), gid)))
+    const u32 pid = rt->internProp(name);
+    if (rt->isHiddenProp(pid) || (n > 0 && globalOnTarget(rt, a[0], pid, gid)))
       continue;
     rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(name)));
   }
@@ -85256,10 +85272,28 @@ static const char* const kHiddenPropScript = R"JS(
     for (const char* name : {"_h1", "_h2", "_h3", "_h4"})
       rt.hideProp(name);
     ok &= evalRegression(rt, kHiddenPropScript, false);
+    ok &= evalRegression(rt, "globalThis._h1 = 1; _h3 = 2; globalThis._s = 3; const ks = [Object.keys(globalThis), Object.getOwnPropertyNames(globalThis), Reflect.ownKeys(globalThis)]; "
+                             "if (globalThis._h1 + _h3 !== 3 || ks.some(k => k.includes('_h1') || k.includes('_h3') || !k.includes('_s'))) throw new Error('hidden names of the global object');", false);
     ok &= evalRegression(rt, "if (bad) throw new Error(bad); let msg; try { null._h1; } catch (e) { msg = e.message; } if (!msg.includes('_h1')) throw new Error(msg);", false);
   }
   return ok;
 }
+
+// Accessors and read-only properties that the global object inherits
+static const char* const kGlobalSetterScript = R"JS(
+var bad = [], calls = [];
+Object.defineProperty(Object.prototype, "gsA", { get() { return "g"; }, set(v) { calls.push(v); }, configurable: true });
+Object.defineProperty(Object.prototype, "gsR", { value: 1, writable: false, configurable: true });
+Object.defineProperty(Object.prototype, "gsG", { get() { return "o"; }, configurable: true });
+const k = "gs" + "A";
+for (let i = 0; i < 300; i++) { calls.length = 0; globalThis.gsA = 1; gsA = 2; globalThis["gsA"] = 3; globalThis[k] = 4; Reflect.set(globalThis, k, 5); if (calls.join() !== "1,2,3,4,5") { bad.push("calls " + calls); break; } }
+globalThis.gsR = 5; globalThis.gsG = 5; const strict = (n) => { "use strict"; try { globalThis[n] = 1; } catch (e) { return e.name; } };
+for (const n of ["gsA", "gsR", "gsG"]) { if (Object.hasOwn(globalThis, n)) bad.push("own " + n); if (n !== "gsA" && strict(n) !== "TypeError") bad.push("strict " + n); }
+if (gsA !== "g" || gsR !== 1 || gsG !== "o" || Reflect.set(globalThis, "gsR", 2)) bad.push("values");
+globalThis.gsN = 1; globalThis.gsN = 2; if (gsN !== 2 || !Object.hasOwn(globalThis, "gsN")) bad.push("plain");
+for (const n of ["gsA", "gsR", "gsG"]) delete Object.prototype[n];
+globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push("after delete");
+)JS";
 
 // Scripts with a global object of their own, as those of a frame
 [[gnu::noinline, gnu::cold]] static bool runScriptScopeRegressions(bool verifyIr) {
@@ -90545,6 +90579,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
+        !runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
