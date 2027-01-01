@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -874,6 +875,9 @@ struct VmAsyncJob {
   std::vector<VmAsyncExport> exports;
   std::shared_ptr<void> user;  // what the host wants back with the code
   void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
+  // Runs in place of the compilation of M, and hands over what it made itself: nothing comes back by drainReady()
+  std::function<void(Target& T)> run;
+  std::shared_ptr<std::atomic<bool>> stop;  // of run: set when the threads have to end
 
   void addSym(const char* name, void* addr) {
     size_t n = std::strlen(name);
@@ -922,6 +926,8 @@ struct VmAsyncJit {
     {
       std::lock_guard<std::mutex> lk(mu_);
       stop_ = true;
+      for (const auto& stop : running_)
+        stop->store(true, std::memory_order_relaxed);
       highQ_.clear();
       lowQ_.clear();
       pending.store(0, std::memory_order_relaxed);
@@ -933,7 +939,7 @@ struct VmAsyncJit {
   }
 
   bool enqueue(std::unique_ptr<VmAsyncJob> job) {
-    if (!enabled || !job || !job->M)
+    if (!enabled || !job || !(job->M || job->run))
       return false;
     std::lock_guard<std::mutex> lk(mu_);
     size_t qsz = highQ_.size() + lowQ_.size();
@@ -1006,9 +1012,15 @@ private:
         pending.store((u32)(highQ_.size() + lowQ_.size()), std::memory_order_relaxed);
         active_++;
         active.store(active_, std::memory_order_relaxed);
+        if (job->stop)
+          running_.push_back(job->stop);
       }
       std::unique_ptr<VmAsyncResult> res;
-      if (T && job->M) {
+      if (job->run) {
+        if (T)
+          job->run(*T);
+        job->run = nullptr;
+      } else if (T && job->M) {
         res = std::make_unique<VmAsyncResult>();
         res->tag = job->tag;
         res->epoch = job->epoch;
@@ -1034,6 +1046,8 @@ private:
           hasReady.store(true, std::memory_order_release);
           completed.fetch_add(1, std::memory_order_relaxed);
         }
+        if (job->stop)
+          running_.erase(std::find(running_.begin(), running_.end(), job->stop));
         active_--;
         active.store(active_, std::memory_order_relaxed);
       }
@@ -1052,5 +1066,6 @@ private:
   std::deque<std::unique_ptr<VmAsyncJob>> highQ_;
   std::deque<std::unique_ptr<VmAsyncJob>> lowQ_;
   std::vector<std::unique_ptr<VmAsyncResult>> doneQ_;
+  std::vector<std::shared_ptr<std::atomic<bool>>> running_;  // VmAsyncJob::stop of the jobs that run
   std::vector<VmThread> workers_;
 };

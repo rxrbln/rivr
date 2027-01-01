@@ -18,6 +18,8 @@
 #include <unordered_map>
 #include <vector>
 
+struct VmAsyncJit;
+
 namespace rivr_wasm {
 
 enum class ValType : uint32_t {
@@ -895,6 +897,7 @@ struct WasmCode;
 // The functions of a module; each is compiled when it is called for the first time
 struct CompiledModule {
   std::vector<Instance*> users;
+  std::atomic<bool>* hasReady = nullptr;  // a compiler thread has code for takeReady()
   std::vector<void*> stubFns;  // what can be called: the code or a stub, null if nobody asked for it
   std::vector<void*> codeFns;  // what the stub calls
   std::vector<void*> hotFns;   // what code of the quick compiler calls when callsLeft is at zero: the optimized code
@@ -908,11 +911,14 @@ struct CompiledModule {
   CompiledModule();
   ~CompiledModule();
   bool begin(const Module& mod, const CodeOptions& options, std::string& err);  // mod stays until the end
-  void* code(uint32_t func, std::string& err);
+  // With `helpers` quick code goes on, and these threads compile the optimized code that replaces it
+  void* code(uint32_t func, VmAsyncJit* helpers, std::string& err);
+  std::vector<uint32_t> takeReady();  // puts the code of the helpers in place: the functions that have new code
   // Whether code() compiles
   bool isWanted(uint32_t func) const { return !hasCode[func] || (!isOptimized[func] && callsLeft[func] <= 0); }
-  // Optimized code that goes on in a loop of the function with the values of its locals, 8 bytes each: fn(ctx, locals)
-  void* loopCode(uint32_t func, uint32_t loop, std::string& err);
+  // Optimized code that goes on in a loop of the function with the values of its locals, 8 bytes each: fn(ctx, locals).
+  // Null while there is none
+  void* loopCode(uint32_t func, uint32_t loop, VmAsyncJit* helpers, std::string& err);
   void* callable(uint32_t func);
   EntryFn entry(uint32_t typeIdx, std::string& err);
   bool isNoTrap(uint32_t func) const;
@@ -934,6 +940,7 @@ struct HostImports {
   // Called from time to time while loops run, true: the code has to end. It must not run code of WebAssembly, change
   // memories, tables or globals, or collect, as compiled code takes it for a function without effects
   std::function<bool()> poll;
+  VmAsyncJit* helpers = nullptr;  // compiler threads for optimized code, which stay longer than the instance
   std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
 };
 
@@ -1026,9 +1033,12 @@ private:
   void linkFunctions();
   uint64_t arrayOf(const Rtt* rtt, uint32_t length);
   void leaveCode();
+  void takeCode();
+  void placeCode(uint32_t funcIdx);
 
   std::shared_ptr<GcHeap> _heap;
   std::function<bool()> _poll;
+  VmAsyncJit* _helpers = nullptr;
   double _polledAt = 0;
   int32_t _pollRounds = 0;
   std::shared_ptr<Module> _mod;

@@ -1775,6 +1775,8 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   hostImports.heap = rt->wasmState->heap;
   if (rt->hostPoll || rt->execDeadlineMs > 0.0)
     hostImports.poll = [rt] { return rt->execTimedOut = rt->pastDeadline(); };
+  if (!rt->verifyIr && !rt->dumpIr)
+    hostImports.helpers = &rt->asyncJit;
   std::vector<JSObject*> importedMemObjs;
   std::vector<JSObject*> importedTableObjs;
   std::vector<JSObject*> importedGlobalObjs;

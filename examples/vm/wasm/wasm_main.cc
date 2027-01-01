@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include "vm_jit.h"
 #include "wasm.h"
 #include <chrono>
 #include <climits>
@@ -80,7 +81,154 @@ struct WasmEnc {
   void header() { b.insert(b.end(), {0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}); }
 };
 
-static int runTests(bool verifyIR) {
+// Modules of several tests, which are described there
+static const uint8_t kPoll[] = {
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 3, 13, 12, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 6, 6, 1, 127, 1, 65, 0, 11, 7, 47, 7, 1, 110, 3, 0, 4, 115, 112, 105, 110, 0, 0, 4, 116, 97, 105,
+    108, 0, 1, 4, 112, 105, 110, 103, 0, 2, 3, 102, 105, 98, 0, 4, 4, 110, 101, 115, 116, 0, 10, 5, 99, 111,
+    117, 110, 116, 0, 11, 10, 148, 2, 12, 15, 0, 3, 64, 35, 0, 65, 1, 106, 36, 0, 12, 0, 11, 0, 11, 9, 0, 32,
+    0, 65, 1, 106, 18, 1, 11, 9, 0, 32, 0, 65, 1, 106, 18, 3, 11, 6, 0, 32, 0, 18, 2, 11, 28, 0, 32, 0, 65,
+    2, 72, 4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 4, 32, 0, 65, 2, 107, 16, 4, 106, 11, 11, 28, 1, 1, 127,
+    3, 64, 32, 1, 65, 3, 108, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127,
+    3, 64, 32, 1, 65, 5, 16, 5, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3,
+    64, 32, 1, 65, 5, 16, 6, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64,
+    32, 1, 65, 5, 16, 7, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32,
+    1, 65, 5, 16, 8, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32, 1,
+    65, 5, 16, 9, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 33, 1, 2, 127, 3, 64, 32, 2, 65,
+    5, 108, 32, 1, 106, 33, 2, 32, 1, 65, 1, 106, 33, 1, 32, 1, 32, 0, 73, 13, 0, 11, 32, 2, 11};
+static const uint8_t kHot[] = {
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 37, 5, 96, 1, 127, 1, 127, 96, 10, 127, 126, 125, 124, 127, 126, 124, 127,
+    125, 126, 1, 124, 96, 2, 127, 126, 3, 126, 127, 124, 96, 1, 127, 0, 96, 1, 127, 1, 124, 3, 9, 8, 3, 1, 1,
+    2, 0, 0, 0, 4, 4, 5, 1, 112, 1, 4, 4, 5, 3, 1, 0, 1, 6, 6, 1, 127, 1, 65, 0, 11, 7, 19, 3, 3, 115, 101,
+    116, 0, 0, 3, 102, 105, 98, 0, 6, 3, 114, 117, 110, 0, 7, 9, 14, 2, 0, 65, 0, 11, 4, 1, 2, 3, 5, 3, 0, 1,
+    4, 10, 206, 2, 8, 8, 0, 32, 0, 210, 4, 38, 0, 11, 46, 0, 35, 0, 65, 1, 106, 36, 0, 32, 0, 65, 252, 7, 113,
+    32, 7, 54, 2, 0, 32, 0, 32, 4, 115, 183, 32, 1, 32, 5, 125, 185, 160, 32, 3, 32, 6, 162, 32, 2, 32, 8, 147,
+    187, 160, 160, 11, 44, 0, 32, 9, 66, 3, 129, 80, 4, 64, 68, 0, 0, 0, 0, 0, 0, 224, 63, 15, 11, 32, 7, 32,
+    9, 32, 8, 32, 6, 32, 4, 32, 5, 32, 3, 32, 0, 32, 2, 32, 1, 16, 1, 154, 11, 22, 0, 32, 1, 32, 0, 172, 124,
+    32, 0, 65, 7, 108, 68, 0, 0, 0, 0, 0, 0, 248, 63, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 5, 5,
+    65, 0, 11, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 4, 5, 65, 1, 11, 11, 28, 0, 32, 0, 65, 2, 72,
+    4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 6, 32, 0, 65, 2, 107, 16, 6, 106, 11, 11, 142, 1, 3, 2, 124, 3,
+    127, 2, 126, 3, 64, 32, 1, 32, 3, 66, 123, 67, 0, 0, 32, 64, 32, 3, 183, 65, 205, 0, 32, 3, 172, 68, 0,
+    0, 0, 0, 0, 0, 208, 63, 65, 9, 67, 0, 0, 160, 63, 32, 3, 173, 32, 3, 65, 1, 113, 17, 1, 0, 160, 33, 1, 32,
+    3, 66, 128, 128, 128, 128, 128, 32, 65, 2, 17, 2, 0, 33, 2, 33, 5, 34, 7, 32, 5, 32, 2, 26, 32, 4, 106,
+    33, 4, 32, 6, 124, 33, 6, 32, 4, 32, 3, 65, 15, 113, 65, 3, 17, 0, 0, 106, 33, 4, 32, 3, 65, 1, 106, 34,
+    3, 32, 0, 72, 13, 0, 11, 32, 1, 32, 4, 35, 0, 65, 8, 40, 2, 0, 106, 106, 183, 32, 6, 185, 160, 160, 11};
+static const uint8_t kLoops[] = {
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 31, 6, 95, 1, 127, 1, 96, 1, 127, 1, 127, 96, 1, 127, 0, 96, 2, 127, 124,
+    1, 124, 96, 1, 127, 2, 127, 126, 96, 0, 2, 127, 126, 3, 8, 7, 3, 4, 1, 2, 1, 1, 1, 13, 3, 1, 0, 2, 7, 48,
+    6, 4, 110, 101, 115, 116, 0, 0, 5, 105, 110, 110, 101, 114, 0, 1, 6, 118, 97, 108, 117, 101, 115, 0, 2,
+    4, 110, 111, 110, 101, 0, 3, 6, 99, 97, 117, 103, 104, 116, 0, 5, 4, 104, 101, 108, 100, 0, 6, 10, 226,
+    2, 7, 138, 1, 4, 2, 127, 1, 126, 1, 125, 1, 99, 0, 65, 5, 251, 0, 0, 33, 6, 67, 0, 0, 0, 63, 33, 5, 66,
+    125, 33, 4, 32, 0, 65, 0, 72, 4, 64, 68, 0, 0, 0, 0, 0, 0, 240, 191, 15, 5, 2, 64, 3, 64, 65, 0, 33, 3,
+    3, 64, 32, 4, 66, 5, 126, 32, 3, 173, 124, 33, 4, 32, 1, 32, 5, 187, 160, 33, 1, 32, 3, 65, 1, 106, 34,
+    3, 65, 172, 2, 73, 13, 0, 11, 32, 6, 32, 6, 251, 2, 0, 0, 32, 3, 106, 251, 5, 0, 0, 32, 2, 65, 1, 106, 34,
+    2, 32, 0, 78, 13, 1, 12, 0, 11, 0, 11, 11, 32, 1, 32, 6, 251, 2, 0, 0, 183, 160, 32, 4, 167, 183, 160, 11,
+    45, 1, 2, 127, 3, 64, 3, 64, 32, 1, 65, 3, 108, 32, 2, 106, 33, 1, 32, 2, 65, 1, 106, 34, 2, 32, 0, 71,
+    13, 0, 11, 32, 1, 69, 4, 64, 12, 1, 11, 11, 32, 1, 32, 2, 172, 11, 24, 0, 32, 0, 65, 3, 108, 3, 127, 32,
+    0, 65, 1, 107, 33, 0, 32, 0, 13, 0, 65, 11, 11, 106, 11, 14, 0, 3, 64, 32, 0, 65, 1, 107, 34, 0, 13, 0,
+    11, 11, 17, 0, 32, 0, 65, 7, 112, 69, 4, 64, 32, 0, 8, 0, 11, 65, 1, 11, 51, 1, 2, 127, 3, 64, 2, 64, 2,
+    127, 31, 64, 1, 0, 0, 0, 32, 2, 32, 1, 16, 4, 106, 33, 2, 12, 2, 11, 0, 11, 32, 2, 106, 33, 2, 11, 32, 1,
+    65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32, 2, 11, 56, 1, 2, 127, 2, 127, 31, 64, 1, 0, 0, 0, 3, 64, 32,
+    2, 32, 1, 65, 7, 108, 65, 1, 106, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32,
+    1, 65, 7, 108, 16, 4, 26, 11, 0, 11, 32, 2, 106, 11};
+
+// The optimized code comes from compiler threads while the quick one goes on
+template <class Check>
+static void testHelpers(Check& check, bool verifyIR) {
+  // calls: a function that stores, calls through the table and lets memory and table grow; loop: the same in one call
+  static const uint8_t kGrow[] = {
+      0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 3, 8, 7, 0, 0, 0, 0, 0, 0, 0, 4, 6, 1, 112, 1, 4,
+      144, 3, 5, 5, 1, 1, 1, 144, 3, 6, 6, 1, 127, 1, 65, 0, 11, 7, 16, 2, 5, 99, 97, 108, 108, 115, 0, 5, 4, 108,
+      111, 111, 112, 0, 6, 9, 14, 2, 0, 65, 0, 11, 4, 0, 1, 2, 0, 3, 0, 1, 3, 10, 233, 1, 7, 15, 0, 32, 0, 32, 0,
+      65, 252, 255, 3, 113, 40, 2, 0, 106, 11, 7, 0, 32, 0, 65, 7, 108, 11, 11, 0, 35, 0, 65, 1, 106, 36, 0, 35, 0,
+      11, 9, 0, 32, 0, 65, 213, 170, 1, 115, 11, 69, 1, 1, 127, 32, 0, 65, 255, 31, 113, 69, 4, 64, 65, 1, 64, 0,
+      26, 210, 3, 65, 1, 252, 15, 0, 26, 11, 32, 0, 65, 52, 108, 63, 0, 65, 128, 128, 4, 108, 65, 4, 107, 113, 33,
+      1, 32, 1, 32, 1, 40, 2, 0, 32, 0, 106, 54, 2, 0, 32, 0, 32, 0, 252, 16, 0, 112, 17, 0, 0, 11, 33, 1, 2, 127,
+      3, 64, 32, 2, 65, 31, 108, 32, 1, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32, 2,
+      11, 81, 1, 3, 127, 3, 64, 32, 1, 65, 255, 255, 0, 113, 69, 4, 64, 65, 1, 64, 0, 26, 11, 32, 1, 65, 52, 108,
+      63, 0, 65, 128, 128, 4, 108, 65, 4, 107, 113, 33, 3, 32, 3, 32, 3, 40, 2, 0, 32, 1, 106, 54, 2, 0, 32, 2, 65,
+      31, 108, 32, 3, 40, 2, 0, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32, 2, 11};
+  std::string err;
+  std::vector<Val> res;
+  auto parse = [&](const uint8_t* data, size_t n) {
+    auto m = std::make_shared<rivr_wasm::Module>();
+    return parseModule(data, n, *m, &err) && validateModule(*m, &err) ? m : nullptr;
+  };
+  auto isI32 = [&](Instance& inst, const char* name, int32_t arg, int32_t expected) {
+    return inst.call(name, {Val::makeI32(arg)}, res, &err) && res[0].u.i32 == expected;
+  };
+  VmAsyncJit pool;
+  HostImports hi;
+  hi.helpers = &pool;
+  for (const bool isPolled : {false, true}) {
+    if (isPolled)
+      hi.poll = [] { return false; };
+    Instance hot, loops, grow;
+    check("helpers_inst", hot.instantiate(parse(kHot, sizeof kHot), hi, &err, verifyIR) &&
+                              loops.instantiate(parse(kLoops, sizeof kLoops), hi, &err, verifyIR) &&
+                              grow.instantiate(parse(kGrow, sizeof kGrow), hi, &err, verifyIR));
+    check("helpers_first", isI32(hot, "fib", 5, 5));
+    void* const quick = hot.codeOf(6, err);
+    check("helpers_fib", isI32(hot, "fib", 27, 196418));
+    pool.flush();
+    check("helpers_fib_again", isI32(hot, "fib", 27, 196418) && quick && hot.codeOf(6, err) != quick);
+    check("helpers_run", hot.call("run", {Val::makeI32(200000)}, res, &err) && res[0].u.f64 == 219902344649531230);
+    check("helpers_nest", loops.call("nest", {Val::makeI32(2000), Val::makeF64(1.25)}, res, &err) && res[0].u.f64 == 323316803.25);
+    check("helpers_inner", isI32(loops, "inner", 900000, 2093588304) && res[1].u.i64 == 900000);
+    check("helpers_caught", isI32(loops, "caught", 100000, 714349999));
+    check("helpers_grow", isI32(grow, "calls", 1000000, 1370264820) && isI32(grow, "calls", 1000000, -1387351149) &&
+                              isI32(grow, "loop", 3000000, 1355638079));
+    pool.flush();
+    check("helpers_again", loops.call("nest", {Val::makeI32(2000), Val::makeF64(1.25)}, res, &err) && res[0].u.f64 == 323316803.25 &&
+                               isI32(loops, "inner", 900000, 2093588304) && isI32(loops, "caught", 100000, 714349999));
+  }
+  // The host ends a loop that would wait for its code
+  int polls = 0;
+  HostImports ending = hi;
+  ending.poll = [&] {
+    pool.flush();
+    return ++polls == 20;
+  };
+  Instance spin;
+  check("helpers_inst_spin", spin.instantiate(parse(kPoll, sizeof kPoll), ending, &err, verifyIR));
+  check("helpers_ends", !spin.call("spin", {}, res, &err) && err.find("ended by the host") != std::string::npos && polls == 20);
+  // Instances and modules that go while their code is compiled, in several threads with the same helpers
+  static const int32_t kFib[] = {17711, 28657, 46368};  // of 22 to 24
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> users;
+  for (int t = 0; t < 3; t++)
+    users.emplace_back([&, t] {
+      for (int i = 0; i < 20; i++) {
+        auto m = std::make_shared<rivr_wasm::Module>();
+        std::string why;
+        std::vector<Val> got;
+        Instance inst;
+        if (!parseModule(kHot, sizeof kHot, *m, &why) || !validateModule(*m, &why) || !inst.instantiate(m, hi, &why, verifyIR) ||
+            !inst.call("fib", {Val::makeI32(22 + (i + t) % 3)}, got, &why) || got[0].u.i32 != kFib[(i + t) % 3])
+          wrong++;
+      }
+    });
+  for (std::thread& t : users)
+    t.join();
+  check("helpers_gone", !wrong);
+  // Helpers that end before the instance does, with work in their queue
+  Instance left, alone;
+  VmAsyncJit ended(true, 1);
+  hi.helpers = &ended;
+  check("helpers_inst_left", left.instantiate(parse(kHot, sizeof kHot), hi, &err, verifyIR) &&
+                                 alone.instantiate(parse(kHot, sizeof kHot), HostImports{}, &err, verifyIR));
+  for (int32_t n : {40000, 200000}) {
+    double sums[2] = {};
+    for (Instance* inst : {&left, &alone})
+      if (inst->call("run", {Val::makeI32(n)}, res, &err))
+        sums[inst == &alone] = res[0].u.f64;
+    check("helpers_left", sums[0] == sums[1] && sums[0] != 0);
+    ended.shutdown();
+  }
+  check("helpers_ended", isI32(left, "fib", 27, 196418));
+}
+
+static int runTests(bool verifyIR, bool helpersOnly) {
   int pass = 0, fail = 0;
   auto check = [&](const char* name, bool cond) -> bool {
     if (cond) {
@@ -91,6 +239,14 @@ static int runTests(bool verifyIR) {
     }
     return cond;
   };
+  auto report = [&] {
+    std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
+    return fail ? 1 : 0;
+  };
+  if (helpersOnly) {
+    testHelpers(check, verifyIR);
+    return report();
+  }
 
   // --- Test 1: i32 arithmetic, loops, recursion (fib), bitops, div/rem & traps ---
   {
@@ -2297,20 +2453,6 @@ static int runTests(bool verifyIR) {
   {
     // wasm-as of: spin, loop without end; tail, return_call of itself; ping, of each other; fib; nest, count: short and
     // long loops that end
-    static const uint8_t kPoll[] = {
-        0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 3, 13, 12, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 6, 6, 1, 127, 1, 65, 0, 11, 7, 47, 7, 1, 110, 3, 0, 4, 115, 112, 105, 110, 0, 0, 4, 116, 97, 105,
-        108, 0, 1, 4, 112, 105, 110, 103, 0, 2, 3, 102, 105, 98, 0, 4, 4, 110, 101, 115, 116, 0, 10, 5, 99, 111,
-        117, 110, 116, 0, 11, 10, 148, 2, 12, 15, 0, 3, 64, 35, 0, 65, 1, 106, 36, 0, 12, 0, 11, 0, 11, 9, 0, 32,
-        0, 65, 1, 106, 18, 1, 11, 9, 0, 32, 0, 65, 1, 106, 18, 3, 11, 6, 0, 32, 0, 18, 2, 11, 28, 0, 32, 0, 65,
-        2, 72, 4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 4, 32, 0, 65, 2, 107, 16, 4, 106, 11, 11, 28, 1, 1, 127,
-        3, 64, 32, 1, 65, 3, 108, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127,
-        3, 64, 32, 1, 65, 5, 16, 5, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3,
-        64, 32, 1, 65, 5, 16, 6, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64,
-        32, 1, 65, 5, 16, 7, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32,
-        1, 65, 5, 16, 8, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32, 1,
-        65, 5, 16, 9, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 33, 1, 2, 127, 3, 64, 32, 2, 65,
-        5, 108, 32, 1, 106, 33, 2, 32, 1, 65, 1, 106, 33, 1, 32, 1, 32, 0, 73, 13, 0, 11, 32, 2, 11};
     auto m = std::make_shared<rivr_wasm::Module>();
     std::string err;
     check("parse_poll", parseModule(kPoll, sizeof kPoll, *m, &err) && validateModule(*m, &err));
@@ -2423,23 +2565,6 @@ static int runTests(bool verifyIR) {
   // Functions called often are compiled again: with the same results, and no matter how the calls come
   {
     // run: a loop with calls through a table, of functions with many parameters or results, and of two that call each other
-    static const uint8_t kHot[] = {
-        0, 97, 115, 109, 1, 0, 0, 0, 1, 37, 5, 96, 1, 127, 1, 127, 96, 10, 127, 126, 125, 124, 127, 126, 124, 127,
-        125, 126, 1, 124, 96, 2, 127, 126, 3, 126, 127, 124, 96, 1, 127, 0, 96, 1, 127, 1, 124, 3, 9, 8, 3, 1, 1,
-        2, 0, 0, 0, 4, 4, 5, 1, 112, 1, 4, 4, 5, 3, 1, 0, 1, 6, 6, 1, 127, 1, 65, 0, 11, 7, 19, 3, 3, 115, 101,
-        116, 0, 0, 3, 102, 105, 98, 0, 6, 3, 114, 117, 110, 0, 7, 9, 14, 2, 0, 65, 0, 11, 4, 1, 2, 3, 5, 3, 0, 1,
-        4, 10, 206, 2, 8, 8, 0, 32, 0, 210, 4, 38, 0, 11, 46, 0, 35, 0, 65, 1, 106, 36, 0, 32, 0, 65, 252, 7, 113,
-        32, 7, 54, 2, 0, 32, 0, 32, 4, 115, 183, 32, 1, 32, 5, 125, 185, 160, 32, 3, 32, 6, 162, 32, 2, 32, 8, 147,
-        187, 160, 160, 11, 44, 0, 32, 9, 66, 3, 129, 80, 4, 64, 68, 0, 0, 0, 0, 0, 0, 224, 63, 15, 11, 32, 7, 32,
-        9, 32, 8, 32, 6, 32, 4, 32, 5, 32, 3, 32, 0, 32, 2, 32, 1, 16, 1, 154, 11, 22, 0, 32, 1, 32, 0, 172, 124,
-        32, 0, 65, 7, 108, 68, 0, 0, 0, 0, 0, 0, 248, 63, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 5, 5,
-        65, 0, 11, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 4, 5, 65, 1, 11, 11, 28, 0, 32, 0, 65, 2, 72,
-        4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 6, 32, 0, 65, 2, 107, 16, 6, 106, 11, 11, 142, 1, 3, 2, 124, 3,
-        127, 2, 126, 3, 64, 32, 1, 32, 3, 66, 123, 67, 0, 0, 32, 64, 32, 3, 183, 65, 205, 0, 32, 3, 172, 68, 0,
-        0, 0, 0, 0, 0, 208, 63, 65, 9, 67, 0, 0, 160, 63, 32, 3, 173, 32, 3, 65, 1, 113, 17, 1, 0, 160, 33, 1, 32,
-        3, 66, 128, 128, 128, 128, 128, 32, 65, 2, 17, 2, 0, 33, 2, 33, 5, 34, 7, 32, 5, 32, 2, 26, 32, 4, 106,
-        33, 4, 32, 6, 124, 33, 6, 32, 4, 32, 3, 65, 15, 113, 65, 3, 17, 0, 0, 106, 33, 4, 32, 3, 65, 1, 106, 34,
-        3, 32, 0, 72, 13, 0, 11, 32, 1, 32, 4, 35, 0, 65, 8, 40, 2, 0, 106, 106, 183, 32, 6, 185, 160, 160, 11};
     auto m = std::make_shared<rivr_wasm::Module>();
     std::string err;
     check("parse_hot", parseModule(kHot, sizeof kHot, *m, &err) && validateModule(*m, &err));
@@ -2459,24 +2584,6 @@ static int runTests(bool verifyIR) {
     // nest: a loop in another, in the else part of an if, with locals of all types; inner: a long inner loop, two results;
     // values: a loop while there is another value on the stack, which is optimized at once; none: a short loop
     // caught: a handler in the loop, and a function that throws; held: a loop in the block of a handler, optimized at once
-    static const uint8_t kLoops[] = {
-        0, 97, 115, 109, 1, 0, 0, 0, 1, 31, 6, 95, 1, 127, 1, 96, 1, 127, 1, 127, 96, 1, 127, 0, 96, 2, 127, 124,
-        1, 124, 96, 1, 127, 2, 127, 126, 96, 0, 2, 127, 126, 3, 8, 7, 3, 4, 1, 2, 1, 1, 1, 13, 3, 1, 0, 2, 7, 48,
-        6, 4, 110, 101, 115, 116, 0, 0, 5, 105, 110, 110, 101, 114, 0, 1, 6, 118, 97, 108, 117, 101, 115, 0, 2,
-        4, 110, 111, 110, 101, 0, 3, 6, 99, 97, 117, 103, 104, 116, 0, 5, 4, 104, 101, 108, 100, 0, 6, 10, 226,
-        2, 7, 138, 1, 4, 2, 127, 1, 126, 1, 125, 1, 99, 0, 65, 5, 251, 0, 0, 33, 6, 67, 0, 0, 0, 63, 33, 5, 66,
-        125, 33, 4, 32, 0, 65, 0, 72, 4, 64, 68, 0, 0, 0, 0, 0, 0, 240, 191, 15, 5, 2, 64, 3, 64, 65, 0, 33, 3,
-        3, 64, 32, 4, 66, 5, 126, 32, 3, 173, 124, 33, 4, 32, 1, 32, 5, 187, 160, 33, 1, 32, 3, 65, 1, 106, 34,
-        3, 65, 172, 2, 73, 13, 0, 11, 32, 6, 32, 6, 251, 2, 0, 0, 32, 3, 106, 251, 5, 0, 0, 32, 2, 65, 1, 106, 34,
-        2, 32, 0, 78, 13, 1, 12, 0, 11, 0, 11, 11, 32, 1, 32, 6, 251, 2, 0, 0, 183, 160, 32, 4, 167, 183, 160, 11,
-        45, 1, 2, 127, 3, 64, 3, 64, 32, 1, 65, 3, 108, 32, 2, 106, 33, 1, 32, 2, 65, 1, 106, 34, 2, 32, 0, 71,
-        13, 0, 11, 32, 1, 69, 4, 64, 12, 1, 11, 11, 32, 1, 32, 2, 172, 11, 24, 0, 32, 0, 65, 3, 108, 3, 127, 32,
-        0, 65, 1, 107, 33, 0, 32, 0, 13, 0, 65, 11, 11, 106, 11, 14, 0, 3, 64, 32, 0, 65, 1, 107, 34, 0, 13, 0,
-        11, 11, 17, 0, 32, 0, 65, 7, 112, 69, 4, 64, 32, 0, 8, 0, 11, 65, 1, 11, 51, 1, 2, 127, 3, 64, 2, 64, 2,
-        127, 31, 64, 1, 0, 0, 0, 32, 2, 32, 1, 16, 4, 106, 33, 2, 12, 2, 11, 0, 11, 32, 2, 106, 33, 2, 11, 32, 1,
-        65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32, 2, 11, 56, 1, 2, 127, 2, 127, 31, 64, 1, 0, 0, 0, 3, 64, 32,
-        2, 32, 1, 65, 7, 108, 65, 1, 106, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32,
-        1, 65, 7, 108, 16, 4, 26, 11, 0, 11, 32, 2, 106, 11};
     for (const bool isPolled : {false, true}) {
       auto m = std::make_shared<rivr_wasm::Module>();
       std::string err;
@@ -2511,8 +2618,8 @@ static int runTests(bool verifyIR) {
       isRight("loop_held_codes", 1);
     }
   }
-  std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
-  return fail ? 1 : 0;
+  testHelpers(check, verifyIR);
+  return report();
 }
 
 static int runBench(const HostImports& imports) {
@@ -2757,7 +2864,7 @@ int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose);
 }
 
 int main(int argc, char** argv) {
-  bool test = false, bench = false, verifyIR = false, verbose = false;
+  bool test = false, helpersOnly = false, bench = false, verifyIR = false, verbose = false;
   rivr_wasm::HostImports imports;
   const char* specJson = nullptr;
   const char* file = nullptr;
@@ -2766,6 +2873,8 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++)
     if (std::strcmp(argv[i], "--test") == 0)
       test = true;
+    else if (std::strcmp(argv[i], "--test-helpers") == 0)  // the part with compiler threads, for ThreadSanitizer
+      test = helpersOnly = true;
     else if (std::strcmp(argv[i], "--bench") == 0)
       bench = true;
     else if (std::strcmp(argv[i], "--verify-ir") == 0)
@@ -2785,12 +2894,12 @@ int main(int argc, char** argv) {
   if (specJson)
     return rivr_wasm::runSpecJson(specJson, verifyIR, verbose);
   if (test)
-    return runTests(verifyIR);
+    return runTests(verifyIR, helpersOnly);
   if (bench)
     return runBench(imports);
   if (!file) {
     std::fprintf(stderr,
-                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--poll] [--verbose] [--spec-json <file.json>] "
+                 "usage: wasmjit [--test] [--test-helpers] [--bench] [--verify-ir] [--poll] [--verbose] [--spec-json <file.json>] "
                  "[file.wasm [export [i32-args...]]]\n");
     return 1;
   }

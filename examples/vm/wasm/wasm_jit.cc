@@ -894,12 +894,38 @@ struct WasmCompiler;
 // The code of a module. Each function is compiled at its first call, together with copies of the small functions that it
 // calls, so that these can be inlined. Calls to others go to a stub until there is code, and are patched then.
 struct WasmCode {
+  // What is left to do for functions after their lowering. Everything is its own, so that any thread can compile it
+  struct Unit {
+    static constexpr uint32_t NO_LOOP = UINT32_MAX;
+    struct Callee {
+      uint32_t func;
+      void* fn;  // that the unit calls
+    };
+    uint32_t func = 0, loop = NO_LOOP;
+    bool isQuick = false, verifyIR = false;
+    std::shared_ptr<JitCodeCache> cache;  // the code can stay here only as long as this
+    std::unique_ptr<IRModule> M;
+    Vec<JitSym> syms;
+    u32 root = 0;
+    std::unordered_map<Sym, Callee> callees;
+    std::shared_ptr<std::atomic<bool>> stop = std::make_shared<std::atomic<bool>>(false);
+
+    std::unique_ptr<JitImage> img;
+    void* fn = nullptr;
+    std::string err;
+    std::atomic<bool> isDone{false};
+
+    bool compile(Target& T);
+  };
+
   const Module& mod;
   CompiledModule& out;
   const bool guardMem0, verifyIR, isPolled;
   std::unique_ptr<Target> target;
-  JitCodeCache cache;
+  std::shared_ptr<JitCodeCache> cache = std::make_shared<JitCodeCache>();
   std::vector<std::unique_ptr<JitImage>> images;
+  std::shared_ptr<std::atomic<bool>> hasReady = std::make_shared<std::atomic<bool>>(false);
+  std::vector<std::shared_ptr<Unit>> running;  // what compiler threads work on
 
   uint32_t numImportedFuncs = 0;
   std::vector<ValType> globalTypes, tableElemTypes;
@@ -920,6 +946,12 @@ struct WasmCode {
     uint32_t at;  // in extRel32 or extGot
     bool isBranch;
   };
+  static void patch(const Site& at, void* fn) {
+    if (at.isBranch)
+      at.img->patchExtCall(at.img->extRel32[at.at], fn);
+    else
+      at.img->patchGotSlot(at.at, fn);
+  }
   std::vector<std::vector<Site>> sites;  // calls of functions without optimized code
   std::unordered_map<uint64_t, void*> loopFns;  // of function and loop
   std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
@@ -927,16 +959,25 @@ struct WasmCode {
 
   WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options);
   bool begin(std::string& err);
-  bool compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err, bool isQuick = false);
+  bool compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err);
   bool makeStubs(const std::vector<uint32_t>& funcs, std::string& err);
-  bool makeFunc(uint32_t func, std::string& err);
-  void* makeUnit(WasmCompiler& c, u32 root, std::string& err);
+  ~WasmCode();
+  bool makeFunc(uint32_t func, VmAsyncJit* helpers, std::string& err);
+  std::shared_ptr<Unit> lower(WasmCompiler& c, u32 root, std::string& err);
+  std::shared_ptr<Unit> lowerLoop(uint32_t func, uint32_t loop, std::string& err);
+  std::shared_ptr<Unit> lowerFunc(uint32_t func, std::string& err);
+  void* place(Unit& u);
+  void setCode(uint32_t func, void* fn, bool isQuick);
+  bool compileLater(uint32_t func, uint32_t loop, VmAsyncJit& helpers, std::string& err);
+  std::vector<uint32_t> takeReady();
   size_t copyLimit(uint32_t func) const;
   bool startsQuick(uint32_t func) const;
-  void* makeLoopCode(uint32_t func, uint32_t loop, std::string& err);
+  void* makeLoopCode(uint32_t func, uint32_t loop, VmAsyncJit* helpers, std::string& err);
   // How often a function runs in the code of the quick compiler, a round of a loop counts as well. Its optimization takes
   // as long as about so many runs, and the time of both grows with its size
   static constexpr int32_t kQuickRuns = 1 << 15;
+  // After how many more it asks again for the code of a compiler thread
+  static constexpr int32_t kAskRuns = 1 << 10;
   // Called at least in each 16th run of a function that is optimized now
   bool isWarm(uint32_t func) const {
     return out.isOptimized[func] || (out.hasCode[func] && out.callsLeft[func] <= kQuickRuns - kQuickRuns / 16);
@@ -959,7 +1000,8 @@ struct WasmCompiler {
   const Module& mod;
   const Target* target;
   const bool guardMem0;
-  IRModule M;
+  std::unique_ptr<IRModule> owned = std::make_unique<IRModule>();
+  IRModule& M = *owned;
   Vec<JitSym> syms;
   u32 hostCache[H_COUNT];
   u32 simdLoadLaneCache = UINT32_MAX;
@@ -6038,8 +6080,11 @@ bool WasmCode::begin(std::string& err) {
   return makeStubs(refs, err);
 }
 
-bool WasmCode::compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err, bool isQuick) {
+static std::unique_ptr<JitImage> compileIR(IRModule& M, const Vec<JitSym>& syms, Target& T, int optLevel, bool isQuick,
+                                           bool verifyIR, const std::atomic<bool>* stop, JitCodeCache& cache, Obj& obj,
+                                           std::string& err) {
   CompileOptions opt;
+  opt.stop = stop;
   opt.optLevel = optLevel;
   opt.tierFast = isQuick;
   opt.contract = false;   // Wasm forbids contracting separate mul+add into FMA
@@ -6047,13 +6092,34 @@ bool WasmCode::compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, s
   opt.verifyIr = verifyIR;
   auto img = std::make_unique<JitImage>();
   StrBuf why;
-  auto run = [&] { return jitCompileIR(M, *target, opt, *img, obj, &why, &syms, nullptr, &cache); };
+  auto run = [&] { return jitCompileIR(M, T, opt, *img, obj, &why, &syms, nullptr, &cache); };
   if (!vmWithStack(run)) {
     err = why.size() ? std::string(why.buf.p, why.size()) : "rivr JIT compile failed";
-    return false;
+    return nullptr;
   }
+  return img;
+}
+
+bool WasmCode::compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err) {
+  auto img = compileIR(M, syms, *target, optLevel, false, verifyIR, nullptr, *cache, obj, err);
+  if (!img)
+    return false;
   images.push_back(std::move(img));
   return true;
+}
+
+bool WasmCode::Unit::compile(Target& T) {
+  Obj obj;
+  img = compileIR(*M, syms, T, isQuick ? 1 : 2, isQuick, verifyIR, stop.get(), *cache, obj, err);
+  if (img)
+    fn = img->func(obj, root);
+  M.reset();
+  return fn;
+}
+
+WasmCode::~WasmCode() {
+  for (const auto& u : running)
+    u->stop->store(true, std::memory_order_relaxed);
 }
 
 // Stubs for those functions that have neither code nor a stub
@@ -6110,86 +6176,188 @@ size_t WasmCode::copyLimit(uint32_t func) const {
   return 8 * WasmCompiler::kCopyBytes + 2 * size;
 }
 
-// Compiles the unit and returns the code of its function `root`
-void* WasmCode::makeUnit(WasmCompiler& c, u32 root, std::string& err) {
+// Lowers the functions of the unit, and takes everything that the compiler needs out of `c`
+std::shared_ptr<WasmCode::Unit> WasmCode::lower(WasmCompiler& c, u32 root, std::string& err) {
   for (size_t k = 0; k < c.bodies.size(); k++)
     if (!c.compileBody(c.bodies[k], err))
       return nullptr;
   if (!makeStubs(c.externs, err))
     return nullptr;
-  std::unordered_map<Sym, uint32_t> names;
+  auto u = std::make_shared<Unit>();
   for (uint32_t f : c.externs) {
     const Sym name = c.M.funcs[c.at.func[f]]->name;
-    names.emplace(name, f);
+    u->callees.emplace(name, Unit::Callee{f, out.stubFns[f]});
     c.syms.push(JitSym{S(name), out.stubFns[f]});
   }
-  Obj obj;
-  if (!compile(c.M, c.syms, c.isQuick ? 1 : 2, obj, err, c.isQuick))
-    return nullptr;
-  JitImage* img = images.back().get();
+  u->isQuick = c.isQuick;
+  u->verifyIR = verifyIR;
+  u->cache = cache;
+  u->M = std::move(c.owned);
+  u->syms = std::move(c.syms);
+  u->root = root;
+  return u;
+}
+
+std::shared_ptr<WasmCode::Unit> WasmCode::lowerFunc(uint32_t func, std::string& err) {
+  WasmCompiler c(*this);
+  c.copyLimit = copyLimit(func);
+  c.hasProfile = out.hasCode[func];
+  auto u = lower(c, c.funcOf(func, true), err);
+  if (u)
+    u->func = func;
+  return u;
+}
+
+std::shared_ptr<WasmCode::Unit> WasmCode::lowerLoop(uint32_t func, uint32_t loop, std::string& err) {
+  WasmCompiler c(*this);
+  c.copyLimit = copyLimit(func);
+  c.hasProfile = out.hasCode[func];
+  const uint32_t def = func - numImportedFuncs;
+  FuncType ft;
+  ft.params.push_back(sizeof(void*) == 8 ? ValType::I64 : ValType::I32);  // the locals
+  ft.results = mod.types[mod.funcs[def].typeIdx].results;
+  IRFunc* f = c.addFunc("loop", func, ft, true);
+  auto u = c.compileFunc(def, f, err, nullptr, loop) ? lower(c, f->index, err) : nullptr;
+  if (u) {
+    u->func = func;
+    u->loop = loop;
+  }
+  return u;
+}
+
+// Takes the code of a unit, which stays from now on. Calls of functions that have other code than at the lowering change
+void* WasmCode::place(Unit& u) {
+  JitImage* img = u.img.get();
+  images.push_back(std::move(u.img));
   auto addSite = [&](Sym name, uint32_t at, bool isBranch) {
-    if (auto it = names.find(name); it != names.end() && !out.isOptimized[it->second])
-      sites[it->second].push_back({img, at, isBranch});
+    const auto it = u.callees.find(name);
+    if (it == u.callees.end())
+      return;
+    const auto [func, fn] = it->second;
+    if (out.stubFns[func] != fn)
+      patch({img, at, isBranch}, out.stubFns[func]);
+    if (!out.isOptimized[func])
+      sites[func].push_back({img, at, isBranch});
   };
   for (uint32_t i = 0; i < img->extRel32.n; i++)
     addSite(img->extRel32[i].first, i, true);
   for (uint32_t i = 0; i < img->extGot.n; i++)
     addSite(img->extGot[i].first, i, false);
-  return img->func(obj, root);
+  return u.fn;
 }
 
-// The first code of a function, or the optimized one in its place when it was called often
-bool WasmCode::makeFunc(uint32_t func, std::string& err) {
-  void* fn = nullptr;
-  bool isQuick = !out.hasCode[func] && startsQuick(func);
-  if (isQuick) {
-    WasmCompiler c(*this);
-    c.isQuick = true;
-    fn = makeUnit(c, c.funcOf(func, true), err);
-    if (!fn && !c.hasStateAtLoop)
-      return false;
-    isQuick = fn != nullptr;
-  }
-  if (isQuick && !makeStubs({func}, err))
-    return false;
-  if (!isQuick) {
-    WasmCompiler c(*this);
-    c.copyLimit = copyLimit(func);
-    c.hasProfile = out.hasCode[func];
-    fn = makeUnit(c, c.funcOf(func, true), err);
-    if (!fn)
-      return false;
-  }
+void WasmCode::setCode(uint32_t func, void* fn, bool isQuick) {
   out.stubFns[func] = out.codeFns[func] = fn;
   out.hasCode[func] = true;
   out.isOptimized[func] = !isQuick;
   out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
   out.callsLeft[func] = isQuick ? kQuickRuns : 0;
   for (const Site& at : sites[func])
-    if (at.isBranch)
-      at.img->patchExtCall(at.img->extRel32[at.at], fn);
-    else
-      at.img->patchGotSlot(at.at, fn);
+    patch(at, fn);
   if (!isQuick)
     std::vector<Site>().swap(sites[func]);
+}
+
+// Hands a unit to the compiler threads, unless these have enough of this module. False: it can not be compiled
+bool WasmCode::compileLater(uint32_t func, uint32_t loop, VmAsyncJit& helpers, std::string& err) {
+  out.callsLeft[func] = kAskRuns;
+  // The threads went before they came to it
+  running.erase(std::remove_if(running.begin(), running.end(), [](const auto& u) { return u.use_count() == 1 && !u->isDone; }),
+                running.end());
+  for (const auto& u : running)
+    if (u->func == func && u->loop == loop)
+      return true;
+  if (running.size() >= helpers.maxWorkers() || helpers.pending.load(std::memory_order_relaxed) >= helpers.maxPending() / 2)
+    return true;
+  auto u = loop == Unit::NO_LOOP ? lowerFunc(func, err) : lowerLoop(func, loop, err);
+  if (!u)
+    return false;
+  auto job = std::make_unique<VmAsyncJob>();
+  job->prio = loop == Unit::NO_LOOP ? 1 : 0;  // a loop waits for it
+  job->stop = u->stop;
+  job->run = [u, ready = hasReady](Target& T) {
+    u->compile(T);
+    u->isDone.store(true, std::memory_order_release);
+    ready->store(true, std::memory_order_release);
+  };
+  running.push_back(u);
+  if (!helpers.enqueue(std::move(job))) {
+    u->compile(*target);
+    u->isDone = true;
+    *hasReady = true;
+  }
   return true;
 }
 
-void* WasmCode::makeLoopCode(uint32_t func, uint32_t loop, std::string& err) {
-  void*& fn = loopFns[(uint64_t)func << 32 | loop];
-  if (!fn) {
-    WasmCompiler c(*this);
-    c.copyLimit = copyLimit(func);
-    c.hasProfile = out.hasCode[func];
-    const uint32_t def = func - numImportedFuncs;
-    FuncType ft;
-    ft.params.push_back(sizeof(void*) == 8 ? ValType::I64 : ValType::I32);  // the locals
-    ft.results = mod.types[mod.funcs[def].typeIdx].results;
-    IRFunc* f = c.addFunc("loop", func, ft, true);
-    if (c.compileFunc(def, f, err, nullptr, loop))
-      fn = makeUnit(c, f->index, err);
+std::vector<uint32_t> WasmCode::takeReady() {
+  hasReady->exchange(false, std::memory_order_acquire);
+  std::vector<std::shared_ptr<Unit>> done;
+  for (size_t i = 0; i < running.size();)
+    if (running[i]->isDone.load(std::memory_order_acquire)) {
+      done.push_back(std::move(running[i]));
+      running.erase(running.begin() + i);
+    } else {
+      i++;
+    }
+  std::vector<uint32_t> funcs;
+  for (const auto& u : done) {
+    if (!u->fn) {
+      if (!*u->stop)
+        out.callsLeft[u->func] = INT32_MAX;  // goes on with what there is
+      continue;
+    }
+    void* fn = place(*u);
+    if (u->loop != Unit::NO_LOOP) {
+      loopFns[(uint64_t)u->func << 32 | u->loop] = fn;
+    } else {
+      setCode(u->func, fn, false);
+      funcs.push_back(u->func);
+    }
   }
-  return fn;
+  return funcs;
+}
+
+// The first code of a function, or the optimized one in its place when it was called often
+bool WasmCode::makeFunc(uint32_t func, VmAsyncJit* helpers, std::string& err) {
+  if (out.hasCode[func] && helpers && helpers->enabled)
+    return compileLater(func, Unit::NO_LOOP, *helpers, err);
+  std::shared_ptr<Unit> u;
+  if (!out.hasCode[func] && startsQuick(func)) {
+    WasmCompiler c(*this);
+    c.isQuick = true;
+    u = lower(c, c.funcOf(func, true), err);
+    if (!u && !c.hasStateAtLoop)
+      return false;
+    if (u && !makeStubs({func}, err))
+      return false;
+  }
+  if (!u)
+    u = lowerFunc(func, err);
+  if (!u || !u->compile(*target)) {
+    if (u)
+      err = u->err;
+    return false;
+  }
+  setCode(func, place(*u), u->isQuick);
+  return true;
+}
+
+// Null with no error: compiler threads are still at it
+void* WasmCode::makeLoopCode(uint32_t func, uint32_t loop, VmAsyncJit* helpers, std::string& err) {
+  const uint64_t key = (uint64_t)func << 32 | loop;
+  if (const auto it = loopFns.find(key); it != loopFns.end())
+    return it->second;
+  if (helpers && helpers->enabled) {
+    compileLater(func, loop, *helpers, err);
+    return nullptr;
+  }
+  auto u = lowerLoop(func, loop, err);
+  if (!u || !u->compile(*target)) {
+    if (u)
+      err = u->err;
+    return nullptr;
+  }
+  return loopFns[key] = place(*u);
 }
 
 EntryFn WasmCode::entry(uint32_t typeIdx, std::string& err) {
@@ -6211,13 +6379,16 @@ CompiledModule::~CompiledModule() = default;
 
 bool CompiledModule::begin(const Module& mod, const CodeOptions& options, std::string& err) {
   _code = std::make_unique<WasmCode>(mod, *this, options);
+  hasReady = _code->hasReady.get();
   hasCode.assign(funcTypeIds.size(), false);
   isOptimized.assign(funcTypeIds.size(), false);
   return _code->begin(err);
 }
 
-void* CompiledModule::code(uint32_t func, std::string& err) {
-  if (isWanted(func) && !_code->makeFunc(func, err)) {
+std::vector<uint32_t> CompiledModule::takeReady() { return _code->takeReady(); }
+
+void* CompiledModule::code(uint32_t func, VmAsyncJit* helpers, std::string& err) {
+  if (isWanted(func) && !_code->makeFunc(func, helpers, err)) {
     if (!hasCode[func])
       return nullptr;
     callsLeft[func] = INT32_MAX;  // goes on with what there is
@@ -6225,9 +6396,9 @@ void* CompiledModule::code(uint32_t func, std::string& err) {
   return codeFns[func];
 }
 
-void* CompiledModule::loopCode(uint32_t func, uint32_t loop, std::string& err) {
-  void* fn = _code->makeLoopCode(func, loop, err);
-  if (!fn)
+void* CompiledModule::loopCode(uint32_t func, uint32_t loop, VmAsyncJit* helpers, std::string& err) {
+  void* fn = _code->makeLoopCode(func, loop, helpers, err);
+  if (!fn && !err.empty())
     callsLeft[func] = INT32_MAX;  // goes on with what there is
   return fn;
 }

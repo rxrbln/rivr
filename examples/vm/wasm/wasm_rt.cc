@@ -685,10 +685,21 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
     err = "invalid wasm function index";
     return nullptr;
   }
+  takeCode();
+  void* const had = _compiled->codeFns[funcIdx];
   if (!_compiled->isWanted(funcIdx))
-    return _compiled->codeFns[funcIdx];
+    return had;
   const double from = vmNowMs();
-  void* fn = _compiled->code(funcIdx, err);
+  void* fn = _compiled->code(funcIdx, _helpers, err);
+  if (fn != had)
+    placeCode(funcIdx);
+  if (compiled)
+    compiled(vmNowMs() - from);
+  return fn;
+}
+
+// Tells the instances of this code about the new one of a function
+void Instance::placeCode(uint32_t funcIdx) {
   const size_t imported = _mod->numImportedFuncs;
   const size_t work = 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
   for (Instance* user : _compiled->users) {
@@ -697,15 +708,19 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
     user->_stubWork += work;
     user->replaceStubs();
   }
-  if (compiled)
-    compiled(vmNowMs() - from);
-  return fn;
+}
+
+void Instance::takeCode() {
+  if (__builtin_expect(_compiled && _compiled->hasReady->load(std::memory_order_relaxed), 0))
+    for (uint32_t func : _compiled->takeReady())
+      placeCode(func);
 }
 
 void* Instance::loopCode(uint32_t funcIdx, uint32_t loop) {
+  takeCode();
   const double from = vmNowMs();
   std::string err;
-  void* fn = _compiled->loopCode(funcIdx, loop, err);
+  void* fn = _compiled->loopCode(funcIdx, loop, _helpers, err);
   if (compiled)
     compiled(vmNowMs() - from);
   return fn;
@@ -791,6 +806,7 @@ int32_t Instance::pollHost() {
   // not more at once, as the time may have gone elsewhere or the next loop may do more
   const double rounds = _pollRounds * std::clamp(kEveryMs / took, 0.125, 2.0);
   _pollRounds = (int32_t)std::clamp(rounds, (double)kMin, (double)kMax);
+  takeCode();
   if (_poll && _poll())
     rivr_wasm_trap(&_ctx, TRAP_ENDED);
   return _ctx.rounds = _pollRounds;
@@ -1219,6 +1235,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   options.verifyIR = verifyIR;
   options.guardMem0 = sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded();
   options.isPolled = (bool)(_poll = imports.poll);
+  _helpers = imports.helpers;
   std::string compErr;
   _compiled = _mod->compiled(options, compErr);
   if (!_compiled)
@@ -1347,6 +1364,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const std::unordered_map
 }
 
 void Instance::syncCtx() {
+  takeCode();
   _globalPtrs.resize(_globals.size());
   for (size_t i = 0; i < _globals.size(); i++)
     _globalPtrs[i] = _globals[i] ? _globals[i]->storage : nullptr;
@@ -1388,6 +1406,7 @@ void Instance::syncCtx() {
 }
 
 void Instance::syncFastCtx() {
+  takeCode();
   _ctx.trap = 0;
   uint32_t curEpoch = gGrowEpoch.load(std::memory_order_acquire);
   if (__builtin_expect(curEpoch == _ctx.lastGrowEpoch, 1))
