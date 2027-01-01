@@ -815,15 +815,12 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
   return true;
 }
 
-bool validate(const uint8_t* data, size_t size, std::string* err) {
+bool validateModule(const Module& mod, std::string* err) {
   auto fail = [&](const char* msg) {
     if (err)
       *err = msg;
     return false;
   };
-  Module mod;
-  if (!parseModule(data, size, mod, err))
-    return false;
 
   uint32_t totalFuncs = mod.numImportedFuncs + (uint32_t)mod.funcs.size();
   uint32_t totalTables = mod.totalTables();
@@ -831,18 +828,12 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
   uint32_t totalGlobals = mod.numImportedGlobals + (uint32_t)mod.globals.size();
   uint32_t totalTags = mod.totalTags();
 
+  std::vector<uint32_t> importTypes;
+  for (const Import& imp : mod.imports)
+    if (imp.kind == 0)
+      importTypes.push_back(imp.typeIdx);
   auto funcTypeIdx = [&](uint32_t funcIdx) -> uint32_t {
-    if (funcIdx < mod.numImportedFuncs) {
-      uint32_t seen = 0;
-      for (const Import& imp : mod.imports) {
-        if (imp.kind == 0) {
-          if (seen == funcIdx)
-            return imp.typeIdx;
-          seen++;
-        }
-      }
-    }
-    return mod.funcs[funcIdx - mod.numImportedFuncs].typeIdx;
+    return funcIdx < importTypes.size() ? importTypes[funcIdx] : mod.funcs[funcIdx - importTypes.size()].typeIdx;
   };
 
   std::vector<ValType> globalTypes;
@@ -2040,9 +2031,12 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
     return true;
   };
 
-  for (const FuncBody& fb : mod.funcs)
-    if (!validateFuncBody(fb))
+  for (size_t i = 0; i < mod.funcs.size(); i++)
+    if (!validateFuncBody(mod.funcs[i])) {
+      if (err)
+        *err = (err->empty() ? "invalid instruction" : *err) + " in function " + std::to_string(importTypes.size() + i);
       return false;
+    }
 
   if (mod.startFunc >= 0) {
     if ((uint64_t)mod.startFunc >= totalFuncs)
@@ -2095,6 +2089,11 @@ bool validate(const uint8_t* data, size_t size, std::string* err) {
   }
 
   return true;
+}
+
+bool validate(const uint8_t* data, size_t size, std::string* err) {
+  Module mod;
+  return parseModule(data, size, mod, err) && validateModule(mod, err);
 }
 
 }  // namespace rivr_wasm

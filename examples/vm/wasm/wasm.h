@@ -403,8 +403,9 @@ struct Module {
   }
 };
 
-// Parse and validate a WebAssembly binary module (including instruction-level validation).
+// Reads the sections; validateModule() checks what they say, with every instruction of the bodies.
 bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err = nullptr);
+bool validateModule(const Module& mod, std::string* err = nullptr);
 bool validate(const uint8_t* data, size_t size, std::string* err = nullptr);
 
 // Runtime linear memory (supports unshared growable, shared fixed-base atomic, and memory64).

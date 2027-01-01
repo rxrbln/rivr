@@ -1050,7 +1050,7 @@ static JSObject* wasmCompileModuleBytes(JSRuntime* rt, const uint8_t* ptr, size_
   wasmCheckAllowed(rt);
   auto mod = std::make_shared<rivr_wasm::Module>();
   std::string err;
-  if (!rivr_wasm::parseModule(ptr, len, *mod, &err))
+  if (!rivr_wasm::parseModule(ptr, len, *mod, &err) || !rivr_wasm::validateModule(*mod, &err))
     wasmThrowCompileError(rt, err.empty() ? "Invalid WebAssembly module" : err);
   JSObject* o = rt->newObject(0, rt->wasmState->moduleProto);
   attachNative<JSWasmModule, NK_WASM_MODULE>(o, JSWasmModule{std::move(mod)});
@@ -1980,7 +1980,7 @@ static bool wasmTryScheduleAsyncCompile(JSRuntime* rt, JSObject* outP, const uin
       [queue = std::move(queue), jobId, bytes = std::move(bytes)]() mutable {
         auto mod = std::make_shared<rivr_wasm::Module>();
         std::string err;
-        bool ok = rivr_wasm::parseModule(bytes.data(), bytes.size(), *mod, &err);
+        bool ok = rivr_wasm::parseModule(bytes.data(), bytes.size(), *mod, &err) && rivr_wasm::validateModule(*mod, &err);
         std::lock_guard<std::mutex> lk(queue->mu);
         if (queue->alive) {
           queue->completed.push_back(JSWasmState::AsyncDone{jobId, ok, ok ? std::move(mod) : nullptr, std::move(err)});
@@ -2435,6 +2435,9 @@ static int runWasmJsTests(bool verifyIr) {
       check("err_le", le instanceof WebAssembly.LinkError && le instanceof Error && le.name === "LinkError" && le.message === "bad link");
       check("err_re", re instanceof WebAssembly.RuntimeError && re instanceof Error && re.name === "RuntimeError" && re.message === "bad trap");
       check("err_compile_throw", catches(() => new WebAssembly.Module(badMagic), WebAssembly.CompileError));
+      let bodyErr;
+      try { new WebAssembly.Module(badStackBytes); } catch (e) { bodyErr = e; }
+      check("err_compile_body", bodyErr instanceof WebAssembly.CompileError && bodyErr.message.endsWith("in function 0"));
 
       // 3. Comprehensive module for Module/Instance/Memory/Global/Tag/Exception/multi-value/i64/traps
       // Types:
@@ -2641,6 +2644,11 @@ static int runWasmJsTests(bool verifyIr) {
       let compileRej = false;
       try { await WebAssembly.compile(badMagic); } catch (e) { compileRej = e instanceof WebAssembly.CompileError; }
       check("async_compile_rej", compileRej);
+      for (const [name, start] of [["compile", () => WebAssembly.compile(badStackBytes)], ["instantiate", () => WebAssembly.instantiate(badStackBytes, {})]]) {
+        let why;
+        try { await start(); } catch (e) { why = e; }
+        check("async_body_rej_" + name, why instanceof WebAssembly.CompileError);
+      }
 
       const ir1 = await WebAssembly.instantiate(addBytes);
       check("async_inst_bytes", ir1.module instanceof WebAssembly.Module && ir1.instance instanceof WebAssembly.Instance && ir1.instance.exports.add(20, 22) === 42);

@@ -2463,7 +2463,7 @@ int main(int argc, char** argv) {
 
   auto mod = std::make_shared<rivr_wasm::Module>();
   std::string err;
-  if (!rivr_wasm::parseModule(bytes.data(), bytes.size(), *mod, &err)) {
+  if (!rivr_wasm::parseModule(bytes.data(), bytes.size(), *mod, &err) || !rivr_wasm::validateModule(*mod, &err)) {
     std::fprintf(stderr, "parse error: %s\n", err.c_str());
     return 1;
   }

@@ -617,8 +617,8 @@ int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose) {
       }
       auto mod = std::make_shared<Module>();
       std::string err;
-      if (!parseModule(wasmBytes.data(), wasmBytes.size(), *mod, &err)) {
-        recordFail(line, "parseModule failed: " + err);
+      if (!parseModule(wasmBytes.data(), wasmBytes.size(), *mod, &err) || !validateModule(*mod, &err)) {
+        recordFail(line, "module rejected: " + err);
         continue;
       }
       auto inst = std::make_shared<Instance>();
