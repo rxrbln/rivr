@@ -15689,7 +15689,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
       if (pid == rt->propIndex || pid == rt->propInput || pid == rt->propGroups)
         return true;
     } else if (arr->flags & ARR_HAS_PROPS) {
-      if (arr->propsObj && rt->objHasOwn(arr->propsObj, rt->propKeyId(key)))
+      if (arr->propsObj && rt->objHasOwnAny(arr->propsObj, rt->propKeyId(key)))
         return true;
     }
     return false;
@@ -15783,37 +15783,19 @@ static JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32
   }
   return a[0];
 }
+static JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   JSVal key = n > 0 ? a[0] : JS_UNDEF;
-  if (isTag(th, TAG_OBJ)) {
+  if (isTag(th, TAG_OBJ) && !(asPtr<JSObject>(th)->flags & (OBJ_PROXY | OBJ_NATIVE))) {
     JSObject* o = asPtr<JSObject>(th);
-    if (o->flags & OBJ_PROXY) {
-      JSVal d = rt->proxyGetOwnPropDesc(o, isSym(key) ? key : fromPtr(TAG_STR, rt->newString(rt->toString(key))));
-      return (isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->internProp("enumerable"))))
-                 ? JS_TRUE
-                 : JS_FALSE;
-    }
     u32 pid = rt->propKeyId(key);
-    bool exists = rt->objHasOwn(o, pid) ||
-                  rt->objHasOwnAcc(o, pid);
-    return (exists && rt->isPropEnumerable(o, pid)) ? JS_TRUE : JS_FALSE;
+    return (rt->objHasOwnAny(o, pid) && rt->isPropEnumerable(o, pid)) ? JS_TRUE : JS_FALSE;
   }
-  if (isTag(th, TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(th);
-    if (!isSym(key)) {
-      std::string ks = rt->toString(key);
-      if (ks == "length")
-        return JS_FALSE;
-      char* end = nullptr;
-      long long idx = std::strtoll(ks.c_str(), &end, 10);
-      if (end && *end == '\0' && idx >= 0 && (uint64_t)idx < arr->len)
-        return JS_TRUE;
-    }
-    return JS_FALSE;
-  }
-  return hasOwnVal(rt, th, key) ? JS_TRUE : JS_FALSE;
+  JSVal da[2] = {th, key};
+  JSVal d = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
+  return isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->internProp("enumerable"))) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
@@ -23816,7 +23798,24 @@ static JSVal natObjectGetOwnPropSyms(JSRuntime* rt, JSVal, const JSVal* a, u32 n
     JSArray* arr = asPtr<JSArray>(roots[0]);
     if ((arr->flags & ARR_HAS_PROPS) && arr->propsObj)
       pushSyms(arr->propsObj);
+  } else if (isTag(roots[0], TAG_TYPED)) {
+    if (JSObject* po = asPtr<JSTypedArray>(roots[0])->namedProps)
+      pushSyms(po);
   }
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
+// ECMA-262 [[OwnPropertyKeys]]: indices, names, symbols
+static JSVal objectOwnKeys(JSRuntime* rt, JSVal v) {
+  if (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_PROXY))
+    return rt->proxyOwnKeys(asPtr<JSObject>(v));
+  JSVal roots[2] = {v, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  roots[1] = objectOwnStringKeys(rt, roots, 1, false);
+  JSArray* syms = asPtr<JSArray>(natObjectGetOwnPropSyms(rt, JS_UNDEF, roots, 1));
+  for (u32 i = 0; i < syms->len; i++)
+    rt->arrAppend(asPtr<JSArray>(roots[1]), rt->arrGetAt(syms, i));
   rt->gcTop = gf.prev;
   return roots[1];
 }
@@ -23829,48 +23828,12 @@ static JSVal natObjectGetOwnPropDescs(JSRuntime* rt, JSVal, const JSVal* a, u32 
   JSVal roots[4] = {a[0], ov, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  if (isTag(roots[0], TAG_OBJ) && (asPtr<JSObject>(roots[0])->flags & OBJ_PROXY)) {
-    roots[2] = rt->proxyOwnKeys(asPtr<JSObject>(roots[0]));
-    if (isTag(roots[2], TAG_ARR)) {
-      u32 klen = asPtr<JSArray>(roots[2])->len;
-      for (u32 i = 0; i < klen; i++) {
-        JSVal kv = asPtr<JSArray>(roots[2])->data[i];
-        roots[3] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), kv);
-        if (roots[3] != JS_UNDEF)
-          js_def_accessor_dyn(rt, roots[1], kv, roots[3], 3);
-      }
-    }
-  } else if (isTag(roots[0], TAG_OBJ) || isTag(roots[0], TAG_FUNC)) {
-    JSObject* o = isTag(roots[0], TAG_OBJ) ? asPtr<JSObject>(roots[0]) : asPtr<JSClosure>(roots[0])->props;
-    if (o) {
-      auto pids = rt->objAllOwnKeys(o, true, true);
-      for (u32 pid : pids) {
-        JSVal da[2] = {roots[0], rt->propKeyToVal(pid)};
-        roots[2] = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
-        if (roots[2] != JS_UNDEF)
-          js_def_accessor(rt, roots[1], pid, roots[2], 3);
-      }
-    }
-  } else if (isTag(a[0], TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(a[0]);
-    bool frz = (arr->flags & ARR_FROZEN) != 0;
-    bool sld = (arr->flags & (ARR_FROZEN | ARR_SEALED)) != 0;
-    for (u32 i = 0; i < arr->len; i++) {
-      if (rt->isArrHole(arr, i))
-        continue;
-      JSObject* d = rt->newObject(0, rt->objProto);
-      rt->setObjProp(d, rt->propValue, rt->arrGetAt(arr, i));
-      rt->setObjProp(d, rt->internProp("writable"), frz ? JS_FALSE : JS_TRUE);
-      rt->setObjProp(d, rt->internProp("enumerable"), JS_TRUE);
-      rt->setObjProp(d, rt->internProp("configurable"), sld ? JS_FALSE : JS_TRUE);
-      rt->setObjProp(out, rt->internProp(std::to_string(i)), fromPtr(TAG_OBJ, d));
-    }
-    JSObject* ld = rt->newObject(0, rt->objProto);
-    rt->setObjProp(ld, rt->propValue, fromNum((double)arr->len));
-    rt->setObjProp(ld, rt->internProp("writable"), frz ? JS_FALSE : JS_TRUE);
-    rt->setObjProp(ld, rt->internProp("enumerable"), JS_FALSE);
-    rt->setObjProp(ld, rt->internProp("configurable"), JS_FALSE);
-    rt->setObjProp(out, rt->propLength, fromPtr(TAG_OBJ, ld));
+  roots[2] = objectOwnKeys(rt, roots[0]);
+  for (u32 i = 0; i < asPtr<JSArray>(roots[2])->len; i++) {
+    JSVal da[2] = {roots[0], rt->arrGetAt(asPtr<JSArray>(roots[2]), i)};
+    roots[3] = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
+    if (roots[3] != JS_UNDEF)
+      js_def_accessor_dyn(rt, roots[1], da[1], roots[3], 3);
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -25470,38 +25433,7 @@ static JSVal natReflectApply(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natReflectOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isObjectLike(a[0]))
     rt->throwTypeError("Reflect.ownKeys called on non-object");
-  JSArray* out = rt->newArray(0);
-  JSVal ov = fromPtr(TAG_ARR, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  if (isTag(a[0], TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(a[0]);
-    if (o->flags & OBJ_PROXY) {
-      JSVal r = rt->proxyOwnKeys(o);
-      rt->gcTop = gf.prev;
-      return r;
-    }
-    // Array indices ascending, then other string keys, then symbol keys (ES spec OrdinaryOwnPropertyKeys order!)
-    for (u32 pid : rt->objAllOwnKeys(o, true, true))
-      rt->arrAppend(out, rt->propKeyToVal(pid));
-  } else if (isTag(a[0], TAG_FUNC)) {
-    JSClosure* cl = asPtr<JSClosure>(a[0]);
-    if (cl->props) {
-      JSVal pv = fromPtr(TAG_OBJ, cl->props);
-      rt->gcTop = gf.prev;
-      return natReflectOwnKeys(rt, JS_UNDEF, &pv, 1);
-    }
-  } else if (isTag(a[0], TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(a[0]);
-    if (!(arr->flags & ARR_SPARSE))
-      rt->arrEnsure(out, arr->len + 1);
-    for (u32 i = 0; i < arr->len; i++)
-      if (!rt->isArrHole(arr, i))
-        rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(std::to_string(i))));
-    rt->arrAppend(out, fromPtr(TAG_STR, rt->propStrs[rt->propLength]));
-  }
-  rt->gcTop = gf.prev;
-  return ov;
+  return objectOwnKeys(rt, a[0]);
 }
 JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   DepthGuard dg(this, protoDepth, 64);
@@ -79522,6 +79454,24 @@ static const char* const kBlockFnScript = R"JS(
   T(() => typeof notRun, '"undefined"'); if (bad.length > 1e9) { function notRun() {} } T(() => notRun, undefined); { function isRun() { return 1; } } T(() => isRun(), '1');
 )JS";
 
+// Own keys and descriptors of arrays, functions, typed arrays and String objects
+static const char* const kOwnKeysScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad += f + ' gives ' + String(r) + ';'; };
+  const S = Symbol('s'), a = [1, , 3], f = function q(x, y) { }, t = new Uint8Array(2), b = Object('ab');
+  a.foo = f.z = t.foo = b.k = 1; a[S] = f[S] = t[S] = 1; Object.defineProperty(a, 'hid', { value: 1 });
+  Object.defineProperty(a, 'acc', { get() { return 5; }, enumerable: true, configurable: true });
+  const keys = o => Reflect.ownKeys(o).map(String).join(), has = (o, ...k) => k.map(x => '' + +Object.prototype.propertyIsEnumerable.call(o, x) + +Object.hasOwn(o, x)).join();
+  T(() => keys(a), '0,2,length,foo,hid,acc,Symbol(s)'); T(() => keys(t), '0,1,foo,Symbol(s)'); T(() => keys(b), '0,1,length,k'); T(() => keys(f), 'length,name,prototype,z,Symbol(s)');
+  T(() => keys(() => 1), 'length,name'); T(() => keys(/(a)(?<n>b)/.exec('ab')), '0,1,2,length,index,input,groups'); T(() => keys(class { static s = 1; static m() { } }).split(',').sort(), 'length,m,name,prototype,s');
+  T(() => keys(new Proxy(a, {})), '0,2,length,foo,hid,acc,Symbol(s)'); T(() => Object.getOwnPropertySymbols(t).length, '1');
+  T(() => { const d = Object.getOwnPropertyDescriptors(a); return [Reflect.ownKeys(d).map(String), d.foo.value, d.hid.enumerable, typeof d.acc.get, d[S].value, d.length.writable]; }, '0,2,length,foo,hid,acc,Symbol(s),1,false,function,1,true');
+  T(() => { const g = Object.defineProperties(() => 1, Object.getOwnPropertyDescriptors(f)); return [g.name, g.length, g.z, g[S]]; }, 'q,2,1,1');
+  T(() => Object.keys(Object.getOwnPropertyDescriptors('ab')), '0,1,length');
+  T(() => has(a, 0, 1, 'foo', 'hid', 'acc', S, 'length', 'x'), '11,00,11,01,11,11,01,00'); T(() => has(f, 'length', 'name', 'prototype', 'z', S), '01,01,01,11,11');
+  T(() => has(t, 0, 2, 'foo', S), '11,00,11,11'); T(() => has(b, 1, 2, 'k', 'length'), '11,00,11,01'); T(() => has(/a/, 'lastIndex'), '01');
+)JS";
+
 // Methods of an array that it does not have from Array.prototype, in code compiled for plain arrays
 static const char* const kArrayMethodScript = R"JS(
   var bad = '';
@@ -84801,7 +84751,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
