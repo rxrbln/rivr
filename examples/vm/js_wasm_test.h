@@ -487,6 +487,43 @@ function wasmStrings() {
   const got = out.join(' '), want = 'hn TypeError true true false CompileError | grüße 😀 grüße 😀ab 1 0 0 0 q RuntimeError RuntimeError | 0 RuntimeError RuntimeError RuntimeError RuntimeError 0 3 97 99 RuntimeError RuntimeError 96354 4 252 56832 RuntimeError RuntimeError 132769278 360 108 110 108 RuntimeError -1690574336 220 112 97 97 RuntimeError 328165056 4 120 121 RuntimeError RuntimeError 56774447 | a b true RuntimeError true 2 ab/true2 /true0 /true0 bcd/true219 /true20 /true215 | 1 0 1 0 RuntimeError 1 -1 1 0 1 RuntimeError | fedcba dc RuntimeError RuntimeError true 1 RuntimeError 😀 RuntimeError | start€tarā true grüße 😀ab';
   return got === want ? "OK" : `got  ${got}\nwant ${want}`;
 }
+/* wasm-as -all --disable-compact-imports
+(module
+  (type $f (func (param i32) (result i32)))
+  (import "h" "t" (table 4 funcref))
+  (import "h" "m" (memory 1))
+  (global $g (mut i32) (i32.const 100))
+  (elem (i32.const 1) $add $twice)
+  (data (i32.const 0) "ab")
+  (data (i32.const 65535) "cd")
+  (func $add (type $f) (global.set $g (i32.add (global.get $g) (local.get 0))) (global.get $g))
+  (func $twice (type $f) (call $add (call $add (local.get 0)))))
+(module
+  (type $f (func (param i32) (result i32)))
+  (import "h" "t" (table 4 funcref))
+  (func (export "call") (param i32 i32) (result i32) (call_indirect (type $f) (local.get 0) (local.get 1))))
+*/
+function wasmFailed() {
+  const out = [], run = (f, ...v) => { try { return f(...v); } catch (e) { return e.constructor.name; } };
+  const t = new WebAssembly.Table({ element: 'anyfunc', initial: 4 }), m = new WebAssembly.Memory({ initial: 1 }), h = { t, m };
+  const make = bytes => new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)), { h });
+  const b = make([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 12, 2, 96, 2, 127, 127, 1, 127, 96, 1, 127, 1, 127, 2, 9, 1, 1, 104, 1, 116, 1,
+    112, 0, 4, 3, 2, 1, 0, 7, 8, 1, 4, 99, 97, 108, 108, 0, 0, 10, 11, 1, 9, 0, 32, 0, 32, 1, 17, 1, 0, 11]).exports;
+  for (let i = 0; i < 3; i++) out.push(run(make, [
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 2, 16, 2, 1, 104, 1, 109, 2, 0, 1, 1, 104, 1, 116, 1,
+    112, 0, 4, 3, 3, 2, 0, 0, 6, 7, 1, 127, 1, 65, 228, 0, 11, 9, 8, 1, 0, 65, 1, 11, 2, 0, 1, 12, 1, 2, 10, 22, 2,
+    11, 0, 35, 0, 32, 0, 106, 36, 0, 35, 0, 11, 8, 0, 32, 0, 16, 0, 16, 0, 11, 11, 17, 2, 0, 65, 0, 11, 2, 97, 98,
+    0, 65, 255, 255, 3, 11, 2, 99, 100]));
+  const garbage = []; for (let i = 0; i < 200000; i++) garbage[i % 100] = { i, s: 'x' + i };
+  for (let i = 0; i < 4; i++) out.push(run(b.call, 5, i));
+  out.push(t.get(0), t.get(1)(1), t.get(2)(1), t.get(1) === t.get(1), new Uint8Array(m.buffer, 0, 2).join());
+  t.set(0, t.get(2)), t.set(1, null), t.set(2, null);
+  for (let i = 0; i < 200000; i++) garbage[i % 100] = { i, s: 'x' + i };
+  out.push(run(b.call, 7, 0), run(b.call, 7, 1));
+  const got = out.join(' '), want = 'RuntimeError RuntimeError RuntimeError RuntimeError 105 220 RuntimeError  221 444 true 97,98 902 RuntimeError';
+  return got === want ? "OK" : `got  ${got}\nwant ${want}`;
+}
 )JS";
 
 static bool testWasmApi(bool verifyIr) {
@@ -496,7 +533,7 @@ static bool testWasmApi(bool verifyIr) {
     rt.verifyIr = verifyIr;
     rt.jitEnabled = jit;
     rt.evalSource(kWasmApiTests, false);
-    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects", "wasmStrings"}) {
+    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects", "wasmStrings", "wasmFailed"}) {
       const std::string got = rt.toString(rt.evalSource(std::string(name) + "()", true));
       if (got != "OK") {
         fprintf(stderr, "FAIL WebAssembly API (jit %d) %s: %s\n", (int)jit, name, got.c_str());
