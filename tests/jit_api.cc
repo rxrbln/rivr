@@ -1306,8 +1306,7 @@ static bool testFloatsInWords(Target& T) {
       c->imm = g->index;
       for (u32 k = 0; k < 10; k++)
         addArg(c, x[k == 9]);
-      return c;
-    }, &syms);
+      return c; }, &syms);
     if (!call || call(3, 5) != -2) {
       fprintf(stderr, "testFloatsInWords: arguments failed\n");
       return false;
@@ -1519,10 +1518,10 @@ static void vecModel(const VecCase& c, const u8* a, const u8* b, u8* out) {
     case Op::Or: r = ux | uy; break;
     case Op::Xor: r = ux ^ uy; break;
     case Op::Select: r = (U)(x < y ? ux : uy); break;
-    case Op::Eq: r = (U)-(x == y); break;
-    case Op::Ne: r = (U)-(x != y); break;
-    case Op::LtS: r = (U)-(x < y); break;
-    case Op::LtU: r = (U)-(ux < uy); break;
+    case Op::Eq: r = (U) - (x == y); break;
+    case Op::Ne: r = (U) - (x != y); break;
+    case Op::LtS: r = (U) - (x < y); break;
+    case Op::LtU: r = (U) - (ux < uy); break;
     case Op::SMin: r = (U)(x < y ? x : y); break;
     case Op::SMax: r = (U)(x < y ? y : x); break;
     case Op::UMin: r = ux < uy ? ux : uy; break;
@@ -1692,7 +1691,8 @@ static bool testVec16(Target& T, const char* unit) {
     };
     for (u32 k = 0; k < cases.n; k++) {
       const VecCase& c = cases[k];
-      const u32 at = c.ty == IT_VF32 ? 32 : c.ty == IT_VF64 ? 64 : 0;
+      const u32 at = c.ty == IT_VF32 ? 32 : c.ty == IT_VF64 ? 64
+                                                            : 0;
       Inst *x = load(c.ty, at), *y = load(c.ty, at + 16), *r;
       const u8 to = c.to ? c.to : c.ty;
       Inst* p = f->emitEnd(b, Op::Add, IT_W, L, dst, con(16 * k));
@@ -1803,6 +1803,75 @@ static bool testVec16(Target& T, const char* unit) {
   }
   return true;
 }
+// edge cases in Vec16 word lowering: sub-word variable shifts, mismatched-mask select, unreachable phi pred
+static bool testVec16WordsEdge(Target& T) {
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.cc = T.cc;
+  Obj o;
+  JitImage img;
+  IRFunc* f = addFunc(M, "vec16_edge", IT_VOID, {IT_W, IT_W, IT_W}, true);
+  Block* entry = f->newBlock(nullptr);
+  Block* dead = f->newBlock(nullptr);
+  Block* join = f->newBlock(nullptr);
+  const Loc L = IRFunc::zeroLoc;
+  Inst* src = f->emitEnd(entry, Op::Arg, IT_W);
+  Inst* dst = f->emitEnd(entry, Op::Arg, IT_W);
+  dst->imm = 1;
+  Inst* sh = f->emitEnd(entry, Op::Arg, IT_W);
+  sh->imm = 2;
+  auto con = [&](Block* blk, i64 v) { return f->emitConstEnd(blk, v, IT_W); };
+  Inst* va = f->emitEnd(entry, Op::VLoad, IT_V8, L, src, con(entry, 16));
+  va->size = 1;
+  Inst* vb = f->emitEnd(entry, Op::VLoad, IT_V8, L, f->emitEnd(entry, Op::Add, IT_W, L, src, con(entry, 16)), con(entry, 16));
+  vb->size = 1;
+  irEmitBr(f, entry, join, L);
+  Inst* deadV = f->emitEnd(dead, Op::VSplat, IT_V8, L, con(dead, 0));
+  irEmitBr(f, dead, join, L);
+  Inst* phi = f->emitEnd(join, Op::Phi, IT_V8, L, va, deadV);
+  // 1: variable scalar shift >= 8 on IT_V8 (must mask modulo 8)
+  Inst* s1 = f->emitEnd(join, Op::Shl, IT_V8, L, phi, sh);
+  // 2: per-lane vector ShrA with MSB-set counts on IT_V8 (must zero-extend & mask modulo 8)
+  Inst* s2 = f->emitEnd(join, Op::ShrA, IT_V8, L, phi, vb);
+  // 3: Select with IT_V8 mask choosing IT_V32 lanes
+  Inst* m8 = f->emitEnd(join, Op::LtS, IT_V8, L, phi, vb);
+  Inst* a32 = f->emitEnd(join, Op::Bitcast, IT_V32, L, phi);
+  Inst* b32 = f->emitEnd(join, Op::Bitcast, IT_V32, L, vb);
+  Inst* s3 = f->emitEnd(join, Op::Select, IT_V32, L, m8, a32);
+  addArg(s3, b32);
+  auto store = [&](Inst* v, u32 off, u8 sz) {
+    Inst* p = f->emitEnd(join, Op::Add, IT_W, L, dst, con(join, off));
+    Inst* st = f->emitEnd(join, Op::VStore, IT_VOID, L, p, v);
+    addArg(st, con(join, 16 / sz));
+    st->size = sz;
+  };
+  store(s1, 0, 1);
+  store(s2, 16, 1);
+  store(s3, 32, 4);
+  f->emitEnd(join, Op::Ret, IT_VOID);
+  if (!jitCompileFunc(M, f, T, o, 2))
+    return fprintf(stderr, "testVec16WordsEdge: compile failed\n"), false;
+  img.load(o, T, false);
+  auto fn = (void (*)(const u8*, u8*, intptr_t))img.lookup(o, "vec16_edge");
+  u8 in[32], out[48] = {};
+  for (u32 k = 0; k < 16; k++) {
+    in[k] = (u8)(0x81u + k * 9u);
+    in[16 + k] = (u8)(0x80u + k);  // MSB set, count >= 8
+  }
+  fn(in, out, 9);  // 9 & 7 == 1
+  for (u32 k = 0; k < 16; k++) {
+    const u8 w1 = (u8)(in[k] << 1);
+    const u8 w2 = (u8)((i8)in[k] >> (in[16 + k] & 7));
+    const u8 w3 = (i8)in[k] < (i8)in[16 + k] ? in[k] : in[16 + k];
+    if (out[k] != w1 || out[16 + k] != w2 || out[32 + k] != w3) {
+      fprintf(stderr, "testVec16WordsEdge: lane %u got (%02x,%02x,%02x) want (%02x,%02x,%02x)\n", k, out[k], out[16 + k], out[32 + k], w1, w2, w3);
+      return false;
+    }
+  }
+  return true;
+}
+
 // without vectors, with those of the baseline, and with all that the host has
 static bool testVec16s() {
   for (const char* unit : {"words", "baseline", "host"}) {
@@ -1812,6 +1881,8 @@ static bool testVec16s() {
     if (*unit == 'w')
       T->features &= ~(u64)FT_VEC;
     if (!testVec16(*T, unit))
+      return false;
+    if (*unit == 'w' && !testVec16WordsEdge(*T))
       return false;
   }
   return true;

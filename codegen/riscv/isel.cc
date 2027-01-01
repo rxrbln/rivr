@@ -1095,7 +1095,8 @@ struct Sel : ISel {
   void setLen(Inst* len, u32 d) {
     // AVL of at least 2 * VLMAX: rs1 zero, VLMAX (RVV 1.0 6.3)
     Inst* a = len->args[0];
-    u32 avl = loadedLen(a) ? u32(v(len)) : a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO : u32(reg(a));
+    u32 avl = loadedLen(a) ? u32(v(len)) : a->op == ::Op::Const && a->imm >= 1 << 17 ? ZERO
+                                                                                     : u32(reg(a));
     putI(VSETVLI, d, avl, vtype(lg((u32)len->imm), (i32)lmul));
   }
   RIVR_NOINLINE void resetSlp() {
@@ -2099,9 +2100,9 @@ struct Sel : ISel {
       u32 rs = reg(a), L = lg(laneBytes(vt));
       putI(VSETVLI, T1, ZERO, vtype(L, (i32)lmul));
       putI(isVecFloat(vt) ? VFMV_V_F : VMV_V_X, v(i), rs, 0);
-      if (curLen && curLen->bb == i->bb)
+      if (curLen && slpSew < 0 && (curLen->bb == i->bb || (ensureDominators(&f), irDominates(&f, curLen->bb, i->bb))))
         setLen(curLen, T1);
-      if (slpSew >= 0) {
+      else if (slpSew >= 0) {
         slpSew = (i32)L;
         slpVl = 0;
       }

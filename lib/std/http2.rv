@@ -660,6 +660,11 @@ pub struct H2Conn {
     fn bool send_window_update(u32 sid, isize inc) {
         if (inc <= 0)
             return true;
+        isize cur = if (sid == 0) conn_recv_win else stream_recv_win;
+        if inc > 0x7fffffff || cur > 0x7fffffff - inc {
+            err = "HTTP/2 flow-control window overflow";
+            return false;
+        }
         [4]u8 buf;
         store_be32(&buf[0], inc as u32 & 0x7fffffff);
         if (!write_frame(H2_WINDOW_UPDATE, 0, sid, &buf[0], 4))
@@ -796,6 +801,13 @@ pub struct H2Conn {
         if ftype == H2_RST_STREAM && fsid == cur_sid {
             err = "HTTP/2 stream reset";
             return false;
+        }
+        if ftype == H2_DATA {
+            if len > conn_recv_win {
+                err = "HTTP/2 receive window exceeded";
+                return false;
+            }
+            conn_recv_win -= len;
         }
         true
     }

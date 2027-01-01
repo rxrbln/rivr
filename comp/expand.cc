@@ -2644,7 +2644,10 @@ struct Vec16 : WordLanes {
     case Op::UAddSat: {
       const bool sat = i->op == Op::UAddSat;
       Inst* s = op(sat ? Op::Add : Op::Sub, x, y);
-      Inst* m = w(Op::Neg, mk(Op::LtU, IT_W, sat && lb >= B ? s : sat ? c((i64)lowMask(bits)) : x, sat && lb >= B ? x : sat ? s : y));
+      Inst* m = w(Op::Neg, mk(Op::LtU, IT_W, sat && lb >= B ? s : sat ? c((i64)lowMask(bits))
+                                                                      : x,
+                              sat && lb >= B ? x : sat ? s
+                                                       : y));
       if (lb > B)
         m = op(Op::Or, mk(Op::Shl, t, mk(Op::Ext64, t, m), konst(t, 32)), mk(Op::Ext64, t, m));
       return sat ? op(Op::Or, s, m) : negIf(s, m);
@@ -2665,11 +2668,14 @@ struct Vec16 : WordLanes {
     const u8 from = vecOf(i)->ty;
     const u32 lb = laneBytes(from);
     const bool mask = isCmp(i->op) || (i->op >= Op::FEq && i->op <= Op::FLe);
+    const bool shift = i->op == Op::Shl || i->op == Op::ShrL || i->op == Op::ShrA;
     const Op e = i->op == Op::LtS || i->op == Op::SMin || i->op == Op::SMax || i->op == Op::ShrA || i->op == Op::Abs || i->op == Op::MulHS || i->op == Op::MulHRS || (i->op == Op::IToF && i->sign) ? Op::SExt : Op::ZExt;
     for (u32 l = 0; l < 16 / lb; l++) {
       Inst *v[3] = {}, *s;
       for (u32 k = 0; k < i->args.n; k++)
-        v[k] = isVecTy(i->args[k]->ty) ? laneOf(i->args[k], i->args[k]->ty, l, e) : i->args[k];
+        v[k] = isVecTy(i->args[k]->ty) ? laneOf(i->args[k], i->args[k]->ty, l, shift && k == 1 ? Op::ZExt : e) : i->args[k];
+      if (shift && lb < B)
+        v[1] = v[1]->op == Op::Const ? konst(IT_W, (u64)v[1]->imm & (8 * lb - 1)) : w(Op::And, v[1], k(8 * lb - 1));
       if (lb > B && i->op >= Op::SMin && i->op <= Op::UMax) {
         const bool max = i->op == Op::SMax || i->op == Op::UMax;
         s = mk(Op::Select, IT_I64, mk(e == Op::SExt ? Op::LtS : Op::LtU, IT_W, v[max], v[!max]), v[0]);
@@ -2818,7 +2824,9 @@ struct Vec16 : WordLanes {
       return nullptr;
     case Op::VExtract: {
       const u32 sz = i->size;
-      u8 from = sz == 8 ? IT_V64 : sz == 4 ? IT_V32 : sz == 2 ? IT_V16 : IT_V8;
+      u8 from = sz == 8 ? IT_V64 : sz == 4 ? IT_V32
+                               : sz == 2   ? IT_V16
+                                           : IT_V8;
       if (isFloatTy(i->ty))
         from = sz == 8 ? IT_VF64 : IT_VF32;
       return laneOf(a, from, (u32)i->imm, Op::ZExt);
@@ -2851,7 +2859,7 @@ struct Vec16 : WordLanes {
       r = of(a);
       r.in = nullptr;
       for (u32 j = o / B; j * B < o + sz; j++)
-        r.w[j] = sz >= B ? nullptr : w(Op::And, r.w[j], k((i64)~(lowMask(8 * sz) << bitAt(o, sz))));
+        r.w[j] = sz >= B ? nullptr : w(Op::And, r.w[j], k((i64) ~(lowMask(8 * sz) << bitAt(o, sz))));
       put(r, (u32)i->imm, sz, b);
       return nullptr;
     }
@@ -2895,7 +2903,8 @@ struct Vec16 : WordLanes {
     case Op::VSwap:
     case Op::VReverse:
     case Op::Bswap: {
-      const u32 flip = i->op == Op::VSwap ? 8 : i->op == Op::VReverse ? 16 - lb : (u32)i->imm / 8 - 1;
+      const u32 flip = i->op == Op::VSwap ? 8 : i->op == Op::VReverse ? 16 - lb
+                                                                      : (u32)i->imm / 8 - 1;
       for (u32 o = 0; o < 16; o++)
         map[o] = (u8)(o ^ flip);
       return permuted(i, map, r);
@@ -2914,7 +2923,8 @@ struct Vec16 : WordLanes {
       return nullptr;
     }
     default:
-      if (!isVecTy(i->ty) || !vecOf(i) || i->op == Op::Call || i->op == Op::CallInd || i->op == Op::VNarrow || i->op == Op::VUnpack || (laneBytes(vecOf(i)->ty) != lb && i->op != Op::Bitcast))
+      if (!isVecTy(i->ty) || !vecOf(i) || i->op == Op::Call || i->op == Op::CallInd || i->op == Op::VNarrow || i->op == Op::VUnpack ||
+          (laneBytes(vecOf(i)->ty) != lb && i->op != Op::Bitcast && i->op != Op::Select))
         break;
       for (u32 j = 0; j < N; j++)
         if (!(r.w[j] = inWord(i, j))) {
@@ -2964,7 +2974,8 @@ struct Vec16 : WordLanes {
         if (i->op == Op::Phi) {
           r.fl = floatsOf(i);
           for (u32 j = 0; j < (r.fl ? 16u / r.fl : N); j++)
-            r.w[j] = mk(Op::Phi, r.fl == 4 ? (u8)IT_F32 : r.fl ? (u8)IT_F64 : (u8)IT_W);
+            r.w[j] = mk(Op::Phi, r.fl == 4 ? (u8)IT_F32 : r.fl ? (u8)IT_F64
+                                                               : (u8)IT_W);
           phis.push(i);
         } else {
           v = lower(i, r);
@@ -2988,9 +2999,18 @@ struct Vec16 : WordLanes {
       place();
     }
     for (Inst* i : phis)
-      for (u32 j = 0; j < 4 && words[i->id].w[j]; j++)
-        for (Inst* a : i->args)
-          addArg(words[i->id].w[j], words[a->id].w[j]);
+      for (u32 j = 0; j < 4 && words[i->id].w[j]; j++) {
+        Inst* p = words[i->id].w[j];
+        for (Inst* a : i->args) {
+          Inst* aw = a->id < words.n ? words[a->id].w[j] : nullptr;
+          if (!aw) {
+            Block* e = f->blocks[0];
+            aw = f->newConst(0, p->ty, e, i->loc);
+            e->insts.insert(e->insts.n ? e->insts.n - 1 : 0, aw);
+          }
+          addArg(p, aw);
+        }
+      }
     sweep();
     irCleanup(f);
   }

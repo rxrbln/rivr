@@ -389,9 +389,25 @@ int pick(void*) { return 50; }
 }  // namespace t_blockfn
 int outer(t_blockfn::In* x) {
   int pick(void*);
-  return pick(x) - 7;
+  struct Local {
+    static int call(t_blockfn::In* p) { return pick(p); }
+  };
+  auto lam = [&](t_blockfn::In* p) { return pick(p); };
+  int r = pick(x) + Local::call(x) + lam(x) - 21;
+  {
+    int leak_fn(int);
+    r += leak_fn('a') - 100;
+    {
+      int leak_fn(char);
+      r += leak_fn('a') - 200;
+    }
+    r += leak_fn('a') - 100;
+  }
+  return r;
 }
 int pick(void*) { return 7; }
+int leak_fn(int) { return 100; }
+int leak_fn(char) { return 200; }
 
 int main() {
   I(t_fieldhide::run());

@@ -917,6 +917,7 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       TRIM_VEC(asc.coalWeb),
       TRIM_VEC(asc.splitMask),
       TRIM_VEC(asc.coalPhys),
+      TRIM_VEC(asc.evicted),
       TRIM_VEC(asc.rwEmergency),
       TRIM_VEC(asc.rwImpUses),
       TRIM_VEC(asc.rwImpDefs),
@@ -3209,6 +3210,8 @@ void Allocator::rewriteOperands() {
       if (m.op == OP_SAFEPOINT) {
         instIdx++;
         for (u32 j = m.nu; j-- > 0;) {
+          if (!isVreg(m.r[j]))
+            continue;
           const u32 x = m.r[j] - VREG0;
           bool saved = false;
           for (u32 r : afterRegs)

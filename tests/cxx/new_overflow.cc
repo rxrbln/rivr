@@ -13,8 +13,11 @@ struct Counted {
   int x;
   ~Counted() {}
 };
+struct alignas(64) OverAligned {
+  char c[64];
+};
 
-static char mem[64];
+static char mem[128];
 static size_t asked;
 void* operator new[](size_t n) {
   asked = n;
@@ -55,6 +58,12 @@ int main() {
   show();
   n = all / 2;
   I(new (std::nothrow) int[n]() == nullptr);
+  NL;
+  n = all / 64 + 1;
+  I(new (std::nothrow) OverAligned[n] == nullptr);
+  NL;
+  volatile int neg = -5;
+  I(new (std::nothrow) char[neg] == nullptr);
   NL;
   return 0;
 }

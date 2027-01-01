@@ -393,7 +393,7 @@ bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
   // a file that was there keeps its mode: who reads it may run it
   struct stat st;
   if (exec && !stat(path, &st) && S_ISREG(st.st_mode) && (~st.st_mode & (st.st_mode & 0444) >> 2))
-    fchmod(fd, st.st_mode | (st.st_mode & 0444) >> 2);
+    fchmod(fd, (st.st_mode & 07777) | (st.st_mode & 0444) >> 2);
   FILE* fp = fdopen(fd, "wb");
   if (!fp) {
     close(fd);

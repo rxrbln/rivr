@@ -327,8 +327,10 @@ pub fn i64 darwin_utimensat(i64 fd, i64 path, *u8 ts_raw, i64 flags, fn i64(i64,
 
 fn i64 darwin_fd_flags(i64 fd, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
     i64 e = if ((flags & 0x1000000) != 0) darwin_resi(fn_fcntl(fd, 2, 1)) else 0;
-    if (e >= 0 && (flags & O_NONBLOCK) != 0)
-        e = darwin_resi(fn_fcntl(fd, 4, O_NONBLOCK));
+    if e >= 0 && (flags & O_NONBLOCK) != 0 {
+        i64 cur = darwin_resi(fn_fcntl(fd, 3, 0));
+        e = if (cur < 0) cur else darwin_resi(fn_fcntl(fd, 4, cur | O_NONBLOCK));
+    }
     if (e < 0) e else 0
 }
 
@@ -347,11 +349,11 @@ pub fn i64 darwin_pipe2(*i32 fds, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
 }
 
 pub fn i64 darwin_dup3(i64 oldfd, i64 newfd, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
-    if (oldfd == newfd)
+    if (oldfd == newfd || (flags & ~0x1000000) != 0)
         return -22;
     i64 r = darwin_resi(syscall("/usr/lib/libSystem.B.dylib!dup2", oldfd, newfd));
-    if r >= 0 {
-        i64 e = darwin_fd_flags(r, flags, fn_fcntl);
+    if r >= 0 && (flags & 0x1000000) != 0 {
+        i64 e = darwin_resi(fn_fcntl(r, 2, 1));
         if e < 0 {
             syscall("/usr/lib/libSystem.B.dylib!close", r);
             return e;

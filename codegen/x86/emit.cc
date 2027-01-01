@@ -3511,7 +3511,7 @@ struct X64Emitter : Emitter {
     case CRC32:
       if (m.aux == 1) {
         if (m.msize)
-          rm(0xF2, false, 0x0F38F0, r0, r2, m.imm, true);
+          rm(0xF2, false, 0x0F38F0, r0, r2, m.imm);
         else
           rr(0xF2, false, 0x0F38F0, r0, r2, true);
       } else {

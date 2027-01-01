@@ -353,9 +353,11 @@ struct X86 : Target {
   // read-only constants of the module (floats, control words): size bytes
   // of bits, an 80-bit one's sign and exponent in top
   Vec<u32> pool;
+  const IRModule* vecPoolMod = nullptr;
   void resetPool() override {
     Target::resetPool();
     pool.clear();
+    vecPoolMod = nullptr;
   }
   u32 poolEntry(IRModule& M, u64 bits, u32 size, u16 top = 0);
   u32 vecPoolEntry(IRModule& M, const u8* d, u32 size);

@@ -255,8 +255,10 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
   // entries of another module than M (JIT) are not its constants
   const std::string_view prefix = ".Lvconst";
   auto ours = [&](u32 g) { return g < M.globals.n && svSub(S(M.globals[g].name), 0, prefix.size()) == prefix; };
-  if (pool.n && !ours(pool.back()))
+  if (vecPoolMod != &M || (pool.n && !ours(pool.back()))) {
     pool.clear();
+    vecPoolMod = &M;
+  }
   for (u32 g : pool) {
     if (!ours(g))
       continue;

@@ -16,6 +16,8 @@ pub const isize P256_PUB_SIZE = 65;
 pub fn bool rand_bytes(*u8 buf, isize n) {
     if (n < 0)
         return false;
+    if (n == 0)
+        return true;
     isize got = 0;
     if NR_GETRANDOM >= 0 {
         while got < n {
@@ -644,51 +646,69 @@ fn copy_scalar(*u8 to, *u8 from) {
 }
 
 // RFC 6979 HMAC-DRBG, hedged with fresh entropy where the system has some (section 3.6)
-fn bool ecdsa_nonce(*u8 out, *u8 priv, *u8 digest) {
-    [P256_SIZE]u8 K, V, entropy;
-    [129]u8 input;
-    defer {
+const isize DRBG_STEP = P256_SIZE + 1;
+const isize DRBG_BASE = 3 * P256_SIZE + 1;
+const isize DRBG_HEDGED = 4 * P256_SIZE + 1;
+
+struct EcdsaDrbg {
+    [P256_SIZE]u8 K, V;
+
+    ~EcdsaDrbg() {
         wipe_bytes(&K[0], P256_SIZE);
         wipe_bytes(&V[0], P256_SIZE);
-        wipe_bytes(&entropy[0], P256_SIZE);
-        wipe_bytes(&input[0], sizeof(input));
     }
-    for (isize i = 0; i < P256_SIZE; i += 1) {
-        K[i] = 0;
-        V[i] = 1;
-    }
-    isize seed = if (rand_bytes(&entropy[0], P256_SIZE)) sizeof(input) else 97;
-    Fe reduced;
-    defer wipe_bytes(&reduced.v[0] as *u8, sizeof(reduced.v));
-    fe_from_be(&reduced, digest);
-    if (limbs_ge(&reduced.v[0], &P256_N[0]))
-        sub_n_once(&reduced);
-    input[32] = 0;
-    copy_scalar(&input[0], &V[0]);
-    copy_scalar(&input[33], priv);
-    fe_to_be(&reduced, &input[65]);
-    copy_scalar(&input[97], &entropy[0]);
-    hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
-    hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
-    input[32] = 1;
-    copy_scalar(&input[0], &V[0]);
-    hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
-    hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
-    for (isize tries = 0; tries < 64; tries += 1) {
-        hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
-        Fe candidate;
-        defer wipe_bytes(&candidate.v[0] as *u8, sizeof(candidate.v));
-        fe_from_be(&candidate, &V[0]);
-        if !fe_is_zero(&candidate) && !limbs_ge(&candidate.v[0], &P256_N[0]) {
-            copy_scalar(out, &V[0]);
-            return true;
+
+    fn init(*u8 priv, *Fe reduced_digest) {
+        [P256_SIZE]u8 entropy;
+        [DRBG_HEDGED]u8 input;
+        defer {
+            wipe_bytes(&entropy[0], P256_SIZE);
+            wipe_bytes(&input[0], sizeof(input));
         }
+        for (isize i = 0; i < P256_SIZE; i += 1) {
+            K[i] = 0;
+            V[i] = 1;
+        }
+        isize seed = DRBG_BASE;
+        if rand_bytes(&entropy[0], P256_SIZE) {
+            copy_scalar(&input[DRBG_BASE], &entropy[0]);
+            seed = DRBG_HEDGED;
+        }
+        input[P256_SIZE] = 0;
         copy_scalar(&input[0], &V[0]);
-        input[32] = 0;
-        hmac_sha256(&K[0], P256_SIZE, &input[0], 33, &K[0]);
+        copy_scalar(&input[DRBG_STEP], priv);
+        fe_to_be(reduced_digest, &input[2 * P256_SIZE + 1]);
+        hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
+        hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+        input[P256_SIZE] = 1;
+        copy_scalar(&input[0], &V[0]);
+        hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
         hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
     }
-    false
+
+    fn advance() {
+        [DRBG_STEP]u8 step;
+        defer wipe_bytes(&step[0], sizeof(step));
+        copy_scalar(&step[0], &V[0]);
+        step[P256_SIZE] = 0;
+        hmac_sha256(&K[0], P256_SIZE, &step[0], DRBG_STEP, &K[0]);
+        hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+    }
+
+    fn bool next(*u8 out) {
+        for (isize tries = 0; tries < 64; tries += 1) {
+            hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+            Fe candidate;
+            defer wipe_bytes(&candidate.v[0] as *u8, sizeof(candidate.v));
+            fe_from_be(&candidate, &V[0]);
+            if !fe_is_zero(&candidate) && !limbs_ge(&candidate.v[0], &P256_N[0]) {
+                copy_scalar(out, &V[0]);
+                return true;
+            }
+            advance();
+        }
+        false
+    }
 }
 
 // FIPS 186-5 section 6.4.1: sign a SHA-256 digest with an RFC 6979 hedged scalar.
@@ -702,11 +722,13 @@ pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
     if (limbs_ge(&z.v[0], &P256_N[0]))
         sub_n_once(&z);
 
+    EcdsaDrbg drbg;
+    drbg.init(priv, &z);
     [P256_SIZE]u8 nonce;
     [P256_PUB_SIZE]u8 point;
     defer wipe_bytes(&nonce[0], P256_SIZE);
-    while true {
-        if (!ecdsa_nonce(&nonce[0], priv, digest) || !p256_base_mul(&nonce[0], &point[0]))
+    for (isize tries = 0; tries < 64; tries += 1) {
+        if (!drbg.next(&nonce[0]) || !p256_base_mul(&nonce[0], &point[0]))
             return false;
         Fe r, k, inv, t, s;
         defer {
@@ -717,19 +739,24 @@ pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
         fe_from_be(&r, &point[1]);
         if (limbs_ge(&r.v[0], &P256_N[0]))
             sub_n_once(&r);
-        if (fe_is_zero(&r))
+        if fe_is_zero(&r) {
+            drbg.advance();
             continue;
+        }
         fe_from_be(&k, &nonce[0]);
         fn_inv(&inv, &k);
         fn_mul(&t, &r, &d);
         fn_add(&t, &t, &z);
         fn_mul(&s, &inv, &t);
-        if (fe_is_zero(&s))
+        if fe_is_zero(&s) {
+            drbg.advance();
             continue;
+        }
         fe_to_be(&r, r_be);
         fe_to_be(&s, s_be);
         return true;
     }
+    false
 }
 
 // verify ECDSA P-256 signature (32-byte BE r, s) over hash using 65-byte uncompressed pubkey

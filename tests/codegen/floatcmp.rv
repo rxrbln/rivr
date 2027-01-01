@@ -34,12 +34,21 @@ pub fn i64 low(i64 start, i32 n) {
     -1
 }
 
+// an inner signed guard does not stop wraparound to negative values inexact in f64
+pub fn i64 wrap_guard(i64 start, i64 stop) {
+    for (i64 i = start; i != stop; i += 65536)
+        if (i < 100 && i as f64 as i64 != i)
+            return i;
+    0
+}
+
 fn isize main() {
     [12]i64 xs = [0, 1, -1, 32767, 32768, -32769, 0x7fffffff, 0x80000001, (1 << 53) + 1,
         -(1 << 53) - 1, 0x7fffffffffffffff, -0x7fffffffffffffff];
     fn bool(i64, i32) lf = less;
     fn bool(u64, u32) sf = same;
     fn bool(i64, i16) uf = upTo;
+    fn i64(i64, i64) wg = wrap_guard;
     for (isize i = 0; i < 12; i += 1) {
         for (isize k = 0; k < 12; k += 1) {
             i64 x = xs[i], y = xs[k];
@@ -54,5 +63,8 @@ fn isize main() {
                 return 3;
         }
     }
+    i64 big = 0x7fffffffffff0001;
+    if (wg(big, big + 65536 * 2) != big + 65536)
+        return 4;
     0
 }

@@ -944,8 +944,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   }
   const bool hasConst = o.relro.n;
   const bool hasInit = o.data.n || imp.syms.n;
-  const bool hasData = hasConst || hasInit || o.bss;
-  const bool hasWritable = hasInit || o.bss;
+  const bool hasData = hasConst || hasInit || o.bss || o.tdata.n || o.tbss;
+  const bool hasWritable = hasInit || o.bss || o.tdata.n || o.tbss;
   bool hasRo = o.rodata.n != 0;
 
   // Compute load commands size first; reserve space for __DWARF so -g never shifts textOff

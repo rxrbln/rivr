@@ -3114,8 +3114,7 @@ void liveValues(IRFunc* f, Vec<i32>& count) {
         Block* at = work.back();
         work.pop();
         for (Block* p : at->preds)
-          if (!irDominates(f, at, p))
-            live(p);
+          live(p);
       }
     }
 }

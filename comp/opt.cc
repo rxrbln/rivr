@@ -2967,7 +2967,7 @@ bool Opt::simplifyInst(Inst* i) {
       bool ok = bounds(ax).fits(a->ty == IT_F64 ? 53u : 24u, a->sign);
       // Small-step ascending loop IV dominated by an integer upper-bound compare (e.g. `i < arr.length`) fits in f64
       if (!ok && a->ty == IT_F64 && a->sign && ax->op == Op::Phi && ax->args.n == 2 && ax->bb->preds.n == 2) {
-        auto isBoundedIv = [&](Inst* initV, Inst* stepV) -> bool {
+        auto isBoundedIv = [&](Inst* initV, Inst* stepV, Block* stepPred) -> bool {
           if (!bounds(initV).fits(51u, true) || stepV->op != Op::Add || stepV->args.n != 2)
             return false;
           Inst* k = (stepV->args[0] == ax && isC(stepV->args[1]))   ? stepV->args[1]
@@ -2979,16 +2979,20 @@ bool Opt::simplifyInst(Inst* i) {
           for (Inst* u : ax->users) {
             if (u->dead || (u->op != Op::LtS && u->op != Op::LtU && u->op != Op::LeS && u->op != Op::LeU) || u->args[0] != ax)
               continue;
-            if ((u->imm && (u32)u->imm < M->wordBits) || !bounds(u->args[1]).fits(51u, u->op == Op::LtS || u->op == Op::LeS))
+            const bool sg = u->op == Op::LtS || u->op == Op::LeS;
+            if ((u->imm && (u32)u->imm < M->wordBits) || !bounds(u->args[1]).fits(51u, sg))
               continue;
             Block* cb = u->bb;
-            if (cb->insts.n && cb->insts.back()->op == Op::CondBr && cb->insts.back()->args[0] == u &&
-                cb->succs[0]->preds.n == 1 && irDominates(f, cb->succs[0], i->bb))
+            Inst* t = cb->term();
+            if (t && t->op == Op::CondBr && t->args[0] == u && t->tgt[0] != t->tgt[1] &&
+                t->tgt[0]->preds.n == 1 && irDominates(f, t->tgt[0], i->bb) &&
+                (!sg || irDominates(f, t->tgt[0], stepPred)))
               return true;
           }
           return false;
         };
-        if (isBoundedIv(ax->args[0], ax->args[1]) || isBoundedIv(ax->args[1], ax->args[0]))
+        if (isBoundedIv(ax->args[0], ax->args[1], ax->bb->preds[1]) ||
+            isBoundedIv(ax->args[1], ax->args[0], ax->bb->preds[0]))
           ok = true;
       }
       if (ok)
@@ -10349,6 +10353,7 @@ void Opt::trimScratch() {
       TRIM_VEC(unrollEnv),
       TRIM_VEC(unrollSlotOf),
       TRIM_VEC(unrollMap),
+      TRIM_VEC(stretchOf),
   };
   trimVecs(vecs, countof(vecs));
   idVecTrim();

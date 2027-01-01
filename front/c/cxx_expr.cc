@@ -2501,7 +2501,7 @@ Expr* CParser::primary() {
           for (CxxFuncTmpl* ft : ftmpls)
             allTmpls.push(ft);
           // of a namespace: also those that a using-directive adds and the arguments' ([basic.lookup.argdep]/3)
-          if (cands.n ? !cands[0]->owner : !allTmpls[0]->owner) {
+          if (!e->blockFns && (cands.n ? !cands[0]->owner : !allTmpls[0]->owner)) {
             cxxCollectFns(t.s, cands, &allTmpls);
             Vec<Type*> argTys;
             for (Expr* a : args)
@@ -3503,7 +3503,7 @@ static void addFns(const Ent* e, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls)
 // a function that a block declares: hides those of the scopes around it ([basic.scope.hiding]/1)
 void CParser::cxxBindBlockFn(CxxFunc* f, const Loc& l) {
   Ent* e = get(names, f->name);
-  const bool same = e && e->k == Ent::Overload && e->depth == depth;
+  const bool same = e && e->k == Ent::Overload && e->depth == depth && (!globalNs || e != globalNs->findEnt(f->name));
   if (!same || !e->blockFns) {
     Vec<CxxFunc*>* fns = A.make<Vec<CxxFunc*>>();
     if (same)  // a using-declaration's
@@ -3790,8 +3790,13 @@ Expr* CParser::cxxNewCall(Type* t, Expr* bytes, bool isArray, bool global, Vec<E
   // an aligned part of malloc's memory, whose address is before it
   Type* pp = types.ptr(types.ptr(types.tvoid));
   Vec<Stmt*> ss, ok;
-  Var *all = newVar(0, tuintptr(), l), *at = newVar(0, tuintptr(), l);
-  ss.push(let(all, retype(cxxAllocCall(mkBin(T_PLUS, bytes, align(), tuintptr(), l), l), tuintptr()), l));
+  const u64 max = lowMask(8 * types.ptrBytes), al = t->align();
+  Var *bv = newVar(strtab.internf("__new_a_%u", statics++), tuintptr(), l), *all = newVar(0, tuintptr(), l),
+      *at = newVar(0, tuintptr(), l);
+  ss.push(let(bv, bytes, l));
+  Expr* total = select(mkBin(T_GT, nameOf(bv, l), num(max - al, tuintptr(), l), types.tbool, l), num(max, tuintptr(), l),
+                       mkBin(T_PLUS, nameOf(bv, l), align(), tuintptr(), l), l);
+  ss.push(let(all, retype(cxxAllocCall(total, l), tuintptr()), l));
   ss.push(let(at, num(0, tuintptr(), l), l));
   ok.push(store(nameOf(at, l), mkBin(T_AMP, mkBin(T_PLUS, nameOf(all, l), align(), tuintptr(), l), num(~(u64)(t->align() - 1), tuintptr(), l), tuintptr(), l)));
   ok.push(store(deref(retype(mkBin(T_MINUS, nameOf(at, l), num(types.ptrBytes, tuintptr(), l), tuintptr(), l), pp), l), retype(nameOf(all, l), pp->elem)));
@@ -3928,8 +3933,12 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
   // Array new[n]
   const bool named = elemTy->plain()->kind == Type::Array && k() != T_LBRACK;
   if (named || accept(T_LBRACK)) {
-    Expr* countExpr = named ? num(elemTy->plain()->len, tuintptr(), l) : k() == T_RBRACK ? nullptr
-                                                                                         : cast(rv(expr()), tuintptr());
+    Expr* rawCount = named ? num(elemTy->plain()->len, tuintptr(), l) : k() == T_RBRACK ? nullptr
+                                                                                        : rv(expr());
+    Expr* countExpr = rawCount ? cast(rawCount, tuintptr()) : nullptr;
+    const bool signedCount = (rawCount && rawCount->ty->unqual()->isInt() && rawCount->ty->unqual()->sign) ||
+                             (countExpr && countExpr->k == EK::Cast && countExpr->a->ty->unqual()->isInt() &&
+                              countExpr->a->ty->unqual()->sign);
     if (named)
       elemTy = elemTy->plain()->elem;
     else
@@ -3967,7 +3976,9 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
     u64 hdrSz = cxxCookie(one, global), extra = hdrSz;
     if (cxxOverAligned(one) && cxxOwnAligned())
       extra += one->align();
-    const u64 limit = each ? (max - extra) / each : max;
+    u64 limit = each ? (max - extra) / each : max;
+    if (signedCount && limit > (max >> 1))
+      limit = max >> 1;
     const bool fixed = !countExpr || countExpr->k == EK::Int;
     if ((countExpr && fixed ? countExpr->ival : given) > limit)
       cError(l, "the array of 'new' is too large");

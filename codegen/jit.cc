@@ -34,9 +34,9 @@
 #endif
 #ifndef RIVR_NO_THREADS
 #define TLS_BLOCKS  // the thread-local variables of JIT code
-#ifndef _WIN32
-#include <pthread.h>
 #endif
+#if !defined(_WIN32) && (!defined(RIVR_NO_THREADS) || (defined(__APPLE__) && defined(__aarch64__)))
+#include <pthread.h>
 #endif
 
 const char* hostTarget() {
@@ -103,7 +103,7 @@ void enableHostExts(Target& T, bool allowWide) {
   if (!maxLeaf)
     return;  // the 80486 before CPUID
   uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
-  __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+  __cpuid_count(1, 0, eax, ebx, ecx, edx);
 #ifdef __i386__
   allowWide = false;
   if (edx & (1u << 15))
@@ -135,7 +135,7 @@ void enableHostExts(Target& T, bool allowWide) {
   bool hasAvx2 = false, hasAvx512 = false;
   bool hasBmi1 = false, hasBmi2 = false, hasLzcnt = false;
   if (maxLeaf >= 7) {
-    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    __cpuid_count(7, 0, eax, ebx, ecx, edx);
     hasBmi1 = (ebx & (1u << 3)) != 0;
     hasBmi2 = (ebx & (1u << 8)) != 0;
     if (osAvx && allowWide) {
@@ -146,9 +146,9 @@ void enableHostExts(Target& T, bool allowWide) {
     }
   }
   uint32_t maxExtLeaf = 0;
-  __asm__ volatile("cpuid" : "=a"(maxExtLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000000u), "c"(0));
+  __cpuid_count(0x80000000u, 0, maxExtLeaf, ebx, ecx, edx);
   if (maxExtLeaf >= 0x80000001u) {
-    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0x80000001u), "c"(0));
+    __cpuid_count(0x80000001u, 0, eax, ebx, ecx, edx);
     hasLzcnt = (ecx & (1u << 5)) != 0;
   }
   // Note: avoid enabling VEX/EVEX (AVX/FMA/AVX-512) for in-process 128-bit JIT unless allowWide is set,
@@ -1344,14 +1344,9 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
     size_t pSpan = 0;
     bool active = false;
     ~TempRwGuard() {
-      if (!active)
-        return;
-#if !defined(_WIN32)
-#if defined(__APPLE__) && defined(__aarch64__)
-      pthread_jit_write_protect_np(1);
-#else
-      mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC);
-#endif
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+      if (active)
+        mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC);
 #endif
     }
   } rwGuard;
@@ -1359,11 +1354,7 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
     if (void* mapped = lookupDualMapRw(rxSite)) {
       rwSite = mapped;
     } else {
-#if !defined(_WIN32)
-#if defined(__APPLE__) && defined(__aarch64__)
-      pthread_jit_write_protect_np(0);
-      rwGuard.active = true;
-#else
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
       u64 page = hostPageSize();
       rwGuard.pStart = (uintptr_t)rwSite & ~(uintptr_t)(page - 1);
       uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)rwSite + 8), page);
@@ -1371,7 +1362,6 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
       if (mprotect((void*)rwGuard.pStart, rwGuard.pSpan, PROT_READ | PROT_WRITE) != 0)
         return false;
       rwGuard.active = true;
-#endif
 #endif
     }
   }

@@ -3279,9 +3279,10 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
 
   // A load from a copy (a store of an unchanged load) whose source nothing has
   // overwritten since reads the source instead: the copy may be dead then.
-  // size bytes at offset at of a vector load may stand at any address (but in an object that is aligned for them)
+  // size bytes at offset at of a load may stand at any address (unless in an object aligned for them)
   auto anyAlign = [&](const MemOp& l, i64 at, u32 size) {
-    return l.i->op == Op::VLoad && l.i->aux != 2 && M->features & FT_MISALIGNED && (baseAlign(*M, f, l.base) < size || (u64)(l.off + at) % size);
+    bool unaligned = l.i->op == Op::VLoad ? l.i->aux != 2 : (l.i->aux == 1 || l.i->size < size || (u64)at % size != 0);
+    return unaligned && (baseAlign(*M, f, l.base) < size || ((u64)l.off + (u64)at) % size != 0);
   };
   auto readSource = [&](MemOp& im) RIVR_NOINLINE -> bool {
     Inst *i = im.i, *src = nullptr;
@@ -3303,7 +3304,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       lm.i = l;
       describe(lm);
       any = anyAlign(lm, at, i->size);
-      if (any && M->fpAligned && isFloatTy(i->ty))
+      if (any && ((!(M->features & FT_MISALIGNED) && !i->aux) || (M->fpAligned && isFloatTy(i->ty))))
         return false;
       if (find(lm, [&](AvailEnt& s, const MemOp&) { return s.inst == l && !s.mixed; }))
         src = l;
@@ -4674,7 +4675,10 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     if (j < clean) {
       if (stretchOf.n < f->nextId)
         stretchOf.resize(f->nextId);
-      stretch++;
+      if (!++stretch) {
+        stretchOf.assign(stretchOf.n, 0);
+        stretch = 1;
+      }
       for (clean = j; clean && !clobbers(b->insts[clean - 1]); clean--)
         stretchOf[b->insts[clean - 1]->id] = stretch;
     }

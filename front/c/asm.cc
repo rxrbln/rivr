@@ -1080,6 +1080,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
           for (u32 s = p.n * 8; s; s -= 8)
             emitB((u8)(p.opc >> (s - 8)));
           push |= p.opc == 0x9C;
+          x87 |= p.opc == 0x0F77;
           done = true;
         }
       if (done)
@@ -1132,6 +1133,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
           if (o.k != XOp::Mem)
             bad("unsupported operands", line);
           xEnc(4, 0, p.opc, nullptr, p.ext, o, false, 0, 0);
+          x87 |= p.opc == 0x0FAE && p.ext <= 1;
           done = true;
         }
       if (done)

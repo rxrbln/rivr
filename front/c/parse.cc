@@ -7264,7 +7264,7 @@ Ent* CParser::cxxEnsureOverloadEnt(CxxScope* sc, Sym name, const Loc& l) {
   }
   Ent* ov = A.make<Ent>();
   ov->k = Ent::Overload;
-  ov->depth = depth;
+  ov->depth = sc == globalNs ? 0 : depth;
   ov->loc = l;
   ov->overloads = A.make<Vec<CxxFunc*>>();
   if (sc)

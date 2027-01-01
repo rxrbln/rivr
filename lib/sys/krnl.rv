@@ -1097,6 +1097,10 @@ fn i64 krnl_batch_error(*i64 res) {
     if (res[0] < 0) krnl_open_error(res[0]) else krnl_errno(res[1])
 }
 
+fn i64 krnl_write_batch_error(*i64 res) {
+    if (res[0] < 0) krnl_open_error(res[0]) else krnl_write_error(res[1])
+}
+
 // Native batched 3-SQE linked readfile (kOpen -> kRead(SHM) -> kClose)
 // The server can batch the chain and return the byte count in res[1].
 pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
@@ -1155,7 +1159,7 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
         if (!krnl_drain_cqes(countof(res), &res[0]))
             return -5;
         if (res[0] < 0 || res[1] < 0)
-            return krnl_batch_error(&res[0]);
+            return krnl_write_batch_error(&res[0]);
         return res[1];
     }
     if count <= KRNL_INLINE_BYTES {
@@ -1167,7 +1171,7 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
         if (!krnl_drain_cqes(countof(res), &res[0]))
             return -5;
         if (res[0] < 0 || res[1] < 0)
-            return krnl_batch_error(&res[0]);
+            return krnl_write_batch_error(&res[0]);
         return res[1];
     }
     i64 fd = krnl_open(path, 1 | 64 | 512);  // O_WRONLY | O_CREAT | O_TRUNC

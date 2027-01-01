@@ -127,15 +127,21 @@ struct Image {
                 return -5;
             off += n;
         }
+        krnl_close(fd);
+        fd = -1;
         0
     }
 
     // KRNL_OP_SPAWN or KRNL_OP_EXEC
     fn i64 start(u8 op, u32 flags, u64 tty, *String args, u64 stdio) {
+        if (size > 0x7fffffff)
+            return -12;
         i64 r = krnl_ring_call(op, 0, fd as u64, size as u32, flags | KRNL_SPAWN_ELF_FILE, tty,
             args.c() as usize as u64, args.len() as u64, stdio);
         if (r != KRNL_ERR_INVAL)
             return krnl_open_error(r);
+        if (krnl_lseek(fd, 2, 0) < 0)
+            return -5;
         i64 e = read();
         if (e < 0)
             return e;
