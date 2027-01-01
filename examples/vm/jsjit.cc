@@ -38365,6 +38365,7 @@ struct Ast {
   AstKind kind;
   bool flag = false, flag2 = false;  // prefix/post, isArrow, isOptional, isDelegate, isDefaultExport, isForAwait, isPrivate, isParen
   bool isAsync = false, isGen = false;
+  bool paren = false;  // in parentheses, where an optional chain ends
   u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
   int op = 0;
   u32 startLine = 1, startCol = 1;  // of a call: offsets of start and end of the callee
@@ -38454,6 +38455,17 @@ static void appendCalleeText(const Ast* e, std::string& out, int depth = 0) {
   default: break;
   }
   out += kOther;
+}
+
+// The chain that ends with `e`, which goes back to the first parentheses
+static bool hasOptInChain(const Ast* e) {
+  for (const Ast* p = e; p && (p->kind == AstKind::Member || p->kind == AstKind::Index || p->kind == AstKind::Call); p = p->a) {
+    if (p != e && p->paren)
+      break;
+    if (p->flag)
+      return true;
+  }
+  return false;
 }
 
 struct Parser {
@@ -38808,12 +38820,6 @@ struct Parser {
     fn->startCol = scol ? scol : lex.tokCol;
     fn->isAsync = isAsync;
     fn->isGen = match('*');
-    if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-      Lexer sv = lex;
-      lex.next();
-      if (lex.kind != '*' && lex.kind != T_ID)
-        lex = sv;
-    }
     if (lex.kind == T_ID || lex.kind == T_LET) {
       fn->str = lex.text;
       lex.next();
@@ -38846,12 +38852,6 @@ struct Parser {
     Ast* cl = mk(AstKind::Class);
     cl->flag2 = hostScript;
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
-    if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-      Lexer sv = lex;
-      lex.next();
-      if (lex.kind != '*' && lex.kind != T_ID)
-        lex = sv;
-    }
     if (lex.kind == T_ID) {
       cl->str = lex.text;
       lex.next();
@@ -39315,12 +39315,6 @@ struct Parser {
       }
       lex = save;
     }
-    if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-      Lexer sv = lex;
-      lex.next();
-      if (lex.kind != '*' && lex.kind != T_ID)
-        lex = sv;
-    }
     if (lex.kind == T_ID) {
       Lexer save = lex;
       std::string lbl = lex.text;
@@ -39651,12 +39645,6 @@ struct Parser {
     inAsync = isAsync;
     inGen = false;
     fnDepth++;
-    if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-      Lexer sv = lex;
-      lex.next();
-      if (lex.kind != '*' && lex.kind != T_ID)
-        lex = sv;
-    }
     if (lex.kind == T_ID) {
       extOf(fn).params.push_back(Param{lex.text, nullptr, nullptr, false});
       lex.next();
@@ -39825,12 +39813,12 @@ struct Parser {
       if (rhs->kind == AstKind::PrivIdent)
         err("unexpected private identifier");
       if (k == T_NULLISH) {
-        if ((lhs->kind == AstKind::Logical && !lhs->flag2 && lhs->op != T_NULLISH) ||
-            (rhs->kind == AstKind::Logical && !rhs->flag2 && rhs->op != T_NULLISH))
+        if ((lhs->kind == AstKind::Logical && !lhs->paren && lhs->op != T_NULLISH) ||
+            (rhs->kind == AstKind::Logical && !rhs->paren && rhs->op != T_NULLISH))
           err("cannot mix nullish coalescing with logical OR/AND without parentheses");
       } else if (k == T_OROR || k == T_ANDAND) {
-        if ((lhs->kind == AstKind::Logical && !lhs->flag2 && lhs->op == T_NULLISH) ||
-            (rhs->kind == AstKind::Logical && !rhs->flag2 && rhs->op == T_NULLISH))
+        if ((lhs->kind == AstKind::Logical && !lhs->paren && lhs->op == T_NULLISH) ||
+            (rhs->kind == AstKind::Logical && !rhs->paren && rhs->op == T_NULLISH))
           err("cannot mix nullish coalescing with logical OR/AND without parentheses");
       }
       Ast* n = mk((k == T_OROR || k == T_ANDAND || k == T_NULLISH) ? AstKind::Logical : AstKind::Binary);
@@ -40199,8 +40187,7 @@ struct Parser {
       keepBody = lex.kind == T_FN;
       Ast* e = parseExpr();
       expect(')');
-      if (e->kind == AstKind::Logical)
-        e->flag2 = true;  // parenthesized logical op (allows mixing ?? with || / &&)
+      e->paren = true;
       return e;
     }
     if (match('[')) {
@@ -44912,14 +44899,7 @@ struct Compiler {
     return false;
   }
 
-  static bool hasOptInChain(const Ast* e) {
-    while (e && (e->kind == AstKind::Member || e->kind == AstKind::Index || e->kind == AstKind::Call)) {
-      if (e->flag)
-        return true;
-      e = e->a;
-    }
-    return false;
-  }
+  static bool goesOnIn(const Ast* e) { return !e->paren && hasOptInChain(e); }
 
   void compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
     if (!e) {
@@ -44934,7 +44914,7 @@ struct Compiler {
       patch(jOk, curPc());
     };
     if (e->kind == AstKind::Member) {
-      if (hasOptInChain(e->a))
+      if (goesOnIn(e->a))
         compileOptNode(e->a, shortJmps);
       else
         compileExpr(e->a);
@@ -44947,7 +44927,7 @@ struct Compiler {
       return;
     }
     if (e->kind == AstKind::Index) {
-      if (hasOptInChain(e->a))
+      if (goesOnIn(e->a))
         compileOptNode(e->a, shortJmps);
       else
         compileExpr(e->a);
@@ -44963,7 +44943,7 @@ struct Compiler {
       if (e->a->kind == AstKind::Member) {
         if (sup)
           emitSuperMethod(e->a);
-        else if (hasOptInChain(e->a->a))
+        else if (goesOnIn(e->a->a))
           compileOptNode(e->a->a, shortJmps);
         else
           compileExpr(e->a->a);
@@ -44997,7 +44977,7 @@ struct Compiler {
       if (e->a->kind == AstKind::Index) {
         if (sup)
           emitSuperMethod(e->a);
-        else if (hasOptInChain(e->a->a))
+        else if (goesOnIn(e->a->a))
           compileOptNode(e->a->a, shortJmps);
         else
           compileExpr(e->a->a);
@@ -45048,7 +45028,7 @@ struct Compiler {
         }
         return;
       }
-      if (hasOptInChain(e->a))
+      if (goesOnIn(e->a))
         compileOptNode(e->a, shortJmps);
       else
         compileExpr(e->a);
@@ -83397,9 +83377,22 @@ static const char* const kHiddenPropScript = R"JS(
     ["\"use strict\"; \"\\01\"", "SyntaxError"], ["\"use strict\"; \"\\0\"", "\"\\u0000\""], ["\"use strict\"; \"\\08\"", "SyntaxError"],
     ["\"use strict\"; \"\\8\"", "SyntaxError"], ["`\\01`", "SyntaxError"], ["`\\8`", "SyntaxError"], ["\"a\\ b\".length", "2"], ["(x => x.raw[0])`\\01`", "\"\\\\01\""],
     ["(x => String(x[0]))`\\u`", "\"undefined\""]])JS";
+  static const char* const kChains = R"JS([
+    ["var chA; (chA?.b).c", "TypeError"], ["var chA; chA?.b.c", "undefined"], ["var chA; (chA?.b.c).d.e", "TypeError"], ["var chA; (chA?.b)()", "TypeError"],
+    ["var chA; (chA?.b)?.()", "undefined"], ["var chA; (chA?.[0])[1]", "TypeError"], ["var chA; chA?.[0][1]", "undefined"], ["var chA; (chA?.())()", "TypeError"],
+    ["var chA; chA?.()()", "undefined"], ["var chA; ((chA?.b))?.c", "undefined"],
+    ["var chO = { n: 7, f() { return this.n; }, g: { h() { return this === chO.g; } } }; [(chO?.f)(), chO?.f(), (chO.f)(), (chO?.g.h)(), (chO?.g)?.h(), (chO?.g).h()].join()", "\"7,7,7,true,true,true\""],
+    ["var n = 0, chA; chA?.[n++]; (chA?.b)?.[n++]; n", "0"], ["var chO = { b: {} }; (chO?.b).c = 4; chO.b.c", "4"], ["var chA; delete (chA?.b)", "true"],
+    ["var chA; try { (chA?.b).c; } catch (e) { e.constructor === TypeError }", "true"],
+    ["for (var i = 0, hits = 0, o; i < 200; i++) { try { (o?.a).b; } catch { hits++; } } hits", "200"], ["var source = 3; source * 2", "6"],
+    ["var defer = 4, k = defer\n* 2; k", "8"], ["var source = [5]; source\n[0]", "5"],
+    ["var log = \"\", source = { valueOf() { log += \"s\"; return 1; } }, x = 2; source\nx * 3; log += x", "\"2\""],
+    ["var source = (source, defer) => source + defer; source(1, 2)", "3"], ["{ class source { m() { return 1; } } new source().m(); }", "1"],
+    ["(function defer() { return 2; })()", "2"], ["(defer => defer * 2)(4)", "8"], ["1 + (2 || 3) ?? 4", "3"], ["(null || undefined) ?? 5", "5"],
+    ["null || undefined ?? 5", "SyntaxError"], ["(1 && null) ?? 6", "6"]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
