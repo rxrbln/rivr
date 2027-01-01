@@ -1572,6 +1572,8 @@ static void expandFast(IRModule& M, IRFunc* f) {
   if (M.tlsBlock >= 0 || M.tlsEach)
     lowerTls(M, f);
   expand(M, f);
+  if (M.level && f->slots.n)
+    optimize(M, f, 0);  // drops the slot ends of the expansion
   expandProducts(M, f);
   expandLoneSwaps(M, f);
   if (f->hasEh)
