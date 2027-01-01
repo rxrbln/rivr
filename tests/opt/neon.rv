@@ -62,6 +62,18 @@ fn isize find32(*u32 p, isize n, u32 x) {
     i
 }
 
+// floats read from a copy of bytes at any address: no vldr from there
+fn f32 ofCopy(*u8 p) {
+    [4]f32 v;
+    *u8 d = &v[0] as *u8;
+    isize i = 0;
+    while i < 16 {
+        d[i] = p[i];
+        i += 1;
+    }
+    v[0] + v[1] * v[2] - v[3]
+}
+
 fn isize main() {
     const isize N = 100;
     [N]i8 a8;
@@ -113,5 +125,13 @@ fn isize main() {
     }
     bad += (f16(&a16[0], N, a16[63]) - 63) as i64 + (f16(&a16[0], 41, a16[63]) - 41) as i64;
     bad += (f32(&same[0], N, 5) - 70) as i64 + (f32(&same[0], 33, 5) - 33) as i64;
+    [20]u8 odd;
+    i = 0;
+    while i < 16 {
+        odd[i + 1] = (&af[4] as *u8)[i];
+        i += 1;
+    }
+    fn f32(*u8) fc = ofCopy;
+    bad += (fc(&odd[1]) != 1.125) as i64;
     (bad + (find(&a8[0], N, a8[77]) - 77) as i64 + (find(&a8[0], 60, 1) - 60) as i64) as isize
 }

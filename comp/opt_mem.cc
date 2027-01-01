@@ -2872,6 +2872,12 @@ RIVR_NOINLINE void Opt::memOpsOf(Block* b, Vec<MemOp>& ops) {
   }
 }
 
+static u32 baseAlign(const IRModule& M, const IRFunc* f, const Inst* base) {
+  if (base->op == Op::Slot)
+    return f->slots[(u32)base->imm].align;
+  return base->op == Op::Global ? M.globals[(u32)base->imm].align : 1;
+}
+
 RIVR_NOINLINE void Opt::describe(MemOp& mo) {
   Inst* i = mo.i;
   bool block = i->op == Op::MemCopy || i->op == Op::MemSet;
@@ -3273,9 +3279,14 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
 
   // A load from a copy (a store of an unchanged load) whose source nothing has
   // overwritten since reads the source instead: the copy may be dead then.
+  // size bytes at offset at of a vector load may stand at any address (but in an object that is aligned for them)
+  auto anyAlign = [&](const MemOp& l, i64 at, u32 size) {
+    return l.i->op == Op::VLoad && l.i->aux != 2 && M->features & FT_MISALIGNED && (baseAlign(*M, f, l.base) < size || (u64)(l.off + at) % size);
+  };
   auto readSource = [&](MemOp& im) RIVR_NOINLINE -> bool {
     Inst *i = im.i, *src = nullptr;
     i64 at = 0;
+    bool any = false;
     if (!im.size)
       return false;
     find(im, [&](AvailEnt& e, const MemOp& am) {
@@ -3291,6 +3302,9 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       MemOp lm{};
       lm.i = l;
       describe(lm);
+      any = anyAlign(lm, at, i->size);
+      if (any && M->fpAligned && isFloatTy(i->ty))
+        return false;
       if (find(lm, [&](AvailEnt& s, const MemOp&) { return s.inst == l && !s.mixed; }))
         src = l;
       return true;
@@ -3303,7 +3317,8 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       addArg(a, constBefore(a, at, IT_W));
     }
     setArg(i, 0, a);
-    i->aux = i->op == Op::VLoad ? 0 : i->aux;
+    if (i->op == Op::VLoad || any)
+      i->aux = i->op != Op::VLoad;
     i->tc = TC_ANY;
     changed = true;
     describe(im);
@@ -4923,8 +4938,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
     }
   }
   // alignment of the base, for targets without misaligned accesses
-  u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M->globals[(u32)base->imm].align
-                                                                                              : 1;
+  u32 balign = baseAlign(*M, f, base);
   bool mis = M->features & FT_MISALIGNED;
   bool vec16 = (M->features & FT_VEC) && M->vec.bytes >= 16 && M->vec.regs >= 16 && !M->vec.realign && M->vec.caps[0];
   Vec<Pair<i64, u32>> plan;
