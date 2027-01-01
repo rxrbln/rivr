@@ -7561,6 +7561,34 @@ struct JSRuntime {
     memset(s->inlineBuf + n, 0, len - n);
     return n;
   }
+  // Copies a short text with zeros behind it, returns its bytes combined by `or`. Whole words, because a load of eight
+  // bytes that were stored in parts waits for the cache
+  static uint64_t fillInline(char* d, const char* p, u32 len) {
+    uint64_t w[3] = {0, 0, 0};
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    auto load = [](const char* q, auto v) {
+      memcpy(&v, q, sizeof(v));
+      return v;
+    };
+    if (len > 16) {
+      w[0] = load(p, uint64_t{});
+      w[1] = load(p + 8, uint64_t{});
+      w[2] = load(p + len - 8, uint64_t{}) >> (8 * (24 - len));
+    } else if (len > 8) {
+      w[0] = load(p, uint64_t{});
+      w[1] = load(p + len - 8, uint64_t{}) >> (8 * (16 - len));
+    } else if (len >= 4) {
+      w[0] = load(p, uint32_t{}) | (uint64_t)load(p + len - 4, uint32_t{}) << (8 * (len - 4));
+    } else if (len) {
+      w[0] = (uint8_t)p[0] | (uint64_t)(uint8_t)p[len >> 1] << (8 * (len >> 1)) | (uint64_t)(uint8_t)p[len - 1] << (8 * (len - 1));
+    }
+#else
+    if (len)
+      memcpy(w, p, len);
+#endif
+    memcpy(d, w, sizeof(w));
+    return w[0] | w[1] | w[2];
+  }
   // A pinned string, as the text of a name, never collects: names are looked up where values have no root yet
   [[gnu::noinline]] JSString* newStringRaw(const char* p, u32 len, bool pin = false, bool knownAscii = false) {
     if (len == 0 && emptyStr)
@@ -7569,18 +7597,14 @@ struct JSRuntime {
       return asciiStrs[(uint8_t)p[0]];
     if (len <= STR_INLINE_MAX) {
       JSString* s = allocStrSlot(!pin);
-      static constexpr uint64_t kZero[3] = {0, 0, 0};
-      memcpy(s->inlineBuf, kZero, sizeof(kZero));
+      static_assert(sizeof(s->inlineBuf) == 24);
       s->data = s->inlineBuf;
-      if (len)
-        memcpy(s->inlineBuf, p, len);
       bool isAsc = knownAscii;
-      if (!isAsc) {
-        uint64_t w0, w1, w2;
-        memcpy(&w0, s->inlineBuf, 8);
-        memcpy(&w1, s->inlineBuf + 8, 8);
-        memcpy(&w2, s->inlineBuf + 16, 8);
-        isAsc = ((w0 | w1 | w2) & 0x8080808080808080ULL) == 0;
+      if (isAsc) {
+        memset(s->inlineBuf, 0, sizeof(s->inlineBuf));
+        memcpy(s->inlineBuf, p, len);
+      } else {
+        isAsc = !(fillInline(s->inlineBuf, p, len) & 0x8080808080808080ULL);
         if (!isAsc)
           len = joinInline(s, len);
       }
@@ -7623,12 +7647,12 @@ struct JSRuntime {
       uint64_t acc = 0;
       for (; i + 8 <= len; i += 8) {
         uint64_t w;
-        memcpy(&w, mem + i, 8);
+        memcpy(&w, p + i, 8);
         acc |= w;
       }
       uint8_t hi = (acc & 0x8080808080808080ULL) != 0 ? 0x80u : 0u;
       for (; i < len; i++)
-        hi |= (uint8_t)mem[i];
+        hi |= (uint8_t)p[i];
       isAsc = (hi & 0x80u) == 0;
       if (!isAsc) {
         len = (u32)vmJoinSurrogates(mem, len);
