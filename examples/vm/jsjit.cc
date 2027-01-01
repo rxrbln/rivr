@@ -81286,8 +81286,11 @@ struct JitLower {
   }
 };
 
+// Off: functions compiled together call each other without js_jit_try_entry() and share its frame for errors
+static constexpr bool kJitTry = false;
+
 bool JSRuntime::canJitTryProto(const JSProto* p) {
-  if (!p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || p->hasRest || p->hasArguments ||
+  if (!kJitTry || !p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || p->hasRest || p->hasArguments ||
       p->usesNewTarget || !p->evalSites.empty() || !p->upvalDescs.empty() ||
       p->nlocals > 64u || p->code.empty() || p->code.size() > 1024u)
     return false;
