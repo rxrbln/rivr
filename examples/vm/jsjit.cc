@@ -101,11 +101,12 @@ static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192,
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
-static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072;
+static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072, ARR_HOST_LIST = 262144;  // ARR_HOST_LIST: see arrSetHostList
 static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_I32;
 // Elements of an array in one block, those behind are in arrSparse. Holes that a length may add to it, and new Array(n)
 static constexpr u32 kMaxDenseArr = 1u << 27, kMaxDenseHoles = 1u << 22, kMaxNewArr = 1u << 25;
 static constexpr size_t kMaxStrLen = 0x3FFFFFFFu;
+static inline u32 arrDenyExt(u32 fl) { return fl & (fl & ARR_HOST_LIST ? ARR_SEALED | ARR_NONEXT : ARR_FROZEN | ARR_SEALED | ARR_NONEXT); }
 static inline bool isHeapVal(JSVal v) { return v >= TAG_OBJ || isBigIntPtr(v); }
 static inline bool isInt32Val(JSVal v) {
   if (v >= TAG_PRIM || v == 0x8000000000000000ULL)
@@ -7264,6 +7265,13 @@ struct JSRuntime {
     a->flags &= ~(ARR_I32 | ARR_POOLED_DATA);
     ArraySlabPool::markDirty(a);
   }
+  // A list of the host, like a NodeList: no array for scripts, which can not write its elements. ARR_FROZEN keeps
+  // all fast paths from writing; the host itself appends and stores as in any array
+  void arrSetHostList(JSArray* a, JSObject* proto) {
+    a->flags |= ARR_HOST_LIST | ARR_FROZEN | ARR_CUSTOM_PROTO;
+    ArraySlabPool::markDirty(a);
+    exoticProtos[a] = proto ? fromPtr(TAG_OBJ, proto) : JS_NULL;
+  }
   inline void arrAppend(JSArray* a, JSVal v) {
     if (a->flags & ARR_I32) {
       if (isInt32Val(v)) {
@@ -9895,7 +9903,8 @@ struct JSRuntime {
     }
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
-      if (a->flags & ARR_FROZEN)
+      if ((a->flags & ARR_FROZEN) &&
+          (!(a->flags & ARR_HOST_LIST) || pid == propLength || (pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX)))
         return false;
       if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
         if (ic)
@@ -10147,9 +10156,10 @@ struct JSRuntime {
     }
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
-      if (pid == propLength)
+      const bool host = a->flags & ARR_HOST_LIST;
+      if (pid == propLength && !host)
         return finish(false);
-      if (a->flags & (ARR_FROZEN | ARR_SEALED))
+      if (a->flags & (host ? ARR_SEALED : ARR_FROZEN | ARR_SEALED))
         return finish(false);
       if (a->flags & ARR_RE_MATCH)
         materializeReMatchProps(a);
@@ -10500,7 +10510,11 @@ struct JSRuntime {
         }
       }
       if (a->flags & ARR_FROZEN) {
-        failStrict();
+        const double d = asNum(idxVal);
+        if ((a->flags & ARR_HOST_LIST) && !(d >= 0 && d <= 4294967294.0 && (double)(u32)d == d))
+          setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
+        else
+          failStrict();
         return;
       }
       recElem(ic, EK_ARR);
@@ -10636,7 +10650,7 @@ struct JSRuntime {
         throwRangeError("Maximum call stack size exceeded");
       v = requireProxy(asPtr<JSObject>(v))->target;
     }
-    return isTag(v, TAG_ARR) || isArrayProto(v);
+    return isTag(v, TAG_ARR) ? !(asPtr<JSArray>(v)->flags & ARR_HOST_LIST) : isArrayProto(v);
   }
   // Array.prototype is an array itself, here an object with a length
   bool isArrayProto(JSVal v) const { return v == fromPtr(TAG_OBJ, arrProto); }
@@ -10792,7 +10806,8 @@ struct JSRuntime {
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
       idxVal = elemKey(idxVal, objVal);
-      if (a->flags & (ARR_FROZEN | ARR_SEALED)) {
+      const bool free = (a->flags & ARR_HOST_LIST) && (!isNum(idxVal) || asNum(idxVal) < 0 || asNum(idxVal) >= a->len);
+      if ((a->flags & (ARR_FROZEN | ARR_SEALED)) && !free) {
         if (strict)
           throwTypeError("Cannot delete property of frozen or sealed array");
         return JS_FALSE;
@@ -15358,7 +15373,7 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         if (!rt->isArrHole(arr, i))
           pushKey(fromPtr(TAG_STR, rt->newString(std::to_string(i))));
     }
-    if (!onlyEnum)
+    if (!onlyEnum && !(arr->flags & ARR_HOST_LIST))
       pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propLength]));
     if (arr->flags & ARR_RE_MATCH)
       rt->materializeReMatchProps(arr);
@@ -15677,7 +15692,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
     JSArray* arr = asPtr<JSArray>(obj);
     if (!isSym(key)) {
       std::string ks = rt->toString(key);
-      if (ks == "length")
+      if (ks == "length" && !(arr->flags & ARR_HOST_LIST))
         return true;
       char* end = nullptr;
       long long idx = std::strtoll(ks.c_str(), &end, 10);
@@ -21763,6 +21778,24 @@ static inline JSVal jsonUnboxPrimitive(JSRuntime* rt, JSVal v) {
   }
   return v;
 }
+// What JSON.stringify() sees of a list of the host: its enumerable own properties, without a prototype
+[[gnu::noinline, gnu::cold]] static JSVal hostListToObject(JSRuntime* rt, JSVal list) {
+  JSVal roots[4] = {list, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  JSObject* o = rt->newObject(0, nullptr);
+  o->proto = nullptr;
+  roots[1] = fromPtr(TAG_OBJ, o);
+  roots[2] = natObjectKeys(rt, JS_UNDEF, roots, 1);
+  for (u32 i = 0; i < asPtr<JSArray>(roots[2])->len; i++) {
+    JSVal k = rt->arrGetAt(asPtr<JSArray>(roots[2]), i);
+    roots[3] = rt->getElem(roots[0], k);
+    if (!isTag(roots[3], TAG_FUNC))
+      createDataProp(*rt, asPtr<JSObject>(roots[1]), rt->propKeyId(k), roots[3]);
+  }
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
 
 static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth, JSVal keyVal, int64_t keyIdx) {
   rt->checkStack();
@@ -21907,6 +21940,17 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
     JSObject* o0 = asPtr<JSObject>(v);
     if (__builtin_expect(((o0->flags & OBJ_PROXY) && JSRuntime::isCallableTarget(v)) || o0 == rt->fnProto, 0))
       return false;
+  }
+  if (isTag(v, TAG_ARR) && __builtin_expect(asPtr<JSArray>(v)->flags & ARR_HOST_LIST, 0)) {
+    checkCircular();
+    rt->jsonVisited.push_back(v);
+    JSVal plain = hostListToObject(rt, v);
+    GcFrame gf{rt->gcTop, &plain, 1};
+    rt->gcTop = &gf;
+    jsonStringifyVal(rt, plain, out, baseDepth);
+    rt->gcTop = gf.prev;
+    rt->jsonVisited.pop_back();
+    return true;
   }
   bool isProxyArr = isTag(v, TAG_OBJ) && __builtin_expect((asPtr<JSObject>(v)->flags & OBJ_PROXY) != 0 || rt->isArrayProto(v), 0) && rt->isArrayVal(v);
   if (isTag(v, TAG_ARR) || isProxyArr) {
@@ -22233,6 +22277,8 @@ struct JsonStringifyOpts {
   stk.push_back(v);
   std::string stepBack = indent;
   std::string nextIndent = indent + opts.gap;
+  if (isTag(v, TAG_ARR) && (asPtr<JSArray>(v)->flags & ARR_HOST_LIST))
+    v = roots[2] = hostListToObject(rt, v);
   if (isTag(v, TAG_ARR) || isProxyArr) {
     u32 alen = 0;
     if (isTag(roots[2], TAG_ARR)) {
@@ -23334,7 +23380,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
     JSArray* arr = asPtr<JSArray>(objVal);
     if (!isSym(keyVal)) {
       std::string ks = rt->toString(keyVal);
-      if (ks == "length") {
+      if (ks == "length" && !(arr->flags & ARR_HOST_LIST)) {
         if (isAccDesc || (hasConf && dC) || (hasEnum && dE)) {
           if (throwOnFail)
             rt->throwTypeError("Cannot redefine property: length");
@@ -23361,7 +23407,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
         u32 ui = (u32)ii;
         if (arr->flags & ARR_FROZEN) {
           if (throwOnFail)
-            rt->throwTypeError("Cannot define property on frozen array");
+            rt->throwTypeError("Cannot define property " + ks + (arr->flags & ARR_HOST_LIST ? " of a list" : " on frozen array"));
           return false;
         }
         if (ui >= arr->len && (arr->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE))) {
@@ -23652,12 +23698,13 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     }
     if (!isSym(a[1])) {
       std::string ks = rt->toString(a[1]);
-      if (ks == "length")
+      const bool host = arr->flags & ARR_HOST_LIST;
+      if (ks == "length" && !host)
         return makeDataDesc(rt, fromNum((double)arr->len), !(arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE)), false, false);
       double d = strToNum(ks);
       int64_t ii = (int64_t)d;
       if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks && (uint64_t)ii < arr->len && !rt->isArrHole(arr, (u32)ii))
-        return makeDataDesc(rt, rt->arrGetAt(arr, (u32)ii), !(arr->flags & ARR_FROZEN), true, !(arr->flags & (ARR_FROZEN | ARR_SEALED)));
+        return makeDataDesc(rt, rt->arrGetAt(arr, (u32)ii), !(arr->flags & ARR_FROZEN), true, host || !(arr->flags & (ARR_FROZEN | ARR_SEALED)));
     }
     return JS_UNDEF;
   }
@@ -23861,6 +23908,8 @@ static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u3
     }
   } else if (isTag(a[0], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[0]);
+    if ((arr->flags & ARR_HOST_LIST) && (arrFl & ARR_SEALED) && arr->len)
+      rt->throwTypeError("Cannot redefine the elements of a list");
     if (arr->flags & ARR_RE_MATCH)
       rt->materializeReMatchProps(arr);
     arr->flags |= arrFl;
@@ -23899,6 +23948,8 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
     }
     return JS_TRUE;
   }
+  if (isTag(a[0], TAG_ARR) && (asPtr<JSArray>(a[0])->flags & (ARR_HOST_LIST | ARR_SEALED)) == ARR_HOST_LIST)
+    return JS_FALSE;
   if (isTag(a[0], TAG_ARR))
     return (asPtr<JSArray>(a[0])->flags & (frozen ? ARR_FROZEN : (ARR_SEALED | ARR_FROZEN))) ? JS_TRUE : JS_FALSE;
   return isObjectLike(a[0]) ? JS_FALSE : JS_TRUE;
@@ -23924,7 +23975,7 @@ static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
     return (o->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)) ? JS_FALSE : JS_TRUE;
   }
   if (isTag(a[0], TAG_ARR))
-    return (asPtr<JSArray>(a[0])->flags & (ARR_FROZEN | ARR_SEALED | ARR_NONEXT)) ? JS_FALSE : JS_TRUE;
+    return arrDenyExt(asPtr<JSArray>(a[0])->flags) ? JS_FALSE : JS_TRUE;
   if (isTag(a[0], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(a[0]);
     return (cl->props && (cl->props->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT))) ? JS_FALSE : JS_TRUE;
@@ -23936,7 +23987,7 @@ static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
 static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal, JSVal>& seen) {
   if (isNum(v) || v == JS_UNDEF || v == JS_NULL || v == JS_TRUE || v == JS_FALSE || isBigInt(v) || isTag(v, TAG_STR))
     return v;
-  if (isSym(v) || isTag(v, TAG_FUNC))
+  if (isSym(v) || isTag(v, TAG_FUNC) || (isTag(v, TAG_ARR) && (asPtr<JSArray>(v)->flags & ARR_HOST_LIST)))
     rt->throwVal(rt->newErrorObj("DataCloneError", "Value could not be cloned"));
   if (auto it = seen.find(v); it != seen.end())
     return it->second;
@@ -24120,7 +24171,7 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
     JSArray* a = asPtr<JSArray>(objVal);
     if (rt->arrProtoValFor(a) == protoVal)
       return true;
-    if (a->flags & (ARR_FROZEN | ARR_SEALED | ARR_NONEXT)) {
+    if (arrDenyExt(a->flags)) {
       if (throwOnFail)
         rt->throwTypeError("Cannot set prototype of non-extensible object");
       return false;
@@ -79102,13 +79153,16 @@ template <typename F>
 
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
 // their first call, they collect failures in `bad`
-[[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr) {
+[[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
+                                                              void (*setup)(JSRuntime&) = nullptr) {
   bool ok = true;
   for (int mode = 0; mode < 8; mode++) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
     rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
+    if (setup)
+      setup(rt);
     for (const char* src : srcs)
       ok &= evalRegression(rt, src, (mode & 2) != 0);
     std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
@@ -79452,6 +79506,54 @@ static const char* const kBlockFnScript = R"JS(
   T(() => { const f = function b() { const o = typeof b; { function b() {} } return o; }; return f(); }, '"undefined"');
   T(() => { const r = []; (0, eval)('if (1) { function gA() { return 1; } }'); r.push(gA()); (0, eval)('let gB = 2; { function gB() {} } globalThis.gBt = typeof gB'); return r.concat(gBt); }, '[1,"number"]');
   T(() => typeof notRun, '"undefined"'); if (bad.length > 1e9) { function notRun() {} } T(() => notRun, undefined); { function isRun() { return 1; } } T(() => isRun(), '1');
+)JS";
+
+// hostList(proto, n) makes a list of the host with n objects, hostAdd(list, v) appends to it
+static void addHostListFns(JSRuntime& rt) {
+  *rt.globalSlotAddr(rt.internGlobal("hostList")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal* a, u32) {
+    JSVal l = fromPtr(TAG_ARR, rt->newArray(0));
+    GcFrame gf{rt->gcTop, &l, 1};
+    rt->gcTop = &gf;
+    rt->arrSetHostList(asPtr<JSArray>(l), isTag(a[0], TAG_OBJ) ? asPtr<JSObject>(a[0]) : nullptr);
+    for (u32 i = 0; i < (u32)asNum(a[1]); i++) {
+      JSObject* o = rt->newObject(0, rt->objProto);
+      rt->arrAppend(asPtr<JSArray>(l), fromPtr(TAG_OBJ, o));
+      rt->setObjProp(o, rt->internProp("i"), fromNum(i));
+    }
+    rt->gcTop = gf.prev;
+    return l;
+  }));
+  *rt.globalSlotAddr(rt.internGlobal("hostAdd")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal* a, u32) {
+    rt->arrAppend(asPtr<JSArray>(a[0]), a[1]);
+    return JS_UNDEF;
+  }));
+}
+static const char* const kHostListScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad += f + ' gives ' + String(r) + ';'; };
+  const AP = Array.prototype, P = { item(i) { return this[i]; }, forEach: AP.forEach, [Symbol.iterator]: AP[Symbol.iterator], get length() { return -1; } }, L = (n = 3, p = P) => hostList(p, n);
+  T(() => [Array.isArray(L()), L() instanceof Array, String(L()), String(hostList({ get [Symbol.toStringTag]() { return 'NodeList'; } }, 1))], 'false,false,[object Object],[object NodeList]');
+  T(() => [[].concat(L()).length, [1, L()].flat().length, AP.concat.call(L(), 1).length, Array.isArray(new Proxy(L(), {}))], '1,2,2,false');
+  T(() => JSON.stringify([L(2), L(0)]), '[{"0":{"i":0},"1":{"i":1}},{}]'); T(() => JSON.stringify({ l: L(1) }, null, 1), '{\n "l": {\n  "0": {\n   "i": 0\n  }\n }\n}');
+  T(() => JSON.stringify(L(2), (k, v) => k === 'i' ? v + 5 : v), '{"0":{"i":5},"1":{"i":6}}'); T(() => { const l = L(1); l.me = l; return JSON.stringify(l); }, 'TypeError'); T(() => { const l = L(1); l.toJSON = () => 7; return JSON.stringify([l]); }, '[7]');
+  const names = ['push', 'pop', 'shift', 'unshift', 'splice', 'map', 'filter', 'slice', 'concat', 'indexOf', 'includes', 'join', 'sort', 'reverse', 'fill', 'reduce', 'at', 'find', 'some', 'every', 'keys'];
+  const reads = names.map(n => Function('l', 'return l.' + n)), calls = names.map(n => Function('l', 'x', 'try { return l.' + n + '(x); } catch (e) { return e.name; }')), l = L();
+  for (let r = 0; r < 300; r++) for (let i = 0; i < names.length; i++) { reads[i]([1, 2]); calls[i]([1, 2], x => x); }
+  for (let r = 0; r < 300; r++) for (let i = 0; i < names.length; i++) if (reads[i](l) !== undefined || calls[i](l, x => x) !== 'TypeError') { bad += names[i] + ' of a list;'; r = 300; }
+  T(() => [Object.getOwnPropertyNames(l), Reflect.ownKeys(l), Object.keys(l), Object.hasOwn(l, 'length'), 'length' in l, l.length, Object.getOwnPropertyDescriptor(l, 'length')], '0,1,2,0,1,2,0,1,2,false,true,3,');
+  T(() => JSON.stringify(Object.getOwnPropertyDescriptor(l, 1)), '{"value":{"i":1},"writable":false,"enumerable":true,"configurable":true}');
+  function put(a, i, x) { a[i] = x; } function putS(a, i, x) { 'use strict'; a[i] = x; } function len(a, x) { a.length = x; } function lenS(a, x) { 'use strict'; a.length = x; } function del(a, i) { return delete a[i]; } function delS(a, i) { 'use strict'; return delete a[i]; }
+  for (let i = 0; i < 20000; i++) { const a = [1, {}, 3]; put(a, 1, i); putS(a, 3, i); len(a, 2); lenS(a, 1); del(a, 0); delS(a, 0); }
+  T(() => { for (let i = 0; i < 300; i++) { put(l, 1, 5); put(l, 3, 5); len(l, 0); if (del(l, 1)) return 'deleted'; } return [l.length, l[1].i, l[3]]; }, '3,1,');
+  T(() => putS(l, 1, 5), 'TypeError'); T(() => putS(l, 3, 5), 'TypeError'); T(() => lenS(l, 0), 'TypeError'); T(() => delS(l, 1), 'TypeError'); T(() => [delS(l, 9), del(l, 'x'), l.length], 'true,true,3');
+  T(() => Object.defineProperty(l, 0, { value: 1 }), 'TypeError'); T(() => Reflect.defineProperty(l, 5, { value: 1 }), 'false'); T(() => Object.freeze(l), 'TypeError'); T(() => [Object.isFrozen(l), Object.isSealed(l), Object.isExtensible(l)], 'false,false,true');
+  T(() => AP.push.call(l, 1), 'TypeError'); T(() => AP.sort.call(l), 'TypeError'); T(() => AP.splice.call(l, 0, 1), 'TypeError'); T(() => l.length, '3');
+  T(() => { const s = AP.slice.call(l), m = AP.map.call(l, x => x.i); s.push(1); s[0] = 2; m.push(7); return [Array.isArray(s), s.length, s[0], m, AP.indexOf.call(l, l[2])]; }, 'true,4,2,0,1,2,7,2');
+  T(() => { l.foo = 5; l[-1] = 6; l[1.5] = 7; const r = [l.foo, l[-1], l[1.5], Object.keys(l)]; return [...r, delete l.foo, l.foo]; }, '5,6,7,0,1,2,foo,-1,1.5,true,');
+  function sum(l) { let s = 0; for (let i = 0; i < l.length; i++) s += l[i].i; for (const e of l) s += e.i; l.forEach(e => { s += e.i; }); const [a, b] = l; return s + b.i + [...l].length + Array.from(l).length + Math.max(...[...l].map(e => e.i)) + l.item(1).i; }
+  T(() => { let s = 0; for (let i = 0; i < 3000; i++) s += sum(l); return s; }, '57000');
+  T(() => { const n = []; for (let i = 0; i < 300; i++) { hostAdd(l, { i }); n.push(l.length); } return [n[299], l[302].i, l[303], Array.isArray(l), AP.at.call(l, -1).i]; }, '303,299,,false,299'); T(() => [...L(2, {})], 'TypeError');
+  T(() => { const l = L(2); Object.setPrototypeOf(l, { z: 1 }); return [l.z, l.item, l.length]; }, '1,,2'); T(() => structuredClone(L()), 'DataCloneError'); T(() => { const o = { ...L(1) }; return [o[0].i, o.length]; }, '0,');
 )JS";
 
 // Own keys and descriptors of arrays, functions, typed arrays and String objects
@@ -84751,7 +84853,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
