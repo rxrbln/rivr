@@ -3188,7 +3188,7 @@ struct JSRuntime {
     if (sid >= shapes.size() || slot >= 64u)
       return 0;
     const Shape& sh = shapes[sid];
-    if (sh.monoObjWrites < 4u || !(sh.objSlotMonoMask & (1ULL << slot)) || slot >= sh.slotObjShape.size())
+    if (sh.monoObjWrites < 12u || !(sh.objSlotMonoMask & (1ULL << slot)) || slot >= sh.slotObjShape.size())
       return 0;
     u32 tsid = sh.slotObjShape[slot];
     return isWatchedTargetShapeOk(tsid) ? tsid : 0u;
@@ -6310,7 +6310,7 @@ struct JSRuntime {
         if (cur == vsid && cur != 0) {
           if (sh.monoObjWrites < 0xffffu) {
             sh.monoObjWrites++;
-            if (sh.monoObjWrites == 4u && (sh.slowSetClone != 0 || sh.trans.count > 0)) {
+            if (sh.monoObjWrites == 12u && (sh.slowSetClone != 0 || sh.trans.count > 0)) {
               std::vector<u32> wl;
               if (sh.slowSetClone != 0 && sh.slowSetClone != sid)
                 wl.push_back(sh.slowSetClone);
@@ -6319,9 +6319,9 @@ struct JSRuntime {
                 u32 c = wl.back();
                 wl.pop_back();
                 Shape& csh = shapes[c];
-                if (csh.monoObjWrites >= 4u)
+                if (csh.monoObjWrites >= 12u)
                   continue;
-                csh.monoObjWrites = 4u;
+                csh.monoObjWrites = 12u;
                 if (csh.slowSetClone != 0 && csh.slowSetClone != c)
                   wl.push_back(csh.slowSetClone);
                 csh.trans.forEachVal([&](u32 nsid) { wl.push_back(nsid); });
