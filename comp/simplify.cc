@@ -341,7 +341,13 @@ bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
   if (!isC(c) || isC(y))
     return false;
   x = y;
-  return foldBinary(op, IT_W, c->imm, b->imm, wordBits, k);
+  if (!foldBinary(op, IT_W, c->imm, b->imm, wordBits, k))
+    return false;
+  // Preserve (y + large64Base) + disp32 so 64-bit base pointers stay in one register and disp32 folds into addressing modes.
+  if (wordBits == 64 && op == Op::Add && (i64)(i32)c->imm != c->imm && (i64)(i32)b->imm == b->imm &&
+      b->imm != 0 && (i64)(i32)k != k)
+    return false;
+  return true;
 }
 
 bool commutative(Op o) {
