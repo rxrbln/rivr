@@ -3886,6 +3886,7 @@ struct JSRuntime {
     ~Spare() { std::free(p); }
   } gcSpare;  // for the collector when there is no other memory
   bool gcStress = false;  // no larger threshold for many live cells
+  static inline bool checksRoots = false;  // for tests: checkRoots() before each collection
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
   size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements and long texts outside of the cells
   size_t taAllocSinceGC = 0, biAllocSinceGC = 0, taAllocBytes = 0;
@@ -6319,8 +6320,58 @@ struct JSRuntime {
         markBigInt(b);
     }
   }
+  // Ends the program at a root that is neither a value nor a cell of ours, and at a frame that its function left behind
+  [[gnu::noinline, gnu::cold]] void checkRoots() const {
+    std::vector<std::pair<uintptr_t, JSVal>> chunks;
+    const auto add = [&](const auto& pool, JSVal tag) {
+      using Pool = std::decay_t<decltype(pool)>;
+      for (const auto* h : pool.chunks)
+        chunks.push_back({(uintptr_t)Pool::elemsOf(h), tag});
+    };
+    add(objPool, TAG_OBJ);
+    add(arrPool, TAG_ARR);
+    add(strPool, TAG_STR);
+    add(clPool, TAG_FUNC);
+    add(uvPool, TAG_UPVAL);
+    std::sort(chunks.begin(), chunks.end());
+    const uintptr_t here = vmCurrentStackPtr(), top = vmGetStackTop();
+    const auto onOurStack = [&](const void* p) { return top && (here < top ? (uintptr_t)p >= here && (uintptr_t)p < top : (uintptr_t)p <= here); };
+    const auto cells = [](JSVal tag) -> size_t {
+      return tag == TAG_OBJ   ? ObjSlabPool::CHUNK * sizeof(JSObject)
+             : tag == TAG_ARR ? ArraySlabPool::CHUNK * sizeof(JSArray)
+             : tag == TAG_STR ? StrSlabPool::CHUNK * sizeof(JSString)
+             : tag == TAG_FUNC ? ClosureSlabPool::CHUNK * sizeof(JSClosure)
+                               : UpvalSlabPool::CHUNK * sizeof(Upval);
+    };
+    const auto check = [&](JSVal v, const char* where, size_t frame, u64 i) {
+      const JSVal tag = v & TAG_MASK;
+      if (isNum(v) || (tag != TAG_OBJ && tag != TAG_ARR && tag != TAG_STR && tag != TAG_FUNC && tag != TAG_UPVAL))
+        return;
+      const uintptr_t p = (uintptr_t)asPtr<void>(v);
+      auto it = std::upper_bound(chunks.begin(), chunks.end(), std::make_pair(p, ~(JSVal)0));
+      if (!p || onOurStack((const void*)p) || (it != chunks.begin() && (--it)->second == tag && p - it->first < cells(tag)))
+        return;
+      fprintf(stderr, "a root is no cell: %016llx in slot %llu of %s %zu\n", (unsigned long long)v, (unsigned long long)i, where, frame);
+      std::abort();
+    };
+    for (size_t i = 0; i < vtop; i++)
+      check(vstack[i], "the stack", 0, i);
+    size_t k = 0;
+    for (const GcFrame* f = gcTop; f; f = f->prev, k++) {
+#ifndef __SANITIZE_ADDRESS__
+      if (top && !onOurStack(f)) {
+        fprintf(stderr, "frame %zu with roots was left behind\n", k);
+        std::abort();
+      }
+#endif
+      for (u64 i = 0; i < f->count; i++)
+        check(f->slots[i], "frame", k, i);
+    }
+  }
 
   void markAllRoots(bool minor) {
+    if (__builtin_expect(checksRoots, 0))
+      checkRoots();
     gcWeakCaches = !minor;
     markStack(!minor);
     jitAllHeld = !minor && !findRunningCode();
@@ -94590,6 +94641,7 @@ int main(int argc, char** argv) {
       }
     }
   }
+  JSRuntime::checksRoots = runTest || verifyIr || gcStress;
   if (runTest || fileIdx < 0)
     return runSelfTestBench(dumpIr, verifyIr || runTest);
   u32 srcLen = 0;
