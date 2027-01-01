@@ -50741,11 +50741,12 @@ std::string JSRuntime::strU16Slice(JSString* s, int64_t st, int64_t en) {
 
 struct BatchEntry {
   JSProto* proto = nullptr;
-  u32 fastIdx = 0;
+  u32 fastIdx = 0;  // what calls of it call
   bool fixedArity = false;
   bool canAlloc = false;
   bool hasOsrParam = false;
   bool needsStackCheck = true;
+  u32 ownIdx = fastIdx;  // its code
 };
 
 // Which locals are read later, as one bit per local for each instruction
@@ -81192,11 +81193,8 @@ struct JitLower {
   }
 };
 
-// Off: functions compiled together call each other without js_jit_try_entry() and share its frame for errors
-static constexpr bool kJitTry = false;
-
 bool JSRuntime::canJitTryProto(const JSProto* p) {
-  if (!kJitTry || !p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || p->hasRest || p->hasArguments ||
+  if (!p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || p->hasRest || p->hasArguments ||
       p->usesNewTarget || !p->evalSites.empty() || !p->upvalDescs.empty() ||
       p->nlocals > 64u || p->code.empty() || p->code.size() > 1024u)
     return false;
@@ -82592,7 +82590,12 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
       IRFunc* gf = vmAddIRFunc(M, ("js_e_" + std::to_string(i)).c_str(), kVmValTy, {IT_W, IT_W, kVmValTy, IT_W, IT_W}, true);
       if (i > 0 && p->elideArgsLocal != UINT32_MAX && !p->hasRest && p->code.size() <= 64u && !isSelfRec(p))
         gf->inlineHint = true;
-      batchMap[p] = {p, gf->index, false, canAlloc[p], false, needsStackChk[i]};
+      u32 callIdx = gf->index;
+      if (p->hasTry) {  // each call needs a JitTryFrame
+        syms.push(JitSym{"js_pe_try", (void*)&js_jit_try_entry});
+        callIdx = vmAddIRFunc(M, "js_pe_try", kVmValTy, {IT_W, IT_W, kVmValTy, IT_W, IT_W}, false)->index;
+      }
+      batchMap[p] = {p, callIdx, false, canAlloc[p], false, needsStackChk[i], gf->index};
     }
   }
 
@@ -82682,7 +82685,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     JSProto* p = batch[i];
     const BatchEntry& be = batchMap[p];
     bool genF = (i == 0 && isGenRoot);
-    u32 fnIdx = genF ? genRootFnIdx : be.fastIdx;
+    u32 fnIdx = genF ? genRootFnIdx : be.ownIdx;
     if (fnIdx == UINT32_MAX)
       continue;
     bool willExport = shouldExport(i, p, be, genF);
@@ -82704,7 +82707,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     JSProto* p = batch[i];
     const BatchEntry& be = batchMap[p];
     bool genF = (i == 0 && isGenRoot);
-    u32 fnIdx = genF ? genRootFnIdx : be.fastIdx;
+    u32 fnIdx = genF ? genRootFnIdx : be.ownIdx;
     if (fnIdx == UINT32_MAX)
       continue;
     if (shouldExport(i, p, be, genF)) {
@@ -82767,7 +82770,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     addDepProto(batch[bi]->batchCallers, root);
   std::vector<JSProto*> irOwner(M.funcs.n, nullptr);
   for (JSProto* p : batch)
-    if (u32 fi = batchMap[p].fastIdx; fi != UINT32_MAX)
+    if (u32 fi = batchMap[p].ownIdx; fi != UINT32_MAX)
       irOwner[fi] = p;
   for (const auto& [p, fi] : numFuncs)
     irOwner[fi] = p;
@@ -86240,6 +86243,38 @@ for (const f of [plain, brk, tr]) { log.length = 0; f(); got.push(f.name + " " +
 for (const f of [ing, ingt]) { log.length = 0; const it = f(); it.next(); it.next(); got.push(f.name + " " + log.join()); it.return(); got.push(f.name + " " + log.join()); }
 for (const f of [ing, ingt]) { log.length = 0; const it = f(); it.next(); try { it.throw(5); } catch (e) { log.push("e" + e); } got.push(f.name + " " + log.join()); }
 check(got, WANT);
+)JS";
+
+// Functions with try that become machine code: an error continues in the interpreter with the locals, iterators and calls
+static const char* const kHotTryScript = R"JS(
+var bad = [];
+var L = [], take = () => L.splice(0).join(""), thr = x => { if (x) throw new Error("E" + x); return 1; };
+var it = (n, name) => ({ [Symbol.iterator]() { let i = 0; return { next() { return { value: i, done: i++ >= n }; }, return() { L.push(name); return {}; } }; } });
+var names = e => e.stack.split("\n").slice(1).map(l => (l.match(/at (?:new )?([\w$.]+) \(/) || [0, "-"])[1]).filter(n => /^f\d/.test(n)).join(",");
+const t = (name, want, f, ...sets) => {
+  for (let i = 0; i < 1100; i++) {
+    const k = i % sets.length; let r; try { r = f(...sets[k]); } catch (e) { r = "!" + e.message; }
+    if (String(r) + take() !== want[k]) { bad.push(name + " " + i + "/" + k + ": " + r); return; }
+  }
+};
+t("var", ["5", "5", "undefined"], function (e) { try { thr(e); var y = 5; } catch { } return y; }, [0], [0], [1]);
+t("let", ["1", "undefined"], function (e) { let x, r; try { try { thr(e); x = 1; } finally { r = x; } } catch { } return r; }, [0], [1]);
+t("loop", ["NaN", "1"], function (e, n) { var x; for (var i = 0; i < n; i++) { try { thr(e); x = i; } catch { x = x + 1; } } return x; }, [1, 2], [0, 2]);
+t("num", ["4.5", "-8.5"], function (e) { let s = 0.5; try { s += 1; thr(e); s *= 3; } catch { s -= 10; } return s; }, [0], [1]);
+t("leave", ["12", "1", "!E1", "7"], function (k) { let s = 0; for (; ;) { try { s = 1; if (k === 1) return s; if (k === 3) break; thr(k === 2 && 1); return s = 12; } finally { s += 10; if (k === 3) { s = 7; } } } return s; }, [0], [1], [2], [3]);
+t("nested", ["123f5g", "12E1foE2g", "12E1f5g", "123foE3g"], function (a, b, c) { let s = ""; try { s += 1; try { s += 2; thr(a); s += 3; } catch (x) { s += x.message; thr(b); } finally { s += "f"; thr(c); } s += 5; } catch (x) { s += "o" + x.message; } finally { s += "g"; } return s; }, [0, 0, 0], [1, 2, 0], [1, 0, 0], [0, 0, 3]);
+t("iterator, try inside", ["6", "106", "103"], function (e) { let s = 0; for (const x of it(4, "R")) { try { thr(x === e); s += x; } catch { s += 100; } } return s; }, [-1], [0], [3]);
+t("iterator, try around", ["6", "101R", "3R"], function (e, b) { let s = 0; try { for (const x of it(4, "R")) { thr(x === e); s += x; if (x === b) break; } } catch { s += 100; } return s; }, [-1], [2], [-1, 2]);
+t("iterator, left after an error", ["!E1R", "3R", "9"], function (e, b) { let s = 0; for (const x of it(4, "R")) { try { thr(x === 1); } catch { s += x; } if (x === e) thr(1); if (x === b) return 3; } return s + 8; }, [2], [-1, 2], [-1]);
+t("iterator, two try", ["9", "106B", "!E5BA"], function (e, f) { let s = 0; for (const x of it(3, "A")) { try { try { for (const y of it(3, "B")) { thr(x === e && y === 1); s += y; } } finally { s += 0; } } catch { thr(f); s += 100; } } return s; }, [-1], [0], [2, 5]);
+t("pattern", ["1", "c", "cP"], function (e, n) { try { const [a, b = thr(e)] = it(n, "P"); if (n > 1) thr(1); return a + b; } catch { return "c"; } }, [0, 1], [1, 1], [0, 2]);
+t("tdz", ["3", "x"], function (e) { try { if (e) return x; } catch (r) { return r.name === "ReferenceError" ? "x" : r.name; } let x = 3; return x; }, [0], [1]);
+function f1(e) { try { thr(e); return ""; } catch { return names(new Error("x")); } }
+function f2(e) { const r = f1(e); return r + "|" + (e ? names(new Error("y")) : ""); }
+function f4(n, e) { try { if (n) return f4(n - 1, e); thr(e); return ""; } catch { return names(new Error("x")); } }
+t("stack", ["|", "f1,f2|f2"], e => f2(e), [0], [1]);
+t("stack of a recursion", ["", "f4,f4,f4"], e => f4(2, e), [0], [1]);
+bad = bad.join("; ");
 )JS";
 
 // A name used before its let, const or class in the same block
@@ -94523,7 +94558,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
         ok = false;
-    for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
+    for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"hot functions with try", kHotTryScript}, {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
