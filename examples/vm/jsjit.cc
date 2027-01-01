@@ -89318,6 +89318,35 @@ struct HostEdges {
     }
   }
   {
+    // Neither catch nor finally of hot functions sees the limit, and they work as before after it
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.execDeadlineMs = vmNowMs() + 1e7;
+    rt.evalSource("var seen = 0, spin = n => { let s = 0; while (n) { s++; if (n > 0 && s >= n) break; } return s; };"
+                  "function inner(n) { try { return spin(n); } catch (e) { seen++; throw e; } finally { if (n < 0) seen += 100; } }"
+                  "function outer(n) { let r = 0; for (const x of [n]) { try { r = inner(x); if (!r) throw 1; } catch (e) { r = -1; if (n) seen += 1e4; } } return r; }"
+                  "for (let i = 0; i < 3000; i++) outer(i % 3);"
+                  "var before = seen;",
+                  false);
+    rt.execDeadlineMs = vmNowMs() + 60.0;
+    volatile bool caught = false;
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0)
+      rt.evalSource("outer(-1)", false);
+    else
+      caught = true;
+    rt.errTop = ef.prev;
+    const bool timedOut = rt.execTimedOut, left = rt.jitTryTop != nullptr;
+    rt.execDeadlineMs = 0.0;
+    rt.execTimedOut = false;
+    const std::string got = rt.toString(rt.evalSource("[seen - before, outer(2), outer(0), before].join()", true));
+    if (!caught || !timedOut || left || got != "0,2,-1,0") {
+      fprintf(stderr, "FAIL time limit in hot functions with try: caught=%d timedOut=%d frames left=%d, %s\n", (int)caught, (int)timedOut, (int)left, got.c_str());
+      ok = false;
+    }
+  }
+  {
     // A host function that reports an error and returns, as one that calls listeners, hides the limit from its caller
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
