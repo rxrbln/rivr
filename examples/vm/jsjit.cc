@@ -1197,6 +1197,7 @@ struct JSProto {
   u32 callScope = 0;   // the same, or kAnyScope for functions of the host, which work for their caller
   u32 referrer = ~0u;  // name of the script or module that import() in this function starts from, see referrerName()
   u32 startLine = 1, startCol = 1;
+  u32 length = 0;  // the property: parameters before the first one with a default
   u32 id = 0, nparams = 0, nlocals = 0, callCount = 0, closureCount = 0;
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
@@ -10143,7 +10144,7 @@ struct JSRuntime {
   }
   JSVal funcBuiltin(JSClosure* cl, u32 pid) {
     if (pid == propLength)
-      return fromNum((double)(cl->proto ? cl->proto->nparams : cl->nativeLen));
+      return fromNum((double)(cl->proto ? cl->proto->length : cl->nativeLen));
     return fromPtr(TAG_STR, newString(cl->proto ? cl->proto->jsName() : std::string_view(cl->nativeName ? cl->nativeName : "")));
   }
   JSObject* funcProps(JSClosure* cl) {
@@ -42177,6 +42178,23 @@ struct Compiler {
   }
 
   static bool isStrictBadIdent(const std::string& s) { return s == "eval" || s == "arguments"; }
+  // Names of a function and its parameters, which come before its "use strict"
+  void checkStrictName(const std::string& s) {
+    static const std::unordered_set<std::string_view> kReserved = {"let", "yield", "static", "public", "private", "protected", "package", "interface", "implements"};
+    if (isStrictBadIdent(s))
+      rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
+    if (kReserved.count(s))
+      rt.throwSyntaxError("Unexpected strict mode reserved word");
+  }
+  static u32 lengthOf(const Ast* fn) {
+    u32 n = 0;
+    for (const auto& par : fn->params()) {
+      if (par.isRest || par.def)
+        break;
+      n++;
+    }
+    return n;
+  }
 
   static bool astHasOpKind(const Ast* n, AstKind k) {
     if (!n || n->kind == AstKind::Func || n->kind == AstKind::Class)
@@ -43070,11 +43088,12 @@ struct Compiler {
         nfixed++;
       }
       p->nparams = nfixed;
+      p->length = lengthOf(fnAst);
       p->hasNonSimpleParams = hasNonSimpleParams;
       if (hasNonSimpleParams && hasDirective)
         rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
-      if (p->isStrict && !p->isMethod && !isCtor && isStrictBadIdent(fnAst->str))
-        rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
+      if (p->isStrict && !p->isMethod && !isCtor)
+        checkStrictName(fnAst->str);
       auto li = std::make_unique<LazyFuncInfo>();
       li->srcBuf = fnAst->ext->srcBuf;
       li->body = fnAst->ext->lazy;
@@ -43082,8 +43101,8 @@ struct Compiler {
       li->isStrict = p->isStrict;
       li->paramNames.reserve(fnAst->params().size());
       for (const auto& par : fnAst->params()) {
-        if (p->isStrict && isStrictBadIdent(par.name))
-          rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
+        if (p->isStrict)
+          checkStrictName(par.name);
         if (!par.name.empty() && (p->isStrict || fnAst->flag || hasNonSimpleParams)) {
           for (const auto& prev : li->paramNames)
             if (prev == par.name)
@@ -43246,15 +43265,15 @@ struct Compiler {
     p->hasNonSimpleParams = hasNonSimpleParams;
     if (hasNonSimpleParams && hasDirective)
       rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
-    if (p->isStrict && !p->isMethod && !isCtor && isStrictBadIdent(fnAst->str))
-      rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
+    if (p->isStrict && !p->isMethod && !isCtor)
+      checkStrictName(fnAst->str);
     std::unordered_set<std::string> seenParams;
     {
       auto addParamName = [&](const std::string& pnm) {
         if (pnm.empty())
           return;
-        if (p->isStrict && isStrictBadIdent(pnm))
-          rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
+        if (p->isStrict)
+          checkStrictName(pnm);
         if (!seenParams.insert(pnm).second && (p->isStrict || fnAst->flag || hasNonSimpleParams))
           rt.throwSyntaxError("Duplicate parameter name not allowed in this context");
       };
@@ -43305,6 +43324,7 @@ struct Compiler {
       nfixed++;
     }
     p->nparams = nfixed;
+    p->length = lengthOf(fnAst);
     bool paramNamedArgs = false;
     for (const auto& par : fnAst->params())
       if (par.name == "arguments")
@@ -82772,6 +82792,15 @@ const want = { sw: "tB", outerCatch: "fc1fc1", outerCatchRet: "fc1", brkInFin: "
 for (const k in T) { let r; for (let i = 0; i < 300; i++) { try { r = String(T[k]("B")); } catch (e) { r = "throws " + e; } if (r !== want[k]) { bad.push(k + ": " + r + " want " + want[k]); break; } } }
 )JS";
 
+// `length` counts the parameters before the first default; names in front of "use strict" are strict, too
+static const char* const kFuncLengthScript = R"JS(
+var bad = [];
+for (const [f, want] of [["function(a = 1, ...b){}", "0"], ["(a = 1, ...b) => 0", "0"], ["function(a, b = 1, c){}", "1"], ["function(a, ...b){}", "1"], ["function({x}, [y]){}", "2"], ["function({x} = {}, b){}", "0"], ["function(a = 1, ...b){ 'x' }", "0"], ["function(...b){}", "0"], ["function(yield){ 'use strict' }", "SyntaxError"], ["function yield(){ 'use strict' }", "SyntaxError"], ["function f(static){ 'use strict' }", "SyntaxError"], ["function f(eval){ 'use strict' }", "SyntaxError"], ["function f(a){ 'use strict'; yield = 1 }", "SyntaxError"], ["function f(a = 1){ 'use strict' }", "SyntaxError"], ["function f(let){ 'use strict' }", "SyntaxError"], ["function f(a, a){ 'use strict' }", "SyntaxError"], ["(async function f(await){})", "SyntaxError"], ["function* g(yield){}", "SyntaxError"], ["{ m(yield){ 'use strict' } }", "SyntaxError"], ["(interface) => { 'use strict' }", "SyntaxError"]]) {
+  let got; try { got = String((0, eval)("(" + f + ")").length); } catch (e) { got = e.name; }
+  if (got !== want) bad.push(f + ": " + got + " want " + want);
+}
+)JS";
+
 // A property that a constructor made gets a setter: the cache of the write has both
 static const char* const kLateSetterScript = R"JS(
 var bad = [];
@@ -89661,6 +89690,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
         !runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr) ||
+        !runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
