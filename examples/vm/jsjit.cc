@@ -2245,12 +2245,52 @@ struct JSWeakRef {
   JSVal target = JS_UNDEF;
 };
 struct JSFinalizationReg {
+  static constexpr size_t kNone = SIZE_MAX;
   struct Entry {
-    JSVal target = JS_UNDEF, held = JS_UNDEF, token = JS_UNDEF;
+    JSVal target = JS_UNDEF, held = JS_UNDEF, token = JS_UNDEF;  // without a target it is gone
     bool hasToken = false;
+    size_t before = kNone;  // the one before with the same token
   };
   JSVal cleanupCb = JS_UNDEF;
   std::vector<Entry> entries;
+  std::unordered_map<JSVal, size_t> lastOf;  // of a token
+  size_t gone = 0;
+
+  void add(const Entry& e) {
+    entries.push_back(e);
+    if (e.hasToken)
+      entries.back().before = std::exchange(lastOf.try_emplace(e.token, kNone).first->second, entries.size() - 1);
+  }
+  void drop(Entry& e) {
+    e.target = e.held = JS_UNDEF;
+    gone++;
+  }
+  bool unregister(JSVal token) {
+    auto it = lastOf.find(token);
+    if (it == lastOf.end())
+      return false;
+    const size_t had = gone;
+    for (size_t i = it->second; i != kNone; i = entries[i].before)
+      if (entries[i].target != JS_UNDEF)
+        drop(entries[i]);
+    lastOf.erase(it);
+    const bool removed = gone != had;
+    compact();
+    return removed;
+  }
+  void compact() {
+    if (gone <= entries.size() / 2)
+      return;
+    std::vector<Entry> all = std::move(entries);
+    entries.clear();
+    lastOf.clear();
+    gone = 0;
+    for (Entry& e : all)
+      if (e.target != JS_UNDEF) {
+        e.before = kNone;
+        add(e);
+      }
+  }
 };
 struct JSDisposableStack {
   struct Entry {
@@ -7268,26 +7308,22 @@ struct JSRuntime : JSIntrinsics {
     }
     for (JSObject* fo : liveFinRegs) {
       auto* fr = static_cast<JSFinalizationReg*>(fo->nativeData);
-      size_t w = 0;
-      for (size_t i = 0; i < fr->entries.size(); i++) {
-        auto& e = fr->entries[i];
-        if (!isValMarked(e.target)) {
+      for (auto& e : fr->entries) {
+        if (e.hasToken && !isValMarked(e.token)) {
+          fr->lastOf.erase(e.token);
+          e.hasToken = false;
+          e.token = JS_UNDEF;
+        }
+        if (e.target != JS_UNDEF && !isValMarked(e.target)) {
           Microtask mt;
           mt.kind = 3;
           mt.fn = fr->cleanupCb;
           mt.args.push_back(e.held);
           microtasks.push_back(std::move(mt));
-        } else {
-          if (e.hasToken && !isValMarked(e.token)) {
-            e.hasToken = false;
-            e.token = JS_UNDEF;
-          }
-          if (w != i)
-            fr->entries[w] = e;
-          w++;
+          fr->drop(e);
         }
       }
-      fr->entries.resize(w);
+      fr->compact();
     }
     // Prune unmarked PK_PROTO entries in megaGetCache (sticky markBits stay valid on minor GC)
     sweepMegaCaches();
@@ -24998,7 +25034,7 @@ static JSVal natFinRegCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->throwTypeError("FinalizationRegistry: cleanup must be a function");
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->finRegProto);
-  attachNative<JSFinalizationReg, NK_FINALIZATION_REG>(o, JSFinalizationReg{a[0], {}});
+  attachNative<JSFinalizationReg, NK_FINALIZATION_REG>(o)->cleanupCb = a[0];
   rt->liveFinRegs.push_back(o);
   return fromPtr(TAG_OBJ, o);
 }
@@ -25016,7 +25052,7 @@ static JSVal natFinRegRegister(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   bool hasTok = (token != JS_UNDEF);
   if (hasTok && !isObjectLike(token))
     rt->throwTypeError("FinalizationRegistry.prototype.register: unregisterToken must be an object");
-  fr->entries.push_back(JSFinalizationReg::Entry{target, held, token, hasTok});
+  fr->add({target, held, token, hasTok});
   JSRuntime::wbObj(asPtr<JSObject>(th));
   return JS_UNDEF;
 }
@@ -25027,19 +25063,7 @@ static JSVal natFinRegUnregister(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   JSVal token = n > 0 ? a[0] : JS_UNDEF;
   if (!isObjectLike(token))
     rt->throwTypeError("FinalizationRegistry.prototype.unregister: unregisterToken must be an object");
-  bool removed = false;
-  size_t w = 0;
-  for (size_t i = 0; i < fr->entries.size(); i++) {
-    if (fr->entries[i].hasToken && fr->entries[i].token == token) {
-      removed = true;
-    } else {
-      if (w != i)
-        fr->entries[w] = fr->entries[i];
-      w++;
-    }
-  }
-  fr->entries.resize(w);
-  return removed ? JS_TRUE : JS_FALSE;
+  return fr->unregister(token) ? JS_TRUE : JS_FALSE;
 }
 
 // --- ArrayBuffer & DataView Builtins (with ES2024 Resizable/Growable & transfer) ---
@@ -84942,6 +84966,7 @@ let deadWeakRef = null;
 const finLog = [];
 const finToken = {};
 const testFinReg = new FinalizationRegistry(held => finLog.push(held));
+const manyFinReg = new FinalizationRegistry(held => finLog.push(held)), finTokens = [];
 function setupWeakRefAndFinReg() {
   const dead1 = { d: 1 }, dead2 = { d: 2 }, dead3 = { d: 3 };
   deadWeakRef = new WeakRef(dead1);
@@ -84950,6 +84975,20 @@ function setupWeakRefAndFinReg() {
   testFinReg.register(dead3, "held3", finToken);
   testFinReg.unregister(finToken);
   testFinReg.register(keptWrTarget, "keptHeld");
+  for (let i = 0; i < 300; i++) {
+    const token = { i };
+    manyFinReg.register({ i }, i, token);
+    manyFinReg.register({ i }, 1000 + i, token);
+    if (i % 50 && !(manyFinReg.unregister(token) && !manyFinReg.unregister(token)))
+      finLog.push("wrong");
+    if (i % 100 == 0) finTokens.push(token);
+  }
+  manyFinReg.register(keptWrTarget, "kept", finToken);
+  manyFinReg.register({}, "own");
+  manyFinReg.register(finTokens, "tokens", finToken);
+}
+function unregisterAfterGc() {
+  return [finTokens.some(t => manyFinReg.unregister(t)), manyFinReg.unregister(finToken), manyFinReg.unregister(finToken)].join();
 }
 
 function test_round3_jit() {
@@ -92895,10 +92934,11 @@ static bool runHostFrameRegressions(bool verifyIr) {
   JSVal liveAfter = natWeakRefDeref(&rtCore, findCore("liveWeakRef"), nullptr, 0);
   JSVal deadAfter = natWeakRefDeref(&rtCore, findCore("deadWeakRef"), nullptr, 0);
   std::string finLogStr = rtCore.toString(findCore("finLog"));
+  const std::string finAfter = rtCore.toString(rtCore.call(findCore("unregisterAfterGc"), JS_UNDEF, nullptr, 0));
   bool weakGcOk = (wmBefore == 65 && wsBefore == 65 && wmAfter == 1 && wsAfter == 1 &&
                    rtCore.toString(natWeakMapGet(&rtCore, fromPtr(TAG_OBJ, wmObj), &rtCore.globals[rtCore.internGlobal("keptWeakKey")], 1)) == "alive" &&
                    liveBefore != JS_UNDEF && deadBefore != JS_UNDEF && liveAfter == liveBefore && deadAfter == JS_UNDEF &&
-                   finLogStr == "held1");
+                   finLogStr == "held1,0,1000,50,1050,100,1100,150,1150,200,1200,250,1250,own" && finAfter == "false,true,false");
 
   // Verify CommonJS require() + require.cache + ES import/export (including node:* built-ins!)
   bool modOk = false;
@@ -93030,7 +93070,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
   if (!coreOk) {
     fprintf(stderr, "FAIL ES6+ core/ES2025/Round2/Round3/Round4/Round5/Round6/Round7:\n  r7Ok=%d\n  r7I=%s\n  r7J=%s\n  r7Exp=%s\n  r7Err=%s / %s (exp %s)\n  r7Async=%s / %s\n",
             (int)r7Ok, r7I.c_str(), r7J.c_str(), expectedR7.c_str(), r7ErrI.c_str(), r7ErrJ.c_str(), expectedR7Err.c_str(), r7AsyncI.c_str(), r7AsyncJ.c_str());
-    fprintf(stderr, "FAIL ES6+ core/ES2025/Round2/Round3/Round4/Round5/Round6:\n  genI=%s\n  genJ=%s\n  coreI=%s\n  coreJ=%s\n  asyncI=%s\n  asyncJ=%s\n  es25I=%s\n  es25J=%s\n  es25Err=%s/%s\n  es25Async=%s/%s\n  r2Ok=%d r2I==r2J:%d\n  r2UsingI=%s\n  r2AsyncI=%s\n  r3Ok=%d r3I==r3J:%d r3Strict=%s/%s\n  r3AsyncI=%s\n  r3AsyncJ=%s\n  r4Ok=%d\n  r4I=%s\n  r4J=%s\n  r4Exp=%s\n  r4Err=%s / %s\n  r4Async=%s / %s\n  r5Ok=%d\n  r5I=%s\n  r5J=%s\n  r5Exp=%s\n  r5Err=%s / %s\n  r5AsyncI=%s\n  r5AsyncJ=%s\n  r5AsyncExp=%s\n  r6Ok=%d\n  r6I=%s\n  r6J=%s\n  r6Exp=%s\n  r6Err=%s / %s\n  r6AsyncI=%s\n  r6AsyncJ=%s\n  r6AsyncExp=%s\n  weakGc=%d (%zu->%zu, %zu->%zu, fin=%s) modOk=%d\n",
+    fprintf(stderr, "FAIL ES6+ core/ES2025/Round2/Round3/Round4/Round5/Round6:\n  genI=%s\n  genJ=%s\n  coreI=%s\n  coreJ=%s\n  asyncI=%s\n  asyncJ=%s\n  es25I=%s\n  es25J=%s\n  es25Err=%s/%s\n  es25Async=%s/%s\n  r2Ok=%d r2I==r2J:%d\n  r2UsingI=%s\n  r2AsyncI=%s\n  r3Ok=%d r3I==r3J:%d r3Strict=%s/%s\n  r3AsyncI=%s\n  r3AsyncJ=%s\n  r4Ok=%d\n  r4I=%s\n  r4J=%s\n  r4Exp=%s\n  r4Err=%s / %s\n  r4Async=%s / %s\n  r5Ok=%d\n  r5I=%s\n  r5J=%s\n  r5Exp=%s\n  r5Err=%s / %s\n  r5AsyncI=%s\n  r5AsyncJ=%s\n  r5AsyncExp=%s\n  r6Ok=%d\n  r6I=%s\n  r6J=%s\n  r6Exp=%s\n  r6Err=%s / %s\n  r6AsyncI=%s\n  r6AsyncJ=%s\n  r6AsyncExp=%s\n  weakGc=%d (%zu->%zu, %zu->%zu, fin=%s/%s) modOk=%d\n",
             genI.c_str(), genJ.c_str(), coreI.c_str(), coreJ.c_str(), asyncI.c_str(), asyncJ.c_str(),
             es25I.c_str(), es25J.c_str(), es25ErrI.c_str(), es25ErrJ.c_str(), es25AsyncI.c_str(), es25AsyncJ.c_str(),
             (int)r2Ok, (int)(r2I == r2J), r2UsingI.c_str(), r2AsyncI.c_str(),
@@ -93038,7 +93078,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
             (int)r4Ok, r4I.c_str(), r4J.c_str(), expectedR4.c_str(), r4ErrI.c_str(), r4ErrJ.c_str(), r4AsyncI.c_str(), r4AsyncJ.c_str(),
             (int)r5Ok, r5I.c_str(), r5J.c_str(), expectedR5.c_str(), r5ErrI.c_str(), r5ErrJ.c_str(), r5AsyncI.c_str(), r5AsyncJ.c_str(), expectedR5Async.c_str(),
             (int)r6Ok, r6I.c_str(), r6J.c_str(), expectedR6.c_str(), r6ErrI.c_str(), r6ErrJ.c_str(), r6AsyncI.c_str(), r6AsyncJ.c_str(), expectedR6Async.c_str(),
-            (int)weakGcOk, wmBefore, wmAfter, wsBefore, wsAfter, finLogStr.c_str(), (int)modOk);
+            (int)weakGcOk, wmBefore, wmAfter, wsBefore, wsAfter, finLogStr.c_str(), finAfter.c_str(), (int)modOk);
     ok = false;
   }
 

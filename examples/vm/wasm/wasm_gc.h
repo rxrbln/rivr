@@ -10,7 +10,6 @@
 #include "wasm.h"
 
 #include <map>
-#include <unordered_set>
 
 namespace rivr_wasm {
 
@@ -82,7 +81,21 @@ private:
     size_t next = 0;  // the first block that was not swept since the last collection
   };
   Cells _cells[kClasses];
-  std::unordered_set<uintptr_t> _blockAt;
+  // Which addresses are those of blocks: a bit for each place of one, in regions of 4 GB, of which there are few
+  static constexpr uintptr_t kRegionBlocks = 1 << 16;
+  struct Region {
+    uintptr_t number;
+    std::vector<uint64_t> blocks;
+  };
+  std::vector<Region> _regions;
+  bool isBlock(uintptr_t at) const {
+    const uintptr_t place = at / kBlockBytes, bit = place % kRegionBlocks;
+    for (const Region& r : _regions)
+      if (r.number == place / kRegionBlocks)
+        return r.blocks[bit / 64] >> (bit % 64) & 1;
+    return false;
+  }
+  void addBlock(uintptr_t at);
   uintptr_t _low = UINTPTR_MAX, _high = 0;
   std::map<uintptr_t, Large> _large;
   std::vector<GcObject*> _queue;

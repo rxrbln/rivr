@@ -4,6 +4,7 @@
 
 #include "wasm_gc.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 namespace rivr_wasm {
@@ -125,6 +126,14 @@ GcObject* GcHeap::allocateLarge(size_t size) {
   return reinterpret_cast<GcObject*>(at);
 }
 
+void GcHeap::addBlock(uintptr_t at) {
+  const uintptr_t place = at / kBlockBytes, bit = place % kRegionBlocks;
+  auto it = std::find_if(_regions.begin(), _regions.end(), [&](const Region& r) { return r.number == place / kRegionBlocks; });
+  if (it == _regions.end())
+    it = _regions.insert(it, Region{place / kRegionBlocks, std::vector<uint64_t>(kRegionBlocks / 64)});
+  it->blocks[bit / 64] |= uint64_t(1) << (bit % 64);
+}
+
 // Free cells of a size: those of blocks that wait for it since the last collection, then a new block
 void GcHeap::refill(size_t cls) {
   if (_since >= _limit && !pauses)
@@ -145,7 +154,7 @@ void GcHeap::refill(size_t cls) {
   for (uint32_t i = 0; i < b->cells; i++)
     b->cell(i)->rtt = nullptr;
   const uintptr_t at = reinterpret_cast<uintptr_t>(b);
-  _blockAt.insert(at);
+  addBlock(at);
   _low = std::min(_low, at);
   _high = std::max(_high, at + kBlockBytes);
   c.blocks.push_back(b);
@@ -186,7 +195,7 @@ GcObject* GcHeap::find(uintptr_t word, Block*& block) {
   if (word < _low || word >= _high)
     return nullptr;
   const uintptr_t base = word & ~uintptr_t(kBlockBytes - 1);
-  if (_blockAt.count(base)) {
+  if (isBlock(base)) {
     Block* b = reinterpret_cast<Block*>(base);
     if (word < base + b->first)
       return nullptr;
