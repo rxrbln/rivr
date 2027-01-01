@@ -1121,6 +1121,7 @@ struct JSProto {
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
   bool jitTried = false, jitGenTried = false, isLazy = false;
+  bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
   u32 genSteps = 0;
   u32 hoistBails = 0;
@@ -3778,8 +3779,18 @@ struct JSRuntime {
   struct JitShare {
     JSRuntime* rt;
     double from = vmNowMs();
-    ~JitShare() { rt->jitShareMs -= vmNowMs() - from; }
+    bool inner = std::exchange(rt->jitBusy, true);
+    ~JitShare() {
+      const double took = vmNowMs() - from;
+      rt->jitBusy = inner;
+      if (inner)
+        return;
+      rt->jitShareMs -= took;
+      if (rt->execDeadlineMs > 0.0)  // this is not the time of the script
+        rt->execDeadlineMs += took;
+    }
   };
+  bool jitBusy = false;
   bool isLargeForJit() const { return protos.size() >= 600u && asyncJit.enabled && !verifyIr && !dumpIr; }
   [[gnu::noinline]] bool jitShareLeft() {
     const double now = vmNowMs();
@@ -3788,6 +3799,9 @@ struct JSRuntime {
     return jitShareMs > 0.0;
   }
   size_t jitCompiles = 0, asyncEpochDrops = 0;
+  // Instructions of the IR for all functions of a compilation. Beyond it the code is not worth its time and memory
+  u64 jitIrLimit = 1u << 19;
+  u64 jitIrMost = 0;  // that a compilation had
   double startTimeMs;
   double execDeadlineMs = 0.0;
   u32 execTickCounter = 0;
@@ -48108,6 +48122,10 @@ struct JitLower {
   const std::unordered_map<JSProto*, u32>& numFuncs;
   const std::unordered_map<JSProto*, u32>& extJitSyms;
   const std::unordered_map<JSProto*, bool>& noShapeMut;
+  u64 irDone = 0;  // instructions of the functions that are complete
+  bool tooLarge = false;
+  bool isTooLarge(const IRFunc* f) { return tooLarge |= irDone + f->nextId > rt.jitIrLimit; }
+  static constexpr u64 HOME_LOCALS_MIN = 1u << 17;  // byte code times locals
   std::vector<u64> rootSeen;  // by id of the value: the last call of fillRoots() that stored it
   u64 rootStamp = 0;
   bool batchAllNoProtoMut = false;
@@ -57391,8 +57409,20 @@ struct JitLower {
     std::unordered_map<u32, u32> hoistedGtaMap, hoistedUtaMap;
     u32 hoistedMutCalls = 0;
     u64 taEpochSnap = rt.taEpoch;
+    // Storing what is live at each call is too much in a function with many locals and calls: they, and operands that wait
+    // for long, live in the frame of the collector there
+    const bool useHomes = !inl && !canPeelSelf && (u64)n * (jf->nlocals + (u32)maxD) > HOME_LOCALS_MIN;
+    std::vector<u32> homeLocs;
+    if (useHomes)
+      for (u32 i = 0; i < jf->nlocals; i++)
+        if (!numLoc[i] && intLoc[i] == IL_NONE)
+          homeLocs.push_back(i);
+    std::vector<bool> isHome(jf->nlocals, false);
+    for (u32 i : homeLocs)
+      isHome[i] = true;
     for (u32 i = 0; i < jf->nlocals; i++) {
-      localPtrs[i] = mkSlot(8);
+      if (!isHome[i])
+        localPtrs[i] = mkSlot(8);
       if (stackUvCell[i]) {
         stackUvSlots[i] = mkSlot((u32)sizeof(Upval));
         stVal(f, b0, stackUvSlots[i], kVal(f, b0, (i64)JS_UNDEF), TC_UPVAL_VAL);
@@ -57403,8 +57433,9 @@ struct JitLower {
         taLenSlots[i] = mkSlot(kPtrSz);
       }
     }
-    for (int i = 0; i <= maxD; i++)
+    for (int i = 0; i <= maxD && !useHomes; i++)
       stackPtrs[(size_t)i] = mkSlot(8);
+    const u32 nHomes = useHomes ? (u32)(homeLocs.size() + stackPtrs.size()) : 0u;
 
     Inst *argBuf = nullptr, *gcFrameSlot = nullptr, *rootBufSlot = nullptr, *clValRoot = nullptr;
     Inst* savedGcPrev = nullptr;
@@ -57429,10 +57460,15 @@ struct JitLower {
       // for non-allocating fast paths, linked ONLY inside cold slow-path blocks!)
       u32 maxRoots = (2 + jf->nlocals + (u32)maxD + 2) * (canPeelSelf ? (maxPeelDepth == 2u ? 5u : 3u) : 1u);
       gcFrameSlot = mkSlot((u32)sizeof(GcFrame));
-      rootBufSlot = mkSlot(maxRoots * 8);
+      rootBufSlot = mkSlot((maxRoots + nHomes) * 8);
+      for (u32 h = 0; h < nHomes; h++) {
+        Inst* home = binC(f, b0, Op::Add, rootBufSlot, (i64)h * 8);
+        stVal(f, b0, home, kVal(f, b0, (i64)JS_UNDEF), TC_LOCAL_W);
+        (h < homeLocs.size() ? localPtrs[homeLocs[h]] : stackPtrs[h - homeLocs.size()]) = home;
+      }
       clValRoot = boxPtr(f, b0, clA, TAG_FUNC);
       if (needsFastGc && !deferGcFrame)
-        savedGcPrev = VmIRBuilder{f}.emitGcFrameLink(b0, &rt.gcTop, gcFrameSlot, rootBufSlot, 0, TC_GC_STATE, TC_GC_STATE);
+        savedGcPrev = VmIRBuilder{f}.emitGcFrameLink(b0, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)nHomes, TC_GC_STATE, TC_GC_STATE);
     }
 
     Inst* evalLocSlot = !jf->evalSites.empty() ? mkSlot(std::max(1u, jf->nlocals) * 8) : nullptr;
@@ -62284,6 +62320,8 @@ struct JitLower {
     for (u32 startPc = 0; startPc < n; startPc++) {
       if (!bbAt[startPc] || skipDeadLoopPc[startPc])
         continue;
+      if (isTooLarge(f))
+        return;
       Block* cur = bbAt[startPc];
       if (emitTierCounter == 2u && jf->hasLoops && !inl && !selfIn && !isGen && osrPc == UINT32_MAX &&
           hasBackedgeTo[startPc] && (jf->callCount < 16u || jf->totalBackedges > jf->callCount * 64u)) {
@@ -62447,6 +62485,30 @@ struct JitLower {
           si.intBits = 34;
         vst.push_back(si);
       }
+      // In a function with homes: the operands that are in theirs, and those of them to load again when they are near
+      std::vector<const Inst*> homed(useHomes ? stackPtrs.size() : 0u, nullptr);
+      std::vector<u8> away(homed.size(), 0);
+      size_t settled = 0;
+      for (size_t i = 0; i < vst.size() && useHomes; i++)
+        homed[i] = vst[i].val;
+      auto atHome = [&](size_t i) { return useHomes && vst[i].val && homed[i] == vst[i].val; };
+      auto sendHome = [&] {
+        const size_t top = vst.size() > 4 ? vst.size() - 4 : 0;
+        settled = std::min(settled, top);
+        for (; settled < top; settled++) {
+          const VItem& v = vst[settled];
+          if (!v.val || v.kind != VK_ANY || v.eaId >= 0 || v.elidedClosure)
+            continue;
+          if (!atHome(settled)) {
+            stVal(f, cur, stackPtrs[settled], v.val, TC_LOCAL_W);
+            homed[settled] = v.val;
+          }
+          away[settled] = v.val->op != Op::Const;
+        }
+        for (size_t i = top; i < vst.size(); i++)
+          if (useHomes && std::exchange(away[i], 0) && atHome(i))
+            homed[i] = vst[i].val = ldVal(f, cur, stackPtrs[i], TC_LOCAL_W);
+      };
       auto materializeHoistedTa = [&](Block* b, int taSrc) -> Inst* {
         const HoistedGtaInfo& hg = hoistedGtaList[(u32)taSrc - jf->nlocals];
         if (hg.isUpval) {
@@ -62494,11 +62556,16 @@ struct JitLower {
       };
       auto flushVst = [&]() __attribute__((noinline)) {
         for (size_t i = 0; i < vst.size(); i++)
-          stVal(f, cur, stackPtrs[i], asBoxed(cur, vst[i]), TC_LOCAL_W);
+          if (!atHome(i)) {
+            Inst* v = asBoxed(cur, vst[i]);
+            stVal(f, cur, stackPtrs[i], v, TC_LOCAL_W);
+            if (useHomes)
+              homed[i] = v;
+          }
       };
       auto spillTo = [&](Block* b, u32 cnt) __attribute__((noinline)) {
-        for (u32 i = 0; i < cnt; i++)
-          stOffVal(f, b, argBuf, (i64)i * 8, asBoxed(b, vst[vst.size() - cnt + i]), TC_GC_STATE);
+        for (size_t i = 0, at = vst.size() - cnt; i < cnt; i++, at++)
+          stOffVal(f, b, argBuf, (i64)i * 8, atHome(at) && away[at] ? ldVal(f, b, stackPtrs[at], TC_LOCAL_W) : asBoxed(b, vst[at]), TC_GC_STATE);
       };
       u32 curLowerPc = UINT32_MAX;
       auto isPinnedConst = [](JSVal cv) -> bool {
@@ -62516,7 +62583,7 @@ struct JitLower {
         return false;
       };
       auto fillRoots = [&](Block* b, size_t keepVst, const std::vector<Inst*>* extraVals = nullptr) __attribute__((noinline, cold)) -> u32 {
-        u32 r = 0;
+        u32 r = nHomes;
         rootStamp++;
         auto pushRoot = [&](Inst* v) {
           if (!v || v->ty == IT_F64)
@@ -62542,7 +62609,7 @@ struct JitLower {
         }
         const u64* lmask = locLive.at(curLowerPc);
         for (u32 i = 0; i < jf->nlocals; i++) {
-          if (numLoc[i] || intLoc[i] != IL_NONE)
+          if (isHome[i] || numLoc[i] || intLoc[i] != IL_NONE)
             continue;
           if (lmask && !(lmask[i / 64] >> (i % 64) & 1))
             continue;
@@ -62556,7 +62623,7 @@ struct JitLower {
           pushRoot(ldVal(f, b, localPtrs[i], TC_LOCAL_W));
         }
         for (size_t i = 0; i < keepVst; i++) {
-          if (vst[i].kind != VK_ANY || vst[i].knownNum || vst[i].eaId >= 0 || !vst[i].val)
+          if (vst[i].kind != VK_ANY || vst[i].knownNum || vst[i].eaId >= 0 || !vst[i].val || atHome(i))
             continue;
           pushRoot(vst[i].val);
         }
@@ -62618,7 +62685,7 @@ struct JitLower {
         u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
         if (const u64* lm = locLive.at(resumePc)) {
           for (u32 i = 0; i < nloc; i++)
-            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
+            if (!isHome[i] && !numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
               stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, (i64)JS_UNDEF), TC_LOCAL_W);
         }
         for (size_t i = 0; i < nVst; i++)
@@ -62685,7 +62752,7 @@ struct JitLower {
         u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
         if (const u64* lm = locLive.at(resumePc)) {
           for (u32 i = 0; i < nloc; i++)
-            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
+            if (!isHome[i] && !numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
               stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, (i64)JS_UNDEF), TC_LOCAL_W);
         }
         for (size_t i = 0; i < nVst; i++)
@@ -65022,6 +65089,10 @@ struct JitLower {
       bool term = false;
       for (; pc < n && (pc == startPc || !leader[pc]) && !term; pc++) {
         curLowerPc = pc;
+        if (isTooLarge(f))
+          return;
+        if (useHomes)
+          sendHome();
         bool coldFb = inFastLoopFallback(pc);
         if (vst.empty() && !coldFb) {
           u32 nxt = tryEmitStackUvInit(pc);
@@ -74647,7 +74718,7 @@ struct JitLower {
             Inst *vTi = nullptr, *vFi = nullptr;
             if (emitTierCounter != 1u && matchPureIntArm(pc + 1, elsePc - 1, vTi) && matchPureIntArm(elsePc, mergePc, vFi)) {
               Inst* sv = sel(f, cur, cond, vTi, vFi, kValTy);
-              bool canPassRaw = (bbPredCount[pc + 1] == 1 && bbPredCount[elsePc] == 1 && bbPredCount[mergePc] == 2 &&
+              bool canPassRaw = (!useHomes && bbPredCount[pc + 1] == 1 && bbPredCount[elsePc] == 1 && bbPredCount[mergePc] == 2 &&
                                  !hasBackedgeTo[pc + 1] && !hasBackedgeTo[elsePc] && !hasBackedgeTo[mergePc] &&
                                  mergePc != entryPc && mergePc != osrPc && !bbInPoison[mergePc] && bbTopInt[mergePc] == 0);
               if (canPassRaw) {
@@ -75110,7 +75181,7 @@ struct JitLower {
   (void)nonBlocking;
   return false;
 #endif
-  if (root->isLazy || root->hasTry || root->isAsync || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
+  if (root->isLazy || root->hasTry || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
   if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
     installAsyncJit();
@@ -75255,6 +75326,8 @@ struct JitLower {
     maxBatch = std::min(maxBatch, (size_t)4);
     batchCodeCap = std::min(batchCodeCap, (size_t)512);
   }
+  if (root->jitAlone)
+    maxBatch = 1;
   size_t leafCodeCap = (isBaselineTier || isAsyncFastStart) ? batchCodeCap : std::max(batchCodeCap, root->code.size() + 384u);
   auto tryAdd = [&](JSVal v) {
     if (!isTag(v, TAG_FUNC))
@@ -76155,6 +76228,15 @@ struct JitLower {
                                         ((!p->jitEntry || (asyncOnly && p->jitTier <= 1)) && !be.hasOsrParam && batch.size() <= 3 && !p->upvalDescs.empty()))));
   };
   std::vector<std::tuple<JSProto*, std::string, std::string, bool>> entries;
+  const auto giveUp = [&] {
+    curWatchProto = nullptr;
+    if (batch.size() > 1) {
+      root->jitAlone = true;
+      return jitCompileBatch(root, osrPc, asyncOnly, asyncTier, icRecompile, nonBlocking);
+    }
+    root->jitTooLarge = root->jitTried = root->jitGenTried = true;
+    return false;
+  };
   // Lower callees before root so IR-proven flags (e.g. noArrHdrMut) are visible to callers in the same batch.
   for (size_t i = batch.size(); i-- > 0;) {
     JSProto* p = batch[i];
@@ -76169,6 +76251,9 @@ struct JitLower {
     jl.emitTierCounter = tinyLeafDirectT2 ? 0u : ((isBaselineTier || isAsyncFastStart) ? 1u : (wantT2 ? 2u : 0u));
     curWatchProto = p;
     jl.lowerFunc(p, M.funcs[fnIdx], be.fixedArity, be.canAlloc, be.hasOsrParam ? osrPc : UINT32_MAX, be.hasOsrParam, nullptr, genF, be.needsStackCheck);
+    if (jl.tooLarge)
+      return giveUp();
+    jl.irDone += M.funcs[fnIdx]->nextId;
   }
   curWatchProto = nullptr;
   for (size_t i = 0; i < batch.size(); i++) {
@@ -76212,6 +76297,9 @@ struct JitLower {
       curWatchProto = root;
       jl.lowerFunc(root, osrF, false, batchMap[root].canAlloc, osrPc);
       curWatchProto = nullptr;
+      if (jl.tooLarge)
+        return giveUp();
+      jl.irDone += osrF->nextId;
     }
   }
   for (size_t si = 0; si < jl.pendingHoSpecs.size(); si++) {
@@ -76220,7 +76308,11 @@ struct JitLower {
     curWatchProto = sp.method;
     jl.lowerFunc(sp.method, sp.irFunc, true, sp.canAlloc, UINT32_MAX, false, nullptr, false, true, &sctx);
     curWatchProto = nullptr;
+    if (jl.tooLarge)
+      return giveUp();
+    jl.irDone += sp.irFunc->nextId;
   }
+  jitIrMost = std::max(jitIrMost, jl.irDone);
   // Who has to go when one of the batch does: the root, and each function that has a call of it in its own code.
   // Read from the code before calls are inlined, not from the ICs: super() has none.
   for (size_t bi = 1; bi < batch.size(); bi++)
@@ -76385,8 +76477,10 @@ struct JitLower {
       return false;
     if (asyncTier == 0) {
       u32 maxT0B = tightDeadline ? 4096u : 12288u;
-      if (totalBlocks > maxT0B || maxFuncBlocks > maxT0B)
+      if (totalBlocks > maxT0B) {
+        root->jitTooLarge = !tightDeadline;
         return false;
+      }
       bool useTierFast = (totalBlocks <= 3600u && maxFuncBlocks <= 3600u);
       opt.tierFast = useTierFast;
       opt.baseline = !useTierFast;
@@ -80223,6 +80317,41 @@ static bool runLargeRegressions(bool verifyIr) {
     ok &= evalRegression(rt, kLargeScript, false);
     if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
       fprintf(stderr, "FAIL large arrays and heaps regressions (mode=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+// A flat switch with many locals and a deep expression, with the collector at work
+static const char* const kLargeFuncScript = R"JS(
+  var bad = '';
+  const h = (a, b) => b === 7 ? (collect(), a) : a, O = i => ({ i });
+  const list = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
+  const L = 300, C = 900, N = list(L, i => (i ? ',v' : 'v') + i);
+  const flat = new Function('h', 'O', 'n', `let pc = 0, s = 0, t = 1; var ${N}; while (n-- > 0) { switch (pc) { ${list(C, c => `case ${c}: v${c % L} = h(O(${c}), n % 997); ${c >= 100 ? `s += v${(c * 7) % 100}.i; ` : ''}t = -t; pc = ${(c + 1) % C}; break; `)} } } return s + ':' + t + ':' + [${N}].map(v => v ? v.i : 0).reduce((a, b) => a + b);`);
+  const deep = new Function('h', 'O', 'n', `let s = 0; while (n-- > 0) { const a = [${list(1500, i => `h(O(${i} + n), ${i % 311}), -${i}, ${i % 50 === 49 ? `n & 1 ? h(O(1), 2) : O(${i}), ` : ''}`)}]; for (const x of a) s += x.i ?? x; } return s;`);
+  const want = n => { let pc = 0, s = 0, t = 1; const v = []; while (n-- > 0) { v[pc % L] = pc; if (pc >= 100) s += v[(pc * 7) % 100]; t = -t; pc = (pc + 1) % C; } return s + ':' + t + ':' + v.reduce((a, b) => a + b); };
+  for (let i = 0; i < 60; i++) { const r = flat(h, O, 900 + i * 31), w = want(900 + i * 31); if (r !== w) { bad += 'flat ' + i + ' is ' + r + ', not ' + w + ';'; break; } }
+  for (let i = 0; i < 40; i++) { let w = 0; for (let n = 9; n >= 0; n--) for (let k = 0; k < 1500; k++) w += n + (k % 50 === 49 ? (n & 1 ? 1 : k) : 0); const r = deep(h, O, 10); if (r !== w) { bad += 'deep ' + i + ' is ' + r + ', not ' + w + ';'; break; } }
+)JS";
+// The IR of a function grows with its code, not with locals times calls
+static bool runLargeFuncRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 3; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    if (mode == 2)
+      rt.jitIrLimit = 30000;  // the compiler gives these functions up
+    const u64 limit = rt.jitIrLimit;
+    rt.globals[rt.internGlobal("collect")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal {
+      r->collectGC(true);
+      return JS_UNDEF;
+    }));
+    ok &= evalRegression(rt, kLargeFuncScript, false);
+    rt.asyncJit.flush();
+    if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty() || rt.jitIrMost > std::min<u64>(limit, 1000000)) {
+      fprintf(stderr, "FAIL large functions regressions (mode=%d): %s, %llu instructions\n", mode, bad.c_str(), (unsigned long long)rt.jitIrMost);
       ok = false;
     }
   }
@@ -84906,7 +85035,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
-        !runLargeRegressions(verifyIr) ||
+        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
