@@ -9393,7 +9393,8 @@ struct JSRuntime {
     JSVal roots[2] = {pvNew, clV};
     GcFrame gf{gcTop, roots, 2};
     gcTop = &gf;
-    setObjProp(p, propConstructor, clV);
+    if (!cl->proto->isGen)
+      setHiddenProp(p, propConstructor, clV);
     setObjSlowFlags(p, OBJ_PROTO);
     JSObject* savedProto = cl->props->proto;
     u32 savedFlags = cl->props->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
@@ -82664,6 +82665,7 @@ T("vue render", () => new Function("with(this){ return _c('ul', _l(items, functi
 T("nested arrow+typeof", () => new Function("with(this){ return () => () => { cnt++; return [cnt, typeof noSuchWithVar99, typeof prefix].join(','); }; }").call(vm)()(), "11,undefined,string");
 T("inner let shadow", () => new Function("with(this){ let x = 42; return [x, (() => x)()].join(','); }").call(vm), "42,42");
 T("loop with", () => { const fns = []; for (let i = 0; i < 3; i++) { with ({ v: i * 10 }) { fns.push(() => v); } } return fns.map(f => f()).join(","); }, "0,10,20");
+T("constructor hidden", () => { const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(); }; function F() {} function G() { this.a = 1; } G.prototype.b = 2; function* g() {} const o = Object.create(F.prototype); o.c = 3; return [keys(new F()), keys(new G()), keys(o), Object.keys(F.prototype).length, new F().constructor === F, Object.getOwnPropertyNames(F.prototype), Object.getOwnPropertyNames(g.prototype).length, JSON.stringify(Object.assign({}, G.prototype)), F.prototype.propertyIsEnumerable("constructor")].join("|"); }, "|a,b|c|0|true|constructor|0|{\"b\":2}|false");
 T("top-level with", () => { let out = ""; with ({ greet: "hi" }) { function tf() { return greet + "!"; } out = tf(); } return out; }, "hi!");
 )JS";
 
