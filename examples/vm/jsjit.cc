@@ -19164,7 +19164,20 @@ static JSVal intlPartsArray(JSRuntime* rt, const IntlParts& parts) {
   return root;
 }
 static void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
+  JSVal root = fromPtr(TAG_OBJ, o);
+  GcFrame gf{rt->gcTop, &root, 1};
+  rt->gcTop = &gf;
   rt->setObjProp(o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
+  rt->gcTop = gf.prev;
+}
+static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) {
+  JSVal out = fromPtr(TAG_ARR, rt->newArray(0));
+  GcFrame gf{rt->gcTop, &out, 1};
+  rt->gcTop = &gf;
+  for (const std::string& text : list)
+    rt->arrAppend(asPtr<JSArray>(out), fromPtr(TAG_STR, rt->newString(text)));
+  rt->gcTop = gf.prev;
+  return out;
 }
 #include "examples/vm/js_intl_number.h"
 
@@ -33314,9 +33327,6 @@ void JSRuntime::initBuiltins() {
   intlLocaleCtor = mkHiddenCtor("Locale", natIntlLocaleCtor, intlLocaleProto);
   intlLocaleCtor->flags |= CL_NEW_ONLY;
   intlLocaleCtor->nativeLen = 1;
-  auto natIntlSupportedLocalesOf = [](JSRuntime* r, JSVal, const JSVal* a, u32 n) -> JSVal {
-    return natIntlGetCanonicalLocales(r, JS_UNDEF, a, n);
-  };
   for (JSClosure* ic : {intlNumCtor, intlDtCtor, intlColCtor, intlPlurCtor, intlListCtor,
                         intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor})
     addMethod(ic->props, "supportedLocalesOf", natIntlSupportedLocalesOf, 1);
@@ -84623,7 +84633,7 @@ function test_round4_jit() {
   const prCard = new Intl.PluralRules("en");
   const prOrd = new Intl.PluralRules("en", { type: "ordinal" });
   out.push(`${nf1.format(1234567.5)}|${nfCur.format(1234.5)}|${nfPct.format(0.25)}|${nfCmp.format(1500000)}|${nfNoG.format(12345)}|${nfCb}`);
-  out.push(`${dtf1.format(Date.UTC(2026, 6, 4))}|${dtf2.format(Date.UTC(2026, 6, 4, 9, 5, 3))}|${sortedFiles}|${colBase.compare("café", "CAFE")}|${colCase.compare("A", "a") < 0}|${prCard.select(0)},${prCard.select(1)},${prCard.select(2)}|${prOrd.select(1)},${prOrd.select(2)},${prOrd.select(3)},${prOrd.select(4)},${prOrd.select(11)},${prOrd.select(21)},${prOrd.select(22)},${prOrd.select(23)}`);
+  out.push(`${dtf1.format(Date.UTC(2026, 6, 4))}|${dtf2.format(Date.UTC(2026, 6, 4, 9, 5, 3))}|${sortedFiles}|${colBase.compare("café", "CAFE")}|${colCase.compare("A", "a") < 0}|${prCard.select(0)},${prCard.select(1)},${prCard.select(2)}|${prOrd.select(1)},${prOrd.select(2)},${prOrd.select(3)},${prOrd.select(4)},${prOrd.select(11)},${prOrd.select(21)},${prOrd.select(22)},${prOrd.select(23)}|${Intl.PluralRules.supportedLocalesOf(["de-AT", "xx", "en-XX-u-nu-latn"])}`);
 
   // 5. Object meta, Error.isError, Float16, Uint8Array base64/hex, bind+new, String, Array, with, labeled block, for..of return(), Symbol.*
   const dpObj = {};
@@ -91028,7 +91038,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       " || 10,30,true,true,true,9,17,true,true,true,77,true,true,false,false|55,ntProto,true|18"
       " || 2025-12-31T23:45:12.321Z|50|2025-2-1|2026-7-4 14:30:45.500|true|12/31/2025"
       " || 1,234,567.50|$1,234.50|25%|1.5M|12345|1,000.00;2,000.00"
-      " || July 4, 2026|07/04/2026, 09:05:03|file1,file2,file10|0|true|other,one,other|one,two,few,other,other,one,two,few"
+      " || July 4, 2026|07/04/2026, 09:05:03|file1,file2,file10|0|true|other,one,other|one,two,few,other,other,one,two,few|de-AT,en-XX-u-nu-latn"
       " || 1,2,true,false|false,true,true|true,false|22,function,function|true,true,true,false,false,false"
       " || 2,true,[object Float16Array],1.3369140625,true,65504,Infinity,true|1.5,-2.25|1.3369140625,Infinity,true"
       "|SGVsbG8=,SGVsbG8,_-8,deadbeef,222,239|42,true,true|true,false,true,true,true"

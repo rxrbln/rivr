@@ -409,6 +409,9 @@ static JSVal natIntlPluralSelectRange(JSRuntime* rt, JSVal th, const JSVal* a, u
 static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   const auto* pr = intlThisPlural(rt, th, "resolvedOptions");
   JSObject* o = rt->newObject(0, rt->objProto);
+  JSVal root = fromPtr(TAG_OBJ, o);
+  GcFrame gf{rt->gcTop, &root, 1};
+  rt->gcTop = &gf;
   intlSetText(rt, o, "locale", pr->locale);
   intlSetText(rt, o, "type", pr->ordinal ? "ordinal" : "cardinal");
   intlSetDigits(rt, o, pr->format);
@@ -421,7 +424,8 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   rt->arrAppend(names, fromPtr(TAG_STR, rt->newString("other")));
   intlSetRounding(rt, o, pr->format);
-  return fromPtr(TAG_OBJ, o);
+  rt->gcTop = gf.prev;
+  return root;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   static constexpr const char *of = "PluralRules", *kTypes[] = {"cardinal", "ordinal"}, *kMatchers[] = {"lookup", "best fit"};
@@ -442,4 +446,20 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSObject* made = rt->newObject(0, rt->intlPlurProto);
   attachNative<JSIntlPluralRules, NK_INTL_PLUR>(made, std::move(pr));
   return fromPtr(TAG_OBJ, made);
+}
+
+// ECMA-402 9.2.7, FilterLocales: those that there is data for, or for what they end in
+[[gnu::cold]] static JSVal natIntlSupportedLocalesOf(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  static constexpr const char* kMatchers[] = {"lookup", "best fit"};
+  OnFrame<std::vector<std::string>> list(rt, canonicalizeLocaleList(rt, n > 0 ? a[0] : JS_UNDEF));
+  intlNamed(rt, intlOptions(rt, n > 1 ? a[1] : JS_UNDEF), "supportedLocalesOf", "localeMatcher", kMatchers, 1);
+  list.erase(std::remove_if(list.begin(), list.end(), [](const std::string& tag) {
+               JSIntlLocale parsed;
+               std::string_view name;
+               if (parseBcp47Locale(tag, parsed))
+                 name = parsed.baseName, intl::best_available(name);
+               return name.empty();
+             }),
+             list.end());
+  return intlTextArray(rt, list);
 }

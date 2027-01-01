@@ -170,6 +170,9 @@ int main() {
     same("range, en", range("en", o, 3, 5), "€3.00 – €5.00");
     same("range, de", range("de", o, 3, 5), "3,00–5,00\u00a0€");
     same("range of one", range("en", o, 3, 3), "~€3.00");
+    NumberOptions powers;
+    powers.notation = Notation::Scientific;
+    same("range with exponents, he", range("he", powers, -5, -3), "\u200e-5E0 – 3E0");
     o.accounting = true;
     same("accounting", number("en", o, -3), "(€3.00)");
     o.accounting = false;

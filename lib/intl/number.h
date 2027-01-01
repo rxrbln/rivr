@@ -350,7 +350,7 @@ public:
         }
         const std::string around = before[0].text + after[0].text;
         const bool once = before[0].text == before[1].text && after[0].text == after[1].text && characters(around) > 1;
-        const bool spaces = !once && (!around.empty() || notation == Notation::Scientific || notation == Notation::Engineering);
+        const bool spaces = (!once && !around.empty()) || notation == Notation::Scientific || notation == Notation::Engineering;
         Plural plural = plural_range(_name, a.plural, b.plural);
         if (!has_number(plural)) plural = Plural::Other;
         std::string_view range = item(data::NumberItem::Range);
