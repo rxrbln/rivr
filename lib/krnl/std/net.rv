@@ -444,9 +444,9 @@ pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) {
     for (isize i = 0; i < len; i += 1)
         pkt[8 + i] = buf[i];
     i64 n = krnl_write(fd, &pkt[0], len as i64 + 8);
-    if (n == -4)
+    if (n == -1)  // EPERM
         return -13;
-    if (n == -8)
+    if (n == -104)  // ECONNRESET
         return -101;
     if (n != len as i64 + 8)
         return -5;

@@ -50,7 +50,7 @@ pub fn i64 fork() {
     i64 r = krnl_ring_call(KRNL_OP_FORK, 0, 0, 0, 0);
     if (r == 0)
         krnl_after_fork();
-    r
+    krnl_errno(r)
 }
 
 // The kernel accepts a sequence of NUL-terminated arguments.
@@ -123,7 +123,7 @@ fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
         sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
             (&st) as usize as u64);
     if (sr != 0)
-        return -2;
+        return krnl_open_error(sr);
     if (st.kind != 1)
         return -13;
     if (st.size < 2)
@@ -135,7 +135,7 @@ fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
     i64 fd = krnl_open(path, O_RDONLY);
     if fd < 0 {
         free(elf_buf);
-        return -2;
+        return fd;
     }
     i64 off = 0;
     while off < total {
@@ -185,7 +185,7 @@ fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
     if (envp != null && had_env)
         krnl_write_proc_env(old_env.c(), old_env.len() as i64);
     free(elf_buf);
-    r
+    krnl_open_error(r)
 }
 
 pub const i64 WNOHANG = 1;
@@ -214,7 +214,7 @@ pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
             return -4;
     }
     if (rc < 0)
-        return rc;
+        return if (rc == KRNL_ERR_NOENT) -10 else krnl_errno(rc);  // ECHILD
     if status != null {
         if (rc > 128 && rc < 255)
             *status = (rc - 128) as i32;
@@ -290,7 +290,7 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
                 0, 0, (&st) as usize as u64);
     }
     if (sr != 0)
-        return -2;
+        return krnl_open_error(sr);
     if (st.kind != 1)
         return -13;
     if (st.size < 2)
@@ -302,7 +302,7 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
     i64 fd = krnl_open(resolved, O_RDONLY);
     if fd < 0 {
         free(elf_buf);
-        return -2;
+        return fd;
     }
     i64 off = 0;
     while off < total {
@@ -332,7 +332,7 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
         if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args.c() as usize as u64,
         args.len() as u64, spawn_stdio(input as i64, output, error));
     free(elf_buf);
-    tid
+    krnl_open_error(tid)
 }
 
 pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp, i64 tty = -1) {
@@ -375,6 +375,7 @@ fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 
             flags);
     *u8 search = getenv(envp, "PATH");
     Str dirs(if (search == null) DEFAULT_PATH else search);
+    i64 last_err = -2;
     isize pos = 0;
     while pos <= dirs.n {
         isize colon = dirs.find_byte(':', pos);
@@ -389,11 +390,15 @@ fn i64 launch_search(*u8 path, **u8 argv, **u8 envp, u32 input, i64 output, i64 
         candidate.append(name);
         i64 pid = if (replace) execve(candidate.c(), argv, envp) else launch(candidate.c(), argv,
             input, output, error, flags);
-        if (pid != -2 || colon < 0)
+        if (pid != -2 && pid != -20 && pid != -13)
             return pid;
+        if (pid == -13)
+            last_err = pid;
+        if (colon < 0)
+            break;
         pos = colon + 1;
     }
-    -2
+    last_err
 }
 
 pub fn i64 execvp(*u8 path, **u8 argv, **u8 envp) return launch_search(path, argv, envp, 0, 1, 2, 0,
@@ -434,7 +439,7 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     while (rc == KRNL_ERR_AGAIN)
         rc = krnl_ring_call(KRNL_OP_WAIT, tid as u32, 0, 0, 0);
     krnl_writefile("/dev/consctl", "fg 0", 4);
-    rc
+    krnl_errno(rc)
 }
 
 pub fn **u8 envp_of(isize argc, **u8 argv) return &argv[argc + 1];
@@ -457,9 +462,9 @@ pub fn i64 spawn_boot_shell(*u8 args, i64 input, i64 output, i64 error, u32 flag
         isize size = 0) {
     *u8 sh = "sh";
     u32 n = if (size > 0) size as u32 else krnl_cstrlen(args);
-    krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2 | flags,
-        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args as usize as u64, n as u64,
-        spawn_stdio(input, output, error))
+    krnl_open_error(krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh),
+        2 | flags, if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args as usize as u64,
+        n as u64, spawn_stdio(input, output, error)))
 }
 
 // Preserve the entire command as one argument to sh -c. The native shell

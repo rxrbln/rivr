@@ -133,7 +133,7 @@ pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
         }
         i64 n = krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, wait);
         if (n < 0)
-            return n;
+            return krnl_errno(n);
         if (n == 0 && wait != 0)
             return 0;
         // Descriptors of servers without readiness reports are always readable to kPoll. Ask the socket

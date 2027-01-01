@@ -331,7 +331,7 @@ pub fn i64 krnl_tcp_readable(i64 fd) {
     while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY, fd as u32, 0, 0,
             0, 0, g_krnl_shm_id as u64, 0);
-    r
+    krnl_errno(r)
 }
 
 pub fn i64 krnl_udp_socket() {
@@ -532,11 +532,7 @@ pub fn i64 krnl_ftruncate(i64 fd, i64 len) {
     i64 r = KRNL_ERR_AGAIN;
     while (r == KRNL_ERR_AGAIN)
         r = krnl_ring_call(KRNL_OP_FTRUNCATE, fd as u32, 0, 0, 0, len as u64);
-    if (r == KRNL_ERR_INVAL)
-        return -22;
-    if (r == -6)
-        return -38;
-    r
+    krnl_errno(r)
 }
 
 // File control kSync on an open file
@@ -546,9 +542,11 @@ pub fn i64 krnl_fsync(i64 fd) {
     krnl_file_control(null, KRNL_FILE_SYNC, null, 0, 0, fd)
 }
 
-pub fn i64 krnl_pipe(*i32 fds) {
-    krnl_ring_call(KRNL_OP_PIPE, 0, fds as usize as u64, 8, 0)
-}
+// EMFILE for KRNL_ERR_NOMEM of a call that makes descriptors
+fn i64 krnl_fd_error(i64 r) return if (r == KRNL_ERR_NOMEM) -24 else krnl_errno(r);
+
+pub fn i64 krnl_pipe(*i32 fds) return krnl_fd_error(krnl_ring_call(KRNL_OP_PIPE, 0,
+    fds as usize as u64, 8, 0));
 
 fn i64 krnl_dup(i64 oldfd, u32 target, u64 lowest = 0) {
     i64 newfd = krnl_ring_call(KRNL_OP_DUP2, oldfd as u32, 0, 0, target, 0, lowest);
@@ -557,7 +555,7 @@ fn i64 krnl_dup(i64 oldfd, u32 target, u64 lowest = 0) {
     *KrnlFd from = krnl_fd(oldfd);
     if (to != null && from != null)
         *to = *from;
-    newfd
+    krnl_fd_error(newfd)
 }
 
 pub fn i64 krnl_dup2(i64 oldfd, i64 newfd) {
@@ -572,14 +570,7 @@ pub fn i64 krnl_dup_from(i64 fd, i64 lowest) {
     if (lowest < 0 || lowest > 0x7fffffff)
         return -22;
     const u32 KRNL_DUP_LOWEST = 0xffffffff;
-    i64 r = krnl_dup(fd, KRNL_DUP_LOWEST, lowest as u64);
-    if (r == KRNL_ERR_BADFD)
-        return -9;
-    if (r == KRNL_ERR_INVAL)
-        return -22;
-    if (r == KRNL_ERR_NOMEM)
-        return -24;
-    r
+    krnl_dup(fd, KRNL_DUP_LOWEST, lowest as u64)
 }
 
 pub fn i64 krnl_close(i64 fd) {
@@ -587,7 +578,7 @@ pub fn i64 krnl_close(i64 fd) {
         KrnlFd none;
         g_krnl_fds[fd] = none;
     }
-    krnl_ring_call(KRNL_OP_CLOSE, fd as u32, 0, 0, 0)
+    krnl_errno(krnl_ring_call(KRNL_OP_CLOSE, fd as u32, 0, 0, 0))
 }
 
 // The kernel keeps the position of an open file for all who have it; pipes and terminals have none.
@@ -731,7 +722,7 @@ pub fn i64 krnl_tty_attributes(i64 fd, u32 command, *u8 data, bool writing) {
         if (!writing)
             krnl_copy(data, g_krnl_shm_buf, 8);
     }
-    r
+    krnl_errno(r)
 }
 
 // a terminal passed on by the shell: reads of it wait for input
@@ -1095,6 +1086,11 @@ fn bool krnl_drain_cqes(i64 count, *i64 out_res) {
     got == count
 }
 
+// The error of a batch that opened a file (res[0]) and used it (res[1])
+fn i64 krnl_batch_error(*i64 res) {
+    if (res[0] < 0) krnl_open_error(res[0]) else krnl_errno(res[1])
+}
+
 // Native batched 3-SQE linked readfile (kOpen -> kRead(SHM) -> kClose)
 // The server can batch the chain and return the byte count in res[1].
 pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
@@ -1111,10 +1107,8 @@ pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
         if krnl_drain_cqes(countof(res), &res[0]) {
-            if (res[0] < 0)
-                return krnl_open_error(res[0]);
-            if (res[1] < 0)
-                return res[1];
+            if (res[0] < 0 || res[1] < 0)
+                return krnl_batch_error(&res[0]);
             i64 n = if (res[1] < count) res[1] else count;
             krnl_copy(buf, g_krnl_shm_buf, n);
             return n;
@@ -1152,8 +1146,10 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
             0);
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
-        if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0)
-            return if (res[0] < 0) krnl_open_error(res[0]) else if (res[1] < 0) res[1] else -2;
+        if (!krnl_drain_cqes(countof(res), &res[0]))
+            return -5;
+        if (res[0] < 0 || res[1] < 0)
+            return krnl_batch_error(&res[0]);
         return res[1];
     }
     if count <= KRNL_INLINE_BYTES {
@@ -1162,8 +1158,10 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
             count as u32, 0);
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
-        if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0)
-            return -2;
+        if (!krnl_drain_cqes(countof(res), &res[0]))
+            return -5;
+        if (res[0] < 0 || res[1] < 0)
+            return krnl_batch_error(&res[0]);
         return res[1];
     }
     i64 fd = krnl_open(path, 1 | 64 | 512);  // O_WRONLY | O_CREAT | O_TRUNC
@@ -1200,8 +1198,12 @@ pub fn i64 krnl_ctl_query(*u8 ctl_path, *u8 cmd, i64 cmd_len, *u8 resp, i64 resp
         KRNL_SQE_LAST_FD, 0, 0, rlen as u32, 0, 0, g_krnl_shm_id as u64, 0);
     krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
     [4]i64 res;
-    if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0 || res[2] < 0)
-        return -2;
+    if (!krnl_drain_cqes(countof(res), &res[0]))
+        return -5;
+    if (res[0] < 0 || res[1] < 0)
+        return krnl_batch_error(&res[0]);
+    if (res[2] < 0)
+        return krnl_errno(res[2]);
     if resp != null && resp_cap > 1 {
         i64 n = if (res[2] < rlen) res[2] else rlen;
         i64 slen = 0;

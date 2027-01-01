@@ -64,12 +64,12 @@ pub fn i64 session_getattr(i64 fd, *Termios t) {
         t.c_lflag = attrs[0];
         t.c_cc[6] = attrs[1] as u8;
     }
-    rc
+    krnl_errno(rc)
 }
 
 pub fn i64 session_setattr(i64 fd, *Termios t) {
     [2]u32 attrs = [t.c_lflag, t.c_cc[6] as u32];
-    krnl_tty_control(fd, SET_ATTRIBUTES, &attrs[0] as *u8, sizeof(attrs) as u32, true)
+    krnl_errno(krnl_tty_control(fd, SET_ATTRIBUTES, &attrs[0] as *u8, sizeof(attrs) as u32, true))
 }
 
 // krnl PTYs pass LF through. Keep CR LF together even across master reads.
@@ -335,7 +335,7 @@ pub fn i64 session_fork() {
     i64 pid = krnl_ring_call(KRNL_OP_FORK, 0, 0, 0, FORK_SESSION);
     if (pid == 0)
         krnl_after_fork();
-    pid
+    krnl_errno(pid)
 }
 
 pub fn session_background() {
