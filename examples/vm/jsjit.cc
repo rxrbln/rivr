@@ -87385,10 +87385,13 @@ static bool runModuleRegressions(bool verifyIr) {
       {"default names", {{"a", "import f from 'b'; import C from 'c'; import g from 'd'; log.push(f.name, C.name, g.name, g());"}, {"b", "export default () => 1;"}, {"c", "export default class {}"}, {"d", "export default function () { return 2; }"}}, "default,default,default,2"},
       {"globals", {{"a", "import { f } from 'b'; try { log.push(typeof nothing, nothing); } catch (e) { log.push(e.name); } log.push(f()); { let JSON = 5; log.push(JSON); }"}, {"b", "const Object = 1; export const f = () => { let s = 0; for (let i = 0; i < 5000; i++) s += Object; return s + typeof Symbol; };"}}, "ReferenceError,5000function,5"},
       {"eval", {{"a", "import { b } from 'b'; let own = 2; log.push(eval('b + own'), (() => eval('own + b'))());"}, {"b", "export const b = 1;"}}, "3,3"},
+      {"shared", {{"a", "const r = await Promise.all([import('p'), import('q')]); log.push(r[0].v, r[1].v);"}, {"p", "import { v as x } from 'x'; import 'w'; export const v = x;"}, {"q", "import { v as x } from 'x'; export const v = x + 1;"}, {"w", "import 'y';"}, {"x", "log.push('x'); export const v = 1;"}, {"y", "export {};"}}, "x,1,2"},
   };
   bool ok = true;
-  for (int mode = 0; mode < 8; mode++)
+  for (int mode = 0; mode < 16; mode++)
     for (const Case& c : cases) {
+      if ((mode & 10) == 8)
+        continue;
       JSRuntime rt(false);
       rt.verifyIr = verifyIr;
       rt.jitEnabled = (mode & 1) != 0;
@@ -87412,9 +87415,10 @@ static bool runModuleRegressions(bool verifyIr) {
         roots[1] = rt.importModule(m);
         rt.drainMicrotasks();
         while (!host.open.empty()) {
-          // The last one first: the order of the answers must not matter
-          const auto l = host.open.back();
-          host.open.pop_back();
+          // The order of the answers must not matter
+          const auto at = mode & 8 ? host.open.begin() : host.open.end() - 1;
+          const auto l = *at;
+          host.open.erase(at);
           rt.collectGC(true);
           host.answer(&rt, l.first, l.second, roots[0]);
           rt.drainMicrotasks();

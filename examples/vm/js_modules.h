@@ -457,8 +457,10 @@ struct ModuleLoader {
     g->busy = false;
     if (g->pending)
       return;
+    // Another graph can have linked and run it since
     for (JSModule* m : g->seen)
-      m->status = JSModule::Unlinked;
+      if (m->status == JSModule::New)
+        m->status = JSModule::Unlinked;
     // Linked and evaluated in a job of its own, as import() must not run the module
     JSVal roots[2] = {JS_UNDEF, JS_UNDEF};
     GcFrame gf{rt.gcTop, roots, 2};
