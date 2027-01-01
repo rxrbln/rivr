@@ -205,7 +205,8 @@ enum NativeKind : u8 {
   NK_JSON_SOURCE = 46,
   NK_RAW_JSON = 47,  // made by JSON.rawJSON(), has no nativeData
   NK_INTL_SEGMENTS = 48,
-  NK_WASM_GC = 49  // nativeData: an object of WebAssembly GC, which the heap of these owns
+  NK_WASM_GC = 49,  // nativeData: an object of WebAssembly GC, which the heap of these owns
+  NK_ITER_STATE = 50,
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
@@ -2241,6 +2242,10 @@ struct JSDisposableStack {
   bool disposed = false;
   bool isAsync = false;
 };
+// What an iterator of the engine does; next() and return() of its prototype call these
+struct JSIterState {
+  JSVal next = JS_UNDEF, ret = JS_UNDEF;
+};
 struct JSEventEmitter {
   struct Listener {
     JSVal fn = JS_UNDEF;
@@ -2408,7 +2413,7 @@ struct JSIntrinsics {
   JSObject *intlListProto = nullptr, *intlRtfProto = nullptr, *intlSegProto = nullptr, *intlSegmentsProto = nullptr, *intlSegIterProto = nullptr;
   JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
   JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
-  JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
+  JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *iterWrapProto = nullptr, *reStrIterProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
   JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr;
   JSObject *symProto = nullptr, *bigIntProto = nullptr;
   JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
@@ -2475,7 +2480,7 @@ struct JSIntrinsics {
       obj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto, genFnProto, asyncGenFnProto,
           intlNumProto, intlDtProto, intlColProto, intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto,
-          intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, asyncIterProto,
+          intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, iterWrapProto, reStrIterProto, asyncIterProto,
           genProto, asyncGenProto, arrIterProto, strIterProto, mapIterProto, setIterProto, symProto, bigIntProto, weakMapProto, weakSetProto,
           weakRefProto, finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto, memoryError, refErrorProto,
           syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto, domExceptionProto, dispStackProto, asyncDispStackProto,
@@ -5134,6 +5139,12 @@ struct JSRuntime : JSIntrinsics {
       case NK_PRIM_BOX:
         markVal(static_cast<JSPrimBox*>(o->nativeData)->val);
         break;
+      case NK_ITER_STATE: {
+        const auto* st = static_cast<JSIterState*>(o->nativeData);
+        markVal(st->next);
+        markVal(st->ret);
+        break;
+      }
       case NK_FINALIZATION_REG: {
         auto* fr = static_cast<JSFinalizationReg*>(o->nativeData);
         markVal(fr->cleanupCb);
@@ -19732,6 +19743,7 @@ static void destroyNativeObj(JSObject& o) {
   case NK_WEAKREF: delete static_cast<JSWeakRef*>(o.nativeData); break;
   case NK_FINALIZATION_REG: delete static_cast<JSFinalizationReg*>(o.nativeData); break;
   case NK_DISPOSABLE_STACK: delete static_cast<JSDisposableStack*>(o.nativeData); break;
+  case NK_ITER_STATE: delete static_cast<JSIterState*>(o.nativeData); break;
   case NK_EVENT_EMITTER: delete static_cast<JSEventEmitter*>(o.nativeData); break;
   case NK_EVENT_TARGET: delete static_cast<JSEventTarget*>(o.nativeData); break;
   case NK_ABORT_SIGNAL: delete static_cast<JSAbortSignal*>(o.nativeData); break;
@@ -20380,6 +20392,7 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->setProp(th, rt->internProp("lastIndex"), fromNum(0.0), nullptr, true);
   return th;
 }
+static JSVal natReLegacySet(JSRuntime*, JSVal, const JSVal*, u32) { return JS_UNDEF; }  // ignored, but no error in strict code
 template <int Which>
 static JSVal natReLegacyProp(JSRuntime* rt, JSVal, const JSVal*, u32) {
   if (!isTag(rt->lastReInputVal, TAG_STR))
@@ -20605,13 +20618,15 @@ static JSVal natReSymMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const bool global = fl.find('g') != fl.npos, uni = fl.find_first_of("uv") != fl.npos;
   roots[2] = reSpeciesNew(rt, roots[0], roots[2]);
   rt->setProp(roots[2], rt->propLastIndex, fromNum(toLengthNum(rt, rt->getProp(roots[0], rt->propLastIndex))), nullptr, true);
-  roots[3] = fromPtr(TAG_OBJ, rt->newObject(0, rt->iterProto));
+  JSObject* it = rt->newObject(0, rt->reStrIterProto);
+  roots[3] = fromPtr(TAG_OBJ, it);
   JSClosure* nxt = rt->newClosure(nullptr, natMatchAllNext, 4);
   roots[4] = fromPtr(TAG_FUNC, nxt);
   const JSVal up[4] = {roots[2], roots[1], global ? JS_TRUE : JS_FALSE, uni ? JS_TRUE : JS_FALSE};
   for (u32 i = 0; i < 4; i++)
     nxt->upvals[i] = rt->newUpval(up[i]);
-  rt->setObjProp(asPtr<JSObject>(roots[3]), rt->propNext, roots[4]);
+  attachNative<JSIterState, NK_ITER_STATE>(it, JSIterState{roots[4]});
+  JSRuntime::wbObj(it);
   rt->gcTop = gf.prev;
   return roots[3];
 }
@@ -26253,14 +26268,43 @@ static JSVal iterHelperReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
   }
   return rt->makeIterResult(JS_UNDEF, true);
 }
-static JSVal makeIterWrapper(JSRuntime* rt, JSNativeFn nextFn, u32 nup, const JSVal* initUvs) {
+template <bool IsReturn>
+static JSVal natIterStateCall(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  const auto* st = asNativeVal<JSIterState, NK_ITER_STATE>(th);
+  const JSVal fn = st ? (IsReturn ? st->ret : st->next) : JS_UNDEF;
+  if (fn == JS_UNDEF)
+    rt->throwTypeError(IsReturn ? "return() called on an incompatible receiver" : "next() called on an incompatible receiver");
+  return rt->call(fn, th, a, n);
+}
+static JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+// Iterator.prototype[Symbol.dispose] and %AsyncIteratorPrototype%[Symbol.asyncDispose]
+static JSVal natIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSVal fn = rt->getProp(th, rt->internProp("return"));
+  if (!isNullish(fn))
+    rt->call(fn, th, nullptr, 0);
+  return JS_UNDEF;
+}
+static JSVal natAsyncIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSVal fn = rt->getProp(th, rt->internProp("return"));
+  JSVal roots[2] = {JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (!isNullish(fn))
+    roots[0] = rt->call(fn, th, nullptr, 0);
+  roots[0] = natPromiseResolve(rt, JS_UNDEF, roots, 1);
+  roots[1] = fromPtr(TAG_FUNC, rt->newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal*, u32) -> JSVal { return JS_UNDEF; }));
+  const JSVal res = rt->promiseThen(asPtr<JSObject>(roots[0]), roots[1], JS_UNDEF);
+  rt->gcTop = gf.prev;
+  return res;
+}
+static JSVal makeIterWrapper(JSRuntime* rt, JSNativeFn nextFn, u32 nup, const JSVal* initUvs, JSObject* proto = nullptr, JSNativeFn retFn = iterHelperReturn) {
   std::vector<JSVal> roots(initUvs, initUvs + nup);
   roots.push_back(JS_UNDEF);
   roots.push_back(JS_UNDEF);
   roots.push_back(JS_UNDEF);
   GcFrame gf{rt->gcTop, roots.data(), roots.size()};
   rt->gcTop = &gf;
-  JSObject* it = rt->newObject(0, rt->iterHelperProto ? rt->iterHelperProto : rt->iterProto);
+  JSObject* it = rt->newObject(0, proto ? proto : rt->iterHelperProto);
   JSVal iv = fromPtr(TAG_OBJ, it);
   roots[nup] = iv;
   std::vector<Upval*> uvs(nup);
@@ -26270,26 +26314,23 @@ static JSVal makeIterWrapper(JSRuntime* rt, JSNativeFn nextFn, u32 nup, const JS
   roots[nup + 1] = fromPtr(TAG_FUNC, nxt);
   for (u32 i = 0; i < nup; i++)
     nxt->upvals[i] = uvs[i];
-  JSClosure* ret = rt->newClosure(nullptr, iterHelperReturn, 2);
+  JSClosure* ret = rt->newClosure(nullptr, retFn, 2);
   roots[nup + 2] = fromPtr(TAG_FUNC, ret);
   ret->upvals[0] = uvs[0];
   ret->upvals[1] = uvs[1];
-  rt->setObjProp(it, rt->propNext, roots[nup + 1]);
-  rt->setObjProp(it, rt->internProp("return"), roots[nup + 2]);
+  attachNative<JSIterState, NK_ITER_STATE>(it, JSIterState{roots[nup + 1], roots[nup + 2]});
+  JSRuntime::wbObj(it);
   rt->gcTop = gf.prev;
   return iv;
 }
+// An iterator from Iterator.from() passes on what the one of the program gives
 static JSVal natIterWrapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  bool done = false;
-  JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-  if (done) {
-    cl->upvals[1]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  return rt->makeIterResult(v, false);
+  const JSClosure* cl = rt->curNativeCl;
+  return rt->call(cl->upvals[1]->val, cl->upvals[0]->val, nullptr, 0);
+}
+static JSVal natIterWrapReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
+  const JSVal it = rt->curNativeCl->upvals[0]->val, fn = rt->getProp(it, rt->internProp("return"));
+  return isNullish(fn) ? rt->makeIterResult(JS_UNDEF, true) : rt->call(fn, it, nullptr, 0);
 }
 static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings) {
   if (allowStrings && isTag(obj, TAG_STR))
@@ -26356,8 +26397,12 @@ static JSVal natIteratorFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal it = getIteratorFlattenable(rt, a[0], true);
   if (inheritsIterProto(rt, it))
     return it;
-  JSVal uvs[2] = {it, JS_FALSE};
-  return makeIterWrapper(rt, natIterWrapNext, 2, uvs);
+  GcFrame gf{rt->gcTop, &it, 1};
+  rt->gcTop = &gf;
+  const JSVal uvs[2] = {it, rt->getProp(it, rt->propNext)};
+  const JSVal res = makeIterWrapper(rt, natIterWrapNext, 2, uvs, rt->iterWrapProto, natIterWrapReturn);
+  rt->gcTop = gf.prev;
+  return res;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIterConcatNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   JSClosure* cl = rt->curNativeCl;
@@ -26413,7 +26458,7 @@ static JSVal natIteratorFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     pairs->data[i * 2] = a[i];
     pairs->data[i * 2 + 1] = symFn;
   }
-  JSObject* it = rt->newObject(0, rt->iterHelperProto ? rt->iterHelperProto : rt->iterProto);
+  JSObject* it = rt->newObject(0, rt->iterHelperProto);
   JSVal iv = fromPtr(TAG_OBJ, it);
   GcFrame gf2{rt->gcTop, &iv, 1};
   rt->gcTop = &gf2;
@@ -26424,8 +26469,8 @@ static JSVal natIteratorFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     nxt->upvals[i] = uvs[i];
     ret->upvals[i] = uvs[i];
   }
-  rt->setObjProp(it, rt->propNext, fromPtr(TAG_FUNC, nxt));
-  rt->setObjProp(it, rt->internProp("return"), fromPtr(TAG_FUNC, ret));
+  attachNative<JSIterState, NK_ITER_STATE>(it, JSIterState{fromPtr(TAG_FUNC, nxt), fromPtr(TAG_FUNC, ret)});
+  JSRuntime::wbObj(it);
   rt->gcTop = gf.prev;
   return iv;
 }
@@ -31919,6 +31964,13 @@ void JSRuntime::initBuiltins() {
   propMeta[iterProto][propSymToStringTag] = PropMeta{false, false, true};
   iterHelperProto = newBuiltinObj(iterProto);
   setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", !curRealm)));
+  addMethods(iterHelperProto, {{"next", natIterStateCall<false>}, {"return", natIterStateCall<true>}});
+  iterWrapProto = newBuiltinObj(iterProto);
+  addMethods(iterWrapProto, {{"next", natIterStateCall<false>}, {"return", natIterStateCall<true>}});
+  reStrIterProto = newBuiltinObj(iterProto);
+  addMethod(reStrIterProto, "next", natIterStateCall<false>);
+  setBuiltinProp(reStrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("RegExp String Iterator", !curRealm)));
+  setBuiltinProp(iterProto, propSymDispose, mkNamed(natIterDispose, "[Symbol.dispose]"));
   arrIterProto = newBuiltinObj(iterProto);
   addMethod(arrIterProto, "next", natSeqIterNext<SIK_ARRAY>);
   setBuiltinProp(arrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Array Iterator", !curRealm)));
@@ -31943,6 +31995,7 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", !curRealm)));
 
   setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkNamed(natSelfIter, "[Symbol.asyncIterator]"));
+  setBuiltinProp(asyncIterProto, propSymAsyncDispose, mkNamed(natAsyncIterDispose, "[Symbol.asyncDispose]"));
   addMethods(asyncGenProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
   setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", !curRealm)));
 
@@ -32232,6 +32285,19 @@ void JSRuntime::initBuiltins() {
   asyncGenFnCtor = mkHiddenCtor("AsyncGeneratorFunction", natAsyncGeneratorFunctionCtor, asyncGenFnProto);
   setBuiltinProp(asyncGenFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGeneratorFunction", !curRealm)));
   setBuiltinProp(asyncGenFnProto, propPrototype, fromPtr(TAG_OBJ, asyncGenProto));
+  setBuiltinProp(genProto, propConstructor, fromPtr(TAG_OBJ, genFnProto));
+  setBuiltinProp(asyncGenProto, propConstructor, fromPtr(TAG_OBJ, asyncGenFnProto));
+  for (JSObject* o : {asyncFnProto, genFnProto, asyncGenFnProto, genProto, asyncGenProto}) {
+    o->flags |= OBJ_HAS_META;
+    ObjSlabPool::markSlow(o);
+    propMeta[o][propConstructor] = PropMeta{false, false, true};
+    if (o == genFnProto || o == asyncGenFnProto)
+      propMeta[o][propPrototype] = PropMeta{false, false, true};
+  }
+  for (JSClosure* c : {asyncFnCtor, genFnCtor, asyncGenFnCtor}) {
+    c->superCtor = fromPtr(TAG_FUNC, fnCtor);
+    c->props->proto = fnCtor->props;
+  }
 
   taCtor = mkHiddenCtor("TypedArray", [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwTypeError("Abstract class TypedArray not directly constructable"); }, taProto);
   addMethods(taCtor->props, {{"from", natTaFrom, 1}, {"of", natTaOf, 0}});
@@ -32247,7 +32313,6 @@ void JSRuntime::initBuiltins() {
     c->nativeLen = 3;
     setBuiltinProp(c->props, pidBpe, fromNum(bpe));
     setBuiltinProp(tp, pidBpe, fromNum(bpe));
-    defineBuiltinAccH(this, c->props, propSymSpecies, natSelfIter, false);
     return c;
   };
   f64Ctor = mkTaCtor(TA_F64, "Float64Array", natTaCtor<TA_F64>, taProto, 8.0);
@@ -32285,30 +32350,31 @@ void JSRuntime::initBuiltins() {
   reCtor = mkCtor("RegExp", natRegExpCtor, reProto);
   defineBuiltinAccH(this, reCtor->props, propSymSpecies, natSelfIter, false);
   addMethod(reCtor->props, "escape", natRegExpEscape, 1);
-  addAccs(reCtor->props, {{"input", natReLegacyProp<0>, nullptr},
-                          {"$_", natReLegacyProp<0>, nullptr},
-                          {"lastMatch", natReLegacyProp<1>, nullptr},
-                          {"$&", natReLegacyProp<1>, nullptr},
-                          {"lastParen", natReLegacyProp<2>, nullptr},
-                          {"$+", natReLegacyProp<2>, nullptr},
-                          {"leftContext", natReLegacyProp<3>, nullptr},
-                          {"$`", natReLegacyProp<3>, nullptr},
-                          {"rightContext", natReLegacyProp<4>, nullptr},
-                          {"$'", natReLegacyProp<4>, nullptr},
-                          {"$1", natReLegacyProp<5>, nullptr},
-                          {"$2", natReLegacyProp<6>, nullptr},
-                          {"$3", natReLegacyProp<7>, nullptr},
-                          {"$4", natReLegacyProp<8>, nullptr},
-                          {"$5", natReLegacyProp<9>, nullptr},
-                          {"$6", natReLegacyProp<10>, nullptr},
-                          {"$7", natReLegacyProp<11>, nullptr},
-                          {"$8", natReLegacyProp<12>, nullptr},
-                          {"$9", natReLegacyProp<13>, nullptr}});
+  addAccs(reCtor->props, {{"input", natReLegacyProp<0>, natReLegacySet},
+                          {"$_", natReLegacyProp<0>, natReLegacySet},
+                          {"lastMatch", natReLegacyProp<1>, natReLegacySet},
+                          {"$&", natReLegacyProp<1>, natReLegacySet},
+                          {"lastParen", natReLegacyProp<2>, natReLegacySet},
+                          {"$+", natReLegacyProp<2>, natReLegacySet},
+                          {"leftContext", natReLegacyProp<3>, natReLegacySet},
+                          {"$`", natReLegacyProp<3>, natReLegacySet},
+                          {"rightContext", natReLegacyProp<4>, natReLegacySet},
+                          {"$'", natReLegacyProp<4>, natReLegacySet},
+                          {"$1", natReLegacyProp<5>, natReLegacySet},
+                          {"$2", natReLegacyProp<6>, natReLegacySet},
+                          {"$3", natReLegacyProp<7>, natReLegacySet},
+                          {"$4", natReLegacyProp<8>, natReLegacySet},
+                          {"$5", natReLegacyProp<9>, natReLegacySet},
+                          {"$6", natReLegacyProp<10>, natReLegacySet},
+                          {"$7", natReLegacyProp<11>, natReLegacySet},
+                          {"$8", natReLegacyProp<12>, natReLegacySet},
+                          {"$9", natReLegacyProp<13>, natReLegacySet}});
 
   iteratorCtor = mkCtor("Iterator", natIteratorCtor, iterProto);
   addMethods(iteratorCtor->props, {{"from", natIteratorFrom, 1}, {"concat", natIteratorConcat}});
   dispStackCtor = mkCtor("DisposableStack", natDispStackCtor, dispStackProto);
   asyncDispStackCtor = mkCtor("AsyncDisposableStack", natAsyncDispStackCtor, asyncDispStackProto);
+  initDispProtos();
 
   promiseCtor = mkCtor("Promise", natPromiseCtor, promiseProto);
   promiseCtor->flags |= CL_NEW_ONLY;
@@ -32783,7 +32849,6 @@ void JSRuntime::initBuiltins() {
     setCliArgs("jsjit", 0, nullptr, 0);
   }
   initTier1Builtins();
-  initDispProtos();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
 #ifdef RIVR_JS_WASM
   if (first)
@@ -32794,7 +32859,7 @@ void JSRuntime::initBuiltins() {
   for (JSObject* o : {objProto, fnProto, arrProto, strProto, boolProto, dateProto, reProto, mapProto, setProto, weakMapProto, weakSetProto,
                       weakRefProto, finRegProto, promiseProto, bigIntProto, abProto, dvProto, taProto, errorProto, typeErrorProto,
                       rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
-                      iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto, genProto, asyncGenProto,
+                      iterProto, iterHelperProto, iterWrapProto, reStrIterProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto, genProto, asyncGenProto,
                       asyncFnProto, genFnProto, asyncGenFnProto, dispStackProto, asyncDispStackProto, intlNumProto, intlDtProto, intlColProto,
                       intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto, intlDispProto, intlDurProto, intlLocaleProto})
     hideBuiltinClassH(this, o);
@@ -32946,17 +33011,13 @@ void JSRuntime::initHashProtos() {
 }
 
 void JSRuntime::initDispProtos() {
-  auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
-  auto addM = [&](JSObject* o, const char* name, JSNativeFn fn) { setObjProp(o, internProp(name), mkFn(fn)); };
   defineBuiltinAccH(this, dispStackProto, internProp("disposed"), natDispStackDisposed, false);
   addBuiltinMethodsH(this, dispStackProto, {{"use", natDispUse, 1}, {"adopt", natDispAdopt, 2}, {"defer", natDispDefer, 1}, {"dispose", natDispDispose}, {"move", natDispMove}});
-  addM(dispStackProto, "__disposeWithErr", natDispDisposeWithErr);
-  setObjProp(dispStackProto, propSymDispose, mkFn(natDispDispose));
+  setObjProp(dispStackProto, propSymDispose, getObjProp(dispStackProto, internProp("dispose")));
 
   defineBuiltinAccH(this, asyncDispStackProto, internProp("disposed"), natDispStackDisposed, false);
   addBuiltinMethodsH(this, asyncDispStackProto, {{"use", natAsyncDispUse, 1}, {"adopt", natAsyncDispAdopt, 2}, {"defer", natAsyncDispDefer, 1}, {"disposeAsync", natAsyncDispDispose}, {"move", natAsyncDispMove}});
-  addM(asyncDispStackProto, "__disposeWithErr", natAsyncDispDisposeWithErr);
-  setObjProp(asyncDispStackProto, propSymAsyncDispose, mkFn(natAsyncDispDispose));
+  setObjProp(asyncDispStackProto, propSymAsyncDispose, getObjProp(asyncDispStackProto, internProp("disposeAsync")));
 }
 
 static const char* kStreamBootstrapJs = R"JS(
@@ -34181,6 +34242,8 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       sabCtor->nativeLen = 1;
       sabCtor->props = newObject(0, fnProto);
       setObjProp(sabCtor->props, propPrototype, fromPtr(TAG_OBJ, sabProto));
+      setObjSlowFlags(sabCtor->props, OBJ_HAS_META);
+      propMeta[sabCtor->props][propPrototype] = PropMeta{false, false, false};
       setObjProp(sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
       sabProto->flags |= OBJ_HAS_META;
       ObjSlabPool::markSlow(sabProto);
@@ -44375,8 +44438,7 @@ struct Compiler {
 
   void emitDisposeSlotWithErr(u32 dispSlot, bool isAsync, u32 errSlot) {
     emit(BcOp::LoadLocal, dispSlot);
-    emit(BcOp::Dup);
-    emit(BcOp::GetProp, addPropIC(rt.internProp("__disposeWithErr")));
+    emitVal(fromPtr(TAG_FUNC, rt.newClosure(nullptr, isAsync ? natAsyncDispDisposeWithErr : natDispDisposeWithErr)));
     emit(BcOp::LoadLocal, errSlot);
     emit(BcOp::CallMethod, addCallIC(), 1);
     if (isAsync)
@@ -87128,6 +87190,26 @@ const T = {
 for (const k in T) { let r; try { T[k](); continue; } catch (e) { r = e; } if (!(r instanceof RangeError) && !(r instanceof SyntaxError && k.startsWith("regex"))) bad.push(k + ": " + String(r).slice(0, 90)); }
 )JS";
 
+// Prototypes of iterators, and attributes that a script can see
+static const char* const kBuiltinShapeScript = R"JS(
+var bad = [];
+const P = Object.getPrototypeOf, D = Object.getOwnPropertyDescriptor, I = Iterator.prototype, tag = o => Object.prototype.toString.call(o);
+const t = (n, got, want) => { if (String(got) !== want) bad.push(n + " " + String(got)); };
+const re = "a1a2".matchAll(/a(.)/g), help = [1, 2, 3].values().map(x => x * 2), wrap = Iterator.from({ next() { return { done: false, value: 4 }; }, return() { return {}; } });
+for (const [n, o, want, keys] of [["matchAll", re, "[object RegExp String Iterator]", "next"], ["map", help, "[object Iterator Helper]", "next,return"], ["from", wrap, "[object Iterator]", "next,return"]]) {
+  t(n, tag(o), want); t(n, P(P(o)) === I, "true"); t(n, Reflect.ownKeys(o).length, "0"); t(n, Object.getOwnPropertyNames(P(o)), keys); let e = ""; try { P(o).next.call({}); } catch (x) { e = x.name; } t(n, e, "TypeError"); }
+t("values", [[...re].map(m => m[1]), [...help], wrap.next().value, wrap.return().done, wrap.next().done, [...Iterator.concat([1], [2, 3])]].join("|"), "1,2|2,4,6|4||false|1,2,3");
+let closed = 0; { using x = Iterator.from({ next() { return { done: true }; }, return() { closed++; return {}; }, __proto__: I }); } t("dispose", closed, "1");
+const G = P(function* () {}), A = P(async function* () {}), F = P(async () => {}), at = (o, k) => { const d = D(o, k); return d ? [d.writable, d.enumerable, d.configurable] : "none"; };
+for (const o of [G, A, F, G.prototype, A.prototype]) t("constructor", at(o, "constructor"), "false,false,true");
+t("generator", [G.prototype.constructor === G, A.prototype.constructor === A, P(G.constructor) === Function, at(G, "prototype"), typeof P(A.prototype)[Symbol.asyncDispose]], "true,true,true,false,false,true,function");
+t("stack", [Object.getOwnPropertyNames(DisposableStack.prototype).sort(), DisposableStack.prototype[Symbol.dispose] === DisposableStack.prototype.dispose, Object.getOwnPropertyNames(AsyncDisposableStack.prototype).sort()], "adopt,constructor,defer,dispose,disposed,move,use,true,adopt,constructor,defer,disposeAsync,disposed,move,use");
+let why; try { using y = { [Symbol.dispose]() { throw new Error("b"); } }; throw new Error("a"); } catch (e) { why = e; } t("suppressed", [why.name, why.error.message, why.suppressed.message], "SuppressedError,b,a");
+t("species", [Object.hasOwn(Int8Array, Symbol.species), Int8Array[Symbol.species] === Int8Array, new Int8Array([1, 2]).map(x => x + 1)], "false,true,2,3");
+t("statics", (() => { "use strict"; /(b)/.exec("abc"); RegExp.$1 = "x"; return RegExp.$1; })(), "b");
+t("shared", at(SharedArrayBuffer, "prototype"), "false,false,false");
+)JS";
+
 // What a class can extend
 static const char* const kHeritageScript = R"JS(
 var bad = [];
@@ -95597,6 +95679,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("result type", {kResultTypeScript}, verifyIr);
     ok &= runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr);
     ok &= runDeoptRegressions(verifyIr);
+    ok &= runScriptRegressions("shape of built-in objects", {kBuiltinShapeScript}, verifyIr);
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
       ok = false;
