@@ -9150,10 +9150,8 @@ struct JSRuntime {
     JSString* r = allocStrRooted();
     u32 cap = 0;
     if (sa->flags & STR_BUF) {
-      StrChunk* old = reinterpret_cast<StrChunk*>(sa->data - offsetof(StrChunk, buf));
       sa->flags &= ~(STR_BUF_TAIL | STR_BUF_OWNED);
-      u32 dbl = old->cap < (kMaxStrLen >> 1) ? old->cap * 2 : (u32)kMaxStrLen;
-      cap = std::max<u32>((u32)tot, dbl);
+      cap = (u32)std::min<size_t>(kMaxStrLen, tot * 2);  // not from the old one, which may have much left
     } else {
       cap = std::min<u32>((u32)kMaxStrLen, std::max<u32>(SMALL_STR_CAP, (u32)tot + ((u32)tot >> 1) + 16u));
     }
@@ -86334,6 +86332,13 @@ for (const bad of ["class C { #p; m() { return () => o.#q; } }", "a" + "+a".repe
 #endif
 }
 
+// A string that grows while others share its buffer
+static const char* const kGrowingStringScript = R"JS(
+var bad = [];
+const grow = (a, s) => { let n = 0; try { for (let i = 0; i < 300; i++) { const b = a + s; a += s; n += b.length; } } catch (e) { bad.push("growing string: " + e.message + " at a length of " + a.length); } return n; };
+for (const [a, s, want] of [["", "x", 45150], ["abc", "\u00e4\u20ac", 91200], ["y".repeat(100), "z".repeat(50), 2287500]]) { const n = grow(a, s); if (n !== want) bad.push("lengths " + n); }
+)JS";
+
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
 var bad = [];
@@ -94430,6 +94435,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
+    ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
