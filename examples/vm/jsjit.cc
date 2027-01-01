@@ -42392,7 +42392,11 @@ struct Compiler {
     JSRuntime& rt;
     size_t before;
     explicit NewProtos(JSRuntime& r) : rt(r), before(r.protos.size()) {}
-    friend void failed(NewProtos* n) { n->rt.protos.resize(n->before); }
+    friend void failed(NewProtos* n) {
+      auto& roots = n->rt.rootProtos;
+      roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const JSProto* p) { return p->id >= n->before; }), roots.end());
+      n->rt.protos.resize(n->before);
+    }
   };
   explicit Compiler(JSRuntime& r) : rt(r) {}
 
@@ -86853,8 +86857,21 @@ var failAll = () => {
 };
 )JS";
 
-// Memory of what was compiled until the error is free again
+// Memory of what was compiled until the error is free again, and nothing refers to it
 [[gnu::noinline, gnu::cold]] static bool runFailedCodeRegressions() {
+  {
+    JSRuntime rt(false);
+    const size_t before = rt.protos.size();
+    evalRegression(rt, "try { (0, eval)('var x = function () { return 123456789012345678901234567890n; }; { let q; let q; }'); } catch { }", false);
+    std::unordered_set<const JSProto*> known;
+    for (const auto& p : rt.protos)
+      known.insert(p.get());
+    for (const JSProto* p : rt.rootProtos)
+      if (!known.count(p)) {
+        fprintf(stderr, "FAIL functions of failed compilations: a root is freed (%zu functions, %zu before)\n", rt.protos.size(), before);
+        return false;
+      }
+  }
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33) && !defined(__SANITIZE_ADDRESS__)
   JSRuntime rt(false);
   rt.jitEnabled = false;
