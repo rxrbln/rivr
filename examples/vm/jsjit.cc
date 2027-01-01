@@ -38012,14 +38012,19 @@ static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, 
 static JSVal js_dyn_import(JSRuntime* rt, JSVal spec, uintptr_t referrer) {
   return rt->dynImport(spec, (u32)referrer);
 }
+// The name of a private member with its #
+static std::string privText(const JSRuntime* rt, uintptr_t pid) {
+  const std::string name(rt->propNames[pid]);
+  return name.substr(std::min(name.size(), name.rfind('#')));
+}
 static JSVal js_get_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
   if (!isObjectLike(obj))
-    rt->throwTypeError("Cannot read private member from an object whose class did not declare it");
+    rt->throwTypeError("Cannot read private member " + privText(rt, pid64) + " from an object whose class did not declare it");
   u32 pid = (u32)pid64;
   if (auto ait = rt->privAcc.find(obj); ait != rt->privAcc.end()) {
     if (auto pit = ait->second.find(pid); pit != ait->second.end()) {
       if (!isTag(pit->second.getter, TAG_FUNC))
-        rt->throwTypeError("Private field was defined without a getter");
+        rt->throwTypeError("'" + privText(rt, pid64) + "' was defined without a getter");
       return rt->call(pit->second.getter, obj, nullptr, 0);
     }
   }
@@ -38027,23 +38032,23 @@ static JSVal js_get_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
     if (auto pit = fit->second.find(pid); pit != fit->second.end())
       return pit->second.val;
   }
-  rt->throwTypeError("Cannot read private member from an object whose class did not declare it");
+  rt->throwTypeError("Cannot read private member " + privText(rt, pid64) + " from an object whose class did not declare it");
 }
 static JSVal js_set_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64, JSVal val, uintptr_t mode) {
   if (!isObjectLike(obj))
-    rt->throwTypeError("Cannot write private member to an object whose class did not declare it");
+    rt->throwTypeError("Cannot write private member " + privText(rt, pid64) + " to an object whose class did not declare it");
   u32 pid = (u32)pid64;
   if (mode == 1 || mode == 2) {
     auto& fm = rt->privFields[obj];
     if (fm.count(pid) || (rt->privAcc.count(obj) && rt->privAcc[obj].count(pid)))
-      rt->throwTypeError("Cannot initialize private field twice on the same object");
+      rt->throwTypeError("Cannot initialize " + privText(rt, pid64) + " twice on the same object");
     fm[pid] = JSRuntime::PrivFieldVal{val, mode == 2};
     return val;
   }
   if (auto ait = rt->privAcc.find(obj); ait != rt->privAcc.end()) {
     if (auto pit = ait->second.find(pid); pit != ait->second.end()) {
       if (!isTag(pit->second.setter, TAG_FUNC))
-        rt->throwTypeError("Private field was defined without a setter");
+        rt->throwTypeError("'" + privText(rt, pid64) + "' was defined without a setter");
       JSVal roots[2] = {obj, val};
       GcFrame gf{rt->gcTop, roots, 2};
       rt->gcTop = &gf;
@@ -38055,12 +38060,12 @@ static JSVal js_set_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64, JSVal val, u
   if (auto fit = rt->privFields.find(obj); fit != rt->privFields.end()) {
     if (auto pit = fit->second.find(pid); pit != fit->second.end()) {
       if (pit->second.isMethod)
-        rt->throwTypeError("Private method is not writable");
+        rt->throwTypeError("Private method '" + privText(rt, pid64) + "' is not writable");
       pit->second.val = val;
       return val;
     }
   }
-  rt->throwTypeError("Cannot write private member to an object whose class did not declare it");
+  rt->throwTypeError("Cannot write private member " + privText(rt, pid64) + " to an object whose class did not declare it");
 }
 static JSVal js_has_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
   if (!isObjectLike(obj))
@@ -44829,7 +44834,7 @@ struct Compiler {
       emit(BcOp::Pop);
       compileExpr(pat->a);
       emit(BcOp::LoadLocal, valS);
-      emit(BcOp::SetProp, addPropIC(rt.internProp(pat->str)));
+      emit(pat->flag2 ? BcOp::SetPriv : BcOp::SetProp, pat->flag2 ? resolvePriv(pat->str) : addPropIC(rt.internProp(pat->str)));
       emit(BcOp::Pop);
       return;
     }
@@ -83414,6 +83419,23 @@ const want = ["ok 1", "ok 10", "ok true", "ok function", "ok function", "ok func
 progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
 )JS";
 
+// Private members as targets of patterns, and their names in errors
+static const char* const kPrivateTargetScript = R"JS(
+var bad = [];
+class A {
+  #x; #m() {} get #g() { return 1; } set #s(v) {}
+  static pat(o) { ({ a: o.#x } = { a: 6 }); [o.#x] = [o.#x + 1]; for (o.#x of [o.#x + 1]) ; ({ b: o.#x = o.#x + 1 } = {}); return o.#x; }
+  static get(o) { return o.#x; } static set(o) { o.#x = 1; } static m(o) { o.#m = 1; } static g(o) { o.#g = 1; } static s(o) { return o.#s; }
+}
+const t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.message; } if (r !== want) bad.push(r); };
+t(() => A.pat(new A), "9");
+t(() => A.get({}), "Cannot read private member #x from an object whose class did not declare it");
+t(() => A.set({}), "Cannot write private member #x to an object whose class did not declare it");
+t(() => A.m(new A), "Private method '#m' is not writable");
+t(() => A.g(new A), "'#g' was defined without a setter");
+t(() => A.s(new A), "'#s' was defined without a getter");
+)JS";
+
 // The value of an eval is that of its last statement that has one
 static const char* const kStmtValueScript = R"JS(
 var bad = [];
@@ -90611,6 +90633,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr) ||
         !runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr) ||
         !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
+        !runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr) ||
         !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
         !runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
