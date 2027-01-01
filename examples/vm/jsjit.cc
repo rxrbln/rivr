@@ -43327,28 +43327,43 @@ struct Compiler {
     forEachPatNameRaw(pat, [](void* ud, const std::string& s) { (*static_cast<F*>(ud))(s); }, &fn);
   }
 
-  static bool astRefsIdent(const Ast* n, const std::string& nm) {
-    if (!n || atStackEnd())
-      return false;
-    if (n->kind == AstKind::Ident && n->str == nm)
-      return true;
-    if (n->kind == AstKind::Func)
-      return false;
-    if (astRefsIdent(n->a, nm) || astRefsIdent(n->b, nm) || astRefsIdent(n->c, nm) || astRefsIdent(n->d, nm))
-      return true;
+  // Identifiers that n uses when it runs, so without those in functions
+  static void ownIdents(const Ast* n, std::unordered_set<std::string_view>& out) {
+    if (!n || atStackEnd() || n->kind == AstKind::Func)
+      return;
+    if (n->kind == AstKind::Ident)
+      out.insert(n->str);
+    for (const Ast* ch : {n->a, n->b, n->c, n->d})
+      ownIdents(ch, out);
     for (const Ast* ch : n->list)
-      if (astRefsIdent(ch, nm))
-        return true;
-    for (const auto& p : n->props())
-      if (astRefsIdent(p.keyExpr, nm) || astRefsIdent(p.val, nm))
-        return true;
-    for (const auto& v : n->vars())
-      if (astRefsIdent(v.init, nm) || astRefsIdent(v.pat, nm))
-        return true;
-    for (const auto& m : n->methods())
-      if (astRefsIdent(m.keyExpr, nm) || (m.elemKind == 1 && astRefsIdent(m.fn, nm)))
-        return true;
-    return false;
+      ownIdents(ch, out);
+    for (const auto& p : n->props()) {
+      ownIdents(p.keyExpr, out);
+      ownIdents(p.val, out);
+    }
+    for (const auto& v : n->vars()) {
+      ownIdents(v.init, out);
+      patIdents(v.pat, out);
+    }
+    for (const auto& m : n->methods()) {
+      ownIdents(m.keyExpr, out);
+      if (m.elemKind == 1)
+        ownIdents(m.fn, out);
+    }
+  }
+  // The same of a pattern in a declaration: its keys and defaults, not the names it declares
+  static void patIdents(const Ast* pat, std::unordered_set<std::string_view>& out) {
+    if (!pat || atStackEnd() || pat->kind == AstKind::Ident)
+      return;
+    if (pat->kind == AstKind::AssignPat || pat->kind == AstKind::Assign)
+      ownIdents(pat->b, out);
+    patIdents(pat->a, out);
+    for (const Ast* el : pat->list)
+      patIdents(el, out);
+    for (const auto& p : pat->props()) {
+      ownIdents(p.keyExpr, out);
+      patIdents(p.val, out);
+    }
   }
 
   static bool isStrictBadIdent(const std::string& s) { return s == "eval" || s == "arguments"; }
@@ -43723,7 +43738,27 @@ struct Compiler {
         declareFn(fn->str);
     // Pre-declare all block-scoped lexical (let/const/using/class) bindings for TDZ & hoisting!
     if (!fc->scopes.empty()) {
-      auto preDeclLex = [&](const std::string& nm, bool isConst, size_t declIdx, const Ast* selfInit) {
+      // Identifiers in the statements before `seenStmts` and in the first `seenVars` parts of that one
+      std::unordered_set<std::string_view> seen;
+      size_t seenStmts = 0, seenVars = 0;
+      auto own = [](const Ast* s) { return s->kind == AstKind::Export && s->a ? s->a : s; };
+      auto seeUpTo = [&](size_t stmt, size_t var) {
+        for (; seenStmts <= stmt; seenStmts++, seenVars = 0) {
+          const Ast* s = own(blk->list[seenStmts]);
+          if (s->kind != AstKind::VarDecl) {
+            if (std::exchange(seenVars, 1) == 0)
+              ownIdents(s, seen);
+          } else {
+            for (const size_t end = seenStmts == stmt ? var + 1 : s->vars().size(); seenVars < end; seenVars++) {
+              ownIdents(s->vars()[seenVars].init, seen);
+              patIdents(s->vars()[seenVars].pat, seen);
+            }
+          }
+          if (seenStmts == stmt)
+            return;
+        }
+      };
+      auto preDeclLex = [&](const std::string& nm, bool isConst, size_t stmt, size_t var) {
         if (nm.empty() || fc->scopes.back().count(nm) || isModuleName(nm, false))
           return;
         bool cap = shouldBox(nm);
@@ -43734,11 +43769,8 @@ struct Compiler {
           emit(BcOp::StoreCell, slot);
           emit(BcOp::Pop);
         } else {
-          bool refBefore = astRefsIdent(selfInit, nm);
-          for (size_t i = 0; !refBefore && i < declIdx; i++)
-            if (astRefsIdent(blk->list[i], nm))
-              refBefore = true;
-          if (refBefore) {
+          seeUpTo(stmt, var);
+          if (seen.count(nm)) {
             emitVal(JS_TDZ);
             emit(BcOp::StoreLocal, slot);
             emit(BcOp::Pop);
@@ -43746,17 +43778,16 @@ struct Compiler {
         }
       };
       for (size_t si = 0; si < blk->list.size(); si++) {
-        const Ast* raw = blk->list[si];
-        const Ast* s = (raw->kind == AstKind::Export && raw->a) ? raw->a : raw;
+        const Ast* s = own(blk->list[si]);
         if (s->kind == AstKind::Class && !s->str.empty()) {
-          preDeclLex(s->str, false, si, s->a);
+          preDeclLex(s->str, false, si, 0);
         } else if (s->kind == AstKind::VarDecl && s->op != T_VAR) {
           bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
-          for (const auto& vi : s->vars())
-            if (vi.pat)
-              forEachPatName(vi.pat, [&](const std::string& nm) { preDeclLex(nm, isConst, si, vi.init); });
+          for (size_t k = 0; k < s->vars().size(); k++)
+            if (const auto& vi = s->vars()[k]; vi.pat)
+              forEachPatName(vi.pat, [&](const std::string& nm) { preDeclLex(nm, isConst, si, k); });
             else if (!vi.name.empty())
-              preDeclLex(vi.name, isConst, si, vi.init);
+              preDeclLex(vi.name, isConst, si, k);
         }
       }
     }
@@ -86748,6 +86779,33 @@ for (const f of [ing, ingt]) { log.length = 0; const it = f(); it.next(); try { 
 check(got, WANT);
 )JS";
 
+// A name used before its let, const or class in the same block
+static const char* const kEarlyUseScript = R"JS(
+var bad = [];
+const WANT = {"same": "ReferenceError", "pat default": "ReferenceError", "pat default 2": "ReferenceError", "pat default 3": "4", "computed": "ReferenceError", "arr": "ReferenceError", "self": "ReferenceError", "before": "ReferenceError", "class": "ReferenceError", "class ext": "ReferenceError", "class key": "ReferenceError", "loop": "0R1R2", "for let": "ReferenceError", "for of": "ReferenceError", "switch": "ReferenceError", "switch2": "ReferenceError", "typeof": "ReferenceError", "block": "ReferenceError", "label": "ReferenceError"};
+const got = {}; const t = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name; } got[n] = String(r); };
+t("same", () => { let a = b, b = 1; return a; });
+t("pat default", () => { let { a = a } = {}; return a; });
+t("pat default 2", () => { let { a = b, b } = {}; return a; });
+t("pat default 3", () => { let { a, b = a } = { a: 4 }; return b; });
+t("computed", () => { let { [k]: k } = {}; return k; });
+t("arr", () => { let [a = b, b] = []; return a; });
+t("self", () => { let a = a; return a; });
+t("before", () => { x; let x = 1; });
+t("class", () => { new C; class C { } });
+t("class ext", () => { class C extends C { } });
+t("class key", () => { class C { [C.x]() { } } });
+t("loop", () => { let s = ""; for (let i = 0; i < 3; i++) { if (i) { try { s += y; } catch (e) { s += e.name[0]; } } let y = i; s += y; } return s; });
+t("for let", () => { for (let i = i; ;) return i; });
+t("for of", () => { for (let x of [x]) return x; });
+t("switch", () => { switch (1) { case 0: let z = 1; case 1: return z; } });
+t("switch2", () => { switch (1) { case 1: z = 1; break; case 2: let z = 1; } return "no"; });
+t("typeof", () => { typeof q; let q; });
+t("block", () => { { w = 1; } let w; return "no"; });
+t("label", () => { l: { l2 = 1; } let l2; return "no"; });
+for (const n in WANT) if (got[n] !== WANT[n]) bad.push(n + ": " + got[n]);
+)JS";
+
 // Programs with errors, which the parser, the early errors and the compiler find, and errors that pass natives and functions with try
 static const char* const kFailedCodeScript = R"JS(
 var bad = [];
@@ -94804,7 +94862,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
         ok = false;
-    for (const auto& [what, src] : {std::pair("iterators", kGenIterScript), {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
+    for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
     if (!runFailedCodeRegressions())
