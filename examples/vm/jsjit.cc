@@ -3812,6 +3812,7 @@ struct JSRuntime {
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
+  bool gcStress = false;  // no larger threshold for many live cells
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
   size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements and long texts outside of the cells
   size_t taAllocSinceGC = 0, biAllocSinceGC = 0, taAllocBytes = 0;
@@ -6957,7 +6958,7 @@ struct JSRuntime {
         size_t cap = (prevAlloc >= gcMinObjThreshold && liveAll * 16 < prevAlloc) ? infantFastCap : gcInfantObjCap;
         gcThreshold = vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, cap, 2, prevAlloc, gcThreshold, cap);
       }
-      if (liveAll > gcMaxObjThreshold)
+      if (liveAll > gcMaxObjThreshold && !gcStress)
         gcThreshold = std::max(gcThreshold, liveAll >> 1);
       gcByteThreshold =
           vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), gcMinByteThreshold, gcMaxByteThreshold, 5);
@@ -94519,7 +94520,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
 
 #ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
-  bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false;
+  bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false, gcStress = false;
   u32 jitPace = 0;
   size_t lazyMinSource = 4096;
   int fileIdx = -1;
@@ -94542,10 +94543,12 @@ int main(int argc, char** argv) {
         lazyMinSource = 0;
       else if (a == "--no-lazy")
         lazyMinSource = SIZE_MAX;
+      else if (a == "--gc-stress")
+        gcStress = true;  // collects as often as the allocation asks
       else if (a == "--bench" || a == "--test")
         runTest = true;
       else if (a == "-h" || a == "--help")
-        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [file.js [args...]]\n"), 0;
+        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [file.js [args...]]\n"), 0;
       else {
         fileIdx = i;
         break;
@@ -94567,6 +94570,8 @@ int main(int argc, char** argv) {
   rt.jitEnabled = !forceInterp;
   rt.jitPace = jitPace;
   rt.lazyMinSource = lazyMinSource;
+  if ((rt.gcStress = gcStress))
+    rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
   {
     std::string fpath(argv[fileIdx]);
     std::string dir = std::filesystem::path(fpath).parent_path().string();
