@@ -2758,7 +2758,7 @@ struct JSRuntime {
     VmMarkList<JSVal> slowVals;
     size_t marked = 0;
   };
-  std::vector<std::thread> gcWorkers;
+  std::vector<VmThread> gcWorkers;
   std::vector<GcWorkerState> gcWorkerStates;
   std::vector<VmMarkList<JSObject*>> gcSharedBatches;
   std::atomic<size_t> gcSharedBatchCount{0};
@@ -2851,8 +2851,7 @@ struct JSRuntime {
     }
     gcCv.notify_all();
     for (auto& t : gcWorkers)
-      if (t.joinable())
-        t.join();
+      t.join();
     gcWorkers.clear();
   }
   std::vector<std::unique_ptr<JSProto>> protos;
@@ -5468,6 +5467,8 @@ struct JSRuntime {
       if (!nWorkers)
         return;
       startGcWorkers(nWorkers);
+      if (gcWorkers.empty())
+        return;
     }
     gcSweepJobs.clear();
     const size_t nObj = objPool.unsweptChunks.size(), nArr = arrPool.unsweptChunks.size(), nStr = strPool.unsweptChunks.size();
@@ -5569,7 +5570,7 @@ struct JSRuntime {
     gcWorkers.reserve(nWorkers);
     for (u32 wi = 0; wi < nWorkers; wi++) {
       u32 tid = wi + 1u;
-      gcWorkers.emplace_back([this, tid]() {
+      const bool started = VmThread::start(gcWorkers, [this, tid]() {
         u64 myGen = 0;
         for (;;) {
           u32 task = 0;
@@ -5596,6 +5597,8 @@ struct JSRuntime {
           }
         }
       });
+      if (!started)
+        break;
     }
   }
   [[gnu::noinline]] void drainMarkQParallel() {
@@ -5605,6 +5608,7 @@ struct JSRuntime {
       return;
     if (gcWorkers.empty())
       startGcWorkers(nWorkers);
+    nWorkers = (u32)gcWorkers.size();
     gcSharedBatches.clear();
     size_t n = gcMarkQ.size();
     size_t nChunks = std::min<size_t>(n, (size_t)(nWorkers + 1u) * 4u);
@@ -86010,7 +86014,19 @@ var bad = [], gv = 1; globalThis.ff = 1;
 // No memory for a cell: a process of its own with a limit for its addresses, and one for the number of cells
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
 // In a process of its own, which has no memory left over from other tests
-static constexpr const char* kNoMemoryTest = "--test-memory";
+static constexpr const char *kNoMemoryTest = "--test-memory", *kNoThreadTest = "--test-threads";
+static const char* const kNoThreadScript = R"JS(
+var bad = [];
+{ const mk = i => ({ i, next: { s: [i] } }), keep = []; let n = 0;
+  for (let i = 0; i < 300000; i++) keep.push(mk(i));
+  for (const k of keep) n += k.next.s[0] - k.i + 1;
+  if (n !== 300000) bad.push("sum " + n); }
+)JS";
+[[gnu::noinline, gnu::cold]] static int runNoThreadTest() {
+  const struct rlimit none = {0, 0};
+  setrlimit(RLIMIT_NPROC, &none);  // without effect for root
+  return runScriptRegressions("no threads", {kNoThreadScript}, false) ? 0 : 1;
+}
 [[gnu::noinline, gnu::cold]] static int runNoMemoryTest() {
   size_t pages = 0;
   if (FILE* f = fopen("/proc/self/statm", "r")) {
@@ -86036,15 +86052,17 @@ static constexpr const char* kNoMemoryTest = "--test-memory";
 [[gnu::noinline, gnu::cold]] static bool runFullHeapRegressions() {
   bool ok = runScriptRegressions("full heap", {kFullHeapScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; }, 4);
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
-  const pid_t child = fork();
-  if (child == 0) {
-    execl("/proc/self/exe", "jsjit", kNoMemoryTest, (char*)nullptr);
-    _exit(127);
-  }
-  int status = -1;
-  if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
-    fprintf(stderr, "FAIL no memory for a cell: status %x\n", (unsigned)status);
-    ok = false;
+  for (const char* test : {kNoMemoryTest, kNoThreadTest}) {
+    const pid_t child = fork();
+    if (child == 0) {
+      execl("/proc/self/exe", "jsjit", test, (char*)nullptr);
+      _exit(127);
+    }
+    int status = -1;
+    if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
+      fprintf(stderr, "FAIL %s: status %x\n", test, (unsigned)status);
+      ok = false;
+    }
   }
 #endif
   return ok;
@@ -94595,6 +94613,8 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
       else if (a == kNoMemoryTest)
         return runNoMemoryTest();
+      else if (a == kNoThreadTest)
+        return runNoThreadTest();
 #endif
       else if (a == "--bench" || a == "--test")
         runTest = true;

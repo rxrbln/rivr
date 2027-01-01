@@ -147,6 +147,43 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #endif
 }
 
+// A thread of its own for fn(). Without exceptions std::thread ends the program if the system has no thread to give
+class VmThread {
+public:
+  template <class Fn>
+  static bool start(std::vector<VmThread>& to, Fn fn) {
+    VmThread t;
+#ifdef _WIN32
+    t.thread_ = std::thread(std::move(fn));
+#else
+    auto job = std::make_unique<Fn>(std::move(fn));
+    const auto run = [](void* p) -> void* {
+      (*std::unique_ptr<Fn>(static_cast<Fn*>(p)))();
+      return nullptr;
+    };
+    if (pthread_create(&t.thread_, nullptr, run, job.get()) != 0)
+      return false;
+    job.release();
+#endif
+    to.push_back(std::move(t));
+    return true;
+  }
+  void join() {
+#ifdef _WIN32
+    thread_.join();
+#else
+    pthread_join(thread_, nullptr);
+#endif
+  }
+
+private:
+#ifdef _WIN32
+  std::thread thread_;
+#else
+  pthread_t thread_{};
+#endif
+};
+
 // Runs fn() where the compiler has room for its recursion: on this stack, or on another one if that is almost used up
 template <class Fn>
 bool vmWithStack(Fn& fn) {
@@ -840,16 +877,14 @@ struct VmAsyncJit {
   size_t maxPending() const { return maxPending_; }
 
   void shutdown() {
-    std::vector<std::thread> toJoin;
+    std::vector<VmThread> toJoin;
     {
       std::lock_guard<std::mutex> lk(mu_);
       stop_ = true;
       highQ_.clear();
       lowQ_.clear();
       pending.store(0, std::memory_order_relaxed);
-      for (auto& th : workers_)
-        if (th.joinable())
-          toJoin.push_back(std::move(th));
+      toJoin.swap(workers_);
     }
     cv_.notify_all();
     for (auto& th : toJoin)
@@ -865,15 +900,18 @@ struct VmAsyncJit {
       dropped.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
+    const size_t newQ = qsz + 1;
+    // Lazily scale worker threads up to maxWorkers_ as queued+active work demands it.
+    if ((workers_.empty() || (workers_.size() < maxWorkers_ && newQ + active_ > workers_.size())) &&
+        !VmThread::start(workers_, [this]() { workerLoop(); }) && workers_.empty()) {
+      dropped.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
     if (job->prio == 0)
       highQ_.push_back(std::move(job));
     else
       lowQ_.push_back(std::move(job));
-    size_t newQ = highQ_.size() + lowQ_.size();
     pending.store((u32)newQ, std::memory_order_relaxed);
-    // Lazily scale worker threads up to maxWorkers_ as queued+active work demands it.
-    if (workers_.empty() || (workers_.size() < maxWorkers_ && newQ + active_ > workers_.size()))
-      workers_.emplace_back([this]() { workerLoop(); });
     cv_.notify_one();
     return true;
   }
@@ -973,5 +1011,5 @@ private:
   std::deque<std::unique_ptr<VmAsyncJob>> highQ_;
   std::deque<std::unique_ptr<VmAsyncJob>> lowQ_;
   std::vector<std::unique_ptr<VmAsyncResult>> doneQ_;
-  std::vector<std::thread> workers_;
+  std::vector<VmThread> workers_;
 };
