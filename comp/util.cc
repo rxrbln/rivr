@@ -47,7 +47,7 @@ VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) {
   if (c > 0x80000000u)
     fatal("out of memory");
   // the first allocation fills a 24 to 32 byte chunk, or is the request; most that outgrow it do so again
-  u32 initCap = sz >= 16 ? 2 : sz >= 8 ? 3
+  u32 initCap = sz >= 16 ? 2 : sz >= 8 ? 4
                            : sz >= 4   ? 6
                                        : 8;
   u64 nc = cap ? (u64)cap * (cap <= initCap ? 4 : 2) : (u64)(c > initCap ? c : initCap);

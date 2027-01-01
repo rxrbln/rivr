@@ -9941,7 +9941,8 @@ RIVR_NOINLINE void Opt::fixpoint(bool late, bool mem) {
     return;
   }
   bool didAny = false;
-  for (u32 round = 0; round < 2; round++) {
+  u32 maxRounds = M->jitFast ? 1u : 2u;
+  for (u32 round = 0; round < maxRounds; round++) {
     // passes that found next to nothing in a second round, for 2% of the compile, run in the first
     bool any = false, first = !round;
     u64 c = f->cfgEpoch;
