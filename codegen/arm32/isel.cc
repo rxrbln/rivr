@@ -31,16 +31,16 @@ static const VecForm neonForms[] = {
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, NABDU},
     {::Op::Sub, VL_W, VS_BIN, NSUB},
     {::Op::Mul, VL_W, VS_BIN, NMUL},
-    {::Op::And, VL_W | VL_F32, VS_BIN, NAND},
-    {::Op::Or, VL_W | VL_F32, VS_BIN, NORR},
-    {::Op::Xor, VL_W | VL_F32, VS_BIN, NEOR},
+    {::Op::And, VL_INT | VL_FLOAT, VS_BIN, NAND},
+    {::Op::Or, VL_INT | VL_FLOAT, VS_BIN, NORR},
+    {::Op::Xor, VL_INT | VL_FLOAT, VS_BIN, NEOR},
     {::Op::UAddSat, VL_W, VS_BIN, NQADDU},
     {::Op::MulHRS, VL_16, VS_BIN, NQRDMULH},
     {::Op::Eq, VL_W, VS_BIN, NCEQ},
     {::Op::LtU, VL_W, VS_REV, NCGTU},
-    {::Op::Not, VL_W | VL_F32, VS_UN, NMVN},
+    {::Op::Not, VL_INT | VL_FLOAT, VS_UN, NMVN},
     {::Op::Neg, VL_W, VS_UN, NNEG},
-    {::Op::Bswap, VL_16 | VL_32, VS_UN, NREVB},
+    {::Op::Bswap, VL_16 | VL_32 | VL_64, VS_UN, NREVB},
     {::Op::Abs, VL_W, VS_UN, NABS},
     {::Op::SMin, VL_W, VS_BIN, NMIN},
     {::Op::SMax, VL_W, VS_BIN, NMAX},
@@ -1042,11 +1042,7 @@ struct Sel : ISel {
   }
 
   // --- NEON ---
-  RIVR_NOINLINE static u32 lanes(u8 ty) {
-    u32 lb = laneBytes(ty);
-    return lb == 1 ? 0 : lb == 2 ? 1
-                                 : 2;
-  }
+  static u32 lanes(u8 ty) { return (u32)__builtin_ctz(laneBytes(ty)); }
   void vecShiftBy(MInst& m, Inst* i) override {
     u32 c = reg(i->args[1]);
     m.imm = lanes(i->ty);
@@ -1279,10 +1275,12 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::Bitcast: putMov(v(i), reg(a), false); break;
     // the lanes of each half reversed, then the halves exchanged
     case ::Op::VReverse: {
-      u32 r = newV(RC_VEC);
-      putI(NREV, r, reg(a), lanes(t));
+      u32 r = reg(a);
+      if (lanes(t) < 3)
+        putI(NREV, r = newV(RC_VEC), reg(a), lanes(t));
       putR(NEXT8, v(i), r, r);
       break;
     }

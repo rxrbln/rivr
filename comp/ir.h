@@ -252,7 +252,8 @@ enum class Op : u8 {
   // from b's), each of acc's wider lanes a group of them, modulo its width (VecUnit::accw);
   // of halfword lanes: the signed products v * b (VecUnit::dotw)
   VAccW,
-  // VMask(v): extracts one sign bit per vector lane into the low N bits of IT_W
+  // VMask(v): extracts one sign bit per vector lane into the low N bits of IT_W,
+  // the first lane's the lowest, with imm 1 the last lane's
   VMask,
   // C++ Itanium exception handling landing-pad register reads (exception pointer, selector)
   EhPtr,
@@ -994,6 +995,17 @@ struct AddrModes {
   }
 };
 
+// operations on 16 bytes that a unit's selection has (others: lowerVec16)
+enum VecOwn16 : u16 { O16_ZIP = 1,        // VZip of all lanes and kinds
+                      O16_PERM = 2,       // VPerm
+                      O16_SHUFFLE = 4,    // VShuffle
+                      O16_SHIFT = 8,      // VByteShiftL, VByteShiftR
+                      O16_LANES = 16,     // VInsertLane and VExtract of 2 bytes and more
+                      O16_MASK = 32,      // VMask but of 2-byte lanes
+                      O16_FLOAT = 64,     // compares (also VAll of their masks), FMin and FMax of float lanes
+                      O16_SELECT = 128,   // Select of lanes by a mask, Ne and FNe
+                      O16_PITCH = 256 };  // VLoad and VStore aux 5, 8-byte halves a pitch apart
+
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
   u32 bytes = 0;             // vector size, 0 for scalable (lanes known at run time)
@@ -1054,6 +1066,8 @@ struct VecUnit {
   bool permMem = false;                 // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x
   u8 entry = 0;                         // bytes of an EarlyExit loop's single vectors ahead of its aligned loop, 0 = bytes
+  u16 own16 = 0;                        // VecOwn16
+  bool flushes = false;                 // float lanes take denormals as zero (no form of exact lanes: lowerVec16)
   bool words = false;                   // vectors in integer registers, lowered to word operations (lowerWordVectors)
   u32 width(u8 ty) const { return isVecFloat(ty) && fpBytes ? (u32)fpBytes : bytes; }
   u32 maxBytes() const { return fpBytes > bytes ? (u32)fpBytes : bytes; }
@@ -1636,6 +1650,10 @@ void expandProducts(IRModule& m, IRFunc* f);
 void expandLoneSwaps(IRModule& m, IRFunc* f);
 // vectors of a unit in integer words (VecUnit::words) as word operations
 void lowerWordVectors(IRModule& m, IRFunc* f);
+// 16-byte vectors without a unit that selects them as byte permutes and words (jitCompileFunc)
+void lowerVec16(IRModule& m, IRFunc* f);
+// a read-only global with these bytes, an equal one of that name prefix if there is one
+u32 rodataGlobal(IRModule& M, Vec<u8>&& data, u32 align, std::string_view pfx);
 // zeroAbove of f's instructions computed again
 void knownZeros(IRModule& m, IRFunc* f);
 // add with carry and subtract with borrow from the carries of wide sums (FT_CARRY)

@@ -539,6 +539,7 @@ bool PPC::enableExt(ExtQuery q) {
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u) | (k < 2 ? (u32)VC_NARROW : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL | VC_FMA | VC_LOGIC | VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI | VC_FAPPROX;
+  vec.flushes = true;
   vec.fround[0] = 0x17;
   return true;
 }

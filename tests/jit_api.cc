@@ -1410,94 +1410,333 @@ static bool testPhase2PatchAndTrap(Target& T) {
   return true;
 }
 
-static bool testPhase2Vec128(Target& T) {
-  if (T.elfMachine != EM_X86_64)
-    return true;
-  // Test on BOTH baseline SSE2 (T) AND host extensions (SSE4.1/SSE4.2 if available)
-  std::unique_ptr<Target> Th(targetByName(hostTarget()));
-  enableHostExts(*Th, false);
-  Target* targets[2] = {&T, Th.get()};
-  for (u32 ti = 0; ti < 2; ti++) {
-    Target& curT = *targets[ti];
+// operations on 16-byte vectors, those of a unit and those made of permutes and words, against lanes in memory
+struct VecCase {
+  Op op;
+  u8 ty;  // of the operands' lanes
+  i64 imm = 0;
+  u8 to = 0;    // the result's type, 0: ty
+  u8 size = 0;  // VInsertLane, VExtract
+};
+template <class T>
+static T laneOf(const u8* v, u32 l) {
+  T x;
+  memcpy(&x, v + l * sizeof(T), sizeof(T));
+  return x;
+}
+template <class S>
+static void vecModel(const VecCase& c, const u8* a, const u8* b, u8* out) {
+  using U = std::make_unsigned_t<S>;
+  const u32 n = 16 / sizeof(S), bitsOf = 8 * sizeof(S);
+  u64 bits = 0;
+  for (u32 l = 0; l < n; l++) {
+    const S x = laneOf<S>(a, l), y = laneOf<S>(b, l);
+    const U ux = (U)x, uy = (U)y;
+    U r = 0;
+    switch (c.op) {
+    case Op::Add: r = (U)(ux + uy); break;
+    case Op::Sub: r = (U)(ux - uy); break;
+    case Op::Mul: r = (U)((u64)ux * uy); break;
+    case Op::Neg: r = (U)(0 - ux); break;
+    case Op::Not: r = (U)~ux; break;
+    case Op::And: r = ux & uy; break;
+    case Op::Or: r = ux | uy; break;
+    case Op::Xor: r = ux ^ uy; break;
+    case Op::Select: r = (U)(x < y ? ux : uy); break;
+    case Op::Eq: r = (U)-(x == y); break;
+    case Op::Ne: r = (U)-(x != y); break;
+    case Op::LtS: r = (U)-(x < y); break;
+    case Op::LtU: r = (U)-(ux < uy); break;
+    case Op::SMin: r = (U)(x < y ? x : y); break;
+    case Op::SMax: r = (U)(x < y ? y : x); break;
+    case Op::UMin: r = ux < uy ? ux : uy; break;
+    case Op::UMax: r = ux < uy ? uy : ux; break;
+    case Op::MulHU: r = (U)((u64)ux * uy >> bitsOf % 64); break;
+    case Op::MulHS: r = (U)((i64)x * y >> bitsOf % 64); break;
+    case Op::MulHRS: r = (U)(((i64)x * y + 0x4000) >> 15); break;
+    case Op::UAvg: r = (U)(((u64)ux + uy + 1) >> 1); break;
+    case Op::UAbd: r = ux < uy ? (U)(uy - ux) : (U)(ux - uy); break;
+    case Op::UAddSat: r = (U)(ux + uy) < ux ? (U)-1 : (U)(ux + uy); break;
+    case Op::RotL: r = (U)((u64)ux << c.imm | (u64)ux >> (bitsOf - c.imm)); break;
+    case Op::RotR: r = (U)((u64)ux >> c.imm | (u64)ux << (bitsOf - c.imm)); break;
+    case Op::VLoad: r = laneOf<U>(l < n / 2 ? a : b, l); break;
+    case Op::VStore: r = laneOf<U>(a, l ^ n / 2); break;
+    case Op::Shl: r = (U)(ux << c.imm); break;
+    case Op::ShrL: r = (U)(ux >> c.imm); break;
+    case Op::ShrA: r = (U)(x >> c.imm); break;
+    case Op::VSplat: r = (U)0x1122334455667788ull; break;
+    case Op::VReverse: r = laneOf<U>(a, n - 1 - l); break;
+    case Op::VSwap: r = laneOf<U>(a, l ^ n / 2); break;
+    case Op::Bswap:
+      for (u32 b = 0; b < sizeof(U); b++)
+        r = (U)((u64)r << 8 | (u8)(ux >> 8 * b));
+      break;
+    case Op::VShuffle: r = laneOf<U>(a, (u32)(c.imm >> 2 * l) & 3); break;
+    case Op::VZip: r = c.imm < 2 ? laneOf<U>(l & 1 ? b : a, l / 2 + (u32)c.imm * n / 2) : laneOf<U>(l < n / 2 ? a : b, 2 * (l % (n / 2)) + ((u32)c.imm & 1)); break;
+    case Op::VByteShiftL: r = l < (u64)c.imm ? 0 : laneOf<U>(a, l - (u32)c.imm); break;
+    case Op::VByteShiftR: r = l + c.imm < n ? laneOf<U>(a, l + (u32)c.imm) : 0; break;
+    case Op::VPerm: r = uy & 0x80 ? 0 : laneOf<U>(a, uy & 15); break;
+    case Op::VMask: bits |= (u64)(x < 0) << (c.imm ? n - 1 - l : l); continue;
+    default: break;
+    }
+    memcpy(out + l * sizeof(S), &r, sizeof(S));
+  }
+  if (c.op == Op::VMask)
+    memcpy(out, &bits, 8);
+  if (c.op == Op::VInsertLane) {
+    memcpy(out, a, 16);
+    const U v = (U)0x1122334455667788ull;
+    memcpy(out + c.imm * sizeof(S), &v, sizeof(S));
+  }
+  if (c.op == Op::VExtract) {
+    bits = laneOf<U>(a, (u32)c.imm);
+    memcpy(out, &bits, 8);
+  }
+}
+template <class F, class I>
+static void floatModel(const VecCase& c, const u8* a, const u8* b, u8* out) {
+  for (u32 l = 0; l < 16 / sizeof(F); l++) {
+    const F x = laneOf<F>(a, l), y = laneOf<F>(b, l);
+    F r = 0;
+    I m = 0;
+    bool mask = true;
+    switch (c.op) {
+    case Op::FEq: m = -(x == y); break;
+    case Op::FNe: m = -(x != y); break;
+    case Op::FLt: m = -(x < y); break;
+    case Op::FLe: m = -(x <= y); break;
+    case Op::FToI: m = (I)x; break;
+    default: mask = false;
+    }
+    switch (c.op) {
+    case Op::FAdd: r = x + y; break;
+    case Op::FSub: r = x - y; break;
+    case Op::FMul: r = x * y; break;
+    case Op::FDiv: r = x / y; break;
+    case Op::FSqrt: r = (F)sqrt((double)x); break;
+    case Op::FNeg: r = -x; break;
+    case Op::FMin: r = x < y ? x : y; break;
+    case Op::FMax: r = x > y ? x : y; break;
+    case Op::Select:
+      if (c.imm < 2)
+        r = (x < y) == !c.imm ? x : y;
+      else if (c.imm == 2)
+        r = x <= y ? -x : x - y;
+      else
+        r = laneOf<I>(a, l) < laneOf<I>(b, l) ? -x : y;
+      break;
+    case Op::IToF: r = (F)laneOf<I>(a, l); break;
+    case Op::Phi: r = x + x; break;
+    case Op::VPack: r = laneOf<F>(l ? b : a, 0); break;
+    case Op::VInsertLane: r = l == c.imm ? laneOf<F>(b, 0) : x; break;
+    default: break;
+    }
+    memcpy(out + l * sizeof(F), mask ? (void*)&m : (void*)&r, sizeof(F));
+  }
+}
+
+static bool testVec16(Target& T, const char* unit) {
+  const u8 I64 = T.wordBits() == 64 ? (u8)IT_W : (u8)IT_I64;
+  const Loc& L = IRFunc::zeroLoc;
+  Vec<VecCase> cases;
+  for (u8 ty : {IT_V8, IT_V16, IT_V32, IT_V64}) {
+    for (Op op : {Op::Add, Op::Sub, Op::Mul, Op::Neg, Op::Not, Op::And, Op::Or, Op::Xor, Op::Select, Op::Eq, Op::Ne, Op::LtS, Op::LtU,
+                  Op::SMin, Op::SMax, Op::UMin, Op::UMax, Op::VSplat, Op::VReverse, Op::VSwap, Op::VMask})
+      cases.push(VecCase{op, ty});
+    cases.push(VecCase{Op::VMask, ty, 1});
+    if (ty != IT_V8)
+      cases.push(VecCase{Op::Bswap, ty, (i64)8 * laneBytes(ty)});
+    for (Op op : {Op::Shl, Op::ShrL, Op::ShrA})
+      for (i64 k : {(i64)0, (i64)1, (i64)8 * laneBytes(ty) - 1})
+        cases.push(VecCase{op, ty, k});
+    for (Op op : {Op::RotL, Op::RotR})
+      for (i64 k : {(i64)3, (i64)8 * laneBytes(ty) - 1})
+        cases.push(VecCase{op, ty, k});
+    if (ty != IT_V64)
+      for (Op op : {Op::MulHU, Op::MulHS, Op::UAbd, Op::UAddSat})
+        cases.push(VecCase{op, ty, op == Op::UAddSat ? (i64)8 * laneBytes(ty) : 0});
+    for (Op op : {Op::VLoad, Op::VStore})  // the halves a pitch apart
+      cases.push(VecCase{op, ty, 0, 0, (u8)laneBytes(ty)});
+    for (i64 k = 0; k < 4; k++)
+      cases.push(VecCase{Op::VZip, ty, k});
+    for (i64 k : {(i64)0, (i64)16 / laneBytes(ty) - 1}) {
+      cases.push(VecCase{Op::VInsertLane, ty, k, 0, (u8)laneBytes(ty)});
+      cases.push(VecCase{Op::VExtract, ty, k, 0, (u8)laneBytes(ty)});
+    }
+  }
+  for (i64 k : {0x00, 0x1b, 0x4e, 0xe4, 0x50, 0xfa, 0x93})
+    cases.push(VecCase{Op::VShuffle, IT_V32, k});
+  for (i64 k : {0, 1, 4, 8, 13, 16}) {
+    cases.push(VecCase{Op::VByteShiftL, IT_V8, k});
+    cases.push(VecCase{Op::VByteShiftR, IT_V8, k});
+  }
+  cases.push(VecCase{Op::VPerm, IT_V8});
+  cases.push(VecCase{Op::MulHRS, IT_V16});
+  cases.push(VecCase{Op::UAvg, IT_V8});
+  cases.push(VecCase{Op::UAvg, IT_V16});
+  cases.push(VecCase{Op::VPack, IT_VF64});
+  for (u8 ty : {IT_VF32, IT_VF64})
+    cases.push(VecCase{Op::VInsertLane, ty, 1, 0, (u8)laneBytes(ty)});
+  for (u8 ty : {IT_VF32, IT_VF64})
+    for (Op op : {Op::FAdd, Op::FSub, Op::FMul, Op::FDiv, Op::FSqrt, Op::FNeg, Op::FMin, Op::FMax, Op::FEq, Op::FNe, Op::FLt, Op::FLe})
+      cases.push(VecCase{op, ty});
+  for (u8 ty : {IT_VF32, IT_VF64})
+    for (i64 k : {0, 1, 2, 3})
+      cases.push(VecCase{Op::Select, ty, k});
+  cases.push(VecCase{Op::Phi, IT_VF32});
+  cases.push(VecCase{Op::IToF, IT_V32, 0, IT_VF32});
+  cases.push(VecCase{Op::FToI, IT_VF32, 0, IT_V32});
+
+  // the operands at odd addresses
+  u8 in[6 * 16 + 1], *ints = in + 1, *f32s = ints + 32, *f64s = f32s + 32;
+  for (u32 k = 0; k < 32; k++)
+    ints[k] = (u8)(k * 0x3b + (k >> 2 & 3) * 0x51 + 0x7a);
+  memcpy(ints + 20, ints + 4, 5);  // equal lanes
+  const float fa[8] = {9, -2.25f, 1e6f, 0.25f, -3, -2.25f, 4, 0.5f};
+  const double da[4] = {2.25, 1e10, -4, 1e10};
+  memcpy(f32s, fa, 32), memcpy(f64s, da, 32);
+  std::unique_ptr<u8[][16]> out(new u8[cases.n][16]);
+  for (int lvl : {-2, -1, 0, 1, 2}) {
     IRModule M;
-    M.wordBits = curT.wordBits();
-    M.ptrBits = curT.ptrBits();
-    M.cc = curT.cc;
-
-    // void test_vops(const u32* in, u32* out_shuf, u32* out_shl, u32* out_shr, u32* out_ins32, u64* out_ins64,
-    //                u64 ins32Val, u64 ins64Val)
-    IRFunc* f = addFunc(M, "test_vops", IT_VOID,
-                        {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
-    Block* b = f->newBlock(nullptr);
-    Inst* args[8];
-    for (u32 k = 0; k < 8; k++) {
-      args[k] = f->emitEnd(b, Op::Arg, IT_W);
-      args[k]->imm = k;
-    }
-    Inst* vl4 = f->emitConstEnd(b, 4, IT_W);
-    Inst* v = f->emitEnd(b, Op::VLoad, IT_V32, IRFunc::zeroLoc, args[0], vl4);
-    v->size = 4;
-
-    // VShuffle: reverse 4x32-bit lanes (0x1B)
-    Inst* shuf = f->emitEnd(b, Op::VShuffle, IT_V32, IRFunc::zeroLoc, v);
-    shuf->imm = 0x1B;
-    Inst* st0 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[1], shuf, vl4);
-    st0->size = 4;
-
-    // VByteShiftL by 4 bytes
-    Inst* shl = f->emitEnd(b, Op::VByteShiftL, IT_V32, IRFunc::zeroLoc, v);
-    shl->imm = 4;
-    Inst* st1 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[2], shl, vl4);
-    st1->size = 4;
-
-    // VByteShiftR by 4 bytes
-    Inst* shr = f->emitEnd(b, Op::VByteShiftR, IT_V32, IRFunc::zeroLoc, v);
-    shr->imm = 4;
-    Inst* st2 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[3], shr, vl4);
-    st2->size = 4;
-
-    // VInsertLane 32-bit into lane 2
-    Inst* ins32 = f->emitEnd(b, Op::VInsertLane, IT_V32, IRFunc::zeroLoc, v, args[6]);
-    ins32->size = 4;
-    ins32->imm = 2;
-    Inst* st3 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[4], ins32, vl4);
-    st3->size = 4;
-
-    // VInsertLane 64-bit into lane 1
-    Inst* vl2 = f->emitConstEnd(b, 2, IT_W);
-    Inst* ins64 = f->emitEnd(b, Op::VInsertLane, IT_V64, IRFunc::zeroLoc, v, args[7]);
-    ins64->size = 8;
-    ins64->imm = 1;
-    Inst* st4 = f->emitEnd(b, Op::VStore, IT_VOID, IRFunc::zeroLoc, args[5], ins64, vl2);
-    st4->size = 8;
-
-    f->emitEnd(b, Op::Ret, IT_VOID);
-
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.cc = T.cc;
     Obj o;
-    if (!jitCompileFunc(M, f, curT, o, 2)) {
-      fprintf(stderr, "testPhase2Vec128(ti=%u) compile failed\n", ti);
-      return false;
-    }
     JitImage img;
-    img.load(o, curT, false);
-    auto fn = (void (*)(const u32*, u32*, u32*, u32*, u32*, u64*, u64, u64))img.lookup(o, "test_vops");
-    if (!fn)
+    IRFunc* f = addFunc(M, "vec16", IT_VOID, {IT_W, IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst *src = f->emitEnd(b, Op::Arg, IT_W), *dst = f->emitEnd(b, Op::Arg, IT_W);
+    dst->imm = 1;
+    auto con = [&](i64 v, u8 ty = IT_W) { return f->emitConstEnd(b, v, ty); };
+    auto load = [&](u8 ty, u32 at) {
+      Inst* p = f->emitEnd(b, Op::Add, IT_W, L, src, con(at));
+      Inst* v = f->emitEnd(b, Op::VLoad, ty, L, p, con(16 / laneBytes(ty)));
+      v->size = (u8)laneBytes(ty);
+      return v;
+    };
+    for (u32 k = 0; k < cases.n; k++) {
+      const VecCase& c = cases[k];
+      const u32 at = c.ty == IT_VF32 ? 32 : c.ty == IT_VF64 ? 64 : 0;
+      Inst *x = load(c.ty, at), *y = load(c.ty, at + 16), *r;
+      const u8 to = c.to ? c.to : c.ty;
+      Inst* p = f->emitEnd(b, Op::Add, IT_W, L, dst, con(16 * k));
+      const bool scalar = c.op == Op::VMask || c.op == Op::VExtract, pitch = c.op == Op::VLoad || c.op == Op::VStore;
+      const bool shift = c.op == Op::Shl || c.op == Op::ShrL || c.op == Op::ShrA || c.op == Op::RotL || c.op == Op::RotR;
+      if (c.op == Op::VLoad) {
+        r = f->emitEnd(b, c.op, to, L, src, con(24));
+        r->aux = 5;
+      } else if (c.op == Op::VStore) {
+        r = x;
+        p = f->emitEnd(b, Op::Add, IT_W, L, p, con(8));
+      } else if (isVecFloat(c.ty) && (c.op == Op::VPack || c.op == Op::VInsertLane)) {
+        Inst* s[2];
+        for (u32 j = 0; j < 2; j++) {
+          s[j] = f->emitEnd(b, Op::Load, floatTy(8 * laneBytes(c.ty)), L, f->emitEnd(b, Op::Add, IT_W, L, src, con(at + 16 * j)));
+          s[j]->size = (u8)laneBytes(c.ty), s[j]->aux = 1;
+        }
+        r = f->emitEnd(b, c.op, to, L, c.op == Op::VPack ? s[0] : x, s[1]);
+      } else if (c.op == Op::Phi) {  // integers shifted by 0 or others, then used as floats
+        Block *t = f->newBlock(nullptr), *e = f->newBlock(nullptr), *j = f->newBlock(nullptr);
+        Inst* ints[2];
+        for (u32 n = 0; n < 2; n++)
+          ints[n] = f->emitEnd(b, Op::Bitcast, IT_V32, L, n ? y : x);
+        irEmitCondBr(f, b, src, t, e, L);
+        ints[0] = f->emitEnd(t, Op::Shl, IT_V32, L, ints[0], f->emitConstEnd(t, 0, IT_W));
+        irEmitBr(f, t, j, L);
+        irEmitBr(f, e, j, L);
+        b = j;
+        Inst* v = f->emitEnd(b, Op::Phi, IT_V32, L, ints[0], ints[1]);
+        p = f->emitEnd(b, Op::Add, IT_W, L, dst, con(16 * k));
+        r = f->emitEnd(b, Op::Bitcast, to, L, v);
+        r = f->emitEnd(b, Op::FAdd, to, L, r, f->emitEnd(b, Op::Bitcast, to, L, v));
+      } else if (c.op == Op::VSplat || c.op == Op::VInsertLane) {
+        const u8 ty = c.ty == IT_V64 ? I64 : (u8)IT_W;
+        Inst* v = con(ty == IT_W && T.wordBits() == 32 ? 0x55667788 : 0x1122334455667788ll, ty);
+        r = c.op == Op::VSplat ? f->emitEnd(b, c.op, to, L, v) : f->emitEnd(b, c.op, to, L, x, v);
+      } else if (c.op == Op::Select && isVecFloat(c.ty)) {  // minimum, maximum, other operands, the mask of integers
+        const u8 ints = c.ty == IT_VF32 ? IT_V32 : IT_V64;
+        auto asInts = [&](Inst* v) { return f->emitEnd(b, Op::Bitcast, ints, L, v); };
+        Inst *m, *t = c.imm == 1 ? y : x, *e = c.imm == 1 ? x : y;
+        if (c.imm == 3)
+          m = f->emitEnd(b, Op::LtS, ints, L, asInts(x), asInts(y));
+        else
+          m = f->emitEnd(b, c.imm == 2 ? Op::FLe : Op::FLt, c.ty, L, x, y);
+        if (c.imm >= 2)
+          t = f->emitEnd(b, Op::FNeg, c.ty, L, x);
+        if (c.imm == 2)
+          e = f->emitEnd(b, Op::FSub, c.ty, L, x, y);
+        r = f->emitEnd(b, c.op, to, L, m, t);
+        addArg(r, e);
+      } else if (c.op == Op::Select) {
+        r = f->emitEnd(b, c.op, to, L, f->emitEnd(b, Op::LtS, to, L, x, y), x);
+        addArg(r, y);
+      } else if (shift) {
+        r = f->emitEnd(b, c.op, to, L, x, con(c.imm));
+      } else if (c.op == Op::VPerm) {  // the control of 0 to 15, or 0x90 and more
+        auto bytes = [&](Op op, Inst* v, i64 by) { return f->emitEnd(b, op, IT_V8, L, v, op == Op::ShrL ? con(by) : f->emitEnd(b, Op::VSplat, IT_V8, L, con(by))); };
+        y = bytes(Op::And, y, 0x8f);
+        r = f->emitEnd(b, c.op, to, L, x, f->emitEnd(b, Op::Or, IT_V8, L, y, bytes(Op::ShrL, bytes(Op::And, y, 0x80), 3)));
+      } else if (c.op == Op::VZip || isCmp(c.op) || (c.op >= Op::FEq && c.op <= Op::FLe) || isLaneOp(c.op) ||
+                 (c.op >= Op::SMin && c.op <= Op::UMax) || c.op == Op::MulHU || c.op == Op::MulHS || c.op == Op::MulHRS || c.op == Op::UAvg ||
+                 c.op == Op::UAbd || c.op == Op::UAddSat) {
+        r = c.op == Op::FSqrt ? f->emitEnd(b, c.op, to, L, x) : f->emitEnd(b, c.op, to, L, x, y);
+      } else {
+        r = f->emitEnd(b, c.op, scalar ? c.ty == IT_V64 && c.op == Op::VExtract ? I64 : (u8)IT_W : to, L, x);
+      }
+      if (!shift && !pitch && c.op != Op::Select)
+        r->imm = c.imm;
+      if (c.op != Op::VStore)
+        r->size = c.size;
+      r->sign = c.op == Op::IToF || c.op == Op::FToI;
+      Inst* st = f->emitEnd(b, scalar ? Op::Store : Op::VStore, IT_VOID, L, p, r);
+      if (!scalar)
+        addArg(st, con(c.op == Op::VStore ? -8 : 16 / (i64)laneBytes(to)));
+      st->aux = c.op == Op::VStore ? 5 : 0;
+      st->size = scalar ? r->ty == IT_W ? T.wordBits() / 8 : 8 : (u8)laneBytes(to);
+    }
+    f->emitEnd(b, Op::Ret, IT_VOID);
+    if (!jitCompileFunc(M, f, T, o, lvl))
+      return fprintf(stderr, "testVec16(%s, level %d): no code\n", unit, lvl), false;
+    img.load(o, T, false);
+    auto fn = (void (*)(const u8*, u8*))img.lookup(o, "vec16");
+    memset(out.get(), 0, 16 * cases.n);
+    fn(ints, out[0]);
+    for (u32 k = 0; k < cases.n; k++) {
+      const VecCase& c = cases[k];
+      u8 want[16] = {};
+      switch (c.to == IT_VF32 ? (u8)IT_VF32 : c.ty) {
+      case IT_V8: vecModel<i8>(c, ints, ints + 16, want); break;
+      case IT_V16: vecModel<i16>(c, ints, ints + 16, want); break;
+      case IT_V32: vecModel<i32>(c, ints, ints + 16, want); break;
+      case IT_V64: vecModel<i64>(c, ints, ints + 16, want); break;
+      case IT_VF32: floatModel<float, i32>(c, c.op == Op::IToF ? ints : f32s, f32s + 16, want); break;
+      default: floatModel<double, i64>(c, f64s, f64s + 16, want);
+      }
+      if ((c.op == Op::VMask || c.op == Op::VExtract) && T.wordBits() == 32 && (c.ty != IT_V64 || c.op == Op::VMask) && T.bigEndian)
+        memcpy(want, want + 4, 4), memset(want + 4, 0, 4);
+      if (!std::equal(want, want + 16, out[k])) {
+        fprintf(stderr, "testVec16(%s, level %d): '%s' of %u-byte%s lanes, %lld:\n", unit, lvl, opName(c.op), laneBytes(c.ty), isVecFloat(c.ty) ? " float" : "", (long long)c.imm);
+        for (const u8* v : {(const u8*)want, (const u8*)out[k]}) {
+          for (u32 j = 0; j < 16; j++)
+            fprintf(stderr, " %02x", v[j]);
+          fprintf(stderr, "\n");
+        }
+        return false;
+      }
+    }
+  }
+  return true;
+}
+// without vectors, with those of the baseline, and with all that the host has
+static bool testVec16s() {
+  for (const char* unit : {"words", "baseline", "host"}) {
+    std::unique_ptr<Target> T(targetByName(hostTarget()));
+    if (*unit == 'h')
+      enableHostExts(*T, false);
+    if (*unit == 'w')
+      T->features &= ~(u64)FT_VEC;
+    if (!testVec16(*T, unit))
       return false;
-
-    alignas(16) u32 in[4] = {0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u};
-    alignas(16) u32 oShuf[4] = {}, oShl[4] = {}, oShr[4] = {}, oIns32[4] = {};
-    alignas(16) u64 oIns64[2] = {};
-    fn(in, oShuf, oShl, oShr, oIns32, oIns64, 0xDEADBEEFull, 0x0123456789ABCDEFull);
-    if (oShuf[0] != in[3] || oShuf[1] != in[2] || oShuf[2] != in[1] || oShuf[3] != in[0])
-      return fprintf(stderr, "testPhase2Vec128(VShuffle ti=%u) mismatch\n", ti), false;
-    if (oShl[0] != 0 || oShl[1] != in[0] || oShl[2] != in[1] || oShl[3] != in[2])
-      return fprintf(stderr, "testPhase2Vec128(VByteShiftL ti=%u) mismatch\n", ti), false;
-    if (oShr[0] != in[1] || oShr[1] != in[2] || oShr[2] != in[3] || oShr[3] != 0)
-      return fprintf(stderr, "testPhase2Vec128(VByteShiftR ti=%u) mismatch\n", ti), false;
-    if (oIns32[0] != in[0] || oIns32[1] != in[1] || oIns32[2] != 0xDEADBEEFu || oIns32[3] != in[3])
-      return fprintf(stderr, "testPhase2Vec128(VInsertLane32 ti=%u) mismatch\n", ti), false;
-    if (oIns64[0] != (((u64)in[1] << 32) | in[0]) || oIns64[1] != 0x0123456789ABCDEFull)
-      return fprintf(stderr, "testPhase2Vec128(VInsertLane64 ti=%u) mismatch\n", ti), false;
   }
   return true;
 }
@@ -2717,7 +2956,7 @@ int main() {
     return 1;
   if (!testPhase2PatchAndTrap(*T))
     return 1;
-  if (!testPhase2Vec128(*T))
+  if (!testVec16s())
     return 1;
 #ifndef _WIN32
   if (!testPhase2ParallelCompile())

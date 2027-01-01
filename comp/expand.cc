@@ -2103,6 +2103,899 @@ struct WordLanes : Expander {
   }
 };
 
+// 16-byte vectors for any target, as JIT compilers build them: what the unit
+// does not select becomes byte permutes where it has them, else words; without
+// such a unit every vector is its words in memory order
+struct Vec16 : WordLanes {
+  struct Words {
+    Inst* w[4] = {};
+    Block* in = nullptr;  // of a unit's vector: only in this block
+    u8 fl = 0;            // w are the float lanes of this many bytes instead
+  };
+  // the values that phis, selects, copies and permutes of whole lanes join
+  struct Webs {
+    Vec<u32> up;  // by id, union-find
+    Vec<u8> is;   // by web
+    u32 find(u32 v) {
+      while (up[v] != v)
+        v = up[v] = up[up[v]];
+      return v;
+    }
+    void join(u32 a, u32 b) {
+      a = find(a), b = find(b);
+      is[a] |= is[b];
+      up[b] = a;
+    }
+  };
+  static constexpr u8 NONE = 0xff;  // a zero byte of a permute
+  const u32 B, N;                   // the bytes of a word, the words of a vector
+  const bool unit;
+  Vec<Words> words, ints;  // by id; the words of one held as floats, in one block
+  // where a value is: what loads, stores, phis and logic join (they work on both) is
+  // in words if an operation in words takes or makes it, but none of the unit
+  enum : u8 { IN_UNIT = 1,
+              IN_WORDS = 2 };
+  Webs at16;
+  // one in words is held as float lanes where a float operation takes or makes it
+  enum : u8 { F32S = 4,
+              F64S = 8 };
+  Webs floats;
+
+  Vec16(IRModule& m, IRFunc* fn) : WordLanes(m, fn), B(m.wordBits / 8), N(16 / (m.wordBits / 8)), unit(has(FT_VEC) && !m.vec.words && m.vec.bytes >= 16) {}
+
+  static Inst* vecOf(const Inst* i) {
+    for (Inst* a : i->args)
+      if (isVecTy(a->ty))
+        return a;
+    return nullptr;
+  }
+  static bool onVectors(const Inst* i) { return isVecTy(i->ty) || (i->op != Op::DbgValue && vecOf(i)); }
+
+  u32 caps(u8 ty) const {
+    const u32 c = M.vec.caps[ty - IT_V8];
+    if (isVecFloat(ty) && M.vec.flushes)
+      return c & VC_LOGIC;
+    return isVecFloat(ty) && M.vec.own16 & O16_FLOAT ? c | VC_CMP | VC_LT | VC_FMIN : c;
+  }
+  bool inWords(const Inst* v) { return !unit || (v->id < at16.up.n && at16.is[at16.find(v->id)] == IN_WORDS); }
+  u8 floatsOf(const Inst* v) {
+    const u8 is = inWords(v) && v->id < floats.up.n ? floats.is[floats.find(v->id)] : (u8)0;
+    return is == F32S || is == F64S ? is : (u8)0;
+  }
+  bool native(const Inst* i) { return unit && selects(i) && !(places(i) == (IN_UNIT | IN_WORDS) && inWords(i->op == Op::VStore ? i->args[1] : i)); }
+  u8 places(const Inst* i) const {
+    const bool sel = selects(i);
+    switch (i->op) {
+    case Op::VLoad:
+    case Op::VStore:
+      if (i->aux == 5)
+        return sel ? IN_UNIT : IN_WORDS;
+      if (i->size != laneBytes(i->op == Op::VLoad ? i->ty : i->args[1]->ty) || (i->aux && i->aux != 2))
+        return IN_UNIT;
+      return sel ? IN_UNIT | IN_WORDS : IN_WORDS;
+    case Op::Select:
+    case Op::Phi:
+    case Op::And:
+    case Op::Or:
+    case Op::Xor:
+    case Op::Not:
+    case Op::Bitcast: return IN_UNIT | IN_WORDS;
+    case Op::VSplat: return sel ? IN_UNIT | IN_WORDS : IN_WORDS;
+    case Op::Ne:
+    case Op::FNe: return sel || caps(i->args[0]->ty) & VC_CMP ? IN_UNIT : IN_WORDS;
+    case Op::VInsertLane: return sel || M.vec.own16 & O16_LANES ? IN_UNIT : IN_WORDS;
+    case Op::VZip:
+    case Op::VReverse:
+    case Op::VShuffle:
+    case Op::VSwap:
+    case Op::Bswap:
+      if (!sel && M.vec.perm < 16)
+        return IN_WORDS;
+      return i->op == Op::VShuffle || i->op == Op::VSwap || i->op == Op::Bswap || laneBytes(i->ty) >= 4 ? IN_UNIT | IN_WORDS : IN_UNIT;
+    case Op::VByteShiftL:
+    case Op::VByteShiftR: return sel || M.vec.perm >= 16 ? IN_UNIT : IN_WORDS;
+    case Op::Shl:
+    case Op::ShrL:
+    case Op::ShrA: return sel || isZeroShift(i) ? IN_UNIT : IN_WORDS;
+    default: return sel ? IN_UNIT : IN_WORDS;
+    }
+  }
+  bool isZeroShift(const Inst* i) const {
+    return i->op >= Op::Shl && i->op <= Op::ShrA && i->args[1]->op == Op::Const && !(i->args[1]->imm & (8 * laneBytes(i->ty) - 1));
+  }
+  void findWebs() {
+    for (Webs* x : {&at16, &floats})
+      for (u32 v = 0; v < f->nextId; v++)
+        x->up.push(v), x->is.push(0);
+    // x87 and 68881 registers change signaling NaNs
+    const bool keeps = has(FT_FMOVE) || (M.longDouble != RF_X87 && M.longDouble != RF_M68K);
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op == Op::DbgValue || !onVectors(i))
+          continue;
+        const u8 p = unit ? places(i) : (u8)IN_WORDS;
+        auto mark = [&](const Inst* v) {
+          if (p != (IN_UNIT | IN_WORDS))
+            at16.is[at16.find(v->id)] |= p;
+          else
+            at16.join(i->op == Op::VStore ? v->id : i->id, v->id);
+        };
+        if (isVecTy(i->ty))
+          mark(i);
+        for (Inst* a : i->args)
+          if (isVecTy(a->ty))
+            mark(a);
+        if (!keeps || p == IN_UNIT)
+          continue;
+        switch (i->op) {
+        case Op::VReverse:
+        case Op::VZip:
+          if (laneBytes(i->ty) < 4)
+            break;
+          [[fallthrough]];
+        case Op::Phi:
+        case Op::Bitcast:
+        case Op::Select:
+        case Op::VShuffle:
+        case Op::VSwap:
+        case Op::VByteShiftL:
+        case Op::VByteShiftR:
+        case Op::VInsertLane:
+          for (u32 j = i->op == Op::Select; j < i->args.n; j++)
+            if (isVecTy(i->args[j]->ty) && i->args[j]->id != i->id)
+              floats.join(i->id, i->args[j]->id);
+          break;
+        case Op::VLoad:
+        case Op::VStore:
+        case Op::VAll:
+        case Op::VMask:
+        case Op::VSplat:
+        case Op::VPack:
+        case Op::VExtract:
+        case Op::VPerm:
+        case Op::Bswap:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Not: break;
+        default:
+          if (isVecFloat(i->ty))
+            floats.is[floats.find(i->id)] |= laneBytes(i->ty) == 4 ? F32S : F64S;
+          for (Inst* a : i->args)
+            if (isVecFloat(a->ty))
+              floats.is[floats.find(a->id)] |= laneBytes(a->ty) == 4 ? F32S : F64S;
+        }
+      }
+  }
+  // the unit's instruction selection has it
+  bool selects(const Inst* i) const {
+    const VecUnit& U = M.vec;
+    const Inst* v = vecOf(i);
+    const u8 ty = v && i->op != Op::IToF ? v->ty : i->ty;
+    const u32 lb = laneBytes(ty), c = caps(ty);
+    // (a shift by 0 has no form on some: lower())
+    auto byVector = [&](bool left) { return !isVecTy(i->args[1]->ty) ? i->args[1]->op == Op::Const && i->args[1]->imm & (8 * lb - 1) : (U.shiftVar[!left] & lb) != 0; };
+    switch (i->op) {
+    case Op::VLoad:
+    case Op::VStore:
+      if (i->aux == 5)
+        return U.own16 & O16_PITCH;
+      return !U.align || U.alignOpt || i->aux >= 2;
+    case Op::VSplat: return c && !isWideTy(i->args[0]->ty);
+    case Op::VPack: return U.slp && !isWideTy(i->args[0]->ty) && !(W == 32 && isFloatTy(i->args[0]->ty));
+    case Op::VSwap: return U.slp || U.own16 & O16_SHUFFLE;
+    case Op::VReverse: return U.reverse;
+    case Op::VPerm: return U.perm >= 16 || U.own16 & O16_PERM;
+    case Op::VZip: return U.zip[i->imm >> 1] & lb || U.own16 & O16_ZIP;
+    case Op::VShuffle: return U.own16 & O16_SHUFFLE;
+    case Op::VByteShiftL:
+    case Op::VByteShiftR: return U.own16 & O16_SHIFT;
+    case Op::VMask: return U.own16 & O16_MASK && lb != 2 && !i->imm;
+    case Op::Select: return U.own16 & O16_SELECT;
+    case Op::VInsertLane: return U.own16 & O16_LANES && !isWideTy(i->args[1]->ty) && (i->size ? i->size : lb) != 1 && !(W == 32 && isFloatTy(i->args[1]->ty));
+    case Op::VExtract:
+      if (isWideTy(i->ty))
+        return false;
+      if (U.own16 & O16_LANES && i->size != 1 && !isFloatTy(i->ty))
+        return true;
+      return isFloatTy(i->ty) || i->size == 4 ? U.lanes >= 16 : U.caps[__builtin_ctz(i->size)] & VC_EXTRACT;
+    case Op::Bswap: return U.bswap;
+    case Op::Ne:
+    case Op::FNe: return c & VC_CMP && U.own16 & O16_SELECT;
+    case Op::VAll:
+    case Op::Eq:
+    case Op::FEq: return c & VC_CMP;
+    case Op::LtS:
+    case Op::FLt:
+    case Op::FLe: return c & VC_LT;
+    case Op::LtU: return c & VC_LTU;
+    case Op::Add:
+    case Op::Sub:
+    case Op::Neg: return c & VC_ADD;
+    case Op::Mul: return c & VC_MUL;
+    case Op::Shl: return c & VC_SHL && byVector(true);
+    case Op::ShrL: return c & VC_SHRL && byVector(true);
+    case Op::ShrA: return c & VC_SHRA && byVector(false);
+    case Op::FAdd:
+    case Op::FSub:
+    case Op::FNeg: return c & VC_FADD;
+    case Op::FMul: return c & VC_FMUL;
+    case Op::FDiv: return c & VC_FDIV;
+    case Op::FSqrt: return c & VC_FSQRT;
+    case Op::FMin:
+    case Op::FMax: return c & VC_FMIN;
+    case Op::FMA: return c & VC_FMA;
+    case Op::IToF: return c & VC_CVT && i->sign;
+    case Op::FToI: return c & VC_FTOI && i->sign;
+    case Op::UAddSat: return c & VC_USAT;
+    case Op::Abs:
+    case Op::SMin:
+    case Op::SMax:
+    case Op::UMin:
+    case Op::UMax: return vecOp(M, i->op, ty);
+    case Op::RotL:
+    case Op::RotR: return vecOp(M, i->op, ty) && !isVecTy(i->args[1]->ty) && byVector(true);
+    case Op::MulHU: return U.mulhi & lb;
+    case Op::MulHS: return U.mulhs & lb;
+    case Op::MulHRS: return U.mulhrs != VecUnit::NO_ROUND && lb == 2;
+    case Op::UAvg: return U.avg && lb <= 2;
+    case Op::UAbd: return U.abd & lb;
+    case Op::FRound: return U.fround[lb == 8] >> i->imm & 1;
+    default: return true;
+    }
+  }
+
+  Inst* mem(Op op, Inst* addr, u32 size, Inst* v = nullptr) {
+    Inst* m = mk(op, v ? (u8)IT_VOID : (u8)IT_W, addr, v);
+    m->size = (u8)size;
+    return m;
+  }
+  Inst* vec(Op op, u8 ty, Inst* addr, Inst* v = nullptr) {
+    Inst* lanesOf = k(16 / laneBytes(ty));
+    Inst* m = mk(op, v ? (u8)IT_VOID : ty, addr, v ? v : lanesOf);
+    if (v)
+      addArg(m, lanesOf);
+    m->size = (u8)laneBytes(ty);
+    m->aux = 2;
+    return m;
+  }
+  Inst* slot() {
+    Inst* s = mk(Op::Slot, IT_W);
+    s->imm = f->slots.n;
+    f->slots.push(Slot{16, 16});
+    return s;
+  }
+  Words as(const Words& x, u8 fl) {
+    if (x.fl == fl)
+      return x;
+    Words r;
+    r.fl = fl;
+    for (u32 l = 0; l < 16u / (fl ? fl : x.fl); l++)
+      if (fl)
+        r.w[l] = lane(x.fl ? as(x, 0) : x, fl == 4 ? IT_VF32 : IT_VF64, l, Op::ZExt);
+      else
+        put(r, l, x.fl, x.w[l]);
+    return r;
+  }
+  const Words& of(Inst* v) {
+    const Words& x = held(v);
+    if (!x.fl)
+      return x;
+    Words& r = ints[v->id];
+    if (r.in != cur) {
+      r = as(x, 0);
+      r.in = cur;
+    }
+    return r;
+  }
+  Inst* laneOf(Inst* v, u8 ty, u32 l, Op op) {
+    const Words& x = held(v);
+    return x.fl && isVecFloat(ty) && x.fl == laneBytes(ty) ? x.w[l] : lane(of(v), ty, l, op);
+  }
+  // a vector's words or floats, those of a unit's through memory
+  const Words& held(Inst* v) {
+    Words& r = words[v->id];
+    if (!inWords(v) && r.in != cur) {
+      Inst* s = slot();
+      vec(Op::VStore, v->ty, s, v);
+      for (u32 j = 0; j < N; j++)
+        r.w[j] = mem(Op::Load, at(s, j * B), B);
+      r.in = cur;
+    }
+    return r;
+  }
+  Inst* joined(const Words& r, u8 ty) {
+    Inst* s = slot();
+    for (u32 j = 0; j < N; j++)
+      mem(Op::Store, at(s, j * B), B, r.w[j]);
+    return vec(Op::VLoad, ty, s);
+  }
+
+  // where lb bytes at byte o of memory are in their word
+  u32 bitAt(u32 o, u32 lb) const { return 8 * (M.bigEndian ? B - lb - o % B : o % B); }
+  // the word or wide integer with the low bits v of a float or an integer, zero above
+  Inst* bitsOf(Inst* v, u32 lb) {
+    if (isFloatTy(v->ty))
+      return mk(Op::Bitcast, lb > B ? (u8)IT_I64 : (u8)IT_W, v);
+    return lb < B ? zext(v, lb) : v;
+  }
+  Inst* zext(Inst* v, u32 lb) { return lb < 4 ? w(Op::And, v, k((i64)lowMask(8 * lb))) : ext(Op::ZExt, v, lb); }
+  Inst* ext(Op op, Inst* v, u32 lb) {
+    Inst* e = raw(op, v, nullptr);
+    e->imm = 8 * lb;
+    return e;
+  }
+  Inst* half(Inst* v, bool high) { return mk(Op::Trunc64, IT_W, high ? mk(Op::ShrL, IT_I64, v, konst(IT_I64, 32)) : v); }
+  // lane l of x as a scalar of ty's lanes, an integer extended by op
+  Inst* lane(const Words& x, u8 ty, u32 l, Op op) {
+    const u32 lb = laneBytes(ty), o = l * lb;
+    Inst* v = x.w[o / B];
+    if (lb > B) {
+      Inst *hi = mk(Op::Ext64, IT_I64, x.w[o / B + !M.bigEndian]), *lo = mk(Op::Ext64, IT_I64, x.w[o / B + M.bigEndian]);
+      hi = mk(Op::Shl, IT_I64, hi, konst(IT_I64, 32));
+      v = mk(Op::Or, IT_I64, hi, lo);
+    } else if (lb < B) {
+      const u32 sh = bitAt(o, lb);
+      v = sh ? w(Op::ShrL, v, k(sh)) : v;
+      if (!isVecFloat(ty) && (op == Op::SExt || sh + 8 * lb < W))
+        v = op == Op::SExt ? ext(op, v, lb) : zext(v, lb);
+    }
+    return isVecFloat(ty) ? mk(Op::Bitcast, laneTy(ty), v) : v;
+  }
+  // or'ed into r: the scalar v of lb bytes as lane l
+  void put(Words& r, u32 l, u32 lb, Inst* v) {
+    const u32 o = l * lb;
+    v = bitsOf(v, lb);
+    for (u32 j = 0; j < (lb > B ? 2u : 1u); j++) {
+      Inst* x = lb > B ? half(v, !j == M.bigEndian) : v;
+      const u32 sh = lb < B ? bitAt(o, lb) : 0;
+      x = sh ? w(Op::Shl, x, k(sh)) : x;
+      Inst*& d = r.w[o / B + j];
+      d = d ? w(Op::Or, d, x) : x;
+    }
+  }
+
+  // word j of the vector whose byte k is byte map[k] of the 32 bytes of src: for each source word and distance its bytes together
+  Inst* gathered(Inst* const* src, const u8* map, u32 j) {
+    struct Part {
+      u32 word;
+      i32 up;
+      u64 mask;
+    } parts[8];
+    u32 n = 0, reversed = 0;
+    for (u32 o = j * B; o < (j + 1) * B; o++) {
+      if (map[o] == NONE)
+        continue;
+      const u32 to = bitAt(o, 1), word = map[o] / B;
+      const i32 up = (i32)to - (i32)bitAt(map[o], 1);
+      u32 p = 0;
+      while (p < n && (parts[p].word != word || parts[p].up != up))
+        p++;
+      if (p == n)
+        parts[n++] = Part{word, up, 0};
+      parts[p].mask |= 0xffull << to;
+      reversed += word == parts[0].word && up == 2 * (i32)to - (i32)(W - 8);
+    }
+    if (reversed == B) {
+      Inst* r = raw(Op::Bswap, src[parts[0].word], nullptr);
+      r->imm = W;
+      return r;
+    }
+    Inst* r = nullptr;
+    for (u32 p = 0; p < n; p++) {
+      const i32 up = parts[p].up;
+      Inst* x = src[parts[p].word];
+      if (up)
+        x = w(up > 0 ? Op::Shl : Op::ShrL, x, k(up > 0 ? up : -up));
+      if (parts[p].mask != (up > 0 ? lowMask(W) << up & lowMask(W) : lowMask(W) >> -up))
+        x = w(Op::And, x, k((i64)parts[p].mask));
+      r = r ? w(Op::Or, r, x) : x;
+    }
+    return r ? r : k(0);
+  }
+  // the bytes map[k] of a (0 to 15) and b (16 to 31) in memory order
+  Inst* permuted(Inst* i, const u8* map, Words& r) {
+    Inst *v = nullptr, *src[8];
+    const u32 fl = floatsOf(i);
+    bool whole = fl;
+    for (u32 o = 0; o < 16 && whole; o++)
+      whole = map[o - o % fl] == NONE ? map[o] == NONE : map[o] == map[o - o % fl] + o % fl && map[o - o % fl] % fl == 0;
+    if (whole) {
+      for (u32 l = 0; l < 16 / fl; l++) {
+        const u8 m = map[l * fl];
+        r.w[l] = m == NONE ? konst(fl == 4 ? IT_F32 : IT_F64, 0) : laneOf(i->args[m / 16], fl == 4 ? IT_VF32 : IT_VF64, m % 16 / fl, Op::ZExt);
+      }
+      r.fl = (u8)fl;
+      return nullptr;
+    }
+    for (u32 s = 0; s < i->args.n && s < 2; s++) {
+      Vec<u8> ctl;
+      for (u32 j = 0; j < 16; j++)
+        ctl.push(map[j] / 16 == s ? map[j] & 15 : 0x90);
+      if (!inWords(i) && M.vec.perm >= 16) {
+        Inst* g = mk(Op::Global, IT_W);
+        g->imm = rodataGlobal(M, std::move(ctl), 16, ".Lvperm");
+        Inst* c = vec(Op::VLoad, IT_V8, g);
+        c->tc = TC_RO;
+        Inst* p = mk(Op::VPerm, i->ty, i->args[s], c);
+        if (v)
+          addArg(p, v);
+        v = p;
+      } else {
+        const Words& x = of(i->args[s]);
+        for (u32 j = 0; j < N; j++)
+          src[s * N + j] = x.w[j];
+      }
+    }
+    for (u32 j = 0; j < N && !v; j++)
+      r.w[j] = gathered(src, map, j);
+    return v;
+  }
+
+  // lane arithmetic in a word (Hacker's Delight, 2nd ed., 2-18)
+  Inst* subLanes(Inst* a, Inst* b, u32 lb) {
+    if (lb == B)
+      return w(Op::Sub, a, b);
+    Inst *t = top(8 * lb), *l = w(Op::Not, t), *d = w(Op::Or, a, t);
+    d = w(Op::Sub, d, w(Op::And, b, l));
+    return w(Op::Xor, d, w(Op::And, w(Op::Xor, a, w(Op::Not, b)), t));
+  }
+  Inst* addLanes(Inst* a, Inst* b, u32 lb) {
+    if (lb == B)
+      return w(Op::Add, a, b);
+    Inst *t = top(8 * lb), *l = w(Op::Not, t), *s = w(Op::And, a, l);
+    s = w(Op::Add, s, w(Op::And, b, l));
+    return w(Op::Xor, s, w(Op::And, w(Op::Xor, a, b), t));
+  }
+  // masks: all ones in the lanes whose top bit m has
+  Inst* wide(Inst* m, u32 lb) { return w(Op::Or, w(Op::Sub, m, w(Op::ShrL, m, k(8 * lb - 1))), m); }
+  Inst* equal(Inst* a, Inst* b, u32 lb) {
+    if (lb == B)
+      return w(Op::Neg, w(Op::Eq, a, b));
+    Inst* d = nonzero(w(Op::Xor, a, b), 8 * lb);
+    return wide(w(Op::Xor, d, top(8 * lb)), lb);
+  }
+  Inst* less(Inst* a, Inst* b, u32 lb, bool sign) {
+    if (lb == B)
+      return w(Op::Neg, w(sign ? Op::LtS : Op::LtU, a, b));
+    Inst* t = top(8 * lb);
+    if (sign)
+      a = w(Op::Xor, a, t), b = w(Op::Xor, b, t);
+    Inst* d = w(Op::Or, a, t);
+    d = w(Op::Not, w(Op::Sub, d, w(Op::And, b, w(Op::Not, t))));
+    d = w(Op::And, d, w(Op::Not, w(Op::Xor, a, b)));
+    d = w(Op::Or, d, w(Op::And, w(Op::Not, a), b));
+    return wide(w(Op::And, d, t), lb);
+  }
+  // m ? a : b, m a mask
+  Inst* chosen(Inst* m, Inst* a, Inst* b) { return w(Op::Xor, b, w(Op::And, w(Op::Xor, a, b), m)); }
+
+  // word j of lanes of at most a word, nullptr: lane by lane
+  Inst* inWord(Inst* i, u32 j) {
+    const Op op = i->op;
+    Inst *x = of(i->args[0]).w[j], *c = i->args.n > 1 ? i->args[1] : nullptr;
+    Inst* y = c && isVecTy(c->ty) ? of(c).w[j] : nullptr;
+    switch (op) {
+    case Op::Not: return w(op, x);
+    case Op::And:
+    case Op::Or:
+    case Op::Xor: return w(op, x, y);
+    case Op::Select: return chosen(x, y, of(i->args[2]).w[j]);
+    default: break;
+    }
+    const u32 lb = laneBytes(vecOf(i)->ty), bits = 8 * lb;
+    if (lb > B)
+      return nullptr;
+    switch (op) {
+    case Op::Add: return addLanes(x, y, lb);
+    case Op::Sub: return subLanes(x, y, lb);
+    case Op::Neg: return subLanes(k(0), x, lb);
+    case Op::Eq: return equal(x, y, lb);
+    case Op::Ne: return w(Op::Not, equal(x, y, lb));
+    case Op::LtS:
+    case Op::LtU: return less(x, y, lb, op == Op::LtS);
+    case Op::SMin:
+    case Op::UMin: return chosen(less(x, y, lb, op == Op::SMin), x, y);
+    case Op::SMax:
+    case Op::UMax: return chosen(less(x, y, lb, op == Op::SMax), y, x);
+    case Op::Shl:
+    case Op::ShrL:
+    case Op::ShrA: {
+      if (c->op != Op::Const || y)
+        return nullptr;
+      const u32 n = (u32)c->imm & (bits - 1);
+      if (n != (u64)c->imm)
+        c = konst(c->ty, n);
+      if (lb == B)
+        return w(op, x, c);
+      Inst* r = w(Op::And, w(op == Op::Shl ? op : Op::ShrL, x, c), lanes(bits, op == Op::Shl ? lowMask(bits) << n : lowMask(bits) >> n));
+      if (op != Op::ShrA || !n)
+        return r;
+      Inst* m = lanes(bits, 1ull << (bits - 1 - n));
+      return subLanes(w(Op::Xor, r, m), m, lb);
+    }
+    default: return nullptr;
+    }
+  }
+  // a lane of ops that words have not in every width: of t, a word or wide, from
+  // operands of lb bytes extended as laneByLane does; nullptr: the scalar operation
+  Inst* laneOp(const Inst* i, Inst* x, Inst* y, u8 t, u32 lb) {
+    const u32 bits = 8 * lb;
+    auto op = [&](Op o, Inst* a, Inst* b) { return mk(o, t, a, b); };
+    auto c = [&](i64 v) { return konst(t, v); };
+    auto negIf = [&](Inst* v, Inst* m) { return op(Op::Sub, op(Op::Xor, v, m), m); };
+    switch (i->op) {
+    case Op::Abs: return lb > B ? negIf(x, op(Op::ShrA, x, c(bits - 1))) : nullptr;
+    case Op::MulHU:
+    case Op::MulHS: {
+      const bool sign = i->op == Op::MulHS;
+      if (2 * lb <= B)
+        return op(sign ? Op::ShrA : Op::ShrL, op(Op::Mul, x, y), c(bits));
+      Inst* h = op(Op::MulHU, x, y);
+      if (sign) {
+        h = op(Op::Sub, h, op(Op::And, op(Op::ShrA, x, c(bits - 1)), y));
+        h = op(Op::Sub, h, op(Op::And, op(Op::ShrA, y, c(bits - 1)), x));
+      }
+      return h;
+    }
+    case Op::MulHRS: return op(Op::ShrA, op(Op::Add, op(Op::Mul, x, y), c(1ll << (bits - 2))), c(bits - 1));
+    case Op::UAvg: return op(Op::Sub, op(Op::Or, x, y), op(Op::ShrL, op(Op::Xor, x, y), c(1)));
+    case Op::UAbd:
+    case Op::UAddSat: {
+      const bool sat = i->op == Op::UAddSat;
+      Inst* s = op(sat ? Op::Add : Op::Sub, x, y);
+      Inst* m = w(Op::Neg, mk(Op::LtU, IT_W, sat && lb >= B ? s : sat ? c((i64)lowMask(bits)) : x, sat && lb >= B ? x : sat ? s : y));
+      if (lb > B)
+        m = op(Op::Or, mk(Op::Shl, t, mk(Op::Ext64, t, m), konst(t, 32)), mk(Op::Ext64, t, m));
+      return sat ? op(Op::Or, s, m) : negIf(s, m);
+    }
+    case Op::RotL:
+    case Op::RotR: {
+      if (isWideTy(t) && !isWideTy(y->ty))
+        y = mk(Op::Ext64, t, y);
+      Inst* n = op(Op::And, y, c(bits - 1));
+      Inst* rest = op(Op::And, op(Op::Sub, c(0), y), c(bits - 1));
+      const bool left = i->op == Op::RotL;
+      return op(Op::Or, op(Op::Shl, x, left ? n : rest), op(Op::ShrL, x, left ? rest : n));
+    }
+    default: return nullptr;
+    }
+  }
+  void laneByLane(Inst* i, Words& r) {
+    const u8 from = vecOf(i)->ty;
+    const u32 lb = laneBytes(from);
+    const bool mask = isCmp(i->op) || (i->op >= Op::FEq && i->op <= Op::FLe);
+    const Op e = i->op == Op::LtS || i->op == Op::SMin || i->op == Op::SMax || i->op == Op::ShrA || i->op == Op::Abs || i->op == Op::MulHS || i->op == Op::MulHRS || (i->op == Op::IToF && i->sign) ? Op::SExt : Op::ZExt;
+    for (u32 l = 0; l < 16 / lb; l++) {
+      Inst *v[3] = {}, *s;
+      for (u32 k = 0; k < i->args.n; k++)
+        v[k] = isVecTy(i->args[k]->ty) ? laneOf(i->args[k], i->args[k]->ty, l, e) : i->args[k];
+      if (lb > B && i->op >= Op::SMin && i->op <= Op::UMax) {
+        const bool max = i->op == Op::SMax || i->op == Op::UMax;
+        s = mk(Op::Select, IT_I64, mk(e == Op::SExt ? Op::LtS : Op::LtU, IT_W, v[max], v[!max]), v[0]);
+        addArg(s, v[1]);
+      } else {
+        const u8 to = lb > B && !isVecFloat(i->ty) ? (u8)IT_I64 : laneTy(i->ty);
+        if (!(s = laneOp(i, v[0], v[1], to, lb))) {
+          // (a scalar count of wide lanes)
+          if (isWideTy(to) && v[1] && !isWideTy(v[1]->ty) && !isFloatTy(v[1]->ty))
+            v[1] = mk(Op::Ext64, IT_I64, v[1]);
+          s = mk(i->op, mask ? (u8)IT_W : to, v[0], v[1]);
+          if (v[2])
+            addArg(s, v[2]);
+          s->imm = i->imm, s->sign = i->sign, s->size = i->size, s->aux = i->aux;
+        }
+      }
+      if (!mask) {
+        if (isFloatTy(s->ty) && floatsOf(i) == lb)
+          r.w[l] = s, r.fl = (u8)lb;
+        else
+          put(r, l, lb, s);
+        continue;
+      }
+      s = w(Op::Neg, s);
+      for (u32 j = 0; j < (lb > B ? 2u : 1u); j++)
+        put(r, lb > B ? 2 * l + j : l, lb > B ? B : lb, s);
+    }
+  }
+  // the lanes' top bits, the first lane's the lowest (imm 1: the last one's); of bytes by
+  // a product that brings them next to each other, no two of its terms at the same place
+  Inst* topBits(Inst* i) {
+    const Words& x = of(i->args[0]);
+    const u32 lb = laneBytes(i->args[0]->ty);
+    Inst* r = nullptr;
+    for (u32 j = 0; j < N && lb == 1; j++) {
+      u64 m = 0;
+      for (u32 b = 0; b < B; b++)
+        m |= 1ull << (M.bigEndian != (i->imm != 0) ? W - 1 - 9 * b : W - B - 7 * b);
+      Inst* t = w(Op::And, w(Op::ShrL, x.w[j], k(7)), lanes(8, 1));
+      t = w(Op::ShrL, raw(Op::Mul, t, k((i64)m)), k(W - B));
+      const u32 up = B * (i->imm ? N - 1 - j : j);
+      t = up ? w(Op::Shl, t, k(up)) : t;
+      r = r ? w(Op::Or, r, t) : t;
+    }
+    for (u32 l = 0; l < 16 / lb && lb > 1; l++) {
+      const u32 o = l * lb + (M.bigEndian ? 0 : lb - 1);
+      Inst* t = w(Op::And, w(Op::ShrL, x.w[o / B], k(bitAt(o, 1) + 7)), k(1));
+      t = w(Op::Shl, t, k(i->imm ? 16 / lb - 1 - l : l));
+      r = r ? w(Op::Or, r, t) : t;
+    }
+    return r;
+  }
+
+  // a scalar result or a unit's vector, else r the words of the result
+  Inst* lower(Inst* i, Words& r) {
+    Inst *a = i->args.n ? i->args[0] : nullptr, *b = i->args.n > 1 ? i->args[1] : nullptr;
+    const u32 lb = laneBytes(isVecTy(i->ty) || !vecOf(i) ? i->ty : vecOf(i)->ty), n = 16 / lb;
+    u8 map[16];
+    const u32 fl = floatsOf(i), lanesF = fl ? 16 / fl : 0;
+    const u8 flTy = fl == 4 ? IT_F32 : IT_F64;
+    if (i->op == Op::Select && !inWords(i)) {  // the form that units without one select (BitMux)
+      Inst* e = i->args[2];
+      return mk(Op::Xor, i->ty, e, mk(Op::And, i->ty, mk(Op::Xor, i->ty, b, e), a));
+    }
+    if (i->op == Op::Select && fl) {
+      // a compare lane by lane chooses itself, without its mask; of its own operands a minimum or maximum
+      const u8 flV = fl == 4 ? IT_VF32 : IT_VF64;
+      const bool cmp = a->op >= Op::FEq && a->op <= Op::FLe && inWords(a) && laneBytes(a->ty) == fl;
+      const Inst *x = cmp && a->op == Op::FLt ? a->args[0] : nullptr, *y = x ? a->args[1] : nullptr;
+      const bool min = x && x == b && y == i->args[2], max = x && y == b && x == i->args[2];
+      for (u32 l = 0; l < lanesF && (min || max || (has(FT_FSELECT) && laneBytes(a->ty) >= fl)); l++) {
+        Inst *t = laneOf(b, flV, l, Op::ZExt), *e = laneOf(i->args[2], flV, l, Op::ZExt), *c;
+        r.fl = (u8)fl;
+        if (min || max) {
+          r.w[l] = mk(min ? Op::FMin : Op::FMax, flTy, t, e);
+          r.w[l]->imm = FMM_ORD;
+          continue;
+        }
+        if (cmp)
+          c = mk(a->op, IT_W, laneOf(a->args[0], flV, l, Op::ZExt), laneOf(a->args[1], flV, l, Op::ZExt));
+        else
+          c = mk(Op::LtS, IT_W, lane(of(a), fl == 4 ? IT_V32 : IT_V64, l, Op::SExt), konst(fl > B ? IT_I64 : IT_W, 0));
+        r.w[l] = mk(Op::Select, flTy, c, t);
+        addArg(r.w[l], e);
+      }
+      if (r.fl)
+        return nullptr;
+    }
+    if ((i->op == Op::Ne || i->op == Op::FNe) && unit && caps(a->ty) & VC_CMP)
+      return mk(Op::Not, i->ty, mk(i->op == Op::Ne ? Op::Eq : Op::FEq, i->ty, a, b));
+    if (isZeroShift(i)) {
+      if (!inWords(i))
+        return a;
+      r = held(a);
+      r.in = nullptr;
+      return nullptr;
+    }
+    switch (i->op) {
+    case Op::VLoad:
+    case Op::VStore: {
+      if (i->aux != 5 && (i->size != lb || (i->aux && i->aux != 2)))
+        break;
+      const u32 lf = i->op == Op::VLoad ? fl : held(b).fl, sz = lf ? lf : B;
+      // aux 5: the second 8 bytes a pitch away
+      Inst* far = i->aux == 5 ? w(Op::Add, a, i->args.back()) : nullptr;
+      for (u32 j = 0; j < 16 / sz; j++) {
+        const u32 o = j * sz;
+        Inst* m = mem(i->op == Op::VLoad ? Op::Load : Op::Store, far && o >= 8 ? at(far, o - 8) : at(a, o), sz, i->op == Op::VLoad ? nullptr : held(b).w[j]);
+        if (i->op == Op::VLoad && lf)
+          m->ty = flTy;
+        m->vol = i->vol, m->tc = i->tc, m->aux = i->aux != 2;
+        r.w[j] = m;
+      }
+      r.fl = i->op == Op::VLoad ? (u8)fl : 0;
+      return nullptr;
+    }
+    case Op::Bitcast:
+      r = held(a);
+      r.in = nullptr;
+      return nullptr;
+    case Op::VSplat:
+      if (fl == lb && isFloatTy(a->ty)) {
+        for (u32 l = 0; l < lanesF; l++)
+          r.w[l] = a;
+        r.fl = (u8)fl;
+        return nullptr;
+      }
+      if (lb >= B)
+        put(r, 0, lb, a);
+      else
+        r.w[0] = bitsOf(a, lb);
+      for (u32 s = 8 * lb; s < W; s *= 2)
+        r.w[0] = w(Op::Or, r.w[0], w(Op::Shl, r.w[0], k(s)));
+      for (u32 j = lb > B ? 2 : 1; j < N; j++)
+        r.w[j] = r.w[lb > B ? j & 1 : 0];
+      return nullptr;
+    case Op::VPack:
+      if (fl && isFloatTy(a->ty) && i->args.n == lanesF) {
+        for (u32 l = 0; l < lanesF; l++)
+          r.w[l] = i->args[l];
+        r.fl = (u8)fl;
+        return nullptr;
+      }
+      for (u32 l = 0; l < i->args.n; l++)
+        put(r, l, 16 / i->args.n, i->args[l]);
+      return nullptr;
+    case Op::VExtract: {
+      const u32 sz = i->size;
+      u8 from = sz == 8 ? IT_V64 : sz == 4 ? IT_V32 : sz == 2 ? IT_V16 : IT_V8;
+      if (isFloatTy(i->ty))
+        from = sz == 8 ? IT_VF64 : IT_VF32;
+      return laneOf(a, from, (u32)i->imm, Op::ZExt);
+    }
+    case Op::VInsertLane: {
+      const u32 sz = i->size ? i->size : lb, o = (u32)i->imm * sz;
+      if (unit && M.vec.own16 & O16_LANES && isFloatTy(b->ty))
+        b = bitsOf(b, sz);
+      if (unit && M.vec.own16 & O16_LANES && sz == 4) {
+        Inst* p = mk(Op::VInsertLane, i->ty, a, b);
+        p->size = 4;
+        p->imm = i->imm;
+        return p;
+      }
+      if (unit && M.vec.own16 & O16_LANES && isWideTy(b->ty)) {
+        for (u32 h = 0; h < 2; h++) {
+          Inst* p = mk(Op::VInsertLane, i->ty, a, half(b, !h == M.bigEndian));
+          p->size = 4;
+          p->imm = 2 * i->imm + h;
+          a = p;
+        }
+        return a;
+      }
+      if (fl == sz && held(a).fl == fl) {
+        r = held(a);
+        r.in = nullptr;
+        r.w[i->imm] = isFloatTy(b->ty) ? b : mk(Op::Bitcast, flTy, b);
+        return nullptr;
+      }
+      r = of(a);
+      r.in = nullptr;
+      for (u32 j = o / B; j * B < o + sz; j++)
+        r.w[j] = sz >= B ? nullptr : w(Op::And, r.w[j], k((i64)~(lowMask(8 * sz) << bitAt(o, sz))));
+      put(r, (u32)i->imm, sz, b);
+      return nullptr;
+    }
+    case Op::VMask: return topBits(i);
+    case Op::VAll: {
+      Inst* x = nullptr;
+      if (i->imm)
+        break;
+      // of a compare lane by lane: its conditions, without their masks
+      if (a->op >= Op::FEq && a->op <= Op::FLe && inWords(a)) {
+        const u8 from = a->args[0]->ty;
+        for (u32 l = 0; l < 16 / laneBytes(from); l++) {
+          Inst* p = laneOf(a->args[0], from, l, Op::ZExt);
+          Inst* c = mk(a->op, IT_W, p, a->args[1] == a->args[0] ? p : laneOf(a->args[1], from, l, Op::ZExt));
+          x = x ? w(Op::And, x, c) : c;
+        }
+        return x;
+      }
+      for (u32 j = 0; j < N; j++)
+        x = x ? w(Op::And, x, of(a).w[j]) : of(a).w[j];
+      return w(Op::Eq, x, k(-1));
+    }
+    case Op::VZip:
+      for (u32 o = 0; o < 16; o++) {
+        const u32 l = o / lb, odd = (u32)i->imm & 1;
+        map[o] = (u8)(o % lb + (i->imm < 2 ? (l & 1) * 16 + (l / 2 + odd * n / 2) * lb : l / (n / 2) * 16 + (2 * (l % (n / 2)) + odd) * lb));
+      }
+      return permuted(i, map, r);
+    case Op::VShuffle:
+      for (u32 o = 0; o < 16; o++)
+        map[o] = (u8)((i->imm >> (2 * (o / 4)) & 3) * 4 + o % 4);
+      return permuted(i, map, r);
+    case Op::VByteShiftL:
+    case Op::VByteShiftR:
+      for (u32 o = 0, c = (u32)i->imm & 0xff; o < 16; o++)
+        if (i->op == Op::VByteShiftL)
+          map[o] = o >= c ? (u8)(o - c) : NONE;
+        else
+          map[o] = o + c < 16 ? (u8)(o + c) : NONE;
+      return permuted(i, map, r);
+    case Op::VSwap:
+    case Op::VReverse:
+    case Op::Bswap: {
+      const u32 flip = i->op == Op::VSwap ? 8 : i->op == Op::VReverse ? 16 - lb : (u32)i->imm / 8 - 1;
+      for (u32 o = 0; o < 16; o++)
+        map[o] = (u8)(o ^ flip);
+      return permuted(i, map, r);
+    }
+    case Op::VPerm: {
+      Inst* s = slot();
+      for (u32 j = 0; j < N; j++)
+        mem(Op::Store, at(s, j * B), B, of(a).w[j]);
+      for (u32 o = 0; o < 16; o++) {
+        Inst* c = lane(of(b), IT_V8, o, Op::ZExt);
+        Inst* x = mem(Op::Load, w(Op::Add, s, w(Op::And, c, k(15))), 1);
+        put(r, o, 1, w(Op::And, x, w(Op::Sub, w(Op::ShrL, c, k(7)), k(1))));
+      }
+      for (u32 j = 0; j < N && i->args.n > 2; j++)
+        r.w[j] = w(Op::Or, r.w[j], of(i->args[2]).w[j]);
+      return nullptr;
+    }
+    default:
+      if (!isVecTy(i->ty) || !vecOf(i) || i->op == Op::Call || i->op == Op::CallInd || i->op == Op::VNarrow || i->op == Op::VUnpack || (laneBytes(vecOf(i)->ty) != lb && i->op != Op::Bitcast))
+        break;
+      for (u32 j = 0; j < N; j++)
+        if (!(r.w[j] = inWord(i, j))) {
+          laneByLane(i, r);
+          break;
+        }
+      return nullptr;
+    }
+    fatal("internal: no words of vector '%s'", opName(i->op));
+  }
+
+  void run() {
+    // wider vectors than the 16 bytes of this pass: of the unit's selection only
+    if (has(FT_VEC) && !M.vec.words && M.vec.bytes > 16)
+      return;
+    bool any = false;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        any |= !i->dead && onVectors(i) && !(unit && selects(i));
+    if (!any)
+      return;
+    findWebs();
+    words.resize(f->nextId);
+    ints.resize(f->nextId);
+    Vec<Inst*> phis;
+    const Vec<Block*>& rpo = irRPO(f);
+    for (Block* b : rpo) {
+      cur = b;
+      out.clear();
+      orig.clear();
+      for (Inst* i : b->insts)
+        orig.push(i);
+      for (Inst* i : orig) {
+        if (i->dead)
+          continue;
+        if (i->op == Op::DbgValue && vecOf(i) && inWords(vecOf(i))) {
+          dead.push(i);
+          continue;
+        }
+        if (!onVectors(i) || native(i)) {
+          out.push(i);
+          continue;
+        }
+        loc = i->loc;
+        Words r;
+        Inst* v = nullptr;
+        if (i->op == Op::Phi) {
+          r.fl = floatsOf(i);
+          for (u32 j = 0; j < (r.fl ? 16u / r.fl : N); j++)
+            r.w[j] = mk(Op::Phi, r.fl == 4 ? (u8)IT_F32 : r.fl ? (u8)IT_F64 : (u8)IT_W);
+          phis.push(i);
+        } else {
+          v = lower(i, r);
+        }
+        if (isVecTy(i->ty)) {
+          if (!v && !inWords(i))
+            v = joined(r, i->ty);
+          else if (!v)
+            r = as(r, floatsOf(i));
+          words.resize(f->nextId);
+          ints.resize(f->nextId);
+          if (r.w[0]) {
+            r.in = cur;
+            words[v ? v->id : i->id] = r;
+          }
+        }
+        if (v)
+          replaceAllUses(i, v);
+        dead.push(i);
+      }
+      place();
+    }
+    for (Inst* i : phis)
+      for (u32 j = 0; j < 4 && words[i->id].w[j]; j++)
+        for (Inst* a : i->args)
+          addArg(words[i->id].w[j], words[a->id].w[j]);
+    sweep();
+    irCleanup(f);
+  }
+};
+
 }  // namespace
 
 RIVR_NOINLINE bool swapLoad(Inst* s) {
@@ -2296,6 +3189,11 @@ void lowerWordVectors(IRModule& m, IRFunc* f) {
     WordLanes l(m, f);
     l.run();
   }
+}
+
+void lowerVec16(IRModule& m, IRFunc* f) {
+  if (m.wordBits >= 32)
+    Vec16(m, f).run();
 }
 
 // the products induction variables were reduced to after the expansion

@@ -153,7 +153,7 @@ bool X86::enableExt32(ExtQuery q) {
     c = 0;
   vec.partial = false;
   vec.avg = vec.dotw = vec.widen = false;
-  vec.mulhi = vec.mulhs = vec.zip[0] = vec.zip[1] = 0;
+  vec.mulhi = vec.mulhs = vec.zip[0] = vec.zip[1] = vec.own16 = 0;
   vec.mulhrs = VecUnit::NO_ROUND;
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
@@ -188,6 +188,7 @@ bool X86::enableExt32(ExtQuery q) {
     vec.mulhi = 2 | 4;
     vec.zip[0] = 1 | 2 | 4 | 8;
     vec.zip[1] = 4 | 8;
+    vec.own16 = O16_SHUFFLE | O16_SHIFT | O16_LANES | O16_MASK | O16_FLOAT | O16_SELECT | O16_PITCH;
     vec.mulhs = 2;
     vec.bytes = 16;
     vec.regs = 8;

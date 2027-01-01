@@ -35,17 +35,6 @@
 #endif
 #endif
 
-namespace {
-
-constexpr u32 DOT_BYTES = 4;   // byte products per word in a four-way dot product
-constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
-constexpr u32 SLP_BYTES = 16;  // the vectors of straight code (SLP)
-constexpr u32 SLP_LANE = 4;    // their narrowest lanes
-
-// a misaligned element: vector accesses need the elements' alignment, but where
-// the target has misaligned accesses
-bool offElem(const IRModule& M, const Inst* x) { return x->aux == 1 && !(M.features & FT_MISALIGNED); }
-
 RIVR_NOINLINE u32 rodataGlobal(IRModule& M, Vec<u8>&& data, u32 align, std::string_view pfx) {
   u32 gi = 0;
   for (; gi < M.globals.n; gi++) {
@@ -66,6 +55,17 @@ RIVR_NOINLINE u32 rodataGlobal(IRModule& M, Vec<u8>&& data, u32 align, std::stri
     M.escapes.push((u8)0);
   return gi;
 }
+
+namespace {
+
+constexpr u32 DOT_BYTES = 4;   // byte products per word in a four-way dot product
+constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
+constexpr u32 SLP_BYTES = 16;  // the vectors of straight code (SLP)
+constexpr u32 SLP_LANE = 4;    // their narrowest lanes
+
+// a misaligned element: vector accesses need the elements' alignment, but where
+// the target has misaligned accesses
+bool offElem(const IRModule& M, const Inst* x) { return x->aux == 1 && !(M.features & FT_MISALIGNED); }
 
 // A scalar cast truncates to a machine word before narrowing. On a wider
 // machine prove a clamp (and optional bias) fits the packed conversion.

@@ -166,6 +166,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.splatLocal = true;
   vec.unpack = vec.bswap = true;
   vec.slp = vec.casts = true;
+  vec.own16 = O16_ZIP | O16_PERM | O16_SHUFFLE | O16_SHIFT | O16_LANES | O16_MASK | O16_SELECT;
   vec.earlyUnroll = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
@@ -1211,7 +1212,7 @@ struct A64Emitter : Emitter {
         w |= (m.op == VFCVTL ? (u32)(m.imm & 1) << 30 | (u32)(m.imm >> 1 & 1) << 22 : (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22) |
              E(m.r[1]) << 5 | E(m.r[0]);
         break;
-      case EF_VINS: w |= E(m.r[2]) << 5 | E(m.r[0]); break;
+      case EF_VINS: w |= (u32)(m.imm & 31) << 16 | (u32)(m.imm >> 5) << 11 | E(m.r[2]) << 5 | E(m.r[0]); break;
       case EF_VDUP: {
         u32 imm5 = m.op == VDUPR   ? 1u << m.imm
                    : m.op == VDUPE ? (m.imm > 3 ? (u32)m.imm : m.imm == 3 ? 2u

@@ -1444,7 +1444,7 @@ struct Sel : ISel {
   void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
     u32 d = abiArgReg(l);
     if (l.high)
-      put2(VINS, d, val);
+      put2(VINS, d, val).imm = 24;
     else if (l.fp && ty == IT_W)
       putI(FMOV_FX, d, val, 1);
     else
@@ -2555,27 +2555,75 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VMask: {
-      u32 s = newV(RC_VEC);
-      u32 nb = laneBytes(vt);
-      putI(VUSHR, s, reg(a), (i64)(nb * 8 - 1)).aux = nb * 8;
-      u32 nlanes = 16 / nb;
-      u32 acc = newV();
-      li(cb->insts, acc, 0);
-      for (u32 l = 0; l < nlanes; l++) {
-        u32 laneV = newV();
-        MInst& ex = putI(VUMOV, laneV, s, (2 * l + 1) * nb);
-        ex.aux = nb == 8;
-        if (l) {
-          u32 sh = newV();
-          putI(UBFM, sh, laneV, ((64 - l) & 63) | (63 - l) << 8);
-          u32 nx = newV();
-          putR(ORR, nx, acc, sh);
-          acc = nx;
-        } else {
-          acc = laneV;
-        }
+      // the bits of neighbours brought together until both halves have theirs at the bottom
+      u32 s = newV(RC_VEC), lo = newV(), hi = newV(), n = 1;
+      putI(VUSHR, s, reg(a), bits - 1).aux = bits;
+      for (u32 w = bits; w < 64; w *= 2, n *= 2) {
+        MInst& m = putR(VUSRA, s, s, s);
+        m.imm = w - n;
+        m.aux = 2 * w;
       }
-      putMov(v(i), acc);
+      putI(VUMOV, lo, s, 1);
+      putI(VUMOV, hi, s, 17);
+      putR(ORR, v(i), lo, hi).imm = n;
+      break;
+    }
+    case ::Op::VZip: {
+      static const u16 ops4[] = {VZIP1, VZIP2, VUZP1, VUZP2};
+      putVm(ops4[i->imm], v(i), reg(a), reg(b), sz);
+      break;
+    }
+    case ::Op::VPerm: {
+      const u32 d = i->args.n > 2 ? newV(RC_VEC) : v(i);
+      putVm(VTBL, d, reg(a), reg(b), 0);
+      if (i->args.n > 2)
+        putVm(VORR, v(i), d, reg(i->args[2]), 0);
+      break;
+    }
+    case ::Op::VShuffle: {
+      static const struct {
+        u8 lanes;
+        u16 op;
+        u8 imm;
+      } one[] = {{0x50, VZIP1, 2}, {0xfa, VZIP2, 2}, {0x88, VUZP1, 2}, {0xdd, VUZP2, 2}, {0xa0, VTRN1, 2}, {0xf5, VTRN2, 2}, {0x44, VZIP1, 3}, {0xee, VZIP2, 3}, {0x39, VEXT, 4}, {0x4e, VEXT, 8}, {0x93, VEXT, 12}};
+      const u32 m = (u32)i->imm & 0xff, ra = reg(a), d = v(i);
+      u32 k = 0;
+      while (k < countof(one) && one[k].lanes != m)
+        k++;
+      if (k < countof(one)) {
+        putVm(one[k].op, d, ra, ra, one[k].imm);
+      } else if (m == (m & 3) * 0x55) {
+        putI(VDUPE, d, ra, 8 * (m & 3) + 4);
+      } else if (m == 0xb1) {
+        putI(VREV64, d, ra, 2);
+      } else {
+        vmove(d, ra);
+        for (u32 l = 0; l < 4; l++)
+          if (u32 from = m >> 2 * l & 3; from != l)
+            putR(VINSE, d, d, ra).imm = (8 * l + 4) | 4 * from << 5;
+      }
+      break;
+    }
+    case ::Op::VByteShiftL:
+    case ::Op::VByteShiftR: {
+      const u32 c = (u32)i->imm & 0xff, ra = reg(a), d = v(i), z = c ? newV(RC_VEC) : 0;
+      if (!c) {
+        vmove(d, ra);
+        break;
+      }
+      putI(VDUPR, z, XZR, 2);
+      if (c > 15)
+        vmove(d, z);
+      else if (i->op == ::Op::VByteShiftL)
+        putVm(VEXT, d, z, ra, 16 - c);
+      else
+        putVm(VEXT, d, ra, z, c);
+      break;
+    }
+    case ::Op::VInsertLane: {
+      const u32 lb = i->size ? i->size : laneBytes(vt), to = (2 * (u32)i->imm + 1) * lb, ra = reg(a), rb = reg(b);
+      vmove(v(i), ra);
+      putR(isFloatTy(b->ty) ? VINSE : VINS, v(i), v(i), rb).imm = to;
       break;
     }
     case ::Op::FNe: {

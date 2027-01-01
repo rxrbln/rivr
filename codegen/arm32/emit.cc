@@ -218,6 +218,7 @@ bool ARM32::enableExt(ExtQuery q) {
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = VC_FADD | VC_FMUL | VC_LOGIC | VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI;
+    vec.flushes = true;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
       if (r < Q0 + 14) {

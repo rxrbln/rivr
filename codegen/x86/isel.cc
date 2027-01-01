@@ -1049,6 +1049,7 @@ struct Sel : ISel {
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (avx1() && isVecFloat(l->ty) && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
+          (m32 && !(unit & EXT_SSE2) && !mmx() && u->op >= ::Op::And && u->op <= ::Op::Xor) ||  // (the ps forms)
           (u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u))
         return false;
       if (u->op == ::Op::FMA) {

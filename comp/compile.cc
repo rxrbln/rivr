@@ -3251,6 +3251,7 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   prepRefs();
   floatsAsWords(M, f);
 
+  lowerVec16(M, f);
   if (f->slots.n)
     alignSlots(M, f);
   if (T.longDouble >= RF_QUAD)

@@ -223,6 +223,7 @@ void X86::sse2Unit() {
   vec.splatLane = true;
   vec.caps[2] |= VC_DOTB;
   vec.caps[3] |= VC_EXTRACT;
+  vec.own16 = O16_SHUFFLE | O16_SHIFT | O16_LANES | O16_MASK | O16_SELECT | O16_PITCH;
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -2706,6 +2707,7 @@ struct X64Emitter : Emitter {
     case POR:
     case PANDN:
     case PSHUFD:
+    case VONES:
       if (!ps || (m.aux & X_MMX))
         return false;
       switch (m.op) {
@@ -2713,6 +2715,11 @@ struct X64Emitter : Emitter {
       case MOVDQU_ST: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & X_ALIGN ? 0x29 : 0x11))), r1, r0, m.imm); break;
       case MOVDQA: rr(0, false, 0x0F28, r0, r1); break;
       case VZERO: rr(0, false, 0x0F57, r0, r0); break;
+      case VONES:
+        rr(0, false, 0x0F57, r0, r0);
+        rr(0, false, 0x0FC2, r0, r0);  // cmpeqps
+        b8(0);
+        break;
       case PSHUFD:
         if (r0 != r1)
           rr(0, false, 0x0F28, r0, r1);
