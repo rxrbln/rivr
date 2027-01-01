@@ -934,10 +934,12 @@ struct WasmCode {
   size_t copyLimit(uint32_t func) const;
   bool startsQuick(uint32_t func) const;
   void* makeLoopCode(uint32_t func, uint32_t loop, std::string& err);
-  // How often a function runs in the code of the quick compiler, a round of a loop counts as well. Then it ran about 4 MB
-  // of WebAssembly, and the optimizer is worth its time
-  int32_t quickRuns(uint32_t func) const {
-    return (int32_t)(1 + (4 << 20) / (64 + mod.funcs[func - numImportedFuncs].code.size()));
+  // How often a function runs in the code of the quick compiler, a round of a loop counts as well. Its optimization takes
+  // as long as about so many runs, and the time of both grows with its size
+  static constexpr int32_t kQuickRuns = 1 << 15;
+  // Called at least in each 16th run of a function that is optimized now
+  bool isWarm(uint32_t func) const {
+    return out.isOptimized[func] || (out.hasCode[func] && out.callsLeft[func] <= kQuickRuns - kQuickRuns / 16);
   }
   EntryFn entry(uint32_t typeIdx, std::string& err);
 };
@@ -970,6 +972,7 @@ struct WasmCompiler {
   std::vector<uint32_t> bodies, externs, types, fastTypes;  // what this unit has an index for
   size_t copied = 0, copyLimit = 0;
   u32 loopSig = UINT32_MAX;  // quick code is a unit of one function
+  bool hasProfile = false;  // quick code ran before, so what it calls often is known
   bool isQuick = false;  // counts its calls and rounds of loops
   bool hasStateAtLoop = false;  // values on the stack or a handler, so that optimized code can not go on there
   struct VecConst16 {
@@ -1065,6 +1068,8 @@ struct WasmCompiler {
   bool isCopied(uint32_t func) {
     if (func < numImportedFuncs)
       return mod.isDirect(func) || isFastHostType(mod.types[funcTypeIds[func]]);
+    if (hasProfile && !code.isWarm(func))
+      return false;
     const size_t n = mod.funcs[func - numImportedFuncs].code.size();
     const bool once = code.callSites[func] == 1 && !code.isRef[func];
     if (n > (once ? 4 * kCopyBytes : kCopyBytes) || copied + n > copyLimit)
@@ -1883,13 +1888,12 @@ struct WasmCompiler {
     uint32_t loops = 0, loopDepth = 0;
     u32 enterSlot = UINT32_MAX;
     auto emitEnterLoop = [&](uint32_t loop) {
-      const int32_t runs = code.quickRuns(selfWasmIdx);
       Inst* at = cnst(f, cur, (i64)(uintptr_t)&code.out.callsLeft[selfWasmIdx]);
       Inst* left = emit(f, cur, Op::Sub, IT_W, loadField(f, cur, at, 0, 4, IT_W, true, true, TC_WASM_CTX), cnst(f, cur, 1));
       storeField(f, cur, at, 0, left, 4, true, TC_WASM_CTX);
       Block *hotB = newBlk(f), *enterB = newBlk(f), *goOnB = newBlk(f);
       // An inner loop waits for the next round of the outer one, unless that takes long
-      Inst* isHot = emit(f, cur, Op::LtS, IT_W, left, cnst(f, cur, loopDepth ? -4 * (i64)runs : 0));
+      Inst* isHot = emit(f, cur, Op::LtS, IT_W, left, cnst(f, cur, loopDepth ? -4 * (i64)WasmCode::kQuickRuns : 0));
       vmEmitCondBrProb(f, cur, isHot, hotB, goOnB, VM_PROB_UNLIKELY);
       cur = hotB;
       Inst* fn = emitCall(f, cur, hostFn(H_LOOP_CODE), IT_W, {ctx, cnst(f, cur, selfWasmIdx), cnst(f, cur, loop)});
@@ -6151,6 +6155,7 @@ bool WasmCode::makeFunc(uint32_t func, std::string& err) {
   if (!isQuick) {
     WasmCompiler c(*this);
     c.copyLimit = copyLimit(func);
+    c.hasProfile = out.hasCode[func];
     fn = makeUnit(c, c.funcOf(func, true), err);
     if (!fn)
       return false;
@@ -6159,7 +6164,7 @@ bool WasmCode::makeFunc(uint32_t func, std::string& err) {
   out.hasCode[func] = true;
   out.isOptimized[func] = !isQuick;
   out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
-  out.callsLeft[func] = isQuick ? quickRuns(func) : 0;
+  out.callsLeft[func] = isQuick ? kQuickRuns : 0;
   for (const Site& at : sites[func])
     if (at.isBranch)
       at.img->patchExtCall(at.img->extRel32[at.at], fn);
@@ -6175,6 +6180,7 @@ void* WasmCode::makeLoopCode(uint32_t func, uint32_t loop, std::string& err) {
   if (!fn) {
     WasmCompiler c(*this);
     c.copyLimit = copyLimit(func);
+    c.hasProfile = out.hasCode[func];
     const uint32_t def = func - numImportedFuncs;
     FuncType ft;
     ft.params.push_back(sizeof(void*) == 8 ? ValType::I64 : ValType::I32);  // the locals
