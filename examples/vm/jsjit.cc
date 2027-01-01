@@ -10170,6 +10170,13 @@ struct JSRuntime {
     setObjPropBool(o, pid, val, ic);
   }
 
+  // ECMA-262 OrdinarySet for a name that an array or a typed array does not have: 1 if a setter of a prototype took it, 0 if
+  // a prototype refuses it, -1 if it becomes a property of its own
+  int setThroughProto(JSVal objVal, u32 pid, JSVal val, bool customProto) {
+    if (__builtin_expect(!customProto && !hasAnyAccessor(pid) && !anyFrozenObj && !hasAnyRO(pid), 1))
+      return -1;
+    return checkExoticProtoSet(getProtoVal(objVal), pid, val, objVal);
+  }
   bool setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr) {
     if (isTag(objVal, TAG_OBJ))
       return setObjPropBool(asPtr<JSObject>(objVal), pid, val, ic);
@@ -10178,17 +10185,26 @@ struct JSRuntime {
       if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
         if (ic)
           ic->mega = true;
-        setElem(objVal, fromNum((double)propArrIdx[pid]), val);
-        return true;
+        return setElem(objVal, fromNum((double)propArrIdx[pid]), val);
       }
       if ((pid == propLength || pid == propBuffer || pid == propByteLength || pid == propByteOffset) &&
           !(t->namedProps && objHasOwnAny(t->namedProps, pid)))
         return false;
+      if (!t->namedProps || !objHasOwnAny(t->namedProps, pid))
+        if (const int r = setThroughProto(objVal, pid, val, (t->flags & TA_CUSTOM_PROTO) != 0); r >= 0)
+          return r != 0;
       JSObject* props = typedNamedProps(t);
       return setObjPropBool(props, pid, val, nullptr, objHasOwnAcc(props, pid) ? objVal : 0);
     }
     if (isTag(objVal, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(objVal);
+      if (pid != propLength && (pid >= propArrIdx.size() || propArrIdx[pid] == UINT32_MAX)) {
+        if (a->flags & ARR_RE_MATCH)
+          materializeReMatchProps(a);
+        if (!(a->flags & ARR_HAS_PROPS) || !a->propsObj || !objHasOwnAny(a->propsObj, pid))
+          if (const int r = setThroughProto(objVal, pid, val, (a->flags & ARR_CUSTOM_PROTO) != 0); r >= 0)
+            return r != 0;
+      }
       if ((a->flags & ARR_FROZEN) &&
           (!(a->flags & ARR_HOST_LIST) || pid == propLength || (pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX)))
         return false;
@@ -10198,8 +10214,7 @@ struct JSRuntime {
         u32 ai = propArrIdx[pid];
         if ((a->flags & (ARR_SEALED | ARR_NONEXT)) && (ai >= a->len || isArrHole(a, ai)))
           return false;
-        setElem(objVal, fromNum((double)ai), val);
-        return true;
+        return setElem(objVal, fromNum((double)ai), val);
       }
       if (pid == propLength) {
         if (a->flags & ARR_LEN_NONWRITABLE)
@@ -10252,8 +10267,6 @@ struct JSRuntime {
         invalidateArrVal(a);
         return true;
       }
-      if (a->flags & ARR_RE_MATCH)
-        materializeReMatchProps(a);
       if (a->flags & (ARR_SEALED | ARR_NONEXT)) {
         if (!(a->flags & ARR_HAS_PROPS) || !a->propsObj || !objHasOwn(a->propsObj, pid))
           return false;
@@ -10294,9 +10307,12 @@ struct JSRuntime {
     return false;
   }
 
-  void setProp(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr, bool strict = false) {
-    if (!setPropBool(objVal, pid, val, ic) && strict)
+  // False if the store was refused, as for all functions that set something
+  bool setProp(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr, bool strict = false) {
+    const bool ok = setPropBool(objVal, pid, val, ic);
+    if (!ok && strict)
       throwTypeError("Cannot assign to read only property '" + propKeyText(pid) + "'");
+    return ok;
   }
 
   // For messages
@@ -10733,10 +10749,11 @@ struct JSRuntime {
     return getProp(objVal, propKeyId(idxVal));
   }
 
-  void setElem(JSVal objVal, JSVal idxVal, JSVal val, ElemIC* ic = nullptr, bool strict = false) {
+  bool setElem(JSVal objVal, JSVal idxVal, JSVal val, ElemIC* ic = nullptr, bool strict = false) {
     auto failStrict = [&]() {
       if (strict)
         throwTypeError("Cannot assign to read only property");
+      return false;
     };
     if (isNullish(objVal))
       throwNullishElem(objVal, idxVal, true);
@@ -10746,13 +10763,11 @@ struct JSRuntime {
       if (isNum(idxVal)) {
         dn = asNum(idxVal);
       } else if (isSym(idxVal)) {
-        setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-        return;
+        return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
       } else {
         std::string ks = toString(idxVal);
         if (!isCanonicalNumericIndex(ks, dn)) {
-          setProp(objVal, internProp(ks), val, nullptr, strict);
-          return;
+          return setProp(objVal, internProp(ks), val, nullptr, strict);
         }
       }
       recElem(ic, t->kind);
@@ -10771,10 +10786,10 @@ struct JSRuntime {
       }
       u32 llen = taLiveLen(t);
       if (!std::isfinite(dn) || dn < 0.0 || dn >= (double)llen)
-        return;
+        return true;
       int64_t i = (int64_t)dn;
       if ((double)i != dn || i < 0 || (uint64_t)i >= llen)
-        return;
+        return true;
       switch (t->kind) {
       case TA_F64: ((double*)t->data)[i] = toNumber(val); break;
       case TA_I32: ((int32_t*)t->data)[i] = toInt32(val); break;
@@ -10794,17 +10809,14 @@ struct JSRuntime {
       if (!isNum(idxVal)) {
         idxVal = elemKey(idxVal, objVal, val);
         if (!isNum(idxVal)) {
-          setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-          return;
+          return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
         }
       }
       if (a->flags & ARR_FROZEN) {
         const double d = asNum(idxVal);
         if ((a->flags & ARR_HOST_LIST) && !(d >= 0 && d <= 4294967294.0 && (double)(u32)d == d))
-          setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-        else
-          failStrict();
-        return;
+          return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
+        return failStrict();
       }
       recElem(ic, EK_ARR);
       if (ic) {
@@ -10820,8 +10832,7 @@ struct JSRuntime {
       double dn = asNum(idxVal);
       int64_t i = (int64_t)dn;
       if (i < 0 || i > 4294967294LL || (double)i != dn) {
-        setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-        return;
+        return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
       }
       u32 ui = (u32)i;
       if (__builtin_expect((arrProtoHasElem || (a->flags & ARR_CUSTOM_PROTO)) &&
@@ -10836,18 +10847,16 @@ struct JSRuntime {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
-                if (isTag(pit->second.setter, TAG_FUNC))
-                  call(pit->second.setter, objVal, &val, 1);
-                else
-                  failStrict();
-                return;
+                if (!isTag(pit->second.setter, TAG_FUNC))
+                  return failStrict();
+                call(pit->second.setter, objVal, &val, 1);
+                return true;
               }
             }
           }
           if (objHasOwn(po, pid)) {
             if ((po->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !isPropWritable(po, pid)) {
-              failStrict();
-              return;
+              return failStrict();
             }
             break;
           }
@@ -10858,8 +10867,7 @@ struct JSRuntime {
         if (isInt32Val(val) && ui <= a->len) {
           if (ui == a->len) {
             if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE)) {
-              failStrict();
-              return;
+              return failStrict();
             }
             if (ui >= a->cap)
               arrEnsure(a, ui + 1);
@@ -10869,7 +10877,7 @@ struct JSRuntime {
           invalidateArrVal(a);
           if (ic)
             ic->sawI32 = true;
-          return;
+          return true;
         }
         arrUnpackI32(a);
       }
@@ -10883,14 +10891,13 @@ struct JSRuntime {
         invalidateArrVal(a);
         if (ic)
           ic->sawI32 = true;
-        return;
+        return true;
       }
       bool keepObjMono = (a->flags & ARR_OBJ_MONO) && ui <= a->len && isTag(val, TAG_OBJ) &&
                          !(asPtr<JSObject>(val)->flags & OBJ_DICT) && asPtr<JSObject>(val)->shapeId == a->holeCount;
       if (ui >= a->len) {
         if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE)) {
-          failStrict();
-          return;
+          return failStrict();
         }
         if (ui < kMaxDenseArr && !(a->flags & ARR_BIG_SPARSE) && (ui <= a->cap || ui - a->len <= 131072)) {
           arrEnsure(a, ui + 1);
@@ -10930,18 +10937,18 @@ struct JSRuntime {
       JSObject* o = asPtr<JSObject>(objVal);
       if (o->flags & OBJ_PROXY) {
         if (!proxySet(o, isSym(idxVal) ? idxVal : fromPtr(TAG_STR, newString(toString(idxVal))), val, objVal))
-          failStrict();
-        return;
+          return failStrict();
+        return true;
       }
       if ((o->flags & OBJ_DICT) && isTag(idxVal, TAG_STR))
         recElem(ic, EK_DICT);
-      if (!setObjPropBool(o, propKeyId(idxVal), val))
-        failStrict();
+      return setObjPropBool(o, propKeyId(idxVal), val) || failStrict();
     } else if (isTag(objVal, TAG_FUNC)) {
-      setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
+      return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
     } else {
-      failStrict();
+      return failStrict();
     }
+    return true;
   }
 
   bool isArrayVal(JSVal v) {
@@ -25936,6 +25943,70 @@ static JSVal natReflectGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return rt->getElem(a[0], a[1]);
 }
+// Whether a store through `rec` is the same as one to `target`: also for a proxy of it without traps for what OrdinarySet
+// does with its receiver, if no setter can see which of the two it is
+static bool isSameTarget(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
+  if (rec == target)
+    return true;
+  if (!isTag(rec, TAG_OBJ) || !(asPtr<JSObject>(rec)->flags & OBJ_PROXY))
+    return false;
+  const JSProxy* p = rt->requireProxy(asPtr<JSObject>(rec));
+  const JSVal k = rt->elemKey(key, target, val);
+  if (isNum(k) ? rt->arrProtoHasElem : rt->hasAnyAccessor(rt->propKeyId(k)))
+    return false;
+  return !p->isSuper && p->target == target && isNullish(rt->getProp(p->handler, rt->propGetOwnPropDesc)) &&
+         isNullish(rt->getProp(p->handler, rt->propDefineProperty));
+}
+// ECMA-262 10.1.9.2 OrdinarySetWithOwnDescriptor, for any receiver
+static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
+  JSVal roots[5] = {target, key, val, rec, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  JSVal& desc = roots[4];
+  if (!isSym(key))
+    roots[1] = fromPtr(TAG_STR, rt->newString(rt->toString(key)));
+  const u32 pid = rt->propKeyId(roots[1]), pidValue = rt->internProp("value"), pidWritable = rt->internProp("writable"),
+            pidGet = rt->internProp("get"), pidSet = rt->internProp("set");
+  auto done = [&](bool ok) {
+    rt->gcTop = gf.prev;
+    return ok;
+  };
+  for (;;) {
+    desc = natObjectGetOwnPropDesc(rt, JS_UNDEF, roots, 2);
+    if (desc != JS_UNDEF)
+      break;
+    roots[0] = rt->getProtoVal(roots[0]);
+    if (isTag(roots[0], TAG_OBJ))
+      return done(rt->setObjPropBool(asPtr<JSObject>(roots[0]), pid, roots[2], nullptr, roots[3]));
+    if (!isObjectLike(roots[0]))
+      break;
+  }
+  if (desc != JS_UNDEF) {
+    JSObject* d = asPtr<JSObject>(desc);
+    if (rt->objHasOwn(d, pidGet) || rt->objHasOwn(d, pidSet)) {
+      const JSVal setter = rt->getObjProp(d, pidSet);
+      if (isTag(setter, TAG_FUNC))
+        rt->call(setter, roots[3], &roots[2], 1);
+      return done(isTag(setter, TAG_FUNC));
+    }
+    if (!isTruthy(rt->getObjProp(d, pidWritable)))
+      return done(false);
+  }
+  if (!isObjectLike(roots[3]))
+    return done(false);
+  const JSVal own[2] = {roots[3], roots[1]};
+  desc = natObjectGetOwnPropDesc(rt, JS_UNDEF, own, 2);
+  if (desc == JS_UNDEF) {
+    desc = makeDataDesc(rt, roots[2], true, true, true);
+  } else {
+    JSObject* d = asPtr<JSObject>(desc);
+    if (!rt->objHasOwn(d, pidWritable) || !isTruthy(rt->getObjProp(d, pidWritable)))
+      return done(false);
+    desc = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    createDataProp(*rt, asPtr<JSObject>(desc), pidValue, roots[2]);
+  }
+  return done(definePropertyCore(rt, roots[3], roots[1], desc, false));
+}
 static JSVal natReflectSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
     rt->throwTypeError("Reflect.set called on non-object");
@@ -25946,8 +26017,7 @@ static JSVal natReflectSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       return rt->proxySet(o, isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1]))), val, rec) ? JS_TRUE : JS_FALSE;
     return rt->setObjPropBool(o, rt->propKeyId(a[1]), val, nullptr, rec) ? JS_TRUE : JS_FALSE;
   }
-  rt->setElem(a[0], a[1], val);
-  return JS_TRUE;
+  return (isSameTarget(rt, a[0], a[1], val, rec) ? rt->setElem(a[0], a[1], val) : ordinarySet(rt, a[0], a[1], val, rec)) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natReflectHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
@@ -83903,9 +83973,12 @@ static const char* const kHiddenPropScript = R"JS(
     ["(function() { import { a } from 'b'; })", "SyntaxError"]])JS";
   static const char* const kForms = R"JS([
     ["(() => { const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); const out = []; for (const s of ['for(()=>{};;)break', 'for((a,b=()=>1)=>a;;)break', 'for(async of=>1;;)break', 'for(let of;;)break', 'for(let of=1,b;;)break', 'for(let of of[])break', 'for(let\\n[a]=[1];;)break', 'for(1..a of[])break', 'for(\"s\".a in{})break', 'for(/=/.a of[])break', 'for(`t`.a of[])break', 'for(class{}.a of[])break', 'for(let of[])break', 'for(async of[])break', 'for(a=1 of[])break', 'for(()=>{} of[])break', 'for({a=1};;)break', 'for({a=1}of[])break', 'for({a=1}={};;)break', 'for(var{a=1 in{}}={};;)break', 'for(let[a=1 in{}]=[];;)break', 'for(let{[1 in{}]:b}of[])break', 'for(var a=1 in{})break', '\"use strict\";for(var a=1 in{})break', 'for(var a=1 of[])break', 'for(var a=1 in{};;)break', 'for(var a=(1 in{});;)break', 'for(const a;;)break', 'for(let[a];;)break',   '([a]=b?.[/=/g],c)=>1', '(a=b?.[/[)]/],c)=>1', '(a=x=>{if(x)/[)]/.a})=>1', '()=>1', '()', '(a,)=>1', '(a,)', '(...a)=>1', '(...a)', '(a,...b)=>1', '(a,...b)', '(...a,b)=>1', '(a\\n)=>1', '(a)\\n=>1', 'a\\n=>1', '({a=1})=>1', '({a=1})', '({a=1},{b=2})=>1', '({a=1},{b=2})', '({a=1}={})', '(({a=1}))=>1', '((a))=>1', '(a)+(b)=>1', '!(a)=>1', 'new(a)=>1', '(a.b)=>1', '(a,1)=>1', '(a=1,b=2)=>1', '([a,...b],{c,...d})=>1', '(a=(b=(c=1)=>1)=>1)=>1', 'async(a)=>1', 'async(a,)=>1', 'async(...a)=>1', 'async(a)\\n=>1', 'async\\n(a)=>1', 'async(a=1)', 'async({a=1})', 'async({a=1})=>1', 'async({a=1},b)', 'async(...a,b)', 'async(...a,b)=>1', 'async a=>1', 'async\\na=>1', 'async async=>1', 'x.async(a)=>1', 'async(a)(b)=>1', '(async)(a)=>1', 'async(a)=>{}/1', '(a)=>{}/1', 'x=(a)=>{},y', 'x?(a)=>1:2', 'x?(a):(b)=>1', 'x?(a)=>(b):c=>1', 'x?a=>1:b', '(a)=>1?2:3', 'a=>b=>c', 'x=a=>1,b', '(eval)=>1', '\"use strict\";(eval)=>1', '({__proto__:a,__proto__:b})=>1', '({__proto__:a,__proto__:b})',   'let=1', 'let/=1', 'x=let/1/2', 'let:a=1', '(let)=>1', 'let=>1', 'async let=>1', 'function f(let){}', 'var[let]=[]', 'var{let}={}', 'let let=1', 'let[let]=[]', '\"use strict\";let=1', '\"use strict\";(let)=>1', '\"use strict\";function f(let){}', 'class A{eval=class{}}', 'class A{static arguments=class{get=1}}', 'x={eval:class{}}', 'class eval{}', 'eval=class{}', '\"use strict\";function eval(){}', 'a=b=>/=/', 'x=a=>{}\\n/=/g'])   try { new Function(s); out.push(1); } catch (e) { out.push(e.name === 'SyntaxError' ? 0 : e.name); } print(out.join('')); print(((a, b = (c, d = (e => e * 2)) => d(c)) => b(a))(4), (({ a = 1 }, [b = 2] = [], ...c) => [a, b, c.length].join())({}), ((a, async) => async(a))(3, x => x + 1)); { const r = []; let let_ = 0; for (() => r.push(1); let_ < 2; let_++) r.push(let_); for (var i = 0, f = ({ a = 1 in [0, 0] }) => a; i < 1; i++) r.push(f({})); for (var { a = 'x' in { x: 1 } } of [{}]) r.push(a); for ([i, ...r[9]] of [[5, 6]]) r.push(i); print(r.join()); } { let a = '1', g = ';'; for (let i = 0; i < 100; i++) { a = '(a=' + a + ')=>1'; g = 'for((function(){' + g + '})();;)break;'; } print(typeof new Function(a), typeof new Function(g)); } return logged.join('~'); })()", "\"11111111111100000111111000100111101010100100101010000000111111001010101110000011111111101011111111110000011101011~8 1,2,0 4~0,1,true,true,,,,,,6,5~function function\""]])JS";
+  static const char* const kArraySetters = R"JS([
+    ["(() => { const out = []; const mk = () => { const hits = [], P = Object.create(Array.prototype); Object.defineProperty(P, 'zz', { set(v) { hits.push([v, this.length]); }, get() { return 9; }, configurable: true }); Object.defineProperty(P, 'ro', { value: 1, configurable: true }); Object.defineProperty(P, 'go', { get() { return 2; }, configurable: true }); const a = [1, 2]; Object.setPrototypeOf(a, P); return [a, hits, P]; };\nconst t = f => { try { return f(); } catch (e) { return e.name; } };\n{ const [a, h] = mk(); a.zz = 6; a['z' + 'z'] = 7; out.push(Object.hasOwn(a, 'zz'), JSON.stringify(h), a.zz, Reflect.set(a, 'zz', 8), JSON.stringify(h), Object.keys(a).join()); }\n{ const [a] = mk(); a.ro = 5; a.go = 5; out.push(a.ro, a.go, Object.hasOwn(a, 'ro'), Object.hasOwn(a, 'go'), Reflect.set(a, 'ro', 1), Reflect.set(a, 'go', 1)); }\n{ const [a] = mk(); out.push(t(() => { 'use strict'; a.ro = 1; }), t(() => { 'use strict'; a.go = 1; }), t(() => { 'use strict'; a['r' + 'o'] = 1; })); }\n{ const [a] = mk(); a.own = 3; a.own = 4; out.push(a.own, Object.keys(a).join()); Object.defineProperty(a, 'zz', { value: 1, writable: true, configurable: true }); a.zz = 2; out.push(a.zz); }\n{ const [a, h] = mk(); const f = x => { x.zz = 1; }; for (let i = 0; i < 2000; i++) f(a); const b = []; for (let i = 0; i < 2000; i++) f(b); f(a); out.push(h.length, b.zz, Object.hasOwn(a, 'zz')); }\n{ class L extends Array { set val(v) { this.got = v; } get val() { return this.got; } } const l = new L(); l.val = 5; out.push(l.got, l.val, Object.hasOwn(l, 'val'), l.length); }\n{ const [a, h, P] = mk(); const Q = Object.create(P), c = []; Object.setPrototypeOf(c, Q); c.zz = 4; out.push(JSON.stringify(h), Object.hasOwn(c, 'zz')); a.zz += 1; out.push(JSON.stringify(h)); a.zz++; out.push(h.length); }\n{ Object.defineProperty(Array.prototype, 'glob', { set(v) { this.g2 = v; }, configurable: true }); const a = []; a.glob = 3; out.push(a.g2, Object.hasOwn(a, 'glob')); delete Array.prototype.glob; const b = []; b.glob = 3; out.push(Object.hasOwn(b, 'glob')); }\n{ Object.defineProperty(Object.prototype, 'og', { set(v) { this.g3 = v; }, configurable: true }); const a = []; a.og = 3; out.push(a.g3, Object.hasOwn(a, 'og')); delete Object.prototype.og; }\n{ const a = []; Object.setPrototypeOf(a, new Proxy(Array.prototype, { set(t, k, v, r) { out.push('trap ' + String(k) + ' ' + (r === a)); return true; } })); a.px = 1; out.push(Object.hasOwn(a, 'px')); }\n{ const a = []; Object.setPrototypeOf(a, null); a.nn = 1; out.push(a.nn); }\n{ const [a, h] = mk(); Object.freeze(a); a.zz = 3; out.push(h.length, t(() => { 'use strict'; a.zz = 4; }), h.length); }\n{ class T extends Uint8Array { set val(v) { this.got = v; } get only() { return 1; } } const d = new T(4); d.val = 3; d.val = 4; d.only = 2; d.own = 5; out.push(d.got, Object.hasOwn(d, \"val\"), d.only, d.own, Object.keys(d).join()); const u = new Uint8Array(2); u.nm = 1; u.nm = 2; out.push(u.nm); }\n{ const m = /a/.exec(\"a\"); Object.setPrototypeOf(m, mk()[2]); m.index = 7; m.zz = 1; out.push(m.index, Object.hasOwn(m, \"zz\")); }\nreturn out.join(' | '); })()", "\"false | [[6,2],[7,2]] | 9 | true | [[6,2],[7,2],[8,2]] | 0,1 | 1 | 2 | false | false | false | false | TypeError | TypeError | TypeError | 4 | 0,1,own | 2 | 2001 | 1 | false | 5 | 5 | false | 0 | [[4,0]] | false | [[4,0],[10,2]] | 3 | 3 | false | true | 3 | false | trap px true | false | 1 | 1 |  | 2 | 4 | false | 1 | 5 | 0,1,2,3,got,own | 2 | 7 | false\""],
+    ["(() => { const out = []; const a = [1, 2, 3]; Object.defineProperty(a, 'k', { value: 1 }); out.push(Reflect.set(a, 'k', 2), Reflect.set(a, 0, 5), Reflect.set(a, 'length', 1), a.length);\nObject.freeze(a); out.push(Reflect.set(a, 0, 1), Reflect.set(a, 'n', 1), Reflect.set(a, 'length', 0)); const s = Object.seal([1]); out.push(Reflect.set(s, 0, 2), Reflect.set(s, 1, 2), Reflect.set(s, 'x', 2));\nconst u = new Uint8Array(2); out.push(Reflect.set(u, 0, 5), Reflect.set(u, 9, 5), Reflect.set(u, 'n', 5), Reflect.set(u, 'length', 5)); function f() {} out.push(Reflect.set(f, 'name', 1), Reflect.set(f, 'q', 1));\nconst P = Object.create(Array.prototype, { ro: { value: 1 }, s: { set(v) { this.got = v; } } }); const b = Object.setPrototypeOf([], P), r = {}; out.push(Reflect.set(b, 's', 4, r), r.got, b.got, Reflect.set(b, 'plain', 4, r), r.plain, b.plain, Reflect.set(b, 'ro', 4, r), r.ro);\n{ class L extends Array { set val(v) { out.push(this === p); this.got = v; } } const l = new L(), p = new Proxy(l, { set(t, k, v, r) { return Reflect.set(t, k, v, r); } }); p.val = 3; p[0] = 1; p.push(2); p.n = 4; out.push(l.length, l.got, l.n, JSON.stringify(l)); }\n{ const seen = [], l = [], p = new Proxy(l, { set: (t, k, v, r) => Reflect.set(t, k, v, r), defineProperty(t, k, d) { seen.push(String(k), Object.keys(d).length); return Reflect.defineProperty(t, k, d); } }); p[0] = 1; p[0] = 2; p.x = 3; out.push(seen.join('/'), l[0], l.x); }\n{ const P = Object.create({ set k(v) { out.push('k' + v, this === f); } }); function f() {} Object.setPrototypeOf(f, P); out.push(Reflect.set(f, 'k', 2), Object.hasOwn(f, 'k')); const t = {}; out.push(Reflect.set(f, 'own', 1, t), t.own, f.own, Reflect.set([1], 0, 9, t), t[0], Reflect.set([], 'a', 1, 5), Reflect.set(t, 'own', 2, [])); }\n{ const a = []; Object.defineProperty(a, 'acc', { get() { return 1; } }); const o = {}; out.push(Reflect.set(a, 'acc', 1, o), Reflect.set([], 'q', 1, Object.freeze({})), Reflect.set([], 'q', 1, Object.defineProperty({}, 'q', { value: 2 })), Reflect.set([], 'q', 3, Object.defineProperty({}, 'q', { value: 2, writable: true })), Reflect.set(new Uint8Array(1), 'q', 3, o), o.q); }\nreturn out.join(); })()", "\"false,true,true,1,false,false,false,true,false,false,true,true,true,false,false,true,true,4,,true,4,,false,,true,2,3,4,[1,2],0/4/0/1/x/4,2,3,k2,true,true,false,true,1,,true,9,false,true,false,false,false,true,true,3\""]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}, {"forms of arrow functions and for statements", kForms}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}, {"forms of arrow functions and for statements", kForms}, {"setters of the prototypes of arrays", kArraySetters}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
@@ -85713,7 +85786,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
   std::string expectedR3Async = "21,xy|ABCD,12|p!q!|1, 2,POST,9,true,201,ok,7,17|a_cp";
   std::string expectedR4 =
       "8,5,20,26,21|42,true,7,42,GeneratorFunction,10,20,30"
-      " || 10,30,true,true,true,9,17,true,true,true,77,true,true,false,false|55,ntProto,true|16"
+      " || 10,30,true,true,true,9,17,true,true,true,77,true,true,false,false|55,ntProto,true|18"
       " || 2025-12-31T23:45:12.321Z|50|2025-2-1|2026-7-4 14:30:45.500|true|12/31/2025"
       " || 1,234,567.50|$1,234.50|25%|1.5M|12345|1,000.00;2,000.00"
       " || July 4, 2026|07/04/2026, 09:05:03|file1,file2,file10|0|true|other,one,other|one,two,few,other,other,one,two,few"
