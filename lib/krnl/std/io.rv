@@ -19,11 +19,13 @@ pub fn i64 read(i64 fd, *u8 p, i64 n) {
     r
 }
 
-// read n bytes from fd, fewer only at EOF; the byte count or a negative error
+// read n bytes from fd, fewer only at EOF, retrying on EINTR; the byte count or a negative error
 pub fn i64 read_full(i64 fd, *u8 buf, isize n) {
     isize got = 0;
     while got < n {
         i64 r = read(fd, &buf[got], (n - got) as i64);
+        if (r == -EINTR)
+            continue;
         if (r < 0)
             return r;
         if (r == 0)
@@ -50,7 +52,10 @@ pub fn bool write_all(i64 fd, *u8 p, isize n, *i64 err) {
         i64 r = write(fd, &p[off], (n - off) as i64);
         if r > 0 {
             off += r as isize;
-        } else {
+        } else if r == 0 {
+            *err = -EIO;
+            return false;
+        } else if r != -EINTR {
             *err = r;
             return false;
         }

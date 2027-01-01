@@ -70,9 +70,9 @@ const char* hostTarget() {
   return "ppc";
 #elif defined(__ia64__)
   return "ia64";
-// main takes and returns integers in r0 (r1) with soft and hard float alike;
+// the back end uses the hard-float ABI;
 // ARMv6 (enableHostExts) only with its optional VFP
-#elif defined(__arm__) && defined(__ARM_ARCH) && (__ARM_ARCH >= 7 || (__ARM_ARCH == 6 && defined(__ARM_FP))) && !defined(__ARMEB__)
+#elif defined(__arm__) && defined(__ARM_PCS_VFP) && defined(__ARM_ARCH) && (__ARM_ARCH >= 7 || (__ARM_ARCH == 6 && defined(__ARM_FP))) && !defined(__ARMEB__)
   return "arm";
 #elif defined(__alpha__)
   return "alpha";
@@ -558,12 +558,14 @@ struct JitDualMapNode {
 static std::atomic_flag jitDualMapLock = ATOMIC_FLAG_INIT;
 static JitDualMapNode* jitDualMapHead = nullptr;
 
+#ifdef MFD_CLOEXEC
 static void registerDualMap(u8* rxBase, u8* rwBase, u64 size) {
   JitDualMapNode* n = new JitDualMapNode{rxBase, rwBase, size, nullptr};
   SpinLock hold(jitDualMapLock);
   n->next = jitDualMapHead;
   jitDualMapHead = n;
 }
+#endif
 
 static void unregisterDualMap(u8* rxBase, u8* rwBase) {
   SpinLock hold(jitDualMapLock);
@@ -1342,9 +1344,14 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
     size_t pSpan = 0;
     bool active = false;
     ~TempRwGuard() {
-#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
-      if (active)
-        mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC);
+      if (!active)
+        return;
+#if !defined(_WIN32)
+#if defined(__APPLE__) && defined(__aarch64__)
+      pthread_jit_write_protect_np(1);
+#else
+      mprotect((void*)pStart, pSpan, PROT_READ | PROT_EXEC);
+#endif
 #endif
     }
   } rwGuard;
@@ -1352,7 +1359,11 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
     if (void* mapped = lookupDualMapRw(rxSite)) {
       rwSite = mapped;
     } else {
-#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+#if !defined(_WIN32)
+#if defined(__APPLE__) && defined(__aarch64__)
+      pthread_jit_write_protect_np(0);
+      rwGuard.active = true;
+#else
       u64 page = hostPageSize();
       rwGuard.pStart = (uintptr_t)rwSite & ~(uintptr_t)(page - 1);
       uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)rwSite + 8), page);
@@ -1360,6 +1371,7 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
       if (mprotect((void*)rwGuard.pStart, rwGuard.pSpan, PROT_READ | PROT_WRITE) != 0)
         return false;
       rwGuard.active = true;
+#endif
 #endif
     }
   }

@@ -52,6 +52,7 @@ pub const i64 NR_NANOSLEEP = 249;
 pub const i64 NR_CLOCK_SETTIME = 256;
 pub const i64 NR_CLOCK_GETTIME = 257;
 pub const i64 NR_OPENAT = 284;
+pub const i64 NR_GETRANDOM = 347;
 pub const i64 NR_MKDIRAT = 285;
 pub const i64 NR_MKNODAT = 286;
 pub const i64 NR_FCHOWNAT = 287;

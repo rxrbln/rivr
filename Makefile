@@ -225,6 +225,7 @@ test-pgo: $(BUILD)/rivr
 .PHONY: test-jit-api
 test test-all: test-jit-api
 test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc
+	@mkdir -p tmp
 	$(CXX) $(RIVR_CXXFLAGS) -o $(BUILD)/jit_api tests/jit_api.cc $(BUILD)/librivr.a $(LDFLAGS)
 	$(BUILD)/jit_api
 

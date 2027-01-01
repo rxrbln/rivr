@@ -59,6 +59,7 @@ pub const i64 NR_RECVFROM = 292;
 pub const i64 NR_SHUTDOWN = 293;
 pub const i64 NR_SETSOCKOPT = 294;
 pub const i64 NR_OPENAT = 322;
+pub const i64 NR_GETRANDOM = 384;
 pub const i64 NR_MKDIRAT = 323;
 pub const i64 NR_MKNODAT = 324;
 pub const i64 NR_FCHOWNAT = 325;

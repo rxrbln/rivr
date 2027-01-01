@@ -12,12 +12,27 @@ import std.errno;
 pub const isize P256_SIZE = 32;
 pub const isize P256_PUB_SIZE = 65;
 
-// fill buf with n cryptographically random bytes from /dev/urandom
+// fill buf with cryptographically random bytes, getrandom(2) where available
 pub fn bool rand_bytes(*u8 buf, isize n) {
+    if (n < 0)
+        return false;
+    isize got = 0;
+    if NR_GETRANDOM >= 0 {
+        while got < n {
+            i64 r = syscall(NR_GETRANDOM, &buf[got], (n - got) as i64, 0);
+            if (r > 0)
+                got += r as isize;
+            else if (r == -ENOSYS)
+                break;
+            else if (r != -EINTR)
+                return false;
+        }
+        if (got == n)
+            return true;
+    }
     i64 fd = open("/dev/urandom");
     if (fd < 0)
         return false;
-    isize got = 0;
     while got < n {
         i64 r = read(fd, &buf[got], (n - got) as i64);
         if r > 0 {
@@ -623,7 +638,60 @@ fn fn_inv(*Fe r, *Fe a) {
     fn_mon_mul(r, &res, &one);
 }
 
-// FIPS 186-5 section 6.4.1: sign a SHA-256 digest with a fresh random scalar.
+fn copy_scalar(*u8 to, *u8 from) {
+    for (isize i = 0; i < P256_SIZE; i += 1)
+        to[i] = from[i];
+}
+
+// RFC 6979 HMAC-DRBG, hedged with fresh entropy where the system has some (section 3.6)
+fn bool ecdsa_nonce(*u8 out, *u8 priv, *u8 digest) {
+    [P256_SIZE]u8 K, V, entropy;
+    [129]u8 input;
+    defer {
+        wipe_bytes(&K[0], P256_SIZE);
+        wipe_bytes(&V[0], P256_SIZE);
+        wipe_bytes(&entropy[0], P256_SIZE);
+        wipe_bytes(&input[0], sizeof(input));
+    }
+    for (isize i = 0; i < P256_SIZE; i += 1) {
+        K[i] = 0;
+        V[i] = 1;
+    }
+    isize seed = if (rand_bytes(&entropy[0], P256_SIZE)) sizeof(input) else 97;
+    Fe reduced;
+    defer wipe_bytes(&reduced.v[0] as *u8, sizeof(reduced.v));
+    fe_from_be(&reduced, digest);
+    if (limbs_ge(&reduced.v[0], &P256_N[0]))
+        sub_n_once(&reduced);
+    input[32] = 0;
+    copy_scalar(&input[0], &V[0]);
+    copy_scalar(&input[33], priv);
+    fe_to_be(&reduced, &input[65]);
+    copy_scalar(&input[97], &entropy[0]);
+    hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
+    hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+    input[32] = 1;
+    copy_scalar(&input[0], &V[0]);
+    hmac_sha256(&K[0], P256_SIZE, &input[0], seed, &K[0]);
+    hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+    for (isize tries = 0; tries < 64; tries += 1) {
+        hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+        Fe candidate;
+        defer wipe_bytes(&candidate.v[0] as *u8, sizeof(candidate.v));
+        fe_from_be(&candidate, &V[0]);
+        if !fe_is_zero(&candidate) && !limbs_ge(&candidate.v[0], &P256_N[0]) {
+            copy_scalar(out, &V[0]);
+            return true;
+        }
+        copy_scalar(&input[0], &V[0]);
+        input[32] = 0;
+        hmac_sha256(&K[0], P256_SIZE, &input[0], 33, &K[0]);
+        hmac_sha256(&K[0], P256_SIZE, &V[0], P256_SIZE, &V[0]);
+    }
+    false
+}
+
+// FIPS 186-5 section 6.4.1: sign a SHA-256 digest with an RFC 6979 hedged scalar.
 pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
     Fe d, z;
     defer wipe_bytes(&d.v[0] as *u8, sizeof(d.v));
@@ -638,7 +706,7 @@ pub fn bool p256_ecdsa_sign_sha256(*u8 priv, *u8 digest, *u8 r_be, *u8 s_be) {
     [P256_PUB_SIZE]u8 point;
     defer wipe_bytes(&nonce[0], P256_SIZE);
     while true {
-        if (!p256_keygen(&nonce[0], &point[0]))
+        if (!ecdsa_nonce(&nonce[0], priv, digest) || !p256_base_mul(&nonce[0], &point[0]))
             return false;
         Fe r, k, inv, t, s;
         defer {

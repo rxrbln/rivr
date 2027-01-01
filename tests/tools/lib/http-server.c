@@ -93,6 +93,33 @@ int main(int argc, char **argv) {
             int blen = snprintf(body, sizeof(body), "method=%s x-test=%s body=%s\n", method, xval, req + hdr_len);
             rlen = snprintf(resp, sizeof(resp),
                 "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", blen, body);
+        } else if (strcmp(path, "/echo-auth") == 0) {
+            const int authorization = strstr(req, "\r\nAuthorization:") != NULL;
+            const int cookie = strstr(req, "\r\nCookie:") != NULL;
+            char body[96];
+            int blen = snprintf(body, sizeof(body), "authorization=%s cookie=%s\n",
+                authorization ? "yes" : "no", cookie ? "yes" : "no");
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", blen, body);
+        } else if (strcmp(path, "/redir-auth") == 0) {
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: /echo-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else if (strcmp(path, "/redir-host") == 0) {
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: http://localhost:%u/echo-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ntohs(addr.sin_port));
+        } else if (strcmp(path, "/redir-chain") == 0) {
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: http://localhost:%u/redir-back\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ntohs(addr.sin_port));
+        } else if (strcmp(path, "/redir-back") == 0) {
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%u/echo-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ntohs(addr.sin_port));
+        } else if (strcmp(path, "/redir-cross") == 0 && argc > 3) {
+            rlen = snprintf(resp, sizeof(resp),
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%s/echo-auth\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                argv[3]);
         } else if (strcmp(path, "/redir") == 0) {
             rlen = snprintf(resp, sizeof(resp),
                 "HTTP/1.1 302 Found\r\nLocation: /hello\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");

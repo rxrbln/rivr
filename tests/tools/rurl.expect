@@ -37,6 +37,18 @@ E: rurl: (22) The requested URL returned error: 404
 == GET -L /redir
 -- exit 0
 hello world
+== GET -L same-origin credentials
+-- exit 0
+authorization=yes cookie=yes
+== GET -L cross-host credentials
+-- exit 0
+authorization=no cookie=no
+== GET -L cross-port credentials
+-- exit 0
+authorization=no cookie=no
+== GET -L return-origin credentials
+-- exit 0
+authorization=no cookie=no
 == GET -O /hello
 -- exit 0
 hello world
@@ -82,6 +94,18 @@ E: rurl: (22) The requested URL returned error: 404
 == H2 GET -L /redir
 -- exit 0
 hello h2
+== H2 GET -L same-origin credentials
+-- exit 0
+authorization=yes cookie=yes
+== H2 GET -L cross-host credentials
+-- exit 0
+authorization=no cookie=no
+== H2 GET -L cross-port credentials
+-- exit 0
+authorization=no cookie=no
+== H2 GET -L return-origin credentials
+-- exit 0
+authorization=no cookie=no
 == FTP RETR /hello.txt
 -- exit 0
 hello world

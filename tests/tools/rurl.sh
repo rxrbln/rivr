@@ -388,7 +388,8 @@ static void dec_str(const uint8_t *b, size_t n, size_t *p, char *out, size_t cap
 }
 
 static void parse_req_hpack(const uint8_t *b, size_t n,
-                            char *method, char *path, char *xtest) {
+                            char *method, char *path, char *xtest,
+                            char *authorization, char *cookie) {
     size_t p = 0;
     while (p < n) {
         uint8_t c = b[p];
@@ -406,15 +407,26 @@ static void parse_req_hpack(const uint8_t *b, size_t n,
             if (idx == 0) dec_str(b, n, &p, name, sizeof(name));
             else if (idx == 2) strcpy(name, ":method");
             else if (idx == 4) strcpy(name, ":path");
+            else if (idx == 23) strcpy(name, "authorization");
+            else if (idx == 32) strcpy(name, "cookie");
             dec_str(b, n, &p, val, sizeof(val));
             if (strcmp(name, ":method") == 0) snprintf(method, 16, "%s", val);
             else if (strcmp(name, ":path") == 0) snprintf(path, 256, "%s", val);
             else if (strcmp(name, "x-test") == 0) snprintf(xtest, 128, "%s", val);
+            else if (strcmp(name, "authorization") == 0) snprintf(authorization, 128, "%s", val);
+            else if (strcmp(name, "cookie") == 0) snprintf(cookie, 128, "%s", val);
         }
     }
 }
 
-static void handle_client(int cfd) {
+static void send_h2_redirect(int cfd, uint32_t sid, const char *loc) {
+    size_t loc_len = strlen(loc);
+    uint8_t hdrs[160] = {0x08, 0x03, '3', '0', '2', 0x0f, 0x1f, (uint8_t)loc_len};
+    memcpy(hdrs + 8, loc, loc_len);
+    send_frame(cfd, 1, 0x05, sid, hdrs, loc_len + 8);
+}
+
+static void handle_client(int cfd, const char *alt_port, uint16_t own_port) {
     uint8_t preface[24];
     if (!read_exact(cfd, preface, 24) ||
         memcmp(preface, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24) != 0)
@@ -425,6 +437,7 @@ static void handle_client(int cfd) {
 
     int conn_win = 65535, stream_win = 65535;
     char method[16] = "GET", path[256] = "/", xtest[128] = "none";
+    char authorization[128] = "", cookie[128] = "";
     char body[2048] = {0};
     size_t blen = 0;
     uint32_t req_sid = 0;
@@ -453,7 +466,7 @@ static void handle_client(int cfd) {
             else if (sid == req_sid) stream_win += (int)inc;
         } else if (type == 1) {
             req_sid = sid;
-            parse_req_hpack(pay, len, method, path, xtest);
+            parse_req_hpack(pay, len, method, path, xtest, authorization, cookie);
             if (flags & 1) req_done = 1;
         } else if (type == 0 && sid == req_sid) {
             size_t cp = len < sizeof(body) - 1 - blen ? len : sizeof(body) - 1 - blen;
@@ -551,6 +564,35 @@ static void handle_client(int cfd) {
             conn_win -= (int)n;
             stream_win -= (int)n;
         }
+    } else if (strcmp(path, "/echo-auth") == 0) {
+        uint8_t st = 0x88;
+        send_frame(cfd, 1, 0x04, req_sid, &st, 1);
+        char resp[128];
+        int rlen = snprintf(resp, sizeof(resp), "authorization=%s cookie=%s\n",
+            authorization[0] ? "yes" : "no", cookie[0] ? "yes" : "no");
+        send_frame(cfd, 0, 0x01, req_sid, (const uint8_t *)resp, (size_t)rlen);
+    } else if (strcmp(path, "/redir-auth") == 0) {
+        static const uint8_t hdrs[] = {
+            0x08, 0x03, '3', '0', '2',
+            0x0f, 0x1f, 0x0a, '/', 'e', 'c', 'h', 'o', '-', 'a', 'u', 't', 'h',
+        };
+        send_frame(cfd, 1, 0x05, req_sid, hdrs, sizeof(hdrs));
+    } else if (strcmp(path, "/redir-host") == 0) {
+        char loc[128];
+        snprintf(loc, sizeof(loc), "http://localhost:%u/echo-auth", own_port);
+        send_h2_redirect(cfd, req_sid, loc);
+    } else if (strcmp(path, "/redir-chain") == 0) {
+        char loc[128];
+        snprintf(loc, sizeof(loc), "http://localhost:%u/redir-back", own_port);
+        send_h2_redirect(cfd, req_sid, loc);
+    } else if (strcmp(path, "/redir-back") == 0) {
+        char loc[128];
+        snprintf(loc, sizeof(loc), "http://127.0.0.1:%u/echo-auth", own_port);
+        send_h2_redirect(cfd, req_sid, loc);
+    } else if (strcmp(path, "/redir-cross") == 0 && alt_port) {
+        char loc[128];
+        snprintf(loc, sizeof(loc), "http://127.0.0.1:%s/echo-auth", alt_port);
+        send_h2_redirect(cfd, req_sid, loc);
     } else if (strcmp(path, "/redir") == 0) {
         // :status: 302 (literal idx 8), location: /hello (literal idx 46)
         static const uint8_t hdrs[] = {
@@ -586,7 +628,7 @@ int main(int argc, char **argv) {
     for (;;) {
         int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) break;
-        handle_client(cfd);
+        handle_client(cfd, argc > 2 ? argv[2] : NULL, ntohs(addr.sin_port));
         shutdown(cfd, SHUT_WR);
         char drain[256];
         while (read(cfd, drain, sizeof(drain)) > 0) {}
@@ -606,15 +648,28 @@ awk 'BEGIN { for (i = 0; i < 1300; i++) printf "%c", (i * 29 + 11) % 256 }' > "$
 awk 'BEGIN { for (i = 0; i < 307200; i++) printf "%c", (i * 37 + 13) % 256 }' > "$d/h2_big.bin"
 
 printf 'hello gzip compressed!\n' | gzip -c > "$d/gz.bin"
-"$d/srv" "$d/port" "$d/gz.bin" &
+PID= APID= FPID= TPID= H2PID= AHPID=
+trap 'kill $PID $APID $FPID $TPID $H2PID $AHPID 2>/dev/null; wait $PID $APID $FPID $TPID $H2PID $AHPID 2>/dev/null; rm -rf "$d"' EXIT
+"$d/srv" "$d/altport" "$d/gz.bin" &
+APID=$!
+"$d/h2srv" "$d/h2altport" &
+AHPID=$!
+i=0
+while [ ! -s "$d/altport" ] || [ ! -s "$d/h2altport" ]; do
+    [ $i -ge 50 ] && exit 1
+    sleep 0.05
+    i=$((i + 1))
+done
+ALTPORT=$(cat "$d/altport")
+H2ALTPORT=$(cat "$d/h2altport")
+"$d/srv" "$d/port" "$d/gz.bin" "$ALTPORT" &
 PID=$!
 "$d/ftpsrv" "$d/fport" "$d/ftp" &
 FPID=$!
 "$d/tftpsrv" "$d/tport" "$d/tftp" &
 TPID=$!
-"$d/h2srv" "$d/h2port" &
+"$d/h2srv" "$d/h2port" "$H2ALTPORT" &
 H2PID=$!
-trap 'kill $PID $FPID $TPID $H2PID 2>/dev/null; wait $PID $FPID $TPID $H2PID 2>/dev/null; rm -rf "$d"' EXIT
 
 i=0
 while [ ! -s "$d/port" ] || [ ! -s "$d/fport" ] || [ ! -s "$d/tport" ] || [ ! -s "$d/h2port" ]; do
@@ -654,6 +709,10 @@ cat "$d/saved"
 run "GET -f /404" -f "$BASE/404"
 run "GET -fs /404" -f -s "$BASE/404"
 run "GET -L /redir" -L "$BASE/redir"
+run "GET -L same-origin credentials" -L -H "Authorization: secret" -H "Cookie: session=secret" "$BASE/redir-auth"
+run "GET -L cross-host credentials" -L -H "Authorization: secret" -H "Cookie: session=secret" "$BASE/redir-host"
+run "GET -L cross-port credentials" -L -H "Authorization: secret" -H "Cookie: session=secret" "$BASE/redir-cross"
+run "GET -L return-origin credentials" -L -H "Authorization: secret" -H "Cookie: session=secret" "$BASE/redir-chain"
 
 printf '== GET -O /hello\n'
 (cd "$d" && $PROG -O "$BASE/hello") > "$d/out" 2> "$d/err"
@@ -675,6 +734,10 @@ run "H2 GET big flow-control" --http2-prior-knowledge -o "$d/h2_big.out" "$H2BAS
 cmp -s "$d/h2_big.bin" "$d/h2_big.out" && echo "cmp ok" || echo "cmp FAIL"
 run "H2 GET -f /404" --http2-prior-knowledge -f "$H2BASE/404"
 run "H2 GET -L /redir" --http2-prior-knowledge -L "$H2BASE/redir"
+run "H2 GET -L same-origin credentials" --http2-prior-knowledge -L -H "Authorization: secret" -H "Cookie: session=secret" "$H2BASE/redir-auth"
+run "H2 GET -L cross-host credentials" --http2-prior-knowledge -L -H "Authorization: secret" -H "Cookie: session=secret" "$H2BASE/redir-host"
+run "H2 GET -L cross-port credentials" --http2-prior-knowledge -L -H "Authorization: secret" -H "Cookie: session=secret" "$H2BASE/redir-cross"
+run "H2 GET -L return-origin credentials" --http2-prior-knowledge -L -H "Authorization: secret" -H "Cookie: session=secret" "$H2BASE/redir-chain"
 
 # FTP tests
 run "FTP RETR /hello.txt" "$FBASE/hello.txt"

@@ -31,18 +31,30 @@ mkdir -p $OUT
 # a compile may take the memory limit of tests/run.sh many times over
 RIVR_MEMLIMIT=${RIVR_MEMLIMIT:-unlimited}
 limits
+st=0
 while [ $steps -gt 0 ]; do
+	bad=0
 	f=$OUT/$axis$n
 	build/rvgen --seed 1 $gen $n > $f.rv
+	rm -f $f.bin $f.out $f.time
 	build/rvtime $f.time timeout ${RIVR_TIMEOUT:-600} $RIVR_BIN --target $t "$@" -w $f.rv -o $f.bin 2> $f.err; rc=$?
 	if [ $rc = 0 ]; then
-		timeout ${RUN_TIMEOUT:-600} $(runner $t "$*") $f.bin > $f.out 2>&1 && res=ran || res="RUN FAILED"
+		if timeout ${RUN_TIMEOUT:-600} $(runner $t "$*") $f.bin > $f.out 2>&1; then
+			res=ran
+		else
+			res="RUN FAILED ($?)"; st=1; bad=1
+		fi
 	else
-		res="COMPILE FAILED ($rc): $(head -n 1 $f.err)"
+		res="COMPILE FAILED ($rc): $(head -n 1 $f.err)"; st=1; bad=1
 	fi
 	read cpu rss < $f.time
 	awk -v a="$axis $n" -v b=$(wc -c < $f.rv) -v c=$cpu -v r=$rss -v i=$(wc -c < $f.bin 2> /dev/null || echo 0) -v s="$res" \
 		'BEGIN { printf "%-14s source %7.2f MB  cpu %8.2f s  memory %6d MB  image %7d KB  %s\n", a, b / 1048576, c, r / 1024, i / 1024, s }'
-	rm -f $f.rv $f.bin $f.out $f.err $f.time
+	if [ $bad = 0 ]; then
+		rm -f $f.rv $f.bin $f.out $f.err $f.time
+	else
+		echo "scale: preserving $f.*" >&2
+	fi
 	n=$((n * 4)) steps=$((steps - 1))
 done
+exit $st

@@ -147,4 +147,9 @@ fn main() {
     bool bad_pt = p256_ecdh(&da[0], &qb[0], &zba[0]);
     printf("p256=%d%d%d%d eq=%d bad_pt=%d\n", ok_qa as i64, ok_qb as i64, ok_ab as i64,
         ok_ba as i64, ct_eq(&zab[0], &zba[0], P256_SIZE) as i64, bad_pt as i64);
+
+    [P256_SIZE]u8 sig_r, sig_s;
+    bool ok_sign = p256_ecdsa_sign_sha256(&da[0], &dig[0], &sig_r[0], &sig_s[0]);
+    bool ok_verify = p256_ecdsa_verify_raw(&qa[0], &dig[0], P256_SIZE, &sig_r[0], &sig_s[0]);
+    printf("ecdsa=%d%d\n", ok_sign as i64, ok_verify as i64);
 }

@@ -1,12 +1,13 @@
 // a pseudo terminal: its attributes, control characters and window size by the target's requests
 // (not in the library for Windows yet; DOS and AmigaOS have none)
-// not-on: x86-64-windows i386-windows i386-dos m68k-amigaos
+// not-on: x86-64-windows i386-windows i386-dos m68k-amigaos bpf bpfel bpfeb
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 import std;
 import std.fs;
 import std.termios;
 import std.string;
+import sys;
 
 fn show(*u8 what, i64 value) printf("%s %d ", what, value as isize);
 
@@ -36,6 +37,16 @@ fn isize main() {
     cfmakeraw(&raw);
     show("set", tcsetattr(slave, &raw));
     show_modes(&raw, slave);
+    SerialConfig serial = { .baud = 115200, .data_bits = 8, .stop_bits = 1, .parity = 'n' };
+    i64 serial_ok = serial_configure(slave, path.c(), &serial) as i64;
+    i64 get_ok = tcgetattr(slave, &raw);
+    bool baud = raw.c_ospeed == 115200;
+    if UAPI != UAPI_DARWIN {
+        u32 mask = if (UAPI == UAPI_POWERPC) 0xff else if (UAPI == UAPI_ALPHA) 0x1f else 0x100f;
+        u32 code = if (UAPI == UAPI_POWERPC || UAPI == UAPI_ALPHA) 0x11 else 0x1002;
+        baud = (raw.c_cflag & mask) == code;
+    }
+    printf("serial %d get %d baud %d\n", serial_ok as isize, get_ok as isize, baud as i32);
     // one byte is enough for a read
     [4]u8 buf;
     write(master, "x", 1);

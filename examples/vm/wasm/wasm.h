@@ -639,7 +639,12 @@ public:
   const uint8_t* data() const { return _base; }
   size_t byteSize() const { return (size_t)_pages.load(std::memory_order_acquire) * PAGE_SIZE; }
   uint64_t pages() const { return _pages.load(std::memory_order_acquire); }
-  uint64_t maxPages() const { return _maxPages; }
+  uint64_t maxPages() const { return _maxPages.load(std::memory_order_acquire); }
+  void limitMaxPages(uint64_t pages) {
+    std::lock_guard<std::mutex> lk(_mu);
+    if (_maxPages > pages)
+      _maxPages.store(pages, std::memory_order_release);
+  }
   bool hasMax() const { return _hasMax; }
   bool isShared() const { return _shared; }
   bool is64() const { return _is64; }
@@ -661,7 +666,7 @@ private:
   size_t _reservedBytes = 0;
   std::atomic<uint64_t> _pages{0};
   std::atomic<uint64_t> _gen{0};
-  uint64_t _maxPages = MAX_PAGES;
+  std::atomic<uint64_t> _maxPages{MAX_PAGES};
   bool _hasMax = false;
   bool _shared = false;
   bool _is64 = false;

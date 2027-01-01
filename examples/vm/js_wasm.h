@@ -745,9 +745,13 @@ static bool wasmFuncTypeHasV128(const rivr_wasm::FuncType& ft) {
 
 // --- Memory Wrapper ---
 
+static constexpr uint64_t WASM_JS_MAX_PAGES = UINT32_MAX / rivr_wasm::Memory::PAGE_SIZE;
+
 static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
   if (wm->state->bufferObj)
     return wm->state->bufferObj;
+  if (wm->mem->byteSize() > UINT32_MAX)
+    rt->throwRangeError("WebAssembly.Memory.buffer: memory exceeds ArrayBuffer limit");
   bool shared = wm->mem->isShared();
   if (shared && !rt->sabProto)
     rt->initLazyGlobal("SharedArrayBuffer", rt->internGlobal("SharedArrayBuffer"));
@@ -762,6 +766,7 @@ static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
 }
 
 static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory> mem) {
+  mem->limitMaxPages(WASM_JS_MAX_PAGES);
   JSObject* o = rt->newObject(0, rt->wasmState->memoryProto);
   auto st = std::make_shared<JSWasmMemoryState>();
   st->rt = rt;
@@ -806,6 +811,8 @@ static JSVal natWasmMemoryCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   uint64_t initial = is64 ? wasmToEnforceUint64(rt, initV, "initial") : wasmToEnforceUint32(rt, initV, "initial");
   if (initial > maxLimit)
     rt->throwRangeError("WebAssembly.Memory(): initial pages exceed maximum");
+  if (initial > WASM_JS_MAX_PAGES)
+    rt->throwRangeError("WebAssembly.Memory(): initial exceeds ArrayBuffer limit");
   JSVal maxV = rt->getProp(desc, rt->internProp("maximum"));
   bool hasMax = (maxV != JS_UNDEF);
   uint64_t maximum = maxLimit;
@@ -821,7 +828,8 @@ static JSVal natWasmMemoryCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (shared && !hasMax)
     rt->throwTypeError("WebAssembly.Memory(): shared memory must specify maximum");
   auto mem = std::make_shared<rivr_wasm::Memory>();
-  if (!mem->init(initial, maximum, hasMax, shared, is64))
+  uint64_t allocMax = maximum > WASM_JS_MAX_PAGES ? WASM_JS_MAX_PAGES : maximum;
+  if (!mem->init(initial, allocMax, hasMax, shared, is64))
     rt->throwRangeError("WebAssembly.Memory(): failed to allocate memory");
   return fromPtr(TAG_OBJ, wasmWrapMemory(rt, std::move(mem)));
 }
@@ -2812,6 +2820,10 @@ static int runWasmJsTests(bool verifyIr) {
       check("m64_grow", typeof old64 === "bigint" && old64 === 1n && m64.buffer.byteLength === 3 * 65536);
       check("m64_data", new Uint32Array(m64.buffer)[0] === 0xdeadbeef);
       check("m64_oob", catches(() => m64.grow(1n), RangeError));
+      check("mem_ab_limit", catches(() => new WebAssembly.Memory({ initial: 65536, maximum: 65536 }), RangeError));
+      const abLimit = new WebAssembly.Memory({ initial: 0, maximum: 65536, shared: true });
+      check("mem_ab_grow_limit", catches(() => abLimit.grow(65536), RangeError));
+      check("mem_ab_grow_unchanged", abLimit.grow(0) === 0 && abLimit.buffer.byteLength === 0);
 
       // 5. WebAssembly.Global (get/set, valueOf, immutable, shared mutable with instance)
       const glob = new WebAssembly.Global({ value: "i32", mutable: true }, 10);

@@ -378,6 +378,11 @@ inline i64 divmoddi4(i64 a, i64 b, i64* rem) {
       *rem = 0;
     return 0;
   }
+  if (a == INT64_MIN && b == -1) {
+    if (rem)
+      *rem = 0;
+    return INT64_MIN;
+  }
   if (rem)
     *rem = a % b;
   return a / b;

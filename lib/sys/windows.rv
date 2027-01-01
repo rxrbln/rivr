@@ -72,6 +72,7 @@ pub const i64 MSG_NOSIGNAL = 0x4000;
 pub const usize RA_FLAGS = 0;
 
 pub const i64 NR_EXIT = 1;
+pub const i64 NR_GETRANDOM = -1;
 pub const i64 NR_READ = 2;
 pub const i64 NR_WRITE = 3;
 pub const i64 NR_OPENAT = 4;

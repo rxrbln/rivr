@@ -50,6 +50,7 @@ pub const i64 NR_CLOCK_SETTIME = 245;
 pub const i64 NR_CLOCK_GETTIME = 246;
 pub const i64 NR_PPOLL = 281;
 pub const i64 NR_OPENAT = 286;
+pub const i64 NR_GETRANDOM = 359;
 pub const i64 NR_MKDIRAT = 287;
 pub const i64 NR_MKNODAT = 288;
 pub const i64 NR_FCHOWNAT = 289;

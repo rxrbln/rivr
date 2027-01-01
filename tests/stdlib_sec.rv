@@ -178,6 +178,17 @@ fn isize test_h2_limits() {
     if (!dec.decode(&lead_dtsu[0], sizeof(lead_dtsu), &resp) || resp.status != 200)
         return 64;
 
+    // 3d. Huffman strings end at the header-list limit
+    Vec<u8> huge, decoded;
+    for (isize i = 0; i < 50000; i += 1)
+        huge.push(0);
+    if (hpack_huffman_decode(huge.data(), huge.len(), &decoded))
+        return 86;
+    huge.truncate(10);
+    decoded.clear();
+    if (!hpack_huffman_decode(huge.data(), huge.len(), &decoded) || decoded.len() != 16)
+        return 87;
+
     // 3c. CR/LF injection and 31-bit stream ID overflow rejected in send_request
     h2.next_stream_id = 1;
     h2.peer_max_frame = 16384;
@@ -188,6 +199,12 @@ fn isize test_h2_limits() {
     if (h2.send_request(Str("GET"), Str("https"), Str("example.com"), Str("/"), Str("rivr"), null,
             null, 0) != 0)
         return 66;
+    h2.next_stream_id = 1;
+    h2.goaway = true;
+    if (h2.send_request(Str("GET"), Str("https"), Str("example.com"), Str("/"), Str("rivr"), null,
+            null, 0) != 0 || h2.next_stream_id != 1)
+        return 79;
+    h2.goaway = false;
 
     // 4. Incoming frame larger than advertised 16384 rejected by read_frame
     [2]i32 fds;
@@ -204,6 +221,55 @@ fn isize test_h2_limits() {
     close(fds[0] as i64);
     if (ok)
         return 15;
+
+    // 5. DATA must fit the receive windows, including padding, and WINDOW_UPDATE replenishes them
+    if (pipe(&fds[0]) != 0)
+        return 14;
+    [14]u8 over = [0, 0, 5, 0, 1, 0, 0, 0, 1, 'h', 'e', 'l', 'l', 'o'];
+    write(fds[1] as i64, &over[0], sizeof(over) as i64);
+    close(fds[1] as i64);
+    h2.fd = fds[0] as i64;
+    h2.conn_recv_win = h2.stream_recv_win = 4;
+    String body;
+    ok = h2.read_body_str(1, &body);
+    close(fds[0] as i64);
+    if (ok)
+        return 67;
+
+    if (pipe(&fds[0]) != 0)
+        return 14;
+    [14]u8 padded = [0, 0, 5, 0, 9, 0, 0, 0, 1, 2, 'x', 'y', 0, 0];
+    write(fds[1] as i64, &padded[0], sizeof(padded) as i64);
+    close(fds[1] as i64);
+    h2.fd = fds[0] as i64;
+    h2.conn_recv_win = h2.stream_recv_win = 4;
+    body.clear();
+    ok = h2.read_body_str(1, &body);
+    close(fds[0] as i64);
+    if (ok)
+        return 72;
+
+    if (pipe(&fds[0]) != 0)
+        return 14;
+    [13]u8 valid = [0, 0, 4, 0, 1, 0, 0, 0, 1, 'o', 'k', '!', '!'];
+    write(fds[1] as i64, &valid[0], sizeof(valid) as i64);
+    h2.fd = fds[0] as i64;
+    h2.conn_recv_win = h2.stream_recv_win = 4;
+    body.clear();
+    ok = h2.read_body_str(1, &body);
+    if (!ok)
+        return 68;
+    if (body.view().cmp(Str("ok!!")) != 0)
+        return 69;
+    if (h2.conn_recv_win != 0 || h2.stream_recv_win != 0)
+        return 70;
+    h2.fd = fds[1] as i64;
+    if (!h2.send_window_update(0, 4) || !h2.send_window_update(1, 4))
+        return 71;
+    close(fds[0] as i64);
+    close(fds[1] as i64);
+    if (h2.conn_recv_win != 4 || h2.stream_recv_win != 4)
+        return 73;
     0
 }
 
@@ -434,6 +500,12 @@ fn isize test_x509_hardening() {
     err = null;
     if (x509_verify_chain(&ds, 1, Str("example.com"), &empty, 1735689600, &err) || err == null)
         return 55;
+
+    // 5. Every truncated prefix of an otherwise valid certificate is rejected
+    build_min_cert(&cert_der, &ok_e[0], sizeof(ok_e), null, 0);
+    for (isize cut = 0; cut < cert_der.len(); cut += 1)
+        if (x509_parse(cert_der.data(), cut, &c))
+            return 85;
     0
 }
 

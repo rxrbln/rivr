@@ -1,5 +1,6 @@
 pty 1 tty 1 no tty 0 size 1 size 1 43 x 132
 get 0 echo 1 icanon 1 isig 1 onlcr 1 
 set 0 get 0 echo 0 icanon 0 isig 0 onlcr 1 
+serial 1 get 0 baud 1
 read 1 byte 120 set 0 read 2 set 0 read 2 
 set 0 get 0 echo 1 icanon 1 isig 1 onlcr 1 

@@ -169,6 +169,8 @@ pub fn bool hpack_huffman_decode(*u8 src, isize len, *Vec<u8> out) {
                 return false;
             u32 n = HUFF_COUNT[blen] as u32;
             if n > 0 && code < HUFF_FIRST_CODE[blen] + n {
+                if (out.len() >= H2_MAX_HEADER_LIST_SIZE)
+                    return false;
                 out.push(HUFF_SYMS[HUFF_FIRST_SYM[blen] as isize +
                     (code - HUFF_FIRST_CODE[blen]) as isize]);
                 code = 0;
@@ -576,7 +578,7 @@ pub struct H2Conn {
     HpackDecoder hpack;
     u32 next_stream_id;
     isize peer_max_frame, peer_init_win, conn_send_win, stream_send_win, conn_unacked,
-        stream_unacked;
+        stream_unacked, conn_recv_win, stream_recv_win;
     bool goaway;
     *u8 err;
 
@@ -660,7 +662,13 @@ pub struct H2Conn {
             return true;
         [4]u8 buf;
         store_be32(&buf[0], inc as u32 & 0x7fffffff);
-        write_frame(H2_WINDOW_UPDATE, 0, sid, &buf[0], 4)
+        if (!write_frame(H2_WINDOW_UPDATE, 0, sid, &buf[0], 4))
+            return false;
+        if (sid == 0)
+            conn_recv_win += inc;
+        else
+            stream_recv_win += inc;
+        true
     }
 
     // initialize HTTP/2 connection: send client preface, initial SETTINGS, and window update
@@ -671,6 +679,8 @@ pub struct H2Conn {
         next_stream_id = 1;
         peer_max_frame = H2_DEFAULT_FRAME;
         peer_init_win = conn_send_win = stream_send_win = H2_DEFAULT_WINDOW;
+        conn_recv_win = H2_DEFAULT_WINDOW;  // the update below opens it
+        stream_recv_win = H2_INIT_WINDOW;
         conn_unacked = stream_unacked = 0;
         goaway = false;
         err = null;
@@ -793,6 +803,10 @@ pub struct H2Conn {
     // send HTTP/2 HEADERS (and optional DATA) on a new odd stream; returns stream ID or 0 on error
     fn u32 send_request(Str method, Str scheme, Str authority, Str path, Str agent,
             *Vec<*u8> headers, *u8 body, isize body_len) {
+        if goaway {
+            err = "HTTP/2 connection closing";
+            return 0;
+        }
         if next_stream_id == 0 || (next_stream_id & 0x80000000) != 0 {
             err = "HTTP/2 stream ID exhausted";
             return 0;
@@ -800,6 +814,7 @@ pub struct H2Conn {
         u32 sid = next_stream_id;
         next_stream_id = if (sid >= 0x7ffffffe) 0 else sid + 2;
         stream_send_win = peer_init_win;
+        stream_recv_win = H2_INIT_WINDOW;
         stream_unacked = 0;
 
         Vec<u8> hblock;
@@ -948,6 +963,12 @@ pub struct H2Conn {
                 return false;
             if ftype == H2_DATA && fsid == sid {
                 isize flow_len = payload.len();
+                if flow_len > conn_recv_win || flow_len > stream_recv_win {
+                    err = "HTTP/2 receive window exceeded";
+                    return false;
+                }
+                conn_recv_win -= flow_len;
+                stream_recv_win -= flow_len;
                 isize off = 0, end = payload.len();
                 if (flags & H2_FLAG_PADDED) != 0 {
                     if off >= end {

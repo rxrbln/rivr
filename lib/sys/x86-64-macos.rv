@@ -28,7 +28,7 @@ pub inline fn i64 __rv_syscall(i64 nr, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f)
     if (nr == NR_STATFS)
         return darwin_resi(d_statfs(a, b));
     if (nr == NR_UTIMENSAT)
-        return darwin_utimensat(a, b, c as usize as *u8, d_stat, d_fstat);
+        return darwin_utimensat(a, b, c as usize as *u8, d, d_stat, d_lstat, d_fstat);
     if (nr == NR_PIPE2)
         return darwin_pipe2(a as usize as *i32, b, d_fcntl);
     if (nr == NR_DUP3)

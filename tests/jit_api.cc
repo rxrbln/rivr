@@ -14,10 +14,10 @@
 #include <pthread.h>
 #ifdef __linux__
 #include <sys/mman.h>
+#include <ucontext.h>
 #include <unistd.h>
 #endif
 #include <signal.h>
-#include <ucontext.h>
 #endif
 
 static float hostScale(float x, float k) { return x * k + 1.5f; }

@@ -46,9 +46,13 @@ while read -r target backend status; do
 $cpus
 END
 	features=$(rivr --target "$target" --list-features)
-	progs=
-	for p in mix half; do
-		rivr --target "$target" -c "$d/$p.rv" -o "$d/p.o" >/dev/null 2>&1 && progs="$progs $p"
+	progs="mix half"
+	case $target in
+	avr) progs=mix ;;  # no floating point
+	ppc-macos) progs= ;;  # executables only
+	esac
+	for p in $progs; do
+		rivr --target "$target" -c "$d/$p.rv" -o "$d/p.o" >/dev/null || fail "$target: $p"
 	done
 	while read -r opt name; do
 		[ -n "$opt" ] || continue

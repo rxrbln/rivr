@@ -61,6 +61,7 @@ pub const i64 NR_GETDENTS64 = X32 + 217;
 pub const i64 NR_CLOCK_SETTIME = X32 + 227;
 pub const i64 NR_CLOCK_GETTIME = X32 + 228;
 pub const i64 NR_OPENAT = X32 + 257;
+pub const i64 NR_GETRANDOM = X32 + 318;
 pub const i64 NR_MKDIRAT = X32 + 258;
 pub const i64 NR_MKNODAT = X32 + 259;
 pub const i64 NR_FCHOWNAT = X32 + 260;

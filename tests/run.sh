@@ -29,6 +29,10 @@ ulimit -d ${RIVR_MEMLIMIT:-2097152}
 # one that prints without end at 1 GiB (blocks of 512 bytes)
 ulimit -f 2097152
 
+run_program() {
+	timeout "${RIVR_TIMEOUT:-300}" "$@"
+}
+
 # every "// KIND: text" line of a test must match one reported diagnostic
 # of that kind, in order, and no other diagnostics of that kind may appear
 expect_diags() {
@@ -443,7 +447,7 @@ run_test() {
 		fi
 		# a batch runner runs the programs later, check_test compares them
 		if [ "$RUN" = batch ]; then echo "$args" > $exe.args; pending="$pending $t:$n"; return 3; fi
-		timeout ${RIVR_TIMEOUT:-300} $RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
+		run_program $RUN $exe $args > $OUT/$n.out 2> $OUT/$n.err
 		code=$?
 	fi
 	check_test $t $n $code
@@ -773,7 +777,7 @@ obj_cabi() {
 			&& $RIVR -c --target $TARGET $rcpu $OPT -DCALLER tests/obj/$f.c -o $OUT/cabi-cr.o 2>> $OUT/cabi.cerr; then
 		for p in cr-fc cc-fr cr-fr; do
 			$(obj_ld $TARGET) -static -o $OUT/cabi-$p $OUT/cabi.o $OUT/cabi-${p%-*}.o $OUT/cabi-${p#*-}.o $(obj_libs $TARGET) 2> $OUT/cabi.cerr \
-				&& $(obj_run $TARGET) $OUT/cabi-$p
+				&& run_program $(obj_run $TARGET) $OUT/cabi-$p
 			code=$?
 			if [ $code = 0 ]; then pass=$((pass+1)); else
 				echo "FAIL $LANE $OPT obj $f.c $p $rcpu $code"; sed 's/^/  /' $OUT/cabi.cerr | head -5; fail=$((fail+1))
@@ -797,7 +801,7 @@ obj_atomic64() {
 	fi
 	[ -n "$ccs" ] && $ccs -O2 -DMAIN -c tests/obj/atomic64.c -o $a-cm.o && $ccs -O2 -c tests/obj/atomic64.c -o $a-cw.o || return
 	for p in rm-rw rm-cw cm-rw; do
-		if $ccs -pthread -o $a $a-${p%-*}.o $a-${p#*-}.o && timeout ${RIVR_TIMEOUT:-300} $a; then pass=$((pass+1)); else
+		if $ccs -pthread -o $a $a-${p%-*}.o $a-${p#*-}.o && run_program $a; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT obj atomic64.c $p"; fail=$((fail+1))
 		fi
 	done
@@ -810,7 +814,7 @@ obj_unwind() {
 		$RIVR -c --target $TARGET $OPT -DPART=$k tests/obj/unwind.cc -o $a-$k.o && c++ -c -DPART=$k tests/obj/unwind.cc -o $a-c$k.o || ok=0
 	done
 	for k in "$a-0.o $a-2.o" "$a-c0.o $a-c2.o"; do
-		[ $ok = 1 ] && c++ -o $a $a-1.o $k && timeout ${RIVR_TIMEOUT:-300} $a || ok=0
+		[ $ok = 1 ] && c++ -o $a $a-1.o $k && run_program $a || ok=0
 	done
 	if [ $ok = 1 ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj unwind.cc"; fail=$((fail+1)); fi
 }
@@ -827,9 +831,9 @@ obj_weak() {
 	for p in "" $a-p.o; do
 		n=$((n+1))
 		[ $n -ge ${2:-1} ] || continue
-		$(obj_ld $TARGET) -static -o $a $a-m.o $p $(obj_libs $TARGET) && timeout ${RIVR_TIMEOUT:-300} $(obj_run $TARGET) $a
+		$(obj_ld $TARGET) -static -o $a $a-m.o $p $(obj_libs $TARGET) && run_program $(obj_run $TARGET) $a
 		code=$?
-		[ $code = $n ] && [ -z "$host" ] && [ -n "$(shared_cc $TARGET)" ] && { $(shared_cc $TARGET) -o $a $a-c.o $p && $a; code=$?; }
+		[ $code = $n ] && [ -z "$host" ] && [ -n "$(shared_cc $TARGET)" ] && { $(shared_cc $TARGET) -o $a $a-c.o $p && run_program $a; code=$?; }
 		if [ $code = $n ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj $1 ($code, not $n)"; fail=$((fail+1)); fi
 	done
 }
@@ -844,7 +848,7 @@ obj_section() {
 		[ $n = 5 ] && second=$s-2.o
 		if $RIVR -c --target $TARGET $OPT -DEXPECT=$n lib/sys/$TARGET.rv lib/std.rv $t -o $s-1.o \
 			&& $(obj_ld $TARGET) -static -o $s $s-1.o $second $(obj_libs $TARGET) \
-			&& { [ "$RUN" = - ] || timeout ${RIVR_TIMEOUT:-300} $(obj_run $TARGET) $s; }; then pass=$((pass+1)); else
+			&& { [ "$RUN" = - ] || run_program $(obj_run $TARGET) $s; }; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT obj section.c ($n)"; fail=$((fail+1))
 		fi
 	done
@@ -878,7 +882,7 @@ part_obj() {
 			elif [ "$RUN" = - ]; then
 				code=0
 			else
-				$(obj_run $TARGET) $OUT/check
+				run_program $(obj_run $TARGET) $OUT/check
 				code=$?
 			fi
 			for r in $(sed -n "s,^// obj-reloc: *$TARGET ,,p" tests/obj/lib.rv); do
@@ -923,12 +927,12 @@ part_obj() {
 	case $TARGET in x86-64|i386) [ -z "$host" ] && command -v c++ > /dev/null && obj_unwind ;; esac
 	if [ $TARGET = x86-64 ] && [ -z "$host" ] && command -v c++ > /dev/null; then
 		$RIVR -c $OPT tests/obj/priority.cc -o $OUT/prio-1.o && $RIVR -c $OPT -DSECOND tests/obj/priority.cc -o $OUT/prio-2.o \
-			&& c++ -o $OUT/prio $OUT/prio-2.o $OUT/prio-1.o && $OUT/prio
+			&& c++ -o $OUT/prio $OUT/prio-2.o $OUT/prio-1.o && run_program $OUT/prio
 		if [ $? = 3 ]; then pass=$((pass+1)); else echo "FAIL $LANE $OPT obj priorities"; fail=$((fail+1)); fi
 	fi
 	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
-			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
+			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && run_program $OUT/cmain > $OUT/cmain.out
 		if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT obj C with libc"; diff tests/obj/main.expect $OUT/cmain.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
@@ -936,8 +940,8 @@ part_obj() {
 		local obj_def=""
 		[ "$TARGET" = x86-64 ] && obj_def="-DTEST_ELF_OBJECT"
 		$RIVR -c --target $TARGET $OPT $obj_def tests/c/libc.c -o $OUT/libc-c.o \
-			&& cc -o $OUT/libc-c $OUT/libc-c.o -lm && $OUT/libc-c a > $OUT/libc-c.out
-		cc -w $obj_def -o $OUT/libc-cc tests/c/libc.c -lm && $OUT/libc-cc a > $OUT/libc-c.want
+			&& cc -o $OUT/libc-c $OUT/libc-c.o -lm && run_program $OUT/libc-c a > $OUT/libc-c.out
+		cc -w $obj_def -o $OUT/libc-cc tests/c/libc.c -lm && run_program $OUT/libc-cc a > $OUT/libc-c.want
 		if cmp -s $OUT/libc-c.out $OUT/libc-c.want; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT C with the system's headers"; diff $OUT/libc-c.want $OUT/libc-c.out | sed 's/^/  /'; fail=$((fail+1))
 		fi
@@ -960,7 +964,7 @@ part_obj() {
 		fi
 		local t=tests/obj/threadvar.c
 		sed -n 's,^// gdb: ,,p' $t > $OUT/threadvar.gdb
-		if $RIVR -c -g --target $TARGET $OPT $t -o $OUT/threadvar.o && cc -o $OUT/threadvar $OUT/threadvar.o && $OUT/threadvar \
+		if $RIVR -c -g --target $TARGET $OPT $t -o $OUT/threadvar.o && cc -o $OUT/threadvar $OUT/threadvar.o && run_program $OUT/threadvar \
 			&& timeout ${RIVR_TIMEOUT:-300} gdb -nx -batch -x $OUT/threadvar.gdb $OUT/threadvar > $OUT/threadvar.out 2>&1 \
 			&& gdb_lines $t $OUT/threadvar.out; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT obj thread-local variables (gdb)"; gdb_log $OUT/threadvar.out; fail=$((fail+1))
@@ -988,7 +992,7 @@ shared_fnaddr() {
 		pie) $RIVR --target $TARGET $OPT -pie $f $libs -o $d/main ;;
 		jit) [ -z "$RUN" ] || continue; LD_LIBRARY_PATH=$d $RIVR --jit $OPT $f $libs ;;
 		obj-*) $RIVR --target $TARGET $OPT -c $f -o $d/main.o && $scc -${v#obj-} $d/main.o $d/libfb.so $d/libfa.so -o $d/main ;;
-		esac && { [ $v = jit ] || LD_LIBRARY_PATH=$d $srun $d/main; } && pass=$((pass+1)) && continue
+		esac && { [ $v = jit ] || run_program env LD_LIBRARY_PATH=$d $srun $d/main; } && pass=$((pass+1)) && continue
 		echo "FAIL $LANE $OPT shared function addresses ($v)"; fail=$((fail+1))
 	done
 }
@@ -1001,7 +1005,7 @@ part_shared() {
 		[ "$RUN" = batch ] && RUN=-
 		if $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/shared.dll 2> $OUT/shared.cerr \
 			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/win.rv -o $OUT/shared-win 2>> $OUT/shared.cerr; then
-			[ "$RUN" = - ] || $RUN $OUT/shared-win $OUT/shared.dll > $OUT/shared-win.out 2> $OUT/shared-win.err
+			[ "$RUN" = - ] || run_program $RUN $OUT/shared-win $OUT/shared.dll > $OUT/shared-win.out 2> $OUT/shared-win.err
 			if [ "$RUN" = - ] || cmp -s $OUT/shared-win.out tests/shared/win.expect; then pass=$((pass+1)); else
 				echo "FAIL $LANE $OPT shared DLL"; diff tests/shared/win.expect $OUT/shared-win.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 			fi
@@ -1010,7 +1014,7 @@ part_shared() {
 		fi
 		if $RIVR --target $TARGET $OPT -shared lib/sys/$TARGET.rv lib/std.rv tests/shared/puts.rv tests/shared/hooks.cc -o $OUT/hooks.dll 2> $OUT/shared-hooks.err \
 			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/hooks_win.rv -o $OUT/shared-hooks 2>> $OUT/shared-hooks.err \
-			&& { [ "$RUN" = - ] || { $RUN $OUT/shared-hooks $OUT/hooks.dll 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out && cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; }; }; then pass=$((pass+1)); else
+			&& { [ "$RUN" = - ] || { run_program $RUN $OUT/shared-hooks $OUT/hooks.dll 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out && cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; }; }; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi
 		summary "$LANE $OPT shared"
@@ -1058,7 +1062,7 @@ part_shared() {
 			if [ -n "$scc" ]; then
 				$scc -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o" &&
 				$scc -DDRIVER tests/shared/interpose.c -L"$OUT" -linterpose -Wl,-rpath,"$PWD/$OUT" -o "$OUT/interpose" &&
-				$srun "$OUT/interpose"
+				run_program $srun "$OUT/interpose"
 			else
 				$sld -shared -o "$OUT/libinterpose.so" "$OUT/interpose.o"
 			fi; then
@@ -1071,7 +1075,7 @@ part_shared() {
 	pie="$RIVR --target $TARGET $OPT -pie lib/sys/$TARGET.rv lib/std.rv tests/hello.rv -o $OUT/hello-pie"
 	[ $TARGET != i860 ] || pie="$pie --dynamic-linker /lib/ld.so"  # no path of its own
 	if $pie 2> $OUT/pie.err && $re -W -h -d $OUT/hello-pie 2>&1 | grep -q "DYN (" \
-		&& { [ -z "$scc" ] || { $srun $OUT/hello-pie > $OUT/pie.out 2>> $OUT/pie.err && cmp -s $OUT/pie.out tests/hello.expect; }; }; then pass=$((pass+1)); else
+		&& { [ -z "$scc" ] || { run_program $srun $OUT/hello-pie > $OUT/pie.out 2>> $OUT/pie.err && cmp -s $OUT/pie.out tests/hello.expect; }; }; then pass=$((pass+1)); else
 		echo "FAIL $LANE $OPT -pie"; head -5 $OUT/pie.err | sed 's/^/  /'; fail=$((fail+1))
 	fi
 	if [ -n "$scc" ]; then
@@ -1087,7 +1091,7 @@ part_shared() {
 			if ! [ -x $OUT/shared-$v ]; then
 				echo "FAIL $LANE $OPT shared C $v (build)"; head -5 $OUT/shared-$v.lerr | sed 's/^/  /'; fail=$((fail+1)); continue
 			fi
-			$srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
+			run_program $srun $OUT/shared-$v $PWD/$OUT/libshared.so > $OUT/shared-$v.out 2> $OUT/shared-$v.err
 			if cmp -s $OUT/shared-$v.out tests/shared/main.expect; then pass=$((pass+1)); else
 				echo "FAIL $LANE $OPT shared C $v"; diff tests/shared/main.expect $OUT/shared-$v.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
 			fi
@@ -1095,7 +1099,7 @@ part_shared() {
 		# (i386 has no calls of the C library from shared objects yet)
 		if [ $TARGET != i386 ]; then if $RIVR --target $TARGET $OPT -shared tests/shared/hooks.cc -o $OUT/libhooks.so 2> $OUT/shared-hooks.err \
 			&& $scc -O2 -o $OUT/shared-hooks tests/shared/hooks_main.c -ldl 2>> $OUT/shared-hooks.err \
-			&& $srun $OUT/shared-hooks $PWD/$OUT/libhooks.so 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out \
+			&& run_program $srun $OUT/shared-hooks $PWD/$OUT/libhooks.so 2>> $OUT/shared-hooks.err > $OUT/shared-hooks.out \
 			&& cmp -s $OUT/shared-hooks.out tests/shared/hooks.expect; then pass=$((pass+1)); else
 			echo "FAIL $LANE $OPT shared hooks"; head -5 $OUT/shared-hooks.err | sed 's/^/  /'; fail=$((fail+1))
 		fi; fi
@@ -1109,7 +1113,7 @@ part_shared() {
 				if $RIVR --target $TARGET $OPT --verify-ir -c $t -o $OUT/$n.o 2> $OUT/$n.err && $RIVR --target $TARGET $OPT -g -c $t -o $OUT/$n.g.o 2>> $OUT/$n.err \
 					&& llvm-objcopy -O binary -j .text $OUT/$n.o $OUT/$n.text && llvm-objcopy -O binary -j .text $OUT/$n.g.o $OUT/$n.g.text \
 					&& cmp $OUT/$n.text $OUT/$n.g.text >> $OUT/$n.err && ${CXX:-g++} ${scc#cc} $OUT/$n.o -o $OUT/$n 2>> $OUT/$n.err \
-					&& $srun $OUT/$n > $OUT/$n.out 2>> $OUT/$n.err && cmp -s $OUT/$n.out ${t%.cc}.expect; then pass=$((pass+1)); else
+					&& run_program $srun $OUT/$n > $OUT/$n.out 2>> $OUT/$n.err && cmp -s $OUT/$n.out ${t%.cc}.expect; then pass=$((pass+1)); else
 					echo "FAIL $LANE $OPT $n"; head -5 $OUT/$n.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
 			done ;;
@@ -1117,13 +1121,13 @@ part_shared() {
 		# C++ exceptions with the host's libstdc++: a program, the JIT, a library and an object
 		if [ $TARGET = x86-64 ] && [ -z "$RUN" ] && [ "$($RIVR --host-target)" = $TARGET ] && command -v ${CXX:-g++} > /dev/null; then
 			libs="-l:libstdc++.so.6 -l:libgcc_s.so.1 -lc" t=tests/shared/unwind
-			$RIVR $OPT $t.cc $libs -o $OUT/unwind-exe 2> $OUT/unwind.err && $OUT/unwind-exe > $OUT/unwind-exe.out 2>> $OUT/unwind.err
+			$RIVR $OPT $t.cc $libs -o $OUT/unwind-exe 2> $OUT/unwind.err && run_program $OUT/unwind-exe > $OUT/unwind-exe.out 2>> $OUT/unwind.err
 			$RIVR $OPT --jit $t.cc $libs > $OUT/unwind-jit.out 2>> $OUT/unwind.err
 			$RIVR $OPT -shared $t.cc $libs -o $OUT/libunwind.so 2>> $OUT/unwind.err \
 				&& ${CXX:-g++} -O2 -o $OUT/unwind-so ${t}_main.cc -ldl 2>> $OUT/unwind.err \
-				&& $OUT/unwind-so $PWD/$OUT/libunwind.so > $OUT/unwind-so.out 2>> $OUT/unwind.err
+				&& run_program $OUT/unwind-so $PWD/$OUT/libunwind.so > $OUT/unwind-so.out 2>> $OUT/unwind.err
 			$RIVR $OPT -c $t.cc -o $OUT/unwind.o 2>> $OUT/unwind.err && ${CXX:-g++} -o $OUT/unwind-obj $OUT/unwind.o 2>> $OUT/unwind.err \
-				&& $OUT/unwind-obj > $OUT/unwind-obj.out 2>> $OUT/unwind.err
+				&& run_program $OUT/unwind-obj > $OUT/unwind-obj.out 2>> $OUT/unwind.err
 			for v in exe jit so obj; do
 				if cmp -s $OUT/unwind-$v.out $t.expect; then pass=$((pass+1)); else
 					echo "FAIL $LANE $OPT unwind $v"; head -5 $OUT/unwind.err | sed 's/^/  /'; fail=$((fail+1))
@@ -1147,7 +1151,7 @@ part_shared() {
 				$RIVR $OPT -c tests/shared/$f.cc -o $OUT/$f-r.o && ${CXX:-g++} -O2 -c tests/shared/$f.cc -o $OUT/$f-h.o
 			done 2> $OUT/abi.err
 			for v in r-h h-r r-r; do
-				if ${CXX:-g++} $OUT/abi-${v%-*}.o $OUT/abi_main-${v#*-}.o -o $OUT/abi-$v 2>> $OUT/abi.err && $OUT/abi-$v > $OUT/abi-$v.out \
+				if ${CXX:-g++} $OUT/abi-${v%-*}.o $OUT/abi_main-${v#*-}.o -o $OUT/abi-$v 2>> $OUT/abi.err && run_program $OUT/abi-$v > $OUT/abi-$v.out \
 					&& cmp -s $OUT/abi-$v.out tests/shared/abi.expect; then pass=$((pass+1)); else
 					echo "FAIL $LANE $OPT C++ ABI $v"; head -5 $OUT/abi.err | sed 's/^/  /'; fail=$((fail+1))
 				fi
@@ -1203,7 +1207,7 @@ part_jit() {
 		case $TARGET in *-win*) summary "$LANE $OPT jit"; return ;; esac
 		if $RIVR --jit --target $TARGET $OPT -lc -lm tests/c/libc.c -- a > $OUT/jit-libc.out 2> $OUT/jit-libc.err \
 			&& $RIVR --target $TARGET $OPT -lc -lm tests/c/libc.c -o $OUT/aot-libc 2>> $OUT/jit-libc.err \
-			&& $OUT/aot-libc a > $OUT/aot-libc.out \
+			&& run_program $OUT/aot-libc a > $OUT/aot-libc.out \
 			&& diff -u $OUT/aot-libc.out $OUT/jit-libc.out >> $OUT/jit-libc.err; then
 			pass=$((pass+1))
 		else
@@ -1212,7 +1216,7 @@ part_jit() {
 		# the variables of several threads, also with an executable's static ones
 		for v in --jit "-o $OUT/tlsthread"; do
 			if $RIVR --target $TARGET $OPT -lc tests/c/tlsthread.c $v > $OUT/tlsthread.out 2> $OUT/tlsthread.err \
-				&& { [ "$v" = --jit ] || $OUT/tlsthread > $OUT/tlsthread.out; } \
+				&& { [ "$v" = --jit ] || run_program $OUT/tlsthread > $OUT/tlsthread.out; } \
 				&& printf '0 42 abcd 10 1.5\nexit 42 abcd\n' | diff - $OUT/tlsthread.out >> $OUT/tlsthread.err; then
 				pass=$((pass+1))
 			else

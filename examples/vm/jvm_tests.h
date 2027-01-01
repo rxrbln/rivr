@@ -15995,6 +15995,9 @@ __attribute__((noinline, cold)) static int runJvmCore8Tests(bool verifyIr, bool 
 }
 
 __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr, bool dumpIr) {
+  i64 rem = -1;
+  if (vm_rt_detail::divmoddi4(INT64_MIN, -1, &rem) != INT64_MIN || rem != 0)
+    return fprintf(stderr, "FAIL divmoddi4 overflow\n"), 1;
   JvmRuntime rt;
   initRuntimeStreams(rt);
   auto ptB = buildPointClass();

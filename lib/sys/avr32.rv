@@ -60,6 +60,7 @@ pub const i64 NR_SCHED_GETAFFINITY = 194;
 pub const i64 NR_CLOCK_SETTIME = 215;
 pub const i64 NR_CLOCK_GETTIME = 216;
 pub const i64 NR_OPENAT = 243;
+pub const i64 NR_GETRANDOM = 317;
 pub const i64 NR_MKDIRAT = 244;
 pub const i64 NR_MKNODAT = 245;
 pub const i64 NR_FCHOWNAT = 246;

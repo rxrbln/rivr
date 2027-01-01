@@ -6,6 +6,7 @@ import flags;
 
 pub const i64 SYS_RING_ENTER = 1;
 pub const i64 NR_MMAP = 9;  // referenced by std.unwind backtrace helper
+pub const i64 NR_GETRANDOM = -1;
 pub const i64 O_DIRECTORY = 0x10000;
 pub const i64 SIGACT_ABI = 0;
 pub const i64 UAPI = 0;

@@ -5,6 +5,7 @@
 
 import common;
 
+pub const i64 NR_GETRANDOM = 278;
 pub const i64 NR_LSEEK = 62;           // _llseek
 pub const i64 NR_WAIT4 = 95;           // waitid
 pub const i64 NR_CLOCK_GETTIME = 403;  // clock_gettime64

@@ -5,6 +5,7 @@
 import rusage;
 
 pub const i64 NR_EXIT = 1;
+pub const i64 NR_GETRANDOM = -1;
 pub const i64 NR_READ = 3;
 pub const i64 NR_WRITE = 4;
 pub const i64 NR_CLOSE = 6;
@@ -292,10 +293,12 @@ fn i64 darwin_poll(i64 fds, i64 nfds, *DarwinTimespec ts) {
     darwin_resi(syscall("/usr/lib/libSystem.B.dylib!poll", fds, nfds, ms))
 }
 
-pub fn i64 darwin_utimensat(i64 fd, i64 path, *u8 ts_raw, fn i64(i64, *u8) fn_stat,
-        fn i64(i64, *u8) fn_fstat) {
+pub fn i64 darwin_utimensat(i64 fd, i64 path, *u8 ts_raw, i64 flags, fn i64(i64, *u8) fn_stat,
+        fn i64(i64, *u8) fn_lstat, fn i64(i64, *u8) fn_fstat) {
+    bool nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
     if (ts_raw == null)
         return darwin_resi(if (path == 0) syscall("/usr/lib/libSystem.B.dylib!futimes", fd,
+            0) else if (nofollow) syscall("/usr/lib/libSystem.B.dylib!lutimes", path,
             0) else syscall("/usr/lib/libSystem.B.dylib!utimes", path, 0));
     *DarwinTimespec ts = ts_raw as *DarwinTimespec;
     DarwinTimespec now = {};
@@ -303,7 +306,8 @@ pub fn i64 darwin_utimensat(i64 fd, i64 path, *u8 ts_raw, fn i64(i64, *u8) fn_st
         darwin_clock(0, &now as usize as i64);
     DarwinStat s = {};
     if ts[0].nsec == 0x3ffffffe || ts[1].nsec == 0x3ffffffe {
-        i64 e = darwin_resi(if (path == 0) fn_fstat(fd, &s as *u8) else fn_stat(path, &s as *u8));
+        i64 e = darwin_resi(if (path == 0) fn_fstat(fd, &s as *u8) else if (nofollow) fn_lstat(path,
+            &s as *u8) else fn_stat(path, &s as *u8));
         if (e < 0)
             return e;
     }
@@ -317,38 +321,55 @@ pub fn i64 darwin_utimensat(i64 fd, i64 path, *u8 ts_raw, fn i64(i64, *u8) fn_st
         tv[i].pad = 0;
     }
     darwin_resi(if (path == 0) syscall("/usr/lib/libSystem.B.dylib!futimes", fd,
+        &tv[0]) else if (nofollow) syscall("/usr/lib/libSystem.B.dylib!lutimes", path,
         &tv[0]) else syscall("/usr/lib/libSystem.B.dylib!utimes", path, &tv[0]))
+}
+
+fn i64 darwin_fd_flags(i64 fd, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
+    i64 e = if ((flags & 0x1000000) != 0) darwin_resi(fn_fcntl(fd, 2, 1)) else 0;
+    if (e >= 0 && (flags & O_NONBLOCK) != 0)
+        e = darwin_resi(fn_fcntl(fd, 4, O_NONBLOCK));
+    if (e < 0) e else 0
 }
 
 pub fn i64 darwin_pipe2(*i32 fds, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
     i64 r = darwin_resi(syscall("/usr/lib/libSystem.B.dylib!pipe", fds));
     if (r < 0)
         return r;
-    if (flags & 0x1000000) != 0 {
-        fn_fcntl(fds[0] as i64, 2, 1);
-        fn_fcntl(fds[1] as i64, 2, 1);
+    i64 e = darwin_fd_flags(fds[0] as i64, flags, fn_fcntl);
+    if (e == 0)
+        e = darwin_fd_flags(fds[1] as i64, flags, fn_fcntl);
+    if e < 0 {
+        syscall("/usr/lib/libSystem.B.dylib!close", fds[0] as i64);
+        syscall("/usr/lib/libSystem.B.dylib!close", fds[1] as i64);
     }
-    if (flags & O_NONBLOCK) != 0 {
-        fn_fcntl(fds[0] as i64, 4, O_NONBLOCK);
-        fn_fcntl(fds[1] as i64, 4, O_NONBLOCK);
-    }
-    0
+    e
 }
 
 pub fn i64 darwin_dup3(i64 oldfd, i64 newfd, i64 flags, fn i64(i64, i64, i64) fn_fcntl) {
     if (oldfd == newfd)
         return -22;
     i64 r = darwin_resi(syscall("/usr/lib/libSystem.B.dylib!dup2", oldfd, newfd));
-    if (r >= 0 && (flags & 0x1000000) != 0)
-        fn_fcntl(r, 2, 1);
+    if r >= 0 {
+        i64 e = darwin_fd_flags(r, flags, fn_fcntl);
+        if e < 0 {
+            syscall("/usr/lib/libSystem.B.dylib!close", r);
+            return e;
+        }
+    }
     r
 }
 
 pub fn i64 darwin_accept4(i64 fd, i64 addr, i64 addrlen, i64 flags,
         fn i64(i64, i64, i64) fn_fcntl) {
     i64 c = darwin_resi(syscall("/usr/lib/libSystem.B.dylib!accept", fd, addr, addrlen));
-    if (c >= 0 && (flags & O_NONBLOCK) != 0)
-        fn_fcntl(c, 4, O_NONBLOCK);
+    if c >= 0 {
+        i64 e = darwin_fd_flags(c, flags, fn_fcntl);
+        if e < 0 {
+            syscall("/usr/lib/libSystem.B.dylib!close", c);
+            return e;
+        }
+    }
     c
 }
 

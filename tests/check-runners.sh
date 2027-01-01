@@ -11,13 +11,17 @@ d=$(mktemp -d "$PWD/tmp/runners.XXXXXXXX")
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/build" "$d/tests/opt" "$d/tests/fuzz" "$d/tmp/tests/ir"
 ln -s "$PWD/tests/run.sh" "$PWD/tests/targets.sh" "$d/tests/"
-ln -s "$PWD/tests/fuzz/run.sh" "$PWD/tests/fuzz/common.sh" "$d/tests/fuzz/"
+ln -s "$PWD/tests/fuzz/run.sh" "$PWD/tests/fuzz/common.sh" "$PWD/tests/fuzz/scale.sh" "$d/tests/fuzz/"
 cd "$d"
 
 # The compiler can fail after writing matching output, or give only runtime functions.
 cat > build/rivr <<'EOF'
 #!/bin/sh
 case "$*" in
+*scale*)
+	[ "$FAIL" = scale-compile ] && { echo 'injected compile failure' >&2; exit 7; }
+	for out; do :; done
+	printf '%s\n' '#!/bin/sh' 'exit 42' > "$out"; chmod +x "$out" ;;
 *struct_expr.rv*) for out; do :; done; echo object > "$out" ;;
 *--dump-ir*)
 	case "$*" in *empty-ir.rv*) echo 'fn other()' ;; *) echo 'fn k()' ;; esac
@@ -31,7 +35,14 @@ case "$*" in
 esac
 EOF
 printf '%s\n' '#!/bin/sh' '[ "$FAIL" != generator ]' > build/rvgen
-chmod +x build/rivr build/rvgen
+cat > build/rvtime <<'EOF'
+#!/bin/sh
+out=$1; shift
+"$@"; rc=$?
+printf '0 0\n' > "$out"
+exit $rc
+EOF
+chmod +x build/rivr build/rvgen build/rvtime
 for n in ok failed-ir empty-ir failed-asm empty-asm; do
 	printf '%s\n' '// ir-not: bad' '// asm-not: bad' 'fn k() {}' > tests/opt/$n.rv
 done
@@ -46,4 +57,13 @@ for f in generator input emi; do
 		echo "FAIL fuzz accepted $f failure"; exit 1
 	fi
 done
-echo 'IR and fuzz runner checks passed'
+
+# Scaling failures are fatal and keep the generated program and diagnostics.
+for f in scale-compile scale-run; do
+	if FAIL=$f tests/fuzz/scale.sh funcs 1 x86-64 -O2 > tmp/log 2>&1; then
+		echo "FAIL scale accepted $f"; exit 1
+	fi
+	[ -f tmp/fuzz/scale/funcs250.rv ] && [ -f tmp/fuzz/scale/funcs250.time ] || { cat tmp/log; exit 1; }
+done
+[ -f tmp/fuzz/scale/funcs250.out ] || { echo 'FAIL scale removed run failure output'; exit 1; }
+echo 'IR, fuzz and scale runner checks passed'
