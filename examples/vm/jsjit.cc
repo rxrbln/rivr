@@ -42138,16 +42138,25 @@ struct Compiler {
   struct ClassScope {
     std::unordered_map<std::string, u32> privPids;
   };
+  // A way out of a block: a return, or a jump to the end or the next round of fc->loops[loop]
+  struct Exit {
+    enum Kind : u8 { Return, Break, Continue } kind = Return;
+    size_t loop = 0;
+    bool operator==(const Exit& o) const { return kind == o.kind && loop == o.loop; }
+  };
+  // Its code is there once: `way` is 0 for the end of the block, 1 for an error and 2 + n for exits[n]
+  struct Finally {
+    u32 way = 0, val = 0;  // locals; val is the error or the value of the return
+    std::vector<Exit> exits;
+    std::vector<u32> jumps;
+  };
   struct CleanupItem {
-    const Ast* finAst = nullptr;
+    Finally* fin = nullptr;
     u32 dispSlot = UINT32_MAX;
     bool isAsync = false;
     u32 iterSlot = UINT32_MAX;
     u32 iterLenSlot = UINT32_MAX;
-    size_t scopeDepth = SIZE_MAX;
-    size_t withDepth = SIZE_MAX;
-    u32 tryDepth = 0;  // around it, as the loops
-    size_t loopDepth = 0;
+    u32 tryDepth = 0;  // around it
   };
   struct FnCtx {
     FnCtx* parent = nullptr;
@@ -45334,49 +45343,47 @@ struct Compiler {
   }
 
   void addCleanup(CleanupItem item) {
-    item.scopeDepth = fc->scopes.size();
-    item.withDepth = fc->withSlots.size();
     item.tryDepth = fc->tryDepth;
-    item.loopDepth = fc->loops.size();
     fc->activeFinallies.push_back(item);
   }
-  // A jump or a return goes out of blocks, from the inside: each finally runs with the try blocks and loops around it
-  void leaveBlocks(size_t finDepth, u32 tryDepth) {
+  void emitWay(u32 slot, u32 way) {
+    emitNum(way);
+    emit(BcOp::StoreLocal, slot);
+    emit(BcOp::Pop);
+  }
+  // Leaves blocks from the inside to the first `finally`, which goes on with the exit at its end
+  void emitExit(Exit ex, u32 retSlot = UINT32_MAX) {
+    size_t finDepth = 0;
+    u32 tryDepth = 0;
+    if (ex.kind != Exit::Return) {
+      const LoopCtx& lc = fc->loops[ex.loop];
+      finDepth = ex.kind == Exit::Continue && lc.contFinDepth != SIZE_MAX ? lc.contFinDepth : lc.finDepth;
+      tryDepth = lc.tryDepth;
+    }
     const u32 savedTry = fc->tryDepth;
     const auto savedFinallies = fc->activeFinallies;
     const auto leaveTry = [&](u32 depth) {
       for (; fc->tryDepth > depth; fc->tryDepth--)
         emit(BcOp::PopTry);
     };
-    while (fc->activeFinallies.size() > finDepth) {
+    bool left = false;
+    while (!left && fc->activeFinallies.size() > finDepth) {
       const CleanupItem item = fc->activeFinallies.back();
       fc->activeFinallies.pop_back();
       leaveTry(item.tryDepth);
-      if (item.finAst) {
-        std::vector<std::unordered_map<std::string, u32>> savedScopes;
-        const Ast* savedRoot = fc->scopeRoot;
-        if (item.scopeDepth < fc->scopes.size()) {
-          savedScopes.assign(std::make_move_iterator(fc->scopes.begin() + (ptrdiff_t)item.scopeDepth),
-                             std::make_move_iterator(fc->scopes.end()));
-          fc->scopes.resize(item.scopeDepth);
+      if (item.fin) {
+        auto& exits = item.fin->exits;
+        const size_t at = (size_t)(std::find(exits.begin(), exits.end(), ex) - exits.begin());
+        if (at == exits.size())
+          exits.push_back(ex);
+        if (ex.kind == Exit::Return) {
+          emit(BcOp::LoadLocal, retSlot);
+          emit(BcOp::StoreLocal, item.fin->val);
+          emit(BcOp::Pop);
         }
-        std::vector<FnCtx::WithBinding> savedWith;
-        if (item.withDepth < fc->withSlots.size()) {
-          savedWith.assign(fc->withSlots.begin() + (ptrdiff_t)item.withDepth, fc->withSlots.end());
-          fc->withSlots.resize(item.withDepth);
-        }
-        std::vector<LoopCtx> savedLoops(std::make_move_iterator(fc->loops.begin() + (ptrdiff_t)item.loopDepth), std::make_move_iterator(fc->loops.end()));
-        fc->loops.resize(item.loopDepth);
-        compileFinally(item.finAst);
-        fc->loops.insert(fc->loops.end(), std::make_move_iterator(savedLoops.begin()), std::make_move_iterator(savedLoops.end()));
-        if (!savedWith.empty())
-          fc->withSlots.insert(fc->withSlots.end(), savedWith.begin(), savedWith.end());
-        if (!savedScopes.empty()) {
-          if (atGlobalScope())
-            setScopeRoot(savedRoot);
-          fc->scopes.insert(fc->scopes.end(), std::make_move_iterator(savedScopes.begin()),
-                            std::make_move_iterator(savedScopes.end()));
-        }
+        emitWay(item.fin->way, 2 + (u32)at);
+        item.fin->jumps.push_back(emit(BcOp::Jmp));
+        left = true;
       } else if (item.dispSlot != UINT32_MAX) {
         emitDisposeSlot(item.dispSlot, item.isAsync);
       } else if (item.iterSlot != UINT32_MAX) {
@@ -45411,7 +45418,17 @@ struct Compiler {
         }
       }
     }
-    leaveTry(tryDepth);
+    if (!left) {
+      leaveTry(tryDepth);
+      if (ex.kind == Exit::Return) {
+        emit(BcOp::LoadLocal, retSlot);
+        emit(BcOp::Ret);
+      } else {
+        const u32 jmp = emit(BcOp::Jmp);
+        LoopCtx& lc = fc->loops[ex.loop];
+        (ex.kind == Exit::Break ? lc.breaks : lc.conts).push_back(jmp);
+      }
+    }
     fc->tryDepth = savedTry;
     fc->activeFinallies = savedFinallies;
   }
@@ -46081,8 +46098,8 @@ struct Compiler {
         u32 tmp = allocLocal();
         emit(BcOp::StoreLocal, tmp);
         emit(BcOp::Pop);
-        leaveBlocks(0, 0);
-        emit(BcOp::LoadLocal, tmp);
+        emitExit({}, tmp);
+        return;
       }
       emit(BcOp::Ret);
       return;
@@ -46820,9 +46837,7 @@ struct Compiler {
         bool match = s->str.empty() ? !lc.isBlock
                                     : (std::find(lc.labels.begin(), lc.labels.end(), s->str) != lc.labels.end());
         if (match) {
-          leaveBlocks(lc.finDepth, lc.tryDepth);
-          const u32 jmp = emit(BcOp::Jmp);
-          fc->loops[(size_t)i].breaks.push_back(jmp);
+          emitExit({Exit::Break, (size_t)i});
           return;
         }
       }
@@ -46834,9 +46849,7 @@ struct Compiler {
         bool match = !lc.isSwitch && !lc.isBlock &&
                      (s->str.empty() || std::find(lc.labels.begin(), lc.labels.end(), s->str) != lc.labels.end());
         if (match) {
-          leaveBlocks(lc.contFinDepth != SIZE_MAX ? lc.contFinDepth : lc.finDepth, lc.tryDepth);
-          const u32 jmp = emit(BcOp::Jmp);
-          fc->loops[(size_t)i].conts.push_back(jmp);
+          emitExit({Exit::Continue, (size_t)i});
           return;
         }
       }
@@ -46844,22 +46857,40 @@ struct Compiler {
     }
     case AstKind::Try: {
       fc->proto->hasTry = true;
-      bool hasCatch = s->b != nullptr, hasFin = s->c != nullptr;
-      if (hasFin)
-        addCleanup(CleanupItem{s->c});
-      u32 pt = emit(BcOp::PushTry, 0, (!hasCatch && hasFin) ? 1u : 0u);
-      fc->tryDepth++;
-      compileStmt(s->a);
-      fc->tryDepth--;
-      emit(BcOp::PopTry);
-      u32 jAfterTry = emit(BcOp::Jmp);
-      u32 jAfterCatch = ~0u;
-      u32 catchPc = curPc();
-      patch(pt, catchPc);
+      const bool hasCatch = s->b != nullptr, hasFin = s->c != nullptr;
+      // return() of a generator passes by a catch: there the `finally` has a handler of its own from the start
+      const bool finAround = hasCatch && hasFin && fc->proto->isGen;
+      Finally fin;
+      u32 ptFin = ~0u;
+      const auto enterFin = [&] {
+        ptFin = emit(BcOp::PushTry, 0, 1u);
+        fc->tryDepth++;
+      };
+      const auto leaveTry = [&] {
+        fc->tryDepth--;
+        emit(BcOp::PopTry);
+      };
+      if (hasFin) {
+        fin.way = allocLocal();
+        fin.val = allocLocal();
+        CleanupItem item;
+        item.fin = &fin;
+        addCleanup(item);
+        if (!hasCatch || finAround)
+          enterFin();
+      }
+      u32 pt = ~0u;
       if (hasCatch) {
-        u32 ptCatch = hasFin ? emit(BcOp::PushTry, 0, 1u) : ~0u;
-        if (hasFin)
-          fc->tryDepth++;
+        pt = emit(BcOp::PushTry);
+        fc->tryDepth++;
+      }
+      compileStmt(s->a);
+      if (hasCatch) {
+        leaveTry();
+        const u32 jAfterTry = emit(BcOp::Jmp);
+        patch(pt, curPc());
+        if (hasFin && !finAround)
+          enterFin();
         clearResult();
         pushScope(s);
         std::unordered_set<std::string> catchNames;
@@ -46896,39 +46927,38 @@ struct Compiler {
         }
         compileStmt(s->b);
         fc->scopes.pop_back();
-        if (hasFin) {
-          fc->tryDepth--;
-          emit(BcOp::PopTry);
-          jAfterCatch = emit(BcOp::Jmp);
-          patch(ptCatch, curPc());
-          u32 errTmp = allocLocal();
-          emit(BcOp::GetThrown);
-          emit(BcOp::StoreLocal, errTmp);
-          emit(BcOp::Pop);
-          fc->activeFinallies.pop_back();
-          compileFinally(s->c);
-          emit(BcOp::LoadLocal, errTmp);
-          emit(BcOp::Throw, 1);
-        }
-      } else if (hasFin) {
-        u32 errTmp = allocLocal();
-        emit(BcOp::GetThrown);
-        emit(BcOp::StoreLocal, errTmp);
-        emit(BcOp::Pop);
-        fc->activeFinallies.pop_back();
-        compileFinally(s->c);
-        emit(BcOp::LoadLocal, errTmp);
-        emit(BcOp::Throw, 1);  // passes it on
+        if (hasFin && !finAround)
+          leaveTry();
+        patch(jAfterTry, curPc());
       }
-      u32 finPc = curPc();
-      patch(jAfterTry, finPc);
-      if (jAfterCatch != ~0u)
-        patch(jAfterCatch, finPc);
-      if (hasFin) {
-        if (!fc->activeFinallies.empty() && fc->activeFinallies.back().finAst == s->c)
-          fc->activeFinallies.pop_back();
-        compileFinally(s->c);
+      if (!hasFin)
+        return;
+      if (!hasCatch || finAround)
+        leaveTry();
+      fc->activeFinallies.pop_back();
+      emitWay(fin.way, 0);
+      fin.jumps.push_back(emit(BcOp::Jmp));
+      patch(ptFin, curPc());
+      emit(BcOp::GetThrown);
+      emit(BcOp::StoreLocal, fin.val);
+      emit(BcOp::Pop);
+      emitWay(fin.way, 1);
+      for (u32 j : fin.jumps)
+        patch(j, curPc());
+      compileFinally(s->c);
+      emit(BcOp::LoadLocal, fin.way);
+      const u32 jEnd = emit(BcOp::JmpFalse);
+      for (size_t i = 0; i < fin.exits.size(); i++) {
+        emit(BcOp::LoadLocal, fin.way);
+        emitNum(2.0 + (double)i);
+        emit(BcOp::BinOp, B_SEQ);
+        const u32 jNext = emit(BcOp::JmpFalse);
+        emitExit(fin.exits[i], fin.val);
+        patch(jNext, curPc());
       }
+      emit(BcOp::LoadLocal, fin.val);
+      emit(BcOp::Throw, 1);  // passes it on
+      patch(jEnd, curPc());
       return;
     }
     default: break;
@@ -85871,6 +85901,7 @@ template <typename F>
       setup(rt);
     for (const char* src : srcs)
       ok &= evalRegression(rt, src, (mode & 2) != 0);
+    runCaught(rt, [&] { rt.drainMicrotasks(); });
     std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
     if (!bad.empty()) {
       fprintf(stderr, "FAIL %s regressions (mode=%d): %s\n", what, mode, bad.c_str());
@@ -85909,7 +85940,7 @@ var bad = [];
 const KINDS = {
   block: ["{", "1", "}"], blockLet: ["{ let a; ", "1", "}"], blockFn: ["{ function g() {} ", "g()", "}"], iff: ["if (1) ", "1", ""], ifElse: ["if (0) ; else ", "1", ""], ifBlock: ["if (1) { ", "1", "}"],
   forr: ["for (let i = 0; i < 1; i++) ", "1", ""], forBlock: ["for (const a of [1]) { ", "1", "}"], forIn: ["for (const a in { b: 1 }) { ", "1", "}"], whil: ["while (x0()) ", "1", ""], doo: ["do ", "1", "; while (0)"],
-  label: ["a#: ", "1", ""], switc: ["switch (1) { case 1: ", "1", "}"], tryy: ["try { ", "1", "} finally { }"], fin: ["try { } finally { ", "1", "}", 11], tryCatch: ["try { ", "1", "} catch (e) { e }"], catchh: ["try { throw 1 } catch (e) { ", "1", "}"],
+  label: ["a#: ", "1", ""], switc: ["switch (1) { case 1: ", "1", "}"], tryy: ["try { ", "1", "} finally { }"], fin: ["try { } finally { ", "1", "}"], tryCatch: ["try { ", "1", "} catch (e) { e }"], catchh: ["try { throw 1 } catch (e) { ", "1", "}"],
   wit: ["with ({}) ", "q9 = typeof q9", ""], withBlock: ["with ({}) { let b; ", "q9 = typeof q9", " }"], fnDecls: ["function f() { f; ", "f", "} f();"], upval: ["upv (function () { return ", "up", " })()"], upvalSet: ["upv (() => { ", "up = 1", " })();"], fnDecl: ["function f() { ", "1", "}"], fnCall: ["(function () { ", "1", "})();"], arrowBlock: ["(() => { ", "1", "})();"],
   using: ["{ using a = null; ", "1", "}"], varPat: ["var ", "[".repeat(1) + "z]", " = [[]]"], classMeth: ["(class { m() { ", "1", "} });"], classStat: ["(class { static { ", "1", "} });"],
   paren: ["(", "1", ")"], arr: ["[", "1", "]"], obj: ["({ a: ", "1", "})"], objComp: ["({ [", "1", "]: 1 })"], objMeth: ["({ m() { return ", "1", " } })"], objGet: ["({ get m() { return ", "1", " } })"], not: ["!", "1", ""], neg: ["- ", "1", ""], typeo: ["typeof ", "1", ""],
@@ -85943,6 +85974,110 @@ for (const k in KINDS) {
       n = hi - lo > Math.max(1, lo >> 6) && lo < max ? (lo + hi) >> 1 : 0;
     }
 }
+)JS";
+
+// Each way of leaving a try goes through its finally, whose body is compiled once however deep it is nested
+static const char* const kFinallyScript = R"JS(
+var bad = ["async functions did not end"];
+const check = (got, want) => got.forEach((g, i) => g === want.split("\n")[i] || bad.push(g + " for " + want.split("\n")[i])) || got.length === want.split("\n").length || bad.push("number");
+const WANT = `normal 3 1,2
+return 1 1,2
+return over 2 
+throw !t 2
+throw over 2 
+catch t1 2
+catch throw !t2 2
+loop x 0,f0,f1,2,f2,f3
+labels 1 00,g,f,g,f,g,f,e,g,f
+block 5 f
+break in finally 2 
+continue in finally c 0,1,2
+switch 6 s
+nested mix r3 a1,b1,q,a2,b2,a3,b3
+try in finally 1 2,3
+return val kept 1 
+iter 1 f,R
+iter out 1 f,R,g
+with 5 
+closure 0-0-1-2 
+fn in finally 1 7,function
+eval 2,3,5 
+gen {"value":1,"done":false} {"value":8,"done":true} {"done":true} f
+gen catch {"value":1,"done":false} {"value":8,"done":true} {"done":true} f
+gen catch throw {"value":1,"done":false} {"value":3,"done":false} {"value":8,"done":true} {"done":true} cT,f
+gen yield in finally {"value":1,"done":false} {"value":2,"done":false} {"value":8,"done":true} {"done":true} f
+gen return in finally {"value":1,"done":false} {"value":2,"done":true} {"done":true} 
+gen break in finally {"value":1,"done":false} {"value":"on","done":false} {"done":true} 
+gen own return {"value":2,"done":false} {"value":1,"done":true} {"done":true} 
+gen nested {"value":1,"done":false} {"value":"a","done":false} {"value":"b","done":false} {"value":8,"done":true} {"done":true} 
+deep 1 0 end1 
+deep 1 1 !e 
+deep 1 2 r 
+deep 1 3 out1 
+deep 1 4 end1 
+deep 3 0 end3 
+deep 3 1 !e 
+deep 3 2 r 
+deep 3 3 out3 
+deep 3 4 end3 
+deep 200 0 end200 
+deep 200 1 !e 
+deep 200 2 r 
+deep 200 3 out200 
+deep 200 4 end200 
+in finally 1 101 
+in finally 5 105 
+in finally 200 300 
+exits in finally 1 1 
+exits in finally 5 5 
+exits in finally 200 200 `, WANT_ASYNC = `async 1 f
+async rej !j f
+async loop d 0,1,2
+agen {"value":4,"done":true} f`;
+const log = [], out = []; const r = (n, f) => { log.length = 0; let v; try { v = f(); } catch (e) { v = "!" + (e.message || e); } out.push(n + " " + v + " " + log.join()); };
+r("normal", () => { try { log.push(1); } finally { log.push(2); } return 3; });
+r("return", () => { try { return log.push(1); } finally { log.push(2); } });
+r("return over", () => { try { return 1; } finally { return 2; } });
+r("throw", () => { try { throw "t"; } finally { log.push(2); } });
+r("throw over", () => { try { throw "t"; } finally { return 2; } });
+r("catch", () => { try { throw "t"; } catch (e) { return e + 1; } finally { log.push(2); } });
+r("catch throw", () => { try { throw "t"; } catch (e) { throw e + 2; } finally { log.push(2); } });
+r("loop", () => { for (let i = 0; i < 5; i++) { try { if (i === 1) continue; if (i === 3) break; log.push(i); } finally { log.push("f" + i); } } return "x"; });
+r("labels", () => { a: for (let i = 0; i < 3; i++) { b: for (let j = 0; j < 3; j++) { try { try { if (j === 1) continue a; if (i === 2) break a; if (i === 1) break b; log.push(i + "" + j); } finally { log.push("g"); } } finally { log.push("f"); } } log.push("e"); } return 1; });
+r("block", () => { l: { try { break l; } finally { log.push("f"); } } return 5; });
+r("break in finally", () => { for (;;) { try { return 1; } finally { break; } } return 2; });
+r("continue in finally", () => { for (let i = 0; i < 3; i++) { try { throw i; } finally { log.push(i); continue; } } return "c"; });
+r("switch", () => { switch (1) { case 1: try { break; } finally { log.push("s"); } } return 6; });
+r("nested mix", () => { for (const x of [1, 2, 3, 4]) { try { try { if (x === 1) continue; if (x === 2) throw "q"; if (x === 3) return "r" + x; } catch (e) { log.push(e); if (x === 2) continue; } finally { log.push("a" + x); } } finally { log.push("b" + x); } } });
+r("try in finally", () => { try { return 1; } finally { try { throw 2; } catch (e) { log.push(e); } finally { log.push(3); } } });
+r("return val kept", () => { let x = 1; try { return x; } finally { x = 9; } });
+r("iter", () => { const it = { [Symbol.iterator]() { return { next: () => ({ value: 1, done: false }), return() { log.push("R"); return {}; } }; } }; for (const a of it) { try { return a; } finally { log.push("f"); } } });
+r("iter out", () => { const it = { [Symbol.iterator]() { return { next: () => ({ value: 1, done: false }), return() { log.push("R"); return {}; } }; } }; try { for (const a of it) { try { break; } finally { log.push("f"); } } } finally { log.push("g"); } return 1; });
+r("with", () => (0, eval)("(function () { with ({ z: 5 }) { try { return z; } finally { z = 6; } } })()"));
+r("closure", () => { const fs = []; for (let i = 0; i < 2; i++) { try { fs.push(() => i); continue; } finally { let k = i * 2; fs.push(() => k); } } return fs.map(f => f()).join("-"); });
+r("fn in finally", () => { try { return 1; } finally { function g() { return 7; } log.push(g(), typeof g); } });
+r("eval", () => eval("1; try { 2; } finally { 3; }") + "," + eval("1; do { 2; try { 3; break; } finally { 4; } } while (0)") + "," + eval("do { try { 5; continue; } finally { 6; } } while (0)"));
+const g = (n, mk, ...steps) => r(n, () => { const it = mk(); return steps.map(([m, v]) => { try { return JSON.stringify(it[m](v)); } catch (e) { return "!" + (e.message || e); } }).join(" "); });
+const N = ["next"], R = ["return", 8], T = ["throw", "T"];
+g("gen", function* () { try { yield 1; } finally { log.push("f"); } }, N, R, N);
+g("gen catch", function* () { try { yield 1; } catch (e) { log.push("c"); } finally { log.push("f"); } yield 2; }, N, R, N);
+g("gen catch throw", function* () { try { yield 1; } catch (e) { log.push("c" + e); yield 3; } finally { log.push("f"); } yield 2; }, N, T, R, N);
+g("gen yield in finally", function* () { try { yield 1; } finally { yield 2; log.push("f"); } yield 9; }, N, R, N, N);
+g("gen return in finally", function* () { try { yield 1; } finally { return 2; } }, N, R, N);
+g("gen break in finally", function* () { for (;;) { try { yield 1; } finally { break; } } yield "on"; }, N, R, N);
+g("gen own return", function* () { try { return 1; } finally { yield 2; } }, N, N, N);
+g("gen nested", function* () { try { try { yield 1; } catch { } finally { yield "a"; } } catch { log.push("no"); } finally { yield "b"; } }, N, R, N, N, N);
+const H = (k, n) => { const f = new Function("k", "log", `let c = 0; out: for (let t = 0; t < 2; t++) { ${"try { ".repeat(n)} if (t) return "end" + c; if (k === 1) throw "e"; if (k === 2) return "r"; if (k === 3) break out; if (k === 4) continue; ${" } finally { c++; }".repeat(n)} } return "out" + c;`); return f(k, log); };
+for (const n of [1, 3, 200]) for (let k = 0; k < 5; k++) r("deep " + n + " " + k, () => H(k, n));
+const H2 = n => new Function("log", `let c = 0; ${"try { c++; } finally { ".repeat(n)} c += 100; ${"}".repeat(n)} return c;`)(log); for (const n of [1, 5, 200]) r("in finally " + n, () => H2(n));
+const H3 = n => new Function("log", `let c = 0; for (const x of [1, 2, 3]) { ${"try { if (x === 1) continue; c++; } finally { ".repeat(n)} if (x === 2) break; ${"}".repeat(n)} } return c;`)(log); for (const n of [1, 5, 200]) r("exits in finally " + n, () => H3(n));
+(async () => { const as = []; const a = async (n, f) => { log.length = 0; let v; try { v = await f(); } catch (e) { v = "!" + (e.message || e); } as.push(n + " " + v + " " + log.join()); };
+  await a("async", async () => { try { return await 1; } finally { await 2; log.push("f"); } });
+  await a("async rej", async () => { try { await Promise.reject("j"); } finally { await 2; log.push("f"); } });
+  await a("async loop", async () => { for (let i = 0; i < 3; i++) { try { if (i) continue; await 0; } finally { await 1; log.push(i); } } return "d"; });
+  await a("agen", async () => { const it = (async function* () { try { yield 1; } catch { } finally { await 0; log.push("f"); } })(); await it.next(); return JSON.stringify(await it.return(4)); });
+  bad.pop(); check(as, WANT_ASYNC); })();
+check(out, WANT);
 )JS";
 
 // Recursion that ends by itself is not an error as long as the stack has room
@@ -93959,6 +94094,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
         ok = false;
+    if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
+      ok = false;
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
       ok = false;
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
