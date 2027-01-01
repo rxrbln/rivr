@@ -7069,7 +7069,7 @@ static const char* kWebRound5BootstrapJs = R"JS(
 
 [[gnu::noinline, gnu::cold]] static JSVal natVmCompileCheck(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string src = n > 0 ? rt->toString(a[0]) : "";
-  Parser parser(src, rt);
+  OnFrame<Parser> parser(rt, src, rt);
   parser.parseProgram();
   return JS_TRUE;
 }
@@ -7134,9 +7134,9 @@ static const char* kWebRound5BootstrapJs = R"JS(
   rt->pushErrFrame(ef);
   JSVal res = JS_UNDEF;
   if (setjmp(ef.env) == 0) {
-    Parser parser(src, rt);
+    OnFrame<Parser> parser(rt, src, rt);
     Ast* prog = parser.parseProgram();
-    Compiler comp(*rt);
+    OnFrame<Compiler> comp(rt, *rt);
     JSProto* p = comp.compileProgram(prog, true);
     JSClosure* cl = rt->newClosure(p);
     res = rt->runFunc(cl, ctxV, nullptr, 0);
@@ -8670,7 +8670,7 @@ async function run_tier1_async(tmpDir) {
   rt.currentParseFile = "tier1_test.js";
   {
     Parser p(kTier1TestScript, &rt);
-    Compiler c(rt);
+    OnFrame<Compiler> c(&rt, rt);
     JSProto* mp = c.compileProgram(p.parseProgram());
     rt.runFunc(rt.newClosure(mp), JS_UNDEF, nullptr, 0);
   }

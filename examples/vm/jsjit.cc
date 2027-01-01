@@ -32,6 +32,9 @@
 #include <deque>
 #include <fcntl.h>
 #include <filesystem>
+#ifdef __linux__
+#include <malloc.h>
+#endif
 #include <map>
 #include <memory>
 #include <netdb.h>
@@ -1537,8 +1540,49 @@ const JitCode::Places& JitCode::placeTable() {
   }
   return *unpacked;
 }
+// An object on the stack whose destructor runs also when an error passes its frame, which longjmp() alone would not do
+struct Unwind {
+  Unwind* prev = nullptr;
+  void* obj = nullptr;
+  void (*destroy)(void*) = nullptr;
+};
+static inline Unwind*& unwindTopOf(JSRuntime* rt);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpragmas"
+#pragma GCC diagnostic ignored "-Wdangling-pointer"  // the destructor takes it out again
+static inline void failed(void*) {}  // overloaded for what has to undo more
+template <typename T>
+struct OnFrame : T {
+  template <typename... A>
+  explicit OnFrame(JSRuntime* r, A&&... a) : T(std::forward<A>(a)...), rt(r) {
+    if (!rt)
+      return;
+    link = {unwindTopOf(rt), this, [](void* p) {
+              failed(static_cast<T*>(static_cast<OnFrame*>(p)));
+              static_cast<OnFrame*>(p)->~OnFrame();
+            }};
+    unwindTopOf(rt) = &link;
+  }
+  OnFrame(const OnFrame&) = delete;
+  OnFrame& operator=(const OnFrame&) = delete;
+  template <typename V>
+  OnFrame& operator=(V&& v) {
+    T::operator=(std::forward<V>(v));
+    return *this;
+  }
+  ~OnFrame() {
+    if (rt)
+      unwindTopOf(rt) = link.prev;
+  }
+
+private:
+  JSRuntime* rt;
+  Unwind link;
+};
+#pragma GCC diagnostic pop
 struct ErrFrame {
   jmp_buf env;
+  Unwind* savedUnwind = nullptr;
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
   JSClosure* savedNativeCl = nullptr;
@@ -3391,6 +3435,7 @@ struct JSRuntime {
     }
   };
 
+  Unwind* unwindTop = nullptr;
   inline void pushErrFrame(ErrFrame& ef) {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
@@ -3402,6 +3447,7 @@ struct JSRuntime {
     ef.savedCompileScope = compileScope;
     ef.savedCurScope = curScope;
     ef.savedScopeTop = scopeTop;
+    ef.savedUnwind = unwindTop;
     ef.savedJoinDepth = joinActive.size();
     ef.savedJsonDepth = jsonVisited.size();
     ef.savedJsonStringifyDepth = jsonStringifyDepth;
@@ -9608,6 +9654,22 @@ struct JSRuntime {
     gcTop = gf.prev;
     return ov;
   }
+  // A text made for the call is freed here, as the caller does not go on
+  template <typename S>
+  using IfText = std::enable_if_t<std::is_same_v<S, std::string>, int>;
+  [[noreturn, gnu::noinline, gnu::cold]] void throwWithText(const char* type, std::string& msg) {
+    const JSVal e = newErrorObj(type, msg);
+    std::string().swap(msg);
+    throwVal(e);
+  }
+  template <typename S, IfText<S> = 0>
+  [[noreturn]] void throwTypeError(S&& msg) { throwWithText("TypeError", msg); }
+  template <typename S, IfText<S> = 0>
+  [[noreturn]] void throwRangeError(S&& msg) { throwWithText("RangeError", msg); }
+  template <typename S, IfText<S> = 0>
+  [[noreturn]] void throwRefError(S&& msg) { throwWithText("ReferenceError", msg); }
+  template <typename S, IfText<S> = 0>
+  [[noreturn]] void throwSyntaxError(S&& msg) { throwWithText("SyntaxError", msg); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwTypeError(std::string_view msg) { throwVal(newErrorObj("TypeError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwRangeError(std::string_view msg) { throwVal(newErrorObj("RangeError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwRefError(std::string_view msg) { throwVal(newErrorObj("ReferenceError", msg)); }
@@ -11414,15 +11476,15 @@ struct JSRuntime {
     std::string msg = std::string(set ? "Cannot set" : "Cannot read") + " properties of " + (v == JS_NULL ? "null" : "undefined");
     if (key)
       msg += (set ? " (setting '" : " (reading '") + *key + "')";
-    throwTypeError(msg);
+    throwTypeError(std::move(msg));
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwNullishProp(JSVal v, u32 pid, bool set = false) {
-    const std::string key = propKeyText(pid);
+    const OnFrame<std::string> key(this, propKeyText(pid));
     throwNullishKey(v, &key, set);
   }
   // The key of an object is not computed, that would run code
   [[noreturn, gnu::noinline, gnu::cold]] void throwNullishElem(JSVal v, JSVal key, bool set = false) {
-    const std::string text = isObjectLike(key) ? std::string() : toString(key);
+    const OnFrame<std::string> text(this, isObjectLike(key) ? std::string() : toString(key));
     throwNullishKey(v, isObjectLike(key) ? nullptr : &text, set);
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwNotIterable(JSVal v) {
@@ -13081,6 +13143,8 @@ struct JSRuntime {
       rivr_wasm::restoreFrames(errTop->savedWasmTrap, errTop->savedWasmExn);
       wasmSetCallDepth(wasmState, errTop->savedWasmCallDepth);
 #endif
+      while (unwindTop != errTop->savedUnwind)
+        unwindTop->destroy(unwindTop->obj);
       longjmp(errTop->env, 1);
     }
     if (inUncaughtPrint) {
@@ -13222,6 +13286,7 @@ struct JSRuntime {
   JSVal requireModule(std::string_view reqPath);
   JSVal dynImport(JSVal spec, u32 referrer, JSVal options = JS_UNDEF);
 };
+static inline Unwind*& unwindTopOf(JSRuntime* rt) { return rt->unwindTop; }
 
 // --- Standard Builtins ---
 
@@ -13954,12 +14019,12 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 // Single shared O(n log n) bottom-up stable merge sort over indices (replaces 3 std::stable_sort instantiations).
-[[gnu::noinline, gnu::cold]] static void stableSortIndices(std::vector<size_t>& idx, bool (*less)(void*, size_t, size_t),
+[[gnu::noinline, gnu::cold]] static void stableSortIndices(JSRuntime* rt, std::vector<size_t>& idx, bool (*less)(void*, size_t, size_t),
                                                            void* ud) {
   size_t n = idx.size();
   if (n <= 1)
     return;
-  std::vector<size_t> tmp(n);
+  OnFrame<std::vector<size_t>> tmp(rt, n);
   for (size_t w = 1; w < n; w <<= 1) {
     for (size_t l = 0; l < n; l += (w << 1)) {
       size_t m = std::min(l + w, n), r = std::min(l + (w << 1), n);
@@ -13974,10 +14039,10 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     idx.swap(tmp);
   }
 }
-[[gnu::noinline, gnu::cold]] static void stableSortVals(std::vector<JSVal>& vals, bool (*cmp)(void*, JSVal, JSVal),
+[[gnu::noinline, gnu::cold]] static void stableSortVals(JSRuntime* rt, std::vector<JSVal>& vals, bool (*cmp)(void*, JSVal, JSVal),
                                                         void* ud) {
   size_t n = vals.size();
-  std::vector<size_t> idx(n);
+  OnFrame<std::vector<size_t>> idx(rt, n);
   for (size_t i = 0; i < n; i++)
     idx[i] = i;
   struct Ctx {
@@ -13985,7 +14050,7 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     bool (*cmp)(void*, JSVal, JSVal);
     void* ud;
   } ctx{&vals, cmp, ud};
-  stableSortIndices(idx, [](void* p, size_t a, size_t b) {
+  stableSortIndices(rt, idx, [](void* p, size_t a, size_t b) {
     auto* c = static_cast<Ctx*>(p);
     return c->cmp(c->ud, (*c->vals)[a], (*c->vals)[b]); }, &ctx);
   std::vector<JSVal> out(n);
@@ -13994,9 +14059,9 @@ static JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   vals.swap(out);
 }
 template <class Fn>
-static inline void stableSortValsFn(std::vector<JSVal>& vals, Fn&& fn) {
+static inline void stableSortValsFn(JSRuntime* rt, std::vector<JSVal>& vals, Fn&& fn) {
   using F = std::remove_reference_t<Fn>;
-  stableSortVals(vals, [](void* ud, JSVal x, JSVal y) { return (*static_cast<F*>(ud))(x, y); }, &fn);
+  stableSortVals(rt, vals, [](void* ud, JSVal x, JSVal y) { return (*static_cast<F*>(ud))(x, y); }, &fn);
 }
 
 static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
@@ -14020,7 +14085,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
     rt->arrUnpackI32(arr);
   bool sparse = (arr->flags & (ARR_SPARSE | ARR_BIG_SPARSE)) != 0 || arr->len > arr->cap;
   u32 nUndef = 0, nVals = 0;
-  std::vector<JSVal> vals;
+  OnFrame<std::vector<JSVal>> vals(rt);
   if (arr->flags & ARR_BIG_SPARSE) {
     u32 dense = std::min(arr->len, arr->cap);
     for (u32 i = 0; i < dense; i++) {
@@ -14054,7 +14119,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   }
   nVals = (u32)vals.size();
   // The comparison may take the values out of the array
-  std::vector<JSVal> keep = vals;
+  OnFrame<std::vector<JSVal>> keep(rt, vals);
   GcFrame gfKeep{rt->gcTop, keep.data(), keep.size()};
   rt->gcTop = &gfKeep;
   if (nVals > 1) {
@@ -14066,15 +14131,15 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
       if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
         using Fn2 = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal);
         Fn2 fn = reinterpret_cast<Fn2>(ccl->proto->jitFast);
-        stableSortValsFn(vals, [&](JSVal x, JSVal y) { return toNumber(fn(rt, ccl, JS_UNDEF, x, y)) < 0.0; });
+        stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) { return toNumber(fn(rt, ccl, JS_UNDEF, x, y)) < 0.0; });
       } else if (ccl->proto && ccl->proto->jitEntry) {
         JitEntryFn fn = ccl->proto->jitEntry;
-        stableSortValsFn(vals, [&](JSVal x, JSVal y) {
+        stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
           JSVal ca[2] = {x, y};
           return toNumber(fn(rt, ccl, JS_UNDEF, ca, 2)) < 0.0;
         });
       } else {
-        stableSortValsFn(vals, [&](JSVal x, JSVal y) {
+        stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
           JSVal ca[2] = {x, y};
           return toNumber(rt->call(cmp, JS_UNDEF, ca, 2)) < 0.0;
         });
@@ -14087,7 +14152,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
           break;
         }
       if (allStr) {
-        stableSortValsFn(vals, [](JSVal x, JSVal y) {
+        stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
           return utf16Compare(strView(asPtr<JSString>(x)), strView(asPtr<JSString>(y))) < 0;
         });
       } else {
@@ -14098,7 +14163,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
           keys.push_back(rt->toString(vals[i]));
           idx[i] = i;
         }
-        stableSortIndices(idx, [](void* ud, size_t a, size_t b) {
+        stableSortIndices(rt, idx, [](void* ud, size_t a, size_t b) {
           const auto& ks = *static_cast<const std::vector<std::string>*>(ud);
           return utf16Compare(ks[a], ks[b]) < 0; }, &keys);
         std::vector<JSVal> out(nVals);
@@ -15286,7 +15351,7 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
     if (t == 0.0)
       return 0u;
     if (t < 0.0 || !std::isfinite(t) || t > 2147483647.0)
-      rt->throwRangeError(msg);
+      rt->throwRangeError(std::move(msg));
     return (u32)t;
   };
   if (auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(a[0])) {
@@ -15972,16 +16037,16 @@ static int cmpFloatElem(const void* a, const void* b) {
   GcFrame gf2{rt->gcTop, vals.data(), vals.size()};
   rt->gcTop = &gf2;
   if (isTag(cmp, TAG_FUNC))
-    stableSortValsFn(vals, [&](JSVal x, JSVal y) {
+    stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
       JSVal ca[2] = {x, y};
       return toNumber(rt->call(cmp, JS_UNDEF, ca, 2)) < 0.0;
     });
   else if (t->kind == TA_I64 || t->kind == TA_U64)
-    stableSortValsFn(vals, [](JSVal x, JSVal y) {
+    stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
       return VmBigInt::cmp(bigFromVal(x), bigFromVal(y)) < 0;
     });
   else
-    stableSortValsFn(vals, [](JSVal x, JSVal y) {
+    stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
       double dx = asNum(x), dy = asNum(y);
       if (std::isnan(dx))
         return false;
@@ -16760,7 +16825,7 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
           pushKey(fromPtr(TAG_STR, rt->newString(std::to_string(i))));
       }
     }
-    auto ord = rt->objAllOwnKeys(o, true, false);
+    const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
     for (u32 pid : ord)
       if (!onlyEnum ? !ofFunc || (pid != rt->propLength && pid != rt->propName && pid != rt->propPrototype)
                     : rt->isPropEnumerable(o, pid))
@@ -16878,7 +16943,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         }
       }
     } else if (props) {
-      auto ord = rt->objAllOwnKeys(props, true, true);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
       for (u32 pid : ord) {
         JSObject* po = asPtr<JSObject>(roots[1]);
         if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
@@ -16958,7 +17023,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
           }
         }
       }
-      auto pids = rt->objAllOwnKeys(s, true, true);
+      const OnFrame<std::vector<u32>> pids(rt, rt->objAllOwnKeys(s, true, true));
       for (u32 pid : pids) {
         if (isExcluded(pid))
           continue;
@@ -17014,7 +17079,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     arr = asPtr<JSArray>(roots[1]);
     if ((arr->flags & ARR_HAS_PROPS) && arr->propsObj) {
-      auto pids = rt->objAllOwnKeys(arr->propsObj, true, true);
+      const OnFrame<std::vector<u32>> pids(rt, rt->objAllOwnKeys(arr->propsObj, true, true));
       for (u32 pid : pids) {
         if (isExcluded(pid))
           continue;
@@ -17038,7 +17103,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   } else if (isTag(roots[1], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(roots[1]);
     if (cl->props) {
-      auto pids = rt->objAllOwnKeys(cl->props, true, true);
+      const OnFrame<std::vector<u32>> pids(rt, rt->objAllOwnKeys(cl->props, true, true));
       for (u32 pid : pids) {
         if (isExcluded(pid))
           continue;
@@ -17059,7 +17124,7 @@ static JSVal natObjectAssign(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n <= 1)
     return to;
   // Copy args out of vstack in case getters reallocate vstack during iteration.
-  std::vector<JSVal> roots;
+  OnFrame<std::vector<JSVal>> roots(rt);
   roots.reserve(n);
   roots.push_back(to);
   for (u32 i = 1; i < n; i++)
@@ -17198,7 +17263,7 @@ static JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32
         }
       }
     } else {
-      auto ord = rt->objAllOwnKeys(props, true, true);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
       for (u32 pid : ord) {
         JSObject* po = asPtr<JSObject>(roots[1]);
         if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
@@ -17437,7 +17502,7 @@ static JSVal natAggregateErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 
   JSVal roots[2] = {err, n > 0 ? a[0] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  auto items = n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{};
+  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{});
   JSArray* ea = rt->newArray((u32)items.size());
   for (u32 i = 0; i < (u32)items.size(); i++)
     ea->data[i] = items[i];
@@ -21338,7 +21403,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
     if (!eng->error.empty()) {
       std::string errMsg = std::move(eng->error);
       eng.reset();
-      rt->throwVal(rt->newErrorObj("SyntaxError", errMsg));
+      rt->throwSyntaxError(std::move(errMsg));
     }
     size_t dst = (emptySlot != SIZE_MAX) ? emptySlot : ((ch + (++rt->reEvictCtr & 7u)) & mask);
     rt->reCache[dst].pat = pat;
@@ -21721,8 +21786,8 @@ static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string pat = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "";
-  std::string fl = (n > 1 && a[1] != JS_UNDEF) ? rt->toText(a[1]) : "";
+  OnFrame<std::string> pat(rt, (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "");
+  OnFrame<std::string> fl(rt, (n > 1 && a[1] != JS_UNDEF) ? rt->toText(a[1]) : "");
   if (n > 0) {
     if (auto* src = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
       pat = src->patStr();
@@ -21730,7 +21795,7 @@ static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         fl = src->flagsStr();
     }
   }
-  return makeRegExpObj(rt, std::move(pat), std::move(fl));
+  return makeRegExpObj(rt, pat, fl);
 }
 // For RegExp.$1 and the like
 static inline void recordLegacyReMatch(ReRun& run, size_t start, size_t end) {
@@ -23537,7 +23602,7 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
       JSVal aRoots[2] = {v, JS_UNDEF};
       GcFrame agf{rt->gcTop, aRoots, 2};
       rt->gcTop = &agf;
-      auto ord = rt->objAllOwnKeys(o, true, false);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
       for (u32 pid : ord) {
         JSObject* curO = asPtr<JSObject>(aRoots[0]);
         if (!rt->objHasOwnAny(curO, pid) || !rt->isPropEnumerable(curO, pid))
@@ -23990,7 +24055,7 @@ struct JsonStringifyOpts {
         }
         rt->gcTop = prgf.prev;
       } else {
-        auto ord = rt->objAllOwnKeys(o, true, false);
+        const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
         for (u32 pid : ord) {
           JSObject* curO = asPtr<JSObject>(roots[2]);
           if (!rt->objHasOwnAny(curO, pid) || !rt->isPropEnumerable(curO, pid))
@@ -24224,7 +24289,7 @@ static JSVal natJsonStringify(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     JSVal roots[2] = {mv, a[0]};
     GcFrame gf{rt->gcTop, roots, 2};
     rt->gcTop = &gf;
-    auto items = rt->iterableToVec(roots[1]);
+    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[1]));
     GcFrame gf2{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gf2;
     for (JSVal item : items) {
@@ -24394,7 +24459,7 @@ static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[3] = {itemsArg, cb, mv};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  auto items = rt->iterableToVec(roots[0]);
+  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[0]));
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal ca[2] = {items[i], fromNum((double)i)};
     JSVal key = rt->call(roots[1], JS_UNDEF, ca, 2);
@@ -24747,7 +24812,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
           }
         }
       }
-      auto ord = rt->objAllOwnKeys(o, true, false);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
       rt->arrEnsure(asPtr<JSArray>(roots[1]), asPtr<JSArray>(roots[1])->len + (u32)ord.size());
       for (u32 pid : ord) {
         o = asPtr<JSObject>(roots[0]);
@@ -24790,7 +24855,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
     }
     arr = asPtr<JSArray>(roots[0]);
     if ((arr->flags & ARR_HAS_PROPS) && arr->propsObj) {
-      auto ord = rt->objAllOwnKeys(arr->propsObj, true, false);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(arr->propsObj, true, false));
       for (u32 pid : ord) {
         arr = asPtr<JSArray>(roots[0]);
         JSObject* po = (arr->flags & ARR_HAS_PROPS) ? arr->propsObj : nullptr;
@@ -24818,7 +24883,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
   } else if (isTag(roots[0], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(roots[0]);
     if (cl->props) {
-      auto ord = rt->objAllOwnKeys(cl->props, true, false);
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(cl->props, true, false));
       for (u32 pid : ord) {
         cl = asPtr<JSClosure>(roots[0]);
         if (!cl->props || !rt->objHasOwnAny(cl->props, pid) || !rt->isPropEnumerable(cl->props, pid))
@@ -24844,7 +24909,7 @@ static JSVal natObjectFromEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   if (n > 0) {
-    auto items = rt->iterableToVec(a[0]);
+    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
     for (JSVal it : items) {
       if (isTag(it, TAG_ARR)) {
         JSArray* p = asPtr<JSArray>(it);
@@ -24871,7 +24936,7 @@ static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[3] = {itemsArg, cb, ov};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  auto items = rt->iterableToVec(roots[0]);
+  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[0]));
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal ca[2] = {items[i], fromNum((double)i)};
     u32 pid = rt->propKeyId(rt->call(roots[1], JS_UNDEF, ca, 2));
@@ -24939,7 +25004,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
   create(nullptr);
   const JSNativeFn nat = isTag(roots[2], TAG_FUNC) ? asPtr<JSClosure>(roots[2])->native : nullptr;
   if (nat == natArrIter || nat == natStrIter || nat == natMapIter || nat == natSetIter) {
-    auto items = rt->iterableToVec(src);
+    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(src));
     GcFrame gfI{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gfI;
     for (JSVal v : items)
@@ -25781,7 +25846,7 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
     seen[v] = dv;
     keepRoot(v);
     keepRoot(dv);
-    const auto ord = rt->objAllOwnKeys(o, true, false);
+    const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
     for (u32 pid : ord) {
       if (!rt->objHasOwnAny(o, pid) || !rt->isPropEnumerable(o, pid))
         continue;
@@ -25797,7 +25862,7 @@ static JSVal natStructuredClone(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     return JS_UNDEF;
   size_t savedTop = rt->vtop;
-  std::unordered_map<JSVal, JSVal> seen;
+  OnFrame<std::unordered_map<JSVal, JSVal>> seen(rt);
   JSVal res = structuredCloneRec(rt, a[0], seen);
   rt->vtop = savedTop;
   return res;
@@ -26180,7 +26245,7 @@ static JSVal natBigIntValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   if (n > 0 && !isNullish(roots[1])) {
-    auto items = rt->iterableToVec(roots[1]);
+    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[1]));
     GcFrame gf2{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gf2;
     for (JSVal item : items) {
@@ -27607,7 +27672,7 @@ static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt-
 static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(setValuesArr(rt, th), 0, SIK_SET); }
 
 [[gnu::noinline, gnu::cold]] std::vector<JSVal> JSRuntime::iterableToVec(JSVal iterable) {
-  std::vector<JSVal> out;
+  OnFrame<std::vector<JSVal>> out(this);
   if (isNullish(iterable))
     throwNotIterable(iterable);
   JSVal roots[5] = {iterable, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
@@ -29056,7 +29121,7 @@ static JSVal natPromiseAll(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
   roots[1] = ov;
-  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
   GcFrame gfItems{rt->gcTop, items.data(), items.size()};
   if (!items.empty())
     rt->gcTop = &gfItems;
@@ -29095,7 +29160,7 @@ static JSVal natPromiseRace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
   roots[1] = ov;
-  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
   GcFrame gfItems{rt->gcTop, items.data(), items.size()};
   if (!items.empty())
     rt->gcTop = &gfItems;
@@ -29138,7 +29203,7 @@ static JSVal natPromiseSettledStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
   roots[1] = ov;
-  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
   GcFrame gfItems{rt->gcTop, items.data(), items.size()};
   if (!items.empty())
     rt->gcTop = &gfItems;
@@ -29201,7 +29266,7 @@ static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* out = rt->newPromise();
   JSVal ov = fromPtr(TAG_OBJ, out);
   roots[1] = ov;
-  auto items = n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{};
+  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
   GcFrame gfItems{rt->gcTop, items.data(), items.size()};
   if (!items.empty())
     rt->gcTop = &gfItems;
@@ -29715,7 +29780,7 @@ static JSVal natUrlParamsSort(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   std::vector<size_t> idx(n);
   for (size_t i = 0; i < n; i++)
     idx[i] = i;
-  stableSortIndices(idx, [](void* ud, size_t a, size_t b) {
+  stableSortIndices(rt, idx, [](void* ud, size_t a, size_t b) {
     const auto& es = *static_cast<const std::vector<std::pair<std::string, std::string>>*>(ud);
     return utf16Compare(es[a].first, es[b].first) < 0; }, &up->entries);
   std::vector<std::pair<std::string, std::string>> out;
@@ -31618,7 +31683,7 @@ static JSVal natAbortSignalTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
 [[gnu::noinline, gnu::cold]] static JSVal natAbortSignalAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     rt->throwTypeError("AbortSignal.any requires an iterable of AbortSignals");
-  auto items = rt->iterableToVec(a[0]);
+  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
   std::vector<JSObject*> srcSigs;
   srcSigs.reserve(items.size());
   for (JSVal v : items) {
@@ -32674,7 +32739,7 @@ static JSVal natEval(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 static void checkOneFunction(JSRuntime* rt, const std::string& src);
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
-  std::string params, body;
+  OnFrame<std::string> params(rt), body(rt);
   if (n > 0) {
     body = rt->toText(a[n - 1]);
     if (body.size() > (16u << 20))
@@ -32682,19 +32747,19 @@ static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 
     for (u32 i = 0; i + 1 < n; i++) {
       if (i)
         params += ',';
-      std::string p = rt->toText(a[i]);
+      const OnFrame<std::string> p(rt, rt->toText(a[i]));
       if (params.size() + p.size() + body.size() > (16u << 20))
         rt->throwRangeError("Invalid string length");
       params += p;
     }
   }
   const auto textWith = [&](const std::string& inner) { return "(" + std::string(prefix) + " anonymous(" + params + "\n) {\n" + inner + "\n})"; };
-  const std::string src = textWith(body);
+  const OnFrame<std::string> src(rt, textWith(body));
   rt->checkEvalAllowed(src);
   // The parameters have to be complete on their own; then the body cannot be anything else either
   const bool plain = params.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$, ") == std::string::npos;
   if (!plain)
-    checkOneFunction(rt, textWith(""));
+    checkOneFunction(rt, OnFrame<std::string>(rt, textWith("")));
   return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope(), JSRuntime::CodeKind::Function);
 }
 static JSVal natFunctionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -39961,24 +40026,29 @@ struct Parser {
                                                                                                  : (lex.kind == T_ID ? "Unexpected identifier '" : "Unexpected token '") + std::string(tok) + "'";
     else
       text = std::string(m) + (tok.empty() ? std::string() : " near '" + std::string(tok) + "'");
-    fail(text);
+    fail(std::move(text));
   }
-  [[noreturn]] void fail(const std::string& text) {
+  [[noreturn]] void fail(std::string text) {
     if (rt) {
-      JSVal e = rt->newErrorObj("SyntaxError", text);
-      GcFrame gf{rt->gcTop, &e, 1};
-      rt->gcTop = &gf;
-      std::string stack = rt->toString(rt->getProp(e, rt->propStack));
-      const std::string url = rt->currentParseFile.empty() ? "<anonymous>" : rt->currentParseFile;
-      stack.insert(std::min(stack.size(), text.size() + 13), "\n    at " + url + ":" + std::to_string(lex.tokLine) + ":" + std::to_string(lex.tokCol));
-      rt->setHiddenProp(asPtr<JSObject>(e), rt->propStack, fromPtr(TAG_STR, rt->newString(stack)));
-      rt->gcTop = gf.prev;
-      rt->thrownVal = e;
-      rt->throwPlace = {nullptr, ~0u, url, lex.tokLine, lex.tokCol};
+      const JSVal e = errorHere(text);
+      std::string().swap(text);
       rt->throwVal(e);
     }
     fprintf(stderr, "jsjit: parse error (%s) at %u:%u\n", text.c_str(), lex.tokLine, lex.tokCol);
     exit(1);
+  }
+  JSVal errorHere(const std::string& text) {
+    JSVal e = rt->newErrorObj("SyntaxError", text);
+    GcFrame gf{rt->gcTop, &e, 1};
+    rt->gcTop = &gf;
+    std::string stack = rt->toString(rt->getProp(e, rt->propStack));
+    const std::string url = rt->currentParseFile.empty() ? "<anonymous>" : rt->currentParseFile;
+    stack.insert(std::min(stack.size(), text.size() + 13), "\n    at " + url + ":" + std::to_string(lex.tokLine) + ":" + std::to_string(lex.tokCol));
+    rt->setHiddenProp(asPtr<JSObject>(e), rt->propStack, fromPtr(TAG_STR, rt->newString(stack)));
+    rt->gcTop = gf.prev;
+    rt->thrownVal = e;
+    rt->throwPlace = {nullptr, ~0u, url, lex.tokLine, lex.tokCol};
+    return e;
   }
   void expect(int k) {
     if (lex.kind != k)
@@ -40223,7 +40293,7 @@ struct Parser {
     if (match('{')) {
       Ast* p = mk(AstKind::ObjPat);
       while (lex.kind != '}' && lex.kind != T_EOF) {
-        ObjProp pr;
+        OnFrame<ObjProp> pr(rt);
         if (match(T_DOT3)) {
           pr.isSpread = true;
           pr.val = parsePattern();
@@ -40274,10 +40344,10 @@ struct Parser {
 
   std::vector<Param> parseParamList() {
     const AllowIn in(*this);
-    std::vector<Param> ps;
+    OnFrame<std::vector<Param>> ps(rt);
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
-      Param p;
+      OnFrame<Param> p(rt);
       if (match(T_DOT3))
         p.isRest = true;
       if (lex.kind == '[' || lex.kind == '{') {
@@ -40432,13 +40502,13 @@ struct Parser {
       cl->a = parseUnary();
     expect('{');
     bool hasCtor = false;
-    std::unordered_map<std::string, u8> privates;  // 1: getter, 2: setter, 3: anything else; 4: static
+    OnFrame<std::unordered_map<std::string, u8>> privates(rt);  // 1: getter, 2: setter, 3: anything else; 4: static
     while (lex.kind != '}' && lex.kind != T_EOF) {
       if (match(';'))
         continue;
       bool isStatic = false;
       if (lex.kind == T_ID && lex.text == "static") {
-        Lexer save = lex;
+        OnFrame<Lexer> save(rt, lex);
         lex.next();
         if (lex.kind == '{') {
           const ClassCode code(*this, true);
@@ -40454,7 +40524,7 @@ struct Parser {
       size_t mStart = lex.tokStart;
       bool mAsync = false;
       if (lex.kind == T_ID && lex.text == "async") {
-        Lexer save = lex;
+        OnFrame<Lexer> save(rt, lex);
         lex.next();
         if (!lex.hadNewline && lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
           mAsync = true;
@@ -40464,7 +40534,7 @@ struct Parser {
       bool mGen = match('*');
       u8 accKind = 0;
       if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
-        Lexer save = lex;
+        OnFrame<Lexer> save(rt, lex);
         u8 ak = lex.text == "get" ? 1 : 2;
         lex.next();
         if (lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
@@ -40473,7 +40543,7 @@ struct Parser {
           lex = save;
       }
       Ast* keyExpr = nullptr;
-      std::string mname;
+      OnFrame<std::string> mname(rt);
       bool isPrivate = false;
       if (lex.kind == T_PRIV_ID) {
         mname = lex.text;
@@ -40530,7 +40600,7 @@ struct Parser {
         std::string prefix = cl->str.empty() ? "" : cl->str + ".";
         fn->str = prefix + (accKind == 1 ? "get " : accKind == 2 ? "set "
                                                                  : "") +
-                  (keyExpr ? "<method>" : mname);
+                  (keyExpr ? std::string("<method>") : mname);
         extOf(fn).nameOff = (u32)(keyExpr ? fn->str.size() : prefix.size());
       }
       bool prevA = inAsync, prevG = inGen;
@@ -40546,7 +40616,7 @@ struct Parser {
         expect('(');
         if (lex.kind == ')' || lex.kind == T_DOT3)
           err("Setter must have exactly one formal parameter");
-        Param p;
+        OnFrame<Param> p(rt);
         if (lex.kind == '[' || lex.kind == '{')
           p.pat = parsePattern();
         else {
@@ -40592,7 +40662,7 @@ struct Parser {
     return n;
   }
   VarItem parseVarTarget(int op) {
-    VarItem vi;
+    OnFrame<VarItem> vi(rt);
     if (lex.kind == '[' || lex.kind == '{') {
       vi.pat = parsePattern();
       if (op != T_VAR && bindsLet(vi.pat))
@@ -40690,7 +40760,7 @@ struct Parser {
     Ast* n = mk(AstKind::Import);
     if (lex.kind != T_STR) {
       if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-        Lexer sv = lex;
+        OnFrame<Lexer> sv(rt, lex);
         lex.next();
         if (lex.kind != '*' && (lex.kind != T_ID || lex.text == "from"))
           lex = sv;
@@ -40716,7 +40786,7 @@ struct Parser {
       n->flag = true;   // default export
       n->flag2 = true;  // of a declaration
       size_t fStart = lex.tokStart;
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       if (match(T_FN))
         n->a = parseFunc(false, false, fStart);
       else if (match(T_CLASS))
@@ -40777,7 +40847,7 @@ struct Parser {
       return n;
     }
     if (lex.kind == T_ID && lex.text == "async") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       if (!lex.hadNewline && match(T_FN)) {
         n->a = parseFunc(true, true, fStart);
@@ -40796,7 +40866,7 @@ struct Parser {
   enum class Sub { Loop, If, Label };  // where a function can stand without a block in sloppy code
   Ast* parseSubStmt(Sub where = Sub::Loop) {
     if (lex.kind == T_LET) {
-      const Lexer save = lex;
+      const OnFrame<Lexer> save(rt, lex);
       if (lex.next() == '[')
         fail("Lexical declaration cannot appear in a single-statement context");
       lex = save;
@@ -40844,7 +40914,7 @@ struct Parser {
     if (match(';'))
       return mk(AstKind::Block);
     if (lex.kind == T_IMPORT) {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       if (lex.kind != '(' && lex.kind != '.') {
         if (!top || inEval)
@@ -40862,7 +40932,7 @@ struct Parser {
     if (lex.kind == T_CONST || lex.kind == T_VAR)
       return parseVarDecl(true);
     if (lex.kind == T_LET) {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       const bool isDecl = (inList || !lex.hadNewline) && (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{');
       lex = save;
@@ -40877,14 +40947,14 @@ struct Parser {
       return mk(AstKind::Block);
     }
     if (lex.kind == T_ID && lex.text == "using") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       if (!lex.hadNewline && lex.kind == T_ID && !(top && inEval))
         return parseVarDecl(true, T_USING);
       lex = save;
     }
     if (allowAwait() && lex.kind == T_ID && lex.text == "await") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       if (!lex.hadNewline && lex.kind == T_ID && lex.text == "using") {
         lex.next();
@@ -40899,7 +40969,7 @@ struct Parser {
       return parseFunc(true, false, st);
     }
     if (lex.kind == T_ID && lex.text == "async") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       size_t st = lex.tokStart;
       lex.next();
       if (!lex.hadNewline && match(T_FN))
@@ -40949,7 +41019,7 @@ struct Parser {
       return n;
     }
     if (lex.kind == T_ID && lex.text == "with") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       lex.next();
       if (match('(')) {
         if (strict)
@@ -40963,7 +41033,7 @@ struct Parser {
       lex = save;
     }
     if (lex.kind == T_ID || lex.kind == T_LET) {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       std::string lbl = lex.text;
       lex.next();
       if (match(':')) {
@@ -41031,7 +41101,7 @@ struct Parser {
       expect('(');
       // Detect for..of / for..in (including destructuring patterns and using / await using!)
       int usingDecl = 0;
-      Lexer forSave = lex;
+      OnFrame<Lexer> forSave(rt, lex);
       if (lex.kind == T_ID && lex.text == "using") {
         lex.next();
         if (!lex.hadNewline && lex.kind == T_ID)
@@ -41049,7 +41119,7 @@ struct Parser {
           lex = forSave;
       }
       if (usingDecl) {
-        Lexer afterUsing = lex;
+        OnFrame<Lexer> afterUsing(rt, lex);
         std::string vname = lex.text;
         lex.next();
         if (lex.kind == T_ID && lex.text == "of") {
@@ -41081,13 +41151,13 @@ struct Parser {
       }
       bool isDecl = lex.kind == T_CONST || lex.kind == T_VAR;
       if (lex.kind == T_LET) {
-        const Lexer save = lex;
+        const OnFrame<Lexer> save(rt, lex);
         const int k = lex.next();
         isDecl = k == T_ID || k == T_LET || k == '[' || k == '{';
         lex = save;
       }
       Ast *decl = nullptr, *head = nullptr;
-      VarItem item;
+      OnFrame<VarItem> item(rt);
       const bool outerCover = std::exchange(cover, false);
       const bool isLet = lex.kind == T_LET;
       const bool isAsync = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
@@ -41288,7 +41358,7 @@ struct Parser {
       Ast* b;
       size_t pos;
     };
-    std::vector<AssignFrame> frames;
+    OnFrame<std::vector<AssignFrame>> frames(rt);
     Ast* cur = nullptr;
     for (;;) {
       const size_t start = lex.tokStart;
@@ -41311,7 +41381,7 @@ struct Parser {
       std::optional<Lexer> paren;
       const bool isAsync = lex.kind == T_ID && lex.text == "async";
       if (isAsync) {
-        const Lexer save = lex;
+        const OnFrame<Lexer> save(rt, lex);
         lex.next();
         if (!lex.hadNewline && (lex.kind == T_ID || lex.kind == T_LET)) {
           const std::string name = lex.text;
@@ -41438,8 +41508,8 @@ struct Parser {
       if (lhs->kind == AstKind::PrivIdent && (k != T_IN || lhs->paren))
         err("private identifier is only valid on left-hand side of 'in'");
       if (ra) {
-        std::vector<Ast*> powChain;
-        std::vector<size_t> powPos;
+        OnFrame<std::vector<Ast*>> powChain(rt);
+        OnFrame<std::vector<size_t>> powPos(rt);
         powChain.push_back(lhs);
         while (lex.kind == k) {
           if (const Ast* base = powChain.back(); (base->kind == AstKind::Unary || base->kind == AstKind::Await) && !base->paren)
@@ -41491,7 +41561,7 @@ struct Parser {
       int op;
       size_t pos;
     };
-    std::vector<UnaryOp> ops;
+    OnFrame<std::vector<UnaryOp>> ops(rt);
     for (;;) {
       int k = lex.kind;
       const size_t at = lex.tokStart;
@@ -41502,7 +41572,7 @@ struct Parser {
         return n;
       }
       if (allowAwait() && k == T_ID && lex.text == "await") {
-        Lexer save = lex;
+        OnFrame<Lexer> save(rt, lex);
         lex.next();
         if (inAsync || (lex.kind != '=' && lex.kind != ';' && lex.kind != ',' && lex.kind != ')' &&
                         lex.kind != ']' && lex.kind != '}' && lex.kind != ':' && lex.kind != T_EOF)) {
@@ -41852,7 +41922,7 @@ struct Parser {
       return parseFunc(false, false, st);
     }
     if (k == T_ID && lex.text == "async") {
-      Lexer save = lex;
+      OnFrame<Lexer> save(rt, lex);
       size_t st = lex.tokStart;
       lex.next();
       if (!lex.hadNewline && match(T_FN))
@@ -41896,7 +41966,7 @@ struct Parser {
         onlyArrow = true;
         parseAssign(true);
       }
-      const Lexer close = lex;
+      const OnFrame<Lexer> close(rt, lex);
       expect(')');
       if (lex.kind == T_ARROW && !lex.hadNewline) {
         arrowSeen = at;
@@ -41941,7 +42011,7 @@ struct Parser {
     if (match('{')) {
       Ast* o = mk(AstKind::ObjLit);
       while (lex.kind != '}' && lex.kind != T_EOF) {
-        ObjProp p;
+        OnFrame<ObjProp> p(rt);
         if (match(T_DOT3)) {
           p.isSpread = true;
           p.val = parseAssign(true);
@@ -41955,7 +42025,7 @@ struct Parser {
         size_t omStart = lex.tokStart;
         bool mAsync = false, mGen = false;
         if (lex.kind == T_ID && lex.text == "async") {
-          Lexer save = lex;
+          OnFrame<Lexer> save(rt, lex);
           lex.next();
           if (!lex.hadNewline && lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=')
             mAsync = true;
@@ -41965,7 +42035,7 @@ struct Parser {
         if (match('*'))
           mGen = true;
         if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
-          Lexer save = lex;
+          OnFrame<Lexer> save(rt, lex);
           u8 ak = lex.text == "get" ? 1 : 2;
           lex.next();
           if (lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=') {
@@ -41994,7 +42064,7 @@ struct Parser {
               expect('(');
               if (lex.kind == ')' || lex.kind == T_DOT3)
                 err("Setter must have exactly one formal parameter");
-              Param sp;
+              OnFrame<Param> sp(rt);
               if (lex.kind == '[' || lex.kind == '{')
                 sp.pat = parsePattern();
               else {
@@ -42234,6 +42304,13 @@ struct Compiler {
     rt.throwSyntaxError("Private field '" + name + "' must be declared in an enclosing class");
   }
 
+  // The functions of a program that does not compile are seen by nothing
+  struct NewProtos {
+    JSRuntime& rt;
+    size_t before;
+    explicit NewProtos(JSRuntime& r) : rt(r), before(r.protos.size()) {}
+    friend void failed(NewProtos* n) { n->rt.protos.resize(n->before); }
+  };
   explicit Compiler(JSRuntime& r) : rt(r) {}
 
   JSProto* newProto(const std::string& name) {
@@ -42863,7 +42940,7 @@ struct Compiler {
   // Emits hit(object) for the first object that has the name, else miss()
   template <typename Hit, typename Miss>
   void emitWithLookup(const VarRef& r, Hit hit, Miss miss, bool store = false) {
-    std::vector<u32> done;
+    OnFrame<std::vector<u32>> done(&rt);
     for (const VarRef& obj : r.with->objs) {
       emitLoadVar(obj);
       emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL
@@ -43236,7 +43313,9 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] void validateBlockEarlyErrors(const Ast* blk, const std::unordered_set<std::string>* outerForbid = nullptr) {
     if (!blk || blk->kind != AstKind::Block)
       return;
-    std::unordered_set<std::string> lexNames, varNames, plainFns;
+    OnFrame<std::unordered_set<std::string>> lexNames(&rt);
+    OnFrame<std::unordered_set<std::string>> varNames(&rt);
+    OnFrame<std::unordered_set<std::string>> plainFns(&rt);
     bool strict = fc && fc->proto && fc->proto->isStrict;
     auto addLex = [&](const std::string& nm) {
       if (nm.empty())
@@ -43284,7 +43363,7 @@ struct Compiler {
       for (const std::string& vn : varNames)
         if (lexNames.count(vn))
           rt.throwSyntaxError("Identifier '" + vn + "' has already been declared");
-      std::vector<std::string> nestedVars;
+      OnFrame<std::vector<std::string>> nestedVars(&rt);
       for (const Ast* s : blk->list)
         if (s && s->kind != AstKind::VarDecl && s->kind != AstKind::Func && s->kind != AstKind::Class)
           hoistVarDecls(s, nestedVars, 0, false);
@@ -43296,7 +43375,7 @@ struct Compiler {
 
   // The names of `let` and `const` in the head of a loop: each once, and no `var` in the body
   void checkLoopNames(const Ast* s, const Ast* body) {
-    std::unordered_set<std::string> names;
+    OnFrame<std::unordered_set<std::string>> names(&rt);
     auto add = [&](const std::string& nm) {
       if (!names.insert(nm).second)
         rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
@@ -43307,7 +43386,7 @@ struct Compiler {
     else
       for (const auto& v : s->a->vars())
         addItem(v.pat, v.name);
-    std::vector<std::string> vars;
+    OnFrame<std::vector<std::string>> vars(&rt);
     hoistVarDecls(body, vars, 0, false);
     for (const std::string& nm : vars)
       if (names.count(nm))
@@ -43786,13 +43865,14 @@ struct Compiler {
                                                     const std::unordered_set<std::string>& lexEnvNames = {},
                                                     const EvalSite* site = nullptr, const EvalVars* evalVars = nullptr) {
     const auto* privEnv = site ? &site->privPids : nullptr;
+    const OnFrame<NewProtos> newProtos(&rt, rt);
     JSProto* evalP = newProto("__eval__");
     evalP->isStrict = parentStrict || hasUseStrictDirective(prog);
     evalP->fileName = rt.currentParseFile;
     if (prog->ext)
       evalP->sourceBuf = prog->ext->srcBuf;
     if (!evalP->isStrict && !lexEnvNames.empty()) {
-      std::vector<std::string> hvars;
+      OnFrame<std::vector<std::string>> hvars(&rt);
       hoistVarDecls(prog, hvars, 0, true);
       for (const auto& vn : hvars)
         if (lexEnvNames.count(vn))
@@ -43803,7 +43883,7 @@ struct Compiler {
       classScopes.push_back(ClassScope{*privEnv});
       pushedPriv = true;
     }
-    FnCtx root;
+    OnFrame<FnCtx> root(&rt);
     root.proto = evalP;
     root.isGlobal = parentGlobal && !evalP->isStrict && envNames.empty();
     root.isEval = !root.isGlobal;
@@ -43828,7 +43908,7 @@ struct Compiler {
     root.prog = prog;
     fc = &root;
     if (evalP->isStrict) {
-      std::vector<std::string> own;
+      OnFrame<std::vector<std::string>> own(&rt);
       hoistVarDecls(prog, own);
       for (const std::string& nm : own)
         if (!root.scopes[0].count(nm)) {
@@ -43869,7 +43949,8 @@ struct Compiler {
   // The names of a script with a global object of its own, which is `this`
   void enterScriptScope(const Ast* prog, bool isEval) {
     auto& sc = rt.scriptScopes[rt.compileScope];
-    std::vector<std::string> vars, lex;
+    OnFrame<std::vector<std::string>> vars(&rt);
+    OnFrame<std::vector<std::string>> lex(&rt);
     hoistVarDecls(prog, vars, 0, true);
     for (const Ast* st : prog->list)
       if (st->kind == AstKind::Class)
@@ -43899,13 +43980,14 @@ struct Compiler {
     fc->withSlots.push_back(FnCtx::WithBinding{kScriptGlobal, ws, 0});
   }
   JSProto* compileProgram(const Ast* prog, bool returnLastExpr = false) {
+    const OnFrame<NewProtos> newProtos(&rt, rt);
     JSProto* mainP = newProto("__main__");
     mainP->isStrict = hasUseStrictDirective(prog);
     mainP->isAsync = hasTopLevelAwait(prog);
     mainP->fileName = rt.currentParseFile;
     if (prog->ext)
       mainP->sourceBuf = prog->ext->srcBuf;
-    FnCtx root;
+    OnFrame<FnCtx> root(&rt);
     root.proto = mainP;
     root.isGlobal = true;
     root.prog = prog;
@@ -43919,7 +44001,7 @@ struct Compiler {
     if (rt.compileScope)
       enterScriptScope(prog, returnLastExpr);
     else {
-      std::vector<std::string> hvars;
+      OnFrame<std::vector<std::string>> hvars(&rt);
       hoistVarDecls(prog, hvars, 0, true);
       noteBlockFns(prog, [&](const std::string& nm) { return rt.globalLexical[rt.internGlobal(nm)] != 0; }, [&](const std::string& nm) { hvars.push_back(nm); });
       for (const auto& vn : hvars) {
@@ -44068,7 +44150,7 @@ struct Compiler {
     p->fileName = rt.currentParseFile;
     p->isStrict = true;
     p->isMethod = true;
-    FnCtx ctx;
+    OnFrame<FnCtx> ctx(&rt);
     ctx.parent = fc;
     ctx.proto = p;
     ctx.isGlobal = false;
@@ -44119,7 +44201,7 @@ struct Compiler {
   // captured itself. once: that function runs once
   void markConstUpvals(JSProto* child, const std::vector<bool>& fixed, bool direct, bool once) {
     rt.checkStack();
-    std::vector<bool> childFixed(child->upvalDescs.size(), false);
+    OnFrame<std::vector<bool>> childFixed(&rt, child->upvalDescs.size(), false);
     for (size_t u = 0; u < child->upvalDescs.size(); u++) {
       const UpvalDesc d = child->upvalDescs[u];
       if (d.inLocal != direct || d.idx >= fixed.size() || !fixed[d.idx])
@@ -44148,7 +44230,8 @@ struct Compiler {
   // `init` makes the hoisted functions of a module, `body` runs it. Both get a cell for each of their upvalDescs, which
   // are numbers in `names`
   [[gnu::noinline, gnu::cold]] void compileModule(const Ast* prog, std::vector<ModuleName>& names, JSProto*& init, JSProto*& body) {
-    FnCtx env;
+    const OnFrame<NewProtos> newProtos(&rt, rt);
+    OnFrame<FnCtx> env(&rt);
     env.proto = newProto("<module>");
     env.proto->isStrict = true;
     env.proto->fileName = rt.currentParseFile;
@@ -44164,9 +44247,9 @@ struct Compiler {
     moduleNameSet.assign(names.size(), false);
 
     // What is left of the statements without import and export. Hoisted functions that others see are made by `init`
-    std::deque<Ast> made;
-    std::deque<AstExtra> madeExt;
-    std::vector<const Ast*> fns;
+    OnFrame<std::deque<Ast>> made(&rt);
+    OnFrame<std::deque<AstExtra>> madeExt(&rt);
+    OnFrame<std::vector<const Ast*>> fns(&rt);
     const bool waits = hasTopLevelAwait(prog);
     Ast rest = *prog;
     rest.list.clear();
@@ -44199,7 +44282,7 @@ struct Compiler {
     init->sourceBuf = prog->ext->srcBuf;
     init->isStrict = true;
     {
-      FnCtx ctx;
+      OnFrame<FnCtx> ctx(&rt);
       ctx.parent = &env;
       ctx.proto = init;
       ctx.scopes.emplace_back();
@@ -44232,12 +44315,12 @@ struct Compiler {
     body = compileFuncBody(&run, false, {}, {}, false, true);
     moduleBody = nullptr;
 
-    std::vector<bool> fixed(names.size());
+    OnFrame<std::vector<bool>> fixed(&rt, names.size());
     for (size_t i = 0; i < names.size(); i++)
       fixed[i] = names[i].fixed = names[i].isImport ? neverChanges(names[i].isConst) : !env.localReassigned[i];
     for (JSProto* p : {init, body}) {
       p->constUpvalMask = p->iifeConstUpvalMask = 0;  // it sets them itself
-      std::vector<bool> up(p->upvalDescs.size());
+      OnFrame<std::vector<bool>> up(&rt, p->upvalDescs.size());
       for (size_t u = 0; u < up.size(); u++)
         up[u] = fixed[p->upvalDescs[u].idx];
       if (p->evalSites.empty())
@@ -44345,7 +44428,7 @@ struct Compiler {
             fc->outerNamesBase.insert(kv.first);
           fc->outerNamesBaseSz = curBaseSz;
         }
-        std::vector<std::string_view> blkNames;
+        OnFrame<std::vector<std::string_view>> blkNames(&rt);
         if (fc->scopes.size() > 1) {
           for (size_t si = 1; si < fc->scopes.size(); si++)
             for (const auto& kv : fc->scopes[si])
@@ -44476,7 +44559,7 @@ struct Compiler {
       rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
     if (p->isStrict && !p->isMethod && !isCtor)
       checkStrictName(fnAst->str);
-    std::unordered_set<std::string> seenParams;
+    OnFrame<std::unordered_set<std::string>> seenParams(&rt);
     {
       auto addParamName = [&](const std::string& pnm) {
         if (pnm.empty())
@@ -44499,7 +44582,7 @@ struct Compiler {
           addParamName(par.name);
       }
     }
-    FnCtx ctx;
+    OnFrame<FnCtx> ctx(&rt);
     ctx.parent = reuseProto ? nullptr : fc;
     ctx.proto = p;
     ctx.isGlobal = false;
@@ -44547,7 +44630,7 @@ struct Compiler {
           needArgs = true;
     }
     bool mappedArgs = needArgs && !p->isStrict && !hasNonSimpleParams && nfixed > 0;
-    std::vector<std::pair<u32, bool>> paramSlots;
+    OnFrame<std::vector<std::pair<u32, bool>>> paramSlots(&rt);
     for (size_t i = 0; i < fnAst->params().size(); i++) {
       bool cap = !fnAst->params()[i].pat &&
                  (mappedArgs || ctx.boxAllLocals || ctx.capturedNames.count(fnAst->params()[i].name) != 0);
@@ -44556,7 +44639,7 @@ struct Compiler {
     }
     if (mappedArgs) {
       p->mappedArgSlots.assign(nfixed, UINT32_MAX);
-      std::unordered_set<std::string> lastSeen;
+      OnFrame<std::unordered_set<std::string>> lastSeen(&rt);
       for (int i = (int)nfixed - 1; i >= 0; i--) {
         const std::string& pnm = fnAst->params()[(size_t)i].name;
         if (!pnm.empty() && lastSeen.insert(pnm).second)
@@ -44634,10 +44717,10 @@ struct Compiler {
       fc->withSlots.push_back(FnCtx::WithBinding{kEvalVars + std::to_string(rt.withSeq++), ws, 0});
       fc->ownEvalVars = true;
     }
-    std::vector<u32> held(fnAst->params().size(), UINT32_MAX);
+    OnFrame<std::vector<u32>> held(&rt, fnAst->params().size(), UINT32_MAX);
     bool lateRest = false;
     if (hasNonSimpleParams) {
-      std::unordered_set<std::string_view> refs;
+      OnFrame<std::unordered_set<std::string_view>> refs(&rt);
       bool eval = false;
       auto uninit = [&](u32 s, bool cap) {
         if (cap)
@@ -44748,10 +44831,10 @@ struct Compiler {
     }
     // Hoist all `var` declarations to function entry so captured vars inside branches always have valid cells!
     {
-      std::vector<std::string> hvars;
+      OnFrame<std::vector<std::string>> hvars(&rt);
       // A variable with the name of a parameter is one of its own if closures of the parameter list use that parameter
       if (hasNonSimpleParams) {
-        std::unordered_set<std::string_view> refs;
+        OnFrame<std::unordered_set<std::string_view>> refs(&rt);
         for (const auto& par : fnAst->params()) {
           collectRefs(par.def, refs, false);
           collectRefs(par.pat, refs, false);
@@ -44818,8 +44901,9 @@ struct Compiler {
       const auto& bc = p->code;
       u32 maLoc = UINT32_MAX, maCnt = 0, useCnt = 0;
       bool ok = true, usedApply = false;
-      std::vector<u32> lenPcs, elemPcs;
-      std::vector<u8> isJmpTgt(bc.size() + 1, 0);
+      OnFrame<std::vector<u32>> lenPcs(&rt);
+      OnFrame<std::vector<u32>> elemPcs(&rt);
+      OnFrame<std::vector<u8>> isJmpTgt(&rt, bc.size() + 1, 0);
       for (const BcInst& bi : bc) {
         if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
           if (bi.imm < isJmpTgt.size())
@@ -44967,11 +45051,11 @@ struct Compiler {
     // Mark upvalues of nested closures whose owning cell in `ctx` was never reassigned (e.g. ES6 class/function bindings!)
     if (p->evalSites.empty()) {
       bool isOnceOwner = (p->id == 0 || p->isIife);
-      std::vector<u32> cellStores(ctx.localReassigned.size(), 0);
+      OnFrame<std::vector<u32>> cellStores(&rt, ctx.localReassigned.size(), 0);
       for (const BcInst& bi : p->code)
         if (bi.op == BcOp::StoreCell && bi.imm < cellStores.size())
           cellStores[bi.imm]++;
-      std::vector<bool> immLoc(ctx.localReassigned.size(), false);
+      OnFrame<std::vector<bool>> immLoc(&rt, ctx.localReassigned.size(), false);
       for (size_t li = 0; li < immLoc.size(); li++)
         immLoc[li] = !ctx.localReassigned[li] && (li >= p->nparams || p->isIife) &&
                      (ctx.localIsLexical[li] || cellStores[li] <= 1);
@@ -45063,7 +45147,7 @@ struct Compiler {
     // Set up lexical private-member scope for this class
     ClassScope cscope;
     const std::string& clName = cl->str.empty() ? cl->str2() : cl->str;
-    std::string cPrefix = clName.empty() ? "<class>" : clName;
+    const OnFrame<std::string> cPrefix(&rt, clName.empty() ? "<class>" : clName);
     for (const auto& m : cl->methods())
       if (m.isPrivate && !cscope.privPids.count(m.name))
         cscope.privPids[m.name] = rt.newPrivateId(cPrefix + "." + m.name);
@@ -45078,7 +45162,7 @@ struct Compiler {
     }
 
     // Pre-evaluate computed keys for instance fields & build instance field/private-method list
-    std::vector<FieldInit> instFields;
+    OnFrame<std::vector<FieldInit>> instFields(&rt);
     for (const auto& m : cl->methods()) {
       if (m.isStatic)
         continue;
@@ -45097,7 +45181,7 @@ struct Compiler {
     }
 
     // Compile instance field/private-method initializer closure in the class scope
-    std::string fieldsInitVar;
+    OnFrame<std::string> fieldsInitVar(&rt);
     if (!instFields.empty()) {
       fieldsInitVar = "__fi$" + std::to_string(++computedKeySeq);
       compileInstanceFieldsClosure(instFields, cPrefix);
@@ -45108,11 +45192,11 @@ struct Compiler {
     for (const auto& m : cl->methods())
       if (m.isCtor())
         ctorAst = m.fn;
-    const std::string baseF = (!cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
-    const std::string derF = (cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{};
-    Ast synthCtor;
-    AstExtra synthCtorExt;
-    Ast synthBlk;
+    const OnFrame<std::string> baseF(&rt, (!cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{});
+    const OnFrame<std::string> derF(&rt, (cl->a && !fieldsInitVar.empty()) ? fieldsInitVar : std::string{});
+    OnFrame<Ast> synthCtor(&rt);
+    OnFrame<AstExtra> synthCtorExt(&rt);
+    OnFrame<Ast> synthBlk(&rt);
     if (!ctorAst) {
       synthCtor.kind = AstKind::Func;
       synthCtor.str = clName.empty() ? "<ctor>" : clName;
@@ -45122,7 +45206,7 @@ struct Compiler {
       if (cl->a) {
         // Synthetic super(...args)
         synthCtorExt.params.push_back(Param{"__args", nullptr, nullptr, true});
-        Ast sup, call, sp, id, es;
+        OnFrame<Ast> sup(&rt), call(&rt), sp(&rt), id(&rt), es(&rt);
         sup.kind = AstKind::Super;
         id.kind = AstKind::Ident;
         id.str = "__args";
@@ -45262,7 +45346,7 @@ struct Compiler {
         continue;
       if (m.elemKind == 2) {
         // static { ... } block
-        Ast blkFn;
+        OnFrame<Ast> blkFn(&rt);
         blkFn.kind = AstKind::Func;
         blkFn.str = cPrefix + ".<static>";
         blkFn.a = m.fn;
@@ -45277,7 +45361,7 @@ struct Compiler {
         if (m.keyExpr)
           compileExpr(m.keyExpr);
         if (m.fn) {
-          Ast initFn, retSt, blk;
+          OnFrame<Ast> initFn(&rt), retSt(&rt), blk(&rt);
           retSt.kind = AstKind::Return;
           retSt.a = m.fn;
           blk.kind = AstKind::Block;
@@ -45731,7 +45815,7 @@ struct Compiler {
       u32 srcS = allocLocal();
       emit(BcOp::StoreLocal, srcS);
       emit(BcOp::Pop);
-      std::vector<u32> excl;
+      OnFrame<std::vector<u32>> excl(&rt);
       for (size_t pi = 0; pi < pat->props().size(); pi++) {
         const auto& p = pat->props()[pi];
         if (p.isSpread) {
@@ -46108,7 +46192,7 @@ struct Compiler {
       emit(BcOp::Throw);
       return;
     case AstKind::If: {
-      std::vector<u32> endJmps;
+      OnFrame<std::vector<u32>> endJmps(&rt);
       const Ast* cur = s;
       while (cur && cur->kind == AstKind::If) {
         compileExpr(cur->a);
@@ -46175,7 +46259,7 @@ struct Compiler {
       fc->pendingLabels.clear();
       pushScope(s);
       // ES6 §13.7.4.8 per-iteration lexical environment for captured `for (let/const ...)` bindings
-      std::vector<u32> perIterCells;
+      OnFrame<std::vector<u32>> perIterCells(&rt);
       auto copyIterCells = [&]() {
         for (u32 csl : perIterCells) {
           emit(BcOp::LoadCell, csl);
@@ -46206,7 +46290,7 @@ struct Compiler {
       }
       // Closures of the initializer keep its environment, the first iteration gets a copy
       if (!perIterCells.empty()) {
-        std::unordered_set<std::string_view> initRefs;
+        OnFrame<std::unordered_set<std::string_view>> initRefs(&rt);
         collectRefs(s->a, initRefs, false);
         if (!initRefs.empty() || hasDirectEval(s->a))
           copyIterCells();
@@ -46613,8 +46697,8 @@ struct Compiler {
       bool allConstChar = true;
       u32 nCases = 0;
       i32 minV = INT32_MAX, maxV = INT32_MIN;
-      std::vector<i32> caseVals(s->list.size(), 0);
-      std::unordered_set<i32> seenVals;
+      OnFrame<std::vector<i32>> caseVals(&rt, s->list.size(), 0);
+      OnFrame<std::unordered_set<i32>> seenVals(&rt);
       for (size_t i = 0; i < s->list.size(); i++) {
         if (s->list[i]->flag) {
           defIdx = (int)i;
@@ -46664,7 +46748,7 @@ struct Compiler {
         allConstChar = false;
       }
       auto hoistSwitchDecls = [&]() -> bool {
-        Ast synthBlk;
+        OnFrame<Ast> synthBlk(&rt);
         synthBlk.kind = AstKind::Block;
         bool hasAny = false;
         for (const Ast* cs : s->list) {
@@ -46771,7 +46855,7 @@ struct Compiler {
         SwitchTable& sw = fc->proto->switches[swIdx];
         if (defIdx < 0)
           sw.defPc = endPc;
-        std::unordered_set<u32> ut;
+        OnFrame<std::unordered_set<u32>> ut(&rt);
         ut.insert(sw.defPc);
         sw.uniqueTargets.push_back(sw.defPc);
         for (u32& t : sw.targets) {
@@ -46792,7 +46876,7 @@ struct Compiler {
       emit(BcOp::Pop);
       pushScope(s);
       bool hoistedSwFns = hoistSwitchDecls();
-      std::vector<u32> caseJmps(s->list.size(), ~0u);
+      OnFrame<std::vector<u32>> caseJmps(&rt, s->list.size(), ~0u);
       defIdx = -1;
       for (size_t i = 0; i < s->list.size(); i++) {
         if (s->list[i]->flag)
@@ -46860,7 +46944,7 @@ struct Compiler {
       const bool hasCatch = s->b != nullptr, hasFin = s->c != nullptr;
       // return() of a generator passes by a catch: there the `finally` has a handler of its own from the start
       const bool finAround = hasCatch && hasFin && fc->proto->isGen;
-      Finally fin;
+      OnFrame<Finally> fin(&rt);
       u32 ptFin = ~0u;
       const auto enterFin = [&] {
         ptFin = emit(BcOp::PushTry, 0, 1u);
@@ -46893,7 +46977,7 @@ struct Compiler {
           enterFin();
         clearResult();
         pushScope(s);
-        std::unordered_set<std::string> catchNames;
+        OnFrame<std::unordered_set<std::string>> catchNames(&rt);
         if (s->d) {
           forEachPatName(s->d, [&](const std::string& nm) {
             if (fc->proto->isStrict && isStrictBadIdent(nm))
@@ -46918,7 +47002,7 @@ struct Compiler {
         if (!catchNames.empty() && s->b && s->b->kind == AstKind::Block) {
           validateBlockEarlyErrors(s->b, &catchNames);
           if (s->d) {
-            std::vector<std::string> cvars;
+            OnFrame<std::vector<std::string>> cvars(&rt);
             hoistVarDecls(s->b, cvars, 0, false);
             for (const auto& vn : cvars)
               if (catchNames.count(vn))
@@ -47016,7 +47100,7 @@ struct Compiler {
 
   // The object of a member that is deleted; a chain that ends early gives true
   std::vector<u32> compileDelBase(const Ast* member) {
-    std::vector<u32> shortJmps;
+    OnFrame<std::vector<u32>> shortJmps(&rt);
     if (goesOnIn(member->a))
       compileOptNode(member->a, shortJmps);
     else
@@ -47496,7 +47580,7 @@ struct Compiler {
           anyDyn = true;
       }
       if (!anyDyn) {
-        std::vector<u32> pids;
+        OnFrame<std::vector<u32>> pids(&rt);
         for (const auto& p : e->props()) {
           compileExpr(p.val);
           pids.push_back(rt.internProp(p.key));
@@ -47698,7 +47782,7 @@ struct Compiler {
       return;
     }
     case AstKind::Logical: {
-      std::vector<const Ast*> chain;
+      OnFrame<std::vector<const Ast*>> chain(&rt);
       const Ast* cur = e;
       while (cur->kind == AstKind::Logical) {
         chain.push_back(cur);
@@ -47723,7 +47807,7 @@ struct Compiler {
         emit(BcOp::HasPriv, pid);
         return;
       }
-      std::vector<const Ast*> chain;
+      OnFrame<std::vector<const Ast*>> chain(&rt);
       const Ast* cur = e;
       while (cur->kind == AstKind::Binary && !(cur->op == T_IN && cur->a->kind == AstKind::PrivIdent)) {
         chain.push_back(cur);
@@ -47737,7 +47821,7 @@ struct Compiler {
       return;
     }
     case AstKind::Ternary: {
-      std::vector<u32> endJmps;
+      OnFrame<std::vector<u32>> endJmps(&rt);
       const Ast* cur = e;
       while (cur->kind == AstKind::Ternary) {
         compileExpr(cur->a);
@@ -47876,7 +47960,7 @@ struct Compiler {
     }
     case AstKind::Member:
       if (hasOptInChain(e)) {
-        std::vector<u32> sj;
+        OnFrame<std::vector<u32>> sj(&rt);
         compileOptNode(e, sj);
         u32 jEnd = emit(BcOp::Jmp);
         for (u32 j : sj)
@@ -47897,7 +47981,7 @@ struct Compiler {
       return;
     case AstKind::Index:
       if (hasOptInChain(e)) {
-        std::vector<u32> sj;
+        OnFrame<std::vector<u32>> sj(&rt);
         compileOptNode(e, sj);
         u32 jEnd = emit(BcOp::Jmp);
         for (u32 j : sj)
@@ -47960,7 +48044,7 @@ struct Compiler {
     }
     case AstKind::Call: {
       if (hasOptInChain(e)) {
-        std::vector<u32> sj;
+        OnFrame<std::vector<u32>> sj(&rt);
         compileOptNode(e, sj);
         u32 jEnd = emit(BcOp::Jmp);
         for (u32 j : sj)
@@ -48089,7 +48173,7 @@ struct Compiler {
         for (const auto& cs : classScopes)
           for (const auto& kv : cs.privPids)
             site.privPids[kv.first] = kv.second;
-        std::unordered_set<std::string> seenNames;
+        OnFrame<std::unordered_set<std::string>> seenNames(&rt);
         if (!atGlobalScope()) {
           for (int si = (int)fc->scopes.size() - 1; si >= 0; si--) {
             for (const auto& kv : fc->scopes[(size_t)si])
@@ -48517,9 +48601,10 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 template <bool IsGen>
-JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
+JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u32 argc, JSObject* genObj, JSGenObj* gp,
                               ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc, bool allowOsr,
                               const u32* initCatchPcs, u32 initCatchCount) {
+  const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
   volatile size_t pc = IsGen ? gp->pc : startPc;
@@ -48604,10 +48689,24 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
     ErrFrame ef;
     size_t depth;
   };
-  std::unique_ptr<std::deque<LocalTry>> tryStack;
+  // Made by the first try; an error that passes this frame frees it
+  struct TryStack : std::unique_ptr<std::deque<LocalTry>> {
+    JSRuntime* rt = nullptr;
+    Unwind link;
+    void make(JSRuntime* r) {
+      this->reset(new std::deque<LocalTry>());
+      rt = r;
+      link = {rt->unwindTop, this, [](void* p) { static_cast<TryStack*>(p)->~TryStack(); }};
+      rt->unwindTop = &link;
+    }
+    ~TryStack() {
+      if (rt)
+        rt->unwindTop = link.prev;
+    }
+  } tryStack;
   if constexpr (!IsGen) {
     if (initCatchCount > 0 && initCatchPcs) {
-      tryStack = std::make_unique<std::deque<LocalTry>>();
+      tryStack.make(this);
       for (volatile u32 ti = 0; ti < initCatchCount; ti++) {
         tryStack->emplace_back();
         LocalTry& lt = tryStack->back();
@@ -48836,7 +48935,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
         gp->tryStack.push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
       } else {
         if (!tryStack)
-          tryStack = std::make_unique<std::deque<LocalTry>>();
+          tryStack.make(this);
         tryStack->emplace_back();
         LocalTry& lt = tryStack->back();
         lt.depth = tryStack->size() - 1;
@@ -49980,7 +50079,7 @@ static void needOneFunction(JSRuntime* rt, const Ast* prog, size_t size) {
     rt->throwSyntaxError("Unexpected end of arg string");
 }
 static void checkOneFunction(JSRuntime* rt, const std::string& src) {
-  Parser parser(src, rt);
+  OnFrame<Parser> parser(rt, src, rt);
   parser.allowed = {false, false, false, false, true, true};
   parser.inEval = true;
   needOneFunction(rt, parser.parseProgram(), src.size());
@@ -49992,14 +50091,14 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   const u32 prevScope = std::exchange(compileScope, scope);
   double t0 = stats ? vmNowMs() : 0.0;
   const u32 prevRef = std::exchange(compileReferrer, referrer);  // an error frame restores it, too
-  Parser parser(src, this);
+  OnFrame<Parser> parser(this, src, this);
   parser.allowed = {false, false, false, false, true, true};
   parser.inEval = kind != CodeKind::Script;
   Ast* prog = parser.parseProgram();
   if (kind == CodeKind::Function)
     needOneFunction(this, prog, src.size());
   double t1 = stats ? vmNowMs() : 0.0;
-  Compiler comp(*this);
+  OnFrame<Compiler> comp(this, *this);
   JSProto* p = comp.compileProgram(prog, returnLastExpr);
   compileReferrer = prevRef;
   compileScope = prevScope;
@@ -50036,10 +50135,10 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
     return roots[1];
   }
   const EvalSite& site = cl->proto->evalSites[(size_t)siteIdx];
-  std::vector<std::string> envNames;
-  std::unordered_set<std::string> localEnvNames, lexEnvNames;
-  std::vector<Upval*> envUpvals;
-  std::vector<JSVal> uvRoots;
+  OnFrame<std::vector<std::string>> envNames(rt);
+  OnFrame<std::unordered_set<std::string>> localEnvNames(rt), lexEnvNames(rt);
+  OnFrame<std::vector<Upval*>> envUpvals(rt);
+  OnFrame<std::vector<JSVal>> uvRoots(rt);
   envNames.reserve(site.bindings.size());
   envUpvals.reserve(site.bindings.size());
   uvRoots.reserve(site.bindings.size());
@@ -50058,12 +50157,12 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   }
   GcFrame gfUv{rt->gcTop, uvRoots.data(), uvRoots.size()};
   rt->gcTop = &gfUv;
-  std::string src(strView(asPtr<JSString>(roots[1])));
+  const OnFrame<std::string> src(rt, strView(asPtr<JSString>(roots[1])));
   rt->checkEvalAllowed(src);
   double t0 = rt->stats ? vmNowMs() : 0.0;
   const u32 prevRef = std::exchange(rt->compileReferrer, cl->proto->referrer);
   const u32 prevScope = std::exchange(rt->compileScope, cl->proto->scope);
-  Parser parser(src, rt);
+  OnFrame<Parser> parser(rt, src, rt);
   parser.strict = site.isStrict;
   parser.allowed.ret = false;
   parser.allowed.arguments = !site.inField;
@@ -50072,10 +50171,10 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
     parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
-  Compiler comp(*rt);
-  EvalVars vars;
+  OnFrame<Compiler> comp(rt, *rt);
+  OnFrame<EvalVars> vars(rt);
   JSVal varsObj = JS_UNDEF;
-  std::vector<JSVal> cells;
+  OnFrame<std::vector<JSVal>> cells(rt);
   if (!site.isStrict && !site.isGlobal && !Compiler::hasUseStrictDirective(prog))
     for (const std::string& w : site.withs)
       if (w.rfind(kEvalVars, 0) == 0) {
@@ -50089,7 +50188,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
     for (const EvalBinding& b : site.bindings)
       if (b.withs <= at && b.name[0] != '\x01')
         localEnvNames.insert(b.name);
-    std::vector<std::string> names;
+    OnFrame<std::vector<std::string>> names(rt);
     Compiler::hoistVarDecls(prog, names, 0, true);
     Compiler::eachBlockFn(prog, nullptr, [&](const Ast* fn) {
       if (!lexEnvNames.count(fn->str))
@@ -50314,7 +50413,7 @@ void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
       ErrFrame ef;
       pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
-        Parser parser(std::string_view(*p->sourceBuf).substr(off, end - off), this);
+        OnFrame<Parser> parser(this, std::string_view(*p->sourceBuf).substr(off, end - off), this);
         parser.inAsync = p->isAsync;
         parser.inGen = p->isGen;
         const Ast* callee = isNew ? parser.parseNewCallee() : parser.parsePostfix();
@@ -50503,7 +50602,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     p->resetCode();
     throwVal(thrownVal);
   }
-  Parser parser(li->srcBuf, *li->body, this);
+  OnFrame<Parser> parser(this, li->srcBuf, *li->body, this);
   Ast* bodyBlk = parser.parseBlock();
   double t1 = stats ? vmNowMs() : 0.0;
   Ast* syn = parser.mk(AstKind::Func);
@@ -50521,8 +50620,11 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     pr.isRest = li->hasRest && (i + 1 == li->paramNames.size());
     pv.push_back(std::move(pr));
   }
-  Compiler comp(*this);
-  comp.compileFuncBody(syn, false, {}, {}, false, false, p, li);
+  OnFrame<Compiler> comp(this, *this);
+  {
+    const OnFrame<Compiler::NewProtos> newProtos(this, *this);
+    comp.compileFuncBody(syn, false, {}, {}, false, false, p, li);
+  }
   errTop = ef.prev;
   currentParseFile = std::move(prevFile);
   compileReferrer = prevRef;
@@ -86080,6 +86182,48 @@ const H3 = n => new Function("log", `let c = 0; for (const x of [1, 2, 3]) { ${"
 check(out, WANT);
 )JS";
 
+// Programs with errors, which the parser, the early errors and the compiler find, and errors that pass natives and functions with try
+static const char* const kFailedCodeScript = R"JS(
+var bad = [];
+const srcs = ["let a; let a", "{".repeat(300), "{".repeat(300) + "let a; let a;" + "}".repeat(300), "{".repeat(60000), "function f(a, b = 1, { c, d }) { let longlonglonglongname = 1; for (const { x, y } of [1]) { switch (1) { case 1: if (", "class LongClassNameForTheHeap extends Object { #privatenamethatislong = 1; get [1 + 2]() { return 1; } static { let q; let q; } }",
+  "class LongClassNameForTheHeap extends Object { #privatenamethatislong = 1; methodthatislongenough(a, b) { return a + ", "({ aLongPropertyNameThatIsOnTheHeap: 1, [b]: 2, get thisIsAlsoALongNameForIt() { return 1; }, ...", "a ** b ** c ** d ** (", "- - ! ~ typeof (", "a = b = c = d => { return ( ",
+  "label_that_is_long_enough: for (;;) { another_label_that_is_long: for (;;) { break no_such_label_of_this_name_here; } }", "try { let a; } catch ({ m1, m2 }) { const m1 = 1; } finally { }", "let [aaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbb, aaaaaaaaaaaaaaaaaaaaa] = []", "`${1}${2}${`${", "import('", "async function* g() { for await (const x of y) { yield* ( ",
+  "function f() { 'use strict'; return function (longparametername, longparametername) { } }", "function f() { function inner() { return eval('1') + v; } with ({}) { v = 1; } const u = 1; const u = 2; }", "new Proxy(", "var x = function () { " + "x = 1; ".repeat(1500) + " ( }", "(function () { " + "x = 1; ".repeat(1500) + " let p; let p; })()"];
+const thr = () => { null.aNameThatIsLongEnoughForTheHeap; }, t1 = () => { try { thr(); } finally { 1; } }, t2 = () => { try { t1(); } catch (e) { throw e; } finally { } };
+const errs = [t2, () => undefinedNameThatIsLongEnoughForTheHeap, () => [3, 1, 2].sort(() => thr()), () => new RegExp("(" + "a".repeat(50)), () => Object.assign({}, { get a() { return thr(); } }), () => JSON.stringify({ a: 1, get b() { return thr(); } }), () => new Map([[1, 2], 3])];
+var failAll = () => {
+  for (const s of srcs) for (const f of [s => (0, eval)(s), s => new Function(s), s => eval(s)]) try { f(s); bad.push("no error: " + s.slice(0, 40)); } catch { }
+  for (const f of errs) try { f(); bad.push("no error: " + f); } catch { }
+};
+)JS";
+
+// Memory of what was compiled until the error is free again
+[[gnu::noinline, gnu::cold]] static bool runFailedCodeRegressions() {
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33) && !defined(__SANITIZE_ADDRESS__)
+  JSRuntime rt(false);
+  rt.jitEnabled = false;
+  // A collection after each round: the pools keep the size of the most garbage they had
+  const auto rounds = [&](u32 n) {
+    bool ok = true;
+    for (; n > 0; n--) {
+      ok = evalRegression(rt, "failAll();", false) && ok;
+      rt.collectGC(true);
+    }
+    const struct mallinfo2 m = mallinfo2();
+    return std::pair(ok, m.uordblks + m.hblkhd);
+  };
+  const auto [loaded, before] = (evalRegression(rt, kFailedCodeScript, false), rounds(3));
+  const auto [ran, after] = rounds(20);
+  const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+  if (loaded && ran && bad.empty() && after < before + 500000)
+    return true;
+  fprintf(stderr, "FAIL memory of failed compilations: %zu bytes, then %zu; %s\n", before, after, bad.c_str());
+  return false;
+#else
+  return true;
+#endif
+}
+
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
 var bad = [];
@@ -88140,12 +88284,12 @@ static const char* const kHostScript = R"JS(
     rt.jitEnabled = (mode & 1) != 0;
     rt.hiddenPrefix = "\x01h";
     const bool ran = runCaught(rt, [&] {
-      Parser parser(kHostScript, &rt);
+      OnFrame<Parser> parser(&rt, kHostScript, &rt);
       parser.hiddenPrefix = rt.hiddenPrefix;
       parser.hostScript = true;
       parser.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
       const Ast* prog = parser.parseProgram();
-      Compiler comp(rt);
+      OnFrame<Compiler> comp(&rt, rt);
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
     });
     if (!ran) {
@@ -88604,10 +88748,10 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
       return true;
     };
     const bool ran = runCaught(rt, [&] {
-      Parser parser("const common = { Object, eval, whoami() { return this; } }; var frame = Object.create(common), win = new Proxy(frame, {}); frame.window = win;", &rt);
+      OnFrame<Parser> parser(&rt, "const common = { Object, eval, whoami() { return this; } }; var frame = Object.create(common), win = new Proxy(frame, {}); frame.window = win;", &rt);
       parser.hostScript = true;
       const Ast* prog = parser.parseProgram();
-      Compiler comp(rt);
+      OnFrame<Compiler> comp(&rt, rt);
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
       const std::string res = rt.toString(rt.evalSource(kFrame, true, "", *rt.globalSlotAddr(rt.internGlobal("frame")), *rt.globalSlotAddr(rt.internGlobal("win"))));
       if (res != "true,true,,true,true,true,true,1200,1200,el:named,string,undefined,false,ReferenceError: gone is not defined,gone is not defined,own,own,1,false") {
@@ -88661,10 +88805,10 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
     const bool ran = runCaught(rt, [&] {
       const JSVal who = newBuiltinAccFn(&rt, rt.internProp("who"), [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { return r->getProp(r->activeGlobal(), r->internProp("tag")); }, false);
       rt.globals[rt.internGlobal("who")] = who;
-      Parser parser("var hostCall = f => f(''), share = {}, out = [], tag = 'P'; const common = { who, hostCall, share, out, eval, Function, Object }; var A = Object.create(common), B = Object.create(common); A.tag = 'A'; B.tag = 'B';", &rt);
+      OnFrame<Parser> parser(&rt, "var hostCall = f => f(''), share = {}, out = [], tag = 'P'; const common = { who, hostCall, share, out, eval, Function, Object }; var A = Object.create(common), B = Object.create(common); A.tag = 'A'; B.tag = 'B';", &rt);
       parser.hostScript = true;
       const Ast* prog = parser.parseProgram();
-      Compiler comp(rt);
+      OnFrame<Compiler> comp(&rt, rt);
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
       const JSVal a = *rt.globalSlotAddr(rt.internGlobal("A")), b = *rt.globalSlotAddr(rt.internGlobal("B"));
       rt.evalSource(kMade, false);
@@ -90571,10 +90715,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
     rt.verifyIr = verifyIr;
     rt.jitEnabled = mode != 0;
     ok &= runCaught(rt, [&] {
-      Parser parser(kHost, &rt);
+      OnFrame<Parser> parser(&rt, kHost, &rt);
       parser.hostScript = true;
       const Ast* prog = parser.parseProgram();
-      Compiler comp(rt);
+      OnFrame<Compiler> comp(&rt, rt);
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
     });
     for (const auto& c : kCases) {
@@ -90611,7 +90755,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
   rt.jitEnabled = false;
   Parser parser(kTestScript);
   Ast* prog = parser.parseProgram();
-  Compiler comp(rt);
+  OnFrame<Compiler> comp(&rt, rt);
   JSProto* mainP = comp.compileProgram(prog);
   JSClosure* mainCl = rt.newClosure(mainP);
   rt.runFunc(mainCl, JS_UNDEF, nullptr, 0);
@@ -94094,6 +94238,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
         ok = false;
+    if (!runFailedCodeRegressions())
+      ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
@@ -94177,7 +94323,7 @@ int main(int argc, char** argv) {
   Parser parser(src);
   parser.lazyMinSource = lazyMinSource;
   Ast* prog = parser.parseProgram();
-  Compiler comp(rt);
+  OnFrame<Compiler> comp(&rt, rt);
   JSProto* mainP = comp.compileProgram(prog);
   JSClosure* mainCl = rt.newClosure(mainP);
   if (forceJit) {
