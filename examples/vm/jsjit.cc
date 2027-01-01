@@ -10320,10 +10320,13 @@ struct JSRuntime : JSIntrinsics {
     return ok;
   }
   static bool isArrayIndexKey(JSVal key) {
+    u32 i = 0;
+    return isArrayIndexKey(key, i);
+  }
+  static bool isArrayIndexKey(JSVal key, u32& i) {
     if (!isTag(key, TAG_STR))
       return false;
     const std::string_view s = strView(asPtr<JSString>(key));
-    u32 i = 0;
     const auto r = std::from_chars(s.data(), s.data() + s.size(), i);
     return !s.empty() && r.ec == std::errc() && r.ptr == s.data() + s.size() && i != ~0u && (s[0] != '0' || s.size() == 1);
   }
@@ -36980,14 +36983,11 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
   JSVal args[2] = {a0, a1};
   return natStrReplace(rt, strV, args, 2);
 }
-// The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
-static bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
-  constexpr u32 kOther = OBJ_PROXY | OBJ_EXOTIC_PROTO | OBJ_NATIVE | OBJ_DICT;
-  if (o->flags & (kOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META))
-    return false;
-  u32 idx = 0;
-  for (const JSObject* p = o->proto; p; p = p->proto) {
-    if (p->flags & kOther)
+static constexpr u32 kForInOther = OBJ_PROXY | OBJ_EXOTIC_PROTO | OBJ_NATIVE | OBJ_DICT;
+// Whether neither `p` nor its prototypes have a property for a for-in loop
+static bool noForInKeys(JSRuntime* rt, const JSObject* p) {
+  for (; p; p = p->proto) {
+    if (p->flags & kForInOther)
       return false;
     const auto& order = rt->shapes[p->shapeId].propOrder;
     const auto meta = p->flags & OBJ_HAS_META ? rt->propMeta.find(const_cast<JSObject*>(p)) : rt->propMeta.end();
@@ -37007,6 +37007,36 @@ static bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
           if (!hidden(kv.first))
             return false;
   }
+  return true;
+}
+// The keys of an array without other properties. They are not names of properties, which stay for ever
+static bool plainForInKeys(JSRuntime* rt, JSArray* a, JSArray* out) {
+  if ((a->flags & (ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)) || !noForInKeys(rt, rt->arrProto))
+    return false;
+  const u32 n = a->len;
+  rt->arrEnsure(out, n);
+  if (n)
+    out->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
+  for (u32 i = 0; i < n; i++) {
+    if ((a->flags & ARR_SPARSE) && rt->isArrHole(a, i))
+      continue;
+    JSString* s;
+    if (i < countof(rt->numPropIds)) {
+      s = rt->propStrs[rt->propKeyId(fromNum(i))];
+    } else {
+      char buf[16];
+      s = rt->newString(std::string_view(buf, (size_t)(std::to_chars(buf, buf + sizeof(buf), i).ptr - buf)));
+    }
+    out->data[out->len++] = fromPtr(TAG_STR, s);
+    JSRuntime::wbArr(out);
+  }
+  return true;
+}
+// The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
+static bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
+  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) || !noForInKeys(rt, o->proto))
+    return false;
+  u32 idx = 0;
   const auto& order = rt->shapes[o->shapeId].propOrder;
   if (std::any_of(order.begin(), order.end(), [&](u32 pid) { return rt->isArrayIndexPid(pid, idx); }))
     return false;
@@ -37022,15 +37052,14 @@ static bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
 // A property that is deleted before a for-in loop gets to it does not count, EnumerateObjectProperties of ECMA-262.
 // Those of a proxy are asked for their attributes only now
 bool JSRuntime::forInHas(JSVal obj, JSVal key) {
-  const u32 pid = propKeyId(key);
   u32 idx = 0, proxies = 0;
+  if (isTag(obj, TAG_ARR) && isArrayIndexKey(key, idx))
+    if (JSArray* a = asPtr<JSArray>(obj); idx < a->len && !isArrHole(a, idx))
+      return true;
+  const u32 pid = propKeyId(key);
   if (isTag(obj, TAG_OBJ)) {
     const JSObject* o = asPtr<JSObject>(obj);
     if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY)
-      return true;
-  } else if (isTag(obj, TAG_ARR)) {
-    JSArray* a = asPtr<JSArray>(obj);
-    if (isArrayIndexPid(pid, idx) && idx < a->len && !isArrHole(a, idx))
       return true;
   }
   JSVal roots[3] = {obj, key, JS_UNDEF};
@@ -37058,7 +37087,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   JSVal roots[4] = {fromPtr(TAG_ARR, out), obj, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  if (isTag(obj, TAG_OBJ) && plainForInKeys(rt, asPtr<JSObject>(obj), out)) {
+  if (isTag(obj, TAG_ARR) ? plainForInKeys(rt, asPtr<JSArray>(obj), out) : isTag(obj, TAG_OBJ) && plainForInKeys(rt, asPtr<JSObject>(obj), out)) {
     rt->gcTop = gf.prev;
     return roots[0];
   }
@@ -86858,7 +86887,9 @@ for (let round = 0; round < 300; round++) {
   T("deleted", keys({ a: 1, b: 2, c: 3 }, (k, o) => { if (k === "a") delete o.b; }), "ac");
   T("deleted and made again", keys({ a: 1, b: 2, c: 3 }, (k, o) => { if (k === "a") { delete o.b; o.b = 1; } }), "abc");
   T("added", keys({ a: 1 }, (k, o) => { o.z = 1; }), "a"); T("itself", keys({ a: 1, b: 2 }, (k, o) => { delete o[k]; }), "ab");
-  T("array", keys([1, 2, 3], (k, a) => { a.pop(); }), "01"); T("holes", keys([1, , 3]), "02"); T("text", keys("abc"), "012"); T("none", keys(null) + keys(undefined) + keys(5) + keys({}), "");
+  T("array", keys([1, 2, 3], (k, a) => { a.pop(); }), "01"); T("long array", keys(Array.from({ length: 300 }, (_, i) => i), (k, a) => { if (k === "1") for (let i = a.length = 259; --i > 1;) if (i < 256) delete a[i]; }), "01256257258");
+  T("array with a name", keys(Object.assign([1, , 2], { n: 1 })), "02n"); T("array of a class", keys(Object.assign(new (class extends Array { })(), { 0: 1 })), "0"); T("array that grows", keys([1, 2], (k, a) => { a.push(1); }), "01");
+  Array.prototype.more = 1; T("enumerable in Array.prototype", keys([1]), "0more"); delete Array.prototype.more; Object.prototype.more = 1; T("or above", keys([1]), "0more"); delete Object.prototype.more; T("holes", keys([1, , 3]), "02"); T("text", keys("abc"), "012"); T("none", keys(null) + keys(undefined) + keys(5) + keys({}), "");
   T("order", keys({ b: 1, 10: 1, a: 1, 9: 1, [Symbol.iterator]: 1 }), "910ba");
   const p = { x: 1, y: 2 }, o = Object.create(p, { x: { value: 1, enumerable: false, configurable: true }, w: { value: 1, enumerable: true } });
   T("hidden by a property that is not enumerable", keys(o), "wy"); T("of the prototype", keys(Object.create({ q: 1, r: 2 }), (k, o) => { delete Object.getPrototypeOf(o).r; }), "q");
