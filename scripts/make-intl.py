@@ -6,6 +6,7 @@
 make-intl.py --check [DIR]  fails if a file was changed by hand, or with DIR if it is not what DIR gives
 
 DIR is icu/source of an unpacked ICU, or its directory data/in."""
+import datetime
 import functools
 import hashlib
 import re
@@ -140,7 +141,7 @@ class Area:
         if value is not None:
             self.values.setdefault(name, {})[key] = value
 
-    def reduce(self, fallback=lambda get, key: None):
+    def reduce(self, fallback=lambda get, key, name: None):
         """Leaves out what the lookup finds without it; `fallback` says what the reader does if no parent has the key"""
         kept = {}
         for name in sorted(self.values, key=lambda n: len(self.locales.chain(n))):
@@ -150,7 +151,7 @@ class Area:
                 for n in ([own] if own else []) + above:
                     if key in kept.get(n, ()):
                         return kept[n][key]
-                return fallback(lambda k: seen(k, name), key)
+                return fallback(lambda k: seen(k, name), key, name)
             kept[name] = {}
             for key, value in sorted(self.values[name].items(), key=lambda kv: self.order(kv[0])):
                 if seen(key) != value:
@@ -235,7 +236,7 @@ def numbers(locales):
             a.add(name, first + 2 * i, sign)
             a.add(name, first + 2 * i + 1, locales.find("curr/", name, "Currencies%narrow", code) or sign)
 
-    def fallback(get, key):
+    def fallback(get, key, _):
         if key >= first:
             return a.currencies[(key - first) // 2] if (key - first) % 2 == 0 else get(key - 1)
         return get(2 + (key - 2) % per) if key >= 2 + per else None
@@ -259,7 +260,7 @@ def currencies(locales, codes):
             plural = locales.forms("curr/", name, "CurrencyPlurals", code)
             title = both[1] if both else code
             a.add(name, 1 + i, title if plural in (None, title) else plural + "\2" + title)
-    a.reduce(lambda get, key: codes[key - 1] if key else None)
+    a.reduce(lambda get, key, _: codes[key - 1] if key else None)
     return a
 
 
@@ -284,6 +285,228 @@ def units(locales):
                 if text is None:
                     raise SystemExit(f"{name}: no {unit}")
                 a.add(name, 3 + 3 * i + w, text + ("\2" + per if per else ""))
+    a.reduce()
+    return a
+
+
+# The fields in the order of ICU's UDateTimePatternField, with what CLDR calls them
+FIELDS = [("Era", "era"), ("Year", "year"), ("Quarter", "quarter"), ("Month", "month"), ("Week", "week"), (None, "weekOfMonth"),
+          ("Day-Of-Week", "weekday"), (None, "dayOfYear"), (None, "weekdayOfMonth"), ("Day", "day"), (None, "dayperiod"), ("Hour", "hour"),
+          ("Minute", "minute"), ("Second", "second"), (None, None), ("Timezone", "zone")]
+DAY_PERIODS = ["midnight", "noon", "morning1", "morning2", "afternoon1", "afternoon2", "evening1", "evening2", "night1", "night2"]
+DATE_WIDTHS = ["wide", "abbreviated", "narrow"]
+
+
+# The calendars, the ones after the first with what CLDR calls them. Those with ERAS count them by these numbers
+CALENDARS = [("gregory", "gregorian"), ("generic", "generic"), ("buddhist", "buddhist"), ("coptic", "coptic"), ("ethioaa", "ethiopic-amete-alem"),
+             ("ethiopic", "ethiopic"), ("hebrew", "hebrew"), ("indian", "indian"), ("islamic-civil", "islamic-civil"), ("islamic-tbla", "islamic-tbla"),
+             ("islamic-umalqura", "islamic-umalqura"), ("iso8601", "iso8601"), ("japanese", "japanese"), ("persian", "persian"), ("roc", "roc")]
+ERAS = {"gregorian": "01", "iso8601": "01", "roc": "01", "islamic-civil": "0", "islamic-tbla": "0", "islamic-umalqura": "0", "ethiopic": "01",
+        "coptic": "01"}
+
+
+def date_texts(locales, name, calendar):
+    """What a calendar has in a locale: names and texts, and the patterns for skeletons and intervals"""
+    of = lambda *path: locales.find("", name, "calendar", calendar, *path)
+    table = lambda *path: locales.table("", name, "calendar", calendar, *path)
+    joined = lambda v: None if v is None else "\2".join(v)
+    numbered = lambda v: "\2".join(v) if isinstance(v, list) else v # with the numbering system of a pattern
+    row = []
+    patterns = of("DateTimePatterns")
+    for i, pattern in enumerate(patterns[:8]):
+        row.append(("Full Long Medium Short".split()[i % 4] + ("Date" if i > 3 else "Time"), numbered(pattern)))
+    glue = of("DateTimePatterns%atTime") or patterns[9:13]
+    row += [(f"Join{w}", glue[i]) for i, w in enumerate("Full Long Medium Short".split())]
+    row.append(("JoinPlain", patterns[8]))
+    row += [(f"Append{t.replace('-', '')}", of("appendItems", t)) for t, _ in FIELDS if t]
+    row += [(f"Name{f[:1].upper() + f[1:]}", locales.find("", name, "fields", f, "dn")) for _, f in FIELDS if f]
+    for what, title in (("monthNames", "Months"), ("dayNames", "Days")):
+        for form, short in (("format", ""), ("stand-alone", "Alone")):
+            row += [(f"{title}{short}{w.capitalize()}", joined(of(what, form, w))) for w in DATE_WIDTHS]
+    for w, markers in zip(DATE_WIDTHS, ("AmPmMarkers", "AmPmMarkersAbbr", "AmPmMarkersNarrow")):
+        row.append((f"AmPm{w.capitalize()}", joined(of(markers) or locales.find("", name, "calendar", "gregorian", markers))))
+    for w in DATE_WIDTHS:
+        own = lambda w: locales.table("", name, "calendar", "gregorian", "dayPeriod", "format", w)
+        periods = {**own("abbreviated"), **own(w)}
+        row.append((f"Periods{w.capitalize()}", joined([periods.get(p) or "" for p in DAY_PERIODS]) if periods else None))
+    for w in DATE_WIDTHS:
+        eras = table("eras", w)
+        if calendar == "japanese": # before Meiji the years are those of the Gregorian calendar
+            eras = {**locales.table("", name, "calendar", "gregorian", "eras", w), **eras}
+        keys = ERAS.get(calendar) or sorted(eras, key=int)
+        row.append((f"Eras{w.capitalize()}", joined([eras.get(k, "") for k in keys]) if calendar != "generic" else None))
+    row.append(("IntervalFallback", of("intervalFormats", "fallback")))
+    return row, {k: numbered(v) for k, v in table("availableFormats").items()}, \
+        {(k, f): numbered(v) for k, t in table("intervalFormats").items() if k != "fallback" for f, v in table("intervalFormats", k).items()}
+
+
+def dates(locales):
+    """What all calendars have, with the texts of the Gregorian one, and what others have of their own"""
+    a = Area("dates", "Patterns and names of dates and times", locales)
+    other = Area("calendars", "Patterns and names of the calendars that are not the Gregorian one", locales)
+    # No option of ECMA-402 asks for quarters, weeks, or the ordinal of a day
+    wanted = lambda skeleton: not re.search("[QwWD%-]|ddd", skeleton)
+    every = {(n, c): date_texts(locales, n, c) for n in locales.names for _, c in CALENDARS}
+    a.skeletons = sorted({k for _, formats, _ in every.values() for k in formats if wanted(k)})
+    a.intervals = sorted({k for _, _, intervals in every.values() for k in intervals if wanted(k[0])})
+    a.item_names = [n for n, _ in every["root", "gregorian"][0]]
+    names = len(a.item_names)
+    per = names + len(a.skeletons) + len(a.intervals)
+    for name in locales.names:
+        for c, (_, calendar) in enumerate(CALENDARS):
+            row, formats, intervals = every[name, calendar]
+            texts = [t for _, t in row] + [formats.get(k) for k in a.skeletons] + [intervals.get(k) for k in a.intervals]
+            for i, text in enumerate(texts):
+                if c == 0:
+                    a.add(name, i, text)
+                else: # "" says that there is none, and not that it is the one of another calendar
+                    other.values.setdefault(name, {})[(c - 1) * per + i] = text if text is not None else ""
+    a.constants = [("kOfSkeleton", names), ("kOfInterval", names + len(a.skeletons)), ("kItems", per)]
+    a.reduce()
+
+    def fallback(get, key, name):
+        if key >= per:
+            return get(key % per)
+        found = next((a.values[n][key] for n in locales.chain(name) if key in a.values[n]), None)
+        return found if found is not None else ""
+    other.reduce(fallback)
+    a.other = other
+    # Where a clock has 12 hours; some languages differ from their region
+    hours = locales.p.get("", "supplementalData")["timeData"]
+    a.hours = [Locales.tag(k) for k, t in sorted(hours.items()) if t["preferred"] in "hK" or "_" in k]
+    a.hours = [k + ("=" + hours[k.replace("-", "_")]["preferred"] if "-" in k else "") for k in a.hours]
+    minutes = lambda t: int(t[:2]) * 60 + int(t[3:])
+    periods, by = locales.p.get("", "dayPeriods"), {}
+    for language, rule in periods["locales"].items():
+        text = []
+        for period, when in periods["rules"][rule].items():
+            if period in DAY_PERIODS:
+                start = when.get("at") or when.get("from")
+                end = when.get("before") or start
+                text.append((minutes(start), minutes(end), DAY_PERIODS.index(period)))
+        by.setdefault(";".join(f"{chr(ord('a') + p)}{s}-{e}" for s, e, p in sorted(text)), []).append(Locales.tag(language))
+    a.periods = sorted((" ".join(sorted(v)), r) for r, v in by.items())
+    return a
+
+
+ZONE_FORMATS = ["regionFormat", "fallbackFormat", "gmtFormat", "hourFormat"]
+ZONE_NAMES = ["ls", "ld", "lg", "ss", "sd", "sg"]
+
+
+def zones(locales):
+    """Names of time zones: their cities, and those of the zones of the same time (metazones)"""
+    a = Area("zones", "Names of time zones", locales)
+    info, types, meta = (locales.p.get("", n) for n in ("zoneinfo64", "timezoneTypes", "metaZones"))
+    known, old = types["typeMap"]["timezone"], types["typeAlias"]["timezone"]
+    names, regions = info["Names"], dict(zip(info["Names"], info["Regions"]))
+
+    def canonical(name):
+        """ZoneMeta::getCanonicalCLDRID (i18n/zonemeta.cpp)"""
+        for n in (name, *([names[info["Zones"][names.index(name)]]] if name in names and isinstance(info["Zones"][names.index(name)], int) else [])):
+            key = n.replace("/", ":")
+            if key in known or key in old:
+                return n if key in known else old[key]
+        return None
+    a.names = sorted({c for n in [*names, *(k.replace(":", "/") for k in known)] for c in [canonical(n)] if c and c != "Etc/Unknown"})
+    place = {n: i for i, n in enumerate(a.names)}
+    a.others = sorted((n, place[c]) for n in {*names, *(k.replace(":", "/") for k in old)} for c in [canonical(n)] if c and n != c and c in place)
+    metas = sorted({*meta["mapTimezones"], *(m[0] for t in meta["metazoneInfo"].values() for m in t)})
+    single = {}
+    for n in a.names:
+        single.setdefault(regions.get(n, "001"), []).append(n)
+    minutes = lambda t: (datetime.datetime.fromisoformat(t) - datetime.datetime(1970, 1, 1)) // datetime.timedelta(minutes=1)
+    a.zones, a.periods = [], []
+    for n in a.names:
+        region = regions.get(n, "001")
+        primary = region != "001" and (len(single[region]) == 1 or meta["primaryZones"].get(region) == n)
+        a.zones.append(f"{{{quoted('' if region == '001' else region)}, {int(primary)}, {len(a.periods)}}}")
+        for m, *when in meta["metazoneInfo"].get(n.replace("/", ":"), ()):
+            a.periods.append((metas.index(m), minutes(when[0]) if when and not when[0].startswith("1970-01-01") else None,
+                              minutes(when[1]) if when and not when[1].startswith("9999") else None))
+    a.zones.append(f'{{"", 0, {len(a.periods)}}}')
+    a.regions = [(m, "" if r == "001" else r, place[canonical(z)]) for m, t in enumerate(metas) for r, z in sorted(meta["mapTimezones"].get(t, {}).items())]
+    cities, per = len(ZONE_FORMATS), len(ZONE_NAMES)
+    of_meta = cities + len(a.names)
+    of_zone = of_meta + per * len(metas)
+    a.constants = [("kOfCity", cities), ("kOfMetas", of_meta), ("kOfZone", of_zone), ("kForms", per), ("kMetaGmt", metas.index("GMT"))]
+    for name in locales.names:
+        strings = locales.table("zone/", name, "zoneStrings")
+        for i, k in enumerate(ZONE_FORMATS):
+            a.add(name, i, strings.get(k))
+        for first, step, keys in ((of_meta, "meta:", metas), (of_zone, "", a.names)):
+            for i, key in enumerate(keys):
+                key = step + key.replace("/", ":")
+                if key in strings:
+                    texts = locales.table("zone/", name, "zoneStrings", key)
+                    if not step:
+                        a.add(name, cities + i, texts.get("ec"))
+                    for t, field in enumerate(ZONE_NAMES):
+                        if field in texts:
+                            a.add(name, first + per * i + t, texts[field].replace("\u2205\u2205\u2205", "")) # says that there is none
+    a.reduce()
+    return a
+
+
+def regions(locales):
+    a = Area("regions", "Names of regions", locales)
+    a.codes = sorted({c for n in locales.names for c in (locales.own("region/", n, ("Countries",)) or ())})
+    for name in locales.names:
+        for t, tree in enumerate(("Countries", "Countries%short")):
+            for c, text in locales.table("region/", name, tree).items():
+                if c in a.codes:
+                    a.add(name, 2 * a.codes.index(c) + t, text)
+    a.reduce(lambda get, key, _: get(key - 1) if key % 2 else a.codes[key // 2])
+    return a
+
+
+RELATIVE_UNITS = ["year", "quarter", "month", "week", "day", "hour", "minute", "second"]
+LIST_TYPES = ["standard", "or", "unit"]
+# What ECMA-402 calls the fields of a date, with the names of CLDR
+NAMED_FIELDS = [("era", "era"), ("year", "year"), ("quarter", "quarter"), ("month", "month"), ("weekOfYear", "week"), ("weekday", "weekday"),
+                ("day", "day"), ("dayPeriod", "dayperiod"), ("hour", "hour"), ("minute", "minute"), ("second", "second"), ("timeZoneName", "zone")]
+SHORTER = ["", "-short", "-narrow"]
+
+
+def phrases(locales):
+    a = Area("phrases", "Lists, times relative to now, and names of the fields of a date", locales)
+    for name in locales.names:
+        row = [locales.find("", name, "listPattern", t + w, which) for t in LIST_TYPES for w in SHORTER for which in ("2", "start", "middle", "end")]
+        a.relative = len(row)
+        for unit in RELATIVE_UNITS:
+            for w in SHORTER:
+                words = locales.table("", name, "fields", unit + w, "relative")
+                row.append("\2".join(words.get(str(n)) or "" for n in range(-2, 3)))
+                row += [locales.forms("", name, "fields", unit + w, "relativeTime", which) for which in ("past", "future")]
+        a.fields = len(row)
+        row += [locales.find("", name, "fields", f + w, "dn") for _, f in NAMED_FIELDS for w in SHORTER]
+        a.clock = len(row)
+        system = locales.find("", name, "NumberElements", "default")
+        row.append(locales.find("", name, "NumberElements", system, "symbols", "timeSeparator") or
+                   locales.find("", name, "NumberElements", "latn", "symbols", "timeSeparator"))
+        for key, text in enumerate(row):
+            a.add(name, key, text)
+    a.reduce()
+    return a
+
+
+def languages(locales):
+    """Names by code; the letter before the code is L for a language, s for its short name, S for a script, t for its short name, A if it stands
+    alone, V for a variant, C for a calendar, P for the patterns that join them"""
+    a = Area("languages", "Names of languages, scripts and calendars", locales)
+    calendars = {old: new for new, old in CALENDARS}
+    tables = {"L": ("Languages",), "s": ("Languages%short",), "S": ("Scripts",), "t": ("Scripts%short",), "A": ("Scripts%stand-alone",), "V": ("Variants",),
+              "C": ("Types", "calendar"), "P": ("localeDisplayPattern",)}
+    found = {}
+    for name in locales.names:
+        for letter, path in tables.items():
+            for code, text in locales.table("lang/", name, *path).items():
+                if isinstance(text, str):
+                    found.setdefault(name, {})[letter + (calendars.get(code, code) if letter == "C" else code).replace("_", "-")] = text
+    a.codes = sorted({c for of in found.values() for c in of}, key=lambda c: c.encode())
+    place = {c: i for i, c in enumerate(a.codes)}
+    for name, of in found.items():
+        for code, text in of.items():
+            a.add(name, place[code], text)
     a.reduce()
     return a
 
@@ -489,11 +712,23 @@ def area_text(area):
     return (f"inline constexpr Block k{title}Blocks[] = {{\n{rows(table)}\n}};\ninline constexpr uint64_t k{title}Packed[] = {{\n{rows(words)}\n}};\n")
 
 
+
 def keys_text(area, prefix):
     return "".join(f"inline constexpr uint16_t {name.replace('k', 'k' + prefix, 1)} = {value};\n" for name, value in area.constants)
 
 
-def files(package, scripts):
+def tables_of_calendars(source):
+    """What ICU has in its code"""
+    years = re.search(r"nonLeapYears\[\] = \{([^}]*)\}", (source / "persncal.cpp").read_text(encoding="utf-8"))[1]
+    months = re.search(r"UMALQURA_MONTHLENGTH\[\] = \{(.*?)\n\};", (source / "islamcal.cpp").read_text(encoding="utf-8"), re.S)[1]
+    months = re.findall(r"0x[0-9A-F]{4}", re.sub(r"//.*", "", months))
+    return ("\n// Years of the Persian calendar that have no leap day though the rule of 33 years gives them one, which the next year has\n"
+            f"inline constexpr uint16_t kPersianCommon[] = {{\n{rows(re.findall('[0-9]+', years))}\n}};\n"
+            "\n// Umm al-Qura from 1300 on: the months of 30 days in each year, the first one in the bit 11\n"
+            f"inline constexpr uint16_t kUmalqura[] = {{\n{rows(months)}\n}};\n\n")
+
+
+def files(package, scripts, calendar_tables):
     locales = Locales(package)
     version, out, sizes = locales.version, {}, {}
     put = lambda name, about, body, includes="": out.__setitem__(name + ".h", header(name, about, version, body, includes))
@@ -536,6 +771,53 @@ def files(package, scripts):
     put("currencies", c.about, "// 0 is the pattern for a number with a name, behind it the currencies in the order of kCurrencies\n" + area_text(c), block)
     put("units", u.about, "// For each width (long, short, narrow) the pattern for \"A per B\", behind it the units in the order of kUnits\n" + area_text(u), block)
     sizes.update(currencies=c.size, units=u.size)
+    d = dates(locales)
+    body = keys_text(d, "Date")
+    body += "enum class DateItem : uint8_t {\n" + rows(d.item_names) + "\n};\n\n"
+    body += "// The skeletons that have a pattern; for an interval with the largest field that differs behind a /\n"
+    body += texts("kSkeletons", d.skeletons) + texts("kIntervals", [f"{k}/{f}" for k, f in d.intervals])
+    body += "\n// Regions whose clock has 12 hours, and languages in a region with the letter of their hour\n" + texts("kClock12", d.hours)
+    body += "\n// When the parts of a day begin and end, in minutes: a to j for midnight, noon, and two each for morning, afternoon, evening, night\n"
+    body += "inline constexpr struct {\n    const char* languages;\n    const char* rules;\n} kDayPeriods[] = {\n"
+    body += "".join(f"    {{{quoted(x)}, {quoted(y)}}},\n" for x, y in d.periods) + "};\n\n" + area_text(d)
+    put("dates", d.about, body, block)
+    o = d.other
+    preferred = locales.p.get("", "supplementalData")["calendarPreferenceData"]
+    place = [c for _, c in CALENDARS]
+    body = "// The calendars; the second one is for what the ones after it share\n" + texts("kCalendars", [n for n, _ in CALENDARS])
+    body += "// Regions that do not use the first one, each with the letter a for the first, b for the second ...\n"
+    body += texts("kCalendarOfRegion", [f"{r}{chr(ord('a') + place.index(v[0]))}" for r, v in sorted(preferred.items()) if v[0] != "gregorian"])
+    body += calendar_tables + area_text(o)
+    put("calendars", o.about, body, block)
+    sizes.update(dates=d.size, calendars=o.size)
+    r = regions(locales)
+    put("regions", r.about, "// The codes of the regions; each has a name and a short one\n" + texts("kRegions", r.codes) + "\n" + area_text(r), block)
+    z = zones(locales)
+    body = keys_text(z, "Zone")
+    body += "enum class ZoneItem : uint8_t { " + ", ".join(f[:1].upper() + f[1:] for f in ZONE_FORMATS) + " };\n\n"
+    body += "// The names of CLDR for the zones, and after them all others with the number of the zone\n" + texts("kZoneNames", z.names)
+    body += texts("kOtherZoneNames", [n for n, _ in z.others]) + f"inline constexpr uint16_t kZoneOfOther[] = {{\n{rows(str(i) for _, i in z.others)}\n}};\n\n"
+    body += "struct Zone {\n    char     region[3];\n    bool     primary; // named after its region\n    uint16_t periods; // up to those of the next zone\n};\n"
+    body += f"inline constexpr Zone kZones[] = {{\n{rows(z.zones)}\n}};\n\n"
+    body += "// When a zone has the time of a metazone, in minutes since 1970\n"
+    body += "struct ZonePeriod {\n    uint8_t meta;\n    int32_t from, to;\n};\n"
+    body += f"inline constexpr ZonePeriod kZonePeriods[] = {{\n" + rows(f"{{{m}, {'INT32_MIN' if a is None else a}, {'INT32_MAX' if b is None else b}}}" for m, a, b in z.periods) + "\n};\n\n"
+    body += "// The zone that stands for a metazone in a region, and in the world\n"
+    body += "struct ZoneOfMeta {\n    uint8_t  meta;\n    char     region[3];\n    uint16_t zone;\n};\n"
+    body += f"inline constexpr ZoneOfMeta kZoneOfMeta[] = {{\n" + rows(f"{{{m}, {quoted(r)}, {n}}}" for m, r, n in z.regions) + "\n};\n\n" + area_text(z)
+    put("zones", z.about, body, block)
+    sizes.update(regions=r.size, zones=z.size)
+    f = phrases(locales)
+    body = "// Lists: for each type (and, or, unit) and width (long, short, narrow) the patterns for two, the start, the middle and the end.\n"
+    body += "// Times: for each unit and width the words for -2 to 2, the pattern for the past and the one for the future.\n// Clock: what stands between hours and minutes\n"
+    body += f"inline constexpr uint16_t kPhraseOfTime = {f.relative}, kPhraseOfField = {f.fields}, kPhraseOfClock = {f.clock};\n"
+    body += texts("kRelativeUnits", RELATIVE_UNITS) + "// The fields of a date, each with a name for each width\n" + texts("kDateFields", [n for n, _ in NAMED_FIELDS])
+    put("phrases", f.about, body + "\n" + area_text(f), block)
+    g = languages(locales)
+    body = "// The codes of all names. Before each is a letter: L for a language, s for its short name, S for a script, t for its short name,\n"
+    body += "// A if it stands alone, V for a variant, C for a calendar, P for the patterns that join them\n"
+    put("languages", g.about, body + texts("kNamedCodes", g.codes) + "\n" + area_text(g), block)
+    sizes.update(phrases=f.size, languages=g.size)
     t = Area("subtags", "Likely subtags, and old names of subtags", locales)
     t.blocks = lambda texts=subtags(package, scripts): [(None, len(texts), number(0) + number(len(texts)) + b"".join(b"\0" + s.encode() + b"\0" for s in texts))]
     put("subtags", t.about, area_text(t), block)
@@ -562,7 +844,7 @@ def main(args):
             sys.exit(f"no data file of ICU in {directory}")
         uscript = next(p for p in (directory / "common/unicode/uscript.h", directory / "../../common/unicode/uscript.h") if p.exists())
         codes = re.findall(r"USCRIPT_\w+\s*=\s*(\d+),\s*/\*\s*(\w{4})\s*\*/", uscript.read_text(encoding="utf-8"))
-        made, sizes, locales = files(Package(found[0]), {int(n): name for n, name in codes})
+        made, sizes, locales = files(Package(found[0]), {int(n): name for n, name in codes}, tables_of_calendars(uscript.parents[2] / "i18n"))
         for name, text in made.items():
             path = OUT / name
             if not check:

@@ -6,8 +6,12 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "lib/intl/date.h"
+#include "lib/intl/duration.h"
+#include "lib/intl/names.h"
 #include "lib/intl/number.h"
 #include "lib/intl/subtags.h"
+#include "lib/intl/zone.h"
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
@@ -1970,16 +1974,11 @@ struct JSIntlNumFmt {
   std::string locale, unit;
   intl::NumberFormat format;
 };
-struct JSIntlDateTimeFmt {
-  std::string locale = "en-US";
-  std::string dateStyle, timeStyle;
-  std::string year, month, day, weekday, hour, minute, second, era, dayPeriod, timeZoneName;
-  std::string timeZone;
-  std::shared_ptr<const VmTimeZone> zone;  // null for the one of the system
-  int fraction = 0;                        // digits of the second
-  bool hasHour12 = false;
-  bool hour12 = true;
-  bool hasExplicitFields = false;
+struct JSIntlPluralRules {
+  std::string locale, name;  // as it is shown, and in the data
+  bool ordinal = false;
+  std::string_view rules;
+  intl::NumberFormat format;  // for its digits
 };
 struct JSIntlCollator {
   std::string locale = "en-US";
@@ -1988,40 +1987,9 @@ struct JSIntlCollator {
   bool numeric = false;
   bool ignorePunctuation = false;
 };
-struct JSIntlPluralRules {
-  std::string locale, name;  // as it is shown, and in the data
-  bool ordinal = false;
-  std::string_view rules;
-  intl::NumberFormat format;  // for its digits
-};
-struct JSIntlListFmt {
-  std::string locale = "en-US";
-  std::string type = "conjunction";  // conjunction, disjunction, unit
-  std::string style = "long";        // long, short, narrow
-};
-struct JSIntlRelTimeFmt {
-  std::string locale = "en-US";
-  std::string numeric = "always";  // always, auto
-  std::string style = "long";      // long, short, narrow
-};
 struct JSIntlSegmenter {
   std::string locale = "en-US";
   std::string granularity = "grapheme";  // grapheme, word, sentence
-};
-struct JSIntlDisplayNames {
-  std::string locale = "en-US";
-  std::string type;  // language, region, currency, script, calendar, dateTimeField
-  std::string style = "long";
-  std::string fallback = "code";
-  std::string languageDisplay = "dialect";
-};
-struct JSIntlDurationFmt {
-  std::string locale = "en-US";
-  std::string numberingSystem = "latn";
-  std::string style = "short";  // long, short, narrow, digital
-  std::string unitStyle[10];
-  std::string unitDisplay[10];  // auto, always
-  int fractionalDigits = -1;
 };
 struct JSIntlLocale : intl::Subtags {
   std::vector<std::string> uAttrs;
@@ -18304,28 +18272,6 @@ static std::string formatUtcDate(double t) {
            kDays[p.wday], p.day, kMons[p.month], p.year < 0 ? "-" : "", std::llabs((long long)p.year), p.hour, p.min, p.sec);
   return buf;
 }
-static std::string gmtOffsetText(int seconds, bool full) {
-  char buf[24];
-  const int m = std::abs(seconds) / 60;
-  if (full ? seconds == 0 && m == 0 : m == 0)
-    return "GMT";
-  snprintf(buf, sizeof buf, full ? "GMT%c%02d:%02d" : m % 60 ? "GMT%c%d:%02d"
-                                                             : "GMT%c%d",
-           seconds < 0 ? '-' : '+', m / 60, m % 60);
-  return buf;
-}
-// English name of a zone by its abbreviation; those of the same abbreviation are told apart by the offset
-static std::string zoneLongName(const std::string& abbr, int seconds) {
-  static constexpr struct {
-    const char* abbr;
-    int minutes;
-    const char* name;
-  } kNames[] = {{"UTC", 0, "Coordinated Universal Time"}, {"GMT", 0, "Greenwich Mean Time"}, {"BST", 60, "British Summer Time"}, {"IST", 60, "Irish Standard Time"}, {"WET", 0, "Western European Standard Time"}, {"WEST", 60, "Western European Summer Time"}, {"CET", 60, "Central European Standard Time"}, {"CEST", 120, "Central European Summer Time"}, {"EET", 120, "Eastern European Standard Time"}, {"EEST", 180, "Eastern European Summer Time"}, {"MSK", 180, "Moscow Standard Time"}, {"SAST", 120, "South Africa Standard Time"}, {"CAT", 120, "Central Africa Time"}, {"EAT", 180, "East Africa Time"}, {"WAT", 60, "West Africa Standard Time"}, {"IST", 120, "Israel Standard Time"}, {"IDT", 180, "Israel Daylight Time"}, {"IST", 330, "India Standard Time"}, {"PKT", 300, "Pakistan Standard Time"}, {"WIB", 420, "Western Indonesia Time"}, {"CST", 480, "China Standard Time"}, {"HKT", 480, "Hong Kong Standard Time"}, {"PST", 480, "Philippine Standard Time"}, {"JST", 540, "Japan Standard Time"}, {"KST", 540, "Korean Standard Time"}, {"AWST", 480, "Australian Western Standard Time"}, {"ACST", 570, "Australian Central Standard Time"}, {"ACDT", 630, "Australian Central Daylight Time"}, {"AEST", 600, "Australian Eastern Standard Time"}, {"AEDT", 660, "Australian Eastern Daylight Time"}, {"NZST", 720, "New Zealand Standard Time"}, {"NZDT", 780, "New Zealand Daylight Time"}, {"NST", -210, "Newfoundland Standard Time"}, {"NDT", -150, "Newfoundland Daylight Time"}, {"AST", -240, "Atlantic Standard Time"}, {"ADT", -180, "Atlantic Daylight Time"}, {"EST", -300, "Eastern Standard Time"}, {"EDT", -240, "Eastern Daylight Time"}, {"CST", -360, "Central Standard Time"}, {"CDT", -300, "Central Daylight Time"}, {"MST", -420, "Mountain Standard Time"}, {"MDT", -360, "Mountain Daylight Time"}, {"PST", -480, "Pacific Standard Time"}, {"PDT", -420, "Pacific Daylight Time"}, {"AKST", -540, "Alaska Standard Time"}, {"AKDT", -480, "Alaska Daylight Time"}, {"HST", -600, "Hawaii-Aleutian Standard Time"}};
-  for (const auto& z : kNames)
-    if (abbr == z.abbr && seconds == z.minutes * 60)
-      return z.name;
-  return gmtOffsetText(seconds, true);
-}
 static VmTimeZone::Offset localZoneOffset(double t) {
   std::time_t tt = (std::time_t)std::floor(t / 1000.0);
   std::tm lt{};
@@ -18337,9 +18283,26 @@ static VmTimeZone::Offset localZoneOffset(double t) {
   return {(int)lt.tm_gmtoff, lt.tm_isdst > 0, lt.tm_zone ? lt.tm_zone : ""};
 #endif
 }
+// What the clocks of any zone show; `own` is null for that of a system which has no rules with a name
+static intl::ZoneClock intlZoneClock(const VmTimeZone* own, std::string_view ownName) {
+  return [own, ownName](std::string_view name, int64_t utc, intl::ZoneTime& out) {
+    std::shared_ptr<const VmTimeZone> other;
+    if (name != ownName && !(other = VmTimeZone::find(name)))
+      return false;
+    const VmTimeZone* const zone = other ? other.get() : own;
+    const VmTimeZone::Offset& o = zone ? zone->at(utc) : localZoneOffset((double)utc * 1000.0);
+    out = {o.seconds, o.dst};
+    return true;
+  };
+}
+// Browsers write the name of the zone in English here
 static std::string localZoneName(double t) {
-  const VmTimeZone::Offset o = localZoneOffset(t);
-  return zoneLongName(o.abbr, o.seconds);
+  static const std::string zone = VmTimeZone::systemName(localZoneOffset(t).seconds);
+  static const intl::ZoneNames names = [] {
+    std::string_view name = "en-US";
+    return intl::ZoneNames("en-US", intl::best_available(name), 0, zone);
+  }();
+  return names.text((int64_t)std::floor(t / 1000.0), 'z', 4, intlZoneClock(nullptr, zone));
 }
 // The three forms of Date.prototype.toString(): 1 the day, 2 the time, 3 both
 static std::string formatLocalDate(double t, int parts) {
@@ -18873,38 +18836,17 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlSupportedValuesOf(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::string key = rt->toString(n > 0 ? a[0] : JS_UNDEF);
-  static constexpr const char* kCalendars[] = {
-      "buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic", "gregory",
-      "hebrew", "indian", "islamic", "islamic-civil", "islamic-rgsa", "islamic-tbla",
-      "islamic-umalqura", "iso8601", "japanese", "persian", "roc"};
-  static constexpr const char* kCollations[] = {
-      "big5han", "compat", "dict", "direct", "ducet", "emoji", "eor", "gb2312",
-      "phonebk", "phonetic", "pinyin", "reformed", "searchjl", "stroke", "trad",
-      "unihan", "zhuyin"};
-  static constexpr const char* kTimeZones[] = {
-      "Africa/Cairo", "Africa/Johannesburg", "America/Anchorage",
-      "America/Argentina/Buenos_Aires", "America/Bogota", "America/Chicago",
-      "America/Denver", "America/Halifax", "America/Los_Angeles",
-      "America/Mexico_City", "America/New_York", "America/Phoenix",
-      "America/Santiago", "America/Sao_Paulo", "America/Toronto",
-      "America/Vancouver", "Asia/Bangkok", "Asia/Dhaka", "Asia/Dubai",
-      "Asia/Hong_Kong", "Asia/Jakarta", "Asia/Jerusalem", "Asia/Karachi",
-      "Asia/Kolkata", "Asia/Manila", "Asia/Riyadh", "Asia/Seoul", "Asia/Shanghai",
-      "Asia/Singapore", "Asia/Taipei", "Asia/Tehran", "Asia/Tokyo",
-      "Atlantic/Reykjavik", "Australia/Adelaide", "Australia/Brisbane",
-      "Australia/Melbourne", "Australia/Perth", "Australia/Sydney",
-      "Europe/Amsterdam", "Europe/Athens", "Europe/Berlin", "Europe/Brussels",
-      "Europe/Dublin", "Europe/Helsinki", "Europe/Istanbul", "Europe/Lisbon",
-      "Europe/London", "Europe/Madrid", "Europe/Moscow", "Europe/Oslo",
-      "Europe/Paris", "Europe/Prague", "Europe/Rome", "Europe/Stockholm",
-      "Europe/Vienna", "Europe/Warsaw", "Europe/Zurich", "Pacific/Auckland",
-      "Pacific/Honolulu", "UTC"};
   std::vector<std::string_view> items;
-  const auto all = [&](const auto& names) { items.assign(std::begin(names), std::end(names)); };
   if (key == "calendar") {
-    all(kCalendars);
+    intl::each_text(intl::data::kCalendars, [&](size_t, std::string_view name) {
+      if (name != "generic")
+        items.push_back(name);
+      return false;
+    });
+    std::sort(items.begin(), items.end());
   } else if (key == "collation") {
-    all(kCollations);
+    for (const char* name : {"big5han", "compat", "dict", "direct", "ducet", "emoji", "eor", "gb2312", "phonebk", "phonetic", "pinyin", "reformed", "searchjl", "stroke", "trad", "unihan", "zhuyin"})
+      items.push_back(name);
   } else if (key == "currency") {
     for (size_t at = 0; at + 3 < countof(intl::data::kCurrencies); at += 3)
       items.emplace_back(intl::data::kCurrencies + at, 3);
@@ -18913,7 +18855,9 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
       items.emplace_back(system.name);
     std::sort(items.begin(), items.end());
   } else if (key == "timeZone") {
-    all(kTimeZones);
+    intl::each_zone([&](std::string_view name) { items.push_back(name); });
+    items.emplace_back("UTC");
+    std::sort(items.begin(), items.end());
   } else if (key == "unit") {
     intl::each_text(intl::data::kUnits, [&](size_t i, std::string_view name) {
       if (i < intl::data::kSimpleUnits)
@@ -19108,61 +19052,6 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
   std::string s = rt->toString(locVal);
   return s.empty() ? "en-US" : s;
 }
-[[gnu::noinline, gnu::cold]] static std::string intlLangPrefix(std::string_view loc) {
-  size_t sep = loc.find_first_of("-_");
-  std::string out(sep == std::string_view::npos ? loc : loc.substr(0, sep));
-  for (char& c : out)
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c + 32);
-  return out;
-}
-[[gnu::noinline, gnu::cold]] static bool intlInList(std::string_view s, const char* list) {
-  for (const char* p = list; *p;) {
-    const char* e = std::strchr(p, '|');
-    size_t len = e ? (size_t)(e - p) : std::strlen(p);
-    if (s.size() == len && std::memcmp(s.data(), p, len) == 0)
-      return true;
-    p = e ? e + 1 : p + len;
-  }
-  return false;
-}
-[[gnu::noinline, gnu::cold]] static bool intlReadOptStr(JSRuntime* rt, JSVal opt, const char* k, std::string& dst) {
-  JSVal v = rt->getProp(opt, rt->internProp(k));
-  if (v == JS_UNDEF)
-    return false;
-  dst = rt->toString(v);
-  return true;
-}
-struct IntlParts {
-  std::vector<std::pair<const char*, std::string>> list;
-  void add(const char* type, std::string text) { list.emplace_back(type, std::move(text)); }
-  void literal(std::string_view text) {
-    if (!list.empty() && !strcmp(list.back().first, "literal"))
-      list.back().second += text;
-    else
-      list.emplace_back("literal", text);
-  }
-  std::string text() const {
-    std::string out;
-    for (const auto& p : list)
-      out += p.second;
-    return out;
-  }
-};
-static JSVal intlPartsArray(JSRuntime* rt, const IntlParts& parts) {
-  JSArray* out = rt->newArray(0);
-  JSVal root = fromPtr(TAG_ARR, out);
-  GcFrame gf{rt->gcTop, &root, 1};
-  rt->gcTop = &gf;
-  for (const auto& [type, text] : parts.list) {
-    JSVal o = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
-    rt->arrAppend(out, o);
-    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("type"), fromPtr(TAG_STR, rt->newString(type)));
-    rt->setObjProp(asPtr<JSObject>(o), rt->internProp("value"), fromPtr(TAG_STR, rt->newString(text)));
-  }
-  rt->gcTop = gf.prev;
-  return root;
-}
 static void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
   JSVal root = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &root, 1};
@@ -19181,336 +19070,8 @@ static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 }
 #include "examples/vm/js_intl_number.h"
 
-[[gnu::noinline, gnu::cold]] static JSIntlDateTimeFmt parseIntlDtOpts(JSRuntime* rt, JSVal locVal, JSVal optVal) {
-  JSIntlDateTimeFmt dt;
-  dt.locale = parseIntlLocale(rt, locVal);
-  if (isObjectLike(optVal)) {
-    static constexpr struct {
-      const char* k;
-      std::string JSIntlDateTimeFmt::* dst;
-      bool field;
-    } kOpts[] = {{"dateStyle", &JSIntlDateTimeFmt::dateStyle, false},
-                 {"timeStyle", &JSIntlDateTimeFmt::timeStyle, false},
-                 {"year", &JSIntlDateTimeFmt::year, true},
-                 {"month", &JSIntlDateTimeFmt::month, true},
-                 {"day", &JSIntlDateTimeFmt::day, true},
-                 {"weekday", &JSIntlDateTimeFmt::weekday, true},
-                 {"hour", &JSIntlDateTimeFmt::hour, true},
-                 {"minute", &JSIntlDateTimeFmt::minute, true},
-                 {"second", &JSIntlDateTimeFmt::second, true},
-                 {"dayPeriod", &JSIntlDateTimeFmt::dayPeriod, true},
-                 {"era", &JSIntlDateTimeFmt::era, false},
-                 {"timeZoneName", &JSIntlDateTimeFmt::timeZoneName, false},
-                 {"timeZone", &JSIntlDateTimeFmt::timeZone, false}};
-    for (const auto& o : kOpts)
-      if (intlReadOptStr(rt, optVal, o.k, dt.*o.dst) && o.field)
-        dt.hasExplicitFields = true;
-    if (!dt.timeZone.empty() || rt->getProp(optVal, rt->internProp("timeZone")) != JS_UNDEF) {
-      dt.zone = VmTimeZone::find(dt.timeZone);
-      if (!dt.zone)
-        rt->throwRangeError("Invalid time zone specified: " + dt.timeZone);
-      dt.timeZone = dt.zone->name;
-    }
-    JSVal frac = rt->getProp(optVal, rt->internProp("fractionalSecondDigits"));
-    if (frac != JS_UNDEF) {
-      const double d = std::floor(rt->toNumberVal(frac));
-      if (!(d >= 1 && d <= 3))
-        rt->throwRangeError("fractionalSecondDigits value is out of range.");
-      dt.fraction = (int)d;
-      dt.hasExplicitFields = true;
-    }
-    JSVal h12 = rt->getProp(optVal, rt->internProp("hour12"));
-    if (h12 != JS_UNDEF) {
-      dt.hasHour12 = true;
-      dt.hour12 = isTruthy(h12);
-    }
-    JSVal hc = rt->getProp(optVal, rt->internProp("hourCycle"));
-    if (hc != JS_UNDEF && !dt.hasHour12) {
-      std::string s = rt->toString(hc);
-      dt.hasHour12 = true;
-      dt.hour12 = (s == "h11" || s == "h12");
-    }
-  }
-  if (!dt.hasExplicitFields && dt.dateStyle.empty() && dt.timeStyle.empty()) {
-    dt.year = "numeric";
-    dt.month = "numeric";
-    dt.day = "numeric";
-  }
-  if (dt.timeZone.empty())
-    dt.timeZone = VmTimeZone::systemName(localZoneOffset(nowUtcMs()).seconds);
-  return dt;
-}
-static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
-  if (dt.hasHour12)
-    return dt.hour12;
-  if (intlLangPrefix(dt.locale) != "en")
-    return false;
-  const size_t sep = dt.locale.find_first_of("-_");
-  return sep == std::string::npos || !intlInList(std::string_view(dt.locale).substr(sep + 1), "GB|IE|ZA|DE|NL|BE|CH|DK|FI|SE|AT|IL|SI");
-}
-[[gnu::noinline, gnu::cold]] static IntlParts intlDateTimeParts(const JSIntlDateTimeFmt& dt, double ms) {
-  const VmTimeZone::Offset off = dt.zone ? dt.zone->at((int64_t)std::floor(ms / 1000.0)) : localZoneOffset(ms);
-  DateParts p = utcPartsFromMs(ms + off.seconds * 1000.0);
-  IntlParts out;
-  static const char* const kWkLong[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-  static const char* const kWkShort[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-  static const char* const kWkNar[] = {"S", "M", "T", "W", "T", "F", "S"};
-  static const char* const kMonLong[] = {"January", "February", "March", "April", "May", "June",
-                                         "July", "August", "September", "October", "November", "December"};
-  static const char* const kMonShort[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  static const char* const kMonNar[] = {"J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"};
-  std::string_view year = dt.year, month = dt.month, day = dt.day, weekday = dt.weekday;
-  std::string_view hour = dt.hour, minute = dt.minute, second = dt.second;
-  const bool gb = dt.locale == "en-GB" || dt.locale.compare(0, 6, "en-GB-") == 0;
-  if (!dt.dateStyle.empty()) {
-    if (dt.dateStyle == "full")
-      weekday = "long", month = "long", day = "numeric", year = "numeric";
-    else if (dt.dateStyle == "long")
-      month = "long", day = "numeric", year = "numeric";
-    else if (dt.dateStyle == "medium")
-      month = "short", day = "numeric", year = "numeric";
-    else
-      month = "numeric", day = "numeric", year = gb ? "numeric" : "2-digit";
-  }
-  if (!dt.timeStyle.empty()) {
-    hour = "numeric";
-    minute = "2-digit";
-    if (dt.timeStyle != "short")
-      second = "2-digit";
-  }
-  std::string lang = intlLangPrefix(dt.locale);
-  const bool use12 = intlUses12Hours(dt);
-  char buf[64];
-  bool textMonth = (month == "long" || month == "short" || month == "narrow");
-  if (!weekday.empty() || !year.empty() || !month.empty() || !day.empty()) {
-    if (!weekday.empty()) {
-      out.add("weekday", weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday]
-                                                                                     : kWkLong[p.wday]);
-      if (textMonth || !year.empty() || !month.empty() || !day.empty())
-        out.literal(gb && year.empty() ? " " : ", ");
-    }
-    if (gb && !textMonth && !month.empty() && (!year.empty() || !day.empty()) &&
-        (day.empty() || !weekday.empty() || (day == "numeric" && month == "numeric")))
-      month = "2-digit", day = day.empty() ? day : "2-digit";
-    if (textMonth && gb) {
-      if (!day.empty()) {
-        snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
-        out.add("day", buf);
-        out.literal(" ");
-      }
-      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month]
-                                                                                 : kMonLong[p.month]);
-      if (!year.empty()) {
-        snprintf(buf, sizeof buf, year == "2-digit" ? "%02lld" : "%lld", year == "2-digit" ? std::llabs(p.year) % 100 : (long long)p.year);
-        out.literal(" ");
-        out.add("year", buf);
-      }
-    } else if (textMonth) {
-      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month]
-                                                                                 : kMonLong[p.month]);
-      if (!day.empty()) {
-        snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
-        out.literal(" ");
-        out.add("day", buf);
-      }
-      if (!year.empty()) {
-        snprintf(buf, sizeof buf, year == "2-digit" ? "%02lld" : "%lld", year == "2-digit" ? std::llabs(p.year) % 100 : (long long)p.year);
-        out.literal(day.empty() ? " " : ", ");
-        out.add("year", buf);
-      }
-    } else {
-      const char* sep = lang == "de" ? "." : lang == "sv" ? "-"
-                                                          : "/";
-      int order = intlInList(lang, "ja|zh|sv") ? 0 : gb || intlInList(lang, "de|fr|es|it") ? 1
-                                                                                           : 2;
-      static constexpr int kOrd[3][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0}};
-      std::string_view sty[3] = {year, month, day};
-      int64_t val[3] = {p.year, p.month + 1, p.day};
-      bool first = true;
-      for (int idx : kOrd[order]) {
-        if (sty[idx].empty())
-          continue;
-        if (!first)
-          out.literal(sep);
-        first = false;
-        if (sty[idx] == "2-digit")
-          snprintf(buf, sizeof buf, "%02lld", (long long)(idx == 0 ? (std::llabs(val[idx]) % 100) : val[idx]));
-        else if (idx == 0)
-          snprintf(buf, sizeof buf, "%lld", (long long)val[idx]);
-        else
-          snprintf(buf, sizeof buf, "%lld", (long long)val[idx]);
-        static constexpr const char* kTypes[3] = {"year", "month", "day"};
-        out.add(kTypes[idx], buf);
-      }
-    }
-    if (!dt.era.empty()) {
-      out.literal(" ");
-      out.add("era", dt.era == "long" ? p.year > 0 ? "Anno Domini" : "Before Christ" : dt.era == "narrow" ? p.year > 0 ? "A" : "B"
-                                                                                   : p.year > 0           ? "AD"
-                                                                                                          : "BC");
-    }
-  }
-  if (!hour.empty() || !minute.empty() || !second.empty() || dt.fraction) {
-    if (!out.list.empty())
-      out.literal(lang == "en" && month == "long" ? " at " : intlInList(lang, "fr|ja|zh|sv") ? " "
-                                                                                             : ", ");
-    const char* prev = nullptr;
-    auto add = [&](const char* type, int v, bool pad) {
-      if (prev)
-        out.literal(prev);
-      snprintf(buf, sizeof buf, pad ? "%02d" : "%d", v);
-      out.add(type, buf);
-      prev = ":";
-    };
-    if (!hour.empty()) {
-      const int h = use12 ? (p.hour + 11) % 12 + 1 : p.hour;
-      add("hour", h, hour == "2-digit" || (!use12 && !intlInList(lang, "es|ja|fi|cs")));
-    }
-    if (!minute.empty())
-      add("minute", p.min, !hour.empty() || !second.empty());
-    if (!second.empty())
-      add("second", p.sec, !minute.empty());
-    if (dt.fraction) {
-      if (prev)
-        prev = lang == "en" ? "." : ",";
-      static constexpr int kDiv[] = {100, 10, 1};
-      if (prev)
-        out.literal(prev);
-      snprintf(buf, sizeof buf, "%0*d", dt.fraction, p.ms / kDiv[dt.fraction - 1]);
-      out.add("fractionalSecond", buf);
-    }
-    if (use12 && !hour.empty()) {
-      out.literal(" ");
-      out.add("dayPeriod", p.hour >= 12 ? gb ? "pm" : "PM" : gb ? "am"
-                                                                : "AM");
-    }
-  }
-  std::string_view zoneStyle = dt.timeZoneName;
-  if (zoneStyle.empty() && dt.timeStyle == "full")
-    zoneStyle = "long";
-  else if (zoneStyle.empty() && dt.timeStyle == "long")
-    zoneStyle = "short";
-  if (!zoneStyle.empty()) {
-    if (!out.list.empty())
-      out.literal(hour.empty() && minute.empty() && second.empty() ? ", " : " ");
-    // Only the abbreviations of the United States are known to English readers
-    const bool known = intlInList(off.abbr, "UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|AKST|AKDT|HST") && off.seconds <= 0;
-    out.add("timeZoneName", zoneStyle == "long" || zoneStyle == "longGeneric" ? zoneLongName(off.abbr, off.seconds)
-                            : zoneStyle == "longOffset"                       ? gmtOffsetText(off.seconds, true)
-                            : zoneStyle != "shortOffset" && known             ? off.abbr
-                                                                              : gmtOffsetText(off.seconds, false));
-  }
-  return out;
-}
-static std::string intlFormatDateTime(const JSIntlDateTimeFmt& dt, double ms) { return intlDateTimeParts(dt, ms).text(); }
-static double intlDateArg(JSRuntime* rt, const JSVal* a, u32 n) {
-  if (n == 0 || a[0] == JS_UNDEF)
-    return nowUtcMs();
-  auto* d = asNativeVal<JSDate, NK_DATE>(a[0]);
-  const double ms = d ? d->ms : rt->toNumberVal(a[0]);
-  if (!std::isfinite(ms) || std::fabs(ms) > 8.64e15)
-    rt->throwRangeError("Invalid time value");
-  return std::trunc(ms);
-}
-static JSVal natIntlDtFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th);
-  if (!dt)
-    rt->throwTypeError("Incompatible receiver");
-  return intlPartsArray(rt, intlDateTimeParts(*dt, intlDateArg(rt, a, n)));
-}
-static JSVal natIntlDtFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal self = rt->curNativeCl->upvals[0]->val;
-  auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(self);
-  if (!dt)
-    rt->throwTypeError("Invalid Intl.DateTimeFormat");
-  return fromPtr(TAG_STR, rt->newString(intlFormatDateTime(*dt, intlDateArg(rt, a, n))));
-}
-static JSVal natIntlDtGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th))
-    rt->throwTypeError("Incompatible receiver");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlDtFmtCall, 1);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDtResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* dt = asNativeVal<JSIntlDateTimeFmt, NK_INTL_DT>(th);
-  if (!dt)
-    rt->throwTypeError("Incompatible receiver");
-  JSVal root = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
-  GcFrame gf{rt->gcTop, &root, 1};
-  rt->gcTop = &gf;
-  auto put = [&](const char* k, std::string_view v) {
-    if (!v.empty())
-      rt->setObjProp(asPtr<JSObject>(root), rt->internProp(k), fromPtr(TAG_STR, rt->newString(v)));
-  };
-  put("locale", dt->locale);
-  put("calendar", "gregory");
-  put("numberingSystem", "latn");
-  put("timeZone", dt->timeZone);
-  const bool hour = !dt->hour.empty(), use12 = intlUses12Hours(*dt);
-  if (hour || !dt->timeStyle.empty()) {
-    put("hourCycle", use12 ? "h12" : "h23");
-    rt->setObjProp(asPtr<JSObject>(root), rt->internProp("hour12"), use12 ? JS_TRUE : JS_FALSE);
-  }
-  put("weekday", dt->weekday);
-  put("era", dt->era);
-  put("year", dt->year);
-  put("month", dt->month);
-  put("day", dt->day);
-  put("dayPeriod", use12 ? dt->dayPeriod : std::string());
-  if (hour)
-    put("hour", use12 ? std::string_view(dt->hour) : "2-digit");
-  if (!dt->minute.empty())
-    put("minute", hour || !dt->second.empty() ? "2-digit" : "numeric");
-  if (!dt->second.empty())
-    put("second", dt->minute.empty() ? "numeric" : "2-digit");
-  if (dt->fraction)
-    rt->setObjProp(asPtr<JSObject>(root), rt->internProp("fractionalSecondDigits"), fromNum(dt->fraction));
-  put("timeZoneName", dt->timeZoneName);
-  put("dateStyle", dt->dateStyle);
-  put("timeStyle", dt->timeStyle);
-  rt->gcTop = gf.prev;
-  return root;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlDateTimeFmt dt = parseIntlDtOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  JSObject* o = rt->newObject(0, rt->intlDtProto);
-  attachNative<JSIntlDateTimeFmt, NK_INTL_DT>(o, std::move(dt));
-  return fromPtr(TAG_OBJ, o);
-}
-
-static JSVal natDateToLocaleImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, int mode) {
-  double t = requireDate(rt, th)->ms;
-  if (!std::isfinite(t))
-    return fromPtr(TAG_STR, rt->newString("Invalid Date"));
-  JSIntlDateTimeFmt dt = parseIntlDtOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  if (!dt.hasExplicitFields && dt.dateStyle.empty() && dt.timeStyle.empty()) {
-    if (mode == 0) {
-      dt.year = "numeric";
-      dt.month = "numeric";
-      dt.day = "numeric";
-      dt.hour = "numeric";
-      dt.minute = "2-digit";
-      dt.second = "2-digit";
-    } else if (mode == 1) {
-      dt.year = "numeric";
-      dt.month = "numeric";
-      dt.day = "numeric";
-    } else {
-      dt.year.clear();
-      dt.month.clear();
-      dt.day.clear();
-      dt.hour = "numeric";
-      dt.minute = "2-digit";
-      dt.second = "2-digit";
-    }
-  }
-  return fromPtr(TAG_STR, rt->newString(intlFormatDateTime(dt, t)));
-}
-template <int Mode>
-static JSVal natDateToLocale(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  return natDateToLocaleImpl(rt, th, a, n, Mode);
-}
+#include "examples/vm/js_intl_date.h"
+#include "examples/vm/js_intl_phrase.h"
 
 static uint32_t stripLatinAccent(uint32_t cp, bool& hadAccent) {
   if (cp < 0xc0 || cp > 0x017f)
@@ -19657,345 +19218,6 @@ static JSVal natIntlColCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
 static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
-
-// --- Intl.ListFormat, Intl.RelativeTimeFormat, Intl.Segmenter ---
-[[gnu::noinline, gnu::cold]] static void intlListParts(const JSIntlListFmt& lf, const std::vector<std::string>& items,
-                                                       std::vector<std::pair<bool, std::string>>& parts) {
-  parts.clear();
-  size_t cnt = items.size();
-  if (cnt == 0)
-    return;
-  if (cnt == 1) {
-    parts.push_back({true, items[0]});
-    return;
-  }
-  std::string lang = intlLangPrefix(lf.locale);
-  std::string sep = (lf.type == "unit" && lf.style == "narrow") ? " " : ", ";
-  std::string pairSep = sep, endSep = sep;
-  if (lf.type == "conjunction") {
-    if (lf.style == "narrow") {
-      pairSep = ", ";
-      endSep = ", ";
-    } else if (lf.style == "short") {
-      pairSep = " & ";
-      endSep = ", & ";
-    } else if (lang == "de") {
-      pairSep = " und ";
-      endSep = " und ";
-    } else if (lang == "fr") {
-      pairSep = " et ";
-      endSep = " et ";
-    } else if (lang == "es") {
-      pairSep = " y ";
-      endSep = " y ";
-    } else {
-      pairSep = " and ";
-      endSep = ", and ";
-    }
-  } else if (lf.type == "disjunction") {
-    if (lang == "de") {
-      pairSep = " oder ";
-      endSep = " oder ";
-    } else if (lang == "fr") {
-      pairSep = " ou ";
-      endSep = " ou ";
-    } else if (lang == "es") {
-      pairSep = " o ";
-      endSep = " o ";
-    } else {
-      pairSep = " or ";
-      endSep = ", or ";
-    }
-  }
-  if (cnt == 2) {
-    parts.push_back({true, items[0]});
-    parts.push_back({false, pairSep});
-    parts.push_back({true, items[1]});
-    return;
-  }
-  for (size_t i = 0; i < cnt; i++) {
-    if (i > 0)
-      parts.push_back({false, i + 1 == cnt ? endSep : sep});
-    parts.push_back({true, items[i]});
-  }
-}
-[[gnu::noinline, gnu::cold]] static std::vector<std::string> intlListExtract(JSRuntime* rt, const JSVal* a, u32 n) {
-  std::vector<std::string> items;
-  if (n == 0 || a[0] == JS_UNDEF)
-    return items;
-  auto vals = rt->iterableToVec(a[0]);
-  items.reserve(vals.size());
-  for (JSVal v : vals) {
-    if (!isTag(v, TAG_STR))
-      rt->throwTypeError("Iterable yielded a non-string value in Intl.ListFormat");
-    items.push_back(std::string(strView(asPtr<JSString>(v))));
-  }
-  return items;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlListFormat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* lf = asNativeVal<JSIntlListFmt, NK_INTL_LIST>(th);
-  if (!lf)
-    rt->throwTypeError("Incompatible receiver for Intl.ListFormat.prototype.format");
-  auto items = intlListExtract(rt, a, n);
-  std::vector<std::pair<bool, std::string>> parts;
-  intlListParts(*lf, items, parts);
-  std::string out;
-  for (const auto& p : parts)
-    out += p.second;
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlListFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* lf = asNativeVal<JSIntlListFmt, NK_INTL_LIST>(th);
-  if (!lf)
-    rt->throwTypeError("Incompatible receiver for Intl.ListFormat.prototype.formatToParts");
-  auto items = intlListExtract(rt, a, n);
-  std::vector<std::pair<bool, std::string>> parts;
-  intlListParts(*lf, items, parts);
-  JSArray* arr = rt->newArray((u32)parts.size());
-  JSVal av = fromPtr(TAG_ARR, arr);
-  GcFrame gf{rt->gcTop, &av, 1};
-  rt->gcTop = &gf;
-  u32 pType = rt->internProp("type");
-  for (u32 i = 0; i < (u32)parts.size(); i++) {
-    JSObject* po = rt->newObject(0, rt->objProto);
-    rt->setObjProp(po, pType, fromPtr(TAG_STR, rt->newString(parts[i].first ? "element" : "literal")));
-    rt->setObjProp(po, rt->propValue, fromPtr(TAG_STR, rt->newString(parts[i].second)));
-    arr->data[i] = fromPtr(TAG_OBJ, po);
-  }
-  rt->gcTop = gf.prev;
-  return av;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlListResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* lf = asNativeVal<JSIntlListFmt, NK_INTL_LIST>(th);
-  if (!lf)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(lf->locale)));
-  rt->setObjProp(o, rt->internProp("type"), fromPtr(TAG_STR, rt->newString(lf->type)));
-  rt->setObjProp(o, rt->internProp("style"), fromPtr(TAG_STR, rt->newString(lf->style)));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlListCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlListFmt lf;
-  if (n > 0)
-    lf.locale = parseIntlLocale(rt, a[0]);
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal tv = rt->getProp(a[1], rt->internProp("type"));
-    if (tv != JS_UNDEF) {
-      std::string s = rt->toString(tv);
-      if (s != "conjunction" && s != "disjunction" && s != "unit")
-        rt->throwRangeError("Invalid ListFormat type: " + s);
-      lf.type = s;
-    }
-    JSVal sv = rt->getProp(a[1], rt->internProp("style"));
-    if (sv != JS_UNDEF) {
-      std::string s = rt->toString(sv);
-      if (s != "long" && s != "short" && s != "narrow")
-        rt->throwRangeError("Invalid ListFormat style: " + s);
-      lf.style = s;
-    }
-  }
-  JSObject* o = rt->newObject(0, rt->intlListProto);
-  attachNative<JSIntlListFmt, NK_INTL_LIST>(o, std::move(lf));
-  return fromPtr(TAG_OBJ, o);
-}
-
-struct RtfPart {
-  std::string type, value, unit;
-};
-[[gnu::noinline, gnu::cold]] static std::string normalizeRtfUnit(JSRuntime* rt, std::string_view u) {
-  static constexpr const char* kUnits[8] = {"year", "quarter", "month", "week", "day", "hour", "minute", "second"};
-  for (const char* base : kUnits)
-    if (u == base || (u.size() == strlen(base) + 1 && u.back() == 's' && u.compare(0, strlen(base), base) == 0))
-      return base;
-  rt->throwRangeError("Invalid RelativeTimeFormat unit: " + std::string(u));
-}
-[[gnu::noinline, gnu::cold]] static void intlRtfBuildParts(JSRuntime* rt, const JSIntlRelTimeFmt& rtf, double val,
-                                                           std::string_view unitRaw, std::vector<RtfPart>& out) {
-  if (!std::isfinite(val))
-    rt->throwRangeError("Value must be finite in Intl.RelativeTimeFormat");
-  std::string unit = normalizeRtfUnit(rt, unitRaw);
-  out.clear();
-  if (rtf.numeric == "auto") {
-    const char* lit = nullptr;
-    if (val == 0.0) {
-      if (unit == "second")
-        lit = "now";
-      else if (unit == "minute")
-        lit = "this minute";
-      else if (unit == "hour")
-        lit = "this hour";
-      else if (unit == "day")
-        lit = "today";
-      else if (unit == "week")
-        lit = "this week";
-      else if (unit == "month")
-        lit = "this month";
-      else if (unit == "quarter")
-        lit = "this quarter";
-      else if (unit == "year")
-        lit = "this year";
-    } else if (val == -1.0) {
-      if (unit == "day")
-        lit = "yesterday";
-      else if (unit == "week")
-        lit = "last week";
-      else if (unit == "month")
-        lit = "last month";
-      else if (unit == "quarter")
-        lit = "last quarter";
-      else if (unit == "year")
-        lit = "last year";
-    } else if (val == 1.0) {
-      if (unit == "day")
-        lit = "tomorrow";
-      else if (unit == "week")
-        lit = "next week";
-      else if (unit == "month")
-        lit = "next month";
-      else if (unit == "quarter")
-        lit = "next quarter";
-      else if (unit == "year")
-        lit = "next year";
-    }
-    if (lit) {
-      out.push_back({"literal", lit, ""});
-      return;
-    }
-  }
-  bool past = (val < 0.0) || (val == 0.0 && std::signbit(val));
-  double av = std::fabs(val);
-  std::string numStr = rt->toString(fromNum(av));
-  bool singular = (av == 1.0);
-  std::string uLabel;
-  if (rtf.style == "narrow") {
-    if (unit == "year")
-      uLabel = "y";
-    else if (unit == "quarter")
-      uLabel = "q";
-    else if (unit == "month")
-      uLabel = "mo";
-    else if (unit == "week")
-      uLabel = "w";
-    else if (unit == "day")
-      uLabel = "d";
-    else if (unit == "hour")
-      uLabel = "h";
-    else if (unit == "minute")
-      uLabel = "m";
-    else
-      uLabel = "s";
-  } else if (rtf.style == "short") {
-    if (unit == "year")
-      uLabel = "yr.";
-    else if (unit == "quarter")
-      uLabel = "qtr.";
-    else if (unit == "month")
-      uLabel = "mo.";
-    else if (unit == "week")
-      uLabel = "wk.";
-    else if (unit == "day")
-      uLabel = singular ? "day" : "days";
-    else if (unit == "hour")
-      uLabel = "hr.";
-    else if (unit == "minute")
-      uLabel = "min.";
-    else
-      uLabel = "sec.";
-  } else {
-    uLabel = singular ? unit : (unit + "s");
-  }
-  auto pushNumParts = [&]() {
-    size_t dot = numStr.find('.');
-    if (dot == std::string::npos) {
-      out.push_back({"integer", numStr, unit});
-    } else {
-      out.push_back({"integer", numStr.substr(0, dot), unit});
-      out.push_back({"decimal", ".", unit});
-      out.push_back({"fraction", numStr.substr(dot + 1), unit});
-    }
-  };
-  if (!past) {
-    out.push_back({"literal", "in ", ""});
-    pushNumParts();
-    out.push_back({"literal", (rtf.style == "narrow" ? "" : " ") + uLabel, ""});
-  } else {
-    pushNumParts();
-    out.push_back({"literal", (rtf.style == "narrow" ? "" : " ") + uLabel + " ago", ""});
-  }
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlRtfFormat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* rtf = asNativeVal<JSIntlRelTimeFmt, NK_INTL_RTF>(th);
-  if (!rtf)
-    rt->throwTypeError("Incompatible receiver for Intl.RelativeTimeFormat.prototype.format");
-  double val = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
-  std::string unit = n > 1 ? rt->toString(a[1]) : "";
-  std::vector<RtfPart> parts;
-  intlRtfBuildParts(rt, *rtf, val, unit, parts);
-  std::string out;
-  for (const auto& p : parts)
-    out += p.value;
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlRtfFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* rtf = asNativeVal<JSIntlRelTimeFmt, NK_INTL_RTF>(th);
-  if (!rtf)
-    rt->throwTypeError("Incompatible receiver for Intl.RelativeTimeFormat.prototype.formatToParts");
-  double val = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
-  std::string unit = n > 1 ? rt->toString(a[1]) : "";
-  std::vector<RtfPart> parts;
-  intlRtfBuildParts(rt, *rtf, val, unit, parts);
-  JSArray* arr = rt->newArray((u32)parts.size());
-  JSVal av = fromPtr(TAG_ARR, arr);
-  GcFrame gf{rt->gcTop, &av, 1};
-  rt->gcTop = &gf;
-  u32 pType = rt->internProp("type"), pUnit = rt->internProp("unit");
-  for (u32 i = 0; i < (u32)parts.size(); i++) {
-    JSObject* po = rt->newObject(0, rt->objProto);
-    rt->setObjProp(po, pType, fromPtr(TAG_STR, rt->newString(parts[i].type)));
-    rt->setObjProp(po, rt->propValue, fromPtr(TAG_STR, rt->newString(parts[i].value)));
-    if (!parts[i].unit.empty())
-      rt->setObjProp(po, pUnit, fromPtr(TAG_STR, rt->newString(parts[i].unit)));
-    arr->data[i] = fromPtr(TAG_OBJ, po);
-  }
-  rt->gcTop = gf.prev;
-  return av;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlRtfResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* rtf = asNativeVal<JSIntlRelTimeFmt, NK_INTL_RTF>(th);
-  if (!rtf)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(rtf->locale)));
-  rt->setObjProp(o, rt->internProp("style"), fromPtr(TAG_STR, rt->newString(rtf->style)));
-  rt->setObjProp(o, rt->internProp("numeric"), fromPtr(TAG_STR, rt->newString(rtf->numeric)));
-  rt->setObjProp(o, rt->internProp("numberingSystem"), fromPtr(TAG_STR, rt->newString("latn")));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlRtfCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlRelTimeFmt rtf;
-  if (n > 0)
-    rtf.locale = parseIntlLocale(rt, a[0]);
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal nv = rt->getProp(a[1], rt->internProp("numeric"));
-    if (nv != JS_UNDEF) {
-      std::string s = rt->toString(nv);
-      if (s != "always" && s != "auto")
-        rt->throwRangeError("Invalid RelativeTimeFormat numeric: " + s);
-      rtf.numeric = s;
-    }
-    JSVal sv = rt->getProp(a[1], rt->internProp("style"));
-    if (sv != JS_UNDEF) {
-      std::string s = rt->toString(sv);
-      if (s != "long" && s != "short" && s != "narrow")
-        rt->throwRangeError("Invalid RelativeTimeFormat style: " + s);
-      rtf.style = s;
-    }
-  }
-  JSObject* o = rt->newObject(0, rt->intlRtfProto);
-  attachNative<JSIntlRelTimeFmt, NK_INTL_RTF>(o, std::move(rtf));
-  return fromPtr(TAG_OBJ, o);
-}
 
 // Intl.Segmenter (UAX #29 grapheme, word, sentence segmentation)
 struct IntlSegItem {
@@ -20222,398 +19444,6 @@ struct IntlSegItem {
   return fromPtr(TAG_OBJ, o);
 }
 
-// --- Intl.DisplayNames & Intl.DurationFormat (ES2025, cold) ---
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDispOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* dn = asNativeVal<JSIntlDisplayNames, NK_INTL_DISP>(th);
-  if (!dn)
-    rt->throwTypeError("Incompatible receiver for Intl.DisplayNames.prototype.of");
-  std::string raw = n > 0 ? rt->toString(a[0]) : "undefined";
-  if (raw.empty())
-    rt->throwRangeError("Invalid code argument");
-  auto toLow = [](std::string s) {
-    for (char& c : s)
-      if (c >= 'A' && c <= 'Z')
-        c = (char)(c + 32);
-    return s;
-  };
-  auto toUp = [](std::string s) {
-    for (char& c : s)
-      if (c >= 'a' && c <= 'z')
-        c = (char)(c - 32);
-    return s;
-  };
-  auto isAlpha = [](std::string_view s) {
-    for (char c : s)
-      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
-        return false;
-    return !s.empty();
-  };
-  struct KV {
-    const char *k, *v, *sh;
-  };
-  bool isDe = (dn->locale.size() >= 2 && (dn->locale[0] == 'd' || dn->locale[0] == 'D') && (dn->locale[1] == 'e' || dn->locale[1] == 'E'));
-  bool isFr = (dn->locale.size() >= 2 && (dn->locale[0] == 'f' || dn->locale[0] == 'F') && (dn->locale[1] == 'r' || dn->locale[1] == 'R'));
-  bool shortOrNarrow = (dn->style == "short" || dn->style == "narrow");
-  std::string norm = raw;
-  const char* found = nullptr;
-  if (dn->type == "region") {
-    if (!(raw.size() == 2 && isAlpha(raw)) && !(raw.size() == 3 && raw[0] >= '0' && raw[0] <= '9' && raw[1] >= '0' && raw[1] <= '9' && raw[2] >= '0' && raw[2] <= '9'))
-      rt->throwRangeError("Invalid region code: " + raw);
-    norm = toUp(raw);
-    static const KV kReg[] = {
-        {"US", "United States", "US"}, {"GB", "United Kingdom", "UK"}, {"DE", "Germany", nullptr}, {"FR", "France", nullptr}, {"JP", "Japan", nullptr}, {"CN", "China", nullptr}, {"CA", "Canada", nullptr}, {"AU", "Australia", nullptr}, {"BR", "Brazil", nullptr}, {"IN", "India", nullptr}, {"IT", "Italy", nullptr}, {"ES", "Spain", nullptr}, {"NL", "Netherlands", nullptr}, {"SE", "Sweden", nullptr}, {"CH", "Switzerland", nullptr}, {"KR", "South Korea", nullptr}, {"MX", "Mexico", nullptr}, {"PL", "Poland", nullptr}, {"RU", "Russia", nullptr}, {"UA", "Ukraine", nullptr}, {"EU", "European Union", nullptr}, {"UN", "United Nations", "UN"}, {"419", "Latin America", nullptr}, {"001", "world", nullptr}};
-    for (const auto& e : kReg) {
-      if (norm == e.k) {
-        if (isDe && norm == "US")
-          found = shortOrNarrow ? "USA" : "Vereinigte Staaten";
-        else if (isDe && norm == "DE")
-          found = "Deutschland";
-        else if (isDe && norm == "FR")
-          found = "Frankreich";
-        else if (isFr && norm == "US")
-          found = shortOrNarrow ? "É.-U." : "États-Unis";
-        else if (isFr && norm == "DE")
-          found = "Allemagne";
-        else
-          found = (shortOrNarrow && e.sh) ? e.sh : e.v;
-        break;
-      }
-    }
-  } else if (dn->type == "language") {
-    size_t dash = raw.find('-');
-    std::string base = toLow(dash == std::string::npos ? raw : raw.substr(0, dash));
-    if (base.size() < 2 || base.size() > 3 || !isAlpha(base))
-      rt->throwRangeError("Invalid language code: " + raw);
-    std::string sub = dash == std::string::npos ? "" : raw.substr(dash + 1);
-    norm = sub.empty() ? base : (base + "-" + (sub.size() == 2 ? toUp(sub) : sub));
-    static const KV kLang[] = {
-        {"en", "English", nullptr}, {"en-US", "American English", "US English"}, {"en-GB", "British English", "UK English"}, {"de", "German", nullptr}, {"fr", "French", nullptr}, {"es", "Spanish", nullptr}, {"it", "Italian", nullptr}, {"pt", "Portuguese", nullptr}, {"pt-BR", "Brazilian Portuguese", nullptr}, {"ja", "Japanese", nullptr}, {"zh", "Chinese", nullptr}, {"zh-Hans", "Simplified Chinese", nullptr}, {"zh-Hant", "Traditional Chinese", nullptr}, {"ko", "Korean", nullptr}, {"ru", "Russian", nullptr}, {"ar", "Arabic", nullptr}, {"nl", "Dutch", nullptr}, {"pl", "Polish", nullptr}, {"sv", "Swedish", nullptr}, {"tr", "Turkish", nullptr}, {"uk", "Ukrainian", nullptr}, {"vi", "Vietnamese", nullptr}, {"hi", "Hindi", nullptr}};
-    for (const auto& e : kLang) {
-      if (norm == e.k) {
-        if (isDe && norm == "en")
-          found = "Englisch";
-        else if (isDe && norm == "de")
-          found = "Deutsch";
-        else if (isDe && norm == "fr")
-          found = "Französisch";
-        else if (isFr && norm == "en")
-          found = "anglais";
-        else if (isFr && norm == "fr")
-          found = "français";
-        else
-          found = (shortOrNarrow && e.sh) ? e.sh : e.v;
-        break;
-      }
-    }
-  } else if (dn->type == "currency") {
-    if (raw.size() != 3 || !isAlpha(raw))
-      rt->throwRangeError("Invalid currency code: " + raw);
-    norm = toUp(raw);
-    static const KV kCur[] = {
-        {"USD", "US Dollar", "$"}, {"EUR", "Euro", "€"}, {"GBP", "British Pound", "£"}, {"JPY", "Japanese Yen", "¥"}, {"CHF", "Swiss Franc", "CHF"}, {"CAD", "Canadian Dollar", "CA$"}, {"AUD", "Australian Dollar", "A$"}, {"CNY", "Chinese Yuan", "CN¥"}, {"INR", "Indian Rupee", "₹"}, {"BRL", "Brazilian Real", "R$"}, {"KRW", "South Korean Won", "₩"}, {"MXN", "Mexican Peso", "MX$"}, {"SEK", "Swedish Krona", "kr"}, {"NOK", "Norwegian Krone", "kr"}, {"PLN", "Polish Zloty", "zł"}, {"RUB", "Russian Ruble", "₽"}};
-    for (const auto& e : kCur) {
-      if (norm == e.k) {
-        found = (dn->style == "narrow" && e.sh) ? e.sh : (dn->style == "short" && e.sh ? e.sh : e.v);
-        break;
-      }
-    }
-  } else if (dn->type == "script") {
-    if (raw.size() != 4 || !isAlpha(raw))
-      rt->throwRangeError("Invalid script code: " + raw);
-    norm = toLow(raw);
-    norm[0] = (char)(norm[0] - 32);
-    static const KV kScr[] = {
-        {"Latn", "Latin", nullptr}, {"Cyrl", "Cyrillic", nullptr}, {"Grek", "Greek", nullptr}, {"Arab", "Arabic", nullptr}, {"Hans", "Simplified", "Simplified"}, {"Hant", "Traditional", "Traditional"}, {"Hira", "Hiragana", nullptr}, {"Kana", "Katakana", nullptr}, {"Hang", "Hangul", nullptr}, {"Deva", "Devanagari", nullptr}, {"Hebr", "Hebrew", nullptr}, {"Thai", "Thai", nullptr}, {"Jpan", "Japanese", nullptr}, {"Kore", "Korean", nullptr}};
-    for (const auto& e : kScr) {
-      if (norm == e.k) {
-        found = (shortOrNarrow && e.sh) ? e.sh : e.v;
-        break;
-      }
-    }
-  } else if (dn->type == "calendar" || dn->type == "dateTimeField") {
-    norm = toLow(raw);
-    if (dn->type == "calendar" && norm == "gregory")
-      found = "Gregorian Calendar";
-    else if (dn->type == "calendar" && norm == "iso8601")
-      found = "ISO-8601 Calendar";
-    else if (dn->type == "dateTimeField") {
-      static const KV kF[] = {{"year", "year", "yr."}, {"month", "month", "mo."}, {"day", "day", "day"}, {"hour", "hour", "hr."}, {"minute", "minute", "min."}, {"second", "second", "sec."}};
-      for (const auto& e : kF)
-        if (norm == e.k) {
-          found = (shortOrNarrow && e.sh) ? e.sh : e.v;
-          break;
-        }
-    }
-  }
-  if (found)
-    return fromPtr(TAG_STR, rt->newString(found));
-  if (dn->fallback == "none")
-    return JS_UNDEF;
-  return fromPtr(TAG_STR, rt->newString(norm));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDispResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* dn = asNativeVal<JSIntlDisplayNames, NK_INTL_DISP>(th);
-  if (!dn)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(dn->locale)));
-  rt->setObjProp(o, rt->internProp("style"), fromPtr(TAG_STR, rt->newString(dn->style)));
-  rt->setObjProp(o, rt->internProp("type"), fromPtr(TAG_STR, rt->newString(dn->type)));
-  rt->setObjProp(o, rt->internProp("fallback"), fromPtr(TAG_STR, rt->newString(dn->fallback)));
-  if (dn->type == "language")
-    rt->setObjProp(o, rt->internProp("languageDisplay"), fromPtr(TAG_STR, rt->newString(dn->languageDisplay)));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDispCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || !isObjectLike(a[1]))
-    rt->throwTypeError("Intl.DisplayNames requires an options object");
-  JSIntlDisplayNames dn;
-  if (n > 0)
-    dn.locale = parseIntlLocale(rt, a[0]);
-  JSVal tv = rt->getProp(a[1], rt->internProp("type"));
-  if (tv == JS_UNDEF)
-    rt->throwTypeError("Intl.DisplayNames options.type is required");
-  dn.type = rt->toString(tv);
-  if (dn.type != "language" && dn.type != "region" && dn.type != "currency" && dn.type != "script" &&
-      dn.type != "calendar" && dn.type != "dateTimeField")
-    rt->throwRangeError("Invalid DisplayNames type: " + dn.type);
-  JSVal sv = rt->getProp(a[1], rt->internProp("style"));
-  if (sv != JS_UNDEF) {
-    dn.style = rt->toString(sv);
-    if (dn.style != "long" && dn.style != "short" && dn.style != "narrow")
-      rt->throwRangeError("Invalid DisplayNames style: " + dn.style);
-  }
-  JSVal fv = rt->getProp(a[1], rt->internProp("fallback"));
-  if (fv != JS_UNDEF) {
-    dn.fallback = rt->toString(fv);
-    if (dn.fallback != "code" && dn.fallback != "none")
-      rt->throwRangeError("Invalid DisplayNames fallback: " + dn.fallback);
-  }
-  JSVal ldv = rt->getProp(a[1], rt->internProp("languageDisplay"));
-  if (ldv != JS_UNDEF) {
-    dn.languageDisplay = rt->toString(ldv);
-    if (dn.languageDisplay != "dialect" && dn.languageDisplay != "standard")
-      rt->throwRangeError("Invalid languageDisplay: " + dn.languageDisplay);
-  }
-  JSObject* o = rt->newObject(0, rt->intlDispProto);
-  attachNative<JSIntlDisplayNames, NK_INTL_DISP>(o, std::move(dn));
-  return fromPtr(TAG_OBJ, o);
-}
-
-static constexpr const char* kDurUnits[10] = {
-    "years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"};
-static constexpr const char* kDurSing[10] = {
-    "year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
-static constexpr const char* kDurLongS[10] = {
-    "year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"};
-static constexpr const char* kDurLongP[10] = {
-    "years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"};
-static constexpr const char* kDurShortS[10] = {
-    "yr", "mth", "wk", "day", "hr", "min", "sec", "ms", "μs", "ns"};
-static constexpr const char* kDurShortP[10] = {
-    "yrs", "mths", "wks", "days", "hr", "min", "sec", "ms", "μs", "ns"};
-static constexpr const char* kDurNarrow[10] = {"y", "m", "w", "d", "h", "m", "s", "ms", "μs", "ns"};
-
-struct DurPart {
-  std::string type;
-  std::string value;
-  std::string unit;
-};
-[[gnu::noinline, gnu::cold]] static std::vector<DurPart> intlFormatDurationParts(JSRuntime* rt, const JSIntlDurationFmt& df, JSVal durVal) {
-  if (!isObjectLike(durVal))
-    rt->throwTypeError("Duration must be an object");
-  double vals[10] = {};
-  int sign = 0;
-  bool anyField = false;
-  for (int i = 0; i < 10; i++) {
-    JSVal v = rt->getProp(durVal, rt->internProp(kDurUnits[i]));
-    if (v != JS_UNDEF) {
-      anyField = true;
-      double d = rt->toNumberVal(v);
-      if (!std::isfinite(d) || std::trunc(d) != d)
-        rt->throwRangeError("Duration fields must be finite integers");
-      if (d > 0) {
-        if (sign < 0)
-          rt->throwRangeError("Duration fields must have the same sign");
-        sign = 1;
-      } else if (d < 0) {
-        if (sign > 0)
-          rt->throwRangeError("Duration fields must have the same sign");
-        sign = -1;
-      }
-      vals[i] = d;
-    }
-  }
-  if (!anyField)
-    rt->throwTypeError("Duration object must have at least one duration field");
-  std::vector<DurPart> parts;
-  auto pushPart = [&](const char* tp, const std::string& v, const char* u = nullptr) {
-    parts.push_back(DurPart{tp, v, u ? u : ""});
-  };
-  bool neg = (sign < 0);
-  bool emittedNeg = false;
-  bool firstGroup = true;
-  auto emitSep = [&](bool digitalColon) {
-    if (firstGroup) {
-      firstGroup = false;
-      return;
-    }
-    if (digitalColon)
-      pushPart("literal", ":");
-    else if (df.style == "narrow")
-      pushPart("literal", " ");
-    else
-      pushPart("literal", ", ");
-  };
-  bool isDigital = (df.style == "digital");
-  int endUnit = isDigital ? 7 : 10;
-  for (int i = 0; i < endUnit; i++) {
-    double v = vals[i];
-    bool isNumStyle = (df.unitStyle[i] == "numeric" || df.unitStyle[i] == "2-digit");
-    bool show = (v != 0.0) || (df.unitDisplay[i] == "always");
-    if (isDigital && i >= 4 && i <= 6) {
-      if (i == 4)
-        show = (v != 0.0 || df.unitDisplay[4] == "always");
-      else
-        show = true;
-    }
-    if (!show)
-      continue;
-    bool colonPrev = isDigital && i >= 5 && i <= 6 && !firstGroup && (i == 5 ? (vals[4] != 0.0 || df.unitDisplay[4] == "always") : true);
-    emitSep(colonPrev);
-    if (neg && !emittedNeg) {
-      pushPart("minusSign", "-", kDurSing[i]);
-      emittedNeg = true;
-    }
-    int64_t av = (int64_t)std::fabs(v);
-    std::string numS = std::to_string(av);
-    if (df.unitStyle[i] == "2-digit" && numS.size() < 2)
-      numS = "0" + numS;
-    pushPart("integer", numS, kDurSing[i]);
-    if (isDigital && i == 6) {
-      int64_t subNs = (int64_t)std::fabs(vals[7]) * 1000000LL + (int64_t)std::fabs(vals[8]) * 1000LL + (int64_t)std::fabs(vals[9]);
-      if (subNs > 0 || df.fractionalDigits > 0) {
-        char fbuf[32];
-        snprintf(fbuf, sizeof(fbuf), "%09lld", (long long)subNs);
-        std::string fs(fbuf);
-        if (df.fractionalDigits >= 0)
-          fs.resize((size_t)df.fractionalDigits);
-        else
-          while (!fs.empty() && fs.back() == '0')
-            fs.pop_back();
-        if (!fs.empty()) {
-          pushPart("decimal", ".", kDurSing[6]);
-          pushPart("fraction", fs, kDurSing[6]);
-        }
-      }
-    }
-    if (!isNumStyle) {
-      const std::string& us = df.unitStyle[i];
-      if (us == "long") {
-        pushPart("literal", " ", kDurSing[i]);
-        pushPart("unit", av == 1 ? kDurLongS[i] : kDurLongP[i], kDurSing[i]);
-      } else if (us == "short") {
-        pushPart("literal", " ", kDurSing[i]);
-        pushPart("unit", av == 1 ? kDurShortS[i] : kDurShortP[i], kDurSing[i]);
-      } else {
-        pushPart("unit", kDurNarrow[i], kDurSing[i]);
-      }
-    }
-  }
-  return parts;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDurFormat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* df = asNativeVal<JSIntlDurationFmt, NK_INTL_DUR>(th);
-  if (!df)
-    rt->throwTypeError("Incompatible receiver for Intl.DurationFormat.prototype.format");
-  auto parts = intlFormatDurationParts(rt, *df, n > 0 ? a[0] : JS_UNDEF);
-  std::string out;
-  for (const auto& p : parts)
-    out += p.value;
-  return fromPtr(TAG_STR, rt->newString(out));
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDurFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* df = asNativeVal<JSIntlDurationFmt, NK_INTL_DUR>(th);
-  if (!df)
-    rt->throwTypeError("Incompatible receiver for Intl.DurationFormat.prototype.formatToParts");
-  auto parts = intlFormatDurationParts(rt, *df, n > 0 ? a[0] : JS_UNDEF);
-  JSArray* arr = rt->newArray((u32)parts.size());
-  JSVal av = fromPtr(TAG_ARR, arr);
-  GcFrame gf{rt->gcTop, &av, 1};
-  rt->gcTop = &gf;
-  u32 pType = rt->internProp("type"), pVal = rt->internProp("value"), pUnit = rt->internProp("unit");
-  for (u32 i = 0; i < (u32)parts.size(); i++) {
-    JSObject* po = rt->newObject(0, rt->objProto);
-    rt->setObjProp(po, pType, fromPtr(TAG_STR, rt->newString(parts[i].type)));
-    rt->setObjProp(po, pVal, fromPtr(TAG_STR, rt->newString(parts[i].value)));
-    if (!parts[i].unit.empty())
-      rt->setObjProp(po, pUnit, fromPtr(TAG_STR, rt->newString(parts[i].unit)));
-    arr->data[i] = fromPtr(TAG_OBJ, po);
-  }
-  rt->gcTop = gf.prev;
-  return av;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDurResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* df = asNativeVal<JSIntlDurationFmt, NK_INTL_DUR>(th);
-  if (!df)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(df->locale)));
-  rt->setObjProp(o, rt->internProp("numberingSystem"), fromPtr(TAG_STR, rt->newString(df->numberingSystem)));
-  rt->setObjProp(o, rt->internProp("style"), fromPtr(TAG_STR, rt->newString(df->style)));
-  for (int i = 0; i < 10; i++) {
-    rt->setObjProp(o, rt->internProp(kDurUnits[i]), fromPtr(TAG_STR, rt->newString(df->unitStyle[i])));
-    rt->setObjProp(o, rt->internProp(std::string(kDurUnits[i]) + "Display"), fromPtr(TAG_STR, rt->newString(df->unitDisplay[i])));
-  }
-  if (df->fractionalDigits >= 0)
-    rt->setObjProp(o, rt->internProp("fractionalDigits"), fromNum((double)df->fractionalDigits));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlDurCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlDurationFmt df;
-  if (n > 0)
-    df.locale = parseIntlLocale(rt, a[0]);
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal sv = rt->getProp(a[1], rt->internProp("style"));
-    if (sv != JS_UNDEF) {
-      df.style = rt->toString(sv);
-      if (df.style != "long" && df.style != "short" && df.style != "narrow" && df.style != "digital")
-        rt->throwRangeError("Invalid DurationFormat style: " + df.style);
-    }
-    JSVal nsv = rt->getProp(a[1], rt->internProp("numberingSystem"));
-    if (nsv != JS_UNDEF)
-      df.numberingSystem = rt->toString(nsv);
-    JSVal fdv = rt->getProp(a[1], rt->internProp("fractionalDigits"));
-    if (fdv != JS_UNDEF) {
-      double d = rt->toNumberVal(fdv);
-      if (!std::isfinite(d) || d < 0 || d > 9)
-        rt->throwRangeError("fractionalDigits must be between 0 and 9");
-      df.fractionalDigits = (int)d;
-    }
-  }
-  for (int i = 0; i < 10; i++) {
-    if (df.style == "digital") {
-      df.unitStyle[i] = (i < 4) ? "short" : (i == 4) ? "numeric"
-                                        : (i <= 6)   ? "2-digit"
-                                                     : "numeric";
-      df.unitDisplay[i] = (i == 5 || i == 6) ? "always" : "auto";
-    } else {
-      df.unitStyle[i] = df.style;
-      df.unitDisplay[i] = "auto";
-    }
-    if (n > 1 && isObjectLike(a[1])) {
-      JSVal uv = rt->getProp(a[1], rt->internProp(kDurUnits[i]));
-      if (uv != JS_UNDEF)
-        df.unitStyle[i] = rt->toString(uv);
-      JSVal udv = rt->getProp(a[1], rt->internProp(std::string(kDurUnits[i]) + "Display"));
-      if (udv != JS_UNDEF)
-        df.unitDisplay[i] = rt->toString(udv);
-    }
-  }
-  JSObject* o = rt->newObject(0, rt->intlDurProto);
-  attachNative<JSIntlDurationFmt, NK_INTL_DUR>(o, std::move(df));
-  return fromPtr(TAG_OBJ, o);
-}
 static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return fromNum(vmNowMs() - rt->startTimeMs);
 }
@@ -20686,7 +19516,7 @@ static void destroyNativeObj(JSObject& o) {
   case NK_HASH: delete static_cast<JSHash*>(o.nativeData); break;
   case NK_HMAC: delete static_cast<JSHmac*>(o.nativeData); break;
   case NK_INTL_NUM: delete static_cast<JSIntlNumFmt*>(o.nativeData); break;
-  case NK_INTL_DT: delete static_cast<JSIntlDateTimeFmt*>(o.nativeData); break;
+  case NK_INTL_DT: delete static_cast<JSIntlDateFmt*>(o.nativeData); break;
   case NK_INTL_COL: delete static_cast<JSIntlCollator*>(o.nativeData); break;
   case NK_INTL_PLUR: delete static_cast<JSIntlPluralRules*>(o.nativeData); break;
   case NK_INTL_LIST: delete static_cast<JSIntlListFmt*>(o.nativeData); break;
@@ -32953,6 +31783,8 @@ void JSRuntime::initBuiltins() {
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);
   addMethod(intlDtProto, "resolvedOptions", natIntlDtResolved);
   addMethod(intlDtProto, "formatToParts", natIntlDtFormatToParts, 1);
+  addMethod(intlDtProto, "formatRange", natIntlDtFormatRange, 2);
+  addMethod(intlDtProto, "formatRangeToParts", natIntlDtFormatRangeToParts, 2);
   setBuiltinProp(intlDtProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DateTimeFormat", true)));
 
   defBuiltAcc(intlColProto, "compare", natIntlColGetCompare, false);
@@ -33325,7 +32157,8 @@ void JSRuntime::initBuiltins() {
   intlDispCtor->nativeLen = 2;
   intlDurCtor = mkHiddenCtor("DurationFormat", natIntlDurCtor, intlDurProto);
   intlLocaleCtor = mkHiddenCtor("Locale", natIntlLocaleCtor, intlLocaleProto);
-  intlLocaleCtor->flags |= CL_NEW_ONLY;
+  for (JSClosure* c : {intlPlurCtor, intlListCtor, intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor, intlLocaleCtor})
+    c->flags |= CL_NEW_ONLY;
   intlLocaleCtor->nativeLen = 1;
   for (JSClosure* ic : {intlNumCtor, intlDtCtor, intlColCtor, intlPlurCtor, intlListCtor,
                         intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor})
@@ -85324,7 +84157,7 @@ function test_round7_jit() {
   const dnC = new Intl.DisplayNames("en", { type: "currency", style: "narrow" });
   const dnS = new Intl.DisplayNames("en", { type: "script" });
   const dnN = new Intl.DisplayNames("en", { type: "region", fallback: "none" });
-  const dnRes = `${dnR.of("US")},${dnL.of("fr")},${dnC.of("EUR")},${dnS.of("Latn")},${dnN.of("ZZ")},${dnR.resolvedOptions().type}`;
+  const dnRes = `${dnR.of("US")},${dnL.of("fr")},${dnC.of("EUR")},${dnS.of("Latn")},${dnN.of("QQ")},${dnR.resolvedOptions().type}`;
   const dfL = new Intl.DurationFormat("en", { style: "long" });
   const dfS = new Intl.DurationFormat("en", { style: "short" });
   const dfN = new Intl.DurationFormat("en", { style: "narrow" });
@@ -87106,7 +85939,7 @@ static const char* const kErrorNameScript = R"JS(
     [() => ob?.b(), 'ob?.b is not a function'], [() => ob.b?.zz(), 'ob.b?.zz is not a function'], [() => ob . b . /* c */ zz ( ), 'ob.b.zz is not a function'], [function () { this.foo(); }.bind({}), 'this.foo is not a function'],
     [() => (function () { })()(), '(intermediate value)(...) is not a function'], [() => ob.ü(), 'ob.ü is not a function'], [() => Reflect.construct(5, []), '5 is not a constructor'],
     [() => { q; let q = 1; }, "Cannot access 'q' before initialization"], [() => { const g = () => q; g(); const q = 1; }, "Cannot access 'q' before initialization"],
-    [() => { class K { } K(); }, "Class constructor K cannot be invoked without 'new'"], [() => Map(), "Constructor Map requires 'new'"],
+    [() => { class K { } K(); }, "Class constructor K cannot be invoked without 'new'"], [() => Map(), "Constructor Map requires 'new'"], [() => Intl.ListFormat('en'), "Constructor ListFormat requires 'new'"],
     [() => new Map(5), 'number 5 is not iterable (cannot read property Symbol(Symbol.iterator))'], [() => new Set({}), 'object is not iterable (cannot read property Symbol(Symbol.iterator))'],
     [() => { for (let j = 0; j < 300; j++) (j < 299 ? { m() { } } : ob).o.m(); }, read('m', un)], [() => { function g(o) { return o.p.q; } for (let j = 0; j < 300; j++) g(j < 299 ? { p: { q: 1 } } : ob); }, read('q', un)],
     [() => { function g(o) { return o.m(); } for (let j = 0; j < 300; j++) g(j < 299 ? { m() { return 1; } } : ob); }, 'o.m is not a function'],
@@ -87522,7 +86355,7 @@ static const char* const kIntlZoneScript = R"JS(
       ['Europe/Berlin', Date.UTC(2150, 6, 1), '7/1/2150, 2:00 AM'], ['America/New_York', s, '3/30/2024, 9:00 PM'], ['Asia/Kolkata', s, '3/31/2024, 6:30 AM'], ['Australia/Lord_Howe', s, '3/31/2024, 12:00 PM']);
   for (const [z, t, w] of L) if (F(z, t, N) !== w) bad += z + ' ' + F(z, t, N) + ' not ' + w + ';';
   const p = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).formatToParts(0).map(x => x.type + '=' + x.value).join('|');
-  if (p !== 'hour=12|literal=:|minute=00|literal= |dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
+  if (p !== 'hour=12|literal=:|minute=00|literal=\u202f|dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
 // Dates as they are written in Great Britain
@@ -91088,7 +89921,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       " || true,true,true,true,7,false"
       " || 16,8,true,0,true,true,5,8,16,true,512,true"
       " || 1,2,4,7;5,6,10,13"
-      " || United States,French,€,Latin,undefined,region"
+      " || United States,French,Euro,Latin,undefined,region"
       " || 1 hour, 2 minutes, 3 seconds|1 hr, 5 min|1h 5m 9s|1:05:09|1 hour, 2 minutes|digital"
       " || true,false,api,42,asc,a/b.txt"
       " || true,true,true,true,true,true,6,true,true,true"

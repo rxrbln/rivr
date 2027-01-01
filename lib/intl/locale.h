@@ -17,6 +17,18 @@
 #ifndef LIB_INTL_UNITS
 #define LIB_INTL_UNITS 1
 #endif
+#ifndef LIB_INTL_CALENDARS
+#define LIB_INTL_CALENDARS 1
+#endif
+#ifndef LIB_INTL_LANGUAGES
+#define LIB_INTL_LANGUAGES 1
+#endif
+#ifndef LIB_INTL_REGIONS
+#define LIB_INTL_REGIONS 1
+#endif
+#ifndef LIB_INTL_ZONES
+#define LIB_INTL_ZONES 1
+#endif
 
 #include "data/numbers.h"
 #if LIB_INTL_CURRENCIES
@@ -24,6 +36,12 @@
 #endif
 #if LIB_INTL_UNITS
 #include "data/units.h"
+#endif
+#if LIB_INTL_REGIONS
+#include "data/regions.h"
+#endif
+#if LIB_INTL_ZONES
+#include "data/zones.h"
 #endif
 
 namespace intl {
@@ -38,6 +56,12 @@ inline Area currencies(data::kCurrenciesPacked, data::kCurrenciesBlocks);
 #endif
 #if LIB_INTL_UNITS
 inline Area units(data::kUnitsPacked, data::kUnitsBlocks);
+#endif
+#if LIB_INTL_REGIONS
+inline Area regions(data::kRegionsPacked, data::kRegionsBlocks);
+#endif
+#if LIB_INTL_ZONES
+inline Area zones(data::kZonesPacked, data::kZonesBlocks);
 #endif
 
 // The text that a locale has or inherits; without data() if there is none

@@ -82,6 +82,20 @@ inline bool maximize(Subtags& tag) {
     return true;
 }
 
+// The language, script and region of the name of a locale
+inline Subtags tag_of(std::string_view name) {
+    Subtags tag;
+    for (size_t at = 0; at < name.size();) {
+        const std::string_view part = name.substr(at, name.find('-', at) - at);
+        if (at == 0) tag.language = part;
+        else if (part.size() > 4 || (part.size() == 4 && part[0] <= '9')) tag.variants.emplace_back(part);
+        else if (part.size() == 4) tag.script = part;
+        else tag.region = part;
+        at += part.size() + 1;
+    }
+    return tag;
+}
+
 // Leaves out what maximize() fills in again
 inline void minimize(Subtags& tag) {
     Subtags most = tag;
