@@ -173,6 +173,21 @@ int main() {
     NumberOptions powers;
     powers.notation = Notation::Scientific;
     same("range with exponents, he", range("he", powers, -5, -3), "\u200e-5E0 – 3E0");
+    // Direction marks are literals, and literals in a row are one
+    NumberOptions marked;
+    marked.notation = Notation::Compact;
+    marked.style = Style::Currency;
+    marked.currency = "EUR";
+    Parts parts(true);
+    made("he", marked).format(Decimal(-12000.0), parts);
+    std::string shown;
+    size_t at = 0;
+    for (const Parts::Entry& e : parts.list) {
+        if (e.part != Part::Literal) shown += std::string(kPartNames[static_cast<size_t>(e.part)]) + "=" + parts.text.substr(at, e.end - at) + " ";
+        else shown += "_ ";
+        at = e.end;
+    }
+    same("parts of a text with marks", shown, "_ minusSign=- _ integer=12 compact=K _ currency=€ ");
     o.accounting = true;
     same("accounting", number("en", o, -3), "(€3.00)");
     o.accounting = false;

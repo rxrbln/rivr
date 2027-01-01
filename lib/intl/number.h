@@ -41,16 +41,39 @@ struct Parts {
     explicit Parts(bool with_list) : wanted(with_list) {}
     void add(Part part, std::string_view more) {
         if (more.empty()) return;
+        if (!wanted || part == Part::Literal || part == Part::Group) return put(part, more);
+        // Spaces and direction marks at the ends of a sign or a name are no part of it, as in ICU
+        const char *p = more.data(), *end = p + more.size(), *from = p;
+        while (from < end && blank(utf8::take(p, end))) from = p;
+        const size_t before = static_cast<size_t>(from - more.data());
+        size_t       upto = more.size();
+        while (upto > before) {
+            const size_t at = utf8::last_start(more.data(), upto);
+            p = more.data() + at;
+            if (!blank(utf8::take(p, end))) break;
+            upto = at;
+        }
+        put(Part::Literal, more.substr(0, before));
+        put(part, more.substr(before, upto - before));
+        put(Part::Literal, more.substr(upto));
+    }
+    static bool blank(uint32_t c) { // white space, and what has the property Bidi_Control
+        return c == '\t' || c == 0x61C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) ||
+               utf8::category(c) == utf8::Category::Zs;
+    }
+    void add(const Parts& other) {
+        if (!wanted) text += other.text;
+        size_t at = 0;
+        for (const Entry& e : other.list) put(e.part, std::string_view(other.text).substr(at, e.end - at)), at = e.end;
+    }
+
+private:
+    void put(Part part, std::string_view more) {
+        if (more.empty()) return;
         text += more;
         if (!wanted) return;
         if (!list.empty() && list.back().source == source && list.back().part == part && part == Part::Literal) list.back().end = text.size();
         else list.push_back({part, source, text.size()});
-    }
-    void add(const Parts& other) {
-        const size_t from = text.size();
-        text += other.text;
-        if (wanted)
-            for (const Entry& e : other.list) list.push_back({e.part, source, from + e.end});
     }
 };
 
@@ -536,23 +559,8 @@ private:
         const Part kind = n.compact.data() ? Part::Compact : Part::Literal;
         bool inside = false, quoted = false;
         std::string plain;
-        const auto flush = [&] { // white space at the ends is a literal of its own
-            constexpr std::string_view kSpaces[] = {" ", "\u00a0", "\u202f"};
-            std::string_view rest = plain, last;
-            for (const std::string_view s : kSpaces)
-                if (rest.substr(0, s.size()) == s) {
-                    out.add(Part::Literal, s);
-                    rest.remove_prefix(s.size());
-                    break;
-                }
-            for (const std::string_view s : kSpaces)
-                if (rest.size() >= s.size() && rest.substr(rest.size() - s.size()) == s) {
-                    last = s;
-                    rest.remove_suffix(s.size());
-                    break;
-                }
-            out.add(kind, rest);
-            out.add(Part::Literal, last);
+        const auto flush = [&] {
+            out.add(kind, plain);
             plain.clear();
         };
         std::string_view c;
@@ -610,19 +618,7 @@ private:
             }
             text = zero_at == form.npos ? one + text + two : before ? one + text : text + two;
         }
-        // The space beside the number is none of the unit
-        std::string_view rest = text;
-        if (before) {
-            size_t end = rest.size();
-            while (end > 0 && space_at(rest.substr(utf8::last_start(rest.data(), end)))) end = utf8::last_start(rest.data(), end);
-            out.add(kind, rest.substr(0, end));
-            out.add(Part::Literal, rest.substr(end));
-        } else {
-            size_t from = 0;
-            while (from < rest.size() && space_at(rest.substr(from))) from += space_at(rest.substr(from));
-            out.add(Part::Literal, rest.substr(0, from));
-            out.add(kind, rest.substr(from));
-        }
+        out.add(kind, text);
     }
     static size_t space_at(std::string_view text) { // the size of a space that it begins with
         const char* p = text.data();
