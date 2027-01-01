@@ -40190,6 +40190,12 @@ struct Compiler {
     return {VarKind::Global, rt.internScopeGlobal(name)};
   }
 
+  // What a module exports to. A host whose modules have no CommonJS names calls the parameter __rv_exports
+  VarRef exportsVar() {
+    const bool hidden = findLocalIn(fc, "__rv_exports") >= 0 || (!fc->isGlobal && resolveUpvalIn(fc, "__rv_exports") >= 0);
+    return resolveVar(hidden ? "__rv_exports" : "exports");
+  }
+
   // A name that no object of `with` has, nor the global object of the script
   void emitLoadMissing(const VarRef& r, bool forTypeof) {
     if (r.with->inner.kind == VarKind::Global && r.with->objs.back().scriptGlobal) {
@@ -40526,7 +40532,7 @@ struct Compiler {
       } else if (vr.kind == VarKind::Global) {
         gp->code.push_back(BcInst{BcOp::LoadGlobal, vr.idx, 0});
       } else {
-        emitLoadVar(resolveVar("exports"));
+        emitLoadVar(exportsVar());
         emitLoadVar(vr);
         emit(BcOp::SetProp, addPropIC(rt.internProp(expName)));
         emit(BcOp::Pop);
@@ -40537,7 +40543,7 @@ struct Compiler {
     u32 subIdx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(gp);
     emitLoadVar(resolveVar("__rv_defGetter"));
-    emitLoadVar(resolveVar("exports"));
+    emitLoadVar(exportsVar());
     emitVal(fromPtr(TAG_STR, rt.newString(expName, true)));
     emit(BcOp::Closure, subIdx);
     emit(BcOp::CallVal, addCallIC(), 3);
@@ -40584,7 +40590,7 @@ struct Compiler {
     u32 subIdx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(gp);
     emitLoadVar(resolveVar("__rv_defGetter"));
-    emitLoadVar(resolveVar("exports"));
+    emitLoadVar(exportsVar());
     emitVal(fromPtr(TAG_STR, rt.newString(expName, true)));
     emit(BcOp::Closure, subIdx);
     emit(BcOp::CallVal, addCallIC(), 3);
@@ -40760,7 +40766,7 @@ struct Compiler {
           continue;
         if (s->flag) {
           if (s->a && s->a->kind == AstKind::Func && !s->a->str.empty()) {
-            emitLoadVar(resolveVar("exports"));
+            emitLoadVar(exportsVar());
             emitVal(JS_TRUE);
             emit(BcOp::SetProp, addPropIC(rt.propEsModule));
             emit(BcOp::Pop);
@@ -40829,7 +40835,7 @@ struct Compiler {
           emit(BcOp::Pop);
           if (s->imports().empty() && s->str2().empty()) {
             emitLoadVar(resolveVar("__rv_exportStar"));
-            emitLoadVar(resolveVar("exports"));
+            emitLoadVar(exportsVar());
             emitLoadVar(resolveVar(modVar));
             emit(BcOp::CallVal, addCallIC(), 2);
             emit(BcOp::Pop);
@@ -42866,19 +42872,19 @@ struct Compiler {
         return;
       if (s->flag) {
         // export default expr/fn/class
-        emitLoadVar(resolveVar("exports"));
+        emitLoadVar(exportsVar());
         emitVal(JS_TRUE);
         emit(BcOp::SetProp, addPropIC(rt.propEsModule));
         emit(BcOp::Pop);
         if (s->a && s->a->kind == AstKind::Class && !s->a->str.empty()) {
           compileClass(s->a, false);
-          emitLoadVar(resolveVar("exports"));
+          emitLoadVar(exportsVar());
           emitLoadVar(resolveVar(s->a->str));
           emit(BcOp::SetProp, addPropIC(rt.propDefault));
           emit(BcOp::Pop);
           return;
         }
-        emitLoadVar(resolveVar("exports"));
+        emitLoadVar(exportsVar());
         if (s->a && s->a->kind == AstKind::Func)
           compileFuncExpr(s->a);
         else if (s->a && s->a->kind == AstKind::Class)
@@ -42909,7 +42915,7 @@ struct Compiler {
           emitReexportGetter(s->str2(), modVar, "", true);
         } else {
           emitLoadVar(resolveVar("__rv_exportStar"));
-          emitLoadVar(resolveVar("exports"));
+          emitLoadVar(exportsVar());
           emitLoadVar(resolveVar(modVar));
           emit(BcOp::CallVal, addCallIC(), 2);
           emit(BcOp::Pop);
