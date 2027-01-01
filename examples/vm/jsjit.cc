@@ -67974,7 +67974,7 @@ struct JitLower {
                   condBr(f, cur, binW(f, cur, Op::And, tagOk, binW(f, cur, Op::Eq, tv, obj)), bChk, bSlow, 999);
                   Inst* ap = ptrOf(f, bChk, obj);
                   Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_CUSTOM_PROTO | ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                   Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                   condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
                   Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);
@@ -68014,7 +68014,7 @@ struct JitLower {
                   Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                   Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                   Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
-                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_CUSTOM_PROTO | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                   condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                   stVal(f, bFast, elemPtr(f, bFast, ldPtr(f, bFast, ap, TC_ARR_HDR), alen, 3), a0, TC_ARR_DATA);
                   if (code[pc + 1].op == BcOp::PushNum || (code[pc + 1].op == BcOp::LoadLocal && (numLoc[code[pc + 1].imm] || intLoc[code[pc + 1].imm] == IL_EXACT))) {
@@ -68055,7 +68055,7 @@ struct JitLower {
                 if (isArrM) {
                   condBr(f, cur, tagOk, bChk, bSlow, 999);
                   Inst* fl = ldOff(f, bChk, ptrOf(f, bChk, obj), (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS), bHit, bSlow, 999);
+                  condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_HAS_PROPS | ARR_CUSTOM_PROTO), bHit, bSlow, 999);
                 } else {
                   condBr(f, cur, tagOk, bHit, bSlow, 999);
                 }
@@ -79522,6 +79522,21 @@ static const char* const kBlockFnScript = R"JS(
   T(() => typeof notRun, '"undefined"'); if (bad.length > 1e9) { function notRun() {} } T(() => notRun, undefined); { function isRun() { return 1; } } T(() => isRun(), '1');
 )JS";
 
+// Methods of an array that it does not have from Array.prototype, in code compiled for plain arrays
+static const char* const kArrayMethodScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad += f + ' gives ' + String(r) + ';'; };
+  function add(a, x) { return a.push(x); } function addO(a, x) { const o = { x }; return a.push(o, 1); } function rd(a) { return a.push; } function pp(a) { return a.pop(); } function fe(a, f) { return a.forEach(f); }
+  function f2(a, x) { a.push([x]); return a.length; }
+  for (let i = 0; i < 20000; i++) { const a = [1]; add(a, i); addO(a, i); rd(a); pp(a); fe(a, x => x); f2(a, i); }
+  const a = [1, 2], sum = []; a.push = x => 'own'; a.pop = () => 'ownpop'; a.forEach = () => 'ownfe';
+  T(() => [add(a, 5), addO(a, 6), rd(a) === Array.prototype.push, pp(a), fe(a, x => x), f2(a, 2), a.length], 'own,own,false,ownpop,ownfe,2,2');
+  class S extends Array { push(x) { return 'sub' + super.push(x); } pop() { return 'p' + super.pop(); } forEach(f) { return 'f' + this.length; } }
+  const s = new S(); T(() => [add(s, 1), rd(s) === Array.prototype.push, s.length, f2(s, 2), addO(s, 3), fe(s, x => x), (pp(s), pp(s)), s.length], 'sub1,false,1,2,sub3,f3,p2,1');
+  class P extends Array { } const p = P.of(4); T(() => [add(p, 1), rd(p) === Array.prototype.push, f2(p, 2), fe(p, x => { sum.push(x); }), pp(p), p.length, sum.join()], '2,true,3,,2,2,4,1,2');
+  const n = Object.setPrototypeOf([3], { item: 1 }); for (const f of [add, addO, pp, fe]) T(() => f(n, x => x), 'TypeError'); T(() => rd(n), 'undefined'); T(() => n.length, '1');
+)JS";
+
 // Messages of errors name what is missing, in the words of V8
 static const char* const kErrorNameScript = R"JS(
   var bad = '', un, nu = null, ob = { b: { c: 1 }, o: {} }, arr = [1], key = 'k', fn = () => ({}), top1, msgTop = '';
@@ -84786,7 +84801,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
