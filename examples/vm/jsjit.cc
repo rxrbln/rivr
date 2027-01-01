@@ -1001,8 +1001,6 @@ enum class BcOp : u8 {
   DefAccessor,
   DefAccessorDyn,
   DynImport,
-  GetPriv,
-  SetPriv,
   HasPriv,
   NewRegex,
   ToStr,
@@ -1045,6 +1043,7 @@ struct PropICEntry {
   u64 epoch = 0;
   JSVal cachedVal = JS_UNDEF;
 };
+static constexpr u8 PRIV_ACCESS = 1, PRIV_DEFINE = 2;
 static constexpr u8 IC_SAW_DEOPT = 16u, IC_NO_DEOPT = 32u, IC_LEN_TA = 64u;
 struct PropIC {
   u32 propId = 0;
@@ -1052,6 +1051,7 @@ struct PropIC {
   bool mega = false;
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale; bit 2-3,6: arr/other/ta len; bit 4-5: deopt backoff
   u8 losses = 0;   // how often a collection emptied it after the compiler had read it
+  u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
   PropICEntry* ensureEntries() {
@@ -1141,6 +1141,13 @@ struct EvalBinding {
   u32 withs = 0;   // objects of `with` that come before it
   u8 isConst = 0;  // as FnCtx::localIsConst
 };
+// What a private name of a class stands for. Methods and accessors are in an object that the class has once, and the
+// instances, or the constructor for static ones, have that object in the slot `brand`
+struct PrivName {
+  enum Kind : u8 { Field, Method, Accessor } kind = Field;
+  u32 pid = 0, setter = 0;  // setter of a method: its message for an assignment
+  u32 brand = 0;
+};
 struct EvalSite {
   bool once = false;               // runs at most once in a call, and is the only one that the function has so far
   std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
@@ -1148,7 +1155,7 @@ struct EvalSite {
   bool isGlobal = false;
   bool inField = false;  // of a class, where `arguments` is an error
   std::vector<EvalBinding> bindings;
-  std::unordered_map<std::string, u32> privPids;
+  std::unordered_map<std::string, PrivName> privPids;
 };
 
 struct SwitchTable {
@@ -7075,8 +7082,8 @@ struct JSRuntime : JSIntrinsics {
     gcMarking = false;
     drainMarkQ(!isMajor);
 
-    // Ephemeron fixed-point marking for live WeakMaps, private fields/accessors & objects of the host
-    if (!liveWeakMaps.empty() || !privFields.empty() || !privAcc.empty() || hostMarkStep || !scriptScopeIds.empty()) {
+    // Ephemeron fixed-point marking for live WeakMaps & objects of the host
+    if (!liveWeakMaps.empty() || hostMarkStep || !scriptScopeIds.empty()) {
       for (bool chg = true; chg;) {
         chg = false;
         for (const auto& so : scriptScopeIds)
@@ -7123,30 +7130,6 @@ struct JSRuntime : JSIntrinsics {
             }
           }
         }
-        for (const auto& kv : privFields) {
-          if (isValMarked(kv.first)) {
-            for (const auto& pe : kv.second) {
-              if (isHeapVal(pe.second.val) && !isValMarked(pe.second.val)) {
-                markVal(pe.second.val);
-                chg = true;
-              }
-            }
-          }
-        }
-        for (const auto& kv : privAcc) {
-          if (isValMarked(kv.first)) {
-            for (const auto& pe : kv.second) {
-              if (isHeapVal(pe.second.getter) && !isValMarked(pe.second.getter)) {
-                markVal(pe.second.getter);
-                chg = true;
-              }
-              if (isHeapVal(pe.second.setter) && !isValMarked(pe.second.setter)) {
-                markVal(pe.second.setter);
-                chg = true;
-              }
-            }
-          }
-        }
         if (hostMarkStep) {
           gcMarking = true;
           chg |= hostMarkStep(this, hostMarkData);
@@ -7189,23 +7172,11 @@ struct JSRuntime : JSIntrinsics {
     pruneWeakVec(liveWeakRefs);
     pruneWeakVec(liveFinRegs);
 
-    if (!liveWeakMaps.empty() || !privFields.empty() || !privAcc.empty()) {
-      for (JSObject* wo : liveWeakMaps) {
-        auto& mp = static_cast<JSWeakMap*>(wo->nativeData)->entries;
-        for (auto it = mp.begin(); it != mp.end();)
-          if (!isValMarked(it->first))
-            it = mp.erase(it);
-          else
-            ++it;
-      }
-      for (auto it = privFields.begin(); it != privFields.end();)
+    for (JSObject* wo : liveWeakMaps) {
+      auto& mp = static_cast<JSWeakMap*>(wo->nativeData)->entries;
+      for (auto it = mp.begin(); it != mp.end();)
         if (!isValMarked(it->first))
-          it = privFields.erase(it);
-        else
-          ++it;
-      for (auto it = privAcc.begin(); it != privAcc.end();)
-        if (!isValMarked(it->first))
-          it = privAcc.erase(it);
+          it = mp.erase(it);
         else
           ++it;
     }
@@ -7763,12 +7734,15 @@ struct JSRuntime : JSIntrinsics {
   bool anyHiddenProp = false;
   bool isHiddenKey(JSVal k) { return (anyHiddenProp || !hiddenPrefix.empty()) && isTag(k, TAG_STR) && isHiddenProp(propKeyId(k)); }
   bool isHiddenProp(u32 pid) const { return pid < propIsSym.size() && propIsSym[pid] == 3; }
-  u32 newPrivateId(const std::string& desc) {
+  // Private names are slots of an object as its other properties are, but no reflection, prototype, proxy or freezing
+  // has to do with them; what one stands for is in propSymId
+  enum PrivKind : u32 { PRIV_FIELD, PRIV_METHOD, PRIV_GETTER, PRIV_SETTER, PRIV_CONST, PRIV_BRAND, PRIV_STATIC_BRAND };
+  u32 newPrivateId(const std::string& desc, PrivKind kind) {
     u32 pid = (u32)propNames.size();
     propNames.push_back(desc);
     propStrs.push_back(newStringRaw(desc.data(), (u32)desc.size(), true));
     propIsSym.push_back(2);  // 2 = private class brand/field/method key (never enumerated or reflected)
-    propSymId.push_back(0);
+    propSymId.push_back(kind);
     propArrIdx.push_back(UINT32_MAX);
     return pid;
   }
@@ -10656,6 +10630,10 @@ struct JSRuntime : JSIntrinsics {
   }
   // For the compiler: the value of a property without running script. JS_UNDEF if a getter or trap would give it
   JSVal peekProp(JSObject* o, u32 pid) {
+    if (__builtin_expect(propIsSym[pid] == 2, 0)) {
+      JSVal v = JS_UNDEF;
+      return o && objGetOwn(o, pid, v) ? v : JS_UNDEF;
+    }
     for (JSObject* p = o; p; p = p->proto) {
       if (p == o->proto)
         markProtoChain(p);
@@ -11429,6 +11407,19 @@ struct JSRuntime : JSIntrinsics {
     return JS_UNDEF;
   }
 
+  [[gnu::noinline]] void growSlots(JSObject* o, u32 slot) {
+    const u32 ncap = std::max(o->cap * 2, slot + 1);
+    u32 acap = 0;
+    bool pooled = false;
+    JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
+    memcpy(ns, o->slots, o->cap * sizeof(JSVal));
+    std::fill(ns + o->cap, ns + acap, JS_UNDEF);
+    freeObjExtSlots(*o);
+    o->slots = ns;
+    o->cap = acap;
+    o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
+    ObjSlabPool::markSlow(o);
+  }
   bool setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic = nullptr, JSVal receiver = 0, bool wideShape = false, bool skipMega = false) {
     if (__builtin_expect(!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
       bool accPid = hasAnyAccessor(pid);
@@ -11513,18 +11504,8 @@ struct JSRuntime : JSIntrinsics {
           u32 nsid = shapes[oldSid].trans.find(pid);
           if (__builtin_expect(nsid != SmallU32Map::EMPTY, 1)) {
             u32 slot = shapes[oldSid].nslots;
-            if (__builtin_expect(slot >= o->cap, 0)) {
-              u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
-              bool pooled = false;
-              JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
-              memcpy(ns, o->slots, o->cap * sizeof(JSVal));
-              std::fill(ns + o->cap, ns + acap, JS_UNDEF);
-              freeObjExtSlots(*o);
-              o->slots = ns;
-              o->cap = acap;
-              o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-              ObjSlabPool::markSlow(o);
-            }
+            if (__builtin_expect(slot >= o->cap, 0))
+              growSlots(o, slot);
             o->shapeId = nsid;
             o->slots[slot] = val;
             bumpObjMetaEpochTrans(oldSid);
@@ -11550,18 +11531,8 @@ struct JSRuntime : JSIntrinsics {
           if (shapes[oldSid].nslots < dictThresh && shapes[oldSid].trans.count < 512u && shapes.size() < 65536u) {
             nsid = transitionShape(oldSid, pid);
             u32 slot = shapes[oldSid].nslots;
-            if (slot >= o->cap) {
-              u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
-              bool pooled = false;
-              JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
-              memcpy(ns, o->slots, o->cap * sizeof(JSVal));
-              std::fill(ns + o->cap, ns + acap, JS_UNDEF);
-              freeObjExtSlots(*o);
-              o->slots = ns;
-              o->cap = acap;
-              o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-              ObjSlabPool::markSlow(o);
-            }
+            if (slot >= o->cap)
+              growSlots(o, slot);
             o->shapeId = nsid;
             o->slots[slot] = val;
             bumpObjMetaEpochTrans(oldSid);
@@ -11809,18 +11780,8 @@ struct JSRuntime : JSIntrinsics {
     }
     u32 nsid = transitionShape(oldSid, pid);
     u32 slot = shapes[nsid].propSlot.find(pid);
-    if (slot >= o->cap) {
-      u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
-      bool pooled = false;
-      JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
-      memcpy(ns, o->slots, o->cap * sizeof(JSVal));
-      std::fill(ns + o->cap, ns + acap, JS_UNDEF);
-      freeObjExtSlots(*o);
-      o->slots = ns;
-      o->cap = acap;
-      o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-      ObjSlabPool::markSlow(o);
-    }
+    if (slot >= o->cap)
+      growSlots(o, slot);
     o->shapeId = nsid;
     o->slots[slot] = val;
     if (o->flags & OBJ_HAS_ACC)
@@ -11846,6 +11807,21 @@ struct JSRuntime : JSIntrinsics {
     if (__builtin_expect(!customProto && !hasAnyAccessor(pid) && !anyFrozenObj && !hasAnyRO(pid), 1))
       return -1;
     return checkExoticProtoSet(getProtoVal(objVal), pid, val, objVal);
+  }
+  // The caller holds the array
+  JSObject* arrNamedProps(JSArray* a) {
+    if (a->flags & ARR_RE_MATCH)
+      materializeReMatchProps(a);
+    if ((a->flags & ARR_HAS_PROPS) && a->propsObj)
+      return a->propsObj;
+    arrClearObjMono(a);
+    JSObject* po = newObject(0, nullptr);
+    po->proto = nullptr;
+    a->propsObj = po;
+    a->flags |= ARR_HAS_PROPS;
+    ArraySlabPool::markDirty(a);
+    wbArr(a);
+    return po;
   }
   bool setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr) {
     if (isTag(objVal, TAG_OBJ))
@@ -11941,16 +11917,7 @@ struct JSRuntime : JSIntrinsics {
         if (!(a->flags & ARR_HAS_PROPS) || !a->propsObj || !objHasOwn(a->propsObj, pid))
           return false;
       }
-      JSObject* po = (a->flags & ARR_HAS_PROPS) ? a->propsObj : nullptr;
-      if (!po) {
-        arrClearObjMono(a);
-        po = newObject(0, nullptr);
-        po->proto = nullptr;
-        a->propsObj = po;
-        a->flags |= ARR_HAS_PROPS;
-        ArraySlabPool::markDirty(a);
-        wbArr(a);
-      }
+      JSObject* po = arrNamedProps(a);
       if ((po->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
         auto ait = findAccessors(po, pid);
         if (ait != accessors.end() && ait->second.count(pid))
@@ -11986,6 +11953,125 @@ struct JSRuntime : JSIntrinsics {
   }
   [[noreturn]] void throwReadOnly(u32 pid) { throwTypeError("Cannot assign to read only property '" + propKeyText(pid) + "'"); }
 
+  // The object whose slots have the private names of a value; null if it has none
+  static JSObject* privSlots(JSVal v) {
+    if (isTag(v, TAG_OBJ))
+      return asPtr<JSObject>(v);
+    if (isTag(v, TAG_FUNC))
+      return asPtr<JSClosure>(v)->props;
+    if (isTag(v, TAG_ARR))
+      return asPtr<JSArray>(v)->flags & ARR_HAS_PROPS ? asPtr<JSArray>(v)->propsObj : nullptr;
+    return isTag(v, TAG_TYPED) ? asPtr<JSTypedArray>(v)->namedProps : nullptr;
+  }
+  bool privHas(JSVal v, u32 pid) const {
+    const JSObject* o = privSlots(v);
+    return o && objHasOwn(o, pid);
+  }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwPriv(JSVal v, u32 pid, bool set, bool twice = false) {
+    const u32 kind = propSymId[pid];
+    const OnFrame<std::string> name(this, propKeyText(pid));
+    if (twice)
+      throwTypeError(kind == PRIV_FIELD ? "Cannot initialize " + name + " twice on the same object"
+                                        : "Cannot initialize private methods of class " + name + " twice on the same object");
+    if (kind == PRIV_STATIC_BRAND)
+      throwTypeError("Receiver must be class " + name);
+    if (isNullish(v))
+      throwNullishKey(v, &name, set);
+    if (kind == PRIV_BRAND)
+      throwTypeError("Receiver must be an instance of class " + name);
+    if (kind == PRIV_GETTER || kind == PRIV_SETTER)
+      throwTypeError("'" + name + "' was defined without a " + (kind == PRIV_GETTER ? "getter" : "setter"));
+    if (kind == PRIV_CONST)
+      throwTypeError("Private method '" + name + "' is not writable");
+    throwTypeError((set ? "Cannot write private member " : "Cannot read private member ") + name +
+                   (set ? " to an object whose class did not declare it" : " from an object whose class did not declare it"));
+  }
+  // What the caches of a private name do not know, ECMA-262 PrivateGet
+  [[gnu::noinline]] JSVal privGet(JSVal v, PropIC* ic) {
+    const u32 pid = ic->propId;
+    JSObject* o = privSlots(v);
+    JSVal out = JS_UNDEF;
+    if (!o || !objGetOwn(o, pid, out))
+      throwPriv(v, pid, false);
+    if (!(o->flags & (OBJ_PROXY | OBJ_NATIVE | OBJ_DICT))) {
+      const u32 sl = shapes[o->shapeId].propSlot.find(pid);
+      if (!(o->flags & OBJ_HAS_ACC) && isTag(v, TAG_OBJ))
+        recPropOwn(ic, o->shapeId, sl);
+      else if (!(o->flags & OBJ_HAS_ACC) && isTag(v, TAG_FUNC))
+        recPropFuncOwn(ic, o->shapeId, sl);
+      if (sl < 65536u) {
+        MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
+        me.shapeId = o->shapeId;
+        me.pid = pid;
+        me.slot = (u16)sl;
+        me.kind = PK_OWN;
+      }
+    }
+    return out;
+  }
+  // PrivateSet, or PrivateFieldAdd for PRIV_DEFINE. Nothing of it gets into megaSetCache, which does not tell them apart
+  [[gnu::noinline]] void privSet(JSVal v, PropIC* ic, JSVal val) {
+    const u32 pid = ic->propId;
+    const bool has = privHas(v, pid);
+    if (has == (ic->priv == PRIV_DEFINE) || !isObjectLike(v))
+      throwPriv(v, pid, true, has);
+    JSObject* o = privSlots(v);
+    if (!has && !isTag(v, TAG_OBJ)) {
+      JSVal roots[2] = {v, val};
+      GcFrame gf{gcTop, roots, 2};
+      gcTop = &gf;
+      if (isTag(v, TAG_ARR)) {
+        o = arrNamedProps(asPtr<JSArray>(v));
+      } else if (isTag(v, TAG_TYPED)) {
+        o = typedNamedProps(asPtr<JSTypedArray>(v));
+      } else if (!o) {
+        JSClosure* cl = asPtr<JSClosure>(v);
+        o = cl->props = newObject(0, funcProtoFor(cl));
+        wbClosure(cl);
+      }
+      gcTop = gf.prev;
+    }
+    if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && isPropConstFolded(pid), 0))
+      noteConstObjMut(o, pid);
+    if (o->flags & OBJ_PROTO) {
+      noteObjShapeGuardMut(o);
+      noteProtoPropWrite(o, pid);
+    }
+    const u32 oldSid = o->shapeId;
+    const bool cached = isTag(v, TAG_OBJ) && !(o->flags & (OBJ_SLOW_SET | OBJ_NATIVE));
+    if (isHeapVal(val)) {
+      o->flags |= OBJ_HAS_HEAP;
+      wbObj(o);
+    }
+    if (!has && !(o->flags & OBJ_DICT) && (shapes[oldSid].nslots >= 512u || shapeTransFull(oldSid, pid))) {
+      noteObjShapeGuardMut(o);
+      convertToDict(o);
+      bumpObjMetaEpoch();
+      ic->mega = true;
+    }
+    if (o->flags & OBJ_DICT) {
+      asDict(o)->set(pid, val);
+    } else if (has) {
+      const u32 slot = shapes[oldSid].propSlot.find(pid);
+      o->slots[slot] = val;
+      noteShapeWrite(oldSid, slot, val);
+      if (cached)
+        recPropOwn(ic, oldSid, slot);
+    } else {
+      const u32 nsid = transitionShape(oldSid, pid), slot = shapes[nsid].propSlot.find(pid);
+      if (slot >= o->cap)
+        growSlots(o, slot);
+      o->shapeId = nsid;
+      o->slots[slot] = val;
+      bumpObjMetaEpochTrans(oldSid);
+      noteShapeWrite(nsid, slot, val, true);
+      if (cached)
+        recPropTrans(ic, oldSid, nsid, slot);
+    }
+    if (!has && (o->flags & OBJ_HAS_ACC))
+      recordOwnKey(o, pid);
+  }
+
   // For messages
   std::string withoutHiddenPrefix(std::string s) const {
     if (!hiddenPrefix.empty())
@@ -11998,6 +12084,10 @@ struct JSRuntime : JSIntrinsics {
       return {};
     if (!propIsSym[pid] || propIsSym[pid] == 3)
       return withoutHiddenPrefix(propNames[pid]);
+    if (propIsSym[pid] == 2) {  // class.#name, for a brand the class
+      const size_t at = propNames[pid].rfind('#');
+      return propNames[pid].substr(at == std::string::npos ? 0 : at);
+    }
     for (const auto& sy : symbols)
       if (sy.propId == pid)
         return "Symbol(" + sy.desc + ")";
@@ -34479,7 +34569,7 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       if (rt->tryGetGlobalThisFast(ic->propId, gv))
         return gv;
     }
-    JSVal r = rt->getObjProp(obj, ic->propId, ic, 0, true);
+    JSVal r = __builtin_expect(ic->priv, 0) ? rt->privGet(o, ic) : rt->getObjProp(obj, ic->propId, ic, 0, true);
     if (__builtin_expect(ic->icFlags & 2u, 0))
       rt->noteIcStaleHit(ic->owner);
     return r;
@@ -34516,14 +34606,22 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       }
     }
   }
-  if (isNullish(o))
+  if (isNullish(o) && !ic->priv)
     rt->throwNullishProp(o, ic->propId);
-  JSVal r = rt->getProp(o, ic->propId, ic);
+  JSVal r = __builtin_expect(ic->priv, 0) ? rt->privGet(o, ic) : rt->getProp(o, ic->propId, ic);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
   return r;
 }
+static JSVal js_setpriv(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  rt->privSet(o, ic, v);
+  if (__builtin_expect(ic->icFlags & 2u, 0))
+    rt->noteIcStaleHit(ic->owner);
+  return v;
+}
 static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  if (__builtin_expect(ic->priv, 0))
+    return js_setpriv(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
@@ -34609,6 +34707,8 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   return v;
 }
 static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  if (__builtin_expect(ic->priv, 0))
+    return js_setpriv(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
@@ -37465,16 +37565,6 @@ static JSVal natObjRest(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr_t isSet) {
   u32 p = (u32)pid;
-  if (p < rt->propIsSym.size() && rt->propIsSym[p] == 2) {
-    if (!isObjectLike(obj))
-      rt->throwTypeError("Cannot define private accessor on non-object");
-    Accessor& acc = rt->privAcc[obj][p];
-    if (isSet != 0)
-      acc.setter = fn;
-    else
-      acc.getter = fn;
-    return obj;
-  }
   if (isSet == 2 || isSet == 3) {
     // isSet == 2: ECMA-262 CreateMethodProperty ({ writable: true, enumerable: false, configurable: true })
     // isSet == 3: ECMA-262 CreateDataPropertyOrThrow ({ writable: true, enumerable: true, configurable: true })
@@ -37638,70 +37728,11 @@ static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, 
 static JSVal js_dyn_import(JSRuntime* rt, JSVal spec, uintptr_t referrer) {
   return rt->dynImport(spec, (u32)referrer);
 }
-// The name of a private member with its #
-static std::string privText(const JSRuntime* rt, uintptr_t pid) {
-  const std::string name(rt->propNames[pid]);
-  return name.substr(std::min(name.size(), name.rfind('#')));
-}
-static JSVal js_get_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
+static JSVal js_has_priv(JSRuntime* rt, JSVal obj, uintptr_t pid) {
   if (!isObjectLike(obj))
-    rt->throwTypeError("Cannot read private member " + privText(rt, pid64) + " from an object whose class did not declare it");
-  u32 pid = (u32)pid64;
-  if (auto ait = rt->privAcc.find(obj); ait != rt->privAcc.end()) {
-    if (auto pit = ait->second.find(pid); pit != ait->second.end()) {
-      if (!isTag(pit->second.getter, TAG_FUNC))
-        rt->throwTypeError("'" + privText(rt, pid64) + "' was defined without a getter");
-      return rt->call(pit->second.getter, obj, nullptr, 0);
-    }
-  }
-  if (auto fit = rt->privFields.find(obj); fit != rt->privFields.end()) {
-    if (auto pit = fit->second.find(pid); pit != fit->second.end())
-      return pit->second.val;
-  }
-  rt->throwTypeError("Cannot read private member " + privText(rt, pid64) + " from an object whose class did not declare it");
-}
-static JSVal js_set_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64, JSVal val, uintptr_t mode) {
-  if (!isObjectLike(obj))
-    rt->throwTypeError("Cannot write private member " + privText(rt, pid64) + " to an object whose class did not declare it");
-  u32 pid = (u32)pid64;
-  if (mode == 1 || mode == 2) {
-    auto& fm = rt->privFields[obj];
-    if (fm.count(pid) || (rt->privAcc.count(obj) && rt->privAcc[obj].count(pid)))
-      rt->throwTypeError("Cannot initialize " + privText(rt, pid64) + " twice on the same object");
-    fm[pid] = JSRuntime::PrivFieldVal{val, mode == 2};
-    return val;
-  }
-  if (auto ait = rt->privAcc.find(obj); ait != rt->privAcc.end()) {
-    if (auto pit = ait->second.find(pid); pit != ait->second.end()) {
-      if (!isTag(pit->second.setter, TAG_FUNC))
-        rt->throwTypeError("'" + privText(rt, pid64) + "' was defined without a setter");
-      JSVal roots[2] = {obj, val};
-      GcFrame gf{rt->gcTop, roots, 2};
-      rt->gcTop = &gf;
-      rt->call(pit->second.setter, roots[0], &roots[1], 1);
-      rt->gcTop = gf.prev;
-      return roots[1];
-    }
-  }
-  if (auto fit = rt->privFields.find(obj); fit != rt->privFields.end()) {
-    if (auto pit = fit->second.find(pid); pit != fit->second.end()) {
-      if (pit->second.isMethod)
-        rt->throwTypeError("Private method '" + privText(rt, pid64) + "' is not writable");
-      pit->second.val = val;
-      return val;
-    }
-  }
-  rt->throwTypeError("Cannot write private member " + privText(rt, pid64) + " to an object whose class did not declare it");
-}
-static JSVal js_has_priv(JSRuntime* rt, JSVal obj, uintptr_t pid64) {
-  if (!isObjectLike(obj))
-    rt->throwTypeError("Cannot use 'in' operator to search for private field in non-object");
-  u32 pid = (u32)pid64;
-  if (auto fit = rt->privFields.find(obj); fit != rt->privFields.end() && fit->second.count(pid))
-    return JS_TRUE;
-  if (auto ait = rt->privAcc.find(obj); ait != rt->privAcc.end() && ait->second.count(pid))
-    return JS_TRUE;
-  return JS_FALSE;
+    rt->throwTypeError("Cannot use 'in' operator to search for '" + rt->propKeyText((u32)pid) + "' in " +
+                       (isSym(obj) ? rt->propKeyText(rt->symbols[asSym(obj)].propId) : rt->toString(obj)));
+  return rt->privHas(obj, (u32)pid) ? JS_TRUE : JS_FALSE;
 }
 static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
   const auto& rf = pr->regexLits[(size_t)idx];
@@ -41017,11 +41048,10 @@ struct Compiler {
   };
   struct FieldInit {
     const MethodDef* def = nullptr;
-    u32 privPid = 0;
     std::string computedKeyVar;  // non-empty if computed instance field key was pre-evaluated
   };
   struct ClassScope {
-    std::unordered_map<std::string, u32> privPids;
+    std::unordered_map<std::string, PrivName> privPids;
   };
   // A way out of a block: a return, or a jump to the end or the next round of fc->loops[loop]
   struct Exit {
@@ -41123,7 +41153,7 @@ struct Compiler {
     return false;
   }
 
-  u32 resolvePriv(const std::string& name) {
+  const PrivName& resolvePriv(const std::string& name) {
     for (int i = (int)classScopes.size() - 1; i >= 0; i--) {
       auto it = classScopes[(size_t)i].privPids.find(name);
       if (it != classScopes[(size_t)i].privPids.end())
@@ -41265,10 +41295,52 @@ struct Compiler {
     }
     return emit(BcOp::PushVal, (u32)fc->proto->vals.size() - 1);
   }
-  u32 addPropIC(u32 pid) {
+  // Reading and writing a member, which can be a private one
+  struct MemberRef {
+    u32 ic = ~0u;
+    PrivName priv;  // without `ic`: a method or an accessor
+  };
+  MemberRef memberRef(const Ast* m) {
+    if (!m->flag2)
+      return {addPropIC(rt.internProp(m->str)), {}};
+    const PrivName& n = resolvePriv(m->str);
+    return n.kind == PrivName::Field ? MemberRef{addPropIC(n.pid, PRIV_ACCESS), {}} : MemberRef{~0u, n};
+  }
+  // Takes the object from the stack
+  void emitGetMember(const MemberRef& r) {
+    if (r.ic != ~0u) {
+      emit(BcOp::GetProp, r.ic);
+      return;
+    }
+    if (r.priv.kind == PrivName::Accessor)
+      emit(BcOp::Dup);
+    emit(BcOp::GetProp, addPropIC(r.priv.brand, PRIV_ACCESS));
+    emit(BcOp::GetProp, addPropIC(r.priv.pid, PRIV_ACCESS));
+    if (r.priv.kind == PrivName::Accessor)
+      emit(BcOp::CallMethod, addCallIC(), 0);
+  }
+  // Takes the object and the value from the stack, and leaves the value
+  void emitSetMember(const MemberRef& r) {
+    if (r.ic != ~0u) {
+      emit(BcOp::SetProp, r.ic);
+      return;
+    }
+    const u32 val = allocLocal();
+    emit(BcOp::StoreLocal, val);
+    emit(BcOp::Pop);
+    emit(BcOp::Dup);
+    emit(BcOp::GetProp, addPropIC(r.priv.brand, PRIV_ACCESS));
+    emit(BcOp::GetProp, addPropIC(r.priv.setter, PRIV_ACCESS));
+    emit(BcOp::LoadLocal, val);
+    emit(BcOp::CallMethod, addCallIC(), 1);
+    emit(BcOp::Pop);
+    emit(BcOp::LoadLocal, val);
+  }
+  u32 addPropIC(u32 pid, u8 priv = 0) {
     u32 idx = (u32)fc->proto->propICs.size();
     PropIC ic;
     ic.propId = pid;
+    ic.priv = priv;
     ic.owner = fc->proto;
     fc->proto->propICs.push_back(std::move(ic));
     return idx;
@@ -43112,32 +43184,23 @@ struct Compiler {
     return c->upvalMap.count("<super.called>") || (!c->scopes.empty() && c->scopes[0].count("<super.called>"));
   }
 
-  void emitInstanceFields(const std::vector<FieldInit>& fields) {
-    // 1. Install private methods & accessors first so field initializers can call them
-    for (const auto& fi : fields) {
-      const MethodDef& m = *fi.def;
-      if (m.elemKind != 0 || !m.isPrivate)
-        continue;
+  // `methods`: the variable with the private methods and accessors, which initializers can call
+  void emitInstanceFields(const std::vector<FieldInit>& fields, const std::string& methods, u32 brand) {
+    if (!methods.empty()) {
       emitLoadThis();
-      compileFuncExpr(m.fn);
-      if (m.accKind != 0)
-        emit(BcOp::DefAccessor, fi.privPid, m.accKind == 2 ? 1u : 0u);
-      else
-        emit(BcOp::SetPriv, fi.privPid, 2u);
+      emitLoadVar(resolveVar(methods));
+      emit(BcOp::SetProp, addPropIC(brand, PRIV_DEFINE));
       emit(BcOp::Pop);
     }
-    // 2. Initialize instance fields (public & private) in declaration order
     for (const auto& fi : fields) {
       const MethodDef& m = *fi.def;
-      if (m.elemKind != 1)
-        continue;
       emitLoadThis();
       if (m.isPrivate) {
         if (m.fn)
           compileExpr(m.fn);
         else
           emitVal(JS_UNDEF);
-        emit(BcOp::SetPriv, fi.privPid, 1u);
+        emit(BcOp::SetProp, addPropIC(classScopes.back().privPids[m.name].pid, PRIV_DEFINE));
       } else if (!fi.computedKeyVar.empty()) {
         emitLoadVar(resolveVar(fi.computedKeyVar));
         if (isAnon(m.fn, AstKind::Class))
@@ -43162,8 +43225,8 @@ struct Compiler {
   // outer environment is the class scope (NOT the constructor's parameter/body scope), so
   // constructor parameters (e.g. `class e { #x = e.defaultProps; constructor(e) {} }`)
   // never shadow the class binding or outer lexical variables.
-  [[gnu::noinline, gnu::cold]] void compileInstanceFieldsClosure(const std::vector<FieldInit>& fields,
-                                                                 const std::string& cPrefix) {
+  [[gnu::noinline, gnu::cold]] void compileInstanceFieldsClosure(const std::vector<FieldInit>& fields, const std::string& cPrefix,
+                                                                 const std::string& methods, u32 brand) {
     JSProto* p = newProto(cPrefix + ".<init>");
     p->fileName = rt.currentParseFile;
     p->isStrict = true;
@@ -43179,7 +43242,7 @@ struct Compiler {
       if (fi.def->fn) {
         if (hasDirectEval(fi.def->fn))
           ctx.boxAllLocals = true;
-        collectRefs(fi.def->fn, ctx.capturedNames, fi.def->elemKind == 0);
+        collectRefs(fi.def->fn, ctx.capturedNames, false);
       }
     }
     FnCtx* saved = fc;
@@ -43198,7 +43261,7 @@ struct Compiler {
       emit(BcOp::StoreCell, ns);
       emit(BcOp::Pop);
     }
-    emitInstanceFields(fields);
+    emitInstanceFields(fields, methods, brand);
     emitVal(JS_UNDEF);
     emit(BcOp::Ret);
     fc = saved;
@@ -44156,7 +44219,7 @@ struct Compiler {
   }
 
   // Pops a value every evaluation of the class keeps for its constructor into a cell of its own.
-  void emitBindClassCell(const Ast* cl, const std::string& name) {
+  u32 emitBindClassCell(const Ast* cl, const std::string& name) {
     if (atGlobalScope())
       pushScope(cl);
     u32 slot = allocLocal(name, true), tmp = allocLocal();
@@ -44166,6 +44229,22 @@ struct Compiler {
     emit(BcOp::LoadLocal, tmp);
     emit(BcOp::StoreCell, slot);
     emit(BcOp::Pop);
+    return slot;
+  }
+
+  // Leaves the object with the private methods and accessors of a class on the stack, which ends with constructor and prototype
+  void emitPrivMethods(const Ast* cl, bool isStatic) {
+    OnFrame<std::vector<u32>> pids(&rt);
+    for (const auto& m : cl->methods()) {
+      if (!m.isPrivate || m.elemKind != 0 || m.isStatic != isStatic)
+        continue;
+      const PrivName& n = classScopes.back().privPids[m.name];
+      pids.push_back(m.accKind == 2 ? n.setter : n.pid);
+      compileFuncExpr(m.fn);
+      emit(BcOp::SetHomeObj, (u32)pids.size() + (isStatic ? 2u : 1u));
+    }
+    fc->proto->objLits.push_back(std::move(pids));
+    emit(BcOp::NewObj, (u32)fc->proto->objLits.size() - 1);
   }
 
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
@@ -44179,9 +44258,24 @@ struct Compiler {
     ClassScope cscope;
     const std::string& clName = cl->str.empty() ? cl->str2() : cl->str;
     const OnFrame<std::string> cPrefix(&rt, clName.empty() ? "<class>" : clName);
+    u32 privBrand[2] = {0, 0};  // of instances and of the constructor
     for (const auto& m : cl->methods())
-      if (m.isPrivate && !cscope.privPids.count(m.name))
-        cscope.privPids[m.name] = rt.newPrivateId(cPrefix + "." + m.name);
+      if (m.isPrivate && !cscope.privPids.count(m.name)) {
+        PrivName n;
+        const OnFrame<std::string> nm(&rt, cPrefix + "." + m.name);
+        if (m.elemKind == 0) {
+          u32& brand = privBrand[m.isStatic];
+          if (!brand)
+            brand = rt.newPrivateId(clName.empty() ? "anonymous" : clName, m.isStatic ? JSRuntime::PRIV_STATIC_BRAND : JSRuntime::PRIV_BRAND);
+          n.brand = brand;
+          n.kind = m.accKind ? PrivName::Accessor : PrivName::Method;
+          n.pid = rt.newPrivateId(nm, m.accKind ? JSRuntime::PRIV_GETTER : JSRuntime::PRIV_METHOD);
+          n.setter = rt.newPrivateId(nm, m.accKind ? JSRuntime::PRIV_SETTER : JSRuntime::PRIV_CONST);
+        } else {
+          n.pid = rt.newPrivateId(nm, JSRuntime::PRIV_FIELD);
+        }
+        cscope.privPids[m.name] = n;
+      }
     classScopes.push_back(std::move(cscope));
     const bool atGlobal = atGlobalScope();
     const size_t outerScopes = fc->scopes.size();
@@ -44192,17 +44286,15 @@ struct Compiler {
       emit(BcOp::AllocUpval, exprNameSlot);
     }
 
-    // Pre-evaluate computed keys for instance fields & build instance field/private-method list
+    // Pre-evaluate computed keys for instance fields & build instance field list
     OnFrame<std::vector<FieldInit>> instFields(&rt);
     for (const auto& m : cl->methods()) {
       if (m.isStatic)
         continue;
-      if (m.elemKind == 1 || (m.elemKind == 0 && m.isPrivate)) {
+      if (m.elemKind == 1) {
         FieldInit fi;
         fi.def = &m;
-        if (m.isPrivate)
-          fi.privPid = classScopes.back().privPids[m.name];
-        if (m.elemKind == 1 && m.keyExpr) {
+        if (m.keyExpr) {
           fi.computedKeyVar = "__ck$" + std::to_string(++computedKeySeq);
           emitPropKey(m.keyExpr);
           emitBindClassCell(cl, fi.computedKeyVar);
@@ -44211,11 +44303,19 @@ struct Compiler {
       }
     }
 
+    OnFrame<std::string> privMethodsVar(&rt);
+    u32 privMethodsSlot = UINT32_MAX;
+    if (privBrand[0]) {
+      privMethodsVar = "__pm$" + std::to_string(++computedKeySeq);
+      emitVal(JS_UNDEF);
+      privMethodsSlot = emitBindClassCell(cl, privMethodsVar);
+    }
+
     // Compile instance field/private-method initializer closure in the class scope
     OnFrame<std::string> fieldsInitVar(&rt);
-    if (!instFields.empty()) {
+    if (!instFields.empty() || privBrand[0]) {
       fieldsInitVar = "__fi$" + std::to_string(++computedKeySeq);
-      compileInstanceFieldsClosure(instFields, cPrefix);
+      compileInstanceFieldsClosure(instFields, cPrefix, privMethodsVar, privBrand[0]);
       emitBindClassCell(cl, fieldsInitVar);
     }
 
@@ -44290,28 +44390,36 @@ struct Compiler {
       emit(BcOp::SetHomeObj, 2);
       emit(BcOp::Pop);  // [ctor, protoObj]
     }
-    // Attach prototype & static methods/accessors (and static private methods/accessors)
+    if (privBrand[0]) {
+      emitPrivMethods(cl, false);
+      emit(BcOp::StoreCell, privMethodsSlot);
+      emit(BcOp::Pop);
+    }
+    if (privBrand[1]) {
+      emitPrivMethods(cl, true);
+      const u32 methods = allocLocal(), proto = allocLocal();
+      emit(BcOp::StoreLocal, methods);
+      emit(BcOp::Pop);
+      emit(BcOp::StoreLocal, proto);
+      emit(BcOp::Pop);
+      emit(BcOp::Dup);
+      emit(BcOp::LoadLocal, methods);
+      emit(BcOp::SetProp, addPropIC(privBrand[1], PRIV_DEFINE));
+      emit(BcOp::Pop);
+      emit(BcOp::LoadLocal, proto);
+    }
+    // Attach prototype & static methods/accessors
     for (const auto& m : cl->methods()) {
-      if (m.elemKind != 0)
+      if (m.elemKind != 0 || m.isPrivate)
         continue;
-      if (!m.isStatic && !m.keyExpr && !m.isPrivate && m.name == "constructor")
+      if (!m.isStatic && !m.keyExpr && m.name == "constructor")
         continue;
-      if (!m.isStatic && m.isPrivate)
-        continue;  // installed on instance in constructor
       if (m.isStatic) {
         u32 tmpP = allocLocal();
         emit(BcOp::StoreLocal, tmpP);
         emit(BcOp::Pop);  // [ctor]
         emit(BcOp::Dup);
-        if (m.isPrivate) {
-          u32 pid = classScopes.back().privPids[m.name];
-          compileFuncExpr(m.fn);
-          emit(BcOp::SetHomeObj, 2);
-          if (m.accKind != 0)
-            emit(BcOp::DefAccessor, pid, m.accKind == 2 ? 1u : 0u);
-          else
-            emit(BcOp::SetPriv, pid, 2u);
-        } else if (m.keyExpr) {
+        if (m.keyExpr) {
           compileExpr(m.keyExpr);
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 3);
@@ -44440,7 +44548,7 @@ struct Compiler {
           emitVal(JS_UNDEF);
         }
         if (m.isPrivate)
-          emit(BcOp::SetPriv, classScopes.back().privPids[m.name], 1u);
+          emit(BcOp::SetProp, addPropIC(classScopes.back().privPids[m.name].pid, PRIV_DEFINE));
         else if (m.keyExpr)
           emit(BcOp::DefAccessorDyn, 3u | namesFunc(m.fn));
         else
@@ -44851,7 +44959,7 @@ struct Compiler {
       else
         compileExpr(pat->a);
       emit(BcOp::LoadLocal, valS);
-      emit(pat->flag2 ? BcOp::SetPriv : BcOp::SetProp, pat->flag2 ? resolvePriv(pat->str) : addPropIC(rt.internProp(pat->str)));
+      emitSetMember(memberRef(pat));
       emit(BcOp::Pop);
       return;
     }
@@ -46376,10 +46484,7 @@ struct Compiler {
         compileExpr(e->a);
       if (e->flag)
         checkOpt();
-      if (e->flag2)
-        emit(BcOp::GetPriv, resolvePriv(e->str));
-      else
-        emit(BcOp::GetProp, addPropIC(rt.internProp(e->str)));
+      emitGetMember(memberRef(e));
       return;
     }
     if (e->kind == AstKind::Index) {
@@ -46405,12 +46510,10 @@ struct Compiler {
           compileExpr(e->a->a);
         if (e->a->flag)
           checkOpt();
-        if (!sup)
+        if (!sup) {
           emit(BcOp::Dup);
-        if (e->a->flag2)
-          emit(BcOp::GetPriv, resolvePriv(e->a->str));
-        else if (!sup)
-          emit(BcOp::GetProp, addPropIC(rt.internProp(e->a->str)));
+          emitGetMember(memberRef(e->a));
+        }
         if (e->flag) {
           emit(BcOp::Dup);
           u32 jOk = emit(BcOp::JmpNotNullish);
@@ -46729,10 +46832,7 @@ struct Compiler {
         } else {
           compileExpr(e->a->a);
           emit(BcOp::Dup);
-          if (e->a->flag2)
-            emit(BcOp::GetPriv, resolvePriv(e->a->str));
-          else
-            emit(BcOp::GetProp, addPropIC(rt.internProp(e->a->str)));
+          emitGetMember(memberRef(e->a));
         }
       } else if (e->a->kind == AstKind::Index) {
         if (e->a->a->kind == AstKind::Super) {
@@ -46962,20 +47062,19 @@ struct Compiler {
         if (!pre)
           emit(BcOp::Pop);
       } else if (e->a->kind == AstKind::Member) {
-        bool isPriv = e->a->flag2;
-        u32 pidOrIc = isPriv ? resolvePriv(e->a->str) : addPropIC(rt.internProp(e->a->str));
+        const MemberRef ref = memberRef(e->a);
         compileExpr(e->a->a);
         if (pre) {
           emit(BcOp::Dup);
-          emit(isPriv ? BcOp::GetPriv : BcOp::GetProp, pidOrIc);
+          emitGetMember(ref);
           emit(BcOp::UnOp, U_TONUMERIC);
           emitNum(1.0);
           emit(BcOp::BinOp, sub, 1);
-          emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
+          emitSetMember(ref);
         } else {
           u32 to = allocLocal(), told = allocLocal();
           emit(BcOp::StoreLocal, to);
-          emit(isPriv ? BcOp::GetPriv : BcOp::GetProp, pidOrIc);
+          emitGetMember(ref);
           emit(BcOp::UnOp, U_TONUMERIC);
           emit(BcOp::StoreLocal, told);
           emit(BcOp::Pop);
@@ -46983,7 +47082,7 @@ struct Compiler {
           emit(BcOp::LoadLocal, told);
           emitNum(1.0);
           emit(BcOp::BinOp, sub, 1);
-          emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
+          emitSetMember(ref);
           emit(BcOp::Pop);
           emit(BcOp::LoadLocal, told);
         }
@@ -47041,7 +47140,8 @@ struct Compiler {
     }
     case AstKind::Binary: {
       if (e->op == T_IN && e->a->kind == AstKind::PrivIdent) {
-        u32 pid = resolvePriv(e->a->str);
+        const PrivName& n = resolvePriv(e->a->str);
+        const u32 pid = n.kind == PrivName::Field ? n.pid : n.brand;
         compileExpr(e->b);
         emit(BcOp::HasPriv, pid);
         return;
@@ -47091,18 +47191,17 @@ struct Compiler {
           emitAssignRef(r, base);
           patch(jSkip, curPc());
         } else if (e->a->kind == AstKind::Member) {
-          bool isPriv = e->a->flag2;
-          u32 pidOrIc = isPriv ? resolvePriv(e->a->str) : addPropIC(rt.internProp(e->a->str));
+          const MemberRef ref = memberRef(e->a);
           u32 to = allocLocal();
           compileExpr(e->a->a);
           emit(BcOp::StoreLocal, to);
-          emit(isPriv ? BcOp::GetPriv : BcOp::GetProp, pidOrIc);
+          emitGetMember(ref);
           emit(BcOp::Dup);
           u32 jSkip = emit(jmpOp);
           emit(BcOp::Pop);
           emit(BcOp::LoadLocal, to);
           compileExpr(e->b);
-          emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
+          emitSetMember(ref);
           patch(jSkip, curPc());
         } else if (e->a->kind == AstKind::Index) {
           u32 ic = addElemIC();
@@ -47150,17 +47249,16 @@ struct Compiler {
           emit(BcOp::BinOp, sub);
         emitAssignRef(r, base);
       } else if (e->a->kind == AstKind::Member) {
-        bool isPriv = e->a->flag2;
-        u32 pidOrIc = isPriv ? resolvePriv(e->a->str) : addPropIC(rt.internProp(e->a->str));
+        const MemberRef ref = memberRef(e->a);
         compileExpr(e->a->a);
         if (comp) {
           emit(BcOp::Dup);
-          emit(isPriv ? BcOp::GetPriv : BcOp::GetProp, pidOrIc);
+          emitGetMember(ref);
         }
         compileExpr(e->b);
         if (comp)
           emit(BcOp::BinOp, sub);
-        emit(isPriv ? BcOp::SetPriv : BcOp::SetProp, pidOrIc);
+        emitSetMember(ref);
       } else if (e->a->kind == AstKind::Index) {
         u32 ic = addElemIC();
         if (!comp) {
@@ -47213,10 +47311,7 @@ struct Compiler {
         return;
       }
       compileExpr(e->a);
-      if (e->flag2)
-        emit(BcOp::GetPriv, resolvePriv(e->str));
-      else
-        emit(BcOp::GetProp, addPropIC(rt.internProp(e->str)));
+      emitGetMember(memberRef(e));
       return;
     case AstKind::Index:
       if (hasOptInChain(e)) {
@@ -47360,10 +47455,7 @@ struct Compiler {
         } else {
           compileExpr(e->a->a);
           emit(BcOp::Dup);
-          if (e->a->flag2)
-            emit(BcOp::GetPriv, resolvePriv(e->a->str));
-          else
-            emit(BcOp::GetProp, addPropIC(rt.internProp(e->a->str)));
+          emitGetMember(memberRef(e->a));
         }
         if (sp) {
           emit(BcOp::Swap);
@@ -47845,12 +47937,6 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     break;
   }
   case BcOp::DynImport: top() = js_dyn_import(this, top(), in.imm); break;
-  case BcOp::GetPriv: top() = js_get_priv(this, top(), in.imm); break;
-  case BcOp::SetPriv: {
-    JSVal v = pop();
-    top() = js_set_priv(this, top(), in.imm, v, in.aux);
-    break;
-  }
   case BcOp::HasPriv: top() = js_has_priv(this, top(), in.imm); break;
   case BcOp::NewRegex: push(js_new_regex(this, proto, in.imm)); break;
   case BcOp::ToStr: top() = js_tostr(this, top()); break;
@@ -48236,6 +48322,10 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           break;
         }
       }
+      if (__builtin_expect(ic.priv, 0)) {
+        top() = privGet(o, &ic);
+        break;
+      }
       if (isNullish(o))
         throwNullishProp(o, ic.propId);
       top() = getProp(o, ic.propId, &ic);
@@ -48289,6 +48379,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
             break;
           }
         }
+      }
+      if (__builtin_expect(ic.priv, 0)) {
+        privSet(o, &ic, v);
+        pop();
+        top() = v;
+        break;
       }
       if (isNullish(o))
         throwNullishProp(o, ic.propId, true);
@@ -50970,8 +51066,6 @@ struct JitLower {
     H_DEFACC,
     H_DEFACCDYN,
     H_DYNIMP,
-    H_GETPRIV,
-    H_SETPRIV,
     H_HASPRIV,
     H_NEWREGEX,
     H_TOSTR,
@@ -51283,8 +51377,6 @@ struct JitLower {
         {"js_def_accessor", (void*)&js_def_accessor, kValTy, 5, {IT_W, kValTy, IT_W, kValTy, IT_W}},
         {"js_def_accessor_dyn", (void*)&js_def_accessor_dyn, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_dyn_import", (void*)&js_dyn_import, kValTy, 3, {IT_W, kValTy, IT_W}},
-        {"js_get_priv", (void*)&js_get_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
-        {"js_set_priv", (void*)&js_set_priv, kValTy, 5, {IT_W, kValTy, IT_W, kValTy, IT_W}},
         {"js_has_priv", (void*)&js_has_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_new_regex", (void*)&js_new_regex, kValTy, 3, {IT_W, IT_W, IT_W}},
         {"js_tostr", (void*)&js_tostr, kValTy, 2, {IT_W, kValTy}},
@@ -55782,8 +55874,7 @@ struct JitLower {
     case BcOp::CopyProps:
     case BcOp::DefAccessor:
     case BcOp::DirectEval:
-    case BcOp::IterTrack:
-    case BcOp::SetPriv: return -1;
+    case BcOp::IterTrack: return -1;
     case BcOp::SetElem:
     case BcOp::DefAccessorDyn: return -2;
     case BcOp::NewObj: return 1 - (int)jf->objLits[in.imm].size();
@@ -58146,6 +58237,7 @@ struct JitLower {
     u32 paramEscMask = 0;
     u32 coldParamPropMask = 0;
     std::vector<std::pair<u32, u32>> coldParamProps;
+    std::vector<std::pair<int, u32>> privReads;  // private names that `this` (-2) and parameters must have
     std::vector<u8> mustThrow;
     std::vector<std::pair<u32, JSVal>> globalGuards;
     std::vector<JSObject*> protoMarkObjs;
@@ -58154,6 +58246,13 @@ struct JitLower {
     std::vector<std::pair<JSClosure*, JSVal>> superCtorGuards;
     bool needsFnProtoMark = false;
   };
+
+  // Whether objects of a shape have all private names that an inlined method reads of `this` (-2) or a parameter
+  bool hasPrivReads(const PureMethInfo& pm, int tag, u32 sid) const {
+    return std::all_of(pm.privReads.begin(), pm.privReads.end(), [&](const std::pair<int, u32>& r) {
+      return r.first != tag || rt.shapes[sid].propSlot.find(r.second) != SmallU32Map::EMPTY;
+    });
+  }
 
   bool analyzePureMethod(const JSProto* mp, PureMethInfo& out, u32 depth = 0) const {
     if (!mp || depth > 3 || mp->hasTry || mp->hasRest || mp->hasArguments || mp->hasLoops ||
@@ -58281,6 +58380,8 @@ struct JitLower {
             p++;
             break;
           }
+          if (pic.priv)
+            out.privReads.push_back({obj.tag, pic.propId});
           if (pic.mega || pic.count == 0 || pic.count > 4)
             return false;
           for (u8 k = 0; k < pic.count; k++)
@@ -58426,6 +58527,8 @@ struct JitLower {
             p++;
             break;
           }
+          if (pic.priv)
+            out.privReads.push_back({obj.tag, pic.propId});
           if (pic.mega || pic.count == 0 || pic.count > 4)
             return false;
           for (u8 k = 0; k < pic.count; k++)
@@ -58667,7 +58770,7 @@ struct JitLower {
             pc++;
             break;
           }
-          JSVal pv = fc.protoObj ? rt.peekProp(fc.protoObj, pic.propId) : JS_UNDEF;
+          JSVal pv = fc.protoObj && !pic.priv ? rt.peekProp(fc.protoObj, pic.propId) : JS_UNDEF;
           if (isTag(pv, TAG_FUNC)) {
             if (fc.protoObj)
               out.protoMarkObjs.push_back(fc.protoObj);
@@ -58683,6 +58786,8 @@ struct JitLower {
           pc++;
           break;
         }
+        if (pic.priv)
+          out.privReads.push_back({obj.tag, pic.propId});
         if (!pic.mega && pic.count == 0 && obj.tag >= 0 && obj.tag < 32 && depth == 0) {
           out.coldParamPropMask |= (1u << (u32)obj.tag);
           out.coldParamProps.push_back({(u32)obj.tag, pic.propId});
@@ -58737,7 +58842,8 @@ struct JitLower {
           return false;
         const PropIC& pic = jitUse(mp)->propICs[bi.imm];
         if (isFreshTag(obj.tag)) {
-          if (rt.shapes[freshCtors[freshIdx(obj.tag)].finalSid].propSlot.find(pic.propId) == SmallU32Map::EMPTY)
+          if (pic.priv == PRIV_DEFINE ||
+              rt.shapes[freshCtors[freshIdx(obj.tag)].finalSid].propSlot.find(pic.propId) == SmallU32Map::EMPTY)
             return false;
           markEsc(val);
           stk.back() = {-1, JS_UNDEF};
@@ -58891,6 +58997,15 @@ struct JitLower {
           } else if (sub.paramEscMask & (1u << k)) {
             markEsc(av);
           }
+        }
+        for (const auto& [tag, pid] : sub.privReads) {
+          const AbsSlot& av = stk[stk.size() - ac + (tag >= 0 ? (size_t)tag : (size_t)0 - 2u)];
+          if ((tag < 0 && !isM) || tag >= (int)ac)
+            return false;
+          if (isFreshTag(av.tag) ? rt.shapes[freshCtors[freshIdx(av.tag)].finalSid].propSlot.find(pid) == SmallU32Map::EMPTY
+                                 : av.tag == -4 && !rt.privHas(av.cval, pid))
+            return false;
+          out.privReads.push_back({av.tag, pid});
         }
         if (sub.mutatesAny)
           return false;
@@ -60343,8 +60458,6 @@ struct JitLower {
         case BcOp::DelGlobal:
         case BcOp::DelProp:
         case BcOp::DelElem:
-        case BcOp::GetPriv:
-        case BcOp::SetPriv:
         case BcOp::HasPriv:
           safeDefer = false;
           break;
@@ -62172,7 +62285,7 @@ struct JitLower {
               bi.op == BcOp::DelProp || bi.op == BcOp::DefAccessor || bi.op == BcOp::DefAccessorDyn ||
               bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || bi.op == BcOp::WithHas ||
               bi.op == BcOp::IterTrack || bi.op == BcOp::ToStr || bi.op == BcOp::Concat ||
-              bi.op == BcOp::DynImport || bi.op == BcOp::SetPriv || bi.op == BcOp::GetPriv ||
+              bi.op == BcOp::DynImport || 
               bi.op == BcOp::NewObj) {
             epMutAt[k] = 1;
           } else if (bi.op == BcOp::GetElem || bi.op == BcOp::SetElem) {
@@ -62883,9 +62996,12 @@ struct JitLower {
                   sabs.back() = -1;
                 } else {
                   JSVal mv = ec.protoObj ? rt.peekProp(ec.protoObj, pic.propId) : JS_UNDEF;
-                  if (isTag(mv, TAG_FUNC) && asPtr<JSClosure>(mv)->proto) {
+                  if (pic.priv) {
+                    escId(oid);
+                    sabs.back() = -1;
+                  } else if (isTag(mv, TAG_FUNC) && asPtr<JSClosure>(mv)->proto) {
                     const PureMethInfo& gpm = getPm(asPtr<JSClosure>(mv)->proto);
-                    if (gpm.valid && !gpm.thisEscapes && (!gpm.mutatesThis || gpm.mutThisSid == ec.sid)) {
+                    if (gpm.valid && !gpm.thisEscapes && (!gpm.mutatesThis || gpm.mutThisSid == ec.sid) && hasPrivReads(gpm, -2, ec.sid)) {
                       methOnEaGetProp[p] = oid;
                       eaGetPropMethodVal[p] = mv;
                       sabs.back() = -1;
@@ -62932,7 +63048,7 @@ struct JitLower {
               }
               if (oid >= 0 && !isEsc(oid)) {
                 const PropIC& pic = jitUse(jf)->propICs[in.imm];
-                if (rt.shapes[eaCands[(size_t)oid].sid].propSlot.find(pic.propId) == SmallU32Map::EMPTY)
+                if (pic.priv == PRIV_DEFINE || rt.shapes[eaCands[(size_t)oid].sid].propSlot.find(pic.propId) == SmallU32Map::EMPTY)
                   escId(oid);
               }
               if (!sabs.empty())
@@ -62972,7 +63088,8 @@ struct JitLower {
                 int tvId = findRep(sabs[sabs.size() - totalPop]);
                 if (tvId >= 0) {
                   bool okThis = canPure && calleeFromEa && !pit->second.thisEscapes &&
-                                (!pit->second.mutatesThis || pit->second.mutThisSid == eaCands[(size_t)tvId].sid);
+                                (!pit->second.mutatesThis || pit->second.mutThisSid == eaCands[(size_t)tvId].sid) &&
+                                hasPrivReads(pit->second, -2, eaCands[(size_t)tvId].sid);
                   if (!okThis)
                     escId(tvId);
                 } else if (eaAtPc[p] >= 0 && !calleeFromConst && !calleeFromHoist) {
@@ -62984,7 +63101,8 @@ struct JitLower {
               }
               for (u32 k = 0; k < ac && sabs.size() >= ac; k++) {
                 int avId = findRep(sabs[sabs.size() - ac + k]);
-                if (avId >= 0 && (!canPure || (pit->second.paramEscMask & (1u << k)))) {
+                if (avId >= 0 && (!canPure || (pit->second.paramEscMask & (1u << k)) ||
+                                  !hasPrivReads(pit->second, (int)k, eaCands[(size_t)avId].sid))) {
                   if (canPure)
                     escId(avId);
                   else
@@ -76743,17 +76861,6 @@ struct JitLower {
           flushRoots(cur, vst.size());
           vst.back() = {callH(f, cur, getH(H_DYNIMP), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), VK_ANY};
           break;
-        case BcOp::GetPriv:
-          flushRoots(cur, vst.size());
-          vst.back() = {callH(f, cur, getH(H_GETPRIV), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), VK_ANY};
-          break;
-        case BcOp::SetPriv: {
-          Inst* v = asBoxed(cur, vst.back());
-          vst.pop_back();
-          flushRoots(cur, vst.size());
-          vst.back() = {callH(f, cur, getH(H_SETPRIV), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm), v, kW(f, cur, in.aux)}), VK_ANY};
-          break;
-        }
         case BcOp::HasPriv:
           flushRoots(cur, vst.size());
           vst.back() = {callH(f, cur, getH(H_HASPRIV), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), VK_BOOL};
@@ -77025,11 +77132,12 @@ struct JitLower {
                 }
                 if (ov.val && ov.val->op == Op::Const) {
                   JSVal cv = (JSVal)ov.val->imm;
-                  if (isTag(cv, TAG_OBJ)) {
+                  if (pic.priv && !rt.privHas(cv, pic.propId)) {
+                    // The check of the shape below leaves
+                  } else if (isTag(cv, TAG_OBJ)) {
                     JSVal r = rt.peekProp(asPtr<JSObject>(cv), pic.propId);
                     return isNum(r) ? VItem{kF(f, bl, asNum(r)), VK_NUM} : VItem{kVal(f, bl, (i64)r), VK_ANY};
-                  }
-                  if (isTag(cv, TAG_FUNC)) {
+                  } else if (isTag(cv, TAG_FUNC)) {
                     JSVal r = rt.peekProp(asPtr<JSClosure>(cv)->props, pic.propId);
                     return isNum(r) ? VItem{kF(f, bl, asNum(r)), VK_NUM} : VItem{kVal(f, bl, (i64)r), VK_ANY};
                   }
@@ -81974,7 +82082,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           in.op == BcOp::ObjRest || in.op == BcOp::CopyProps || in.op == BcOp::DefAccessor ||
           in.op == BcOp::DefAccessorDyn || in.op == BcOp::DynImport ||
           in.op == BcOp::DirectEval || in.op == BcOp::WithObj || in.op == BcOp::WithHas ||
-          in.op == BcOp::GetPriv || in.op == BcOp::SetPriv || in.op == BcOp::HasPriv ||
+          in.op == BcOp::HasPriv ||
           in.op == BcOp::NewRegex || in.op == BcOp::ToStr || in.op == BcOp::Concat ||
           in.op == BcOp::SetClassProto)
         return true;
@@ -87339,6 +87447,82 @@ t(() => A.set({}), "Cannot write private member #x to an object whose class did 
 t(() => A.m(new A), "Private method '#m' is not writable");
 t(() => A.g(new A), "'#g' was defined without a setter");
 t(() => A.s(new A), "'#s' was defined without a getter");
+)JS";
+
+// Private names are slots that only their class sees, in all kinds of objects and in compiled code
+static const char* const kPrivateSlotScript = R"JS(
+var bad = [];
+const t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.message; } if (r !== want) bad.push(r + ", not " + want); };
+const NO = "Cannot read private member #x from an object whose class did not declare it";
+class Id { constructor(o) { return o; } }
+class V {
+  #x; #y = 2; #n = 0;
+  constructor(x) { this.#x = x; }
+  get x() { return this.#x; }
+  add(o) { return new V(this.#x + o.#x); }
+  #sq() { return this.#x * this.#x; }
+  get #len() { return Math.sqrt(this.#sq() + this.#y * this.#y); }
+  set #len(v) { this.#n += v; }
+  len() { this.#len = 1; return this.#len; }
+  n() { return this.#n; }
+  static read(o) { return o.#x; }
+  static unused(o) { o.#x; return 1; }
+  static write(o, v) { o.#x = v; return o; }
+  static has(o) { return #x in o; }
+  static call(o) { return o.#sq(); }
+}
+// Objects that do not get out of a compiled loop
+t(() => { let s = 0; for (let i = 0; i < 20000; i++) { const a = new V(i), b = new V(1); s += a.add(b).x; } return s; }, "200010000");
+t(() => { const a = new V(0); for (let i = 0; i < 20000; i++) { V.write(a, V.read(a) + 1); a.len(); } return V.read(a) + "," + a.n(); }, "20000,20000");
+// The caches have seen instances, then comes something else
+for (const o of [{}, { x: 1 }, [], () => 1, Object.create(new V(1)), new Proxy(new V(1), {}), 5, "s"]) {
+  t(() => V.read(o), NO);
+  t(() => V.unused(o), NO);
+  t(() => V.write(o, 1), NO.replace("read", "write").replace("from", "to"));
+  t(() => V.call(o), "Receiver must be an instance of class V");
+}
+t(() => { let c = 0; for (let i = 0; i < 20000; i++) try { c += V.read(i % 100 ? new V(1) : { x: i }); } catch { c += 1000; } return c; }, "219800");
+t(() => { let c = 0; for (let i = 0; i < 20000; i++) c += V.has(i % 3 ? new V(1) : { x: i }) ? 1 : 0; return c; }, "13333");
+// The second initialisation, also in a compiled loop
+class F extends Id { #x = 1; static get(o) { return o.#x; } static has(o) { return #x in o; } }
+class M extends Id { #m() { return 3; } static call(o) { return o.#m(); } }
+t(() => { let c = 0; for (let i = 0; i < 20000; i++) { const o = { a: i }; new F(o); c += F.get(o); if (i % 1000 === 0) try { new F(o); } catch (e) { c += e.message.length; } } return c; }, "20900");
+t(() => { const o = {}; new M(o); new M(o); }, "Cannot initialize private methods of class M twice on the same object");
+// On all kinds of objects, unseen
+const kinds = [{ a: 1 }, Object.freeze({ a: 1 }), Object.seal([1]), Object.freeze([1, 2]), function () {}, new Uint8Array(1), new Map, /a/g, (function () { return arguments; })(1),
+  Object.defineProperty({ get a() { return 1; } }, "h", { value: 1 }), "ab".match(/b/), new Proxy({ a: 1 }, { get() { throw 1; }, has() { throw 2; }, set() { throw 3; }, defineProperty() { throw 4; }, getOwnPropertyDescriptor() { throw 5; } })];
+for (const o of kinds) {
+  const look = () => o === kinds.at(-1) ? "" : JSON.stringify([Reflect.ownKeys(o), Object.keys(o), o, Object.keys({ ...o }), Object.entries(Object.assign({}, o)), Object.isFrozen(o), (() => { const r = []; for (const k in o) r.push(k); return r; })()]);
+  const was = look();
+  new F(o); new M(o);
+  t(() => F.get(o) + M.call(o), "4");
+  t(look, was);
+  t(() => new F(o), "Cannot initialize #x twice on the same object");
+  if (was) t(() => F.has({ ...o }) || F.has(Object.assign({}, o)), "false");
+}
+// What an object keeps when it loses properties, or has many
+t(() => { const o = {}; for (let i = 0; i < 40; i++) o["p" + i] = i; new F(o); for (let i = 0; i < 40; i++) delete o["p" + i]; return F.get(o) + JSON.stringify(o); }, "1{}");
+t(() => { const o = { a: 1, b: 2 }; new F(o); delete o.a; Object.defineProperty(o, "b", { get: () => 4 }); return F.get(o) + "," + o.b + Object.keys(o); }, "1,4b");
+// The methods are made once, and every evaluation of a class has its own
+const mk = k => class { #v = k; #f() { return k; } get f() { return this.#f; } get g() { return this.#f(); } };
+const A = mk(1), B = mk(2);
+t(() => new A().f === new A().f && new A().f !== new B().f, "true");
+t(() => { let s = 0; for (let i = 0; i < 20000; i++) s += new (i & 1 ? A : B)().g; return s; }, "30000");
+// Static members, super and eval
+class P { who() { return "P"; } static sw() { return "sP"; } }
+class S extends P {
+  static #c = 0; static #inc(n) { return S.#c += n; } static get #v() { return S.#c; } static set #v(x) { S.#c = x; }
+  static run() { for (let i = 0; i < 20000; i++) S.#inc(1); S.#v++; return S.#v; }
+  static viaThis() { return this.#inc(1); }
+  #w() { return super.who(); } static #sw() { return super.sw(); }
+  w(s) { return this.#w() + S.#sw() + eval("this.#w() + S.#sw() + S.#v + (#w in this)"); }
+}
+t(() => S.run(), "20001");
+t(() => new S().w(), "PsPPsP20001true");
+t(() => (class extends S {}).viaThis(), "Receiver must be class S");
+// Order: fields see methods and earlier fields, values of every type in one slot
+class O { #a = this.#m(); #b = this.#a + 1; #m() { return 1; } p = this.#b; static v(o, v) { o.#a = v; return o.#a; } }
+t(() => { let r = ""; const o = new O; for (let i = 0; i < 2000; i++) for (const v of [1, "s", true, null, undefined, {}, 1.5]) r = V ? typeof O.v(o, v) : 0; for (const v of [1, "s", true, null, 2n]) r += O.v(o, v); return r + o.p; }, "number1strue" + "null" + "22");
 )JS";
 
 // The value of an eval is that of its last statement that has one
@@ -95617,6 +95801,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr);
     ok &= runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr);
     ok &= runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr);
+    ok &= runScriptRegressions("private members", {kPrivateSlotScript}, verifyIr);
     ok &= runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr);
     ok &= runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr);
     ok &= runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr);
