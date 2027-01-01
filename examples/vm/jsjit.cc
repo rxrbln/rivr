@@ -1626,6 +1626,7 @@ struct ErrFrame {
   Unwind* savedUnwind = nullptr;
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
+  uintptr_t savedJitOuter = 0;
   JSClosure* savedNativeCl = nullptr;
   size_t savedVTop = 0;
   size_t savedCallDepth = 0;
@@ -3482,6 +3483,7 @@ struct JSRuntime {
   inline void pushErrFrame(ErrFrame& ef) {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
+    ef.savedJitOuter = jitOuter;
     ef.savedNativeCl = curNativeCl;
     ef.savedVTop = vtop;
     ef.savedCallDepth = callStack.size();
@@ -3857,6 +3859,24 @@ struct JSRuntime {
 
   // GC & VM state
   GcFrame* gcTop = nullptr;
+  uintptr_t jitOuter = 0;  // frame of the function that entered compiled code first, 0 if none runs
+  uintptr_t gcStackFrom = 0;
+  // For each function that calls compiled code, also of WebAssembly, which calls that of scripts
+  struct InCompiled {
+    JSRuntime* rt;
+    uintptr_t prev;
+    [[gnu::always_inline]] explicit InCompiled(JSRuntime* r) : rt(r), prev(r->jitOuter) {
+      if (!prev)
+#if defined(__GNUC__) && !defined(__rivr__)
+        r->jitOuter = (uintptr_t)__builtin_frame_address(0);
+#else
+        r->jitOuter = vmCurrentStackPtr();
+#endif
+    }
+    InCompiled(const InCompiled&) = delete;
+    InCompiled& operator=(const InCompiled&) = delete;
+    ~InCompiled() { rt->jitOuter = prev; }
+  };
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
@@ -6246,16 +6266,17 @@ struct JSRuntime {
   }
 
   // Compiled code calls a function that usually allocates nothing without a list of its values. They are in its frame or
-  // in registers if that function then gets to a getter, valueOf() or a BigInt: whatever looks like a cell is a root
+  // in registers if that function then gets to a getter, valueOf() or a BigInt: whatever looks like a cell is a root, from
+  // the start of the collection to where compiled code was entered. All others list their values, and what is left on
+  // their part of the stack would stay there for as long as the page idles
 #if defined(__GNUC__) || defined(__clang__)
   __attribute__((no_sanitize_address, no_sanitize_thread))
 #endif
-  [[gnu::noinline]] void markStackWords(uintptr_t top, bool major) {
-#if defined(__GNUC__) && !defined(__rivr__)
-    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-#else
-    uintptr_t sp = vmCurrentStackPtr();
-#endif
+  [[gnu::noinline]] void markStack(bool major) {
+    if (!gcStackFrom)
+      return;
+    const uintptr_t mask = ~(uintptr_t)(alignof(void*) - 1);
+    const uintptr_t end = std::max(gcStackFrom, jitOuter) & mask;
     objPool.sortChunks();
     arrPool.sortChunks();
     strPool.sortChunks();
@@ -6264,7 +6285,7 @@ struct JSRuntime {
     taPool.sortChunks();
     biPool.sortChunks();
     uintptr_t last = 0;
-    for (sp &= ~(uintptr_t)(alignof(void*) - 1); sp + sizeof(uintptr_t) <= top; sp += alignof(void*)) {
+    for (uintptr_t sp = std::min(gcStackFrom, jitOuter) & mask; sp < end; sp += alignof(void*)) {
       const uintptr_t w = *(const volatile uintptr_t*)sp;
       if (w == last)
         continue;
@@ -6297,19 +6318,6 @@ struct JSRuntime {
       else if (JSBigInt* b = t && t != TAG_BIGINT_PREFIX ? nullptr : biPool.cellAt(p, GC_LIVE))
         markBigInt(b);
     }
-  }
-  [[gnu::noinline]] void markStack(bool major) {
-    const uintptr_t top = vmGetStackTop();
-    if (!top || vmCurrentStackPtr() >= top)
-      return;  // directAlloc of the compiler knows that
-#if defined(__GNUC__) && !defined(__rivr__)
-    __builtin_unwind_init();  // saves the registers that belong to the callers
-#else
-    std::jmp_buf regs;
-    (void)setjmp(regs);
-#endif
-    markStackWords(top, major);
-    __asm__ volatile("");  // no tail call, which would drop them
   }
 
   void markAllRoots(bool minor) {
@@ -6885,6 +6893,20 @@ struct JSRuntime {
   }
 
   [[gnu::noinline]] void collectGC(bool forceMajor = true) {
+    if (!jitOuter)
+      return runGC(forceMajor);
+#if defined(__GNUC__) && !defined(__rivr__)
+    __builtin_unwind_init();  // saves the registers that belong to the callers
+#else
+    std::jmp_buf regs;
+    (void)setjmp(regs);
+#endif
+    runGC(forceMajor);
+    gcStackFrom = 0;
+  }
+  [[gnu::noinline]] void runGC(bool forceMajor) {
+    if (jitOuter && !gcStackFrom)
+      gcStackFrom = vmCurrentStackPtr();  // the frame that called this one is above, with the registers
     for (MatchText& t : matchTexts)
       if (t.str)
         t = MatchText();
@@ -7284,11 +7306,13 @@ struct JSRuntime {
     }
     size_t liveAll = gcOldLive + taPool.live + biPool.live;
     if (liveAll > gcHardMaxObjs && !isMajor) {
-      collectGC(true);
+      runGC(true);
       return;
     }
-    if (liveAll + propNames.size() + shapes.size() > gcHardMaxObjs)
+    if (liveAll + propNames.size() + shapes.size() > gcHardMaxObjs) {
+      gcStackFrom = 0;
       throwOutOfMemory();
+    }
     const auto bytes = [](const auto& pool) { return pool.chunks.size() * pool.ALIGN; };
     const size_t cells = bytes(objPool) + bytes(arrPool) + bytes(strPool) + bytes(clPool) + bytes(uvPool);
     if (!gcSpare.p || gcSpare.size < cells / 6) {
@@ -13459,6 +13483,7 @@ struct JSRuntime {
         activeSyncGen = activeSyncGen->prevActive;
       }
       gcTop = errTop->savedGcTop;
+      jitOuter = errTop->savedJitOuter;
       curNativeCl = errTop->savedNativeCl;
       vtop = errTop->savedVTop;
       if (callStack.size() > errTop->savedCallDepth)
@@ -14477,9 +14502,11 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
       if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
         using Fn2 = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal);
         Fn2 fn = reinterpret_cast<Fn2>(ccl->proto->jitFast);
+        const JSRuntime::InCompiled in(rt);
         stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) { return toNumber(fn(rt, ccl, JS_UNDEF, x, y)) < 0.0; });
       } else if (ccl->proto && ccl->proto->jitEntry) {
         JitEntryFn fn = ccl->proto->jitEntry;
+        const JSRuntime::InCompiled in(rt);
         stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
           JSVal ca[2] = {x, y};
           return toNumber(fn(rt, ccl, JS_UNDEF, ca, 2)) < 0.0;
@@ -14575,6 +14602,7 @@ static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
   }
   if (thisArg == JS_UNDEF && ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed) {
     u32 np = ccl->proto->nparams;
+    const JSRuntime::InCompiled in(rt);
     if (np == 1)
       return reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal)>(ccl->proto->jitFast)(rt, ccl, JS_UNDEF, a0);
     if (np == 2)
@@ -14585,8 +14613,10 @@ static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
       return reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal)>(ccl->proto->jitFast)(rt, ccl, JS_UNDEF);
   }
   JSVal ca[3] = {a0, a1, a2};
-  if (thisArg == JS_UNDEF && ccl->proto && ccl->proto->jitEntry)
+  if (thisArg == JS_UNDEF && ccl->proto && ccl->proto->jitEntry) {
+    const JSRuntime::InCompiled in(rt);
     return ccl->proto->jitEntry(rt, ccl, JS_UNDEF, ca, 3);
+  }
   return rt->call(cb, thisArg, ca, 3);
 }
 static inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal a3) {
@@ -14596,6 +14626,7 @@ static inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
   }
   if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed) {
     u32 np = ccl->proto->nparams;
+    const JSRuntime::InCompiled in(rt);
     if (np == 2)
       return reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal)>(ccl->proto->jitFast)(rt, ccl, JS_UNDEF, a0, a1);
     if (np == 3)
@@ -14608,8 +14639,10 @@ static inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
       return reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal)>(ccl->proto->jitFast)(rt, ccl, JS_UNDEF);
   }
   JSVal ca[4] = {a0, a1, a2, a3};
-  if (ccl->proto && ccl->proto->jitEntry)
+  if (ccl->proto && ccl->proto->jitEntry) {
+    const JSRuntime::InCompiled in(rt);
     return ccl->proto->jitEntry(rt, ccl, JS_UNDEF, ca, 4);
+  }
   return rt->call(cb, JS_UNDEF, ca, 4);
 }
 static JSVal natArrToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -34881,6 +34914,7 @@ static JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
     gp->savedErr = rt->errTop;
     rt->activeSyncGen = gp;
     rt->activeGenObjs.push_back(asPtr<JSObject>(th));
+    const JSRuntime::InCompiled in(rt);
     JSVal res = p->jitGen(rt, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, arg);
     rt->activeGenObjs.pop_back();
     rt->activeSyncGen = gp->prevActive;
@@ -34945,6 +34979,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     for (uint64_t i = 0; i < argc; i++)
       rt->vstack[savedTop + 2 + i] = args[i];
     rt->vtop = savedTop + rcnt;
+    const JSRuntime::InCompiled in(rt);
     if (proto->hasTry) {
       JSVal* rptr = &rt->vstack[savedTop];
       JSVal r = proto->jitEntry(rt, asPtr<JSClosure>(rptr[0]), rptr[1], rptr + 2, (u32)argc);
@@ -35118,6 +35153,7 @@ static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const
       rt->callStack.pop_back();
     return rv;
   }
+  const JSRuntime::InCompiled in(rt);
   JSVal rv = proto->jitTryInner(rt, cl, thisVal, args, argc);
   rt->errTop = tf.ef.prev;
   rt->jitTryTop = tf.prev;
@@ -36096,6 +36132,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
       if (__builtin_expect(ic && (ic->icFlags & 3u), 0))
         rt->onCallIcTrack(ic, callee);
       rt->checkStack();
+      const JSRuntime::InCompiled in(rt);
       return p->jitEntry(rt, cl, thisVal, args, (u32)argc);
     }
   }
@@ -46988,6 +47025,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   gcTop = &gf;
   const size_t frame = callStack.size() - 1;
   callStack[frame].at |= 1;
+  const InCompiled in(this);
   JSVal r = it->second(this, cl, thisVal, locCopy.data());
   callStack[frame].at &= ~(uintptr_t)1;
   gcTop = gf.prev;
@@ -47993,6 +48031,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       activeSyncGen = gp;
       activeGenObjs.push_back(genObj);
       takeIters();
+      const InCompiled in(this);
       JSVal res = p->jitGen(this, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, roots[1]);
       leaveIters();
       activeGenObjs.pop_back();
@@ -49481,6 +49520,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       }
     }
     if (proto->jitEntry) {
+      const InCompiled in(this);
       if (proto->hasTry)
         return proto->jitEntry(this, cl, thisVal, args, argc);
       callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
@@ -81108,7 +81148,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   };
   std::unordered_map<const JSProto*, std::vector<u8>> mustThrowMap;
   auto directAlloc = [&](JSProto* p) {
-    if (p->sawStrAdd || p->hasTry || !vmGetStackTop())  // the last: see markStack()
+    if (p->sawStrAdd || p->hasTry)
       return true;
     const auto& mt = (mustThrowMap[p] = computeMustThrow(p));
     for (u32 pc = 0; pc < (u32)p->code.size(); pc++) {
@@ -94483,7 +94523,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
       ok = false;
     // Once more with collections as often as the allocation asks
-    const auto collectOften = [](JSRuntime& rt) { rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1; };
+    const auto collectOften = [](JSRuntime& rt) {
+      rt.gcStress = true;
+      rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
+    };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);

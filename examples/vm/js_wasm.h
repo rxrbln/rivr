@@ -1334,6 +1334,7 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   } keepGuard{rt, keepGf.prev};
   std::shared_ptr<rivr_wasm::Instance> keepInst = wf->inst;
   wasmLimitHandles(rt);
+  const JSRuntime::InCompiled in(rt);
 
   if (wf->fastKind != 0 && !wf->directFn) {
     std::string err;
@@ -1958,7 +1959,11 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   wasm_str::provide(rt, *mod, hostImports);
   std::string err;
   rt->wasmState->wasmCallDepth++;
-  bool instOk = inst->instantiate(mod, hostImports, &err);
+  bool instOk;
+  {
+    const JSRuntime::InCompiled in(rt);
+    instOk = inst->instantiate(mod, hostImports, &err);
+  }
   rt->wasmState->wasmCallDepth--;
   if (!instOk) {  // instMap keeps it: an imported table may have its functions
     JSWasmState* st = rt->wasmState;
