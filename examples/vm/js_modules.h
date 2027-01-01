@@ -828,7 +828,7 @@ struct ModuleLoader {
     const u32 prevScope = std::exchange(rt.compileScope, m->scope), prevReferrer = std::exchange(rt.compileReferrer, ~0u);
     JSProto *init = nullptr, *body = nullptr;
     const bool ok = tryTo(err, [&] {
-      Compiler c(rt);
+      OnFrame<Compiler> c(&rt, rt);
       c.compileModule(m->prog, m->names, init, body);
     });
     rt.currentParseFile = prevFile;

@@ -239,7 +239,7 @@ static const intl::NumberFormat& intlNumberFormat(JSRuntime* rt, IntlChoice& cho
   const auto get = [&](const char* name) { return options == JS_UNDEF ? JS_UNDEF : rt->getProp(options, rt->internProp(name)); };
   static constexpr const char *kMatchers[] = {"lookup", "best fit"}, *kSigns[] = {"standard", "accounting"};
   intlNamed(rt, options, of, "localeMatcher", kMatchers, 1);
-  intl::NumberOptions o;
+  OnFrame<intl::NumberOptions> o(rt);
   o.system = intlSystem(rt, options, choice);
   o.style = (intl::Style)intlNamed(rt, options, of, "style", intl::kStyleNames, 0);
   if (const JSVal v = get("currency"); v != JS_UNDEF) {
@@ -316,7 +316,7 @@ static JSVal natIntlNumFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u3
 static intl::Parts intlNumberRange(JSRuntime* rt, const JSIntlNumFmt& nf, const JSVal* a, u32 n, bool parts) {
   if (n < 2 || a[0] == JS_UNDEF || a[1] == JS_UNDEF)
     rt->throwTypeError("start or end is undefined");
-  intl::Decimal from = intlDecimal(rt, a[0]), to = intlDecimal(rt, a[1]);
+  OnFrame<intl::Decimal> from(rt, intlDecimal(rt, a[0])), to(rt, intlDecimal(rt, a[1]));
   if (from.kind == intl::Decimal::Kind::Nan || to.kind == intl::Decimal::Kind::Nan)
     rt->throwRangeError("Invalid argument");
   intl::Parts out(parts);
@@ -367,8 +367,8 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_OBJ, o);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  IntlChoice choice = intlChoose(rt, n > 0 ? a[0] : JS_UNDEF);
-  std::string unit;
+  OnFrame<IntlChoice> choice(rt, intlChoose(rt, n > 0 ? a[0] : JS_UNDEF));
+  OnFrame<std::string> unit(rt);
   const intl::NumberFormat& format = intlNumberFormat(rt, choice, n > 1 ? a[1] : JS_UNDEF, unit);
   JSIntlNumFmt nf{std::move(choice.tag), std::move(unit), format};
   JSObject* o = rt->newObject(0, rt->intlNumProto);
@@ -376,8 +376,8 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_OBJ, o);
 }
 static JSVal intlToLocaleString(JSRuntime* rt, intl::Decimal number, const JSVal* a, u32 n) {
-  IntlChoice choice = intlChoose(rt, n > 0 ? a[0] : JS_UNDEF);
-  std::string unit;
+  OnFrame<IntlChoice> choice(rt, intlChoose(rt, n > 0 ? a[0] : JS_UNDEF));
+  OnFrame<std::string> unit(rt);
   return intlNumberText(rt, intlNumberFormat(rt, choice, n > 1 ? a[1] : JS_UNDEF, unit), std::move(number));
 }
 static JSVal natNumToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -425,14 +425,14 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   static constexpr const char *of = "PluralRules", *kTypes[] = {"cardinal", "ordinal"}, *kMatchers[] = {"lookup", "best fit"};
-  IntlChoice choice = intlChoose(rt, n > 0 ? a[0] : JS_UNDEF);
+  OnFrame<IntlChoice> choice(rt, intlChoose(rt, n > 0 ? a[0] : JS_UNDEF));
   JSVal options = intlOptions(rt, n > 1 ? a[1] : JS_UNDEF);
   GcFrame gf{rt->gcTop, &options, 1};
   rt->gcTop = &gf;
   intlNamed(rt, options, of, "localeMatcher", kMatchers, 1);
-  JSIntlPluralRules pr;
+  OnFrame<JSIntlPluralRules> pr(rt);
   pr.ordinal = intlNamed(rt, options, of, "type", kTypes, 0) != 0;
-  intl::NumberOptions o;
+  OnFrame<intl::NumberOptions> o(rt);
   intlReadDigits(rt, options, of, o, 0, 3, false);
   pr.format = intl::NumberFormat(choice.name, choice.locale, o);
   pr.rules = pr.ordinal ? intl::ordinal_rules(choice.name) : intl::cardinal_rules(choice.name);

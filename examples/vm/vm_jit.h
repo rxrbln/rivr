@@ -649,13 +649,8 @@ struct VmIRBuilder {
 #else
     condBr(b, bin(b, Op::LtU, IT_W, spAddr, cW(b, (i64)limit)), bErr, bOk, VM_PROB_UNLIKELY);
 #endif
-    Inst* rv = call(bErr, throwIdx, throwRetTy, args);
-    if (f->retVal && f->retTy == throwRetTy)
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc, rv);
-    else if (f->retVal)
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bErr, 0, f->retTy));
-    else
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc);
+    call(bErr, throwIdx, throwRetTy, args);
+    f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc)->imm = RET_NEVER;
     b = bOk;
   }
 };
@@ -754,6 +749,7 @@ struct VmAsyncExport {
   u64 target = 0;  // VM-defined handle (e.g. JSProto*, LuaProto*, JMethod*)
   u8 kind = 0;     // VM-defined entry kind (0=entry, 1=fast, 2=osr, ...)
   u32 protoEpoch = 0;
+  u32 icGen = 0;
   void* ptr = nullptr;
 };
 
@@ -790,8 +786,8 @@ struct VmAsyncJob {
     for (u32 i = 0; i < src.n; i++)
       addSym(src[i].name, src[i].addr);
   }
-  void addExport(const char* name, u64 target = 0, u8 kind = 0, u32 protoEpoch = 0) {
-    exports.push_back(VmAsyncExport{name, target, kind, protoEpoch, nullptr});
+  void addExport(const char* name, u64 target = 0, u8 kind = 0, u32 protoEpoch = 0, u32 icGen = 0) {
+    exports.push_back(VmAsyncExport{name, target, kind, protoEpoch, icGen, nullptr});
   }
 };
 
