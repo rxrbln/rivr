@@ -11473,9 +11473,10 @@ struct JSRuntime {
   bool setProp(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr, bool strict = false) {
     const bool ok = setPropBool(objVal, pid, val, ic);
     if (!ok && strict)
-      throwTypeError("Cannot assign to read only property '" + propKeyText(pid) + "'");
+      throwReadOnly(pid);
     return ok;
   }
+  [[noreturn]] void throwReadOnly(u32 pid) { throwTypeError("Cannot assign to read only property '" + propKeyText(pid) + "'"); }
 
   // For messages
   std::string withoutHiddenPrefix(std::string s) const {
@@ -35476,7 +35477,7 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
       }
     }
     if (!rt->setObjPropBool(obj, ic->propId, v, ic, 0, false, true))
-      rt->throwTypeError("Cannot assign to read only property");
+      rt->throwReadOnly(ic->propId);
     if (__builtin_expect(ic->icFlags & 2u, 0))
       rt->noteIcStaleHit(ic->owner);
     return v;
