@@ -7356,10 +7356,11 @@ struct JSRuntime {
     t->flags |= TA_BUFFER;
     return t;
   }
-  [[gnu::noinline, gnu::cold]] JSString* refillStrSlot() {
+  [[gnu::noinline, gnu::cold]] JSString* refillStrSlot(bool mayCollect = true) {
     StrSlabPool::syncBump(strBumpStart, strBump);
     strBump = strEnd = strBumpStart = nullptr;
-    maybeGC();
+    if (mayCollect)
+      maybeGC();
     if (strBump < strEnd)
       return strBump++;
     if (strPool.freeList)
@@ -7407,12 +7408,12 @@ struct JSRuntime {
     allocSinceGC += strPool.chunkSize();
     return strBump++;
   }
-  inline JSString* allocStrSlot() {
+  inline JSString* allocStrSlot(bool mayCollect = true) {
     if (__builtin_expect(strBump < strEnd, 1))
       return strBump++;
     if (strPool.freeList)
       return strPool.popFree();
-    return refillStrSlot();
+    return refillStrSlot(mayCollect);
   }
   JSString* newStringRawHash(const char* p, u32 len, u32 h, bool pin = false) {
     if (len == 0 && emptyStr)
@@ -7502,13 +7503,14 @@ struct JSRuntime {
     memset(s->inlineBuf + n, 0, len - n);
     return n;
   }
+  // A pinned string, as the text of a name, never collects: names are looked up where values have no root yet
   [[gnu::noinline]] JSString* newStringRaw(const char* p, u32 len, bool pin = false, bool knownAscii = false) {
     if (len == 0 && emptyStr)
       return emptyStr;
     if (len == 1 && (uint8_t)p[0] < 128 && asciiStrs[(uint8_t)p[0]])
       return asciiStrs[(uint8_t)p[0]];
     if (len <= STR_INLINE_MAX) {
-      JSString* s = allocStrSlot();
+      JSString* s = allocStrSlot(!pin);
       static constexpr uint64_t kZero[3] = {0, 0, 0};
       memcpy(s->inlineBuf, kZero, sizeof(kZero));
       s->data = s->inlineBuf;
@@ -7538,7 +7540,7 @@ struct JSRuntime {
     }
     if (len > kMaxStrLen)
       throwRangeError("Invalid string length");
-    JSString* s = allocStrSlot();
+    JSString* s = allocStrSlot(!pin);
     allocBytes += len;
     u32 bufFlag = 0;
     char* mem = nullptr;
@@ -78968,6 +78970,36 @@ static const char* const kStackCellScripts[] = {
   return ok;
 }
 
+// A name that is new does not collect, as what a helper holds when it looks one up may have no root yet
+[[gnu::noinline, gnu::cold]] static bool runNewNameRegressions(bool verifyIr) {
+  static const char* const kSrc = R"JS(
+  function f(o) { return o.p + 1; }
+  const o = {p: 1}; for (let i = 0; i < 20000; i++) f(o);
+  const firstNew = [{get p() { return 4; }}]; const r = []; for (const d of firstNew) r.push(f(d));
+  const secondNew = [{p: [5]}]; for (const d of secondNew) r.push(f(d)); const thirdNew = {q: [() => 6]}; r.push(f({p: 7}));
+  const got = JSON.stringify([firstNew, secondNew, thirdNew.q[0](), r]); if (got !== '[[{"p":4}],[{"p":[5]}],6,[5,"51",8]]') throw new Error(got);
+)JS";
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+    rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
+    ok &= evalRegression(rt, kSrc, false);
+    rt.collectGC();
+    const size_t runs = rt.gcRuns;
+    for (u32 i = 0; i < 20000; i++)
+      rt.internProp((i & 1 ? "a name that is longer than the text in a string itself " : "n") + std::to_string(i));
+    rt.newSymbol("symbol", true);
+    if (rt.gcRuns != runs) {
+      fprintf(stderr, "FAIL new names (mode=%d): %zu collections\n", mode, rt.gcRuns - runs);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Messages of errors name what is missing, in the words of V8
 static const char* const kErrorNameScript = R"JS(
   var bad = '', un, nu = null, ob = { b: { c: 1 }, o: {} }, arr = [1], key = 'k', fn = () => ({}), top1, msgTop = '';
@@ -84071,7 +84103,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
-        !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
+        !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
