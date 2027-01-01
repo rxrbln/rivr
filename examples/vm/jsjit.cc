@@ -5,6 +5,7 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "examples/vm/js_intl_data.h"
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
@@ -168,7 +169,8 @@ enum NativeKind : u8 {
   NK_WASM_FUNC = 41,
   NK_WASM_TAG = 42,
   NK_WASM_EXCEPTION = 43,
-  NK_SEQ_ITER = 44
+  NK_SEQ_ITER = 44,
+  NK_HOST_NAMED = 45  // an object of the host with properties that come and go: see hostNamedProperty
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
@@ -1569,16 +1571,22 @@ struct JSProxy {
   bool isCallable = false;
   bool isSuper = false;  // reference to `super`: access to the target, null too, with `handler` as this
 };
-struct JSIntlNumFmt {
+// ECMA-402 15.1.3: how many digits a number is written with
+struct JSIntlDigits {
+  int minInt = 1;
+  int minFrac = 0, maxFrac = 3;
+  int minSig = 0, maxSig = 0;  // instead of those of the fraction, if not 0
+  bool compact = false;        // two digits, or all those before the point
+};
+struct JSIntlNumFmt : JSIntlDigits {
   std::string locale = "en-US";
-  std::string style = "decimal";  // decimal, currency, percent
+  std::string style = "decimal";  // decimal, currency, percent, unit
   std::string currency = "USD";
+  std::string unit, unitDisplay = "short";  // short, narrow, long
   std::string currencyDisplay = "symbol";  // symbol, code, name
-  std::string notation = "standard";       // standard, compact, scientific
+  std::string notation = "standard";       // standard, compact, scientific, engineering
   std::string compactDisplay = "short";    // short, long
   std::string signDisplay = "auto";        // auto, always, never, exceptZero
-  int minInt = 1;
-  int minFrac = -1, maxFrac = -1;
   bool useGrouping = true;
 };
 struct JSIntlDateTimeFmt {
@@ -1599,9 +1607,10 @@ struct JSIntlCollator {
   bool numeric = false;
   bool ignorePunctuation = false;
 };
-struct JSIntlPluralRules {
+struct JSIntlPluralRules : JSIntlDigits {
   std::string locale = "en-US";
   std::string type = "cardinal";  // cardinal, ordinal
+  std::string_view rules;
 };
 struct JSIntlListFmt {
   std::string locale = "en-US";
@@ -8673,6 +8682,12 @@ struct JSRuntime {
         return mv;
       }
     }
+    if (__builtin_expect((o->flags & OBJ_NATIVE) && o->nativeKind == NK_HOST_NAMED, 0)) {
+      if (ic)
+        ic->mega = true;
+      if (JSVal named = JS_UNDEF; hostNamed(o, pid, &named))
+        return named;
+    }
     if (__builtin_expect((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX, 0)) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
       if (isTag(bv, TAG_STR) && pid < propNames.size() && !propIsSym[pid]) {
@@ -11269,6 +11284,8 @@ struct JSRuntime {
             return true;
           if (objHasOwnAcc(p, pid))
             return true;
+          if ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED && hostNamed(p, pid, nullptr))
+            return true;
           if ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_PRIM_BOX) {
             JSVal bv = static_cast<JSPrimBox*>(p->nativeData)->val;
             if (isTag(bv, TAG_STR) && pid < propNames.size() && !propIsSym[pid]) {
@@ -11640,6 +11657,15 @@ struct JSRuntime {
   std::string activeReferrer() const { return referrerName(activeReferrerId()); }
   // Value of a name that neither the scripts nor the global object of evalSource() have, or false
   bool (*hostMissingGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name, JSVal& out) = nullptr;
+  // Named properties of an object made by makeHostNamed(); they come before its own ones. Without `out` it only asks
+  bool (*hostNamedProperty)(JSRuntime* rt, JSObject* o, const std::string& name, JSVal* out) = nullptr;
+  void makeHostNamed(JSObject* o) {
+    o->flags |= OBJ_NATIVE;
+    o->nativeKind = NK_HOST_NAMED;
+  }
+  bool hostNamed(JSObject* o, u32 pid, JSVal* out) {
+    return hostNamedProperty && pid < propNames.size() && !propIsSym[pid] && hostNamedProperty(this, o, std::string(propNames[pid]), out);
+  }
   // import() of the host: returns the promise, an exception becomes a rejection
   JSVal (*hostImport)(JSRuntime* rt, JSVal specifier, const std::string& referrer) = nullptr;
   // Whether text may become code, asked by eval() and the constructors of functions before it is parsed
@@ -15515,6 +15541,8 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
       return true;
     if (rt->objHasOwnAcc(o, pid))
       return true;
+    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_HOST_NAMED)
+      return rt->hostNamed(o, pid, nullptr);
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(key) && rt->toString(key) == "lastIndex")
       return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
@@ -17856,6 +17884,15 @@ struct IntlDecimal {
     return out;
   }
 };
+// Rounds to the digits that are asked for, and gives those after the point
+[[gnu::noinline, gnu::cold]] static std::string intlRoundedFraction(const JSIntlDigits& d, IntlDecimal& num) {
+  if (d.maxSig) {
+    num.round(d.maxSig - num.point);
+    return num.fraction(d.minSig - (num.isZero() ? 1 : num.point));
+  }
+  num.round(!d.compact ? d.maxFrac : num.isZero() ? 0 : std::max(2 - num.point, 0));
+  return num.fraction(d.compact ? 0 : d.minFrac);
+}
 // A number, or a BigInt with all its digits
 struct IntlNumber {
   double val;
@@ -17866,6 +17903,23 @@ struct IntlNumber {
       big.erase(0, 1);
   }
 };
+// "" if there is no such unit. With a space in front where one belongs
+[[gnu::noinline, gnu::cold]] static std::string intlUnitName(std::string_view unit, std::string_view display, bool one) {
+  const size_t per = unit.find("-per-");
+  const IntlUnit *u = intlUnit(unit.substr(0, per)), *by = per == std::string_view::npos ? nullptr : intlUnit(unit.substr(per + 5));
+  if (!u || (per != std::string_view::npos && !by))
+    return {};
+  const auto name = [&](const IntlUnit& w, bool single) {
+    return display == "long" ? (single ? w.longOne : w.longOther) : display == "narrow" ? w.narrow : single ? w.one : w.other;
+  };
+  std::string out = name(*u, one);
+  if (by) {
+    const char* const last = name(*by, true);
+    out += display == "long" ? " per" : "/";
+    out += display == "long" || *last != ' ' ? last : last + 1;
+  }
+  return out;
+}
 [[gnu::noinline, gnu::cold]] static IntlParts intlNumberParts(const JSIntlNumFmt& nf, const IntlNumber& number) {
   const double val = number.val;
   const double av = std::fabs(val);
@@ -17878,7 +17932,7 @@ struct IntlNumber {
   if (symbolSpace)
     symbol.pop_back();
   IntlParts out;
-  bool zero = std::isnan(val);
+  bool zero = std::isnan(val), one = false;
   if (std::isnan(val)) {
     out.add("nan", "NaN");
   } else if (std::isinf(av)) {
@@ -17889,32 +17943,32 @@ struct IntlNumber {
       num.point += 2;
     std::string compact;
     int exponent = 0;
-    const bool scientific = nf.notation == "scientific", isCompact = nf.notation == "compact";
-    if (scientific) {
-      exponent = num.isZero() ? 0 : num.point - 1;
-      num.point = 1;
+    const int powers = nf.notation == "scientific" ? 1 : nf.notation == "engineering" ? 3 : 0;
+    const bool isCompact = nf.notation == "compact";
+    if (powers && !num.isZero()) {
+      exponent = (num.point - 1 - (num.point > 0 ? 0 : powers - 1)) / powers * powers;
+      num.point -= exponent;
     }
-    const int curDef = nf.currency == "JPY" || nf.currency == "KRW" ? 0 : 2;
-    const int minF = nf.minFrac >= 0 ? nf.minFrac : currency && !scientific && !isCompact ? curDef : 0;
-    const int defMax = currency && !scientific ? curDef : nf.style == "percent" && !scientific ? 0 : 3;
-    const int maxF = std::max(nf.maxFrac >= 0 ? nf.maxFrac : defMax, minF);
+    std::string fraction;
     if (isCompact) {
       static constexpr const char* kUnits[][2] = {{"", ""}, {"K", "thousand"}, {"M", "million"}, {"B", "billion"}, {"T", "trillion"}};
       size_t unit = num.isZero() || num.point < 1 ? 0 : std::min<size_t>((size_t)(num.point - 1) / 3, countof(kUnits) - 1);
       num.point -= (int)unit * 3;
-      // Two digits, or all those before the point
-      num.round(nf.maxFrac >= 0 || nf.minFrac >= 0 ? maxF : num.isZero() ? 0 : std::max(2 - num.point, 0));
+      fraction = intlRoundedFraction(nf, num);
       if (num.point > 3 && unit + 1 < countof(kUnits)) {
         num.point -= 3;
         unit++;
+        fraction = intlRoundedFraction(nf, num);
       }
       compact = kUnits[unit][nf.compactDisplay == "long"];
-    } else if (num.round(maxF); scientific && num.point > 1) {
-      num.point = 1;
-      exponent++;
+    } else if (fraction = intlRoundedFraction(nf, num); powers && num.point > powers) {
+      num.point -= powers;
+      exponent += powers;
+      fraction = intlRoundedFraction(nf, num);
     }
     zero = num.isZero();
-    std::string integer = num.integer(), fraction = num.fraction(minF);
+    std::string integer = num.integer();
+    one = integer == "1" && fraction.empty() && !exponent && compact.empty();
     if ((int)integer.size() < nf.minInt)
       integer.insert(0, (size_t)nf.minInt - integer.size(), '0');
     size_t first = nf.useGrouping && (!isCompact || integer.size() > 4) ? (integer.size() - 1) % 3 + 1 : integer.size();
@@ -17927,7 +17981,7 @@ struct IntlNumber {
       out.add("decimal", decimal);
       out.add("fraction", std::move(fraction));
     }
-    if (scientific) {
+    if (powers) {
       out.add("exponentSeparator", "E");
       if (exponent < 0)
         out.add("exponentMinusSign", "-");
@@ -17941,6 +17995,14 @@ struct IntlNumber {
   }
   if (nf.style == "percent")
     out.add("percentSign", "%");
+  if (nf.style == "unit") {
+    std::string name = intlUnitName(nf.unit, nf.unitDisplay, one);
+    if (name.front() == ' ') {
+      out.literal(" ");
+      name.erase(0, 1);
+    }
+    out.add("unit", std::move(name));
+  }
   if (currencyLast) {
     out.literal(" ");
     out.add("currency", std::move(symbol));
@@ -17987,17 +18049,75 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   fn->upvals[0] = rt->newUpval(th);
   return fromPtr(TAG_FUNC, fn);
 }
+static void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
+  rt->setObjProp(o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
+}
+static void intlSetDigits(JSRuntime* rt, JSObject* o, const JSIntlDigits& d) {
+  rt->setObjProp(o, rt->internProp("minimumIntegerDigits"), fromNum(d.minInt));
+  rt->setObjProp(o, rt->internProp(d.maxSig ? "minimumSignificantDigits" : "minimumFractionDigits"), fromNum(d.maxSig ? d.minSig : d.minFrac));
+  rt->setObjProp(o, rt->internProp(d.maxSig ? "maximumSignificantDigits" : "maximumFractionDigits"), fromNum(d.maxSig ? d.maxSig : d.maxFrac));
+}
+static void intlSetRounding(JSRuntime* rt, JSObject* o, const JSIntlDigits& d) {
+  rt->setObjProp(o, rt->internProp("roundingIncrement"), fromNum(1));
+  intlSetText(rt, o, "roundingMode", "halfExpand");
+  intlSetText(rt, o, "roundingPriority", d.compact ? "morePrecision" : "auto");
+  intlSetText(rt, o, "trailingZeroDisplay", "auto");
+}
+static int intlDigitOption(JSRuntime* rt, JSVal opt, const char* name, int lo, int hi, int fallback) {
+  const JSVal v = rt->getProp(opt, rt->internProp(name));
+  if (v == JS_UNDEF)
+    return fallback;
+  const double d = rt->toNumberVal(v);
+  if (!(d >= lo && d <= hi))
+    rt->throwRangeError(std::string(name) + " value is out of range.");
+  return (int)d;
+}
+[[gnu::noinline, gnu::cold]] static void intlReadDigits(JSRuntime* rt, JSVal opt, JSIntlDigits& d, int minDefault, int maxDefault, bool compact) {
+  d.minInt = intlDigitOption(rt, opt, "minimumIntegerDigits", 1, 21, 1);
+  const int minFrac = intlDigitOption(rt, opt, "minimumFractionDigits", 0, 100, -1);
+  const int maxFrac = intlDigitOption(rt, opt, "maximumFractionDigits", 0, 100, -1);
+  const JSVal minSig = rt->getProp(opt, rt->internProp("minimumSignificantDigits")), maxSig = rt->getProp(opt, rt->internProp("maximumSignificantDigits"));
+  d.compact = false;
+  if (minSig != JS_UNDEF || maxSig != JS_UNDEF) {
+    d.minSig = intlDigitOption(rt, opt, "minimumSignificantDigits", 1, 21, 1);
+    d.maxSig = intlDigitOption(rt, opt, "maximumSignificantDigits", d.minSig, 21, 21);
+  } else if (minFrac < 0 && maxFrac < 0) {
+    d.compact = compact;
+    d.minFrac = compact ? 0 : minDefault;
+    d.maxFrac = compact ? 0 : maxDefault;
+  } else {
+    if (minFrac >= 0 && maxFrac >= 0 && minFrac > maxFrac)
+      rt->throwRangeError("maximumFractionDigits value is out of range.");
+    d.minFrac = minFrac >= 0 ? minFrac : std::min(minDefault, maxFrac);
+    d.maxFrac = maxFrac >= 0 ? maxFrac : std::max(maxDefault, minFrac);
+  }
+}
 [[gnu::noinline, gnu::cold]] static JSVal natIntlNumResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th);
   if (!nf)
     rt->throwTypeError("Incompatible receiver");
   JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(nf->locale)));
-  rt->setObjProp(o, rt->internProp("style"), fromPtr(TAG_STR, rt->newString(nf->style)));
-  if (nf->style == "currency")
-    rt->setObjProp(o, rt->internProp("currency"), fromPtr(TAG_STR, rt->newString(nf->currency)));
-  rt->setObjProp(o, rt->internProp("notation"), fromPtr(TAG_STR, rt->newString(nf->notation)));
-  rt->setObjProp(o, rt->internProp("useGrouping"), nf->useGrouping ? JS_TRUE : JS_FALSE);
+  intlSetText(rt, o, "locale", nf->locale);
+  intlSetText(rt, o, "numberingSystem", "latn");
+  intlSetText(rt, o, "style", nf->style);
+  if (nf->style == "currency") {
+    intlSetText(rt, o, "currency", nf->currency);
+    intlSetText(rt, o, "currencyDisplay", nf->currencyDisplay);
+    intlSetText(rt, o, "currencySign", "standard");
+  } else if (nf->style == "unit") {
+    intlSetText(rt, o, "unit", nf->unit);
+    intlSetText(rt, o, "unitDisplay", nf->unitDisplay);
+  }
+  intlSetDigits(rt, o, *nf);
+  if (nf->useGrouping)
+    intlSetText(rt, o, "useGrouping", nf->notation == "compact" ? "min2" : "auto");
+  else
+    rt->setObjProp(o, rt->internProp("useGrouping"), JS_FALSE);
+  intlSetText(rt, o, "notation", nf->notation);
+  if (nf->notation == "compact")
+    intlSetText(rt, o, "compactDisplay", nf->compactDisplay);
+  intlSetText(rt, o, "signDisplay", nf->signDisplay);
+  intlSetRounding(rt, o, *nf);
   return fromPtr(TAG_OBJ, o);
 }
 [[gnu::noinline, gnu::cold]] static JSIntlNumFmt parseIntlNumOpts(JSRuntime* rt, JSVal locVal, JSVal optVal) {
@@ -18008,7 +18128,7 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     static constexpr struct {
       const char* k;
       std::string JSIntlNumFmt::* dst;
-    } kOpts[] = {{"style", &JSIntlNumFmt::style}, {"currency", &JSIntlNumFmt::currency}, {"currencyDisplay", &JSIntlNumFmt::currencyDisplay}, {"notation", &JSIntlNumFmt::notation}, {"compactDisplay", &JSIntlNumFmt::compactDisplay}, {"signDisplay", &JSIntlNumFmt::signDisplay}};
+    } kOpts[] = {{"style", &JSIntlNumFmt::style}, {"currency", &JSIntlNumFmt::currency}, {"currencyDisplay", &JSIntlNumFmt::currencyDisplay}, {"unit", &JSIntlNumFmt::unit}, {"unitDisplay", &JSIntlNumFmt::unitDisplay}, {"notation", &JSIntlNumFmt::notation}, {"compactDisplay", &JSIntlNumFmt::compactDisplay}, {"signDisplay", &JSIntlNumFmt::signDisplay}};
     for (const auto& o : kOpts)
       intlReadOptStr(rt, optVal, o.k, nf.*o.dst);
     for (char& c : nf.currency)
@@ -18017,19 +18137,15 @@ static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     JSVal ug = rt->getProp(optVal, rt->internProp("useGrouping"));
     if (ug != JS_UNDEF)
       nf.useGrouping = isTruthy(ug) && !(isTag(ug, TAG_STR) && strView(asPtr<JSString>(ug)) == "false");
-    static constexpr struct {
-      const char* k;
-      int JSIntlNumFmt::* dst;
-      int lo, hi;
-    } kIntOpts[] = {{"minimumIntegerDigits", &JSIntlNumFmt::minInt, 1, 21},
-                    {"minimumFractionDigits", &JSIntlNumFmt::minFrac, 0, 20},
-                    {"maximumFractionDigits", &JSIntlNumFmt::maxFrac, 0, 20}};
-    for (const auto& io : kIntOpts) {
-      JSVal v = rt->getProp(optVal, rt->internProp(io.k));
-      if (v != JS_UNDEF)
-        nf.*io.dst = std::clamp((int)rt->toNumberVal(v), io.lo, io.hi);
-    }
   }
+  if (nf.style == "unit" && nf.unit.empty())
+    rt->throwTypeError("Required option \"unit\" must not be undefined in Intl.NumberFormat() with style unit");
+  if (!nf.unit.empty() && intlUnitName(nf.unit, "long", true).empty())
+    rt->throwRangeError("Invalid unit argument for Intl.NumberFormat() '" + nf.unit + "'");
+  const bool compact = nf.notation == "compact", currency = nf.style == "currency" && nf.notation == "standard";
+  const int ofCurrency = nf.currency == "JPY" || nf.currency == "KRW" ? 0 : 2;
+  if (isObjectLike(optVal))
+    intlReadDigits(rt, optVal, nf, currency ? ofCurrency : 0, currency ? ofCurrency : nf.style == "percent" ? 0 : 3, compact);
   return nf;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -18511,6 +18627,11 @@ static JSVal natIntlColCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_OBJ, o);
 }
 
+[[gnu::noinline, gnu::cold]] static std::string_view intlPluralCategory(const JSIntlPluralRules& pr, double av) {
+  IntlDecimal num(av);
+  const std::string fraction = intlRoundedFraction(pr, num);
+  return pluralCategory(pr.rules, PluralOperands(num.integer(), fraction));
+}
 static JSVal natIntlPluralSelect(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
   if (!pr)
@@ -18518,46 +18639,35 @@ static JSVal natIntlPluralSelect(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   double v = n > 0 ? std::fabs(rt->toNumberVal(a[0])) : std::nan("");
   if (!std::isfinite(v))
     return fromPtr(TAG_STR, rt->newString("other"));
-  std::string lang = intlLangPrefix(pr->locale);
-  bool isInt = (std::floor(v) == v);
-  int64_t iv = isInt ? (int64_t)v : -1;
-  const char* cat = "other";
-  if (pr->type == "ordinal") {
-    if (isInt) {
-      int64_t m10 = iv % 10, m100 = iv % 100;
-      if (m10 == 1 && m100 != 11)
-        cat = "one";
-      else if (m10 == 2 && m100 != 12)
-        cat = "two";
-      else if (m10 == 3 && m100 != 13)
-        cat = "few";
-    }
-  } else if (lang == "ja" || lang == "zh" || lang == "ko") {
-    cat = "other";
-  } else if (lang == "fr") {
-    cat = (v >= 0.0 && v < 2.0) ? "one" : "other";
-  } else if (lang == "ru" || lang == "uk") {
-    if (isInt) {
-      int64_t m10 = iv % 10, m100 = iv % 100;
-      if (m10 == 1 && m100 != 11)
-        cat = "one";
-      else if (m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14))
-        cat = "few";
-      else
-        cat = "many";
-    }
-  } else {
-    cat = (v == 1.0) ? "one" : "other";
-  }
-  return fromPtr(TAG_STR, rt->newString(cat));
+  return fromPtr(TAG_STR, rt->newString(intlPluralCategory(*pr, v)));
+}
+static JSVal natIntlPluralSelectRange(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
+  if (!pr)
+    rt->throwTypeError("Incompatible receiver");
+  if (n < 2 || a[0] == JS_UNDEF || a[1] == JS_UNDEF)
+    rt->throwTypeError("startRange or endRange cannot be undefined");
+  const double from = rt->toNumberVal(a[0]), to = rt->toNumberVal(a[1]);
+  if (std::isnan(from) || std::isnan(to))
+    rt->throwRangeError("Invalid range");
+  return fromPtr(TAG_STR, rt->newString(std::isinf(to) ? "other" : intlPluralCategory(*pr, std::fabs(to)))); // that of the end
 }
 static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
   if (!pr)
     rt->throwTypeError("Incompatible receiver");
   JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(pr->locale)));
-  rt->setObjProp(o, rt->internProp("type"), fromPtr(TAG_STR, rt->newString(pr->type)));
+  intlSetText(rt, o, "locale", pr->locale);
+  intlSetText(rt, o, "type", pr->type);
+  intlSetDigits(rt, o, *pr);
+  JSArray* const names = rt->newArray(0);
+  rt->setObjProp(o, rt->internProp("pluralCategories"), fromPtr(TAG_ARR, names));
+  intlAnyPart(pr->rules, ';', [&](std::string_view rule) {
+    rt->arrAppend(names, fromPtr(TAG_STR, rt->newString(rule.substr(0, rule.find(':')))));
+    return false;
+  });
+  rt->arrAppend(names, fromPtr(TAG_STR, rt->newString("other")));
+  intlSetRounding(rt, o, *pr);
   return fromPtr(TAG_OBJ, o);
 }
 static bool uniHas(const char* prop, uint32_t cp) {
@@ -18582,7 +18692,11 @@ static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         rt->throwRangeError("Invalid PluralRules type");
       pr.type = ts;
     }
+    intlReadDigits(rt, a[1], pr, 0, 3, false);
   }
+  JSIntlLocale loc;
+  const bool known = parseBcp47Locale(pr.locale, loc);
+  pr.rules = pluralRules(known ? loc.language : intlLangPrefix(pr.locale), known ? loc.region : std::string_view(), pr.type == "ordinal");
   JSObject* o = rt->newObject(0, rt->intlPlurProto);
   attachNative<JSIntlPluralRules, NK_INTL_PLUR>(o, std::move(pr));
   return fromPtr(TAG_OBJ, o);
@@ -31790,7 +31904,7 @@ void JSRuntime::initBuiltins() {
   addMethod(intlColProto, "resolvedOptions", natIntlColResolved);
   setBuiltinProp(intlColProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Collator", true)));
 
-  addMethods(intlPlurProto, {{"select", natIntlPluralSelect, 1}, {"resolvedOptions", natIntlPluralResolved}});
+  addMethods(intlPlurProto, {{"select", natIntlPluralSelect, 1}, {"selectRange", natIntlPluralSelectRange, 2}, {"resolvedOptions", natIntlPluralResolved}});
   setBuiltinProp(intlPlurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.PluralRules", true)));
 
   addMethods(intlListProto, {{"format", natIntlListFormat, 1},
