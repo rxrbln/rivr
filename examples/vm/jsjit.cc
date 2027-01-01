@@ -106,6 +106,7 @@ static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HA
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
 static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
 static constexpr u32 OBJ_CTOR_META = 2097152;  // `constructor` is hidden without an entry in propMeta
+static constexpr u32 OBJ_KEPT_META = 4194304;  // propMeta has entries, but all of them only say that the property cannot be deleted
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -2605,7 +2606,7 @@ struct JSRuntime {
     if (!gcHasSweptObjs.load(std::memory_order_acquire))
       return 0;
     auto finObj = [&](JSObject& o) {
-      if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+      if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
         finalizeSlowObj(o);
     };
     auto applyOne = [&](SweptObjChunk& wo, bool addFree) -> size_t {
@@ -4973,7 +4974,7 @@ struct JSRuntime {
           wo.sc = ObjSlabPool::sweepChunkOffline(
               job.ci, static_cast<ObjChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
               [&](JSObject& o, u32 fl) -> bool {
-                if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
+                if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
                   return false;
                 if (o.slots && o.slots != o.inlineSlots) {
                   if (fl & OBJ_POOLED_SLOTS) {
@@ -5674,12 +5675,12 @@ struct JSRuntime {
   }
 
   [[gnu::noinline]] void finalizeSlowObj(JSObject& o) {
-    if (o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) {
+    if (o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) {
       if (o.flags & OBJ_HAS_ACC) {
         accessors.erase(&o);
         ownPropOrder.erase(&o);
       }
-      if (o.flags & OBJ_HAS_META)
+      if (o.flags & (OBJ_HAS_META | OBJ_KEPT_META))
         propMeta.erase(&o);
       if (o.flags & OBJ_EXOTIC_PROTO)
         exoticProtos.erase(&o);
@@ -6150,11 +6151,11 @@ struct JSRuntime {
     return objPool.sweepOneChunk(
         GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
         [&](JSObject& o) {
-          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+          if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
             finalizeSlowObj(o);
         },
         [](const JSObject&, u32 fl) {
-          return (fl & (GC_PIN | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0;
+          return (fl & (GC_PIN | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0;
         },
         buildFree, gcSweepSticky, false);
   }
@@ -7473,7 +7474,7 @@ struct JSRuntime {
   }
   inline void setObjSlowFlags(JSObject* o, u32 fl) {
     o->flags |= fl;
-    if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO))
+    if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO))
       ObjSlabPool::markSlow(o);
     if (__builtin_expect((fl & OBJ_SLOW_SET) != 0 && !shapes[o->shapeId].hasSlowSet, 0)) {
       noteObjShapeGuardMut(o);
@@ -7671,7 +7672,7 @@ struct JSRuntime {
         auto sc = ObjSlabPool::sweepChunkOffline(
             job.ci, static_cast<ObjChunkHdr*>(job.hdr), job.dirty, GC_LIVE,
             [&](JSObject& o, u32 fl) -> bool {
-              if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
+              if (fl & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))
                 return false;
               freeObjExtSlots(o);
               o.slots = nullptr;
@@ -7681,7 +7682,7 @@ struct JSRuntime {
         allocSinceGC += objPool.applySweptChunk(
             sc,
             [&](JSObject& o) {
-              if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
+              if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
                 finalizeSlowObj(o);
             },
             true);
@@ -9282,7 +9283,7 @@ struct JSRuntime {
   bool isPropConfigurable(JSObject* o, u32 pid) {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED))
       return isHiddenProp(pid);
-    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
+    if (!(o->flags & (OBJ_HAS_META | OBJ_KEPT_META | OBJ_ARGS_META)))
       return true;
     if (o->flags & OBJ_ARGS_META)
       return argsDefaultMeta(o, pid).configurable;
@@ -24702,7 +24703,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   }
   // Existing property: ES262 §10.1.6.3 ValidateAndApplyPropertyDescriptor
   PropMeta curPm{true, true, true};
-  if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
+  if ((o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     curPm = rt->propMeta[o][pid];
   if (o->flags & OBJ_FROZEN) {
     curPm.writable = false;
@@ -24924,7 +24925,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     pm = rt->argsDefaultMeta(o, pid);
   else if ((o->flags & OBJ_CTOR_META) && pid == rt->propConstructor)
     pm.enumerable = false;
-  else if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
+  else if ((o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     pm = rt->propMeta[o][pid];
   if (o->flags & OBJ_FROZEN) {
     pm.writable = false;
@@ -37702,7 +37703,7 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
       if (hasOwn) {
         rt->materializeMeta(dst, p);
         if ((dst->flags & (OBJ_FROZEN | OBJ_SEALED)) ||
-            ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p) &&
+            ((dst->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p) &&
              !rt->propMeta[dst][p].configurable))
           rt->throwTypeError("Cannot redefine non-configurable property");
       }
@@ -42760,15 +42761,21 @@ struct Compiler {
     return evalP;
   }
 
-  // A script or eval code makes the property of a var that is new; runs at once after it was compiled
-  void declareScopeVar(const std::string& name) {
+  // A script or eval code makes the property of a var that is new; runs at once after it was compiled. Only that of eval
+  // code can be deleted
+  void declareScopeVar(const std::string& name, bool stays) {
     const JSVal obj = rt.scriptScopeObj(rt.compileScope);
     const u32 pid = rt.internProp(name);
-    if (rt.evalBin(B_IN, rt.propKeyToVal(pid), obj) != JS_TRUE)
-      rt.setProp(obj, pid, JS_UNDEF);
+    if (rt.evalBin(B_IN, rt.propKeyToVal(pid), obj) == JS_TRUE)
+      return;
+    rt.setProp(obj, pid, JS_UNDEF);
+    if (JSObject* o = isTag(obj, TAG_OBJ) ? asPtr<JSObject>(obj) : nullptr; stays && o && !(o->flags & OBJ_PROXY) && rt.objHasOwn(o, pid)) {
+      rt.setObjSlowFlags(o, OBJ_KEPT_META);
+      rt.propMeta[o][pid] = PropMeta{true, true, false};
+    }
   }
   // The names of a script with a global object of its own, which is `this`
-  void enterScriptScope(const Ast* prog) {
+  void enterScriptScope(const Ast* prog, bool isEval) {
     auto& sc = rt.scriptScopes[rt.compileScope];
     std::vector<std::string> vars, lex;
     hoistVarDecls(prog, vars, 0, true);
@@ -42792,7 +42799,7 @@ struct Compiler {
       sc.lexical.insert(rt.internProp(nm));
     noteBlockFns(prog, [&](const std::string& nm) { return sc.lexical.count(rt.internProp(nm)) != 0; }, [&](const std::string& nm) { vars.push_back(nm); });
     for (const std::string& nm : vars)
-      declareScopeVar(nm);
+      declareScopeVar(nm, !isEval);
     const u32 ws = allocLocal("", true);
     emit(BcOp::AllocUpval, ws);
     emit(BcOp::PushThis);
@@ -42819,7 +42826,7 @@ struct Compiler {
       emit(BcOp::Pop);
     }
     if (rt.compileScope)
-      enterScriptScope(prog);
+      enterScriptScope(prog, returnLastExpr);
     else {
       std::vector<std::string> hvars;
       hoistVarDecls(prog, hvars, 0, true);
@@ -44578,7 +44585,7 @@ struct Compiler {
       if (s->op == T_VAR && !vi.init) {
         if (rt.compileScope && isVarGlobal(vi.name)) {
           if (fc->isEval)
-            declareScopeVar(vi.name);
+            declareScopeVar(vi.name, false);
         } else if (isVarGlobal(vi.name)) {
           u32 gid = rt.internScopeGlobal(vi.name);
           if (fc->isGlobal && fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
@@ -84331,14 +84338,14 @@ static const char* const kHiddenPropScript = R"JS(
   )JS"},
       {"A", "let later = 2"},
       {"B", R"JS('use strict'; let l = 'b'; var v = 'B'; log.push(l, v, window.v, this === window, typeof K, typeof later); window.a = 1; a = 2; log.push(window.a); function s() { return this; } log.push(s());)JS"},
-      {"C", "let big = new Array(10); const fn = () => big; var keep = 1"},
+      {"C", "let big = new Array(10); const fn = () => big; var keep = 1, cv = 1; function cf() {} (0, eval)('var ce = 1'); log.push(delete window.cv, delete window.cf, delete window.ce, typeof cv, typeof cf, typeof ce);"},
       {"B", "log.push(page.eval('typeof lexical'), (0, eval)('typeof lexical'), page.A.eval('later'), window.eval('l'), [eval][0]('typeof l'), eval.call(page, 'lexical'));"},
       {nullptr, "log.push(A.eval('typeof lexical + later'), globalThis.eval('lexical'), typeof v, typeof later, typeof l, name, A.fromA.call(undefined).join(), A.fromA().join(), Object.keys(globalThis).includes('later')); C = null; undefined"},
   };
   static const char* const kWant =
       "true,1,1,function,,,,undefined,undefined,frame,true,true,,true,11,7,true,undefined,8,TypeErrorAssignment to constant variable.,nowhere is not defined,3,"
       "undeclared is not defined,true,L,8,frame,true,1,8,undefined,14,4,1,x,9,2,2,undefined,2,7,4498500,4498500,function,7,,4,2,"
-      "SyntaxError: Identifier 'later' has already been declared,b,B,B,true,undefined,undefined,2,,number,undefined,L,b,string,2,undefinedL,2,"
+      "SyntaxError: Identifier 'later' has already been declared,b,B,B,true,undefined,undefined,2,,false,false,true,number,function,undefined,number,undefined,L,b,string,2,undefinedL,2,"
       "undefined,undefined,undefined,outer,L,true,1,L,true,1,false";
   bool ok = true;
   for (int mode = 0; mode < 2; mode++) {
