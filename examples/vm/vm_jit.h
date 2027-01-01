@@ -627,13 +627,8 @@ struct VmIRBuilder {
 #else
     condBr(b, bin(b, Op::LtU, IT_W, spAddr, cW(b, (i64)limit)), bErr, bOk, VM_PROB_UNLIKELY);
 #endif
-    Inst* rv = call(bErr, throwIdx, throwRetTy, args);
-    if (f->retVal && f->retTy == throwRetTy)
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc, rv);
-    else if (f->retVal)
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc, f->emitConstEnd(bErr, 0, f->retTy));
-    else
-      f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc);
+    call(bErr, throwIdx, throwRetTy, args);
+    f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc)->imm = RET_NEVER;
     b = bOk;
   }
 };
