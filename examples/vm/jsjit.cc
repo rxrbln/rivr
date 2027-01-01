@@ -12777,7 +12777,8 @@ struct JSRuntime {
   // shared by the scripts of the object
   JSVal evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer = {}, JSVal globalObject = JS_UNDEF,
                    JSVal thisValue = JS_UNDEF);
-  JSVal evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, bool oneFunction = false);
+  enum class CodeKind : u8 { Script, Eval, Function };
+  JSVal evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, CodeKind kind = CodeKind::Script);
   void checkEvalAllowed(std::string_view src);
   u32 activeReferrerId() const { return callStack.empty() || !callStack.back().proto ? ~0u : callStack.back().proto->referrer; }
   const std::string& referrerName(u32 id) const {
@@ -32184,7 +32185,7 @@ static JSVal natEval(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return a[0];
   std::string_view src = strView(asPtr<JSString>(a[0]));
   rt->checkEvalAllowed(src);
-  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th));
+  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th), JSRuntime::CodeKind::Eval);
 }
 static void checkOneFunction(JSRuntime* rt, const std::string& src);
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
@@ -32209,7 +32210,7 @@ static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 
   const bool plain = params.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$, ") == std::string::npos;
   if (!plain)
     checkOneFunction(rt, textWith(""));
-  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope(), true);
+  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope(), JSRuntime::CodeKind::Function);
 }
 static JSVal natFunctionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return makeDynFunc(rt, "function", a, n);
@@ -39068,7 +39069,8 @@ struct Parser {
     }
   };
   const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
-  bool allowAwait() const { return inAsync || fnDepth == 0; }
+  bool inEval = false;  // no modules and no `await` there
+  bool allowAwait() const { return inAsync || (fnDepth == 0 && !inEval); }
 
   explicit Parser(std::string_view src, JSRuntime* r = nullptr, bool isModule = false) : lex(src, isModule), rt(r), strict(isModule) {
     astCut = false;
@@ -39996,14 +39998,14 @@ struct Parser {
       Lexer save = lex;
       lex.next();
       if (lex.kind != '(' && lex.kind != '.') {
-        if (!top)
+        if (!top || inEval)
           fail("Cannot use import statement outside a module");
         return parseImport();
       }
       lex = save;
     }
     if (lex.kind == T_EXPORT) {
-      if (!top)
+      if (!top || inEval)
         err("unexpected token");
       lex.next();
       return parseExport();
@@ -40028,7 +40030,7 @@ struct Parser {
     if (lex.kind == T_ID && lex.text == "using") {
       Lexer save = lex;
       lex.next();
-      if (!lex.hadNewline && lex.kind == T_ID)
+      if (!lex.hadNewline && lex.kind == T_ID && !(top && inEval))
         return parseVarDecl(true, T_USING);
       lex = save;
     }
@@ -40963,7 +40965,7 @@ struct Parser {
     if (k == T_IMPORT) {
       lex.next();
       if (match('.')) {
-        if (lex.kind == T_ID && lex.text == "meta") {
+        if (lex.kind == T_ID && lex.text == "meta" && !inEval) {
           lex.next();
           Ast* m = mk(AstKind::Ident);
           m->str = "__import_meta";
@@ -49051,9 +49053,10 @@ static void needOneFunction(JSRuntime* rt, const Ast* prog, size_t size) {
 static void checkOneFunction(JSRuntime* rt, const std::string& src) {
   Parser parser(src, rt);
   parser.allowed = {false, false, false, false, true, true};
+  parser.inEval = true;
   needOneFunction(rt, parser.parseProgram(), src.size());
 }
-JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, bool oneFunction) {
+JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, CodeKind kind) {
   JSVal self = scope ? scriptScopeObj(scope) : JS_UNDEF;
   GcFrame gf{gcTop, &self, 1};
   gcTop = &gf;
@@ -49062,8 +49065,9 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   const u32 prevRef = std::exchange(compileReferrer, referrer); // an error frame restores it, too
   Parser parser(src, this);
   parser.allowed = {false, false, false, false, true, true};
+  parser.inEval = kind != CodeKind::Script;
   Ast* prog = parser.parseProgram();
-  if (oneFunction)
+  if (kind == CodeKind::Function)
     needOneFunction(this, prog, src.size());
   double t1 = stats ? vmNowMs() : 0.0;
   Compiler comp(*this);
@@ -49134,6 +49138,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   parser.strict = site.isStrict;
   parser.allowed.ret = false;
   parser.allowed.arguments = !site.inField;
+  parser.inEval = true;
   if (site.isGlobal)
     parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
@@ -83337,6 +83342,17 @@ const want = ["ok undefined", "ok 2", "ok 2", "ok undefined", "ok undefined", "o
 progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
 )JS";
 
+// Code of eval and of new Function is no module
+static const char* const kEvalNoModuleScript = R"JS(
+var bad = [], e0 = eval;
+for (const src of ["import x from 'y'", "import 'y'", "export let a = 1", "export {}", "import.meta", "await 1", "for await (a of []) ;", "using x = null", "await using x = null", "{ await using x = null }"])
+  for (const [how, f] of [["direct", () => eval(src)], ["indirect", () => e0(src)], ["function", () => new Function(src)]]) {
+    let r = "ok"; try { f(); } catch (e) { r = e.name; }
+    if (r !== (how === "function" && src === "using x = null" ? "ok" : "SyntaxError")) bad.push(how + " " + src + ": " + r);
+  }
+if (e0("var await = 3; await + 1") !== 4 || eval("(async () => { await 1; })()") + "" !== "[object Promise]") bad.push("await");
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -85287,7 +85303,7 @@ static const char* const kHiddenPropScript = R"JS(
 [[gnu::noinline, gnu::cold]] static bool runSourceRegressions(bool verifyIr) {
   static constexpr const char* kCheck = R"JS(.map(([src, want]) => {
     let r;
-    try { r = (0, eval)(src); r = typeof r === 'bigint' ? r + 'n' : typeof r === 'string' ? JSON.stringify(r) : String(r); } catch (e) { r = e.name; }
+    try { r = (0, globalThis.hostEval ?? eval)(src); r = typeof r === 'bigint' ? r + 'n' : typeof r === 'string' ? JSON.stringify(r) : String(r); } catch (e) { r = e.name; }
     return r === want ? '' : src + ' -> ' + r + ', expected ' + want + '; ';
   }).join(''))JS";
   static const char* const kLiterals = R"JS([
@@ -85482,6 +85498,8 @@ static const char* const kHiddenPropScript = R"JS(
       JSRuntime rt(false);
       rt.verifyIr = verifyIr;
       rt.jitEnabled = mode != 0;
+      if (t.cases == kHostModules)
+        *rt.globalSlotAddr(rt.internGlobal("hostEval")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal* a, u32) { return rt->evalSource(rt->toString(a[0]), true); }));
       std::string res;
       if (!runCaught(rt, [&] { res = rt.toString(rt.evalSource(std::string(t.cases) + kCheck, true)); }))
         res = rt.toString(rt.thrownVal);
@@ -90476,6 +90494,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("early errors", {kEarlyScript}, verifyIr) ||
         !runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr) ||
         !runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr) ||
+        !runScriptRegressions("no modules in eval", {kEvalNoModuleScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
