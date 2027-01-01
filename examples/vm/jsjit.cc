@@ -47023,9 +47023,10 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (it == os.osrEntries.end())
     return false;
-  // The code shared with the normal entry takes a null pointer for a start of the function, so never pass one
+  // The code shared with the normal entry takes a null pointer for a start of the function, so never pass one.
+  // It moves the values into its own locals, so that the old ones live no longer than there
   std::vector<JSVal> locCopy(std::max(proto->nlocals, 1u), JS_UNDEF);
-  std::copy_n(vstack.begin() + (ptrdiff_t)locBase, proto->nlocals, locCopy.begin());
+  std::swap_ranges(locCopy.begin(), locCopy.begin() + proto->nlocals, vstack.begin() + (ptrdiff_t)locBase);
   GcFrame gf{gcTop, locCopy.data(), locCopy.size()};
   gcTop = &gf;
   const size_t frame = callStack.size() - 1;
@@ -47034,8 +47035,10 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal r = it->second(this, cl, thisVal, locCopy.data());
   callStack[frame].at &= ~(uintptr_t)1;
   gcTop = gf.prev;
-  if (__builtin_expect(r == JS_TDZ, 0))
+  if (__builtin_expect(r == JS_TDZ, 0)) {
+    std::copy_n(locCopy.begin(), proto->nlocals, vstack.begin() + (ptrdiff_t)locBase);
     return false;
+  }
   out = r;
   vtop = savedTop;
   return true;
@@ -60778,6 +60781,10 @@ struct JitLower {
         blk = bDone;
       }
     };
+    const auto dropOsrLocals = [&](Block* b) {
+      for (u32 i = 0; i < jf->nlocals; i++)
+        stOffVal(f, b, osrLocA, (i64)i * 8, kVal(f, b, (i64)JS_UNDEF), TC_ANY);
+    };
     auto initFromOsr = [&](Block*& blk) __attribute__((noinline, cold)) {
       for (u32 i = 0; i < jf->nlocals; i++) {
         Inst* src = bin(f, blk, Op::Add, IT_W, osrLocA, kW(f, blk, (i64)i * 8));
@@ -63335,6 +63342,7 @@ struct JitLower {
         if (callsDirectly(jf))
           VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
       }
+      dropOsrLocals(initB);
       br(f, initB, tgtFor(~0u, entryPc));
     } else {
       Block* osrInitB = nullptr;
@@ -63343,6 +63351,7 @@ struct JitLower {
         Block* normB = f->newBlock(nullptr);
         condBr(f, initB, bin(f, initB, Op::Ne, IT_W, osrLocA, kW(f, initB, 0)), osrInitB, normB, 2);
         initFromOsr(osrInitB);
+        dropOsrLocals(osrInitB);
         br(f, osrInitB, tgtFor(~0u, osrPc));
         initB = normB;
       }
@@ -85994,6 +86003,17 @@ var bad = [];
   } }
 )JS";
 
+// A loop that goes on as compiled code lets go of what its locals held before: two of these lists are too many
+static const char* const kLoopKeepsNothingScript = R"JS(
+var bad = [];
+{ let list = [], n = 0;
+  for (let i = 0; i < 900000; i++) { list.push({ i }); if (list.length === 200000) { n += list[5].i; list = []; } }
+  if (n !== 1200020) bad.push("sum " + n); }
+(() => { let list = [], n = 0;
+  for (let i = 0; i < 900000; i++) { list.push({ i }); if (list.length === 200000) { n += list[5].i; list = []; } }
+  if (n !== 1200020) bad.push("sum in a function " + n); })();
+)JS";
+
 // A write to an object that inherits from globalThis makes a property of its own
 static const char* const kGlobalHeirScript = R"JS(
 var bad = [], gv = 1; globalThis.ff = 1;
@@ -86056,6 +86076,7 @@ var bad = [];
 #endif
 [[gnu::noinline, gnu::cold]] static bool runFullHeapRegressions() {
   bool ok = runScriptRegressions("full heap", {kFullHeapScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; }, 4);
+  ok &= runScriptRegressions("old values of a loop", {kLoopKeepsNothingScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; });
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
   for (const char* test : {kNoMemoryTest, kNoThreadTest}) {
     const pid_t child = fork();
