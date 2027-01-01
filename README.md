@@ -835,6 +835,36 @@ build/rivr --verify-ir -O2 prog.rv           # check SSA invariants between pass
 tests/bench/branchcorpus.sh tmp/corpus && g++ -O2 -std=c++17 tests/bench/branchfit.cc -o tmp/branchfit && tmp/branchfit tmp/corpus/*.bh  # fit the static branch heuristics' rates to profiles
 ```
 
+### Linking x86-64 COFF objects
+
+`rivr ld` links freestanding x86-64 COFF objects and regular archives into
+PE32+ EFI applications or native images. It reads the objects directly,
+selects archive members for live references, resolves symbols and emits the
+base relocations the loader needs. `/opt:ref` drops unreachable COMDATs.
+The input can come from `rivr -c --target x86-64-windows` or Clang.
+
+```sh
+build/rivr ld /subsystem:efi_application /entry:efi_main /nodefaultlib /opt:ref /out:BOOTX64.EFI boot.obj kern.a
+build/rivr ld /subsystem:native /entry:bzimage_entry_32 /base:0x100000 /fixed:no /nodefaultlib /opt:ref /out:krnl_bz.pe entry.obj boot.obj kern.a
+```
+
+For a fresh krnl build, run this from the rivr checkout with krnl beside it
+and its rivr submodule initialized. When switching linkers in an existing
+build, remove the old `BOOTX64.EFI` and `krnl_bz.pe` first so make relinks them.
+
+```sh
+make
+make -C ../krnl ARCH=x86_64 LLDLINK="$PWD/build/rivr ld" all
+```
+
+This replaces the two kernel PE links. The 32-bit setup stub and ELF user
+programs still use krnl's `LD`. The command accepts the options above, with
+`/subsystem:efi_application` and image base `0x140000000` as defaults.
+It does not implement DLL imports, TLS, BigObj, thin archives or linker
+scripts. Run `make test-ld` with Clang, llvm-ar and llvm-readobj on PATH.
+
+### Optimization statistics
+
 `--opt-stats` writes one line per generated function to stderr, for example
 `build/rivr -O2 -c --target arm64 --opt-stats tests/sched/half53.rv -o k.o`.
 Each line starts with `opt-stats NAME` followed by integer `key=value` fields.
