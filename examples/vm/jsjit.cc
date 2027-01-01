@@ -39529,6 +39529,9 @@ struct Parser {
           cs->a = parseExpr();
           expect(':');
         } else if (match(T_DEFAULT)) {
+          for (const Ast* other : n->list)
+            if (other->flag)
+              err("More than one default clause in switch statement");
           cs->flag = true;
           expect(':');
         } else
@@ -83390,9 +83393,12 @@ static const char* const kHiddenPropScript = R"JS(
     ["var source = (source, defer) => source + defer; source(1, 2)", "3"], ["{ class source { m() { return 1; } } new source().m(); }", "1"],
     ["(function defer() { return 2; })()", "2"], ["(defer => defer * 2)(4)", "8"], ["1 + (2 || 3) ?? 4", "3"], ["(null || undefined) ?? 5", "5"],
     ["null || undefined ?? 5", "SyntaxError"], ["(1 && null) ?? 6", "6"]])JS";
+  static const char* const kSwitch = R"JS([
+    ["switch (1) { default: default: }", "SyntaxError"], ["switch (1) { default: 1; case 2: default: 3 }", "SyntaxError"],
+    ["switch (3) { case 1: 1; break; default: switch (1) { default: 5 } }", "5"]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
