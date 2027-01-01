@@ -108,6 +108,12 @@ awk 'BEGIN {
 	print "  return r;\n}" }' > "$d/k.c"
 src=k.c
 compile "a sum joined after 64000 calls" -O2
+# calls on cold paths: values that live here and at the end of the function, with all other calls between
+awk 'BEGIN {
+	print "int g(int);\nint f(int x, int b) {\n  int s = 0;"
+	for (i = 0; i < 16000; i++) print "  s += __builtin_expect(x < " i ", 0) ? g(" i ") : b * " i ";"
+	print "  return s;\n}" }' > "$d/k.c"
+compile "16000 calls on cold paths" -O2
 # loops one after the other, each with a test to move out of it and to unroll
 awk 'BEGIN {
 	print "void g(int);\nvoid f(int x, int n, int *a) {"
