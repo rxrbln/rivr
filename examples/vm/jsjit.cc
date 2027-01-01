@@ -8727,6 +8727,22 @@ struct JSRuntime {
     r->cachedPid = ~0u;
     return r;
   }
+  // Short ASCII text of three parts, which may not lie in this string. Without a buffer in between: a load of eight
+  // bytes that were stored in parts waits for the cache
+  JSString* newShortAscii(std::string_view a, std::string_view b, std::string_view c) {
+    const size_t len = a.size() + b.size() + c.size();
+    JSString* s = allocStrSlot();
+    std::memset(s->inlineBuf, 0, sizeof(s->inlineBuf));
+    s->data = s->inlineBuf;
+    std::memcpy(s->inlineBuf, a.data(), a.size());
+    std::memcpy(s->inlineBuf + a.size(), b.data(), b.size());
+    std::memcpy(s->inlineBuf + a.size() + b.size(), c.data(), c.size());
+    s->len = (u32)len;
+    s->hash = 0;
+    s->flags = GC_LIVE | STR_ASCII;
+    s->cachedPid = ~0u;
+    return s;
+  }
   JSString* newString(std::string_view sv, bool pin = false) { return newStringRaw(sv.data(), (u32)sv.size(), pin); }
   JSString* internLitStr(const std::string& s) {
     if (s.size() <= 64u) {
@@ -21912,11 +21928,18 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
   if (out.capacity() > (1u << 20))
     out.shrink_to_fit();
 
+  // The one match and a short result, as most calls have it. roots[1] and roots[2] keep the parts
+  auto isShort = [&](size_t cut) { return outAscii && !global && !dollar && run.s.size() - cut + repl.size() - 2 <= STR_INLINE_MAX - 2; };
+  auto finishShort = [&](size_t b, size_t e) { return fromPtr(TAG_STR, rt->newShortAscii(run.s.substr(0, b), repl, run.s.substr(e))); };
   if (!isFn && !dollar && !sticky && run.eng.isPureLit && !run.eng.prefix.empty()) {
     const std::string& lit = run.eng.prefix;
     size_t from = 0;
     while (const void* f = run.s.size() - from >= lit.size() ? vmReFastMemmem(run.s.data() + from, run.s.size() - from, lit.data(), lit.size()) : nullptr) {
       const size_t at = (size_t)((const char*)f - run.s.data());
+      if (isShort(lit.size())) {
+        recordLegacyReMatch(run, at, at + lit.size());
+        return finishShort(at, at + lit.size());
+      }
       out.append(run.s, from, at - from).append(repl);
       from = at + lit.size();
       if (!global)
@@ -21939,6 +21962,12 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
   if (!isFn) {
     for (;;) {
       const size_t b = run.start(), e = run.end();
+      if (isShort(e - b)) {
+        recordLegacyReMatch(run, b, e);
+        if (sticky)
+          re->lastIndex = (u32)e;
+        return finishShort(b, e);
+      }
       out.append(run.s, copied, b - copied);
       auto put = [&](u32 g) {
         if (run.grps[g * 2] >= 0)
@@ -84170,6 +84199,15 @@ static const char* const kHostScript = R"JS(
   return ok;
 }
 
+// replace() with results around the length that a string holds in itself
+static const char* const kShortReplaceScript = R"JS(
+  var bad = '';
+  const T = (what, got, want) => { if (got !== want) bad += what + ' gives ' + JSON.stringify(got) + ';'; }, X = 'abcdefghijklmnopqrstuvwxyz';
+  for (let round = 0; round < 3; round++) for (let n = 0; n < 26; n++) for (const r of ['', '-', '12345']) {
+    const a = X.slice(0, n), b = X.slice(0, 3), want = a + r + b; T('literal', (a + '#' + b).replace(/#/, r), want); T('class', (a + '##' + b).replace(/[#]+/, r), want); T('end', (b + '#' + a).replace(/#\w*$/, r), b + r); T('text', (a + '#' + b).replace('#', r), want);
+    T('legacy', RegExp['$`'] + '|' + RegExp['$&'] + '|' + RegExp["$'"], b + '|#' + a + '|'); const y = /[#]/y; y.lastIndex = n; T('sticky', (a + '#' + b).replace(y, r) + y.lastIndex, want + (n + 1)); T('other', ('\xe9' + a + '#').replace(/#/, r), '\xe9' + a + r); T('key', { [want]: 1 }[(a + '#' + b).replace(/#/, r)], 1); T('unit', (a + '#').replace(/#/, '\u20ac').length, n + 1);
+  }
+)JS";
 // for-in lists names in the order in which the object has them
 static const char* const kForInOrderScript = R"JS(
   var bad = '';
@@ -89280,6 +89318,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
     if (!runHiddenPropRegressions(verifyIr) ||
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+        !runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr) ||
         !runActiveGlobalRegressions(verifyIr) ||
         !runScopeConstantRegressions(verifyIr) ||
         !runSourceRegressions(verifyIr) ||
