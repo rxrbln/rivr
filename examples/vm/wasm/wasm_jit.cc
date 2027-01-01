@@ -478,7 +478,8 @@ static bool isSimdToScalarSubop(uint32_t sub) {
          sub == 196;
 }
 
-// One instruction: its opcode, the one behind a prefix, and the first two immediate operands that are indices
+// One instruction: its opcode, the one behind a prefix, and the first two immediate operands that are indices, or the
+// value of i32.const
 struct Instr {
   uint8_t op = 0;
   uint32_t sub = 0, a = 0, b = 0;
@@ -576,7 +577,11 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
   case 0xD2:    // ref.func
   case 0xD5:    // br_on_null
   case 0xD6: return r.readU32(in.a);  // br_on_non_null
-  case 0x41: return r.readI32(i32);
+  case 0x41:
+    if (!r.readI32(i32))
+      return false;
+    in.a = (uint32_t)i32;
+    return true;
   case 0x42:    // i64.const
   case 0xD0: return r.readI64(i64);  // ref.null
   case 0x43: return r.skip(4);
@@ -671,6 +676,213 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
         bi.noTrap = false;
     }
   return bi;
+}
+
+// A loop that calls nothing and goes on while `value rel bound`, where the value is a local that changes by `step` once in
+// each round and the bound stays as it is. So the number of rounds can be told before the first one
+struct CountedLoop {
+  enum Rel : uint8_t { Ne, Lt, Le, Gt, Ge };
+  struct Value {
+    bool isConst = false;
+    uint32_t v = 0;  // a local otherwise
+  };
+  bool isCounted = false, isOnce = false;  // isOnce: nothing goes back to its start
+  Rel rel = Ne;
+  bool isSigned = false, isAfter = false;  // the value is compared after the change
+  uint32_t local = 0;
+  int32_t step = 0;
+  Value bound;
+};
+
+// The loop whose body begins at the reader
+static CountedLoop scanLoop(const Module& mod, CodeReader r) {
+  using Rel = CountedLoop::Rel;
+  static constexpr size_t kMaxBytes = 512;  // there are two copies of it in the code
+  struct Sym {
+    enum Kind : uint8_t { Other, Const, Local, Sum, Test } kind = Other;
+    uint32_t v = 0;     // constant or local
+    int32_t step = 0;   // of Sum
+    bool isAfter = false;
+    size_t test = 0;
+  };
+  struct Update {
+    uint32_t local = 0;
+    int32_t step = 0;
+    size_t at = 0;
+  };
+  struct Test {
+    Rel rel = Rel::Ne;
+    bool isEq = false, isSigned = false, goesBack = false, isUsed = false;
+    Sym a, b;
+    size_t at = 0;
+  };
+  std::vector<Sym> st;
+  std::vector<Update> updates;
+  std::vector<Test> tests;
+  std::unordered_map<uint32_t, uint32_t> sets;
+  size_t at = 0, firstBack = SIZE_MAX, backs = 0;
+  uint32_t depth = 0;
+  const size_t from = r.pos;
+  auto pop = [&] {
+    Sym v;
+    if (!st.empty()) {
+      v = st.back();
+      st.pop_back();
+    }
+    return v;
+  };
+  auto updateOf = [&](uint32_t local) -> const Update* {
+    for (const Update& u : updates)
+      if (u.local == local)
+        return &u;
+    return nullptr;
+  };
+  for (Instr in;; at++) {
+    if (r.pos - from > kMaxBytes || !nextInstr(mod, r, in))
+      return {};
+    switch (in.op) {
+    case 0x03: case 0x06: case 0x1F:                                                // an inner loop, try
+    case 0x08: case 0x09: case 0x0E:                                                // throw, br_table
+    case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15:               // calls
+    case 0x25: case 0x26: case 0x40: case 0xD5: case 0xD6: case 0xFB: case 0xFE: return {};
+    case 0xFC:
+      if (in.sub >= 8)
+        return {};
+      st.clear();
+      break;
+    case 0x02: case 0x04:
+      depth++;
+      st.clear();
+      break;
+    case 0x0B:
+      st.clear();
+      if (depth-- == 0)
+        goto done;
+      break;
+    case 0x0C: case 0x0D: {
+      const Sym cond = in.op == 0x0D ? pop() : Sym{};
+      const bool goesBack = in.a == depth;
+      if (goesBack) {
+        backs++;
+        firstBack = std::min(firstBack, at);
+      }
+      if (depth == 0 && in.op == 0x0D) {
+        if (cond.kind == Sym::Test) {
+          tests[cond.test].goesBack = goesBack, tests[cond.test].at = at, tests[cond.test].isUsed = true;
+        } else if (cond.kind == Sym::Local) {
+          Test t;
+          t.a = cond, t.b.kind = Sym::Const, t.goesBack = goesBack, t.at = at, t.isUsed = true;
+          tests.push_back(t);
+        }
+      }
+      if (in.op == 0x0C)
+        st.clear();
+      break;
+    }
+    case 0x20:
+    case 0x22: {
+      Sym v;
+      if (in.op == 0x22) {
+        const Sym from = pop();
+        sets[in.a]++;
+        if (depth == 0 && from.kind == Sym::Sum && from.v == in.a)
+          updates.push_back({in.a, from.step, at});
+      }
+      v.kind = Sym::Local, v.v = in.a, v.isAfter = updateOf(in.a) != nullptr;
+      st.push_back(v);
+      break;
+    }
+    case 0x21: {
+      const Sym from = pop();
+      sets[in.a]++;
+      if (depth == 0 && from.kind == Sym::Sum && from.v == in.a)
+        updates.push_back({in.a, from.step, at});
+      break;
+    }
+    case 0x41: {
+      Sym v;
+      v.kind = Sym::Const, v.v = in.a;
+      st.push_back(v);
+      break;
+    }
+    case 0x6A: case 0x6B: {  // i32.add, i32.sub
+      Sym b = pop(), a = pop(), v;
+      if (in.op == 0x6A && a.kind == Sym::Const)
+        std::swap(a, b);
+      if (a.kind == Sym::Local && !a.isAfter && b.kind == Sym::Const)
+        v.kind = Sym::Sum, v.v = a.v, v.step = (int32_t)(in.op == 0x6A ? b.v : 0u - b.v);
+      st.push_back(v);
+      break;
+    }
+    case 0x45: {  // i32.eqz
+      Sym v = pop();
+      if (v.kind == Sym::Test) {
+        static constexpr Rel kNot[] = {Rel::Ne, Rel::Ge, Rel::Gt, Rel::Le, Rel::Lt};
+        Test t = tests[v.test];
+        t.rel == Rel::Ne ? void(t.isEq = !t.isEq) : void(t.rel = kNot[t.rel]);
+        v.test = tests.size();
+        tests.push_back(t);
+      } else if (v.kind == Sym::Local) {
+        Test t;
+        t.a = v, t.b.kind = Sym::Const, t.isEq = true;
+        v = Sym{};
+        v.kind = Sym::Test, v.test = tests.size();
+        tests.push_back(t);
+      } else {
+        v = Sym{};
+      }
+      st.push_back(v);
+      break;
+    }
+    default:
+      if (in.op < 0x46 || in.op > 0x4F) {
+        st.clear();
+        break;
+      }
+      Test t;
+      t.b = pop(), t.a = pop();
+      if (in.op <= 0x47) {
+        t.isEq = in.op == 0x46;
+      } else {
+        static constexpr Rel kRel[] = {Rel::Lt, Rel::Gt, Rel::Le, Rel::Ge};
+        t.rel = kRel[(in.op - 0x48) / 2];
+        t.isSigned = !(in.op & 1);
+      }
+      Sym v;
+      v.kind = Sym::Test, v.test = tests.size();
+      tests.push_back(t);
+      st.push_back(v);
+    }
+  }
+done:
+  CountedLoop l;
+  l.isOnce = !backs;
+  for (Test t : tests) {
+    if (!t.isUsed || (t.goesBack ? backs != 1 : firstBack < t.at))
+      continue;
+    if (!t.goesBack) {  // goes on when it does not leave
+      static constexpr Rel kNot[] = {Rel::Ne, Rel::Ge, Rel::Gt, Rel::Le, Rel::Lt};
+      t.rel == Rel::Ne ? void(t.isEq = !t.isEq) : void(t.rel = kNot[t.rel]);
+    }
+    for (const bool isSwapped : {false, true}) {
+      if (isSwapped) {
+        static constexpr Rel kSwap[] = {Rel::Ne, Rel::Gt, Rel::Ge, Rel::Lt, Rel::Le};
+        std::swap(t.a, t.b);
+        t.rel = kSwap[t.rel];
+      }
+      const Update* u = t.a.kind == Sym::Local ? updateOf(t.a.v) : nullptr;
+      const bool isBound = t.b.kind == Sym::Const || (t.b.kind == Sym::Local && !sets.count(t.b.v));
+      if (!u || !isBound || t.isEq || sets[u->local] != 1 || u->at > firstBack || u->step == 0 || u->step == INT32_MIN)
+        continue;
+      if (t.rel != Rel::Ne && (u->step > 0) != (t.rel == Rel::Lt || t.rel == Rel::Le))
+        continue;
+      l.isCounted = true;
+      l.rel = t.rel, l.isSigned = t.isSigned, l.isAfter = t.a.isAfter, l.local = u->local, l.step = u->step;
+      l.bound = {t.b.kind == Sym::Const, t.b.v};
+      return l;
+    }
+  }
+  return l;
 }
 
 }  // namespace
@@ -1381,6 +1593,8 @@ struct WasmCompiler {
     bool inCatch = false;       // the throw took the ExnFrame off the list
     bool left = false;          // by a delegate, which has gone to the end already
     size_t stackHeight = 0;
+    Block* againBlk = nullptr;  // of a counted loop: where its copy that asks the host begins
+    size_t againPos = 0;
     bool unreachable = false;
     bool listed() const { return exnSlot != UINT32_MAX && !inCatch; }
   };
@@ -1479,9 +1693,9 @@ struct WasmCompiler {
     auto ctxRounds = [&] {
       return loadField(f, cur, ctx, offsetof(WasmCtx, rounds), 4, IT_W, true, true, TC_WASM_CTX);
     };
-    // Goes on in a new block with the number of rounds that are left after one more
-    auto emitRound = [&](Inst* left, const auto& renew) {
-      left = emit(f, cur, Op::Sub, IT_W, left, cnst(f, cur, 1));
+    // Goes on in a new block with the number of rounds that are left after `n` more
+    auto emitRound = [&](Inst* left, Inst* n, const auto& renew) {
+      left = emit(f, cur, Op::Sub, IT_W, left, n);
       renew(cur, left, false);
       Block* pollB = newBlk(f);
       Block* goOnB = newBlk(f);
@@ -1493,20 +1707,83 @@ struct WasmCompiler {
       cur = goOnB;
     };
     auto emitLoopRound = [&] {
-      emitRound(loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable),
+      emitRound(loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable), cnst(f, cur, 1),
                 [&](Block* b, Inst* left, bool isNew) {
                   storeField(f, b, slotAddr(f, b, roundsSlot), 0, left, 4, hasTryTable);
                   if (isNew)
                     storeField(f, b, slotAddr(f, b, roundsAtSlot), 0, left, 4, hasTryTable);
                 });
     };
+    auto roundsLeft = [&] {
+      Inst* left = loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable);
+      Inst* at = loadField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, 4, IT_W, true, hasTryTable);
+      return emit(f, cur, Op::Add, IT_W, ctxRounds(), emit(f, cur, Op::Sub, IT_W, left, at));
+    };
+    // Goes to `fast` when the loop ends by itself after a limited number of rounds, which are counted here, else to `slow`
+    auto emitCounted = [&](const CountedLoop& l, Block* fast, Block* slow) {
+      static constexpr u32 kMaxRounds = 1u << 26;
+      const u32 step = l.step < 0 ? 0u - (u32)l.step : (u32)l.step;
+      auto k32 = [&](u32 v) { return cnst(f, cur, kIs64 ? (i64)v : (i64)(i32)v); };
+      auto bin = [&](Op op, Inst* a, Inst* b) { return emit(f, cur, op, IT_W, a, b); };
+      auto local = [&](u32 i) { return zext32(f, cur, loadFromSlot(f, cur, localSlots[i], ValType::I32)); };
+      Inst* y = local(l.local);
+      if (l.isAfter)
+        y = zext32(f, cur, bin(Op::Add, y, k32((u32)l.step)));
+      Inst* n = l.bound.isConst ? k32(l.bound.v) : local(l.bound.v);
+      if (l.isSigned) {
+        y = bin(Op::Xor, y, k32(0x80000000u));
+        n = bin(Op::Xor, n, k32(0x80000000u));
+      }
+      Inst* far = zext32(f, cur, l.step > 0 ? bin(Op::Sub, n, y) : bin(Op::Sub, y, n));
+      Inst* ends = nullptr;  // the values that end it are at least as many as a step is wide, so none goes over them
+      Inst* goesOn = nullptr;
+      switch (l.rel) {
+      case CountedLoop::Ne:
+        if (step & (step - 1))
+          ends = bin(Op::Eq, bin(Op::RemU, far, k32(step)), k32(0));
+        else if (step > 1)
+          ends = bin(Op::Eq, bin(Op::And, far, k32(step - 1)), k32(0));
+        break;
+      case CountedLoop::Lt:
+        ends = step > 1 ? bin(Op::LeU, n, k32(0u - step)) : nullptr;
+        goesOn = bin(Op::LtU, y, n);
+        break;
+      case CountedLoop::Le:
+        ends = bin(Op::LtU, n, k32(0u - step));
+        goesOn = bin(Op::LeU, y, n);
+        break;
+      case CountedLoop::Gt:
+        ends = step > 1 ? bin(Op::LeU, k32(step - 1), n) : nullptr;
+        goesOn = bin(Op::LtU, n, y);
+        break;
+      case CountedLoop::Ge:
+        ends = bin(Op::LeU, k32(step), n);
+        goesOn = bin(Op::LeU, n, y);
+        break;
+      }
+      if (goesOn)
+        far = emit(f, cur, Op::Select, IT_W, goesOn, far, k32(0));
+      u32 shift = 0;
+      while (step >> (shift + 1))
+        shift++;
+      Inst* rounds = shift ? bin(Op::ShrL, far, k32(shift)) : far;
+      Inst* isShort = bin(Op::LeU, rounds, k32(kMaxRounds));
+      Block* countB = newBlk(f);
+      vmEmitCondBrProb(f, cur, ends ? bin(Op::And, ends, isShort) : isShort, countB, slow, VM_PROB_LIKELY);
+      cur = countB;
+      emitRound(roundsLeft(), rounds, [&](Block* b, Inst* left, bool) {
+        storeField(f, b, slotAddr(f, b, roundsSlot), 0, left, 4);
+      });
+      // The store also keeps this block, the only one before the loop, as the vectorizer wants it
+      Inst* left = loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true);
+      storeField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, left, 4);
+      storeField(f, cur, ctx, offsetof(WasmCtx, rounds), left, 4, true, TC_WASM_CTX);
+      br(f, cur, fast);
+    };
     auto emitLeave = [&] {
       if (!hasRounds)
         return;
-      Inst* left = loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable);
-      Inst* at = loadField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, 4, IT_W, true, hasTryTable);
-      Inst* sum = emit(f, cur, Op::Add, IT_W, ctxRounds(), emit(f, cur, Op::Sub, IT_W, left, at));
-      storeField(f, cur, ctx, offsetof(WasmCtx, rounds), sum, 4, true, TC_WASM_CTX);
+      storeField(f, cur, ctx, offsetof(WasmCtx, rounds), roundsLeft(), 4, true, TC_WASM_CTX);
     };
     if (hasRounds) {
       roundsSlot = addSlot(f, 4), roundsAtSlot = addSlot(f, 4);
@@ -1518,7 +1795,7 @@ struct WasmCompiler {
     br(f, cur, selfTailHdr);
     cur = selfTailHdr;
     if (countsCalls)
-      emitRound(ctxRounds(), [&](Block* b, Inst* left, bool) {
+      emitRound(ctxRounds(), cnst(f, cur, 1), [&](Block* b, Inst* left, bool) {
         storeField(f, b, ctx, offsetof(WasmCtx, rounds), left, 4, true, TC_WASM_CTX);
       });
     for (uint32_t i = 0; i < fb.locals.size(); i++) {
@@ -2165,10 +2442,17 @@ struct WasmCompiler {
           }
           cf.stackHeight = vstack.size();
           Block* hdr = newBlk(f);
-          br(f, cur, hdr);
+          const CountedLoop counted = hasRounds && !hasTryTable ? scanLoop(mod, r) : CountedLoop{};
+          if (counted.isCounted) {
+            cf.againBlk = newBlk(f);
+            cf.againPos = r.pos;
+            emitCounted(counted, hdr, cf.againBlk);
+          } else {
+            br(f, cur, hdr);
+          }
           cur = hdr;
           cf.breakBlk = hdr;
-          if (hasRounds)
+          if (hasRounds && !counted.isCounted && !counted.isOnce)
             emitLoopRound();
           for (size_t k = 0; k < nParams; k++)
             push(loadFromSlot(f, cur, cf.paramSlots[k], cf.paramTypes[k]), cf.paramTypes[k]);
@@ -2384,6 +2668,18 @@ struct WasmCompiler {
           leaveBlock(cstack.back());
         if (cstack.back().catchBlk)
           emitRethrow(cstack.back().catchBlk, cstack.back().exnSlot);
+        if (Block* again = cstack.back().againBlk) {  // once more, for any number of rounds
+          CtrlFrame& loop = cstack.back();
+          loop.againBlk = nullptr;
+          loop.breakBlk = cur = again;
+          loop.unreachable = false;
+          r.pos = loop.againPos;
+          vstack.resize(loop.stackHeight);
+          emitLoopRound();
+          for (size_t k = 0; k < loop.paramTypes.size(); k++)
+            push(loadFromSlot(f, cur, loop.paramSlots[k], loop.paramTypes[k]), loop.paramTypes[k]);
+          continue;
+        }
         CtrlFrame cf = std::move(cstack.back());
         cstack.pop_back();
         if (cf.kind == 3 && cf.elseBlk) {

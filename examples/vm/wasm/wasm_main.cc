@@ -2340,6 +2340,85 @@ static int runTests(bool verifyIR) {
     check("poll_ends_nest", ends("nest", 2000000000));  // no single run of a loop inside gets far
     check("poll_again", inst.call("fib", {Val::makeI32(20)}, res, &err) && res[0].u.i32 == 6765);
   }
+  // Counted loops, for (i = a; i rel b; i += step), with the test at the end and at the start: the same rounds as here, and
+  // those without end still stop
+  {
+    static const int32_t kSteps[] = {1, -1, 4, -4, 12};
+    static const uint32_t kStarts[] = {0, 5, 0x7FFFFFF4u, 0xFFFFFFF0u},
+                          kBounds[] = {0, 1, 64, 0x80000010u, 0xFFFFFFFFu};
+    static const uint8_t kOps[] = {0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F};  // ne, lt_s, lt_u .. ge_u
+    WasmEnc mod, types, funcs, exps, code;
+    mod.header();
+    types.u32(1);
+    for (uint8_t b : {0x60, 2, 0x7F, 0x7F, 1, 0x7F})
+      types.u8(b);
+    mod.section(1, types);
+    const uint32_t count = sizeof kOps * (sizeof kSteps / 4) * 2;
+    funcs.u32(count), exps.u32(count), code.u32(count);
+    uint32_t n = 0;
+    for (uint8_t op : kOps)
+      for (int32_t step : kSteps)
+        for (const bool atStart : {false, true}) {
+          funcs.u32(0);
+          exps.str(("f" + std::to_string(n)).c_str()), exps.u8(0), exps.u32(n++);
+          WasmEnc b;
+          auto add = [&](std::initializer_list<int> bytes) {
+            for (int x : bytes)
+              b.u8((uint8_t)x);
+          };
+          add({1, 1, 0x7F, 0x02, 0x40, 0x03, 0x40});  // a local, block, loop
+          if (atStart)
+            add({0x20, 0, 0x20, 1, op, 0x45, 0x0D, 1});
+          add({0x20, 2, 0x41, 3, 0x6C, 0x20, 0, 0x6A, 0x21, 2, 0x20, 0, 0x41});  // sum = sum * 3 + i
+          b.i32(step);
+          add({0x6A, 0x21, 0});
+          if (atStart)
+            add({0x0C, 0});
+          else
+            add({0x20, 0, 0x20, 1, op, 0x0D, 0});
+          add({0x0B, 0x0B, 0x20, 2, 0x0B});
+          code.u32((uint32_t)b.b.size());
+          code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+        }
+    mod.section(3, funcs), mod.section(7, exps), mod.section(10, code);
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_counted", parseModule(mod.b.data(), mod.b.size(), *m, &err) && validateModule(*m, &err));
+    bool isEnding = false;
+    HostImports hi;
+    hi.poll = [&] { return isEnding; };
+    Instance inst;
+    check("inst_counted", inst.instantiate(m, hi, &err, verifyIR));
+    auto goesOn = [](uint8_t op, uint32_t a, uint32_t b) {
+      if (op == 0x47)
+        return a != b;
+      if (!(op & 1))
+        a ^= 0x80000000u, b ^= 0x80000000u;
+      const int kind = (op - 0x48) / 2;
+      return kind == 0 ? a < b : kind == 1 ? a > b : kind == 2 ? a <= b : a >= b;
+    };
+    uint32_t wrong = 0, ended = 0, done = 0;
+    for (uint32_t k = 0; k < n; k++)
+      for (uint32_t a : kStarts)
+        for (uint32_t b : kBounds) {
+          const uint8_t op = kOps[k / (sizeof kSteps / 4 * 2)];
+          const int32_t step = kSteps[k / 2 % (sizeof kSteps / 4)];
+          uint32_t i = a, sum = 0, rounds = 0;
+          for (bool on = k % 2 ? goesOn(op, i, b) : true; on && rounds < 1000; rounds++) {
+            sum = sum * 3 + i;
+            i += (uint32_t)step;
+            on = goesOn(op, i, b);
+          }
+          isEnding = rounds == 1000;  // the others have at least 2^26 rounds
+          std::vector<Val> res;
+          const bool ok = inst.call("f" + std::to_string(k), {Val::makeI32((int32_t)a), Val::makeI32((int32_t)b)}, res, &err);
+          const bool isRight = isEnding ? !ok && err.find("ended by the host") != std::string::npos : ok && (uint32_t)res[0].u.i32 == sum;
+          (isEnding ? ended : done)++;
+          if (!isRight && !wrong++)
+            std::fprintf(stderr, "  op %x step %d at start %u: from %u to %u\n", op, step, k % 2, a, b);
+        }
+    check("counted_rounds", !wrong && ended > 300 && done > 600);
+  }
 
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
