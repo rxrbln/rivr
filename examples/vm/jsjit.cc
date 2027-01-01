@@ -37606,6 +37606,8 @@ struct Lexer {
   u32 line = 1, tokLine = 1, tokCol = 1, prevLine = 1;
   int kind = T_EOF;
   bool hadNewline = false, allowRegex = true;
+  bool legacy = false;     // the token has an octal number or escape that strict code must not have
+  bool badEscape = false;  // in the last part of a template
   std::string text, rawText, flagsStr;
   double num = 0.0;
 
@@ -37649,8 +37651,8 @@ struct Lexer {
       if (*p == '\\') {
         std::string ch;
         pos++;
-        if (peek() == 'u')
-          readEscape(ch);
+        if (peek() != 'u' || !readEscape(ch))
+          return T_BAD;
         const u8* q = (const u8*)ch.data();
         if (ch.empty() || reCharLen(q, q + ch.size()) != ch.size() || !idChar(reCharAt(q, (u32)ch.size()), first))
           return T_BAD;
@@ -37677,104 +37679,180 @@ struct Lexer {
     line++;
     lineStart = pos;
   }
-  void readEscape(std::string& out, std::string* rawOut = nullptr) {
+  // Hexadecimal digits at i, at most `most` of them; false if there are not that many
+  bool hexDigits(size_t i, size_t most, u32& v) const {
+    v = 0;
+    for (size_t k = 0; k < most; k++) {
+      const int h = i + k < src.size() ? hexVal(src[i + k]) : -1;
+      if (h < 0)
+        return false;
+      v = v << 4 | (u32)h;
+    }
+    return true;
+  }
+  // What follows a backslash; false if that is no escape
+  bool readEscape(std::string& out, std::string* rawOut = nullptr) {
     if (pos >= src.size())
-      return;
-    size_t escStart = pos;
-    char e = src[pos++];
-    if (e == '\n') {
-      nextLine();
-      if (rawOut) {
-        rawOut->push_back('\\');
-        rawOut->push_back('\n');
-      }
-      return;
-    }
-    if (e == '\r') {
-      if (pos < src.size() && src[pos] == '\n')
+      return false;
+    const size_t start = pos;
+    bool ok = true;
+    const char e = src[pos++];
+    if (isLineTermAt(start)) {
+      if (e == '\r' && peek() == '\n')
         pos++;
-      nextLine();
+      else if ((u8)e > 127)
+        pos += 2;
+      if ((u8)e < 128)
+        nextLine();
       if (rawOut) {
-        rawOut->push_back('\\');
-        rawOut->push_back('\n');
+        *rawOut += '\\';
+        (u8) e > 127 ? rawOut->append(src.data() + start, 3) : rawOut->append(1, '\n');
       }
-      return;
+      return true;
     }
-    if (e == 'n')
-      out.push_back('\n');
-    else if (e == 't')
-      out.push_back('\t');
-    else if (e == 'r')
-      out.push_back('\r');
-    else if (e == 'b')
-      out.push_back('\b');
-    else if (e == 'f')
-      out.push_back('\f');
-    else if (e == 'v')
-      out.push_back('\v');
-    else if (e == '0')
-      out.push_back('\0');
-    else if (e == 'x' && pos + 1 < src.size()) {
-      int a = hexVal(src[pos]), b = hexVal(src[pos + 1]);
-      if (a >= 0 && b >= 0) {
-        appendUtf8(out, (uint32_t)((a << 4) | b));
+    u32 v = 0;
+    switch (e) {
+    case 'n': out += '\n'; break;
+    case 't': out += '\t'; break;
+    case 'r': out += '\r'; break;
+    case 'b': out += '\b'; break;
+    case 'f': out += '\f'; break;
+    case 'v': out += '\v'; break;
+    case 'x':
+      if ((ok = hexDigits(pos, 2, v))) {
+        appendUtf8(out, v);
         pos += 2;
       }
-    } else if (e == 'u' && pos < src.size() && src[pos] == '{') {
-      size_t p2 = pos + 1;
-      uint32_t v = 0;
-      bool ok = false;
-      while (p2 < src.size() && src[p2] != '}') {
-        int h = hexVal(src[p2++]);
-        if (h < 0) {
-          ok = false;
-          break;
+      break;
+    case 'u':
+      if (peek() == '{') {
+        size_t p = pos + 1;
+        for (int h; p < src.size() && v <= 0x10ffff && (h = hexVal(src[p])) >= 0; p++)
+          v = v << 4 | (u32)h;
+        if ((ok = p > pos + 1 && p < src.size() && src[p] == '}' && v <= 0x10ffff)) {
+          appendUtf8(out, v);
+          pos = p + 1;
         }
-        v = (v << 4) | (uint32_t)h;
-        ok = true;
-      }
-      if (ok && p2 < src.size() && src[p2] == '}' && v <= 0x10ffff) {
-        pos = p2 + 1;
-        appendUtf8(out, v);
-      }
-    } else if (e == 'u' && pos + 3 < src.size()) {
-      uint32_t v = 0;
-      bool ok = true;
-      for (int i = 0; i < 4; i++) {
-        int h = hexVal(src[pos + (size_t)i]);
-        if (h < 0)
-          ok = false;
-        v = (v << 4) | (uint32_t)(h & 15);
-      }
-      if (ok) {
+      } else if ((ok = hexDigits(pos, 4, v))) {
         pos += 4;
-        // Combine UTF-16 surrogate pair \uD800-\uDBFF followed by \uDC00-\uDFFF
-        if (v >= 0xd800 && v <= 0xdbff && pos + 5 < src.size() && src[pos] == '\\' && src[pos + 1] == 'u') {
-          uint32_t lo = 0;
-          bool ok2 = true;
-          for (int i = 0; i < 4; i++) {
-            int h = hexVal(src[pos + 2 + (size_t)i]);
-            if (h < 0)
-              ok2 = false;
-            lo = (lo << 4) | (uint32_t)(h & 15);
-          }
-          if (ok2 && lo >= 0xdc00 && lo <= 0xdfff) {
-            pos += 6;
-            v = 0x10000 + (((v - 0xd800) << 10) | (lo - 0xdc00));
-          }
+        u32 lo;
+        if (v >= 0xd800 && v <= 0xdbff && peek() == '\\' && peek(1) == 'u' && hexDigits(pos + 2, 4, lo) && lo >= 0xdc00 && lo <= 0xdfff) {
+          pos += 6;
+          v = 0x10000 + (((v - 0xd800) << 10) | (lo - 0xdc00));
         }
         appendUtf8(out, v);
       }
-    } else
-      out.push_back(e);
-    if (rawOut) {
-      rawOut->push_back('\\');
-      rawOut->append(src.data() + escStart, pos - escStart);
+      break;
+    default:
+      if (e < '0' || e > '9') {
+        out += e;
+        break;
+      }
+      legacy |= e != '0' || (peek() >= '0' && peek() <= '9');
+      if (e > '7') {
+        out += e;
+        break;
+      }
+      v = (u32)(e - '0');
+      for (int left = e < '4' ? 2 : 1; left && peek() >= '0' && peek() <= '7'; left--)
+        v = v * 8 + (u32)(src[pos++] - '0');
+      appendUtf8(out, v);
     }
+    if (rawOut) {
+      *rawOut += '\\';
+      rawOut->append(src.data() + start, pos - start);
+    }
+    return ok;
+  }
+  void templateEscape() {
+    badEscape |= !readEscape(text, &rawText) || legacy;
+    legacy = false;
+  }
+
+  // Digits with single underscores between them go to `to`
+  bool digits(int base, std::string& to) {
+    const size_t from = pos;
+    for (; pos < src.size(); pos++) {
+      const int v = src[pos] == '_' ? 0 : hexVal(src[pos]);
+      if (v < 0 || v >= base)
+        break;
+      if (src[pos] != '_')
+        to += src[pos];
+      else if (pos == from || src[pos - 1] == '_')
+        return false;
+    }
+    return pos == from || src[pos - 1] != '_';
+  }
+  // Neither a name nor a digit can start right behind a number
+  int numberEnd(int k) const {
+    if (pos >= src.size())
+      return k;
+    const u8 *p = (const u8*)src.data() + pos, *end = (const u8*)src.data() + src.size();
+    if (*p < 128)
+      return id1Ascii(*p) || *p == '\\' ? T_BAD : k;
+    const u32 n = reCharLen(p, end);
+    return n > 1 && idChar(reCharAt(p, n), true) ? T_BAD : k;
+  }
+  int scanNumber() {
+    const char c = src[pos], x = c == '0' ? (char)(peek(1) | 32) : '\0';
+    if (const int base = x == 'x' ? 16 : x == 'o' ? 8 : x == 'b' ? 2 : 0) {
+      text.assign({'0', x});
+      pos += 2;
+      if (!digits(base, text) || text.size() == 2)
+        return T_BAD;
+      if (peek() == 'n') {
+        pos++;
+        return numberEnd(T_BIGINT);
+      }
+      num = strToNum(text);
+      text.clear();
+      return numberEnd(T_NUM);
+    }
+    // Up to 15 digits are exact in a double
+    const size_t s = pos;
+    u64 iv = 0;
+    bool octal = true;
+    for (; (unsigned)(peek() - '0') <= 9u; pos++) {
+      iv = iv * 10u + (u64)(src[pos] - '0');
+      octal &= src[pos] < '8';
+    }
+    legacy = c == '0' && pos - s > 1;
+    if (legacy && octal) {
+      num = strToNum("0o" + std::string(src.substr(s, pos - s)));
+      return numberEnd(T_NUM);
+    }
+    if (pos > s && pos - s <= 15u && (pos >= src.size() || (peek() != '.' && (u8)peek() < 128 && !id1Ascii((u8)peek()) && peek() != '\\'))) {
+      num = (double)iv;
+      return T_NUM;
+    }
+    pos = s;
+    std::string clean;
+    if (!digits(10, clean) || (c == '0' && src.substr(s + 1, 1) == "_") || (legacy && pos - s != clean.size()))
+      return T_BAD;
+    if (peek() == 'n' && !legacy) {
+      pos++;
+      text = std::move(clean);
+      return numberEnd(T_BIGINT);
+    }
+    if (peek() == '.') {
+      clean += src[pos++];
+      if (!digits(10, clean))
+        return T_BAD;
+    }
+    if ((peek() | 32) == 'e') {
+      clean += src[pos++];
+      if (peek() == '+' || peek() == '-')
+        clean += src[pos++];
+      const size_t n = clean.size();
+      if (!digits(10, clean) || clean.size() == n)
+        return T_BAD;
+    }
+    num = strtod(clean.c_str(), nullptr);
+    return numberEnd(T_NUM);
   }
 
   int scanTemplateTail() {
-    hadNewline = false;
+    hadNewline = legacy = badEscape = false;
     text.clear();
     rawText.clear();
     while (pos < src.size()) {
@@ -37791,7 +37869,7 @@ struct Lexer {
       }
       if (c == '\\') {
         pos++;
-        readEscape(text, &rawText);
+        templateEscape();
       } else if (c == '\r') {
         pos++;
         if (pos < src.size() && src[pos] == '\n')
@@ -37807,7 +37885,7 @@ struct Lexer {
           nextLine();
       }
     }
-    return kind = T_TPL_TAIL;
+    return kind = T_BAD;
   }
 
   static inline bool id0Ascii(unsigned char uc) {
@@ -37993,6 +38071,7 @@ struct Lexer {
     text.clear();
     rawText.clear();
     flagsStr.clear();
+    legacy = badEscape = false;
     auto finish = [&](int k) {
       // Property names after `.` or `?.` (including keywords like `obj.default / 60`)
       // are IdentifierName expressions, so a following `/` is division, never a RegExp.
@@ -38054,85 +38133,13 @@ struct Lexer {
       return finish(k);
     }
     if ((c >= '0' && c <= '9') || (c == '.' && peek(1) >= '0' && peek(1) <= '9')) {
-      if (c == '0' && (peek(1) == 'x' || peek(1) == 'X' || peek(1) == 'b' || peek(1) == 'B' || peek(1) == 'o' || peek(1) == 'O')) {
-        char baseCh = peek(1);
-        int base = (baseCh == 'x' || baseCh == 'X') ? 16 : (baseCh == 'b' || baseCh == 'B') ? 2
-                                                                                            : 8;
-        pos += 2;
-        std::string digs;
-        while (pos < sz) {
-          char ch = data[pos];
-          if (ch == '_') {
-            pos++;
-            continue;
-          }
-          int hv = hexVal(ch);
-          if (hv < 0 || hv >= base)
-            break;
-          digs.push_back(ch);
-          pos++;
-        }
-        if (pos < sz && data[pos] == 'n') {
-          pos++;
-          text.clear();
-          text.push_back('0');
-          text.push_back(baseCh);
-          text += digs;
-          return finish(T_BIGINT);
-        }
-        num = digs.empty() ? 0.0 : (double)strtoull(digs.c_str(), nullptr, base);
-        return finish(T_NUM);
-      }
-      // Fast inline decimal integer path (up to 15 digits, exact in IEEE 754 double, zero allocation)
-      if (c >= '0' && c <= '9') {
-        size_t s = pos;
-        u64 iv = 0;
-        while (pos < sz && (unsigned)(data[pos] - '0') <= 9u) {
-          iv = iv * 10u + (u64)(data[pos] - '0');
-          pos++;
-        }
-        if (pos - s <= 15u && (pos >= sz || (data[pos] != '.' && data[pos] != 'e' && data[pos] != 'E' && data[pos] != '_' && data[pos] != 'n'))) {
-          num = (double)iv;
-          return finish(T_NUM);
-        }
-        pos = s;
-      }
-      // Decimal integer or float (supporting _ separators and BigInt 'n' suffix)
-      bool hasDot = false, hasExp = false;
-      std::string clean;
-      while (pos < sz) {
-        char ch = data[pos];
-        if (ch >= '0' && ch <= '9') {
-          clean.push_back(ch);
-          pos++;
-        } else if (ch == '_') {
-          pos++;
-        } else if (ch == '.' && !hasDot && !hasExp) {
-          hasDot = true;
-          clean.push_back(ch);
-          pos++;
-        } else if ((ch == 'e' || ch == 'E') && !hasExp) {
-          hasExp = true;
-          clean.push_back(ch);
-          pos++;
-          if (pos < sz && (data[pos] == '+' || data[pos] == '-')) {
-            clean.push_back(data[pos]);
-            pos++;
-          }
-        } else
-          break;
-      }
-      if (!hasDot && !hasExp && pos < sz && data[pos] == 'n') {
-        pos++;
-        text = std::move(clean);
-        return finish(T_BIGINT);
-      }
-      num = strtod(clean.c_str(), nullptr);
-      return finish(T_NUM);
+      const int k = scanNumber();
+      return finish(k);
     }
     if (c == '"' || c == '\'') {
       char q = data[pos++];
       size_t seg = pos;
+      bool bad = false;
       while (pos < sz && data[pos] != q) {
         if (data[pos] == '\n' || data[pos] == '\r')
           return finish(T_BAD);
@@ -38140,7 +38147,7 @@ struct Lexer {
           if (pos > seg)
             text.append(data + seg, pos - seg);
           pos++;
-          readEscape(text);
+          bad |= !readEscape(text);
           seg = pos;
         } else {
           pos++;
@@ -38151,7 +38158,7 @@ struct Lexer {
       if (pos >= sz)
         return finish(T_BAD);
       pos++;
-      return finish(T_STR);
+      return finish(bad ? T_BAD : T_STR);
     }
     if (c == '`') {
       pos++;
@@ -38167,7 +38174,7 @@ struct Lexer {
         }
         if (ch == '\\') {
           pos++;
-          readEscape(text, &rawText);
+          templateEscape();
         } else if (ch == '\r') {
           pos++;
           if (pos < src.size() && src[pos] == '\n')
@@ -38183,7 +38190,7 @@ struct Lexer {
             nextLine();
         }
       }
-      return finish(T_TPL_FULL);
+      return finish(T_BAD);
     }
     if (c == '.' && peek(1) == '.' && peek(2) == '.') {
       pos += 3;
@@ -38339,6 +38346,7 @@ struct AstExtra {
   bool hostScript = false;
   std::shared_ptr<const LazyBody> lazy;  // instead of the body
   std::vector<std::string> strList, rawList;
+  std::vector<bool> notCooked;  // of a tagged template: parts with a wrong escape
   std::vector<Param> params;
   std::vector<ObjProp> props;
   std::vector<VarItem> vars;
@@ -38452,6 +38460,7 @@ struct Parser {
   Lexer lex;
   JSRuntime* rt = nullptr;
   bool inAsync = false, inGen = false;
+  bool strict = false;
   int fnDepth = 0;
   int recDepth = 0;
   std::deque<Ast> pool;
@@ -38556,6 +38565,34 @@ struct Parser {
     return lex.kind == T_ID || (lex.kind >= T_LET && lex.kind <= T_UNDEF) ||
            lex.kind == T_IMPORT || lex.kind == T_EXPORT || lex.kind == T_ESC_KW || lex.kind == T_DEBUGGER;
   }
+  void checkLegacy() {
+    if (lex.legacy && strict)
+      err(lex.kind == T_STR ? "Octal escape sequences are not allowed in strict mode" : "Octal literals are not allowed in strict mode");
+  }
+  // Statements up to `end`; directives at their start can make the code strict
+  void parseBody(Ast* blk, int end) {
+    bool directives = true, octal = false;
+    while (lex.kind != end && lex.kind != T_EOF) {
+      const bool str = directives && lex.kind == T_STR;
+      const std::string_view raw = str ? lex.src.substr(lex.tokStart + 1, lex.pos - lex.tokStart - 2) : std::string_view();
+      octal |= str && lex.legacy;
+      blk->list.push_back(parseStmt());
+      const Ast* st = blk->list.back();
+      directives = str && st->kind == AstKind::ExprStmt && st->a->kind == AstKind::Str;
+      strict |= directives && raw == "use strict";
+      if (strict && octal)
+        err("Octal escape sequences are not allowed in strict mode");
+    }
+  }
+  Ast* parseFuncBody() {
+    Ast* blk = mk(AstKind::Block);
+    const bool prev = strict;
+    expect('{');
+    parseBody(blk, '}');
+    strict = prev;
+    expect('}');
+    return blk;
+  }
   // {a} and {a = 1}: the key is a name as well
   void keyIsName(int kind, const std::string& key) {
     if ((kind != T_ID && kind != T_LET && kind != T_OF && kind != T_UNDEF) || key == "enum")
@@ -38567,11 +38604,13 @@ struct Parser {
   }
   std::string eatPropName() {
     if (isPropName() || lex.kind == T_STR) {
+      checkLegacy();
       std::string s = lex.text;
       lex.next();
       return s;
     }
     if (lex.kind == T_NUM) {
+      checkLegacy();
       std::string s = JSRuntime::jsNumToStr(lex.num);
       lex.next();
       return s;
@@ -38586,8 +38625,7 @@ struct Parser {
 
   Ast* parseProgram() {
     Ast* blk = mk(AstKind::Block);
-    while (lex.kind != T_EOF)
-      blk->list.push_back(parseStmt());
+    parseBody(blk, T_EOF);
     return blk;
   }
 
@@ -38735,7 +38773,7 @@ struct Parser {
       return;
     }
     const size_t poolSz = pool.size(), extSz = extraPool.size(), innerSz = lazyInner.size();
-    fn->a = parseBlock();
+    fn->a = parseFuncBody();
     auto b = std::make_shared<LazyBody>();
     if (!lazyNames) {
       lazyNames = std::make_shared<LazyNames>();
@@ -38796,7 +38834,7 @@ struct Parser {
     if (simpleParams && !keep && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= lazyMinSource)
       parseLazyBody(fn);
     else
-      fn->a = parseBlock();
+      fn->a = parseFuncBody();
     setFuncSource(fn, st, lex.prevEnd);
     fnDepth--;
     inAsync = prevA;
@@ -38819,6 +38857,7 @@ struct Parser {
       lex.next();
     } else if (needName)
       err("expected class name");
+    const bool prevS = std::exchange(strict, true);
     if (match(T_EXTENDS))
       cl->a = parseUnary();
     expect('{');
@@ -38930,7 +38969,7 @@ struct Parser {
       } else {
         extOf(fn).params = parseParamList();
       }
-      fn->a = parseBlock();
+      fn->a = parseFuncBody();
       size_t mEnd = lex.prevEnd;
       setFuncSource(fn, mStart, mEnd);
       fnDepth--;
@@ -38938,6 +38977,7 @@ struct Parser {
       inGen = prevG;
       extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, fn, isStatic, accKind, 0, isPrivate});
     }
+    strict = prevS;
     expect('}');
     setFuncSource(cl, st, lex.prevEnd);
     return cl;
@@ -39624,7 +39664,7 @@ struct Parser {
       extOf(fn).params = parseParamList();
     expect(T_ARROW);
     if (lex.kind == '{')
-      fn->a = parseBlock();
+      fn->a = parseFuncBody();
     else {
       Ast* ret = mk(AstKind::Return);
       ret->a = parseAssign();
@@ -39871,10 +39911,12 @@ struct Parser {
     AstExtra& ex = extOf(tt);
     if (lex.kind == T_TPL_FULL) {
       ex.strList.push_back(lex.text);
+      ex.notCooked.push_back(lex.badEscape);
       ex.rawList.push_back(lex.rawText);
       lex.next();
     } else {
       ex.strList.push_back(lex.text);
+      ex.notCooked.push_back(lex.badEscape);
       ex.rawList.push_back(lex.rawText);
       lex.next();
       for (;;) {
@@ -39883,6 +39925,7 @@ struct Parser {
           err("expected '}' in tagged template literal");
         int tk = lex.scanTemplateTail();
         ex.strList.push_back(lex.text);
+        ex.notCooked.push_back(lex.badEscape);
         ex.rawList.push_back(lex.rawText);
         lex.next();
         if (tk == T_TPL_TAIL)
@@ -40017,6 +40060,7 @@ struct Parser {
     DepthScope ds(this);
     int k = lex.kind;
     if (k == T_NUM) {
+      checkLegacy();
       Ast* n = mk(AstKind::Num);
       n->num = lex.num;
       lex.next();
@@ -40029,6 +40073,7 @@ struct Parser {
       return n;
     }
     if (k == T_STR) {
+      checkLegacy();
       Ast* n = mk(AstKind::Str);
       n->str = lex.text;
       lex.next();
@@ -40047,6 +40092,8 @@ struct Parser {
       lex.next();
       return n;
     }
+    if ((k == T_TPL_FULL || k == T_TPL_HEAD) && lex.badEscape)
+      err("Invalid escape sequence in template");
     if (k == T_TPL_FULL) {
       Ast* n = mk(AstKind::Str);
       n->str = lex.text;
@@ -40063,6 +40110,8 @@ struct Parser {
         if (lex.kind != '}')
           err("expected '}' in template literal");
         int tk = lex.scanTemplateTail();
+        if (lex.badEscape)
+          err("Invalid escape sequence in template");
         ex.strList.push_back(lex.text);
         lex.next();
         if (tk == T_TPL_TAIL)
@@ -40248,7 +40297,7 @@ struct Parser {
               extOf(fn).params.push_back(std::move(sp));
               expect(')');
             }
-            fn->a = parseBlock();
+            fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             inAsync = prevA;
@@ -40277,7 +40326,7 @@ struct Parser {
             inGen = mGen;
             fnDepth++;
             extOf(fn).params = parseParamList();
-            fn->a = parseBlock();
+            fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             inAsync = prevA;
@@ -40302,7 +40351,7 @@ struct Parser {
             inGen = mGen;
             fnDepth++;
             extOf(fn).params = parseParamList();
-            fn->a = parseBlock();
+            fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             inAsync = prevA;
@@ -45212,7 +45261,7 @@ struct Compiler {
       ArraySlabPool::markPinned(raw);
       ArraySlabPool::markDirty(raw);
       for (u32 i = 0; i < nStr; i++) {
-        cooked->data[i] = fromPtr(TAG_STR, rt.newString(e->strList()[i], true));
+        cooked->data[i] = e->ext->notCooked[i] ? JS_UNDEF : fromPtr(TAG_STR, rt.newString(e->strList()[i], true));
         raw->data[i] = fromPtr(TAG_STR, rt.newString(i < e->rawList().size() ? e->rawList()[i] : e->strList()[i], true));
       }
       raw->flags |= ARR_FROZEN | ARR_SEALED;
@@ -47806,6 +47855,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   const u32 prevRef = std::exchange(rt->compileReferrer, cl->proto->referrer);
   const u32 prevScope = std::exchange(rt->compileScope, cl->proto->scope);
   Parser parser(src, rt);
+  parser.strict = site.isStrict;
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
   Compiler comp(*rt);
@@ -83324,6 +83374,49 @@ static const char* const kHiddenPropScript = R"JS(
   return ok;
 }
 
+// Sources and what they give, as eval() sees it: a value, or the name of an error
+[[gnu::noinline, gnu::cold]] static bool runSourceRegressions(bool verifyIr) {
+  static constexpr const char* kCheck = R"JS(.map(([src, want]) => {
+    let r;
+    try { r = (0, eval)(src); r = typeof r === 'bigint' ? r + 'n' : typeof r === 'string' ? JSON.stringify(r) : String(r); } catch (e) { r = e.name; }
+    return r === want ? '' : src + ' -> ' + r + ', expected ' + want + '; ';
+  }).join(''))JS";
+  static const char* const kLiterals = R"JS([
+    ["010", "8"], ["017", "15"], ["08", "8"], ["09.5", "9.5"], ["018", "18"], ["010.5", "SyntaxError"], ["010.toString()", "\"8\""], ["07.5", "SyntaxError"], ["00", "0"],
+    ["0_1", "SyntaxError"], ["1_", "SyntaxError"], ["1__0", "SyntaxError"], ["1_000", "1000"], ["1_000n", "1000n"], ["0x", "SyntaxError"], ["0xg", "SyntaxError"],
+    ["0b2", "SyntaxError"], ["0b102", "SyntaxError"], ["0o8", "SyntaxError"], ["0x_1", "SyntaxError"], ["0x1_", "SyntaxError"], ["0x1_f", "31"], ["0XfF", "255"], ["0B11", "3"],
+    ["0O17", "15"], ["1n", "1n"], ["010n", "SyntaxError"], ["08n", "SyntaxError"], ["1.5n", "SyntaxError"], ["1e3n", "SyntaxError"], ["1e", "SyntaxError"], ["1e+", "SyntaxError"],
+    ["1.e1", "10"], [".5", "0.5"], ["5.", "5"], ["1._5", "SyntaxError"], ["1_.5", "SyntaxError"], ["1e1_0", "10000000000"], ["1e_1", "SyntaxError"],
+    ["3in [1,2,3,4]", "SyntaxError"], ["3a", "SyntaxError"], ["0x1g", "SyntaxError"], ["1.toString()", "SyntaxError"], ["1..toString()", "\"1\""], ["1.0.toFixed(1)", "\"1.0\""],
+    ["0xffffffffffffffffffff", "1.2089258196146292e+24"], ["0x1fffffffffffffff", "2305843009213694000"], ["0x20000000000001", "9007199254740992"],
+    ["0x20000000000003", "9007199254740996"], ["0b1111111111111111111111111111111111111111111111111111111111111111111111", "1.1805916207174113e+21"],
+    ["0o777777777777777777777777777777", "1.2379400392853803e+27"], ["0777777777777777777777777777777", "1.2379400392853803e+27"],
+    ["123456789012345678901234567890", "1.2345678901234568e+29"], ["0.1e-400", "0"], ["1e400", "Infinity"], ["9007199254740993", "9007199254740992"], ["0xfn", "15n"],
+    ["0b11n", "3n"], ["0o17n", "15n"], ["0x1_0n", "16n"], ["1\\u0061", "SyntaxError"], ["5..x", "undefined"], ["0.0000001", "1e-7"], ["\"\\08\"", "\"\\u00008\""],
+    ["\"\\8\"", "\"8\""], ["\"\\101\"", "\"A\""], ["\"\\377\"", "\"ÿ\""], ["\"\\400\"", "\" 0\""], ["\"use strict\"; 010", "SyntaxError"], ["\"use strict\"; 08", "SyntaxError"],
+    ["\"use strict\"; \"\\01\"", "SyntaxError"], ["\"use strict\"; \"\\0\"", "\"\\u0000\""], ["\"use strict\"; \"\\08\"", "SyntaxError"],
+    ["\"use strict\"; \"\\8\"", "SyntaxError"], ["`\\01`", "SyntaxError"], ["`\\8`", "SyntaxError"], ["\"a\\ b\".length", "2"], ["(x => x.raw[0])`\\01`", "\"\\\\01\""],
+    ["(x => String(x[0]))`\\u`", "\"undefined\""]])JS";
+  const struct {
+    const char *title, *cases;
+  } kTables[] = {{"literals", kLiterals}};
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++)
+    for (const auto& t : kTables) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = mode != 0;
+      std::string res;
+      if (!runCaught(rt, [&] { res = rt.toString(rt.evalSource(std::string(t.cases) + kCheck, true)); }))
+        res = rt.toString(rt.thrownVal);
+      if (!res.empty()) {
+        fprintf(stderr, "FAIL %s (jit=%d): %s\n", t.title, mode, res.c_str());
+        ok = false;
+      }
+    }
+  return ok;
+}
+
 // `this` that is not the global object itself, names that only the host knows, and functions of the host called by name
 [[gnu::noinline, gnu::cold]] static bool runScriptThisRegressions(bool verifyIr) {
   static const char* const kFrame = R"JS(
@@ -87958,6 +88051,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
         !runActiveGlobalRegressions(verifyIr) ||
         !runScopeConstantRegressions(verifyIr) ||
+        !runSourceRegressions(verifyIr) ||
         !runScriptThisRegressions(verifyIr) ||
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
