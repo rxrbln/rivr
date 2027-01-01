@@ -39763,6 +39763,7 @@ struct Parser {
       if (!isStatic && !isPrivate && !keyExpr && accKind == 0 && mname == "constructor") {
         fn->str = cl->str;
       } else {
+        fn->flag2 = true;
         std::string prefix = cl->str.empty() ? "" : cl->str + ".";
         fn->str = prefix + (accKind == 1 ? "get " : accKind == 2 ? "set "
                                                                  : "") +
@@ -83389,6 +83390,15 @@ const want = ["SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "Synta
 progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
 )JS";
 
+// Methods have no prototype and cannot be called with `new`
+static const char* const kMethodScript = R"JS(
+var bad = [];
+class A { m() {} static s() {} get g() { return 1; } *i() {} async a() {} #p() {} p() { return this.#p; } }
+const o = { m() {} }, fns = { m: A.prototype.m, s: A.s, g: Object.getOwnPropertyDescriptor(A.prototype, "g").get, a: A.prototype.a, p: new A().p(), o: o.m };
+for (const k in fns) { let r = "no error"; try { new fns[k](); } catch (e) { r = e.name; } if ("prototype" in fns[k] || r !== "TypeError") bad.push(k + " " + r); }
+if (!("prototype" in A.prototype.i) || !("prototype" in A) || Object.getOwnPropertyNames(A.prototype.m).sort() + "" !== "length,name") bad.push("prototype");
+)JS";
+
 // `super` in static fields and blocks
 static const char* const kStaticSuperScript = R"JS(
 var bad = [];
@@ -90608,6 +90618,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr) ||
         !runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
+        !runScriptRegressions("methods are no constructors", {kMethodScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
