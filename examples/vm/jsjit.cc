@@ -434,7 +434,7 @@ struct Shape {
 };
 
 struct JSObject {
-  u32 shapeId;
+  alignas(8) u32 shapeId;
   u32 cap;
   JSVal* slots;
   union {
