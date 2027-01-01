@@ -249,6 +249,8 @@ using GcFrame = VmGcFrame;
 using SmallU32Map = VmSmallU32Map;
 
 // V8-style flat open-addressed dictionary table for dynamic string-keyed objects (OBJ_DICT)
+// Bytes that the hash tables of this thread got since maybeGC() last asked
+static thread_local size_t tableGrowth = 0;
 struct JSDict {
   static constexpr u32 EMPTY = ~0u, TOMB = ~1u;
   struct Entry {
@@ -263,6 +265,7 @@ struct JSDict {
     cap = (u32)initCap;
     mask = cap - 1;
     tbl = (Entry*)std::malloc(cap * sizeof(Entry));
+    tableGrowth += cap * sizeof(Entry);
     for (u32 i = 0; i < cap; i++)
       tbl[i] = Entry{EMPTY, 0, JS_UNDEF};
   }
@@ -277,6 +280,7 @@ struct JSDict {
   void rehash(size_t ncap) {
     u32 nc = (u32)ncap, nm = nc - 1;
     Entry* nt = (Entry*)std::malloc(nc * sizeof(Entry));
+    tableGrowth += nc > cap ? (nc - cap) * sizeof(Entry) : 0;
     for (u32 i = 0; i < nc; i++)
       nt[i] = Entry{EMPTY, 0, JS_UNDEF};
     u32 nused = 0;
@@ -1376,6 +1380,7 @@ struct JSOrderedHash {
     if (!na)
       return false;
     alive = na;
+    tableGrowth += (nc - entCap) * (sizeof(Entry) + 1);
     entCap = nc;
     return true;
   }
@@ -1385,6 +1390,7 @@ struct JSOrderedHash {
       return true;
     return count < (1u << 28) && ensureEnt(entLen + 1) && ((used + 1) * 4 < bktCap * 3 || rehash(count * 4 >= bktCap ? (size_t)bktCap * 2 : (size_t)bktCap));
   }
+  size_t bytes() const { return entCap * (sizeof(Entry) + 1) + bktCap * sizeof(u32); }
   void compact() {
     u32 w = 0;
     for (u32 i = 0; i < entLen; i++) {
@@ -1406,6 +1412,7 @@ struct JSOrderedHash {
     if (entLen >= 64 && count * 2 <= entLen)
       compact();
     std::free(buckets);
+    tableGrowth += nc > bktCap ? (nc - bktCap) * sizeof(u32) : 0;
     buckets = nb;
     bktCap = nc;
     bktMask = nc - 1;
@@ -3207,6 +3214,7 @@ struct JSRuntime {
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
+  size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements outside of the cells
   size_t taAllocSinceGC = 0, biAllocSinceGC = 0, taAllocBytes = 0;
   u32 gcHighSurvMajors = 0;
   bool gcHighSurvival = false;
@@ -4050,6 +4058,7 @@ struct JSRuntime {
       switch ((NativeKind)o->nativeKind) {
       case NK_MAP: {
         auto* m = static_cast<JSMap*>(o->nativeData);
+        gcMarkedElems += m->bytes();
         for (u32 i = 0; i < m->entLen; i++)
           if (m->alive[i]) {
             markVal(m->entries[i].first);
@@ -4059,6 +4068,7 @@ struct JSRuntime {
       }
       case NK_SET: {
         auto* s = static_cast<JSSet*>(o->nativeData);
+        gcMarkedElems += s->bytes();
         for (u32 i = 0; i < s->entLen; i++)
           if (s->alive[i])
             markVal(s->entries[i]);
@@ -5059,11 +5069,15 @@ struct JSRuntime {
     if (!gcMarking)
       drainMarkQ();
   }
+  static inline size_t elemBytes(const JSArray* a) {
+    return a->data == a->inlineData ? 0 : (size_t)a->cap * ((a->flags & ARR_I32) ? sizeof(int32_t) : sizeof(JSVal));
+  }
   void markArr(JSArray* a) {
     if (!a || !ArraySlabPool::testAndSetMark(a))
       return;
     u32 afl = a->flags;
     gcMarkedLive++;
+    gcMarkedElems += elemBytes(a);
     if (afl & (ARR_HAS_HEAP | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)) {
       gcArrQ.push_back(a);
       if (!gcMarking)
@@ -5606,8 +5620,10 @@ struct JSRuntime {
                        clPool.oldChunkCount() + uvPool.oldChunkCount();
     size_t majorObjLimit = std::clamp<size_t>(gcLastMajorLive * 3, gcMinObjThreshold, gcMaxObjThreshold);
     size_t majorChunkLimit = gcLastMajorChunks * 2 + 48;
+    size_t majorElemLimit = std::max(gcLastMajorElems, gcMinByteThreshold) * 2;
+    const bool onlyBytes = allocSinceGC < gcThreshold && allocBytes >= gcByteThreshold;
     bool skipMinor = gcHighSurvival && gcHighSurvMajors < 32u && gcLastMajorLive >= gcMinObjThreshold;
-    bool isMajor = forceMajor || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit ||
+    bool isMajor = forceMajor || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
                    oldChunks >= majorChunkLimit || taAllocBytes >= (32u << 20) ||
                    (gcOldLive + taPool.live + biPool.live) >= (gcHardMaxObjs * 3) / 4;
     if (isMajor && skipMinor)
@@ -5621,7 +5637,7 @@ struct JSRuntime {
       gcMajorRuns++;
     else
       gcMinorRuns++;
-    gcMarkedLive = 0;
+    gcMarkedLive = gcMarkedElems = 0;
     valArr = nullptr;
     if (isMajor) {
       if (gcMarksSticky) {
@@ -5940,6 +5956,7 @@ struct JSRuntime {
     if (isMajor) {
       gcOldLive = gcMarkedLive;
       gcLastMajorLive = gcMarkedLive;
+      gcOldElems = gcLastMajorElems = gcMarkedElems;
       gcLastMajorChunks = objPool.activeChunkCount() + arrPool.activeChunkCount() + strPool.activeChunkCount() +
                           clPool.activeChunkCount() + uvPool.activeChunkCount();
       size_t liveAll = gcOldLive + taPool.live + biPool.live;
@@ -5955,9 +5972,13 @@ struct JSRuntime {
         gcThreshold = std::max(gcThreshold, liveAll >> 1);
       gcByteThreshold =
           vmAdaptiveGcThreshold(liveAll * sizeof(JSObject), gcMinByteThreshold, gcMaxByteThreshold, 5);
+      gcByteThreshold = std::max(gcByteThreshold, gcOldElems);
     } else {
       gcOldLive += gcMarkedLive;
-      if (prevAlloc >= gcMinObjThreshold && gcMarkedLive * 16 < prevAlloc) {
+      gcOldElems += gcMarkedElems;
+      if (onlyBytes) {
+        // says nothing about the number of cells
+      } else if (prevAlloc >= gcMinObjThreshold && gcMarkedLive * 16 < prevAlloc) {
         gcHighSurvival = false;
         gcThreshold = std::min<size_t>(infantFastCap, std::max<size_t>(gcThreshold * 2, gcMinObjThreshold * 2));
       } else if (prevAlloc >= gcMinObjThreshold && gcMarkedLive * 4 < prevAlloc) {
@@ -5972,7 +5993,7 @@ struct JSRuntime {
         gcHighSurvival = false;
         gcThreshold = std::clamp<size_t>(gcMarkedLive * 2, gcMinObjThreshold, gcInfantObjCap);
       }
-      gcByteThreshold = gcMinByteThreshold;
+      gcByteThreshold = std::max(gcMinByteThreshold, gcOldElems / 2);
     }
     size_t liveAll = gcOldLive + taPool.live + biPool.live;
     if (liveAll > gcHardMaxObjs && !isMajor) {
@@ -5991,6 +6012,7 @@ struct JSRuntime {
   inline void maybeGC() {
     if (!gcEnabled)
       return;
+    allocBytes += std::exchange(tableGrowth, 0);
     if (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) {
       if (gcSweepRunning.load(std::memory_order_relaxed) &&
           allocSinceGC < gcThreshold + (gcThreshold >> 2) && allocBytes < gcByteThreshold + (gcByteThreshold >> 2))
@@ -6375,8 +6397,10 @@ struct JSRuntime {
     return fromBigIntPtr(b);
   }
   JSObject* newArrayBuffer(u32 byteLen, bool shared = false, bool resizable = false, u32 maxByteLen = 0) {
-    JSObject* o = newObject(0, shared ? sabProto : abProto);
     u32 allocLen = resizable ? std::max(byteLen, maxByteLen) : byteLen;
+    taAllocBytes += allocLen;
+    noteBytes(allocLen);
+    JSObject* o = newObject(0, shared ? sabProto : abProto);
     uint8_t* data = (uint8_t*)std::calloc(allocLen ? allocLen : 1, 1);
     attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(
         o, JSArrayBuffer{data, byteLen, shared, resizable ? allocLen : byteLen, resizable, false});
@@ -7091,6 +7115,26 @@ struct JSRuntime {
     allocSinceGC += arrPool.chunkSize();
     return arrBump++;
   }
+  // Counts memory outside of the cells. The next new object or array collects when there is enough of it, as the place
+  // that asks for the memory often can not
+  inline void noteBytes(size_t bytes) {
+    allocBytes += bytes;
+    if (__builtin_expect(allocBytes >= gcByteThreshold, 0) && gcEnabled) {
+      ObjSlabPool::syncBump(objBumpStart, objBump);
+      ArraySlabPool::syncBump(arrBumpStart, arrBump);
+      objBump = objEnd = objBumpStart = nullptr;
+      arrBump = arrEnd = arrBumpStart = nullptr;
+      objPool.freeList = nullptr;
+      arrPool.freeList = nullptr;
+    }
+  }
+  inline void noteGrown(const JSArray* a, size_t bytes) {
+    if (const size_t old = elemBytes(a); bytes > old) {
+      if (ArraySlabPool::isMarkedBit(a))
+        gcOldElems += bytes - old;
+      noteBytes(bytes - old);
+    }
+  }
   inline JSArray* allocArrSlot() {
     if (__builtin_expect(arrBump < arrEnd, 1))
       return arrBump++;
@@ -7102,7 +7146,16 @@ struct JSRuntime {
   JSArray* newArray(u32 n = 0, bool hasHeap = true, bool fill = true, JSVal fillVal = JS_UNDEF) {
     if (n > kMaxDenseArr)
       throwRangeError("Invalid array length");
-    JSArray* a = allocArrSlot();
+    JSArray* a;
+    if (n > ARR_INLINE_CAP) {
+      noteBytes((size_t)n * sizeof(JSVal));
+      GcFrame gf{gcTop, &fillVal, 1};
+      gcTop = &gf;
+      a = allocArrSlot();
+      gcTop = gf.prev;
+    } else {
+      a = allocArrSlot();
+    }
     a->holeCount = 0;
     u32 baseFl = (n > 0 && hasHeap) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT) : 0u;
     if (n <= ARR_INLINE_CAP) {
@@ -7262,6 +7315,7 @@ struct JSRuntime {
       JSVal* nd = arrDataPool.alloc(len, acap);
       if (!nd)
         throwRangeError("Invalid array length");
+      noteGrown(a, (size_t)acap * sizeof(JSVal));
       for (u32 i = 0; i < len; i++)
         nd[i] = fromNum((double)src[i]);
       if (oldData != a->inlineData) {
@@ -7279,6 +7333,7 @@ struct JSRuntime {
     JSVal* nd = (JSVal*)std::malloc((size_t)len * sizeof(JSVal));
     if (!nd)
       throwRangeError("Invalid array length");
+    noteGrown(a, (size_t)len * sizeof(JSVal));
     for (u32 i = 0; i < len; i++)
       nd[i] = fromNum((double)src[i]);
     if (oldData != a->inlineData) {
@@ -7335,6 +7390,7 @@ struct JSRuntime {
         }
         if (!nd)
           throwRangeError("Invalid array length");
+        noteGrown(a, (size_t)ncap * sizeof(int32_t));
         if (copyN)
           memcpy(nd, a->data, (size_t)copyN * sizeof(int32_t));
         if (a->flags & ARR_POOLED_DATA)
@@ -7349,6 +7405,7 @@ struct JSRuntime {
         JSVal* nd = (JSVal*)std::realloc(a->data, (size_t)ncap * sizeof(int32_t));
         if (!nd)
           throwRangeError("Invalid array length");
+        noteGrown(a, (size_t)ncap * sizeof(int32_t));
         a->data = nd;
       }
       a->cap = ncap;
@@ -7361,6 +7418,7 @@ struct JSRuntime {
       JSVal* nd = newPooled ? arrDataPool.alloc(ncap, ncap) : (JSVal*)std::malloc((size_t)ncap * sizeof(JSVal));
       if (!nd)
         throwRangeError("Invalid array length");
+      noteGrown(a, (size_t)ncap * sizeof(JSVal));
       if (copyN)
         memcpy(nd, a->data, copyN * sizeof(JSVal));
       if (a->flags & ARR_POOLED_DATA)
@@ -7375,6 +7433,7 @@ struct JSRuntime {
       JSVal* nd = (JSVal*)std::realloc(a->data, (size_t)ncap * sizeof(JSVal));
       if (!nd)
         throwRangeError("Invalid array length");
+      noteGrown(a, (size_t)ncap * sizeof(JSVal));
       a->data = nd;
     }
     if (a->flags & ARR_SPARSE)
@@ -80335,6 +80394,36 @@ static const char* const kLargeFuncScript = R"JS(
   for (let i = 0; i < 40; i++) { let w = 0; for (let n = 9; n >= 0; n--) for (let k = 0; k < 1500; k++) w += n + (k % 50 === 49 ? (n & 1 ? 1 : k) : 0); const r = deep(h, O, 10); if (r !== w) { bad += 'deep ' + i + ' is ' + r + ', not ' + w + ';'; break; } }
 )JS";
 // The IR of a function grows with its code, not with locals times calls
+// What is dead is collected by the size of its elements, not only by the number of objects
+static bool runArrayMemoryRegressions(bool verifyIr) {
+  static const struct {
+    const char *name, *src;
+    size_t runs, majors;
+  } cases[] = {
+      {"made", "for (let i = 0; i < 400; i++) new Array(100000).fill(i);", 5, 0},
+      {"grown", "for (let i = 0; i < 100; i++) { const a = []; for (let k = 0; k < 200000; k++) a.push(k + 0.5); }", 3, 0},
+      {"replaced", "const r = []; for (let i = 0; i < 1000; i++) r[i % 20] = new Array(100000).fill(i); if (r[7][99999] !== 987) throw 'lost';", 9, 2},
+      {"buffers", "for (let i = 0; i < 200; i++) new Uint8Array(new ArrayBuffer(1 << 20)).fill(i);", 3, 1},
+      {"buffer.slice", "const b = new ArrayBuffer(1 << 20); for (let i = 0; i < 200; i++) b.slice(0);", 3, 1},
+      {"maps", "for (let i = 0; i < 800; i++) { const m = new Map; for (let k = 0; k < 2100; k++) m.set(k, i); }", 1, 0},
+      {"sets", "for (let i = 0; i < 1500; i++) { const m = new Set; for (let k = 0; k < 2100; k++) m.add(k); }", 1, 0},
+      {"filled", "const o = []; for (let i = 0; i < 300; i++) o.push(new Array(40000).fill({ i })); o.forEach((a, i) => { if (a[39999].i !== i) throw 'lost ' + i; });", 1, 0},
+  };
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++)
+    for (const auto& c : cases) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = mode != 0;
+      const size_t runs = rt.gcRuns, majors = rt.gcMajorRuns;
+      const bool ran = runCaught(rt, [&] { rt.evalSource(c.src, false); });
+      if (!ran || rt.gcRuns < runs + c.runs || rt.gcMajorRuns < majors + c.majors) {
+        fprintf(stderr, "FAIL memory of arrays: %s (mode=%d): %s, %zu collections, %zu major\n", c.name, mode, ran ? "ran" : "threw", rt.gcRuns - runs, rt.gcMajorRuns - majors);
+        ok = false;
+      }
+    }
+  return ok;
+}
 static bool runLargeFuncRegressions(bool verifyIr) {
   bool ok = true;
   for (int mode = 0; mode < 3; mode++) {
@@ -85035,7 +85124,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
-        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) ||
+        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
