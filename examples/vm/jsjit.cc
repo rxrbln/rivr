@@ -44072,12 +44072,14 @@ struct Compiler {
         lex.push_back(st->str);
       else if (st->kind == AstKind::Func)
         vars.push_back(st->str);
-      else if (st->kind == AstKind::VarDecl && st->op != T_VAR)
-        for (const auto& v : st->vars())
+      else if (st->kind == AstKind::VarDecl && st->op != T_VAR) {
+        for (const auto& v : st->vars()) {
           if (v.pat)
             forEachPatName(v.pat, [&](const std::string& nm) { lex.push_back(nm); });
           else
             lex.push_back(v.name);
+        }
+      }
     for (const auto* names : {&vars, &lex})
       for (const std::string& nm : *names)
         if (sc.lexical.count(rt.internProp(nm)))
@@ -86348,7 +86350,7 @@ template <typename F>
 template <typename Fn>
 static bool onStack(size_t bytes, Fn fn) {
 #ifdef __SANITIZE_ADDRESS__
-  bytes *= 8;
+  bytes = std::max(bytes, std::min(bytes * 8, size_t(64) << 20));  // it cleans no stack that is larger
 #endif
 #ifdef _WIN32
   return fn();
