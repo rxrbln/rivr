@@ -55,7 +55,7 @@
 #include <thread>
 #include <type_traits>
 #include <unistd.h>
-#if defined(__GNUC__) && !defined(__rivr__) && !defined(__APPLE__)
+#if defined(__GNUC__) && !defined(__rivr__) && !defined(__APPLE__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ != 0)
 #include <unwind.h>
 #define JS_UNWIND 1
 extern "C" void __register_frame(void*);
@@ -5753,7 +5753,7 @@ struct JSRuntime {
     for (const auto& c : jitCode)
       if (c->img) {
         at.push_back({(uintptr_t)c->img->base, c.get()});
-        hi = std::max(hi, (uintptr_t)c->img->base + c->img->size);
+        hi = std::max(hi, (uintptr_t)c->img->base + (uintptr_t)c->img->size);
       }
     if (at.empty())
       return true;
