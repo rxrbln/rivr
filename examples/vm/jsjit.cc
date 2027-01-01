@@ -35000,8 +35000,6 @@ static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const
   if (!proto->jitTryInner)
     return rt->runFunc(cl, thisVal, args, (u32)argc);
   rt->checkStack();
-  if (rt->callDepth >= 384u)
-    rt->throwRangeError("Maximum call stack size exceeded");
   JSVal locBuf[66];
   u32 nloc = proto->nlocals;
   for (u32 i = 0; i < nloc; i++)
@@ -90081,6 +90079,16 @@ T("try self rec overflow cold", () => trySelfRecOverflow(0), "42");
 for (let i = 0; i < 10; i++) {
   if (trySelfRecOverflow(0) !== 42) bad.push("try self rec overflow hot " + i);
 }
+// A walk over a deep tree, as React does it: only the stack limits its depth
+function tryDeepVisit(n) {
+  let s = 0;
+  if (n.flag) { try { s = n.flag.x; } catch (e) { s = -1; } }
+  if (n.child) s += tryDeepVisit(n.child);
+  return s + 1;
+}
+function tryDeepTree(d) { let n = { flag: null, child: null }; for (let i = 1; i < d; i++) n = { flag: null, child: n }; return n; }
+{ const small = tryDeepTree(5); for (let i = 0; i < 20000; i++) tryDeepVisit(small); }
+T("try deep tree", () => tryDeepVisit(tryDeepTree(2000)), "2000");
 let mutFinCount = 0;
 function mutTryA(n, mode) {
   try {
