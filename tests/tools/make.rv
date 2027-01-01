@@ -1,6 +1,9 @@
 // driver: tests/tools/make.sh
-// make: minimal POSIX make (variables, automatic vars, rules, .PHONY, mtime,
-// circular dependency detection, -f, -C, -n, -s, -B)
+// make: explicit and pattern rules, parallel recipes and optional content checks.
+// -jN limits active recipes. A nested make can pass $(MAKEFLAGS) explicitly.
+// --check-content[=FILE] caches expanded recipes and transitive input hashes
+// in FILE (default .make-state). It also reads the first rule from each .o's
+// sibling .d file. Declare generated headers explicitly for build ordering.
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -11,21 +14,97 @@ import std.bufio;
 import std.errno;
 import std.fs;
 import std.proc;
+import std.map;
+import std.glob;
 
 struct Var {
     *u8 name, val;
     bool simple, cli;
 }
 
+fn u64 digest(u64 h, Str s) {
+    for (isize i = 0; i < s.n; i += 1)
+        h = (h ^ s.p[i] as u64) * 0x100000001b3;
+    h
+}
+
+fn u64 hash_str(*Str s) return digest(0xcbf29ce484222325, *s);
+fn bool eq_str(*Str a, *Str b) return a.eq(*b);
+fn bool less_name(**u8 a, **u8 b) return strcmp(*a, *b) < 0;
+
+fn bool match_word(Str pat, Str word, *Str stem) {
+    isize i = pat.find_byte('%', 0);
+    if (i < 0)
+        return pat.eq(word);
+    if (word.n < pat.n - 1 || !word.starts_with(pat.slice(0, i)) ||
+            !word.ends_with(pat.from(i + 1)))
+        return false;
+    *stem = word.slice(i, word.n - (pat.n - i - 1));
+    true
+}
+
+fn subst_word(Str pat, Str stem, *String out) {
+    isize i = pat.find_byte('%', 0);
+    if i < 0 {
+        out.append(pat);
+    } else {
+        out.append(pat.slice(0, i));
+        out.append(stem);
+        out.append(pat.from(i + 1));
+    }
+}
+
+fn transform(Str args, bool sub, *String out) {
+    isize comma = args.find_byte(',', 0);
+    if (comma < 0)
+        return;
+    Str from = args.slice(0, comma), to;
+    args = args.from(comma + 1);
+    if sub {
+        comma = args.find_byte(',', 0);
+        if (comma < 0)
+            return;
+        to = args.slice(0, comma);
+        args = args.from(comma + 1);
+    }
+    Words words(args);
+    Str word;
+    bool space = false;
+    while words.next(&word) {
+        Words patterns(from);
+        Str pat, stem;
+        bool matched = false;
+        while patterns.next(&pat) {
+            if match_word(pat, word, &stem) {
+                matched = true;
+                break;
+            }
+        }
+        if (matched && !sub)
+            continue;
+        if (space)
+            out.push(' ');
+        if (matched)
+            subst_word(to, stem, out);
+        else
+            out.append(word);
+        space = true;
+    }
+}
+
 struct Rule {
-    *u8 name;
-    bool phony, has_rule, rebuilt;
-    i32 state;  // 0 unvisited, 1 visiting, 2 done
+    *u8 name, stem;
+    bool phony, has_rule, rebuilt, top, ignore_err, cached;
+    i32 state;  // 0 unseen, 1 visiting, 2 planned
+    isize head, first_cmd, seen;
+    i64 pid;
+    u64 signature, base;
 }
 
 struct Item {
     isize rule;
     *u8 text;
+    isize next, dep;
 }
 
 struct AutoVars {
@@ -37,6 +116,11 @@ struct Make {
     Vec<Var> vars;
     Vec<Rule> rules;
     Vec<Item> prereqs, recipes;
+    *Map<Str, isize> ids;
+    *Map<Str, u64> inputs;
+    Vec<isize> patterns, order;
+    isize jobs;
+    *u8 state_file;
     **u8 envp;
     bool dry_run, silent, always_make;
 
@@ -76,26 +160,50 @@ struct Make {
     }
 
     fn isize get_rule(*u8 name) {
-        for (isize i = 0; i < rules.len(); i += 1)
-            if (strcmp(rules.at(i).name, name) == 0)
-                return i;
-        Rule r = { .name = arena.dup(name) };
+        Str key(name);
+        *isize existing = ids.get(&key);
+        if (existing != null)
+            return *existing;
+        Rule r = { .name = arena.dup(name), .head = -1, .first_cmd = -1 };
+        isize id = rules.len();
         rules.push(r);
-        rules.len() - 1
+        Str stored(r.name);
+        ids.put(stored, id);
+        if (key.find_byte('%', 0) >= 0)
+            patterns.push(id);
+        id
     }
 
-    fn isize find_rule(*u8 name) {
-        for (isize i = 0; i < rules.len(); i += 1)
-            if (strcmp(rules.at(i).name, name) == 0)
-                return i;
-        -1
-    }
-
-    fn bool has_recipe(isize r) {
-        for (isize i = 0; i < recipes.len(); i += 1)
-            if (recipes.at(i).rule == r)
-                return true;
-        false
+    fn wildcard(Str args, *String out) {
+        Words words(args);
+        Str pattern;
+        bool space = false;
+        while words.next(&pattern) {
+            isize slash = pattern.rfind_byte('/');
+            Str prefix = pattern.slice(0, slash + 1), pat = pattern.from(slash + 1);
+            *u8 dir = if (slash < 0) "." else arena.dup(prefix);
+            Dir d(dir);
+            if (!d.ok())
+                continue;
+            Vec<*u8> names;
+            *u8 name = null;
+            u8 kind = 0;
+            while d.next(&name, &kind) {
+                Str entry(name);
+                if (name[0] == '.' && pat.at(0) != '.')
+                    continue;
+                if (glob_match(pat, entry))
+                    names.push(arena.dup(entry));
+            }
+            sort(names.data(), names.len(), less_name);
+            for (isize i = 0; i < names.len(); i += 1) {
+                if (space)
+                    out.push(' ');
+                out.append(prefix);
+                out.append(*names.at(i));
+                space = true;
+            }
+        }
     }
 
     fn clear_recipes(isize r) {
@@ -170,6 +278,28 @@ struct Make {
                 }
             }
 
+            Str expr = vname.view();
+            if av != null && expr.eq_c("@D") {
+                Str path(av.target);
+                isize slash = path.rfind_byte('/');
+                if (slash < 0)
+                    out.push('.');
+                else
+                    out.append(path.slice(0, if (slash == 0) 1 else slash));
+                continue;
+            }
+            isize split = expr.find_byte(' ', 0);
+            if split > 0 {
+                Str func = expr.slice(0, split), args = expr.from(split + 1);
+                if func.eq_c("wildcard") {
+                    wildcard(args, out);
+                    continue;
+                }
+                if func.eq_c("patsubst") || func.eq_c("filter-out") {
+                    transform(args, func.eq_c("patsubst"), out);
+                    continue;
+                }
+            }
             isize vi = find_var(vname.c());
             if vi >= 0 {
                 *Var v = vars.at(vi);
@@ -191,8 +321,14 @@ struct Make {
         arena.dup(out.view())
     }
 
-    fn bool parse(*u8 path) {
+    fn bool parse(*u8 path, bool optional = false, i32 depth = 0) {
+        if depth > 32 {
+            fprintf(stderr, "make: too many nested includes: %s\n", path);
+            return false;
+        }
         i64 fd = if (strcmp(path, "-") == 0) 0 else open(path);
+        if (optional && fd == -ENOENT)
+            return true;
         if fd < 0 {
             fprintf(stderr, "make: %s: %s\n", path, strerror(-fd));
             return false;
@@ -276,6 +412,28 @@ struct Make {
                 continue;
 
             cur_targets.clear();
+
+            Words fields(trimmed);
+            Str keyword;
+            if fields.next(&keyword) && (keyword.eq_c("include") || keyword.eq_c("-include")) {
+                *u8 files = expand(arena.dup(trimmed.from(keyword.n)), null);
+                Str list(files);
+                Str file;
+                Words paths(list);
+                while paths.next(&file) {
+                    String matches;
+                    if (file.find_byte('*', 0) >= 0 || file.find_byte('?', 0) >= 0)
+                        wildcard(file, &matches);
+                    if (matches.len() == 0)
+                        matches.append(file);
+                    Words entries(matches.view());
+                    Str entry;
+                    while (entries.next(&entry))
+                        if (!parse(arena.dup(entry), keyword.eq_c("-include"), depth + 1))
+                            return false;
+                }
+                continue;
+            }
 
             // classify: variable assignment vs rule (scan for = or : outside $(...))
             isize eq_pos = -1, col_pos = -1, nest = 0;
@@ -419,132 +577,421 @@ struct Make {
         a.mtime_sec > b.mtime_sec || (a.mtime_sec == b.mtime_sec && a.mtime_nsec > b.mtime_nsec)
     }
 
-    fn isize build(*u8 name, bool top) {
-        isize ri = find_rule(name);
-        if ri < 0 {
-            Stat st;
-            if (stat(name, &st) == 0)
-                return 0;
-            fprintf(stderr, "make: *** No rule to make target '%s'.  Stop.\n", name);
-            return 2;
+    // Link each rule's inputs and recipe lines in source order. A .d file may
+    // have added prerequisites to a target whose recipe still comes from %.
+    fn index_rules() {
+        for (isize i = prereqs.len() - 1; i >= 0; i -= 1) {
+            *Item it = prereqs.at(i);
+            *Rule r = rules.at(it.rule);
+            it.next = r.head;
+            r.head = i;
         }
-        if (rules.at(ri).state == 2)
-            return 0;
-        if rules.at(ri).state == 1 {
-            fprintf(stderr, "make: Circular %s <- %s dependency dropped.\n", name, name);
-            return 0;
+        for (isize i = recipes.len() - 1; i >= 0; i -= 1) {
+            *Item it = recipes.at(i);
+            if (it.rule < 0)
+                continue;
+            *Rule r = rules.at(it.rule);
+            it.next = r.first_cmd;
+            r.first_cmd = i;
         }
+    }
+
+    fn implicit(isize ri) {
+        *Rule r = rules.at(ri);
+        Str name(r.name);
+        for (isize j = 0; j < patterns.len(); j += 1) {
+            *Rule p = rules.at(*patterns.at(j));
+            Str pat(p.name);
+            Str stem;
+            if (p.first_cmd < 0 || !match_word(pat, name, &stem) || stem.n == 0)
+                continue;
+            r.has_rule = true;
+            r.stem = arena.dup(stem);
+            r.first_cmd = p.first_cmd;
+            isize last = -1, old_head = r.head;
+            for (isize i = p.head; i >= 0; i = prereqs.at(i).next) {
+                Str raw(prereqs.at(i).text);
+                String sub;
+                subst_word(raw, stem, &sub);
+                Item it = { .rule = ri, .text = arena.dup(sub.view()), .next = old_head };
+                if (last < 0)
+                    r.head = prereqs.len();
+                else
+                    prereqs.at(last).next = prereqs.len();
+                last = prereqs.len();
+                prereqs.push(it);
+            }
+            break;
+        }
+    }
+
+    fn bool plan(isize ri, isize depth) {
+        if (rules.at(ri).state != 0)
+            return true;
+        *u8 name = rules.at(ri).name;
+        if depth > 512 {
+            fprintf(stderr, "make: dependency chain too deep at '%s'\n", name);
+            return false;
+        }
+        if (!rules.at(ri).phony && rules.at(ri).first_cmd < 0)
+            implicit(ri);
         rules.at(ri).state = 1;
-
-        Stat tst;
-        bool exists = !rules.at(ri).phony && stat(name, &tst) == 0;
-        bool need = always_make || rules.at(ri).phony || !exists, any_prereq_rebuilt = false;
-
-        *u8 first_pre = null;
-        String all_pre;
-        Vec<*u8> seen_pre;
-
-        for (isize i = 0; i < prereqs.len(); i += 1) {
-            if (prereqs.at(i).rule != ri)
-                continue;
+        for (isize i = rules.at(ri).head; i >= 0; i = prereqs.at(i).next) {
             *u8 p = prereqs.at(i).text;
-            if (first_pre == null)
-                first_pre = p;
-            bool dup = false;
-            for (isize j = 0; j < seen_pre.len(); j += 1)
-                if (strcmp(*seen_pre.at(j), p) == 0)
-                    dup = true;
-            if !dup {
-                if (all_pre.len() > 0)
-                    all_pre.push(' ');
-                all_pre.append(p);
-                seen_pre.push(p);
-            }
-
-            isize pri = find_rule(p);
-            if pri >= 0 && rules.at(pri).state == 1 {
+            isize dep = get_rule(p);
+            if rules.at(dep).state == 1 {
                 fprintf(stderr, "make: Circular %s <- %s dependency dropped.\n", name, p);
+                prereqs.at(i).dep = -1;
                 continue;
             }
-            isize rc = build(p, false);
-            if (rc != 0)
-                return rc;
-            if pri >= 0 && (rules.at(pri).rebuilt || rules.at(pri).phony) {
-                need = any_prereq_rebuilt = true;
-            } else if exists {
+            prereqs.at(i).dep = dep;
+            if (!plan(dep, depth + 1))
+                return false;
+        }
+        rules.at(ri).state = 2;
+        order.push(ri);
+        true
+    }
+
+    // Keep input fingerprints across invocations on filesystems with coarse
+    // mtimes. Cache only after the entire build succeeded, never on a dry run.
+    fn load_state() {
+        i64 fd = open(state_file);
+        if (fd < 0)
+            return;
+        defer close(fd);
+        Reader rd(fd);
+        String data;
+        if (!rd.read_all(&data))
+            return;
+        Str s = data.view();
+        while s.n > 8 {
+            isize end = s.find_byte(0, 8);
+            if (end < 0)
+                break;
+            isize ri = get_rule(&s.p[8]);
+            rules.at(ri).cached = true;
+            rules.at(ri).signature = load_ne64(s.p);
+            s = s.from(end + 1);
+        }
+    }
+
+    fn bool save_state() {
+        String data;
+        for (isize i = 0; i < rules.len(); i += 1) {
+            *Rule r = rules.at(i);
+            if (!r.cached || (r.rebuilt && r.state != 4))
+                continue;
+            [8]u8 bytes;
+            store_ne64(&bytes[0], r.signature);
+            data.append(&bytes[0], 8);
+            data.append(r.name);
+            data.push(0);
+        }
+        String path;
+        path.append(state_file);
+        path.append(".tmp.");
+        path.append(getpid());
+        i64 fd = open(path.c(), O_WRONLY | O_CREAT | O_TRUNC, 0o644);
+        if (fd < 0)
+            return false;
+        bool ok = write_all(fd, data.c(), data.len());
+        if close(fd) < 0 || !ok || rename(path.c(), state_file) < 0 {
+            unlink(path.c());
+            return false;
+        }
+        true
+    }
+
+    fn bool hash_source(*Rule r) {
+        i64 fd = open(r.name);
+        if (fd < 0)
+            return false;
+        defer close(fd);
+        [8192]u8 buf;
+        while true {
+            i64 n = read(fd, &buf[0], 8192);
+            if (n == 0)
+                return true;
+            if (n < 0)
+                return false;
+            Str chunk(&buf[0], n as isize);
+            r.signature = digest(r.signature, chunk);
+        }
+    }
+
+    // A compiler can create or replace foo.d as a side effect of foo.o.
+    // Include those inputs in the fingerprint both before deciding to build
+    // and after a successful compile. Only read a shared header once.
+    fn bool depfile(*Rule r, bool fresh) {
+        Str name(r.name);
+        if (name.n < 2 || name.at(name.n - 2) != '.' || name.at(name.n - 1) != 'o')
+            return true;
+        String path;
+        path.append(name.slice(0, name.n - 1));
+        path.push('d');
+        r.signature = r.base;
+        i64 fd = open(path.c());
+        if (fd == -ENOENT)
+            return true;
+        if fd < 0 {
+            fprintf(stderr, "make: %s: %s\n", path.c(), strerror(-fd));
+            return false;
+        }
+        defer close(fd);
+        Reader reader(fd);
+        String data;
+        if !reader.read_all(&data) {
+            fprintf(stderr, "make: cannot read '%s'\n", path.c());
+            return false;
+        }
+        Str s = data.view();
+        isize colon = s.find_byte(':', 0);
+        if colon < 0 {
+            fprintf(stderr, "make: invalid dependency file '%s'\n", path.c());
+            return false;
+        }
+        // Read only the first logical rule. -MP adds empty header rules.
+        isize end = colon + 1;
+        while end < s.n {
+            if s.p[end] == '\n' {
+                if (s.p[end - 1] != '\\')
+                    break;
+                s.p[end - 1] = ' ';
+            }
+            end += 1;
+        }
+        Words words(s.slice(colon + 1, end));
+        Str file;
+        while words.next(&file) {
+            *u64 cached = inputs.get(&file);
+            u64 h = 0;
+            if cached == null {
+                Rule src = { .name = arena.dup(file), .signature = hash_str(&file) };
+                if !hash_source(&src) {
+                    if fresh {
+                        fprintf(stderr, "make: cannot read '%s' from '%s'\n", src.name, path.c());
+                        return false;
+                    }
+                    // A removed header may no longer be needed. Recompile to
+                    // let the compiler diagnose it or emit the updated list.
+                    r.cached = false;
+                    return true;
+                }
+                Str stored(src.name);
+                h = src.signature;
+                inputs.put(stored, h);
+            } else {
+                h = *cached;
+            }
+            r.signature = (r.signature ^ h) * 0x100000001b3;
+        }
+        true
+    }
+
+    fn bool prepare(isize ri) {
+        *Rule r = rules.at(ri);
+        Stat tst;
+        bool exists = !r.phony && stat(r.name, &tst) == 0;
+        if !exists && !r.has_rule && !r.phony {
+            fprintf(stderr, "make: *** No rule to make target '%s'.  Stop.\n", r.name);
+            return false;
+        }
+        bool need = always_make || !exists, changed = false;
+        Str name(r.name);
+        u64 sig = hash_str(&name);
+        String all;
+        *u8 first = null;
+        for (isize i = r.head; i >= 0; i = prereqs.at(i).next) {
+            isize dep = prereqs.at(i).dep;
+            if (dep < 0)
+                continue;
+            *Rule p = rules.at(dep);
+            if (p.seen == ri + 1)
+                continue;
+            p.seen = ri + 1;
+            if (first == null)
+                first = p.name;
+            else
+                all.push(' ');
+            all.append(p.name);
+            if p.rebuilt {
+                changed = need = true;
+            } else if exists && state_file == null {
                 Stat pst;
-                if (stat(p, &pst) == 0 && is_newer(&pst, &tst))
+                if (stat(p.name, &pst) == 0 && is_newer(&pst, &tst))
                     need = true;
             }
+            sig = (sig ^ p.signature) * 0x100000001b3;
         }
 
-        bool ran = false;
-        if need {
-            // compute stem ($*): strip final .ext if present
-            isize nlen = strlen(name) as isize, dot = -1;
-            for (isize i = nlen - 1; i >= 0; i -= 1) {
-                if (name[i] == '/')
-                    break;
-                if name[i] == '.' {
-                    dot = i;
-                    break;
-                }
+        if r.stem == null {
+            isize dot = name.rfind_byte('.');
+            r.stem = if (dot > 0 && dot > name.rfind_byte('/')) arena.dup(name.slice(0,
+                dot)) else "";
+        }
+        AutoVars av = { .target = r.name, .first_prereq = first, .all_prereqs = all.c(),
+            .stem = r.stem };
+        if state_file != null {
+            for (isize i = r.first_cmd; i >= 0; i = recipes.at(i).next) {
+                Str cmd(expand(recipes.at(i).text, &av));
+                sig = digest(sig ^ 255, cmd);
             }
-            *u8 stem = if (dot > 0) arena.dup(name, dot) else "";
-            AutoVars av = { .target = name, .first_prereq = first_pre, .all_prereqs = all_pre.c(),
-                .stem = stem };
+            u64 old = r.signature;
+            r.signature = r.base = sig;
+            if r.first_cmd >= 0 {
+                if (!depfile(r, false))
+                    return false;
+                if (!r.cached || old != r.signature)
+                    need = true;
+                r.cached = true;
+            } else if exists && (tst.mode & S_IFMT) == S_IFREG && !hash_source(r) {
+                fprintf(stderr, "make: cannot read '%s'\n", r.name);
+                return false;
+            }
+        }
+        r.rebuilt = r.phony || (need && r.first_cmd >= 0) || (!exists && r.has_rule);
+        if need && r.first_cmd >= 0 {
+            // Pattern recipes are shared. Keep each target's expansion private.
+            isize first_cmd = recipes.len();
+            for (isize i = r.first_cmd; i >= 0; i = recipes.at(i).next) {
+                Item cmd = { .text = expand(recipes.at(i).text, &av), .next = recipes.len() + 1 };
+                recipes.push(cmd);
+            }
+            recipes.at(recipes.len() - 1).next = -1;
+            r.first_cmd = first_cmd;
+        } else {
+            if r.top && !changed {
+                if (r.first_cmd >= 0)
+                    printf("make: '%s' is up to date.\n", r.name);
+                else
+                    printf("make: Nothing to be done for '%s'.\n", r.name);
+            }
+            r.first_cmd = -1;
+        }
+        true
+    }
 
-            for (isize i = 0; i < recipes.len(); i += 1) {
-                if (recipes.at(i).rule != ri)
-                    continue;
-                *u8 cmd = expand(recipes.at(i).text, &av);
-                bool line_silent = silent, ignore_err = false;
-                isize k = 0;
-                while cmd[k] == '@' || cmd[k] == '-' || cmd[k] == '+' || cmd[k] == ' ' ||
-                        cmd[k] == '\t' {
-                    if (cmd[k] == '@')
-                        line_silent = true;
-                    else if (cmd[k] == '-')
-                        ignore_err = true;
-                    k += 1;
-                }
-                *u8 run = &cmd[k];
-                if (dry_run || !line_silent)
-                    printf("%s\n", run);
-                ran = true;
-                if !dry_run {
-                    i64 st = run_sh(run, envp);
-                    if st != 0 && !ignore_err {
-                        fprintf(stderr, "make: *** [%s] Error %d\n", name, st);
-                        return 2;
+    fn bool advance(*Rule r) {
+        while r.first_cmd >= 0 {
+            *Item line = recipes.at(r.first_cmd);
+            r.first_cmd = line.next;
+            *u8 cmd = line.text;
+            bool quiet = silent;
+            r.ignore_err = false;
+            isize k = 0;
+            while cmd[k] == '@' || cmd[k] == '-' || cmd[k] == '+' || cmd[k] == ' ' ||
+                    cmd[k] == '\t' {
+                if (cmd[k] == '@')
+                    quiet = true;
+                if (cmd[k] == '-')
+                    r.ignore_err = true;
+                k += 1;
+            }
+            if (cmd[k] == 0)
+                continue;
+            if (dry_run || !quiet)
+                printf("%s\n", &cmd[k]);
+            if (dry_run)
+                continue;
+            r.pid = start_shell(&cmd[k], envp);
+            if r.pid < 0 {
+                fprintf(stderr, "make: *** [%s] %s\n", r.name, strerror(-r.pid));
+                return false;
+            }
+            r.state = 3;
+            return true;
+        }
+        if (r.rebuilt && state_file != null && !dry_run && !depfile(r, true))
+            return false;
+        r.state = 4;
+        true
+    }
+
+    fn bool ready(*Rule r) {
+        for (isize i = r.head; i >= 0; i = prereqs.at(i).next) {
+            isize dep = prereqs.at(i).dep;
+            if (dep >= 0 && rules.at(dep).state != 4)
+                return false;
+        }
+        true
+    }
+
+    fn bool build() {
+        Vec<isize> active;
+        isize begin = 0;
+        bool failed = false;
+        while begin < order.len() || active.len() > 0 {
+            if !failed {
+                for (isize i = begin; i < order.len() && active.len() < jobs; i += 1) {
+                    isize ri = *order.at(i);
+                    *Rule r = rules.at(ri);
+                    if (r.state != 2 || !ready(r))
+                        continue;
+                    if !prepare(ri) || !advance(r) {
+                        failed = true;
+                        break;
                     }
+                    if (r.state == 3)
+                        active.push(ri);
+                }
+                while (begin < order.len() && rules.at(*order.at(begin)).state != 2)
+                    begin += 1;
+            }
+            if (failed && active.len() == 0)
+                return false;
+            bool progress = false;
+            for (isize i = active.len() - 1; i >= 0; i -= 1) {
+                *Rule r = rules.at(*active.at(i));
+                i32 status = 0;
+                i64 rc = waitpid(r.pid, &status, if ((active.len() == 1 && !progress) ||
+                    failed) 0 else WNOHANG);
+                if (rc == 0 || rc == -EINTR)
+                    continue;
+                progress = true;
+                i64 code = if (wifsignaled(status)) 128 + wtermsig(status) else wexitstatus(status);
+                if rc < 0 || (code != 0 && !r.ignore_err) {
+                    fprintf(stderr, "make: *** [%s] Error %d\n", r.name, if (rc < 0) rc else code);
+                    r.cached = false;
+                    failed = true;
+                }
+                if !failed && !advance(r) {
+                    r.cached = false;
+                    failed = true;
+                }
+                if failed || r.state == 4 {
+                    isize tail = active.pop();
+                    if (i < active.len())
+                        *active.at(i) = tail;
                 }
             }
-            if (ran || rules.at(ri).phony)
-                rules.at(ri).rebuilt = true;
+            if (!progress && active.len() > 0)
+                nanosleep(0, 1000000);
         }
-
-        if top && !ran && !any_prereq_rebuilt {
-            if (has_recipe(ri))
-                printf("make: '%s' is up to date.\n", name);
-            else
-                printf("make: Nothing to be done for '%s'.\n", name);
-        }
-
-        rules.at(ri).state = 2;
-        0
+        !failed
     }
 }
 
 fn isize main(isize argc, **u8 argv) {
+    Map<Str, isize> ids(hash_str, eq_str);
     Make mk;
+    Map<Str, u64> inputs(hash_str, eq_str);
+    mk.inputs = &inputs;
+    mk.ids = &ids;
+    mk.jobs = 1;
+    mk.set_var("MAKE", argv[0], true, false);
     mk.envp = &argv[argc + 1];
     *u8 makefile = null, dir = null;
     Vec<*u8> goals;
 
     for (isize i = 1; i < argc; i += 1) {
         *u8 a = argv[i];
-        if strcmp(a, "--no-print-directory") == 0 {
+        Str opt(a);
+        if opt.eq_c("--check-content") {
+            mk.state_file = ".make-state";
+        } else if opt.n > 16 && mem_eq(a, "--check-content=", 16) {
+            mk.state_file = &a[16];
+        } else if strcmp(a, "--no-print-directory") == 0 {
             continue;
         } else if a[0] == '-' && a[1] != 0 {
             for (isize j = 1; a[j] != 0; j += 1) {
@@ -555,6 +1002,19 @@ fn isize main(isize argc, **u8 argv) {
                     mk.silent = true;
                 } else if c == 'B' {
                     mk.always_make = true;
+                } else if c == 'j' {
+                    *u8 value = &a[j + 1];
+                    if value[0] == 0 && i + 1 < argc {
+                        i += 1;
+                        value = argv[i];
+                    }
+                    u32 count = 0;
+                    if !parse_u32(value, &count) || count == 0 || count > 2147483647 {
+                        fprintf(stderr, "make: -j requires a positive job count\n");
+                        return 2;
+                    }
+                    mk.jobs = count as isize;
+                    break;
                 } else if c == 'f' {
                     if a[j + 1] != 0 {
                         makefile = &a[j + 1];
@@ -613,13 +1073,24 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
+    String flags;
+    flags.append("-j");
+    flags.append(mk.jobs as i64);
+    if (mk.silent)
+        flags.append(" -s");
+    if (mk.dry_run)
+        flags.append(" -n");
+    if (mk.always_make)
+        flags.append(" -B");
+    mk.set_var("MAKEFLAGS", flags.c(), true, false);
+
     if (!mk.parse(makefile))
         return 2;
 
     if goals.len() == 0 {
         for (isize i = 0; i < mk.rules.len(); i += 1) {
             *Rule r = mk.rules.at(i);
-            if r.has_rule && r.name[0] != '.' {
+            if r.has_rule && r.name[0] != '.' && mem_chr(r.name, '%', strlen(r.name) as isize) < 0 {
                 goals.push(r.name);
                 break;
             }
@@ -630,10 +1101,21 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
+    mk.index_rules();
+    if (mk.state_file != null)
+        mk.load_state();
     for (isize i = 0; i < goals.len(); i += 1) {
-        isize rc = mk.build(*goals.at(i), true);
-        if (rc != 0)
-            return rc;
+        isize ri = mk.get_rule(*goals.at(i));
+        mk.rules.at(ri).top = true;
+        if (!mk.plan(ri, 0))
+            return 2;
     }
-    0
+    bool ok = mk.build();
+    if mk.state_file != null && !mk.dry_run {
+        if !mk.save_state() {
+            fprintf(stderr, "make: cannot save state '%s'\n", mk.state_file);
+            return 2;
+        }
+    }
+    if (ok) 0 else 2
 }

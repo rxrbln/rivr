@@ -12,7 +12,11 @@ cd "$d"
 mkdir -p comp front codegen/ppc tests/libm
 cat > comp/main.cc <<'EOF'
 #include <cstdio>
-int main() {
+int main(int argc, char**) {
+  if (argc > 1) {
+    puts(RIVR_VERSION);
+    return 0;
+  }
 #ifdef RIVR_BACKEND_PPC
   extern void ppc();
   ppc();
@@ -39,6 +43,19 @@ check x86 BACKENDS=x86
 [ previous -ef objs/check/rivr ] || { echo "FAIL unchanged build relinked"; exit 1; }
 check x86 BACKENDS=x86 CXXFLAGS=-DREBUILD
 [ ! previous -ef objs/check/rivr ] || { echo "FAIL changed flags ignored"; exit 1; }
+
+timeout "${RIVR_TIMEOUT:-60}" make -s BUILD=objs/default BACKENDS=x86
+[ "$(objs/default/rivr --version)" = unknown ] || { echo 'FAIL version without Git metadata'; exit 1; }
+if command -v git >/dev/null; then
+	git init -q
+	for commit in first second; do
+		git -c user.name=rivr -c user.email=rivr@example.org -c commit.gpgsign=false \
+			commit --allow-empty -qm "$commit"
+		check x86 BACKENDS=x86 CXXFLAGS=-DREBUILD
+		[ "$(objs/check/rivr --version)" = "$(git log -1 --format='%H %cs' HEAD)" ] ||
+			{ echo 'FAIL version did not follow HEAD'; exit 1; }
+	done
+fi
 
 mkdir -p build tmp/worktree tmp/fuzz
 touch build/rivr

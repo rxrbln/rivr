@@ -1348,10 +1348,17 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
   if ((d & 3) != 0 || d < -(1ll << 27) || d >= (1ll << 27))
     return false;
   u32 insn = op | ((u32)(d >> 2) & 0x03FFFFFFu);
+#if defined(__APPLE__)
+  // MAP_JIT text: writable for this thread only while its write protection is off
+  pthread_jit_write_protect_np(0);
+#endif
 #ifndef _MSC_VER
   __atomic_store_n(rw, insn, __ATOMIC_RELEASE);
 #else
   *rw = insn;
+#endif
+#if defined(__APPLE__)
+  pthread_jit_write_protect_np(1);
 #endif
   flushCode((u8*)rw, 4);
   if (rxSite != rwSite)
