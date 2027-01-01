@@ -1258,14 +1258,16 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     }
   };
 
-  Vec<Vec<ElfReloc>> perReloc;
-  Vec<u32> label;
-  perReloc.resize(o.relocs.n);
+  Vec<ElfReloc> perReloc;
+  Vec<u32> relOff, label;
+  perReloc.reserve(o.relocs.n);
+  relOff.resize(o.relocs.n + 1);
   label.resize(o.relocs.n);
   for (u32 i = 0; i < o.relocs.n; i++) {
-    T.elfRelocs(o.relocs[i], perReloc[i]);
-    for (ElfReloc& x : perReloc[i])
-      if (x.atLabel && !label[i]) {
+    relOff[i] = perReloc.n;
+    T.elfRelocs(o.relocs[i], perReloc);
+    for (u32 j = relOff[i]; j < perReloc.n; j++)
+      if (ElfReloc& x = perReloc[j]; x.atLabel && !label[i]) {
         i32 cIdx;
         i64 cDelta;
         routeCode(o.relocs[i].off, cIdx, cDelta);
@@ -1275,14 +1277,15 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
                            (u64)((i64)o.relocs[i].off + cDelta), 0);
       }
   }
+  relOff[o.relocs.n] = perReloc.n;
   // the branches of functions with shortened accesses that cross one
   Vec<ElfBranch> branches;
   Vec<u32> brSym;
   if (relax) {
     Vec<u32> sites;
     for (u32 i = 0; i < o.relocs.n; i++)
-      for (const ElfReloc& x : perReloc[i])
-        if (x.relax && x.off == o.relocs[i].off)
+      for (u32 j = relOff[i]; j < relOff[i + 1]; j++)
+        if (const ElfReloc& x = perReloc[j]; x.relax && x.off == o.relocs[i].off)
           sites.push(x.off);
     std::sort(sites.p, sites.p + sites.n);
     auto after = [&](u32 at) { return (u32)(std::lower_bound(sites.p, sites.p + sites.n, at) - sites.p); };
@@ -1457,7 +1460,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
       cTmp.b = std::move(e.owned[ownCRela + (u32)cIdx]);
     Out& dstR = cIdx >= 0 ? cTmp : rt;
     Vec<u8>& dstBytes = cIdx >= 0 ? e.owned[ownCCode + (u32)cIdx] : (filterText ? e.owned[ownText] : o.text);
-    for (ElfReloc& x : perReloc[i]) {
+    for (u32 j = relOff[i]; j < relOff[i + 1]; j++) {
+      ElfReloc& x = perReloc[j];
       if (x.relax) {
         if (relax)
           rela(dstR, T, (u64)((i64)x.off + cDelta), 0, x.type, x.addend, dstBytes, 4);

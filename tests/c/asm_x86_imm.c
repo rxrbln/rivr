@@ -13,6 +13,11 @@ __attribute__((noinline)) static int boundaries(int x) {
   return x;
 }
 
+__attribute__((noinline)) static int three(int x, int y) {
+  asm("imul %1,%2,%0" : "+r"(x) : "i"(100), "r"(y));
+  return x;
+}
+
 int main() {
-  return alternative(3) != 300 || boundaries(1) != 31 * 255;
+  return alternative(3) != 300 || boundaries(1) != 31 * 255 || three(0, 4) != 400;
 }

@@ -873,6 +873,15 @@ struct Sel : ISel {
   }
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   u32 abiArgReg(const ArgLoc& l) override { return argReg(l); }
+  bool extendAdd(Inst* i, Inst* a, Inst* b) {
+    if (b->op != ::Op::SExt && b->op != ::Op::ZExt)
+      std::swap(a, b);
+    if ((b->op != ::Op::SExt && b->op != ::Op::ZExt) || realUsers(b) != 1 || (b->imm != 8 && b->imm != 16))
+      return false;
+    u16 op = b->op == ::Op::SExt ? (b->imm == 8 ? SXTAB : SXTAH) : (b->imm == 8 ? UXTAB : UXTAH);
+    putR(op, v(i), reg(a), reg(b->args[0]));
+    return true;
+  }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst* i) override { return true; }
@@ -1411,6 +1420,8 @@ struct Sel : ISel {
       }
       if (mulAdd(i))
         break;
+      if (extendAdd(i, a, b))
+        break;
       if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
         bool ca = folded[a->id] == F_COND;
         condAcc(i, ca ? b : a, ca ? a : b, false);
@@ -1479,9 +1490,10 @@ struct Sel : ISel {
       putR(MUL, v(i), ra, rb);
       break;
     }
-    case ::Op::MulHU: {
+    case ::Op::MulHU:
+    case ::Op::MulHS: {
       u32 ra = reg(a), rb = reg(b);
-      putR(MULHU, v(i), ra, rb);
+      putR(i->op == ::Op::MulHS ? SMULL : MULHU, v(i), ra, rb);
       break;
     }
     case ::Op::DivS:
@@ -1668,7 +1680,9 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CondBr: branch(i); break;
-    case ::Op::JumpTable: stdJumpTable(i, {P_LAB, LDR, ADDR, P_JR, 0, 0, 0, JT_IDX}); break;
+    case ::Op::JumpTable:
+      stdJumpTable(i, {P_LAB, LDR, ADDR, P_JR, 0, 0, 0, T.fixedLow ? (u8)(JT_IDX | JT_ABS) : (u8)JT_IDX});
+      break;
     case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }

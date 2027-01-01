@@ -1320,14 +1320,15 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
           bad("invalid shift count", line);
       } else if (op >= NOT && op <= IDIV && na == 1 && (s0->k == XOp::Reg || s0->k == XOp::Mem)) {
         xEnc(w, 0, b8 ? 0xF6 : 0xF7, nullptr, op - TEST + 1, *s0, false, 0, 0);
-      } else if (op == IMUL && na >= 2 && a[na - 1].k == XOp::Reg && (a[na - 2].k == XOp::Reg || a[na - 2].k == XOp::Mem) && (na == 2 || a[0].k == XOp::Imm)) {
-        i64 v = na == 3 ? immOk(a[0], w) : 0;
-        if (na == 2)
+      } else if (op == IMUL && na >= 2 && na <= 3 && a[na - 1].k == XOp::Reg &&
+                 (a[na - 2].k == XOp::Reg || a[na - 2].k == XOp::Mem || (na == 2 && a[0].k == XOp::Imm)) && (na == 2 || a[0].k == XOp::Imm)) {
+        i64 v = a[0].k == XOp::Imm ? immOk(a[0], w) : 0;
+        if (a[0].k != XOp::Imm)
           xEnc(w, 0, 0x0FAF, &a[1], 0, a[0], false, 0, 0);
         else if (v >= -128 && v <= 127)
-          xEnc(w, 0, 0x6B, &a[2], 0, a[1], false, v, 1);
+          xEnc(w, 0, 0x6B, &a[na - 1], 0, a[1], false, v, 1);
         else
-          xEnc(w, 0, 0x69, &a[2], 0, a[1], false, v, nimm);
+          xEnc(w, 0, 0x69, &a[na - 1], 0, a[1], false, v, nimm);
       } else if ((op == INC || op == DEC) && na == 1 && (s0->k == XOp::Reg || s0->k == XOp::Mem)) {
         if (!isX64 && !b8 && s0->k == XOp::Reg)
           xEnc(w, 0, op == INC ? 0x40 : 0x48, nullptr, 0, *s0, true, 0, 0);

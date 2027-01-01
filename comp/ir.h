@@ -380,6 +380,11 @@ inline bool hasTgt(Op op) {
   return op == Op::Br || op == Op::CondBr || op == Op::CountBr || op == Op::PatchJmp || op == Op::LoadTrap || op == Op::StoreTrap;
 }
 
+inline u8 tgtCount(Op op) {
+  return op == Op::CondBr || op == Op::CountBr ? 2 : hasTgt(op) ? 1
+                                                                : 0;
+}
+
 struct Inst {
   Op op;
   u8 ty = IT_W;

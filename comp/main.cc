@@ -604,6 +604,7 @@ extern "C"
       if (find(n) == exts.n)
         exts.push(n);
     }
+  u32 own = exts.n;
   for (std::string_view o : ops) {
     std::string_view n = svSub(o, 1);
     u32 k = find(n);
@@ -613,6 +614,12 @@ extern "C"
       if (k == exts.n)
         fatal("extension '%.*s' is not enabled", (int)n.size(), n.data());
       exts.erase(k);
+      own -= k < own;
+      for (k = own; k--;)
+        if (T->extOf(exts[k], n)) {
+          exts.erase(k);
+          own--;
+        }
     }
   }
   for (std::string_view n : exts)

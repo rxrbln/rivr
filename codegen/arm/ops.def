@@ -43,6 +43,12 @@ OP(CRC32,      "crc32",      scOp(OC_MUL))  // rd, rn, rm; aux: sz (0 B, 1 H, 2 
 OP(ADDLSL,     "addlsl",     0,                   EF_ALU,         0x8B000000)  // rd, rn, rm, imm: rd = rn + (rm << imm)
 OP(MADD,       "madd",       0,                   EF_MADD,        0x9B000000)
 OP(MSUB,       "msub",       0,                   EF_MADD,        0x9B008000)  // rd, rn, rm, ra: rd = ra + rn * rm / ra - rn * rm
+OP(SMADDL,     "smaddl",     scOp(OC_MUL64),      EF_MADD,        0x9B200000)
+OP(UMADDL,     "umaddl",     scOp(OC_MUL64),      EF_MADD,        0x9BA00000)
+OP(SMSUBL,     "smsubl",     scOp(OC_MUL64),      EF_MADD,        0x9B208000)
+OP(UMSUBL,     "umsubl",     scOp(OC_MUL64),      EF_MADD,        0x9BA08000)
+OP(SMULL,      "smull",      scOp(OC_MUL64),      EF_MADD,        0x9B207C00)
+OP(UMULL,      "umull",      scOp(OC_MUL64),      EF_MADD,        0x9BA07C00)
 // rd, imm = imm16 | hw << 16; MOVK also reads rd
 OP(MOVZ,       "movz",       scOp(OC_ALU),        EF_MOVW,        0xD2800000, OF_INV)
 OP(MOVN,       "movn",       scOp(OC_ALU),        EF_MOVW,        0x92800000, OF_INV)

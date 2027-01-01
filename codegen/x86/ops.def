@@ -82,6 +82,7 @@ OP(VFMADD,        "vfmadd")  // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
 OP(UCOMI,         "ucomi",          scOp(OC_FADD, 0, 1),  8 << 4 | 5,      0x2E)  // a, b
 OP(CVTSI2F,       "cvtsi2f",        scOp(OC_FADD),        8 << 4 | 7,      0x2A)
 OP(VCVTUSI2F,     "vcvtusi2f",      scOp(OC_FADD))  // AVX-512F: u64 to f32 or f64
+OP(VCVTTF2USI,    "vcvttf2usi",     scOp(OC_FADD))  // AVX-512F: f32 or f64 to unsigned word
 OP(CVTTF2SI,      "cvttf2si",       scOp(OC_FADD),        8 << 4 | 9,      0x2C)  // d, s with a 64-bit integer side
 OP(CVTF2SI,       "cvtf2si",        scOp(OC_FADD),        8 << 4 | 9,      0x2D)  // rounded in the current mode
 OP(CVTF2F,        "cvtf2f",         scOp(OC_FADD),        8 << 4 | 3,      0x5A)  // d, s; imm = source precision
@@ -324,6 +325,7 @@ OP(FSQRTM,        "fsqrt.m",        0,                    8 << 4 | 4,      0x51)
 OP(CVTSI2FM,      "cvtsi2f.m",      0,                    8 << 4 | 8,      0x2A)  // d, mem; aux = p | (i32 ? 2 : 0)
 OP(VCVTUSI2FM,    "vcvtusi2f.m")
 OP(CVTF2FM,       "cvtf2f.m",       0,                    8 << 4 | 4,      0x5A)  // d, mem; aux = source precision
+OP(VCVTTF2USIM,   "vcvttf2usi.m")
 OP(CVTTF2SIM,     "cvttf2si.m",     0,                    8 << 4 | 10,     0x2C)  // d, mem; aux = source precision
 // as the stores (mem, value; MF_DATA: value), msize bytes: cmp [m], b /
 // cmp [m], aux; read-modify-write (ISel::memUpdate) [m] op= b / aux
@@ -377,7 +379,7 @@ OP(LZCNT,         "lzcnt",          scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FB
 OP(TZCNT,         "tzcnt",          scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FBC)  // BMI1: d, s; aux = 1 for 32 bits
 OP(POPCNT,        "popcnt",         scOp(OC_ALU, 0, 1),   4 << 4 | 8 | 2,  0x0FB8)  // SSE4.2/POPCNT: d, s; aux = 1 for 32 bits
 OP(PCLMULQDQ,     "pclmulqdq",      scOp(OC_VMUL),        9 << 4 | 4,      vxB(0x66, 3, 0x44))  // PCLMULQDQ: d, d, s, imm8
-OP(CRC32,         "crc32",          scOp(OC_MUL))  // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
+OP(CRC32,         "crc32")  // SSE4.2: d, d, s; aux = byte width (1, 2, 4, 8)
 OP(INC,           "inc",            scOp(OC_ALU, 0, 1))
 OP(DEC,           "dec",            scOp(OC_ALU, 0, 1))  // d, d: d + 1, d - 1 (CF kept), aux = 1 for 32 bits
 // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D

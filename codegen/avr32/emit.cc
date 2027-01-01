@@ -537,6 +537,8 @@ void AVR32::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   e32(0xE0A00000u);
   if (mainTy == IT_VOID)
     e16((u16)(0x3000 | R12));  // mov r12, 0
+  else if (mainTy == IT_I64)
+    e16((u16)((R10 << 9) | 0x0090 | R12));  // mov r12, r10 (the low word of r11:r10)
   // r8 = 1 (NR_EXIT); scall
   e16((u16)(0x3000 | (1 << 4) | R8));
   e16(0xD733);

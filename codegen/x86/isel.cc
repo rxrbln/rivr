@@ -482,13 +482,19 @@ struct Sel : ISel {
         putMemLoad(CVTTF2SIM, v(i), a, p);
         break;
       }
+      if (!i->sign && evex()) {
+        if (memLoad(a))
+          putMemLoad(VCVTTF2USIM, v(i), a, p);
+        else
+          putSse1(VCVTTF2USI, v(i), reg(a), p);
+        break;
+      }
       u32 s = reg(a);
       if (i->sign) {
         putSse1(CVTTF2SI, v(i), s, p);
         break;
       }
-      // i386's u32 (x86-64's unsigned words are expand.cc's): values from
-      // 2^31 convert as x - 2^31 and get the top bit back
+      // i386's u32: values from 2^31 convert as x - 2^31 and get the top bit back
       u32 r0 = newV(), r1 = newV(), t = newV(RC_FP), top = newV();
       u32 c = fbits(p ? 0x41E0000000000000ull : 0x4F000000ull);
       putSse1(CVTTF2SI, r0, s, p);
@@ -1123,7 +1129,7 @@ struct Sel : ISel {
       case ::Op::VSplat: return (avx() || avx1() || evex()) && laneBytes(u->ty) == l->size;
       case ::Op::FSqrt: return u->ty == l->ty;
       case ::Op::FConv: return (u->ty == IT_F32 || u->ty == IT_F64) && u->ty != l->ty && sseF(u->ty);
-      case ::Op::FToI: return u->sign && !(m32 && u->imm);
+      case ::Op::FToI: return (u->sign || (evex() && !u->imm)) && !(m32 && u->imm);
       case ::Op::FMA: {
         if (!(M.features & FT_FMA) || u->ty != l->ty)
           return false;
@@ -1181,6 +1187,8 @@ struct Sel : ISel {
       return (u->op == ::Op::Eq || u->op == ::Op::Ne || u->op == ::Op::LtU || u->op == ::Op::LeU) &&
              (u64)x->imm < (1ull << bits);
     }
+    if (u->op == ::Op::Crc32)
+      return l->ty == IT_W && b == l && (l->size == 1 || l->size == 2 || l->size == 4 || l->size == 8) && l->size == u->size && l->size <= W;
     if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
       return false;
     if (u->op == ::Op::CallInd) {
@@ -5442,9 +5450,18 @@ struct Sel : ISel {
       return;
     }
     case ::Op::Crc32: {
-      u32 ra = reg(a), rb = reg(b);
+      u32 ra = reg(a);
       putMv(v(i), ra);
-      put2(CRC32, v(i), i->size == 1 ? byteReg(rb) : rb).aux = i->size;
+      if (memLoad(b)) {
+        MInst m = m2(CRC32, v(i), 0);
+        m.aux = i->size;
+        m.msize = b->size;
+        memAt(m, b, 2);
+        put(m);
+      } else {
+        u32 rb = reg(b);
+        put2(CRC32, v(i), i->size == 1 ? byteReg(rb) : rb).aux = i->size;
+      }
       return;
     }
     case ::Op::Bswap: {

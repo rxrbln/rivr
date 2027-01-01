@@ -47,6 +47,7 @@ bool RISCV::enableExt(ExtQuery q) {
       {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_MINMAX | FT_ABS | FT_ANDN},
       {"zbc", EXT_ZBC, FT_CLMUL},
       {"zbs", EXT_ZBS, 0},
+      {"zca", EXT_ZCA, 0},
       {"zcb", EXT_ZCB, 0},
       {"zicond", EXT_ZICOND, FT_SELECT},
       {"zicbop", EXT_ZICBOP, FT_PREFETCH},
@@ -165,9 +166,12 @@ bool RISCV::enableExt(ExtQuery q) {
   if ((ext & EXT_V) && (ext & EXT_ZVFH))
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
-  if (all || c) {
-    hit = true;
-    ext |= EXT_C;
+  if (ext & EXT_ZCB)
+    ext |= EXT_ZCA;
+  if (all || c || (ext & (EXT_C | EXT_ZCA))) {
+    hit |= all || c;
+    if (all || c)
+      ext |= EXT_C;
     elfFlags |= 1;  // EF_RISCV_RVC
     // most 16-bit forms reach x8..x15 and f8..f15 only
     for (u32 r = 8; r < 16; r++) {
@@ -201,7 +205,7 @@ void RISCV::archNames() {
       {!!(ext & EXT_ZFA), "zfa1p0"},
       {!!(features & FT_F16), "zfh1p0"},
       {!!(features & FT_F16CVT), "zfhmin1p0"},
-      {!!(ext & EXT_ZCB), "zca1p0"},
+      {!!(ext & EXT_ZCA), "zca1p0"},
       {!!(ext & EXT_ZCB), "zcb1p0"},
       {!!(ext & EXT_ZBA), "zba1p0"},
       {!!(ext & EXT_ZBB), "zbb1p0"},
@@ -764,7 +768,7 @@ static u32 cj(u32 f3, i64 off) {
 }
 static bool fitsCB(i64 d) { return d >= -256 && d < 256; }
 static bool fitsCJ(i64 d) { return d >= -2048 && d < 2048; }
-static u32 compress(u32 w, bool w64) {
+static u32 compress(u32 w, bool w64, bool fullC) {
   u32 op = w & 0x7f, rd = (w >> 7) & 31, f3 = (w >> 12) & 7, rs1 = (w >> 15) & 31, rs2 = (w >> 20) & 31, f7 = w >> 25;
   i64 immI = (i32)w >> 20, immS = (i64)((i32)w >> 25) * 32 | ((w >> 7) & 31);
   // CA: rd' op= rs2'
@@ -832,7 +836,7 @@ static u32 compress(u32 w, bool w64) {
   case 0x03:
   case 0x07: {  // LOAD: lw, ld; LOAD-FP: fld, on RV32 flw in the place of ld
     bool fp = op == 0x07, d = f3 == 3;
-    if (!d && (f3 != 2 || (fp && w64)))
+    if ((fp && !fullC) || (!d && (f3 != 2 || (fp && w64))))
       return 0;
     u32 c3 = fp && d ? 1 : d || fp ? 3
                                    : 2;
@@ -854,7 +858,7 @@ static u32 compress(u32 w, bool w64) {
   case 0x23:
   case 0x27: {  // STORE: sw, sd; STORE-FP: fsd, on RV32 fsw
     bool fp = op == 0x27, d = f3 == 3;
-    if (!d && (f3 != 2 || (fp && w64)))
+    if ((fp && !fullC) || (!d && (f3 != 2 || (fp && w64))))
       return 0;
     u32 c3 = fp && d ? 5 : d || fp ? 7
                                    : 6;
@@ -935,10 +939,11 @@ static u32 compressZcb(u32 w) {
 namespace {
 struct RvEmitter : Emitter {
   RvEmitter(MFunc& fn, Obj& ob, const RISCV& T, bool smallText_)
-      : Emitter(fn, ob), w64(T.w64), fp64(T.ext & EXT_D), c(T.ext & EXT_C), zcb(T.ext & EXT_ZCB),
+      : Emitter(fn, ob), w64(T.w64), fp64(T.ext & EXT_D), c(T.ext & EXT_C), zca(T.ext & EXT_ZCA), zcb(T.ext & EXT_ZCB),
         xthead(T.ext & EXT_XTHEADVECTOR), pic(T.pic), obj(T.object), smallText(smallText_) {}
   bool w64, fp64;
-  bool c;  // C: 16-bit forms where they exist
+  bool c;    // full C, including its floating-point forms
+  bool zca;  // integer compressed forms
   bool callWord = false;
   bool zcb;        // Zcb: more of them
   bool xthead;     // XTheadVector (RVV 0.7.1) encodings
@@ -956,10 +961,10 @@ struct RvEmitter : Emitter {
   }
   // RV32: c.jal, a function already placed near enough
   bool cjalCall(u32 sym, i64 here) const {
-    return c && !w64 && !pic && !obj && o.ir && sym < o.ir->funcs.n && o.funcs[sym].size &&
+    return (c || zca) && !w64 && !pic && !obj && o.ir && sym < o.ir->funcs.n && o.funcs[sym].size &&
            fitsCJ((i64)o.funcs[sym].off - ((i64)base + here));
   }
-  u32 codeAlign() override { return c ? 2 : 4; }
+  u32 codeAlign() override { return c || zca ? 2 : 4; }
   // callWord: the last instruction with a 16-bit form before an indirect call
   // (MF_TGT) stays 32 bits wide where that puts the call at a word
   void prepare() override {
@@ -970,7 +975,7 @@ struct RvEmitter : Emitter {
     for (const MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
         shrink &= (m.flags & MF_DBG) || (m.op != OP_TABLE && m.op != OP_ASM && m.op != P_LAB);
-    callWord = c && f.callWord && !f.size;
+    callWord = (c || zca) && f.callWord && !f.size;
     if (!callWord)
       return;
     Vec<u8> code;
@@ -1035,7 +1040,7 @@ struct RvEmitter : Emitter {
   }
   // a branch on a register x8..x15 against zero: c.beqz, c.bnez
   RIVR_NOINLINE bool cbz(const MInst& m, u32& r) {
-    if (!c || (m.op != BEQ && m.op != BNE))
+    if (!(c || zca) || (m.op != BEQ && m.op != BNE))
       return false;
     u32 a = m.r[0] & 31, b = m.r[1] & 31;
     r = b == ZERO ? a : a == ZERO ? b
@@ -1054,8 +1059,8 @@ struct RvEmitter : Emitter {
   // jal, 3 over auipc and jalr
   u8 relax(const MInst& m, i64 d) override {
     if (m.op == P_J)
-      return c && fitsCJ(d) ? 0 : fitsJ(d) ? (c ? 1 : 0)
-                                           : 2;
+      return (c || zca) && fitsCJ(d) ? 0 : fitsJ(d) ? (c || zca ? 1 : 0)
+                                                    : 2;
     u32 r;
     bool z = cbz(m, r);
     if (fitsB(d))
@@ -1066,9 +1071,9 @@ struct RvEmitter : Emitter {
   void encode(const MInst& m, u8 reach, i64 here) override {
     u32 at = buf->n, nr = rel->n;
     encode32(m, reach, here);
-    if (!c || rel->n != nr || buf->n - at != 4 || row(m.op).fmt == F_B || m.op == P_J)
+    if (!(c || zca) || rel->n != nr || buf->n - at != 4 || row(m.op).fmt == F_B || m.op == P_J)
       return;
-    u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w, w64);
+    u32 w = (u32)getN(&(*buf)[at], 4, false), h = compress(w, w64, c);
     if (!h && zcb)
       h = compressZcb(w);
     if (!h || ((m.flags & MF_TGT) && !((base + here) & 2)))
@@ -1363,7 +1368,7 @@ struct RvEmitter : Emitter {
       }
       case P_J: {
         i64 d = dest(m) - here;
-        if (reach == 0 && c) {
+        if (reach == 0 && (c || zca)) {
           b16(cj(5, d));
           break;
         }

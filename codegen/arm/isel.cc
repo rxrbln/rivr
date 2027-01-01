@@ -780,6 +780,19 @@ struct Sel : ISel {
     }
   }
 
+  // a product of extended 32-bit values, which a widening form takes as they
+  // are: 1 signed, 0 unsigned, -1 none
+  RIVR_NOINLINE i32 wideSign(Inst* m) const {
+    if (!m || m->op != ::Op::Mul || m->ty != IT_W || low32(m) || m->args[0]->op != m->args[1]->op)
+      return -1;
+    Inst* a = m->args[0];
+    Inst* b = m->args[1];
+    if (a->imm != 32 || b->imm != 32)
+      return -1;
+    return a->op == ::Op::SExt ? 1 : a->op == ::Op::ZExt ? 0
+                                                         : -1;
+  }
+
   // the product of a sum, difference or negation that madd or msub takes: a word
   // multiplication only it uses, in its block, not beside an immediate
   RIVR_NOINLINE Inst* fusedProduct(Inst* s) {
@@ -1102,8 +1115,14 @@ struct Sel : ISel {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
       Inst* o = m == b ? a : b;
-      u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
-      putR3(sub ? MSUB : MADD, v(d), rn, rm, ro).aux = low32(d);
+      i32 ws = wideSign(m);
+      if (ws >= 0) {
+        u32 rn = reg(m->args[0]->args[0]), rm = reg(m->args[1]->args[0]), ro = reg(o);
+        putR3(sub ? (ws ? SMSUBL : UMSUBL) : (ws ? SMADDL : UMADDL), v(d), rn, rm, ro);
+      } else {
+        u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
+        putR3(sub ? MSUB : MADD, v(d), rn, rm, ro).aux = low32(d);
+      }
       return;
     }
     u32 form;
@@ -2901,6 +2920,13 @@ struct Sel : ISel {
     case ::Op::Xor: {
       if (fusedMul(i))
         break;  // in the sum's madd or msub
+      if (i->op == ::Op::Mul) {
+        i32 ws = wideSign(i);
+        if (ws >= 0) {
+          putR3(ws ? SMULL : UMULL, v(i), reg(a->args[0]), reg(b->args[0]), XZR);
+          break;
+        }
+      }
       u16 op = i->op == ::Op::Mul ? MUL : i->op == ::Op::DivS ? SDIV
                                       : i->op == ::Op::DivU   ? UDIV
                                       : i->op == ::Op::And    ? AND

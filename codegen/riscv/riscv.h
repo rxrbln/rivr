@@ -97,7 +97,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_THFMEMIDX = 1u << 20,
                  EXT_F = 1u << 21,
                  EXT_D = 1u << 22,
-                 EXT_ZVL128B = 1u << 23 };
+                 EXT_ZVL128B = 1u << 23,
+                 EXT_ZCA = 1u << 24 };
 
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
@@ -185,6 +186,8 @@ struct RISCV : Target {
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   bool invariant(const MInst& m) override;
   bool enableExt(ExtQuery q) override;
+  // the letter after the Z names the extension it belongs to (zvbb: v, zcb: c)
+  bool extOf(std::string_view ext, std::string_view base) override { return base.size() == 1 && ext.size() > 2 && ext[0] == 'z' && ext[1] == base[0]; }
   void floatAbi();
   void archNames();
   void archAttribute();

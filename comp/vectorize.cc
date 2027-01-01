@@ -840,10 +840,6 @@ struct Vectorizer : VecBase {
           hi = f->imm;
           return true;
         }
-        if (c->args[0] == f && c->args[1] == t && t->op == Op::Const) {
-          hi = t->imm;
-          return true;
-        }
       }
     }
     return false;
@@ -3779,6 +3775,54 @@ struct Vectorizer : VecBase {
       return grp[a] == ~0u && grp[b] == ~0u && mem[a].st == 1 && mem[b].st == 1 &&
              same(mem[a], mem[b]) && mem[a].sz == mem[b].sz;
     };
+    // One check per exact address/order key; probing replaces the earlier-access scan.
+    struct SeenSet {
+      struct Key {
+        u64 base = 0;
+        i64 disp = 0;
+        u32 ix = 0, sz = 0, meta = 0;
+        bool operator==(const Key& o) const { return base == o.base && disp == o.disp && ix == o.ix && sz == o.sz && meta == o.meta; }
+      };
+      Vec<Key> slots;
+      u32 mask = 0;
+      void reset(u32 n) {
+        u32 cap = 1;
+        while (cap < 4 * n)
+          cap <<= 1;
+        slots.assign(cap, Key{});
+        mask = cap - 1;
+      }
+      static u32 at(const Key& k) {
+        u64 h = k.base * 0x9e3779b97f4a7c15ull ^ (u64)k.disp * 0xbf58476d1ce4e5b9ull ^ k.ix * 0x517cc1b727220a95ull ^
+                ((u64)k.sz << 32 | k.meta) * 0x94d049bb133111ebull;
+        h ^= h >> 31;
+        return (u32)h;
+      }
+      bool has(const Key& k) const {
+        if (!k.base)
+          return false;
+        for (u32 i = at(k) & mask;; i = (i + 1) & mask) {
+          const Key& x = slots[i];
+          if (!x.base)
+            return false;
+          if (x == k)
+            return true;
+        }
+      }
+      void add(const Key& k) {
+        if (!k.base)
+          return;
+        for (u32 i = at(k) & mask;; i = (i + 1) & mask) {
+          Key& x = slots[i];
+          if (x == k)
+            return;
+          if (!x.base) {
+            x = k;
+            return;
+          }
+        }
+      }
+    } seenSet;
     for (u32 s = 0; s < mem.n; s++) {
       if (mem[s].op->op != Op::Store)
         continue;
@@ -3793,9 +3837,30 @@ struct Vectorizer : VecBase {
       // a between the stores of a merged s (the scalar order of the path)
       u32 vps = vp[s];
       auto cls = [&](u32 a) -> u32 { return slast[s] != ~0u && a > lo && a < slast[s] ? 2 : vp[a] > vps; };
+      seenSet.reset(mem.n);
       for (u32 o = 0; o < mem.n; o++) {
         const Mem &q = mem[s], &p = mem[o];
         bool st = p.op->op == Op::Store;
+        u32 co = cls(o);
+        auto key = [&](u32 a, bool stencil) {
+          const Mem& m = mem[a];
+          bool grouped = !stencil && grp[a] != ~0u;
+          if (stencil && (grp[a] != ~0u || m.st != 1))
+            return SeenSet::Key{};
+          u32 flags = grouped ? 0u : (m.ineg ? 32u : 0u) | (m.rev ? 64u : 0u);
+          return SeenSet::Key{grouped ? (u64)grp[a] + 1 : (u64)m.base->id + 1, grouped || stencil ? 0 : m.disp,
+                              grouped || !m.ix ? 0u : m.ix->id + 1, grouped ? 0 : m.sz,
+                              co | (st ? 4u : 0u) | (stencil ? 8u : grouped ? 16u
+                                                                            : 0u) |
+                                  flags};
+        };
+        SeenSet::Key onceKey = key(o, false), stencilKey = key(o, true);
+        bool seen = seenSet.has(onceKey) || seenSet.has(stencilKey);
+        if (o != s) {
+          seenSet.add(onceKey);
+          if (!st || o > s)
+            seenSet.add(stencilKey);
+        }
         if (o == s || (st && o < s))
           continue;
         // a store reaching another iteration's access of the same array
@@ -3808,11 +3873,6 @@ struct Vectorizer : VecBase {
           continue;
         // one check per pair of distinct arrays, a group's members as one;
         // same-base unit-stride stencil accesses coalesce into [pLo, pHi]
-        bool seen = false;
-        u32 co = cls(o);
-        for (u32 e = 0; e < o && !seen; e++)
-          seen = e != s && (mem[e].op->op == Op::Store) == st && cls(e) == co &&
-                 (once(e, o) || ((!st || e > s) && sameStencil(e, o)));
         if (seen)
           continue;
         if (!emit) {

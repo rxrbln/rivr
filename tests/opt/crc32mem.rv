@@ -1,0 +1,26 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// SSE4.2 CRC32 reads its source directly from memory, including wide loads
+// ir-target: x86-64
+// ir-flags: --cpu x86-64-v2
+// asm-not: ld8u
+// asm-not: ld64
+
+pub fn u32 crc32c(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1) {
+            if ((c & 1) != 0)
+                c = (c >> 1) ^ 0x82f63b78;
+            else
+                c >>= 1;
+        }
+    }
+    ~c
+}
+
+fn isize main() {
+    if (crc32c(0, "123456789", 9) != 0xe3069283) 1 else 42
+}

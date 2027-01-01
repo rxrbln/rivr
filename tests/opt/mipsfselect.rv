@@ -1,0 +1,48 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// MIPS IV: conditional moves for floating-point comparisons and results
+// modes: cpu ext
+// ir-target: mips64
+// ir-flags: --cpu +r1
+// asm: fcmov
+
+pub fn f64 select64(f64 a, f64 b, f64 c) {
+    if (a == b) c else a
+}
+
+pub fn f64 select32(f32 a, f32 b, f32 c) {
+    (if (a != b) c else a) as f64
+}
+
+pub fn i64 selectInt(f64 a, f64 b, i64 c, i64 d) {
+    if (a == b) c else d
+}
+
+pub fn f64 selectInt64(i64 a, i64 b, f64 c, f64 d) {
+    if (a == b) c else d
+}
+
+pub fn f64 selectInt32(i64 a, i64 b, f32 c, f32 d) {
+    (if (a != b) c else d) as f64
+}
+
+fn isize main() {
+    fn f64(f64, f64, f64) a = select64;
+    fn f64(f32, f32, f32) b = select32;
+    fn i64(f64, f64, i64, i64) c = selectInt;
+    fn f64(i64, i64, f64, f64) d = selectInt64;
+    fn f64(i64, i64, f32, f32) e = selectInt32;
+    i64 bad = 0;
+    bad += (a(1.5, 1.5, 7.0) != 7.0) as i64;
+    bad += (a(1.5, 2.5, 7.0) != 1.5) as i64 << 1;
+    bad += (b(1.5, 1.5, 8.0) != 1.5) as i64 << 2;
+    bad += (b(1.5, 2.5, 8.0) != 8.0) as i64 << 3;
+    bad += (c(1.5, 1.5, 11, 12) != 11) as i64 << 4;
+    bad += (c(1.5, 2.5, 11, 12) != 12) as i64 << 5;
+    bad += (d(3, 3, 13.0, 14.0) != 13.0) as i64 << 6;
+    bad += (d(3, 4, 13.0, 14.0) != 14.0) as i64 << 7;
+    bad += (e(3, 3, 15.0, 16.0) != 16.0) as i64 << 8;
+    bad += (e(3, 4, 15.0, 16.0) != 15.0) as i64 << 9;
+    bad as isize
+}

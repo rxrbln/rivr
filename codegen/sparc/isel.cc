@@ -867,12 +867,16 @@ struct Sel : ISel {
     }
     u32 ra = reg(a), rb = reg(b);
     if (!s) {
+      putP(WRY);
       putR(UDIV, d, ra, rb);
       return;
     }
     u32 sg = newV();
     putI(SRA, sg, ra, 31);
-    putR3(SDIV, d, ra, rb, sg);
+    MInst& w = putP(WRY);
+    w.nu = 1;
+    w.r[0] = sg;
+    putR(SDIV, d, ra, rb);
   }
 
   // --- VIS vectors: lanes in the doubles (big endian, lane 0 the most

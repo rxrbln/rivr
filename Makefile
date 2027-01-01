@@ -287,6 +287,11 @@ test test-all: test-fences
 test-fences: $(BUILD)/rivr
 	RIVR=$< tests/fences.sh
 
+.PHONY: test-sparc
+test test-all: test-sparc
+test-sparc: $(BUILD)/rivr
+	RIVR=$< tests/sparc.sh
+
 .PHONY: test-rv32
 test test-all: test-rv32
 test-rv32: $(BUILD)/rivr

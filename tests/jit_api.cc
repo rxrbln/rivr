@@ -6,6 +6,7 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "comp/ir_io.h"
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -378,6 +379,81 @@ static bool testNonFatalError(Target& T) {
 }
 
 // ARM's PLT stub loads the pc from the slot: ldr ip, [pc, #4]; ldr pc, [pc, ip]
+static bool testIrTargetRoundTrip(Target& T) {
+  const size_t savedFiles = srcFiles.n;
+  srcFiles.push(SrcFile{"test.rv", nullptr, 0, false});
+  IRModule M;
+  M.wordBits = T.wordBits();
+  M.ptrBits = T.ptrBits();
+  M.cc = T.cc;
+  M.abiExt = T.abiExt;
+  M.bigEndian = T.bigEndian;
+  M.pe = T.pe;
+  M.regStack = T.regStack;
+  M.softFloat = T.softFloat;
+  M.softDouble = T.softDouble;
+  M.ownHelpers = T.helpers().provides != 0;
+
+  IRFunc* fast = addFunc(M, "fast_target", IT_W, {}, true);
+  fast->sites.push(InlineSite{});
+  {
+    Block* b = fast->newBlock(nullptr);
+    fast->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, fast->emitConstEnd(b, 999, IT_W));
+  }
+  IRFunc* disp = addFunc(M, "patch_dispatch", IT_W, {}, true);
+  disp->sites.push(InlineSite{});
+  {
+    Block* entry = disp->newBlock(nullptr);
+    Block* fb = disp->newBlock(nullptr);
+    irEmitPatchJmp(disp, entry, fb, 0x1234u);
+    disp->emitEnd(fb, Op::Ret, IT_VOID, IRFunc::zeroLoc, disp->emitConstEnd(fb, 100, IT_W));
+  }
+  IRFunc* ld = addFunc(M, "load_or_trap", IT_W, {IT_W, IT_W}, true);
+  ld->sites.push(InlineSite{});
+  {
+    Block* entry = ld->newBlock(nullptr);
+    Block* trap = ld->newBlock(nullptr);
+    Inst* ptr = ld->emitEnd(entry, Op::Arg, IT_W);
+    ptr->imm = 0;
+    Inst* fb = ld->emitEnd(entry, Op::Arg, IT_W);
+    fb->imm = 1;
+    Inst* v = ld->emitEnd(entry, Op::LoadTrap, IT_W, IRFunc::zeroLoc, ptr);
+    v->size = 8;
+    v->tgt[0] = trap;
+    ld->hasTraps = true;
+    ld->emitEnd(entry, Op::Ret, IT_VOID, IRFunc::zeroLoc, v);
+    Inst* c7 = ld->emitConstEnd(trap, 7, IT_W);
+    Inst* res = ld->emitEnd(trap, Op::Add, IT_W, IRFunc::zeroLoc, fb, c7);
+    ld->emitEnd(trap, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+  }
+  IRFunc* st = addFunc(M, "store_or_trap", IT_VOID, {IT_W, IT_W}, true);
+  st->sites.push(InlineSite{});
+  {
+    Block* entry = st->newBlock(nullptr);
+    Block* trap = st->newBlock(nullptr);
+    Inst* ptr = st->emitEnd(entry, Op::Arg, IT_W);
+    ptr->imm = 0;
+    Inst* val = st->emitEnd(entry, Op::Arg, IT_W);
+    val->imm = 1;
+    Inst* v = st->emitEnd(entry, Op::StoreTrap, IT_VOID, IRFunc::zeroLoc, ptr, val);
+    v->size = 8;
+    v->tgt[0] = trap;
+    st->hasTraps = true;
+    st->emitEnd(entry, Op::Ret, IT_VOID);
+    st->emitEnd(trap, Op::Ret, IT_VOID);
+  }
+
+  const char* path = "tmp/jit-api-targets.rvir";
+  if (!writeIR(path, M, true))
+    return fprintf(stderr, "testIrTargetRoundTrip: write failed\n"), false;
+  IRModule N;
+  bool own = false, hasDbg = false;
+  readIR(path, N, T, true, 0, false, own, hasDbg);
+  remove(path);
+  srcFiles.resize(savedFiles);
+  return N.funcs.n == 4;
+}
+
 static bool testArmPlt() {
   Target* T = targetByName("arm");
   const u64 pltVA = 0x10f1c2f0, slotVA = 0x10f1d000;
@@ -2942,6 +3018,8 @@ int main() {
     return 1;
 #endif
   if (!testNonFatalError(*T))
+    return 1;
+  if (!testIrTargetRoundTrip(*T))
     return 1;
   // Verify a subsequent valid compile still works after error recovery.
   if (!testScalarAndVec(*T))

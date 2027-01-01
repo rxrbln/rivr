@@ -3647,8 +3647,8 @@ void deadDefs(MFunc& f, Target& T) {
     again = false;
     for (u32 b = f.blocks.n; b-- > 0;) {
       Vec<MInst>& is = f.blocks[b].insts;
-      u32 k = 0;
-      for (u32 j = 0; j < is.n; j++) {
+      u32 k = is.n;
+      for (u32 j = is.n; j-- > 0;) {
         MInst& m = is[j];
         bool dead = false;
         if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd) {
@@ -3695,12 +3695,15 @@ void deadDefs(MFunc& f, Target& T) {
           }
         }
         if (!dead) {
+          k--;
           if (k != j)
             is[k] = m;
-          k++;
         }
       }
-      is.resize(k);
+      if (k)
+        for (u32 j = k; j < is.n; j++)
+          is[j - k] = is[j];
+      is.resize(is.n - k);
     }
   }
   if (killed)

@@ -149,5 +149,55 @@ for sym in _ZN1XC1Ev _ZN1XC2Ev _ZN1XD1Ev _ZN1XD2Ev; do
 		fails=1
 	fi
 done
+cat > "$d/m.c" <<'C'
+extern int puts(const char*);
+static int f(void) { return 7; }
+int (*const fp[2])(void) = {f, f};
+int (*wp)(void) = f;
+int data = 3;
+_Thread_local int tl = 5;
+int* tp(void) { return &tl; }
+int main(void) { return wp() + fp[puts("mach-o") & 1]() + data + *tp() - 22; }
+C
+for t in x86-64-macos arm64-macos; do
+	"${RIVR:-build/rivr}" -O2 -pie --target $t "$d/m.c" -lc -o "$d/m"
+	llvm-objdump --macho --private-headers "$d/m" > "$d/h"
+	# __data, __thread_vars and __thread_data follow each other in the file as in memory
+	if ! awk '
+		function hex(s, k, n) {
+			for (k = 3; k <= length(s); k++)
+				n = n * 16 + index("0123456789abcdef", substr(s, k, 1)) - 1
+			return n
+		}
+		$1 == "sectname" { s = $2 } $1 == "segname" { g = $2 } $1 == "addr" { a = hex($2) } $1 == "size" { z = hex($2) }
+		$1 == "offset" && g == "__DATA" && s ~ /^__(data|thread_vars|thread_data)$/ {
+			if (n++ && (a < end || a - $2 != d)) bad = 1
+			end = a + z; d = a - $2
+		}
+		END { exit bad || n != 3 }' "$d/h"; then
+		echo "FAIL sections $t: thread-local variables"
+		fails=1
+	fi
+	for pat in 'segname __DATA_CONST' 'segname __DATA$' 'initprot rw-' 'flags SG_READ_ONLY'; do
+		if ! grep -q "$pat" "$d/h"; then
+			echo "FAIL sections $t: $pat"
+			fails=1
+		fi
+	done
+	if [ $t = arm64-macos ]; then
+		llvm-objdump --macho --chained-fixups "$d/m" > "$d/d"
+	else
+		llvm-objdump --macho --rebase --bind "$d/m" > "$d/d"
+	fi
+	if [ "$t" = arm64-macos ]; then
+		if ! grep -q 'chained starts in segment 2 (__DATA_CONST)' "$d/d" || ! grep -q 'chained starts in segment 3 (__DATA)' "$d/d" || [ "$(grep -c 'page_start\[' "$d/d")" -lt 2 ]; then
+			echo "FAIL sections $t: data fixups"
+			fails=1
+		fi
+	elif ! grep -q '^__DATA_CONST' "$d/d" || ! grep -Eq '^__DATA[[:space:]]' "$d/d" || [ "$(grep -c '^__DATA_CONST' "$d/d")" -lt 2 ]; then
+		echo "FAIL sections $t: data fixups"
+		fails=1
+	fi
+done
 [ $fails = 0 ] && echo "sections passed"
 exit $fails

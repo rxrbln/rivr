@@ -34,6 +34,7 @@ OP(CMNI,       "cmn",           scOp(OC_ALU, 0, 1),  EF_CMPI,   DP_CMN)  // a, b
 OP(MUL,        "mul",           scOp(OC_MUL),        EF_MUL,    0x00000090)
 OP(MULHU,      "mulhu")
 OP(UMULL,      "umull",         scOp(OC_MUL64))  // lo, hi, a, b
+OP(SMULL,      "smull",         scOp(OC_MUL64))  // signed high product, with a scratch low word
 OP(SDIV,       "sdiv",          scOp(OC_DIV),        EF_MUL,    0x0710F010)
 OP(UDIV,       "udiv",          scOp(OC_DIV),        EF_MUL,    0x0730F010)  // d, a, b (mulhu: umull into a scratch low word)
 OP(MLA,        "mla",           scOp(OC_MUL),        EF_MLA,    0x00200090)  // d, a, b, c: d = c + a * b
@@ -42,6 +43,10 @@ OP(SXTB,       "sxtb",          scOp(OC_SHIFT),      EF_UN,     0x06AF0070)
 OP(SXTH,       "sxth",          scOp(OC_SHIFT),      EF_UN,     0x06BF0070)
 OP(UXTB,       "uxtb",          scOp(OC_SHIFT),      EF_UN,     0x06EF0070)
 OP(UXTH,       "uxth",          scOp(OC_SHIFT),      EF_UN,     0x06FF0070)
+OP(SXTAB,      "sxtab",         scOp(OC_ALU),        EF_XA,     0x06A00070)
+OP(SXTAH,      "sxtah",         scOp(OC_ALU),        EF_XA,     0x06B00070)
+OP(UXTAB,      "uxtab",         scOp(OC_ALU),        EF_XA,     0x06E00070)
+OP(UXTAH,      "uxtah",         scOp(OC_ALU),        EF_XA,     0x06F00070)
 OP(REV,        "rev",           scOp(OC_ALU),        EF_UN,     0x06BF0F30)  // d, a
 OP(UBFX,       "ubfx",          scOp(OC_ALU),        EF_BFX,    0x07E00050)
 OP(SBFX,       "sbfx",          scOp(OC_ALU),        EF_BFX,    0x07A00050)  // d, a, imm = width | lsb << 8

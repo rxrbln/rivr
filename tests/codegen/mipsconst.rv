@@ -1,0 +1,24 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// Sparse n64 constants: upper 32 bits, one shift, low 16 bits
+// codegen: mips64 - sparse1 ops<=5
+// codegen: mips64 - sparse2 ops<=6
+// codegen: mips64 - sparse3 ops<=5
+
+pub fn u64 sparse1() {
+    0x0000000100000001
+}
+
+pub fn u64 sparse2() {
+    0x1234567800005678
+}
+
+pub fn u64 sparse3() {
+    0xfffffff100000001
+}
+
+fn isize main() {
+    (sparse1() != 0x0000000100000001 || sparse2() != 0x1234567800005678 ||
+        sparse3() != 0xfffffff100000001) as isize
+}

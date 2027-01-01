@@ -92,6 +92,8 @@ OP(FSQRT,      "sqrt.fmt",   scOp(OC_FDIV),     EF_F1,    4)
 OP(FCMP,       "c.cond.fmt", scOp(OC_FADD, 0, 1))
 // d, a, b: 0 or 1 by c.cond (imm as FCMP, invert << 5)
 OP(FSET,       "fset",       scOp(OC_FADD, 0, 1))
+// d, a, d: move a to d under FCC0 (imm: invert; aux: 1 f32, 2 f64)
+OP(FCMOV,      "fcmov",      scOp(OC_FADD, 1, 0))
 // d, a, b: ordered min/max by c.olt + movf/movt (MIPS IV / r1); imm = single | isMax << 1
 OP(FMINMAX,    "fminmax",    scOp(OC_FADD, 0, 1))
 // d, a; imm = to fmt | from fmt << 8 (FMT_*)
@@ -103,7 +105,7 @@ OP(MTC1,       "mtc1",       scOp(OC_ALU),      EF_MTC,   4,  OF_INV)
 OP(MFC1,       "mfc1",       scOp(OC_ALU),      EF_MFC)
 OP(DMTC1,      "dmtc1",      scOp(OC_ALU),      EF_MTC,   5,  OF_INV)
 OP(DMFC1,      "dmfc1",      scOp(OC_ALU),      EF_MFC,   1)
-// d, a, c, d: d = a if c != 0 (== 0), MIPS IV
+// d, a, c, d: d = a if c != 0 (== 0), MIPS IV; aux: 1 f32, 2 f64
 OP(MOVN,       "movn",       scOp(OC_ALU),      EF_R,     0x0b)
 OP(MOVZ,       "movz",       scOp(OC_ALU),      EF_R,     0x0a)
 // aux = arguments; -errno on errors

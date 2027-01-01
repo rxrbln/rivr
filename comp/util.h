@@ -177,6 +177,8 @@ template <class T>
 struct IsPodVec : std::false_type {};
 template <class U>
 struct IsPodVec<Vec<U>> : std::is_trivially_destructible<U> {};
+template <>
+struct IsPodVec<VecRaw> : std::true_type {};
 
 template <class T>
 struct Vec {
@@ -207,10 +209,10 @@ struct Vec {
     vecResetRaw(raw());
   }
   ~Vec() {
-    if constexpr (std::is_trivially_destructible<T>::value)
-      free((void*)p);
-    else if constexpr (IsPodVec<T>::value)
+    if constexpr (IsPodVec<T>::value)
       vecResetVecRaw(raw());
+    else if constexpr (std::is_trivially_destructible<T>::value)
+      free((void*)p);
     else
       resetObj();
   }
@@ -230,10 +232,10 @@ struct Vec {
     }
   }
   void reset() {
-    if constexpr (std::is_trivially_destructible<T>::value)
-      vecResetRaw(raw());
-    else if constexpr (IsPodVec<T>::value)
+    if constexpr (IsPodVec<T>::value)
       vecResetVecRaw(raw());
+    else if constexpr (std::is_trivially_destructible<T>::value)
+      vecResetRaw(raw());
     else
       resetObj();
   }
@@ -333,10 +335,10 @@ struct Vec {
     n = m;
   }
   void resize(u32 m) {
-    if constexpr (IsZeroInit<T>::value && std::is_trivially_destructible<T>::value)
-      vecResizeZeroRaw(raw(), m, sizeof(T));
-    else if constexpr (IsPodVec<T>::value)
+    if constexpr (IsPodVec<T>::value)
       vecResizeVecRaw(raw(), m);
+    else if constexpr (IsZeroInit<T>::value && std::is_trivially_destructible<T>::value)
+      vecResizeZeroRaw(raw(), m, sizeof(T));
     else
       resizeObj(m);
   }

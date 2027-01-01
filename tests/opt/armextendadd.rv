@@ -1,0 +1,34 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ARMv7 extend-and-add forms
+// ir-target: arm
+// asm: sxtab
+// asm: sxtah
+// asm: uxtab
+// asm: uxtah
+
+pub fn i32 s8(i32 a, u8 b) {
+    a + b as i8 as i32
+}
+
+pub fn i32 s16(i32 a, u16 b) {
+    a + b as i16 as i32
+}
+
+pub fn i32 u8(i32 a, i8 b) {
+    a + b as u8 as i32
+}
+
+pub fn i32 u16(i32 a, i16 b) {
+    a + b as u16 as i32
+}
+
+fn isize main() {
+    i32 bad = 0;
+    bad += (s8(10, 254) != 8) as i32;
+    bad += (s16(20, 65236) != -280) as i32 << 1;
+    bad += (u8(10, -6) != 260) as i32 << 2;
+    bad += (u16(20, -5536) != 60020) as i32 << 3;
+    bad as isize
+}

@@ -255,7 +255,7 @@ RuntimeHelpers SPARC::helpers() {
 u32 SPARC::hazard(const MInst* a, const MInst* b) {
   if (v9 || v8plus || !a || a->op != WRY)
     return 0;
-  return !b || b->op == MULSCC || b->op == RDY ? WRY_DELAY : 0;
+  return !b || b->op == MULSCC || b->op == RDY || b->op == UDIV || b->op == SDIV ? WRY_DELAY : 0;
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -567,9 +567,9 @@ struct SparcEmitter : Emitter {
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
-    if (m.op == MULSCC || m.op == RDY)
+    if (m.op == MULSCC || m.op == RDY || m.op == UDIV || m.op == SDIV)
       d.uses.push(YREG);
-    if (m.op == MULSCC || m.op == WRY || m.op == UMUL || m.op == SMUL || m.op == MULHU || m.op == UDIV || m.op == SDIV)
+    if (m.op == MULSCC || m.op == WRY || m.op == UMUL || m.op == SMUL || m.op == MULHU)
       d.defs.push(YREG);
     if (m.op == ADDX || m.op == SUBX || m.op == SUBXCC || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
@@ -841,9 +841,7 @@ struct SparcEmitter : Emitter {
     // %y is the upper dividend word; V7 and V8 write it three instructions ahead
     case UDIV:
     case SDIV:
-      b32(m.op == SDIV ? f3(2, 0, 0x30, m.r[3], G0) : f3(2, 0, 0x30, G0, G0));
-      for (u32 k = 0; k < (isa9 ? 0u : 3u); k++)
-        b32(NOP);
+      wrDelay(here);
       b32(f3(2, d, m.op == SDIV ? 0x0f : 0x0e, a, b));
       break;
     case MULHU:

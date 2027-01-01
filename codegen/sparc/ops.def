@@ -21,8 +21,8 @@ OP(SMUL,       "smul",       scOp(OC_MUL, 0, 4),  EF_ALU,    0x0b)
 OP(MULX,       "mulx",       scOp(OC_MUL64),      EF_ALU,    0x09)
 OP(UDIVX,      "udivx",      scOp(OC_DIV64),      EF_ALU,    0x0d)
 OP(SDIVX,      "sdivx",      scOp(OC_DIV64),      EF_ALU,    0x2d)  // d, a, b|imm
-OP(UDIV,       "udiv")  // d, a, b: V8, %y = 0
-OP(SDIV,       "sdiv")  // d, a, b, s: V8, %y = s (the dividend's sign)
+OP(UDIV,       "udiv",       scOp(OC_DIV, 4, 0))  // d, a, b: V8, %y = 0
+OP(SDIV,       "sdiv",       scOp(OC_DIV, 4, 0))  // d, a, b: V8, %y = the dividend's sign
 OP(MULHU,      "mulhu")  // d, a, b: V8 umul, rd %y
 OP(MULSCC,     "mulscc",     scOp(OC_ALU, 5, 5))  // d, a, b: V7 multiply step by %y and icc (N ^ V)
 OP(WRY,        "wr",         scOp(OC_ALU, 0, 4))  // a: wr a, %g0, %y

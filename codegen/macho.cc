@@ -48,6 +48,7 @@ enum {
   LC_MAIN = 0x80000028u,
   LC_DYLD_EXPORTS_TRIE = 0x80000033u,
   LC_DYLD_CHAINED_FIXUPS = 0x80000034u,
+  SG_READ_ONLY = 0x10u,
 };
 
 enum : u32 {
@@ -408,14 +409,14 @@ RIVR_NOINLINE u64 appendDwarfSecs(const Vec<DebugSection>& dsecs, u64 va, u64 fi
 }
 
 RIVR_NOINLINE void putSegment(Vec<u8>& b, const char* name, u64 vmaddr, u64 vmsize, u64 fileoff, u64 filesize, u32 maxprot, u32 initprot,
-                              const Vec<MachSec>& secs, bool be = false, bool is64 = true) {
+                              const Vec<MachSec>& secs, bool be = false, bool is64 = true, u32 flags = 0) {
   u32 w = is64 ? 8 : 4;
   putN(b, is64 ? LC_SEGMENT_64 : LC_SEGMENT, 4, be);
   putN(b, (is64 ? 72u : 56u) + secs.n * (is64 ? 80u : 68u), 4, be);
   putName16(b, name);
   for (u64 v : {vmaddr, vmsize, fileoff, filesize})
     putN(b, v, w, be);
-  for (u32 v : {maxprot, initprot, secs.n, 0u})
+  for (u32 v : {maxprot, initprot, secs.n, flags})
     putN(b, v, 4, be);
   for (const MachSec& s : secs) {
     putName16(b, s.sect);
@@ -512,8 +513,10 @@ u32 putImportName(Vec<u8>& b, std::string_view n) {
   return at;
 }
 
-// binding opcodes of the imports' address words in segment seg, sorted by symbol
-void buildBindOps(Vec<u8>& out, const Layout& L, const MachoImports& imp, u32 seg) {
+static bool writableData(const Obj& o, const Layout& L, u64 va) { return !o.relro.n || va >= L.dataVA; }
+
+// binding opcodes of the imports' address words, sorted by symbol
+void buildBindOps(Vec<u8>& out, const Obj& o, const Layout& L, const MachoImports& imp, u32 constSeg, u32 dataSeg) {
   if (!imp.words.n)
     return;
   out.push((u8)0x51);  // BIND_OPCODE_SET_TYPE_IMM | BIND_TYPE_POINTER
@@ -535,8 +538,9 @@ void buildBindOps(Vec<u8>& out, const Layout& L, const MachoImports& imp, u32 se
       out.push((u8)0x60);  // BIND_OPCODE_SET_ADDEND_SLEB
       putSLEB(out, addend = w.addend);
     }
-    out.push((u8)(0x70 | seg));  // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
-    putULEB(out, w.va - L.relroVA);
+    bool data = writableData(o, L, w.va);
+    out.push((u8)(0x70 | (data ? dataSeg : constSeg)));  // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+    putULEB(out, w.va - (data ? L.dataVA : L.relroVA));
     out.push((u8)0x90);  // BIND_OPCODE_DO_BIND
   }
   out.push((u8)0);
@@ -550,24 +554,44 @@ bool importWord(const Obj& o, const DataReloc& r) {
 }
 
 // Rebase opcodes for LC_DYLD_INFO_ONLY (compatible with macOS 10.14+ x86-64 dyld)
-void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx) {
-  Vec<u64> offs;
+void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 constSeg, u32 dataSeg) {
+  struct Off {
+    u64 off;
+    u32 seg;
+  };
+  Vec<Off> offs;
   for (const DataReloc& r : o.dataRelocs) {
     if (importWord(o, r))
       continue;
     u64 secVA = sectAddr(L, r.sect);
-    offs.push(secVA - L.relroVA + r.off);
+    bool data = writableData(o, L, secVA);
+    offs.push(Off{secVA - (data ? L.dataVA : L.relroVA) + r.off, data ? dataSeg : constSeg});
   }
   if (o.ehSyms >= 0)
-    offs.push((u64)o.ehSyms);
+    offs.push(Off{(u64)o.ehSyms, constSeg});
   if (!offs.n)
     return;
-  msort(offs, [](u64 a, u64 b) { return a < b; });
-  out.push((u8)0x11);  // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
-  for (u64 off : offs) {
-    out.push((u8)(0x20 | (dataSegIdx & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
-    putULEB(out, off);
-    out.push((u8)0x51);  // REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1
+  msort(offs, [](const Off& a, const Off& b) { return a.seg < b.seg || (a.seg == b.seg && a.off < b.off); });
+  out.push((u8)0x11);                          // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
+  out.push((u8)(0x20 | (offs[0].seg & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+  putULEB(out, offs[0].off);
+  u32 run = 1;
+  for (u32 i = 1; i <= offs.n; i++) {
+    if (i < offs.n && offs[i].seg == offs[i - 1].seg && offs[i].off == offs[i - 1].off + 8) {
+      run++;
+      continue;
+    }
+    if (run <= 15) {
+      out.push((u8)(0x50 | run));  // REBASE_OPCODE_DO_REBASE_IMM_TIMES
+    } else {
+      out.push((u8)0x60);  // REBASE_OPCODE_DO_REBASE_ULEB_TIMES
+      putULEB(out, run);
+    }
+    if (i < offs.n) {
+      out.push((u8)(0x20 | (offs[i].seg & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
+      putULEB(out, offs[i].off);
+      run = 1;
+    }
   }
   out.push((u8)0x00);  // REBASE_OPCODE_DONE
   while (out.n % 8)
@@ -689,61 +713,80 @@ void buildExportsTrie(Vec<u8>& out, const Vec<u8>& names, const Vec<ExportSym>& 
     out.push((u8)0);
 }
 
-// Encodes DYLD_CHAINED_PTR_64_OFFSET fixups in __DATA for all o.dataRelocs
-void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layout& L, u64 base, u32 segCount, u32 dataSegIdx,
-                        const MachoImports& imp, u64 ehSymsTarget = 0) {
+// Encodes DYLD_CHAINED_PTR_64_OFFSET fixups in __DATA_CONST and __DATA.
+void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layout& L, u64 base, u32 segCount, u32 constSeg,
+                        u32 dataSeg, const MachoImports& imp, u64 ehSymsTarget = 0) {
   struct Fix {
-    u64 segOff;  // byte offset inside __DATA
-    u64 target;  // target VA - base, of a bind the import's index and its addend << 24
+    u64 bufOff, off, target;
+    u32 seg;
     bool bind;
   };
   Vec<Fix> fixes;
+  auto add = [&](u64 va, u64 off, u64 target, bool bind) {
+    bool data = writableData(o, L, va);
+    fixes.push(Fix{va - L.relroVA + off, va - (data ? L.dataVA : L.relroVA) + off, target, data ? dataSeg : constSeg, bind});
+  };
   for (const DataReloc& r : o.dataRelocs) {
     if (importWord(o, r))
       continue;
     u64 secVA = sectAddr(L, r.sect);
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
-    fixes.push(Fix{secVA - L.relroVA + r.off, S - base, false});
+    add(secVA, r.off, S - base, false);
   }
   if (o.ehSyms >= 0)
-    fixes.push(Fix{(u64)o.ehSyms, ehSymsTarget, false});
+    fixes.push(Fix{(u64)o.ehSyms, (u64)o.ehSyms, ehSymsTarget, constSeg, false});
   for (const MachoImports::Word& w : imp.words) {
     if (w.addend < 0 || w.addend > 255)
       fatal("'%.*s': this offset in an initializer with a library's address is not supported", (int)imp.syms[w.sym].name.size(), imp.syms[w.sym].name.data());
-    fixes.push(Fix{w.va - L.relroVA, w.sym | (u64)w.addend << 24, true});
+    add(w.va, 0, w.sym | (u64)w.addend << 24, true);
   }
-  msort(fixes, [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
+  msort(fixes, [](const Fix& a, const Fix& b) { return a.seg < b.seg || (a.seg == b.seg && a.off < b.off); });
+  for (u32 i = 0; i < fixes.n; i++) {
+    u32 nextDelta = 0;
+    if (i + 1 < fixes.n && fixes[i + 1].seg == fixes[i].seg && fixes[i + 1].off / 0x4000 == fixes[i].off / 0x4000) {
+      u64 diff = fixes[i + 1].off - fixes[i].off;
+      if (diff & 3)
+        fatal("internal: unaligned Mach-O data relocation");
+      nextDelta = (u32)(diff >> 2);
+    }
+    if (fixes[i].target >= (fixes[i].bind ? (1ull << 32) : (1ull << 36)))
+      fatal("mach-o chained fixup target out of range");
+    u64 encoded = (u64)fixes[i].bind << 63 | (u64)nextDelta << 51 | fixes[i].target;
+    setN(dataBuf.p + fixes[i].bufOff, encoded, 8, false);
+  }
 
-  const u32 page = 0x4000;
-  Vec<u16> pageStarts;
-  if (fixes.n) {
-    u32 maxPage = (u32)(fixes.back().segOff / page);
-    pageStarts.assign(maxPage + 1, (u16)0xffff);
-    for (u32 i = 0; i < fixes.n; i++) {
-      u32 pg = (u32)(fixes[i].segOff / page);
-      u32 inPg = (u32)(fixes[i].segOff % page);
-      if (pageStarts[pg] == 0xffff)
-        pageStarts[pg] = (u16)inPg;
-      u32 nextDelta = 0;
-      if (i + 1 < fixes.n && fixes[i + 1].segOff / page == pg) {
-        u64 diff = fixes[i + 1].segOff - fixes[i].segOff;
-        if (diff & 3)
-          fatal("internal: unaligned Mach-O data relocation");
-        nextDelta = (u32)(diff >> 2);
-      }
-      if (fixes[i].target >= (fixes[i].bind ? (1ull << 32) : (1ull << 36)))
-        fatal("mach-o chained fixup target out of range");
-      u64 encoded = (u64)fixes[i].bind << 63 | (u64)nextDelta << 51 | fixes[i].target;
-      setN(dataBuf.p + fixes[i].segOff, encoded, 8, false);
+  struct Info {
+    u32 seg = ~0u, first = 0, count = 0, off = 0, size = 0;
+  };
+  Info infos[2];
+  u32 ni = 0;
+  for (u32 seg : {constSeg, dataSeg}) {
+    if (seg == ~0u || (ni && infos[0].seg == seg))
+      continue;
+    Info& in = infos[ni++];
+    in.seg = seg;
+    in.first = fixes.n;
+    for (u32 k = 0; k < fixes.n; k++) {
+      if (fixes[k].seg != seg)
+        continue;
+      if (in.first == fixes.n)
+        in.first = k;
+      in.count++;
     }
   }
 
   // dyld_chained_fixups_header (28 bytes, padded to 32)
-  u32 startsOff = 32;
-  u32 segHeaderSz = (u32)alignUp(4 + segCount * 4, 4);
-  u32 segInfoOff = !fixes.n ? 0 : segHeaderSz;
-  u32 segInfoSz = !fixes.n ? 0 : (u32)alignUp(22 + pageStarts.n * 2, 4);
-  u32 importsOff = (u32)alignUp(startsOff + segHeaderSz + segInfoSz, 4);
+  const u32 page = 0x4000, startsOff = 32;
+  u32 segHeaderSz = (u32)alignUp(4 + segCount * 4, 4), infosSize = 0;
+  for (Info& in : infos) {
+    if (!in.count)
+      continue;
+    in.off = segHeaderSz + infosSize;
+    u32 pages = (u32)(fixes[in.first + in.count - 1].off / page) + 1;
+    in.size = (u32)alignUp(22 + pages * 2, 4);
+    infosSize += in.size;
+  }
+  u32 importsOff = (u32)alignUp(startsOff + segHeaderSz + infosSize, 4);
   u32 symbolsOff = importsOff + imp.syms.n * 4;
 
   put32le(out, 0);           // fixups_version
@@ -757,15 +800,29 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
 
   // dyld_chained_starts_in_image
   put32le(out, segCount);
-  for (u32 i = 0; i < segCount; i++)
-    put32le(out, i == dataSegIdx ? segInfoOff : 0);
-
-  if (fixes.n) {
+  for (u32 i = 0; i < segCount; i++) {
+    u32 off = 0;
+    for (const Info& in : infos)
+      if (in.seg == i)
+        off = in.off;
+    put32le(out, off);
+  }
+  for (const Info& in : infos) {
+    if (!in.count)
+      continue;
+    Vec<u16> pageStarts;
+    u32 pages = (u32)(fixes[in.first + in.count - 1].off / page) + 1;
+    pageStarts.assign(pages, (u16)0xffff);
+    for (u32 k = in.first; k < in.first + in.count; k++) {
+      u32 pg = (u32)(fixes[k].off / page);
+      if (pageStarts[pg] == 0xffff)
+        pageStarts[pg] = (u16)(fixes[k].off % page);
+    }
     // dyld_chained_starts_in_segment
-    put32le(out, segInfoSz);
+    put32le(out, in.size);
     put16le(out, (u16)page);
     put16le(out, 6);  // DYLD_CHAINED_PTR_64_OFFSET
-    put64le(out, L.relroVA - base);
+    put64le(out, (in.seg == dataSeg ? L.dataVA : L.relroVA) - base);
     put32le(out, 0);  // max_valid_pointer
     put16le(out, (u16)pageStarts.n);
     for (u16 ps : pageStarts)
@@ -885,15 +942,17 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     StrBuf fn;
     imp.add(S(fn.put(imp.libs[0]).put("!").put(TLV_FUNCTION).intern()));
   }
-  const bool hasInit = o.relro.n || o.data.n || imp.syms.n;
-  bool hasData = hasInit || o.bss;
+  const bool hasConst = o.relro.n;
+  const bool hasInit = o.data.n || imp.syms.n;
+  const bool hasData = hasConst || hasInit || o.bss;
+  const bool hasWritable = hasInit || o.bss;
   bool hasRo = o.rodata.n != 0;
 
   // Compute load commands size first; reserve space for __DWARF so -g never shifts textOff
   u32 ncmds = 0;
   u32 cmdsSize = 0;
   u32 segCount = 0;
-  u32 dataSegIdx = ~0u;
+  u32 constSegIdx = ~0u, dataSegIdx = ~0u;
   if (isExec) {
     ncmds++;
     cmdsSize += 72;  // __PAGEZERO
@@ -905,14 +964,20 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   segCount++;
   SectNos sects;
   sects.add(hasRo, Global::RODATA);
+  sects.add(hasConst, Global::RELRO);
   sects.add(hasInit, Global::DATA);
-  sects.of[Global::RELRO] = sects.of[Global::DATA];
   sects.add(o.tlvs.n, Global::TLV);
   sects.add(o.tdata.n, Global::TDATA);
   sects.add(o.tbss, Global::TBSS);
   sects.add(o.bss, Global::BSS);
-  u32 dataNsects = sects.n - textNsects;
-  if (hasData) {
+  u32 dataNsects = sects.n - textNsects - (hasConst ? 1 : 0);
+  if (hasConst) {
+    constSegIdx = segCount;
+    ncmds++;
+    cmdsSize += 72 + 80;  // __DATA_CONST
+    segCount++;
+  }
+  if (hasWritable) {
     dataSegIdx = segCount;
     ncmds++;
     cmdsSize += 72 + dataNsects * 80;  // __DATA
@@ -955,7 +1020,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   L.textVA = base + textOff;
   L.roVA = base + roOff;
   L.relroVA = base + textSegSize;
-  L.dataVA = L.relroVA + (o.relro.n ? alignUp(o.relro.n, al.data) : 0);
+  L.dataVA = hasConst ? alignUp(L.relroVA + o.relro.n, page) : L.relroVA;
   L.iatVA = alignUp(L.dataVA + o.data.n, 8);
   L.bssVA = alignUp(layoutTlv(o, L, imp.syms.n ? L.iatVA + imp.syms.n * 8 : L.dataVA + o.data.n), al.bss);
   L.loadVA = L.roVA;
@@ -993,19 +1058,23 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     segCount++;
   }
 
-  // Assemble __DATA bytes (relro + data) so chained fixups can patch them
+  // Assemble both data segments so chained fixups can patch them in place.
   Vec<u8> dataBuf;
   if (hasData)
     mergeMachoData(o, dataBuf, L.dataVA - L.relroVA);
   if (imp.syms.n)
     padTo(dataBuf, L.iatVA + imp.syms.n * 8 - L.relroVA);
-  const u64 dataSize = dataBuf.n;
+  const u64 dataStart = L.dataVA - L.relroVA;
+  if (hasWritable)
+    padTo(dataBuf, dataStart);
+  const u64 dataSize = hasWritable ? dataBuf.n - dataStart : 0;
   putTlvs(o, L, dataBuf, true);
-  u64 dataFileSize = hasData ? alignUp(dataBuf.n, page) : 0;
-  u64 dataVmSize = hasData ? alignUp((L.bssVA - L.relroVA) + o.bss, page) : 0;
-  u64 dataFileOff = textSegSize;
-  u64 dwarfFileOff = textSegSize + dataFileSize;
-  u64 dwarfVA = base + textSegSize + dataVmSize;
+  u64 constFileSize = hasConst ? alignUp(o.relro.n, page) : 0;
+  u64 dataFileSize = hasWritable ? alignUp(dataBuf.n - dataStart, page) : 0;
+  u64 dataVmSize = hasWritable ? alignUp((L.bssVA - L.dataVA) + o.bss, page) : 0;
+  u64 dataFileOff = textSegSize + constFileSize;
+  u64 dwarfFileOff = dataFileOff + dataFileSize;
+  u64 dwarfVA = base + textSegSize + constFileSize + dataVmSize;
   Vec<MachSec> dwarfSecs;
   u64 dwarfRawSize = hasDwarf ? appendDwarfSecs(dsecs, dwarfVA, dwarfFileOff, dwarfSecs) : 0;
   u64 dwarfFileSize = hasDwarf ? alignUp(dwarfRawSize, page) : 0;
@@ -1016,10 +1085,10 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   // Build __LINKEDIT blobs
   Vec<u8> fixups, binds, exports;
   if (x64) {
-    buildRebaseOps(fixups, o, L, dataSegIdx);
-    buildBindOps(binds, L, imp, dataSegIdx);
+    buildRebaseOps(fixups, o, L, constSegIdx, dataSegIdx);
+    buildBindOps(binds, o, L, imp, constSegIdx, dataSegIdx);
   } else
-    buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx, imp, symsOff);
+    buildChainedFixups(fixups, dataBuf, o, L, base, segCount, constSegIdx, dataSegIdx, imp, symsOff);
 
   Vec<u8> expNames;
   Vec<ExportSym> expSyms;
@@ -1080,14 +1149,19 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     tSecs.push(MachSec{"__const", "__TEXT", L.roVA, o.rodata.n, (u32)roOff, alignPow2(al.ro), 0, 0, S_REGULAR});
   putSegment(img, "__TEXT", base, textSegSize, 0, textSegSize, 5, 5, tSecs);
 
-  if (hasData) {
+  if (hasConst) {
+    Vec<MachSec> cSecs;
+    cSecs.push(MachSec{"__data_const", "__DATA_CONST", L.relroVA, o.relro.n, (u32)textSegSize, alignPow2(al.dataSec), 0, 0, S_REGULAR});
+    putSegment(img, "__DATA_CONST", L.relroVA, constFileSize, textSegSize, constFileSize, 3, 3, cSecs, false, true, SG_READ_ONLY);
+  }
+  if (hasWritable) {
     Vec<MachSec> dSecs;
     if (dataSize)
-      dSecs.push(MachSec{"__data", "__DATA", L.relroVA, dataSize, (u32)dataFileOff, alignPow2(al.dataSec), 0, 0, S_REGULAR});
-    tlvSections(o, L, (u32)dataFileOff, dSecs);
+      dSecs.push(MachSec{"__data", "__DATA", L.dataVA, dataSize, (u32)dataFileOff, alignPow2(al.dataSec), 0, 0, S_REGULAR});
+    tlvSections(o, L, (u32)textSegSize, dSecs);
     if (o.bss)
       dSecs.push(MachSec{"__bss", "__DATA", L.bssVA, o.bss, 0, alignPow2(al.bss), 0, 0, S_ZEROFILL});
-    putSegment(img, "__DATA", L.relroVA, dataVmSize, dataFileOff, dataFileSize, 3, 3, dSecs);
+    putSegment(img, "__DATA", L.dataVA, dataVmSize, dataFileOff, dataFileSize, 3, 3, dSecs);
   }
   if (hasDwarf)
     putSegment(img, "__DWARF", dwarfVA, dwarfVmSize, dwarfFileOff, dwarfFileSize, 1, 1, dwarfSecs);

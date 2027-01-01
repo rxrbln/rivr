@@ -54,6 +54,7 @@ enum EncFmt : u8 { EF_MUL = 1,
                    EF_RAW,
                    EF_STK,
                    EF_VSTK,
+                   EF_XA,
                    EF_BX };
 static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
 #define OP(op, name, ...) {__VA_ARGS__},
@@ -113,7 +114,7 @@ ARM32::ARM32(bool krnl) : krnl(krnl) {
   wordLanes = 8;
   fpAligned = true;  // vldr and vstr trap (DDI 0406C A3.2.1)
   features = FT_UITOF | FT_UFTOI | FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_SELECT | FT_FSELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE |
-             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CARRY_SIGN | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD | FT_ABS;
+             FT_INDEXED | FT_FDIV | FT_CARRY | FT_CARRY_SIGN | FT_CLZ | FT_CTZ | FT_BITREV | FT_ANDN | FT_FIELD | FT_ABS | FT_MULHS;
   // ldr/ldrb any shift of the index, ldrh unscaled; immediates of ldrh, ldrd: 8 bits
   addr.index(0);
   addr.shifts[0] = addr.shifts[2] = 0xff;
@@ -357,7 +358,7 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     default: break;
     }
   }
-  if (m.op == MULHU || m.op == P_TLS)
+  if (m.op == MULHU || m.op == SMULL || m.op == P_TLS)
     s.defs.push(m.r[0] == R12 ? LR : R12);
   if (m.pred)
     s.uses.push(FLAGS);
@@ -1012,6 +1013,10 @@ struct A32Emitter : Emitter {
     for (u32 k = 0; k < bytes; k += 4)
       b32(v6 ? 0xE1A00000 : 0xE320F000);
   }
+  void tableAbs(u32 off) override {
+    reloc(REL_WORD_ABS, RS_FUNC, f.index, off);
+    b32(0);
+  }
 
   RIVR_NOINLINE void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
   // data processing, register (shifted by sh = type | amount << 2) and immediate forms
@@ -1207,6 +1212,7 @@ struct A32Emitter : Emitter {
       switch (ops[m.op].fmt) {
       case EF_MUL: w(cc, base | d << 16 | b << 8 | a); break;
       case EF_UN: w(cc, base | d << 12 | a); break;
+      case EF_XA: w(cc, base | d << 12 | a << 16 | b); break;
       case EF_VDP: vdp(base, m.imm, d, a, b, cc); break;
       case EF_VDP1: vdp(base, m.imm, d, D0, a, cc); break;
       case EF_NQ: nq(base, d, a, b); break;
@@ -1264,6 +1270,7 @@ struct A32Emitter : Emitter {
     case CMPR: dpr(DP_CMP, 0, d, a, (u32)m.imm, AL, 1); break;
     // umull into a scratch low word: r12, else lr (r12 is the result only as spill scratch, in a frame)
     case MULHU: w(cc, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
+    case SMULL: w(cc, 0x00C00090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
     case UMULL: w(cc, 0x00800090 | a << 16 | d << 12 | m.r[3] << 8 | b); break;
     // msb = lsb + width - 1; bfc is bfi from r15
     case BFI:

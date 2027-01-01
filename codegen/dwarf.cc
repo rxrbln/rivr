@@ -734,14 +734,16 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
 
 void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
   W w{s.data, T.bigEndian, T.elf64() ? 8u : 4u, &s.fixes, &L, &o};
+  constexpr i64 lineBase = -5;
+  constexpr u32 lineRange = 14;
   u32 len = w.lengthStart();
   w.u16_(4);
   u32 hdr = w.lengthStart();
-  w.u8_(1);       // minimum_instruction_length
-  w.u8_(1);       // maximum_operations_per_instruction
-  w.u8_(1);       // default_is_stmt
-  w.u8_((u8)-5);  // line_base
-  w.u8_(14);      // line_range
+  w.u8_(1);  // minimum_instruction_length
+  w.u8_(1);  // maximum_operations_per_instruction
+  w.u8_(1);  // default_is_stmt
+  w.u8_((u8)lineBase);
+  w.u8_(lineRange);
   // the operand counts of the standard opcodes 1 .. opcode_base - 1
   static const u8 lengths[] = {0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1};
   w.u8_(countof(lengths) + 1);  // opcode_base
@@ -797,9 +799,19 @@ void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
         w.u8_(DW_LNS_set_file);
         w.uleb(file);
       }
-      if ((i64)r.line != ln) {
+      i64 dl = (i64)r.line - ln;
+      if (!r.body && dl >= lineBase && dl < lineBase + (i64)lineRange) {
+        u64 op = (u64)(dl - lineBase) + lineRange * (r.off - addr) + countof(lengths) + 1;
+        if (op < 256) {
+          w.u8_((u8)op);
+          ln = r.line;
+          addr = r.off;
+          continue;
+        }
+      }
+      if (dl) {
         w.u8_(DW_LNS_advance_line);
-        w.sleb((i64)r.line - ln);
+        w.sleb(dl);
         ln = r.line;
       }
       advance(r.off);

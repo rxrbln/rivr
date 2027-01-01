@@ -76,6 +76,11 @@ code sel "czero.eqz c.jr"
 code one "fli.d c.jr"
 object "--cpu +zbb+zcb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zca1p0_zcb1p0_zbb1p0
 code half "c.zext.h c.jr"
+object "--cpu +zbb+zcb-c" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zca1p0_zcb1p0_zbb1p0
+code half "c.zext.h c.jr"
+code sum "c.add c.jr"
+code ldf "flw c.jr"
+code stf "fsw c.jr"
 object "--cpu -c" "0x4" rv32i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0
 code sum "add jalr"
 object "--cpu -d" "0x3" rv32i2p1_m2p0_a2p1_f2p2_c2p0_zicsr2p0

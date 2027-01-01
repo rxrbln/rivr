@@ -6,6 +6,8 @@
 // ir-flags: --cpu +avx512
 // asm: vcvtusi2f
 // asm: vcvtusi2f.m
+// asm: vcvttf2usi
+// asm: vcvttf2usi.m
 
 pub fn f32 single(u64 x) {
     x as f32
@@ -13,6 +15,14 @@ pub fn f32 single(u64 x) {
 
 pub fn f64 dbl(*u64 p) {
     p[1] as f64
+}
+
+pub fn u64 f64u(f64 x) {
+    x as u64
+}
+
+pub fn u64 f32u(*f32 p) {
+    p[1] as u64
 }
 
 fn isize main() {
@@ -23,5 +33,13 @@ fn isize main() {
     u64 b = bitcast(g(&values[0]));
     if (a != 0x5f000001 || b != 0x43e0000000000001)
         return 1;
+    [2]f32 singles = [0, 0];
+    singles[1] = bitcast(0x5f7fffff);
+    fn u64(f64) h = f64u;
+    fn u64(*f32) j = f32u;
+    u64 c = h(bitcast(0x43efffffffffffff));
+    u64 d = j(&singles[0]);
+    if (h(42.75) != 42 || c != 0xfffffffffffff800 || d != 0xffffff0000000000)
+        return 2;
     0
 }

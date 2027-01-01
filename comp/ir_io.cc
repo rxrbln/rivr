@@ -711,12 +711,12 @@ RIVR_NOINLINE void codecFunc(Codec& c, IRModule& M, u32 fi, u32 nfuncs, u32 ndbg
         if (!c.write)
           c.chk(i->loc.site <= f->sites.n);
       }
-      if (hasTgt(i->op)) {
+      if (u8 nt = tgtCount(i->op)) {
         u32 t0 = c.u32v(c.write && i->tgt[0] ? c.blkIdx[i->tgt[0]->id] + 1 : 0);
         u32 t1 = c.u32v(c.write && i->tgt[1] ? c.blkIdx[i->tgt[1]->id] + 1 : 0);
         if (!c.write) {
           c.chk(t0 > 0 && t0 <= nblks && t1 <= nblks);
-          c.chk(i->op == Op::Br ? t1 == 0 : t1 > 0);
+          c.chk(nt == 1 ? t1 == 0 : t1 > 0);
           i->tgt[0] = f->blocks[t0 - 1];
           i->tgt[1] = t1 ? f->blocks[t1 - 1] : nullptr;
         }

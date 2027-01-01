@@ -96,7 +96,7 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   // 3.2, B 6.2): contraction only (FT_MADD), not fma()
   // without a vector unit: lanes in integer words
   wordLanes = 12;
-  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u64)(FT_PREFETCH_OP | FT_SELECT | FT_FMINMAX | FT_DIV32 | FT_MADD | FT_INDEXED) : 0ull);
+  features = FT_ATOMIC | FT_MUL | FT_DIV | FT_REM | FT_FSQRT | FT_FDIV | FT_FMOVE | (n64 ? (u64)(FT_PREFETCH_OP | FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_DIV32 | FT_MADD | FT_INDEXED) : 0ull);
   // pref (--cpu +pref): the R10000's 32-byte D-cache lines (Linux c-r4k.c),
   // 256 bytes ahead as Linux's page copy on it (mm/page.c, tuned on an Origin 200)
   prefetchAhead = 256;
@@ -161,8 +161,8 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
 bool MIPS::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
-      {"r1", EXT_R1, FT_SELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32},
-      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
+      {"r1", EXT_R1, FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32},
+      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;
@@ -402,6 +402,8 @@ struct MipsEmitter : Emitter {
     dsEarly(m, d.uses, d.defs);
     if (m.op == FCMP || m.op == FSET || m.op == FMINMAX)
       d.defs.push(FCC);
+    if (m.op == FCMOV)
+      d.uses.push(FCC);
     d.barrier = clob || xfer(m) || m.op == P_ENTRY || m.op == SYSCALL || m.op == ATOMIC_RMW || m.op == ATOMIC_CAS || m.op == OP_ASM;
     d.call = clob;
     d.load = row(m.op).sched & SC_LOAD;
@@ -548,6 +550,10 @@ struct MipsEmitter : Emitter {
     u32 d = gpr(m.r[0]), a = gpr(m.r[1]), b = gpr(m.r[2]);
     u32 fmt = m.imm & 1 ? FMT_S : FMT_D;
     i64 im = m.imm;
+    if ((m.op == MOVN || m.op == MOVZ) && m.aux) {
+      b32(cop1(m.aux == 1 ? FMT_S : FMT_D, b, fpr(m.r[1]), fpr(m.r[0]), m.op == MOVN ? 0x13 : 0x12));
+      return;
+    }
     if (const OpRow<u16>& in = row(m.op); in.fmt) {
       u32 v = in.base;
       switch (in.fmt) {
@@ -661,6 +667,14 @@ struct MipsEmitter : Emitter {
           b32(cop1(fmt, 0, fb, fd, 6));
         b32(cop1(fmt, 1, fa, fd, 0x11));
       }
+      break;
+    }
+    case FCMOV: {
+      bool inv = im;
+      if (m.aux)
+        b32(cop1(m.aux == 1 ? FMT_S : FMT_D, inv ? 0u : 1u, fpr(m.r[1]), fpr(m.r[0]), 0x11));
+      else
+        b32(rtype(a, inv ? 0 : 1, d, 0, 0x01));
       break;
     }
     case CVT: {

@@ -832,7 +832,7 @@ struct Sel : ISel {
         putI(EXTRU, v(i), reg(a), fieldImm(0, len));
       else if (isC(b) && field(clr, lsb, len))
         putI(DEPI0, v(i), reg(a), fieldImm(lsb, len));
-      else
+      else if (!logicNot(ANDCM, i, a, b))
         rr(AND, i, a, b);
       break;
     }

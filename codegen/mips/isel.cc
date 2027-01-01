@@ -26,6 +26,12 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
       pushI(out, ORI, rd, rd, v & 0xffff);
     return;
   }
+  if (w64 && (v & 0xffff) && !(v & 0xffff0000ull)) {
+    li(out, rd, v >> 32, true);
+    pushI(out, SLL, rd, rd, 32);
+    pushI(out, ORI, rd, rd, v & 0xffff);
+    return;
+  }
   u32 s = 0;
   while (!(v & 0xffff)) {
     v >>= 16;
@@ -184,7 +190,7 @@ struct Sel : ISel {
         bool same = (m.r[2] == a && m.r[3] == b) || (mul && m.r[2] == b && m.r[3] == a);
         return same && m.aux == w && (m.op == op || (mul && lo));
       }
-      if (m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL)
+      if (m.op == OP_ASM || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL)
         return false;
       for (u32 j = 0; j < m.nd; j++)
         if (m.r[j] == a || m.r[j] == b)
@@ -362,7 +368,7 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  bool foldsSelect(Inst* c) override { return (w64 || r1) && isCmp(c->op); }
+  bool foldsSelect(Inst* c) override { return (w64 || r1) && (isCmp(c->op) || isFCmp(c->op)); }
   bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
     return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || r.off + r.width <= W());
@@ -773,6 +779,17 @@ struct Sel : ISel {
       break;
     // MIPS IV: the value for a false condition, replaced where it holds
     case ::Op::Select: {
+      if (isFCmp(a->op) && folded[a->id]) {
+        bool inv;
+        fcmp(a, inv);
+        u32 rx = reg(b), ry = reg(i->args[2]), d = v(i);
+        putMov(d, ry, i->ty == IT_F32);
+        MInst& m = putR(FCMOV, d, rx, d);
+        m.imm = inv;
+        m.aux = i->ty == IT_F32 ? 1 : i->ty == IT_F64 ? 2
+                                                      : 0;
+        break;
+      }
       bool nz = true;
       u32 t = folded[a->id] ? condReg(a, nz) : reg(a);
       u32 rx = reg(b), ry = reg(i->args[2]), d = v(i);
@@ -780,6 +797,8 @@ struct Sel : ISel {
       MInst& m = putR(nz ? MOVN : MOVZ, d, rx, t);
       m.nu = 3;
       m.r[3] = d;
+      m.aux = i->ty == IT_F32 ? 1 : i->ty == IT_F64 ? 2
+                                                    : 0;
       break;
     }
     case ::Op::SExt: {

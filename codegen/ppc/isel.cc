@@ -329,6 +329,13 @@ struct Sel : ISel {
   // i64 to f32 without ISA 2.06's fcfids, from fcfid (POWER4, e5500)
   RIVR_NOINLINE void itof(Inst* i) {
     u32 y = reg(i->args[0]);
+    Inst* x = i->args[0];
+    if ((x->zeroAbove && x->zeroAbove <= 53) || (x->signBits && x->signBits <= 53)) {
+      u32 c = newV(RC_FP);
+      putI(FCFID, c, toFpr(y), 0);
+      putI(FRSP, v(i), c, 0);
+      return;
+    }
     // singles: outside [-2^53, 2^53) rounded to odd at bit 11, so fcfid is
     // exact and the rounding to single the only one (rounding to odd: Boldo
     // and Melquiond, IEEE Trans. Computers 57(4), 2008)
@@ -1107,7 +1114,8 @@ struct Sel : ISel {
       m.imm = bit | (tr ? 0 : 16);
       return;
     }
-    if (M.features & FT_SELECT) {
+    // not for tests of 0, which take no compare
+    if ((M.features & FT_SELECT) && !(isK0(b) && (i->op == ::Op::Eq || (i->op == ::Op::Ne && full)))) {
       u32 one = kreg(1);
       cmp(i, uns, &bit);
       u32 ra = tr ? one : R0, rb = tr ? kreg(0) : one;

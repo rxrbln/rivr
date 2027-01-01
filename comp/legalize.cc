@@ -616,6 +616,15 @@ struct Legalizer : Rewriter {
         return nullptr;
       }
       Halves x = P(a), y = P(b);
+      // of words with their signs: a signed high product, without the cross products
+      auto isSign = [&](const Halves& v) {
+        return v.hi->op == Op::ShrA && v.hi->args[0] == v.lo && v.hi->args[1]->op == Op::Const && v.hi->args[1]->imm == H - 1;
+      };
+      if ((M.features & FT_MULHS) && HT == IT_W && isSign(x) && isSign(y)) {
+        Inst* lo = h(Op::Mul, x.lo, y.lo);
+        setPair(i, lo, h(Op::MulHS, x.lo, y.lo));
+        return nullptr;
+      }
       Inst* _h2 = h(Op::Mul, x.hi, y.lo);
       Inst* cross = h(Op::Add, h(Op::Mul, x.lo, y.hi), _h2);
       Inst* _h3 = h(Op::Add, h(Op::MulHU, x.lo, y.lo), cross);

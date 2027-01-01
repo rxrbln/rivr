@@ -516,6 +516,12 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       s.defs.push(FLAGS);
   } else {
     switch (m.op) {
+    case CRC32:
+      if (m.msize)
+        mem(OC_MUL, true, false, 2, m.aux);
+      else
+        s.cls = OC_MUL;
+      break;
     case IMUL:
     case IMUL3:
     case MULW:
@@ -649,6 +655,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     case VCVTUSI2FM:
     case CVTSI2FM: mem(OC_FADD, true, false, 1, m.aux & 2 || m32 ? 4 : 8); break;
     case CVTF2FM:
+    case VCVTTF2USIM:
     case CVTTF2SIM: mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4); break;
     case CMPMR:
     case CMPMI:
@@ -1057,8 +1064,8 @@ bool X86::enableExt64(ExtQuery q) {
       {"sse4.2", EXT_SSSE3 | EXT_SSE41 | EXT_SSE42, 0, 0, false, false, false, true, false, FT_FROUND | FT_FSELECT | FT_CRC32C},
       {"avx", EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX | EXT_PCLMUL, 0, 0, false, false, false, true, false, FT_FROUND | FT_FSELECT | FT_CRC32C},
       {"avx2", EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL, 32, 16, false, false, true, true, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT},
-      {"avx512", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT | FT_UITOF},
-      {"all", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT | FT_UITOF},
+      {"avx512", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT | FT_UITOF | FT_UFTOI},
+      {"all", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT | FT_UITOF | FT_UFTOI},
       {"mmx", EXT_MMX, 8, 8, false, false, false, false, true, 0},
       {"3dnow", EXT_3DNOW, 8, 8, false, false, false, false, true, 0},
       {"3dnowext", EXT_3DNOW | EXT_3DNOWEXT, 8, 8, false, false, false, false, true, 0},
@@ -1125,7 +1132,7 @@ bool X86::enableExt64(ExtQuery q) {
   vec.dot4 = !p->isMmx && (ext & EXT_AVX512VNNI) ? VecUnit::U8S8 : VecUnit::NONE;
   if (p->isMmx) {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | p->extAdd;
-    features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT | FT_FMA | FT_F16CVT | FT_UITOF);
+    features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT | FT_FMA | FT_F16CVT | FT_UITOF | FT_UFTOI);
     halfFromDouble = true;
     if (longDouble == RF_X87)
       impOpBits = nullptr;
@@ -3466,6 +3473,13 @@ struct X64Emitter : Emitter {
       vxAm(X_EVEX | X_V128 | X_W, vxB(sse(m), 1, 0x7B), r0, r0, m.op == VCVTUSI2FM ? mb : r1, m.op == VCVTUSI2FM, m.imm);
       evexN = 64;
       break;
+    case VCVTTF2USI:
+    case VCVTTF2USIM:
+      evexN = m.aux & 1 ? 8 : 4;
+      vxAm(X_EVEX | X_V128 | (m32 ? 0u : (u32)X_W), vxB(sse(m), 1, 0x78), r0, 0, m.op == VCVTTF2USIM ? mb : r1, m.op == VCVTTF2USIM,
+           m.imm);
+      evexN = 64;
+      break;
     case VPDPBUSD: vxr(vxB(0x66, 2, 0x50), r0, r2, m.r[3]); break;
     case VPERMT2W: vxr(vxB(0x66, 2, 0x7D), r0, r2, m.r[3]); break;
     case VPTERNLOG:
@@ -3495,12 +3509,18 @@ struct X64Emitter : Emitter {
     case CMOVCC: rr(0, !m.aux, ((u32)(0x0F) << 8 | (u8)((u8)(0x40 + m.imm))), r0, r2); break;
     // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
     case CRC32:
-      if (m.aux == 1)
-        rr(0xF2, false, 0x0F38F0, r0, r2, true);
-      else {
+      if (m.aux == 1) {
+        if (m.msize)
+          rm(0xF2, false, 0x0F38F0, r0, r2, m.imm, true);
+        else
+          rr(0xF2, false, 0x0F38F0, r0, r2, true);
+      } else {
         if (m.aux == 2)
           b8(0x66);
-        rr(0xF2, m.aux == 8, 0x0F38F1, r0, r2);
+        if (m.msize)
+          rm(0xF2, m.aux == 8, 0x0F38F1, r0, r2, m.imm);
+        else
+          rr(0xF2, m.aux == 8, 0x0F38F1, r0, r2);
       }
       break;
     // VEX.L0.F2.0F.W1 92: kmovq k1, r64

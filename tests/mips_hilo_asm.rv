@@ -1,0 +1,16 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// only: mips64 mips64el
+// flags: -O2 -fno-inline --verify-ir
+import std;
+
+fn i64 f(i64 a, i64 b, i64 x, i64 y) {
+    i64 q = a / b;
+    // ddiv $4, $5
+    asm volatile(0x0085001e as u32 : : "$4"(x), "$5"(y) : "hi", "lo");
+    q + a % b
+}
+
+fn isize main() {
+    (f(100, 17, 123, 7) != 20) as isize
+}

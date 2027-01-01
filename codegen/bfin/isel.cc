@@ -55,39 +55,35 @@ struct Sel : ISel {
   RIVR_NOINLINE void classify() {
     u32 n = f.nextId;
     inP.assign(n, 0);
-    Vec<u8> want;
-    want.assign(n, 0);
+    Vec<Inst*> work;
+    auto want = [&](Inst* x) {
+      if (canP(x) && !inP[x->id]) {
+        inP[x->id] = 1;
+        work.push(x);
+      }
+    };
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         bool lanes = i->op == ::Op::VLoad || i->op == ::Op::VStore;
         if (i->op == ::Op::Load || i->op == ::Op::Store || lanes) {
           Addr r = address(i->args[0], lanes ? 4 : i->size);
           if (r.base)
-            want[r.base->id] = 1;
+            want(r.base);
         } else if (i->op == ::Op::CallInd) {
-          want[i->args[0]->id] = 1;
+          want(i->args[0]);
         } else if (i->op == ::Op::Slot || i->op == ::Op::Global || i->op == ::Op::Func) {
-          want[i->id] = 1;
+          want(i);
         }
       }
     // Propagate through Phis whose inputs are all P-capable or constants
-    for (bool again = true; again;) {
-      again = false;
-      for (Block* b : f.blocks)
-        for (Inst* i : b->insts) {
-          if (!canP(i))
-            continue;
-          if (want[i->id] && !inP[i->id]) {
-            inP[i->id] = 1;
-            again = true;
-          }
-          if ((i->op == ::Op::Phi || i->op == ::Op::Add || i->op == ::Op::Sub) && inP[i->id]) {
-            for (Inst* a : i->args)
-              if (canP(a) && !inP[a->id]) {
-                inP[a->id] = 1;
-                again = true;
-              }
-          }
+    for (u32 at = 0; at < work.n; at++) {
+      Inst* i = work[at];
+      if (i->op != ::Op::Phi && i->op != ::Op::Add && i->op != ::Op::Sub)
+        continue;
+      for (Inst* a : i->args)
+        if (canP(a) && !inP[a->id]) {
+          inP[a->id] = 1;
+          work.push(a);
         }
     }
   }
