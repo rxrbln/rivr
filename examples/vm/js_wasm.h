@@ -1956,8 +1956,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   rt->wasmState->wasmCallDepth++;
   bool instOk = inst->instantiate(mod, hostImports, &err);
   rt->wasmState->wasmCallDepth--;
-  if (!instOk) {
-    rt->wasmState->instMap.erase(inst.get());
+  if (!instOk) {  // instMap keeps it: an imported table may have its functions
     JSWasmState* st = rt->wasmState;
     if (st->hasPendingHostErr) {
       JSVal e = st->pendingHostErr;
