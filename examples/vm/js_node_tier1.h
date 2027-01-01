@@ -8117,9 +8117,6 @@ void JSRuntime::initTier1Builtins() {
   addM(errorCtor->props, "captureStackTrace", natErrorCaptureStackTrace);
   setObjProp(errorCtor->props, internProp("stackTraceLimit"), fromNum(10.0));
 
-  // Pure JS ESM compiler intrinsic (live export getter helper)
-  globals[internGlobal("__rv_defGetter")] = mkFn(natDefineLiveExport);
-
   if (enableNodeHostAPIs) {
     // Timers: setImmediate / clearImmediate
     globals[internGlobal("setImmediate")] = mkFn(natSetImmediate);

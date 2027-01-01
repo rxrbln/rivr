@@ -34320,7 +34320,6 @@ void JSRuntime::initBuiltins() {
   }
   initTier1Builtins();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
-  globals[internGlobal("__rv_exportStar")] = fromPtr(TAG_FUNC, newClosure(nullptr, natExportStar));
 #ifdef RIVR_JS_WASM
   initWebAssemblyGlobal(this);
 #endif
@@ -42189,6 +42188,7 @@ struct Parser {
 // --- Bytecode Compiler (AST -> JSProto with Lexical Closures, Classes & Loop Hints) ---
 
 static JSVal natImportWith(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static JSVal natDefineLiveExport(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 struct Compiler {
   JSRuntime& rt;
   struct LoopCtx {
@@ -43070,6 +43070,7 @@ struct Compiler {
     return {VarKind::Global, rt.internScopeGlobal(name)};
   }
 
+  void emitNative(JSNativeFn fn) { emitVal(fromPtr(TAG_FUNC, rt.newClosure(nullptr, fn))); }
   // What a module exports to. A host whose modules have no CommonJS names calls the parameter __rv_exports
   VarRef exportsVar() {
     const bool hidden = findLocalIn(fc, "__rv_exports") >= 0 || (!fc->isGlobal && resolveUpvalIn(fc, "__rv_exports") >= 0);
@@ -43480,7 +43481,7 @@ struct Compiler {
     }
     u32 subIdx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(gp);
-    emitLoadVar(resolveVar("__rv_defGetter"));
+    emitNative(natDefineLiveExport);
     emitLoadVar(exportsVar());
     emitVal(fromPtr(TAG_STR, rt.newString(expName, true)));
     emit(BcOp::Closure, subIdx);
@@ -43527,7 +43528,7 @@ struct Compiler {
     gp->code.push_back(BcInst{BcOp::Ret, 0, 0});
     u32 subIdx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(gp);
-    emitLoadVar(resolveVar("__rv_defGetter"));
+    emitNative(natDefineLiveExport);
     emitLoadVar(exportsVar());
     emitVal(fromPtr(TAG_STR, rt.newString(expName, true)));
     emit(BcOp::Closure, subIdx);
@@ -43793,7 +43794,7 @@ struct Compiler {
             emitStoreVar(resolveVar(modVar));
           emit(BcOp::Pop);
           if (s->imports().empty() && s->str2().empty()) {
-            emitLoadVar(resolveVar("__rv_exportStar"));
+            emitNative(natExportStar);
             emitLoadVar(exportsVar());
             emitLoadVar(resolveVar(modVar));
             emit(BcOp::CallVal, addCallIC(), 2);
@@ -46143,7 +46144,7 @@ struct Compiler {
         } else if (!s->str2().empty()) {
           emitReexportGetter(s->str2(), modVar, "", true);
         } else {
-          emitLoadVar(resolveVar("__rv_exportStar"));
+          emitNative(natExportStar);
           emitLoadVar(exportsVar());
           emitLoadVar(resolveVar(modVar));
           emit(BcOp::CallVal, addCallIC(), 2);
@@ -94069,7 +94070,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
             "  typeof clearImmediate === 'undefined',\n"
             "  typeof EventEmitter === 'undefined',\n"
             "  typeof scriptArgs === 'undefined',\n"
-            "  typeof __rv_esm_import === 'undefined',\n"
+            "  !Reflect.ownKeys(globalThis).some(k => String(k).startsWith('__rv_')),\n"
             "  typeof globalThis === 'object',\n"
             "  (() => { try { eval(\"require('child_process')\"); return false; } catch (e) { return e instanceof ReferenceError; } })(),\n"
             "  (() => { try { Function(\"return require('fs')\")(); return false; } catch (e) { return e instanceof ReferenceError; } })(),\n"
