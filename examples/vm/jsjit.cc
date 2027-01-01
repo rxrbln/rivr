@@ -30469,6 +30469,8 @@ static bool inheritsSetRule(JSRuntime* rt, const JSObject* o, u32 pid) {
 static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 3)
     return JS_TRUE;
+  if (n > 3 && a[3] != rt->globalThisVal && a[3] != a[0])  // an object that inherits from globalThis
+    return ordinarySet(rt, rt->globalThisVal, a[1], a[2], a[3]) ? JS_TRUE : JS_FALSE;
   if (isSym(a[1]))
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]), a[2]) ? JS_TRUE : JS_FALSE;
   std::string k = rt->toString(a[1]);
@@ -86486,6 +86488,28 @@ var bad = [];
   } }
 )JS";
 
+// A write to an object that inherits from globalThis makes a property of its own
+static const char* const kGlobalHeirScript = R"JS(
+var bad = [], gv = 1; globalThis.ff = 1;
+(() => {
+  const is = (n, f, want) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad.push("heir, " + n + ": " + r); };
+  const num = parseInt, sym = Symbol();
+  function F() { this.ff = false; this.heirOnly = 5; this.parseInt = 6; }
+  F.prototype = globalThis;
+  is("constructor", () => { let o; for (let i = 0; i < 3000; i++) o = new F(); return [ff, parseInt === num, typeof heirOnly, Object.keys(o)]; }, "1,true,undefined,ff,heirOnly,parseInt");
+  is("create", () => { const o = Object.create(globalThis); o.ff = 3; o.gv = 4; return [ff, gv, o.ff, o.gv, Object.keys(o)]; }, "1,1,3,4,ff,gv");
+  is("computed", () => { const o = Object.create(globalThis), k = "ff"; for (let i = 0; i < 3000; i++) o[k] = i; return [ff, o.ff]; }, "1,2999");
+  is("two levels", () => { const o = Object.create(Object.create(globalThis)); o.ff = 8; return [ff, o.ff, Object.keys(o)]; }, "1,8,ff");
+  is("Reflect.set", () => { const o = {}; return [Reflect.set(globalThis, "heirQ", 1, o), typeof heirQ, o.heirQ]; }, "true,undefined,1");
+  is("no object", () => Reflect.set(globalThis, "heirQ", 1, 5), "false");
+  is("symbol", () => { const o = Object.create(globalThis); o[sym] = 1; return [globalThis[sym], o[sym]]; }, ",1");
+  is("accessor", () => { Object.defineProperty(globalThis, "heirA", { set(v) { this.heirGot = v; }, configurable: true }); const o = Object.create(globalThis); o.heirA = 3; return [o.heirGot, typeof heirGot, Object.keys(o)]; }, "3,undefined,heirGot");
+  is("read only", () => { "use strict"; Object.defineProperty(globalThis, "heirR", { value: 1, configurable: true }); Object.create(globalThis).heirR = 3; }, "TypeError");
+  is("itself", () => { globalThis.ff = 11; Reflect.set(globalThis, "gv", 12); return [ff, gv]; }, "11,12");
+  ff = gv = 1; delete globalThis.heirA; delete globalThis.heirR;
+})();
+)JS";
+
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
 var bad = [];
@@ -94611,6 +94635,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
+    ok &= runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
     ok &= runStringMemoryRegressions();
     ok &= runScriptRegressions("full heap", {kFullHeapScript}, verifyIr, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; });
