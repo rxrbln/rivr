@@ -217,11 +217,17 @@ struct JSJsonSource {
   std::unordered_map<u64, u32> byKey;  // (object, property id), of objects whose keys are not in the order of the text
   bool complete = false;               // until then the values are held by what is parsed
 };
+struct TableCursor {  // place of an iterator in an ordered table, valid also when entries move up over deleted ones
+  u64 serial = 0, epoch = 0;
+  u32 idx = 0;
+};
 struct JSSeqIter {
   JSVal src = JS_UNDEF;
   u32 idx = 0;
-  u8 mode = 0;
+  u8 mode = 0;  // 0 values, 1 keys, 2 both
   u8 kind = SIK_ARRAY;
+  bool plain = false;  // a for-of steps it without its next()
+  TableCursor at{};    // of a Map or Set
 };
 struct Upval;
 struct JSMappedArgs {
@@ -1717,6 +1723,11 @@ struct JSOrderedHash {
   u32 bktCap = 0, bktMask = 0;
   u32 count = 0, used = 0;
   mutable u32 lastIdx = ~0u;
+  // Serial numbers of the entries, in the order they came: those of the first ones, kept when entries move, then from
+  // tailSerial on
+  u64 tailSerial = 0, epoch = 0;
+  std::vector<u64> serials;
+  bool iterated = false;
 
   JSOrderedHash() = default;
   ~JSOrderedHash() {
@@ -1751,9 +1762,39 @@ struct JSOrderedHash {
       return true;
     return count < (1u << 28) && ensureEnt(entLen + 1) && ((used + 1) * 4 < bktCap * 3 || rehash(count * 4 >= bktCap ? (size_t)bktCap * 2 : (size_t)bktCap));
   }
-  size_t bytes() const { return entCap * (sizeof(Entry) + 1) + bktCap * sizeof(u32); }
+  size_t bytes() const { return entCap * (sizeof(Entry) + 1) + bktCap * sizeof(u32) + serials.capacity() * sizeof(u64); }
+  u64 serialOf(u32 i) const { return i < serials.size() ? serials[i] : tailSerial + (i - serials.size()); }
+  TableCursor begin() {
+    iterated = true;
+    return {serialOf(0), epoch, 0};
+  }
+  // Index of the next entry, or ~0u at the end, where entries can still be added
+  u32 next(TableCursor& c) const {
+    if (c.epoch != epoch) {
+      const auto it = std::lower_bound(serials.begin(), serials.end(), c.serial);
+      c.idx = (u32)(it - serials.begin()) + (it == serials.end() && c.serial > tailSerial ? (u32)(c.serial - tailSerial) : 0);
+      c.epoch = epoch;
+    }
+    while (c.idx < entLen && !alive[c.idx])
+      c.idx++;
+    c.serial = serialOf(c.idx);
+    if (c.idx >= entLen)
+      return ~0u;
+    c.serial++;
+    return c.idx++;
+  }
   void compact() {
     u32 w = 0;
+    if (iterated) {
+      std::vector<u64> kept;
+      kept.reserve(count);
+      for (u32 i = 0; i < entLen; i++)
+        if (alive[i])
+          kept.push_back(serialOf(i));
+      tailSerial = serialOf(entLen);
+      serials = std::move(kept);
+      epoch++;
+    }
     for (u32 i = 0; i < entLen; i++) {
       if (alive[i]) {
         if (w != i)
@@ -1893,6 +1934,9 @@ struct JSOrderedHash {
     }
   }
   void clear() {
+    tailSerial = serialOf(entLen);
+    serials.clear();
+    epoch++;
     entLen = 0;
     bktCap = bktMask = 0;
     std::free(buckets);
@@ -4618,8 +4662,21 @@ struct JSRuntime {
   bool execTimedOut = false;
   bool hasNoDeadlineJit = false;
 
+  // With a time limit, also one far away, the host can look after its own work in a long task: it is called at a check
+  // of the time from hostPollAtMs on, which it sets again. It runs no script and makes no value, since compiled code has
+  // not given its roots; execTimedOut = true ends the task as the limit does
+  void (*hostPoll)(JSRuntime*) = nullptr;
+  double hostPollAtMs = 0.0;
+  bool pastDeadline() {
+    if (execTimedOut || execDeadlineMs <= 0.0)
+      return execTimedOut;
+    const double now = vmNowMs();
+    if (hostPoll && now >= hostPollAtMs)
+      hostPoll(this);
+    return execTimedOut || (execDeadlineMs > 0.0 && now >= execDeadlineMs);
+  }
   [[gnu::noinline, gnu::cold]] void checkExecDeadlineSlow() {
-    if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
+    if (pastDeadline()) {
       execTimedOut = true;
       execTickCounter = UINT32_MAX;  // the next tick of compiled code looks again: a host function can have caught the error
       throwRangeError("Script execution timed out");
@@ -22487,31 +22544,14 @@ static JSVal mapEntriesArr(JSRuntime* rt, JSVal th) {
   rt->gcTop = gf.prev;
   return ov;
 }
-static JSVal natMapEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return rt->makeSeqIter(mapEntriesArr(rt, th), 0, SIK_MAP);
+static JSVal mapIter(JSRuntime* rt, JSVal th, u8 mode, const char* name) {
+  if (!asNativeVal<JSMap, NK_MAP>(th))
+    rt->throwTypeError("Map.prototype." + std::string(name) + " called on incompatible receiver");
+  return rt->makeSeqIter(th, mode, SIK_MAP);
 }
-static JSVal natMapKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  JSArray* out = rt->newArray(0);
-  if (auto* m = asNativeVal<JSMap, NK_MAP>(th)) {
-    rt->arrEnsure(out, m->count);
-    for (u32 i = 0; i < m->entLen; i++)
-      if (m->alive[i])
-        rt->arrAppend(out, m->entries[i].first);
-  }
-  return rt->makeSeqIter(fromPtr(TAG_ARR, out), 0, SIK_MAP);
-}
-static JSVal natMapValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  JSArray* out = rt->newArray(0);
-  if (auto* m = asNativeVal<JSMap, NK_MAP>(th)) {
-    rt->arrEnsure(out, m->count);
-    for (u32 i = 0; i < m->entLen; i++)
-      if (m->alive[i]) {
-        out->data[out->len++] = m->entries[i].second;
-        out->flags |= arrValFlags(m->entries[i].second);
-      }
-  }
-  return rt->makeSeqIter(fromPtr(TAG_ARR, out), 0, SIK_MAP);
-}
+static JSVal natMapEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return mapIter(rt, th, 2, "entries"); }
+static JSVal natMapKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) { return mapIter(rt, th, 1, "keys"); }
+static JSVal natMapValues(JSRuntime* rt, JSVal th, const JSVal*, u32) { return mapIter(rt, th, 0, "values"); }
 static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* m = asNativeVal<JSMap, NK_MAP>(th);
   if (!m)
@@ -22522,9 +22562,8 @@ static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  for (u32 i = 0; i < m->entLen; i++) {
-    if (!m->alive[i])
-      continue;
+  TableCursor at = m->begin();
+  for (u32 i; (i = m->next(at)) != ~0u;) {
     JSVal ca[3] = {m->entries[i].second, m->entries[i].first, th};
     rt->call(cb, thisArg, ca, 3);
   }
@@ -22617,30 +22656,13 @@ static JSVal setValuesArr(JSRuntime* rt, JSVal th) {
   }
   return fromPtr(TAG_ARR, out);
 }
-static JSVal natSetValues(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  return rt->makeSeqIter(setValuesArr(rt, th), 0, SIK_SET);
+static JSVal setIter(JSRuntime* rt, JSVal th, u8 mode, const char* name) {
+  if (!asNativeVal<JSSet, NK_SET>(th))
+    rt->throwTypeError("Set.prototype." + std::string(name) + " called on incompatible receiver");
+  return rt->makeSeqIter(th, mode, SIK_SET);
 }
-static JSVal natSetEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  JSArray* out = rt->newArray(0);
-  JSVal ov = fromPtr(TAG_ARR, out);
-  JSVal roots[2] = {th, ov};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  if (auto* s = asNativeVal<JSSet, NK_SET>(th)) {
-    rt->arrEnsure(out, s->count);
-    for (u32 i = 0; i < s->entLen; i++) {
-      if (!s->alive[i])
-        continue;
-      JSArray* pair = rt->newArray(2);
-      pair->data[0] = s->entries[i];
-      pair->data[1] = s->entries[i];
-      rt->arrAppend(out, fromPtr(TAG_ARR, pair));
-    }
-  }
-  JSVal it = rt->makeSeqIter(ov, 0, SIK_SET);
-  rt->gcTop = gf.prev;
-  return it;
-}
+static JSVal natSetValues(JSRuntime* rt, JSVal th, const JSVal*, u32) { return setIter(rt, th, 0, "values"); }
+static JSVal natSetEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return setIter(rt, th, 2, "entries"); }
 static JSVal natSetForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* s = asNativeVal<JSSet, NK_SET>(th);
   if (!s)
@@ -22651,9 +22673,8 @@ static JSVal natSetForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  for (u32 i = 0; i < s->entLen; i++) {
-    if (!s->alive[i])
-      continue;
+  TableCursor at = s->begin();
+  for (u32 i; (i = s->next(at)) != ~0u;) {
     JSVal ca[3] = {s->entries[i], s->entries[i], th};
     rt->call(cb, thisArg, ca, 3);
   }
@@ -25587,25 +25608,47 @@ JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
   return fromPtr(TAG_OBJ, o);
 }
 
-template <u8 ExpectedKind>
-static JSVal natSeqIterNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  JSSeqIter* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(th);
-  if (!si || si->kind != ExpectedKind)
-    rt->throwTypeError("Iterator.prototype.next called on incompatible receiver");
-  JSVal src = si->src;
+// The next value of a built-in iterator, or JS_RET_SENTINEL at the end
+static JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si) {
+  const JSVal src = si->src;
+  const u8 mode = si->mode;
+  const auto pair = [&](JSVal a, JSVal b) {
+    JSVal r[2] = {a, b};
+    GcFrame gf{rt->gcTop, r, 2};
+    rt->gcTop = &gf;
+    JSArray* p = rt->newArray(2);
+    p->data[0] = r[0];
+    p->data[1] = r[1];
+    rt->gcTop = gf.prev;
+    return fromPtr(TAG_ARR, p);
+  };
+  if (si->kind == SIK_MAP || si->kind == SIK_SET) {
+    if (auto* m = asNativeVal<JSMap, NK_MAP>(src)) {
+      if (const u32 i = m->next(si->at); i != ~0u) {
+        const JSMapEntry e = m->entries[i];
+        return mode == 2 ? pair(e.first, e.second) : mode == 1 ? e.first : e.second;
+      }
+    } else if (auto* s = asNativeVal<JSSet, NK_SET>(src)) {
+      if (const u32 i = s->next(si->at); i != ~0u) {
+        const JSVal e = s->entries[i];
+        return mode == 2 ? pair(e, e) : e;
+      }
+    }
+    si->src = JS_UNDEF;
+    return JS_RET_SENTINEL;
+  }
   if (src == JS_UNDEF)
-    return rt->makeIterResult(JS_UNDEF, true);
+    return JS_RET_SENTINEL;
   u32 idx = si->idx;
-  u8 mode = si->mode;
   if (isTag(src, TAG_STR) && mode == 0) {
     JSString* s = asPtr<JSString>(src);
     if (idx >= s->len) {
       si->src = JS_UNDEF;
-      return rt->makeIterResult(JS_UNDEF, true);
+      return JS_RET_SENTINEL;
     }
     JSString* ch = nextStrCodePoint(rt, s, idx);
     si->idx = idx;
-    return rt->makeIterResult(fromPtr(TAG_STR, ch), false);
+    return fromPtr(TAG_STR, ch);
   }
   u32 len = isTag(src, TAG_ARR)     ? asPtr<JSArray>(src)->len
             : isTag(src, TAG_TYPED) ? asPtr<JSTypedArray>(src)->len
@@ -25613,23 +25656,19 @@ static JSVal natSeqIterNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
                                     : 0u;
   if (idx >= len) {
     si->src = JS_UNDEF;
-    return rt->makeIterResult(JS_UNDEF, true);
+    return JS_RET_SENTINEL;
   }
   si->idx = idx + 1;
-  if (mode == 1)
-    return rt->makeIterResult(fromNum((double)idx), false);
-  JSVal el = rt->getElem(src, fromNum((double)idx));
-  if (mode == 2) {
-    JSVal r[2] = {el, JS_UNDEF};
-    GcFrame gf{rt->gcTop, r, 1};
-    rt->gcTop = &gf;
-    JSArray* p = rt->newArray(2);
-    p->data[0] = fromNum((double)idx);
-    p->data[1] = r[0];
-    rt->gcTop = gf.prev;
-    return rt->makeIterResult(fromPtr(TAG_ARR, p), false);
-  }
-  return rt->makeIterResult(el, false);
+  const JSVal key = fromNum((double)idx);
+  return mode == 1 ? key : mode == 2 ? pair(key, rt->getElem(src, key)) : rt->getElem(src, key);
+}
+template <u8 ExpectedKind>
+static JSVal natSeqIterNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  JSSeqIter* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(th);
+  if (!si || si->kind != ExpectedKind)
+    rt->throwTypeError("Iterator.prototype.next called on incompatible receiver");
+  const JSVal v = seqIterStep(rt, si);
+  return v == JS_RET_SENTINEL ? rt->makeIterResult(JS_UNDEF, true) : rt->makeIterResult(v, false);
 }
 static JSVal natSelfIter(JSRuntime*, JSVal th, const JSVal*, u32) { return th; }
 
@@ -25718,7 +25757,11 @@ JSVal JSRuntime::makeSeqIter(JSVal src, u8 mode, u8 kind) {
                     : kind == SIK_SET  ? setIterProto
                                        : arrIterProto;
   JSObject* it = newObject(0, proto ? proto : iterProto);
-  attachNative<JSSeqIter, NK_SEQ_ITER>(it, JSSeqIter{roots[0], 0u, mode, kind});
+  JSSeqIter* si = attachNative<JSSeqIter, NK_SEQ_ITER>(it, JSSeqIter{roots[0], 0u, mode, kind});
+  if (auto* m = asNativeVal<JSMap, NK_MAP>(roots[0]))
+    si->at = m->begin();
+  else if (auto* s = asNativeVal<JSSet, NK_SET>(roots[0]))
+    si->at = s->begin();
   gcTop = gf.prev;
   return fromPtr(TAG_OBJ, it);
 }
@@ -25757,8 +25800,8 @@ static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSVal sv = isTag(th, TAG_STR) ? th : fromPtr(TAG_STR, rt->newString(rt->toString(th)));
   return rt->makeSeqIter(sv, 0, SIK_STRING);
 }
-static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(mapEntriesArr(rt, th), 0, SIK_MAP); }
-static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(setValuesArr(rt, th), 0, SIK_SET); }
+static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return mapIter(rt, th, 2, "entries"); }
+static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return setIter(rt, th, 0, "values"); }
 
 [[gnu::noinline, gnu::cold]] std::vector<JSVal> JSRuntime::iterableToVec(JSVal iterable) {
   OnFrame<std::vector<JSVal>> out(this);
@@ -26797,23 +26840,19 @@ void JSRuntime::drainMicrotasks() {
     if (errTop)
       throwRangeError("Script execution timed out");
   };
-  if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
+  if (pastDeadline()) {
     abortMicrotasksOnTimeout();
     return;
   }
-  constexpr u32 kMaxMicrotasksWithDeadline = 200000u;
   u32 drained = 0;
   while (!nextTicks.empty() || !microtasks.empty()) {
     if (execTimedOut) {
       abortMicrotasksOnTimeout();
       return;
     }
-    if (execDeadlineMs > 0.0) {
-      drained++;
-      if (drained >= kMaxMicrotasksWithDeadline || ((drained & 63u) == 0 && vmNowMs() >= execDeadlineMs)) {
-        abortMicrotasksOnTimeout();
-        return;
-      }
+    if ((++drained & 63u) == 0 && pastDeadline()) {
+      abortMicrotasksOnTimeout();
+      return;
     }
     Microtask mt = !nextTicks.empty() ? nextTicks.pop_front() : microtasks.pop_front();
     JSVal inlineRoots[6] = {mt.fn, mt.arg, mt.onFulfilled, mt.onRejected, mt.alsSnap,
@@ -36621,7 +36660,9 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
   rt->gcTop = gf.prev;
   return roots[0];
 }
-[[gnu::noinline, gnu::cold]] static JSVal js_iter_start(JSRuntime* rt, JSVal v) {
+// What a loop goes through: a value with a length and elements, or an iterator. Code of the page can run between the
+// steps of a loop, a spread takes all elements at once
+[[gnu::noinline, gnu::cold]] static JSVal js_iter_start(JSRuntime* rt, JSVal v, uintptr_t isLoop) {
   if (isNullish(v))
     rt->throwNotIterable(v);
   JSVal fn = rt->getProp(v, rt->propSymIterator);
@@ -36634,7 +36675,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
   }
   if ((nat == natStrIter || nat == natArrIter) && isTag(v, TAG_STR) && (asPtr<JSString>(v)->flags & STR_ASCII))
     return v;
-  if (isTag(v, TAG_OBJ)) {
+  if (isTag(v, TAG_OBJ) && !isLoop) {
     JSObject* o = asPtr<JSObject>(v);
     if (asNative<JSMap, NK_MAP>(o) && nat == natMapIter)
       return mapEntriesArr(rt, v);
@@ -36644,6 +36685,16 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
   JSVal it = rt->call(fn, v, nullptr, 0);
   if (!isObjectLike(it))
     rt->throwTypeError("Result of the Symbol.iterator method is not an object");
+  if (JSSeqIter* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(it)) {
+    JSVal root = it;
+    GcFrame gf{rt->gcTop, &root, 1};
+    rt->gcTop = &gf;
+    const JSVal next = rt->getProp(it, rt->propNext);
+    const JSNativeFn step = isTag(next, TAG_FUNC) ? asPtr<JSClosure>(next)->native : nullptr;
+    si->plain = (step == natSeqIterNext<SIK_ARRAY> || step == natSeqIterNext<SIK_STRING> || step == natSeqIterNext<SIK_MAP> || step == natSeqIterNext<SIK_SET>) &&
+                isNullish(rt->getProp(it, rt->propReturn));
+    rt->gcTop = gf.prev;
+  }
   return it;
 }
 static JSVal js_iter_len(JSVal v) {
@@ -36653,8 +36704,10 @@ static JSVal js_iter_len(JSVal v) {
     return fromNum((double)asPtr<JSTypedArray>(v)->len);
   if (isTag(v, TAG_STR))
     return fromNum((double)asPtr<JSString>(v)->len);
-  if (isTag(v, TAG_OBJ))
-    return fromNum(-1.0);  // iterator protocol (lazy .next())!
+  if (isTag(v, TAG_OBJ)) {
+    const JSSeqIter* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(v);
+    return fromNum(si && si->plain ? -2.0 : -1.0);  // stepped by kIterStep or by its next()
+  }
   return fromNum(0.0);
 }
 // Steps an iterator of a pattern: the value, that is undefined when it is done, or an array of all others.
@@ -36695,7 +36748,10 @@ static JSVal patternStep(JSRuntime* rt, JSVal iter, PatStep what, bool first) {
   return roots[1];
 }
 // mode: 0 iterator, 1 async iterator, else a step of a pattern
+static constexpr u32 kIterStep = ~0u;  // operand of GetIter
 static JSVal js_get_iter(JSRuntime* rt, JSVal v, uintptr_t mode) {
+  if (mode == kIterStep)
+    return seqIterStep(rt, asNativeVal<JSSeqIter, NK_SEQ_ITER>(v));
   if (mode > 1)
     return patternStep(rt, v, (PatStep)((mode - 2) >> 1), (mode & 1) != 0);
   return mode ? rt->getAsyncIterator(v) : rt->getIterator(v);
@@ -44876,7 +44932,10 @@ struct Compiler {
       }
       u32 iterS = allocLocal(), lenS = allocLocal(), idxS = allocLocal();
       compileLoopHead(s);
-      emit(isOf ? BcOp::IterStart : BcOp::GetKeys);
+      if (isOf)
+        emit(BcOp::IterStart, 1);
+      else
+        emit(BcOp::GetKeys);
       emit(BcOp::StoreLocal, iterS);
       emit(BcOp::IterLen);
       emit(BcOp::StoreLocal, lenS);
@@ -44899,15 +44958,27 @@ struct Compiler {
           vref = resolveRef(s->str);
       }
       u32 hdr = curPc();
-      u32 jf = ~0u, jIterDone = ~0u;
+      u32 jf = ~0u, jIterDone = ~0u, stepDone = ~0u;
       if (isOf) {
         // Support both fast indexed containers (lenS >= 0) AND lazy [Symbol.iterator] (lenS < 0)!
-        emit(BcOp::LoadLocal, lenS);
-        emitNum(0.0);
-        emit(BcOp::BinOp, B_LT);
-        u32 jIdxPath = emit(BcOp::JmpFalse);
+        const auto jmpUnlessBelow = [&](double n) {
+          emit(BcOp::LoadLocal, lenS);
+          emitNum(n);
+          emit(BcOp::BinOp, B_LT);
+          return emit(BcOp::JmpFalse);
+        };
+        const u32 jIdxPath = jmpUnlessBelow(0.0), stepS = allocLocal(), jProtocol = jmpUnlessBelow(-1.0);
+        // Built-in iterator
+        emit(BcOp::LoadLocal, iterS);
+        emit(BcOp::GetIter, kIterStep);
+        emit(BcOp::StoreLocal, stepS);
+        emitVal(JS_RET_SENTINEL);
+        emit(BcOp::BinOp, B_SEQ);
+        const u32 jStepDone = emit(BcOp::JmpTrue);
+        emit(BcOp::LoadLocal, stepS);
+        const u32 jBindStep = emit(BcOp::Jmp);
         // Iterator protocol path
-        u32 stepS = allocLocal();
+        patch(jProtocol, curPc());
         emit(BcOp::LoadLocal, iterS);
         emit(BcOp::Dup);
         emit(BcOp::GetProp, addPropIC(rt.propNext));
@@ -44920,10 +44991,12 @@ struct Compiler {
         emit(BcOp::LoadLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propValue));
         u32 jBind = emit(BcOp::Jmp);
-        // Fast indexed path
+        // Fast indexed path, the body can change the length
         patch(jIdxPath, curPc());
         emit(BcOp::LoadLocal, idxS);
-        emit(BcOp::LoadLocal, lenS);
+        emit(BcOp::LoadLocal, iterS);
+        emit(BcOp::IterLen);
+        emit(BcOp::StoreLocal, lenS);
         emit(BcOp::BinOp, B_LT);
         jf = emit(BcOp::JmpFalse);
         emit(BcOp::LoadLocal, iterS);
@@ -44935,6 +45008,8 @@ struct Compiler {
         emit(BcOp::StoreLocal, idxS);
         emit(BcOp::Pop);
         patch(jBind, curPc());
+        patch(jBindStep, curPc());
+        stepDone = jStepDone;
       } else {
         emit(BcOp::LoadLocal, idxS);
         emit(BcOp::LoadLocal, lenS);
@@ -45012,8 +45087,8 @@ struct Compiler {
       u32 contPc = curPc();
       if (isOf) {
         emit(BcOp::LoadLocal, lenS);
-        emitNum(0.0);
-        emit(BcOp::BinOp, B_LT);
+        emitNum(-1.0);
+        emit(BcOp::BinOp, B_SEQ);
         u32 jNoPop = emit(BcOp::JmpFalse);
         emit(BcOp::LoadLocal, iterS);
         emit(BcOp::IterTrack, kIterLeave);
@@ -45022,8 +45097,10 @@ struct Compiler {
       emit(BcOp::Jmp, hdr);
       u32 endPc = curPc();
       patch(jf, endPc);
-      if (jIterDone != ~0u)
+      if (isOf) {
         patch(jIterDone, endPc);
+        patch(stepDone, endPc);
+      }
       bool noBreakCont = fc->loops.back().breaks.empty() && fc->loops.back().conts.empty();
       for (u32 p : fc->loops.back().breaks)
         patch(p, endPc);
@@ -46927,12 +47004,12 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     break;
   }
   case BcOp::GetKeys: top() = js_get_keys(this, top()); break;
-  case BcOp::IterStart: top() = js_iter_start(this, top()); break;
+  case BcOp::IterStart: top() = js_iter_start(this, top(), in.imm); break;
   case BcOp::IterLen: top() = js_iter_len(top()); break;
   case BcOp::GetIter: {
     const JSVal it = top();
     top() = js_get_iter(this, it, in.imm);
-    if (isGen && in.imm > 1 && !openIters.empty() && openIters.back().iter == it && gp->cl->proto->hasTry)
+    if (isGen && in.imm > 1 && in.imm != kIterStep && !openIters.empty() && openIters.back().iter == it && gp->cl->proto->hasTry)
       openIters.back().tryDepth = gp->tryStack.size();
     break;
   }
@@ -50272,7 +50349,7 @@ struct JitLower {
         {"js_str_le32_slow", (void*)&js_str_le32_slow, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
         {"js_u8_le32_slow", (void*)&js_u8_le32_slow, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
         {"js_get_keys", (void*)&js_get_keys, kValTy, 2, {IT_W, kValTy}},
-        {"js_iter_start", (void*)&js_iter_start, kValTy, 2, {IT_W, kValTy}},
+        {"js_iter_start", (void*)&js_iter_start, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_iter_len", (void*)&js_iter_len, kValTy, 1, {kValTy}},
         {"js_get_iter", (void*)&js_get_iter, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_direct_eval", (void*)&js_direct_eval, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, IT_W}},
@@ -75161,7 +75238,7 @@ struct JitLower {
           Inst* sfl = ldOff(f, bStr, ptrOf(f, bStr, v), (i64)offsetof(JSString, flags), IT_W, 4, false, TC_RO);
           condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII), 0), bFast, bSlow, 900);
           br(f, bFast, bM);
-          Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_ITERSTART), {rtA, v});
+          Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_ITERSTART), {rtA, v, kW(f, bSlow, in.imm)});
           br(f, bSlow, bM);
           cur = bM;
           Inst* r = phi2(f, bM, kValTy, v, rSlow);
@@ -85034,6 +85111,67 @@ t("label", () => { l: { l2 = 1; } let l2; return "no"; });
 for (const n in WANT) if (got[n] !== WANT[n]) bad.push(n + ": " + got[n]);
 )JS";
 
+// Arrays, sets and maps that change while a loop goes through them
+static const char* const kLoopChangesScript = R"JS(
+var bad = [];
+const check = (what, got, want) => { if (String(got) !== want) bad.push(what + ": " + got + " instead of " + want); };
+const all = (c, body) => { const r = []; for (const x of c) { r.push(x); body(x, c, r.length); } return r; };
+for (let round = 0; round < 300; round++) {
+  check("array grows", all([1, 2], (x, c, n) => { if (c.length < 6) c.push(n + 2); }), "1,2,3,4,5,6");
+  check("array shrinks", all([1, 2, 3, 4], (x, c, n) => { if (n === 2) c.length = 3; }), "1,2,3");
+  check("array loses what was seen", all([1, 2, 3, 4], (x, c) => { c.shift(); }), "1,3");
+  check("array is emptied", all([1, 2, 3], (x, c) => { c.length = 0; }), "1");
+  check("array with holes", all([1, , 3], (x, c, n) => { if (n === 3) c[4] = 5; }), "1,,3,,5");
+  check("set grows", all(new Set([1, 2]), (x, c) => { if (c.size < 6) c.add(x + 2).add(x + 3); }), "1,2,3,4,5,6");
+  check("set shrinks", all(new Set([1, 2, 3, 4]), (x, c) => { c.delete(x + 1); }), "1,3");
+  check("set, again at the end", all(new Set([1, 2, 3]), (x, c, n) => { if (n < 3) { c.delete(x); c.add(x); } }), "1,2,3,1,2");
+  check("set is emptied", all(new Set([1, 2, 3]), (x, c, n) => { if (n === 1) { c.clear(); c.add(7); } }), "1,7");
+  check("map grows", all(new Map([[1, "a"]]), (x, c) => { if (c.size < 3) c.set(x[0] + 1, "b"); }), "1,a,2,b,3,b");
+  check("map changes", all(new Map([[1, "a"], [2, "b"]]), (x, c) => { c.set(2, "z"); }), "1,a,2,z");
+  check("map shrinks", all(new Map([[1, "a"], [2, "b"], [3, "c"]]), (x, c) => { c.delete(2); }), "1,a,3,c");
+  check("keys", all(new Map([[1, "a"], [2, "b"], [3, "c"]]).keys(), () => { }), "1,2,3");
+  const u = new Uint8Array([1, 2, 3]);
+  check("typed array", all(u, (x, c, n) => { c[n] = 9; }), "1,9,9");
+}
+{
+  const s = new Set([1]), seen = [];
+  for (const x of s) { seen.push(x); if (x < 5) s.add(x + 1); }
+  check("set as a list of work", seen, "1,2,3,4,5");
+  const m = new Map([["a", 1]]); let n = 0;
+  for (const [k, v] of m) { n += v; if (n < 5) m.set(k + "a", v); m.delete(k); }
+  check("map as a list of work", n + "/" + m.size, "5/0");
+  const l = [[0]]; let sum = 0;
+  for (const [d] of l) { sum += d; if (d < 4) l.push([d + 1]); }
+  check("array of arrays", sum, "10");
+  const copy = [...s], big = [1, 2, 3];
+  big.length = 2; check("spread", [...big, ...copy], "1,2,1,2,3,4,5");
+  function* g() { const w = [1]; for (const x of w) { if (x < 4) w.push(x + 1); yield x; } }
+  check("in a generator", [...g()], "1,2,3,4");
+  const it = []; for (const x of "a\u{1f600}b") it.push(x.length); check("text", it, "1,2,1");
+}
+{
+  const s = new Set(Array.from({ length: 300 }, (_, i) => i)), other = s.values(), seen = [];
+  for (let i = 0; i < 100; i++) other.next();
+  for (const x of s) { seen.push(x); s.delete(x); if (x % 3 === 0) s.delete(x + 1); if (x < 20) s.add(1000 + x); }
+  check("many deleted", seen.length + "," + seen.reduce((a, b) => a + b) + "," + s.size, "207,36957,0");
+  s.add(5); check("iterator beside it", other.next().value + "," + other.next().done + "," + other.next().done, "5,true,true");
+  const m = new Map(Array.from({ length: 200 }, (_, i) => [i, -i])), it = m.entries(); let n = 0;
+  for (let i = 0; i < 150; i++) it.next();
+  for (let i = 0; i < 199; i++) m.delete(i);
+  check("entries moved", it.next().value + "," + it.next().done, "199,-199,true");
+  m.forEach((v, k) => { if (n++ < 200) { m.delete(k); m.set(k + 1, v); } }); check("forEach", n + "," + m.size, "201,1");
+  const c = new Set([1, 2]), ci = c[Symbol.iterator](); ci.next(); c.clear(); c.add(3).add(4);
+  check("after clear()", [...ci], "3,4");
+  for (const [what, f] of [["entries of no map", () => Map.prototype.entries.call({})], ["values of no set", () => Set.prototype.values.call(new Map)]]) { let e; try { f(); } catch (x) { e = x.name; } check(what, e, "TypeError"); }
+  const mine = new Set([1, 2, 3]).values(), own = []; mine.next = () => ({ done: own.length > 1, value: "own" });
+  for (const x of mine) own.push(x);
+  check("a next() of its own", own, "own,own");
+  let closed = 0; const ret = [1, 2].values(); ret.return = () => { closed++; return {}; };
+  for (const x of ret) break;
+  check("a return() of its own", closed, "1");
+}
+)JS";
+
 // A function that calls itself and is put into itself: each level checks what it gets
 static const char* const kCopiedCallScript = R"JS(
 var bad = [];
@@ -88081,6 +88219,44 @@ struct HostEdges {
     const std::string got = rt.toString(rt.evalSource("[seen - before, outer(2), outer(0), before].join()", true));
     if (!caught || !timedOut || left || got != "0,2,-1,0") {
       fprintf(stderr, "FAIL time limit in hot functions with try: caught=%d timedOut=%d frames left=%d, %s\n", (int)caught, (int)timedOut, (int)left, got.c_str());
+      ok = false;
+    }
+  }
+  // The host is called again and again in a long task and can end it; the number of microtasks alone ends nothing
+  for (const bool jit : {false, true})
+    for (const char* src : {"for (;;);", "const spin = n => { let s = 0; while (n) s++; return s; }; for (let i = 0; i < 300; i++) spin(0); spin(1);", "const again = () => Promise.resolve().then(again); again();"}) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = jit;
+      static u32 polls;
+      polls = 0;
+      rt.execDeadlineMs = vmNowMs() + 1e7;
+      rt.hostPoll = [](JSRuntime* r) {
+        r->hostPollAtMs = vmNowMs() + 5.0;
+        r->execTimedOut = ++polls == 4;
+      };
+      const double t0 = vmNowMs();
+      ErrFrame ef;
+      rt.pushErrFrame(ef);
+      if (setjmp(ef.env) == 0) {
+        rt.evalSource(src, false);
+        rt.drainMicrotasks();
+      }
+      rt.errTop = ef.prev;
+      const double took = vmNowMs() - t0;
+      if (polls != 4 || !rt.execTimedOut || !rt.microtasks.empty() || took < 14.0) {
+        fprintf(stderr, "FAIL calls of the host in a long task (jit %d): %u calls in %.0f ms, ended %d: %s\n", (int)jit, polls, took, (int)rt.execTimedOut, src);
+        ok = false;
+      }
+    }
+  {
+    JSRuntime rt(false);
+    rt.execDeadlineMs = vmNowMs() + 1e7;
+    rt.evalSource("var n = 0; const step = () => ++n < 300000 ? Promise.resolve().then(step) : 0; step();", false);
+    rt.drainMicrotasks();
+    const double n = asNum(rt.evalSource("n", true));
+    if (n != 300000.0 || rt.execTimedOut) {
+      fprintf(stderr, "FAIL many microtasks: %.0f of 300000, ended %d\n", n, (int)rt.execTimedOut);
       ok = false;
     }
   }
@@ -93330,6 +93506,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"hot functions with try", kHotTryScript}, {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
+    ok &= runScriptRegressions("changes in a loop", {kLoopChangesScript}, verifyIr);
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
     ok &= runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
