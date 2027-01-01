@@ -55724,10 +55724,14 @@ struct JitLower {
             v |= at(t);
         else if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish || in.op == BcOp::PushTry)
           v |= at(in.imm);
-        else if (in.op == BcOp::StoreLocal && in.imm < 64)
+        else if ((in.op == BcOp::StoreLocal || in.op == BcOp::AllocUpval) && in.imm < 64)
           v &= ~(1ULL << in.imm);
-        else if (in.op == BcOp::LoadLocal && in.imm < 64)
+        else if ((in.op == BcOp::LoadLocal || in.op == BcOp::LoadCell || in.op == BcOp::StoreCell) && in.imm < 64)
           v |= 1ULL << in.imm;
+        else if (in.op == BcOp::Closure)
+          for (const UpvalDesc& d : jf->subProtos[in.imm]->upvalDescs)
+            if (d.inLocal && d.idx < 64)
+              v |= 1ULL << d.idx;
         chg |= v != live[pc];
         live[pc] = v;
       }
@@ -59602,7 +59606,7 @@ struct JitLower {
     std::vector<u8> localNonEscCl(n, 0);
     std::vector<JSProto*> localKnownClProto(jf->nlocals, nullptr);
     bool allFnClosuresNonEsc = false;
-    if (!isGen && osrPc == UINT32_MAX && !unifiedOsr)
+    if (!isGen && osrPc == UINT32_MAX && !unifiedOsr && !jf->hasTry)  // a handler reads closures and cells from the heap
       analyzeFnLocalClosures(analyzeFnLocalClosures, jf, jfLeaderU8, 0, localNonEscCl, localKnownClProto,
                              allFnClosuresNonEsc);
     auto canElideClosure = [&](const JSProto* sub) -> bool {
@@ -59628,7 +59632,7 @@ struct JitLower {
     };
     auto isDeferrableClosurePc = [&](u32 k) -> bool {
       JSProto* sub = jf->subProtos[code[k].imm];
-      if (!(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::CallMethod && code[k + 1].aux >= 1 &&
+      if (jf->hasTry || !(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::CallMethod && code[k + 1].aux >= 1 &&
             canElideClosure(sub) &&
             (findCallableBatch(sub) || extJitSyms.count(sub))))
         return false;
@@ -80930,13 +80934,8 @@ struct JitLower {
 };
 
 bool JSRuntime::canJitTryProto(JSProto* p) {
-  if (!p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || p->hasRest || p->hasArguments ||
-      p->usesNewTarget || !p->evalSites.empty() || !p->upvalDescs.empty() ||
-      p->nlocals > 64u || p->code.empty() || p->code.size() > 1024u)
+  if (!p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || !p->evalSites.empty() || p->code.empty())
     return false;
-  for (const BcInst& in : p->code)
-    if (in.op == BcOp::AllocUpval || in.op == BcOp::LoadCell || in.op == BcOp::StoreCell || in.op == BcOp::Await || in.op == BcOp::Yield)
-      return false;
   return !JitLower::findTryRegions(p, p->tryRegions).empty();
 }
 
@@ -86055,6 +86054,25 @@ function thrown(i) { const a = pair(i); try { throw i; } finally { kept[1] = pai
 function constant(i) { const a = pair(i), c = 1; try { c = 2; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
 function readLater(i) { const a = pair(i); try { return later; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
 function writeNone(i) { "use strict"; const a = pair(i); try { noSuchName = a; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
+)JS";
+
+// Functions with try that use more than their own locals
+static const char* const kTryKindsScript = R"JS(
+var bad = []; const thr = x => { if (x) throw x; return 1; };
+const T = (n, f, args, want) => { for (let i = 0; i < 3000; i++) { let r; try { r = f(...args(i % 3, i)); } catch (e) { r = "!" + e; } const w = want(i % 3, i); if (String(r) !== String(w)) { bad.push(n + " " + i + ": " + r + " not " + w); return; } } };
+T("rest", function (e, ...r) { try { r.push(1); thr(e); r.push(2); } catch (x) { r.push(x + 10); } return r; }, (e, i) => [e, i], (e, i) => e ? [i, 1, e + 10] : [i, 1, 2]);
+T("arguments", function (e, b) { try { b = 5; thr(e); e = 7; } catch { b = arguments[1] + 1; } return [arguments.length, arguments[0], arguments[1], b]; }, (e, i) => [e, i, 3], e => e ? [3, e, 6, 6] : [3, 7, 5, 5]);
+T("arguments, strict", function (e, b) { "use strict"; try { b = 5; thr(e); e = 7; } catch { b = arguments[1] + 1; } return [arguments.length, arguments[0], arguments[1], b]; }, (e, i) => [e, i, 3], (e, i) => e ? [3, e, i, i + 1] : [3, 0, i, 5]);
+function C(e) { let r = 0; try { thr(e); r = new.target === C; } catch { r = new.target ? 2 : 3; } this.r = r; }
+T("new.target", e => new C(e).r, e => [e], e => e ? 2 : true);
+class A { constructor(e) { thr(e); this.a = 1; } } class B extends A { constructor(e) { try { super(e); } catch { super(0); this.c = e; } try { thr(e); } catch { this.d = new.target.name; } } }
+T("super", e => { const b = new B(e); return [b.a, b.c, b.d]; }, e => [e], e => e ? [1, e, "B"] : [1, , ,]);
+T("capture", (e, i) => { let x = i, f = () => x++; try { f(); thr(e); x = 100; } catch { f(); } f(); return x; }, (e, i) => [e, i], (e, i) => e ? i + 3 : 101);
+T("loop names", e => { const fs = []; for (let k = 0; k < 4; k++) { try { fs.push(() => k); thr(k === 2 && e); } catch { k++; } } return fs.map(f => f()).join(""); }, e => [e], e => e ? "013" : "0123");
+T("outer", (() => { let n = 0; return e => { const m = n; try { n++; thr(e); n++; } catch { n += 10; } finally { n -= 1; } return n - m; }; })(), e => [e], e => e ? 10 : 1);
+T("this in arrow", function (e) { return (() => { try { thr(e); return this.v; } catch { return -this.v; } })(); }.bind({ v: 4 }), e => [e], e => e ? -4 : 4);
+T("iterator and closure", e => { let s = 0; for (const x of new Set([1, 2, 3])) { try { thr(x === 2 && e); [x].forEach(y => { s += y; }); } catch { s += 100; } } return s; }, e => [e], e => e ? 104 : 6);
+T("many names", new Function("e", "thr", Array.from({ length: 80 }, (_, i) => `let v${i} = ${i};`).join("") + "try { " + Array.from({ length: 80 }, (_, i) => `v${i}++;`).join("") + " thr(e); v79 = 0; } catch { v70 = 1000; } return " + Array.from({ length: 80 }, (_, i) => `v${i}`).join("+")), e => [e, thr], e => e ? 3240 - 71 + 1000 : 3240 - 80);
 )JS";
 
 // Arrays, sets and maps that change while a loop goes through them
@@ -95030,6 +95048,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
+    ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
     ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
