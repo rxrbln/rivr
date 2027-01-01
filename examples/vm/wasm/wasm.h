@@ -1039,7 +1039,7 @@ void restoreFrames(void* trap, void* exn);
 
 // Host helper symbols exposed to JIT-compiled Wasm code.
 extern "C" {
-void rivr_wasm_trap(WasmCtx* ctx, int32_t code);
+[[noreturn]] void rivr_wasm_trap(WasmCtx* ctx, int32_t code);
 int64_t rivr_wasm_mem_grow(WasmCtx* ctx, uint32_t memIdx, uint64_t delta);
 void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dstMem, uint32_t srcMem, uint64_t dst, uint64_t src, uint64_t len);
 void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t memIdx, uint64_t dst, uint32_t val, uint64_t len);
