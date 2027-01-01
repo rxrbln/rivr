@@ -40754,6 +40754,8 @@ struct Compiler {
     friend void failed(NewProtos* n) {
       auto& roots = n->rt.rootProtos;
       roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const JSProto* p) { return p->id >= n->before; }), roots.end());
+      auto& dirty = n->rt.minorDirtyProtos;
+      dirty.erase(std::remove_if(dirty.begin(), dirty.end(), [&](const JSProto* p) { return p->id >= n->before; }), dirty.end());
       n->rt.protos.resize(n->before);
     }
   };
