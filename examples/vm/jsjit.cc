@@ -257,6 +257,8 @@ static bool utf16HasAt(std::string_view s, VmUtf16Pos at, std::string_view sub);
 static bool utf16Find(std::string_view s, std::string_view sub, VmUtf16Pos from, bool back, VmUtf16Pos& at);
 static void captureErrorStackTier1(JSRuntime* rt, JSObject* target, JSVal ctorOpt = JS_UNDEF);
 static JSVal makeTimerHandleObj(JSRuntime* rt, u32 id);
+static JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec);
 static JSVal makeImportMetaObj(JSRuntime* rt, const std::string& absPath, const std::string& modDir);
 using JSNativeFn = JSVal (*)(JSRuntime*, JSVal, const JSVal*, u32);
 using JitEntryFn = JSVal (*)(JSRuntime*, JSClosure*, JSVal, const JSVal*, uintptr_t);
@@ -8818,6 +8820,89 @@ struct JSRuntime {
     gcTop = gf.prev;
     return ok;
   }
+  static bool isArrayIndexKey(JSVal key) {
+    if (!isTag(key, TAG_STR))
+      return false;
+    const std::string_view s = strView(asPtr<JSString>(key));
+    u32 i = 0;
+    const auto r = std::from_chars(s.data(), s.data() + s.size(), i);
+    return !s.empty() && r.ec == std::errc() && r.ptr == s.data() + s.size() && i != ~0u && (s[0] != '0' || s.size() == 1);
+  }
+  // What decides about property `pid` of v, which is no plain object: an accessor, also an inherited one, or a proxy among
+  // the prototypes. Null and JS_UNDEF if it is a data property or missing
+  const Accessor* accessorOf(JSVal v, u32 pid, JSVal& proxy) {
+    proxy = JS_UNDEF;
+    for (JSVal cur = v; isObjectLike(cur); cur = getProtoVal(cur)) {
+      if (isTag(cur, TAG_OBJ) && (asPtr<JSObject>(cur)->flags & OBJ_PROXY)) {
+        proxy = cur;
+        return nullptr;
+      }
+      JSObject* p = isTag(cur, TAG_OBJ) ? asPtr<JSObject>(cur)
+                    : isTag(cur, TAG_FUNC) ? asPtr<JSClosure>(cur)->props
+                    : isTag(cur, TAG_ARR) && (asPtr<JSArray>(cur)->flags & ARR_HAS_PROPS) ? asPtr<JSArray>(cur)->propsObj
+                    : isTag(cur, TAG_TYPED) ? asPtr<JSTypedArray>(cur)->namedProps : nullptr;
+      if (!p)
+        continue;
+      if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid))
+        if (auto it = findAccessors(p, pid); it != accessors.end())
+          if (auto a = it->second.find(pid); a != it->second.end())
+            return &a->second;
+      if (objHasOwn(p, pid))
+        return nullptr;
+    }
+    return nullptr;
+  }
+  // ECMA-262 [[Get]] and [[Set]] of any object with a receiver
+  [[gnu::noinline, gnu::cold]] JSVal getWithReceiver(JSVal obj, JSVal key, JSVal receiver) {
+    if (isTag(obj, TAG_OBJ)) {
+      JSObject* o = asPtr<JSObject>(obj);
+      return o->flags & OBJ_PROXY ? proxyGet(o, key, receiver) : getObjProp(o, propKeyId(key), nullptr, receiver);
+    }
+    if (obj != receiver && (isSym(key) || !isArrayIndexKey(key))) {
+      JSVal proxy;
+      if (const Accessor* a = accessorOf(obj, propKeyId(key), proxy))
+        return isTag(a->getter, TAG_FUNC) ? call(a->getter, receiver, nullptr, 0) : JS_UNDEF;
+      if (proxy != JS_UNDEF)
+        return proxyGet(asPtr<JSObject>(proxy), key, receiver);
+    }
+    return isSym(key) ? getProp(obj, propKeyId(key)) : getElem(obj, key);
+  }
+  // Whether defining a property on the receiver is the same as writing it to `obj`
+  bool isPlainReceiver(JSVal obj, JSVal receiver, JSVal key) {
+    if (obj == receiver)
+      return true;
+    auto* pr = asNativeVal<JSProxy, NK_PROXY>(receiver);
+    return pr && !pr->revoked && !pr->isSuper && pr->target == obj && isObjectLike(pr->handler) &&
+           !(isTag(obj, TAG_OBJ) && (asPtr<JSObject>(obj)->flags & OBJ_PROXY)) &&
+           (isHiddenKey(key) || (isNullish(getProp(pr->handler, internProp("getOwnPropertyDescriptor"))) &&
+                                 isNullish(getProp(pr->handler, internProp("defineProperty")))));
+  }
+  [[gnu::noinline, gnu::cold]] bool setWithReceiver(JSVal obj, JSVal key, JSVal val, JSVal receiver) {
+    JSVal roots[4] = {obj, key, val, receiver};
+    GcFrame gf{gcTop, roots, 4};
+    gcTop = &gf;
+    bool ok = true;
+    if (isTag(obj, TAG_OBJ)) {
+      JSObject* o = asPtr<JSObject>(obj);
+      if (o->flags & OBJ_PROXY) {
+        ok = proxySet(o, key, val, receiver);
+      } else {
+        const u32 pid = propKeyId(key);
+        bool simple = !hasAnyAccessor(pid);
+        for (const JSObject* p = o; simple && p; p = p->proto)
+          simple = !(p->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO));
+        ok = setObjPropBool(o, pid, roots[2], nullptr, simple && isPlainReceiver(obj, receiver, key) ? 0 : roots[3]);
+      }
+      gcTop = gf.prev;
+      return ok;
+    }
+    // No setter may see which of the two it is
+    const bool plain = obj == receiver || (!(!isSym(key) && isArrayIndexKey(key) ? arrProtoHasElem : hasAnyAccessor(propKeyId(key))) &&
+                                           isPlainReceiver(obj, receiver, key));
+    ok = plain ? setElem(roots[0], roots[1], roots[2]) : ordinarySet(this, roots[0], roots[1], roots[2], roots[3]);
+    gcTop = gf.prev;
+    return ok;
+  }
   [[gnu::noinline, gnu::cold]] JSVal proxyGet(JSObject* pObj, JSVal keyVal, JSVal receiver) {
     DepthGuard dg(this, protoDepth, 64);
     auto* pr = requireProxy(pObj);
@@ -8857,7 +8942,7 @@ struct JSRuntime {
       gcTop = gf.prev;
       return res;
     }
-    JSVal r = isSym(roots[3]) ? getProp(roots[1], propKeyId(roots[3])) : getElem(roots[1], roots[3]);
+    JSVal r = getWithReceiver(roots[1], roots[3], roots[4]);
     gcTop = gf.prev;
     return r;
   }
@@ -8899,14 +8984,9 @@ struct JSRuntime {
       gcTop = gf.prev;
       return ok;
     }
-    if (isSym(roots[3])) {
-      bool r = setPropBool(roots[1], propKeyId(roots[3]), roots[4]);
-      gcTop = gf.prev;
-      return r;
-    }
-    setElem(roots[1], roots[3], roots[4]);
+    const bool ok = setWithReceiver(roots[1], roots[3], roots[4], roots[5]);
     gcTop = gf.prev;
-    return true;
+    return ok;
   }
   [[gnu::noinline, gnu::cold]] bool proxyHas(JSObject* pObj, JSVal keyVal) {
     DepthGuard dg(this, protoDepth, 64);
@@ -9813,7 +9893,7 @@ struct JSRuntime {
   }
 
   bool setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic = nullptr, JSVal receiver = 0, bool wideShape = false, bool skipMega = false) {
-    if (__builtin_expect(!(o->flags & OBJ_SLOW_SET), 1)) {
+    if (__builtin_expect(!(o->flags & OBJ_SLOW_SET) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
       if (__builtin_expect(pid == propSymHasInstance, 0))
         noteCustomHasInstance();
       u32 mIdx = megaHash(o->shapeId, pid) & MEGA_SET_MASK;
@@ -25974,27 +26054,14 @@ static JSVal natReflectGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
     rt->throwTypeError("Reflect.get called on non-object");
   JSVal rec = n > 2 ? a[2] : a[0];
-  if (isTag(a[0], TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(a[0]);
-    if (o->flags & OBJ_PROXY)
-      return rt->proxyGet(o, isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1]))), rec);
-    return rt->getObjProp(o, rt->propKeyId(a[1]), nullptr, rec);
-  }
-  return rt->getElem(a[0], a[1]);
-}
-// Whether a store through `rec` is the same as one to `target`: also for a proxy of it without traps for what OrdinarySet
-// does with its receiver, if no setter can see which of the two it is
-static bool isSameTarget(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
-  if (rec == target)
-    return true;
-  if (!isTag(rec, TAG_OBJ) || !(asPtr<JSObject>(rec)->flags & OBJ_PROXY))
-    return false;
-  const JSProxy* p = rt->requireProxy(asPtr<JSObject>(rec));
-  const JSVal k = rt->elemKey(key, target, val);
-  if (isNum(k) ? rt->arrProtoHasElem : rt->hasAnyAccessor(rt->propKeyId(k)))
-    return false;
-  return !p->isSuper && p->target == target && isNullish(rt->getProp(p->handler, rt->propGetOwnPropDesc)) &&
-         isNullish(rt->getProp(p->handler, rt->propDefineProperty));
+  if (isTag(a[0], TAG_OBJ) && !(asPtr<JSObject>(a[0])->flags & OBJ_PROXY))
+    return rt->getObjProp(asPtr<JSObject>(a[0]), rt->propKeyId(a[1]), nullptr, rec);
+  JSVal key = isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1])));
+  GcFrame gf{rt->gcTop, &key, 1};
+  rt->gcTop = &gf;
+  const JSVal r = rt->getWithReceiver(a[0], key, rec);
+  rt->gcTop = gf.prev;
+  return r;
 }
 // ECMA-262 10.1.9.2 OrdinarySetWithOwnDescriptor, for any receiver
 static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
@@ -26050,13 +26117,8 @@ static JSVal natReflectSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
     rt->throwTypeError("Reflect.set called on non-object");
   JSVal val = n > 2 ? a[2] : JS_UNDEF, rec = n > 3 ? a[3] : a[0];
-  if (isTag(a[0], TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(a[0]);
-    if (o->flags & OBJ_PROXY)
-      return rt->proxySet(o, isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1]))), val, rec) ? JS_TRUE : JS_FALSE;
-    return rt->setObjPropBool(o, rt->propKeyId(a[1]), val, nullptr, rec) ? JS_TRUE : JS_FALSE;
-  }
-  return (isSameTarget(rt, a[0], a[1], val, rec) ? rt->setElem(a[0], a[1], val) : ordinarySet(rt, a[0], a[1], val, rec)) ? JS_TRUE : JS_FALSE;
+  const JSVal key = isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1])));
+  return rt->setWithReceiver(a[0], key, val, rec) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natReflectHas(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
@@ -82880,6 +82942,17 @@ static const char* const kErrorPropScript = R"JS(
   T(() => { const e = structuredClone(new E3('c', {})), t = new RangeError('r', { cause: { k: 1 } }); t.extra = 1; const c = structuredClone(t); return [e.name, e.constructor.name, e.message, c instanceof RangeError, c.cause.k, c.extra, typeof c.stack, all(c)].join(); }, 'Error,Error,c,true,1,,string,');
   T(() => { const e = structuredClone(new DOMException('m', 'DataCloneError')); return [e instanceof DOMException, e.name, e.code, e.message].join(); }, 'true,DataCloneError,25,m');
   T(() => { const o = {}; Error.captureStackTrace(o); return typeof o.stack + JSON.stringify(o); }, 'string{}');
+  // Get and set without a trap have the proxy, or its heir, as the receiver
+  for (const base of [() => ({}), () => [], () => () => 1, () => new Uint8Array(2)]) {
+    const acc = { get x() { return this; }, set x(v) { this.seen = v; } }, self = (o, r) => { o.x = 5; return [o.x === o, Object.hasOwn(o, 'seen'), r.seen]; };
+    T(() => { const o = Object.defineProperties(base(), Object.getOwnPropertyDescriptors(acc)); return self(new Proxy(o, {}), o); }, '[true,true,5]');
+    T(() => { const o = Object.setPrototypeOf(base(), acc); return self(new Proxy(new Proxy(o, {}), {}), o); }, '[true,true,5]');
+    T(() => { const o = Object.setPrototypeOf(base(), acc); return self(Object.create(new Proxy(o, {})), o); }, '[true,true,null]');
+    T(() => { const o = base(), c = Object.create(new Proxy(o, {})); o.y = 1; c.y = 2; return [o.y, Object.hasOwn(c, 'y'), Reflect.set(new Proxy(o, {}), 'y', 3, c), o.y, c.y]; }, '[1,true,true,1,3]');
+    T(() => { 'use strict'; const o = Object.defineProperty(base(), 'y', { value: 1 }); try { new Proxy(o, {}).y = 2; } catch (e) { return e.name; } }, 'TypeError');
+  }
+  T(() => { const log = [], p = new Proxy({ x: 1 }, { getOwnPropertyDescriptor(t, k) { log.push('get ' + k); return Reflect.getOwnPropertyDescriptor(t, k); }, defineProperty(t, k, d) { log.push('define ' + k + Object.keys(d)); return Reflect.defineProperty(t, k, d); } }); p.x = 2; p.y = 3; return log; }, '["get x","define xvalue","get y","define yvalue,writable,enumerable,configurable"]');
+  T(() => { const a = [1, 2], p = new Proxy(a, {}); p[3] = 4; p.length = 1; p.push(7); return a; }, '[1,7]');
   T(() => ['1', '`a\nb`', '`a\r\nb${1}\n\n`', '`${`\n`}`', "'a\\\nb'", '`\\\n`', '/* \n */'].map(s => (0, eval)(s + '; (function () { return new Error("x").stack; })()').split('\n')[1].match(/(\d+):(\d+)\)?$/).slice(1).join()).join(' '), '1,14 2,15 4,14 2,16 2,15 2,14 2,16');
 )JS";
 // A var with the name of a parameter that closures of the parameter list use
