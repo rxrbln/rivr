@@ -42731,6 +42731,9 @@ struct Compiler {
     const auto* privEnv = site ? &site->privPids : nullptr;
     JSProto* evalP = newProto("__eval__");
     evalP->isStrict = parentStrict || hasUseStrictDirective(prog);
+    evalP->fileName = rt.currentParseFile;
+    if (prog->ext)
+      evalP->sourceBuf = prog->ext->srcBuf;
     if (!evalP->isStrict && !lexEnvNames.empty()) {
       std::vector<std::string> hvars;
       hoistVarDecls(prog, hvars, 0, true);
@@ -82801,6 +82804,15 @@ for (const [f, want] of [["function(a = 1, ...b){}", "0"], ["(a = 1, ...b) => 0"
 }
 )JS";
 
+// Places of errors in the code of a direct eval
+static const char* const kEvalPlaceScript = R"JS(
+var bad = [];
+const at = (f, want) => { try { f(); bad.push("no error"); } catch (e) { const got = e.stack.split("\n").slice(1, want.length + 1).map(l => l.replace(/^.*?(\d+:\d+)\)?$/, "$1")).join(); if (got !== want.join()) bad.push(got + " want " + want); } };
+at(() => eval("1;\n  nope()"), ["2:3"]);
+at(() => { const z = 1; eval("z;\n\n (() => { nope(z) })()"); }, ["3:11", "3:21"]);
+at(() => { "use strict"; eval("let q = 1;\nq.x.y"); }, ["2:5"]);
+)JS";
+
 // A property that a constructor made gets a setter: the cache of the write has both
 static const char* const kLateSetterScript = R"JS(
 var bad = [];
@@ -89691,6 +89703,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
         !runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr) ||
         !runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr) ||
+        !runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
