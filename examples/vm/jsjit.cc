@@ -60900,22 +60900,30 @@ struct JitLower {
         }
         // Only stack-allocate localNonEscCl[k] if every local it captures is stack-backed or entry-allocated,
         // and never store a CL_STACK closure into a heap Upval (a surviving dirty old Upval would outlive this frame).
-        for (u32 k = 0; k < n; k++) {
-          if (!localNonEscCl[k])
-            continue;
-          if (k + 1 < n && code[k + 1].op == BcOp::StoreCell) {
-            u32 dst = code[k + 1].imm;
-            if (dst >= jf->nlocals || (!stackElidedUv[dst] && !stackUvCell[dst])) {
-              localNonEscCl[k] = 0;
+        const auto stays = [&](u32 k) {
+          if (k + 1 < n && code[k + 1].op == BcOp::StoreCell)
+            if (const u32 dst = code[k + 1].imm; dst >= jf->nlocals || (!stackElidedUv[dst] && !stackUvCell[dst]))
+              return false;
+          for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
+            if (d.inLocal && (d.idx >= jf->nlocals || (!stackElidedUv[d.idx] && !stackUvCell[d.idx] && !entryAllocUv[d.idx])))
+              return false;
+          return true;
+        };
+        // A heap closure gets copies of stack cells, so its cells go to the heap as well, until nothing changes
+        for (bool more = true; more;) {
+          more = false;
+          for (u32 k = 0; k < n; k++) {
+            if (!localNonEscCl[k] || stays(k))
               continue;
-            }
+            localNonEscCl[k] = 0;
+            if (isDeferrableClosurePc(k))
+              continue;
+            for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
+              if (d.inLocal && d.idx < jf->nlocals && stackUvCell[d.idx]) {
+                stackUvCell[d.idx] = 0;
+                more = true;
+              }
           }
-          const JSProto* sub = jf->subProtos[code[k].imm];
-          for (const UpvalDesc& d : sub->upvalDescs)
-            if (d.inLocal && (d.idx >= jf->nlocals || (!stackElidedUv[d.idx] && !stackUvCell[d.idx] && !entryAllocUv[d.idx]))) {
-              localNonEscCl[k] = 0;
-              break;
-            }
         }
       }
     }
