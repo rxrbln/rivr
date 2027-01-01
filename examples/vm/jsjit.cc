@@ -35877,34 +35877,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
             emitKey(rt->internProp(std::to_string(i)), true);
         }
       }
-      std::vector<std::pair<u32, u32>> idxKeys;
-      std::vector<u32> strKeys;
-      auto addOrdered = [&](u32 pid) {
-        if (rt->propIsSym[pid])
-          return;
-        const std::string& nm = rt->propNames[pid];
-        if (!nm.empty() && nm[0] >= '0' && nm[0] <= '9') {
-          double d = strToNum(nm);
-          int64_t ii = (int64_t)d;
-          if (ii >= 0 && ii <= 4294967294LL && (double)ii == d && std::to_string(ii) == nm) {
-            idxKeys.push_back({(u32)ii, pid});
-            return;
-          }
-        }
-        strKeys.push_back(pid);
-      };
-      for (u32 pid : rt->objOwnKeys(p))
-        addOrdered(pid);
-      if (p->flags & OBJ_HAS_ACC) {
-        auto ait = rt->accessors.find(p);
-        if (ait != rt->accessors.end())
-          for (const auto& kv : ait->second)
-            addOrdered(kv.first);
-      }
-      std::sort(idxKeys.begin(), idxKeys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-      for (auto& kv : idxKeys)
-        emitKey(kv.second, rt->isPropEnumerable(p, kv.second));
-      for (u32 pid : strKeys)
+      for (u32 pid : rt->objAllOwnKeys(p, true, false))
         emitKey(pid, rt->isPropEnumerable(p, pid));
     }
   };
@@ -79080,6 +79053,14 @@ static const char* const kSharedShapeScript = R"JS(
   return ok;
 }
 
+// for-in lists names in the order in which the object has them
+static const char* const kForInOrderScript = R"JS(
+  var bad = '';
+  const K = o => { const r = []; for (const k in o) r.push(k); return r.join(); }, T = (n, o, want) => { if (K(o) !== want || K(Object.create(o)) !== want || Object.keys(o).join() !== want) bad += n + ' gives ' + K(o) + ' ' + K(Object.create(o)) + ';'; };
+  T('literal', { get a() { return 1; }, b: 1, 2: 1, get c() { return 1; }, 1: 1, get 3() { return 1; } }, '1,2,3,a,b,c');
+  const p = {}, D = (k, enumerable) => Object.defineProperty(p, k, { get() { return 1; }, enumerable, configurable: true }); D('x', true); p.y = 1; T('defined', p, 'x,y'); D('z', false); p.w = 2; T('hidden', p, 'x,y,w'); delete p.x; D('x', true); T('again', p, 'y,w,x'); D('y', true); T('changed', p, 'y,w,x');
+  class N { get attr() { return 1; } big() { } } for (const k of ['attr', 'big']) Object.defineProperty(N.prototype, k, { enumerable: true }); T('class', N.prototype, 'attr,big'); if (K(Object.assign(new N(), { z: 1, get big() { return 1; } })) !== 'z,big,attr') bad += 'own first;';
+)JS";
 // Names that the host has hidden
 static const char* const kHiddenPropScript = R"JS(
   var bad = '';
@@ -83112,7 +83093,9 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     // 21. Functions compiled at their first call
     if (!runHiddenPropRegressions(verifyIr) ||
-        !runScriptScopeRegressions(verifyIr) ||
+
+        !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
+               !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
