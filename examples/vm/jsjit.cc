@@ -6359,11 +6359,17 @@ struct JSRuntime {
       out.push_back(pid);
     return out;
   }
+  // Not all objects that had this shape have it still: what was noted about the objects in a slot or an array is void
+  void noteShapeLeft(const JSObject* o) {
+    shapes[o->shapeId].sawTrans = true;
+    noteObjShapeGuardMut(o);
+  }
   void convertToDict(JSObject* o) {
     if (__builtin_expect(o->flags & OBJ_CONST_FOLDED, 0))
       noteConstObjMut(o);
     if (o->flags & OBJ_DICT)
       return;
+    shapes[o->shapeId].sawTrans = true;
     if (__builtin_expect(shapes[o->shapeId].objSlotTargetWatched, 0))
       invalidateObjSlotTarget(o->shapeId);
     const Shape& sh = shapes[o->shapeId];
@@ -8581,7 +8587,7 @@ struct JSRuntime {
         setObjSlowFlags(o, OBJ_HAS_ACC);
       } else {
         o->flags |= OBJ_HAS_ACC;
-        noteObjShapeGuardMut(o);
+        noteShapeLeft(o);
         o->shapeId = accessorShapeFor(o->shapeId, pid);
         if (slot != SmallU32Map::EMPTY) {
           o->slots[slot] = JS_UNDEF;
@@ -10550,7 +10556,7 @@ struct JSRuntime {
       sid = transitionShape(sid, kv.first);
     if (o->flags & OBJ_HAS_ACC)
       sid = accessorShapeFor(sid, pid);
-    noteObjShapeGuardMut(o);
+    noteShapeLeft(o);
     o->shapeId = sid;
     bumpObjMetaEpoch();
     if (keep.size() <= INLINE_SLOTS && o->slots != o->inlineSlots) {
@@ -84676,6 +84682,7 @@ T("nested arrow+typeof", () => new Function("with(this){ return () => () => { cn
 T("inner let shadow", () => new Function("with(this){ let x = 42; return [x, (() => x)()].join(','); }").call(vm), "42,42");
 T("loop with", () => { const fns = []; for (let i = 0; i < 3; i++) { with ({ v: i * 10 }) { fns.push(() => v); } } return fns.map(f => f()).join(","); }, "0,10,20");
 T("constructor hidden", () => { const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(); }; function F() {} function G() { this.a = 1; } G.prototype.b = 2; function* g() {} const o = Object.create(F.prototype); o.c = 3; return [keys(new F()), keys(new G()), keys(o), Object.keys(F.prototype).length, new F().constructor === F, Object.getOwnPropertyNames(F.prototype), Object.getOwnPropertyNames(g.prototype).length, JSON.stringify(Object.assign({}, G.prototype)), F.prototype.propertyIsEnumerable("constructor")].join("|"); }, "|a,b|c|0|true|constructor|0|{\"b\":2}|false");
+T("objects of a list that leave their shape", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const change of [l => delete l[3].a, l => Object.defineProperty(l[4], "b", { get() { return 100; } }), l => { l[5] = Object.assign(l[5], { c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1 }); delete l[5].b; }]) { const f = sum(), l = []; for (let i = 0; i < 20; i++) l.push(new P(i, 1)); warm(f, l); change(l); r.push(warm(f, l)); } return r.join(); }, "NaN,309,NaN");
 T("top-level with", () => { let out = ""; with ({ greet: "hi" }) { function tf() { return greet + "!"; } out = tf(); } return out; }, "hi!");
 )JS";
 
