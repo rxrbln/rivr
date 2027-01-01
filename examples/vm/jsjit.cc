@@ -8776,6 +8776,23 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] bool proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal);
   [[gnu::noinline, gnu::cold]] JSVal proxyOwnKeys(JSObject* pObj);
 
+  // For the compiler: the value of a property without running script. JS_UNDEF if a getter or trap would give it
+  JSVal peekProp(JSObject* o, u32 pid) {
+    u32 hops = 0;
+    for (JSObject* p = o; p && hops <= 128; p = p->proto, hops++) {
+      if (hops == 1)
+        markProtoChain(p);
+      if ((p->flags & OBJ_PROXY) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED))
+        return JS_UNDEF;
+      if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid))
+        if (auto it = findAccessors(p, pid); it != accessors.end() && it->second.count(pid))
+          return JS_UNDEF;
+      if (JSVal v = JS_UNDEF; objGetOwn(p, pid, v))
+        return v;
+    }
+    return JS_UNDEF;
+  }
+
   JSVal getObjProp(JSObject* o, u32 pid, PropIC* ic = nullptr, JSVal receiver = 0, bool skipMega = false) {
     if (o->flags & OBJ_PROXY) {
       if (isTag(globalThisVal, TAG_OBJ) && o == asPtr<JSObject>(globalThisVal)) {
@@ -54638,7 +54655,7 @@ struct JitLower {
                 break;
               }
               const PropIC& gic = jitUse(cp)->propICs[bi.imm];
-              JSVal nv = rt.getObjProp(o, gic.propId);
+              JSVal nv = rt.peekProp(o, gic.propId);
               if (nv == JS_UNDEF) {
                 okE = false;
                 break;
@@ -54792,7 +54809,7 @@ struct JitLower {
               break;
             }
             const PropIC& gic = jitUse(cp)->propICs[cc[q].imm];
-            JSVal nv = rt.getObjProp(o, gic.propId);
+            JSVal nv = rt.peekProp(o, gic.propId);
             if (nv == JS_UNDEF) {
               chainOk = false;
               break;
@@ -54940,11 +54957,11 @@ struct JitLower {
         return false;
       *outSelfUv = ccl->upvals[uv];
     }
-    if (!ccl->proto->forwardCtorStatic && rt.getObjProp(po, rt.propConstructor) != fromPtr(TAG_FUNC, ccl))
+    if (!ccl->proto->forwardCtorStatic && rt.peekProp(po, rt.propConstructor) != fromPtr(TAG_FUNC, ccl))
       return false;
     if (ccl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_CONST_TAINTED))
       return false;
-    JSVal sv = rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId);
+    JSVal sv = rt.peekProp(ccl->props, ccl->proto->forwardCtorPropId);
     if (!isTag(sv, TAG_FUNC))
       return false;
     JSClosure* ecl = asPtr<JSClosure>(sv);
@@ -55164,11 +55181,11 @@ struct JitLower {
     Upval* selfUv = nullptr;
     bool staticNonEmpty = false;
     if (ccl->proto->forwardCtorPropId != UINT32_MAX && rt.fnFnApply != JS_UNDEF &&
-        rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply &&
+        rt.peekProp(rt.fnProto, rt.propApply) == rt.fnFnApply &&
         isForwardCtorAllowed(ccl, po, true, &selfUv, &staticNonEmpty)) {
       if (staticNonEmpty) {
-        JSVal sv = rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId);
-        JSVal iv = rt.getObjProp(po, ccl->proto->forwardCtorPropId);
+        JSVal sv = rt.peekProp(ccl->props, ccl->proto->forwardCtorPropId);
+        JSVal iv = rt.peekProp(po, ccl->proto->forwardCtorPropId);
         if (isTag(sv, TAG_FUNC) && isTag(iv, TAG_FUNC)) {
           JSClosure* scl = asPtr<JSClosure>(sv);
           JSClosure* icl = asPtr<JSClosure>(iv);
@@ -55197,8 +55214,8 @@ struct JitLower {
         }
         return false;
       }
-      JSVal iv = ccl->proto->forwardCtorStatic ? rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId)
-                                               : rt.getObjProp(po, ccl->proto->forwardCtorPropId);
+      JSVal iv = ccl->proto->forwardCtorStatic ? rt.peekProp(ccl->props, ccl->proto->forwardCtorPropId)
+                                               : rt.peekProp(po, ccl->proto->forwardCtorPropId);
       if (isTag(iv, TAG_FUNC)) {
         JSClosure* icl = asPtr<JSClosure>(iv);
         if (icl->proto && !icl->proto->usesNewTarget && !(icl->props && rt.objHasOwn(icl->props, rt.propApply)) &&
@@ -55228,7 +55245,7 @@ struct JitLower {
                          const std::vector<JSVal>* knownArgs = nullptr, u32 knownMask = 0) const {
     if (!ccl || !ccl->props || !ccl->proto || ccl->proto->isLazy)
       return false;
-    JSVal pv = rt.getObjProp(ccl->props, rt.propPrototype);
+    JSVal pv = rt.peekProp(ccl->props, rt.propPrototype);
     if (!isTag(pv, TAG_OBJ))
       return false;
     JSObject* po = asPtr<JSObject>(pv);
@@ -55353,13 +55370,13 @@ struct JitLower {
               if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))
                 return false;
               out.protoMarkObjs.push_back(o);
-              v = rt.getObjProp(o, pic.propId);
+              v = rt.peekProp(o, pic.propId);
             } else if (isTag(obj.cval, TAG_FUNC)) {
               JSClosure* cl = asPtr<JSClosure>(obj.cval);
               if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)))
                 return false;
               out.protoMarkObjs.push_back(cl->props);
-              v = rt.getObjProp(cl->props, pic.propId);
+              v = rt.peekProp(cl->props, pic.propId);
             } else {
               return false;
             }
@@ -55523,7 +55540,7 @@ struct JitLower {
             if ((o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) || rt.shapes[o->shapeId].nslots > INLINE_SLOTS)
               return false;
             out.protoMarkObjs.push_back(o);
-            JSVal v = rt.getObjProp(o, pic.propId);
+            JSVal v = rt.peekProp(o, pic.propId);
             if (!isNum(v))
               return false;
             rstk.back() = {-1, v};
@@ -55745,13 +55762,13 @@ struct JitLower {
             if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))
               return false;
             out.protoMarkObjs.push_back(o);
-            v = rt.getObjProp(o, pic.propId);
+            v = rt.peekProp(o, pic.propId);
           } else if (isTag(obj.cval, TAG_FUNC)) {
             JSClosure* cl = asPtr<JSClosure>(obj.cval);
             if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)))
               return false;
             out.protoMarkObjs.push_back(cl->props);
-            v = rt.getObjProp(cl->props, pic.propId);
+            v = rt.peekProp(cl->props, pic.propId);
           } else {
             return false;
           }
@@ -55771,7 +55788,7 @@ struct JitLower {
             pc++;
             break;
           }
-          JSVal pv = fc.protoObj ? rt.getObjProp(fc.protoObj, pic.propId) : JS_UNDEF;
+          JSVal pv = fc.protoObj ? rt.peekProp(fc.protoObj, pic.propId) : JS_UNDEF;
           if (isTag(pv, TAG_FUNC)) {
             if (fc.protoObj)
               out.protoMarkObjs.push_back(fc.protoObj);
@@ -59022,13 +59039,13 @@ struct JitLower {
             JSObject* o = asPtr<JSObject>(base);
             if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
               mo = o;
-              v = rt.getObjProp(o, pic.propId);
+              v = rt.peekProp(o, pic.propId);
             }
           } else if (isTag(base, TAG_FUNC)) {
             JSClosure* cl = asPtr<JSClosure>(base);
             if (cl->props && !(cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
               mo = cl->props;
-              v = rt.getObjProp(cl->props, pic.propId);
+              v = rt.peekProp(cl->props, pic.propId);
             }
           }
           if (mo && (isTag(v, TAG_OBJ) || isTag(v, TAG_FUNC))) {
@@ -59485,7 +59502,7 @@ struct JitLower {
                 if (rt.shapes[ec.sid].propSlot.find(pic.propId) != SmallU32Map::EMPTY) {
                   sabs.back() = -1;
                 } else {
-                  JSVal mv = ec.protoObj ? rt.getObjProp(ec.protoObj, pic.propId) : JS_UNDEF;
+                  JSVal mv = ec.protoObj ? rt.peekProp(ec.protoObj, pic.propId) : JS_UNDEF;
                   if (isTag(mv, TAG_FUNC) && asPtr<JSClosure>(mv)->proto) {
                     const PureMethInfo& gpm = getPm(asPtr<JSClosure>(mv)->proto);
                     if (gpm.valid && !gpm.thisEscapes && (!gpm.mutatesThis || gpm.mutThisSid == ec.sid)) {
@@ -62733,7 +62750,7 @@ struct JitLower {
             if (isTag(cv, TAG_OBJ)) {
               JSObject* co = asPtr<JSObject>(cv);
               if (elideProtoWatch && !(co->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
-                JSVal pv = rt.getObjProp(co, pic.propId);
+                JSVal pv = rt.peekProp(co, pic.propId);
                 if (isNum(pv)) {
                   rt.watchConstObjProp(co, pic.propId);
                   return {kF(f, bl, asNum(pv)), VK_NUM};
@@ -64671,7 +64688,7 @@ struct JitLower {
         };
         // Pattern 1: String.prototype.charCodeAt 4-byte LE or BE word load (35 bytecodes)
         if (!rt.hasNonAsciiStr && rt.fnStrCharCodeAt != JS_UNDEF && pc0 + 35 <= n && noLeader(pc0, pc0 + 35) &&
-            rt.getObjProp(rt.strProto, rt.propCharCodeAt) == rt.fnStrCharCodeAt &&
+            rt.peekProp(rt.strProto, rt.propCharCodeAt) == rt.fnStrCharCodeAt &&
             code[pc0 + 1].op == BcOp::Dup && code[pc0 + 2].op == BcOp::GetProp &&
             jitUse(jf)->propICs[code[pc0 + 2].imm].propId == rt.propCharCodeAt &&
             code[pc0 + 3].op == BcOp::LoadLocal && code[pc0 + 4].op == BcOp::CallMethod && code[pc0 + 4].aux == 1) {
@@ -67896,7 +67913,7 @@ struct JitLower {
               cur = bM;
               vst.back() = {phi2(f, bM, kValTy, rF, rS), VK_ANY};
             } else if (!coldFb && ic->count == 0 && !ic->mega && (ic->propId == rt.propExec || ic->propId == rt.propTest) &&
-                       rt.getObjProp(rt.reProto, ic->propId) == (ic->propId == rt.propExec ? rt.fnReExec : rt.fnReTest) &&
+                       rt.peekProp(rt.reProto, ic->propId) == (ic->propId == rt.propExec ? rt.fnReExec : rt.fnReTest) &&
                        (ic->propId == rt.propExec ? rt.fnReExec : rt.fnReTest) != JS_UNDEF) {
               JSVal bmVal = ic->propId == rt.propExec ? rt.fnReExec : rt.fnReTest;
               u8 bmId = ic->propId == rt.propExec ? (u8)BM_RE_EXEC : (u8)BM_RE_TEST;
@@ -67919,9 +67936,9 @@ struct JitLower {
               vst.back() = {phi2(f, bM, kValTy, rF, rS), VK_ANY, 0x7f, nullptr, -1, bmId};
             } else if (!coldFb && ic->count == 0 && !ic->mega &&
                        ((ic->propId == rt.propCall && !rt.anyFuncOwnCall && rt.fnFnCall != JS_UNDEF &&
-                         rt.getObjProp(rt.fnProto, rt.propCall) == rt.fnFnCall) ||
+                         rt.peekProp(rt.fnProto, rt.propCall) == rt.fnFnCall) ||
                         (ic->propId == rt.propApply && !rt.anyFuncOwnApply && rt.fnFnApply != JS_UNDEF &&
-                         rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply))) {
+                         rt.peekProp(rt.fnProto, rt.propApply) == rt.fnFnApply))) {
               bool isApply = (ic->propId == rt.propApply);
               Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Inst* noOwn = binC(f, cur, Op::Eq, ld(f, cur, kW(f, cur, (i64)(uintptr_t)(isApply ? &rt.anyFuncOwnApply : &rt.anyFuncOwnCall)), IT_W, 1, false, TC_EPOCH), 0);
@@ -67961,7 +67978,7 @@ struct JitLower {
                         : ic->propId == rt.propSlice      ? (u8)BM_STR_SLICE
                         : ic->propId == rt.propSubstring  ? (u8)BM_STR_SUBSTRING
                                                           : (u8)BM_STR_REPLACE;
-              if (rt.getObjProp(isArrM ? rt.arrProto : rt.strProto, ic->propId) == bmVal && bmVal != JS_UNDEF) {
+              if (rt.peekProp(isArrM ? rt.arrProto : rt.strProto, ic->propId) == bmVal && bmVal != JS_UNDEF) {
                 Inst* tagOk = tagEq(f, cur, obj, isArrM ? TAG_ARR : TAG_STR);
                 if (elideProtoWatch)
                   rt.watchProtoProp(ic->propId);
@@ -71066,7 +71083,7 @@ struct JitLower {
                   u32 sl = rt.shapes[fc.finalSid].propSlot.find(pic.propId);
                   if (sl != SmallU32Map::EMPTY)
                     return freshPool.vals[fi][sl];
-                  JSVal pv = fc.protoObj ? rt.getObjProp(fc.protoObj, pic.propId) : JS_UNDEF;
+                  JSVal pv = fc.protoObj ? rt.peekProp(fc.protoObj, pic.propId) : JS_UNDEF;
                   return isNum(pv) ? VItem{kF(f, bl, asNum(pv)), VK_NUM} : VItem{kVal(f, bl, (i64)pv), VK_ANY};
                 }
                 if (ov.eaId >= 0) {
@@ -71081,17 +71098,17 @@ struct JitLower {
                     }
                     return it;
                   }
-                  JSVal pv = eaCands[(size_t)ov.eaId].protoObj ? rt.getObjProp(eaCands[(size_t)ov.eaId].protoObj, pic.propId) : JS_UNDEF;
+                  JSVal pv = eaCands[(size_t)ov.eaId].protoObj ? rt.peekProp(eaCands[(size_t)ov.eaId].protoObj, pic.propId) : JS_UNDEF;
                   return isNum(pv) ? VItem{kF(f, bl, asNum(pv)), VK_NUM} : VItem{kVal(f, bl, (i64)pv), VK_ANY};
                 }
                 if (ov.val && ov.val->op == Op::Const) {
                   JSVal cv = (JSVal)ov.val->imm;
                   if (isTag(cv, TAG_OBJ)) {
-                    JSVal r = rt.getObjProp(asPtr<JSObject>(cv), pic.propId);
+                    JSVal r = rt.peekProp(asPtr<JSObject>(cv), pic.propId);
                     return isNum(r) ? VItem{kF(f, bl, asNum(r)), VK_NUM} : VItem{kVal(f, bl, (i64)r), VK_ANY};
                   }
                   if (isTag(cv, TAG_FUNC)) {
-                    JSVal r = rt.getObjProp(asPtr<JSClosure>(cv)->props, pic.propId);
+                    JSVal r = rt.peekProp(asPtr<JSClosure>(cv)->props, pic.propId);
                     return isNum(r) ? VItem{kF(f, bl, asNum(r)), VK_NUM} : VItem{kVal(f, bl, (i64)r), VK_ANY};
                   }
                 }
@@ -73895,7 +73912,7 @@ struct JitLower {
             if (ccl && ccl->props && ccl->proto && ccl->proto->isDefaultDerivedCtor &&
                 isTag(ccl->superCtor, TAG_FUNC)) {
               JSClosure* scl = asPtr<JSClosure>(ccl->superCtor);
-              JSVal pv = rt.getObjProp(ccl->props, rt.propPrototype);
+              JSVal pv = rt.peekProp(ccl->props, rt.propPrototype);
               if (isTag(pv, TAG_OBJ) && !scl->native && scl->proto && !scl->proto->usesUserNewTarget &&
                   (!scl->proto->isDerivedCtor || isDerivedSafeRet(scl))) {
                 bool hasSupJit = (batchMap.count(scl->proto) && batchMap.at(scl->proto).fastIdx != UINT32_MAX) ||
@@ -73914,16 +73931,16 @@ struct JitLower {
             if (!protoObj && isDerivedSafeRet(ccl))
               derivedOk = true;
             if (!protoObj && ccl && ccl->props && ccl->proto && !ccl->proto->usesUserNewTarget && (!ccl->proto->isDerivedCtor || derivedOk)) {
-              JSVal pv = rt.getObjProp(ccl->props, rt.propPrototype);
+              JSVal pv = rt.peekProp(ccl->props, rt.propPrototype);
               if (isTag(pv, TAG_OBJ)) {
                 JSObject* po = asPtr<JSObject>(pv);
                 bool staticNonEmpty = false;
                 if (ccl->proto->forwardCtorPropId != UINT32_MAX && rt.fnFnApply != JS_UNDEF &&
-                    rt.getObjProp(rt.fnProto, rt.propApply) == rt.fnFnApply &&
+                    rt.peekProp(rt.fnProto, rt.propApply) == rt.fnFnApply &&
                     isForwardCtorAllowed(ccl, po, true, &guardSelfUv, &staticNonEmpty)) {
                   if (staticNonEmpty) {
-                    JSVal sv = rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId);
-                    JSVal iv = rt.getObjProp(po, ccl->proto->forwardCtorPropId);
+                    JSVal sv = rt.peekProp(ccl->props, ccl->proto->forwardCtorPropId);
+                    JSVal iv = rt.peekProp(po, ccl->proto->forwardCtorPropId);
                     if (isTag(sv, TAG_FUNC) && isTag(iv, TAG_FUNC)) {
                       JSClosure* scl = asPtr<JSClosure>(sv);
                       JSClosure* icl = asPtr<JSClosure>(iv);
@@ -73982,8 +73999,8 @@ struct JitLower {
                       }
                     }
                   } else {
-                    JSVal iv = ccl->proto->forwardCtorStatic ? rt.getObjProp(ccl->props, ccl->proto->forwardCtorPropId)
-                                                             : rt.getObjProp(po, ccl->proto->forwardCtorPropId);
+                    JSVal iv = ccl->proto->forwardCtorStatic ? rt.peekProp(ccl->props, ccl->proto->forwardCtorPropId)
+                                                             : rt.peekProp(po, ccl->proto->forwardCtorPropId);
                     if (isTag(iv, TAG_FUNC)) {
                       JSClosure* icl = asPtr<JSClosure>(iv);
                       if (icl->proto && !icl->proto->usesNewTarget &&
@@ -75258,11 +75275,11 @@ struct JitLower {
           batchCode += ip->code.size();
         }
       };
-      addFwd(getObjProp(ccl->props, cp->forwardCtorPropId));
+      addFwd(peekProp(ccl->props, cp->forwardCtorPropId));
       if (!cp->forwardCtorStatic) {
-        JSVal pv = getObjProp(ccl->props, propPrototype);
+        JSVal pv = peekProp(ccl->props, propPrototype);
         if (isTag(pv, TAG_OBJ))
-          addFwd(getObjProp(asPtr<JSObject>(pv), cp->forwardCtorPropId));
+          addFwd(peekProp(asPtr<JSObject>(pv), cp->forwardCtorPropId));
       }
     }
     bool isTier3Batch = !isBaselineTier && !isAsyncFastStart && !isFastO2Suite && !isDecisionTree && !largeRoot &&
@@ -75336,7 +75353,7 @@ struct JitLower {
       JSObject* o = isTag(v, TAG_OBJ) ? asPtr<JSObject>(v) : (isTag(v, TAG_FUNC) ? asPtr<JSClosure>(v)->props : nullptr);
       if (!o || (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT)))
         return JS_UNDEF;
-      v = getObjProp(o, props[j]);
+      v = peekProp(o, props[j]);
     }
     return v;
   };
@@ -75833,11 +75850,11 @@ struct JitLower {
           if (isTag(cic.targets[i], TAG_FUNC)) {
             JSClosure* ccl = asPtr<JSClosure>(cic.targets[i]);
             if (ccl->props && ccl->proto && ccl->proto->forwardCtorPropId != UINT32_MAX) {
-              regExt(getObjProp(ccl->props, ccl->proto->forwardCtorPropId));
+              regExt(peekProp(ccl->props, ccl->proto->forwardCtorPropId));
               if (!ccl->proto->forwardCtorStatic) {
-                JSVal pv = getObjProp(ccl->props, propPrototype);
+                JSVal pv = peekProp(ccl->props, propPrototype);
                 if (isTag(pv, TAG_OBJ))
-                  regExt(getObjProp(asPtr<JSObject>(pv), ccl->proto->forwardCtorPropId));
+                  regExt(peekProp(asPtr<JSObject>(pv), ccl->proto->forwardCtorPropId));
               }
             }
           }
@@ -80211,6 +80228,19 @@ static bool runLargeRegressions(bool verifyIr) {
   }
   return ok;
 }
+// The compiler does not run getters or traps
+static const char* const kPeekScript = R"JS(
+  var bad = '', calls = 0;
+  globalThis.gO = new (class { get m() { calls++; return gT; } })(); globalThis.gT = { x: 1, f(a) { return a; } };
+  globalThis.gP = Object.create(new Proxy({}, { get(t, k) { calls++; return gT; } }));
+  globalThis.gE = new (class { get m() { if (calls++ > 2e9) return 1; throw new TypeError('t'); } })();
+  const big = 'let y = 1; ' + 'y = y * 3 + 1; '.repeat(12);
+  for (const [s, want] of [['gO.m.x', 1], ['gO.m.f(i)', 7], ['gP.m.x', 1], ['gE.m.x', 'TypeError']]) {
+    const f = new Function('i', big + `return ${s};`);
+    calls = 0; let r; for (let i = 0; i < 3000; i++) try { r = f(7); } catch (e) { r = e.name; }
+    if (r !== want || calls !== 3000) bad += `${s}: ${r}, ${calls} calls;`;
+  }
+)JS";
 // Only String() and toString() make a text of a symbol
 static const char* const kSymbolTextScript = R"JS(
   var bad = '';
@@ -84875,6 +84905,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
+        !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
