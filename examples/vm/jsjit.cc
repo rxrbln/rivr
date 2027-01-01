@@ -1043,7 +1043,7 @@ struct PropICEntry {
   u64 epoch = 0;
   JSVal cachedVal = JS_UNDEF;
 };
-static constexpr u8 PRIV_ACCESS = 1, PRIV_DEFINE = 2;
+static constexpr u8 PRIV_ACCESS = 1, PRIV_DEFINE = 2, FIELD_DEFINE = 3;
 static constexpr u8 IC_SAW_DEOPT = 16u, IC_NO_DEOPT = 32u, IC_LEN_TA = 64u;
 struct PropIC {
   u32 propId = 0;
@@ -1051,7 +1051,7 @@ struct PropIC {
   bool mega = false;
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale; bit 2-3,6: arr/other/ta len; bit 4-5: deopt backoff
   u8 losses = 0;   // how often a collection emptied it after the compiler had read it
-  u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE
+  u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE; FIELD_DEFINE makes the public field of a class
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
   PropICEntry* ensureEntries() {
@@ -12037,26 +12037,33 @@ struct JSRuntime : JSIntrinsics {
       noteObjShapeGuardMut(o);
       noteProtoPropWrite(o, pid);
     }
+    storeOwn(o, pid, val, isTag(v, TAG_OBJ) ? ic : nullptr);
+  }
+  // Writes or makes a data property of the object itself, whatever its prototypes and flags say
+  void storeOwn(JSObject* o, u32 pid, JSVal val, PropIC* ic) {
     const u32 oldSid = o->shapeId;
-    const bool cached = isTag(v, TAG_OBJ) && !(o->flags & (OBJ_SLOW_SET | OBJ_NATIVE));
+    if (o->flags & (OBJ_SLOW_SET | OBJ_NATIVE))
+      ic = nullptr;
     if (isHeapVal(val)) {
       o->flags |= OBJ_HAS_HEAP;
       wbObj(o);
     }
-    if (!has && !(o->flags & OBJ_DICT) && (shapes[oldSid].nslots >= 512u || shapeTransFull(oldSid, pid))) {
+    const u32 had = o->flags & OBJ_DICT ? SmallU32Map::EMPTY : shapes[oldSid].propSlot.find(pid);
+    if (had != SmallU32Map::EMPTY) {
+      o->slots[had] = val;
+      noteShapeWrite(oldSid, had, val);
+      recPropOwn(ic, oldSid, had);
+      return;
+    }
+    if (!(o->flags & OBJ_DICT) && (shapes[oldSid].nslots >= 512u || shapeTransFull(oldSid, pid))) {
       noteObjShapeGuardMut(o);
       convertToDict(o);
       bumpObjMetaEpoch();
-      ic->mega = true;
+      if (ic)
+        ic->mega = true;
     }
     if (o->flags & OBJ_DICT) {
       asDict(o)->set(pid, val);
-    } else if (has) {
-      const u32 slot = shapes[oldSid].propSlot.find(pid);
-      o->slots[slot] = val;
-      noteShapeWrite(oldSid, slot, val);
-      if (cached)
-        recPropOwn(ic, oldSid, slot);
     } else {
       const u32 nsid = transitionShape(oldSid, pid), slot = shapes[nsid].propSlot.find(pid);
       if (slot >= o->cap)
@@ -12065,10 +12072,9 @@ struct JSRuntime : JSIntrinsics {
       o->slots[slot] = val;
       bumpObjMetaEpochTrans(oldSid);
       noteShapeWrite(nsid, slot, val, true);
-      if (cached)
-        recPropTrans(ic, oldSid, nsid, slot);
+      recPropTrans(ic, oldSid, nsid, slot);
     }
-    if (!has && (o->flags & OBJ_HAS_ACC))
+    if (o->flags & OBJ_HAS_ACC)
       recordOwnKey(o, pid);
   }
 
@@ -34533,6 +34539,7 @@ void JSRuntime::setCliArgs(const char* prog, int argc, char** argv, int fileIdx)
 
 // --- Host Callbacks Exposed to JIT via JitSym ---
 
+static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr_t isSet);
 static inline bool canFlipPropIcMega(const PropIC* ic) {
   return !ic->mega && (!ic->owner || (ic->owner->jitTier >= 2 && ic->owner->icRecompiles >= 2 && !ic->owner->asyncQueued));
 }
@@ -34613,15 +34620,21 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
     rt->noteIcStaleHit(ic->owner);
   return r;
 }
-static JSVal js_setpriv(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
-  rt->privSet(o, ic, v);
+// Private names, and DefineField of a public one
+static JSVal js_setfield(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  if (ic->priv != FIELD_DEFINE)
+    rt->privSet(o, ic, v);
+  else if (JSObject* obj = isTag(o, TAG_OBJ) ? asPtr<JSObject>(o) : nullptr; obj && !(obj->flags & (OBJ_SLOW_SET | OBJ_NATIVE | OBJ_KEPT_META)))
+    rt->storeOwn(obj, ic->propId, v, ic);
+  else
+    js_def_accessor(rt, o, ic->propId, v, 3);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
   return v;
 }
 static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(ic->priv, 0))
-    return js_setpriv(rt, o, ic, v);
+    return js_setfield(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
@@ -34708,7 +34721,7 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
 }
 static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(ic->priv, 0))
-    return js_setpriv(rt, o, ic, v);
+    return js_setfield(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
@@ -43215,7 +43228,7 @@ struct Compiler {
           compileExpr(m.fn);
         else
           emitVal(JS_UNDEF);
-        emit(BcOp::DefAccessor, rt.internProp(m.name), 3u);
+        emit(BcOp::SetProp, addPropIC(rt.internProp(m.name), FIELD_DEFINE));
       }
       emit(BcOp::Pop);
     }
@@ -48381,7 +48394,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         }
       }
       if (__builtin_expect(ic.priv, 0)) {
-        privSet(o, &ic, v);
+        js_setfield(this, o, &ic, v);
         pop();
         top() = v;
         break;
@@ -87520,6 +87533,16 @@ class S extends P {
 t(() => S.run(), "20001");
 t(() => new S().w(), "PsPPsP20001true");
 t(() => (class extends S {}).viaThis(), "Receiver must be class S");
+// Public fields are defined, whatever the prototypes have, and may be there already
+class D { set s(v) { throw "setter"; } get g() { return 0; } }
+class DF extends D { s = 1; g = 2; constructor(r) { super(); if (r) return r; } }
+class DG extends Id { a = 5; "0" = 6; }
+t(() => { let s = 0; for (let i = 0; i < 20000; i++) { const d = new DF; s += d.s + d.g; } return s; }, "60000");
+t(() => { let s = 0; for (let i = 0; i < 20000; i++) { const d = new DG({ a: i }); s += d.a + d[0]; } return s; }, "220000");
+t(() => { const o = new DG(Object.defineProperty({}, "a", { get: () => 1, enumerable: false, configurable: true })); return JSON.stringify(Object.getOwnPropertyDescriptor(o, "a")); }, '{"value":5,"writable":true,"enumerable":true,"configurable":true}');
+t(() => { try { new DG(Object.freeze({ a: 1 })); } catch (e) { return e.name; } }, "TypeError");
+t(() => { try { new DG(Object.defineProperty({}, "a", { value: 1, writable: true })); } catch (e) { return e.name; } }, "TypeError");
+t(() => JSON.stringify(new DG([1, 2])) + Object.keys(new DG(() => 1)) + JSON.stringify(new DG(new Proxy({}, {}))), '[6,2]0,a{"0":6,"a":5}');
 // Order: fields see methods and earlier fields, values of every type in one slot
 class O { #a = this.#m(); #b = this.#a + 1; #m() { return 1; } p = this.#b; static v(o, v) { o.#a = v; return o.#a; } }
 t(() => { let r = ""; const o = new O; for (let i = 0; i < 2000; i++) for (const v of [1, "s", true, null, undefined, {}, 1.5]) r = V ? typeof O.v(o, v) : 0; for (const v of [1, "s", true, null, 2n]) r += O.v(o, v); return r + o.p; }, "number1strue" + "null" + "22");
