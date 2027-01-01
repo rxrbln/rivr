@@ -66562,7 +66562,7 @@ struct JitLower {
                   BcOp nop = code[callPc].op;
                   if (nop == BcOp::CallMethod && code[callPc].aux == pureArgs) {
                     bool deferStandalonePure = false;
-                    if (eaAtPc[callPc] < 0 && !coldFb && canDeoptHere(vst.size() + pureArgs)) {
+                    if (eaAtPc[callPc] < 0 && !coldFb && canDeoptHere(vst.size())) {
                       auto pit = pureCallAtPc.find(callPc);
                       const CallIC& ccic = jf->callICs[code[callPc].imm];
                       if (pit != pureCallAtPc.end() && !pit->second.returnsFresh && !pit->second.mutatesThis &&
@@ -67141,7 +67141,7 @@ struct JitLower {
                   };
                   // Direct zero-guard resolution if receiver shape is already proven in bbKnownShape!
                   if (auto kit = bbKnownShape.find(obj); kit != bbKnownShape.end() && skipProtoEp) {
-                    const KnownObjShape& ks = kit->second;
+                    const KnownObjShape ks = kit->second; // the map changes below
                     size_t matchedGi = grps.size();
                     for (size_t gi = 0; gi < grps.size() && matchedGi == grps.size(); gi++) {
                       const ProtoGrp& g = grps[gi];
@@ -69541,7 +69541,7 @@ struct JitLower {
               }
               bool idxJustReadSet = vidx.i32IdxInBnd || (bbI32RdArr == taSrc && bbI32RdIdxVal != nullptr && bbI32RdIdxVal == vidx.val);
               if (isSet && useHoistArrI32 && idxJustReadSet && !useDenseCache && !startDenseCache && !eic->sawOob && !eic->sawNonInt &&
-                  canDeoptHere(vst.size() + 1, &vval) && vidx.eaId < 0 && !vidx.elidedClosure) {
+                  canDeoptHere(vst.size(), &vval) && vidx.eaId < 0 && !vidx.elidedClosure) {
                 vst.push_back(vidx);
                 emitBailoutExit(bS, pc, vst.size(), &vval, true);
                 vst.pop_back();
