@@ -105,8 +105,8 @@ static inline T* asPtr(JSVal v) { return (T*)(uintptr_t)(v & PTR_MASK); }
 static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HAS_ACC = 16, OBJ_NATIVE = 32;
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
 static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
-static constexpr u32 OBJ_CTOR_META = 2097152;  // `constructor` is hidden without an entry in propMeta
-static constexpr u32 OBJ_KEPT_META = 4194304;  // propMeta has entries, but all of them only say that the property cannot be deleted
+static constexpr u32 OBJ_CTOR_META = 2097152;                                                                                                                                                                                                               // `constructor` is hidden without an entry in propMeta
+static constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -135,7 +135,7 @@ static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192,
                      STR_BUF_OWNED = 16384;
 static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024, UV_STACK = 2048, CL_STACK_HO = 4096;
-static constexpr u32 CL_OWN_PROPS = 8192;  // name and length are in props like other properties, or deleted
+static constexpr u32 CL_OWN_PROPS = 8192;   // name and length are in props like other properties, or deleted
 static constexpr u32 CL_FOLDED = 1u << 20;  // the compiler saw it as the only closure of its function
 static constexpr u32 INLINE_SLOTS = 7;
 static constexpr u32 MAX_NUM_TRACK_SLOTS = 512;
@@ -200,9 +200,9 @@ struct JSJsonSource {
   static constexpr u32 kNone = ~0u;
   struct Rec {
     JSVal val = JS_UNDEF;
-    u32 pid = kNone;             // of a member of an object
-    u32 start = 0, len = 0;      // the text of the value
-    u32 next = 0;                // the first one behind the value and all in it
+    u32 pid = kNone;         // of a member of an object
+    u32 start = 0, len = 0;  // the text of the value
+    u32 next = 0;            // the first one behind the value and all in it
   };
   std::vector<Rec> recs;
   std::unordered_map<u64, u32> byKey;  // (object, property id), of objects whose keys are not in the order of the text
@@ -1106,7 +1106,7 @@ struct EvalBinding {
   u32 withs = 0;  // objects of `with` that come before it
 };
 struct EvalSite {
-  bool once = false;  // runs at most once in a call, and is the only one that the function has so far
+  bool once = false;               // runs at most once in a call, and is the only one that the function has so far
   std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
   bool isStrict = false;
   bool isGlobal = false;
@@ -1125,7 +1125,7 @@ struct SwitchTable {
 struct ReEngine;
 // Names of a source and what LazyScan knows of them at its current position
 struct LazyNames {
-  std::string hiddenPrefix;             // see Parser
+  std::string hiddenPrefix;  // see Parser
   bool hostScript = false;
   std::deque<std::string> names;
   std::unordered_map<std::string_view, u32> ids;
@@ -1234,13 +1234,15 @@ struct JSProto {
   static inline Upval* kMultiUpval() { return reinterpret_cast<Upval*>((uintptr_t)1); }
   inline Upval* constUpval(u32 u) const {
     if (singleClosure && u < singleClosure->nupvals && singleClosure->upvals[u]) {
-      jitSeen = true;
+      jitUse(this);
       return singleClosure->upvals[u];
     }
     if (u < sharedUpvals.size()) {
       Upval* uv = sharedUpvals[u];
-      if (uv && uv != kMultiUpval())
+      if (uv && uv != kMultiUpval()) {
+        jitUse(this);
         return uv;
+      }
     }
     return nullptr;
   }
@@ -1275,7 +1277,7 @@ struct JSProto {
   // Where the instructions that can throw are in sourceBuf: pairs of differences to the entry before, as varints. An
   // instruction without an entry has the one before
   std::vector<u8> places;
-  std::vector<CalleeText> callees;           // by call IC: where the expression of the callee is in sourceBuf, or in calleeBuf
+  std::vector<CalleeText> callees;         // by call IC: where the expression of the callee is in sourceBuf, or in calleeBuf
   std::unique_ptr<std::string> calleeBuf;  // of code without sourceBuf
   std::vector<ForLoopHint> loops;
   std::vector<SwitchTable> switches;
@@ -1919,10 +1921,10 @@ struct JSIntlNumFmt : JSIntlDigits {
   std::string style = "decimal";  // decimal, currency, percent, unit
   std::string currency = "USD";
   std::string unit, unitDisplay = "short";  // short, narrow, long
-  std::string currencyDisplay = "symbol";  // symbol, code, name
-  std::string notation = "standard";       // standard, compact, scientific, engineering
-  std::string compactDisplay = "short";    // short, long
-  std::string signDisplay = "auto";        // auto, always, never, exceptZero
+  std::string currencyDisplay = "symbol";   // symbol, code, name
+  std::string notation = "standard";        // standard, compact, scientific, engineering
+  std::string compactDisplay = "short";     // short, long
+  std::string signDisplay = "auto";         // auto, always, never, exceptZero
   bool useGrouping = true;
 };
 struct JSIntlDateTimeFmt {
@@ -2371,8 +2373,8 @@ struct JSRuntime {
   // Scripts with a global object of their own: their let, const and class are globals that belong to `obj` and live as
   // long as it does. Number 0 is globalThis.
   struct ScriptScope {
-    JSObject* obj = nullptr;           // null once it is gone
-    JSVal self = JS_UNDEF;             // `this` of its scripts and sloppy functions
+    JSObject* obj = nullptr;            // null once it is gone
+    JSVal self = JS_UNDEF;              // `this` of its scripts and sloppy functions
     std::unordered_map<u32, u32> gids;  // by property id
     std::unordered_set<u32> lexical;    // property ids
     std::vector<JSVal> pinned;          // what compiled code of its functions needs
@@ -2384,8 +2386,8 @@ struct JSRuntime {
   struct ScopeSwitch;
   ScopeSwitch* scopeTop = nullptr;
   std::unordered_map<const JSObject*, u32> scriptScopeIds;
-  std::vector<u32> globalScope;  // number of the scope of each global
-  u32 compileScope = 0;          // for the code that is being compiled
+  std::vector<u32> globalScope;        // number of the scope of each global
+  u32 compileScope = 0;                // for the code that is being compiled
   std::vector<uint8_t> globalLexical;  // 1 for let, const and class, which are not properties of globalThis
   std::vector<uint8_t> propMutInFn;
   std::vector<uint8_t> propConstFolded;
@@ -2850,8 +2852,8 @@ struct JSRuntime {
   std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
   std::vector<JSVal> jitPinnedRoots;
   std::vector<std::shared_ptr<JitCode>> jitCode;
-  u32 jitRunNo = 0;          // of the last search for running code
-  bool jitAllHeld = false;   // the stack could not be searched
+  u32 jitRunNo = 0;         // of the last search for running code
+  bool jitAllHeld = false;  // the stack could not be searched
   u64 jitInvalidEpoch = 1;
   std::unique_ptr<Target> jitTarget;
 
@@ -3017,7 +3019,8 @@ struct JSRuntime {
         if (w.out.size() < w.limit)
           w.code(_Unwind_GetIP(ctx) - 1);
         return w.out.size() < w.limit && w.next ? _URC_NO_REASON : _URC_END_OF_STACK;
-      }, &w);
+      },
+                        &w);
     }
 #endif
     w.entriesTo(UINTPTR_MAX);
@@ -3722,7 +3725,7 @@ struct JSRuntime {
   bool inNewErr = false, inPrepStack = false, inUncaughtPrint = false;  // against recursion while an error is created or shown
   std::string currentDir = ".";
   std::string currentParseFile;
-  u32 compileReferrer = ~0u;  // for code of eval() and new Function: the referrer of the caller
+  u32 compileReferrer = ~0u;    // for code of eval() and new Function: the referrer of the caller
   size_t lazyMinSource = 4096;  // functions of a source of this size are compiled at their first call
   JSVal alsContext = JS_UNDEF;
   Tier1State* tier1 = nullptr;
@@ -4533,7 +4536,10 @@ struct JSRuntime {
     }
   };
   bool jitBusy = false;
-  bool isLargeForJit() const { return protos.size() >= 600u && asyncJit.enabled && !verifyIr && !dumpIr; }
+  bool isLargeForJit() const {
+    return (protos.size() >= 3072u || (execDeadlineMs > 0.0 && protos.size() >= 600u)) &&
+           asyncJit.enabled && !verifyIr && !dumpIr;
+  }
   [[gnu::noinline]] bool jitShareLeft() {
     const double now = vmNowMs();
     jitShareMs = std::min(50.0, jitShareMs + (now - jitShareAt) * 0.2);
@@ -6134,9 +6140,6 @@ struct JSRuntime {
   bool gcWeakCaches = false;
   void markRootProto(JSProto* p) {
     p->minorDirty = false;
-    for (Upval* uv : p->sharedUpvals)
-      if (uv && uv != JSProto::kMultiUpval())
-        markUpval(uv);
     if (p->hasUnpinnedVals)
       for (JSVal v : p->vals)
         markVal(v);
@@ -6144,6 +6147,9 @@ struct JSRuntime {
       gcColdProtos.push_back(p);
       return;
     }
+    for (Upval* uv : p->sharedUpvals)
+      if (uv && uv != JSProto::kMultiUpval())
+        markUpval(uv);
     if (p->singleClosure)
       markClosure(p->singleClosure);
     for (const PropIC& ic : p->propICs)
@@ -6184,6 +6190,24 @@ struct JSRuntime {
       ic.icFlags = ic.mega ? 0 : 1;
     };
     for (JSProto* p : gcColdProtos) {
+      bool lostSharedUv = false;
+      for (size_t u = 0; u < p->sharedUpvals.size(); u++) {
+        Upval* uv = p->sharedUpvals[u];
+        if (uv && uv != JSProto::kMultiUpval() && !(uv->flags & (GC_PIN | UV_STACK)) && !UpvalSlabPool::isMarkedBit(uv)) {
+          p->sharedUpvals[u] = nullptr;
+          lose(p);
+          if (u < 64 && (p->sharedConstUvWatchedMask & (1ULL << u)))
+            lostSharedUv = true;
+        }
+      }
+      if (lostSharedUv) {
+        p->sharedConstUvWatchedMask = 0;
+        if (auto it = sharedConstUvDeps.find(p); it != sharedConstUvDeps.end()) {
+          for (JSProto* d : it->second)
+            addDepProto(victims, d);
+          sharedConstUvDeps.erase(it);
+        }
+      }
       if (p->singleClosure && !isValMarked(fromPtr(TAG_FUNC, p->singleClosure))) {
         p->singleClosure = nullptr;
         p->singleClosurePinned = false;
@@ -8834,7 +8858,8 @@ struct JSRuntime {
   // First or last piece of a string that may be a rope
   static std::string_view ropeEnd(const JSString* s, bool last) {
     while (s->flags & STR_ROPE)
-      s = !last ? s->rope.left : s->rope.tail ? s->rope.tail : s->rope.right;
+      s = !last ? s->rope.left : s->rope.tail ? s->rope.tail
+                                              : s->rope.right;
     return std::string_view(s->data ? s->data : "", s->len);
   }
   static bool halvesMeet(const JSString* a, const JSString* b) {
@@ -8911,9 +8936,8 @@ struct JSRuntime {
       return s;
     }
     if (!sc && !seams && !(sa->flags & STR_ROPE) && !(sb->flags & STR_ROPE) &&
-        ((sa->flags & STR_BUF_TAIL) ? sb->len <= 32u : (sa->len <= 64u && sb->len <= 8u))) {
+        ((sa->flags & STR_BUF_TAIL) ? sb->len <= 32u : (sa->len <= 64u && sb->len <= 8u)))
       return newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, rootA, rootB);
-    }
     if (!sc && !seams && (sa->flags & STR_BUF_TAIL) && !(sb->flags & STR_ROPE)) {
       StrChunk* ch = reinterpret_cast<StrChunk*>(sa->data - offsetof(StrChunk, buf));
       if (tot <= ch->cap) {
@@ -9688,10 +9712,11 @@ struct JSRuntime {
         proxy = cur;
         return nullptr;
       }
-      JSObject* p = isTag(cur, TAG_OBJ) ? asPtr<JSObject>(cur)
-                    : isTag(cur, TAG_FUNC) ? asPtr<JSClosure>(cur)->props
+      JSObject* p = isTag(cur, TAG_OBJ)                                                   ? asPtr<JSObject>(cur)
+                    : isTag(cur, TAG_FUNC)                                                ? asPtr<JSClosure>(cur)->props
                     : isTag(cur, TAG_ARR) && (asPtr<JSArray>(cur)->flags & ARR_HAS_PROPS) ? asPtr<JSArray>(cur)->propsObj
-                    : isTag(cur, TAG_TYPED) ? asPtr<JSTypedArray>(cur)->namedProps : nullptr;
+                    : isTag(cur, TAG_TYPED)                                               ? asPtr<JSTypedArray>(cur)->namedProps
+                                                                                          : nullptr;
       if (!p)
         continue;
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid))
@@ -11771,9 +11796,8 @@ struct JSRuntime {
         return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
       } else {
         std::string ks = toString(idxVal);
-        if (!isCanonicalNumericIndex(ks, dn)) {
+        if (!isCanonicalNumericIndex(ks, dn))
           return setProp(objVal, internProp(ks), val, nullptr, strict);
-        }
       }
       recElem(ic, t->kind);
       // The value is converted first: that can run code, and it can throw for an index outside too
@@ -11813,9 +11837,8 @@ struct JSRuntime {
       JSArray* a = asPtr<JSArray>(objVal);
       if (!isNum(idxVal)) {
         idxVal = elemKey(idxVal, objVal, val);
-        if (!isNum(idxVal)) {
+        if (!isNum(idxVal))
           return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-        }
       }
       if (a->flags & ARR_FROZEN) {
         const double d = asNum(idxVal);
@@ -11836,9 +11859,8 @@ struct JSRuntime {
       }
       double dn = asNum(idxVal);
       int64_t i = (int64_t)dn;
-      if (i < 0 || i > 4294967294LL || (double)i != dn) {
+      if (i < 0 || i > 4294967294LL || (double)i != dn)
         return setProp(objVal, propKeyId(idxVal), val, nullptr, strict);
-      }
       u32 ui = (u32)i;
       if (__builtin_expect((arrProtoHasElem || (a->flags & ARR_CUSTOM_PROTO)) &&
                                (ui >= a->len || ((a->flags & ARR_SPARSE) && isArrHole(a, ui))),
@@ -11860,9 +11882,8 @@ struct JSRuntime {
             }
           }
           if (objHasOwn(po, pid)) {
-            if ((po->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !isPropWritable(po, pid)) {
+            if ((po->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !isPropWritable(po, pid))
               return failStrict();
-            }
             break;
           }
           ap = po->proto ? fromPtr(TAG_OBJ, po->proto) : JS_NULL;
@@ -11871,9 +11892,8 @@ struct JSRuntime {
       if (a->flags & ARR_I32) {
         if (isInt32Val(val) && ui <= a->len) {
           if (ui == a->len) {
-            if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE)) {
+            if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE))
               return failStrict();
-            }
             if (ui >= a->cap)
               arrEnsure(a, ui + 1);
             a->len = ui + 1;
@@ -11901,9 +11921,8 @@ struct JSRuntime {
       bool keepObjMono = (a->flags & ARR_OBJ_MONO) && ui <= a->len && isTag(val, TAG_OBJ) &&
                          !(asPtr<JSObject>(val)->flags & OBJ_DICT) && asPtr<JSObject>(val)->shapeId == a->holeCount;
       if (ui >= a->len) {
-        if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE)) {
+        if (a->flags & (ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE))
           return failStrict();
-        }
         if (ui < kMaxDenseArr && !(a->flags & ARR_BIG_SPARSE) && (ui <= a->cap || ui - a->len <= 131072)) {
           arrEnsure(a, ui + 1);
           if (ui > a->len) {
@@ -14935,7 +14954,8 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_ARR)) {
     ArrLike c(rt, th, "splice");
     const int64_t start = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), c.len) : 0;
-    const int64_t del = n > 1 ? std::clamp<int64_t>(idxFromNum(rt->toNumberVal(a[1])), 0, c.len - start) : n ? c.len - start : 0;
+    const int64_t del = n > 1 ? std::clamp<int64_t>(idxFromNum(rt->toNumberVal(a[1])), 0, c.len - start) : n ? c.len - start
+                                                                                                             : 0;
     const u32 ins = n > 2 ? n - 2 : 0;
     if (c.len - del + ins > 9007199254740991LL)
       rt->throwTypeError("Invalid array length");
@@ -15537,7 +15557,8 @@ static JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   int64_t len = rt->taLiveLen(t);
   const bool big = t->kind == TA_I64 || t->kind == TA_U64;
   const int64_t bv = big ? bigFromVal(rt->toBigIntValue(n > 0 ? a[0] : JS_UNDEF)).toI64() : 0;
-  const double dv = big ? 0.0 : n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
+  const double dv = big ? 0.0 : n > 0 ? rt->toNumberVal(a[0])
+                                      : std::nan("");
   int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
   int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
   e = std::min<int64_t>(e, rt->taLiveLen(t));  // the conversions can change the buffer
@@ -17573,7 +17594,8 @@ static std::string consoleGuard(JSRuntime* rt, JSVal v, F&& text) {
     rt->errTop = ef.prev;
   } else {
     rt->errTop = ef.prev;
-    out = isTag(v, TAG_ARR) ? "[object Array]" : isTag(v, TAG_FUNC) ? "[object Function]" : "[object Object]";
+    out = isTag(v, TAG_ARR) ? "[object Array]" : isTag(v, TAG_FUNC) ? "[object Function]"
+                                                                    : "[object Object]";
   }
   rt->describing = described;
   rt->jsonVisited.resize(visited);
@@ -18158,7 +18180,9 @@ static std::string gmtOffsetText(int seconds, bool full) {
   const int m = std::abs(seconds) / 60;
   if (full ? seconds == 0 && m == 0 : m == 0)
     return "GMT";
-  snprintf(buf, sizeof buf, full ? "GMT%c%02d:%02d" : m % 60 ? "GMT%c%d:%02d" : "GMT%c%d", seconds < 0 ? '-' : '+', m / 60, m % 60);
+  snprintf(buf, sizeof buf, full ? "GMT%c%02d:%02d" : m % 60 ? "GMT%c%d:%02d"
+                                                             : "GMT%c%d",
+           seconds < 0 ? '-' : '+', m / 60, m % 60);
   return buf;
 }
 // English name of a zone by its abbreviation; those of the same abbreviation are told apart by the offset
@@ -18167,19 +18191,7 @@ static std::string zoneLongName(const std::string& abbr, int seconds) {
     const char* abbr;
     int minutes;
     const char* name;
-  } kNames[] = {{"UTC", 0, "Coordinated Universal Time"}, {"GMT", 0, "Greenwich Mean Time"}, {"BST", 60, "British Summer Time"}, {"IST", 60, "Irish Standard Time"},
-                {"WET", 0, "Western European Standard Time"}, {"WEST", 60, "Western European Summer Time"}, {"CET", 60, "Central European Standard Time"},
-                {"CEST", 120, "Central European Summer Time"}, {"EET", 120, "Eastern European Standard Time"}, {"EEST", 180, "Eastern European Summer Time"},
-                {"MSK", 180, "Moscow Standard Time"}, {"SAST", 120, "South Africa Standard Time"}, {"CAT", 120, "Central Africa Time"}, {"EAT", 180, "East Africa Time"},
-                {"WAT", 60, "West Africa Standard Time"}, {"IST", 120, "Israel Standard Time"}, {"IDT", 180, "Israel Daylight Time"}, {"IST", 330, "India Standard Time"},
-                {"PKT", 300, "Pakistan Standard Time"}, {"WIB", 420, "Western Indonesia Time"}, {"CST", 480, "China Standard Time"}, {"HKT", 480, "Hong Kong Standard Time"},
-                {"PST", 480, "Philippine Standard Time"}, {"JST", 540, "Japan Standard Time"}, {"KST", 540, "Korean Standard Time"}, {"AWST", 480, "Australian Western Standard Time"},
-                {"ACST", 570, "Australian Central Standard Time"}, {"ACDT", 630, "Australian Central Daylight Time"}, {"AEST", 600, "Australian Eastern Standard Time"},
-                {"AEDT", 660, "Australian Eastern Daylight Time"}, {"NZST", 720, "New Zealand Standard Time"}, {"NZDT", 780, "New Zealand Daylight Time"},
-                {"NST", -210, "Newfoundland Standard Time"}, {"NDT", -150, "Newfoundland Daylight Time"}, {"AST", -240, "Atlantic Standard Time"}, {"ADT", -180, "Atlantic Daylight Time"},
-                {"EST", -300, "Eastern Standard Time"}, {"EDT", -240, "Eastern Daylight Time"}, {"CST", -360, "Central Standard Time"}, {"CDT", -300, "Central Daylight Time"},
-                {"MST", -420, "Mountain Standard Time"}, {"MDT", -360, "Mountain Daylight Time"}, {"PST", -480, "Pacific Standard Time"}, {"PDT", -420, "Pacific Daylight Time"},
-                {"AKST", -540, "Alaska Standard Time"}, {"AKDT", -480, "Alaska Daylight Time"}, {"HST", -600, "Hawaii-Aleutian Standard Time"}};
+  } kNames[] = {{"UTC", 0, "Coordinated Universal Time"}, {"GMT", 0, "Greenwich Mean Time"}, {"BST", 60, "British Summer Time"}, {"IST", 60, "Irish Standard Time"}, {"WET", 0, "Western European Standard Time"}, {"WEST", 60, "Western European Summer Time"}, {"CET", 60, "Central European Standard Time"}, {"CEST", 120, "Central European Summer Time"}, {"EET", 120, "Eastern European Standard Time"}, {"EEST", 180, "Eastern European Summer Time"}, {"MSK", 180, "Moscow Standard Time"}, {"SAST", 120, "South Africa Standard Time"}, {"CAT", 120, "Central Africa Time"}, {"EAT", 180, "East Africa Time"}, {"WAT", 60, "West Africa Standard Time"}, {"IST", 120, "Israel Standard Time"}, {"IDT", 180, "Israel Daylight Time"}, {"IST", 330, "India Standard Time"}, {"PKT", 300, "Pakistan Standard Time"}, {"WIB", 420, "Western Indonesia Time"}, {"CST", 480, "China Standard Time"}, {"HKT", 480, "Hong Kong Standard Time"}, {"PST", 480, "Philippine Standard Time"}, {"JST", 540, "Japan Standard Time"}, {"KST", 540, "Korean Standard Time"}, {"AWST", 480, "Australian Western Standard Time"}, {"ACST", 570, "Australian Central Standard Time"}, {"ACDT", 630, "Australian Central Daylight Time"}, {"AEST", 600, "Australian Eastern Standard Time"}, {"AEDT", 660, "Australian Eastern Daylight Time"}, {"NZST", 720, "New Zealand Standard Time"}, {"NZDT", 780, "New Zealand Daylight Time"}, {"NST", -210, "Newfoundland Standard Time"}, {"NDT", -150, "Newfoundland Daylight Time"}, {"AST", -240, "Atlantic Standard Time"}, {"ADT", -180, "Atlantic Daylight Time"}, {"EST", -300, "Eastern Standard Time"}, {"EDT", -240, "Eastern Daylight Time"}, {"CST", -360, "Central Standard Time"}, {"CDT", -300, "Central Daylight Time"}, {"MST", -420, "Mountain Standard Time"}, {"MDT", -360, "Mountain Daylight Time"}, {"PST", -480, "Pacific Standard Time"}, {"PDT", -420, "Pacific Daylight Time"}, {"AKST", -540, "Alaska Standard Time"}, {"AKDT", -480, "Alaska Daylight Time"}, {"HST", -600, "Hawaii-Aleutian Standard Time"}};
   for (const auto& z : kNames)
     if (abbr == z.abbr && seconds == z.minutes * 60)
       return z.name;
@@ -19333,7 +19345,8 @@ struct IntlDecimal {
     num.round(d.maxSig - num.point);
     return num.fraction(d.minSig - (num.isZero() ? 1 : num.point));
   }
-  num.round(!d.compact ? d.maxFrac : num.isZero() ? 0 : std::max(2 - num.point, 0));
+  num.round(!d.compact ? d.maxFrac : num.isZero() ? 0
+                                                  : std::max(2 - num.point, 0));
   return num.fraction(d.compact ? 0 : d.minFrac);
 }
 // A number, or a BigInt with all its digits
@@ -19353,7 +19366,9 @@ struct IntlNumber {
   if (!u || (per != std::string_view::npos && !by))
     return {};
   const auto name = [&](const IntlUnit& w, bool single) {
-    return display == "long" ? (single ? w.longOne : w.longOther) : display == "narrow" ? w.narrow : single ? w.one : w.other;
+    return display == "long" ? (single ? w.longOne : w.longOther) : display == "narrow" ? w.narrow
+                                                                : single                ? w.one
+                                                                                        : w.other;
   };
   std::string out = name(*u, one);
   if (by && display != "long") {
@@ -19376,7 +19391,9 @@ struct IntlNumber {
   const double av = std::fabs(val);
   const std::string lang = intlLangPrefix(nf.locale);
   const bool pointGroups = intlInList(lang, "de|es|it|pt|nl|da"), spaceGroups = intlInList(lang, "fr|ru|fi|sv|pl");
-  const char *group = pointGroups ? "." : spaceGroups ? " " : ",", *decimal = pointGroups || spaceGroups ? "," : ".";
+  const char *group = pointGroups ? "." : spaceGroups ? " "
+                                                      : ",",
+             *decimal = pointGroups || spaceGroups ? "," : ".";
   const bool currency = nf.style == "currency", currencyLast = currency && (pointGroups || spaceGroups);
   std::string symbol = currency ? intlCurrencySymbol(nf.currency, nf.currencyDisplay) : std::string();
   const bool symbolSpace = !symbol.empty() && symbol.back() == ' ';
@@ -19394,7 +19411,8 @@ struct IntlNumber {
       num.point += 2;
     std::string compact;
     int exponent = 0;
-    const int powers = nf.notation == "scientific" ? 1 : nf.notation == "engineering" ? 3 : 0;
+    const int powers = nf.notation == "scientific" ? 1 : nf.notation == "engineering" ? 3
+                                                                                      : 0;
     const bool isCompact = nf.notation == "compact";
     if (powers && !num.isZero()) {
       exponent = (num.point - 1 - (num.point > 0 ? 0 : powers - 1)) / powers * powers;
@@ -19596,7 +19614,9 @@ static int intlDigitOption(JSRuntime* rt, JSVal opt, const char* name, int lo, i
   const bool compact = nf.notation == "compact", currency = nf.style == "currency" && nf.notation == "standard";
   const int ofCurrency = nf.currency == "JPY" || nf.currency == "KRW" ? 0 : 2;
   if (isObjectLike(optVal))
-    intlReadDigits(rt, optVal, nf, currency ? ofCurrency : 0, currency ? ofCurrency : nf.style == "percent" ? 0 : 3, compact);
+    intlReadDigits(rt, optVal, nf, currency ? ofCurrency : 0, currency ? ofCurrency : nf.style == "percent" ? 0
+                                                                                                            : 3,
+                   compact);
   return nf;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -19714,7 +19734,8 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
   bool textMonth = (month == "long" || month == "short" || month == "narrow");
   if (!weekday.empty() || !year.empty() || !month.empty() || !day.empty()) {
     if (!weekday.empty()) {
-      out.add("weekday", weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday] : kWkLong[p.wday]);
+      out.add("weekday", weekday == "short" ? kWkShort[p.wday] : weekday == "narrow" ? kWkNar[p.wday]
+                                                                                     : kWkLong[p.wday]);
       if (textMonth || !year.empty() || !month.empty() || !day.empty())
         out.literal(gb && year.empty() ? " " : ", ");
     }
@@ -19727,14 +19748,16 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
         out.add("day", buf);
         out.literal(" ");
       }
-      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month] : kMonLong[p.month]);
+      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month]
+                                                                                 : kMonLong[p.month]);
       if (!year.empty()) {
         snprintf(buf, sizeof buf, year == "2-digit" ? "%02lld" : "%lld", year == "2-digit" ? std::llabs(p.year) % 100 : (long long)p.year);
         out.literal(" ");
         out.add("year", buf);
       }
     } else if (textMonth) {
-      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month] : kMonLong[p.month]);
+      out.add("month", month == "short" ? kMonShort[p.month] : month == "narrow" ? kMonNar[p.month]
+                                                                                 : kMonLong[p.month]);
       if (!day.empty()) {
         snprintf(buf, sizeof buf, day == "2-digit" ? "%02d" : "%d", p.day);
         out.literal(" ");
@@ -19746,9 +19769,10 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
         out.add("year", buf);
       }
     } else {
-      const char* sep = lang == "de" ? "." : lang == "sv" ? "-" : "/";
+      const char* sep = lang == "de" ? "." : lang == "sv" ? "-"
+                                                          : "/";
       int order = intlInList(lang, "ja|zh|sv") ? 0 : gb || intlInList(lang, "de|fr|es|it") ? 1
-                                                                                     : 2;
+                                                                                           : 2;
       static constexpr int kOrd[3][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0}};
       std::string_view sty[3] = {year, month, day};
       int64_t val[3] = {p.year, p.month + 1, p.day};
@@ -19771,12 +19795,15 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
     }
     if (!dt.era.empty()) {
       out.literal(" ");
-      out.add("era", dt.era == "long" ? p.year > 0 ? "Anno Domini" : "Before Christ" : dt.era == "narrow" ? p.year > 0 ? "A" : "B" : p.year > 0 ? "AD" : "BC");
+      out.add("era", dt.era == "long" ? p.year > 0 ? "Anno Domini" : "Before Christ" : dt.era == "narrow" ? p.year > 0 ? "A" : "B"
+                                                                                   : p.year > 0           ? "AD"
+                                                                                                          : "BC");
     }
   }
   if (!hour.empty() || !minute.empty() || !second.empty() || dt.fraction) {
     if (!out.list.empty())
-      out.literal(lang == "en" && month == "long" ? " at " : intlInList(lang, "fr|ja|zh|sv") ? " " : ", ");
+      out.literal(lang == "en" && month == "long" ? " at " : intlInList(lang, "fr|ja|zh|sv") ? " "
+                                                                                             : ", ");
     const char* prev = nullptr;
     auto add = [&](const char* type, int v, bool pad) {
       if (prev)
@@ -19804,7 +19831,8 @@ static bool intlUses12Hours(const JSIntlDateTimeFmt& dt) {
     }
     if (use12 && !hour.empty()) {
       out.literal(" ");
-      out.add("dayPeriod", p.hour >= 12 ? gb ? "pm" : "PM" : gb ? "am" : "AM");
+      out.add("dayPeriod", p.hour >= 12 ? gb ? "pm" : "PM" : gb ? "am"
+                                                                : "AM");
     }
   }
   std::string_view zoneStyle = dt.timeZoneName;
@@ -20100,7 +20128,7 @@ static JSVal natIntlPluralSelectRange(JSRuntime* rt, JSVal th, const JSVal* a, u
   const double from = rt->toNumberVal(a[0]), to = rt->toNumberVal(a[1]);
   if (std::isnan(from) || std::isnan(to))
     rt->throwRangeError("Invalid range");
-  return fromPtr(TAG_STR, rt->newString(std::isinf(to) ? "other" : intlPluralCategory(*pr, std::fabs(to)))); // that of the end
+  return fromPtr(TAG_STR, rt->newString(std::isinf(to) ? "other" : intlPluralCategory(*pr, std::fabs(to))));  // that of the end
 }
 static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
@@ -21580,7 +21608,6 @@ static JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal
   return roots[0];
 }
 
-
 static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || !isTag(a[0], TAG_STR))
     rt->throwTypeError("RegExp.escape requires a string argument");
@@ -22581,7 +22608,8 @@ static JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return f ? (size_t)((const char*)f - s.data()) : s.npos;
   };
   auto after = [&](size_t at) {
-    return !All ? s.npos : at + (!pat.empty() ? pat.size() : at == s.size() ? 1 : reCharLen((const u8*)s.data() + at, (const u8*)s.data() + s.size()));
+    return !All ? s.npos : at + (!pat.empty() ? pat.size() : at == s.size() ? 1
+                                                                            : reCharLen((const u8*)s.data() + at, (const u8*)s.data() + s.size()));
   };
   size_t at = findNext(0);
   if (at == s.npos) {
@@ -23558,8 +23586,8 @@ static bool definePropertyCore(JSRuntime* rt, JSVal objVal, JSVal keyVal, JSVal 
 struct JsonReviver {
   static constexpr u32 kNone = JSJsonSource::kNone;
   JSRuntime* rt;
-  JSVal reviver, text;  // the caller holds both, and the object of `src`
-  JSJsonSource* src;  // null if the reviver can not see its third argument
+  JSVal reviver, text;    // the caller holds both, and the object of `src`
+  JSJsonSource* src;      // null if the reviver can not see its third argument
   std::vector<u32> pids;  // keys of the objects on the way to the current value
   const u32 pidSource = rt->internProp("source");
 
@@ -25674,7 +25702,8 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
         dom = p == rt->domExceptionProto;
       const JSVal nv = rt->getProp(v, rt->propName);
       const std::string name = nv == JS_UNDEF ? "Error" : rt->toString(nv);
-      JSObject* d = rt->newObject(0, dom ? rt->domExceptionProto : name == "DOMException" ? rt->errorProto : rt->errorProtoFor(name.c_str()));
+      JSObject* d = rt->newObject(0, dom ? rt->domExceptionProto : name == "DOMException" ? rt->errorProto
+                                                                                          : rt->errorProtoFor(name.c_str()));
       d->flags |= OBJ_ERROR;
       const JSVal dv = seen[v] = fromPtr(TAG_OBJ, d);
       keepRoot(v);
@@ -26486,11 +26515,10 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
   }
   if (op == AT_CMPXCHG) {
     JSVal rArg = n > 3 ? a[3] : JS_UNDEF;
-    if (isBig) {
+    if (isBig)
       urep = (uint64_t)bigFromVal(rt->toBigIntValue(rArg)).toI64();
-    } else {
+    else
       urep = (uint64_t)(int64_t)toInt32(fromNum(rt->toNumberVal(rArg)));
-    }
   }
   JSVal res = JS_UNDEF;
   switch (t->kind) {
@@ -33756,7 +33784,8 @@ void JSRuntime::initBuiltins() {
   for (JSClosure* c : {typeErrorCtor, rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor, evalErrorCtor, aggErrorCtor, suppressedErrorCtor}) {
     c->superCtor = fromPtr(TAG_FUNC, errorCtor);
     c->props->proto = errorCtor->props;
-    c->nativeLen = c == suppressedErrorCtor ? 3 : c == aggErrorCtor ? 2 : 1;
+    c->nativeLen = c == suppressedErrorCtor ? 3 : c == aggErrorCtor ? 2
+                                                                    : 1;
   }
   domExceptionCtor = mkCtor("DOMException", natDomExceptionCtor, domExceptionProto);
   for (const auto& dc : std::initializer_list<NumConst>{{"INDEX_SIZE_ERR", 1},
@@ -33885,11 +33914,7 @@ void JSRuntime::initBuiltins() {
   textEncoderCtor = mkCtor("TextEncoder", natTextEncoderCtor, textEncoderProto);
   textDecoderCtor = mkCtor("TextDecoder", natTextDecoderCtor, textDecoderProto);
   for (const auto& [proto, name] : std::initializer_list<std::pair<JSObject*, const char*>>{
-           {symProto, "Symbol"}, {bigIntProto, "BigInt"}, {weakMapProto, "WeakMap"}, {weakSetProto, "WeakSet"}, {weakRefProto, "WeakRef"},
-           {finRegProto, "FinalizationRegistry"}, {dispStackProto, "DisposableStack"}, {asyncDispStackProto, "AsyncDisposableStack"},
-           {eventProto, "Event"}, {customEventProto, "CustomEvent"}, {eventTargetProto, "EventTarget"}, {abortSignalProto, "AbortSignal"},
-           {abortCtrlProto, "AbortController"}, {domExceptionProto, "DOMException"}, {urlProto, "URL"}, {urlParamsProto, "URLSearchParams"},
-           {textEncoderProto, "TextEncoder"}, {textDecoderProto, "TextDecoder"}})
+           {symProto, "Symbol"}, {bigIntProto, "BigInt"}, {weakMapProto, "WeakMap"}, {weakSetProto, "WeakSet"}, {weakRefProto, "WeakRef"}, {finRegProto, "FinalizationRegistry"}, {dispStackProto, "DisposableStack"}, {asyncDispStackProto, "AsyncDisposableStack"}, {eventProto, "Event"}, {customEventProto, "CustomEvent"}, {eventTargetProto, "EventTarget"}, {abortSignalProto, "AbortSignal"}, {abortCtrlProto, "AbortController"}, {domExceptionProto, "DOMException"}, {urlProto, "URL"}, {urlParamsProto, "URLSearchParams"}, {textEncoderProto, "TextEncoder"}, {textDecoderProto, "TextDecoder"}})
     setBuiltinProp(proto, propSymToStringTag, fromPtr(TAG_STR, newString(name, true)));
 
   JSObject* pf = newBuiltinObj(objProto, false);
@@ -36180,7 +36205,9 @@ static JSVal js_str_append_owned(JSRuntime* rt, JSVal a, JSVal b) {
     sa = asPtr<JSString>(a);
     sb = asPtr<JSString>(b);
   }
-  JSString* r = rt->newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, a, b);
+  JSString* r = JSRuntime::halvesMeet(sa, sb)
+                    ? rt->newStringRope(sa, sb, nullptr, a, b, JS_UNDEF)
+                    : rt->newStringConcatRaw(sa, sb->data, sb->len, (sb->flags & STR_ASCII) != 0, a, b);
   if ((r->flags & (STR_BUF | STR_BUF_TAIL | STR_BUF_SHARED)) == (STR_BUF | STR_BUF_TAIL))
     r->flags |= STR_BUF_OWNED;
   return fromPtr(TAG_STR, r);
@@ -36910,7 +36937,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       bool hadEntry = (proto->jitEntry != nullptr);
       bool largeApp = (rt->protos.size() >= 600u);
       u32 maxDc = largeApp
-                      ? (proto->code.size() >= 250u ? 6u : (proto->code.size() >= 100u ? 4u : 2u))
+                      ? (proto->hasLoops ? (proto->code.size() >= 250u ? 6u : (proto->code.size() >= 100u ? 4u : 2u)) : 2u)
                       : (rt->protos.size() >= 480u ? 2u : 6u);
       if (dc == maxDc) {
         proto->noSpecDeopt = true;
@@ -37473,7 +37500,8 @@ static JSVal js_del_global(JSRuntime* rt, uintptr_t gid64) {
 }
 static JSVal js_get_new_target(JSRuntime* rt, JSClosure* cl) {
   // Compiled code calls a derived constructor without a pending one if it is its own new.target
-  JSVal nt = (rt->pendingNewTargetCl == cl) ? rt->pendingNewTarget : cl->proto->isDerivedCtor ? fromPtr(TAG_FUNC, cl) : JS_UNDEF;
+  JSVal nt = (rt->pendingNewTargetCl == cl) ? rt->pendingNewTarget : cl->proto->isDerivedCtor ? fromPtr(TAG_FUNC, cl)
+                                                                                              : JS_UNDEF;
   rt->pendingNewTargetCl = nullptr;
   return nt;
 }
@@ -37562,8 +37590,8 @@ static uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
     p->jitTier3Tried = true;
     return 0;
   }
-  u32 baseT3 = (rt->protos.size() < 600u) ? 16u : 48u;
-  u32 maxT3 = p->hasLoops ? (baseT3 + 24u) : baseT3;
+  u32 baseT3 = (rt->protos.size() < 600u) ? 16u : 36u;
+  u32 maxT3 = p->hasLoops ? (baseT3 + 20u) : baseT3;
   if (rt->tier3Compiles >= maxT3) {
     p->jitTier3Tried = true;
     return 0;
@@ -38295,8 +38323,8 @@ static constexpr u32 WITH_GLOBAL = 1u << 31;  // no Symbol.unscopables, let and 
 static constexpr u32 WITH_STORE = 1u << 30;   // assignment in sloppy code, which makes the property
 static constexpr u32 WITH_THIS = 1u << 29;    // the `this` of a call: that of the script for functions of the host, else undefined
 static constexpr u32 WITH_PID = WITH_THIS - 1;
-static constexpr u32 WITH_SELF = WITH_GLOBAL | WITH_THIS;     // `this` of the script
-static constexpr u32 WITH_MISSING = WITH_STORE | WITH_THIS;   // value of a name that the object does not have
+static constexpr u32 WITH_SELF = WITH_GLOBAL | WITH_THIS;    // `this` of the script
+static constexpr u32 WITH_MISSING = WITH_STORE | WITH_THIS;  // value of a name that the object does not have
 static constexpr u32 WITH_MISSING_TYPEOF = WITH_MISSING | WITH_GLOBAL;
 static JSVal js_with_missing(JSRuntime* rt, JSVal obj, u32 pid, bool forTypeof) {
   const auto it = rt->scriptScopeIds.find(asPtr<JSObject>(obj));
@@ -38787,7 +38815,8 @@ struct Lexer {
     if (kw != T_ID)
       return kw;
     const int k = matchKeyword(text.data(), text.size());
-    return !esc ? k : k == T_ID || k == T_LET || k == T_OF || k == T_UNDEF ? T_ID : T_ESC_KW;
+    return !esc ? k : k == T_ID || k == T_LET || k == T_OF || k == T_UNDEF ? T_ID
+                                                                           : T_ESC_KW;
   }
   static int hexVal(char c) { return vmHexVal((uint8_t)c); }
 
@@ -38912,7 +38941,9 @@ struct Lexer {
   }
   int scanNumber() {
     const char c = src[pos], x = c == '0' ? (char)(peek(1) | 32) : '\0';
-    if (const int base = x == 'x' ? 16 : x == 'o' ? 8 : x == 'b' ? 2 : 0) {
+    if (const int base = x == 'x' ? 16 : x == 'o' ? 8
+                                     : x == 'b'   ? 2
+                                                  : 0) {
       text.assign({'0', x});
       pos += 2;
       if (!digits(base, text) || text.size() == 2)
@@ -39483,7 +39514,7 @@ struct Ast {
   bool flag = false, flag2 = false;  // prefix/post, isArrow, isOptional, isDelegate, isDefaultExport, isForAwait, isPrivate, isParen
   bool isAsync = false, isGen = false;
   bool paren = false;  // in parentheses, where an optional chain ends
-  u8 scanFlags = 0;  // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
+  u8 scanFlags = 0;    // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
   int op = 0;
   u32 startLine = 1, startCol = 1;  // of a call: offsets of start and end of the callee
   u32 pos = ~0u;                    // offset that an error in it is reported at
@@ -39560,7 +39591,10 @@ static void appendCalleeText(const Ast* e, std::string& out, int depth = 0) {
   case AstKind::Binary:
   case AstKind::Logical: {
     const char one[2] = {(char)e->op, 0};
-    const char* op = e->op == T_OROR ? "||" : e->op == T_ANDAND ? "&&" : e->op == T_NULLISH ? "??" : e->op > ' ' && e->op < 127 ? one : nullptr;
+    const char* op = e->op == T_OROR ? "||" : e->op == T_ANDAND        ? "&&"
+                                          : e->op == T_NULLISH         ? "??"
+                                          : e->op > ' ' && e->op < 127 ? one
+                                                                       : nullptr;
     if (!op)
       break;
     out += '(';
@@ -39604,15 +39638,15 @@ struct Parser {
     std::vector<Label> labels;
     u32 loops = 0, switches = 0;
   } jumps;
-  size_t ownLabels = 0;     // labels right in front of the next statement
-  bool listItem = false;    // the next statement is one of a list, not the body of another one
-  bool atTop = false;       // ... of the program
-  bool hostModule = false;  // the next body is a module, which the host has put in a function
-  bool noIn = false;        // `in` ends the expression: the head of a for statement
-  bool cover = false;       // there was a = 1 in an object literal, which has to become a pattern
-  size_t arrowFrom = SIZE_MAX;            // a parenthesis here can start the parameters of an arrow function
-  size_t arrowSeen = SIZE_MAX;            // the last one that did
-  std::unordered_set<size_t> arrows;      // all that did, so that nested ones are not tried again
+  size_t ownLabels = 0;               // labels right in front of the next statement
+  bool listItem = false;              // the next statement is one of a list, not the body of another one
+  bool atTop = false;                 // ... of the program
+  bool hostModule = false;            // the next body is a module, which the host has put in a function
+  bool noIn = false;                  // `in` ends the expression: the head of a for statement
+  bool cover = false;                 // there was a = 1 in an object literal, which has to become a pattern
+  size_t arrowFrom = SIZE_MAX;        // a parenthesis here can start the parameters of an arrow function
+  size_t arrowSeen = SIZE_MAX;        // the last one that did
+  std::unordered_set<size_t> arrows;  // all that did, so that nested ones are not tried again
   int fnDepth = 0;
   int recDepth = 0;
   std::deque<Ast> pool;
@@ -39692,7 +39726,7 @@ struct Parser {
       text = "Unexpected end of input";
     else if (m == "unexpected token" || m == "unexpected expression")
       text = lex.kind == T_STR ? "Unexpected string" : lex.kind == T_NUM || lex.kind == T_BIGINT ? "Unexpected number"
-             : (lex.kind == T_ID ? "Unexpected identifier '" : "Unexpected token '") + std::string(tok) + "'";
+                                                                                                 : (lex.kind == T_ID ? "Unexpected identifier '" : "Unexpected token '") + std::string(tok) + "'";
     else
       text = std::string(m) + (tok.empty() ? std::string() : " near '" + std::string(tok) + "'");
     fail(text);
@@ -41915,7 +41949,7 @@ struct Compiler {
     const EvalSite* evalSite = nullptr;  // of an eval in `with`
     const EvalVars* evalVars = nullptr;
     bool ownEvalVars = false;
-    std::vector<u32> withTemps;          // locals of emitWithBase() and emitStoreWith(), used as a stack
+    std::vector<u32> withTemps;  // locals of emitWithBase() and emitStoreWith(), used as a stack
     size_t withTempsUsed = 0;
     struct LiveImportRef {
       std::string modVar;
@@ -41927,10 +41961,10 @@ struct Compiler {
     std::unordered_map<const Ast*, std::string> preImpModVars;
     std::unordered_set<const Ast*> preEmittedEsm;
     u32 tryDepth = 0;
-    u32 pos = ~0u;                   // offset in the source of what is being compiled
+    u32 pos = ~0u;                    // offset in the source of what is being compiled
     u32 posNoted = ~0u, pcNoted = 0;  // the last entry of JSProto::places
-    const Ast* prog = nullptr;       // script or eval body
-    const Ast* scopeRoot = nullptr;  // outermost statement of a script that has a scope
+    const Ast* prog = nullptr;        // script or eval body
+    const Ast* scopeRoot = nullptr;   // outermost statement of a script that has a scope
     bool scopeRefsPending = false;
     std::unordered_set<const Ast*> blockFns;  // see noteBlockFns()
   };
@@ -41960,7 +41994,8 @@ struct Compiler {
   JSProto* newProto(const std::string& name) {
     rt.protos.push_back(std::make_unique<JSProto>());
     JSProto* p = rt.protos.back().get();
-    p->referrer = rt.compileReferrer != ~0u ? rt.compileReferrer : rt.currentParseFile.empty() ? ~0u : rt.internProp(rt.currentParseFile);
+    p->referrer = rt.compileReferrer != ~0u ? rt.compileReferrer : rt.currentParseFile.empty() ? ~0u
+                                                                                               : rt.internProp(rt.currentParseFile);
     p->scope = p->callScope = rt.compileScope;
     p->name = name;
     p->id = (u32)rt.protos.size() - 1;
@@ -42481,8 +42516,8 @@ struct Compiler {
   struct WithRef;
   struct VarRef {
     VarKind kind;
-    u32 idx;            // With: property id
-    u32 tdzName = 0;    // property id + 1 if it may be read before its declaration
+    u32 idx;          // With: property id
+    u32 tdzName = 0;  // property id + 1 if it may be read before its declaration
     std::shared_ptr<const WithRef> with = nullptr;
     bool scriptGlobal = false;  // cell with the global object of the script
     bool evalVars = false;      // cell with the variables of evals
@@ -42586,7 +42621,8 @@ struct Compiler {
     std::vector<u32> done;
     for (const VarRef& obj : r.with->objs) {
       emitLoadVar(obj);
-      emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL : 0u));
+      emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL
+                                                                                                                                     : 0u));
       const u32 jMiss = emit(BcOp::JmpFalse);
       hit(obj);
       done.push_back(emit(BcOp::Jmp));
@@ -43543,12 +43579,11 @@ struct Compiler {
       else if (st->kind == AstKind::Func)
         vars.push_back(st->str);
       else if (st->kind == AstKind::VarDecl && st->op != T_VAR)
-        for (const auto& v : st->vars()) {
+        for (const auto& v : st->vars())
           if (v.pat)
             forEachPatName(v.pat, [&](const std::string& nm) { lex.push_back(nm); });
           else
             lex.push_back(v.name);
-        }
     for (const auto* names : {&vars, &lex})
       for (const std::string& nm : *names)
         if (sc.lexical.count(rt.internProp(nm)))
@@ -49438,7 +49473,7 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   gcTop = &gf;
   const u32 prevScope = std::exchange(compileScope, scope);
   double t0 = stats ? vmNowMs() : 0.0;
-  const u32 prevRef = std::exchange(compileReferrer, referrer); // an error frame restores it, too
+  const u32 prevRef = std::exchange(compileReferrer, referrer);  // an error frame restores it, too
   Parser parser(src, this);
   parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
@@ -49764,7 +49799,8 @@ void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
   }
   text = withoutHiddenPrefix(std::move(text));
   if (text.empty())
-    text = isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>" : toString(v);
+    text = isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>"
+                                                                           : toString(v);
   throwTypeError(text + (isNew ? " is not a constructor" : " is not a function"));
 }
 
@@ -50055,8 +50091,12 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                             proto->propICs.size() <= 3u && proto->elemICs.size() <= 1u;
         if (isLargeForJit()) {
           // Asks again after twice as many calls, so the functions that are called most come first
-          if ((proto->callCount & (proto->callCount - 1u)) == 0 && !isOwnAsyncJitFull() && jitShareLeft())
-            jitCompileBatch(proto, UINT32_MAX, true, proto->code.size() < 2048u, false, true);
+          if ((proto->hasLoops || (proto->callCount & (proto->callCount - 1u)) == 0) && !isOwnAsyncJitFull() && jitShareLeft()) {
+            if (proto->hasTry && proto->hasLoops && proto->code.size() <= 256u)
+              jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
+            else
+              jitCompileBatch(proto, UINT32_MAX, true, proto->code.size() < 2048u, false, true);
+          }
         } else if (proto->hasTry && proto->hasLoops) {
           jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
         } else if (isLargeApp && !syncTinyLeaf && !verifyIr && !dumpIr && asyncJit.enabled) {
@@ -50075,15 +50115,14 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
           jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
         }
       } else if (!proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled && !isOwnAsyncJitFull() &&
+                 (!isLargeForJit() || jitShareLeft()) &&
                  ((isLargeApp &&
                    ((proto->hasLoops && (proto->callCount >= 4u || proto->totalBackedges >= 64u)) ||
                     (!proto->hasLoops &&
                      proto->callCount >= (proto->code.size() >= 100u ? 32u : (proto->code.size() >= 32u ? 64u : 128u))))) ||
                   (!isLargeApp && !proto->isCtor && proto->code.size() >= 300u &&
                    ((proto->hasLoops && proto->callCount >= 8u) || (!proto->hasLoops && proto->callCount >= 64u))))) {
-        bool directT2 = isLargeApp && ((!proto->hasLoops && proto->code.size() <= 64u) ||
-                                       ((proto->code.size() <= (proto->hasLoops ? 128u : 224u)) &&
-                                        asyncJit.pending.load(std::memory_order_relaxed) < asyncJit.maxPending() / 2u));
+        bool directT2 = isLargeApp && !proto->hasLoops && proto->code.size() <= 64u;
         u8 fastTier = (proto->hasLoops && proto->code.size() <= 4096u && protos.size() < 600u) ? 1u : (directT2 ? 2u : 0u);
         jitCompileBatch(proto, UINT32_MAX, true, fastTier, false, true);
       }
@@ -50352,8 +50391,16 @@ struct LocalLiveness {
     std::vector<u32> fixed;
     for (const BcInst& bi : code)
       switch (bi.op) {
-      case BcOp::DirectEval: case BcOp::WithObj: case BcOp::WithHas: case BcOp::MakeArguments: case BcOp::PushTry:
-      case BcOp::Await: case BcOp::Yield: case BcOp::CollectRest: case BcOp::SliceRest: case BcOp::ObjRest: return;
+      case BcOp::DirectEval:
+      case BcOp::WithObj:
+      case BcOp::WithHas:
+      case BcOp::MakeArguments:
+      case BcOp::PushTry:
+      case BcOp::Await:
+      case BcOp::Yield:
+      case BcOp::CollectRest:
+      case BcOp::SliceRest:
+      case BcOp::ObjRest: return;
       case BcOp::Closure:
         for (const UpvalDesc& d : jf->subProtos[bi.imm]->upvalDescs)
           if (d.inLocal && d.idx < nl)
@@ -50461,7 +50508,7 @@ struct JitLower {
   bool tooLarge = false;
   bool isTooLarge(const IRFunc* f) { return tooLarge |= irDone + f->nextId > rt.jitIrLimit; }
   static constexpr u64 HOME_LOCALS_MIN = 1u << 17;  // byte code times locals
-  std::vector<u64> rootSeen;  // by id of the value: the last call of fillRoots() that stored it
+  std::vector<u64> rootSeen;                        // by id of the value: the last call of fillRoots() that stored it
   u64 rootStamp = 0;
   bool batchAllNoProtoMut = false;
   const std::unordered_map<JSProto*, bool>* canElideProtoMap = nullptr;
@@ -50922,7 +50969,7 @@ struct JitLower {
     const JSProto* proto;
     const bool inlined;
     PlaceMarks* const outer;
-    const u32 parent;  // place + 1
+    const u32 parent;                        // place + 1
     std::vector<std::pair<u32, u32>> offs;   // of the function: pc and offset in the source
     std::vector<std::pair<u32, u32>> marks;  // from this instruction on: place + 1
     std::unordered_map<u32, u32> known;      // offset: place + 1
@@ -51060,7 +51107,7 @@ struct JitLower {
       return false;
     }
   }
-  bool ranCode = false;  // the code made so far can have run other code of the script
+  bool ranCode = false;           // the code made so far can have run other code of the script
   JSProto* lostShapes = nullptr;  // this function has to do without shapes known at its entry
 
   u32 getH(u32 id) {
@@ -72294,7 +72341,7 @@ struct JitLower {
                   };
                   // Direct zero-guard resolution if receiver shape is already proven in bbKnownShape!
                   if (auto kit = bbKnownShape.find(obj); kit != bbKnownShape.end() && skipProtoEp) {
-                    const KnownObjShape ks = kit->second; // the map changes below
+                    const KnownObjShape ks = kit->second;  // the map changes below
                     size_t matchedGi = grps.size();
                     for (size_t gi = 0; gi < grps.size() && matchedGi == grps.size(); gi++) {
                       const ProtoGrp& g = grps[gi];
@@ -74794,7 +74841,6 @@ struct JitLower {
               Inst* afl = nullptr;
               Inst* i32ValFlagOk = nullptr;
               Inst* hoistI32AppOk = nullptr;
-              Inst* idxIntOk = nullptr;
               if (isSet && useDenseI32 && !useHoistArr && !useDenseCache) {
                 Inst* ok = idxExact ? idxExact : kW(f, b2, 1);
                 if (valProvenI32Set) {
@@ -78406,10 +78452,12 @@ struct JitLower {
                     wArgs[k] = asF64(bFast, argItems[k]);
                   br(f, bChk, bFast);
                 }
+                Inst* wFn = kW(f, bFast, (i64)(uintptr_t)wf->directFn);
+                Inst* wCtx = kW(f, bFast, (i64)(uintptr_t)wf->inst->ctx());
                 Inst* cW = f->emitEnd(bFast, Op::CallInd, isI32 ? IT_W : IT_F64);
                 cW->imm = getWasmCallSig(wf->fastKind);
-                addArg(cW, kW(f, bFast, (i64)(uintptr_t)wf->directFn));
-                addArg(cW, kW(f, bFast, (i64)(uintptr_t)wf->inst->ctx()));
+                addArg(cW, wFn);
+                addArg(cW, wCtx);
                 for (u32 k = 0; k < wantArgc; k++)
                   addArg(cW, wArgs[k]);
                 auto wasmI32ToValInt = [&](Block* blk, Inst* wv) -> Inst* {
@@ -80940,7 +80988,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
   if (!asyncOnly && isLargeForJit()) {
     if (!jitShareLeft())
       return false;
-    if (!isGenRoot && osrPc == UINT32_MAX)
+    if (!isGenRoot && osrPc == UINT32_MAX && !(root->hasTry && root->hasLoops && root->code.size() <= 256u))
       return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
   }
   const JitShare share{this};
@@ -81074,7 +81122,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     bool largeAppT2Rec = asyncOnly && protos.size() >= 600u && root->jitTier <= 2;
     maxBatch = std::min(maxBatch, fullLoopRecomp ? (size_t)40 : (largeAppT2Rec ? (root->hasLoops ? (size_t)6 : (size_t)3) : (asyncOnly ? (size_t)16 : (size_t)8)));
     batchCodeCap = std::min(batchCodeCap, fullLoopRecomp ? (size_t)2400 : (largeAppT2Rec ? (root->hasLoops ? (size_t)640 : (size_t)320) : (asyncOnly ? (size_t)1200 : (size_t)640)));
-  } else if (asyncOnly && asyncTier == 2) {
+  } else if (asyncOnly && (asyncTier == 1 || asyncTier == 2)) {
     if (!root->hasLoops) {
       maxBatch = (protos.size() >= 600u && root->code.size() <= 64u) ? 1 : std::min(maxBatch, protos.size() >= 600u ? (size_t)3 : (size_t)4);
       batchCodeCap = std::min(batchCodeCap, protos.size() >= 600u ? (size_t)320 : (size_t)512);
@@ -81257,8 +81305,8 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     return false;
   };
   bool anyIifeOnStackBatch = false;
-  for (const JSProto* cp : callStack)
-    if (cp && cp->isIife) {
+  for (const CallFrame& cf : callStack)
+    if (cf.proto && cf.proto->isIife) {
       anyIifeOnStackBatch = true;
       break;
     }
@@ -82299,7 +82347,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
                           jitUse(root)->propICs.size() <= (protos.size() >= 600u ? 3u : 5u) && root->elemICs.size() <= 1u;
   bool mayBeTier2 = !isBaselineTier && !isAsyncFastStart && !isGenRoot && !isDecisionTree && !dumpIr && !verifyIr &&
                     asyncJit.enabled && (osrPc == UINT32_MAX || unifiedRootOsr) && protos.size() >= 480u && jitCompiles < 256u &&
-                    ((asyncOnly && asyncTier == 2 && (!icRecompile || root->jitTier <= 2)) || isFastO2Suite);
+                    ((asyncOnly && (asyncTier == 1 || asyncTier == 2) && (!icRecompile || root->jitTier <= 2)) || isFastO2Suite);
 
   for (auto& [p, idx] : numFuncs)
     JitLower::emitPureNumeric(p, M.funcs[idx]);
@@ -82696,6 +82744,8 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
     if (!asyncJit.enqueue(std::move(job)))
       return false;
     jitCode.push_back(code);
+    if (firstJitMs <= 0.0)
+      firstJitMs = vmNowMs();
     asyncSubmitted.fetch_add(1, std::memory_order_release);
     if (entries.empty()) {
       if (root->asyncQueued < 255u)
@@ -87183,7 +87233,8 @@ static const char* const kHostScript = R"JS(
       class Page { get x() { return 1; } m() { } }
       const G = Object.getOwnPropertyDescriptor, P = Object.getPrototypeOf(node), N = node.constructor, l = []; for (const k in P) l.push(k); for (const k in new Page()) l.push(k);
       const text = [l, String(P.big), P.big.toString(), String(N), String(G(P, 'attr').get), String(G(P, 'attr').set), N.make + '', String(N.inner()), String(Page).slice(0, 10), String(class { })].map(t => String(t).replace(/\s+/g, ' ')).join('|');
-      if (text !== 'attr,big|function big() { [native code] }|function big() { [native code] }|function Node_() { [native code] }|function get attr() { [native code] }|function set attr() { [native code] }|function make() { [native code] }|function deep() { [native code] }|class Page|class { }') throw new Error(text);)JS", false);
+      if (text !== 'attr,big|function big() { [native code] }|function big() { [native code] }|function Node_() { [native code] }|function get attr() { [native code] }|function set attr() { [native code] }|function make() { [native code] }|function deep() { [native code] }|class Page|class { }') throw new Error(text);)JS",
+                         false);
   }
   return ok;
 }
@@ -87730,7 +87781,7 @@ static const char* const kHiddenPropScript = R"JS(
       body += v + " = o.p" + std::to_string(n % 30) + "; if (" + v + " === a) s += " + v + ".q;\n";
     }
     const std::string src = "var bad = ''; function f(a, o, n) { var " + names + "; for (let q = 0; q < n; q++) {" + body +
-                           "} return s; } const o = {}; for (let i = 0; i < 30; i++) o['p' + i] = { q: i }; f(o.p3, o, 3000);";
+                            "} return s; } const o = {}; for (let i = 0; i < 30; i++) o['p' + i] = { q: i }; f(o.p3, o, 3000);";
     evalRegression(rt, src.c_str(), false);
     for (const auto& b : rt.jitBundles)
       size[k] += b->img.size;
@@ -87947,7 +87998,8 @@ struct HostEdges {
     rt.evalSource("var list = [], turns = { n: 0 }; function drain(t) { while (t.n < 1e9 && list.length) { t.n++; list.shift()(); } }"
                   "const item = f => () => report(f), none = () => {}, some = [none, () => 1, () => 2, () => 3, () => 4];"
                   "for (let i = 0; i < 20000; i++) { list.push(item(none), some[i % 5]); drain(turns); }"
-                  "list.push(item(() => { for (;;); }), item(none), item(none));", false);
+                  "list.push(item(() => { for (;;); }), item(none), item(none));",
+                  false);
     rt.execDeadlineMs = vmNowMs() + 60.0;
     ErrFrame ef;
     rt.pushErrFrame(ef);
@@ -91100,7 +91152,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       printf("OOP devirt, slotObjShape, shortStr, TDZ-EA & instanceof soundness: OK\n");
     }
   }
-  { // Names of the host come before the prototype, also in compiled code, and come and go
+  {  // Names of the host come before the prototype, also in compiled code, and come and go
     JSRuntime rtNamed;
     rtNamed.verifyIr = verifyIr;
     static int nNames;
@@ -92835,7 +92887,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptThisRegressions(verifyIr) ||
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
-               !runScriptScopeRegressions(verifyIr) ||
+        !runScriptScopeRegressions(verifyIr) ||
         !runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr) ||
         !runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr) ||
         !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
