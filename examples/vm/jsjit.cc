@@ -89033,13 +89033,7 @@ struct HostEdges {
         r->execTimedOut = ++polls == 4;
       };
       const double t0 = vmNowMs();
-      ErrFrame ef;
-      rt.pushErrFrame(ef);
-      if (setjmp(ef.env) == 0) {
-        rt.evalSource(src, false);
-        rt.drainMicrotasks();
-      }
-      rt.errTop = ef.prev;
+      runCaught(rt, [&] { rt.evalSource(src, false), rt.drainMicrotasks(); });
       const double took = vmNowMs() - t0;
       if (polls != 4 || !rt.execTimedOut || !rt.microtasks.empty() || took < 14.0) {
         fprintf(stderr, "FAIL calls of the host in a long task (jit %d): %u calls in %.0f ms, ended %d: %s\n", (int)jit, polls, took, (int)rt.execTimedOut, src);
