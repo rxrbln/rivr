@@ -79051,14 +79051,22 @@ for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", 
 )JS",
 };
 
-// Runs a script of a regression test, an uncaught exception is reported as a failure
-[[gnu::noinline, gnu::cold]] static bool evalRegression(JSRuntime& rt, const char* src, bool returnLastExpr) {
+// Whether f() ends without an exception; a function of its own, as setjmp() endangers the locals around it
+template <typename F>
+[[gnu::noinline, gnu::cold]] static bool runCaught(JSRuntime& rt, const F& f) {
   ErrFrame ef;
   rt.pushErrFrame(ef);
-  bool ok = setjmp(ef.env) == 0;
-  if (ok)
-    rt.evalSource(src, returnLastExpr);
+  if (setjmp(ef.env) != 0) {
+    rt.errTop = ef.prev;
+    return false;
+  }
+  f();
   rt.errTop = ef.prev;
+  return true;
+}
+// Runs a script of a regression test, an uncaught exception is reported as a failure
+[[gnu::noinline, gnu::cold]] static bool evalRegression(JSRuntime& rt, const char* src, bool returnLastExpr) {
+  const bool ok = runCaught(rt, [&] { rt.evalSource(src, returnLastExpr); });
   if (!ok)
     fprintf(stderr, "FAIL uncaught %s\n", rt.toString(rt.thrownVal).c_str());
   return ok;
@@ -80376,9 +80384,7 @@ static const char* const kHostScript = R"JS(
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
     rt.hiddenPrefix = "\x01h";
-    ErrFrame ef;
-    rt.pushErrFrame(ef);
-    if (setjmp(ef.env) == 0) {
+    const bool ran = runCaught(rt, [&] {
       Parser parser(kHostScript, &rt);
       parser.hiddenPrefix = rt.hiddenPrefix;
       parser.hostScript = true;
@@ -80386,11 +80392,11 @@ static const char* const kHostScript = R"JS(
       const Ast* prog = parser.parseProgram();
       Compiler comp(rt);
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
-    } else {
+    });
+    if (!ran) {
       fprintf(stderr, "FAIL script of the host: %s\n", rt.toString(rt.thrownVal).c_str());
       ok = false;
     }
-    rt.errTop = ef.prev;
     ok &= evalRegression(rt, R"JS(
       for (let i = 0; i < 60; i++) {
         node._gg = 'page'; node._g = 8; const r = node.big(), bad = r.splice(14), msg = []; for (const f of bad) try { f({}); } catch (e) { msg.push(e.message + (e.stack.includes('\x01') ? ' prefix' : '')); }
@@ -80514,13 +80520,8 @@ static const char* const kHiddenPropScript = R"JS(
     ok &= evalRegression(rt, kSetup, false);
     for (const auto& [obj, src] : kScripts) {
       const JSVal target = obj ? *rt.globalSlotAddr(rt.internGlobal(obj)) : JS_UNDEF;
-      ErrFrame ef;
-      rt.pushErrFrame(ef);
-      if (setjmp(ef.env) == 0) {
-        rt.evalSource(src, false, "", target);
-        rt.errTop = ef.prev;
-      } else {
-        rt.errTop = ef.prev;
+      const char* const text = src;
+      if (!runCaught(rt, [&] { rt.evalSource(text, false, "", target); })) {
         JSVal log = *rt.globalSlotAddr(rt.internGlobal("log"));
         rt.arrAppend(asPtr<JSArray>(log), fromPtr(TAG_STR, rt.newString(rt.toString(rt.thrownVal))));
       }
@@ -80563,9 +80564,7 @@ static const char* const kHiddenPropScript = R"JS(
       out = fromPtr(TAG_STR, r->newString("el:named"));
       return true;
     };
-    ErrFrame ef;
-    rt.pushErrFrame(ef);
-    if (setjmp(ef.env) == 0) {
+    const bool ran = runCaught(rt, [&] {
       Parser parser("const common = { Object, eval, whoami() { return this; } }; var frame = Object.create(common), win = new Proxy(frame, {}); frame.window = win;", &rt);
       parser.hostScript = true;
       const Ast* prog = parser.parseProgram();
@@ -80576,9 +80575,8 @@ static const char* const kHiddenPropScript = R"JS(
         fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, res.c_str());
         ok = false;
       }
-      rt.errTop = ef.prev;
-    } else {
-      rt.errTop = ef.prev;
+    });
+    if (!ran) {
       fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
       ok = false;
     }
@@ -80621,9 +80619,7 @@ static const char* const kHiddenPropScript = R"JS(
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = mode != 0;
-    ErrFrame ef;
-    rt.pushErrFrame(ef);
-    if (setjmp(ef.env) == 0) {
+    const bool ran = runCaught(rt, [&] {
       const JSVal who = newBuiltinAccFn(&rt, rt.internProp("who"), [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { return r->getProp(r->activeGlobal(), r->internProp("tag")); }, false);
       rt.globals[rt.internGlobal("who")] = who;
       Parser parser("var hostCall = f => f(''), share = {}, out = [], tag = 'P'; const common = { who, hostCall, share, out, eval, Function, Object }; var A = Object.create(common), B = Object.create(common); A.tag = 'A'; B.tag = 'B';", &rt);
@@ -80654,11 +80650,11 @@ static const char* const kHiddenPropScript = R"JS(
         fprintf(stderr, "FAIL current global (jit=%d): %s\n           instead of %s\n", mode, res.c_str(), exp.c_str());
         ok = false;
       }
-    } else {
+    });
+    if (!ran) {
       fprintf(stderr, "FAIL current global (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
       ok = false;
     }
-    rt.errTop = ef.prev;
   }
   return ok;
 }
