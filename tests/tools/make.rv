@@ -680,7 +680,7 @@ struct Make {
         String data;
         for (isize i = 0; i < rules.len(); i += 1) {
             *Rule r = rules.at(i);
-            if (!r.cached)
+            if (!r.cached || (r.rebuilt && r.state != 4))
                 continue;
             [8]u8 bytes;
             store_ne64(&bytes[0], r.signature);
@@ -952,10 +952,13 @@ struct Make {
                 i64 code = if (wifsignaled(status)) 128 + wtermsig(status) else wexitstatus(status);
                 if rc < 0 || (code != 0 && !r.ignore_err) {
                     fprintf(stderr, "make: *** [%s] Error %d\n", r.name, if (rc < 0) rc else code);
+                    r.cached = false;
                     failed = true;
                 }
-                if (!failed && !advance(r))
+                if !failed && !advance(r) {
+                    r.cached = false;
                     failed = true;
+                }
                 if failed || r.state == 4 {
                     isize tail = active.pop();
                     if (i < active.len())
@@ -1109,9 +1112,7 @@ fn isize main(isize argc, **u8 argv) {
     }
     bool ok = mk.build();
     if mk.state_file != null && !mk.dry_run {
-        if !ok {
-            unlink(mk.state_file);
-        } else if !mk.save_state() {
+        if !mk.save_state() {
             fprintf(stderr, "make: cannot save state '%s'\n", mk.state_file);
             return 2;
         }
