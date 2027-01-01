@@ -6069,7 +6069,12 @@ struct JSRuntime {
     if (at.empty())
       return true;
     const uintptr_t top = vmGetStackTop();
-    uintptr_t sp = vmCurrentStackPtr() & ~(uintptr_t)(alignof(void*) - 1);
+#if defined(__GNUC__) && !defined(__rivr__)
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);  // not the variables here, which point to code as well
+#else
+    uintptr_t sp = vmCurrentStackPtr();
+#endif
+    sp &= ~(uintptr_t)(alignof(void*) - 1);
     if (!top || sp >= top)
       return false;
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__rivr__)
