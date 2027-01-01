@@ -44134,6 +44134,7 @@ struct Compiler {
         blkFn.a = m.fn;
         emit(BcOp::Dup);
         compileFuncExpr(&blkFn);
+        emit(BcOp::SetHomeObj, 2);
         emit(BcOp::CallMethod, addCallIC(), 0);
         emit(BcOp::Pop);
       } else if (m.elemKind == 1) {
@@ -44157,12 +44158,14 @@ struct Compiler {
             emit(BcOp::Pop);  // [ctor, ctor]
             emit(BcOp::Dup);  // [ctor, ctor, ctor]
             compileFuncExpr(&initFn);
+            emit(BcOp::SetHomeObj, 2);
             emit(BcOp::CallMethod, addCallIC(), 0);  // [ctor, ctor, val]
             emit(BcOp::LoadLocal, kTmp);             // [ctor, ctor, val, key]
             emit(BcOp::Swap);                        // [ctor, ctor, key, val]
           } else {
             emit(BcOp::Dup);  // [ctor, ctor, ctor]
             compileFuncExpr(&initFn);
+            emit(BcOp::SetHomeObj, 2);
             emit(BcOp::CallMethod, addCallIC(), 0);  // [ctor, ctor, val]
           }
         } else {
@@ -82959,6 +82962,21 @@ const want = ["SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "Synta
 progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
 )JS";
 
+// `super` in static fields and blocks
+static const char* const kStaticSuperScript = R"JS(
+var bad = [];
+const progs = ["class A { static { super.x } }; 1",
+  "class B { static x = 5; static y(){ return this.x } } class A extends B { static { globalThis.q = super.x + super.y() } }; q",
+  "class A { static { globalThis.q = super.toString === Object.getPrototypeOf(A).toString } }; q",
+  "class A { static z = super.toString }; typeof A.z",
+  "class A { static z = () => super.toString }; typeof A.z()",
+  "class A { static { globalThis.q = () => super.toString } }; typeof q()",
+  "class A { static { globalThis.q = super['toString'] } }; typeof q",
+  "class B { static set s(v) { this.w = v } } class A extends B { static { super.s = 4 } }; A.w"];
+const want = ["ok 1", "ok 10", "ok true", "ok function", "ok function", "ok function", "ok function", "ok 4"];
+progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -89915,6 +89933,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("new Function", {kDynFuncScript}, verifyIr) ||
         !runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr) ||
         !runScriptRegressions("early errors", {kEarlyScript}, verifyIr) ||
+        !runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
