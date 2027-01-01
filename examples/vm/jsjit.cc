@@ -17305,6 +17305,7 @@ static JSVal natBooleanCtor(JSRuntime*, JSVal, const JSVal* a, u32 n) {
 
 static JSVal natObjectDefineProperty(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr_t isSet);
+static constexpr u32 DEF_NAMES = 8, DEF_NAMES_OBJ = 16;
 static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr_t isSet);
 static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth = 0, JSVal keyVal = JS_UNDEF, int64_t keyIdx = -1);
 
@@ -37391,7 +37392,38 @@ static JSVal js_copy_props(JSRuntime* rt, JSVal dst, JSVal src) {
     copyOwnEnumProps(rt, dst, src, nullptr, false);
   return dst;
 }
+// SetFunctionName of ECMA-262 for a key that only the running program knows
+static void setFuncName(JSRuntime* rt, JSVal fn, u32 pid, const char* prefix) {
+  const JSVal key = rt->propKeyToVal(pid);
+  std::string name = prefix;
+  if (isSym(key)) {
+    if (const JSSymbol& sym = rt->symbols[asSym(key)]; sym.hasDesc)
+      name += "[" + std::string(sym.desc) + "]";
+  } else {
+    name += strView(asPtr<JSString>(key));
+  }
+  JSVal roots[2] = {fn, fromPtr(TAG_STR, rt->newString(name))};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  rt->defineFuncProp(rt->funcProps(asPtr<JSClosure>(roots[0])), rt->propName, roots[1]);
+  rt->gcTop = gf.prev;
+}
+// isSet as for js_def_accessor(). DEF_NAMES: fn takes its name from the key; DEF_NAMES_OBJ: only obj does, a new class
 static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr_t isSet) {
+  if (isSet & (DEF_NAMES | DEF_NAMES_OBJ)) {
+    const bool onlyObj = (isSet & DEF_NAMES_OBJ) != 0;
+    isSet &= DEF_NAMES - 1;
+    JSVal roots[3] = {obj, key, fn};
+    GcFrame gf{rt->gcTop, roots, 3};
+    rt->gcTop = &gf;
+    const u32 pid = rt->propKeyId(roots[1]);
+    roots[1] = rt->propKeyToVal(pid);
+    setFuncName(rt, onlyObj ? obj : fn, pid, onlyObj || (isSet & 2) ? "" : isSet & 1 ? "set " : "get ");
+    rt->gcTop = gf.prev;
+    if (onlyObj)
+      return roots[0];
+    key = roots[1];
+  }
   if ((isSet == 2 || isSet == 3) &&
       (isTag(obj, TAG_ARR) || isTag(obj, TAG_TYPED) || (isTag(obj, TAG_OBJ) && (asPtr<JSObject>(obj)->flags & OBJ_PROXY)))) {
     JSVal roots[3] = {obj, key, fn};
@@ -40872,6 +40904,19 @@ struct Compiler {
   FnCtx* fc = nullptr;
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
+  // Anonymous classes that take their name from a computed key: the local variable that holds it, or the number of one
+  struct ClassKey {
+    std::string var;
+    u32 local = 0;
+  };
+  std::unordered_map<const Ast*, ClassKey> classKeys;
+  static bool isAnon(const Ast* v, AstKind kind) { return v && v->kind == kind && (v->str.empty() || v->flag) && v->str2().empty(); }
+  static u32 namesFunc(const Ast* v) { return isAnon(v, AstKind::Func) ? DEF_NAMES : 0u; }
+  void emitPropKey(const Ast* key) {
+    emitNative(natToPropKey);
+    compileExpr(key);
+    emit(BcOp::CallVal, addCallIC(), 1);
+  }
   u32 importSeq = 0;
   const FnCtx* moduleBody = nullptr;  // its parent has the names that other functions of the module can see
   bool nextIsModuleBody = false;
@@ -42787,11 +42832,13 @@ struct Compiler {
         emit(BcOp::SetPriv, fi.privPid, 1u);
       } else if (!fi.computedKeyVar.empty()) {
         emitLoadVar(resolveVar(fi.computedKeyVar));
+        if (isAnon(m.fn, AstKind::Class))
+          classKeys[m.fn].var = fi.computedKeyVar;
         if (m.fn)
           compileExpr(m.fn);
         else
           emitVal(JS_UNDEF);
-        emit(BcOp::DefAccessorDyn, 3u);
+        emit(BcOp::DefAccessorDyn, 3u | namesFunc(m.fn));
       } else {
         if (m.fn)
           compileExpr(m.fn);
@@ -43836,7 +43883,7 @@ struct Compiler {
           fi.privPid = classScopes.back().privPids[m.name];
         if (m.elemKind == 1 && m.keyExpr) {
           fi.computedKeyVar = "__ck$" + std::to_string(++computedKeySeq);
-          compileExpr(m.keyExpr);
+          emitPropKey(m.keyExpr);
           emitBindClassCell(cl, fi.computedKeyVar);
         }
         instFields.push_back(std::move(fi));
@@ -43901,6 +43948,15 @@ struct Compiler {
       ctorProto->sourceLen = cl->ext->srcLen;
     }
     // Stack: [ctor]
+    if (const auto it = classKeys.find(cl); it != classKeys.end()) {  // static members can ask for it
+      if (it->second.var.empty())
+        emit(BcOp::LoadLocal, it->second.local);
+      else
+        emitLoadVar(resolveVar(it->second.var));
+      emitVal(JS_UNDEF);
+      emit(BcOp::DefAccessorDyn, DEF_NAMES_OBJ);
+      classKeys.erase(it);
+    }
     emit(BcOp::Dup);
     if (cl->a)
       compileExpr(cl->a);
@@ -43939,9 +43995,9 @@ struct Compiler {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 3);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 5u : 4u);
+            emit(BcOp::DefAccessorDyn, (m.accKind == 2 ? 5u : 4u) | DEF_NAMES);
           else
-            emit(BcOp::DefAccessorDyn, 2u);
+            emit(BcOp::DefAccessorDyn, 2u | DEF_NAMES);
         } else {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 2);
@@ -43959,9 +44015,9 @@ struct Compiler {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 3);
           if (m.accKind != 0)
-            emit(BcOp::DefAccessorDyn, m.accKind == 2 ? 5u : 4u);
+            emit(BcOp::DefAccessorDyn, (m.accKind == 2 ? 5u : 4u) | DEF_NAMES);
           else
-            emit(BcOp::DefAccessorDyn, 2u);
+            emit(BcOp::DefAccessorDyn, 2u | DEF_NAMES);
         } else {
           compileFuncExpr(m.fn);
           emit(BcOp::SetHomeObj, 2);
@@ -44022,7 +44078,7 @@ struct Compiler {
         // static field (public, private, or computed)
         emit(BcOp::Dup);  // [ctor, ctor]
         if (m.keyExpr)
-          compileExpr(m.keyExpr);
+          emitPropKey(m.keyExpr);
         if (m.fn) {
           OnFrame<Ast> initFn(&rt), retSt(&rt), blk(&rt);
           retSt.kind = AstKind::Return;
@@ -44033,7 +44089,17 @@ struct Compiler {
           initFn.str = cPrefix + ".<sinit>";
           initFn.a = &blk;
           // Push receiver `ctor` for initFn call
-          if (m.keyExpr) {
+          if (m.keyExpr && isAnon(m.fn, AstKind::Class)) {
+            const OnFrame<std::string> key(&rt, "__ck$" + std::to_string(++computedKeySeq));
+            emitBindClassCell(cl, key);  // [ctor, ctor]
+            classKeys[m.fn].var = key;
+            emit(BcOp::Dup);  // [ctor, ctor, ctor]
+            compileFuncExpr(&initFn);
+            emit(BcOp::SetHomeObj, 2);
+            emit(BcOp::CallMethod, addCallIC(), 0);  // [ctor, ctor, val]
+            emitLoadVar(resolveVar(key));
+            emit(BcOp::Swap);  // [ctor, ctor, key, val]
+          } else if (m.keyExpr) {
             u32 kTmp = allocLocal();
             emit(BcOp::StoreLocal, kTmp);
             emit(BcOp::Pop);  // [ctor, ctor]
@@ -44055,7 +44121,7 @@ struct Compiler {
         if (m.isPrivate)
           emit(BcOp::SetPriv, classScopes.back().privPids[m.name], 1u);
         else if (m.keyExpr)
-          emit(BcOp::DefAccessorDyn, 3u);
+          emit(BcOp::DefAccessorDyn, 3u | namesFunc(m.fn));
         else
           emit(BcOp::DefAccessor, rt.internProp(m.name), 3u);
         emit(BcOp::Pop);
@@ -46429,7 +46495,7 @@ struct Compiler {
               compileExpr(p.keyExpr);
               compileExpr(p.val);
               emit(BcOp::SetHomeObj, 3);
-              emit(BcOp::DefAccessorDyn, p.accKind == 2 ? 1u : 0u);
+              emit(BcOp::DefAccessorDyn, (p.accKind == 2 ? 1u : 0u) | DEF_NAMES);
             } else {
               compileExpr(p.val);
               emit(BcOp::SetHomeObj, 2);
@@ -46438,11 +46504,16 @@ struct Compiler {
             emit(BcOp::Pop);
           } else if (p.keyExpr) {
             emit(BcOp::Dup);
-            compileExpr(p.keyExpr);
+            if (isAnon(p.val, AstKind::Class)) {
+              emitPropKey(p.keyExpr);
+              emit(BcOp::StoreLocal, classKeys[p.val].local = allocLocal());
+            } else {
+              compileExpr(p.keyExpr);
+            }
             compileExpr(p.val);
             if (p.isMethod)
               emit(BcOp::SetHomeObj, 3);
-            emit(BcOp::DefAccessorDyn, 3u);
+            emit(BcOp::DefAccessorDyn, 3u | (p.isMethod ? DEF_NAMES : namesFunc(p.val)));
             emit(BcOp::Pop);
           } else {
             emit(BcOp::Dup);
@@ -86208,6 +86279,28 @@ var bad = []; { const b = new ArrayBuffer(8), T = (n, got, want) => { if (got !=
   T("write", (() => { let s = 0; for (let i = 0; i < 3000; i++) { new Uint8Array(b)[i % 9] = i; s += new Uint8Array(b)[i % 9] === undefined ? 1 : 0; } return s + new Uint8Array(b)[3]; })(), 508); }
 )JS";
 
+// Functions and classes that take their name from a computed key
+static const char* const kComputedNameScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); }, N = (...fs) => fs.map(f => f.name).join(), G = (o, k, w) => Object.getOwnPropertyDescriptor(o, k)[w || "get"].name;
+const q = Symbol("q"), e = Symbol(""), u = Symbol(), k = "a", log = [];
+for (let round = 0; round < 3; round++) {
+  const o = { [q]() { }, [e]: () => 1, [u]: function () { }, [k]: () => 1, [k + 1]() { }, async [k + 2]() { }, *[k + 3]() { }, [k + 4]: async () => { }, [k + 5]: class { }, [k + 6]: function own() { }, [k + 7]: class Own { }, [k + 8]: (() => { }), [k + 9]: (0, () => { }), [7]: () => 1, [1e21]() { }, ["\u00e4\u20ac"]: () => 1, get [k + "g"]() { return 1; }, set [k + "g"](v) { }, get [String(q)]() { return 1; }, get [Symbol.iterator]() { return 1; }, set [u](v) { } };
+  T("object", N(o[q], o[e], o.a, o.a1, o.a2, o.a3, o.a4, o.a5, o.a6, o.a7, o.a8, o.a9, o[7], o[1e21], o["\u00e4\u20ac"]), "[q],[],a,a1,a2,a3,a4,a5,own,Own,a8,,7,1e+21,\u00e4\u20ac");
+  T("accessors", [G(o, "ag"), G(o, "ag", "set"), G(o, "Symbol(q)"), G(o, Symbol.iterator), G(o, u, "set") + "|"], "get ag,set ag,get Symbol(q),get [Symbol.iterator],set |");
+  class C { [q]() { } static [q]() { } static [k]() { } async [k + 1]() { } get [k + 2]() { return 1; } static set [k + 3](v) { } [k + 4] = () => 1; static [k + 5] = () => 1; static [k + 6] = class { static x = this.name; }; [k + 7] = class { static x = this.name; }; [u] = function () { }; static [String(q) + "s"] = class S { }; }
+  const c = new C; T("class", [N(c[q], C[q], C.a, c.a1, c.a4, C.a5, C.a6, c.a7, c[u], C["Symbol(q)s"]), C.a6.x, c.a7.x, G(C.prototype, "a2"), G(C, "a3", "set")], "[q],[q],a,a1,a4,a5,a6,a7,,S,a6,a7,get a2,set a3");
+  const s = { [k]: class { static x = this.name; static { this.y = this.name; } }, [k + 1]: class { static name = "own"; } };
+  T("static", [s.a.x, s.a.y, s.a1.name], "a,a,own");
+  const w = { [k]: class { static name() { } }, a1: class { static name() { } }, [k + 2]: class { static get name() { return "g"; } } };  // the key first, then the members; node differs for the first
+  T("static name", [typeof w.a.name, typeof w.a1.name, w.a2.name], "function,function,g");
+  T("descriptor", JSON.stringify([Object.getOwnPropertyDescriptor(o.a, "name"), Object.getOwnPropertyNames(o.a).sort(), delete o.a.name, o.a.name]), '[{"value":"a","writable":false,"enumerable":false,"configurable":true},["length","name"],true,""]');
+}
+const key = { toString() { log.push("key"); return "z"; } }, cl = { [key]: class { } }; class F { [key] = 1; static [key] = class { }; } new F; new F;
+T("key once", [log, cl.z.name, F.z.name, new F().z], "key,key,key,z,z,1");
+const mk = n => ({ [n]: x => x, [n + "m"](x) { return x; } }); let sum = 0; for (let i = 0; i < 4000; i++) { const o = mk("k" + i % 3); sum += o["k" + i % 3](1) + o["k" + i % 3 + "m"](1) + (o["k" + i % 3].name === "k" + i % 3); } T("hot", sum, "12000");
+try { ({ [k + "t"]() { null.x; } }).at(); } catch (x) { T("error", x instanceof TypeError, "true"); }
+)JS";
+
 // New values that a native or the interpreter holds while it makes others
 static const char* const kHeldByNativeScript = R"JS(
 var bad = []; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } });
@@ -94953,6 +95046,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
