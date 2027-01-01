@@ -183,17 +183,24 @@ static JSVal natCallSiteToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_STR, rt->newString(s));
 }
 
-static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
+// Scripts and functions without a name show only their place, as in V8
+static bool hasFrameName(const JSProto* p) {
+  return p && !p->name.empty() && p->name != "<main>" && p->name != "__main__" && p->name != "<anon>" && p->name != "<arrow>";
+}
+static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::CallFrame& f) {
+  const JSProto* const p = f.proto;
+  u32 line = 1, column = 1;
+  if (p)
+    rt->placeIn(p, JSRuntime::frameOffset(f), line, column);
   JSObject* o = rt->newObject(0, rt->objProto);
   JSVal ov = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
-  bool hasNm = p && !p->name.empty() && p->name != "<main>" && p->name != "<anon>" && p->name != "<arrow>";
-  rt->setObjProp(o, rt->internProp("_fn"), hasNm ? fromPtr(TAG_STR, rt->newString(p->name)) : JS_NULL);
+  rt->setObjProp(o, rt->internProp("_fn"), hasFrameName(p) ? fromPtr(TAG_STR, rt->newString(p->name)) : JS_NULL);
   rt->setObjProp(o, rt->internProp("_file"),
                  (p && !p->fileName.empty()) ? fromPtr(TAG_STR, rt->newString(p->fileName)) : JS_NULL);
-  rt->setObjProp(o, rt->internProp("_line"), fromNum((double)(p ? p->startLine : 1)));
-  rt->setObjProp(o, rt->internProp("_col"), fromNum((double)(p ? p->startCol : 1)));
+  rt->setObjProp(o, rt->internProp("_line"), fromNum((double)line));
+  rt->setObjProp(o, rt->internProp("_col"), fromNum((double)column));
   rt->setObjProp(o, rt->internProp("_ctor"), (p && p->isCtor) ? JS_TRUE : JS_FALSE);
   rt->setObjProp(o, rt->internProp("_async"), (p && p->isAsync) ? JS_TRUE : JS_FALSE);
   for (const BuiltinMethodSpec& m : std::initializer_list<BuiltinMethodSpec>{
@@ -228,11 +235,11 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     if (isTag(pf, TAG_FUNC))
       prepFn = pf;
   }
-  std::vector<const JSProto*> frames;
+  std::vector<JSRuntime::CallFrame> frames;
   int startIdx = (int)rt->callStack.size() - 1;
   if (skipProto) {
     for (int i = startIdx; i >= 0; i--) {
-      if (rt->callStack[(size_t)i] == skipProto) {
+      if (rt->callStack[(size_t)i].proto == skipProto) {
         startIdx = i - 1;
         break;
       }
@@ -275,22 +282,63 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSProto* p) {
     st += ": ";
     st += msg;
   }
-  for (const JSProto* p : frames) {
+  for (const auto& f : frames) {
+    const JSProto* const p = f.proto;
     st += "\n    at ";
-    st += (p && !p->name.empty()) ? p->name.c_str() : "<anonymous>";
-    if (p && (!p->fileName.empty() || p->startLine > 0)) {
-      st += " (";
-      st += !p->fileName.empty() ? p->fileName.c_str() : "<anonymous>";
-      st += ':';
-      st += std::to_string(p->startLine);
-      st += ':';
-      st += std::to_string(p->startCol);
-      st += ')';
+    if (!p) {
+      st += "<anonymous>";
+      continue;
     }
+    u32 line = 1, column = 1;
+    rt->placeIn(p, JSRuntime::frameOffset(f), line, column);
+    const bool named = hasFrameName(p);
+    if (named)
+      st += p->name + " (";
+    st += p->fileName.empty() ? "<anonymous>" : p->fileName;
+    st += ':' + std::to_string(line) + ':' + std::to_string(column);
+    if (named)
+      st += ')';
   }
   if (frames.empty())
     st += "\n    at <main>";
   rt->setHiddenProp(target, rt->propStack, fromPtr(TAG_STR, rt->newString(st)));
+}
+
+bool JSRuntime::errorPlace(JSVal error, std::string& url, u32& line, u32& column) {
+  if (const ThrowPlace& t = throwPlace; error == thrownVal && (t.proto || t.line)) {
+    url = t.proto ? t.proto->fileName : t.url;
+    line = t.line;
+    column = t.column;
+    if (t.proto)
+      placeIn(t.proto, t.off, line, column);
+    return true;
+  }
+  if (!isTag(error, TAG_OBJ))
+    return false;
+  const JSVal stack = getObjProp(asPtr<JSObject>(error), propStack);
+  if (!isTag(stack, TAG_STR))
+    return false;
+  // "at url:line:column" or "at name (url:line:column)"
+  std::string_view s = strView(asPtr<JSString>(stack));
+  const size_t at = s.find("\n    at ");
+  if (at == s.npos)
+    return false;
+  s = s.substr(at + 8);
+  s = s.substr(0, s.find('\n'));
+  if (!s.empty() && s.back() == ')')
+    s = s.substr(0, s.size() - 1);
+  u32 n[2] = {0, 0};
+  for (u32& v : n) {
+    const size_t colon = s.rfind(':');
+    if (colon == s.npos || std::from_chars(s.data() + colon + 1, s.data() + s.size(), v).ptr != s.data() + s.size())
+      return false;
+    s = s.substr(0, colon);
+  }
+  const size_t open = s.find(" (");
+  url = s.substr(open == s.npos ? 0 : open + 2);
+  line = n[1];
+  column = n[0];
+  return true;
 }
 
 static JSVal natErrorCaptureStackTrace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
