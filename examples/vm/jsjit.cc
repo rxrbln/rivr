@@ -77991,11 +77991,11 @@ static const char* const kStackCellScripts[] = {
     async(c, go) { let x = {v: c}; const g = () => { const h = () => x.v; return h(); }; (async () => { const y = g(); await null; kept[10 + c] = () => g() + y; })(); return go ? g() : 0; },
   };
   const names = Object.keys(ways), run = (n, c, go) => { try { return String(ways[n](c, go)); } catch (e) { return e.name + ':' + e.message.slice(0, 20); } };
-  function round(c) { const r = []; for (const n of names) r.push(n + ' ' + run(n, c, true)); return r.join('|'); }
+  function round(c, check) { const r = []; for (const n of names) { r.push(n + ' ' + run(n, c, true)); if (check && cellInFrame()) bad += n + ' left ' + cellInFrame() + ';'; } return r.join('|'); }
   // The functions inside are not compiled yet when they are called for the first time
   for (const n of names) for (let k = 0; k < 2500; k++) run(n, 0, false);
   const want = ["inner 2|twice 11|nested 533|deopt 12|deoptInner 2|keep 2|thrown Error:t1|thrownNative SyntaxError:Expected property na|caught 0|tail 0|tailOut 0|loop 67350|loopCell 821|passed 9|passedDeopt 1|native 1231,2aX0b|nativeLocal 2,4|accessor s22|made 2|generator 0,99|genFrame 0,7|deepIn 0|array 1|types 6|async 0","inner 4|twice 18|nested 744|deopt 13|deoptInner 13|keep 7|thrown Error:t3|thrownNative 2|caught 1TypeError1TypeError|tail 1|tailOut 2|loop 67950|loopCell 822|passed 15|passedDeopt 5|native 1232,3aX1b|nativeLocal 4,6|accessor s33|made 4|generator 1,99|genFrame 1,7|deepIn 31|array 9|types a1a2|async 1","inner 6|twice 25|nested 955|deopt 14|deoptInner 24|keep 12|thrown Error:t5|thrownNative SyntaxError:Expected property na|caught 4|tail 2|tailOut 4|loop 68252|loopCell 823|passed 21|passedDeopt 12|native 1233,4aX2b|nativeLocal 6,8|accessor s44|made 6|generator 2,99|genFrame 2,7|deepIn 62|array 12|types 2.51.5b|async 2","inner 8|twice 32|nested 1166|deopt 15|deoptInner 35|keep 17|thrown Error:t7|thrownNative 4|caught 3TypeError3TypeError|tail 3|tailOut 6|loop 68857|loopCell 824|passed 27|passedDeopt 22|native 1234,5aX3b|nativeLocal 8,10|accessor s55|made 8|generator 3,99|genFrame 3,7|deepIn 93|array 11|types a1ab|async 3","inner 10|twice 39|nested 1377|deopt x1334|deoptInner x88x884|keep x444x|thrown Error:t9|thrownNative SyntaxError:Expected property na|caught 8|tail 4|tailOut 8|loop 69160|loopCell 496x323334353637383940|passed 33|passedDeopt 26x40|native 1235,6aX4b|nativeLocal 10,12|accessor s66|made 10|generator 4,99|genFrame 4,7|deepIn 124|array 18|types 6|async 4","inner 12|twice 46|nested 1588|deopt 16|deoptInner 55|keep 25|thrown Error:t11|thrownNative 6|caught 5TypeError5TypeError|tail 5|tailOut 10|loop 69768|loopCell 825|passed 39|passedDeopt 30x510|native 1236,7aX5b|nativeLocal 12,14|accessor s77|made 12|generator 5,99|genFrame 5,7|deepIn 155|array 20|types a1a2|async 5"];
-  for (let k = 0; k < 1800; k++) { const c = k % 6, r = round(c); if (r !== want[c]) { const a = r.split('|'), b = want[c].split('|'); bad += k + ': ' + a.filter((x, i) => x !== b[i]) + ' not ' + b.filter((x, i) => x !== a[i]) + ';'; break; } if (k % 50 === 0) deep(40); }
+  for (let k = 0; k < 1800; k++) { const c = k % 6, r = round(c, k < 6); if (r !== want[c]) { const a = r.split('|'), b = want[c].split('|'); bad += k + ': ' + a.filter((x, i) => x !== b[i]) + ' not ' + b.filter((x, i) => x !== a[i]) + ';'; break; } if (k % 50 === 0) deep(40); }
   if (kept.slice(0, 6).map(f => f()).join() !== '1,5,9,13,x444,20') bad += 'kept ' + kept.slice(0, 6).map(f => f());
 )JS"};
 // Every closure on the heap has its cells there, too, also one that is no longer in use
@@ -78024,6 +78024,7 @@ static const char* const kStackCellScripts[] = {
       // Collects as often as the allocation asks
       if (mode & 4)
         rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
+      rt.globals[rt.internGlobal("cellInFrame")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { return fromPtr(TAG_STR, r->newString(findFrameCell(*r))); }));
       ok &= evalRegression(rt, src, false);
       const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))), cell = findFrameCell(rt);
       if (!bad.empty() || !cell.empty()) {
