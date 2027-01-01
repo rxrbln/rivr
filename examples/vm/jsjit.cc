@@ -1394,12 +1394,13 @@ struct JSProto {
   bool sawNonNumArith = false;
   bool sawNonNumCmp = false;
   bool hasUnpinnedVals = false;
-  bool minorDirty = true;
+  bool minorDirty = false;
   bool inRootProtos = false;
   u8 jitTier = 0;
   u8 icRecompiles = 0;
   u16 icMisses = 0;
   u32 tier1Hits = 0;
+  u32 jitTier2Ms = 0;  // ms since rt.startTimeMs when Tier 2 was first installed
   u32 icGen = 0;
   u32 jitProtoEpoch = 0;
   u8 asyncQueued = 0;
@@ -2614,7 +2615,6 @@ struct JSRuntime {
     if (!cur) {
       p->sharedUpvals[u] = uv;
       noteRootProto(p);
-      p->minorDirty = true;
     } else if (cur != uv && cur != JSProto::kMultiUpval()) {
       p->sharedUpvals[u] = JSProto::kMultiUpval();
       if (p->sharedConstUvWatchedMask & (1ULL << u))
@@ -2915,13 +2915,17 @@ struct JSRuntime {
   }
   std::vector<std::unique_ptr<JSProto>> protos;
   std::vector<JSProto*> rootProtos;
-  std::vector<JSProto*> gcColdProtos;    // of them, those whose caches a major collection does not keep alive
-  std::vector<JSClosure*> gcShells;      // dead call targets that the compiler has read
-  std::vector<JSProto*> gcScopedProtos;  // of them, those that are roots only while their global object lives
+  std::vector<JSProto*> minorDirtyProtos;  // protos modified since the last minor GC
+  std::vector<JSProto*> gcColdProtos;      // of them, those whose caches a major collection does not keep alive
+  std::vector<JSClosure*> gcShells;        // dead call targets that the compiler has read
+  std::vector<JSProto*> gcScopedProtos;    // of them, those that are roots only while their global object lives
   inline void noteRootProto(JSProto* p) {
     if (!p)
       return;
-    p->minorDirty = true;
+    if (!p->minorDirty) {
+      p->minorDirty = true;
+      minorDirtyProtos.push_back(p);
+    }
     if (!p->inRootProtos) {
       p->inRootProtos = true;
       rootProtos.push_back(p);
@@ -4230,6 +4234,8 @@ struct JSRuntime {
     jitInvalidEpoch++;
     icRecompileCount = 0;
     tier3Compiles = 0;
+    tier3TokensAt = 0.0;
+    icRecompileTokensAt = 0.0;
     hasNoDeadlineJit = false;
     std::fill(propConstFolded.begin(), propConstFolded.end(), 0);
     std::fill(std::begin(protoPropBucketCnt), std::end(protoPropBucketCnt), (u16)0);
@@ -4309,22 +4315,23 @@ struct JSRuntime {
       installAsyncJit();
     if (!owner || !canJitTry(owner) || owner->isAsync || owner->isGen || verifyIr || dumpIr)
       return;
-    u32 maxIcRec = (protos.size() >= 600u) ? 64u : (protos.size() >= 480u ? 16u : 32u);
     if (!owner->jitEntry) {
-      if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || icRecompileCount >= maxIcRec || isOwnAsyncJitFull())
+      if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
         return;
       if (++owner->icMisses < (owner->hasLoops ? (protos.size() >= 480u ? 512u : 128u) : 512u))
         return;
       owner->icMisses = 0;
+      if (!hasIcRecompileBudget())
+        return;
       bool queued = false;
       for (size_t ci = 0, cn = owner->batchCallers.size(); ci < cn; ci++) {
         JSProto* caller = owner->batchCallers[ci];
         if (caller && caller != owner && caller->jitEntry && caller->jitTier >= 2 && !caller->asyncQueued &&
-            caller->icRecompiles < 2 && caller->code.size() <= 1536u && !isOwnAsyncJitFull()) {
+            caller->icRecompiles < 2 && caller->code.size() <= 1536u && !isOwnAsyncJitFull() && hasIcRecompileBudget()) {
           u8 reTier = std::max<u8>(2u, caller->jitTier);
           if (jitCompileBatch(caller, UINT32_MAX, true, reTier, true, true)) {
             caller->icRecompiles++;
-            icRecompileCount++;
+            spendIcRecompileToken();
             queued = true;
           }
         }
@@ -4351,7 +4358,7 @@ struct JSRuntime {
       clearIcStale(owner);
       return;
     }
-    if (owner->code.size() > 1536u || icRecompileCount >= maxIcRec) {
+    if (owner->code.size() > 1536u) {
       owner->icRecompiles = 2;
       clearIcStale(owner);
       return;
@@ -4362,6 +4369,8 @@ struct JSRuntime {
     if (++owner->icMisses < thresh)
       return;
     owner->icMisses = 0;
+    if (!hasIcRecompileBudget())
+      return;
     bool anyStale = false;
     for (const CallIC& cic : owner->callICs)
       if (!cic.mega && (cic.icFlags & 2u))
@@ -4381,7 +4390,7 @@ struct JSRuntime {
       }
     } else {
       owner->icRecompiles++;
-      icRecompileCount++;
+      spendIcRecompileToken();
     }
   }
   [[gnu::noinline, gnu::cold]] void onMegaGetOwn(PropIC* ic, u32 sid, u32 slot) {
@@ -4521,6 +4530,8 @@ struct JSRuntime {
           }
           p->jitTried = true;
           p->jitTier = res->tier;
+          if (res->tier == 2 && p->jitTier2Ms == 0)
+            p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
           if (res->tier >= 2)
             p->tier1Hits = 0;
           p->jitCanAlloc = (ex.kind & 32u) == 0;
@@ -4622,6 +4633,41 @@ struct JSRuntime {
   bool jitEnabled = true, verifyIr = false, dumpIr = false, stats = std::getenv("BRWSR_JIT_STATS") != nullptr;
   u32 icRecompileCount = 0;
   u32 tier3Compiles = 0;
+  // Time-replenishing token buckets for Tier-3 promotions and IC recompiles (long-lived runtimes)
+  double tier3Tokens = 48.0, tier3TokensAt = 0.0;
+  double icRecompileTokens = 64.0, icRecompileTokensAt = 0.0;
+  bool hasTier3Budget(bool hasLoops) {
+    const double now = vmNowMs();
+    const double cap = (protos.size() < 600u) ? 36.0 : 48.0;
+    if (tier3TokensAt <= 0.0) {
+      tier3Tokens = cap;
+      tier3TokensAt = now;
+    } else {
+      tier3Tokens = std::min(cap, tier3Tokens + (now - tier3TokensAt) * 0.005);
+      tier3TokensAt = now;
+    }
+    return tier3Tokens >= (hasLoops ? 1.0 : 16.0);
+  }
+  void spendTier3Token() {
+    tier3Tokens = std::max(0.0, tier3Tokens - 1.0);
+    tier3Compiles++;
+  }
+  bool hasIcRecompileBudget() {
+    const double now = vmNowMs();
+    const double cap = (protos.size() >= 600u) ? 64.0 : (protos.size() >= 480u ? 16.0 : 32.0);
+    if (icRecompileTokensAt <= 0.0) {
+      icRecompileTokens = cap;
+      icRecompileTokensAt = now;
+    } else {
+      icRecompileTokens = std::min(cap, icRecompileTokens + (now - icRecompileTokensAt) * 0.020);
+      icRecompileTokensAt = now;
+    }
+    return icRecompileTokens >= 1.0;
+  }
+  void spendIcRecompileToken() {
+    icRecompileTokens = std::max(0.0, icRecompileTokens - 1.0);
+    icRecompileCount++;
+  }
   double firstJitMs = 0.0;
   double jitCompileMs = 0.0, parseMs = 0.0, bcCompileMs = 0.0;
   // Large programs: this thread builds code for a fifth of the time at most, with 50 ms in reserve; meanwhile functions
@@ -4632,19 +4678,29 @@ struct JSRuntime {
     double from = vmNowMs();
     bool inner = std::exchange(rt->jitBusy, true);
     ~JitShare() {
-      const double took = vmNowMs() - from;
+      const double now = vmNowMs();
+      const double took = now - from;
       rt->jitBusy = inner;
       if (inner)
         return;
-      rt->jitShareMs -= took;
+      if (rt->jitShareAt > 0.0)
+        rt->jitShareMs = std::min(50.0, rt->jitShareMs + (from - rt->jitShareAt) * 0.2);
+      rt->jitShareAt = now;
+      rt->jitShareMs = std::max(-10.0, rt->jitShareMs - took);
       if (rt->execDeadlineMs > 0.0)  // this is not the time of the script
         rt->execDeadlineMs += took;
     }
   };
   bool jitBusy = false;
   bool isLargeForJit() const {
-    return (protos.size() >= 3072u || (execDeadlineMs > 0.0 && protos.size() >= 600u)) &&
-           asyncJit.enabled && !verifyIr && !dumpIr;
+    if (!asyncJit.enabled || verifyIr || dumpIr)
+      return false;
+    if (protos.size() >= 3072u)
+      return true;
+    if (execDeadlineMs > 0.0 && protos.size() >= 600u)
+      return (execDeadlineMs - vmNowMs() < 500.0) ||
+             asyncJit.pending.load(std::memory_order_relaxed) >= asyncJit.maxPending() / 2u;
+    return false;
   }
   [[gnu::noinline]] bool jitShareLeft() {
     const double now = vmNowMs();
@@ -4683,7 +4739,7 @@ struct JSRuntime {
     }
   }
   inline void checkExecDeadline() {
-    if (__builtin_expect(execTimedOut || (execDeadlineMs > 0.0 && ((++execTickCounter & 0x3FFFu) == 0)), 0))
+    if (__builtin_expect(execTimedOut || (execDeadlineMs > 0.0 && ((++execTickCounter & 0xFFFFu) == 0)), 0))
       checkExecDeadlineSlow();
   }
 
@@ -6250,13 +6306,26 @@ struct JSRuntime {
     }
     gcScopedProtos.clear();
     gcColdProtos.clear();
-    for (JSProto* p : rootProtos) {
-      if (minor && !p->minorDirty)
-        continue;
-      if (p->scope)
-        gcScopedProtos.push_back(p);
-      else
-        markRootProto(p);
+    if (minor) {
+      for (JSProto* p : minorDirtyProtos) {
+        p->minorDirty = false;
+        if (!p->inRootProtos)
+          continue;
+        if (p->scope)
+          gcScopedProtos.push_back(p);
+        else
+          markRootProto(p);
+      }
+      minorDirtyProtos.clear();
+    } else {
+      for (JSProto* p : minorDirtyProtos)
+        p->minorDirty = false;
+      minorDirtyProtos.clear();
+      for (JSProto* p : rootProtos)
+        if (p->scope)
+          gcScopedProtos.push_back(p);
+        else
+          markRootProto(p);
     }
     if (curScope)
       markObj(scriptScopes[curScope].obj);
@@ -6316,6 +6385,7 @@ struct JSRuntime {
       ic.mega |= ++ic.losses >= 2;
       ic.icFlags = ic.mega ? 0 : 1;
     };
+    bool anyPrunedProto = false;
     for (JSProto* p : gcColdProtos) {
       bool lostSharedUv = false;
       for (size_t u = 0; u < p->sharedUpvals.size(); u++) {
@@ -6360,8 +6430,40 @@ struct JSRuntime {
             else
               empty(ic, p);
           }
+      if (!p->hasUnpinnedVals && !p->singleClosure) {
+        bool hasRoot = false;
+        for (Upval* uv : p->sharedUpvals)
+          if (uv && uv != JSProto::kMultiUpval()) {
+            hasRoot = true;
+            break;
+          }
+        if (!hasRoot)
+          for (const PropIC& ic : p->propICs)
+            for (u8 i = 0; i < ic.count; i++)
+              if (ic.entries[i].proto || isHeapVal(ic.entries[i].cachedVal)) {
+                hasRoot = true;
+                break;
+              }
+        if (!hasRoot)
+          for (const CallIC& ic : p->callICs)
+            if (ic.count > 0) {
+              hasRoot = true;
+              break;
+            }
+        if (!hasRoot) {
+          p->inRootProtos = false;
+          anyPrunedProto = true;
+        }
+      }
     }
     gcColdProtos.clear();
+    if (anyPrunedProto) {
+      size_t w = 0;
+      for (JSProto* p : rootProtos)
+        if (p->inRootProtos)
+          rootProtos[w++] = p;
+      rootProtos.resize(w);
+    }
     if (!gcWeakCaches)
       return;
     const auto dropPinned = [&](std::vector<JSVal>& pins) {
@@ -6407,6 +6509,7 @@ struct JSRuntime {
         continue;
       }
       p->inRootProtos = false;
+      p->minorDirty = false;
       p->singleClosure = nullptr;
       p->jitTried = true;
       std::fill(p->vals.begin(), p->vals.end(), JS_UNDEF);
@@ -9460,7 +9563,7 @@ struct JSRuntime {
         ic->entries[i].cachedVal = val;
         if (chg) {
           if (ic->owner)
-            ic->owner->minorDirty = true;
+            noteRootProto(ic->owner);
           markIcStale(ic);
         }
         return chg;
@@ -9492,7 +9595,7 @@ struct JSRuntime {
         ic->entries[i].cachedVal = fn;
         if (chg) {
           if (ic->owner)
-            ic->owner->minorDirty = true;
+            noteRootProto(ic->owner);
           markIcStale(ic);
         }
         return chg;
@@ -34851,72 +34954,79 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
   if (__builtin_expect(proto->noHoistObj && proto->jitEntry != nullptr && (rt->callStack.empty() || rt->callStack.back().proto != proto), 0))
     return callRejitted();
   if (__builtin_expect(!proto->noHoistObj, 1)) {
-    u32 hb = ++proto->hoistBails;
-    bool largeApp = (rt->protos.size() >= 480u);
-    if (__builtin_expect((hb == 4u && !proto->hoistRetried) || (!largeApp && hb >= 12u), 0)) {
-      bool disableHoist = largeApp || (hb >= 12u);
-      bool smallLoop = (proto->hasLoops && proto->code.size() <= 160u && rt->protos.size() < 480u);
-      if (!smallLoop && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
-        if (!disableHoist) {
-          proto->hoistBails--;
-        } else {
-          proto->noHoistObj = true;
-          ++proto->jitProtoEpoch;
-          proto->jitEntry = nullptr;
-          proto->jitFast = nullptr;
-          proto->jitFastKey = 0;
-          proto->jitFastFixed = false;
-          proto->jitTried = false;
-          proto->jitTier = 0;
-          proto->asyncQueued = 0;
-          rt->patchOutProto(proto);
-        }
-      } else {
-        if (disableHoist)
-          proto->noHoistObj = true;
-        else
-          proto->hoistRetried = true;
-        ++proto->jitProtoEpoch;
-        bool useAsync = rt->asyncJit.enabled && (!smallLoop || largeApp);
-        if (useAsync && largeApp && proto->jitEntry) {
-          // Keep current jitEntry live while async noHoistObj replacement compiles (forceBit overwrites on install).
-          proto->asyncQueued = 0;
-          rt->jitCompileBatch(proto, UINT32_MAX, true, std::max<u8>(proto->jitTier, 2u), true, true);
-        } else {
-          proto->jitEntry = nullptr;
-          proto->jitFast = nullptr;
-          proto->jitFastKey = 0;
-          proto->jitFastFixed = false;
-          proto->jitTried = false;
-          proto->jitTier = 0;
-          proto->asyncQueued = 0;
-          rt->jitCompileBatch(proto, UINT32_MAX, useAsync, 2, true, useAsync);
-          if (!useAsync && proto->jitEntry) {
-            if (!proto->jitFastFixed)
-              rt->patchOutProto(proto);
-            rt->patchJitCallers(proto, (void*)proto->jitEntry, proto->jitFastFixed ? proto->jitFast : nullptr);
-            proto->patchedOut = false;
+    const JSProto* curCaller = rt->callStack.empty() ? nullptr : rt->callStack.back().proto;
+    if (proto->asyncQueued || (curCaller && curCaller != proto && curCaller->asyncQueued)) {
+      if (rt->asyncJit.hasReady.load(std::memory_order_relaxed))
+        rt->installAsyncJit();
+    } else {
+      u32 hb = ++proto->hoistBails;
+      bool largeApp = (rt->protos.size() >= 480u);
+      bool allowRetry = !largeApp || proto->hasLoops;
+      if (__builtin_expect((hb == 4u && !proto->hoistRetried) || (allowRetry && hb >= 12u), 0)) {
+        bool disableHoist = !allowRetry || (hb >= 12u);
+        bool smallLoop = (proto->hasLoops && proto->code.size() <= 160u && rt->protos.size() < 480u);
+        if (!smallLoop && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
+          if (!disableHoist) {
+            proto->hoistBails--;
           } else {
+            proto->noHoistObj = true;
+            ++proto->jitProtoEpoch;
+            proto->jitEntry = nullptr;
+            proto->jitFast = nullptr;
+            proto->jitFastKey = 0;
+            proto->jitFastFixed = false;
+            proto->jitTried = false;
+            proto->jitTier = 0;
+            proto->asyncQueued = 0;
             rt->patchOutProto(proto);
           }
-        }
-        if (!largeApp || disableHoist) {
-          u32 maxCasc = largeApp ? 2u : 4u;
-          u32 cascaded = 0;
-          for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-            JSProto* caller = proto->batchCallers[ci];
-            if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
-                caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
-                (!largeApp || (caller->code.size() <= 1536u && cascaded < 4u))) {
-              if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-                caller->icRecompiles++;
-                cascaded++;
+        } else {
+          if (disableHoist)
+            proto->noHoistObj = true;
+          else
+            proto->hoistRetried = true;
+          ++proto->jitProtoEpoch;
+          bool useAsync = rt->asyncJit.enabled && (!smallLoop || largeApp);
+          if (useAsync && largeApp && proto->jitEntry) {
+            // Keep current jitEntry live while async replacement compiles (forceBit overwrites on install).
+            proto->asyncQueued = 0;
+            rt->jitCompileBatch(proto, UINT32_MAX, true, std::max<u8>(proto->jitTier, 2u), true, true);
+          } else {
+            proto->jitEntry = nullptr;
+            proto->jitFast = nullptr;
+            proto->jitFastKey = 0;
+            proto->jitFastFixed = false;
+            proto->jitTried = false;
+            proto->jitTier = 0;
+            proto->asyncQueued = 0;
+            rt->jitCompileBatch(proto, UINT32_MAX, useAsync, 2, true, useAsync);
+            if (!useAsync && proto->jitEntry) {
+              if (!proto->jitFastFixed)
+                rt->patchOutProto(proto);
+              rt->patchJitCallers(proto, (void*)proto->jitEntry, proto->jitFastFixed ? proto->jitFast : nullptr);
+              proto->patchedOut = false;
+            } else {
+              rt->patchOutProto(proto);
+            }
+          }
+          if (allowRetry || disableHoist) {
+            u32 maxCasc = largeApp ? 2u : 4u;
+            u32 cascaded = 0;
+            for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+              JSProto* caller = proto->batchCallers[ci];
+              if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
+                  caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
+                  (!largeApp || (caller->code.size() <= 1536u && cascaded < 4u))) {
+                if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+                  caller->icRecompiles++;
+                  cascaded++;
+                }
               }
             }
           }
+          if (!useAsync && proto->jitEntry)
+            return callRejitted();
         }
-        if (!useAsync && proto->jitEntry)
-          return callRejitted();
       }
     }
   }
@@ -35305,7 +35415,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
     rt->callStack.pop_back();
   if (isIcDeopt) {
     if (resumePc < proto->code.size()) {
-      bool largeApp = (rt->protos.size() >= 600u);
+      bool largeApp = (rt->protos.size() >= 600u && (!proto->hasLoops || proto->code.size() > 200u));
       const BcInst& bi = proto->code[resumePc];
       if ((bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) && bi.imm < proto->propICs.size()) {
         PropIC& pic = proto->propICs[bi.imm];
@@ -35332,9 +35442,9 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
       bool hadEntry = (proto->jitEntry != nullptr);
       bool largeApp = (rt->protos.size() >= 600u);
-      u32 maxDc = largeApp
-                      ? (proto->hasLoops ? (proto->code.size() >= 250u ? 6u : (proto->code.size() >= 100u ? 4u : 2u)) : 2u)
-                      : (rt->protos.size() >= 480u ? 2u : 6u);
+      u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
+                      ? 6u
+                      : (largeApp ? (proto->hasLoops ? 6u : 2u) : (rt->protos.size() >= 480u ? 2u : 6u));
       if (dc == maxDc) {
         proto->noSpecDeopt = true;
         ++proto->jitProtoEpoch;
@@ -35992,30 +36102,25 @@ static uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
     rt->installAsyncJit();
   if (!p || p->jitTier >= 3 || p->jitTier3Tried || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
-  if (!p->hasLoops && p->code.size() <= 64u && rt->protos.size() >= 600u) {
+  if (!p->hasLoops && p->code.size() <= 64u && p->callICs.empty() && rt->protos.size() >= 600u) {
     p->jitTier3Tried = true;
     return 0;
   }
-  u32 baseT3 = (rt->protos.size() < 600u) ? 16u : 36u;
-  u32 maxT3 = p->hasLoops ? (baseT3 + 20u) : baseT3;
-  if (rt->tier3Compiles >= maxT3) {
-    p->jitTier3Tried = true;
-    return 0;
-  }
-  // Amortize heavy Tier-3 compiles: wait until JIT has warmed up, avoid compile-saturated
-  // suites, and only submit when background workers are mostly idle.
-  double minWarmMs = (rt->protos.size() < 600u && rt->jitCompiles < 100u &&
-                      rt->asyncJit.pending.load(std::memory_order_relaxed) == 0u &&
-                      rt->asyncJit.active.load(std::memory_order_relaxed) == 0u)
-                         ? 15.0
-                         : 45.0;
-  if (rt->firstJitMs <= 0.0 || (!rt->jitPace && (vmNowMs() - rt->firstJitMs) < minWarmMs) || rt->jitCompiles >= 256u ||
-      rt->asyncJit.dropped.load(std::memory_order_relaxed) > 0u ||
-      rt->asyncJit.pending.load(std::memory_order_relaxed) > 0u ||
-      rt->asyncJit.active.load(std::memory_order_relaxed) >= std::max<u32>(1u, rt->asyncJit.maxWorkers() / 2u))
+  // Amortize heavy Tier-3 compiles: wait until this function has warmed at Tier 2,
+  // check the replenishing token budget, and only submit when background workers are mostly idle.
+  const u32 pend = rt->asyncJit.pending.load(std::memory_order_relaxed);
+  const u32 act = rt->asyncJit.active.load(std::memory_order_relaxed);
+  double minWarmMs = (rt->protos.size() < 600u && pend == 0u && act == 0u) ? 15.0 : 25.0;
+  const double now = vmNowMs();
+  const u32 nowRel = (u32)std::max(1.0, now - rt->startTimeMs);
+  const double warmMs = (p->jitTier2Ms && nowRel >= p->jitTier2Ms)
+                            ? (double)(nowRel - p->jitTier2Ms)
+                            : (rt->firstJitMs > 0.0 ? (now - rt->firstJitMs) : 0.0);
+  if (rt->firstJitMs <= 0.0 || (!rt->jitPace && warmMs < minWarmMs) || pend > 0u ||
+      act >= std::max<u32>(1u, rt->asyncJit.maxWorkers() / 2u) || !rt->hasTier3Budget(p->hasLoops))
     return 0;
   if (rt->jitCompileBatch(p, UINT32_MAX, true, 3, false, true))
-    rt->tier3Compiles++;
+    rt->spendTier3Token();
   else if (!p->asyncQueued && !rt->isOwnAsyncJitFull())
     p->jitTier3Tried = true;
   return 0;
@@ -49256,7 +49361,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                                      proto->callCount >= (proto->isCtor ? 1024u : 128u)))
                                  : (++proto->callCount >= (proto->hasHoClosure ? 32u : (isTinyLeaf ? 128u : 512u)));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0) {
-      bool isLargeApp = (protos.size() >= 600u && protos.size() < 16384u);
+      bool isLargeApp = (protos.size() >= 600u);
       if (ready && !proto->asyncQueued) {
         bool syncTinyLeaf = !proto->hasLoops && proto->code.size() <= 16u && proto->callICs.empty() &&
                             proto->propICs.size() <= 3u && proto->elemICs.size() <= 1u;
@@ -49279,23 +49384,28 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
           } else if (proto->callCount >= 2048u) {
             jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
           }
-        } else if (protos.size() >= 16384u && proto->code.size() >= 2048u && !verifyIr && !dumpIr &&
-                   asyncJit.enabled && !isOwnAsyncJitFull()) {
-          jitCompileBatch(proto, UINT32_MAX, true, 0, false, true);
         } else {
           jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
         }
       } else if (!proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled && !isOwnAsyncJitFull() &&
-                 (!isLargeForJit() || jitShareLeft()) &&
                  ((isLargeApp &&
                    ((proto->hasLoops && (proto->callCount >= 4u || proto->totalBackedges >= 64u)) ||
                     (!proto->hasLoops &&
                      proto->callCount >= (proto->code.size() >= 100u ? 32u : (proto->code.size() >= 32u ? 64u : 128u))))) ||
                   (!isLargeApp && !proto->isCtor && proto->code.size() >= 300u &&
                    ((proto->hasLoops && proto->callCount >= 8u) || (!proto->hasLoops && proto->callCount >= 64u))))) {
-        bool directT2 = isLargeApp && !proto->hasLoops && proto->code.size() <= 64u;
-        u8 fastTier = (proto->hasLoops && proto->code.size() <= 4096u && protos.size() < 600u) ? 1u : (directT2 ? 2u : 0u);
-        jitCompileBatch(proto, UINT32_MAX, true, fastTier, false, true);
+        // Under isLargeForJit(), only pre-warm large functions (>=300 bc) at Tier 1 so small/medium
+        // functions do not spend jitShareMs on throwaway Tier-1 compiles before going straight to Tier 2.
+        const bool largeJit = isLargeForJit();
+        const bool okPre = !largeJit || (!proto->isCtor && proto->code.size() >= 300u &&
+                                         ((proto->hasLoops && proto->callCount >= 8u) ||
+                                          (!proto->hasLoops && proto->callCount >= 64u)) &&
+                                         jitShareLeft());
+        if (okPre) {
+          bool directT2 = isLargeApp && !largeJit && !proto->hasLoops && proto->code.size() <= 64u;
+          u8 fastTier = (proto->hasLoops && proto->code.size() <= 4096u && protos.size() < 600u) ? 1u : (directT2 ? 2u : 0u);
+          jitCompileBatch(proto, UINT32_MAX, true, fastTier, false, true);
+        }
       }
     } else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
                asyncJit.enabled && !isOwnAsyncJitFull() &&
@@ -51606,7 +51716,7 @@ struct JitLower {
         500, IT_W);
   }
 
-  void emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask = 0x3FFF) {
+  void emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask = 0xFFFF) {
     if (!emitDeadline)
       return;
     Inst* cntPtr = kW(f, cur, (i64)(uintptr_t)&rt.execTickCounter);
@@ -62868,7 +62978,7 @@ struct JitLower {
         for (u8 k = 0; k < cic.count; k++)
           if (isTag(cic.targets[k], TAG_FUNC) && asPtr<JSClosure>(cic.targets[k])->proto == jf)
             isSelfRecRoot = true;
-      u32 thresh = jf->hasLoops ? (rt.protos.size() < 600u ? 512u : 1024u)
+      u32 thresh = jf->hasLoops ? 512u
                                 : (isSelfRecRoot ? 128u : (rt.protos.size() < 600u ? 8192u : 32768u));
       Inst* hp = kW(f, initB, (i64)(uintptr_t)&jf->tier1Hits);
       Inst* hv = binC(f, initB, Op::Add, ld(f, initB, hp, IT_W, 4, false, TC_EPOCH), 1);
@@ -63539,7 +63649,7 @@ struct JitLower {
         Inst* cnt = ld(f, initB, cntPtr, IT_W, 4, false, TC_EPOCH);
         Inst* nxt = binC(f, initB, Op::Add, cnt, 1);
         st(f, initB, cntPtr, nxt, 4, TC_EPOCH);
-        Inst* masked = binC(f, initB, Op::And, nxt, 0x3FFF);
+        Inst* masked = binC(f, initB, Op::And, nxt, 0xFFFF);
         Block* bChk = f->newBlock(nullptr);
         Block* bCont = f->newBlock(nullptr);
         condBr(f, initB, binC(f, initB, Op::Eq, masked, 0), bChk, bCont, 1);
@@ -65114,7 +65224,7 @@ struct JitLower {
         Inst* hv = binC(f, cur, Op::Add, ld(f, cur, hp, IT_W, 4, false, TC_EPOCH), 1);
         st(f, cur, hp, hv, 4, TC_EPOCH);
         Block *bProm = f->newBlock(nullptr), *bCont = f->newBlock(nullptr);
-        i64 loopT3Mask = (rt.protos.size() < 600u) ? 2047 : 32767;
+        i64 loopT3Mask = (rt.protos.size() < 600u) ? 2047 : 16383;
         condBr(f, cur, binC(f, cur, Op::Eq, binC(f, cur, Op::And, hv, loopT3Mask), 0), bProm, bCont, 1);
         callH(f, bProm, getH(H_PROMOTE_TIER3), {rtA, kW(f, bProm, (i64)(uintptr_t)jf)}, IT_W);
         br(f, bProm, bCont);
@@ -65125,7 +65235,7 @@ struct JitLower {
         Inst* cnt = ld(f, cur, cntPtr, IT_W, 4, false, TC_EPOCH);
         Inst* nxt = binC(f, cur, Op::Add, cnt, 1);
         st(f, cur, cntPtr, nxt, 4, TC_EPOCH);
-        Inst* masked = binC(f, cur, Op::And, nxt, 0x3FFF);
+        Inst* masked = binC(f, cur, Op::And, nxt, 0xFFFF);
         Block* bChk = f->newBlock(nullptr);
         Block* bCont = f->newBlock(nullptr);
         condBr(f, cur, binC(f, cur, Op::Eq, masked, 0), bChk, bCont, 1);
@@ -80105,6 +80215,17 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
        (asyncTier >= 3 && root->jitTier >= 2 && !icRecompile && osrPc == UINT32_MAX &&
         asyncJit.pending.load(std::memory_order_relaxed) >= asyncJit.maxPending() / 2u)))
     return deferCompile();
+  // Avoid spending main-thread lowering time on huge functions that would exceed Tier-2/3 block limits.
+  if (asyncOnly && !icRecompile && osrPc == UINT32_MAX && !isGenRoot) {
+    if (asyncTier >= 3 && root->jitTier >= 2 && root->code.size() > 6500u) {
+      root->jitTier3Tried = true;
+      return false;
+    }
+    if (asyncTier == 2 && root->code.size() > 8192u) {
+      root->asyncQueued = 1;
+      return false;
+    }
+  }
   if (isGenRoot) {
     if (osrPc != UINT32_MAX || root->hasRest || root->hasArguments || root->usesNewTarget ||
         root->code.empty() || root->code.size() > 512) {
@@ -80199,15 +80320,16 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     batchCodeCap = std::min(batchCodeCap, isFirstOsr ? (size_t)900 : (rootHotLoop ? (size_t)500 : (size_t)140));
   } else if (asyncOnly && asyncTier >= 3 && root->jitTier >= 2 && !icRecompile) {
     if (protos.size() >= 600u) {
-      maxBatch = std::min(maxBatch, rootHotLoop ? (size_t)16 : (size_t)6);
-      batchCodeCap = std::min(batchCodeCap, rootHotLoop ? (largeRoot ? (size_t)1900 : (size_t)1280) : (size_t)448);
+      bool compactLoop = rootHotLoop && root->code.size() <= 200u;
+      maxBatch = std::min(maxBatch, compactLoop ? (size_t)40 : (rootHotLoop ? (size_t)16 : (size_t)6));
+      batchCodeCap = std::min(batchCodeCap, compactLoop ? (size_t)2048 : (rootHotLoop ? (largeRoot ? (size_t)1900 : (size_t)1280) : (size_t)448));
     } else {
       maxBatch = std::min(maxBatch, rootHotLoop ? (size_t)24 : (size_t)12);
       batchCodeCap = std::min(batchCodeCap, rootHotLoop ? (largeRoot ? (size_t)1900 : (size_t)1536) : (size_t)960);
     }
   }
   if (icRecompile && !isMedSuite) {
-    bool fullLoopRecomp = asyncOnly && root->hasLoops && protos.size() < 480u;
+    bool fullLoopRecomp = asyncOnly && root->hasLoops && (protos.size() < 480u || (root->jitTier >= 3 && root->code.size() <= 200u));
     bool largeAppT2Rec = asyncOnly && protos.size() >= 600u && root->jitTier <= 2;
     maxBatch = std::min(maxBatch, fullLoopRecomp ? (size_t)40 : (largeAppT2Rec ? (root->hasLoops ? (size_t)6 : (size_t)3) : (asyncOnly ? (size_t)16 : (size_t)8)));
     batchCodeCap = std::min(batchCodeCap, fullLoopRecomp ? (size_t)2400 : (largeAppT2Rec ? (root->hasLoops ? (size_t)640 : (size_t)320) : (asyncOnly ? (size_t)1200 : (size_t)640)));
@@ -80265,8 +80387,8 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     size_t pullLimit = largeRoot ? 100u : 160u;
     bool smallLoopCallee = (!alreadyJitT2 || (osrPc != UINT32_MAX && jitCompileMs < 15.0 && cp->code.size() <= 48u)) &&
                            (root->hasLoops || osrPc != UINT32_MAX) && cp->hasLoops &&
-                           cp->code.size() <= 96u && !isSelfRec(cp) && !largeRoot && protos.size() < 600u &&
-                           batch.size() < 36u && batchCode + cp->code.size() <= batchCodeCap;
+                           cp->code.size() <= 112u && !isSelfRec(cp) && !largeRoot &&
+                           batch.size() < (protos.size() < 600u ? 36u : 12u) && batchCode + cp->code.size() <= batchCodeCap;
     bool pullSmall = (!alreadyJitT2 && (root->hasLoops || osrPc != UINT32_MAX) && !cp->hasLoops &&
                       cp->code.size() <= pullLimit && !isSelfRec(cp)) ||
                      smallLoopCallee;
@@ -81440,8 +81562,9 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
                           root->code.size() <= (protos.size() >= 600u ? 16u : 28u) && jitUse(root)->callICs.empty() &&
                           jitUse(root)->propICs.size() <= (protos.size() >= 600u ? 3u : 5u) && root->elemICs.size() <= 1u;
   bool mayBeTier2 = !isBaselineTier && !isAsyncFastStart && !isGenRoot && !isDecisionTree && !dumpIr && !verifyIr &&
-                    asyncJit.enabled && (osrPc == UINT32_MAX || unifiedRootOsr) && protos.size() >= 480u && jitCompiles < 256u &&
-                    ((asyncOnly && (asyncTier == 1 || asyncTier == 2) && (!icRecompile || root->jitTier <= 2)) || isFastO2Suite);
+                    asyncJit.enabled && (osrPc == UINT32_MAX || unifiedRootOsr) && protos.size() >= 480u &&
+                    ((asyncOnly && (asyncTier == 1 || asyncTier == 2) && (!icRecompile || root->jitTier <= 2)) || isFastO2Suite ||
+                     (!asyncOnly && osrPc != UINT32_MAX && protos.size() >= 600u));
 
   for (auto& [p, idx] : numFuncs)
     JitLower::emitPureNumeric(p, M.funcs[idx]);
@@ -81821,7 +81944,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     job->opt = std::move(opt);
     job->M = std::move(Mptr);
     job->copySyms(syms);
-    u8 forceBit = (icRecompile && (root->noSpecDeopt || root->noHoistObj)) ? 16u : 0u;
+    u8 forceBit = (icRecompile && (root->noSpecDeopt || root->noHoistObj || root->hoistRetried)) ? 16u : 0u;
     for (auto& [p, en, fnName, pAlloc] : entries) {
       if (pAlloc)
         p->jitCanAlloc = true;
@@ -81912,6 +82035,8 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       p->jitNoProtoMut = noProtoMut[p];
       p->jitNoShapeMut = noShapeMut[p];
       p->jitTier = (p == root && unifiedRootOsr) ? std::min<u8>(installedTier, 2u) : installedTier;
+      if (p->jitTier == 2 && p->jitTier2Ms == 0)
+        p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
       if (installedTier >= 2)
         p->tier1Hits = 0;
       clearIcStale(p);
@@ -93590,6 +93715,11 @@ int main(int argc, char** argv) {
   rt.dumpIr = dumpIr;
   if (showStats)
     rt.stats = true;
+  if (const char* dm = std::getenv("RIVR_DEADLINE_MS")) {
+    double ms = std::atof(dm);
+    if (ms > 0.0)
+      rt.execDeadlineMs = vmNowMs() + ms;
+  }
   rt.jitEnabled = !forceInterp;
   rt.jitPace = jitPace;
   rt.lazyMinSource = lazyMinSource;
