@@ -36,6 +36,7 @@
 #include <memory>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <optional>
 #include <poll.h>
 #include <functional>
 #include <pthread.h>
@@ -38496,6 +38497,9 @@ struct Parser {
   bool hostModule = false;  // the next body is a module, which the host has put in a function
   bool noIn = false;        // `in` ends the expression: the head of a for statement
   bool cover = false;       // there was a = 1 in an object literal, which has to become a pattern
+  size_t arrowFrom = SIZE_MAX;            // a parenthesis here can start the parameters of an arrow function
+  size_t arrowSeen = SIZE_MAX;            // the last one that did
+  std::unordered_set<size_t> arrows;      // all that did, so that nested ones are not tried again
   int fnDepth = 0;
   int recDepth = 0;
   std::deque<Ast> pool;
@@ -38793,6 +38797,7 @@ struct Parser {
 
   [[gnu::noinline, gnu::cold]] Ast* parsePattern() {
     DepthScope ds(this);
+    const AllowIn in(*this);
     if (match('[')) {
       Ast* p = mk(AstKind::ArrPat);
       while (lex.kind != ']' && lex.kind != T_EOF) {
@@ -38867,9 +38872,10 @@ struct Parser {
     }
     Ast* id = mk(AstKind::Ident);
     id->str = lex.text;
-    if (lex.kind == T_ID)
-      checkBinding(id->str);
-    expect(T_ID);
+    if (lex.kind != T_ID && lex.kind != T_LET)
+      expect(T_ID);
+    checkBinding(id->str);
+    lex.next();
     return id;
   }
 
@@ -38886,9 +38892,10 @@ struct Parser {
         p.name = "";
       } else {
         p.name = lex.text;
-        if (lex.kind == T_ID)
-          checkBinding(p.name);
-        expect(T_ID);
+        if (lex.kind != T_ID && lex.kind != T_LET)
+          expect(T_ID);
+        checkBinding(p.name);
+        lex.next();
       }
       if (!p.isRest && match('=')) {
         p.def = parseAssign();
@@ -38969,6 +38976,7 @@ struct Parser {
     extOf(fn).lazy = std::move(b);
   }
   static bool scanLazyBody(const Ast* fn, LazyBody& b);
+  static bool bindsLet(const Ast* pat);
 
   [[gnu::noinline, gnu::cold]] Ast* parseFunc(bool needName, bool isAsync = false, size_t srcStart = SIZE_MAX, u32 sln = 0, u32 scol = 0) {
     Ast* fn = mk(AstKind::Func);
@@ -39181,29 +39189,38 @@ struct Parser {
     if (!forceOp)
       lex.next();
     do {
-      VarItem vi;
-      if (lex.kind == '[' || lex.kind == '{') {
-        vi.pat = parsePattern();
-      } else if (lex.kind == T_ID || lex.kind == T_LET) {
-        vi.name = lex.text;
-        lex.next();
-        checkBinding(vi.name);
-        if (n->op != T_VAR && vi.name == "let")
-          fail("let is disallowed as a lexically bound name");
-      } else {
-        expect(T_ID);
-      }
-      if (match('=')) {
-        vi.init = parseAssign();
-        nameAnon(vi.init, vi.name);
-      } else if (vi.pat || (n->op != T_VAR && n->op != T_LET)) {
-        fail(vi.pat ? "Missing initializer in destructuring declaration" : "Missing initializer in const declaration");
-      }
-      extOf(n).vars.push_back(std::move(vi));
+      VarItem vi = parseVarTarget(n->op);
+      parseVarInit(n, vi);
     } while (match(','));
     if (eatS)
       eatSemi();
     return n;
+  }
+  VarItem parseVarTarget(int op) {
+    VarItem vi;
+    if (lex.kind == '[' || lex.kind == '{') {
+      vi.pat = parsePattern();
+      if (op != T_VAR && bindsLet(vi.pat))
+        fail("let is disallowed as a lexically bound name");
+    } else if (lex.kind == T_ID || lex.kind == T_LET) {
+      vi.name = lex.text;
+      lex.next();
+      checkBinding(vi.name);
+      if (op != T_VAR && vi.name == "let")
+        fail("let is disallowed as a lexically bound name");
+    } else {
+      expect(T_ID);
+    }
+    return vi;
+  }
+  void parseVarInit(Ast* n, VarItem& vi) {
+    if (!vi.init && match('=')) {
+      vi.init = parseAssign();
+      nameAnon(vi.init, vi.name);
+    } else if (!vi.init && (vi.pat || (n->op != T_VAR && n->op != T_LET))) {
+      fail(vi.pat ? "Missing initializer in destructuring declaration" : "Missing initializer in const declaration");
+    }
+    extOf(n).vars.push_back(std::move(vi));
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parseImport() {
@@ -39560,7 +39577,7 @@ struct Parser {
       }
       lex = save;
     }
-    if (lex.kind == T_ID) {
+    if (lex.kind == T_ID || lex.kind == T_LET) {
       Lexer save = lex;
       std::string lbl = lex.text;
       lex.next();
@@ -39677,103 +39694,79 @@ struct Parser {
         }
         lex = forSave;
       }
-      if (lex.kind == T_LET || lex.kind == T_CONST || lex.kind == T_VAR) {
-        int declK = lex.kind;
-        Lexer save = lex;
-        lex.next();
-        if (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{') {
-          Ast* pat = (lex.kind == '[' || lex.kind == '{') ? parsePattern() : nullptr;
-          std::string vname;
-          if (!pat) {
-            vname = lex.text;
-            lex.next();
-            checkBinding(vname);
-            if (declK != T_VAR && vname == "let")
-              fail("let is disallowed as a lexically bound name");
-          }
-          Ast* varForInInit = nullptr;
-          if (declK == T_VAR && !pat && match('=')) {
-            noIn = true;
-            varForInInit = parseAssign();
-            noIn = false;
-            if (strict || lex.kind != T_IN)
-              varForInInit = nullptr;
-          }
-          if ((varForInInit && lex.kind == T_IN) ||
-              (!varForInInit && ((lex.kind == T_ID && lex.text == "of") || lex.kind == T_IN))) {
-            bool isOf = (lex.kind == T_ID && lex.text == "of");
-            if (isForAwait && !isOf)
-              err("'for await' requires 'of'");
-            lex.next();
-            Ast* n = mk(isOf ? AstKind::ForOf : AstKind::ForIn);
-            n->op = declK;
-            n->flag = isForAwait;
-            n->str = vname;
-            n->c = pat;
-            n->d = varForInInit;
-            n->a = isOf ? parseAssign() : parseExpr();
-            expect(')');
-            n->b = parseLoopBody();
-            return n;
-          }
-        }
+      bool isDecl = lex.kind == T_CONST || lex.kind == T_VAR;
+      if (lex.kind == T_LET) {
+        const Lexer save = lex;
+        const int k = lex.next();
+        isDecl = k == T_ID || k == T_LET || k == '[' || k == '{';
         lex = save;
       }
-      if (lex.kind == T_ID || lex.kind == T_LET || lex.kind == T_THIS || lex.kind == T_SUPER || lex.kind == T_NEW ||
-          lex.kind == '(' || lex.kind == '[' || lex.kind == '{') {
-        Lexer save = lex;
-        bool tryLhs = true;
-        if (lex.kind == T_LET) {
-          Lexer peekL = lex;
-          peekL.next();
-          if (!peekL.hadNewline && (peekL.kind == T_ID || peekL.kind == '[' || peekL.kind == '{') && peekL.text != "of")
-            tryLhs = false;
+      Ast *decl = nullptr, *head = nullptr;
+      VarItem item;
+      const bool outerCover = std::exchange(cover, false);
+      const bool isLet = lex.kind == T_LET;
+      const bool isAsync = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
+      noIn = true;
+      if (isDecl) {
+        decl = mk(AstKind::VarDecl);
+        decl->op = lex.kind;
+        lex.next();
+        item = parseVarTarget(decl->op);
+        // ECMA-262 B.3.5: for (var a = 1 in b)
+        if (decl->op == T_VAR && !item.pat && match('=')) {
+          item.init = parseAssign();
+          nameAnon(item.init, item.name);
         }
-        if (tryLhs) {
-          const bool let = lex.kind == T_LET, async = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
-          const bool outer = std::exchange(cover, false);
-          Ast* lhs = parsePostfix();
-          if ((lex.kind == T_ID && lex.text == "of") || lex.kind == T_IN) {
-            bool isOf = (lex.kind == T_ID && lex.text == "of");
-            if (isOf && (let || (async && lhs->kind == AstKind::Ident && !lhs->paren)))
-              fail(let ? "The left-hand side of a for-of loop may not be 'let'." : "The left-hand side of a for-of loop may not be 'async'.");
-            checkAssigned(lhs, true);
-            if (cover)
-              fail("Invalid shorthand property initializer");
-            cover = outer;
-            if (isForAwait && !isOf)
-              err("'for await' requires 'of'");
-            lex.next();
-            Ast* n = mk(isOf ? AstKind::ForOf : AstKind::ForIn);
-            n->op = 0;
-            n->flag = isForAwait;
-            if (lhs->kind == AstKind::Ident)
-              n->str = lhs->str;
-            else
-              n->c = lhs;
-            n->a = isOf ? parseAssign() : parseExpr();
-            expect(')');
-            n->b = parseLoopBody();
-            return n;
-          }
-          cover = outer;
-          lex = save;
+      } else if (lex.kind != ';') {
+        head = parseAssign(true);
+      }
+      const bool isOf = lex.kind == T_ID && lex.text == "of";
+      if ((isOf && (head || (decl && !item.init))) || (lex.kind == T_IN && (head || (decl && (!item.init || !strict))))) {
+        if (head) {
+          if (isOf && (isLet || (isAsync && head->kind == AstKind::Ident && !head->paren)))
+            fail(isLet ? "The left-hand side of a for-of loop may not be 'let'." : "The left-hand side of a for-of loop may not be 'async'.");
+          checkAssigned(head, true);
         }
+        if (cover)
+          fail("Invalid shorthand property initializer");
+        cover = outerCover;
+        noIn = false;
+        if (isForAwait && !isOf)
+          err("'for await' requires 'of'");
+        lex.next();
+        Ast* n = mk(isOf ? AstKind::ForOf : AstKind::ForIn);
+        n->op = decl ? decl->op : 0;
+        n->flag = isForAwait;
+        if (decl) {
+          n->str = item.name;
+          n->c = item.pat;
+          n->d = item.init;
+        } else if (head->kind == AstKind::Ident) {
+          n->str = head->str;
+        } else {
+          n->c = head;
+        }
+        n->a = isOf ? parseAssign() : parseExpr();
+        expect(')');
+        n->b = parseLoopBody();
+        return n;
       }
       if (isForAwait)
         err("'for await' requires 'of'");
+      if (cover)
+        fail("Invalid shorthand property initializer");
+      cover = outerCover;
       Ast* n = mk(AstKind::For);
-      noIn = true;
-      if (lex.kind == T_CONST || lex.kind == T_VAR)
-        n->a = parseVarDecl(false);
-      else if (lex.kind == T_LET) {
-        Lexer save = lex;
-        lex.next();
-        bool isDecl = (!lex.hadNewline && (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{'));
-        lex = save;
-        n->a = isDecl ? parseVarDecl(false) : parseExpr();
-      } else if (lex.kind != ';')
-        n->a = parseExpr();
+      if (decl) {
+        parseVarInit(decl, item);
+        while (match(',')) {
+          item = parseVarTarget(decl->op);
+          parseVarInit(decl, item);
+        }
+        n->a = decl;
+      } else if (head) {
+        n->a = parseSeq(head);
+      }
       noIn = false;
       expect(';');
       if (lex.kind != ';')
@@ -39843,75 +39836,21 @@ struct Parser {
     return e;
   }
 
-  Ast* parseExpr() {
-    Ast* e = parseAssign();
+  Ast* parseExpr() { return parseSeq(parseAssign()); }
+  Ast* parseSeq(Ast* e, bool inLiteral = false) {
     if (lex.kind != ',')
       return e;
     Ast* seq = mk(AstKind::Seq);
     seq->list.push_back(e);
-    while (match(','))
-      seq->list.push_back(parseAssign());
+    while (match(',') && !(inLiteral && (lex.kind == ')' || lex.kind == T_DOT3)))
+      seq->list.push_back(parseAssign(inLiteral));
     return seq;
   }
 
-  bool isArrowAhead() {
-    Lexer s = lex;
-    if (s.kind == T_ID) {
-      s.next();
-      return !s.hadNewline && s.kind == T_ARROW;
-    }
-    if (s.kind != '(')
-      return false;
-    std::vector<char> stk;
-    stk.push_back('(');
-    s.next();
-    while (s.kind != T_EOF) {
-      if (s.kind == '(' || s.kind == '[' || s.kind == '{') {
-        stk.push_back((char)s.kind);
-        s.next();
-      } else if (s.kind == T_TPL_HEAD) {
-        stk.push_back('T');
-        s.next();
-      } else if (s.kind == ')') {
-        if (stk.empty() || stk.back() != '(')
-          return false;
-        stk.pop_back();
-        if (stk.empty()) {
-          s.next();
-          return !s.hadNewline && s.kind == T_ARROW;
-        }
-        s.next();
-      } else if (s.kind == ']') {
-        if (stk.empty() || stk.back() != '[')
-          return false;
-        stk.pop_back();
-        s.next();
-      } else if (s.kind == '}') {
-        if (stk.empty())
-          return false;
-        if (stk.back() == 'T') {
-          int tk = s.scanTemplateTail();
-          if (tk == T_TPL_TAIL)
-            stk.pop_back();
-          s.next();
-        } else if (stk.back() == '{') {
-          stk.pop_back();
-          s.next();
-        } else {
-          return false;
-        }
-      } else {
-        s.next();
-      }
-    }
-    return false;
-  }
-
-  [[gnu::noinline, gnu::cold]] Ast* parseArrow(bool isAsync = false, size_t srcStart = SIZE_MAX, u32 sln = 0, u32 scol = 0) {
+  [[gnu::noinline, gnu::cold]] Ast* parseArrow(bool isAsync, size_t st, u32 line, u32 col, const std::string* name = nullptr) {
     Ast* fn = mk(AstKind::Func);
-    size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
-    fn->startLine = sln ? sln : lex.tokLine;
-    fn->startCol = scol ? scol : lex.tokCol;
+    fn->startLine = line;
+    fn->startCol = col;
     fn->flag = true;  // isArrow
     fn->isAsync = isAsync;
     fn->str = "<arrow>";
@@ -39920,12 +39859,13 @@ struct Parser {
     inAsync = isAsync;
     inGen = false;
     fnDepth++;
-    if (lex.kind == T_ID) {
-      checkBinding(lex.text);
-      extOf(fn).params.push_back(Param{lex.text, nullptr, nullptr, false});
-      lex.next();
+    if (name) {
+      checkBinding(*name);
+      extOf(fn).params.push_back(Param{*name, nullptr, nullptr, false});
     } else
       extOf(fn).params = parseParamList();
+    if (lex.hadNewline)
+      fail("Unexpected token '=>'");
     expect(T_ARROW);
     const bool prevRet = std::exchange(allowed.ret, true);
     if (lex.kind == '{')
@@ -39963,6 +39903,8 @@ struct Parser {
     std::vector<AssignFrame> frames;
     Ast* cur = nullptr;
     for (;;) {
+      const size_t start = lex.tokStart;
+      const u32 line = lex.tokLine, col = lex.tokCol;
       if (inGen && lex.kind == T_ID && lex.text == "yield") {
         lex.next();
         Ast* n = mk(AstKind::Yield);
@@ -39976,21 +39918,47 @@ struct Parser {
         cur = n;
         break;
       }
-      if (lex.kind == T_ID && lex.text == "async") {
-        Lexer save = lex;
-        size_t st = lex.tokStart;
+      // ECMA-262 CoverParenthesizedExpressionAndArrowParameterList: read as an expression first
+      std::optional<Lexer> paren;
+      const bool isAsync = lex.kind == T_ID && lex.text == "async";
+      if (isAsync) {
+        const Lexer save = lex;
         lex.next();
-        if (!lex.hadNewline && (lex.kind == '(' || lex.kind == T_ID) && isArrowAhead()) {
-          cur = parseArrow(true, st);
-          break;
+        if (!lex.hadNewline && (lex.kind == T_ID || lex.kind == T_LET)) {
+          const std::string name = lex.text;
+          if (lex.next() == T_ARROW && !lex.hadNewline) {
+            cur = parseArrow(true, start, line, col, &name);
+            break;
+          }
+        } else if (!lex.hadNewline && lex.kind == '(') {
+          paren = lex;
         }
         lex = save;
+      } else if (lex.kind == '(') {
+        paren = lex;
       }
-      if ((lex.kind == '(' || lex.kind == T_ID) && isArrowAhead()) {
-        cur = parseArrow(false, lex.tokStart);
-        break;
+      if (paren) {
+        if (arrows.count(paren->tokStart)) {
+          lex = *paren;
+          cur = parseArrow(isAsync, start, line, col);
+          break;
+        }
+        arrowFrom = paren->tokStart;
       }
       Ast* lhs = parseBin(1);
+      if (lex.kind == T_ARROW && !lex.hadNewline) {
+        if (paren && arrowSeen == paren->tokStart) {
+          cover = false;
+          lex = *paren;
+          cur = parseArrow(isAsync, start, line, col);
+          break;
+        }
+        if (lhs->kind == AstKind::Ident && !lhs->paren && !paren) {
+          const std::string name = lhs->str;
+          cur = parseArrow(false, start, line, col, &name);
+          break;
+        }
+      }
       if (match('?')) {
         Ast* thenE;
         {
@@ -40174,15 +40142,15 @@ struct Parser {
     return cur;
   }
 
-  void parseArgList(std::vector<Ast*>& out) {
+  void parseArgList(std::vector<Ast*>& out, bool inLiteral = false) {
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
       if (match(T_DOT3)) {
         Ast* sp = mk(AstKind::Spread);
-        sp->a = parseAssign();
+        sp->a = parseAssign(inLiteral);
         out.push_back(sp);
       } else
-        out.push_back(parseAssign());
+        out.push_back(parseAssign(inLiteral));
       if (!match(','))
         break;
     }
@@ -40331,8 +40299,19 @@ struct Parser {
         c->a = e;
         c->startLine = (u32)start;
         c->startCol = (u32)end;
-        parseArgList(c->list);
+        const size_t at = lex.tokStart;
+        const bool canBeArrow = at == arrowFrom;
+        const bool outer = std::exchange(cover, false);
+        parseArgList(c->list, canBeArrow);
         e = c;
+        if (canBeArrow && lex.kind == T_ARROW && !lex.hadNewline) {
+          arrowSeen = at;
+          arrows.insert(at);
+          return e;
+        }
+        if (cover)
+          fail("Invalid shorthand property initializer");
+        cover = outer;
       } else if (lex.kind == T_TPL_FULL || lex.kind == T_TPL_HEAD) {
         if (!e->paren && hasOptInChain(e))
           fail("Invalid tagged template on optional chain");
@@ -40491,13 +40470,46 @@ struct Parser {
       checkName(n->str);
       if (!allowed.arguments && n->str == "arguments")
         fail(kNoArguments);
+      if (k == T_LET)
+        lex.allowRegex = false;
       lex.next();
       return n;
     }
-    if (match('(')) {
+    if (k == '(') {
+      const size_t at = lex.tokStart;
+      const bool canBeArrow = at == arrowFrom;
+      lex.next();
       keepBody = lex.kind == T_FN;
-      Ast* e = parseExpr();
+      if (!canBeArrow) {
+        Ast* e = parseExpr();
+        expect(')');
+        e->paren = true;
+        return e;
+      }
+      const bool outer = std::exchange(cover, false);
+      Ast* e = nullptr;
+      if (lex.kind != ')' && lex.kind != T_DOT3)
+        e = parseSeq(parseAssign(true), true);
+      // Nothing, a comma at the end and ...a are for parameters only
+      bool onlyArrow = !e || lex.src[lex.prevEnd - 1] == ',';
+      if (match(T_DOT3)) {
+        onlyArrow = true;
+        parseAssign(true);
+      }
+      const Lexer close = lex;
       expect(')');
+      if (lex.kind == T_ARROW && !lex.hadNewline) {
+        arrowSeen = at;
+        arrows.insert(at);
+        return e ? e : mk(AstKind::Undef);
+      }
+      if (onlyArrow) {
+        lex = close;
+        fail("Unexpected token ')'");
+      }
+      if (cover)
+        fail("Invalid shorthand property initializer");
+      cover = outer;
       e->paren = true;
       return e;
     }
@@ -42585,7 +42597,7 @@ struct Compiler {
       p->hasNonSimpleParams = hasNonSimpleParams;
       if (hasNonSimpleParams && hasDirective)
         rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
-      if (p->isStrict && !p->isMethod && isStrictBadIdent(fnAst->str))
+      if (p->isStrict && !p->isMethod && !isCtor && isStrictBadIdent(fnAst->str))
         rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
       auto li = std::make_unique<LazyFuncInfo>();
       li->srcBuf = fnAst->ext->srcBuf;
@@ -42758,7 +42770,7 @@ struct Compiler {
     p->hasNonSimpleParams = hasNonSimpleParams;
     if (hasNonSimpleParams && hasDirective)
       rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
-    if (p->isStrict && !p->isMethod && isStrictBadIdent(fnAst->str))
+    if (p->isStrict && !p->isMethod && !isCtor && isStrictBadIdent(fnAst->str))
       rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
     std::unordered_set<std::string> seenParams;
     {
@@ -48083,6 +48095,11 @@ struct LazyScan {
 };
 const std::string LazyScan::kArguments = "arguments";
 
+bool Parser::bindsLet(const Ast* pat) {
+  std::vector<std::string> names;
+  Compiler::collectPatNames(pat, names);
+  return std::find(names.begin(), names.end(), "let") != names.end();
+}
 bool Parser::scanLazyBody(const Ast* fn, LazyBody& b) {
   LazyScan s(*b.names);
   s.func(fn, false);
@@ -83884,9 +83901,11 @@ static const char* const kHiddenPropScript = R"JS(
     ["(function(__rv_exports, __import_meta) { function g() { export default 1 } })", "SyntaxError"],
     ["(function(__rv_exports, __import_meta) { { export default 1 } })", "SyntaxError"], ["(function(other) { export default 1 })", "SyntaxError"],
     ["(function() { import { a } from 'b'; })", "SyntaxError"]])JS";
+  static const char* const kForms = R"JS([
+    ["(() => { const logged = []; const print = (...a) => logged.push(a.map(String).join(' ')); const out = []; for (const s of ['for(()=>{};;)break', 'for((a,b=()=>1)=>a;;)break', 'for(async of=>1;;)break', 'for(let of;;)break', 'for(let of=1,b;;)break', 'for(let of of[])break', 'for(let\\n[a]=[1];;)break', 'for(1..a of[])break', 'for(\"s\".a in{})break', 'for(/=/.a of[])break', 'for(`t`.a of[])break', 'for(class{}.a of[])break', 'for(let of[])break', 'for(async of[])break', 'for(a=1 of[])break', 'for(()=>{} of[])break', 'for({a=1};;)break', 'for({a=1}of[])break', 'for({a=1}={};;)break', 'for(var{a=1 in{}}={};;)break', 'for(let[a=1 in{}]=[];;)break', 'for(let{[1 in{}]:b}of[])break', 'for(var a=1 in{})break', '\"use strict\";for(var a=1 in{})break', 'for(var a=1 of[])break', 'for(var a=1 in{};;)break', 'for(var a=(1 in{});;)break', 'for(const a;;)break', 'for(let[a];;)break',   '([a]=b?.[/=/g],c)=>1', '(a=b?.[/[)]/],c)=>1', '(a=x=>{if(x)/[)]/.a})=>1', '()=>1', '()', '(a,)=>1', '(a,)', '(...a)=>1', '(...a)', '(a,...b)=>1', '(a,...b)', '(...a,b)=>1', '(a\\n)=>1', '(a)\\n=>1', 'a\\n=>1', '({a=1})=>1', '({a=1})', '({a=1},{b=2})=>1', '({a=1},{b=2})', '({a=1}={})', '(({a=1}))=>1', '((a))=>1', '(a)+(b)=>1', '!(a)=>1', 'new(a)=>1', '(a.b)=>1', '(a,1)=>1', '(a=1,b=2)=>1', '([a,...b],{c,...d})=>1', '(a=(b=(c=1)=>1)=>1)=>1', 'async(a)=>1', 'async(a,)=>1', 'async(...a)=>1', 'async(a)\\n=>1', 'async\\n(a)=>1', 'async(a=1)', 'async({a=1})', 'async({a=1})=>1', 'async({a=1},b)', 'async(...a,b)', 'async(...a,b)=>1', 'async a=>1', 'async\\na=>1', 'async async=>1', 'x.async(a)=>1', 'async(a)(b)=>1', '(async)(a)=>1', 'async(a)=>{}/1', '(a)=>{}/1', 'x=(a)=>{},y', 'x?(a)=>1:2', 'x?(a):(b)=>1', 'x?(a)=>(b):c=>1', 'x?a=>1:b', '(a)=>1?2:3', 'a=>b=>c', 'x=a=>1,b', '(eval)=>1', '\"use strict\";(eval)=>1', '({__proto__:a,__proto__:b})=>1', '({__proto__:a,__proto__:b})',   'let=1', 'let/=1', 'x=let/1/2', 'let:a=1', '(let)=>1', 'let=>1', 'async let=>1', 'function f(let){}', 'var[let]=[]', 'var{let}={}', 'let let=1', 'let[let]=[]', '\"use strict\";let=1', '\"use strict\";(let)=>1', '\"use strict\";function f(let){}', 'class A{eval=class{}}', 'class A{static arguments=class{get=1}}', 'x={eval:class{}}', 'class eval{}', 'eval=class{}', '\"use strict\";function eval(){}', 'a=b=>/=/', 'x=a=>{}\\n/=/g'])   try { new Function(s); out.push(1); } catch (e) { out.push(e.name === 'SyntaxError' ? 0 : e.name); } print(out.join('')); print(((a, b = (c, d = (e => e * 2)) => d(c)) => b(a))(4), (({ a = 1 }, [b = 2] = [], ...c) => [a, b, c.length].join())({}), ((a, async) => async(a))(3, x => x + 1)); { const r = []; let let_ = 0; for (() => r.push(1); let_ < 2; let_++) r.push(let_); for (var i = 0, f = ({ a = 1 in [0, 0] }) => a; i < 1; i++) r.push(f({})); for (var { a = 'x' in { x: 1 } } of [{}]) r.push(a); for ([i, ...r[9]] of [[5, 6]]) r.push(i); print(r.join()); } { let a = '1', g = ';'; for (let i = 0; i < 100; i++) { a = '(a=' + a + ')=>1'; g = 'for((function(){' + g + '})();;)break;'; } print(typeof new Function(a), typeof new Function(g)); } return logged.join('~'); })()", "\"11111111111100000111111000100111101010100100101010000000111111001010101110000011111111101011111111110000011101011~8 1,2,0 4~0,1,true,true,,,,,,6,5~function function\""]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}, {"forms of arrow functions and for statements", kForms}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
