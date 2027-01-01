@@ -615,6 +615,32 @@ TableEntry Instance::makeFuncTableEntry(uint32_t funcIdx) {
   return e;
 }
 
+std::shared_ptr<CompiledModule> Module::compiled(bool verifyIR, bool guardMem0, std::string& err) {
+  static thread_local const std::shared_ptr<void> self = std::make_shared<char>();
+  const std::lock_guard<std::mutex> hold(_codes->lock);
+  for (ThreadCode& c : _codes->list) {
+    if (c.verifyIR != verifyIR || c.guardMem0 != guardMem0)
+      continue;
+    const bool isFree = c.thread.expired() && c.code.use_count() == 1;
+    if (!isFree && c.thread.lock() != self)
+      continue;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    c.thread = self;
+    return c.code;
+  }
+  auto code = std::make_shared<CompiledModule>();
+  if (!code->begin(*this, verifyIR, guardMem0, err))
+    return nullptr;
+  _codes->list.push_back({self, verifyIR, guardMem0, code});
+  return code;
+}
+
+void Instance::leaveCode() {
+  if (_compiled)
+    _compiled->users.erase(std::remove(_compiled->users.begin(), _compiled->users.end(), this), _compiled->users.end());
+  _compiled.reset();
+}
+
 void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
   if (!_compiled || funcIdx >= _compiled->funcTypeIds.size()) {
     err = "invalid wasm function index";
@@ -625,8 +651,11 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
   const double from = vmNowMs();
   void* fn = _compiled->code(funcIdx, err);
   const size_t imported = _mod->numImportedFuncs;
-  _stubWork += 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
-  replaceStubs();
+  const size_t work = 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
+  for (Instance* user : _compiled->users) {
+    user->_stubWork += work;
+    user->replaceStubs();
+  }
   if (compiled)
     compiled(vmNowMs() - from);
   return fn;
@@ -789,8 +818,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   if (!mod)
     return fail("null wasm module");
 
+  leaveCode();
   _mod = std::move(mod);
-  _compiled.reset();
 
   _mems.clear();
   _tables.clear();
@@ -892,10 +921,11 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
 
   // 2b. Compile module (using guard-page elision only on 64-bit hosts when memory 0 is guarded).
   bool guardMem0 = (sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded());
-  _compiled = std::make_shared<CompiledModule>();
   std::string compErr;
-  if (!_compiled->begin(*_mod, verifyIR, guardMem0, compErr))
+  _compiled = _mod->compiled(verifyIR, guardMem0, compErr);
+  if (!_compiled)
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
+  _compiled->users.push_back(this);
 
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
   static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;

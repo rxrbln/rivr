@@ -2429,7 +2429,7 @@ static bool runWasmFirstCallTests(bool verifyIr) {
     if (mode)
       continue;
     // the time of the compiler is not the time of the script
-    rt.evalSource("const late = make();", false);
+    rt.evalSource("const late = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;", false);
     const double start = rt.execDeadlineMs = vmNowMs() + 1e7;
     rt.evalSource("late.fact(3);", false);
     const double first = rt.execDeadlineMs;
@@ -2823,6 +2823,18 @@ static int runWasmJsTests(bool verifyIr) {
         check("tbl_gc_cleared", catches(() => instA.exports.call0(1), WebAssembly.RuntimeError));
       }
 
+      {
+        // Instances of one module: the same code, but each with its own memory, global and table
+        const add = i => body([], [0x20, 0, 0x41, i, 0x6a, 0x23, 0, 0x6a, 0x24, 0, 0x41, 0, 0x23, 0, 0x36, 2, 0, 0x23, 0]);
+        const m = new WebAssembly.Module(mod([sec(1, vec([ftype([I32], [I32]), ftype([I32, I32], [I32])])), sec(3, vec([[0], [0], [1]])),
+          sec(4, vec([[0x70, 0, 2]])), sec(5, vec([[0, 1]])), sec(6, vec([[I32, 1, 0x41, 0, 0x0b]])),
+          sec(7, vec([[...str("f"), 0, 0], [...str("g"), 0, 1], [...str("t"), 0, 2], [...str("m"), 2, 0], [...str("T"), 1, 0]])),
+          sec(9, vec([[0, 0x41, 0, 0x0b, ...vec([[0], [1]])]])),
+          sec(10, vec([add(1), add(2), body([], [0x20, 0, 0x20, 1, 0x11, 0, 0])]))]));
+        const a = new WebAssembly.Instance(m).exports, first = a.t(5, 1), b = new WebAssembly.Instance(m).exports;
+        const got = [first, b.f(10), b.t(1, 1), a.g(1), b.g(1), new Int32Array(a.m.buffer)[0], new Int32Array(b.m.buffer)[0], a.T.get(0) === b.T.get(0), a.T.get(1)(0), b.T.get(1)(0)].join();
+        check("instances of a module: " + got, got === "7,11,14,10,17,10,17,false,12,19");
+      }
       globalThis.wasmJsTestRes = fails.length === 0 ? "OK" : "FAIL:" + fails.join(",");
     })().catch((e) => {
       globalThis.wasmJsTestRes = "ERR:" + (e && e.stack ? e.stack : String(e));

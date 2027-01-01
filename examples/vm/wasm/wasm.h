@@ -352,6 +352,8 @@ struct CustomSection {
   std::vector<uint8_t> bytes;
 };
 
+struct CompiledModule;
+
 struct Module {
   std::vector<FuncType> types;
   std::vector<uint32_t> canonType;
@@ -390,6 +392,21 @@ struct Module {
     uint32_t def = idx - k;
     return def < tags.size() ? tags[def] : 0;
   }
+
+  // The code that the instances of this thread share. Each thread has its own, as calls in it are patched while it runs
+  std::shared_ptr<CompiledModule> compiled(bool verifyIR, bool guardMem0, std::string& err);
+
+private:
+  struct ThreadCode {
+    std::weak_ptr<void> thread;  // gone with it
+    bool verifyIR, guardMem0;
+    std::shared_ptr<CompiledModule> code;
+  };
+  struct Codes {
+    std::mutex lock;
+    std::vector<ThreadCode> list;
+  };
+  std::unique_ptr<Codes> _codes = std::make_unique<Codes>();
 };
 
 // Reads the sections; validateModule() checks what they say, with every instruction of the bodies.
@@ -643,8 +660,9 @@ using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res, void* fn);
 
 struct WasmCode;
 
-// The functions of an instance; each is compiled when it is called for the first time
+// The functions of a module; each is compiled when it is called for the first time
 struct CompiledModule {
+  std::vector<Instance*> users;
   std::vector<void*> stubFns;  // what can be called: the code or a stub, null if nobody asked for it
   std::vector<void*> codeFns;  // what the stub calls
   std::vector<bool> hasCode;
@@ -680,6 +698,7 @@ struct HostImports {
 class Instance : public std::enable_shared_from_this<Instance> {
 public:
   Instance() = default;
+  ~Instance() { leaveCode(); }
 
   bool instantiate(std::shared_ptr<Module> mod, const HostImports& imports = {},
                    std::string* outError = nullptr, bool verifyIR = false);
@@ -743,6 +762,7 @@ public:
 private:
   [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn);
   void replaceStubs();
+  void leaveCode();
 
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;

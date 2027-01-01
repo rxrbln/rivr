@@ -540,6 +540,28 @@ static int runTests(bool verifyIR) {
     check("br_table_0", inst.call("sw", {Val::makeI32(0)}, res, &err) && res[0].u.i32 == 100);
     check("br_table_1", inst.call("sw", {Val::makeI32(1)}, res, &err) && res[0].u.i32 == 200);
     check("br_table_def", inst.call("sw", {Val::makeI32(9)}, res, &err) && res[0].u.i32 == 300);
+
+    // Further instances use the code that is there, with imports of their own
+    hi.funcs["env.triple"] = [](const std::vector<Val>& a, std::vector<Val>& r) {
+      r.push_back(Val::makeI32(a[0].u.i32 * 5));
+      return true;
+    };
+    auto again = [&](int& compiled) {
+      Instance other;
+      std::vector<Val> r;
+      std::string why;
+      other.compiled = [&](double) { compiled++; };
+      return other.instantiate(m, hi, &why, verifyIR) && other.call("dispatch", {Val::makeI32(0)}, r, &why) && r[0].u.i32 == 35 &&
+             other.call("dispatch", {Val::makeI32(1)}, r, &why) && r[0].u.i32 == 17 && !other.call("dispatch", {Val::makeI32(5)}, r, &why);
+    };
+    int compiled[3] = {};
+    bool same[3] = {again(compiled[0])};
+    check("instances_share_code", same[0] && compiled[0] == 0);
+    check("first_instance_again", inst.call("dispatch", {Val::makeI32(0)}, res, &err) && res[0].u.i32 == 21);
+    // Code of its own for a thread, which the next one takes over
+    for (int t = 1; t < 3; t++)
+      std::thread([&] { same[t] = again(compiled[t]); }).join();
+    check("threads_own_code", same[1] && compiled[1] > 0 && same[2] && compiled[2] == 0);
   }
 
   // --- Test 4: i64 rem_s edge, sign-ext, sat-trunc, select f64, bulk memory, start/global.set, unreachable ---
