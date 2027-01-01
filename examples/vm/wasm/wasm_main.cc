@@ -2420,6 +2420,40 @@ static int runTests(bool verifyIR) {
     check("counted_rounds", !wrong && ended > 300 && done > 600);
   }
 
+  // Functions called often are compiled again: with the same results, and no matter how the calls come
+  {
+    // run: a loop with calls through a table, of functions with many parameters or results, and of two that call each other
+    static const uint8_t kHot[] = {
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 37, 5, 96, 1, 127, 1, 127, 96, 10, 127, 126, 125, 124, 127, 126, 124, 127,
+        125, 126, 1, 124, 96, 2, 127, 126, 3, 126, 127, 124, 96, 1, 127, 0, 96, 1, 127, 1, 124, 3, 9, 8, 3, 1, 1,
+        2, 0, 0, 0, 4, 4, 5, 1, 112, 1, 4, 4, 5, 3, 1, 0, 1, 6, 6, 1, 127, 1, 65, 0, 11, 7, 19, 3, 3, 115, 101,
+        116, 0, 0, 3, 102, 105, 98, 0, 6, 3, 114, 117, 110, 0, 7, 9, 14, 2, 0, 65, 0, 11, 4, 1, 2, 3, 5, 3, 0, 1,
+        4, 10, 206, 2, 8, 8, 0, 32, 0, 210, 4, 38, 0, 11, 46, 0, 35, 0, 65, 1, 106, 36, 0, 32, 0, 65, 252, 7, 113,
+        32, 7, 54, 2, 0, 32, 0, 32, 4, 115, 183, 32, 1, 32, 5, 125, 185, 160, 32, 3, 32, 6, 162, 32, 2, 32, 8, 147,
+        187, 160, 160, 11, 44, 0, 32, 9, 66, 3, 129, 80, 4, 64, 68, 0, 0, 0, 0, 0, 0, 224, 63, 15, 11, 32, 7, 32,
+        9, 32, 8, 32, 6, 32, 4, 32, 5, 32, 3, 32, 0, 32, 2, 32, 1, 16, 1, 154, 11, 22, 0, 32, 1, 32, 0, 172, 124,
+        32, 0, 65, 7, 108, 68, 0, 0, 0, 0, 0, 0, 248, 63, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 5, 5,
+        65, 0, 11, 11, 17, 0, 32, 0, 4, 127, 32, 0, 65, 1, 107, 16, 4, 5, 65, 1, 11, 11, 28, 0, 32, 0, 65, 2, 72,
+        4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 6, 32, 0, 65, 2, 107, 16, 6, 106, 11, 11, 142, 1, 3, 2, 124, 3,
+        127, 2, 126, 3, 64, 32, 1, 32, 3, 66, 123, 67, 0, 0, 32, 64, 32, 3, 183, 65, 205, 0, 32, 3, 172, 68, 0,
+        0, 0, 0, 0, 0, 208, 63, 65, 9, 67, 0, 0, 160, 63, 32, 3, 173, 32, 3, 65, 1, 113, 17, 1, 0, 160, 33, 1, 32,
+        3, 66, 128, 128, 128, 128, 128, 32, 65, 2, 17, 2, 0, 33, 2, 33, 5, 34, 7, 32, 5, 32, 2, 26, 32, 4, 106,
+        33, 4, 32, 6, 124, 33, 6, 32, 4, 32, 3, 65, 15, 113, 65, 3, 17, 0, 0, 106, 33, 4, 32, 3, 65, 1, 106, 34,
+        3, 32, 0, 72, 13, 0, 11, 32, 1, 32, 4, 35, 0, 65, 8, 40, 2, 0, 106, 106, 183, 32, 6, 185, 160, 160, 11};
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_hot", parseModule(kHot, sizeof kHot, *m, &err) && validateModule(*m, &err));
+    Instance inst;
+    check("inst_hot", inst.instantiate(m, HostImports{}, &err, verifyIR));
+    size_t compiled = 0;
+    inst.compiled = [&](double) { compiled++; };
+    std::vector<Val> res;
+    check("hot_fib", inst.call("fib", {Val::makeI32(27)}, res, &err) && res[0].u.i32 == 196418 && compiled == 2);
+    compiled = 0;
+    check("hot_run", inst.call("run", {Val::makeI32(200000)}, res, &err) && res[0].u.f64 == 219902344649531230);
+    if (!check("hot_again", compiled == 10))  // the loop and odd, which even then has a copy of, once; the others twice
+      std::fprintf(stderr, "  compiled %zu\n", compiled);
+  }
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

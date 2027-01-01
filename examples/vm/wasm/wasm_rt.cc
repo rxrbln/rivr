@@ -685,7 +685,7 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
     err = "invalid wasm function index";
     return nullptr;
   }
-  if (_compiled->hasCode[funcIdx])
+  if (!_compiled->isWanted(funcIdx))
     return _compiled->codeFns[funcIdx];
   const double from = vmNowMs();
   void* fn = _compiled->code(funcIdx, err);

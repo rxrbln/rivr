@@ -897,7 +897,9 @@ struct CompiledModule {
   std::vector<Instance*> users;
   std::vector<void*> stubFns;  // what can be called: the code or a stub, null if nobody asked for it
   std::vector<void*> codeFns;  // what the stub calls
-  std::vector<bool> hasCode;
+  std::vector<void*> hotFns;   // what code of the quick compiler calls when callsLeft is at zero: the optimized code
+  std::vector<int32_t> callsLeft;
+  std::vector<bool> hasCode, isOptimized;
   std::vector<uint32_t> funcTypeIds;
   std::vector<uint32_t> fnCanonTypes;
   uint32_t maxParams = 0;
@@ -907,6 +909,8 @@ struct CompiledModule {
   ~CompiledModule();
   bool begin(const Module& mod, const CodeOptions& options, std::string& err);  // mod stays until the end
   void* code(uint32_t func, std::string& err);
+  // Whether code() compiles
+  bool isWanted(uint32_t func) const { return !hasCode[func] || (!isOptimized[func] && callsLeft[func] <= 0); }
   void* callable(uint32_t func);
   EntryFn entry(uint32_t typeIdx, std::string& err);
   bool isNoTrap(uint32_t func) const;
