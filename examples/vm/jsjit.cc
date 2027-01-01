@@ -54804,7 +54804,7 @@ struct JitLower {
         case BcOp::GetProp: {
           popV();
           if (specWatchedNumProps && !hasBigInt && rtPtr && in.imm < jf->propICs.size()) {
-            const PropIC& pic = jf->propICs[in.imm];
+            const PropIC& pic = jitUse(jf)->propICs[in.imm];
             bool allNum = !pic.mega && pic.count > 0;
             for (u8 i = 0; i < pic.count && allNum; i++) {
               const PropICEntry& e = pic.entries[i];
@@ -54822,7 +54822,7 @@ struct JitLower {
         case BcOp::CallVal:
         case BcOp::CallMethod: {
           if (specWatchedNumProps && !hasBigInt && rtPtr && in.imm < jf->callICs.size()) {
-            const CallIC& cic = jf->callICs[in.imm];
+            const CallIC& cic = jitUse(jf)->callICs[in.imm];
             if (!cic.mega && cic.count == 1) {
               bool retNum = (in.op == BcOp::CallVal && in.aux == 1 && rtPtr->fnParseInt != JS_UNDEF && cic.targets[0] == rtPtr->fnParseInt);
               if (!retNum && isTag(cic.targets[0], TAG_FUNC)) {
@@ -59779,7 +59779,7 @@ struct JitLower {
             int src = propObjSrc[k];
             if (src < 0 || hoistedObjSid[(u32)src] == 0)
               continue;
-            const PropIC& ic = jf->propICs[code[k].imm];
+            const PropIC& ic = jitUse(jf)->propICs[code[k].imm];
             if (!ic.mega && ic.count == 1 && ic.entries[0].kind == PK_OWN &&
                 ic.entries[0].shapeId == hoistedObjSid[(u32)src] && ic.entries[0].slot < 64 &&
                 !(rt.shapes[ic.entries[0].shapeId].nonNumMask & (1ULL << ic.entries[0].slot)))
@@ -61214,7 +61214,7 @@ struct JitLower {
           if (!allLeaf)
             postProtoChkAt[k] = 1;
         } else if (bi.op == BcOp::GetProp) {
-          const PropIC& pic = jf->propICs[bi.imm];
+          const PropIC& pic = jitUse(jf)->propICs[bi.imm];
           for (u8 i = 0; i < pic.count; i++)
             if (pic.entries[i].kind == PK_GETTER &&
                 (!isTag(pic.entries[i].cachedVal, TAG_FUNC) ||
@@ -66499,7 +66499,7 @@ struct JitLower {
                   chainOk = false;
                   break;
                 }
-                PropIC* pic = &jf->propICs[code[r].imm];
+                PropIC* pic = &jitUse(jf)->propICs[code[r].imm];
                 bool pNotMut = (pic->propId >= rt.propMutInFn.size() || !rt.propMutInFn[pic->propId]);
                 bool isFnC = isTag(cv, TAG_FUNC);
                 JSObject* co = isTag(cv, TAG_OBJ)    ? asPtr<JSObject>(cv)
@@ -66671,7 +66671,7 @@ struct JitLower {
             if (in.op == BcOp::CallMethod || in.op == BcOp::CallVal) {
               keepKnownShape = (pureCallAtPc.find(pc) != pureCallAtPc.end());
               if (!keepKnownShape && in.op == BcOp::CallMethod) {
-                const CallIC& cic = jf->callICs[in.imm];
+                const CallIC& cic = jitUse(jf)->callICs[in.imm];
                 if (!cic.mega && cic.count == 1 && isTag(cic.targets[0], TAG_FUNC)) {
                   JSProto* ctp = asPtr<JSClosure>(cic.targets[0])->proto;
                   if (ctp && noShapeMut.count(ctp) && noShapeMut.at(ctp))
@@ -67410,7 +67410,7 @@ struct JitLower {
                         auto scanForShape = [&](u32 fromPc, u32 toPc) {
                           for (u32 k = fromPc; k + 1 < toPc && fastSid == 0; k++) {
                             if (code[k].op == BcOp::LoadLocal && code[k].imm == xLoc && code[k + 1].op == BcOp::GetProp) {
-                              const PropIC& gic = jf->propICs[code[k + 1].imm];
+                              const PropIC& gic = jitUse(jf)->propICs[code[k + 1].imm];
                               if (!gic.mega && gic.count >= 1 && gic.entries[0].kind == PK_OWN) {
                                 u32 cand = gic.entries[0].shapeId;
                                 if (cand != 0 && !rt.shapes[cand].hasSlowSet && rt.shapeImpliesProtoWatched(cand, expProto))
@@ -73942,7 +73942,7 @@ struct JitLower {
                         for (u32 q = p + 1; q < cn && q <= p + 12u; q++) {
                           BcOp qop = cc[q].op;
                           if (qop == BcOp::CallMethod || qop == BcOp::CallVal) {
-                            const CallIC& qic = mp->callICs[cc[q].imm];
+                            const CallIC& qic = jitUse(mp)->callICs[cc[q].imm];
                             if (!qic.mega && qic.count == 1 && isTag(qic.targets[0], TAG_FUNC)) {
                               JSClosure* qcl = asPtr<JSClosure>(qic.targets[0]);
                               if (!qcl->proto && classifyMathNat(qcl->native, cc[q].aux) == wantComp) {
@@ -75807,7 +75807,7 @@ struct JitLower {
                       for (u32 q = pc + 1; q < n && !leader[q] && q <= pc + 12u; q++) {
                         BcOp qop = code[q].op;
                         if (qop == BcOp::CallMethod || qop == BcOp::CallVal) {
-                          const CallIC& qic = jf->callICs[code[q].imm];
+                          const CallIC& qic = jitUse(jf)->callICs[code[q].imm];
                           if (!qic.mega && qic.count == 1 && isTag(qic.targets[0], TAG_FUNC)) {
                             JSClosure* qcl = asPtr<JSClosure>(qic.targets[0]);
                             if (!qcl->proto && classifyMathNat(qcl->native, code[q].aux) == wantComp) {
@@ -78112,7 +78112,7 @@ struct JitLower {
           continue;
         }
         if (bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) {
-          const PropIC& pic = p->propICs[bi.imm];
+          const PropIC& pic = jitUse(p)->propICs[bi.imm];
           for (u8 i = 0; i < pic.count; i++) {
             if (pic.entries[i].kind != PK_GETTER && pic.entries[i].kind != PK_SETTER)
               continue;
