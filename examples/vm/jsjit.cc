@@ -99,6 +99,7 @@ static inline T* asPtr(JSVal v) { return (T*)(uintptr_t)(v & PTR_MASK); }
 static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HAS_ACC = 16, OBJ_NATIVE = 32;
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
 static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
+static constexpr u32 OBJ_CTOR_META = 2097152;  // `constructor` is hidden without an entry in propMeta
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -8577,8 +8578,7 @@ struct JSRuntime {
     pidHasAccessor[pid] = 1;
     invalidateMegaSetTrans();
     recordOwnKey(o, pid);
-    if (o->flags & OBJ_ARGS_META)
-      materializeArgsMeta(o);
+    materializeMeta(o, pid);
     if (!objHasOwnAcc(o, pid)) {
       const u32 slot = (o->flags & OBJ_DICT) ? SmallU32Map::EMPTY : shapes[o->shapeId].propSlot.find(pid);
       if (!(o->flags & OBJ_DICT) && (slot != SmallU32Map::EMPTY || !shapes[o->shapeId].hasAcc) &&
@@ -8703,6 +8703,16 @@ struct JSRuntime {
       return (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
     return PropMeta{true, true, true};
   }
+  // Before the attributes of `pid` change or its entry in propMeta is read
+  void materializeMeta(JSObject* o, u32 pid) {
+    if (o->flags & OBJ_ARGS_META)
+      materializeArgsMeta(o);
+    if ((o->flags & OBJ_CTOR_META) && pid == propConstructor) {
+      o->flags &= ~OBJ_CTOR_META;
+      setObjSlowFlags(o, OBJ_HAS_META);
+      propMeta[o][pid] = PropMeta{true, false, true};
+    }
+  }
   void materializeArgsMeta(JSObject* o) {
     if (!(o->flags & OBJ_ARGS_META))
       return;
@@ -8721,8 +8731,10 @@ struct JSRuntime {
     pm[propSymToStringTag] = PropMeta{false, false, true};
   }
   bool isPropEnumerable(JSObject* o, u32 pid) {
-    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META)))
+    if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)))
       return true;
+    if ((o->flags & OBJ_CTOR_META) && pid == propConstructor)
+      return false;
     if (o->flags & OBJ_ARGS_META)
       return argsDefaultMeta(o, pid).enumerable;
     auto it = propMeta.find(o);
@@ -9596,8 +9608,10 @@ struct JSRuntime {
     JSVal roots[2] = {pvNew, clV};
     GcFrame gf{gcTop, roots, 2};
     gcTop = &gf;
-    if (!cl->proto->isGen)
-      setHiddenProp(p, propConstructor, clV);
+    if (!cl->proto->isGen) {
+      setObjProp(p, propConstructor, clV);
+      p->flags |= OBJ_CTOR_META;
+    }
     setObjSlowFlags(p, OBJ_PROTO);
     JSObject* savedProto = cl->props->proto;
     u32 savedFlags = cl->props->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
@@ -10578,6 +10592,8 @@ struct JSRuntime {
       return JS_TRUE;
     if (!isPropConfigurable(o, pid))
       return finish(false);
+    if (pid == propConstructor)
+      o->flags &= ~OBJ_CTOR_META;
     if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && isPropConstFolded(pid), 0))
       noteConstObjMut(o, pid);
     if (o->flags & OBJ_PROTO) {
@@ -16217,8 +16233,7 @@ static JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 
     rt->gcTop = gf.prev;
     return JS_UNDEF;
   }
-  if (o->flags & OBJ_ARGS_META)
-    rt->materializeArgsMeta(o);
+  rt->materializeMeta(o, pid);
   rt->defineAccessor(o, pid, a[1], isSet);
   rt->setObjSlowFlags(o, OBJ_HAS_META);
   ObjSlabPool::markSlow(o);
@@ -22474,7 +22489,7 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
       size_t nProps = rt->shapes[sid].propOrder.size();
       for (size_t idx = 0; idx < nProps; idx++) {
         u32 pid = rt->shapes[sid].propOrder[idx];
-        if (rt->propIsSym[pid] || ((o->flags & (OBJ_HAS_META | OBJ_ARGS_META)) && !rt->isPropEnumerable(o, pid)))
+        if (rt->propIsSym[pid] || ((o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) && !rt->isPropEnumerable(o, pid)))
           continue;
         JSVal pv = JS_UNDEF;
         if (__builtin_expect(o->shapeId == sid && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC)), 1)) {
@@ -24026,8 +24041,7 @@ static bool sameValEq(JSRuntime* rt, JSVal x, JSVal y) {
   u32 pid = rt->propKeyId(keyVal);
   if (__builtin_expect((o->flags & OBJ_CONST_FOLDED) && rt->isPropConstFolded(pid), 0))
     rt->noteConstObjMut(o, pid);
-  if (o->flags & OBJ_ARGS_META)
-    rt->materializeArgsMeta(o);
+  rt->materializeMeta(o, pid);
   if (isTag(objVal, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(objVal);
     bool ownAcc = rt->objHasOwnAcc(o, pid);
@@ -24316,6 +24330,8 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   PropMeta pm;
   if (o->flags & OBJ_ARGS_META)
     pm = rt->argsDefaultMeta(o, pid);
+  else if ((o->flags & OBJ_CTOR_META) && pid == rt->propConstructor)
+    pm.enumerable = false;
   else if ((o->flags & OBJ_HAS_META) && rt->propMeta.count(o) && rt->propMeta[o].count(pid))
     pm = rt->propMeta[o][pid];
   if (o->flags & OBJ_FROZEN) {
@@ -37418,8 +37434,7 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
       if (!hasOwn && (dst->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)))
         rt->throwTypeError("Cannot define property on non-extensible object");
       if (hasOwn) {
-        if (dst->flags & OBJ_ARGS_META)
-          rt->materializeArgsMeta(dst);
+        rt->materializeMeta(dst, p);
         if ((dst->flags & (OBJ_FROZEN | OBJ_SEALED)) ||
             ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p) &&
              !rt->propMeta[dst][p].configurable))
@@ -85421,6 +85436,7 @@ T("nested arrow+typeof", () => new Function("with(this){ return () => () => { cn
 T("inner let shadow", () => new Function("with(this){ let x = 42; return [x, (() => x)()].join(','); }").call(vm), "42,42");
 T("loop with", () => { const fns = []; for (let i = 0; i < 3; i++) { with ({ v: i * 10 }) { fns.push(() => v); } } return fns.map(f => f()).join(","); }, "0,10,20");
 T("constructor hidden", () => { const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(); }; function F() {} function G() { this.a = 1; } G.prototype.b = 2; function* g() {} const o = Object.create(F.prototype); o.c = 3; return [keys(new F()), keys(new G()), keys(o), Object.keys(F.prototype).length, new F().constructor === F, Object.getOwnPropertyNames(F.prototype), Object.getOwnPropertyNames(g.prototype).length, JSON.stringify(Object.assign({}, G.prototype)), F.prototype.propertyIsEnumerable("constructor")].join("|"); }, "|a,b|c|0|true|constructor|0|{\"b\":2}|false");
+T("constructor changed", () => { const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(); }, at = o => { const d = Object.getOwnPropertyDescriptor(o, "constructor"); return d ? [+!!d.writable, +d.enumerable, +d.configurable].join("") : "none"; }, out = []; const mk = () => { const F = function () {}; F.prototype.m = 1; return F.prototype; }; let p = mk(); out.push(at(p), keys(p)); p.constructor = 5; out.push(at(p), keys(p)); delete p.constructor; out.push(at(p)); p.constructor = 6; out.push(at(p), keys(p)); p = mk(); Object.defineProperty(p, "constructor", { enumerable: true }); out.push(at(p), keys(p)); p = mk(); Object.defineProperty(p, "constructor", { writable: false }); p.constructor = 7; out.push(at(p), typeof p.constructor); p = mk(); Object.defineProperty(p, "m", { enumerable: false }); out.push(at(p), keys(p)); p = mk(); Object.defineProperty(p, "constructor", { get() { return 8; } }); out.push(at(p), p.constructor, keys(p)); p = mk(); Object.freeze(p); out.push(at(p), keys(p), delete p.constructor); p = mk(); Object.seal(p); out.push(at(p), keys(p)); p = mk(); p.__defineGetter__("constructor", () => 9); out.push(at(p), keys(p)); p = mk(); for (let i = 0; i < 40; i++) p["k" + i] = i; delete p.k3; out.push(at(p), keys(p).includes("constructor")); return out.join("|"); }, "101|m|101|m|none|111|m,constructor|111|constructor,m|001|function|101||001|8|m|000|m|false|100|m|011|constructor,m|101|false");
 T("objects of a list that leave their shape", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const change of [l => delete l[3].a, l => Object.defineProperty(l[4], "b", { get() { return 100; } }), l => { l[5] = Object.assign(l[5], { c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1 }); delete l[5].b; }]) { const f = sum(), l = []; for (let i = 0; i < 20; i++) l.push(new P(i, 1)); warm(f, l); change(l); r.push(warm(f, l)); } return r.join(); }, "NaN,309,NaN");
 T("reviver in a list of objects", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const v1 of [{ b: 1, a: 9 }, 7, null, { a: 1, b: 2, c: 3 }]) { const f = sum(), src = '[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]'; warm(f, JSON.parse(src)); const l = JSON.parse(src, function (k, v) { if (k === "0") warm(f, this); return k === "1" ? v1 : v; }); try { r.push(warm(f, l)); } catch (e) { r.push(e.name); } } return r.join(); }, "24,NaN,TypeError,17");
 T("top-level with", () => { let out = ""; with ({ greet: "hi" }) { function tf() { return greet + "!"; } out = tf(); } return out; }, "hi!");
