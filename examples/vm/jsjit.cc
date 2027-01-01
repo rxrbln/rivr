@@ -85655,6 +85655,41 @@ var bad = out.every(x => x === true) ? '' : out.join();
   return failed == 0;
 }
 
+// Names that a module imports, in code whose global object is its own: they go before the properties of that object
+static bool runImportedNameRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    const bool got = runCaught(rt, [&] {
+      rt.evalSource("var win = { Array, a: 'wrong', c: 'wrong' }, dep = { a: 1, default: 20, f() { 'use strict'; return this === undefined ? 300 : 'this'; }, __esModule: true };", false);
+      const JSVal win = (mode & 2) ? *rt.globalSlotAddr(rt.internGlobal("win")) : JS_UNDEF;
+      JSVal roots[2] = {rt.evalSource("(function (__rv_exports, __rv_esm_import, __import_meta) { 'use strict';\n"
+                                      "import { a, f } from './dep'; import b from './dep'; import * as c from './dep'; import d, { a as e } from './dep';\n"
+                                      "function deep() { return (() => a + b + c.a + d + e + f())(); }\n"
+                                      "const direct = [a, b, c.a, d, e, f(), typeof a, typeof c, `${a}`].join(); let s = 0;\n"
+                                      "for (let i = 0; i < 3000; i++) s += deep(); return direct + '|' + s + '|' + (() => { a; return deep; })()(); })",
+                                      true, "", win),
+                        JS_UNDEF};
+      GcFrame gf{rt.gcTop, roots, 2};
+      rt.gcTop = &gf;
+      roots[1] = rt.evalSource("() => dep", true);
+      const JSVal args[2] = {JS_UNDEF, roots[1]};
+      const std::string res = rt.toString(rt.call(roots[0], JS_UNDEF, args, 2));
+      if (res != "1,20,1,20,1,300,number,object,1|1029000|343") {
+        fprintf(stderr, "FAIL imported names (mode=%d): %s\n", mode, res.c_str());
+        ok = false;
+      }
+      rt.gcTop = gf.prev;
+    });
+    if (!got) {
+      fprintf(stderr, "FAIL imported names (mode=%d): %s\n", mode, rt.toString(rt.getProp(rt.thrownVal, rt.propMessage)).c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   // First of all, while nothing of the process is set up yet
   const bool threadsOk = runThreadRegressions(verifyIr);
@@ -88766,6 +88801,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
+        !runImportedNameRegressions(verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
