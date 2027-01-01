@@ -17913,6 +17913,14 @@ struct IntlNumber {
     return display == "long" ? (single ? w.longOne : w.longOther) : display == "narrow" ? w.narrow : single ? w.one : w.other;
   };
   std::string out = name(*u, one);
+  if (by && display != "long") {
+    const std::string_view of = by->name;
+    if (unit == "mile-per-gallon" || unit == "mile-per-hour")
+      return std::string(display == "narrow" ? "" : " ") + (of == "hour" ? "mph" : "mpg");
+    for (const IntlPerUnit& p : kIntlPerUnits)
+      if (of == p.name)
+        return out + "/" + (display == "narrow" ? p.narrow : p.shortName);
+  }
   if (by) {
     const char* const last = name(*by, true);
     out += display == "long" ? " per" : "/";
@@ -79690,6 +79698,14 @@ static const char* const kNumberPartsScript = R"JS(
   N({ notation: 'compact' }, 12345, 'integer:12|compact:K'); N({ notation: 'compact' }, 1234, 'integer:1|decimal:.|fraction:2|compact:K'); N({ notation: 'compact' }, 999999, 'integer:1|compact:M'); N({ notation: 'compact' }, 999.9, 'integer:1|compact:K'); N({ notation: 'compact', compactDisplay: 'long' }, 2e6, 'integer:2|literal: |compact:million'); N({ notation: 'compact', maximumFractionDigits: 1 }, 12345, 'integer:12|decimal:.|fraction:3|compact:K');
   N({ notation: 'scientific' }, 12345, 'integer:1|decimal:.|fraction:235|exponentSeparator:E|exponentInteger:4'); N({ notation: 'scientific' }, 0.0099999, 'integer:1|exponentSeparator:E|exponentMinusSign:-|exponentInteger:2'); N({ signDisplay: 'exceptZero' }, 0.0001, 'integer:0'); N({ signDisplay: 'always' }, 3, 'plusSign:+|integer:3'); N({}, 12345678901234567890n, 'integer:12|group:,|integer:345|group:,|integer:678|group:,|integer:901|group:,|integer:234|group:,|integer:567|group:,|integer:890');
   if ((12345678901234567890n).toLocaleString() !== "12,345,678,901,234,567,890" || (-0n).toLocaleString() !== "0" || (-1500n).toLocaleString("de-DE") !== "-1.500") bad += "BigInt;";
+  { // As ICU does it
+    const pl = (l, o) => { const r = new Intl.PluralRules(l, o); return [0, 1, 1.5, 2, 3, 5, 11, 21, 100, 1e6].map((n) => ({ zero: "z", one: "1", two: "2", few: "f", many: "m", other: "o" })[r.select(n)]).join(""); };
+    const num = (n, o) => new Intl.NumberFormat("en", o).format(n), unit = (n, unit, unitDisplay) => num(n, { style: "unit", unit, unitDisplay });
+    const got = [pl("en"), pl("en", { type: "ordinal" }), pl("en", { minimumFractionDigits: 2 }), pl("fr"), pl("ru"), pl("ar"), pl("ja"), pl("cy"), new Intl.PluralRules("pl").resolvedOptions().pluralCategories.join(),
+      num(1234.5, { style: "currency", currency: "USD", maximumFractionDigits: 0 }), num(123456, { maximumSignificantDigits: 3 }), num(1.5, { minimumSignificantDigits: 4 }), num(123456, { notation: "engineering" }),
+      unit(5, "mile-per-hour", "short"), unit(1, "bit-per-second", "short"), unit(2, "day", "long")].join("|");
+    if (got !== "o1oooooooo|o1o2foo1oo|oooooooooo|111oooooom|m1offmm1mm|z1o2ffmmoo|oooooooooo|z1o2fooooo|one,few,many,other|$1,235|123,000|1.500|123.456E3|5 mph|1 bit/s|2 days") bad += "Intl " + got + ";";
+  }
   if (Intl.NumberFormat.prototype.formatToParts.length !== 1) bad += 'length';
 )JS";
 // Date.prototype[Symbol.toPrimitive] and dates with a valueOf() of their own
@@ -82948,6 +82964,37 @@ var bad = out.every(x => x === true) ? '' : out.join();
       ok = false;
     } else {
       printf("OOP devirt, slotObjShape, shortStr, TDZ-EA & instanceof soundness: OK\n");
+    }
+  }
+  { // Names of the host come before the prototype, also in compiled code, and come and go
+    JSRuntime rtNamed;
+    rtNamed.verifyIr = verifyIr;
+    static int nNames;
+    nNames = 1;
+    rtNamed.hostNamedProperty = [](JSRuntime*, JSObject*, const std::string& name, JSVal* out) {
+      if (name != "q" || !nNames)
+        return false;
+      if (out)
+        *out = fromNum(7);
+      return true;
+    };
+    JSObject* named = rtNamed.newObject(0, rtNamed.objProto);
+    rtNamed.makeHostNamed(named);
+    *rtNamed.globalSlotAddr(rtNamed.internGlobal("named")) = fromPtr(TAG_OBJ, named);
+    const char* src = R"JS(
+      Object.prototype.q = 1; named.own = 3;
+      var get = (o) => { let n = 0; for (let i = 0; i < 20000; i++) n += o.q; return n / 20000; };
+      var namedOut = [get({}), get(named), named.q, "q" in named, named.hasOwnProperty("q"), named.own, "zz" in named].join();
+      delete Object.prototype.q;
+    )JS";
+    std::string got;
+    for (; nNames >= 0; nNames--) {
+      rtNamed.evalSource(src, false);
+      got += rtNamed.toString(*rtNamed.globalSlotAddr(rtNamed.internGlobal("namedOut"))) + "|";
+    }
+    if (got != "1,7,7,true,true,3,false|1,1,1,true,false,3,false|") {
+      fprintf(stderr, "FAIL names of the host: %s\n", got.c_str());
+      ok = false;
     }
   }
   {

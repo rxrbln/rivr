@@ -246,6 +246,14 @@ inline constexpr IntlUnit kIntlUnits[] = {
     {"year", " yr", " yrs", "y", " year", " years"},
 };
 
+// Those that are written in another way behind "/"
+struct IntlPerUnit {
+  const char *name, *shortName, *narrow;
+};
+inline constexpr IntlPerUnit kIntlPerUnits[] = {
+    {"day", "d", "d"}, {"foot", "ft", "ft"}, {"gallon", "gal US", "gal"}, {"hour", "h", "h"}, {"inch", "in", "in"}, {"minute", "min", "min"},
+    {"month", "m", "m"}, {"pound", "lb", "lb"}, {"second", "s", "s"}, {"week", "w", "w"}, {"year", "y", "y"}};
+
 [[gnu::cold]] inline const IntlUnit* intlUnit(std::string_view name) {
   for (const IntlUnit& u : kIntlUnits)
     if (name == u.name)
