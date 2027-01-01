@@ -10,11 +10,15 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <type_traits>
 #include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <malloc.h>
+#elif defined(__linux__) && !defined(__rivr__) && !defined(__SANITIZE_ADDRESS__)
+#include <sys/mman.h>
+#define VM_MAP_CHUNKS 1
 #endif
 
 struct VmGcFrame {
@@ -23,6 +27,43 @@ struct VmGcFrame {
   u64 count;
 };
 static_assert(std::is_standard_layout_v<VmGcFrame>, "VmGcFrame must be standard layout");
+
+// Memory of `size` bytes at a multiple of `align`, both powers of two, or null. Where there is mmap() it goes back to the
+// system when it is freed, which the heap of malloc() only does at its end
+inline void* vmAllocChunk(size_t size, size_t align) {
+#if defined(VM_MAP_CHUNKS)
+  const auto map = [](size_t n) {
+    void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : (char*)p;
+  };
+  char* p = map(size);
+  if (!p || !((uintptr_t)p & (align - 1)))
+    return p;
+  munmap(p, size);
+  if (!(p = map(size + align)))
+    return nullptr;
+  const size_t lead = (0 - (uintptr_t)p) & (align - 1);
+  if (lead)
+    munmap(p, lead);
+  munmap(p + lead + size, align - lead);
+  return p + lead;
+#elif defined(_WIN32)
+  return _aligned_malloc(size, align);
+#else
+  void* p = nullptr;
+  return posix_memalign(&p, align, size) ? nullptr : p;
+#endif
+}
+inline void vmFreeChunk(void* p, [[maybe_unused]] size_t size) {
+#if defined(VM_MAP_CHUNKS)
+  if (p)
+    munmap(p, size);
+#elif defined(_WIN32)
+  _aligned_free(p);
+#else
+  std::free(p);
+#endif
+}
 
 // A list that says so when there is no memory for more, for use during a collection
 template <class T>
@@ -355,6 +396,7 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
   VmList<size_t> unsweptChunks;
   T* freeList = nullptr;
   size_t live = 0;
+  size_t nTaken = 0;  // chunks since the last collection
 
   VmAlignedSlabPool() = default;
   VmAlignedSlabPool(const VmAlignedSlabPool&) = delete;
@@ -362,11 +404,7 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
 
   ~VmAlignedSlabPool() {
     for (ChunkHdr* h : chunks)
-#ifdef _WIN32
-      _aligned_free(h);
-#else
-      std::free(h);
-#endif
+      vmFreeChunk(h, ALIGN);
   }
 
   static inline ChunkHdr* chunkOf(T* p) { return (ChunkHdr*)((uintptr_t)p & ~(uintptr_t)(ALIGN - 1u)); }
@@ -445,6 +483,7 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
   }
 
   T* allocChunk() {
+    nTaken++;
     if (!emptyChunks.empty()) {
       size_t idx = emptyChunks.back();
       emptyChunks.pop_back();
@@ -457,28 +496,43 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
       clearCards(h);
       return elemsOf(h);
     }
-    void* raw = nullptr;
-#ifdef _WIN32
-    raw = _aligned_malloc(ALIGN, ALIGN);
+    void* raw = vmAllocChunk(ALIGN, ALIGN);
     if (!raw)
       return nullptr;
-#else
-    if (posix_memalign(&raw, ALIGN, ALIGN) != 0 || !raw)
-      return nullptr;
-#endif
     std::memset(raw, 0, kUseBitmap ? HDR_BYTES : ALIGN);
     ChunkHdr* h = (ChunkHdr*)raw;
     h->chunkIdx = (u32)chunks.size();
     h->hasYoung = 1;
     if (!unsweptChunks.reserve(chunks.size() + 1) || !this->addChunk(h)) {
-#ifdef _WIN32
-      _aligned_free(raw);
-#else
-      std::free(raw);
-#endif
+      vmFreeChunk(raw, ALIGN);
       return nullptr;
     }
     return elemsOf(h);
+  }
+  // Gives empty chunks back to the system, except `keep` of them. Nothing may be unswept, as the numbers of the chunks
+  // change
+  void releaseEmpty(size_t keep) {
+    if (emptyChunks.size() <= keep)
+      return;
+    const size_t n = emptyChunks.size() - keep;
+    for (size_t i = 0; i < n; i++) {
+      vmFreeChunk(chunks[emptyChunks[i]], ALIGN);
+      chunks[emptyChunks[i]] = nullptr;
+    }
+    size_t w = 0;
+    emptyChunks.clear();
+    for (size_t ci = 0; ci < chunks.size(); ci++)
+      if (ChunkHdr* h = chunks[ci]) {
+        h->chunkIdx = (u32)w;
+        chunks[w] = byAddr[w] = h;
+        if ((chunkEmpty[w] = chunkEmpty[ci]))
+          emptyChunks.push_back(w);
+        w++;
+      }
+    chunks.truncate(w);
+    byAddr.truncate(w);
+    chunkEmpty.truncate(w);
+    this->nSorted = 0;
   }
   // The living cell that an address lies in, or null. After sortChunks(), during a collection. Dead cells keep their
   // flags in a chunk without young ones: the marks tell them, unless the last sweep has cleared these (!sticky)
@@ -1452,7 +1506,12 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
 // Fixed-size bucketed bump + free-list slab allocator with next-free prefetch.
 template <size_t N>
 struct VmBucketPool {
-  std::vector<void*> slabs;
+  struct Slab {
+    char* p;
+    size_t size;
+    u32 bucket;
+  };
+  std::vector<Slab> slabs;
   void* freeList[N] = {};
   char* bump[N] = {};
   char* end[N] = {};
@@ -1462,8 +1521,8 @@ struct VmBucketPool {
   VmBucketPool& operator=(const VmBucketPool&) = delete;
 
   ~VmBucketPool() {
-    for (void* s : slabs)
-      std::free(s);
+    for (const Slab& s : slabs)
+      vmFreeChunk(s.p, s.size);
   }
 
   inline void* allocBucket(u32 b, size_t elemSz, size_t slabCount) {
@@ -1479,10 +1538,9 @@ struct VmBucketPool {
         __builtin_prefetch(freeList[b], 1, 3);
       return s;
     }
-    char* mem = (char*)std::malloc(slabCount * elemSz);
+    char* mem = addSlab(b, slabCount * elemSz);
     if (!mem)
       return nullptr;
-    slabs.push_back(mem);
     bump[b] = mem + elemSz;
     end[b] = mem + slabCount * elemSz;
     return mem;
@@ -1490,10 +1548,9 @@ struct VmBucketPool {
 
   inline void* allocFreeList(u32 b, size_t elemSz, size_t slabCount) {
     if (!freeList[b]) {
-      char* mem = (char*)std::malloc(slabCount * elemSz);
+      char* mem = addSlab(b, slabCount * elemSz);
       if (!mem)
         return nullptr;
-      slabs.push_back(mem);
       for (size_t i = 0; i < slabCount; i++) {
         void* p = mem + i * elemSz;
         std::memcpy(p, &freeList[b], sizeof(void*));
@@ -1507,6 +1564,59 @@ struct VmBucketPool {
     return s;
   }
 
+  // Gives the slabs of which every element is free back to the system. Goes through all free elements
+  template <class SizeFn>
+  [[gnu::noinline]] void releaseEmpty(SizeFn&& elemSize) {
+    std::sort(slabs.begin(), slabs.end(), [](const Slab& a, const Slab& b) { return std::less<char*>()(a.p, b.p); });
+    VmList<size_t> nFree;
+    if (!nFree.reserve(slabs.size()))
+      return;
+    for (size_t i = 0; i < slabs.size(); i++)
+      nFree.push_back(0);
+    size_t at = 0;
+    const auto slabOf = [&](const void* q) {
+      const char* const p = (const char*)q;
+      if (std::less<const char*>()(p, slabs[at].p) || !std::less<const char*>()(p, slabs[at].p + slabs[at].size))
+        at = std::upper_bound(slabs.begin(), slabs.end(), p, [](const char* a, const Slab& s) { return std::less<const char*>()(a, s.p); }) - slabs.begin() - 1;
+      return at;
+    };
+    const auto next = [](void* p) {
+      std::memcpy(&p, p, sizeof(void*));
+      return p;
+    };
+    for (size_t b = 0; b < N; b++)
+      for (void* p = freeList[b]; p; p = next(p))
+        nFree[slabOf(p)]++;
+    bool any = false;
+    for (size_t i = 0; i < slabs.size(); i++)
+      any |= nFree[i] = nFree[i] == slabs[i].size / elemSize(slabs[i].bucket);
+    if (!any)
+      return;
+    for (size_t b = 0; b < N; b++) {
+      void *head = nullptr, *tail = nullptr;
+      for (void *p = freeList[b], *n; p; p = n) {
+        n = next(p);
+        if (nFree[slabOf(p)])
+          continue;
+        if (tail)
+          std::memcpy(tail, &p, sizeof(void*));
+        else
+          head = p;
+        tail = p;
+      }
+      if (tail)
+        std::memset(tail, 0, sizeof(void*));
+      freeList[b] = head;
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < slabs.size(); i++)
+      if (nFree[i])
+        vmFreeChunk(slabs[i].p, slabs[i].size);
+      else
+        slabs[w++] = slabs[i];
+    slabs.resize(w);
+  }
+
   inline void freeBucket(u32 b, void* p) {
     std::memcpy(p, &freeList[b], sizeof(void*));
     freeList[b] = p;
@@ -1517,5 +1627,13 @@ struct VmBucketPool {
       return;
     std::memcpy(tail, &freeList[b], sizeof(void*));
     freeList[b] = head;
+  }
+
+private:
+  char* addSlab(u32 b, size_t size) {
+    char* const p = (char*)vmAllocChunk(size, alignof(std::max_align_t));
+    if (p)
+      slabs.push_back(Slab{p, size, b});
+    return p;
   }
 };

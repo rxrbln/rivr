@@ -607,6 +607,9 @@ struct SmallStrBufPool {
     return ch;
   }
   inline void free(StrChunk* ch) { pool.freeBucket(ch->bucket() - 1u, ch); }
+  void releaseEmpty() {
+    pool.releaseEmpty([](u32 b) { return (size_t)kSizes[b]; });
+  }
 };
 struct SmallArrDataPool {
   static constexpr u32 kCaps[] = {24, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
@@ -626,6 +629,9 @@ struct SmallArrDataPool {
     return reinterpret_cast<JSVal*>(pool.allocBucket(b, (size_t)kCaps[b] * sizeof(JSVal), kSlabs[b]));
   }
   inline void free(JSVal* p, u32 cap) { pool.freeBucket(bucketFor(cap), p); }
+  void releaseEmpty() {
+    pool.releaseEmpty([](u32 b) { return kCaps[b] * sizeof(JSVal); });
+  }
 };
 struct SmallObjSlotsPool {
   static constexpr u32 kCaps[] = {16, 32, 64};
@@ -645,6 +651,9 @@ struct SmallObjSlotsPool {
     return reinterpret_cast<JSVal*>(pool.allocBucket(b, (size_t)kCaps[b] * sizeof(JSVal), kSlabs[b]));
   }
   inline void free(JSVal* p, u32 cap) { pool.freeBucket(bucketFor(cap), p); }
+  void releaseEmpty() {
+    pool.releaseEmpty([](u32 b) { return kCaps[b] * sizeof(JSVal); });
+  }
 };
 struct JSString {
   char* data;
@@ -3952,6 +3961,10 @@ struct JSRuntime : JSIntrinsics {
   static inline bool checksRoots = false;  // for tests: checkRoots() before each collection
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
   size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements and long texts outside of the cells
+  size_t gcCellsSinceMajor = 0, gcBytesSinceMajor = 0;
+  size_t gcOldWait = 4;  // times the old part that is allocated until it is looked at again; longer if that frees little
+  bool gcWasMajor = false;
+  size_t gcPeakLive = 0, gcPeakElems = 0;  // the most of gcLastMajorLive and gcLastMajorElems since memory was given back
   size_t taAllocSinceGC = 0, biAllocSinceGC = 0, taAllocBytes = 0;
   u32 gcHighSurvMajors = 0;
   bool gcHighSurvival = false;
@@ -7032,6 +7045,19 @@ struct JSRuntime : JSIntrinsics {
     }
   }
 
+  // At the collection after a major one, when all is swept: chunks go back to the system, except what one round between
+  // collections takes and half of what is in use. Free buffers are only looked through when the heap has shrunk a lot
+  void giveMemoryBack() {
+    const auto release = [&](auto& pool) { pool.releaseEmpty(gcStress ? 0 : pool.nTaken + pool.activeChunkCount() / 2); };
+    release(objPool), release(arrPool), release(strPool), release(clPool), release(uvPool);
+    if (!gcStress && gcLastMajorLive * 2 >= gcPeakLive && gcLastMajorElems * 2 >= gcPeakElems)
+      return;
+    gcPeakLive = gcLastMajorLive;
+    gcPeakElems = gcLastMajorElems;
+    smallStrPool.releaseEmpty();
+    arrDataPool.releaseEmpty();
+    objSlotsPool.releaseEmpty();
+  }
   [[gnu::noinline]] void collectGC(bool forceMajor = true) {
     if (!jitOuter)
       return runGC(forceMajor);
@@ -7069,9 +7095,17 @@ struct JSRuntime : JSIntrinsics {
     gcOldElems += std::exchange(oldTextGrowth, 0);
     const bool onlyBytes = allocSinceGC < gcThreshold && allocBytes >= gcByteThreshold;
     bool skipMinor = gcHighSurvival && gcHighSurvMajors < 32u && gcLastMajorLive >= gcMinObjThreshold;
-    bool isMajor = forceMajor || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
+    // Old cells that died are only seen by a major collection, also if no further ones get old
+    gcCellsSinceMajor += allocSinceGC;
+    gcBytesSinceMajor += allocBytes;
+    const bool oldWaits = (gcOldLive >= gcMinObjThreshold || gcOldElems >= gcMinByteThreshold) && gcCellsSinceMajor / gcOldWait >= gcOldLive &&
+                          (gcCellsSinceMajor * sizeof(JSObject) + gcBytesSinceMajor) / gcOldWait >= gcOldElems;
+    bool isMajor = forceMajor || oldWaits || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
                    oldChunks >= majorChunkLimit || taAllocBytes >= (32u << 20) ||
                    (gcOldLive + taPool.live + biPool.live) >= (gcHardMaxObjs * 3) / 4;
+    if (std::exchange(gcWasMajor, isMajor) || gcStress)
+      giveMemoryBack();
+    objPool.nTaken = arrPool.nTaken = strPool.nTaken = clPool.nTaken = uvPool.nTaken = 0;
     if (isMajor && skipMinor)
       gcHighSurvMajors++;
     else if (!isMajor)
@@ -7080,7 +7114,7 @@ struct JSRuntime : JSIntrinsics {
     size_t prevAlloc = allocSinceGC;
     gcRuns++;
     if (isMajor)
-      gcMajorRuns++;
+      gcMajorRuns++, gcCellsSinceMajor = gcBytesSinceMajor = 0;
     else
       gcMinorRuns++;
     gcMarkedLive = gcMarkedElems = 0;
@@ -7381,9 +7415,15 @@ struct JSRuntime : JSIntrinsics {
     if (arrBytes > otherBytes * 4 && prevAlloc >= gcMinObjThreshold && gcMarkedLive * 16 < prevAlloc)
       infantFastCap = std::min<size_t>(infantFastCap, std::max<size_t>(gcMinObjThreshold, (32u << 20) / sizeof(JSArray)));
     if (isMajor) {
+      if (gcMarkedLive * 2 <= gcOldLive || gcMarkedElems * 2 < gcOldElems)
+        gcOldWait = 4;
+      else if (oldWaits)
+        gcOldWait = std::min<size_t>(gcOldWait * 2, 64);
       gcOldLive = gcMarkedLive;
       gcLastMajorLive = gcMarkedLive;
       gcOldElems = gcLastMajorElems = gcMarkedElems;
+      gcPeakLive = std::max(gcPeakLive, gcLastMajorLive);
+      gcPeakElems = std::max(gcPeakElems, gcLastMajorElems);
       gcLastMajorChunks = objPool.activeChunkCount() + arrPool.activeChunkCount() + strPool.activeChunkCount() +
                           clPool.activeChunkCount() + uvPool.activeChunkCount();
       size_t liveAll = gcOldLive + taPool.live + biPool.live;
@@ -88140,6 +88180,49 @@ static const char* const kStackCellScripts[] = {
   fprintf(stderr, "FAIL functions of programs that are over: %zu of %zu stay\n", n, rt.protos.size());
   return false;
 }
+// A heap that shrinks gives its chunks and the slabs of its buffers back
+[[gnu::noinline, gnu::cold]] static bool runGiveBackTest() {
+  JSRuntime rt;
+  bool ok = evalRegression(rt, R"JS(
+  var all = [], few = [];
+  for (let i = 0; i < 150000; i++) {
+    const o = {['k' + i % 7]: i}, x = i;
+    for (let k = 0; k < 9; k++) o['p' + k] = i + k;
+    all.push([o, 'text number ' + i + ' and a part that is longer', [i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8], () => x]);
+    if (i % 30000 === 0) few.push(all[i]);
+  }
+)JS", false);
+  const auto bytes = [&] {
+    size_t n = 0;
+    const auto chunks = [&](const auto& pool) { n += pool.chunks.size() * pool.ALIGN; };
+    const auto slabs = [&](const auto& pool) {
+      for (const auto& s : pool.pool.slabs)
+        n += s.size;
+    };
+    chunks(rt.objPool), chunks(rt.arrPool), chunks(rt.strPool), chunks(rt.clPool), chunks(rt.uvPool);
+    slabs(rt.smallStrPool), slabs(rt.arrDataPool), slabs(rt.objSlotsPool);
+    return n;
+  };
+  rt.collectGC(true);
+  const size_t before = bytes();
+  ok &= evalRegression(rt, "all = null;", false);
+  // No old cell is made any more, and still a collection finds that they are dead
+  ok &= evalRegression(rt, "var g; for (let i = 0; i < 3e7; i++) g = [i];", false);
+  const size_t after = bytes();
+  ok &= evalRegression(rt, R"JS(
+  var bad = '';
+  few.forEach((e, n) => {
+    const i = n * 30000;
+    if (e[0].p8 !== i + 8 || e[1] !== 'text number ' + i + ' and a part that is longer' || e[2].join() !== [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => i + k).join() || e[3]() !== i) bad += n + ';';
+  });
+  for (let i = 0; i < 50000; i++) { const a = [i, 'again ' + i, {i, get g() { return i; }}]; if (a[2].g !== i || a[1] !== 'again ' + i) bad += 'new ' + i; }
+  if (bad) throw new Error(bad);
+)JS", false);
+  if (after < before / 8)
+    return ok;
+  fprintf(stderr, "FAIL memory given back: %zu of %zu MB stay\n", after >> 20, before >> 20);
+  return false;
+}
 // Both conditions of (a && b ? x : y) go to y, which the compiler took out with x as it makes one value of them
 static const char* const kSharedArmScript = R"JS(
   const has = (o, x) => o.indexOf(x) >= 0, box = x => ({x}), o = [1, 2, 3], wrong = new Set;
@@ -96213,6 +96296,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
     ok &= runScriptRegressions("for-in", {kForInScript}, verifyIr);
     ok &= runDeadFunctionTest();
+    ok &= runGiveBackTest();
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
