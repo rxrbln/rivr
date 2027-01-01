@@ -49698,6 +49698,7 @@ struct JitLower {
   static constexpr u32 kPtrSh = kVmPtrShift;
 
   u32 getJitEntryCallSig() {
+    ranCode = true;  // a function of the script is called
     if (jitEntryCallSig != UINT32_MAX)
       return jitEntryCallSig;
     Vec<AbiArg> abiP;
@@ -49726,6 +49727,7 @@ struct JitLower {
   }
 
   u32 getJitFastCallSig(u32 argc) {
+    ranCode = true;  // a function of the script is called
     if (jitFastCallSig[argc] != UINT32_MAX)
       return jitFastCallSig[argc];
     Vec<AbiArg> abiP;
@@ -50172,7 +50174,63 @@ struct JitLower {
     return false;
   }
 
+  // The others can run code of the script: accessors, a Proxy, valueOf, toString, iterators, callbacks
+  static bool runsNoCode(u32 id) {
+    switch (id) {
+    case H_FMOD:
+    case H_POW:
+    case H_SIN:
+    case H_COS:
+    case H_SINCOS:
+    case H_TAN:
+    case H_EXP:
+    case H_LOG:
+    case H_MAKEITER:
+    case H_BAILOUT:
+    case H_MAPSET:
+    case H_TYPEOF:
+    case H_TRUTHY:
+    case H_NEWINST:
+    case H_NEWO:
+    case H_NEWA:
+    case H_ALLOCUV:
+    case H_CLOSURE:
+    case H_MAT_CL:
+    case H_SETHOME:
+    case H_MAKEARGS:
+    case H_GETNT:
+    case H_REST:
+    case H_PUSH:
+    case H_PACK_I32_ARR:
+    case H_STAMP_ARR_OBJ_MONO:
+    case H_STRSLICE_ASCII:
+    case H_STR_CHARCODEAT:
+    case H_STR_CHARAT:
+    case H_STR_INDEXOF:
+    case H_ITERLEN:
+    case H_SLICEREST:
+    case H_HASPRIV:
+    case H_NEWREGEX:
+    case H_THROW:
+    case H_THROW_TDZ:
+    case H_THROW_CONST:
+    case H_COERCE_THIS:
+    case H_CHECK_DEADLINE:
+    case H_PROMOTE_TIER2:
+    case H_PROMOTE_TIER3:
+    case H_ARR_FILL_I32:
+    case H_ARR_COPY_I32:
+    case H_MARK_OBJ_POLY:
+      return true;
+    default:
+      return false;
+    }
+  }
+  bool ranCode = false;  // the code made so far can have run other code of the script
+  JSProto* lostShapes = nullptr;  // this function has to do without shapes known at its entry
+
   u32 getH(u32 id) {
+    ranCode |= !runsNoCode(id);
     if (h[id] != UINT32_MAX)
       return h[id];
     static const VmHostDesc kDesc[H_COUNT] = {
@@ -60051,6 +60109,10 @@ struct JitLower {
     };
     // Entry-hoisted monomorphic object shape guards for unmodified params & `this` (e.g. itemCheck, richards, ray!)
     u32 thisObjIdx = jf->nparams;
+    bool canIcDeopt = !inl && !selfIn && !spec && !isGen && emitTierCounter != 1u && (fixedArity || osrPc != UINT32_MAX) &&
+                      !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
+                      jf->code.size() <= 2048u && jf->nlocals <= 64u && stackPtrs.size() <= 32u &&
+                      !anyStackElidedUv && !jf->noSpecDeopt;
     std::vector<Inst*> hoistedObjPtr(jf->nparams + 1, nullptr);
     std::vector<u32> hoistedObjSid(jf->nparams + 1, 0);
     std::vector<u32> hoistProtoPids;
@@ -60062,6 +60124,7 @@ struct JitLower {
     std::vector<u8> epMutAt(n, 0);
     std::vector<u8> mutAt(n, 0);
     std::vector<int> propObjSrc(n, -1);
+    std::vector<int> loadObjSrc(n, -1);  // the parameter (or this) that an instruction pushes
     bool useHoistNumEpoch = false, useHoistProtoEpoch = false;
     bool specShapeGuard = false;
     u64 shapeGuardSnap = 0;
@@ -60097,6 +60160,8 @@ struct JitLower {
     bool hoistThisOnly = emitTierCounter != 1u && !jf->noHoistObj && !isGen && (osrPc != UINT32_MAX || unifiedOsr);
     if (emitTierCounter != 1u && !jf->noHoistObj && ((fixedArity && !isGen && osrPc == UINT32_MAX && !unifiedOsr) || hoistThisOnly)) {
       auto isSafeShapeBuiltin = [&](JSVal v) -> bool {
+        if (!canIcDeopt)
+          return false;  // another function can be called there
         if (v == fromPtr(TAG_FUNC, rt.arrayCtor) || v == rt.fnArrPush || v == rt.fnArrPop || v == rt.fnStrCharCodeAt || v == rt.fnStrCharAt ||
             v == rt.fnStrIndexOf || v == rt.fnStrFromCharCode || v == rt.fnStrSlice ||
             v == rt.fnStrSubstring || v == rt.fnMapGet || v == rt.fnMapSet || v == rt.fnMapHas || v == rt.fnSetHas)
@@ -60191,13 +60256,90 @@ struct JitLower {
           }
         }
       }
+      std::vector<u8> paramBad(jf->nparams + 1, 0), paramProtoBad(jf->nparams + 1, 0), entryUsed(jf->nparams + 1, 0);
+      std::vector<u32> paramSid(jf->nparams + 1, 0), paramCnt(jf->nparams + 1, 0);
+      std::vector<JSObject*> paramProto(jf->nparams + 1, nullptr);
+      std::vector<bool> paramWr(jf->nparams + 1, false);
+      for (u32 i = 0; i < jf->nparams; i++)
+        if (numLoc[i] || intLoc[i] != IL_NONE)
+          paramBad[i] = 1;
+      bool inEntryBlk = true;
+      std::vector<u8> propInEntry(n, 0);
+      std::vector<int> ssim;
+      std::vector<int> locObjAlias(jf->nlocals, -1);
+      for (u32 k = 0; k < n; k++) {
+        if (k > 0 && leader[k]) {
+          inEntryBlk = false;
+          ssim.clear();
+          std::fill(locObjAlias.begin(), locObjAlias.end(), -1);
+        }
+        const BcInst& bi = code[k];
+        if (bi.op == BcOp::StoreLocal && bi.imm < jf->nparams)
+          paramBad[bi.imm] = 1;
+        else if ((bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell) && bi.imm < jf->nparams)
+          paramBad[bi.imm] = 1;
+        if (bi.op == BcOp::LoadLocal) {
+          ssim.push_back(bi.imm < jf->nparams ? (int)bi.imm : locObjAlias[bi.imm]);
+          loadObjSrc[k] = ssim.back();
+        } else if (bi.op == BcOp::StoreLocal) {
+          if (bi.imm >= jf->nparams)
+            locObjAlias[bi.imm] = ssim.empty() ? -1 : ssim.back();
+        } else if (bi.op == BcOp::PushThis) {
+          ssim.push_back((int)thisObjIdx);
+          loadObjSrc[k] = (int)thisObjIdx;
+        } else if (bi.op == BcOp::Dup) {
+          ssim.push_back(ssim.empty() ? -1 : ssim.back());
+        } else if (bi.op == BcOp::Pop) {
+          if (!ssim.empty())
+            ssim.pop_back();
+        } else if (bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) {
+          bool isSet = (bi.op == BcOp::SetProp);
+          if (isSet && !ssim.empty())
+            ssim.pop_back();
+          int src = ssim.empty() ? -1 : ssim.back();
+          propObjSrc[k] = src;
+          propInEntry[k] = inEntryBlk;
+          if (!ssim.empty())
+            ssim.back() = -1;
+        } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
+                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
+          inEntryBlk = false;
+          ssim.clear();
+          std::fill(locObjAlias.begin(), locObjAlias.end(), -1);
+        } else {
+          int del = stackDelta(jf, bi);
+          while (del < 0 && !ssim.empty()) {
+            ssim.pop_back();
+            del++;
+          }
+          if (del > 0)
+            for (int j = 0; j < del; j++)
+              ssim.push_back(-1);
+          else if (!ssim.empty() && bi.op != BcOp::StoreCell &&
+                   bi.op != BcOp::StoreUpval && bi.op != BcOp::StoreGlobal)
+            ssim.back() = -1;
+        }
+      }
+      // Without a way back to the interpreter nothing is known after an operation that can run other code
+      const auto mayRunCodeAt = [&](u32 k) {
+        const BcInst& bi = code[k];
+        switch (bi.op) {
+        case BcOp::GetElem:
+        case BcOp::SetElem:
+        case BcOp::UnOp: return true;
+        case BcOp::BinOp: return bi.imm != B_SEQ && bi.imm != B_SNE;
+        case BcOp::GetProp:
+        case BcOp::SetProp: return propObjSrc[k] < 0;
+        default: return false;
+        }
+      };
       for (u32 k = 0; k < n; k++) {
         const BcInst& bi = code[k];
         if (bi.op == BcOp::DelProp || bi.op == BcOp::DefAccessor || bi.op == BcOp::DefAccessorDyn ||
             bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || bi.op == BcOp::DelElem ||
             bi.op == BcOp::CallSpread || bi.op == BcOp::CallSuper ||
             bi.op == BcOp::ToStr || bi.op == BcOp::Concat || bi.op == BcOp::DynImport ||
-            bi.op == BcOp::DirectEval || bi.op == BcOp::IterTrack || bi.op == BcOp::WithHas) {
+            bi.op == BcOp::DirectEval || bi.op == BcOp::IterTrack || bi.op == BcOp::WithHas || (!canIcDeopt && mayRunCodeAt(k))) {
           mutAt[k] = 1;
         } else if (bi.op == BcOp::Construct) {
           const CallIC& cic = jitUse(jf)->callICs[bi.imm];
@@ -60263,99 +60405,44 @@ struct JitLower {
           }
         }
       }
-      std::vector<u8> paramBad(jf->nparams + 1, 0), paramProtoBad(jf->nparams + 1, 0), entryUsed(jf->nparams + 1, 0);
-      std::vector<u32> paramSid(jf->nparams + 1, 0), paramCnt(jf->nparams + 1, 0);
-      std::vector<JSObject*> paramProto(jf->nparams + 1, nullptr);
-      std::vector<bool> paramWr(jf->nparams + 1, false);
-      for (u32 i = 0; i < jf->nparams; i++)
-        if (numLoc[i] || intLoc[i] != IL_NONE)
-          paramBad[i] = 1;
-      bool inEntryBlk = true;
-      std::vector<int> ssim;
-      std::vector<int> locObjAlias(jf->nlocals, -1);
       for (u32 k = 0; k < n; k++) {
-        if (k > 0 && leader[k]) {
-          inEntryBlk = false;
-          ssim.clear();
-          std::fill(locObjAlias.begin(), locObjAlias.end(), -1);
-        }
         const BcInst& bi = code[k];
-        if (bi.op == BcOp::StoreLocal && bi.imm < jf->nparams)
-          paramBad[bi.imm] = 1;
-        else if ((bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell) && bi.imm < jf->nparams)
-          paramBad[bi.imm] = 1;
-        if (bi.op == BcOp::LoadLocal) {
-          ssim.push_back(bi.imm < jf->nparams ? (int)bi.imm : locObjAlias[bi.imm]);
-        } else if (bi.op == BcOp::StoreLocal) {
-          if (bi.imm >= jf->nparams)
-            locObjAlias[bi.imm] = ssim.empty() ? -1 : ssim.back();
-        } else if (bi.op == BcOp::PushThis) {
-          ssim.push_back((int)thisObjIdx);
-        } else if (bi.op == BcOp::Dup) {
-          ssim.push_back(ssim.empty() ? -1 : ssim.back());
-        } else if (bi.op == BcOp::Pop) {
-          if (!ssim.empty())
-            ssim.pop_back();
-        } else if (bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) {
-          bool isSet = (bi.op == BcOp::SetProp);
-          if (isSet && !ssim.empty())
-            ssim.pop_back();
-          int src = ssim.empty() ? -1 : ssim.back();
-          propObjSrc[k] = src;
-          if (src >= 0 && !shapeMutBefore[k]) {
-            if (inEntryBlk)
-              entryUsed[(u32)src] = 1;
-            const PropIC& ic = jitUse(jf)->propICs[bi.imm];
-            if (!ic.mega && ic.count == 1 && ic.entries[0].kind == PK_OWN &&
-                ic.entries[0].shapeId != 0 && rt.shapes[ic.entries[0].shapeId].nslots <= INLINE_SLOTS) {
-              u32 sid = ic.entries[0].shapeId;
-              if (paramSid[(u32)src] == 0)
-                paramSid[(u32)src] = sid;
-              else if (paramSid[(u32)src] != sid)
-                paramBad[(u32)src] = 1;
-              paramCnt[(u32)src]++;
-              if (isSet)
-                paramWr[(u32)src] = true;
-            } else if (!isSet && src == (int)thisObjIdx && !ic.mega && ic.count == 1 && ic.entries[0].kind == PK_PROTO &&
-                       noShapeMut.count(jf) && noShapeMut.at(jf) &&
-                       ic.entries[0].shapeId != 0 && ic.entries[0].proto != nullptr &&
-                       ic.entries[0].epoch == rt.propProtoEp(ic.propId) &&
-                       rt.shapes[ic.entries[0].shapeId].nslots <= INLINE_SLOTS) {
-              u32 sid = ic.entries[0].shapeId;
-              if (paramSid[(u32)src] == 0)
-                paramSid[(u32)src] = sid;
-              else if (paramSid[(u32)src] != sid)
-                paramBad[(u32)src] = 1;
-              if (!paramProto[(u32)src])
-                paramProto[(u32)src] = ic.entries[0].proto;
-              else if (paramProto[(u32)src] != ic.entries[0].proto)
-                paramProtoBad[(u32)src] = 1;
-              if (std::find(hoistProtoPids.begin(), hoistProtoPids.end(), ic.propId) == hoistProtoPids.end())
-                hoistProtoPids.push_back(ic.propId);
-              paramCnt[(u32)src]++;
-            } else if (ic.count > 0 && (ic.mega || ic.entries[0].kind != PK_PROTO)) {
+        const bool isSet = bi.op == BcOp::SetProp;
+        const int src = propObjSrc[k];
+        if (src >= 0 && !shapeMutBefore[k]) {
+          if (propInEntry[k])
+            entryUsed[(u32)src] = 1;
+          const PropIC& ic = jitUse(jf)->propICs[bi.imm];
+          if (!ic.mega && ic.count == 1 && ic.entries[0].kind == PK_OWN &&
+              ic.entries[0].shapeId != 0 && rt.shapes[ic.entries[0].shapeId].nslots <= INLINE_SLOTS) {
+            u32 sid = ic.entries[0].shapeId;
+            if (paramSid[(u32)src] == 0)
+              paramSid[(u32)src] = sid;
+            else if (paramSid[(u32)src] != sid)
               paramBad[(u32)src] = 1;
-            }
+            paramCnt[(u32)src]++;
+            if (isSet)
+              paramWr[(u32)src] = true;
+          } else if (!isSet && src == (int)thisObjIdx && !ic.mega && ic.count == 1 && ic.entries[0].kind == PK_PROTO &&
+                     noShapeMut.count(jf) && noShapeMut.at(jf) &&
+                     ic.entries[0].shapeId != 0 && ic.entries[0].proto != nullptr &&
+                     ic.entries[0].epoch == rt.propProtoEp(ic.propId) &&
+                     rt.shapes[ic.entries[0].shapeId].nslots <= INLINE_SLOTS) {
+            u32 sid = ic.entries[0].shapeId;
+            if (paramSid[(u32)src] == 0)
+              paramSid[(u32)src] = sid;
+            else if (paramSid[(u32)src] != sid)
+              paramBad[(u32)src] = 1;
+            if (!paramProto[(u32)src])
+              paramProto[(u32)src] = ic.entries[0].proto;
+            else if (paramProto[(u32)src] != ic.entries[0].proto)
+              paramProtoBad[(u32)src] = 1;
+            if (std::find(hoistProtoPids.begin(), hoistProtoPids.end(), ic.propId) == hoistProtoPids.end())
+              hoistProtoPids.push_back(ic.propId);
+            paramCnt[(u32)src]++;
+          } else if (ic.count > 0 && (ic.mega || ic.entries[0].kind != PK_PROTO)) {
+            paramBad[(u32)src] = 1;
           }
-          if (!ssim.empty())
-            ssim.back() = -1;
-        } else if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue ||
-                   bi.op == BcOp::JmpNotNullish || bi.op == BcOp::Switch || bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
-          inEntryBlk = false;
-          ssim.clear();
-          std::fill(locObjAlias.begin(), locObjAlias.end(), -1);
-        } else {
-          int del = stackDelta(jf, bi);
-          while (del < 0 && !ssim.empty()) {
-            ssim.pop_back();
-            del++;
-          }
-          if (del > 0)
-            for (int j = 0; j < del; j++)
-              ssim.push_back(-1);
-          else if (!ssim.empty() && bi.op != BcOp::StoreCell &&
-                   bi.op != BcOp::StoreUpval && bi.op != BcOp::StoreGlobal)
-            ssim.back() = -1;
         }
       }
       for (u32 i = hoistThisOnly ? thisObjIdx : 0u; i <= jf->nparams; i++) {
@@ -60367,6 +60454,15 @@ struct JitLower {
             useHoistProtoEpoch = true;
           }
         }
+      }
+      bool anyLeft = false;  // an access of an object that is checked each time, and can run other code then
+      for (u32 k = 0; k < n && !canIcDeopt; k++)
+        anyLeft = anyLeft || (propObjSrc[k] >= 0 && !shapeMutBefore[k] && !hoistedObjSid[(u32)propObjSrc[k]]);
+      if (anyLeft) {
+        std::fill(hoistedObjSid.begin(), hoistedObjSid.end(), 0);
+        std::fill(hoistedObjProto.begin(), hoistedObjProto.end(), nullptr);
+        useHoistProtoEpoch = false;
+        hoistProtoPids.clear();
       }
       // Speculative shape hoisting across potentially-mutating calls in looped functions,
       // guarded by rt.shapeGuardEpoch checks with cold interpreter bailout (js_bailout).
@@ -62012,10 +62108,6 @@ struct JitLower {
       if (hoistedNumMask & (1u << i))
         numLoc[i] = true;
 
-    bool canIcDeopt = !inl && !selfIn && !spec && !isGen && emitTierCounter != 1u && (fixedArity || osrPc != UINT32_MAX) &&
-                      !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
-                      jf->code.size() <= 2048u && jf->nlocals <= 64u && stackPtrs.size() <= 32u &&
-                      !anyStackElidedUv && !jf->noSpecDeopt;
     bool hasAnyClosureOp = false;
     for (u32 k = 0; k < n; k++)
       if (code[k].op == BcOp::Closure) {
@@ -62081,6 +62173,37 @@ struct JitLower {
       }
       return false;
     };
+    // Where the shape of such an object is still relied on: other code that runs before can change it
+    std::vector<std::vector<u8>> hoistNeeded(jf->nparams + 1);
+    for (u32 i = 0; i <= jf->nparams; i++) {
+      if (hoistedObjSid[i] == 0)
+        continue;
+      auto& need = hoistNeeded[i];
+      need.assign(n, 0);
+      for (u32 k = 0; k < n; k++)
+        if (!shapeMutBefore[k] && (propObjSrc[k] == (int)i || loadObjSrc[k] == (int)i))
+          need[k] = 1;
+      for (bool chg = true; chg;) {
+        chg = false;
+        for (u32 k = n; k-- > 0;) {
+          const BcInst& bi = code[k];
+          if (need[k] || shapeMutBefore[k])
+            continue;
+          bool on = false;
+          if (bi.op == BcOp::Jmp)
+            on = bi.imm < n && need[bi.imm];
+          else if (bi.op == BcOp::Switch)
+            for (u32 t : jf->switches[bi.imm].uniqueTargets)
+              on = on || (t < n && need[t]);
+          else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish)
+            on = (bi.imm < n && need[bi.imm]) || (k + 1 < n && need[k + 1]);
+          else if (bi.op != BcOp::Ret && bi.op != BcOp::Throw)
+            on = k + 1 < n && need[k + 1];
+          need[k] = on;
+          chg = chg || on;
+        }
+      }
+    }
     std::vector<u8> postProtoChkAt(n, 0), watchedReach(n, 0);
     if (elideProtoWatch) {
       for (u32 k = 0; k < n; k++) {
@@ -64339,7 +64462,26 @@ struct JitLower {
         bbI32RdArr = -1;
         bbI32RdIdxVal = nullptr;
       };
+      // What the block knows about objects ends where other code can have changed them
+      BcOp lastOp = BcOp::Pop;
+      auto endKnown = [&]() {
+        const bool elem = lastOp == BcOp::GetElem || lastOp == BcOp::SetElem;
+        if (ranCode && lastOp != BcOp::GetProp && lastOp != BcOp::SetProp) {  // these look after it themselves
+          std::fill(uvHas.begin(), uvHas.end(), 0);
+          bbKnownShape.clear();
+        }
+        if (ranCode && !elem && lastOp != BcOp::GetProp && lastOp != BcOp::SetProp) {
+          bbHoistField.clear();
+          bbDenseArrFKey = ~0ULL;
+          bbDenseArrFBase = nullptr;
+          bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+          bbI32RdArr = -1;
+          bbI32RdIdxVal = nullptr;
+        }
+        ranCode = false;
+      };
       auto propKnownTo = [&](u32 dstPc) {
+        endKnown();
         if (emitTierCounter == 1u || dstPc >= n || dstPc <= startPc || bbInPoison[dstPc])
           return;
         if (elideProtoWatch && rt.curWatchProto && jf->nlocals <= 64u) {
@@ -64740,6 +64882,13 @@ struct JitLower {
         Block *bOk = f->newBlock(nullptr), *bDeopt = f->newBlock(nullptr);
         Inst* ep = ldVal(f, bl, kW(f, bl, (i64)(uintptr_t)&rt.shapeGuardEpoch), TC_EPOCH);
         condBr(f, bl, binC(f, bl, Op::Eq, ep, (i64)shapeGuardSnap), bOk, bDeopt, 999);
+        emitBailoutExit(bDeopt, resumePc, vst.size(), nullptr, false);
+        bl = bOk;
+      };
+      auto emitHoistedShapeCheck = [&](Block*& bl, u32 i, u32 resumePc) __attribute__((noinline, cold)) {
+        Block *bOk = f->newBlock(nullptr), *bDeopt = f->newBlock(nullptr);
+        Inst* sid = ld(f, bl, hoistedObjPtr[i], IT_W, 4, false, TC_OBJ_SHAPE);
+        condBr(f, bl, binC(f, bl, Op::Eq, sid, hoistedObjSid[i]), bOk, bDeopt, 999);
         emitBailoutExit(bDeopt, resumePc, vst.size(), nullptr, false);
         bl = bOk;
       };
@@ -65864,6 +66013,7 @@ struct JitLower {
             ca.push_back(k < argc ? args[k] : kVal(f, hit, (i64)JS_UNDEF));
           if (be->hasOsrParam)
             ca.push_back(kW(f, hit, 0));
+          ranCode = true;
           Inst* c = f->emitEnd(hit, Op::Call, kValTy);
           c->imm = be->fastIdx;
           if (isTail && M.funcs[be->fastIdx]->abi.cc == f->abi.cc)
@@ -65889,6 +66039,7 @@ struct JitLower {
           std::vector<Inst*> ca = {rtA, clPtr, tv};
           for (u32 k = 0; k < tp->nparams; k++)
             ca.push_back(k < argc ? args[k] : kVal(f, hit, (i64)JS_UNDEF));
+          ranCode = true;
           Inst* c = f->emitEnd(hit, Op::Call, kValTy);
           c->imm = extIdx;
           if (isTail && M.funcs[extIdx]->abi.cc == f->abi.cc)
@@ -67599,6 +67750,8 @@ struct JitLower {
           }
         }
         const BcInst& in = code[pc];
+        endKnown();
+        lastOp = in.op;
         if ((!uvHas.empty() || !bbHoistField.empty() || !bbKnownShape.empty() || bbDenseArrObj) && in.op != BcOp::Pop && in.op != BcOp::Dup && in.op != BcOp::Dup2 &&
             in.op != BcOp::Swap && in.op != BcOp::PushNum && in.op != BcOp::PushVal && in.op != BcOp::PushThis &&
             in.op != BcOp::LoadLocal && in.op != BcOp::StoreLocal && in.op != BcOp::LoadUpval && in.op != BcOp::StoreUpval &&
@@ -67615,7 +67768,7 @@ struct JitLower {
                 const CallIC& cic = jitUse(jf)->callICs[in.imm];
                 if (!cic.mega && cic.count == 1 && isTag(cic.targets[0], TAG_FUNC)) {
                   JSProto* ctp = asPtr<JSClosure>(cic.targets[0])->proto;
-                  if (ctp && noShapeMut.count(ctp) && noShapeMut.at(ctp))
+                  if (ctp && isConstRetMethod(ctp))
                     keepKnownShape = true;
                 }
               }
@@ -70404,16 +70557,13 @@ struct JitLower {
                       } else {
                         vst.push_back({rDirect, VK_ANY});
                       }
-                      bool keepShape = mg.isConstRet || (noShapeMut.count(asPtr<JSClosure>(mg.cachedVal)->proto) &&
-                                                         noShapeMut.at(asPtr<JSClosure>(mg.cachedVal)->proto));
-                      bool keepField = mg.isConstRet || isPureLeafNoProtoMut(asPtr<JSClosure>(mg.cachedVal)->proto);
-                      if (!keepField) {
+                      if (!mg.isConstRet) {
                         bbHoistField.clear();
                         bbDenseArrFKey = ~0ULL;
                         bbDenseArrFBase = nullptr;
                         bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
                       }
-                      if (!keepShape)
+                      if (!mg.isConstRet)
                         bbKnownShape.clear();
                       if (!wantBoolCond && !mg.isConstRet && emitTierCounter != 1u && elideProtoWatch && rt.curWatchProto) {
                         std::vector<std::pair<u32, u32>> rw;
@@ -70567,23 +70717,16 @@ struct JitLower {
                     } else {
                       vst.push_back({resPhi, VK_ANY});
                     }
-                    bool allNoShapeMut = true, allReadOnly = true;
-                    for (const auto& g : grps) {
-                      if (g.isConstRet)
-                        continue;
-                      JSProto* tp = asPtr<JSClosure>(g.cachedVal)->proto;
-                      if (!noShapeMut.count(tp) || !noShapeMut.at(tp))
-                        allNoShapeMut = false;
-                      if (!isPureLeafNoProtoMut(tp))
-                        allReadOnly = false;
-                    }
-                    if (!allReadOnly) {
+                    bool allConst = true;
+                    for (const auto& g : grps)
+                      allConst = allConst && g.isConstRet;
+                    if (!allConst) {
                       bbHoistField.clear();
                       bbDenseArrFKey = ~0ULL;
                       bbDenseArrFBase = nullptr;
                       bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
                     }
-                    if (!allNoShapeMut)
+                    if (!allConst)
                       bbKnownShape.clear();
                     else if (singleNoMerge && grps[0].sids.size() == 1)
                       bbKnownShape[obj] = {p, grps[0].sids[0], grps[0].proto, false};
@@ -75231,7 +75374,7 @@ struct JitLower {
           if (isMeth && !bbKnownShape.empty() && calleeItem.val && calleeItem.val->op == Op::Const &&
               isTag((JSVal)calleeItem.val->imm, TAG_FUNC)) {
             JSProto* ctp = asPtr<JSClosure>((JSVal)calleeItem.val->imm)->proto;
-            if (ctp && noShapeMut.count(ctp) && noShapeMut.at(ctp))
+            if (ctp && isConstRetMethod(ctp))
               savedKnownShape = std::move(bbKnownShape);
           }
           bbKnownShape.clear();
@@ -76379,6 +76522,7 @@ struct JitLower {
                         ca.push_back(argItems[k].val);
                       else
                         ca.push_back(k < argc ? args[k] : kVal(f, blk, (i64)JS_UNDEF));
+                    ranCode = true;
                     Inst* c = f->emitEnd(blk, Op::Call, kValTy);
                     c->imm = selfIn->innerIdx;
                     if (isTail && M.funcs[selfIn->innerIdx]->abi.cc == f->abi.cc)
@@ -78120,10 +78264,22 @@ struct JitLower {
           cur = bOk;
         }
         didRefreshTa = false;
-        if (!term && specShapeGuard && mutAt[pc] && pc + 1 < n && !skipPostProtoHere)
-          emitSpecShapeCheck(cur, pc + 1);
-        else if (!term && elideProtoWatch && postProtoChkAt[pc] && pc + 1 < n && !skipPostProtoHere && canDeoptHere(vst.size()))
-          emitPostProtoCheck(cur, pc + 1);
+        if (!term && pc + 1 < n && (!skipPostProtoHere || ranCode)) {
+          const bool own = in.op == BcOp::GetProp || in.op == BcOp::SetProp;  // these check their slow paths
+          const bool canDeopt = canDeoptHere(vst.size());
+          if (specShapeGuard && (mutAt[pc] || ranCode))
+            emitSpecShapeCheck(cur, pc + 1);
+          else if (elideProtoWatch && canDeopt && (postProtoChkAt[pc] || (ranCode && !own && watchedReach[pc + 1])))
+            emitPostProtoCheck(cur, pc + 1);
+          if (!specShapeGuard && ranCode)
+            for (u32 i = 0; i <= jf->nparams; i++)
+              if (hoistedObjPtr[i] && hoistedObjSid[i] != 0 && hoistNeeded[i][pc + 1]) {
+                if (canDeopt)
+                  emitHoistedShapeCheck(cur, i, pc + 1);
+                else
+                  lostShapes = jf;
+              }
+        }
         skipPostProtoHere = false;
       }
       if (!term) {
@@ -79479,6 +79635,11 @@ struct JitLower {
     root->jitTooLarge = root->jitTried = root->jitGenTried = true;
     return false;
   };
+  const auto again = [&] {
+    curWatchProto = nullptr;
+    jl.lostShapes->noHoistObj = true;
+    return jitCompileBatch(root, osrPc, asyncOnly, asyncTier, icRecompile, nonBlocking);
+  };
   const auto codeMade = [&] {
     auto code = std::make_shared<JitCode>();
     code->uses = jitUseLog.protos;
@@ -79505,6 +79666,8 @@ struct JitLower {
     jl.lowerFunc(p, M.funcs[fnIdx], be.fixedArity, be.canAlloc, be.hasOsrParam ? osrPc : UINT32_MAX, be.hasOsrParam, nullptr, genF, be.needsStackCheck);
     if (jl.tooLarge)
       return giveUp();
+    if (jl.lostShapes)
+      return again();
     jl.irDone += M.funcs[fnIdx]->nextId;
   }
   curWatchProto = nullptr;
@@ -79551,6 +79714,8 @@ struct JitLower {
       curWatchProto = nullptr;
       if (jl.tooLarge)
         return giveUp();
+      if (jl.lostShapes)
+        return again();
       jl.irDone += osrF->nextId;
     }
   }
@@ -79562,6 +79727,8 @@ struct JitLower {
     curWatchProto = nullptr;
     if (jl.tooLarge)
       return giveUp();
+    if (jl.lostShapes)
+      return again();
     jl.irDone += sp.irFunc->nextId;
   }
   jitIrMost = std::max(jitIrMost, jl.irDone);
@@ -82582,6 +82749,25 @@ for (let k = 0; k < 2; k++) {
   for (let i = 0; i < 300; i++) { r = f(X, Y, 1); if (Object.keys(r).join() !== "b,a" || r.c !== 7 || r.a !== 4) { bad.push(Object.keys(r).join() + r.c + r.a); break; } }
   if (seen.length !== 300) bad.push("setter ran " + seen.length + " times");
   if (k) { Object.defineProperty(C.prototype, "c", { get() { return 8; }, set: undefined, configurable: true }); let e = "none"; try { f(X, Y, 1); } catch (x) { e = x.name; } if (e !== "TypeError") bad.push(e); }
+}
+)JS";
+
+// Code that runs unseen, as getters and valueOf, changes an object that the caller and the callee know already
+static const char* const kUnseenCodeScript = R"JS(
+var bad = []; var victim = null, id = 0;
+const acts = { shape(v) { v.q = 1; delete v.x; }, value(v) { v.x = 50; v.y = 60; }, proto(v) { Object.setPrototypeOf(v, { y: 5, __proto__: Object.getPrototypeOf(v) }); delete v.y; } };
+const act = () => { if (victim) { const v = victim; victim = null; acts[how](v); } };
+const ways = { getter: () => ({ get z() { act(); return 1; } }), proto: () => Object.create({ get z() { act(); return 1; } }), proxy: () => new Proxy({}, { get() { act(); return 1; } }), valueOf: () => ({ z: { valueOf() { act(); return 1; } } }), late: () => ({ z: 1 }) };
+const callers = { line: "const a = p.x; const r = p.m(o); return [a, r, p.x, p.y].join()", self: "return p.w(o)", "try": "try { const a = p.x; const r = p.m(o); return [a, r, p.x, p.y].join() } catch (e) { return e }", elem: "p.a[2] = o.z; const r = p.a[o.z]; return [r, p.x, p.y].join()" };
+for (const body of ["o.z", "o.z + 1", "-o.z", "o.z | 0", "o.z < 5", "this.y + o.z", "o.z == 1"]) for (const c in callers) for (const w in ways) {
+  const run = warm => {
+    const Q = new Function("return function Q(x) { this.x = x; this.y = 2; this.s = 0; this.a = [3, 4, 5]; }")(), f = new Function("p", "o", callers[c]), o = ways[w](), first = w === "late" ? { z: 1 } : o;
+    Q.prototype.m = new Function("o", "return " + body); Q.prototype.w = new Function("o", "const a = this.x; const r = this.m(o); return [a, r, this.x, this.y].join()");
+    for (let i = 0; i < warm; i++) f(new Q(i), first);
+    if (w === "late") Object.defineProperty(o, "z", { get() { act(); return 1; } });
+    const p = new Q(8); victim = p; return f(p, o);
+  };
+  const got = run(1500), want = run(0); if (got !== want) bad.push([body, c, w].join("/") + ": " + got + " want " + want);
 }
 )JS";
 
@@ -89437,7 +89623,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
