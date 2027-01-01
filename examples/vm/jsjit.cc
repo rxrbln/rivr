@@ -86245,7 +86245,16 @@ var failAll = () => {
   {
     JSRuntime rt(false);
     const size_t before = rt.protos.size();
-    evalRegression(rt, "try { (0, eval)('var x = function () { return 123456789012345678901234567890n; }; { let q; let q; }'); } catch { }", false);
+    // The parser lets the last statement pass, the compiler does not
+    const bool thrown = evalRegression(rt, R"JS(
+for (const bad of ["class C { #p; m() { return () => o.#q; } }", "a" + "+a".repeat(60000)])
+  for (const s of ["function (o) { return { ...o, get a() { return 1; } }; }", "function () { return f`a${1}b`; }", "class { static #p = 1; static m({ a, ...r }) { for (const b of r) yield_(b); } }", "function ({ a, ...r }) { with (a) { for (const b of r) { eval(b); } } }"]) {
+    let e; try { (0, eval)("var x = " + s + "; if (0) { " + bad + " }"); } catch (x) { e = x; }
+    if (!e) throw new Error("no error: " + s);
+  }
+)JS", false);
+    if (!thrown)
+      return false;
     std::unordered_set<const JSProto*> known;
     for (const auto& p : rt.protos)
       known.insert(p.get());
