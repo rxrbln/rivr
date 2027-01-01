@@ -1004,6 +1004,13 @@ struct UpvalDesc {
   bool inLocal = false;
   u32 idx = 0;
 };
+// The names that an eval declares in the function around it: properties of an object that is looked up like one of `with`
+static constexpr const char* kEvalVars = "\x01vars$";
+struct EvalVars {
+  std::unordered_set<std::string> names;  // those of this eval
+  std::string object;                     // the binding with the object
+  bool skip = false;                      // no later eval can add names that this code has to see
+};
 struct ForLoopHint {
   u32 headerPc = 0, bodyPc = 0, stepPc = 0, endPc = 0;
   u32 ivLocal = 0, boundLocal = UINT32_MAX, stepLocal = UINT32_MAX;
@@ -1023,6 +1030,7 @@ struct EvalBinding {
   u32 withs = 0;  // objects of `with` that come before it
 };
 struct EvalSite {
+  bool once = false;  // runs at most once in a call, and is the only one that the function has so far
   std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
   bool isStrict = false;
   bool isGlobal = false;
@@ -2245,6 +2253,7 @@ struct JSRuntime {
     }
   }
   bool hasEval = false;
+  u64 withSeq = 0;  // for the names of bindings with an object of `with`
   bool bufProtoReady = false;
   bool hashProtosReady = false;
   bool dispProtosReady = false;
@@ -36573,6 +36582,11 @@ static JSVal js_iter_track(JSRuntime* rt, JSVal iter, uintptr_t mode) {
   return JS_UNDEF;
 }
 static JSVal js_with_obj(JSRuntime* rt, JSVal v) {
+  if (v == JS_TDZ) {  // for the variables of evals
+    JSObject* o = rt->newObject(0, nullptr);
+    o->proto = nullptr;
+    return fromPtr(TAG_OBJ, o);
+  }
   if (isNullish(v))
     rt->throwTypeError("Cannot convert undefined or null to object");
   return isObjectLike(v) ? v : rt->boxPrimitive(v);
@@ -39802,6 +39816,8 @@ struct Compiler {
     };
     std::vector<WithBinding> withSlots;
     const EvalSite* evalSite = nullptr;  // of an eval in `with`
+    const EvalVars* evalVars = nullptr;
+    bool ownEvalVars = false;
     std::vector<u32> withTemps;          // locals of emitWithBase() and emitStoreWith(), used as a stack
     size_t withTempsUsed = 0;
     struct LiveImportRef {
@@ -39823,7 +39839,6 @@ struct Compiler {
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
   u32 importSeq = 0;
-  u32 withSeq = 0;
 
   bool hasAnyWith() const {
     for (const FnCtx* cur = fc; cur; cur = cur->parent)
@@ -39968,7 +39983,7 @@ struct Compiler {
     }
     return fc->boxAllLocals || fc->capturedNames.count(name) != 0;
   }
-  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64;
+  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64, SF_OWN_EVAL = 128;
   static u8 precomputeAstFlags(Ast* n, int depth = 0) {
     if (!n)
       return 0;
@@ -39978,7 +39993,7 @@ struct Compiler {
       return n->scanFlags & ~SF_SCANNED;
     u8 fl = 0;
     if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
-      fl |= SF_EVAL;
+      fl |= SF_EVAL | SF_OWN_EVAL;
     if (n->kind == AstKind::Ident && n->str == "arguments")
       fl |= SF_ARGS;
     if (n->kind == AstKind::NewTarget)
@@ -39987,7 +40002,7 @@ struct Compiler {
       fl |= SF_NT;
     if (isAwaitNode(n))
       fl |= SF_AWAIT;
-    auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT) {
+    auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT | SF_OWN_EVAL) {
       if (!ch)
         return;
       u8 cf = precomputeAstFlags(ch, depth + 1);
@@ -40003,7 +40018,7 @@ struct Compiler {
         merge(par.def, stopLex);
       }
       merge(n->a, stopLex);
-      fl &= ~SF_AWAIT;
+      fl &= ~(SF_AWAIT | SF_OWN_EVAL);
     } else if (n->kind == AstKind::Class) {
       fl |= SF_FUNC;
       merge(n->a, false);
@@ -40038,6 +40053,8 @@ struct Compiler {
     n->scanFlags = fl | SF_SCANNED;
     return fl;
   }
+  // Of this function, not of one inside it
+  static bool hasOwnEval(const Ast* n) { return hasDirectEval(n) && (n->scanFlags & SF_OWN_EVAL); }
   static bool hasDirectEval(const Ast* n, int depth = 0) {
     if (!n || depth > 4096)
       return false;
@@ -40305,6 +40322,7 @@ struct Compiler {
     u32 tdzName = 0;    // property id + 1 if it may be read before its declaration
     std::shared_ptr<const WithRef> with = nullptr;
     bool scriptGlobal = false;  // cell with the global object of the script
+    bool evalVars = false;      // cell with the variables of evals
   };
   struct WithRef {
     std::vector<VarRef> objs;  // innermost first
@@ -40346,6 +40364,7 @@ struct Compiler {
         out.objs.push_back(VarRef{VarKind::Upval, (u32)uv});
       }
       out.objs.back().scriptGlobal = isGlobal;
+      out.objs.back().evalVars = name.rfind(kEvalVars, 0) == 0;
       out.names.push_back(name);
     };
     for (FnCtx* cur = fc; cur; cur = cur->parent) {
@@ -40369,8 +40388,14 @@ struct Compiler {
         for (const EvalBinding& b : cur->evalSite->bindings)
           if (b.name == identName)
             n = b.withs;
-        for (size_t i = 0; i < n; i++)
-          add(cur, cur->evalSite->withs[i], UINT32_MAX);
+        const EvalVars* ev = cur->evalVars;
+        for (size_t i = 0; i < n; i++) {
+          const bool vars = ev && cur->evalSite->withs[i] == ev->object;
+          if (vars && ev->names.count(identName))
+            break;
+          if (!vars || !ev->skip || identName.empty())
+            add(cur, cur->evalSite->withs[i], UINT32_MAX);
+        }
         break;
       }
     }
@@ -40395,7 +40420,7 @@ struct Compiler {
     std::vector<u32> done;
     for (const VarRef& obj : r.with->objs) {
       emitLoadVar(obj);
-      emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : 0u));
+      emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL : 0u));
       const u32 jMiss = emit(BcOp::JmpFalse);
       hit(obj);
       done.push_back(emit(BcOp::Jmp));
@@ -40452,11 +40477,13 @@ struct Compiler {
       emitWithLookup(
           r,
           [&](const VarRef& obj) {
+            if (obj.evalVars)
+              emitVal(JS_UNDEF);
             emitLoadVar(obj);
             if (obj.scriptGlobal) {
               emit(BcOp::WithHas, r.idx | WITH_THIS);
               emitLoadVar(obj);
-            } else {
+            } else if (!obj.evalVars) {
               emit(BcOp::Dup);
             }
             emit(BcOp::GetProp, addPropIC(r.idx));
@@ -40944,6 +40971,8 @@ struct Compiler {
     bool varGlobal = isVarGlobal(name), inBlock = inBlockScope();
     if (varGlobal && !inBlock) {
       rt.internScopeGlobal(name);
+    } else if (!inBlock && isEvalVar(name)) {
+      return;
     } else if (inBlock ? !fc->scopes.back().count(name) : findLocalIn(fc, name) < 0) {
       bool cap = shouldBox(name);
       u32 slot = allocLocal(name, cap);
@@ -40977,7 +41006,9 @@ struct Compiler {
 
   // Stores to the variable of the function, past all bindings of blocks and objects of `with`
   void emitStoreFnVar(const std::string& name) {
-    if (const auto it = fc->scopes[0].find(name); it != fc->scopes[0].end()) {
+    if (isEvalVar(name)) {
+      emit(BcOp::StoreUpval, fc->upvalMap.find(name)->second);
+    } else if (const auto it = fc->scopes[0].find(name); it != fc->scopes[0].end()) {
       fc->localReassigned[it->second] = true;
       emit(fc->localCaptured[it->second] ? BcOp::StoreCell : BcOp::StoreLocal, it->second);
     }
@@ -40992,6 +41023,10 @@ struct Compiler {
     emit(BcOp::StoreGlobal, gid);
   }
 
+  // A variable of the function around this eval
+  bool isEvalVar(const std::string& name) const {
+    return fc->isEval && !fc->proto->isStrict && fc->evalLocalUpvals.count(name) && fc->upvalMap.count(name);
+  }
   void hoistBlockDecls(const Ast* blk) {
     if (!blk || blk->kind != AstKind::Block)
       return;
@@ -41232,7 +41267,7 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] JSProto* compileEval(const Ast* prog, const std::vector<std::string>& envNames, bool parentStrict, bool parentGlobal,
                                                     const std::unordered_set<std::string>& localEnvNames = {},
                                                     const std::unordered_set<std::string>& lexEnvNames = {},
-                                                    const EvalSite* site = nullptr) {
+                                                    const EvalSite* site = nullptr, const EvalVars* evalVars = nullptr) {
     const auto* privEnv = site ? &site->privPids : nullptr;
     JSProto* evalP = newProto("__eval__");
     evalP->isStrict = parentStrict || hasUseStrictDirective(prog);
@@ -41254,8 +41289,9 @@ struct Compiler {
     root.isEval = !root.isGlobal;
     root.evalParentGlobal = parentGlobal;
     root.evalLocalUpvals = localEnvNames;
-    if (site && !site->withs.empty())
+    if (site && !site->withs.empty() && !(evalVars && evalVars->skip && site->withs.size() == 1))
       root.evalSite = site;
+    root.evalVars = evalVars;
     root.boxAllLocals = hasDirectEval(prog);
     if (!root.isGlobal) {
       root.scopes.emplace_back();
@@ -41265,6 +41301,17 @@ struct Compiler {
     }
     root.prog = prog;
     fc = &root;
+    if (evalP->isStrict) {
+      std::vector<std::string> own;
+      hoistVarDecls(prog, own);
+      for (const std::string& nm : own)
+        if (!root.scopes[0].count(nm)) {
+          const bool cap = shouldBox(nm);
+          const u32 slot = allocLocal(nm, cap);
+          if (cap)
+            emit(BcOp::AllocUpval, slot);
+        }
+    }
     root.evalResSlot = allocLocal();
     emitVal(JS_UNDEF);
     emit(BcOp::StoreLocal, root.evalResSlot);
@@ -41892,6 +41939,19 @@ struct Compiler {
     }
     // Names of the parameter list that a default uses before their turn are uninitialized until then: its closures need
     // the final cell, any other use has to throw. `held` is where the argument waits
+    bool ownEval = hasOwnEval(fnAst->a);
+    for (const auto& par : fnAst->params())
+      ownEval |= hasOwnEval(par.def) || hasOwnEval(par.pat);
+    if (!p->isStrict && ownEval) {
+      const u32 ws = allocLocal("", true);
+      emit(BcOp::AllocUpval, ws);
+      emitVal(JS_TDZ);
+      emit(BcOp::WithObj);
+      emit(BcOp::StoreCell, ws);
+      emit(BcOp::Pop);
+      fc->withSlots.push_back(FnCtx::WithBinding{kEvalVars + std::to_string(rt.withSeq++), ws, 0});
+      fc->ownEvalVars = true;
+    }
     std::vector<u32> held(fnAst->params().size(), UINT32_MAX);
     bool lateRest = false;
     if (hasNonSimpleParams) {
@@ -42772,12 +42832,10 @@ struct Compiler {
       return;
     }
     if (isVar && fc->isEval && !fc->proto->isStrict) {
-      if (fc->evalLocalUpvals.count(name)) {
-        if (auto it = fc->upvalMap.find(name); it != fc->upvalMap.end()) {
-          emit(BcOp::StoreUpval, it->second);
-          emit(BcOp::Pop);
-          return;
-        }
+      if (isEvalVar(name)) {
+        emit(BcOp::StoreUpval, fc->upvalMap.find(name)->second);
+        emit(BcOp::Pop);
+        return;
       }
       if (fc->evalParentGlobal) {
         u32 gid = rt.internScopeGlobal(name);
@@ -43093,7 +43151,7 @@ struct Compiler {
           emitVal(JS_UNDEF);
           emit(BcOp::StoreGlobal, gid, 2u);
           emit(BcOp::Pop);
-        } else if (!fc->scopes.empty() && !fc->scopes[0].count(vi.name)) {
+        } else if (!fc->scopes.empty() && !fc->scopes[0].count(vi.name) && !isEvalVar(vi.name)) {
           bool cap = shouldBox(vi.name);
           u32 slot = fc->proto->nlocals++;
           fc->localCaptured.push_back(cap);
@@ -43153,7 +43211,7 @@ struct Compiler {
     case AstKind::With: {
       if (fc->proto->isStrict)
         rt.throwSyntaxError("Strict mode code may not include a with statement");
-      std::string wname = "\x01with$" + std::to_string(withSeq++);
+      std::string wname = "\x01with$" + std::to_string(rt.withSeq++);
       u32 ws = allocLocal("", true);
       emit(BcOp::AllocUpval, ws);
       compileExpr(s->a);
@@ -45260,6 +45318,7 @@ struct Compiler {
               b.withs = (u32)collectWithChain(b.name).objs.size();
         }
         u32 siteIdx = (u32)fc->proto->evalSites.size();
+        site.once = fc->ownEvalVars && fc->loops.empty() && !siteIdx;
         fc->proto->evalSites.push_back(std::move(site));
         emitLoadVar(resolveRef("eval"));
         if (e->list.empty()) {
@@ -47031,6 +47090,13 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   return res;
 }
 
+static JSVal natEvalVarGet(JSRuntime* rt, JSVal, const JSVal*, u32) { return rt->curNativeCl->upvals[0]->val; }
+static JSVal natEvalVarSet(JSRuntime* rt, JSVal, const JSVal* a, u32) {
+  Upval* uv = rt->curNativeCl->upvals[0];
+  uv->val = a[0];
+  JSRuntime::wbUpvalVal(uv, a[0]);
+  return JS_UNDEF;
+}
 static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals, uintptr_t siteIdx, JSVal* args2) {
   JSVal roots[3] = {args2[0], args2[1], thisVal};
   GcFrame gf{rt->gcTop, roots, 3};
@@ -47077,8 +47143,59 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
   Compiler comp(*rt);
+  EvalVars vars;
+  JSVal varsObj = JS_UNDEF;
+  std::vector<JSVal> cells;
+  if (!site.isStrict && !site.isGlobal && !Compiler::hasUseStrictDirective(prog))
+    for (const std::string& w : site.withs)
+      if (w.rfind(kEvalVars, 0) == 0) {
+        vars.object = w;
+        varsObj = envUpvals[(size_t)(std::find(envNames.begin(), envNames.end(), w) - envNames.begin())]->val;
+        break;
+      }
+  if (varsObj != JS_UNDEF) {
+    // Those of the function itself, which an eval inside an eval does not have as locals
+    const size_t at = std::find(site.withs.begin(), site.withs.end(), vars.object) - site.withs.begin();
+    for (const EvalBinding& b : site.bindings)
+      if (b.withs <= at && b.name[0] != '\x01')
+        localEnvNames.insert(b.name);
+    std::vector<std::string> names;
+    Compiler::hoistVarDecls(prog, names, 0, true);
+    Compiler::eachBlockFn(prog, nullptr, [&](const Ast* fn) {
+      if (!lexEnvNames.count(fn->str))
+        names.push_back(fn->str);
+    });
+    for (const std::string& nm : names)
+      if (!localEnvNames.count(nm))
+        vars.names.insert(nm);
+    vars.skip = site.once && cl->proto->evalSites.size() == 1 && !Compiler::hasDirectEval(prog);
+    cells.assign(vars.names.size(), JS_UNDEF);
+  }
+  GcFrame gfCells{rt->gcTop, cells.data(), cells.size()};
+  rt->gcTop = &gfCells;
+  size_t nCell = 0;
+  for (const std::string& nm : vars.names) {
+    JSObject* vo = asPtr<JSObject>(varsObj);
+    const u32 pid = rt->internProp(nm);
+    Upval* uv = rt->objHasOwnAny(vo, pid) ? asPtr<JSClosure>(rt->accessors[vo][pid].getter)->upvals[0] : rt->newUpval();
+    cells[nCell++] = fromPtr(TAG_UPVAL, uv);
+    envNames.push_back(nm);
+    localEnvNames.insert(nm);
+    envUpvals.push_back(uv);
+  }
   JSProto* ep = comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
-                                 &site);
+                                 &site, varsObj != JS_UNDEF ? &vars : nullptr);
+  nCell = 0;
+  for (const std::string& nm : vars.names) {
+    const JSVal cell = cells[nCell++];
+    if (rt->objHasOwnAny(asPtr<JSObject>(varsObj), rt->internProp(nm)))
+      continue;
+    for (const bool set : {false, true}) {
+      JSClosure* acc = rt->newClosure(nullptr, set ? natEvalVarSet : natEvalVarGet, 1);
+      acc->upvals[0] = asPtr<Upval>(cell);
+      rt->defineAccessor(asPtr<JSObject>(varsObj), rt->internProp(nm), fromPtr(TAG_FUNC, acc), set);
+    }
+  }
   rt->compileReferrer = prevRef;
   rt->compileScope = prevScope;
   if (rt->stats) {
@@ -79754,6 +79871,71 @@ static bool runColdCacheRegressions(bool verifyIr) {
   }
   return ok;
 }
+// var and function in an eval belong to the function around it
+static const char* const kEvalVarsScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; for (let i = 0; i < 40; i++) { try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name + ': ' + e.message; } if (r !== want) { bad += f + ' gives ' + r + ';'; break; } } };
+  T(() => { const f = () => { eval('var q = 5'); return q; }; return f(); }, '5');
+  T(() => { function f() { eval('var q = 5'); return q; } return f(); }, '5');
+  T(() => { function f() { eval('var q = 5'); return typeof q; } return f(); }, 'number');
+  T(() => { function f() { var q = 1; eval('var q = 5'); return q; } return f(); }, '5');
+  T(() => { function f(q) { eval('var q = 5'); return q; } return f(1); }, '5');
+  T(() => { function f() { eval('var q = 5'); return (() => q)(); } return f(); }, '5');
+  T(() => { function f() { eval('function g() { return 8 }'); return g(); } return f(); }, '8');
+  T(() => { function f() { return eval('var q = 5; q + 1'); } return f(); }, '6');
+  T(() => { globalThis.zz = 1; function f() { eval('var zz = 5'); return zz; } return [f(), zz]; }, '[5,1]');
+  T(() => { 'use strict'; eval('var q = 5'); return typeof q; }, 'undefined');
+  T(() => { function f() { eval('var q = 5'); const d = delete q; return [d, typeof q]; } return f(); }, '[true,"undefined"]');
+  T(() => { function f() { eval('var q = 5'); return eval('q + 1'); } return f(); }, '6');
+  T(() => { function f(s) { eval(s); return typeof q; } return [f('var q = 1'), f('1')]; }, '["number","undefined"]');
+  T(() => { function f() { { let q = 1; try { eval('var q = 2'); } catch (e) { return e.name; } } } return f(); }, 'SyntaxError');
+  T(() => { function f() { eval('var q = 5'); q = 6; return q; } return [f(), typeof globalThis.q]; }, '[6,"undefined"]');
+  T(() => { function f() { let s = 0; for (let i = 0; i < 3; i++) { eval('var k' + i + ' = ' + i); } return k0 + k1 + k2; } return f(); }, '3');
+  T(() => { (0, eval)('var ig = 3'); return [ig, globalThis.ig]; }, '[3,3]');
+  T(() => { function f() { eval("eval('var q = 1')"); return q; } return f(); }, '1');
+  T(() => { function f() { var q = 0; eval("eval('var q = 1')"); return q; } return f(); }, '1');
+  T(() => { function f(q) { eval("eval('var q = 1; var r = 2')"); return [q, r, arguments[0]]; } return f(9); }, '[1,2,1]');
+  T(() => { function f() { const g = () => typeof z9; const a = g(); eval('var z9 = 1'); return [a, g()]; } return f(); }, '["undefined","number"]');
+  T(() => { function f() { eval('var n = 0; function inc() { return ++n; }'); inc(); inc(); n += 5; return [n, inc()]; } return f(); }, '[7,8]');
+  T(() => { function f() { eval('function g() { return this === undefined || this === globalThis; }'); return g(); } return f(); }, 'true');
+  T(() => { const o = { q: 1 }; function f() { with (o) { eval('var q = 5; var w = 6'); } return [typeof q, w]; } return [f(), o.q]; }, '[["undefined",6],5]');
+  T(() => { function f() { const g = () => { eval('var q = 5'); return q; }; return [g(), typeof q]; } return f(); }, '[5,"undefined"]');
+  T(() => { var q = 1; function f() { eval('var q = 5'); return q; } return [f(), q]; }, '[5,1]');
+  T(() => { var q = 1; function f(s) { eval(s); return (() => q)(); } return [f('var q = 5'), f('1'), q]; }, '[5,1,1]');
+  T(() => { function* g() { eval('var q = 5'); yield q; q++; yield q; } return [...g()]; }, '[5,6]');
+  T(() => { function f() { eval('let l = 1; const c = 2; class K {}'); return [typeof l, typeof c, typeof K]; } return f(); }, '["undefined","undefined","undefined"]');
+  T(() => { function f() { eval('"use strict"; var q = 1'); return typeof q; } return f(); }, 'undefined');
+  T(() => { function f() { { let q; eval('var q = 1'); } } f(); }, 'SyntaxError: Identifier \'q\' has already been declared');
+  T(() => { function f() { try { throw 1; } catch (e) { eval('var e = 2; var x = e'); return [e, x]; } } return f(); }, '[2,2]');
+  T(() => { function f() { eval('for (var i = 0; i < 3; i++) ;'); return i; } return f(); }, '3');
+  T(() => { function f() { eval('var { a, b: [c] } = { a: 1, b: [2] }'); return a + c; } return f(); }, '3');
+  T(() => { function f() { eval('var r = typeof h; var h = 1'); return [r, h]; } return f(); }, '["undefined",1]');
+  T(() => { function f(t) { eval('var data = ' + t); return data.x; } return f('{"x":3}'); }, '3');
+  T(() => { function f(a = eval('var pq = 1; pq')) { return [a, typeof pq]; } return f(); }, '[1,"number"]');
+  T(() => { function f(i) { eval('var q = i * 2'); return q; } let s = 0; for (let i = 0; i < 400; i++) s += f(i); return s; }, '159600');
+  T(() => { function f(n) { eval('var q = n'); if (n) f(n - 1); return q; } return f(5); }, '5');
+  T(() => { function f() { let q = 1; { eval('var z = q + 1'); } return z; } return f(); }, '2');
+  T(() => { function f() { eval('var q = 1'); eval('var q; var t = q'); eval('var q = 3'); return [q, t]; } return f(); }, '[3,1]');
+  T(() => { function f() { eval('var g = 1'); eval('function g() { return 2; }'); return g(); } return f(); }, '2');
+  T(() => { function f() { var g; eval('function g() { return 2; }'); return g(); } return f(); }, '2');
+  T(() => { function f() { eval('1'); return nope1; } return f(); }, 'ReferenceError: nope1 is not defined');
+  T(() => { function f() { eval('1'); imp1 = 3; return imp1; } return [f(), globalThis.imp1]; }, '[3,3]');
+  T(() => { function f() { eval('1'); return typeof hasOwnProperty + typeof toString; } return f(); }, 'functionfunction');
+  T(() => { function f() { const a = { x: 1 }, b = { y: 2 }; with (a) { eval('with (b) { var k = x + y; (() => { k += x; })(); }'); } return k; } return f(); }, '4');
+  T(() => { function f() { return eval('"use strict"; var a = 1; function b() { return a + 1; } b()'); } return f(); }, '2');
+  T(() => { function f() { return eval('{ function b() { return 3; } } var r = b(); r'); } return f(); }, '3');
+  T(() => { function f() { eval('{ function b() { return 3; } }'); return b(); } return f(); }, '3');
+  T(() => { function f() { return eval('{ function b() { return 3; } } b()'); } return f(); }, '3');
+  T(() => { function f() { eval('if (1) { function b() { return 3; } }'); return typeof b; } return f(); }, 'function');
+  T(() => { function f() { return eval('typeof b; { function b() { return 3; } }; 1') + eval('var t = typeof c; { function c() {} } t'); } return f(); }, '1undefined');
+  T(() => { function f() { eval('let q = 1; { function q() {} }'); return typeof q; } return f(); }, 'undefined');
+  T(() => { function f() { eval('"use strict"; { function b() {} }'); return typeof b; } return f(); }, 'undefined');
+  T(() => { function f() { eval('switch (1) { case 1: function b() { return 5; } }'); return b(); } return f(); }, '5');
+  T(() => { function f() { var b = 1; eval('{ function b() { return 3; } }'); return typeof b; } return f(); }, 'function');
+  T(() => { function f(a = eval('var pz = 1'), b = pz + 1) { return [b, pz]; } return f(); }, '[2,1]');
+  T(() => { function f() { eval('var q = 1'); delete q; eval('var q = 2'); return q; } return f(); }, '2');
+  T(() => { function f() { eval('function a() { return b() + 1; } function b() { return 1; }'); return a(); } return f(); }, '2');
+)JS";
 // The result of splice() is made by the constructor of the array
 static const char* const kSpliceSpeciesScript = R"JS(
   var bad = '';
@@ -84435,6 +84617,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) ||
+        !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
