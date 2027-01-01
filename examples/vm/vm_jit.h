@@ -150,7 +150,7 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 // Runs fn() where the compiler has room for its recursion: on this stack, or on another one if that is almost used up
 template <class Fn>
 bool vmWithStack(Fn& fn) {
-#if defined(__linux__) && !defined(__hppa__)
+#if (defined(__linux__) && !defined(__hppa__)) || defined(__APPLE__)
   constexpr size_t kNeeded = 1u << 20, kOther = 8u << 20;
   const uintptr_t end = vmGetStackLimit(0);
   if (end && vmCurrentStackPtr() - end < kNeeded) {
@@ -193,6 +193,11 @@ inline uintptr_t vmGetStackTop() {
       top = (uintptr_t)addr + sz;
     pthread_attr_destroy(&attr);
   }
+  return top;
+#elif defined(__APPLE__)
+  static thread_local uintptr_t top = 0;
+  if (!top)
+    top = (uintptr_t)pthread_get_stackaddr_np(pthread_self());
   return top;
 #else
   return 0;
