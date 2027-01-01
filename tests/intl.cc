@@ -139,6 +139,7 @@ static bool clocks(std::string_view zone, int64_t utc, ZoneTime& out) {
     else if (zone == "Europe/London" || zone == "Europe/Dublin") out = {summer ? 3600 : 0, summer};
     else if (zone == "Asia/Calcutta" || zone == "Asia/Kolkata") out = {19800, false};
     else if (zone == "Etc/UTC") out = {0, false};
+    else if (zone == "EST5EDT" || zone == "America/New_York") out = {summer ? -14400 : -18000, summer};
     else return false;
     return true;
 }
@@ -247,6 +248,7 @@ static void date_tests() {
 #endif
 #if LIB_INTL_ZONES
     same("zone, en", zone("en", "Europe/Berlin", 'z', 1), "GMT+1");
+    same("zone, a link", zone("en", "EST5EDT", 'z', 1) + ", " + zone("en", "EST5EDT", 'z', 4, true), "EST, Eastern Daylight Time");
     same("zone, de", zone("de", "Europe/Berlin", 'z', 1, true), "MESZ");
     same("zone, long", zone("en", "Europe/Berlin", 'z', 4, true), "Central European Summer Time");
     same("zone, generic", zone("de", "Europe/Berlin", 'v', 4), "Mitteleuropäische Zeit");

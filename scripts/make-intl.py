@@ -392,6 +392,8 @@ def dates(locales):
 
 ZONE_FORMATS = ["regionFormat", "fallbackFormat", "gmtFormat", "hourFormat"]
 ZONE_NAMES = ["ls", "ld", "lg", "ss", "sd", "sg"]
+# Zones that the tz database has as links since 2024b (its file "backward"); ICU keeps them apart, and without names
+ZONE_LINKS = {"EST5EDT": "America/New_York", "CST6CDT": "America/Chicago", "MST7MDT": "America/Denver", "PST8PDT": "America/Los_Angeles"}
 
 
 def zones(locales):
@@ -403,6 +405,7 @@ def zones(locales):
 
     def canonical(name):
         """ZoneMeta::getCanonicalCLDRID (i18n/zonemeta.cpp)"""
+        name = ZONE_LINKS.get(name, name)
         for n in (name, *([names[info["Zones"][names.index(name)]]] if name in names and isinstance(info["Zones"][names.index(name)], int) else [])):
             key = n.replace("/", ":")
             if key in known or key in old:
