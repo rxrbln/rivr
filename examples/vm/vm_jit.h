@@ -239,7 +239,7 @@ inline u32 vmGetHost(IRModule& M, Vec<JitSym>& syms, const VmHostDesc* descs, u3
   if (cache[id] != UINT32_MAX)
     return cache[id];
   const VmHostDesc& d = descs[id];
-  syms.push(JitSym{d.name, d.fn});
+  syms.push(JitSym{d.name, d.fn, true});
   IRFunc* f = vmAddIRFunc(M, d.name, d.ret, {}, false);
   for (u8 i = 0; i < d.np; i++)
     f->paramTy.push(d.p[i]);
@@ -251,7 +251,7 @@ inline u32 vmGetHost(IRModule& M, Vec<JitSym>& syms, const VmHostDesc* descs, u3
 
 inline u32 vmRegHost(IRModule& M, Vec<JitSym>& syms, const char* name, void* fn, u8 ret,
                      std::initializer_list<u8> params, bool nothrow = false) {
-  syms.push(JitSym{name, fn});
+  syms.push(JitSym{name, fn, true});
   IRFunc* f = vmAddIRFunc(M, name, ret, params, false);
   f->nothrow = nothrow;
   return f->index;

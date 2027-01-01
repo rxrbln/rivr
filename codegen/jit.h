@@ -20,6 +20,15 @@ void enableHostExts(Target& T, bool allowWide = false);
 struct JitSym {
   const char* name;
   void* addr;
+  bool fixed = false;  // patchCall() is never asked to move its calls
+};
+
+// A direct x86-64 call or jump (0xE8/0xE9) to an external symbol
+struct JitExtCall {
+  static constexpr u32 NO_SLOT = ~0u;
+  Sym first;
+  u64 second;  // address of the instruction
+  u32 slot;    // of extGot and the stubs, for targets that the instruction does not reach
 };
 
 // Shared bump-allocated W^X executable code cache for multi-bundle JITs:
@@ -62,7 +71,9 @@ struct JitImage {
   void* funcTable = nullptr;       // Windows: the registered function table
   Vec<void*> dlHandles;            // dlopen handles for external shared libraries
   Vec<Pair<Sym, u64>> extGot;      // external symbol name -> GOT slot address (for runtime patching)
-  Vec<Pair<Sym, u64>> extRel32;    // external symbol name -> direct x86-64 rel32 call/jmp site (0xE8/0xE9)
+  Vec<JitExtCall> extRel32;
+  u64 stubVA = 0;  // stub i jumps to the address in extGot[i]
+  u32 stubSize = 0;
   struct TlsState* tls = nullptr;  // the threads' blocks of thread-local variables
 
   JitImage() = default;
@@ -86,6 +97,8 @@ struct JitImage {
   const SafepointEntry* lookupSafepoint(const Obj& o, const void* pc) const;
   const TrapSite* lookupTrap(const Obj& o, const void* pc) const;
   bool patchGotSym(Sym sym, void* newAddr);
+  bool patchGotSlot(u32 slot, void* newAddr);
+  bool patchExtCall(const JitExtCall& call, void* newAddr);
   bool patchCallSym(Sym sym, void* newAddr);
   bool patchGot(const char* name, void* newAddr);
   bool patchCall(const char* name, void* newAddr);

@@ -467,7 +467,7 @@ struct HostSyms {
         return c ? c < 0 : a < b;
       });
   }
-  void* find(const char* name) const {
+  const JitSym* find(const char* name) const {
     u32 lo = 0, hi = sorted ? syms.n : 0;
     while (lo < hi) {
       const u32 mid = lo + (hi - lo) / 2;
@@ -478,7 +478,7 @@ struct HostSyms {
     }
     for (const u32 end = sorted ? std::min(lo + 1, syms.n) : syms.n; lo < end; lo++)
       if (!strcmp(syms[lo]->name, name))
-        return syms[lo]->addr;
+        return syms[lo];
     return nullptr;
   }
 };
@@ -488,8 +488,8 @@ static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, const 
   if (std::string_view(name) == JIT_TLS_BLOCK)
     return (void*)tlsBlock;
 #endif
-  if (void* p = hostSyms.find(name))
-    return p;
+  if (const JitSym* s = hostSyms.find(name); s && s->addr)
+    return s->addr;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : libs)
     if (void* p = dlsym(h, name))
@@ -707,7 +707,7 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   u64 bssAl = sectAlign(o, Global::BSS, SECT_ALIGN);
   Vec<i32> fnSlot;
   Vec<u32> extSyms;
-  Vec<u8> slotForced;
+  Vec<u8> slotForced, slotFixed;
   // a word of an external datum's or function's address, not of the stub's
   auto extWord = [&](const DataReloc& r) {
     return r.skind == RS_DATA ? o.dataSec[r.sym] == Global::NONE : o.importWords && r.skind == RS_FUNC && !o.funcs[r.sym].emitted;
@@ -803,8 +803,13 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #endif
     const HostSyms host(hostSyms);
     extFnAddrs.resize(extFns.n);
-    for (u32 k = 0; k < extFns.n; k++)
-      extFnAddrs[k] = resolveExt(host, dlHandles, S(o.funcs[extFns[k]].name));
+    slotFixed.assign(extFns.n, 0);
+    for (u32 k = 0; k < extFns.n; k++) {
+      const char* name = S(o.funcs[extFns[k]].name);
+      extFnAddrs[k] = resolveExt(host, dlHandles, name);
+      if (const JitSym* s = host.find(name))
+        slotFixed[k] = s->fixed;
+    }
     if (hasExtWords)
       for (const DataReloc& r : o.dataRelocs)
         extWords.push(!extWord(r)          ? nullptr
@@ -812,7 +817,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
                                            : resolveExt(host, dlHandles, S(o.funcs[r.sym].name)));
   };
   auto finishExtPlt = [&]() {
-    // On x86-64 with a known code-cache base, direct-call targets within +/-1 GB skip PLT+GOT entirely.
+    // On x86-64 with a known code-cache base, calls of targets within +/-1 GB are direct. Those that can get another
+    // target keep their stub, as that can be out of reach
     if (useCache && T.elfMachine == EM_X86_64 && extFns.n) {
       directExt.assign(o.funcs.n, nullptr);
       Vec<u32> keepFns;
@@ -825,7 +831,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
         i64 dist = (i64)(uintptr_t)extFnAddrs[k] - (i64)(uintptr_t)cacheDst;
         if (!slotForced[k] && dist >= -(1ll << 30) && dist <= (1ll << 30)) {
           isDirect[k] = 1;
-        } else {
+        }
+        if (!isDirect[k] || !slotFixed[k]) {
           newSlot[k] = (i32)keepFns.n;
           keepFns.push(extFns[k]);
           keepAddrs.push(extFnAddrs[k]);
@@ -833,12 +840,9 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       }
       for (u32 s : extSyms) {
         i32 k = fnSlot[s];
-        if (isDirect[(u32)k]) {
+        if (isDirect[(u32)k])
           directExt[s] = extFnAddrs[(u32)k];
-          fnSlot[s] = -1;
-        } else {
-          fnSlot[s] = newSlot[(u32)k];
-        }
+        fnSlot[s] = newSlot[(u32)k];
       }
       extFns = std::move(keepFns);
       extFnAddrs = std::move(keepAddrs);
@@ -862,12 +866,18 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
       u64 wrap = T.ptrBits() == 32 ? 0xffffffffull : ~0ull;
       for (const Reloc& r : o.relocs)
         if (r.skind == RS_FUNC && r.sym < directExt.n && directExt[r.sym]) {
+          const bool isBranch = r.off > 0 && (o.text[r.off - 1] == 0xE8 || o.text[r.off - 1] == 0xE9);
+          const i32 slot = fnSlot[r.sym];
+          if (!isBranch && slot >= 0)
+            continue;  // only the stub can get another target
           T.applyReloc(o, r, L.textVA + r.off, ((u64)(uintptr_t)directExt[r.sym] + r.addend) & wrap);
-          if (r.off > 0 && (o.text[r.off - 1] == 0xE8 || o.text[r.off - 1] == 0xE9))
-            extRel32.push(Pair<Sym, u64>{o.funcs[r.sym].name, L.textVA + r.off - 1});
+          if (isBranch)
+            extRel32.push(JitExtCall{o.funcs[r.sym].name, L.textVA + r.off - 1, slot >= 0 ? (u32)slot : JitExtCall::NO_SLOT});
         }
     }
     if (extFns.n) {
+      stubVA = L.textVA + pltBase;
+      stubSize = pltEnt;
       Vec<u8> stub;
       for (u32 k = 0; k < extFns.n; k++) {
         stub.n = 0;
@@ -1218,28 +1228,43 @@ bool JitImage::patchGotSym(Sym sym, void* newAddr) {
   if (!extGot.n)
     return false;
   bool any = false;
-  for (const auto& e : extGot)
-    if (e.first == sym) {
-      void* slot = (void*)(uintptr_t)e.second;
-      if (rwBase) {
-        memcpy(slot, &newAddr, sizeof(void*));
-      } else {
-#if !defined(_WIN32)
-        u64 page = hostPageSize();
-        uintptr_t pStart = (uintptr_t)slot & ~(uintptr_t)(page - 1);
-        uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)slot + sizeof(void*)), page);
-        size_t pSpan = (size_t)(pEnd - pStart);
-        if (mprotect((void*)pStart, pSpan, PROT_READ | PROT_WRITE) != 0)
-          return false;
-        memcpy(slot, &newAddr, sizeof(void*));
-        mprotect((void*)pStart, pSpan, fromCache ? (PROT_READ | PROT_EXEC) : PROT_READ);
-#else
-        memcpy(slot, &newAddr, sizeof(void*));
-#endif
-      }
+  for (u32 i = 0; i < extGot.n; i++)
+    if (extGot[i].first == sym) {
+      if (!patchGotSlot(i, newAddr))
+        return false;
       any = true;
     }
   return any;
+}
+
+bool JitImage::patchGotSlot(u32 i, void* newAddr) {
+  void* slot = (void*)(uintptr_t)extGot[i].second;
+#if !defined(_WIN32)
+  if (!rwBase) {
+    u64 page = hostPageSize();
+    uintptr_t pStart = (uintptr_t)slot & ~(uintptr_t)(page - 1);
+    uintptr_t pEnd = (uintptr_t)alignUp((u64)((uintptr_t)slot + sizeof(void*)), page);
+    size_t pSpan = (size_t)(pEnd - pStart);
+    if (mprotect((void*)pStart, pSpan, PROT_READ | PROT_WRITE) != 0)
+      return false;
+    memcpy(slot, &newAddr, sizeof(void*));
+    mprotect((void*)pStart, pSpan, fromCache ? (PROT_READ | PROT_EXEC) : PROT_READ);
+    return true;
+  }
+#endif
+  memcpy(slot, &newAddr, sizeof(void*));
+  return true;
+}
+
+// The call goes to newAddr: itself, or through its stub if that is too far away
+bool JitImage::patchExtCall(const JitExtCall& call, void* newAddr) {
+  const void* site = (const void*)(uintptr_t)call.second;
+  if (call.slot != JitExtCall::NO_SLOT && !patchGotSlot(call.slot, newAddr))
+    return false;
+  if (jitPatchBranch(rwAddr(site), site, newAddr))
+    return true;
+  return call.slot != JitExtCall::NO_SLOT &&
+         jitPatchBranch(rwAddr(site), site, (const void*)(uintptr_t)(stubVA + (u64)call.slot * stubSize));
 }
 
 bool JitImage::patchCallSym(Sym sym, void* newAddr) {
@@ -1247,10 +1272,8 @@ bool JitImage::patchCallSym(Sym sym, void* newAddr) {
     return false;
   bool any = patchGotSym(sym, newAddr);
   for (const auto& e : extRel32)
-    if (e.first == sym) {
-      const void* rxSite = (const void*)(uintptr_t)e.second;
-      any |= jitPatchBranch(rwAddr(rxSite), rxSite, newAddr);
-    }
+    if (e.first == sym)
+      any |= patchExtCall(e, newAddr);
   return any;
 }
 

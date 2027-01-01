@@ -604,7 +604,7 @@ static bool testJitFeatures(Target& T) {
       b->insts.push(f->newInst(Op::Ret, IT_VOID, b, IRFunc::zeroLoc, r2));
 
       Vec<JitSym> syms;
-      syms.push(JitSym{"callee1", fn1Ptr});
+      syms.push(JitSym{"callee1", fn1Ptr, true});
       syms.push(JitSym{"patch_fn", (void*)&patchTargetA});
       StrBuf err;
       if (!jitCompileIR(M, T, opt, img2, o2, &err, &syms, nullptr, &cache))
@@ -613,13 +613,37 @@ static bool testJitFeatures(Target& T) {
       if (!fn2 || fn2(5) != 115)
         return fprintf(stderr, "testJitFeatures(cache2): got %lld want 115\n", fn2 ? (long long)fn2(5) : -1ll), false;
 #if defined(__x86_64__) && defined(__linux__)
-      // Near-text JitCodeCache hint puts both cross-bundle and host C++ calls within +/-1 GB (zero PLT/GOT!).
-      if (img2.extGot.n != 0 || img2.extRel32.n < 2)
+      // Near-text JitCodeCache hint puts both cross-bundle and host C++ calls within +/-1 GB: both are direct, and
+      // only the one that can be patched has a slot for targets out of reach
+      if (img2.extGot.n != 1 || img2.extRel32.n < 2)
         return fprintf(stderr, "testJitFeatures(near-text): extGot=%u extRel32=%u\n", img2.extGot.n, img2.extRel32.n), false;
 #endif
       // Live patch patch_fn -> patchTargetB via unified patchCall() (handles both GOT and direct rel32 sites).
       if (!img2.patchCall("patch_fn", (void*)&patchTargetB) || fn2(5) != 315)
         return fprintf(stderr, "testJitFeatures(patchCall): got %lld want 315\n", (long long)fn2(5)), false;
+
+      // A target that a direct call does not reach: an image of its own lies far from the program's text
+      IRModule farM;
+      farM.wordBits = T.wordBits();
+      farM.ptrBits = T.ptrBits();
+      farM.bigEndian = T.bigEndian;
+      farM.cc = T.cc;
+      IRFunc* ff = addFunc(farM, "far_fn", IT_W, {IT_W}, true);
+      Block* fb = ff->newBlock(nullptr);
+      Inst* fx = ff->newInst(Op::Arg, IT_W, fb);
+      fb->insts.push(fx);
+      Inst* fr = ff->newInst(Op::Mul, IT_W, fb, IRFunc::zeroLoc, fx, ff->newConst(7, IT_W, fb));
+      fb->insts.push(fr);
+      fb->insts.push(ff->newInst(Op::Ret, IT_VOID, fb, IRFunc::zeroLoc, fr));
+      JitImage farImg;
+      Obj farObj;
+      if (!jitCompileIR(farM, T, opt, farImg, farObj, &err))
+        return fprintf(stderr, "testJitFeatures(far) failed: %s\n", err.c_str()), false;
+      void* farFn = farImg.lookup(farObj, "far_fn");
+      if (!img2.patchCall("patch_fn", farFn) || fn2(5) != 735)
+        return fprintf(stderr, "testJitFeatures(far target): got %lld want 735\n", (long long)fn2(5)), false;
+      if (!img2.patchCall("patch_fn", (void*)&patchTargetB) || fn2(5) != 315)
+        return fprintf(stderr, "testJitFeatures(near again): got %lld want 315\n", (long long)fn2(5)), false;
     }
   }
 

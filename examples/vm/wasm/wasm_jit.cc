@@ -663,8 +663,8 @@ struct WasmCode {
 
   struct Site {
     JitImage* img;
-    const void* branch;  // or null: the slot of the name
-    Sym name;
+    uint32_t at;  // in extRel32 or extGot
+    bool isBranch;
   };
   std::vector<std::vector<Site>> sites;  // calls of functions without code
   std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
@@ -5239,15 +5239,19 @@ bool WasmCode::makeFunc(uint32_t func, std::string& err) {
   out.stubFns[func] = out.codeFns[func] = fn;
   out.hasCode[func] = true;
   for (const Site& at : sites[func])
-    if (at.branch)
-      jitPatchBranch(at.img->rwAddr(at.branch), at.branch, fn);
+    if (at.isBranch)
+      at.img->patchExtCall(at.img->extRel32[at.at], fn);
     else
-      at.img->patchGotSym(at.name, fn);
+      at.img->patchGotSlot(at.at, fn);
   std::vector<Site>().swap(sites[func]);
-  for (const auto* slots : {&img->extRel32, &img->extGot})
-    for (const auto& e : *slots)
-      if (auto it = names.find(e.first); it != names.end() && !out.hasCode[it->second])
-        sites[it->second].push_back({img, slots == &img->extRel32 ? (const void*)(uintptr_t)e.second : nullptr, e.first});
+  auto addSite = [&](Sym name, uint32_t at, bool isBranch) {
+    if (auto it = names.find(name); it != names.end() && !out.hasCode[it->second])
+      sites[it->second].push_back({img, at, isBranch});
+  };
+  for (uint32_t i = 0; i < img->extRel32.n; i++)
+    addSite(img->extRel32[i].first, i, true);
+  for (uint32_t i = 0; i < img->extGot.n; i++)
+    addSite(img->extGot[i].first, i, false);
   return true;
 }
 
