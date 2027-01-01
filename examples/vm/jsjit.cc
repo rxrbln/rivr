@@ -1115,7 +1115,7 @@ struct ReEngine;
 // Names of a source and what LazyScan knows of them at its current position
 struct LazyNames {
   std::string hiddenPrefix;             // see Parser
-  bool hostScript = false;
+  bool hostScript = false, module = false;
   std::deque<std::string> names;
   std::unordered_map<std::string_view, u32> ids;
   std::vector<u32> declared;            // number of open scopes with the name
@@ -1863,11 +1863,18 @@ struct JSDataView {
   JSObject* bufferObj = nullptr;
   u32 byteOffset = 0, byteLen = 0;
 };
+struct Upval;
+// The exports of a module as the members of its namespace object, in the order of their names
+struct JSModuleNs {
+  std::vector<std::pair<u32, Upval*>> members;  // property id and cell
+  std::unordered_map<u32, u32> at;              // place in them by property id
+};
 struct JSProxy {
   JSVal target = JS_UNDEF, handler = JS_UNDEF;
   bool revoked = false;
   bool isCallable = false;
   bool isSuper = false;  // reference to `super`: access to the target, null too, with `handler` as this
+  std::shared_ptr<JSModuleNs> ns = nullptr;  // is the namespace object of a module, without traps
 };
 // ECMA-402 15.1.3: how many digits a number is written with
 struct JSIntlDigits {
@@ -2209,6 +2216,28 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 #endif
 
 struct JSRuntime;
+struct JSModuleTable;
+static bool markModules(JSRuntime* rt, bool minor, bool scoped);
+static void dropModules(JSRuntime* rt);
+
+// --- Modules (ECMA-262 16.2.1). The engine opens no file and no address: the host finds and fetches ---
+struct JSModule;  // belongs to the runtime, and lives as long as its global object
+struct JSModuleRequest {
+  std::string specifier;                                        // as written
+  std::vector<std::pair<std::string, std::string>> attributes;  // with { type: "json" }
+  u32 line = 0, column = 0;                                     // of the specifier; 0 for import()
+};
+struct JSModuleHost {
+  // Wanted: the module for a request in the file `referrer`. The host answers with exactly one of finishModuleLoad() and
+  // failModuleLoad(), in this call or later. It keeps the map from address to module itself: the same address gives the
+  // same module, and an address that failed the same error again
+  void (*load)(JSRuntime* rt, u32 loadId, const JSModuleRequest& req, const std::string& referrer, JSVal globalObject, void* data) = nullptr;
+  // Before the first load() for a module: moduleRequests() has all that will be wanted, to fetch it side by side
+  void (*prepare)(JSRuntime* rt, JSModule* m, void* data) = nullptr;
+  // Fills import.meta, which has no properties otherwise
+  void (*meta)(JSRuntime* rt, JSModule* m, JSObject* meta, void* data) = nullptr;
+  void* data = nullptr;
+};
 #ifdef RIVR_JS_WASM
 struct JSWasmState;
 static void markWasmRoots(JSRuntime* rt, bool minor = false);
@@ -4611,6 +4640,9 @@ struct JSRuntime {
         auto* pr = static_cast<JSProxy*>(o->nativeData);
         markVal(pr->target);
         markVal(pr->handler);
+        if (pr->ns)
+          for (const auto& m : pr->ns->members)
+            markVal(fromPtr(TAG_UPVAL, m.second));
         break;
       }
       case NK_PROMISE: {
@@ -5886,6 +5918,7 @@ struct JSRuntime {
 #ifdef RIVR_JS_WASM
     markWasmRoots(this, minor);
 #endif
+    markModules(this, minor, false);
     if (hostMarkRoots)
       hostMarkRoots(this, hostMarkData);
     auto markMtQueue = [&](const MicrotaskRing& q) {
@@ -6352,6 +6385,7 @@ struct JSRuntime {
                 chg = true;
               }
           }
+        chg |= markModules(this, false, true);
         for (size_t i = 0; i < gcScopedProtos.size();)
           if (JSProto* p = gcScopedProtos[i]; scriptScopes[p->scope].obj && ObjSlabPool::isMarkedBit(scriptScopes[p->scope].obj)) {
             gcScopedProtos[i] = gcScopedProtos.back();
@@ -6426,8 +6460,10 @@ struct JSRuntime {
       } else {
         ++it;
       }
-    if (scriptScopeIds.size() != nScopes)
+    if (scriptScopeIds.size() != nScopes) {
       dropScopedProtos();
+      dropModules(this);
+    }
     pruneWeakVec(liveWeakMaps);
     pruneWeakVec(liveWeakSets);
     pruneWeakVec(liveWeakRefs);
@@ -9417,11 +9453,24 @@ struct JSRuntime {
     gcTop = gf.prev;
     return ok;
   }
+  // Namespace objects of modules, ECMA-262 10.4.6
+  bool nsHas(const JSModuleNs& ns, u32 pid) const { return pid == propSymToStringTag || ns.at.count(pid); }
+  JSVal nsGet(const JSModuleNs& ns, u32 pid) {
+    const auto it = ns.at.find(pid);
+    if (it == ns.at.end())
+      return pid == propSymToStringTag ? fromPtr(TAG_STR, newString("Module", true)) : JS_UNDEF;
+    const JSVal v = ns.members[it->second].second->val;
+    if (v == JS_TDZ)
+      throwTdz(pid + 1);
+    return v;
+  }
   [[gnu::noinline, gnu::cold]] JSVal proxyGet(JSObject* pObj, JSVal keyVal, JSVal receiver) {
     checkStack();
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       return superGet(pr->target, propKeyId(keyVal), pr->handler);
+    if (pr->ns)
+      return nsGet(*pr->ns, propKeyId(keyVal));
     JSVal roots[6] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 6};
     gcTop = &gf;
@@ -9465,6 +9514,8 @@ struct JSRuntime {
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       return superSet(pObj, pr, propKeyId(keyVal), val);
+    if (pr->ns)
+      return false;
     JSVal roots[7] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, val, receiver, JS_UNDEF};
     GcFrame gf{gcTop, roots, 7};
     gcTop = &gf;
@@ -9505,6 +9556,8 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] bool proxyHas(JSObject* pObj, JSVal keyVal) {
     checkStack();
     auto* pr = requireProxy(pObj);
+    if (pr->ns)
+      return nsHas(*pr->ns, propKeyId(keyVal));
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
     gcTop = &gf;
@@ -9539,6 +9592,8 @@ struct JSRuntime {
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       throwRefError("Unsupported reference to 'super'");
+    if (pr->ns)
+      return !nsHas(*pr->ns, propKeyId(keyVal));
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
     gcTop = &gf;
@@ -9637,6 +9692,7 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] JSVal proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal);
   [[gnu::noinline, gnu::cold]] bool proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal);
   [[gnu::noinline, gnu::cold]] JSVal proxyOwnKeys(JSObject* pObj);
+  [[gnu::noinline, gnu::cold]] bool nsDefine(const JSModuleNs& ns, u32 pid, JSVal desc);
 
   // The next object of a chain, which can be a ring only through a proxy; `proxies` counts those
   JSVal nextProto(JSVal v, u32& proxies) {
@@ -9670,6 +9726,8 @@ struct JSRuntime {
       }
       if (ic)
         ic->mega = true;
+      if (const auto* pr = asNative<JSProxy, NK_PROXY>(o); pr && pr->ns)
+        return nsGet(*pr->ns, pid);
       return proxyGet(o, propKeyToVal(pid), receiver ? receiver : fromPtr(TAG_OBJ, o));
     }
     if (__builtin_expect((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS, 0)) {
@@ -12749,10 +12807,26 @@ struct JSRuntime {
   bool (*hostAllowsWasm)(JSRuntime* rt) = nullptr;
   // Host names of class URL with other letters than ASCII, percent-decoded, or with xn--: the ASCII form (UTS 46), or false
   bool (*hostNameToAscii)(std::string_view name, std::string& out) = nullptr;
+  // Module records. import() uses them as well, with its file as referrer, unless hostImport is set
+  JSModuleHost moduleHost;  // without load() every import fails with a TypeError
+  std::shared_ptr<JSModuleTable> modules;
+  // Parses only. Throws the SyntaxError; its place is that of errorPlace(). `globalObject` as in evalSource()
+  JSModule* parseModule(std::string_view src, std::string_view url, JSVal globalObject = JS_UNDEF);
+  // A module without source, for JSON and the like
+  JSModule* newDataModule(std::string_view url, const std::vector<std::pair<std::string, JSVal>>& exports, JSVal globalObject = JS_UNDEF);
+  // The answers to load(). The host may still give them when the global object of the import is gone; they do nothing then
+  void finishModuleLoad(u32 loadId, JSModule* m);
+  void failModuleLoad(u32 loadId, JSVal error);
+  // Loads what the module imports, links and evaluates, the last two in a job (drainMicrotasks()). The promise is for its
+  // namespace object, and waits for await at the top level. An error is reported by this promise alone
+  JSVal importModule(JSModule* m);
+  JSVal moduleNamespace(JSModule* m);  // of linked modules only
+  const std::vector<JSModuleRequest>& moduleRequests(const JSModule* m) const;
+  const std::string& moduleUrl(const JSModule* m) const;
   std::string resolveModulePath(std::string_view reqPath, const std::string& fromDir);
   JSVal loadModuleImpl(std::string_view reqPath, JSObject** outAsyncPromise);
   JSVal requireModule(std::string_view reqPath);
-  JSVal dynImport(JSVal spec, u32 referrer);
+  JSVal dynImport(JSVal spec, u32 referrer, JSVal options = JS_UNDEF);
 };
 
 // --- Standard Builtins ---
@@ -26682,6 +26756,8 @@ static JSVal natReflectOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns)
+    return JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propGetProtoOf);
   if (!isNullish(trap)) {
@@ -26702,6 +26778,8 @@ JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
 bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns)
+    return proto == JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propSetProtoOf);
   if (!isNullish(trap)) {
@@ -26721,6 +26799,8 @@ bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
 bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns)
+    return false;
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propIsExtensible);
   if (!isNullish(trap)) {
@@ -26737,6 +26817,8 @@ bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
 bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns)
+    return true;
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propPreventExtensions);
   if (!isNullish(trap)) {
@@ -26752,6 +26834,12 @@ bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
 JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns) {
+    const u32 pid = propKeyId(keyVal);
+    if (!nsHas(*pr->ns, pid))
+      return JS_UNDEF;
+    return makeDataDesc(this, nsGet(*pr->ns, pid), pid != propSymToStringTag, pid != propSymToStringTag, false);
+  }
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propGetOwnPropDesc);
   bool isGlobalProxy = (isTag(globalThisVal, TAG_OBJ) && pObj == asPtr<JSObject>(globalThisVal));
@@ -26785,9 +26873,29 @@ JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   JSVal a[2] = {target, keyVal};
   return natObjectGetOwnPropDesc(this, JS_UNDEF, a, 2);
 }
+// Only what changes nothing is accepted
+bool JSRuntime::nsDefine(const JSModuleNs& ns, u32 pid, JSVal desc) {
+  if (!nsHas(ns, pid))
+    return false;
+  JSVal roots[2] = {desc, nsGet(ns, pid)};
+  GcFrame gf{gcTop, roots, 2};
+  gcTop = &gf;
+  const bool own = pid != propSymToStringTag;
+  const auto has = [&](u32 id) { return evalBin(B_IN, propKeyToVal(id), roots[0]) == JS_TRUE; };
+  const auto flagIs = [&](const char* name, bool want) {
+    const u32 id = internProp(name);
+    return !has(id) || isTruthy(getProp(roots[0], id)) == want;
+  };
+  const bool ok = flagIs("configurable", false) && flagIs("enumerable", own) && !has(propGet) && !has(propSet) && flagIs("writable", own) &&
+                  (!has(propValue) || jsSameValue(getProp(roots[0], propValue), roots[1]));
+  gcTop = gf.prev;
+  return ok;
+}
 bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns)
+    return nsDefine(*pr->ns, propKeyId(keyVal), descVal);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propDefineProperty);
   if (!isNullish(trap)) {
@@ -26828,6 +26936,16 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
 JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
   checkStack();
   auto* pr = requireProxy(pObj);
+  if (pr->ns) {
+    const std::shared_ptr<JSModuleNs> ns = pr->ns;
+    JSArray* keys = newArray((u32)ns->members.size() + 1);
+    u32 n = 0;
+    for (const auto& m : ns->members)
+      keys->data[n++] = propKeyToVal(m.first);
+    keys->data[n] = propKeyToVal(propSymToStringTag);
+    keys->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
+    return fromPtr(TAG_ARR, keys);
+  }
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propOwnKeys);
   if (!isNullish(trap)) {
@@ -38012,14 +38130,16 @@ struct Lexer {
     return (unsigned char)c == 0xe2 && i + 2 < src.size() && (unsigned char)src[i + 1] == 0x80 &&
            ((unsigned char)src[i + 2] == 0xa8 || (unsigned char)src[i + 2] == 0xa9);
   }
-  explicit Lexer(std::string_view s) : src(s) {
+  bool module = false;  // without HTML-like comments, and `await` is no name
+
+  explicit Lexer(std::string_view s, bool isModule = false) : src(s), module(isModule) {
     if (src.size() >= 2 && src[0] == '#' && src[1] == '!')
       while (pos < src.size() && !isLineTermAt(pos))
         pos++;
     next();
   }
   // Starts within a source
-  Lexer(std::string_view s, size_t pos_, u32 line_, size_t lineStart_) : src(s), pos(pos_), lineStart(lineStart_), line(line_) { next(); }
+  Lexer(std::string_view s, size_t pos_, u32 line_, size_t lineStart_, bool isModule) : src(s), pos(pos_), lineStart(lineStart_), line(line_), module(isModule) { next(); }
   static bool canStartRegexAfter(int k) {
     return !(k == T_ID || k == T_PRIV_ID || k == T_NUM || k == T_BIGINT || k == T_STR || k == T_REGEX ||
              k == T_TRUE || k == T_FALSE || k == T_NULL || k == T_UNDEF || k == T_THIS ||
@@ -38444,8 +38564,8 @@ struct Lexer {
           pos = std::min(sz, pos + 2);
         }
       } else if (uc < 0x80) {
-        if ((uc == '<' && pos + 3 < sz && data[pos + 1] == '!' && data[pos + 2] == '-' && data[pos + 3] == '-') ||
-            ((hadNewline || pos == 0) && uc == '-' && pos + 2 < sz && data[pos + 1] == '-' && data[pos + 2] == '>')) {
+        if ((uc == '<' && !module && pos + 3 < sz && data[pos + 1] == '!' && data[pos + 2] == '-' && data[pos + 3] == '-') ||
+            ((hadNewline || pos == 0) && uc == '-' && !module && pos + 2 < sz && data[pos + 1] == '-' && data[pos + 2] == '>')) {
           while (pos < sz && !isLineTermAt(pos))
             pos++;
         } else {
@@ -38703,6 +38823,13 @@ enum class AstKind : u8 {
 struct ImportSpec {
   std::string imported, local;
   bool isDefault = false, isNamespace = false;
+  u32 pos = ~0u;
+};
+// The string behind `from`, or that of an import without names
+struct ImportSource {
+  u32 pos = ~0u;
+  std::vector<std::pair<std::string, std::string>> attributes;
+  bool star = false;  // export * from
 };
 struct Param {
   std::string name;
@@ -38943,14 +39070,16 @@ struct Parser {
   const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
   bool allowAwait() const { return inAsync || fnDepth == 0; }
 
-  explicit Parser(std::string_view src, JSRuntime* r = nullptr) : lex(src), rt(r) {
+  explicit Parser(std::string_view src, JSRuntime* r = nullptr, bool isModule = false) : lex(src, isModule), rt(r), strict(isModule) {
     astCut = false;
+    if (isModule)
+      allowed = {false, false, false, false, true, true};
     if (r)
       lazyMinSource = r->lazyMinSource;
   }
   // For the body of a function that was skipped, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
-      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart), rt(r), fnDepth(1), sharedSrc(buf),
+      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart, b.names && b.names->module), rt(r), fnDepth(1), sharedSrc(buf),
         lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), hostScript(b.names && b.names->hostScript) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
@@ -39049,7 +39178,7 @@ struct Parser {
     switch (s.size()) {
     case 3: return strict && s == "let";
     case 4: return s == "enum";
-    case 5: return s == "yield" ? strict || inGen : s == "await" && (inAsync || !allowed.awaitName);
+    case 5: return s == "yield" ? strict || inGen : s == "await" && (inAsync || lex.module || !allowed.awaitName);
     case 6: return strict && (s == "public" || s == "static");
     case 7: return strict && (s == "package" || s == "private");
     case 9: return strict && (s == "interface" || s == "protected");
@@ -39370,6 +39499,7 @@ struct Parser {
       lazyNames = std::make_shared<LazyNames>();
       lazyNames->hiddenPrefix = hiddenPrefix;
       lazyNames->hostScript = hostScript;
+      lazyNames->module = lex.module;
     }
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
@@ -39637,80 +39767,94 @@ struct Parser {
     extOf(n).vars.push_back(std::move(vi));
   }
 
-  [[gnu::noinline, gnu::cold]] Ast* parseImport() {
-    Ast* n = mk(AstKind::Import);
-    if (lex.kind == T_STR) {
-      n->str = lex.text;
-      lex.next();
-      eatSemi();
-      return n;
-    }
-    if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-      Lexer sv = lex;
-      lex.next();
-      if (lex.kind != '*' && lex.kind != T_ID)
-        lex = sv;
-    }
-    if (lex.kind == T_ID) {
-      extOf(n).imports.push_back(ImportSpec{"default", lex.text, true, false});
-      lex.next();
-      if (match(',')) {
-        if (match('*')) {
-          if (!(lex.kind == T_ID && lex.text == "as"))
-            err("expected 'as'");
-          lex.next();
-          extOf(n).imports.push_back(ImportSpec{"*", lex.text, false, true});
-          expect(T_ID);
-        } else if (match('{')) {
-          while (lex.kind != '}' && lex.kind != T_EOF) {
-            std::string imp = eatPropName(), loc = imp;
-            if (lex.kind == T_ID && lex.text == "as") {
-              lex.next();
-              loc = lex.text;
-              expect(T_ID);
-            }
-            extOf(n).imports.push_back(ImportSpec{imp, loc, false, false});
-            if (!match(','))
-              break;
-          }
-          expect('}');
-        }
-      }
-    } else if (match('*')) {
-      if (!(lex.kind == T_ID && lex.text == "as"))
-        err("expected 'as'");
-      lex.next();
-      extOf(n).imports.push_back(ImportSpec{"*", lex.text, false, true});
-      expect(T_ID);
-    } else if (match('{')) {
-      while (lex.kind != '}' && lex.kind != T_EOF) {
-        std::string imp = eatPropName(), loc = imp;
-        if (lex.kind == T_ID && lex.text == "as") {
-          lex.next();
-          loc = lex.text;
-          expect(T_ID);
-        }
-        extOf(n).imports.push_back(ImportSpec{imp, loc, false, false});
-        if (!match(','))
-          break;
-      }
-      expect('}');
-    }
-    if (!(lex.kind == T_ID && lex.text == "from"))
-      err("expected 'from' in import");
-    lex.next();
+  std::unordered_map<const Ast*, ImportSource> importSources;
+  // from "address" with { type: "json" }; `assert` is the old form
+  void parseImportSource(Ast* n) {
     if (lex.kind != T_STR)
       err("expected module path string");
+    ImportSource& from = importSources[n];
+    from.pos = (u32)lex.tokStart;
     n->str = lex.text;
+    n->num = 1;  // the address may be empty
     lex.next();
-    if (lex.kind == T_ID && (lex.text == "with" || lex.text == "assert")) {
+    if (lex.kind != T_ID || (lex.text != "with" && (lex.text != "assert" || lex.hadNewline)))
+      return;
+    lex.next();
+    expect('{');
+    while (lex.kind != '}') {
+      std::string key = eatPropName();
+      expect(':');
+      if (lex.kind != T_STR)
+        err("unexpected token");
+      for (const auto& a : from.attributes)
+        if (a.first == key)
+          err("Import attributes has a duplicate key");
+      from.attributes.push_back({std::move(key), lex.text});
       lex.next();
-      if (match('{')) {
-        while (lex.kind != '}' && lex.kind != T_EOF)
-          lex.next();
-        match('}');
-      }
+      if (!match(','))
+        break;
     }
+    expect('}');
+  }
+  void eatFrom() {
+    if (!(lex.kind == T_ID && lex.text == "from"))
+      err("unexpected token");
+    lex.next();
+  }
+  std::string importLocal() {
+    if (lex.kind != T_ID && lex.kind != T_OF && lex.kind != T_UNDEF)
+      err("unexpected token");
+    std::string name = lex.text;
+    lex.next();
+    return name;
+  }
+  // * as name, { a, b as c }
+  void parseImportNames(Ast* n) {
+    const u32 pos = (u32)lex.tokStart;
+    if (match('*')) {
+      if (!(lex.kind == T_ID && lex.text == "as"))
+        err("unexpected token");
+      lex.next();
+      extOf(n).imports.push_back(ImportSpec{"*", importLocal(), false, true, pos});
+      return;
+    }
+    expect('{');
+    while (lex.kind != '}') {
+      const u32 at = (u32)lex.tokStart;
+      const int kind = lex.kind;
+      std::string imp = eatPropName(), loc = imp;
+      if (lex.kind == T_ID && lex.text == "as") {
+        lex.next();
+        loc = importLocal();
+      } else if (kind != T_ID && kind != T_OF && kind != T_UNDEF)
+        err("unexpected token");
+      extOf(n).imports.push_back(ImportSpec{imp, loc, false, false, at});
+      if (!match(','))
+        break;
+    }
+    expect('}');
+  }
+
+  [[gnu::noinline, gnu::cold]] Ast* parseImport() {
+    Ast* n = mk(AstKind::Import);
+    if (lex.kind != T_STR) {
+      if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
+        Lexer sv = lex;
+        lex.next();
+        if (lex.kind != '*' && (lex.kind != T_ID || lex.text == "from"))
+          lex = sv;
+      }
+      bool more = true;
+      if (lex.kind != '*' && lex.kind != '{') {
+        const u32 pos = (u32)lex.tokStart;
+        extOf(n).imports.push_back(ImportSpec{"default", importLocal(), true, false, pos});
+        more = match(',');
+      }
+      if (more)
+        parseImportNames(n);
+      eatFrom();
+    }
+    parseImportSource(n);
     eatSemi();
     return n;
   }
@@ -39718,23 +39862,19 @@ struct Parser {
   [[gnu::noinline, gnu::cold]] Ast* parseExport() {
     Ast* n = mk(AstKind::Export);
     if (match(T_DEFAULT)) {
-      n->flag = true;  // default export
+      n->flag = true;   // default export
+      n->flag2 = true;  // of a declaration
       size_t fStart = lex.tokStart;
+      Lexer save = lex;
       if (match(T_FN))
         n->a = parseFunc(false, false, fStart);
-      else if (lex.kind == T_ID && lex.text == "async") {
-        Lexer save = lex;
-        lex.next();
-        if (!lex.hadNewline && match(T_FN))
-          n->a = parseFunc(false, true, fStart);
-        else {
-          lex = save;
-          n->a = parseAssign();
-          eatSemi();
-        }
-      } else if (match(T_CLASS))
+      else if (match(T_CLASS))
         n->a = parseClass(false, fStart);
+      else if (lex.kind == T_ID && lex.text == "async" && (lex.next(), !lex.hadNewline && match(T_FN)))
+        n->a = parseFunc(false, true, fStart);
       else {
+        lex = save;
+        n->flag2 = false;
         n->a = parseAssign();
         eatSemi();
       }
@@ -39742,58 +39882,37 @@ struct Parser {
       return n;
     }
     if (match('*')) {
-      std::string nsName;
       if (lex.kind == T_ID && lex.text == "as") {
         lex.next();
-        nsName = eatPropName();
+        extOf(n).str2 = eatPropName();
       }
-      if (!(lex.kind == T_ID && lex.text == "from"))
-        err("expected 'from' in export *");
-      lex.next();
-      if (lex.kind != T_STR)
-        err("expected module path string");
-      n->str = lex.text;
-      if (!nsName.empty())
-        extOf(n).str2 = nsName;
-      lex.next();
-      if (lex.kind == T_ID && (lex.text == "with" || lex.text == "assert")) {
-        lex.next();
-        if (match('{')) {
-          while (lex.kind != '}' && lex.kind != T_EOF)
-            lex.next();
-          match('}');
-        }
-      }
+      eatFrom();
+      parseImportSource(n);
+      importSources[n].star = true;
       eatSemi();
       return n;
     }
     if (match('{')) {
-      while (lex.kind != '}' && lex.kind != T_EOF) {
+      int notName = 0;
+      while (lex.kind != '}') {
+        const u32 pos = (u32)lex.tokStart;
+        if (lex.kind != T_ID && lex.kind != T_OF && lex.kind != T_UNDEF)
+          notName = lex.kind;
         std::string loc = eatPropName(), exp = loc;
         if (lex.kind == T_ID && lex.text == "as") {
           lex.next();
           exp = eatPropName();
         }
-        extOf(n).imports.push_back(ImportSpec{exp, loc, false, false});
+        extOf(n).imports.push_back(ImportSpec{exp, loc, false, false, pos});
         if (!match(','))
           break;
       }
       expect('}');
       if (lex.kind == T_ID && lex.text == "from") {
         lex.next();
-        if (lex.kind != T_STR)
-          err("expected module path string");
-        n->str = lex.text;
-        lex.next();
-        if (lex.kind == T_ID && (lex.text == "with" || lex.text == "assert")) {
-          lex.next();
-          if (match('{')) {
-            while (lex.kind != '}' && lex.kind != T_EOF)
-              lex.next();
-            match('}');
-          }
-        }
-      }
+        parseImportSource(n);
+      } else if (notName)
+        err("unexpected token");
       eatSemi();
       return n;
     }
@@ -39819,7 +39938,7 @@ struct Parser {
       n->a = parseClass(true, fStart);
       return n;
     }
-    err("unexpected export declaration");
+    err("unexpected token");
   }
 
   // `fn`: a function can be declared here in sloppy code
@@ -41148,6 +41267,7 @@ struct Parser {
 
 // --- Bytecode Compiler (AST -> JSProto with Lexical Closures, Classes & Loop Hints) ---
 
+static JSVal natImportWith(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 struct Compiler {
   JSRuntime& rt;
   struct LoopCtx {
@@ -41234,6 +41354,9 @@ struct Compiler {
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
   u32 importSeq = 0;
+  const FnCtx* moduleBody = nullptr;  // its parent has the names that other functions of the module can see
+  bool nextIsModuleBody = false;
+  std::vector<bool> moduleNameSet;    // of the parent: a declaration has set it
 
   bool hasAnyWith() const {
     for (const FnCtx* cur = fc; cur; cur = cur->parent)
@@ -41959,6 +42082,8 @@ struct Compiler {
     }
   }
 
+  // 1 const, 2 the own name of a function expression, 3 an import that its module may set again
+  static bool neverChanges(u8 isConst) { return isConst && isConst != 3; }
   int resolveUpvalIn(FnCtx* ctx, const std::string& name) {
     if (auto it = ctx->upvalMap.find(name); it != ctx->upvalMap.end())
       return (int)it->second;
@@ -41970,7 +42095,7 @@ struct Compiler {
       ctx->proto->upvalDescs.push_back(UpvalDesc{true, (u32)pLoc});
       ctx->upvalMap[name] = idx;
       ctx->upvalIsConst.push_back(ctx->parent->localIsConst[(size_t)pLoc]);
-      if (idx < 64 && ctx->upvalIsConst.back())
+      if (idx < 64 && neverChanges(ctx->upvalIsConst.back()))
         ctx->proto->constUpvalMask |= (1ULL << idx);
       ctx->upvalMayTdz.push_back(ctx->parent->localIsLexical[(size_t)pLoc] && !ctx->parent->localInitDone[(size_t)pLoc]);
       return (int)idx;
@@ -41983,7 +42108,7 @@ struct Compiler {
       ctx->proto->upvalDescs.push_back(UpvalDesc{false, (u32)pUv});
       ctx->upvalMap[name] = idx;
       ctx->upvalIsConst.push_back((size_t)pUv < ctx->parent->upvalIsConst.size() ? ctx->parent->upvalIsConst[(size_t)pUv] : (u8)0u);
-      if (idx < 64 && ctx->upvalIsConst.back())
+      if (idx < 64 && neverChanges(ctx->upvalIsConst.back()))
         ctx->proto->constUpvalMask |= (1ULL << idx);
       ctx->upvalMayTdz.push_back((size_t)pUv < ctx->parent->upvalMayTdz.size() && ctx->parent->upvalMayTdz[(size_t)pUv]);
       return (int)idx;
@@ -42480,6 +42605,21 @@ struct Compiler {
     emit(BcOp::SetProp, addPropIC(rt.internProp(name)));
     fc->withTempsUsed--;
   }
+  // Whether a declaration of this name sets a cell of the module instead of a local
+  bool isModuleName(const std::string& name, bool isVar) const {
+    return moduleBody && fc == moduleBody && (isVar || fc->scopes.size() == 1) && fc->parent->scopes[0].count(name);
+  }
+  void emitSetModuleName(const std::string& name) {
+    const u32 uv = (u32)resolveUpvalIn(fc, name), slot = fc->parent->scopes[0].at(name);
+    emit(BcOp::StoreUpval, uv);
+    emit(BcOp::Pop);
+    if (moduleNameSet[slot] || !fc->loops.empty())
+      fc->parent->localReassigned[slot] = true;
+    moduleNameSet[slot] = true;
+    fc->parent->localInitDone[slot] = true;
+    fc->upvalMayTdz[uv] = false;
+  }
+
   void declareFn(const std::string& name) {
     bool varGlobal = isVarGlobal(name), inBlock = inBlockScope();
     if (varGlobal && !inBlock) {
@@ -42557,7 +42697,7 @@ struct Compiler {
     // Pre-declare all block-scoped lexical (let/const/using/class) bindings for TDZ & hoisting!
     if (!fc->scopes.empty()) {
       auto preDeclLex = [&](const std::string& nm, bool isConst, size_t declIdx, const Ast* selfInit) {
-        if (nm.empty() || fc->scopes.back().count(nm))
+        if (nm.empty() || fc->scopes.back().count(nm) || isModuleName(nm, false))
           return;
         bool cap = shouldBox(nm);
         u32 slot = allocLocal(nm, cap, isConst, true, false);
@@ -43112,6 +43252,138 @@ struct Compiler {
     emit(BcOp::Pop);
   }
 
+  // `fixed`: the variables of the function around `child` that are set once; direct: they are its locals, and not what it
+  // captured itself. once: that function runs once
+  static void markConstUpvals(JSProto* child, const std::vector<bool>& fixed, bool direct, bool once) {
+    std::vector<bool> childFixed(child->upvalDescs.size(), false);
+    for (size_t u = 0; u < child->upvalDescs.size(); u++) {
+      const UpvalDesc d = child->upvalDescs[u];
+      if (d.inLocal != direct || d.idx >= fixed.size() || !fixed[d.idx])
+        continue;
+      childFixed[u] = true;
+      if (u < 64) {
+        child->constUpvalMask |= (1ULL << u);
+        if (once)
+          child->iifeConstUpvalMask |= (1ULL << u);
+      }
+    }
+    for (JSProto* gc : child->subProtos)
+      if (gc && gc->evalSites.empty())
+        markConstUpvals(gc, childFixed, false, once);
+  }
+
+  // A name of a module that its functions or other modules use
+  struct ModuleName {
+    std::string name;
+    u8 isConst = 0;        // see neverChanges()
+    bool lexical = false;  // let, const, class and imports
+    bool ready = true;     // has its value before any code of the module runs
+    bool isImport = false;
+    bool fixed = false;  // result: is set once
+  };
+  // `init` makes the hoisted functions of a module, `body` runs it. Both get a cell for each of their upvalDescs, which
+  // are numbers in `names`
+  [[gnu::noinline, gnu::cold]] void compileModule(const Ast* prog, std::vector<ModuleName>& names, JSProto*& init, JSProto*& body) {
+    FnCtx env;
+    env.proto = newProto("<module>");
+    env.proto->isStrict = true;
+    env.proto->fileName = rt.currentParseFile;
+    env.scopes.emplace_back();
+    fc = &env;
+    for (const ModuleName& n : names) {
+      const bool isObj = n.name == kScriptGlobal;
+      const u32 slot = allocLocal(isObj ? "" : n.name, true, false, n.lexical, n.ready);
+      env.localIsConst[slot] = n.isConst;
+      if (isObj)
+        env.withSlots.push_back(FnCtx::WithBinding{n.name, slot, 0});
+    }
+    moduleNameSet.assign(names.size(), false);
+
+    // What is left of the statements without import and export. Hoisted functions that others see are made by `init`
+    std::deque<Ast> made;
+    std::deque<AstExtra> madeExt;
+    std::vector<const Ast*> fns;
+    const bool waits = hasTopLevelAwait(prog);
+    Ast rest = *prog;
+    rest.list.clear();
+    for (Ast* st : prog->list) {
+      Ast* d = st;
+      if (st->kind == AstKind::Import)
+        continue;
+      if (st->kind == AstKind::Export) {
+        if (!(d = st->a))
+          continue;
+        if (st->flag && !(st->flag2 && (d->kind == AstKind::Func || !d->str.empty()))) {
+          Ast& v = made.emplace_back(*st);  // const *default* = value
+          v.kind = AstKind::VarDecl;
+          v.flag = v.flag2 = false;
+          v.op = T_CONST;
+          v.a = nullptr;
+          v.ext = &madeExt.emplace_back();
+          v.ext->vars.push_back(VarItem{"*default*", nullptr, d});
+          d = &v;
+        }
+      }
+      if (d->kind == AstKind::Func && (st->flag || env.scopes[0].count(d->str)))
+        fns.push_back(d);
+      else
+        rest.list.push_back(d);
+    }
+
+    init = newProto("<module init>");
+    init->fileName = rt.currentParseFile;
+    init->sourceBuf = prog->ext->srcBuf;
+    init->isStrict = true;
+    {
+      FnCtx ctx;
+      ctx.parent = &env;
+      ctx.proto = init;
+      ctx.scopes.emplace_back();
+      fc = &ctx;
+      for (const Ast* f : fns) {
+        compileFuncExpr(f);
+        const std::string& name = f->str.empty() ? "*default*" : f->str;
+        emit(BcOp::StoreUpval, (u32)resolveUpvalIn(fc, name));
+        emit(BcOp::Pop);
+        moduleNameSet[env.scopes[0].at(name)] = true;
+      }
+      emitVal(JS_UNDEF);
+      emit(BcOp::Ret);
+      fc = &env;
+      init->shrinkVectors();
+    }
+
+    Ast run = rest;
+    run.kind = AstKind::Func;
+    run.list.clear();
+    run.flag = true;
+    run.isAsync = waits;
+    run.a = &rest;
+    AstExtra runExt;
+    runExt.srcBuf = prog->ext->srcBuf;
+    runExt.srcLen = (u32)runExt.srcBuf->size();
+    runExt.str2 = "<module>";
+    run.ext = &runExt;
+    nextIsModuleBody = true;
+    body = compileFuncBody(&run, false, {}, {}, false, true);
+    moduleBody = nullptr;
+
+    std::vector<bool> fixed(names.size());
+    for (size_t i = 0; i < names.size(); i++)
+      fixed[i] = names[i].fixed = names[i].isImport ? neverChanges(names[i].isConst) : !env.localReassigned[i];
+    for (JSProto* p : {init, body}) {
+      p->constUpvalMask = p->iifeConstUpvalMask = 0;  // it sets them itself
+      std::vector<bool> up(p->upvalDescs.size());
+      for (size_t u = 0; u < up.size(); u++)
+        up[u] = fixed[p->upvalDescs[u].idx];
+      if (p->evalSites.empty())
+        for (JSProto* sub : p->subProtos)
+          if (sub && sub->evalSites.empty())
+            markConstUpvals(sub, up, false, true);
+    }
+    fc = nullptr;
+  }
+
   [[gnu::noinline, gnu::cold]] JSProto* compileFuncBody(const Ast* fnAst, bool isCtor = false,
                                                         const std::string& baseFieldsInitVar = {},
                                                         const std::string& derivedFieldsInitVar = {},
@@ -43246,7 +43518,7 @@ struct Compiler {
                 u32 idx = (u32)p->upvalDescs.size();
                 p->upvalDescs.push_back(UpvalDesc{true, (u32)pLoc});
                 u8 isC = fc->localIsConst[(size_t)pLoc];
-                if (idx < 64 && isC)
+                if (idx < 64 && neverChanges(isC))
                   p->constUpvalMask |= (1ULL << idx);
                 li->upvalNames.push_back(std::move(nms));
                 li->upvalIsConst.push_back(isC);
@@ -43258,7 +43530,7 @@ struct Compiler {
                   u32 idx = (u32)p->upvalDescs.size();
                   p->upvalDescs.push_back(UpvalDesc{false, (u32)pUv});
                   u8 isC = (size_t)pUv < fc->upvalIsConst.size() ? fc->upvalIsConst[(size_t)pUv] : (u8)0u;
-                  if (idx < 64 && isC)
+                  if (idx < 64 && neverChanges(isC))
                     p->constUpvalMask |= (1ULL << idx);
                   li->upvalNames.push_back(std::move(nms));
                   li->upvalIsConst.push_back(isC);
@@ -43387,6 +43659,8 @@ struct Compiler {
 
     FnCtx* saved = fc;
     fc = &ctx;
+    if (std::exchange(nextIsModuleBody, false))
+      moduleBody = &ctx;
     // Allocate parameter locals
     u32 nfixed = 0;
     for (const auto& par : fnAst->params()) {
@@ -43645,7 +43919,7 @@ struct Compiler {
       };
       noteBlockFns(fnAst->a, isParam, [&](const std::string& nm) { hvars.push_back(nm); });
       for (const auto& vn : hvars) {
-        if (ctx.scopes[0].count(vn))
+        if (ctx.scopes[0].count(vn) || isModuleName(vn, true))
           continue;
         bool cap = shouldBox(vn);
         u32 slot = fc->proto->nlocals++;
@@ -43829,25 +44103,6 @@ struct Compiler {
     // Mark upvalues of nested closures whose owning cell in `ctx` was never reassigned (e.g. ES6 class/function bindings!)
     if (p->evalSites.empty()) {
       bool isOnceOwner = (p->id == 0 || p->isIife);
-      auto markConstUv = [&](auto& self, JSProto* child, const std::vector<bool>& parentImm, bool direct) -> void {
-        std::vector<bool> childImm(child->upvalDescs.size(), false);
-        for (size_t u = 0; u < child->upvalDescs.size(); u++) {
-          UpvalDesc d = child->upvalDescs[u];
-          bool imm = direct ? (d.inLocal && d.idx < parentImm.size() && parentImm[d.idx])
-                            : (!d.inLocal && d.idx < parentImm.size() && parentImm[d.idx]);
-          if (imm) {
-            childImm[u] = true;
-            if (u < 64) {
-              child->constUpvalMask |= (1ULL << u);
-              if (isOnceOwner)
-                child->iifeConstUpvalMask |= (1ULL << u);
-            }
-          }
-        }
-        for (JSProto* gc : child->subProtos)
-          if (gc && gc->evalSites.empty())
-            self(self, gc, childImm, false);
-      };
       std::vector<u32> cellStores(ctx.localReassigned.size(), 0);
       for (const BcInst& bi : p->code)
         if (bi.op == BcOp::StoreCell && bi.imm < cellStores.size())
@@ -43858,7 +44113,7 @@ struct Compiler {
                      (ctx.localIsLexical[li] || cellStores[li] <= 1);
       for (JSProto* sub : p->subProtos)
         if (sub && sub->evalSites.empty())
-          markConstUv(markConstUv, sub, immLoc, true);
+          markConstUpvals(sub, immLoc, true, isOnceOwner);
     }
     for (size_t i = 0; i + 1 < p->code.size(); i++)
       if (p->code[i].op == BcOp::Closure &&
@@ -43934,6 +44189,11 @@ struct Compiler {
   }
 
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
+    if (!asExpr && isModuleName(cl->str, false)) {
+      compileClass(cl, true);
+      emitSetModuleName(cl->str);
+      return;
+    }
     // Set up lexical private-member scope for this class
     ClassScope cscope;
     const std::string& clName = cl->str.empty() ? cl->str2() : cl->str;
@@ -44374,6 +44634,10 @@ struct Compiler {
     }
     if (declOp == T_VAR && emitVarInWith(name))
       return;
+    if (isModuleName(name, declOp == T_VAR)) {
+      emitSetModuleName(name);
+      return;
+    }
     bool isConst = (declOp == T_CONST || declOp == T_USING || declOp == T_AWAIT_USING);
     bool isVar = (declOp == T_VAR);
     if (isVar && fc->isGlobal && findLocalIn(fc, name) >= 0) {  // `catch (e) { var e = 1; }`
@@ -44668,7 +44932,8 @@ struct Compiler {
           continue;
         }
       }
-      if (!atGlobalScope() && !(s->op == T_VAR && (fc->isGlobal || (fc->isEval && !fc->proto->isStrict))) && vi.init && shouldBox(vi.name)) {
+      if (!atGlobalScope() && !(s->op == T_VAR && (fc->isGlobal || (fc->isEval && !fc->proto->isStrict))) && vi.init && shouldBox(vi.name) &&
+          !isModuleName(vi.name, s->op == T_VAR)) {
         bool isVar = (s->op == T_VAR);
         bool isConst = (s->op == T_CONST || s->op == T_USING || s->op == T_AWAIT_USING);
         u32 slot = 0;
@@ -44718,7 +44983,7 @@ struct Compiler {
           emitVal(JS_UNDEF);
           emit(BcOp::StoreGlobal, gid, 2u);
           emit(BcOp::Pop);
-        } else if (!fc->scopes.empty() && !fc->scopes[0].count(vi.name) && !isEvalVar(vi.name)) {
+        } else if (!fc->scopes.empty() && !fc->scopes[0].count(vi.name) && !isEvalVar(vi.name) && !isModuleName(vi.name, true)) {
           bool cap = shouldBox(vi.name);
           u32 slot = fc->proto->nlocals++;
           fc->localCaptured.push_back(cap);
@@ -46192,6 +46457,14 @@ struct Compiler {
         emitLoadVar(resolveVar("<new.target>"));
       return;
     case AstKind::DynImport:
+      if (e->b) {
+        emitVal(fromPtr(TAG_FUNC, rt.newClosure(nullptr, natImportWith)));
+        compileExpr(e->a);
+        compileExpr(e->b);
+        emitNum(fc->proto->referrer);
+        emit(BcOp::CallVal, addCallIC(), 3);
+        return;
+      }
       compileExpr(e->a);
       emit(BcOp::DynImport, fc->proto->referrer);
       return;
@@ -48957,7 +49230,14 @@ JSVal JSRuntime::requireModule(std::string_view reqPath) {
   return loadModuleImpl(reqPath, nullptr);
 }
 
-JSVal JSRuntime::dynImport(JSVal spec, u32 referrer) {
+#include "examples/vm/js_modules.h"
+
+static JSVal natImportWith(JSRuntime* rt, JSVal, const JSVal* a, u32) {
+  return rt->dynImport(a[0], (u32)asNum(a[2]), a[1]);
+}
+JSVal JSRuntime::dynImport(JSVal spec, u32 referrer, JSVal options) {
+  if (!hostImport && (moduleHost.load || modules))
+    return ModuleLoader(this).import(spec, options, referrerName(referrer));
   JSVal dRoots[2] = {spec, JS_UNDEF};
   GcFrame gf{gcTop, dRoots, 2};
   gcTop = &gf;
@@ -86789,6 +87069,181 @@ static bool runImportedNameRegressions(bool verifyIr) {
   }
   return ok;
 }
+// Module records with a host that answers in the call, later, or not at all
+struct ModuleTestHost {
+  std::unordered_map<std::string, std::string> files;
+  std::unordered_map<std::string, JSModule*> made;
+  std::vector<std::pair<u32, std::string>> open;
+  std::string asked;
+  bool later = false;
+  void answer(JSRuntime* rt, u32 id, const std::string& name, JSVal global) {
+    if (const auto it = made.find(name); it != made.end())
+      return rt->finishModuleLoad(id, it->second);
+    const auto f = files.find(name);
+    if (f == files.end())
+      return rt->failModuleLoad(id, rt->newErrorObj("TypeError", "no file " + name));
+    JSModule* m = nullptr;
+    ErrFrame ef;
+    rt->pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      m = rt->parseModule(f->second, name, global);
+      rt->errTop = ef.prev;
+    } else {
+      rt->errTop = ef.prev;
+      return rt->failModuleLoad(id, rt->thrownVal);
+    }
+    made.emplace(name, m);
+    rt->finishModuleLoad(id, m);
+  }
+  static void load(JSRuntime* rt, u32 id, const JSModuleRequest& req, const std::string& referrer, JSVal global, void* data) {
+    auto* h = static_cast<ModuleTestHost*>(data);
+    h->asked += referrer + ">" + req.specifier + ";";
+    if (h->later)
+      h->open.push_back({id, req.specifier});
+    else
+      h->answer(rt, id, req.specifier, global);
+  }
+  static void meta(JSRuntime* rt, JSModule* m, JSObject* o, void*) {
+    JSVal roots[2] = {fromPtr(TAG_OBJ, o), JS_UNDEF};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    roots[1] = fromPtr(TAG_STR, rt->newString(rt->moduleUrl(m)));
+    rt->setProp(roots[0], rt->internProp("url"), roots[1]);
+    rt->gcTop = gf.prev;
+  }
+};
+static bool runModuleRegressions(bool verifyIr) {
+  struct Case {
+    const char* name;
+    std::vector<std::pair<const char*, const char*>> files;  // the first one is imported
+    const char* want;                                        // globalThis.log, then the error and its place
+  };
+  static const Case cases[] = {
+      {"order", {{"a", "import './b'; import { c } from 'c'; log.push('a' + c);"}, {"./b", "import 'c'; log.push('b');"}, {"c", "export const c = 3; log.push('c');"}}, "c,b,a3"},
+      {"live", {{"a", "import { n, inc, default as d } from 'b'; import * as ns from 'b'; inc(); inc(); let s = 0; for (let i = 0; i < 20000; i++) s += n; log.push(n, ns.n, d, s);"}, {"b", "export let n = 1; export function inc() { n++; } export default n + 10;"}}, "3,3,11,60000"},
+      {"cycle", {{"a", "import { f, later } from 'b'; export let x = 1; export function g() { return 'g'; } log.push(f(), later());"}, {"b", "import { g, x } from 'a'; export function f() { return g() + 'f'; } export const later = () => x; try { x; } catch (e) { log.push(e.name); }"}}, "ReferenceError,gf,1"},
+      {"strict", {{"a", "log.push(this === undefined, (function () { return this; })() === undefined, typeof require, typeof module, typeof exports);"}}, "true,true,undefined,undefined,undefined"},
+      {"namespace", {{"a", "import * as n from 'b'; log.push(Object.keys(n).join('/'), n[Symbol.toStringTag], Object.isExtensible(n), Reflect.set(n, 'a', 1), Reflect.getPrototypeOf(n) === null, '__esModule' in n, Reflect.deleteProperty(n, 'a'), Reflect.deleteProperty(n, 'zz'), JSON.stringify(Object.getOwnPropertyDescriptor(n, 'a')), Reflect.ownKeys(n).length); try { n.a = 2; } catch (e) { log.push(e.name); }"}, {"b", "export const z = 1, a = 2; export default 3; export { z as Z };"}}, "Z/a/default/z,Module,false,false,true,false,false,true,{\"value\":2,\"writable\":true,\"enumerable\":true,\"configurable\":false},5,TypeError"},
+      {"stars", {{"a", "import * as n from 'b'; import { p, q as r, inner } from 'b'; log.push(Object.keys(n).join('/'), p, r, inner.q);"}, {"b", "export * from 'c'; export * from 'd'; export * as inner from 'd'; export { q } from 'd';"}, {"c", "export const p = 1, twice = 1; export default 9;"}, {"d", "export const q = 2, twice = 2;"}}, "inner/p/q,1,2,2"},
+      {"ambiguous", {{"a", "import 'x'; import { t } from 'b';"}, {"b", "export * from 'c'; export * from 'd';"}, {"c", "export const t = 1;"}, {"d", "export const t = 2;"}, {"x", "log.push('ran');"}}, "|SyntaxError: The requested module 'b' contains conflicting star exports for name 't'|a:1:22"},
+      {"missing", {{"a", "import 'x';\nimport { good,\n  nope } from 'b';"}, {"b", "export const good = 1; log.push('ran');"}, {"x", "log.push('ran');"}}, "|SyntaxError: The requested module 'b' does not provide an export named 'nope'|a:3:3"},
+      {"syntax", {{"a", "import 'b'; log.push('ran');"}, {"b", "let x = 1;\nlet x = 2;"}}, "|SyntaxError: Identifier 'x' has already been declared|b:2:1"},
+      {"await as a name", {{"a", "import 'b'; log.push('ran');"}, {"b", "function f() {\n  var await; }"}}, "|SyntaxError: Unexpected reserved word|b:2:12"},
+      {"return", {{"a", "import 'b';"}, {"b", "log.push('ran'); return;"}}, "|SyntaxError: Illegal return statement|b:1:18"},
+      {"new.target", {{"a", "import 'b';"}, {"b", "log.push(new.target);"}}, "|SyntaxError: new.target expression is not allowed here|b:1:14"},
+      {"no comment", {{"a", "let x = 2; log.push(1<!--x, x);"}}, "false,1"},
+      {"no file", {{"a", "import 'x'; import 'b'; log.push('ran');"}, {"x", "log.push('ran');"}}, "|TypeError: no file b|"},
+      {"throws", {{"a", "import 'x'; import 'b'; log.push('ran');"}, {"x", "log.push('x');"}, {"b", "log.push('b');\n  null.y;"}}, "x,b|TypeError: Cannot read properties of null (reading 'y')|b:2:8"},
+      {"await", {{"a", "import { v } from 'b'; import 'c'; log.push('a' + v);"}, {"b", "log.push('b1'); export let v = await new Promise(r => Promise.resolve().then(() => r(5))); log.push('b2');"}, {"c", "log.push('c');"}}, "b1,c,b2,a5"},
+      {"await fails", {{"a", "import 'b'; log.push('ran');"}, {"b", "import 'c'; log.push('ran');"}, {"c", "await 0; throw new RangeError('late');"}}, "|RangeError: late|c:1:10"},
+      {"await in a cycle", {{"a", "import 'b'; log.push('a');"}, {"b", "import 'a'; log.push('b1'); await 0; log.push('b2');"}}, "b1,b2,a"},
+      {"import()", {{"a", "const n = await import('b'); const again = await import('b'); log.push(n.v, n === again); try { await import('none'); } catch (e) { log.push(e.message); } try { await import('b', { with: { type: 1 } }); } catch (e) { log.push(e.name); }"}, {"b", "export const v = 7; log.push('b');"}}, "b,7,true,no file none,TypeError"},
+      {"meta", {{"a", "import 'b'; log.push(import.meta.url, import.meta === import.meta, Object.getPrototypeOf(import.meta));"}, {"b", "log.push(import.meta.url);"}}, "b,a,true,"},
+      {"declarations", {{"a", "import d, { k, C, x, y } from 'b'; log.push(d(), k, new C().v, x, y, d.name); try { eval('k = 1'); } catch (e) { log.push(e.name); }"}, {"b", "export { f as default }; var [x, { y }] = [1, { y: 2 }]; export { x, y }; function f() { return 'f'; } export class C { v = 4; } export const k = 'k';"}}, "f,k,4,1,2,f,TypeError"},
+      {"default names", {{"a", "import f from 'b'; import C from 'c'; import g from 'd'; log.push(f.name, C.name, g.name, g());"}, {"b", "export default () => 1;"}, {"c", "export default class {}"}, {"d", "export default function () { return 2; }"}}, "default,default,default,2"},
+      {"globals", {{"a", "import { f } from 'b'; try { log.push(typeof nothing, nothing); } catch (e) { log.push(e.name); } log.push(f()); { let JSON = 5; log.push(JSON); }"}, {"b", "const Object = 1; export const f = () => { let s = 0; for (let i = 0; i < 5000; i++) s += Object; return s + typeof Symbol; };"}}, "ReferenceError,5000function,5"},
+      {"eval", {{"a", "import { b } from 'b'; let own = 2; log.push(eval('b + own'), (() => eval('own + b'))());"}, {"b", "export const b = 1;"}}, "3,3"},
+  };
+  bool ok = true;
+  for (int mode = 0; mode < 8; mode++)
+    for (const Case& c : cases) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = (mode & 1) != 0;
+      ModuleTestHost host;
+      host.later = (mode & 2) != 0;
+      for (const auto& f : c.files)
+        host.files.emplace(f.first, f.second);
+      rt.moduleHost.load = ModuleTestHost::load;
+      rt.moduleHost.meta = ModuleTestHost::meta;
+      rt.moduleHost.data = &host;
+      std::string got;
+      const bool ran = runCaught(rt, [&] {
+        JSVal roots[3] = {JS_UNDEF, JS_UNDEF, JS_UNDEF};
+        GcFrame gf{rt.gcTop, roots, 3};
+        rt.gcTop = &gf;
+        rt.evalSource("var log = [], frame = { log, eval, Object, Reflect, Symbol, JSON, Promise, RangeError };", false);
+        if (mode & 4)
+          roots[0] = rt.evalSource("frame", true);
+        JSModule* m = rt.parseModule(c.files[0].second, c.files[0].first, roots[0]);
+        host.made.emplace(c.files[0].first, m);
+        roots[1] = rt.importModule(m);
+        rt.drainMicrotasks();
+        while (!host.open.empty()) {
+          // The last one first: the order of the answers must not matter
+          const auto l = host.open.back();
+          host.open.pop_back();
+          rt.collectGC(true);
+          host.answer(&rt, l.first, l.second, roots[0]);
+          rt.drainMicrotasks();
+        }
+        got = rt.toString(rt.evalSource("log.join()", true));
+        const auto* p = asNativeVal<JSPromise, NK_PROMISE>(roots[1]);
+        if (p->state == JSPromise::P_PENDING)
+          got += "|pending";
+        if (p->state == JSPromise::P_REJECTED) {
+          roots[2] = p->result;
+          std::string url;
+          u32 line = 0, column = 0;
+          got += "|" + rt.toString(roots[2]) + "|";
+          if (rt.errorPlace(roots[2], url, line, column) && !url.empty())
+            got += url + ":" + std::to_string(line) + ":" + std::to_string(column);
+        }
+        rt.gcTop = gf.prev;
+      });
+      if (!ran)
+        got = "thrown: " + rt.toString(rt.thrownVal);
+      if (got != c.want) {
+        fprintf(stderr, "FAIL modules: %s (mode=%d): %s\n", c.name, mode, got.c_str());
+        ok = false;
+      }
+    }
+  // Without a host nothing is opened, and answers for a dead global object do nothing
+  {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    const bool ran = runCaught(rt, [&] {
+      JSVal p = rt.importModule(rt.parseModule("import './jsjit.cc';", "a"));
+      GcFrame gf{rt.gcTop, &p, 1};
+      rt.gcTop = &gf;
+      rt.drainMicrotasks();
+      if (asNativeVal<JSPromise, NK_PROMISE>(p)->state != JSPromise::P_REJECTED) {
+        fprintf(stderr, "FAIL modules: import without a host\n");
+        ok = false;
+      }
+      rt.gcTop = gf.prev;
+      ModuleTestHost host;
+      host.later = true;
+      rt.moduleHost.load = ModuleTestHost::load;
+      rt.moduleHost.data = &host;
+      [&]() __attribute__((noinline)) {
+        JSVal w = rt.evalSource("({ big: new Array(1000).fill(0) })", true);
+        GcFrame g2{rt.gcTop, &w, 1};
+        rt.gcTop = &g2;
+        rt.importModule(rt.parseModule("import 'b'; export let x = 1;", "a", w));
+        rt.gcTop = g2.prev;
+      }();
+      rt.drainMicrotasks();
+      clearStackBelow();
+      rt.collectGC(true);
+      rt.collectGC(true);
+      if (host.open.size() != 1 || !rt.modules || std::any_of(rt.modules->all.begin(), rt.modules->all.end(), [](const auto& m) { return m.second->scope != 0; })) {
+        fprintf(stderr, "FAIL modules: a module outlives its global object\n");
+        ok = false;
+      }
+      for (const auto& l : host.open) {
+        rt.failModuleLoad(l.first, JS_UNDEF);
+        rt.finishModuleLoad(l.first, nullptr);
+      }
+      rt.drainMicrotasks();
+    });
+    if (!ran) {
+      fprintf(stderr, "FAIL modules: %s\n", rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
 // Where errors come from, in functions that ran often and then fail: lines and columns as in V8
 static const char* const kErrorPlaceScript = R"JS(
   var bad = '';
@@ -90005,7 +90460,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
-        !runImportedNameRegressions(verifyIr) ||
+        !runImportedNameRegressions(verifyIr) || !runModuleRegressions(verifyIr) ||
         !runColdCacheRegressions(verifyIr) || !runWarmCacheRegressions(verifyIr) ||
         !runErrorPlaceRegressions(verifyIr) || !runHostFrameRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
