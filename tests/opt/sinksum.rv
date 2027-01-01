@@ -109,9 +109,8 @@ pub fn i64 sum(*i64 p, i64 v) {
 [540]i64 v;
 
 fn isize main() {
-    for (i64 i = 0; i < 540; i += 1) {
+    for (i64 i = 0; i < 540; i += 1)
         v[i] = i * 3;
-    }
     if (sum(&v[0], 1) != 13224 || sum(&v[0], 12) != 12)
         return 1;
     0
