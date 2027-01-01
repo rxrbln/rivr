@@ -60,6 +60,7 @@
 #include <sys/sysinfo.h>
 #endif
 #include <sys/utsname.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <thread>
 #include <type_traits>
@@ -3827,6 +3828,11 @@ struct JSRuntime {
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
+  struct Spare {
+    void* p = nullptr;
+    size_t size = 0;
+    ~Spare() { std::free(p); }
+  } gcSpare;  // for the collector when there is no other memory
   bool gcStress = false;  // no larger threshold for many live cells
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
   size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements and long texts outside of the cells
@@ -6599,6 +6605,45 @@ struct JSRuntime {
     while (uvPool.hasUnswept())
       sweepOneUvChunk(false);
   }
+  // The system has no memory for a further chunk of a pool: takes a cell that is free again, or reports the error. Where
+  // the caller has given its roots it collects for that, once: if that frees few cells, the next ones would do it again
+  template <class Pool, class T>
+  [[gnu::noinline, gnu::cold]] T* cellWithoutChunk(Pool& pool, T*& start, T*& bump, T*& end, bool mayCollect) {
+    const auto sweepAll = [&] {
+      waitConcurrentSweep();
+      while (gcHasSweptObjs.load(std::memory_order_acquire))
+        drainSweptObjs(false);
+      while (gcHasSweptArrs.load(std::memory_order_acquire))
+        drainSweptArrs(false);
+      while (gcHasSweptStrs.load(std::memory_order_acquire))
+        drainSweptStrs(false);
+      while (objPool.hasUnswept() || arrPool.hasUnswept() || strPool.hasUnswept() || clPool.hasUnswept() || uvPool.hasUnswept())
+        sweepLazyBackground(1);
+    };
+    const auto hasFree = [&](size_t want) {
+      size_t n = pool.emptyChunks.size() * Pool::CHUNK + (size_t)(end - bump);
+      for (const T* c = pool.freeList; c && n < want; c = c->nextFree)
+        n++;
+      return n >= want;
+    };
+    sweepAll();
+    if (!hasFree(1)) {
+      if (!mayCollect)
+        throwOutOfMemory();
+      std::free(std::exchange(gcSpare.p, nullptr));
+      collectGC(true);
+      sweepAll();
+      if (!hasFree(pool.chunks.size() * Pool::CHUNK / 16 + 1))
+        throwOutOfMemory();
+    }
+    if (bump < end)
+      return bump++;
+    if (pool.freeList)
+      return pool.popFree();
+    start = bump = pool.allocChunk();
+    end = bump + pool.chunkSize();
+    return bump++;
+  }
   void sweepLazyBackground(u32 budget) {
     for (u32 i = 0; i < budget; i++) {
       size_t no = objPool.unsweptChunks.size(), na = arrPool.unsweptChunks.size(), ns = strPool.unsweptChunks.size(),
@@ -7024,6 +7069,12 @@ struct JSRuntime {
     }
     if (liveAll + propNames.size() + shapes.size() > gcHardMaxObjs)
       throwOutOfMemory();
+    const auto bytes = [](const auto& pool) { return pool.chunks.size() * pool.ALIGN; };
+    const size_t cells = bytes(objPool) + bytes(arrPool) + bytes(strPool) + bytes(clPool) + bytes(uvPool);
+    if (!gcSpare.p || gcSpare.size < cells / 6) {
+      std::free(gcSpare.p);
+      gcSpare.p = std::malloc(gcSpare.size = cells / 4);  // not touched, so it only takes addresses
+    }
     launchConcurrentSweep();
   }
 
@@ -8191,7 +8242,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSObject* mem = objPool.allocChunk();
     if (!mem)
-      throwOutOfMemory();
+      return cellWithoutChunk(objPool, objBumpStart, objBump, objEnd, true);
     objBump = objBumpStart = mem;
     objEnd = mem + objPool.chunkSize();
     allocSinceGC += objPool.chunkSize();
@@ -8274,7 +8325,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSArray* mem = arrPool.allocChunk();
     if (!mem)
-      throwOutOfMemory();
+      return cellWithoutChunk(arrPool, arrBumpStart, arrBump, arrEnd, true);
     arrBump = arrBumpStart = mem;
     arrEnd = mem + arrPool.chunkSize();
     allocSinceGC += arrPool.chunkSize();
@@ -8335,7 +8386,7 @@ struct JSRuntime {
       u32 acap = 0;
       JSVal* mem = arrDataPool.alloc(n, acap);
       if (!mem)
-        throwRangeError("Invalid array length");
+        throwOutOfMemory();
       a->data = mem;
       a->cap = acap;
       if (fill)
@@ -8346,7 +8397,7 @@ struct JSRuntime {
     } else {
       JSVal* mem = (JSVal*)std::malloc((size_t)n * sizeof(JSVal));
       if (!mem)
-        throwRangeError("Invalid array length");
+        throwOutOfMemory();
       a->data = mem;
       a->cap = n;
       if (fill)
@@ -8479,7 +8530,7 @@ struct JSRuntime {
       u32 acap = 0;
       JSVal* nd = arrDataPool.alloc(len, acap);
       if (!nd)
-        throwRangeError("Invalid array length");
+        throwOutOfMemory();
       noteGrown(a, (size_t)acap * sizeof(JSVal));
       for (u32 i = 0; i < len; i++)
         nd[i] = fromNum((double)src[i]);
@@ -8497,7 +8548,7 @@ struct JSRuntime {
     }
     JSVal* nd = (JSVal*)std::malloc((size_t)len * sizeof(JSVal));
     if (!nd)
-      throwRangeError("Invalid array length");
+      throwOutOfMemory();
     noteGrown(a, (size_t)len * sizeof(JSVal));
     for (u32 i = 0; i < len; i++)
       nd[i] = fromNum((double)src[i]);
@@ -8557,7 +8608,7 @@ struct JSRuntime {
           nd = (JSVal*)std::malloc((size_t)ncap * sizeof(int32_t));
         }
         if (!nd)
-          throwRangeError("Invalid array length");
+          throwOutOfMemory();
         noteGrown(a, (size_t)ncap * sizeof(int32_t));
         if (copyN)
           memcpy(nd, a->data, (size_t)copyN * sizeof(int32_t));
@@ -8572,7 +8623,7 @@ struct JSRuntime {
       } else {
         JSVal* nd = (JSVal*)std::realloc(a->data, (size_t)ncap * sizeof(int32_t));
         if (!nd)
-          throwRangeError("Invalid array length");
+          throwOutOfMemory();
         noteGrown(a, (size_t)ncap * sizeof(int32_t));
         a->data = nd;
       }
@@ -8585,7 +8636,7 @@ struct JSRuntime {
       bool newPooled = (ncap <= SmallArrDataPool::kMaxCap);
       JSVal* nd = newPooled ? arrDataPool.alloc(ncap, ncap) : (JSVal*)std::malloc((size_t)ncap * sizeof(JSVal));
       if (!nd)
-        throwRangeError("Invalid array length");
+        throwOutOfMemory();
       noteGrown(a, (size_t)ncap * sizeof(JSVal));
       if (copyN)
         memcpy(nd, a->data, copyN * sizeof(JSVal));
@@ -8600,7 +8651,7 @@ struct JSRuntime {
     } else {
       JSVal* nd = (JSVal*)std::realloc(a->data, (size_t)ncap * sizeof(JSVal));
       if (!nd)
-        throwRangeError("Invalid array length");
+        throwOutOfMemory();
       noteGrown(a, (size_t)ncap * sizeof(JSVal));
       a->data = nd;
     }
@@ -8730,7 +8781,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSString* mem = strPool.allocChunk();
     if (!mem)
-      throwOutOfMemory();
+      return cellWithoutChunk(strPool, strBumpStart, strBump, strEnd, mayCollect);
     strBump = strBumpStart = mem;
     strEnd = mem + strPool.chunkSize();
     allocSinceGC += strPool.chunkSize();
@@ -9280,6 +9331,8 @@ struct JSRuntime {
         return uvPool.popFree();
     }
     Upval* mem = uvPool.allocChunk();
+    if (!mem)
+      return cellWithoutChunk(uvPool, uvBumpStart, uvBump, uvEnd, false);
     uvBump = uvBumpStart = mem;
     uvEnd = mem + uvPool.chunkSize();
     allocSinceGC += uvPool.chunkSize();
@@ -9325,6 +9378,8 @@ struct JSRuntime {
         return clPool.popFree();
     }
     JSClosure* mem = clPool.allocChunk();
+    if (!mem)
+      return cellWithoutChunk(clPool, clBumpStart, clBump, clEnd, true);
     clBump = clBumpStart = mem;
     clEnd = mem + clPool.chunkSize();
     allocSinceGC += clPool.chunkSize();
@@ -85255,7 +85310,7 @@ var failAll = () => {
     // The parser lets the last statement pass, the compiler does not
     const bool thrown = evalRegression(rt, R"JS(
 for (const bad of ["class C { #p; m() { return () => o.#q; } }", "a" + "+a".repeat(60000)])
-  for (const s of ["function (o) { return { ...o, get a() { return 1; } }; }", "function () { return f`a${1}b`; }", "class { static #p = 1; static m({ a, ...r }) { for (const b of r) yield_(b); } }", "function ({ a, ...r }) { with (a) { for (const b of r) { eval(b); } } }"]) {
+  for (const s of ["function () { return import('a', {}); }", "function ({ [k]: a, ...r }) { return r; }", "class { static m({ ['a' + 1]: a, ...r }) { return r; } }"]) {
     let e; try { (0, eval)("var x = " + s + "; if (0) { " + bad + " }"); } catch (x) { e = x; }
     if (!e) throw new Error("no error: " + s);
   }
@@ -85362,6 +85417,33 @@ var bad = [], gv = 1; globalThis.ff = 1;
   ff = gv = 1; delete globalThis.heirA; delete globalThis.heirR;
 })();
 )JS";
+
+// No memory for a cell: a process of its own with a limit for its addresses, and one for the number of cells
+[[gnu::noinline, gnu::cold]] static bool runFullHeapRegressions() {
+  bool ok = runScriptRegressions("full heap", {kFullHeapScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; }, 4);
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
+  const pid_t child = fork();
+  if (child == 0) {
+    size_t pages = 0;
+    if (FILE* f = fopen("/proc/self/statm", "r")) {
+      if (fscanf(f, "%zu", &pages) != 1)
+        pages = 0;
+      fclose(f);
+    }
+    struct rlimit lim;
+    getrlimit(RLIMIT_AS, &lim);
+    lim.rlim_cur = pages * (size_t)sysconf(_SC_PAGESIZE) + (size_t(300) << 20);
+    setrlimit(RLIMIT_AS, &lim);
+    _exit(runScriptRegressions("no memory", {kFullHeapScript}, false, nullptr, 4) ? 0 : 1);
+  }
+  int status = -1;
+  if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
+    fprintf(stderr, "FAIL no memory for a cell: status %x\n", (unsigned)status);
+    ok = false;
+  }
+#endif
+  return ok;
+}
 
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
@@ -88264,13 +88346,7 @@ struct HostEdges {
         r->execTimedOut = ++polls == 4;
       };
       const double t0 = vmNowMs();
-      ErrFrame ef;
-      rt.pushErrFrame(ef);
-      if (setjmp(ef.env) == 0) {
-        rt.evalSource(src, false);
-        rt.drainMicrotasks();
-      }
-      rt.errTop = ef.prev;
+      runCaught(rt, [&] { rt.evalSource(src, false), rt.drainMicrotasks(); });
       const double took = vmNowMs() - t0;
       if (polls != 4 || !rt.execTimedOut || !rt.microtasks.empty() || took < 14.0) {
         fprintf(stderr, "FAIL calls of the host in a long task (jit %d): %u calls in %.0f ms, ended %d: %s\n", (int)jit, polls, took, (int)rt.execTimedOut, src);
@@ -93550,7 +93626,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
     ok &= runStringMemoryRegressions();
-    ok &= runScriptRegressions("full heap", {kFullHeapScript}, verifyIr, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; });
+    ok &= runFullHeapRegressions();
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
