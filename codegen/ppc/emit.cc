@@ -523,7 +523,7 @@ bool PPC::enableExt(ExtQuery q) {
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_SMIN | VC_UMIN | (k < 3 ? (u32)(VC_USAT | VC_RED) : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_LOGIC;
     // f32 elements in f64 lanes (xvcvspdp, xvcvdpsp)
-    vec.caps[5] |= VC_HALF;
+    vec.caps[5] |= VC_HALF | VC_CMP | VC_LT | VC_FMIN;
     vec.caps[4] |= VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI;
     vec.fround[0] = vec.fround[1] = 0x1f;
     // misaligned loads (lxvd2x) of the permuted blocks

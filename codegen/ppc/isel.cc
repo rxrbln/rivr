@@ -37,7 +37,7 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
     orImm(ORI, (u32)(v & 0xffff));
 }
 
-// VSX's floats and 32-bit products, the integer rows, AltiVec's floats:
+// VSX's floats and 32-bit products, the integer and conversion rows, AltiVec's floats:
 // POWER8 takes the first two parts, AltiVec (32-bit) the last two
 static constexpr VecForm vecForms[] = {
     {::Op::Mul, VL_32, VS_BIN, VMULUWM},
@@ -55,6 +55,16 @@ static constexpr VecForm vecForms[] = {
     {::Op::FAbs, VL_F64, VS_UN, XVABSDP},
     {::Op::FSqrt, VL_F32, VS_UN, XVSQRTSP},
     {::Op::FSqrt, VL_F64, VS_UN, XVSQRTDP},
+    {::Op::FEq, VL_F32, VS_BIN, XVCMPEQSP},
+    {::Op::FLt, VL_F32, VS_REV, XVCMPGTSP},
+    {::Op::FLe, VL_F32, VS_REV, XVCMPGESP},
+    {::Op::FEq, VL_F64, VS_BIN, XVCMPEQDP},
+    {::Op::FLt, VL_F64, VS_REV, XVCMPGTDP},
+    {::Op::FLe, VL_F64, VS_REV, XVCMPGEDP},
+    {::Op::FMin, VL_F32, VS_BIN, XVMINSP},
+    {::Op::FMax, VL_F32, VS_BIN, XVMAXSP},
+    {::Op::FMin, VL_F64, VS_BIN, XVMINDP},
+    {::Op::FMax, VL_F64, VS_BIN, XVMAXDP},
     // integer rows with imm 1 are indexed by lg(laneBytes) in vecPut
     {::Op::Add, VL_INT, VS_BIN, VADDUBM, 1},
     {::Op::UAddSat, VL_8 | VL_16 | VL_32, VS_BIN, VADDUBS, 1},
@@ -75,14 +85,13 @@ static constexpr VecForm vecForms[] = {
     {::Op::Or, VL_INT | VL_FLOAT, VS_BIN, VOR},
     {::Op::Xor, VL_INT | VL_FLOAT, VS_BIN, VXOR},
     {::Op::Not, VL_INT | VL_FLOAT, VS_SELF, VNOR},
-    // VMX f32 lanes on both: compares (lt and le reversed), min, max, conversions
+    {::Op::IToF, VL_F32, VS_UN, VCFSX},
+    {::Op::FToI, VL_32, VS_UN, VCTSXS},
     {::Op::FEq, VL_F32, VS_BIN, VCMPEQFP},
     {::Op::FLt, VL_F32, VS_REV, VCMPGTFP},
     {::Op::FLe, VL_F32, VS_REV, VCMPGEFP},
     {::Op::FMin, VL_F32, VS_BIN, VMINFP},
     {::Op::FMax, VL_F32, VS_BIN, VMAXFP},
-    {::Op::IToF, VL_F32, VS_UN, VCFSX},
-    {::Op::FToI, VL_32, VS_UN, VCTSXS},
     {::Op::FAdd, VL_F32, VS_BIN, VADDFP},
     {::Op::FSub, VL_F32, VS_BIN, VSUBFP},
 };
@@ -93,7 +102,7 @@ static constexpr u32 rowOf(u16 mop) {
   return k;
 }
 // the VSX part ends at the first integer row, AltiVec's floats follow the last
-constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - rowOf(VADDFP);
+constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - rowOf(VCMPEQFP);
 
 namespace {
 
