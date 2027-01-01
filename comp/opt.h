@@ -875,6 +875,7 @@ struct Opt : OptEpochs {
   static constexpr double PLACE_GAIN = 1 - 1.0 / 1024;
   static constexpr u32 PLACE_USERS = 16, PLACE_WALK = 32;
   bool overwrites(Inst* i, Inst* x, Inst* obj, bool tbaa = true);
+  u32 keptLive(const Inst* x, Block* t);
   void placeLate();
   Vec<u32> loopMark;
   void loopForest();

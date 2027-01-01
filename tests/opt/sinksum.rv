@@ -1,0 +1,118 @@
+// exit: 0
+// A sum of values loaded between exits is added up as they are loaded: below
+// the last exit all of them would have to stay live up to there.
+// ir-only: sum sum.cold
+// ir-target: x86-64
+// asm-not: rsp
+// asm-count: 2 frame 0
+pub fn i64 sum(*i64 p, i64 v) {
+    i64 s = 0;
+    i64 a0 = p[0];
+    if (a0 == v)
+        return v;
+    s += a0;
+    i64 a1 = p[1];
+    if (a1 == v)
+        return v;
+    s += a1;
+    i64 a2 = p[4];
+    if (a2 == v)
+        return v;
+    s += a2;
+    i64 a3 = p[10];
+    if (a3 == v)
+        return v;
+    s += a3;
+    i64 a4 = p[17];
+    if (a4 == v)
+        return v;
+    s += a4;
+    i64 a5 = p[26];
+    if (a5 == v)
+        return v;
+    s += a5;
+    i64 a6 = p[38];
+    if (a6 == v)
+        return v;
+    s += a6;
+    i64 a7 = p[51];
+    if (a7 == v)
+        return v;
+    s += a7;
+    i64 a8 = p[66];
+    if (a8 == v)
+        return v;
+    s += a8;
+    i64 a9 = p[84];
+    if (a9 == v)
+        return v;
+    s += a9;
+    i64 a10 = p[103];
+    if (a10 == v)
+        return v;
+    s += a10;
+    i64 a11 = p[124];
+    if (a11 == v)
+        return v;
+    s += a11;
+    i64 a12 = p[148];
+    if (a12 == v)
+        return v;
+    s += a12;
+    i64 a13 = p[173];
+    if (a13 == v)
+        return v;
+    s += a13;
+    i64 a14 = p[200];
+    if (a14 == v)
+        return v;
+    s += a14;
+    i64 a15 = p[230];
+    if (a15 == v)
+        return v;
+    s += a15;
+    i64 a16 = p[261];
+    if (a16 == v)
+        return v;
+    s += a16;
+    i64 a17 = p[294];
+    if (a17 == v)
+        return v;
+    s += a17;
+    i64 a18 = p[330];
+    if (a18 == v)
+        return v;
+    s += a18;
+    i64 a19 = p[367];
+    if (a19 == v)
+        return v;
+    s += a19;
+    i64 a20 = p[406];
+    if (a20 == v)
+        return v;
+    s += a20;
+    i64 a21 = p[448];
+    if (a21 == v)
+        return v;
+    s += a21;
+    i64 a22 = p[491];
+    if (a22 == v)
+        return v;
+    s += a22;
+    i64 a23 = p[536];
+    if (a23 == v)
+        return v;
+    s += a23;
+    s
+}
+
+[540]i64 v;
+
+fn isize main() {
+    for (i64 i = 0; i < 540; i += 1) {
+        v[i] = i * 3;
+    }
+    if (sum(&v[0], 1) != 13224 || sum(&v[0], 12) != 12)
+        return 1;
+    0
+}

@@ -8818,6 +8818,23 @@ void Opt::branchProbs() {
   }
 }
 
+// operands of x that stay live down to block t only for x
+u32 Opt::keptLive(const Inst* x, Block* t) {
+  u32 kept = 0;
+  for (u32 k = 0; k < x->args.n; k++) {
+    Inst* a = x->args[k];
+    bool live = leaf(a) || (k && a == x->args[0]);
+    u32 others = 0;
+    for (u32 n = 0; n < a->users.n && !live; n++) {
+      Inst* u = a->users[n];
+      if (u != x && u->op != Op::DbgValue)
+        live = ++others > PLACE_USERS || dominates(t, u->bb);
+    }
+    kept += !live;
+  }
+  return kept;
+}
+
 // A pure value, or a load nothing on the way may overwrite, moves to the
 // latest block dominating its uses, of those up to its own the one run least
 // often and in no loop its block is outside of (Click, "Global code motion /
@@ -8928,19 +8945,7 @@ void Opt::placeLate() {
       }
       if (!t)
         continue;
-      u32 kept = 0;
-      for (u32 k = 0; k < x->args.n; k++) {
-        Inst* a = x->args[k];
-        bool live = leaf(a) || (k && a == x->args[0]);
-        u32 others = 0;
-        for (u32 n = 0; n < a->users.n && !live; n++) {
-          Inst* u = a->users[n];
-          if (u != x && u->op != Op::DbgValue)
-            live = ++others > PLACE_USERS || dominates(t, u->bb);
-        }
-        kept += !live;
-      }
-      if (kept > 1 && (loop < 0 || inLoop(loop, t)))
+      if (keptLive(x, t) > 1 && (loop < 0 || inLoop(loop, t)))
         continue;
       if (load) {
         if (!mem) {
@@ -9085,7 +9090,8 @@ void Opt::sinkCompares() {
 }
 
 // A pure Add/Sub goes down into the single-predecessor successors of branches as long as they dominate all its
-// uses, avoiding dead work on sibling branches and enabling flag fusion (sub/add; jz/jnz)
+// uses, avoiding dead work on sibling branches and enabling flag fusion (sub/add; jz/jnz),
+// unless two operands would stay live only for it
 RIVR_NOINLINE void Opt::sinkSums() {
   auto sums = [](const Inst* i) { return !i->dead && (i->op == Op::Add || i->op == Op::Sub) && i->ty == IT_W && !i->vol && i->users.n; };
   auto below = [](const Block* b, const Block* p) { return p->succs.n >= 2 && b != p && b->preds.n == 1 && b->preds[0] == p; };
@@ -9138,7 +9144,7 @@ RIVR_NOINLINE void Opt::sinkSums() {
               if (u->args[e] == i)
                 reach(u->bb->preds[e]);
         }
-      if (to == B)
+      if (to == B || keptLive(i, to) > 1)
         continue;
       for (u32 m = i->users.n; m-- > 0;) {
         Inst* d = i->users[m];
