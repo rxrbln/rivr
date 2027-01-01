@@ -13663,6 +13663,23 @@ static JSVal natArrKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt-
 static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(arrThis(rt, th, "entries"), 2); }
 
 // TypedArray builtins
+// The elements of an iterable or else of an object like an array
+[[gnu::noinline]] static std::vector<JSVal> typedSourceItems(JSRuntime* rt, JSVal src) {
+  const JSVal symIt = rt->getProp(src, rt->propSymIterator);
+  if (!isNullish(symIt)) {
+    if (!isTag(symIt, TAG_FUNC))
+      rt->throwTypeError("Symbol.iterator is not a function");
+    return rt->iterableToVec(src);
+  }
+  const uint64_t len = toGenericLen(rt, src);
+  if (len > kMaxDenseArr)
+    rt->throwRangeError("Invalid typed array length");
+  std::vector<JSVal> items;
+  items.reserve((size_t)len);
+  for (uint64_t i = 0; i < len; i++)
+    items.push_back(rt->getElem(src, fromNum((double)i)));
+  return items;
+}
 [[gnu::noinline, gnu::cold]] static JSVal makeTypedFromArgs(JSRuntime* rt, u32 kind, const JSVal* a, u32 n) {
   if (n == 0)
     return fromPtr(TAG_TYPED, rt->newTypedArray(kind, 0));
@@ -13714,7 +13731,7 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
     return tv;
   }
   if (isTag(a[0], TAG_OBJ)) {
-    auto items = rt->iterableToVec(a[0]);
+    std::vector<JSVal> items = typedSourceItems(rt, a[0]);
     JSTypedArray* t = rt->newTypedArray(kind, (u32)items.size());
     JSVal tv = fromPtr(TAG_TYPED, t);
     for (u32 i = 0; i < (u32)items.size(); i++)
@@ -13751,20 +13768,7 @@ static JSVal natTaCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (mapFn != JS_UNDEF && !isTag(mapFn, TAG_FUNC))
     rt->throwTypeError("TypedArray.from mapfn is not a function");
   JSVal thisArg = n > 2 ? a[2] : JS_UNDEF;
-  std::vector<JSVal> items;
-  JSVal symIt = rt->getProp(a[0], rt->propSymIterator);
-  if (!isNullish(symIt)) {
-    if (!isTag(symIt, TAG_FUNC))
-      rt->throwTypeError("Symbol.iterator is not a function");
-    items = rt->iterableToVec(a[0]);
-  } else {
-    uint64_t len = toGenericLen(rt, a[0]);
-    if (len > kMaxDenseArr)
-      rt->throwRangeError("Invalid typed array length");
-    items.reserve((size_t)len);
-    for (uint64_t i = 0; i < len; i++)
-      items.push_back(rt->getElem(a[0], fromNum((double)i)));
-  }
+  std::vector<JSVal> items = typedSourceItems(rt, a[0]);
   JSVal lenV = fromNum((double)items.size());
   JSVal out = rt->construct(th, &lenV, 1);
   if (!isTag(out, TAG_TYPED))
@@ -14116,6 +14120,26 @@ static JSVal taSpeciesCreate(JSRuntime* rt, JSVal orig, u32 kind, u32 len) {
   if (!isTag(res, TAG_TYPED) || asPtr<JSTypedArray>(res)->len < len)
     rt->throwTypeError("TypedArray species constructor did not return a valid TypedArray");
   return res;
+}
+// Calls Fn with numbers in place of the objects among the arguments of the bits in Mask (ToNumber). That runs
+// scripts, which can detach buffers: so it is done before Fn looks at anything
+template <JSVal (*Fn)(JSRuntime*, JSVal, const JSVal*, u32), u32 Mask>
+static JSVal natWithNumbers(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  const auto wanted = [&](u32 i) { return (Mask >> std::min(i, 31u) & 1) && !isNum(a[i]) && a[i] != JS_UNDEF; };
+  u32 first = 0;
+  while (first < n && !wanted(first))
+    first++;
+  if (__builtin_expect(first == n, 1))
+    return Fn(rt, th, a, n);
+  std::vector<JSVal> args(a, a + n);
+  GcFrame gf{rt->gcTop, args.data(), args.size()};
+  rt->gcTop = &gf;
+  for (u32 i = first; i < n; i++)
+    if (wanted(i))
+      args[i] = fromNum(rt->toNumberVal(a[i]));
+  const JSVal out = Fn(rt, th, args.data(), n);
+  rt->gcTop = gf.prev;
+  return out;
 }
 static JSVal natTaSubarray(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
@@ -15013,7 +15037,7 @@ static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   bool neg = false;
   if (i < s.size() && (s[i] == '-' || s[i] == '+'))
     neg = (s[i++] == '-');
-  int radix = n > 1 && a[1] != JS_UNDEF ? (int)toInt32(a[1]) : 0;
+  int radix = n > 1 && a[1] != JS_UNDEF ? (int)toInt32(fromNum(rt->toNumberVal(a[1]))) : 0;
   if (radix == 0)
     if (i + 1 < s.size() && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
       radix = 16;
@@ -16758,18 +16782,18 @@ static JSVal natDateCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   } else if (n == 1) {
     if (auto* d = asNativeVal<JSDate, NK_DATE>(a[0]))
       ms = d->ms;
-    else if (isTag(a[0], TAG_STR))
-      ms = parseDateString(strView(asPtr<JSString>(a[0])));
+    else if (JSVal v = rt->toPrimitive(a[0], "default"); isTag(v, TAG_STR))
+      ms = parseDateString(strView(asPtr<JSString>(v)));
     else
-      ms = dateTimeClip(rt->toNumberVal(a[0]));
+      ms = dateTimeClip(rt->toNumberVal(v));
   } else {
-    double y = toNumber(a[0]);
-    double m = toNumber(a[1]);
-    double d = n > 2 ? toNumber(a[2]) : 1.0;
-    double h = n > 3 ? toNumber(a[3]) : 0.0;
-    double mn = n > 4 ? toNumber(a[4]) : 0.0;
-    double s = n > 5 ? toNumber(a[5]) : 0.0;
-    double msv = n > 6 ? toNumber(a[6]) : 0.0;
+    double y = rt->toNumberVal(a[0]);
+    double m = rt->toNumberVal(a[1]);
+    double d = n > 2 ? rt->toNumberVal(a[2]) : 1.0;
+    double h = n > 3 ? rt->toNumberVal(a[3]) : 0.0;
+    double mn = n > 4 ? rt->toNumberVal(a[4]) : 0.0;
+    double s = n > 5 ? rt->toNumberVal(a[5]) : 0.0;
+    double msv = n > 6 ? rt->toNumberVal(a[6]) : 0.0;
     ms = makeLocalMs(y, m, d, h, mn, s, msv);
   }
   JSObject* o = rt->newObject(0, rt->dateProto);
@@ -31430,13 +31454,13 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(arrProto, propSymIterator, fnArrIter);
 
   addMethods(taProto, {{"fill", natTaFill, 1},
-                       {"subarray", natTaSubarray, 2},
-                       {"slice", natTaSlice, 2},
-                       {"set", natTaSet, 1},
-                       {"at", natTaAt, 1},
-                       {"indexOf", natTaIndexOf, 1},
+                       {"subarray", natWithNumbers<natTaSubarray, 3>, 2},
+                       {"slice", natWithNumbers<natTaSlice, 3>, 2},
+                       {"set", natWithNumbers<natTaSet, 2>, 1},
+                       {"at", natWithNumbers<natTaAt, 1>, 1},
+                       {"indexOf", natWithNumbers<natTaIndexOf, 2>, 1},
                        {"lastIndexOf", natArrLastIndexOf, 1},
-                       {"includes", natTaIncludes, 1},
+                       {"includes", natWithNumbers<natTaIncludes, 2>, 1},
                        {"join", natTaJoin, 1},
                        {"toString", natTaJoin},
                        {"toLocaleString", natArrToLocaleString},
@@ -31866,7 +31890,7 @@ void JSRuntime::initBuiltins() {
   addAccs(abProto, {{"maxByteLength", natAbMaxByteLength, nullptr},
                     {"resizable", natAbResizable, nullptr},
                     {"detached", natAbDetached, nullptr}});
-  addMethods(abProto, {{"slice", natAbSlice, 2},
+  addMethods(abProto, {{"slice", natWithNumbers<natAbSlice, 3>, 2},
                        {"resize", natAbResize, 1},
                        {"transfer", natAbTransfer},
                        {"transferToFixedLength", natAbTransferToFixedLength}});
@@ -31874,26 +31898,26 @@ void JSRuntime::initBuiltins() {
   defineBuiltinAccH(this, dvProto, propBuffer, natDvBuffer, false);
   defineBuiltinAccH(this, dvProto, propByteOffset, natDvByteOffset, false);
   defineBuiltinAccH(this, dvProto, propByteLength, natDvByteLength, false);
-  addMethods(dvProto, {{"getInt8", dvGetImpl<int8_t>, 1},
-                       {"getUint8", dvGetImpl<uint8_t>, 1},
-                       {"getInt16", dvGetImpl<int16_t>, 1},
-                       {"getUint16", dvGetImpl<uint16_t>, 1},
-                       {"getInt32", dvGetImpl<int32_t>, 1},
-                       {"getUint32", dvGetImpl<uint32_t>, 1},
-                       {"getFloat32", dvGetImpl<float>, 1},
-                       {"getFloat64", dvGetImpl<double>, 1},
-                       {"getFloat16", natDvGetFloat16, 1},
-                       {"setInt8", dvSetImpl<int8_t>, 2},
-                       {"setUint8", dvSetImpl<uint8_t>, 2},
-                       {"setInt16", dvSetImpl<int16_t>, 2},
-                       {"setUint16", dvSetImpl<uint16_t>, 2},
-                       {"setInt32", dvSetImpl<int32_t>, 2},
-                       {"setUint32", dvSetImpl<uint32_t>, 2},
-                       {"setFloat32", dvSetImpl<float>, 2},
-                       {"setFloat64", dvSetImpl<double>, 2},
-                       {"setFloat16", natDvSetFloat16, 2},
-                       {"getBigInt64", dvGetBig64Impl<true>, 1},
-                       {"getBigUint64", dvGetBig64Impl<false>, 1},
+  addMethods(dvProto, {{"getInt8", natWithNumbers<dvGetImpl<int8_t>, 1>, 1},
+                       {"getUint8", natWithNumbers<dvGetImpl<uint8_t>, 1>, 1},
+                       {"getInt16", natWithNumbers<dvGetImpl<int16_t>, 1>, 1},
+                       {"getUint16", natWithNumbers<dvGetImpl<uint16_t>, 1>, 1},
+                       {"getInt32", natWithNumbers<dvGetImpl<int32_t>, 1>, 1},
+                       {"getUint32", natWithNumbers<dvGetImpl<uint32_t>, 1>, 1},
+                       {"getFloat32", natWithNumbers<dvGetImpl<float>, 1>, 1},
+                       {"getFloat64", natWithNumbers<dvGetImpl<double>, 1>, 1},
+                       {"getFloat16", natWithNumbers<natDvGetFloat16, 1>, 1},
+                       {"setInt8", natWithNumbers<dvSetImpl<int8_t>, 3>, 2},
+                       {"setUint8", natWithNumbers<dvSetImpl<uint8_t>, 3>, 2},
+                       {"setInt16", natWithNumbers<dvSetImpl<int16_t>, 3>, 2},
+                       {"setUint16", natWithNumbers<dvSetImpl<uint16_t>, 3>, 2},
+                       {"setInt32", natWithNumbers<dvSetImpl<int32_t>, 3>, 2},
+                       {"setUint32", natWithNumbers<dvSetImpl<uint32_t>, 3>, 2},
+                       {"setFloat32", natWithNumbers<dvSetImpl<float>, 3>, 2},
+                       {"setFloat64", natWithNumbers<dvSetImpl<double>, 3>, 2},
+                       {"setFloat16", natWithNumbers<natDvSetFloat16, 3>, 2},
+                       {"getBigInt64", natWithNumbers<dvGetBig64Impl<true>, 1>, 1},
+                       {"getBigUint64", natWithNumbers<dvGetBig64Impl<false>, 1>, 1},
                        {"setBigInt64", natDvSetBig64, 2},
                        {"setBigUint64", natDvSetBig64, 2}});
   fnDvGetI32 = getObjProp(dvProto, internProp("getInt32"));
@@ -32085,12 +32109,12 @@ void JSRuntime::initBuiltins() {
              {{"abort", natAbortSignalStaticAbort}, {"timeout", natAbortSignalTimeout}, {"any", natAbortSignalAny}});
   abortCtrlCtor = mkCtor("AbortController", natAbortCtrlCtor, abortCtrlProto);
 
-  abCtor = mkCtor("ArrayBuffer", natAbCtor, abProto);
+  abCtor = mkCtor("ArrayBuffer", natWithNumbers<natAbCtor, 1>, abProto);
   abCtor->flags |= CL_NEW_ONLY;
   defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   addMethod(abCtor->props, "isView", natAbIsView, 1);
   setBuiltinProp(abProto, propSymToStringTag, fromPtr(TAG_STR, newString("ArrayBuffer", true)));
-  dvCtor = mkCtor("DataView", natDvCtor, dvProto);
+  dvCtor = mkCtor("DataView", natWithNumbers<natDvCtor, 6>, dvProto);
   dvCtor->flags |= CL_NEW_ONLY;
   setBuiltinProp(dvProto, propSymToStringTag, fromPtr(TAG_STR, newString("DataView", true)));
 
@@ -32164,7 +32188,7 @@ void JSRuntime::initBuiltins() {
 
   stringCtor = mkCtor("String", natStringCtor, strProto);
   addMethods(stringCtor->props,
-             {{"fromCharCode", natStringFromCharCode, 1},
+             {{"fromCharCode", natWithNumbers<natStringFromCharCode, ~0u>, 1},
               {"fromCodePoint", natStringFromCodePoint, 1},
               {"raw", [](JSRuntime* r, JSVal, const JSVal* a, u32 n) -> JSVal {
                  if (n == 0 || isNullish(a[0]))
@@ -32340,7 +32364,7 @@ void JSRuntime::initBuiltins() {
   globals[internGlobal("console")] = consoleVal;
 
   dateCtor = mkCtor("Date", natDateCtor, dateProto);
-  addMethods(dateCtor->props, {{"now", natDateNow}, {"parse", natDateParse, 1}, {"UTC", natDateUTC, 7}});
+  addMethods(dateCtor->props, {{"now", natDateNow}, {"parse", natDateParse, 1}, {"UTC", natWithNumbers<natDateUTC, 127>, 7}});
   dateVal = fromPtr(TAG_FUNC, dateCtor);
 
   urlCtor = mkCtor("URL", natUrlCtor, urlProto);
@@ -32363,8 +32387,8 @@ void JSRuntime::initBuiltins() {
 
   for (const auto& gf : std::initializer_list<BuiltinMethodSpec>{{"parseInt", natParseInt, 2},
                                                                  {"parseFloat", natParseFloat, 1},
-                                                                 {"isNaN", natIsNaN, 1},
-                                                                 {"isFinite", natIsFinite, 1},
+                                                                 {"isNaN", natWithNumbers<natIsNaN, 1>, 1},
+                                                                 {"isFinite", natWithNumbers<natIsFinite, 1>, 1},
                                                                  {"encodeURI", natEncodeURI, 1},
                                                                  {"decodeURI", natDecodeURI, 1},
                                                                  {"encodeURIComponent", natEncodeURIComponent, 1},
@@ -33847,9 +33871,9 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       defineBuiltinAccH(this, sabProto, propByteLength, natAbByteLength, false);
       defineBuiltinAccH(this, sabProto, internProp("maxByteLength"), natAbMaxByteLength, false);
       defineBuiltinAccH(this, sabProto, internProp("growable"), natSabGrowable, false);
-      addBuiltinMethodsH(this, sabProto, {{"slice", natAbSlice, 2}, {"grow", natSabGrow, 1}});
+      addBuiltinMethodsH(this, sabProto, {{"slice", natWithNumbers<natAbSlice, 3>, 2}, {"grow", natSabGrow, 1}});
       setObjProp(sabProto, propSymToStringTag, fromPtr(TAG_STR, newString("SharedArrayBuffer", true)));
-      sabCtor = newClosure(nullptr, natSabCtor);
+      sabCtor = newClosure(nullptr, natWithNumbers<natSabCtor, 1>);
       sabCtor->flags |= CL_CTOR | CL_NEW_ONLY;
       sabCtor->nativeName = "SharedArrayBuffer";
       sabCtor->nativeLen = 1;
@@ -82772,6 +82796,18 @@ var bad = out.every(x => x === true) ? '' : out.join();
         var b = f(10);
         oopRes.push([a, b].join(","));
       })({}, null, {}, "a.js", ".", {});
+      // 7b. Natives convert objects to numbers
+      (function() {
+        var d = new Date(7), o = { valueOf() { return 7; } }, out = [];
+        for (const v of [7, d, o, [7]])
+          out.push([isNaN(v), isFinite(v), String.fromCharCode(64, v, 66).charCodeAt(1), Date.UTC(v, 0) === Date.UTC(7, 0), new Uint8Array(9).subarray(v).length,
+                    new Uint8Array(new ArrayBuffer(9).slice(v)).length, new DataView(new ArrayBuffer(9), v).byteLength, new ArrayBuffer(v).byteLength].join());
+        var dv = new DataView(new ArrayBuffer(8)), buf = new ArrayBuffer(8), threw = 0;
+        dv.setInt8(o, d);
+        try { new DataView(buf).setInt8({ valueOf() { buf.transfer(); return 0; } }, 1); } catch (e) { threw = e.name; }
+        oopRes.push([out[1] === out[0], out[2] === out[0], out[3] === out[0], out[0], dv.getInt8(7), threw, new Uint8Array({ length: 2, 1: 5 }).join("+"), new Uint8Array({}).length,
+                     new Date({ toString() { return "2020-01-01T00:00:00Z"; }, valueOf() { return {}; } }).getTime(), isNaN(new Date(NaN)), isNaN({})].join(";"));
+      })();
       // 8. instanceof Function fast path soundness
       (function() {
         function isFn(x) { return x instanceof Function; }
@@ -82792,7 +82828,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     )JS",
                      false);
     std::string gotOop = rtOop.toString(*rtOop.globalSlotAddr(rtOop.internGlobal("oopOut")));
-    const std::string expOop = "138,437,true,true|1580,1580,true,1776,1869,true|true:v0/v0/v9/v10/v99/v100/v-1/v1.5/vNaN/vInfinity/v42|1280,true,20600|210,1920|1440000,true|80,170|true";
+    const std::string expOop = "138,437,true,true|1580,1580,true,1776,1869,true|true:v0/v0/v9/v10/v99/v100/v-1/v1.5/vNaN/vInfinity/v42|1280,true,20600|210,1920|1440000,true|80,170|true;true;true;false,true,7,true,2,2,2,7;7;TypeError;0+5;0;1577836800000;true;true|true";
     if (gotOop != expOop) {
       fprintf(stderr, "FAIL JS OOP devirt/slotObjShape/TDZ-EA soundness tests:\n  got=%s\n  exp=%s\n", gotOop.c_str(), expOop.c_str());
       ok = false;
