@@ -56332,6 +56332,37 @@ struct JitLower {
   }
 
   // Unified forward lattice pass inferring TypedArray, exact-int/TA-int, f64-number, and bool locals in one pass.
+  // For each PushTry the locals that the interpreter may read when an error goes to its handler; of 64 locals at most
+  static std::vector<u64> localsOfHandlers(const JSProto* jf) {
+    const auto& code = jf->code;
+    const u32 n = (u32)code.size();
+    std::vector<u64> live(n + 1, 0);
+    const auto at = [&](u32 pc) { return live[std::min(pc, n)]; };
+    for (bool chg = true; chg;) {
+      chg = false;
+      for (u32 pc = n; pc-- > 0;) {
+        const BcInst& in = code[pc];
+        u64 v = in.op == BcOp::Jmp || in.op == BcOp::Ret || in.op == BcOp::Throw ? 0 : at(in.op == BcOp::Switch ? jf->switches[in.imm].defPc : pc + 1);
+        if (in.op == BcOp::Switch)
+          for (u32 t : jf->switches[in.imm].uniqueTargets)
+            v |= at(t);
+        else if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish || in.op == BcOp::PushTry)
+          v |= at(in.imm);
+        else if (in.op == BcOp::StoreLocal && in.imm < 64)
+          v &= ~(1ULL << in.imm);
+        else if (in.op == BcOp::LoadLocal && in.imm < 64)
+          v |= 1ULL << in.imm;
+        chg |= v != live[pc];
+        live[pc] = v;
+      }
+    }
+    std::vector<u64> out(n, 0);
+    for (u32 pc = 0; pc < n; pc++)
+      if (code[pc].op == BcOp::PushTry)
+        out[pc] = at(code[pc].imm);
+    return out;
+  }
+
   [[gnu::cold]] static LocalTypes inferLocalTypes(const JSProto* jf, bool hasBigInt = false, u32 assumedNumParams = 0,
                                                   u32 entryNumArrMask = 0, u32 coercedI32Params = 0,
                                                   const std::unordered_map<u32, u8>* globalTaKinds = nullptr,
@@ -56685,6 +56716,7 @@ struct JitLower {
       return chg;
     };
 
+    const std::vector<u64> ofHandlers = jf->hasTry ? localsOfHandlers(jf) : std::vector<u64>();
     auto simBlock = [&](u32 start, std::vector<u8>& cur, std::vector<u8>& curB, std::vector<u8>& curNN,
                         std::vector<SVal>& stk, bool verify,
                         std::vector<bool>& numOk, std::vector<bool>& intOk, std::vector<bool>& boolOk,
@@ -56703,6 +56735,12 @@ struct JitLower {
       for (; pc < n && (pc == start || !leader[pc]); pc++) {
         const BcInst& in = jf->code[pc];
         switch (in.op) {
+        case BcOp::PushTry:  // without a value the slot of a number would be 0 in the handler
+          if (verify)
+            for (u32 i = 0; i < nl; i++)
+              if (cur[i] == LT_UNINIT && (i >= 64 || (ofHandlers[pc] >> i & 1)))
+                numOk[i] = intOk[i] = boolOk[i] = false;
+          break;
         case BcOp::PushNum: {
           double d = jf->nums[in.imm];
           bool notNegZero = !(d == 0.0 && std::signbit(d));
@@ -59710,41 +59748,6 @@ struct JitLower {
         pushSt(pc + 1, d - 1);
       } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
         pushSt(pc + 1, d + stackDelta(jf, in));
-      }
-    }
-    if (jf->hasTry) {
-      std::vector<u8> catchDefAll(jf->nlocals, 1);
-      bool anyCatch = false;
-      for (u32 pc = 0; pc < n; pc++) {
-        if (code[pc].op != BcOp::PushTry || depth[pc] < 0)
-          continue;
-        anyCatch = true;
-        std::vector<u8> cdef(jf->nlocals, 0);
-        for (u32 q = code[pc].imm; q < n; q++) {
-          if (q > code[pc].imm && leader[q])
-            break;
-          const BcInst& qi = code[q];
-          if (qi.op == BcOp::LoadLocal && qi.imm < jf->nlocals && !cdef[qi.imm])
-            catchDefAll[qi.imm] = 0;
-          else if (qi.op == BcOp::StoreLocal && qi.imm < jf->nlocals)
-            cdef[qi.imm] = 1;
-          else if (qi.op == BcOp::Jmp || qi.op == BcOp::JmpFalse || qi.op == BcOp::JmpTrue ||
-                   qi.op == BcOp::JmpNotNullish || qi.op == BcOp::Switch || qi.op == BcOp::Ret || qi.op == BcOp::Throw)
-            break;
-        }
-        for (u32 i = 0; i < jf->nlocals; i++)
-          catchDefAll[i] = catchDefAll[i] && cdef[i];
-      }
-      if (anyCatch) {
-        for (u32 pc = 0; pc < n; pc++) {
-          if (depth[pc] >= 0)
-            continue;
-          const BcInst& bi = code[pc];
-          if (bi.op == BcOp::LoadLocal && bi.imm < jf->nlocals && !catchDefAll[bi.imm]) {
-            numLoc[bi.imm] = false;
-            intLoc[bi.imm] = IL_NONE;
-          }
-        }
       }
     }
 
