@@ -4,6 +4,7 @@
 #pragma once
 
 #include "comp/util.h"
+#include <atomic>
 #include <cstddef>
 #include <algorithm>
 #include <cstdint>
@@ -23,12 +24,117 @@ struct VmGcFrame {
 };
 static_assert(std::is_standard_layout_v<VmGcFrame>, "VmGcFrame must be standard layout");
 
-template <class T, size_t CHUNK = 4096>
-struct VmSlabPool {
-  std::vector<T*> chunks, byAddr;  // byAddr: the same by address, as far as sortChunks() has seen them
+// A list that says so when there is no memory for more, for use during a collection
+template <class T>
+class VmList {
+public:
+  VmList() = default;
+  VmList(VmList&& o) noexcept { swap(o); }
+  VmList& operator=(VmList&& o) noexcept {
+    swap(o);
+    return *this;
+  }
+  ~VmList() { std::free(p_); }
+
+  bool push_back(T v) {
+    if (__builtin_expect(n_ == cap_, 0) && !reserve(n_ + 1))
+      return false;
+    p_[n_++] = v;
+    return true;
+  }
+  bool reserve(size_t cap) {
+    if (cap <= cap_)
+      return true;
+    cap = std::max({cap, cap_ * 2, size_t(64)});
+    T* const p = static_cast<T*>(std::realloc(p_, cap * sizeof(T)));
+    if (!p)
+      return false;
+    p_ = p;
+    cap_ = cap;
+    return true;
+  }
+  // Moves the last n of them to the end of `to`, if there is memory
+  bool moveLast(size_t n, VmList& to) {
+    if (!to.reserve(to.n_ + n))
+      return false;
+    std::memcpy(to.p_ + to.n_, p_ + n_ - n, n * sizeof(T));
+    to.n_ += n;
+    n_ -= n;
+    return true;
+  }
+  void eraseFirst(size_t n) {
+    std::memmove(p_, p_ + n, (n_ - n) * sizeof(T));
+    n_ -= n;
+  }
+  void pop_back() { n_--; }
+  void clear() { n_ = 0; }
+  void truncate(size_t n) { n_ = n; }
+  T& front() { return p_[0]; }
+  T& back() { return p_[n_ - 1]; }
+  const T& front() const { return p_[0]; }
+  const T& back() const { return p_[n_ - 1]; }
+  T& operator[](size_t i) { return p_[i]; }
+  const T& operator[](size_t i) const { return p_[i]; }
+  size_t size() const { return n_; }
+  bool empty() const { return !n_; }
+  T* begin() { return p_; }
+  T* end() { return p_ + n_; }
+  const T* begin() const { return p_; }
+  const T* end() const { return p_ + n_; }
+
+private:
+  static_assert(std::is_trivially_copyable_v<T>);
+  void swap(VmList& o) {
+    std::swap(p_, o.p_);
+    std::swap(n_, o.n_);
+    std::swap(cap_, o.cap_);
+  }
+  T* p_ = nullptr;
+  size_t n_ = 0, cap_ = 0;
+};
+
+// Marked cells whose contents the collector still has to mark. Without memory for a longer list it leaves the cell
+// out and sets `leftOut`: the collector then has to go through all marked cells again
+template <class T>
+class VmMarkList : public VmList<T> {
+public:
+  explicit VmMarkList(std::atomic<bool>& leftOut) : leftOut_(&leftOut) {}
+  void push_back(T v) {
+    if (__builtin_expect(!VmList<T>::push_back(v), 0))
+      leftOut_->store(true, std::memory_order_relaxed);
+  }
+
+private:
+  std::atomic<bool>* leftOut_;
+};
+
+// The chunks of a pool. Room for all that is noted about a chunk is made before it is added, so a sweep needs none
+template <class Chunk>
+struct VmChunkLists {
+  VmList<Chunk*> chunks, byAddr;  // byAddr: the same by address, as far as sortChunks() has seen them
+  VmList<uint8_t> chunkEmpty;
+  VmList<size_t> emptyChunks;
   size_t nSorted = 0;
-  std::vector<uint8_t> chunkEmpty;
-  std::vector<size_t> emptyChunks;
+
+  bool addChunk(Chunk* c) {
+    const size_t n = chunks.size() + 1;
+    if (!chunks.reserve(n) || !byAddr.reserve(n) || !chunkEmpty.reserve(n) || !emptyChunks.reserve(n))
+      return false;
+    chunks.push_back(c);
+    byAddr.push_back(c);
+    chunkEmpty.push_back(0);
+    return true;
+  }
+  void sortChunks() {
+    if (nSorted != byAddr.size())
+      std::sort(byAddr.begin(), byAddr.end());
+    nSorted = byAddr.size();
+  }
+};
+
+template <class T, size_t CHUNK = 4096>
+struct VmSlabPool : VmChunkLists<T> {
+  using VmChunkLists<T>::chunks, VmChunkLists<T>::byAddr, VmChunkLists<T>::chunkEmpty, VmChunkLists<T>::emptyChunks;
   T* freeList = nullptr;
   size_t live = 0;
 
@@ -51,11 +157,10 @@ struct VmSlabPool {
       return chunks[idx];
     }
     T* mem = (T*)std::calloc(CHUNK, sizeof(T));
-    if (!mem)
+    if (!mem || !this->addChunk(mem)) {
+      std::free(mem);
       return nullptr;
-    chunks.push_back(mem);
-    byAddr.push_back(mem);
-    chunkEmpty.push_back(0);
+    }
     return mem;
   }
   // The living cell that an address lies in, or null. After sortChunks()
@@ -65,11 +170,6 @@ struct VmSlabPool {
     T* c = *(std::upper_bound(byAddr.begin(), byAddr.end(), p, [](uintptr_t a, T* b) { return a < (uintptr_t)b; }) - 1);
     const size_t i = (p - (uintptr_t)c) / sizeof(T);
     return i < CHUNK && (c[i].flags & liveMask) ? &c[i] : nullptr;
-  }
-  void sortChunks() {
-    if (nSorted != byAddr.size())
-      std::sort(byAddr.begin(), byAddr.end());
-    nSorted = byAddr.size();
   }
 
   T* alloc() {
@@ -206,11 +306,29 @@ static inline u32 vmPopcnt64(u64 x) {
 #endif
 }
 
+template <class T, u32 CARDS, size_t BM_WORDS>
+struct alignas(alignof(T)) VmChunkHdr {
+  u8 cardBytes[CARDS];
+  u32 hasMarked;
+  u32 hasDirty;
+  u32 bumpUsed;
+  u32 chunkIdx;
+  u32 hasPinned;
+  u32 hasYoung;
+  u32 hasOld;
+  u64 markBits[BM_WORDS];
+  u64 dirtyBits[BM_WORDS];
+  // While roots are marked: markBits before this major collection, with hadYoung for hasYoung. While another thread
+  // sweeps the chunk: the dead cells that it leaves to the owner
+  u64 otherBits[BM_WORDS];
+  u32 hadYoung;
+};
+
 // Power-of-two aligned bumpable GC slab pool with O(1) chunk header lookup, optional per-chunk mark bitmap,
 // optional zero-table in-header card marking for sticky-bit generational minor GC, and O(1) dead-chunk reclaim.
 template <class T, size_t ALIGN_BYTES = 262144u, bool kDirtyFreeList = false, bool kUseBitmap = false,
           bool kUseGen = false>
-struct VmAlignedSlabPool {
+struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseBitmap ? (ALIGN_BYTES / sizeof(T) + 63u) / 64u : 1u>> {
   static constexpr size_t ALIGN = ALIGN_BYTES;
   static constexpr u32 NUM_CARDS = 256u;
   static constexpr u32 CARD_SHIFT = []() constexpr {
@@ -225,31 +343,16 @@ struct VmAlignedSlabPool {
   static_assert((size_t(1) << (CARD_SHIFT + 8)) == ALIGN_BYTES, "ALIGN_BYTES must be power of two >= 256");
   static constexpr size_t MAX_ELEMS = ALIGN / sizeof(T);
   static constexpr size_t BM_WORDS = kUseBitmap ? ((MAX_ELEMS + 63u) / 64u) : 1u;
-  struct alignas(alignof(T)) ChunkHdr {
-    u8 cardBytes[kUseGen ? NUM_CARDS : 1u];
-    u32 hasMarked;
-    u32 hasDirty;
-    u32 bumpUsed;
-    u32 chunkIdx;
-    u32 hasPinned;
-    u32 hasYoung;
-    u32 hasOld;
-    u64 markBits[BM_WORDS];
-    u64 dirtyBits[BM_WORDS];
-    u64 prevMarks[BM_WORDS];  // markBits before this major collection, with hadYoung for hasYoung
-    u32 hadYoung;
-  };
+  using ChunkHdr = VmChunkHdr<T, kUseGen ? NUM_CARDS : 1u, BM_WORDS>;
   static constexpr size_t HDR_SLOTS = (sizeof(ChunkHdr) + sizeof(T) - 1u) / sizeof(T);
   static constexpr size_t HDR_BYTES = HDR_SLOTS * sizeof(T);
   static constexpr size_t CHUNK = ALIGN / sizeof(T) - HDR_SLOTS;
   static_assert(!kUseGen || offsetof(ChunkHdr, cardBytes) == 0, "cardBytes must be at offset 0");
   static_assert(sizeof(ChunkHdr) <= HDR_BYTES, "ChunkHdr must fit in HDR_BYTES");
 
-  std::vector<ChunkHdr*> chunks, byAddr;  // byAddr: the same by address, as far as sortChunks() has seen them
-  size_t nSorted = 0;
-  std::vector<uint8_t> chunkEmpty;
-  std::vector<size_t> emptyChunks;
-  std::vector<size_t> unsweptChunks;
+  using Lists = VmChunkLists<ChunkHdr>;
+  using Lists::chunks, Lists::byAddr, Lists::chunkEmpty, Lists::emptyChunks;
+  VmList<size_t> unsweptChunks;
   T* freeList = nullptr;
   size_t live = 0;
 
@@ -367,9 +470,14 @@ struct VmAlignedSlabPool {
     ChunkHdr* h = (ChunkHdr*)raw;
     h->chunkIdx = (u32)chunks.size();
     h->hasYoung = 1;
-    chunks.push_back(h);
-    byAddr.push_back(h);
-    chunkEmpty.push_back(0);
+    if (!unsweptChunks.reserve(chunks.size() + 1) || !this->addChunk(h)) {
+#ifdef _WIN32
+      _aligned_free(raw);
+#else
+      std::free(raw);
+#endif
+      return nullptr;
+    }
     return elemsOf(h);
   }
   // The living cell that an address lies in, or null. After sortChunks(), during a collection. Dead cells keep their
@@ -384,14 +492,9 @@ struct VmAlignedSlabPool {
     const size_t i = (p - base - HDR_BYTES) / sizeof(T);
     if (i >= h->bumpUsed || !(elemsOf(h)[i].flags & liveMask))
       return nullptr;
-    if (major ? sticky && !h->hadYoung && !(h->prevMarks[i >> 6] >> (i & 63u) & 1u) : !h->hasYoung)
+    if (major ? sticky && !h->hadYoung && !(h->otherBits[i >> 6] >> (i & 63u) & 1u) : !h->hasYoung)
       return nullptr;
     return &elemsOf(h)[i];
-  }
-  void sortChunks() {
-    if (nSorted != byAddr.size())
-      std::sort(byAddr.begin(), byAddr.end());
-    nSorted = byAddr.size();
   }
 
   inline T* popFree() {
@@ -508,7 +611,7 @@ struct VmAlignedSlabPool {
         continue;
       ChunkHdr* h = chunks[ci];
       u32 nWords = (h->bumpUsed + 63u) >> 6;
-      std::memcpy(h->prevMarks, h->markBits, nWords * sizeof(u64));
+      std::memcpy(h->otherBits, h->markBits, nWords * sizeof(u64));
       h->hadYoung = h->hasYoung;
       if (h->hasMarked) {
         std::memset(h->markBits, 0, nWords * sizeof(u64));
@@ -633,13 +736,13 @@ struct VmAlignedSlabPool {
     size_t freed;
     size_t liveCount;
     bool isEmpty;
-    std::vector<T*> deadSlow;
+    bool anySlow;  // see otherBits
     bool builtFree = false;  // no other dead cell has kept its flags
   };
 
   // Offline sweep of any non-pinned bitmap chunk. dirty is its hasDirty from before the sweep was handed to a worker:
   // the owner may set hasDirty meanwhile, but only for living objects, and this only looks at dead ones.
-  // tryOfflineFin(o, fl) returns true if finalized safely on the worker thread; false queues o in deadSlow.
+  // tryOfflineFin(o, fl) returns true if finalized safely on the worker thread; false leaves o to the owner.
   template <class OfflineFinFn>
   static SweptChunk sweepChunkOffline(size_t ci, ChunkHdr* h, bool dirty, u32 liveMask, OfflineFinFn&& tryOfflineFin,
                                       bool buildFreeList = true, bool stickyMarks = false, bool clearDeadFlags = true) {
@@ -650,7 +753,12 @@ struct VmAlignedSlabPool {
     if (h->hasMarked)
       for (u32 w = 0; w < nWords; w++)
         chunkLive += (size_t)vmPopcnt64(h->markBits[w]);
-    SweptChunk out{ci, nullptr, nullptr, 0, chunkLive, false, {}, buildFreeList};
+    SweptChunk out{ci, nullptr, nullptr, 0, chunkLive, false, false, buildFreeList};
+    const auto leaveToOwner = [&](u32 i) {
+      if (!std::exchange(out.anySlow, true))
+        std::memset(h->otherBits, 0, sizeof(h->otherBits));
+      h->otherBits[i >> 6] |= 1ULL << (i & 63u);
+    };
     if (chunkLive == 0) {
       if (dirty) {
         for (u32 w = 0; w < nWords; w++) {
@@ -671,7 +779,7 @@ struct VmAlignedSlabPool {
               if (tryOfflineFin(o, fl))
                 o.flags = 0;
               else
-                out.deadSlow.push_back(&o);
+                leaveToOwner(idx);
             }
           }
         }
@@ -777,7 +885,7 @@ struct VmAlignedSlabPool {
           u32 fl = o.flags;
           if (fl & liveMask) {
             if (!tryOfflineFin(o, fl))
-              out.deadSlow.push_back(&o);
+              leaveToOwner(base + b);
             else
               o.flags = 0;
           }
@@ -839,7 +947,7 @@ struct VmAlignedSlabPool {
             u32 fl = o.flags;
             if (fl & liveMask) {
               if (!tryOfflineFin(o, fl)) {
-                out.deadSlow.push_back(&o);
+                leaveToOwner(base + b);
                 continue;
               }
               o.flags = 0;
@@ -880,16 +988,24 @@ struct VmAlignedSlabPool {
     return out;
   }
 
+  template <class Fn>
+  static void forEachLeft(ChunkHdr* h, Fn&& fn) {
+    for (size_t w = 0; w < BM_WORDS; w++)
+      for (u64 m = h->otherBits[w]; m; m &= m - 1)
+        fn(elemsOf(h) + (w << 6) + __builtin_ctzll(m));
+  }
+
   template <class FinalizeFn>
   size_t applySweptChunk(SweptChunk& sc, FinalizeFn&& finalize, bool addToFreeList = true) {
     live += sc.liveCount;
     size_t extraFreed = 0;
     if (sc.isEmpty) {
-      for (T* p : sc.deadSlow) {
-        finalize(*p);
-        p->flags = 0;
-      }
       ChunkHdr* h = chunks[sc.ci];
+      if (sc.anySlow)
+        forEachLeft(h, [&](T* p) {
+          finalize(*p);
+          p->flags = 0;
+        });
       if constexpr (kUseBitmap)
         if (h->hasDirty)
           std::memset(h->dirtyBits, 0, sizeof(h->dirtyBits));
@@ -908,17 +1024,18 @@ struct VmAlignedSlabPool {
       freeList = sc.head;
       anyFreeAdded = true;
     }
-    for (T* p : sc.deadSlow) {
-      finalize(*p);
-      p->flags = 0;
-      if (addToFreeList && sc.builtFree) {
-        p->nextFree = freeList;
-        freeList = p;
-        anyFreeAdded = true;
-      }
-      extraFreed++;
-    }
     ChunkHdr* h = chunks[sc.ci];
+    if (sc.anySlow)
+      forEachLeft(h, [&](T* p) {
+        finalize(*p);
+        p->flags = 0;
+        if (addToFreeList && sc.builtFree) {
+          p->nextFree = freeList;
+          freeList = p;
+          anyFreeAdded = true;
+        }
+        extraFreed++;
+      });
     if constexpr (kUseBitmap) {
       if (h->hasDirty) {
         u32 nWords = (h->bumpUsed + 63u) >> 6;

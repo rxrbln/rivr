@@ -2743,22 +2743,24 @@ struct JSRuntime {
   JSClosure* clEnd = nullptr;
   JSClosure* clBumpStart = nullptr;
   bool shortStrCacheDirty = false;
-  std::vector<JSObject*> gcMarkQ;
-  std::vector<JSArray*> gcArrQ;
-  std::vector<JSClosure*> gcClQ;
-  std::vector<Upval*> gcUvQ;
-  std::vector<JSString*> gcStrQ;
+  std::atomic<bool> gcLeftOut{false};  // by one of the lists, see markLeftOut()
+  VmMarkList<JSObject*> gcMarkQ{gcLeftOut};
+  VmMarkList<JSArray*> gcArrQ{gcLeftOut};
+  VmMarkList<JSClosure*> gcClQ{gcLeftOut};
+  VmMarkList<Upval*> gcUvQ{gcLeftOut};
+  VmMarkList<JSString*> gcStrQ{gcLeftOut};
   bool gcMarking = false;
   size_t gcMarkedLive = 0;
   struct GcWorkerState {
-    std::vector<JSObject*> slowObjs;
-    std::vector<JSArray*> slowArrs;
-    std::vector<JSVal> slowVals;
+    explicit GcWorkerState(std::atomic<bool>& leftOut) : slowObjs(leftOut), slowArrs(leftOut), slowVals(leftOut) {}
+    VmMarkList<JSObject*> slowObjs;
+    VmMarkList<JSArray*> slowArrs;
+    VmMarkList<JSVal> slowVals;
     size_t marked = 0;
   };
   std::vector<std::thread> gcWorkers;
   std::vector<GcWorkerState> gcWorkerStates;
-  std::vector<std::vector<JSObject*>> gcSharedBatches;
+  std::vector<VmMarkList<JSObject*>> gcSharedBatches;
   std::atomic<size_t> gcSharedBatchCount{0};
   std::mutex gcMu;
   std::condition_variable gcCv;
@@ -2774,14 +2776,14 @@ struct JSRuntime {
     bool dirty;
     bool buildFree;
   };
-  std::vector<ConcSweepJob> gcSweepJobs;
+  VmList<ConcSweepJob> gcSweepJobs;
   size_t gcSweepCursor = 0;
   struct SweptObjChunk {
     ObjSlabPool::SweptChunk sc;
     void* bufHead[SmallObjSlotsPool::kNumBuckets] = {};
     void* bufTail[SmallObjSlotsPool::kNumBuckets] = {};
   };
-  std::vector<SweptObjChunk> gcSweptObjs;
+  VmList<SweptObjChunk> gcSweptObjs;  // room for all jobs
   struct SweptArrChunk {
     ArraySlabPool::SweptChunk sc;
     void* bufHead[SmallArrDataPool::kNumBuckets] = {};
@@ -2792,8 +2794,8 @@ struct JSRuntime {
     void* bufHead[5] = {};
     void* bufTail[5] = {};
   };
-  std::vector<SweptArrChunk> gcSweptArrs;
-  std::vector<SweptStrChunk> gcSweptStrs;
+  VmList<SweptArrChunk> gcSweptArrs;  // room for all jobs
+  VmList<SweptStrChunk> gcSweptStrs;  // room for all jobs
   std::atomic<bool> gcSweepRunning{false};
   std::atomic<bool> gcHasSweptObjs{false};
   std::atomic<bool> gcHasSweptArrs{false};
@@ -2805,122 +2807,39 @@ struct JSRuntime {
     std::unique_lock<std::mutex> lk(gcMu);
     gcCv.wait(lk, [&]() { return !gcSweepRunning.load(std::memory_order_relaxed); });
   }
+  // Takes over one of the chunks that the other threads have swept, or all at the end of the sweep
+  template <class Pool, class Swept, class Bufs, class Fin>
+  size_t drainSwept(Pool& pool, VmList<Swept>& list, std::atomic<bool>& has, Bufs& bufs, bool all, Fin&& fin) {
+    size_t freed = 0;
+    while (has.load(std::memory_order_acquire)) {
+      Swept w;
+      {
+        std::lock_guard<std::mutex> lk(gcMu);
+        w = list.back();
+        list.pop_back();
+        if (list.empty())
+          has.store(false, std::memory_order_relaxed);
+      }
+      for (u32 b = 0; b < std::size(w.bufHead); b++)
+        if (w.bufHead[b])
+          bufs.pool.spliceFreeList(b, w.bufHead[b], w.bufTail[b]);
+      freed += pool.applySweptChunk(w.sc, fin, !all);
+      if (!all)
+        break;
+    }
+    return freed;
+  }
   size_t drainSweptObjs(bool all = true) {
-    if (!gcHasSweptObjs.load(std::memory_order_acquire))
-      return 0;
-    auto finObj = [&](JSObject& o) {
+    return drainSwept(objPool, gcSweptObjs, gcHasSweptObjs, objSlotsPool, all, [&](JSObject& o) {
       if (__builtin_expect((o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0, 0))
         finalizeSlowObj(o);
-    };
-    auto applyOne = [&](SweptObjChunk& wo, bool addFree) -> size_t {
-      for (u32 b = 0; b < SmallObjSlotsPool::kNumBuckets; b++)
-        if (wo.bufHead[b])
-          objSlotsPool.pool.spliceFreeList(b, wo.bufHead[b], wo.bufTail[b]);
-      return objPool.applySweptChunk(wo.sc, finObj, addFree);
-    };
-    size_t freed = 0;
-    if (!all) {
-      SweptObjChunk wo{};
-      bool got = false;
-      {
-        std::lock_guard<std::mutex> lk(gcMu);
-        if (!gcSweptObjs.empty()) {
-          wo = std::move(gcSweptObjs.back());
-          gcSweptObjs.pop_back();
-          got = true;
-          if (gcSweptObjs.empty())
-            gcHasSweptObjs.store(false, std::memory_order_relaxed);
-        }
-      }
-      if (got)
-        freed = applyOne(wo, true);
-      return freed;
-    }
-    std::vector<SweptObjChunk> ready;
-    {
-      std::lock_guard<std::mutex> lk(gcMu);
-      ready.swap(gcSweptObjs);
-      gcHasSweptObjs.store(false, std::memory_order_relaxed);
-    }
-    for (auto& wo : ready)
-      freed += applyOne(wo, false);
-    return freed;
+    });
   }
   size_t drainSweptArrs(bool all = true) {
-    if (!gcHasSweptArrs.load(std::memory_order_acquire))
-      return 0;
-    auto finArr = [&](JSArray& a) { finalizeArr(a); };
-    auto applyOne = [&](SweptArrChunk& wa, bool addFree) -> size_t {
-      for (u32 b = 0; b < SmallArrDataPool::kNumBuckets; b++)
-        if (wa.bufHead[b])
-          arrDataPool.pool.spliceFreeList(b, wa.bufHead[b], wa.bufTail[b]);
-      return arrPool.applySweptChunk(wa.sc, finArr, addFree);
-    };
-    size_t freed = 0;
-    if (!all) {
-      SweptArrChunk wa{};
-      bool got = false;
-      {
-        std::lock_guard<std::mutex> lk(gcMu);
-        if (!gcSweptArrs.empty()) {
-          wa = std::move(gcSweptArrs.back());
-          gcSweptArrs.pop_back();
-          got = true;
-          if (gcSweptArrs.empty())
-            gcHasSweptArrs.store(false, std::memory_order_relaxed);
-        }
-      }
-      if (got)
-        freed = applyOne(wa, true);
-      return freed;
-    }
-    std::vector<SweptArrChunk> ready;
-    {
-      std::lock_guard<std::mutex> lk(gcMu);
-      ready.swap(gcSweptArrs);
-      gcHasSweptArrs.store(false, std::memory_order_relaxed);
-    }
-    for (auto& wa : ready)
-      freed += applyOne(wa, false);
-    return freed;
+    return drainSwept(arrPool, gcSweptArrs, gcHasSweptArrs, arrDataPool, all, [&](JSArray& a) { finalizeArr(a); });
   }
   size_t drainSweptStrs(bool all = true) {
-    if (!gcHasSweptStrs.load(std::memory_order_acquire))
-      return 0;
-    auto finStr = [&](JSString& s) { finalizeStr(s); };
-    auto applyOne = [&](SweptStrChunk& ws, bool addFree) -> size_t {
-      for (u32 b = 0; b < 5; b++)
-        if (ws.bufHead[b])
-          smallStrPool.pool.spliceFreeList(b, ws.bufHead[b], ws.bufTail[b]);
-      return strPool.applySweptChunk(ws.sc, finStr, addFree);
-    };
-    size_t freed = 0;
-    if (!all) {
-      SweptStrChunk ws{};
-      bool got = false;
-      {
-        std::lock_guard<std::mutex> lk(gcMu);
-        if (!gcSweptStrs.empty()) {
-          ws = std::move(gcSweptStrs.back());
-          gcSweptStrs.pop_back();
-          got = true;
-          if (gcSweptStrs.empty())
-            gcHasSweptStrs.store(false, std::memory_order_relaxed);
-        }
-      }
-      if (got)
-        freed = applyOne(ws, true);
-      return freed;
-    }
-    std::vector<SweptStrChunk> ready;
-    {
-      std::lock_guard<std::mutex> lk(gcMu);
-      ready.swap(gcSweptStrs);
-      gcHasSweptStrs.store(false, std::memory_order_relaxed);
-    }
-    for (auto& ws : ready)
-      freed += applyOne(ws, false);
-    return freed;
+    return drainSwept(strPool, gcSweptStrs, gcHasSweptStrs, smallStrPool, all, [&](JSString& s) { finalizeStr(s); });
   }
   void shutdownGcWorkers() {
     waitConcurrentSweep();
@@ -3884,7 +3803,7 @@ struct JSRuntime {
     void* p = nullptr;
     size_t size = 0;
     ~Spare() { std::free(p); }
-  } gcSpare;  // for the collector when there is no other memory
+  } gcSpare;  // for the collector when there is no other memory, which goes on without but is slower then
   bool gcStress = false;  // no larger threshold for many live cells
   static inline bool checksRoots = false;  // for tests: checkRoots() before each collection
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
@@ -4829,6 +4748,9 @@ struct JSRuntime {
     shapeNslots.reserve(256);
     shapeNonNum.reserve(256);
     gcMarkQ.reserve(4096);
+    for (bool ok : {gcArrQ.reserve(kMinMarkList), gcClQ.reserve(kMinMarkList), gcUvQ.reserve(kMinMarkList), gcStrQ.reserve(kMinMarkList)})
+      if (!ok)
+        std::abort();
     propTbl.assign(2048, PropBucket{0, ~0u});
     propNames.reserve(1024);
     propJsonKeys.reserve(1024);
@@ -5205,9 +5127,9 @@ struct JSRuntime {
     st.marked = 0;
     const u32* nsArr = shapeNslots.data();
     const u64* nnArr = shapeNonNum.data();
-    std::vector<JSObject*> objQ;
-    std::vector<JSArray*> arrQ;
-    std::vector<JSString*> strQ;
+    VmMarkList<JSObject*> objQ(gcLeftOut);
+    VmMarkList<JSArray*> arrQ(gcLeftOut);
+    VmMarkList<JSString*> strQ(gcLeftOut);
     objQ.reserve(512);
     arrQ.reserve(128);
     constexpr u32 kSlowObjMask = OBJ_MARK_EXTRA | OBJ_DICT;
@@ -5232,12 +5154,12 @@ struct JSRuntime {
           if (objQ.size() >= 24 && gcSharedBatchCount.load(std::memory_order_relaxed) < 24) {
             std::lock_guard<std::mutex> lk(gcMu);
             if (gcSharedBatches.size() < 32) {
-              size_t take = objQ.size() >> 1;
-              std::vector<JSObject*> batch(objQ.end() - (ptrdiff_t)take, objQ.end());
-              objQ.resize(objQ.size() - take);
-              gcSharedBatches.push_back(std::move(batch));
-              gcSharedBatchCount.store(gcSharedBatches.size(), std::memory_order_relaxed);
-              gcCv.notify_one();
+              VmMarkList<JSObject*> batch(gcLeftOut);
+              if (objQ.moveLast(objQ.size() >> 1, batch)) {
+                gcSharedBatches.push_back(std::move(batch));
+                gcSharedBatchCount.store(gcSharedBatches.size(), std::memory_order_relaxed);
+                gcCv.notify_one();
+              }
             }
           }
           JSObject* cur = objQ.back();
@@ -5432,12 +5354,11 @@ struct JSRuntime {
   }
   void concurrentSweepWorker() {
     constexpr size_t kSweepBatch = 3;
-    std::vector<SweptObjChunk> locObjs;
-    std::vector<SweptArrChunk> locArrs;
-    std::vector<SweptStrChunk> locStrs;
-    locObjs.reserve(kSweepBatch);
-    locArrs.reserve(kSweepBatch);
-    locStrs.reserve(kSweepBatch);
+    const auto done = [&](const auto& swept, auto& list, std::atomic<bool>& has) {
+      std::lock_guard<std::mutex> lk(gcMu);
+      list.push_back(swept);
+      has.store(true, std::memory_order_release);
+    };
     for (;;) {
       size_t lo = 0, hi = 0;
       {
@@ -5448,9 +5369,6 @@ struct JSRuntime {
         hi = std::min(lo + kSweepBatch, gcSweepJobs.size());
         gcSweepCursor = hi;
       }
-      locObjs.clear();
-      locArrs.clear();
-      locStrs.clear();
       for (size_t ji = lo; ji < hi; ji++) {
         const ConcSweepJob& job = gcSweepJobs[ji];
         if (job.poolKind == 0) {
@@ -5476,7 +5394,7 @@ struct JSRuntime {
                 return true;
               },
               job.buildFree, gcSweepSticky, !gcSweepSticky);
-          locObjs.push_back(std::move(wo));
+          done(wo, gcSweptObjs, gcHasSweptObjs);
         } else if (job.poolKind == 1) {
           SweptArrChunk wa{};
           wa.sc = ArraySlabPool::sweepChunkOffline(
@@ -5501,7 +5419,7 @@ struct JSRuntime {
                 return true;
               },
               job.buildFree, gcSweepSticky, !gcSweepSticky);
-          locArrs.push_back(std::move(wa));
+          done(wa, gcSweptArrs, gcHasSweptArrs);
         } else {
           SweptStrChunk ws{};
           ws.sc = StrSlabPool::sweepChunkOffline(
@@ -5535,24 +5453,8 @@ struct JSRuntime {
                 return true;
               },
               job.buildFree, gcSweepSticky, !gcSweepSticky);
-          locStrs.push_back(std::move(ws));
+          done(ws, gcSweptStrs, gcHasSweptStrs);
         }
-      }
-      std::lock_guard<std::mutex> lk(gcMu);
-      if (!locObjs.empty()) {
-        for (auto& sc : locObjs)
-          gcSweptObjs.push_back(std::move(sc));
-        gcHasSweptObjs.store(true, std::memory_order_release);
-      }
-      if (!locArrs.empty()) {
-        for (auto& wa : locArrs)
-          gcSweptArrs.push_back(std::move(wa));
-        gcHasSweptArrs.store(true, std::memory_order_release);
-      }
-      if (!locStrs.empty()) {
-        for (auto& ws : locStrs)
-          gcSweptStrs.push_back(std::move(ws));
-        gcHasSweptStrs.store(true, std::memory_order_release);
       }
     }
   }
@@ -5568,13 +5470,22 @@ struct JSRuntime {
       startGcWorkers(nWorkers);
     }
     gcSweepJobs.clear();
-    std::vector<ConcSweepJob> poolJobs[3];
+    const size_t nObj = objPool.unsweptChunks.size(), nArr = arrPool.unsweptChunks.size(), nStr = strPool.unsweptChunks.size();
+    VmList<ConcSweepJob> poolJobs[3];
+    struct Cand {
+      size_t live, ci;
+    };
+    VmList<Cand> cleanCands;
+    if (!poolJobs[0].reserve(nObj) || !poolJobs[1].reserve(nArr) || !poolJobs[2].reserve(nStr) || !gcSweptObjs.reserve(nObj) ||
+        !gcSweptArrs.reserve(nArr) || !gcSweptStrs.reserve(nStr) || !gcSweepJobs.reserve(totalUnswept) ||
+        !cleanCands.reserve(std::max({nObj, nArr, nStr})))
+      return;  // this thread sweeps when it allocates
     constexpr size_t kMaxDirtyFree = 6;
     constexpr size_t kMaxCleanConc = 12;
     auto extractNonPinned = [&](auto& pool, u8 kind) {
       using PoolT = std::decay_t<decltype(pool)>;
       auto& dst = poolJobs[kind];
-      std::vector<std::pair<size_t, size_t>> cleanCands;  // (liveCount, ci)
+      cleanCands.clear();
       size_t dirtyFreeCnt = 0;
       size_t w = 0;
       for (size_t i = 0; i < pool.unsweptChunks.size(); i++) {
@@ -5612,20 +5523,19 @@ struct JSRuntime {
           pool.unsweptChunks[w++] = ci;
       }
       if (cleanCands.size() > kMaxCleanConc) {
-        std::nth_element(cleanCands.begin(), cleanCands.begin() + kMaxCleanConc, cleanCands.end());
+        std::nth_element(cleanCands.begin(), cleanCands.begin() + kMaxCleanConc, cleanCands.end(), [](const Cand& a, const Cand& b) { return a.live < b.live; });
         for (size_t i = kMaxCleanConc; i < cleanCands.size(); i++)
-          pool.unsweptChunks[w++] = cleanCands[i].second;
-        cleanCands.resize(kMaxCleanConc);
+          pool.unsweptChunks[w++] = cleanCands[i].ci;
+        cleanCands.truncate(kMaxCleanConc);
       }
       for (const auto& kv : cleanCands)
-        dst.push_back(ConcSweepJob{kv.second, pool.chunks[kv.second], kind, false, true});
-      pool.unsweptChunks.resize(w);
+        dst.push_back(ConcSweepJob{kv.ci, pool.chunks[kv.ci], kind, false, true});
+      pool.unsweptChunks.truncate(w);
     };
     extractNonPinned(objPool, 0);
     extractNonPinned(arrPool, 1);
     extractNonPinned(strPool, 2);
     size_t maxJobs = std::max({poolJobs[0].size(), poolJobs[1].size(), poolJobs[2].size()});
-    gcSweepJobs.reserve(poolJobs[0].size() + poolJobs[1].size() + poolJobs[2].size());
     for (size_t i = 0; i < maxJobs; i++) {
       for (u8 k = 0; k < 3; k++)
         if (i < poolJobs[k].size())
@@ -5653,7 +5563,9 @@ struct JSRuntime {
     gcCv.notify_all();
   }
   void startGcWorkers(u32 nWorkers) {
-    gcWorkerStates.resize(nWorkers + 1u);
+    gcSharedBatches.reserve(64);
+    while (gcWorkerStates.size() < nWorkers + 1u)
+      gcWorkerStates.emplace_back(gcLeftOut);
     gcWorkers.reserve(nWorkers);
     for (u32 wi = 0; wi < nWorkers; wi++) {
       u32 tid = wi + 1u;
@@ -5697,12 +5609,14 @@ struct JSRuntime {
     size_t n = gcMarkQ.size();
     size_t nChunks = std::min<size_t>(n, (size_t)(nWorkers + 1u) * 4u);
     size_t step = (n + nChunks - 1u) / nChunks;
-    for (size_t i = 0; i < n; i += step) {
-      size_t e = std::min(i + step, n);
-      gcSharedBatches.emplace_back(gcMarkQ.begin() + (ptrdiff_t)i, gcMarkQ.begin() + (ptrdiff_t)e);
+    while (!gcMarkQ.empty()) {
+      VmMarkList<JSObject*> batch(gcLeftOut);
+      if (!gcMarkQ.moveLast(std::min(step, gcMarkQ.size()), batch))
+        break;  // the rest stays with the caller
+      gcSharedBatches.push_back(std::move(batch));
     }
+    std::reverse(gcSharedBatches.begin(), gcSharedBatches.end());
     gcSharedBatchCount.store(gcSharedBatches.size(), std::memory_order_relaxed);
-    gcMarkQ.clear();
     {
       std::lock_guard<std::mutex> lk(gcMu);
       gcActive = nWorkers + 1u;
@@ -5746,9 +5660,38 @@ struct JSRuntime {
     }
   }
 
-  [[gnu::noinline]] void drainMarkQ(bool minor = false) {
+  static constexpr size_t kMinMarkList = 256;  // each list has room for so many
+  // There was no memory for all cells in the lists. They are marked, so their contents are marked again with those of
+  // all others. Each round marks at least one cell more, or is the last
+  [[gnu::noinline, gnu::cold]] void markLeftOut() {
+    while (gcLeftOut.exchange(false, std::memory_order_relaxed)) {
+      const auto again = [&](auto& pool, auto& list, auto hasContents) {
+        using Pool = std::decay_t<decltype(pool)>;
+        for (size_t ci = 0; ci < pool.chunks.size(); ci++)
+          for (auto *c = Pool::elemsOf(pool.chunks[ci]), *e = c + Pool::CHUNK; c < e; c++)
+            if (Pool::isMarkedBit(c) && hasContents(c)) {
+              list.push_back(c);
+              if (list.size() >= kMinMarkList / 2)
+                drainMarkLists(false);
+            }
+        drainMarkLists(false);
+      };
+      const auto all = [](const auto*) { return true; };
+      again(objPool, gcMarkQ, all);
+      again(arrPool, gcArrQ, all);
+      again(clPool, gcClQ, all);
+      again(uvPool, gcUvQ, all);
+      again(strPool, gcStrQ, [](const JSString* s) { return (s->flags & STR_ROPE) != 0; });
+    }
+  }
+  void drainMarkQ(bool minor = false) {
     if (gcMarking)
       return;
+    drainMarkLists(minor);
+    if (__builtin_expect(gcLeftOut.load(std::memory_order_relaxed), 0))
+      markLeftOut();
+  }
+  [[gnu::noinline]] void drainMarkLists(bool minor) {
     gcMarking = true;
     const u32* nsArr = shapeNslots.data();
     const u64* nnArr = shapeNonNum.data();
@@ -5819,7 +5762,7 @@ struct JSRuntime {
           markObjExtra(cur);
       }
       if (qh > 0)
-        gcMarkQ.erase(gcMarkQ.begin(), gcMarkQ.begin() + (ptrdiff_t)qh);
+        gcMarkQ.eraseFirst(qh);
       if (gcMarkQ.size() >= parMinSeed) {
         drainMarkQParallel();
         tryPar = false;
@@ -6909,7 +6852,6 @@ struct JSRuntime {
     if (!hasFree(1)) {
       if (!mayCollect)
         throwOutOfMemory();
-      std::free(std::exchange(gcSpare.p, nullptr));
       collectGC(true);
       sweepAll();
       if (!hasFree(pool.chunks.size() * Pool::CHUNK / 16 + 1))
@@ -6963,6 +6905,7 @@ struct JSRuntime {
         t = MatchText();
     if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
+    std::free(std::exchange(gcSpare.p, nullptr));  // for the lists of cells to mark
     // Finish any remaining unswept chunks from previous GC before setting new mark bits.
     finishAllLazySweeps();
     ObjSlabPool::syncBump(objBumpStart, objBump);
@@ -7366,9 +7309,11 @@ struct JSRuntime {
     }
     const auto bytes = [](const auto& pool) { return pool.chunks.size() * pool.ALIGN; };
     const size_t cells = bytes(objPool) + bytes(arrPool) + bytes(strPool) + bytes(clPool) + bytes(uvPool);
-    if (!gcSpare.p || gcSpare.size < cells / 6) {
+    if (!gcSpare.p) {
       std::free(gcSpare.p);
-      gcSpare.p = std::malloc(gcSpare.size = cells / 4);  // not touched, so it only takes addresses
+      // Not touched, so it only takes addresses. Less of it has to do if there is not so much
+      for (gcSpare.size = cells / 16; !(gcSpare.p = std::malloc(gcSpare.size)) && gcSpare.size > 4096;)
+        gcSpare.size /= 2;
     }
     launchConcurrentSweep();
   }
@@ -86033,9 +85978,9 @@ static const char* const kFullHeapScript = R"JS(
 var bad = [];
 { let keep = [], n = 0;
   for (let round = 0; round < 3; round++) {
-    let msg = ""; const before = n;
-    try { for (;;) { keep.push({ n, next: { s: "text " + n } }); n++; } } catch (e) { msg = e.name + ": " + e.message + " " + (e instanceof RangeError); }
-    keep = [];
+    let err = null; const before = n;
+    try { for (;;) { keep.push({ n, next: { s: "text " + n } }); n++; } } catch (e) { err = e; }
+    keep = []; const msg = err.name + ": " + err.message + " " + (err instanceof RangeError);
     if (msg !== "RangeError: Out of memory true" || n - before < 1000) bad.push("full heap: " + msg + " after " + (n - before));
   } }
 )JS";
@@ -86063,22 +86008,38 @@ var bad = [], gv = 1; globalThis.ff = 1;
 )JS";
 
 // No memory for a cell: a process of its own with a limit for its addresses, and one for the number of cells
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
+// In a process of its own, which has no memory left over from other tests
+static constexpr const char* kNoMemoryTest = "--test-memory";
+[[gnu::noinline, gnu::cold]] static int runNoMemoryTest() {
+  size_t pages = 0;
+  if (FILE* f = fopen("/proc/self/statm", "r")) {
+    if (fscanf(f, "%zu", &pages) != 1)
+      pages = 0;
+    fclose(f);
+  }
+  bool ok = true;
+  // What is the last to get no memory depends on the size
+  for (size_t mb = 100; mb <= 300; mb += 20) {
+    struct rlimit lim;
+    getrlimit(RLIMIT_AS, &lim);
+    lim.rlim_cur = pages * (size_t)sysconf(_SC_PAGESIZE) + (mb << 20);
+    setrlimit(RLIMIT_AS, &lim);
+    if (!runScriptRegressions("no memory", {kFullHeapScript}, false, nullptr, 4)) {
+      fprintf(stderr, "  with %zu MB\n", mb);
+      ok = false;
+    }
+  }
+  return ok ? 0 : 1;
+}
+#endif
 [[gnu::noinline, gnu::cold]] static bool runFullHeapRegressions() {
   bool ok = runScriptRegressions("full heap", {kFullHeapScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; }, 4);
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
   const pid_t child = fork();
   if (child == 0) {
-    size_t pages = 0;
-    if (FILE* f = fopen("/proc/self/statm", "r")) {
-      if (fscanf(f, "%zu", &pages) != 1)
-        pages = 0;
-      fclose(f);
-    }
-    struct rlimit lim;
-    getrlimit(RLIMIT_AS, &lim);
-    lim.rlim_cur = pages * (size_t)sysconf(_SC_PAGESIZE) + (size_t(300) << 20);
-    setrlimit(RLIMIT_AS, &lim);
-    _exit(runScriptRegressions("no memory", {kFullHeapScript}, false, nullptr, 4) ? 0 : 1);
+    execl("/proc/self/exe", "jsjit", kNoMemoryTest, (char*)nullptr);
+    _exit(127);
   }
   int status = -1;
   if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
@@ -94631,6 +94592,10 @@ int main(int argc, char** argv) {
         lazyMinSource = SIZE_MAX;
       else if (a == "--gc-stress")
         gcStress = true;  // collects as often as the allocation asks
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
+      else if (a == kNoMemoryTest)
+        return runNoMemoryTest();
+#endif
       else if (a == "--bench" || a == "--test")
         runTest = true;
       else if (a == "-h" || a == "--help")
