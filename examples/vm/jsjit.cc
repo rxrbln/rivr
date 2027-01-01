@@ -11551,11 +11551,6 @@ struct JSRuntime {
       bumpProtoEpochProp(pid);
       noteObjShapeGuardMut(o);
       noteProtoPropWrite(o, pid);
-      if (isTag(val, TAG_FUNC) && !asPtr<JSClosure>(val)->superProto) {
-        asPtr<JSClosure>(val)->superProto = o->proto;
-        if (o->proto)
-          wbClosure(asPtr<JSClosure>(val));
-      }
     }
     if (o->flags & OBJ_DICT) {
       JSDict* d = asDict(o);
@@ -87377,6 +87372,8 @@ static const char* const kColdCacheScript = R"JS(
   t('own cache', i => { const d = { ['p' + i]: 1 }; new Function('d', 'd.g = function () { return this.x; }; d.x = 1; d.g(); d.g();')(d); return d; });
   t('prototype', () => { const p = { m() { return 1; } }, d = Object.create(p); new Function('d', 'd.m(); d.m(); return 1')(d); return p; });
   t('getter', () => { const p = { get m() { return p; } }, d = Object.create(p); new Function('d', 'd.m; d.m; return 1')(d); return p; });
+  var kept = [];  // a function does not hold what it was put on
+  t('put on a prototype', () => { const f = () => 1; class A {} class B extends A {} B.prototype.kind = f; kept.push(f); return A.prototype; });
   var again = new Function('o', 'return o.m() + o.m()'); { const p = { m() { return 1; } }; again(Object.create(p)); }
 )JS";
 // What hot code captured goes with its closure, but not while the code runs
