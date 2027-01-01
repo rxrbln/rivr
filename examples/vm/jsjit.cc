@@ -12015,6 +12015,8 @@ struct JSRuntime : JSIntrinsics {
     throwTypeError("Iterator result " + (isSym(v) ? std::string("Symbol()") : toString(v)) + " is not an object");
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwTdz(u32 name) {
+    if (name && propNames[name - 1] == "<this>")
+      throwRefError("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
     throwRefError(name ? "Cannot access '" + propNames[name - 1] + "' before initialization" : "Cannot access variable before initialization");
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwNotCallable(JSVal v, bool isNew, const CallIC* site = nullptr);
@@ -36450,7 +36452,8 @@ static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_
   if (!isTag(cl->superCtor, TAG_FUNC)) {
     rt->gcTop = gf.prev;
     const std::string name(cl->proto->jsName());
-    rt->throwTypeError("Super constructor null of " + (name.empty() ? "anonymous class" : name) + " is not a constructor");
+    const JSVal up = rt->getProtoVal(fromPtr(TAG_FUNC, cl));
+    rt->throwTypeError("Super constructor " + (up == fromPtr(TAG_OBJ, rt->fnProto) ? "null" : briefText(rt, up)) + " of " + (name.empty() ? "anonymous class" : name) + " is not a constructor");
   }
   JSClosure* supCl = asPtr<JSClosure>(cl->superCtor);
   rt->pendingNewTarget = curNT;
@@ -41546,7 +41549,7 @@ struct Compiler {
     std::vector<std::string> names;
     VarRef inner;
   };
-  u32 tdzNameOf(const std::string& name, bool mayTdz) { return mayTdz && !name.empty() && name[0] != '<' ? rt.internProp(name) + 1 : 0; }
+  u32 tdzNameOf(const std::string& name, bool mayTdz) { return mayTdz && !name.empty() && (name[0] != '<' || name == "<this>") ? rt.internProp(name) + 1 : 0; }
 
   int findLocalIn(FnCtx* ctx, const std::string& name) {
     for (int i = (int)ctx->scopes.size() - 1; i >= 0; i--)
@@ -41978,6 +41981,86 @@ struct Compiler {
       ownIdents(p.keyExpr, out);
       patIdents(p.val, out);
     }
+  }
+
+  // Whether code of this function in n, arrow functions included, may use `this` or leave the function
+  static bool mayUseThis(const Ast* n) {
+    return anyOwn(n, [](const Ast* k) {
+      return k->kind == AstKind::This || k->kind == AstKind::Super || k->kind == AstKind::Return || isDirectEval(k) || (k->kind == AstKind::Func && arrowRefs(k, "<this>"));
+    });
+  }
+  static bool isDirectEval(const Ast* n) { return n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval"; }
+  static bool isSuperCall(const Ast* n) { return n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super; }
+  static bool arrowRefs(const Ast* fn, std::string_view name) {
+    std::unordered_set<std::string_view> refs;
+    if (fn->flag)
+      collectRefs(fn, refs, true);
+    return refs.count(name) != 0 || refs.count("eval") != 0;
+  }
+  template <typename F>
+  static bool anyOwn(const Ast* n, const F& is) {
+    if (!n)
+      return false;
+    if (atStackEnd() || is(n))
+      return true;
+    if (n->kind == AstKind::Func)
+      return false;
+    for (const Ast* ch : {n->a, n->b, n->c, n->d})
+      if (anyOwn(ch, is))
+        return true;
+    for (const Ast* ch : n->list)
+      if (anyOwn(ch, is))
+        return true;
+    for (const auto& p : n->props())
+      if (anyOwn(p.keyExpr, is) || anyOwn(p.val, is))
+        return true;
+    for (const auto& v : n->vars())
+      if (anyOwn(v.init, is) || anyOwn(v.pat, is))
+        return true;
+    for (const auto& m : n->methods())
+      if (anyOwn(m.keyExpr, is))
+        return true;
+    return false;
+  }
+  enum class SuperAt : u8 { None, Done, Unclear };
+  // Whether super() has run after n, and nothing used `this` before
+  static SuperAt superAt(const Ast* n) {
+    if (!n || !mayUseThis(n))
+      return SuperAt::None;
+    auto first = [](std::initializer_list<const Ast*> parts) {
+      for (const Ast* p : parts)
+        if (const SuperAt at = superAt(p); at != SuperAt::None)
+          return at;
+      return SuperAt::None;
+    };
+    if (isSuperCall(n))
+      return std::any_of(n->list.begin(), n->list.end(), mayUseThis) ? SuperAt::Unclear : SuperAt::Done;
+    if (n->kind == AstKind::ExprStmt)
+      return superAt(n->a);
+    if (n->kind == AstKind::Assign && n->op == '=' && n->a->kind == AstKind::Ident)
+      return superAt(n->b);
+    if (n->kind == AstKind::Block || n->kind == AstKind::Seq) {
+      for (const Ast* st : n->list)
+        if (const SuperAt at = superAt(st); at != SuperAt::None)
+          return at;
+    } else if (n->kind == AstKind::VarDecl) {
+      for (const auto& v : n->vars())
+        if (const SuperAt at = first({v.init, v.pat}); at != SuperAt::None)
+          return at;
+    }
+    return SuperAt::Unclear;
+  }
+  // Whether a constructor of a derived class needs no checks that super() has run, and only once
+  static bool callsSuperFirst(const Ast* fn) {
+    for (const auto& p : fn->params())
+      if (mayUseThis(p.pat) || mayUseThis(p.def))
+        return false;
+    if (superAt(fn->a) != SuperAt::Done)
+      return false;
+    u32 calls = 0;
+    return !anyOwn(fn->a, [&](const Ast* k) {
+      return isSuperCall(k) ? ++calls > 1 : isDirectEval(k) || (k->kind == AstKind::Func && arrowRefs(k, "<new.target>"));
+    });
   }
 
   static bool isStrictBadIdent(const std::string& s) { return s == "eval" || s == "arguments"; }
@@ -42784,8 +42867,33 @@ struct Compiler {
     emitGlobalThis();
     patch(jKeep, curPc());
   }
+  // The object that super() fills, which `this` is only after it. Without the checks they are the same
+  void emitLoadNewThis() {
+    if (checksSuper())
+      emitLoadVar(resolveVar("<new.this>"));
+    else
+      emitLoadThis();
+  }
+  // The object that super() gave is on the stack and becomes `this`
+  void emitBindThis() {
+    if (checksSuper()) {
+      const VarRef called = resolveVar("<super.called>");
+      emitLoadVar(called);
+      const u32 jFirst = emit(BcOp::JmpFalse);
+      emitNative([](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwRefError("Super constructor may only be called once"); });
+      emit(BcOp::CallVal, addCallIC(), 0);
+      emit(BcOp::Pop);
+      patch(jFirst, curPc());
+      emitVal(JS_TRUE);
+      emitStoreVar(called);
+      emit(BcOp::Pop);
+    }
+    const VarRef tr = resolveVar("<this>");
+    if (tr.kind != VarKind::Global)
+      emitStoreVar(tr);
+  }
   void emitLoadThis() {
-    if (fc->isArrow || (fc->proto && fc->proto->isDerivedCtor)) {
+    if (fc->isArrow || (fc->proto && fc->proto->isDerivedCtor) || (fc->isEval && checksSuper())) {
       VarRef r = resolveVar("<this>");
       if (r.kind == VarKind::Global)
         emitGlobalThis();
@@ -42828,7 +42936,16 @@ struct Compiler {
   }
 
   // Whether the code in an eval can see it
-  static bool isEvalName(const std::string& s) { return !s.empty() && (s[0] != '<' || s == "<new.target>"); }
+  bool isEvalName(const std::string& s) const {
+    return !s.empty() && (s[0] != '<' || s == "<new.target>" || (checksSuper() && (s == "<this>" || s == "<new.this>" || s == "<super.called>")));
+  }
+  // Whether this function, or the constructor around this arrow function or eval, looks if super() has run
+  bool checksSuper() const {
+    const FnCtx* c = fc;
+    while (c->isArrow && c->parent)
+      c = c->parent;
+    return c->upvalMap.count("<super.called>") || (!c->scopes.empty() && c->scopes[0].count("<super.called>"));
+  }
 
   void emitInstanceFields(const std::vector<FieldInit>& fields) {
     // 1. Install private methods & accessors first so field initializers can call them
@@ -43384,15 +43501,28 @@ struct Compiler {
     }
     // Box captured `this` if an inner arrow function references `this` (or allocate mutable `<this>` for derived constructors)
     if (!ctx.isArrow && (ctx.boxAllLocals || ctx.capturedNames.count("<this>") || isDerivedCtor)) {
-      bool capThis = ctx.boxAllLocals || ctx.capturedNames.count("<this>");
-      ctx.thisCellSlot = allocLocal("<this>", capThis);
-      if (isDerivedCtor && !capThis)
+      const bool capThis = ctx.boxAllLocals || ctx.capturedNames.count("<this>");
+      const bool checked = isDerivedCtor && !callsSuperFirst(fnAst);
+      auto store = [&](u32 slot, auto&& value) {
+        if (capThis)
+          emit(BcOp::AllocUpval, slot);
+        value();
+        emit(capThis ? BcOp::StoreCell : BcOp::StoreLocal, slot);
+        emit(BcOp::Pop);
+      };
+      ctx.thisCellSlot = allocLocal("<this>", capThis, false, checked, !checked);
+      if (checked) {
+        store(allocLocal("<new.this>", capThis), [&] { emitPushThis(); });
+        store(allocLocal("<super.called>", capThis), [&] { emitVal(JS_FALSE); });
+      } else if (isDerivedCtor && !capThis) {
         p->derivedThisLocal = ctx.thisCellSlot;
-      if (capThis)
-        emit(BcOp::AllocUpval, ctx.thisCellSlot);
-      emitPushThis();
-      emit(capThis ? BcOp::StoreCell : BcOp::StoreLocal, ctx.thisCellSlot);
-      emit(BcOp::Pop);
+      }
+      store(ctx.thisCellSlot, [&] {
+        if (checked)
+          emitVal(JS_TDZ);
+        else
+          emitPushThis();
+      });
     }
     // Lazily materialize `arguments` ONLY when statically referenced by this function or an inner arrow!
     u32 deferredArgsSlot = UINT32_MAX;
@@ -45053,6 +45183,15 @@ struct Compiler {
         compileExpr(s->a);
         if (fc->proto->isGen && fc->proto->isAsync)
           emit(BcOp::Await);
+        if (!fc->isArrow && fc->proto->isDerivedCtor && checksSuper()) {
+          emit(BcOp::Dup);
+          emitVal(JS_UNDEF);
+          emit(BcOp::BinOp, B_SEQ);
+          const u32 jKeep = emit(BcOp::JmpFalse);
+          emit(BcOp::Pop);
+          emitLoadThis();
+          patch(jKeep, curPc());
+        }
       } else if (fc->proto && fc->proto->isDerivedCtor)
         emitLoadThis();
       else
@@ -46982,8 +47121,8 @@ struct Compiler {
       bool sp = hasSpread(e->list);
       // super(...) constructor call
       if (e->a->kind == AstKind::Super) {
-        if (sp || fc->isArrow) {
-          emitLoadThis();
+        if (sp || fc->isArrow || (fc->isEval && checksSuper())) {
+          emitLoadNewThis();
           compileSpreadArray(e->list);
           if (fc->isGlobal)
             emitVal(JS_UNDEF);
@@ -46999,11 +47138,7 @@ struct Compiler {
             emitLoadVar(resolveVar("<new.target>"));
           emit(BcOp::CallSuper, (u32)e->list.size());
         }
-        {
-          VarRef tr = resolveVar("<this>");
-          if (tr.kind != VarKind::Global)
-            emitStoreVar(tr);
-        }
+        emitBindThis();
         FnCtx* dctx = fc;
         while (dctx && dctx->isArrow)
           dctx = dctx->parent;
@@ -90665,6 +90800,54 @@ t("clone no buffer", "DataCloneError", () => structuredClone(1, { transfer: [{}]
 t("clone shared", "DataCloneError", () => structuredClone(1, { transfer: [new SharedArrayBuffer(1)] }));
 )JS";
 
+// Constructors of derived classes that do not call super() first, or not once
+static const char* const kSuperCallScript = R"JS(
+var bad = [];
+const WANT = {"this before super": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "no super": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "super twice": "ReferenceError: Super constructor may only be called once", "return obj": "1", "return undefined ok": "true", "return prim": "TypeError: Derived constructors may only return object or undefined", "base return prim": "true", "super in arrow": "2", "this in arrow before": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "super in try": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "super prop before": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "cond super": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "extends null": "TypeError: Super constructor null of B is not a constructor", "extends null 2": "true", "inner name expr": "undefined", "static uses name": "C", "call class": "TypeError: Class constructor C cannot be invoked without 'new'", "fields before": "1", "super args order": "arg,A", "super changed": "1", "super not ctor": "TypeError: Super constructor #<Object> of B is not a constructor", "Reflect": "true", "eval super": "3", "default ctor": "3", "minified": "4", "branch": "4,2", "arrow twice": "ReferenceError: Super constructor may only be called once", "arrow spread": "3", "return before": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "return expr undefined": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "return in finally": "2", "param default this": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "param default super": "7", "nested class in ctor": "true", "loop": "200010000", "loop checked error": "1670333", "eval twice": "ReferenceError: Super constructor may only be called once", "eval this": "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor", "async arrow": "true", "array": "6"};
+const got = {}; const t = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name + ": " + e.message; } got[n] = String(r); };
+t("this before super", () => { class A { } class B extends A { constructor() { this.x = 1; super(); } } return new B().x; });
+t("no super", () => { class A { } class B extends A { constructor() { } } return new B(); });
+t("super twice", () => { class A { } class B extends A { constructor() { super(); super(); } } return new B().x; });
+t("return obj", () => { class A { } class B extends A { constructor() { return { q: 1 }; } } return new B().q; });
+t("return undefined ok", () => { class A { } class B extends A { constructor() { super(); return undefined; } } return new B() instanceof B; });
+t("return prim", () => { class A { } class B extends A { constructor() { super(); return 1; } } return new B(); });
+t("base return prim", () => { class A { constructor() { return 1; } } return new A() instanceof A; });
+t("super in arrow", () => { class A { constructor() { this.a = 1; } } class B extends A { constructor() { const f = () => super(); f(); this.b = this.a + 1; } } return new B().b; });
+t("this in arrow before", () => { class A { } class B extends A { constructor() { const f = () => this; f(); super(); } } return new B(); });
+t("super in try", () => { class A { constructor() { throw new Error("A"); } } class B extends A { constructor() { try { super(); } catch { } } } return new B(); });
+t("super prop before", () => { class A { m() { return 1; } } class B extends A { constructor() { super.m(); super(); } } return new B(); });
+t("cond super", () => { class A { } class B extends A { constructor(x) { if (x) super(); } } new B(1); return new B(0); });
+t("extends null", () => { class B extends null { constructor() { super(); } } return new B(); });
+t("extends null 2", () => { class B extends null { constructor() { return Object.create(B.prototype); } } return new B() instanceof B; });
+t("inner name expr", () => { const X = class Y { m() { return Y; } }; return new X().m() === X && typeof Y; });
+t("static uses name", () => { class C { static x = C.name; static { this.y = C.x; } } return C.y; });
+t("call class", () => { class C { } C(); });
+t("fields before", () => { class A { } class B extends A { f = 1; constructor() { super(); this.g = this.f; } } return new B().g; });
+t("super args order", () => { const l = []; class A { constructor() { l.push("A"); } } class B extends A { constructor() { super(l.push("arg")); } } new B(); return l; });
+t("super changed", () => { class A { } class Z { constructor() { this.z = 1; } } class B extends A { constructor() { super(); } } Object.setPrototypeOf(B, Z); return new B().z; });
+t("super not ctor", () => { class B extends Object { constructor() { super(); } } Object.setPrototypeOf(B, {}); return new B(); });
+t("Reflect", () => { class A { constructor() { this.n = new.target === Q; } } class B extends A { } function Q() { } return Reflect.construct(B, [], Q).n; });
+t("eval super", () => { class A { } class B extends A { constructor() { eval("super()"); this.a = 3; } } return new B().a; });
+t("default ctor", () => { class A { constructor(...a) { this.a = a.length; } } class B extends A { } return new B(1, 2, 3).a; });
+t("minified", () => { class A { constructor(x) { this.x = x; } } class B extends A { constructor(a) { let y; super(y = a + 1), this.y = y, this.f = () => this.x + this.y; } } return new B(1).f(); });
+t("branch", () => { class A { constructor(x) { this.x = x; } } class B extends A { constructor(a) { if (a) super(1); else super(2); this.y = this.x * 2; } } return [new B(0).y, new B(1).y]; });
+t("arrow twice", () => { class A { } class B extends A { constructor() { const f = () => super(); f(); f(); } } return new B(); });
+t("arrow spread", () => { class A { constructor(a, b) { this.s = a + b; } } class B extends A { constructor(...r) { const f = (...q) => { super(...q); return this; }; return f(...r); } } return new B(1, 2).s; });
+t("return before", () => { class A { } class B extends A { constructor(a) { if (a) return; super(); } } new B(0); return new B(1); });
+t("return expr undefined", () => { class A { } class B extends A { constructor() { return void 0; } } return new B(); });
+t("return in finally", () => { class A { } class B extends A { constructor() { try { super(); return undefined; } finally { this.k = 2; } } } return new B().k; });
+t("param default this", () => { class A { } class B extends A { constructor(a = this) { super(); } } return new B(); });
+t("param default super", () => { class A { constructor() { this.v = 7; } } class B extends A { constructor(a = super()) { this.w = this.v; } } return new B().w; });
+t("nested class in ctor", () => { class A { } class B extends A { constructor() { class I { m() { return this; } } const o = { f() { return this; } }; o.f(); super(); this.i = new I().m() instanceof I; } } return new B().i; });
+t("loop", () => { class A { constructor(x) { this.x = x; } } class B extends A { constructor(x) { for (;;) { super(x); break; } this.x++; } } let s = 0; for (let i = 0; i < 20000; i++) s += new B(i).x; return s; });
+t("loop checked error", () => { class A { } class B extends A { constructor(x) { if (x) super(); return; } } let s = 0; for (let i = 0; i < 5000; i++) try { new B(i % 3); s++; } catch (e) { s += 1000; } return s; });
+t("eval twice", () => { class A { } class B extends A { constructor() { eval("super()"); eval("super()"); } } return new B(); });
+t("eval this", () => { class A { } class B extends A { constructor() { eval("this"); } } return new B(); });
+t("async arrow", () => { class A { } class B extends A { constructor() { const f = async () => { await 0; return this; }; super(); this.p = f(); } } return new B().p instanceof Promise; });
+t("array", () => { class B extends Array { constructor(n) { const k = n * 2; super(k); this.q = this.length; } } return new B(3).q; });
+for (const n in WANT) if (got[n] !== WANT[n]) bad.push(n + ": " + got[n]);
+)JS";
+
 static const char* const kJitSafetyScript = R"JS(
 var bad = [];
 // 1. Polymorphic pure-method deopt with short-circuit && / ||, Math, %, default params, mustThrow, LoadGlobal-in-ternary
@@ -95197,6 +95380,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     // 20. Detached ArrayBuffers
     if (!runScriptRegressions("transferred buffer", {kTransferScript}, verifyIr))
       ok = false;
+    ok &= runScriptRegressions("super()", {kSuperCallScript}, verifyIr);
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
