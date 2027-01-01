@@ -28419,6 +28419,49 @@ static JSVal natPromCapExec(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSRuntime::wbUpvalVal(rt->curNativeCl->upvals[1], rt->curNativeCl->upvals[1]->val);
   return JS_UNDEF;
 }
+// A promise of this class with its functions resolve and reject, into three roots of the caller
+static void newPromiseOf(JSRuntime* rt, JSVal ctor, JSVal* out) {
+  JSClosure* execCl = rt->newClosure(nullptr, natPromCapExec, 2);
+  JSVal execV = fromPtr(TAG_FUNC, execCl);
+  GcFrame gf{rt->gcTop, &execV, 1};
+  rt->gcTop = &gf;
+  execCl->upvals[0] = rt->newUpval(JS_UNDEF);
+  execCl->upvals[1] = rt->newUpval(JS_UNDEF);
+  out[0] = rt->construct(ctor, &execV, 1);
+  out[1] = execCl->upvals[0]->val;
+  out[2] = execCl->upvals[1]->val;
+  rt->gcTop = gf.prev;
+  if (!isTag(out[1], TAG_FUNC) || !isTag(out[2], TAG_FUNC))
+    rt->throwTypeError("Promise resolve or reject function is not callable");
+}
+static bool isConstructorVal(const JSRuntime* rt, JSVal v);
+// Whether a static method of Promise works for a class that extends it
+static bool isPromiseClass(JSRuntime* rt, JSVal th) { return th != JS_UNDEF && th != fromPtr(TAG_FUNC, rt->promiseCtor) && isConstructorVal(rt, th); }
+// The methods that wait for several promises, or call a function: errors reject the promise, which has the class of `this`
+template <JSVal (*Make)(JSRuntime*, JSVal, const JSVal*, u32)>
+static JSVal natPromiseOfClass(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSVal roots[5] = {th, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  ErrFrame ef;
+  rt->pushErrFrame(ef);
+  if (setjmp(ef.env) == 0) {
+    roots[1] = Make(rt, JS_UNDEF, a, n);
+    rt->errTop = ef.prev;
+  } else {
+    rt->errTop = ef.prev;
+    roots[1] = rt->thrownVal;
+    JSObject* p = rt->newPromise();
+    rt->rejectPromise(p, std::exchange(roots[1], fromPtr(TAG_OBJ, p)));
+  }
+  if (isPromiseClass(rt, roots[0])) {
+    newPromiseOf(rt, roots[0], roots + 2);
+    rt->promiseThen(asPtr<JSObject>(roots[1]), roots[3], roots[4]);
+    roots[1] = roots[2];
+  }
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
 static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal cb = rt->curNativeCl->upvals[0]->val;
   JSVal resFn = rt->curNativeCl->upvals[1]->val;
@@ -28455,19 +28498,11 @@ static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (!isNullish(sp) && sp != fromPtr(TAG_FUNC, rt->promiseCtor)) {
       if (!isTag(sp, TAG_FUNC))
         rt->throwTypeError("Symbol.species is not a constructor");
-      JSClosure* execCl = rt->newClosure(nullptr, natPromCapExec, 2);
-      execCl->upvals[0] = rt->newUpval(JS_UNDEF);
-      execCl->upvals[1] = rt->newUpval(JS_UNDEF);
-      JSVal execV = fromPtr(TAG_FUNC, execCl);
-      JSVal roots[5] = {th, onF, onR, execV, JS_UNDEF};
-      GcFrame gf{rt->gcTop, roots, 5};
+      JSVal roots[6] = {th, onF, onR, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+      GcFrame gf{rt->gcTop, roots, 6};
       rt->gcTop = &gf;
-      JSVal resProm = rt->construct(sp, &execV, 1);
-      roots[4] = resProm;
-      JSVal resFn = execCl->upvals[0]->val;
-      JSVal rejFn = execCl->upvals[1]->val;
-      if (!isTag(resFn, TAG_FUNC) || !isTag(rejFn, TAG_FUNC))
-        rt->throwTypeError("Promise resolve or reject function is not callable");
+      newPromiseOf(rt, sp, roots + 3);
+      const JSVal resProm = roots[3], resFn = roots[4], rejFn = roots[5];
       JSClosure* fWrap = rt->newClosure(nullptr, natPromSpeciesFwd, 4);
       fWrap->upvals[0] = rt->newUpval(onF);
       fWrap->upvals[1] = rt->newUpval(resFn);
@@ -28485,15 +28520,34 @@ static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   return rt->promiseThen(asPtr<JSObject>(th), onF, onR);
 }
+// Calls the method `then`, which a class can have of its own
+static JSVal callThen(JSRuntime* rt, JSVal th, JSVal onF, JSVal onR) {
+  const JSVal fns[2] = {onF, onR};
+  const JSVal then = rt->getProp(th, rt->propThen);
+  return isTag(then, TAG_FUNC) && asPtr<JSClosure>(then)->native == natPromiseThen ? natPromiseThen(rt, th, fns, 2) : rt->call(then, th, fns, 2);
+}
 static JSVal natPromiseCatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!asNativeVal<JSPromise, NK_PROMISE>(th))
     rt->throwTypeError("Promise.prototype.catch called on non-Promise");
-  return rt->promiseThen(asPtr<JSObject>(th), JS_UNDEF, n > 0 ? a[0] : JS_UNDEF);
+  return callThen(rt, th, JS_UNDEF, n > 0 ? a[0] : JS_UNDEF);
 }
-static JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+// A call of resolve or reject of a class that extends Promise
+[[gnu::noinline, gnu::cold]] static JSVal promiseOfClass(JSRuntime* rt, JSVal th, JSVal v, bool isRej) {
+  JSVal roots[4] = {v, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  newPromiseOf(rt, th, roots + 1);
+  rt->call(roots[isRej ? 3 : 2], JS_UNDEF, &roots[0], 1);
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
+static JSVal natPromiseResolve(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal v = n > 0 ? a[0] : JS_UNDEF;
-  if (asNativeVal<JSPromise, NK_PROMISE>(v))
+  const bool ofClass = isPromiseClass(rt, th);
+  if (asNativeVal<JSPromise, NK_PROMISE>(v) && (th == JS_UNDEF || rt->getProp(v, rt->propConstructor) == th))
     return v;
+  if (ofClass)
+    return promiseOfClass(rt, th, v, false);
   JSVal roots[2] = {v, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
@@ -28503,7 +28557,9 @@ static JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return roots[1];
 }
-static JSVal natPromiseReject(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+static JSVal natPromiseReject(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isPromiseClass(rt, th))
+    return promiseOfClass(rt, th, n > 0 ? a[0] : JS_UNDEF, true);
   JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
@@ -28554,12 +28610,18 @@ static JSVal natPromiseFinally(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Promise.prototype.finally called on non-Promise");
   JSVal fn = n > 0 ? a[0] : JS_UNDEF;
   if (!isTag(fn, TAG_FUNC))
-    return rt->promiseThen(asPtr<JSObject>(th), fn, fn);
-  JSClosure* onF = rt->newClosure(nullptr, natFinOnFulfilled, 1);
-  onF->upvals[0] = rt->newUpval(fn);
-  JSClosure* onR = rt->newClosure(nullptr, natFinOnRejected, 1);
-  onR->upvals[0] = rt->newUpval(fn);
-  return rt->promiseThen(asPtr<JSObject>(th), fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR));
+    return callThen(rt, th, fn, fn);
+  JSVal roots[4] = {th, fn, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  for (int i = 0; i < 2; i++) {
+    JSClosure* on = rt->newClosure(nullptr, i ? natFinOnRejected : natFinOnFulfilled, 1);
+    roots[2 + i] = fromPtr(TAG_FUNC, on);
+    on->upvals[0] = rt->newUpval(fn);
+  }
+  const JSVal res = callThen(rt, th, roots[2], roots[3]);
+  rt->gcTop = gf.prev;
+  return res;
 }
 
 static JSVal natPromiseAllStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -28763,22 +28825,18 @@ static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return ov;
 }
-static JSVal natPromiseWithResolvers(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSObject* p = rt->newPromise();
-  JSVal pv = fromPtr(TAG_OBJ, p);
-  GcFrame gf{rt->gcTop, &pv, 1};
+static JSVal natPromiseWithResolvers(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  JSVal roots[4] = {th, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  auto [resFn, rejFn] = makeResolveRejectPair(rt, p);
+  newPromiseOf(rt, isPromiseClass(rt, th) ? th : fromPtr(TAG_FUNC, rt->promiseCtor), roots + 1);
   JSObject* out = rt->newObject(0, rt->objProto);
-  JSVal ov = fromPtr(TAG_OBJ, out);
-  JSVal r2[3] = {resFn, rejFn, ov};
-  GcFrame gf2{rt->gcTop, r2, 3};
-  rt->gcTop = &gf2;
-  rt->setObjProp(out, rt->internProp("promise"), pv);
-  rt->setObjProp(out, rt->internProp("resolve"), resFn);
-  rt->setObjProp(out, rt->internProp("reject"), rejFn);
+  roots[0] = fromPtr(TAG_OBJ, out);
+  rt->setObjProp(out, rt->internProp("promise"), roots[1]);
+  rt->setObjProp(out, rt->internProp("resolve"), roots[2]);
+  rt->setObjProp(out, rt->internProp("reject"), roots[3]);
   rt->gcTop = gf.prev;
-  return ov;
+  return roots[0];
 }
 static JSVal natPromiseTry(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* p = rt->newPromise();
@@ -33296,12 +33354,12 @@ void JSRuntime::initBuiltins() {
   defineBuiltinAccH(this, promiseCtor->props, propSymSpecies, natSelfIter, false);
   addMethods(promiseCtor->props, {{"resolve", natPromiseResolve, 1},
                                   {"reject", natPromiseReject, 1},
-                                  {"all", natPromiseAll, 1},
-                                  {"race", natPromiseRace, 1},
-                                  {"allSettled", natPromiseAllSettled, 1},
-                                  {"any", natPromiseAny, 1},
+                                  {"all", natPromiseOfClass<natPromiseAll>, 1},
+                                  {"race", natPromiseOfClass<natPromiseRace>, 1},
+                                  {"allSettled", natPromiseOfClass<natPromiseAllSettled>, 1},
+                                  {"any", natPromiseOfClass<natPromiseAny>, 1},
                                   {"withResolvers", natPromiseWithResolvers},
-                                  {"try", natPromiseTry, 1}});
+                                  {"try", natPromiseOfClass<natPromiseTry>, 1}});
 
   symCtor = mkCtor("Symbol", natSymCtor, symProto);
   symCtor->flags &= ~CL_CTOR;
@@ -83353,6 +83411,21 @@ for (const src of ["import x from 'y'", "import 'y'", "export let a = 1", "expor
 if (e0("var await = 3; await + 1") !== 4 || eval("(async () => { await 1; })()") + "" !== "[object Promise]") bad.push("await");
 )JS";
 
+// The static methods of a class that extends Promise make promises of that class
+static const char* const kPromiseClassScript = R"JS(
+var bad = [];
+class P extends Promise { constructor(f) { super(f); this.tag = 1; } then(a, b) { P.thens = (P.thens || 0) + 1; return super.then(a, b); } }
+const p = P.resolve(1), ways = { resolve: p, reject: P.reject(1), all: P.all([1]), race: P.race([1]), any: P.any([1]), allSettled: P.allSettled([1]),
+  withResolvers: P.withResolvers().promise, try: P.try(() => 1), then: p.then(() => {}), catch: P.reject(1).catch(() => {}), finally: p.finally(() => {}), iter: P.all(5) };
+ways.reject.catch(() => {}); ways.iter.catch(() => {});
+for (const k in ways) if (!(ways[k] instanceof P) || ways[k].tag !== 1) bad.push(k);
+if (P.resolve(p) !== p || Promise.resolve(p) === p || !(Promise.resolve(p) instanceof Promise)) bad.push("same");
+if (!(P.thens >= 5)) bad.push("then is not called: " + P.thens);
+class S extends Promise { static get [Symbol.species]() { return Promise; } }
+if (S.resolve(1).then(() => {}) instanceof S || Promise.resolve(1) instanceof P) bad.push("species");
+let sync = "no"; try { Promise.all(5).catch(() => {}); } catch { sync = "throws"; } if (sync !== "no") bad.push("all(5) " + sync);
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -90469,6 +90542,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr) ||
         !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
         !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
+        !runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr) ||
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
