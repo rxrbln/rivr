@@ -3121,6 +3121,7 @@ struct JSRuntime {
   JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
   JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
   JSObject *errorProto = nullptr, *typeErrorProto = nullptr, *rangeErrorProto = nullptr;
+  JSObject* memoryError = nullptr;  // made in advance
   JSObject *refErrorProto = nullptr, *syntaxErrorProto = nullptr, *uriErrorProto = nullptr, *evalErrorProto = nullptr, *aggErrorProto = nullptr;
   JSObject* suppressedErrorProto = nullptr;
   JSObject* domExceptionProto = nullptr;
@@ -6123,7 +6124,7 @@ struct JSRuntime {
                         genProto, asyncGenProto, symProto, bigIntProto, weakMapProto, weakSetProto, weakRefProto,
                         finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto,
                         refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
-                        domExceptionProto, dispStackProto, asyncDispStackProto, eventEmitterProto, eventProto,
+                        domExceptionProto, dispStackProto, asyncDispStackProto, eventEmitterProto, eventProto, memoryError,
                         customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto,
                         dateProto, urlProto, urlParamsProto, textEncoderProto, textDecoderProto, requireCacheObj})
       markObj(o);
@@ -6989,7 +6990,7 @@ struct JSRuntime {
       return;
     }
     if (liveAll + propNames.size() + shapes.size() > gcHardMaxObjs)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     launchConcurrentSweep();
   }
 
@@ -7267,7 +7268,7 @@ struct JSRuntime {
     }
     u32 pid = (u32)propNames.size();
     if (pid >= 0x7FFFFFFFu)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     propNames.emplace_back(s, len);
     JSString* js = (len == 0 && emptyStr)                                          ? emptyStr
                    : (len == 1 && (uint8_t)s[0] < 128 && asciiStrs[(uint8_t)s[0]]) ? asciiStrs[(uint8_t)s[0]]
@@ -8157,7 +8158,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSObject* mem = objPool.allocChunk();
     if (!mem)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     objBump = objBumpStart = mem;
     objEnd = mem + objPool.chunkSize();
     allocSinceGC += objPool.chunkSize();
@@ -8240,7 +8241,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSArray* mem = arrPool.allocChunk();
     if (!mem)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     arrBump = arrBumpStart = mem;
     arrEnd = mem + arrPool.chunkSize();
     allocSinceGC += arrPool.chunkSize();
@@ -8600,7 +8601,7 @@ struct JSRuntime {
       maybeGC();
     JSTypedArray* t = taPool.alloc();
     if (!t)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     t->kind = k;
     t->len = len;
     t->data = std::calloc(len ? len : 1, esz);
@@ -8696,7 +8697,7 @@ struct JSRuntime {
     sweepLazyBackground(2);
     JSString* mem = strPool.allocChunk();
     if (!mem)
-      throwRangeError("Out of memory");
+      throwOutOfMemory();
     strBump = strBumpStart = mem;
     strEnd = mem + strPool.chunkSize();
     allocSinceGC += strPool.chunkSize();
@@ -9683,6 +9684,8 @@ struct JSRuntime {
   [[noreturn]] void throwSyntaxError(S&& msg) { throwWithText("SyntaxError", msg); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwTypeError(std::string_view msg) { throwVal(newErrorObj("TypeError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwRangeError(std::string_view msg) { throwVal(newErrorObj("RangeError", msg)); }
+  // For lack of cells: an error made now would need one
+  [[noreturn, gnu::noinline, gnu::cold]] void throwOutOfMemory() { throwVal(memoryError ? fromPtr(TAG_OBJ, memoryError) : JS_UNDEF); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwRefError(std::string_view msg) { throwVal(newErrorObj("ReferenceError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwSyntaxError(std::string_view msg) { throwVal(newErrorObj("SyntaxError", msg)); }
   [[noreturn, gnu::noinline, gnu::cold]] void throwURIError(std::string_view msg) { throwVal(newErrorObj("URIError", msg)); }
@@ -33428,6 +33431,7 @@ void JSRuntime::initBuiltins() {
     c->nativeLen = c == suppressedErrorCtor ? 3 : c == aggErrorCtor ? 2
                                                                     : 1;
   }
+  memoryError = asPtr<JSObject>(newErrorObj("RangeError", "Out of memory"));
   domExceptionCtor = mkCtor("DOMException", natDomExceptionCtor, domExceptionProto);
   for (const auto& dc : std::initializer_list<NumConst>{{"INDEX_SIZE_ERR", 1},
                                                         {"NOT_FOUND_ERR", 8},
@@ -86373,6 +86377,18 @@ for (const [a, s, want] of [["", "x", 45150], ["abc", "\u00e4\u20ac", 91200], ["
   return ok;
 }
 
+// The error for a full heap needs no place in it
+static const char* const kFullHeapScript = R"JS(
+var bad = [];
+{ let keep = [], n = 0;
+  for (let round = 0; round < 3; round++) {
+    let msg = ""; const before = n;
+    try { for (;;) { keep.push({ n, next: { s: "text " + n } }); n++; } } catch (e) { msg = e.name + ": " + e.message + " " + (e instanceof RangeError); }
+    keep = [];
+    if (msg !== "RangeError: Out of memory true" || n - before < 1000) bad.push("full heap: " + msg + " after " + (n - before));
+  } }
+)JS";
+
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
 var bad = [];
@@ -94471,6 +94487,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
     ok &= runStringMemoryRegressions();
+    ok &= runScriptRegressions("full heap", {kFullHeapScript}, verifyIr, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; });
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
