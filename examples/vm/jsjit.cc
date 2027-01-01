@@ -146,7 +146,7 @@ static inline bool isInt32Val(JSVal v) {
     return ARR_HAS_NON_INT;
   return isHeapVal(v) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT) : (ARR_HAS_NON_NUM | ARR_HAS_NON_INT);
 }
-static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16;
+static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16, TA_HAS_VIEWS = 32;  // TA_HAS_VIEWS: see newTypedView
 static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF = 64, STR_BUF_TAIL = 128,
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192,
                      STR_BUF_OWNED = 16384, STR_LIT_ATOM = 32768;
@@ -2026,6 +2026,12 @@ struct JSArrayBuffer {
   bool resizable = false;
   bool detached = false;
   bool external = false;
+  bool manyViews = false;          // typed arrays; else `view` is the only one, if it still lives
+  JSTypedArray* view = nullptr;
+  void addView(JSTypedArray* t) {
+    manyViews |= view && view != t;
+    view = t;
+  }
 };
 struct JSDataView {
   JSObject* bufferObj = nullptr;
@@ -7847,6 +7853,7 @@ struct JSRuntime : JSIntrinsics {
     if (t->bufferObj != ab && (t->flags & GC_MARK))
       dirtyTAs.push_back(t);
     t->bufferObj = ab;
+    asNative<JSArrayBuffer, NK_ARRAYBUFFER>(ab)->addView(t);
   }
   JSObject* getTypedBuffer(JSTypedArray* t) {
     if (t->bufferObj)
@@ -7859,6 +7866,7 @@ struct JSRuntime : JSIntrinsics {
     u32 bl = t->len * taElemSize(t->kind);
     attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(ab, JSArrayBuffer{(uint8_t*)t->data, bl, false, bl, false, false});
     setTypedBuffer(t, ab);
+    asNative<JSArrayBuffer, NK_ARRAYBUFFER>(ab)->manyViews = (t->flags & TA_HAS_VIEWS) != 0;
     return ab;
   }
   // The caller has freed or moved the data. The views get empty here, compiled code reads their length directly.
@@ -7867,16 +7875,17 @@ struct JSRuntime : JSIntrinsics {
     ab->data = nullptr;
     ab->byteLen = 0;
     ab->detached = true;
-    taPool.forEachChunk([this, abObj](JSTypedArray* c, size_t n) {
-      for (size_t i = 0; i < n; i++) {
-        JSTypedArray& t = c[i];
-        if (!(t.flags & GC_LIVE) || (t.bufferObj != abObj && (!t.backing || t.backing->bufferObj != abObj)))
-          continue;
-        setTypedBuffer(&t, abObj);
-        t.data = nullptr;
-        t.len = t.byteOffset = 0;
-      }
-    });
+    auto empty = [this, abObj](JSTypedArray& t) {
+      if (!(t.flags & GC_LIVE) || (t.bufferObj != abObj && (!t.backing || t.backing->bufferObj != abObj)))
+        return;
+      setTypedBuffer(&t, abObj);
+      t.data = nullptr;
+      t.len = t.byteOffset = 0;
+    };
+    if (ab->manyViews)
+      taPool.forEachChunk([&](JSTypedArray* c, size_t n) { std::for_each(c, c + n, empty); });
+    else if (ab->view)
+      empty(*ab->view);
     taEpoch++;
   }
   u32 scriptScopeFor(JSVal obj, JSVal self) {
@@ -9097,6 +9106,7 @@ struct JSRuntime : JSIntrinsics {
     t->backing = nullptr;
     t->flags = GC_LIVE;
     t->bufferObj = abObj;
+    asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj)->addView(t);
     t->byteOffset = byteOff;
     t->namedProps = nullptr;
     return t;
@@ -9112,6 +9122,10 @@ struct JSRuntime : JSIntrinsics {
     t->backing = base->backing ? base->backing : base;
     t->flags = GC_LIVE | (base->flags & TA_BUFFER);
     t->bufferObj = base->bufferObj;
+    if (t->bufferObj)
+      asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj)->addView(t);
+    else
+      t->backing->flags |= TA_HAS_VIEWS;
     t->byteOffset = base->byteOffset + off * taElemSize(base->kind);
     t->namedProps = nullptr;
     return t;
