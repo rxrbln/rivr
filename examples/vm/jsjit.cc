@@ -43372,7 +43372,8 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] JSProto* compileEval(const Ast* prog, const std::vector<std::string>& envNames, bool parentStrict, bool parentGlobal,
                                                     const std::unordered_set<std::string>& localEnvNames = {},
                                                     const std::unordered_set<std::string>& lexEnvNames = {},
-                                                    const EvalSite* site = nullptr, const EvalVars* evalVars = nullptr) {
+                                                    const EvalSite* site = nullptr, const EvalVars* evalVars = nullptr,
+                                                    const std::vector<Upval*>& envCells = {}) {
     const auto* privEnv = site ? &site->privPids : nullptr;
     const OnFrame<NewProtos> newProtos(&rt, rt);
     JSProto* evalP = newProto("__eval__");
@@ -43407,6 +43408,8 @@ struct Compiler {
       for (u32 i = 0; i < (u32)envNames.size(); i++)
         root.upvalMap[envNames[i]] = i;
       root.upvalIsConst.resize(envNames.size());
+      for (const Upval* uv : envCells)
+        root.upvalMayTdz.push_back(uv->val == JS_TDZ);
       if (site)
         for (const EvalBinding& b : site->bindings)
           if (b.isConst)
@@ -49940,7 +49943,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
     envUpvals.push_back(uv);
   }
   JSProto* ep = comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
-                                 &site, varsObj != JS_UNDEF ? &vars : nullptr);
+                                 &site, varsObj != JS_UNDEF ? &vars : nullptr, envUpvals);
   nCell = 0;
   for (const std::string& nm : vars.names) {
     const JSVal cell = cells[nCell++];
@@ -86236,6 +86239,13 @@ head("parameter", no("x"), () => (x => { for (let x of [x]) return x; })(4));
 head("closure", no("x"), () => { let x = 7; for (let x of [() => x]) return x(); });
 head("closure called", no("x"), () => { let x = 7; for (let x of [(() => x)()]) return x; });
 head("assignment", no("x"), () => { let x = 7; for (const x of [x = 3]) return x; });
+head("eval", no("x"), () => { let x = 7; for (let x of [eval("x")]) return x; });
+head("eval of a function", no("x"), () => { let x = 7; for (let x of [eval("() => x")()]) return x; });
+head("eval, typeof", no("x"), () => { let x = 7; for (let x of [eval("typeof x")]) return x; });
+head("eval, assignment", no("x"), () => { let x = 7; for (const x of [eval("x = 3")]) return x; });
+head("eval before let", no("x"), () => { let x = 7; { const r = eval("x"); let x = 1; return r; } });
+head("eval in eval", no("x"), () => { { const r = eval("eval('x')"); let x = 1; return r; } });
+head("function of eval after it", "1", () => { const f = eval("() => x"); let x = 1; return String(f()); });
 head("typeof", no("x"), () => { for (let x of [typeof x]) return x; });
 head("var", undefined, () => { for (var x of [x]) return x; });
 head("name after it", 5, () => { let x = 5; for (let x of [1]); return x; });
