@@ -9602,10 +9602,11 @@ struct JSRuntime {
     u->flags = GC_LIVE;
     return u;
   }
-  [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot() {
+  [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot(bool native) {
     ClosureSlabPool::syncBump(clBumpStart, clBump);
     clBump = clEnd = clBumpStart = nullptr;
-    maybeGC();
+    if (!native)  // its maker holds cells and other closures for it that are in no list yet
+      maybeGC();
     if (clBump < clEnd)
       return clBump++;
     if (clPool.freeList)
@@ -9644,7 +9645,7 @@ struct JSRuntime {
     else if (clPool.freeList)
       cl = clPool.popFree();
     else
-      cl = refillClSlot();
+      cl = refillClSlot(!p);
     cl->proto = p;
     cl->native = nat;
     cl->nupvals = nup;
@@ -18041,6 +18042,7 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   GcFrame gfArgs{rt->gcTop, const_cast<JSVal*>(a), a ? n : 0};
   if (a && n)
     rt->gcTop = &gfArgs;
+  rt->maybeGC();
   u32 preLen = n > 1 ? n - 1 : 0;
   JSArray* pre = rt->newArray(preLen);
   for (u32 i = 1; i < n; i++)
@@ -86003,6 +86005,31 @@ var bad = [];
   } }
 )JS";
 
+// Natives that make closures with cells, while each allocation may collect
+static const char* const kNativeClosureScript = R"JS(
+var bad = [], done = 0; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } }), slow = v => new Promise(r => queueMicrotask(() => r(v)));
+const A = async (n, f, want) => { for (let i = 0; i < 40; i++) { let r; try { r = await f(i); } catch (e) { r = "!" + e; } if (String(r) !== want) { bad.push(n + " " + i + ": " + r); return; } } done++; };
+const list = [
+  ["thenable", async () => [await later(1), await later(2)], "1,2"],
+  ["thenable that fails", async () => { try { await later(-3); } catch (e) { return e; } }, "3"],
+  ["promise of a promise", () => new Promise(r => r(new Promise(q => q(later(slow(4)))))), "4"],
+  ["all", () => Promise.all([1, later(2), slow(3), Promise.all([slow(4), later(5)])]), "1,2,3,4,5"],
+  ["allSettled", async () => (await Promise.allSettled([1, later(-2), slow(3)])).map(x => x.status[0] + (x.value ?? x.reason)), "f1,r2,f3"],
+  ["any", () => Promise.any([later(-1), slow(2), later(-3)]), "2"],
+  ["any, none", async () => { try { await Promise.any([later(-1), later(-2)]); } catch (e) { return e.errors; } }, "1,2"],
+  ["race", () => Promise.race([slow(slow(2)), later(1)]), "1"],
+  ["finally", () => slow(1).finally(() => later(7)).then(v => slow(v + 1)), "2"],
+  ["subclass", () => { class P extends Promise { } return P.all([1, slow(2)]).then(v => P.resolve(later(v))); }, "1,2"],
+  ["sync iterator", async () => { const r = []; for await (const x of [later(1), slow(2), 3]) r.push(x); return r; }, "1,2,3"],
+  ["bind", () => { const f = (...x) => x.join(""); let b = f; for (let i = 0; i < 20; i++) b = f.bind(null, i, b(i % 3).length); return b(5); }, "1945"],
+  ["proxy", () => { const r = Proxy.revocable({ a: 5 }, {}), v = r.proxy.a; r.revoke(); try { return r.proxy.a; } catch { return v; } }, "5"],
+  ["iterator helpers", () => [1, 2, 3, 4].values().map(x => x * 2).filter(x => x > 2).take(2).toArray(), "4,6"],
+  ["dispose", async () => { const s = new AsyncDisposableStack, r = []; s.defer(async () => { r.push(await later(1)); }); s.use({ async [Symbol.asyncDispose]() { r.push(await slow(2)); } }); await s.disposeAsync(); return r; }, "2,1"],
+];
+Promise.all(list.map(x => A(...x))).then(() => { if (done !== list.length) bad.push("only " + done); bad.ok = 1; });
+queueMicrotask(function f() { if (!bad.ok && (f.n = (f.n || 0) + 1) < 20000) return queueMicrotask(f); if (!bad.ok) bad.push("lost after " + done); });
+)JS";
+
 // A loop that goes on as compiled code lets go of what its locals held before: two of these lists are too many
 static const char* const kLoopKeepsNothingScript = R"JS(
 var bad = [];
@@ -94587,6 +94614,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
