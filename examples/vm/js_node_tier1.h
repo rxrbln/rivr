@@ -195,11 +195,12 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::PlacedFrame& f) {
     if (isTag(pf, TAG_FUNC))
       prepFn = pf;
   }
-  std::vector<JSRuntime::PlacedFrame> frames = rt->framesNow(skipProto ? SIZE_MAX : (size_t)limit);
+  std::vector<JSRuntime::PlacedFrame> frames = rt->framesNow(skipProto ? SIZE_MAX : (size_t)limit, skipProto != nullptr);
   if (skipProto) {
     const auto it = std::find_if(frames.begin(), frames.end(), [&](const auto& f) { return f.proto == skipProto; });
     if (it != frames.end())
       frames.erase(frames.begin(), it + 1);
+    frames.erase(std::remove_if(frames.begin(), frames.end(), [](const auto& f) { return f.proto && f.proto->isHostScript; }), frames.end());
     frames.resize(std::min(frames.size(), (size_t)limit));
   }
 

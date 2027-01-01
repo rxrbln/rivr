@@ -2848,15 +2848,20 @@ struct JSRuntime {
   struct FrameWalk {
     JSRuntime* rt;
     size_t limit, next;  // entries of callStack to come
+    bool withHost;
     bool compiled = false;  // since the last entry
     std::vector<PlacedFrame> out;
+    void add(const JSProto* p, u32 off) {
+      if (withHost || !p || !p->isHostScript)
+        out.push_back({p, off});
+    }
     // The entries of callStack below an address of the stack
     void entriesTo(uintptr_t addr) {
       for (; next && out.size() < limit && (rt->callStack[next - 1].at & ~(uintptr_t)1) < addr; next--) {
         const CallFrame& f = rt->callStack[next - 1];
         const volatile size_t* const pc = f.pc();
         if (!(f.at & 1) || !compiled)
-          out.push_back({f.proto, f.proto && pc && *pc ? f.proto->placeAt((u32)*pc - 1) : ~0u});
+          add(f.proto, f.proto && pc && *pc ? f.proto->placeAt((u32)*pc - 1) : ~0u);
         compiled = false;
       }
     }
@@ -2874,11 +2879,12 @@ struct JSRuntime {
       auto r = std::upper_bound(t.rows.begin(), t.rows.end(), std::make_pair(off, ~0u));
       if (r != t.rows.begin())
         for (u32 i = std::prev(r)->second; i && out.size() < limit; i = t.places[i - 1].parent)
-          out.push_back({t.places[i - 1].proto, t.places[i - 1].off});
+          add(t.places[i - 1].proto, t.places[i - 1].off);
     }
   };
-  [[gnu::noinline, gnu::cold]] std::vector<PlacedFrame> framesNow(size_t limit) {
-    FrameWalk w{this, limit, callStack.size(), false, {}};
+  // The innermost first. Functions of host scripts are no more to be seen by a page than native ones
+  [[gnu::noinline, gnu::cold]] std::vector<PlacedFrame> framesNow(size_t limit, bool withHost = false) {
+    FrameWalk w{this, limit, callStack.size(), withHost, false, {}};
 #ifdef JS_UNWIND
     if (!jitCodeAt.empty() && limit) {
       for (const auto& c : jitCodeAt)
@@ -86264,6 +86270,53 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
     }
   return ok;
 }
+// Functions of a host script are neither in the stack of an error nor its place
+static bool runHostFrameRegressions(bool verifyIr) {
+  static const char kHost[] = "function get(o) { return o.x.y; } function each(a, f) { for (const v of a) f(v); } class Made { constructor(o) { this.v = get(o); Error.captureStackTrace(this, Made); } }";
+  static constexpr struct {
+    const char *src, *want;
+  } kCases[] = {
+      {"const good = { x: 1 };\nfunction f(o) {\n  return get(o);\n}\nfor (let i = 0; i < 30000; i++) f(good);\nf({});", "3:10 f 3:10 <anonymous> 6:1"},
+      {"each([1], x => {\n  nope(); });", "2:3 <anonymous> 2:3 <anonymous> 1:2"},
+      {"function g(o) {\n  return new Made(o); }\nconst m = g({ x: 1 });\nthrow m;", "4:1 g 2:10 <anonymous> 3:11"},
+  };
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    ok &= runCaught(rt, [&] {
+      Parser parser(kHost, &rt);
+      parser.hostScript = true;
+      const Ast* prog = parser.parseProgram();
+      Compiler comp(rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+    });
+    for (const auto& c : kCases) {
+      std::string url, got = "no error";
+      u32 line = 0, column = 0;
+      if (!runCaught(rt, [&] { rt.evalSource("{" + std::string(c.src) + "}", false); })) {
+        got = rt.errorPlace(rt.thrownVal, url, line, column) ? std::to_string(line) + ':' + std::to_string(column) : "unknown";
+        *rt.globalSlotAddr(rt.internGlobal("caught")) = rt.thrownVal;
+        ok &= evalRegression(rt, "var frames = caught.stack.split('\\n    at ').slice(1).map(l => (/^\\w+ \\(/.test(l) ? l.split(' ')[0] : '<anonymous>') + ' ' + l.match(/\\d+:\\d+(?=\\)?$)/)).join(' ')", false);
+        got += ' ' + rt.toString(*rt.globalSlotAddr(rt.internGlobal("frames")));
+      }
+      if (got != c.want) {
+        fprintf(stderr, "FAIL frames of a host script (mode=%d): %s instead of %s\n", mode, got.c_str(), c.want);
+        ok = false;
+      }
+    }
+    // Nothing but a function of the host: no place is known
+    std::string url;
+    u32 line = 0, column = 0;
+    const JSVal get = *rt.globalSlotAddr(rt.internGlobal("get"));
+    if (runCaught(rt, [&] { rt.call(get, JS_UNDEF, nullptr, 0); }) || rt.errorPlace(rt.thrownVal, url, line, column)) {
+      fprintf(stderr, "FAIL an error of the host alone is at %u:%u (mode=%d)\n", line, column, mode);
+      ok = false;
+    }
+  }
+  return ok;
+}
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   // First of all, while nothing of the process is set up yet
   const bool threadsOk = runThreadRegressions(verifyIr);
@@ -89379,7 +89432,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runImportedNameRegressions(verifyIr) ||
         !runColdCacheRegressions(verifyIr) || !runWarmCacheRegressions(verifyIr) ||
-        !runErrorPlaceRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
+        !runErrorPlaceRegressions(verifyIr) || !runHostFrameRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
