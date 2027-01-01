@@ -19369,27 +19369,6 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
   loc.rebuildStrings();
   return makeIntlLocaleObj(rt, std::move(loc));
 }
-[[gnu::noinline, gnu::cold]] static std::string parseIntlLocale(JSRuntime* rt, JSVal locVal) {
-  if (locVal == JS_UNDEF)
-    return "en-US";
-  if (auto* loc = asNativeVal<JSIntlLocale, NK_INTL_LOCALE>(locVal))
-    return loc->tag;
-  if (isTag(locVal, TAG_ARR)) {
-    JSArray* arr = asPtr<JSArray>(locVal);
-    if (arr->len > 0) {
-      JSVal first = rt->arrGetAt(arr, 0);
-      if (first != JS_UNDEF) {
-        locVal = first;
-        if (auto* loc = asNativeVal<JSIntlLocale, NK_INTL_LOCALE>(locVal))
-          return loc->tag;
-      } else
-        return "en-US";
-    } else
-      return "en-US";
-  }
-  std::string s = rt->toString(locVal);
-  return s.empty() ? "en-US" : s;
-}
 static void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
   JSVal root = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &root, 1};
@@ -19412,9 +19391,6 @@ static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 #include "examples/vm/js_intl_phrase.h"
 #include "examples/vm/js_intl_segmenter.h"
 #include "examples/vm/js_intl_collator.h"
-
-static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
-static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
 
 static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return fromNum(vmNowMs() - rt->startTimeMs);
