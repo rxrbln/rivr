@@ -3960,6 +3960,7 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] void checkExecDeadlineSlow() {
     if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
       execTimedOut = true;
+      execTickCounter = UINT32_MAX;  // the next tick of compiled code looks again: a host function can have caught the error
       throwRangeError("Script execution timed out");
     }
   }
@@ -83665,6 +83666,38 @@ struct HostEdges {
     if (!caughtTryHost || !rtTry.execTimedOut || swVal == JS_TRUE) {
       fprintf(stderr, "FAIL M-4 uncatchable timeout test: caughtHost=%d timedOut=%d swallowed=%d\n",
               (int)caughtTryHost, (int)rtTry.execTimedOut, (int)(swVal == JS_TRUE));
+      ok = false;
+    }
+  }
+  {
+    // A host function that reports an error and returns, as one that calls listeners, hides the limit from its caller
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    JSClosure* report = rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal* args, u32) -> JSVal {
+      ErrFrame ef;
+      r->pushErrFrame(ef);
+      if (setjmp(ef.env) == 0)
+        r->call(args[0], JS_UNDEF, nullptr, 0);
+      r->errTop = ef.prev;
+      return JS_UNDEF;
+    });
+    *rt.globalSlotAddr(rt.internGlobal("report")) = fromPtr(TAG_FUNC, report);
+    rt.execDeadlineMs = vmNowMs() + 1e7;  // code made without a limit would be dropped later
+    rt.evalSource("var list = [], turns = { n: 0 }; function drain(t) { while (t.n < 1e9 && list.length) { t.n++; list.shift()(); } }"
+                  "const item = f => () => report(f), none = () => {}, some = [none, () => 1, () => 2, () => 3, () => 4];"
+                  "for (let i = 0; i < 20000; i++) { list.push(item(none), some[i % 5]); drain(turns); }"
+                  "list.push(item(() => { for (;;); }), item(none), item(none));", false);
+    rt.execDeadlineMs = vmNowMs() + 60.0;
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    if (setjmp(ef.env) == 0)
+      rt.evalSource("for (let i = 0; i < 300; i++) drain(turns)", false);
+    rt.errTop = ef.prev;
+    rt.execDeadlineMs = 0.0;
+    rt.execTimedOut = false;
+    const double left = asNum(rt.evalSource("list.length", true));
+    if (left != 2.0) {
+      fprintf(stderr, "FAIL work after the time limit: %g of 2 left\n", left);
       ok = false;
     }
   }
