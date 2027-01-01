@@ -204,7 +204,8 @@ enum NativeKind : u8 {
   NK_HOST_NAMED = 45,  // an object of the host with properties that come and go: see hostNamedProperty
   NK_JSON_SOURCE = 46,
   NK_RAW_JSON = 47,  // made by JSON.rawJSON(), has no nativeData
-  NK_INTL_SEGMENTS = 48
+  NK_INTL_SEGMENTS = 48,
+  NK_WASM_GC = 49  // nativeData: an object of WebAssembly GC, which the heap of these owns
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
@@ -5156,6 +5157,7 @@ struct JSRuntime {
       case NK_WASM_FUNC:
       case NK_WASM_TAG:
       case NK_WASM_EXCEPTION:
+      case NK_WASM_GC:
         markWasmNativeObj(this, o);
         break;
 #endif
@@ -90760,6 +90762,10 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
     }
   return ok;
 }
+#ifdef RIVR_JS_WASM
+#include "examples/vm/js_wasm_test.h"
+#endif
+
 // Functions of a host script are neither in the stack of an error nor its place
 static bool runHostFrameRegressions(bool verifyIr) {
   static const char kHost[] = "function get(o) { return o.x.y; } function each(a, f) { for (const v of a) f(v); } class Made { constructor(o) { this.v = get(o); Error.captureStackTrace(this, Made); } }";
@@ -93875,6 +93881,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
         ok = false;
       }
     }
+#ifdef RIVR_JS_WASM
+    ok &= testWasmApi(verifyIr);
+#endif
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
     {
       JSRuntime rtGc;
