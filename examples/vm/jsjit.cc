@@ -9791,6 +9791,11 @@ struct JSRuntime {
   bool recPropAcc(PropIC* ic, PropKind kind, u32 sid, JSObject* proto, JSVal fn) {
     if (!ic || ic->mega)
       return false;
+    if (const JSProto* p = asPtr<JSClosure>(fn)->proto; p && ic->owner && isOtherScope(p, ic->owner->callScope)) {
+      ic->mega = true;  // call() sets the global object
+      markIcStale(ic);
+      return true;
+    }
     u64 ep = propProtoEp(ic->propId);
     for (u8 i = 0; i < ic->count; i++)
       if (ic->entries[i].kind == kind && ic->entries[i].shapeId == sid && ic->entries[i].proto == proto) {
@@ -88659,7 +88664,7 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
 // Which global object is the current one, through all kinds of calls between the scripts of three
 [[gnu::noinline, gnu::cold]] static bool runActiveGlobalRegressions(bool verifyIr) {
   static const char* const kMade = R"JS(
-    var id = who(); function plain(a) { return who() + a; } const arrow = () => who(); class K { constructor() { this.w = who(); } get g() { return who(); } m() { return who(); } }
+    var id = who(); function plain(a) { return who() + a; } const arrow = () => who(); class K { constructor() { this.w = who(); } get g() { return who(); } set s(v) { share.set = who() + v; } m() { return who(); } }
     function* gen() { yield who(); yield who(); } function thrower() { if (who()) throw who(); } const indirect = eval, viaEval = () => indirect('typeof id === "undefined" ? "none" : id'), viaFn = () => new Function('return id')();
     function back(f) { return who() + f('') + who(); } async function later(log) { log.push(who()); await null; log.push(who()); }
     share[id] = { plain, arrow, K, gen, thrower, viaEval, viaFn, back, later, cmp: (a, b) => (share.seen[who()] = 1, a - b), each: x => who() + x };
@@ -88674,7 +88679,7 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
       }
       return r;
     }
-    const direct = share.B.plain; function hot() { let n = 0; for (let i = 0; i < 400; i++) if (direct('') !== 'B' || who() !== id) n++; return n; }
+    const direct = share.B.plain, other = new share.B.K(); function hot() { let n = 0; for (let i = 0; i < 400; i++) { other.s = ''; if (direct('') !== 'B' || other.g !== 'B' || share.set !== 'B' || who() !== id) n++; } return n; }
     let r0 = round(), diff = 0; for (let i = 0; i < 700; i++) if (round() !== r0) diff++; for (let i = 0; i < 20; i++) diff += hot();
     out.push(who() + diff + ' ' + r0); share.A.later(out);
   )JS";
