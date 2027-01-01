@@ -39816,8 +39816,8 @@ struct Compiler {
     u32 tryDepth = 0;
     const Ast* prog = nullptr;       // script or eval body
     const Ast* scopeRoot = nullptr;  // outermost statement of a script that has a scope
-    bool scopeRefsPending = false, progLexDone = false;
-    std::unordered_set<std::string> progLexNames;
+    bool scopeRefsPending = false;
+    std::unordered_set<const Ast*> blockFns;  // see noteBlockFns()
   };
   FnCtx* fc = nullptr;
   std::vector<ClassScope> classScopes;
@@ -40186,6 +40186,111 @@ struct Compiler {
     hoistVarDecls(n->d, out, depth + 1, includeTopFn);
     for (const auto* ch : n->list)
       hoistVarDecls(ch, out, depth + 1, includeTopFn);
+  }
+
+  // A node with lexical declarations; the outermost one is the body of the function or the script
+  struct LexScope {
+    const LexScope* up;
+    const Ast* node;
+  };
+  static bool declaresLexical(const LexScope& sc, const std::string& name) {
+    bool found = false;
+    auto pattern = [&](const Ast* pat) { forEachPatName(pat, [&](const std::string& nm) { found |= nm == name; }); };
+    auto decl = [&](const Ast* s) {
+      if (!s)
+        return;
+      if (s->kind == AstKind::Class || (s->kind == AstKind::Func && sc.up)) {
+        found |= s->str == name;
+      } else if (s->kind == AstKind::VarDecl && s->op != T_VAR) {
+        for (const auto& v : s->vars())
+          if (v.pat)
+            pattern(v.pat);
+          else
+            found |= v.name == name;
+      }
+    };
+    const Ast* n = sc.node;
+    if (n->kind == AstKind::Block) {
+      for (const Ast* s : n->list)
+        decl(s);
+    } else if (n->kind == AstKind::Switch) {
+      for (const Ast* cs : n->list)
+        for (const Ast* s : cs->list)
+          decl(s);
+    } else if (n->kind == AstKind::For) {
+      decl(n->a);
+    } else if (n->kind == AstKind::Try) {
+      if (n->d)
+        pattern(n->d);
+    } else if (n->op && n->op != T_VAR) {  // for-in and for-of
+      if (n->c)
+        pattern(n->c);
+      else
+        found = n->str == name;
+    }
+    return found;
+  }
+  // ECMA-262 B.3.2.1: calls f() for each function in a block that could be a `var` around it without an error
+  template <typename F>
+  static void eachBlockFn(const Ast* n, const LexScope* up, const F& f, int depth = 0) {
+    if (!n || depth > 4096)
+      return;
+    auto walk = [&](const Ast* c, const LexScope* in) { eachBlockFn(c, in, f, depth + 1); };
+    const LexScope own{up, n};
+    switch (n->kind) {
+    case AstKind::Func:
+      if (n->isAsync || n->isGen || n->str.empty())
+        return;
+      for (; up; up = up->up)
+        if (declaresLexical(*up, n->str))
+          return;
+      f(n);
+      return;
+    case AstKind::Block:
+    case AstKind::Case:
+      // The block that has the function has no other lexical declaration of that name
+      for (const Ast* s : n->list)
+        if (!s || s->kind != AstKind::Func)
+          walk(s, n->kind == AstKind::Block ? &own : up);
+        else if (up)
+          walk(s, n->kind == AstKind::Block ? up : up->up);
+      return;
+    case AstKind::Try:
+      walk(n->a, up);
+      walk(n->b, &own);
+      walk(n->c, up);
+      return;
+    case AstKind::For:
+    case AstKind::ForIn:
+    case AstKind::ForOf:
+    case AstKind::Switch:
+      up = &own;
+      [[fallthrough]];
+    case AstKind::If:
+    case AstKind::While:
+    case AstKind::DoWhile:
+    case AstKind::Labeled:
+    case AstKind::With:
+      for (const Ast* c : {n->a, n->b, n->c, n->d})
+        if (c && (c->kind == AstKind::Func || c->kind >= AstKind::Block))
+          walk(c, up);
+      for (const Ast* c : n->list)
+        walk(c, up);
+      return;
+    default: return;
+    }
+  }
+  // Notes the functions in blocks that are variables around them, too, and calls add() with their names
+  template <typename N, typename F>
+  void noteBlockFns(const Ast* body, const N& isTaken, const F& add) {
+    if (fc->proto->isStrict || !body || body->kind != AstKind::Block || !(precomputeAstFlags(const_cast<Ast*>(body)) & SF_FUNC))
+      return;
+    eachBlockFn(body, nullptr, [&](const Ast* fn) {
+      if (!isTaken(fn->str)) {
+        fc->blockFns.insert(fn);
+        add(fn->str);
+      }
+    });
   }
 
   enum class VarKind { Local,
@@ -40839,8 +40944,7 @@ struct Compiler {
     bool varGlobal = isVarGlobal(name), inBlock = inBlockScope();
     if (varGlobal && !inBlock) {
       rt.internScopeGlobal(name);
-    } else if ((inBlock && (varGlobal || fc->proto->isStrict)) ? !fc->scopes.back().count(name)
-                                                               : findLocalIn(fc, name) < 0) {
+    } else if (inBlock ? !fc->scopes.back().count(name) : findLocalIn(fc, name) < 0) {
       bool cap = shouldBox(name);
       u32 slot = allocLocal(name, cap);
       if (cap)
@@ -40850,34 +40954,33 @@ struct Compiler {
 
   // ECMA-262 B.3.2.2: a function declaration in a sloppy block, when evaluated, also assigns the `var` of its name
   void emitBlockFnVar(const Ast* fn) {
-    if (fc->proto->isStrict || !inBlockScope() || fn->isAsync || fn->isGen || !isVarGlobal(fn->str))
+    if (!fc->blockFns.count(fn))
       return;
-    for (size_t i = 0; i + 1 < fc->scopes.size(); i++)
-      if (auto it = fc->scopes[i].find(fn->str); it != fc->scopes[i].end() && fc->localIsLexical[it->second])
-        return;
-    if (!fc->progLexDone && fc->prog) {
-      auto add = [&](const std::string& nm) { fc->progLexNames.insert(nm); };
-      for (const Ast* s : fc->prog->list)
-        if (s->kind == AstKind::Class)
-          add(s->str);
-        else if (s->kind == AstKind::VarDecl && s->op != T_VAR)
-          for (const auto& v : s->vars())
-            v.pat ? forEachPatName(v.pat, add) : add(v.name);
-      fc->progLexDone = true;
+    if (!isVarGlobal(fn->str)) {
+      emitLoadVar(resolveVar(fn->str));
+      emitStoreFnVar(fn->str);
+      return;
     }
     if (rt.compileScope) {
-      if (!fc->progLexNames.count(fn->str)) {
-        emitLoadVar(resolveVar(fn->str));
-        emitAssignScopeVar(fn->str);
-        emit(BcOp::Pop);
-      }
+      emitLoadVar(resolveVar(fn->str));
+      emitAssignScopeVar(fn->str);
+      emit(BcOp::Pop);
       return;
     }
     u32 gid = rt.internScopeGlobal(fn->str);
-    if (fc->progLexNames.count(fn->str) || (gid < rt.globalIsConst.size() && rt.globalIsConst[gid]))
+    if (gid < rt.globalIsConst.size() && rt.globalIsConst[gid])
       return;
     emitLoadVar(resolveVar(fn->str));
     emitStoreDeclGlobal(gid);
+    emit(BcOp::Pop);
+  }
+
+  // Stores to the variable of the function, past all bindings of blocks and objects of `with`
+  void emitStoreFnVar(const std::string& name) {
+    if (const auto it = fc->scopes[0].find(name); it != fc->scopes[0].end()) {
+      fc->localReassigned[it->second] = true;
+      emit(fc->localCaptured[it->second] ? BcOp::StoreCell : BcOp::StoreLocal, it->second);
+    }
     emit(BcOp::Pop);
   }
 
@@ -41166,6 +41269,7 @@ struct Compiler {
     emitVal(JS_UNDEF);
     emit(BcOp::StoreLocal, root.evalResSlot);
     emit(BcOp::Pop);
+    noteBlockFns(prog, [&](const std::string& nm) { return lexEnvNames.count(nm) != 0; }, [](const std::string&) {});
     compileBlockBody(prog, true);
     emit(BcOp::LoadLocal, root.evalResSlot);
     emit(BcOp::Ret);
@@ -41206,6 +41310,7 @@ struct Compiler {
           rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
     for (const std::string& nm : lex)
       sc.lexical.insert(rt.internProp(nm));
+    noteBlockFns(prog, [&](const std::string& nm) { return sc.lexical.count(rt.internProp(nm)) != 0; }, [&](const std::string& nm) { vars.push_back(nm); });
     for (const std::string& nm : vars)
       declareScopeVar(nm);
     const u32 ws = allocLocal("", true);
@@ -41235,6 +41340,7 @@ struct Compiler {
     else {
       std::vector<std::string> hvars;
       hoistVarDecls(prog, hvars, 0, true);
+      noteBlockFns(prog, [&](const std::string& nm) { return rt.globalLexical[rt.internGlobal(nm)] != 0; }, [&](const std::string& nm) { hvars.push_back(nm); });
       for (const auto& vn : hvars) {
         u32 gid = rt.internGlobal(vn);
         if (rt.globals[gid] == JS_TDZ) {
@@ -41924,6 +42030,16 @@ struct Compiler {
         hvars.clear();
       }
       hoistVarDecls(fnAst->a, hvars);
+      auto isParam = [&](const std::string& name) {
+        bool found = false;
+        for (const auto& par : fnAst->params())
+          if (par.pat)
+            forEachPatName(par.pat, [&](const std::string& nm) { found |= nm == name; });
+          else
+            found |= par.name == name;
+        return found;
+      };
+      noteBlockFns(fnAst->a, isParam, [&](const std::string& nm) { hvars.push_back(nm); });
       for (const auto& vn : hvars) {
         if (ctx.scopes[0].count(vn))
           continue;
@@ -43017,6 +43133,10 @@ struct Compiler {
     case AstKind::Func:
       if (!s->str.empty()) {
         compileFuncExpr(s);
+        if (fc->blockFns.count(s) && !isVarGlobal(s->str)) {  // if (x) function f() {}
+          emitStoreFnVar(s->str);
+          return;
+        }
         emitStoreVar(resolveVar(s->str));
         emit(BcOp::Pop);
       }
@@ -79074,6 +79194,68 @@ static const char* const kStackCellScripts[] = {
   return ok;
 }
 
+// A function in a block of sloppy code is a variable of the function around it as well
+static const char* const kBlockFnScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; try { r = JSON.stringify(f()); } catch (e) { r = e.name + ': ' + e.message; } if (r !== want) bad += f + ' gives ' + r + ';'; };
+  T(() => { function f() { { function b() { return 3; } } return b(); } return f(); }, '3');
+  T(() => { function f(x) { if (x) { function b() { return 3; } } return typeof b; } return [f(1), f(0)]; }, '["function","undefined"]');
+  T(() => { function f(x) { if (x) { function b() { return 3; } } else { function b() { return 4; } } return b(); } return [f(1), f(0)]; }, '[3,4]');
+  T(() => { function f() { const t = typeof b; { function b() {} } return [t, typeof b]; } return f(); }, '["undefined","function"]');
+  T(() => { function f() { let b = 1; { function b() {} } return b; } return f(); }, '1');
+  T(() => { function f() { { let b = 1; { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f(b) { { function b() {} } return b; } return f(7); }, '7');
+  T(() => { function f(b, c = 1) { { function b() {} } return b; } return f(7); }, '7');
+  T(() => { function f() { var b = 1; { function b() { return 2; } } return typeof b; } return f(); }, '"function"');
+  T(() => { function f() { 'use strict'; { function b() {} } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { const g = () => typeof b; const r = [g()]; { function b() {} } r.push(g()); return r; } return f(); }, '["undefined","function"]');
+  T(() => { function f() { { function b() { return 1; } b = 2; } return typeof b; } return f(); }, '"function"');
+  T(() => { function f() { { b = 2; function b() { return 1; } } return typeof b; } return f(); }, '"number"');
+  T(() => { function f(x) { switch (x) { case 1: function b() { return 5; } } return typeof b; } return [f(1), f(2)]; }, '["function","undefined"]');
+  T(() => { function f() { const l = []; for (let i = 0; i < 3; i++) { function b() { return i; } l.push(b); } return [b(), l.map(g => g())]; } return f(); }, '[2,[0,1,2]]');
+  T(() => { function f() { { async function b() {} } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { { function* b() {} } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { { function arguments() {} } return typeof arguments; } return f(1); }, '"function"');
+  T(() => (() => { { function b() { return 6; } } return b(); })(), '6');
+  T(() => { function f() { try { throw 1; } catch (b) { { function b() {} } } return typeof b; } return f(); }, '"function"');
+  T(() => { const f = function b() { { function b() { return 8; } } return b(); }; return f(); }, '8');
+  T(() => { function* f() { { function b() { return 9; } } yield b(); } return [...f()]; }, '[9]');
+  T(() => { function f() { x: { function b() { return 9; } } return b(); } return f(); }, '9');
+  T(() => { function f() { if (1) function b() { return 9; } return b(); } return f(); }, '9');
+  T(() => { function f() { for (let b = 0; b < 1; b++) { { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { { const { b } = { b: 1 }; { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { return (function () { { function b() { return b.x; } b.x = 4; } return b(); })(); } return f(); }, '4');
+  T(() => { function f() { { function b() { return 1; } function b() { return 2; } } return b(); } return f(); }, '2');
+  T(() => { function f() { { function b() { return 1; } { function b() { return 2; } } } return b(); } return f(); }, '1');
+  T(() => { function f() { { { { function b() { return 2; } } } } return b(); } return f(); }, '2');
+  T(() => { function f() { try { throw { b: 1 }; } catch ({ b }) { { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { { class b {} { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { { function b() {} } let b = 5; return b; } return f(); }, '5');
+  T(() => { const o = { b: 1 }; function f() { with (o) { { function b() { return 5; } } } return [typeof b, o.b]; } return f(); }, '["function",1]');
+  T(() => { function f(x) { if (x) function b() { return 9; } else function c() {} return [typeof b, typeof c]; } return [f(0), f(1)]; }, '[["undefined","function"],["function","undefined"]]');
+  T(() => { function f() { y: function b() { return 9; } return b(); } return f(); }, '9');
+  T(() => { function f() { for (const b of [1]) { { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f() { for (var b = 0; b < 1;) { { function b() {} } break; } return typeof b; } return f(); }, '"function"');
+  T(() => { function f() { let s = 0; for (let i = 0; i < 4; i++) { s += g(i); function g(x) { return x * 2; } } return s + g(10); } return f(); }, '32');
+  T(() => { function f() { { function b() { return 1; } } { let b = 2; } return b(); } return f(); }, '1');
+  T(() => { function f() { if (true) { function fac(n) { return n ? n * fac(n - 1) : 1; } } return fac(5); } return f(); }, '120');
+  T(() => { const l = []; function f(x) { if (x) { var t = 1; function b() { return [x, t]; } } l.push(() => b); return b; } f(1); f(0); return [l[0]()(), typeof l[1]()]; }, '[[1,1],"undefined"]');
+  T(() => { function f(a = () => typeof b) { { function b() {} } return [a(), typeof b]; } return f(); }, '["undefined","function"]');
+  T(() => { function f({ b }) { { function b() {} } return b; } return f({ b: 3 }); }, '3');
+  T(() => { function f(i) { if (i & 1) { function b(x) { return x + 1; } } else { function b(x) { return x + 2; } } return b(i); } let s = 0; for (let i = 0; i < 20000; i++) s += f(i); return s; }, '200020000');
+  T(() => Function('if (1) { function b() { return 4; } } return b()')(), '4');
+  T(() => ({ m() { { function b() { return 4; } } return b(); } }).m(), '4');
+  T(() => { class K { m() { { function b() { return 4; } } return typeof b; } } return new K().m(); }, '"undefined"');
+  T(() => { function f() { switch (1) { case 0: let b; case 1: { function b() {} } } return typeof b; } return f(); }, '"undefined"');
+  T(() => { function f(x) { switch (x) { case 1: function b() { return 1; } break; case 2: return b(); } return b(); } return [f(1), f(2)]; }, '[1,1]');
+  T(() => { function f() { let i = 0; do { function b() { return i; } i++; } while (i < 3); return b(); } return f(); }, '3');
+  T(() => { function f() { try { function b() { return 1; } throw 1; } catch { function c() { return 2; } } finally { function d() { return 3; } } return [b(), c(), d()]; } return f(); }, '[1,2,3]');
+  T(() => { async function f() { { function b() { return 1; } } return b(); } let r; f().then(x => r = x); return typeof r; }, '"undefined"');
+  T(() => { const f = function b() { const o = typeof b; { function b() {} } return o; }; return f(); }, '"undefined"');
+  T(() => { const r = []; (0, eval)('if (1) { function gA() { return 1; } }'); r.push(gA()); (0, eval)('let gB = 2; { function gB() {} } globalThis.gBt = typeof gB'); return r.concat(gBt); }, '[1,"number"]');
+  T(() => typeof notRun, '"undefined"'); if (bad.length > 1e9) { function notRun() {} } T(() => notRun, undefined); { function isRun() { return 1; } } T(() => isRun(), '1');
+)JS";
+
 // Messages of errors name what is missing, in the words of V8
 static const char* const kErrorNameScript = R"JS(
   var bad = '', un, nu = null, ob = { b: { c: 1 }, o: {} }, arr = [1], key = 'k', fn = () => ({}), top1, msgTop = '';
@@ -84258,7 +84440,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
