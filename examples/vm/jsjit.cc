@@ -2379,7 +2379,107 @@ static std::vector<const JSRuntime*> gJsAsyncRegRts;
 static JSVal natDateGetTime(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natDateToPrimitive(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
-struct JSRuntime {
+// The built-in objects of a realm (ECMA-262 9.3). The runtime has those of the running one as members of its own
+struct JSIntrinsics {
+  JSObject *objProto = nullptr, *arrProto = nullptr, *taProto = nullptr, *u8Proto = nullptr, *bufProto = nullptr;
+  JSObject *strProto = nullptr, *numProto = nullptr, *boolProto = nullptr, *fnProto = nullptr;
+  JSObject *asyncFnProto = nullptr, *genFnProto = nullptr, *asyncGenFnProto = nullptr;
+  JSObject *intlNumProto = nullptr, *intlDtProto = nullptr, *intlColProto = nullptr, *intlPlurProto = nullptr;
+  JSObject *intlListProto = nullptr, *intlRtfProto = nullptr, *intlSegProto = nullptr, *intlSegmentsProto = nullptr, *intlSegIterProto = nullptr;
+  JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
+  JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
+  JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
+  JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr;
+  JSObject *symProto = nullptr, *bigIntProto = nullptr;
+  JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
+  JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
+  JSObject *errorProto = nullptr, *typeErrorProto = nullptr, *rangeErrorProto = nullptr;
+  JSObject* memoryError = nullptr;  // made in advance
+  JSObject *refErrorProto = nullptr, *syntaxErrorProto = nullptr, *uriErrorProto = nullptr, *evalErrorProto = nullptr, *aggErrorProto = nullptr;
+  JSObject* suppressedErrorProto = nullptr;
+  JSObject* domExceptionProto = nullptr;
+  JSObject *dispStackProto = nullptr, *asyncDispStackProto = nullptr;
+  JSObject *eventEmitterProto = nullptr, *eventProto = nullptr, *customEventProto = nullptr;
+  JSObject *eventTargetProto = nullptr, *abortSignalProto = nullptr, *abortCtrlProto = nullptr;
+  JSObject *hashProto = nullptr, *hmacProto = nullptr;
+  JSObject *dateProto = nullptr, *urlProto = nullptr, *urlParamsProto = nullptr;
+  JSObject *textEncoderProto = nullptr, *textDecoderProto = nullptr;
+  JSObject* taProtos[12] = {};
+  JSClosure *arrayCtor = nullptr, *taCtor = nullptr, *f64Ctor = nullptr, *i32Ctor = nullptr, *u8Ctor = nullptr, *u8cCtor = nullptr;
+  JSClosure *f32Ctor = nullptr, *u32Ctor = nullptr, *i16Ctor = nullptr, *u16Ctor = nullptr, *i8Ctor = nullptr;
+  JSClosure *bi64Ctor = nullptr, *bu64Ctor = nullptr, *f16Ctor = nullptr, *bufferCtor = nullptr;
+  JSClosure *objectCtor = nullptr, *stringCtor = nullptr, *numberCtor = nullptr, *boolCtor = nullptr, *errorCtor = nullptr;
+  JSClosure *typeErrorCtor = nullptr, *rangeErrorCtor = nullptr, *refErrorCtor = nullptr;
+  JSClosure *syntaxErrorCtor = nullptr, *uriErrorCtor = nullptr, *evalErrorCtor = nullptr, *aggErrorCtor = nullptr, *suppressedErrorCtor = nullptr;
+  JSClosure* domExceptionCtor = nullptr;
+  JSClosure *iteratorCtor = nullptr, *dispStackCtor = nullptr, *asyncDispStackCtor = nullptr;
+  JSClosure *mapCtor = nullptr, *setCtor = nullptr, *reCtor = nullptr, *dateCtor = nullptr;
+  JSClosure *urlCtor = nullptr, *urlParamsCtor = nullptr, *textEncoderCtor = nullptr, *textDecoderCtor = nullptr;
+  JSClosure *promiseCtor = nullptr, *symCtor = nullptr, *bigIntCtor = nullptr;
+  JSClosure *weakMapCtor = nullptr, *weakSetCtor = nullptr, *weakRefCtor = nullptr, *finRegCtor = nullptr;
+  JSClosure *abCtor = nullptr, *sabCtor = nullptr, *dvCtor = nullptr;
+  JSClosure *proxyCtor = nullptr, *fnCtor = nullptr;
+  JSClosure *asyncFnCtor = nullptr, *genFnCtor = nullptr, *asyncGenFnCtor = nullptr;
+  JSClosure *intlNumCtor = nullptr, *intlDtCtor = nullptr, *intlColCtor = nullptr, *intlPlurCtor = nullptr;
+  JSClosure *intlListCtor = nullptr, *intlRtfCtor = nullptr, *intlSegCtor = nullptr;
+  JSClosure *intlDispCtor = nullptr, *intlDurCtor = nullptr, *intlLocaleCtor = nullptr;
+  JSClosure *eventEmitterCtor = nullptr, *eventCtor = nullptr, *customEventCtor = nullptr;
+  JSClosure *eventTargetCtor = nullptr, *abortSignalCtor = nullptr, *abortCtrlCtor = nullptr;
+  JSVal mathVal = JS_UNDEF, jsonVal = JS_UNDEF, consoleVal = JS_UNDEF, perfVal = JS_UNDEF, dateVal = JS_UNDEF;
+  JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
+  JSVal atomicsVal = JS_UNDEF;
+  JSVal reflectVal = JS_UNDEF;
+  // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
+  struct ReProtoFn {
+    u64 epoch = 0;
+    bool isDefault = false;
+  };
+  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn;
+  // Pinned builtin method closures for JIT inlining
+  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
+        fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
+  JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
+  JSVal fnFnApply = JS_UNDEF, fnFnCall = JS_UNDEF, fnParseInt = JS_UNDEF;
+  JSVal fnMapGet = JS_UNDEF, fnMapSet = JS_UNDEF, fnMapHas = JS_UNDEF, fnSetHas = JS_UNDEF, fnGenNext = JS_UNDEF;
+  JSVal fnDvGetU32 = JS_UNDEF, fnDvGetI32 = JS_UNDEF, fnDvSetU32 = JS_UNDEF, fnDvSetI32 = JS_UNDEF;
+  JSVal fnBufReadU32LE = JS_UNDEF, fnBufReadU32BE = JS_UNDEF, fnBufReadI32LE = JS_UNDEF, fnBufReadI32BE = JS_UNDEF;
+  JSVal fnBufWriteU32LE = JS_UNDEF, fnBufWriteU32BE = JS_UNDEF, fnBufWriteI32LE = JS_UNDEF, fnBufWriteI32BE = JS_UNDEF;
+  JSVal fnArrIter = JS_UNDEF, fnHasInstance = JS_UNDEF, cachedArrIter = JS_UNDEF;
+  u64 cachedArrIterEpoch = 0;
+  JSVal objProtoDefValOf = JS_UNDEF, objProtoDefToStr = JS_UNDEF;
+  bool bufProtoReady = false, hashProtosReady = false, asyncIterInited = false;
+  // All that the collector has to know
+  template <class ObjFn, class FuncFn, class ValFn>
+  void each(ObjFn obj, FuncFn func, ValFn val) const {
+    for (JSObject* o : taProtos)
+      obj(o);
+    for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto, genFnProto, asyncGenFnProto,
+          intlNumProto, intlDtProto, intlColProto, intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto,
+          intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, asyncIterProto,
+          genProto, asyncGenProto, arrIterProto, strIterProto, mapIterProto, setIterProto, symProto, bigIntProto, weakMapProto, weakSetProto,
+          weakRefProto, finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto, memoryError, refErrorProto,
+          syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto, domExceptionProto, dispStackProto, asyncDispStackProto,
+          eventEmitterProto, eventProto, customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto, dateProto,
+          urlProto, urlParamsProto, textEncoderProto, textDecoderProto})
+      obj(o);
+    for (JSClosure* c : {arrayCtor, taCtor, f64Ctor, i32Ctor, u8Ctor, u8cCtor, f32Ctor, u32Ctor, i16Ctor, u16Ctor, i8Ctor, bi64Ctor, bu64Ctor, f16Ctor, bufferCtor,
+          objectCtor, stringCtor, numberCtor, boolCtor, errorCtor, typeErrorCtor, rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor,
+          evalErrorCtor, aggErrorCtor, suppressedErrorCtor, domExceptionCtor, iteratorCtor, dispStackCtor, asyncDispStackCtor, mapCtor, setCtor,
+          reCtor, dateCtor, urlCtor, urlParamsCtor, textEncoderCtor, textDecoderCtor, promiseCtor, symCtor, bigIntCtor, weakMapCtor, weakSetCtor,
+          weakRefCtor, finRegCtor, abCtor, sabCtor, dvCtor, proxyCtor, fnCtor, asyncFnCtor, genFnCtor, asyncGenFnCtor, intlNumCtor, intlDtCtor,
+          intlColCtor, intlPlurCtor, intlListCtor, intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor, intlLocaleCtor, eventEmitterCtor, eventCtor,
+          customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor})
+      func(c);
+    for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, fnArrPush, fnArrPop,
+          fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
+          fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
+          fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
+          fnArrIter, fnHasInstance, cachedArrIter, objProtoDefValOf, objProtoDefToStr})
+      val(v);
+  }
+};
+
+struct JSRuntime : JSIntrinsics {
   ObjSlabPool objPool;
   ArraySlabPool arrPool;
   VmSlabPool<JSTypedArray, 1024> taPool;
@@ -2462,7 +2562,10 @@ struct JSRuntime {
   std::vector<JSSymbol> symbols;
   std::unordered_map<std::string, u32> symRegistry;
   std::unordered_map<u32, std::string> symKeyById;
-  std::deque<std::string> builtinAccNames;
+  std::unordered_set<std::string> builtinAccNames;
+  std::vector<u32> builtinShapes;  // of the built-in objects, in the order in which they are made
+  size_t nextBuiltinShape = 0;
+  std::vector<JSObject*> builtinObjs;  // only while they are made
   std::deque<JSVal> globals;
   std::vector<std::string> globalNames;
   std::vector<uint8_t> globalConst;     // 0=mutable/unset, 1=top-level const, 2=reassigned, 3=mutated-after-fold
@@ -2484,7 +2587,15 @@ struct JSRuntime {
     std::unordered_map<u32, u32> gids;  // by property id
     std::unordered_set<u32> lexical;    // property ids
     std::vector<JSVal> pinned;          // what compiled code of its functions needs
+    u32 realm = 0;                      // number in `realms`; 0 is that of the runtime, which others share
   };
+  struct Realm {
+    JSIntrinsics own;  // old while the realm runs, the runtime has them then
+    bool marked = false;
+  };
+  std::vector<std::unique_ptr<Realm>> realms;  // empty without a second one; those that are gone are null
+  u32 curRealm = 0;
+  JSObject* realmGlobals = nullptr;  // gets the globals of the realm that initBuiltins() fills
   static constexpr u32 kAnyScope = 0x7fffffff;
   std::vector<ScriptScope> scriptScopes;
   bool hasScriptScopes = false;  // calls into another scope then go through runFunc(), which sets curScope
@@ -2722,9 +2833,6 @@ struct JSRuntime {
   }
   bool hasEval = false;
   u64 withSeq = 0;  // for the names of bindings with an object of `with`
-  bool bufProtoReady = false;
-  bool hashProtosReady = false;
-  bool dispProtosReady = false;
   bool lazyGlobalsReady = false;
   u32 builtinGlobalCount = 0;
   JSObject* objBump = nullptr;
@@ -3067,58 +3175,11 @@ struct JSRuntime {
   // Lines and columns count from 1, in the text that was given to evalSource(); columns in UTF-16 units
   bool errorPlace(JSVal error, std::string& url, u32& line, u32& column);
 
-  // Builtin prototypes & singletons
-  JSObject *objProto = nullptr, *arrProto = nullptr, *taProto = nullptr, *u8Proto = nullptr, *bufProto = nullptr;
-  JSObject *strProto = nullptr, *numProto = nullptr, *boolProto = nullptr, *fnProto = nullptr;
-  JSObject *asyncFnProto = nullptr, *genFnProto = nullptr, *asyncGenFnProto = nullptr;
-  JSObject *intlNumProto = nullptr, *intlDtProto = nullptr, *intlColProto = nullptr, *intlPlurProto = nullptr;
-  JSObject *intlListProto = nullptr, *intlRtfProto = nullptr, *intlSegProto = nullptr, *intlSegmentsProto = nullptr, *intlSegIterProto = nullptr;
-  JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
-  JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
-  JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
-  JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr;
-  JSObject *symProto = nullptr, *bigIntProto = nullptr;
-  JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
-  JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
-  JSObject *errorProto = nullptr, *typeErrorProto = nullptr, *rangeErrorProto = nullptr;
-  JSObject* memoryError = nullptr;  // made in advance
-  JSObject *refErrorProto = nullptr, *syntaxErrorProto = nullptr, *uriErrorProto = nullptr, *evalErrorProto = nullptr, *aggErrorProto = nullptr;
-  JSObject* suppressedErrorProto = nullptr;
-  JSObject* domExceptionProto = nullptr;
-  JSObject *dispStackProto = nullptr, *asyncDispStackProto = nullptr;
-  JSObject *eventEmitterProto = nullptr, *eventProto = nullptr, *customEventProto = nullptr;
-  JSObject *eventTargetProto = nullptr, *abortSignalProto = nullptr, *abortCtrlProto = nullptr;
-  JSObject *hashProto = nullptr, *hmacProto = nullptr;
-  JSObject *dateProto = nullptr, *urlProto = nullptr, *urlParamsProto = nullptr;
-  JSObject *textEncoderProto = nullptr, *textDecoderProto = nullptr;
-  JSObject* taProtos[12] = {};
-  JSClosure *arrayCtor = nullptr, *taCtor = nullptr, *f64Ctor = nullptr, *i32Ctor = nullptr, *u8Ctor = nullptr, *u8cCtor = nullptr;
-  JSClosure *f32Ctor = nullptr, *u32Ctor = nullptr, *i16Ctor = nullptr, *u16Ctor = nullptr, *i8Ctor = nullptr;
-  JSClosure *bi64Ctor = nullptr, *bu64Ctor = nullptr, *f16Ctor = nullptr, *bufferCtor = nullptr;
-  JSClosure *objectCtor = nullptr, *stringCtor = nullptr, *numberCtor = nullptr, *boolCtor = nullptr, *errorCtor = nullptr;
-  JSClosure *typeErrorCtor = nullptr, *rangeErrorCtor = nullptr, *refErrorCtor = nullptr;
-  JSClosure *syntaxErrorCtor = nullptr, *uriErrorCtor = nullptr, *evalErrorCtor = nullptr, *aggErrorCtor = nullptr, *suppressedErrorCtor = nullptr;
-  JSClosure* domExceptionCtor = nullptr;
-  JSClosure *iteratorCtor = nullptr, *dispStackCtor = nullptr, *asyncDispStackCtor = nullptr;
-  JSClosure *mapCtor = nullptr, *setCtor = nullptr, *reCtor = nullptr, *dateCtor = nullptr;
-  JSClosure *urlCtor = nullptr, *urlParamsCtor = nullptr, *textEncoderCtor = nullptr, *textDecoderCtor = nullptr;
-  JSClosure *promiseCtor = nullptr, *symCtor = nullptr, *bigIntCtor = nullptr;
-  JSClosure *weakMapCtor = nullptr, *weakSetCtor = nullptr, *weakRefCtor = nullptr, *finRegCtor = nullptr;
-  JSClosure *abCtor = nullptr, *sabCtor = nullptr, *dvCtor = nullptr;
-  JSClosure *proxyCtor = nullptr, *fnCtor = nullptr;
-  JSClosure *asyncFnCtor = nullptr, *genFnCtor = nullptr, *asyncGenFnCtor = nullptr;
-  JSClosure *intlNumCtor = nullptr, *intlDtCtor = nullptr, *intlColCtor = nullptr, *intlPlurCtor = nullptr;
-  JSClosure *intlListCtor = nullptr, *intlRtfCtor = nullptr, *intlSegCtor = nullptr;
-  JSClosure *intlDispCtor = nullptr, *intlDurCtor = nullptr, *intlLocaleCtor = nullptr;
-  JSClosure *eventEmitterCtor = nullptr, *eventCtor = nullptr, *customEventCtor = nullptr;
-  JSClosure *eventTargetCtor = nullptr, *abortSignalCtor = nullptr, *abortCtrlCtor = nullptr;
-  JSVal mathVal = JS_UNDEF, jsonVal = JS_UNDEF, consoleVal = JS_UNDEF, perfVal = JS_UNDEF, dateVal = JS_UNDEF;
-  JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, globalThisVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
-  JSVal atomicsVal = JS_UNDEF;
 #ifdef RIVR_JS_WASM
   JSWasmState* wasmState = nullptr;
 #endif
-  JSVal processVal = JS_UNDEF, processEnvVal = JS_UNDEF, scriptArgsVal = JS_UNDEF, reflectVal = JS_UNDEF;
+  JSVal globalThisVal = JS_UNDEF;
+  JSVal processVal = JS_UNDEF, processEnvVal = JS_UNDEF, scriptArgsVal = JS_UNDEF;
   JSVal requireVal = JS_UNDEF, moduleVal = JS_UNDEF, exportsVal = JS_UNDEF;
   JSVal fsModVal = JS_UNDEF, fsPromisesModVal = JS_UNDEF, pathModVal = JS_UNDEF, eventsModVal = JS_UNDEF;
   JSVal cryptoModVal = JS_UNDEF, bufferModVal = JS_UNDEF, urlModVal = JS_UNDEF, utilModVal = JS_UNDEF;
@@ -3128,26 +3189,12 @@ struct JSRuntime {
   JSVal ioTickFn = JS_UNDEF;
   JSObject* requireCacheObj = nullptr;
   u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0;
-  // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
-  struct ReProtoFn {
-    u64 epoch = 0;
-    bool isDefault = false;
-  };
-  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn;
-  // Common method property ids & pinned builtin method closures for JIT inlining
+  // Common method property ids
   u32 propPush = 0, propPop = 0, propForEach = 0, propCharCodeAt = 0, propCharAt = 0, propIndexOf = 0, propSlice = 0, propSubstring = 0, propReplace = 0;
   u32 propLastIndex = 0, propExec = 0, propTest = 0, propIndex = 0, propInput = 0, propGroups = 0, propIndices = 0, propCall = 0;
-  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
-        fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
-  JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
-  JSVal fnFnApply = JS_UNDEF, fnFnCall = JS_UNDEF, fnParseInt = JS_UNDEF;
   bool anyFuncOwnCall = false;
   bool anyFuncOwnApply = false;
   uint8_t arrProtoHasElem = 0;
-  JSVal fnMapGet = JS_UNDEF, fnMapSet = JS_UNDEF, fnMapHas = JS_UNDEF, fnSetHas = JS_UNDEF, fnGenNext = JS_UNDEF;
-  JSVal fnDvGetU32 = JS_UNDEF, fnDvGetI32 = JS_UNDEF, fnDvSetU32 = JS_UNDEF, fnDvSetI32 = JS_UNDEF;
-  JSVal fnBufReadU32LE = JS_UNDEF, fnBufReadU32BE = JS_UNDEF, fnBufReadI32LE = JS_UNDEF, fnBufReadI32BE = JS_UNDEF;
-  JSVal fnBufWriteU32LE = JS_UNDEF, fnBufWriteU32BE = JS_UNDEF, fnBufWriteI32LE = JS_UNDEF, fnBufWriteI32BE = JS_UNDEF;
   std::string jsonScratch;
   std::vector<JSVal> jsonVisited;
   u32 jsonStringifyDepth = 0;
@@ -3687,10 +3734,6 @@ struct JSRuntime {
   JSString* strArguments = nullptr;
   JSVal valTypeUndef = JS_UNDEF, valTypeBool = JS_UNDEF, valTypeNum = JS_UNDEF, valTypeStr = JS_UNDEF;
   JSVal valTypeObj = JS_UNDEF, valTypeFunc = JS_UNDEF, valTypeSym = JS_UNDEF, valTypeBigint = JS_UNDEF;
-  JSVal fnArrIter = JS_UNDEF;
-  JSVal cachedArrIter = JS_UNDEF;
-  u64 cachedArrIterEpoch = 0;
-  JSVal fnHasInstance = JS_UNDEF;
   bool customHasInstance = false;
   bool hasAnyTypedArray = false;
   u32 propPrototype = 0, propConstructor = 0, propProto = 0, propMessage = 0, propName = 0, propStack = 0, propCause = 0;
@@ -3698,7 +3741,7 @@ struct JSRuntime {
   u32 propGet = 0, propSet = 0, propHas = 0, propDeleteProperty = 0, propApply = 0, propConstruct = 0, propOwnKeys = 0;
   u32 propGetProtoOf = 0, propSetProtoOf = 0, propIsExtensible = 0, propPreventExtensions = 0;
   u32 propGetOwnPropDesc = 0, propDefineProperty = 0, propValueOf = 0, propToString = 0;
-  JSVal valObjToStr = JS_UNDEF, objProtoDefValOf = JS_UNDEF, objProtoDefToStr = JS_UNDEF;
+  JSVal valObjToStr = JS_UNDEF;
   u32 symIterator = 0, symAsyncIterator = 0, symToPrimitive = 0, symToStringTag = 0;
   u32 symDispose = 0, symAsyncDispose = 0, symHasInstance = 0, symIsConcatSpreadable = 0, symSpecies = 0;
   u32 symMatch = 0, symMatchAll = 0, symReplace = 0, symSearch = 0, symSplit = 0, symUnscopables = 0;
@@ -6317,6 +6360,9 @@ struct JSRuntime {
     }
   }
 
+  void markIntrinsics(const JSIntrinsics& in) {
+    in.each([this](JSObject* o) { markObj(o); }, [this](JSClosure* c) { markClosure(c); }, [this](JSVal v) { markVal(v); });
+  }
   void markAllRoots(bool minor) {
     if (__builtin_expect(checksRoots, 0))
       checkRoots();
@@ -6335,21 +6381,12 @@ struct JSRuntime {
     if (!minor)
       for (JSString* s : propStrs)
         markStr(s);
-    for (JSObject* o : taProtos)
-      markObj(o);
-    for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto,
-                        genFnProto, asyncGenFnProto, intlNumProto, intlDtProto, intlColProto, intlPlurProto,
-                        intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto,
-                        genProto, asyncGenProto, symProto, bigIntProto, weakMapProto, weakSetProto, weakRefProto,
-                        finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto,
-                        refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
-                        domExceptionProto, dispStackProto, asyncDispStackProto, eventEmitterProto, eventProto, memoryError,
-                        customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto,
-                        dateProto, urlProto, urlParamsProto, textEncoderProto, textDecoderProto, requireCacheObj})
-      markObj(o);
+    markIntrinsics(*this);
+    markObj(requireCacheObj);
+    if (curRealm)
+      markIntrinsics(realms[0]->own);
     markStr(strArguments);
-    for (JSVal pv : {valObjToStr, objProtoDefValOf, objProtoDefToStr})
-      markVal(pv);
+    markVal(valObjToStr);
     for (JSArray* ja : joinActive)
       markArr(ja);
     for (JSVal jv : jsonVisited)
@@ -6357,17 +6394,8 @@ struct JSRuntime {
     for (JSVal jpr : jitPinnedRoots)
       if (holdsPinned(jpr))
         markVal(jpr);
-    for (JSClosure* c : {arrayCtor, taCtor, f64Ctor, i32Ctor, u8Ctor, u8cCtor, f32Ctor, u32Ctor, i16Ctor, u16Ctor, i8Ctor, bi64Ctor,
-                         bu64Ctor, f16Ctor, bufferCtor, objectCtor, stringCtor, numberCtor, boolCtor, errorCtor, typeErrorCtor,
-                         rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor, evalErrorCtor, aggErrorCtor, suppressedErrorCtor,
-                         domExceptionCtor, iteratorCtor, dispStackCtor, asyncDispStackCtor, mapCtor, setCtor, reCtor,
-                         dateCtor, urlCtor, urlParamsCtor, textEncoderCtor, textDecoderCtor, promiseCtor, symCtor,
-                         bigIntCtor, weakMapCtor, weakSetCtor, weakRefCtor, finRegCtor, abCtor, sabCtor, dvCtor,
-                         proxyCtor, fnCtor, asyncFnCtor, genFnCtor, asyncGenFnCtor, intlNumCtor, intlDtCtor, intlColCtor,
-                         intlPlurCtor, intlListCtor, intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor, intlLocaleCtor, eventEmitterCtor, eventCtor,
-                         customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor, curNativeCl,
-                         pendingNewTargetCl})
-      markClosure(c);
+    markClosure(curNativeCl);
+    markClosure(pendingNewTargetCl);
     for (const auto& aw : atomicWaiters)
       if (!aw.resolved)
         markObj(aw.promiseObj);
@@ -6375,17 +6403,10 @@ struct JSRuntime {
       markVal(oi.iter);
     if (!pendingNewTargetCl)
       pendingNewTarget = JS_UNDEF;  // the constructor has it
-    for (JSVal v : {pendingNewTarget, alsContext, mathVal, intlVal, evalFnVal, globalThisVal, throwTypeErrorFn, atomicsVal, jsonVal, consoleVal, perfVal, dateVal,
-                    processVal, processEnvVal, scriptArgsVal, reflectVal, requireVal, moduleVal, exportsVal, fsModVal,
-                    fsPromisesModVal, pathModVal, eventsModVal, cryptoModVal, bufferModVal, urlModVal, utilModVal,
-                    osModVal, zlibModVal, cpModVal, streamModVal, netModVal, httpModVal, webStreamsVal, webFetchVal,
-                    tcpNativeVal, ioTickFn, thrownVal, cachedArrIter,
-                    fnArrPush, fnArrPop, fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode,
-                    fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest, fnFnApply, fnFnCall, fnParseInt,
-                    fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
-                    fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE,
-                    fnBufWriteI32LE, fnBufWriteI32BE, fnArrIter, fnHasInstance,
-                    valTypeUndef, valTypeBool, valTypeNum, valTypeStr, valTypeObj, valTypeFunc, valTypeSym, valTypeBigint})
+    for (JSVal v : {pendingNewTarget, alsContext, globalThisVal, processVal, processEnvVal, scriptArgsVal, requireVal, moduleVal, exportsVal, fsModVal,
+                    fsPromisesModVal, pathModVal, eventsModVal, cryptoModVal, bufferModVal, urlModVal, utilModVal, osModVal, zlibModVal, cpModVal,
+                    streamModVal, netModVal, httpModVal, webStreamsVal, webFetchVal, tcpNativeVal, ioTickFn, thrownVal, valTypeUndef, valTypeBool,
+                    valTypeNum, valTypeStr, valTypeObj, valTypeFunc, valTypeSym, valTypeBigint})
       markVal(v);
     markTier1Roots();
     for (JSObject* uo : unhandledRejections)
@@ -6974,6 +6995,9 @@ struct JSRuntime {
           markVal(e.held);
       }
     }
+    for (const auto& r : realms)
+      if (r)
+        r->marked = false;
     markAllRoots(!isMajor);
     gcMarking = false;
     drainMarkQ(!isMajor);
@@ -6985,6 +7009,10 @@ struct JSRuntime {
         for (const auto& so : scriptScopeIds)
           if (ObjSlabPool::isMarkedBit(so.first)) {
             const ScriptScope& sc = scriptScopes[so.second];
+            if (Realm* r = sc.realm ? realms[sc.realm].get() : nullptr; r && !r->marked) {
+              r->marked = chg = true;
+              markIntrinsics(r->own);
+            }
             if (isHeapVal(sc.self) && !isValMarked(sc.self)) {
               markVal(sc.self);
               chg = true;
@@ -7070,6 +7098,8 @@ struct JSRuntime {
         ScriptScope& sc = scriptScopes[it->second];
         for (const auto& g : sc.gids)
           globals[g.second] = JS_TDZ;
+        if (sc.realm)
+          realms[sc.realm].reset();
         sc = ScriptScope{};
         it = scriptScopeIds.erase(it);
       } else {
@@ -7800,23 +7830,49 @@ struct JSRuntime {
         return i;
     return curScope;
   }
-  // Whether a call has to set curScope
-  bool isOtherScope(const JSProto* callee, u32 from) const {
-    return hasScriptScopes && callee->callScope != kAnyScope && callee->callScope != from;
+  // kAnyScope: compiled code of such a function belongs to realm 0
+  u32 realmOfScope(u32 scope) const { return scope < scriptScopes.size() ? scriptScopes[scope].realm : 0; }
+  void enterRealm(u32 realm) {
+    if (__builtin_expect(realm == curRealm, 1))
+      return;
+    realms[curRealm]->own = *this;
+    static_cast<JSIntrinsics&>(*this) = realms[realm]->own;
+    curRealm = realm;
   }
+  // Whether a call from `from` cannot enter the code of `callee` directly
+  bool isOtherScope(const JSProto* callee, u32 from) const {
+    return hasScriptScopes && (callee->callScope == kAnyScope ? realmOfScope(from) != 0 : callee->callScope != from);
+  }
+  bool needsScope(const JSProto* callee) const { return hasScriptScopes && callee->callScope != kAnyScope && callee->callScope != curScope; }
+  // A function of the host runs in the realm of its caller, its compiled code only in realm 0
+  bool mayRunCompiled(const JSProto* p) const { return !curRealm || p->callScope != kAnyScope; }
+  // Code is compiled with the built-in objects of its own realm
+  struct RealmOf {
+    JSRuntime* const rt;
+    const u32 prev;
+    RealmOf(JSRuntime* r, u32 scope) : rt(r), prev(r->curRealm) { r->enterRealm(r->realmOfScope(scope)); }
+    ~RealmOf() { rt->enterRealm(prev); }
+    RealmOf(const RealmOf&) = delete;
+    RealmOf& operator=(const RealmOf&) = delete;
+  };
+  // Gives the scripts of `global` a realm of their own, and `target` its built-in objects as properties. False if some of
+  // them were compiled already
+  bool newRealm(JSVal global, JSVal self, JSObject* target);
   // Sets curScope while `callee` runs and keeps its global object alive; an exception sets both back
   struct ScopeSwitch {
     JSRuntime* rt;
     ScopeSwitch* const up;
     const u32 prev;
     ScopeSwitch(JSRuntime* r, const JSProto* callee) : rt(r), up(r->scopeTop), prev(r->curScope) {
-      if (callee && r->isOtherScope(callee, prev)) {
+      if (callee && r->needsScope(callee)) {
         r->curScope = callee->callScope;
         r->scopeTop = this;
+        r->enterRealm(r->realmOfScope(r->curScope));
       }
     }
     ~ScopeSwitch() {
       rt->curScope = prev;
+      rt->enterRealm(rt->realmOfScope(prev));
       rt->scopeTop = up;
     }
     ScopeSwitch(const ScopeSwitch&) = delete;
@@ -13503,6 +13559,7 @@ struct JSRuntime {
       compileReferrer = errTop->savedCompileReferrer;
       compileScope = errTop->savedCompileScope;
       curScope = errTop->savedCurScope;
+      enterRealm(realmOfScope(curScope));
       scopeTop = static_cast<ScopeSwitch*>(errTop->savedScopeTop);
       if (joinActive.size() > errTop->savedJoinDepth)
         joinActive.resize(errTop->savedJoinDepth);
@@ -13544,11 +13601,11 @@ struct JSRuntime {
   }
 
   void initBuiltins();
+  void setBuiltinGlobal(const char* name, JSVal v);
   void initTier1Builtins();
   void initBufProto();
   void initHashProtos();
   [[gnu::noinline, gnu::cold]] void initDispProtos();
-  bool asyncIterInited = false;
   void ensureAsyncIterator();
   void initLazyGlobal(std::string_view name, u32 gid);
   void ensureWebStreams();
@@ -14508,14 +14565,15 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
     if (isTag(cmp, TAG_FUNC)) {
       JSClosure* ccl = asPtr<JSClosure>(cmp);
       const JSRuntime::ScopeSwitch scope(rt, ccl->proto);
-      if (ccl->proto && !ccl->proto->jitEntry && !ccl->proto->jitTried && nVals >= 16 && rt->jitEnabled)
+      const bool compiled = ccl->proto && rt->mayRunCompiled(ccl->proto);
+      if (compiled && !ccl->proto->jitEntry && !ccl->proto->jitTried && nVals >= 16 && rt->jitEnabled)
         rt->jitCompileBatch(ccl->proto, UINT32_MAX, false, 2, false, true);
-      if (ccl->proto && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
+      if (compiled && ccl->proto->jitFast && ccl->proto->jitFastFixed && ccl->proto->nparams == 2) {
         using Fn2 = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal);
         Fn2 fn = reinterpret_cast<Fn2>(ccl->proto->jitFast);
         const JSRuntime::InCompiled in(rt);
         stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) { return toNumber(fn(rt, ccl, JS_UNDEF, x, y)) < 0.0; });
-      } else if (ccl->proto && ccl->proto->jitEntry) {
+      } else if (compiled && ccl->proto->jitEntry) {
         JitEntryFn fn = ccl->proto->jitEntry;
         const JSRuntime::InCompiled in(rt);
         stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
@@ -26522,15 +26580,11 @@ static JSVal makeSuppressedErr(JSRuntime* rt, JSVal err, JSVal suppressed) {
   return natSuppressedErrorCtor(rt, JS_UNDEF, a, 3);
 }
 static JSVal natDispStackCtor(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  if (!rt->dispProtosReady)
-    rt->initDispProtos();
   JSObject* o = rt->newObject(0, rt->dispStackProto);
   attachNative<JSDisposableStack, NK_DISPOSABLE_STACK>(o, JSDisposableStack{{}, false, false});
   return fromPtr(TAG_OBJ, o);
 }
 static JSVal natAsyncDispStackCtor(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  if (!rt->dispProtosReady)
-    rt->initDispProtos();
   JSObject* o = rt->newObject(0, rt->asyncDispStackProto);
   attachNative<JSDisposableStack, NK_DISPOSABLE_STACK>(o, JSDisposableStack{{}, false, true});
   return fromPtr(TAG_OBJ, o);
@@ -31057,6 +31111,14 @@ struct BuiltinAccSpec {
   JSNativeFn set;
 };
 [[gnu::noinline]] static JSObject* newBuiltinObjH(JSRuntime* rt, JSObject* parent, bool isProto = true) {
+  // Objects of another realm have the shape that theirs had in the first one
+  if (rt->realmGlobals) {
+    JSObject* o = rt->newObject(rt->builtinShapes[rt->nextBuiltinShape++], parent);
+    o->proto = parent;
+    if (isProto)
+      o->flags |= OBJ_PROTO;
+    return o;
+  }
   Shape sh;
   sh.id = (u32)rt->shapes.size();
   sh.multiProto = true;
@@ -31065,6 +31127,8 @@ struct BuiltinAccSpec {
   rt->pushShapeMeta(0);
   rt->shapes.push_back(std::move(sh));
   JSObject* o = rt->newObject(rt->shapes.back().id, parent);
+  if (!rt->lazyGlobalsReady)
+    rt->builtinObjs.push_back(o);
   o->proto = parent;
   if (isProto)
     o->flags |= OBJ_PROTO;
@@ -31074,6 +31138,8 @@ struct BuiltinAccSpec {
   Shape& sh = rt->shapes[o->shapeId];
   u32 slot = sh.propSlot.find(pid);
   if (slot == SmallU32Map::EMPTY) {
+    if (rt->realmGlobals)
+      std::abort();  // the realms differ
     slot = sh.nslots++;
     rt->shapeNslots[o->shapeId] = sh.nslots;
     sh.propSlot.set(pid, slot);
@@ -31142,13 +31208,13 @@ struct BuiltinAccSpec {
   cl->props->flags |= OBJ_HAS_META;
   ObjSlabPool::markSlow(cl->props);
   rt->propMeta[cl->props][rt->propPrototype] = PropMeta{false, false, false};
-  if (protoObj && !rt->objHasOwn(protoObj, rt->propConstructor)) {
+  if (protoObj && (!rt->objHasOwn(protoObj, rt->propConstructor) || (rt->realmGlobals && rt->getObjProp(protoObj, rt->propConstructor) == JS_UNDEF))) {
     setBuiltinPropH(rt, protoObj, rt->propConstructor, fromPtr(TAG_FUNC, cl));
     protoObj->flags |= OBJ_HAS_META;
     ObjSlabPool::markSlow(protoObj);
     rt->propMeta[protoObj][rt->propConstructor] = PropMeta{true, false, true};
   }
-  rt->globals[rt->internGlobal(name)] = fromPtr(TAG_FUNC, cl);
+  rt->setBuiltinGlobal(name, fromPtr(TAG_FUNC, cl));
   return cl;
 }
 [[gnu::noinline]] static JSClosure* mkHiddenCtorH(JSRuntime* rt, const char* name, JSNativeFn fn, JSObject* protoObj) {
@@ -31156,7 +31222,7 @@ struct BuiltinAccSpec {
   cl->flags |= CL_CTOR;
   cl->props = newBuiltinObjH(rt, rt->fnProto, false);
   setBuiltinPropH(rt, cl->props, rt->propPrototype, fromPtr(TAG_OBJ, protoObj));
-  setBuiltinPropH(rt, cl->props, rt->propName, fromPtr(TAG_STR, rt->newString(name, true)));
+  setBuiltinPropH(rt, cl->props, rt->propName, fromPtr(TAG_STR, rt->newString(name, !rt->curRealm)));
   cl->props->flags |= OBJ_HAS_META;
   ObjSlabPool::markSlow(cl->props);
   rt->propMeta[cl->props][rt->propPrototype] = PropMeta{false, false, false};
@@ -31172,7 +31238,7 @@ struct BuiltinAccSpec {
   if (rt->propIsSym[pid] == 1)
     name = "[" + name.substr(7, name.size() - 8) + "]";
   JSClosure* cl = rt->newClosure(nullptr, fn);
-  cl->nativeName = rt->builtinAccNames.emplace_back((isSet ? "set " : "get ") + name).c_str();
+  cl->nativeName = rt->builtinAccNames.emplace((isSet ? "set " : "get ") + name).first->c_str();
   cl->nativeLen = isSet;
   return fromPtr(TAG_FUNC, cl);
 }
@@ -31278,7 +31344,8 @@ static JSVal natExportStar(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 #endif
 
 void JSRuntime::initBuiltins() {
-  if (builtinsInitialized)
+  const bool first = !curRealm, hadGc = gcEnabled;  // the later ones share names, symbols and shapes with it
+  if (first && builtinsInitialized)
     return;
   builtinsInitialized = true;
   gcEnabled = false;
@@ -31351,21 +31418,23 @@ void JSRuntime::initBuiltins() {
   textDecoderProto = newBuiltinObj(objProto);
 
   // Well-known symbols
-  symIterator = newSymbol("Symbol.iterator", true);
-  symAsyncIterator = newSymbol("Symbol.asyncIterator", true);
-  symToPrimitive = newSymbol("Symbol.toPrimitive", true);
-  symToStringTag = newSymbol("Symbol.toStringTag", true);
-  symDispose = newSymbol("Symbol.dispose", true);
-  symAsyncDispose = newSymbol("Symbol.asyncDispose", true);
-  symHasInstance = newSymbol("Symbol.hasInstance", true);
-  symIsConcatSpreadable = newSymbol("Symbol.isConcatSpreadable", true);
-  symSpecies = newSymbol("Symbol.species", true);
-  symMatch = newSymbol("Symbol.match", true);
-  symMatchAll = newSymbol("Symbol.matchAll", true);
-  symReplace = newSymbol("Symbol.replace", true);
-  symSearch = newSymbol("Symbol.search", true);
-  symSplit = newSymbol("Symbol.split", true);
-  symUnscopables = newSymbol("Symbol.unscopables", true);
+  if (first) {
+    symIterator = newSymbol("Symbol.iterator", true);
+    symAsyncIterator = newSymbol("Symbol.asyncIterator", true);
+    symToPrimitive = newSymbol("Symbol.toPrimitive", true);
+    symToStringTag = newSymbol("Symbol.toStringTag", true);
+    symDispose = newSymbol("Symbol.dispose", true);
+    symAsyncDispose = newSymbol("Symbol.asyncDispose", true);
+    symHasInstance = newSymbol("Symbol.hasInstance", true);
+    symIsConcatSpreadable = newSymbol("Symbol.isConcatSpreadable", true);
+    symSpecies = newSymbol("Symbol.species", true);
+    symMatch = newSymbol("Symbol.match", true);
+    symMatchAll = newSymbol("Symbol.matchAll", true);
+    symReplace = newSymbol("Symbol.replace", true);
+    symSearch = newSymbol("Symbol.search", true);
+    symSplit = newSymbol("Symbol.split", true);
+    symUnscopables = newSymbol("Symbol.unscopables", true);
+  }
   propSymIterator = symbols[symIterator].propId;
   propSymAsyncIterator = symbols[symAsyncIterator].propId;
   propSymToPrimitive = symbols[symToPrimitive].propId;
@@ -31407,7 +31476,8 @@ void JSRuntime::initBuiltins() {
   addAccs(objProto, {{"__proto__", natObjGetProtoAcc, natObjSetProtoAcc}});
   propValueOf = internProp("valueOf");
   propToString = internProp("toString");
-  valObjToStr = fromPtr(TAG_STR, newString("[object Object]", true));
+  if (first)
+    valObjToStr = fromPtr(TAG_STR, newString("[object Object]", true));
   objProtoDefValOf = getObjProp(objProto, propValueOf);
   objProtoDefToStr = getObjProp(objProto, propToString);
   objProto->flags |= OBJ_HAS_META;
@@ -31418,21 +31488,23 @@ void JSRuntime::initBuiltins() {
   fnFnApply = getObjProp(fnProto, propApply);
   propCall = internProp("call");
   fnFnCall = getObjProp(fnProto, propCall);
-  setBuiltinProp(fnProto, propName, fromPtr(TAG_STR, newString("", true)));
+  setBuiltinProp(fnProto, propName, fromPtr(TAG_STR, newString("", !curRealm)));
   setBuiltinProp(fnProto, propLength, fromNum(0.0));
   fnHasInstance = mkNamed(natFnHasInstance, "[Symbol.hasInstance]", 1);
   setBuiltinProp(fnProto, propSymHasInstance, fnHasInstance);
-  customHasInstance = false;
-  propCallee = internProp("callee");
-  strArguments = newString("Arguments", true);
-  valTypeUndef = fromPtr(TAG_STR, newString("undefined", true));
-  valTypeBool = fromPtr(TAG_STR, newString("boolean", true));
-  valTypeNum = fromPtr(TAG_STR, newString("number", true));
-  valTypeStr = fromPtr(TAG_STR, newString("string", true));
-  valTypeObj = fromPtr(TAG_STR, newString("object", true));
-  valTypeFunc = fromPtr(TAG_STR, newString("function", true));
-  valTypeSym = fromPtr(TAG_STR, newString("symbol", true));
-  valTypeBigint = fromPtr(TAG_STR, newString("bigint", true));
+  if (first) {
+    customHasInstance = false;
+    propCallee = internProp("callee");
+    strArguments = newString("Arguments", true);
+    valTypeUndef = fromPtr(TAG_STR, newString("undefined", true));
+    valTypeBool = fromPtr(TAG_STR, newString("boolean", true));
+    valTypeNum = fromPtr(TAG_STR, newString("number", true));
+    valTypeStr = fromPtr(TAG_STR, newString("string", true));
+    valTypeObj = fromPtr(TAG_STR, newString("object", true));
+    valTypeFunc = fromPtr(TAG_STR, newString("function", true));
+    valTypeSym = fromPtr(TAG_STR, newString("symbol", true));
+    valTypeBigint = fromPtr(TAG_STR, newString("bigint", true));
+  }
   for (u32 i = 0; i < countof(idxPids); i++)
     idxPids[i] = internProp(std::to_string(i));
   {
@@ -31640,7 +31712,7 @@ void JSRuntime::initBuiltins() {
   defBuiltAcc(mapProto, "size", natMapSize, false);
   // ES2015 §23.1.3.12: Map.prototype[@@iterator] === Map.prototype.entries
   setBuiltinProp(mapProto, propSymIterator, getObjProp(mapProto, internProp("entries")));
-  setBuiltinProp(mapProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map", true)));
+  setBuiltinProp(mapProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map", !curRealm)));
 
   addMethods(setProto, {{"add", natSetAdd, 1},
                         {"has", natSetHas, 1},
@@ -31662,7 +31734,7 @@ void JSRuntime::initBuiltins() {
   JSVal setValuesFn = getObjProp(setProto, internProp("values"));
   setBuiltinProp(setProto, internProp("keys"), setValuesFn);
   setBuiltinProp(setProto, propSymIterator, setValuesFn);
-  setBuiltinProp(setProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set", true)));
+  setBuiltinProp(setProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set", !curRealm)));
 
   addMethods(reProto, {{"test", natReTest, 1}, {"exec", natReExec, 1}, {"compile", natReCompile, 2}, {"toString", natReToString, 0}});
   fnReTest = getObjProp(reProto, propTest);
@@ -31685,7 +31757,7 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(reProto, propSymSplit, mkNamed(natReSymSplit, "[Symbol.split]", 2));
 
   addMethods(promiseProto, {{"then", natPromiseThen, 2}, {"catch", natPromiseCatch, 1}, {"finally", natPromiseFinally, 1}});
-  setBuiltinProp(promiseProto, propSymToStringTag, fromPtr(TAG_STR, newString("Promise", true)));
+  setBuiltinProp(promiseProto, propSymToStringTag, fromPtr(TAG_STR, newString("Promise", !curRealm)));
 
   addMethods(iterProto, {{"map", natIterMap, 1},
                          {"filter", natIterFilter, 1},
@@ -31713,37 +31785,37 @@ void JSRuntime::initBuiltins() {
   }
   propMeta[iterProto][propSymToStringTag] = PropMeta{false, false, true};
   iterHelperProto = newBuiltinObj(iterProto);
-  setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", true)));
+  setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", !curRealm)));
   arrIterProto = newBuiltinObj(iterProto);
   addMethod(arrIterProto, "next", natSeqIterNext<SIK_ARRAY>);
-  setBuiltinProp(arrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Array Iterator", true)));
+  setBuiltinProp(arrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Array Iterator", !curRealm)));
   intlSegmentsProto = newBuiltinObj(objProto);
   addMethod(intlSegmentsProto, "containing", natIntlSegmentsContaining, 1);
   setBuiltinProp(intlSegmentsProto, propSymIterator, mkNamed(natIntlSegmentsIter, "[Symbol.iterator]"));
   intlSegIterProto = newBuiltinObj(iterProto);
   addMethod(intlSegIterProto, "next", natIntlSegIterNext);
-  setBuiltinProp(intlSegIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Segmenter String Iterator", true)));
+  setBuiltinProp(intlSegIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Segmenter String Iterator", !curRealm)));
   strIterProto = newBuiltinObj(iterProto);
   addMethod(strIterProto, "next", natSeqIterNext<SIK_STRING>);
-  setBuiltinProp(strIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("String Iterator", true)));
+  setBuiltinProp(strIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("String Iterator", !curRealm)));
   mapIterProto = newBuiltinObj(iterProto);
   addMethod(mapIterProto, "next", natSeqIterNext<SIK_MAP>);
-  setBuiltinProp(mapIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map Iterator", true)));
+  setBuiltinProp(mapIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Map Iterator", !curRealm)));
   setIterProto = newBuiltinObj(iterProto);
   addMethod(setIterProto, "next", natSeqIterNext<SIK_SET>);
-  setBuiltinProp(setIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set Iterator", true)));
+  setBuiltinProp(setIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set Iterator", !curRealm)));
 
   addMethods(genProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
   fnGenNext = getObjProp(genProto, propNext);
-  setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", true)));
+  setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", !curRealm)));
 
   setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkNamed(natSelfIter, "[Symbol.asyncIterator]"));
   addMethods(asyncGenProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
-  setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", true)));
+  setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", !curRealm)));
 
   addMethod(errorProto, "toString", natErrorToString);
   for (JSObject* p : {errorProto, typeErrorProto, rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto})
-    setBuiltinProp(p, propMessage, fromPtr(TAG_STR, newString("", true)));
+    setBuiltinProp(p, propMessage, fromPtr(TAG_STR, newString("", !curRealm)));
   struct ErrName {
     JSObject* p;
     const char* n;
@@ -31758,7 +31830,7 @@ void JSRuntime::initBuiltins() {
                                                       {aggErrorProto, "AggregateError"},
                                                       {suppressedErrorProto, "SuppressedError"},
                                                       {domExceptionProto, "DOMException"}})
-    setBuiltinProp(e.p, propName, fromPtr(TAG_STR, newString(e.n, true)));
+    setBuiltinProp(e.p, propName, fromPtr(TAG_STR, newString(e.n, !curRealm)));
 
   addMethod(weakRefProto, "deref", natWeakRefDeref);
   addMethods(finRegProto, {{"register", natFinRegRegister, 2}, {"unregister", natFinRegUnregister, 1}});
@@ -31836,38 +31908,38 @@ void JSRuntime::initBuiltins() {
 
   defBuiltAcc(intlNumProto, "format", natIntlNumGetFormat, false);
   addMethods(intlNumProto, {{"formatToParts", natIntlNumFormatToParts, 1}, {"formatRange", natIntlNumFormatRange, 2}, {"formatRangeToParts", natIntlNumFormatRangeToParts, 2}, {"resolvedOptions", natIntlNumResolved}});
-  setBuiltinProp(intlNumProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.NumberFormat", true)));
+  setBuiltinProp(intlNumProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.NumberFormat", !curRealm)));
 
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);
   addMethod(intlDtProto, "resolvedOptions", natIntlDtResolved);
   addMethod(intlDtProto, "formatToParts", natIntlDtFormatToParts, 1);
   addMethod(intlDtProto, "formatRange", natIntlDtFormatRange, 2);
   addMethod(intlDtProto, "formatRangeToParts", natIntlDtFormatRangeToParts, 2);
-  setBuiltinProp(intlDtProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DateTimeFormat", true)));
+  setBuiltinProp(intlDtProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DateTimeFormat", !curRealm)));
 
   defBuiltAcc(intlColProto, "compare", natIntlColGetCompare, false);
   addMethod(intlColProto, "resolvedOptions", natIntlColResolved);
-  setBuiltinProp(intlColProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Collator", true)));
+  setBuiltinProp(intlColProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Collator", !curRealm)));
 
   addMethods(intlPlurProto, {{"select", natIntlPluralSelect, 1}, {"selectRange", natIntlPluralSelectRange, 2}, {"resolvedOptions", natIntlPluralResolved}});
-  setBuiltinProp(intlPlurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.PluralRules", true)));
+  setBuiltinProp(intlPlurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.PluralRules", !curRealm)));
 
   addMethods(intlListProto, {{"format", natIntlListFormat, 1},
                              {"formatToParts", natIntlListFormatToParts, 1},
                              {"resolvedOptions", natIntlListResolved}});
-  setBuiltinProp(intlListProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.ListFormat", true)));
+  setBuiltinProp(intlListProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.ListFormat", !curRealm)));
 
   addMethods(intlRtfProto, {{"format", natIntlRtfFormat, 2},
                             {"formatToParts", natIntlRtfFormatToParts, 2},
                             {"resolvedOptions", natIntlRtfResolved}});
-  setBuiltinProp(intlRtfProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.RelativeTimeFormat", true)));
+  setBuiltinProp(intlRtfProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.RelativeTimeFormat", !curRealm)));
 
   addMethods(intlSegProto, {{"segment", natIntlSegSegment, 1}, {"resolvedOptions", natIntlSegResolved}});
-  setBuiltinProp(intlSegProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Segmenter", true)));
+  setBuiltinProp(intlSegProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Segmenter", !curRealm)));
   addMethods(intlDispProto, {{"of", natIntlDispOf, 1}, {"resolvedOptions", natIntlDispResolved}});
-  setBuiltinProp(intlDispProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DisplayNames", true)));
+  setBuiltinProp(intlDispProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DisplayNames", !curRealm)));
   addMethods(intlDurProto, {{"format", natIntlDurFormat, 1}, {"formatToParts", natIntlDurFormatToParts, 1}, {"resolvedOptions", natIntlDurResolved}});
-  setBuiltinProp(intlDurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DurationFormat", true)));
+  setBuiltinProp(intlDurProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.DurationFormat", !curRealm)));
 
   defBuiltAcc(intlLocaleProto, "baseName", natIntlLocaleBaseName, false);
   defBuiltAcc(intlLocaleProto, "language", natIntlLocaleLanguage, false);
@@ -31882,7 +31954,7 @@ void JSRuntime::initBuiltins() {
   addMethods(intlLocaleProto, {{"toString", natIntlLocaleToString},
                                {"maximize", natIntlLocaleMaximize},
                                {"minimize", natIntlLocaleMinimize}});
-  setBuiltinProp(intlLocaleProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Locale", true)));
+  setBuiltinProp(intlLocaleProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Locale", !curRealm)));
 
   addMethods(urlParamsProto, {{"get", natUrlParamsGet, 1},
                               {"getAll", natUrlParamsGetAll, 1},
@@ -32020,12 +32092,12 @@ void JSRuntime::initBuiltins() {
   propMeta[fnProto][propConstructor] = PropMeta{true, false, true};
   auto mkHiddenCtor = [&](const char* name, JSNativeFn fn, JSObject* protoObj) { return mkHiddenCtorH(this, name, fn, protoObj); };
   asyncFnCtor = mkHiddenCtor("AsyncFunction", natAsyncFunctionCtor, asyncFnProto);
-  setBuiltinProp(asyncFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncFunction", true)));
+  setBuiltinProp(asyncFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncFunction", !curRealm)));
   genFnCtor = mkHiddenCtor("GeneratorFunction", natGeneratorFunctionCtor, genFnProto);
-  setBuiltinProp(genFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("GeneratorFunction", true)));
+  setBuiltinProp(genFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("GeneratorFunction", !curRealm)));
   setBuiltinProp(genFnProto, propPrototype, fromPtr(TAG_OBJ, genProto));
   asyncGenFnCtor = mkHiddenCtor("AsyncGeneratorFunction", natAsyncGeneratorFunctionCtor, asyncGenFnProto);
-  setBuiltinProp(asyncGenFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGeneratorFunction", true)));
+  setBuiltinProp(asyncGenFnProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGeneratorFunction", !curRealm)));
   setBuiltinProp(asyncGenFnProto, propPrototype, fromPtr(TAG_OBJ, asyncGenProto));
 
   taCtor = mkHiddenCtor("TypedArray", [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwTypeError("Abstract class TypedArray not directly constructable"); }, taProto);
@@ -32172,10 +32244,10 @@ void JSRuntime::initBuiltins() {
   abCtor->flags |= CL_NEW_ONLY;
   defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   addMethod(abCtor->props, "isView", natAbIsView, 1);
-  setBuiltinProp(abProto, propSymToStringTag, fromPtr(TAG_STR, newString("ArrayBuffer", true)));
+  setBuiltinProp(abProto, propSymToStringTag, fromPtr(TAG_STR, newString("ArrayBuffer", !curRealm)));
   dvCtor = mkCtor("DataView", natWithNumbers<natDvCtor, 6>, dvProto);
   dvCtor->flags |= CL_NEW_ONLY;
-  setBuiltinProp(dvProto, propSymToStringTag, fromPtr(TAG_STR, newString("DataView", true)));
+  setBuiltinProp(dvProto, propSymToStringTag, fromPtr(TAG_STR, newString("DataView", !curRealm)));
 
   proxyCtor = newClosure(nullptr, natProxyCtor, 0);
   proxyCtor->flags |= CL_CTOR | CL_NEW_ONLY;
@@ -32183,7 +32255,7 @@ void JSRuntime::initBuiltins() {
   proxyCtor->nativeLen = 2;
   proxyCtor->props = newBuiltinObj(fnProto);
   addMethod(proxyCtor->props, "revocable", natProxyRevocable, 2);
-  globals[internGlobal("Proxy")] = fromPtr(TAG_FUNC, proxyCtor);
+  setBuiltinGlobal("Proxy", fromPtr(TAG_FUNC, proxyCtor));
 
   JSObject* reflObj = newBuiltinObj(objProto, false);
   addMethods(reflObj, {{"get", natReflectGet, 2},
@@ -32199,9 +32271,9 @@ void JSRuntime::initBuiltins() {
                        {"preventExtensions", natReflectPreventExtensions, 1},
                        {"getOwnPropertyDescriptor", natReflectGetOwnPropDesc, 2},
                        {"defineProperty", natReflectDefineProperty, 3}});
-  setBuiltinProp(reflObj, propSymToStringTag, fromPtr(TAG_STR, newString("Reflect", true)));
+  setBuiltinProp(reflObj, propSymToStringTag, fromPtr(TAG_STR, newString("Reflect", !curRealm)));
   reflectVal = fromPtr(TAG_OBJ, reflObj);
-  globals[internGlobal("Reflect")] = reflectVal;
+  setBuiltinGlobal("Reflect", reflectVal);
 
   JSObject* intlObj = newBuiltinObj(objProto, false);
   intlNumCtor = mkHiddenCtor("NumberFormat", natIntlNumFmtCtor, intlNumProto);
@@ -32233,15 +32305,15 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(intlObj, internProp("Locale"), fromPtr(TAG_FUNC, intlLocaleCtor));
   addMethods(intlObj, {{"getCanonicalLocales", natIntlGetCanonicalLocales, 1},
                        {"supportedValuesOf", natIntlSupportedValuesOf, 1}});
-  setBuiltinProp(intlObj, propSymToStringTag, fromPtr(TAG_STR, newString("Intl", true)));
+  setBuiltinProp(intlObj, propSymToStringTag, fromPtr(TAG_STR, newString("Intl", !curRealm)));
   intlVal = fromPtr(TAG_OBJ, intlObj);
-  globals[internGlobal("Intl")] = intlVal;
+  setBuiltinGlobal("Intl", intlVal);
 
   JSObject* jsonObj = newBuiltinObj(objProto, false);
   addMethods(jsonObj, {{"parse", natJsonParse, 2}, {"stringify", natJsonStringify, 3}, {"rawJSON", natJsonRawJson, 1}, {"isRawJSON", natJsonIsRawJson, 1}});
-  setBuiltinProp(jsonObj, propSymToStringTag, fromPtr(TAG_STR, newString("JSON", true)));
+  setBuiltinProp(jsonObj, propSymToStringTag, fromPtr(TAG_STR, newString("JSON", !curRealm)));
   jsonVal = fromPtr(TAG_OBJ, jsonObj);
-  globals[internGlobal("JSON")] = jsonVal;
+  setBuiltinGlobal("JSON", jsonVal);
 
   stringCtor = mkCtor("String", natStringCtor, strProto);
   addMethods(stringCtor->props,
@@ -32323,7 +32395,7 @@ void JSRuntime::initBuiltins() {
   boolCtor = mkCtor("Boolean", natBooleanCtor, boolProto);
 
   JSObject* math = newBuiltinObj(objProto, false);
-  setBuiltinProp(math, propSymToStringTag, fromPtr(TAG_STR, newString("Math", true)));
+  setBuiltinProp(math, propSymToStringTag, fromPtr(TAG_STR, newString("Math", !curRealm)));
   for (const auto& mc : std::initializer_list<NumConst>{{"PI", 3.14159265358979323846},
                                                         {"E", 2.71828182845904523536},
                                                         {"SQRT2", 1.41421356237309504880},
@@ -32404,7 +32476,7 @@ void JSRuntime::initBuiltins() {
                     {"random", natMathRandom, 0},
                     {"sumPrecise", natMathSumPrecise, 1}});
   mathVal = fromPtr(TAG_OBJ, math);
-  globals[internGlobal("Math")] = mathVal;
+  setBuiltinGlobal("Math", mathVal);
 
   JSObject* con = newBuiltinObj(objProto, false);
   addMethods(con, {{"log", natConsoleLog},
@@ -32420,7 +32492,7 @@ void JSRuntime::initBuiltins() {
                    {"countReset", natConsoleCountReset},
                    {"dir", natConsoleDir}});
   consoleVal = fromPtr(TAG_OBJ, con);
-  globals[internGlobal("console")] = consoleVal;
+  setBuiltinGlobal("console", consoleVal);
 
   dateCtor = mkCtor("Date", natDateCtor, dateProto);
   addMethods(dateCtor->props, {{"now", natDateNow}, {"parse", natDateParse, 1}, {"UTC", natWithNumbers<natDateUTC, 127>, 7}});
@@ -32433,12 +32505,12 @@ void JSRuntime::initBuiltins() {
   textDecoderCtor = mkCtor("TextDecoder", natTextDecoderCtor, textDecoderProto);
   for (const auto& [proto, name] : std::initializer_list<std::pair<JSObject*, const char*>>{
            {symProto, "Symbol"}, {bigIntProto, "BigInt"}, {weakMapProto, "WeakMap"}, {weakSetProto, "WeakSet"}, {weakRefProto, "WeakRef"}, {finRegProto, "FinalizationRegistry"}, {dispStackProto, "DisposableStack"}, {asyncDispStackProto, "AsyncDisposableStack"}, {eventProto, "Event"}, {customEventProto, "CustomEvent"}, {eventTargetProto, "EventTarget"}, {abortSignalProto, "AbortSignal"}, {abortCtrlProto, "AbortController"}, {domExceptionProto, "DOMException"}, {urlProto, "URL"}, {urlParamsProto, "URLSearchParams"}, {textEncoderProto, "TextEncoder"}, {textDecoderProto, "TextDecoder"}})
-    setBuiltinProp(proto, propSymToStringTag, fromPtr(TAG_STR, newString(name, true)));
+    setBuiltinProp(proto, propSymToStringTag, fromPtr(TAG_STR, newString(name, !curRealm)));
 
   JSObject* pf = newBuiltinObj(objProto, false);
   addMethod(pf, "now", natPerfNow);
   perfVal = fromPtr(TAG_OBJ, pf);
-  globals[internGlobal("performance")] = perfVal;
+  setBuiltinGlobal("performance", perfVal);
 
   for (const auto& gf : std::initializer_list<BuiltinMethodSpec>{{"parseInt", natParseInt, 2},
                                                                  {"parseFloat", natParseFloat, 1},
@@ -32459,13 +32531,13 @@ void JSRuntime::initBuiltins() {
                                                                  {"setInterval", natSetInterval, 1},
                                                                  {"clearInterval", natClearTimeout}}) {
     JSVal fnv = mkNamed(gf.fn, gf.name, gf.len);
-    globals[internGlobal(gf.name)] = fnv;
+    setBuiltinGlobal(gf.name, fnv);
     if (gf.fn == natParseInt || gf.fn == natParseFloat)
       setBuiltinProp(numberCtor->props, internProp(gf.name), fnv);
     if (gf.fn == natParseInt)
       fnParseInt = fnv;
   }
-  {
+  if (first) {
     u32 gNaN = internGlobal("NaN"), gInf = internGlobal("Infinity"), gUnd = internGlobal("undefined");
     globals[gNaN] = fromNum(std::nan(""));
     globals[gInf] = fromNum(INFINITY);
@@ -32476,28 +32548,32 @@ void JSRuntime::initBuiltins() {
   }
   for (const auto& [name, len] : std::initializer_list<std::pair<const char*, int>>{
            {"Array", 1}, {"ArrayBuffer", 1}, {"BigInt", 1}, {"Boolean", 1}, {"DataView", 1}, {"Date", 7}, {"FinalizationRegistry", 1}, {"Function", 1}, {"Number", 1}, {"Object", 1}, {"Promise", 1}, {"RegExp", 2}, {"String", 1}, {"WeakRef", 1}, {"Event", 1}, {"URL", 1}})
-    asPtr<JSClosure>(globals[internGlobal(name)])->nativeLen = (int8_t)len;
+    asPtr<JSClosure>(first ? globals[internGlobal(name)] : getObjProp(realmGlobals, internProp(name)))->nativeLen = (int8_t)len;
   for (JSClosure* c : {asyncFnCtor, genFnCtor, asyncGenFnCtor})
     c->nativeLen = 1;
   evalFnVal = mkNamed(natEval, "eval", 1);
-  globals[internGlobal("eval")] = evalFnVal;
+  setBuiltinGlobal("eval", evalFnVal);
 
-  JSObject* gtTarget = newBuiltinObj(objProto, false);
-  JSObject* gtHandler = newBuiltinObj(objProto, false);
-  addMethods(gtHandler, {{"get", natGlobalGet},
-                         {"set", natGlobalSet},
-                         {"has", natGlobalHas},
-                         {"deleteProperty", natGlobalDel},
-                         {"getOwnPropertyDescriptor", natGlobalGetOwnPropDesc},
-                         {"defineProperty", natGlobalDefineProp},
-                         {"ownKeys", natGlobalOwnKeys}});
-  JSObject* gtProxy = newObject(proxyShapeId, nullptr);
-  gtProxy->flags |= OBJ_PROXY;
-  attachNative<JSProxy, NK_PROXY>(gtProxy, JSProxy{fromPtr(TAG_OBJ, gtTarget), fromPtr(TAG_OBJ, gtHandler), false, false});
-  globalThisVal = fromPtr(TAG_OBJ, gtProxy);
-  globals[internGlobal("globalThis")] = globalThisVal;
+  if (first) {
+    JSObject* gtTarget = newBuiltinObj(objProto, false);
+    JSObject* gtHandler = newBuiltinObj(objProto, false);
+    addMethods(gtHandler, {{"get", natGlobalGet},
+                           {"set", natGlobalSet},
+                           {"has", natGlobalHas},
+                           {"deleteProperty", natGlobalDel},
+                           {"getOwnPropertyDescriptor", natGlobalGetOwnPropDesc},
+                           {"defineProperty", natGlobalDefineProp},
+                           {"ownKeys", natGlobalOwnKeys}});
+    JSObject* gtProxy = newObject(proxyShapeId, nullptr);
+    gtProxy->flags |= OBJ_PROXY;
+    attachNative<JSProxy, NK_PROXY>(gtProxy, JSProxy{fromPtr(TAG_OBJ, gtTarget), fromPtr(TAG_OBJ, gtHandler), false, false});
+    globalThisVal = fromPtr(TAG_OBJ, gtProxy);
+    setBuiltinGlobal("globalThis", globalThisVal);
+  } else {
+    nextBuiltinShape += 2;  // target and handler, the host has the global object of another realm
+  }
   if (enableNodeHostAPIs)
-    globals[internGlobal("global")] = globalThisVal;
+    setBuiltinGlobal("global", globalThisVal);
 
   JSObject* cryptoObj = newBuiltinObj(objProto, false);
   addMethods(cryptoObj, {{"randomUUID", natCryptoRandomUUID},
@@ -32509,7 +32585,7 @@ void JSRuntime::initBuiltins() {
     defBuiltAcc(cryptoObj, "subtle", natCryptoGetSubtle, false);
   }
   cryptoModVal = fromPtr(TAG_OBJ, cryptoObj);
-  globals[internGlobal("crypto")] = cryptoModVal;
+  setBuiltinGlobal("crypto", cryptoModVal);
 
   if (enableNodeHostAPIs) {
     // Live Proxy-backed process.env + process object
@@ -32543,8 +32619,8 @@ void JSRuntime::initBuiltins() {
     const char* platName = "linux";
 #endif
     const char* archName = hostArchStr();
-    setBuiltinProp(proc, internProp("platform"), fromPtr(TAG_STR, newString(platName, true)));
-    setBuiltinProp(proc, internProp("arch"), fromPtr(TAG_STR, newString(archName, true)));
+    setBuiltinProp(proc, internProp("platform"), fromPtr(TAG_STR, newString(platName, !curRealm)));
+    setBuiltinProp(proc, internProp("arch"), fromPtr(TAG_STR, newString(archName, !curRealm)));
     setBuiltinProp(proc, internProp("pid"), fromNum((double)getpid()));
     JSObject* stdoutObj = newBuiltinObj(objProto, false);
     addMethod(stdoutObj, "write", natStdoutWrite);
@@ -32553,7 +32629,7 @@ void JSRuntime::initBuiltins() {
     setBuiltinProp(proc, internProp("stdout"), fromPtr(TAG_OBJ, stdoutObj));
     setBuiltinProp(proc, internProp("stderr"), fromPtr(TAG_OBJ, stderrObj));
     processVal = fromPtr(TAG_OBJ, proc);
-    globals[internGlobal("process")] = processVal;
+    setBuiltinGlobal("process", processVal);
 
     JSClosure* reqCl = newClosure(nullptr, natRequire);
     reqCl->props = newBuiltinObj(fnProto, false);
@@ -32561,22 +32637,26 @@ void JSRuntime::initBuiltins() {
     setBuiltinProp(reqCl->props, internProp("cache"), fromPtr(TAG_OBJ, requireCacheObj));
     addMethod(reqCl->props, "resolve", natRequireResolve);
     requireVal = fromPtr(TAG_FUNC, reqCl);
-    globals[internGlobal("require")] = requireVal;
+    setBuiltinGlobal("require", requireVal);
 
     JSObject* expObj = newObject(0, objProto);
     exportsVal = fromPtr(TAG_OBJ, expObj);
     JSObject* modObj = newObject(0, objProto);
     setObjProp(modObj, internProp("exports"), exportsVal);
     moduleVal = fromPtr(TAG_OBJ, modObj);
-    globals[internGlobal("exports")] = exportsVal;
-    globals[internGlobal("module")] = moduleVal;
+    setBuiltinGlobal("exports", exportsVal);
+    setBuiltinGlobal("module", moduleVal);
 
     setCliArgs("jsjit", 0, nullptr, 0);
   }
   initTier1Builtins();
+  initDispProtos();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
 #ifdef RIVR_JS_WASM
-  initWebAssemblyGlobal(this);
+  if (first)
+    initWebAssemblyGlobal(this);
+  else
+    setBuiltinGlobal("WebAssembly", globals[internGlobal("WebAssembly")]);
 #endif
   for (JSObject* o : {objProto, fnProto, arrProto, strProto, boolProto, dateProto, reProto, mapProto, setProto, weakMapProto, weakSetProto,
                       weakRefProto, finRegProto, promiseProto, bigIntProto, abProto, dvProto, taProto, errorProto, typeErrorProto,
@@ -32591,10 +32671,52 @@ void JSRuntime::initBuiltins() {
     hideBuiltinClassH(this, o, true);
   for (JSObject* o : {proxyCtor->props, reflObj, intlObj, jsonObj, math})
     hideBuiltinPropsH(this, o, true);
-  builtinGlobalCount = (u32)globals.size();
-  std::fill(globalNonEnum.begin(), globalNonEnum.end(), 1);
-  lazyGlobalsReady = true;
-  gcEnabled = true;
+  if (first) {
+    builtinGlobalCount = (u32)globals.size();
+    std::fill(globalNonEnum.begin(), globalNonEnum.end(), 1);
+    lazyGlobalsReady = true;
+    for (const JSObject* o : std::exchange(builtinObjs, {}))
+      builtinShapes.push_back(o->shapeId);
+  }
+  gcEnabled = first || hadGc;
+}
+void JSRuntime::setBuiltinGlobal(const char* name, JSVal v) {
+  if (!curRealm) {
+    globals[internGlobal(name)] = v;
+    return;
+  }
+  const u32 pid = internProp(name);
+  setObjProp(realmGlobals, pid, v);
+  setObjSlowFlags(realmGlobals, OBJ_HAS_META);
+  propMeta[realmGlobals][pid] = PropMeta{true, false, true};
+}
+bool JSRuntime::newRealm(JSVal global, JSVal self, JSObject* target) {
+  const u32 scope = scriptScopeFor(global, self);
+  if (!scope || scriptScopes[scope].realm || std::any_of(protos.begin(), protos.end(), [&](const auto& p) { return p && p->scope == scope; }))
+    return false;
+  if (realms.empty())
+    realms.push_back(std::make_unique<Realm>());
+  u32 n = 1;
+  while (n < realms.size() && realms[n])
+    n++;
+  if (n == realms.size())
+    realms.emplace_back();
+  realms[n] = std::make_unique<Realm>();
+  JSVal roots[3] = {global, self, fromPtr(TAG_OBJ, target)};
+  GcFrame gf{gcTop, roots, 3};
+  gcTop = &gf;
+  {
+    const u32 prev = curRealm;
+    enterRealm(n);
+    realmGlobals = target;
+    nextBuiltinShape = 0;
+    initBuiltins();
+    realmGlobals = nullptr;
+    enterRealm(prev);
+  }
+  scriptScopes[scope].realm = n;
+  gcTop = gf.prev;
+  return true;
 }
 
 void JSRuntime::initBufProto() {
@@ -32691,11 +32813,6 @@ void JSRuntime::initHashProtos() {
 }
 
 void JSRuntime::initDispProtos() {
-  if (dispProtosReady)
-    return;
-  dispProtosReady = true;
-  bool prevGc = gcEnabled;
-  gcEnabled = false;
   auto mkFn = [&](JSNativeFn fn) { return fromPtr(TAG_FUNC, newClosure(nullptr, fn)); };
   auto addM = [&](JSObject* o, const char* name, JSNativeFn fn) { setObjProp(o, internProp(name), mkFn(fn)); };
   defineBuiltinAccH(this, dispStackProto, internProp("disposed"), natDispStackDisposed, false);
@@ -32707,9 +32824,6 @@ void JSRuntime::initDispProtos() {
   addBuiltinMethodsH(this, asyncDispStackProto, {{"use", natAsyncDispUse, 1}, {"adopt", natAsyncDispAdopt, 2}, {"defer", natAsyncDispDefer, 1}, {"disposeAsync", natAsyncDispDispose}, {"move", natAsyncDispMove}});
   addM(asyncDispStackProto, "__disposeWithErr", natAsyncDispDisposeWithErr);
   setObjProp(asyncDispStackProto, propSymAsyncDispose, mkFn(natAsyncDispDispose));
-  hideBuiltinClassH(this, dispStackProto);
-  hideBuiltinClassH(this, asyncDispStackProto);
-  gcEnabled = prevGc;
 }
 
 static const char* kStreamBootstrapJs = R"JS(
@@ -46970,6 +47084,8 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 [[gnu::noinline]] bool JSRuntime::tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase,
                                              size_t savedTop, u32 tgt, JSVal& out) {
+  if (__builtin_expect(!mayRunCompiled(proto), 0))
+    return false;
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
   JSProto::OsrState& os = proto->ensureOsr();
@@ -49403,7 +49519,7 @@ template <typename F>
 
 JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
-  if (__builtin_expect(isOtherScope(cl->proto, curScope), 0)) {
+  if (__builtin_expect(needsScope(cl->proto), 0)) {
     const ScopeSwitch scope(this, cl->proto);
     return runFunc(cl, thisVal, args, argc);
   }
@@ -49464,7 +49580,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     gcTop = gfGen.prev;
     return gRoots[2];
   }
-  if (jitEnabled && canJitTry(proto)) {
+  if (jitEnabled && canJitTry(proto) && mayRunCompiled(proto)) {
     if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
@@ -75989,6 +76105,8 @@ struct JitLower {
             if (!rt.hasScriptScopes)
               return ok;
             Inst* cs = ldOff(f, blk, proto, (i64)((const char*)&jf->callScope - (const char*)jf), IT_W, 4, false, TC_RO);
+            if (rt.realmOfScope(jf->callScope))
+              return binW(f, blk, Op::And, ok, binC(f, blk, Op::Eq, cs, (i64)jf->callScope));
             return binW(f, blk, Op::And, ok, binW(f, blk, Op::Or, binC(f, blk, Op::Eq, cs, (i64)jf->callScope), binC(f, blk, Op::Eq, cs, (i64)JSRuntime::kAnyScope)));
           };
           auto emitMatClosure = [&](Block* blk, JSProto* sub, size_t rootKeep) -> Inst* {
@@ -80705,6 +80823,9 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   (void)nonBlocking;
   return false;
 #endif
+  if (!mayRunCompiled(root))
+    return false;
+  const RealmOf realm(this, root->callScope);
   if (root->isLazy || (root->hasTry && (osrPc != UINT32_MAX || !canJitTry(root))) || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
   if (__builtin_expect(jitCodeReady(), 0))
@@ -88473,6 +88594,101 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
   return ok;
 }
 
+// Global objects with built-in objects of their own: what one of them changes the others do not see, and it goes with it
+[[gnu::noinline, gnu::cold]] static bool runRealmRegressions(bool verifyIr) {
+  static const char* const kDefs = R"JS(
+    var O = Object, literal = () => ({ a: 1 }), isOwn = o => Object.getPrototypeOf(o) === Object.prototype, hot = n => { let s = 0; for (let i = 0; i < n; i++) s += literal() instanceof Object; return s; };
+    var made = f => f(), thrown = () => null.x, caught = f => { try { f(); } catch (e) { return e instanceof TypeError; } }, order = (a, b) => { seen += isOwn({}); return a - b; }, seen = 0;
+    function* gen() { while (true) yield isOwn({}); } async function later(f) { await 0; f(); await 0; return isOwn({}); }
+    var Base = class { constructor() { this.own = isOwn({}); } get g() { return isOwn({}); } set s(v) { this.set = isOwn({}); } toString() { return String(isOwn({})); } valueOf() { return +isOwn({}); } };
+    var rx = () => /a/ instanceof RegExp && new Map instanceof Map && (() => {}) instanceof Function && Promise.resolve() instanceof Promise && (1).constructor === Number && 'a'.constructor === String;
+    Object.prototype.leak = name; Math.mark = name; String.prototype.who = function () { return name; };
+  )JS";
+  static const char* const kUse = R"JS(
+    var bad = '', done = ''; { const T = (what, got, want) => { if (String(got) !== String(want)) bad += what + ' gives ' + got + ', not ' + want + ';'; };
+    const all = [A, B];
+    T('own objects', new Set([Object, A.O, B.O]).size, 3); T('globals', [A.Map !== Map, A.Math !== Math, A.Array !== Array, A.Symbol.iterator === Symbol.iterator, A.Object === A.O], 'true,true,true,true,true');
+    T('leak', [{}.leak, A.literal().leak, B.literal().leak, Math.mark, A.Math.mark, 'x'.who], ',A,B,,A,');
+    T('names', Object.getOwnPropertyNames(A.Array.prototype).sort().join() === Object.getOwnPropertyNames(Array.prototype).sort().join() && Object.getOwnPropertyNames(A.Object).sort().join() === Object.getOwnPropertyNames(Object).sort().join(), true);
+    T('descriptor', JSON.stringify(Object.getOwnPropertyDescriptor(A, 'Map')), JSON.stringify(Object.getOwnPropertyDescriptor(globalThis, 'Map')));
+    for (let round = 0; round < 3; round++) for (const w of all) {
+      T('hot code', w.hot(5000), 5000); T('kinds', w.rx(), true); T('back here', Object.getPrototypeOf({}) === Object.prototype, true);
+      T('call back', w.made(() => Object.getPrototypeOf({}) === Object.prototype), true); T('two deep', A.made(() => B.made(() => w.isOwn(w.literal()))), true);
+      try { w.thrown(); bad += 'no error;'; } catch (e) { T('error', [e instanceof w.TypeError, e instanceof TypeError, Object.getPrototypeOf({}) === Object.prototype], 'true,false,true'); }
+      T('caught there', w.caught(w.thrown), true); T('caught of another', w.caught((w === A ? B : A).thrown), false); T('caught of ours', w.caught(() => null.x), false);
+      w.seen = 0; const few = [3, 1, 2], many = Array.from({ length: 200 }, (_, i) => 200 - i); few.sort(w.order); many.sort(w.order); T('sort', [few, many[0], w.seen > 200, Object.getPrototypeOf({}) === Object.prototype], '1,2,3,1,true,true');
+      const g = w.gen(); for (let i = 0; i < 300; i++) if (g.next().value !== true) { bad += 'generator;'; break; }
+      const b = new w.Base; b.s = 1; T('class', [b.own, b.g, b.set, `${b}`, b + 0], 'true,true,true,true,1');
+      class Here extends w.Base { constructor() { super(); this.here = Object.getPrototypeOf({}) === Object.prototype; } } T('derived', [new Here().own, new Here().here], 'true,true');
+      const p = new Proxy({}, { get: () => w.isOwn(w.literal()) && Object.getPrototypeOf({}) === Object.prototype }); T('proxy', p.x, true);
+      T('callbacks', [1, 2, 3].map(w.isOwn).concat([{}, {}].map(w.isOwn)), 'false,false,false,false,false'); T('replace', 'aa'.replace(/a/g, () => +w.isOwn(w.literal())), '11');
+      const hotTry = f => { let n = 0; for (let i = 0; i < 3000; i++) { try { f(); } catch (e) { n += Object.getPrototypeOf({}) === Object.prototype; } } return n; }; T('hot try', hotTry(w.thrown), 3000);
+      const closed = []; for (const x of { [Symbol.iterator]: () => ({ next: () => ({ value: w.isOwn(w.literal()) }), return: w.eval("() => { back = Object.getPrototypeOf({}) === Object.prototype; return {}; }") }) }) { closed.push(x); break; } T('iterator', [closed, w.back, Object.getPrototypeOf({}) === Object.prototype], 'true,true,true');
+      T('garbage', w.made(() => A.made(() => { let b; for (let i = 0; i < 300000; i++) b = [{ i }]; return b[0].i === 299999 && w.isOwn(w.literal()) && A.rx() && B.rx(); })), true);
+      T('eval', w.made(w.eval("() => Object.getPrototypeOf({}) === Object.prototype && Object.prototype.leak === name")), true);
+    }
+    for (const w of all) w.later(() => { done += Object.getPrototypeOf({}) === Object.prototype; }).then(r => { done += r; }); Promise.resolve().then(() => { done += Object.getPrototypeOf({}) === Object.prototype; }); }
+  )JS";
+  bool ok = true;
+  const auto add = [](JSRuntime& rt, const char* name) {
+    rt.evalSource(std::string("var ") + name + " = Object.create(null); " + name + ".name = '" + name + "'; " + name + ".eval = eval;", false);
+    const JSVal g = *rt.globalSlotAddr(rt.internGlobal(name));
+    return rt.newRealm(g, g, asPtr<JSObject>(g)) && !rt.newRealm(g, g, asPtr<JSObject>(g));
+  };
+  const auto global = [](JSRuntime& rt, const char* name) { return *rt.globalSlotAddr(rt.internGlobal(name)); };
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    std::string bad;
+    const bool ran = runCaught(rt, [&] {
+      // A new realm changes nothing of the others
+      rt.evalSource("var were = new Map(Object.getOwnPropertyNames(globalThis).map(n => [n, globalThis[n]]))", false);
+      for (const char* name : {"A", "B"}) {
+        if (!add(rt, name))
+          bad += "no realm;";
+        rt.evalSource(kDefs, false, "", global(rt, name));
+      }
+      bad += rt.toString(rt.evalSource("[...were].filter(([n, v]) => n !== 'were' && !Object.is(globalThis[n], v)).map(([n]) => n + ' has changed;').join('')", true));
+      rt.evalSource(kUse, false);
+      rt.drainMicrotasks();
+      bad += rt.toString(global(rt, "bad"));
+      if (const std::string done = rt.toString(global(rt, "done")); done != "truetruetruetruetrue")
+        bad += "promises give " + done + ";";
+      // The end of the time leaves the realm too
+      const JSVal endless = rt.evalSource("(() => { A.made(() => { for (;;) ; }); })", true);
+      rt.execDeadlineMs = vmNowMs() + 30.0;
+      const bool stopped = !runCaught(rt, [&] { rt.call(endless, JS_UNDEF, nullptr, 0); }) && rt.execTimedOut;
+      rt.execDeadlineMs = 0.0;
+      rt.execTimedOut = false;
+      if (!stopped || rt.curRealm)
+        bad += "the limit of time;";
+      // A realm goes with its global object, its number and what it made are used again
+      rt.evalSource("A = B = null; for (const n of ['bad', 'done']) globalThis[n] = null;", false);
+      rt.collectGC();
+      rt.collectGC();
+      const size_t left = std::count_if(rt.realms.begin(), rt.realms.end(), [](const auto& r) { return r != nullptr; }), shapes = rt.shapes.size(), names = rt.builtinAccNames.size();
+      if (left != 1)
+        bad += std::to_string(left - 1) + " realms are left;";
+      for (int i = 0; i < 200; i++) {
+        add(rt, "C");
+        rt.evalSource("Object.prototype.leak = Map.prototype.leak = () => name; var n = [1, 2].map(x => x + 1).length", false, "", global(rt, "C"));
+        rt.collectGC();
+      }
+      if (rt.realms.size() > 4 || rt.shapes.size() > shapes + 20 || rt.builtinAccNames.size() != names)
+        bad += std::to_string(rt.realms.size()) + " realms and " + std::to_string(rt.shapes.size() - shapes) + " shapes after 200;";
+      bad += rt.toString(rt.evalSource("[{}.leak, new Map().leak, Object.getPrototypeOf({}) === Object.prototype].join() === ',,true' ? '' : 'leak at the end;'", true));
+    });
+    if (!ran)
+      bad += rt.toString(rt.thrownVal);
+    if (!bad.empty() || rt.curRealm) {
+      fprintf(stderr, "FAIL realms (jit=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Sources and what they give, as eval() sees it: a value, or the name of an error
 [[gnu::noinline, gnu::cold]] static bool runSourceRegressions(bool verifyIr) {
   static constexpr const char* kCheck = R"JS(.map(([src, want]) => {
@@ -94479,6 +94695,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr);
     ok &= runActiveGlobalRegressions(verifyIr);
     ok &= runScopeConstantRegressions(verifyIr);
+    ok &= runRealmRegressions(verifyIr);
     ok &= runSourceRegressions(verifyIr);
     ok &= runScriptThisRegressions(verifyIr);
     ok &= runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr);
