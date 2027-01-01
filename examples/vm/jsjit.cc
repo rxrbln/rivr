@@ -44904,6 +44904,31 @@ struct Compiler {
 
   static bool goesOnIn(const Ast* e) { return !e->paren && hasOptInChain(e); }
 
+  // The object of a member that is deleted; a chain that ends early gives true
+  std::vector<u32> compileDelBase(const Ast* member) {
+    std::vector<u32> shortJmps;
+    if (goesOnIn(member->a))
+      compileOptNode(member->a, shortJmps);
+    else
+      compileExpr(member->a);
+    if (member->flag) {
+      emit(BcOp::Dup);
+      const u32 jOk = emit(BcOp::JmpNotNullish);
+      emit(BcOp::Pop);
+      shortJmps.push_back(emit(BcOp::Jmp));
+      patch(jOk, curPc());
+    }
+    return shortJmps;
+  }
+  void endDelete(const std::vector<u32>& shortJmps) {
+    if (shortJmps.empty())
+      return;
+    const u32 jEnd = emit(BcOp::Jmp);
+    for (u32 j : shortJmps)
+      patch(j, curPc());
+    emitVal(JS_TRUE);
+    patch(jEnd, curPc());
+  }
   void compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
     if (!e) {
       emitVal(JS_UNDEF);
@@ -45419,12 +45444,14 @@ struct Compiler {
         if (e->a->kind == AstKind::Member) {
           if (e->a->flag2)
             rt.throwSyntaxError("Private fields can not be deleted");
-          compileExpr(e->a->a);
+          const std::vector<u32> shortJmps = compileDelBase(e->a);
           emit(BcOp::DelProp, rt.internProp(e->a->str), st);
+          endDelete(shortJmps);
         } else if (e->a->kind == AstKind::Index) {
-          compileExpr(e->a->a);
+          const std::vector<u32> shortJmps = compileDelBase(e->a);
           compileExpr(e->a->b);
           emit(BcOp::DelElem, st);
+          endDelete(shortJmps);
         } else if (e->a->kind == AstKind::Ident) {
           if (fc->proto->isStrict)
             rt.throwSyntaxError("Delete of an unqualified identifier in strict mode");
@@ -83380,22 +83407,24 @@ static const char* const kHiddenPropScript = R"JS(
     ["\"use strict\"; \"\\01\"", "SyntaxError"], ["\"use strict\"; \"\\0\"", "\"\\u0000\""], ["\"use strict\"; \"\\08\"", "SyntaxError"],
     ["\"use strict\"; \"\\8\"", "SyntaxError"], ["`\\01`", "SyntaxError"], ["`\\8`", "SyntaxError"], ["\"a\\ b\".length", "2"], ["(x => x.raw[0])`\\01`", "\"\\\\01\""],
     ["(x => String(x[0]))`\\u`", "\"undefined\""]])JS";
+  static const char* const kSwitch = R"JS([
+    ["switch (1) { default: default: }", "SyntaxError"], ["switch (1) { default: 1; case 2: default: 3 }", "SyntaxError"],
+    ["switch (3) { case 1: 1; break; default: switch (1) { default: 5 } }", "5"]])JS";
   static const char* const kChains = R"JS([
     ["var chA; (chA?.b).c", "TypeError"], ["var chA; chA?.b.c", "undefined"], ["var chA; (chA?.b.c).d.e", "TypeError"], ["var chA; (chA?.b)()", "TypeError"],
     ["var chA; (chA?.b)?.()", "undefined"], ["var chA; (chA?.[0])[1]", "TypeError"], ["var chA; chA?.[0][1]", "undefined"], ["var chA; (chA?.())()", "TypeError"],
     ["var chA; chA?.()()", "undefined"], ["var chA; ((chA?.b))?.c", "undefined"],
     ["var chO = { n: 7, f() { return this.n; }, g: { h() { return this === chO.g; } } }; [(chO?.f)(), chO?.f(), (chO.f)(), (chO?.g.h)(), (chO?.g)?.h(), (chO?.g).h()].join()", "\"7,7,7,true,true,true\""],
     ["var n = 0, chA; chA?.[n++]; (chA?.b)?.[n++]; n", "0"], ["var chO = { b: {} }; (chO?.b).c = 4; chO.b.c", "4"], ["var chA; delete (chA?.b)", "true"],
-    ["var chA; try { (chA?.b).c; } catch (e) { e.constructor === TypeError }", "true"],
+    ["var chA; delete chA?.b", "true"], ["var chA; delete chA?.[0]", "true"], ["var chA; delete chA?.b.c", "true"],
+    ["var chO = { b: { c: 1, d: 2 } }; [delete chO?.b.c, delete chO?.b?.[\"d\"], delete chO.b?.x?.y, JSON.stringify(chO)].join()", "\"true,true,true,{\\\"b\\\":{}}\""],
+    ["var n = 0, chA; delete chA?.[n++]; n", "0"], ["var chA; try { (chA?.b).c; } catch (e) { e.constructor === TypeError }", "true"],
     ["for (var i = 0, hits = 0, o; i < 200; i++) { try { (o?.a).b; } catch { hits++; } } hits", "200"], ["var source = 3; source * 2", "6"],
     ["var defer = 4, k = defer\n* 2; k", "8"], ["var source = [5]; source\n[0]", "5"],
     ["var log = \"\", source = { valueOf() { log += \"s\"; return 1; } }, x = 2; source\nx * 3; log += x", "\"2\""],
     ["var source = (source, defer) => source + defer; source(1, 2)", "3"], ["{ class source { m() { return 1; } } new source().m(); }", "1"],
     ["(function defer() { return 2; })()", "2"], ["(defer => defer * 2)(4)", "8"], ["1 + (2 || 3) ?? 4", "3"], ["(null || undefined) ?? 5", "5"],
     ["null || undefined ?? 5", "SyntaxError"], ["(1 && null) ?? 6", "6"]])JS";
-  static const char* const kSwitch = R"JS([
-    ["switch (1) { default: default: }", "SyntaxError"], ["switch (1) { default: 1; case 2: default: 3 }", "SyntaxError"],
-    ["switch (3) { case 1: 1; break; default: switch (1) { default: 5 } }", "5"]])JS";
   const struct {
     const char *title, *cases;
   } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}};
