@@ -103,7 +103,8 @@ static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROT
 static constexpr u32 DICT_THRESHOLD = 32;
 static constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072;
 static constexpr u32 ARR_NUM_GUARD_MASK = ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_VAL_CACHED | ARR_CUSTOM_PROTO | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_I32;
-static constexpr u32 kMaxDenseArr = 1u << 22;
+// Elements of an array in one block, those behind are in arrSparse. Holes that a length may add to it, and new Array(n)
+static constexpr u32 kMaxDenseArr = 1u << 27, kMaxDenseHoles = 1u << 22, kMaxNewArr = 1u << 25;
 static constexpr size_t kMaxStrLen = 0x3FFFFFFFu;
 static inline bool isHeapVal(JSVal v) { return v >= TAG_OBJ || isBigIntPtr(v); }
 static inline bool isInt32Val(JSVal v) {
@@ -1345,15 +1346,28 @@ struct JSOrderedHash {
   JSOrderedHash(const JSOrderedHash&) = delete;
   JSOrderedHash& operator=(const JSOrderedHash&) = delete;
 
-  void ensureEnt(u32 need) {
+  bool ensureEnt(u32 need) {
     if (need <= entCap)
-      return;
+      return true;
     u32 nc = entCap ? entCap * 2 : 16u;
     while (nc < need)
       nc *= 2;
-    entries = (Entry*)std::realloc(entries, nc * sizeof(Entry));
-    alive = (uint8_t*)std::realloc(alive, nc * sizeof(uint8_t));
+    auto* ne = (Entry*)std::realloc(entries, nc * sizeof(Entry));
+    if (!ne)
+      return false;
+    entries = ne;
+    auto* na = (uint8_t*)std::realloc(alive, nc * sizeof(uint8_t));
+    if (!na)
+      return false;
+    alive = na;
     entCap = nc;
+    return true;
+  }
+  // Whether one more entry fits, asked where memory may run out
+  bool room() {
+    if (count < (1u << 22))
+      return true;
+    return count < (1u << 28) && ensureEnt(entLen + 1) && ((used + 1) * 4 < bktCap * 3 || rehash(count * 4 >= bktCap ? (size_t)bktCap * 2 : (size_t)bktCap));
   }
   void compact() {
     u32 w = 0;
@@ -1368,12 +1382,15 @@ struct JSOrderedHash {
     entLen = w;
     lastIdx = ~0u;
   }
-  void rehash(size_t ncap) {
+  bool rehash(size_t ncap) {
+    u32 nc = (u32)ncap;
+    auto* nb = (u32*)std::calloc(nc, sizeof(u32));
+    if (!nb)
+      return false;
     if (entLen >= 64 && count * 2 <= entLen)
       compact();
-    u32 nc = (u32)ncap;
     std::free(buckets);
-    buckets = (u32*)std::calloc(nc, sizeof(u32));
+    buckets = nb;
     bktCap = nc;
     bktMask = nc - 1;
     used = 0;
@@ -1387,6 +1404,7 @@ struct JSOrderedHash {
       buckets[slot] = i + 1;
       used++;
     }
+    return true;
   }
   int64_t findIdx(JSVal k) const {
     if (!bktCap)
@@ -2956,7 +2974,7 @@ struct JSRuntime {
   // An array of holes only
   [[gnu::noinline, gnu::cold]] void arrSetHoles(JSArray* a, u32 len) {
     a->len = a->holeCount = 0;
-    if ((a->flags & ARR_BIG_SPARSE) || len > kMaxDenseArr) {
+    if ((a->flags & ARR_BIG_SPARSE) || len > kMaxDenseHoles) {
       arrSparse.erase(a);
       arrGrowSparse(a, len);
     } else if (len) {
@@ -3194,14 +3212,14 @@ struct JSRuntime {
       ClosureSlabPool::writeBarrier(c);
   }
   size_t gcMinObjThreshold = 131072, gcMaxObjThreshold = 5242880, gcInfantObjCap = 1048576;
-  size_t gcMinByteThreshold = 48u << 20, gcMaxByteThreshold = 256u << 20, gcHardMaxObjs = 6000000;
+  size_t gcMinByteThreshold = 48u << 20, gcMaxByteThreshold = 256u << 20, gcHardMaxObjs = vmMaxHeapCells(sizeof(JSArray));
   void setGcProfile(size_t objThreshold, size_t byteThreshold, size_t maxObjs) {
     gcMinObjThreshold = std::max<size_t>(objThreshold, 1024);
     gcMaxObjThreshold = std::max<size_t>(maxObjs, gcMinObjThreshold);
     gcInfantObjCap = std::clamp<size_t>(gcMinObjThreshold * 8, gcMinObjThreshold, gcMaxObjThreshold);
     gcMinByteThreshold = std::max<size_t>(byteThreshold, 512u << 10);
     gcMaxByteThreshold = std::max<size_t>(gcMinByteThreshold * 5, gcMinByteThreshold);
-    gcHardMaxObjs = std::max<size_t>(gcMaxObjThreshold + (gcMaxObjThreshold >> 1), 65536);
+    gcHardMaxObjs = std::max<size_t>(gcMaxObjThreshold + (gcMaxObjThreshold >> 1), vmMaxHeapCells(sizeof(JSArray)));
     gcThreshold = gcMinObjThreshold;
     gcByteThreshold = gcMinByteThreshold;
   }
@@ -5898,7 +5916,7 @@ struct JSRuntime {
       collectGC(true);
       return;
     }
-    if (liveAll > gcHardMaxObjs || propNames.size() > 500000 || shapes.size() > 500000)
+    if (liveAll + propNames.size() + shapes.size() > gcHardMaxObjs)
       throwRangeError("Out of memory");
     launchConcurrentSweep();
   }
@@ -7045,9 +7063,9 @@ struct JSRuntime {
     }
     return a;
   }
-  // An array of any length, a long one consists of holes
-  JSArray* newArrayOfLen(u32 n) {
-    if (n <= kMaxDenseArr)
+  // An array of any length, a long one consists of holes unless its elements come from one without
+  JSArray* newArrayOfLen(u32 n, const JSArray* from = nullptr) {
+    if (n <= (from && !(from->flags & ARR_BIG_SPARSE) ? kMaxDenseArr : kMaxDenseHoles))
       return newArray(n);
     JSArray* a = newArray(0);
     arrSetHoles(a, n);
@@ -9828,7 +9846,7 @@ struct JSRuntime {
             arrUnpackI32(a);
           if (a->flags & ARR_RE_MATCH)
             materializeReMatchProps(a);
-          if (nlen <= kMaxDenseArr && !(a->flags & ARR_BIG_SPARSE)) {
+          if (!(a->flags & ARR_BIG_SPARSE) && (nlen <= kMaxDenseHoles || nlen <= a->cap)) {
             arrEnsure(a, nlen);
             a->flags |= ARR_SPARSE;
             a->holeCount += nlen - a->len;
@@ -11875,7 +11893,7 @@ static JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (!std::isfinite(d) || d < 0.0 || d != std::trunc(d) || d > 4294967295.0)
       rt->throwRangeError("Invalid array length");
     u32 len = (u32)d;
-    if (len > kMaxDenseArr)
+    if (len > kMaxNewArr)
       return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
     JSArray* arr = rt->newArray(len, false, len > 0, JS_HOLE);
     if (len > 0) {
@@ -12177,10 +12195,17 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   int64_t len = arr->len;
   int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
   int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
-  if (e > s && (u32)(e - s) > kMaxDenseArr)
-    rt->throwRangeError("Invalid array length");
   if (s < e && (arr->flags & ARR_FROZEN))
     rt->throwTypeError("Cannot assign to read only property");
+  if ((arr->flags & ARR_BIG_SPARSE) && s == 0 && e == len && len <= kMaxDenseArr) {
+    rt->arrSparse.erase(arr);
+    arr->len = arr->holeCount = 0;
+    arr->flags &= ~(ARR_SPARSE | ARR_BIG_SPARSE);
+    rt->arrEnsure(arr, (u32)len);
+    arr->len = (u32)len;
+  } else if (e - s > kMaxDenseArr) {
+    rt->throwRangeError("Invalid array length");
+  }
   if (arr->flags & ARR_I32) {
     if (s < e && isInt32Val(val)) {
       rt->arrEnsure(arr, (u32)e);
@@ -12216,16 +12241,17 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = nullptr) {
   if (plain)
     *plain = true;
+  const JSArray* from = isTag(orig, TAG_ARR) ? asPtr<JSArray>(orig) : nullptr;
   if (!rt->isArrayVal(orig))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
+    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
   JSVal ctor = rt->getProp(orig, rt->propConstructor);
   if (ctor == JS_UNDEF || ctor == fromPtr(TAG_FUNC, rt->arrayCtor))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
+    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
   if (!isObjectLike(ctor))
     rt->throwTypeError("Species constructor is not an object");
   JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
   if (isNullish(sp))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len));
+    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
   if (!isTag(sp, TAG_FUNC))
     rt->throwTypeError("Symbol.species is not a constructor");
   if (plain)
@@ -12251,7 +12277,7 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = 
   // The arguments and the constructor may have changed the array
   if (plain && arr && arr->len >= e && !rt->arrElemsRunScript(arr)) {
     JSArray* res = asPtr<JSArray>(outV);
-    if (cnt <= kMaxDenseArr && !(arr->flags & ARR_BIG_SPARSE)) {
+    if (!((arr->flags | res->flags) & ARR_BIG_SPARSE)) {
       rt->arrEnsure(res, cnt);
       res->len = cnt;
       bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
@@ -13485,8 +13511,8 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (arr->flags & ARR_I32)
     rt->arrUnpackI32(arr);
   rt->invalidateArrVal(arr);
-  JSArray* removed = rt->newArrayOfLen((u32)del);
-  if (del <= kMaxDenseArr && !(arr->flags & ARR_BIG_SPARSE)) {
+  JSArray* removed = rt->newArrayOfLen((u32)del, arr);
+  if (!((arr->flags | removed->flags) & ARR_BIG_SPARSE)) {
     for (int64_t i = 0; i < del; i++) {
       JSVal v = arr->data[(size_t)(start + i)];
       if (v == JS_HOLE) {
@@ -13703,7 +13729,7 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
   if (len > kMaxDenseArr)
     rt->throwRangeError("Invalid typed array length");
   std::vector<JSVal> items;
-  items.reserve((size_t)len);
+  items.reserve(std::min<size_t>(len, kMaxDenseHoles));
   for (uint64_t i = 0; i < len; i++)
     items.push_back(rt->getElem(src, fromNum((double)i)));
   return items;
@@ -22474,7 +22500,7 @@ static JSVal natJsonStringify(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal natMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (auto* m = asNativeVal<JSMap, NK_MAP>(th)) {
-    if (m->count >= (1u << 22))
+    if (!m->room())
       rt->throwRangeError("Map maximum size exceeded");
     JSVal k = n > 0 ? a[0] : JS_UNDEF, v = n > 1 ? a[1] : JS_UNDEF;
     m->set(k, v);
@@ -22660,7 +22686,7 @@ static JSVal natSetCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal natSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (auto* s = asNativeVal<JSSet, NK_SET>(th)) {
-    if (s->count >= (1u << 22))
+    if (!s->room())
       rt->throwRangeError("Set maximum size exceeded");
     JSVal v = n > 0 ? a[0] : JS_UNDEF;
     s->add(v);
@@ -23876,7 +23902,7 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
     JSArray* src = asPtr<JSArray>(v);
     // A getter of an element may change src
     const u32 len = src->len, dEnd = std::min(len, src->cap);
-    JSArray* dst = rt->newArrayOfLen(len);
+    JSArray* dst = rt->newArrayOfLen(len, src);
     if (src->flags & ARR_SPARSE)
       rt->arrSetHoles(dst, len);
     JSVal dv = fromPtr(TAG_ARR, dst);
@@ -25555,7 +25581,7 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
     uint64_t len = toGenericLen(this, raw);
     if (len > kMaxDenseArr)
       throwRangeError("Invalid array length");
-    JSArray* out = newArray((u32)len);
+    JSArray* out = newArray();
     JSVal outV = fromPtr(TAG_ARR, out);
     GcFrame gfO{gcTop, &outV, 1};
     gcTop = &gfO;
@@ -25567,8 +25593,7 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
       u32 pid = propKeyId(el);
       if (!seenPids.insert(pid).second)
         throwTypeError("Proxy 'ownKeys' trap returned duplicate key");
-      out->data[i] = el;
-      wbArrVal(out, el);
+      arrAppend(out, el);
     }
     bool tgtExt = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
     JSVal tgtKeysV = natReflectOwnKeys(this, JS_UNDEF, &target, 1);
@@ -79461,6 +79486,34 @@ static const char* const kWithScript = R"JS(
   T({ a: 9 }, 'with (o) return [1, 2].map(n => () => (a += n) + x).map(f => f())', '[[17,19],{"a":12}]');
   { let s = '0', q = ''; for (let i = 0; i < 40; i++) { s = 'f(' + s + ')'; q += 'a = '; } T({ a: 0, f: n => n + 1 }, 'with (o) { ' + q + '7; return ' + s + ' }', '[40,{"a":7}]'); }
 )JS";
+// Arrays, maps and the heap grow with the memory of the machine
+static const char* const kLargeScript = R"JS(
+  var bad = '';
+  const N = 4300000, T = (n, f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name + ' ' + e.message; } if (r !== want) bad += n + ' gives ' + r + ';'; };
+  const ck = a => [a.length, a[0], a[N >> 1], a[a.length - 1], Object.hasOwn(a, N - 9)], a = [];
+  for (let i = 0; i < N; i++) a.push(i);
+  T('push', () => ck(a), '4300000,0,2150000,4299999,true'); T('slice', () => ck(a.slice(1)), '4299999,1,2150001,4299999,true'); T('concat', () => ck(a.concat([7])), '4300001,0,2150000,7,true');
+  T('splice', () => [ck(a.splice(1, N - 2)), a], '4299998,1,2150001,4299998,true,0,4299999'); T('fill', () => ck(new Array(N).fill(3)), '4300000,3,3,3,true');
+  T('fill far', () => { const b = []; b.length = N; b[N - 1] = 1; return ck(b.fill(4)); }, '4300000,4,4,4,true'); T('fill too long', () => new Array(4294967295).fill(0), 'RangeError Invalid array length');
+  T('own keys', () => Reflect.ownKeys(new Proxy({}, { ownKeys: () => ({ length: 2, 0: 'a', 1: 'b' }) })), 'a,b');
+  T('names', () => { let s = 0; for (let i = 0; i < 510000; i++) s += Object.keys({ ['n' + i]: i }).length; return s; }, '510000');
+  T('strings', () => { const a = [], b = []; for (let i = 0; i < 3200000; i++) { a.push('x' + i); b.push('y' + i); } return a[3] + b[3199999]; }, 'x3y3199999');
+  T('map', () => { const m = new Map(), s = new Set(); for (let i = 0; i < 4200000; i++) { m.set(i, i); s.add(i); } return [m.size, s.size, m.get(4199999), s.has(4199999)]; }, '4200000,4200000,4199999,true');
+)JS";
+static bool runLargeRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    ok &= evalRegression(rt, kLargeScript, false);
+    if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+      fprintf(stderr, "FAIL large arrays and heaps regressions (mode=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
 // Only String() and toString() make a text of a symbol
 static const char* const kSymbolTextScript = R"JS(
   var bad = '';
@@ -84102,6 +84155,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
+        !runLargeRegressions(verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||

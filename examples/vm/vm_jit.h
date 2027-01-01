@@ -22,10 +22,24 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unistd.h>
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
 #endif
+
+// Cells of a heap that fill half of the machine's memory, there is no smaller limit for programs
+inline size_t vmMaxHeapCells(size_t cellSize) {
+  static const size_t half = [] {
+#ifdef _SC_PHYS_PAGES
+    const long pages = ::sysconf(_SC_PHYS_PAGES), size = ::sysconf(_SC_PAGESIZE);
+    if (pages > 0 && size > 0)
+      return (size_t)std::min<u64>((u64)pages * (u64)size, SIZE_MAX) / 2;
+#endif
+    return (size_t)512 << 20;
+  }();
+  return std::max<size_t>(half / cellSize, 65536);
+}
 
 inline u32 vmAvailableCpus() {
 #ifdef __linux__
