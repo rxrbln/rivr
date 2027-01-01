@@ -1381,7 +1381,6 @@ struct JSProto {
     return off;
   }
   JitEntryFn jitEntry = nullptr;
-  JitEntryFn jitTryInner = nullptr;
   // The try of the function in the order of their PushTry. Number 0 is none, number i + 1 is tryRegions[i]
   struct TryRegion {
     u32 pushPc, catchPc, outer, depth;  // outer: the number of the one around it; depth: how many there are with it
@@ -1623,6 +1622,8 @@ struct JSGenObj;
 struct ErrFrame {
   jmp_buf env;
   JSGenObj* gen = nullptr;  // whose try are not frames of their own
+  const JSProto* jit = nullptr;  // the same for compiled code of this function,
+  u32 jitRegion = 0;             // which is in this one of its tryRegions
   Unwind* savedUnwind = nullptr;
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
@@ -1648,7 +1649,6 @@ struct Accessor {
   JSVal getter = JS_UNDEF, setter = JS_UNDEF;
 };
 
-static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const JSVal* args, uintptr_t argc);
 
 static inline uint32_t jsValHash(JSVal v) {
   if (isTag(v, TAG_STR))
@@ -2150,7 +2150,7 @@ struct JSPrimBox {
 struct OpenIter {
   JSVal iter = JS_UNDEF;
   ErrFrame* errFrame = nullptr;
-  size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator or a JitTryFrame
+  size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator or of compiled code
   bool stepping = false;       // an error of next() does not close it
 };
 struct JSPromise {
@@ -3447,6 +3447,10 @@ struct JSRuntime : JSIntrinsics {
 
   Unwind* unwindTop = nullptr;
   inline void pushErrFrame(ErrFrame& ef) {
+    fillErrFrame(ef);
+    errTop = &ef;
+  }
+  inline void fillErrFrame(ErrFrame& ef) {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
     ef.savedJitOuter = jitOuter;
@@ -3468,7 +3472,6 @@ struct JSRuntime : JSIntrinsics {
     rivr_wasm::saveFrames(ef.savedWasmTrap, ef.savedWasmExn);
     ef.savedWasmCallDepth = wasmGetCallDepth(wasmState);
 #endif
-    errTop = &ef;
   }
   inline JSVal arrProtoValFor(JSArray* a) const {
     if (a->flags & ARR_CUSTOM_PROTO) {
@@ -4351,7 +4354,6 @@ struct JSRuntime : JSIntrinsics {
       p->sharedConstUvWatchedMask = 0;
       ++p->jitProtoEpoch;
       p->jitEntry = nullptr;
-      p->jitTryInner = nullptr;
       p->jitFast = nullptr;
       p->jitFastKey = 0;
       p->jitFastFixed = false;
@@ -4598,12 +4600,7 @@ struct JSRuntime : JSIntrinsics {
         if (ek == 0) {
           if (!forceInst && res->tier < p->jitTier)
             continue;
-          if (p->hasTry) {
-            p->jitTryInner = (JitEntryFn)ex.ptr;
-            p->jitEntry = &js_jit_try_entry;
-          } else {
-            p->jitEntry = (JitEntryFn)ex.ptr;
-          }
+          p->jitEntry = (JitEntryFn)ex.ptr;
           p->jitTried = true;
           p->jitTier = res->tier;
           if (res->tier == 2 && p->jitTier2Ms == 0)
@@ -4654,19 +4651,10 @@ struct JSRuntime : JSIntrinsics {
   }
 
   // Exception state
-  struct JitTryFrame {
-    ErrFrame ef;
-    JitTryFrame* prev = nullptr;
-    JSVal* locals = nullptr;
-    const JSProto* proto = nullptr;
-    u32 region = 0;  // the try that compiled code is in
-    u32 depth() const { return proto->tryDepth(region); }
-  };
   ErrFrame* errTop = nullptr;
-  JitTryFrame* jitTryTop = nullptr;
   // errFrame and tryDepth of an iterator that is opened now
   OpenIter openIterNow(JSVal iter) const {
-    return {iter, errTop, jitTryTop && errTop == &jitTryTop->ef ? jitTryTop->depth() : SIZE_MAX};
+    return {iter, errTop, errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX};
   }
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;  // until a script catches it
@@ -13575,8 +13563,8 @@ struct JSRuntime : JSIntrinsics {
     pendingNewTarget = JS_UNDEF;
     pendingNewTargetCl = nullptr;
     if (errTop) {
-      // Those that the error leaves; the others are outside of the try that catches it in the same generator or JitTryFrame
-      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : jitTryTop && errTop == &jitTryTop->ef ? jitTryTop->depth() : 0;
+      // Those that the error leaves; the others are outside of the try that catches it in the same generator or compiled function
+      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : 0;
       const auto leaves = [&] { return !openIters.empty() && openIters.back().errFrame == errTop && openIters.back().tryDepth >= tries; };
       if (v != JS_RET_SENTINEL && leaves()) {
         JSVal savedV = v;
@@ -13686,8 +13674,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
   [[gnu::noinline]] JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
-                     ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0, bool allowOsr = true,
-                     const JitTryFrame* left = nullptr);
+                     ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0, bool allowOsr = true);
   // Whether a function can be compiled, as far as its try are concerned
   static bool canJitTry(JSProto* p) {
     if (p->hasTry && p->jitTryOk > 1)
@@ -35163,12 +35150,6 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
       rt->vstack[savedTop + 2 + i] = args[i];
     rt->vtop = savedTop + rcnt;
     const JSRuntime::InCompiled in(rt);
-    if (proto->hasTry) {
-      JSVal* rptr = &rt->vstack[savedTop];
-      JSVal r = proto->jitEntry(rt, asPtr<JSClosure>(rptr[0]), rptr[1], rptr + 2, (u32)argc);
-      rt->vtop = savedTop;
-      return r;
-    }
     rt->callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
     ++rt->callDepth;
     JSVal* rptr = &rt->vstack[savedTop];
@@ -35280,71 +35261,25 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     rt->callStack.pop_back();
   return rv;
 }
-static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const JSVal* args, uintptr_t argc) {
-  JSProto* proto = cl->proto;
-  if (!proto->jitTryInner)
-    return rt->runFunc(cl, thisVal, args, (u32)argc);
-  rt->checkStack();
-  JSVal locBuf[66];
-  u32 nloc = proto->nlocals;
-  for (u32 i = 0; i < nloc; i++)
-    locBuf[i] = (i < proto->nparams && i < argc) ? args[i] : JS_UNDEF;
-  locBuf[nloc] = fromPtr(TAG_FUNC, cl);
-  locBuf[nloc + 1] = thisVal;
-  GcFrame gfTry{rt->gcTop, locBuf, nloc + 2};
-  rt->gcTop = &gfTry;
-  rt->callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
-  ++rt->callDepth;
-  JSRuntime::JitTryFrame tf;
-  tf.prev = rt->jitTryTop;
-  tf.locals = locBuf;
-  tf.proto = proto;
-  rt->jitTryTop = &tf;
-  rt->pushErrFrame(tf.ef);
-  if (setjmp(tf.ef.env) != 0) {
-    rt->errTop = tf.ef.prev;
-    rt->jitTryTop = tf.prev;
-    if (rt->execTimedOut || !tf.region) {
-      --rt->callDepth;
-      if (!rt->callStack.empty())
-        rt->callStack.pop_back();
-      rt->gcTop = gfTry.prev;
-      rt->throwVal(rt->thrownVal);
-    }
-    const JSProto::TryRegion& at = proto->tryRegions[tf.region - 1];
-    const u32 catchPc = at.catchPc;
-    tf.region = at.outer;
-    size_t savedTop = rt->vtop;
-    size_t need = savedTop + 2 + nloc + 64;
-    if (need > rt->vstack.size())
-      rt->vstack.resize(std::max(rt->vstack.size() * 2, need), JS_UNDEF);
-    JSVal savedCl = locBuf[nloc];
-    JSVal savedThis = locBuf[nloc + 1];
-    rt->vstack[savedTop] = savedCl;
-    rt->vstack[savedTop + 1] = savedThis;
-    size_t locBase = savedTop + 2;
-    for (u32 i = 0; i < nloc; i++)
-      rt->vstack[locBase + i] = locBuf[i];
-    rt->vtop = locBase + nloc;
-    rt->gcTop = gfTry.prev;
-    if (!rt->callStack.empty())
-      rt->callStack.back() = JSRuntime::CallFrame(proto);
-    const JSVal rv = rt->interpret<false>(asPtr<JSClosure>(savedCl), savedThis, nullptr, 0, nullptr, nullptr, nullptr,
-                                             locBase, rt->vtop, savedTop, catchPc, false, &tf);
-    --rt->callDepth;
-    if (!rt->callStack.empty())
-      rt->callStack.pop_back();
-    return rv;
-  }
-  const JSRuntime::InCompiled in(rt);
-  JSVal rv = proto->jitTryInner(rt, cl, thisVal, args, argc);
-  rt->errTop = tf.ef.prev;
-  rt->jitTryTop = tf.prev;
-  --rt->callDepth;
-  if (!rt->callStack.empty())
-    rt->callStack.pop_back();
-  rt->gcTop = gfTry.prev;
-  return rv;
+// Compiled code calls this, then setjmp(), before its first try. The frame is in errTop while the code is in one
+static JSVal js_try_enter(JSRuntime* rt, ErrFrame* ef, JSProto* p) {
+  ef->gen = nullptr;
+  ef->jit = p;
+  ef->jitRegion = 0;
+  rt->fillErrFrame(*ef);
+  return JS_UNDEF;
+}
+// After an error: the number of the try whose handler runs now, in the one around it
+static uintptr_t js_try_caught(JSRuntime* rt, ErrFrame* ef) {
+  rt->clearDeadStack();
+  rt->errTop = ef->prev;
+  if (rt->execTimedOut)
+    rt->throwVal(rt->thrownVal);
+  const u32 region = ef->jitRegion;
+  ef->jitRegion = ef->jit->tryRegions[region - 1].outer;
+  if (ef->jitRegion)
+    rt->errTop = ef;
+  return region;
 }
 
 static JSVal js_call_reenter(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const JSVal* args, uintptr_t argc) {
@@ -35455,7 +35390,6 @@ void JSRuntime::invalidateProtos(const std::vector<JSProto*>& roots) {
     patchJitCallers(p, (void*)&js_call_reenter, ffb);
     p->patchedOut = true;
     p->jitEntry = nullptr;
-    p->jitTryInner = nullptr;
     p->jitFast = nullptr;
     p->jitFastKey = 0;
     p->jitFastFixed = false;
@@ -47528,8 +47462,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 template <bool IsGen>
 JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u32 argc, JSObject* genObj, JSGenObj* gp,
-                              ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc, bool allowOsr,
-                              const JitTryFrame* left) {
+                              ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc, bool allowOsr) {
   const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
@@ -47631,44 +47564,6 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         rt->unwindTop = link.prev;
     }
   } tryStack;
-  if constexpr (!IsGen) {
-    // The iterators that stay open belong to the same try as before
-    const auto keepIters = [&](size_t depth) {
-      for (OpenIter& oi : openIters)
-        if (oi.errFrame == &left->ef && oi.tryDepth == depth)
-          oi.errFrame = errTop, oi.tryDepth = SIZE_MAX;
-    };
-    if (left)
-      keepIters(0);
-    if (left && left->region) {
-      tryStack.make(this);
-      for (volatile u32 ti = 0; ti < left->depth(); ti++) {
-        tryStack->emplace_back();
-        LocalTry& lt = tryStack->back();
-        lt.depth = tryStack->size() - 1;
-        pushErrFrame(lt.ef);
-        u32 region = left->region;
-        while (proto->tryDepth(region) > ti + 1)
-          region = proto->tryRegions[region - 1].outer;
-        lt.ef.catchPc = proto->tryRegions[region - 1].catchPc;
-        keepIters(ti + 1);
-        if (setjmp(lt.ef.env) != 0) {
-          clearAfterError();
-          ErrFrame* cur = errTop;
-          errTop = cur->prev;
-          pc = cur->catchPc;
-          while (!tryStack->empty() && &tryStack->back().ef != cur)
-            tryStack->pop_back();
-          if (!tryStack->empty())
-            tryStack->pop_back();
-          if (execTimedOut)
-            throwVal(thrownVal);
-          break;
-        }
-      }
-    }
-  }
-
   while (pc < code.size()) {
     const BcInst in = code[pc++];
     if constexpr (IsGen)
@@ -49790,8 +49685,6 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       }
     }
     if (proto->jitEntry) {
-      if (proto->hasTry)
-        return proto->jitEntry(this, cl, thisVal, args, argc);
       callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
       ++callDepth;
       JSVal r = proto->jitEntry(this, cl, thisVal, args, argc);
@@ -50021,7 +49914,6 @@ struct BatchEntry {
   bool canAlloc = false;
   bool hasOsrParam = false;
   bool needsStackCheck = true;
-  u32 ownIdx = fastIdx;  // its code
 };
 
 // Which locals are read later, as one bit per local for each instruction
@@ -50642,6 +50534,9 @@ struct JitLower {
     H_TA_COPY_FWD,
     H_ARR_FOREACH_GET,
     H_MARK_OBJ_POLY,
+    H_TRY_ENTER,
+    H_TRY_SETJMP,
+    H_TRY_CAUGHT,
     H_COUNT
   };
   u32 h[H_COUNT];
@@ -50764,7 +50659,7 @@ struct JitLower {
   }
 
   const BatchEntry* findCallableBatch(const JSProto* tp) const {
-    if (!tp || tp->hasTry)
+    if (!tp)
       return nullptr;
     auto it = batchMap.find(const_cast<JSProto*>(tp));
     return (it != batchMap.end() && it->second.fastIdx != UINT32_MAX) ? &it->second : nullptr;
@@ -50841,6 +50736,8 @@ struct JitLower {
     case H_ARR_FILL_I32:
     case H_ARR_COPY_I32:
     case H_MARK_OBJ_POLY:
+    case H_TRY_ENTER:
+    case H_TRY_SETJMP:
       return true;
     default:
       return false;
@@ -50950,6 +50847,9 @@ struct JitLower {
         {"js_ta_copy_fwd", (void*)&js_ta_copy_fwd, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, kValTy}},
         {"js_arr_foreach_get", (void*)&js_arr_foreach_get, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_mark_obj_slot_poly", (void*)&js_mark_obj_slot_poly, IT_VOID, 3, {IT_W, IT_W, IT_W}},
+        {"js_try_enter", (void*)&js_try_enter, kValTy, 3, {IT_W, IT_W, IT_W}},
+        {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
+        {"js_try_caught", (void*)&js_try_caught, IT_W, 2, {IT_W, IT_W}},
     };
     return vmGetHost(M, syms, kDesc, h, id, id >= H_FMOD && id <= H_LOG);
   }
@@ -55718,7 +55618,7 @@ struct JitLower {
   }
 
   // Unified forward lattice pass inferring TypedArray, exact-int/TA-int, f64-number, and bool locals in one pass.
-  // The number of the try around each instruction that is reached without an error, for JSProto::tryRegions; ~0u elsewhere.
+  // The number of the try around each instruction that is reached, for JSProto::tryRegions; ~0u elsewhere.
   // Empty if the operands or the try at an instruction depend on the way to it
   static std::vector<u32> findTryRegions(const JSProto* p, std::vector<JSProto::TryRegion>& regions) {
     const u32 n = (u32)p->code.size();
@@ -55753,6 +55653,7 @@ struct JitLower {
         it->outer = region;
         it->depth = region ? regions[region - 1].depth + 1 : 1;
         ok = d == 0;
+        go(in.imm, 0, region);
         go(pc + 1, d, (u32)(it - regions.begin()) + 1);
       } else if (in.op == BcOp::PopTry) {
         if ((ok = region != 0))
@@ -55772,6 +55673,39 @@ struct JitLower {
     if (!ok)
       at.clear();
     return at;
+  }
+
+  // The only outermost PushTry, if it runs once at most; otherwise UINT32_MAX
+  static u32 findSingleTry(const JSProto* p, const std::vector<JSProto::TryRegion>& regions) {
+    u32 at = UINT32_MAX;
+    for (const JSProto::TryRegion& t : regions)
+      if (t.depth == 1 && std::exchange(at, t.pushPc) != UINT32_MAX)
+        return UINT32_MAX;
+    if (at == UINT32_MAX)
+      return at;
+    std::vector<bool> seen(p->code.size(), false);
+    std::vector<u32> wl;
+    const auto go = [&](u32 t) {
+      if (t < seen.size() && !seen[t]) {
+        seen[t] = true;
+        wl.push_back(t);
+      }
+    };
+    go(at + 1);
+    go(p->code[at].imm);
+    while (!wl.empty()) {
+      const u32 pc = wl.back();
+      const BcInst& in = p->code[pc];
+      wl.pop_back();
+      if (in.op == BcOp::Switch)
+        for (u32 t : p->switches[in.imm].uniqueTargets)
+          go(t);
+      if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish || in.op == BcOp::PushTry)
+        go(in.imm);
+      if (in.op != BcOp::Jmp && in.op != BcOp::Switch && in.op != BcOp::Ret && in.op != BcOp::Throw)
+        go(pc + 1);
+    }
+    return seen[at] ? UINT32_MAX : at;
   }
 
   // For each PushTry the locals that the interpreter may read when an error goes to its handler; of 64 locals at most
@@ -55829,9 +55763,11 @@ struct JitLower {
       if (i >= 32 || !((assumedNumParams | coercedI32Params | assumedI32Params) & (1u << i)))
         bad[i] = true;
     }
+    std::vector<JSProto::TryRegion> regions;
+    const std::vector<u32> regionAt = jf->hasTry ? findTryRegions(jf, regions) : std::vector<u32>();
     for (u32 pc = 0; pc < n; pc++) {
       const BcInst& in = jf->code[pc];
-      if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+      if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish || in.op == BcOp::PushTry) {
         if (in.imm < n)
           leader[in.imm] = true;
         if (pc + 1 < n)
@@ -55843,6 +55779,8 @@ struct JitLower {
         if (pc + 1 < n)
           leader[pc + 1] = true;
       } else if ((in.op == BcOp::Ret || in.op == BcOp::Throw) && pc + 1 < n) {
+        leader[pc + 1] = true;
+      } else if (in.op == BcOp::PopTry && pc + 1 < n) {
         leader[pc + 1] = true;
       }
       if (in.op == BcOp::AllocUpval || in.op == BcOp::LoadCell || in.op == BcOp::StoreCell) {
@@ -55878,7 +55816,7 @@ struct JitLower {
       if (in.op == BcOp::StoreLocal && !taBad[in.imm] && taSeen[in.imm] && !loadedBefore[in.imm])
         taDom[in.imm] = true;
       if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue ||
-          in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw)
+          in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw || in.op == BcOp::PushTry)
         break;
     }
     for (u32 i = 0; i < nl; i++) {
@@ -55890,7 +55828,7 @@ struct JitLower {
         const BcInst& in = jf->code[pc];
         if (in.op == BcOp::LoadLocal && in.imm == i && pc < dp)
           dom = false;
-        if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+        if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish || in.op == BcOp::PushTry) {
           if ((pc < dp && in.imm > dp) || (pc > dp && in.imm <= dp))
             dom = false;
         } else if (in.op == BcOp::Switch) {
@@ -55905,7 +55843,7 @@ struct JitLower {
     for (u32 i = 0; i < nl; i++)
       if (taBad[i] || !taSeen[i])
         out.taLoc[i] = 0x7f;
-      else if (taDom[i])
+      else if (taDom[i] && !jf->hasTry)
         out.taLoc[i] |= 0x80;
     // Propagate proven TypedArray types through single-def copy / IterStart temps (e.g. `for (const x of f64)`!)
     for (u32 pc = 0; pc < n; pc++) {
@@ -56081,6 +56019,16 @@ struct JitLower {
                                                                                         : LT_UNINIT);
       stBits[i] = isI32P ? 32 : 0;
     }
+    const auto mergeLocal = [&](u32 db, u32 i, u8 lat, u8 bits, u8 nonNeg) {
+      const size_t at = (size_t)db * nl + i;
+      const u8 m = joinLat(st[at], lat), nn = stNonNeg[at] & nonNeg;
+      const u8 mb = (bits > 38 && bits > stBits[at]) ? 50 : std::min<u8>(50, std::max(stBits[at], bits));
+      const bool chg = m != st[at] || mb != stBits[at] || nn != stNonNeg[at];
+      st[at] = m;
+      stBits[at] = mb;
+      stNonNeg[at] = nn;
+      return chg;
+    };
     auto merge = [&](u32 dst, const std::vector<u8>& cur, const std::vector<u8>& curB, const std::vector<u8>& curNN,
                      const std::vector<SVal>& curStk) -> bool {
       if (dst >= n)
@@ -56105,26 +56053,8 @@ struct JitLower {
         return true;
       }
       bool chg = false;
-      u8* dstSt = st.data() + off;
-      u8* dstB = stBits.data() + off;
-      u8* dstNN = stNonNeg.data() + off;
-      for (u32 i = 0; i < nl; i++) {
-        u8 m = joinLat(dstSt[i], cur[i]);
-        if (m != dstSt[i]) {
-          dstSt[i] = m;
-          chg = true;
-        }
-        u8 mb = (curB[i] > 38 && curB[i] > dstB[i]) ? 50 : std::min<u8>(50, std::max(dstB[i], curB[i]));
-        if (mb != dstB[i]) {
-          dstB[i] = mb;
-          chg = true;
-        }
-        u8 nn = (u8)(dstNN[i] & curNN[i]);
-        if (nn != dstNN[i]) {
-          dstNN[i] = nn;
-          chg = true;
-        }
-      }
+      for (u32 i = 0; i < nl; i++)
+        chg |= mergeLocal(db, i, cur[i], curB[i], curNN[i]);
       if (!stStk[db].empty()) {
         if (stStk[db].size() != curStk.size()) {
           stStk[db].clear();
@@ -56160,7 +56090,9 @@ struct JitLower {
       return chg;
     };
 
-    const std::vector<u64> ofHandlers = jf->hasTry ? localsOfHandlers(jf) : std::vector<u64>();
+    // An error at any instruction of a try goes to its handler
+    bool handlerChg = false;
+    const std::vector<SVal> noStk;
     auto simBlock = [&](u32 start, std::vector<u8>& cur, std::vector<u8>& curB, std::vector<u8>& curNN,
                         std::vector<SVal>& stk, bool verify,
                         std::vector<bool>& numOk, std::vector<bool>& intOk, std::vector<bool>& boolOk,
@@ -56179,15 +56111,20 @@ struct JitLower {
       };
       auto topV = [&]() -> SVal { return stk.empty() ? SVal{} : stk.back(); };
       u32 pc = start;
+      const u32 handler = !verify && !regionAt.empty() && regionAt[start] - 1u < regions.size() ? regions[regionAt[start] - 1].catchPc : UINT32_MAX;
+      const auto storedInTry = [&] {
+        if (handler != UINT32_MAX && pc > start && jf->code[pc - 1].op == BcOp::StoreLocal) {
+          const u32 i = jf->code[pc - 1].imm, db = blockOf[handler];
+          if (mergeLocal(db, i, cur[i], curB[i], curNN[i]))
+            dirty[db] = handlerChg = true;
+        }
+      };
+      if (handler != UINT32_MAX)
+        handlerChg |= merge(handler, cur, curB, curNN, noStk);
       for (; pc < n && (pc == start || !leader[pc]); pc++) {
+        storedInTry();
         const BcInst& in = jf->code[pc];
         switch (in.op) {
-        case BcOp::PushTry:  // without a value the slot of a number would be 0 in the handler
-          if (verify)
-            for (u32 i = 0; i < nl; i++)
-              if (cur[i] == LT_UNINIT && (i >= 64 || (ofHandlers[pc] >> i & 1)))
-                numOk[i] = intOk[i] = boolOk[i] = false;
-          break;
         case BcOp::PushNum: {
           double d = jf->nums[in.imm];
           bool notNegZero = !(d == 0.0 && std::signbit(d));
@@ -56663,6 +56600,7 @@ struct JitLower {
         }
         }
       }
+      storedInTry();
       return pc;
     };
 
@@ -56671,8 +56609,8 @@ struct JitLower {
     std::vector<u8> cur(nl), curB(nl), curNN(nl), tCur(nl), tCurB(nl);
     std::vector<SVal> curStk;
     curStk.reserve(16);
-    for (int it = 0, chg = 1; chg && it < 32; it++) {
-      chg = 0;
+    for (bool chg = true; chg;) {
+      chg = false;
       for (u32 bi = 0; bi < numB; bi++) {
         if (!dirty[bi] || !reached[bi])
           continue;
@@ -56688,6 +56626,7 @@ struct JitLower {
         int relA = -1, relB = -1, relBLoc = -1;
         u8 relBBits = 64;
         u32 endPc = simBlock(start, cur, curB, curNN, curStk, false, d1, d2, d5, d3, d4, d6, d7, hasMulCtr, hasWideAdd, relA, relB, relBLoc, relBBits);
+        chg |= std::exchange(handlerChg, false);
         if (endPc < n) {
           const BcInst& in = jf->code[endPc];
           if (in.op == BcOp::Jmp)
@@ -59192,7 +59131,7 @@ struct JitLower {
       leader[osrPc] = true;
     for (u32 pc = 0; pc < n; pc++) {
       BcOp op = code[pc].op;
-      if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) {
+      if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish || op == BcOp::PushTry) {
         if (code[pc].imm < n)
           leader[code[pc].imm] = true;
         if (pc + 1 < n)
@@ -59245,6 +59184,8 @@ struct JitLower {
         pushSt(in.imm, d - 1);
         pushSt(pc + 1, d - 1);
       } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
+        if (in.op == BcOp::PushTry)
+          pushSt(in.imm, 0);
         pushSt(pc + 1, d + stackDelta(jf, in));
       }
     }
@@ -59300,23 +59241,38 @@ struct JitLower {
       }
     }
 
-    Inst *tryFramePtr = nullptr, *tryLocalsPtr = nullptr;
-    std::vector<u32> regionAt;
-    if (jf->hasTry && !inl && !isGen && osrPc == UINT32_MAX && !unifiedOsr) {
-      tryFramePtr = ldPtr(f, b0, kW(f, b0, (i64)(uintptr_t)&rt.jitTryTop), TC_GC_STATE);
-      tryLocalsPtr = ldOffPtr(f, b0, tryFramePtr, (i64)offsetof(JSRuntime::JitTryFrame, locals), TC_RO);
-      std::vector<JSProto::TryRegion> regions;
-      regionAt = findTryRegions(jf, regions);
-    }
-
-    auto mkSlot = [&](u32 bytes) {
+    auto mkSlot = [&](u32 bytes, u32 align = 8) {
       u32 s = f->slots.n;
-      f->slots.push(Slot{bytes, 8});
+      f->slots.push(Slot{bytes, align});
       bool hasTerm = slotB->insts.n > 0 && (slotB->insts.back()->op == Op::Br || slotB->insts.back()->op == Op::CondBr);
       Inst* p = hasTerm ? f->emitAt(slotB, slotB->insts.n - 1, Op::Slot, IT_W) : f->emitEnd(slotB, Op::Slot, IT_W);
       p->imm = s;
       return p;
     };
+    // Its try: one frame for errors, and behind it a copy of each local that a handler reads. Calls see both, so each
+    // store before one is made
+    Inst *tryFrame = nullptr, *tryPrev = nullptr;
+    std::vector<JSProto::TryRegion> tryRegions;
+    std::vector<u32> regionAt;
+    std::vector<i64> tryCopyAt(jf->nlocals, 0);
+    std::unordered_set<const Block*> tryEntries;
+    u32 singleTry = UINT32_MAX;
+    if (jf->hasTry && !inl && !isGen) {
+      regionAt = findTryRegions(jf, tryRegions);
+      singleTry = findSingleTry(jf, tryRegions);  // calls that do not get there pay nothing
+      u64 read = 0;
+      for (const u64 l : localsOfHandlers(jf))
+        read |= l;
+      i64 size = (i64)sizeof(ErrFrame);
+      for (u32 i = 0; i < jf->nlocals; i++)
+        if (i >= 64 || (read >> i & 1)) {
+          tryCopyAt[i] = size;
+          size += 8;
+        }
+      tryFrame = mkSlot((u32)size, 16);
+      f->returnsTwice = true;
+    }
+    const auto inTry = [&](u32 pc) { return tryFrame && pc < n && regionAt[pc] - 1u < tryRegions.size(); };
     bool isSelfRecFn = false;
     for (const CallIC& cic : jitUse(jf)->callICs)
       if (!cic.mega)
@@ -60544,6 +60500,55 @@ struct JitLower {
         if (lp.hdrPc == tgtPc && (fromPc < lp.hdrPc || fromPc >= lp.exitPc))
           return lp.preB;
       return bbAt[tgtPc];
+    };
+
+    // An error comes back from setjmp() once more: to the handler of the try that the code was in
+    const auto emitTryEnter = [&](Block* b) {
+      callH(f, b, getH(H_TRY_ENTER), {rtA, tryFrame, kW(f, b, (i64)(uintptr_t)jf)});
+      tryPrev = ldOffPtr(f, b, tryFrame, (i64)offsetof(ErrFrame, prev), TC_GC_STATE);
+      Inst* again = callH(f, b, getH(H_TRY_SETJMP), {tryFrame}, IT_W);  // an int
+      if constexpr (kVmIs64)
+        again = binC(f, b, Op::And, again, 0xffffffffLL);
+      Block *bGo = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
+      condBr(f, b, binC(f, b, Op::Eq, again, 0), bGo, bErr, 999);
+      Inst* region = callH(f, bErr, getH(H_TRY_CAUGHT), {rtA, tryFrame}, IT_W);
+      std::vector<std::pair<Inst*, Block*>> to;
+      for (u32 k = 0; k < tryRegions.size(); k++) {
+        if (tryRegions[k].catchPc >= n || !bbAt[tryRegions[k].catchPc])
+          continue;
+        Block* h = f->newBlock(nullptr);
+        tryEntries.insert(h);
+        to.push_back({kW(f, bErr, k + 1), h});
+        for (u32 i = 0; i < jf->nlocals; i++) {
+          const bool flt = numLoc[i];
+          if (tryCopyAt[i]) {
+            Inst* src = binC(f, h, Op::Add, tryFrame, tryCopyAt[i]);
+            if (flt)
+              st(f, h, localPtrs[i], ld(f, h, src, IT_F64, 8, false, TC_GC_STATE), 8, TC_LOCAL_F);
+            else
+              stVal(f, h, localPtrs[i], ldVal(f, h, src, TC_GC_STATE), TC_LOCAL_W);
+          } else if (!flt && intLoc[i] == IL_NONE && !boolLoc[i]) {  // not what it was before the first try: the collector sees it
+            stVal(f, h, localPtrs[i], kVal(f, h, (i64)JS_UNDEF), TC_LOCAL_W);
+          }
+        }
+        br(f, h, bbAt[tryRegions[k].catchPc]);
+      }
+      if (to.size() < 2) {
+        if (to.empty())
+          f->emitEnd(bErr, Op::Ret, IT_VOID)->imm = RET_NEVER;
+        else
+          br(f, bErr, to[0].second);
+        return bGo;
+      }
+      Inst* sw = f->emitEnd(bErr, Op::Switch, IT_VOID, IRFunc::zeroLoc, region);
+      bErr->succs.push(to[0].second);
+      to[0].second->preds.push(bErr);
+      for (size_t k = 1; k < to.size(); k++) {
+        addArg(sw, to[k].first);
+        bErr->succs.push(to[k].second);
+        to[k].second->preds.push(bErr);
+      }
+      return bGo;
     };
 
     // Process outer loops before inner loops so nested loops already absorbed by
@@ -63604,6 +63609,8 @@ struct JitLower {
           VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
       }
       dropOsrLocals(initB);
+      if (tryFrame && singleTry == UINT32_MAX)
+        initB = emitTryEnter(initB);
       br(f, initB, tgtFor(~0u, entryPc));
     } else {
       Block* osrInitB = nullptr;
@@ -64203,6 +64210,8 @@ struct JitLower {
         br(f, bChk, bCont);
         initB = bCont;
       }
+      if (tryFrame && singleTry == UINT32_MAX)
+        initB = emitTryEnter(initB);
       br(f, initB, tgtFor(~0u, entryPc));
     }
 
@@ -65388,6 +65397,13 @@ struct JitLower {
     for (u32 k = 0; k < n; k++) {
       BcOp op = code[k].op;
       u32 srcBs = pcBlockStart[k];
+      // Any instruction of a try leads to its handler: nothing is known there
+      if (inTry(k) && (k == srcBs || !inTry(k - 1) || regionAt[k - 1] != regionAt[k]))
+        if (const u32 h = tryRegions[regionAt[k] - 1].catchPc; h < n && bbAt[h]) {
+          bbInPoison[h] = 1;
+          if (bbInSz && bbId[srcBs] != UINT32_MAX)
+            bbPredBlocks[bbId[h]].push_back(srcBs);
+        }
       auto addE = [&](u32 t) {
         if (t < n && bbAt[t]) {
           bbPredCount[t]++;
@@ -65993,6 +66009,8 @@ struct JitLower {
           }
         }
       };
+      if (tryFrame && std::any_of(tryRegions.begin(), tryRegions.end(), [&](const JSProto::TryRegion& t) { return t.catchPc == startPc; }))
+        refreshHoistedArrs(cur);
       for (int i = 0; i < depth[startPc]; i++) {
         u8 sk = (i == depth[startPc] - 1 && !hasBackedgeTo[startPc] && bbTopInt[startPc] == 1)    ? VK_INT
                 : (i == depth[startPc] - 1 && !hasBackedgeTo[startPc] && bbTopBool[startPc] == 1) ? VK_BOOL
@@ -67096,6 +67114,10 @@ struct JitLower {
         VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, prev, TC_GC_STATE);
         return res;
       };
+      // A helper that only throws: the error is allocated while a handler here still needs the locals
+      auto callThrow = [&](Block* b, u32 hIdx, std::initializer_list<Inst*> args) __attribute__((noinline, cold)) -> Inst* {
+        return jf->hasTry ? callColdAlloc(b, vst.size(), hIdx, args) : callH(f, b, hIdx, args);
+      };
       auto ensureF64 = [&](Block*& b, const VItem& v, size_t keepVst) __attribute__((noinline)) -> Inst* {
         if (v.kind == VK_NUM || v.kind == VK_INT)
           return asF64(b, v);
@@ -67438,6 +67460,8 @@ struct JitLower {
           br(f, b, inl->retMergeB);
           return;
         }
+        if (inTry(curLowerPc))
+          stPtr(f, b, kW(f, b, (i64)(uintptr_t)&rt.errTop), tryPrev, TC_GC_STATE);
         if (needsFastGc && !deferGcFrame)
           VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, savedGcPrev, TC_GC_STATE);
         VmIRBuilder{f}.ret(b, v);
@@ -67452,8 +67476,6 @@ struct JitLower {
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
                                    const std::vector<Inst*>& args, size_t keepVst, bool forceGc = false,
                                    Block* deoptB = nullptr, Block* postDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
-        if (tp->hasTry)
-          be = nullptr;
         u32 argc = (u32)args.size();
         bool doAlloc = forceGc || tp->hasTry || (be ? be->canAlloc : tp->jitCanAlloc);
         Inst* prevGc = nullptr;
@@ -69822,13 +69844,13 @@ struct JitLower {
                 gv = fastSlow(
                     f, cur, binC(f, cur, Op::Ne, gv, (i64)JS_TDZ),
                     [&](Block*&) { return gv; },
-                    [&](Block*& bl) { return callH(f, bl, getH(H_THROW_CONST), {rtA, kW(f, bl, (i64)(0x80000000ULL + in.imm))}); },
+                    [&](Block*& bl) { return callThrow(bl, getH(H_THROW_CONST), {rtA, kW(f, bl, (i64)(0x80000000ULL + in.imm))}); },
                     999, kValTy);
               else
                 gv = fastSlow(
                     f, cur, binC(f, cur, Op::Ne, gv, (i64)JS_TDZ),
                     [&](Block*&) { return gv; },
-                    [&](Block*& bl) { return callH(f, bl, getH(H_THROW_CONST), {rtA, kW(f, bl, (i64)(0x40000000ULL + in.imm))}); },
+                    [&](Block*& bl) { return callThrow(bl, getH(H_THROW_CONST), {rtA, kW(f, bl, (i64)(0x40000000ULL + in.imm))}); },
                     999, kValTy);
             }
             if (bailBufSlot != nullptr && specI32Globals.count(in.imm)) {
@@ -69881,7 +69903,7 @@ struct JitLower {
               Inst* bval = asBoxed(cur, vst.back());
               Block *bSlow = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
               condBr(f, cur, binC(f, cur, Op::Eq, oldV, (i64)JS_TDZ), bSlow, bDone, 1);
-              callH(f, bSlow, getH(H_STORE_GLOBAL_TDZ), {rtA, kW(f, bSlow, (i64)in.imm), bval, kW(f, bSlow, 2)});
+              callThrow(bSlow, getH(H_STORE_GLOBAL_TDZ), {rtA, kW(f, bSlow, (i64)in.imm), bval, kW(f, bSlow, 2)});
               br(f, bSlow, bDone);
               cur = bDone;
             }
@@ -69899,7 +69921,7 @@ struct JitLower {
             Inst* oldV = ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)gSlot), TC_GLOBAL);
             Block *bSlow = f->newBlock(nullptr), *bFast = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
             condBr(f, cur, binC(f, cur, Op::Eq, oldV, (i64)JS_TDZ), bSlow, bFast, 1);
-            callH(f, bSlow, getH(H_STORE_GLOBAL_TDZ), {rtA, kW(f, bSlow, (i64)in.imm), nv, kW(f, bSlow, (i64)in.aux)});
+            callThrow(bSlow, getH(H_STORE_GLOBAL_TDZ), {rtA, kW(f, bSlow, (i64)in.imm), nv, kW(f, bSlow, (i64)in.aux)});
             br(f, bSlow, bDone);
             if (mayTa) {
               Inst* epA = kW(f, bFast, (i64)(uintptr_t)&rt.taEpoch);
@@ -76150,13 +76172,13 @@ struct JitLower {
             break;
           Block *bErr = f->newBlock(nullptr), *bOk = f->newBlock(nullptr);
           condBr(f, cur, binC(f, cur, Op::Eq, asBoxed(cur, vst.back()), (i64)JS_TDZ), bErr, bOk, 1);
-          callH(f, bErr, getH(H_THROW_TDZ), {rtA, kW(f, bErr, in.imm)});
+          callThrow(bErr, getH(H_THROW_TDZ), {rtA, kW(f, bErr, in.imm)});
           f->emitEnd(bErr, Op::Ret, IT_VOID)->imm = RET_NEVER;
           cur = bOk;
           break;
         }
         case BcOp::ThrowConst:
-          callH(f, cur, getH(H_THROW_CONST), {rtA, kW(f, cur, in.imm)});
+          callThrow(cur, getH(H_THROW_CONST), {rtA, kW(f, cur, in.imm)});
           f->emitEnd(cur, Op::Ret, IT_VOID)->imm = RET_NEVER;
           term = true;
           break;
@@ -80535,7 +80557,7 @@ struct JitLower {
           break;
         }
         case BcOp::Throw:
-          callH(f, cur, getH(H_THROW), {rtA, asBoxed(cur, vst.back())});
+          callThrow(cur, getH(H_THROW), {rtA, asBoxed(cur, vst.back())});
           f->emitEnd(cur, Op::Ret, IT_VOID)->imm = RET_NEVER;
           term = true;
           break;
@@ -80564,8 +80586,15 @@ struct JitLower {
           break;
         case BcOp::PushTry:
         case BcOp::PopTry:
-          if (tryFramePtr)
-            st(f, cur, binC(f, cur, Op::Add, tryFramePtr, (i64)offsetof(JSRuntime::JitTryFrame, region)), kW(f, cur, regionAt[pc + 1]), 4, TC_GC_STATE);
+          if (tryFrame && pc == singleTry)
+            cur = emitTryEnter(cur);
+          if (tryFrame && pc + 1 < n) {
+            const bool now = inTry(pc + 1);
+            if (now)
+              st(f, cur, binC(f, cur, Op::Add, tryFrame, (i64)offsetof(ErrFrame, jitRegion)), kW(f, cur, regionAt[pc + 1]), 4, TC_GC_STATE);
+            if (now != inTry(pc))
+              stPtr(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.errTop), now ? tryFrame : tryPrev, TC_GC_STATE);
+          }
           break;
         case BcOp::GetThrown:
           vst.push_back({ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), TC_GC_STATE), VK_ANY});
@@ -80623,60 +80652,23 @@ struct JitLower {
         }
       }
     }
-    if (tryLocalsPtr) {
-      u32 promT2 = h[H_PROMOTE_TIER2], promT3 = h[H_PROMOTE_TIER3];
-      for (u32 bi = 0; bi < f->blocks.n; bi++) {
-        Block* bb = f->blocks[bi];
-        for (u32 ii = 0; ii < bb->insts.n; ii++) {
-          Inst* in = bb->insts[ii];
-          if (in->op != Op::Call && in->op != Op::CallInd)
+    if (tryFrame) {
+      std::unordered_map<const Inst*, u32> ofLocal;
+      for (u32 i = 0; i < jf->nlocals; i++)
+        if (tryCopyAt[i])
+          ofLocal[localPtrs[i]] = i;
+      for (Block* b : f->blocks)
+        for (u32 k = 0; k < b->insts.n && !tryEntries.count(b); k++) {
+          const Inst* set = b->insts[k];
+          const auto it = set->op == Op::Store ? ofLocal.find(set->args[0]) : ofLocal.end();
+          if (it == ofLocal.end())
             continue;
-          if (in->op == Op::Call && (in->imm == promT2 || in->imm == promT3))
-            continue;
-          u32 pos = ii;
-          auto insAt = [&](Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) -> Inst* {
-            return c   ? f->emitAt(bb, pos++, op, ty, IRFunc::zeroLoc, a, b, c)
-                   : b ? f->emitAt(bb, pos++, op, ty, IRFunc::zeroLoc, a, b)
-                   : a ? f->emitAt(bb, pos++, op, ty, IRFunc::zeroLoc, a)
-                       : f->emitAt(bb, pos++, op, ty, IRFunc::zeroLoc);
-          };
-          auto insK = [&](i64 v, u8 ty = IT_W) -> Inst* { return f->emitConstAt(bb, pos++, v, ty); };
-          for (u32 li = 0; li < jf->nlocals; li++) {
-            Inst* lv = nullptr;
-            if (intLoc[li] == IL_EXACT) {
-              Inst* raw = insAt(Op::Load, kValTy, localPtrs[li]);
-              raw->size = 8;
-              raw->tc = TC_LOCAL_W;
-              Inst* fv = insAt(Op::IToF, IT_F64, raw);
-              fv->sign = true;
-              lv = insAt(Op::Bitcast, kValTy, fv);
-            } else if (intLoc[li] == IL_TA_INT) {
-              Inst* raw = insAt(Op::Load, kValTy, localPtrs[li]);
-              raw->size = 8;
-              raw->tc = TC_LOCAL_W;
-              Inst* isU = insAt(Op::Eq, IT_W, raw, insK((i64)JS_UNDEF, kValTy));
-              Inst* fv = insAt(Op::IToF, IT_F64, raw);
-              fv->sign = true;
-              Inst* bx = insAt(Op::Bitcast, kValTy, fv);
-              lv = insAt(Op::Select, kValTy, isU, insK((i64)JS_UNDEF, kValTy), bx);
-            } else if (numLoc[li]) {
-              Inst* fv = insAt(Op::Load, IT_F64, localPtrs[li]);
-              fv->size = 8;
-              fv->tc = TC_LOCAL_F;
-              lv = insAt(Op::Bitcast, kValTy, fv);
-            } else {
-              lv = insAt(Op::Load, kValTy, localPtrs[li]);
-              lv->size = 8;
-              lv->tc = TC_LOCAL_W;
-            }
-            Inst* dst = li ? insAt(Op::Add, IT_W, tryLocalsPtr, insK((i64)li * 8)) : tryLocalsPtr;
-            Inst* stI = insAt(Op::Store, IT_VOID, dst, lv);
-            stI->size = 8;
-            stI->tc = TC_GC_STATE;
-          }
-          ii = pos;
+          Inst* off = f->emitConstAt(b, ++k, tryCopyAt[it->second], IT_W);
+          Inst* to = f->emitAt(b, ++k, Op::Add, IT_W, IRFunc::zeroLoc, tryFrame, off);
+          Inst* copy = f->emitAt(b, ++k, Op::Store, IT_VOID, IRFunc::zeroLoc, to, set->args[1]);
+          copy->size = 8;
+          copy->tc = TC_GC_STATE;
         }
-      }
     }
     if (bTaBailShared) {
       Inst* pcPhi = taBailPcVals.size() == 1 ? taBailPcVals[0] : f->emitEnd(bTaBailShared, Op::Phi, kValTy);
@@ -82114,16 +82106,6 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       }
     }
   }
-  // Any hasTry proto in this batch must always be called via js_jit_try_entry (never direct jitTryInner).
-  for (JSProto* p : batch) {
-    if (p->hasTry && !extJitSyms.count(p)) {
-      symNames.push_back("js_pe_" + std::to_string(p->id));
-      const char* sn = symNames.back().c_str();
-      syms.push(JitSym{sn, (void*)&js_jit_try_entry});
-      extJitSyms[p] = vmAddIRFunc(M, sn, kVmValTy, {IT_W, IT_W, kVmValTy, IT_W, IT_W}, false)->index;
-    }
-  }
-
   const bool emitDeadline = (execDeadlineMs > 0.0);
   const bool tightDeadline = emitDeadline && (execDeadlineMs - vmNowMs() < 500.0);
   if (!emitDeadline)
@@ -82314,12 +82296,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
         gf->noinline = true;
       else if (i > 0 && p->elideArgsLocal != UINT32_MAX && !p->hasRest && p->code.size() <= 64u && !isSelfRec(p))
         gf->inlineHint = true;
-      u32 callIdx = gf->index;
-      if (p->hasTry) {  // each call needs a JitTryFrame
-        syms.push(JitSym{"js_pe_try", (void*)&js_jit_try_entry});
-        callIdx = vmAddIRFunc(M, "js_pe_try", kVmValTy, {IT_W, IT_W, kVmValTy, IT_W, IT_W}, false)->index;
-      }
-      batchMap[p] = {p, callIdx, false, canAlloc[p], false, needsStackChk[i], gf->index};
+      batchMap[p] = {p, gf->index, false, canAlloc[p], false, needsStackChk[i]};
     }
   }
 
@@ -82410,7 +82387,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     JSProto* p = batch[i];
     const BatchEntry& be = batchMap[p];
     bool genF = (i == 0 && isGenRoot);
-    u32 fnIdx = genF ? genRootFnIdx : be.ownIdx;
+    u32 fnIdx = genF ? genRootFnIdx : be.fastIdx;
     if (fnIdx == UINT32_MAX)
       continue;
     bool willExport = shouldExport(i, p, be, genF);
@@ -82432,7 +82409,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     JSProto* p = batch[i];
     const BatchEntry& be = batchMap[p];
     bool genF = (i == 0 && isGenRoot);
-    u32 fnIdx = genF ? genRootFnIdx : be.ownIdx;
+    u32 fnIdx = genF ? genRootFnIdx : be.fastIdx;
     if (fnIdx == UINT32_MAX)
       continue;
     if (shouldExport(i, p, be, genF)) {
@@ -82495,7 +82472,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     addDepProto(batch[bi]->batchCallers, root);
   std::vector<JSProto*> irOwner(M.funcs.n, nullptr);
   for (JSProto* p : batch)
-    if (u32 fi = batchMap[p].ownIdx; fi != UINT32_MAX)
+    if (u32 fi = batchMap[p].fastIdx; fi != UINT32_MAX)
       irOwner[fi] = p;
   for (const auto& [p, fi] : numFuncs)
     irOwner[fi] = p;
@@ -82828,12 +82805,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   }
   for (auto& [p, en, fnName, pAlloc] : entries) {
     if (void* ptr = bundle->img.lookup(bundle->obj, en.c_str())) {
-      if (p->hasTry) {
-        p->jitTryInner = (JitEntryFn)ptr;
-        p->jitEntry = &js_jit_try_entry;
-      } else {
-        p->jitEntry = (JitEntryFn)ptr;
-      }
+      p->jitEntry = (JitEntryFn)ptr;
       p->jitTried = true;
       p->jitCanAlloc = pAlloc;
       p->jitNoProtoMut = noProtoMut[p];
@@ -86066,6 +86038,23 @@ t("typeof", () => { typeof q; let q; });
 t("block", () => { { w = 1; } let w; return "no"; });
 t("label", () => { l: { l2 = 1; } let l2; return "no"; });
 for (const n in WANT) if (got[n] !== WANT[n]) bad.push(n + ": " + got[n]);
+)JS";
+
+// The error is made while the handler still needs the locals
+static const char* const kThrowRootsScript = R"JS(
+var bad = [], kept = [];
+for (const [what, f] of [["name of a loop", ofLoop], ["throw", thrown], ["constant", constant], ["global", readLater], ["write to no global", writeNone]])
+  for (let i = 0; i < 3000; i++) {
+    const got = f(i);
+    if (got !== "v" + i + i) { bad.push(what + " " + i + ": " + got); break; }
+  }
+let later = 1;
+function pair(i) { return ["v" + i, { i }]; }
+function ofLoop(i) { const a = pair(i); try { for (let x of [1, x, 3]) kept[0] = x; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
+function thrown(i) { const a = pair(i); try { throw i; } finally { kept[1] = pair(i); return a[0] + a[1].i; } }
+function constant(i) { const a = pair(i), c = 1; try { c = 2; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
+function readLater(i) { const a = pair(i); try { return later; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
+function writeNone(i) { "use strict"; const a = pair(i); try { noSuchName = a; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
 )JS";
 
 // Arrays, sets and maps that change while a loop goes through them
@@ -89453,7 +89442,7 @@ struct HostEdges {
     else
       caught = true;
     rt.errTop = ef.prev;
-    const bool timedOut = rt.execTimedOut, left = rt.jitTryTop != nullptr;
+    const bool timedOut = rt.execTimedOut, left = rt.errTop != ef.prev;
     rt.execDeadlineMs = 0.0;
     rt.execTimedOut = false;
     const std::string got = rt.toString(rt.evalSource("[seen - before, outer(2), outer(0), before].join()", true));
@@ -95041,6 +95030,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
+    ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
