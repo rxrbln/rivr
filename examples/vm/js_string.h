@@ -265,8 +265,7 @@ static JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
 static JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "localeCompare");
   JSString* other = c.string(0);
-  const JSIntlCollator col = parseIntlCollatorOpts(rt, c.arg(1), c.arg(2));
-  return c.done(fromNum(intlCompareStrings(col, c.text(), strView(other))));
+  return c.done(fromNum(intlCompareTexts(rt, c.text(), strView(other), c.arg(1), c.arg(2))));
 }
 static JSVal natStrNormalize(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "normalize");

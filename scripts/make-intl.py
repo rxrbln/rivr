@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+import icucoll
 from icudata import Alias, Package
 
 OUT = Path(__file__).resolve().parent.parent / "lib/intl/data"
@@ -712,6 +713,36 @@ def area_text(area):
     return (f"inline constexpr Block k{title}Blocks[] = {{\n{rows(table)}\n}};\ninline constexpr uint64_t k{title}Packed[] = {{\n{rows(words)}\n}};\n")
 
 
+def collations(package, locales):
+    """Two headers: the orders of the languages, and those that have all ideographs"""
+    o = icucoll.Orders(package)
+    rows_, defaults, orders, blocks = o.tables(locales)
+    made = []
+    for name, about, list_ in (("collations", "How texts are sorted", blocks[0]), ("ideographs", "How Chinese, Japanese and Korean sort ideographs", blocks[1])):
+        a = Area(name, about, locales)
+        a.blocks = lambda list_=list_: [(None, 1, b) for b in list_]
+        made.append((a, area_text(a)))
+    first, rest, pool = o.latin()
+    common = o.whole(icucoll.COMMON)
+    body = "// The names of the types, as in -u-co-\n" + texts("kCollationTypes", o.TYPES.values())
+    body += "struct Collation {\n    uint16_t locale;\n    uint8_t  type, order;\n};\n"
+    body += f"inline constexpr Collation kCollations[] = {{\n{rows(f'{{{a}, {b}, {c}}}' for a, b, c in rows_)}\n}};\n"
+    body += "// The type of those that do not take the standard one of their parents\nstruct DefaultCollation {\n    uint16_t locale;\n    uint8_t  type;\n};\n"
+    body += f"inline constexpr DefaultCollation kDefaultCollations[] = {{\n{rows(f'{{{a}, {b}}}' for a, b in defaults)}\n}};\n"
+    body += "enum : uint8_t { kIdeographs = 1, kSearch = 2, kIgnoresPunctuation = 4, kUpperFirst = 8, kAccentsBackward = 16 };\n"
+    body += "struct OrderOfTexts {\n    uint8_t block, flags; // kIdeographs: in that area; kSearch: with what the root has for searches\n};\n"
+    body += f"inline constexpr OrderOfTexts kOrders[] = {{\n{rows(f'{{{b}, ' + (' | '.join(f) or '0') + '}' for b, f in orders)}\n}};\n"
+    search = next(i for l, t, i in rows_ if l == locales.number["root"] and list(o.TYPES)[t] == "search")
+    body += f"inline constexpr uint8_t kOrderOfSearch = {search}, kStandardType = {list(o.TYPES).index('standard')}, kSearchType = {list(o.TYPES).index('search')};\n\n"
+    body += "// Weights of the root, see lib/intl/collation.h: how many places there are, those of numbers and the last punctuation, and the accent and\n"
+    body += f"// the third level of most characters\ninline constexpr uint32_t kPlaces = {o.root.ranks.count}, kPlaceOfNumbers = {o.number}, kLastPunctuation = {o.punctuation}, "
+    body += f"kCommon = 0x{common & 0x7fffffff:x};\n"
+    body += f"// The characters with the value 0 of all decimal digits\ninline constexpr uint32_t kZeros[] = {{\n{rows(hex(z) for z in o.zeros)}\n}};\n"
+    body += "// For U+0000 to U+017F and U+0300 to U+036F the first weight; then eight times the place of the others, and their number, or 7: look in the block\n"
+    body += f"inline constexpr uint64_t kLatin[] = {{\n{rows(hex(w) for w in first)}\n}};\ninline constexpr uint16_t kLatinRest[] = {{\n{rows(map(str, rest))}\n}};\n"
+    body += f"inline constexpr uint64_t kLatinMore[] = {{\n{rows(hex(w) for w in pool)}\n}};\n\n"
+    return body, made
+
 
 def keys_text(area, prefix):
     return "".join(f"inline constexpr uint16_t {name.replace('k', 'k' + prefix, 1)} = {value};\n" for name, value in area.constants)
@@ -818,6 +849,10 @@ def files(package, scripts, calendar_tables):
     body += "// A if it stands alone, V for a variant, C for a calendar, P for the patterns that join them\n"
     put("languages", g.about, body + texts("kNamedCodes", g.codes) + "\n" + area_text(g), block)
     sizes.update(phrases=f.size, languages=g.size)
+    body, orders = collations(package, locales)
+    for a, text in orders:
+        put(a.name, a.about, (body if a.name == "collations" else "") + text, block)
+        sizes[a.name] = a.size
     t = Area("subtags", "Likely subtags, and old names of subtags", locales)
     t.blocks = lambda texts=subtags(package, scripts): [(None, len(texts), number(0) + number(len(texts)) + b"".join(b"\0" + s.encode() + b"\0" for s in texts))]
     put("subtags", t.about, area_text(t), block)

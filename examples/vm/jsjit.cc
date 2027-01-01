@@ -6,6 +6,7 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "lib/intl/collation.h"
 #include "lib/intl/date.h"
 #include "lib/intl/duration.h"
 #include "lib/intl/names.h"
@@ -1990,13 +1991,6 @@ struct JSIntlPluralRules {
   bool ordinal = false;
   std::string_view rules;
   intl::NumberFormat format;  // for its digits
-};
-struct JSIntlCollator {
-  std::string locale = "en-US";
-  std::string sensitivity = "variant";  // base, accent, case, variant
-  std::string caseFirst = "false";      // upper, lower, false
-  bool numeric = false;
-  bool ignorePunctuation = false;
 };
 struct JSIntlSegmenter {
   std::string locale = "en-US";
@@ -16399,8 +16393,7 @@ static JSVal natStrHtml(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   out += '>';
   return fromPtr(TAG_STR, rt->newString(out));
 }
-static double intlCompareStrings(const JSIntlCollator& col, std::string_view a, std::string_view b);
-static JSIntlCollator parseIntlCollatorOpts(JSRuntime* rt, JSVal locVal, JSVal optVal);
+static double intlCompareTexts(JSRuntime* rt, std::string_view a, std::string_view b, JSVal locales, JSVal options);
 
 static bool isRegExpArg(JSRuntime* rt, JSVal v);
 static JSVal toStrVal(JSRuntime* rt, JSVal v);
@@ -18884,8 +18877,11 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
     });
     std::sort(items.begin(), items.end());
   } else if (key == "collation") {
-    for (const char* name : {"big5han", "compat", "dict", "direct", "ducet", "emoji", "eor", "gb2312", "phonebk", "phonetic", "pinyin", "reformed", "searchjl", "stroke", "trad", "unihan", "zhuyin"})
-      items.push_back(name);
+    intl::each_text(intl::data::kCollationTypes, [&](size_t i, std::string_view name) {
+      if (i != intl::data::kStandardType && i != intl::data::kSearchType)
+        items.push_back(name);
+      return false;
+    });
   } else if (key == "currency") {
     for (size_t at = 0; at + 3 < countof(intl::data::kCurrencies); at += 3)
       items.emplace_back(intl::data::kCurrencies + at, 3);
@@ -19111,149 +19107,7 @@ static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 
 #include "examples/vm/js_intl_date.h"
 #include "examples/vm/js_intl_phrase.h"
-
-static uint32_t stripLatinAccent(uint32_t cp, bool& hadAccent) {
-  if (cp < 0xc0 || cp > 0x017f)
-    return cp;
-  static constexpr struct {
-    uint16_t lo, hi;
-    char base;
-  } kMap[] = {
-      {0xc0, 0xc5, 'A'}, {0xc7, 0xc7, 'C'}, {0xc8, 0xcb, 'E'}, {0xcc, 0xcf, 'I'}, {0xd1, 0xd1, 'N'}, {0xd2, 0xd6, 'O'}, {0xd8, 0xd8, 'O'}, {0xd9, 0xdc, 'U'}, {0xdd, 0xdd, 'Y'}, {0xe0, 0xe5, 'a'}, {0xe7, 0xe7, 'c'}, {0xe8, 0xeb, 'e'}, {0xec, 0xef, 'i'}, {0xf1, 0xf1, 'n'}, {0xf2, 0xf6, 'o'}, {0xf8, 0xf8, 'o'}, {0xf9, 0xfc, 'u'}, {0xfd, 0xfd, 'y'}, {0xff, 0xff, 'y'}};
-  for (const auto& m : kMap)
-    if (cp >= m.lo && cp <= m.hi) {
-      hadAccent = true;
-      return (uint32_t)m.base;
-    }
-  return cp;
-}
-static uint32_t foldLowerCp(uint32_t cp, bool& isUpper) {
-  if (cp >= 'A' && cp <= 'Z') {
-    isUpper = true;
-    return cp + 32;
-  }
-  if (cp >= 0xc0 && cp <= 0xde && cp != 0xd7) {
-    isUpper = true;
-    return cp + 32;
-  }
-  return cp;
-}
-static JSIntlCollator parseIntlCollatorOpts(JSRuntime* rt, JSVal locVal, JSVal optVal) {
-  JSIntlCollator col;
-  col.locale = parseIntlLocale(rt, locVal);
-  if (isObjectLike(optVal)) {
-    JSVal sv = rt->getProp(optVal, rt->internProp("sensitivity"));
-    if (sv != JS_UNDEF)
-      col.sensitivity = rt->toString(sv);
-    JSVal cf = rt->getProp(optVal, rt->internProp("caseFirst"));
-    if (cf != JS_UNDEF)
-      col.caseFirst = rt->toString(cf);
-    JSVal nv = rt->getProp(optVal, rt->internProp("numeric"));
-    if (nv != JS_UNDEF)
-      col.numeric = isTruthy(nv);
-    JSVal ip = rt->getProp(optVal, rt->internProp("ignorePunctuation"));
-    if (ip != JS_UNDEF)
-      col.ignorePunctuation = isTruthy(ip);
-  }
-  return col;
-}
-static double intlCompareStrings(const JSIntlCollator& col, std::string_view a, std::string_view b) {
-  bool cmpAccent = (col.sensitivity == "accent" || col.sensitivity == "variant");
-  bool cmpCase = (col.sensitivity == "case" || col.sensitivity == "variant");
-  auto toCps = [&](std::string_view s) {
-    std::vector<uint32_t> out;
-    size_t i = 0;
-    while (i < s.size()) {
-      const uint32_t cp = vmTakeChar(s, i);
-      if (col.ignorePunctuation && cp < 128 && (std::ispunct((unsigned char)cp) || cp == ' '))
-        continue;
-      out.push_back(cp);
-    }
-    return out;
-  };
-  auto ca = toCps(a), cb = toCps(b);
-  // Primary pass: base letters (and numeric chunks if numeric: true)
-  size_t ia = 0, ib = 0;
-  int accentTie = 0, caseTie = 0;
-  while (ia < ca.size() && ib < cb.size()) {
-    if (col.numeric && ca[ia] >= '0' && ca[ia] <= '9' && cb[ib] >= '0' && cb[ib] <= '9') {
-      size_t sa = ia, sb = ib;
-      while (ia < ca.size() && ca[ia] >= '0' && ca[ia] <= '9')
-        ia++;
-      while (ib < cb.size() && cb[ib] >= '0' && cb[ib] <= '9')
-        ib++;
-      size_t za = sa, zb = sb;
-      while (za < ia && ca[za] == '0')
-        za++;
-      while (zb < ib && cb[zb] == '0')
-        zb++;
-      size_t la = ia - za, lb = ib - zb;
-      if (la != lb)
-        return la < lb ? -1.0 : 1.0;
-      for (size_t k = 0; k < la; k++)
-        if (ca[za + k] != cb[zb + k])
-          return ca[za + k] < cb[zb + k] ? -1.0 : 1.0;
-      continue;
-    }
-    bool accA = false, accB = false, upA = false, upB = false;
-    uint32_t ba = foldLowerCp(stripLatinAccent(ca[ia], accA), upA);
-    uint32_t bb = foldLowerCp(stripLatinAccent(cb[ib], accB), upB);
-    if (ba != bb)
-      return ba < bb ? -1.0 : 1.0;
-    if (cmpAccent && accentTie == 0) {
-      bool dummyA = false, dummyB = false;
-      uint32_t la = foldLowerCp(ca[ia], dummyA), lb = foldLowerCp(cb[ib], dummyB);
-      if (la != lb)
-        accentTie = la < lb ? -1 : 1;
-    }
-    if (cmpCase && caseTie == 0 && upA != upB) {
-      bool upperFirst = (col.caseFirst == "upper");
-      caseTie = (upA ? (upperFirst ? -1 : 1) : (upperFirst ? 1 : -1));
-    }
-    ia++;
-    ib++;
-  }
-  if (ia != ca.size() || ib != cb.size())
-    return ia == ca.size() ? -1.0 : 1.0;
-  if (accentTie != 0)
-    return (double)accentTie;
-  if (caseTie != 0)
-    return (double)caseTie;
-  return 0.0;
-}
-static JSVal natIntlColCmpCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal self = rt->curNativeCl->upvals[0]->val;
-  auto* col = asNativeVal<JSIntlCollator, NK_INTL_COL>(self);
-  if (!col)
-    rt->throwTypeError("Invalid Intl.Collator");
-  std::string sa = n > 0 ? rt->toString(a[0]) : "undefined";
-  std::string sb = n > 1 ? rt->toString(a[1]) : "undefined";
-  return fromNum(intlCompareStrings(*col, sa, sb));
-}
-static JSVal natIntlColGetCompare(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!asNativeVal<JSIntlCollator, NK_INTL_COL>(th))
-    rt->throwTypeError("Incompatible receiver");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlColCmpCall, 1);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
-}
-static JSVal natIntlColResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* col = asNativeVal<JSIntlCollator, NK_INTL_COL>(th);
-  if (!col)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(col->locale)));
-  rt->setObjProp(o, rt->internProp("sensitivity"), fromPtr(TAG_STR, rt->newString(col->sensitivity)));
-  rt->setObjProp(o, rt->internProp("numeric"), col->numeric ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(o, rt->internProp("caseFirst"), fromPtr(TAG_STR, rt->newString(col->caseFirst)));
-  return fromPtr(TAG_OBJ, o);
-}
-static JSVal natIntlColCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlCollator col = parseIntlCollatorOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  JSObject* o = rt->newObject(0, rt->intlColProto);
-  attachNative<JSIntlCollator, NK_INTL_COL>(o, std::move(col));
-  return fromPtr(TAG_OBJ, o);
-}
+#include "examples/vm/js_intl_collator.h"
 
 static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
 static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
@@ -86632,6 +86486,14 @@ static const char* const kIntlZoneScript = R"JS(
   if (p !== 'hour=12|literal=:|minute=00|literal=\u202f|dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
+// How Intl.Collator and localeCompare() sort, as Chromium does
+static const char* const kIntlSortScript = R"JS(
+  var bad = '';
+  const S = (l, t, want, o) => { const c = new Intl.Collator(l, o), r = [...t].sort(c.compare).join(' '), q = [...t].sort((a, b) => a.localeCompare(b, l, o)).join(' '); if (r !== want || q !== want) bad += l + ' ' + r + ' / ' + q + ';'; };
+  S('sv', ['ö', 'z', 'ä', 'a', 'å'], 'a z å ä ö'); S('de', ['ö', 'z', 'ä', 'a', 'o'], 'a ä o ö z'); S('de-u-co-phonebk', ['Af', 'Ä', 'Ad'], 'Ad Ä Af'); S('es', ['o', 'ñ', 'nz', 'n'], 'n nz ñ o');
+  S('cs', ['i', 'ch', 'h', 'c'], 'c h ch i'); S('en', ['B', 'a', 'A', 'b'], 'a A b B'); S('en', ['a', 'A'], 'A a', { caseFirst: 'upper' }); S('en', ['a10', 'a9', 'a010'], 'a9 a10 a010', { numeric: true });
+  if ('résumé'.localeCompare('RESUME', 'en', { sensitivity: 'base' }) !== 0 || 'a'.localeCompare('á', 'en', { sensitivity: 'accent' }) !== -1) bad += 'sensitivity;';
+)JS";
 // Dates as they are written in Great Britain
 static const char* const kBritishDateScript = R"JS(
   var bad = '';
@@ -93405,6 +93267,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("console never throws", {kConsoleScript}, verifyIr);
     ok &= runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr);
     ok &= runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr);
+    ok &= runScriptRegressions("sorting", {kIntlSortScript}, verifyIr);
     ok &= runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr);
     ok &= runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr);
     ok &= runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr);
