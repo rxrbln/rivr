@@ -337,6 +337,12 @@ ifneq ($(UNICODE_SOURCE),)
 	@$(BUILD)/test-unicode $(UNICODE_SOURCE)
 endif
 
+.PHONY: test-deflate
+test-deflate:
+	@mkdir -p $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -I. tests/deflate.cc -o $(BUILD)/test-deflate
+	@$(BUILD)/test-deflate
+
 clean:
 	rm -rf build
 

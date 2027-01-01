@@ -4,6 +4,7 @@
 #pragma once
 
 #include "comp/util.h"
+#include "lib/deflate/inflate.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -187,208 +188,18 @@ inline std::vector<uint8_t> vmDeflateRaw(const uint8_t* in, size_t len) {
   return bw.out;
 }
 
-struct VmInflHuff {
-  uint16_t count[16] = {};
-  std::vector<uint16_t> syms;
-  bool build(const uint8_t* lens, size_t n) {
-    std::memset(count, 0, sizeof(count));
-    for (size_t i = 0; i < n; i++) {
-      if (lens[i] > 15)
-        return false;
-      count[lens[i]]++;
-    }
-    uint16_t offs[16] = {};
-    uint32_t total = 0;
-    for (int b = 1; b <= 15; b++) {
-      offs[b] = (uint16_t)total;
-      total += count[b];
-    }
-    syms.assign(total, 0);
-    for (size_t i = 0; i < n; i++)
-      if (lens[i])
-        syms[offs[lens[i]]++] = (uint16_t)i;
-    return true;
-  }
-};
-
-// RFC 1951 raw INFLATE (stored, fixed Huffman, and dynamic Huffman blocks).
+// RFC 1951 raw INFLATE; appends to `out`
 inline bool vmInflateRaw(const uint8_t* in, size_t len, std::vector<uint8_t>& out, std::string* errOut = nullptr,
                          size_t expectLen = 0) {
-  auto fail = [&](const char* msg) {
-    if (errOut)
-      *errOut = msg;
-    return false;
-  };
   if (expectLen)
     out.reserve(out.size() + expectLen);
-  size_t bytePos = 0;
-  uint32_t bitBuf = 0;
-  int bitCnt = 0;
-  auto needBits = [&](int n) -> bool {
-    while (bitCnt < n) {
-      if (bytePos >= len)
-        return fail("unexpected end of DEFLATE stream");
-      bitBuf |= ((uint32_t)in[bytePos++] << bitCnt);
-      bitCnt += 8;
-    }
+  flate::BitReader<> bits{in, len, 0, 0, 0};
+  flate::Appended<std::vector<uint8_t>> sink{out};
+  if (flate::inflate(bits, sink))
     return true;
-  };
-  auto getBits = [&](int n, uint32_t& v) -> bool {
-    if (n == 0) {
-      v = 0;
-      return true;
-    }
-    if (!needBits(n))
-      return false;
-    v = bitBuf & ((1u << n) - 1u);
-    bitBuf >>= n;
-    bitCnt -= n;
-    return true;
-  };
-  auto decodeSym = [&](const VmInflHuff& hf, uint32_t& sym) -> bool {
-    int code = 0, first = 0, idx = 0;
-    for (int b = 1; b <= 15; b++) {
-      uint32_t bit = 0;
-      if (!getBits(1, bit))
-        return false;
-      code |= (int)bit;
-      int cnt = hf.count[b];
-      if (code - cnt < first) {
-        sym = hf.syms[(size_t)(idx + (code - first))];
-        return true;
-      }
-      idx += cnt;
-      first = (first + cnt) << 1;
-      code <<= 1;
-    }
-    return fail("invalid Huffman code in DEFLATE stream");
-  };
-
-  uint32_t bfinal = 0;
-  do {
-    uint32_t btype = 0;
-    if (!getBits(1, bfinal) || !getBits(2, btype))
-      return false;
-    if (btype == 0) {
-      bitBuf = 0;
-      bitCnt = 0;
-      if (bytePos + 4 > len)
-        return fail("truncated stored block");
-      uint16_t blen = (uint16_t)(in[bytePos] | (in[bytePos + 1] << 8));
-      uint16_t nlen = (uint16_t)(in[bytePos + 2] | (in[bytePos + 3] << 8));
-      bytePos += 4;
-      if ((uint16_t)~blen != nlen || bytePos + blen > len)
-        return fail("corrupt stored block length");
-      out.insert(out.end(), in + bytePos, in + bytePos + blen);
-      bytePos += blen;
-    } else if (btype == 1 || btype == 2) {
-      VmInflHuff litH, distH;
-      if (btype == 1) {
-        uint8_t ll[288], dl[32];
-        for (int i = 0; i <= 143; i++)
-          ll[i] = 8;
-        for (int i = 144; i <= 255; i++)
-          ll[i] = 9;
-        for (int i = 256; i <= 279; i++)
-          ll[i] = 7;
-        for (int i = 280; i <= 287; i++)
-          ll[i] = 8;
-        for (int i = 0; i < 32; i++)
-          dl[i] = 5;
-        litH.build(ll, countof(ll));
-        distH.build(dl, countof(dl));
-      } else {
-        uint32_t hlit = 0, hdist = 0, hclen = 0;
-        if (!getBits(5, hlit) || !getBits(5, hdist) || !getBits(4, hclen))
-          return false;
-        hlit += 257;
-        hdist += 1;
-        hclen += 4;
-        if (hlit > 286 || hdist > 30)
-          return fail("invalid dynamic Huffman header");
-        static constexpr uint8_t kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-        uint8_t clLens[19] = {};
-        for (uint32_t i = 0; i < hclen; i++) {
-          uint32_t v = 0;
-          if (!getBits(3, v))
-            return false;
-          clLens[kOrder[i]] = (uint8_t)v;
-        }
-        VmInflHuff clH;
-        if (!clH.build(clLens, countof(clLens)))
-          return fail("invalid code-length Huffman tree");
-        std::vector<uint8_t> all(hlit + hdist, 0);
-        size_t idx = 0;
-        while (idx < all.size()) {
-          uint32_t sym = 0;
-          if (!decodeSym(clH, sym))
-            return false;
-          if (sym < 16) {
-            all[idx++] = (uint8_t)sym;
-          } else if (sym == 16) {
-            uint32_t rep = 0;
-            if (idx == 0 || !getBits(2, rep))
-              return fail("invalid RLE 16");
-            rep += 3;
-            uint8_t prevL = all[idx - 1];
-            while (rep-- && idx < all.size())
-              all[idx++] = prevL;
-          } else if (sym == 17) {
-            uint32_t rep = 0;
-            if (!getBits(3, rep))
-              return false;
-            rep += 3;
-            while (rep-- && idx < all.size())
-              all[idx++] = 0;
-          } else if (sym == 18) {
-            uint32_t rep = 0;
-            if (!getBits(7, rep))
-              return false;
-            rep += 11;
-            while (rep-- && idx < all.size())
-              all[idx++] = 0;
-          } else {
-            return fail("invalid code-length symbol");
-          }
-        }
-        if (!litH.build(all.data(), hlit) || !distH.build(all.data() + hlit, hdist))
-          return fail("invalid dynamic Huffman table");
-      }
-      for (;;) {
-        uint32_t sym = 0;
-        if (!decodeSym(litH, sym))
-          return false;
-        if (sym < 256) {
-          out.push_back((uint8_t)sym);
-        } else if (sym == 256) {
-          break;
-        } else {
-          uint32_t lc = sym - 257;
-          if (lc >= countof(kVmDeflLenBase))
-            return fail("invalid length symbol");
-          uint32_t ex = 0;
-          if (!getBits(kVmDeflLenExtra[lc], ex))
-            return false;
-          size_t mlen = kVmDeflLenBase[lc] + ex;
-          uint32_t dc = 0;
-          if (!decodeSym(distH, dc) || dc >= countof(kVmDeflDistBase))
-            return fail("invalid distance symbol");
-          uint32_t dex = 0;
-          if (!getBits(kVmDeflDistExtra[dc], dex))
-            return false;
-          size_t dist = kVmDeflDistBase[dc] + dex;
-          if (dist == 0 || dist > out.size())
-            return fail("invalid back-reference distance");
-          out.reserve(out.size() + mlen);
-          for (size_t k = 0; k < mlen; k++)
-            out.push_back(out[out.size() - dist]);
-        }
-      }
-    } else {
-      return fail("invalid DEFLATE block type 3");
-    }
-  } while (!bfinal);
-  return true;
+  if (errOut)
+    *errOut = bits.pos >= len && bits.bitcnt < 8 ? "unexpected end of DEFLATE stream" : "invalid DEFLATE stream";
+  return false;
 }
 
 inline std::vector<uint8_t> vmZlibCompress(const uint8_t* in, size_t len) {
