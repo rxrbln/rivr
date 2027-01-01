@@ -2646,7 +2646,15 @@ struct JSRuntime {
   };
   std::array<MatchText, 16> matchTexts;
   size_t matchTextTurn[2] = {0, 0};
-  MatchText& matchText(const JSString* str, bool units);
+  MatchText* lastMatchText = matchTexts.data();
+  MatchText& matchText(const JSString* str, bool units) {
+    MatchText& t = *lastMatchText;
+    if (t.str == str && t.split == (units && t.wide))
+      if (const std::string_view sv = strView(str); t.orig == sv.data() && t.origLen == sv.size())
+        return t;
+    return *(lastMatchText = &findMatchText(str, units));
+  }
+  MatchText& findMatchText(const JSString* str, bool units);
   static constexpr size_t RE_CACHE_SIZE = 1024;
   std::vector<ReCacheEntry> reCache;
   size_t reEvictCtr = 0;
@@ -19958,7 +19966,7 @@ static inline ReEngine& ensureReCompiled(JSRegExp& re) {
 }
 
 // The text for a pattern: without /u and /v one of UTF-16 units, where the characters beyond U+FFFF are in two halves
-JSRuntime::MatchText& JSRuntime::matchText(const JSString* str, bool units) {
+JSRuntime::MatchText& JSRuntime::findMatchText(const JSString* str, bool units) {
   const std::string_view sv = strView(str);
   const MatchText* whole = nullptr;
   for (MatchText& t : matchTexts) {
@@ -20002,7 +20010,7 @@ JSRuntime::MatchText& JSRuntime::matchText(const JSString* str, bool units) {
   t.wide = wide;
   t.text = split ? std::string_view(t.own) : sv;
   t.str = str;
-  return units && !split && wide ? matchText(str, true) : t;
+  return units && !split && wide ? findMatchText(str, true) : t;
 }
 
 // Units of a string, and a part of it between two units
