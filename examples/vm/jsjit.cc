@@ -79072,6 +79072,55 @@ template <typename F>
   return ok;
 }
 
+// Users removed from long lists leave them in the order of a search from the end, without its time
+[[gnu::noinline, gnu::cold]] static bool runUserListRegressions() {
+  IRModule M;
+  IRFunc* f = vmAddIRFunc(M, "users", IT_VOID, {});
+  Block* b = f->newBlock(nullptr);
+  std::vector<Inst*> us, more;
+  Inst *v = f->emitEnd(b, Op::Slot, IT_W), *w = f->emitEnd(b, Op::Slot, IT_W);
+  // some use it twice
+  for (u32 k = 0; k < 5000; k++)
+    us.push_back(f->emitEnd(b, Op::Add, IT_W, Loc{}, v, k % 7 == 3 ? v : w));
+  std::vector<Inst*> want(v->users.begin(), v->users.end());
+  u32 seed = 1;
+  auto rnd = [&](u32 n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+  for (u32 k = 0; k < 20000; k++) {
+    Inst* u = us[rnd((u32)us.size())];
+    if (k % 3 == 0) {
+      v->users.push(u);
+      want.push_back(u);
+      u->args.push(v);
+      continue;
+    }
+    removeUser(v, u);
+    for (size_t q = want.size(); q-- > 0;)
+      if (want[q] == u) {
+        want[q] = want.back();
+        want.pop_back();
+        break;
+      }
+    for (u32 q = u->args.n; q-- > 0;)
+      if (u->args[q] == v) {
+        u->args.erase(q);
+        break;
+      }
+  }
+  bool ok = want.size() == v->users.n && std::equal(want.begin(), want.end(), v->users.begin());
+  // a search per removal takes minutes
+  w->users.clear();
+  for (u32 k = 0; k < 800000; k++)
+    more.push_back(f->emitEnd(b, Op::Sub, IT_W, Loc{}, w, v));
+  auto t0 = std::chrono::steady_clock::now();
+  for (Inst* u : more)
+    removeUser(w, u);
+  ok &= !w->users.n && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20);
+  irResetUserPlaces();
+  if (!ok)
+    fprintf(stderr, "FAIL users removed from a long list\n");
+  return ok;
+}
+
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
 // their first call, they collect failures in `bad`
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr) {
@@ -84651,7 +84700,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runUserListRegressions() || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||

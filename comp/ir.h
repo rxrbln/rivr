@@ -1312,6 +1312,7 @@ inline bool isPureCall(const IRModule& M, const Inst* i) {
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
+void irResetUserPlaces();  // of removeUser(), before another module
 void removeDeadUsers(Inst* v);
 void replaceAllUses(Inst* old, Inst* nw);
 void irRewriteUsers(Inst* from, Inst* to, const Vec<Inst*>& users);

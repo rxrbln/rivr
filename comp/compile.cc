@@ -2938,6 +2938,7 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
 }
 
 void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool configured) {
+  irResetUserPlaces();
   irEpoch++;
   memEpoch++;
   for (IRFunc* f : M.funcs) {

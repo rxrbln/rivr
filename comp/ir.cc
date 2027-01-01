@@ -854,6 +854,104 @@ Block* IRFunc::newBlock(const Block* like, bool sealed, bool push) {
   return b;
 }
 
+// Places in the long user lists that removeUser() had to search often: a hint by hash of value and user,
+// checked against the list, as others change that too
+struct UserPlaces {
+  struct Entry {
+    u32 key, at;
+  };
+  static constexpr u32 NONE = ~0u, TWICE = ~0u - 1;
+  Vec<Entry> tab;
+  u32 used = 0, listed = 0;  // listed: the users of all indexed lists
+
+  static u64 hash(const Inst* v, const Inst* u) {
+    u64 h = ((u64)(uintptr_t)v * 0x9E3779B97F4A7C15ull ^ (u64)(uintptr_t)u) * 0xC2B2AE3D27D4EB4Full;
+    return h ^ h >> 29;
+  }
+  Entry* find(u64 h) {
+    u32 key = (u32)(h >> 32) | 1, mask = tab.n - 1;
+    for (u32 k = (u32)h & mask;; k = (k + 1) & mask)
+      if (!tab[k].key || tab[k].key == key)
+        return &tab[k];
+  }
+  // for n more; a full table starts again empty, with space for the lists it had
+  void room(u32 n) {
+    if (((u64)used + n) * 2 <= tab.n)
+      return;
+    u64 need = ((u64)listed + n) * 4;
+    u32 m = tab.n ? tab.n : 1024;
+    while (m < need)
+      m *= 2;
+    tab.assign(m, Entry{0, 0});
+    used = listed = 0;
+  }
+  Entry& add(u64 h) {
+    Entry* e = find(h);
+    if (!e->key) {
+      *e = Entry{(u32)(h >> 32) | 1, NONE};
+      used++;
+    }
+    return *e;
+  }
+  void index(Inst* v) {
+    Inst** up = v->users.p;
+    u32 n = v->users.n;
+    room(n + 2);
+    Entry& size = add(~hash(v, nullptr));
+    listed += n - (size.at == NONE ? 0 : size.at);
+    size.at = n;
+    for (u32 k = 0; k < n; k++)
+      add(hash(v, up[k])).at = NONE;
+    for (u32 k = 0; k < n; k++) {
+      Entry& e = add(hash(v, up[k]));
+      e.at = e.at == NONE ? k : TWICE;
+    }
+  }
+  void reset() {
+    tab.reset();
+    used = listed = 0;
+  }
+};
+static thread_local UserPlaces userPlaces;
+void irResetUserPlaces() { userPlaces.reset(); }
+
+// user's last place in v's users, ~0u for none
+static u32 lastPlace(Inst* v, Inst* user) {
+  Inst** up = v->users.p;
+  u32 n = v->users.n, k = n;
+  auto search = [&] {
+    while (k-- > 0)
+      if (up[k] == user)
+        return k;
+    return ~0u;
+  };
+  if (n < 256)
+    return search();
+  UserPlaces& P = userPlaces;
+  if (P.tab.n) {
+    UserPlaces::Entry* e = P.find(P.hash(v, user));
+    if (e->key && e->at < n && up[e->at] == user) {
+      u32 uses = 0;
+      for (Inst* a : user->args)
+        uses += a == v;
+      if (uses == 1)
+        return e->at;
+    }
+  }
+  u32 at = search();
+  // its steps since the last index pay for the next one
+  P.room(1);
+  UserPlaces::Entry& w = P.add(P.hash(v, nullptr));
+  u32 steps = (w.at == UserPlaces::NONE ? 0 : w.at) + (at == ~0u ? n : n - at) / 64;
+  if (steps < n / 8)
+    w.at = steps;
+  else {
+    w.at = 0;
+    P.index(v);
+  }
+  return at;
+}
+
 RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   bump(user);
   if (isMemOrAddrOp(user->op) || isMemOrAddrOp(v->op))
@@ -869,23 +967,27 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
       v->users.n = 0;
     return;
   }
-  for (u32 k = n; k-- > 0;)
-    if (up[k] == user) {
-      if (user->op == Op::DbgValue) {
-        v->users.erase(k);
-        return;
-      }
-      // swap with the last non-DbgValue user so -g never changes user order
-      u32 last = n;
-      while (last > k + 1 && up[last - 1]->op == Op::DbgValue)
-        last--;
-      up[k] = up[last - 1];
-      if (last == n)
-        v->users.n = n - 1;
-      else
-        v->users.erase(last - 1);
-      return;
-    }
+  u32 k = lastPlace(v, user);
+  if (k == ~0u)
+    return;
+  if (user->op == Op::DbgValue) {
+    v->users.erase(k);
+    return;
+  }
+  // swap with the last non-DbgValue user so -g never changes user order
+  u32 last = n;
+  while (last > k + 1 && up[last - 1]->op == Op::DbgValue)
+    last--;
+  up[k] = up[last - 1];
+  if (n >= 256 && userPlaces.tab.n) {
+    UserPlaces::Entry* e = userPlaces.find(UserPlaces::hash(v, up[k]));
+    if (e->key && e->at == last - 1)
+      e->at = k;
+  }
+  if (last == n)
+    v->users.n = n - 1;
+  else
+    v->users.erase(last - 1);
 }
 
 // removes v's dead users in one pass (removeUser of each is quadratic for
