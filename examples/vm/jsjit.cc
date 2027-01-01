@@ -17700,6 +17700,9 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal fnText(JSRuntime* rt, const JSClosure* cl) {
   const JSProto* p = cl->native ? nullptr : cl->proto;
+  // "bound f" is no PropertyName, which the text of a NativeFunction asks for
+  if (cl->native == natBoundFn)
+    return fromPtr(TAG_STR, rt->newString("function () { [native code] }"));
   if (p && !p->isHostScript && !p->sourceView().empty())
     return fromPtr(TAG_STR, rt->newString(p->sourceView()));
   std::string nm(p ? p->jsName() : std::string_view());
