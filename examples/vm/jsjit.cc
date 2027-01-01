@@ -41149,6 +41149,8 @@ struct Compiler {
     u32 iterLenSlot = UINT32_MAX;
     size_t scopeDepth = SIZE_MAX;
     size_t withDepth = SIZE_MAX;
+    u32 tryDepth = 0;  // around it, as the loops
+    size_t loopDepth = 0;
   };
   struct FnCtx {
     FnCtx* parent = nullptr;
@@ -44118,11 +44120,25 @@ struct Compiler {
     emit(BcOp::Pop);
   }
 
-  void runActiveFinallies(size_t downTo) {
-    for (size_t i = fc->activeFinallies.size(); i > downTo; i--) {
-      CleanupItem item = fc->activeFinallies[i - 1];
-      auto saved = std::move(fc->activeFinallies);
-      fc->activeFinallies.assign(saved.begin(), saved.begin() + (ptrdiff_t)(i - 1));
+  void addCleanup(CleanupItem item) {
+    item.scopeDepth = fc->scopes.size();
+    item.withDepth = fc->withSlots.size();
+    item.tryDepth = fc->tryDepth;
+    item.loopDepth = fc->loops.size();
+    fc->activeFinallies.push_back(item);
+  }
+  // A jump or a return goes out of blocks, from the inside: each finally runs with the try blocks and loops around it
+  void leaveBlocks(size_t finDepth, u32 tryDepth) {
+    const u32 savedTry = fc->tryDepth;
+    const auto savedFinallies = fc->activeFinallies;
+    const auto leaveTry = [&](u32 depth) {
+      for (; fc->tryDepth > depth; fc->tryDepth--)
+        emit(BcOp::PopTry);
+    };
+    while (fc->activeFinallies.size() > finDepth) {
+      const CleanupItem item = fc->activeFinallies.back();
+      fc->activeFinallies.pop_back();
+      leaveTry(item.tryDepth);
       if (item.finAst) {
         std::vector<std::unordered_map<std::string, u32>> savedScopes;
         const Ast* savedRoot = fc->scopeRoot;
@@ -44136,7 +44152,10 @@ struct Compiler {
           savedWith.assign(fc->withSlots.begin() + (ptrdiff_t)item.withDepth, fc->withSlots.end());
           fc->withSlots.resize(item.withDepth);
         }
+        std::vector<LoopCtx> savedLoops(std::make_move_iterator(fc->loops.begin() + (ptrdiff_t)item.loopDepth), std::make_move_iterator(fc->loops.end()));
+        fc->loops.resize(item.loopDepth);
         compileStmt(item.finAst);
+        fc->loops.insert(fc->loops.end(), std::make_move_iterator(savedLoops.begin()), std::make_move_iterator(savedLoops.end()));
         if (!savedWith.empty())
           fc->withSlots.insert(fc->withSlots.end(), savedWith.begin(), savedWith.end());
         if (!savedScopes.empty()) {
@@ -44178,8 +44197,10 @@ struct Compiler {
             patch(jSkip, curPc());
         }
       }
-      fc->activeFinallies = std::move(saved);
     }
+    leaveTry(tryDepth);
+    fc->tryDepth = savedTry;
+    fc->activeFinallies = savedFinallies;
   }
 
   void compileBlockBody(const Ast* blk, bool isProgramRoot) {
@@ -44211,7 +44232,7 @@ struct Compiler {
     emit(BcOp::StoreLocal, dispSlot);
     emit(BcOp::Pop);
     fc->activeDispSlots.push_back(dispSlot);
-    fc->activeFinallies.push_back(CleanupItem{nullptr, dispSlot, isAsyncUsing});
+    addCleanup(CleanupItem{nullptr, dispSlot, isAsyncUsing});
     u32 pt = emit(BcOp::PushTry, 0, 1u);
     fc->tryDepth++;
     for (const Ast* ch : blk->list) {
@@ -44807,9 +44828,7 @@ struct Compiler {
         u32 tmp = allocLocal();
         emit(BcOp::StoreLocal, tmp);
         emit(BcOp::Pop);
-        for (u32 k = 0; k < fc->tryDepth; k++)
-          emit(BcOp::PopTry);
-        runActiveFinallies(0);
+        leaveBlocks(0, 0);
         emit(BcOp::LoadLocal, tmp);
       }
       emit(BcOp::Ret);
@@ -45059,7 +45078,7 @@ struct Compiler {
         emit(BcOp::LoadLocal, iterS);
         emit(BcOp::IterTrack, 0);
         size_t breakFinD = fc->activeFinallies.size();
-        fc->activeFinallies.push_back(CleanupItem{nullptr, UINT32_MAX, true, iterS, UINT32_MAX});
+        addCleanup(CleanupItem{nullptr, UINT32_MAX, true, iterS, UINT32_MAX});
         fc->loops.push_back(LoopCtx{false, false, fc->tryDepth, breakFinD, std::move(lbls), {}, {}, fc->activeFinallies.size()});
         u32 dispSlot = UINT32_MAX, pt = ~0u;
         if (isUsingFor) {
@@ -45069,7 +45088,7 @@ struct Compiler {
           emit(BcOp::Construct, addCallIC(), 0);
           emit(BcOp::StoreLocal, dispSlot);
           emit(BcOp::Pop);
-          fc->activeFinallies.push_back(CleanupItem{nullptr, dispSlot, isAsyncUsingFor});
+          addCleanup(CleanupItem{nullptr, dispSlot, isAsyncUsingFor});
           pt = emit(BcOp::PushTry, 0, 1u);
           fc->tryDepth++;
           emit(BcOp::LoadLocal, dispSlot);
@@ -45209,7 +45228,7 @@ struct Compiler {
       u32 dispSlot = UINT32_MAX, pt = ~0u;
       size_t breakFinD = fc->activeFinallies.size();
       if (isOf)
-        fc->activeFinallies.push_back(CleanupItem{nullptr, UINT32_MAX, false, iterS, lenS});
+        addCleanup(CleanupItem{nullptr, UINT32_MAX, false, iterS, lenS});
       fc->loops.push_back(LoopCtx{false, false, fc->tryDepth, breakFinD, std::move(lbls), {}, {}, fc->activeFinallies.size()});
       if (isUsingFor) {
         fc->proto->hasTry = true;
@@ -45221,7 +45240,7 @@ struct Compiler {
         emit(BcOp::Construct, addCallIC(), 0);
         emit(BcOp::StoreLocal, dispSlot);
         emit(BcOp::Pop);
-        fc->activeFinallies.push_back(CleanupItem{nullptr, dispSlot, isAsyncUsingFor});
+        addCleanup(CleanupItem{nullptr, dispSlot, isAsyncUsingFor});
         pt = emit(BcOp::PushTry, 0, 1u);
         fc->tryDepth++;
         emit(BcOp::LoadLocal, dispSlot);
@@ -45540,15 +45559,13 @@ struct Compiler {
     }
     case AstKind::Break: {
       for (int i = (int)fc->loops.size() - 1; i >= 0; i--) {
-        LoopCtx& lc = fc->loops[(size_t)i];
+        const LoopCtx& lc = fc->loops[(size_t)i];
         bool match = s->str.empty() ? !lc.isBlock
                                     : (std::find(lc.labels.begin(), lc.labels.end(), s->str) != lc.labels.end());
         if (match) {
-          for (u32 k = lc.tryDepth; k < fc->tryDepth; k++)
-            emit(BcOp::PopTry);
-          if (fc->activeFinallies.size() > lc.finDepth)
-            runActiveFinallies(lc.finDepth);
-          lc.breaks.push_back(emit(BcOp::Jmp));
+          leaveBlocks(lc.finDepth, lc.tryDepth);
+          const u32 jmp = emit(BcOp::Jmp);
+          fc->loops[(size_t)i].breaks.push_back(jmp);
           return;
         }
       }
@@ -45556,16 +45573,13 @@ struct Compiler {
     }
     case AstKind::Continue: {
       for (int i = (int)fc->loops.size() - 1; i >= 0; i--) {
-        LoopCtx& lc = fc->loops[(size_t)i];
+        const LoopCtx& lc = fc->loops[(size_t)i];
         bool match = !lc.isSwitch && !lc.isBlock &&
                      (s->str.empty() || std::find(lc.labels.begin(), lc.labels.end(), s->str) != lc.labels.end());
         if (match) {
-          for (u32 k = lc.tryDepth; k < fc->tryDepth; k++)
-            emit(BcOp::PopTry);
-          size_t cDepth = lc.contFinDepth != SIZE_MAX ? lc.contFinDepth : lc.finDepth;
-          if (fc->activeFinallies.size() > cDepth)
-            runActiveFinallies(cDepth);
-          lc.conts.push_back(emit(BcOp::Jmp));
+          leaveBlocks(lc.contFinDepth != SIZE_MAX ? lc.contFinDepth : lc.finDepth, lc.tryDepth);
+          const u32 jmp = emit(BcOp::Jmp);
+          fc->loops[(size_t)i].conts.push_back(jmp);
           return;
         }
       }
@@ -45575,7 +45589,7 @@ struct Compiler {
       fc->proto->hasTry = true;
       bool hasCatch = s->b != nullptr, hasFin = s->c != nullptr;
       if (hasFin)
-        fc->activeFinallies.push_back(CleanupItem{s->c, UINT32_MAX, false, UINT32_MAX, UINT32_MAX, fc->scopes.size(), fc->withSlots.size()});
+        addCleanup(CleanupItem{s->c});
       u32 pt = emit(BcOp::PushTry, 0, (!hasCatch && hasFin) ? 1u : 0u);
       fc->tryDepth++;
       compileStmt(s->a);
@@ -82736,6 +82750,28 @@ template <typename F>
   return ok;
 }
 
+// Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
+static const char* const kLeaveTryScript = R"JS(
+var bad = [];
+const T = {
+  sw: b => { let s = ""; for (let i = 0; i < 3; i++) { try { if (s) continue; s += "t"; } finally { switch (0) { default: } } } return s + b; },
+  outerCatch: () => { let s = ""; for (let i = 0; i < 2; i++) { try { try { continue; } finally { s += "f"; throw 1; } } catch (e) { s += "c" + e; } } return s; },
+  outerCatchRet: () => { let s = ""; try { try { return "no"; } finally { s += "f"; throw 1; } } catch (e) { s += "c" + e; } return s; },
+  brkInFin: () => { let s = ""; for (let i = 0; i < 3; i++) { s += "a"; try { for (let j = 0; j < 3; j++) return "r"; } finally { s += "b"; break; } } return s; },
+  contInFin: () => { let s = ""; for (let i = 0; i < 3; i++) { s += i; try { for (let j = 0; j < 3; j++) { s += "j"; return "r"; } } finally { s += "b"; continue; } } return s; },
+  tryInFin: () => { let s = ""; for (const x of [1, 2, 3]) { try { try { if (x === 2) break; s += x; } finally { try { s += "i"; throw 5; } catch (e) { s += e; } finally { s += "k"; } } } finally { s += "o"; } } return s; },
+  brkTwo: () => { let s = ""; o: for (const x of [1, 2]) { try { for (const y of [1, 2]) { try { s += y; continue o; } finally { s += "i"; for (const z of [8]) { s += z; if (z) break; } } } } finally { s += "o"; } } return s; },
+  closes: () => { let s = ""; const it = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; }, return() { s += "R"; throw 3; } }; } }; try { for (const x of it) { try { break; } finally { s += "f"; } } } catch (e) { s += "c" + e; } return s; },
+  closesIn: () => { let s = ""; const it = { [Symbol.iterator]() { return { next() { return { value: 1, done: false }; }, return() { s += "R"; return {}; } }; } }; for (let i = 0; i < 2; i++) { try { for (const x of it) { try { continue; } catch (e) { s += "no"; } finally { s += "f"; if (s.length > 3) break; } } } finally { s += "o"; } } return s; },
+  retInFin: () => { let s = ""; const f = () => { for (let i = 0; i < 3; i++) { try { throw 1; } catch (e) { s += "c"; continue; } finally { s += "f"; if (i === 1) return "R" + s; } } }; return f() + s; },
+  label: () => { let s = ""; a: { try { b: { try { break a; } finally { s += "1"; break b; } } s += "2"; } finally { s += "3"; } s += "4"; } return s; },
+  gen: () => { let s = ""; const g = (function* () { for (let i = 0; i < 3; i++) { try { yield i; if (i) continue; } finally { s += "f"; for (const z of [1, 2]) { if (z) yield "z"; } } } })(); for (const v of g) s += v; return s; },
+  many: () => { let s = 0; for (let i = 0; i < 9; i++) { try { if (i % 2) continue; if (i > 6) break; s += i; } finally { for (let j = 0; j < 3; j++) { for (let k = 0; k < 3; k++) { if (k === 1) continue; s += 100; } if (j) break; } } } return s; },
+};
+const want = { sw: "tB", outerCatch: "fc1fc1", outerCatchRet: "fc1", brkInFin: "ab", contInFin: "0jb1jb2jb", tryInFin: "1i5koi5ko", brkTwo: "1i8o1i8o", closes: "fRc3", closesIn: "ffffRofRo", retInFin: "Rcfcfcfcf", label: "1234", gen: "0fzz1fzz2fzz", many: "3612" };
+for (const k in T) { let r; for (let i = 0; i < 300; i++) { try { r = String(T[k]("B")); } catch (e) { r = "throws " + e; } if (r !== want[k]) { bad.push(k + ": " + r + " want " + want[k]); break; } } }
+)JS";
+
 // A property that a constructor made gets a setter: the cache of the write has both
 static const char* const kLateSetterScript = R"JS(
 var bad = [];
@@ -89624,6 +89660,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
+        !runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
