@@ -1389,6 +1389,7 @@ struct JSProto {
   u32 tryDepth(u32 region) const { return region ? tryRegions[region - 1].depth : 0; }
   u8 jitTryOk = 2;  // JSRuntime::canJitTry(), 2: not asked yet
   JitGenFn jitGen = nullptr;
+  u32 jitGenStack = 0;  // the most operands that wait below the value of a yield or await
   void* jitFast = nullptr;
   u32 jitFastKey = 0;  // 0=not fast-callable; else (nparams+1) | (jitCanAlloc ? 0x80000000u : 0u)
   inline void updateJitFastKey() {
@@ -2201,6 +2202,17 @@ struct JSGenObj {
   std::vector<TryEntry> tryStack;
   std::vector<OpenIter> openIters;  // while it does not run
   std::deque<AsyncGenReq> reqQueue;
+  // While compiled code runs: its try, and when it stops the number of operands, which are behind the locals
+  u32 jitRegion = 0, jitDepth = 0;
+  bool inJit = false;
+  size_t tries() const { return inJit ? cl->proto->tryDepth(jitRegion) : tryStack.size(); }
+  void leaveJit() {
+    inJit = false;
+    tryStack.clear();
+    const auto& regions = cl->proto->tryRegions;
+    for (u32 k = jitRegion; k; k = regions[k - 1].outer)
+      tryStack.insert(tryStack.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
+  }
 };
 struct JSWeakRef {
   JSVal target = JS_UNDEF;
@@ -4654,7 +4666,8 @@ struct JSRuntime : JSIntrinsics {
   ErrFrame* errTop = nullptr;
   // errFrame and tryDepth of an iterator that is opened now
   OpenIter openIterNow(JSVal iter) const {
-    return {iter, errTop, errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX};
+    const bool gen = errTop && errTop->gen && errTop->gen->inJit;
+    return {iter, errTop, gen ? errTop->gen->tries() : errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX};
   }
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;  // until a script catches it
@@ -13564,7 +13577,7 @@ struct JSRuntime : JSIntrinsics {
     pendingNewTargetCl = nullptr;
     if (errTop) {
       // Those that the error leaves; the others are outside of the try that catches it in the same generator or compiled function
-      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : 0;
+      const size_t tries = errTop->gen ? errTop->gen->tries() : errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : 0;
       const auto leaves = [&] { return !openIters.empty() && openIters.back().errFrame == errTop && openIters.back().tryDepth >= tries; };
       if (v != JS_RET_SENTINEL && leaves()) {
         JSVal savedV = v;
@@ -13699,6 +13712,8 @@ struct JSRuntime : JSIntrinsics {
   void runEventLoop();
   JSVal makeIterResult(JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);
+  bool canStepJit(const JSGenObj* gp);
+  JSVal stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef);
   void stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg);
   void pumpAsyncGen(JSObject* genObj);
   JSVal enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg);
@@ -35073,7 +35088,7 @@ static JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
   if (gp->isAsyncGen)
     return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, arg);
   JSProto* p = gp->cl->proto;
-  if (__builtin_expect(p->jitGen != nullptr && gp->stack.empty() && !rt->isOtherScope(p, rt->curScope) &&
+  if (__builtin_expect(p->jitGen != nullptr && !p->hasTry && !p->jitGenStack && !p->hasRest && !p->hasArguments && gp->stack.empty() && !rt->isOtherScope(p, rt->curScope) &&
                            (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD),
                        1)) {
     JSVal roots[2] = {th, arg};
@@ -48122,6 +48137,56 @@ JSVal JSRuntime::promiseFor(JSVal v) {
   return fromPtr(TAG_OBJ, p);
 }
 
+// Whether the next step is one of compiled code, which is made after some steps
+bool JSRuntime::canStepJit(const JSGenObj* gp) {
+  JSProto* p = gp->cl->proto;
+  if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
+    jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
+  return p->jitGen && mayRunCompiled(p) && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
+}
+
+// As execBytecode<true>()
+JSVal JSRuntime::stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef) {
+  JSProto* p = gp->cl->proto;
+  const size_t nl = p->nlocals;
+  if (gp->locals.size() < nl + p->jitGenStack)
+    gp->locals.resize(nl + p->jitGenStack, JS_UNDEF);
+  JSVal arg = JS_UNDEF;
+  if (!gp->stack.empty()) {
+    arg = gp->stack.back();
+    std::copy(gp->stack.begin(), gp->stack.end() - 1, gp->locals.begin() + (ptrdiff_t)nl);
+    gp->stack.clear();
+  }
+  gp->jitDepth = 0;
+  gp->jitRegion = 0;
+  gp->inJit = true;
+  JSVal res;
+  {
+    const InCompiled in(this);
+    res = p->jitGen(this, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, arg);
+  }
+  gp->leaveJit();
+  if (ef)
+    errTop = ef->prev;
+  const bool done = gp->pc == UINT32_MAX;
+  gp->state = done ? JSGenObj::GEN_COMPLETED : JSGenObj::GEN_SUSPENDED_YIELD;
+  const auto waiting = gp->locals.begin() + (ptrdiff_t)nl;
+  gp->stack.assign(waiting, waiting + gp->jitDepth);
+  if (!done && p->code[gp->pc - 1].op == BcOp::Await) {
+    if (gp->isAsyncGen)
+      gp->awaiting = true;
+    awaitInGen(genObj, natPromiseResolve(this, JS_UNDEF, &res, 1), natAsyncFulfilled);
+  } else if (gp->isAsyncGen) {
+    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
+      resolvePromise(rp, makeIterResult(res, done));
+  } else if (gp->isAsync) {
+    resolvePromise(gp->promiseObj, res);
+  } else {
+    return res;
+  }
+  return JS_UNDEF;
+}
+
 JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   DepthGuard cdg(this);
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), arg};
@@ -48188,12 +48253,11 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     }
   };
   // Stackless resumable generator JIT fast path for sync non-try generators
-  if (kind == RESUME_NEXT && !gp->isAsync && !gp->isAsyncGen && !gp->cl->proto->hasTry && gp->stack.empty() &&
+  const bool jit = !delegates && canStepJit(gp);
+  if (jit && kind == RESUME_NEXT && !gp->isAsync && !gp->isAsyncGen && !gp->cl->proto->hasTry && !gp->cl->proto->jitGenStack &&
       (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD)) {
     JSProto* p = gp->cl->proto;
-    if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
-      jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
-    if (p->jitGen) {
+    {
       gp->state = JSGenObj::GEN_EXECUTING;
       gp->prevActive = activeSyncGen;
       gp->savedErr = errTop;
@@ -48263,8 +48327,9 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     activeSyncGen = gp;
     activeGenObjs.push_back(genObj);
     takeIters();
-    JSVal res = interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
-                                   (u32)gp->restArgs.size(), genObj, gp, nullptr, 0, 0, 0);
+    JSVal res = jit ? stepJitGen(genObj, gp, nullptr)
+                    : interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
+                                         (u32)gp->restArgs.size(), genObj, gp, nullptr, 0, 0, 0);
     leaveIters();
     callStack.resize(depth);
     activeGenObjs.pop_back();
@@ -48281,6 +48346,10 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   const bool caught = setjmp(ef.env) != 0;
   if (caught)
     clearAfterError();
+  if (caught && gp->inJit) {
+    gp->leaveJit();
+    wbObj(genObj);
+  }
   if (!caught && kind == RESUME_THROW)
     throwVal(roots[1]);
   if (caught ? thrownVal == JS_RET_SENTINEL : kind == RESUME_RETURN) {
@@ -48327,8 +48396,10 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   }
 
   activeGenObjs.push_back(genObj);
-  JSVal res = interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
-                                 (u32)gp->restArgs.size(), genObj, gp, &ef, 0, 0, 0);
+  JSVal res = jit && gp->cl->proto->jitGen
+                  ? stepJitGen(genObj, gp, &ef)
+                  : interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
+                                       (u32)gp->restArgs.size(), genObj, gp, &ef, 0, 0, 0);
   leaveIters();
   callStack.resize(depth);
   activeGenObjs.pop_back();
@@ -59157,7 +59228,7 @@ struct JitLower {
           leader[pc + 1] = true;
       } else if ((op == BcOp::Ret || op == BcOp::Throw) && pc + 1 < n) {
         leader[pc + 1] = true;
-      } else if (isGen && op == BcOp::Yield && pc + 1 < n) {
+      } else if (isGen && (op == BcOp::Yield || op == BcOp::Await) && pc + 1 < n) {
         leader[pc + 1] = true;
         yieldPcs.push_back(pc);
       }
@@ -59174,7 +59245,7 @@ struct JitLower {
 
     std::vector<JSProto::TryRegion> tryRegions;
     std::vector<u32> regionAt;
-    if (jf->hasTry && !inl && !isGen)
+    if (jf->hasTry && !inl)
       regionAt = findTryRegions(jf, tryRegions);
     const u32 osrRegion = entryPc && entryPc < regionAt.size() ? regionAt[entryPc] : 0;  // a loop inside of this try goes on here
 
@@ -59191,24 +59262,39 @@ struct JitLower {
     };
     for (u32 k = osrRegion; k; k = tryRegions[k - 1].outer)
       pushSt(tryRegions[k - 1].catchPc, 0);
-    while (!wl.empty()) {
-      u32 pc = wl.back();
-      wl.pop_back();
-      int d = depth[pc];
-      const BcInst& in = code[pc];
-      if (in.op == BcOp::Jmp)
-        pushSt(in.imm, d);
-      else if (in.op == BcOp::Switch) {
-        for (u32 t : jf->switches[in.imm].uniqueTargets)
-          pushSt(t, d - 1);
-      } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
-        pushSt(in.imm, d - 1);
-        pushSt(pc + 1, d - 1);
-      } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
-        if (in.op == BcOp::PushTry)
-          pushSt(in.imm, 0);
-        pushSt(pc + 1, d + stackDelta(jf, in));
+    const auto spread = [&] {
+      while (!wl.empty()) {
+        u32 pc = wl.back();
+        wl.pop_back();
+        int d = depth[pc];
+        const BcInst& in = code[pc];
+        if (in.op == BcOp::Jmp)
+          pushSt(in.imm, d);
+        else if (in.op == BcOp::Switch) {
+          for (u32 t : jf->switches[in.imm].uniqueTargets)
+            pushSt(t, d - 1);
+        } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue || in.op == BcOp::JmpNotNullish) {
+          pushSt(in.imm, d - 1);
+          pushSt(pc + 1, d - 1);
+        } else if (in.op != BcOp::Ret && in.op != BcOp::Throw) {
+          if (in.op == BcOp::PushTry)
+            pushSt(in.imm, 0);
+          pushSt(pc + 1, d + stackDelta(jf, in));
+        }
       }
+    };
+    spread();
+
+    const std::vector<int> genDepth = isGen ? depth : std::vector<int>();
+    const bool genNoStart = isGen && (jf->hasRest || jf->hasArguments);  // the arguments are not here: the interpreter begins
+    if (genNoStart) {
+      std::fill(depth.begin(), depth.end(), -1);
+      for (u32 pc : yieldPcs)
+        pushSt(pc + 1, genDepth[pc]);
+      for (const JSProto::TryRegion& t : tryRegions)
+        if (genDepth[t.pushPc] >= 0)
+          pushSt(t.catchPc, 0);
+      spread();
     }
 
     Block* b0 = inl ? inl->entryB : f->newBlock(nullptr);
@@ -59265,7 +59351,7 @@ struct JitLower {
     auto mkSlot = [&](u32 bytes, u32 align = 8) {
       u32 s = f->slots.n;
       f->slots.push(Slot{bytes, align});
-      bool hasTerm = slotB->insts.n > 0 && (slotB->insts.back()->op == Op::Br || slotB->insts.back()->op == Op::CondBr);
+      bool hasTerm = slotB->insts.n > 0 && (slotB->insts.back()->op == Op::Br || slotB->insts.back()->op == Op::CondBr || slotB->insts.back()->op == Op::Switch);
       Inst* p = hasTerm ? f->emitAt(slotB, slotB->insts.n - 1, Op::Slot, IT_W) : f->emitEnd(slotB, Op::Slot, IT_W);
       p->imm = s;
       return p;
@@ -59274,24 +59360,28 @@ struct JitLower {
     // store before one is made
     Inst *tryFrame = nullptr, *tryPrev = nullptr;
     std::vector<i64> tryCopyAt(jf->nlocals, 0);
+    u64 handlerReads = 0;
+    if (!regionAt.empty())
+      for (const u64 l : localsOfHandlers(jf))
+        handlerReads |= l;
+    const auto readInHandler = [&](u32 i) { return i >= 64 || (handlerReads >> i & 1); };
     std::unordered_set<const Block*> tryEntries;
     u32 singleTry = UINT32_MAX;
     if (jf->hasTry && !inl && !isGen) {
       if (!osrRegion)
         singleTry = findSingleTry(jf, tryRegions);  // calls that do not get there pay nothing
-      u64 read = 0;
-      for (const u64 l : localsOfHandlers(jf))
-        read |= l;
       i64 size = (i64)sizeof(ErrFrame);
       for (u32 i = 0; i < jf->nlocals; i++)
-        if (i >= 64 || (read >> i & 1)) {
+        if (readInHandler(i)) {
           tryCopyAt[i] = size;
           size += 8;
         }
       tryFrame = mkSlot((u32)size, 16);
       f->returnsTwice = true;
     }
-    const auto inTry = [&](u32 pc) { return tryFrame && pc < n && regionAt[pc] - 1u < tryRegions.size(); };
+    // A generator goes on at a handler as after a yield, with the locals that it has in its object
+    const auto genField = [&](Block* b, size_t off) { return binC(f, b, Op::Add, genPcA, (i64)off - (i64)offsetof(JSGenObj, pc)); };
+    const auto inTry = [&](u32 pc) { return pc < regionAt.size() && regionAt[pc] - 1u < tryRegions.size(); };
     bool isSelfRecFn = false;
     for (const CallIC& cic : jitUse(jf)->callICs)
       if (!cic.mega)
@@ -63579,26 +63669,65 @@ struct JitLower {
       }
     }
     if (isGen) {
-      Inst* pcVal = ld(f, initB, genPcA, IT_W, 4, false, TC_GC_STATE);
-      Block* curD = initB;
-      for (size_t yi = 0; yi < yieldPcs.size(); yi++) {
-        u32 rpc = yieldPcs[yi] + 1;
+      const auto enter = [&](Block* b, u32 pc) {
+        tryEntries.insert(b);
+        if (!regionAt.empty())
+          st(f, b, genField(b, offsetof(JSGenObj, jitRegion)), kW(f, b, regionAt[pc]), 4, TC_GC_STATE);
+        br(f, b, bbAt[pc]);
+      };
+      std::vector<std::pair<u32, int>> at;  // where it can go on, and the operands there
+      for (u32 pc : yieldPcs)
+        if (depth[pc + 1] >= 0)
+          at.push_back({pc + 1, depth[pc + 1]});
+      for (const JSProto::TryRegion& t : tryRegions)
+        if (depth[t.catchPc] >= 0)
+          at.push_back({t.catchPc, 0});
+      std::sort(at.begin(), at.end());
+      at.erase(std::unique(at.begin(), at.end()), at.end());
+      std::vector<Block*> stubs;
+      for (const auto& [pc, operands] : at) {
         Block* stub = f->newBlock(nullptr);
-        Block* miss = f->newBlock(nullptr);
-        condBr(f, curD, bin(f, curD, Op::Eq, IT_W, pcVal, kW(f, curD, rpc)), stub, miss,
-               yieldPcs.size() == 1 ? 950 : 500);
+        stubs.push_back(stub);
         for (u32 i = 0; i < jf->nlocals; i++)
           stVal(f, stub, localPtrs[i], ldOffVal(f, stub, genLocA, (i64)i * 8, TC_ANY), TC_LOCAL_W);
-        stVal(f, stub, stackPtrs[0], genArgA, TC_LOCAL_W);
-        br(f, stub, bbAt[rpc]);
-        curD = miss;
+        for (int k = 0; k < operands; k++)
+          stVal(f, stub, stackPtrs[(size_t)k], k + 1 == operands ? genArgA : ldOffVal(f, stub, genLocA, (i64)(jf->nlocals + (u32)k) * 8, TC_ANY), TC_LOCAL_W);
+        enter(stub, pc);
       }
-      for (u32 i = 0; i < jf->nparams; i++)
-        stVal(f, curD, localPtrs[i], ldOffVal(f, curD, genLocA, (i64)i * 8, TC_ANY), TC_LOCAL_W);
-      Inst* uK = kVal(f, curD, (i64)JS_UNDEF);
-      for (u32 i = jf->nparams; i < jf->nlocals; i++)
-        stVal(f, curD, localPtrs[i], uK, TC_LOCAL_W);
-      br(f, curD, bbAt[0]);
+      Inst* pcVal = ld(f, initB, genPcA, IT_W, 4, false, TC_GC_STATE);
+      Block* start = initB;
+      if (at.size() > 4) {
+        start = f->newBlock(nullptr);
+        std::vector<Inst*> pcs;
+        for (const auto& t : at)
+          pcs.push_back(kW(f, initB, t.first));
+        Inst* sw = f->emitEnd(initB, Op::Switch, IT_VOID, IRFunc::zeroLoc, pcVal);
+        const auto to = [&](Block* b) {
+          initB->succs.push(b);
+          b->preds.push(initB);
+        };
+        to(start);
+        for (size_t k = 0; k < at.size(); k++) {
+          addArg(sw, pcs[k]);
+          to(stubs[k]);
+        }
+      } else {
+        for (size_t k = 0; k < at.size(); k++) {
+          Block* miss = f->newBlock(nullptr);
+          condBr(f, start, bin(f, start, Op::Eq, IT_W, pcVal, kW(f, start, at[k].first)), stubs[k], miss, at.size() == 1 ? 950 : 500);
+          start = miss;
+        }
+      }
+      if (genNoStart) {
+        f->emitEnd(start, Op::Ret, IT_VOID)->imm = RET_NEVER;
+      } else {
+        for (u32 i = 0; i < jf->nparams; i++)
+          stVal(f, start, localPtrs[i], ldOffVal(f, start, genLocA, (i64)i * 8, TC_ANY), TC_LOCAL_W);
+        Inst* uK = kVal(f, start, (i64)JS_UNDEF);
+        for (u32 i = jf->nparams; i < jf->nlocals; i++)
+          stVal(f, start, localPtrs[i], uK, TC_LOCAL_W);
+        enter(start, 0);
+      }
     } else if (osrPc != UINT32_MAX && !unifiedOsr) {
       initFromOsr(initB);
       if (!safeGlobalTaKinds.empty() || !safeUpvalTaKinds.empty()) {
@@ -67457,6 +67586,7 @@ struct JitLower {
         addArg(phi, sr);
         return phi;
       };
+      const auto whole = [&](Block*& b, const VItem& v) { return v.eaId >= 0 ? materializeEa(b, v.eaId, vst.size()) : asBoxed(b, v); };
       auto emitIterResult = [&](Block*& b, const VItem& vItem, bool done) __attribute__((noinline, cold)) -> Inst* {
         Inst* val = asBoxed(b, vItem);
         Block *bRefill = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -67479,7 +67609,7 @@ struct JitLower {
           br(f, b, inl->retMergeB);
           return;
         }
-        if (inTry(curLowerPc))
+        if (tryFrame && inTry(curLowerPc))
           stPtr(f, b, kW(f, b, (i64)(uintptr_t)&rt.errTop), tryPrev, TC_GC_STATE);
         if (needsFastGc && !deferGcFrame)
           VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, savedGcPrev, TC_GC_STATE);
@@ -80582,29 +80712,35 @@ struct JitLower {
           break;
         case BcOp::Ret:
           if (isGen) {
+            Inst* ir = jf->isAsync ? whole(cur, vst.back()) : emitIterResult(cur, vst.back(), true);
             st(f, cur, genPcA, kW(f, cur, (i64)UINT32_MAX), 4, TC_GC_STATE);
-            Inst* ir = emitIterResult(cur, vst.back(), true);
             emitRet(cur, ir);
           } else {
-            Inst* rv = (vst.back().eaId >= 0) ? materializeEa(cur, vst.back().eaId, 0) : asBoxed(cur, vst.back());
-            emitRet(cur, rv);
+            emitRet(cur, whole(cur, vst.back()));
           }
           term = true;
           break;
         case BcOp::Yield:
+        case BcOp::Await:
           if (isGen) {
-            VItem yItem = vst.back();
-            vst.pop_back();
             for (u32 i = 0; i < jf->nlocals; i++)
               stOffVal(f, cur, genLocA, (i64)i * 8, ldVal(f, cur, localPtrs[i], TC_LOCAL_W), TC_ANY);
+            const size_t waiting = vst.size() - 1;
+            for (size_t k = 0; k < waiting; k++)
+              stOffVal(f, cur, genLocA, (i64)(jf->nlocals + k) * 8, whole(cur, vst[k]), TC_ANY);
+            if (waiting)
+              st(f, cur, genField(cur, offsetof(JSGenObj, jitDepth)), kW(f, cur, (i64)waiting), 4, TC_GC_STATE);
+            Inst* ir = jf->isAsync ? whole(cur, vst.back()) : emitIterResult(cur, vst.back(), false);
+            vst.pop_back();
             st(f, cur, genPcA, kW(f, cur, pc + 1), 4, TC_GC_STATE);
-            Inst* ir = emitIterResult(cur, yItem, false);
             emitRet(cur, ir);
             term = true;
           }
           break;
         case BcOp::PushTry:
         case BcOp::PopTry:
+          if (isGen && pc + 1 < n)
+            st(f, cur, genField(cur, offsetof(JSGenObj, jitRegion)), kW(f, cur, regionAt[pc + 1]), 4, TC_GC_STATE);
           if (tryFrame && pc == singleTry)
             cur = emitTryEnter(cur);
           if (tryFrame && pc + 1 < n) {
@@ -80618,8 +80754,6 @@ struct JitLower {
         case BcOp::GetThrown:
           vst.push_back({ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), TC_GC_STATE), VK_ANY});
           stVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), kVal(f, cur, (i64)JS_UNDEF), TC_GC_STATE);
-          break;
-        case BcOp::Await:
           break;
         }
         if (!term && anyConstTaPostChk && pc + 1 < n && bailBufSlot != nullptr &&
@@ -80663,27 +80797,39 @@ struct JitLower {
           flushVst();
           br(f, cur, edgeTgt(pc - 1, pc, vst.size()));
         } else if (isGen) {
+          const VItem none{kVal(f, cur, (i64)JS_UNDEF), VK_ANY};
+          Inst* ir = jf->isAsync ? none.val : emitIterResult(cur, none, true);
           st(f, cur, genPcA, kW(f, cur, (i64)UINT32_MAX), 4, TC_GC_STATE);
-          Inst* ir = emitIterResult(cur, {kVal(f, cur, (i64)JS_UNDEF), VK_ANY}, true);
           emitRet(cur, ir);
         } else {
           emitRet(cur, kVal(f, cur, (i64)JS_UNDEF));
         }
       }
     }
-    if (tryFrame) {
+    if (tryFrame || (isGen && jf->hasTry)) {
       std::unordered_map<const Inst*, u32> ofLocal;
       for (u32 i = 0; i < jf->nlocals; i++)
-        if (tryCopyAt[i])
+        if (tryCopyAt[i] || (isGen && readInHandler(i)))
           ofLocal[localPtrs[i]] = i;
+      std::unordered_set<const Block*> later;  // what runs after the locals of a generator have been loaded
+      if (isGen) {
+        std::vector<const Block*> next(tryEntries.begin(), tryEntries.end());
+        while (!next.empty()) {
+          const Block* b = next.back();
+          next.pop_back();
+          for (const Block* to : b->succs)
+            if (later.insert(to).second)
+              next.push_back(to);
+        }
+      }
       for (Block* b : f->blocks)
-        for (u32 k = 0; k < b->insts.n && !tryEntries.count(b); k++) {
+        for (u32 k = 0; k < b->insts.n && !tryEntries.count(b) && (!isGen || later.count(b)); k++) {
           const Inst* set = b->insts[k];
           const auto it = set->op == Op::Store ? ofLocal.find(set->args[0]) : ofLocal.end();
           if (it == ofLocal.end())
             continue;
-          Inst* off = f->emitConstAt(b, ++k, tryCopyAt[it->second], IT_W);
-          Inst* to = f->emitAt(b, ++k, Op::Add, IT_W, IRFunc::zeroLoc, tryFrame, off);
+          Inst* off = f->emitConstAt(b, ++k, isGen ? (i64)it->second * 8 : tryCopyAt[it->second], IT_W);
+          Inst* to = f->emitAt(b, ++k, Op::Add, IT_W, IRFunc::zeroLoc, isGen ? genLocA : tryFrame, off);
           Inst* copy = f->emitAt(b, ++k, Op::Store, IT_VOID, IRFunc::zeroLoc, to, set->args[1]);
           copy->size = 8;
           copy->tc = TC_GC_STATE;
@@ -80949,7 +81095,7 @@ struct JitLower {
 };
 
 bool JSRuntime::canJitTryProto(JSProto* p) {
-  if (!p || !p->hasTry || p->isLazy || p->isAsync || p->isGen || !p->evalSites.empty() || p->code.empty())
+  if (!p || !p->hasTry || p->isLazy || !p->evalSites.empty() || p->code.empty())
     return false;
   return !JitLower::findTryRegions(p, p->tryRegions).empty();
 }
@@ -80967,7 +81113,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   if (!mayRunCompiled(root))
     return false;
   const RealmOf realm(this, root->callScope);
-  if (root->isLazy || !canJitTry(root) || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
+  if (root->isLazy || !canJitTry(root) || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
@@ -80977,12 +81123,12 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     if (osrPc == UINT32_MAX && !asyncOnly) {
       root->callCount = 0;
       root->totalBackedges = 0;
-      if (root->isGen)
+      if (root->isGen || root->isAsync)
         root->genSteps = 0;
     }
     return false;
   };
-  bool isGenRoot = root->isGen;
+  const bool isGenRoot = root->isGen || root->isAsync;
   if (!asyncOnly && isLargeForJit()) {
     if (!jitShareLeft())
       return false;
@@ -81026,12 +81172,11 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     }
   }
   if (isGenRoot) {
-    if (osrPc != UINT32_MAX || root->hasRest || root->hasArguments || root->usesNewTarget ||
-        root->code.empty() || root->code.size() > 512) {
+    if (osrPc != UINT32_MAX || root->usesNewTarget || root->code.empty() || root->code.size() > 4096u) {
       root->jitGenTried = true;
       return false;
     }
-    // Verify stack depth == 1 at every Yield so gp->stack stays empty across suspend/resume
+    u32 waiting = 0;
     u32 n = (u32)root->code.size();
     std::vector<int> depth(n, -1);
     std::vector<u32> wl = {0u};
@@ -81047,14 +81192,15 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       wl.pop_back();
       int d = depth[pc];
       const BcInst& in = root->code[pc];
-      if (in.op == BcOp::Await || in.op == BcOp::PushTry) {
-        root->jitGenTried = true;
-        return false;
+      if (in.op == BcOp::Yield || in.op == BcOp::Await) {
+        if (pc + 1 >= n || d < 1) {
+          root->jitGenTried = true;
+          return false;
+        }
+        waiting = std::max(waiting, (u32)d - 1);
       }
-      if (in.op == BcOp::Yield && (d != 1 || pc + 1 >= n)) {
-        root->jitGenTried = true;
-        return false;
-      }
+      if (in.op == BcOp::PushTry)
+        pushD(in.imm, 0);
       if (in.op == BcOp::Jmp)
         pushD(in.imm, d);
       else if (in.op == BcOp::Switch) {
@@ -81067,6 +81213,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
         pushD(pc + 1, d + JitLower::stackDelta(root, in));
       }
     }
+    root->jitGenStack = waiting;
   } else if (osrPc == UINT32_MAX) {
     if (!asyncOnly && root->code.size() > 4096u) {
       if (root->code.size() <= 40960u && asyncJit.enabled && !verifyIr && !dumpIr) {
@@ -86115,6 +86262,35 @@ T("iterator and closure", e => { let s = 0; for (const x of new Set([1, 2, 3])) 
 T("many names", new Function("e", "thr", Array.from({ length: 80 }, (_, i) => `let v${i} = ${i};`).join("") + "try { " + Array.from({ length: 80 }, (_, i) => `v${i}++;`).join("") + " thr(e); v79 = 0; } catch { v70 = 1000; } return " + Array.from({ length: 80 }, (_, i) => `v${i}`).join("+")), e => [e, thr], e => e ? 3240 - 71 + 1000 : 3240 - 80);
 )JS";
 
+// Generators and async functions with try: the first calls run in the interpreter, the later ones as compiled code
+static const char* const kGenTryScript = R"JS(
+var bad = []; const thr = x => { if (x) throw x; return 1; }, log = [];
+// Each step is [next, throw or return, value]; the first calls are interpreted, the later ones compiled
+const step = (it, how, v) => { let r; try { r = it[how](v); } catch (e) { return "!" + e; } return (r.done ? "." : "") + r.value; };
+const T = (n, g, want, ...args) => { for (let i = 0; i < 150; i++) { const r = ["next", "throw", "return"].map(how => { const it = g(...args), s = [step(it, "next"), step(it, "next", 1), step(it, how, 2), step(it, "next", 3), step(it, "next", 4)]; return s.concat(log.splice(0)).join(" "); }).join(" | "); if (r !== want) { bad.push(n + " " + i + ": " + r); return; } } };
+T("catch", function* (a) { let s = a; for (;;) { try { s += yield s; } catch (e) { s += e * 100; } } }, "5 6 8 11 15 | 5 6 206 209 213 | 5 6 .2 .undefined .undefined", 5);
+T("finally", function* (a) { let s = a; try { s += yield s; s += yield s; s += yield s; } finally { log.push("f" + s); } return s; }, "5 6 8 .11 .undefined f11 | 5 6 !2 .undefined .undefined f6 | 5 6 .2 .undefined .undefined f6", 5);
+T("yield in finally", function* (a) { let s = a; try { s += yield s; s += yield s; } finally { s += yield "f" + s; log.push(s); } return s; }, "5 6 f8 .11 .undefined 11 | 5 6 f6 !2 .undefined 9 | 5 6 f6 .2 .undefined 9", 5);
+T("finally that returns", function* (a) { try { yield a; yield 1; yield 2; } finally { return 7; } }, "5 1 2 .7 .undefined | 5 1 .7 .undefined .undefined | 5 1 .7 .undefined .undefined", 5);
+T("nested", function* (a) { try { try { yield a; yield 1; thr(4); } catch (e) { yield "c" + e; thr(e + 1); } finally { log.push("i"); yield "i"; } } catch (e) { yield "o" + e; } finally { log.push("o"); } }, "5 1 c4 i o5 i | 5 1 c2 i o3 i | 5 1 i .2 .undefined i o", 5);
+T("operands that wait", function* (a) { const f = (...x) => x.join(""); try { return [a, yield 1, f(a, yield 2, yield 3)] + ""; } catch (e) { return f("c", e, yield "w"); } }, "1 2 3 .5,1,523 .undefined | 1 2 w .c23 .undefined | 1 2 .2 .undefined .undefined", 5);
+T("iterator", function* (a) { const l = { [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i > 9, value: i++ }), return() { log.push("r"); return {}; } }; } }; for (const x of l) { try { yield x; } catch (e) { yield "c" + e; if (e === 2) break; } } return a; }, "0 1 2 3 4 | 0 1 c2 .5 .undefined r | 0 1 .2 .undefined .undefined r", 5);
+T("closures", function* (a) { const fs = []; for (let i = a; ; i++) { try { fs.push(() => i); yield i; } catch (e) { i += e; } yield fs.map(f => f()).join(""); } }, "5 5 6 56 7 | 5 5 !2 .undefined .undefined | 5 5 .2 .undefined .undefined", 5);
+T("arguments and rest", function* (a, ...r) { try { r.push(arguments.length); yield r; yield a; yield arguments[1]; } catch (e) { r.push(e); yield r; } }, "6,2 5 6 .undefined .undefined | 6,2 5 6,2,2 .undefined .undefined | 6,2 5 .2 .undefined .undefined", 5, 6);
+T("delegation", function* (a) { try { yield* [a, 1, 2, 3]; } catch (e) { yield "c" + (e instanceof TypeError); } finally { yield "f"; } }, "5 1 2 3 f | 5 1 ctrue f .undefined | 5 1 f .2 .undefined", 5);
+T("many names", new Function("thr", "return function* (a, b = 2) { try { " + Array.from({ length: 80 }, (_, i) => `let v${i} = [${i}, a, b];`).join("") + " yield v79[0]; yield () => a + b && 1; " + Array.from({ length: 80 }, (_, i) => `v${i}[0]++; thr(v${i}[0] !== ${i + 1});`).join("") + " a = v3; yield v78[0]; } catch (e) { yield [e, a, b]; } yield a; yield b; }")(thr), "79 () => a + b && 1 79 4,5,2 2 | 79 () => a + b && 1 2,5,2 5 2 | 79 () => a + b && 1 .2 .undefined .undefined", 5);
+const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } });
+const A = async (n, f, want) => { for (let i = 0; i < 150; i++) { const r = []; for (const e of [0, 1, 2]) { let x; try { x = await f(e, i); } catch (y) { x = "!" + y; } r.push(x); } const s = r.concat(log.splice(0)).join(" "); if (s !== want) { bad.push(n + " " + i + ": " + s); return; } } };
+const all = (async () => {
+  await A("await in try", async e => { let s = 0; try { s += await later(5); s += await later(e ? -e : 7); } catch (x) { s += x * 100; } finally { s += await later(1); } return s; }, "13 106 206");
+  await A("error that leaves", async e => { try { thr(await later(e)); return "ok"; } finally { log.push(await later(3)); } }, "ok !1 !2 3 3 3");
+  await A("operands that wait", async e => [e, await later(1), Math.max(e, await later(3), await later(e ? -4 : 2))], "0,1,3 !4 !4");
+  await A("loop", async e => { let s = 0; for (let i = 0; i < 40; i++) { try { if (i % 9 === e) throw await later(i); s += await i; } catch (x) { s -= x; } } return s; }, "600 590 580");
+  await A("for await", async e => { const r = []; async function* g() { try { for (let i = 0; i < 4; i++) { thr(i === 3 && e); yield later(i); } } finally { log.push("g"); } } try { for await (const x of g()) { r.push(x); if (x === 2 && e === 2) break; } } catch (x) { r.push("c" + x); } return r.join(""); }, "0123 012c1 012 g g g");
+  await A("arguments", async function (e, i) { try { await 0; thr(e); return arguments.length; } catch { return arguments[0] + 10; } }, "2 11 12");
+})().catch(e => bad.push("threw " + e));
+)JS";
+
 // Arrays, sets and maps that change while a loop goes through them
 static const char* const kLoopChangesScript = R"JS(
 var bad = [];
@@ -88831,7 +89007,7 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
   static const char* const kDefs = R"JS(
     var O = Object, literal = () => ({ a: 1 }), isOwn = o => Object.getPrototypeOf(o) === Object.prototype, hot = n => { let s = 0; for (let i = 0; i < n; i++) s += literal() instanceof Object; return s; };
     var made = f => f(), thrown = () => null.x, caught = f => { try { f(); } catch (e) { return e instanceof TypeError; } }, order = (a, b) => { seen += isOwn({}); return a - b; }, seen = 0;
-    function* gen() { while (true) yield isOwn({}); } async function later(f) { await 0; f(); await 0; return isOwn({}); }
+    function* gen() { while (true) yield isOwn({}); } function* tryGen() { while (true) { try { yield isOwn({}); null.x; } catch (e) { yield e instanceof TypeError && isOwn({}); } } } async function later(f) { await 0; f(); await 0; return isOwn({}); }
     var Base = class { constructor() { this.own = isOwn({}); } get g() { return isOwn({}); } set s(v) { this.set = isOwn({}); } toString() { return String(isOwn({})); } valueOf() { return +isOwn({}); } };
     var rx = () => /a/ instanceof RegExp && new Map instanceof Map && (() => {}) instanceof Function && Promise.resolve() instanceof Promise && (1).constructor === Number && 'a'.constructor === String;
     Object.prototype.leak = name; Math.mark = name; String.prototype.who = function () { return name; };
@@ -88850,6 +89026,7 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
       T('caught there', w.caught(w.thrown), true); T('caught of another', w.caught((w === A ? B : A).thrown), false); T('caught of ours', w.caught(() => null.x), false);
       w.seen = 0; const few = [3, 1, 2], many = Array.from({ length: 200 }, (_, i) => 200 - i); few.sort(w.order); many.sort(w.order); T('sort', [few, many[0], w.seen > 200, Object.getPrototypeOf({}) === Object.prototype], '1,2,3,1,true,true');
       const g = w.gen(); for (let i = 0; i < 300; i++) if (g.next().value !== true) { bad += 'generator;'; break; }
+      const tg = w.tryGen(); for (let i = 0; i < 300; i++) if (tg.next().value !== true || Object.getPrototypeOf({}) !== Object.prototype) { bad += 'generator with try;'; break; }
       const b = new w.Base; b.s = 1; T('class', [b.own, b.g, b.set, `${b}`, b + 0], 'true,true,true,true,1');
       class Here extends w.Base { constructor() { super(); this.here = Object.getPrototypeOf({}) === Object.prototype; } } T('derived', [new Here().own, new Here().here], 'true,true');
       const p = new Proxy({}, { get: () => w.isOwn(w.literal()) && Object.getPrototypeOf({}) === Object.prototype }); T('proxy', p.x, true);
@@ -95090,6 +95267,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
+    ok &= runScriptRegressions("generators with try", {kGenTryScript}, verifyIr);
     ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
