@@ -9,6 +9,9 @@ struct JSWasmState {
   JSVal wasmObj = JS_UNDEF;
   JSVal pendingHostErr = JS_UNDEF;
   bool hasPendingHostErr = false;
+  JSVal lastTrap = JS_UNDEF;  // the error of a trap, which no handler in WebAssembly may take
+  std::shared_ptr<rivr_wasm::Tag> jsTag;  // WebAssembly.JSTag: any other value that JavaScript throws
+  JSObject* jsTagObj = nullptr;
   JSObject* compileErrProto = nullptr;
   JSObject* linkErrProto = nullptr;
   JSObject* runtimeErrProto = nullptr;
@@ -166,6 +169,13 @@ static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
   }
 }
 
+static void wasmMarkException(JSRuntime* rt, const rivr_wasm::WasmException& ex) {
+  for (const rivr_wasm::Val& v : ex.payload)
+    if (v.type == rivr_wasm::ValType::ExternRef)
+      wasmMarkExternRef(rt, v.u.raw);
+  wasmMarkExternRef(rt, ex.host);
+}
+
 static void wasmMarkTable(JSRuntime* rt, const rivr_wasm::Table* tbl) {
   if (!tbl)
     return;
@@ -195,6 +205,9 @@ static void markWasmRoots(JSRuntime* rt, bool minor) {
     return;
   rt->markVal(st->wasmObj);
   rt->markVal(st->pendingHostErr);
+  rt->markVal(st->lastTrap);
+  if (st->jsTagObj)
+    rt->markObj(st->jsTagObj);
   for (JSObject* o : {st->compileErrProto, st->linkErrProto, st->runtimeErrProto, st->moduleProto, st->instanceProto,
                       st->memoryProto, st->tableProto, st->globalProto, st->tagProto, st->exceptionProto})
     rt->markObj(o);
@@ -280,11 +293,8 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
   }
   case NK_WASM_EXCEPTION: {
     auto* we = static_cast<JSWasmException*>(o->nativeData);
-    if (we && we->ex) {
-      for (const auto& pv : we->ex->payload)
-        if (pv.type == rivr_wasm::ValType::ExternRef)
-          wasmMarkExternRef(rt, pv.u.raw);
-    }
+    if (we && we->ex)
+      wasmMarkException(rt, *we->ex);
     break;
   }
   case NK_WASM_INSTANCE: {
@@ -317,11 +327,8 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
           if (gl && gl->type == rivr_wasm::ValType::ExternRef)
             wasmMarkExternRef(rt, gl->getVal().u.raw);
         }
-        if (auto ex = wi->inst->lastException()) {
-          for (const auto& pv : ex->payload)
-            if (pv.type == rivr_wasm::ValType::ExternRef)
-              wasmMarkExternRef(rt, pv.u.raw);
-        }
+        for (const auto& ex : wi->inst->heldExceptions())
+          wasmMarkException(rt, *ex);
       }
     }
     break;
@@ -974,14 +981,47 @@ static JSVal natWasmTagCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 static JSObject* wasmWrapException(JSRuntime* rt, std::shared_ptr<rivr_wasm::WasmException> ex) {
   JSObject* o = rt->newObject(0, rt->wasmState->exceptionProto);
+  ex->host = wasmJsToExternRef(rt, fromPtr(TAG_OBJ, o));
   attachNative<JSWasmException, NK_WASM_EXCEPTION>(o, JSWasmException{std::move(ex)});
   return o;
+}
+
+// What JavaScript sees of an exception that no code took
+static JSVal wasmExceptionToJs(JSRuntime* rt, std::shared_ptr<rivr_wasm::WasmException> ex) {
+  if (ex->tag == rt->wasmState->jsTag && !ex->payload.empty())
+    return wasmValToJs(rt, ex->payload[0]);
+  if (ex->host != rivr_wasm::REF_NULL)
+    return wasmExternRefToJs(rt, ex->host);
+  return fromPtr(TAG_OBJ, wasmWrapException(rt, std::move(ex)));
+}
+
+// The error that a host function ended with goes to a handler of the code that called it, if there is one. The end of
+// the time and traps of other code are no exceptions
+static void wasmHostThrew(JSRuntime* rt, rivr_wasm::Instance* inst) {
+  JSWasmState* st = rt->wasmState;
+  const JSVal v = rt->thrownVal;
+  if (rivr_wasm::hasHandler() && !rt->execTimedOut && v != st->lastTrap) {
+    std::shared_ptr<rivr_wasm::WasmException> ex;
+    if (auto* we = asNativeVal<JSWasmException, NK_WASM_EXCEPTION>(v)) {
+      ex = we->ex;
+    } else {
+      ex = std::make_shared<rivr_wasm::WasmException>();
+      ex->tag = st->jsTag;
+      ex->payload.push_back(rivr_wasm::Val::makeExternRef(wasmJsToExternRef(rt, v)));
+    }
+    inst->setHostException(std::move(ex));
+    return;
+  }
+  st->pendingHostErr = v;
+  st->hasPendingHostErr = true;
 }
 
 static JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto* wt = n > 0 ? asNativeVal<JSWasmTag, NK_WASM_TAG>(a[0]) : nullptr;
   if (!wt || !wt->tag)
     rt->throwTypeError("WebAssembly.Exception(): first argument must be a WebAssembly.Tag");
+  if (wt->tag == rt->wasmState->jsTag)
+    rt->throwTypeError("WebAssembly.Exception(): WebAssembly.JSTag stands for other values");
   if (n < 2 || !isObjectLike(a[1]))
     rt->throwTypeError("WebAssembly.Exception(): second argument must be an iterable");
   auto tagPtr = wt->tag;
@@ -1162,11 +1202,12 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
     st->pendingHostErr = JS_UNDEF;
     rt->throwVal(e);
   }
-  if (auto ex = inst->lastException()) {
-    JSObject* exObj = wasmWrapException(rt, std::move(ex));
-    rt->throwVal(fromPtr(TAG_OBJ, exObj));
+  if (auto ex = inst->takeException()) {
+    const JSVal e = wasmExceptionToJs(rt, std::move(ex));
+    rt->throwVal(e);
   }
-  wasmThrowRuntimeError(rt, err.empty() ? "WebAssembly trap" : err);
+  st->lastTrap = newWasmError(rt, st->runtimeErrProto, "RuntimeError", err.empty() ? "WebAssembly trap" : err);
+  rt->throwVal(st->lastTrap);
 }
 
 static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1400,9 +1441,8 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
     return r;
   }
   rt->errTop = ef.prev;
-  rt->wasmState->pendingHostErr = rt->thrownVal;
-  rt->wasmState->hasPendingHostErr = true;
-  rivr_wasm::rivr_wasm_trap(ctx, rivr_wasm::TRAP_HOST_ERROR);
+  wasmHostThrew(rt, ctx->inst);
+  ctx->inst->raiseHostError();
   return 0;
 }
 
@@ -1420,9 +1460,8 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
     return r;
   }
   rt->errTop = ef.prev;
-  rt->wasmState->pendingHostErr = rt->thrownVal;
-  rt->wasmState->hasPendingHostErr = true;
-  rivr_wasm::rivr_wasm_trap(ctx, rivr_wasm::TRAP_HOST_ERROR);
+  wasmHostThrew(rt, ctx->inst);
+  ctx->inst->raiseHostError();
   return 0.0;
 }
 
@@ -1609,6 +1648,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   JSObject* instObj = rt->newObject(0, rt->wasmState->instanceProto);
   roots[2] = fromPtr(TAG_OBJ, instObj);
   auto inst = std::make_shared<rivr_wasm::Instance>();
+  rivr_wasm::Instance* const self = inst.get();
   auto* wi = attachNative<JSWasmInstance, NK_WASM_INSTANCE>(instObj);
   wi->rt = rt;
   wi->inst = inst;
@@ -1676,7 +1716,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
           hostImports.fastFuncs[key] = rivr_wasm::FastHost{ffn, &wi->fastHostCtxs.back()};
         }
       }
-      hostImports.funcs[key] = [rt, val, ft](const std::vector<rivr_wasm::Val>& args,
+      hostImports.funcs[key] = [rt, val, ft, self](const std::vector<rivr_wasm::Val>& args,
                                              std::vector<rivr_wasm::Val>& results) -> bool {
         JSRuntime* const curRt = rt;
         const rivr_wasm::FuncType curFt = ft;
@@ -1721,8 +1761,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         } else {
           curRt->gcTop = ef.savedGcTop;
           curRt->errTop = ef.prev;
-          curRt->wasmState->pendingHostErr = curRt->thrownVal;
-          curRt->wasmState->hasPendingHostErr = true;
+          wasmHostThrew(curRt, self);
           return false;
         }
       };
@@ -1807,10 +1846,10 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       rt->gcTop = gf.prev;
       rt->throwVal(e);
     }
-    if (auto ex = inst->lastException()) {
-      JSObject* exObj = wasmWrapException(rt, std::move(ex));
+    if (auto ex = inst->takeException()) {
+      const JSVal e = wasmExceptionToJs(rt, std::move(ex));
       rt->gcTop = gf.prev;
-      rt->throwVal(fromPtr(TAG_OBJ, exObj));
+      rt->throwVal(e);
     }
     rt->gcTop = gf.prev;
     if (wasmIsRuntimeTrapErr(err))
@@ -2294,6 +2333,11 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   st->tagCtor = mkHiddenCtorH(rt, "Tag", natWasmTagCtor, st->tagProto);
   st->tagCtor->flags |= CL_NEW_ONLY;
 
+  rivr_wasm::FuncType jsTagType;
+  jsTagType.params.push_back(rivr_wasm::ValType::ExternRef);
+  st->jsTag = std::make_shared<rivr_wasm::Tag>(std::move(jsTagType));
+  st->jsTagObj = wasmWrapTag(rt, st->jsTag);
+
   // WebAssembly.Exception
   st->exceptionProto = newBuiltinObjH(rt, rt->objProto);
   setBuiltinPropH(rt, st->exceptionProto, rt->propSymToStringTag,
@@ -2316,6 +2360,7 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   setBuiltinPropH(rt, wa, rt->internProp("Global"), fromPtr(TAG_FUNC, st->globalCtor));
   setBuiltinPropH(rt, wa, rt->internProp("Tag"), fromPtr(TAG_FUNC, st->tagCtor));
   setBuiltinPropH(rt, wa, rt->internProp("Exception"), fromPtr(TAG_FUNC, st->exceptionCtor));
+  setBuiltinPropH(rt, wa, rt->internProp("JSTag"), fromPtr(TAG_OBJ, st->jsTagObj));
   addBuiltinMethodsH(rt, wa,
                      {{"validate", natWasmValidate, 1},
                       {"compile", natWasmCompile, 1},

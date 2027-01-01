@@ -236,6 +236,8 @@ struct ConstReader {
 
 }  // namespace
 
+bool hasHandler() { return gExnFrame != nullptr; }
+
 void saveFrames(void*& trap, void*& exn) {
   trap = gTrapFrame;
   exn = gExnFrame;
@@ -1415,9 +1417,14 @@ void Instance::tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_
 }
 
 void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
+  if (!callHost(importIdx, nArgs))
+    raiseHostError();
+}
+
+bool Instance::callHost(uint32_t importIdx, uint32_t nArgs) {
   auto keepSelf = weak_from_this().lock();
   if (importIdx >= _hostFuncs.size() || !_hostFuncs[importIdx])
-    rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+    return false;
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[importIdx]];
   std::vector<Val> args(nArgs);
   for (uint32_t i = 0; i < nArgs && i < ft.params.size(); i++) {
@@ -1431,7 +1438,7 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
   std::vector<Val> res;
   auto hostFn = _hostFuncs[importIdx];
   if (!hostFn(args, res))
-    rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+    return false;
   if (_retBuf.size() < ft.results.size() * 2)
     _retBuf.resize(ft.results.size() * 2, 0);
   for (size_t i = 0; i < ft.results.size(); i++) {
@@ -1448,6 +1455,7 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
     }
   }
   syncFastCtx();
+  return true;
 }
 
 // Keeps an exception as long as code can refer to it: an exnref for good, others until the outermost call returns
@@ -1496,10 +1504,19 @@ void Instance::throwTag(uint32_t tagIdx) {
   raise(make());
 }
 
+void Instance::raiseHostError() {
+  if (_hostExn) {
+    WasmException* ex = holdException(std::move(_hostExn));
+    raise(ex);
+  }
+  rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+}
+
 void Instance::throwRef(uint64_t exnRef) {
   if (exnRef == REF_NULL || exnRef == 0)
     rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
-  raise(holdException(reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef))->shared_from_this()));
+  WasmException* ex = holdException(reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef))->shared_from_this());
+  raise(ex);
 }
 
 uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {

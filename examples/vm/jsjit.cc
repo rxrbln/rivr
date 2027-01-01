@@ -89912,6 +89912,10 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
     }
   return ok;
 }
+#ifdef RIVR_JS_WASM
+#include "examples/vm/js_wasm_test.h"
+#endif
+
 // Functions of a host script are neither in the stack of an error nor its place
 static bool runHostFrameRegressions(bool verifyIr) {
   static const char kHost[] = "function get(o) { return o.x.y; } function each(a, f) { for (const v of a) f(v); } class Made { constructor(o) { this.v = get(o); Error.captureStackTrace(this, Made); } }";
@@ -93027,6 +93031,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
         ok = false;
       }
     }
+#ifdef RIVR_JS_WASM
+    ok &= testWasmApi(verifyIr);
+#endif
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
     {
       JSRuntime rtGc;

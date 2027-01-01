@@ -482,6 +482,7 @@ struct WasmException : std::enable_shared_from_this<WasmException> {
   std::vector<Val> payload;
   uint64_t activation = 0;  // the outermost call in which an instance holds it
   bool isRef = false;       // an exnref may name it from anywhere
+  uint64_t host = REF_NULL;  // externref of the JavaScript object that stands for it
 };
 
 // Runtime table entry (32 bytes on both 32-bit and 64-bit hosts).
@@ -745,6 +746,7 @@ public:
   int32_t tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta);
   void tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
   void invokeHost(uint32_t importIdx, uint32_t nArgs);
+  bool callHost(uint32_t importIdx, uint32_t nArgs);
   void throwTag(uint32_t tagIdx);
   [[noreturn]] void raise(WasmException* ex);
   WasmException* holdException(std::shared_ptr<WasmException> ex);
@@ -759,7 +761,11 @@ public:
   std::shared_ptr<Global> global(uint32_t idx) const { return idx < _globals.size() ? _globals[idx] : nullptr; }
   std::shared_ptr<Tag> tag(uint32_t idx) const { return idx < _tags.size() ? _tags[idx] : nullptr; }
   std::shared_ptr<WasmException> lastException() const { return _lastExn; }
-  void setPendingException(std::shared_ptr<WasmException> ex) { _lastExn = std::move(ex); }
+  std::shared_ptr<WasmException> takeException() { return std::move(_lastExn); }
+  const std::vector<std::shared_ptr<WasmException>>& heldExceptions() const { return _exnArena; }
+  // What a host function that fails throws into the code that called it, instead of ending that
+  void setHostException(std::shared_ptr<WasmException> ex) { _hostExn = std::move(ex); }
+  void raiseHostError();
   WasmCtx* ctx() { return &_ctx; }
   TableEntry makeFuncTableEntry(uint32_t funcIdx);
   bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);
@@ -791,8 +797,11 @@ private:
   std::vector<std::shared_ptr<WasmException>> _exnArena;
   size_t _exnLimit = 64;  // size at which those without use are dropped
   std::shared_ptr<WasmException> _lastExn;
+  std::shared_ptr<WasmException> _hostExn;
   WasmCtx _ctx{};
 };
+
+bool hasHandler();  // whether code that runs would get an exception
 
 // Save/restore active Wasm trap/exception frames across host exception unwinds.
 void saveFrames(void*& trap, void*& exn);
