@@ -58328,6 +58328,18 @@ struct JitLower {
     bool sloppyThis = false;
   };
 
+  // Whether the code calls functions of the program without the runtime, which would look at the stack itself
+  bool callsDirectly(const JSProto* jf) {
+    for (const BcInst& bi : jf->code)
+      if (bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::Construct || bi.op == BcOp::CallSuper)
+        return true;
+    for (const PropIC& ic : jitUse(jf)->propICs)
+      for (u8 i = 0; i < ic.count; i++)
+        if (ic.entries[i].kind == PK_GETTER || ic.entries[i].kind == PK_SETTER)
+          return true;
+    return false;
+  }
+
   // Lower a JSProto into an IRFunc (fixedArity, general wrapper, unified OSR+normal, pure OSR, or resumable generator).
   [[gnu::cold]] void lowerFunc(JSProto* jf, IRFunc* f, bool fixedArity, bool needsFastGc, u32 osrPc = UINT32_MAX, bool unifiedOsr = false,
                                const InlineSelfCtx* inl = nullptr, bool isGen = false, bool needsStackCheck = true,
@@ -63031,13 +63043,7 @@ struct JitLower {
         }
       }
       if (!inl && entryPc == 0 && needsStackCheck && rt.cStackLimit && argBuf) {
-        bool hasAnyCall = false;
-        for (const BcInst& bi : code)
-          if (bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::Construct || bi.op == BcOp::CallSuper) {
-            hasAnyCall = true;
-            break;
-          }
-        if (hasAnyCall)
+        if (callsDirectly(jf))
           VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
       }
       br(f, initB, tgtFor(~0u, entryPc));
@@ -63615,13 +63621,7 @@ struct JitLower {
         }
       }
       if (!inl && entryPc == 0 && needsStackCheck && rt.cStackLimit && argBuf) {
-        bool hasAnyCall = false;
-        for (const BcInst& bi : code)
-          if (bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::Construct || bi.op == BcOp::CallSuper) {
-            hasAnyCall = true;
-            break;
-          }
-        if (hasAnyCall)
+        if (callsDirectly(jf))
           VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
       }
       if (emitDeadline && !inl && needsStackCheck) {
@@ -83222,6 +83222,8 @@ const T = {
   tryCall: () => { const f = n => { try { return 1 + f(n + 1); } finally { n++; } }; return f(0); },
   manyLocals: () => { const f = ev("(function f(n) { " + Array.from({ length: 2000 }, (_, i) => `let a${i} = n + ${i};`).join("") + " return f(n + 1) + " + Array.from({ length: 2000 }, (_, i) => "a" + i).join("+") + "; })"); return f(0); },
   getter: () => { const o = { get x() { return 1 + this.x; } }; return o.x; },
+  hotAccessors: () => { class C { get v() { return this.v; } get a() { return this.b; } get b() { return 1 + this.a; } set s(v) { this.s = v; } } const c = new C(); let r = "";
+    for (const f of [() => c.v, () => c.a, () => { c.s = 1; }]) for (let i = 0; i < 60; i++) try { f(); } catch (e) { if (!r.includes(e.name)) r += e.name; } if (r !== "RangeError") bad.push("accessors " + r); },
   toStr: () => { const o = { toString() { return "a" + this; } }; return "" + o; },
   valueOf: () => { const o = { valueOf() { return 1 + this; } }; return +o; },
   ring: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); return o.x; },
