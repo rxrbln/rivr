@@ -32654,25 +32654,6 @@ __attribute__((noinline, cold)) static void* jvmTimerWorker(void* arg) {
   return nullptr;
 }
 
-__attribute__((noinline, cold)) static uint32_t nextUtf8Cp(const std::string& s, size_t& i) {
-  uint8_t c = (uint8_t)s[i++];
-  if (c < 0x80)
-    return c;
-  if ((c & 0xe0u) == 0xc0u && i < s.size())
-    return ((uint32_t)(c & 0x1fu) << 6) | ((uint8_t)s[i++] & 0x3fu);
-  if ((c & 0xf0u) == 0xe0u && i + 1 < s.size()) {
-    uint32_t r = ((uint32_t)(c & 0x0fu) << 12) | (((uint8_t)s[i] & 0x3fu) << 6) | ((uint8_t)s[i + 1] & 0x3fu);
-    i += 2;
-    return r;
-  }
-  if ((c & 0xf8u) == 0xf0u && i + 2 < s.size()) {
-    uint32_t r = ((uint32_t)(c & 0x07u) << 18) | (((uint8_t)s[i] & 0x3fu) << 12) | (((uint8_t)s[i + 1] & 0x3fu) << 6) | ((uint8_t)s[i + 2] & 0x3fu);
-    i += 3;
-    return r;
-  }
-  return c;
-}
-
 __attribute__((noinline, cold)) static uint32_t foldBaseLatin(uint32_t cp, bool stripAccent, bool toLower) {
   if (stripAccent) {
     if ((cp >= 0xC0 && cp <= 0xC5) || (cp >= 0xE0 && cp <= 0xE5))
@@ -32705,8 +32686,8 @@ __attribute__((noinline, cold)) static int32_t collatorCompareStr(const std::str
   auto cmpPass = [&](bool stripAccent, bool toLower) -> int32_t {
     size_t ia = 0, ib = 0;
     while (ia < a.size() && ib < b.size()) {
-      uint32_t ca = foldBaseLatin(nextUtf8Cp(a, ia), stripAccent, toLower);
-      uint32_t cb = foldBaseLatin(nextUtf8Cp(b, ib), stripAccent, toLower);
+      uint32_t ca = foldBaseLatin(vmTakeChar(a, ia), stripAccent, toLower);
+      uint32_t cb = foldBaseLatin(vmTakeChar(b, ib), stripAccent, toLower);
       if (ca != cb)
         return ca < cb ? -1 : 1;
     }
@@ -32721,7 +32702,7 @@ __attribute__((noinline, cold)) static int32_t collatorCompareStr(const std::str
   // TERTIARY/IDENTICAL: lowercase sorts before uppercase on ties (UCA default)
   size_t ia = 0, ib = 0;
   while (ia < a.size() && ib < b.size()) {
-    uint32_t ca = nextUtf8Cp(a, ia), cb = nextUtf8Cp(b, ib);
+    uint32_t ca = vmTakeChar(a, ia), cb = vmTakeChar(b, ib);
     if (ca != cb) {
       bool la = (ca >= 'a' && ca <= 'z') || (ca >= 0xE0 && ca <= 0xFF);
       bool lb = (cb >= 'a' && cb <= 'z') || (cb >= 0xE0 && cb <= 0xFF);
@@ -34010,7 +33991,7 @@ __attribute__((noinline, cold)) static bool tryBuiltinCore5(JvmRuntime& rt, cons
       if (kind == 0) {
         size_t i = 0;
         while (i < s.size()) {
-          nextUtf8Cp(s, i);
+          vmTakeChar(s, i);
           pts.push_back((int32_t)i);
         }
       } else if (kind == 1) {

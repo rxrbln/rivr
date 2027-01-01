@@ -37288,9 +37288,9 @@ static JSVal js_str_charcodeat(JSRuntime* rt, JSVal strVal, JSVal idxVal) {
       uint8_t b0 = p[0];
       if (b0 < 0x80u)
         return fromNum((double)b0);
-      if ((b0 & 0xe0u) == 0xc0u && s->len >= 2 && (p[1] & 0xc0u) == 0x80u)
+      if (b0 >= 0xc2u && b0 < 0xe0u && s->len >= 2 && (p[1] & 0xc0u) == 0x80u)
         return fromNum((double)(((b0 & 0x1fu) << 6) | (p[1] & 0x3fu)));
-      if ((b0 & 0xf0u) == 0xe0u && s->len >= 3 && (p[1] & 0xc0u) == 0x80u && (p[2] & 0xc0u) == 0x80u)
+      if ((b0 & 0xf0u) == 0xe0u && s->len >= 3 && (p[1] & 0xc0u) == 0x80u && (b0 != 0xe0u || p[1] >= 0xa0u) && (p[2] & 0xc0u) == 0x80u)
         return fromNum((double)(((b0 & 0x0fu) << 12) | ((p[1] & 0x3fu) << 6) | (p[2] & 0x3fu)));
     }
     if (const auto& fe = rt->u16Fast[JSRuntime::u16FastSlot(s)]; fe.s == s && fe.latin1)
@@ -49450,9 +49450,9 @@ int32_t JSRuntime::strU16CharCodeAt(JSString* s, int64_t target) {
     uint8_t b0 = p[0];
     if (b0 < 0x80u)
       return (int32_t)b0;
-    if ((b0 & 0xe0u) == 0xc0u && sv.size() >= 2 && (p[1] & 0xc0u) == 0x80u)
+    if (b0 >= 0xc2u && b0 < 0xe0u && sv.size() >= 2 && (p[1] & 0xc0u) == 0x80u)
       return (int32_t)(((b0 & 0x1fu) << 6) | (p[1] & 0x3fu));
-    if ((b0 & 0xf0u) == 0xe0u && sv.size() >= 3 && (p[1] & 0xc0u) == 0x80u && (p[2] & 0xc0u) == 0x80u)
+    if ((b0 & 0xf0u) == 0xe0u && sv.size() >= 3 && (p[1] & 0xc0u) == 0x80u && (b0 != 0xe0u || p[1] >= 0xa0u) && (p[2] & 0xc0u) == 0x80u)
       return (int32_t)(((b0 & 0x0fu) << 12) | ((p[1] & 0x3fu) << 6) | (p[2] & 0x3fu));
   }
   if (s->len <= 32)
@@ -75581,14 +75581,16 @@ struct JitLower {
                   Inst* rU0Asc = bitcastW(f, bU0Asc, uToF(f, bU0Asc, b0));
                   br(f, bU0Asc, bM);
                   Inst* isTwo = binW(f, bU0Chk2, Op::And,
-                                     binC(f, bU0Chk2, Op::Eq, binC(f, bU0Chk2, Op::And, b0, 0xe0), 0xc0),
+                                     binC(f, bU0Chk2, Op::LtU, binC(f, bU0Chk2, Op::Sub, b0, 0xc2), 0xe0 - 0xc2),
                                      binC(f, bU0Chk2, Op::Ne, slenN, 1));
                   condBr(f, bU0Chk2, isTwo, bU0Two, bU16Chk, 900);
                   Inst* b1 = ld(f, bU0Two, binC(f, bU0Two, Op::Add, d0p, 1), IT_W, 1, false, TC_ANY);
-                  Inst* cp2 = binW(f, bU0Two, Op::Or, binC(f, bU0Two, Op::Shl, binC(f, bU0Two, Op::And, b0, 0x1f), 6),
-                                   binC(f, bU0Two, Op::And, b1, 0x3f));
-                  Inst* rU0Two = bitcastW(f, bU0Two, uToF(f, bU0Two, cp2));
-                  br(f, bU0Two, bM);
+                  Block* bU0Good = f->newBlock(nullptr);
+                  condBr(f, bU0Two, binC(f, bU0Two, Op::Eq, binC(f, bU0Two, Op::And, b1, 0xc0), 0x80), bU0Good, bU16Chk, 999);
+                  Inst* cp2 = binW(f, bU0Good, Op::Or, binC(f, bU0Good, Op::Shl, binC(f, bU0Good, Op::And, b0, 0x1f), 6),
+                                   binC(f, bU0Good, Op::And, b1, 0x3f));
+                  Inst* rU0Two = bitcastW(f, bU0Good, uToF(f, bU0Good, cp2));
+                  br(f, bU0Good, bM);
                   auto [fe, feHit] = emitU16FastProbe(bU16Chk, sp);
                   Inst* lat = ldOffPtr(f, bU16Chk, fe, (i64)offsetof(JSRuntime::U16FastEnt, latin1), TC_HASH_DATA);
                   Inst* ulen = ldOff(f, bU16Chk, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
@@ -82889,6 +82891,19 @@ static const char* const kBlockFnScript = R"JS(
 )JS";
 
 // hostList(proto, n) makes a list of the host with n objects, hostAdd(list, v) appends to it
+// The first unit of texts with damaged bytes, as the host can give them, is U+FFFD in compiled code too
+static const char* const kDamagedScript = R"JS(
+var bad = []; const at0 = s => s.charCodeAt(0), at = (s, i) => s.charCodeAt(i), ch = s => s.charAt(0).charCodeAt(0);
+for (let i = 0; i < 3000; i++) { const s = ["a", "\u00e9", "\u07ff", "\u20ac", "\ud83d"][i % 5]; at0(s); at(s, 0); ch(s); }
+for (let i = 0; i < damaged.length; i++) for (const f of [at0, at, ch]) { const got = f(damaged[i], 0); if (got !== 0xfffd) bad.push(i + " by " + f + ": " + got); }
+)JS";
+static void addDamagedTexts(JSRuntime& rt) {
+  JSVal l = fromPtr(TAG_ARR, rt.newArray(0));
+  *rt.globalSlotAddr(rt.internGlobal("damaged")) = l;
+  for (const char* s : {"\xdcTe", "\xdd\xd7", "\xd2\xd3\x1b", "\xc2", "\xc0\x80", "\xc1\xbf", "\xe0\x80\x80", "\xe2\x82", "\xff"})
+    rt.arrAppend(asPtr<JSArray>(l), fromPtr(TAG_STR, rt.newString(s)));
+}
+
 static void addHostListFns(JSRuntime& rt) {
   *rt.globalSlotAddr(rt.internGlobal("hostList")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal* a, u32) {
     JSVal l = fromPtr(TAG_ARR, rt->newArray(0));
@@ -89346,7 +89361,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
