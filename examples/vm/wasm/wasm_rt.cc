@@ -73,6 +73,7 @@ struct TrapFrame {
   uintptr_t guardBase = 0;
   uintptr_t guardEnd = 0;
   uint32_t exnDepth = 0;
+  uintptr_t stack = 0;  // where that of the WebAssembly begins
 };
 
 thread_local TrapFrame* gTrapFrame = nullptr;
@@ -252,7 +253,7 @@ uintptr_t outermostCall() {
   const TrapFrame* frame = gTrapFrame;
   while (frame && frame->prev)
     frame = frame->prev;
-  return reinterpret_cast<uintptr_t>(frame);
+  return frame ? frame->stack : 0;
 }
 
 bool hasHandler() { return gExnFrame != nullptr; }
@@ -1389,6 +1390,7 @@ void Instance::syncFastCtx() {
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn) {
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1416,6 +1418,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1446,6 +1449,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1476,6 +1480,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1506,6 +1511,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;

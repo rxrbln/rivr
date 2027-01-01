@@ -281,12 +281,13 @@ void GcHeap::finish() {
   _limit = std::max(kMinLimit, _live);
 }
 
-// Reads the stack as words, which are not all variables of this function
-#if defined(__GNUC__)
-__attribute__((noinline, no_sanitize("address")))
-#endif
-static void markWords(GcHeap& heap, const uintptr_t* at, const uintptr_t* end) {
-  for (; at < end; at++)
+// Reads the stack from its own frame to `outer` as words, which are not all variables of this function. The addresses of
+// variables would not do: AddressSanitizer has these elsewhere
+__attribute__((noinline, no_sanitize("address"))) static void markWords(GcHeap& heap, uintptr_t outer) {
+  const uintptr_t inner = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+  const uintptr_t mask = ~(sizeof(uintptr_t) - 1);
+  const auto* end = reinterpret_cast<const uintptr_t*>(std::max(inner, outer) & mask);
+  for (const auto* at = reinterpret_cast<const uintptr_t*>(std::min(inner, outer) & mask); at < end; at++)
     heap.markWord(*at);
 }
 
@@ -294,17 +295,9 @@ void GcHeap::markStack() {
   const uintptr_t outer = outermostCall();
   if (!outer)
     return;
-#if defined(__GNUC__) && !defined(__clang__)
   __builtin_unwind_init();  // saves the registers that belong to the callers
-#else
-  jmp_buf regs;
-  setjmp(regs);
-#endif
-  const uintptr_t here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) & ~(sizeof(uintptr_t) - 1);
-  volatile uintptr_t local = 0;  // the frame address may be at either end of the frame
-  const uintptr_t inner = reinterpret_cast<uintptr_t>(&local) & ~(sizeof(uintptr_t) - 1);
-  const uintptr_t low = std::min(std::min(here, inner), outer), high = std::max(std::max(here, inner), outer);
-  markWords(*this, reinterpret_cast<const uintptr_t*>(low), reinterpret_cast<const uintptr_t*>(high));
+  markWords(*this, outer);
+  __asm__ volatile("");  // no tail call, which would drop them
 }
 
 }  // namespace rivr_wasm
