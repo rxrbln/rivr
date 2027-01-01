@@ -68,6 +68,82 @@ fn pack_argv(*u8 path, **u8 argv, *String out) {
 
 fn bool blank(u8 c) return c == ' ' || c == '\t';
 
+// A program file. The kernel loads it by its descriptor; scripts, and programs for a kernel that
+// does not know KRNL_SPAWN_ELF_FILE, are read into buf.
+struct Image {
+    i64 fd, size;
+    *u8 buf;
+    [2]u8 head;
+
+    Image() {
+        fd = -1;
+        size = 0;
+        buf = null;
+    }
+
+    ~Image() {
+        if (fd >= 0)
+            krnl_close(fd);
+        free(buf);
+    }
+
+    fn i64 open(*u8 path) {
+        i64 r = KRNL_ERR_AGAIN;
+        while (r == KRNL_ERR_AGAIN)
+            r = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, krnl_cstrlen(path),
+                KRNL_OPEN_READ | KRNL_OPEN_EXEC | KRNL_OPEN_CLOEXEC);
+        if (r < 0)
+            return krnl_open_error(r);
+        fd = r;
+        KrnlStatInfo st;
+        r = KRNL_ERR_AGAIN;
+        while (r == KRNL_ERR_AGAIN)
+            r = krnl_ring_call(KRNL_OP_STAT, fd as u32, 0, 0, 0, 0, (&st) as usize as u64);
+        if (r != 0 || st.kind != 1)
+            return -13;
+        size = st.size as i64;
+        if (size < 2)
+            return -8;
+        if (krnl_read(fd, &head[0], 2) != 2)
+            return -5;
+        if (is_script())
+            return read();
+        if (size < 52) -8 else 0
+    }
+
+    fn bool is_script() return head[0] == '#' && head[1] == '!';
+
+    // All of it, after the first two bytes
+    fn i64 read() {
+        buf = alloc(size);
+        if (buf == null)
+            return -12;
+        buf[0] = head[0];
+        buf[1] = head[1];
+        i64 off = 2;
+        while off < size {
+            i64 n = krnl_read(fd, &buf[off], size - off);
+            if (n <= 0)
+                return -5;
+            off += n;
+        }
+        0
+    }
+
+    // KRNL_OP_SPAWN or KRNL_OP_EXEC
+    fn i64 start(u8 op, u32 flags, u64 tty, *String args, u64 stdio) {
+        i64 r = krnl_ring_call(op, 0, fd as u64, size as u32, flags | KRNL_SPAWN_ELF_FILE, tty,
+            args.c() as usize as u64, args.len() as u64, stdio);
+        if (r != KRNL_ERR_INVAL)
+            return krnl_open_error(r);
+        i64 e = read();
+        if (e < 0)
+            return e;
+        krnl_open_error(krnl_ring_call(op, 0, buf as usize as u64, size as u32,
+            flags | KRNL_SPAWN_ELF_BUF, tty, args.c() as usize as u64, args.len() as u64, stdio))
+    }
+}
+
 fn i64 script(*u8 buf, i64 size, *u8 path, **u8 argv, **u8 envp, isize depth, bool replace,
         u32 input, i64 output, i64 error, u32 flags) {
     defer free(buf);
@@ -128,32 +204,14 @@ fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
         return -13;
     if (st.size < 2)
         return -8;
-    i64 total = st.size as i64;
-    *u8 elf_buf = alloc(total);
-    if (elf_buf == null)
-        return -12;
-    i64 fd = krnl_open(path, O_RDONLY);
-    if fd < 0 {
-        free(elf_buf);
-        return fd;
-    }
-    i64 off = 0;
-    while off < total {
-        i64 n = krnl_read(fd, &elf_buf[off], total - off);
-        if (n <= 0)
-            break;
-        off += n;
-    }
-    krnl_close(fd);
-    if off != total {
-        free(elf_buf);
-        return -5;
-    }
-    if (elf_buf[0] == '#' && elf_buf[1] == '!')
-        return script(elf_buf, total, path, argv, envp, depth, true, 0, 1, 2, 0);
-    if total < 52 {
-        free(elf_buf);
-        return -8;
+    Image image;
+    i64 rc = image.open(path);
+    if (rc < 0)
+        return rc;
+    if image.is_script() {
+        *u8 text = image.buf;
+        image.buf = null;  // script() frees it
+        return script(text, image.size, path, argv, envp, depth, true, 0, 1, 2, 0);
     }
     String args;
     pack_argv(path, argv, &args);
@@ -180,12 +238,10 @@ fn i64 exec_depth(*u8 path, **u8 argv, **u8 envp, isize depth) {
         }
         krnl_write_proc_env(new_env.c(), new_env.len() as i64);
     }
-    i64 r = krnl_ring_call(KRNL_OP_EXEC, 0, elf_buf as usize as u64, total as u32,
-        KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, args.c() as usize as u64, args.len() as u64);
+    i64 r = image.start(KRNL_OP_EXEC, KRNL_SPAWN_ARGV, 0, &args, 0);
     if (envp != null && had_env)
         krnl_write_proc_env(old_env.c(), old_env.len() as i64);
-    free(elf_buf);
-    krnl_open_error(r)
+    r
 }
 
 pub const i64 WNOHANG = 1;
@@ -295,44 +351,23 @@ fn i64 launch(*u8 path, **u8 argv, u32 input, i64 output = 1, i64 error = -1, u3
         return -13;
     if (st.size < 2)
         return -8;
-    i64 total = st.size as i64;
-    *u8 elf_buf = alloc(total);
-    if (elf_buf == null)
-        return -12;
-    i64 fd = krnl_open(resolved, O_RDONLY);
-    if fd < 0 {
-        free(elf_buf);
-        return fd;
-    }
-    i64 off = 0;
-    while off < total {
-        i64 n = krnl_read(fd, &elf_buf[off], total - off);
-        if (n <= 0)
-            break;
-        off += n;
-    }
-    krnl_close(fd);
-    if off != total {
-        free(elf_buf);
-        return -5;
-    }
-    if (elf_buf[0] == '#' && elf_buf[1] == '!')
-        return script(elf_buf, total, resolved, argv, null, depth, false, input, output, error,
+    Image image;
+    i64 rc = image.open(resolved);
+    if (rc < 0)
+        return rc;
+    if image.is_script() {
+        *u8 text = image.buf;
+        image.buf = null;  // script() frees it
+        return script(text, image.size, resolved, argv, null, depth, false, input, output, error,
             flags);
-    if total < 52 {
-        free(elf_buf);
-        return -8;
     }
     // kSpawnArgv preserves whitespace and empty arguments. Never truncate a command.
     String args;
     pack_argv(path, argv, &args);
     // kSpawn selects the inherited descriptors in aux[2].
-    i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV | flags,
-        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, args.c() as usize as u64,
-        args.len() as u64, spawn_stdio(input as i64, output, error));
-    free(elf_buf);
-    krnl_open_error(tid)
+    image.start(KRNL_OP_SPAWN, 2 | KRNL_SPAWN_ARGV | flags,
+        if ((flags & KRNL_SPAWN_TTY) != 0) input as u64 else 0, &args,
+        spawn_stdio(input as i64, output, error))
 }
 
 pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp, i64 tty = -1) {

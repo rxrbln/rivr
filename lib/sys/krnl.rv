@@ -102,6 +102,7 @@ pub const u32 KRNL_SPAWN_ELF_BUF = 512;
 pub const u32 KRNL_SPAWN_ARGV = 4096;
 pub const u32 KRNL_SPAWN_TTY = 1 << 14;
 pub const u32 KRNL_SPAWN_DETACH = 1 << 15;
+pub const u32 KRNL_SPAWN_ELF_FILE = 1 << 17;
 pub const isize KRNL_SPAWN_ARG_COUNT = 0;
 pub const isize KRNL_SPAWN_ARG_BYTES = 0;
 
@@ -112,7 +113,9 @@ pub const u32 KRNL_OPEN_CREATE = 4;
 pub const u32 KRNL_OPEN_APPEND = 8;
 pub const u32 KRNL_OPEN_TRUNC = 16;
 pub const u32 KRNL_OPEN_EXCLUSIVE = 32;
+pub const u32 KRNL_OPEN_CLOEXEC = 1 << 17;
 pub const u32 KRNL_OPEN_NONBLOCK = 1 << 18;
+pub const u32 KRNL_OPEN_EXEC = 1 << 19;
 pub const u32 KRNL_CREATE_MODE = 64;
 pub const u32 KRNL_CREATE_MODE_SHIFT = 8;
 pub const u32 KRNL_UNLINK_DIR = 1;
@@ -174,6 +177,8 @@ pub fn i64 krnl_errno(i64 r) {
         return -EAGAIN;
     case -14:
         return -25;  // ENOTTY
+    case -23:
+        return -26;  // ETXTBSY
     case -15:
         return -6;  // ENXIO
     case -16:
