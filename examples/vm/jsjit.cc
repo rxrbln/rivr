@@ -17684,6 +17684,9 @@ static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal fnText(JSRuntime* rt, const JSClosure* cl) {
   const JSProto* p = cl->native ? nullptr : cl->proto;
+  // "bound f" is no PropertyName, which the text of a NativeFunction asks for
+  if (cl->native == natBoundFn)
+    return fromPtr(TAG_STR, rt->newString("function () { [native code] }"));
   if (p && !p->isHostScript && !p->sourceView().empty())
     return fromPtr(TAG_STR, rt->newString(p->sourceView()));
   std::string nm(p ? p->jsName() : std::string_view());
@@ -41718,7 +41721,11 @@ struct Compiler {
     JSRuntime& rt;
     size_t before;
     explicit NewProtos(JSRuntime& r) : rt(r), before(r.protos.size()) {}
-    friend void failed(NewProtos* n) { n->rt.protos.resize(n->before); }
+    friend void failed(NewProtos* n) {
+      auto& roots = n->rt.rootProtos;
+      roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const JSProto* p) { return p->id >= n->before; }), roots.end());
+      n->rt.protos.resize(n->before);
+    }
   };
   explicit Compiler(JSRuntime& r) : rt(r) {}
 
@@ -60226,22 +60233,30 @@ struct JitLower {
         }
         // Only stack-allocate localNonEscCl[k] if every local it captures is stack-backed or entry-allocated,
         // and never store a CL_STACK closure into a heap Upval (a surviving dirty old Upval would outlive this frame).
-        for (u32 k = 0; k < n; k++) {
-          if (!localNonEscCl[k])
-            continue;
-          if (k + 1 < n && code[k + 1].op == BcOp::StoreCell) {
-            u32 dst = code[k + 1].imm;
-            if (dst >= jf->nlocals || (!stackElidedUv[dst] && !stackUvCell[dst])) {
-              localNonEscCl[k] = 0;
+        const auto stays = [&](u32 k) {
+          if (k + 1 < n && code[k + 1].op == BcOp::StoreCell)
+            if (const u32 dst = code[k + 1].imm; dst >= jf->nlocals || (!stackElidedUv[dst] && !stackUvCell[dst]))
+              return false;
+          for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
+            if (d.inLocal && (d.idx >= jf->nlocals || (!stackElidedUv[d.idx] && !stackUvCell[d.idx] && !entryAllocUv[d.idx])))
+              return false;
+          return true;
+        };
+        // A heap closure gets copies of stack cells, so its cells go to the heap as well, until nothing changes
+        for (bool more = true; more;) {
+          more = false;
+          for (u32 k = 0; k < n; k++) {
+            if (!localNonEscCl[k] || stays(k))
               continue;
-            }
+            localNonEscCl[k] = 0;
+            if (isDeferrableClosurePc(k))
+              continue;
+            for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
+              if (d.inLocal && d.idx < jf->nlocals && stackUvCell[d.idx]) {
+                stackUvCell[d.idx] = 0;
+                more = true;
+              }
           }
-          const JSProto* sub = jf->subProtos[code[k].imm];
-          for (const UpvalDesc& d : sub->upvalDescs)
-            if (d.inLocal && (d.idx >= jf->nlocals || (!stackElidedUv[d.idx] && !stackUvCell[d.idx] && !entryAllocUv[d.idx]))) {
-              localNonEscCl[k] = 0;
-              break;
-            }
         }
       }
     }
@@ -69229,6 +69244,7 @@ struct JitLower {
             slowRoots.push_back(initVals[j]);
         for (u32 j = 0; j < cnt; j++) {
           Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA}, kValTy, slowRoots.empty() ? nullptr : &slowRoots);
+          slowRoots.push_back(rS);  // its local is not live yet at this pc
           if (items[j].kind != 0)
             stVal(f, bSlow, ptrOf(f, bSlow, rS), initVals[j], TC_UPVAL_VAL);
           stVal(f, bSlow, localPtrs[items[j].slot], rS, TC_LOCAL_W);
@@ -69892,8 +69908,10 @@ struct JitLower {
                 stVal(f, bFast, localPtrs[code[pc + j].imm], boxPtr(f, bFast, uvp, TAG_UPVAL), TC_LOCAL_W);
               }
               br(f, bFast, bM);
+              std::vector<Inst*> made;  // their locals are not live yet at this pc
               for (u32 j = 0; j < runK; j++) {
-                Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA});
+                Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA}, kValTy, &made);
+                made.push_back(rS);
                 stVal(f, bSlow, localPtrs[code[pc + j].imm], rS, TC_LOCAL_W);
               }
               br(f, bSlow, bM);
@@ -85650,6 +85668,7 @@ template <typename F>
 
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
 // their first call, they collect failures in `bad`
+// Each script leaves what went wrong in `bad`, which is read before the next one starts; the last one has to have it
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1) {
   bool ok = true;
@@ -85658,15 +85677,33 @@ template <typename F>
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
     rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
+    u32 rejected = 0;
+    rt.hostUnhandledRejection = [](JSRuntime* r, JSObject*, JSVal v, void* n) {
+      ++*static_cast<u32*>(n);
+      runCaught(*r, [&] { fprintf(stderr, "unhandled rejection: %s\n", r->toString(v).c_str()); });
+    };
+    rt.hostMarkData = &rejected;
     if (setup)
       setup(rt);
-    for (const char* src : srcs)
-      ok &= evalRegression(rt, src, (mode & 2) != 0);
-    runCaught(rt, [&] { rt.drainMicrotasks(); });
-    std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
-    if (!bad.empty()) {
-      fprintf(stderr, "FAIL %s regressions (mode=%d): %s\n", what, mode, bad.c_str());
-      ok = false;
+    std::string before;
+    size_t k = 0;
+    for (const char* src : srcs) {
+      const char* failed = nullptr;
+      if (!evalRegression(rt, src, (mode & 2) != 0))
+        failed = "threw";
+      if (!runCaught(rt, [&] { rt.drainMicrotasks(); }))
+        failed = "a microtask threw";
+      if (std::exchange(rejected, 0))
+        failed = "left a rejected promise";
+      const JSVal v = *rt.globalSlotAddr(rt.internGlobal("bad"));
+      std::string bad = v == JS_TDZ || v == JS_UNDEF ? std::string() : rt.toString(v);
+      if (++k == srcs.size() && (v == JS_TDZ || v == JS_UNDEF))
+        failed = "has no result";
+      if (failed || (!bad.empty() && bad != before)) {
+        fprintf(stderr, "FAIL %s regressions (script %zu, mode=%d): %s%s%s\n", what, k, mode, failed ? failed : "", failed && !bad.empty() ? "; " : "", bad.c_str());
+        ok = false;
+      }
+      before = std::move(bad);
     }
   }
   return ok;
@@ -86149,8 +86186,21 @@ var failAll = () => {
 };
 )JS";
 
-// Memory of what was compiled until the error is free again
+// Memory of what was compiled until the error is free again, and nothing refers to it
 [[gnu::noinline, gnu::cold]] static bool runFailedCodeRegressions() {
+  {
+    JSRuntime rt(false);
+    const size_t before = rt.protos.size();
+    evalRegression(rt, "try { (0, eval)('var x = function () { return 123456789012345678901234567890n; }; { let q; let q; }'); } catch { }", false);
+    std::unordered_set<const JSProto*> known;
+    for (const auto& p : rt.protos)
+      known.insert(p.get());
+    for (const JSProto* p : rt.rootProtos)
+      if (!known.count(p)) {
+        fprintf(stderr, "FAIL functions of failed compilations: a root is freed (%zu functions, %zu before)\n", rt.protos.size(), before);
+        return false;
+      }
+  }
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33) && !defined(__SANITIZE_ADDRESS__)
   JSRuntime rt(false);
   rt.jitEnabled = false;
@@ -90087,6 +90137,33 @@ T("constructor changed", () => { const keys = o => { const r = []; for (const k 
 T("objects of a list that leave their shape", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const change of [l => delete l[3].a, l => Object.defineProperty(l[4], "b", { get() { return 100; } }), l => { l[5] = Object.assign(l[5], { c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1 }); delete l[5].b; }]) { const f = sum(), l = []; for (let i = 0; i < 20; i++) l.push(new P(i, 1)); warm(f, l); change(l); r.push(warm(f, l)); } return r.join(); }, "NaN,309,NaN");
 T("reviver in a list of objects", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const v1 of [{ b: 1, a: 9 }, 7, null, { a: 1, b: 2, c: 3 }]) { const f = sum(), src = '[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]'; warm(f, JSON.parse(src)); const l = JSON.parse(src, function (k, v) { if (k === "0") warm(f, this); return k === "1" ? v1 : v; }); try { r.push(warm(f, l)); } catch (e) { r.push(e.name); } } return r.join(); }, "24,NaN,TypeError,17");
 T("top-level with", () => { let out = ""; with ({ greet: "hi" }) { function tf() { return greet + "!"; } out = tf(); } return out; }, "hi!");
+)JS";
+
+// A captured name that is set after the closure was made, which the compiler had moved to the heap with its cells
+static const char* const kCellAfterClosureScript = R"JS(
+var bad = [];
+function T(name, f, want) { let r; try { for (let i = 0; i < 3000; i++) { r = String(f(i)); if (r !== want) break; } } catch (e) { r = e.name + ":" + e.message; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
+T("own name", () => { function o(e) { const t = e.s; function n(e) { const n = e.c; return [n, t].length; } return n(e); } return o({ c: 1 }); }, "2");
+T("own name, value", () => { function o(e) { const t = e.c; function n(e) { const n = e.c; return [n, t].join(); } return n(e); } return o({ c: 1 }); }, "1,1");
+T("own name, object", () => { function o(e) { const t = e.s; function n(e) { const n = e.c; return { n, t }; } const r = n(e); return r.n + r.t; } return o({ c: 1, s: 2 }); }, "3");
+T("choice", () => { function o(e) { const t = Array.isArray(e.s) ? { s: e.s } : void 0; function n(e) { const n = e.c; return [n, e.c, t].length; } return n(e); } return o({ c: 1 }); }, "3");
+T("two names", () => { function o(e) { const t = e.s, u = e.c; function n(e) { const n = e.c; return m(n) + t; } function m(x) { const m = x; return m + u; } return n(e); } return o({ c: 1, s: 4 }); }, "6");
+T("set again", () => { function o(e) { let t = 1; function n(e) { const n = e.c; return [n, t].join(); } const a = n(e); t = e.s; return a + n(e); } return o({ c: 1, s: 4 }); }, "1,11,4");
+T("set inside", () => { function o(e) { let t = e.s; function n(e) { const n = e.c; t += n; return [n, t].join(); } n(e); return n(e) + t; } return o({ c: 1, s: 4 }); }, "1,66");
+T("loop", () => { function o(e) { let s = ""; for (let i = 0; i < 3; i++) { const t = i; function n(e) { const n = e.c; return [n, t].join(); } s += n(e) + ";"; } return s; } return o({ c: 1 }); }, "1,0;1,1;1,2;");
+T("before", () => { function o(e) { function n(e) { const n = e.c; return [n, t].join(); } let r = 0; if (e.x) r = n(e); const t = 5; return r + n(e); } return o({ c: 1 }); }, "01,5");
+T("too early", () => { function o(e) { function n(e) { const n = e.c; return [n, t].join(); } const r = n(e); const t = 5; return r; } return o({ c: 1 }); }, "ReferenceError:Cannot access 't' before initialization");
+)JS";
+
+// Several cells of one function: a collection while the second is made has to keep the first
+static const char* const kCellsTogetherScript = R"JS(
+var bad = [], sink;
+const o1 = i => { function o(e) { const t = e.s; function n(e) { const n = e.c; return { m: n, t }; } return n(e).m; } return o({ c: 1 }); };
+const o2 = i => { const a = i, b = i + 1, c = [i]; const f = () => a + b + c[0]; return f() === 3 * i + 1; };
+const o3 = function (i, x) { let a = i, b = x, c = this; if (i % 7 === 8) a = 0; return [() => a++, () => b, () => c].map(f => typeof f()).join(); };
+const o4 = i => { let s = 0; for (let j = 0; j < 3; j++) { let p = j, q = { j }, r = j + i; const f = () => p + q.j + r; q = { j: 1 }; s += f(); } return s === 9 + 3 * i; };
+const run = (f, want, n) => { for (let i = 0; i < n; i++) { if (i % 1000 === 0) for (let j = 0; j <= i / 1000 % 11; j++) sink = i % 3000 ? { j } : () => j; let r; try { r = f(i); } catch (e) { r = String(e); } if (r !== want) { bad.push(f.name + " round " + i + ": " + r); return; } } };
+run(o1, 1, 30000); run(o2, true, 30000); run(i => o3.call(1, i, "x"), "number,string,object", 30000); run(o4, true, 30000);
 )JS";
 
 static const char* const kLooseBoolEqScript = R"JS(
@@ -94101,59 +94178,110 @@ static bool runHostFrameRegressions(bool verifyIr) {
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runHiddenPropRegressions(verifyIr) ||
-
-        !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
-        !runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr) ||
-        !runActiveGlobalRegressions(verifyIr) ||
-        !runScopeConstantRegressions(verifyIr) ||
-        !runSourceRegressions(verifyIr) ||
-        !runScriptThisRegressions(verifyIr) ||
-        !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
-        !runHiddenPrefixRegressions(verifyIr) ||
-        !runScriptScopeRegressions(verifyIr) ||
-        !runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr) ||
-        !runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr) ||
-        !runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr) ||
-        !runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr) ||
-        !runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr) ||
-        !runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr) ||
-        !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
-        !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
-        !runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr) ||
-        !runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr) ||
-        !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
-        !runScriptRegressions("methods are no constructors", {kMethodScript}, verifyIr) ||
-        !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
-        !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
-        !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
-        !runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr) ||
-        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
-        !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
-        !runImportedNameRegressions(verifyIr) || !runModuleRegressions(verifyIr) ||
-        !runColdCacheRegressions(verifyIr) || !runWarmCacheRegressions(verifyIr) ||
-        !runErrorPlaceRegressions(verifyIr) || !runHostFrameRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
-        !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
-        !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
-        !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
-        !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns) || !runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr) || !runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr) || !runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr) || !runAsyncStopRegression() || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) || !runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr) || !runScriptRegressions("late setter", {kLateSetterScript}, verifyIr) ||
-        !runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr) ||
-        !runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr) ||
-        !runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr) ||
-        !runScriptRegressions("new Function", {kDynFuncScript}, verifyIr) ||
-        !runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr) ||
-        !runScriptRegressions("early errors", {kEarlyScript}, verifyIr) ||
-        !runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr) ||
-        !runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr) ||
-        !runScriptRegressions("no modules in eval", {kEvalNoModuleScript}, verifyIr) ||
-        !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
-        !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
-        !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
-        !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
-        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) || !runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr) ||
-        !runDeoptRegressions(verifyIr))
-      ok = false;
+    ok &= runHiddenPropRegressions(verifyIr);
+    ok &= runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr);
+    ok &= runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr);
+    ok &= runActiveGlobalRegressions(verifyIr);
+    ok &= runScopeConstantRegressions(verifyIr);
+    ok &= runSourceRegressions(verifyIr);
+    ok &= runScriptThisRegressions(verifyIr);
+    ok &= runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr);
+    ok &= runHiddenPrefixRegressions(verifyIr);
+    ok &= runScriptScopeRegressions(verifyIr);
+    ok &= runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr);
+    ok &= runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr);
+    ok &= runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr);
+    ok &= runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr);
+    ok &= runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr);
+    ok &= runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr);
+    ok &= runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr);
+    ok &= runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr);
+    ok &= runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr);
+    ok &= runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr);
+    ok &= runScriptRegressions("super", {kSuperScript}, verifyIr);
+    ok &= runScriptRegressions("methods are no constructors", {kMethodScript}, verifyIr);
+    ok &= runScriptRegressions("with statement", {kWithScript}, verifyIr);
+    ok &= runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr);
+    ok &= runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr);
+    ok &= runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr);
+    ok &= runLargeRegressions(verifyIr);
+    ok &= runLargeFuncRegressions(verifyIr);
+    ok &= runArrayMemoryRegressions(verifyIr);
+    ok &= runValueHashRegressions();
+    ok &= runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr);
+    ok &= runImportedNameRegressions(verifyIr);
+    ok &= runModuleRegressions(verifyIr);
+    ok &= runColdCacheRegressions(verifyIr);
+    ok &= runWarmCacheRegressions(verifyIr);
+    ok &= runErrorPlaceRegressions(verifyIr);
+    ok &= runHostFrameRegressions(verifyIr);
+    ok &= runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr);
+    ok &= runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr);
+    ok &= runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr);
+    ok &= runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr);
+    ok &= runLazyFuncRegressions(verifyIr);
+    ok &= runSharedShapeRegressions(verifyIr);
+    ok &= runHostHookRegressions(verifyIr);
+    ok &= runStackCellRegressions(verifyIr);
+    ok &= runNewNameRegressions(verifyIr);
+    ok &= runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr);
+    ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
+    ok &= runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr);
+    ok &= runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr);
+    ok &= runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr);
+    ok &= runAsyncStopRegression();
+    ok &= runUserListRegressions();
+    ok &= runDeadLocalsRegression(verifyIr);
+    ok &= runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr);
+    ok &= runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr);
+    ok &= runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr);
+    ok &= runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr);
+    ok &= runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr);
+    ok &= runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr);
+    ok &= runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr);
+    ok &= runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr);
+    ok &= runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr);
+    ok &= runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr);
+    ok &= runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr);
+    ok &= runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr);
+    ok &= runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr);
+    ok &= runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts);
+    ok &= runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr);
+    ok &= runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr);
+    ok &= runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr);
+    ok &= runScriptRegressions("String object", {kStringObjectScript}, verifyIr);
+    ok &= runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr);
+    ok &= runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr);
+    ok &= runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr);
+    ok &= runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr);
+    ok &= runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr);
+    ok &= runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr);
+    ok &= runScriptRegressions("console never throws", {kConsoleScript}, verifyIr);
+    ok &= runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr);
+    ok &= runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr);
+    ok &= runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr);
+    ok &= runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr);
+    ok &= runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr);
+    ok &= runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr);
+    ok &= runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr);
+    ok &= runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr);
+    ok &= runScriptRegressions("late setter", {kLateSetterScript}, verifyIr);
+    ok &= runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr);
+    ok &= runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr);
+    ok &= runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr);
+    ok &= runScriptRegressions("new Function", {kDynFuncScript}, verifyIr);
+    ok &= runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr);
+    ok &= runScriptRegressions("early errors", {kEarlyScript}, verifyIr);
+    ok &= runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr);
+    ok &= runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr);
+    ok &= runScriptRegressions("no modules in eval", {kEvalNoModuleScript}, verifyIr);
+    ok &= runScriptRegressions("class URL", {kUrlScript}, verifyIr);
+    ok &= runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr);
+    ok &= runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr);
+    ok &= runScriptRegressions("this as value", {kThisValueScript}, verifyIr);
+    ok &= runScriptRegressions("result type", {kResultTypeScript}, verifyIr);
+    ok &= runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr);
+    ok &= runDeoptRegressions(verifyIr);
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
       ok = false;
@@ -94199,6 +94327,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
       ok = false;
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
       ok = false;
+    // Once more with collections as often as the allocation asks
+    const auto collectOften = [](JSRuntime& rt) { rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1; };
+    ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
+    ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
