@@ -592,8 +592,8 @@ inline bool passesVectors(u8 cc) {
 }
 
 struct FuncArena {
-  Slab<Inst, 16, 64> insts;
-  Slab<Block, 8, 64> blocks;
+  Slab<Inst, 32, 512> insts;
+  Slab<Block, 16, 256> blocks;
   void reset() {
     insts.reset();
     blocks.reset();
@@ -1126,24 +1126,24 @@ struct IRModule {
   Vec<Vec<u8>> texts;  // code as given, of functions with IRFunc::text
   u32 mainIdx = 0;
   bool hasMain = false;
-  bool wholeProgram = false;  // standalone AOT executable: all callers and vtables are visible
-  u8 size = 0;                // 1: -Os, 2: -Oz
-  u8 level = 0;               // -O level
-  bool keepPlaces = false;    // equal calls stay apart if their Loc::line or site differs: the program looks at them
-  bool verifyIr = false;      // --verify-ir: check SSA between optimizer groups
-  bool branchStats = false;   // --branch-stats: profiled branches against the static heuristics
-  bool contract = true;       // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
-  bool assoc = true;          // -fassociative-math: float sums reassociated (-O2)
-  bool minMax = true;         // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
-  bool fast = false;          // -ffast-math: approximate division and square root (VC_FAPPROX)
-  bool wrapv = false;         // -fwrapv: signed overflow is defined in C
-  bool mathErrno = true;      // C's sqrt sets errno for negative arguments
-  bool softDouble = false;    // Target::softDouble (f64 lowered in software)
-  bool strictAlias = false;   // -fstrict-aliasing: TypeClass disambiguates (-O2)
-  bool restricts = false;     // parameters declared restrict (Inst::tc)
+  bool wholeProgram = false;                // standalone AOT executable: all callers and vtables are visible
+  u8 size = 0;                              // 1: -Os, 2: -Oz
+  u8 level = 0;                             // -O level
+  bool keepPlaces = false;                  // equal calls stay apart if their Loc::line or site differs: the program looks at them
+  bool verifyIr = false;                    // --verify-ir: check SSA between optimizer groups
+  bool branchStats = false;                 // --branch-stats: profiled branches against the static heuristics
+  bool contract = true;                     // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
+  bool assoc = true;                        // -fassociative-math: float sums reassociated (-O2)
+  bool minMax = true;                       // float minima and maxima in lanes, a zero result's sign any (but -fno-associative-math)
+  bool fast = false;                        // -ffast-math: approximate division and square root (VC_FAPPROX)
+  bool wrapv = false;                       // -fwrapv: signed overflow is defined in C
+  bool mathErrno = true;                    // C's sqrt sets errno for negative arguments
+  bool softDouble = false;                  // Target::softDouble (f64 lowered in software)
+  bool strictAlias = false;                 // -fstrict-aliasing: TypeClass disambiguates (-O2)
+  bool restricts = false;                   // parameters declared restrict (Inst::tc)
   const std::atomic<bool>* stop = nullptr;  // CompileOptions::stop, looked at between passes
   bool stopped() const { return stop && stop->load(std::memory_order_relaxed); }
-  u32 wordBits = 64;          // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
+  u32 wordBits = 64;  // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
   // pointer's value is its extension (zero, sign with ptrSigned), and the
   // address operand of an access counts modulo 2^ptrBits
