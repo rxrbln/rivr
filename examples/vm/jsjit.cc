@@ -35630,7 +35630,8 @@ static JSVal js_del_global(JSRuntime* rt, uintptr_t gid64) {
   return JS_TRUE;
 }
 static JSVal js_get_new_target(JSRuntime* rt, JSClosure* cl) {
-  JSVal nt = (rt->pendingNewTargetCl == cl) ? rt->pendingNewTarget : JS_UNDEF;
+  // Compiled code calls a derived constructor without a pending one if it is its own new.target
+  JSVal nt = (rt->pendingNewTargetCl == cl) ? rt->pendingNewTarget : cl->proto->isDerivedCtor ? fromPtr(TAG_FUNC, cl) : JS_UNDEF;
   rt->pendingNewTargetCl = nullptr;
   return nt;
 }
@@ -63047,6 +63048,13 @@ struct JitLower {
           VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, savedGcPrev, TC_GC_STATE);
         VmIRBuilder{f}.ret(b, v);
       };
+      // Before a direct call of the constructor `cl` for a class that extends it
+      auto passNewTarget = [&](Block* b, const JSClosure* cl, Inst* nt) {
+        if (!cl->proto->isDerivedCtor || !cl->proto->usesNewTarget)
+          return;
+        stVal(f, b, kW(f, b, (i64)(uintptr_t)&rt.pendingNewTarget), nt, TC_GC_STATE);
+        stPtr(f, b, kW(f, b, (i64)(uintptr_t)&rt.pendingNewTargetCl), kW(f, b, (i64)(uintptr_t)cl), TC_GC_STATE);
+      };
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
                                    const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false,
                                    Block* deoptB = nullptr, Block* postDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
@@ -73693,6 +73701,8 @@ struct JitLower {
                     stOffVal(f, blk, gcFrameSlot, (i64)offsetof(GcFrame, count), kVal(f, blk, r + 1), TC_GC_STATE);
                   }
                 }
+                if (guardSuperCtor != JS_UNDEF)
+                  passNewTarget(blk, tgtCl, ctor);
                 Inst* clPtr = kW(f, blk, (i64)(uintptr_t)tgtCl);
                 Inst* c = nullptr;
                 if ((tbe && tbe->fixedArity) || (!tbe && tp->jitFast && tp->jitFastFixed)) {
@@ -73908,6 +73918,7 @@ struct JitLower {
             Block *bF = f->newBlock(nullptr), *bS = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
             Inst* curSup = ldOffVal(f, cur, clA, (i64)offsetof(JSClosure, superCtor), TC_ANY);
             condBr(f, cur, binC(f, cur, Op::Eq, curSup, (i64)jf->singleClosure->superCtor), bF, bS, 999);
+            passNewTarget(bF, supCl, curNT);
             Inst* rCall = emitJitCallTarget(bF, supCl->proto, sbe, sExtIdx, kW(f, bF, (i64)(uintptr_t)supCl), thisA, sargs, vst.size(), false);
             Inst* rtTag = binC(f, bF, Op::And, rCall, (i64)TAG_MASK);
             Inst* isObjRet = binW(f, bF, Op::And, binW(f, bF, Op::LeU, kVal(f, bF, (i64)TAG_OBJ), rtTag), binC(f, bF, Op::Ne, rtTag, (i64)TAG_STR));
@@ -79665,6 +79676,30 @@ static const char* const kForInOrderScript = R"JS(
   const p = {}, D = (k, enumerable) => Object.defineProperty(p, k, { get() { return 1; }, enumerable, configurable: true }); D('x', true); p.y = 1; T('defined', p, 'x,y'); D('z', false); p.w = 2; T('hidden', p, 'x,y,w'); delete p.x; D('x', true); T('again', p, 'y,w,x'); D('y', true); T('changed', p, 'y,w,x');
   class N { get attr() { return 1; } big() { } } for (const k of ['attr', 'big']) Object.defineProperty(N.prototype, k, { enumerable: true }); T('class', N.prototype, 'attr,big'); if (K(Object.assign(new N(), { z: 1, get big() { return 1; } })) !== 'z,big,attr') bad += 'own first;';
 )JS";
+// Constructors that are called directly by compiled code get the new.target of the class that was constructed
+static const char* const kPassedNewTargetScript = R"JS(
+  var bad = '';
+  const bases = { Map: '', Array: '', Promise: '() => {}', 'class { constructor() { this.nt = new.target; } }': '', 'function () { this.nt = (() => new.target)(); }': '' };
+  const forms = {
+    implicitB: a => `class B extends N { } class C extends B { constructor() { super(${a}); this.u = 1; } }`,
+    spreadB: a => `class B extends N { constructor(...x) { super(...x); } } class C extends B { constructor() { super(${a}); this.u = 1; } }`,
+    plainB: a => `class B extends N { constructor() { super(${a}); } } class C extends B { constructor() { super(); this.u = 1; } }`,
+    implicitC: a => `class B extends N { } class C extends B { } A = [${a}];`,
+    three: a => `class A1 extends N { } class B extends A1 { constructor(x) { super(x); } } class C extends B { constructor() { super(${a}); this.u = 1; } }`,
+    threeC: a => `class A1 extends N { constructor() { super(${a}); } } class B extends A1 { constructor() { super(); } } class C extends B { }`,
+    four: a => `class A0 extends N { constructor() { super(${a}); } } class A1 extends A0 { constructor() { super(); } } class B extends A1 { } class C extends B { constructor() { super(); } }`,
+    reflect: a => `class B extends N { } class C extends B { } make = () => Reflect.construct(B, [${a}], C);`,
+    bound: a => `class B extends N { } class C0 extends B { constructor() { super(${a}); } } class C extends C0 { constructor() { super(); } } const Q = C.bind(null); make = () => new Q;`,
+    seen: a => `class B extends N { } class C extends B { constructor() { super(${a}); if (new.target !== C) throw Error('seen'); } }`,
+    both: a => `class B extends N { constructor() { super(${a}); } } class C extends B { constructor() { super(); } } make = k => k % 3 ? new C : (Object.getPrototypeOf(new B) === B.prototype ? new C : 0);`,
+    changed: a => `class A1 extends N { constructor() { super(${a}); } } class J { } class A2 extends J { } class B extends A2 { constructor() { super(); } } class C extends B { constructor() { super(); } } make = k => { if (k === 3000) Object.setPrototypeOf(B, A1); return new C; };`,
+    throwing: a => `let on = false; class B extends N { constructor(x) { super(${a}); if (on) throw 1; } } class C extends B { constructor() { super(); } } make = k => { on = k % 7 === 0; try { new C; } catch { } on = false; if (Object.getPrototypeOf(new B) !== B.prototype) throw Error('B'); return new C; };`,
+  };
+  for (const [base, a] of Object.entries(bases)) for (const [form, text] of Object.entries(forms)) {
+    const f = (0, eval)(`(() => { let make, A = []; const N = ${base}; ${text(a)} make ??= () => new C(${form === 'implicitC' ? '...A' : ''}); return k => { const o = make(k); return Object.getPrototypeOf(o) === C.prototype && (!('nt' in o) || o.nt === C); }; })()`);
+    for (let k = 0; k < 6000; k++) { let r; try { r = f(k); } catch (e) { r = e; } if (r !== true) { bad += form + ' of ' + base + ' in call ' + k + ': ' + r + ';'; break; } }
+  }
+)JS";
 // Names that the host has hidden
 static const char* const kHiddenPropScript = R"JS(
   var bad = '';
@@ -83838,7 +83873,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
-        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) ||
+        !runScriptRegressions("result type", {kResultTypeScript}, verifyIr) || !runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr) ||
         !runDeoptRegressions(verifyIr))
       ok = false;
     // 22. Runtimes on several threads, run above
