@@ -47965,6 +47965,120 @@ struct BatchEntry {
   bool needsStackCheck = true;
 };
 
+// Which locals are read later, as one bit per local for each instruction
+struct LocalLiveness {
+  const u64* at(u32 pc) {
+    if (pc >= pcToBb.size())
+      return nullptr;
+    u32 b = pcToBb[pc];
+    if (b != cached)
+      fill(b);
+    return &rows[(size_t)(pc - bbStart[b]) * words];
+  }
+  // leader: the starts of basic blocks; always(l): local l is live everywhere
+  template <class Leader, class Always>
+  void analyze(const JSProto* jf, const Leader& leader, Always always) {
+    const auto& code = jf->code;
+    const u32 n = (u32)code.size(), nl = jf->nlocals;
+    std::vector<u32> fixed;
+    for (const BcInst& bi : code)
+      switch (bi.op) {
+      case BcOp::DirectEval: case BcOp::WithObj: case BcOp::WithHas: case BcOp::MakeArguments: case BcOp::PushTry:
+      case BcOp::Await: case BcOp::Yield: case BcOp::CollectRest: case BcOp::SliceRest: case BcOp::ObjRest: return;
+      case BcOp::Closure:
+        for (const UpvalDesc& d : jf->subProtos[bi.imm]->upvalDescs)
+          if (d.inLocal && d.idx < nl)
+            fixed.push_back(d.idx);
+        break;
+      default: break;
+      }
+    fn = jf;
+    words = (nl + 63) / 64;
+    always_.assign(words, 0);
+    for (u32 l : fixed)
+      always_[l / 64] |= 1ULL << (l % 64);
+    for (u32 l = 0; l < nl; l++)
+      if (always(l))
+        always_[l / 64] |= 1ULL << (l % 64);
+    pcToBb.resize(n);
+    for (u32 k = 0; k < n; k++) {
+      if (k == 0 || leader[k])
+        bbStart.push_back(k);
+      pcToBb[k] = (u32)bbStart.size() - 1u;
+    }
+    const u32 nB = (u32)bbStart.size();
+    bbStart.push_back(n);
+    std::vector<u64> use((size_t)nB * words), def((size_t)nB * words), in((size_t)nB * words);
+    out.assign((size_t)nB * words, 0);
+    for (u32 b = 0; b < nB; b++)
+      for (u32 k = bbStart[b]; k < bbStart[b + 1]; k++) {
+        const u32 l = code[k].imm;
+        const size_t w = (size_t)b * words + l / 64;
+        if (reads(code[k]) && l < nl)
+          use[w] |= (1ULL << (l % 64)) & ~def[w];
+        else if (writes(code[k]) && l < nl)
+          def[w] |= 1ULL << (l % 64);
+      }
+    for (bool chg = true; chg;) {
+      chg = false;
+      for (u32 b = nB; b-- > 0;) {
+        u64* o = &out[(size_t)b * words];
+        auto from = [&](u32 pc) {
+          if (pc < n)
+            for (u32 w = 0; w < words; w++)
+              o[w] |= in[(size_t)pcToBb[pc] * words + w];
+        };
+        const u32 last = bbStart[b + 1] - 1;
+        const BcInst& bi = code[last];
+        if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
+          from(bi.imm);
+        } else if (bi.op == BcOp::Switch) {
+          from(jf->switches[bi.imm].defPc);
+          for (u32 t : jf->switches[bi.imm].uniqueTargets)
+            from(t);
+        }
+        if (bi.op != BcOp::Ret && bi.op != BcOp::Throw && bi.op != BcOp::Jmp && bi.op != BcOp::Switch)
+          from(last + 1);
+        for (u32 w = 0; w < words; w++) {
+          const size_t q = (size_t)b * words + w;
+          const u64 v = use[q] | (o[w] & ~def[q]);
+          chg |= v != in[q];
+          in[q] = v;
+        }
+      }
+    }
+  }
+
+private:
+  static bool reads(const BcInst& bi) { return bi.op == BcOp::LoadLocal || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell; }
+  static bool writes(const BcInst& bi) { return bi.op == BcOp::StoreLocal || bi.op == BcOp::AllocUpval; }
+  // before or after each instruction of block b
+  void fill(u32 b) {
+    cached = b;
+    rows.resize((size_t)(bbStart[b + 1] - bbStart[b]) * words);
+    std::vector<u64> live(out.begin() + (ptrdiff_t)((size_t)b * words), out.begin() + (ptrdiff_t)((size_t)(b + 1) * words));
+    for (u32 k = bbStart[b + 1]; k-- > bbStart[b];) {
+      const BcInst& bi = fn->code[k];
+      const u32 l = bi.imm;
+      u64* row = &rows[(size_t)(k - bbStart[b]) * words];
+      for (u32 w = 0; w < words; w++)
+        row[w] = live[w] | always_[w];
+      if (l >= fn->nlocals)
+        continue;
+      if (writes(bi))
+        live[l / 64] &= ~(1ULL << (l % 64));
+      else if (reads(bi)) {
+        live[l / 64] |= 1ULL << (l % 64);
+        row[l / 64] |= 1ULL << (l % 64);
+      }
+    }
+  }
+  const JSProto* fn = nullptr;
+  u32 words = 0, cached = ~0u;
+  std::vector<u32> bbStart, pcToBb;
+  std::vector<u64> out, always_, rows;
+};
+
 struct JitLower {
   JSRuntime& rt;
   IRModule& M;
@@ -47974,6 +48088,8 @@ struct JitLower {
   const std::unordered_map<JSProto*, u32>& numFuncs;
   const std::unordered_map<JSProto*, u32>& extJitSyms;
   const std::unordered_map<JSProto*, bool>& noShapeMut;
+  std::vector<u64> rootSeen;  // by id of the value: the last call of fillRoots() that stored it
+  u64 rootStamp = 0;
   bool batchAllNoProtoMut = false;
   const std::unordered_map<JSProto*, bool>* canElideProtoMap = nullptr;
   const std::unordered_map<JSProto*, bool>* entryProtoGuardMap = nullptr;
@@ -62098,113 +62214,9 @@ struct JitLower {
           bbPredCount[k + 1]++;
       }
     }
-    // Basic-block backward liveness bitset over locals (for <= 64 locals in GC-rooting functions) to skip dead locals.
-    std::vector<u64> liveLocMask;
-    u64 alwaysLiveLocMask = 0;
-    if (needsFastGc && !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->isGen && !jf->isAsync && !inl &&
-        jf->nlocals > 0 && jf->nlocals <= 64u) {
-      bool okLive = true;
-      for (u32 k = 0; k < n; k++) {
-        BcOp op = code[k].op;
-        if (op == BcOp::DirectEval || op == BcOp::WithObj || op == BcOp::WithHas || op == BcOp::MakeArguments ||
-            op == BcOp::PushTry || op == BcOp::Await || op == BcOp::Yield || op == BcOp::CollectRest ||
-            op == BcOp::SliceRest || op == BcOp::ObjRest) {
-          okLive = false;
-          break;
-        }
-        if (op == BcOp::Closure) {
-          for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
-            if (d.inLocal && d.idx < jf->nlocals)
-              alwaysLiveLocMask |= (1ULL << d.idx);
-        }
-      }
-      if (okLive) {
-        for (u32 s = 0; s < jf->nlocals; s++)
-          if (stackElidedUv[s] || stackUvCell[s] || hoistedArr[s] || taDataSlots[s])
-            alwaysLiveLocMask |= (1ULL << s);
-        std::vector<u32> bbStart, bbEnd, pcToBb(n, 0);
-        for (u32 k = 0; k < n; k++) {
-          if (k == 0 || leader[k]) {
-            if (!bbStart.empty())
-              bbEnd.push_back(k);
-            bbStart.push_back(k);
-          }
-          pcToBb[k] = (u32)bbStart.size() - 1u;
-        }
-        if (!bbStart.empty())
-          bbEnd.push_back(n);
-        u32 nB = (u32)bbStart.size();
-        std::vector<u64> bbUse(nB, 0), bbDef(nB, 0), bbIn(nB, 0), bbOut(nB, 0);
-        for (u32 b = 0; b < nB; b++) {
-          u64 u = 0, d = 0;
-          for (u32 k = bbStart[b]; k < bbEnd[b]; k++) {
-            const BcInst& bi = code[k];
-            if (bi.op == BcOp::LoadLocal || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell) {
-              if (bi.imm < jf->nlocals)
-                u |= (1ULL << bi.imm) & ~d;
-            } else if (bi.op == BcOp::StoreLocal || bi.op == BcOp::AllocUpval) {
-              if (bi.imm < jf->nlocals)
-                d |= (1ULL << bi.imm);
-            }
-          }
-          bbUse[b] = u;
-          bbDef[b] = d;
-        }
-        bool chg = true;
-        for (u32 iter = 0; chg && iter < 64u; iter++) {
-          chg = false;
-          for (int b = (int)nB - 1; b >= 0; b--) {
-            u32 lastPc = bbEnd[(u32)b] - 1u;
-            const BcInst& bi = code[lastPc];
-            u64 om = 0;
-            if (bi.op == BcOp::Ret || bi.op == BcOp::Throw) {
-              om = 0;
-            } else if (bi.op == BcOp::Jmp) {
-              if (bi.imm < n)
-                om |= bbIn[pcToBb[bi.imm]];
-            } else if (bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish) {
-              if (bi.imm < n)
-                om |= bbIn[pcToBb[bi.imm]];
-              if (lastPc + 1 < n)
-                om |= bbIn[pcToBb[lastPc + 1]];
-            } else if (bi.op == BcOp::Switch) {
-              const auto& sw = jf->switches[bi.imm];
-              if (sw.defPc < n)
-                om |= bbIn[pcToBb[sw.defPc]];
-              for (u32 t : sw.uniqueTargets)
-                if (t < n)
-                  om |= bbIn[pcToBb[t]];
-            } else if (lastPc + 1 < n) {
-              om |= bbIn[pcToBb[lastPc + 1]];
-            }
-            u64 im = bbUse[(u32)b] | (om & ~bbDef[(u32)b]);
-            if (om != bbOut[(u32)b] || im != bbIn[(u32)b]) {
-              bbOut[(u32)b] = om;
-              bbIn[(u32)b] = im;
-              chg = true;
-            }
-          }
-        }
-        if (!chg) {
-          liveLocMask.resize(n);
-          for (u32 b = 0; b < nB; b++) {
-            u64 live = bbOut[b];
-            for (int k = (int)bbEnd[b] - 1; k >= (int)bbStart[b]; k--) {
-              const BcInst& bi = code[(u32)k];
-              u64 outK = live;
-              if (bi.op == BcOp::StoreLocal || bi.op == BcOp::AllocUpval) {
-                if (bi.imm < jf->nlocals)
-                  live &= ~(1ULL << bi.imm);
-              } else if (bi.op == BcOp::LoadLocal || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell) {
-                if (bi.imm < jf->nlocals)
-                  live |= (1ULL << bi.imm);
-              }
-              liveLocMask[(u32)k] = live | outK | alwaysLiveLocMask;
-            }
-          }
-        }
-      }
-    }
+    // Backward liveness of the locals over basic blocks, to skip dead locals in fillRoots(), which computes it
+    LocalLiveness locLive;
+    bool locLiveDone = jf->hasTry || jf->hasArguments || jf->usesNewTarget || jf->isGen || jf->isAsync || inl || !jf->nlocals;
     bool canWasmDeopt = !inl && !selfIn && !spec && !isGen && (fixedArity || osrPc != UINT32_MAX) &&
                         !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest &&
                         jf->evalSites.empty() && jf->code.size() <= 320u && jf->nlocals <= 32u &&
@@ -62485,16 +62497,17 @@ struct JitLower {
       };
       auto fillRoots = [&](Block* b, size_t keepVst, const std::vector<Inst*>* extraVals = nullptr) __attribute__((noinline, cold)) -> u32 {
         u32 r = 0;
-        std::vector<Inst*> seen;
+        rootStamp++;
         auto pushRoot = [&](Inst* v) {
           if (!v || v->ty == IT_F64)
             return;
           if (v->op == Op::Const && isPinnedConst((JSVal)v->imm))
             return;
-          for (Inst* s : seen)
-            if (s == v)
-              return;
-          seen.push_back(v);
+          if (v->id >= rootSeen.size())
+            rootSeen.resize(std::max<size_t>(v->id + 1, rootSeen.size() * 2), 0);
+          if (rootSeen[v->id] == rootStamp)
+            return;
+          rootSeen[v->id] = rootStamp;
           stOffVal(f, b, rootBufSlot, (i64)(r++) * 8, v, TC_GC_STATE);
         };
         pushRoot(clValRoot);
@@ -62503,11 +62516,15 @@ struct JitLower {
         if (inl && inl->extraRootSlots)
           for (Inst* ep : *inl->extraRootSlots)
             pushRoot(ldVal(f, b, ep, TC_LOCAL_W));
-        u64 lmask = (!liveLocMask.empty() && curLowerPc < liveLocMask.size()) ? liveLocMask[curLowerPc] : ~0ULL;
+        if (!locLiveDone) {
+          locLive.analyze(jf, leader, [&](u32 s) { return stackElidedUv[s] || stackUvCell[s] || hoistedArr[s] || taDataSlots[s]; });
+          locLiveDone = true;
+        }
+        const u64* lmask = locLive.at(curLowerPc);
         for (u32 i = 0; i < jf->nlocals; i++) {
           if (numLoc[i] || intLoc[i] != IL_NONE)
             continue;
-          if (i < 64u && !(lmask & (1ULL << i)))
+          if (lmask && !(lmask[i / 64] >> (i % 64) & 1))
             continue;
           if (locHas[i]) {
             const VItem& ci = locCache[i];
@@ -62579,10 +62596,9 @@ struct JitLower {
       auto emitBailoutExit = [&](Block* bDeopt, u32 resumePc, size_t nVst, const VItem* extraTop, bool isIc, bool isTaOob = false, bool isGlobSpec = false, bool directRet = false) __attribute__((noinline, cold)) {
         bDeopt->isDeopt = true;
         u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
-        if (!liveLocMask.empty() && resumePc < liveLocMask.size()) {
-          u64 lm = liveLocMask[resumePc];
-          for (u32 i = 0; i < nloc && i < 64u; i++)
-            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm & (1ULL << i)))
+        if (const u64* lm = locLive.at(resumePc)) {
+          for (u32 i = 0; i < nloc; i++)
+            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
               stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, (i64)JS_UNDEF), TC_LOCAL_W);
         }
         for (size_t i = 0; i < nVst; i++)
@@ -62647,10 +62663,9 @@ struct JitLower {
           bTaBailShared->isDeopt = true;
         }
         u32 nloc = jf->nlocals, nstk = (u32)(nVst + (extraTop ? 1u : 0u));
-        if (!liveLocMask.empty() && resumePc < liveLocMask.size()) {
-          u64 lm = liveLocMask[resumePc];
-          for (u32 i = 0; i < nloc && i < 64u; i++)
-            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm & (1ULL << i)))
+        if (const u64* lm = locLive.at(resumePc)) {
+          for (u32 i = 0; i < nloc; i++)
+            if (!numLoc[i] && intLoc[i] == IL_NONE && !(lm[i / 64] >> (i % 64) & 1))
               stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, (i64)JS_UNDEF), TC_LOCAL_W);
         }
         for (size_t i = 0; i < nVst; i++)
@@ -80725,6 +80740,32 @@ static const char* const kHiddenPropScript = R"JS(
   return ok;
 }
 
+// Locals that nothing reads any more are not stored at each slow call: the code does not grow with their number
+[[gnu::noinline, gnu::cold]] static bool runDeadLocalsRegression(bool verifyIr) {
+  u64 size[2] = {};
+  const u32 locals[2] = {20, 200};
+  for (u32 k = 0; k < 2; k++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    std::string names = "s = 0", body;
+    for (u32 l = 0; l < locals[k]; l++)
+      names += ", v" + std::to_string(l);
+    for (u32 n = 0; n < 200; n++) {
+      const std::string v = "v" + std::to_string(n % locals[k]);
+      body += v + " = o.p" + std::to_string(n % 30) + "; if (" + v + " === a) s += " + v + ".q;\n";
+    }
+    const std::string src = "var bad = ''; function f(a, o, n) { var " + names + "; for (let q = 0; q < n; q++) {" + body +
+                           "} return s; } const o = {}; for (let i = 0; i < 30; i++) o['p' + i] = { q: i }; f(o.p3, o, 3000);";
+    evalRegression(rt, src.c_str(), false);
+    for (const auto& b : rt.jitBundles)
+      size[k] += b->img.size;
+  }
+  if (size[1] <= size[0] * 2)
+    return true;
+  fprintf(stderr, "FAIL dead locals: %llu bytes of code with 20 locals, %llu with 200\n", (unsigned long long)size[0], (unsigned long long)size[1]);
+  return false;
+}
+
 [[gnu::noinline, gnu::cold]] static bool runLazyFuncRegressions(bool verifyIr) {
   bool ok = runScriptRegressions("lazy function", {kLazyFuncScripts[0], kLazyFuncScripts[1]}, verifyIr);
   // One large function around everything, as bundlers write it, and the size that a source needs by default
@@ -84700,7 +84741,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
-        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runUserListRegressions() || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
+        !runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr) || !runUserListRegressions() || !runDeadLocalsRegression(verifyIr) || !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
         !runScriptRegressions("this as value", {kThisValueScript}, verifyIr) ||
