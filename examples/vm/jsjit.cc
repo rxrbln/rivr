@@ -4700,8 +4700,21 @@ struct JSRuntime {
   bool execTimedOut = false;
   bool hasNoDeadlineJit = false;
 
+  // With a time limit, also one far away, the host can look after its own work in a long task: it is called at a check
+  // of the time from hostPollAtMs on, which it sets again. It runs no script and makes no value, since compiled code has
+  // not given its roots; execTimedOut = true ends the task as the limit does
+  void (*hostPoll)(JSRuntime*) = nullptr;
+  double hostPollAtMs = 0.0;
+  bool pastDeadline() {
+    if (execTimedOut || execDeadlineMs <= 0.0)
+      return execTimedOut;
+    const double now = vmNowMs();
+    if (hostPoll && now >= hostPollAtMs)
+      hostPoll(this);
+    return execTimedOut || (execDeadlineMs > 0.0 && now >= execDeadlineMs);
+  }
   [[gnu::noinline, gnu::cold]] void checkExecDeadlineSlow() {
-    if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
+    if (pastDeadline()) {
       execTimedOut = true;
       execTickCounter = UINT32_MAX;  // the next tick of compiled code looks again: a host function can have caught the error
       throwRangeError("Script execution timed out");
@@ -28143,23 +28156,19 @@ void JSRuntime::drainMicrotasks() {
     if (errTop)
       throwRangeError("Script execution timed out");
   };
-  if (execTimedOut || (execDeadlineMs > 0.0 && vmNowMs() >= execDeadlineMs)) {
+  if (pastDeadline()) {
     abortMicrotasksOnTimeout();
     return;
   }
-  constexpr u32 kMaxMicrotasksWithDeadline = 200000u;
   u32 drained = 0;
   while (!nextTicks.empty() || !microtasks.empty()) {
     if (execTimedOut) {
       abortMicrotasksOnTimeout();
       return;
     }
-    if (execDeadlineMs > 0.0) {
-      drained++;
-      if (drained >= kMaxMicrotasksWithDeadline || ((drained & 63u) == 0 && vmNowMs() >= execDeadlineMs)) {
-        abortMicrotasksOnTimeout();
-        return;
-      }
+    if ((++drained & 63u) == 0 && pastDeadline()) {
+      abortMicrotasksOnTimeout();
+      return;
     }
     Microtask mt = !nextTicks.empty() ? nextTicks.pop_front() : microtasks.pop_front();
     JSVal inlineRoots[6] = {mt.fn, mt.arg, mt.onFulfilled, mt.onRejected, mt.alsSnap,
@@ -89515,6 +89524,44 @@ struct HostEdges {
     const std::string got = rt.toString(rt.evalSource("[seen - before, outer(2), outer(0), before].join()", true));
     if (!caught || !timedOut || left || got != "0,2,-1,0") {
       fprintf(stderr, "FAIL time limit in hot functions with try: caught=%d timedOut=%d frames left=%d, %s\n", (int)caught, (int)timedOut, (int)left, got.c_str());
+      ok = false;
+    }
+  }
+  // The host is called again and again in a long task and can end it; the number of microtasks alone ends nothing
+  for (const bool jit : {false, true})
+    for (const char* src : {"for (;;);", "const spin = n => { let s = 0; while (n) s++; return s; }; for (let i = 0; i < 300; i++) spin(0); spin(1);", "const again = () => Promise.resolve().then(again); again();"}) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = jit;
+      static u32 polls;
+      polls = 0;
+      rt.execDeadlineMs = vmNowMs() + 1e7;
+      rt.hostPoll = [](JSRuntime* r) {
+        r->hostPollAtMs = vmNowMs() + 5.0;
+        r->execTimedOut = ++polls == 4;
+      };
+      const double t0 = vmNowMs();
+      ErrFrame ef;
+      rt.pushErrFrame(ef);
+      if (setjmp(ef.env) == 0) {
+        rt.evalSource(src, false);
+        rt.drainMicrotasks();
+      }
+      rt.errTop = ef.prev;
+      const double took = vmNowMs() - t0;
+      if (polls != 4 || !rt.execTimedOut || !rt.microtasks.empty() || took < 14.0) {
+        fprintf(stderr, "FAIL calls of the host in a long task (jit %d): %u calls in %.0f ms, ended %d: %s\n", (int)jit, polls, took, (int)rt.execTimedOut, src);
+        ok = false;
+      }
+    }
+  {
+    JSRuntime rt(false);
+    rt.execDeadlineMs = vmNowMs() + 1e7;
+    rt.evalSource("var n = 0; const step = () => ++n < 300000 ? Promise.resolve().then(step) : 0; step();", false);
+    rt.drainMicrotasks();
+    const double n = asNum(rt.evalSource("n", true));
+    if (n != 300000.0 || rt.execTimedOut) {
+      fprintf(stderr, "FAIL many microtasks: %.0f of 300000, ended %d\n", n, (int)rt.execTimedOut);
       ok = false;
     }
   }
