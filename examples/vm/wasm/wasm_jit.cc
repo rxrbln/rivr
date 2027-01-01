@@ -152,6 +152,7 @@ enum HostId : u32 {
   H_FIRST_CALL,
   H_IS_SUBTYPE,
   H_POLL,
+  H_LOOP_CODE,
   H_STRUCT_NEW,
   H_ARRAY_NEW,
   H_ARRAY_NEW_SEG,
@@ -216,6 +217,7 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_first_call", (void*)rivr_wasm_first_call, IT_W, 1, {IT_W}},
     {"rivr_wasm_is_subtype", (void*)rivr_wasm_is_subtype, IT_W, 2, {IT_W, IT_W}},
     {"rivr_wasm_poll", (void*)rivr_wasm_poll, IT_W, 2, {IT_W, IT_W}},
+    {"rivr_wasm_loop_code", (void*)rivr_wasm_loop_code, IT_W, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_struct_new", (void*)rivr_wasm_struct_new, IT_W, 2, {IT_W, IT_W}},
     {"rivr_wasm_array_new", (void*)rivr_wasm_array_new, kI64Ty, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_array_new_seg", (void*)rivr_wasm_array_new_seg, kI64Ty, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
@@ -885,6 +887,8 @@ done:
   return l;
 }
 
+struct WasmCompiler;
+
 }  // namespace
 
 // The code of a module. Each function is compiled at its first call, together with copies of the small functions that it
@@ -916,7 +920,8 @@ struct WasmCode {
     uint32_t at;  // in extRel32 or extGot
     bool isBranch;
   };
-  std::vector<std::vector<Site>> sites;  // calls of functions without code
+  std::vector<std::vector<Site>> sites;  // calls of functions without optimized code
+  std::unordered_map<uint64_t, void*> loopFns;  // of function and loop
   std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
   std::vector<EntryFn> entries;          // per type
 
@@ -925,7 +930,15 @@ struct WasmCode {
   bool compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err, bool isQuick = false);
   bool makeStubs(const std::vector<uint32_t>& funcs, std::string& err);
   bool makeFunc(uint32_t func, std::string& err);
+  void* makeUnit(WasmCompiler& c, u32 root, std::string& err);
+  size_t copyLimit(uint32_t func) const;
   bool startsQuick(uint32_t func) const;
+  void* makeLoopCode(uint32_t func, uint32_t loop, std::string& err);
+  // How often a function runs in the code of the quick compiler, a round of a loop counts as well. Then it ran about 4 MB
+  // of WebAssembly, and the optimizer is worth its time
+  int32_t quickRuns(uint32_t func) const {
+    return (int32_t)(1 + (4 << 20) / (64 + mod.funcs[func - numImportedFuncs].code.size()));
+  }
   EntryFn entry(uint32_t typeIdx, std::string& err);
 };
 
@@ -956,7 +969,9 @@ struct WasmCompiler {
   const uint32_t numImportedFuncs;
   std::vector<uint32_t> bodies, externs, types, fastTypes;  // what this unit has an index for
   size_t copied = 0, copyLimit = 0;
-  bool isQuick = false;  // counts its calls
+  u32 loopSig = UINT32_MAX;  // quick code is a unit of one function
+  bool isQuick = false;  // counts its calls and rounds of loops
+  bool hasStateAtLoop = false;  // values on the stack or a handler, so that optimized code can not go on there
   struct VecConst16 {
     uint8_t bytes[16];
     u32 gIdx;
@@ -1056,6 +1071,15 @@ struct WasmCompiler {
       return false;
     copied += n;
     return true;
+  }
+  // fn(ctx, locals) with the result of the function's type
+  u32 loopSigOf(uint32_t typeIdx) {
+    if (loopSig == UINT32_MAX) {
+      FuncType ft;
+      ft.results = mod.types[typeIdx].results;
+      loopSig = addSig(ft, 2);
+    }
+    return loopSig;
   }
   // The index of a function of the module in this unit
   u32 funcOf(uint32_t func, bool root = false) {
@@ -1610,7 +1634,7 @@ struct WasmCompiler {
     std::vector<Inst*> args;
   };
 
-  bool compileFunc(uint32_t defIdx, IRFunc* f, std::string& err, PeelCtx* peel = nullptr) {
+  bool compileFunc(uint32_t defIdx, IRFunc* f, std::string& err, PeelCtx* peel = nullptr, uint32_t enterLoop = UINT32_MAX) {
     const FuncBody& fb = mod.funcs[defIdx];
     const FuncType& ft = mod.types[fb.typeIdx];
 
@@ -1620,7 +1644,8 @@ struct WasmCompiler {
     if (hasTryTable && !peel)
       f->returnsTwice = true;
 
-    bool canSelfPeel = !peel && !isQuick && !hasTryTable && !bi.loop && !bi.complex && bi.selfCalls >= 1 && bi.selfCalls <= 2 &&
+    const bool entersLoop = enterLoop != UINT32_MAX;
+    bool canSelfPeel = !peel && !isQuick && !entersLoop && !hasTryTable && !bi.loop && !bi.complex && bi.selfCalls >= 1 && bi.selfCalls <= 2 &&
                        fb.code.size() <= 48 && ft.results.size() <= 1 &&
                        (ft.results.empty() || ft.results[0] != ValType::V128);
 
@@ -1638,6 +1663,8 @@ struct WasmCompiler {
       localTypes.push_back(lt);
       u32 sl = addSlot(f, wasmSlotSize(lt));
       localSlots.push_back(sl);
+      if (entersLoop)
+        continue;
       Inst* a = nullptr;
       if (peel) {
         a = peel->args[i];
@@ -1809,7 +1836,15 @@ struct WasmCompiler {
       storeField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, left, 4, hasTryTable);
     }
     Block* selfTailHdr = newBlk(f);
-    br(f, cur, selfTailHdr);
+    Block* const enterB = entersLoop ? newBlk(f) : nullptr;
+    Inst* enterLocals = nullptr;
+    if (entersLoop) {
+      enterLocals = emit(f, cur, Op::Arg, IT_W);
+      enterLocals->imm = 1;
+      condBr(f, cur, cnst(f, cur, 0), selfTailHdr, enterB);  // not from the start
+    } else {
+      br(f, cur, selfTailHdr);
+    }
     cur = selfTailHdr;
     if (countsCalls)
       emitRound(ctxRounds(), cnst(f, cur, 1), [&](Block* b, Inst* left, bool) {
@@ -1838,6 +1873,44 @@ struct WasmCompiler {
         storeField(f, cur, slotAddr(f, cur, sl), 0, z, wasmSlotSize(lt), hasTryTable);
       }
     }
+
+    for (size_t i = 0; entersLoop && i < localTypes.size(); i++) {
+      const ValType lt = localTypes[i];
+      storeToSlot(f, enterB, localSlots[i],
+                  loadField(f, enterB, enterLocals, (i64)i * 8, wasmSlotSize(lt), wasmToIrTy(lt)), lt, hasTryTable);
+    }
+    // At the start of a round in quick code: goes on in optimized code when enough has run. That leaves the function there
+    uint32_t loops = 0, loopDepth = 0;
+    u32 enterSlot = UINT32_MAX;
+    auto emitEnterLoop = [&](uint32_t loop) {
+      const int32_t runs = code.quickRuns(selfWasmIdx);
+      Inst* at = cnst(f, cur, (i64)(uintptr_t)&code.out.callsLeft[selfWasmIdx]);
+      Inst* left = emit(f, cur, Op::Sub, IT_W, loadField(f, cur, at, 0, 4, IT_W, true, true, TC_WASM_CTX), cnst(f, cur, 1));
+      storeField(f, cur, at, 0, left, 4, true, TC_WASM_CTX);
+      Block *hotB = newBlk(f), *enterB = newBlk(f), *goOnB = newBlk(f);
+      // An inner loop waits for the next round of the outer one, unless that takes long
+      Inst* isHot = emit(f, cur, Op::LtS, IT_W, left, cnst(f, cur, loopDepth ? -4 * (i64)runs : 0));
+      vmEmitCondBrProb(f, cur, isHot, hotB, goOnB, VM_PROB_UNLIKELY);
+      cur = hotB;
+      Inst* fn = emitCall(f, cur, hostFn(H_LOOP_CODE), IT_W, {ctx, cnst(f, cur, selfWasmIdx), cnst(f, cur, loop)});
+      condBr(f, cur, fn, enterB, goOnB);
+      cur = enterB;
+      if (enterSlot == UINT32_MAX) {
+        enterSlot = f->slots.n;
+        f->slots.push(Slot{(u32)std::max<size_t>(1, localTypes.size()) * 8, 8});
+      }
+      for (size_t i = 0; i < localTypes.size(); i++)
+        storeField(f, cur, slotAddr(f, cur, enterSlot), (i64)i * 8, loadFromSlot(f, cur, localSlots[i], localTypes[i], hasTryTable),
+                   wasmSlotSize(localTypes[i]));
+      emitLeave();
+      Inst* call = emit(f, cur, Op::CallInd, f->retTy, fn, ctx, slotAddr(f, cur, enterSlot));
+      call->imm = loopSigOf(fb.typeIdx);
+      if (f->retVal)
+        emit(f, cur, Op::Ret, IT_VOID, call);
+      else
+        emit(f, cur, Op::Ret, IT_VOID);
+      cur = goOnB;
+    };
 
     std::vector<std::pair<Inst*, ValType>> vstack;
     std::vector<CtrlFrame> cstack;
@@ -2437,6 +2510,7 @@ struct WasmCompiler {
         for (ValType rt : cf.resultTypes)
           cf.resultSlots.push_back(addSlot(f, wasmSlotSize(rt)));
         cf.endBlk = newBlk(f);
+        const uint32_t loop = op == 0x03 ? loops++ : UINT32_MAX;
 
         if (isDead()) {
           cf.unreachable = true;
@@ -2458,8 +2532,19 @@ struct WasmCompiler {
             storeToSlot(f, cur, cf.paramSlots[k], v.first, cf.paramTypes[k]);
           }
           cf.stackHeight = vstack.size();
+          const bool isInTry = std::any_of(cstack.begin(), cstack.end(), [](const CtrlFrame& c) { return c.kind >= 4; });
+          if (isQuick && !peel && (nParams || !vstack.empty() || isInTry)) {
+            hasStateAtLoop = true;
+            return false;
+          }
+          if (loop == enterLoop) {
+            Block* goOnB = newBlk(f);
+            br(f, cur, goOnB);
+            br(f, enterB, goOnB);
+            cur = goOnB;
+          }
           Block* hdr = newBlk(f);
-          const CountedLoop counted = hasRounds && !hasTryTable ? scanLoop(mod, r) : CountedLoop{};
+          const CountedLoop counted = hasRounds && !hasTryTable && !isQuick ? scanLoop(mod, r) : CountedLoop{};
           if (counted.isCounted) {
             cf.againBlk = newBlk(f);
             cf.againPos = r.pos;
@@ -2471,6 +2556,10 @@ struct WasmCompiler {
           cf.breakBlk = hdr;
           if (hasRounds && !counted.isCounted && !counted.isOnce)
             emitLoopRound();
+          if (isQuick && !peel) {
+            loopDepth = (uint32_t)std::count_if(cstack.begin(), cstack.end(), [](const CtrlFrame& c) { return c.kind == 2; });
+            emitEnterLoop(loop);
+          }
           for (size_t k = 0; k < nParams; k++)
             push(loadFromSlot(f, cur, cf.paramSlots[k], cf.paramTypes[k]), cf.paramTypes[k]);
           cstack.push_back(std::move(cf));
@@ -5996,29 +6085,34 @@ bool WasmCode::makeStubs(const std::vector<uint32_t>& funcs, std::string& err) {
   return true;
 }
 
-// Whether the first code of a function comes from the quick compiler. The optimized one follows at a later call, so loops,
-// which may run long in a single call, have it from the start
+// Whether the first code of a function comes from the quick compiler. The optimized one follows at a later call or round of
+// a loop
 bool WasmCode::startsQuick(uint32_t func) const {
   if (func < numImportedFuncs)
     return false;
   const BodyInfo bi = scanBody(mod, mod.funcs[func - numImportedFuncs], func);
-  return !bi.loop && !bi.tail && !bi.tryTable;
+  if (bi.tail)
+    return false;
+  if (!bi.loop)
+    return true;
+  const FuncBody& fb = mod.funcs[func - numImportedFuncs];
+  const std::vector<ValType>& params = mod.types[fb.typeIdx].params;
+  return std::find(params.begin(), params.end(), ValType::V128) == params.end() &&
+         std::find(fb.locals.begin(), fb.locals.end(), ValType::V128) == fb.locals.end();
 }
 
-// The first code of a function, or the optimized one in its place when it was called often
-bool WasmCode::makeFunc(uint32_t func, std::string& err) {
-  static constexpr size_t kQuickBytes = 4 << 20;  // of WebAssembly that run before the optimizer is worth its time
+size_t WasmCode::copyLimit(uint32_t func) const {
   const size_t size = func < numImportedFuncs ? 0 : mod.funcs[func - numImportedFuncs].code.size();
-  const bool isQuick = !out.hasCode[func] && startsQuick(func);
-  WasmCompiler c(*this);
-  c.isQuick = isQuick;
-  c.copyLimit = isQuick ? 0 : 8 * WasmCompiler::kCopyBytes + 2 * size;
-  const u32 root = c.funcOf(func, true);
+  return 8 * WasmCompiler::kCopyBytes + 2 * size;
+}
+
+// Compiles the unit and returns the code of its function `root`
+void* WasmCode::makeUnit(WasmCompiler& c, u32 root, std::string& err) {
   for (size_t k = 0; k < c.bodies.size(); k++)
     if (!c.compileBody(c.bodies[k], err))
-      return false;
-  if (!makeStubs(c.externs, err) || (isQuick && !makeStubs({func}, err)))
-    return false;
+      return nullptr;
+  if (!makeStubs(c.externs, err))
+    return nullptr;
   std::unordered_map<Sym, uint32_t> names;
   for (uint32_t f : c.externs) {
     const Sym name = c.M.funcs[c.at.func[f]]->name;
@@ -6026,22 +6120,9 @@ bool WasmCode::makeFunc(uint32_t func, std::string& err) {
     c.syms.push(JitSym{S(name), out.stubFns[f]});
   }
   Obj obj;
-  if (!compile(c.M, c.syms, isQuick ? 1 : 2, obj, err, isQuick))
-    return false;
+  if (!compile(c.M, c.syms, c.isQuick ? 1 : 2, obj, err, c.isQuick))
+    return nullptr;
   JitImage* img = images.back().get();
-  void* fn = img->func(obj, root);
-  out.stubFns[func] = out.codeFns[func] = fn;
-  out.hasCode[func] = true;
-  out.isOptimized[func] = !isQuick;
-  out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
-  out.callsLeft[func] = isQuick ? (int32_t)(1 + kQuickBytes / (64 + size)) : 0;
-  for (const Site& at : sites[func])
-    if (at.isBranch)
-      at.img->patchExtCall(at.img->extRel32[at.at], fn);
-    else
-      at.img->patchGotSlot(at.at, fn);
-  if (!isQuick)
-    std::vector<Site>().swap(sites[func]);
   auto addSite = [&](Sym name, uint32_t at, bool isBranch) {
     if (auto it = names.find(name); it != names.end() && !out.isOptimized[it->second])
       sites[it->second].push_back({img, at, isBranch});
@@ -6050,7 +6131,59 @@ bool WasmCode::makeFunc(uint32_t func, std::string& err) {
     addSite(img->extRel32[i].first, i, true);
   for (uint32_t i = 0; i < img->extGot.n; i++)
     addSite(img->extGot[i].first, i, false);
+  return img->func(obj, root);
+}
+
+// The first code of a function, or the optimized one in its place when it was called often
+bool WasmCode::makeFunc(uint32_t func, std::string& err) {
+  void* fn = nullptr;
+  bool isQuick = !out.hasCode[func] && startsQuick(func);
+  if (isQuick) {
+    WasmCompiler c(*this);
+    c.isQuick = true;
+    fn = makeUnit(c, c.funcOf(func, true), err);
+    if (!fn && !c.hasStateAtLoop)
+      return false;
+    isQuick = fn != nullptr;
+  }
+  if (isQuick && !makeStubs({func}, err))
+    return false;
+  if (!isQuick) {
+    WasmCompiler c(*this);
+    c.copyLimit = copyLimit(func);
+    fn = makeUnit(c, c.funcOf(func, true), err);
+    if (!fn)
+      return false;
+  }
+  out.stubFns[func] = out.codeFns[func] = fn;
+  out.hasCode[func] = true;
+  out.isOptimized[func] = !isQuick;
+  out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
+  out.callsLeft[func] = isQuick ? quickRuns(func) : 0;
+  for (const Site& at : sites[func])
+    if (at.isBranch)
+      at.img->patchExtCall(at.img->extRel32[at.at], fn);
+    else
+      at.img->patchGotSlot(at.at, fn);
+  if (!isQuick)
+    std::vector<Site>().swap(sites[func]);
   return true;
+}
+
+void* WasmCode::makeLoopCode(uint32_t func, uint32_t loop, std::string& err) {
+  void*& fn = loopFns[(uint64_t)func << 32 | loop];
+  if (!fn) {
+    WasmCompiler c(*this);
+    c.copyLimit = copyLimit(func);
+    const uint32_t def = func - numImportedFuncs;
+    FuncType ft;
+    ft.params.push_back(sizeof(void*) == 8 ? ValType::I64 : ValType::I32);  // the locals
+    ft.results = mod.types[mod.funcs[def].typeIdx].results;
+    IRFunc* f = c.addFunc("loop", func, ft, true);
+    if (c.compileFunc(def, f, err, nullptr, loop))
+      fn = makeUnit(c, f->index, err);
+  }
+  return fn;
 }
 
 EntryFn WasmCode::entry(uint32_t typeIdx, std::string& err) {
@@ -6084,6 +6217,13 @@ void* CompiledModule::code(uint32_t func, std::string& err) {
     callsLeft[func] = INT32_MAX;  // goes on with what there is
   }
   return codeFns[func];
+}
+
+void* CompiledModule::loopCode(uint32_t func, uint32_t loop, std::string& err) {
+  void* fn = _code->makeLoopCode(func, loop, err);
+  if (!fn)
+    callsLeft[func] = INT32_MAX;  // goes on with what there is
+  return fn;
 }
 
 void* CompiledModule::callable(uint32_t func) {

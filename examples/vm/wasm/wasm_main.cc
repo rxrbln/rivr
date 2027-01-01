@@ -2451,8 +2451,65 @@ static int runTests(bool verifyIR) {
     check("hot_fib", inst.call("fib", {Val::makeI32(27)}, res, &err) && res[0].u.i32 == 196418 && compiled == 2);
     compiled = 0;
     check("hot_run", inst.call("run", {Val::makeI32(200000)}, res, &err) && res[0].u.f64 == 219902344649531230);
-    if (!check("hot_again", compiled == 10))  // the loop and odd, which even then has a copy of, once; the others twice
+    if (!check("hot_again", compiled == 11))  // each twice, but odd, as even has a copy of it then
       std::fprintf(stderr, "  compiled %zu\n", compiled);
+  }
+  // Loops of a single call change to optimized code while they run, with the values of the locals
+  {
+    // nest: a loop in another, in the else part of an if, with locals of all types; inner: a long inner loop, two results;
+    // values: a loop while there is another value on the stack, which is optimized at once; none: a short loop
+    // caught: a handler in the loop, and a function that throws; held: a loop in the block of a handler, optimized at once
+    static const uint8_t kLoops[] = {
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 31, 6, 95, 1, 127, 1, 96, 1, 127, 1, 127, 96, 1, 127, 0, 96, 2, 127, 124,
+        1, 124, 96, 1, 127, 2, 127, 126, 96, 0, 2, 127, 126, 3, 8, 7, 3, 4, 1, 2, 1, 1, 1, 13, 3, 1, 0, 2, 7, 48,
+        6, 4, 110, 101, 115, 116, 0, 0, 5, 105, 110, 110, 101, 114, 0, 1, 6, 118, 97, 108, 117, 101, 115, 0, 2,
+        4, 110, 111, 110, 101, 0, 3, 6, 99, 97, 117, 103, 104, 116, 0, 5, 4, 104, 101, 108, 100, 0, 6, 10, 226,
+        2, 7, 138, 1, 4, 2, 127, 1, 126, 1, 125, 1, 99, 0, 65, 5, 251, 0, 0, 33, 6, 67, 0, 0, 0, 63, 33, 5, 66,
+        125, 33, 4, 32, 0, 65, 0, 72, 4, 64, 68, 0, 0, 0, 0, 0, 0, 240, 191, 15, 5, 2, 64, 3, 64, 65, 0, 33, 3,
+        3, 64, 32, 4, 66, 5, 126, 32, 3, 173, 124, 33, 4, 32, 1, 32, 5, 187, 160, 33, 1, 32, 3, 65, 1, 106, 34,
+        3, 65, 172, 2, 73, 13, 0, 11, 32, 6, 32, 6, 251, 2, 0, 0, 32, 3, 106, 251, 5, 0, 0, 32, 2, 65, 1, 106, 34,
+        2, 32, 0, 78, 13, 1, 12, 0, 11, 0, 11, 11, 32, 1, 32, 6, 251, 2, 0, 0, 183, 160, 32, 4, 167, 183, 160, 11,
+        45, 1, 2, 127, 3, 64, 3, 64, 32, 1, 65, 3, 108, 32, 2, 106, 33, 1, 32, 2, 65, 1, 106, 34, 2, 32, 0, 71,
+        13, 0, 11, 32, 1, 69, 4, 64, 12, 1, 11, 11, 32, 1, 32, 2, 172, 11, 24, 0, 32, 0, 65, 3, 108, 3, 127, 32,
+        0, 65, 1, 107, 33, 0, 32, 0, 13, 0, 65, 11, 11, 106, 11, 14, 0, 3, 64, 32, 0, 65, 1, 107, 34, 0, 13, 0,
+        11, 11, 17, 0, 32, 0, 65, 7, 112, 69, 4, 64, 32, 0, 8, 0, 11, 65, 1, 11, 51, 1, 2, 127, 3, 64, 2, 64, 2,
+        127, 31, 64, 1, 0, 0, 0, 32, 2, 32, 1, 16, 4, 106, 33, 2, 12, 2, 11, 0, 11, 32, 2, 106, 33, 2, 11, 32, 1,
+        65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32, 2, 11, 56, 1, 2, 127, 2, 127, 31, 64, 1, 0, 0, 0, 3, 64, 32,
+        2, 32, 1, 65, 7, 108, 65, 1, 106, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32,
+        1, 65, 7, 108, 16, 4, 26, 11, 0, 11, 32, 2, 106, 11};
+    for (const bool isPolled : {false, true}) {
+      auto m = std::make_shared<rivr_wasm::Module>();
+      std::string err;
+      check("parse_loops", parseModule(kLoops, sizeof kLoops, *m, &err) && validateModule(*m, &err));
+      HostImports hi;
+      if (isPolled)
+        hi.poll = [] { return false; };
+      Instance inst;
+      check("inst_loops", inst.instantiate(m, hi, &err, verifyIR));
+      size_t compiled = 0;
+      inst.compiled = [&](double) { compiled++; };
+      std::vector<Val> res;
+      auto isRight = [&](const char* name, size_t codes) {
+        if (!check(name, compiled == codes))
+          std::fprintf(stderr, "  compiled %zu, polled %d\n", compiled, (int)isPolled);
+        compiled = 0;
+      };
+      check("loop_short", inst.call("nest", {Val::makeI32(3), Val::makeF64(1)}, res, &err) && res[0].u.f64 == -957765233);
+      isRight("loop_short_codes", 1);
+      check("loop_nest", inst.call("nest", {Val::makeI32(2000), Val::makeF64(1.25)}, res, &err) && res[0].u.f64 == 323316803.25);
+      isRight("loop_nest_codes", 1);
+      check("loop_inner", inst.call("inner", {Val::makeI32(900000)}, res, &err) && res[0].u.i32 == 2093588304 &&
+                              res[1].u.i64 == 900000);
+      isRight("loop_inner_codes", 2);
+      check("loop_values", inst.call("values", {Val::makeI32(100000)}, res, &err) && res[0].u.i32 == 300011);
+      isRight("loop_values_codes", 1);
+      check("loop_none", inst.call("none", {Val::makeI32(10)}, res, &err));
+      isRight("loop_none_codes", 1);
+      check("loop_caught", inst.call("caught", {Val::makeI32(100000)}, res, &err) && res[0].u.i32 == 714349999);
+      isRight("loop_caught_codes", 3);
+      check("loop_held", inst.call("held", {Val::makeI32(100000)}, res, &err) && res[0].u.i32 == 800000);
+      isRight("loop_held_codes", 1);
+    }
   }
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;

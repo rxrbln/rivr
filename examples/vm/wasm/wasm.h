@@ -911,6 +911,8 @@ struct CompiledModule {
   void* code(uint32_t func, std::string& err);
   // Whether code() compiles
   bool isWanted(uint32_t func) const { return !hasCode[func] || (!isOptimized[func] && callsLeft[func] <= 0); }
+  // Optimized code that goes on in a loop of the function with the values of its locals, 8 bytes each: fn(ctx, locals)
+  void* loopCode(uint32_t func, uint32_t loop, std::string& err);
   void* callable(uint32_t func);
   EntryFn entry(uint32_t typeIdx, std::string& err);
   bool isNoTrap(uint32_t func) const;
@@ -953,6 +955,7 @@ public:
 
   // The code of a function, compiled if there is none yet, or null with the reason in err
   void* codeOf(uint32_t funcIdx, std::string& err);
+  void* loopCode(uint32_t funcIdx, uint32_t loop);
   void* firstCall() {  // of ctx->lazyIdx, by its stub
     std::string err;
     return codeOf(_ctx.lazyIdx, err);
@@ -1080,6 +1083,7 @@ void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t 
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
 void* rivr_wasm_first_call(WasmCtx* ctx);
 int32_t rivr_wasm_poll(WasmCtx* ctx, int32_t rounds);  // the number of rounds until the next call
+void* rivr_wasm_loop_code(WasmCtx* ctx, uint32_t func, uint32_t loop);
 uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super);  // the ids of two types
 void* rivr_wasm_struct_new(WasmCtx* ctx, const Rtt* rtt);      // its fields have no values
 uint64_t rivr_wasm_array_new(WasmCtx* ctx, uint32_t typeIdx, uint32_t n);

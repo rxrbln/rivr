@@ -702,6 +702,15 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
   return fn;
 }
 
+void* Instance::loopCode(uint32_t funcIdx, uint32_t loop) {
+  const double from = vmNowMs();
+  std::string err;
+  void* fn = _compiled->loopCode(funcIdx, loop, err);
+  if (compiled)
+    compiled(vmNowMs() - from);
+  return fn;
+}
+
 // Puts the code into the tables in place of the stubs, when as much was compiled as there is to search
 void Instance::replaceStubs() {
   size_t entries = 0;
@@ -882,6 +891,8 @@ void rivr_wasm_array_init_data(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t
 void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n) {
   ctx->inst->arrayInitElem(dst, at, elemIdx, from, n);
 }
+
+void* rivr_wasm_loop_code(WasmCtx* ctx, uint32_t func, uint32_t loop) { return ctx->inst->loopCode(func, loop); }
 
 uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super) { return rttOf(sub)->isA(rttOf(super)); }
 
