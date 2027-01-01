@@ -1804,6 +1804,17 @@ void listTargets() {
     printf("%s\t%s\t%s\n", t.name, t.backend, t.make ? "built" : "not-built");
 }
 
+const char* defaultTarget(std::string_view host) {
+  for (std::string_view preferred : {host, std::string_view("rv64")})
+    for (const auto& t : targetRegistry())
+      if (preferred == t.name && t.make)
+        return t.name;
+  for (const auto& t : targetRegistry())
+    if (t.make)
+      return t.name;
+  return nullptr;
+}
+
 Target* targetByName(std::string_view name) {
   for (const auto& t : targetRegistry())
     if (name == t.name) {

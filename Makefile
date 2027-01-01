@@ -4,9 +4,10 @@
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -g
-# -ffp-contract=off: the compiler's own arithmetic is the same on hosts with
-# and without fused multiply-add, and with it the code it writes
-RIVR_BASE_CXXFLAGS := $(CXXFLAGS) -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables -ffp-contract=off
+# The compiler's own arithmetic and the code it writes must not depend on
+# fused multiply-add, in native and self-hosted builds alike.
+RIVR_FP_FLAGS := -ffp-contract=off
+RIVR_BASE_CXXFLAGS := $(CXXFLAGS) -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-asynchronous-unwind-tables $(RIVR_FP_FLAGS)
 
 ALL_BACKENDS := alpha arm arm32 avr avr32 bfin bpf hppa i860 ia64 m68k mips ppc riscv sh sparc x86
 BACKENDS ?= $(ALL_BACKENDS)
@@ -95,7 +96,7 @@ $(BUILD)/rivr: $(OBJ) $(BUILD)/.link
 DOS_SRC := $(filter comp/% front/% codegen/x86/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
            lib/selfhost/libc.cc lib/selfhost/i386.rv lib/math.rv lib/sys/i386-dos.rv
 $(BUILD)/rivr.exe: $(BUILD)/rivr $(DOS_SRC) $(wildcard lib/selfhost/* lib/selfhost/sys/*)
-	$(BUILD)/rivr --target i386-dos -mieee -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
+	$(BUILD)/rivr --target i386-dos -mieee -O2 $(RIVR_FP_FLAGS) -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
 		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-dos"' $(RIVR_VERSION_FLAG) -o $@ $(DOS_SRC)
 
 # and for Windows: rivr9x.exe for 95, 98 and Me, rivrxp.exe from XP on; the JIT
@@ -104,7 +105,7 @@ WIN_SRC := $(filter-out lib/sys/%,$(DOS_SRC)) lib/selfhost/dl.rv lib/sys/i386-wi
 $(BUILD)/rivr9x.exe: OS_VERSION := 4.0
 $(BUILD)/rivrxp.exe: OS_VERSION := 5.1
 $(BUILD)/rivr9x.exe $(BUILD)/rivrxp.exe: $(BUILD)/rivr $(WIN_SRC) $(wildcard lib/selfhost/* lib/selfhost/sys/*)
-	$(BUILD)/rivr --target i386-windows --os-version $(OS_VERSION) -mieee -O2 -w -std=c++17 -I . -I comp -I lib/selfhost \
+	$(BUILD)/rivr --target i386-windows --os-version $(OS_VERSION) -mieee -O2 $(RIVR_FP_FLAGS) -w -std=c++17 -I . -I comp -I lib/selfhost \
 		-DRIVR_NO_DLOPEN -Dthread_local= -DRIVR_BACKEND_X86 '-DRIVR_HOST_TARGET="i386-windows"' \
 		'-DRIVR_HOST_OS_VERSION="$(OS_VERSION)"' $(RIVR_VERSION_FLAG) -o $@ $(WIN_SRC)
 
@@ -112,14 +113,14 @@ $(BUILD)/rivr9x.exe $(BUILD)/rivrxp.exe: $(BUILD)/rivr $(WIN_SRC) $(wildcard lib
 MACPPC_SRC := $(filter comp/% front/% codegen/ppc/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
               lib/selfhost/libc.cc lib/selfhost/ppc.rv lib/math.rv lib/sys/ppc-macos.rv
 $(BUILD)/rivr-ppc-macos: $(BUILD)/rivr $(MACPPC_SRC) $(wildcard lib/selfhost/* lib/selfhost/*/*)
-	$(BUILD)/rivr --target ppc-macos -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
+	$(BUILD)/rivr --target ppc-macos -O2 $(RIVR_FP_FLAGS) -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
 		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_PPC '-DRIVR_HOST_TARGET="ppc-macos"' $(RIVR_VERSION_FLAG) -o $@ $(MACPPC_SRC)
 
 # and for AmigaOS, without an FPU
 AMIGA_SRC := $(filter comp/% front/% codegen/m68k/%,$(SRC)) $(sort $(wildcard codegen/*.cc)) \
              lib/selfhost/libc.cc lib/selfhost/m68k.rv lib/math.rv lib/sys/m68k-amigaos.rv
 $(BUILD)/rivr-m68k-amigaos: $(BUILD)/rivr $(AMIGA_SRC) $(wildcard lib/selfhost/* lib/selfhost/*/*)
-	$(BUILD)/rivr --target m68k-amigaos --cpu -fpu -O2 -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
+	$(BUILD)/rivr --target m68k-amigaos --cpu -fpu -O2 $(RIVR_FP_FLAGS) -w -std=c++17 -I . -I comp -I lib/selfhost -DRIVR_NO_DLOPEN \
 		-DRIVR_NO_THREADS -Dthread_local= -DRIVR_BACKEND_M68K '-DRIVR_HOST_TARGET="m68k-amigaos"' $(RIVR_VERSION_FLAG) -o $@ $(AMIGA_SRC)
 
 $(BUILD)/%.o: %.cc $(BUILD)/.compile

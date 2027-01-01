@@ -20,6 +20,7 @@ d=$(mktemp -d "$PWD/tmp/discovery.XXXXXX")
 trap 'rm -rf "$d"' EXIT
 echo 'pub fn u32 mix(u32 a, u32 b) { return (a / b ^ a * b) + a % b; }' > "$d/mix.rv"
 echo 'pub fn f64 half(f64 a, f64 b) { return a / b; }' > "$d/half.rv"
+rivr -c "$d/mix.rv" -o "$d/default.o" >/dev/null || fail "default target is not built"
 
 targets=$(rivr --list-targets)
 printf '%s\n' "$targets" | awk 'NF != 3 || seen[$1]++ {exit 1}' || fail "invalid target list"
@@ -99,4 +100,27 @@ case $targets in *"avr	avr	built"*)
 	reject "the data takes 9000 bytes" --target avr "$d/ram.rv" -o "$d/ram"
 	awk 'BEGIN {printf "pub [70000]u32 t = ["; for (i = 0; i < 70000; i++) printf "%d,", i; print "]; fn isize main() { return t[b[3]] as isize; } [4]u8 b;"}' > "$d/rom.rv"
 	reject "bytes of code memory, avr has 262144" --target avr "$d/rom.rv" -o "$d/rom" ;;
+esac
+
+# Language selection applies to each following input, and none restores suffixes.
+case "$targets" in *"x86-64	x86	built"*)
+	echo 'int c99(int x) { return _Generic(x, int: 1, default: 0); }' > "$d/c99.cc"
+	echo 'template<class T> int cxx(T x) { return x + 1; }' > "$d/cxx.c"
+	echo 'int plain(int x) { return _Generic(x, int: 1, default: 0); }' > "$d/plain.c"
+	rivr --target x86-64 -c -x c "$d/c99.cc" -x c++ "$d/cxx.c" -x none "$d/plain.c" -o "$d/lang.o" ||
+		fail "per-input -x language selection" ;;
+esac
+
+# Overwriting a non-executable file still produces a runnable executable.
+case "$targets" in *"x86-64	x86	built"*)
+	[ "$(uname -m)" = x86_64 ] || exit 0
+	echo 'fn isize main() { return 0; }' > "$d/exec.rv"
+	echo old > "$d/exec"
+	chmod 0644 "$d/exec"
+	rivr --target x86-64 "$d/exec.rv" -o "$d/exec" || fail "executable output"
+	[ -x "$d/exec" ] || fail "overwriting left the output non-executable"
+	timeout "${RIVR_TIMEOUT:-300}" "$d/exec" || fail "overwritten executable does not run"
+	# a default directory named by -I keeps its place behind the compiler's headers
+	printf '#include <limits.h>\nint max = INT_MAX;\n' > "$d/limits.c"
+	[ ! -e /usr/include/limits.h ] || rivr --target x86-64 -c -I /usr/include/ "$d/limits.c" -o "$d/limits.o" || fail "-I /usr/include" ;;
 esac

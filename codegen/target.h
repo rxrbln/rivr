@@ -396,6 +396,7 @@ Target* targetBFINKrnl();
 Target* targetBPF();
 Target* targetBPFEB();
 void listTargets();
+const char* defaultTarget(std::string_view host);
 Target* targetByName(std::string_view name);
 struct SpillStats {
   u32 stores = 0, loads = 0, folded = 0;

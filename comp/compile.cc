@@ -17,6 +17,7 @@
 #include "codegen/spill.h"
 #include "codegen/target.h"
 #include <algorithm>
+#include <limits.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -141,11 +142,10 @@ static void defaultLibDir(StrBuf& out) {
 }
 static Vec<u8> loadedPath;  // by the interned real path
 static bool loadOnce(Module& m, const char* path, bool imported = false, bool fromLib = false) {
-  char* real = realpath(path, nullptr);
-  if (!real)
+  char resolved[PATH_MAX];
+  if (!realpath(path, resolved))
     return false;
-  Sym r = strtab.intern(real);
-  free(real);
+  Sym r = strtab.intern(resolved);
   if (loadedPath.n <= r)
     loadedPath.resize(r + 1);
   if (loadedPath[r])
@@ -3339,12 +3339,14 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
              (p.size() > 4 && (svSub(p, p.size() - 4) == ".cpp" || svSub(p, p.size() - 4) == ".cxx")) ||
              (p.size() > 2 && svSub(p, p.size() - 2) == ".C");
     };
-    for (const char* path : inputs) {
+    for (u32 i = 0; i < inputs.n; i++) {
+      const char* path = inputs[i];
       if (isIRFile(path))
         fatal("cannot combine a binary IR file with other inputs");
       std::string_view p = path;
-      bool cxxFile = opt.forceCxx || (!opt.forceC && isCxxExt(p));
-      if (cxxFile || opt.forceC || p == "-" || (p.size() > 2 && svSub(p, p.size() - 2) == ".c")) {
+      u8 lang = i < opt.inputLang.n ? opt.inputLang[i] : 0;
+      bool forceC = lang == 1, cxxFile = lang == 2 || (lang == 0 && isCxxExt(p));
+      if (cxxFile || forceC || p == "-" || (p.size() > 2 && svSub(p, p.size() - 2) == ".c")) {
         cFiles.push(path);
         cIsCxx.push(cxxFile ? 1 : 0);
         continue;
@@ -3406,6 +3408,17 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           s.remove_prefix(std::min(n + 1, s.size()));
         }
 #endif
+      // a default directory named by -I keeps its place, for #include_next
+      auto name = [](std::string_view d) { return svSub(d, 0, d.find_last_not_of("/") + 1); };
+      u32 n = 0;
+      for (u32 k = 0; k < dirs.n; k++) {
+        bool again = false;
+        for (u32 j = opt.importDirs.n; k < opt.importDirs.n && j < dirs.n; j++)
+          again |= name(dirs[k]) == name(dirs[j]);
+        if (!again)
+          dirs[n++] = dirs[k];
+      }
+      dirs.n = n;
       Vec<const char*> defines;
       if (!T.pe) {  // GNU C's, for inline functions in the C library's headers
         defines.push(opt.optLevel ? "__OPTIMIZE__=1" : "__NO_INLINE__=1");

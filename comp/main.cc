@@ -228,6 +228,11 @@ extern "C"
   auto& opt = cli.opt;
   u64 callReach = 0;
   Vec<const char*> inputs, mopts, cpuSpecs, needed;
+  u8 inputLang = 0;
+  auto addInput = [&](const char* path) {
+    inputs.push(path);
+    opt.inputLang.push(inputLang);
+  };
   int progArgs = argc;  // after --: the JIT program's arguments
   auto parseU64 = [](const char* s, int base, const char* flag) -> u64 {
     if (!*s || *s == '-' || *s == '+')
@@ -333,6 +338,7 @@ extern "C"
       {"-Oz", CK_OPT, 2, 2, 0},
   };
   Vec<const char*> systemDirs;
+  bool targetGiven = false;
   for (int i = 1; i < argc; i++) {
     std::string_view a = argv[i];
     auto need = [&](const char* flag) -> const char* {
@@ -344,6 +350,7 @@ extern "C"
       progArgs = i + 1;
       break;
     }
+    targetGiven |= a == "--target";
     bool matched = false;
     for (const OptSpec& o : optSpecs)
       if (a == o.name) {
@@ -403,15 +410,15 @@ extern "C"
     else if (a == "-x") {
       std::string_view lang = need("-x");
       if (lang == "c")
-        opt.forceC = true, opt.forceCxx = false;
+        inputLang = 1;
       else if (lang == "c++")
-        opt.forceCxx = true, opt.forceC = false;
+        inputLang = 2;
       else if (lang == "none")
-        opt.forceC = opt.forceCxx = false;
+        inputLang = 0;
       else
         fatal("unsupported language '%.*s' for -x", (int)lang.size(), lang.data());
     } else if (a == "-")
-      inputs.push("-");
+      addInput("-");
     else if (a.size() > 5 && svSub(a, 0, 5) == "-std=") {
       std::string_view s = svSub(a, 5);
       if (s == "c89" || s == "c90" || s == "iso9899:1990" || s == "gnu89" || s == "gnu90")
@@ -525,7 +532,7 @@ extern "C"
       fprintf(stderr, "rivr: unknown option '%s'\n", argv[i]);
       usage();
     } else
-      inputs.push(argv[i]);
+      addInput(argv[i]);
   }
   for (const char* d : systemDirs)
     opt.importDirs.push(d);
@@ -538,6 +545,8 @@ extern "C"
     return 0;
   }
 
+  if (!targetGiven && !(target = defaultTarget(host ? host : "")))
+    fatal("no target backends are built");
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target);

@@ -16,6 +16,8 @@ inline long sysconf(int) { return WIN_PAGE; }
 inline int fchmod(int, int) { return 0; }
 #include <sys/stat.h>
 #define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#define PATH_MAX 4096
 
 extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void*, char*, unsigned long);
 
@@ -34,10 +36,11 @@ inline ssize_t readlink(const char*, char* buf, size_t n) {
     slashes(buf);
   return (ssize_t)k;
 }
-inline char* realpath(const char* path, char*) {
-  char* r = _fullpath(nullptr, path, 0);
+inline char* realpath(const char* path, char* resolved) {
+  char* r = _fullpath(resolved, path, resolved ? PATH_MAX : 0);
   if (r && _access(r, 0)) {
-    free(r);
+    if (!resolved)
+      free(r);
     return nullptr;
   }
   slashes(r);
