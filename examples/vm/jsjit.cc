@@ -1091,6 +1091,7 @@ struct EvalBinding {
   bool isLexical = false;
   u32 idx = 0;
   u32 withs = 0;  // objects of `with` that come before it
+  u8 isConst = 0;  // as FnCtx::localIsConst
 };
 struct EvalSite {
   bool once = false;  // runs at most once in a call, and is the only one that the function has so far
@@ -41858,6 +41859,7 @@ struct Compiler {
     }
     return out;
   }
+  u8 constUpval(u32 idx) const { return idx < fc->upvalIsConst.size() ? fc->upvalIsConst[idx] : (u8)0; }
   // What a name of the program refers to
   VarRef resolveRef(const std::string& name) {
     if (const FnCtx::LiveImportRef* li = findLiveImport(name))
@@ -42811,6 +42813,12 @@ struct Compiler {
       root.scopes.emplace_back();
       for (u32 i = 0; i < (u32)envNames.size(); i++)
         root.upvalMap[envNames[i]] = i;
+      root.upvalIsConst.resize(envNames.size());
+      if (site)
+        for (const EvalBinding& b : site->bindings)
+          if (b.isConst)
+            if (const auto at = std::find(envNames.begin(), envNames.end(), b.name); at != envNames.end())
+              root.upvalIsConst[(size_t)(at - envNames.begin())] = b.isConst;
       collectRefs(prog, root.capturedNames, false);
     }
     root.prog = prog;
@@ -46926,7 +46934,7 @@ struct Compiler {
               if (isEvalName(kv.first) && seenNames.insert(kv.first).second &&
                   kv.second < fc->localCaptured.size() && fc->localCaptured[kv.second]) {
                 bool isLex = (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second]);
-                site.bindings.push_back(EvalBinding{kv.first, true, isLex, kv.second});
+                site.bindings.push_back(EvalBinding{kv.first, true, isLex, kv.second, 0, fc->localIsConst[kv.second]});
               }
           }
           for (FnCtx* p = fc->parent; p; p = p->parent) {
@@ -46935,7 +46943,7 @@ struct Compiler {
                 if (isEvalName(kv.first) && seenNames.insert(kv.first).second) {
                   int uv = resolveUpvalIn(fc, kv.first);
                   if (uv >= 0)
-                    site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv});
+                    site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv, 0, constUpval((u32)uv)});
                 }
               }
             }
@@ -46943,13 +46951,13 @@ struct Compiler {
               if (isEvalName(kv.first) && seenNames.insert(kv.first).second) {
                 int uv = resolveUpvalIn(fc, kv.first);
                 if (uv >= 0)
-                  site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv});
+                  site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv, 0, constUpval((u32)uv)});
               }
             }
           }
           for (const auto& kv : fc->upvalMap)
             if (isEvalName(kv.first) && seenNames.insert(kv.first).second)
-              site.bindings.push_back(EvalBinding{kv.first, false, false, kv.second});
+              site.bindings.push_back(EvalBinding{kv.first, false, false, kv.second, 0, constUpval(kv.second)});
         }
         if (hasAnyWith()) {
           const WithRef all = collectWithChain("");
@@ -84148,6 +84156,12 @@ static const char* const kEvalVarsScript = R"JS(
   var bad = '';
   const T = (f, want) => { let r; for (let i = 0; i < 40; i++) { try { r = f(); r = typeof r === 'string' ? r : JSON.stringify(r); } catch (e) { r = e.name + ': ' + e.message; } if (r !== want) { bad += f + ' gives ' + r + ';'; break; } } };
   T(() => { const f = () => { eval('var q = 5'); return q; }; return f(); }, '5');
+  T(() => { const k = 1; eval('k = 2'); return k; }, 'TypeError: Assignment to constant variable.');
+  T(() => { const k = 1; (() => eval('k++'))(); return k; }, 'TypeError: Assignment to constant variable.');
+  T(() => { const k = 1; eval('(() => { k = 2; })')(); return k; }, 'TypeError: Assignment to constant variable.');
+  T(() => { const k = 1; { let k = 2; eval('k = 3; var z = k'); return [k, z]; } }, '[3,3]');
+  T(() => { const k = 1; return eval('{ let k = 2; k = 4; k; }') + k; }, '5');
+  T(() => { const f = function g() { eval('g = 1'); return typeof g; }; return f(); }, 'function');
   T(() => { function f() { eval('var q = 5'); return q; } return f(); }, '5');
   T(() => { function f() { eval('var q = 5'); return typeof q; } return f(); }, 'number');
   T(() => { function f() { var q = 1; eval('var q = 5'); return q; } return f(); }, '5');
