@@ -109,6 +109,13 @@ static int early(int x, int y) {
   return r;
 }
 
+// memory with a segment
+static int segment(const int* p) {
+  int a, b;
+  __asm__("movl %%ds:4(%2), %0\n\tmovl %%es:%3, %1" : "=&r"(a), "=r"(b) : "r"(p), "m"(p[2]));
+  return a * 10 + b;
+}
+
 int main(void) {
   asm("nop");
   uint32_t a[4] = {10, 20, 30, 40};
@@ -130,7 +137,7 @@ int main(void) {
   NL;
   int far[3] = {1, 2, 3};
   call();
-  I(modifiers(far)), I(hits), I(tied(4, 6)), I(early(20, 30));
+  I(modifiers(far)), I(hits), I(tied(4, 6)), I(early(20, 30)), I(segment(far));
   NL;
   return 0;
 }

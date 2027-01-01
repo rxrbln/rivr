@@ -17,15 +17,18 @@ struct AsmRef {
 };
 
 // an x86 operand: a register (hardware number, bytes; high byte %ah..%bh or a
-// byte register that needs REX), an immediate, memory disp(base,index,scale)
+// byte register that needs REX), an immediate, memory disp(base,index,scale),
+// %st(reg)
 struct X86Op {
   enum K : u8 { None,
                 Reg,
                 Mem,
                 Imm,
-                Vec } k = None;
+                Vec,
+                St } k = None;
   u32 reg = 0, width = 0, scale = 1, aw = 0;
   bool hi8 = false, rex8 = false;
+  u8 seg = 0;  // Mem: the prefix of its segment
   i32 base = -1, index = -1;
   i64 imm = 0;  // Imm: the value, Mem: the displacement
 };
@@ -42,6 +45,8 @@ enum SseMatch : u8 { SSE_UNKNOWN,
                      SSE_OPERANDS,  // none with these
                      SSE_FOUND };
 SseMatch asmSse(std::string_view mn, const Vec<X86Op>& ops, bool x64, SseCode& c);
+// an x87 instruction; stack: it reads or changes registers of the x87
+SseMatch asmX87(std::string_view mn, const Vec<X86Op>& ops, SseCode& c, bool& stack);
 
 // fields for the distance to a label, relative to where they stand
 enum AsmField : u8 { X86_REL32,

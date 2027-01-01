@@ -1,5 +1,5 @@
-// rivr - C/C++ front end (x86 vector instructions of assembler text: MMX to
-// AVX2, FMA, AES, SHA and BMI; Intel SDM volume 2)
+// rivr - C/C++ front end (x86 vector and x87 instructions of assembler text:
+// MMX to AVX2, FMA, AES, SHA and BMI; Intel SDM volume 2)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "asm_text.h"
@@ -374,6 +374,89 @@ SseMatch asmSse(std::string_view mn, const Vec<X86Op>& ops, bool x64, SseCode& c
     }
   }
   return found;
+}
+
+SseMatch asmX87(std::string_view mn, const Vec<X86Op>& ops, SseCode& c, bool& stack) {
+  // by the opcode from D8 on, then the ModRM byte's reg field: with memory, with %st(i), and those
+  // that are one ModRM byte each, from E0 on
+  static const char* const memory[] = {
+      "fadds fmuls fcoms fcomps fsubs fsubrs fdivs fdivrs",
+      "flds . fsts fstps fldenv fldcw fnstenv fnstcw",
+      "fiaddl fimull ficoml ficompl fisubl fisubrl fidivl fidivrl",
+      "fildl fisttpl fistl fistpl . fldt . fstpt",
+      "faddl fmull fcoml fcompl fsubl fsubrl fdivl fdivrl",
+      "fldl fisttpll fstl fstpl frstor . fnsave fnstsw",
+      "fiadds fimuls ficoms ficomps fisubs fisubrs fidivs fidivrs",
+      "filds fisttps fists fistps fbld fildll fbstp fistpll"};
+  static const char* const registers[] = {
+      "fadd fmul fcom fcomp fsub fsubr fdiv fdivr",
+      "fld fxch",
+      "fcmovb fcmove fcmovbe fcmovu",
+      "fcmovnb fcmovne fcmovnbe fcmovnu . fucomi fcomi",
+      "fadd fmul . . fsub fsubr fdiv fdivr",
+      "ffree . fst fstp fucom fucomp",
+      "faddp fmulp . . fsubp fsubrp fdivp fdivrp",
+      ". . . . . fucomip fcomip"};
+  static const char* const alone[] = {
+      "", ("fchs fabs . . ftst fxam . . fld1 fldl2t fldl2e fldpi fldlg2 fldln2 fldz . f2xm1 fyl2x fptan fpatan fxtract "
+           "fprem1 fdecstp fincstp fprem fyl2xp1 fsqrt fsincos frndint fscale fsin fcos"),
+      ". . . . . . . . . fucompp", ". . fnclex fninit"};
+  SseMatch found = SSE_UNKNOWN;
+  auto is = [&](std::string_view s) {
+    auto code = [&](u32 opc, u32 field, X86Op::K k, u32 reg) {
+      c = SseCode();
+      c.opc = opc, c.reg.reg = field, c.rm.k = k, c.rm.reg = reg;
+      return SSE_FOUND;
+    };
+    const u32 n = ops.n;
+    const bool status = s == "fnstsw";
+    stack = !status && s != "fldcw" && s != "fnstcw" && s != "fnclex";
+    if (s == "fcompp" || s == "fnop")
+      return n ? SSE_OPERANDS : code(s == "fnop" ? 0xD9 : 0xDE, s == "fnop" ? 2 : 3, X86Op::Reg, s != "fnop");
+    for (u32 k = 0; k < countof(memory); k++) {
+      if (i32 f = k < countof(alone) ? nthName(alone[k], s) : -1; f >= 0)
+        return n ? SSE_OPERANDS : code(0xD8 + k, 4 + ((u32)f >> 3), X86Op::Reg, (u32)f & 7);
+      if (i32 f = nthName(memory[k], s); f >= 0) {
+        if (status && n == 1 && ops[0].k == X86Op::Reg && ops[0].width == 2 && !ops[0].reg)
+          return code(0xDF, 4, X86Op::Reg, 0);
+        if (n != 1 || ops[0].k != X86Op::Mem)
+          return SSE_OPERANDS;
+        code(0xD8 + k, (u32)f, X86Op::Mem, 0);
+        c.rm = ops[0];
+        return SSE_FOUND;
+      }
+      i32 f = nthName(registers[k], s);
+      if (f < 0)
+        continue;
+      found = SSE_OPERANDS;
+      // D8, DA, DB and DF name the top last, DC and DE first; fxch, comparisons and the
+      // popping forms have %st(1) without an operand
+      const bool first = k == 4 || k == 6, pair = k == 0 || k == 2 || k == 3 || k == 7 || first,
+                 compare = (k == 0 && (f == 2 || f == 3)) || k == 7 || (k == 3 && f > 4);
+      if (n > 2 || (n == 2 && !pair))
+        continue;
+      if (!n) {
+        if (compare || k == 6 || (k == 1 && f == 1) || (k == 5 && f > 3))
+          return code(0xD8 + k, (u32)f, X86Op::Reg, 1);
+        continue;
+      }
+      const X86Op &top = ops[first ? 0 : n - 1], &o = ops[n == 2 && first ? 1 : 0];
+      if (o.k == X86Op::St && (n == 1 ? !pair || compare || !k || k == 6 : top.k == X86Op::St && !top.reg))
+        return code(0xD8 + k, (u32)f, X86Op::Reg, o.reg);
+    }
+    return found;
+  };
+  if (SseMatch m = is(mn))
+    return m;
+  // fstcw is fwait and fnstcw
+  if (mn.size() < 5 || mn[0] != 'f' || nthName("finit fclex fstcw fstsw fstenv fsave", mn) < 0)
+    return SSE_UNKNOWN;
+  char name[8] = "fn";
+  for (size_t k = 1; k < mn.size(); k++)
+    name[k + 1] = mn[k];
+  const SseMatch m = is(std::string_view(name, mn.size() + 1));
+  c.legacy = 0x9B;
+  return m;
 }
 
 }  // namespace rivr_c

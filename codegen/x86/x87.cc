@@ -728,6 +728,11 @@ struct Stackifier {
         drop(b);
       break;
     }
+    case OP_ASM:  // its clobbers are the whole stack
+      if (u || (d && stk.n))
+        fatal("internal: x87 values live across inline assembly in '%s'", S(f.name));
+      out->push(m);
+      break;
     default:
       if (u || (d & ~(bit(FP0) | bit(FP0 + 1))) || (d && m.op != P_CALL && m.op != P_CALLR && m.op != WINCALL))
         fatal("internal: unexpected x87 operands of '%s'", T.opName(m.op));

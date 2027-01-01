@@ -139,6 +139,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   };
 
   RegSet clobMask;
+  bool x87 = false;   // the template uses the x87's registers: none holds a value over it
   bool basic = true;  // without operands: no %-substitution in the template
   // C_DCOLON ('::') in asm(...) splits into two empty ':' sections (e.g. '::: "memory"')
   bool pendingColon = false;
@@ -190,6 +191,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
             } else if (cs == "cc" || (isPpc && ((cs.size() == 3 && cs.substr(0, 2) == "cr" && cs[2] >= '0' && cs[2] < '8') || cs == "ctr" || cs == "xer" || cs == "ca")) ||
                        isBfinSpecial() ||
                        (isX86 && (cs == "flags" || cs == "fpsr" || cs == "dirflag" || cs == "st" || cs.substr(0, 3) == "st("))) {
+              x87 |= cs.substr(0, 2) == "st";
               // nothing is kept in these over the statement
               a->clobCC = true;
               clobs.push(AsmClob{strtab.intern("cc"), cl, 0});
@@ -636,6 +638,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   auto x86Reg = [&](std::string_view n, XOp& r) -> bool {
     static const char* const r16[] = {"ax", "cx", "dx", "bx", "sp", "bp", "si", "di"};
     static const char* const r8[] = {"al", "cl", "dl", "bl", "ah", "ch", "dh", "bh", "spl", "bpl", "sil", "dil"};
+    if (n.substr(0, 2) == "st") {
+      r.k = XOp::St, r.reg = n.size() > 3 ? (u32)(n[3] - '0') : 0;
+      return n.size() == 2 || (n.size() == 5 && n[2] == '(' && n[4] == ')' && r.reg < 8);
+    }
     r.k = XOp::Reg;
     for (u32 i = 0; i < countof(r8); i++)
       if (n == r8[i]) {
@@ -738,8 +744,14 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         return r.k = XOp::Imm, r;
       bad("invalid immediate", t);
     }
+    // a segment before the address
+    if (t.size() > pct.size() + 3 && t.substr(0, pct.size()) == pct && t[pct.size() + 2] == ':')
+      if (i32 g = nthName("es cs ss ds fs gs", t.substr(pct.size(), 2)); g >= 0) {
+        t.remove_prefix(pct.size() + 3);
+        r.seg = (u8)(g < 4 ? 0x26 + g * 8 : 0x60 + g);
+      }
     size_t lp = t.find('(');
-    if (lp != std::string_view::npos && t.back() == ')') {
+    if (lp != std::string_view::npos && t.back() == ')' && (t.substr(0, pct.size()) != pct || t.substr(pct.size(), 3) != "st(")) {
       std::string_view d = trim(t.substr(0, lp)), in = t.substr(lp + 1, t.size() - lp - 2);
       if (d.size() && !constant(d, r.imm))
         bad("invalid displacement", t);
@@ -765,7 +777,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       r.k = XOp::Mem;
       return r;
     }
-    if (xRegOp(t, r))
+    if (xRegOp(t, r) && (!r.seg || r.k == XOp::Mem))
       return r;
     if (number(t, r.imm) && (isX64 ? r.imm == (i32)r.imm : r.imm >= INT32_MIN && r.imm <= (i64)UINT32_MAX))
       return r.k = XOp::Mem, r;
@@ -783,6 +795,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     bool force = (ro && ro->rex8) || (m.k == XOp::Reg && m.rex8), hi = (ro && ro->hi8) || (m.k == XOp::Reg && m.hi8);
     if ((rex || force) && hi)
       bad("a high byte register in an instruction with REX", tmpl);
+    if (m.seg)
+      emitB(m.seg);
     if (m.k == XOp::Mem && isX64 && m.aw == 4)
       emitB(0x67);
     if (vex >= 0) {
@@ -845,6 +859,12 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       }
     }
     emitN((u64)imm, nimm);
+  };
+  // the memory of an instruction without a ModRM byte: only its segment
+  auto offset = [](const XOp& m) {
+    XOp r;
+    r.seg = m.seg;
+    return r;
   };
   // an immediate of an operation of w bytes (8: sign-extended from 32 bits)
   auto fits = [](i64 v, u32 w) { return w == 8 ? v == (i32)v : w == 4 ? v >= INT32_MIN && v <= (i64)UINT32_MAX
@@ -1040,7 +1060,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         const char* mn;
         u32 opc;
         u8 n, mode;  // mode: 0 both, 1 only 64-bit, 2 only 32-bit
-      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"pushf", 0x9C, 1, 0}, {"pushfq", 0x9C, 1, 1}, {"pushfl", 0x9C, 1, 2}, {"popf", 0x9D, 1, 0}, {"popfq", 0x9D, 1, 1}, {"popfl", 0x9D, 1, 2}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
+      } plain[] = {{"nop", 0x90, 1, 0}, {"pause", 0xF390, 2, 0}, {"mfence", 0x0FAEF0, 3, 0}, {"lfence", 0x0FAEE8, 3, 0}, {"sfence", 0x0FAEF8, 3, 0}, {"cpuid", 0x0FA2, 2, 0}, {"rdtsc", 0x0F31, 2, 0}, {"rdtscp", 0x0F01F9, 3, 0}, {"xgetbv", 0x0F01D0, 3, 0}, {"syscall", 0x0F05, 2, 0}, {"ud2", 0x0F0B, 2, 0}, {"fwait", 0x9B, 1, 0}, {"wait", 0x9B, 1, 0}, {"ret", 0xC3, 1, 0}, {"retq", 0xC3, 1, 1}, {"retl", 0xC3, 1, 2}, {"hlt", 0xF4, 1, 0}, {"pushf", 0x9C, 1, 0}, {"pushfq", 0x9C, 1, 1}, {"pushfl", 0x9C, 1, 2}, {"popf", 0x9D, 1, 0}, {"popfq", 0x9D, 1, 1}, {"popfl", 0x9D, 1, 2}, {"cli", 0xFA, 1, 0}, {"sti", 0xFB, 1, 0}, {"cld", 0xFC, 1, 0}, {"std", 0xFD, 1, 0}, {"clc", 0xF8, 1, 0}, {"stc", 0xF9, 1, 0}, {"cmc", 0xF5, 1, 0}, {"int3", 0xCC, 1, 0}, {"leave", 0xC9, 1, 0}, {"cltd", 0x99, 1, 0}, {"cwtl", 0x98, 1, 0}, {"cltq", 0x4898, 2, 1}, {"cqto", 0x4899, 2, 1}, {"emms", 0x0F77, 2, 0}, {"vzeroupper", 0xC5F877, 3, 0}, {"vzeroall", 0xC5FC77, 3, 0}, {"rep", 0xF3, 1, 0}, {"insb", 0x6C, 1, 0}, {"insw", 0x666D, 2, 0}, {"insl", 0x6D, 1, 0}, {"outsb", 0x6E, 1, 0}, {"outsw", 0x666F, 2, 0}, {"outsl", 0x6F, 1, 0}};
       bool done = false;
       for (const auto& p : plain)
         if (mn == p.mn && !na && !lock && p.mode != (isX64 ? 2 : 1)) {
@@ -1092,8 +1112,8 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       static const struct {
         const char* mn;
         u32 opc, ext;
-      } prefetches[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}, {"ldmxcsr", 0x0FAE, 2}, {"stmxcsr", 0x0FAE, 3}, {"clflush", 0x0FAE, 7}};
-      for (const auto& p : prefetches)
+      } memory[] = {{"prefetchnta", 0x0F18, 0}, {"prefetcht0", 0x0F18, 1}, {"prefetcht1", 0x0F18, 2}, {"prefetcht2", 0x0F18, 3}, {"prefetch", 0x0F0D, 0}, {"prefetchw", 0x0F0D, 1}, {"fxsave", 0x0FAE, 0}, {"fxrstor", 0x0FAE, 1}, {"ldmxcsr", 0x0FAE, 2}, {"stmxcsr", 0x0FAE, 3}, {"clflush", 0x0FAE, 7}};
+      for (const auto& p : memory)
         if (mn == p.mn && na == 1 && !lock) {
           XOp o = xOp(argStrs[0]);
           if (o.k != XOp::Mem)
@@ -1178,16 +1198,25 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       }
       Vec<XOp> a;
       SseCode sse;
-      if ((op == NOPS && !asmSse(mn, a, isX64, sse)) || na > 5)
+      auto other = [&] {
+        bool stack = false;
+        SseMatch k = asmSse(mn, a, isX64, sse);
+        k = k ? k : asmX87(mn, a, sse, stack);
+        x87 |= stack;
+        return k;
+      };
+      if ((op == NOPS && !other()) || na > 5)
         bad("unsupported instruction", line);
       bool vector = op == NOPS;
       for (std::string_view s : argStrs) {
         a.push(xOp(s));
-        vector |= a.back().k == XOp::Vec;
+        vector |= a.back().k == XOp::Vec || a.back().k == XOp::St;
       }
       if (vector) {
-        if (lock || asmSse(mn, a, isX64, sse) != SSE_FOUND)
+        if (lock || other() != SSE_FOUND)
           bad("unsupported operands", line);
+        if (sse.legacy == 0x9B)  // fwait: an instruction before the prefixes
+          emitB(0x9B), sse.legacy = 0;
         xEnc(sse.w, sse.legacy, sse.opc, &sse.reg, 0, sse.rm, false, sse.imm, sse.nimm, sse.vex);
         continue;
       }
@@ -1235,7 +1264,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
                                  : op == XCHG   ? 0x86
                                                 : op * 8;
         if (op == MOV && !isX64 && isAcc(*s0) && s1->k == XOp::Mem && s1->base < 0 && s1->index < 0)
-          xEnc(w, 0, b8 ? 0xA2 : 0xA3, nullptr, 0, none, false, s1->imm, 4);
+          xEnc(w, 0, b8 ? 0xA2 : 0xA3, nullptr, 0, offset(*s1), false, s1->imm, 4);
         else
           xEnc(w, 0, opc + !b8, s0, 0, *s1, false, 0, 0);
       } else if ((op <= CMP || op == MOV || op == TEST || op == XCHG) && na == 2 && s0->k == XOp::Mem && s1->k == XOp::Reg) {
@@ -1243,7 +1272,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
                                  : op == XCHG   ? 0x86
                                                 : op * 8 + 2;
         if (op == MOV && !isX64 && isAcc(*s1) && s0->base < 0 && s0->index < 0)
-          xEnc(w, 0, b8 ? 0xA0 : 0xA1, nullptr, 0, none, false, s0->imm, 4);
+          xEnc(w, 0, b8 ? 0xA0 : 0xA1, nullptr, 0, offset(*s0), false, s0->imm, 4);
         else
           xEnc(w, 0, opc + !b8, s1, 0, *s0, false, 0, 0);
       } else if (op == XCHG && na == 2 && s0->k == XOp::Reg && s1->k == XOp::Reg) {
@@ -1448,6 +1477,9 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
   a->code = A.slice(code);
   a->outs = A.slice(outs);
   a->ins = A.slice(ins);
+  if (x87 && !T.softFloat)
+    for (const char* rn : {"fp0", "fp1", "fp2", "fp3", "fp4", "fp5", "fp6"})
+      clobs.push(AsmClob{strtab.intern(rn), l, T.regByName(rn)});
   a->clobs = A.slice(clobs);
   Stmt* s = mkS(SK::Asm, l);
   s->asm_ = a;
