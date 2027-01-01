@@ -144,51 +144,6 @@ struct Reader {
     return false;
   }
 
-  bool readValType(ValType& out) {
-    uint8_t b = 0;
-    if (!readByte(b))
-      return false;
-    if (b == 0x63 || b == 0x64) {  // typed reference (ref null ht / ref ht)
-      int64_t ht = 0;
-      if (!readS33(ht))
-        return false;
-      if (ht == -17)  // 0x6F externref
-        out = ValType::ExternRef;
-      else if (ht == -23)  // 0x69 exnref
-        out = ValType::ExnRef;
-      else
-        out = ValType::FuncRef;
-      return true;
-    }
-    if (!isValTypeByte(b))
-      return false;
-    out = (ValType)b;
-    return true;
-  }
-
-  bool readRefType(ValType& out) {
-    uint8_t b = 0;
-    if (!readByte(b))
-      return false;
-    if (b == 0x63 || b == 0x64) {  // typed reference (ref null ht / ref ht)
-      int64_t ht = 0;
-      if (!readS33(ht))
-        return false;
-      if (ht == -17)
-        out = ValType::ExternRef;
-      else if (ht == -23)
-        out = ValType::ExnRef;
-      else
-        out = ValType::FuncRef;
-      return true;
-    }
-    ValType t = (ValType)b;
-    if (!isRefType(t))
-      return false;
-    out = t;
-    return true;
-  }
-
   bool readStr(std::string& out) {
     uint32_t len = 0;
     if (!readU32(len) || len > n - pos)
@@ -269,7 +224,7 @@ struct Reader {
     return true;
   }
 
-  bool readConstExpr(ConstExpr& out) {
+  bool readConstExpr(const std::vector<const Rtt*>& rtts, ConstExpr& out) {
     size_t startPos = pos;
     while (true) {
       uint8_t op = 0;
@@ -311,7 +266,7 @@ struct Reader {
       }
       case 0xD0: {  // ref.null
         ValType rt = ValType::FuncRef;
-        if (!readRefType(rt))
+        if (!readHeapType(*this, rtts, true, rt))
           return false;
         break;
       }
@@ -327,6 +282,18 @@ struct Reader {
           return false;
         break;
       }
+      case 0xFB: {  // objects
+        uint32_t subop = 0, idx = 0;
+        if (!readU32(subop))
+          return false;
+        if (subop == 0 || subop == 1 || (subop >= 6 && subop <= 8)) {
+          if (!readU32(idx) || (subop == 8 && !readU32(idx)))
+            return false;
+        } else if (subop < 26 || subop > 28) {
+          return false;
+        }
+        break;
+      }
       case 0x6A:  // i32.add
       case 0x6B:  // i32.sub
       case 0x6C:  // i32.mul
@@ -340,6 +307,64 @@ struct Reader {
     }
   }
 };
+
+// One type of a group: what it is, with its supertype if it names one. Types in it are indices, whatever they are.
+bool readTypeDef(Reader& r, TypeDef& out) {
+  auto concrete = [](uint64_t idx, ValType& t) {
+    if (idx >= kMaxTypes)
+      return false;
+    t = makeRef(ValType::AnyRef, RefKind::Type, true, (uint32_t)idx);
+    return true;
+  };
+  auto readTypes = [&](std::vector<ValType>& types) {
+    uint32_t n = 0;
+    if (!r.readU32(n) || n > r.n - r.pos)
+      return false;
+    types.resize(n);
+    return std::all_of(types.begin(), types.end(), [&](ValType& t) { return readValTypeBy(r, concrete, t); });
+  };
+  auto readField = [&](Rtt::Field& field) {
+    uint8_t mut = 0;
+    if (r.pos < r.n && (r.p[r.pos] == (uint8_t)ValType::I8 || r.p[r.pos] == (uint8_t)ValType::I16))
+      field.type = (ValType)r.p[r.pos++];
+    else if (!readValTypeBy(r, concrete, field.type))
+      return false;
+    if (!r.readByte(mut) || mut > 1)
+      return false;
+    field.mut_ = mut != 0;
+    return true;
+  };
+  uint8_t tag = 0;
+  uint32_t n = 0;
+  if (!r.readByte(tag))
+    return false;
+  if (tag == 0x50 || tag == 0x4F) {  // sub, sub final
+    out.isFinal = tag == 0x4F;
+    if (!r.readU32(n) || n > 1)
+      return false;
+    if (uint32_t super = 0; n) {
+      if (!r.readU32(super))
+        return false;
+      out.super = super;
+    }
+    if (!r.readByte(tag))
+      return false;
+  }
+  switch (tag) {
+  case 0x60: out.kind = Rtt::Func; return readTypes(out.func.params) && readTypes(out.func.results);
+  case 0x5F:
+    out.kind = Rtt::Struct;
+    if (!r.readU32(n) || n > r.n - r.pos)
+      return false;
+    out.fields.resize(n);
+    return std::all_of(out.fields.begin(), out.fields.end(), readField);
+  case 0x5E:
+    out.kind = Rtt::Array;
+    out.fields.resize(1);
+    return readField(out.fields[0]);
+  default: return false;
+  }
+}
 
 // Wasm 3.0 section order rank: Tag (13) sits between Memory (5) and Global (6);
 // DataCount (12) sits between Element (9) and Code (10).
@@ -410,24 +435,23 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
       uint32_t cnt = 0;
       if (!s.readU32(cnt) || cnt > s.n - s.pos)
         return fail("bad type section");
-      out.types.resize(cnt);
       for (uint32_t i = 0; i < cnt; i++) {
-        uint8_t tag = 0;
-        if (!s.readByte(tag) || tag != 0x60)
-          return fail("bad func type tag");
-        uint32_t np = 0, nr = 0;
-        if (!s.readU32(np) || np > s.n - s.pos)
-          return fail("bad param count");
-        out.types[i].params.resize(np);
-        for (uint32_t j = 0; j < np; j++)
-          if (!s.readValType(out.types[i].params[j]))
-            return fail("bad param type");
-        if (!s.readU32(nr) || nr > s.n - s.pos)
-          return fail("bad result count");
-        out.types[i].results.resize(nr);
-        for (uint32_t j = 0; j < nr; j++)
-          if (!s.readValType(out.types[i].results[j]))
-            return fail("bad result type");
+        uint32_t size = 1;
+        if (s.pos < s.n && s.p[s.pos] == 0x4E) {  // rec
+          s.pos++;
+          if (!s.readU32(size) || size > s.n - s.pos)
+            return fail("bad type group");
+        }
+        std::vector<TypeDef> group(size);
+        for (TypeDef& def : group)
+          if (!readTypeDef(s, def))
+            return fail("bad type definition");
+        if (const char* e = addTypeGroup(group, out.rtts))
+          return fail(e);
+      }
+      for (const Rtt* rtt : out.rtts) {
+        out.types.push_back(rtt->func);
+        out.canonType.push_back(rtt->id);
       }
       if (!s.eof())
         return fail("trailing bytes in type section");
@@ -439,22 +463,22 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("bad import section");
       auto readImportDesc = [&](Import& imp) -> const char* {
         if (imp.kind == 0) {
-          if (!s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
+          if (!s.readU32(imp.typeIdx) || !out.isFuncType(imp.typeIdx))
             return "bad func import";
         } else if (imp.kind == 1) {
-          if (!s.readRefType(imp.tableElemType) || !s.readTableLimits(imp.tableLimits))
+          if (!readRefType(s, out.rtts, imp.tableElemType) || !s.readTableLimits(imp.tableLimits))
             return "bad table import";
         } else if (imp.kind == 2) {
           if (!s.readMemLimits(imp.memLimits))
             return "bad memory import";
         } else if (imp.kind == 3) {
           uint8_t mut = 0;
-          if (!s.readValType(imp.globalType) || !s.readByte(mut) || mut > 1)
+          if (!readValType(s, out.rtts, imp.globalType) || !s.readByte(mut) || mut > 1)
             return "bad global import";
           imp.globalMut = (mut != 0);
         } else if (imp.kind == 4) {
           uint8_t attr = 0;
-          if (!s.readByte(attr) || attr != 0x00 || !s.readU32(imp.typeIdx) || imp.typeIdx >= out.types.size())
+          if (!s.readByte(attr) || attr != 0x00 || !s.readU32(imp.typeIdx) || !out.isFuncType(imp.typeIdx))
             return "bad tag import";
           if (!out.types[imp.typeIdx].results.empty())
             return "tag type must have empty results";
@@ -536,7 +560,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         return fail("bad function section");
       funcTypeIndices.resize(cnt);
       for (uint32_t i = 0; i < cnt; i++)
-        if (!s.readU32(funcTypeIndices[i]) || funcTypeIndices[i] >= out.types.size())
+        if (!s.readU32(funcTypeIndices[i]) || !out.isFuncType(funcTypeIndices[i]))
           return fail("bad func type index");
       if (!s.eof())
         return fail("trailing bytes in function section");
@@ -551,11 +575,11 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         uint8_t peek = 0;
         if (s.pos < s.n && s.p[s.pos] == 0x40) {
           uint8_t z = 0;
-          if (!s.readByte(peek) || !s.readByte(z) || z != 0x00 || !s.readRefType(t.elemType) ||
-              !s.readTableLimits(t.limits) || !s.readConstExpr(t.init))
+          if (!s.readByte(peek) || !s.readByte(z) || z != 0x00 || !readRefType(s, out.rtts, t.elemType) ||
+              !s.readTableLimits(t.limits) || !s.readConstExpr(out.rtts, t.init))
             return fail("bad table-with-init entry");
           t.hasInit = true;
-        } else if (!s.readRefType(t.elemType) || !s.readTableLimits(t.limits)) {
+        } else if (!readRefType(s, out.rtts, t.elemType) || !s.readTableLimits(t.limits)) {
           return fail("bad table entry");
         }
         out.tables.push_back(std::move(t));
@@ -586,7 +610,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
       for (uint32_t i = 0; i < cnt; i++) {
         uint8_t attr = 0;
         uint32_t tidx = 0;
-        if (!s.readByte(attr) || attr != 0x00 || !s.readU32(tidx) || tidx >= out.types.size())
+        if (!s.readByte(attr) || attr != 0x00 || !s.readU32(tidx) || !out.isFuncType(tidx))
           return fail("bad tag entry");
         if (!out.types[tidx].results.empty())
           return fail("tag type must have empty results");
@@ -603,7 +627,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
       for (uint32_t i = 0; i < cnt; i++) {
         GlobalDef g;
         uint8_t mut = 0;
-        if (!s.readValType(g.type) || !s.readByte(mut) || mut > 1 || !s.readConstExpr(g.init))
+        if (!readValType(s, out.rtts, g.type) || !s.readByte(mut) || mut > 1 || !s.readConstExpr(out.rtts, g.init))
           return fail("bad global entry");
         g.mut_ = (mut != 0);
         out.globals.push_back(std::move(g));
@@ -654,21 +678,21 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
           } else {
             seg.tableIdx = 0;
           }
-          if (!s.readConstExpr(seg.offset))
+          if (!s.readConstExpr(out.rtts, seg.offset))
             return fail("bad element offset expr");
         } else {
           seg.mode = hasExplicitTableOrDecl ? 2 : 1;
         }
 
         if (isActive && !hasExplicitTableOrDecl) {
-          seg.elemType = ValType::FuncRef;
+          seg.elemType = seg.usesExprs ? ValType::FuncRef : asNonNull(ValType::FuncRef);
         } else if (!seg.usesExprs) {
           uint8_t elemKind = 0;
           if (!s.readByte(elemKind) || elemKind != 0x00)
             return fail("bad element kind");
-          seg.elemType = ValType::FuncRef;
+          seg.elemType = asNonNull(ValType::FuncRef);
         } else {
-          if (!s.readRefType(seg.elemType))
+          if (!readRefType(s, out.rtts, seg.elemType))
             return fail("bad element reftype");
         }
 
@@ -683,7 +707,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         } else {
           seg.elemExprs.resize(nElems);
           for (uint32_t j = 0; j < nElems; j++)
-            if (!s.readConstExpr(seg.elemExprs[j]))
+            if (!s.readConstExpr(out.rtts, seg.elemExprs[j]))
               return fail("bad element init expr");
         }
         out.elems.push_back(std::move(seg));
@@ -718,7 +742,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         for (uint32_t j = 0; j < declCnt; j++) {
           uint32_t nloc = 0;
           ValType vt = ValType::I32;
-          if (!b.readU32(nloc) || !b.readValType(vt))
+          if (!b.readU32(nloc) || !readValType(b, out.rtts, vt))
             return fail("bad local decl");
           if (nloc > MAX_FUNC_LOCALS || fb.locals.size() > MAX_FUNC_LOCALS - nloc)
             return fail("too many locals");
@@ -742,14 +766,14 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (flags == 0) {
           seg.mode = 0;
           seg.memIdx = 0;
-          if (!s.readConstExpr(seg.offset))
+          if (!s.readConstExpr(out.rtts, seg.offset))
             return fail("bad data offset expr");
         } else if (flags == 1) {
           seg.mode = 1;
           seg.memIdx = 0;
         } else if (flags == 2) {
           seg.mode = 0;
-          if (!s.readU32(seg.memIdx) || !s.readConstExpr(seg.offset))
+          if (!s.readU32(seg.memIdx) || !s.readConstExpr(out.rtts, seg.offset))
             return fail("bad data segment header");
         } else {
           return fail("invalid data segment flags");
@@ -774,18 +798,6 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
     return fail("function and code section count mismatch");
   if (out.dataCount >= 0 && (size_t)out.dataCount != out.datas.size())
     return fail("data count section mismatch");
-
-  // Compute structural canonical type index for call_indirect type matching.
-  out.canonType.resize(out.types.size());
-  for (uint32_t i = 0; i < out.types.size(); i++) {
-    out.canonType[i] = i;
-    for (uint32_t j = 0; j < i; j++) {
-      if (out.types[i] == out.types[j]) {
-        out.canonType[i] = j;
-        break;
-      }
-    }
-  }
   return true;
 }
 
@@ -922,6 +934,66 @@ bool validateModule(const Module& mod, std::string* err) {
       return fail("tag type must have empty results");
   }
 
+  auto funcRefType = [&](uint32_t funcIdx) { return refTo(mod.rtts[funcTypeIdx(funcIdx)], false); };
+
+  // The module's structure or array of an index that the code has next, or null
+  auto readObjectType = [&](Reader& r, Rtt::Kind kind, uint32_t& idx) -> const Rtt* {
+    return r.readU32(idx) && idx < mod.rtts.size() && mod.rtts[idx]->kind == kind ? mod.rtts[idx] : nullptr;
+  };
+  auto hasDefault = [](const Rtt::Field& field) { return !isRefType(field.type) || isNullable(field.type); };
+  static constexpr uint32_t kMaxNewFixed = 10000;  // what other engines allow
+
+  // Takes what makes an object from st and puts the reference there
+  auto validateGcConst = [&](Reader& r, std::vector<ValType>& st) -> bool {
+    uint32_t op = 0, idx = 0, n = 0;
+    auto take = [&](ValType t) {
+      if (st.empty() || !isSubtype(st.back(), t))
+        return false;
+      st.pop_back();
+      return true;
+    };
+    if (!r.readU32(op))
+      return false;
+    if (op == 26 || op == 27) {  // any.convert_extern, extern.convert_any
+      const ValType from = op == 26 ? ValType::ExternRef : ValType::AnyRef;
+      if (st.empty() || !isSubtype(st.back(), from))
+        return false;
+      st.back() = makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isNullable(st.back()));
+      return true;
+    }
+    if (op == 28) {  // ref.i31
+      if (!take(ValType::I32))
+        return false;
+      st.push_back(makeRef(ValType::AnyRef, RefKind::I31, false));
+      return true;
+    }
+    const Rtt* rtt = readObjectType(r, op <= 1 ? Rtt::Struct : Rtt::Array, idx);
+    if (!rtt)
+      return false;
+    if (op == 0) {
+      for (size_t i = rtt->fields.size(); i-- > 0;)
+        if (!take(unpacked(rtt->fields[i].type)))
+          return false;
+    } else if (op == 1) {
+      if (!std::all_of(rtt->fields.begin(), rtt->fields.end(), hasDefault))
+        return false;
+    } else if (op == 6) {
+      if (!take(ValType::I32) || !take(unpacked(rtt->fields[0].type)))
+        return false;
+    } else if (op == 7) {
+      if (!hasDefault(rtt->fields[0]) || !take(ValType::I32))
+        return false;
+    } else {
+      if (!r.readU32(n) || n > st.size())
+        return false;
+      for (; n; n--)
+        if (!take(unpacked(rtt->fields[0].type)))
+          return false;
+    }
+    st.push_back(refTo(rtt, false));
+    return true;
+  };
+
   auto validateConstExpr = [&](const ConstExpr& expr, ValType expected, uint32_t maxGlobalIdx) -> bool {
     Reader r{expr.code.data(), expr.code.size(), 0};
     std::vector<ValType> st;
@@ -965,7 +1037,7 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0xD0: {  // ref.null
         ValType rt = ValType::FuncRef;
-        if (!r.readRefType(rt))
+        if (!readHeapType(r, mod.rtts, true, rt))
           return fail("invalid ref.null in const expr");
         st.push_back(rt);
         break;
@@ -974,7 +1046,7 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t fidx = 0;
         if (!r.readU32(fidx) || fidx >= totalFuncs)
           return fail("ref.func index out of range in const expr");
-        st.push_back(ValType::FuncRef);
+        st.push_back(funcRefType(fidx));
         break;
       }
       case 0xFD: {  // v128.const
@@ -984,6 +1056,10 @@ bool validateModule(const Module& mod, std::string* err) {
         st.push_back(ValType::V128);
         break;
       }
+      case 0xFB:
+        if (!validateGcConst(r, st))
+          return fail("bad object in const expr");
+        break;
       case 0x6A:
       case 0x6B:
       case 0x6C:
@@ -1002,47 +1078,21 @@ bool validateModule(const Module& mod, std::string* err) {
         return fail("constant expression required");
       }
     }
-    if (st.size() != 1 || st[0] != expected)
+    if (st.size() != 1 || !isSubtype(st[0], expected))
       return fail("type mismatch in const expr");
     return true;
   };
 
-  for (const TableDef& t : mod.tables)
+  for (const TableDef& t : mod.tables) {
     if (t.hasInit && !validateConstExpr(t.init, t.elemType, mod.numImportedGlobals))
       return false;
+    if (!t.hasInit && !isNullable(t.elemType))
+      return fail("table of references that cannot be null needs an initial value");
+  }
 
   for (size_t i = 0; i < mod.globals.size(); i++)
     if (!validateConstExpr(mod.globals[i].init, mod.globals[i].type, mod.numImportedGlobals + (uint32_t)i))
       return false;
-
-  auto readBlockType = [&](Reader& r, std::vector<ValType>& inTypes, std::vector<ValType>& outTypes) -> bool {
-    inTypes.clear();
-    outTypes.clear();
-    uint8_t b = 0;
-    if (!r.readByte(b))
-      return false;
-    if (b == 0x40)
-      return true;
-    if (isValTypeByte(b)) {
-      outTypes.push_back((ValType)b);
-      return true;
-    }
-    if (b == 0x63 || b == 0x64) {
-      r.pos--;
-      ValType vt = ValType::FuncRef;
-      if (!r.readValType(vt))
-        return false;
-      outTypes.push_back(vt);
-      return true;
-    }
-    r.pos--;
-    int64_t tidx = 0;
-    if (!r.readS33(tidx) || tidx < 0 || (uint64_t)tidx >= mod.types.size())
-      return false;
-    inTypes = mod.types[(size_t)tidx].params;
-    outTypes = mod.types[(size_t)tidx].results;
-    return true;
-  };
 
   auto readMemArg = [&](Reader& r, uint32_t maxAlignLog2, uint32_t& outMemIdx) -> bool {
     uint32_t align = 0;
@@ -1069,6 +1119,10 @@ bool validateModule(const Module& mod, std::string* err) {
   auto memAddrType = [&](uint32_t memIdx) -> ValType { return mod.memIs64(memIdx) ? ValType::I64 : ValType::I32; };
   auto tableAddrType = [&](uint32_t tblIdx) -> ValType { return tableIs64[tblIdx] ? ValType::I64 : ValType::I32; };
 
+  auto areSubtypes = [](const std::vector<ValType>& sub, const std::vector<ValType>& super) {
+    return std::equal(sub.begin(), sub.end(), super.begin(), super.end(), isSubtype);
+  };
+
   // WebAssembly Appendix A polymorphic operand-stack validation
   struct OptType {
     enum class Kind : uint8_t { Concrete,
@@ -1087,12 +1141,16 @@ bool validateModule(const Module& mod, std::string* err) {
                                 Loop,
                                 If,
                                 Else,
-                                TryTable };
+                                TryTable,
+                                Try,
+                                Catch,
+                                CatchAll };
   struct CtrlFrame {
     CtrlOp op = CtrlOp::Block;
     std::vector<ValType> startTypes;
     std::vector<ValType> endTypes;
     size_t height = 0;
+    size_t numSet = 0;  // of the locals in `set` when it begins
     bool unreachable = false;
   };
 
@@ -1105,6 +1163,18 @@ bool validateModule(const Module& mod, std::string* err) {
     const FuncType& fnType = mod.types[fb.typeIdx];
     std::vector<ValType> localTypes = fnType.params;
     localTypes.insert(localTypes.end(), fb.locals.begin(), fb.locals.end());
+
+    // Locals that cannot be null have no value until something is stored in them, which counts to the end of the block
+    std::vector<bool> isSet(localTypes.size(), true);
+    std::vector<uint32_t> set;
+    for (size_t i = fnType.params.size(); i < localTypes.size(); i++)
+      isSet[i] = !isRefType(localTypes[i]) || isNullable(localTypes[i]);
+    auto setLocal = [&](uint32_t idx) {
+      if (!isSet[idx]) {
+        isSet[idx] = true;
+        set.push_back(idx);
+      }
+    };
 
     std::vector<OptType> vals;
     std::vector<CtrlFrame> ctrls;
@@ -1138,7 +1208,7 @@ bool validateModule(const Module& mod, std::string* err) {
         return true;
       if (actual.kind == OptType::Kind::UnknownRef)
         return isRefType(expect);
-      return actual.type == expect;
+      return isSubtype(actual.type, expect);
     };
     auto popVals = [&](const std::vector<ValType>& ts) -> bool {
       for (size_t i = ts.size(); i-- > 0;)
@@ -1146,13 +1216,34 @@ bool validateModule(const Module& mod, std::string* err) {
           return false;
       return true;
     };
+    // Whether popVals() would succeed, with everything left in place
+    auto hasVals = [&](const std::vector<ValType>& ts) -> bool {
+      const size_t there = vals.size() - ctrls.back().height;
+      if (there < ts.size() && !ctrls.back().unreachable)
+        return false;
+      for (size_t i = 0; i < std::min(there, ts.size()); i++) {
+        const OptType& actual = vals[vals.size() - 1 - i];
+        const ValType expect = ts[ts.size() - 1 - i];
+        if (actual.kind == OptType::Kind::Concrete ? !isSubtype(actual.type, expect) : actual.isRef() && !isRefType(expect))
+          return false;
+      }
+      return true;
+    };
+    auto popRef = [&](OptType& out) -> bool {
+      if (!popVal(out) || (!out.isUnknown() && !out.isRef()))
+        return false;
+      if (out.isUnknown())
+        out = OptType::UnknownRef();
+      return true;
+    };
+    auto isConcrete = [](const OptType& t) { return t.kind == OptType::Kind::Concrete; };
     auto pushCtrl = [&](CtrlOp op, std::vector<ValType> inTypes, std::vector<ValType> outTypes) {
       CtrlFrame f;
       f.op = op;
       f.startTypes = std::move(inTypes);
       f.endTypes = std::move(outTypes);
       f.height = vals.size();
-      f.unreachable = false;
+      f.numSet = set.size();
       ctrls.push_back(std::move(f));
       pushVals(ctrls.back().startTypes);
     };
@@ -1163,6 +1254,8 @@ bool validateModule(const Module& mod, std::string* err) {
         return false;
       if (vals.size() != ctrls.back().height)
         return false;
+      for (; set.size() > ctrls.back().numSet; set.pop_back())
+        isSet[set.back()] = false;
       outFrame = std::move(ctrls.back());
       ctrls.pop_back();
       return true;
@@ -1182,6 +1275,126 @@ bool validateModule(const Module& mod, std::string* err) {
         return false;
       pushKnown(out);
       return true;
+    };
+
+    auto validateGcOp = [&](Reader& r) -> bool {
+      const ValType i32 = ValType::I32, i31 = makeRef(ValType::AnyRef, RefKind::I31);
+      uint32_t op = 0, idx = 0, other = 0, n = 0;
+      const Rtt* rtt = nullptr;
+      if (!r.readU32(op))
+        return false;
+      // A segment that fits to the elements of an array
+      auto readSegment = [&](bool isElem) {
+        if (!r.readU32(n))
+          return false;
+        const ValType t = rtt->fields[0].type;
+        return isElem ? n < mod.elems.size() && isSubtype(mod.elems[n].elemType, t)
+                      : n < mod.datas.size() && mod.dataCount >= 0 && !isRefType(t);
+      };
+      if (op <= 5) {
+        if (!(rtt = readObjectType(r, Rtt::Struct, idx)))
+          return false;
+        if (op <= 1) {  // struct.new, struct.new_default
+          if (op == 1 && !std::all_of(rtt->fields.begin(), rtt->fields.end(), hasDefault))
+            return false;
+          for (size_t i = op == 0 ? rtt->fields.size() : 0; i-- > 0;)
+            if (!popValExpect(unpacked(rtt->fields[i].type)))
+              return false;
+          pushKnown(refTo(rtt, false));
+          return true;
+        }
+        if (!r.readU32(n) || n >= rtt->fields.size())
+          return false;
+        const Rtt::Field& field = rtt->fields[n];
+        if (op == 5)  // struct.set
+          return field.mut_ && popValExpect(unpacked(field.type)) && popValExpect(refTo(rtt, true));
+        return isPacked(field.type) == (op != 2) && unop(refTo(rtt, true), unpacked(field.type));
+      }
+      if (op <= 19 && op != 15) {
+        if (!(rtt = readObjectType(r, Rtt::Array, idx)))
+          return false;
+        const Rtt::Field& elem = rtt->fields[0];
+        const ValType array = refTo(rtt, true), value = unpacked(elem.type);
+        switch (op) {
+        case 6:  // array.new
+          if (!popValExpect(i32) || !popValExpect(value))
+            return false;
+          break;
+        case 7:  // array.new_default
+          if (!hasDefault(elem) || !popValExpect(i32))
+            return false;
+          break;
+        case 8:  // array.new_fixed
+          if (!r.readU32(n) || n > kMaxNewFixed)
+            return false;
+          for (; n; n--)
+            if (!popValExpect(value))
+              return false;
+          break;
+        case 9:   // array.new_data
+        case 10:  // array.new_elem
+          if (!readSegment(op == 10) || !popValExpect(i32) || !popValExpect(i32))
+            return false;
+          break;
+        case 11:  // array.get
+        case 12:
+        case 13: return isPacked(elem.type) == (op != 11) && popValExpect(i32) && unop(array, value);
+        case 14: return elem.mut_ && popValExpect(value) && popValExpect(i32) && popValExpect(array);  // array.set
+        case 16:  // array.fill
+          return elem.mut_ && popValExpect(i32) && popValExpect(value) && popValExpect(i32) && popValExpect(array);
+        case 17: {  // array.copy
+          const Rtt* from = readObjectType(r, Rtt::Array, other);
+          return from && elem.mut_ && isSubtype(from->fields[0].type, elem.type) && popValExpect(i32) &&
+                 popValExpect(i32) && popValExpect(refTo(from, true)) && popValExpect(i32) && popValExpect(array);
+        }
+        default:  // array.init_data, array.init_elem
+          return elem.mut_ && readSegment(op == 19) && popValExpect(i32) && popValExpect(i32) && popValExpect(i32) &&
+                 popValExpect(array);
+        }
+        pushKnown(refTo(rtt, false));
+        return true;
+      }
+      switch (op) {
+      case 15: return unop(makeRef(ValType::AnyRef, RefKind::Array), i32);  // array.len
+      case 20:                                                              // ref.test
+      case 21:
+      case 22:  // ref.cast
+      case 23: {
+        ValType to = ValType::AnyRef;
+        return readHeapType(r, mod.rtts, op & 1, to) && unop(topOf(to), op <= 21 ? i32 : to);
+      }
+      case 24:    // br_on_cast
+      case 25: {  // br_on_cast_fail
+        uint8_t flags = 0;
+        ValType from = ValType::AnyRef, to = ValType::AnyRef;
+        if (!r.readByte(flags) || flags > 3 || !r.readU32(n) || n >= ctrls.size() ||
+            !readHeapType(r, mod.rtts, flags & 1, from) || !readHeapType(r, mod.rtts, flags & 2, to) ||
+            !isSubtype(to, from) || !popValExpect(from))
+          return false;
+        const ValType others = isNullable(to) ? asNonNull(from) : from;  // what is not of the type
+        const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - n]);
+        if (lt.empty() || !isSubtype(op == 24 ? to : others, lt.back()))
+          return false;
+        const std::vector<ValType> prefix(lt.begin(), lt.end() - 1);
+        if (!popVals(prefix))
+          return false;
+        pushVals(prefix);
+        pushKnown(op == 24 ? others : to);
+        return true;
+      }
+      case 26:    // any.convert_extern
+      case 27: {  // extern.convert_any
+        OptType t;
+        if (!popRef(t) || (isConcrete(t) && topOf(t.type) != (op == 26 ? ValType::ExternRef : ValType::AnyRef)))
+          return false;
+        pushKnown(makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isConcrete(t) && isNullable(t.type)));
+        return true;
+      }
+      case 28: return unop(i32, asNonNull(i31));  // ref.i31
+      case 29:                                    // i31.get_s
+      case 30: return unop(i31, i32);
+      default: return false;
+      }
     };
 
     pushCtrl(CtrlOp::Func, {}, fnType.results);
@@ -1257,7 +1470,7 @@ bool validateModule(const Module& mod, std::string* err) {
       case 0x02:    // block
       case 0x03: {  // loop
         std::vector<ValType> inT, outT;
-        if (!readBlockType(r, inT, outT))
+        if (!readBlockType(r, mod, inT, outT))
           return fail("invalid block type");
         if (!popVals(inT))
           return fail("block parameter type mismatch");
@@ -1266,7 +1479,7 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x04: {  // if
         std::vector<ValType> inT, outT;
-        if (!readBlockType(r, inT, outT))
+        if (!readBlockType(r, mod, inT, outT))
           return fail("invalid if block type");
         if (!popValExpect(ValType::I32))
           return fail("if condition must be i32");
@@ -1294,6 +1507,51 @@ bool validateModule(const Module& mod, std::string* err) {
         markUnreachable();
         break;
       }
+      case 0x06: {  // try
+        std::vector<ValType> inT, outT;
+        if (!readBlockType(r, mod, inT, outT))
+          return fail("invalid try block type");
+        if (!popVals(inT))
+          return fail("try parameter type mismatch");
+        pushCtrl(CtrlOp::Try, std::move(inT), std::move(outT));
+        break;
+      }
+      case 0x07:    // catch
+      case 0x19: {  // catch_all
+        CtrlFrame f;
+        uint32_t tagIdx = 0;
+        if (!popCtrl(f))
+          return fail("try result type mismatch");
+        if (f.op != CtrlOp::Try && f.op != CtrlOp::Catch)
+          return fail("catch without try");
+        if (op == 0x07 && (!r.readU32(tagIdx) || tagIdx >= totalTags || mod.tagTypeIdx(tagIdx) >= mod.types.size()))
+          return fail("catch tag index out of range");
+        pushCtrl(op == 0x07 ? CtrlOp::Catch : CtrlOp::CatchAll,
+                 op == 0x07 ? mod.types[mod.tagTypeIdx(tagIdx)].params : std::vector<ValType>{}, std::move(f.endTypes));
+        break;
+      }
+      case 0x09: {  // rethrow
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("rethrow label out of range");
+        const CtrlOp at = ctrls[ctrls.size() - 1 - depth].op;
+        if (at != CtrlOp::Catch && at != CtrlOp::CatchAll)
+          return fail("rethrow label is no catch");
+        markUnreachable();
+        break;
+      }
+      case 0x18: {  // delegate
+        CtrlFrame f;
+        uint32_t depth = 0;
+        if (!popCtrl(f))
+          return fail("try result type mismatch");
+        if (f.op != CtrlOp::Try)
+          return fail("delegate without try");
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("delegate label out of range");
+        pushVals(f.endTypes);
+        break;
+      }
       case 0x0A:  // throw_ref
         if (!popValExpect(ValType::ExnRef))
           return fail("throw_ref requires exnref");
@@ -1303,7 +1561,7 @@ bool validateModule(const Module& mod, std::string* err) {
         CtrlFrame f;
         if (!popCtrl(f))
           return fail("block result type mismatch");
-        if (f.op == CtrlOp::If && f.startTypes != f.endTypes)
+        if (f.op == CtrlOp::If && !areSubtypes(f.startTypes, f.endTypes))
           return fail("if without else must have matching param and result types");
         pushVals(f.endTypes);
         break;
@@ -1347,9 +1605,8 @@ bool validateModule(const Module& mod, std::string* err) {
           const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - d]);
           if (lt.size() != defLt.size())
             return fail("br_table target arity mismatch");
-          if (!popVals(lt))
+          if (!hasVals(lt))
             return fail("br_table type mismatch");
-          pushVals(lt);
         }
         if (!popVals(defLt))
           return fail("br_table default type mismatch");
@@ -1373,11 +1630,11 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x11: {  // call_indirect
         uint32_t typeIdx = 0, tableIdx = 0;
-        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+        if (!r.readU32(typeIdx) || !mod.isFuncType(typeIdx))
           return fail("call_indirect type index out of range");
         if (!r.readU32(tableIdx) || tableIdx >= totalTables)
           return fail("call_indirect table index out of range");
-        if (tableElemTypes[tableIdx] != ValType::FuncRef)
+        if (!isFuncRef(tableElemTypes[tableIdx]))
           return fail("call_indirect requires funcref table");
         if (!popValExpect(tableAddrType(tableIdx)))
           return fail("call_indirect index type mismatch");
@@ -1392,7 +1649,7 @@ bool validateModule(const Module& mod, std::string* err) {
         if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
           return fail("return_call function index out of range");
         const FuncType& ft = mod.types[funcTypeIdx(funcIdx)];
-        if (ft.results != ctrls[0].endTypes)
+        if (!areSubtypes(ft.results, ctrls[0].endTypes))
           return fail("return_call result type mismatch");
         if (!popVals(ft.params))
           return fail("return_call argument type mismatch");
@@ -1401,14 +1658,14 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x13: {  // return_call_indirect
         uint32_t typeIdx = 0, tableIdx = 0;
-        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+        if (!r.readU32(typeIdx) || !mod.isFuncType(typeIdx))
           return fail("return_call_indirect type index out of range");
         if (!r.readU32(tableIdx) || tableIdx >= totalTables)
           return fail("return_call_indirect table index out of range");
-        if (tableElemTypes[tableIdx] != ValType::FuncRef)
+        if (!isFuncRef(tableElemTypes[tableIdx]))
           return fail("return_call_indirect requires funcref table");
         const FuncType& ft = mod.types[typeIdx];
-        if (ft.results != ctrls[0].endTypes)
+        if (!areSubtypes(ft.results, ctrls[0].endTypes))
           return fail("return_call_indirect result type mismatch");
         if (!popValExpect(tableAddrType(tableIdx)))
           return fail("return_call_indirect index type mismatch");
@@ -1419,10 +1676,10 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x14: {  // call_ref
         uint32_t typeIdx = 0;
-        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+        if (!r.readU32(typeIdx) || !mod.isFuncType(typeIdx))
           return fail("call_ref type index out of range");
-        if (!popValExpect(ValType::FuncRef))
-          return fail("call_ref requires funcref");
+        if (!popValExpect(refTo(mod.rtts[typeIdx], true)))
+          return fail("call_ref needs a reference of its type");
         const FuncType& ft = mod.types[typeIdx];
         if (!popVals(ft.params))
           return fail("call_ref argument type mismatch");
@@ -1431,13 +1688,13 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x15: {  // return_call_ref
         uint32_t typeIdx = 0;
-        if (!r.readU32(typeIdx) || typeIdx >= mod.types.size())
+        if (!r.readU32(typeIdx) || !mod.isFuncType(typeIdx))
           return fail("return_call_ref type index out of range");
         const FuncType& ft = mod.types[typeIdx];
-        if (ft.results != ctrls[0].endTypes)
+        if (!areSubtypes(ft.results, ctrls[0].endTypes))
           return fail("return_call_ref result type mismatch");
-        if (!popValExpect(ValType::FuncRef))
-          return fail("return_call_ref requires funcref");
+        if (!popValExpect(refTo(mod.rtts[typeIdx], true)))
+          return fail("return_call_ref needs a reference of its type");
         if (!popVals(ft.params))
           return fail("return_call_ref argument type mismatch");
         markUnreachable();
@@ -1467,7 +1724,7 @@ bool validateModule(const Module& mod, std::string* err) {
         if (!r.readU32(cnt) || cnt != 1)
           return fail("invalid typed select arity");
         ValType vt = ValType::I32;
-        if (!r.readValType(vt))
+        if (!readValType(r, mod.rtts, vt))
           return fail("invalid typed select type");
         if (!popValExpect(ValType::I32) || !popValExpect(vt) || !popValExpect(vt))
           return fail("typed select operand type mismatch");
@@ -1476,7 +1733,7 @@ bool validateModule(const Module& mod, std::string* err) {
       }
       case 0x1F: {  // try_table
         std::vector<ValType> inT, outT;
-        if (!readBlockType(r, inT, outT))
+        if (!readBlockType(r, mod, inT, outT))
           return fail("invalid try_table block type");
         uint32_t numCatches = 0;
         if (!r.readU32(numCatches))
@@ -1496,8 +1753,8 @@ bool validateModule(const Module& mod, std::string* err) {
               return fail("try_table catch tag type out of range");
             std::vector<ValType> expected = mod.types[tidx].params;
             if (kind == 0x01)
-              expected.push_back(ValType::ExnRef);
-            if (labelTypes(ctrls[ctrls.size() - 1 - labelIdx]) != expected)
+              expected.push_back(asNonNull(ValType::ExnRef));
+            if (!areSubtypes(expected, labelTypes(ctrls[ctrls.size() - 1 - labelIdx])))
               return fail("try_table catch label type mismatch");
           } else if (kind == 0x02 || kind == 0x03) {  // catch_all / catch_all_ref
             uint32_t labelIdx = 0;
@@ -1508,7 +1765,7 @@ bool validateModule(const Module& mod, std::string* err) {
               if (!lt.empty())
                 return fail("try_table catch_all label must be empty");
             } else {
-              if (lt.size() != 1 || lt[0] != ValType::ExnRef)
+              if (lt.size() != 1 || topOf(lt[0]) != ValType::ExnRef)
                 return fail("try_table catch_all_ref label must be [exnref]");
             }
           } else {
@@ -1524,6 +1781,8 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t localIdx = 0;
         if (!r.readU32(localIdx) || localIdx >= localTypes.size())
           return fail("local index out of range");
+        if (!isSet[localIdx])
+          return fail("local without a value");
         pushKnown(localTypes[localIdx]);
         break;
       }
@@ -1533,6 +1792,7 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("local index out of range");
         if (!popValExpect(localTypes[localIdx]))
           return fail("local.set type mismatch");
+        setLocal(localIdx);
         break;
       }
       case 0x22: {  // local.tee
@@ -1541,6 +1801,7 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("local index out of range");
         if (!popValExpect(localTypes[localIdx]))
           return fail("local.tee type mismatch");
+        setLocal(localIdx);
         pushKnown(localTypes[localIdx]);
         break;
       }
@@ -1668,7 +1929,7 @@ bool validateModule(const Module& mod, std::string* err) {
         break;
       case 0xD0: {  // ref.null
         ValType rt = ValType::FuncRef;
-        if (!r.readRefType(rt))
+        if (!readHeapType(r, mod.rtts, true, rt))
           return fail("invalid ref.null type");
         pushKnown(rt);
         break;
@@ -1686,7 +1947,24 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t funcIdx = 0;
         if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
           return fail("ref.func index out of range");
-        pushKnown(ValType::FuncRef);
+        pushKnown(funcRefType(funcIdx));
+        break;
+      }
+      case 0xD3:  // ref.eq
+        if (!binop(makeRef(ValType::AnyRef, RefKind::Eq), ValType::I32))
+          return fail("ref.eq requires references that can be compared");
+        break;
+      case 0xFB:
+        if (!validateGcOp(r))
+          return fail("invalid instruction for objects");
+        break;
+      case 0xD4: {  // ref.as_non_null
+        OptType ref;
+        if (!popRef(ref))
+          return fail("ref.as_non_null requires reference type");
+        if (isConcrete(ref))
+          ref.type = asNonNull(ref.type);
+        pushVal(ref);
         break;
       }
       case 0xD5: {  // br_on_null
@@ -1694,16 +1972,14 @@ bool validateModule(const Module& mod, std::string* err) {
         if (!r.readU32(depth) || depth >= ctrls.size())
           return fail("br_on_null depth out of range");
         OptType ref;
-        if (!popVal(ref))
-          return fail("br_on_null stack underflow");
-        if (!ref.isUnknown() && !ref.isRef())
+        if (!popRef(ref))
           return fail("br_on_null requires reference type");
-        if (ref.isUnknown())
-          ref = OptType::UnknownRef();
         const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - depth]);
         if (!popVals(lt))
           return fail("br_on_null label type mismatch");
         pushVals(lt);
+        if (isConcrete(ref))
+          ref.type = asNonNull(ref.type);
         pushVal(ref);
         break;
       }
@@ -1714,7 +1990,8 @@ bool validateModule(const Module& mod, std::string* err) {
         const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - depth]);
         if (lt.empty() || !isRefType(lt.back()))
           return fail("br_on_non_null target label must end with reference type");
-        if (!popValExpect(lt.back()))
+        OptType ref;
+        if (!popRef(ref) || (isConcrete(ref) && !isSubtype(asNonNull(ref.type), lt.back())))
           return fail("br_on_non_null reference type mismatch");
         std::vector<ValType> prefix(lt.begin(), lt.end() - 1);
         if (!popVals(prefix))
@@ -1774,7 +2051,7 @@ bool validateModule(const Module& mod, std::string* err) {
             return fail("table.init elem index out of range");
           if (!r.readU32(tableIdx) || tableIdx >= totalTables)
             return fail("table.init table index out of range");
-          if (mod.elems[elemIdx].elemType != tableElemTypes[tableIdx])
+          if (!isSubtype(mod.elems[elemIdx].elemType, tableElemTypes[tableIdx]))
             return fail("table.init element type mismatch");
           if (!popValExpect(ValType::I32) || !popValExpect(ValType::I32) || !popValExpect(tableAddrType(tableIdx)))
             return fail("table.init operand type mismatch");
@@ -1786,7 +2063,7 @@ bool validateModule(const Module& mod, std::string* err) {
           uint32_t dstTbl = 0, srcTbl = 0;
           if (!r.readU32(dstTbl) || dstTbl >= totalTables || !r.readU32(srcTbl) || srcTbl >= totalTables)
             return fail("table.copy table index out of range");
-          if (tableElemTypes[dstTbl] != tableElemTypes[srcTbl])
+          if (!isSubtype(tableElemTypes[srcTbl], tableElemTypes[dstTbl]))
             return fail("table.copy element type mismatch");
           ValType lenTy = (tableIs64[dstTbl] && tableIs64[srcTbl]) ? ValType::I64 : ValType::I32;
           if (!popValExpect(lenTy) || !popValExpect(tableAddrType(srcTbl)) || !popValExpect(tableAddrType(dstTbl)))
@@ -2040,7 +2317,7 @@ bool validateModule(const Module& mod, std::string* err) {
     if (seg.mode == 0) {
       if (seg.tableIdx >= totalTables)
         return fail("element segment table index out of range");
-      if (seg.elemType != tableElemTypes[seg.tableIdx])
+      if (!isSubtype(seg.elemType, tableElemTypes[seg.tableIdx]))
         return fail("element segment type mismatch");
       if (!validateConstExpr(seg.offset, tableAddrType(seg.tableIdx), totalGlobals))
         return false;

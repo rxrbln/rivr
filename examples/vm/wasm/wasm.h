@@ -20,7 +20,7 @@
 
 namespace rivr_wasm {
 
-enum class ValType : uint8_t {
+enum class ValType : uint32_t {
   I32 = 0x7F,
   I64 = 0x7E,
   F32 = 0x7D,
@@ -29,13 +29,39 @@ enum class ValType : uint8_t {
   FuncRef = 0x70,
   ExternRef = 0x6F,
   ExnRef = 0x69,
+  AnyRef = 0x6E,
+  I8 = 0x78,  // these two in fields only
+  I16 = 0x77,
 };
 
-inline bool isRefType(ValType t) {
-  return t == ValType::FuncRef || t == ValType::ExternRef || t == ValType::ExnRef;
+// The four references above are the nullable ones at the top of their hierarchy, which the lowest 8 bits name. Of the
+// others a bit says that they are not null, three bits the kind and the rest the id of an Rtt.
+enum class RefKind : uint32_t { Top,
+                                Eq,
+                                I31,
+                                Struct,
+                                Array,
+                                Bottom,
+                                Type };
+inline constexpr uint32_t kRefNonNull = 0x100, kRefKindShift = 9, kRefIdShift = 12, kMaxTypes = 1u << 20;
+
+constexpr ValType makeRef(ValType top, RefKind kind, bool nullable = true, uint32_t id = 0) {
+  return (ValType)((uint32_t)top | (nullable ? 0 : kRefNonNull) | (uint32_t)kind << kRefKindShift | id << kRefIdShift);
 }
-inline bool isValTypeByte(uint8_t b) {
-  return b == 0x7F || b == 0x7E || b == 0x7D || b == 0x7C || b == 0x7B || b == 0x70 || b == 0x6F || b == 0x69;
+constexpr ValType topOf(ValType t) { return (ValType)((uint32_t)t & 0xFF); }
+constexpr RefKind refKind(ValType t) { return (RefKind)((uint32_t)t >> kRefKindShift & 7); }
+constexpr uint32_t refId(ValType t) { return (uint32_t)t >> kRefIdShift; }
+constexpr bool isNullable(ValType t) { return !((uint32_t)t & kRefNonNull); }
+constexpr ValType asNonNull(ValType t) { return (ValType)((uint32_t)t | kRefNonNull); }
+constexpr ValType asNullable(ValType t) { return (ValType)((uint32_t)t & ~kRefNonNull); }
+constexpr bool isFuncRef(ValType t) { return topOf(t) == ValType::FuncRef; }
+constexpr bool isRefType(ValType t) {
+  const ValType top = topOf(t);
+  return top == ValType::FuncRef || top == ValType::ExternRef || top == ValType::ExnRef || top == ValType::AnyRef;
+}
+// Whether a value type begins with this byte
+constexpr bool isValTypeByte(uint8_t b) {
+  return (b >= 0x7B && b <= 0x7F) || (b >= 0x69 && b <= 0x74) || b == 0x63 || b == 0x64;
 }
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -158,8 +184,15 @@ struct alignas(16) V128 {
 };
 static_assert(sizeof(V128) == 16, "V128 must be 16 bytes");
 
-// Sentinel for null funcref / externref / exnref
-static constexpr uint64_t REF_NULL = 0xFFFFFFFFFFFFFFFFull;
+// References have 64 bits: 0 is null, one with the lowest bit an i31, one that ends with 010 a value of the host, any
+// other the address of a GcObject, of a FuncCell or of a WasmException, as its type says
+static constexpr uint64_t REF_NULL = 0;
+constexpr uint64_t makeI31(uint32_t v) { return (uint64_t)(uint32_t)(v << 1) | 1u; }
+constexpr bool isI31(uint64_t ref) { return ref & 1; }
+constexpr int32_t i31Value(uint64_t ref) { return (int32_t)(uint32_t)ref >> 1; }
+constexpr uint64_t makeHostRef(uint64_t idx) { return idx << 3 | 2; }
+constexpr bool isHostRef(uint64_t ref) { return (ref & 7) == 2; }
+constexpr uint64_t hostRefIdx(uint64_t ref) { return ref >> 3; }
 
 struct Val {
   ValType type = ValType::I32;
@@ -277,6 +310,64 @@ struct FuncType {
   bool operator==(const FuncType& o) const { return params == o.params && results == o.results; }
 };
 
+// A type that a module defines. Equal types of all modules have one for the whole run of the program, so that
+// references compare their types by it, and types in it name others by their id.
+struct Rtt {
+  enum Kind : uint8_t { Func,
+                        Struct,
+                        Array };
+  struct Field {
+    ValType type = ValType::I32;
+    bool mut_ = false;
+    uint32_t offset = 0;  // in the object
+  };
+  static constexpr size_t kMinChain = 8;  // up to there a look at the chain needs no comparison of its length
+
+  uint32_t id = 0;
+  Kind kind = Func;
+  bool isFinal = true;
+  bool hasRefs = false;             // that a collection has to follow
+  uint32_t depth = 0;               // length of the chain
+  uint32_t size = 0;                // of a structure with the start of the object, or of an element
+  const Rtt* const* chain = nullptr;  // the supertypes from the topmost one to itself, for compiled code
+  std::vector<const Rtt*> supers;     // the same
+  std::vector<const Rtt*> chainStore;
+  FuncType func;
+  std::vector<Field> fields;  // one in an array
+
+  bool isA(const Rtt* other) const {
+    const size_t depth = other->supers.size();
+    return supers.size() >= depth && supers[depth - 1] == other;
+  }
+};
+
+constexpr bool isPacked(ValType t) { return t == ValType::I8 || t == ValType::I16; }
+constexpr ValType unpacked(ValType t) { return isPacked(t) ? ValType::I32 : t; }
+constexpr uint32_t sizeOfField(ValType t) {
+  switch (t) {
+  case ValType::I8: return 1;
+  case ValType::I16: return 2;
+  case ValType::I32:
+  case ValType::F32: return 4;
+  case ValType::V128: return 16;
+  default: return 8;
+  }
+}
+
+const Rtt* rttOf(uint32_t id);
+bool isSubtype(ValType sub, ValType super);
+
+// A type as the section has it: what it refers to are indices, those of its own group included
+struct TypeDef {
+  Rtt::Kind kind = Rtt::Func;
+  bool isFinal = true;
+  int64_t super = -1;
+  FuncType func;
+  std::vector<Rtt::Field> fields;
+};
+// Adds the Rtts of types that are defined together behind those that rtts has. Null, or what is wrong with them
+const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rtt*>& rtts);
+
 struct Limits {
   uint64_t min = 0;
   uint64_t max = 0;
@@ -299,6 +390,8 @@ struct Import {
   Limits memLimits;
   ValType globalType = ValType::I32;
   bool globalMut = false;
+  bool isDirect = false;   // a function that is always called through HostImports::fastFuncs, of any type
+  uint16_t builtin = 0;    // of the embedder, which gives the import itself if this is not 0
 };
 
 struct TableDef {
@@ -355,8 +448,9 @@ struct CustomSection {
 struct CompiledModule;
 
 struct Module {
-  std::vector<FuncType> types;
-  std::vector<uint32_t> canonType;
+  std::vector<FuncType> types;  // empty at the places of structures and arrays
+  std::vector<const Rtt*> rtts;  // of each type
+  std::vector<uint32_t> canonType;  // the ids of those
   std::vector<Import> imports;
   std::vector<FuncBody> funcs;
   std::vector<TableDef> tables;
@@ -375,6 +469,9 @@ struct Module {
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
 
+  std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
+  bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
+  bool isFuncType(uint32_t idx) const { return idx < rtts.size() && rtts[idx]->kind == Rtt::Func; }
   std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
   bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
   uint32_t totalMems() const { return numImportedMems + (uint32_t)memories.size(); }
@@ -408,6 +505,101 @@ private:
   };
   std::unique_ptr<Codes> _codes = std::make_unique<Codes>();
 };
+
+// Reads a heap type; concrete(index, type) makes the type of an index
+template <class R, class F>
+bool readHeapTypeBy(R& r, F&& concrete, bool nullable, ValType& out) {
+  int64_t ht = 0;
+  if (!r.readS33(ht))
+    return false;
+  if (ht >= 0) {
+    if (!concrete((uint64_t)ht, out))
+      return false;
+    out = nullable ? asNullable(out) : asNonNull(out);
+    return true;
+  }
+  const auto is = [&](ValType top, RefKind kind) {
+    out = makeRef(top, kind, nullable);
+    return true;
+  };
+  switch (ht + 0x80) {
+  case 0x70: return is(ValType::FuncRef, RefKind::Top);
+  case 0x73: return is(ValType::FuncRef, RefKind::Bottom);
+  case 0x6F: return is(ValType::ExternRef, RefKind::Top);
+  case 0x72: return is(ValType::ExternRef, RefKind::Bottom);
+  case 0x69: return is(ValType::ExnRef, RefKind::Top);
+  case 0x74: return is(ValType::ExnRef, RefKind::Bottom);
+  case 0x6E: return is(ValType::AnyRef, RefKind::Top);
+  case 0x6D: return is(ValType::AnyRef, RefKind::Eq);
+  case 0x6C: return is(ValType::AnyRef, RefKind::I31);
+  case 0x6B: return is(ValType::AnyRef, RefKind::Struct);
+  case 0x6A: return is(ValType::AnyRef, RefKind::Array);
+  case 0x71: return is(ValType::AnyRef, RefKind::Bottom);
+  default: return false;
+  }
+}
+
+template <class R, class F>
+bool readValTypeBy(R& r, F&& concrete, ValType& out) {
+  if (r.pos >= r.n)
+    return false;
+  const uint8_t b = r.p[r.pos];
+  if (!isValTypeByte(b))
+    return false;
+  if (b == 0x63 || b == 0x64) {
+    r.pos++;
+    return readHeapTypeBy(r, concrete, b == 0x63, out);
+  }
+  if (b < 0x7B)
+    return readHeapTypeBy(r, concrete, true, out);
+  r.pos++;
+  out = (ValType)b;
+  return true;
+}
+
+inline ValType refTo(const Rtt* rtt, bool nullable) {
+  return makeRef(rtt->kind == Rtt::Func ? ValType::FuncRef : ValType::AnyRef, RefKind::Type, nullable, rtt->id);
+}
+
+// The same with the types of a module
+template <class R>
+bool readHeapType(R& r, const std::vector<const Rtt*>& rtts, bool nullable, ValType& out) {
+  return readHeapTypeBy(
+      r, [&](uint64_t idx, ValType& t) { return idx < rtts.size() && (t = refTo(rtts[idx], true), true); }, nullable, out);
+}
+template <class R>
+bool readValType(R& r, const std::vector<const Rtt*>& rtts, ValType& out) {
+  return readValTypeBy(
+      r, [&](uint64_t idx, ValType& t) { return idx < rtts.size() && (t = refTo(rtts[idx], true), true); }, out);
+}
+template <class R>
+bool readRefType(R& r, const std::vector<const Rtt*>& rtts, ValType& out) {
+  return readValType(r, rtts, out) && isRefType(out);
+}
+
+// The type of a block: none, one result or a function type
+template <class R>
+bool readBlockType(R& r, const Module& mod, std::vector<ValType>& params, std::vector<ValType>& results) {
+  params.clear();
+  results.clear();
+  if (r.pos >= r.n)
+    return false;
+  const uint8_t b = r.p[r.pos];
+  if (b == 0x40) {
+    r.pos++;
+    return true;
+  }
+  if (isValTypeByte(b)) {
+    results.resize(1);
+    return readValType(r, mod.rtts, results[0]);
+  }
+  int64_t idx = 0;
+  if (!r.readS33(idx) || idx < 0 || (uint64_t)idx >= mod.types.size() || mod.rtts[(size_t)idx]->kind != Rtt::Func)
+    return false;
+  params = mod.types[(size_t)idx].params;
+  results = mod.types[(size_t)idx].results;
+  return true;
+}
 
 // Reads the sections; validateModule() checks what they say, with every instruction of the bodies.
 bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err = nullptr);
@@ -477,9 +669,12 @@ struct Tag {
 };
 
 // Runtime WebAssembly exception instance (allocated on throw, held by exnref or JS WebAssembly.Exception).
-struct WasmException {
+struct WasmException : std::enable_shared_from_this<WasmException> {
   std::shared_ptr<Tag> tag;
   std::vector<Val> payload;
+  uint64_t activation = 0;  // the outermost call in which an instance holds it
+  bool isRef = false;       // an exnref may name it from anywhere
+  uint64_t host = REF_NULL;  // externref of the JavaScript object that stands for it
 };
 
 // Runtime table entry (32 bytes on both 32-bit and 64-bit hosts).
@@ -490,7 +685,7 @@ struct alignas(8) TableEntry {
 #endif
   uint64_t rawRef = REF_NULL;  // offset 8
   uint32_t canonType = ~0u;    // offset 16: ~0u sentinel for null/uninitialized entry
-  uint32_t pad = 0;            // offset 20
+  uint32_t func = 0;           // offset 20: its index in the instance of ownerCtx
   void* ownerCtx = nullptr;    // offset 24
 #if UINTPTR_MAX < 0xFFFFFFFFFFFFFFFFULL
   uint32_t pad1 = 0;  // offset 28
@@ -501,6 +696,18 @@ static_assert(offsetof(TableEntry, jitFn) == 0);
 static_assert(offsetof(TableEntry, rawRef) == 8);
 static_assert(offsetof(TableEntry, canonType) == 16);
 static_assert(offsetof(TableEntry, ownerCtx) == 24);
+
+// What a reference to a function names: the entry that it makes in a table, with rawRef to itself
+using FuncCell = TableEntry;
+inline uint64_t cellRef(const FuncCell* cell) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cell)); }
+inline const FuncCell* funcCell(uint64_t ref) { return reinterpret_cast<const FuncCell*>(static_cast<uintptr_t>(ref)); }
+inline TableEntry tableEntry(ValType type, uint64_t ref) {
+  if (isFuncRef(type) && ref != REF_NULL)
+    return *funcCell(ref);
+  TableEntry e;
+  e.rawRef = ref;
+  return e;
+}
 
 class Table {
 public:
@@ -571,6 +778,7 @@ struct alignas(16) ExnFrame {
   jmp_buf env;                // offset 0: _setjmp target
   ExnFrame* prev = nullptr;   // linked list of active try_table frames
   void* caughtExn = nullptr;  // WasmException* caught here
+  uint32_t depth = 0;         // WasmCtx::exnDepth outside of this block
 };
 static_assert(offsetof(ExnFrame, env) == 0);
 
@@ -590,11 +798,19 @@ enum TrapCode : int32_t {
   TRAP_EXCEPTION = 12,
   TRAP_NULL_EXN = 13,
   TRAP_COMPILE = 14,
+  TRAP_NULL_REF = 15,
+  TRAP_CAST = 16,
+  TRAP_OOB_ARRAY = 17,
+  TRAP_ARRAY_SIZE = 18,
+  TRAP_NO_MEMORY = 19,
+  TRAP_OOB_SEGMENT = 20,
+  TRAP_OOB_STRING = 21,
 };
 
 const char* trapMessage(int32_t code);
 
 class Instance;
+class GcHeap;
 
 struct FastHost {
   void* fn = nullptr;  // offset 0: direct C-ABI callback (WasmCtx*, void* ud, args...)
@@ -606,26 +822,26 @@ static_assert(offsetof(FastHost, ud) == sizeof(void*));
 
 // Runtime context passed as hidden arg 0 to every JIT-compiled Wasm function.
 struct alignas(16) WasmCtx {
-  uint8_t* memBase = nullptr;        // offset 0: cached memory 0 base
-  uint64_t memSize = 0;              // offset 8: cached memory 0 byte size
-  uint64_t** globalPtrs = nullptr;   // offset 16
-  TableView* tables = nullptr;       // offset 24
-  uint32_t numTables = 0;            // offset 32
-  int32_t trap = 0;                  // offset 36
-  void** jitFns = nullptr;           // offset 40: what references call, the code or a stub
-  uint64_t* argBuf = nullptr;        // offset 48
-  uint64_t* retBuf = nullptr;        // offset 56
-  Instance* inst = nullptr;          // offset 64
-  uint32_t* fnCanonTypes = nullptr;  // offset 72
-  uint32_t numFuncs = 0;             // offset 80
-  uint32_t numMems = 0;              // offset 84
-  MemView* mems = nullptr;           // offset 88: multi-memory views
-  uintptr_t stackLimit = 0;          // offset 96: stack overflow guard limit
-  FastHost* fastHosts = nullptr;     // offset 104: direct typed host import callbacks
-  uint32_t exnDepth = 0;             // offset 112: active try_table nesting depth
-  uint32_t lastGrowEpoch = 0;        // offset 116: cached gGrowEpoch from last sync
-  void** codeFns = nullptr;          // offset 120: what the stubs call
-  uint32_t lazyIdx = 0;              // offset 128: the function whose stub runs
+  uint8_t* memBase = nullptr;           // offset 0: cached memory 0 base
+  uint64_t memSize = 0;                 // offset 8: cached memory 0 byte size
+  uint64_t** globalPtrs = nullptr;      // offset 16
+  TableView* tables = nullptr;          // offset 24
+  uint32_t numTables = 0;               // offset 32
+  int32_t trap = 0;                     // offset 36
+  const FuncCell* funcCells = nullptr;  // offset 40: what references to the functions of the instance name
+  uint64_t* argBuf = nullptr;           // offset 48
+  uint64_t* retBuf = nullptr;           // offset 56
+  Instance* inst = nullptr;             // offset 64
+  MemView* mems = nullptr;              // offset 72: multi-memory views
+  uintptr_t stackLimit = 0;             // offset 80: stack overflow guard limit
+  FastHost* fastHosts = nullptr;        // offset 88: direct typed host import callbacks
+  void** codeFns = nullptr;             // offset 96: what the stubs call
+  uint32_t numMems = 0;                 // offset 104
+  uint32_t exnDepth = 0;                // offset 108: try blocks around the code that runs
+  uint32_t lastGrowEpoch = 0;           // offset 112: cached gGrowEpoch from last sync
+  uint32_t lazyIdx = 0;                 // offset 116: the function whose stub runs
+  void** gcFree = nullptr;              // offset 120: GcHeap::freeCells()
+  GcHeap* heap = nullptr;               // offset 128
 };
 
 extern std::atomic<uint32_t> gGrowEpoch;
@@ -637,20 +853,20 @@ static_assert(offsetof(WasmCtx, globalPtrs) == 16);
 static_assert(offsetof(WasmCtx, tables) == 24);
 static_assert(offsetof(WasmCtx, numTables) == 32);
 static_assert(offsetof(WasmCtx, trap) == 36);
-static_assert(offsetof(WasmCtx, jitFns) == 40);
+static_assert(offsetof(WasmCtx, funcCells) == 40);
 static_assert(offsetof(WasmCtx, argBuf) == 48);
 static_assert(offsetof(WasmCtx, retBuf) == 56);
 static_assert(offsetof(WasmCtx, inst) == 64);
-static_assert(offsetof(WasmCtx, fnCanonTypes) == 72);
-static_assert(offsetof(WasmCtx, numFuncs) == 80);
-static_assert(offsetof(WasmCtx, numMems) == 84);
-static_assert(offsetof(WasmCtx, mems) == 88);
-static_assert(offsetof(WasmCtx, stackLimit) == 96);
-static_assert(offsetof(WasmCtx, fastHosts) == 104);
-static_assert(offsetof(WasmCtx, exnDepth) == 112);
-static_assert(offsetof(WasmCtx, lastGrowEpoch) == 116);
-static_assert(offsetof(WasmCtx, codeFns) == 120);
-static_assert(offsetof(WasmCtx, lazyIdx) == 128);
+static_assert(offsetof(WasmCtx, mems) == 72);
+static_assert(offsetof(WasmCtx, stackLimit) == 80);
+static_assert(offsetof(WasmCtx, fastHosts) == 88);
+static_assert(offsetof(WasmCtx, codeFns) == 96);
+static_assert(offsetof(WasmCtx, numMems) == 104);
+static_assert(offsetof(WasmCtx, exnDepth) == 108);
+static_assert(offsetof(WasmCtx, lastGrowEpoch) == 112);
+static_assert(offsetof(WasmCtx, lazyIdx) == 116);
+static_assert(offsetof(WasmCtx, gcFree) == 120);
+static_assert(offsetof(WasmCtx, heap) == 128);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -693,12 +909,13 @@ struct HostImports {
   std::unordered_map<std::string, std::shared_ptr<Table>> tables;
   std::unordered_map<std::string, std::shared_ptr<Global>> globals;
   std::unordered_map<std::string, std::shared_ptr<Tag>> tags;
+  std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
 };
 
 class Instance : public std::enable_shared_from_this<Instance> {
 public:
   Instance() = default;
-  ~Instance() { leaveCode(); }
+  ~Instance();
 
   bool instantiate(std::shared_ptr<Module> mod, const HostImports& imports = {},
                    std::string* outError = nullptr, bool verifyIR = false);
@@ -742,28 +959,48 @@ public:
   int32_t tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta);
   void tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
   void invokeHost(uint32_t importIdx, uint32_t nArgs);
+  bool callHost(uint32_t importIdx, uint32_t nArgs);
   void throwTag(uint32_t tagIdx);
+  [[noreturn]] void raise(WasmException* ex);
+  WasmException* holdException(std::shared_ptr<WasmException> ex);
   void throwRef(uint64_t exnRef);
   uint64_t matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef);
+  // Objects of WebAssembly GC. An array is given by its reference, which may be null
+  void arrayCopy(uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n);
+  void arrayFill(uint64_t dst, uint32_t at, const void* value, uint32_t n);
+  void arrayInitData(uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n);
+  void arrayInitElem(uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
+  uint64_t arrayNew(uint32_t typeIdx, uint32_t n) { return arrayOf(_mod->rtts[typeIdx], n); }
+  uint64_t arrayNewSeg(uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
+  void markRoots(GcHeap& heap) const;  // what globals, tables, segments, exceptions and the buffers refer to
   void syncCtx();
   void syncFastCtx();
 
+  const Rtt* funcRtt(uint32_t funcIdx) const { return _mod->rtts[_compiled->funcTypeIds[funcIdx]]; }
   std::shared_ptr<Module> module() const { return _mod; }
   std::shared_ptr<Memory> memory(uint32_t idx = 0) const { return idx < _mems.size() ? _mems[idx] : nullptr; }
   std::shared_ptr<Table> table(uint32_t idx = 0) const { return idx < _tables.size() ? _tables[idx] : nullptr; }
   std::shared_ptr<Global> global(uint32_t idx) const { return idx < _globals.size() ? _globals[idx] : nullptr; }
   std::shared_ptr<Tag> tag(uint32_t idx) const { return idx < _tags.size() ? _tags[idx] : nullptr; }
   std::shared_ptr<WasmException> lastException() const { return _lastExn; }
-  void setPendingException(std::shared_ptr<WasmException> ex) { _lastExn = std::move(ex); }
+  std::shared_ptr<WasmException> takeException() { return std::move(_lastExn); }
+  const std::vector<std::shared_ptr<WasmException>>& heldExceptions() const { return _exnArena; }
+  // What a host function that fails throws into the code that called it, instead of ending that
+  void setHostException(std::shared_ptr<WasmException> ex) { _hostExn = std::move(ex); }
+  void raiseHostError();
   WasmCtx* ctx() { return &_ctx; }
-  TableEntry makeFuncTableEntry(uint32_t funcIdx);
+  uint64_t funcRef(uint32_t funcIdx);  // a reference to it, which stays valid as long as the instance
+  bool evalGcConst(struct ConstReader& r, std::vector<Val>& st);
   bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);
 
 private:
   [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn);
   void replaceStubs();
+  void linkFunctions();
+  uint64_t arrayOf(const Rtt* rtt, uint32_t length);
   void leaveCode();
 
+  std::shared_ptr<GcHeap> _heap;
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;
   size_t _stubWork = 0;  // bytes compiled since the tables were searched for stubs
@@ -778,15 +1015,23 @@ private:
   std::vector<uint64_t> _tableGens;
   std::vector<HostFunc> _hostFuncs;
   std::vector<FastHost> _fastHosts;
+  std::vector<FuncCell> _funcCells;
   std::vector<uint64_t> _argBuf;
   std::vector<uint64_t> _retBuf;
   std::vector<bool> _dataDropped;
   std::vector<bool> _elemDropped;
   std::vector<std::vector<TableEntry>> _elemValues;
   std::vector<std::shared_ptr<WasmException>> _exnArena;
+  size_t _exnLimit = 64;  // size at which those without use are dropped
   std::shared_ptr<WasmException> _lastExn;
+  std::shared_ptr<WasmException> _hostExn;
   WasmCtx _ctx{};
 };
+
+bool hasHandler();  // whether code that runs would get an exception
+
+bool isRefOf(uint64_t ref, ValType type);  // of the hierarchy of any
+uintptr_t outermostCall();  // where the stack of the WebAssembly that runs begins, or 0
 
 // Save/restore active Wasm trap/exception frames across host exception unwinds.
 void saveFrames(void*& trap, void*& exn);
@@ -794,7 +1039,7 @@ void restoreFrames(void* trap, void* exn);
 
 // Host helper symbols exposed to JIT-compiled Wasm code.
 extern "C" {
-void rivr_wasm_trap(WasmCtx* ctx, int32_t code);
+[[noreturn]] void rivr_wasm_trap(WasmCtx* ctx, int32_t code);
 int64_t rivr_wasm_mem_grow(WasmCtx* ctx, uint32_t memIdx, uint64_t delta);
 void rivr_wasm_mem_copy(WasmCtx* ctx, uint32_t dstMem, uint32_t srcMem, uint64_t dst, uint64_t src, uint64_t len);
 void rivr_wasm_mem_fill(WasmCtx* ctx, uint32_t memIdx, uint64_t dst, uint32_t val, uint64_t len);
@@ -807,6 +1052,14 @@ int32_t rivr_wasm_table_grow(WasmCtx* ctx, uint32_t tblIdx, uint64_t initRef, ui
 void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
 void* rivr_wasm_first_call(WasmCtx* ctx);
+uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super);  // the ids of two types
+void* rivr_wasm_struct_new(WasmCtx* ctx, const Rtt* rtt);      // its fields have no values
+uint64_t rivr_wasm_array_new(WasmCtx* ctx, uint32_t typeIdx, uint32_t n);
+uint64_t rivr_wasm_array_new_seg(WasmCtx* ctx, uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
+void rivr_wasm_array_copy(WasmCtx* ctx, uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n);
+void rivr_wasm_array_fill(WasmCtx* ctx, uint64_t dst, uint32_t at, const void* value, uint32_t n);
+void rivr_wasm_array_init_data(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n);
+void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
 void rivr_wasm_sync_fast_ctx(WasmCtx* ctx);
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);

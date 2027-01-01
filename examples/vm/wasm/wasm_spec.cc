@@ -297,7 +297,7 @@ static bool parseArgVal(const JVal& j, Val& out) {
   }
   if (*ty == "funcref" || *ty == "externref" || *ty == "exnref") {
     const std::string* v = j.getStr("value");
-    uint64_t ref = (!v || *v == "null") ? REF_NULL : parseU64(*v);
+    uint64_t ref = (!v || *v == "null") ? REF_NULL : makeHostRef(parseU64(*v));
     if (*ty == "funcref")
       out = Val::makeFuncRef(ref);
     else if (*ty == "externref")
@@ -404,7 +404,7 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
   if (*ty == "funcref" || *ty == "externref" || *ty == "exnref") {
     ValType want = (*ty == "funcref") ? ValType::FuncRef : (*ty == "externref") ? ValType::ExternRef
                                                                                 : ValType::ExnRef;
-    if (actual.type != want)
+    if (topOf(actual.type) != want)
       return false;
     const std::string* v = exp.getStr("value");
     if (!v)
@@ -412,7 +412,7 @@ static bool matchExpectedVal(const JVal& exp, const Val& actual) {
     if (*v == "null")
       return actual.u.raw == REF_NULL;
     if (want == ValType::ExternRef)
-      return actual.u.raw == parseU64(*v);
+      return actual.u.raw == makeHostRef(parseU64(*v));
     return actual.u.raw != REF_NULL;
   }
   return false;

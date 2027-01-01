@@ -220,7 +220,7 @@ test-jit-api: $(BUILD)/librivr.a tests/jit_api.cc
 	$(CXX) $(RIVR_CXXFLAGS) -o $(BUILD)/jit_api tests/jit_api.cc $(BUILD)/librivr.a $(LDFLAGS)
 	$(BUILD)/jit_api
 
-WASM_SRCS := examples/vm/wasm/wasm_parse.cc examples/vm/wasm/wasm_rt.cc \
+WASM_SRCS := examples/vm/wasm/wasm_parse.cc examples/vm/wasm/wasm_types.cc examples/vm/wasm/wasm_gc.cc examples/vm/wasm/wasm_rt.cc \
 	examples/vm/wasm/wasm_simd.cc examples/vm/wasm/wasm_jit.cc
 WASM_OBJS := $(patsubst %.cc,$(BUILD)/%.o,$(WASM_SRCS))
 $(BUILD)/examples/vm/wasm/%.o: examples/vm/wasm/%.cc $(BUILD)/.compile-host

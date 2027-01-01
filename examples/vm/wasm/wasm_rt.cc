@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
-#include "wasm.h"
+#include "wasm_gc.h"
 #include "vm_jit.h"
 
 #include <algorithm>
@@ -51,6 +51,13 @@ const char* trapMessage(int32_t code) {
   case TRAP_OOB_TABLE: return "wasm trap: out of bounds table access";
   case TRAP_STACK_OVERFLOW: return "wasm trap: call stack exhausted";
   case TRAP_EXCEPTION: return "wasm trap: uncaught exception";
+  case TRAP_NULL_REF: return "wasm trap: dereferencing a null reference";
+  case TRAP_CAST: return "wasm trap: illegal cast";
+  case TRAP_OOB_ARRAY: return "wasm trap: array element access out of bounds";
+  case TRAP_ARRAY_SIZE: return "wasm trap: requested new array is too large";
+  case TRAP_NO_MEMORY: return "wasm trap: no memory for an object";
+  case TRAP_OOB_SEGMENT: return "wasm trap: access beyond the end of a segment";
+  case TRAP_OOB_STRING: return "wasm trap: access beyond the end of a string";
   case TRAP_COMPILE: return "wasm trap: the function could not be compiled";
   case TRAP_NULL_EXN: return "wasm trap: null exception reference";
   default: return "wasm trap";
@@ -65,10 +72,13 @@ struct TrapFrame {
   WasmCtx* activeCtx = nullptr;
   uintptr_t guardBase = 0;
   uintptr_t guardEnd = 0;
+  uint32_t exnDepth = 0;
+  uintptr_t stack = 0;  // where that of the WebAssembly begins
 };
 
 thread_local TrapFrame* gTrapFrame = nullptr;
 thread_local ExnFrame* gExnFrame = nullptr;
+thread_local uint64_t gActivation = 0;  // counts the outermost calls
 
 #ifdef RIVR_WASM_HAS_GUARD_MEM
 struct GuardRegion {
@@ -146,7 +156,9 @@ void ensureSigsegvHandler() {
 
 inline void setupTrapFrame(TrapFrame& frame, WasmCtx* ctx, const std::vector<std::shared_ptr<Memory>>& mems) {
   frame.prev = gTrapFrame;
+  gActivation += !frame.prev;
   frame.activeCtx = ctx;
+  frame.exnDepth = ctx->exnDepth;
   if (!mems.empty() && mems[0] && mems[0]->isGuarded()) {
 #ifdef RIVR_WASM_HAS_GUARD_MEM
     ensureSigsegvHandler();
@@ -155,6 +167,8 @@ inline void setupTrapFrame(TrapFrame& frame, WasmCtx* ctx, const std::vector<std
     frame.guardEnd = frame.guardBase + mems[0]->reservedBytes();
   }
 }
+
+}  // namespace
 
 // Helper for reading extended constant expressions in Instance::evalConstExpr.
 struct ConstReader {
@@ -210,6 +224,7 @@ struct ConstReader {
     }
     return false;
   }
+  bool readS33(int64_t& out) { return readI64(out); }
   bool readI64(int64_t& out) {
     uint64_t r = 0;
     unsigned shift = 0;
@@ -230,7 +245,18 @@ struct ConstReader {
   }
 };
 
+namespace {
+
 }  // namespace
+
+uintptr_t outermostCall() {
+  const TrapFrame* frame = gTrapFrame;
+  while (frame && frame->prev)
+    frame = frame->prev;
+  return frame ? frame->stack : 0;
+}
+
+bool hasHandler() { return gExnFrame != nullptr; }
 
 void saveFrames(void*& trap, void*& exn) {
   trap = gTrapFrame;
@@ -604,15 +630,27 @@ void Global::setVal(const Val& v) {
 // Instance
 // ============================================================================
 
-TableEntry Instance::makeFuncTableEntry(uint32_t funcIdx) {
-  TableEntry e;
-  if (_compiled && funcIdx < _compiled->funcTypeIds.size()) {
-    e.jitFn = _compiled->callable(funcIdx);
-    e.rawRef = funcIdx;
-    e.canonType = funcIdx < _compiled->fnCanonTypes.size() ? _compiled->fnCanonTypes[funcIdx] : 0;
-    e.ownerCtx = &_ctx;
+uint64_t Instance::funcRef(uint32_t funcIdx) {
+  if (funcIdx >= _funcCells.size())
+    return REF_NULL;
+  FuncCell& cell = _funcCells[funcIdx];
+  if (!cell.jitFn)
+    cell.jitFn = _compiled->callable(funcIdx);
+  return cellRef(&cell);
+}
+
+// Makes what references to the functions name. Those that the code of the module refers to have a stub already
+void Instance::linkFunctions() {
+  _funcCells.resize(_compiled->stubFns.size());
+  for (uint32_t i = 0; i < _funcCells.size(); i++) {
+    FuncCell& cell = _funcCells[i];
+    cell.jitFn = _compiled->stubFns[i];
+    cell.rawRef = cellRef(&cell);
+    cell.canonType = _compiled->fnCanonTypes[i];
+    cell.func = i;
+    cell.ownerCtx = &_ctx;
   }
-  return e;
+  _ctx.funcCells = _funcCells.data();
 }
 
 std::shared_ptr<CompiledModule> Module::compiled(bool verifyIR, bool guardMem0, std::string& err) {
@@ -653,6 +691,8 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
   const size_t imported = _mod->numImportedFuncs;
   const size_t work = 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
   for (Instance* user : _compiled->users) {
+    if (funcIdx < user->_funcCells.size() && user->_funcCells[funcIdx].jitFn)
+      user->_funcCells[funcIdx].jitFn = _compiled->stubFns[funcIdx];
     user->_stubWork += work;
     user->replaceStubs();
   }
@@ -665,28 +705,233 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
 void Instance::replaceStubs() {
   size_t entries = 0;
   for (const auto& t : _tables)
-    entries += t && t->elemType() == ValType::FuncRef ? t->size() : 0;
+    entries += t && isFuncRef(t->elemType()) ? t->size() : 0;
   for (const auto& vals : _elemValues)
     entries += vals.size();
   if (_stubWork < entries / 16)
     return;
   _stubWork = 0;
   auto replace = [&](TableEntry& e) {
-    if (e.ownerCtx == &_ctx && e.jitFn && e.rawRef < _compiled->stubFns.size())
-      e.jitFn = _compiled->stubFns[e.rawRef];
+    if (e.ownerCtx == &_ctx && e.jitFn)
+      e.jitFn = _compiled->stubFns[e.func];
   };
   for (const auto& t : _tables)
-    if (t && t->elemType() == ValType::FuncRef)
+    if (t && isFuncRef(t->elemType()))
       std::for_each(t->data(), t->data() + t->size(), replace);
   for (auto& vals : _elemValues)
     std::for_each(vals.begin(), vals.end(), replace);
 }
+
+Instance::~Instance() {
+  leaveCode();
+  if (_heap)
+    _heap->instances.erase(std::remove(_heap->instances.begin(), _heap->instances.end(), this), _heap->instances.end());
+}
+
+void Instance::markRoots(GcHeap& heap) const {
+  auto markEntries = [&](ValType type, const TableEntry* entries, size_t n) {
+    if (isFuncRef(type))
+      return;  // these keep instances, not objects
+    for (size_t i = 0; i < n; i++)
+      heap.mark(type, entries[i].rawRef);
+  };
+  for (const auto& g : _globals)
+    if (g && isRefType(g->type))
+      heap.mark(g->type, g->storage[0]);
+  for (const auto& t : _tables)
+    if (t)
+      markEntries(t->elemType(), t->data(), t->size());
+  for (size_t i = 0; i < _elemValues.size(); i++)
+    markEntries(_mod->elems[i].elemType, _elemValues[i].data(), _elemValues[i].size());
+  for (const auto& ex : _exnArena)
+    for (const Val& v : ex->payload)
+      if (isRefType(v.type))
+        heap.mark(v.type, v.u.raw);
+  for (const std::vector<uint64_t>* buf : {&_argBuf, &_retBuf})
+    for (uint64_t word : *buf)
+      heap.markWord(word);
+}
+
+// Data of a module is little endian
+static void copyElements(uint8_t* dst, const uint8_t* src, size_t n, uint32_t size) {
+  if (!kHostBigEndian || size == 1) {
+    std::memcpy(dst, src, n * size);
+    return;
+  }
+  for (size_t i = 0; i < n; i++)
+    std::reverse_copy(src + i * size, src + (i + 1) * size, dst + i * size);
+}
+
+static GcObject* arrayAt(WasmCtx* ctx, uint64_t ref, uint32_t at, uint32_t n) {
+  if (ref == REF_NULL)
+    rivr_wasm_trap(ctx, TRAP_NULL_REF);
+  GcObject* o = gcObject(ref);
+  if ((uint64_t)at + n > o->length)
+    rivr_wasm_trap(ctx, TRAP_OOB_ARRAY);
+  return o;
+}
+
+bool isRefOf(uint64_t ref, ValType type) {
+  if (ref == REF_NULL)
+    return isNullable(type);
+  const RefKind kind = refKind(type);
+  if (isI31(ref) || isHostRef(ref))
+    return kind == RefKind::Top || (isI31(ref) && (kind == RefKind::Eq || kind == RefKind::I31));
+  return isSubtype(refTo(gcObject(ref)->rtt, false), type);
+}
+
+uint64_t Instance::arrayOf(const Rtt* rtt, uint32_t length) {
+  GcObject* o = _heap->newArray(rtt, length);
+  if (!o)
+    rivr_wasm_trap(&_ctx, TRAP_ARRAY_SIZE);
+  return gcRef(o);
+}
+
+void Instance::arrayCopy(uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n) {
+  GcObject* to = arrayAt(&_ctx, dst, dstAt, n);
+  GcObject* from = arrayAt(&_ctx, src, srcAt, n);
+  const size_t size = to->rtt->size;
+  std::memmove(to->data() + dstAt * size, from->data() + srcAt * size, n * size);
+}
+
+void Instance::arrayFill(uint64_t dst, uint32_t at, const void* value, uint32_t n) {
+  GcObject* o = arrayAt(&_ctx, dst, at, n);
+  const size_t size = o->rtt->size;
+  uint8_t* p = o->data() + at * size;
+  switch (size) {
+  case 1: std::memset(p, *static_cast<const uint8_t*>(value), n); break;
+  case 2: std::fill_n(reinterpret_cast<uint16_t*>(p), n, *static_cast<const uint16_t*>(value)); break;
+  case 4: std::fill_n(reinterpret_cast<uint32_t*>(p), n, *static_cast<const uint32_t*>(value)); break;
+  case 8: std::fill_n(reinterpret_cast<uint64_t*>(p), n, *static_cast<const uint64_t*>(value)); break;
+  default:
+    for (uint32_t i = 0; i < n; i++)
+      std::memcpy(p + i * size, value, size);
+  }
+}
+
+void Instance::arrayInitData(uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n) {
+  GcObject* o = arrayAt(&_ctx, dst, at, n);
+  const size_t size = o->rtt->size;
+  const size_t have = _dataDropped[dataIdx] ? 0 : _mod->datas[dataIdx].bytes.size();
+  if (from > have || (have - from) / size < n)
+    rivr_wasm_trap(&_ctx, TRAP_OOB_SEGMENT);
+  copyElements(o->data() + at * size, _mod->datas[dataIdx].bytes.data() + from, n, (uint32_t)size);
+}
+
+void Instance::arrayInitElem(uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n) {
+  GcObject* o = arrayAt(&_ctx, dst, at, n);
+  const std::vector<TableEntry>& vals = _elemValues[elemIdx];
+  if ((uint64_t)from + n > (_elemDropped[elemIdx] ? 0 : vals.size()))
+    rivr_wasm_trap(&_ctx, TRAP_OOB_SEGMENT);
+  for (uint32_t i = 0; i < n; i++)
+    reinterpret_cast<uint64_t*>(o->data())[at + i] = vals[from + i].rawRef;
+}
+
+uint64_t Instance::arrayNewSeg(uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n) {
+  const Rtt* rtt = _mod->rtts[typeIdx];
+  const bool isElem = isRefType(rtt->fields[0].type);
+  const size_t have = isElem ? (_elemDropped[segIdx] ? 0 : _elemValues[segIdx].size())
+                             : (_dataDropped[segIdx] ? 0 : _mod->datas[segIdx].bytes.size());
+  if (from > have || (have - from) / (isElem ? 1 : rtt->size) < n)  // before there is an array for it
+    rivr_wasm_trap(&_ctx, TRAP_OOB_SEGMENT);
+  const uint64_t ref = arrayOf(rtt, n);
+  if (isElem)
+    arrayInitElem(ref, 0, segIdx, from, n);
+  else
+    arrayInitData(ref, 0, segIdx, from, n);
+  return ref;
+}
+
+void* rivr_wasm_struct_new(WasmCtx* ctx, const Rtt* rtt) {
+  GcObject* o = ctx->heap->newStruct(rtt);
+  if (!o)
+    rivr_wasm_trap(ctx, TRAP_NO_MEMORY);
+  return o;
+}
+uint64_t rivr_wasm_array_new(WasmCtx* ctx, uint32_t typeIdx, uint32_t n) { return ctx->inst->arrayNew(typeIdx, n); }
+uint64_t rivr_wasm_array_new_seg(WasmCtx* ctx, uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n) {
+  return ctx->inst->arrayNewSeg(typeIdx, segIdx, from, n);
+}
+void rivr_wasm_array_copy(WasmCtx* ctx, uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n) {
+  ctx->inst->arrayCopy(dst, dstAt, src, srcAt, n);
+}
+void rivr_wasm_array_fill(WasmCtx* ctx, uint64_t dst, uint32_t at, const void* value, uint32_t n) {
+  ctx->inst->arrayFill(dst, at, value, n);
+}
+void rivr_wasm_array_init_data(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n) {
+  ctx->inst->arrayInitData(dst, at, dataIdx, from, n);
+}
+void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n) {
+  ctx->inst->arrayInitElem(dst, at, elemIdx, from, n);
+}
+
+uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super) { return rttOf(sub)->isA(rttOf(super)); }
 
 void* rivr_wasm_first_call(WasmCtx* ctx) {
   void* fn = ctx->inst->firstCall();
   if (!fn)
     rivr_wasm_trap(ctx, TRAP_COMPILE);
   return fn;
+}
+
+// Makes an object of a constant expression. They stay in `held` until the instance has them
+bool Instance::evalGcConst(ConstReader& r, std::vector<Val>& st) {
+  uint32_t op = 0, typeIdx = 0, n = 0;
+  if (!r.readU32(op))
+    return false;
+  auto pop = [&] {
+    Val v = st.back();
+    st.pop_back();
+    return v;
+  };
+  auto store = [](uint8_t* at, ValType t, const Val& v) {
+    switch (t) {
+    case ValType::I8: *at = (uint8_t)v.u.i32; break;
+    case ValType::I16: *reinterpret_cast<uint16_t*>(at) = (uint16_t)v.u.i32; break;
+    case ValType::I32: *reinterpret_cast<int32_t*>(at) = v.u.i32; break;
+    case ValType::F32: *reinterpret_cast<uint32_t*>(at) = v.f32Bits(); break;
+    case ValType::V128: std::memcpy(at, &v.v128, 16); break;
+    default: *reinterpret_cast<uint64_t*>(at) = v.u.raw;
+    }
+  };
+  if (op == 26 || op == 27) {  // any.convert_extern, extern.convert_any
+    if (st.empty())
+      return false;
+    st.back().type = makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isNullable(st.back().type));
+    return true;
+  }
+  if (op == 28) {  // ref.i31
+    if (st.empty())
+      return false;
+    st.push_back(Val::fromRawSlot(makeRef(ValType::AnyRef, RefKind::I31, false), makeI31((uint32_t)pop().u.i32)));
+    return true;
+  }
+  if (!r.readU32(typeIdx) || typeIdx >= _mod->rtts.size())
+    return false;
+  const Rtt* rtt = _mod->rtts[typeIdx];
+  GcObject* o = nullptr;
+  if (op == 0 || op == 1) {  // struct.new, struct.new_default
+    if ((op == 0 && st.size() < rtt->fields.size()) || !(o = _heap->newStruct(rtt)))
+      return false;
+    std::memset(o->data(), 0, rtt->size - sizeof(GcObject));
+    for (size_t i = rtt->fields.size(); op == 0 && i-- > 0;)
+      store(reinterpret_cast<uint8_t*>(o) + rtt->fields[i].offset, rtt->fields[i].type, pop());
+  } else if (op >= 6 && op <= 8) {  // array.new, array.new_default, array.new_fixed
+    if (op == 8 ? !r.readU32(n) || st.size() < n : st.size() < 1 + size_t(op == 6))
+      return false;
+    if (op != 8)
+      n = (uint32_t)pop().u.i32;
+    if (!(o = _heap->newArray(rtt, n)))
+      return false;
+    const Val value = op == 6 ? pop() : Val{};
+    for (uint32_t i = n; op != 7 && i-- > 0;)
+      store(o->data() + size_t(i) * rtt->size, rtt->fields[0].type, op == 8 ? pop() : value);
+  } else {
+    return false;
+  }
+  _heap->held.push_back(gcRef(o));
+  st.push_back(Val::fromRawSlot(refTo(rtt, false), gcRef(o)));
+  return true;
 }
 
 bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err) {
@@ -740,17 +985,22 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
       break;
     }
     case 0xD0: {  // ref.null
-      uint8_t rt = 0;
-      if (!r.readByte(rt) || (rt != 0x70 && rt != 0x6F && rt != 0x69))
+      ValType rt = ValType::FuncRef;
+      if (!readHeapType(r, _mod->rtts, true, rt))
         return fail("bad ref.null in const expr");
-      st.push_back(Val::zeroOf((ValType)rt));
+      st.push_back(Val::zeroOf(rt));
       break;
     }
     case 0xD2: {  // ref.func
       uint32_t fidx = 0;
       if (!r.readU32(fidx))
         return fail("bad ref.func in const expr");
-      st.push_back(Val::makeFuncRef(fidx));
+      st.push_back(Val::makeFuncRef(funcRef(fidx)));
+      break;
+    }
+    case 0xFB: {
+      if (!evalGcConst(r, st))
+        return fail("bad object in const expr");
       break;
     }
     case 0x6A:
@@ -802,9 +1052,10 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
   }
   if (st.size() != 1)
     return fail("const expr did not produce a single value");
-  if (st[0].type != expected)
+  if (st[0].type != expected && topOf(st[0].type) != topOf(expected))
     return fail("const expr type mismatch");
   out = st[0];
+  out.type = expected;
   return true;
 }
 
@@ -820,6 +1071,16 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
 
   leaveCode();
   _mod = std::move(mod);
+  if (!_heap) {
+    static thread_local const std::shared_ptr<GcHeap> ofThread = std::make_shared<GcHeap>();
+    _heap = imports.heap ? imports.heap : ofThread;
+    _heap->instances.push_back(this);
+  }
+  struct Held {  // references of constant expressions, until globals and segments have them
+    GcHeap& heap;
+    size_t n = heap.held.size();
+    ~Held() { heap.held.resize(n); }
+  } held{*_heap};
 
   _mems.clear();
   _tables.clear();
@@ -844,6 +1105,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     switch (imp.kind) {
     case 0: {  // func
       auto it = imports.funcs.find(key);
+      auto fit = imports.fastFuncs.find(key);
+      if (imp.isDirect && fit != imports.fastFuncs.end()) {
+        _hostFuncs.emplace_back();
+        _fastHosts.push_back(fit->second);
+        break;
+      }
       if (it == imports.funcs.end() || !it->second)
         return fail("missing func import: " + key);
       auto tit = imports.funcTypes.find(key);
@@ -852,7 +1119,6 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
           return fail("func import type mismatch: " + key);
       }
       _hostFuncs.push_back(it->second);
-      auto fit = imports.fastFuncs.find(key);
       _fastHosts.push_back(fit != imports.fastFuncs.end() ? fit->second : FastHost{});
       break;
     }
@@ -891,7 +1157,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       if (it == imports.globals.end() || !it->second)
         return fail("missing global import: " + key);
       const auto& g = it->second;
-      if (g->type != imp.globalType || g->mut_ != imp.globalMut)
+      if (g->mut_ != imp.globalMut || (g->mut_ ? g->type != imp.globalType : !isSubtype(g->type, imp.globalType)))
         return fail("global import type/mutability mismatch: " + key);
       _globals.push_back(g);
       break;
@@ -926,6 +1192,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   if (!_compiled)
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
   _compiled->users.push_back(this);
+  linkFunctions();
 
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
   static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;
@@ -937,12 +1204,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       Val iv;
       if (!evalConstExpr(td.init, td.elemType, iv, outError))
         return false;
-      TableEntry ent;
-      if (td.elemType == ValType::FuncRef && iv.u.raw != REF_NULL)
-        ent = makeFuncTableEntry((uint32_t)iv.u.raw);
-      else
-        ent.rawRef = iv.u.raw;
-      tbl->fill(0, ent, (uint32_t)td.limits.min);
+      tbl->fill(0, tableEntry(td.elemType, iv.u.raw), (uint32_t)td.limits.min);
     }
     _tables.push_back(std::move(tbl));
   }
@@ -976,18 +1238,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
         Val v;
         if (!evalConstExpr(ce, seg.elemType, v, outError))
           return false;
-        if (seg.elemType == ValType::FuncRef && v.u.raw != REF_NULL) {
-          vals.push_back(makeFuncTableEntry((uint32_t)v.u.raw));
-        } else {
-          TableEntry te;
-          te.rawRef = v.u.raw;
-          vals.push_back(te);
-        }
+        vals.push_back(tableEntry(seg.elemType, v.u.raw));
       }
     } else {
       vals.reserve(seg.funcIndices.size());
       for (uint32_t fidx : seg.funcIndices)
-        vals.push_back(makeFuncTableEntry(fidx));
+        vals.push_back(tableEntry(ValType::FuncRef, funcRef(fidx)));
     }
 
     if (seg.mode == 0) {  // active
@@ -1085,13 +1341,12 @@ void Instance::syncCtx() {
   _ctx.tables = _tableViews.empty() ? nullptr : _tableViews.data();
   _ctx.numTables = (uint32_t)_tableViews.size();
   _ctx.trap = 0;
-  _ctx.jitFns = _compiled ? _compiled->stubFns.data() : nullptr;
   _ctx.codeFns = _compiled ? _compiled->codeFns.data() : nullptr;
   _ctx.argBuf = _argBuf.empty() ? nullptr : _argBuf.data();
   _ctx.retBuf = _retBuf.empty() ? nullptr : _retBuf.data();
   _ctx.inst = this;
-  _ctx.fnCanonTypes = (_compiled && !_compiled->fnCanonTypes.empty()) ? _compiled->fnCanonTypes.data() : nullptr;
-  _ctx.numFuncs = _compiled ? (uint32_t)_compiled->stubFns.size() : 0;
+  _ctx.heap = _heap.get();
+  _ctx.gcFree = _heap ? _heap->freeCells() : nullptr;
   _ctx.numMems = (uint32_t)_memViews.size();
   _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
   _ctx.stackLimit = vmGetStackLimit();
@@ -1135,6 +1390,7 @@ void Instance::syncFastCtx() {
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn) {
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1142,6 +1398,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     return tcode;
@@ -1161,6 +1418,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1168,6 +1426,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1190,6 +1449,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1197,6 +1457,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1219,6 +1480,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1226,6 +1488,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1248,6 +1511,7 @@ void Instance::syncFastCtx() {
   syncFastCtx();
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   gTrapFrame = &frame;
   ExnFrame* volatile savedExn = gExnFrame;
   gExnFrame = nullptr;
@@ -1255,6 +1519,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1383,12 +1648,7 @@ void Instance::tableCopy(uint32_t dstTbl, uint32_t srcTbl, uint32_t dst, uint32_
 int32_t Instance::tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta) {
   if (tblIdx >= _tables.size())
     return -1;
-  TableEntry init;
-  if (_tables[tblIdx]->elemType() == ValType::FuncRef && initRef != REF_NULL)
-    init = makeFuncTableEntry((uint32_t)initRef);
-  else
-    init.rawRef = initRef;
-  int32_t prev = _tables[tblIdx]->grow(delta, init);
+  int32_t prev = _tables[tblIdx]->grow(delta, tableEntry(_tables[tblIdx]->elemType(), initRef));
   syncCtx();
   return prev;
 }
@@ -1396,19 +1656,19 @@ int32_t Instance::tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta) {
 void Instance::tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len) {
   if (tblIdx >= _tables.size())
     rivr_wasm_trap(&_ctx, TRAP_OOB_TABLE);
-  TableEntry val;
-  if (_tables[tblIdx]->elemType() == ValType::FuncRef && valRef != REF_NULL)
-    val = makeFuncTableEntry((uint32_t)valRef);
-  else
-    val.rawRef = valRef;
-  if (!_tables[tblIdx]->fill(dst, val, len))
+  if (!_tables[tblIdx]->fill(dst, tableEntry(_tables[tblIdx]->elemType(), valRef), len))
     rivr_wasm_trap(&_ctx, TRAP_OOB_TABLE);
 }
 
 void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
+  if (!callHost(importIdx, nArgs))
+    raiseHostError();
+}
+
+bool Instance::callHost(uint32_t importIdx, uint32_t nArgs) {
   auto keepSelf = weak_from_this().lock();
   if (importIdx >= _hostFuncs.size() || !_hostFuncs[importIdx])
-    rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+    return false;
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[importIdx]];
   std::vector<Val> args(nArgs);
   for (uint32_t i = 0; i < nArgs && i < ft.params.size(); i++) {
@@ -1422,7 +1682,7 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
   std::vector<Val> res;
   auto hostFn = _hostFuncs[importIdx];
   if (!hostFn(args, res))
-    rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+    return false;
   if (_retBuf.size() < ft.results.size() * 2)
     _retBuf.resize(ft.results.size() * 2, 0);
   for (size_t i = 0; i < ft.results.size(); i++) {
@@ -1439,55 +1699,27 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
     }
   }
   syncFastCtx();
+  return true;
 }
 
-void Instance::throwTag(uint32_t tagIdx) {
-  if (tagIdx >= _tags.size() || !_tags[tagIdx])
-    rivr_wasm_trap(&_ctx, TRAP_UNREACHABLE);
-  const auto& tag = _tags[tagIdx];
-  auto ex = std::make_shared<WasmException>();
-  ex->tag = tag;
-  size_t n = tag->type.params.size();
-  ex->payload.resize(n);
-  for (size_t i = 0; i < n; i++) {
-    ValType t = tag->type.params[i];
-    if (t == ValType::V128) {
-      ex->payload[i].type = t;
-      std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
-    } else {
-      ex->payload[i] = Val::fromRawSlot(t, _argBuf[2 * i]);
-    }
+// Keeps an exception as long as code can refer to it: an exnref for good, others until the outermost call returns
+WasmException* Instance::holdException(std::shared_ptr<WasmException> ex) {
+  if (_exnArena.size() >= _exnLimit) {
+    _exnArena.erase(std::remove_if(_exnArena.begin(), _exnArena.end(),
+                                   [](const auto& e) { return !e->isRef && e->activation != gActivation; }),
+                    _exnArena.end());
+    _exnLimit = std::max<size_t>(64, _exnArena.size() * 2);
   }
-  _exnArena.push_back(ex);
+  ex->activation = gActivation;
   _lastExn = ex;
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
-    gExnFrame = f->prev;
-    f->caughtExn = ex.get();
-    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
-  }
-  rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
+  if (_exnArena.empty() || _exnArena.back() != ex)
+    _exnArena.push_back(std::move(ex));
+  return _lastExn.get();
 }
 
-void Instance::throwRef(uint64_t exnRef) {
-  if (exnRef == REF_NULL || exnRef == 0)
-    rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
-  auto* ex = reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef));
-  std::shared_ptr<WasmException> held;
-  for (auto it = _exnArena.rbegin(); it != _exnArena.rend(); ++it) {
-    if (it->get() == ex) {
-      held = *it;
-      break;
-    }
-  }
-  if (!held) {
-    held = std::make_shared<WasmException>(*ex);
-    _exnArena.push_back(held);
-    ex = held.get();
-  }
-  _lastExn = held;
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
+// Goes to the innermost handler; the frames that are left run no destructors
+void Instance::raise(WasmException* ex) {
+  if (ExnFrame* f = gExnFrame) {
     gExnFrame = f->prev;
     f->caughtExn = ex;
     WASM_LONGJMP(f->env, TRAP_EXCEPTION);
@@ -1495,9 +1727,46 @@ void Instance::throwRef(uint64_t exnRef) {
   rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
 }
 
+void Instance::throwTag(uint32_t tagIdx) {
+  if (tagIdx >= _tags.size() || !_tags[tagIdx])
+    rivr_wasm_trap(&_ctx, TRAP_UNREACHABLE);
+  auto make = [&] {
+    auto ex = std::make_shared<WasmException>();
+    ex->tag = _tags[tagIdx];
+    const std::vector<ValType>& params = ex->tag->type.params;
+    ex->payload.resize(params.size());
+    for (size_t i = 0; i < params.size(); i++) {
+      if (params[i] == ValType::V128) {
+        ex->payload[i].type = params[i];
+        std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
+      } else {
+        ex->payload[i] = Val::fromRawSlot(params[i], _argBuf[2 * i]);
+      }
+    }
+    return holdException(std::move(ex));
+  };
+  raise(make());
+}
+
+void Instance::raiseHostError() {
+  if (_hostExn) {
+    WasmException* ex = holdException(std::move(_hostExn));
+    raise(ex);
+  }
+  rivr_wasm_trap(&_ctx, TRAP_HOST_ERROR);
+}
+
+void Instance::throwRef(uint64_t exnRef) {
+  if (exnRef == REF_NULL)
+    rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
+  WasmException* ex = holdException(reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef))->shared_from_this());
+  raise(ex);
+}
+
 uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {
   if (!frame || !frame->caughtExn)
     return 0;
+  _ctx.exnDepth = frame->depth;  // the blocks that the exception left did not count themselves out
   auto* ex = static_cast<WasmException*>(frame->caughtExn);
   if (tagIdx >= 0) {
     if ((size_t)tagIdx >= _tags.size() || !_tags[tagIdx] || !ex->tag || ex->tag.get() != _tags[tagIdx].get())
@@ -1518,6 +1787,7 @@ uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t with
     }
   }
   if (withRef != 0) {
+    ex->isRef = true;
     _retBuf[2 * nPayload] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ex));
     _retBuf[2 * nPayload + 1] = 0;
   }
@@ -1703,16 +1973,14 @@ float rivr_wasm_f32_nearest(float x) {
 // Exception handling (Wasm 3.0 try_table / throw / throw_ref)
 
 void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
-  if (ctx)
-    ctx->exnDepth++;
+  frame->depth = ctx->exnDepth++;
   frame->prev = gExnFrame;
   frame->caughtExn = nullptr;
   gExnFrame = frame;
 }
 
 void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
-  if (ctx && ctx->exnDepth)
-    ctx->exnDepth--;
+  ctx->exnDepth = frame->depth;
   if (gExnFrame == frame)
     gExnFrame = frame->prev;
 }
@@ -1730,16 +1998,7 @@ uint64_t rivr_wasm_exn_match(WasmCtx* ctx, ExnFrame* frame, int32_t tagIdx, uint
 }
 
 void rivr_wasm_exn_rethrow(WasmCtx* ctx, ExnFrame* frame) {
-  void* ex = frame ? frame->caughtExn : nullptr;
-  if (!ex)
-    rivr_wasm_trap(ctx, TRAP_NULL_EXN);
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
-    gExnFrame = f->prev;
-    f->caughtExn = ex;
-    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
-  }
-  rivr_wasm_trap(ctx, TRAP_EXCEPTION);
+  ctx->inst->throwRef(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(frame->caughtExn)));
 }
 
 // Threads / Atomics

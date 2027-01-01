@@ -1770,6 +1770,111 @@ static int runTests(bool verifyIR) {
                              inst.lastException()->payload.size() == 1 && inst.lastException()->payload[0].u.i32 == 123);
   }
 
+  // --- The older exception instructions: try, catch, catch_all, rethrow, delegate ---
+  {
+    // clang-format off
+    /* wasm-as --enable-exception-handling --enable-multivalue:
+    (module
+     (tag $i (param i32)) (tag $two (param i32 f64)) (tag $none)
+     (func $thrower (param $w i32) (param $v i32)
+      (if (i32.eq (local.get $w) (i32.const 1)) (then (throw $i (local.get $v))))
+      (if (i32.eq (local.get $w) (i32.const 2)) (then (throw $two (local.get $v) (f64.const 0.5))))
+      (if (i32.eq (local.get $w) (i32.const 3)) (then (throw $none))))
+     ;; the catches in order, values and the value of the body
+     (func (export "pick") (param $w i32) (param $v i32) (result i32)
+      (try (result i32)
+       (do (call $thrower (local.get $w) (local.get $v)) (i32.const 7))
+       (catch $i i32.const 100 i32.add)
+       (catch $two f64.const 400 f64.mul i32.trunc_f64_s i32.add)
+       (catch_all (i32.const 300))))
+     ;; rethrow out of a catch inside another try
+     (func (export "again") (param $w i32) (param $v i32) (result i32)
+      (try (result i32)
+       (do (try $l (result i32)
+         (do (call $thrower (local.get $w) (local.get $v)) (i32.const 1))
+         (catch_all
+          (try (do (throw $i (i32.const 9))) (catch $i drop))
+          (rethrow $l))))
+       (catch $i i32.const 1000 i32.add)
+       (catch_all (i32.const 2000))))
+     ;; delegate to the outer try, past the one between
+     (func (export "past") (param $w i32) (param $v i32) (result i32)
+      (try $outer (result i32)
+       (do (try (result i32)
+         (do (try (result i32)
+           (do (call $thrower (local.get $w) (local.get $v)) (i32.const 1))
+           (delegate $outer)))
+         (catch_all (i32.const -1))))
+       (catch_all (i32.const 50))))
+     ;; delegate to the caller
+     (func $out (param $w i32) (param $v i32)
+      (try (do (try (do (call $thrower (local.get $w) (local.get $v))) (delegate 1))) (catch_all)))
+     (func (export "caller") (param $w i32) (param $v i32) (result i32)
+      (try (result i32) (do (call $out (local.get $w) (local.get $v)) (i32.const 1)) (catch $i) (catch_all (i32.const 60))))
+     ;; branches and returns out of body and catch, many times: the list of handlers stays right
+     (func (export "loop") (param $n i32) (result i32)
+      (local $k i32) (local $s i32)
+      (block $done
+       (loop $l
+        (br_if $done (i32.ge_s (local.get $k) (local.get $n)))
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (try
+         (do (br_if $l (i32.eqz (i32.and (local.get $k) (i32.const 3))))
+             (call $thrower (i32.and (local.get $k) (i32.const 1)) (local.get $k)))
+         (catch $i local.get $s i32.add local.set $s br $l))
+        (local.set $s (i32.add (local.get $s) (i32.const 1)))
+        (br $l)))
+      (local.get $s))
+     (func (export "uncaught") (param $v i32) (result i32)
+      (try (result i32) (do (call $thrower (i32.const 1) (local.get $v)) (i32.const 1)) (catch $two drop)))
+    )
+    */
+    static const uint8_t bytes[] = {
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 29, 6, 96, 2, 127, 127, 1, 127, 96, 2, 127, 127, 0, 96, 1,
+        127, 1, 127, 96, 1, 127, 0, 96, 2, 127, 124, 0, 96, 0, 0, 3, 9, 8, 1, 0, 0, 0, 1, 0,
+        2, 2, 13, 7, 3, 0, 3, 0, 4, 0, 5, 7, 50, 6, 4, 112, 105, 99, 107, 0, 1, 5, 97, 103,
+        97, 105, 110, 0, 2, 4, 112, 97, 115, 116, 0, 3, 6, 99, 97, 108, 108, 101, 114, 0, 5, 4, 108, 111,
+        111, 112, 0, 6, 8, 117, 110, 99, 97, 117, 103, 104, 116, 0, 7, 10, 167, 2, 8, 45, 0, 32, 0, 65,
+        1, 70, 4, 64, 32, 1, 8, 0, 11, 32, 0, 65, 2, 70, 4, 64, 32, 1, 68, 0, 0, 0, 0, 0,
+        0, 224, 63, 8, 1, 11, 32, 0, 65, 3, 70, 4, 64, 8, 2, 11, 11, 47, 2, 1, 127, 1, 124, 6,
+        127, 32, 0, 32, 1, 16, 0, 65, 7, 7, 0, 65, 228, 0, 106, 7, 1, 33, 3, 34, 2, 32, 3, 68,
+        0, 0, 0, 0, 0, 0, 121, 64, 162, 170, 106, 25, 65, 172, 2, 11, 11, 39, 0, 6, 127, 6, 127, 32,
+        0, 32, 1, 16, 0, 65, 1, 25, 6, 64, 65, 9, 8, 0, 7, 0, 26, 11, 9, 0, 11, 7, 0, 65,
+        232, 7, 106, 25, 65, 208, 15, 11, 11, 26, 0, 6, 127, 6, 127, 6, 127, 32, 0, 32, 1, 16, 0, 65,
+        1, 24, 1, 25, 65, 127, 11, 25, 65, 50, 11, 11, 16, 0, 6, 64, 6, 64, 32, 0, 32, 1, 16, 0,
+        24, 1, 25, 11, 11, 18, 0, 6, 127, 32, 0, 32, 1, 16, 4, 65, 1, 7, 0, 25, 65, 60, 11, 11,
+        65, 1, 2, 127, 2, 64, 3, 64, 32, 1, 32, 0, 78, 13, 1, 32, 1, 65, 1, 106, 33, 1, 6, 64,
+        32, 1, 65, 3, 113, 69, 13, 1, 32, 1, 65, 1, 113, 32, 1, 16, 0, 7, 0, 32, 2, 106, 33, 2,
+        12, 1, 11, 32, 2, 65, 1, 106, 33, 2, 12, 0, 11, 0, 11, 32, 2, 11, 30, 2, 2, 127, 1, 124,
+        6, 127, 65, 1, 32, 0, 16, 0, 65, 1, 7, 1, 33, 3, 34, 1, 33, 2, 32, 3, 26, 32, 2, 11,
+        11,
+    };
+    // clang-format on
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("legacy_eh_valid", parseModule(bytes, sizeof(bytes), *m, &err) && rivr_wasm::validateModule(*m, &err));
+    Instance inst;
+    if (!check("legacy_eh_inst", inst.instantiate(m, HostImports{}, &err, verifyIR)))
+      std::fprintf(stderr, "  legacy eh: %s\n", err.c_str());
+    struct Expected {
+      const char* name;
+      int32_t of[4];  // by what is thrown: nothing, $i, $two, $none
+    };
+    for (const Expected& e : {Expected{"pick", {7, 105, 205, 300}}, Expected{"again", {1, 1005, 2000, 2000}},
+                              Expected{"past", {1, 50, 50, 50}}, Expected{"caller", {1, 5, 60, 60}}})
+      for (int32_t w = 0; w < 4; w++) {
+        std::vector<Val> res;
+        const bool ok = inst.call(e.name, {Val::makeI32(w), Val::makeI32(5)}, res, &err) && res[0].u.i32 == e.of[w];
+        if (!check((std::string("legacy_eh_") + e.name).c_str(), ok))
+          std::fprintf(stderr, "  %s(%d): %d, not %d: %s\n", e.name, w, res.empty() ? -1 : res[0].u.i32, e.of[w], err.c_str());
+      }
+    std::vector<Val> res;
+    check("legacy_eh_loop", inst.call("loop", {Val::makeI32(1000)}, res, &err) && res[0].u.i32 == 250250);
+    check("legacy_eh_uncaught", !inst.call("uncaught", {Val::makeI32(3)}, res, &err) && inst.lastException() &&
+                                    inst.lastException()->payload[0].u.i32 == 3);
+    check("legacy_eh_depth", inst.ctx()->exnDepth == 0);
+  }
+
   // --- Test 12: Relaxed SIMD (0xFD 256..275) & Strict validate() ---
   {
     WasmEnc mod;
