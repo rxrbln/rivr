@@ -50352,6 +50352,20 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   return ov;
 }
 
+// Whether f() ends without an exception; a function of its own, as setjmp() endangers the locals around it
+template <typename F>
+[[gnu::noinline, gnu::cold]] static bool runCaught(JSRuntime& rt, const F& f) {
+  ErrFrame ef;
+  rt.pushErrFrame(ef);
+  if (setjmp(ef.env) != 0) {
+    rt.errTop = ef.prev;
+    return false;
+  }
+  f();
+  rt.errTop = ef.prev;
+  return true;
+}
+
 [[gnu::noinline, gnu::cold]] void JSRuntime::materializeLazyProto(JSProto* p) {
   if (!p || !p->isLazy || !p->lazy)
     return;
@@ -62685,7 +62699,7 @@ struct JitLower {
           if (isTag(cTgt, TAG_FUNC)) {
             JSClosure* tcl = asPtr<JSClosure>(cTgt);
             if (emitTierCounter != 1u && tcl->proto && tcl->proto->isLazy && tcl->proto->lazy && tcl->proto->sourceLen <= 1024)
-              rt.materializeLazyProto(tcl->proto);
+              runCaught(rt, [&] { rt.materializeLazyProto(tcl->proto); });  // without the stack for it, the call stays one
             if (tcl->proto && !tcl->proto->isLazy) {
               const PureMethInfo& pmi = getPm(tcl->proto);
               if (pmi.valid && (bi.op == BcOp::CallMethod || !pmi.sloppyThis)) {
@@ -85682,19 +85696,6 @@ for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", 
 )JS",
 };
 
-// Whether f() ends without an exception; a function of its own, as setjmp() endangers the locals around it
-template <typename F>
-[[gnu::noinline, gnu::cold]] static bool runCaught(JSRuntime& rt, const F& f) {
-  ErrFrame ef;
-  rt.pushErrFrame(ef);
-  if (setjmp(ef.env) != 0) {
-    rt.errTop = ef.prev;
-    return false;
-  }
-  f();
-  rt.errTop = ef.prev;
-  return true;
-}
 // Runs a script of a regression test, an uncaught exception is reported as a failure
 [[gnu::noinline, gnu::cold]] static bool evalRegression(JSRuntime& rt, const char* src, bool returnLastExpr) {
   const bool ok = runCaught(rt, [&] { rt.evalSource(src, returnLastExpr); });
