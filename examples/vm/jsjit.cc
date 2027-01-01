@@ -6530,8 +6530,10 @@ struct JSRuntime {
     invalidateAllJit("script scopes");
   }
   // Slot of a let, const or class of the script that is being compiled, or of a global
+  // Constants of the language, which a global object of evalSource() does not have to bring along
+  static bool isGlobalConstant(const std::string& s) { return s == "undefined" || s == "NaN" || s == "Infinity"; }
   u32 internScopeGlobal(const std::string& s) {
-    if (!compileScope)
+    if (!compileScope || isGlobalConstant(s))
       return internGlobal(s);
     auto [it, ins] = scriptScopes[compileScope].gids.emplace(internProp(s), (u32)globals.size());
     if (ins) {
@@ -40646,7 +40648,7 @@ struct Compiler {
     WithRef out;
     if (!hasAnyWith())
       return out;
-    const bool own = !rt.compileScope || identName == "undefined" || identName == "NaN" || identName == "Infinity" ||
+    const bool own = !rt.compileScope || JSRuntime::isGlobalConstant(identName) ||
                      rt.scriptScopes[rt.compileScope].lexical.count(rt.internProp(identName));
     auto add = [&](FnCtx* cur, const std::string& name, u32 slot) {
       const bool isGlobal = name == kScriptGlobal;
@@ -81214,6 +81216,49 @@ static const char* const kHiddenPropScript = R"JS(
   return ok;
 }
 
+// NaN, Infinity and undefined in code with a global object that does not have them
+[[gnu::noinline, gnu::cold]] static bool runScopeConstantRegressions(bool verifyIr) {
+  static const char* const kUse = R"JS((() => {
+    const out = [NaN, Infinity, -Infinity, undefined, typeof NaN, typeof Infinity, typeof undefined, (0, eval)('Infinity'), eval('NaN'), (() => [Infinity, NaN])()];
+    Infinity = 1; NaN = 2; undefined = 3; Infinity++; out.push(Infinity, NaN, undefined);
+    const strict = f => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+    out.push(strict(function () { 'use strict'; Infinity = 1; }), strict(function () { 'use strict'; NaN++; }), strict(() => eval('"use strict"; undefined = 1')));
+    let n = 0; for (let i = 0; i < 3000; i++) n += (i < Infinity) + (NaN !== NaN) + (undefined === void 0); out.push(n);
+    { const NaN = 'inner'; out.push(NaN); } out.push((Infinity => Infinity)('param'));
+    return out.map(String).join();
+  })())JS";
+  static const char* const kWant = "NaN,Infinity,-Infinity,undefined,number,number,undefined,Infinity,NaN,Infinity,NaN,Infinity,NaN,undefined,"
+                                   "TypeError,TypeError,TypeError,9000,inner,param";
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    const bool ran = runCaught(rt, [&] {
+      rt.evalSource("const common = { eval, String }; var objA = Object.create(common), objB = Object.create(common);", false);
+      for (const char* name : {"objA", "objB", "objA", "objB"}) {
+        const JSVal g = *rt.globalSlotAddr(rt.internGlobal(name));
+        const std::string plain = rt.toString(rt.evalSource("[typeof Infinity, NaN, Infinity].join()", true, "", g, g));
+        const std::string res = rt.toString(rt.evalSource(kUse, true, "", g, g));
+        if (plain != "number,NaN,Infinity" || res != kWant) {
+          fprintf(stderr, "FAIL constants in %s (jit=%d): %s; %s\n", name, mode, plain.c_str(), res.c_str());
+          ok = false;
+        }
+      }
+      const std::string main = rt.toString(rt.evalSource(kUse, true));
+      if (main != kWant) {
+        fprintf(stderr, "FAIL constants after scopes (jit=%d): %s\n", mode, main.c_str());
+        ok = false;
+      }
+    });
+    if (!ran) {
+      fprintf(stderr, "FAIL constants in code with a global object (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // `this` that is not the global object itself, names that only the host knows, and functions of the host called by name
 [[gnu::noinline, gnu::cold]] static bool runScriptThisRegressions(bool verifyIr) {
   static const char* const kFrame = R"JS(
@@ -85336,6 +85381,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
 
         !runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr) ||
         !runActiveGlobalRegressions(verifyIr) ||
+        !runScopeConstantRegressions(verifyIr) ||
         !runScriptThisRegressions(verifyIr) ||
         !runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr) ||
         !runHiddenPrefixRegressions(verifyIr) ||
