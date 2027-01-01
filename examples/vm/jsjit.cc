@@ -12733,7 +12733,7 @@ struct JSRuntime {
   // shared by the scripts of the object
   JSVal evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer = {}, JSVal globalObject = JS_UNDEF,
                    JSVal thisValue = JS_UNDEF);
-  JSVal evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope);
+  JSVal evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, bool oneFunction = false);
   void checkEvalAllowed(std::string_view src);
   u32 activeReferrerId() const { return callStack.empty() || !callStack.back().proto ? ~0u : callStack.back().proto->referrer; }
   const std::string& referrerName(u32 id) const {
@@ -32063,6 +32063,7 @@ static JSVal natEval(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->checkEvalAllowed(src);
   return rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th));
 }
+static void checkOneFunction(JSRuntime* rt, const std::string& src);
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
   std::string params, body;
   if (n > 0) {
@@ -32071,16 +32072,21 @@ static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 
       rt->throwRangeError("Invalid string length");
     for (u32 i = 0; i + 1 < n; i++) {
       if (i)
-        params += ", ";
+        params += ',';
       std::string p = rt->toText(a[i]);
       if (params.size() + p.size() + body.size() > (16u << 20))
         rt->throwRangeError("Invalid string length");
       params += p;
     }
   }
-  std::string src = "(" + std::string(prefix) + " anonymous(" + params + ") {\n" + body + "\n})";
+  const auto textWith = [&](const std::string& inner) { return "(" + std::string(prefix) + " anonymous(" + params + "\n) {\n" + inner + "\n})"; };
+  const std::string src = textWith(body);
   rt->checkEvalAllowed(src);
-  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope());
+  // The parameters have to be complete on their own; then the body cannot be anything else either
+  const bool plain = params.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$, ") == std::string::npos;
+  if (!plain)
+    checkOneFunction(rt, textWith(""));
+  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope(), true);
 }
 static JSVal natFunctionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return makeDynFunc(rt, "function", a, n);
@@ -48653,7 +48659,19 @@ void JSRuntime::checkEvalAllowed(std::string_view src) {
 JSVal JSRuntime::evalSource(std::string_view src, bool returnLastExpr, std::string_view referrer, JSVal globalObject, JSVal thisValue) {
   return evalInScope(src, returnLastExpr, referrer.empty() ? ~0u : internProp(referrer), scriptScopeFor(globalObject, thisValue));
 }
-JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope) {
+// Whether the program is only "(function ...)", from the first byte to the last
+static void needOneFunction(JSRuntime* rt, const Ast* prog, size_t size) {
+  const Ast* st = prog->list.size() == 1 ? prog->list[0] : nullptr;
+  const Ast* fn = st && st->kind == AstKind::ExprStmt ? st->a : nullptr;
+  if (!fn || fn->kind != AstKind::Func || !fn->ext || fn->ext->srcOff != 1 || fn->ext->srcLen + 2 != size)
+    rt->throwSyntaxError("Unexpected end of arg string");
+}
+static void checkOneFunction(JSRuntime* rt, const std::string& src) {
+  Parser parser(src, rt);
+  parser.allowed = {false, false, false, false, true, true};
+  needOneFunction(rt, parser.parseProgram(), src.size());
+}
+JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, bool oneFunction) {
   JSVal self = scope ? scriptScopeObj(scope) : JS_UNDEF;
   GcFrame gf{gcTop, &self, 1};
   gcTop = &gf;
@@ -48663,6 +48681,8 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   Parser parser(src, this);
   parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
+  if (oneFunction)
+    needOneFunction(this, prog, src.size());
   double t1 = stats ? vmNowMs() : 0.0;
   Compiler comp(*this);
   JSProto* p = comp.compileProgram(prog, returnLastExpr);
@@ -82813,6 +82833,17 @@ at(() => { const z = 1; eval("z;\n\n (() => { nope(z) })()"); }, ["3:11", "3:21"
 at(() => { "use strict"; eval("let q = 1;\nq.x.y"); }, ["2:5"]);
 )JS";
 
+// Text and lines of new Function, and that arguments cannot end the function
+static const char* const kDynFuncScript = R"JS(
+var bad = [];
+const t = (...a) => { try { const f = new Function(...a); return JSON.stringify(f.toString()) + f.length; } catch (e) { return e.name; } };
+globalThis.hit = 0;
+const got = [t("a", "b", "return a + b"), t(), t("return 1"), t("a, b", "return a"), t("}, hit++, {"), t("}), hit++, (function () {"), t("/*", "*/){"), t("a){ hit++; }, function (b", ""), t("a //", "return 1"), t("a", "// c"), t("a = 1, ...b", "'x'"), t("a) { return 1 }//", "q"), t("super.x"), t("yield", "'use strict'"), t("-->", ""), String(hit)];
+const want = ["\"function anonymous(a,b\\n) {\\nreturn a + b\\n}\"2", "\"function anonymous(\\n) {\\n\\n}\"0", "\"function anonymous(\\n) {\\nreturn 1\\n}\"0", "\"function anonymous(a, b\\n) {\\nreturn a\\n}\"2", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "\"function anonymous(a //\\n) {\\nreturn 1\\n}\"1", "\"function anonymous(a\\n) {\\n// c\\n}\"1", "\"function anonymous(a = 1, ...b\\n) {\\n'x'\\n}\"0", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "0"];
+want.forEach((w, i) => { if (w !== got[i]) bad.push(got[i] + " want " + w); });
+try { new Function("1;\n nope()")(); } catch (e) { const at = e.stack.split("\n")[1]; if (!/:4:2\)?$/.test(at)) bad.push(at); }
+)JS";
+
 // A property that a constructor made gets a setter: the cache of the write has both
 static const char* const kLateSetterScript = R"JS(
 var bad = [];
@@ -89704,6 +89735,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr) ||
         !runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr) ||
         !runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr) ||
+        !runScriptRegressions("new Function", {kDynFuncScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
