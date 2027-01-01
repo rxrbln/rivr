@@ -906,6 +906,7 @@ enum MathSub : u32 { M_SQRT,
                      M_MIN,
                      M_MAX,
                      M_IMUL };
+enum class PatStep : u8 { Value, Skip, Rest };
 enum class BcOp : u8 {
   PushNum,
   PushVal,
@@ -1580,8 +1581,10 @@ private:
   Unwind link;
 };
 #pragma GCC diagnostic pop
+struct JSGenObj;
 struct ErrFrame {
   jmp_buf env;
+  JSGenObj* gen = nullptr;  // whose try are not frames of their own
   Unwind* savedUnwind = nullptr;
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
@@ -2122,6 +2125,8 @@ struct JSPrimBox {
 struct OpenIter {
   JSVal iter = JS_UNDEF;
   ErrFrame* errFrame = nullptr;
+  size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator
+  bool stepping = false;       // an error of next() does not close it
 };
 struct JSPromise {
   enum State : u8 { P_PENDING = 0,
@@ -2164,10 +2169,12 @@ struct JSGenObj {
   bool isAsync = false;
   bool isAsyncGen = false;
   bool awaiting = false;
+  bool returnAwaited = false;  // the value of return() has been waited for
   JSGenObj* prevActive = nullptr;
   ErrFrame* savedErr = nullptr;
   std::vector<JSVal> locals, stack, restArgs;
   std::vector<TryEntry> tryStack;
+  std::vector<OpenIter> openIters;  // while it does not run
   std::deque<AsyncGenReq> reqQueue;
 };
 struct JSWeakRef {
@@ -11500,6 +11507,9 @@ struct JSRuntime {
       what += " " + toString(v);
     throwTypeError(what + " is not iterable (cannot read property Symbol(Symbol.iterator))");
   }
+  [[noreturn, gnu::noinline, gnu::cold]] void throwIterResult(JSVal v) {
+    throwTypeError("Iterator result " + (isSym(v) ? std::string("Symbol()") : toString(v)) + " is not an object");
+  }
   [[noreturn, gnu::noinline, gnu::cold]] void throwTdz(u32 name) {
     throwRefError(name ? "Cannot access '" + propNames[name - 1] + "' before initialization" : "Cannot access variable before initialization");
   }
@@ -13076,7 +13086,7 @@ struct JSRuntime {
       JSVal res = call(retFn, root, nullptr, 0);
       if (!isObjectLike(res)) {
         gcTop = gf.prev;
-        throwTypeError("Iterator result is not an object");
+        throwIterResult(res);
       }
     }
     gcTop = gf.prev;
@@ -13099,19 +13109,19 @@ struct JSRuntime {
     pendingNewTarget = JS_UNDEF;
     pendingNewTargetCl = nullptr;
     if (errTop) {
-      if (!openIters.empty() && openIters.back().errFrame == errTop) {
-        std::vector<JSVal> toClose;
-        while (!openIters.empty() && openIters.back().errFrame == errTop) {
-          toClose.push_back(openIters.back().iter);
-          openIters.pop_back();
-        }
+      // Those that the error leaves, which a try around them in the same generator does not keep open
+      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : 0;
+      const auto leaves = [&] { return !openIters.empty() && openIters.back().errFrame == errTop && openIters.back().tryDepth >= tries; };
+      if (v != JS_RET_SENTINEL && leaves()) {
         JSVal savedV = v;
         GcFrame gf{gcTop, &savedV, 1};
         gcTop = &gf;
-        GcFrame gf2{gcTop, toClose.data(), toClose.size()};
-        gcTop = &gf2;
-        for (size_t i = 0; i < toClose.size(); i++)
-          closeIterator(toClose[i], true);
+        while (leaves()) {
+          const OpenIter oi = openIters.back();
+          openIters.pop_back();
+          if (!oi.stepping)
+            closeIterator(oi.iter, true);
+        }
         thrownVal = savedV;
         gcTop = gf.prev;
       }
@@ -13229,6 +13239,8 @@ struct JSRuntime {
   void stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg);
   void pumpAsyncGen(JSObject* genObj);
   JSVal enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg);
+  void awaitInGen(JSObject* genObj, JSVal promise, JSNativeFn fulfilled);
+  JSVal promiseFor(JSVal v);
   JSVal makeSeqIter(JSVal src, u8 mode = 0, u8 kind = SIK_ARRAY);
   JSVal makeArrayIter(JSVal src, u8 mode = 0);
   JSVal getIterator(JSVal iterable);
@@ -13422,7 +13434,7 @@ static JSVal natMathRandom(JSRuntime* rt, JSVal, const JSVal*, u32) {
     JSVal step = rt->call(roots[1], roots[0], nullptr, 0);
     if (!isObjectLike(step)) {
       rt->gcTop = gf.prev;
-      rt->throwTypeError("Iterator result is not an object");
+      rt->throwIterResult(step);
     }
     if (isTruthy(rt->getProp(step, rt->propDone)))
       break;
@@ -25024,7 +25036,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
     rt->checkStack();
     const JSVal res = roots[4] = rt->call(roots[3], roots[2], nullptr, 0);
     if (!isObjectLike(res))
-      rt->throwTypeError("Iterator result is not an object");
+      rt->throwIterResult(res);
     if (isTruthy(rt->getProp(res, rt->propDone)))
       return finish();
     roots[4] = rt->getProp(res, rt->propValue);
@@ -27560,37 +27572,41 @@ static JSVal natAsyncWrapResult(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   bool done = rt->curNativeCl->upvals[0]->val == JS_TRUE;
   return rt->makeIterResult(n > 0 ? a[0] : JS_UNDEF, done);
 }
-static JSVal natAsyncFromSyncNext(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal syncIter = rt->curNativeCl->upvals[0]->val;
+// next, return and throw of the async iterator around a sync one, upvalues: that one and the name
+static JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* p = rt->newPromise();
-  JSVal pv = fromPtr(TAG_OBJ, p);
-  JSVal roots[2] = {syncIter, pv};
-  GcFrame gf{rt->gcTop, roots, 2};
+  const JSVal pv = fromPtr(TAG_OBJ, p);
+  JSVal roots[5] = {rt->curNativeCl->upvals[0]->val, pv, n ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  const u32 pid = rt->propKeyId(rt->curNativeCl->upvals[1]->val);
+  GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal nextFn = rt->getProp(syncIter, rt->propNext);
-    JSVal step = rt->call(nextFn, syncIter, a, n);
-    bool done = isTruthy(rt->getProp(step, rt->propDone));
-    JSVal val = rt->getProp(step, rt->propValue);
-    rt->errTop = ef.prev;
-    if (done) {
-      rt->resolvePromise(p, rt->makeIterResult(val, true));
-    } else {
-      JSVal vr[3] = {val, JS_UNDEF, JS_UNDEF};
-      GcFrame gfV{rt->gcTop, vr, 3};
-      rt->gcTop = &gfV;
-      JSObject* vp = rt->newPromise();
-      vr[1] = fromPtr(TAG_OBJ, vp);
-      rt->resolvePromise(vp, vr[0]);
-      JSClosure* wrap = rt->newClosure(nullptr, natAsyncWrapResult, 1);
-      vr[2] = fromPtr(TAG_FUNC, wrap);
-      wrap->upvals[0] = rt->newUpval(JS_FALSE);
-      JSVal chained = rt->promiseThen(vp, vr[2], JS_UNDEF);
-      rt->resolvePromise(p, chained);
-      rt->gcTop = gfV.prev;
+    const JSVal fn = rt->getProp(roots[0], pid);
+    if (pid != rt->propNext && isNullish(fn)) {
+      if (pid != rt->propReturn) {
+        rt->closeIterator(roots[0], false);
+        rt->throwTypeError("The iterator does not provide a 'throw' method.");
+      }
+      rt->errTop = ef.prev;
+      rt->resolvePromise(p, rt->makeIterResult(roots[2], true));
+      rt->gcTop = gf.prev;
+      return pv;
     }
+    const JSVal step = roots[3] = rt->call(fn, roots[0], &roots[2], n ? 1 : 0);
+    if (!isObjectLike(step))
+      rt->throwIterResult(step);
+    const bool done = isTruthy(rt->getProp(step, rt->propDone));
+    const JSVal val = roots[3] = rt->getProp(step, rt->propValue);
+    JSObject* vp = rt->newPromise();
+    roots[4] = fromPtr(TAG_OBJ, vp);
+    rt->resolvePromise(vp, val);
+    JSClosure* wrap = rt->newClosure(nullptr, natAsyncWrapResult, 1);
+    roots[3] = fromPtr(TAG_FUNC, wrap);
+    wrap->upvals[0] = rt->newUpval(done ? JS_TRUE : JS_FALSE);
+    rt->errTop = ef.prev;
+    rt->resolvePromise(p, rt->promiseThen(vp, roots[3], JS_UNDEF));
   } else {
     rt->errTop = ef.prev;
     rt->rejectPromise(p, rt->thrownVal);
@@ -27617,9 +27633,12 @@ JSVal JSRuntime::getAsyncIterator(JSVal iterable) {
   JSVal r2[2] = {syncIter, av};
   GcFrame gf2{gcTop, r2, 2};
   gcTop = &gf2;
-  JSClosure* nxt = newClosure(nullptr, natAsyncFromSyncNext, 1);
-  nxt->upvals[0] = newUpval(syncIter);
-  setObjProp(ait, propNext, fromPtr(TAG_FUNC, nxt));
+  for (const u32 pid : {propNext, propReturn, internProp("throw")}) {
+    JSClosure* fn = newClosure(nullptr, natAsyncFromSync, 2);
+    setObjProp(ait, pid, fromPtr(TAG_FUNC, fn));
+    fn->upvals[0] = newUpval(syncIter);
+    fn->upvals[1] = newUpval(propKeyToVal(pid));
+  }
   setObjProp(ait, propSymAsyncIterator, fromPtr(TAG_FUNC, newClosure(nullptr, natSelfIter)));
   gcTop = gf.prev;
   return av;
@@ -27775,7 +27794,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt-
     roots[4] = call(roots[2], roots[1], nullptr, 0);
     if (!isObjectLike(roots[4])) {
       gcTop = gf.prev;
-      throwTypeError("Iterator result is not an object");
+      throwIterResult(roots[4]);
     }
     if (isTruthy(getProp(roots[4], propDone)))
       break;
@@ -27805,7 +27824,7 @@ static JSVal iterStep(JSRuntime* rt, JSVal iter, bool& done) {
     rt->throwTypeError("Iterator .next is not a function");
   JSVal res = rt->call(nextFn, iter, nullptr, 0);
   if (!isObjectLike(res))
-    rt->throwTypeError("Iterator result is not an object");
+    rt->throwIterResult(res);
   done = isTruthy(rt->getProp(res, rt->propDone));
   return done ? JS_UNDEF : rt->getProp(res, rt->propValue);
 }
@@ -38565,22 +38584,66 @@ static JSVal js_iter_len(JSVal v) {
     return fromNum(-1.0);  // iterator protocol (lazy .next())!
   return fromNum(0.0);
 }
-static JSVal js_get_iter(JSRuntime* rt, JSVal v, uintptr_t isAsync) {
-  return isAsync ? rt->getAsyncIterator(v) : rt->getIterator(v);
+// Steps an iterator of a pattern: the value, that is undefined when it is done, or an array of all others.
+// It is among openIters until it is done
+static JSVal patternStep(JSRuntime* rt, JSVal iter, PatStep what, bool first) {
+  if (first)
+    rt->openIters.push_back(OpenIter{iter, rt->errTop});
+  size_t at = rt->openIters.size();
+  while (at && rt->openIters[at - 1].iter != iter)
+    at--;
+  JSVal roots[3] = {iter, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  if (what == PatStep::Rest)
+    roots[1] = fromPtr(TAG_ARR, rt->newArray(0));
+  if (at) {
+    rt->openIters[at - 1].stepping = true;
+    bool done;
+    do {
+      roots[2] = rt->call(rt->getProp(iter, rt->propNext), iter, nullptr, 0);
+      if (!isObjectLike(roots[2]))
+        rt->throwIterResult(roots[2]);
+      done = isTruthy(rt->getProp(roots[2], rt->propDone));
+      if (!done && what != PatStep::Skip) {
+        const JSVal v = rt->getProp(roots[2], rt->propValue);
+        if (what == PatStep::Rest)
+          js_arr_push(rt, roots[1], v);
+        else
+          roots[1] = v;
+      }
+    } while (!done && what == PatStep::Rest);
+    if (done)
+      rt->openIters.erase(rt->openIters.begin() + (ptrdiff_t)at - 1);
+    else
+      rt->openIters[at - 1].stepping = false;
+  }
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
+// mode: 0 iterator, 1 async iterator, else a step of a pattern
+static JSVal js_get_iter(JSRuntime* rt, JSVal v, uintptr_t mode) {
+  if (mode > 1)
+    return patternStep(rt, v, (PatStep)((mode - 2) >> 1), (mode & 1) != 0);
+  return mode ? rt->getAsyncIterator(v) : rt->getIterator(v);
 }
 static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals, uintptr_t siteIdx, JSVal* args2);
+enum IterMode : u32 { kIterOpen, kIterLeave, kIterClose, kIterCloseOpen, kIterCheckResult };
 static JSVal js_iter_track(JSRuntime* rt, JSVal iter, uintptr_t mode) {
-  if (mode == 0) {
-    rt->openIters.push_back(OpenIter{iter, rt->errTop});
+  if (mode == kIterCheckResult) {
+    if (!isObjectLike(iter))
+      rt->throwIterResult(iter);
     return JS_UNDEF;
   }
-  for (int i = (int)rt->openIters.size() - 1; i >= 0; i--) {
-    if (rt->openIters[(size_t)i].iter == iter) {
-      rt->openIters.erase(rt->openIters.begin() + i);
-      break;
-    }
+  if (mode == 0) {
+    rt->openIters.push_back(OpenIter{iter, rt->errTop, SIZE_MAX});
+    return JS_UNDEF;
   }
-  if (mode == 2)
+  bool open = false;
+  for (size_t i = rt->openIters.size(); i && !open; i--)
+    if ((open = rt->openIters[i - 1].iter == iter))
+      rt->openIters.erase(rt->openIters.begin() + (ptrdiff_t)i - 1);
+  if (mode == kIterClose || (mode == kIterCloseOpen && open))
     rt->closeIterator(iter, false);
   return JS_UNDEF;
 }
@@ -38684,6 +38747,19 @@ static JSVal js_obj_rest(JSRuntime* rt, JSVal src, JSProto* pr, uintptr_t exclLi
   JSObject* out = rt->newObject(0, rt->objProto);
   roots[1] = fromPtr(TAG_OBJ, out);
   const auto& excl = pr->objLits[(size_t)exclLit];
+  copyOwnEnumProps(rt, roots[1], roots[0], &excl, false);
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
+// Rest of a pattern with computed keys: the object, then the keys it leaves out
+static JSVal natObjRest(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal roots[2] = {a[0], JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  OnFrame<std::vector<u32>> excl(rt);
+  for (u32 i = 1; i < n; i++)
+    excl.push_back(rt->propKeyId(a[i]));
+  roots[1] = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
   copyOwnEnumProps(rt, roots[1], roots[0], &excl, false);
   rt->gcTop = gf.prev;
   return roots[1];
@@ -42194,6 +42270,8 @@ struct Parser {
 
 static JSVal natImportWith(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal natDefineLiveExport(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static JSVal natObjRest(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static JSVal natToPropKey(JSRuntime* rt, JSVal, const JSVal* a, u32) { return rt->propKeyToVal(rt->propKeyId(a[0])); }
 struct Compiler {
   JSRuntime& rt;
   struct LoopCtx {
@@ -45441,6 +45519,92 @@ struct Compiler {
     emit(BcOp::StoreLocal, slot);
     emit(BcOp::Pop);
   }
+  // Calls `return` of an async iterator and waits for it. After an error in the loop its own errors do not count
+  void emitAsyncClose(u32 iterS, bool afterError) {
+    u32 pt = ~0u;
+    if (afterError) {
+      pt = emit(BcOp::PushTry);
+      fc->tryDepth++;
+    }
+    const u32 retS = allocLocal();
+    emit(BcOp::LoadLocal, iterS);
+    emit(BcOp::GetProp, addPropIC(rt.propReturn));
+    emit(BcOp::StoreLocal, retS);
+    const u32 jHas = emit(BcOp::JmpNotNullish);
+    const u32 jNone = emit(BcOp::Jmp);
+    patch(jHas, curPc());
+    emit(BcOp::LoadLocal, iterS);
+    emit(BcOp::LoadLocal, retS);
+    emit(BcOp::CallMethod, addCallIC(), 0);
+    emit(BcOp::Await);
+    if (afterError)
+      emit(BcOp::Pop);
+    else
+      emit(BcOp::IterTrack, kIterCheckResult);
+    patch(jNone, curPc());
+    if (afterError) {
+      fc->tryDepth--;
+      emit(BcOp::PopTry);
+      patch(pt, curPc());
+    }
+  }
+  // In yield*, return() and throw() go to the inner iterator. Stack: value, whether it is return()
+  void emitDelegate(u32 itS, u32 sentS, u32 stepS, u32 gotStep, u32 pass, bool isAG) {
+    const u32 methodS = allocLocal();
+    const u32 jThrow = emit(BcOp::JmpFalse);
+    for (const bool ret : {true, false}) {
+      if (!ret)
+        patch(jThrow, curPc());
+      emit(BcOp::StoreLocal, sentS);
+      emit(BcOp::Pop);
+      emit(BcOp::LoadLocal, itS);
+      emit(BcOp::GetProp, addPropIC(ret ? rt.propReturn : rt.internProp("throw")));
+      emit(BcOp::StoreLocal, methodS);
+      const u32 jHas = emit(BcOp::JmpNotNullish);
+      if (ret) {
+        if (isAG) {
+          emit(BcOp::LoadLocal, sentS);
+          emit(BcOp::Await);
+          emit(BcOp::StoreLocal, sentS);
+          emit(BcOp::Pop);
+        }
+        emitExit({}, sentS);
+      } else {
+        if (isAG) {
+          emitAsyncClose(itS, false);
+        } else {
+          emit(BcOp::LoadLocal, itS);
+          emit(BcOp::IterTrack, kIterClose);
+        }
+        emitNative([](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwTypeError("The iterator does not provide a 'throw' method."); });
+        emit(BcOp::CallVal, addCallIC(), 0);
+        emit(BcOp::Pop);
+      }
+      patch(jHas, curPc());
+      emit(BcOp::LoadLocal, itS);
+      emit(BcOp::LoadLocal, methodS);
+      emit(BcOp::LoadLocal, sentS);
+      emit(BcOp::CallMethod, addCallIC(), 1);
+      if (isAG)
+        emit(BcOp::Await);
+      emit(BcOp::StoreLocal, stepS);
+      emit(BcOp::IterTrack, kIterCheckResult);
+      emit(BcOp::LoadLocal, stepS);
+      if (!ret) {
+        emit(BcOp::Jmp, gotStep);
+        continue;
+      }
+      emit(BcOp::GetProp, addPropIC(rt.propDone));
+      const u32 jDone = emit(BcOp::JmpTrue);
+      emit(BcOp::Jmp, pass);
+      patch(jDone, curPc());
+      emit(BcOp::LoadLocal, stepS);
+      emit(BcOp::GetProp, addPropIC(rt.propValue));
+      emit(BcOp::StoreLocal, sentS);
+      emit(BcOp::Pop);
+      emitExit({}, sentS);
+    }
+  }
   // Leaves blocks from the inside to the first `finally`, which goes on with the exit at its end
   void emitExit(Exit ex, u32 retSlot = UINT32_MAX) {
     size_t finDepth = 0;
@@ -45478,21 +45642,7 @@ struct Compiler {
         emitDisposeSlot(item.dispSlot, item.isAsync);
       } else if (item.iterSlot != UINT32_MAX) {
         if (item.isAsync) {
-          emit(BcOp::LoadLocal, item.iterSlot);
-          emit(BcOp::IterTrack, 1);
-          emit(BcOp::LoadLocal, item.iterSlot);
-          emit(BcOp::GetProp, addPropIC(rt.propReturn));
-          emit(BcOp::Dup);
-          u32 jNoRet = emit(BcOp::JmpFalse);
-          emit(BcOp::LoadLocal, item.iterSlot);
-          emit(BcOp::Swap);
-          emit(BcOp::CallMethod, addCallIC(), 0);
-          emit(BcOp::Await);
-          emit(BcOp::Pop);
-          u32 jDone = emit(BcOp::Jmp);
-          patch(jNoRet, curPc());
-          emit(BcOp::Pop);
-          patch(jDone, curPc());
+          emitAsyncClose(item.iterSlot, false);
         } else {
           u32 jSkip = ~0u;
           if (item.iterLenSlot != UINT32_MAX) {
@@ -45502,7 +45652,7 @@ struct Compiler {
             jSkip = emit(BcOp::JmpFalse);
           }
           emit(BcOp::LoadLocal, item.iterSlot);
-          emit(BcOp::IterTrack, 2);
+          emit(BcOp::IterTrack, kIterClose);
           if (jSkip != ~0u)
             patch(jSkip, curPc());
         }
@@ -45676,7 +45826,34 @@ struct Compiler {
   }
 
   // Pops top-of-stack value and binds it into a destructuring pattern or assignment target.
-  [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp) {
+  // A member that a pattern assigns to: its object and key are found before the value is read
+  struct PatTarget {
+    u32 obj = UINT32_MAX, key = UINT32_MAX;
+  };
+  static const Ast* patTargetOf(const Ast* pat) {
+    return pat && (pat->kind == AstKind::AssignPat || (pat->kind == AstKind::Assign && pat->op == '=')) ? pat->a : pat;
+  }
+  static bool hasPatTarget(const Ast* pat) {
+    pat = patTargetOf(pat);
+    return pat && (pat->kind == AstKind::Member || pat->kind == AstKind::Index);
+  }
+  PatTarget preparePatTarget(const Ast* pat) {
+    pat = patTargetOf(pat);
+    PatTarget t;
+    const auto keep = [&](const Ast* e) {
+      const u32 slot = allocLocal();
+      compileExpr(e);
+      emit(BcOp::StoreLocal, slot);
+      emit(BcOp::Pop);
+      return slot;
+    };
+    t.obj = keep(pat->a);
+    if (pat->kind == AstKind::Index)
+      t.key = keep(pat->b);
+    return t;
+  }
+  [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp) { compilePatBind(pat, isDecl, declOp, PatTarget()); }
+  [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp, PatTarget target) {
     rt.checkStack();
     if (!pat) {
       emit(BcOp::Pop);
@@ -45697,14 +45874,17 @@ struct Compiler {
       emit(BcOp::Pop);
       compileExpr(pat->b);
       patch(jf, curPc());
-      compilePatBind(pat->a, isDecl, declOp);
+      compilePatBind(pat->a, isDecl, declOp, target);
       return;
     }
     if (!isDecl && pat->kind == AstKind::Member) {
       u32 valS = allocLocal();
       emit(BcOp::StoreLocal, valS);
       emit(BcOp::Pop);
-      compileExpr(pat->a);
+      if (target.obj != UINT32_MAX)
+        emit(BcOp::LoadLocal, target.obj);
+      else
+        compileExpr(pat->a);
       emit(BcOp::LoadLocal, valS);
       emit(pat->flag2 ? BcOp::SetPriv : BcOp::SetProp, pat->flag2 ? resolvePriv(pat->str) : addPropIC(rt.internProp(pat->str)));
       emit(BcOp::Pop);
@@ -45714,8 +45894,13 @@ struct Compiler {
       u32 valS = allocLocal();
       emit(BcOp::StoreLocal, valS);
       emit(BcOp::Pop);
-      compileExpr(pat->a);
-      compileExpr(pat->b);
+      if (target.obj != UINT32_MAX) {
+        emit(BcOp::LoadLocal, target.obj);
+        emit(BcOp::LoadLocal, target.key);
+      } else {
+        compileExpr(pat->a);
+        compileExpr(pat->b);
+      }
       emit(BcOp::LoadLocal, valS);
       emit(BcOp::SetElem, addElemIC());
       emit(BcOp::Pop);
@@ -45730,75 +45915,59 @@ struct Compiler {
       emit(BcOp::IterLen);
       emit(BcOp::StoreLocal, lenS);
       emit(BcOp::Pop);
-      for (size_t i = 0; i < pat->list.size(); i++) {
-        const Ast* el = pat->list[i];
-        if (!el) {
-          // Still advance lazy iterator if lenS < 0!
-          emit(BcOp::LoadLocal, lenS);
-          emitNum(0.0);
-          emit(BcOp::BinOp, B_LT);
-          u32 jSkip = emit(BcOp::JmpFalse);
-          emit(BcOp::LoadLocal, srcS);
-          emit(BcOp::Dup);
-          emit(BcOp::GetProp, addPropIC(rt.propNext));
-          emit(BcOp::CallMethod, addCallIC(), 0);
-          emit(BcOp::Pop);
-          patch(jSkip, curPc());
-          continue;
-        }
-        if (el->kind == AstKind::RestPat || el->kind == AstKind::Spread) {
-          if (i + 1 < pat->list.size())
-            rt.throwSyntaxError("Rest element must be last element");
-          emit(BcOp::LoadLocal, lenS);
-          emitNum(0.0);
-          emit(BcOp::BinOp, B_LT);
-          u32 jIdxRest = emit(BcOp::JmpFalse);
-          // Drain remaining iterator elements into array
-          u32 arrS = allocLocal(), stepS = allocLocal();
-          emit(BcOp::NewArr, 0);
-          emit(BcOp::StoreLocal, arrS);
-          emit(BcOp::Pop);
-          u32 lHdr = curPc();
-          emit(BcOp::LoadLocal, srcS);
-          emit(BcOp::Dup);
-          emit(BcOp::GetProp, addPropIC(rt.propNext));
-          emit(BcOp::CallMethod, addCallIC(), 0);
-          emit(BcOp::StoreLocal, stepS);
-          emit(BcOp::GetProp, addPropIC(rt.propDone));
-          u32 jDone = emit(BcOp::JmpTrue);
-          emit(BcOp::LoadLocal, arrS);
-          emit(BcOp::LoadLocal, stepS);
-          emit(BcOp::GetProp, addPropIC(rt.propValue));
-          emit(BcOp::ArrPush);
-          emit(BcOp::Pop);
-          emit(BcOp::Jmp, lHdr);
-          patch(jDone, curPc());
-          emit(BcOp::LoadLocal, arrS);
-          u32 jEndRest = emit(BcOp::Jmp);
-          patch(jIdxRest, curPc());
-          emit(BcOp::LoadLocal, srcS);
-          emit(BcOp::SliceRest, (u32)i);
-          patch(jEndRest, curPc());
-          compilePatBind(el->a, isDecl, declOp);
-          break;
-        }
+      // Values that have an index have a length, all others come from the iterator
+      const auto jmpIndexed = [&] {
         emit(BcOp::LoadLocal, lenS);
         emitNum(0.0);
         emit(BcOp::BinOp, B_LT);
-        u32 jIdxEl = emit(BcOp::JmpFalse);
+        return emit(BcOp::JmpFalse);
+      };
+      bool open = false;
+      const auto step = [&](PatStep what, size_t i) {
         emit(BcOp::LoadLocal, srcS);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propNext));
-        emit(BcOp::CallMethod, addCallIC(), 0);
-        emit(BcOp::GetProp, addPropIC(rt.propValue));
-        u32 jEndEl = emit(BcOp::Jmp);
-        patch(jIdxEl, curPc());
+        emit(BcOp::GetIter, 2 + 2 * (u32)what + (i == 0 && !open));
+      };
+      for (size_t i = 0; i < pat->list.size(); i++) {
+        const Ast* el = pat->list[i];
+        const bool rest = el && (el->kind == AstKind::RestPat || el->kind == AstKind::Spread);
+        if (rest && i + 1 < pat->list.size())
+          rt.throwSyntaxError("Rest element must be last element");
+        // The iterator is open before the first target is evaluated
+        PatTarget target;
+        const bool member = !isDecl && el && hasPatTarget(rest ? el->a : el);
+        if (member) {
+          if (i == 0) {
+            const u32 jIndexed = jmpIndexed();
+            emit(BcOp::LoadLocal, srcS);
+            emit(BcOp::IterTrack, kIterOpen);
+            patch(jIndexed, curPc());
+            open = true;
+          }
+          target = preparePatTarget(rest ? el->a : el);
+        }
+        const u32 jIndexed = jmpIndexed();
+        step(!el ? PatStep::Skip : rest ? PatStep::Rest : PatStep::Value, i);
+        if (!el) {
+          emit(BcOp::Pop);
+          patch(jIndexed, curPc());
+          continue;
+        }
+        const u32 jEnd = emit(BcOp::Jmp);
+        patch(jIndexed, curPc());
         emit(BcOp::LoadLocal, srcS);
-        emitNum((double)i);
-        emit(BcOp::GetElem, addElemIC());
-        patch(jEndEl, curPc());
-        compilePatBind(el, isDecl, declOp);
+        if (rest) {
+          emit(BcOp::SliceRest, (u32)i);
+        } else {
+          emitNum((double)i);
+          emit(BcOp::GetElem, addElemIC());
+        }
+        patch(jEnd, curPc());
+        compilePatBind(rest ? el->a : el, isDecl, declOp, target);
       }
+      const u32 jIndexed = jmpIndexed();
+      emit(BcOp::LoadLocal, srcS);
+      emit(BcOp::IterTrack, pat->list.empty() ? kIterClose : kIterCloseOpen);
+      patch(jIndexed, curPc());
       return;
     }
     if (pat->kind == AstKind::ObjPat || pat->kind == AstKind::ObjLit) {
@@ -45806,12 +45975,13 @@ struct Compiler {
         rt.throwSyntaxError("Rest element must be last element");
       if (pat->props().empty() || pat->props()[0].isSpread || pat->props()[0].keyExpr) {
         emit(BcOp::Dup);
-        emitVal(JS_NULL);
-        emit(BcOp::BinOp, B_EQ);
-        u32 jOk = emit(BcOp::JmpFalse);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propLength));
-        emit(BcOp::Pop);
+        const u32 jOk = emit(BcOp::JmpNotNullish);
+        emitNative([](JSRuntime* r, JSVal, const JSVal* a, u32) -> JSVal {
+          const std::string v = r->toString(a[0]);
+          r->throwTypeError("Cannot destructure '" + v + "' as it is " + v + ".");
+        });
+        emit(BcOp::Swap);
+        emit(BcOp::CallVal, addCallIC(), 1);
         patch(jOk, curPc());
       }
       if (pat->props().empty()) {
@@ -45821,7 +45991,8 @@ struct Compiler {
       u32 srcS = allocLocal();
       emit(BcOp::StoreLocal, srcS);
       emit(BcOp::Pop);
-      OnFrame<std::vector<u32>> excl(&rt);
+      OnFrame<std::vector<u32>> excl(&rt), keySlots(&rt);
+      const bool hasRest = pat->props().back().isSpread;
       for (size_t pi = 0; pi < pat->props().size(); pi++) {
         const auto& p = pat->props()[pi];
         if (p.isSpread) {
@@ -45835,22 +46006,51 @@ struct Compiler {
                   rt.throwSyntaxError("Invalid shorthand property initializer");
             rt.throwSyntaxError("Invalid destructuring assignment target");
           }
-          fc->proto->objLits.push_back(excl);
-          emit(BcOp::LoadLocal, srcS);
-          emit(BcOp::ObjRest, (u32)fc->proto->objLits.size() - 1);
-          compilePatBind(p.val, isDecl, declOp);
+          const PatTarget target = !isDecl && hasPatTarget(p.val) ? preparePatTarget(p.val) : PatTarget();
+          if (keySlots.empty()) {
+            fc->proto->objLits.push_back(excl);
+            emit(BcOp::LoadLocal, srcS);
+            emit(BcOp::ObjRest, (u32)fc->proto->objLits.size() - 1);
+          } else {
+            emitNative(natObjRest);
+            emit(BcOp::LoadLocal, srcS);
+            for (u32 pid : excl)
+              emitVal(rt.propKeyToVal(pid));
+            for (u32 slot : keySlots)
+              emit(BcOp::LoadLocal, slot);
+            emit(BcOp::CallVal, addCallIC(), (u32)(1 + excl.size() + keySlots.size()));
+          }
+          compilePatBind(p.val, isDecl, declOp, target);
           break;
         }
+        u32 keyS = UINT32_MAX;
+        PatTarget target;
+        const bool member = !isDecl && hasPatTarget(p.val);
+        if (p.keyExpr && (hasRest || member)) {
+          keyS = allocLocal();
+          emitNative(natToPropKey);
+          compileExpr(p.keyExpr);
+          emit(BcOp::CallVal, addCallIC(), 1);
+          emit(BcOp::StoreLocal, keyS);
+          emit(BcOp::Pop);
+          if (hasRest)
+            keySlots.push_back(keyS);
+        }
+        if (member)
+          target = preparePatTarget(p.val);
         emit(BcOp::LoadLocal, srcS);
         if (p.keyExpr) {
-          compileExpr(p.keyExpr);
+          if (keyS != UINT32_MAX)
+            emit(BcOp::LoadLocal, keyS);
+          else
+            compileExpr(p.keyExpr);
           emit(BcOp::GetElem, addElemIC());
         } else {
           u32 pid = rt.internProp(p.key);
           excl.push_back(pid);
           emit(BcOp::GetProp, addPropIC(pid));
         }
-        compilePatBind(p.val, isDecl, declOp);
+        compilePatBind(p.val, isDecl, declOp, target);
       }
       return;
     }
@@ -46178,9 +46378,11 @@ struct Compiler {
       return;
     }
     case AstKind::Return:
-      if (s->a)
+      if (s->a) {
         compileExpr(s->a);
-      else if (fc->proto && fc->proto->isDerivedCtor)
+        if (fc->proto->isGen && fc->proto->isAsync)
+          emit(BcOp::Await);
+      } else if (fc->proto && fc->proto->isDerivedCtor)
         emitLoadThis();
       else
         emitVal(JS_UNDEF);
@@ -46439,11 +46641,12 @@ struct Compiler {
         emit(BcOp::StoreLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propDone));
         u32 jDone = emit(BcOp::JmpTrue);
-        emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::IterTrack, 0);
         size_t breakFinD = fc->activeFinallies.size();
         addCleanup(CleanupItem{nullptr, UINT32_MAX, true, iterS, UINT32_MAX});
         fc->loops.push_back(LoopCtx{false, false, fc->tryDepth, breakFinD, std::move(lbls), {}, {}, fc->activeFinallies.size()});
+        fc->proto->hasTry = true;
+        const u32 ptBody = emit(BcOp::PushTry, 0, 1u);
+        fc->tryDepth++;
         u32 dispSlot = UINT32_MAX, pt = ~0u;
         if (isUsingFor) {
           fc->proto->hasTry = true;
@@ -46497,10 +46700,25 @@ struct Compiler {
           patch(jNorm, curPc());
           emitDisposeSlot(dispSlot, isAsyncUsingFor);
         }
+        fc->tryDepth--;
+        emit(BcOp::PopTry);
         u32 contPc = curPc();
-        emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::IterTrack, 1);
         emit(BcOp::Jmp, hdr);
+        // An error in the body, or return() of this generator
+        patch(ptBody, curPc());
+        const u32 errS = allocLocal();
+        emit(BcOp::GetThrown);
+        emit(BcOp::StoreLocal, errS);
+        emitVal(JS_RET_SENTINEL);
+        emit(BcOp::BinOp, B_SEQ);
+        const u32 jError = emit(BcOp::JmpFalse);
+        emitAsyncClose(iterS, false);
+        const u32 jClosed = emit(BcOp::Jmp);
+        patch(jError, curPc());
+        emitAsyncClose(iterS, true);
+        patch(jClosed, curPc());
+        emit(BcOp::LoadLocal, errS);
+        emit(BcOp::Throw, 1);
         u32 endPc = curPc();
         patch(jDone, endPc);
         for (u32 p : fc->loops.back().breaks)
@@ -46554,7 +46772,7 @@ struct Compiler {
         emit(BcOp::GetProp, addPropIC(rt.propDone));
         jIterDone = emit(BcOp::JmpTrue);
         emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::IterTrack, 0);
+        emit(BcOp::IterTrack, kIterOpen);
         emit(BcOp::LoadLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propValue));
         u32 jBind = emit(BcOp::Jmp);
@@ -46654,7 +46872,7 @@ struct Compiler {
         emit(BcOp::BinOp, B_LT);
         u32 jNoPop = emit(BcOp::JmpFalse);
         emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::IterTrack, 1);
+        emit(BcOp::IterTrack, kIterLeave);
         patch(jNoPop, curPc());
       }
       emit(BcOp::Jmp, hdr);
@@ -47397,17 +47615,19 @@ struct Compiler {
         emit(BcOp::CallMethod, addCallIC(), 1);
         if (isAG)
           emit(BcOp::Await);
+        const u32 gotStep = curPc();
         emit(BcOp::StoreLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propDone));
         u32 jDone = emit(BcOp::JmpTrue);
+        const u32 pass = curPc();
         emit(BcOp::LoadLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propValue));
-        if (isAG)
-          emit(BcOp::Await);
-        emit(BcOp::Yield);
+        const u32 y = emit(BcOp::Yield);
         emit(BcOp::StoreLocal, sentS);
         emit(BcOp::Pop);
         emit(BcOp::Jmp, hdr);
+        patch(y, curPc());
+        emitDelegate(itS, sentS, stepS, gotStep, pass, isAG);
         patch(jDone, curPc());
         emit(BcOp::LoadLocal, stepS);
         emit(BcOp::GetProp, addPropIC(rt.propValue));
@@ -48292,6 +48512,16 @@ static JSVal natAsyncFulfilled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->stepAsync(obj, RESUME_NEXT, n > 0 ? a[0] : JS_UNDEF);
   return JS_UNDEF;
 }
+static JSVal natAsyncReturned(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSObject* obj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
+  auto* gp = asNative<JSGenObj, NK_GEN>(obj);
+  gp->awaiting = false;
+  gp->returnAwaited = true;
+  rt->stepGen(obj, RESUME_RETURN, n > 0 ? a[0] : JS_UNDEF);
+  if (!gp->awaiting)
+    rt->pumpAsyncGen(obj);
+  return JS_UNDEF;
+}
 static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* obj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
   if (auto* gp = asNative<JSGenObj, NK_GEN>(obj); gp && gp->isAsyncGen) {
@@ -48555,7 +48785,13 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   case BcOp::GetKeys: top() = js_get_keys(this, top()); break;
   case BcOp::IterStart: top() = js_iter_start(this, top()); break;
   case BcOp::IterLen: top() = js_iter_len(top()); break;
-  case BcOp::GetIter: top() = js_get_iter(this, top(), in.imm); break;
+  case BcOp::GetIter: {
+    const JSVal it = top();
+    top() = js_get_iter(this, it, in.imm);
+    if (isGen && in.imm > 1 && !openIters.empty() && openIters.back().iter == it && gp->cl->proto->hasTry)
+      openIters.back().tryDepth = gp->tryStack.size();
+    break;
+  }
   case BcOp::DirectEval: {
     JSVal args2[2];
     args2[1] = pop();
@@ -48564,7 +48800,11 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     push(js_direct_eval(this, cl, thisVal, lptr, in.imm, args2));
     break;
   }
-  case BcOp::IterTrack: js_iter_track(this, pop(), in.imm); break;
+  case BcOp::IterTrack:
+    js_iter_track(this, pop(), in.imm);
+    if (isGen && in.imm == kIterOpen && gp->cl->proto->hasTry)
+      openIters.back().tryDepth = gp->tryStack.size();
+    break;
   case BcOp::WithObj: top() = js_with_obj(this, top()); break;
   case BcOp::WithHas: top() = js_with_has(this, top(), in.imm); break;
   case BcOp::CheckTdz:
@@ -49184,19 +49424,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           gp->awaiting = true;
         if (genEf)
           errTop = genEf->prev;
-        JSVal roots[4] = {av, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-        GcFrame gf{gcTop, roots, 4};
-        gcTop = &gf;
-        JSVal pr = natPromiseResolve(this, JS_UNDEF, &roots[0], 1);
-        roots[1] = pr;
-        JSClosure* onF = newClosure(nullptr, natAsyncFulfilled, 1);
-        roots[2] = fromPtr(TAG_FUNC, onF);
-        onF->upvals[0] = newUpval(fromPtr(TAG_OBJ, genObj));
-        JSClosure* onR = newClosure(nullptr, natAsyncRejected, 1);
-        roots[3] = fromPtr(TAG_FUNC, onR);
-        onR->upvals[0] = newUpval(fromPtr(TAG_OBJ, genObj));
-        promiseThen(asPtr<JSObject>(roots[1]), roots[2], roots[3]);
-        gcTop = gf.prev;
+        awaitInGen(genObj, natPromiseResolve(this, JS_UNDEF, &av, 1), natAsyncFulfilled);
         return JS_UNDEF;
       }
       break;
@@ -49260,7 +49488,41 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
   }
 }
 
-JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
+// Goes on with fulfilled(value) or natAsyncRejected(reason) for the generator
+void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, JSNativeFn fulfilled) {
+  JSVal roots[4] = {promise, JS_UNDEF, JS_UNDEF, fromPtr(TAG_OBJ, genObj)};
+  GcFrame gf{gcTop, roots, 4};
+  gcTop = &gf;
+  for (const bool ok : {true, false}) {
+    JSClosure* fn = newClosure(nullptr, ok ? fulfilled : natAsyncRejected, 1);
+    roots[ok ? 1 : 2] = fromPtr(TAG_FUNC, fn);
+    fn->upvals[0] = newUpval(roots[3]);
+  }
+  promiseThen(asPtr<JSObject>(roots[0]), roots[1], roots[2]);
+  gcTop = gf.prev;
+}
+// The promise for a value, rejected if that cannot be made
+JSVal JSRuntime::promiseFor(JSVal v) {
+  JSVal root = v, pr = JS_UNDEF;
+  GcFrame gf{gcTop, &root, 1};
+  gcTop = &gf;
+  ErrFrame ef;
+  pushErrFrame(ef);
+  if (setjmp(ef.env) == 0) {
+    pr = natPromiseResolve(this, JS_UNDEF, &root, 1);
+    errTop = ef.prev;
+    gcTop = gf.prev;
+    return pr;
+  }
+  errTop = ef.prev;
+  root = thrownVal;
+  JSObject* p = newPromise();
+  rejectPromise(p, root);
+  gcTop = gf.prev;
+  return fromPtr(TAG_OBJ, p);
+}
+
+JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   DepthGuard cdg(this);
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), arg};
   GcFrame gf{gcTop, roots, 2};
@@ -49271,9 +49533,27 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
     return makeIterResult(JS_UNDEF, true);
   }
   const ScopeSwitch scope(this, gp->cl->proto);
+  const auto returned = [&] {
+    if (!gp->isAsyncGen)
+      return makeIterResult(gp->returnVal, true);
+    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
+      resolvePromise(rp, makeIterResult(gp->returnVal, true));
+    return JS_UNDEF;
+  };
   if (gp->state == JSGenObj::GEN_EXECUTING) {
     gcTop = gf.prev;
     throwTypeError("Generator is already executing");
+  }
+  const BcInst* const at = gp->state == JSGenObj::GEN_SUSPENDED_YIELD ? &gp->cl->proto->code[gp->pc - 1] : nullptr;
+  const bool delegates = resume != RESUME_NEXT && at && at->op == BcOp::Yield && at->imm;
+  const ResumeKind kind = delegates ? RESUME_NEXT : resume;
+  if (kind == RESUME_RETURN && gp->isAsyncGen && !std::exchange(gp->returnAwaited, false)) {
+    if (!at)
+      gp->state = JSGenObj::GEN_COMPLETED;
+    gp->awaiting = true;
+    awaitInGen(genObj, promiseFor(roots[1]), natAsyncReturned);
+    gcTop = gf.prev;
+    return JS_UNDEF;
   }
   if (gp->state == JSGenObj::GEN_COMPLETED) {
     gcTop = gf.prev;
@@ -49294,6 +49574,19 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       return makeIterResult(roots[1], true);
     return makeIterResult(JS_UNDEF, true);
   }
+  // The iterators that it has open wait in the generator while it does not run
+  const size_t itersBelow = openIters.size();
+  const auto takeIters = [&] {
+    for (const OpenIter& oi : gp->openIters)
+      openIters.push_back(OpenIter{oi.iter, errTop, oi.tryDepth});
+    gp->openIters.clear();
+  };
+  const auto leaveIters = [&] {
+    if (openIters.size() > itersBelow) {
+      gp->openIters.assign(openIters.begin() + (ptrdiff_t)itersBelow, openIters.end());
+      openIters.resize(itersBelow);
+    }
+  };
   // Stackless resumable generator JIT fast path for sync non-try generators
   if (kind == RESUME_NEXT && !gp->isAsync && !gp->isAsyncGen && !gp->cl->proto->hasTry && gp->stack.empty() &&
       (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD)) {
@@ -49306,7 +49599,9 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       gp->savedErr = errTop;
       activeSyncGen = gp;
       activeGenObjs.push_back(genObj);
+      takeIters();
       JSVal res = p->jitGen(this, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, roots[1]);
+      leaveIters();
       activeGenObjs.pop_back();
       activeSyncGen = gp->prevActive;
       gp->state = (gp->pc == UINT32_MAX) ? JSGenObj::GEN_COMPLETED : JSGenObj::GEN_SUSPENDED_YIELD;
@@ -49341,29 +49636,19 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       throwVal(roots[1]);
     }
   } else if (gp->state == JSGenObj::GEN_SUSPENDED_YIELD) {
-    if (kind == RESUME_NEXT) {
+    if (delegates) {
+      gp->stack.push_back(roots[1]);
+      gp->stack.push_back(resume == RESUME_RETURN ? JS_TRUE : JS_FALSE);
+      gp->pc = at->imm;
+    } else if (kind == RESUME_NEXT) {
       gp->stack.push_back(roots[1]);
     } else if (kind == RESUME_RETURN) {
       gp->returnVal = roots[1];
-      while (!gp->tryStack.empty() && !gp->tryStack.back().isFinallyOnly)
-        gp->tryStack.pop_back();
-      if (gp->tryStack.empty()) {
+      if (gp->tryStack.empty() && gp->openIters.empty()) {
         gp->state = JSGenObj::GEN_COMPLETED;
         gcTop = gf.prev;
-        if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(gp->returnVal, true));
-          return JS_UNDEF;
-        }
-        return makeIterResult(gp->returnVal, true);
+        return returned();
       }
-      auto te = gp->tryStack.back();
-      gp->tryStack.pop_back();
-      gp->stack.resize(te.stackDepth);
-      gp->pc = te.catchPc;
-      thrownVal = JS_RET_SENTINEL;
     }
   }
   gp->state = JSGenObj::GEN_EXECUTING;
@@ -49376,8 +49661,10 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
     gp->savedErr = errTop;
     activeSyncGen = gp;
     activeGenObjs.push_back(genObj);
+    takeIters();
     JSVal res = execBytecode<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
                                    (u32)gp->restArgs.size(), genObj, gp, nullptr, 0, 0, 0);
+    leaveIters();
     callStack.resize(depth);
     activeGenObjs.pop_back();
     activeSyncGen = gp->prevActive;
@@ -49388,31 +49675,39 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
 
   ErrFrame ef;
   pushErrFrame(ef);
-  if (setjmp(ef.env) != 0) {
-    if (thrownVal == JS_RET_SENTINEL) {
-      while (!gp->tryStack.empty() && !gp->tryStack.back().isFinallyOnly)
-        gp->tryStack.pop_back();
+  ef.gen = gp;
+  takeIters();
+  const bool caught = setjmp(ef.env) != 0;
+  if (!caught && kind == RESUME_THROW)
+    throwVal(roots[1]);
+  if (caught ? thrownVal == JS_RET_SENTINEL : kind == RESUME_RETURN) {
+    // Leaves loops and try from the inside up to a finally; an iterator that fails to close throws here
+    for (bool fin = false; !fin;) {
+      while (openIters.size() > itersBelow && openIters.back().tryDepth >= gp->tryStack.size()) {
+        const JSVal it = openIters.back().iter;
+        openIters.pop_back();
+        closeIterator(it, false);
+      }
       if (gp->tryStack.empty()) {
         errTop = ef.prev;
         gcTop = gf.prev;
         callStack.resize(depth);
         gp->state = JSGenObj::GEN_COMPLETED;
-        if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(gp->returnVal, true));
-          return JS_UNDEF;
-        }
-        return makeIterResult(gp->returnVal, true);
+        return returned();
       }
+      if (!(fin = gp->tryStack.back().isFinallyOnly))
+        gp->tryStack.pop_back();
     }
+    thrownVal = JS_RET_SENTINEL;
+  }
+  if (caught || kind == RESUME_RETURN) {
     if (!execTimedOut && !gp->tryStack.empty()) {
       auto te = gp->tryStack.back();
       gp->tryStack.pop_back();
       gp->stack.resize(te.stackDepth);
       gp->pc = te.catchPc;
     } else {
+      openIters.resize(itersBelow);
       errTop = ef.prev;
       gcTop = gf.prev;
       callStack.resize(depth);
@@ -49426,13 +49721,12 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
       }
       throwVal(thrownVal);
     }
-  } else if (kind == RESUME_THROW) {
-    throwVal(roots[1]);
   }
 
   activeGenObjs.push_back(genObj);
   JSVal res = execBytecode<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
                                  (u32)gp->restArgs.size(), genObj, gp, &ef, 0, 0, 0);
+  leaveIters();
   callStack.resize(depth);
   activeGenObjs.pop_back();
   wbObj(genObj);
@@ -86188,6 +86482,272 @@ const H3 = n => new Function("log", `let c = 0; for (const x of [1, 2, 3]) { ${"
 check(out, WANT);
 )JS";
 
+// Iterators of loops in generators and async functions, yield* and for await: each way of leaving them
+static const char* const kGenIterScript = R"JS(
+var bad = ["async functions did not end"];
+const check = (got, want) => got.forEach((g, i) => g === want[i] || bad.push(g + " FOR " + want[i])) || got.length === want.length || bad.push("number");
+const WANT = String.raw`star {"value":1,"done":false} {"value":2,"done":false} {"value":5,"done":false} {"done":true} {"done":true} | av,bv,f,ret
+star return {"value":1,"done":false} {"value":8,"done":true} {"done":true} | f,o
+star throw {"value":1,"done":false} {"value":"caught","done":false} {"value":3,"done":true} {"done":true} | cT,f,after
+star obj return {"value":"A0","done":false} {"value":"A1","done":false} {"value":"R8","done":true} {"done":true} | Anundefined,An"v",Ar8
+star obj throw {"value":"A0","done":false} {"value":1,"done":false} {"done":true} | Anundefined,Arundefined,TypeError
+star no return {"value":"A0","done":false} {"value":8,"done":true} {"done":true} | Anundefined,o
+star return goes on {"value":"A0","done":false} {"value":"no8","done":false} {"value":"A1","done":false} {"value":"A2","done":false} {"done":true} {"done":true} | Anundefined,An"v",An"v",An"v",A3
+star throw done {"value":"A0","done":false} {"value":9,"done":false} {"done":true} | Anundefined,tT
+star throw goes on {"value":"A0","done":false} {"value":"tT","done":false} {"value":9,"done":false} {"done":true} | Anundefined,Anundefined,A1
+star return bad {"value":"A0","done":false} {"done":true} {"done":true} | Anundefined,TypeError
+star return throws {"value":"A0","done":false} {"value":2,"done":false} {"done":true} | Anundefined,rt
+star array {"value":1,"done":false} {"value":2,"done":false} {"value":"a","done":false} {"value":"b","done":false} {"done":true} | 
+star array return {"value":1,"done":false} {"value":8,"done":true} {"done":true} | o
+star array throw {"value":1,"done":false} {"done":true} {"done":true} | TypeError
+star deep {"value":1,"done":false} {"value":8,"done":true} {"done":true} | d
+star in loop {"value":"A0","done":false} {"value":"A0","done":false} {"value":"R8","done":true} {"done":true} | Lnundefined,Anundefined,Anundefined,Lnundefined,Anundefined,Ar8,Lrundefined
+star hot {"value":0,"done":false} {"value":1,"done":false} {"value":2,"done":false} {"value":3,"done":false} {"value":8,"done":true} | 
+for close fails {"value":"A0","done":false} {"value":"y","done":false} {"done":true} | Anundefined,xrt
+for close bad {"value":"A0","done":false} !Iterator result 1 is not an object {"done":true} | Anundefined
+for try inside {"value":"A0","done":false} {"value":"A1","done":false} {"value":8,"done":true} {"done":true} | Anundefined,A0,Anundefined,A1,Arundefined
+for try around {"value":"A0","done":false} {"value":"z","done":false} {"value":"w","done":false} {"done":true} | Anundefined,Arundefined,q
+for throw {"value":"B0","done":false} {"value":"B1","done":false} !T {"done":true} | Anundefined,Bnundefined,Bnundefined,Brundefined,Arundefined
+for finally {"value":"B0","done":false} {"value":"fin","done":false} {"value":8,"done":true} {"done":true} | Anundefined,Bnundefined,Brundefined,F,Arundefined
+pattern {"value":"d","done":false} {"done":true} {"done":true} | Anundefined,Anundefined,A0,v,
+pattern return {"value":1,"done":false} {"value":2,"done":false} {"value":8,"done":true} {"done":true} | Anundefined,Arundefined
+spread {"value":1,"done":false} {"value":["A0","A1","v"],"done":false} {"done":true} | Anundefined,Anundefined,Anundefined
+fa ["A0","A1"] | Anundefined,Anundefined,Anundefined
+fa break 1 | Anundefined,Arundefined
+fa return "A0" | Anundefined,Arundefined
+fa throw !tA0 | Anundefined,Arundefined
+fa continue ["A1"] | Anundefined,Arundefined,Anundefined,Anundefined,Anundefined
+fa throw, return throws !t | Anundefined
+fa throw, return rejects !t | Anundefined,x
+fa break, return rejects !rt | Anundefined,x
+fa break, return bad !Iterator result 1 is not an object | Anundefined
+fa break, no return 2 | Anundefined
+fa caught inside ["A0","A1"] | Anundefined,Anundefined,Anundefined
+fa caught outside "cA0" | Anundefined,Arundefined
+fa next throws !nx | 
+fa sync [1,2] | 
+fa sync break undefined | Anundefined,Arundefined
+fa sync throw !t | Anundefined,Arundefined
+fa finally "A0" | Anundefined,F,Arundefined
+await in for !t | Anundefined,Anundefined,Arundefined
+await rejects in for !rj | Anundefined,Arundefined
+await rejects in try in for 1 | Anundefined,rj,Anundefined,rj,Anundefined
+ag {"value":"A0","done":false} {"value":"A1","done":false} {"value":8,"done":true} {"done":true} | Anundefined,Anundefined,Arundefined
+ag throw {"value":"A0","done":false} !T {"done":true} | Anundefined,Arundefined
+ag for {"value":"A0","done":false} {"value":8,"done":true} {"done":true} | Anundefined,Arundefined
+ag star {"value":"A0","done":false} {"value":"A1","done":false} {"done":true} {"done":true} | Anundefined,An"v",Anundefined,A2
+ag star return {"value":"A0","done":false} {"value":"R8","done":true} {"done":true} | Anundefined,Ar8,o
+ag star throw {"value":"A0","done":false} {"done":true} {"done":true} | Anundefined,Arundefined,TypeError
+ag star no return {"value":"A0","done":false} {"value":4,"done":true} {"done":true} | Anundefined
+ag star sync {"value":"A0","done":false} {"value":"A1","done":false} {"value":"R8","done":true} {"done":true} | Anundefined,An"v",Ar8
+ag star sync throw {"value":"A0","done":false} !The iterator does not provide a 'throw' method. {"done":true} | Anundefined,Arundefined
+ag star agen {"value":1,"done":false} {"value":8,"done":true} {"done":true} | i
+ag star promise value {"value":{},"done":false} | 
+ag return promise {"value":1,"done":false} {"value":4,"done":true} {"done":true} | f
+ag return rejected {"value":1,"done":false} {"value":2,"done":false} {"done":true} {"done":true} | crr,f
+ag own return promise {"value":6,"done":true} {"done":true} | `.split("\n");
+const log = [], out = []; const S = v => { try { return JSON.stringify(v); } catch { return String(v); } };
+const mk = (name, n, extra = {}) => ({ [Symbol.iterator]() { let i = 0; return { next(v) { log.push(name + "n" + S(v)); return { value: name + i, done: i++ >= n }; }, return(v) { log.push(name + "r" + S(v)); return { value: "R" + v, done: true }; }, ...extra }; } });
+const am = (name, n, extra = {}) => ({ [Symbol.asyncIterator]() { let i = 0; return { async next(v) { log.push(name + "n" + S(v)); return { value: name + i, done: i++ >= n }; }, async return(v) { log.push(name + "r" + S(v)); return { value: "R" + v, done: true }; }, ...extra }; } });
+const run = (n, g, ...steps) => { log.length = 0; const it = g(); const r = steps.map(([m, v]) => { try { return S(it[m](v)); } catch (e) { return "!" + (e.message || e); } }); out.push(n + " " + r.join(" ") + " | " + log.join()); };
+const N = ["next"], R = ["return", 8], T = ["throw", "T"], V = ["next", "v"];
+const inner = function* (x) { try { const a = yield x; log.push("a" + a); const b = yield x + 1; log.push("b" + b); return "ret"; } catch (e) { log.push("c" + e); yield "caught"; return "after"; } finally { log.push("f"); } };
+run("star", function* () { const r = yield* inner(1); log.push(r); yield 5; }, N, V, V, N, N);
+run("star return", function* () { try { yield* inner(1); } finally { log.push("o"); } }, N, R, N);
+run("star throw", function* () { const r = yield* inner(1); log.push(r); return 3; }, N, T, N, N);
+run("star obj return", function* () { yield* mk("A", 3); }, N, V, R, N);
+run("star obj throw", function* () { try { yield* mk("A", 3); } catch (e) { log.push(e.constructor.name); yield 1; } }, N, T, N);
+run("star no return", function* () { try { yield* mk("A", 3, { return: undefined }); } finally { log.push("o"); } }, N, R, N);
+run("star return goes on", function* () { const r = yield* mk("A", 3, { return: v => ({ value: "no" + v, done: false }) }); log.push(r); }, N, R, V, V, V, N);
+run("star throw done", function* () { const r = yield* mk("A", 3, { throw: v => ({ value: "t" + v, done: true }) }); log.push(r); yield 9; }, N, T, N);
+run("star throw goes on", function* () { const r = yield* mk("A", 1, { throw: v => ({ value: "t" + v, done: false }) }); log.push(r); yield 9; }, N, T, N, N);
+run("star return bad", function* () { try { yield* mk("A", 3, { return: () => 1 }); } catch (e) { log.push(e.constructor.name); } }, N, R, N);
+run("star return throws", function* () { try { yield* mk("A", 3, { return() { throw "rt"; } }); } catch (e) { log.push(e); } yield 2; }, N, R, N);
+run("star array", function* () { const r = yield* [1, 2]; log.push(S(r)); yield* "ab"; }, N, N, N, N, N);
+run("star array return", function* () { try { yield* [1, 2]; } finally { log.push("o"); } }, N, R, N);
+run("star array throw", function* () { try { yield* [1, 2]; } catch (e) { log.push(e.constructor.name); } }, N, T, N);
+run("star deep", function* () { yield* (function* () { yield* (function* () { try { yield 1; } finally { log.push("d"); } })(); })(); }, N, R, N);
+run("star in loop", function* () { for (const a of mk("L", 3)) yield* mk("A", 1); }, N, N, R, N);
+run("star hot", function* () { for (let i = 0; i < 2000; i++) yield* [i]; }, ...Array(4).fill(N), R);
+run("for close fails", function* () { try { for (const a of mk("A", 3, { return() { throw "rt"; } })) yield a; } catch (e) { log.push("x" + e); yield "y"; } }, N, R, N);
+run("for close bad", function* () { for (const a of mk("A", 3, { return: () => 1 })) yield a; }, N, R, N);
+run("for try inside", function* () { for (const a of mk("A", 3)) { try { throw a; } catch (e) { log.push(e); } yield a; } }, N, N, R, N);
+run("for try around", function* () { try { for (const a of mk("A", 3)) { yield a; throw "q"; } } catch (e) { log.push(e); yield "z"; } yield "w"; }, N, N, N, N);
+run("for throw", function* () { for (const a of mk("A", 3)) for (const b of mk("B", 3)) yield b; }, N, N, T, N);
+run("for finally", function* () { for (const a of mk("A", 3)) { try { for (const b of mk("B", 3)) yield b; } finally { log.push("F"); yield "fin"; } } }, N, R, N, N);
+run("pattern", function* () { const [a, b = yield "d", c] = mk("A", 1)[Symbol.iterator] ? mk("A", 1) : 0; log.push(a, b, S(c)); }, N, V, N);
+run("pattern return", function* () { const o = {}; [o[yield 1], o[yield 2]] = mk("A", 5); }, N, V, R, N);
+run("spread", function* () { yield [...mk("A", 2), yield 1]; }, N, V, N);
+const arun = async (n, g, ...steps) => { log.length = 0; let r; const f = g(); if (!steps.length) { try { r = S(await f); } catch (e) { r = "!" + (e.message || e); } } else { r = []; for (const [m, v] of steps) try { r.push(S(await f[m](v))); } catch (e) { r.push("!" + (e.message || e)); } r = r.join(" "); } out.push(n + " " + r + " | " + log.join()); };
+(async () => {
+  await arun("fa", async () => { const r = []; for await (const a of am("A", 2)) r.push(a); return r; });
+  await arun("fa break", async () => { for await (const a of am("A", 2)) break; return 1; });
+  await arun("fa return", async () => { for await (const a of am("A", 2)) return a; });
+  await arun("fa throw", async () => { for await (const a of am("A", 2)) throw "t" + a; });
+  await arun("fa continue", async () => { const r = []; o: for (const x of [1, 2]) for await (const a of am("A", 2)) { if (x === 1) continue o; if (a === "A0") continue; r.push(a); } return r; });
+  await arun("fa throw, return throws", async () => { for await (const a of am("A", 2, { return() { throw "rt"; } })) throw "t"; });
+  await arun("fa throw, return rejects", async () => { for await (const a of am("A", 2, { async return() { log.push("x"); throw "rt"; } })) throw "t"; });
+  await arun("fa break, return rejects", async () => { for await (const a of am("A", 2, { async return() { log.push("x"); throw "rt"; } })) break; });
+  await arun("fa break, return bad", async () => { for await (const a of am("A", 2, { async return() { return 1; } })) break; });
+  await arun("fa break, no return", async () => { for await (const a of am("A", 2, { return: null })) break; return 2; });
+  await arun("fa caught inside", async () => { const r = []; for await (const a of am("A", 2)) { try { throw a; } catch (e) { r.push(e); } } return r; });
+  await arun("fa caught outside", async () => { try { for await (const a of am("A", 2)) { await 1; throw a; } } catch (e) { return "c" + e; } });
+  await arun("fa next throws", async () => { for await (const a of am("A", 2, { next() { throw "nx"; } })); });
+  await arun("fa sync", async () => { const r = []; for await (const a of [Promise.resolve(1), 2]) r.push(a); return r; });
+  await arun("fa sync break", async () => { for await (const a of mk("A", 2)) break; });
+  await arun("fa sync throw", async () => { for await (const a of mk("A", 2)) throw "t"; });
+  await arun("fa finally", async () => { for await (const a of am("A", 2)) { try { return a; } finally { log.push("F"); } } });
+  await arun("await in for", async () => { for (const a of mk("A", 3)) { await 1; if (a === "A1") throw "t"; } });
+  await arun("await rejects in for", async () => { for (const a of mk("A", 3)) await Promise.reject("rj"); });
+  await arun("await rejects in try in for", async () => { for (const a of mk("A", 2)) { try { await Promise.reject("rj"); } catch (e) { log.push(e); } } return 1; });
+  await arun("ag", async function* () { for await (const a of am("A", 3)) yield a; }, N, N, R, N);
+  await arun("ag throw", async function* () { for await (const a of am("A", 3)) yield a; }, N, T, N);
+  await arun("ag for", async function* () { for (const a of mk("A", 3)) yield a; }, N, R, N);
+  await arun("ag star", async function* () { const r = yield* am("A", 2); log.push(r); }, N, V, N, N);
+  await arun("ag star return", async function* () { try { yield* am("A", 2); } finally { log.push("o"); } }, N, R, N);
+  await arun("ag star throw", async function* () { try { yield* am("A", 2); } catch (e) { log.push(e.constructor.name); } }, N, T, N);
+  await arun("ag star no return", async function* () { yield* am("A", 2, { return: undefined }); }, N, ["return", Promise.resolve(4)], N);
+  await arun("ag star sync", async function* () { yield* mk("A", 2); }, N, V, R, N);
+  await arun("ag star sync throw", async function* () { yield* mk("A", 2); }, N, T, N);
+  await arun("ag star agen", async function* () { yield* (async function* () { try { yield 1; } finally { log.push("i"); } })(); }, N, R, N);
+  await arun("ag star promise value", async function* () { yield* { [Symbol.asyncIterator]: () => ({ next: () => ({ value: Promise.resolve(3), done: false }) }) }; }, N);
+  await arun("ag return promise", async function* () { try { yield 1; } finally { log.push("f"); } }, N, ["return", Promise.resolve(4)], N);
+  await arun("ag return rejected", async function* () { try { yield 1; } catch (e) { log.push("c" + e); yield 2; } finally { log.push("f"); } }, N, ["return", Promise.reject("rr")], N, N);
+  await arun("ag own return promise", async function* () { return Promise.resolve(6); }, N, N);
+  bad.pop(); check(out, WANT); })();
+)JS";
+// A pattern closes its iterator unless that is done, and takes nothing more from one that is done
+static const char* const kPatternIterScript = R"JS(
+var bad = [], got = [];
+const check = (got, want) => got.forEach((g, i) => g === want[i] || bad.push(g + " FOR " + want[i])) || got.length === want.length || bad.push("number");
+const WANT = String.raw`short 0 n0,R
+exact [0,1] n0,n1,R
+long [0,1,null,null] n0,n1,n2
+empty 0 R
+hole 1 n0,n1,R
+hole end 0 n0,n1,R
+rest [1,2] n0,n1,n2,n3
+rest done [] n0,n1
+default throws !D n0,n1
+default throws open !D R
+target throws !S0 n0,R
+next throws !N 
+return not object !Iterator result 1 is not an object n0,r
+return throws !RT n0
+return throws both !S0 n0
+nested [0,7] o,n0,R,RO
+param 0 n0,R
+for [0,0] n0,R,n0,R
+set [5,[1,2],null,null] 
+str ["x","ä",null] 
+gen [1,2] f
+yield in default {"value":8,"done":true} R
+yield in target [{"value":{"k":0},"done":true},{"done":true}] n0,R
+value of true n0,R
+order arr [["open","g1","k1","next","g2","next","d","close"],{"b":5}] 
+order obj [["key","g1","k1","get a","g2","get b","g3"],{"x":1,"y":2,"z":{}}] 
+target fails !Cannot set properties of null (setting 'x') n0,R
+target fails late !Cannot set properties of null (setting 'x') n0,n1,R
+computed rest [2,{"a":1,"c":3}] 
+super 1 n0,v0,R,v7,v8
+priv 0 n0,R
+hot 400060000 
+hot throw 3000 
+computed rest 2 [1,6,4,5,{"c":3},["sa"],0] 
+computed rest param [1,{"x2":2}] 
+computed rest null !Cannot destructure 'null' as it is null. 
+empty null !Cannot destructure 'null' as it is null. 
+empty undefined !Cannot destructure 'undefined' as it is undefined. 
+empty number 1 `.split("\n");
+const log = []; const it = (n, extra = {}) => ({ [Symbol.iterator]() { let i = 0; return { next() { log.push("n" + i); return { value: i, done: i++ >= n }; }, return() { log.push("R"); return {}; }, ...extra }; } });
+const t = (n, f) => { log.length = 0; let r; try { r = JSON.stringify(f()); } catch (e) { r = "!" + (e.message || e); } got.push([n, r, log.join()].join(" ")); };
+t("short", () => { const [a] = it(3); return a; });
+t("exact", () => { const [a, b] = it(2); return [a, b]; });
+t("long", () => { const [a, b, c, d] = it(2); return [a, b, c, d]; });
+t("empty", () => { const [] = it(2); return 0; });
+t("hole", () => { const [, a] = it(3); return a; });
+t("hole end", () => { const [a, ,] = it(3); return a; });
+t("rest", () => { const [a, ...b] = it(3); return b; });
+t("rest done", () => { const [a, b, c, ...d] = it(1); return d; });
+t("default throws", () => { const [a, b = (() => { throw "D"; })()] = it(1); });
+t("default throws open", () => { const [a = (() => { throw "D"; })()] = { [Symbol.iterator]: () => ({ next: () => ({ value: undefined, done: false }), return() { log.push("R"); } }) }; });
+t("target throws", () => { const o = { set x(v) { throw "S" + v; } }; [o.x] = it(2); });
+t("next throws", () => { const [a] = { [Symbol.iterator]: () => ({ next() { throw "N"; }, return() { log.push("R"); return {}; } }) }; });
+t("return not object", () => { const [a] = it(3, { return() { log.push("r"); return 1; } }); return a; });
+t("return throws", () => { const [a] = it(3, { return() { throw "RT"; } }); return a; });
+t("return throws both", () => { const o = { set x(v) { throw "S" + v; } }; [o.x] = it(3, { return() { throw "RT"; } }); });
+t("nested", () => { const [[a], b] = { [Symbol.iterator]() { log.push("o"); let i = 0; return { next: () => ({ value: i++ ? 7 : it(2), done: false }), return() { log.push("RO"); return {}; } }; } }; return [a, b]; });
+t("param", () => (([a]) => a)(it(3)));
+t("for", () => { const r = []; for (const [k] of [it(2), it(1)]) r.push(k); return r; });
+t("set", () => { const [a] = new Set([5, 6]); const [b, c, d] = new Map([[1, 2]]); return [a, b, c, d]; });
+t("str", () => { const [a, b, c] = "xä"; return [a, b, c]; });
+t("gen", () => { const [a, b] = (function* () { try { yield 1; yield 2; yield 3; } finally { log.push("f"); } })(); return [a, b]; });
+t("yield in default", () => { const g = (function* () { const [a = yield 5] = it(0, { next: () => ({ value: undefined, done: false }) }); return a; })(); g.next(); return g.return(8); });
+t("yield in target", () => { const g = (function* () { const o = {}; [o[yield 5]] = it(3); return o; })(); g.next(); return [g.next("k"), g.next()]; });
+t("value of", () => { let a; const src = it(3); return ([a] = src) === src; });
+t("order arr", () => { const l = [], o = {}; const g = n => (l.push("g" + n), o); [g(1)[(l.push("k1"), "a")], g(2).b = (l.push("d"), 5)] = { [Symbol.iterator]: () => (l.push("open"), { next() { l.push("next"); return { value: undefined, done: false }; }, return() { l.push("close"); return {}; } }) }; return [l, o]; });
+t("order obj", () => { const l = [], o = {}, src = { get a() { l.push("get a"); return 1; }, get b() { l.push("get b"); return 2; } }; const g = n => (l.push("g" + n), o); ({ [(l.push("key"), "a")]: g(1)[(l.push("k1"), "x")], b: g(2).y = (l.push("d"), 5), ...g(3).z } = src); return [l, o]; });
+t("target fails", () => { [null.x] = it(2); });
+t("target fails late", () => { let a; [a, null.x] = it(2); });
+t("computed rest", () => { const k = "b", { [k]: a, ...r } = { a: 1, b: 2, c: 3 }; return [a, r]; });
+t("super", () => { class A { set v(x) { log.push("v" + x); } } class B extends A { m() { [super.v] = it(2); [super["v"]] = [7]; ({ q: super.v } = { q: 8 }); } } new B().m(); return 1; });
+t("priv", () => { class A { #p = 1; m() { [this.#p] = it(2); return this.#p; } } return new A().m(); });
+t("hot", () => { let s = 0; const g = function* (i) { yield i; yield 1; yield 2; }; for (let i = 0; i < 20000; i++) { const [a, b] = g(i), [c] = [i], [, d = 3] = [1]; s += a + b + c + d; } return s; });
+t("hot throw", () => { let n = 0; for (let i = 0; i < 3000; i++) try { const [a = (() => { throw i; })()] = { [Symbol.iterator]: () => ({ next: () => ({ done: false }), return() { n++; return {}; } }) }; } catch { } return n; });
+t("computed rest 2", () => { const l = [], key = n => ({ toString() { l.push("s" + n); return n; } }), y = Symbol("y"); const { [key("a")]: a, [y]: z, b, 7: s, [7 + 1]: e, ...r } = { a: 1, b: 2, c: 3, 7: 4, 8: 5, [y]: 6 }; return [a, z, s, e, r, l, Object.getOwnPropertySymbols(r).length]; });
+t("computed rest param", () => (({ ["x" + 1]: q, ...r }) => [q, r])({ x1: 1, x2: 2 }));
+t("computed rest null", () => { const { [(() => { throw "key first"; })()]: a, ...r } = null; });
+t("empty null", () => { const {} = null; });
+t("empty undefined", () => { (({}) => 1)(undefined); });
+t("empty number", () => { const {} = 1; return 1; });
+check(got, WANT);
+)JS";
+static const char* const kNestedLoopsScript = R"JS(
+var bad = [], got = [];
+const check = (got, want) => got.forEach((g, i) => g === want[i] || bad.push(g + " FOR " + want[i])) || got.length === want.length || bad.push("number");
+const WANT = String.raw`one 0,1|{"value":7,"done":true} A
+two 0,1|{"value":7,"done":true} B,A
+try 0,1|{"value":7,"done":true} f,f,A
+try-in 0,1|{"value":7,"done":true} f,B,A
+catch-throw 0,1|{"value":7,"done":true} c,f1,B,A
+args 0,0|{"value":7,"done":true} B
+star 0,2|{"value":7,"done":true} S,B
+labels 0,0|{"value":7,"done":true} B,B,A
+five 0,1,2,0,1|{"value":7,"done":true} B,A
+twelve 0,1,2,0,1,2,0,1,2,0,1,2|{"value":7,"done":true} B,B,A
+plain A0,x0,A1,x1,A2,x2,A
+brk A0,x0,A1,x1,A
+tr A0,x0,c,A1,x1,c,A2,x2,c,A
+ing A0,x0,A1,x1
+ing A0,x0,A1,x1,A
+ingt A0,c,A1,c
+ingt A0,c,A1,c,A
+ing A0,x0,A,e5
+ingt A0,c,A,e5`.split("\n");
+const log = []; function* g0(n, t) { let i = 0; try { while (i < n) { const r = yield i++; if (r) i += r; } } finally { log.push(t); } }
+const t = (n, f) => { log.length = 0; let r; try { const it = f(); const a = []; for (let i = 0; i < (f.n || 2); i++) a.push(it.next(i & 1).value); r = a.join() + "|" + JSON.stringify(it.return(7)); } catch (e) { r = e.name + e.message; } got.push([n, r, log.join()].join(" ")); };
+t("one", function* () { for (const a of g0(3, "A")) yield a; });
+t("two", function* () { for (const a of g0(3, "A")) for (const b of g0(3, "B")) yield b; });
+t("try", function* () { for (const a of g0(3, "A")) { try { yield a; } finally { log.push("f"); } } });
+t("try-in", function* () { for (const a of g0(3, "A")) { try { throw 1; } catch { } finally { log.push("f"); } for (const b of g0(3, "B")) yield b; } });
+t("catch-throw", function* () { for (const a of g0(3, "A")) { try { a.x.y; } catch { log.push("c"); } finally { { const s = 1; log.push("f" + s); } } for (const b of g0(3, "B")) { for (let i = 0; i < 3; i++) yield i; } } });
+t("args", function* () { for (const b of g0(3, "B")) { for (let i = 0; i < 3; i++) yield arguments.length; let w = 0; while (w++ < 4) { if (w > 2) continue; log.push("w"); } } });
+t("star", function* () { for (const b of g0(3, "B")) yield* g0(3, "S"); });
+t("labels", function* () { o: for (const a of g0(3, "A")) { for (const b of g0(3, "B")) { yield b; continue o; } } });
+const five = function* () { for (const a of g0(3, "A")) { for (const b of g0(3, "B")) { for (let i = 0; i < 3; i++) yield i; } } }; five.n = 5; t("five", five);
+const twelve = function* () { for (const a of g0(3, "A")) { for (const b of g0(3, "B")) { for (let i = 0; i < 3; i++) yield i; } } }; twelve.n = 12; t("twelve", twelve);
+function* g1(n, t) { let i = 0; try { while (i < n) { log.push(t + i); yield i++; } } finally { log.push(t); } }
+function plain() { for (const a of g1(3, "A")) { log.push("x" + a); } }
+function brk() { for (const a of g1(3, "A")) { log.push("x" + a); if (a) break; } }
+function tr() { for (const a of g1(3, "A")) { try { log.push("x" + a); throw 1; } catch { log.push("c"); } } }
+function* ing() { for (const a of g1(3, "A")) { log.push("x" + a); yield a; } }
+function* ingt() { for (const a of g1(3, "A")) { try { throw 1; } catch { log.push("c"); } yield a; } }
+for (const f of [plain, brk, tr]) { log.length = 0; f(); got.push(f.name + " " + log.join()); }
+for (const f of [ing, ingt]) { log.length = 0; const it = f(); it.next(); it.next(); got.push(f.name + " " + log.join()); it.return(); got.push(f.name + " " + log.join()); }
+for (const f of [ing, ingt]) { log.length = 0; const it = f(); it.next(); try { it.throw(5); } catch (e) { log.push("e" + e); } got.push(f.name + " " + log.join()); }
+check(got, WANT);
+)JS";
+
 // Programs with errors, which the parser, the early errors and the compiler find, and errors that pass natives and functions with try
 static const char* const kFailedCodeScript = R"JS(
 var bad = [];
@@ -94243,6 +94803,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
         ok = false;
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
+        ok = false;
+    for (const auto& [what, src] : {std::pair("iterators", kGenIterScript), {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
+      if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
     if (!runFailedCodeRegressions())
       ok = false;
