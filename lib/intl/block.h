@@ -99,26 +99,26 @@ private:
     }
 };
 
-// The blocks of one kind of texts. What is unpacked stays until the program ends
-template <size_t Languages> class Area {
+// The blocks of one kind of data. What is unpacked stays until the program ends
+template <size_t Languages, class Part = Sheet> class Area {
 public:
     constexpr Area(const uint64_t* words, const Block (&blocks)[Languages + 1]) : _words(words), _blocks(blocks) {}
 
-    const Sheet& sheet(size_t language) {
-        const Sheet* known = _sheets[language].load(std::memory_order_acquire);
+    const Part& sheet(size_t language) {
+        const Part* known = _sheets[language].load(std::memory_order_acquire);
         return known ? *known : unpack(language);
     }
 
 private:
     const uint64_t*           _words;
     const Block*              _blocks;
-    std::atomic<const Sheet*> _sheets[Languages] = {};
+    std::atomic<const Part*> _sheets[Languages] = {};
 
-    const Sheet& unpack(size_t language) {
-        static const Sheet none;
-        const Sheet* made = new (std::nothrow) Sheet(_words, _blocks[language], _blocks[language + 1].at);
+    const Part& unpack(size_t language) {
+        static const Part none;
+        const Part* made = new (std::nothrow) Part(_words, _blocks[language], _blocks[language + 1].at);
         if (!made) return none;
-        const Sheet* first = nullptr; // another thread can have been faster
+        const Part* first = nullptr; // another thread can have been faster
         if (_sheets[language].compare_exchange_strong(first, made, std::memory_order_acq_rel)) return *made;
         delete made;
         return *first;

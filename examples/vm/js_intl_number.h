@@ -210,7 +210,8 @@ static intl::Decimal intlDecimal(JSRuntime* rt, JSVal v) {
   return intl::Decimal(text.substr(0, e), minus, exponent);
 }
 
-static JSVal intlPartsArray(JSRuntime* rt, const intl::Parts& parts, bool ofRange) {
+// `units` are the names, with \0 behind each, for the numbers that parts belong to
+static JSVal intlPartsArray(JSRuntime* rt, const intl::Parts& parts, bool ofRange, const char* units = nullptr) {
   static constexpr const char* kSources[] = {"shared", "startRange", "endRange"};
   JSArray* out = rt->newArray(0);
   JSVal root = fromPtr(TAG_ARR, out);
@@ -224,6 +225,12 @@ static JSVal intlPartsArray(JSRuntime* rt, const intl::Parts& parts, bool ofRang
     intlSetText(rt, o, "value", std::string_view(parts.text).substr(from, e.end - from));
     if (ofRange)
       intlSetText(rt, o, "source", kSources[(size_t)e.source]);
+    if (units && e.unit >= 0) {
+      const char* name = units;
+      for (int i = 0; i < e.unit; i++)
+        name += std::strlen(name) + 1;
+      intlSetText(rt, o, "unit", name);
+    }
     from = e.end;
   }
   rt->gcTop = gf.prev;

@@ -20,10 +20,13 @@ namespace intl {
 
 enum class Part : uint8_t {
     Literal, Integer, Group, Decimal, Fraction, MinusSign, PlusSign, PercentSign, Currency, Unit, Compact, ExponentSeparator, ExponentMinusSign,
-    ExponentInteger, Infinity, Nan, ApproximatelySign
+    ExponentInteger, Infinity, Nan, ApproximatelySign, Era, Year, RelatedYear, YearName, Month, Weekday, Day, DayPeriod, Hour, Minute, Second,
+    FractionalSecond, ZoneName, Element
 };
 inline constexpr const char* kPartNames[] = {"literal", "integer", "group", "decimal", "fraction", "minusSign", "plusSign", "percentSign", "currency", "unit", "compact",
-                                             "exponentSeparator", "exponentMinusSign", "exponentInteger", "infinity", "nan", "approximatelySign"};
+                                             "exponentSeparator", "exponentMinusSign", "exponentInteger", "infinity", "nan", "approximatelySign",
+                                             "era", "year", "relatedYear", "yearName", "month", "weekday", "day", "dayPeriod", "hour", "minute", "second",
+                                             "fractionalSecond", "timeZoneName", "element"};
 enum class Source : uint8_t { Shared, Start, End }; // of a range
 
 // A text, and if it is asked for what each part of it is
@@ -31,17 +34,19 @@ struct Parts {
     struct Entry {
         Part   part;
         Source source;
+        int8_t unit; // of the number that it belongs to, if a format has several; -1 for none
         size_t end;
     };
     std::string        text;
     std::vector<Entry> list;
     Source             source = Source::Shared;
+    int8_t             unit = -1;
     bool               wanted = true;
 
     explicit Parts(bool with_list) : wanted(with_list) {}
     void add(Part part, std::string_view more) {
         if (more.empty()) return;
-        if (!wanted || part == Part::Literal || part == Part::Group) return put(part, more);
+        if (!wanted || part == Part::Literal || part == Part::Group || part >= Part::Era) return put(part, more);
         // Spaces and direction marks at the ends of a sign or a name are no part of it, as in ICU
         const char *p = more.data(), *end = p + more.size(), *from = p;
         while (from < end && blank(utf8::take(p, end))) from = p;
@@ -64,7 +69,13 @@ struct Parts {
     void add(const Parts& other) {
         if (!wanted) text += other.text;
         size_t at = 0;
-        for (const Entry& e : other.list) put(e.part, std::string_view(other.text).substr(at, e.end - at)), at = e.end;
+        const int8_t own = unit;
+        for (const Entry& e : other.list) {
+            unit = e.unit;
+            put(e.part, std::string_view(other.text).substr(at, e.end - at));
+            at = e.end;
+        }
+        unit = own;
     }
 
 private:
@@ -72,8 +83,8 @@ private:
         if (more.empty()) return;
         text += more;
         if (!wanted) return;
-        if (!list.empty() && list.back().source == source && list.back().part == part && part == Part::Literal) list.back().end = text.size();
-        else list.push_back({part, source, text.size()});
+        if (!list.empty() && list.back().source == source && list.back().unit == unit && list.back().part == part && part == Part::Literal) list.back().end = text.size();
+        else list.push_back({part, source, unit, text.size()});
     }
 };
 

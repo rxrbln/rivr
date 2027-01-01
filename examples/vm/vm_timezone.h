@@ -17,6 +17,8 @@
 #include <string_view>
 #include <vector>
 
+#include <sys/stat.h>
+
 struct VmTimeZone {
   struct Offset {
     int seconds = 0;  // east of UTC
@@ -55,8 +57,31 @@ struct VmTimeZone {
     return z;
   }
 
-  // Name of the zone of the system. offsetNow is for a system that only has rules without a name
-  static std::string systemName(int offsetNow) {
+  // Name of the zone of the system. offsetNow is for a system that only has rules without a name.
+  // It is asked for each date that is written: looked up again only if the setting has changed
+  static const std::string& systemName(int offsetNow) {
+    thread_local struct {
+      std::string tz, name;
+      struct stat link;
+      int offset;
+    } last;
+    const char* const tz = getenv("TZ");
+    const std::string_view set = tz ? tz : "";
+    struct stat link = {};
+    if (set.empty())
+      lstat("/etc/localtime", &link);
+    if (last.name.empty() || last.tz != set || last.offset != offsetNow || last.link.st_ino != link.st_ino ||
+        last.link.st_mtim.tv_sec != link.st_mtim.tv_sec || last.link.st_mtim.tv_nsec != link.st_mtim.tv_nsec) {
+      last.name = findSystemName(offsetNow);
+      last.tz = set;
+      last.link = link;
+      last.offset = offsetNow;
+    }
+    return last.name;
+  }
+
+private:
+  static std::string findSystemName(int offsetNow) {
     std::string id;
     if (const char* tz = getenv("TZ"); tz && *tz) {
       id = *tz == ':' ? tz + 1 : tz;
@@ -81,7 +106,6 @@ struct VmTimeZone {
     return h == 0 ? "UTC" : std::string("Etc/GMT") + (h > 0 ? "-" : "+") + std::to_string(std::abs(h));
   }
 
-private:
   struct RuleDate {
     char kind = 'M';  // M month.week.day, J day without 29 February, 0 day of the year
     int month = 0, week = 0, day = 0, time = 7200;
@@ -201,6 +225,39 @@ private:
     return r.eat(',') && r.date(toDst) && r.eat(',') && r.date(toStd) && r.s.empty();
   }
 
+  // Ireland's law and others call the winter the other time: DST is here what is ahead of the time next to it
+  void warmIsSummer() {
+    if (!ruleDst.abbr.empty() && ruleDst.seconds < ruleStd.seconds)
+      std::swap(ruleStd.dst, ruleDst.dst);
+    const auto of = [&](size_t i) -> const Offset& { return types[transitions[i].second]; };
+    std::vector<uint8_t> after;
+    std::map<std::pair<uint8_t, bool>, uint8_t> made;
+    const size_t count = types.size();
+    for (size_t i = 0; i < transitions.size(); i++) {
+      const Offset& o = of(i);
+      bool dst = o.dst;
+      for (size_t j : {i - 1, i + 1})
+        if (j < transitions.size() && of(j).dst != o.dst && (of(j).seconds > o.seconds) == o.dst && of(j).seconds != o.seconds)
+          dst = !o.dst;
+      uint8_t type = transitions[i].second;
+      if (dst != o.dst) {
+        auto [it, added] = made.try_emplace({type, dst}, (uint8_t)(count + made.size()));
+        if (added && count + made.size() > 256) {
+          made.erase(it);
+        } else {
+          type = it->second;
+        }
+      }
+      after.push_back(type);
+    }
+    types.resize(count + made.size());
+    for (const auto& [from, to] : made) {
+      types[to] = types[from.first];
+      types[to].dst = from.second;
+    }
+    for (size_t i = 0; i < after.size(); i++)
+      transitions[i].second = after[i];
+  }
   bool parseFile(const std::string& f) {
     auto be = [&](size_t p, int n) {
       uint64_t v = 0;
@@ -240,6 +297,7 @@ private:
       if (size == 8 && end < f.size() && f[end] == '\n')
         if (size_t nl = f.find('\n', end + 1); nl != std::string::npos)
           hasRule = parseRule(std::string_view(f).substr(end + 1, nl - end - 1));
+      warmIsSummer();
       return true;
     }
   }
