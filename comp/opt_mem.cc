@@ -4586,7 +4586,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     leaves.clear();
     stack.clear();
     stack.push(r);
-    while (stack.n && leaves.n <= WIDE_BYTES) {
+    while (stack.n && leaves.n + stack.n <= WIDE_BYTES) {  // each on the stack has a leaf
       Inst* x = stack.back();
       stack.pop();
       if ((x->op == Op::Or || x->op == Op::Add) && (x == r || (irSoleUser(x) && x->bb == b))) {

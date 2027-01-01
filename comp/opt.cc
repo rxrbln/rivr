@@ -3386,7 +3386,7 @@ RIVR_NOINLINE const Vec<u64>& Opt::feeds(u32 g) {
 RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc) {
   bool any = false;
   for (u32 p = 0; p < ls.n; p++)
-    for (u32 q = p + 1; q < ls.n; q++) {
+    for (u32 q = p + 1; q < ls.n && distributes(ls[p]->op, out); q++) {
       Inst *x = ls[p], *y = ls[q];
       if (x->op != y->op || x->ty != IT_W || y->ty != IT_W || !distributes(x->op, out) || irRealUsers(x, 2) != 1 || irRealUsers(y, 2) != 1)
         continue;

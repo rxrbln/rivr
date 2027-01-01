@@ -1938,10 +1938,16 @@ RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc
 }
 
 u32 Opt::indexOf(Block* b, Inst* x) {
-  for (u32 j = 0; j < b->insts.n; j++)
-    if (b->insts[j] == x)
-      return j;
-  return b->insts.n;
+  // Passes ask for neighbours one after the other: from the last place outwards
+  static thread_local u32 last = 0;
+  const u32 n = b->insts.n, from = last < n ? last : 0;
+  for (u32 up = from, down = from; up < n || down;) {
+    if (up < n && b->insts[up++] == x)
+      return last = up - 1;
+    if (down && b->insts[--down] == x)
+      return last = down;
+  }
+  return n;
 }
 
 // only addresses of accesses (fp: of floats) and prefetches, or of

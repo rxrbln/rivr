@@ -307,7 +307,8 @@ struct Sel : ISel {
     if (x->bb != i->bb || !at.n)
       return false;
     u32 ik = at[i->id];
-    for (Inst* u : x->users) {
+    for (u32 k = x->users.n; k--;) {  // a later use is among the last
+      const Inst* u = x->users[k];
       if (u->dead || u->op == ::Op::DbgValue || u == i)
         continue;
       if (u->bb != i->bb || u->op == ::Op::Phi || folded[u->id] || at[u->id] > ik)
