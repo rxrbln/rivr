@@ -12,12 +12,15 @@
 #include "comp/ir.h"
 #include <algorithm>
 #include <atomic>
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#endif
 #ifdef _MSC_VER
 #include <float.h>
 #endif
 #include <sys/mman.h>
 #include <unistd.h>
-#if defined(__powerpc64__) && defined(__linux__)
+#if (defined(__powerpc__) || defined(__arm__)) && defined(__linux__)
 #include <sys/auxv.h>
 #endif
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
@@ -95,10 +98,23 @@ const char* hostTarget() {
 }
 
 void enableHostExts(Target& T, bool allowWide) {
-#if defined(__x86_64__)
-  uint32_t maxLeaf = 0, eax = 0, ebx = 0, ecx = 0, edx = 0;
-  __asm__ volatile("cpuid" : "=a"(maxLeaf), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+#if defined(__x86_64__) || defined(__i386__)
+  const uint32_t maxLeaf = __get_cpuid_max(0, nullptr);
+  if (!maxLeaf)
+    return;  // the 80486 before CPUID
+  uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
   __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+#ifdef __i386__
+  allowWide = false;
+  if (edx & (1u << 15))
+    T.enableExt({"cmov"});
+  if (edx & (1u << 25))
+    T.enableExt({"sse"});
+  if (edx & (1u << 26))
+    T.enableExt({"sse2"});
+#endif
+  if (ecx & (1u << 9))
+    T.enableExt({"ssse3"});
   const bool hasSse41 = (ecx & (1u << 19)) != 0;
   const bool hasSse42 = (ecx & (1u << 20)) != 0;
   const bool hasMovbe = (ecx & (1u << 22)) != 0;
@@ -180,6 +196,10 @@ void enableHostExts(Target& T, bool allowWide) {
     T.enableExt({"isa3"});
   if (hwcap2 & 0x00040000ul)  // PPC_FEATURE2_ARCH_3_1
     T.enableExt({"isa31"});
+#elif defined(__powerpc__) && defined(__linux__)
+  (void)allowWide;
+  if (getauxval(AT_HWCAP) & 0x10000000ul)  // PPC_FEATURE_HAS_ALTIVEC
+    T.enableExt({"altivec"});
 #elif defined(__riscv)
   (void)allowWide;
 #ifdef __linux__
@@ -215,6 +235,15 @@ void enableHostExts(Target& T, bool allowWide) {
 #elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH < 7
   (void)allowWide;
   T.enableExt({"v6"});
+#elif defined(__arm__) && defined(__linux__)
+  (void)allowWide;
+  const unsigned long hwcap = getauxval(AT_HWCAP);
+  if (hwcap & (1u << 12))  // HWCAP_NEON
+    T.enableExt({"neon"});
+  if (hwcap & (1u << 16))  // HWCAP_VFPv4
+    T.enableExt({"vfpv4"});
+  if (hwcap & (1u << 17))  // HWCAP_IDIVA
+    T.enableExt({"idiv"});
 #elif defined(__sparc__) && !defined(__arch64__) && !defined(__sparcv9) && (defined(__sparc_v8__) || defined(__sparcv8))
   (void)allowWide;
   T.enableExt({"v8"});
