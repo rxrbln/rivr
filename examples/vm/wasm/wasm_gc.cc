@@ -82,7 +82,7 @@ GcHeap::~GcHeap() {
 
 GcObject* GcHeap::newArray(const Rtt* rtt, uint32_t length) {
   const uint64_t size = sizeof(GcObject) + uint64_t(length) * rtt->size;
-  if (size > PTRDIFF_MAX / 2)
+  if (size > uint64_t(1) << 30)  // as in other engines: the system grants more memory than it has
     return nullptr;
   GcObject* o = allocate(rtt, static_cast<size_t>(size), length);
   if (o && size <= kMaxSmall)
