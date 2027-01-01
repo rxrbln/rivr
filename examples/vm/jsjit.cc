@@ -36710,10 +36710,20 @@ static JSVal js_materialize_cl(JSRuntime* rt, JSVal v) {
   rt->gcTop = gf.prev;
   return roots[1];
 }
+// A value in the message of an error, without calls of the program
+static std::string briefText(JSRuntime* rt, JSVal v) {
+  if (isTag(v, TAG_FUNC))
+    return rt->toString(fnText(rt, asPtr<JSClosure>(v)));
+  return isObjectLike(v) ? "#<Object>" : rt->toString(v);
+}
 static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   JSVal r[3] = {ctorV, baseV, JS_UNDEF};
   GcFrame gf{rt->gcTop, r, 3};
   rt->gcTop = &gf;
+  if (baseV != JS_NULL && baseV != JS_HOLE && !isConstructorVal(rt, baseV)) {
+    rt->gcTop = gf.prev;
+    rt->throwTypeError("Class extends value " + briefText(rt, baseV) + " is not a constructor or null");
+  }
   JSClosure* ctor = asPtr<JSClosure>(ctorV);
   JSObject* baseProto = rt->objProto;
   JSVal baseProtoExotic = JS_UNDEF;
@@ -36740,7 +36750,7 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
       baseProtoExotic = bp;
     } else {
       rt->gcTop = gf.prev;
-      rt->throwTypeError("Class extends value does not have valid prototype property");
+      rt->throwTypeError("Class extends value does not have valid prototype property " + briefText(rt, bp));
     }
     ctor->superProto = baseProto;
   } else if (isTag(baseV, TAG_OBJ) && (asPtr<JSObject>(baseV)->flags & OBJ_PROXY) && JSRuntime::isCallableTarget(baseV)) {
@@ -36757,7 +36767,7 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
       baseProtoExotic = bp;
     } else {
       rt->gcTop = gf.prev;
-      rt->throwTypeError("Class extends value does not have valid prototype property");
+      rt->throwTypeError("Class extends value does not have valid prototype property " + briefText(rt, bp));
     }
     ctor->superProto = baseProto;
   }
@@ -37128,7 +37138,8 @@ static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_
   }
   if (!isTag(cl->superCtor, TAG_FUNC)) {
     rt->gcTop = gf.prev;
-    return JS_UNDEF;
+    const std::string name(cl->proto->jsName());
+    rt->throwTypeError("Super constructor null of " + (name.empty() ? "anonymous class" : name) + " is not a constructor");
   }
   JSClosure* supCl = asPtr<JSClosure>(cl->superCtor);
   rt->pendingNewTarget = curNT;
@@ -44368,7 +44379,7 @@ struct Compiler {
     if (cl->a)
       compileExpr(cl->a);
     else
-      emitVal(JS_UNDEF);
+      emitVal(JS_HOLE);
     emit(BcOp::SetClassProto);  // Stack: [ctor, protoObj]
     if (!fieldsInitVar.empty()) {
       // Bind [[HomeObject]] of instance-fields initializer to protoObj so `super.prop` works
@@ -83319,6 +83330,21 @@ const T = {
 for (const k in T) { let r; try { T[k](); continue; } catch (e) { r = e; } if (!(r instanceof RangeError) && !(r instanceof SyntaxError && k.startsWith("regex"))) bad.push(k + ": " + String(r).slice(0, 90)); }
 )JS";
 
+// What a class can extend
+static const char* const kHeritageScript = R"JS(
+var bad = [];
+const t = (src, want) => { let r; try { r = String((0, eval)(src)); } catch (e) { r = e.name + ": " + e.message; } if (r !== want) bad.push(src + " gives " + r); };
+t("class A extends undefined {}", "TypeError: Class extends value undefined is not a constructor or null");
+t("class A extends 5 {}", "TypeError: Class extends value 5 is not a constructor or null");
+t("class A extends ({}) {}", "TypeError: Class extends value #<Object> is not a constructor or null");
+t("class A extends (() => 1) {}", "TypeError: Class extends value () => 1 is not a constructor or null");
+t("function F() {} F.prototype = 3; class A extends F {}", "TypeError: Class extends value does not have valid prototype property 3");
+t("class A extends null {}; new A", "TypeError: Super constructor null of A is not a constructor");
+t("class A extends null { constructor() { return { z: 5 }; } }; new A().z", "5");
+t("class A extends new Proxy(Array, {}) {}; new A(3).length", "3");
+t("class A {}; new A instanceof Object", "true");
+)JS";
+
 // Errors before the code runs, and code that has none
 static const char* const kEarlyScript = R"JS(
 var bad = [];
@@ -90580,6 +90606,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr) ||
         !runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr) ||
         !runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr) ||
+        !runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr) ||
         !runScriptRegressions("super", {kSuperScript}, verifyIr) ||
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
