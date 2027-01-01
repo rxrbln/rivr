@@ -44242,7 +44242,7 @@ struct Compiler {
         }
         std::vector<LoopCtx> savedLoops(std::make_move_iterator(fc->loops.begin() + (ptrdiff_t)item.loopDepth), std::make_move_iterator(fc->loops.end()));
         fc->loops.resize(item.loopDepth);
-        compileStmt(item.finAst);
+        compileFinally(item.finAst);
         fc->loops.insert(fc->loops.end(), std::make_move_iterator(savedLoops.begin()), std::make_move_iterator(savedLoops.end()));
         if (!savedWith.empty())
           fc->withSlots.insert(fc->withSlots.end(), savedWith.begin(), savedWith.end());
@@ -44735,10 +44735,43 @@ struct Compiler {
     }
   }
 
+  // Statements with the value `undefined` if nothing in them has one. Others keep the value of the one before
+  static bool hasOwnValue(AstKind k) {
+    switch (k) {
+    case AstKind::If:
+    case AstKind::For:
+    case AstKind::ForOf:
+    case AstKind::ForIn:
+    case AstKind::While:
+    case AstKind::DoWhile:
+    case AstKind::Switch:
+    case AstKind::With:
+    case AstKind::Try: return true;
+    default: return false;
+    }
+  }
+  void clearResult() {
+    if (fc->evalResSlot == UINT32_MAX)
+      return;
+    emitVal(JS_UNDEF);
+    emit(BcOp::StoreLocal, fc->evalResSlot);
+    emit(BcOp::Pop);
+  }
+  // The value of a `finally` is not that of the statement
+  void compileFinally(const Ast* s) {
+    const u32 res = fc->evalResSlot;
+    if (res != UINT32_MAX)
+      fc->evalResSlot = allocLocal();
+    compileStmt(s);
+    fc->evalResSlot = res;
+  }
+
   [[gnu::noinline, gnu::cold]] void compileStmt(const Ast* s) {
     if (!s)
       return;
     const PlaceScope place(this, s->pos);
+    if (hasOwnValue(s->kind))
+      clearResult();
     switch (s->kind) {
     case AstKind::Block:
       pushScope(s);
@@ -45695,6 +45728,7 @@ struct Compiler {
         u32 ptCatch = hasFin ? emit(BcOp::PushTry, 0, 1u) : ~0u;
         if (hasFin)
           fc->tryDepth++;
+        clearResult();
         pushScope(s);
         std::unordered_set<std::string> catchNames;
         if (s->d) {
@@ -45740,7 +45774,7 @@ struct Compiler {
           emit(BcOp::StoreLocal, errTmp);
           emit(BcOp::Pop);
           fc->activeFinallies.pop_back();
-          compileStmt(s->c);
+          compileFinally(s->c);
           emit(BcOp::LoadLocal, errTmp);
           emit(BcOp::Throw, 1);
         }
@@ -45750,7 +45784,7 @@ struct Compiler {
         emit(BcOp::StoreLocal, errTmp);
         emit(BcOp::Pop);
         fc->activeFinallies.pop_back();
-        compileStmt(s->c);
+        compileFinally(s->c);
         emit(BcOp::LoadLocal, errTmp);
         emit(BcOp::Throw, 1);  // passes it on
       }
@@ -45761,7 +45795,7 @@ struct Compiler {
       if (hasFin) {
         if (!fc->activeFinallies.empty() && fc->activeFinallies.back().finAst == s->c)
           fc->activeFinallies.pop_back();
-        compileStmt(s->c);
+        compileFinally(s->c);
       }
       return;
     }
@@ -82977,6 +83011,44 @@ const want = ["ok 1", "ok 10", "ok true", "ok function", "ok function", "ok func
 progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
 )JS";
 
+// The value of an eval is that of its last statement that has one
+static const char* const kStmtValueScript = R"JS(
+var bad = [];
+const progs = ["1; try { throw 1 } catch {}",
+  "1; try { 2 } catch {}",
+  "1; try { 2 } finally { 3 }",
+  "1; try { } finally { 3 }",
+  "1; try { 5; throw 1 } catch { }",
+  "1; try { throw 1 } catch { 7 }",
+  "1; if (0) 2",
+  "1; if (1) ;",
+  "1; while (0) ;",
+  "1; do { 2; break } while (0)",
+  "1; do { break } while (0)",
+  "1; switch (1) { case 1: }",
+  "1; switch (1) { case 1: 4; break }",
+  "1; for (var i of []) ;",
+  "1; for (var i = 0; i < 2; i++) i",
+  "1; ;",
+  "1; {}",
+  "1; var x = 2",
+  "1; function f(){}",
+  "1; class Q {}",
+  "1; x: { 3; break x }",
+  "1; with ({}) ;",
+  "1; with ({}) 2",
+  "1; x: { break x }",
+  "do { 2; continue } while (0)",
+  "do { 2; if (1) { 3; break } } while (0)",
+  "do { 2; if (1) { break } } while (0)",
+  "3; do { 2; if (1) { } else 4; } while (0)",
+  "'use strict'; function ff(){} try { ff() = 1 } catch {}",
+  "'a'; try { zz } catch {}",
+  "1; try { zz } catch (e) {}"];
+const want = ["ok undefined", "ok 2", "ok 2", "ok undefined", "ok undefined", "ok 7", "ok undefined", "ok undefined", "ok undefined", "ok 2", "ok undefined", "ok undefined", "ok 4", "ok undefined", "ok 1", "ok 1", "ok 1", "ok 1", "ok 1", "ok 1", "ok 3", "ok undefined", "ok 2", "ok 1", "ok 2", "ok 3", "ok undefined", "ok undefined", "ok undefined", "ok undefined", "ok undefined"];
+progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -89934,6 +90006,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr) ||
         !runScriptRegressions("early errors", {kEarlyScript}, verifyIr) ||
         !runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr) ||
+        !runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
