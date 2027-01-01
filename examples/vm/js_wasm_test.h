@@ -69,6 +69,95 @@ function wasmErrors() {
   is("nested passes", nested.run(0), 7);
   return bad.length ? bad.slice(0, 5).join("; ") : "OK";
 }
+/* wasm-as -all --disable-compact-imports
+(module
+  (type $pad (func (param f32)))
+  (rec (type $node (struct (field (ref null $node)) (field (mut i32)))) (type $list (array (mut (ref null $node)))))
+  (type $bin (func (param i32 i32) (result i32)))
+  (type $base (sub (func (param i32) (result (ref null func)))))
+  (type $derived (sub $base (func (param i32) (result (ref null $bin)))))
+  (table $t (export "t") 8 funcref)
+  (elem (i32.const 0) $add $sub $get $any $addone)
+  (global $g (export "g") (ref $bin) (ref.func $sub))
+  (global $m (export "m") (mut funcref) (ref.null func))
+  (func $add (export "add") (type $bin) (i32.add (local.get 0) (local.get 1)))
+  (func $sub (type $bin) (i32.sub (local.get 0) (local.get 1)))
+  (func $addone (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func $get (type $derived) (if (result (ref null $bin)) (local.get 0) (then (ref.func $add)) (else (ref.null $bin))))
+  (func $any (type $base) (ref.func $addone))
+  (func (export "byref") (param i32 i32) (result i32)
+    (call_ref $bin (local.get 0) (local.get 1) (global.get $g)))
+  (func (export "ornull") (param i32) (result i32)
+    (local $f (ref $bin))
+    (block $null
+      (local.set $f (br_on_null $null (call $get (local.get 0))))
+      (return (call_ref $bin (i32.const 40) (i32.const 2) (local.get $f))))
+    (i32.const -1))
+  (func (export "nonnull") (param i32) (result i32)
+    (call_ref $bin (i32.const 1) (i32.const 2)
+      (block $have (result (ref $bin)) (br_on_non_null $have (call $get (local.get 0))) (return (i32.const -2)))))
+  (func (export "as") (param i32) (result i32)
+    (call_ref $bin (i32.const 7) (i32.const 8) (ref.as_non_null (call $get (local.get 0)))))
+  (func (export "viabase") (param i32) (result i32)
+    (ref.is_null (call_indirect $t (type $base) (i32.const 1) (local.get 0))))
+  (func (export "viaderived") (param i32) (result i32)
+    (ref.is_null (call_indirect $t (type $derived) (i32.const 0) (local.get 0))))
+  (func (export "tail") (param i32) (result i32)
+    (return_call_ref $bin (i32.const 50) (local.get 0) (global.get $g)))
+  (func (export "echo") (param funcref) (result funcref) (local.get 0))
+  (func (export "typed") (param (ref $bin)) (result i32) (call_ref $bin (i32.const 9) (i32.const 3) (local.get 0))))
+(module
+  (type $unary (func (param i32) (result i32)))
+  (type $bin (func (param i32 i32) (result i32)))
+  (import "a" "t" (table $t 8 funcref))
+  (import "a" "g" (global $g (ref $bin)))
+  (import "a" "m" (global $m (mut funcref)))
+  (global $own (mut (ref null $bin)) (ref.null $bin))
+  (elem declare func $mul)
+  (func $mul (type $bin) (i32.mul (local.get 0) (local.get 1)))
+  (func (export "byref") (param i32 i32) (result i32) (call_ref $bin (local.get 0) (local.get 1) (global.get $g)))
+  (func (export "indirect") (param i32) (result i32) (call_indirect $t (type $bin) (i32.const 30) (i32.const 12) (local.get 0)))
+  (func (export "unary") (param i32) (result i32) (call_indirect $t (type $unary) (i32.const 30) (local.get 0)))
+  (func (export "put") (table.set $t (i32.const 6) (ref.func $mul)) (global.set $m (ref.func $mul)))
+  (func (export "take") (param i32) (result funcref) (table.get $t (local.get 0)))
+  (func (export "move") (table.set $t (i32.const 7) (table.get $t (i32.const 0)))))
+*/
+function wasmReferences() {
+  const a = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 39, 6, 96, 2, 127, 127, 1, 127, 96, 1, 127, 1, 127, 80, 0, 96, 1, 127, 1, 112,
+    80, 1, 2, 96, 1, 127, 1, 99, 0, 96, 1, 112, 1, 112, 96, 1, 100, 0, 1, 127, 3, 15, 14, 0, 0, 1, 3, 2, 0, 1, 1,
+    1, 1, 1, 1, 4, 5, 4, 4, 1, 112, 0, 8, 6, 12, 2, 100, 0, 0, 210, 1, 11, 112, 1, 208, 115, 11, 7, 96, 13, 1, 116,
+    1, 0, 1, 103, 3, 0, 1, 109, 3, 1, 3, 97, 100, 100, 0, 0, 5, 98, 121, 114, 101, 102, 0, 5, 6, 111, 114, 110,
+    117, 108, 108, 0, 6, 7, 110, 111, 110, 110, 117, 108, 108, 0, 7, 2, 97, 115, 0, 8, 7, 118, 105, 97, 98, 97,
+    115, 101, 0, 9, 10, 118, 105, 97, 100, 101, 114, 105, 118, 101, 100, 0, 10, 4, 116, 97, 105, 108, 0, 11, 4,
+    101, 99, 104, 111, 0, 12, 5, 116, 121, 112, 101, 100, 0, 13, 9, 11, 1, 0, 65, 0, 11, 5, 0, 1, 3, 4, 2, 10, 168,
+    1, 14, 7, 0, 32, 0, 32, 1, 106, 11, 7, 0, 32, 0, 32, 1, 107, 11, 7, 0, 32, 0, 65, 1, 106, 11, 13, 0, 32, 0, 4,
+    99, 0, 210, 0, 5, 208, 115, 11, 11, 4, 0, 210, 2, 11, 10, 0, 32, 0, 32, 1, 35, 0, 20, 0, 11, 27, 1, 1, 100, 0,
+    2, 64, 32, 0, 16, 3, 213, 0, 33, 1, 65, 40, 65, 2, 32, 1, 20, 0, 15, 11, 65, 127, 11, 21, 0, 65, 1, 65, 2, 2,
+    100, 0, 32, 0, 16, 3, 214, 0, 65, 126, 15, 11, 20, 0, 11, 13, 0, 65, 7, 65, 8, 32, 0, 16, 3, 212, 20, 0, 11,
+    10, 0, 65, 1, 32, 0, 17, 2, 0, 209, 11, 10, 0, 65, 0, 32, 0, 17, 3, 0, 209, 11, 10, 0, 65, 50, 32, 0, 35, 0,
+    21, 0, 11, 4, 0, 32, 0, 11, 10, 0, 65, 9, 65, 3, 32, 0, 20, 0, 11]))).exports;
+  const b = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 20, 4, 96, 2, 127, 127, 1, 127, 96, 1, 127, 1, 127, 96, 0, 0, 96, 1, 127, 1,
+    112, 2, 24, 3, 1, 97, 1, 116, 1, 112, 0, 8, 1, 97, 1, 103, 3, 100, 0, 0, 1, 97, 1, 109, 3, 112, 1, 3, 8, 7, 0,
+    0, 1, 1, 2, 3, 2, 6, 7, 1, 99, 0, 1, 208, 115, 11, 7, 48, 6, 5, 98, 121, 114, 101, 102, 0, 1, 8, 105, 110, 100,
+    105, 114, 101, 99, 116, 0, 2, 5, 117, 110, 97, 114, 121, 0, 3, 3, 112, 117, 116, 0, 4, 4, 116, 97, 107, 101, 0,
+    5, 4, 109, 111, 118, 101, 0, 6, 9, 5, 1, 3, 0, 1, 0, 10, 73, 7, 7, 0, 32, 0, 32, 1, 108, 11, 10, 0, 32, 0, 32,
+    1, 35, 0, 20, 0, 11, 11, 0, 65, 30, 65, 12, 32, 0, 17, 0, 0, 11, 9, 0, 65, 30, 32, 0, 17, 1, 0, 11, 12, 0, 65,
+    6, 210, 0, 38, 0, 210, 0, 36, 1, 11, 6, 0, 32, 0, 37, 0, 11, 10, 0, 65, 7, 65, 0, 37, 0, 38, 0, 11])), { a }).exports;
+  const out = [];
+  const run = (f, ...v) => { try { const r = f(...v); return typeof r === 'function' ? 'f' + r(20, 3) : String(r); } catch (e) { return e.constructor.name; } };
+  out.push(run(a.byref, 9, 4), run(a.ornull, 0), run(a.ornull, 1), run(a.nonnull, 0), run(a.nonnull, 1), run(a.as, 0), run(a.as, 1), run(a.tail, 8));
+  for (let i = 0; i < 6; i++) out.push(run(a.viabase, i) + '/' + run(a.viaderived, i));
+  out.push(run(b.byref, 9, 4));
+  for (let i = 0; i < 6; i++) out.push(run(b.indirect, i) + '/' + run(b.unary, i));
+  b.put(), b.move();
+  out.push(run(b.indirect, 6), run(b.indirect, 7), run(b.take, 6), run(b.take, 7), run(b.take, 5), a.m.value(6, 7), a.g.value(6, 7));
+  out.push(a.echo(a.add) === a.add, a.echo(null), run(a.echo, () => 1), run(a.typed, a.add), run(a.typed, null), run(a.typed, a.byref), run(a.typed, a.tail));
+  out.push(a.t.get(0) === a.add, a.t.get(6)(5, 5), b.take(6) === a.t.get(6));
+  const got = out.join(' '), want = '5 -1 42 -2 3 RuntimeError 15 42 RuntimeError/RuntimeError RuntimeError/RuntimeError 0/1 0/RuntimeError RuntimeError/RuntimeError RuntimeError/RuntimeError 5 42/RuntimeError 18/RuntimeError RuntimeError/RuntimeError RuntimeError/RuntimeError RuntimeError/31 RuntimeError/RuntimeError 360 42 f60 f23 null 42 -1 true  TypeError 12 TypeError 6 TypeError true 25 true';
+  return got === want ? "OK" : `got  ${got}\nwant ${want}`;
+}
 )JS";
 
 static bool testWasmApi(bool verifyIr) {
@@ -78,7 +167,7 @@ static bool testWasmApi(bool verifyIr) {
     rt.verifyIr = verifyIr;
     rt.jitEnabled = jit;
     rt.evalSource(kWasmApiTests, false);
-    for (const char* name : {"wasmErrors"}) {
+    for (const char* name : {"wasmErrors", "wasmReferences"}) {
       const std::string got = rt.toString(rt.evalSource(std::string(name) + "()", true));
       if (got != "OK") {
         fprintf(stderr, "FAIL WebAssembly API (jit %d) %s: %s\n", (int)jit, name, got.c_str());

@@ -51,6 +51,7 @@ const char* trapMessage(int32_t code) {
   case TRAP_OOB_TABLE: return "wasm trap: out of bounds table access";
   case TRAP_STACK_OVERFLOW: return "wasm trap: call stack exhausted";
   case TRAP_EXCEPTION: return "wasm trap: uncaught exception";
+  case TRAP_NULL_REF: return "wasm trap: dereferencing a null reference";
   case TRAP_COMPILE: return "wasm trap: the function could not be compiled";
   case TRAP_NULL_EXN: return "wasm trap: null exception reference";
   default: return "wasm trap";
@@ -214,6 +215,7 @@ struct ConstReader {
     }
     return false;
   }
+  bool readS33(int64_t& out) { return readI64(out); }
   bool readI64(int64_t& out) {
     uint64_t r = 0;
     unsigned shift = 0;
@@ -610,15 +612,27 @@ void Global::setVal(const Val& v) {
 // Instance
 // ============================================================================
 
-TableEntry Instance::makeFuncTableEntry(uint32_t funcIdx) {
-  TableEntry e;
-  if (_compiled && funcIdx < _compiled->funcTypeIds.size()) {
-    e.jitFn = _compiled->callable(funcIdx);
-    e.rawRef = funcIdx;
-    e.canonType = funcIdx < _compiled->fnCanonTypes.size() ? _compiled->fnCanonTypes[funcIdx] : 0;
-    e.ownerCtx = &_ctx;
+uint64_t Instance::funcRef(uint32_t funcIdx) {
+  if (funcIdx >= _funcCells.size())
+    return REF_NULL;
+  FuncCell& cell = _funcCells[funcIdx];
+  if (!cell.jitFn)
+    cell.jitFn = _compiled->callable(funcIdx);
+  return cellRef(&cell);
+}
+
+// Makes what references to the functions name. Those that the code of the module refers to have a stub already
+void Instance::linkFunctions() {
+  _funcCells.resize(_compiled->stubFns.size());
+  for (uint32_t i = 0; i < _funcCells.size(); i++) {
+    FuncCell& cell = _funcCells[i];
+    cell.jitFn = _compiled->stubFns[i];
+    cell.rawRef = cellRef(&cell);
+    cell.canonType = _compiled->fnCanonTypes[i];
+    cell.func = i;
+    cell.ownerCtx = &_ctx;
   }
-  return e;
+  _ctx.funcCells = _funcCells.data();
 }
 
 std::shared_ptr<CompiledModule> Module::compiled(bool verifyIR, bool guardMem0, std::string& err) {
@@ -659,6 +673,8 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
   const size_t imported = _mod->numImportedFuncs;
   const size_t work = 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
   for (Instance* user : _compiled->users) {
+    if (funcIdx < user->_funcCells.size() && user->_funcCells[funcIdx].jitFn)
+      user->_funcCells[funcIdx].jitFn = _compiled->stubFns[funcIdx];
     user->_stubWork += work;
     user->replaceStubs();
   }
@@ -671,22 +687,24 @@ void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
 void Instance::replaceStubs() {
   size_t entries = 0;
   for (const auto& t : _tables)
-    entries += t && t->elemType() == ValType::FuncRef ? t->size() : 0;
+    entries += t && isFuncRef(t->elemType()) ? t->size() : 0;
   for (const auto& vals : _elemValues)
     entries += vals.size();
   if (_stubWork < entries / 16)
     return;
   _stubWork = 0;
   auto replace = [&](TableEntry& e) {
-    if (e.ownerCtx == &_ctx && e.jitFn && e.rawRef < _compiled->stubFns.size())
-      e.jitFn = _compiled->stubFns[e.rawRef];
+    if (e.ownerCtx == &_ctx && e.jitFn)
+      e.jitFn = _compiled->stubFns[e.func];
   };
   for (const auto& t : _tables)
-    if (t && t->elemType() == ValType::FuncRef)
+    if (t && isFuncRef(t->elemType()))
       std::for_each(t->data(), t->data() + t->size(), replace);
   for (auto& vals : _elemValues)
     std::for_each(vals.begin(), vals.end(), replace);
 }
+
+uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super) { return rttOf(sub)->isA(rttOf(super)); }
 
 void* rivr_wasm_first_call(WasmCtx* ctx) {
   void* fn = ctx->inst->firstCall();
@@ -746,17 +764,17 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
       break;
     }
     case 0xD0: {  // ref.null
-      uint8_t rt = 0;
-      if (!r.readByte(rt) || (rt != 0x70 && rt != 0x6F && rt != 0x69))
+      ValType rt = ValType::FuncRef;
+      if (!readHeapType(r, _mod->rtts, true, rt))
         return fail("bad ref.null in const expr");
-      st.push_back(Val::zeroOf((ValType)rt));
+      st.push_back(Val::zeroOf(rt));
       break;
     }
     case 0xD2: {  // ref.func
       uint32_t fidx = 0;
       if (!r.readU32(fidx))
         return fail("bad ref.func in const expr");
-      st.push_back(Val::makeFuncRef(fidx));
+      st.push_back(Val::makeFuncRef(funcRef(fidx)));
       break;
     }
     case 0x6A:
@@ -808,9 +826,10 @@ bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, 
   }
   if (st.size() != 1)
     return fail("const expr did not produce a single value");
-  if (st[0].type != expected)
+  if (st[0].type != expected && topOf(st[0].type) != topOf(expected))
     return fail("const expr type mismatch");
   out = st[0];
+  out.type = expected;
   return true;
 }
 
@@ -897,7 +916,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       if (it == imports.globals.end() || !it->second)
         return fail("missing global import: " + key);
       const auto& g = it->second;
-      if (g->type != imp.globalType || g->mut_ != imp.globalMut)
+      if (g->mut_ != imp.globalMut || (g->mut_ ? g->type != imp.globalType : !isSubtype(g->type, imp.globalType)))
         return fail("global import type/mutability mismatch: " + key);
       _globals.push_back(g);
       break;
@@ -932,6 +951,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   if (!_compiled)
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
   _compiled->users.push_back(this);
+  linkFunctions();
 
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
   static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;
@@ -943,12 +963,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       Val iv;
       if (!evalConstExpr(td.init, td.elemType, iv, outError))
         return false;
-      TableEntry ent;
-      if (td.elemType == ValType::FuncRef && iv.u.raw != REF_NULL)
-        ent = makeFuncTableEntry((uint32_t)iv.u.raw);
-      else
-        ent.rawRef = iv.u.raw;
-      tbl->fill(0, ent, (uint32_t)td.limits.min);
+      tbl->fill(0, tableEntry(td.elemType, iv.u.raw), (uint32_t)td.limits.min);
     }
     _tables.push_back(std::move(tbl));
   }
@@ -982,18 +997,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
         Val v;
         if (!evalConstExpr(ce, seg.elemType, v, outError))
           return false;
-        if (seg.elemType == ValType::FuncRef && v.u.raw != REF_NULL) {
-          vals.push_back(makeFuncTableEntry((uint32_t)v.u.raw));
-        } else {
-          TableEntry te;
-          te.rawRef = v.u.raw;
-          vals.push_back(te);
-        }
+        vals.push_back(tableEntry(seg.elemType, v.u.raw));
       }
     } else {
       vals.reserve(seg.funcIndices.size());
       for (uint32_t fidx : seg.funcIndices)
-        vals.push_back(makeFuncTableEntry(fidx));
+        vals.push_back(tableEntry(ValType::FuncRef, funcRef(fidx)));
     }
 
     if (seg.mode == 0) {  // active
@@ -1091,13 +1100,10 @@ void Instance::syncCtx() {
   _ctx.tables = _tableViews.empty() ? nullptr : _tableViews.data();
   _ctx.numTables = (uint32_t)_tableViews.size();
   _ctx.trap = 0;
-  _ctx.jitFns = _compiled ? _compiled->stubFns.data() : nullptr;
   _ctx.codeFns = _compiled ? _compiled->codeFns.data() : nullptr;
   _ctx.argBuf = _argBuf.empty() ? nullptr : _argBuf.data();
   _ctx.retBuf = _retBuf.empty() ? nullptr : _retBuf.data();
   _ctx.inst = this;
-  _ctx.fnCanonTypes = (_compiled && !_compiled->fnCanonTypes.empty()) ? _compiled->fnCanonTypes.data() : nullptr;
-  _ctx.numFuncs = _compiled ? (uint32_t)_compiled->stubFns.size() : 0;
   _ctx.numMems = (uint32_t)_memViews.size();
   _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
   _ctx.stackLimit = vmGetStackLimit();
@@ -1394,12 +1400,7 @@ void Instance::tableCopy(uint32_t dstTbl, uint32_t srcTbl, uint32_t dst, uint32_
 int32_t Instance::tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta) {
   if (tblIdx >= _tables.size())
     return -1;
-  TableEntry init;
-  if (_tables[tblIdx]->elemType() == ValType::FuncRef && initRef != REF_NULL)
-    init = makeFuncTableEntry((uint32_t)initRef);
-  else
-    init.rawRef = initRef;
-  int32_t prev = _tables[tblIdx]->grow(delta, init);
+  int32_t prev = _tables[tblIdx]->grow(delta, tableEntry(_tables[tblIdx]->elemType(), initRef));
   syncCtx();
   return prev;
 }
@@ -1407,12 +1408,7 @@ int32_t Instance::tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta) {
 void Instance::tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len) {
   if (tblIdx >= _tables.size())
     rivr_wasm_trap(&_ctx, TRAP_OOB_TABLE);
-  TableEntry val;
-  if (_tables[tblIdx]->elemType() == ValType::FuncRef && valRef != REF_NULL)
-    val = makeFuncTableEntry((uint32_t)valRef);
-  else
-    val.rawRef = valRef;
-  if (!_tables[tblIdx]->fill(dst, val, len))
+  if (!_tables[tblIdx]->fill(dst, tableEntry(_tables[tblIdx]->elemType(), valRef), len))
     rivr_wasm_trap(&_ctx, TRAP_OOB_TABLE);
 }
 
@@ -1513,7 +1509,7 @@ void Instance::raiseHostError() {
 }
 
 void Instance::throwRef(uint64_t exnRef) {
-  if (exnRef == REF_NULL || exnRef == 0)
+  if (exnRef == REF_NULL)
     rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
   WasmException* ex = holdException(reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef))->shared_from_this());
   raise(ex);
