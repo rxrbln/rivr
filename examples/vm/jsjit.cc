@@ -13444,10 +13444,11 @@ static JSVal natArrToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return c.done();
 }
 // ECMA-262 Array.prototype.splice step by step, for arrays which script changes meanwhile
-[[gnu::noinline, gnu::cold]] static JSVal arrSpliceSteps(JSRuntime* rt, JSVal th, int64_t len, int64_t start, int64_t del, const JSVal* items, u32 ins) {
-  JSArray* removed = rt->newArrayOfLen((u32)del);
-  rt->arrSetHoles(removed, (u32)del);
-  JSVal roots[2] = {th, fromPtr(TAG_ARR, removed)};
+[[gnu::noinline, gnu::cold]] static JSVal arrSpliceSteps(JSRuntime* rt, JSVal th, int64_t len, int64_t start, int64_t del, const JSVal* items, u32 ins, JSVal out, bool plain) {
+  JSArray* removed = isTag(out, TAG_ARR) ? asPtr<JSArray>(out) : nullptr;
+  if (plain)
+    rt->arrSetHoles(removed, (u32)del);
+  JSVal roots[2] = {th, out};
   GcFrame gfT{rt->gcTop, roots, 2}, gf{&gfT, const_cast<JSVal*>(items), ins};
   rt->gcTop = &gf;
   auto move = [&](int64_t from, int64_t to) {
@@ -13458,8 +13459,15 @@ static JSVal natArrToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       rt->delElem(th, toV, true);
   };
   for (int64_t i = 0; i < del; i++)
-    if (JSVal iv = fromNum((double)(start + i)); rt->evalBin(B_IN, iv, th) == JS_TRUE)
-      rt->arrDefineElem(removed, (u32)i, rt->getElem(th, iv));
+    if (JSVal iv = fromNum((double)(start + i)); rt->evalBin(B_IN, iv, th) == JS_TRUE) {
+      const JSVal v = rt->getElem(th, iv);
+      if (removed)
+        rt->arrDefineElem(removed, (u32)i, v);
+      else
+        rt->setElem(out, fromNum((double)i), v, nullptr, true);
+    }
+  if (!plain)
+    rt->setProp(out, rt->propLength, fromNum((double)del), nullptr, true);
   const int64_t newLen = len - del + ins;
   if (ins < del) {
     for (int64_t k = start; k < len - del; k++)
@@ -13486,7 +13494,9 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->throwTypeError("Invalid array length");
     if (del > (int64_t)UINT32_MAX)
       rt->throwRangeError("Invalid array length");
-    return c.done(arrSpliceSteps(rt, c.self(), c.len, start, del, a + (ins ? 2 : 0), ins));
+    bool plain = false;
+    const JSVal out = arrSpeciesCreate(rt, c.self(), (u32)del, &plain);
+    return c.done(arrSpliceSteps(rt, c.self(), c.len, start, del, a + (ins ? 2 : 0), ins, out, plain));
   }
   JSArray* arr = asPtr<JSArray>(th);
   if (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED))
@@ -13505,13 +13515,15 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   u32 ins = n > 2 ? n - 2 : 0;
   if ((int64_t)len - del + ins > 4294967295LL)
     rt->throwRangeError("Invalid array length");
-  // The arguments may have changed the array
-  if (arr->len != len || (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED)) || rt->arrElemsRunScript(arr))
-    return arrSpliceSteps(rt, th, len, start, del, a + (ins ? 2 : 0), ins);
+  bool plain = false;
+  const JSVal out = arrSpeciesCreate(rt, th, (u32)del, &plain);
+  // The arguments and the constructor may have changed the array
+  if (!plain || arr->len != len || (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED)) || rt->arrElemsRunScript(arr))
+    return arrSpliceSteps(rt, th, len, start, del, a + (ins ? 2 : 0), ins, out, plain);
   if (arr->flags & ARR_I32)
     rt->arrUnpackI32(arr);
   rt->invalidateArrVal(arr);
-  JSArray* removed = rt->newArrayOfLen((u32)del, arr);
+  JSArray* removed = asPtr<JSArray>(out);
   if (!((arr->flags | removed->flags) & ARR_BIG_SPARSE)) {
     for (int64_t i = 0; i < del; i++) {
       JSVal v = arr->data[(size_t)(start + i)];
@@ -79501,6 +79513,17 @@ static const char* const kReadOnlyGlobalScript = R"JS(
   T(() => { [undefined] = [1]; ({ a: NaN } = { a: 1 }); for (Infinity in { a: 1 }); return [typeof undefined, NaN, Infinity]; }, 'undefined,NaN,Infinity'); T(() => ((undefined) => { undefined = 3; return undefined; })(1), '3');
   T(() => [delete globalThis.undefined, Reflect.deleteProperty(globalThis, 'NaN'), typeof undefined], 'false,false,undefined'); T(() => { const a = 1; a = 2; }, 'TypeError');
 )JS";
+// The result of splice() is made by the constructor of the array
+static const char* const kSpliceSpeciesScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; for (let i = 0; i < 300; i++) { try { r = JSON.stringify(f()); } catch (e) { r = e.name; } if (r !== want) { bad += f + ' gives ' + r + ';'; break; } } };
+  class A extends Array { } class B { constructor(n) { this.n = n; } } const mk = (C, ...v) => { const a = new A(...v); a.constructor = { [Symbol.species]: C }; return a; };
+  T(() => { const a = A.from([1, 2, 3, 4]), b = a.splice(1, 2); return [b instanceof A, b, a]; }, '[true,[2,3],[1,4]]'); T(() => { const a = mk(B, 1, 2, 3), b = a.splice(1, 2); return [b.constructor === B, b, [...a]]; }, '[true,{"0":2,"1":3,"n":2,"length":2},[1]]');
+  T(() => { const a = [1, 2, 3, 4]; a.constructor = { [Symbol.species]: function () { return a; } }; return [a.splice(1, 2) === a, a.length, [...a]]; }, '[true,2,[2,null]]');
+  T(() => { const a = [1, 2, 3, 4]; a.constructor = { [Symbol.species]: function (n) { a.length = 2; return new Array(n); } }; const b = a.splice(1, 2, 'x'); return [b.length, 2 in a, 1 in b, a]; }, '[2,false,false,[1,"x",null]]');
+  T(() => { const a = [1, , 3]; a.constructor = { [Symbol.species]: null }; const b = a.splice(0, 2); return [b.length, 1 in b, a]; }, '[2,false,[3]]'); T(() => { const a = [1, 2, 3, 4]; Object.defineProperty(a, 'constructor', { get() { a.length = 1; } }); const b = a.splice(1, 2); return [a.length, b.length, 0 in b]; }, '[2,2,false]');
+  T(() => { const o = { length: 3, 0: 'a', 1: 'b', 2: 'c' }; return [Array.prototype.splice.call(o, 1, 1, 'x', 'y'), o]; }, '[["b"],{"0":"a","1":"x","2":"y","3":"c","length":4}]');
+)JS";
 // Arrays, maps and the heap grow with the memory of the machine
 static const char* const kLargeScript = R"JS(
   var bad = '';
@@ -84171,6 +84194,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) ||
+        !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
