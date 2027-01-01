@@ -450,22 +450,45 @@ static void* BLOCK_CALL tlsBlock(const JitTls* t) {
 }
 #endif
 
-static void* resolveHostSym(const Vec<JitSym>* hostSyms, const char* name) {
-  if (!hostSyms)
-    return nullptr;
-  std::string_view sv(name);
-  for (const JitSym& s : *hostSyms)
-    if (s.name && sv == s.name)
-      return s.addr;
-  return nullptr;
-}
+// The symbols of the host, of several with one name the first; many of them are sorted
+struct HostSyms {
+  Vec<const JitSym*> syms;
+  bool sorted = false;
 
-static void* resolveExt(const Vec<JitSym>* hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
+  explicit HostSyms(const Vec<JitSym>* from) {
+    if (from)
+      for (const JitSym& s : *from)
+        if (s.name)
+          syms.push(&s);
+    sorted = syms.n > 32;
+    if (sorted)
+      std::sort(syms.p, syms.p + syms.n, [](const JitSym* a, const JitSym* b) {
+        const int c = strcmp(a->name, b->name);
+        return c ? c < 0 : a < b;
+      });
+  }
+  void* find(const char* name) const {
+    u32 lo = 0, hi = sorted ? syms.n : 0;
+    while (lo < hi) {
+      const u32 mid = lo + (hi - lo) / 2;
+      if (strcmp(syms[mid]->name, name) < 0)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    for (const u32 end = sorted ? std::min(lo + 1, syms.n) : syms.n; lo < end; lo++)
+      if (!strcmp(syms[lo]->name, name))
+        return syms[lo]->addr;
+    return nullptr;
+  }
+};
+
+static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
 #ifdef TLS_BLOCKS
   if (std::string_view(name) == JIT_TLS_BLOCK)
     return (void*)tlsBlock;
 #endif
-  if (void* p = resolveHostSym(hostSyms, name))
+  if (void* p = hostSyms.find(name))
     return p;
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : libs)
@@ -778,14 +801,15 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #else
     (void)needed;
 #endif
+    const HostSyms host(hostSyms);
     extFnAddrs.resize(extFns.n);
     for (u32 k = 0; k < extFns.n; k++)
-      extFnAddrs[k] = resolveExt(hostSyms, dlHandles, S(o.funcs[extFns[k]].name));
+      extFnAddrs[k] = resolveExt(host, dlHandles, S(o.funcs[extFns[k]].name));
     if (hasExtWords)
       for (const DataReloc& r : o.dataRelocs)
         extWords.push(!extWord(r)          ? nullptr
-                      : r.skind == RS_DATA ? resolveExt(hostSyms, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
-                                           : resolveExt(hostSyms, dlHandles, S(o.funcs[r.sym].name)));
+                      : r.skind == RS_DATA ? resolveExt(host, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
+                                           : resolveExt(host, dlHandles, S(o.funcs[r.sym].name)));
   };
   auto finishExtPlt = [&]() {
     // On x86-64 with a known code-cache base, direct-call targets within +/-1 GB skip PLT+GOT entirely.
