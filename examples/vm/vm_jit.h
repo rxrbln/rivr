@@ -842,6 +842,7 @@ private:
         res->tier = job->tier;
         res->exports = std::move(job->exports);
         StrBuf err;
+        job->opt.stop = &stop_;
         if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
           res->obj.ir = nullptr;
           for (auto& ex : res->exports)
@@ -867,7 +868,7 @@ private:
   bool allowWide_ = true;
   u32 maxWorkers_ = 1;
   size_t maxPending_ = 32;
-  bool stop_ = false;
+  std::atomic<bool> stop_{false};
   u32 active_ = 0;
   std::mutex mu_;
   std::condition_variable cv_;

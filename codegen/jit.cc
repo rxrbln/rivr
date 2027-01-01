@@ -1337,6 +1337,8 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
   if (setjmp(jb) != 0)
     return false;
   compileIR(M, T, opt, o, false);
+  if (M.stopped())
+    return false;
   img.load(o, T, opt.debug, needed, hostSyms, cache);
   return true;
 }

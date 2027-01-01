@@ -50,6 +50,7 @@ struct CompileOptions {
   Vec<const char*> defines;          // -D/-U: macros of C sources (NAME[=VALUE], or -NAME to undef)
   Vec<const char*> includes;         // -include: headers pre-included before each C source
   const CpuModel* cpu = nullptr;     // --cpu: the list scheduler's model
+  const std::atomic<bool>* stop = nullptr;  // set by another thread: the code is not wanted any more
   bool schedStats = false;           // print the model's cycle estimates of each function
   bool optStats = false;             // per-function IR, register allocation and code size, the passes
   i32 unroll = -1;                   // --unroll: runtime unrolling factor, -1: 4

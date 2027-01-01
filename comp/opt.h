@@ -1096,7 +1096,7 @@ struct Opt : OptEpochs {
   bool step(Pass p, F fn, bool plain = false) {
     PassStat& st = passStat[p];
     Idle &q = idle[p], at = {irEpoch, f->cfgEpoch, phase()};
-    if (st.off || (plain && q.ir == at.ir && q.cfg == at.cfg && q.phase == at.phase))
+    if (st.off || M->stopped() || (plain && q.ir == at.ir && q.cfg == at.cfg && q.phase == at.phase))
       return false;
     bool did;
     if constexpr (std::is_void_v<decltype(fn())>) {

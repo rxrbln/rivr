@@ -1140,6 +1140,8 @@ struct IRModule {
   bool softDouble = false;    // Target::softDouble (f64 lowered in software)
   bool strictAlias = false;   // -fstrict-aliasing: TypeClass disambiguates (-O2)
   bool restricts = false;     // parameters declared restrict (Inst::tc)
+  const std::atomic<bool>* stop = nullptr;  // CompileOptions::stop, looked at between passes
+  bool stopped() const { return stop && stop->load(std::memory_order_relaxed); }
   u32 wordBits = 64;          // IT_W width; wider integers are IT_I64 (and IT_I32 when 16)
   // the width of addresses (ObjTarget::ptrBits): narrower than the word, a
   // pointer's value is its extension (zero, sign with ptrSigned), and the

@@ -1130,9 +1130,17 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
           expanded++;
           vectors += isVecTy(i->ty);
         }
+  if (M.stopped())
+    return;
   splitCriticalEdges(M, f);
   static thread_local MFunc mf;
   static thread_local Vec<MBlock> blockPool;
+  auto stopped = [&] {
+    if (!M.stopped())
+      return false;
+    trimMFunc(mf, blockPool);
+    return true;
+  };
   mf.blocks.clear();
   for (u32 k = 0; k < f->blocks.n && blockPool.n; k++) {
     mf.blocks.push(std::move(blockPool.back()));
@@ -1180,6 +1188,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   T.isel(M, *f, mf);
   mf.cfgChanged();
   releaseBody(f);
+  if (stopped())
+    return;
   if (hasPc)
     for (MBlock& b : mf.blocks)
       for (MInst& m : b.insts) {
@@ -1209,6 +1219,8 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   }
   SpillStats spill;
   u32 slots = regalloc(mf, T, stats ? &spill : nullptr);
+  if (stopped())
+    return;
   T.afterAlloc(mf);
   mf.cfgChanged();
   if (!baseline && opt.optLevel)
@@ -1694,7 +1706,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   auto pushExtra = [&](u32 fi) { extra.push(fi); };
   const bool fastTier = opt.baseline || opt.tierFast;
   auto compileOne = [&](u32 idx) {
-    if (idx >= done.n || !done[idx] || compiled[idx])
+    if (idx >= done.n || !done[idx] || compiled[idx] || M.stopped())
       return;
     compiled[idx] = 1;
     IRFunc* f = M.funcs[idx];
@@ -1703,6 +1715,8 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
       optimizeFast(M, f);
     else if (!opt.baseline)
       optimize(M, f, opt.optLevel);
+    if (M.stopped())
+      return;
     IRStats stats{};
     if (opt.optStats)
       stats = {before, irSize(f)};
@@ -2939,6 +2953,7 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
 
 void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool configured) {
   irResetUserPlaces();
+  M.stop = opt.stop;
   irEpoch++;
   memEpoch++;
   for (IRFunc* f : M.funcs) {
@@ -3112,6 +3127,8 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
     compileFused(M, T, opt, o, lib, done, live);
   else
     compileBatch(M, T, opt, o, lib, done, live);
+  if (M.stopped())
+    return;
   if (opt.optStats)
     printPassStats(stderr);
   Vec<u32> textAt;
