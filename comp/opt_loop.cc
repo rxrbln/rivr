@@ -5043,20 +5043,61 @@ bool Opt::sinkLoopStores() {
             inner = false;
     if (!inner)
       continue;
-    Vec<Inst*> cands;
+    // All loads and stores, those of one address together
+    struct Access {
+      Inst *i, *base;
+      i64 off;
+      u32 seq;
+      bool fixed() const { return fixedAddr(base); }
+      bool operator<(const Access& o) const {
+        if (fixed() != o.fixed())
+          return fixed();
+        if (fixed()) {
+          if (base->op != o.base->op)
+            return base->op < o.base->op;
+          if (base->imm != o.base->imm)
+            return base->imm < o.base->imm;
+          if (base->aux != o.base->aux)
+            return base->aux < o.base->aux;
+          if (base->ty != o.base->ty)
+            return base->ty < o.base->ty;
+        } else if (base != o.base) {
+          return base->id < o.base->id;
+        }
+        return off < o.off;
+      }
+    };
+    struct Cand {
+      Inst* s;
+      u32 seq;
+      u8 tc, aux;
+    };
+    Vec<Access> acc;
+    Vec<Block*> barriers;  // blocks that need a store of their own, see needKill
     for (Block* b : body)
-      for (Inst* s : b->insts) {
-        if (s->dead || s->op != Op::Store || s->vol)
+      for (Inst* i : b->insts) {
+        if (i->dead)
           continue;
-        Inst* X = s->args[0];
-        i64 off = 0;
-        Inst* base = addrBase(X, off);
+        if (i->op == Op::Load || i->op == Op::Store) {
+          Access a{i, nullptr, 0, acc.n};
+          a.base = addrBase(i->args[0], a.off);
+          acc.push(a);
+        } else if (isMemBarrier(i->op) && i->op != Op::MemCopy && i->op != Op::MemSet && (!barriers.n || barriers.back() != b)) {
+          barriers.push(b);
+        }
+      }
+    msort(acc, [](const Access& a, const Access& b) { return a < b; });
+    Vec<Cand> cands;
+    for (u32 k = 0, e; k < acc.n; k = e) {
+      for (e = k + 1; e < acc.n && !(acc[k] < acc[e]);)
+        e++;
+      for (u32 j = k; j < e; j++) {
+        Inst* s = acc[j].i;
+        if (s->op != Op::Store || s->vol)
+          continue;
+        Inst *X = s->args[0], *base = acc[j].base;
+        const i64 off = acc[j].off;
         if (!invariant(L, X) && !invariant(L, base))
-          continue;
-        bool seen = false;
-        for (Inst* c : cands)
-          seen |= sameBaseOff(c->args[0], X);
-        if (seen)
           continue;
         bool writable = false;
         if (base->op == Op::Global) {
@@ -5068,22 +5109,31 @@ bool Opt::sinkLoopStores() {
           writable = off >= 0 && (u64)off + s->size <= f->slots[(u32)base->imm].size;
         }
         u8 ty = s->args[1]->ty;
-        if (writable && (isFloatTy(ty) ? floatBits(ty) == s->size * 8 : ty == IT_W && s->size * 8 <= M->wordBits))
-          cands.push(s);
+        if (!writable || !(isFloatTy(ty) ? floatBits(ty) == s->size * 8 : ty == IT_W && s->size * 8 <= M->wordBits))
+          continue;
+        Cand c{s, acc[j].seq, s->tc, 0};
+        for (u32 m = k; m < e; m++) {
+          if (acc[m].i->tc != c.tc)
+            c.tc = TC_ANY;
+          c.aux |= (u8)acc[m].i->aux;
+        }
+        u32 stores = 0, need = 0;
+        for (u32 m = k; m < e; m++)
+          stores += acc[m].i->op == Op::Store;
+        for (u32 m = 0; m < barriers.n && need <= stores; m++)
+          need += base->op != Op::Slot || !slotPrivateAt((u32)base->imm, barriers[m]);
+        if (need <= stores)
+          cands.push(c);
+        break;
       }
-    for (Inst* s : cands) {
-      Inst* X = s->args[0];
+    }
+    msort(cands, [](const Cand& a, const Cand& b) { return a.seq < b.seq; });
+    for (const Cand& c : cands) {
+      Inst *s = c.s, *X = s->args[0];
       u32 sz = s->size;
-      u8 ty = s->args[1]->ty, tc = s->tc, aux = (u8)s->aux;
+      u8 ty = s->args[1]->ty, tc = c.tc, aux = c.aux;
       i64 off = 0;
       Inst* base = addrBase(X, off);
-      for (Block* b : body)
-        for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && sameBaseOff(i->args[0], X)) {
-            if (i->tc != tc)
-              tc = TC_ANY;
-            aux |= (u8)i->aux;
-          }
       Vec<Inst*> flushes, wide;
       u32 nStores = 0;
       bool ok = true;
