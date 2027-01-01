@@ -16867,6 +16867,39 @@ static JSVal natBoolToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     s.insert(s.begin(), '-');
   return fromPtr(TAG_STR, rt->newString(s));
 }
+static int digitOf(char c) {
+  return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 10 : 99;
+}
+// The value of digits that are beyond 2^53, rounded once for the radixes of which ECMA-262 asks it: 10 and the powers of 2
+static double longInteger(const std::string& digits, int radix) {
+  if (radix == 10)
+    return std::strtod(digits.c_str(), nullptr);
+  if ((radix & (radix - 1)) == 0) {
+    int per = 0, left = 0;
+    while ((1 << per) < radix)
+      per++;
+    u64 bits = 0;
+    bool more = false;  // a one among the bits that are left out
+    for (char c : digits)
+      if (bits >> 58) {
+        left += left < 2048 ? per : 0;
+        more |= c != '0';
+      } else
+        bits = bits << per | (u64)digitOf(c);
+    return std::ldexp((double)(bits | (u64)more), left);
+  }
+  double val = 0.0;  // in parts of 32 bits
+  u64 part = 0, mult = 1;
+  for (char c : digits) {
+    if (mult * radix > 0xffffffffu / 36) {
+      val = val * (double)mult + (double)part;
+      part = 0, mult = 1;
+    }
+    part = part * radix + digitOf(c);
+    mult *= radix;
+  }
+  return val * (double)mult + (double)part;
+}
 static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     return fromNum(std::nan(""));
@@ -16895,18 +16928,13 @@ static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     i += 2;
   if (radix < 2 || radix > 36)
     return fromNum(std::nan(""));
+  const size_t first = i;
   double val = 0.0;
-  bool any = false;
-  for (; i < s.size(); i++) {
-    char c = s[i];
-    int d = (c >= '0' && c <= '9') ? (c - '0') : (c >= 'a' && c <= 'z') ? (c - 'a' + 10)
-                                             : (c >= 'A' && c <= 'Z')   ? (c - 'A' + 10)
-                                                                        : 99;
-    if (d >= radix)
-      break;
+  for (int d; i < s.size() && (d = digitOf(s[i])) < radix; i++)
     val = val * radix + d;
-    any = true;
-  }
+  const bool any = i > first;
+  if (val >= 9007199254740992.0)  // each step has rounded
+    val = longInteger(s.substr(first, i - first), radix);
   return fromNum(any ? (neg ? -val : val) : std::nan(""));
 }
 static JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -90037,6 +90065,17 @@ const run = (f, want, n) => { for (let i = 0; i < n; i++) { if (i % 1000 === 0) 
 run(o1, 1, 30000); run(o2, true, 30000); run(i => o3.call(1, i, "x"), "number,string,object", 30000); run(o4, true, 30000);
 )JS";
 
+// parseInt() rounds once; the values are those of node
+static const char* const kLongIntegerScript = R"JS(
+var bad = [];
+for (const [text, radix, want] of [["18446462598732840000", undefined, "18446462598732840000"], ["18446462598732840000", 10, "18446462598732840000"], ["ffff000000000000", 16, "18446462598732840000"],
+    ["0x20000000000001", undefined, "9007199254740992"], ["0x20000000000003", 16, "9007199254740996"], ["-9007199254740993px", 10, "-9007199254740992"], ["1" + "0".repeat(52) + "11", 2, "18014398509481988"],
+    ["1" + "0".repeat(53) + "1".padEnd(90, "0") + "1", 2, "2.2300745198530623e+43"], ["123456789012345678901234567890", 10, "1.2345678901234568e+29"], ["zzzzzzzzzzzzzzzzzzzz", 36, "1.3367494538843734e+31"], ["9".repeat(400), 10, "Infinity"],
+    ["f".repeat(300), 16, "Infinity"], ["0".repeat(70) + "11", 16, "17"], ["777777777777777777777", 8, "9223372036854776000"], ["12345670123456701234567", 9, "1.246348820055901e+21"], ["", 10, "NaN"], ["-", 16, "NaN"], ["0x", 16, "NaN"]]) {
+  const got = String(parseInt(text, radix));
+  if (got !== want) bad.push(text.slice(0, 30) + " by " + radix + ": " + got + " instead of " + want);
+}
+)JS";
 static const char* const kLooseBoolEqScript = R"JS(
 var bad = [];
 function T(name, f, want) { let r; try { r = String(f()); } catch (e) { r = e.name + ":" + e.message; } if (r !== want) bad.push(name + "=" + r + " want " + want); }
@@ -94455,6 +94494,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       ok = false;
     // Once more with collections as often as the allocation asks
     const auto collectOften = [](JSRuntime& rt) { rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1; };
+    ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
