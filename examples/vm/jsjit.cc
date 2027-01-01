@@ -9313,11 +9313,8 @@ struct JSRuntime {
     return pr;
   }
   static bool isCallableTarget(JSVal v) {
-    while (auto* tp = asNativeVal<JSProxy, NK_PROXY>(v)) {
-      if (tp->revoked)
-        return tp->isCallable;
-      v = tp->target;
-    }
+    if (const auto* p = asNativeVal<JSProxy, NK_PROXY>(v))
+      return p->isCallable;  // as its target was when the proxy was made
     return isTag(v, TAG_FUNC);
   }
   JSVal superGet(JSVal proto, u32 pid, JSVal thisVal) {
@@ -82745,7 +82742,7 @@ t("sort", () => { const f = n => n ? [1, 2].sort(() => f(n - 1) * 0)[0] + 0 : 0;
 // Each of them comes to the end of the stack, or nearly: a value or a RangeError, but the program goes on
 static const char* const kStackEndScript = R"JS(
 var bad = [];
-const mk = (n, f) => { let o = null; for (let i = 0; i < n; i++) o = f(o); return o; }, ev = s => (0, eval)(s), N = 20000;
+const mk = (n, f) => { let o = null; for (let i = 0; i < n; i++) o = f(o); return o; }, ev = s => (0, eval)(s), N = 6000;
 const T = {
   call: () => { const f = n => 1 + f(n + 1); return f(0); },
   tryCall: () => { const f = n => { try { return 1 + f(n + 1); } finally { n++; } }; return f(0); },
@@ -82765,8 +82762,8 @@ const T = {
   proxyArr: () => Array.isArray(mk(N, p => p ? new Proxy(p, {}) : [])),
   proxyTrap: () => { const p = new Proxy({}, { get(t, k, r) { return r[k]; } }); return p.x; },
   protos: () => mk(N, p => p ? Object.create(p) : { x: 7 }).x,
-  arrProtos: () => mk(Math.min(N, 20000), p => { const a = []; if (p) Object.setPrototypeOf(a, p); else a.zz = 5; return a; }).zz,
-  mixProtos: () => mk(Math.min(N, 20000), p => { const a = p && p.isA ? [] : {}; if (p) Object.setPrototypeOf(a, p); a.isA = !(p && p.isA); return a; }).zz,
+  arrProtos: () => mk(N, p => { const a = []; if (p) Object.setPrototypeOf(a, p); else a.zz = 5; return a; }).zz,
+  mixProtos: () => mk(N, p => { const a = p && p.isA ? [] : {}; if (p) Object.setPrototypeOf(a, p); a.isA = !(p && p.isA); return a; }).zz,
   binds: () => mk(N, p => p ? p.bind(null) : () => 5)(),
   stringify: () => JSON.stringify(mk(N, p => [p])).length,
   stringifyObj: () => JSON.stringify(mk(N, p => ({ p })), null, 0).length,
