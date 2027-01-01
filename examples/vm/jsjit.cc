@@ -196,7 +196,8 @@ enum NativeKind : u8 {
   NK_SEQ_ITER = 44,
   NK_HOST_NAMED = 45,  // an object of the host with properties that come and go: see hostNamedProperty
   NK_JSON_SOURCE = 46,
-  NK_RAW_JSON = 47  // made by JSON.rawJSON(), has no nativeData
+  NK_RAW_JSON = 47,  // made by JSON.rawJSON(), has no nativeData
+  NK_INTL_SEGMENTS = 48
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
@@ -1982,8 +1983,15 @@ struct JSIntlPluralRules {
   intl::NumberFormat format;  // for its digits
 };
 struct JSIntlSegmenter {
-  std::string locale = "en-US";
-  std::string granularity = "grapheme";  // grapheme, word, sentence
+  enum What : uint8_t { Characters, Words, Sentences };
+  std::string locale;
+  What what = Characters;
+};
+struct JSIntlSegments {
+  JSVal text = JS_UNDEF;
+  size_t from = 0, to = 0, unit = 0, unitBehind = 0;  // the last segment in bytes, and in units of UTF-16
+  JSIntlSegmenter::What what = JSIntlSegmenter::Characters;
+  bool letters = false, iterator = false;
 };
 struct JSIntlLocale : intl::Subtags {
   std::vector<std::string> uAttrs;
@@ -3070,7 +3078,7 @@ struct JSRuntime {
   JSObject *strProto = nullptr, *numProto = nullptr, *boolProto = nullptr, *fnProto = nullptr;
   JSObject *asyncFnProto = nullptr, *genFnProto = nullptr, *asyncGenFnProto = nullptr;
   JSObject *intlNumProto = nullptr, *intlDtProto = nullptr, *intlColProto = nullptr, *intlPlurProto = nullptr;
-  JSObject *intlListProto = nullptr, *intlRtfProto = nullptr, *intlSegProto = nullptr;
+  JSObject *intlListProto = nullptr, *intlRtfProto = nullptr, *intlSegProto = nullptr, *intlSegmentsProto = nullptr, *intlSegIterProto = nullptr;
   JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
   JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
   JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
@@ -4970,6 +4978,7 @@ struct JSRuntime {
         markVal(static_cast<JSSeqIter*>(o->nativeData)->src);
         break;
       }
+      case NK_INTL_SEGMENTS: markVal(static_cast<JSIntlSegments*>(o->nativeData)->text); break;
       case NK_JSON_SOURCE:
         if (auto* js = static_cast<JSJsonSource*>(o->nativeData); js->complete)
           for (const auto& r : js->recs)
@@ -6074,7 +6083,7 @@ struct JSRuntime {
       markObj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto,
                         genFnProto, asyncGenFnProto, intlNumProto, intlDtProto, intlColProto, intlPlurProto,
-                        intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto,
+                        intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto, intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto,
                         genProto, asyncGenProto, symProto, bigIntProto, weakMapProto, weakSetProto, weakRefProto,
                         finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto,
                         refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
@@ -19068,235 +19077,11 @@ static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 
 #include "examples/vm/js_intl_date.h"
 #include "examples/vm/js_intl_phrase.h"
+#include "examples/vm/js_intl_segmenter.h"
 #include "examples/vm/js_intl_collator.h"
 
 static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
 static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
-
-// Intl.Segmenter (UAX #29 grapheme, word, sentence segmentation)
-struct IntlSegItem {
-  std::string segment;
-  u32 u16Index = 0;
-  u32 u16Len = 0;
-  bool isWordLike = false;
-};
-[[gnu::noinline, gnu::cold]] static bool isGraphemeExtend(uint32_t cp) {
-  return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
-         (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) ||
-         (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0100 && cp <= 0xE01EF) || cp == 0x20E3 || cp == 0x3099 || cp == 0x309A;
-}
-[[gnu::noinline, gnu::cold]] static bool isRegionalIndicator(uint32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
-[[gnu::noinline, gnu::cold]] static bool isCjkChar(uint32_t cp) {
-  return (cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
-         (cp >= 0xAC00 && cp <= 0xD7A3);
-}
-[[gnu::noinline, gnu::cold]] static std::vector<IntlSegItem> intlSegmentText(std::string_view s,
-                                                                             std::string_view gran) {
-  struct CpSpan {
-    uint32_t cp;
-    size_t bStart, bEnd;
-    u32 u16Start, u16Len;
-  };
-  std::vector<CpSpan> cps;
-  u32 u16Pos = 0;
-  for (size_t i = 0; i < s.size();) {
-    size_t bs = i;
-    const uint32_t cp = vmTakeChar(s, i);
-    u32 ul = cp > 0xFFFF ? 2u : 1u;
-    cps.push_back({cp, bs, i, u16Pos, ul});
-    u16Pos += ul;
-  }
-  std::vector<IntlSegItem> out;
-  size_t n = cps.size();
-  auto emit = [&](size_t i0, size_t i1, bool wl) {
-    size_t bs = cps[i0].bStart, be = cps[i1 - 1].bEnd;
-    u32 u0 = cps[i0].u16Start;
-    u32 uEnd = cps[i1 - 1].u16Start + cps[i1 - 1].u16Len;
-    out.push_back({std::string(s.substr(bs, be - bs)), u0, uEnd - u0, wl});
-  };
-  if (gran == "grapheme") {
-    size_t i = 0;
-    while (i < n) {
-      size_t start = i;
-      uint32_t cp0 = cps[i++].cp;
-      if (cp0 == '\r' && i < n && cps[i].cp == '\n') {
-        i++;
-      } else if (isRegionalIndicator(cp0) && i < n && isRegionalIndicator(cps[i].cp)) {
-        i++;
-      } else {
-        while (i < n)
-          if (isGraphemeExtend(cps[i].cp))
-            i++;
-          else if (cps[i].cp == 0x200D && i + 1 < n)
-            i += 2;  // ZWJ + following char
-          else
-            break;
-      }
-      emit(start, i, false);
-    }
-  } else if (gran == "word") {
-    auto isWordChar = [](uint32_t cp) { return matchUniLetter(cp) || matchUniDecimal(cp) || cp == '_'; };
-    auto isWs = [](uint32_t cp) {
-      return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == '\v' || cp == 0xA0 || cp == 0x3000;
-    };
-    size_t i = 0;
-    while (i < n) {
-      size_t start = i;
-      uint32_t cp0 = cps[i].cp;
-      if (isCjkChar(cp0)) {
-        i++;
-        emit(start, i, true);
-      } else if (isWordChar(cp0)) {
-        i++;
-        while (i < n) {
-          uint32_t c = cps[i].cp;
-          if ((isWordChar(c) && !isCjkChar(c)) || isGraphemeExtend(c))
-            i++;
-          else if ((c == '\'' || c == 0x2019) && i + 1 < n && matchUniLetter(cps[i + 1].cp))
-            i++;
-          else if ((c == '.' || c == ',') && i > start && matchUniDecimal(cps[i - 1].cp) && i + 1 < n &&
-                   matchUniDecimal(cps[i + 1].cp))
-            i++;
-          else
-            break;
-        }
-        emit(start, i, true);
-      } else if (isWs(cp0)) {
-        i++;
-        while (i < n && isWs(cps[i].cp))
-          i++;
-        emit(start, i, false);
-      } else {
-        i++;
-        while (i < n && (isGraphemeExtend(cps[i].cp) || (cps[i].cp == 0x200D && i + 1 < n)))
-          i += (cps[i].cp == 0x200D ? 2 : 1);
-        emit(start, i, false);
-      }
-    }
-  } else {  // sentence
-    auto isTerm = [](uint32_t cp) {
-      return cp == '.' || cp == '!' || cp == '?' || cp == 0x3002 || cp == 0xFF01 || cp == 0xFF1F;
-    };
-    auto isClose = [](uint32_t cp) {
-      return cp == '"' || cp == '\'' || cp == ')' || cp == ']' || cp == 0x201D || cp == 0x2019;
-    };
-    size_t i = 0;
-    while (i < n) {
-      size_t start = i;
-      while (i < n) {
-        uint32_t c = cps[i++].cp;
-        if (c == '\n' || (c == '\r' && (i >= n || cps[i].cp != '\n')))
-          break;
-        if (c == '\r' && i < n && cps[i].cp == '\n') {
-          i++;
-          break;
-        }
-        if (isTerm(c)) {
-          while (i < n && isTerm(cps[i].cp))
-            i++;
-          while (i < n && isClose(cps[i].cp))
-            i++;
-          while (i < n && (cps[i].cp == ' ' || cps[i].cp == '\t'))
-            i++;
-          break;
-        }
-      }
-      emit(start, i, false);
-    }
-  }
-  return out;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlSegmentsIter(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  return rt->makeArrayIter(rt->curNativeCl->upvals[0]->val);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlSegmentsContaining(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSArray* arr = asPtr<JSArray>(rt->curNativeCl->upvals[0]->val);
-  JSArray* bounds = asPtr<JSArray>(rt->curNativeCl->upvals[1]->val);
-  double idx = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
-  if (std::isnan(idx))
-    idx = 0.0;
-  int64_t ti = idxFromNum(idx);
-  if (ti < 0)
-    return JS_UNDEF;
-  for (u32 i = 0; i < arr->len; i++) {
-    u32 s = (u32)asNum(bounds->data[i * 2]);
-    u32 e = (u32)asNum(bounds->data[i * 2 + 1]);
-    if ((uint64_t)ti >= s && (uint64_t)ti < e)
-      return arr->data[i];
-  }
-  return JS_UNDEF;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlSegSegment(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* seg = asNativeVal<JSIntlSegmenter, NK_INTL_SEG>(th);
-  if (!seg)
-    rt->throwTypeError("Incompatible receiver for Intl.Segmenter.prototype.segment");
-  std::string input = n > 0 ? rt->toString(a[0]) : "undefined";
-  auto items = intlSegmentText(input, seg->granularity);
-  bool isWord = (seg->granularity == "word");
-  rt->maybeGC();
-  JSVal roots[5] = {JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 5};
-  rt->gcTop = &gf;
-  roots[0] = fromPtr(TAG_STR, rt->newString(input));
-  JSArray* arr = rt->newArray((u32)items.size());
-  arr->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
-  roots[1] = fromPtr(TAG_ARR, arr);
-  JSArray* bounds = rt->newArray((u32)(items.size() * 2));
-  roots[2] = fromPtr(TAG_ARR, bounds);
-  JSObject* segsObj = rt->newObject(0, rt->objProto);
-  roots[3] = fromPtr(TAG_OBJ, segsObj);
-  u32 pSeg = rt->internProp("segment"), pIdx = rt->internProp("index"), pInp = rt->internProp("input"),
-      pWl = rt->internProp("isWordLike");
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSObject* so = rt->newObject(0, rt->objProto);
-    roots[4] = fromPtr(TAG_OBJ, so);
-    rt->setObjProp(so, pSeg, fromPtr(TAG_STR, rt->newString(items[i].segment)));
-    rt->setObjProp(so, pIdx, fromNum((double)items[i].u16Index));
-    rt->setObjProp(so, pInp, roots[0]);
-    if (isWord)
-      rt->setObjProp(so, pWl, items[i].isWordLike ? JS_TRUE : JS_FALSE);
-    arr->data[i] = roots[4];
-    bounds->data[i * 2] = fromNum((double)items[i].u16Index);
-    bounds->data[i * 2 + 1] = fromNum((double)(items[i].u16Index + items[i].u16Len));
-  }
-  JSClosure* iterFn = rt->newClosure(nullptr, natIntlSegmentsIter, 1);
-  roots[4] = fromPtr(TAG_FUNC, iterFn);
-  iterFn->upvals[0] = rt->newUpval(roots[1]);
-  rt->setObjProp(segsObj, rt->propSymIterator, roots[4]);
-  JSClosure* contFn = rt->newClosure(nullptr, natIntlSegmentsContaining, 2);
-  roots[4] = fromPtr(TAG_FUNC, contFn);
-  contFn->upvals[0] = rt->newUpval(roots[1]);
-  contFn->upvals[1] = rt->newUpval(roots[2]);
-  rt->setObjProp(segsObj, rt->internProp("containing"), roots[4]);
-  rt->gcTop = gf.prev;
-  return roots[3];
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlSegResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* seg = asNativeVal<JSIntlSegmenter, NK_INTL_SEG>(th);
-  if (!seg)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  rt->setObjProp(o, rt->internProp("locale"), fromPtr(TAG_STR, rt->newString(seg->locale)));
-  rt->setObjProp(o, rt->internProp("granularity"), fromPtr(TAG_STR, rt->newString(seg->granularity)));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlSegCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlSegmenter seg;
-  if (n > 0)
-    seg.locale = parseIntlLocale(rt, a[0]);
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal gv = rt->getProp(a[1], rt->internProp("granularity"));
-    if (gv != JS_UNDEF) {
-      std::string s = rt->toString(gv);
-      if (s != "grapheme" && s != "word" && s != "sentence")
-        rt->throwRangeError("Invalid Segmenter granularity: " + s);
-      seg.granularity = s;
-    }
-  }
-  JSObject* o = rt->newObject(0, rt->intlSegProto);
-  attachNative<JSIntlSegmenter, NK_INTL_SEG>(o, std::move(seg));
-  return fromPtr(TAG_OBJ, o);
-}
 
 static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return fromNum(vmNowMs() - rt->startTimeMs);
@@ -19376,6 +19161,7 @@ static void destroyNativeObj(JSObject& o) {
   case NK_INTL_LIST: delete static_cast<JSIntlListFmt*>(o.nativeData); break;
   case NK_INTL_RTF: delete static_cast<JSIntlRelTimeFmt*>(o.nativeData); break;
   case NK_INTL_SEG: delete static_cast<JSIntlSegmenter*>(o.nativeData); break;
+  case NK_INTL_SEGMENTS: delete static_cast<JSIntlSegments*>(o.nativeData); break;
   case NK_INTL_DISP: delete static_cast<JSIntlDisplayNames*>(o.nativeData); break;
   case NK_INTL_DUR: delete static_cast<JSIntlDurationFmt*>(o.nativeData); break;
   case NK_INTL_LOCALE: delete static_cast<JSIntlLocale*>(o.nativeData); break;
@@ -31519,6 +31305,12 @@ void JSRuntime::initBuiltins() {
   arrIterProto = newBuiltinObj(iterProto);
   addMethod(arrIterProto, "next", natSeqIterNext<SIK_ARRAY>);
   setBuiltinProp(arrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Array Iterator", true)));
+  intlSegmentsProto = newBuiltinObj(objProto);
+  addMethod(intlSegmentsProto, "containing", natIntlSegmentsContaining, 1);
+  setBuiltinProp(intlSegmentsProto, propSymIterator, mkNamed(natIntlSegmentsIter, "[Symbol.iterator]"));
+  intlSegIterProto = newBuiltinObj(iterProto);
+  addMethod(intlSegIterProto, "next", natIntlSegIterNext);
+  setBuiltinProp(intlSegIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Segmenter String Iterator", true)));
   strIterProto = newBuiltinObj(iterProto);
   addMethod(strIterProto, "next", natSeqIterNext<SIK_STRING>);
   setBuiltinProp(strIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("String Iterator", true)));
@@ -32378,7 +32170,7 @@ void JSRuntime::initBuiltins() {
                       rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
                       iterProto, iterHelperProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto, genProto, asyncGenProto,
                       asyncFnProto, genFnProto, asyncGenFnProto, dispStackProto, asyncDispStackProto, intlNumProto, intlDtProto, intlColProto,
-                      intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlDispProto, intlDurProto, intlLocaleProto})
+                      intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto, intlDispProto, intlDurProto, intlLocaleProto})
     hideBuiltinClassH(this, o);
   for (JSObject* o : {numProto, symProto})
     hideBuiltinClassH(this, o, true);
@@ -86220,6 +86012,15 @@ static const char* const kIntlSortScript = R"JS(
   S('cs', ['i', 'ch', 'h', 'c'], 'c h ch i'); S('en', ['B', 'a', 'A', 'b'], 'a A b B'); S('en', ['a', 'A'], 'A a', { caseFirst: 'upper' }); S('en', ['a10', 'a9', 'a010'], 'a9 a10 a010', { numeric: true });
   if ('résumé'.localeCompare('RESUME', 'en', { sensitivity: 'base' }) !== 0 || 'a'.localeCompare('á', 'en', { sensitivity: 'accent' }) !== -1) bad += 'sensitivity;';
 )JS";
+// The segments of a text
+static const char* const kIntlSegmentScript = R"JS(
+  var bad = '';
+  const G = (k, t) => [...new Intl.Segmenter('en', { granularity: k }).segment(t)], J = (k, t, want) => { const r = G(k, t).map(x => x.index + x.segment).join('|'); if (r !== want) bad += r + ';'; };
+  J('grapheme', 'e\u0301👨‍👩‍👧🇩🇪x', '0e\u0301|2👨‍👩‍👧|10🇩🇪|14x'); J('word', "Don't stop: 3.14", "0Don't|5 |6stop|10:|11 |123.14"); J('sentence', 'It is 1.5. Two? Mr x', '0It is 1.5. |11Two? |16Mr x');
+  J('grapheme', 'क्षि', '0क्षि'); J('word', '🇩🇪🇫🇷example.com テキスト', '0🇩🇪|4🇫🇷|8example.com|19 |20テキスト');
+  const s = new Intl.Segmenter('en', { granularity: 'word' }).segment('ab cd'), c = s.containing(4);
+  if (c.segment !== 'cd' || c.index !== 3 || !c.isWordLike || s.containing(2).isWordLike || s.containing(5) !== undefined) bad += 'containing;';
+)JS";
 // Dates as they are written in Great Britain
 static const char* const kBritishDateScript = R"JS(
   var bad = '';
@@ -92965,6 +92766,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr);
     ok &= runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr);
     ok &= runScriptRegressions("sorting", {kIntlSortScript}, verifyIr);
+    ok &= runScriptRegressions("segments", {kIntlSegmentScript}, verifyIr);
     ok &= runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr);
     ok &= runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr);
     ok &= runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr);
