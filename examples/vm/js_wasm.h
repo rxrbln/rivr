@@ -1304,6 +1304,8 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
     st->pendingHostErr = JS_UNDEF;
     rt->throwVal(e);
   }
+  if (rt->execTimedOut)
+    rt->checkExecDeadlineSlow();
   if (auto ex = inst->takeException()) {
     const JSVal e = wasmExceptionToJs(rt, std::move(ex));
     rt->throwVal(e);
@@ -1762,6 +1764,8 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
 
   rivr_wasm::HostImports hostImports;
   hostImports.heap = rt->wasmState->heap;
+  if (rt->hostPoll || rt->execDeadlineMs > 0.0)
+    hostImports.poll = [rt] { return rt->execTimedOut = rt->pastDeadline(); };
   std::vector<JSObject*> importedMemObjs;
   std::vector<JSObject*> importedTableObjs;
   std::vector<JSObject*> importedGlobalObjs;
@@ -1971,6 +1975,8 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
       rt->throwVal(e);
     }
     rt->gcTop = gf.prev;
+    if (rt->execTimedOut)
+      rt->checkExecDeadlineSlow();
     if (wasmIsRuntimeTrapErr(err))
       wasmThrowRuntimeError(rt, err);
     wasmThrowLinkError(rt, err.empty() ? "WebAssembly instantiation failed" : err);

@@ -2293,11 +2293,138 @@ static int runTests(bool verifyIR) {
     check("le_atomic64", inst.call("le_atomic64", {}, res, &err) && res[0].u.i64 == 0x1122334455668787LL);
   }
 
+  // A host that is asked from time to time ends loops and calls without end
+  {
+    // wasm-as of: spin, loop without end; tail, return_call of itself; ping, of each other; fib; nest, count: short and
+    // long loops that end
+    static const uint8_t kPoll[] = {
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 3, 13, 12, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 6, 6, 1, 127, 1, 65, 0, 11, 7, 47, 7, 1, 110, 3, 0, 4, 115, 112, 105, 110, 0, 0, 4, 116, 97, 105,
+        108, 0, 1, 4, 112, 105, 110, 103, 0, 2, 3, 102, 105, 98, 0, 4, 4, 110, 101, 115, 116, 0, 10, 5, 99, 111,
+        117, 110, 116, 0, 11, 10, 148, 2, 12, 15, 0, 3, 64, 35, 0, 65, 1, 106, 36, 0, 12, 0, 11, 0, 11, 9, 0, 32,
+        0, 65, 1, 106, 18, 1, 11, 9, 0, 32, 0, 65, 1, 106, 18, 3, 11, 6, 0, 32, 0, 18, 2, 11, 28, 0, 32, 0, 65,
+        2, 72, 4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 4, 32, 0, 65, 2, 107, 16, 4, 106, 11, 11, 28, 1, 1, 127,
+        3, 64, 32, 1, 65, 3, 108, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127,
+        3, 64, 32, 1, 65, 5, 16, 5, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3,
+        64, 32, 1, 65, 5, 16, 6, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64,
+        32, 1, 65, 5, 16, 7, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32,
+        1, 65, 5, 16, 8, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32, 1,
+        65, 5, 16, 9, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 33, 1, 2, 127, 3, 64, 32, 2, 65,
+        5, 108, 32, 1, 106, 33, 2, 32, 1, 65, 1, 106, 33, 1, 32, 1, 32, 0, 73, 13, 0, 11, 32, 2, 11};
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_poll", parseModule(kPoll, sizeof kPoll, *m, &err) && validateModule(*m, &err));
+    int polls = 0, endAt = 0;
+    HostImports hi;
+    hi.poll = [&] { return ++polls == endAt; };
+    Instance inst;
+    if (!check("inst_poll", inst.instantiate(m, hi, &err, verifyIR)))
+      std::fprintf(stderr, "  poll err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("poll_nest", inst.call("nest", {Val::makeI32(3)}, res, &err) && res[0].u.i32 == 1025625);
+    check("poll_count", inst.call("count", {Val::makeI32(3000000)}, res, &err) && res[0].u.i32 == 1083974304);
+    check("poll_fib", inst.call("fib", {Val::makeI32(20)}, res, &err) && res[0].u.i32 == 6765);
+    auto ends = [&](const char* name, int32_t arg) {
+      std::vector<Val> args;
+      if (std::strcmp(name, "spin"))
+        args.push_back(Val::makeI32(arg));
+      polls = 0, endAt = 5;
+      const bool isEnded = !inst.call(name, args, res, &err) && err.find("ended by the host") != std::string::npos;
+      endAt = 0;
+      return isEnded && polls == 5;
+    };
+    check("poll_ends_loop", ends("spin", 0));
+    check("poll_ends_tail", ends("tail", 0));
+    check("poll_ends_ping", ends("ping", 0));
+    check("poll_ends_fib", ends("fib", 60));
+    check("poll_ends_nest", ends("nest", 2000000000));  // no single run of a loop inside gets far
+    check("poll_again", inst.call("fib", {Val::makeI32(20)}, res, &err) && res[0].u.i32 == 6765);
+  }
+  // Counted loops, for (i = a; i rel b; i += step), with the test at the end and at the start: the same rounds as here, and
+  // those without end still stop
+  {
+    static const int32_t kSteps[] = {1, -1, 4, -4, 12};
+    static const uint32_t kStarts[] = {0, 5, 0x7FFFFFF4u, 0xFFFFFFF0u},
+                          kBounds[] = {0, 1, 64, 0x80000010u, 0xFFFFFFFFu};
+    static const uint8_t kOps[] = {0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F};  // ne, lt_s, lt_u .. ge_u
+    WasmEnc mod, types, funcs, exps, code;
+    mod.header();
+    types.u32(1);
+    for (uint8_t b : {0x60, 2, 0x7F, 0x7F, 1, 0x7F})
+      types.u8(b);
+    mod.section(1, types);
+    const uint32_t count = sizeof kOps * (sizeof kSteps / 4) * 2;
+    funcs.u32(count), exps.u32(count), code.u32(count);
+    uint32_t n = 0;
+    for (uint8_t op : kOps)
+      for (int32_t step : kSteps)
+        for (const bool atStart : {false, true}) {
+          funcs.u32(0);
+          exps.str(("f" + std::to_string(n)).c_str()), exps.u8(0), exps.u32(n++);
+          WasmEnc b;
+          auto add = [&](std::initializer_list<int> bytes) {
+            for (int x : bytes)
+              b.u8((uint8_t)x);
+          };
+          add({1, 1, 0x7F, 0x02, 0x40, 0x03, 0x40});  // a local, block, loop
+          if (atStart)
+            add({0x20, 0, 0x20, 1, op, 0x45, 0x0D, 1});
+          add({0x20, 2, 0x41, 3, 0x6C, 0x20, 0, 0x6A, 0x21, 2, 0x20, 0, 0x41});  // sum = sum * 3 + i
+          b.i32(step);
+          add({0x6A, 0x21, 0});
+          if (atStart)
+            add({0x0C, 0});
+          else
+            add({0x20, 0, 0x20, 1, op, 0x0D, 0});
+          add({0x0B, 0x0B, 0x20, 2, 0x0B});
+          code.u32((uint32_t)b.b.size());
+          code.b.insert(code.b.end(), b.b.begin(), b.b.end());
+        }
+    mod.section(3, funcs), mod.section(7, exps), mod.section(10, code);
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_counted", parseModule(mod.b.data(), mod.b.size(), *m, &err) && validateModule(*m, &err));
+    bool isEnding = false;
+    HostImports hi;
+    hi.poll = [&] { return isEnding; };
+    Instance inst;
+    check("inst_counted", inst.instantiate(m, hi, &err, verifyIR));
+    auto goesOn = [](uint8_t op, uint32_t a, uint32_t b) {
+      if (op == 0x47)
+        return a != b;
+      if (!(op & 1))
+        a ^= 0x80000000u, b ^= 0x80000000u;
+      const int kind = (op - 0x48) / 2;
+      return kind == 0 ? a < b : kind == 1 ? a > b : kind == 2 ? a <= b : a >= b;
+    };
+    uint32_t wrong = 0, ended = 0, done = 0;
+    for (uint32_t k = 0; k < n; k++)
+      for (uint32_t a : kStarts)
+        for (uint32_t b : kBounds) {
+          const uint8_t op = kOps[k / (sizeof kSteps / 4 * 2)];
+          const int32_t step = kSteps[k / 2 % (sizeof kSteps / 4)];
+          uint32_t i = a, sum = 0, rounds = 0;
+          for (bool on = k % 2 ? goesOn(op, i, b) : true; on && rounds < 1000; rounds++) {
+            sum = sum * 3 + i;
+            i += (uint32_t)step;
+            on = goesOn(op, i, b);
+          }
+          isEnding = rounds == 1000;  // the others have at least 2^26 rounds
+          std::vector<Val> res;
+          const bool ok = inst.call("f" + std::to_string(k), {Val::makeI32((int32_t)a), Val::makeI32((int32_t)b)}, res, &err);
+          const bool isRight = isEnding ? !ok && err.find("ended by the host") != std::string::npos : ok && (uint32_t)res[0].u.i32 == sum;
+          (isEnding ? ended : done)++;
+          if (!isRight && !wrong++)
+            std::fprintf(stderr, "  op %x step %d at start %u: from %u to %u\n", op, step, k % 2, a, b);
+        }
+    check("counted_rounds", !wrong && ended > 300 && done > 600);
+  }
+
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }
 
-static int runBench() {
+static int runBench(const HostImports& imports) {
   using clk = std::chrono::steady_clock;
   auto msSince = [](clk::time_point t0) {
     return std::chrono::duration<double, std::milli>(clk::now() - t0).count();
@@ -2507,7 +2634,7 @@ static int runBench() {
   if (!parseModule(mod.b.data(), mod.b.size(), *m, &err))
     return 1;
   Instance inst;
-  if (!inst.instantiate(m, HostImports{}, &err, false)) {
+  if (!inst.instantiate(m, imports, &err, false)) {
     std::fprintf(stderr, "bench instantiate error: %s\n", err.c_str());
     return 1;
   }
@@ -2540,6 +2667,7 @@ int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose);
 
 int main(int argc, char** argv) {
   bool test = false, bench = false, verifyIR = false, verbose = false;
+  rivr_wasm::HostImports imports;
   const char* specJson = nullptr;
   const char* file = nullptr;
   const char* exportName = nullptr;
@@ -2551,6 +2679,8 @@ int main(int argc, char** argv) {
       bench = true;
     else if (std::strcmp(argv[i], "--verify-ir") == 0)
       verifyIR = true;
+    else if (std::strcmp(argv[i], "--poll") == 0)
+      imports.poll = [] { return false; };
     else if (std::strcmp(argv[i], "--verbose") == 0)
       verbose = true;
     else if (std::strcmp(argv[i], "--spec-json") == 0 && i + 1 < argc)
@@ -2566,10 +2696,10 @@ int main(int argc, char** argv) {
   if (test)
     return runTests(verifyIR);
   if (bench)
-    return runBench();
+    return runBench(imports);
   if (!file) {
     std::fprintf(stderr,
-                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--verbose] [--spec-json <file.json>] "
+                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--poll] [--verbose] [--spec-json <file.json>] "
                  "[file.wasm [export [i32-args...]]]\n");
     return 1;
   }
@@ -2595,7 +2725,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   rivr_wasm::Instance inst;
-  if (!inst.instantiate(mod, rivr_wasm::HostImports{}, &err, verifyIR)) {
+  if (!inst.instantiate(mod, imports, &err, verifyIR)) {
     std::fprintf(stderr, "instantiate error: %s\n", err.c_str());
     return 1;
   }

@@ -446,6 +446,14 @@ struct CustomSection {
 };
 
 struct CompiledModule;
+struct CodeOptions {
+  bool verifyIR = false;
+  bool guardMem0 = false;  // memory 0 has pages without access behind it
+  bool isPolled = false;   // loops call rivr_wasm_poll() from time to time
+  bool operator==(const CodeOptions& o) const {
+    return verifyIR == o.verifyIR && guardMem0 == o.guardMem0 && isPolled == o.isPolled;
+  }
+};
 
 struct Module {
   std::vector<FuncType> types;  // empty at the places of structures and arrays
@@ -491,12 +499,12 @@ struct Module {
   }
 
   // The code that the instances of this thread share. Each thread has its own, as calls in it are patched while it runs
-  std::shared_ptr<CompiledModule> compiled(bool verifyIR, bool guardMem0, std::string& err);
+  std::shared_ptr<CompiledModule> compiled(const CodeOptions& options, std::string& err);
 
 private:
   struct ThreadCode {
     std::weak_ptr<void> thread;  // gone with it
-    bool verifyIR, guardMem0;
+    CodeOptions options;
     std::shared_ptr<CompiledModule> code;
   };
   struct Codes {
@@ -805,6 +813,7 @@ enum TrapCode : int32_t {
   TRAP_NO_MEMORY = 19,
   TRAP_OOB_SEGMENT = 20,
   TRAP_OOB_STRING = 21,
+  TRAP_ENDED = 22,
 };
 
 const char* trapMessage(int32_t code);
@@ -842,6 +851,7 @@ struct alignas(16) WasmCtx {
   uint32_t lazyIdx = 0;                 // offset 116: the function whose stub runs
   void** gcFree = nullptr;              // offset 120: GcHeap::freeCells()
   GcHeap* heap = nullptr;               // offset 128
+  int32_t rounds = 0;                   // offset 136: of loops until rivr_wasm_poll() is called, when the module is polled
 };
 
 extern std::atomic<uint32_t> gGrowEpoch;
@@ -867,6 +877,7 @@ static_assert(offsetof(WasmCtx, lastGrowEpoch) == 112);
 static_assert(offsetof(WasmCtx, lazyIdx) == 116);
 static_assert(offsetof(WasmCtx, gcFree) == 120);
 static_assert(offsetof(WasmCtx, heap) == 128);
+static_assert(offsetof(WasmCtx, rounds) == 136);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -889,7 +900,7 @@ struct CompiledModule {
 
   CompiledModule();
   ~CompiledModule();
-  bool begin(const Module& mod, bool verifyIR, bool guardMem0, std::string& err);  // mod stays until the end
+  bool begin(const Module& mod, const CodeOptions& options, std::string& err);  // mod stays until the end
   void* code(uint32_t func, std::string& err);
   void* callable(uint32_t func);
   EntryFn entry(uint32_t typeIdx, std::string& err);
@@ -909,6 +920,9 @@ struct HostImports {
   std::unordered_map<std::string, std::shared_ptr<Table>> tables;
   std::unordered_map<std::string, std::shared_ptr<Global>> globals;
   std::unordered_map<std::string, std::shared_ptr<Tag>> tags;
+  // Called from time to time while loops run, true: the code has to end. It must not run code of WebAssembly, change
+  // memories, tables or globals, or collect, as compiled code takes it for a function without effects
+  std::function<bool()> poll;
   std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
 };
 
@@ -972,6 +986,7 @@ public:
   void arrayInitElem(uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
   uint64_t arrayNew(uint32_t typeIdx, uint32_t n) { return arrayOf(_mod->rtts[typeIdx], n); }
   uint64_t arrayNewSeg(uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
+  int32_t pollHost();
   void markRoots(GcHeap& heap) const;  // what globals, tables, segments, exceptions and the buffers refer to
   void syncCtx();
   void syncFastCtx();
@@ -1001,6 +1016,9 @@ private:
   void leaveCode();
 
   std::shared_ptr<GcHeap> _heap;
+  std::function<bool()> _poll;
+  double _polledAt = 0;
+  int32_t _pollRounds = 0;
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;
   size_t _stubWork = 0;  // bytes compiled since the tables were searched for stubs
@@ -1052,6 +1070,7 @@ int32_t rivr_wasm_table_grow(WasmCtx* ctx, uint32_t tblIdx, uint64_t initRef, ui
 void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
 void* rivr_wasm_first_call(WasmCtx* ctx);
+int32_t rivr_wasm_poll(WasmCtx* ctx, int32_t rounds);  // the number of rounds until the next call
 uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super);  // the ids of two types
 void* rivr_wasm_struct_new(WasmCtx* ctx, const Rtt* rtt);      // its fields have no values
 uint64_t rivr_wasm_array_new(WasmCtx* ctx, uint32_t typeIdx, uint32_t n);
