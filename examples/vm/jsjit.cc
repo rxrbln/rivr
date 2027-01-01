@@ -4444,7 +4444,7 @@ struct JSRuntime {
             ffb = reenterFixedFor(p->nparams);
           }
           p->updateJitFastKey();
-          patchJitCallers(p, ex.ptr, ffb);
+          patchJitCallers(p, (void*)p->jitEntry, ffb);
         } else if (ek == 1) {
           if (!forceInst && res->tier < p->jitTier)
             continue;
@@ -59928,10 +59928,18 @@ struct JitLower {
               (!capByHo[s] || (!mutBySub[s] && !storeCellAfterCl[s] && !storeCellMutInLoop[s])))
             stackUvCell[s] = 1;
         }
-        // Only stack-allocate localNonEscCl[k] if every local it captures is stack-backed or entry-allocated.
+        // Only stack-allocate localNonEscCl[k] if every local it captures is stack-backed or entry-allocated,
+        // and never store a CL_STACK closure into a heap Upval (a surviving dirty old Upval would outlive this frame).
         for (u32 k = 0; k < n; k++) {
           if (!localNonEscCl[k])
             continue;
+          if (k + 1 < n && code[k + 1].op == BcOp::StoreCell) {
+            u32 dst = code[k + 1].imm;
+            if (dst >= jf->nlocals || (!stackElidedUv[dst] && !stackUvCell[dst])) {
+              localNonEscCl[k] = 0;
+              continue;
+            }
+          }
           const JSProto* sub = jf->subProtos[code[k].imm];
           for (const UpvalDesc& d : sub->upvalDescs)
             if (d.inLocal && (d.idx >= jf->nlocals || (!stackElidedUv[d.idx] && !stackUvCell[d.idx] && !entryAllocUv[d.idx]))) {
@@ -82837,7 +82845,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
                       ? p->jitFast
                       : (p->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[p->nparams] : nullptr);
       p->patchedOut = false;
-      patchJitCallers(p, ptr, ffb);
+      patchJitCallers(p, (void*)p->jitEntry, ffb);
     }
   }
   if (!osrName.empty()) {
