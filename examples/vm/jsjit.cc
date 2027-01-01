@@ -6,7 +6,8 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
-#include "examples/vm/js_intl_data.h"
+#include "lib/intl/number.h"
+#include "lib/intl/subtags.h"
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
@@ -1876,23 +1877,9 @@ struct JSProxy {
   bool isSuper = false;  // reference to `super`: access to the target, null too, with `handler` as this
   std::shared_ptr<JSModuleNs> ns = nullptr;  // is the namespace object of a module, without traps
 };
-// ECMA-402 15.1.3: how many digits a number is written with
-struct JSIntlDigits {
-  int minInt = 1;
-  int minFrac = 0, maxFrac = 3;
-  int minSig = 0, maxSig = 0;  // instead of those of the fraction, if not 0
-  bool compact = false;        // two digits, or all those before the point
-};
-struct JSIntlNumFmt : JSIntlDigits {
-  std::string locale = "en-US";
-  std::string style = "decimal";  // decimal, currency, percent, unit
-  std::string currency = "USD";
-  std::string unit, unitDisplay = "short";  // short, narrow, long
-  std::string currencyDisplay = "symbol";  // symbol, code, name
-  std::string notation = "standard";       // standard, compact, scientific, engineering
-  std::string compactDisplay = "short";    // short, long
-  std::string signDisplay = "auto";        // auto, always, never, exceptZero
-  bool useGrouping = true;
+struct JSIntlNumFmt {
+  std::string locale, unit;
+  intl::NumberFormat format;
 };
 struct JSIntlDateTimeFmt {
   std::string locale = "en-US";
@@ -1912,10 +1899,11 @@ struct JSIntlCollator {
   bool numeric = false;
   bool ignorePunctuation = false;
 };
-struct JSIntlPluralRules : JSIntlDigits {
-  std::string locale = "en-US";
-  std::string type = "cardinal";  // cardinal, ordinal
+struct JSIntlPluralRules {
+  std::string locale, name;  // as it is shown, and in the data
+  bool ordinal = false;
   std::string_view rules;
+  intl::NumberFormat format;  // for its digits
 };
 struct JSIntlListFmt {
   std::string locale = "en-US";
@@ -1946,11 +1934,7 @@ struct JSIntlDurationFmt {
   std::string unitDisplay[10];  // auto, always
   int fractionalDigits = -1;
 };
-struct JSIntlLocale {
-  std::string language;
-  std::string script;
-  std::string region;
-  std::vector<std::string> variants;
+struct JSIntlLocale : intl::Subtags {
   std::vector<std::string> uAttrs;
   std::vector<std::pair<std::string, std::string>> uKeys;
   std::vector<std::pair<char, std::vector<std::string>>> otherExts;
@@ -18190,6 +18174,36 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   return true;
 }
+static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
+// Extension -t-: the language that a text comes from, then fields whose names end in a digit
+[[gnu::cold]] static bool intlTransformFields(const std::vector<std::string>& parts, size_t& k, size_t end, std::vector<std::string>& to) {
+  const auto isField = [&](size_t i) { return parts[i].size() == 2 && intlIsAscAlpha(parts[i][0]) && intlIsAscDigit(parts[i][1]); };
+  std::string from;
+  for (; k < end && !isField(k); k++)
+    from += (from.empty() ? "" : "-") + parts[k];
+  if (!from.empty()) {
+    JSIntlLocale tag;
+    if (!parseBcp47Locale(from, tag))
+      return false;
+    to.push_back(intlToLower(tag.baseName));
+  }
+  std::vector<std::pair<std::string, std::string>> fields;
+  while (k < end) {
+    std::string name = intlToLower(parts[k++]), value;
+    for (; k < end && parts[k].size() > 2; k++)
+      value += (value.empty() ? "" : "-") + intlToLower(parts[k]);
+    if (value.empty() || (k < end && !isField(k)))
+      return false;
+    value = intl::canonical_value(name, value);
+    fields.emplace_back(std::move(name), std::move(value));
+  }
+  std::sort(fields.begin(), fields.end());
+  for (const auto& [name, value] : fields) {
+    to.push_back(name);
+    to.push_back(value);
+  }
+  return true;
+}
 [[gnu::noinline, gnu::cold]] static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out) {
   out = JSIntlLocale{};
   if (input.empty())
@@ -18197,28 +18211,6 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   for (char c : input)
     if (c != '-' && !intlIsAscAlnum(c))
       return false;
-  // Common grandfathered / legacy regular tags (UTS #35 / ECMA-402)
-  std::string lowerFull = intlToLower(input);
-  static constexpr struct {
-    const char* from;
-    const char* to;
-  } kGrandfathered[] = {
-      {"art-lojban", "jbo"},
-      {"en-gb-oed", "en-GB-oxendict"},
-      {"i-klingon", "tlh"},
-      {"no-bok", "nb"},
-      {"no-nyn", "nn"},
-      {"sgn-be-fr", "sfb"},
-      {"sgn-be-nl", "vgt"},
-      {"sgn-ch-de", "sgg"},
-      {"zh-guoyu", "zh"},
-      {"zh-hakka", "hak"},
-      {"zh-xiang", "hsn"},
-  };
-  for (const auto& gf : kGrandfathered)
-    if (lowerFull == gf.from)
-      return parseBcp47Locale(gf.to, out);
-
   std::vector<std::string> parts;
   size_t pos = 0;
   while (pos <= input.size()) {
@@ -18235,64 +18227,10 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!intlIsLangSubtag(parts[idx]))
     return false;
   out.language = intlToLower(parts[idx++]);
-  // Deprecated ISO 639-1 language subtag canonicalization (CLDR)
-  static constexpr struct {
-    const char* from;
-    const char* to;
-  } kLangAlias[] = {{"in", "id"}, {"iw", "he"}, {"ji", "yi"}, {"jw", "jv"}, {"mo", "ro"}};
-  for (const auto& la : kLangAlias) {
-    if (out.language == la.from) {
-      out.language = la.to;
-      break;
-    }
-  }
-  // Known extlang canonicalizations (e.g. zh-cmn -> zh, zh-yue -> yue)
-  if (idx < parts.size() && out.language.size() <= 3 && parts[idx].size() == 3 && intlAllAlpha(parts[idx])) {
-    std::string ext = intlToLower(parts[idx]);
-    static constexpr struct {
-      const char* prefix;
-      const char* ext;
-      const char* repl;
-    } kExtLang[] = {
-        {"zh", "cmn", "zh"},
-        {"zh", "yue", "yue"},
-        {"zh", "wuu", "wuu"},
-        {"zh", "gan", "gan"},
-        {"zh", "hak", "hak"},
-        {"zh", "hsn", "hsn"},
-        {"zh", "nan", "nan"},
-        {"ar", "afb", "afb"},
-        {"ar", "apc", "apc"},
-        {"ar", "arz", "arz"},
-        {"ms", "zsm", "ms"},
-    };
-    bool matchedExt = false;
-    for (const auto& el : kExtLang) {
-      if (out.language == el.prefix && ext == el.ext) {
-        out.language = el.repl;
-        idx++;
-        matchedExt = true;
-        break;
-      }
-    }
-    if (!matchedExt)
-      return false;
-  }
   if (idx < parts.size() && intlIsScriptSubtag(parts[idx]))
     out.script = intlToTitle(parts[idx++]);
-  if (idx < parts.size() && intlIsRegionSubtag(parts[idx])) {
+  if (idx < parts.size() && intlIsRegionSubtag(parts[idx]))
     out.region = intlToUpper(parts[idx++]);
-    static constexpr struct {
-      const char* from;
-      const char* to;
-    } kRegAlias[] = {{"BU", "MM"}, {"DD", "DE"}, {"FX", "FR"}, {"TP", "TL"}, {"YD", "YE"}, {"ZR", "CD"}};
-    for (const auto& ra : kRegAlias) {
-      if (out.region == ra.from) {
-        out.region = ra.to;
-        break;
-      }
-    }
-  }
   while (idx < parts.size() && intlIsVariantSubtag(parts[idx])) {
     std::string v = intlToLower(parts[idx++]);
     for (const auto& prev : out.variants)
@@ -18300,7 +18238,7 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
         return false;
     out.variants.push_back(std::move(v));
   }
-  std::sort(out.variants.begin(), out.variants.end());
+  intl::canonicalize(out);
 
   uint64_t seenSingletons = 0;
   while (idx < parts.size()) {
@@ -18350,6 +18288,7 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
             val.push_back('-');
           val += intlToLower(parts[k++]);
         }
+        val = intl::canonical_value(key, val);
         if (val == "true")
           val.clear();
         if (!out.findUKey(key))
@@ -18359,7 +18298,10 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
                 [](const auto& a, const auto& b) { return a.first < b.first; });
     } else {
       std::vector<std::string> subs;
-      for (size_t k = extStart; k < idx; k++)
+      size_t k = extStart;
+      if (sg == 't' && !intlTransformFields(parts, k, idx, subs))
+        return false;
+      for (; k < idx; k++)
         subs.push_back(intlToLower(parts[k]));
       out.otherExts.emplace_back(sg, std::move(subs));
     }
@@ -18459,16 +18401,6 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       "big5han", "compat", "dict", "direct", "ducet", "emoji", "eor", "gb2312",
       "phonebk", "phonetic", "pinyin", "reformed", "searchjl", "stroke", "trad",
       "unihan", "zhuyin"};
-  static constexpr const char* kCurrencies[] = {
-      "AED", "ARS", "AUD", "BDT", "BGN", "BRL", "CAD", "CHF", "CLP", "CNY", "COP",
-      "CZK", "DKK", "EGP", "EUR", "GBP", "HKD", "HUF", "IDR", "ILS", "INR", "JPY",
-      "KRW", "KWD", "MXN", "MYR", "NGN", "NOK", "NZD", "PEN", "PHP", "PKR", "PLN",
-      "QAR", "RON", "RUB", "SAR", "SEK", "SGD", "THB", "TRY", "TWD", "UAH", "USD",
-      "VND", "ZAR"};
-  static constexpr const char* kNumSystems[] = {
-      "arab", "arabext", "bali", "beng", "deva", "fullwide", "gujr", "guru",
-      "hanidec", "khmr", "knda", "laoo", "latn", "limb", "mlym", "mong", "mymr",
-      "orya", "tamldec", "telu", "thai", "tibt"};
   static constexpr const char* kTimeZones[] = {
       "Africa/Cairo", "Africa/Johannesburg", "America/Anchorage",
       "America/Argentina/Buenos_Aires", "America/Bogota", "America/Chicago",
@@ -18487,210 +18419,38 @@ static JSVal natDateToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       "Europe/Paris", "Europe/Prague", "Europe/Rome", "Europe/Stockholm",
       "Europe/Vienna", "Europe/Warsaw", "Europe/Zurich", "Pacific/Auckland",
       "Pacific/Honolulu", "UTC"};
-  static constexpr const char* kUnits[] = {
-      "acre", "bit", "byte", "celsius", "centimeter", "day", "degree",
-      "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte", "gram",
-      "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer",
-      "liter", "megabit", "megabyte", "meter", "microsecond", "mile",
-      "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute",
-      "month", "nanosecond", "ounce", "percent", "petabyte", "pound", "second",
-      "stone", "terabit", "terabyte", "week", "yard", "year"};
-  const char* const* items = nullptr;
-  size_t count = 0;
+  std::vector<std::string_view> items;
+  const auto all = [&](const auto& names) { items.assign(std::begin(names), std::end(names)); };
   if (key == "calendar") {
-    items = kCalendars;
-    count = sizeof(kCalendars) / sizeof(kCalendars[0]);
+    all(kCalendars);
   } else if (key == "collation") {
-    items = kCollations;
-    count = sizeof(kCollations) / sizeof(kCollations[0]);
+    all(kCollations);
   } else if (key == "currency") {
-    items = kCurrencies;
-    count = sizeof(kCurrencies) / sizeof(kCurrencies[0]);
+    for (size_t at = 0; at + 3 < countof(intl::data::kCurrencies); at += 3)
+      items.emplace_back(intl::data::kCurrencies + at, 3);
   } else if (key == "numberingSystem") {
-    items = kNumSystems;
-    count = sizeof(kNumSystems) / sizeof(kNumSystems[0]);
+    for (const auto& system : intl::data::kSystems)
+      items.emplace_back(system.name);
+    std::sort(items.begin(), items.end());
   } else if (key == "timeZone") {
-    items = kTimeZones;
-    count = sizeof(kTimeZones) / sizeof(kTimeZones[0]);
+    all(kTimeZones);
   } else if (key == "unit") {
-    items = kUnits;
-    count = sizeof(kUnits) / sizeof(kUnits[0]);
+    intl::each_text(intl::data::kUnits, [&](size_t i, std::string_view name) {
+      if (i < intl::data::kSimpleUnits)
+        items.push_back(name);
+      return i >= intl::data::kSimpleUnits;
+    });
   } else {
     rt->throwRangeError("Invalid key : " + key);
   }
-  JSArray* out = rt->newArray((u32)count);
+  JSArray* out = rt->newArray(0);
   JSVal outV = fromPtr(TAG_ARR, out);
   GcFrame gf{rt->gcTop, &outV, 1};
   rt->gcTop = &gf;
-  for (u32 i = 0; i < (u32)count; i++) {
-    out->data[i] = fromPtr(TAG_STR, rt->newString(items[i]));
-    out->flags |= ARR_HAS_HEAP;
-  }
+  for (const std::string_view item : items)
+    rt->arrAppend(out, fromPtr(TAG_STR, rt->newString(item)));
   rt->gcTop = gf.prev;
   return outV;
-}
-struct IntlLSR {
-  std::string lang, script, region;
-  bool operator==(const IntlLSR& o) const { return lang == o.lang && script == o.script && region == o.region; }
-};
-[[gnu::noinline, gnu::cold]] static IntlLSR intlAddLikelySubtags(const std::string& lang, const std::string& script,
-                                                                 const std::string& region) {
-  if (!lang.empty() && lang != "und" && !script.empty() && !region.empty())
-    return {lang, script, region};
-  static constexpr struct {
-    const char* ml;
-    const char* ms;
-    const char* mr;
-    const char* ol;
-    const char* os;
-    const char* orr;
-  } kLikely[] = {
-      {"zh", "Hant", "", "zh", "Hant", "TW"},
-      {"zh", "Hans", "", "zh", "Hans", "CN"},
-      {"zh", "", "TW", "zh", "Hant", "TW"},
-      {"zh", "", "HK", "zh", "Hant", "HK"},
-      {"zh", "", "MO", "zh", "Hant", "MO"},
-      {"zh", "", "", "zh", "Hans", "CN"},
-      {"sr", "Latn", "", "sr", "Latn", "RS"},
-      {"sr", "", "", "sr", "Cyrl", "RS"},
-      {"uz", "Cyrl", "", "uz", "Cyrl", "UZ"},
-      {"uz", "Arab", "", "uz", "Arab", "AF"},
-      {"uz", "", "", "uz", "Latn", "UZ"},
-      {"az", "Arab", "", "az", "Arab", "IR"},
-      {"az", "", "", "az", "Latn", "AZ"},
-      {"pa", "Arab", "", "pa", "Arab", "PK"},
-      {"pa", "", "", "pa", "Guru", "IN"},
-      {"en", "", "", "en", "Latn", "US"},
-      {"fr", "", "", "fr", "Latn", "FR"},
-      {"de", "", "", "de", "Latn", "DE"},
-      {"es", "", "", "es", "Latn", "ES"},
-      {"pt", "", "", "pt", "Latn", "BR"},
-      {"it", "", "", "it", "Latn", "IT"},
-      {"nl", "", "", "nl", "Latn", "NL"},
-      {"ru", "", "", "ru", "Cyrl", "RU"},
-      {"uk", "", "", "uk", "Cyrl", "UA"},
-      {"pl", "", "", "pl", "Latn", "PL"},
-      {"cs", "", "", "cs", "Latn", "CZ"},
-      {"sk", "", "", "sk", "Latn", "SK"},
-      {"hu", "", "", "hu", "Latn", "HU"},
-      {"ro", "", "", "ro", "Latn", "RO"},
-      {"bg", "", "", "bg", "Cyrl", "BG"},
-      {"hr", "", "", "hr", "Latn", "HR"},
-      {"sl", "", "", "sl", "Latn", "SI"},
-      {"sv", "", "", "sv", "Latn", "SE"},
-      {"da", "", "", "da", "Latn", "DK"},
-      {"nb", "", "", "nb", "Latn", "NO"},
-      {"nn", "", "", "nn", "Latn", "NO"},
-      {"no", "", "", "no", "Latn", "NO"},
-      {"fi", "", "", "fi", "Latn", "FI"},
-      {"el", "", "", "el", "Grek", "GR"},
-      {"tr", "", "", "tr", "Latn", "TR"},
-      {"ar", "", "", "ar", "Arab", "EG"},
-      {"he", "", "", "he", "Hebr", "IL"},
-      {"fa", "", "", "fa", "Arab", "IR"},
-      {"ur", "", "", "ur", "Arab", "PK"},
-      {"hi", "", "", "hi", "Deva", "IN"},
-      {"bn", "", "", "bn", "Beng", "BD"},
-      {"ta", "", "", "ta", "Taml", "IN"},
-      {"te", "", "", "te", "Telu", "IN"},
-      {"mr", "", "", "mr", "Deva", "IN"},
-      {"gu", "", "", "gu", "Gujr", "IN"},
-      {"kn", "", "", "kn", "Knda", "IN"},
-      {"ml", "", "", "ml", "Mlym", "IN"},
-      {"th", "", "", "th", "Thai", "TH"},
-      {"vi", "", "", "vi", "Latn", "VN"},
-      {"id", "", "", "id", "Latn", "ID"},
-      {"ms", "", "", "ms", "Latn", "MY"},
-      {"fil", "", "", "fil", "Latn", "PH"},
-      {"tl", "", "", "tl", "Latn", "PH"},
-      {"ja", "", "", "ja", "Jpan", "JP"},
-      {"ko", "", "", "ko", "Kore", "KR"},
-      {"yue", "", "", "yue", "Hant", "HK"},
-      {"ca", "", "", "ca", "Latn", "ES"},
-      {"eu", "", "", "eu", "Latn", "ES"},
-      {"gl", "", "", "gl", "Latn", "ES"},
-      {"af", "", "", "af", "Latn", "ZA"},
-      {"sw", "", "", "sw", "Latn", "TZ"},
-      {"am", "", "", "am", "Ethi", "ET"},
-      {"ka", "", "", "ka", "Geor", "GE"},
-      {"hy", "", "", "hy", "Armn", "AM"},
-      {"kk", "", "", "kk", "Cyrl", "KZ"},
-      {"mn", "", "", "mn", "Cyrl", "MN"},
-      {"my", "", "", "my", "Mymr", "MM"},
-      {"km", "", "", "km", "Khmr", "KH"},
-      {"lo", "", "", "lo", "Laoo", "LA"},
-      {"si", "", "", "si", "Sinh", "LK"},
-      {"ne", "", "", "ne", "Deva", "NP"},
-      {"und", "Hant", "", "zh", "Hant", "TW"},
-      {"und", "Hans", "", "zh", "Hans", "CN"},
-      {"und", "Cyrl", "", "ru", "Cyrl", "RU"},
-      {"und", "Arab", "", "ar", "Arab", "EG"},
-      {"und", "Jpan", "", "ja", "Jpan", "JP"},
-      {"und", "Kore", "", "ko", "Kore", "KR"},
-      {"und", "Deva", "", "hi", "Deva", "IN"},
-      {"und", "Grek", "", "el", "Grek", "GR"},
-      {"und", "Hebr", "", "he", "Hebr", "IL"},
-      {"und", "Thai", "", "th", "Thai", "TH"},
-      {"und", "Latn", "", "en", "Latn", "US"},
-      {"und", "", "CN", "zh", "Hans", "CN"},
-      {"und", "", "TW", "zh", "Hant", "TW"},
-      {"und", "", "JP", "ja", "Jpan", "JP"},
-      {"und", "", "KR", "ko", "Kore", "KR"},
-      {"und", "", "RU", "ru", "Cyrl", "RU"},
-      {"und", "", "FR", "fr", "Latn", "FR"},
-      {"und", "", "DE", "de", "Latn", "DE"},
-      {"und", "", "ES", "es", "Latn", "ES"},
-      {"und", "", "IT", "it", "Latn", "IT"},
-      {"und", "", "BR", "pt", "Latn", "BR"},
-      {"und", "", "GB", "en", "Latn", "GB"},
-      {"und", "", "US", "en", "Latn", "US"},
-      {"und", "", "", "en", "Latn", "US"},
-  };
-  auto lookup = [&](std::string_view l, std::string_view s, std::string_view r, IntlLSR& out) -> bool {
-    for (const auto& e : kLikely) {
-      if (l == e.ml && s == e.ms && r == e.mr) {
-        out = {e.ol, e.os, e.orr};
-        return true;
-      }
-    }
-    return false;
-  };
-  IntlLSR res;
-  bool found = false;
-  if (!lang.empty() && lang != "und") {
-    if (!script.empty())
-      found = lookup(lang, script, "", res);
-    if (!found && !region.empty())
-      found = lookup(lang, "", region, res);
-    if (!found)
-      found = lookup(lang, "", "", res);
-  }
-  if (!found && !script.empty() && !region.empty())
-    found = lookup("und", script, region, res);
-  if (!found && !script.empty())
-    found = lookup("und", script, "", res);
-  if (!found && !region.empty())
-    found = lookup("und", "", region, res);
-  if (!found && (lang.empty() || lang == "und"))
-    found = lookup("und", "", "", res);
-  if (!found)
-    return {lang, script, region};
-  return {
-      (!lang.empty() && lang != "und") ? lang : res.lang,
-      !script.empty() ? script : res.script,
-      !region.empty() ? region : res.region,
-  };
-}
-[[gnu::noinline, gnu::cold]] static IntlLSR intlRemoveLikelySubtags(const std::string& lang, const std::string& script,
-                                                                    const std::string& region) {
-  IntlLSR max = intlAddLikelySubtags(lang, script, region);
-  if (intlAddLikelySubtags(max.lang, "", "") == max)
-    return {max.lang, "", ""};
-  if (!max.region.empty() && intlAddLikelySubtags(max.lang, "", max.region) == max)
-    return {max.lang, "", max.region};
-  if (!max.script.empty() && intlAddLikelySubtags(max.lang, max.script, "") == max)
-    return {max.lang, max.script, ""};
-  return max;
 }
 [[gnu::noinline, gnu::cold]] static JSVal makeIntlLocaleObj(JSRuntime* rt, JSIntlLocale loc) {
   JSObject* o = rt->newObject(0, rt->intlLocaleProto);
@@ -18837,19 +18597,13 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlLocaleMaximize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSIntlLocale loc = *requireIntlLocale(rt, th, "maximize");
-  IntlLSR m = intlAddLikelySubtags(loc.language, loc.script, loc.region);
-  loc.language = std::move(m.lang);
-  loc.script = std::move(m.script);
-  loc.region = std::move(m.region);
+  intl::maximize(loc);
   loc.rebuildStrings();
   return makeIntlLocaleObj(rt, std::move(loc));
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlLocaleMinimize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSIntlLocale loc = *requireIntlLocale(rt, th, "minimize");
-  IntlLSR m = intlRemoveLikelySubtags(loc.language, loc.script, loc.region);
-  loc.language = std::move(m.lang);
-  loc.script = std::move(m.script);
-  loc.region = std::move(m.region);
+  intl::minimize(loc);
   loc.rebuildStrings();
   return makeIntlLocaleObj(rt, std::move(loc));
 }
@@ -18899,20 +18653,6 @@ static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
   dst = rt->toString(v);
   return true;
 }
-[[gnu::noinline, gnu::cold]] static std::string intlCurrencySymbol(std::string_view code, std::string_view disp) {
-  if (disp != "code" && disp != "name") {
-    static constexpr struct {
-      const char* code;
-      const char* sym;
-    } kCur[] = {{"USD", "$"}, {"EUR", "\xe2\x82\xac"}, {"GBP", "\xc2\xa3"}, {"JPY", "\xc2\xa5"}, {"CNY", "\xc2\xa5"}, {"INR", "\xe2\x82\xb9"}, {"KRW", "\xe2\x82\xa9"}, {"CAD", "CA$"}, {"AUD", "A$"}, {"BRL", "R$"}};
-    for (const auto& c : kCur)
-      if (code == c.code)
-        return c.sym;
-  }
-  std::string out(code);
-  out.push_back(' ');
-  return out;
-}
 struct IntlParts {
   std::vector<std::pair<const char*, std::string>> list;
   void add(const char* type, std::string text) { list.emplace_back(type, std::move(text)); }
@@ -18943,350 +18683,10 @@ static JSVal intlPartsArray(JSRuntime* rt, const IntlParts& parts) {
   rt->gcTop = gf.prev;
   return root;
 }
-// The shortest decimal digits of a finite number, 0.DIGITS * 10^point
-struct IntlDecimal {
-  std::string digits;
-  int point = 0;
-  // The digits of a BigInt
-  explicit IntlDecimal(std::string_view integer) : digits(integer), point((int)integer.size()) { trim(); }
-  explicit IntlDecimal(double av) {
-    if (av == 0.0)
-      return;
-    char buf[40];
-    const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), av, std::chars_format::scientific);
-    const char* e = std::find(buf, end, 'e');
-    std::from_chars(e + (e[1] == '+' ? 2 : 1), end, point);
-    point++;
-    digits.assign(buf, (size_t)(e - buf));
-    if (digits.size() > 1)
-      digits.erase(1, 1);
-    trim();
-  }
-  bool isZero() const { return digits.empty(); }
-  void trim() {
-    digits.resize(digits.find_last_not_of('0') + 1);
-    if (digits.empty())
-      point = 0;
-  }
-  // Halves go up
-  void round(int fractionDigits) {
-    const int keep = point + fractionDigits;
-    if (keep >= (int)digits.size())
-      return;
-    const bool up = keep >= 0 && digits[(size_t)keep] >= '5';
-    digits.resize((size_t)std::max(keep, 0));
-    if (up) {
-      size_t i = digits.size();
-      while (i > 0 && digits[i - 1] == '9')
-        digits[--i] = '0';
-      if (i > 0) {
-        digits[i - 1]++;
-      } else {
-        digits.insert(0, 1, '1');
-        point++;
-      }
-    }
-    trim();
-  }
-  std::string integer() const {
-    if (point <= 0)
-      return "0";
-    std::string out = digits.substr(0, (size_t)point);
-    out.resize((size_t)point, '0');
-    return out;
-  }
-  std::string fraction(int least) const {
-    std::string out((size_t)std::max(isZero() ? 0 : -point, 0), '0');
-    if ((int)digits.size() > point)
-      out += digits.substr((size_t)std::max(point, 0));
-    if ((int)out.size() < least)
-      out.resize((size_t)least, '0');
-    return out;
-  }
-};
-// Rounds to the digits that are asked for, and gives those after the point
-[[gnu::noinline, gnu::cold]] static std::string intlRoundedFraction(const JSIntlDigits& d, IntlDecimal& num) {
-  if (d.maxSig) {
-    num.round(d.maxSig - num.point);
-    return num.fraction(d.minSig - (num.isZero() ? 1 : num.point));
-  }
-  num.round(!d.compact ? d.maxFrac : num.isZero() ? 0 : std::max(2 - num.point, 0));
-  return num.fraction(d.compact ? 0 : d.minFrac);
-}
-// A number, or a BigInt with all its digits
-struct IntlNumber {
-  double val;
-  std::string big;
-  IntlNumber(double v) : val(v) {}
-  explicit IntlNumber(const VmBigInt& b) : val(b.neg ? -1.0 : 1.0), big(b.toStr()) {
-    if (b.neg)
-      big.erase(0, 1);
-  }
-};
-// "" if there is no such unit. With a space in front where one belongs
-[[gnu::noinline, gnu::cold]] static std::string intlUnitName(std::string_view unit, std::string_view display, bool one) {
-  const size_t per = unit.find("-per-");
-  const IntlUnit *u = intlUnit(unit.substr(0, per)), *by = per == std::string_view::npos ? nullptr : intlUnit(unit.substr(per + 5));
-  if (!u || (per != std::string_view::npos && !by))
-    return {};
-  const auto name = [&](const IntlUnit& w, bool single) {
-    return display == "long" ? (single ? w.longOne : w.longOther) : display == "narrow" ? w.narrow : single ? w.one : w.other;
-  };
-  std::string out = name(*u, one);
-  if (by && display != "long") {
-    const std::string_view of = by->name;
-    if (unit == "mile-per-gallon" || unit == "mile-per-hour")
-      return std::string(display == "narrow" ? "" : " ") + (of == "hour" ? "mph" : "mpg");
-    for (const IntlPerUnit& p : kIntlPerUnits)
-      if (of == p.name)
-        return out + "/" + (display == "narrow" ? p.narrow : p.shortName);
-  }
-  if (by) {
-    const char* const last = name(*by, true);
-    out += display == "long" ? " per" : "/";
-    out += display == "long" || *last != ' ' ? last : last + 1;
-  }
-  return out;
-}
-[[gnu::noinline, gnu::cold]] static IntlParts intlNumberParts(const JSIntlNumFmt& nf, const IntlNumber& number) {
-  const double val = number.val;
-  const double av = std::fabs(val);
-  const std::string lang = intlLangPrefix(nf.locale);
-  const bool pointGroups = intlInList(lang, "de|es|it|pt|nl|da"), spaceGroups = intlInList(lang, "fr|ru|fi|sv|pl");
-  const char *group = pointGroups ? "." : spaceGroups ? " " : ",", *decimal = pointGroups || spaceGroups ? "," : ".";
-  const bool currency = nf.style == "currency", currencyLast = currency && (pointGroups || spaceGroups);
-  std::string symbol = currency ? intlCurrencySymbol(nf.currency, nf.currencyDisplay) : std::string();
-  const bool symbolSpace = !symbol.empty() && symbol.back() == ' ';
-  if (symbolSpace)
-    symbol.pop_back();
-  IntlParts out;
-  bool zero = std::isnan(val), one = false;
-  if (std::isnan(val)) {
-    out.add("nan", "NaN");
-  } else if (std::isinf(av)) {
-    out.add("infinity", "\xe2\x88\x9e");
-  } else {
-    IntlDecimal num = number.big.empty() ? IntlDecimal(av) : IntlDecimal(number.big);
-    if (nf.style == "percent" && !num.isZero())
-      num.point += 2;
-    std::string compact;
-    int exponent = 0;
-    const int powers = nf.notation == "scientific" ? 1 : nf.notation == "engineering" ? 3 : 0;
-    const bool isCompact = nf.notation == "compact";
-    if (powers && !num.isZero()) {
-      exponent = (num.point - 1 - (num.point > 0 ? 0 : powers - 1)) / powers * powers;
-      num.point -= exponent;
-    }
-    std::string fraction;
-    if (isCompact) {
-      static constexpr const char* kUnits[][2] = {{"", ""}, {"K", "thousand"}, {"M", "million"}, {"B", "billion"}, {"T", "trillion"}};
-      size_t unit = num.isZero() || num.point < 1 ? 0 : std::min<size_t>((size_t)(num.point - 1) / 3, countof(kUnits) - 1);
-      num.point -= (int)unit * 3;
-      fraction = intlRoundedFraction(nf, num);
-      if (num.point > 3 && unit + 1 < countof(kUnits)) {
-        num.point -= 3;
-        unit++;
-        fraction = intlRoundedFraction(nf, num);
-      }
-      compact = kUnits[unit][nf.compactDisplay == "long"];
-    } else if (fraction = intlRoundedFraction(nf, num); powers && num.point > powers) {
-      num.point -= powers;
-      exponent += powers;
-      fraction = intlRoundedFraction(nf, num);
-    }
-    zero = num.isZero();
-    std::string integer = num.integer();
-    one = integer == "1" && fraction.empty() && !exponent && compact.empty();
-    if ((int)integer.size() < nf.minInt)
-      integer.insert(0, (size_t)nf.minInt - integer.size(), '0');
-    size_t first = nf.useGrouping && (!isCompact || integer.size() > 4) ? (integer.size() - 1) % 3 + 1 : integer.size();
-    out.add("integer", integer.substr(0, first));
-    for (; first < integer.size(); first += 3) {
-      out.add("group", group);
-      out.add("integer", integer.substr(first, 3));
-    }
-    if (!fraction.empty()) {
-      out.add("decimal", decimal);
-      out.add("fraction", std::move(fraction));
-    }
-    if (powers) {
-      out.add("exponentSeparator", "E");
-      if (exponent < 0)
-        out.add("exponentMinusSign", "-");
-      out.add("exponentInteger", std::to_string(std::abs(exponent)));
-    }
-    if (!compact.empty()) {
-      if (nf.compactDisplay == "long")
-        out.literal(" ");
-      out.add("compact", std::move(compact));
-    }
-  }
-  if (nf.style == "percent")
-    out.add("percentSign", "%");
-  if (nf.style == "unit") {
-    std::string name = intlUnitName(nf.unit, nf.unitDisplay, one);
-    if (name.front() == ' ') {
-      out.literal(" ");
-      name.erase(0, 1);
-    }
-    out.add("unit", std::move(name));
-  }
-  if (currencyLast) {
-    out.literal(" ");
-    out.add("currency", std::move(symbol));
-  }
-  // What stands before the number; its sign is known after rounding only
-  IntlParts all;
-  const bool always = nf.signDisplay == "always", nonZero = nf.signDisplay == "exceptZero" && !zero;
-  if (std::signbit(val) && !std::isnan(val) && (always || nonZero || nf.signDisplay == "auto" || (nf.signDisplay == "negative" && !zero)))
-    all.add("minusSign", "-");
-  else if (always || (nonZero && !std::signbit(val)))
-    all.add("plusSign", "+");
-  if (currency && !currencyLast) {
-    all.add("currency", std::move(symbol));
-    if (symbolSpace)
-      all.literal(" ");
-  }
-  all.list.insert(all.list.end(), std::make_move_iterator(out.list.begin()), std::make_move_iterator(out.list.end()));
-  return all;
-}
-static std::string intlFormatNumber(const JSIntlNumFmt& nf, const IntlNumber& number) { return intlNumberParts(nf, number).text(); }
-static IntlNumber intlNumArg(JSRuntime* rt, const JSVal* a, u32 n) {
-  if (n == 0)
-    return std::nan("");
-  const JSVal v = rt->toPrimitive(a[0], "number");
-  return isBigInt(v) ? IntlNumber(bigFromVal(v)) : IntlNumber(rt->toNumberVal(v));
-}
-static JSVal natIntlNumFormatToParts(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th);
-  if (!nf)
-    rt->throwTypeError("Incompatible receiver for Intl.NumberFormat.prototype.formatToParts");
-  return intlPartsArray(rt, intlNumberParts(*nf, intlNumArg(rt, a, n)));
-}
-static JSVal natIntlNumFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal self = rt->curNativeCl->upvals[0]->val;
-  auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(self);
-  if (!nf)
-    rt->throwTypeError("Invalid Intl.NumberFormat");
-  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(*nf, intlNumArg(rt, a, n))));
-}
-static JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th))
-    rt->throwTypeError("Incompatible receiver for Intl.NumberFormat.prototype.format");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlNumFmtCall, 1);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
-}
 static void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
   rt->setObjProp(o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
 }
-static void intlSetDigits(JSRuntime* rt, JSObject* o, const JSIntlDigits& d) {
-  rt->setObjProp(o, rt->internProp("minimumIntegerDigits"), fromNum(d.minInt));
-  rt->setObjProp(o, rt->internProp(d.maxSig ? "minimumSignificantDigits" : "minimumFractionDigits"), fromNum(d.maxSig ? d.minSig : d.minFrac));
-  rt->setObjProp(o, rt->internProp(d.maxSig ? "maximumSignificantDigits" : "maximumFractionDigits"), fromNum(d.maxSig ? d.maxSig : d.maxFrac));
-}
-static void intlSetRounding(JSRuntime* rt, JSObject* o, const JSIntlDigits& d) {
-  rt->setObjProp(o, rt->internProp("roundingIncrement"), fromNum(1));
-  intlSetText(rt, o, "roundingMode", "halfExpand");
-  intlSetText(rt, o, "roundingPriority", d.compact ? "morePrecision" : "auto");
-  intlSetText(rt, o, "trailingZeroDisplay", "auto");
-}
-static int intlDigitOption(JSRuntime* rt, JSVal opt, const char* name, int lo, int hi, int fallback) {
-  const JSVal v = rt->getProp(opt, rt->internProp(name));
-  if (v == JS_UNDEF)
-    return fallback;
-  const double d = rt->toNumberVal(v);
-  if (!(d >= lo && d <= hi))
-    rt->throwRangeError(std::string(name) + " value is out of range.");
-  return (int)d;
-}
-[[gnu::noinline, gnu::cold]] static void intlReadDigits(JSRuntime* rt, JSVal opt, JSIntlDigits& d, int minDefault, int maxDefault, bool compact) {
-  d.minInt = intlDigitOption(rt, opt, "minimumIntegerDigits", 1, 21, 1);
-  const int minFrac = intlDigitOption(rt, opt, "minimumFractionDigits", 0, 100, -1);
-  const int maxFrac = intlDigitOption(rt, opt, "maximumFractionDigits", 0, 100, -1);
-  const JSVal minSig = rt->getProp(opt, rt->internProp("minimumSignificantDigits")), maxSig = rt->getProp(opt, rt->internProp("maximumSignificantDigits"));
-  d.compact = false;
-  if (minSig != JS_UNDEF || maxSig != JS_UNDEF) {
-    d.minSig = intlDigitOption(rt, opt, "minimumSignificantDigits", 1, 21, 1);
-    d.maxSig = intlDigitOption(rt, opt, "maximumSignificantDigits", d.minSig, 21, 21);
-  } else if (minFrac < 0 && maxFrac < 0) {
-    d.compact = compact;
-    d.minFrac = compact ? 0 : minDefault;
-    d.maxFrac = compact ? 0 : maxDefault;
-  } else {
-    if (minFrac >= 0 && maxFrac >= 0 && minFrac > maxFrac)
-      rt->throwRangeError("maximumFractionDigits value is out of range.");
-    d.minFrac = minFrac >= 0 ? minFrac : std::min(minDefault, maxFrac);
-    d.maxFrac = maxFrac >= 0 ? maxFrac : std::max(maxDefault, minFrac);
-  }
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlNumResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* nf = asNativeVal<JSIntlNumFmt, NK_INTL_NUM>(th);
-  if (!nf)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  intlSetText(rt, o, "locale", nf->locale);
-  intlSetText(rt, o, "numberingSystem", "latn");
-  intlSetText(rt, o, "style", nf->style);
-  if (nf->style == "currency") {
-    intlSetText(rt, o, "currency", nf->currency);
-    intlSetText(rt, o, "currencyDisplay", nf->currencyDisplay);
-    intlSetText(rt, o, "currencySign", "standard");
-  } else if (nf->style == "unit") {
-    intlSetText(rt, o, "unit", nf->unit);
-    intlSetText(rt, o, "unitDisplay", nf->unitDisplay);
-  }
-  intlSetDigits(rt, o, *nf);
-  if (nf->useGrouping)
-    intlSetText(rt, o, "useGrouping", nf->notation == "compact" ? "min2" : "auto");
-  else
-    rt->setObjProp(o, rt->internProp("useGrouping"), JS_FALSE);
-  intlSetText(rt, o, "notation", nf->notation);
-  if (nf->notation == "compact")
-    intlSetText(rt, o, "compactDisplay", nf->compactDisplay);
-  intlSetText(rt, o, "signDisplay", nf->signDisplay);
-  intlSetRounding(rt, o, *nf);
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSIntlNumFmt parseIntlNumOpts(JSRuntime* rt, JSVal locVal, JSVal optVal) {
-  JSIntlNumFmt nf;
-  if (locVal != JS_UNDEF)
-    nf.locale = parseIntlLocale(rt, locVal);
-  if (isObjectLike(optVal)) {
-    static constexpr struct {
-      const char* k;
-      std::string JSIntlNumFmt::* dst;
-    } kOpts[] = {{"style", &JSIntlNumFmt::style}, {"currency", &JSIntlNumFmt::currency}, {"currencyDisplay", &JSIntlNumFmt::currencyDisplay}, {"unit", &JSIntlNumFmt::unit}, {"unitDisplay", &JSIntlNumFmt::unitDisplay}, {"notation", &JSIntlNumFmt::notation}, {"compactDisplay", &JSIntlNumFmt::compactDisplay}, {"signDisplay", &JSIntlNumFmt::signDisplay}};
-    for (const auto& o : kOpts)
-      intlReadOptStr(rt, optVal, o.k, nf.*o.dst);
-    for (char& c : nf.currency)
-      if (c >= 'a' && c <= 'z')
-        c = (char)(c - 32);
-    JSVal ug = rt->getProp(optVal, rt->internProp("useGrouping"));
-    if (ug != JS_UNDEF)
-      nf.useGrouping = isTruthy(ug) && !(isTag(ug, TAG_STR) && strView(asPtr<JSString>(ug)) == "false");
-  }
-  if (nf.style == "unit" && nf.unit.empty())
-    rt->throwTypeError("Required option \"unit\" must not be undefined in Intl.NumberFormat() with style unit");
-  if (!nf.unit.empty() && intlUnitName(nf.unit, "long", true).empty())
-    rt->throwRangeError("Invalid unit argument for Intl.NumberFormat() '" + nf.unit + "'");
-  const bool compact = nf.notation == "compact", currency = nf.style == "currency" && nf.notation == "standard";
-  const int ofCurrency = nf.currency == "JPY" || nf.currency == "KRW" ? 0 : 2;
-  if (isObjectLike(optVal))
-    intlReadDigits(rt, optVal, nf, currency ? ofCurrency : 0, currency ? ofCurrency : nf.style == "percent" ? 0 : 3, compact);
-  return nf;
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlNumFmt nf = parseIntlNumOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  JSObject* o = rt->newObject(0, rt->intlNumProto);
-  attachNative<JSIntlNumFmt, NK_INTL_NUM>(o, std::move(nf));
-  return fromPtr(TAG_OBJ, o);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natNumToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  double d = thisNumberValue(rt, th);
-  JSIntlNumFmt nf = parseIntlNumOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(nf, d)));
-}
+#include "examples/vm/js_intl_number.h"
 
 [[gnu::noinline, gnu::cold]] static JSIntlDateTimeFmt parseIntlDtOpts(JSRuntime* rt, JSVal locVal, JSVal optVal) {
   JSIntlDateTimeFmt dt;
@@ -19754,73 +19154,8 @@ static JSVal natIntlColCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_OBJ, o);
 }
 
-[[gnu::noinline, gnu::cold]] static std::string_view intlPluralCategory(const JSIntlPluralRules& pr, double av) {
-  IntlDecimal num(av);
-  const std::string fraction = intlRoundedFraction(pr, num);
-  return pluralCategory(pr.rules, PluralOperands(num.integer(), fraction));
-}
-static JSVal natIntlPluralSelect(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
-  if (!pr)
-    rt->throwTypeError("Incompatible receiver");
-  double v = n > 0 ? std::fabs(rt->toNumberVal(a[0])) : std::nan("");
-  if (!std::isfinite(v))
-    return fromPtr(TAG_STR, rt->newString("other"));
-  return fromPtr(TAG_STR, rt->newString(intlPluralCategory(*pr, v)));
-}
-static JSVal natIntlPluralSelectRange(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
-  if (!pr)
-    rt->throwTypeError("Incompatible receiver");
-  if (n < 2 || a[0] == JS_UNDEF || a[1] == JS_UNDEF)
-    rt->throwTypeError("startRange or endRange cannot be undefined");
-  const double from = rt->toNumberVal(a[0]), to = rt->toNumberVal(a[1]);
-  if (std::isnan(from) || std::isnan(to))
-    rt->throwRangeError("Invalid range");
-  return fromPtr(TAG_STR, rt->newString(std::isinf(to) ? "other" : intlPluralCategory(*pr, std::fabs(to)))); // that of the end
-}
-static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* pr = asNativeVal<JSIntlPluralRules, NK_INTL_PLUR>(th);
-  if (!pr)
-    rt->throwTypeError("Incompatible receiver");
-  JSObject* o = rt->newObject(0, rt->objProto);
-  intlSetText(rt, o, "locale", pr->locale);
-  intlSetText(rt, o, "type", pr->type);
-  intlSetDigits(rt, o, *pr);
-  JSArray* const names = rt->newArray(0);
-  rt->setObjProp(o, rt->internProp("pluralCategories"), fromPtr(TAG_ARR, names));
-  intlAnyPart(pr->rules, ';', [&](std::string_view rule) {
-    rt->arrAppend(names, fromPtr(TAG_STR, rt->newString(rule.substr(0, rule.find(':')))));
-    return false;
-  });
-  rt->arrAppend(names, fromPtr(TAG_STR, rt->newString("other")));
-  intlSetRounding(rt, o, *pr);
-  return fromPtr(TAG_OBJ, o);
-}
 static bool matchUniLetter(uint32_t cp) { return utf8::category(cp) <= utf8::Category::Lo; }
 static bool matchUniDecimal(uint32_t cp) { return utf8::category(cp) == utf8::Category::Nd; }
-
-static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSIntlPluralRules pr;
-  if (n > 0)
-    pr.locale = parseIntlLocale(rt, a[0]);
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal tv = rt->getProp(a[1], rt->internProp("type"));
-    if (tv != JS_UNDEF) {
-      std::string ts = rt->toString(tv);
-      if (ts != "cardinal" && ts != "ordinal")
-        rt->throwRangeError("Invalid PluralRules type");
-      pr.type = ts;
-    }
-    intlReadDigits(rt, a[1], pr, 0, 3, false);
-  }
-  JSIntlLocale loc;
-  const bool known = parseBcp47Locale(pr.locale, loc);
-  pr.rules = pluralRules(known ? loc.language : intlLangPrefix(pr.locale), known ? loc.region : std::string_view(), pr.type == "ordinal");
-  JSObject* o = rt->newObject(0, rt->intlPlurProto);
-  attachNative<JSIntlPluralRules, NK_INTL_PLUR>(o, std::move(pr));
-  return fromPtr(TAG_OBJ, o);
-}
 
 // --- Intl.ListFormat, Intl.RelativeTimeFormat, Intl.Segmenter ---
 [[gnu::noinline, gnu::cold]] static void intlListParts(const JSIntlListFmt& lf, const std::vector<std::string>& items,
@@ -25747,8 +25082,7 @@ static JSVal natBigIntToString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal pv = unwrapPrimBox(th);
   if (!isBigInt(pv))
     rt->throwTypeError("BigInt.prototype.toLocaleString requires that 'this' be a BigInt");
-  JSIntlNumFmt nf = parseIntlNumOpts(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF);
-  return fromPtr(TAG_STR, rt->newString(intlFormatNumber(nf, IntlNumber(bigFromVal(pv)))));
+  return intlToLocaleString(rt, intlDecimal(rt, pv), a, n);
 }
 static JSVal natBigIntValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSVal pv = unwrapPrimBox(th);
@@ -33097,7 +32431,7 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(dateProto, internProp("toGMTString"), getObjProp(dateProto, internProp("toUTCString")));
 
   defBuiltAcc(intlNumProto, "format", natIntlNumGetFormat, false);
-  addMethods(intlNumProto, {{"formatToParts", natIntlNumFormatToParts, 1}, {"resolvedOptions", natIntlNumResolved}});
+  addMethods(intlNumProto, {{"formatToParts", natIntlNumFormatToParts, 1}, {"formatRange", natIntlNumFormatRange, 2}, {"formatRangeToParts", natIntlNumFormatRangeToParts, 2}, {"resolvedOptions", natIntlNumResolved}});
   setBuiltinProp(intlNumProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.NumberFormat", true)));
 
   defBuiltAcc(intlDtProto, "format", natIntlDtGetFormat, false);

@@ -337,6 +337,16 @@ ifneq ($(UNICODE_SOURCE),)
 	@$(BUILD)/test-unicode $(UNICODE_SOURCE)
 endif
 
+# INTL_SOURCE=icu/source: the unpacked ICU that lib/intl/data is made from, for a comparison with its data
+.PHONY: test-intl
+test-intl:
+	@mkdir -p $(BUILD)
+	python3 scripts/make-intl.py --check $(INTL_SOURCE)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -Ilib tests/intl.cc -o $(BUILD)/test-intl
+	@$(BUILD)/test-intl
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror -DLIB_INTL_CURRENCIES=0 -DLIB_INTL_UNITS=0 -Ilib tests/intl.cc -o $(BUILD)/test-intl
+	@$(BUILD)/test-intl
+
 .PHONY: test-deflate
 test-deflate:
 	@mkdir -p $(BUILD)
