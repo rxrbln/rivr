@@ -1286,6 +1286,7 @@ static inline uint32_t jsValHash(JSVal v) {
     else if (std::isnan(d))
       v = 0x7ff8000000000000ULL;
   }
+  v ^= v >> 32;  // a whole number has all its bits in the upper half. emitHashProbe0() does the same
   uint64_t x = v * 0x9e3779b97f4a7c15ULL;
   return (uint32_t)(x ^ (x >> 32));
 }
@@ -49144,7 +49145,8 @@ struct JitLower {
     condBr(f, bOthH, othOk, bOthH2, bFallback, 999);
     Inst* kNorm = sel(f, bOthH2, bin(f, bOthH2, Op::Eq, IT_W, key, kVal(f, bOthH2, (i64)0x8000000000000000ULL)),
                       kVal(f, bOthH2, 0), key, kValTy);
-    Inst* hx = bin(f, bOthH2, Op::Mul, kValTy, kNorm, kVal(f, bOthH2, (i64)0x9e3779b97f4a7c15ULL));
+    Inst* kFold = bin(f, bOthH2, Op::Xor, kValTy, kNorm, bin(f, bOthH2, Op::ShrL, kValTy, kNorm, kW(f, bOthH2, 32)));
+    Inst* hx = bin(f, bOthH2, Op::Mul, kValTy, kFold, kVal(f, bOthH2, (i64)0x9e3779b97f4a7c15ULL));
     Inst* hOth = ext32(f, bOthH2, Op::ZExt, truncW(f, bOthH2, bin(f, bOthH2, Op::Xor, kValTy, hx, bin(f, bOthH2, Op::ShrL, kValTy, hx, kW(f, bOthH2, 32)))));
     br(f, bOthH2, bProbe);
     Inst* hPhi = phi2(f, bProbe, IT_W, hStr, hOth);
@@ -80424,6 +80426,29 @@ static bool runArrayMemoryRegressions(bool verifyIr) {
     }
   return ok;
 }
+// Keys of Map and Set are spread over the table, whatever pattern their bits have
+static bool runValueHashRegressions() {
+  static const struct {
+    const char* name;
+    double add, mul;
+  } cases[] = {{"whole", 0, 1}, {"times 1024", 1024, 1024}, {"negative", -1, -1}, {"halves", 0.5, 1}, {"fractions", 1e-6, 1e-6}, {"times", 1.7e12, 1000}, {"large", 1, 1099511627776.0}};
+  bool ok = true;
+  for (const auto& c : cases)
+    for (u32 n : {90u, 3000u, 20000u}) {
+      JSOrderedHash<JSVal> set;
+      for (u32 i = 0; i < n; i++)
+        set.insertEntry(fromNum(c.add + c.mul * i));
+      u64 steps = 0;
+      for (u32 i = 0; i < n; i++)
+        for (u32 slot = jsValHash(fromNum(c.add + c.mul * i)) & set.bktMask; set.buckets[slot] != i + 1; slot = (slot + 1) & set.bktMask)
+          steps++;
+      if (steps > (u64)n * 4) {
+        fprintf(stderr, "FAIL hash of values: %s, %u keys need %llu further steps\n", c.name, n, (unsigned long long)steps);
+        ok = false;
+      }
+    }
+  return ok;
+}
 static bool runLargeFuncRegressions(bool verifyIr) {
   bool ok = true;
   for (int mode = 0; mode < 3; mode++) {
@@ -85124,7 +85149,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
-        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) ||
+        !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
