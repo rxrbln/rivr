@@ -82,7 +82,8 @@ static const RelocRow relocRows[] = {
 
 ARM32::ARM32(bool krnl) : krnl(krnl) {
   setRelocs(relocRows);
-  stackAlign = 8;     // AAPCS at public interfaces
+  stackAlign = 8;  // AAPCS at public interfaces
+  hasEarlyDef = true;
   trap = 0xe7f000f0;  // udf #0
   trapBytes = 4;
   name = krnl ? "arm-krnl" : "arm";

@@ -1959,7 +1959,14 @@ void Opt::narrowLoads() {
         }
         if (sext && !zext) {
           i->sign = true;
+          i->lowBits = 0;
           i->zeroAbove = i->signBits = 0;
+          SmallVec<Inst*, 4> sx;
+          for (Inst* u : i->users)
+            if (!u->dead && u->op == Op::SExt && (u32)u->imm == i->size * 8u)
+              sx.push(u);
+          for (Inst* u : sx)
+            replace(u, i);
           irEpoch++;
           memEpoch++;
           changed = true;

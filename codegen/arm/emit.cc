@@ -114,6 +114,7 @@ ARM::ARM(bool macos, bool krnl) {
   setRelocs(relocRows);
   this->krnl = krnl;
   frameEdges = true;
+  hasEarlyDef = true;
   trap = 0xd4200020;  // brk #1
   trapBytes = 4;
   name = macos ? "arm64-macos" : krnl ? "arm64-krnl"

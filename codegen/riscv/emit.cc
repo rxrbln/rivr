@@ -308,6 +308,7 @@ static const RelocRow relocRows[] = {
 RISCV::RISCV(bool rv64, bool krnl) : w64(rv64), krnl(krnl) {
   setRelocs(relocRows);
   stackOps = true;
+  hasEarlyDef = true;
   frameEdges = saveApart = true;
   trap = 0x00100073;  // ebreak
   trapBytes = 4;

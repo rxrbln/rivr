@@ -230,6 +230,9 @@ struct Target : TargetCost, ObjTarget {
   virtual bool dispFits(const MInst& m, i64 d) { return false; }
   // m overwrites the return address register outside calls (the frame saves it)
   virtual bool writesRA(const MInst& m) { return false; }
+  bool hasEarlyDef = false;
+  bool hasBranchDef = false;
+  bool hasWritesRA = false;
   // m writes or clobbers the target's flags resource (fast path for ISel::writesFlags)
   virtual bool writesFlags(const MInst& m);
   // m writes its defs as it reads its uses (an i860 pipelined operation
@@ -421,7 +424,7 @@ void placeBlocks(MFunc& f, Target& T);
 void duplicateTails(MFunc& f, Target& T);
 
 inline bool blockJump(Target& T, const MInst& m) {
-  return m.op != OP_TABLE && m.op != OP_ASM && m.op != OP_SAFEPOINT && T.symKind(m.op) == SYM_BLOCK && (!m.nd || T.branchDef(m));
+  return m.op != OP_TABLE && m.op != OP_ASM && m.op != OP_SAFEPOINT && T.symKind(m.op) == SYM_BLOCK && (!m.nd || (T.hasBranchDef && T.branchDef(m)));
 }
 
 // The index of the first jump of a block that other instructions follow, the

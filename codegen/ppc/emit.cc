@@ -63,6 +63,7 @@ static const RelocRow relocRows[] = {
 PPC::PPC(bool be, bool word32, bool krnl, bool macos) : w32(word32), krnl(krnl) {
   setRelocs(relocRows);
   stackOps = true;
+  hasWritesRA = w32;
   frameEdges = saveApart = true;
   fminmaxModes = 0;    // VSX enables FMM_NUM (and FMM_IEEE on ISA 3.0) in enableExt
   froundModes = 0x0f;  // frin rounds halves away from zero, none to even
