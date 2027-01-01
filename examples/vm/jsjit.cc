@@ -2113,7 +2113,7 @@ struct JSPrimBox {
 struct OpenIter {
   JSVal iter = JS_UNDEF;
   ErrFrame* errFrame = nullptr;
-  size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator
+  size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator or a JitTryFrame
   bool stepping = false;       // an error of next() does not close it
 };
 struct JSPromise {
@@ -4562,6 +4562,10 @@ struct JSRuntime {
   };
   ErrFrame* errTop = nullptr;
   JitTryFrame* jitTryTop = nullptr;
+  // errFrame and tryDepth of an iterator that is opened now
+  OpenIter openIterNow(JSVal iter) const {
+    return {iter, errTop, jitTryTop && errTop == &jitTryTop->ef ? jitTryTop->depth : SIZE_MAX};
+  }
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;
   void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
@@ -13112,8 +13116,8 @@ struct JSRuntime {
     pendingNewTarget = JS_UNDEF;
     pendingNewTargetCl = nullptr;
     if (errTop) {
-      // Those that the error leaves, which a try around them in the same generator does not keep open
-      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : 0;
+      // Those that the error leaves; the others are outside of the try that catches it in the same generator or JitTryFrame
+      const size_t tries = errTop->gen ? errTop->gen->tryStack.size() : jitTryTop && errTop == &jitTryTop->ef ? jitTryTop->depth : 0;
       const auto leaves = [&] { return !openIters.empty() && openIters.back().errFrame == errTop && openIters.back().tryDepth >= tries; };
       if (v != JS_RET_SENTINEL && leaves()) {
         JSVal savedV = v;
@@ -13220,7 +13224,7 @@ struct JSRuntime {
   template <bool IsGen>
   JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
                      ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0, bool allowOsr = true,
-                     const u32* initCatchPcs = nullptr, u32 initCatchCount = 0);
+                     const JitTryFrame* left = nullptr);
   static bool canJitTryProto(const JSProto* p);
   [[gnu::noinline]] bool tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase, size_t savedTop,
                                     u32 tgt, JSVal& out);
@@ -36230,7 +36234,7 @@ static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const
     rt->vtop = locBase + nloc;
     rt->gcTop = gfTry.prev;
     return rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop,
-                                   catchPc, false, tf.depth ? tf.catchPcs : nullptr, tf.depth);
+                                   catchPc, false, &tf);
   }
   JSVal rv = proto->jitTryInner(rt, cl, thisVal, args, argc);
   rt->errTop = tf.ef.prev;
@@ -37947,7 +37951,7 @@ static JSVal js_iter_len(JSVal v) {
 // It is among openIters until it is done
 static JSVal patternStep(JSRuntime* rt, JSVal iter, PatStep what, bool first) {
   if (first)
-    rt->openIters.push_back(OpenIter{iter, rt->errTop});
+    rt->openIters.push_back(rt->openIterNow(iter));
   size_t at = rt->openIters.size();
   while (at && rt->openIters[at - 1].iter != iter)
     at--;
@@ -37995,7 +37999,7 @@ static JSVal js_iter_track(JSRuntime* rt, JSVal iter, uintptr_t mode) {
     return JS_UNDEF;
   }
   if (mode == 0) {
-    rt->openIters.push_back(OpenIter{iter, rt->errTop, SIZE_MAX});
+    rt->openIters.push_back(rt->openIterNow(iter));
     return JS_UNDEF;
   }
   bool open = false;
@@ -48279,7 +48283,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 template <bool IsGen>
 JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u32 argc, JSObject* genObj, JSGenObj* gp,
                               ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc, bool allowOsr,
-                              const u32* initCatchPcs, u32 initCatchCount) {
+                              const JitTryFrame* left) {
   const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
@@ -48381,14 +48385,23 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     }
   } tryStack;
   if constexpr (!IsGen) {
-    if (initCatchCount > 0 && initCatchPcs) {
+    // The iterators that stay open belong to the same try as before
+    const auto keepIters = [&](size_t depth) {
+      for (OpenIter& oi : openIters)
+        if (oi.errFrame == &left->ef && oi.tryDepth == depth)
+          oi.errFrame = errTop, oi.tryDepth = SIZE_MAX;
+    };
+    if (left)
+      keepIters(0);
+    if (left && left->depth) {
       tryStack.make(this);
-      for (volatile u32 ti = 0; ti < initCatchCount; ti++) {
+      for (volatile u32 ti = 0; ti < left->depth; ti++) {
         tryStack->emplace_back();
         LocalTry& lt = tryStack->back();
         lt.depth = tryStack->size() - 1;
         pushErrFrame(lt.ef);
-        lt.ef.catchPc = initCatchPcs[ti];
+        lt.ef.catchPc = left->catchPcs[ti];
+        keepIters(ti + 1);
         if (setjmp(lt.ef.env) != 0) {
           ErrFrame* cur = errTop;
           errTop = cur->prev;
