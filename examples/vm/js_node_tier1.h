@@ -265,7 +265,7 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::PlacedFrame& f) {
 }
 
 bool JSRuntime::errorPlace(JSVal error, std::string& url, u32& line, u32& column) {
-  if (const ThrowPlace& t = throwPlace; error == thrownVal && (t.proto || t.line)) {
+  if (const ThrowPlace& t = throwPlace; error == placedVal && (t.proto || t.line)) {
     url = t.proto ? t.proto->fileName : t.url;
     line = t.line;
     column = t.column;

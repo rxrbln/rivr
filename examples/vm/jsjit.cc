@@ -4585,7 +4585,8 @@ struct JSRuntime {
     return {iter, errTop, jitTryTop && errTop == &jitTryTop->ef ? jitTryTop->depth() : SIZE_MAX};
   }
   JSGenObj* activeSyncGen = nullptr;
-  JSVal thrownVal = JS_UNDEF;
+  JSVal thrownVal = JS_UNDEF;  // until a script catches it
+  JSVal placedVal = JS_TDZ;    // what throwPlace belongs to; only compared, so it holds nothing
   void (*hostMarkRoots)(JSRuntime*, void*) = nullptr;
   // Called in every collection when all that is reachable is marked, and again until neither it nor a WeakMap marks
   // more. It may ask isValMarked() and mark, and returns whether it marked something. hostMarked has the objects with
@@ -6372,6 +6373,8 @@ struct JSRuntime {
         markObj(aw.promiseObj);
     for (const auto& oi : openIters)
       markVal(oi.iter);
+    if (!pendingNewTargetCl)
+      pendingNewTarget = JS_UNDEF;  // the constructor has it
     for (JSVal v : {pendingNewTarget, alsContext, mathVal, intlVal, evalFnVal, globalThisVal, throwTypeErrorFn, atomicsVal, jsonVal, consoleVal, perfVal, dateVal,
                     processVal, processEnvVal, scriptArgsVal, reflectVal, requireVal, moduleVal, exportsVal, fsModVal,
                     fsPromisesModVal, pathModVal, eventsModVal, cryptoModVal, bufferModVal, urlModVal, utilModVal,
@@ -7076,6 +7079,8 @@ struct JSRuntime {
       dropScopedProtos();
       dropModules(this);
     }
+    if (isHeapVal(placedVal) && !isValMarked(placedVal))
+      placedVal = JS_TDZ;
     pruneWeakVec(liveWeakMaps);
     pruneWeakVec(liveWeakSets);
     pruneWeakVec(liveWeakRefs);
@@ -13445,18 +13450,18 @@ struct JSRuntime {
 
   // Of a throw statement: throwVal() is for natives, which also pass on errors
   [[noreturn, gnu::noinline, gnu::cold]] void throwStmt(JSVal v) {
-    thrownVal = JS_TDZ;
+    placedVal = JS_TDZ;
     throwVal(v);
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwVal(JSVal v) {
-    if (v != thrownVal) {
+    if (v != placedVal) {
       throwPlace = {};
       if (const auto f = framesNow(1); !f.empty()) {
         throwPlace.proto = f[0].proto;
         throwPlace.off = f[0].off;
       }
     }
-    thrownVal = v;
+    thrownVal = placedVal = v;
     pendingNewTarget = JS_UNDEF;
     pendingNewTargetCl = nullptr;
     if (errTop) {
@@ -45647,6 +45652,9 @@ struct Compiler {
           emit(BcOp::GetThrown);
           emit(cap ? BcOp::StoreCell : BcOp::StoreLocal, cs);
           emit(BcOp::Pop);
+        } else {
+          emit(BcOp::GetThrown);  // the runtime lets go of it
+          emit(BcOp::Pop);
         }
         if (!catchNames.empty() && s->b && s->b->kind == AstKind::Block) {
           validateBlockEarlyErrors(s->b, &catchNames);
@@ -47654,7 +47662,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (in.imm)
         throwVal(pop());
       throwStmt(pop());
-    case BcOp::GetThrown: push(thrownVal); break;
+    case BcOp::GetThrown: push(std::exchange(thrownVal, JS_UNDEF)); break;
     case BcOp::NewObj: {
       u32 n = (u32)proto->objLits[in.imm].size();
       push(withArgs(n, 0, [&](JSVal* p) { return js_new_obj(this, proto, in.imm, p); }));
@@ -80308,6 +80316,7 @@ struct JitLower {
           break;
         case BcOp::GetThrown:
           vst.push_back({ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), TC_GC_STATE), VK_ANY});
+          stVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), kVal(f, cur, (i64)JS_UNDEF), TC_GC_STATE);
           break;
         case BcOp::Await:
           break;
@@ -87573,6 +87582,21 @@ static bool runColdCacheRegressions(bool verifyIr) {
     if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
       fprintf(stderr, "FAIL caches of code that ran once (mode=%d): %s\n", mode, bad.c_str());
       ok = false;
+    }
+    // Nor does anything keep the last error that a script caught and the last new.target
+    for (const char* src : {"(d => { try { throw { d }; } catch { } return d; })({})", "(d => { try { throw { d }; } catch (e) { e = 1; } return d; })({})",
+                            "(d => { (() => { try { throw { d }; } finally { return; } })(); return d; })({})",
+                            "(() => { let d; const f = () => { try { throw { d }; } catch { return 1; } }; for (let i = 0; i < 20000; i++) { d = {}; f(); } return d; })()",
+                            "(d => { class A { constructor() { this.a = 1; } } class B extends A { constructor() { super(); this.b = 2; } } class C extends B { constructor() { super(); this.c = 3; } m() { return d; } }"
+                            " const make = () => new C(); for (let i = 0; i < 30000; i++) make(); return d; })({})"}) {
+      ok &= evalRegression(rt, (std::string("var last = new WeakRef(") + src + ");").c_str(), false);
+      rt.drainMicrotasks();
+      rt.collectGC(true);
+      rt.collectGC(true);
+      if (rt.toString(rt.evalSource("typeof last.deref()", true)) != "undefined") {
+        fprintf(stderr, "FAIL still held (mode=%d): %s\n", mode, src);
+        ok = false;
+      }
     }
   }
   return ok;
