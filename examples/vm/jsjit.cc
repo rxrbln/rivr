@@ -6421,6 +6421,19 @@ struct JSRuntime {
   }
   JSVal scriptScopeObj(u32 scope) const { return scope && scriptScopes[scope].obj ? fromPtr(TAG_OBJ, scriptScopes[scope].obj) : globalThisVal; }
   u32 activeScope() const { return curScope; }
+  // Scope of the code that a function of the global object `self` runs: parent.eval() sees the names of the parent
+  u32 scopeOfCall(JSVal self) const {
+    if (self == globalThisVal)
+      return 0;
+    if (!hasScriptScopes || !isTag(self, TAG_OBJ))
+      return curScope;
+    if (const auto it = scriptScopeIds.find(asPtr<JSObject>(self)); it != scriptScopeIds.end())
+      return it->second;
+    for (u32 i = 1; i < (u32)scriptScopes.size(); i++)
+      if (scriptScopes[i].obj && scriptScopes[i].self == self)
+        return i;
+    return curScope;
+  }
   // Whether a call has to set curScope
   bool isOtherScope(const JSProto* callee, u32 from) const {
     return hasScriptScopes && callee->callScope != kAnyScope && callee->callScope != from;
@@ -31158,7 +31171,7 @@ static JSVal natSetIoTick(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 // --- eval, new Function & CommonJS require ---
-static JSVal natEval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+static JSVal natEval(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->hasEval = true;
   if (n == 0)
     return JS_UNDEF;
@@ -31166,7 +31179,7 @@ static JSVal natEval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return a[0];
   std::string_view src = strView(asPtr<JSString>(a[0]));
   rt->checkEvalAllowed(src);
-  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->activeScope());
+  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th));
 }
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
   std::string params, body;
@@ -80658,8 +80671,8 @@ static const char* const kHiddenPropScript = R"JS(
 // Scripts with a global object of their own, as those of a frame
 [[gnu::noinline, gnu::cold]] static bool runScriptScopeRegressions(bool verifyIr) {
   static const char* const kSetup = R"JS(
-    var log = [], outer = 1, name = 'outer', undefinedInFrame = 1;
-    const mk = () => { const w = { log, Array, Object, Function, eval, Math, String, Error, Symbol, name: 'frame', [Symbol.unscopables]: { name: true } }; w.window = w.globalThis = w; w.nat = [].concat; return w; };
+    var log = [], outer = 1, name = 'outer', undefinedInFrame = 1, page = globalThis; const lexical = 2;
+    const mk = () => { const w = { log, page, Array, Object, Function, eval, Math, String, Error, Symbol, name: 'frame', [Symbol.unscopables]: { name: true } }; w.window = w.globalThis = w; w.nat = [].concat; return w; };
     var A = mk(), B = mk(), C = null; C = mk();
   )JS";
   // the object, and the script for it
@@ -80683,12 +80696,13 @@ static const char* const kHiddenPropScript = R"JS(
       {"A", "let later = 2"},
       {"B", R"JS('use strict'; let l = 'b'; var v = 'B'; log.push(l, v, window.v, this === window, typeof K, typeof later); window.a = 1; a = 2; log.push(window.a); function s() { return this; } log.push(s());)JS"},
       {"C", "let big = new Array(10); const fn = () => big; var keep = 1"},
-      {nullptr, "log.push(typeof v, typeof later, typeof l, name, A.fromA.call(undefined).join(), A.fromA().join(), Object.keys(globalThis).includes('later')); C = null; undefined"},
+      {"B", "log.push(page.eval('typeof lexical'), (0, eval)('typeof lexical'), page.A.eval('later'), window.eval('l'), [eval][0]('typeof l'), eval.call(page, 'lexical'));"},
+      {nullptr, "log.push(A.eval('typeof lexical + later'), globalThis.eval('lexical'), typeof v, typeof later, typeof l, name, A.fromA.call(undefined).join(), A.fromA().join(), Object.keys(globalThis).includes('later')); C = null; undefined"},
   };
   static const char* const kWant =
       "true,1,1,function,,,,undefined,undefined,frame,true,true,,true,11,7,true,undefined,8,TypeErrorAssignment to constant variable.,nowhere is not defined,3,"
       "undeclared is not defined,true,L,8,frame,true,1,8,undefined,14,4,1,x,9,2,2,undefined,2,7,4498500,4498500,function,7,,4,2,"
-      "SyntaxError: Identifier 'later' has already been declared,b,B,B,true,undefined,undefined,2,,"
+      "SyntaxError: Identifier 'later' has already been declared,b,B,B,true,undefined,undefined,2,,number,undefined,L,b,string,2,undefinedL,2,"
       "undefined,undefined,undefined,outer,L,true,1,L,true,1,false";
   bool ok = true;
   for (int mode = 0; mode < 2; mode++) {
