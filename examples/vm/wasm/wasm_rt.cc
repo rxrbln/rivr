@@ -57,6 +57,7 @@ const char* trapMessage(int32_t code) {
   case TRAP_ARRAY_SIZE: return "wasm trap: requested new array is too large";
   case TRAP_NO_MEMORY: return "wasm trap: no memory for an object";
   case TRAP_OOB_SEGMENT: return "wasm trap: access beyond the end of a segment";
+  case TRAP_ENDED: return "wasm trap: ended by the host";
   case TRAP_OOB_STRING: return "wasm trap: access beyond the end of a string";
   case TRAP_COMPILE: return "wasm trap: the function could not be compiled";
   case TRAP_NULL_EXN: return "wasm trap: null exception reference";
@@ -653,11 +654,11 @@ void Instance::linkFunctions() {
   _ctx.funcCells = _funcCells.data();
 }
 
-std::shared_ptr<CompiledModule> Module::compiled(bool verifyIR, bool guardMem0, std::string& err) {
+std::shared_ptr<CompiledModule> Module::compiled(const CodeOptions& options, std::string& err) {
   static thread_local const std::shared_ptr<void> self = std::make_shared<char>();
   const std::lock_guard<std::mutex> hold(_codes->lock);
   for (ThreadCode& c : _codes->list) {
-    if (c.verifyIR != verifyIR || c.guardMem0 != guardMem0)
+    if (!(c.options == options))
       continue;
     const bool isFree = c.thread.expired() && c.code.use_count() == 1;
     if (!isFree && c.thread.lock() != self)
@@ -667,9 +668,9 @@ std::shared_ptr<CompiledModule> Module::compiled(bool verifyIR, bool guardMem0, 
     return c.code;
   }
   auto code = std::make_shared<CompiledModule>();
-  if (!code->begin(*this, verifyIR, guardMem0, err))
+  if (!code->begin(*this, options, err))
     return nullptr;
-  _codes->list.push_back({self, verifyIR, guardMem0, code});
+  _codes->list.push_back({self, options, code});
   return code;
 }
 
@@ -770,6 +771,23 @@ static GcObject* arrayAt(WasmCtx* ctx, uint64_t ref, uint32_t at, uint32_t n) {
     rivr_wasm_trap(ctx, TRAP_OOB_ARRAY);
   return o;
 }
+
+// Called about every two milliseconds: the number of rounds follows the time that the last ones took
+int32_t Instance::pollHost() {
+  static constexpr double kEveryMs = 2;
+  static constexpr int32_t kMin = 16, kMax = 1 << 24;
+  const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double took = std::max(now - _polledAt, 1e-3);
+  _polledAt = now;
+  // not more at once, as the time may have gone elsewhere or the next loop may do more
+  const double rounds = _pollRounds * std::clamp(kEveryMs / took, 0.125, 2.0);
+  _pollRounds = (int32_t)std::clamp(rounds, (double)kMin, (double)kMax);
+  if (_poll && _poll())
+    rivr_wasm_trap(&_ctx, TRAP_ENDED);
+  return _ctx.rounds = _pollRounds;
+}
+
+int32_t rivr_wasm_poll(WasmCtx* ctx, int32_t) { return ctx->inst->pollHost(); }
 
 bool isRefOf(uint64_t ref, ValType type) {
   if (ref == REF_NULL)
@@ -1186,9 +1204,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // 2b. Compile module (using guard-page elision only on 64-bit hosts when memory 0 is guarded).
-  bool guardMem0 = (sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded());
+  CodeOptions options;
+  options.verifyIR = verifyIR;
+  options.guardMem0 = sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded();
+  options.isPolled = (bool)(_poll = imports.poll);
   std::string compErr;
-  _compiled = _mod->compiled(verifyIR, guardMem0, compErr);
+  _compiled = _mod->compiled(options, compErr);
   if (!_compiled)
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
   _compiled->users.push_back(this);

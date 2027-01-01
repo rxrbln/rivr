@@ -2293,11 +2293,59 @@ static int runTests(bool verifyIR) {
     check("le_atomic64", inst.call("le_atomic64", {}, res, &err) && res[0].u.i64 == 0x1122334455668787LL);
   }
 
+  // A host that is asked from time to time ends loops and calls without end
+  {
+    // wasm-as of: spin, loop without end; tail, return_call of itself; ping, of each other; fib; nest, count: short and
+    // long loops that end
+    static const uint8_t kPoll[] = {
+        0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 3, 13, 12, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 6, 6, 1, 127, 1, 65, 0, 11, 7, 47, 7, 1, 110, 3, 0, 4, 115, 112, 105, 110, 0, 0, 4, 116, 97, 105,
+        108, 0, 1, 4, 112, 105, 110, 103, 0, 2, 3, 102, 105, 98, 0, 4, 4, 110, 101, 115, 116, 0, 10, 5, 99, 111,
+        117, 110, 116, 0, 11, 10, 148, 2, 12, 15, 0, 3, 64, 35, 0, 65, 1, 106, 36, 0, 12, 0, 11, 0, 11, 9, 0, 32,
+        0, 65, 1, 106, 18, 1, 11, 9, 0, 32, 0, 65, 1, 106, 18, 3, 11, 6, 0, 32, 0, 18, 2, 11, 28, 0, 32, 0, 65,
+        2, 72, 4, 127, 32, 0, 5, 32, 0, 65, 1, 107, 16, 4, 32, 0, 65, 2, 107, 16, 4, 106, 11, 11, 28, 1, 1, 127,
+        3, 64, 32, 1, 65, 3, 108, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127,
+        3, 64, 32, 1, 65, 5, 16, 5, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3,
+        64, 32, 1, 65, 5, 16, 6, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64,
+        32, 1, 65, 5, 16, 7, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32,
+        1, 65, 5, 16, 8, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 27, 1, 1, 127, 3, 64, 32, 1,
+        65, 5, 16, 9, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11, 33, 1, 2, 127, 3, 64, 32, 2, 65,
+        5, 108, 32, 1, 106, 33, 2, 32, 1, 65, 1, 106, 33, 1, 32, 1, 32, 0, 73, 13, 0, 11, 32, 2, 11};
+    auto m = std::make_shared<rivr_wasm::Module>();
+    std::string err;
+    check("parse_poll", parseModule(kPoll, sizeof kPoll, *m, &err) && validateModule(*m, &err));
+    int polls = 0, endAt = 0;
+    HostImports hi;
+    hi.poll = [&] { return ++polls == endAt; };
+    Instance inst;
+    if (!check("inst_poll", inst.instantiate(m, hi, &err, verifyIR)))
+      std::fprintf(stderr, "  poll err: %s\n", err.c_str());
+    std::vector<Val> res;
+    check("poll_nest", inst.call("nest", {Val::makeI32(3)}, res, &err) && res[0].u.i32 == 1025625);
+    check("poll_count", inst.call("count", {Val::makeI32(3000000)}, res, &err) && res[0].u.i32 == 1083974304);
+    check("poll_fib", inst.call("fib", {Val::makeI32(20)}, res, &err) && res[0].u.i32 == 6765);
+    auto ends = [&](const char* name, int32_t arg) {
+      std::vector<Val> args;
+      if (std::strcmp(name, "spin"))
+        args.push_back(Val::makeI32(arg));
+      polls = 0, endAt = 5;
+      const bool isEnded = !inst.call(name, args, res, &err) && err.find("ended by the host") != std::string::npos;
+      endAt = 0;
+      return isEnded && polls == 5;
+    };
+    check("poll_ends_loop", ends("spin", 0));
+    check("poll_ends_tail", ends("tail", 0));
+    check("poll_ends_ping", ends("ping", 0));
+    check("poll_ends_fib", ends("fib", 60));
+    check("poll_ends_nest", ends("nest", 2000000000));  // no single run of a loop inside gets far
+    check("poll_again", inst.call("fib", {Val::makeI32(20)}, res, &err) && res[0].u.i32 == 6765);
+  }
+
   std::printf("wasmjit: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }
 
-static int runBench() {
+static int runBench(const HostImports& imports) {
   using clk = std::chrono::steady_clock;
   auto msSince = [](clk::time_point t0) {
     return std::chrono::duration<double, std::milli>(clk::now() - t0).count();
@@ -2507,7 +2555,7 @@ static int runBench() {
   if (!parseModule(mod.b.data(), mod.b.size(), *m, &err))
     return 1;
   Instance inst;
-  if (!inst.instantiate(m, HostImports{}, &err, false)) {
+  if (!inst.instantiate(m, imports, &err, false)) {
     std::fprintf(stderr, "bench instantiate error: %s\n", err.c_str());
     return 1;
   }
@@ -2540,6 +2588,7 @@ int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose);
 
 int main(int argc, char** argv) {
   bool test = false, bench = false, verifyIR = false, verbose = false;
+  rivr_wasm::HostImports imports;
   const char* specJson = nullptr;
   const char* file = nullptr;
   const char* exportName = nullptr;
@@ -2551,6 +2600,8 @@ int main(int argc, char** argv) {
       bench = true;
     else if (std::strcmp(argv[i], "--verify-ir") == 0)
       verifyIR = true;
+    else if (std::strcmp(argv[i], "--poll") == 0)
+      imports.poll = [] { return false; };
     else if (std::strcmp(argv[i], "--verbose") == 0)
       verbose = true;
     else if (std::strcmp(argv[i], "--spec-json") == 0 && i + 1 < argc)
@@ -2566,10 +2617,10 @@ int main(int argc, char** argv) {
   if (test)
     return runTests(verifyIR);
   if (bench)
-    return runBench();
+    return runBench(imports);
   if (!file) {
     std::fprintf(stderr,
-                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--verbose] [--spec-json <file.json>] "
+                 "usage: wasmjit [--test] [--bench] [--verify-ir] [--poll] [--verbose] [--spec-json <file.json>] "
                  "[file.wasm [export [i32-args...]]]\n");
     return 1;
   }
@@ -2595,7 +2646,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   rivr_wasm::Instance inst;
-  if (!inst.instantiate(mod, rivr_wasm::HostImports{}, &err, verifyIR)) {
+  if (!inst.instantiate(mod, imports, &err, verifyIR)) {
     std::fprintf(stderr, "instantiate error: %s\n", err.c_str());
     return 1;
   }

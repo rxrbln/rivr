@@ -151,6 +151,7 @@ enum HostId : u32 {
   H_HOST_CALL,
   H_FIRST_CALL,
   H_IS_SUBTYPE,
+  H_POLL,
   H_STRUCT_NEW,
   H_ARRAY_NEW,
   H_ARRAY_NEW_SEG,
@@ -214,6 +215,7 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_host_call", (void*)rivr_wasm_host_call, IT_VOID, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_first_call", (void*)rivr_wasm_first_call, IT_W, 1, {IT_W}},
     {"rivr_wasm_is_subtype", (void*)rivr_wasm_is_subtype, IT_W, 2, {IT_W, IT_W}},
+    {"rivr_wasm_poll", (void*)rivr_wasm_poll, IT_W, 2, {IT_W, IT_W}},
     {"rivr_wasm_struct_new", (void*)rivr_wasm_struct_new, IT_W, 2, {IT_W, IT_W}},
     {"rivr_wasm_array_new", (void*)rivr_wasm_array_new, kI64Ty, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_array_new_seg", (void*)rivr_wasm_array_new_seg, kI64Ty, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
@@ -605,7 +607,7 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
 
 // What the code of a function needs around its body
 struct BodyInfo {
-  bool tryTable = false, call = false, callInLoop = false, loop = false, complex = false, noTrap = true;
+  bool tryTable = false, call = false, callInLoop = false, loop = false, tail = false, complex = false, noTrap = true;
   uint32_t selfCalls = 0;
 };
 
@@ -648,6 +650,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
     case 0x14: calls(); break;
     case 0x11:
     case 0x13:
+      bi.tail |= in.op == 0x13;
       calls();
       bi.complex = true;
       break;
@@ -655,6 +658,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
     case 0x09:
     case 0x12:
     case 0x15:
+      bi.tail |= in.op == 0x12 || in.op == 0x15;
       bi.complex = true;
       bi.noTrap = false;
       break;
@@ -676,7 +680,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
 struct WasmCode {
   const Module& mod;
   CompiledModule& out;
-  const bool guardMem0, verifyIR;
+  const bool guardMem0, verifyIR, isPolled;
   std::unique_ptr<Target> target;
   JitCodeCache cache;
   std::vector<std::unique_ptr<JitImage>> images;
@@ -704,7 +708,7 @@ struct WasmCode {
   std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
   std::vector<EntryFn> entries;          // per type
 
-  WasmCode(const Module& m, CompiledModule& o, bool guard, bool verify);
+  WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options);
   bool begin(std::string& err);
   bool compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err);
   bool makeStubs(const std::vector<uint32_t>& funcs, std::string& err);
@@ -1467,9 +1471,56 @@ struct WasmCompiler {
         cachedFixedEntries[ti] = loadField(f, cur, tv, offsetof(TableView, entries), kPtrSz, IT_W, false, false, TC_RO);
       }
     }
+    // With a host to ask from time to time: loops count their rounds in a variable, which takes part in the count of the
+    // context, and functions that call themselves or end with a call count there
+    const bool isPolled = code.isPolled && !peel;
+    const bool hasRounds = isPolled && bi.loop, countsCalls = isPolled && (bi.tail || bi.selfCalls);
+    u32 roundsSlot = 0, roundsAtSlot = 0;  // what is left, and what was left at the start
+    auto ctxRounds = [&] {
+      return loadField(f, cur, ctx, offsetof(WasmCtx, rounds), 4, IT_W, true, true, TC_WASM_CTX);
+    };
+    // Goes on in a new block with the number of rounds that are left after one more
+    auto emitRound = [&](Inst* left, const auto& renew) {
+      left = emit(f, cur, Op::Sub, IT_W, left, cnst(f, cur, 1));
+      renew(cur, left, false);
+      Block* pollB = newBlk(f);
+      Block* goOnB = newBlk(f);
+      vmEmitCondBrProb(f, cur, emit(f, cur, Op::LtS, IT_W, left, cnst(f, cur, 0)), pollB, goOnB, VM_PROB_UNLIKELY);
+      const u32 poll = hostFn(H_POLL);
+      M.funcs[poll]->isPure = true;  // so that values stay in registers across it. Its argument is another one each time
+      renew(pollB, emitCall(f, pollB, poll, IT_W, {ctx, left}), true);
+      br(f, pollB, goOnB);
+      cur = goOnB;
+    };
+    auto emitLoopRound = [&] {
+      emitRound(loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable),
+                [&](Block* b, Inst* left, bool isNew) {
+                  storeField(f, b, slotAddr(f, b, roundsSlot), 0, left, 4, hasTryTable);
+                  if (isNew)
+                    storeField(f, b, slotAddr(f, b, roundsAtSlot), 0, left, 4, hasTryTable);
+                });
+    };
+    auto emitLeave = [&] {
+      if (!hasRounds)
+        return;
+      Inst* left = loadField(f, cur, slotAddr(f, cur, roundsSlot), 0, 4, IT_W, true, hasTryTable);
+      Inst* at = loadField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, 4, IT_W, true, hasTryTable);
+      Inst* sum = emit(f, cur, Op::Add, IT_W, ctxRounds(), emit(f, cur, Op::Sub, IT_W, left, at));
+      storeField(f, cur, ctx, offsetof(WasmCtx, rounds), sum, 4, true, TC_WASM_CTX);
+    };
+    if (hasRounds) {
+      roundsSlot = addSlot(f, 4), roundsAtSlot = addSlot(f, 4);
+      Inst* left = ctxRounds();
+      storeField(f, cur, slotAddr(f, cur, roundsSlot), 0, left, 4, hasTryTable);
+      storeField(f, cur, slotAddr(f, cur, roundsAtSlot), 0, left, 4, hasTryTable);
+    }
     Block* selfTailHdr = newBlk(f);
     br(f, cur, selfTailHdr);
     cur = selfTailHdr;
+    if (countsCalls)
+      emitRound(ctxRounds(), [&](Block* b, Inst* left, bool) {
+        storeField(f, b, ctx, offsetof(WasmCtx, rounds), left, 4, true, TC_WASM_CTX);
+      });
     for (uint32_t i = 0; i < fb.locals.size(); i++) {
       ValType lt = fb.locals[i];
       localTypes.push_back(lt);
@@ -2117,6 +2168,8 @@ struct WasmCompiler {
           br(f, cur, hdr);
           cur = hdr;
           cf.breakBlk = hdr;
+          if (hasRounds)
+            emitLoopRound();
           for (size_t k = 0; k < nParams; k++)
             push(loadFromSlot(f, cur, cf.paramSlots[k], cf.paramTypes[k]), cf.paramTypes[k]);
           cstack.push_back(std::move(cf));
@@ -2363,6 +2416,7 @@ struct WasmCompiler {
             std::vector<Inst*> vals(cf.resultTypes.size());
             for (size_t k = 0; k < cf.resultTypes.size(); k++)
               vals[k] = loadFromSlot(f, cur, cf.resultSlots[k], cf.resultTypes[k]);
+            emitLeave();
             emitFuncReturn(f, cur, ctx, ft, vals);
           }
           break;
@@ -2649,6 +2703,7 @@ struct WasmCompiler {
             storeToSlot(f, cur, peel->resSlot, vals[0], ft.results[0]);
           br(f, cur, peel->endBlk);
         } else {
+          emitLeave();
           emitFuncReturn(f, cur, ctx, ft, vals);
         }
         cstack.back().unreachable = true;
@@ -2846,6 +2901,7 @@ struct WasmCompiler {
           std::vector<Inst*> vals(ft.results.size());
           for (size_t k = ft.results.size(); k-- > 0;)
             vals[k] = pop().first;
+          emitLeave();
           emitFuncReturn(f, cur, ctx, ft, vals);
         }
         cstack.back().unreachable = true;
@@ -2904,6 +2960,7 @@ struct WasmCompiler {
           std::vector<Inst*> vals(ft.results.size());
           for (size_t k = ft.results.size(); k-- > 0;)
             vals[k] = pop().first;
+          emitLeave();
           emitFuncReturn(f, cur, ctx, ft, vals);
         }
         cstack.back().unreachable = true;
@@ -2964,6 +3021,7 @@ struct WasmCompiler {
           std::vector<Inst*> vals(ft.results.size());
           for (size_t k = ft.results.size(); k-- > 0;)
             vals[k] = pop().first;
+          emitLeave();
           emitFuncReturn(f, cur, ctx, ft, vals);
         }
         cstack.back().unreachable = true;
@@ -5436,8 +5494,8 @@ struct WasmCompiler {
 
 }  // namespace
 
-WasmCode::WasmCode(const Module& m, CompiledModule& o, bool guard, bool verify)
-    : mod(m), out(o), guardMem0(guard), verifyIR(verify), target(vmMakeHostTarget(true)) {
+WasmCode::WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options)
+    : mod(m), out(o), guardMem0(options.guardMem0), verifyIR(options.verifyIR), isPolled(options.isPolled), target(vmMakeHostTarget(true)) {
   for (const Import& imp : mod.imports)
     if (imp.kind == 0)
       out.funcTypeIds.push_back(imp.typeIdx);
@@ -5680,8 +5738,8 @@ EntryFn WasmCode::entry(uint32_t typeIdx, std::string& err) {
 CompiledModule::CompiledModule() = default;
 CompiledModule::~CompiledModule() = default;
 
-bool CompiledModule::begin(const Module& mod, bool verifyIR, bool guardMem0, std::string& err) {
-  _code = std::make_unique<WasmCode>(mod, *this, guardMem0, verifyIR);
+bool CompiledModule::begin(const Module& mod, const CodeOptions& options, std::string& err) {
+  _code = std::make_unique<WasmCode>(mod, *this, options);
   hasCode.assign(funcTypeIds.size(), false);
   return _code->begin(err);
 }

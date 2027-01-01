@@ -526,6 +526,51 @@ function wasmFailed() {
 }
 )JS";
 
+// The limit of time ends WebAssembly as it ends scripts; no handler on the way sees that
+/* wasm-as -all --disable-compact-imports
+(module
+  (import "m" "back" (func $back (param i32)))
+  (tag $t)
+  (func $spin (export "spin") (param i32) (result i32) (local $n i32)
+    (loop $l (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br_if $l (i32.or (i32.lt_s (local.get 0) (i32.const 0)) (i32.lt_s (local.get $n) (local.get 0)))))
+    (local.get $n))
+  (func (export "held") (param i32) (result i32)
+    (block $h (try_table (catch_all $h) (return (call $spin (local.get 0))))) (i32.const -7))
+  (func (export "over") (param i32) (result i32)
+    (block $h (try_table (catch_all $h) (call $back (local.get 0)) (return (i32.const 1)))) (i32.const -8))
+  (func $deep (export "calls") (param i32) (result i32)
+    (if (i32.eqz (local.get 0)) (then (return (i32.const 0))))
+    (drop (call $deep (i32.sub (local.get 0) (i32.const 1)))) (return_call $deep (i32.sub (local.get 0) (i32.const 1)))))
+*/
+static const char kWasmEndTests[] = R"JS(
+var seen = 0, held = {};
+const e = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 13, 3, 96, 1, 127, 1, 127, 96, 0, 0, 96, 1, 127, 0, 2, 10, 1, 1, 109, 4, 98,
+    97, 99, 107, 0, 2, 3, 5, 4, 0, 0, 0, 0, 13, 3, 1, 0, 1, 7, 30, 4, 4, 115, 112, 105, 110, 0, 1, 4, 104, 101,
+    108, 100, 0, 2, 4, 111, 118, 101, 114, 0, 3, 5, 99, 97, 108, 108, 115, 0, 4, 10, 100, 4, 29, 1, 1, 127, 3, 64,
+    32, 1, 65, 1, 106, 33, 1, 32, 0, 65, 0, 72, 32, 1, 32, 0, 72, 114, 13, 0, 11, 32, 1, 11, 19, 0, 2, 64, 31, 64,
+    1, 2, 0, 32, 0, 16, 1, 15, 11, 0, 11, 65, 121, 11, 21, 0, 2, 64, 31, 64, 1, 2, 0, 32, 0, 16, 0, 65, 1, 15, 11,
+    0, 11, 65, 120, 11, 26, 0, 32, 0, 69, 4, 64, 65, 0, 15, 11, 32, 0, 65, 1, 107, 16, 4, 26, 32, 0, 65, 1, 107,
+    18, 4, 11
+  ])), {m: {back: n => held.spin(n)}}).exports;
+held = e;
+function run(name, n) { try { return e[name](n); } catch (x) { seen++; throw x; } finally { if (n < 0) seen += 100; } }
+const same = () => [run('spin', 9), run('held', 8), run('over', 7), run('calls', 6), seen].join();
+)JS";
+
+[[gnu::noinline]] static std::string errorOf(JSRuntime& rt, const char* source) {
+  ErrFrame ef;
+  rt.pushErrFrame(ef);
+  if (setjmp(ef.env) == 0) {
+    rt.evalSource(source, false);
+    rt.errTop = ef.prev;
+    return "none";
+  }
+  rt.errTop = ef.prev;
+  return rt.toString(rt.thrownVal);
+}
+
 static bool testWasmApi(bool verifyIr) {
   bool ok = true;
   for (const bool jit : {false, true}) {
@@ -537,6 +582,26 @@ static bool testWasmApi(bool verifyIr) {
       const std::string got = rt.toString(rt.evalSource(std::string(name) + "()", true));
       if (got != "OK") {
         fprintf(stderr, "FAIL WebAssembly API (jit %d) %s: %s\n", (int)jit, name, got.c_str());
+        ok = false;
+      }
+    }
+  }
+  for (const bool jit : {false, true}) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = jit;
+    rt.execDeadlineMs = vmNowMs() + 1e7;
+    rt.evalSource(kWasmEndTests, false);
+    for (const char* run : {"run('spin', -1)", "run('held', -1)", "run('over', -1)", "run('calls', 60)"}) {
+      rt.execDeadlineMs = vmNowMs() + 60.0;
+      const std::string error = errorOf(rt, run);
+      const bool timedOut = rt.execTimedOut;
+      rt.execDeadlineMs = vmNowMs() + 1e7;
+      rt.execTimedOut = false;
+      const std::string got = rt.toString(rt.evalSource("same()", true));
+      if (!timedOut || error != "RangeError: Script execution timed out" || got != "9,8,1,0,0") {
+        fprintf(stderr, "FAIL limit of time in WebAssembly (jit %d) %s: %d, %s, %s\n", (int)jit, run, (int)timedOut,
+                error.c_str(), got.c_str());
         ok = false;
       }
     }
