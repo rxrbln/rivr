@@ -40344,7 +40344,8 @@ struct Compiler {
                        Cell,
                        Upval,
                        Global,
-                       With };  // property of an object of `with`, or what the name is without them
+                       With,      // property of an object of `with`, or what the name is without them
+                       Import };  // binding of another module, read only
   struct WithRef;
   struct VarRef {
     VarKind kind;
@@ -40353,6 +40354,7 @@ struct Compiler {
     std::shared_ptr<const WithRef> with = nullptr;
     bool scriptGlobal = false;  // cell with the global object of the script
     bool evalVars = false;      // cell with the variables of evals
+    const FnCtx::LiveImportRef* import = nullptr;
   };
   struct WithRef {
     std::vector<VarRef> objs;  // innermost first
@@ -40433,6 +40435,8 @@ struct Compiler {
   }
   // What a name of the program refers to
   VarRef resolveRef(const std::string& name) {
+    if (const FnCtx::LiveImportRef* li = findLiveImport(name))
+      return VarRef{VarKind::Import, 0, 0, nullptr, false, false, li};
     if (WithRef w = collectWithChain(name); !w.objs.empty()) {
       w.inner = resolveVar(name);
       return VarRef{VarKind::With, rt.internProp(name), 0, std::make_shared<const WithRef>(std::move(w))};
@@ -40596,6 +40600,8 @@ struct Compiler {
             emit(BcOp::GetProp, addPropIC(r.idx));
           },
           [&] { emitLoadMissing(r, forTypeof); });
+    } else if (r.kind == VarKind::Import) {
+      emitLoadLiveImport(*r.import);
     } else if (r.kind == VarKind::Local) {
       emit(BcOp::LoadLocal, r.idx);
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
@@ -40659,6 +40665,10 @@ struct Compiler {
           },
           true);
       fc->withTempsUsed--;
+      return;
+    }
+    if (r.kind == VarKind::Import) {
+      emit(BcOp::ThrowConst);
       return;
     }
     if (r.kind == VarKind::Local || r.kind == VarKind::Cell) {
@@ -44813,12 +44823,7 @@ struct Compiler {
       }
       if (e->op == T_TYPEOF && e->a->kind == AstKind::Ident) {
         // typeof undeclared global safely returns "undefined"
-        if (const VarRef r = resolveRef(e->a->str); r.kind == VarKind::With)
-          emitLoadVar(r, true);
-        else if (const FnCtx::LiveImportRef* li = findLiveImport(e->a->str))
-          emitLoadLiveImport(*li);
-        else
-          emitLoadVar(r, true);
+        emitLoadVar(resolveRef(e->a->str), true);
         emit(BcOp::UnOp, U_TYPEOF);
         return;
       }
@@ -82458,6 +82463,14 @@ var bad = out.every(x => x === true) ? '' : out.join();
     writeTmp(tmpDir / "ca.js", "exports.a = 1; const b = require('./cb'); exports.b = b.b; exports.seen = b.seen;\n");
     writeTmp(tmpDir / "cb.js", "const a = require('./ca'); exports.seen = a.a; exports.b = 2;\n");
     writeTmp(tmpDir / "tla.mjs", "const v = await Promise.resolve(30); export const val = v + 12;\n");
+    writeTmp(tmpDir / "live.mjs", "export let x = 1; export default 5; export function setX(v) { x = v; }\n");
+    writeTmp(tmpDir / "ro.mjs",
+             "import d, { x, setX } from './live.mjs'; import * as ns from './live.mjs';\n"
+             "const all = [() => x = 2, () => x += 2, () => x++, () => --x, () => d = 1, () => ns = 1, () => { [x] = [1]; },\n"
+             "  () => { ({ a: x } = { a: 1 }); }, () => { for (x of [1]); }, () => { for (x in { a: 1 }); }, () => x &&= 3];\n"
+             "const thrown = all.map(f => { try { f(); } catch (e) { return e.name; } });\n"
+             "setX(40);\n"
+             "export const res = `${thrown.filter(e => e === 'TypeError').length === all.length},${x},${d},${x ||= 3},${x ?\?= 3},${(x => x = 9)(1)}`;\n");
     rtCore.currentDir = tmpDir.string();
     rtCore.evalSource(
         "var r3ModRes = '';\n"
@@ -82467,12 +82480,12 @@ var bad = out.every(x => x === true) ? '' : out.join();
         "import { createHash } from 'node:crypto';\n"
         "const pkg = require('demo-pkg'), psub = require('demo-pkg/sub'), cfg = require('./cfg.json'), ca = require('./ca');\n"
         "const tla = await import('./tla.mjs');\n"
-        "const dp = await import('node:path');\n"
+        "const dp = await import('node:path'), ro = await import('./ro.mjs');\n"
         "const h = createHash('md5').update('a').digest('hex').slice(0, 8);\n"
-        "r3ModRes = `${c1.mul(6, 7)}:${c1 === c2}:${c1.n}:${defV + inc(K)}:${pMod.basename('/x/y.js')}:${h}:${pkg.v}:${psub.d(4)}:${cfg.ok},${cfg.n}:${ca.a},${ca.b},${ca.seen}:${tla.val}:${dp.extname('a.mjs')}`;\n",
+        "r3ModRes = `${c1.mul(6, 7)}:${c1 === c2}:${c1.n}:${defV + inc(K)}:${pMod.basename('/x/y.js')}:${h}:${pkg.v}:${psub.d(4)}:${cfg.ok},${cfg.n}:${ca.a},${ca.b},${ca.seen}:${tla.val}:${dp.extname('a.mjs')}:${ro.res}`;\n",
         false);
     rtCore.runEventLoop();
-    modOk = (rtCore.toString(findCore("r3ModRes")) == "42:true:1:108:y.js:0cc175b9:55:12:true,9:1,2,1:42:.mjs");
+    modOk = (rtCore.toString(findCore("r3ModRes")) == "42:true:1:108:y.js:0cc175b9:55:12:true,9:1,2,1:42:.mjs:true,40,5,40,40,9");
     fs::remove_all(tmpDir, ec);
   }
 
