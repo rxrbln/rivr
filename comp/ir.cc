@@ -731,8 +731,14 @@ void addArg(Inst* i, Inst* a) {
   bump(i);
   if (isMemOrAddrOp(i->op) || isMemOrAddrOp(a->op))
     memEpoch++;
-  i->args.push(a);
-  a->users.push(i);
+  if (__builtin_expect(i->args.n < i->args.cap, 1))
+    i->args.p[i->args.n++] = a;
+  else
+    i->args.push(a);
+  if (__builtin_expect(a->users.n < a->users.cap, 1))
+    a->users.p[a->users.n++] = i;
+  else
+    a->users.push(i);
 }
 
 const Loc IRFunc::zeroLoc = {};
@@ -805,25 +811,37 @@ Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a, 
 
 Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc) {
   Inst* i = newInst(op, ty, bb, loc);
-  bb->insts.push(i);
+  if (__builtin_expect(bb->insts.n < bb->insts.cap, 1))
+    bb->insts.p[bb->insts.n++] = i;
+  else
+    bb->insts.push(i);
   return i;
 }
 
 Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a) {
   Inst* i = newInst(op, ty, bb, loc, a);
-  bb->insts.push(i);
+  if (__builtin_expect(bb->insts.n < bb->insts.cap, 1))
+    bb->insts.p[bb->insts.n++] = i;
+  else
+    bb->insts.push(i);
   return i;
 }
 
 Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b) {
   Inst* i = newInst(op, ty, bb, loc, a, b);
-  bb->insts.push(i);
+  if (__builtin_expect(bb->insts.n < bb->insts.cap, 1))
+    bb->insts.p[bb->insts.n++] = i;
+  else
+    bb->insts.push(i);
   return i;
 }
 
 Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c) {
   Inst* i = newInst(op, ty, bb, loc, a, b, c);
-  bb->insts.push(i);
+  if (__builtin_expect(bb->insts.n < bb->insts.cap, 1))
+    bb->insts.p[bb->insts.n++] = i;
+  else
+    bb->insts.push(i);
   return i;
 }
 

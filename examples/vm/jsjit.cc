@@ -1086,7 +1086,7 @@ struct JitUseScope {
   }
 };
 template <typename P>
-static inline P* jitUse(P* p) {
+[[gnu::always_inline]] static inline P* jitUse(P* p) {
   p->jitSeen = true;
   if (p->singleClosure)
     p->singleClosure->flags |= CL_FOLDED;
@@ -1403,6 +1403,7 @@ struct JSProto {
   u32 jitTier2Ms = 0;  // ms since rt.startTimeMs when Tier 2 was first installed
   u32 icGen = 0;
   u32 jitProtoEpoch = 0;
+  u32 lastDeoptPc = UINT32_MAX;
   u8 asyncQueued = 0;
 };
 
@@ -3289,6 +3290,12 @@ struct JSRuntime {
         return false;
     return true;
   }
+  static inline bool protoChainNoAcc(JSObject* pr) {
+    for (JSObject* p = pr; p; p = p->proto)
+      if (__builtin_expect(p->flags & (OBJ_HAS_ACC | OBJ_PROXY), 0))
+        return false;
+    return true;
+  }
   inline void markPidRO(u32 pid) {
     if (pid >= pidHasRO.size())
       pidHasRO.resize(pid + 1, 0);
@@ -3320,7 +3327,7 @@ struct JSRuntime {
   };
   static_assert(sizeof(MegaSetEntry) == 16, "MegaSetEntry must be 16 bytes");
   static_assert(offsetof(MegaSetEntry, shapeId) == 0 && offsetof(MegaSetEntry, pid) == 4, "MegaSetEntry key layout");
-  static constexpr u32 MEGA_GET_MASK = 8191u, MEGA_SET_MASK = 16383u;
+  static constexpr u32 MEGA_GET_MASK = 16383u, MEGA_SET_MASK = 16383u;
   std::unique_ptr<MegaGetEntry[]> megaGetCache;
   std::unique_ptr<MegaSetEntry[]> megaSetCache;
   bool megaGetHasProto = false;
@@ -4362,7 +4369,8 @@ struct JSRuntime {
     if (owner->jitTier < 2) {
       if (owner->asyncQueued || owner->code.size() > 1536u || isOwnAsyncJitFull())
         return;
-      if (++owner->icMisses < (owner->hasLoops ? 64u : 256u))
+      u16 t1IcThresh = owner->hasLoops ? 64u : (protos.size() >= 600u ? 1024u : 256u);
+      if (++owner->icMisses < t1IcThresh)
         return;
       owner->icMisses = 0;
       if (jitCompileBatch(owner, UINT32_MAX, true, 2u, false, true))
@@ -10396,7 +10404,8 @@ struct JSRuntime {
         if (e.kind == PK_GETTER && e.shapeId == o->shapeId && e.proto == o->proto && e.epoch == propProtoEp(pid))
           return call(e.cachedVal, fromPtr(TAG_OBJ, o), nullptr, 0);
       }
-    } else if (!skipMega && megaGetCache && !(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) && receiver == 0) {
+    } else if (!skipMega && megaGetCache && !(o->flags & (OBJ_NATIVE | OBJ_DICT)) &&
+               (!(o->flags & OBJ_HAS_ACC) || !hasAnyAccessor(pid)) && receiver == 0) {
       const MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
       if (me.shapeId == o->shapeId && me.pid == pid) {
         if (me.kind == PK_OWN)
@@ -10427,9 +10436,10 @@ struct JSRuntime {
       u32 sl = shapes[o->shapeId].propSlot.find(pid);
       if (sl != SmallU32Map::EMPTY) {
         JSVal v = o->slots[sl];
-        if (!(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE)) && receiver == 0) {
-          recPropOwn(ic, o->shapeId, sl);
-          if (sl < 65536u) {
+        if (!(o->flags & OBJ_NATIVE) && receiver == 0) {
+          if (!(o->flags & OBJ_HAS_ACC))
+            recPropOwn(ic, o->shapeId, sl);
+          if (sl < 65536u && (!(o->flags & OBJ_HAS_ACC) || !hasAnyAccessor(pid))) {
             MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
             me.shapeId = o->shapeId;
             me.pid = pid;
@@ -11074,154 +11084,159 @@ struct JSRuntime {
   }
 
   bool setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic = nullptr, JSVal receiver = 0, bool wideShape = false, bool skipMega = false) {
-    if (__builtin_expect(!(o->flags & OBJ_SLOW_SET) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
-      if (__builtin_expect(pid == propSymHasInstance, 0))
-        noteCustomHasInstance();
-      u32 mIdx = megaHash(o->shapeId, pid) & MEGA_SET_MASK;
-      MegaSetEntry& ms = megaSetCache[mIdx];
-      if (!skipMega && ms.shapeId == o->shapeId && ms.pid == pid) {
-        if (!ms.isTrans) {
-          u32 sl = ms.slot;
-          o->slots[sl] = val;
-          if (isHeapVal(val)) {
-            o->flags |= OBJ_HAS_HEAP;
-            wbObj(o);
+    if (__builtin_expect(!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
+      bool accPid = hasAnyAccessor(pid);
+      bool objHasAcc = (o->flags & OBJ_HAS_ACC) != 0;
+      if (!objHasAcc || !accPid) {
+        if (__builtin_expect(pid == propSymHasInstance, 0))
+          noteCustomHasInstance();
+        u32 mIdx = megaHash(o->shapeId, pid) & MEGA_SET_MASK;
+        MegaSetEntry& ms = megaSetCache[mIdx];
+        if (!skipMega && ms.shapeId == o->shapeId && ms.pid == pid) {
+          if (!ms.isTrans) {
+            u32 sl = ms.slot;
+            o->slots[sl] = val;
+            if (isHeapVal(val)) {
+              o->flags |= OBJ_HAS_HEAP;
+              wbObj(o);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(val))) {
+              noteShapeWrite(o->shapeId, sl, val);
+              ms.nonNumOk = shapeWriteMetaState(o->shapeId, sl);
+            }
+            if (ic && !ic->mega && !objHasAcc)
+              recPropOwn(ic, o->shapeId, sl);
+            return true;
           }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(val))) {
-            noteShapeWrite(o->shapeId, sl, val);
-            ms.nonNumOk = shapeWriteMetaState(o->shapeId, sl);
-          }
-          if (ic && !ic->mega)
-            recPropOwn(ic, o->shapeId, sl);
-          return true;
-        }
-        if (receiver == 0 && !(o->flags & OBJ_NATIVE) && ms.slot < o->cap && !hasAnyAccessor(pid) && !anyFrozenObj &&
-            (!hasAnyRO(pid) || protoChainNoRO(o->proto))) {
-          u32 oldSid = o->shapeId, nsid = ms.newShapeId, sl = ms.slot;
-          o->shapeId = nsid;
-          o->slots[sl] = val;
-          objMetaEpoch++;
-          valArr = nullptr;
-          if (__builtin_expect(shapes[oldSid].objSlotTargetWatched, 0))
-            invalidateObjSlotTarget(oldSid);
-          if (isHeapVal(val)) {
-            o->flags |= OBJ_HAS_HEAP;
-            wbObj(o);
-          }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(val))) {
-            noteShapeWrite(nsid, sl, val, true);
-            ms.nonNumOk = shapeWriteMetaState(nsid, sl);
-          }
-          if (ic && !ic->mega && !hasAnyRO(pid))
-            recPropTrans(ic, oldSid, nsid, sl);
-          return true;
-        }
-      }
-      u32 sl = shapes[o->shapeId].propSlot.find(pid);
-      if (sl != SmallU32Map::EMPTY) {
-        o->slots[sl] = val;
-        if (isHeapVal(val)) {
-          o->flags |= OBJ_HAS_HEAP;
-          wbObj(o);
-        }
-        noteShapeWrite(o->shapeId, sl, val);
-        recPropOwn(ic, o->shapeId, sl);
-        if (sl < 65536u && pid != propSymHasInstance && !shapes[o->shapeId].hasSlowSet) {
-          ms.shapeId = o->shapeId;
-          ms.pid = pid;
-          ms.newShapeId = o->shapeId;
-          ms.slot = (u16)sl;
-          ms.nonNumOk = shapeWriteMetaState(o->shapeId, sl);
-          ms.isTrans = 0;
-        }
-        return true;
-      }
-      if (ic && !ic->mega && !(o->flags & OBJ_NATIVE) && receiver == 0) {
-        for (u8 i = 0; i < ic->count; i++) {
-          const PropICEntry& e = ic->entries[i];
-          if (e.kind == PK_SETTER && e.shapeId == o->shapeId && e.proto == o->proto && e.epoch == propProtoEp(pid)) {
-            call(e.cachedVal, fromPtr(TAG_OBJ, o), &val, 1);
+          if (!objHasAcc && receiver == 0 && !(o->flags & OBJ_NATIVE) && ms.slot < o->cap && !anyFrozenObj &&
+              (!accPid || protoChainNoAcc(o->proto)) && (!hasAnyRO(pid) || protoChainNoRO(o->proto))) {
+            u32 oldSid = o->shapeId, nsid = ms.newShapeId, sl = ms.slot;
+            o->shapeId = nsid;
+            o->slots[sl] = val;
+            objMetaEpoch++;
+            valArr = nullptr;
+            if (__builtin_expect(shapes[oldSid].objSlotTargetWatched, 0))
+              invalidateObjSlotTarget(oldSid);
+            if (isHeapVal(val)) {
+              o->flags |= OBJ_HAS_HEAP;
+              wbObj(o);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(val))) {
+              noteShapeWrite(nsid, sl, val, true);
+              ms.nonNumOk = shapeWriteMetaState(nsid, sl);
+            }
+            if (ic && !ic->mega && !hasAnyRO(pid) && !accPid)
+              recPropTrans(ic, oldSid, nsid, sl);
             return true;
           }
         }
-      }
-      bool roPid = hasAnyRO(pid);
-      if (__builtin_expect(!(o->flags & OBJ_NATIVE) && receiver == 0 && !hasAnyAccessor(pid) && !anyFrozenObj &&
-                               (!roPid || protoChainNoRO(o->proto)),
-                           1)) {
-        u32 oldSid = o->shapeId;
-        u32 nsid = shapes[oldSid].trans.find(pid);
-        if (__builtin_expect(nsid != SmallU32Map::EMPTY, 1)) {
-          u32 slot = shapes[oldSid].nslots;
-          if (__builtin_expect(slot >= o->cap, 0)) {
-            u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
-            bool pooled = false;
-            JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
-            memcpy(ns, o->slots, o->cap * sizeof(JSVal));
-            std::fill(ns + o->cap, ns + acap, JS_UNDEF);
-            freeObjExtSlots(*o);
-            o->slots = ns;
-            o->cap = acap;
-            o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-            ObjSlabPool::markSlow(o);
-          }
-          o->shapeId = nsid;
-          o->slots[slot] = val;
-          bumpObjMetaEpochTrans(oldSid);
+        u32 sl = shapes[o->shapeId].propSlot.find(pid);
+        if (sl != SmallU32Map::EMPTY) {
+          o->slots[sl] = val;
           if (isHeapVal(val)) {
             o->flags |= OBJ_HAS_HEAP;
             wbObj(o);
           }
-          noteShapeWrite(nsid, slot, val, true);
-          if (!roPid)
-            recPropTrans(ic, oldSid, nsid, slot);
-          if (slot < 65536u && pid != propSymHasInstance && !shapes[oldSid].hasSlowSet && !shapes[oldSid].hoistedWatched && !shapes[oldSid].objSlotTargetWatched) {
-            ms.shapeId = oldSid;
+          noteShapeWrite(o->shapeId, sl, val);
+          if (!objHasAcc)
+            recPropOwn(ic, o->shapeId, sl);
+          if (sl < 65536u && pid != propSymHasInstance && !shapes[o->shapeId].hasSlowSet) {
+            ms.shapeId = o->shapeId;
             ms.pid = pid;
-            ms.newShapeId = nsid;
-            ms.slot = (u16)slot;
-            ms.nonNumOk = shapeWriteMetaState(nsid, slot);
-            ms.isTrans = roPid ? 2u : 1u;
-            megaSetHasTrans = true;
+            ms.newShapeId = o->shapeId;
+            ms.slot = (u16)sl;
+            ms.nonNumOk = shapeWriteMetaState(o->shapeId, sl);
+            ms.isTrans = 0;
           }
           return true;
         }
-        u32 dictThresh = (ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
-        if (shapes[oldSid].nslots < dictThresh && shapes[oldSid].trans.count < 512u && shapes.size() < 65536u) {
-          nsid = transitionShape(oldSid, pid);
-          u32 slot = shapes[oldSid].nslots;
-          if (slot >= o->cap) {
-            u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
-            bool pooled = false;
-            JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
-            memcpy(ns, o->slots, o->cap * sizeof(JSVal));
-            std::fill(ns + o->cap, ns + acap, JS_UNDEF);
-            freeObjExtSlots(*o);
-            o->slots = ns;
-            o->cap = acap;
-            o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-            ObjSlabPool::markSlow(o);
+        if (!objHasAcc && ic && !ic->mega && !(o->flags & OBJ_NATIVE) && receiver == 0) {
+          for (u8 i = 0; i < ic->count; i++) {
+            const PropICEntry& e = ic->entries[i];
+            if (e.kind == PK_SETTER && e.shapeId == o->shapeId && e.proto == o->proto && e.epoch == propProtoEp(pid)) {
+              call(e.cachedVal, fromPtr(TAG_OBJ, o), &val, 1);
+              return true;
+            }
           }
-          o->shapeId = nsid;
-          o->slots[slot] = val;
-          bumpObjMetaEpochTrans(oldSid);
-          if (isHeapVal(val)) {
-            o->flags |= OBJ_HAS_HEAP;
-            wbObj(o);
+        }
+        bool roPid = hasAnyRO(pid);
+        if (__builtin_expect(!objHasAcc && !(o->flags & OBJ_NATIVE) && receiver == 0 && !anyFrozenObj &&
+                                 (!accPid || protoChainNoAcc(o->proto)) && (!roPid || protoChainNoRO(o->proto)),
+                             1)) {
+          u32 oldSid = o->shapeId;
+          u32 nsid = shapes[oldSid].trans.find(pid);
+          if (__builtin_expect(nsid != SmallU32Map::EMPTY, 1)) {
+            u32 slot = shapes[oldSid].nslots;
+            if (__builtin_expect(slot >= o->cap, 0)) {
+              u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
+              bool pooled = false;
+              JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
+              memcpy(ns, o->slots, o->cap * sizeof(JSVal));
+              std::fill(ns + o->cap, ns + acap, JS_UNDEF);
+              freeObjExtSlots(*o);
+              o->slots = ns;
+              o->cap = acap;
+              o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
+              ObjSlabPool::markSlow(o);
+            }
+            o->shapeId = nsid;
+            o->slots[slot] = val;
+            bumpObjMetaEpochTrans(oldSid);
+            if (isHeapVal(val)) {
+              o->flags |= OBJ_HAS_HEAP;
+              wbObj(o);
+            }
+            noteShapeWrite(nsid, slot, val, true);
+            if (!roPid && !accPid)
+              recPropTrans(ic, oldSid, nsid, slot);
+            if (slot < 65536u && pid != propSymHasInstance && !shapes[oldSid].hasSlowSet && !shapes[oldSid].hoistedWatched && !shapes[oldSid].objSlotTargetWatched) {
+              ms.shapeId = oldSid;
+              ms.pid = pid;
+              ms.newShapeId = nsid;
+              ms.slot = (u16)slot;
+              ms.nonNumOk = shapeWriteMetaState(nsid, slot);
+              ms.isTrans = (roPid || accPid) ? 2u : 1u;
+              megaSetHasTrans = true;
+            }
+            return true;
           }
-          noteShapeWrite(nsid, slot, val, true);
-          if (!roPid)
-            recPropTrans(ic, oldSid, nsid, slot);
-          if (slot < 65536u && pid != propSymHasInstance && !shapes[oldSid].hasSlowSet && !shapes[oldSid].hoistedWatched && !shapes[oldSid].objSlotTargetWatched) {
-            ms.shapeId = oldSid;
-            ms.pid = pid;
-            ms.newShapeId = nsid;
-            ms.slot = (u16)slot;
-            ms.nonNumOk = shapeWriteMetaState(nsid, slot);
-            ms.isTrans = roPid ? 2u : 1u;
-            megaSetHasTrans = true;
+          u32 dictThresh = (ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
+          if (shapes[oldSid].nslots < dictThresh && shapes[oldSid].trans.count < 512u && shapes.size() < 65536u) {
+            nsid = transitionShape(oldSid, pid);
+            u32 slot = shapes[oldSid].nslots;
+            if (slot >= o->cap) {
+              u32 ncap = std::max(o->cap * 2, slot + 1), acap = 0;
+              bool pooled = false;
+              JSVal* ns = allocObjExtSlots(ncap, acap, pooled);
+              memcpy(ns, o->slots, o->cap * sizeof(JSVal));
+              std::fill(ns + o->cap, ns + acap, JS_UNDEF);
+              freeObjExtSlots(*o);
+              o->slots = ns;
+              o->cap = acap;
+              o->flags = (o->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
+              ObjSlabPool::markSlow(o);
+            }
+            o->shapeId = nsid;
+            o->slots[slot] = val;
+            bumpObjMetaEpochTrans(oldSid);
+            if (isHeapVal(val)) {
+              o->flags |= OBJ_HAS_HEAP;
+              wbObj(o);
+            }
+            noteShapeWrite(nsid, slot, val, true);
+            if (!roPid && !accPid)
+              recPropTrans(ic, oldSid, nsid, slot);
+            if (slot < 65536u && pid != propSymHasInstance && !shapes[oldSid].hasSlowSet && !shapes[oldSid].hoistedWatched && !shapes[oldSid].objSlotTargetWatched) {
+              ms.shapeId = oldSid;
+              ms.pid = pid;
+              ms.newShapeId = nsid;
+              ms.slot = (u16)slot;
+              ms.nonNumOk = shapeWriteMetaState(nsid, slot);
+              ms.isTrans = (roPid || accPid) ? 2u : 1u;
+              megaSetHasTrans = true;
+            }
+            return true;
           }
-          return true;
         }
       }
     }
@@ -19780,15 +19795,15 @@ struct ReRun {
   JSRuntime* rt;
   const ReEngine& eng;
   JSString* str;
-  const bool ascii;
   std::string_view s;
+  const bool ascii;
   const u32 ngrps;
   int32_t* grps;
   std::vector<int32_t> more;
   int32_t few[ReEngine::kInlineGrps * 2];
 
   ReRun(JSRuntime* r, JSRegExp& re, JSVal strV)
-      : rt(r), eng(ensureReCompiled(re)), str(asPtr<JSString>(strV)), ascii((strView(str), (str->flags & STR_ASCII) != 0)), s(strView(str)),
+      : rt(r), eng(ensureReCompiled(re)), str(asPtr<JSString>(strV)), s(strView(str)), ascii((str->flags & STR_ASCII) != 0),
         ngrps(eng.ngroups + 1) {
     if (__builtin_expect(ngrps > ReEngine::kInlineGrps, 0))
       more.resize(ngrps * 2);
@@ -20756,7 +20771,9 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
         recordLegacyReMatch(run, at, at + lit.size());
         return finishShort(at, at + lit.size());
       }
-      out.append(run.s, from, at - from).append(repl);
+      if (out.capacity() < run.s.size())
+        out.reserve(run.s.size());
+      out.append(run.s.data() + from, at - from).append(repl.data(), repl.size());
       from = at + lit.size();
       if (!global)
         break;
@@ -20764,7 +20781,7 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
     if (!from)
       return roots[1];
     recordLegacyReMatch(run, from - lit.size(), from);
-    out.append(run.s, from);
+    out.append(run.s.data() + from, run.s.size() - from);
     return run.finish(out, outAscii);
   }
 
@@ -20784,16 +20801,19 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
           re->lastIndex = (u32)e;
         return finishShort(b, e);
       }
-      out.append(run.s, copied, b - copied);
+      if (out.capacity() < run.s.size())
+        out.reserve(run.s.size());
+      out.append(run.s.data() + copied, b - copied);
       auto put = [&](u32 g) {
         if (run.grps[g * 2] >= 0)
-          out.append(run.s, (size_t)run.grps[g * 2], (size_t)(run.grps[g * 2 + 1] - run.grps[g * 2]));
+          out.append(run.s.data() + (size_t)run.grps[g * 2], (size_t)(run.grps[g * 2 + 1] - run.grps[g * 2]));
       };
       if (!dollar)
-        out += repl;
+        out.append(repl.data(), repl.size());
       else
         expandReplacement(
-            out, repl, run.ngrps - 1, hasNames, [&] { put(0); }, [&] { out.append(run.s, 0, b); }, [&] { out.append(run.s, e); }, put,
+            out, repl, run.ngrps - 1, hasNames, [&] { put(0); }, [&] { out.append(run.s.data(), b); },
+            [&] { out.append(run.s.data() + e, run.s.size() - e); }, put,
             [&](const std::string& name) {
               if (const int g = findMatchedGroupIdx(run.eng, name, [&](u32 i) { return run.grps[i * 2]; }); g >= 0)
                 put((u32)g);
@@ -20809,7 +20829,7 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
     }
     if (!global && sticky)
       re->lastIndex = (u32)run.unitOf(copied);
-    out.append(run.s, copied);
+    out.append(run.s.data() + copied, run.s.size() - copied);
     return run.finish(out, outAscii);
   }
 
@@ -34141,22 +34161,28 @@ static inline bool canFlipPropIcMega(const PropIC* ic) {
 static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
-    if (!(obj->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))) {
-      u32 pid = ic->propId;
+    u32 pid = ic->propId;
+    if (!(obj->flags & (OBJ_PROXY | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO)) &&
+        (!(obj->flags & OBJ_HAS_ACC) || !rt->hasAnyAccessor(pid))) {
       const auto& me = rt->megaGetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_GET_MASK];
       if (me.shapeId == obj->shapeId && me.pid == pid) {
+        bool objHasAcc = (obj->flags & OBJ_HAS_ACC) != 0;
         if (me.kind == PK_OWN) {
-          if (__builtin_expect(ic->icFlags & 3u, 0))
-            rt->onMegaGetOwn(ic, obj->shapeId, me.slot);
-          else if (__builtin_expect(canFlipPropIcMega(ic), 0))
-            ic->mega = true;
+          if (!objHasAcc) {
+            if (__builtin_expect(ic->icFlags & 3u, 0))
+              rt->onMegaGetOwn(ic, obj->shapeId, me.slot);
+            else if (__builtin_expect(canFlipPropIcMega(ic), 0))
+              ic->mega = true;
+          }
           return obj->slots[me.slot];
         }
         if (me.kind == PK_PROTO && me.proto == obj->proto && me.epoch == (u32)rt->propProtoEp(pid)) {
-          if (__builtin_expect(ic->icFlags & 3u, 0))
-            rt->onMegaGetProto(ic, obj->shapeId, me.proto, me.cachedVal);
-          else if (__builtin_expect(canFlipPropIcMega(ic), 0))
-            ic->mega = true;
+          if (!objHasAcc) {
+            if (__builtin_expect(ic->icFlags & 3u, 0))
+              rt->onMegaGetProto(ic, obj->shapeId, me.proto, me.cachedVal);
+            else if (__builtin_expect(canFlipPropIcMega(ic), 0))
+              ic->mega = true;
+          }
           return me.cachedVal;
         }
       }
@@ -34212,70 +34238,77 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
 static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
-    if (__builtin_expect(!(obj->flags & OBJ_SLOW_SET), 1)) {
-      u32 pid = ic->propId;
-      auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
-      if (ms.shapeId == obj->shapeId && ms.pid == pid) {
-        if (!ms.isTrans) {
-          u32 sl = ms.slot;
-          obj->slots[sl] = v;
-          if (isHeapVal(v)) {
-            obj->flags |= OBJ_HAS_HEAP;
-            JSRuntime::wbObj(obj);
+    u32 pid = ic->propId;
+    if (__builtin_expect(!(obj->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)), 1)) {
+      bool accPid = rt->hasAnyAccessor(pid);
+      bool objHasAcc = (obj->flags & OBJ_HAS_ACC) != 0;
+      if (!objHasAcc || !accPid) {
+        auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
+        if (ms.shapeId == obj->shapeId && ms.pid == pid) {
+          if (!ms.isTrans) {
+            u32 sl = ms.slot;
+            obj->slots[sl] = v;
+            if (isHeapVal(v)) {
+              obj->flags |= OBJ_HAS_HEAP;
+              JSRuntime::wbObj(obj);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
+              rt->noteShapeWrite(obj->shapeId, sl, v);
+              ms.nonNumOk = rt->shapeWriteMetaState(obj->shapeId, sl);
+            }
+            if (!objHasAcc) {
+              if (__builtin_expect(ic->icFlags & 3u, 0))
+                rt->onMegaGetOwn(ic, obj->shapeId, sl);
+              else if (__builtin_expect(canFlipPropIcMega(ic), 0))
+                ic->mega = true;
+            }
+            return v;
           }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
-            rt->noteShapeWrite(obj->shapeId, sl, v);
-            ms.nonNumOk = rt->shapeWriteMetaState(obj->shapeId, sl);
+          bool roPid = rt->hasAnyRO(pid);
+          if (!objHasAcc && !(obj->flags & OBJ_NATIVE) && !rt->anyFrozenObj &&
+              (!accPid || JSRuntime::protoChainNoAcc(obj->proto)) &&
+              (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
+            u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
+            if (__builtin_expect(sl >= obj->cap, 0)) {
+              u32 ncap = std::max(obj->cap * 2, sl + 1), acap = 0;
+              bool pooled = false;
+              JSVal* ns = rt->allocObjExtSlots(ncap, acap, pooled);
+              memcpy(ns, obj->slots, obj->cap * sizeof(JSVal));
+              std::fill(ns + obj->cap, ns + acap, JS_UNDEF);
+              rt->freeObjExtSlots(*obj);
+              obj->slots = ns;
+              obj->cap = acap;
+              obj->flags = (obj->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
+              ObjSlabPool::markSlow(obj);
+            }
+            obj->shapeId = nsid;
+            obj->slots[sl] = v;
+            rt->objMetaEpoch++;
+            rt->valArr = nullptr;
+            if (__builtin_expect(rt->shapes[oldSid].objSlotTargetWatched, 0))
+              rt->invalidateObjSlotTarget(oldSid);
+            if (isHeapVal(v)) {
+              obj->flags |= OBJ_HAS_HEAP;
+              JSRuntime::wbObj(obj);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
+              rt->noteShapeWrite(nsid, sl, v, true);
+              ms.nonNumOk = rt->shapeWriteMetaState(nsid, sl);
+            }
+            if (__builtin_expect(ic->icFlags & 1u, 0)) {
+              if (!roPid && !accPid)
+                rt->recPropTrans(ic, oldSid, nsid, sl);
+            } else if (__builtin_expect(!roPid && !accPid && canFlipPropIcMega(ic), 0)) {
+              ic->mega = true;
+            }
+            if (__builtin_expect(ic->icFlags & 2u, 0))
+              rt->noteIcStaleHit(ic->owner);
+            return v;
           }
-          if (__builtin_expect(ic->icFlags & 3u, 0))
-            rt->onMegaGetOwn(ic, obj->shapeId, sl);
-          else if (__builtin_expect(canFlipPropIcMega(ic), 0))
-            ic->mega = true;
-          return v;
-        }
-        bool roPid = rt->hasAnyRO(pid);
-        if (!(obj->flags & OBJ_NATIVE) && !rt->hasAnyAccessor(pid) && !rt->anyFrozenObj &&
-            (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
-          u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
-          if (__builtin_expect(sl >= obj->cap, 0)) {
-            u32 ncap = std::max(obj->cap * 2, sl + 1), acap = 0;
-            bool pooled = false;
-            JSVal* ns = rt->allocObjExtSlots(ncap, acap, pooled);
-            memcpy(ns, obj->slots, obj->cap * sizeof(JSVal));
-            std::fill(ns + obj->cap, ns + acap, JS_UNDEF);
-            rt->freeObjExtSlots(*obj);
-            obj->slots = ns;
-            obj->cap = acap;
-            obj->flags = (obj->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-            ObjSlabPool::markSlow(obj);
-          }
-          obj->shapeId = nsid;
-          obj->slots[sl] = v;
-          rt->objMetaEpoch++;
-          rt->valArr = nullptr;
-          if (__builtin_expect(rt->shapes[oldSid].objSlotTargetWatched, 0))
-            rt->invalidateObjSlotTarget(oldSid);
-          if (isHeapVal(v)) {
-            obj->flags |= OBJ_HAS_HEAP;
-            JSRuntime::wbObj(obj);
-          }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
-            rt->noteShapeWrite(nsid, sl, v, true);
-            ms.nonNumOk = rt->shapeWriteMetaState(nsid, sl);
-          }
-          if (__builtin_expect(ic->icFlags & 1u, 0)) {
-            if (!roPid)
-              rt->recPropTrans(ic, oldSid, nsid, sl);
-          } else if (__builtin_expect(!roPid && canFlipPropIcMega(ic), 0)) {
-            ic->mega = true;
-          }
-          if (__builtin_expect(ic->icFlags & 2u, 0))
-            rt->noteIcStaleHit(ic->owner);
-          return v;
         }
       }
     }
-    rt->setObjPropBool(obj, ic->propId, v, ic, 0, false, true);
+    rt->setObjPropBool(obj, pid, v, ic, 0, false, true);
     if (__builtin_expect(ic->icFlags & 2u, 0))
       rt->noteIcStaleHit(ic->owner);
     return v;
@@ -34290,71 +34323,78 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
 static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
-    if (__builtin_expect(!(obj->flags & OBJ_SLOW_SET), 1)) {
-      u32 pid = ic->propId;
-      auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
-      if (ms.shapeId == obj->shapeId && ms.pid == pid) {
-        if (!ms.isTrans) {
-          u32 sl = ms.slot;
-          obj->slots[sl] = v;
-          if (isHeapVal(v)) {
-            obj->flags |= OBJ_HAS_HEAP;
-            JSRuntime::wbObj(obj);
+    u32 pid = ic->propId;
+    if (__builtin_expect(!(obj->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)), 1)) {
+      bool accPid = rt->hasAnyAccessor(pid);
+      bool objHasAcc = (obj->flags & OBJ_HAS_ACC) != 0;
+      if (!objHasAcc || !accPid) {
+        auto& ms = rt->megaSetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_SET_MASK];
+        if (ms.shapeId == obj->shapeId && ms.pid == pid) {
+          if (!ms.isTrans) {
+            u32 sl = ms.slot;
+            obj->slots[sl] = v;
+            if (isHeapVal(v)) {
+              obj->flags |= OBJ_HAS_HEAP;
+              JSRuntime::wbObj(obj);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
+              rt->noteShapeWrite(obj->shapeId, sl, v);
+              ms.nonNumOk = rt->shapeWriteMetaState(obj->shapeId, sl);
+            }
+            if (!objHasAcc) {
+              if (__builtin_expect(ic->icFlags & 3u, 0))
+                rt->onMegaGetOwn(ic, obj->shapeId, sl);
+              else if (__builtin_expect(canFlipPropIcMega(ic), 0))
+                ic->mega = true;
+            }
+            return v;
           }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
-            rt->noteShapeWrite(obj->shapeId, sl, v);
-            ms.nonNumOk = rt->shapeWriteMetaState(obj->shapeId, sl);
+          bool roPid = rt->hasAnyRO(pid);
+          if (!objHasAcc && !(obj->flags & OBJ_NATIVE) && !rt->anyFrozenObj &&
+              (!accPid || JSRuntime::protoChainNoAcc(obj->proto)) &&
+              (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
+            u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
+            if (__builtin_expect(sl >= obj->cap, 0)) {
+              u32 ncap = std::max(obj->cap * 2, sl + 1), acap = 0;
+              bool pooled = false;
+              JSVal* ns = rt->allocObjExtSlots(ncap, acap, pooled);
+              memcpy(ns, obj->slots, obj->cap * sizeof(JSVal));
+              std::fill(ns + obj->cap, ns + acap, JS_UNDEF);
+              rt->freeObjExtSlots(*obj);
+              obj->slots = ns;
+              obj->cap = acap;
+              obj->flags = (obj->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
+              ObjSlabPool::markSlow(obj);
+            }
+            obj->shapeId = nsid;
+            obj->slots[sl] = v;
+            rt->objMetaEpoch++;
+            rt->valArr = nullptr;
+            if (__builtin_expect(rt->shapes[oldSid].objSlotTargetWatched, 0))
+              rt->invalidateObjSlotTarget(oldSid);
+            if (isHeapVal(v)) {
+              obj->flags |= OBJ_HAS_HEAP;
+              JSRuntime::wbObj(obj);
+            }
+            if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
+              rt->noteShapeWrite(nsid, sl, v, true);
+              ms.nonNumOk = rt->shapeWriteMetaState(nsid, sl);
+            }
+            if (__builtin_expect(ic->icFlags & 1u, 0)) {
+              if (!roPid && !accPid)
+                rt->recPropTrans(ic, oldSid, nsid, sl);
+            } else if (__builtin_expect(!roPid && !accPid && canFlipPropIcMega(ic), 0)) {
+              ic->mega = true;
+            }
+            if (__builtin_expect(ic->icFlags & 2u, 0))
+              rt->noteIcStaleHit(ic->owner);
+            return v;
           }
-          if (__builtin_expect(ic->icFlags & 3u, 0))
-            rt->onMegaGetOwn(ic, obj->shapeId, sl);
-          else if (__builtin_expect(canFlipPropIcMega(ic), 0))
-            ic->mega = true;
-          return v;
-        }
-        bool roPid = rt->hasAnyRO(pid);
-        if (!(obj->flags & OBJ_NATIVE) && !rt->hasAnyAccessor(pid) && !rt->anyFrozenObj &&
-            (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
-          u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
-          if (__builtin_expect(sl >= obj->cap, 0)) {
-            u32 ncap = std::max(obj->cap * 2, sl + 1), acap = 0;
-            bool pooled = false;
-            JSVal* ns = rt->allocObjExtSlots(ncap, acap, pooled);
-            memcpy(ns, obj->slots, obj->cap * sizeof(JSVal));
-            std::fill(ns + obj->cap, ns + acap, JS_UNDEF);
-            rt->freeObjExtSlots(*obj);
-            obj->slots = ns;
-            obj->cap = acap;
-            obj->flags = (obj->flags & ~OBJ_POOLED_SLOTS) | OBJ_EXT_SLOTS | (pooled ? OBJ_POOLED_SLOTS : 0u);
-            ObjSlabPool::markSlow(obj);
-          }
-          obj->shapeId = nsid;
-          obj->slots[sl] = v;
-          rt->objMetaEpoch++;
-          rt->valArr = nullptr;
-          if (__builtin_expect(rt->shapes[oldSid].objSlotTargetWatched, 0))
-            rt->invalidateObjSlotTarget(oldSid);
-          if (isHeapVal(v)) {
-            obj->flags |= OBJ_HAS_HEAP;
-            JSRuntime::wbObj(obj);
-          }
-          if (ms.nonNumOk < 2u && (ms.nonNumOk == 0u || !isNum(v))) {
-            rt->noteShapeWrite(nsid, sl, v, true);
-            ms.nonNumOk = rt->shapeWriteMetaState(nsid, sl);
-          }
-          if (__builtin_expect(ic->icFlags & 1u, 0)) {
-            if (!roPid)
-              rt->recPropTrans(ic, oldSid, nsid, sl);
-          } else if (__builtin_expect(!roPid && canFlipPropIcMega(ic), 0)) {
-            ic->mega = true;
-          }
-          if (__builtin_expect(ic->icFlags & 2u, 0))
-            rt->noteIcStaleHit(ic->owner);
-          return v;
         }
       }
     }
-    if (!rt->setObjPropBool(obj, ic->propId, v, ic, 0, false, true))
-      rt->throwReadOnly(ic->propId);
+    if (!rt->setObjPropBool(obj, pid, v, ic, 0, false, true))
+      rt->throwReadOnly(pid);
     if (__builtin_expect(ic->icFlags & 2u, 0))
       rt->noteIcStaleHit(ic->owner);
     return v;
@@ -35472,25 +35512,37 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
   if (isIcDeopt) {
+    bool siteMarked = false;
+    bool samePc = (proto->lastDeoptPc == resumePc);
+    proto->lastDeoptPc = resumePc;
     if (resumePc < proto->code.size()) {
       bool largeApp = (rt->protos.size() >= 600u && (!proto->hasLoops || proto->code.size() > 200u));
       const BcInst& bi = proto->code[resumePc];
       if ((bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) && bi.imm < proto->propICs.size()) {
         PropIC& pic = proto->propICs[bi.imm];
-        if (largeApp || pic.mega || pic.count >= 4u)
-          pic.icFlags |= (pic.icFlags & IC_SAW_DEOPT) ? IC_NO_DEOPT : IC_SAW_DEOPT;
+        if (largeApp || pic.mega || pic.count >= 4u) {
+          bool toNoDeopt = (pic.icFlags & IC_SAW_DEOPT) != 0 || samePc || pic.mega || pic.count >= 4u;
+          pic.icFlags |= toNoDeopt ? (IC_NO_DEOPT | IC_SAW_DEOPT) : IC_SAW_DEOPT;
+          siteMarked = toNoDeopt;
+        }
       } else if ((bi.op == BcOp::GetElem || bi.op == BcOp::SetElem) && bi.imm < proto->elemICs.size()) {
         ElemIC& eic = proto->elemICs[bi.imm];
         if (largeApp || eic.kind == IC_MEGA) {
-          if (eic.sawDeopt)
+          if (eic.sawDeopt || samePc || eic.kind == IC_MEGA) {
             eic.noDeopt = true;
-          else
             eic.sawDeopt = true;
+            siteMarked = true;
+          } else {
+            eic.sawDeopt = true;
+          }
         }
       } else if ((bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::Construct) && bi.imm < proto->callICs.size()) {
         CallIC& cic = proto->callICs[bi.imm];
-        if (largeApp || cic.mega || cic.count >= 4u)
-          cic.icFlags |= (cic.icFlags & IC_SAW_DEOPT) ? IC_NO_DEOPT : IC_SAW_DEOPT;
+        if (largeApp || cic.mega || cic.count >= 4u) {
+          bool toNoDeopt = (cic.icFlags & IC_SAW_DEOPT) != 0 || samePc || cic.mega || cic.count >= 4u;
+          cic.icFlags |= toNoDeopt ? (IC_NO_DEOPT | IC_SAW_DEOPT) : IC_SAW_DEOPT;
+          siteMarked = toNoDeopt;
+        }
       }
     }
     if (proto->asyncQueued) {
@@ -35502,8 +35554,10 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       bool largeApp = (rt->protos.size() >= 600u);
       u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
                       ? 6u
-                      : (largeApp ? (proto->hasLoops ? 6u : 2u) : (rt->protos.size() >= 480u ? 2u : 6u));
-      if (dc == maxDc) {
+                      : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
+                                  : (rt->protos.size() >= 480u ? 2u : 6u));
+      bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
+      if (forceGlobalNoSpec && !proto->noSpecDeopt) {
         proto->noSpecDeopt = true;
         ++proto->jitProtoEpoch;
         if (proto->osr) {
@@ -35511,7 +35565,12 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
           proto->osr->osrTried.clear();
         }
       }
-      if (dc <= maxDc) {
+      bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
+      if (retryNoHoist) {
+        proto->noHoistObj = true;
+        ++proto->jitProtoEpoch;
+      }
+      if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
         bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
                           rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
         if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
@@ -35555,14 +35614,15 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
           }
         }
       }
-      if (dc == maxDc || (maxDc == 6u && dc == 4u) || (!hadEntry && dc == 2u)) {
+      if (dc == maxDc || (!hadEntry && dc == 2u)) {
         u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
+        u32 maxCascCnt = largeApp ? 2u : 4u;
         u32 cascaded = 0;
         for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
           JSProto* caller = proto->batchCallers[ci];
           if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
               caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
-              (!largeApp || (caller->code.size() <= 1536u && cascaded < 4u))) {
+              (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
             if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
               caller->icRecompiles++;
               cascaded++;
@@ -35571,6 +35631,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
         }
       } else if (dc == 16u) {
         proto->noSpecDeopt = true;
+        proto->noHoistObj = true;
         ++proto->jitProtoEpoch;
         if (proto->jitEntry || proto->jitFast)
           rt->patchOutProto(proto);
@@ -36323,6 +36384,10 @@ static void js_pack_i32_arr(JSRuntime* rt, JSArray* a) {
   rt->arrPackI32(a);
 }
 static double js_sincos(double x, double* outCos) {
+  if (__builtin_expect(x == 0.0, 0)) {
+    *outCos = 1.0;
+    return x;
+  }
   double s, c;
 #if defined(__GLIBC__) && !defined(__APPLE__)
   ::sincos(x, &s, &c);
@@ -49469,11 +49534,14 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     } else if (proto->jitEntry && proto->jitTier > 0 && proto->jitTier < 3 && !proto->asyncQueued && !verifyIr && !dumpIr &&
                asyncJit.enabled && !isOwnAsyncJitFull() &&
                ((proto->jitTier == 1 && ((jitCompiles >= 48u || protos.size() >= 600u)
-                                             ? (proto->tier1Hits >= (proto->hasLoops ? 64u : 512u) || proto->callCount >= (proto->hasLoops ? 64u : 512u))
+                                             ? (proto->tier1Hits >= (proto->hasLoops ? 64u : (protos.size() >= 600u ? 1536u : 512u)) ||
+                                                proto->callCount >= (proto->hasLoops ? 64u : (protos.size() >= 600u ? 1536u : 512u)))
                                              : (protos.size() >= 480u
                                                     ? (proto->tier1Hits >= (proto->hasLoops ? 32u : 512u) || proto->callCount >= (proto->hasLoops ? 32u : 512u))
                                                     : (proto->callCount >= (proto->hasLoops ? 8u : 64u) || proto->tier1Hits >= (proto->hasLoops ? 8u : 32u))))) ||
                 (proto->jitTier == 2 && !proto->jitTier3Tried && proto->hasLoops &&
+                 (proto->callCount & 255u) == 0 &&
+                 asyncJit.pending.load(std::memory_order_relaxed) < asyncJit.maxPending() / 2u &&
                  proto->callCount >= ((!proto->jitFastFixed && proto->nparams <= 6 && protos.size() < 480u)
                                           ? 32u
                                           : ((jitCompiles >= 48u || protos.size() >= 480u) ? 16384u : 4096u))))) {
@@ -49839,6 +49907,40 @@ private:
 };
 
 struct JitLower {
+  // Compact flat associative array for small per-BB maps (0 allocs when empty, no per-node mallocs).
+  template <class K, class V>
+  struct FlatMap {
+    std::vector<std::pair<K, V>> d;
+    bool empty() const { return d.empty(); }
+    size_t size() const { return d.size(); }
+    void clear() { d.clear(); }
+    auto begin() { return d.begin(); }
+    auto end() { return d.end(); }
+    auto begin() const { return d.begin(); }
+    auto end() const { return d.end(); }
+    auto find(const K& k) {
+      for (auto it = d.begin(); it != d.end(); ++it)
+        if (it->first == k)
+          return it;
+      return d.end();
+    }
+    auto find(const K& k) const {
+      for (auto it = d.begin(); it != d.end(); ++it)
+        if (it->first == k)
+          return it;
+      return d.end();
+    }
+    size_t count(const K& k) const { return find(k) != d.end() ? 1u : 0u; }
+    V& at(const K& k) { return find(k)->second; }
+    const V& at(const K& k) const { return find(k)->second; }
+    V& operator[](const K& k) {
+      if (auto it = find(k); it != d.end())
+        return it->second;
+      d.emplace_back(k, V{});
+      return d.back().second;
+    }
+    auto erase(typename std::vector<std::pair<K, V>>::iterator it) { return d.erase(it); }
+  };
   JSRuntime& rt;
   IRModule& M;
   const Target& T;
@@ -50306,55 +50408,102 @@ struct JitLower {
 
   // Gives the calls that lowerFunc() makes their place, by the numbers of the instructions
   std::vector<CodePlace> places;
+  std::vector<std::pair<u32, u32>> pmOffs;
+  std::vector<std::pair<u32, u32>> pmMarks;
   struct PlaceMarks {
     JitLower& jl;
     IRFunc* f;
     const JSProto* proto;
     const bool inlined;
     PlaceMarks* const outer;
-    const u32 parent;                        // place + 1
-    std::vector<std::pair<u32, u32>> offs;   // of the function: pc and offset in the source
-    std::vector<std::pair<u32, u32>> marks;  // from this instruction on: place + 1
-    std::unordered_map<u32, u32> known;      // offset: place + 1
-    std::vector<std::pair<u32, u32>>& list() { return inlined ? outer->list() : marks; }
+    const u32 parent;       // place + 1
+    const size_t offsBase;  // slice start in jl.pmOffs
+    size_t offCur;          // sequential cursor into jl.pmOffs[offsBase..]
+    u32 lastOff = ~0u;
+    u32 noneId = 0;     // place + 1 for off == ~0u
+    SmallU32Map known;  // offset: place + 1 (inline up to 8 entries, zero heap allocs)
+    std::vector<std::pair<u32, u32>>& list() { return jl.pmMarks; }
     PlaceMarks(JitLower& jl, IRFunc* f, const JSProto* proto, bool inlined)
-        : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks), parent(inlined && !outer->list().empty() ? outer->list().back().second : 0) {
+        : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks),
+          parent(inlined && !jl.pmMarks.empty() ? jl.pmMarks.back().second : 0),
+          offsBase(jl.pmOffs.size()), offCur(offsBase) {
       jl.placeMarks = this;
+      if (!inlined)
+        jl.pmMarks.clear();
       u32 pc = 0, off = 0;
       for (size_t i = 0; i < proto->places.size();) {
         pc += getVarint(proto->places, i);
         off += (u32)unzigzag(getVarint(proto->places, i));
-        offs.push_back({pc, off});
+        jl.pmOffs.push_back({pc, off});
       }
       mark(~0u);
     }
     void mark(u32 off) {
-      u32& id = known[off];
-      if (!id) {
-        jl.places.push_back(CodePlace{proto, off, parent});
-        id = (u32)jl.places.size();
+      lastOff = off;
+      u32 id;
+      if (off >= SmallU32Map::TOMB) {
+        if (!noneId) {
+          jl.places.push_back(CodePlace{proto, off, parent});
+          noneId = (u32)jl.places.size();
+        }
+        id = noneId;
+      } else {
+        id = known.find(off);
+        if (id == SmallU32Map::EMPTY) {
+          jl.places.push_back(CodePlace{proto, off, parent});
+          id = (u32)jl.places.size();
+          known.set(off, id);
+        }
       }
-      auto& l = list();
+      auto& l = jl.pmMarks;
       if (l.empty() || l.back().second != id)
         l.push_back({f->nextId, id});
     }
     void at(u32 pc) {
-      const auto it = std::upper_bound(offs.begin(), offs.end(), std::make_pair(pc, ~0u));
-      mark(it == offs.begin() ? ~0u : std::prev(it)->second);
+      const size_t n = jl.pmOffs.size();
+      u32 off = ~0u;
+      if (offsBase < n) {
+        const auto* p = jl.pmOffs.data();
+        if (offCur > offsBase && p[offCur - 1].first > pc) {
+          auto beg = jl.pmOffs.begin() + (ptrdiff_t)offsBase;
+          const auto it = std::upper_bound(beg, jl.pmOffs.end(), std::make_pair(pc, ~0u));
+          offCur = (size_t)(it - jl.pmOffs.begin());
+        } else {
+          while (offCur < n && p[offCur].first <= pc)
+            offCur++;
+        }
+        if (offCur > offsBase)
+          off = p[offCur - 1].second;
+      }
+      if (off != lastOff)
+        mark(off);
     }
     ~PlaceMarks() {
+      jl.pmOffs.resize(offsBase);
       jl.placeMarks = outer;
       if (inlined) {
-        list().push_back({f->nextId, parent});
+        jl.pmMarks.push_back({f->nextId, parent});
         return;
       }
+      const auto& marks = jl.pmMarks;
+      const size_t mn = marks.size();
+      if (!mn)
+        return;
+      size_t mi = 0;
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
           if (i->op == Op::Call || i->op == Op::CallInd) {
-            const auto it = std::upper_bound(marks.begin(), marks.end(), std::make_pair(i->id, ~0u));
-            if (it == marks.begin())
+            u32 iid = i->id;
+            if (iid < marks[0].first)
               continue;
-            u32 id = std::prev(it)->second;
+            if (iid < marks[mi].first) {
+              const auto it = std::upper_bound(marks.begin(), marks.end(), std::make_pair(iid, ~0u));
+              mi = (size_t)(it - marks.begin()) - 1;
+            } else {
+              while (mi + 1 < mn && marks[mi + 1].first <= iid)
+                mi++;
+            }
+            u32 id = marks[mi].second;
             // The interpreter goes on with this activation: it has an entry of its own
             if (i->op == Op::Call && ((u32)i->imm == jl.h[H_BAILOUT] || (u32)i->imm == jl.h[H_CALLINTERP]))
               id = jl.places[id - 1].parent;
@@ -58216,10 +58365,10 @@ struct JitLower {
     const auto& code = jf->code;
     u32 n = (u32)code.size();
     u32 entryPc = (osrPc == UINT32_MAX || unifiedOsr) ? 0u : osrPc;
-    std::unordered_set<u32> fnStoresGlobal;
+    SmallU32Map fnStoresGlobal;
     for (const BcInst& bi : code)
       if (bi.op == BcOp::StoreGlobal)
-        fnStoresGlobal.insert(bi.imm);
+        fnStoresGlobal.set(bi.imm, 1);
     u32 entryNumArrMask = 0;
     std::vector<std::pair<u32, JSVal>> numArrUvGuards;
     std::vector<u32> jfNumUvGuards;
@@ -58564,7 +58713,7 @@ struct JitLower {
                            !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() && !jf->noHoistObj && !jf->noSpecDeopt;
           for (const BcInst& bi : code) {
             if (bi.op == BcOp::LoadGlobal && !rt.isGlobalDeleted(bi.imm) && bi.imm < rt.globals.size() && bi.imm < rt.globalMutInFn.size() &&
-                !fnStoresGlobal.count(bi.imm) && safeGlobalTaKinds.size() < 12) {
+                !fnStoresGlobal.has(bi.imm) && safeGlobalTaKinds.size() < 12) {
               bool immMut = !rt.globalMutInFn[bi.imm];
               bool specMut = !immMut && canTaBail && rt.globalMutInFn[bi.imm] <= 8;
               if (immMut || specMut) {
@@ -61503,7 +61652,7 @@ struct JitLower {
       for (u32 pc = 0; pc < n; pc++) {
         const BcInst& bi = code[pc];
         if (bi.op == BcOp::LoadGlobal && bi.imm < rt.globals.size() &&
-            bi.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[bi.imm] && !fnStoresGlobal.count(bi.imm)) {
+            bi.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[bi.imm] && !fnStoresGlobal.has(bi.imm)) {
           JSVal gv = rt.globals[bi.imm];
           if (isTag(gv, TAG_OBJ) || isTag(gv, TAG_FUNC)) {
             constAtPc[pc] = {true, gv};
@@ -63104,7 +63253,7 @@ struct JitLower {
                        ? (rt.protos.size() < 480u ? 8u : (rt.protos.size() < 600u ? 32u : 64u))
                        : ((jf->hasHoClosure && rt.protos.size() < 600u)
                               ? 64u
-                              : ((rt.protos.size() >= 480u && jf->code.size() < 48u)
+                              : ((rt.protos.size() >= 600u || (rt.protos.size() >= 480u && jf->code.size() < 48u))
                                      ? 2048u
                                      : (rt.protos.size() >= 480u ? 1024u : 512u)));
       Inst* hp = kW(f, initB, (i64)(uintptr_t)&jf->tier1Hits);
@@ -63764,19 +63913,21 @@ struct JitLower {
           u32 tailFlag = (innerF->abi.cc == f->abi.cc) ? CALL_TAIL : 0u;
           VmIRBuilder{f}.ret(initB, callV(f, initB, innerF->index, ia, kValTy, tailFlag));
           // Compact f->blocks to only blocks reachable from entry b0 (drops empty bbAt/loopPre blocks).
-          std::unordered_set<Block*> reach;
+          std::vector<u8> reach(f->blocks.n, 0);
           std::vector<Block*> bfs = {f->blocks[0]};
-          reach.insert(f->blocks[0]);
+          reach[f->blocks[0]->id] = 1;
           for (size_t qi = 0; qi < bfs.size(); qi++) {
             for (u32 si = 0; si < bfs[qi]->succs.n; si++) {
               Block* sb = bfs[qi]->succs[si];
-              if (reach.insert(sb).second)
+              if (sb->id < reach.size() && !reach[sb->id]) {
+                reach[sb->id] = 1;
                 bfs.push_back(sb);
+              }
             }
           }
           u32 nw = 0;
           for (u32 bi = 0; bi < f->blocks.n; bi++) {
-            if (reach.count(f->blocks[bi])) {
+            if (reach[f->blocks[bi]->id]) {
               f->blocks[bi]->id = nw;
               f->blocks[nw++] = f->blocks[bi];
             }
@@ -64959,9 +65110,9 @@ struct JitLower {
       }
       pcBlockStart[k] = curBs;
     }
-    u32 bbInSz = (emitTierCounter == 1u) ? 0u : numBB;
-    std::vector<std::unordered_map<Inst*, KnownObjShape>> bbInKnownShape(bbInSz);
-    std::vector<std::unordered_map<u64, VItem>> bbInHoistField(bbInSz);
+    u32 bbInSz = (emitTierCounter == 1u || numBB <= 1u) ? 0u : numBB;
+    std::vector<FlatMap<Inst*, KnownObjShape>> bbInKnownShape(bbInSz);
+    std::vector<FlatMap<u64, VItem>> bbInHoistField(bbInSz);
     std::vector<std::vector<TaRangeEnt>> bbInTaProven(bbInSz);
     std::vector<std::vector<TaIdxEnt>> bbInTaIdxProven(bbInSz);
     std::vector<std::vector<u32>> bbInLocKnownSid(bbInSz);
@@ -65333,8 +65484,8 @@ struct JitLower {
     std::vector<TaRangeEnt> bbTaProven;
     std::vector<TaIdxEnt> bbTaIdxProven;
     std::vector<Inst*> bbArrLen(jf->nlocals, nullptr), bbArrData(jf->nlocals, nullptr);
-    std::unordered_map<u64, VItem> bbHoistField;
-    std::unordered_map<Inst*, KnownObjShape> bbKnownShape;
+    FlatMap<u64, VItem> bbHoistField;
+    FlatMap<Inst*, KnownObjShape> bbKnownShape;
     bool prunedSkippedSwitch = false;
     std::vector<u8> isJumpTarget(n, 0);
     if (entryPc < n)
@@ -65411,22 +65562,22 @@ struct JitLower {
       std::fill(locKnownSid.begin(), locKnownSid.end(), 0);
       locKnownNumMask = 0;
       u32 startBid = bbId[startPc];
-      if (emitTierCounter != 1u && !hasBackedgeTo[startPc] && !bbInPoison[startPc] && bbPredCount[startPc] > 0 &&
+      if (emitTierCounter != 1u && startBid < bbInSz && !hasBackedgeTo[startPc] && !bbInPoison[startPc] && bbPredCount[startPc] > 0 &&
           bbInPredSeen[startPc] == bbPredCount[startPc] && startPc != entryPc && startPc != osrPc) {
-        bbKnownShape = bbInKnownShape[startBid];
-        bbHoistField = bbInHoistField[startBid];
+        bbKnownShape = std::move(bbInKnownShape[startBid]);
+        bbHoistField = std::move(bbInHoistField[startBid]);
         if (bbPredCount[startPc] == 1) {
-          bbTaProven = bbInTaProven[startBid];
-          bbTaIdxProven = bbInTaIdxProven[startBid];
+          bbTaProven = std::move(bbInTaProven[startBid]);
+          bbTaIdxProven = std::move(bbInTaIdxProven[startBid]);
         }
       }
-      if (elideProtoWatch && emitTierCounter != 1u && rt.curWatchProto && !bbInPoison[startPc] &&
+      if (elideProtoWatch && emitTierCounter != 1u && startBid < bbInSz && rt.curWatchProto && !bbInPoison[startPc] &&
           startPc != entryPc && startPc != osrPc && !bbInLocKnownSid[startBid].empty()) {
         u32 needP = hasBackedgeTo[startPc] ? bbFwdPredCount[startPc] : bbPredCount[startPc];
         if (needP > 0 && bbInLocPredSeen[startPc] == needP)
-          locKnownSid = bbInLocKnownSid[startBid];
+          locKnownSid = std::move(bbInLocKnownSid[startBid]);
       }
-      if (emitTierCounter != 1u && !rt.hasAnyBigInt && !bbInPoison[startPc] &&
+      if (emitTierCounter != 1u && startBid < bbInSz && !rt.hasAnyBigInt && !bbInPoison[startPc] &&
           startPc != entryPc && startPc != osrPc && jf->nlocals <= 64u) {
         u32 needP = hasBackedgeTo[startPc] ? bbFwdPredCount[startPc] : bbPredCount[startPc];
         if (needP > 0 && bbInLocNumPredSeen[startBid] == needP)
@@ -65511,11 +65662,15 @@ struct JitLower {
         if (hasBackedgeTo[dstPc])
           return;
         if (bbInPredSeen[dstPc] == 0) {
-          bbInKnownShape[dstBid] = bbKnownShape;
-          bbInHoistField[dstBid] = bbHoistField;
+          if (!bbKnownShape.empty())
+            bbInKnownShape[dstBid] = bbKnownShape;
+          if (!bbHoistField.empty())
+            bbInHoistField[dstBid] = bbHoistField;
           if (emitTierCounter != 1u && bbPredCount[dstPc] == 1) {
-            bbInTaProven[dstBid] = bbTaProven;
-            bbInTaIdxProven[dstBid] = bbTaIdxProven;
+            if (!bbTaProven.empty())
+              bbInTaProven[dstBid] = bbTaProven;
+            if (!bbTaIdxProven.empty())
+              bbInTaIdxProven[dstBid] = bbTaIdxProven;
           }
         } else {
           auto& dstKs = bbInKnownShape[dstBid];
@@ -68567,7 +68722,7 @@ struct JitLower {
                 u32 gid = code[r].imm;
                 JSVal* gSlot = rt.globalSlotAddr(gid);
                 bool immG = !rt.isGlobalDeleted(gid) && jf->evalSites.empty() && gid < rt.globalConst.size() &&
-                            gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid] && !fnStoresGlobal.count(gid) &&
+                            gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid] && !fnStoresGlobal.has(gid) &&
                             (rt.globalConst[gid] == 1 ||
                              (*gSlot != JS_TDZ && *gSlot != JS_UNDEF && (gid < rt.builtinGlobalCount || rt.globalConst[gid] == 2)));
                 bool specNumG = !immG && emitTierCounter != 1u && !rt.isGlobalDeleted(gid) && jf->evalSites.empty() &&
@@ -68575,7 +68730,7 @@ struct JitLower {
                                 gid < rt.globalMutInFn.size() && rt.globalMutInFn[gid] <= 3 &&
                                 gid < rt.globalMutCount.size() && rt.globalMutCount[gid] <= 2 &&
                                 gid < rt.globalJitMut.size() && !rt.globalJitMut[gid] &&
-                                !fnStoresGlobal.count(gid) && isNum(*gSlot);
+                                !fnStoresGlobal.has(gid) && isNum(*gSlot);
                 if (immG || specNumG) {
                   JSVal gv = *gSlot;
                   if (isNum(gv)) {
@@ -69338,7 +69493,7 @@ struct JitLower {
         case BcOp::LoadGlobal: {
           JSVal* gSlot = rt.globalSlotAddr(in.imm);
           bool immGlobal = !rt.isGlobalDeleted(in.imm) && jf->evalSites.empty() && in.imm < rt.globalConst.size() &&
-                           in.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[in.imm] && !fnStoresGlobal.count(in.imm) &&
+                           in.imm < rt.globalMutInFn.size() && !rt.globalMutInFn[in.imm] && !fnStoresGlobal.has(in.imm) &&
                            (rt.globalConst[in.imm] == 1 ||
                             (*gSlot != JS_TDZ && *gSlot != JS_UNDEF && (in.imm < rt.builtinGlobalCount || rt.globalConst[in.imm] == 2)));
           // Speculatively fold once-initialized numeric globals (e.g. startup config constants) when
@@ -69349,7 +69504,7 @@ struct JitLower {
                                in.imm < rt.globalMutInFn.size() && rt.globalMutInFn[in.imm] <= 3 &&
                                in.imm < rt.globalMutCount.size() && rt.globalMutCount[in.imm] <= 2 &&
                                in.imm < rt.globalJitMut.size() && !rt.globalJitMut[in.imm] &&
-                               !fnStoresGlobal.count(in.imm) && isNum(*gSlot);
+                               !fnStoresGlobal.has(in.imm) && isNum(*gSlot);
           if (immGlobal || specNumGlobal) {
             JSVal gv = *gSlot;
             if (isNum(gv)) {
@@ -77218,7 +77373,7 @@ struct JitLower {
             break;
           }
           VItem origTvItem = isMeth ? vst[vst.size() - argc - 2] : VItem{};
-          std::unordered_map<Inst*, KnownObjShape> savedKnownShape;
+          FlatMap<Inst*, KnownObjShape> savedKnownShape;
           if (isMeth && !bbKnownShape.empty() && calleeItem.val && calleeItem.val->op == Op::Const &&
               isTag((JSVal)calleeItem.val->imm, TAG_FUNC)) {
             JSProto* ctp = asPtr<JSClosure>((JSVal)calleeItem.val->imm)->proto;
@@ -77999,7 +78154,7 @@ struct JitLower {
             condBr(f, cur, g0, bChk, bSlow, 999);
             if (piDeopt) {
               emitBailoutExit(bSlow, pc, vst.size(), nullptr, false);
-              if (a0.kind == VK_INT) {
+              if (a0.kind == VK_INT || (pc + 1 < n && code[pc + 1].op == BcOp::Pop && !bbAt[pc + 1])) {
                 cur = bChk;
                 vst.resize(baseKeep);
                 vst.push_back(a0);
@@ -80888,7 +81043,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   // fast paths (richards.js, nbody.js, itemCheck, etc.) elide GcFrame/flushRoots completely!
   auto isSafeNoAllocNative = [&](JSVal v) -> bool {
     if (v == fnArrPush || v == fnArrPop || v == fnStrCharCodeAt || v == fnStrCharAt || v == fnStrIndexOf || v == fnStrFromCharCode ||
-        v == fnMapGet || v == fnMapHas || v == fnSetHas)
+        v == fnMapGet || v == fnMapHas || v == fnSetHas || (fnParseInt != JS_UNDEF && v == fnParseInt))
       return true;
     if (isTag(v, TAG_FUNC)) {
       JSClosure* cl = asPtr<JSClosure>(v);
@@ -82284,10 +82439,10 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       opt.noLoopVec = true;
     } else {
       bool numericLoopRoot = (root->hasLoops && (jl.usedTypedArrayLoop || jl.usedUnboxedLoop));
-      u32 maxAsyncB = (asyncTier <= 2) ? (tightDeadline ? 900u : 4500u) : (tightDeadline ? 260u : (numericLoopRoot ? 2600u : 2000u));
+      u32 maxAsyncB = (asyncTier <= 2) ? (tightDeadline ? 900u : 4500u) : (tightDeadline ? 260u : (numericLoopRoot ? 2600u : (root->hasLoops ? 2400u : 2000u)));
       u32 maxAsyncFB = (icRecompile || asyncTier <= 2)
                            ? (tightDeadline ? 560u : 3600u)
-                           : (tightDeadline ? 140u : (numericLoopRoot ? 2400u : ((root->hasLoops || isTaMathKernel) ? 1200u : 800u)));
+                           : (tightDeadline ? 140u : (numericLoopRoot ? 2400u : (root->hasLoops ? 1600u : (isTaMathKernel ? 1200u : 800u))));
       if (asyncTier >= 3 && root->jitTier < 2 && !icRecompile && osrPc == UINT32_MAX &&
           (isDecisionTree || totalBlocks > maxAsyncB || maxFuncBlocks > maxAsyncFB)) {
         u32 t2B = tightDeadline ? 900u : 4500u;
