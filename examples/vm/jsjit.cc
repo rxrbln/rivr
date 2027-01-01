@@ -29453,6 +29453,8 @@ static JSVal natGlobalSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   u32 gid = rt->internGlobal(k), pid = rt->internProp(k);
   if (rt->globalLexical[gid] || globalOnTarget(rt, a[0], pid, gid))
     return rt->setObjPropBool(asPtr<JSObject>(a[0]), pid, a[2], nullptr, n > 3 ? a[3] : rt->globalThisVal) ? JS_TRUE : JS_FALSE;
+  if (rt->globalIsConst[gid])
+    return JS_FALSE;
   storeGlobalSlot(rt, gid, a[2]);
   return JS_TRUE;
 }
@@ -32565,6 +32567,7 @@ void JSRuntime::initBuiltins() {
     globals[gInf] = fromNum(INFINITY);
     globals[gUnd] = JS_UNDEF;
     globalIsConst[gNaN] = globalIsConst[gInf] = globalIsConst[gUnd] = 1;
+    globalNonConfig[gNaN] = globalNonConfig[gInf] = globalNonConfig[gUnd] = 1;
     globalConst[gNaN] = globalConst[gInf] = globalConst[gUnd] = 1;
   }
   for (const auto& [name, len] : std::initializer_list<std::pair<const char*, int>>{
@@ -34447,6 +34450,8 @@ static JSVal js_throw_const(JSRuntime* rt, uintptr_t kind) {
       rt->throwRefError(rt->globalNames[gid] + " is not defined");
     rt->throwRefError("ReferenceError");
   }
+  if (kind >= 0x20000000ULL)
+    rt->throwTypeError("Cannot assign to read only property '" + rt->globalNames[(size_t)(kind - 0x20000000ULL)] + "' of object");
   if (kind >= 3 && (kind - 3) < rt->globalNames.size())
     rt->throwRefError(rt->globalNames[(size_t)(kind - 3)] + " is not defined");
   rt->throwTypeError("Assignment to constant variable.");
@@ -40488,8 +40493,12 @@ struct Compiler {
         uid = d.idx;
       }
     } else if (r.kind == VarKind::Global) {
-      if (r.idx < rt.globalIsConst.size() && rt.globalIsConst[r.idx])
-        emit(BcOp::ThrowConst);
+      if (r.idx < rt.globalIsConst.size() && rt.globalIsConst[r.idx]) {
+        const bool readOnly = !rt.globalLexical[r.idx];  // undefined, NaN, Infinity
+        if (readOnly && !fc->proto->isStrict)
+          return;
+        emit(BcOp::ThrowConst, readOnly ? 0x20000000u + r.idx : 0u);
+      }
       if (r.idx < rt.globalConst.size())
         rt.markGlobalConstMut(r.idx);
       emit(BcOp::StoreGlobal, r.idx, fc->proto->isStrict ? 1u : 0u);
@@ -45431,10 +45440,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (top() == JS_TDZ)
       throwTdz(in.imm);
     break;
-  case BcOp::ThrowConst:
-    if (in.imm == 1)
-      throwRefError("Invalid left-hand side in assignment");
-    throwTypeError("Assignment to constant variable.");
+  case BcOp::ThrowConst: js_throw_const(this, in.imm); break;
   case BcOp::SliceRest: top() = js_slice_rest(this, top(), in.imm); break;
   case BcOp::ObjRest: top() = js_obj_rest(this, top(), proto, in.imm); break;
   case BcOp::CopyProps: {
@@ -79486,6 +79492,15 @@ static const char* const kWithScript = R"JS(
   T({ a: 9 }, 'with (o) return [1, 2].map(n => () => (a += n) + x).map(f => f())', '[[17,19],{"a":12}]');
   { let s = '0', q = ''; for (let i = 0; i < 40; i++) { s = 'f(' + s + ')'; q += 'a = '; } T({ a: 0, f: n => n + 1 }, 'with (o) { ' + q + '7; return ' + s + ' }', '[40,{"a":7}]'); }
 )JS";
+// undefined, NaN and Infinity are properties of the global object that cannot change
+static const char* const kReadOnlyGlobalScript = R"JS(
+  var bad = '';
+  const T = (f, want) => { let r; for (let i = 0; i < 300; i++) { try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) { bad += f + ' gives ' + r + ';'; break; } } };
+  T(() => { undefined = 1; NaN = 2; Infinity = 3; undefined++; NaN += 1; return [typeof undefined, NaN, Infinity, (undefined = 7), undefined ??= 4]; }, 'undefined,NaN,Infinity,7,4');
+  T(() => { 'use strict'; undefined = 1; }, 'TypeError'); T(() => { 'use strict'; NaN++; }, 'TypeError'); T(() => { 'use strict'; globalThis.Infinity = 1; }, 'TypeError'); T(() => { globalThis.undefined = 1; return typeof undefined; }, 'undefined');
+  T(() => { [undefined] = [1]; ({ a: NaN } = { a: 1 }); for (Infinity in { a: 1 }); return [typeof undefined, NaN, Infinity]; }, 'undefined,NaN,Infinity'); T(() => ((undefined) => { undefined = 3; return undefined; })(1), '3');
+  T(() => [delete globalThis.undefined, Reflect.deleteProperty(globalThis, 'NaN'), typeof undefined], 'false,false,undefined'); T(() => { const a = 1; a = 2; }, 'TypeError');
+)JS";
 // Arrays, maps and the heap grow with the memory of the machine
 static const char* const kLargeScript = R"JS(
   var bad = '';
@@ -84156,6 +84171,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) ||
+        !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
         !runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) || !runNewNameRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
