@@ -52449,6 +52449,7 @@ struct JitLower {
           if (tcl->proto) {
             res = f->emitEnd(curB, Op::Call, IT_F64);
             res->imm = numFuncs.at(tcl->proto);
+            res->vol = true;
             for (Inst* a : ca)
               addArg(res, a);
           } else {
@@ -59041,13 +59042,6 @@ struct JitLower {
         }
       }
     }
-    bool hasStackClOrUv = anyStackElidedUv;
-    for (u32 s = 0; s < jf->nlocals && !hasStackClOrUv; s++)
-      if (stackUvCell[s])
-        hasStackClOrUv = true;
-    for (u32 k = 0; k < n && !hasStackClOrUv; k++)
-      if (localNonEscCl[k])
-        hasStackClOrUv = true;
     // Defer GcFrame link/unlink out of prologue/epilogue for peeled self-recursive functions,
     // stack-elided closure/upval callers, or pure TypedArray/element functions without PropICs.
     bool deferGcFrame = inl ? inl->deferGcFrame : false;
@@ -66037,7 +66031,7 @@ struct JitLower {
         stPtr(f, b, kW(f, b, (i64)(uintptr_t)&rt.pendingNewTargetCl), kW(f, b, (i64)(uintptr_t)cl), TC_GC_STATE);
       };
       auto emitJitCallTarget = [&](Block* hit, JSProto* tp, const BatchEntry* be, u32 extIdx, Inst* clPtr, Inst* tv,
-                                   const std::vector<Inst*>& args, size_t keepVst, bool isTail = false, bool forceGc = false,
+                                   const std::vector<Inst*>& args, size_t keepVst, bool forceGc = false,
                                    Block* deoptB = nullptr, Block* postDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
         u32 argc = (u32)args.size();
         bool doAlloc = forceGc || (be ? be->canAlloc : tp->jitCanAlloc);
@@ -66059,12 +66053,7 @@ struct JitLower {
             VmIRBuilder{f}.emitGcFrameUnlink(hit, &rt.gcTop, prevGc, TC_GC_STATE);
         };
         if (be && be->fixedArity) {
-          if (isTail) {
-            if (needsFastGc && !deferGcFrame)
-              VmIRBuilder{f}.emitGcFrameUnlink(hit, &rt.gcTop, savedGcPrev, TC_GC_STATE);
-          } else {
-            pushLazyGc();
-          }
+          pushLazyGc();
           std::vector<Inst*> ca = {rtA, clPtr, tv};
           for (u32 k = 0; k < tp->nparams; k++)
             ca.push_back(k < argc ? args[k] : kVal(f, hit, (i64)JS_UNDEF));
@@ -66073,40 +66062,25 @@ struct JitLower {
           ranCode = true;
           Inst* c = f->emitEnd(hit, Op::Call, kValTy);
           c->imm = be->fastIdx;
-          if (isTail && M.funcs[be->fastIdx]->abi.cc == f->abi.cc)
-            c->aux |= CALL_TAIL;
+          c->vol = true;  // no jump instead of the call: an endless recursion has to reach the end of the stack
           for (Inst* a : ca)
             addArg(c, a);
-          if ((deoptB || postDeoptB) && !prevGc && (!isTail || !(needsFastGc && !deferGcFrame)))
-            f->callDeopts.push(IRFunc::CallDeopt{c, deoptB, isTail ? nullptr : postDeoptB});
-          if (isTail) {
-            VmIRBuilder{f}.ret(hit, c);
-            return nullptr;
-          }
+          if ((deoptB || postDeoptB) && !prevGc)
+            f->callDeopts.push(IRFunc::CallDeopt{c, deoptB, postDeoptB});
           popLazyGc();
           return c;
         }
         if (!be && strtab.len(M.funcs[extIdx]->name) >= 6 && strtab.str(M.funcs[extIdx]->name)[4] == 'f') {
-          if (isTail) {
-            if (needsFastGc && !deferGcFrame)
-              VmIRBuilder{f}.emitGcFrameUnlink(hit, &rt.gcTop, savedGcPrev, TC_GC_STATE);
-          } else {
-            pushLazyGc();
-          }
+          pushLazyGc();
           std::vector<Inst*> ca = {rtA, clPtr, tv};
           for (u32 k = 0; k < tp->nparams; k++)
             ca.push_back(k < argc ? args[k] : kVal(f, hit, (i64)JS_UNDEF));
           ranCode = true;
           Inst* c = f->emitEnd(hit, Op::Call, kValTy);
           c->imm = extIdx;
-          if (isTail && M.funcs[extIdx]->abi.cc == f->abi.cc)
-            c->aux |= CALL_TAIL;
+          c->vol = true;
           for (Inst* a : ca)
             addArg(c, a);
-          if (isTail) {
-            VmIRBuilder{f}.ret(hit, c);
-            return nullptr;
-          }
           popLazyGc();
           return c;
         }
@@ -66117,10 +66091,6 @@ struct JitLower {
         Inst* c = (be && be->hasOsrParam) ? callH(f, hit, idx, {rtA, clPtr, tv, argBuf, kW(f, hit, argc), kW(f, hit, 0)})
                                           : callH(f, hit, idx, {rtA, clPtr, tv, argBuf, kW(f, hit, argc)});
         popLazyGc();
-        if (isTail) {
-          emitRet(hit, c);
-          return nullptr;
-        }
         return c;
       };
 
@@ -70064,7 +70034,6 @@ struct JitLower {
                     pc = callPc;
                     return;
                   }
-                  bool isTail = !inl && !isGen && !hasStackClOrUv && callPc + 1 < n && !leader[callPc + 1] && code[callPc + 1].op == BcOp::Ret;
                   bool useDeopt = !hasPropArg && canDeoptHere(baseKeep + 2);
                   u64 pEpSnap = rt.propProtoEp(ic->propId);
                   bool allCurEp = true;
@@ -70104,10 +70073,10 @@ struct JitLower {
                     if (!merged)
                       grps.push_back({e.proto, e.cachedVal, e.epoch, eImplies, eConstRet, cRetV, {e.shapeId}});
                   }
-                  bool wantBoolCond = !isTail && callPc + 1 < n && !leader[callPc + 1] &&
+                  bool wantBoolCond = callPc + 1 < n && !leader[callPc + 1] &&
                                       (code[callPc + 1].op == BcOp::JmpFalse || code[callPc + 1].op == BcOp::JmpTrue ||
                                        (code[callPc + 1].op == BcOp::UnOp && code[callPc + 1].imm == U_NOT));
-                  if (useDeopt && !isTail && !hasPropArg && pureArgs <= 2u && grps.size() >= 1 && grps.size() <= 4 &&
+                  if (useDeopt && !hasPropArg && pureArgs <= 2u && grps.size() >= 1 && grps.size() <= 4 &&
                       (skipProtoEp || allCurEp)) {
                     auto canEmitPureDeoptBody = [&](auto& selfC, const JSProto* mp, u32 depth) -> bool {
                       if (depth > 2 || !mp || mp->code.empty() || mp->code.size() > 48u || !mp->upvalDescs.empty() ||
@@ -70498,10 +70467,6 @@ struct JitLower {
                     }
                     const ProtoGrp& g = grps[gi];
                     if (g.isConstRet) {
-                      if (isTail) {
-                        emitRet(hit, kVal(f, hit, (i64)g.constRetVal));
-                        return nullptr;
-                      }
                       if (wantBoolCond) {
                         u32 tr = isTruthy(g.constRetVal) ? 1u : 0u;
                         return postDeoptB ? kVal(f, hit, (i64)(tr ? JS_TRUE : JS_FALSE)) : kW(f, hit, tr);
@@ -70531,7 +70496,7 @@ struct JitLower {
                       u32 specIdx = requestHoSpec(tp, (u32)delegCbArg, spec->cbProto, specCanAlloc);
                       if (specIdx != UINT32_MAX) {
                         BatchEntry sbe{tp, specIdx, true, specCanAlloc, false, true};
-                        rH = emitJitCallTarget(hit, tp, &sbe, 0u, kW(f, hit, (i64)(uintptr_t)tcl), tv, cArgs, vst.size(), isTail, false, nullptr, postDeoptB);
+                        rH = emitJitCallTarget(hit, tp, &sbe, 0u, kW(f, hit, (i64)(uintptr_t)tcl), tv, cArgs, vst.size(), false, nullptr, postDeoptB);
                         emittedHo = true;
                       }
                     }
@@ -70547,17 +70512,15 @@ struct JitLower {
                               break;
                             }
                         }
-                        rH = emitJitCallTarget(hit, tp, be, be ? 0u : extJitSyms.at(tp), kW(f, hit, (i64)(uintptr_t)tcl), tv, mArgs, vst.size(), isTail, false,
+                        rH = emitJitCallTarget(hit, tp, be, be ? 0u : extJitSyms.at(tp), kW(f, hit, (i64)(uintptr_t)tcl), tv, mArgs, vst.size(), false,
                                                callDeoptB, postDeoptB);
                       } else {
                         for (u32 k = 0; k < pureArgs; k++)
                           stOffVal(f, hit, argBuf, (i64)k * 8, cArgs[k], TC_GC_STATE);
                         rH = callColdAlloc(hit, vst.size(), getH(H_CALLV), {rtA, kVal(f, hit, (i64)g.cachedVal), tv, kW(f, hit, pureArgs), argBuf, kW(f, hit, (i64)(uintptr_t)cic)});
-                        if (isTail)
-                          emitRet(hit, rH);
                       }
                     }
-                    if (!isTail && wantBoolCond) {
+                    if (wantBoolCond) {
                       if (!postDeoptB)
                         rH = grpRetBool[gi] ? binC(f, hit, Op::Eq, rH, (i64)JS_TRUE) : emitTruthy(f, hit, rH, false);
                       else if (!grpRetBool[gi]) {
@@ -70583,9 +70546,9 @@ struct JitLower {
                     }
                     if (matchedGi < grps.size()) {
                       const ProtoGrp& mg = grps[matchedGi];
-                      Block* bPost = (!mg.isConstRet && useDeopt && !isTail && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
+                      Block* bPost = (!mg.isConstRet && useDeopt && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
                       Block* bCallDeopt = nullptr;
-                      if (!mg.isConstRet && !hasPropArg && useDeopt && (!isTail || !(needsFastGc && !deferGcFrame))) {
+                      if (!mg.isConstRet && !hasPropArg && useDeopt) {
                         Block* bCall = f->newBlock(nullptr);
                         bCallDeopt = f->newBlock(nullptr);
                         condBr(f, cur, kW(f, cur, 1), bCall, bCallDeopt, 1000);
@@ -70594,11 +70557,6 @@ struct JitLower {
                       }
                       Inst* rDirect = emitGrpBody(cur, matchedGi, bCallDeopt, bPost);
                       vst.resize(baseKeep);
-                      if (isTail) {
-                        pc = callPc + 1;
-                        term = true;
-                        return;
-                      }
                       if (bPost) {
                         Block* bCont = f->newBlock(nullptr);
                         condBr(f, cur, kW(f, cur, 1), bCont, bPost, 1000);
@@ -70649,14 +70607,14 @@ struct JitLower {
                   Inst* p = ptrOf(f, bChk, obj);
                   Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
                   Inst* objPr = needProtoLoad ? ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO) : nullptr;
-                  bool singleNoMerge = useDeopt && !isTail && grps.size() == 1;
-                  Block* bM = (isTail || singleNoMerge) ? nullptr : f->newBlock(nullptr);
+                  bool singleNoMerge = useDeopt && grps.size() == 1;
+                  Block* bM = singleNoMerge ? nullptr : f->newBlock(nullptr);
                   std::vector<Inst*> phiVals;
                   bool anyNonConst = false;
                   for (const auto& g : grps)
                     if (!g.isConstRet)
                       anyNonConst = true;
-                  Block* bPost = (anyNonConst && useDeopt && !isTail && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
+                  Block* bPost = (anyNonConst && useDeopt && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
                   bool allGrpImplies = true;
                   u32 minSwSid = ~0u, maxSwSid = 0;
                   for (const auto& g : grps) {
@@ -70697,11 +70655,9 @@ struct JitLower {
                     }
                     for (size_t gi = 0; gi < grps.size(); gi++) {
                       Block* hit = grpHits[gi];
-                      Inst* rH = emitGrpBody(hit, gi, (!hasPropArg && useDeopt && (!isTail || !(needsFastGc && !deferGcFrame))) ? bSlow : nullptr, bPost);
-                      if (!isTail) {
-                        phiVals.push_back(rH);
-                        br(f, hit, bM);
-                      }
+                      Inst* rH = emitGrpBody(hit, gi, (!hasPropArg && useDeopt) ? bSlow : nullptr, bPost);
+                      phiVals.push_back(rH);
+                      br(f, hit, bM);
                     }
                   } else {
                     Block* cBlk = bChk;
@@ -70737,25 +70693,17 @@ struct JitLower {
                       if (!allCurEp)
                         ok = binW(f, cBlk, Op::And, ok, binC(f, cBlk, Op::Eq, curEp, (i64)g.epoch));
                       condBr(f, cBlk, ok, hit, miss, (gi + 1 < grps.size()) ? 500 : 999);
-                      Inst* rH = emitGrpBody(hit, gi, (!hasPropArg && useDeopt && (!isTail || !(needsFastGc && !deferGcFrame))) ? bSlow : nullptr, bPost);
-                      if (!isTail) {
-                        phiVals.push_back(rH);
-                        if (singleNoMerge)
-                          soleHit = hit;
-                        else
-                          br(f, hit, bM);
-                      }
+                      Inst* rH = emitGrpBody(hit, gi, (!hasPropArg && useDeopt) ? bSlow : nullptr, bPost);
+                      phiVals.push_back(rH);
+                      if (singleNoMerge)
+                        soleHit = hit;
+                      else
+                        br(f, hit, bM);
                       cBlk = miss;
                     }
                   }
                   if (useDeopt) {
                     emitBailoutExit(bSlow, pc, baseKeep + 2, nullptr, true, false, false, anyNonConst && !hasPropArg);
-                    if (isTail) {
-                      vst.resize(baseKeep);
-                      pc = callPc + 1;
-                      term = true;
-                      return;
-                    }
                     cur = singleNoMerge ? soleHit : bM;
                     vst.resize(baseKeep);
                     Inst* resPhi = singleNoMerge ? phiVals[0] : phiN(f, bM, phiVals);
@@ -70838,13 +70786,6 @@ struct JitLower {
                   for (u32 k = 0; k < pureArgs; k++)
                     stOffVal(f, bSlow, argBuf, (i64)k * 8, slowArgs[k], TC_GC_STATE);
                   Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_CALLV), {rtA, slowCallee, tv, kW(f, bSlow, pureArgs), argBuf, kW(f, bSlow, (i64)(uintptr_t)cic)}, kValTy, &slowRoots);
-                  if (isTail) {
-                    emitRet(bSlow, rSlow);
-                    vst.resize(baseKeep);
-                    pc = callPc + 1;
-                    term = true;
-                    return;
-                  }
                   if (wantBoolCond)
                     rSlow = emitTruthy(f, bSlow, rSlow, false);
                   phiVals.push_back(rSlow);
@@ -75458,38 +75399,24 @@ struct JitLower {
             auto bit = batchMap.find(cbp);
             auto eit = extJitSyms.find(cbp);
             if ((bit != batchMap.end() && bit->second.fastIdx != UINT32_MAX) || eit != extJitSyms.end()) {
-              bool isTail = !inl && !isGen && !hasStackClOrUv && pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::Ret;
               const BatchEntry* cbe = (bit != batchMap.end() && bit->second.fastIdx != UINT32_MAX) ? &bit->second : nullptr;
               if (spec && cbp == spec->cbProto) {
-                Inst* r = emitJitCallTarget(cur, cbp, cbe, cbe ? 0u : eit->second, ptrOf(f, cur, callee), tv, args, vst.size(), isTail);
+                Inst* r = emitJitCallTarget(cur, cbp, cbe, cbe ? 0u : eit->second, ptrOf(f, cur, callee), tv, args, vst.size());
                 vst.resize(baseKeep);
-                if (isTail) {
-                  pc++;
-                  term = true;
-                  break;
-                }
                 vst.push_back({r, VK_ANY});
                 refreshHoistedArrs(cur);
                 break;
               }
               Block *bChkP = f->newBlock(nullptr), *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr),
-                    *bM = isTail ? nullptr : f->newBlock(nullptr);
+                    *bM = f->newBlock(nullptr);
               condBr(f, cur, tagEq(f, cur, callee, TAG_FUNC), bChkP, bSlow, 999);
               Inst* cp = ptrOf(f, bChkP, callee);
               condBr(f, bChkP, binC(f, bChkP, Op::Eq, ldPtr(f, bChkP, cp, TC_INT + 3), (i64)(uintptr_t)cbp), bHit, bSlow, 999);
-              Inst* rF = emitJitCallTarget(bHit, cbp, cbe, cbe ? 0u : eit->second, cp, tv, args, vst.size(), isTail);
-              if (!isTail)
-                br(f, bHit, bM);
+              Inst* rF = emitJitCallTarget(bHit, cbp, cbe, cbe ? 0u : eit->second, cp, tv, args, vst.size());
+              br(f, bHit, bM);
               for (u32 k = 0; k < argc; k++)
                 stOffVal(f, bSlow, argBuf, (i64)k * 8, args[k]);
               Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_CALLV), {rtA, callee, tv, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)});
-              if (isTail) {
-                emitRet(bSlow, rS);
-                vst.resize(baseKeep);
-                pc++;
-                term = true;
-                break;
-              }
               br(f, bSlow, bM);
               cur = bM;
               vst.resize(baseKeep);
@@ -75544,7 +75471,7 @@ struct JitLower {
                 cbArgs.push_back(bitcastW(f, bCall, uToF(f, bCall, iv)));
               if (cbp->nparams >= 3)
                 cbArgs.push_back(tv);
-              emitJitCallTarget(bCall, cbp, cbe, cbExt, cbPtr, kVal(f, bCall, (i64)JS_UNDEF), cbArgs, feKeep, false, argItems[0].elidedClosure);
+              emitJitCallTarget(bCall, cbp, cbe, cbExt, cbPtr, kVal(f, bCall, (i64)JS_UNDEF), cbArgs, feKeep, argItems[0].elidedClosure);
               br(f, bCall, bStep);
               stPtr(f, bStep, iSlot, binC(f, bStep, Op::Add, iv, 1), TC_LOCAL_W);
               br(f, bStep, bHdr);
@@ -76467,15 +76394,10 @@ struct JitLower {
                 }
               }
             if (!tgts.empty()) {
-              bool isTail = !inl && !isGen && !hasStackClOrUv && !hasElidedArg && pc + 1 < n && !leader[pc + 1] && code[pc + 1].op == BcOp::Ret;
               auto emitJsTarget = [&](Block*& blk, const DispTgt& dt, Inst* clPtr, Block* callDeoptB = nullptr,
                                       Block* callPostDeoptB = nullptr) __attribute__((noinline, cold)) -> Inst* {
                 if (dt.isConstRet) {
                   Inst* cv = kVal(f, blk, (i64)dt.constRetVal);
-                  if (isTail) {
-                    emitRet(blk, cv);
-                    return nullptr;
-                  }
                   return cv;
                 }
                 JSProto* tp = dt.cl->proto;
@@ -76484,7 +76406,7 @@ struct JitLower {
                   if (argItems[(u32)hoCbArg].elidedClosure)
                     sargs[(u32)hoCbArg] = boxPtr(f, blk, emitStackClosure(blk, argItems[(u32)hoCbArg].knownCbProto, true), TAG_FUNC);
                   BatchEntry sbe{tp, dt.hoSpecIdx, true, dt.hoSpecAlloc, false, true};
-                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, vst.size(), isTail, false, callDeoptB, callPostDeoptB);
+                  return emitJitCallTarget(blk, tp, &sbe, 0u, clPtr, tv, sargs, vst.size(), false, callDeoptB, callPostDeoptB);
                 }
                 bool allArgsNum = !isMeth && numFuncs.count(tp) && tp->nparams == argc;
                 if (allArgsNum)
@@ -76495,12 +76417,9 @@ struct JitLower {
                   std::vector<Inst*> ca;
                   for (u32 k = 0; k < argc; k++)
                     ca.push_back(asF64(blk, vst[vst.size() - argc + k]));
-                  Inst* bc = bitcastW(f, blk, callV(f, blk, numFuncs.at(tp), ca, IT_F64));
-                  if (isTail) {
-                    emitRet(blk, bc);
-                    return nullptr;
-                  }
-                  return bc;
+                  Inst* c = callV(f, blk, numFuncs.at(tp), ca, IT_F64);
+                  c->vol = true;
+                  return bitcastW(f, blk, c);
                 }
                 if (canPeelSelf && (!isMeth || tv == thisA) && tp == jf && dt.be && dt.be->fixedArity && !dt.be->hasOsrParam) {
                   std::vector<Inst*> inArgs(tp->nparams), inNumArgs(tp->nparams, nullptr);
@@ -76537,10 +76456,6 @@ struct JitLower {
                   lowerFunc(jf, f, true, needsFastGc, UINT32_MAX, false, &ctx, false, needsStackCheck, nullptr, selfIn);
                   blk = inlDone;
                   Inst* rv = ldVal(f, blk, retSlot, TC_LOCAL_W);
-                  if (isTail) {
-                    emitRet(blk, rv);
-                    return nullptr;
-                  }
                   return rv;
                 }
                 if (selfIn && tp == jf && (!isMeth || tv == thisA) &&
@@ -76562,10 +76477,7 @@ struct JitLower {
                   }
                   if (okIn) {
                     Inst* prevGc = nullptr;
-                    if (isTail) {
-                      if (needsFastGc && !deferGcFrame)
-                        VmIRBuilder{f}.emitGcFrameUnlink(blk, &rt.gcTop, savedGcPrev, TC_GC_STATE);
-                    } else if (needsFastGc) {
+                    if (needsFastGc) {
                       if (!deferGcFrame)
                         flushRoots(blk, vst.size());
                       else if (u32 r = fillRoots(blk, vst.size()))
@@ -76582,14 +76494,9 @@ struct JitLower {
                     ranCode = true;
                     Inst* c = f->emitEnd(blk, Op::Call, kValTy);
                     c->imm = selfIn->innerIdx;
-                    if (isTail && M.funcs[selfIn->innerIdx]->abi.cc == f->abi.cc)
-                      c->aux |= CALL_TAIL;
+                    c->vol = true;
                     for (Inst* a : ca)
                       addArg(c, a);
-                    if (isTail) {
-                      VmIRBuilder{f}.ret(blk, c);
-                      return nullptr;
-                    }
                     if (prevGc)
                       VmIRBuilder{f}.emitGcFrameUnlink(blk, &rt.gcTop, prevGc, TC_GC_STATE);
                     return c;
@@ -76603,9 +76510,9 @@ struct JitLower {
                       break;
                     }
                 }
-                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, callArgs, vst.size(), isTail, false, callDeoptB, callPostDeoptB);
+                return emitJitCallTarget(blk, tp, dt.be, dt.extIdx, clPtr, tv, callArgs, vst.size(), false, callDeoptB, callPostDeoptB);
               };
-              bool wantBoolCond = !isTail && pc + 1 < n && !leader[pc + 1] &&
+              bool wantBoolCond = pc + 1 < n && !leader[pc + 1] &&
                                   (code[pc + 1].op == BcOp::JmpFalse || code[pc + 1].op == BcOp::JmpTrue ||
                                    (code[pc + 1].op == BcOp::UnOp && code[pc + 1].imm == U_NOT));
               if (wantBoolCond) {
@@ -76635,7 +76542,7 @@ struct JitLower {
                     if (av.kind != VK_INT || av.intBits > 50)
                       allIntArgs = false;
                   }
-                  if (allIntArgs && !isTail) {
+                  if (allIntArgs) {
                     auto tryInlinePureInt = [&](VItem& outIt) -> bool {
                       const auto& pc0 = tp0->code;
                       u32 pn = (u32)pc0.size();
@@ -76765,17 +76672,12 @@ struct JitLower {
                   for (u32 k = 0; k < argc; k++)
                     ca.push_back(asF64(cur, vst[vst.size() - argc + k]));
                   Inst* fnRes = callV(f, cur, numFuncs.at(tp0), ca, IT_F64);
+                  fnRes->vol = true;
                   vst.resize(baseKeep);
-                  if (isTail) {
-                    emitRet(cur, bitcastW(f, cur, fnRes));
-                    pc++;
-                    term = true;
-                    return;
-                  }
                   vst.push_back({fnRes, VK_NUM});
                   return;
                 }
-                if (!tgts[0].isConstRet && !isTail && !wantBoolCond && tgts[0].be) {
+                if (!tgts[0].isConstRet && !wantBoolCond && tgts[0].be) {
                   auto iaIt = intArrFast.find(tp0);
                   if (iaIt != intArrFast.end() && tp0->nparams == argc) {
                     const IntArrFastInfo& ia = iaIt->second;
@@ -76855,8 +76757,8 @@ struct JitLower {
                   }
                 }
                 Block* bDeopt = nullptr;
-                Block* bPost = (!tgts[0].isConstRet && !isTail && tgts[0].be && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
-                if (!tgts[0].isConstRet && (!isTail || !(needsFastGc && !deferGcFrame)) && tgts[0].be &&
+                Block* bPost = (!tgts[0].isConstRet && tgts[0].be && canDeoptHere(baseKeep)) ? f->newBlock(nullptr) : nullptr;
+                if (!tgts[0].isConstRet && tgts[0].be &&
                     tgts[0].cl->proto->code.size() <= 128u && canDeoptHere(vst.size())) {
                   Block* bCall = f->newBlock(nullptr);
                   bDeopt = f->newBlock(nullptr);
@@ -76864,15 +76766,10 @@ struct JitLower {
                   emitBailoutExit(bDeopt, pc, vst.size(), nullptr, true, false, false, true);
                   cur = bCall;
                 }
-                bool guardNoArrMut = !isTail && !hoistedArrList.empty() && tgts[0].cl->proto->noArrHdrMut;
+                bool guardNoArrMut = !hoistedArrList.empty() && tgts[0].cl->proto->noArrHdrMut;
                 Inst* preSlowEp = guardNoArrMut ? ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.slowCallEpoch), IT_W, 4, false, TC_EPOCH) : nullptr;
                 Inst* res = emitJsTarget(cur, tgts[0], kW(f, cur, (i64)(uintptr_t)tgts[0].cl), bDeopt, bPost);
                 vst.resize(baseKeep);
-                if (isTail) {
-                  pc++;
-                  term = true;
-                  return;
-                }
                 if (bPost) {
                   Block* bCont = f->newBlock(nullptr);
                   condBr(f, cur, kW(f, cur, 1), bCont, bPost, 1000);
@@ -76926,9 +76823,9 @@ struct JitLower {
               for (const auto& dt : tgts)
                 if (dt.mathNat == MN_NONE && !dt.isConstRet && (dt.be || dt.hoSpecIdx != UINT32_MAX))
                   anyBatchJs = true;
-              bool usePolyDeopt = !isTail && !hasElidedArg && canDeoptHere(vst.size()) && canDeoptHere(baseKeep);
+              bool usePolyDeopt = !hasElidedArg && canDeoptHere(vst.size()) && canDeoptHere(baseKeep);
               Block* bPost = (usePolyDeopt && anyBatchJs) ? f->newBlock(nullptr) : nullptr;
-              Block *bSlow = f->newBlock(nullptr), *bM = isTail ? nullptr : f->newBlock(nullptr);
+              Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Block* cBlk = cur;
               std::vector<Inst*> phiVals;
               for (size_t i = 0; i < tgts.size(); i++) {
@@ -76981,13 +76878,9 @@ struct JitLower {
                   if (!mRes)
                     mRes = emitMathNatCall(f, hit, dt.mathNat, asF64(hit, argItems[0]), dt.mathNat == MN_POW ? asF64(hit, argItems[1]) : nullptr);
                   Inst* brf = bitcastW(f, hit, mRes);
-                  if (isTail)
-                    emitRet(hit, brf);
-                  else {
-                    Inst* outV = wantBoolCond ? (bPost ? boxBool(f, hit, emitTruthy(f, hit, brf, false)) : emitTruthy(f, hit, brf, false)) : brf;
-                    phiVals.push_back(outV);
-                    br(f, hit, bM);
-                  }
+                  Inst* outV = wantBoolCond ? (bPost ? boxBool(f, hit, emitTruthy(f, hit, brf, false)) : emitTruthy(f, hit, brf, false)) : brf;
+                  phiVals.push_back(outV);
+                  br(f, hit, bM);
                   cBlk = miss;
                   continue;
                 }
@@ -77006,21 +76899,19 @@ struct JitLower {
                   clPtr = cp;
                 }
                 Inst* rH = emitJsTarget(hit, dt, clPtr, usePolyDeopt ? bSlow : nullptr, bPost);
-                if (!isTail) {
-                  if (wantBoolCond) {
-                    if (dt.isConstRet) {
-                      u32 tr = isTruthy(dt.constRetVal) ? 1u : 0u;
-                      rH = bPost ? kVal(f, hit, (i64)(tr ? JS_TRUE : JS_FALSE)) : kW(f, hit, tr);
-                    } else if (!bPost) {
-                      rH = protoReturnsBool(tp) ? binC(f, hit, Op::Eq, rH, (i64)JS_TRUE) : emitTruthy(f, hit, rH, false);
-                    } else if (!protoReturnsBool(tp)) {
-                      Inst* tr = emitTruthy(f, hit, rH, false);
-                      rH = boxBool(f, hit, tr);
-                    }
+                if (wantBoolCond) {
+                  if (dt.isConstRet) {
+                    u32 tr = isTruthy(dt.constRetVal) ? 1u : 0u;
+                    rH = bPost ? kVal(f, hit, (i64)(tr ? JS_TRUE : JS_FALSE)) : kW(f, hit, tr);
+                  } else if (!bPost) {
+                    rH = protoReturnsBool(tp) ? binC(f, hit, Op::Eq, rH, (i64)JS_TRUE) : emitTruthy(f, hit, rH, false);
+                  } else if (!protoReturnsBool(tp)) {
+                    Inst* tr = emitTruthy(f, hit, rH, false);
+                    rH = boxBool(f, hit, tr);
                   }
-                  phiVals.push_back(rH);
-                  br(f, hit, bM);
                 }
+                phiVals.push_back(rH);
+                br(f, hit, bM);
                 cBlk = miss;
               }
               if (usePolyDeopt) {
@@ -77060,13 +76951,6 @@ struct JitLower {
               }
               Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_CALLV), {rtA, callee, tv, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)}, kValTy,
                                           slowMatClosures.empty() ? nullptr : &slowMatClosures);
-              if (isTail) {
-                emitRet(bSlow, rSlow);
-                vst.resize(baseKeep);
-                pc++;
-                term = true;
-                return;
-              }
               if (wantBoolCond)
                 rSlow = emitTruthy(f, bSlow, rSlow, false);
               phiVals.push_back(rSlow);
@@ -82842,6 +82726,17 @@ const got = [t("a", "b", "return a + b"), t(), t("return 1"), t("a, b", "return 
 const want = ["\"function anonymous(a,b\\n) {\\nreturn a + b\\n}\"2", "\"function anonymous(\\n) {\\n\\n}\"0", "\"function anonymous(\\n) {\\nreturn 1\\n}\"0", "\"function anonymous(a, b\\n) {\\nreturn a\\n}\"2", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "\"function anonymous(a //\\n) {\\nreturn 1\\n}\"1", "\"function anonymous(a\\n) {\\n// c\\n}\"1", "\"function anonymous(a = 1, ...b\\n) {\\n'x'\\n}\"0", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "0"];
 want.forEach((w, i) => { if (w !== got[i]) bad.push(got[i] + " want " + w); });
 try { new Function("1;\n nope()")(); } catch (e) { const at = e.stack.split("\n")[1]; if (!/:4:2\)?$/.test(at)) bad.push(at); }
+)JS";
+
+// An endless recursion as the last call of a function ends with an error also in compiled code
+static const char* const kEndlessCallScript = R"JS(
+var bad = [];
+class A { m(p) { return this.m(p); } n(p) { return p > 1e8 ? p : this.o(p + 1); } o(p) { return this.n(p); } }
+const a = new A(), f = p => f(p), num = n => n < 0 ? 0 : num(n + 1), even = n => n === 0 ? true : odd(n - 1), odd = n => n === 0 ? false : even(n - 1);
+const o = { get x() { return this.x; } }, apply = g => g(g), many = (p, q, r, s, t) => many(t, p, q, r, s);
+const ways = { method: () => a.m(1), pair: () => a.n(1), arrow: () => f(1), number: () => num(1), getter: () => o.x, callback: () => apply(g => apply(g)), many: () => many(1, 2, 3, 4, 5), mutual: () => even(1e9) };
+for (const k in ways) for (let i = 0; i < 4; i++) { let e = "no error"; try { ways[k](); } catch (x) { e = x.name; } if (e !== "RangeError") { bad.push(k + ": " + e); break; } }
+if (!even(1000) || odd(1000)) bad.push("even");
 )JS";
 
 // A property that a constructor made gets a setter: the cache of the write has both
@@ -89736,6 +89631,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr) ||
         !runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr) ||
         !runScriptRegressions("new Function", {kDynFuncScript}, verifyIr) ||
+        !runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
