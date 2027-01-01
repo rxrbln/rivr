@@ -23,8 +23,10 @@
 #include <thread>
 #include <vector>
 #include <unistd.h>
-#ifdef __linux__
+#ifndef _WIN32
 #include <pthread.h>
+#endif
+#ifdef __linux__
 #include <sched.h>
 #endif
 
@@ -68,6 +70,7 @@ inline uintptr_t vmCurrentStackPtr() {
 extern "C" __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(uintptr_t*, uintptr_t*);
 #endif
 
+// Where the stack of this thread has to end for scripts. What is left is for the code that they call
 inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #ifdef _WIN32
   uintptr_t low = 0, high = 0;
@@ -83,7 +86,7 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
     if (pthread_getattr_np(pthread_self(), &attr) == 0) {
       void* addr = nullptr;
       size_t sz = 0;
-      if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr && sz > 256u * 1024u) {
+      if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr && sz) {
         cachedBase = (uintptr_t)addr;
         cachedSz = sz;
       }
@@ -106,7 +109,26 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
 #endif
   }
 #endif
-  return 0;
+#ifndef _WIN32
+  // The system does not tell: half of the usual size for threads, from where this one is at the first call
+  static thread_local uintptr_t guess = 0;
+  if (!guess) {
+    size_t sz = 0;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) == 0) {
+      if (pthread_attr_getstacksize(&attr, &sz) != 0)
+        sz = 0;
+      pthread_attr_destroy(&attr);
+    }
+    sz = (sz ? sz : 128u * 1024u) / 2u;
+#if defined(__hppa__)
+    guess = vmCurrentStackPtr() + sz;
+#else
+    guess = vmCurrentStackPtr() - sz;
+#endif
+  }
+  return guess;
+#endif
 }
 
 // Runs fn() where the compiler has room for its recursion: on this stack, or on another one if that is almost used up

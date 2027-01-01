@@ -1502,7 +1502,7 @@ struct ErrFrame {
   JSClosure* savedNativeCl = nullptr;
   size_t savedVTop = 0;
   size_t savedCallDepth = 0;
-  u32 savedRecDepth = 0, savedProtoDepth = 0, savedToStrDepth = 0;
+  u32 savedRecDepth = 0;
   size_t savedJoinDepth = 0, savedJsonDepth = 0, savedGenDepth = 0;
   u32 savedJsonStringifyDepth = 0;
   void* savedWasmTrap = nullptr;
@@ -3205,20 +3205,26 @@ struct JSRuntime {
   VmUtf16Pos strU16ToByte(JSString* s, size_t unit);
   u32 strByteToU16(JSString* s, VmUtf16Pos at);
   std::vector<JSArray*> joinActive;
-  u32 callDepth = 0, protoDepth = 0, toStrDepth = 0;
+  u32 callDepth = 0;
   uintptr_t cStackLimit = 0;
   u32 propToJSON = 0;
 
+  // Whether the stack has `bytes` left. The only limit of a depth: a count says nothing about the stack
+  bool stackHas(size_t bytes) const {
+#if defined(__hppa__)
+    return !vmStackOverflow(vmCurrentStackPtr() + bytes, cStackLimit);
+#else
+    return !vmStackOverflow(vmCurrentStackPtr(), cStackLimit + bytes);
+#endif
+  }
   inline void checkStack() {
     if (vmStackOverflow(vmCurrentStackPtr(), cStackLimit))
       throwRangeError("Maximum call stack size exceeded");
   }
   struct DepthGuard {
     u32& d;
-    explicit DepthGuard(JSRuntime* rt, u32& x, u32 lim) : d(x) {
+    explicit DepthGuard(JSRuntime* rt) : d(rt->callDepth) {
       rt->checkStack();
-      if (d >= lim)
-        rt->throwRangeError("Maximum call stack size exceeded");
       ++d;
     }
     ~DepthGuard() {
@@ -3238,8 +3244,6 @@ struct JSRuntime {
     ef.savedCompileScope = compileScope;
     ef.savedCurScope = curScope;
     ef.savedScopeTop = scopeTop;
-    ef.savedProtoDepth = protoDepth;
-    ef.savedToStrDepth = toStrDepth;
     ef.savedJoinDepth = joinActive.size();
     ef.savedJsonDepth = jsonVisited.size();
     ef.savedJsonStringifyDepth = jsonStringifyDepth;
@@ -5610,20 +5614,25 @@ struct JSRuntime {
     }
   }
   void markTyped(JSTypedArray* t) {
-    if (!t || (t->flags & GC_MARK))
-      return;
-    t->flags |= GC_MARK;
-    if (t->flags & TA_CUSTOM_PROTO) {
-      auto it = exoticProtos.find(t);
-      if (it != exoticProtos.end())
+    while (t && !(t->flags & GC_MARK)) {
+      t->flags |= GC_MARK;
+      if (t->backing)
+        markTyped(t->backing);
+      if (t->bufferObj)
+        markObj(t->bufferObj);
+      if (t->namedProps)
+        markObj(t->namedProps);
+      if (!(t->flags & TA_CUSTOM_PROTO))
+        return;
+      const auto it = exoticProtos.find(t);
+      if (it == exoticProtos.end())
+        return;
+      if (!isTag(it->second, TAG_TYPED)) {
         markVal(it->second);
+        return;
+      }
+      t = asPtr<JSTypedArray>(it->second);
     }
-    if (t->backing)
-      markTyped(t->backing);
-    if (t->bufferObj)
-      markObj(t->bufferObj);
-    if (t->namedProps)
-      markObj(t->namedProps);
   }
   void markStr(JSString* s) {
     if (!s || (s->flags & GC_PIN) || !StrSlabPool::testAndSetMark(s))
@@ -7582,26 +7591,22 @@ struct JSRuntime {
   inline bool shapeTransFull(u32 sid, u32 key) const {
     return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && (shapes[sid].trans.count >= 512u || shapes.size() >= 65536u);
   }
-  void markProtoChain(JSObject* p) {
-    while (p && !(p->flags & OBJ_PROTO)) {
-      setObjSlowFlags(p, OBJ_PROTO);
-      bumpObjMetaEpochObj(p);
-      if (p->flags & OBJ_EXOTIC_PROTO) {
-        auto it = exoticProtos.find(p);
-        if (it != exoticProtos.end())
-          markProtoValChain(it->second);
-        break;
-      }
-      p = p->proto;
-    }
-  }
+  void markProtoChain(JSObject* p) { markProtoValChain(p ? fromPtr(TAG_OBJ, p) : JS_NULL); }
   void markProtoValChain(JSVal pv) {
-    for (u32 hops = 0; isObjectLike(pv) && hops < 128; hops++) {
+    while (isObjectLike(pv)) {
       if (isTag(pv, TAG_OBJ)) {
-        markProtoChain(asPtr<JSObject>(pv));
-        return;
-      }
-      if (isTag(pv, TAG_ARR)) {
+        JSObject* p = asPtr<JSObject>(pv);
+        if (p->flags & OBJ_PROTO)
+          return;
+        setObjSlowFlags(p, OBJ_PROTO);
+        bumpObjMetaEpochObj(p);
+        if (p->flags & OBJ_EXOTIC_PROTO) {
+          auto it = exoticProtos.find(p);
+          pv = it != exoticProtos.end() ? it->second : JS_NULL;
+        } else {
+          pv = p->proto ? fromPtr(TAG_OBJ, p->proto) : JS_NULL;
+        }
+      } else if (isTag(pv, TAG_ARR)) {
         JSArray* a = asPtr<JSArray>(pv);
         if ((a->flags & ARR_HAS_PROPS) && a->propsObj)
           markProtoChain(a->propsObj);
@@ -9308,10 +9313,7 @@ struct JSRuntime {
     return pr;
   }
   static bool isCallableTarget(JSVal v) {
-    u32 hops = 0;
     while (auto* tp = asNativeVal<JSProxy, NK_PROXY>(v)) {
-      if (++hops > 128)
-        return false;
       if (tp->revoked)
         return tp->isCallable;
       v = tp->target;
@@ -9417,7 +9419,7 @@ struct JSRuntime {
     return ok;
   }
   [[gnu::noinline, gnu::cold]] JSVal proxyGet(JSObject* pObj, JSVal keyVal, JSVal receiver) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       return superGet(pr->target, propKeyId(keyVal), pr->handler);
@@ -9460,7 +9462,7 @@ struct JSRuntime {
     return r;
   }
   [[gnu::noinline, gnu::cold]] bool proxySet(JSObject* pObj, JSVal keyVal, JSVal val, JSVal receiver) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       return superSet(pObj, pr, propKeyId(keyVal), val);
@@ -9502,7 +9504,7 @@ struct JSRuntime {
     return ok;
   }
   [[gnu::noinline, gnu::cold]] bool proxyHas(JSObject* pObj, JSVal keyVal) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, keyVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
@@ -9534,7 +9536,7 @@ struct JSRuntime {
     return r;
   }
   [[gnu::noinline, gnu::cold]] bool proxyDelete(JSObject* pObj, JSVal keyVal) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     if (pr->isSuper)
       throwRefError("Unsupported reference to 'super'");
@@ -9568,7 +9570,7 @@ struct JSRuntime {
     return r;
   }
   [[gnu::noinline, gnu::cold]] JSVal proxyApply(JSObject* pObj, JSVal thisVal, const JSVal* args, u32 argc) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, thisVal, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
@@ -9598,7 +9600,7 @@ struct JSRuntime {
     return r;
   }
   [[gnu::noinline, gnu::cold]] JSVal proxyConstruct(JSObject* pObj, const JSVal* args, u32 argc, JSVal newTarget) {
-    DepthGuard dg(this, protoDepth, 64);
+    checkStack();
     auto* pr = requireProxy(pObj);
     JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, newTarget, JS_UNDEF};
     GcFrame gf{gcTop, roots, 5};
@@ -9637,11 +9639,17 @@ struct JSRuntime {
   [[gnu::noinline, gnu::cold]] bool proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal);
   [[gnu::noinline, gnu::cold]] JSVal proxyOwnKeys(JSObject* pObj);
 
+  // The next object of a chain, which can be a ring only through a proxy; `proxies` counts those
+  JSVal nextProto(JSVal v, u32& proxies) {
+    static constexpr u32 kRing = 100 * 1024;
+    if (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_PROXY) && ++proxies > kRing)
+      throwRangeError("Maximum call stack size exceeded");
+    return getProtoVal(v);
+  }
   // For the compiler: the value of a property without running script. JS_UNDEF if a getter or trap would give it
   JSVal peekProp(JSObject* o, u32 pid) {
-    u32 hops = 0;
-    for (JSObject* p = o; p && hops <= 128; p = p->proto, hops++) {
-      if (hops == 1)
+    for (JSObject* p = o; p; p = p->proto) {
+      if (p == o->proto)
         markProtoChain(p);
       if ((p->flags & OBJ_PROXY) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED))
         return JS_UNDEF;
@@ -9775,16 +9783,10 @@ struct JSRuntime {
     }
     JSObject* last = o;
     JSObject* p = o->proto;
-    u32 hops = 0;
     while (p) {
-      if (++hops > 128)
-        throwRangeError("Maximum call stack size exceeded");
       if (p->flags & OBJ_PROXY) {
-        if (protoDepth >= 64)
-          throwRangeError("Maximum call stack size exceeded");
-        ++protoDepth;
+        checkStack();
         JSVal r = proxyGet(p, propKeyToVal(pid), rec);
-        --protoDepth;
         return r;
       }
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
@@ -9842,9 +9844,8 @@ struct JSRuntime {
   }
 
   [[gnu::noinline, gnu::cold]] JSVal getProtoValProp(JSVal pv, u32 pid, JSVal rec) {
-    for (u32 hops = 0; isObjectLike(pv); hops++) {
-      if (hops >= 128)
-        throwRangeError("Maximum call stack size exceeded");
+    checkStack();
+    while (isObjectLike(pv)) {
       if (isTag(pv, TAG_OBJ))
         return getObjProp(asPtr<JSObject>(pv), pid, nullptr, rec);
       if (isTag(pv, TAG_ARR)) {
@@ -9941,7 +9942,7 @@ struct JSRuntime {
   }
 
   [[gnu::noinline, gnu::cold]] bool hasProtoValProp(JSVal pv, u32 pid) {
-    for (u32 hops = 0; isObjectLike(pv) && hops < 128; hops++) {
+    while (isObjectLike(pv)) {
       if (isTag(pv, TAG_OBJ)) {
         JSObject* p = asPtr<JSObject>(pv);
         if (p->flags & OBJ_PROXY)
@@ -10032,7 +10033,7 @@ struct JSRuntime {
 
   // Returns: 1 if handled by inherited setter, 0 if blocked by getter-only or non-writable prop, -1 if not found/writable
   [[gnu::noinline, gnu::cold]] int checkExoticProtoSet(JSVal pv, u32 pid, JSVal val, JSVal rec) {
-    for (u32 hops = 0; isObjectLike(pv) && hops < 128; hops++) {
+    while (isObjectLike(pv)) {
       if (isTag(pv, TAG_OBJ)) {
         JSObject* p = asPtr<JSObject>(pv);
         if (p->flags & OBJ_PROXY)
@@ -10559,11 +10560,8 @@ struct JSRuntime {
         return true;
       if (ic)
         ic->mega = true;
-      if (protoDepth >= 64)
-        throwRangeError("Maximum call stack size exceeded");
-      ++protoDepth;
+      checkStack();
       bool r = proxySet(o, propKeyToVal(pid), val, receiver ? receiver : fromPtr(TAG_OBJ, o));
-      --protoDepth;
       return r;
     }
     JSVal rec = receiver ? receiver : fromPtr(TAG_OBJ, o);
@@ -10581,11 +10579,8 @@ struct JSRuntime {
       if (p != o && (p->flags & OBJ_PROXY)) {
         if (ic)
           ic->mega = true;
-        if (protoDepth >= 64)
-          throwRangeError("Maximum call stack size exceeded");
-        ++protoDepth;
+        checkStack();
         bool r = proxySet(p, propKeyToVal(pid), val, rec);
-        --protoDepth;
         return r;
       }
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
@@ -11491,7 +11486,7 @@ struct JSRuntime {
                            0)) {
         u32 pid = internProp(std::to_string(ui));
         JSVal ap = arrProtoValFor(a);
-        for (u32 hops = 0; isTag(ap, TAG_OBJ) && hops < 128; hops++) {
+        while (isTag(ap, TAG_OBJ)) {
           JSObject* po = asPtr<JSObject>(ap);
           if (po->flags & OBJ_HAS_ACC) {
             auto ait = findAccessors(po, pid);
@@ -11603,12 +11598,8 @@ struct JSRuntime {
   }
 
   bool isArrayVal(JSVal v) {
-    u32 hops = 0;
-    while (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_PROXY)) {
-      if (++hops > 64)
-        throwRangeError("Maximum call stack size exceeded");
+    while (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_PROXY))
       v = requireProxy(asPtr<JSObject>(v))->target;
-    }
     return isTag(v, TAG_ARR) ? !(asPtr<JSArray>(v)->flags & ARR_HOST_LIST) : isArrayProto(v);
   }
   // Array.prototype is an array itself, here an object with a length
@@ -12047,6 +12038,7 @@ struct JSRuntime {
       return "Symbol(" + (s.hasDesc ? s.desc : std::string()) + ")";
     }
     if (isTag(v, TAG_ARR) && joinsAsBuiltin(v)) {
+      checkStack();
       JSArray* a = asPtr<JSArray>(v);
       for (JSArray* act : joinActive)
         if (act == a)
@@ -12074,13 +12066,8 @@ struct JSRuntime {
       return std::string((const char*)t->data, t->len);
     }
     if (isObjectLike(v)) {
-      if (toStrDepth >= 64)
-        throwRangeError("Maximum call stack size exceeded");
-      ++toStrDepth;
-      std::string r = toString(toPrimitive(v, "string"));
-      if (toStrDepth)
-        --toStrDepth;
-      return r;
+      checkStack();
+      return toString(toPrimitive(v, "string"));
     }
     return "";
   }
@@ -12114,8 +12101,10 @@ struct JSRuntime {
     JSVal cp = JS_UNDEF;
     if (isTag(rhs, TAG_FUNC)) {
       JSClosure* ctor = asPtr<JSClosure>(rhs);
-      if (ctor->native == natBoundFn && ctor->nupvals >= 1)
+      if (ctor->native == natBoundFn && ctor->nupvals >= 1) {
+        checkStack();
         return isInstanceOf(lhs, ctor->upvals[0]->val);
+      }
       if (!isObjectLike(lhs))
         return false;
       if (__builtin_expect(ctor->native != nullptr, 0)) {
@@ -12147,8 +12136,8 @@ struct JSRuntime {
         throwTypeError("Function has non-object prototype in instanceof check");
     }
     JSVal cur = lhs;
-    for (int depth = 0; depth < 128; depth++) {
-      JSVal pv = getProtoVal(cur);
+    for (u32 proxies = 0;;) {
+      JSVal pv = nextProto(cur, proxies);
       if (!isObjectLike(pv))
         return false;
       if (pv == cp)
@@ -12633,8 +12622,6 @@ struct JSRuntime {
       compileScope = errTop->savedCompileScope;
       curScope = errTop->savedCurScope;
       scopeTop = static_cast<ScopeSwitch*>(errTop->savedScopeTop);
-      protoDepth = errTop->savedProtoDepth;
-      toStrDepth = errTop->savedToStrDepth;
       if (joinActive.size() > errTop->savedJoinDepth)
         joinActive.resize(errTop->savedJoinDepth);
       if (jsonVisited.size() > errTop->savedJsonDepth)
@@ -12655,7 +12642,7 @@ struct JSRuntime {
       exit(1);
     }
     inUncaughtPrint = true;
-    callDepth = protoDepth = toStrDepth = 0;
+    callDepth = 0;
     ErrFrame ef;
     pushErrFrame(ef);
     if (setjmp(ef.env) == 0) {
@@ -14337,9 +14324,8 @@ static JSVal natArrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return rt->arrGetAt(arr, (u32)idx);
 }
 // Appends the elements of an array to the result, those of inner arrays in their place
-static void flattenInto(JSRuntime* rt, JSVal out, int64_t& at, JSVal src, double depth, JSVal fn, JSVal thisArg, int recDepth = 0) {
-  if (recDepth > 1000)
-    rt->throwRangeError("Maximum call stack size exceeded");
+static void flattenInto(JSRuntime* rt, JSVal out, int64_t& at, JSVal src, double depth, JSVal fn, JSVal thisArg) {
+  rt->checkStack();
   ArrLike c(rt, src, "flat", fn);
   for (int64_t i = 0; i < c.len; i++) {
     JSVal v;
@@ -14351,7 +14337,7 @@ static void flattenInto(JSRuntime* rt, JSVal out, int64_t& at, JSVal src, double
     }
     c.roots[3] = v;
     if (depth > 0 && rt->isArrayVal(v)) {
-      flattenInto(rt, out, at, v, depth - 1, JS_UNDEF, JS_UNDEF, recDepth + 1);
+      flattenInto(rt, out, at, v, depth - 1, JS_UNDEF, JS_UNDEF);
     } else {
       if (isTag(out, TAG_ARR) && at == asPtr<JSArray>(out)->len && asPtr<JSArray>(out)->len < kMaxDenseArr)
         rt->arrAppend(asPtr<JSArray>(out), v);
@@ -15752,8 +15738,8 @@ static JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isObjectLike(cp))
     rt->throwTypeError("Function has non-object prototype in instanceof check");
   JSVal cur = lhs;
-  for (u32 hops = 0; hops < 128; hops++) {
-    JSVal pv = rt->getProtoVal(cur);
+  for (u32 proxies = 0;;) {
+    JSVal pv = rt->nextProto(cur, proxies);
     if (!isObjectLike(pv))
       return JS_FALSE;
     if (pv == cp)
@@ -16777,8 +16763,8 @@ static JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   if (n == 0 || !isObjectLike(a[0]) || !isObjectLike(th))
     return JS_FALSE;
   JSVal cur = a[0];
-  for (int depth = 0; depth < 128; depth++) {
-    JSVal proto = rt->getProtoVal(cur);
+  for (u32 proxies = 0;;) {
+    JSVal proto = rt->nextProto(cur, proxies);
     if (!isObjectLike(proto))
       return JS_FALSE;
     if (proto == th)
@@ -16836,7 +16822,7 @@ static JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u
     return JS_UNDEF;
   u32 pid = rt->propKeyId(a[0]);
   JSVal cur = isObjectLike(th) ? th : JS_NULL;
-  for (int depth = 0; depth < 128 && isObjectLike(cur); depth++) {
+  for (u32 proxies = 0; isObjectLike(cur);) {
     JSObject* p = isTag(cur, TAG_OBJ) ? asPtr<JSObject>(cur)
                                       : (isTag(cur, TAG_FUNC) ? asPtr<JSClosure>(cur)->props : nullptr);
     if (p) {
@@ -16851,7 +16837,7 @@ static JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u
       if (rt->objHasOwn(p, pid))
         return JS_UNDEF;
     }
-    cur = rt->getProtoVal(cur);
+    cur = rt->nextProto(cur, proxies);
   }
   return JS_UNDEF;
 }
@@ -16927,8 +16913,8 @@ static bool isErrorProtoChain(JSRuntime* rt, JSObject* o);
 static bool isErrorProtoChain(JSRuntime* rt, JSObject* o) {
   JSVal cur = o ? fromPtr(TAG_OBJ, o) : JS_NULL;
   JSVal errP = fromPtr(TAG_OBJ, rt->errorProto);
-  for (int depth = 0; depth < 128 && isObjectLike(cur); depth++) {
-    cur = rt->getProtoVal(cur);
+  for (u32 proxies = 0; isObjectLike(cur);) {
+    cur = rt->nextProto(cur, proxies);
     if (cur == errP)
       return true;
   }
@@ -20860,6 +20846,8 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
       emptySlot = idx;
   }
   if (!eng) {
+    if (!rt->stackHas(16 * 1024))
+      rt->throwRangeError("Maximum call stack size exceeded");
     eng = std::make_shared<ReEngine>();
     eng->compile(pat, {ic, ml, da}, u, v);
     if (!eng->error.empty()) {
@@ -20992,6 +20980,8 @@ struct ReRun {
   // Not kept, because a collection or another match may replace it
   JSRuntime::MatchText& text() const { return rt->matchText(str, !eng.uni); }
   bool find(size_t from, bool sticky) {
+    if (__builtin_expect(eng.looks > 16 && !rt->stackHas(eng.looks * ReEngine::kLookStack), 0))
+      rt->throwRangeError("Maximum call stack size exceeded");
     if (ascii)
       return eng.search(s, from, sticky, true, rt->jitEnabled, grps, reHostOf(rt), rt->verifyIr);
     const JSRuntime::MatchText& t = text();
@@ -22819,8 +22809,6 @@ static inline void appendRawJson(JSRuntime* rt, JSVal v, std::string& out) {
 
 static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth, JSVal keyVal, int64_t keyIdx) {
   rt->checkStack();
-  if (rt->jsonVisited.size() - baseDepth > 512)
-    rt->throwRangeError("Maximum call stack size exceeded");
   if (out.size() > kMaxStrLen)
     rt->throwRangeError("Invalid string length");
   bool fastBufJson = false;
@@ -23322,8 +23310,6 @@ struct JsonStringifyOpts {
 [[gnu::noinline, gnu::cold]] static bool jsonStringifyFull(JSRuntime* rt, const JsonStringifyOpts& opts, std::vector<JSVal>& stk,
                                                            size_t baseDepth, JSVal holder, JSVal key, JSVal v, const std::string& indent, std::string& out) {
   rt->checkStack();
-  if (stk.size() - baseDepth > 512)
-    rt->throwRangeError("Maximum call stack size exceeded");
   JSVal roots[4] = {holder, key, v, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
@@ -25163,6 +25149,7 @@ static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
 
 // --- Global structuredClone(val) with Cycle Preservation ---
 static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal, JSVal>& seen) {
+  rt->checkStack();
   if (isNum(v) || v == JS_UNDEF || v == JS_NULL || v == JS_TRUE || v == JS_FALSE || isBigInt(v) || isTag(v, TAG_STR))
     return v;
   if (isSym(v) || isTag(v, TAG_FUNC) || (isTag(v, TAG_ARR) && (asPtr<JSArray>(v)->flags & ARR_HOST_LIST)))
@@ -25338,9 +25325,11 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
   if (protoVal != JS_NULL && !isObjectLike(protoVal))
     rt->throwTypeError("Object prototype may only be an Object or null");
   auto hasCycle = [&](JSVal target, JSVal cand) -> bool {
-    for (u32 hops = 0; isObjectLike(cand) && hops < 128; hops++) {
+    while (isObjectLike(cand)) {
       if (cand == target)
         return true;
+      if (isTag(cand, TAG_OBJ) && (asPtr<JSObject>(cand)->flags & OBJ_PROXY))
+        return false;
       cand = rt->getProtoVal(cand);
     }
     return false;
@@ -26692,7 +26681,7 @@ static JSVal natReflectOwnKeys(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return objectOwnKeys(rt, a[0]);
 }
 JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propGetProtoOf);
@@ -26712,7 +26701,7 @@ JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   return natObjectGetProto(this, JS_UNDEF, &target, 1);
 }
 bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propSetProtoOf);
@@ -26731,7 +26720,7 @@ bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
   return setProtoCore(this, target, proto, false);
 }
 bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propIsExtensible);
@@ -26747,7 +26736,7 @@ bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
   return natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
 }
 bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propPreventExtensions);
@@ -26762,7 +26751,7 @@ bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   return natReflectPreventExtensions(this, JS_UNDEF, &target, 1) == JS_TRUE;
 }
 JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propGetOwnPropDesc);
@@ -26798,7 +26787,7 @@ JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   return natObjectGetOwnPropDesc(this, JS_UNDEF, a, 2);
 }
 bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propDefineProperty);
@@ -26838,7 +26827,7 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
   return definePropertyCore(this, target, keyVal, descVal, false);
 }
 JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
-  DepthGuard dg(this, protoDepth, 64);
+  checkStack();
   auto* pr = requireProxy(pObj);
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propOwnKeys);
@@ -27286,8 +27275,8 @@ static bool inheritsIterProto(JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_OBJ))
     return false;
   JSVal cur = v, iterP = fromPtr(TAG_OBJ, rt->iterProto);
-  for (int depth = 0; depth < 128 && isObjectLike(cur); depth++) {
-    cur = rt->getProtoVal(cur);
+  for (u32 proxies = 0; isObjectLike(cur);) {
+    cur = rt->nextProto(cur, proxies);
     if (cur == iterP)
       return true;
   }
@@ -30915,22 +30904,39 @@ static void triggerAbortSignal(JSRuntime* rt, JSObject* sigObj, bool hasReason, 
   auto* as = asNative<JSAbortSignal, NK_ABORT_SIGNAL>(sigObj);
   if (!as || as->aborted)
     return;
-  as->aborted = true;
-  JSVal sv = fromPtr(TAG_OBJ, sigObj);
-  JSVal roots[2] = {sv, reason};
+  JSVal roots[2] = {fromPtr(TAG_OBJ, sigObj), reason};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  as->reason = hasReason ? roots[1] : makeDomError(rt, "AbortError", "This operation was aborted");
-  JSRuntime::wbObjVal(sigObj, as->reason);
-  JSVal evName = fromPtr(TAG_STR, rt->newString("abort"));
-  JSVal ev = natEventCtor(rt, JS_UNDEF, &evName, 1);
-  if (isTag(as->onabort, TAG_FUNC))
-    rt->call(as->onabort, sv, &ev, 1);
-  natEtDispatchEvent(rt, sv, &ev, 1);
-  auto deps = as->dependents;
-  as->dependents.clear();
-  for (JSObject* dep : deps)
-    triggerAbortSignal(rt, dep, true, as->reason);
+  if (!hasReason)
+    roots[1] = makeDomError(rt, "AbortError", "This operation was aborted");
+  // All that depend on it are aborted before the first handler runs
+  std::vector<JSVal> sigs;
+  auto abort = [&](JSObject* o) {
+    auto* s = asNative<JSAbortSignal, NK_ABORT_SIGNAL>(o);
+    if (!s || s->aborted)
+      return;
+    s->aborted = true;
+    s->reason = roots[1];
+    JSRuntime::wbObjVal(o, s->reason);
+    sigs.push_back(fromPtr(TAG_OBJ, o));
+  };
+  abort(sigObj);
+  for (size_t i = 0; i < sigs.size(); i++)
+    for (JSObject* dep : std::exchange(asNativeVal<JSAbortSignal, NK_ABORT_SIGNAL>(sigs[i])->dependents, {}))
+      abort(dep);
+  GcFrame all{rt->gcTop, sigs.data(), sigs.size()};
+  rt->gcTop = &all;
+  for (JSVal sv : sigs) {
+    JSVal evName = fromPtr(TAG_STR, rt->newString("abort"));
+    JSVal ev = natEventCtor(rt, JS_UNDEF, &evName, 1);
+    GcFrame evf{rt->gcTop, &ev, 1};
+    rt->gcTop = &evf;
+    const JSVal handler = asNativeVal<JSAbortSignal, NK_ABORT_SIGNAL>(sv)->onabort;
+    if (isTag(handler, TAG_FUNC))
+      rt->call(handler, sv, &ev, 1);
+    natEtDispatchEvent(rt, sv, &ev, 1);
+    rt->gcTop = evf.prev;
+  }
   rt->gcTop = gf.prev;
 }
 static JSVal natAbortSignalCtor(JSRuntime* rt, JSVal, const JSVal*, u32) {
@@ -35847,8 +35853,6 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
   }
   auto callRejitted = [&]() -> JSVal {
     rt->checkStack();
-    if (rt->callDepth >= 384)
-      rt->throwRangeError("Maximum call stack size exceeded");
     size_t savedTop = rt->vtop;
     size_t rcnt = 2 + (size_t)argc;
     if (savedTop + rcnt > rt->vstack.size()) {
@@ -37402,7 +37406,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
     }
   };
   auto walkValChain = [&](JSVal cur) {
-    for (u32 hops = 0; isObjectLike(cur) && hops < 128; hops++) {
+    for (u32 proxies = 0; isObjectLike(cur);) {
       roots[3] = cur;
       if (isTag(cur, TAG_OBJ)) {
         JSObject* p = asPtr<JSObject>(cur);
@@ -37411,7 +37415,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
           p->proto = nullptr;
           walkObjChain(p);
           p->proto = savedProto;
-          cur = rt->proxyGetProtoOf(p);
+          cur = rt->nextProto(cur, proxies);
           continue;
         }
         if (p->flags & OBJ_EXOTIC_PROTO) {
@@ -37436,7 +37440,7 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
           continue;
         }
         if (last && (last->flags & OBJ_PROXY)) {
-          cur = rt->proxyGetProtoOf(last);
+          cur = rt->nextProto(fromPtr(TAG_OBJ, last), proxies);
           continue;
         }
         break;
@@ -38781,6 +38785,14 @@ struct Ast {
   const LazyBody* lazy() const { return ext ? ext->lazy.get() : nullptr; }
 };
 
+// Walks over the syntax tree end where the stack does; the compiler then gives up with a RangeError
+static thread_local bool astCut = false;
+static inline bool atStackEnd() {
+  if (!vmStackOverflow(vmCurrentStackPtr(), vmGetStackLimit()))
+    return false;
+  return astCut = true;
+}
+
 // Shows what is called in an error message, in the form of V8
 static void appendCalleeText(const Ast* e, std::string& out, int depth = 0) {
   static constexpr const char* kOther = "(intermediate value)";
@@ -38891,7 +38903,6 @@ struct Parser {
   size_t arrowSeen = SIZE_MAX;            // the last one that did
   std::unordered_set<size_t> arrows;      // all that did, so that nested ones are not tried again
   int fnDepth = 0;
-  int recDepth = 0;
   std::deque<Ast> pool;
   std::deque<AstExtra> extraPool;
   std::shared_ptr<const std::string> sharedSrc;
@@ -38922,18 +38933,19 @@ struct Parser {
     }
   }
   struct DepthScope {
-    Parser* p;
-    explicit DepthScope(Parser* p_) : p(p_) {
+    explicit DepthScope(Parser* p) {
+      if (!vmStackOverflow(vmCurrentStackPtr(), p->stackLimit))
+        return;
       if (p->rt)
-        p->rt->checkStack();
-      if (++p->recDepth > 2048)
-        p->err("Maximum call stack size exceeded");
+        p->rt->throwRangeError("Maximum call stack size exceeded");
+      p->err("Maximum call stack size exceeded");
     }
-    ~DepthScope() { --p->recDepth; }
   };
+  const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
   bool allowAwait() const { return inAsync || fnDepth == 0; }
 
   explicit Parser(std::string_view src, JSRuntime* r = nullptr) : lex(src), rt(r) {
+    astCut = false;
     if (r)
       lazyMinSource = r->lazyMinSource;
   }
@@ -41423,11 +41435,9 @@ struct Compiler {
     return fc->boxAllLocals || fc->capturedNames.count(name) != 0;
   }
   static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64, SF_OWN_EVAL = 128;
-  static u8 precomputeAstFlags(Ast* n, int depth = 0) {
-    if (!n)
+  static u8 precomputeAstFlags(Ast* n) {
+    if (!n || atStackEnd())
       return 0;
-    if (depth > 4096)
-      return findTopLevelAwait(n) ? SF_AWAIT : 0;
     if (n->scanFlags & SF_SCANNED)
       return n->scanFlags & ~SF_SCANNED;
     u8 fl = 0;
@@ -41444,7 +41454,7 @@ struct Compiler {
     auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT | SF_OWN_EVAL) {
       if (!ch)
         return;
-      u8 cf = precomputeAstFlags(ch, depth + 1);
+      u8 cf = precomputeAstFlags(ch);
       fl |= (cf & pass);
       if (!stopLex)
         fl |= (cf & (SF_ARGS | SF_NT | SF_USER_NT));
@@ -41494,17 +41504,17 @@ struct Compiler {
   }
   // Of this function, not of one inside it
   static bool hasOwnEval(const Ast* n) { return hasDirectEval(n) && (n->scanFlags & SF_OWN_EVAL); }
-  static bool hasDirectEval(const Ast* n, int depth = 0) {
-    if (!n || depth > 4096)
+  static bool hasDirectEval(const Ast* n) {
+    if (!n)
       return false;
     if (n->scanFlags & SF_SCANNED)
       return (n->scanFlags & SF_EVAL) != 0;
-    return (precomputeAstFlags(const_cast<Ast*>(n), depth) & SF_EVAL) != 0;
+    return (precomputeAstFlags(const_cast<Ast*>(n)) & SF_EVAL) != 0;
   }
 
   // Pre-scan AST inside a function to find names referenced by any nested function/arrow/class.
-  static void collectRefs(const Ast* n, std::unordered_set<std::string_view>& refs, bool inInner, int depth = 0) {
-    if (!n || depth > 4096)
+  static void collectRefs(const Ast* n, std::unordered_set<std::string_view>& refs, bool inInner) {
+    if (!n || atStackEnd())
       return;
     if (n->kind == AstKind::Ident && inInner)
       refs.insert(n->str);
@@ -41522,20 +41532,20 @@ struct Compiler {
       if (!n->str.empty() && inInner)
         refs.insert(n->str);
       for (const auto& p : n->params()) {
-        collectRefs(p.pat, refs, true, depth + 1);
-        collectRefs(p.def, refs, true, depth + 1);
+        collectRefs(p.pat, refs, true);
+        collectRefs(p.def, refs, true);
       }
       if (const LazyBody* b = n->lazy())
         for (LazyBody::FreeName f : b->freeNames)
           refs.insert(b->names->names[f.id]);
-      collectRefs(n->a, refs, true, depth + 1);
+      collectRefs(n->a, refs, true);
       return;
     }
     if (n->kind == AstKind::Class) {
-      collectRefs(n->a, refs, inInner, depth + 1);
+      collectRefs(n->a, refs, inInner);
       for (const auto& m : n->methods()) {
-        collectRefs(m.keyExpr, refs, inInner, depth + 1);
-        collectRefs(m.fn, refs, true, depth + 1);
+        collectRefs(m.keyExpr, refs, inInner);
+        collectRefs(m.fn, refs, true);
       }
       return;
     }
@@ -41553,25 +41563,25 @@ struct Compiler {
         refs.insert(n->a->str);
       }
     }
-    collectRefs(n->a, refs, inInner, depth + 1);
-    collectRefs(n->b, refs, inInner, depth + 1);
-    collectRefs(n->c, refs, inInner, depth + 1);
-    collectRefs(n->d, refs, inInner, depth + 1);
+    collectRefs(n->a, refs, inInner);
+    collectRefs(n->b, refs, inInner);
+    collectRefs(n->c, refs, inInner);
+    collectRefs(n->d, refs, inInner);
     for (const Ast* ch : n->list)
-      collectRefs(ch, refs, inInner, depth + 1);
+      collectRefs(ch, refs, inInner);
     for (const auto& p : n->props()) {
-      collectRefs(p.keyExpr, refs, inInner, depth + 1);
-      collectRefs(p.val, refs, inInner, depth + 1);
+      collectRefs(p.keyExpr, refs, inInner);
+      collectRefs(p.val, refs, inInner);
     }
     for (const auto& v : n->vars()) {
-      collectRefs(v.pat, refs, inInner, depth + 1);
-      collectRefs(v.init, refs, inInner, depth + 1);
+      collectRefs(v.pat, refs, inInner);
+      collectRefs(v.init, refs, inInner);
     }
   }
   // Names that a pattern binds, in the order of evaluation; `refs` gets what its defaults and computed keys used so far
   template <class Fn>
   static void walkPatBinds(const Ast* pat, std::unordered_set<std::string_view>& refs, bool& eval, Fn& fn) {
-    if (!pat)
+    if (!pat || atStackEnd())
       return;
     auto use = [&](const Ast* e) {
       collectRefs(e, refs, true);
@@ -41594,24 +41604,24 @@ struct Compiler {
       walkPatBinds(pat->a, refs, eval, fn);
     }
   }
-  static void collectPatNames(const Ast* pat, std::vector<std::string>& out, int depth = 0) {
-    if (!pat || depth > 256)
+  static void collectPatNames(const Ast* pat, std::vector<std::string>& out) {
+    if (!pat || atStackEnd())
       return;
     if (pat->kind == AstKind::Ident && !pat->str.empty()) {
       out.push_back(pat->str);
     } else if (pat->kind == AstKind::Assign || pat->kind == AstKind::AssignPat) {
-      collectPatNames(pat->a, out, depth + 1);
+      collectPatNames(pat->a, out);
     } else if (pat->kind == AstKind::ArrLit || pat->kind == AstKind::ArrPat) {
       for (const auto* el : pat->list)
         if (el)
-          collectPatNames((el->kind == AstKind::Spread || el->kind == AstKind::RestPat) ? el->a : el, out, depth + 1);
+          collectPatNames((el->kind == AstKind::Spread || el->kind == AstKind::RestPat) ? el->a : el, out);
     } else if (pat->kind == AstKind::ObjLit || pat->kind == AstKind::ObjPat) {
       for (const auto& pr : pat->props())
-        collectPatNames(pr.val, out, depth + 1);
+        collectPatNames(pr.val, out);
     }
   }
   static void hoistVarDecls(const Ast* n, std::vector<std::string>& out, int depth = 0, bool includeTopFn = false) {
-    if (!n || depth > 4096 || n->kind == AstKind::Class ||
+    if (!n || atStackEnd() || n->kind == AstKind::Class ||
         n->kind == AstKind::ExprStmt || n->kind == AstKind::Return || n->kind == AstKind::Throw)
       return;
     if (n->kind == AstKind::Func) {
@@ -41688,10 +41698,10 @@ struct Compiler {
   }
   // ECMA-262 B.3.2.1: calls f() for each function in a block that could be a `var` around it without an error
   template <typename F>
-  static void eachBlockFn(const Ast* n, const LexScope* up, const F& f, int depth = 0) {
-    if (!n || depth > 4096)
+  static void eachBlockFn(const Ast* n, const LexScope* up, const F& f) {
+    if (!n || atStackEnd())
       return;
-    auto walk = [&](const Ast* c, const LexScope* in) { eachBlockFn(c, in, f, depth + 1); };
+    auto walk = [&](const Ast* c, const LexScope* in) { eachBlockFn(c, in, f); };
     const LexScope own{up, n};
     switch (n->kind) {
     case AstKind::Func:
@@ -42160,7 +42170,7 @@ struct Compiler {
   }
 
   static bool astRefsIdent(const Ast* n, const std::string& nm) {
-    if (!n)
+    if (!n || atStackEnd())
       return false;
     if (n->kind == AstKind::Ident && n->str == nm)
       return true;
@@ -42192,6 +42202,11 @@ struct Compiler {
     if (kReserved.count(s))
       rt.throwSyntaxError("Unexpected strict mode reserved word");
   }
+  void finish(JSProto* p) {
+    if (std::exchange(astCut, false))
+      rt.throwRangeError("Maximum call stack size exceeded");
+    p->shrinkVectors();
+  }
   static u32 lengthOf(const Ast* fn) {
     u32 n = 0;
     for (const auto& par : fn->params()) {
@@ -42203,7 +42218,7 @@ struct Compiler {
   }
 
   static bool astHasOpKind(const Ast* n, AstKind k) {
-    if (!n || n->kind == AstKind::Func || n->kind == AstKind::Class)
+    if (!n || atStackEnd() || n->kind == AstKind::Func || n->kind == AstKind::Class)
       return false;
     if (n->kind == k)
       return true;
@@ -42792,7 +42807,7 @@ struct Compiler {
     fc = nullptr;
     if (pushedPriv)
       classScopes.pop_back();
-    evalP->shrinkVectors();
+    finish(evalP);
     return evalP;
   }
 
@@ -42884,7 +42899,7 @@ struct Compiler {
       emitVal(JS_UNDEF);
     emit(BcOp::Ret);
     fc = nullptr;
-    mainP->shrinkVectors();
+    finish(mainP);
     return mainP;
   }
 
@@ -43035,7 +43050,7 @@ struct Compiler {
     emitVal(JS_UNDEF);
     emit(BcOp::Ret);
     fc = saved;
-    p->shrinkVectors();
+    finish(p);
     u32 pidx = (u32)fc->proto->subProtos.size();
     fc->proto->subProtos.push_back(p);
     emit(BcOp::Closure, pidx);
@@ -43803,7 +43818,7 @@ struct Compiler {
         break;
       }
     fc = saved;
-    p->shrinkVectors();
+    finish(p);
     return p;
   }
 
@@ -45781,6 +45796,7 @@ struct Compiler {
     patch(jEnd, curPc());
   }
   void compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
+    rt.checkStack();
     if (!e) {
       emitVal(JS_UNDEF);
       return;
@@ -47844,7 +47860,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
 }
 
 JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
-  DepthGuard cdg(this, callDepth, 2048);
+  DepthGuard cdg(this);
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), arg};
   GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
@@ -48382,11 +48398,10 @@ struct LazyScan {
   void visit(const Ast* n) {
     if (!n || keep)
       return;
-    if (++depth > 1000)
+    if (vmStackOverflow(vmCurrentStackPtr(), vmGetStackLimit()))
       keep = true;
     else
       node(n);
-    depth--;
   }
   void node(const Ast* n) {
     u32 pending = 0;
@@ -48901,8 +48916,6 @@ JSVal JSRuntime::dynImport(JSVal spec, u32 referrer) {
 
 JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
-  if (callDepth >= 2048)
-    throwRangeError("Maximum call stack size exceeded");
   if (isTag(callee, TAG_OBJ) && (asPtr<JSObject>(callee)->flags & OBJ_PROXY)) {
     ++callDepth;
     JSVal r = proxyApply(asPtr<JSObject>(callee), thisVal, args, argc);
@@ -49009,8 +49022,6 @@ void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
 
 JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget) {
   checkStack();
-  if (callDepth >= 2048)
-    throwRangeError("Maximum call stack size exceeded");
   JSVal effNT = (newTarget != JS_UNDEF) ? newTarget : ctorVal;
   if (isTag(ctorVal, TAG_OBJ) && (asPtr<JSObject>(ctorVal)->flags & OBJ_PROXY)) {
     ++callDepth;
@@ -49225,8 +49236,6 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       invalidateAllJit();
     checkExecDeadline();
   }
-  if (callDepth >= 2048)
-    throwRangeError("Maximum call stack size exceeded");
   JSProto* proto = cl->proto;
   if (__builtin_expect(proto->isLazy, 0)) {
     // The compiler allocates
@@ -82677,6 +82686,185 @@ template <typename F>
   return ok;
 }
 
+// Runs fn on a thread with a stack of this size
+template <typename Fn>
+static bool onStack(size_t bytes, Fn fn) {
+#ifdef _WIN32
+  return fn();
+#else
+  struct Job {
+    Fn& fn;
+    bool ok;
+  } job{fn, false};
+  pthread_attr_t attr;
+  pthread_t thread;
+  pthread_attr_init(&attr);
+  const bool started = pthread_attr_setstacksize(&attr, bytes) == 0 &&
+                       pthread_create(&thread, &attr, [](void* p) -> void* { ((Job*)p)->ok = ((Job*)p)->fn(); return nullptr; }, &job) == 0;
+  pthread_attr_destroy(&attr);
+  return started && pthread_join(thread, nullptr) == 0 && job.ok;
+#endif
+}
+
+// Recursion that ends by itself is not an error as long as the stack has room
+static const char* const kDeepScript = R"JS(
+var bad = [];
+const WANT = {"getter 500": "499", "getter 5000": "4999", "valueOf 3000": "2999", "toString 3000": "2998", "proxy 200": "7", "proxy 3000": "7", "proxy has 3000": "true", "proto 5000": "7", "bind 3000": "5", "try 5000": "5000", "args 5000": "5000", "map 3000": "3000", "stringify 3000": "6004", "toJSON 2000": "11995", "parse 5000": "5000", "flat": "1", "code 1000": "1", "arrays 1000": "1", "endless": "RangeError Maximum call stack size exceeded", "endless getter": "RangeError Maximum call stack size exceeded", "endless toString": "RangeError Maximum call stack size exceeded", "clone 2000": "2000", "spread": "3", "await": "object", "gen 2000": "500500", "regexp": "true", "sort": "1"};
+const t = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name + " " + e.message; } if (String(r) !== WANT[n]) bad.push(n + ": " + String(r).slice(0, 90)); };
+class N { constructor(p) { this.p = p; } get d() { return this.p ? this.p.d + 1 : 0; } valueOf() { return this.p ? +this.p + 1 : 0; } toString() { return this.p ? "" + this.p : "x"; } toJSON() { return this.p ? { p: this.p } : 1; } }
+const mk = (n, f) => { let o = null; for (let i = 0; i < n; i++) o = f(o); return o; };
+t("getter 500", () => mk(500, p => new N(p)).d);
+t("getter 5000", () => mk(5000, p => new N(p)).d);
+t("valueOf 3000", () => +mk(3000, p => new N(p)));
+t("toString 3000", () => String(mk(3000, p => new N(p))));
+t("proxy 200", () => mk(200, p => p ? new Proxy(p, {}) : { x: 7 }).x);
+t("proxy 3000", () => mk(3000, p => p ? new Proxy(p, {}) : { x: 7 }).x);
+t("proxy has 3000", () => "x" in mk(3000, p => p ? new Proxy(p, {}) : { x: 7 }));
+t("proto 5000", () => mk(5000, p => p ? Object.create(p) : { x: 7 }).x);
+t("bind 3000", () => mk(3000, p => p ? p.bind(null) : () => 5)());
+t("try 5000", () => { const f = n => { try { return n ? f(n - 1) + 1 : 0; } finally { } }; return f(5000); });
+t("args 5000", () => { function f(n) { return n ? f.apply(null, [n - 1]) + 1 : 0; } return f(5000); });
+t("map 3000", () => { const f = n => n ? [n - 1].map(f)[0] + 1 : 0; return f(3000); });
+t("stringify 3000", () => JSON.stringify(mk(3000, p => [p])).length);
+t("toJSON 2000", () => JSON.stringify(mk(2000, p => new N(p))).length);
+t("parse 5000", () => { let a = JSON.parse("[".repeat(5000) + "]".repeat(5000)), n = 0; while (a) { n++; a = a[0]; } return n; });
+t("flat", () => mk(5000, p => [p]).flat(Infinity).length);
+t("code 1000", () => (0, eval)("(".repeat(1000) + "1" + ")".repeat(1000)));
+t("arrays 1000", () => (0, eval)("[".repeat(1000) + "]".repeat(1000)).length);
+t("endless", () => { const f = n => { try { return f(n + 1); } finally { } }; return f(0); });
+t("endless getter", () => { const o = { get x() { return this.x; } }; return o.x; });
+t("endless toString", () => { const o = { toString() { return "" + this; } }; return "" + o; });
+t("clone 2000", () => { let a = structuredClone(mk(2000, p => ({ p }))), n = 0; while (a) { n++; a = a.p; } return n; });
+t("spread", () => Math.max(...Array(100000).fill(3)));
+t("await", () => { const f = async n => n ? (await 0, 1) : f(1); return typeof f(0); });
+t("gen 2000", () => { function* g(n) { if (n) yield* g(n - 1); yield n; } let s = 0; for (const x of g(1000)) s += x; return s; });
+t("regexp", () => /(a|b)*c/.test("ab".repeat(50000) + "c"));
+t("sort", () => { const f = n => n ? [1, 2].sort(() => f(n - 1) * 0)[0] + 0 : 0; return f(1000); });
+)JS";
+
+// Each of them comes to the end of the stack, or nearly: a value or a RangeError, but the program goes on
+static const char* const kStackEndScript = R"JS(
+var bad = [];
+const mk = (n, f) => { let o = null; for (let i = 0; i < n; i++) o = f(o); return o; }, ev = s => (0, eval)(s), N = 20000;
+const T = {
+  call: () => { const f = n => 1 + f(n + 1); return f(0); },
+  tryCall: () => { const f = n => { try { return 1 + f(n + 1); } finally { n++; } }; return f(0); },
+  manyLocals: () => { const f = ev("(function f(n) { " + Array.from({ length: 2000 }, (_, i) => `let a${i} = n + ${i};`).join("") + " return f(n + 1) + " + Array.from({ length: 2000 }, (_, i) => "a" + i).join("+") + "; })"); return f(0); },
+  getter: () => { const o = { get x() { return 1 + this.x; } }; return o.x; },
+  toStr: () => { const o = { toString() { return "a" + this; } }; return "" + o; },
+  valueOf: () => { const o = { valueOf() { return 1 + this; } }; return +o; },
+  ring: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); return o.x; },
+  ringHas: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); return "x" in o; },
+  ringSet: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); o.x = 1; return o.x; },
+  ringIn: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); let n = 0; for (const k in o) n++; return n; },
+  ringOf: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); return o instanceof Array; },
+  ringProto: () => { const o = {}; Object.setPrototypeOf(o, new Proxy(o, {})); return Array.prototype.isPrototypeOf(o); },
+  proxies: () => mk(N, p => p ? new Proxy(p, {}) : { x: 7 }).x,
+  proxyCall: () => mk(N, p => p ? new Proxy(p, {}) : () => 7)(),
+  proxyKeys: () => Object.keys(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })).length,
+  proxyArr: () => Array.isArray(mk(N, p => p ? new Proxy(p, {}) : [])),
+  proxyTrap: () => { const p = new Proxy({}, { get(t, k, r) { return r[k]; } }); return p.x; },
+  protos: () => mk(N, p => p ? Object.create(p) : { x: 7 }).x,
+  arrProtos: () => mk(Math.min(N, 20000), p => { const a = []; if (p) Object.setPrototypeOf(a, p); else a.zz = 5; return a; }).zz,
+  mixProtos: () => mk(Math.min(N, 20000), p => { const a = p && p.isA ? [] : {}; if (p) Object.setPrototypeOf(a, p); a.isA = !(p && p.isA); return a; }).zz,
+  binds: () => mk(N, p => p ? p.bind(null) : () => 5)(),
+  stringify: () => JSON.stringify(mk(N, p => [p])).length,
+  stringifyObj: () => JSON.stringify(mk(N, p => ({ p })), null, 0).length,
+  stringifyFn: () => JSON.stringify(mk(N, p => ({ p })), (k, v) => v).length,
+  parse: () => { let a = JSON.parse("[".repeat(N) + "]".repeat(N)), n = 0; while (a) { n++; a = a[0]; } return n; },
+  parseObj: () => typeof JSON.parse('{"a":'.repeat(N) + "1" + "}".repeat(N)),
+  reviver: () => typeof JSON.parse("[".repeat(N) + "]".repeat(N), (k, v) => v),
+  flat: () => mk(N, p => [p]).flat(Infinity).length,
+  flatRing: () => { const a = []; a.push(a); return a.flat(Infinity).length; },
+  join: () => String(mk(N, p => [p])).length,
+  clone: () => typeof structuredClone(mk(N, p => ({ p }))),
+  paren: () => ev("(".repeat(N) + "1" + ")".repeat(N)),
+  arrays: () => ev("[".repeat(N) + "]".repeat(N)).length,
+  blocks: () => ev("{".repeat(N) + "}".repeat(N)),
+  arrows: () => typeof ev("() => ".repeat(N) + "1"),
+  fns: () => typeof ev("(" + "function(){return ".repeat(N) + "1" + "}".repeat(N) + ")"),
+  unary: () => ev("- ".repeat(N) + "1"),
+  nots: () => ev("!".repeat(N) + "1"),
+  plus: () => ev("var v = 1; v" + " + v".repeat(N)),
+  plusIn: () => ev("(function(){ var v = 1; return function(){ return v" + " + v".repeat(N) + "; }; })()")(),
+  powers: () => ev("1" + " ** 1".repeat(N)),
+  members: () => ev("var o = {}; o.o = o; o" + ".o".repeat(N)) !== 0,
+  chained: () => ev("var c = () => c; c" + "()".repeat(N)) !== 0,
+  conds: () => ev("0 ? 0 : ".repeat(N) + "1"),
+  commas: () => ev("1" + ", 1".repeat(N)),
+  assigns: () => ev("var a; " + "a = ".repeat(N) + "1"),
+  elses: () => ev("if (0) ; else ".repeat(N) + "1"),
+  labels: () => ev(Array.from({ length: 3000 }, (_, i) => "l" + i + ": ").join("") + "1"),
+  templates: () => ev("`${".repeat(N) + "1" + "}`".repeat(N)),
+  patterns: () => ev("var " + "[".repeat(N) + "a" + "]".repeat(N) + " = []"),
+  objs: () => typeof ev("(" + "{a:".repeat(N) + "1" + "}".repeat(N) + ")"),
+  classes: () => typeof ev("(" + "class { static x = ".repeat(N) + "1" + "}".repeat(N) + ")"),
+  ifs: () => ev("if (1) ".repeat(N) + "1"),
+  whiles: () => ev("while (0) ".repeat(N) + "1"),
+  trys: () => ev("try {".repeat(N) + "} finally {}".repeat(N)),
+  lazyDeep: () => ev("(function(){ return " + "(".repeat(N) + "1" + ")".repeat(N) + "; })")(),
+  regex: () => new RegExp("(".repeat(N) + "a" + ")".repeat(N)).test("a"),
+  regexGroups: () => new RegExp("(?:".repeat(N) + "a" + ")*".repeat(N)).test("a"),
+  regexAlt: () => new RegExp("a|".repeat(N) + "b").test("b"),
+  regexLook: () => new RegExp("(?=".repeat(N) + "a" + ")".repeat(N)).test("a"),
+  regexLazy: () => /(a+?)+?c/.test("a".repeat(20) + "b"),
+  regexSets: () => new RegExp("[".repeat(Math.min(N, 50000)) + "a" + "]".repeat(Math.min(N, 50000)), "v").test("a"),
+  sort: () => { const f = n => [1, 2].sort(() => f(n + 1)); return f(0); },
+  map: () => { const f = n => [n].map(f); return f(0); },
+  replace: () => { const f = s => s.replace(/a/, f); return f("a"); },
+  gens: () => { function* g(n) { yield* g(n + 1); } return g(0).next(); },
+  iter: () => { const o = { [Symbol.iterator]() { return [...o]; } }; return [...o]; },
+  ctor: () => { class A { constructor() { this.a = new A(); } } return new A(); },
+  reflect: () => { const f = () => Reflect.apply(f, null, []); return f(); },
+  construct: () => { function F() { return Reflect.construct(F, []); } return new F(); },
+  subclass: () => { let C = class { }; for (let i = 0; i < Math.min(N, 20000); i++) C = class extends C { }; return typeof new C(); },
+  evals: () => { const f = () => eval("1 + f()"); return f(); },
+  fnCtor: () => { globalThis.ff = new Function("return 1 + ff()"); return ff(); },
+  stackProp: () => { Error.prepareStackTrace = (e, s) => { return String(new Error("x").stack); }; try { return typeof new Error("y").stack; } finally { delete Error.prepareStackTrace; } },
+  thenable: () => { const o = { get then() { return Promise.resolve(o); } }; try { Promise.resolve(o); } catch (e) { return e.name; } return 1; },
+  async: () => { const f = async () => 1 + await f(); f().catch(() => 0); return 1; },
+  ropes: () => { let s = "x".repeat(50); for (let i = 0; i < N; i++) s = i & 1 ? s + "ab".repeat(20) : "cd".repeat(20) + s; return s.charCodeAt(77) && s.length; },
+  gcDeep: () => { let o = mk(N * 5, p => ({ p, a: [p] })); for (let i = 0; i < 2e5; i++) o = { o }; return typeof o; },
+  clos: () => { let f = () => 1; for (let i = 0; i < N; i++) { const g = f; f = () => g; } return typeof f; },
+  toPrim: () => { const o = { [Symbol.toPrimitive]() { return `${this}`; } }; return `${o}`; },
+  setter: () => { const o = { set x(v) { this.x = v; } }; o.x = 1; return 1; },
+  has: () => { const p = new Proxy({}, { has(t, k) { return k in p; } }); return "x" in p; },
+  define: () => { const p = new Proxy({}, { defineProperty(t, k, d) { return Reflect.defineProperty(p, k, d); } }); return Object.defineProperty(p, "x", { value: 1 }); },
+  logs: () => { console.log === 0; return String(Object.prototype.toString.call(mk(N, p => p ? new Proxy(p, {}) : []))); },
+  pxDefine: () => Object.defineProperty(mk(N, p => p ? new Proxy(p, {}) : { x: 7 }), "y", { value: 1 }) !== 0,
+  pxDesc: () => Object.getOwnPropertyDescriptor(mk(N, p => p ? new Proxy(p, {}) : { x: 7 }), "x").value,
+  pxDelete: () => delete mk(N, p => p ? new Proxy(p, {}) : { x: 7 }).x,
+  pxOwn: () => Object.hasOwn(mk(N, p => p ? new Proxy(p, {}) : { x: 7 }), "x"),
+  pxFreeze: () => Object.freeze(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })) !== 0,
+  pxFrozen: () => Object.isFrozen(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })),
+  pxExt: () => Object.isExtensible(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })) && Object.preventExtensions(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })) !== 0,
+  pxProto: () => Object.getPrototypeOf(mk(N, p => p ? new Proxy(p, {}) : { x: 7 })) !== 0 && Object.setPrototypeOf(mk(N, p => p ? new Proxy(p, {}) : { x: 7 }), null) !== 0,
+  pxNew: () => typeof new (mk(N, p => p ? new Proxy(p, {}) : class { }))(),
+  pxIn: () => { let n = 0; for (const k in mk(N, p => p ? new Proxy(p, {}) : { x: 7 })) n++; return n; },
+  pxSet: () => { mk(N, p => p ? new Proxy(p, {}) : { x: 7 }).x = 5; return 1; },
+  pxJson: () => JSON.stringify(mk(N, p => p ? new Proxy(p, {}) : [1])),
+  bindInst: () => ({}) instanceof mk(N, p => p ? p.bind(null) : class { }),
+  bindNew: () => typeof new (mk(N, p => p ? p.bind(null) : class { }))(),
+  signals: () => { const c = new AbortController(); let s = c.signal; for (let i = 0; i < Math.min(N, 30000); i++) s = AbortSignal.any([s]); c.abort(); return s.aborted; },
+  signalRing: () => { let c = new AbortController(); const first = c; for (let i = 0; i < Math.min(N, 30000); i++) { const d = new AbortController(); c.signal.addEventListener("abort", () => d.abort()); c = d; } first.abort(); return c.signal.aborted; },
+  optChain: () => ev("var o = {}; o.o = o; o" + "?.o".repeat(N)) !== 0,
+  optDelete: () => ev("var o = {}; o.o = o; delete o?.o" + ".o".repeat(N)),
+  optIndex: () => ev("var o = {}; o.o = o; o?.o" + "['o']".repeat(N)) !== 0,
+  ands: () => ev("1" + " && 1".repeat(N)), nulls: () => ev("null" + " ?? null".repeat(N)), comp: () => ev("1" + " < 1".repeat(N)),
+  spreads: () => ev("[" + "...[".repeat(N) + "]".repeat(N) + "]").length,
+  destruct: () => ev("(" + "{a:".repeat(N) + "b" + "}".repeat(N) + " = null)"),
+  arrowParams: () => typeof ev("(" + "(a = ".repeat(N) + "1" + ") => 1".repeat(N) + ")"),
+  strs: () => { let s = "a"; const o = mk(N, p => [p, 1]); return o.toLocaleString().length + s.length; },
+  concatDeep: () => [].concat(mk(N, p => [p])).length,
+  mapKeys: () => { let m = new Map(); for (let i = 0; i < N; i++) m = new Map([[m, m]]); return structuredClone(m).size; },
+  errCause: () => { let e = new Error("x"); for (let i = 0; i < N; i++) e = new Error("y", { cause: e }); return typeof structuredClone(e) + typeof String(e); },
+  promises: () => { let p = Promise.resolve(1); for (let i = 0; i < N; i++) { const q = p; p = new Promise(r => r(q)); } return typeof p; },
+  weird: () => { const a = []; a.toString = () => a + ""; return a + ""; },
+  dates: () => { const o = { toISOString() { return JSON.stringify(o); }, toJSON() { return this.toISOString(); } }; return JSON.stringify(o); },
+};
+for (const k in T) { let r; try { T[k](); continue; } catch (e) { r = e; } if (!(r instanceof RangeError) && !(r instanceof SyntaxError && k.startsWith("regex"))) bad.push(k + ": " + String(r).slice(0, 90)); }
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -89667,6 +89855,11 @@ static bool runHostFrameRegressions(bool verifyIr) {
     if (!runHostMarkRegressions())
       ok = false;
     // 27. Loose boolean equality fast paths (== / !=) & batched AllocUpval burst
+    if (!onStack(64u << 20, [&] { return runScriptRegressions("deep recursion", {kDeepScript}, verifyIr); }))
+      ok = false;
+    for (const size_t kb : {256u, 1024u})
+      if (!onStack(kb << 10, [&] { return runScriptRegressions("end of the stack", {kStackEndScript}, verifyIr); }))
+        ok = false;
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
       ok = false;
     if (ok)

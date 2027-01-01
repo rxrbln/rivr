@@ -205,7 +205,7 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::PlacedFrame& f) {
   }
 
   JSVal targV = fromPtr(TAG_OBJ, target);
-  if (isTag(prepFn, TAG_FUNC) && !rt->inPrepStack && rt->callDepth < 320) {
+  if (isTag(prepFn, TAG_FUNC) && !rt->inPrepStack && rt->stackHas(64 * 1024)) {
     rt->inPrepStack = true;
     JSArray* sites = rt->newArray((u32)frames.size());
     JSVal roots[3] = {targV, prepFn, fromPtr(TAG_ARR, sites)};

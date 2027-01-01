@@ -294,7 +294,6 @@ struct ReParser {
   bool uni = false, sets = false, named = false;  // /u or /v, /v, the pattern has named groups
   ReFlags fl;
   u32 ngroups = 0, total = 0;
-  u32 depth = 0;
   std::string error;
 
   std::vector<std::unique_ptr<ReNode>> pool;
@@ -687,7 +686,7 @@ struct ReParser {
   }
   ClassSet parseSet() {
     ClassSet r;
-    if (++depth > kMaxDepth) {
+    if (atStackEnd()) {
       fail("Regular expression too large");
       return r;
     }
@@ -746,7 +745,6 @@ struct ReParser {
         fail("Negated character class may contain strings");
       r.s = invert(r.s);
     }
-    depth--;
     return r;
   }
   ReNode* mkClassSet(ClassSet c, bool back) {
@@ -774,12 +772,12 @@ struct ReParser {
   }
 
   // --- Terms ---
-  static constexpr u32 kMaxDepth = 1000;
+  static bool atStackEnd() { return vmStackOverflow(vmCurrentStackPtr(), vmGetStackLimit()); }
   bool behind = false;  // within a look behind
 
   // Names of groups may be used again in another alternative only
   ReNode* parseAlt(Names& names) {
-    if (++depth > kMaxDepth)
+    if (atStackEnd())
       return fail("Regular expression too large");
     const Names outer = names;
     Names all;
@@ -791,7 +789,6 @@ struct ReParser {
       all.insert(mine.begin(), mine.end());
     } while (eat('|'));
     names = std::move(all);
-    depth--;
     a->grpHi = ngroups + 1;
     a->kids = std::move(alts);
     return a->kids.size() == 1 ? a->kids[0] : a;
@@ -1125,6 +1122,8 @@ struct ReEngine {
   std::vector<std::string> uniqueGroupNames;
 
   static constexpr u32 kInlineGrps = 32;
+  u32 looks = 0;                            // lookarounds inside each other, each one a call of the matcher
+  static constexpr size_t kLookStack = 512;  // of the stack for such a call
   // Off for --interp, so that a test can compare the two
   inline static bool useJit = true;
 
@@ -1201,6 +1200,7 @@ struct ReEngine {
   }
 
 private:
+  u32 openLooks = 0;
   std::vector<ReInsn> code;
   std::vector<std::vector<u32>> refs;
   std::vector<std::unique_ptr<ReCharSet>> charSets;
@@ -1276,7 +1276,9 @@ private:
     case ReNode::Look: {
       const size_t i = put(ReInsn::Look);
       code[i].neg = n->neg;
+      looks = std::max(looks, ++openLooks);
       emit(n->kids[0], n->behind);
+      openLooks--;
       put(ReInsn::LookEnd);
       code[i].a = (u32)code.size();
       break;
