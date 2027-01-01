@@ -34540,6 +34540,53 @@ void JSRuntime::invalidateProtoWatched() {
     invalidateProtos(victims);
   }
 }
+// Compiled code keeps closures that do not escape, and the cells they capture, in its frame. What may outlive the frame
+// gets copies on the heap from here: one for each, so that what was shared stays shared. Does not collect
+struct StackMover {
+  JSRuntime* rt;
+  std::vector<std::pair<const void*, void*>> moved;
+
+  void* find(const void* p) const {
+    for (const auto& m : moved)
+      if (m.first == p)
+        return m.second;
+    return nullptr;
+  }
+  Upval* cell(Upval* u) {
+    if (!u || !(u->flags & UV_STACK))
+      return u;
+    if (void* p = find(u))
+      return static_cast<Upval*>(p);
+    Upval* n = rt->newUpval(JS_UNDEF);
+    moved.emplace_back(u, n);
+    n->val = val(u->val);
+    return n;
+  }
+  JSVal val(JSVal v) {
+    if (!isTag(v, TAG_FUNC) || !(asPtr<JSClosure>(v)->flags & CL_STACK))
+      return v;
+    const JSClosure* src = asPtr<JSClosure>(v);
+    if (void* p = find(src))
+      return fromPtr(TAG_FUNC, static_cast<JSClosure*>(p));
+    JSClosure* dst = rt->newClosure(src->proto, src->native, src->nupvals);
+    moved.emplace_back(src, dst);
+    dst->superCtor = src->superCtor;
+    dst->superProto = src->superProto;
+    dst->homeObj = src->homeObj;
+    for (u32 i = 0; i < src->nupvals; i++)
+      dst->upvals[i] = cell(src->upvals[i]);
+    return fromPtr(TAG_FUNC, dst);
+  }
+  // A captured cell: itself on the heap, and no closure of a frame in it
+  Upval* captured(Upval* u) {
+    u = cell(u);
+    if (isTag(u->val, TAG_FUNC) && (asPtr<JSClosure>(u->val)->flags & CL_STACK)) {
+      u->val = val(u->val);
+      JSRuntime::wbUpvalVal(u, u->val);
+    }
+    return u;
+  }
+};
 static JSVal js_materialize_cl(JSRuntime* rt, JSVal v);
 static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, const JSVal* buf) {
   rt->slowCallEpoch++;
@@ -34609,10 +34656,13 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
   if (nstk)
     memcpy(rt->vstack.data() + stBase, buf + nloc, nstk * sizeof(JSVal));
   rt->vtop = stBase + nstk;
+  StackMover mover{rt, {}};
   for (size_t i = locBase; i < rt->vtop; i++) {
-    JSVal v = rt->vstack[i];
-    if (__builtin_expect(isTag(v, TAG_FUNC) && (asPtr<JSClosure>(v)->flags & CL_STACK_HO), 0))
-      rt->vstack[i] = js_materialize_cl(rt, v);
+    const JSVal v = rt->vstack[i];
+    if (isTag(v, TAG_UPVAL) && (asPtr<Upval>(v)->flags & UV_STACK))
+      rt->vstack[i] = fromPtr(TAG_UPVAL, mover.cell(asPtr<Upval>(v)));
+    else if (isTag(v, TAG_UPVAL) || isTag(v, TAG_FUNC))
+      rt->vstack[i] = isTag(v, TAG_FUNC) ? mover.val(v) : fromPtr(TAG_UPVAL, mover.captured(asPtr<Upval>(v)));
   }
   rt->callStack.push_back(proto);
   JSVal rv = rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
@@ -34831,18 +34881,19 @@ static JSVal js_closure(JSRuntime* rt, JSClosure* curCl, JSProto* sub, JSVal* lo
   rt->maybeGC();
   JSClosure* cl = rt->newClosure(sub, nullptr, (u32)sub->upvalDescs.size());
   roots[1] = fromPtr(TAG_FUNC, cl);
+  StackMover mover{rt, {}};
   for (size_t i = 0; i < sub->upvalDescs.size(); i++) {
     const UpvalDesc& d = sub->upvalDescs[i];
     if (d.inLocal) {
       if (!isTag(locals[d.idx], TAG_UPVAL))
         locals[d.idx] = fromPtr(TAG_UPVAL, rt->newUpval(JS_TDZ));
-      cl->upvals[i] = asPtr<Upval>(locals[d.idx]);
+      cl->upvals[i] = mover.captured(asPtr<Upval>(locals[d.idx]));
     } else {
       if (!curCl->upvals[d.idx]) {
         curCl->upvals[d.idx] = rt->newUpval(JS_TDZ);
         JSRuntime::wbClosure(curCl);
       }
-      cl->upvals[i] = curCl->upvals[d.idx];
+      cl->upvals[i] = mover.captured(curCl->upvals[d.idx]);
     }
   }
   if (sub->isArrow) {
@@ -34863,16 +34914,7 @@ static JSVal js_materialize_cl(JSRuntime* rt, JSVal v) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   rt->maybeGC();
-  u32 nup = src->nupvals;
-  JSClosure* dst = rt->newClosure(src->proto, src->native, nup);
-  roots[1] = fromPtr(TAG_FUNC, dst);
-  dst->superCtor = src->superCtor;
-  dst->superProto = src->superProto;
-  dst->homeObj = src->homeObj;
-  for (u32 i = 0; i < nup; i++) {
-    Upval* su = src->upvals[i];
-    dst->upvals[i] = (su && (su->flags & UV_STACK)) ? rt->newUpval(su->val) : su;
-  }
+  roots[1] = StackMover{rt, {}}.val(v);
   rt->gcTop = gf.prev;
   return roots[1];
 }
@@ -55824,11 +55866,9 @@ struct JitLower {
                     mutBySub[d.idx] = 1;
                   } else if (sbi.op == BcOp::Closure) {
                     const JSProto* inner = sp->subProtos[sbi.imm];
-                    bool innerHo = (sk + 1 < (u32)sp->code.size() && sp->code[sk + 1].op == BcOp::CallMethod);
                     for (u32 iu = 0; iu < (u32)inner->upvalDescs.size(); iu++)
                       if (!inner->upvalDescs[iu].inLocal && inner->upvalDescs[iu].idx == uvI) {
-                        if (innerHo)
-                          capByHo[d.idx] = 1;
+                        capByHo[d.idx] = 1;  // the interpreter gives the inner closure a copy of the cell
                         selfS(selfS, inner, iu, dep + 1);
                       }
                   }
@@ -55837,6 +55877,17 @@ struct JitLower {
               scanSubUv(scanSubUv, sub, u, 0);
             }
           }
+        }
+        // A closure in a copied cell is copied as well, with the cells that it captures
+        for (bool more = true; more;) {
+          more = false;
+          for (u32 s = 0; s < jf->nlocals; s++)
+            if (capByHo[s] && localKnownClProto[s])
+              for (const UpvalDesc& d : localKnownClProto[s]->upvalDescs)
+                if (d.inLocal && d.idx < jf->nlocals && !capByHo[d.idx]) {
+                  capByHo[d.idx] = 1;
+                  more = true;
+                }
         }
         for (u32 s = 0; s < jf->nlocals; s++) {
           if (!capCount[s])
@@ -69240,6 +69291,18 @@ struct JitLower {
                 bAlloc = f->newBlock(nullptr);
                 condBr(f, cur, ok, bAlloc, bSlow, 999);
               }
+              // Cells of the frame of a caller, if this closure is on its stack
+              Inst* uvFl = nullptr;
+              for (u32 ui = 0; ui < nup; ui++)
+                if (!sub->upvalDescs[ui].inLocal) {
+                  Inst* fl = ldOff(f, bAlloc, capUvs[ui], (i64)offsetof(Upval, flags), IT_W, 4, false, TC_ANY);
+                  uvFl = uvFl ? binW(f, bAlloc, Op::Or, uvFl, fl) : fl;
+                }
+              if (uvFl) {
+                Block* bHeap = f->newBlock(nullptr);
+                condBr(f, bAlloc, flagMaskZero(f, bAlloc, uvFl, UV_STACK), bHeap, bSlow, 999);
+                bAlloc = bHeap;
+              }
               Inst* clp = VmIRBuilder{f}.emitFastBumpAlloc(bAlloc, bSlow, &rt.clBump, &rt.clEnd, &rt.clPool.freeList,
                                                            sizeof(JSClosure), offsetof(JSClosure, nextFree), TC_BUMP, TC_ANY);
               stOffPtr(f, bAlloc, clp, (i64)offsetof(JSClosure, proto), kW(f, bAlloc, (i64)(uintptr_t)sub), TC_ANY);
@@ -77868,6 +77931,109 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
   return ok;
 }
 
+// Closures and cells in the frame of compiled code, after the frame has gone
+static const char* const kStackCellScripts[] = {
+    // The interpreter makes a closure inside of one that is in the frame of its caller
+    R"JS(
+  var bad = '';
+  function f(n, c) { let x = {v: n}; const g = () => { const h = () => x.v + 1; return h() + 1; }; return c ? g() : n; }
+  function m(n, c) { let x = n; const g = () => { const h = () => x; x++; h(); x = x * 2; return h(); }; return c ? g() + x : n; }
+  function deep(n) { const a = [n, n + 1, n + 2, n + 3]; return n ? deep(n - 1) + a[2] : 0; }
+  function p(n, c) { let x = n; const g = () => { x++; return x; }, k = () => { const h = () => g() + 1; return h() + h(); }; return c ? k() * 100 + g() * 10 + x : n; }
+  let s = 0; for (let i = 0; i < 20000; i++) s += f(i, false) + m(i, false) + p(i, false);
+  if (f(1, true) !== 3 || m(1, true) !== 8 || p(1, true) !== 744 || s !== 599970000) bad += 'sum;'; deep(50);
+  const kept = []; for (let i = 0; i < 300000; i++) { kept[i % 1000] = [i, {a: i}]; if (i % 50000 === 0) deep(60); }
+)JS",
+    // The caller leaves its compiled code, and the interpreter goes on with its locals
+    R"JS(
+  var bad = ''; const kept = [];
+  function f(o, c) { let x = {v: 1}; const g = () => x.v + 1, r = o.p + 1; x = {v: 2}; const k = () => { x = {v: x.v + 1}; return x.v; }; return c ? r + g() + k() + g() : r; }
+  function e(o, c) { let x = {v: 1}; const g = n => n ? g(n - 1) + x.v : o.p, r = o.p; x.v++; if (c) kept.push(() => g(2) + x.v); return c ? g(3) + r : r; }
+  function deep(n) { const a = [n, n + 1, n + 2, n + 3]; return n ? deep(n - 1) + a[2] : 0; }
+  const o = {p: 1}; for (let i = 0; i < 20000; i++) { f(o, false); e(o, false); }
+  const odd = [{q: 1, p: 2}, {z: 1, y: 2, p: 3}, {get p() { return 4; }}, {w: 1, p: 'x'}, Object.create({p: 5})], r = [];
+  for (const d of odd) r.push(f(d, true), e(d, true)); deep(50);
+  if (r.join() !== '13,10,14,12,15,14,x1334,x222x,16,16') bad += r + ';';
+  let t = 0; for (let i = 0; i < 300000; i++) { t += [i, {a: i}].length; if (i % 50000 === 0) deep(60); }
+  if (kept.map(k => k()).join() !== '8,9,10,x222,11') bad += kept.map(k => k()) + ';';
+)JS",
+    // Each way out of the frame: return, tail call, exception, deoptimization, callback of native code, generator
+    R"JS(
+  var bad = '', kept = [], boxes = [{p: 1}, {q: 1, p: 2}, {z: 1, y: 2, p: 3}, {get p() { return 4; }}, {w: 1, p: 'x'}, Object.create({p: 5})];
+  function deep(n) { const a = [n, n + 1, n + 2, n + 3]; return n ? deep(n - 1) + a[2] : 0; }
+  function each(a, f) { let r = 0; for (let i = 0; i < a.length; i++) r += f(a[i], i); return r; }
+  function call(f, x) { return f(x); }
+  const ways = {
+    inner(c, go) { let x = {v: c}; const g = () => { const h = () => x.v + 1; return h() + h(); }; return go ? g() : 0; },
+    twice(c, go) { let x = c; const g = () => { const h = () => x * 2, k = () => h() + x; x++; return k(); }; return go ? g() + g() + x : 0; },
+    nested(c, go) { let x = c; const g = () => { x++; return x; }, k = () => { const h = () => g() + 1; return h() + h(); }; return go ? k() * 100 + g() * 10 + x : 0; },
+    deopt(c, go) { let x = {v: 1}; const g = () => x.v + 1, r = boxes[c].p + 1; x = {v: 2}; const k = () => { x = {v: x.v + 1}; return x.v; }; return go ? r + g() + k() + g() : 0; },
+    deoptInner(c, go) { let x = c, y = {v: c}; const g = () => { const h = () => x + y.v, r = boxes[c].p; return r + h() + h(); }; return go ? g() + g() + x : 0; },
+    keep(c, go) { let x = {v: c}; const g = n => n ? g(n - 1) + x.v : boxes[c].p, r = boxes[c].p; kept[c] = () => g(2) + x.v; return go ? g(3) + r : 0; },
+    thrown(c, go) { let x = c; const g = n => { const h = () => { if (n === 0) throw new Error('t' + x); return x; }; x++; return n ? g(n - 1) + h() : h(); }; return go ? g(c) : 0; },
+    thrownNative(c, go) { let x = c; const g = () => { const h = () => x; return h() + JSON.parse(c & 1 ? '1' : '{'); }; return go ? g() : 0; },
+    caught(c, go) { let x = c; const g = () => { const h = () => x; try { if (c & 1) null.q; return h(); } catch (e) { return h() + e.name; } }; return go ? g() + g() : 0; },
+    tail(c, go) { let x = {v: c}; const g = n => { const h = () => x.v + n; return n > 0 ? g(n - 1) : h(); }; return go ? g(c) : 0; },
+    tailOut(c, go) { let x = {v: c}; const g = () => { const h = () => [x.v]; return h(); }; return go ? each(g(), v => v + x.v) : 0; },
+    loop(c, go) { let x = 0, s = 0; const g = i => { const h = () => x + i; x ^= i; return h(); }; for (let i = 0; i < 300 + c; i++) s += g(i); return go ? s : 0; },
+    loopCell(c, go) { let s = 0; for (let i = 0; i < 40; i++) { let x = {v: i}; const g = () => { const h = () => x.v; return h() + 1; }; s += g(); if (i === 30) s += boxes[c].p; } return go ? s : 0; },
+    passed(c, go) { let x = {v: c}, t = 0; t += each([1, 2, 3], (v, i) => { const h = () => x.v + v; return h() + i; }); return go ? t + call(v => { const h = () => x.v * v; return h(); }, 3) : 0; },
+    passedDeopt(c, go) { let x = {v: c}; return go ? each(boxes, (b, i) => { const h = () => x.v; return i <= c ? b.p + h() : 0; }) : 0; },
+    native(c, go) { let x = {v: c}; const r = [3, 1, 2].sort((a, b) => { const h = () => (a - b) * (x.v + 1); return h(); }); return go ? r.join('') + [1, 2].map(v => { const h = () => x.v + v; return h(); }) + 'aXb'.replace(/X/, m => { const h = () => m + x.v; return h(); }) : 0; },
+    nativeLocal(c, go) { let x = {v: c}; const g = v => { const h = () => x.v + v; return h(); }; return go ? [1, 2].map(v => g(v) + g(v)).join() : 0; },
+    accessor(c, go) { let x = {v: c}; const g = () => { const h = () => x.v; return h(); }, o = {get a() { return g(); }, set a(v) { x = {v}; }, toString() { return 's' + g(); }}; o.a += 2; return go ? o + o.a : 0; },
+    made(c, go) { let x = {v: c}; const g = () => { const h = () => x.v; return h() + 1; }; class K { constructor() { this.a = g(); } m() { return g() + this.a; } } return go ? new K().m() : 0; },
+    generator(c, go) { let x = {v: c}; const g = () => { const h = () => x.v; return h(); }; function* it() { yield g(); x = {v: 9}; yield g(); } return go ? [...it()].join() + g() : 0; },
+    genFrame(c, go) { return go ? [...(function* () { let x = {v: c}; const g = () => { const h = () => x.v; return h(); }; yield g(); x = {v: 7}; yield g(); })()].join() : 0; },
+    deepIn(c, go) { let x = {v: c}; const g = n => { const h = () => x.v; return n ? g(n - 1) + h() : deep(20) * 0 + h(); }; return go ? g(30) : 0; },
+    array(c, go) { let x = {v: c}, a = [1, 2, 3], u = new Uint8Array(4); const g = i => { const h = () => x.v; return h() + (a[i] === undefined ? 0 : a[i]) + (u[i] === undefined ? 5 : u[i]); }; return go ? g(c) + g(c + 3) : 0; },
+    types(c, go) { let x = c & 1 ? 'a' : 1.5; const g = y => { const h = () => x + y; return h(); }; return go ? g(1) + g(c & 2 ? 'b' : 2) : 0; },
+    async(c, go) { let x = {v: c}; const g = () => { const h = () => x.v; return h(); }; (async () => { const y = g(); await null; kept[10 + c] = () => g() + y; })(); return go ? g() : 0; },
+  };
+  const names = Object.keys(ways), run = (n, c, go) => { try { return String(ways[n](c, go)); } catch (e) { return e.name + ':' + e.message.slice(0, 20); } };
+  function round(c) { const r = []; for (const n of names) r.push(n + ' ' + run(n, c, true)); return r.join('|'); }
+  // The functions inside are not compiled yet when they are called for the first time
+  for (const n of names) for (let k = 0; k < 2500; k++) run(n, 0, false);
+  const want = ["inner 2|twice 11|nested 533|deopt 12|deoptInner 2|keep 2|thrown Error:t1|thrownNative SyntaxError:Expected property na|caught 0|tail 0|tailOut 0|loop 67350|loopCell 821|passed 9|passedDeopt 1|native 1231,2aX0b|nativeLocal 2,4|accessor s22|made 2|generator 0,99|genFrame 0,7|deepIn 0|array 1|types 6|async 0","inner 4|twice 18|nested 744|deopt 13|deoptInner 13|keep 7|thrown Error:t3|thrownNative 2|caught 1TypeError1TypeError|tail 1|tailOut 2|loop 67950|loopCell 822|passed 15|passedDeopt 5|native 1232,3aX1b|nativeLocal 4,6|accessor s33|made 4|generator 1,99|genFrame 1,7|deepIn 31|array 9|types a1a2|async 1","inner 6|twice 25|nested 955|deopt 14|deoptInner 24|keep 12|thrown Error:t5|thrownNative SyntaxError:Expected property na|caught 4|tail 2|tailOut 4|loop 68252|loopCell 823|passed 21|passedDeopt 12|native 1233,4aX2b|nativeLocal 6,8|accessor s44|made 6|generator 2,99|genFrame 2,7|deepIn 62|array 12|types 2.51.5b|async 2","inner 8|twice 32|nested 1166|deopt 15|deoptInner 35|keep 17|thrown Error:t7|thrownNative 4|caught 3TypeError3TypeError|tail 3|tailOut 6|loop 68857|loopCell 824|passed 27|passedDeopt 22|native 1234,5aX3b|nativeLocal 8,10|accessor s55|made 8|generator 3,99|genFrame 3,7|deepIn 93|array 11|types a1ab|async 3","inner 10|twice 39|nested 1377|deopt x1334|deoptInner x88x884|keep x444x|thrown Error:t9|thrownNative SyntaxError:Expected property na|caught 8|tail 4|tailOut 8|loop 69160|loopCell 496x323334353637383940|passed 33|passedDeopt 26x40|native 1235,6aX4b|nativeLocal 10,12|accessor s66|made 10|generator 4,99|genFrame 4,7|deepIn 124|array 18|types 6|async 4","inner 12|twice 46|nested 1588|deopt 16|deoptInner 55|keep 25|thrown Error:t11|thrownNative 6|caught 5TypeError5TypeError|tail 5|tailOut 10|loop 69768|loopCell 825|passed 39|passedDeopt 30x510|native 1236,7aX5b|nativeLocal 12,14|accessor s77|made 12|generator 5,99|genFrame 5,7|deepIn 155|array 20|types a1a2|async 5"];
+  for (let k = 0; k < 1800; k++) { const c = k % 6, r = round(c); if (r !== want[c]) { const a = r.split('|'), b = want[c].split('|'); bad += k + ': ' + a.filter((x, i) => x !== b[i]) + ' not ' + b.filter((x, i) => x !== a[i]) + ';'; break; } if (k % 50 === 0) deep(40); }
+  if (kept.slice(0, 6).map(f => f()).join() !== '1,5,9,13,x444,20') bad += 'kept ' + kept.slice(0, 6).map(f => f());
+)JS"};
+// Every closure on the heap has its cells there, too, also one that is no longer in use
+[[gnu::noinline, gnu::cold]] static std::string findFrameCell(JSRuntime& rt) {
+  rt.finishAllLazySweeps();
+  ClosureSlabPool::syncBump(rt.clBumpStart, rt.clBump);
+  const std::unordered_set<const void*> chunks(rt.uvPool.chunks.begin(), rt.uvPool.chunks.end());
+  std::string found;
+  rt.clPool.forEachChunk([&](const JSClosure* cl, u32 n) {
+    for (const JSClosure* e = cl + n; cl < e; cl++)
+      for (u32 i = 0; (cl->flags & GC_LIVE) && i < cl->nupvals; i++)
+        if (cl->upvals[i] && !chunks.count(UpvalSlabPool::chunkOf(cl->upvals[i])))
+          found = cl->proto ? cl->proto->name : "native code";
+  });
+  return found;
+}
+[[gnu::noinline, gnu::cold]] static bool runStackCellRegressions(bool verifyIr) {
+  bool ok = true;
+  for (const char* src : kStackCellScripts)
+    for (int mode = 0; mode < 10; mode++) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = mode < 8;
+      rt.asyncJit.enabled = (mode & 1) != 0;
+      rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+      // Collects as often as the allocation asks
+      if (mode & 4)
+        rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
+      ok &= evalRegression(rt, src, false);
+      const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))), cell = findFrameCell(rt);
+      if (!bad.empty() || !cell.empty()) {
+        fprintf(stderr, "FAIL cells of a frame (mode=%d): %s%s\n", mode, bad.c_str(), cell.empty() ? "" : (cell + " has one").c_str());
+        ok = false;
+      }
+    }
+  return ok;
+}
+
 // Messages of errors name what is missing, in the words of V8
 static const char* const kErrorNameScript = R"JS(
   var bad = '', un, nu = null, ob = { b: { c: 1 }, o: {} }, arr = [1], key = 'k', fn = () => ({}), top1, msgTop = '';
@@ -82472,7 +82638,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
-    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) ||
+    if (!runLazyFuncRegressions(verifyIr) || !runSharedShapeRegressions(verifyIr) || !runHostHookRegressions(verifyIr) || !runStackCellRegressions(verifyIr) ||
         !runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr) || !runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr) || !runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr) || !runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr) || !runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr) || !runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr) || !runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr) || !runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr) || !runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr) || !runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr) || !runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr) || !runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr) || !runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr) || !runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr) || !runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr) || !runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr) || !runScriptRegressions("String object", {kStringObjectScript}, verifyIr) || !runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr) || !runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr) || !runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr) || !runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr) || !runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr) || !runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr) || !runScriptRegressions("console never throws", {kConsoleScript}, verifyIr) || !runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr) || !runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr) || !runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr) || !runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr) || !runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
