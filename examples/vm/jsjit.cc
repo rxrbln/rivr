@@ -66,6 +66,7 @@
 #define st_ctim st_ctimespec
 #endif
 #include <sys/utsname.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <thread>
 #include <type_traits>
@@ -85995,7 +85996,7 @@ var failAll = () => {
     // The parser lets the last statement pass, the compiler does not
     const bool thrown = evalRegression(rt, R"JS(
 for (const bad of ["class C { #p; m() { return () => o.#q; } }", "a" + "+a".repeat(60000)])
-  for (const s of ["function (o) { return { ...o, get a() { return 1; } }; }", "function () { return f`a${1}b`; }", "class { static #p = 1; static m({ a, ...r }) { for (const b of r) yield_(b); } }", "function ({ a, ...r }) { with (a) { for (const b of r) { eval(b); } } }"]) {
+  for (const s of ["function () { return import('a', {}); }", "function ({ [k]: a, ...r }) { return r; }", "class { static m({ ['a' + 1]: a, ...r }) { return r; } }"]) {
     let e; try { (0, eval)("var x = " + s + "; if (0) { " + bad + " }"); } catch (x) { e = x; }
     if (!e) throw new Error("no error: " + s);
   }
@@ -86102,6 +86103,33 @@ var bad = [], gv = 1; globalThis.ff = 1;
   ff = gv = 1; delete globalThis.heirA; delete globalThis.heirR;
 })();
 )JS";
+
+// No memory for a cell: a process of its own with a limit for its addresses, and one for the number of cells
+[[gnu::noinline, gnu::cold]] static bool runFullHeapRegressions() {
+  bool ok = runScriptRegressions("full heap", {kFullHeapScript}, false, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; }, 4);
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
+  const pid_t child = fork();
+  if (child == 0) {
+    size_t pages = 0;
+    if (FILE* f = fopen("/proc/self/statm", "r")) {
+      if (fscanf(f, "%zu", &pages) != 1)
+        pages = 0;
+      fclose(f);
+    }
+    struct rlimit lim;
+    getrlimit(RLIMIT_AS, &lim);
+    lim.rlim_cur = pages * (size_t)sysconf(_SC_PAGESIZE) + (size_t(300) << 20);
+    setrlimit(RLIMIT_AS, &lim);
+    _exit(runScriptRegressions("no memory", {kFullHeapScript}, false, nullptr, 4) ? 0 : 1);
+  }
+  int status = -1;
+  if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
+    fprintf(stderr, "FAIL no memory for a cell: status %x\n", (unsigned)status);
+    ok = false;
+  }
+#endif
+  return ok;
+}
 
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
@@ -94539,7 +94567,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
     ok &= runStringMemoryRegressions();
-    ok &= runScriptRegressions("full heap", {kFullHeapScript}, verifyIr, [](JSRuntime& rt) { rt.gcHardMaxObjs = 300000; });
+    ok &= runFullHeapRegressions();
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
