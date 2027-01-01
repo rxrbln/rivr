@@ -390,6 +390,8 @@ struct Import {
   Limits memLimits;
   ValType globalType = ValType::I32;
   bool globalMut = false;
+  bool isDirect = false;   // a function that is always called through HostImports::fastFuncs, of any type
+  uint16_t builtin = 0;    // of the embedder, which gives the import itself if this is not 0
 };
 
 struct TableDef {
@@ -467,6 +469,8 @@ struct Module {
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
 
+  std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
+  bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
   bool isFuncType(uint32_t idx) const { return idx < rtts.size() && rtts[idx]->kind == Rtt::Func; }
   std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
   bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
@@ -800,6 +804,7 @@ enum TrapCode : int32_t {
   TRAP_ARRAY_SIZE = 18,
   TRAP_NO_MEMORY = 19,
   TRAP_OOB_SEGMENT = 20,
+  TRAP_OOB_STRING = 21,
 };
 
 const char* trapMessage(int32_t code);

@@ -57,6 +57,7 @@ const char* trapMessage(int32_t code) {
   case TRAP_ARRAY_SIZE: return "wasm trap: requested new array is too large";
   case TRAP_NO_MEMORY: return "wasm trap: no memory for an object";
   case TRAP_OOB_SEGMENT: return "wasm trap: access beyond the end of a segment";
+  case TRAP_OOB_STRING: return "wasm trap: access beyond the end of a string";
   case TRAP_COMPILE: return "wasm trap: the function could not be compiled";
   case TRAP_NULL_EXN: return "wasm trap: null exception reference";
   default: return "wasm trap";
@@ -1103,6 +1104,12 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     switch (imp.kind) {
     case 0: {  // func
       auto it = imports.funcs.find(key);
+      auto fit = imports.fastFuncs.find(key);
+      if (imp.isDirect && fit != imports.fastFuncs.end()) {
+        _hostFuncs.emplace_back();
+        _fastHosts.push_back(fit->second);
+        break;
+      }
       if (it == imports.funcs.end() || !it->second)
         return fail("missing func import: " + key);
       auto tit = imports.funcTypes.find(key);
@@ -1111,7 +1118,6 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
           return fail("func import type mismatch: " + key);
       }
       _hostFuncs.push_back(it->second);
-      auto fit = imports.fastFuncs.find(key);
       _fastHosts.push_back(fit != imports.fastFuncs.end() ? fit->second : FastHost{});
       break;
     }

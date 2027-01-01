@@ -381,6 +381,112 @@ function wasmObjects() {
   const got = out.join(' '), want = 'o o o o o -1 o null 1169 1171 1175 1177 1696 1216 1184 388 1024 1216 1024 1024 1024 1216 | 1 2 3 4 RuntimeError RuntimeError RuntimeError RuntimeError 1 52 53 4 -99 -99 -99 -99 -100 1510532 2372007 RuntimeError 102 | 28 -590799329 RuntimeError RuntimeError 4294967290 RuntimeError 10 null o null o RuntimeError RuntimeError 1169 42 RuntimeError | 0 1000 100000 RuntimeError -2147483648 -2147483648 0 1 0 1 1 TypeError true | true s 7 1.5 undefined true null TypeError TypeError TypeError | -1 1 0 1 0 o 1 f o -1 5 f o 1 7 12 1 8 | object null false undefined TypeError true 0 1171 true null true text 9 | 500502 2 3 kept 2 103 103 4 text 28 42';
   return got === want ? "OK" : `got  ${got}\nwant ${want}`;
 }
+/* wasm-as -all --disable-compact-imports
+(module
+  (type $chars (array (mut i16)))
+  (import "wasm:js-string" "cast" (func $cast (param externref) (result (ref extern))))
+  (import "wasm:js-string" "test" (func $test (param externref) (result i32)))
+  (import "wasm:js-string" "length" (func $length (param externref) (result i32)))
+  (import "wasm:js-string" "charCodeAt" (func $charCodeAt (param externref i32) (result i32)))
+  (import "wasm:js-string" "codePointAt" (func $codePointAt (param externref i32) (result i32)))
+  (import "wasm:js-string" "concat" (func $concat (param externref externref) (result (ref extern))))
+  (import "wasm:js-string" "substring" (func $substring (param externref i32 i32) (result (ref extern))))
+  (import "wasm:js-string" "equals" (func $equals (param externref externref) (result i32)))
+  (import "wasm:js-string" "compare" (func $compare (param externref externref) (result i32)))
+  (import "wasm:js-string" "fromCharCodeArray" (func $fromCharCodeArray (param (ref null $chars) i32 i32) (result (ref extern))))
+  (import "wasm:js-string" "intoCharCodeArray" (func $intoCharCodeArray (param externref (ref null $chars) i32) (result i32)))
+  (import "wasm:js-string" "fromCharCode" (func $fromCharCode (param i32) (result (ref extern))))
+  (import "wasm:js-string" "fromCodePoint" (func $fromCodePoint (param i32) (result (ref extern))))
+  (import "S" "" (global $empty externref))
+  (import "S" "gr\c3\bc\c3\9fe \f0\9f\98\80" (global $hello (ref extern)))
+  (import "S" "ab" (global $ab (ref extern)))
+  (import "h" "n" (global $n i32))
+  (export "cast" (func $cast)) (export "test" (func $test)) (export "length" (func $length)) (export "concat" (func $concat))
+  (export "charCodeAt" (func $charCodeAt)) (export "substring" (func $substring)) (export "equals" (func $equals))
+  (export "compare" (func $compare)) (export "fromCodePoint" (func $fromCodePoint)) (export "hello" (global $hello))
+  (func (export "consts") (result externref) (call $concat (global.get $hello) (call $concat (global.get $empty) (global.get $ab))))
+  (func (export "points") (param $s externref) (result i32)
+    (local $i i32) (local $sum i32)
+    (loop $l
+      (if (i32.lt_u (local.get $i) (call $length (local.get $s))) (then
+        (local.set $sum (i32.add (i32.mul (local.get $sum) (i32.const 31)) (call $codePointAt (local.get $s) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l))))
+    (local.get $sum))
+  (func (export "reverse") (param $s externref) (param $from i32) (param $to i32) (result externref)
+    (local $a (ref $chars)) (local $b (ref $chars)) (local $n i32) (local $i i32)
+    (local.set $a (array.new_default $chars (i32.add (call $length (local.get $s)) (i32.const 1))))
+    (local.set $n (call $intoCharCodeArray (local.get $s) (local.get $a) (i32.const 1)))
+    (local.set $b (array.new_default $chars (local.get $n)))
+    (loop $l
+      (if (i32.lt_u (local.get $i) (local.get $n)) (then
+        (array.set $chars (local.get $b) (local.get $i) (array.get_u $chars (local.get $a) (i32.sub (local.get $n) (local.get $i))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1))) (br $l))))
+    (call $fromCharCodeArray (local.get $b) (local.get $from) (local.get $to)))
+  (func (export "small") (param $s externref) (result i32) (call $intoCharCodeArray (local.get $s) (array.new_default $chars (i32.const 2)) (i32.const 1)))
+  ;; many strings that are in use for one round only, next to one that stays
+  (func (export "many") (param $rounds i32) (param $s externref) (result externref)
+    (local $keep externref) (local $last externref)
+    (local.set $keep (call $concat (local.get $s) (call $fromCharCode (i32.const 0x20ac))))
+    (local.set $last (global.get $empty))
+    (loop $l
+      (if (local.get $rounds) (then
+        (local.set $last (call $concat (call $substring (local.get $keep) (i32.const 1) (i32.const 4)) (call $fromCodePoint (i32.add (i32.const 0x100) (i32.and (local.get $rounds) (i32.const 0xff))))))
+        (local.set $rounds (i32.sub (local.get $rounds) (i32.const 1))) (br $l))))
+    (call $concat (local.get $keep) (local.get $last))))
+*/
+function wasmStrings() {
+  const out = [], log = (...v) => { out.push(...v.map(String)); };
+  const run = (f, ...v) => { try { return f(...v); } catch (e) { return e.constructor.name; } };
+  const bytes = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 82, 13, 94, 119, 1, 96, 1, 111, 1, 127, 96, 2, 111, 127, 1, 127, 96, 2, 111,
+    111, 1, 127, 96, 1, 127, 1, 100, 111, 96, 1, 111, 1, 100, 111, 96, 2, 111, 111, 1, 100, 111, 96, 3, 111, 127,
+    127, 1, 100, 111, 96, 3, 99, 0, 127, 127, 1, 100, 111, 96, 3, 111, 99, 0, 127, 1, 127, 96, 0, 1, 111, 96, 3,
+    111, 127, 127, 1, 111, 96, 2, 127, 111, 1, 111, 2, 142, 3, 17, 1, 83, 0, 3, 111, 0, 1, 83, 12, 103, 114, 195,
+    188, 195, 159, 101, 32, 240, 159, 152, 128, 3, 100, 111, 0, 1, 83, 2, 97, 98, 3, 100, 111, 0, 1, 104, 1, 110,
+    3, 127, 0, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 4, 99, 97, 115, 116, 0, 5,
+    14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 4, 116, 101, 115, 116, 0, 1, 14, 119,
+    97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 6, 108, 101, 110, 103, 116, 104, 0, 1, 14, 119,
+    97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 10, 99, 104, 97, 114, 67, 111, 100, 101, 65, 116,
+    0, 2, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 11, 99, 111, 100, 101, 80, 111,
+    105, 110, 116, 65, 116, 0, 2, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 6, 99,
+    111, 110, 99, 97, 116, 0, 6, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 9, 115,
+    117, 98, 115, 116, 114, 105, 110, 103, 0, 7, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110,
+    103, 6, 101, 113, 117, 97, 108, 115, 0, 3, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110,
+    103, 7, 99, 111, 109, 112, 97, 114, 101, 0, 3, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105,
+    110, 103, 17, 102, 114, 111, 109, 67, 104, 97, 114, 67, 111, 100, 101, 65, 114, 114, 97, 121, 0, 8, 14, 119,
+    97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110, 103, 17, 105, 110, 116, 111, 67, 104, 97, 114, 67,
+    111, 100, 101, 65, 114, 114, 97, 121, 0, 9, 14, 119, 97, 115, 109, 58, 106, 115, 45, 115, 116, 114, 105, 110,
+    103, 12, 102, 114, 111, 109, 67, 104, 97, 114, 67, 111, 100, 101, 0, 4, 14, 119, 97, 115, 109, 58, 106, 115,
+    45, 115, 116, 114, 105, 110, 103, 13, 102, 114, 111, 109, 67, 111, 100, 101, 80, 111, 105, 110, 116, 0, 4, 3,
+    6, 5, 10, 1, 11, 1, 12, 7, 144, 1, 15, 6, 99, 111, 110, 115, 116, 115, 0, 13, 6, 112, 111, 105, 110, 116, 115,
+    0, 14, 7, 114, 101, 118, 101, 114, 115, 101, 0, 15, 5, 115, 109, 97, 108, 108, 0, 16, 4, 109, 97, 110, 121, 0,
+    17, 4, 99, 97, 115, 116, 0, 0, 4, 116, 101, 115, 116, 0, 1, 6, 108, 101, 110, 103, 116, 104, 0, 2, 6, 99, 111,
+    110, 99, 97, 116, 0, 5, 10, 99, 104, 97, 114, 67, 111, 100, 101, 65, 116, 0, 3, 9, 115, 117, 98, 115, 116, 114,
+    105, 110, 103, 0, 6, 6, 101, 113, 117, 97, 108, 115, 0, 7, 7, 99, 111, 109, 112, 97, 114, 101, 0, 8, 13, 102,
+    114, 111, 109, 67, 111, 100, 101, 80, 111, 105, 110, 116, 0, 12, 5, 104, 101, 108, 108, 111, 3, 1, 10, 221, 1,
+    5, 12, 0, 35, 1, 35, 0, 35, 2, 16, 5, 16, 5, 11, 42, 1, 2, 127, 3, 64, 32, 1, 32, 0, 16, 2, 73, 4, 64, 32, 2,
+    65, 31, 108, 32, 0, 32, 1, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 33, 1, 12, 1, 11, 11, 32, 2, 11, 81, 2, 2,
+    100, 0, 2, 127, 32, 0, 16, 2, 65, 1, 106, 251, 7, 0, 33, 3, 32, 0, 32, 3, 65, 1, 16, 10, 33, 5, 32, 5, 251, 7,
+    0, 33, 4, 3, 64, 32, 6, 32, 5, 73, 4, 64, 32, 4, 32, 6, 32, 3, 32, 5, 32, 6, 107, 251, 13, 0, 251, 14, 0, 32,
+    6, 65, 1, 106, 33, 6, 12, 1, 11, 11, 32, 4, 32, 1, 32, 2, 16, 9, 11, 13, 0, 32, 0, 65, 2, 251, 7, 0, 65, 1, 16,
+    10, 11, 67, 1, 2, 111, 32, 1, 65, 172, 193, 0, 16, 11, 16, 5, 33, 2, 35, 0, 33, 3, 3, 64, 32, 0, 4, 64, 32, 2,
+    65, 1, 65, 4, 16, 6, 65, 128, 2, 32, 0, 65, 255, 1, 113, 106, 16, 12, 16, 5, 33, 3, 32, 0, 65, 1, 107, 33, 0,
+    12, 1, 11, 11, 32, 2, 32, 3, 16, 5, 11]), options = { builtins: ['js-string', 'unknown'], importedStringConstants: 'S' };
+  const module = new WebAssembly.Module(bytes, options), e = new WebAssembly.Instance(module, { h: { n: 1 } }).exports;
+  log(WebAssembly.Module.imports(module).map(i => i.module + i.name), run(() => new WebAssembly.Instance(new WebAssembly.Module(bytes), { h: { n: 1 } })));
+  log(WebAssembly.validate(bytes, options), WebAssembly.validate(bytes), WebAssembly.validate(bytes, { importedStringConstants: 'h' }), run(() => new WebAssembly.Module(bytes, { importedStringConstants: 'wasm:js-string' })), '|');
+  const long = 'l\u00e4nge \u{1F600} '.repeat(40), ascii = 'plain text '.repeat(20), lone = 'x\ud800y\udc00';
+  log(e.hello.value, e.consts(), e.test('a'), e.test(5), e.test(null), e.test({}), e.cast('q'), run(e.cast, 7), run(e.cast, null), '|');
+  for (const s of ['', 'abc', '\u00fc\u{1F600}z', long, ascii, lone]) log(e.length(s), run(e.charCodeAt, s, 0), run(e.charCodeAt, s, 2), run(e.charCodeAt, s, 90), run(e.charCodeAt, s, -1), e.points(s));
+  log('|', e.concat('a', ''), e.concat('', 'b'), e.concat(long, ascii) === long + ascii, run(e.concat, 'a', null), e.concat('\ud83d', '\ude00') === '\u{1F600}', e.length(e.concat('\ud83d', '\ude00')));
+  for (const [a, b] of [[0, 2], [1, 1], [3, 1], [1, -1], [200, 300], [5, 5000]]) log(e.substring('abcd', a, b) + '/' + (e.substring(long, a, b) === (a > b >>> 0 ? '' : long.slice(a, b < 0 ? undefined : b))) + e.substring(ascii, a, b).length);
+  log('|', e.equals('a', 'a'), e.equals('a', 'b'), e.equals(null, null), e.equals(null, ''), run(e.equals, 1, 'a'), e.equals(e.concat('pla', 'in'), 'plain'), e.compare('a', 'b'), e.compare('b', 'a'), e.compare('ab', 'ab'), e.compare('\uffff', '\u{1F600}'), run(e.compare, null, 'a'));
+  log('|', e.reverse('abcdef', 0, 6), e.reverse('abcdef', 2, 4), run(e.reverse, 'abc', 2, 1), run(e.reverse, 'abc', 0, 4), e.reverse(e.reverse(long, 0, long.length), 0, long.length) === long, e.small('a'), run(e.small, 'ab'), e.fromCodePoint(0x1F600), run(e.fromCodePoint, 0x110000), '|');
+  const kept = [...Array(50)].map((_, i) => e.concat('kept', String(i)));
+  log(e.many(300000, 'start'), kept.join('') === [...Array(50)].map((_, i) => 'kept' + i).join(''), e.consts());
+  const got = out.join(' '), want = 'hn TypeError true true false CompileError | grüße 😀 grüße 😀ab 1 0 0 0 q RuntimeError RuntimeError | 0 RuntimeError RuntimeError RuntimeError RuntimeError 0 3 97 99 RuntimeError RuntimeError 96354 4 252 56832 RuntimeError RuntimeError 132769278 360 108 110 108 RuntimeError -1690574336 220 112 97 97 RuntimeError 328165056 4 120 121 RuntimeError RuntimeError 56774447 | a b true RuntimeError true 2 ab/true2 /true0 /true0 bcd/true219 /true20 /true215 | 1 0 1 0 RuntimeError 1 -1 1 0 1 RuntimeError | fedcba dc RuntimeError RuntimeError true 1 RuntimeError 😀 RuntimeError | start€tarā true grüße 😀ab';
+  return got === want ? "OK" : `got  ${got}\nwant ${want}`;
+}
 )JS";
 
 static bool testWasmApi(bool verifyIr) {
@@ -390,7 +496,7 @@ static bool testWasmApi(bool verifyIr) {
     rt.verifyIr = verifyIr;
     rt.jitEnabled = jit;
     rt.evalSource(kWasmApiTests, false);
-    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects"}) {
+    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects", "wasmStrings"}) {
       const std::string got = rt.toString(rt.evalSource(std::string(name) + "()", true));
       if (got != "OK") {
         fprintf(stderr, "FAIL WebAssembly API (jit %d) %s: %s\n", (int)jit, name, got.c_str());

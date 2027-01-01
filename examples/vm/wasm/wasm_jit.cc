@@ -831,7 +831,7 @@ struct WasmCompiler {
 
   bool isCopied(uint32_t func) {
     if (func < numImportedFuncs)
-      return isFastHostType(mod.types[funcTypeIds[func]]);
+      return mod.isDirect(func) || isFastHostType(mod.types[funcTypeIds[func]]);
     const size_t n = mod.funcs[func - numImportedFuncs].code.size();
     const bool once = code.callSites[func] == 1 && !code.isRef[func];
     if (n > (once ? 4 * kCopyBytes : kCopyBytes) || copied + n > copyLimit)
@@ -1223,6 +1223,24 @@ struct WasmCompiler {
       a->imm = k + 1;
       pArgs[k] = a;
     }
+    auto callDirect = [&](Block* b, Inst* ent, Inst* fnPtr) {
+      Inst* ud = loadField(f, b, ent, offsetof(FastHost, ud), kPtrSz, IT_W, false, false, TC_RO);
+      Inst* call = emit(f, b, Op::CallInd, funcRetIrTy(ft), fnPtr, ctx, ud);
+      call->imm = fastHostSigOf(typeIdx);
+      for (Inst* a : pArgs)
+        addArg(call, a);
+      if (ft.results.empty())
+        emit(f, b, Op::Ret, IT_VOID);
+      else
+        emit(f, b, Op::Ret, IT_VOID, ft.results[0] == ValType::I32 ? zext32(f, b, call) : call);
+    };
+    if (mod.isDirect(importIdx)) {
+      f->inlineHint = true;
+      Inst* fhs = loadField(f, b, ctx, offsetof(WasmCtx, fastHosts), kPtrSz, IT_W, false, false, TC_RO);
+      Inst* ent = emit(f, b, Op::Add, IT_W, fhs, cnst(f, b, (i64)importIdx * (i64)sizeof(FastHost)));
+      callDirect(b, ent, loadField(f, b, ent, offsetof(FastHost, fn), kPtrSz, IT_W, false, false, TC_RO));
+      return;
+    }
     if (isFastHostType(ft)) {
       f->inlineHint = true;
       Inst* fhs = loadField(f, b, ctx, offsetof(WasmCtx, fastHosts), kPtrSz, IT_W, false, false, TC_RO);
@@ -1232,15 +1250,7 @@ struct WasmCompiler {
                             : fhs;
       Inst* fnPtr = loadField(f, bChk, ent, offsetof(FastHost, fn), kPtrSz, IT_W, false, false, TC_RO);
       vmEmitCondBrProb(f, bChk, emit(f, bChk, Op::Ne, IT_W, fnPtr, cnst(f, bChk, 0)), bFast, bSlow, VM_PROB_LIKELY);
-      Inst* ud = loadField(f, bFast, ent, offsetof(FastHost, ud), kPtrSz, IT_W, false, false, TC_RO);
-      u8 retIr = funcRetIrTy(ft);
-      Inst* call = emit(f, bFast, Op::CallInd, retIr, fnPtr, ctx, ud);
-      call->imm = fastHostSigOf(typeIdx);
-      for (Inst* a : pArgs)
-        addArg(call, a);
-      if (ft.results[0] == ValType::I32)
-        call = zext32(f, bFast, call);
-      emit(f, bFast, Op::Ret, IT_VOID, call);
+      callDirect(bFast, ent, fnPtr);
       b = bSlow;
     }
     if (!ft.params.empty()) {
