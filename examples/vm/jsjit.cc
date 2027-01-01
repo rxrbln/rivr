@@ -37637,6 +37637,10 @@ struct Lexer {
     if (cp <= 0x10ffff)
       vmUtf8Encode(cp, out, true);
   }
+  int peekPast() const {
+    Lexer l = *this;
+    return l.next();
+  }
   char peek(size_t o = 0) const { return pos + o < src.size() ? src[pos + o] : '\0'; }
   static bool idChar(u32 c, bool first) {
     return c < 128 ? (first ? id0Ascii((u8)c) : id1Ascii((u8)c))
@@ -38473,6 +38477,25 @@ struct Parser {
   JSRuntime* rt = nullptr;
   bool inAsync = false, inGen = false;
   bool strict = false;
+  // What the code around allows. A function has its own, an arrow function that of the code around it, except for `return`
+  struct Allowed {
+    bool ret = true, newTarget = true, superProp = true, superCall = true, arguments = true, awaitName = true;
+  } allowed;
+  struct Label {
+    std::string name;
+    bool loop;
+  };
+  // Where break and continue can go to
+  struct Jumps {
+    std::vector<Label> labels;
+    u32 loops = 0, switches = 0;
+  } jumps;
+  size_t ownLabels = 0;     // labels right in front of the next statement
+  bool listItem = false;    // the next statement is one of a list, not the body of another one
+  bool atTop = false;       // ... of the program
+  bool hostModule = false;  // the next body is a module, which the host has put in a function
+  bool noIn = false;        // `in` ends the expression: the head of a for statement
+  bool cover = false;       // there was a = 1 in an object literal, which has to become a pattern
   int fnDepth = 0;
   int recDepth = 0;
   std::deque<Ast> pool;
@@ -38549,6 +38572,9 @@ struct Parser {
              : (lex.kind == T_ID ? "Unexpected identifier '" : "Unexpected token '") + std::string(tok) + "'";
     else
       text = std::string(m) + (tok.empty() ? std::string() : " near '" + std::string(tok) + "'");
+    fail(text);
+  }
+  [[noreturn]] void fail(const std::string& text) {
     if (rt) {
       JSVal e = rt->newErrorObj("SyntaxError", text);
       GcFrame gf{rt->gcTop, &e, 1};
@@ -38577,6 +38603,123 @@ struct Parser {
     return lex.kind == T_ID || (lex.kind >= T_LET && lex.kind <= T_UNDEF) ||
            lex.kind == T_IMPORT || lex.kind == T_EXPORT || lex.kind == T_ESC_KW || lex.kind == T_DEBUGGER;
   }
+  struct AllowIn {
+    Parser& p;
+    const bool prev;
+    explicit AllowIn(Parser& q) : p(q), prev(std::exchange(q.noIn, false)) {}
+    ~AllowIn() { p.noIn = prev; }
+  };
+  // Code of its own in a class: a field or a static block
+  struct ClassCode {
+    Parser& p;
+    const bool async, gen;
+    const Allowed prev;
+    Jumps jumps;
+    ClassCode(Parser& q, bool block) : p(q), async(std::exchange(q.inAsync, false)), gen(std::exchange(q.inGen, false)), prev(q.allowed) {
+      p.allowed = {false, true, true, false, false, !block && prev.awaitName};
+      std::swap(p.jumps, jumps);
+      p.fnDepth++;
+    }
+    ~ClassCode() {
+      p.fnDepth--;
+      std::swap(p.jumps, jumps);
+      p.allowed = prev;
+      p.inAsync = async;
+      p.inGen = gen;
+    }
+  };
+  static constexpr const char* kNoArguments = "'arguments' is not allowed in class field initializer or static initialization block";
+  static bool isEvalOrArgs(const std::string& s) { return s == "eval" || s == "arguments"; }
+  // Words that are no names, at least not here
+  bool isReserved(const std::string& s) const {
+    switch (s.size()) {
+    case 3: return strict && s == "let";
+    case 4: return s == "enum";
+    case 5: return s == "yield" ? strict || inGen : s == "await" && (inAsync || !allowed.awaitName);
+    case 6: return strict && (s == "public" || s == "static");
+    case 7: return strict && (s == "package" || s == "private");
+    case 9: return strict && (s == "interface" || s == "protected");
+    case 10: return strict && s == "implements";
+    default: return false;
+    }
+  }
+  void checkName(const std::string& s) {
+    if (isReserved(s))
+      fail(s == "enum" || s == "await" ? "Unexpected reserved word" : "Unexpected strict mode reserved word");
+  }
+  void checkBinding(const std::string& s) {
+    checkName(s);
+    if (strict && isEvalOrArgs(s))
+      fail("Unexpected eval or arguments in strict mode");
+  }
+  // ECMA-262 AssignmentTargetType; a call is an error at run time, as the web needs it
+  void checkTarget(const Ast* e, bool call, const char* msg = "Invalid left-hand side in assignment") {
+    switch (e->kind) {
+    case AstKind::Undef: return;
+    case AstKind::Ident:
+      if (e->str == "__import_meta")
+        break;
+      if (strict && isEvalOrArgs(e->str))
+        fail("Unexpected eval or arguments in strict mode");
+      return;
+    case AstKind::Call: call = call && !hasOptInChain(e); [[fallthrough]];
+    case AstKind::Member:
+    case AstKind::Index:
+      if ((e->kind == AstKind::Call ? call : !hasOptInChain(e)))
+        return;
+      break;
+    default: break;
+    }
+    fail(msg);
+  }
+  static bool isPatternLit(const Ast* e) { return !e->paren && (e->kind == AstKind::ArrLit || e->kind == AstKind::ObjLit); }
+  // A literal as the target of an assignment; patterns with a value of their own have been checked before
+  void checkPattern(const Ast* lit) {
+    static constexpr const char* kMsg = "Invalid destructuring assignment target";
+    auto element = [&](const Ast* e) {
+      if ((e->kind == AstKind::Assign && e->op == '=' && !e->paren) || e->kind == AstKind::AssignPat)
+        e = e->a;
+      else if (isPatternLit(e))
+        checkPattern(e);
+      if (!isPatternLit(e))
+        checkTarget(e, false, kMsg);
+    };
+    for (size_t i = 0; i < lit->list.size(); i++) {
+      const Ast* e = lit->list[i];
+      if (!e)
+        continue;
+      if (e->kind != AstKind::Spread) {
+        element(e);
+        continue;
+      }
+      if (i + 1 < lit->list.size() || lit->flag)
+        fail("Rest element must be last element");
+      if (e->a->kind == AstKind::Assign && !e->a->paren)
+        fail(kMsg);
+      element(e->a);
+    }
+    const auto& props = lit->props();
+    for (size_t i = 0; i < props.size(); i++) {
+      const ObjProp& p = props[i];
+      if (p.accKind || p.isMethod)
+        fail(kMsg);
+      if (!p.isSpread) {
+        element(p.val);
+        continue;
+      }
+      if (i + 1 < props.size() || lit->flag)
+        fail("Rest element must be last element");
+      checkTarget(p.val, false, "`...` must be followed by an assignable reference in assignment contexts");
+    }
+  }
+  // Left of = and in the head of for-in and for-of
+  void checkAssigned(const Ast* e, bool call) {
+    if (!isPatternLit(e))
+      return checkTarget(e, call);
+    checkPattern(e);
+    cover = false;
+  }
+
   void checkLegacy() {
     if (lex.legacy && strict)
       err(lex.kind == T_STR ? "Octal escape sequences are not allowed in strict mode" : "Octal literals are not allowed in strict mode");
@@ -38584,10 +38727,13 @@ struct Parser {
   // Statements up to `end`; directives at their start can make the code strict
   void parseBody(Ast* blk, int end) {
     bool directives = true, octal = false;
+    const bool top = std::exchange(hostModule, false) || end == T_EOF;
     while (lex.kind != end && lex.kind != T_EOF) {
       const bool str = directives && lex.kind == T_STR;
       const std::string_view raw = str ? lex.src.substr(lex.tokStart + 1, lex.pos - lex.tokStart - 2) : std::string_view();
       octal |= str && lex.legacy;
+      listItem = true;
+      atTop = top;
       blk->list.push_back(parseStmt());
       const Ast* st = blk->list.back();
       directives = str && st->kind == AstKind::ExprStmt && st->a->kind == AstKind::Str;
@@ -38599,8 +38745,12 @@ struct Parser {
   Ast* parseFuncBody() {
     Ast* blk = mk(AstKind::Block);
     const bool prev = strict;
+    const AllowIn in(*this);
+    Jumps outer;
+    std::swap(jumps, outer);
     expect('{');
     parseBody(blk, '}');
+    std::swap(jumps, outer);
     strict = prev;
     expect('}');
     return blk;
@@ -38694,6 +38844,7 @@ struct Parser {
             pr.val = parsePattern();
           } else {
             keyIsName(kind, pr.key);
+            checkBinding(pr.key);
             Ast* id = mk(AstKind::Ident);
             id->str = pr.key;
             pr.val = id;
@@ -38716,11 +38867,14 @@ struct Parser {
     }
     Ast* id = mk(AstKind::Ident);
     id->str = lex.text;
+    if (lex.kind == T_ID)
+      checkBinding(id->str);
     expect(T_ID);
     return id;
   }
 
   std::vector<Param> parseParamList() {
+    const AllowIn in(*this);
     std::vector<Param> ps;
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
@@ -38732,6 +38886,8 @@ struct Parser {
         p.name = "";
       } else {
         p.name = lex.text;
+        if (lex.kind == T_ID)
+          checkBinding(p.name);
         expect(T_ID);
       }
       if (!p.isRest && match('=')) {
@@ -38749,8 +38905,10 @@ struct Parser {
   Ast* parseBlock() {
     Ast* blk = mk(AstKind::Block);
     expect('{');
-    while (lex.kind != '}' && lex.kind != T_EOF)
+    while (lex.kind != '}' && lex.kind != T_EOF) {
+      listItem = true;
       blk->list.push_back(parseStmt());
+    }
     expect('}');
     return blk;
   }
@@ -38822,16 +38980,22 @@ struct Parser {
     fn->isGen = match('*');
     if (lex.kind == T_ID || lex.kind == T_LET) {
       fn->str = lex.text;
+      checkBinding(fn->str);
       lex.next();
     } else if (needName)
       err("expected function name");
     bool prevA = inAsync, prevG = inGen;
     inAsync = fn->isAsync;
     inGen = fn->isGen;
+    const AllowIn in(*this);
+    const Allowed prev = std::exchange(allowed, {true, true, false, false, true, true});
     fnDepth++;
     auto& parVec = extOf(fn).params;
     parVec = parseParamList();
     bool simpleParams = true;
+    hostModule = false;
+    for (const auto& par : parVec)
+      hostModule |= par.name == "__import_meta";
     for (const auto& par : parVec)
       if (par.pat || par.def) {
         simpleParams = false;
@@ -38843,6 +39007,7 @@ struct Parser {
       fn->a = parseFuncBody();
     setFuncSource(fn, st, lex.prevEnd);
     fnDepth--;
+    allowed = prev;
     inAsync = prevA;
     inGen = prevG;
     return fn;
@@ -38854,6 +39019,9 @@ struct Parser {
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     if (lex.kind == T_ID) {
       cl->str = lex.text;
+      const bool prev = std::exchange(strict, true);
+      checkBinding(cl->str);
+      strict = prev;
       lex.next();
     } else if (needName)
       err("expected class name");
@@ -38861,6 +39029,8 @@ struct Parser {
     if (match(T_EXTENDS))
       cl->a = parseUnary();
     expect('{');
+    bool hasCtor = false;
+    std::unordered_map<std::string, u8> privates;  // 1: getter, 2: setter, 3: anything else; 4: static
     while (lex.kind != '}' && lex.kind != T_EOF) {
       if (match(';'))
         continue;
@@ -38869,6 +39039,7 @@ struct Parser {
         Lexer save = lex;
         lex.next();
         if (lex.kind == '{') {
+          const ClassCode code(*this, true);
           Ast* blk = parseBlock();
           extOf(cl).methods.push_back(MethodDef{"", nullptr, blk, true, 0, 2, false});
           continue;
@@ -38912,16 +39083,33 @@ struct Parser {
       } else {
         mname = eatPropName();
       }
-      if (!mAsync && !mGen && accKind == 0 && lex.kind != '(') {
+      const bool field = !mAsync && !mGen && accKind == 0 && lex.kind != '(';
+      if (isPrivate) {
+        const u8 kind = (u8)((accKind ? accKind : 3) | (isStatic ? 4 : 0));
+        const auto [it, added] = privates.emplace(mname, kind);
+        if (!added && ((it->second & kind & 3) || ((it->second ^ kind) & 4)))
+          fail("Identifier '" + mname + "' has already been declared");
+        it->second |= kind;
+        if (mname == "#constructor")
+          fail("Classes may not have a private field named '#constructor'");
+      } else if (!keyExpr && isStatic && mname == "prototype") {
+        fail("Classes may not have a static property named 'prototype'");
+      } else if (!keyExpr && mname == "constructor" && (field || !isStatic)) {
+        if (field || accKind || mGen || mAsync)
+          fail(field     ? "Classes may not have a field named 'constructor'"
+               : accKind ? "Class constructor may not be an accessor"
+               : mGen    ? "Class constructor may not be a generator"
+                         : "Class constructor may not be an async method");
+        if (std::exchange(hasCtor, true))
+          fail("A class may only have one constructor");
+      }
+      if (field) {
         // Class field: [static] (#name | name | [expr]) [= init] [;]
-        bool prevA = inAsync, prevG = inGen;
-        inAsync = false;
-        inGen = false;
-        fnDepth++;
-        Ast* init = match('=') ? parseAssign() : nullptr;
-        fnDepth--;
-        inAsync = prevA;
-        inGen = prevG;
+        Ast* init = nullptr;
+        if (match('=')) {
+          const ClassCode code(*this, false);
+          init = parseAssign();
+        }
         eatSemi();
         if (!keyExpr)
           nameAnon(init, mname);
@@ -38943,6 +39131,8 @@ struct Parser {
         extOf(fn).nameOff = (u32)(keyExpr ? fn->str.size() : prefix.size());
       }
       bool prevA = inAsync, prevG = inGen;
+      const Allowed prev = allowed;
+      allowed = {true, true, true, cl->a && !isStatic && !isPrivate && !keyExpr && mname == "constructor", true, true};
       inAsync = mAsync;
       inGen = mGen;
       fnDepth++;
@@ -38958,6 +39148,7 @@ struct Parser {
           p.pat = parsePattern();
         else {
           p.name = lex.text;
+          checkBinding(p.name);
           expect(T_ID);
         }
         if (match('=')) {
@@ -38973,6 +39164,7 @@ struct Parser {
       size_t mEnd = lex.prevEnd;
       setFuncSource(fn, mStart, mEnd);
       fnDepth--;
+      allowed = prev;
       inAsync = prevA;
       inGen = prevG;
       extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, fn, isStatic, accKind, 0, isPrivate});
@@ -38995,12 +39187,17 @@ struct Parser {
       } else if (lex.kind == T_ID || lex.kind == T_LET) {
         vi.name = lex.text;
         lex.next();
+        checkBinding(vi.name);
+        if (n->op != T_VAR && vi.name == "let")
+          fail("let is disallowed as a lexically bound name");
       } else {
         expect(T_ID);
       }
       if (match('=')) {
         vi.init = parseAssign();
         nameAnon(vi.init, vi.name);
+      } else if (vi.pat || (n->op != T_VAR && n->op != T_LET)) {
+        fail(vi.pat ? "Missing initializer in destructuring declaration" : "Missing initializer in const declaration");
       }
       extOf(n).vars.push_back(std::move(vi));
     } while (match(','));
@@ -39194,17 +39391,52 @@ struct Parser {
     err("unexpected export declaration");
   }
 
-  Ast* parseSubStmt() {
+  // `fn`: a function can be declared here in sloppy code
+  Ast* parseSubStmt(bool fn = false) {
+    if (lex.kind == T_LET) {
+      const Lexer save = lex;
+      if (lex.next() == '[')
+        fail("Lexical declaration cannot appear in a single-statement context");
+      lex = save;
+    }
     Ast* s = parseStmt();
-    if (s && (s->kind == AstKind::Class ||
-              (s->kind == AstKind::VarDecl && s->op != T_VAR) ||
-              (s->kind == AstKind::Func && (s->isAsync || s->isGen))))
-      err("Lexical declaration cannot appear in a single-statement context");
+    if (s->kind == AstKind::Class || (s->kind == AstKind::VarDecl && s->op != T_VAR) ||
+        (s->kind == AstKind::Func && (s->isAsync || s->isGen)))
+      fail("Lexical declaration cannot appear in a single-statement context");
+    const Ast* f = s;
+    while (f->kind == AstKind::Labeled && !fn)
+      f = f->a;
+    if (f->kind == AstKind::Func && (!fn || strict))
+      fail("In strict mode code, functions can only be declared at top level or inside a block.");
     return s;
+  }
+  Ast* parseLoopBody() {
+    jumps.loops++;
+    Ast* s = parseSubStmt();
+    jumps.loops--;
+    return s;
+  }
+  void checkJump(const Ast* n) {
+    const bool cont = n->kind == AstKind::Continue;
+    bool ok = n->str.empty() && (jumps.loops || (!cont && jumps.switches)), known = false;
+    for (const Label& l : jumps.labels)
+      if (!n->str.empty() && l.name == n->str) {
+        known = true;
+        ok = !cont || l.loop;
+      }
+    if (!ok)
+      fail(n->str.empty() ? (cont ? "Illegal continue statement: no surrounding iteration statement" : "Illegal break statement")
+           : known        ? "Illegal continue statement: '" + n->str + "' does not denote an iteration statement"
+                          : "Undefined label '" + n->str + "'");
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parseStmt() {
     DepthScope ds(this);
+    const bool inList = std::exchange(listItem, false), top = std::exchange(atTop, false);
+    const size_t own = std::exchange(ownLabels, 0);
+    if (lex.kind == T_FOR || lex.kind == T_WHILE || lex.kind == T_DO)
+      for (size_t i = jumps.labels.size() - own; i < jumps.labels.size(); i++)
+        jumps.labels[i].loop = true;
     if (lex.kind == '{')
       return parseBlock();
     if (match(';'))
@@ -39212,18 +39444,25 @@ struct Parser {
     if (lex.kind == T_IMPORT) {
       Lexer save = lex;
       lex.next();
-      if (lex.kind != '(' && lex.kind != '.')
+      if (lex.kind != '(' && lex.kind != '.') {
+        if (!top)
+          fail("Cannot use import statement outside a module");
         return parseImport();
+      }
       lex = save;
     }
-    if (match(T_EXPORT))
+    if (lex.kind == T_EXPORT) {
+      if (!top)
+        err("unexpected token");
+      lex.next();
       return parseExport();
+    }
     if (lex.kind == T_CONST || lex.kind == T_VAR)
       return parseVarDecl(true);
     if (lex.kind == T_LET) {
       Lexer save = lex;
       lex.next();
-      bool isDecl = (!lex.hadNewline && (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{'));
+      const bool isDecl = (inList || !lex.hadNewline) && (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{');
       lex = save;
       if (isDecl)
         return parseVarDecl(true);
@@ -39270,6 +39509,8 @@ struct Parser {
       lex.next();
       return parseClass(true, st);
     }
+    if (lex.kind == T_RET && !allowed.ret)
+      fail("Illegal return statement");
     if (match(T_RET)) {
       Ast* n = mk(AstKind::Return);
       if (lex.kind != ';' && lex.kind != '}' && lex.kind != T_EOF && !lex.hadNewline)
@@ -39291,6 +39532,7 @@ struct Parser {
         n->str = lex.text;
         lex.next();
       }
+      checkJump(n);
       eatSemi();
       return n;
     }
@@ -39300,6 +39542,7 @@ struct Parser {
         n->str = lex.text;
         lex.next();
       }
+      checkJump(n);
       eatSemi();
       return n;
     }
@@ -39307,6 +39550,8 @@ struct Parser {
       Lexer save = lex;
       lex.next();
       if (match('(')) {
+        if (strict)
+          fail("Strict mode code may not include a with statement");
         Ast* n = mk(AstKind::With);
         n->a = parseExpr();
         expect(')');
@@ -39321,8 +39566,15 @@ struct Parser {
       lex.next();
       if (match(':')) {
         Ast* n = mk(AstKind::Labeled);
+        checkName(lbl);
+        for (const Label& l : jumps.labels)
+          if (l.name == lbl)
+            fail("Label '" + lbl + "' has already been declared");
+        jumps.labels.push_back({lbl, false});
+        ownLabels = own + 1;
         n->str = std::move(lbl);
-        n->a = parseSubStmt();
+        n->a = parseSubStmt(true);
+        jumps.labels.pop_back();
         return n;
       }
       lex = save;
@@ -39332,7 +39584,7 @@ struct Parser {
       expect('(');
       n->a = parseExpr();
       expect(')');
-      n->b = parseSubStmt();
+      n->b = parseSubStmt(true);
       Ast* tail = n;
       while (match(T_ELSE)) {
         if (match(T_IF)) {
@@ -39340,11 +39592,11 @@ struct Parser {
           expect('(');
           next->a = parseExpr();
           expect(')');
-          next->b = parseSubStmt();
+          next->b = parseSubStmt(true);
           tail->c = next;
           tail = next;
         } else {
-          tail->c = parseSubStmt();
+          tail->c = parseSubStmt(true);
           break;
         }
       }
@@ -39355,12 +39607,12 @@ struct Parser {
       expect('(');
       n->a = parseExpr();
       expect(')');
-      n->b = parseSubStmt();
+      n->b = parseLoopBody();
       return n;
     }
     if (match(T_DO)) {
       Ast* n = mk(AstKind::DoWhile);
-      n->b = parseSubStmt();
+      n->b = parseLoopBody();
       expect(T_WHILE);
       expect('(');
       n->a = parseExpr();
@@ -39404,9 +39656,9 @@ struct Parser {
           n->op = usingDecl;
           n->flag = isForAwait;
           n->str = vname;
-          n->a = parseExpr();
+          n->a = parseAssign();
           expect(')');
-          n->b = parseSubStmt();
+          n->b = parseLoopBody();
           return n;
         }
         if (!isForAwait && lex.kind == '=') {
@@ -39420,7 +39672,7 @@ struct Parser {
           if (lex.kind != ')')
             n->c = parseExpr();
           expect(')');
-          n->d = parseSubStmt();
+          n->d = parseLoopBody();
           return n;
         }
         lex = forSave;
@@ -39435,11 +39687,16 @@ struct Parser {
           if (!pat) {
             vname = lex.text;
             lex.next();
+            checkBinding(vname);
+            if (declK != T_VAR && vname == "let")
+              fail("let is disallowed as a lexically bound name");
           }
           Ast* varForInInit = nullptr;
           if (declK == T_VAR && !pat && match('=')) {
+            noIn = true;
             varForInInit = parseAssign();
-            if (lex.kind != T_IN)
+            noIn = false;
+            if (strict || lex.kind != T_IN)
               varForInInit = nullptr;
           }
           if ((varForInInit && lex.kind == T_IN) ||
@@ -39454,9 +39711,9 @@ struct Parser {
             n->str = vname;
             n->c = pat;
             n->d = varForInInit;
-            n->a = parseExpr();
+            n->a = isOf ? parseAssign() : parseExpr();
             expect(')');
-            n->b = parseSubStmt();
+            n->b = parseLoopBody();
             return n;
           }
         }
@@ -39473,9 +39730,17 @@ struct Parser {
             tryLhs = false;
         }
         if (tryLhs) {
+          const bool let = lex.kind == T_LET, async = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
+          const bool outer = std::exchange(cover, false);
           Ast* lhs = parsePostfix();
           if ((lex.kind == T_ID && lex.text == "of") || lex.kind == T_IN) {
             bool isOf = (lex.kind == T_ID && lex.text == "of");
+            if (isOf && (let || (async && lhs->kind == AstKind::Ident && !lhs->paren)))
+              fail(let ? "The left-hand side of a for-of loop may not be 'let'." : "The left-hand side of a for-of loop may not be 'async'.");
+            checkAssigned(lhs, true);
+            if (cover)
+              fail("Invalid shorthand property initializer");
+            cover = outer;
             if (isForAwait && !isOf)
               err("'for await' requires 'of'");
             lex.next();
@@ -39486,17 +39751,19 @@ struct Parser {
               n->str = lhs->str;
             else
               n->c = lhs;
-            n->a = parseExpr();
+            n->a = isOf ? parseAssign() : parseExpr();
             expect(')');
-            n->b = parseStmt();
+            n->b = parseLoopBody();
             return n;
           }
+          cover = outer;
           lex = save;
         }
       }
       if (isForAwait)
         err("'for await' requires 'of'");
       Ast* n = mk(AstKind::For);
+      noIn = true;
       if (lex.kind == T_CONST || lex.kind == T_VAR)
         n->a = parseVarDecl(false);
       else if (lex.kind == T_LET) {
@@ -39507,6 +39774,7 @@ struct Parser {
         n->a = isDecl ? parseVarDecl(false) : parseExpr();
       } else if (lex.kind != ';')
         n->a = parseExpr();
+      noIn = false;
       expect(';');
       if (lex.kind != ';')
         n->b = parseExpr();
@@ -39514,7 +39782,7 @@ struct Parser {
       if (lex.kind != ')')
         n->c = parseExpr();
       expect(')');
-      n->d = parseStmt();
+      n->d = parseLoopBody();
       return n;
     }
     if (match(T_SWITCH)) {
@@ -39523,6 +39791,7 @@ struct Parser {
       n->a = parseExpr();
       expect(')');
       expect('{');
+      jumps.switches++;
       while (lex.kind != '}' && lex.kind != T_EOF) {
         Ast* cs = mk(AstKind::Case);
         if (match(T_CASE)) {
@@ -39531,15 +39800,18 @@ struct Parser {
         } else if (match(T_DEFAULT)) {
           for (const Ast* other : n->list)
             if (other->flag)
-              err("More than one default clause in switch statement");
+              fail("More than one default clause in switch statement");
           cs->flag = true;
           expect(':');
         } else
           err("expected case or default");
-        while (lex.kind != T_CASE && lex.kind != T_DEFAULT && lex.kind != '}' && lex.kind != T_EOF)
+        while (lex.kind != T_CASE && lex.kind != T_DEFAULT && lex.kind != '}' && lex.kind != T_EOF) {
+          listItem = true;
           cs->list.push_back(parseStmt());
+        }
         n->list.push_back(cs);
       }
+      jumps.switches--;
       expect('}');
       return n;
     }
@@ -39649,11 +39921,13 @@ struct Parser {
     inGen = false;
     fnDepth++;
     if (lex.kind == T_ID) {
+      checkBinding(lex.text);
       extOf(fn).params.push_back(Param{lex.text, nullptr, nullptr, false});
       lex.next();
     } else
       extOf(fn).params = parseParamList();
     expect(T_ARROW);
+    const bool prevRet = std::exchange(allowed.ret, true);
     if (lex.kind == '{')
       fn->a = parseFuncBody();
     else {
@@ -39663,6 +39937,7 @@ struct Parser {
       blk->list.push_back(ret);
       fn->a = blk;
     }
+    allowed.ret = prevRet;
     size_t en = lex.prevEnd;
     setFuncSource(fn, st, en);
     fnDepth--;
@@ -39675,8 +39950,10 @@ struct Parser {
     return k == '=' || (k >= T_PLUSEQ && k <= T_USHREQ) || k == T_ANDANDEQ || k == T_OROREQ || k == T_NULLISHEQ;
   }
 
-  Ast* parseAssign() {
+  // `inLiteral`: the value of an array or object literal, which can turn out to be a pattern
+  Ast* parseAssign(bool inLiteral = false) {
     DepthScope ds(this);
+    const bool outer = std::exchange(cover, false);
     struct AssignFrame {
       bool isTernary;
       int op;
@@ -39715,13 +39992,21 @@ struct Parser {
       }
       Ast* lhs = parseBin(1);
       if (match('?')) {
-        Ast* thenE = parseAssign();
+        Ast* thenE;
+        {
+          const AllowIn in(*this);
+          thenE = parseAssign();
+        }
         expect(':');
         frames.push_back({true, 0, lhs, thenE});
         continue;
       }
       if (isAssignOp(lex.kind)) {
         int op = lex.kind;
+        if (op == '=')
+          checkAssigned(lhs, true);
+        else
+          checkTarget(lhs, op != T_ANDANDEQ && op != T_OROREQ && op != T_NULLISHEQ);
         lex.next();
         frames.push_back({false, op, lhs, nullptr});
         continue;
@@ -39746,6 +40031,10 @@ struct Parser {
       cur = n;
       frames.pop_back();
     }
+    if (!cover)
+      cover = outer;
+    else if (!inLiteral)
+      fail("Invalid shorthand property initializer");
     return cur;
   }
 
@@ -39786,7 +40075,7 @@ struct Parser {
     for (;;) {
       bool ra = false;
       int k = lex.kind, p = binPrec(k, ra);
-      if (p < minP)
+      if (p < minP || (k == T_IN && noIn))
         break;
       if (lhs->kind == AstKind::PrivIdent && k != T_IN)
         err("private identifier is only valid on left-hand side of 'in'");
@@ -39794,6 +40083,8 @@ struct Parser {
         std::vector<Ast*> powChain;
         powChain.push_back(lhs);
         while (lex.kind == k) {
+          if (const Ast* base = powChain.back(); (base->kind == AstKind::Unary || base->kind == AstKind::Await) && !base->paren)
+            fail("Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence");
           lex.next();
           Ast* r = parseUnary();
           if (r->kind == AstKind::PrivIdent)
@@ -39873,8 +40164,10 @@ struct Parser {
     for (int i = (int)ops.size() - 1; i >= 0; i--) {
       Ast* n = mk(ops[(size_t)i].kind);
       n->op = ops[(size_t)i].op;
-      if (ops[(size_t)i].kind == AstKind::Update)
+      if (ops[(size_t)i].kind == AstKind::Update) {
         n->flag = true;  // prefix
+        checkTarget(cur, true, "Invalid left-hand side expression in prefix operation");
+      }
       n->a = cur;
       cur = n;
     }
@@ -39959,10 +40252,16 @@ struct Parser {
     if (match('.')) {
       if (!(lex.kind == T_ID && lex.text == "target"))
         err("expected 'target' after 'new.'");
+      if (!allowed.newTarget)
+        fail("new.target expression is not allowed here");
       lex.next();
       return mk(AstKind::NewTarget);
     }
+    if (lex.kind == T_IMPORT && lex.peekPast() == '(')
+      fail("Cannot use new with import");
     Ast* callee = parseNewCallee();
+    if (lex.kind == T_QDOT)
+      fail("Invalid optional chain from new expression");
     Ast* n = mk(AstKind::New);
     n->a = callee;
     n->startLine = (u32)start;
@@ -39973,6 +40272,7 @@ struct Parser {
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parsePostfix() {
+    const AllowIn in(*this);
     const size_t start = lex.tokStart;
     Ast* e = (lex.kind == T_NEW) ? parseNew() : parsePrimary();
     for (size_t end; end = lex.prevEnd, true;)
@@ -40034,8 +40334,11 @@ struct Parser {
         parseArgList(c->list);
         e = c;
       } else if (lex.kind == T_TPL_FULL || lex.kind == T_TPL_HEAD) {
+        if (!e->paren && hasOptInChain(e))
+          fail("Invalid tagged template on optional chain");
         e = parseTaggedTemplate(e);
       } else if ((lex.kind == T_INC || lex.kind == T_DEC) && !lex.hadNewline) {
+        checkTarget(e, true, "Invalid left-hand side expression in postfix operation");
         Ast* u = mk(AstKind::Update);
         u->op = lex.kind;
         u->flag = false;  // postfix
@@ -40125,6 +40428,8 @@ struct Parser {
     if (match(T_SUPER)) {
       if (lex.kind != '(' && lex.kind != '.' && lex.kind != '[')
         err("'super' keyword unexpected here");
+      if (lex.kind == '(' ? !allowed.superCall : !allowed.superProp)
+        fail("'super' keyword unexpected here");
       return mk(AstKind::Super);
     }
     if (k == T_IMPORT) {
@@ -40183,6 +40488,9 @@ struct Parser {
     if (k == T_ID || k == T_LET) {
       Ast* n = mk(AstKind::Ident);
       n->str = lex.text;
+      checkName(n->str);
+      if (!allowed.arguments && n->str == "arguments")
+        fail(kNoArguments);
       lex.next();
       return n;
     }
@@ -40203,7 +40511,7 @@ struct Parser {
         }
         if (match(T_DOT3)) {
           Ast* sp = mk(AstKind::Spread);
-          sp->a = parseAssign();
+          sp->a = parseAssign(true);
           a->list.push_back(sp);
           if (match(',')) {
             a->flag = true;  // trailing comma after spread (disallowed in destructuring)
@@ -40211,7 +40519,7 @@ struct Parser {
           }
           break;
         } else
-          a->list.push_back(parseAssign());
+          a->list.push_back(parseAssign(true));
         if (!match(','))
           break;
       }
@@ -40224,7 +40532,7 @@ struct Parser {
         ObjProp p;
         if (match(T_DOT3)) {
           p.isSpread = true;
-          p.val = parseAssign();
+          p.val = parseAssign(true);
           extOf(o).props.push_back(p);
           if (match(',')) {
             o->flag = true;  // trailing comma after spread (disallowed in destructuring)
@@ -40265,6 +40573,7 @@ struct Parser {
             bool prevA = inAsync, prevG = inGen;
             inAsync = false;
             inGen = false;
+            const Allowed prev = std::exchange(allowed, {true, true, true, false, true, true});
             fnDepth++;
             if (ak == 1) {
               expect('(');
@@ -40278,6 +40587,7 @@ struct Parser {
                 sp.pat = parsePattern();
               else {
                 sp.name = lex.text;
+                checkBinding(sp.name);
                 expect(T_ID);
               }
               if (match('=')) {
@@ -40290,6 +40600,7 @@ struct Parser {
             fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
+            allowed = prev;
             inAsync = prevA;
             inGen = prevG;
             p.val = fn;
@@ -40314,17 +40625,19 @@ struct Parser {
             bool prevA = inAsync, prevG = inGen;
             inAsync = mAsync;
             inGen = mGen;
+            const Allowed prev = std::exchange(allowed, {true, true, true, false, true, true});
             fnDepth++;
             extOf(fn).params = parseParamList();
             fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
+            allowed = prev;
             inAsync = prevA;
             inGen = prevG;
             p.val = fn;
           } else {
             expect(':');
-            p.val = parseAssign();
+            p.val = parseAssign(true);
           }
         } else {
           const int kind = lex.kind;
@@ -40339,16 +40652,18 @@ struct Parser {
             bool prevA = inAsync, prevG = inGen;
             inAsync = mAsync;
             inGen = mGen;
+            const Allowed prev = std::exchange(allowed, {true, true, true, false, true, true});
             fnDepth++;
             extOf(fn).params = parseParamList();
             fn->a = parseFuncBody();
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
+            allowed = prev;
             inAsync = prevA;
             inGen = prevG;
             p.val = fn;
           } else if (match(':')) {
-            p.val = parseAssign();
+            p.val = parseAssign(true);
             if (p.key != "__proto__")
               nameAnon(p.val, p.key);
           } else if (match('=')) {
@@ -40359,9 +40674,14 @@ struct Parser {
             ap->a = id;
             ap->b = parseAssign();
             nameAnon(ap->b, p.key);
+            checkName(p.key);
             p.val = ap;
+            cover = true;
           } else {
             keyIsName(kind, p.key);
+            checkName(p.key);
+            if (!allowed.arguments && p.key == "arguments")
+              fail(kNoArguments);
             p.isShorthand = true;
             Ast* id = mk(AstKind::Ident);
             id->str = p.key;
@@ -43702,7 +44022,7 @@ struct Compiler {
       return;
     }
     if (!isDecl) {
-      if (pat->kind != AstKind::Call || fc->proto->isStrict)
+      if (pat->kind != AstKind::Call)
         rt.throwSyntaxError("Invalid left-hand side in assignment");
       emit(BcOp::Pop);
       emit(BcOp::ThrowConst, 1);
@@ -45569,8 +45889,6 @@ struct Compiler {
           emit(BcOp::LoadLocal, told);
         }
       } else {
-        if (fc->proto->isStrict)
-          rt.throwSyntaxError("Invalid left-hand side expression in prefix/postfix operation");
         compileExpr(e->a);
         emit(BcOp::Pop);
         emit(BcOp::ThrowConst, 1);
@@ -45744,7 +46062,7 @@ struct Compiler {
           emit(BcOp::SetElem, ic);
         }
       } else {
-        if (e->a->kind != AstKind::Call || fc->proto->isStrict)
+        if (e->a->kind != AstKind::Call)
           rt.throwSyntaxError("Invalid left-hand side in assignment");
         compileExpr(e->a);
         emit(BcOp::Pop);
@@ -47798,6 +48116,7 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
   double t0 = stats ? vmNowMs() : 0.0;
   const u32 prevRef = std::exchange(compileReferrer, referrer); // an error frame restores it, too
   Parser parser(src, this);
+  parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
   double t1 = stats ? vmNowMs() : 0.0;
   Compiler comp(*this);
@@ -47866,6 +48185,9 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   const u32 prevScope = std::exchange(rt->compileScope, cl->proto->scope);
   Parser parser(src, rt);
   parser.strict = site.isStrict;
+  parser.allowed.ret = false;
+  if (site.isGlobal)
+    parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
   Compiler comp(*rt);
@@ -83425,9 +83747,146 @@ static const char* const kHiddenPropScript = R"JS(
     ["var source = (source, defer) => source + defer; source(1, 2)", "3"], ["{ class source { m() { return 1; } } new source().m(); }", "1"],
     ["(function defer() { return 2; })()", "2"], ["(defer => defer * 2)(4)", "8"], ["1 + (2 || 3) ?? 4", "3"], ["(null || undefined) ?? 5", "5"],
     ["null || undefined ?? 5", "SyntaxError"], ["(1 && null) ?? 6", "6"]])JS";
+  static const char* const kEarly = R"JS([
+    ["x = class {} y", "SyntaxError"], ["1++", "SyntaxError"], ["a++ ++", "SyntaxError"], ["++a++", "SyntaxError"], ["function f() { super.x }", "SyntaxError"],
+    ["function f() { super() }", "SyntaxError"], ["class A { constructor() {} constructor() {} }", "SyntaxError"], ["class A { constructor() { super(); } }", "SyntaxError"],
+    ["a?.b = 1", "SyntaxError"], ["a?.b++", "SyntaxError"], ["a: a: 1", "SyntaxError"], ["for (let x of [], []);", "SyntaxError"], ["while (0) function g() {}", "SyntaxError"],
+    ["if (1) class C {}", "SyntaxError"], ["if (1) let\nx", "ReferenceError"], ["do function f() {} while (0)", "SyntaxError"], ["for (;;) const a = 1", "SyntaxError"],
+    ["label: let\n[a] = 1", "SyntaxError"], ["function f() { import \"a\"; }", "SyntaxError"], ["function f() { export default 1 }", "SyntaxError"],
+    ["let a; let a", "SyntaxError"], ["let a; var a", "SyntaxError"], ["let a; { var a }", "SyntaxError"], ["try {} catch (e) { let e }", "SyntaxError"],
+    ["try {} catch ([e, e]) {}", "SyntaxError"], ["function f(a) { let a }", "SyntaxError"], ["\"use strict\"; with (a) {}", "SyntaxError"],
+    ["\"use strict\"; 010", "SyntaxError"], ["\"use strict\"; \"\\01\"", "SyntaxError"], ["\"use strict\"; delete a", "SyntaxError"], ["\"use strict\"; eval = 1", "SyntaxError"],
+    ["\"use strict\"; arguments++", "SyntaxError"], ["\"use strict\"; let static", "SyntaxError"], ["\"use strict\"; function f(a, a) {}", "SyntaxError"],
+    ["(a, a) => 1", "SyntaxError"], ["function f(a, [a]) {}", "SyntaxError"], ["function f(a = 1) { \"use strict\" }", "SyntaxError"],
+    ["function* g() { yield = 1 }", "SyntaxError"], ["function* g(a = yield) {}", "SyntaxError"], ["async function f(a = await 1) {}", "SyntaxError"],
+    ["async (await) => 1", "SyntaxError"], ["break", "SyntaxError"], ["continue", "SyntaxError"], ["a: { continue a }", "SyntaxError"], ["while (1) { break b }", "SyntaxError"],
+    ["return", "SyntaxError"], ["new.target", "SyntaxError"], ["() => new.target", "SyntaxError"], ["({ a: 1 = 2 })", "SyntaxError"], ["({ a = 1 })", "SyntaxError"],
+    ["({ get a(b) {} })", "SyntaxError"], ["({ set a() {} })", "SyntaxError"], ["[a, ...b,] = c", "SyntaxError"], ["({ ...{ a } } = {})", "SyntaxError"],
+    ["({ __proto__: 1, __proto__: 2 })", "SyntaxError"], ["class A { #a; #a }", "SyntaxError"], ["class A { #constructor }", "SyntaxError"], ["a.#b", "SyntaxError"],
+    ["class A { m() { this.#b } }", "SyntaxError"], ["class A { static prototype() {} }", "SyntaxError"], ["class A { get constructor() {} }", "SyntaxError"],
+    ["class A extends B { x = super() }", "SyntaxError"], ["class A { x = arguments }", "SyntaxError"], ["/(/", "SyntaxError"], ["/a/gg", "SyntaxError"],
+    ["/(?<a>.)(?<a>.)/", "SyntaxError"], ["/\\k<b>(?<a>.)/", "SyntaxError"], ["/{1}/u", "SyntaxError"], ["`${}`", "SyntaxError"], ["\"\n\"", "SyntaxError"], ["1_", "SyntaxError"],
+    ["1__0", "SyntaxError"], ["0_1", "SyntaxError"], ["08n", "SyntaxError"], ["1.5n", "SyntaxError"], ["3in []", "SyntaxError"], ["3a", "SyntaxError"],
+    ["\\u0061wait: 1; cl\\u0061ss A {}", "SyntaxError"], ["let let = 1", "SyntaxError"], ["const a", "SyntaxError"], ["for (const a;;);", "SyntaxError"],
+    ["for (let of []);", "SyntaxError"], ["for (let a = 1 of []);", "SyntaxError"], ["for (var i, j of []);", "SyntaxError"], ["for (async of []);", "SyntaxError"],
+    ["async () => {}()", "SyntaxError"], ["() => {} || 1", "SyntaxError"], ["a => {}\n()", "SyntaxError"], ["-1 ** 2", "SyntaxError"], ["a ?? b || c", "SyntaxError"],
+    ["a && b ?? c", "SyntaxError"], ["typeof a ** 2", "SyntaxError"], ["throw\n1", "SyntaxError"], ["if (1) function* g() {}", "SyntaxError"],
+    ["if (1) async function g() {}", "SyntaxError"], ["label: function* g() {}", "SyntaxError"], ["label: async function g() {}", "SyntaxError"],
+    ["switch (1) { case 1: let a; case 2: let a }", "SyntaxError"], ["switch (1) { default: default: }", "SyntaxError"], ["new a?.b()", "SyntaxError"], ["a?.`x`", "SyntaxError"],
+    ["import(...a)", "SyntaxError"], ["import()", "SyntaxError"], ["new import(a)", "SyntaxError"], ["({ async *[a] })", "SyntaxError"], ["({ a() { super() } })", "SyntaxError"],
+    ["class A { async constructor() {} }", "SyntaxError"], ["class A { *constructor() {} }", "SyntaxError"], ["enum = 1", "SyntaxError"], ["var enum", "SyntaxError"],
+    ["\"use strict\"; implements = 1", "SyntaxError"], ["\"use strict\"; var yield", "SyntaxError"], ["var a\\u{2F} = 1", "SyntaxError"], ["x\n/foo/ g", "ReferenceError"],
+    ["({a}) = 1", "SyntaxError"], ["([a]) = 1", "SyntaxError"], ["(a = 1) = 2", "SyntaxError"], ["[(a = 1)] = 2", "SyntaxError"], ["[([a])] = 2", "SyntaxError"],
+    ["for ((let) of []);", "undefined"], ["for (let.a of []);", "SyntaxError"], ["var [a];", "SyntaxError"], ["let {a};", "SyntaxError"],
+    ["function f() { \"use strict\"; arguments = 1 }", "SyntaxError"], ["async function f() { function await() {} }", "SyntaxError"],
+    ["class A { static { await } }", "SyntaxError"], ["class A { static { return } }", "SyntaxError"], ["class A { static { arguments } }", "SyntaxError"],
+    ["for (var i = 0 in {});", "undefined"], ["var yield = 1", "undefined"], ["var let = 1; let\n", "1"], ["let async = 1; async\nfunction q() {}", "1"],
+    ["label: function f() {}", "undefined"], ["if (1) function f() {}", "undefined"], ["var await = 1", "undefined"],
+    ["({ __proto__: 1, [\"__proto__\"]: 2 })", "[object Object]"], ["({ __proto__: null, __proto__() {} })", "TypeError"], ["a: { break a }", "undefined"], ["a: b: 1", "1"],
+    ["a: 1; a: 2", "2"], ["for (let of of []);", "undefined"], ["for (let in {});", "undefined"], ["x = { async: 1, get: 2, set: 3, static: 4 }", "[object Object]"],
+    ["class A { static async *#m() {} static get; set; async; static static }", "undefined"], ["class A { \"constructor\"() {} }", "undefined"],
+    ["class A { [\"constructor\"]() {} [\"constructor\"]() {} }", "undefined"], ["class A { static constructor() {} static constructor() {} }", "undefined"],
+    ["try {} catch (e) { var e }", "undefined"], ["function f(a) { var a; function a() {} }", "undefined"],
+    ["async () => { for await (let x of []); }", "async () => { for await (let x of []); }"], ["({ a = 1 } = {})", "[object Object]"], ["[a = 1, [b]] = [1, [2]]", "1,2"],
+    ["({ a: [b], ...c } = { a: [1] })", "[object Object]"], ["/[/]/", "/[/]/"], ["/(?<a>.)|(?<a>.)/", "/(?<a>.)|(?<a>.)/"], ["/\\k<a>/", "/\\k<a>/"], ["/a{,1}/", "/a{,1}/"],
+    ["(-1) ** 2", "1"], ["async () => 1 ;", "async () => 1"], ["var \\u0061b = 1", "undefined"], ["var a\\u{62} = 1", "undefined"], ["function f() { new.target }", "undefined"],
+    ["switch (1) { case 1: { let a } case 2: { let a } }", "undefined"], ["0b1, 0o7, 0xf, 1_0, .5, 5., 1e1", "10"], ["\"\\u2028 \"", "\"  \""], ["<!-- x\n1", "1"],
+    ["x = 1\n--> y", "1"], ["for (var i of []);", "undefined"], ["class A extends B { constructor() { (() => super())() } }", "ReferenceError"], ["do 1; while (0) 2", "2"],
+    ["if (1); else 2", "undefined"], ["var {a, b: [c]} = {b: []}", "undefined"], ["var n = 0; function f() { n++; } f() = 1", "ReferenceError"],
+    ["var n = 0; function f() { n++; } f()++", "ReferenceError"], ["var n = 0; function f() { n++; } --f()", "ReferenceError"],
+    ["var n = 0; function f() { n++; } f() += 1", "ReferenceError"], ["var n = 0; function f() { n++; } f() &&= 1", "SyntaxError"],
+    ["var n = 0; function f() { n++; } f() ??= 1", "SyntaxError"], ["var n = 0; function f() { n++; } [f()] = [1]", "SyntaxError"],
+    ["var n = 0; function f() { n++; } ({ a: f() } = {})", "SyntaxError"], ["var n = 0; function f() { n++; } [...f()] = [1]", "SyntaxError"],
+    ["var n = 0; function f() { n++; } for (f() of [1]);", "ReferenceError"], ["var n = 0; function f() { n++; } for (f() in {a: 1});", "ReferenceError"],
+    ["var n = 0; function f() { n++; } f() = (n = 5)", "ReferenceError"], ["var n = 0; function f() { n++; } (f()) = 1", "ReferenceError"], ["this = 1", "SyntaxError"],
+    ["new.target = 1", "SyntaxError"], ["(a) = 1", "1"], ["var n = 0; function f() { n++; } ((n)) = 7; n", "7"], ["var n = 0; function f() { n++; } [(n)] = [8]; n", "8"],
+    ["var n = 0; function f() { n++; } [(n) = 3] = []; n", "3"], ["var n = 0; function f() { n++; } [(n = 3)] = []", "SyntaxError"],
+    ["var n = 0; function f() { n++; } ({ a: (n) } = { a: 9 }); n", "9"], ["var n = 0; function f() { n++; } ({ a: (n = 1) } = {})", "SyntaxError"],
+    ["var n = 0; function f() { n++; } ({ n }) => 1", "({ n }) => 1"], ["({ a: ({ b }) } = {})", "SyntaxError"], ["var n = 0; function f() { n++; } [...[n]] = [4]; n", "4"],
+    ["var n = 0; function f() { n++; } [...(n)] = [4]; n", "4"], ["var n = 0; function f() { n++; } ({ ...[n] } = {})", "SyntaxError"],
+    ["var n = 0; function f() { n++; } ({ ...n } = {})", "[object Object]"], ["var n = 0; function f() { n++; } ({ ...(n) } = {})", "[object Object]"],
+    ["var n = 0; function f() { n++; } ({ ...{ n } } = {})", "SyntaxError"], ["({ a: arguments } = {})", "[object Object]"], ["for (arguments in {});", "undefined"],
+    ["a?.b = 1", "SyntaxError"], ["(a?.b) = 1", "SyntaxError"], ["a?.b.c = 1", "SyntaxError"], ["var a = { b: {} }; (a?.b).c = 4; a.b.c", "4"], ["[a?.b] = [1]", "SyntaxError"],
+    ["for (a?.b of []);", "SyntaxError"], ["a?.b++", "SyntaxError"], ["`a` = 1", "SyntaxError"], ["1 = 1", "SyntaxError"], ["\"a\" = 1", "SyntaxError"],
+    ["[1] = [1]", "SyntaxError"], ["({ a: 1 } = {})", "SyntaxError"], ["({ a() {} } = {})", "SyntaxError"], ["({ get a() { return 1 } } = {})", "SyntaxError"],
+    ["var n = 0; function f() { n++; } [...n,] = [1]", "SyntaxError"], ["var n = 0; function f() { n++; } [...n = 1] = [1]", "SyntaxError"], ["({ a = 1 })", "SyntaxError"],
+    ["({ a = 1 }).b", "SyntaxError"], ["[{ a = 1 }]", "SyntaxError"], ["[{ a = 1 }].b", "SyntaxError"], ["[{ a = 1 }] = [{}]; a", "1"], ["[{ a = 1 }.b] = [1]", "SyntaxError"],
+    ["var n = 0; function f() { n++; } f({ a = 1 })", "SyntaxError"], ["({ a: { b = 2 } } = { a: {} }); b", "2"], ["({ a: { b = 2 } })", "SyntaxError"],
+    ["for ({ a = 1 } of [{}]); a", "1"], ["for ({ a = 1 }.b of [{}]);", "SyntaxError"], ["({ a = 1 }) => a", "({ a = 1 }) => a"], ["async ({ a = 1 }) => a; 1", "1"],
+    ["({ __proto__: a, __proto__: b } = {}); 1", "1"], ["({ __proto__: 1, \"__proto__\": 2 })", "SyntaxError"], ["({ __proto__: 1, __proto__ })", "[object Object]"],
+    ["({ b = 1 } ? 1 : 2)", "SyntaxError"], ["({ b = 1 }, 1)", "SyntaxError"], ["(x = { b = 1 }) => 1", "SyntaxError"], ["(x = { b = 1 } = {}) => b; 1", "1"],
+    ["-1 ** 2", "SyntaxError"], ["(-1) ** 2", "1"], ["typeof 1 ** 2", "SyntaxError"], ["2 ** -1", "0.5"], ["+1 ** 2", "SyntaxError"],
+    ["var n = 0; function f() { n++; } ++n ** 2", "1"], ["var n = 0; function f() { n++; } n++ ** 2; 1", "1"], ["async () => await 1 ** 2; 1", "SyntaxError"],
+    ["var n = 0; function f() { n++; } delete n ** 2", "SyntaxError"], ["a?.`x`", "SyntaxError"], ["a?.b`x`", "SyntaxError"], ["new a?.b", "SyntaxError"],
+    ["new a?.b()", "SyntaxError"], ["var n = 0; function f() { n++; } new f()?.b", "undefined"], ["super.x", "SyntaxError"], ["super()", "SyntaxError"],
+    ["({ m() { return super.x } }).m()", "undefined"], ["({ m() { super() } })", "SyntaxError"], ["({ m: function () { super.x } })", "SyntaxError"],
+    ["({ m() { return (() => super.x)() } }).m()", "undefined"], ["class A { x = super.y }; 1", "1"], ["class A extends Object { x = super() }", "SyntaxError"],
+    ["class A extends Object { constructor() { (() => super())() } }; new A; 1", "1"], ["class A extends Object { m() { super() } }", "SyntaxError"],
+    ["class A extends Object { static { super() } }", "SyntaxError"], ["class A { [super.x] = 1 }", "SyntaxError"], ["eval(\"super.x\")", "SyntaxError"],
+    ["class A { x = () => arguments }", "SyntaxError"], ["class A { x = function () { return arguments.length } }; new A().x(1, 2)", "2"],
+    ["class A { static { var arguments } }", "SyntaxError"], ["new.target", "SyntaxError"], ["() => new.target", "SyntaxError"],
+    ["function h() { return (() => new.target)() } h()", "undefined"], ["class A { static { new.target } }; 1", "1"], ["return", "SyntaxError"],
+    ["class A { static { return } }", "SyntaxError"], ["class A { static { await } }", "SyntaxError"], ["class A { static { async () => await 1 } }; 1", "1"],
+    ["class A { static { (await) => 1 } }", "SyntaxError"], ["class A { static { function await() {} } }", "SyntaxError"],
+    ["class A { static { class B { await = 1 } } }; 1", "1"], ["class A { static { ({ await: 1 }) } }; 1", "1"],
+    ["\"use strict\"; var n = 0; function f() { n++; } f() = 1", "ReferenceError"], ["\"use strict\"; var n = 0; function f() { n++; } f()++", "ReferenceError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } --f()", "ReferenceError"], ["\"use strict\"; var n = 0; function f() { n++; } f() += 1", "ReferenceError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } f() &&= 1", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } f() ??= 1", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [f()] = [1]", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } ({ a: f() } = {})", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [...f()] = [1]", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } for (f() of [1]);", "ReferenceError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } for (f() in {a: 1});", "ReferenceError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } f() = (n = 5)", "ReferenceError"], ["\"use strict\"; var n = 0; function f() { n++; } (f()) = 1", "ReferenceError"],
+    ["\"use strict\"; this = 1", "SyntaxError"], ["\"use strict\"; new.target = 1", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } ((n)) = 7; n", "7"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [(n)] = [8]; n", "8"], ["\"use strict\"; var n = 0; function f() { n++; } [(n) = 3] = []; n", "3"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [(n = 3)] = []", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } ({ a: (n) } = { a: 9 }); n", "9"],
+    ["\"use strict\"; var n = 0; function f() { n++; } ({ a: (n = 1) } = {})", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } ({ n }) => 1", "({ n }) => 1"],
+    ["\"use strict\"; ({ a: ({ b }) } = {})", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } [...[n]] = [4]; n", "4"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [...(n)] = [4]; n", "4"], ["\"use strict\"; var n = 0; function f() { n++; } ({ ...[n] } = {})", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } ({ ...n } = {})", "[object Object]"],
+    ["\"use strict\"; var n = 0; function f() { n++; } ({ ...(n) } = {})", "[object Object]"],
+    ["\"use strict\"; var n = 0; function f() { n++; } ({ ...{ n } } = {})", "SyntaxError"], ["\"use strict\"; eval = 1", "SyntaxError"],
+    ["\"use strict\"; eval++", "SyntaxError"], ["\"use strict\"; [eval] = [1]", "SyntaxError"], ["\"use strict\"; ({ eval } = {})", "SyntaxError"],
+    ["\"use strict\"; ({ a: arguments } = {})", "SyntaxError"], ["\"use strict\"; for (eval of []);", "SyntaxError"], ["\"use strict\"; for (arguments in {});", "SyntaxError"],
+    ["\"use strict\"; (eval) = 1", "SyntaxError"], ["\"use strict\"; a?.b = 1", "SyntaxError"], ["\"use strict\"; (a?.b) = 1", "SyntaxError"],
+    ["\"use strict\"; a?.b.c = 1", "SyntaxError"], ["\"use strict\"; var a = { b: {} }; (a?.b).c = 4; a.b.c", "4"], ["\"use strict\"; [a?.b] = [1]", "SyntaxError"],
+    ["\"use strict\"; for (a?.b of []);", "SyntaxError"], ["\"use strict\"; a?.b++", "SyntaxError"], ["\"use strict\"; `a` = 1", "SyntaxError"],
+    ["\"use strict\"; 1 = 1", "SyntaxError"], ["\"use strict\"; \"a\" = 1", "SyntaxError"], ["\"use strict\"; [1] = [1]", "SyntaxError"],
+    ["\"use strict\"; ({ a: 1 } = {})", "SyntaxError"], ["\"use strict\"; ({ a() {} } = {})", "SyntaxError"], ["\"use strict\"; ({ get a() { return 1 } } = {})", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } [...n,] = [1]", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } [...n = 1] = [1]", "SyntaxError"],
+    ["\"use strict\"; ({ a = 1 })", "SyntaxError"], ["\"use strict\"; ({ a = 1 }).b", "SyntaxError"], ["\"use strict\"; [{ a = 1 }]", "SyntaxError"],
+    ["\"use strict\"; [{ a = 1 }].b", "SyntaxError"], ["\"use strict\"; [{ a = 1 }.b] = [1]", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } f({ a = 1 })", "SyntaxError"], ["\"use strict\"; ({ a: { b = 2 } })", "SyntaxError"],
+    ["\"use strict\"; for ({ a = 1 }.b of [{}]);", "SyntaxError"], ["\"use strict\"; ({ a = 1 }) => a", "({ a = 1 }) => a"], ["\"use strict\"; async ({ a = 1 }) => a; 1", "1"],
+    ["\"use strict\"; ({ __proto__: 1, \"__proto__\": 2 })", "SyntaxError"], ["\"use strict\"; ({ __proto__: 1, __proto__ })", "[object Object]"],
+    ["\"use strict\"; ({ b = 1 } ? 1 : 2)", "SyntaxError"], ["\"use strict\"; ({ b = 1 }, 1)", "SyntaxError"], ["\"use strict\"; (x = { b = 1 }) => 1", "SyntaxError"],
+    ["\"use strict\"; (x = { b = 1 } = {}) => b; 1", "1"], ["\"use strict\"; -1 ** 2", "SyntaxError"], ["\"use strict\"; (-1) ** 2", "1"],
+    ["\"use strict\"; typeof 1 ** 2", "SyntaxError"], ["\"use strict\"; 2 ** -1", "0.5"], ["\"use strict\"; +1 ** 2", "SyntaxError"],
+    ["\"use strict\"; var n = 0; function f() { n++; } ++n ** 2", "1"], ["\"use strict\"; var n = 0; function f() { n++; } n++ ** 2; 1", "1"],
+    ["\"use strict\"; async () => await 1 ** 2; 1", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } delete n ** 2", "SyntaxError"],
+    ["\"use strict\"; a?.`x`", "SyntaxError"], ["\"use strict\"; a?.b`x`", "SyntaxError"], ["\"use strict\"; new a?.b", "SyntaxError"],
+    ["\"use strict\"; new a?.b()", "SyntaxError"], ["\"use strict\"; var n = 0; function f() { n++; } new f()?.b", "undefined"], ["\"use strict\"; super.x", "SyntaxError"],
+    ["\"use strict\"; super()", "SyntaxError"], ["\"use strict\"; ({ m() { return super.x } }).m()", "undefined"], ["\"use strict\"; ({ m() { super() } })", "SyntaxError"],
+    ["\"use strict\"; ({ m: function () { super.x } })", "SyntaxError"], ["\"use strict\"; ({ m() { return (() => super.x)() } }).m()", "undefined"],
+    ["\"use strict\"; class A { x = super.y }; 1", "1"], ["\"use strict\"; class A extends Object { x = super() }", "SyntaxError"],
+    ["\"use strict\"; class A extends Object { constructor() { (() => super())() } }; new A; 1", "1"],
+    ["\"use strict\"; class A extends Object { m() { super() } }", "SyntaxError"], ["\"use strict\"; class A extends Object { static { super() } }", "SyntaxError"],
+    ["\"use strict\"; class A { [super.x] = 1 }", "SyntaxError"], ["\"use strict\"; eval(\"super.x\")", "SyntaxError"],
+    ["\"use strict\"; class A { x = () => arguments }", "SyntaxError"], ["\"use strict\"; class A { x = function () { return arguments.length } }; new A().x(1, 2)", "2"],
+    ["\"use strict\"; class A { static { var arguments } }", "SyntaxError"], ["\"use strict\"; new.target", "SyntaxError"], ["\"use strict\"; () => new.target", "SyntaxError"],
+    ["\"use strict\"; function h() { return (() => new.target)() } h()", "undefined"], ["\"use strict\"; class A { static { new.target } }; 1", "1"],
+    ["\"use strict\"; return", "SyntaxError"], ["\"use strict\"; class A { static { return } }", "SyntaxError"], ["\"use strict\"; class A { static { await } }", "SyntaxError"],
+    ["\"use strict\"; class A { static { async () => await 1 } }; 1", "1"], ["\"use strict\"; class A { static { (await) => 1 } }", "SyntaxError"],
+    ["\"use strict\"; class A { static { function await() {} } }", "SyntaxError"], ["\"use strict\"; class A { static { class B { await = 1 } } }; 1", "1"],
+    ["\"use strict\"; class A { static { ({ await: 1 }) } }; 1", "1"]])JS";
+  static const char* const kHostModules = R"JS([
+    ["typeof (function(__rv_exports, __import_meta, __rv_esm_import) {'use strict';\nexport const a = 1; export default 2; export { a as b }; let\nc = 3; })", "\"function\""],
+    ["typeof (async function(__rv_exports, __import_meta, __rv_esm_import) {'use strict';\nconst v = await 1; export { v }; })", "\"function\""],
+    ["(function(__rv_exports, __import_meta) { function g() { export default 1 } })", "SyntaxError"],
+    ["(function(__rv_exports, __import_meta) { { export default 1 } })", "SyntaxError"], ["(function(other) { export default 1 })", "SyntaxError"],
+    ["(function() { import { a } from 'b'; })", "SyntaxError"]])JS";
   const struct {
     const char *title, *cases;
-  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}};
+  } kTables[] = {{"literals", kLiterals}, {"optional chains and names", kChains}, {"default clauses", kSwitch}, {"early errors", kEarly}, {"modules that the host has wrapped", kHostModules}};
   bool ok = true;
   for (int mode = 0; mode < 2; mode++)
     for (const auto& t : kTables) {
