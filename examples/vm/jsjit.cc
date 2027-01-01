@@ -38460,7 +38460,7 @@ struct Parser {
     stack.insert(std::min(stack.size(), text.size() + 13), "\n    at " + url + ":" + std::to_string(lex.tokLine) + ":" + std::to_string(lex.tokCol));
     rt->setHiddenProp(asPtr<JSObject>(e), rt->propStack, fromPtr(TAG_STR, rt->newString(stack)));
     rt->gcTop = gf.prev;
-    rt->thrownVal = e;
+    rt->thrownVal = rt->placedVal = e;
     rt->throwPlace = {nullptr, ~0u, url, lex.tokLine, lex.tokCol};
     return e;
   }
@@ -91005,8 +91005,11 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
       rt.jitEnabled = mode != 0;
       std::string url, got = "no error";
       u32 line = 0, column = 0;
-      if (!runCaught(rt, [&] { rt.evalSource(c.src, false, "http://a/b.js"); }))
+      if (!runCaught(rt, [&] { rt.evalSource(c.src, false, "http://a/b.js"); })) {
+        if (isTag(rt.thrownVal, TAG_OBJ))  // the place is known without the text of the stack
+          rt.setHiddenProp(asPtr<JSObject>(rt.thrownVal), rt.propStack, JS_UNDEF);
         got = rt.errorPlace(rt.thrownVal, url, line, column) ? std::to_string(line) + ':' + std::to_string(column) : "unknown";
+      }
       if (got != c.want) {
         fprintf(stderr, "FAIL place of an error (mode=%d): %s instead of %s in %s\n", mode, got.c_str(), c.want, c.src);
         ok = false;

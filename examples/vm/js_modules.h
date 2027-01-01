@@ -194,7 +194,7 @@ struct ModuleLoader {
     stack.insert(std::min(stack.size(), text.size() + 13), "\n    at " + m.url + ":" + std::to_string(line) + ":" + std::to_string(column));
     rt.setHiddenProp(asPtr<JSObject>(e), rt.propStack, fromPtr(TAG_STR, rt.newString(stack)));
     rt.gcTop = gf.prev;
-    rt.thrownVal = e;
+    rt.thrownVal = rt.placedVal = e;
     rt.throwPlace = {nullptr, ~0u, m.url, line, column};
     return e;
   }
