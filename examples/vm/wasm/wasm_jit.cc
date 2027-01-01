@@ -11,6 +11,7 @@
 #include <limits>
 #include <setjmp.h>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -148,6 +149,7 @@ enum HostId : u32 {
   H_TABLE_GROW,
   H_TABLE_FILL,
   H_HOST_CALL,
+  H_FIRST_CALL,
   H_TRUNC_I32_F32_S,
   H_TRUNC_I32_F32_U,
   H_TRUNC_I32_F64_S,
@@ -202,6 +204,7 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_table_grow", (void*)rivr_wasm_table_grow, IT_W, 4, {IT_W, IT_W, kI64Ty, IT_W}},
     {"rivr_wasm_table_fill", (void*)rivr_wasm_table_fill, IT_VOID, 5, {IT_W, IT_W, IT_W, kI64Ty, IT_W}},
     {"rivr_wasm_host_call", (void*)rivr_wasm_host_call, IT_VOID, 3, {IT_W, IT_W, IT_W}},
+    {"rivr_wasm_first_call", (void*)rivr_wasm_first_call, IT_W, 1, {IT_W}},
     {"__wasm_trunc_i32_f32_s", (void*)wasmTruncI32F32S, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f32_u", (void*)wasmTruncI32F32U, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f64_s", (void*)wasmTruncI32F64S, IT_W, 2, {IT_W, IT_F64}},
@@ -460,34 +463,272 @@ static bool isSimdToScalarSubop(uint32_t sub) {
          sub == 196;
 }
 
+// One instruction: its opcode, the one behind a prefix, and the first two immediate operands that are indices
+struct Instr {
+  uint8_t op = 0;
+  uint32_t sub = 0, a = 0, b = 0;
+};
+
+static bool skipBlockType(CodeReader& r) {
+  if (r.eof())
+    return false;
+  const uint8_t t = r.p[r.pos];
+  int64_t v = 0;
+  if (t == 0x40 || isValTypeByte(t))
+    return r.skip(1);
+  if (t == 0x63 || t == 0x64)
+    r.pos++;
+  return r.readI64(v);
+}
+
+static bool skipMemArg(const Module& mod, CodeReader& r) {
+  uint32_t align = 0, mem = 0, off32 = 0;
+  uint64_t off64 = 0;
+  if (!r.readU32(align) || ((align & 0x40) && !r.readU32(mem)))
+    return false;
+  return mod.memIs64(mem) ? r.readU64(off64) : r.readU32(off32);
+}
+
+static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
+  in = Instr{};
+  if (!r.readByte(in.op))
+    return false;
+  int32_t i32 = 0;
+  int64_t i64 = 0;
+  uint32_t n = 0, u = 0;
+  uint8_t byte = 0;
+  switch (in.op) {
+  case 0x02:    // block
+  case 0x03:    // loop
+  case 0x04: return skipBlockType(r);  // if
+  case 0x1F:    // try_table
+    if (!skipBlockType(r) || !r.readU32(n))
+      return false;
+    for (; n; n--)
+      if (!r.readByte(byte) || (byte < 2 && !r.readU32(u)) || !r.readU32(u))
+        return false;
+    return true;
+  case 0x0E:  // br_table
+    if (!r.readU32(n))
+      return false;
+    for (uint64_t k = 0; k <= n; k++)
+      if (!r.readU32(u))
+        return false;
+    return true;
+  case 0x1C:  // select with types
+    if (!r.readU32(n))
+      return false;
+    for (; n; n--)
+      if (!r.readByte(byte) || ((byte == 0x63 || byte == 0x64) && !r.readI64(i64)))
+        return false;
+    return true;
+  case 0x11:  // call_indirect
+  case 0x13: return r.readU32(in.a) && r.readU32(in.b);  // return_call_indirect
+  case 0x08:    // throw
+  case 0x0C:    // br
+  case 0x0D:    // br_if
+  case 0x10:    // call
+  case 0x12:    // return_call
+  case 0x14:    // call_ref
+  case 0x15:    // return_call_ref
+  case 0x20:    // local.get
+  case 0x21:    // local.set
+  case 0x22:    // local.tee
+  case 0x23:    // global.get
+  case 0x24:    // global.set
+  case 0x25:    // table.get
+  case 0x26:    // table.set
+  case 0x3F:    // memory.size
+  case 0x40:    // memory.grow
+  case 0xD2:    // ref.func
+  case 0xD5:    // br_on_null
+  case 0xD6: return r.readU32(in.a);  // br_on_non_null
+  case 0x41: return r.readI32(i32);
+  case 0x42:    // i64.const
+  case 0xD0: return r.readI64(i64);  // ref.null
+  case 0x43: return r.skip(4);
+  case 0x44: return r.skip(8);
+  case 0xFC:
+    if (!r.readU32(in.sub))
+      return false;
+    if (in.sub == 8 || in.sub == 10 || in.sub == 12 || in.sub == 14)
+      return r.readU32(in.a) && r.readU32(in.b);
+    return in.sub < 9 || in.sub > 17 || r.readU32(in.a);
+  case 0xFD:
+    if (!r.readU32(in.sub))
+      return false;
+    if (in.sub <= 11 || in.sub == 92 || in.sub == 93)
+      return skipMemArg(mod, r);
+    if (in.sub >= 84 && in.sub <= 91)
+      return skipMemArg(mod, r) && r.skip(1);
+    if (in.sub == 12 || in.sub == 13)
+      return r.skip(16);
+    return in.sub < 21 || in.sub > 34 || r.skip(1);
+  case 0xFE:
+    if (!r.readU32(in.sub))
+      return false;
+    return in.sub == 3 ? r.skip(1) : skipMemArg(mod, r);
+  default: return (in.op < 0x28 || in.op > 0x3E) || skipMemArg(mod, r);
+  }
+}
+
+// What the code of a function needs around its body
+struct BodyInfo {
+  bool tryTable = false, call = false, callInLoop = false, loop = false, complex = false, noTrap = true;
+  uint32_t selfCalls = 0;
+};
+
+static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
+  BodyInfo bi;
+  CodeReader r{fb.code.data(), fb.code.size(), 0};
+  std::vector<bool> blocks;  // whether each is a loop
+  uint32_t loops = 0;
+  auto calls = [&] {
+    bi.call = true;
+    bi.callInLoop |= loops > 0;
+    bi.noTrap = false;
+  };
+  for (Instr in; nextInstr(mod, r, in);)
+    switch (in.op) {
+    case 0x1F:
+      bi.tryTable = true;
+      bi.noTrap = false;
+      blocks.push_back(false);
+      break;
+    case 0x02:
+    case 0x04: blocks.push_back(false); break;
+    case 0x03:
+      bi.loop = true;
+      blocks.push_back(true);
+      loops++;
+      break;
+    case 0x0B:
+      if (!blocks.empty()) {
+        loops -= blocks.back();
+        blocks.pop_back();
+      }
+      break;
+    case 0x10:
+      bi.selfCalls += in.a == self;
+      calls();
+      break;
+    case 0x14: calls(); break;
+    case 0x11:
+    case 0x13:
+      calls();
+      bi.complex = true;
+      break;
+    case 0x08:
+    case 0x12:
+    case 0x15:
+      bi.complex = true;
+      bi.noTrap = false;
+      break;
+    case 0xFC: bi.noTrap &= in.sub < 8; break;
+    case 0xFD: bi.noTrap &= !(in.sub <= 11 || (in.sub >= 84 && in.sub <= 93)); break;
+    default:
+      if (in.op == 0x00 || in.op == 0x0A || in.op == 0xD4 || in.op == 0xFE || in.op == 0x25 || in.op == 0x26 ||
+          (in.op >= 0x28 && in.op <= 0x40) || (in.op >= 0x6D && in.op <= 0x70) || (in.op >= 0x7F && in.op <= 0x82) ||
+          (in.op >= 0xA8 && in.op <= 0xB1))
+        bi.noTrap = false;
+    }
+  return bi;
+}
+
+}  // namespace
+
+// The code of a module. Each function is compiled at its first call, together with copies of the small functions that it
+// calls, so that these can be inlined. Calls to others go to a stub until there is code, and are patched then.
+struct WasmCode {
+  const Module& mod;
+  CompiledModule& out;
+  const bool guardMem0, verifyIR;
+  std::unique_ptr<Target> target;
+  JitCodeCache cache;
+  std::vector<std::unique_ptr<JitImage>> images;
+
+  uint32_t numImportedFuncs = 0;
+  std::vector<ValType> globalTypes, tableElemTypes;
+  std::vector<uint8_t> fixedTable, constTable;  // never grown; never changed after the instantiation
+  std::vector<uint32_t> fixedTableLen;
+  std::vector<std::vector<uint32_t>> constTableFuncs;
+  std::vector<uint32_t> callSites;  // of each function in the module
+  std::vector<uint8_t> isRef;       // a table, a reference or an export can lead to the function
+
+  // Indices in the unit that is being compiled, UINT32_MAX: none. Its stubs are a second unit, made meanwhile.
+  struct Indices {
+    std::vector<uint32_t> func, sig, fastHostSig;
+  } indices[2];
+  uint32_t units = 0;
+
+  struct Site {
+    JitImage* img;
+    const void* branch;  // or null: the slot of the name
+    Sym name;
+  };
+  std::vector<std::vector<Site>> sites;  // calls of functions without code
+  std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
+  std::vector<EntryFn> entries;          // per type
+
+  WasmCode(const Module& m, CompiledModule& o, bool guard, bool verify);
+  bool begin(std::string& err);
+  bool compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err);
+  bool makeStubs(const std::vector<uint32_t>& funcs, std::string& err);
+  bool makeFunc(uint32_t func, std::string& err);
+  EntryFn entry(uint32_t typeIdx, std::string& err);
+};
+
+namespace {
+
 struct WasmCompiler {
   static constexpr u8 TC_WASM_CTX = 30;
   static constexpr u8 TC_WASM_MEM = 31;
+  // Bodies up to this size, in bytes, are copied for the inliner, which takes about 40 to 80 instructions in loops
+  static constexpr size_t kCopyBytes = 128;
 
+  WasmCode& code;
+  WasmCode::Indices& at;
   const Module& mod;
-  const Target* target = nullptr;
-  bool guardMem0 = false;
+  const Target* target;
+  const bool guardMem0;
   IRModule M;
   Vec<JitSym> syms;
   u32 hostCache[H_COUNT];
   u32 simdLoadLaneCache = UINT32_MAX;
-  std::vector<uint32_t> irFuncIdx;
-  std::vector<uint32_t> funcTypeIds;
-  std::vector<uint32_t> typeSigIdx;
-  std::vector<uint32_t> fastHostSigIdx;
-  std::vector<uint8_t> fnNoTrap;
-  std::vector<uint8_t> fixedTable;
-  std::vector<uint32_t> fixedTableLen;
-  std::vector<uint8_t> constTable;
-  std::vector<std::vector<uint32_t>> constTableFuncs;
-  std::vector<ValType> globalTypes;
-  std::vector<ValType> tableElemTypes;
+  const std::vector<uint32_t>& funcTypeIds;
+  const std::vector<uint8_t>&fixedTable, &constTable;
+  const std::vector<uint32_t>& fixedTableLen;
+  const std::vector<std::vector<uint32_t>>& constTableFuncs;
+  const std::vector<ValType>&globalTypes, &tableElemTypes;
+  const uint32_t numImportedFuncs;
+  std::vector<uint32_t> bodies, externs, types, fastTypes;  // what this unit has an index for
+  size_t copied = 0, copyLimit = 0;
   struct VecConst16 {
     uint8_t bytes[16];
     u32 gIdx;
   };
   std::vector<VecConst16> vecConsts;
-  uint32_t numImportedFuncs = 0;
+
+  explicit WasmCompiler(WasmCode& c)
+      : code(c), at(c.indices[c.units++]), mod(c.mod), target(c.target.get()), guardMem0(c.guardMem0), funcTypeIds(c.out.funcTypeIds),
+        fixedTable(c.fixedTable), constTable(c.constTable), fixedTableLen(c.fixedTableLen),
+        constTableFuncs(c.constTableFuncs), globalTypes(c.globalTypes), tableElemTypes(c.tableElemTypes),
+        numImportedFuncs(c.numImportedFuncs) {
+    for (u32& i : hostCache)
+      i = UINT32_MAX;
+    vmInitModule(M, *target);
+    vmRegLegalizeHelpers(M, syms, *target);
+  }
+  ~WasmCompiler() {
+    for (const auto* funcs : {&bodies, &externs})
+      for (uint32_t f : *funcs)
+        at.func[f] = UINT32_MAX;
+    for (uint32_t t : types)
+      at.sig[t] = UINT32_MAX;
+    for (uint32_t t : fastTypes)
+      at.fastHostSig[t] = UINT32_MAX;
+    code.units--;
+  }
 
   static bool isFastHostType(const FuncType& ft) {
     if (ft.results.size() != 1 || ft.params.empty() || ft.params.size() > 2)
@@ -501,77 +742,75 @@ struct WasmCompiler {
     return true;
   }
 
-  explicit WasmCompiler(const Module& m, bool guard = false) : mod(m), guardMem0(guard) {
-    for (u32 i = 0; i < H_COUNT; i++)
-      hostCache[i] = UINT32_MAX;
-    for (const Import& imp : mod.imports)
-      if (imp.kind == 1)
-        tableElemTypes.push_back(imp.tableElemType);
-      else if (imp.kind == 3)
-        globalTypes.push_back(imp.globalType);
-    for (const TableDef& td : mod.tables)
-      tableElemTypes.push_back(td.elemType);
-    for (const GlobalDef& gd : mod.globals)
-      globalTypes.push_back(gd.type);
+  // The signature of a call with `hidden` pointers before the parameters
+  u32 addSig(const FuncType& ft, u32 hidden) {
+    CallSig& sig = M.sigs.add();
+    Vec<AbiArg> ps;
+    ps.resize(hidden + (u32)ft.params.size());
+    for (u32 k = 0; k < ps.n; k++) {
+      ps[k].ty = k < hidden ? (u8)IT_W : wasmToIrTy(ft.params[k - hidden]);
+      ps[k].size = k < hidden ? kPtrSz : abiTypeSize(ps[k].ty);
+    }
+    AbiArg ret;
+    if (const u8 ty = funcRetIrTy(ft); ty != IT_VOID) {
+      ret.ty = ty;
+      ret.size = abiTypeSize(ty);
+      sig.retTy.push(ty);
+    }
+    AbiSig abi;
+    abiSignature(M, ps, ret, abi);
+    sig.locs = std::move(abi.locs);
+    sig.rets = std::move(abi.rets);
+    sig.locFirst = std::move(abi.locFirst);
+    sig.argStack = abi.argStack;
+    sig.pop = abi.pop;
+    return M.sigs.n - 1;
+  }
+  u32 sigOf(uint32_t typeIdx) {
+    u32& sig = at.sig[typeIdx];
+    if (sig == UINT32_MAX) {
+      sig = addSig(mod.types[typeIdx], 1);
+      types.push_back(typeIdx);
+    }
+    return sig;
+  }
+  u32 fastHostSigOf(uint32_t typeIdx) {
+    u32& sig = at.fastHostSig[typeIdx];
+    if (sig == UINT32_MAX) {
+      sig = addSig(mod.types[typeIdx], 2);
+      fastTypes.push_back(typeIdx);
+    }
+    return sig;
+  }
 
-    uint32_t totalTables = mod.totalTables();
-    fixedTable.assign(totalTables, 0);
-    fixedTableLen.assign(totalTables, 0);
-    constTable.assign(totalTables, 0);
-    constTableFuncs.resize(totalTables);
-    for (uint32_t i = mod.numImportedTables; i < totalTables; i++) {
-      const TableDef& td = mod.tables[i - mod.numImportedTables];
-      fixedTable[i] = 1;
-      fixedTableLen[i] = (uint32_t)td.limits.min;
-      if (!td.hasInit && td.elemType == ValType::FuncRef && td.limits.min <= 8) {
-        constTable[i] = 1;
-        constTableFuncs[i].assign((size_t)td.limits.min, UINT32_MAX);
-      }
+  IRFunc* addFunc(const char* kind, uint32_t id, const FuncType& ft, bool exported) {
+    char name[64];
+    std::snprintf(name, sizeof name, "wasm_%s_%u", kind, id);
+    IRFunc* f = vmAddIRFunc(M, name, funcRetIrTy(ft), {IT_W}, exported);
+    for (ValType vt : ft.params)
+      f->paramTy.push(wasmToIrTy(vt));
+    f->nparams = f->paramTy.n;
+    return f;
+  }
+
+  bool isCopied(uint32_t func) {
+    if (func < numImportedFuncs)
+      return isFastHostType(mod.types[funcTypeIds[func]]);
+    const size_t n = mod.funcs[func - numImportedFuncs].code.size();
+    const bool once = code.callSites[func] == 1 && !code.isRef[func];
+    if (n > (once ? 4 * kCopyBytes : kCopyBytes) || copied + n > copyLimit)
+      return false;
+    copied += n;
+    return true;
+  }
+  // The index of a function of the module in this unit
+  u32 funcOf(uint32_t func, bool root = false) {
+    u32& idx = at.func[func];
+    if (idx == UINT32_MAX) {
+      idx = addFunc("fn", func, mod.types[funcTypeIds[func]], root)->index;
+      (root || isCopied(func) ? bodies : externs).push_back(func);
     }
-    for (const Export& ex : mod.exports)
-      if (ex.kind == 1 && ex.index < totalTables) {
-        fixedTable[ex.index] = 0;
-        constTable[ex.index] = 0;
-      }
-    for (const ElemSeg& seg : mod.elems) {
-      if (seg.mode != 0 || seg.tableIdx >= totalTables || !constTable[seg.tableIdx])
-        continue;
-      CodeReader er{seg.offset.code.data(), seg.offset.code.size(), 0};
-      uint8_t op0 = 0;
-      int32_t off32 = 0;
-      if (!er.readByte(op0) || op0 != 0x41 || !er.readI32(off32) || !er.eof() || off32 < 0) {
-        constTable[seg.tableIdx] = 0;
-        continue;
-      }
-      uint32_t off = (uint32_t)off32;
-      if (seg.usesExprs) {
-        if ((uint64_t)off + seg.elemExprs.size() > constTableFuncs[seg.tableIdx].size()) {
-          constTable[seg.tableIdx] = 0;
-          continue;
-        }
-        for (size_t k = 0; k < seg.elemExprs.size(); k++) {
-          CodeReader ir{seg.elemExprs[k].code.data(), seg.elemExprs[k].code.size(), 0};
-          uint8_t eop = 0;
-          uint32_t fidx = 0;
-          int64_t ht = 0;
-          if (ir.readByte(eop) && eop == 0xD2 && ir.readU32(fidx) && ir.eof()) {
-            constTableFuncs[seg.tableIdx][off + k] = fidx;
-          } else if (eop == 0xD0 && ir.readI64(ht) && ir.eof()) {
-            constTableFuncs[seg.tableIdx][off + k] = UINT32_MAX;
-          } else {
-            constTable[seg.tableIdx] = 0;
-            break;
-          }
-        }
-      } else {
-        if ((uint64_t)off + seg.funcIndices.size() > constTableFuncs[seg.tableIdx].size()) {
-          constTable[seg.tableIdx] = 0;
-          continue;
-        }
-        for (size_t k = 0; k < seg.funcIndices.size(); k++)
-          constTableFuncs[seg.tableIdx][off + k] = seg.funcIndices[k];
-      }
-    }
+    return idx;
   }
 
   u32 hostFn(HostId id) { return vmGetHost(M, syms, kHostDescs, hostCache, id); }
@@ -944,7 +1183,7 @@ struct WasmCompiler {
       a->imm = k + 1;
       pArgs[k] = a;
     }
-    if (isFastHostType(ft) && typeIdx < fastHostSigIdx.size() && fastHostSigIdx[typeIdx] != UINT32_MAX) {
+    if (isFastHostType(ft)) {
       f->inlineHint = true;
       Inst* fhs = loadField(f, b, ctx, offsetof(WasmCtx, fastHosts), kPtrSz, IT_W, false, false, TC_RO);
       Block *bChk = newBlk(f), *bFast = newBlk(f), *bSlow = newBlk(f);
@@ -956,7 +1195,7 @@ struct WasmCompiler {
       Inst* ud = loadField(f, bFast, ent, offsetof(FastHost, ud), kPtrSz, IT_W, false, false, TC_RO);
       u8 retIr = funcRetIrTy(ft);
       Inst* call = emit(f, bFast, Op::CallInd, retIr, fnPtr, ctx, ud);
-      call->imm = fastHostSigIdx[typeIdx];
+      call->imm = fastHostSigOf(typeIdx);
       for (Inst* a : pArgs)
         addArg(call, a);
       if (ft.results[0] == ValType::I32)
@@ -980,9 +1219,9 @@ struct WasmCompiler {
     }
   }
 
-  // Build C-callable entry trampoline: void entry(WasmCtx* ctx, uint64_t* args, uint64_t* res)
-  void compileEntryTrampoline(uint32_t wasmFnIdx, IRFunc* ef) {
-    const FuncType& ft = mod.types[funcTypeIds[wasmFnIdx]];
+  // Builds the EntryFn of a type
+  void compileEntry(uint32_t typeIdx, IRFunc* ef) {
+    const FuncType& ft = mod.types[typeIdx];
     Block* b = newBlk(ef);
     Inst* ctx = emit(ef, b, Op::Arg, IT_W);
     ctx->imm = 0;
@@ -990,6 +1229,8 @@ struct WasmCompiler {
     argsPtr->imm = 1;
     Inst* resPtr = emit(ef, b, Op::Arg, IT_W);
     resPtr->imm = 2;
+    Inst* fn = emit(ef, b, Op::Arg, IT_W);
+    fn->imm = 3;
 
     std::vector<Inst*> callArgs;
     callArgs.reserve(1 + ft.params.size());
@@ -1006,8 +1247,8 @@ struct WasmCompiler {
     }
 
     u8 retIr = funcRetIrTy(ft);
-    Inst* call = emit(ef, b, Op::Call, retIr);
-    call->imm = irFuncIdx[wasmFnIdx];
+    Inst* call = emit(ef, b, Op::CallInd, retIr, fn);
+    call->imm = sigOf(typeIdx);
     for (Inst* a : callArgs)
       addArg(call, a);
 
@@ -1032,6 +1273,44 @@ struct WasmCompiler {
       }
     }
     emit(ef, b, Op::Ret, IT_VOID);
+  }
+
+  // Calls fn with the arguments of f and returns what it returns
+  void emitForward(IRFunc* f, Block* b, uint32_t typeIdx, const std::vector<Inst*>& args, Inst* fn) {
+    Inst* call = emit(f, b, Op::CallInd, f->retTy, fn);
+    call->imm = sigOf(typeIdx);
+    call->aux = CALL_TAIL;
+    for (Inst* a : args)
+      addArg(call, a);
+    if (f->retVal)
+      emit(f, b, Op::Ret, IT_VOID, call);
+    else
+      emit(f, b, Op::Ret, IT_VOID);
+  }
+  std::vector<Inst*> emitArgs(IRFunc* f, Block* b) {
+    std::vector<Inst*> args(f->nparams);
+    for (u32 k = 0; k < f->nparams; k++) {
+      args[k] = emit(f, b, Op::Arg, f->paramTy[k]);
+      args[k]->imm = k;
+    }
+    return args;
+  }
+  // The stub of a function notes its index and calls what ctx->codeFns has for it
+  void compileStub(uint32_t func) {
+    const uint32_t typeIdx = funcTypeIds[func];
+    IRFunc* f = addFunc("stub", func, mod.types[typeIdx], true);
+    Block* b = newBlk(f);
+    const std::vector<Inst*> args = emitArgs(f, b);
+    storeField(f, b, args[0], offsetof(WasmCtx, lazyIdx), cnst(f, b, func), 4);
+    Inst* fns = loadField(f, b, args[0], offsetof(WasmCtx, codeFns), kPtrSz);
+    emitForward(f, b, typeIdx, args, loadField(f, b, fns, (i64)func * kPtrSz, kPtrSz));
+  }
+  // ... which is this function of its type until there is code
+  void compileFirstCall(uint32_t typeIdx) {
+    IRFunc* f = addFunc("first", typeIdx, mod.types[typeIdx], true);
+    Block* b = newBlk(f);
+    const std::vector<Inst*> args = emitArgs(f, b);
+    emitForward(f, b, typeIdx, args, emitCall(f, b, hostFn(H_FIRST_CALL), IT_W, {args[0]}));
   }
 
   struct CtrlFrame {
@@ -1061,196 +1340,13 @@ struct WasmCompiler {
     const FuncBody& fb = mod.funcs[defIdx];
     const FuncType& ft = mod.types[fb.typeIdx];
 
-    // Exact opcode pre-scan: detect try_table (0x1F), calls (and whether inside a loop),
-    // loops (0x03), trap-freedom, and self-recursion eligibility for 1-level inline peeling.
-    bool hasTryTable = false, hasCall = false, hasCallInLoop = false, hasLoop = false, hasComplex = false, noTrap = true;
-    uint32_t selfCalls = 0;
-    uint32_t selfWasmIdx = numImportedFuncs + defIdx;
-    {
-      CodeReader sr{fb.code.data(), fb.code.size(), 0};
-      std::vector<uint8_t> blkStack;
-      u32 loopDepth = 0;
-      auto skipVT = [&](CodeReader& cr) {
-        uint8_t b = 0;
-        if (!cr.readByte(b))
-          return;
-        if (b == 0x63 || b == 0x64) {
-          int64_t ht = 0;
-          cr.readI64(ht);
-        }
-      };
-      auto skipMemArg = [&](CodeReader& cr) {
-        uint32_t a = 0, mi = 0;
-        uint64_t o = 0;
-        if (cr.readU32(a)) {
-          if (a & 0x40)
-            cr.readU32(mi);
-          if (mod.memIs64(mi))
-            cr.readU64(o);
-          else {
-            uint32_t o32 = 0;
-            cr.readU32(o32);
-          }
-        }
-      };
-      auto skipBlockTy = [&](CodeReader& cr) {
-        if (cr.eof())
-          return;
-        if (cr.p[cr.pos] == 0x40 || isValTypeByte(cr.p[cr.pos]))
-          cr.pos++;
-        else if (cr.p[cr.pos] == 0x63 || cr.p[cr.pos] == 0x64)
-          skipVT(cr);
-        else {
-          int64_t bt = 0;
-          cr.readI64(bt);
-        }
-      };
-      while (!sr.eof()) {
-        uint8_t sop = 0;
-        if (!sr.readByte(sop))
-          break;
-        if (sop == 0x00 || sop == 0x0A || sop == 0xD4 || (sop >= 0x6D && sop <= 0x70) ||
-            (sop >= 0x7F && sop <= 0x82) || (sop >= 0xA8 && sop <= 0xB1))
-          noTrap = false;
-        if (sop == 0x1F) {
-          hasTryTable = true;
-          noTrap = false;
-          blkStack.push_back(0);
-          skipBlockTy(sr);
-          uint32_t nc = 0;
-          if (sr.readU32(nc)) {
-            for (uint32_t k = 0; k < nc; k++) {
-              uint8_t ck = 0;
-              uint32_t u = 0;
-              if (!sr.readByte(ck))
-                break;
-              if (ck == 0 || ck == 1)
-                sr.readU32(u);
-              sr.readU32(u);
-            }
-          }
-        } else if (sop == 0x02 || sop == 0x03 || sop == 0x04) {
-          if (sop == 0x03) {
-            hasLoop = true;
-            blkStack.push_back(1);
-            loopDepth++;
-          } else {
-            blkStack.push_back(0);
-          }
-          skipBlockTy(sr);
-        } else if (sop == 0x0B) {
-          if (!blkStack.empty()) {
-            if (blkStack.back() == 1 && loopDepth > 0)
-              loopDepth--;
-            blkStack.pop_back();
-          }
-        } else if (sop == 0x10 || sop == 0x14) {
-          hasCall = true;
-          if (loopDepth > 0)
-            hasCallInLoop = true;
-          noTrap = false;
-          uint32_t u = 0;
-          if (sr.readU32(u) && sop == 0x10 && u == selfWasmIdx)
-            selfCalls++;
-        } else if (sop == 0x11) {
-          hasCall = true;
-          hasComplex = true;
-          if (loopDepth > 0)
-            hasCallInLoop = true;
-          noTrap = false;
-          uint32_t u1 = 0, u2 = 0;
-          sr.readU32(u1);
-          sr.readU32(u2);
-        } else if (sop == 0x08 || sop == 0x0C || sop == 0x0D || sop == 0x12 || sop == 0x15 ||
-                   (sop >= 0x20 && sop <= 0x26) || sop == 0x3F || sop == 0x40 || sop == 0xD2 || sop == 0xD5 ||
-                   sop == 0xD6) {
-          if (sop == 0x12 || sop == 0x15 || sop == 0x08)
-            hasComplex = true;
-          if (sop == 0x08 || sop == 0x12 || sop == 0x15 || sop == 0x25 || sop == 0x26 || sop == 0x3F || sop == 0x40)
-            noTrap = false;
-          uint32_t u = 0;
-          sr.readU32(u);
-        } else if (sop == 0x0E) {
-          uint32_t cnt = 0, u = 0;
-          if (sr.readU32(cnt) && cnt <= sr.n - sr.pos) {
-            for (uint32_t k = 0; k < cnt; k++)
-              if (!sr.readU32(u))
-                break;
-            sr.readU32(u);
-          }
-        } else if (sop == 0x13) {
-          hasCall = true;
-          hasComplex = true;
-          if (loopDepth > 0)
-            hasCallInLoop = true;
-          noTrap = false;
-          uint32_t u1 = 0, u2 = 0;
-          sr.readU32(u1);
-          sr.readU32(u2);
-        } else if (sop == 0x1C) {
-          uint32_t cnt = 0;
-          if (sr.readU32(cnt) && cnt <= sr.n - sr.pos)
-            for (uint32_t k = 0; k < cnt; k++)
-              skipVT(sr);
-        } else if (sop >= 0x28 && sop <= 0x3E) {
-          noTrap = false;
-          skipMemArg(sr);
-        } else if (sop == 0x41) {
-          int32_t v = 0;
-          sr.readI32(v);
-        } else if (sop == 0x42 || sop == 0xD0) {
-          int64_t v = 0;
-          sr.readI64(v);
-        } else if (sop == 0x43) {
-          sr.skip(4);
-        } else if (sop == 0x44) {
-          sr.skip(8);
-        } else if (sop == 0xFC) {
-          uint32_t sub = 0, u = 0;
-          if (sr.readU32(sub)) {
-            if (sub >= 8)
-              noTrap = false;
-            if (sub == 8 || sub == 10 || sub == 12 || sub == 14) {
-              sr.readU32(u);
-              sr.readU32(u);
-            } else if (sub >= 9 && sub <= 17) {
-              sr.readU32(u);
-            }
-          }
-        } else if (sop == 0xFD) {
-          uint32_t sub = 0;
-          if (sr.readU32(sub)) {
-            if (sub <= 11 || sub == 92 || sub == 93) {
-              noTrap = false;
-              skipMemArg(sr);
-            } else if (sub == 12 || sub == 13) {
-              sr.skip(16);
-            } else if (sub >= 21 && sub <= 34) {
-              sr.skip(1);
-            } else if (sub >= 84 && sub <= 91) {
-              noTrap = false;
-              skipMemArg(sr);
-              sr.skip(1);
-            }
-          }
-        } else if (sop == 0xFE) {
-          noTrap = false;
-          uint32_t sub = 0;
-          if (sr.readU32(sub)) {
-            if (sub == 3)
-              sr.skip(1);
-            else
-              skipMemArg(sr);
-          }
-        }
-      }
-    }
-    if (!peel && numImportedFuncs + defIdx < fnNoTrap.size())
-      fnNoTrap[numImportedFuncs + defIdx] = noTrap ? 1 : 0;
+    const uint32_t selfWasmIdx = numImportedFuncs + defIdx;
+    const BodyInfo bi = scanBody(mod, fb, selfWasmIdx);
+    const bool hasTryTable = bi.tryTable, hasCall = bi.call, hasCallInLoop = bi.callInLoop;
     if (hasTryTable && !peel)
       f->returnsTwice = true;
 
-    bool canSelfPeel = !peel && !hasTryTable && !hasLoop && !hasComplex && selfCalls >= 1 && selfCalls <= 2 &&
+    bool canSelfPeel = !peel && !hasTryTable && !bi.loop && !bi.complex && bi.selfCalls >= 1 && bi.selfCalls <= 2 &&
                        fb.code.size() <= 48 && ft.results.size() <= 1 &&
                        (ft.results.empty() || ft.results[0] != ValType::V128);
 
@@ -2064,7 +2160,7 @@ struct WasmCompiler {
       }
       case 0x10: {  // call
         uint32_t fidx = 0;
-        if (!r.readU32(fidx) || fidx >= irFuncIdx.size()) {
+        if (!r.readU32(fidx) || fidx >= funcTypeIds.size()) {
           err = "bad call func index";
           return false;
         }
@@ -2100,7 +2196,7 @@ struct WasmCompiler {
         emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::Call, retIr);
-        call->imm = irFuncIdx[fidx];
+        call->imm = funcOf(fidx);
         addArg(call, ctx);
         for (Inst* a : args)
           addArg(call, a);
@@ -2146,7 +2242,7 @@ struct WasmCompiler {
           for (uint32_t k = 0; k < tlen; k++) {
             addArg(sw, ks[k]);
             uint32_t fidx = constTableFuncs[tblIdx][k];
-            if (fidx == UINT32_MAX || fidx >= irFuncIdx.size()) {
+            if (fidx == UINT32_MAX || fidx >= funcTypeIds.size()) {
               link(cur, undefB);
             } else if (mod.canonType[funcTypeIds[fidx]] != mod.canonType[typeIdx]) {
               if (!misB) {
@@ -2158,7 +2254,7 @@ struct WasmCompiler {
               Block* cb = newBlk(f);
               link(cur, cb);
               Inst* call = emit(f, cb, Op::Call, retIr);
-              call->imm = irFuncIdx[fidx];
+              call->imm = funcOf(fidx);
               addArg(call, ctx);
               for (Inst* a : args)
                 addArg(call, a);
@@ -2216,7 +2312,7 @@ struct WasmCompiler {
         emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, calleeCtx);
-        call->imm = typeSigIdx[typeIdx];
+        call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
         pushCallResults(calleeCtx, call, cft);
@@ -2224,7 +2320,7 @@ struct WasmCompiler {
       }
       case 0x12: {  // return_call
         uint32_t fidx = 0;
-        if (!r.readU32(fidx) || fidx >= irFuncIdx.size()) {
+        if (!r.readU32(fidx) || fidx >= funcTypeIds.size()) {
           err = "bad return_call func index";
           return false;
         }
@@ -2252,7 +2348,7 @@ struct WasmCompiler {
         bool calleeRetVal = retIr != IT_VOID;
         bool simpleRet = cft.results.size() <= 1 && (cft.results.empty() || cft.results[0] != ValType::V128);
         Inst* call = emit(f, cur, Op::Call, retIr);
-        call->imm = irFuncIdx[fidx];
+        call->imm = funcOf(fidx);
         addArg(call, ctx);
         for (Inst* a : args)
           addArg(call, a);
@@ -2325,7 +2421,7 @@ struct WasmCompiler {
         bool calleeRetVal = retIr != IT_VOID;
         bool simpleRet = cft.results.size() <= 1 && (cft.results.empty() || cft.results[0] != ValType::V128);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, calleeCtx);
-        call->imm = typeSigIdx[typeIdx];
+        call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
         if (simpleRet && retIr == f->retTy && calleeRetVal == f->retVal) {
@@ -2374,7 +2470,7 @@ struct WasmCompiler {
         emitCallStackGuard();
         u8 retIr = funcRetIrTy(cft);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, ctx);
-        call->imm = typeSigIdx[typeIdx];
+        call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
         pushCallResults(ctx, call, cft);
@@ -2413,7 +2509,7 @@ struct WasmCompiler {
         bool calleeRetVal = retIr != IT_VOID;
         bool simpleRet = cft.results.size() <= 1 && (cft.results.empty() || cft.results[0] != ValType::V128);
         Inst* call = emit(f, cur, Op::CallInd, retIr, fnPtr, ctx);
-        call->imm = typeSigIdx[typeIdx];
+        call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
         if (simpleRet && retIr == f->retTy && calleeRetVal == f->retVal) {
@@ -4921,321 +5017,279 @@ struct WasmCompiler {
     return true;
   }
 
-  bool emitIR(Target& T, std::vector<std::string>& fnNames, std::vector<std::string>& entryNames, uint32_t& maxParams,
-              uint32_t& maxResults, std::string& err) {
-    target = &T;
-    vmInitModule(M, T);
-    vmRegLegalizeHelpers(M, syms, T);
-
-    // 1. Register CallSigs for call_indirect & fastHosts, and scan for table.grow
-    maxParams = 0;
-    maxResults = 0;
-    typeSigIdx.resize(mod.types.size());
-    fastHostSigIdx.assign(mod.types.size(), UINT32_MAX);
-    for (uint32_t i = 0; i < mod.types.size(); i++) {
-      const FuncType& ft = mod.types[i];
-      if (ft.params.size() > maxParams)
-        maxParams = (uint32_t)ft.params.size();
-      if (ft.results.size() > maxResults)
-        maxResults = (uint32_t)ft.results.size();
-      CallSig& sig = M.sigs.add();
-      Vec<AbiArg> ps;
-      ps.resize(1 + (u32)ft.params.size());
-      ps[0].ty = IT_W;
-      ps[0].size = kPtrSz;
-      for (u32 k = 0; k < (u32)ft.params.size(); k++) {
-        u8 ty = wasmToIrTy(ft.params[k]);
-        ps[1 + k].ty = ty;
-        ps[1 + k].size = abiTypeSize(ty);
-      }
-      AbiArg retA;
-      u8 retIr = funcRetIrTy(ft);
-      if (retIr != IT_VOID) {
-        retA.ty = retIr;
-        retA.size = abiTypeSize(retIr);
-      }
-      AbiSig asig;
-      abiSignature(M, ps, retA, asig);
-      sig.locs = std::move(asig.locs);
-      sig.rets = std::move(asig.rets);
-      sig.locFirst = std::move(asig.locFirst);
-      if (retIr != IT_VOID)
-        sig.retTy.push(retIr);
-      sig.argStack = asig.argStack;
-      sig.pop = asig.pop;
-      typeSigIdx[i] = M.sigs.n - 1;
-
-      if (isFastHostType(ft)) {
-        CallSig& fsig = M.sigs.add();
-        Vec<AbiArg> fps;
-        fps.resize(2 + (u32)ft.params.size());
-        fps[0].ty = IT_W;
-        fps[0].size = kPtrSz;
-        fps[1].ty = IT_W;
-        fps[1].size = kPtrSz;
-        for (u32 k = 0; k < (u32)ft.params.size(); k++) {
-          u8 ty = wasmToIrTy(ft.params[k]);
-          fps[2 + k].ty = ty;
-          fps[2 + k].size = abiTypeSize(ty);
-        }
-        AbiSig fasig;
-        abiSignature(M, fps, retA, fasig);
-        fsig.locs = std::move(fasig.locs);
-        fsig.rets = std::move(fasig.rets);
-        fsig.locFirst = std::move(fasig.locFirst);
-        if (retIr != IT_VOID)
-          fsig.retTy.push(retIr);
-        fsig.argStack = fasig.argStack;
-        fsig.pop = fasig.pop;
-        fastHostSigIdx[i] = M.sigs.n - 1;
-      }
-    }
-    // Check if any function mutates tables (table.grow disables fixedTable; table.set/init/copy/fill disables constTable).
-    for (const FuncBody& fb : mod.funcs) {
-      CodeReader cr{fb.code.data(), fb.code.size(), 0};
-      while (!cr.eof()) {
-        uint8_t op = 0;
-        if (!cr.readByte(op))
-          break;
-        if (op == 0x26) {  // table.set
-          uint32_t ti = 0;
-          if (cr.readU32(ti) && ti < constTable.size())
-            constTable[ti] = 0;
-        } else if (op == 0x02 || op == 0x03 || op == 0x04) {
-          if (!cr.eof()) {
-            uint8_t bt = cr.p[cr.pos];
-            if (bt == 0x40 || isValTypeByte(bt))
-              cr.pos++;
-            else {
-              int64_t v = 0;
-              cr.readI64(v);
-            }
-          }
-        } else if (op == 0x1F) {
-          std::fill(constTable.begin(), constTable.end(), 0);
-          break;
-        } else if (op == 0x08 || op == 0x0C || op == 0x0D || op == 0x10 || op == 0x12 || op == 0x14 || op == 0x15 ||
-                   (op >= 0x20 && op <= 0x25) || op == 0x3F || op == 0x40 || op == 0xD2 || op == 0xD5 || op == 0xD6) {
-          uint32_t u = 0;
-          cr.readU32(u);
-        } else if (op == 0x0E) {
-          uint32_t cnt = 0, u = 0;
-          if (cr.readU32(cnt) && cnt <= cr.n - cr.pos) {
-            for (uint32_t k = 0; k < cnt; k++)
-              if (!cr.readU32(u))
-                break;
-            cr.readU32(u);
-          }
-        } else if (op == 0x11 || op == 0x13) {
-          uint32_t u1 = 0, u2 = 0;
-          cr.readU32(u1);
-          cr.readU32(u2);
-        } else if (op == 0x1C) {
-          uint32_t cnt = 0;
-          if (cr.readU32(cnt) && cnt <= cr.n - cr.pos)
-            for (uint32_t k = 0; k < cnt; k++) {
-              uint8_t b = 0;
-              if (cr.readByte(b) && (b == 0x63 || b == 0x64)) {
-                int64_t v = 0;
-                cr.readI64(v);
-              }
-            }
-        } else if (op >= 0x28 && op <= 0x3E) {
-          uint32_t a = 0, mi = 0;
-          uint64_t o = 0;
-          if (cr.readU32(a)) {
-            if (a & 0x40)
-              cr.readU32(mi);
-            if (mod.memIs64(mi))
-              cr.readU64(o);
-            else {
-              uint32_t o32 = 0;
-              cr.readU32(o32);
-            }
-          }
-        } else if (op == 0x41) {
-          int32_t v = 0;
-          cr.readI32(v);
-        } else if (op == 0x42 || op == 0xD0) {
-          int64_t v = 0;
-          cr.readI64(v);
-        } else if (op == 0x43) {
-          cr.skip(4);
-        } else if (op == 0x44) {
-          cr.skip(8);
-        } else if (op == 0xFC) {
-          uint32_t sub = 0, u1 = 0, u2 = 0;
-          if (cr.readU32(sub)) {
-            if (sub == 15) {  // table.grow
-              cr.readU32(u1);
-              if (u1 < fixedTable.size())
-                fixedTable[u1] = 0;
-              if (u1 < constTable.size())
-                constTable[u1] = 0;
-            } else if (sub == 12 || sub == 14) {  // table.init / table.copy
-              cr.readU32(u1);
-              cr.readU32(u2);
-              uint32_t dstTbl = (sub == 12) ? u2 : u1;
-              if (dstTbl < constTable.size())
-                constTable[dstTbl] = 0;
-            } else if (sub == 17) {  // table.fill
-              cr.readU32(u1);
-              if (u1 < constTable.size())
-                constTable[u1] = 0;
-            } else if (sub == 8 || sub == 10) {
-              cr.readU32(u1);
-              cr.readU32(u2);
-            } else if (sub == 9 || sub == 11 || sub == 13 || sub == 16) {
-              cr.readU32(u1);
-            }
-          }
-        } else if (op == 0xFD) {
-          uint32_t sub = 0;
-          if (cr.readU32(sub)) {
-            if (sub <= 11 || sub == 92 || sub == 93 || (sub >= 84 && sub <= 91)) {
-              uint32_t a = 0, mi = 0;
-              uint64_t o = 0;
-              if (cr.readU32(a)) {
-                if (a & 0x40)
-                  cr.readU32(mi);
-                if (mod.memIs64(mi))
-                  cr.readU64(o);
-                else {
-                  uint32_t o32 = 0;
-                  cr.readU32(o32);
-                }
-              }
-              if (sub >= 84 && sub <= 91)
-                cr.skip(1);
-            } else if (sub == 12 || sub == 13) {
-              cr.skip(16);
-            } else if (sub >= 21 && sub <= 34) {
-              cr.skip(1);
-            }
-          }
-        } else if (op == 0xFE) {
-          uint32_t sub = 0;
-          if (cr.readU32(sub)) {
-            if (sub == 3)
-              cr.skip(1);
-            else {
-              uint32_t a = 0, mi = 0;
-              uint64_t o = 0;
-              if (cr.readU32(a)) {
-                if (a & 0x40)
-                  cr.readU32(mi);
-                if (mod.memIs64(mi))
-                  cr.readU64(o);
-                else {
-                  uint32_t o32 = 0;
-                  cr.readU32(o32);
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Declare IRFuncs for imported + defined functions
-    numImportedFuncs = 0;
-    std::vector<uint32_t> importTypeIdx;
-    for (const Import& imp : mod.imports) {
-      if (imp.kind == 0) {
-        importTypeIdx.push_back(imp.typeIdx);
-        funcTypeIds.push_back(imp.typeIdx);
-        numImportedFuncs++;
-      }
-    }
-    for (uint32_t i = 0; i < mod.funcs.size(); i++)
-      funcTypeIds.push_back(mod.funcs[i].typeIdx);
-
-    uint32_t totalFns = (uint32_t)funcTypeIds.size();
-    irFuncIdx.resize(totalFns);
-    fnNoTrap.assign(totalFns, 0);
-    fnNames.resize(totalFns);
-    entryNames.resize(totalFns);
-
-    for (uint32_t i = 0; i < totalFns; i++) {
-      const FuncType& ft = mod.types[funcTypeIds[i]];
-      char nb[64];
-      std::snprintf(nb, sizeof(nb), "wasm_fn_%u", i);
-      fnNames[i] = nb;
-      u8 retIr = funcRetIrTy(ft);
-      IRFunc* fn = vmAddIRFunc(M, nb, retIr, {IT_W}, true);
-      for (ValType vt : ft.params)
-        fn->paramTy.push(wasmToIrTy(vt));
-      fn->nparams = fn->paramTy.n;
-      irFuncIdx[i] = fn->index;
-    }
-
-    // 3. Emit bodies for imported wrappers & defined functions
-    for (uint32_t i = 0; i < numImportedFuncs; i++)
-      compileImportWrapper(i, importTypeIdx[i], M.funcs[irFuncIdx[i]]);
-    for (uint32_t i = 0; i < mod.funcs.size(); i++)
-      if (!compileFunc(i, M.funcs[irFuncIdx[numImportedFuncs + i]], err))
-        return false;
-
-    // 4. Emit uniform entry trampolines for all functions
-    for (uint32_t i = 0; i < totalFns; i++) {
-      char nb[64];
-      std::snprintf(nb, sizeof(nb), "wasm_entry_%u", i);
-      entryNames[i] = nb;
-      IRFunc* ef = vmAddIRFunc(M, nb, IT_VOID, {IT_W, IT_W, IT_W}, true);
-      compileEntryTrampoline(i, ef);
-    }
-    return true;
-  }
-
-  bool compile(CompiledModule& out, bool verifyIR, std::string& err, bool tierFast = false) {
-    auto T = vmMakeHostTarget(true);
-    if (!T) {
-      err = "no host JIT target";
-      return false;
-    }
-    std::vector<std::string> fnNames, entryNames;
-    uint32_t maxParams = 0, maxResults = 0;
-    if (!emitIR(*T, fnNames, entryNames, maxParams, maxResults, err))
-      return false;
-    uint32_t totalFns = (uint32_t)funcTypeIds.size();
-
-    // 5. Compile to native machine code via librivr-host.a
-    CompileOptions opt;
-    opt.optLevel = tierFast ? 1 : 2;
-    opt.tierFast = tierFast;
-    opt.contract = false;   // Wasm forbids contracting separate mul+add into FMA
-    opt.mathErrno = false;  // Wasm f32/f64.sqrt never sets errno (direct hardware sqrtss/sqrtsd)
-    opt.verifyIr = verifyIR;
-    StrBuf compErr;
-    if (!jitCompileIR(M, *T, opt, out.img, out.obj, &compErr, &syms)) {
-      err = compErr.size() ? std::string(compErr.buf.p, compErr.size()) : "rivr JIT compile failed";
-      return false;
-    }
-    out.obj.ir = nullptr;
-    out.numImportedFuncs = numImportedFuncs;
-    out.funcTypeIds = funcTypeIds;
-    out.fnNoTrap = fnNoTrap;
-    out.fnCanonTypes.resize(totalFns);
-    for (uint32_t i = 0; i < totalFns; i++)
-      out.fnCanonTypes[i] = mod.canonType[funcTypeIds[i]];
-    out.maxParams = maxParams;
-    out.maxResults = maxResults;
-    out.jitFns.resize(totalFns);
-    out.entryFns.resize(totalFns);
-    for (uint32_t i = 0; i < totalFns; i++) {
-      out.jitFns[i] = out.img.lookup(out.obj, fnNames[i].c_str());
-      out.entryFns[i] = out.img.lookup(out.obj, entryNames[i].c_str());
-    }
+  bool compileBody(uint32_t func, std::string& err) {
+    IRFunc* f = M.funcs[at.func[func]];
+    if (func >= numImportedFuncs)
+      return compileFunc(func - numImportedFuncs, f, err);
+    compileImportWrapper(func, funcTypeIds[func], f);
     return true;
   }
 };
 
 }  // namespace
 
-bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0,
-                   bool tierFast) {
-  WasmCompiler comp(mod, guardMem0);
-  return comp.compile(out, verifyIR, err, tierFast);
+WasmCode::WasmCode(const Module& m, CompiledModule& o, bool guard, bool verify)
+    : mod(m), out(o), guardMem0(guard), verifyIR(verify), target(vmMakeHostTarget(true)) {
+  for (const Import& imp : mod.imports)
+    if (imp.kind == 0)
+      out.funcTypeIds.push_back(imp.typeIdx);
+    else if (imp.kind == 1)
+      tableElemTypes.push_back(imp.tableElemType);
+    else if (imp.kind == 3)
+      globalTypes.push_back(imp.globalType);
+  numImportedFuncs = (uint32_t)out.funcTypeIds.size();
+  for (const FuncBody& fb : mod.funcs)
+    out.funcTypeIds.push_back(fb.typeIdx);
+  for (const TableDef& td : mod.tables)
+    tableElemTypes.push_back(td.elemType);
+  for (const GlobalDef& gd : mod.globals)
+    globalTypes.push_back(gd.type);
+
+  const size_t nFuncs = out.funcTypeIds.size(), nTypes = mod.types.size();
+  for (uint32_t t : out.funcTypeIds)
+    out.fnCanonTypes.push_back(mod.canonType[t]);
+  out.stubFns.resize(nFuncs);
+  out.codeFns.resize(nFuncs);
+  for (const FuncType& ft : mod.types) {
+    out.maxParams = std::max(out.maxParams, (uint32_t)ft.params.size());
+    out.maxResults = std::max(out.maxResults, (uint32_t)ft.results.size());
+  }
+  callSites.resize(nFuncs);
+  isRef.resize(nFuncs);
+  sites.resize(nFuncs);
+  for (Indices& i : indices) {
+    i.func.assign(nFuncs, UINT32_MAX);
+    i.sig.assign(nTypes, UINT32_MAX);
+    i.fastHostSig.assign(nTypes, UINT32_MAX);
+  }
+  compileFns.resize(nTypes);
+  entries.resize(nTypes);
+
+  const uint32_t totalTables = mod.totalTables();
+  fixedTable.assign(totalTables, 0);
+  fixedTableLen.assign(totalTables, 0);
+  constTable.assign(totalTables, 0);
+  constTableFuncs.resize(totalTables);
+  for (uint32_t i = mod.numImportedTables; i < totalTables; i++) {
+    const TableDef& td = mod.tables[i - mod.numImportedTables];
+    fixedTable[i] = 1;
+    fixedTableLen[i] = (uint32_t)td.limits.min;
+    if (!td.hasInit && td.elemType == ValType::FuncRef && td.limits.min <= 8) {
+      constTable[i] = 1;
+      constTableFuncs[i].assign((size_t)td.limits.min, UINT32_MAX);
+    }
+  }
+}
+
+// What the whole module tells about its functions and tables, and the stubs that tables need
+bool WasmCode::begin(std::string& err) {
+  if (!target) {
+    err = "no host JIT target";
+    return false;
+  }
+  auto refFunc = [&](const ConstExpr& e, uint32_t& func) {  // func is UINT32_MAX for null
+    CodeReader r{e.code.data(), e.code.size(), 0};
+    Instr in;
+    if (!nextInstr(mod, r, in) || !r.eof() || (in.op != 0xD2 && in.op != 0xD0))
+      return false;
+    func = in.op == 0xD2 ? in.a : UINT32_MAX;
+    return true;
+  };
+  auto reach = [&](uint32_t func) {
+    if (func < isRef.size())
+      isRef[func] = 1;
+  };
+  uint32_t func = 0;
+  for (const Export& ex : mod.exports)
+    if (ex.kind == 0) {
+      reach(ex.index);
+    } else if (ex.kind == 1 && ex.index < fixedTable.size()) {
+      fixedTable[ex.index] = 0;
+      constTable[ex.index] = 0;
+    }
+  for (const TableDef& td : mod.tables)
+    if (td.hasInit && refFunc(td.init, func))
+      reach(func);
+  for (const GlobalDef& gd : mod.globals)
+    if (refFunc(gd.init, func))
+      reach(func);
+  for (const ElemSeg& seg : mod.elems) {
+    std::vector<uint32_t> funcs = seg.funcIndices;
+    bool known = true;
+    if (seg.usesExprs)
+      for (const ConstExpr& e : seg.elemExprs) {
+        known &= refFunc(e, func);
+        funcs.push_back(known ? func : UINT32_MAX);
+      }
+    for (uint32_t f : funcs)
+      reach(f);
+    if (seg.mode != 0 || seg.tableIdx >= constTable.size() || !constTable[seg.tableIdx])
+      continue;
+    CodeReader r{seg.offset.code.data(), seg.offset.code.size(), 0};
+    uint8_t op = 0;
+    int32_t off = 0;
+    std::vector<uint32_t>& has = constTableFuncs[seg.tableIdx];
+    if (!known || !r.readByte(op) || op != 0x41 || !r.readI32(off) || !r.eof() || off < 0 ||
+        (uint64_t)off + funcs.size() > has.size()) {
+      constTable[seg.tableIdx] = 0;
+      continue;
+    }
+    std::copy(funcs.begin(), funcs.end(), has.begin() + off);
+  }
+  auto changes = [&](uint32_t table, bool grows) {
+    if (table >= constTable.size())
+      return;
+    constTable[table] = 0;
+    if (grows)
+      fixedTable[table] = 0;
+  };
+  for (const FuncBody& fb : mod.funcs) {
+    CodeReader r{fb.code.data(), fb.code.size(), 0};
+    for (Instr in; nextInstr(mod, r, in);)
+      if ((in.op == 0x10 || in.op == 0x12) && in.a < callSites.size())
+        callSites[in.a]++;
+      else if (in.op == 0xD2)
+        reach(in.a);
+      else if (in.op == 0x26)  // table.set
+        changes(in.a, false);
+      else if (in.op == 0x1F)  // no Switch in functions that catch
+        std::fill(constTable.begin(), constTable.end(), (uint8_t)0);
+      else if (in.op == 0xFC && (in.sub == 12 || in.sub == 14 || in.sub == 15 || in.sub == 17))  // init, copy, grow, fill
+        changes(in.sub == 12 ? in.b : in.a, in.sub == 15);
+  }
+  std::vector<uint32_t> refs;
+  for (uint32_t i = 0; i < isRef.size(); i++)
+    if (isRef[i])
+      refs.push_back(i);
+  return makeStubs(refs, err);
+}
+
+bool WasmCode::compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, std::string& err) {
+  CompileOptions opt;
+  opt.optLevel = optLevel;
+  opt.contract = false;   // Wasm forbids contracting separate mul+add into FMA
+  opt.mathErrno = false;  // Wasm f32/f64.sqrt never sets errno (direct hardware sqrtss/sqrtsd)
+  opt.verifyIr = verifyIR;
+  auto img = std::make_unique<JitImage>();
+  StrBuf why;
+  auto run = [&] { return jitCompileIR(M, *target, opt, *img, obj, &why, &syms, nullptr, &cache); };
+  if (!vmWithStack(run)) {
+    err = why.size() ? std::string(why.buf.p, why.size()) : "rivr JIT compile failed";
+    return false;
+  }
+  images.push_back(std::move(img));
+  return true;
+}
+
+// Stubs for those functions that have neither code nor a stub
+bool WasmCode::makeStubs(const std::vector<uint32_t>& funcs, std::string& err) {
+  WasmCompiler c(*this);
+  std::vector<std::pair<uint32_t, u32>> stubs, firsts;  // function or type, and its index in the unit
+  for (uint32_t f : funcs) {
+    if (out.stubFns[f])
+      continue;
+    const uint32_t type = out.fnCanonTypes[f];
+    if (!compileFns[type]) {
+      firsts.push_back({type, c.M.funcs.n});
+      c.compileFirstCall(type);
+      compileFns[type] = (void*)c.M.funcs[firsts.back().second];  // for now: it is in this unit
+    }
+    stubs.push_back({f, c.M.funcs.n});
+    c.compileStub(f);
+  }
+  if (stubs.empty())
+    return true;
+  Obj obj;
+  if (!compile(c.M, c.syms, 1, obj, err)) {
+    for (auto [type, at] : firsts)
+      compileFns[type] = nullptr;
+    return false;
+  }
+  for (auto [type, at] : firsts)
+    compileFns[type] = images.back()->func(obj, at);
+  for (auto [f, at] : stubs) {
+    out.stubFns[f] = images.back()->func(obj, at);
+    out.codeFns[f] = compileFns[out.fnCanonTypes[f]];
+  }
+  return true;
+}
+
+bool WasmCode::makeFunc(uint32_t func, std::string& err) {
+  WasmCompiler c(*this);
+  c.copyLimit = 8 * WasmCompiler::kCopyBytes;
+  if (func >= numImportedFuncs)
+    c.copyLimit += 2 * mod.funcs[func - numImportedFuncs].code.size();
+  const u32 root = c.funcOf(func, true);
+  for (size_t k = 0; k < c.bodies.size(); k++)
+    if (!c.compileBody(c.bodies[k], err))
+      return false;
+  if (!makeStubs(c.externs, err))
+    return false;
+  std::unordered_map<Sym, uint32_t> names;
+  for (uint32_t f : c.externs) {
+    const Sym name = c.M.funcs[c.at.func[f]]->name;
+    names.emplace(name, f);
+    c.syms.push(JitSym{S(name), out.stubFns[f]});
+  }
+  Obj obj;
+  if (!compile(c.M, c.syms, 2, obj, err))
+    return false;
+  JitImage* img = images.back().get();
+  void* fn = img->func(obj, root);
+  out.stubFns[func] = out.codeFns[func] = fn;
+  out.hasCode[func] = true;
+  for (const Site& at : sites[func])
+    if (at.branch)
+      jitPatchBranch(at.img->rwAddr(at.branch), at.branch, fn);
+    else
+      at.img->patchGotSym(at.name, fn);
+  std::vector<Site>().swap(sites[func]);
+  for (const auto* slots : {&img->extRel32, &img->extGot})
+    for (const auto& e : *slots)
+      if (auto it = names.find(e.first); it != names.end() && !out.hasCode[it->second])
+        sites[it->second].push_back({img, slots == &img->extRel32 ? (const void*)(uintptr_t)e.second : nullptr, e.first});
+  return true;
+}
+
+EntryFn WasmCode::entry(uint32_t typeIdx, std::string& err) {
+  typeIdx = mod.canonType[typeIdx];
+  if (!entries[typeIdx]) {
+    WasmCompiler c(*this);
+    char name[64];
+    std::snprintf(name, sizeof name, "wasm_entry_%u", typeIdx);
+    IRFunc* f = vmAddIRFunc(c.M, name, IT_VOID, {IT_W, IT_W, IT_W, IT_W}, true);
+    c.compileEntry(typeIdx, f);
+    Obj obj;
+    if (compile(c.M, c.syms, 2, obj, err))
+      entries[typeIdx] = (EntryFn)images.back()->func(obj, f->index);
+  }
+  return entries[typeIdx];
+}
+
+CompiledModule::CompiledModule() = default;
+CompiledModule::~CompiledModule() = default;
+
+bool CompiledModule::begin(const Module& mod, bool verifyIR, bool guardMem0, std::string& err) {
+  _code = std::make_unique<WasmCode>(mod, *this, guardMem0, verifyIR);
+  hasCode.assign(funcTypeIds.size(), false);
+  return _code->begin(err);
+}
+
+void* CompiledModule::code(uint32_t func, std::string& err) {
+  return hasCode[func] || _code->makeFunc(func, err) ? codeFns[func] : nullptr;
+}
+
+void* CompiledModule::callable(uint32_t func) {
+  std::string err;
+  return stubFns[func] || _code->makeStubs({func}, err) ? stubFns[func] : nullptr;
+}
+
+EntryFn CompiledModule::entry(uint32_t typeIdx, std::string& err) { return _code->entry(typeIdx, err); }
+
+bool CompiledModule::isNoTrap(uint32_t func) const {
+  const Module& mod = _code->mod;
+  const uint32_t imported = _code->numImportedFuncs;
+  return func >= imported && scanBody(mod, mod.funcs[func - imported], func).noTrap;
 }
 
 }  // namespace rivr_wasm

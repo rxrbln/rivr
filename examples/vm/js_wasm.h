@@ -1189,6 +1189,11 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   } keepGuard{rt, keepGf.prev};
   std::shared_ptr<rivr_wasm::Instance> keepInst = wf->inst;
 
+  if (wf->fastKind != 0 && !wf->directFn) {
+    std::string err;
+    wf->directFn = wf->inst->codeOf(wf->funcIdx, err);
+    wf->noTrap = wf->directFn && wf->inst->fnNoTrap(wf->funcIdx);
+  }
   if (wf->directFn && wf->fastKind != 0) {
     JSWasmState* st = rt->wasmState;
     struct WasmDepthGuard {
@@ -1545,9 +1550,8 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
     ft = mod->types[mod->funcs[funcIdx - mod->numImportedFuncs].typeIdx];
   }
 
-  void* directFn = wi->inst->directJitFn(funcIdx);
   uint8_t fastKind = 0;
-  if (directFn && ft.results.size() == 1) {
+  if (ft.results.size() == 1) {
     if (ft.results[0] == rivr_wasm::ValType::I32) {
       if (ft.params.size() == 1 && ft.params[0] == rivr_wasm::ValType::I32)
         fastKind = 1;
@@ -1568,8 +1572,7 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
   rt->gcTop = &gf;
   JSObject* meta = rt->newObject(0, rt->objProto);
   roots[1] = fromPtr(TAG_OBJ, meta);
-  bool noTrap = wi->inst->fnNoTrap(funcIdx);
-  attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, directFn, fastKind, noTrap});
+  attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, nullptr, fastKind, false});
   JSClosure* cl = rt->newClosure(nullptr, natWasmExportedFunc, 1);
   cl->upvals[0] = rt->newUpval(roots[1]);
   cl->nativeLen = (int8_t)std::min<size_t>(ft.params.size(), 127);
@@ -1609,6 +1612,10 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   auto* wi = attachNative<JSWasmInstance, NK_WASM_INSTANCE>(instObj);
   wi->rt = rt;
   wi->inst = inst;
+  inst->compiled = [rt](double ms) {  // this is not the time of the script
+    if (rt->execDeadlineMs > 0.0)
+      rt->execDeadlineMs += ms;
+  };
 
   rivr_wasm::HostImports hostImports;
   std::vector<JSObject*> importedMemObjs;
@@ -2371,6 +2378,70 @@ static bool runWasmHostHookTests(bool verifyIr) {
   return ok;
 }
 
+// Functions are compiled at their first call: in recursions, through tables, after the memory grew, with little stack
+static bool runWasmFirstCallTests(bool verifyIr) {
+  static const char* const kSrc = R"JS(
+    const uleb = n => { const r = []; do { const b = n & 127; n >>>= 7; r.push(n ? b | 128 : b); } while (n); return r; };
+    const sleb = n => { for (const r = [];;) { const b = n & 127; n >>= 7; if (n === (b & 64 ? -1 : 0)) return [...r, b]; r.push(b | 128); } };
+    const vec = a => [...uleb(a.length), ...a.flat()], sec = (id, body) => [id, ...uleb(body.length), ...body];
+    const str = s => vec([...s].map(c => [c.charCodeAt(0)])), I = 0x7f, get = [0x20, 0], one = [0x41, 1], dec = [...get, ...one, 0x6b];
+    const names = ['fact', 'even', 'odd', 'viaTable', 'other', 'load', 'store', 'grow', 'deep', 'leaf', 'tail', 'growAndLoad', 'once'];
+    const call = name => [0x10, names.indexOf(name)], ind = [0x11, 0, 0], ifZero = (yes, no) => [...get, 0x45, 0x04, I, ...yes, 0x05, ...no, 0x0b], num = n => [0x41, ...sleb(n)];
+    const code = {
+      fact: [...get, ...num(2), 0x48, 0x04, I, ...one, 0x05, ...get, ...dec, ...call('fact'), 0x6c, 0x0b],
+      even: ifZero(one, [...dec, ...call('odd')]), odd: ifZero(num(0), [...dec, ...call('even')]),
+      viaTable: ifZero(num(7), [...dec, ...get, ...one, 0x71, ...ind]), other: ifZero(num(9), [...dec, ...num(0), ...ind, ...one, 0x6a]),
+      load: [...get, 0x2d, 0, 0], store: [...get, ...num(42), 0x3a, 0, 0, ...get], grow: [...get, 0x40, 0],
+      deep: ifZero([...get, ...call('leaf')], [...dec, ...call('deep'), ...one, 0x6a]), leaf: [...get, ...one, 0x6a],
+      tail: ifZero(num(5), [...dec, ...num(2), 0x13, 0, 0]),
+      growAndLoad: [...one, ...call('grow'), 0x1a, ...get, ...call('store'), ...call('load'), ...get, ...num(1), 0x6b, ...call('once'), 0x6a],
+      once: [...get, 0x2d, 0, 0, 0x3f, 0, 0x6a],
+    };
+    const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(1, vec([[0x60, 1, I, 1, I]])), ...sec(3, vec(names.map(() => [0]))), ...sec(4, [1, 0x70, 0, 4]), ...sec(5, [1, 1, 1, 8]),
+      ...sec(7, vec([...names.map((n, i) => [...str(n), 0, i]), [...str('table'), 1, 0], [...str('memory'), 2, 0]])), ...sec(9, [1, 0, ...num(0), 0x0b, 3, 3, 4, 10]),
+      ...sec(10, vec(names.map(n => { const b = [0, ...code[n], 0x0b]; return [...uleb(b.length), ...b]; })))]);
+    const mod = new WebAssembly.Module(bytes), make = () => new WebAssembly.Instance(mod).exports, out = [];
+    const a = make(), caught = f => { try { return f(); } catch (e) { return e instanceof Error ? 'error' : typeof e; } };
+    out.push(a.fact(10), a.fact(10), a.even(1000), a.odd(7), a.viaTable(10), a.viaTable(11), a.other(3), a.tail(200000));
+    out.push(caught(() => a.load(70000)), a.grow(1), a.load(70000), a.store(70000), a.load(70000), a.growAndLoad(150000), a.memory.buffer.byteLength, a.growAndLoad(200000), caught(() => a.load(65536 * 4)));
+    const b = make(), f = b.table.get(1); a.table.set(3, f); out.push(f(4), a.table.get(3)(5), a.table.get(3) === f, b.other(5)); a.table.set(0, b.leaf); out.push(a.other(1), a.other(1), b.viaTable(2));
+    // the first call of leaf() happens with little of the stack left
+    let most = 1, over = 0; for (let n = 1000; !over; n *= 2) caught(() => make().deep(n)) === n + 1 ? most = n : over = n;
+    for (; over - most > 16;) { const n = (over + most) >> 1; caught(() => make().deep(n)) === n + 1 ? most = n : over = n; }
+    out.push(most > 2000, make().deep(most - 8) === most - 7, caught(() => make().deep(100000000)), a.deep(3));
+    let hot = 0; const c = make(); for (let i = 0; i < 20000; i++) hot += c.leaf(i) + c.other(i & 3); out.push(hot);
+    // a table that grows behind a try block: block try_table end end, ref.func 1, i32.const 3, table.grow, call_indirect of 2
+    const grows = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 3, 2, 0, 0, 4, 4, 1, 112, 0, 1, 7, 9, 2, 1, 97, 0, 0, 1, 98, 0, 1, 10, 32, 2, 24, 0, 2, 64, 31, 64, 1, 2, 0, 11, 11, 210, 1, 65, 3, 252, 15, 0, 26, 65, 2, 17, 0, 0, 11, 5, 0, 65, 205, 0, 11]);
+    out.push(new WebAssembly.Instance(new WebAssembly.Module(grows)).exports.a());
+    out.join();
+  )JS";
+  static const char* const kWant = "3628800,3628800,1,1,13,14,10,5,error,1,0,70000,42,45,196608,46,error,11,11,true,11,2,2,9,true,true,error,4,200195000,77";
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt;
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    const std::string got = rt.toString(rt.evalSource(kSrc, true));
+    if (got != kWant) {
+      fprintf(stderr, "FAIL first calls of WebAssembly functions (jit=%d): %s\n", mode, got.c_str());
+      ok = false;
+    }
+    if (mode)
+      continue;
+    // the time of the compiler is not the time of the script
+    rt.evalSource("const late = make();", false);
+    const double start = rt.execDeadlineMs = vmNowMs() + 1e7;
+    rt.evalSource("late.fact(3);", false);
+    const double first = rt.execDeadlineMs;
+    rt.evalSource("late.fact(4);", false);
+    if (first <= start || rt.execDeadlineMs != first) {
+      fprintf(stderr, "FAIL time of the compiler at the first call: %f ms, then %f ms\n", first - start, rt.execDeadlineMs - first);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 #ifndef RIVR_JS_EMBED
 static int runWasmJsTests(bool verifyIr) {
   static const char* kWasmJsTestSrc = R"JS(
@@ -2772,6 +2843,7 @@ static int runWasmJsTests(bool verifyIr) {
     }
   }
   ok &= runWasmHostHookTests(verifyIr);
+  ok &= runWasmFirstCallTests(verifyIr);
   printf("WebAssembly JS API (validate/Module/Instance/Memory/SAB/Mem64/Table/Global/Tag/Exception/streaming): %s\n",
          ok ? "OK" : "FAIL");
   return ok ? 0 : 1;

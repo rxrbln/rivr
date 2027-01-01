@@ -373,19 +373,8 @@ struct Module {
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
 
-  // Helper: whether memory `idx` (imported + defined) is memory64
-  bool memIs64(uint32_t idx) const {
-    uint32_t k = 0;
-    for (const Import& imp : imports) {
-      if (imp.kind == 2) {
-        if (k == idx)
-          return imp.memLimits.is64;
-        k++;
-      }
-    }
-    uint32_t def = idx - k;
-    return def < memories.size() ? memories[def].limits.is64 : false;
-  }
+  std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
+  bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
   uint32_t totalMems() const { return numImportedMems + (uint32_t)memories.size(); }
   uint32_t totalTables() const { return numImportedTables + (uint32_t)tables.size(); }
   uint32_t totalTags() const { return numImportedTags + (uint32_t)tags.size(); }
@@ -583,6 +572,7 @@ enum TrapCode : int32_t {
   TRAP_STACK_OVERFLOW = 11,
   TRAP_EXCEPTION = 12,
   TRAP_NULL_EXN = 13,
+  TRAP_COMPILE = 14,
 };
 
 const char* trapMessage(int32_t code);
@@ -605,7 +595,7 @@ struct alignas(16) WasmCtx {
   TableView* tables = nullptr;       // offset 24
   uint32_t numTables = 0;            // offset 32
   int32_t trap = 0;                  // offset 36
-  void** jitFns = nullptr;           // offset 40
+  void** jitFns = nullptr;           // offset 40: what references call, the code or a stub
   uint64_t* argBuf = nullptr;        // offset 48
   uint64_t* retBuf = nullptr;        // offset 56
   Instance* inst = nullptr;          // offset 64
@@ -617,6 +607,8 @@ struct alignas(16) WasmCtx {
   FastHost* fastHosts = nullptr;     // offset 104: direct typed host import callbacks
   uint32_t exnDepth = 0;             // offset 112: active try_table nesting depth
   uint32_t lastGrowEpoch = 0;        // offset 116: cached gGrowEpoch from last sync
+  void** codeFns = nullptr;          // offset 120: what the stubs call
+  uint32_t lazyIdx = 0;              // offset 128: the function whose stub runs
 };
 
 extern std::atomic<uint32_t> gGrowEpoch;
@@ -640,25 +632,38 @@ static_assert(offsetof(WasmCtx, stackLimit) == 96);
 static_assert(offsetof(WasmCtx, fastHosts) == 104);
 static_assert(offsetof(WasmCtx, exnDepth) == 112);
 static_assert(offsetof(WasmCtx, lastGrowEpoch) == 116);
+static_assert(offsetof(WasmCtx, codeFns) == 120);
+static_assert(offsetof(WasmCtx, lazyIdx) == 128);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
 
+// Calls the code `fn` of a function: args and res have 16 bytes for each value
+using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res, void* fn);
+
+struct WasmCode;
+
+// The functions of an instance; each is compiled when it is called for the first time
 struct CompiledModule {
-  JitImage img;
-  Obj obj;
-  std::vector<void*> jitFns;
-  std::vector<void*> entryFns;
+  std::vector<void*> stubFns;  // what can be called: the code or a stub, null if nobody asked for it
+  std::vector<void*> codeFns;  // what the stub calls
+  std::vector<bool> hasCode;
   std::vector<uint32_t> funcTypeIds;
   std::vector<uint32_t> fnCanonTypes;
-  std::vector<uint8_t> fnNoTrap;
-  uint32_t numImportedFuncs = 0;
   uint32_t maxParams = 0;
   uint32_t maxResults = 0;
-};
 
-bool compileModule(const Module& mod, CompiledModule& out, bool verifyIR, std::string& err, bool guardMem0 = false,
-                   bool tierFast = false);
+  CompiledModule();
+  ~CompiledModule();
+  bool begin(const Module& mod, bool verifyIR, bool guardMem0, std::string& err);  // mod stays until the end
+  void* code(uint32_t func, std::string& err);
+  void* callable(uint32_t func);
+  EntryFn entry(uint32_t typeIdx, std::string& err);
+  bool isNoTrap(uint32_t func) const;
+
+private:
+  std::unique_ptr<WasmCode> _code;
+};
 
 using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>;
 
@@ -671,8 +676,6 @@ struct HostImports {
   std::unordered_map<std::string, std::shared_ptr<Global>> globals;
   std::unordered_map<std::string, std::shared_ptr<Tag>> tags;
 };
-
-using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res);
 
 class Instance : public std::enable_shared_from_this<Instance> {
 public:
@@ -689,13 +692,17 @@ public:
   bool callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std::vector<Val>& results,
                      std::string* outError = nullptr);
 
-  // Zero-allocation trap-safe direct JIT call fast paths (used by jsjit -> wasmjit bridge).
-  void* directJitFn(uint32_t funcIdx) const {
-    return (_compiled && funcIdx < _compiled->jitFns.size()) ? _compiled->jitFns[funcIdx] : nullptr;
+  // The code of a function, compiled if there is none yet, or null with the reason in err
+  void* codeOf(uint32_t funcIdx, std::string& err);
+  void* firstCall() {  // of ctx->lazyIdx, by its stub
+    std::string err;
+    return codeOf(_ctx.lazyIdx, err);
   }
+  std::function<void(double)> compiled;  // told how many milliseconds the compiler took
   bool fnNoTrap(uint32_t funcIdx) const {
-    return _compiled && funcIdx < _compiled->fnNoTrap.size() && _compiled->fnNoTrap[funcIdx] != 0;
+    return _compiled && funcIdx < _compiled->funcTypeIds.size() && _compiled->isNoTrap(funcIdx);
   }
+  // Zero-allocation trap-safe direct JIT call fast paths (used by jsjit -> wasmjit bridge).
   const FuncType* funcTypeOf(uint32_t funcIdx) const {
     if (!_compiled || funcIdx >= _compiled->funcTypeIds.size())
       return nullptr;
@@ -734,10 +741,12 @@ public:
   bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);
 
 private:
-  [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes);
+  [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn);
+  void replaceStubs();
 
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;
+  size_t _stubWork = 0;  // bytes compiled since the tables were searched for stubs
   std::vector<std::shared_ptr<Memory>> _mems;
   std::vector<std::shared_ptr<Table>> _tables;
   std::vector<std::shared_ptr<Global>> _globals;
@@ -777,6 +786,7 @@ void rivr_wasm_table_copy(WasmCtx* ctx, uint32_t dstTbl, uint32_t srcTbl, uint32
 int32_t rivr_wasm_table_grow(WasmCtx* ctx, uint32_t tblIdx, uint64_t initRef, uint32_t delta);
 void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
+void* rivr_wasm_first_call(WasmCtx* ctx);
 void rivr_wasm_sync_fast_ctx(WasmCtx* ctx);
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);

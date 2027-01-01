@@ -51,6 +51,7 @@ const char* trapMessage(int32_t code) {
   case TRAP_OOB_TABLE: return "wasm trap: out of bounds table access";
   case TRAP_STACK_OVERFLOW: return "wasm trap: call stack exhausted";
   case TRAP_EXCEPTION: return "wasm trap: uncaught exception";
+  case TRAP_COMPILE: return "wasm trap: the function could not be compiled";
   case TRAP_NULL_EXN: return "wasm trap: null exception reference";
   default: return "wasm trap";
   }
@@ -605,13 +606,58 @@ void Global::setVal(const Val& v) {
 
 TableEntry Instance::makeFuncTableEntry(uint32_t funcIdx) {
   TableEntry e;
-  if (_compiled && funcIdx < _compiled->jitFns.size()) {
-    e.jitFn = _compiled->jitFns[funcIdx];
+  if (_compiled && funcIdx < _compiled->funcTypeIds.size()) {
+    e.jitFn = _compiled->callable(funcIdx);
     e.rawRef = funcIdx;
     e.canonType = funcIdx < _compiled->fnCanonTypes.size() ? _compiled->fnCanonTypes[funcIdx] : 0;
     e.ownerCtx = &_ctx;
   }
   return e;
+}
+
+void* Instance::codeOf(uint32_t funcIdx, std::string& err) {
+  if (!_compiled || funcIdx >= _compiled->funcTypeIds.size()) {
+    err = "invalid wasm function index";
+    return nullptr;
+  }
+  if (_compiled->hasCode[funcIdx])
+    return _compiled->codeFns[funcIdx];
+  const double from = vmNowMs();
+  void* fn = _compiled->code(funcIdx, err);
+  const size_t imported = _mod->numImportedFuncs;
+  _stubWork += 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
+  replaceStubs();
+  if (compiled)
+    compiled(vmNowMs() - from);
+  return fn;
+}
+
+// Puts the code into the tables in place of the stubs, when as much was compiled as there is to search
+void Instance::replaceStubs() {
+  size_t entries = 0;
+  for (const auto& t : _tables)
+    entries += t && t->elemType() == ValType::FuncRef ? t->size() : 0;
+  for (const auto& vals : _elemValues)
+    entries += vals.size();
+  if (_stubWork < entries / 16)
+    return;
+  _stubWork = 0;
+  auto replace = [&](TableEntry& e) {
+    if (e.ownerCtx == &_ctx && e.jitFn && e.rawRef < _compiled->stubFns.size())
+      e.jitFn = _compiled->stubFns[e.rawRef];
+  };
+  for (const auto& t : _tables)
+    if (t && t->elemType() == ValType::FuncRef)
+      std::for_each(t->data(), t->data() + t->size(), replace);
+  for (auto& vals : _elemValues)
+    std::for_each(vals.begin(), vals.end(), replace);
+}
+
+void* rivr_wasm_first_call(WasmCtx* ctx) {
+  void* fn = ctx->inst->firstCall();
+  if (!fn)
+    rivr_wasm_trap(ctx, TRAP_COMPILE);
+  return fn;
 }
 
 bool Instance::evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err) {
@@ -848,7 +894,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   bool guardMem0 = (sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded());
   _compiled = std::make_shared<CompiledModule>();
   std::string compErr;
-  if (!compileModule(*_mod, *_compiled, verifyIR, compErr, guardMem0))
+  if (!_compiled->begin(*_mod, verifyIR, guardMem0, compErr))
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
 
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
@@ -1009,12 +1055,13 @@ void Instance::syncCtx() {
   _ctx.tables = _tableViews.empty() ? nullptr : _tableViews.data();
   _ctx.numTables = (uint32_t)_tableViews.size();
   _ctx.trap = 0;
-  _ctx.jitFns = (_compiled && !_compiled->jitFns.empty()) ? _compiled->jitFns.data() : nullptr;
+  _ctx.jitFns = _compiled ? _compiled->stubFns.data() : nullptr;
+  _ctx.codeFns = _compiled ? _compiled->codeFns.data() : nullptr;
   _ctx.argBuf = _argBuf.empty() ? nullptr : _argBuf.data();
   _ctx.retBuf = _retBuf.empty() ? nullptr : _retBuf.data();
   _ctx.inst = this;
   _ctx.fnCanonTypes = (_compiled && !_compiled->fnCanonTypes.empty()) ? _compiled->fnCanonTypes.data() : nullptr;
-  _ctx.numFuncs = _compiled ? (uint32_t)_compiled->jitFns.size() : 0;
+  _ctx.numFuncs = _compiled ? (uint32_t)_compiled->stubFns.size() : 0;
   _ctx.numMems = (uint32_t)_memViews.size();
   _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
   _ctx.stackLimit = vmGetStackLimit();
@@ -1055,7 +1102,7 @@ void Instance::syncFastCtx() {
   }
 }
 
-[[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes) {
+[[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn) {
   TrapFrame frame;
   setupTrapFrame(frame, &_ctx, _mems);
   gTrapFrame = &frame;
@@ -1069,7 +1116,7 @@ void Instance::syncFastCtx() {
     _ctx.trap = 0;
     return tcode;
   }
-  entry(&_ctx, rawArgs, rawRes);
+  entry(&_ctx, rawArgs, rawRes, fn);
   gExnFrame = savedExn;
   gTrapFrame = frame.prev;
   return 0;
@@ -1208,9 +1255,12 @@ bool Instance::call(const std::string& exportName, const std::vector<Val>& args,
 
 bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std::vector<Val>& results,
                              std::string* outError) {
-  if (!_compiled || funcIdx >= _compiled->entryFns.size()) {
+  std::string why;
+  void* fn = codeOf(funcIdx, why);
+  EntryFn entry = fn ? _compiled->entry(_compiled->funcTypeIds[funcIdx], why) : nullptr;
+  if (!entry) {
     if (outError)
-      *outError = "invalid wasm function index";
+      *outError = why;
     return false;
   }
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[funcIdx]];
@@ -1231,9 +1281,8 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
 
   std::vector<uint64_t> rawRes(ft.results.size() * 2, 0);
   syncCtx();
-  auto entry = reinterpret_cast<EntryFn>(_compiled->entryFns[funcIdx]);
   int trap = invokeEntryWithTrap(entry, rawArgs.empty() ? nullptr : rawArgs.data(),
-                                 rawRes.empty() ? nullptr : rawRes.data());
+                                 rawRes.empty() ? nullptr : rawRes.data(), fn);
   if (trap != 0) {
     if (outError)
       *outError = trapMessage(trap);

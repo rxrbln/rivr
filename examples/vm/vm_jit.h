@@ -109,6 +109,36 @@ inline uintptr_t vmGetStackLimit(size_t reserveBytes = 512u * 1024u) {
   return 0;
 }
 
+// Runs fn() where the compiler has room for its recursion: on this stack, or on another one if that is almost used up
+template <class Fn>
+bool vmWithStack(Fn& fn) {
+#if defined(__linux__) && !defined(__hppa__)
+  constexpr size_t kNeeded = 1u << 20, kOther = 8u << 20;
+  const uintptr_t end = vmGetStackLimit(0);
+  if (end && vmCurrentStackPtr() - end < kNeeded) {
+    struct Job {
+      Fn& fn;
+      bool ok;
+    } job{fn, false};
+    pthread_attr_t attr;
+    pthread_t thread;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kOther);
+    auto run = [](void* p) -> void* {
+      ((Job*)p)->ok = ((Job*)p)->fn();
+      return nullptr;
+    };
+    const int failed = pthread_create(&thread, &attr, run, &job);
+    pthread_attr_destroy(&attr);
+    if (!failed) {
+      pthread_join(thread, nullptr);
+      return job.ok;
+    }
+  }
+#endif
+  return fn();
+}
+
 inline bool vmStackOverflow(uintptr_t sp, uintptr_t limit) {
   if (!limit)
     return false;

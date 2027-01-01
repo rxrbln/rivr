@@ -496,9 +496,10 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
           out.numImportedFuncs++;
         else if (imp.kind == 1)
           out.numImportedTables++;
-        else if (imp.kind == 2)
+        else if (imp.kind == 2) {
           out.numImportedMems++;
-        else if (imp.kind == 3)
+          out.mems64.push_back(imp.memLimits.is64);
+        } else if (imp.kind == 3)
           out.numImportedGlobals++;
         else if (imp.kind == 4)
           out.numImportedTags++;
@@ -600,6 +601,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (!s.readMemLimits(m.limits))
           return fail("bad memory entry");
         out.memories.push_back(m);
+        out.mems64.push_back(m.limits.is64);
       }
       if (!s.eof())
         return fail("trailing bytes in memory section");
