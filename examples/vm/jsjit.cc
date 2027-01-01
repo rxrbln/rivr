@@ -7819,6 +7819,29 @@ struct JSRuntime : JSIntrinsics {
         o, JSArrayBuffer{data, byteLen, shared, resizable ? allocLen : byteLen, resizable, false});
     return o;
   }
+  // A new buffer takes the memory of `from`, which is detached; without room for more bytes nothing happens
+  JSObject* moveArrayBuffer(JSObject* from, u32 byteLen, bool resizable = false, u32 maxByteLen = 0) {
+    const u32 allocLen = resizable ? std::max(byteLen, maxByteLen) : byteLen;
+    JSVal root = fromPtr(TAG_OBJ, from);
+    GcFrame gf{gcTop, &root, 1};
+    gcTop = &gf;
+    JSObject* o = newObject(0, abProto);
+    gcTop = gf.prev;
+    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(from);
+    const u32 had = ab->resizable ? ab->maxByteLen : ab->byteLen, keep = std::min(ab->byteLen, byteLen);
+    uint8_t* data = had == allocLen && ab->data ? ab->data : (uint8_t*)std::realloc(ab->data, allocLen ? allocLen : 1);
+    if (!data)
+      throwRangeError("Array buffer allocation failed");
+    if (allocLen > keep && (allocLen > had || keep < ab->byteLen))
+      memset(data + keep, 0, allocLen - keep);
+    if (allocLen > had) {
+      taAllocBytes += allocLen - had;
+      noteBytes(allocLen - had);
+    }
+    attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(o, JSArrayBuffer{data, byteLen, false, resizable ? allocLen : byteLen, resizable, false});
+    detachArrayBuffer(from);
+    return o;
+  }
   // An old typed array may get a young buffer object
   void setTypedBuffer(JSTypedArray* t, JSObject* ab) {
     if (t->bufferObj != ab && (t->flags & GC_MARK))
@@ -24200,9 +24223,45 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
 static JSVal natStructuredClone(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     return JS_UNDEF;
-  size_t savedTop = rt->vtop;
+  const size_t savedTop = rt->vtop;
   OnFrame<std::unordered_map<JSVal, JSVal>> seen(rt);
-  JSVal res = structuredCloneRec(rt, a[0], seen);
+  const JSVal list = n > 1 && !isNullish(a[1]) ? rt->getProp(a[1], rt->internProp("transfer")) : JS_UNDEF;
+  OnFrame<std::vector<JSVal>> moved(rt);
+  auto keepRoot = [&](JSVal v) {
+    if (rt->vtop >= rt->vstack.size())
+      rt->vstack.resize(rt->vstack.size() * 2, JS_UNDEF);
+    rt->vstack[rt->vtop++] = v;
+  };
+  if (list != JS_UNDEF)
+    static_cast<std::vector<JSVal>&>(moved) = rt->iterableToVec(list);
+  for (const JSVal v : moved)
+    keepRoot(v);
+  OnFrame<std::vector<JSVal>> made(rt);
+  // Until the copy is complete both objects have the memory and only the old one owns it
+  for (const JSVal v : moved) {
+    auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(v);
+    if (!ab || ab->shared || ab->external || ab->detached || seen.count(v))
+      rt->throwVal(makeDomError(rt, "DataCloneError", "A value in the transfer list could not be transferred"));
+    JSObject* o = rt->newObject(0, rt->abProto);
+    attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(o, JSArrayBuffer{ab->data, ab->byteLen, false, ab->maxByteLen, ab->resizable, false, true});
+    made.push_back(fromPtr(TAG_OBJ, o));
+    keepRoot(made.back());
+    seen[v] = made.back();
+  }
+  const JSVal res = structuredCloneRec(rt, a[0], seen);
+  for (const JSVal v : moved)
+    if (asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(v)->detached) {
+      for (const JSVal m : made)
+        rt->detachArrayBuffer(asPtr<JSObject>(m));
+      rt->throwVal(makeDomError(rt, "DataCloneError", "An ArrayBuffer in the transfer list is detached"));
+    }
+  for (size_t i = 0; i < moved.size(); i++) {
+    auto* from = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(moved[i]);
+    auto* to = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(made[i]);
+    to->byteLen = from->byteLen;
+    to->external = false;
+    rt->detachArrayBuffer(asPtr<JSObject>(moved[i]));
+  }
   rt->vtop = savedTop;
   return res;
 }
@@ -24847,22 +24906,17 @@ static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(th);
   if (!ab || ab->shared)
     rt->throwTypeError("Not an ArrayBuffer");
+  const double want = n > 0 && a[0] != JS_UNDEF ? std::trunc(rt->toNumberVal(a[0])) : ab->byteLen;  // may run code
+  if (want < 0 || want > 9007199254740991.0)
+    rt->throwRangeError("Invalid array buffer length");
   if (ab->detached)
     rt->throwTypeError("Cannot transfer a detached ArrayBuffer");
   if (ab->external)
     rt->throwTypeError("Cannot transfer an external ArrayBuffer");
-  int64_t nl = (n > 0 && a[0] != JS_UNDEF) ? (int64_t)rt->toNumberVal(a[0]) : (int64_t)ab->byteLen;
-  if (nl < 0 || (!toFixed && ab->resizable && (uint64_t)nl > ab->maxByteLen))
+  const bool resizable = !toFixed && ab->resizable;
+  if (want > (resizable ? ab->maxByteLen : UINT32_MAX))
     rt->throwRangeError("Invalid newByteLength for ArrayBuffer transfer");
-  bool newRes = !toFixed && ab->resizable;
-  u32 newMax = newRes ? ab->maxByteLen : (u32)nl;
-  JSObject* out = rt->newArrayBuffer((u32)nl, false, newRes, newMax);
-  u32 copyLen = std::min<u32>(ab->byteLen, (u32)nl);
-  if (copyLen && ab->data)
-    memcpy(asNative<JSArrayBuffer, NK_ARRAYBUFFER>(out)->data, ab->data, copyLen);
-  std::free(ab->data);
-  rt->detachArrayBuffer(asPtr<JSObject>(th));
-  return fromPtr(TAG_OBJ, out);
+  return fromPtr(TAG_OBJ, rt->moveArrayBuffer(asPtr<JSObject>(th), std::isnan(want) ? 0u : (u32)want, resizable, ab->maxByteLen));
 }
 [[gnu::noinline, gnu::cold]] static JSVal natAbTransfer(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return abTransferImpl(rt, th, a, n, false);
@@ -90566,6 +90620,37 @@ T("empty views", () => { const b = new ArrayBuffer(8), a = [new Uint16Array(b, 4
 { const u = new Float64Array(1000).fill(2), step = i => { if (i === 5000) u.buffer.transfer(); return u.length; }; let n = 0, un = 0; for (let i = 0; i < 10000; i++) { const l = step(i); if (u[i % 1000] === undefined) un++; n += l; } T("in the loop", () => [n, un], "5000000,5000"); }
 )JS";
 
+// The memory moves to the new buffer: its length, its views and what is behind the old length
+static const char* const kTransferScript = R"JS(
+var bad = [];
+const t = (name, want, f) => { let r; try { r = JSON.stringify(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(name + "=" + r + " want " + want); };
+const mk = (n, max) => { const b = max ? new ArrayBuffer(n, { maxByteLength: max }) : new ArrayBuffer(n); new Uint8Array(b).fill(7); return b; }, all = b => [...new Uint8Array(b)].join("");
+t("same", '["7777",true,0]', () => { const b = mk(4), c = b.transfer(); return [all(c), b.detached, b.byteLength]; });
+t("grow", '"77770000"', () => all(mk(4).transfer(8)));
+t("shrink", '"77"', () => all(mk(4).transfer(2)));
+t("nothing", '[0,0]', () => [mk(4).transfer(0).byteLength, mk(0).transfer().byteLength]);
+t("from nothing", '"000"', () => all(mk(0).transfer(3)));
+t("resizable", '["77",8,"77000000"]', () => { const c = mk(4, 8).transfer(2), one = all(c), max = c.maxByteLength; c.resize(8); return [one, max, all(c)]; });
+t("resizable grows", '"777700"', () => all(mk(4, 8).transfer(6)));
+t("resizable to fixed", '["7777",false,4]', () => { const c = mk(4, 8).transferToFixedLength(); return [all(c), c.resizable, c.maxByteLength]; });
+t("fixed longer than max", '"7777000000"', () => all(mk(4, 8).transferToFixedLength(10)));
+t("too long", "RangeError", () => mk(4, 8).transfer(9)); t("negative", "RangeError", () => mk(4).transfer(-1)); t("fraction", '[2,0,4]', () => [2.9, NaN, undefined].map(n => mk(4).transfer(n).byteLength));
+t("minus fraction", "0", () => mk(4).transfer(-0.5).byteLength);
+t("twice", "TypeError", () => { const b = mk(4); b.transfer(); b.transfer(); });
+t("length detaches", "TypeError", () => { const b = mk(4); b.transfer({ valueOf() { b.transfer(); return 4; } }); });
+t("length resizes", '"7"', () => { const b = mk(4, 8); return all(b.transfer({ valueOf() { b.resize(1); return 1; } })); });
+t("many", "960", () => { let b = mk(65536), n = 0; for (let i = 0; i < 960; i++) { const u = new Uint8Array(b); u[i] = 1; b = b.transfer(); if (u.length === 0 && new Uint8Array(b)[i] === 1) n++; } return n; });
+t("clone", '["7777",true,true,"77",4]', () => { const b = mk(4), c = structuredClone({ b, u: new Uint8Array(b, 2), d: new DataView(b) }, { transfer: [b] }); return [all(c.b), b.detached, c.u.buffer === c.b, [...c.u].join(""), c.d.byteLength]; });
+t("clone without", '["7777",false]', () => { const b = mk(4); return [all(structuredClone(b, { transfer: [] })), b.detached]; });
+t("clone not in value", '[1,true]', () => { const b = mk(4); return [structuredClone(1, { transfer: new Set([b]) }), b.detached]; });
+t("clone resizable", '["77770",8]', () => { const c = structuredClone(mk(4, 8), {}), b = mk(4, 8), d = structuredClone(b, { transfer: [b] }); d.resize(5); return [all(d), c.maxByteLength]; });
+t("clone error keeps", '["E",false,"7777"]', () => { const b = mk(4); let e; try { structuredClone({ b, get x() { throw "E"; } }, { transfer: [b] }); } catch (x) { e = x; } return [e, b.detached, all(b)]; });
+t("clone detaches", "DataCloneError", () => { const b = mk(4); structuredClone({ b, get x() { b.transfer(); } }, { transfer: [b] }); });
+t("clone twice", "DataCloneError", () => { const b = mk(4); structuredClone(b, { transfer: [b, b] }); });
+t("clone no buffer", "DataCloneError", () => structuredClone(1, { transfer: [{}] }));
+t("clone shared", "DataCloneError", () => structuredClone(1, { transfer: [new SharedArrayBuffer(1)] }));
+)JS";
+
 static const char* const kJitSafetyScript = R"JS(
 var bad = [];
 // 1. Polymorphic pure-method deopt with short-circuit && / ||, Math, %, default params, mustThrow, LoadGlobal-in-ternary
@@ -95096,6 +95181,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     if (!runScriptRegressions("string loop", {kStringLoopScript}, verifyIr))
       ok = false;
     // 20. Detached ArrayBuffers
+    if (!runScriptRegressions("transferred buffer", {kTransferScript}, verifyIr))
+      ok = false;
     if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
       ok = false;
     // 21. Functions compiled at their first call
