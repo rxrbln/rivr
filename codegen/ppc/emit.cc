@@ -1069,8 +1069,10 @@ struct PpcEmitter : Emitter {
       if (obj || pic || jit)
         b32(62u << 26 | R2 << 21 | R1 << 16 | 24);  // std r2, 24(r1)
       b32(0x4E800421);                              // bctrl
-      if (obj || pic || jit)
+      if (obj || pic || jit) {
         b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1)
+        behindCall = 4;
+      }
       break;
     case P_LA:
     case P_LAF:
@@ -1129,10 +1131,13 @@ struct PpcEmitter : Emitter {
         b32(m.imm > 0 ? 0x4CC63242 : 0x4CC63182);  // creqv/crxor 6, 6, 6
       reloc(REL_REL24, RS_FUNC, m.sym);
       b32(18u << 26 | 1);
-      if (!w32 && jit && !o.ir->funcs[m.sym]->blocks.n)
+      if (!w32 && jit && !o.ir->funcs[m.sym]->blocks.n) {
         b32(58u << 26 | R2 << 21 | R1 << 16 | 24);  // ld r2, 24(r1) after JIT PLT stub
-      else if (!w32 && obj && o.ir->funcs[m.sym]->exported)
+        behindCall = 4;
+      } else if (!w32 && obj && o.ir->funcs[m.sym]->exported) {
         b32(0x60000000);
+        behindCall = 4;
+      }
       break;
     case P_TAIL:
       if (m.nu) {

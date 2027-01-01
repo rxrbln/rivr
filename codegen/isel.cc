@@ -2642,16 +2642,35 @@ void ISel::phiCopies(Block* b) {
 }
 
 void ISel::safepoint(Inst* i) {
-  u32 n = i->args.n;
+  u32 n = i->args.n, from = cb->insts.n, call = from;
+  mf.hasSafepoints = true;
+  // the table's entry has the return address of a call before it: no code of its own in between, constants before the call
+  Vec<u32> regs;
+  for (Inst* a : i->args)
+    regs.push(reg(a));
+  while (call && (cb->insts[call - 1].flags & MF_DBG))
+    call--;
+  bool clob = false;
+  if (cb->insts.n > from && call) {
+    Vec<u32> uses, defs;
+    instOperands(*tgt, mf, cb->insts[call - 1], uses, defs, clob);
+  }
+  for (u32 k = from; k < cb->insts.n && clob && tgt->remat(cb->insts[k]); k++) {
+    const MInst m = cb->insts[k];
+    for (u32 j = k; j >= call; j--)
+      cb->insts[j] = cb->insts[j - 1];
+    cb->insts[call++ - 1] = m;
+  }
   for (u32 k = 0; k < n || k == 0; k += 4) {
     MInst m;
+    m.imm = 0xE4;  // places 0 to 3
     m.op = OP_SAFEPOINT;
     m.flags = MF_SIDE;
     m.sym = (u32)i->imm;
     u32 cnt = k < n ? std::min(4u, n - k) : 0u;
     m.nu = (u8)cnt;
     for (u32 j = 0; j < cnt; j++)
-      m.r[j] = reg(i->args[k + j]);
+      m.r[j] = regs[k + j];
     put(m);
   }
 }

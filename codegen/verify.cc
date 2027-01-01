@@ -71,7 +71,8 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
       u32 n = m.nd + m.nu;
       if (n > countof(m.r))
         fail("too many register operands");
-      if ((m.op == OP_DBG) != bool(m.flags & MF_DBG))
+      // a safepoint becomes a marker with the allocation
+      if ((m.op == OP_DBG || (allocated && m.op == OP_SAFEPOINT)) != bool(m.flags & MF_DBG))
         fail("inconsistent debug marker");
       if (m.op == OP_DBG) {
         if (n || dbgPieces(m) > DBG_PIECES)
@@ -86,8 +87,14 @@ void verifyMIR(Target& T, const IRModule& M, const MFunc& f, bool allocated) {
         }
         continue;
       }
-      if (m.op == OP_SAFEPOINT)
+      if (m.op == OP_SAFEPOINT) {
+        for (u32 j = 0; j < m.nu; j++)
+          reg(m.r[j]);
+        for (u32 j = m.nu; j < m.nu + m.aux; j++)
+          if (j >= countof(m.r) || m.r[j] >= f.slots.n || !f.slots[m.r[j]].size)
+            fail("invalid stack slot of a safepoint");
         continue;
+      }
       if (ended)
         fail("instruction after unconditional terminator");
       if (left && behind == ~0u)

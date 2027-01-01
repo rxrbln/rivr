@@ -316,6 +316,9 @@ struct Spills {
       set(p, ns + a);
   }
 
+  // a marker is no instruction, but a safepoint reads what its table names
+  static bool real(const MInst& m) { return !(m.flags & MF_DBG) || m.op == OP_SAFEPOINT; }
+
   // backward over m: g gets the slots and registers it reads, k (while
   // solving) what it writes, unless keep; true: m is a dead spill access
   RIVR_NOINLINE bool back(const MInst& m, u64* g, u64* k, bool keep) {
@@ -329,6 +332,14 @@ struct Spills {
     if (m.op == OP_ASM) {
       for (u32 r = 0; r < NPHYS; r++)
         set(g, ns + r);
+      return false;
+    }
+    if (m.op == OP_SAFEPOINT) {
+      for (u32 j = 0; j < m.nu + m.aux; j++)
+        if (j < m.nu)
+          setReg(g, m.r[j]);
+        else
+          set(g, m.r[j] - first);
       return false;
     }
     i32 s = slotOf(f, m, first);
@@ -372,7 +383,7 @@ struct Spills {
     kill.assign(nb * W, 0);
     for (u32 b = 0; b < nb; b++)
       for (u32 k = f.blocks[b].insts.n; k-- > 0;)
-        if (!(f.blocks[b].insts[k].flags & MF_DBG))
+        if (real(f.blocks[b].insts[k]))
           back(f.blocks[b].insts[k], gen.p + b * W, kill.p + b * W, open[b]);
     solveLiveness(f, W, gen, kill, lin, &lout);
   }
@@ -416,7 +427,7 @@ struct Spills {
         cur[w] = lout[b * W + w];
       u32 keep = is.n;
       for (u32 k = is.n; k-- > 0;) {
-        if (!(is[k].flags & MF_DBG) && back(is[k], cur.p, nullptr, open[b])) {
+        if (real(is[k]) && back(is[k], cur.p, nullptr, open[b])) {
           if (spillStoreReg(is[k]) >= 0)
             lost[is[k].sym - first] = 1;
           else if (dbg)
@@ -503,7 +514,7 @@ struct Spills {
             continue;
           }
         }
-        if (!(is[k].flags & MF_DBG))
+        if (real(is[k]))
           back(is[k], cur.p, nullptr, open[b]);
       }
     }
@@ -599,6 +610,9 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
     u64 *g = gen.p + (size_t)b * W, *k = kill.p + (size_t)b * W;
     for (u32 j = mb.insts.n; j-- > 0;) {
       const MInst& m = f.blocks[b].insts[j];
+      if (m.op == OP_SAFEPOINT)
+        for (u32 q = m.nu; q < m.nu + m.aux; q++)
+          set(g, m.r[q] - first);
       i32 s = slotOf(f, m, first);
       if (s < 0)
         continue;
@@ -625,6 +639,9 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
       live[w] = lout.p[(size_t)b * W + w];
     for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
       const MInst& m = f.blocks[b].insts[j];
+      if (m.op == OP_SAFEPOINT)
+        for (u32 q = m.nu; q < m.nu + m.aux; q++)
+          set(live.p, m.r[q] - first);
       i32 s = slotOf(f, m, first);
       if (s < 0)
         continue;
@@ -796,7 +813,10 @@ void coalesceSlots(MFunc& f, Target& T, u32 first) {
     shared[find(x)] |= find(x) != x;
   for (u32 b = 0; b < nb; b++)
     for (MInst& m : f.blocks[b].insts) {
-      if (m.flags & MF_DBG) {
+      if (m.op == OP_SAFEPOINT) {
+        for (u32 q = m.nu; q < m.nu + m.aux; q++)
+          m.r[q] = first + find(m.r[q] - first);
+      } else if (m.flags & MF_DBG) {
         for (u32 p = 0; p < dbgPieces(m); p++)
           if (dbgKind(m, p) == DK_SPILL && m.r[p] >= first && m.r[p] < f.slots.n) {
             u32 x = m.r[p] - first, r = find(x);

@@ -40,6 +40,7 @@ struct Emitter {
   Vec<u8>* buf = nullptr;
   Vec<Reloc>* rel = nullptr;
   u32 base = 0;
+  u32 behindCall = 0;  // bytes the instruction encoded last has behind its call (where the callee returns to)
   // linker relaxation (shrink: the function may have shortened pairs, by
   // words): code before placed, and from where a loop's padding stands to its
   // head (fixed), keeps its size; loops after such code align again (mark)

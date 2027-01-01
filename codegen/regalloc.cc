@@ -613,6 +613,10 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       for (u32 j = 0; j < m.nd; j++)
         if (u32 t = held(m.r[j], b, true))
           m.r[j] = t;
+      if (m.op == OP_SAFEPOINT)
+        for (u32 j = m.nu; j-- > 0;)
+          if (in(m.r[j]))
+            safepointSlot(m, j, (u32)sp.home[m.r[j] - VREG0]);
       if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
         continue;
       // a loop temporary spilled again: its loads from and stores to its home go
@@ -1614,6 +1618,13 @@ void Allocator::walk() {
     calls.finish();
   if (!baseMode && nonSplitCalls.n > 1)
     nonSplitCalls.finish();
+  // a safepoint's table names registers and slots only
+  if (f.hasSafepoints)
+    for (const MBlock& mb : f.blocks)
+      for (const MInst& m : mb.insts)
+        for (u32 j = 0; m.op == OP_SAFEPOINT && j < m.nu; j++)
+          if (isVreg(m.r[j]))
+            rdefIdx[m.r[j] - VREG0] = -1;
   Vec<u8>& remat = sc.remat;
   remat.resize(nv);
   for (u32 x = 0; x < nv; x++) {
@@ -3077,16 +3088,6 @@ void Allocator::rewriteOperands() {
           w++;
           continue;
         }
-        if (m.op == OP_SAFEPOINT) {
-          for (u32 j = 0; j < m.nu; j++)
-            if (isVreg(m.r[j]))
-              m.r[j] = (u32)assign[m.r[j] - VREG0];
-          m.flags = MF_DBG;
-          if (w != i)
-            mb.insts[w] = m;
-          w++;
-          continue;
-        }
         for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
           if (isVreg(m.r[j]))
             m.r[j] = (u32)assign[m.r[j] - VREG0];
@@ -3204,25 +3205,24 @@ void Allocator::rewriteOperands() {
         (after.n ? after : out).push(m);
         continue;
       }
-      if (after.n && !takesResult(m))
-        flush(out);
+      // behind a call: before the registers saved around it are loaded again
       if (m.op == OP_SAFEPOINT) {
         instIdx++;
-        for (u32 j = 0; j < m.nu; j++) {
-          if (isVreg(m.r[j])) {
-            u32 x = m.r[j] - VREG0;
-            if (assign[x] >= 0) {
-              m.r[j] = (u32)assign[x];
-            } else {
-              m.r[j] = (u32)spill[x];
-              m.aux |= 1u << j;
-            }
-          }
+        for (u32 j = m.nu; j-- > 0;) {
+          const u32 x = m.r[j] - VREG0;
+          bool saved = false;
+          for (u32 r : afterRegs)
+            saved |= assign[x] == (i32)r;
+          if (saved || assign[x] < 0)
+            safepointSlot(m, j, (u32)(saved ? callSlot[x] : spill[x]));
+          else
+            m.r[j] = (u32)assign[x];
         }
-        m.flags = MF_DBG;
-        (after.n ? after : out).push(m);
+        out.push(m);
         continue;
       }
+      if (after.n && !takesResult(m))
+        flush(out);
       u32 curIdx = instIdx++;
       liveSplits.clear();
       if (splitVregs.n && csIdx < callSites.n && callSites[csIdx].idx == curIdx) {
@@ -4307,6 +4307,12 @@ u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
   if (f.level)
     cleanSpills(f, T, first);
   redundantCopies(f, T);
+  // from here on markers
+  if (f.hasSafepoints)
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts)
+        if (m.op == OP_SAFEPOINT)
+          m.flags = MF_DBG;
   if (stats && first < f.slots.n)
     for (const MBlock& b : f.blocks)
       for (const MInst& m : b.insts) {

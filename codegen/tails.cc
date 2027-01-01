@@ -37,7 +37,7 @@ struct Tails {
   bool jumps(const MInst& m) const {
     return !(m.flags & MF_PATCH) && blockJump(T, m) && !(f.blocks[m.sym].insts.n && f.blocks[m.sym].insts[0].op == OP_TABLE);
   }
-  static bool real(const MInst& m) { return !(m.flags & MF_DBG); }
+  static bool real(const MInst& m) { return !(m.flags & MF_DBG) || m.op == OP_SAFEPOINT; }
   static u32 realCount(const MBlock& b) {
     u32 n = 0;
     for (const MInst& m : b.insts)
@@ -56,7 +56,7 @@ struct Tails {
     if (k < 0)
       return k;
     const MInst& m = b.insts[(u32)k];
-    return m.op == OP_ASM || m.op == OP_TABLE || m.cfi || m.ds || T.onePlace(m) ? -1 : k;
+    return m.op == OP_ASM || m.op == OP_TABLE || m.op == OP_SAFEPOINT || m.cfi || m.ds || T.onePlace(m) ? -1 : k;
   }
 
   // a total order of instructions, 0: the same but for the source position

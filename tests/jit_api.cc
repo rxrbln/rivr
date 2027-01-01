@@ -22,7 +22,20 @@
 static float hostScale(float x, float k) { return x * k + 1.5f; }
 
 static void* gSafepointPc = nullptr;
-static void safepointProbe() { gSafepointPc = __builtin_return_address(0); }
+static const JitImage* gSafepointImg = nullptr;
+static const Obj* gSafepointObj = nullptr;
+static intptr_t gSafepointSlot[10];
+// x86: the values that the table says are in slots, while the function waits for its call
+[[gnu::noinline]] static void safepointProbe() {
+  gSafepointPc = __builtin_return_address(0);
+#if defined(__x86_64__) || defined(__i386__)
+  const char* sp = (const char*)__builtin_frame_address(0) + 2 * sizeof(void*);
+  if (const SafepointEntry* e = gSafepointImg->lookupSafepoint(*gSafepointObj, gSafepointPc))
+    for (u32 k = 0; k < e->locCnt && k < countof(gSafepointSlot); k++)
+      if (const SafepointLoc& loc = gSafepointObj->safepointLocs[e->locOff + k]; loc.kind == 1)
+        memcpy(&gSafepointSlot[k], sp + loc.slotOff, sizeof(void*));
+#endif
+}
 static intptr_t patchTargetA(intptr_t x) { return x + 10; }
 static intptr_t patchTargetB(intptr_t x) { return x * 3; }
 static intptr_t touchSlot(intptr_t* p) { return *p; }
@@ -525,6 +538,7 @@ static bool testJitFeatures(Target& T) {
     if (!fn)
       return fprintf(stderr, "testJitFeatures(safepoint): missing sp_test\n"), false;
     gSafepointPc = nullptr;
+    gSafepointImg = &img, gSafepointObj = &o;
     intptr_t got = fn(1, 2, 3, 4, 5, 6);
     intptr_t want = (1 + 2 + 3 + 4 + 5 + 6) + (3 + 5 + 7 + 9);
     if (got != want)
@@ -532,10 +546,8 @@ static bool testJitFeatures(Target& T) {
     if (!o.safepoints.n || o.safepoints[0].id != 42 || o.safepoints[0].locCnt != 10)
       return fprintf(stderr, "testJitFeatures(safepoint): bad table n=%u\n", o.safepoints.n), false;
     const SafepointEntry* e = img.lookupSafepoint(o, gSafepointPc);
-    // On hosts without post-call reloads before OP_SAFEPOINT, gSafepointPc matches exactly;
-    // when cold-call/spill reloads sit between call and OP_SAFEPOINT, table still has our id=42 entry.
-    if (e && (e->id != 42 || e->locCnt != 10))
-      return fprintf(stderr, "testJitFeatures(safepoint): bad lookup id=%u cnt=%u\n", e->id, e->locCnt), false;
+    if (o.safepoints.n != 1 || !e || e->id != 42 || e->locCnt != 10)
+      return fprintf(stderr, "testJitFeatures(safepoint): bad lookup n=%u off=%u pc=%p\n", o.safepoints.n, o.safepoints[0].off, gSafepointPc), false;
     u32 nReg = 0, nSlot = 0;
     for (u32 k = 0; k < o.safepoints[0].locCnt; k++) {
       const SafepointLoc& loc = o.safepointLocs[o.safepoints[0].locOff + k];
@@ -543,6 +555,11 @@ static bool testJitFeatures(Target& T) {
         nReg++;
       else if (loc.kind == 1)
         nSlot++;
+#if defined(__x86_64__) || defined(__i386__)
+      const intptr_t value = k < 6 ? k + 1 : 2 * k - 9;
+      if (loc.kind == 1 && gSafepointSlot[k] != value)
+        return fprintf(stderr, "testJitFeatures(safepoint): value %u is %lld, not %lld\n", k, (long long)gSafepointSlot[k], (long long)value), false;
+#endif
     }
     if (nReg + nSlot != 10 || nReg == 0)
       return fprintf(stderr, "testJitFeatures(safepoint): locs reg=%u slot=%u\n", nReg, nSlot), false;

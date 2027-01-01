@@ -1398,14 +1398,15 @@ void Emitter::run() {
       }
       if (m.flags & MF_DBG) {
         if (m.op == OP_SAFEPOINT) {
-          if (!o.safepoints.n || o.safepoints.back().off != before || o.safepoints.back().id != m.sym)
-            o.safepoints.push(SafepointEntry{before, m.sym, o.safepointLocs.n, 0});
+          u32 at = before - behindCall;
+          if (!o.safepoints.n || o.safepoints.back().off != at || o.safepoints.back().id != m.sym)
+            o.safepoints.push(SafepointEntry{at, m.sym, o.safepointLocs.n, 0});
           SafepointEntry& sp = o.safepoints.back();
-          for (u32 j = 0; j < m.nu; j++) {
-            if (m.aux & (1u << j))
-              o.safepointLocs.push(SafepointLoc{1, 0, (i32)f.slots[m.r[j]].offset});
-            else
-              o.safepointLocs.push(SafepointLoc{0, (u8)m.r[j], 0});
+          for (u32 p = 0, n = m.nu + m.aux; p < n; p++) {
+            u32 j = 0;
+            while (safepointPlace(m, j) != p)
+              j++;
+            o.safepointLocs.push(j < m.nu ? SafepointLoc{0, (u8)m.r[j], 0} : SafepointLoc{1, 0, (i32)f.slots[m.r[j]].offset});
             sp.locCnt++;
           }
           continue;
@@ -1455,6 +1456,7 @@ void Emitter::run() {
       if (m.cfi & CFI_REMEMBER)
         of.cfi.push(CfiEvent{before, CFI_REMEMBER, 0, 0});
       u32 nrel = o.relocs.n;
+      behindCall = 0;
       if (m.op == OP_TABLE && m.imm)
         tableAbs(boff[m.sym]);
       else if (m.op == OP_TABLE)

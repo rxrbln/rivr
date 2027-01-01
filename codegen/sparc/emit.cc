@@ -1148,8 +1148,10 @@ struct SparcEmitter : Emitter {
         b32(f3i(2, O7, 0x38, d, 0));
       slotNop(m);
       // V8 aggregate results: the callee returns past unimp size
-      if (m.imm & CALL_AGG)
+      if (m.imm & CALL_AGG) {
         b32((u32)m.imm & 0xfff);
+        behindCall = 4;
+      }
       break;
     case P_TAIL:
       if (m.imm & RET_LEAF)

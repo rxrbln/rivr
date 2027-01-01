@@ -76,7 +76,8 @@ const u32 DBG_ARG = 1u << 16;  // in aux: a parameter's value from its caller
 const u16 OP_TABLE = 0xfffe;
 // raw inline assembly bytes: sym is the IRModule::asms index
 const u16 OP_ASM = 0xfffd;
-// GC/deopt stackmap marker: sym = id, nu uses in r[0..nu), aux bit k = stack slot after regalloc
+// GC/deopt stackmap entry: sym = id, at most 4 values: registers r[0..nu), then aux stack slots, imm their
+// places in the table (safepointSlot); a marker after the allocation
 const u16 OP_SAFEPOINT = 0xfffc;
 
 // r[0..nd) are defs, r[nd..nd+nu) uses; implicit operands come from Target::operands
@@ -210,6 +211,17 @@ inline u8 stdSymKind(u16 op, bool blk, u16 call, u16 tail, u16 laf, u16 la, bool
                                                                    : SYM_NONE;
 }
 
+// the value j of a safepoint is in a slot: behind the registers; 2 bits of imm each tell the place in the table
+inline u32 safepointPlace(const MInst& m, u32 j) { return (u32)(m.imm >> (2 * j)) & 3; }
+inline void safepointSlot(MInst& m, u32 j, u32 slot) {
+  const u32 last = --m.nu, x = safepointPlace(m, j) ^ safepointPlace(m, last);
+  m.r[j] = m.r[last];
+  m.r[last] = slot;
+  if (j != last)
+    m.imm ^= (i64)(x << (2 * j) | x << (2 * last));
+  m.aux++;
+}
+
 inline u32 dbgKind(u32 aux, u32 k) { return (aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(u32 aux) { return (aux >> 8) & 3; }
 inline u32 dbgKind(const MInst& m, u32 k) { return dbgKind(m.aux, k); }
@@ -285,6 +297,7 @@ struct MFunc {
   bool keepPlaces = false;        // IRModule::keepPlaces
   bool baseline = false;          // Tier-1 baseline compile: single-pass regalloc, skip heavy opts
   bool hasTraps = false;          // contains MF_TRAP instructions referencing handler blocks in m.coff
+  bool hasSafepoints = false;     // contains OP_SAFEPOINT
   bool hasDbg = false;            // contains MF_DBG instructions (OP_DBG markers)
   RegSet window;                  // registers whose first use saves a register window for all (SPARC leaf functions)
   u8 size = 0;                    // 1: -Os, 2: -Oz: no alignment padding
