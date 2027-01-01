@@ -74448,7 +74448,7 @@ struct JitLower {
                   }
                 }
               }
-              if (isSafeGtaPre && specTaInBounds && bailBufSlot != nullptr && !skipBailForOob) {
+              if (isSafeGtaPre && taSrc >= 0 && specTaInBounds && bailBufSlot != nullptr && !skipBailForOob) {
                 Block *bF = f->newBlock(nullptr), *bS = f->newBlock(nullptr);
                 Inst* ii = vidx.val;
                 Inst* len = bbTaLen[(u32)taSrc] ? bbTaLen[(u32)taSrc] : getTaLen(cur, (u32)taSrc);
@@ -86135,6 +86135,15 @@ var bad = [];
   } }
 )JS";
 
+// Elements of typed arrays that no variable holds
+static const char* const kNewTypedScript = R"JS(
+var bad = []; { const b = new ArrayBuffer(8), T = (n, got, want) => { if (got !== want) bad.push(n + ": " + got); }; new Uint8Array(b).set([1, 2, 3, 4, 5, 6, 7, 8]);
+  T("read", (() => { let s = 0; for (let i = 0; i < 3000; i++) s += new Uint8Array(b)[i & 7]; return s; })(), 13500);
+  T("read outside", (() => { let s = 0; for (let i = 0; i < 3000; i++) s += new Uint8Array(b)[i % 9] || 0; return s; })(), 11994);
+  T("float", (() => { let s = 0; for (let i = 0; i < 3000; i++) s += new Float64Array([1.5, 2.5])[i % 3] || 0; return s; })(), 4000);
+  T("write", (() => { let s = 0; for (let i = 0; i < 3000; i++) { new Uint8Array(b)[i % 9] = i; s += new Uint8Array(b)[i % 9] === undefined ? 1 : 0; } return s + new Uint8Array(b)[3]; })(), 508); }
+)JS";
+
 // Natives that make closures with cells, while each allocation may collect
 static const char* const kNativeClosureScript = R"JS(
 var bad = [], done = 0; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } }), slow = v => new Promise(r => queueMicrotask(() => r(v)));
@@ -94859,6 +94868,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
