@@ -1041,7 +1041,13 @@ static JSVal natWasmExceptionGetArg(JSRuntime* rt, JSVal th, const JSVal* a, u32
 
 // --- Module ---
 
+static void wasmCheckAllowed(JSRuntime* rt) {
+  if (rt->hostAllowsWasm && !rt->hostAllowsWasm(rt))
+    wasmThrowCompileError(rt, "WebAssembly code generation disallowed for this context");
+}
+
 static JSObject* wasmCompileModuleBytes(JSRuntime* rt, const uint8_t* ptr, size_t len) {
+  wasmCheckAllowed(rt);
   auto mod = std::make_shared<rivr_wasm::Module>();
   std::string err;
   if (!rivr_wasm::parseModule(ptr, len, *mod, &err))
@@ -1959,6 +1965,7 @@ static bool wasmTryScheduleAsyncCompile(JSRuntime* rt, JSObject* outP, const uin
                                         bool isInstantiate, JSVal importObj) {
   if (!rt->hostScheduleAsync || len < rt->wasmAsyncMinBytes)
     return false;
+  wasmCheckAllowed(rt);
   JSWasmState* st = rt->wasmState;
   if (!st->asyncQueue)
     st->asyncQueue = std::make_shared<JSWasmState::AsyncQueue>();
@@ -2310,6 +2317,58 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
                       {"instantiateStreaming", natWasmInstantiateStreaming, 1}});
   st->wasmObj = fromPtr(TAG_OBJ, wa);
   rt->globals[rt->internGlobal("WebAssembly")] = st->wasmObj;
+}
+
+// Where hostAllowsWasm is asked, with modules that are compiled at once and in the background
+static bool runWasmHostHookTests(bool verifyIr) {
+  static const char* const kSrc = R"JS(
+    var res = '', allowed;
+    (async () => {
+      const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]), made = new WebAssembly.Module(bytes);
+      const resp = () => ({ arrayBuffer: () => Promise.resolve(bytes.buffer) });
+      const forms = { module: () => new WebAssembly.Module(bytes), compile: () => WebAssembly.compile(bytes), instantiate: () => WebAssembly.instantiate(bytes, {}),
+        compileStreaming: () => WebAssembly.compileStreaming(Promise.resolve(resp())), instantiateStreaming: () => WebAssembly.instantiateStreaming(resp(), {}),
+        validate: () => WebAssembly.validate(bytes), ofModule: () => WebAssembly.instantiate(made, {}), instance: () => new WebAssembly.Instance(made, {}) };
+      for (const allow of [true, false]) {
+        allowed = allow;
+        for (const n in forms) {
+          const asked = count(); let r, now = 'later';
+          try { const p = forms[n](); now = p instanceof Promise ? 'promise' : 'value'; r = await p; r = 'ok'; } catch (e) { r = e instanceof WebAssembly.CompileError ? 'refused' : String(e); if (now === 'later') now = 'thrown'; }
+          const want = allow || ['validate', 'ofModule', 'instance'].includes(n) ? 'ok' : 'refused', times = ['validate', 'ofModule', 'instance'].includes(n) ? 0 : 1;
+          const form = n === 'module' ? (allow ? 'value' : 'thrown') : n === 'validate' || n === 'instance' ? 'value' : 'promise';
+          if (r !== want || now !== form || count() - asked !== times) res += `${n} ${allow}: ${r} ${now}, asked ${count() - asked} times;`;
+        }
+      }
+      res += 'end';
+    })().catch(e => { res += e; });
+  )JS";
+  static u32 asked;
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt;
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode & 1;
+    *rt.globalSlotAddr(rt.internGlobal("count")) =
+        fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal*, u32) { return fromNum(asked); }));
+    rt.hostAllowsWasm = [](JSRuntime* r) {
+      asked++;
+      return *r->globalSlotAddr(r->internGlobal("allowed")) != JS_FALSE;
+    };
+    if (mode & 2) {
+      rt.wasmAsyncMinBytes = 0;
+      rt.hostScheduleAsync = [](std::function<void()> job, void*) { job(); };
+    }
+    rt.evalSource(kSrc, false);
+    do  // a host that compiles in the background takes the results
+      rt.runEventLoop();
+    while (rt.hasReadyWasmAsync());
+    const std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("res")));
+    if (got != "end") {
+      fprintf(stderr, "FAIL hostAllowsWasm (mode=%d): %s\n", mode, got.c_str());
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 #ifndef RIVR_JS_EMBED
@@ -2704,6 +2763,7 @@ static int runWasmJsTests(bool verifyIr) {
       ok = false;
     }
   }
+  ok &= runWasmHostHookTests(verifyIr);
   printf("WebAssembly JS API (validate/Module/Instance/Memory/SAB/Mem64/Table/Global/Tag/Exception/streaming): %s\n",
          ok ? "OK" : "FAIL");
   return ok ? 0 : 1;

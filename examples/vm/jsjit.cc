@@ -11777,6 +11777,8 @@ struct JSRuntime {
   JSVal (*hostImport)(JSRuntime* rt, JSVal specifier, const std::string& referrer) = nullptr;
   // Whether text may become code, asked by eval() and the constructors of functions before it is parsed
   bool (*hostAllowsEval)(JSRuntime* rt, JSVal source) = nullptr;
+  // Whether bytes may become a WebAssembly module, asked before they are parsed, but not by validate()
+  bool (*hostAllowsWasm)(JSRuntime* rt) = nullptr;
   std::string resolveModulePath(std::string_view reqPath, const std::string& fromDir);
   JSVal loadModuleImpl(std::string_view reqPath, JSObject** outAsyncPromise);
   JSVal requireModule(std::string_view reqPath);
