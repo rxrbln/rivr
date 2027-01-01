@@ -1097,6 +1097,7 @@ struct EvalSite {
   std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
   bool isStrict = false;
   bool isGlobal = false;
+  bool inField = false;  // of a class, where `arguments` is an error
   std::vector<EvalBinding> bindings;
   std::unordered_map<std::string, u32> privPids;
 };
@@ -39148,8 +39149,9 @@ struct Parser {
       atTop = top;
       blk->list.push_back(parseStmt());
       const Ast* st = blk->list.back();
-      directives = str && st->kind == AstKind::ExprStmt && st->a->kind == AstKind::Str;
-      strict |= directives && raw == "use strict";
+      directives = str && st->kind == AstKind::ExprStmt && st->a->kind == AstKind::Str && !st->a->paren;
+      if (directives && raw == "use strict")
+        strict = st->a->flag = true;
       if (strict && octal)
         err("Octal escape sequences are not allowed in strict mode");
     }
@@ -39820,7 +39822,8 @@ struct Parser {
   }
 
   // `fn`: a function can be declared here in sloppy code
-  Ast* parseSubStmt(bool fn = false) {
+  enum class Sub { Loop, If, Label };  // where a function can stand without a block in sloppy code
+  Ast* parseSubStmt(Sub where = Sub::Loop) {
     if (lex.kind == T_LET) {
       const Lexer save = lex;
       if (lex.next() == '[')
@@ -39832,9 +39835,9 @@ struct Parser {
         (s->kind == AstKind::Func && (s->isAsync || s->isGen)))
       fail("Lexical declaration cannot appear in a single-statement context");
     const Ast* f = s;
-    while (f->kind == AstKind::Labeled && !fn)
+    while (f->kind == AstKind::Labeled && where != Sub::Label)
       f = f->a;
-    if (f->kind == AstKind::Func && (!fn || strict))
+    if (f->kind == AstKind::Func && (where == Sub::Loop || f != s || strict))
       fail("In strict mode code, functions can only be declared at top level or inside a block.");
     return s;
   }
@@ -40001,7 +40004,7 @@ struct Parser {
         jumps.labels.push_back({lbl, false});
         ownLabels = own + 1;
         n->str = std::move(lbl);
-        n->a = parseSubStmt(true);
+        n->a = parseSubStmt(Sub::Label);
         jumps.labels.pop_back();
         return n;
       }
@@ -40012,7 +40015,7 @@ struct Parser {
       expect('(');
       n->a = parseExpr();
       expect(')');
-      n->b = parseSubStmt(true);
+      n->b = parseSubStmt(Sub::If);
       Ast* tail = n;
       while (match(T_ELSE)) {
         if (match(T_IF)) {
@@ -40020,11 +40023,11 @@ struct Parser {
           expect('(');
           next->a = parseExpr();
           expect(')');
-          next->b = parseSubStmt(true);
+          next->b = parseSubStmt(Sub::If);
           tail->c = next;
           tail = next;
         } else {
-          tail->c = parseSubStmt(true);
+          tail->c = parseSubStmt(Sub::If);
           break;
         }
       }
@@ -40239,6 +40242,8 @@ struct Parser {
       }
       if (match(T_FINALLY))
         n->c = parseBlock();
+      if (!n->b && !n->c)
+        fail("Missing catch or finally after try");
       return n;
     }
     Ast* e = mk(AstKind::ExprStmt);
@@ -40459,7 +40464,7 @@ struct Parser {
       int k = lex.kind, p = binPrec(k, ra);
       if (p < minP || (k == T_IN && noIn))
         break;
-      if (lhs->kind == AstKind::PrivIdent && k != T_IN)
+      if (lhs->kind == AstKind::PrivIdent && (k != T_IN || lhs->paren))
         err("private identifier is only valid on left-hand side of 'in'");
       if (ra) {
         std::vector<Ast*> powChain;
@@ -40643,7 +40648,7 @@ struct Parser {
       if (!allowed.newTarget)
         fail("new.target expression is not allowed here");
       lex.next();
-      return mk(AstKind::NewTarget);
+      return mk(allowed.arguments ? AstKind::NewTarget : AstKind::Undef);  // undefined in a field or static block
     }
     if (lex.kind == T_IMPORT && lex.peekPast() == '(')
       fail("Cannot use new with import");
@@ -41072,6 +41077,8 @@ struct Parser {
             inGen = prevG;
             p.val = fn;
           } else {
+            if (mAsync || mGen)
+              err("unexpected token");
             expect(':');
             p.val = parseAssign(true);
           }
@@ -41098,6 +41105,8 @@ struct Parser {
             inAsync = prevA;
             inGen = prevG;
             p.val = fn;
+          } else if (mAsync || mGen) {
+            err("unexpected token");
           } else if (match(':')) {
             p.val = parseAssign(true);
             if (p.key != "__proto__")
@@ -41171,7 +41180,7 @@ struct Compiler {
   struct FnCtx {
     FnCtx* parent = nullptr;
     JSProto* proto = nullptr;
-    bool isGlobal = false, isArrow = false, boxAllLocals = false, isEval = false, evalParentGlobal = false;
+    bool isGlobal = false, isArrow = false, isField = false, boxAllLocals = false, isEval = false, evalParentGlobal = false;
     std::unordered_set<std::string> evalLocalUpvals;
     u32 thisCellSlot = UINT32_MAX;
     u32 evalResSlot = UINT32_MAX;
@@ -42236,7 +42245,7 @@ struct Compiler {
   [[gnu::noinline, gnu::cold]] void validateBlockEarlyErrors(const Ast* blk, const std::unordered_set<std::string>* outerForbid = nullptr) {
     if (!blk || blk->kind != AstKind::Block)
       return;
-    std::unordered_set<std::string> lexNames, varNames;
+    std::unordered_set<std::string> lexNames, varNames, plainFns;
     bool strict = fc && fc->proto && fc->proto->isStrict;
     auto addLex = [&](const std::string& nm) {
       if (nm.empty())
@@ -42270,10 +42279,14 @@ struct Compiler {
       } else if (s->kind == AstKind::Func && !s->str.empty()) {
         if (strict && isStrictBadIdent(s->str))
           rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
-        if (strict && fc && inBlockScope())
-          addLex(s->str);
-        else
+        // In a block a function is like `let`, but sloppy code can have several plain ones with the same name
+        if (!fc || !inBlockScope())
           varNames.insert(s->str);
+        else if (const bool plain = !strict && !s->isGen && !s->isAsync; !plain || !plainFns.count(s->str)) {
+          addLex(s->str);
+          if (plain)
+            plainFns.insert(s->str);
+        }
       }
     }
     if (!lexNames.empty()) {
@@ -42288,6 +42301,26 @@ struct Compiler {
         if (lexNames.count(vn))
           rt.throwSyntaxError("Identifier '" + vn + "' has already been declared");
     }
+  }
+
+  // The names of `let` and `const` in the head of a loop: each once, and no `var` in the body
+  void checkLoopNames(const Ast* s, const Ast* body) {
+    std::unordered_set<std::string> names;
+    auto add = [&](const std::string& nm) {
+      if (!names.insert(nm).second)
+        rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
+    };
+    const auto addItem = [&](const Ast* pat, const std::string& name) { pat ? forEachPatName(pat, add) : add(name); };
+    if (s->kind != AstKind::For)
+      addItem(s->c, s->str);
+    else
+      for (const auto& v : s->a->vars())
+        addItem(v.pat, v.name);
+    std::vector<std::string> vars;
+    hoistVarDecls(body, vars, 0, false);
+    for (const std::string& nm : vars)
+      if (names.count(nm))
+        rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
   }
 
   const FnCtx::LiveImportRef* findLiveImport(const std::string& name) {
@@ -42699,7 +42732,7 @@ struct Compiler {
       return false;
     for (const Ast* s : blk->list) {
       if (s->kind == AstKind::ExprStmt && s->a && s->a->kind == AstKind::Str) {
-        if (s->a->str == "use strict")
+        if (s->a->flag)
           return true;
         continue;
       }
@@ -42967,6 +43000,9 @@ struct Compiler {
       emitSuperElem(m->b, true);
   }
 
+  // Whether the code in an eval can see it
+  static bool isEvalName(const std::string& s) { return !s.empty() && (s[0] != '<' || s == "<new.target>"); }
+
   void emitInstanceFields(const std::vector<FieldInit>& fields) {
     // 1. Install private methods & accessors first so field initializers can call them
     for (const auto& fi : fields) {
@@ -43026,6 +43062,7 @@ struct Compiler {
     ctx.proto = p;
     ctx.isGlobal = false;
     ctx.isArrow = false;
+    ctx.isField = true;
     ctx.scopes.emplace_back();
     for (const auto& fi : fields) {
       if (fi.def->fn) {
@@ -43041,6 +43078,13 @@ struct Compiler {
       emit(BcOp::AllocUpval, ctx.thisCellSlot);
       emitPushThis();
       emit(BcOp::StoreCell, ctx.thisCellSlot);
+      emit(BcOp::Pop);
+    }
+    if (ctx.boxAllLocals) {
+      const u32 ns = allocLocal("<new.target>", true);
+      emit(BcOp::AllocUpval, ns);
+      emitVal(JS_UNDEF);
+      emit(BcOp::StoreCell, ns);
       emit(BcOp::Pop);
     }
     emitInstanceFields(fields);
@@ -44939,6 +44983,8 @@ struct Compiler {
       return;
     }
     case AstKind::For: {
+      if (s->a && s->a->kind == AstKind::VarDecl && s->a->op != T_VAR)
+        checkLoopNames(s, s->d);
       fc->proto->hasLoops = true;
       auto lbls = std::move(fc->pendingLabels);
       fc->pendingLabels.clear();
@@ -45073,6 +45119,8 @@ struct Compiler {
     }
     case AstKind::ForOf:
     case AstKind::ForIn: {
+      if (s->op && s->op != T_VAR)
+        checkLoopNames(s, s->b);
       fc->proto->hasLoops = true;
       auto lbls = std::move(fc->pendingLabels);
       fc->pendingLabels.clear();
@@ -46827,6 +46875,10 @@ struct Compiler {
         EvalSite site;
         site.isStrict = fc->proto->isStrict;
         site.isGlobal = fc->isGlobal;
+        const FnCtx* own = fc;
+        while (own->isArrow && own->parent)
+          own = own->parent;
+        site.inField = own->isField;
         for (const auto& cs : classScopes)
           for (const auto& kv : cs.privPids)
             site.privPids[kv.first] = kv.second;
@@ -46834,7 +46886,7 @@ struct Compiler {
         if (!atGlobalScope()) {
           for (int si = (int)fc->scopes.size() - 1; si >= 0; si--) {
             for (const auto& kv : fc->scopes[(size_t)si])
-              if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second &&
+              if (isEvalName(kv.first) && seenNames.insert(kv.first).second &&
                   kv.second < fc->localCaptured.size() && fc->localCaptured[kv.second]) {
                 bool isLex = (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second]);
                 site.bindings.push_back(EvalBinding{kv.first, true, isLex, kv.second});
@@ -46843,7 +46895,7 @@ struct Compiler {
           for (FnCtx* p = fc->parent; p; p = p->parent) {
             for (int si = (int)p->scopes.size() - 1; si >= 0; si--) {
               for (const auto& kv : p->scopes[(size_t)si]) {
-                if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second) {
+                if (isEvalName(kv.first) && seenNames.insert(kv.first).second) {
                   int uv = resolveUpvalIn(fc, kv.first);
                   if (uv >= 0)
                     site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv});
@@ -46851,7 +46903,7 @@ struct Compiler {
               }
             }
             for (const auto& kv : p->upvalMap) {
-              if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second) {
+              if (isEvalName(kv.first) && seenNames.insert(kv.first).second) {
                 int uv = resolveUpvalIn(fc, kv.first);
                 if (uv >= 0)
                   site.bindings.push_back(EvalBinding{kv.first, false, false, (u32)uv});
@@ -46859,7 +46911,7 @@ struct Compiler {
             }
           }
           for (const auto& kv : fc->upvalMap)
-            if (!kv.first.empty() && kv.first[0] != '<' && seenNames.insert(kv.first).second)
+            if (isEvalName(kv.first) && seenNames.insert(kv.first).second)
               site.bindings.push_back(EvalBinding{kv.first, false, false, kv.second});
         }
         if (hasAnyWith()) {
@@ -48763,6 +48815,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   Parser parser(src, rt);
   parser.strict = site.isStrict;
   parser.allowed.ret = false;
+  parser.allowed.arguments = !site.inField;
   if (site.isGlobal)
     parser.allowed = {false, false, false, false, true, true};
   Ast* prog = parser.parseProgram();
@@ -82862,6 +82915,50 @@ const T = {
 for (const k in T) { let r; try { T[k](); continue; } catch (e) { r = e; } if (!(r instanceof RangeError) && !(r instanceof SyntaxError && k.startsWith("regex"))) bad.push(k + ": " + String(r).slice(0, 90)); }
 )JS";
 
+// Errors before the code runs, and code that has none
+static const char* const kEarlyScript = R"JS(
+var bad = [];
+const progs = ["for (let i of []) { var i; }",
+  "for (let [i, i] of []) ;",
+  "for (let i, i;;) break",
+  "for (const a of [1]) var a",
+  "for (let i = 0; i < 1; i++) { var i; }",
+  "for (let i in {}) { var i }",
+  "for (let i of []) { { var i } }",
+  "for (const [a, b] of []) { var b }",
+  "for (let i of []) { let i; for (var j of []) ; }",
+  "for (var i of []) { var i }",
+  "for (let i of []) { (() => { var i })() }",
+  "function g1() { return eval('new.target') } g1()",
+  "function g2() { return eval('new.target') } typeof new g2()",
+  "function g3() { return (() => eval('new.target === g3'))() } g3.call(1)",
+  "(new (class A { x = new.target })).x",
+  "(new (class A { x = eval('new.target') })).x",
+  "(new (class A { x = () => eval('new.target') })).x()",
+  "(new (class A { x = eval('arguments') })).x",
+  "(new (class A { x = eval('1 + 1') })).x",
+  "{ function a(){} var a }",
+  "{ function a(){} function a(){} } 1",
+  "{ function a(){} let a }",
+  "{ async function a(){} function a(){} }",
+  "{ function a(){} function* a(){} }",
+  "'use strict'; { function a(){} function a(){} }",
+  "if (1) label: function f(){}",
+  "label: function f(){}",
+  "({async a: 1})",
+  "({*a: 1})",
+  "({async *a(){}}); 1",
+  "({async: 1}).async",
+  "class A { #a; m(){ (#a) in this } }",
+  "class A { #a; static m(x){ return #a in x } }; A.m(new A)",
+  "try {}",
+  "('use strict'); with ({}) 1",
+  "'use\\x20strict'; with ({}) 1",
+  "'use strict'; with ({}) 1"];
+const want = ["SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "ok undefined", "ok undefined", "ok undefined", "ok undefined", "ok function", "ok false", "ok undefined", "ok undefined", "ok undefined", "SyntaxError", "ok 2", "SyntaxError", "ok 1", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "SyntaxError", "ok undefined", "SyntaxError", "SyntaxError", "ok 1", "ok 1", "SyntaxError", "ok true", "SyntaxError", "ok 1", "ok 1", "SyntaxError"];
+progs.forEach((s, i) => { let r; try { r = "ok " + String((0, eval)(s)); } catch (e) { r = e.name; } if (r !== want[i]) bad.push(s + ": " + r + " want " + want[i]); });
+)JS";
+
 // Jumps and returns out of `try` whose `finally` has jumps, loops and exceptions of its own
 static const char* const kLeaveTryScript = R"JS(
 var bad = [];
@@ -89817,6 +89914,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         !runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr) ||
         !runScriptRegressions("new Function", {kDynFuncScript}, verifyIr) ||
         !runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr) ||
+        !runScriptRegressions("early errors", {kEarlyScript}, verifyIr) ||
         !runScriptRegressions("class URL", {kUrlScript}, verifyIr) ||
         !runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr) ||
         !runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr) ||
