@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
-#include "examples/vm/wasm/wasm.h"
+#include "examples/vm/wasm/wasm_gc.h"
 
 struct JSWasmState {
   JSVal wasmObj = JS_UNDEF;
@@ -40,6 +40,8 @@ struct JSWasmState {
   std::vector<ExternRefSlot> externRefs;
   std::vector<uint32_t> externRefFreeList;
   std::unordered_map<JSVal, uint64_t> externRefMap;
+  std::shared_ptr<rivr_wasm::GcHeap> heap;
+  std::unordered_map<uint64_t, JSObject*> gcWrappers;  // what JavaScript has of objects of WebAssembly GC
   uint32_t wasmCallDepth = 0;
   static constexpr uint32_t kMaxCallScratchDepth = 8;
   struct CallScratch {
@@ -157,7 +159,7 @@ static void wasmSetCallDepth(JSWasmState* st, u32 d) {
     st->wasmCallDepth = d;
 }
 
-static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
+static inline void wasmMarkHostRef(JSRuntime* rt, uint64_t ref) {
   if (!rivr_wasm::isHostRef(ref) || !rt->wasmState)
     return;
   auto& refs = rt->wasmState->externRefs;
@@ -168,7 +170,10 @@ static inline void wasmMarkExternRef(JSRuntime* rt, uint64_t ref) {
   }
 }
 
-static bool wasmIsExternRef(rivr_wasm::ValType t) { return rivr_wasm::topOf(t) == rivr_wasm::ValType::ExternRef; }
+// Of a type whose values are made from and into those of JavaScript without a collection
+static bool wasmIsValueRef(rivr_wasm::ValType t) {
+  return rivr_wasm::topOf(t) == rivr_wasm::ValType::ExternRef || rivr_wasm::topOf(t) == rivr_wasm::ValType::AnyRef;
+}
 
 static void wasmMarkInstance(JSRuntime* rt, const void* ownerCtx) {
   const auto* ctx = static_cast<const rivr_wasm::WasmCtx*>(ownerCtx);
@@ -181,8 +186,8 @@ static void wasmMarkInstance(JSRuntime* rt, const void* ownerCtx) {
 
 // What a reference keeps: a value of JavaScript or the instance of a function
 static void wasmMarkRef(JSRuntime* rt, const rivr_wasm::Val& v) {
-  if (wasmIsExternRef(v.type))
-    wasmMarkExternRef(rt, v.u.raw);
+  if (wasmIsValueRef(v.type) && rt->wasmState)
+    rt->wasmState->heap->markWord(v.u.raw);
   else if (rivr_wasm::isFuncRef(v.type) && v.u.raw != rivr_wasm::REF_NULL)
     wasmMarkInstance(rt, rivr_wasm::funcCell(v.u.raw)->ownerCtx);
 }
@@ -190,7 +195,7 @@ static void wasmMarkRef(JSRuntime* rt, const rivr_wasm::Val& v) {
 static void wasmMarkException(JSRuntime* rt, const rivr_wasm::WasmException& ex) {
   for (const rivr_wasm::Val& v : ex.payload)
     wasmMarkRef(rt, v);
-  wasmMarkExternRef(rt, ex.host);
+  wasmMarkHostRef(rt, ex.host);
 }
 
 static void wasmMarkTable(JSRuntime* rt, const rivr_wasm::Table* tbl) {
@@ -232,6 +237,19 @@ static void markWasmRoots(JSRuntime* rt, bool minor) {
     for (const auto& kv : st->instMap)
       rt->markObj(kv.second);
   }
+  if (!minor) {
+    st->heap->begin();
+    if (rivr_wasm::outermostCall()) {
+      for (const rivr_wasm::Instance* i : st->heap->instances)
+        i->markRoots(*st->heap);
+      for (uint64_t ref : st->heap->held)
+        st->heap->markWord(ref);
+      st->heap->markStack();
+    }
+  } else {
+    for (const auto& kv : st->gcWrappers)
+      rt->markObj(kv.second);
+  }
   if (!st->externRefs.empty()) {
     if (minor || st->wasmCallDepth > 0) {
       // Conservative during minor GC or while Wasm JIT frames are on the C stack
@@ -250,7 +268,12 @@ static void markWasmRoots(JSRuntime* rt, bool minor) {
 
 static void sweepWasmExternRefs(JSRuntime* rt) {
   JSWasmState* st = rt->wasmState;
-  if (!st || st->externRefs.empty())
+  if (!st)
+    return;
+  st->heap->finish();
+  for (auto it = st->gcWrappers.begin(); it != st->gcWrappers.end();)
+    it = ObjSlabPool::isMarkedBit(it->second) ? std::next(it) : st->gcWrappers.erase(it);
+  if (st->externRefs.empty())
     return;
   if (st->wasmCallDepth > 0) {
     for (auto& slot : st->externRefs)
@@ -335,10 +358,16 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
         }
         for (const auto& ex : wi->inst->heldExceptions())
           wasmMarkException(rt, *ex);
+        if (rt->wasmState)
+          wi->inst->markRoots(*rt->wasmState->heap);
       }
     }
     break;
   }
+  case NK_WASM_GC:
+    if (rt->wasmState)
+      rt->wasmState->heap->markWord(rivr_wasm::gcRef(static_cast<rivr_wasm::GcObject*>(o->nativeData)));
+    break;
   case NK_WASM_FUNC: {
     auto* wf = static_cast<JSWasmFunc*>(o->nativeData);
     if (wf)
@@ -512,6 +541,13 @@ static int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) {
 static uint64_t wasmJsToExternRef(JSRuntime* rt, JSVal v) {
   if (v == JS_NULL)
     return rivr_wasm::REF_NULL;
+  if (isTag(v, TAG_OBJ) && asPtr<JSObject>(v)->nativeKind == NK_WASM_GC)
+    return rivr_wasm::gcRef(static_cast<rivr_wasm::GcObject*>(asPtr<JSObject>(v)->nativeData));
+  if (isNum(v)) {  // extern is any without a conversion, where small integers have no object
+    const double d = asNum(v);
+    if (d >= -0x1p30 && d < 0x1p30 && d == (int32_t)d && !(d == 0 && std::signbit(d)))
+      return rivr_wasm::makeI31((uint32_t)(int32_t)d);
+  }
   JSWasmState* st = rt->wasmState;
   auto it = st->externRefMap.find(v);
   if (it != st->externRefMap.end())
@@ -530,9 +566,27 @@ static uint64_t wasmJsToExternRef(JSRuntime* rt, JSVal v) {
   return handle;
 }
 
-static JSVal wasmExternRefToJs(JSRuntime* rt, uint64_t ref) {
-  if (!rivr_wasm::isHostRef(ref))
+// Of the hierarchies of extern and any. Never begins a collection
+static JSVal wasmValueRefToJs(JSRuntime* rt, uint64_t ref) {
+  if (ref == rivr_wasm::REF_NULL)
     return JS_NULL;
+  if (rivr_wasm::isI31(ref))
+    return fromNum(rivr_wasm::i31Value(ref));
+  if (!rivr_wasm::isHostRef(ref)) {
+    JSObject*& wrapper = rt->wasmState->gcWrappers[ref];
+    if (!wrapper) {
+      const bool isEnabled = std::exchange(rt->gcEnabled, false);
+      wrapper = rt->newObject(0, rt->objProto);
+      rt->gcEnabled = isEnabled;
+      wrapper->proto = nullptr;
+      wrapper->nativeKind = NK_WASM_GC;
+      wrapper->nativeData = rivr_wasm::gcObject(ref);
+      wrapper->flags |= OBJ_NATIVE | OBJ_NONEXT;
+      ObjSlabPool::markSlow(wrapper);
+      rivr_wasm::gcObject(ref)->isWrapped = 1;
+    }
+    return fromPtr(TAG_OBJ, wrapper);
+  }
   const auto& refs = rt->wasmState->externRefs;
   size_t idx = (size_t)rivr_wasm::hostRefIdx(ref);
   return (idx < refs.size() && refs[idx].alive) ? refs[idx].val : JS_NULL;
@@ -564,12 +618,13 @@ static JSVal wasmFuncRefToJs(JSRuntime* rt, uint64_t ref) {
 }
 
 // Whether JavaScript can pass this value where a reference of the type is wanted
-static bool wasmIsValueOf(JSVal v, rivr_wasm::ValType t) {
+static bool wasmIsValueOf(JSRuntime* rt, JSVal v, rivr_wasm::ValType t) {
   if (v == JS_NULL)
     return rivr_wasm::isNullable(t);
   const bool isTop = rivr_wasm::refKind(t) == rivr_wasm::RefKind::Top;
   switch (rivr_wasm::topOf(t)) {
   case rivr_wasm::ValType::ExternRef: return isTop;
+  case rivr_wasm::ValType::AnyRef: return isTop || rivr_wasm::isRefOf(wasmJsToExternRef(rt, v), t);
   case rivr_wasm::ValType::FuncRef: {
     const JSWasmFunc* wf = asWasmFuncVal(v);
     if (!wf || !wf->inst)
@@ -594,11 +649,11 @@ static rivr_wasm::Val wasmJsToVal(JSRuntime* rt, JSVal v, rivr_wasm::ValType t) 
   default: break;
   }
   uint64_t ref = rivr_wasm::REF_NULL;
-  if (!wasmIsValueOf(v, t))
+  if (!wasmIsValueOf(rt, v, t))
     rt->throwTypeError(rivr_wasm::isFuncRef(t) ? "Value must be null or an exported WebAssembly function of the type"
                                                : "Value has not the reference type that WebAssembly wants");
   if (v != JS_NULL) {
-    if (wasmIsExternRef(t))
+    if (wasmIsValueRef(t))
       ref = wasmJsToExternRef(rt, v);
     else if (rivr_wasm::isFuncRef(t))
       ref = asWasmFuncVal(v)->inst->funcRef(asWasmFuncVal(v)->funcIdx);
@@ -618,7 +673,8 @@ static JSVal wasmValToJs(JSRuntime* rt, const rivr_wasm::Val& v) {
   case rivr_wasm::ValType::I64: return rt->newBigInt(VmBigInt::fromI64(v.u.i64));
   case rivr_wasm::ValType::F32: return fromNum((double)v.u.f32);
   case rivr_wasm::ValType::F64: return fromNum(v.u.f64);
-  case rivr_wasm::ValType::ExternRef: return wasmExternRefToJs(rt, v.u.raw);
+  case rivr_wasm::ValType::AnyRef:
+  case rivr_wasm::ValType::ExternRef: return wasmValueRefToJs(rt, v.u.raw);
   case rivr_wasm::ValType::FuncRef: return wasmFuncRefToJs(rt, v.u.raw);
   case rivr_wasm::ValType::V128: rt->throwTypeError("v128 values cannot be converted to JavaScript");
   default: return JS_NULL;
@@ -650,6 +706,15 @@ static bool wasmParseValType(std::string_view s, rivr_wasm::ValType& out) {
     out = rivr_wasm::ValType::ExternRef;
     return true;
   }
+  static constexpr std::pair<const char*, rivr_wasm::RefKind> kOfAny[] = {
+      {"anyref", rivr_wasm::RefKind::Top},       {"eqref", rivr_wasm::RefKind::Eq},
+      {"i31ref", rivr_wasm::RefKind::I31},       {"structref", rivr_wasm::RefKind::Struct},
+      {"arrayref", rivr_wasm::RefKind::Array}};
+  for (const auto& [name, kind] : kOfAny)
+    if (s == name) {
+      out = rivr_wasm::makeRef(rivr_wasm::ValType::AnyRef, kind);
+      return true;
+    }
   if (s == "exnref") {
     out = rivr_wasm::ValType::ExnRef;
     return true;
@@ -917,7 +982,7 @@ static JSVal natWasmGlobalCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[2] = {fromPtr(TAG_OBJ, globObj), n >= 2 ? a[1] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  if (n >= 2 && (roots[1] != JS_UNDEF || vt == rivr_wasm::ValType::ExternRef))
+  if (n >= 2 && (roots[1] != JS_UNDEF || rivr_wasm::topOf(vt) == rivr_wasm::ValType::ExternRef))
     glob->setVal(wasmJsToVal(rt, roots[1], vt));
   rt->gcTop = gf.prev;
   return roots[0];
@@ -991,7 +1056,7 @@ static JSVal wasmExceptionToJs(JSRuntime* rt, std::shared_ptr<rivr_wasm::WasmExc
   if (ex->tag == rt->wasmState->jsTag && !ex->payload.empty())
     return wasmValToJs(rt, ex->payload[0]);
   if (ex->host != rivr_wasm::REF_NULL)
-    return wasmExternRefToJs(rt, ex->host);
+    return wasmValueRefToJs(rt, ex->host);
   return fromPtr(TAG_OBJ, wasmWrapException(rt, std::move(ex)));
 }
 
@@ -1034,15 +1099,15 @@ static JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   items.push_back(fromPtr(TAG_OBJ, exObj));
   GcFrame gf{rt->gcTop, items.data(), items.size()};
   rt->gcTop = &gf;
-  // Convert non-ExternRef values first (may coerce/GC), then ExternRef (non-allocating)
+  // Convert other values first (may coerce/GC), then ExternRef and AnyRef (non-allocating)
   for (size_t i = 0; i < params.size(); i++) {
-    if (!wasmIsExternRef(params[i])) {
+    if (!wasmIsValueRef(params[i])) {
       JSVal v = (i + 1 < items.size()) ? items[i] : JS_UNDEF;
       ex->payload[i] = wasmJsToVal(rt, v, params[i]);
     }
   }
   for (size_t i = 0; i < params.size(); i++) {
-    if (wasmIsExternRef(params[i])) {
+    if (wasmIsValueRef(params[i])) {
       JSVal v = (i + 1 < items.size()) ? items[i] : JS_UNDEF;
       ex->payload[i] = wasmJsToVal(rt, v, params[i]);
     }
@@ -1302,16 +1367,16 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     argDst = heapArgs.data();
   }
   if (nParams > 0) {
-    // Convert non-ExternRef params first (may call JS valueOf/toString and trigger GC or re-enter Wasm),
-    // then ExternRef params (pure handle table lookup, never triggers GC or throws).
+    // Convert other params first (may call JS valueOf/toString and trigger GC or re-enter Wasm),
+    // then ExternRef and AnyRef params (pure handle table lookup, never triggers GC or throws).
     for (size_t i = 0; i < nParams; i++) {
-      if (!wasmIsExternRef(wf->type.params[i])) {
+      if (!wasmIsValueRef(wf->type.params[i])) {
         JSVal arg = (i < n) ? a[i] : JS_UNDEF;
         argDst[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
       }
     }
     for (size_t i = 0; i < nParams; i++) {
-      if (wasmIsExternRef(wf->type.params[i])) {
+      if (wasmIsValueRef(wf->type.params[i])) {
         JSVal arg = (i < n) ? a[i] : JS_UNDEF;
         argDst[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
       }
@@ -1355,8 +1420,8 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     return JS_UNDEF;
   }
   if (wRes.size() == 1) {
-    if (wasmIsExternRef(wRes[0].type)) {
-      JSVal rv = wasmExternRefToJs(rt, wRes[0].u.raw);
+    if (wasmIsValueRef(wRes[0].type)) {
+      JSVal rv = wasmValueRefToJs(rt, wRes[0].u.raw);
       st->wasmCallDepth--;
       return rv;
     }
@@ -1364,7 +1429,7 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     st->wasmCallDepth--;
     return wasmValToJs(rt, singleRes);
   }
-  // Extract ExternRef results before releasing wasmCallDepth, then allocate JSArray
+  // Extract ExternRef and AnyRef results before releasing wasmCallDepth, then allocate JSArray
   const size_t resCnt = wRes.size();
   JSVal stackJsRes[4];
   std::vector<JSVal> heapJsRes;
@@ -1391,13 +1456,13 @@ static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
   }
   for (size_t i = 0; i < resCnt; i++)
-    if (wasmIsExternRef(resSrc[i].type))
-      jsResPtr[i] = wasmExternRefToJs(rt, resSrc[i].u.raw);
+    if (wasmIsValueRef(resSrc[i].type))
+      jsResPtr[i] = wasmValueRefToJs(rt, resSrc[i].u.raw);
   st->wasmCallDepth--;
   GcFrame rgf{rt->gcTop, jsResPtr, resCnt};
   rt->gcTop = &rgf;
   for (size_t i = 0; i < resCnt; i++)
-    if (!wasmIsExternRef(resSrc[i].type))
+    if (!wasmIsValueRef(resSrc[i].type))
       jsResPtr[i] = wasmValToJs(rt, resSrc[i]);
   JSArray* out = rt->newArray((u32)resCnt);
   for (size_t i = 0; i < resCnt; i++) {
@@ -1658,6 +1723,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   };
 
   rivr_wasm::HostImports hostImports;
+  hostImports.heap = rt->wasmState->heap;
   std::vector<JSObject*> importedMemObjs;
   std::vector<JSObject*> importedTableObjs;
   std::vector<JSObject*> importedGlobalObjs;
@@ -1741,8 +1807,12 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
           jsArgsPtr[0] = val;
           GcFrame hgf{curRt->gcTop, jsArgsPtr, nArgs + 1};
           curRt->gcTop = &hgf;
+          for (size_t i = 0; i < nArgs; i++)  // before a collection could begin
+            if (wasmIsValueRef(args[i].type))
+              jsArgsPtr[i + 1] = wasmValueRefToJs(curRt, args[i].u.raw);
           for (size_t i = 0; i < nArgs; i++)
-            jsArgsPtr[i + 1] = wasmValToJs(curRt, args[i]);
+            if (!wasmIsValueRef(args[i].type))
+              jsArgsPtr[i + 1] = wasmValToJs(curRt, args[i]);
           JSVal ret = curRt->call(jsArgsPtr[0], JS_UNDEF, nArgs == 0 ? nullptr : jsArgsPtr + 1, (u32)nArgs);
           results.clear();
           if (curFt.results.size() == 1) {
@@ -1751,9 +1821,13 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
             auto items = curRt->iterableToVec(ret);
             if (items.size() != curFt.results.size())
               curRt->throwTypeError("Imported function returned wrong number of values");
-            results.reserve(curFt.results.size());
-            for (size_t i = 0; i < curFt.results.size(); i++)
-              results.push_back(wasmJsToVal(curRt, items[i], curFt.results[i]));
+            GcFrame igf{curRt->gcTop, items.data(), items.size()};
+            curRt->gcTop = &igf;
+            results.resize(items.size());
+            for (const bool isValueRef : {false, true})
+              for (size_t i = 0; i < items.size(); i++)
+                if (wasmIsValueRef(curFt.results[i]) == isValueRef)
+                  results[i] = wasmJsToVal(curRt, items[i], curFt.results[i]);
           }
           curRt->gcTop = hgf.prev;
           curRt->errTop = ef.prev;
@@ -1808,7 +1882,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
           if (!isNum(val))
             wasmThrowLinkError(rt, "Import numeric global '" + key + "' must be a Number");
         } else if (rivr_wasm::isRefType(imp.globalType)) {
-          if (!wasmIsValueOf(val, imp.globalType))
+          if (!wasmIsValueOf(rt, val, imp.globalType))
             wasmThrowLinkError(rt, "Import global '" + key + "' is no value of its reference type");
         } else if (imp.globalType == rivr_wasm::ValType::V128) {
           wasmThrowLinkError(rt, "Import v128 global '" + key + "' cannot be supplied from JS");
@@ -2270,6 +2344,14 @@ static JSVal natWasmInstantiateStreaming(JSRuntime* rt, JSVal, const JSVal* a, u
 static void initWebAssemblyGlobal(JSRuntime* rt) {
   auto* st = new JSWasmState();
   rt->wasmState = st;
+  st->heap = std::make_shared<rivr_wasm::GcHeap>();
+  st->heap->collect = [rt] { rt->collectGC(true); };
+  st->heap->onHostRef = [rt](uint64_t ref) { wasmMarkHostRef(rt, ref); };
+  st->heap->onFunc = [rt](uint64_t ref) { wasmMarkInstance(rt, rivr_wasm::funcCell(ref)->ownerCtx); };
+  st->heap->onWrapped = [rt, st](uint64_t ref) {
+    if (auto it = st->gcWrappers.find(ref); it != st->gcWrappers.end())
+      rt->markObj(it->second);
+  };
 
   // Error subclasses inheriting from Error.prototype
   auto mkErr = [&](const char* name, JSNativeFn fn, JSObject*& protoOut, JSClosure*& ctorOut) {

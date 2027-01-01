@@ -4,7 +4,7 @@
 
 #include "comp/abi.h"
 #include "vm_jit.h"
-#include "wasm.h"
+#include "wasm_gc.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -151,6 +151,13 @@ enum HostId : u32 {
   H_HOST_CALL,
   H_FIRST_CALL,
   H_IS_SUBTYPE,
+  H_STRUCT_NEW,
+  H_ARRAY_NEW,
+  H_ARRAY_NEW_SEG,
+  H_ARRAY_COPY,
+  H_ARRAY_FILL,
+  H_ARRAY_INIT_DATA,
+  H_ARRAY_INIT_ELEM,
   H_TRUNC_I32_F32_S,
   H_TRUNC_I32_F32_U,
   H_TRUNC_I32_F64_S,
@@ -207,6 +214,13 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_host_call", (void*)rivr_wasm_host_call, IT_VOID, 3, {IT_W, IT_W, IT_W}},
     {"rivr_wasm_first_call", (void*)rivr_wasm_first_call, IT_W, 1, {IT_W}},
     {"rivr_wasm_is_subtype", (void*)rivr_wasm_is_subtype, IT_W, 2, {IT_W, IT_W}},
+    {"rivr_wasm_struct_new", (void*)rivr_wasm_struct_new, IT_W, 2, {IT_W, IT_W}},
+    {"rivr_wasm_array_new", (void*)rivr_wasm_array_new, kI64Ty, 3, {IT_W, IT_W, IT_W}},
+    {"rivr_wasm_array_new_seg", (void*)rivr_wasm_array_new_seg, kI64Ty, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_array_copy", (void*)rivr_wasm_array_copy, IT_VOID, 6, {IT_W, kI64Ty, IT_W, kI64Ty, IT_W, IT_W}},
+    {"rivr_wasm_array_fill", (void*)rivr_wasm_array_fill, IT_VOID, 5, {IT_W, kI64Ty, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_array_init_data", (void*)rivr_wasm_array_init_data, IT_VOID, 6, {IT_W, kI64Ty, IT_W, IT_W, IT_W, IT_W}},
+    {"rivr_wasm_array_init_elem", (void*)rivr_wasm_array_init_elem, IT_VOID, 6, {IT_W, kI64Ty, IT_W, IT_W, IT_W, IT_W}},
     {"__wasm_trunc_i32_f32_s", (void*)wasmTruncI32F32S, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f32_u", (void*)wasmTruncI32F32U, IT_W, 2, {IT_W, IT_F32}},
     {"__wasm_trunc_i32_f64_s", (void*)wasmTruncI32F64S, IT_W, 2, {IT_W, IT_F64}},
@@ -509,6 +523,19 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
       if (!r.readByte(byte) || (byte < 2 && !r.readU32(u)) || !r.readU32(u))
         return false;
     return true;
+  case 0xFB: {  // objects
+    ValType t = ValType::AnyRef;
+    if (!r.readU32(in.sub))
+      return false;
+    if (in.sub >= 26 || in.sub == 15)
+      return true;
+    if (in.sub >= 24)
+      return r.readByte(byte) && r.readU32(in.a) && readHeapType(r, mod.rtts, true, t) && readHeapType(r, mod.rtts, true, t);
+    if (in.sub >= 20)
+      return readHeapType(r, mod.rtts, true, t);
+    const bool hasTwo = (in.sub >= 2 && in.sub <= 5) || (in.sub >= 8 && in.sub <= 10) || in.sub >= 17;
+    return r.readU32(in.a) && (!hasTwo || r.readU32(in.b));
+  }
   case 0x0E:  // br_table
     if (!r.readU32(n))
       return false;
@@ -634,7 +661,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
     case 0xFC: bi.noTrap &= in.sub < 8; break;
     case 0xFD: bi.noTrap &= !(in.sub <= 11 || (in.sub >= 84 && in.sub <= 93)); break;
     default:
-      if (in.op == 0x00 || in.op == 0x0A || in.op == 0xD4 || in.op == 0xFE || in.op == 0x25 || in.op == 0x26 ||
+      if (in.op == 0x00 || in.op == 0x0A || in.op == 0xD4 || in.op == 0xFE || in.op == 0xFB || in.op == 0x25 || in.op == 0x26 ||
           (in.op >= 0x28 && in.op <= 0x40) || (in.op >= 0x6D && in.op <= 0x70) || (in.op >= 0x7F && in.op <= 0x82) ||
           (in.op >= 0xA8 && in.op <= 0xB1))
         bi.noTrap = false;
@@ -688,6 +715,8 @@ struct WasmCode {
 namespace {
 
 struct WasmCompiler {
+  static constexpr u8 TC_WASM_OBJ = 28;   // fields and elements
+  static constexpr u8 TC_WASM_TYPE = 29;  // type and length of an object
   static constexpr u8 TC_WASM_CTX = 30;
   static constexpr u8 TC_WASM_MEM = 31;
   // Bodies up to this size, in bytes, are copied for the inliner, which takes about 40 to 80 instructions in loops
@@ -1668,6 +1697,372 @@ struct WasmCompiler {
     };
 
     CodeReader r{fb.code.data(), fb.code.size(), 0};
+
+    // Leaves block b for a label with the values on the stack, and with `last` behind them unless it is null
+    auto emitBranchFrom = [&](Block* b, uint32_t depth, Inst* last) {
+      const size_t targetIdx = cstack.size() - 1 - depth;
+      CtrlFrame& target = cstack[targetIdx];
+      const auto& bTypes = branchTypes(target);
+      const auto& bSlots = branchSlots(target);
+      const size_t onStack = bTypes.size() - (last && !bTypes.empty());
+      if (vstack.size() >= cstack.back().stackHeight + onStack)
+        for (size_t k = 0; k < onStack; k++)
+          storeToSlot(f, b, bSlots[k], vstack[vstack.size() - onStack + k].first, bTypes[k], hasTryTable);
+      if (last && !bTypes.empty())
+        storeToSlot(f, b, bSlots[onStack], last, bTypes[onStack], hasTryTable);
+      emitPopExnFrames(b, targetIdx);
+      br(f, b, target.breakBlk);
+    };
+
+    auto emitNullCheck = [&](const std::pair<Inst*, ValType>& ref) -> Inst* {
+      if (isNullable(ref.second))
+        emitCondTrap(f, cur, ctx, emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty)),
+                     TRAP_NULL_REF);
+      return refToPtr(f, cur, ref.first);
+    };
+    // The address of a copy of a value with the size of a field
+    auto emitSpill = [&](Inst* v, ValType t) -> Inst* {
+      Inst* at = slotAddr(f, cur, addSlot(f, 16));
+      if (t != ValType::V128)
+        storeField(f, cur, at, 0, v, sizeOfField(t));
+      else if (isVecTy(v->ty))
+        storeCanonV128(f, cur, at, v, TC_ANY, false, false);
+      else
+        copyV128(f, cur, at, v);
+      return at;
+    };
+    // A field or an element at an address
+    auto emitLoadAt = [&](Inst* at, ValType t, bool isSigned) -> Inst* {
+      if (t == ValType::V128) {
+        if (hasNativeVec())
+          return loadCanonV128(f, cur, at, IT_V32, TC_WASM_OBJ, false, false);
+        Inst* dst = allocV128Slot(f, cur);
+        copyV128(f, cur, dst, at, false, TC_ANY, TC_WASM_OBJ);
+        return dst;
+      }
+      Inst* v = loadField(f, cur, at, 0, sizeOfField(t), wasmToIrTy(unpacked(t)), isSigned, false, TC_WASM_OBJ);
+      return isSigned ? zext32(f, cur, v) : v;
+    };
+    auto emitStoreAt = [&](Inst* at, Inst* v, ValType t) {
+      if (t != ValType::V128)
+        storeField(f, cur, at, 0, v, sizeOfField(t), false, TC_WASM_OBJ);
+      else if (isVecTy(v->ty))
+        storeCanonV128(f, cur, at, v, TC_WASM_OBJ, false, false);
+      else
+        copyV128(f, cur, at, v, false, TC_WASM_OBJ, TC_ANY);
+    };
+    auto emitFieldPtr = [&](Inst* object, uint32_t offset) {
+      return emit(f, cur, Op::Add, IT_W, object, cnst(f, cur, offset));
+    };
+    // The address of an element, after a look at the length
+    auto emitElemPtr = [&](Inst* array, Inst* idx, uint32_t size) -> Inst* {
+      Inst* at = zext32(f, cur, idx);
+      Inst* len = loadField(f, cur, array, offsetof(GcObject, length), 4, IT_W, false, false, TC_WASM_TYPE);
+      emitCondTrap(f, cur, ctx, emit(f, cur, Op::LeU, IT_W, len, at), TRAP_OOB_ARRAY);
+      if (size > 1)
+        at = emit(f, cur, Op::Shl, IT_W, at, cnst(f, cur, __builtin_ctz(size)));
+      return emit(f, cur, Op::Add, IT_W, emitFieldPtr(array, sizeof(GcObject)), at);
+    };
+    // A new structure without values: the first free cell of its size, if there is one
+    auto emitNewStruct = [&](const Rtt* rtt) -> Inst* {
+      Inst* type = cnst(f, cur, (i64)(uintptr_t)rtt);
+      if (rtt->size > GcHeap::kMaxSmall)
+        return emitCall(f, cur, hostFn(H_STRUCT_NEW), IT_W, {ctx, type});
+      const u32 slot = addSlot(f, kPtrSz);
+      Inst* lists = loadField(f, cur, ctx, offsetof(WasmCtx, gcFree), kPtrSz, IT_W, false, false, TC_RO);
+      Inst* head = emitFieldPtr(lists, (uint32_t)GcHeap::classOf(rtt->size) * kPtrSz);
+      Inst* cell = loadField(f, cur, head, 0, kPtrSz);
+      Block* fastB = newBlk(f);
+      Block* slowB = newBlk(f);
+      Block* doneB = newBlk(f);
+      vmEmitCondBrProb(f, cur, emit(f, cur, Op::Ne, IT_W, cell, cnst(f, cur, 0)), fastB, slowB, VM_PROB_LIKELY);
+      storeField(f, fastB, head, 0, loadField(f, fastB, cell, offsetof(GcObject, length), kPtrSz), kPtrSz);
+      storeField(f, fastB, cell, offsetof(GcObject, length), cnst(f, fastB, 0, kI64Ty), 8);
+      storeField(f, fastB, cell, 0, type, kPtrSz);
+      storeField(f, fastB, slotAddr(f, fastB, slot), 0, cell, kPtrSz);
+      br(f, fastB, doneB);
+      Inst* made = emitCall(f, slowB, hostFn(H_STRUCT_NEW), IT_W, {ctx, type});
+      storeField(f, slowB, slotAddr(f, slowB, slot), 0, made, kPtrSz);
+      br(f, slowB, doneB);
+      cur = doneB;
+      return loadField(f, cur, slotAddr(f, cur, slot), 0, kPtrSz);
+    };
+    // Goes to `yes` if a reference of type `from` is one of type `to`, else to `no`. Ends the current block
+    auto emitCast = [&](Inst* ref, ValType from, ValType to, Block* yes, Block* no) {
+      auto next = [&](Inst* cond, Block* other) {  // goes on if cond holds
+        Block* b = newBlk(f);
+        condBr(f, cur, cond, b, other);
+        cur = b;
+      };
+      if (isNullable(from))
+        next(emit(f, cur, Op::Ne, IT_W, ref, cnst(f, cur, (i64)REF_NULL, kI64Ty)), isNullable(to) ? yes : no);
+      if (isSubtype(asNonNull(from), to)) {
+        br(f, cur, yes);
+        return;
+      }
+      const RefKind kind = refKind(to);
+      if (kind == RefKind::Bottom) {
+        br(f, cur, no);
+        return;
+      }
+      if (isFuncRef(to)) {
+        const Rtt* rtt = rttOf(refId(to));
+        Inst* type = loadField(f, cur, refToPtr(f, cur, ref), offsetof(FuncCell, canonType), 4, IT_W, false, false, TC_RO);
+        Inst* isSame = emit(f, cur, Op::Eq, IT_W, type, cnst(f, cur, rtt->id));
+        if (!rtt->isFinal) {
+          Block* otherB = newBlk(f);
+          condBr(f, cur, isSame, yes, otherB);
+          cur = otherB;
+          isSame = emit(f, cur, Op::Ne, IT_W, emitCall(f, cur, hostFn(H_IS_SUBTYPE), IT_W, {type, cnst(f, cur, rtt->id)}),
+                        cnst(f, cur, 0));
+        }
+        condBr(f, cur, isSame, yes, no);
+        return;
+      }
+      auto lowBits = [&](i64 mask) {
+        return emit(f, cur, Op::And, IT_W, truncI64ToW(f, cur, ref), cnst(f, cur, mask));
+      };
+      if (kind == RefKind::I31) {
+        condBr(f, cur, lowBits(1), yes, no);
+        return;
+      }
+      if (kind == RefKind::Eq) {  // all but values of the host
+        condBr(f, cur, emit(f, cur, Op::Ne, IT_W, lowBits(7), cnst(f, cur, 2)), yes, no);
+        return;
+      }
+      const RefKind known = refKind(from);
+      if (known == RefKind::Top || known == RefKind::Eq)  // no object, perhaps
+        next(emit(f, cur, Op::Eq, IT_W, lowBits(7), cnst(f, cur, 0)), no);
+      if (known == RefKind::I31) {
+        br(f, cur, no);
+        return;
+      }
+      Inst* type = loadField(f, cur, refToPtr(f, cur, ref), offsetof(GcObject, rtt), kPtrSz, IT_W, false, false, TC_WASM_TYPE);
+      if (kind != RefKind::Type) {
+        Inst* is = loadField(f, cur, type, offsetof(Rtt, kind), 1, IT_W, false, false, TC_RO);
+        const Rtt::Kind want = kind == RefKind::Struct ? Rtt::Struct : Rtt::Array;
+        condBr(f, cur, emit(f, cur, Op::Eq, IT_W, is, cnst(f, cur, want)), yes, no);
+        return;
+      }
+      const Rtt* rtt = rttOf(refId(to));
+      if (!rtt->isFinal) {
+        Block* otherB = newBlk(f);
+        condBr(f, cur, emit(f, cur, Op::Eq, IT_W, type, cnst(f, cur, (i64)(uintptr_t)rtt)), yes, otherB);
+        cur = otherB;
+        if (rtt->depth > Rtt::kMinChain)
+          next(emit(f, cur, Op::LeU, IT_W, cnst(f, cur, rtt->depth),
+                    loadField(f, cur, type, offsetof(Rtt, depth), 4, IT_W, false, false, TC_RO)),
+               no);
+        Inst* chain = loadField(f, cur, type, offsetof(Rtt, chain), kPtrSz, IT_W, false, false, TC_RO);
+        type = loadField(f, cur, chain, (i64)(rtt->depth - 1) * kPtrSz, kPtrSz, IT_W, false, false, TC_RO);
+      }
+      condBr(f, cur, emit(f, cur, Op::Eq, IT_W, type, cnst(f, cur, (i64)(uintptr_t)rtt)), yes, no);
+    };
+
+    auto emitGcOp = [&]() -> bool {
+      uint32_t op = 0, idx = 0, n = 0;
+      if (!r.readU32(op))
+        return false;
+      auto popW = [&] { return zext32(f, cur, pop().first); };
+      const Rtt* rtt = nullptr;
+      if (op <= 19 && op != 15) {
+        if (!r.readU32(idx) || idx >= mod.rtts.size())
+          return false;
+        rtt = mod.rtts[idx];
+      }
+      switch (op) {
+      case 0:    // struct.new
+      case 1: {  // struct.new_default
+        std::vector<Inst*> vals(rtt->fields.size());
+        for (size_t i = op == 0 ? vals.size() : 0; i-- > 0;)
+          vals[i] = pop().first;
+        Inst* o = emitNewStruct(rtt);
+        for (size_t i = 0; i < vals.size(); i++) {
+          const Rtt::Field& field = rtt->fields[i];
+          Inst* at = emitFieldPtr(o, field.offset);
+          if (op == 0) {
+            emitStoreAt(at, vals[i], field.type);
+          } else if (field.type == ValType::V128) {
+            for (i64 off = 0; off < 16; off += kPtrSz)
+              storeField(f, cur, at, off, cnst(f, cur, 0), kPtrSz, false, TC_WASM_OBJ);
+          } else {
+            emitStoreAt(at, cnst(f, cur, 0, wasmToIrTy(unpacked(field.type))), field.type);
+          }
+        }
+        push(ptrToRef(f, cur, o), refTo(rtt, false));
+        return true;
+      }
+      case 2:    // struct.get
+      case 3:    // struct.get_s
+      case 4: {  // struct.get_u
+        if (!r.readU32(n) || n >= rtt->fields.size())
+          return false;
+        const Rtt::Field& field = rtt->fields[n];
+        Inst* at = emitFieldPtr(emitNullCheck(pop()), field.offset);
+        push(emitLoadAt(at, field.type, op == 3), unpacked(field.type));
+        return true;
+      }
+      case 5: {  // struct.set
+        if (!r.readU32(n) || n >= rtt->fields.size())
+          return false;
+        auto v = pop();
+        emitStoreAt(emitFieldPtr(emitNullCheck(pop()), rtt->fields[n].offset), v.first, rtt->fields[n].type);
+        return true;
+      }
+      case 6:    // array.new
+      case 7: {  // array.new_default
+        Inst* len = popW();
+        auto v = op == 6 ? pop() : std::pair<Inst*, ValType>{nullptr, ValType::I32};
+        Inst* ref = emitCall(f, cur, hostFn(H_ARRAY_NEW), kI64Ty, {ctx, cnst(f, cur, idx), len});
+        const ValType t = rtt->fields[0].type;
+        if (v.first && !(v.first->op == Op::Const && v.first->imm == 0 && !isVecTy(v.first->ty)))
+          emitCall(f, cur, hostFn(H_ARRAY_FILL), IT_VOID, {ctx, ref, cnst(f, cur, 0), emitSpill(v.first, t), len});
+        push(ref, refTo(rtt, false));
+        return true;
+      }
+      case 8: {  // array.new_fixed
+        if (!r.readU32(n))
+          return false;
+        std::vector<Inst*> vals(n);
+        for (size_t i = n; i-- > 0;)
+          vals[i] = pop().first;
+        Inst* ref = emitCall(f, cur, hostFn(H_ARRAY_NEW), kI64Ty, {ctx, cnst(f, cur, idx), cnst(f, cur, n)});
+        Inst* o = refToPtr(f, cur, ref);
+        for (uint32_t i = 0; i < n; i++)
+          emitStoreAt(emitFieldPtr(o, (uint32_t)sizeof(GcObject) + i * rtt->size), vals[i], rtt->fields[0].type);
+        push(ref, refTo(rtt, false));
+        return true;
+      }
+      case 9:     // array.new_data
+      case 10: {  // array.new_elem
+        if (!r.readU32(n))
+          return false;
+        Inst* len = popW();
+        Inst* from = popW();
+        push(emitCall(f, cur, hostFn(H_ARRAY_NEW_SEG), kI64Ty, {ctx, cnst(f, cur, idx), cnst(f, cur, n), from, len}),
+             refTo(rtt, false));
+        return true;
+      }
+      case 11:    // array.get
+      case 12:    // array.get_s
+      case 13: {  // array.get_u
+        const ValType t = rtt->fields[0].type;
+        Inst* at = pop().first;
+        Inst* array = emitNullCheck(pop());
+        push(emitLoadAt(emitElemPtr(array, at, rtt->size), t, op == 12), unpacked(t));
+        return true;
+      }
+      case 14: {  // array.set
+        auto v = pop();
+        Inst* at = pop().first;
+        Inst* array = emitNullCheck(pop());
+        emitStoreAt(emitElemPtr(array, at, rtt->size), v.first, rtt->fields[0].type);
+        return true;
+      }
+      case 15:  // array.len
+        push(loadField(f, cur, emitNullCheck(pop()), offsetof(GcObject, length), 4, IT_W, false, false, TC_WASM_TYPE),
+             ValType::I32);
+        return true;
+      case 16: {  // array.fill
+        Inst* len = popW();
+        auto v = pop();
+        Inst* at = popW();
+        Inst* array = pop().first;
+        emitCall(f, cur, hostFn(H_ARRAY_FILL), IT_VOID, {ctx, array, at, emitSpill(v.first, rtt->fields[0].type), len});
+        return true;
+      }
+      case 17: {  // array.copy
+        if (!r.readU32(n))
+          return false;
+        Inst* len = popW();
+        Inst* srcAt = popW();
+        Inst* src = pop().first;
+        Inst* dstAt = popW();
+        Inst* dst = pop().first;
+        emitCall(f, cur, hostFn(H_ARRAY_COPY), IT_VOID, {ctx, dst, dstAt, src, srcAt, len});
+        return true;
+      }
+      case 18:    // array.init_data
+      case 19: {  // array.init_elem
+        if (!r.readU32(n))
+          return false;
+        Inst* len = popW();
+        Inst* from = popW();
+        Inst* at = popW();
+        Inst* array = pop().first;
+        emitCall(f, cur, hostFn(op == 18 ? H_ARRAY_INIT_DATA : H_ARRAY_INIT_ELEM), IT_VOID,
+                 {ctx, array, at, cnst(f, cur, n), from, len});
+        return true;
+      }
+      case 20:    // ref.test
+      case 21:    // ref.test null
+      case 22:    // ref.cast
+      case 23: {  // ref.cast null
+        ValType to = ValType::AnyRef;
+        if (!readHeapType(r, mod.rtts, op & 1, to))
+          return false;
+        auto ref = pop();
+        Block* yesB = newBlk(f);
+        Block* noB = newBlk(f);
+        emitCast(ref.first, ref.second, to, yesB, noB);
+        if (op >= 22) {
+          emitTrap(f, noB, ctx, TRAP_CAST);
+          cur = yesB;
+          push(ref.first, to);
+          return true;
+        }
+        Block* doneB = newBlk(f);
+        const u32 slot = addSlot(f, 4);
+        for (Block* b : {yesB, noB}) {
+          storeField(f, b, slotAddr(f, b, slot), 0, cnst(f, b, b == yesB), 4);
+          br(f, b, doneB);
+        }
+        cur = doneB;
+        push(loadField(f, cur, slotAddr(f, cur, slot), 0, 4), ValType::I32);
+        return true;
+      }
+      case 24:    // br_on_cast
+      case 25: {  // br_on_cast_fail
+        uint8_t flags = 0;
+        ValType from = ValType::AnyRef, to = ValType::AnyRef;
+        if (!r.readByte(flags) || !r.readU32(n) || n >= cstack.size() || !readHeapType(r, mod.rtts, flags & 1, from) ||
+            !readHeapType(r, mod.rtts, flags & 2, to))
+          return false;
+        auto ref = pop();
+        Block* yesB = newBlk(f);
+        Block* noB = newBlk(f);
+        emitCast(ref.first, ref.second, to, yesB, noB);
+        emitBranchFrom(op == 24 ? yesB : noB, n, ref.first);
+        cur = op == 24 ? noB : yesB;
+        push(ref.first, op == 25 ? to : isNullable(to) ? asNonNull(from) : from);
+        return true;
+      }
+      case 26:    // any.convert_extern
+      case 27: {  // extern.convert_any
+        auto ref = pop();
+        push(ref.first, makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isNullable(ref.second)));
+        return true;
+      }
+      case 28: {  // ref.i31
+        Inst* v = emit(f, cur, Op::Shl, IT_W, pop().first, cnst(f, cur, 1));
+        push(zextToI64(f, cur, zext32(f, cur, emit(f, cur, Op::Or, IT_W, v, cnst(f, cur, 1)))),
+             makeRef(ValType::AnyRef, RefKind::I31, false));
+        return true;
+      }
+      case 29:    // i31.get_s
+      case 30: {  // i31.get_u
+        auto ref = pop();
+        emitNullCheck(ref);
+        Inst* v = truncI64ToW(f, cur, ref.first);
+        push(op == 30 ? emit(f, cur, Op::ShrL, IT_W, v, cnst(f, cur, 1))
+                      : zext32(f, cur, emit(f, cur, Op::ShrA, IT_W, sext32(f, cur, v), cnst(f, cur, 1))),
+             ValType::I32);
+        return true;
+      }
+      default: return false;
+      }
+    };
+
     while (!r.eof() && !cstack.empty()) {
       uint8_t op = 0;
       if (!r.readByte(op))
@@ -3413,63 +3808,40 @@ struct WasmCompiler {
         push(ref.first, ref.second);
         break;
       }
-      case 0xD5: {  // br_on_null label
+      case 0xD5:    // br_on_null label
+      case 0xD6: {  // br_on_non_null label
         uint32_t depth = 0;
         if (!r.readU32(depth) || depth >= cstack.size()) {
-          err = "bad br_on_null depth";
+          err = "bad label of br_on_null";
           return false;
         }
         auto ref = pop();
         Inst* isNull = emit(f, cur, Op::Eq, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
-        Block* takenB = newBlk(f);
-        Block* fallB = newBlk(f);
-        condBr(f, cur, isNull, takenB, fallB);
-        size_t targetIdx = cstack.size() - 1 - depth;
-        CtrlFrame& target = cstack[targetIdx];
-        const auto& bTypes = branchTypes(target);
-        const auto& bSlots = branchSlots(target);
-        size_t nVals = bTypes.size();
-        if (nVals > 0 && vstack.size() >= cstack.back().stackHeight + nVals) {
-          size_t baseIdx = vstack.size() - nVals;
-          for (size_t k = 0; k < nVals; k++)
-            storeToSlot(f, takenB, bSlots[k], vstack[baseIdx + k].first, bTypes[k], hasTryTable);
+        Block* nullB = newBlk(f);
+        Block* otherB = newBlk(f);
+        condBr(f, cur, isNull, nullB, otherB);
+        const std::pair<Inst*, ValType> other{ref.first, asNonNull(ref.second)};
+        if (op == 0xD5) {
+          emitBranchFrom(nullB, depth, nullptr);
+          cur = otherB;
+          push(other.first, other.second);
+        } else {
+          emitBranchFrom(otherB, depth, other.first);
+          cur = nullB;
         }
-        emitPopExnFrames(takenB, targetIdx);
-        br(f, takenB, target.breakBlk);
-        cur = fallB;
-        push(ref.first, ref.second);
         break;
       }
-      case 0xD6: {  // br_on_non_null label
-        uint32_t depth = 0;
-        if (!r.readU32(depth) || depth >= cstack.size()) {
-          err = "bad br_on_non_null depth";
+      case 0xD3: {  // ref.eq
+        auto b = pop(), a = pop();
+        push(emit(f, cur, Op::Eq, IT_W, a.first, b.first), ValType::I32);
+        break;
+      }
+      case 0xFB:
+        if (!emitGcOp()) {
+          err = "bad instruction for objects";
           return false;
         }
-        auto ref = pop();
-        Inst* isNonNull = emit(f, cur, Op::Ne, IT_W, ref.first, cnst(f, cur, (i64)REF_NULL, kI64Ty));
-        Block* takenB = newBlk(f);
-        Block* fallB = newBlk(f);
-        condBr(f, cur, isNonNull, takenB, fallB);
-        size_t targetIdx = cstack.size() - 1 - depth;
-        CtrlFrame& target = cstack[targetIdx];
-        const auto& bTypes = branchTypes(target);
-        const auto& bSlots = branchSlots(target);
-        size_t nVals = bTypes.size();
-        if (nVals > 0) {
-          size_t nPrev = nVals - 1;
-          if (nPrev > 0 && vstack.size() >= cstack.back().stackHeight + nPrev) {
-            size_t baseIdx = vstack.size() - nPrev;
-            for (size_t k = 0; k < nPrev; k++)
-              storeToSlot(f, takenB, bSlots[k], vstack[baseIdx + k].first, bTypes[k], hasTryTable);
-          }
-          storeToSlot(f, takenB, bSlots[nPrev], ref.first, bTypes[nPrev], hasTryTable);
-        }
-        emitPopExnFrames(takenB, targetIdx);
-        br(f, takenB, target.breakBlk);
-        cur = fallB;
         break;
-      }
 
       // 0xFC prefix: saturating trunc, bulk memory, table ops
       case 0xFC: {

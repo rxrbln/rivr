@@ -184,9 +184,12 @@ struct alignas(16) V128 {
 };
 static_assert(sizeof(V128) == 16, "V128 must be 16 bytes");
 
-// References have 64 bits: 0 is null, one that ends with 010 a value of the host, any other the address of a FuncCell
-// or of a WasmException, as its type says
+// References have 64 bits: 0 is null, one with the lowest bit an i31, one that ends with 010 a value of the host, any
+// other the address of a GcObject, of a FuncCell or of a WasmException, as its type says
 static constexpr uint64_t REF_NULL = 0;
+constexpr uint64_t makeI31(uint32_t v) { return (uint64_t)(uint32_t)(v << 1) | 1u; }
+constexpr bool isI31(uint64_t ref) { return ref & 1; }
+constexpr int32_t i31Value(uint64_t ref) { return (int32_t)(uint32_t)ref >> 1; }
 constexpr uint64_t makeHostRef(uint64_t idx) { return idx << 3 | 2; }
 constexpr bool isHostRef(uint64_t ref) { return (ref & 7) == 2; }
 constexpr uint64_t hostRefIdx(uint64_t ref) { return ref >> 3; }
@@ -318,10 +321,17 @@ struct Rtt {
     bool mut_ = false;
     uint32_t offset = 0;  // in the object
   };
+  static constexpr size_t kMinChain = 8;  // up to there a look at the chain needs no comparison of its length
+
   uint32_t id = 0;
   Kind kind = Func;
   bool isFinal = true;
-  std::vector<const Rtt*> supers;  // from the topmost one to itself
+  bool hasRefs = false;             // that a collection has to follow
+  uint32_t depth = 0;               // length of the chain
+  uint32_t size = 0;                // of a structure with the start of the object, or of an element
+  const Rtt* const* chain = nullptr;  // the supertypes from the topmost one to itself, for compiled code
+  std::vector<const Rtt*> supers;     // the same
+  std::vector<const Rtt*> chainStore;
   FuncType func;
   std::vector<Field> fields;  // one in an array
 
@@ -330,6 +340,19 @@ struct Rtt {
     return supers.size() >= depth && supers[depth - 1] == other;
   }
 };
+
+constexpr bool isPacked(ValType t) { return t == ValType::I8 || t == ValType::I16; }
+constexpr ValType unpacked(ValType t) { return isPacked(t) ? ValType::I32 : t; }
+constexpr uint32_t sizeOfField(ValType t) {
+  switch (t) {
+  case ValType::I8: return 1;
+  case ValType::I16: return 2;
+  case ValType::I32:
+  case ValType::F32: return 4;
+  case ValType::V128: return 16;
+  default: return 8;
+  }
+}
 
 const Rtt* rttOf(uint32_t id);
 bool isSubtype(ValType sub, ValType super);
@@ -772,11 +795,17 @@ enum TrapCode : int32_t {
   TRAP_NULL_EXN = 13,
   TRAP_COMPILE = 14,
   TRAP_NULL_REF = 15,
+  TRAP_CAST = 16,
+  TRAP_OOB_ARRAY = 17,
+  TRAP_ARRAY_SIZE = 18,
+  TRAP_NO_MEMORY = 19,
+  TRAP_OOB_SEGMENT = 20,
 };
 
 const char* trapMessage(int32_t code);
 
 class Instance;
+class GcHeap;
 
 struct FastHost {
   void* fn = nullptr;  // offset 0: direct C-ABI callback (WasmCtx*, void* ud, args...)
@@ -806,6 +835,8 @@ struct alignas(16) WasmCtx {
   uint32_t exnDepth = 0;                // offset 108: try blocks around the code that runs
   uint32_t lastGrowEpoch = 0;           // offset 112: cached gGrowEpoch from last sync
   uint32_t lazyIdx = 0;                 // offset 116: the function whose stub runs
+  void** gcFree = nullptr;              // offset 120: GcHeap::freeCells()
+  GcHeap* heap = nullptr;               // offset 128
 };
 
 extern std::atomic<uint32_t> gGrowEpoch;
@@ -829,6 +860,8 @@ static_assert(offsetof(WasmCtx, numMems) == 104);
 static_assert(offsetof(WasmCtx, exnDepth) == 108);
 static_assert(offsetof(WasmCtx, lastGrowEpoch) == 112);
 static_assert(offsetof(WasmCtx, lazyIdx) == 116);
+static_assert(offsetof(WasmCtx, gcFree) == 120);
+static_assert(offsetof(WasmCtx, heap) == 128);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -871,12 +904,13 @@ struct HostImports {
   std::unordered_map<std::string, std::shared_ptr<Table>> tables;
   std::unordered_map<std::string, std::shared_ptr<Global>> globals;
   std::unordered_map<std::string, std::shared_ptr<Tag>> tags;
+  std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
 };
 
 class Instance : public std::enable_shared_from_this<Instance> {
 public:
   Instance() = default;
-  ~Instance() { leaveCode(); }
+  ~Instance();
 
   bool instantiate(std::shared_ptr<Module> mod, const HostImports& imports = {},
                    std::string* outError = nullptr, bool verifyIR = false);
@@ -926,6 +960,14 @@ public:
   WasmException* holdException(std::shared_ptr<WasmException> ex);
   void throwRef(uint64_t exnRef);
   uint64_t matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef);
+  // Objects of WebAssembly GC. An array is given by its reference, which may be null
+  void arrayCopy(uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n);
+  void arrayFill(uint64_t dst, uint32_t at, const void* value, uint32_t n);
+  void arrayInitData(uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n);
+  void arrayInitElem(uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
+  uint64_t arrayNew(uint32_t typeIdx, uint32_t n) { return arrayOf(_mod->rtts[typeIdx], n); }
+  uint64_t arrayNewSeg(uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
+  void markRoots(GcHeap& heap) const;  // what globals, tables, segments, exceptions and the buffers refer to
   void syncCtx();
   void syncFastCtx();
 
@@ -943,14 +985,17 @@ public:
   void raiseHostError();
   WasmCtx* ctx() { return &_ctx; }
   uint64_t funcRef(uint32_t funcIdx);  // a reference to it, which stays valid as long as the instance
+  bool evalGcConst(struct ConstReader& r, std::vector<Val>& st);
   bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);
 
 private:
   [[gnu::noinline]] int invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn);
   void replaceStubs();
   void linkFunctions();
+  uint64_t arrayOf(const Rtt* rtt, uint32_t length);
   void leaveCode();
 
+  std::shared_ptr<GcHeap> _heap;
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;
   size_t _stubWork = 0;  // bytes compiled since the tables were searched for stubs
@@ -980,6 +1025,9 @@ private:
 
 bool hasHandler();  // whether code that runs would get an exception
 
+bool isRefOf(uint64_t ref, ValType type);  // of the hierarchy of any
+uintptr_t outermostCall();  // where the stack of the WebAssembly that runs begins, or 0
+
 // Save/restore active Wasm trap/exception frames across host exception unwinds.
 void saveFrames(void*& trap, void*& exn);
 void restoreFrames(void* trap, void* exn);
@@ -1000,6 +1048,13 @@ void rivr_wasm_table_fill(WasmCtx* ctx, uint32_t tblIdx, uint32_t dst, uint64_t 
 void rivr_wasm_host_call(WasmCtx* ctx, uint32_t importIdx, uint32_t nArgs);
 void* rivr_wasm_first_call(WasmCtx* ctx);
 uintptr_t rivr_wasm_is_subtype(uint32_t sub, uint32_t super);  // the ids of two types
+void* rivr_wasm_struct_new(WasmCtx* ctx, const Rtt* rtt);      // its fields have no values
+uint64_t rivr_wasm_array_new(WasmCtx* ctx, uint32_t typeIdx, uint32_t n);
+uint64_t rivr_wasm_array_new_seg(WasmCtx* ctx, uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
+void rivr_wasm_array_copy(WasmCtx* ctx, uint64_t dst, uint32_t dstAt, uint64_t src, uint32_t srcAt, uint32_t n);
+void rivr_wasm_array_fill(WasmCtx* ctx, uint64_t dst, uint32_t at, const void* value, uint32_t n);
+void rivr_wasm_array_init_data(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n);
+void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
 void rivr_wasm_sync_fast_ctx(WasmCtx* ctx);
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);

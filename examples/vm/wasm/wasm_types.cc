@@ -28,10 +28,7 @@ struct Registry {
   }
 };
 
-Registry& registry() {
-  static Registry* r = new Registry;  // outlives the threads that compile
-  return *r;
-}
+Registry& gRegistry = *new Registry;  // outlives the threads that compile
 
 bool fieldMatches(const Rtt::Field& sub, const Rtt::Field& super) {
   if (sub.mut_ != super.mut_)
@@ -50,10 +47,30 @@ bool matchesSuper(const Rtt& sub, const Rtt& super) {
                     [](const Rtt::Field& b, const Rtt::Field& a) { return fieldMatches(a, b); });
 }
 
+// A structure begins like its supertype, as its fields are in the same order
+void layOut(Rtt& rtt) {
+  for (size_t i = 0; i < std::max<size_t>(rtt.supers.size(), Rtt::kMinChain); i++)
+    rtt.chainStore.push_back(i < rtt.supers.size() ? rtt.supers[i] : nullptr);
+  rtt.chain = rtt.chainStore.data();
+  rtt.depth = (uint32_t)rtt.supers.size();
+  for (Rtt::Field& field : rtt.fields)
+    rtt.hasRefs |= isRefType(field.type) && topOf(field.type) != ValType::ExnRef;
+  if (rtt.kind == Rtt::Array)
+    rtt.size = sizeOfField(rtt.fields[0].type);
+  if (rtt.kind != Rtt::Struct)
+    return;
+  rtt.size = 16;  // the GcObject
+  for (Rtt::Field& field : rtt.fields) {
+    const uint32_t size = sizeOfField(field.type);
+    field.offset = (rtt.size + size - 1) & ~(size - 1);
+    rtt.size = field.offset + size;
+  }
+}
+
 }  // namespace
 
 const Rtt* rttOf(uint32_t id) {
-  return registry().chunks[id >> Registry::kChunkBits].load(std::memory_order_acquire)[id & (Registry::kChunk - 1)];
+  return gRegistry.chunks[id >> Registry::kChunkBits].load(std::memory_order_acquire)[id & (Registry::kChunk - 1)];
 }
 
 bool isSubtype(ValType sub, ValType super) {
@@ -124,7 +141,7 @@ const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rt
   }
 
   {
-    Registry& reg = registry();
+    Registry& reg = gRegistry;
     const std::lock_guard<std::mutex> hold(reg.lock);
     std::vector<const Rtt*>& known = reg.groups[key];
     if (known.empty() && !group.empty()) {
@@ -157,6 +174,7 @@ const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rt
           rtt.func.results.push_back(global(t));
         for (const Rtt::Field& field : group[i].fields)
           rtt.fields.push_back({global(field.type), field.mut_, 0});
+        layOut(rtt);
       }
     }
     rtts.insert(rtts.end(), known.begin(), known.end());

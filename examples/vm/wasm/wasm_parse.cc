@@ -282,6 +282,18 @@ struct Reader {
           return false;
         break;
       }
+      case 0xFB: {  // objects
+        uint32_t subop = 0, idx = 0;
+        if (!readU32(subop))
+          return false;
+        if (subop == 0 || subop == 1 || (subop >= 6 && subop <= 8)) {
+          if (!readU32(idx) || (subop == 8 && !readU32(idx)))
+            return false;
+        } else if (subop < 26 || subop > 28) {
+          return false;
+        }
+        break;
+      }
       case 0x6A:  // i32.add
       case 0x6B:  // i32.sub
       case 0x6C:  // i32.mul
@@ -924,6 +936,64 @@ bool validateModule(const Module& mod, std::string* err) {
 
   auto funcRefType = [&](uint32_t funcIdx) { return refTo(mod.rtts[funcTypeIdx(funcIdx)], false); };
 
+  // The module's structure or array of an index that the code has next, or null
+  auto readObjectType = [&](Reader& r, Rtt::Kind kind, uint32_t& idx) -> const Rtt* {
+    return r.readU32(idx) && idx < mod.rtts.size() && mod.rtts[idx]->kind == kind ? mod.rtts[idx] : nullptr;
+  };
+  auto hasDefault = [](const Rtt::Field& field) { return !isRefType(field.type) || isNullable(field.type); };
+  static constexpr uint32_t kMaxNewFixed = 10000;  // what other engines allow
+
+  // Takes what makes an object from st and puts the reference there
+  auto validateGcConst = [&](Reader& r, std::vector<ValType>& st) -> bool {
+    uint32_t op = 0, idx = 0, n = 0;
+    auto take = [&](ValType t) {
+      if (st.empty() || !isSubtype(st.back(), t))
+        return false;
+      st.pop_back();
+      return true;
+    };
+    if (!r.readU32(op))
+      return false;
+    if (op == 26 || op == 27) {  // any.convert_extern, extern.convert_any
+      const ValType from = op == 26 ? ValType::ExternRef : ValType::AnyRef;
+      if (st.empty() || !isSubtype(st.back(), from))
+        return false;
+      st.back() = makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isNullable(st.back()));
+      return true;
+    }
+    if (op == 28) {  // ref.i31
+      if (!take(ValType::I32))
+        return false;
+      st.push_back(makeRef(ValType::AnyRef, RefKind::I31, false));
+      return true;
+    }
+    const Rtt* rtt = readObjectType(r, op <= 1 ? Rtt::Struct : Rtt::Array, idx);
+    if (!rtt)
+      return false;
+    if (op == 0) {
+      for (size_t i = rtt->fields.size(); i-- > 0;)
+        if (!take(unpacked(rtt->fields[i].type)))
+          return false;
+    } else if (op == 1) {
+      if (!std::all_of(rtt->fields.begin(), rtt->fields.end(), hasDefault))
+        return false;
+    } else if (op == 6) {
+      if (!take(ValType::I32) || !take(unpacked(rtt->fields[0].type)))
+        return false;
+    } else if (op == 7) {
+      if (!hasDefault(rtt->fields[0]) || !take(ValType::I32))
+        return false;
+    } else {
+      if (!r.readU32(n) || n > st.size())
+        return false;
+      for (; n; n--)
+        if (!take(unpacked(rtt->fields[0].type)))
+          return false;
+    }
+    st.push_back(refTo(rtt, false));
+    return true;
+  };
+
   auto validateConstExpr = [&](const ConstExpr& expr, ValType expected, uint32_t maxGlobalIdx) -> bool {
     Reader r{expr.code.data(), expr.code.size(), 0};
     std::vector<ValType> st;
@@ -986,6 +1056,10 @@ bool validateModule(const Module& mod, std::string* err) {
         st.push_back(ValType::V128);
         break;
       }
+      case 0xFB:
+        if (!validateGcConst(r, st))
+          return fail("bad object in const expr");
+        break;
       case 0x6A:
       case 0x6B:
       case 0x6C:
@@ -1201,6 +1275,126 @@ bool validateModule(const Module& mod, std::string* err) {
         return false;
       pushKnown(out);
       return true;
+    };
+
+    auto validateGcOp = [&](Reader& r) -> bool {
+      const ValType i32 = ValType::I32, i31 = makeRef(ValType::AnyRef, RefKind::I31);
+      uint32_t op = 0, idx = 0, other = 0, n = 0;
+      const Rtt* rtt = nullptr;
+      if (!r.readU32(op))
+        return false;
+      // A segment that fits to the elements of an array
+      auto readSegment = [&](bool isElem) {
+        if (!r.readU32(n))
+          return false;
+        const ValType t = rtt->fields[0].type;
+        return isElem ? n < mod.elems.size() && isSubtype(mod.elems[n].elemType, t)
+                      : n < mod.datas.size() && mod.dataCount >= 0 && !isRefType(t);
+      };
+      if (op <= 5) {
+        if (!(rtt = readObjectType(r, Rtt::Struct, idx)))
+          return false;
+        if (op <= 1) {  // struct.new, struct.new_default
+          if (op == 1 && !std::all_of(rtt->fields.begin(), rtt->fields.end(), hasDefault))
+            return false;
+          for (size_t i = op == 0 ? rtt->fields.size() : 0; i-- > 0;)
+            if (!popValExpect(unpacked(rtt->fields[i].type)))
+              return false;
+          pushKnown(refTo(rtt, false));
+          return true;
+        }
+        if (!r.readU32(n) || n >= rtt->fields.size())
+          return false;
+        const Rtt::Field& field = rtt->fields[n];
+        if (op == 5)  // struct.set
+          return field.mut_ && popValExpect(unpacked(field.type)) && popValExpect(refTo(rtt, true));
+        return isPacked(field.type) == (op != 2) && unop(refTo(rtt, true), unpacked(field.type));
+      }
+      if (op <= 19 && op != 15) {
+        if (!(rtt = readObjectType(r, Rtt::Array, idx)))
+          return false;
+        const Rtt::Field& elem = rtt->fields[0];
+        const ValType array = refTo(rtt, true), value = unpacked(elem.type);
+        switch (op) {
+        case 6:  // array.new
+          if (!popValExpect(i32) || !popValExpect(value))
+            return false;
+          break;
+        case 7:  // array.new_default
+          if (!hasDefault(elem) || !popValExpect(i32))
+            return false;
+          break;
+        case 8:  // array.new_fixed
+          if (!r.readU32(n) || n > kMaxNewFixed)
+            return false;
+          for (; n; n--)
+            if (!popValExpect(value))
+              return false;
+          break;
+        case 9:   // array.new_data
+        case 10:  // array.new_elem
+          if (!readSegment(op == 10) || !popValExpect(i32) || !popValExpect(i32))
+            return false;
+          break;
+        case 11:  // array.get
+        case 12:
+        case 13: return isPacked(elem.type) == (op != 11) && popValExpect(i32) && unop(array, value);
+        case 14: return elem.mut_ && popValExpect(value) && popValExpect(i32) && popValExpect(array);  // array.set
+        case 16:  // array.fill
+          return elem.mut_ && popValExpect(i32) && popValExpect(value) && popValExpect(i32) && popValExpect(array);
+        case 17: {  // array.copy
+          const Rtt* from = readObjectType(r, Rtt::Array, other);
+          return from && elem.mut_ && isSubtype(from->fields[0].type, elem.type) && popValExpect(i32) &&
+                 popValExpect(i32) && popValExpect(refTo(from, true)) && popValExpect(i32) && popValExpect(array);
+        }
+        default:  // array.init_data, array.init_elem
+          return elem.mut_ && readSegment(op == 19) && popValExpect(i32) && popValExpect(i32) && popValExpect(i32) &&
+                 popValExpect(array);
+        }
+        pushKnown(refTo(rtt, false));
+        return true;
+      }
+      switch (op) {
+      case 15: return unop(makeRef(ValType::AnyRef, RefKind::Array), i32);  // array.len
+      case 20:                                                              // ref.test
+      case 21:
+      case 22:  // ref.cast
+      case 23: {
+        ValType to = ValType::AnyRef;
+        return readHeapType(r, mod.rtts, op & 1, to) && unop(topOf(to), op <= 21 ? i32 : to);
+      }
+      case 24:    // br_on_cast
+      case 25: {  // br_on_cast_fail
+        uint8_t flags = 0;
+        ValType from = ValType::AnyRef, to = ValType::AnyRef;
+        if (!r.readByte(flags) || flags > 3 || !r.readU32(n) || n >= ctrls.size() ||
+            !readHeapType(r, mod.rtts, flags & 1, from) || !readHeapType(r, mod.rtts, flags & 2, to) ||
+            !isSubtype(to, from) || !popValExpect(from))
+          return false;
+        const ValType others = isNullable(to) ? asNonNull(from) : from;  // what is not of the type
+        const auto& lt = labelTypes(ctrls[ctrls.size() - 1 - n]);
+        if (lt.empty() || !isSubtype(op == 24 ? to : others, lt.back()))
+          return false;
+        const std::vector<ValType> prefix(lt.begin(), lt.end() - 1);
+        if (!popVals(prefix))
+          return false;
+        pushVals(prefix);
+        pushKnown(op == 24 ? others : to);
+        return true;
+      }
+      case 26:    // any.convert_extern
+      case 27: {  // extern.convert_any
+        OptType t;
+        if (!popRef(t) || (isConcrete(t) && topOf(t.type) != (op == 26 ? ValType::ExternRef : ValType::AnyRef)))
+          return false;
+        pushKnown(makeRef(op == 26 ? ValType::AnyRef : ValType::ExternRef, RefKind::Top, isConcrete(t) && isNullable(t.type)));
+        return true;
+      }
+      case 28: return unop(i32, asNonNull(i31));  // ref.i31
+      case 29:                                    // i31.get_s
+      case 30: return unop(i31, i32);
+      default: return false;
+      }
     };
 
     pushCtrl(CtrlOp::Func, {}, fnType.results);
@@ -1756,6 +1950,14 @@ bool validateModule(const Module& mod, std::string* err) {
         pushKnown(funcRefType(funcIdx));
         break;
       }
+      case 0xD3:  // ref.eq
+        if (!binop(makeRef(ValType::AnyRef, RefKind::Eq), ValType::I32))
+          return fail("ref.eq requires references that can be compared");
+        break;
+      case 0xFB:
+        if (!validateGcOp(r))
+          return fail("invalid instruction for objects");
+        break;
       case 0xD4: {  // ref.as_non_null
         OptType ref;
         if (!popRef(ref))

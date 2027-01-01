@@ -196,7 +196,8 @@ enum NativeKind : u8 {
   NK_SEQ_ITER = 44,
   NK_HOST_NAMED = 45,  // an object of the host with properties that come and go: see hostNamedProperty
   NK_JSON_SOURCE = 46,
-  NK_RAW_JSON = 47  // made by JSON.rawJSON(), has no nativeData
+  NK_RAW_JSON = 47,  // made by JSON.rawJSON(), has no nativeData
+  NK_WASM_GC = 48    // nativeData: an object of WebAssembly GC, which the heap of these owns
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
@@ -5048,6 +5049,7 @@ struct JSRuntime {
       case NK_WASM_FUNC:
       case NK_WASM_TAG:
       case NK_WASM_EXCEPTION:
+      case NK_WASM_GC:
         markWasmNativeObj(this, o);
         break;
 #endif
