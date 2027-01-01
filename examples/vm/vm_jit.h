@@ -66,6 +66,42 @@ inline uintptr_t vmCurrentStackPtr() {
 #endif
 }
 
+// The stack pointer itself, below all that the function keeps in its frame; 0 if that is not known here
+[[gnu::always_inline]] inline uintptr_t vmFrameBottom() {
+  uintptr_t sp = 0;
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
+#if defined(__x86_64__)
+  __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
+#elif defined(__i386__)
+  __asm__ volatile("movl %%esp, %0" : "=r"(sp));
+#elif defined(__aarch64__)
+  __asm__ volatile("mov %0, sp" : "=r"(sp));
+#elif defined(__powerpc__)
+  __asm__ volatile("mr %0, 1" : "=r"(sp));
+#endif
+#endif
+  return sp;
+}
+
+// After longjmp() the registers that belong to callers have what they had at setjmp(). A stack scan would find these old
+// values for as long as nothing else comes into the registers
+[[gnu::always_inline]] inline void vmClearRegisters() {
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
+#if defined(__x86_64__) && defined(_WIN32)
+  __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t"
+                   "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d"
+                   ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "cc");
+#elif defined(__x86_64__)
+  __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\t"
+                   "xorl %%r15d, %%r15d" ::: "rbx", "r12", "r13", "r14", "r15", "cc");
+#elif defined(__aarch64__)
+  __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t"
+                   "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr"
+                   ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
+#endif
+#endif
+}
+
 #ifdef _WIN32
 extern "C" __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(uintptr_t*, uintptr_t*);
 #endif

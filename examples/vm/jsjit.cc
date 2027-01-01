@@ -1627,6 +1627,7 @@ struct ErrFrame {
   ErrFrame* prev = nullptr;
   GcFrame* savedGcTop = nullptr;
   uintptr_t savedJitOuter = 0;
+  void* savedLoops = nullptr;
   JSClosure* savedNativeCl = nullptr;
   size_t savedVTop = 0;
   size_t savedCallDepth = 0;
@@ -3449,6 +3450,7 @@ struct JSRuntime : JSIntrinsics {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
     ef.savedJitOuter = jitOuter;
+    ef.savedLoops = interpLoops;
     ef.savedNativeCl = curNativeCl;
     ef.savedVTop = vtop;
     ef.savedCallDepth = callStack.size();
@@ -3820,9 +3822,9 @@ struct JSRuntime : JSIntrinsics {
 
   // GC & VM state
   GcFrame* gcTop = nullptr;
-  uintptr_t jitOuter = 0;  // frame of the function that entered compiled code first, 0 if none runs
+  uintptr_t jitOuter = 0;  // frame of the function that entered a script, native or compiled code first, 0 if none runs
   uintptr_t gcStackFrom = 0;
-  // For each function that calls compiled code, also of WebAssembly, which calls that of scripts
+  // For each function that runs a script or calls a native or compiled code, also of WebAssembly
   struct InCompiled {
     JSRuntime* rt;
     uintptr_t prev;
@@ -3838,6 +3840,45 @@ struct JSRuntime : JSIntrinsics {
     InCompiled& operator=(const InCompiled&) = delete;
     ~InCompiled() { rt->jitOuter = prev; }
   };
+  // The frame of execBytecode(), which lists its values: what is left in it after an error is no root.
+  // The registers of its callers are saved in the frame of the function that calls it
+  struct InterpLoop {
+    JSRuntime* rt;
+    InterpLoop* prev;
+    uintptr_t from, to;
+    [[gnu::always_inline]] explicit InterpLoop(JSRuntime* r) : rt(r), prev(r->interpLoops) {
+#if defined(__GNUC__) && !defined(__rivr__)
+      __builtin_unwind_init();
+#endif
+      from = to = vmFrameBottom();
+      r->interpLoops = this;
+    }
+    InterpLoop(const InterpLoop&) = delete;
+    InterpLoop& operator=(const InterpLoop&) = delete;
+    ~InterpLoop() { rt->interpLoops = prev; }
+  };
+  InterpLoop* interpLoops = nullptr;
+  uintptr_t thrownFrom = 0;  // the stack pointer of the last throwVal()
+  // Later frames would find what an error left on the stack wherever they do not write all of their frame
+  [[gnu::noinline]] void clearDeadStack() {
+    constexpr size_t kBelow = 4096;  // also what throwVal() and the collector called
+    const uintptr_t sp = vmFrameBottom();
+    if (sp <= thrownFrom || !thrownFrom)
+      return;
+    const size_t n = sp - thrownFrom + kBelow;
+    void* volatile dead = __builtin_alloca(n);
+    memset(dead, 0, n);
+    thrownFrom = 0;
+  }
+  [[gnu::always_inline]] void clearAfterError() {
+    clearDeadStack();
+    vmClearRegisters();
+  }
+  template <bool IsGen, typename... A>
+  [[gnu::always_inline]] JSVal interpret(const A&... a) {
+    const InterpLoop loop(this);
+    return execBytecode<IsGen>(a...);
+  }
   std::vector<JSVal> vstack;
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
@@ -6257,10 +6298,10 @@ struct JSRuntime : JSIntrinsics {
     return !gcWeakCaches || !isTag(v, TAG_FUNC) || !asPtr<JSClosure>(v)->proto || holdsCaches(asPtr<JSClosure>(v)->proto);
   }
 
-  // Compiled code calls a function that usually allocates nothing without a list of its values. They are in its frame or
-  // in registers if that function then gets to a getter, valueOf() or a BigInt: whatever looks like a cell is a root, from
-  // the start of the collection to where compiled code was entered. All others list their values, and what is left on
-  // their part of the stack would stay there for as long as the page idles
+  // Compiled code calls a function that usually allocates nothing without a list of its values, and natives hold new ones
+  // while they make others. They are in a frame or in registers: whatever looks like a cell is a root, from the start of
+  // the collection to where the first script or native was called, but for the frames of the interpreter. The host lists
+  // its values, and what is left on its part of the stack would stay there for as long as the page idles
 #if defined(__GNUC__) || defined(__clang__)
   __attribute__((no_sanitize_address, no_sanitize_thread))
 #endif
@@ -6277,7 +6318,20 @@ struct JSRuntime : JSIntrinsics {
     taPool.sortChunks();
     biPool.sortChunks();
     uintptr_t last = 0;
+    const InterpLoop* loop = interpLoops;
+    // Registers as they were at a setjmp(): the function that called it has all that it needs later in its frame
+    const ErrFrame* ef = errTop;
     for (uintptr_t sp = std::min(gcStackFrom, jitOuter) & mask; sp < end; sp += alignof(void*)) {
+      for (; loop && sp >= loop->from; loop = loop->prev)
+        sp = std::max(sp, loop->to);
+      while (ef && ((uintptr_t)ef < sp || (uintptr_t)ef >= end))  // those of the interpreter are not on the stack
+        ef = ef->prev;
+      if (ef && sp >= (uintptr_t)&ef->env && sp < (uintptr_t)(&ef->env + 1)) {
+        sp = (uintptr_t)(&ef->env + 1) - alignof(void*);
+        continue;
+      }
+      if (sp >= end)
+        break;
       const uintptr_t w = *(const volatile uintptr_t*)sp;
       if (w == last)
         continue;
@@ -13551,6 +13605,7 @@ struct JSRuntime : JSIntrinsics {
       }
       gcTop = errTop->savedGcTop;
       jitOuter = errTop->savedJitOuter;
+      interpLoops = static_cast<InterpLoop*>(errTop->savedLoops);
       curNativeCl = errTop->savedNativeCl;
       vtop = errTop->savedVTop;
       if (callStack.size() > errTop->savedCallDepth)
@@ -13574,6 +13629,7 @@ struct JSRuntime : JSIntrinsics {
 #endif
       while (unwindTop != errTop->savedUnwind)
         unwindTop->destroy(unwindTop->obj);
+      thrownFrom = vmFrameBottom();
       longjmp(errTop->env, 1);
     }
     if (inUncaughtPrint) {
@@ -13629,7 +13685,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal protoFromNewTarget(JSVal r, JSVal newTarget);
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
-  JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
+  [[gnu::noinline]] JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
                      ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0, bool allowOsr = true,
                      const JitTryFrame* left = nullptr);
   // Whether a function can be compiled, as far as its try are concerned
@@ -35218,7 +35274,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     rt->vstack[locBase + i] = (i < proto->nparams && i < argc) ? args[i] : JS_UNDEF;
   rt->vtop = locBase + proto->nlocals;
   rt->callStack.emplace_back(proto);
-  JSVal rv = rt->execBytecode<false>(cl, thisVal, args, (u32)argc, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop);
+  JSVal rv = rt->interpret<false>(cl, thisVal, args, (u32)argc, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
   return rv;
@@ -35272,7 +35328,7 @@ static JSVal js_jit_try_entry(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const
     rt->gcTop = gfTry.prev;
     if (!rt->callStack.empty())
       rt->callStack.back() = JSRuntime::CallFrame(proto);
-    const JSVal rv = rt->execBytecode<false>(asPtr<JSClosure>(savedCl), savedThis, nullptr, 0, nullptr, nullptr, nullptr,
+    const JSVal rv = rt->interpret<false>(asPtr<JSClosure>(savedCl), savedThis, nullptr, 0, nullptr, nullptr, nullptr,
                                              locBase, rt->vtop, savedTop, catchPc, false, &tf);
     --rt->callDepth;
     if (!rt->callStack.empty())
@@ -35598,7 +35654,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       rt->vstack[i] = isTag(v, TAG_FUNC) ? mover.val(v) : fromPtr(TAG_UPVAL, mover.captured(asPtr<Upval>(v)));
   }
   rt->callStack.emplace_back(proto);
-  JSVal rv = rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
+  JSVal rv = rt->interpret<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
   if (isIcDeopt) {
@@ -47408,6 +47464,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
   const auto& code = proto->code;
   volatile size_t pc = IsGen ? gp->pc : startPc;
   callStack.back().at = (uintptr_t)&pc;
+  interpLoops->from = vmFrameBottom();
 
   auto push = [&](JSVal v) {
     if constexpr (IsGen) {
@@ -47525,6 +47582,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         lt.ef.catchPc = proto->tryRegions[region - 1].catchPc;
         keepIters(ti + 1);
         if (setjmp(lt.ef.env) != 0) {
+          clearAfterError();
           ErrFrame* cur = errTop;
           errTop = cur->prev;
           pc = cur->catchPc;
@@ -47682,6 +47740,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           proto->totalBackedges++;
           if (allowOsr && vtop == stBase && jitEnabled && !proto->hasTry) {
             JSVal osrRes;
+            vmClearRegisters();  // they would stay saved for as long as the loop runs
             if (tryOsrJump(proto, cl, thisVal, locBase, savedTop, tgt, osrRes))
               return osrRes;
           }
@@ -47753,6 +47812,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         pushErrFrame(lt.ef);
         lt.ef.catchPc = in.imm;
         if (setjmp(lt.ef.env) != 0) {
+          clearAfterError();
           ErrFrame* cur = errTop;
           errTop = cur->prev;
           pc = cur->catchPc;
@@ -48228,7 +48288,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     activeSyncGen = gp;
     activeGenObjs.push_back(genObj);
     takeIters();
-    JSVal res = execBytecode<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
+    JSVal res = interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
                                    (u32)gp->restArgs.size(), genObj, gp, nullptr, 0, 0, 0);
     leaveIters();
     callStack.resize(depth);
@@ -48244,6 +48304,8 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   ef.gen = gp;
   takeIters();
   const bool caught = setjmp(ef.env) != 0;
+  if (caught)
+    clearAfterError();
   if (!caught && kind == RESUME_THROW)
     throwVal(roots[1]);
   if (caught ? thrownVal == JS_RET_SENTINEL : kind == RESUME_RETURN) {
@@ -48290,7 +48352,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   }
 
   activeGenObjs.push_back(genObj);
-  JSVal res = execBytecode<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
+  JSVal res = interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
                                  (u32)gp->restArgs.size(), genObj, gp, &ef, 0, 0, 0);
   leaveIters();
   callStack.resize(depth);
@@ -49206,6 +49268,7 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
   if (cl->proto && cl->proto->isCtor)
     throwTypeError("Class constructor " + std::string(cl->proto->jsName()) + " cannot be invoked without 'new'");
   if (cl->native) {
+    const InCompiled in(this);
     ++callDepth;
     JSClosure* prev = curNativeCl;
     JSVal natRoots[3] = {callee, thisVal, prev ? fromPtr(TAG_FUNC, prev) : JS_UNDEF};
@@ -49354,6 +49417,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
                      cl == errorCtor || cl == typeErrorCtor || cl == rangeErrorCtor ||
                      cl == refErrorCtor || cl == syntaxErrorCtor || cl == uriErrorCtor || cl == evalErrorCtor ||
                      cl == aggErrorCtor || cl == suppressedErrorCtor);
+    const InCompiled in(this);
     JSVal natRoots[2] = {ctorVal, effNT};
     GcFrame gfNat{gcTop, natRoots, 2};
     gcTop = &gfNat;
@@ -49519,6 +49583,7 @@ template <typename F>
 
 JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
+  const InCompiled in(this);
   if (__builtin_expect(needsScope(cl->proto), 0)) {
     const ScopeSwitch scope(this, cl->proto);
     return runFunc(cl, thisVal, args, argc);
@@ -49654,7 +49719,6 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       }
     }
     if (proto->jitEntry) {
-      const InCompiled in(this);
       if (proto->hasTry)
         return proto->jitEntry(this, cl, thisVal, args, argc);
       callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
@@ -49700,7 +49764,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
                       (!argsInVstack && args && argc > proto->nparams && (proto->hasRest || proto->hasArguments)) ? argc : 0};
   if (gfExtraArgs.count)
     gcTop = &gfExtraArgs;
-  JSVal rv = execBytecode<false>(cl, thisVal, args, argc, nullptr, nullptr, nullptr, locBase, vtop, savedTop);
+  JSVal rv = interpret<false>(cl, thisVal, args, argc, nullptr, nullptr, nullptr, locBase, vtop, savedTop);
   if (gfExtraArgs.count)
     gcTop = gfExtraArgs.prev;
   --callDepth;
@@ -86144,6 +86208,25 @@ var bad = []; { const b = new ArrayBuffer(8), T = (n, got, want) => { if (got !=
   T("write", (() => { let s = 0; for (let i = 0; i < 3000; i++) { new Uint8Array(b)[i % 9] = i; s += new Uint8Array(b)[i % 9] === undefined ? 1 : 0; } return s + new Uint8Array(b)[3]; })(), 508); }
 )JS";
 
+// New values that a native or the interpreter holds while it makes others
+static const char* const kHeldByNativeScript = R"JS(
+var bad = []; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } });
+const T = (n, f, want) => { for (let i = 0; i < 30; i++) { let r; try { r = f(i); } catch (e) { r = "!" + e; } if (String(r) !== want) { bad.push(n + " " + i + ": " + r); return; } } };
+T("names", () => { class E1 { } const o = { a1: () => 1 }; return [Object.getOwnPropertyDescriptor(E1, "name").value, Object.getOwnPropertyDescriptor(o, "a1").value.name, E1.name + o.a1.name]; }, "E1,a1,E1a1");
+T("String object", () => { let r = ""; for (const k in new String("ab")) r += k; for (const c of new String("cd")) r += c; return r + Object.keys(new String("xyz")) + Object.entries(new String("e")); }, "01cd0,1,20,e");
+T("array methods of a string", () => JSON.stringify([Array.prototype.concat.call("str", [8]), Array.prototype.map.call("ab", x => x + x), Array.prototype.filter.call("abc", x => x > "a"), Array.prototype.slice.call("abc", 1)]), '[["str",8],["aa","bb"],["b","c"],["b","c"]]');
+T("descriptors", i => JSON.stringify(Object.getOwnPropertyDescriptors({ ["p" + i]: "v" + i })) === `{"p${i}":{"value":"v${i}","writable":true,"enumerable":true,"configurable":true}}`, "true");
+T("groups", () => JSON.stringify([..."2026-01-02 2027-03-04".matchAll(/(?<y>\d+)-(?<m>\d+)/g)].map(m => ({ ...m.groups }))), '[{"y":"2026","m":"01"},{"y":"2027","m":"03"}]');
+T("text", i => ["a-b-c".split("-").map(x => x.toUpperCase()).join("") + "x".padStart(3, "ab"), "aXbX".replace(/X/g, (m, at) => m + at), JSON.stringify(JSON.parse('{"a":[1,{"b":"c"}]}'))].join(), 'ABCabx,aX1bX3,{"a":[1,{"b":"c"}]}');
+const C = async (n, g, want) => { const r = []; for (let i = 0; i < 5; i++) for await (const x of g()) r.push(x); if (r.join("") !== want.repeat(5)) bad.push(n + ": " + r); return 1; };
+let ended = 0; const end = n => { ended += n; }, lost = e => { bad.push("async: " + e); };
+C("async generator", async function* () { yield 1; yield 2; }, "12").then(end, lost);
+C("with await", async function* () { await 0; yield later(1); }, "1").then(end, lost);
+C("of a list", async function* () { yield* [1, later(2)]; }, "12").then(end, lost);
+C("in another", async function* () { yield* (async function* () { yield 1; yield 2; })(); }, "12").then(end, lost);
+let turns = 0; queueMicrotask(function f() { if (++turns < 5000) queueMicrotask(f); else if (ended !== 4) bad.push("only " + ended + " loops ended"); });
+)JS";
+
 // Natives that make closures with cells, while each allocation may collect
 static const char* const kNativeClosureScript = R"JS(
 var bad = [], done = 0; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } }), slow = v => new Promise(r => queueMicrotask(() => r(v)));
@@ -94869,6 +94952,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
+    ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
