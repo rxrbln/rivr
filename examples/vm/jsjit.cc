@@ -70970,7 +70970,8 @@ struct JitLower {
                   stOff(f, bMStore, mp, (i64)offsetof(JSObject, flags), binC(f, bMStore, Op::Or, mfl, OBJ_HAS_HEAP), 4, TC_OBJ_FLAGS);
                 }
                 br(f, bMStore, bM);
-                callH(f, bCallSlow, getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bCallSlow, (i64)(uintptr_t)ic), val});
+                std::vector<Inst*> setExtra = {val};
+                callColdAlloc(bCallSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bCallSlow, (i64)(uintptr_t)ic), val}, kValTy, &setExtra);
                 refreshHoistedArrs(bCallSlow);
                 br(f, bCallSlow, bM);
                 cur = bM;
