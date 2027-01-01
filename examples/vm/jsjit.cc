@@ -79869,8 +79869,12 @@ struct JitLower {
                              code[in.imm].op == in.op && depth[in.imm] == 1 && !hasBackedgeTo[in.imm]);
           if (shortChain) {
             u32 chainDst = code[in.imm].imm;
-            if (chainDst < n)
+            if (chainDst < n) {
               bbInPoison[chainDst] = 1;
+              bbPredCount[chainDst]++;  // the condition it skips goes there as well
+              if (chainDst > in.imm)
+                bbFwdPredCount[chainDst]++;
+            }
             if (in.op == BcOp::JmpFalse) {
               noteTopBool(pc + 1);
               propKnownTo(pc + 1);
@@ -86528,6 +86532,23 @@ static const char* const kStackCellScripts[] = {
   });
   return found;
 }
+// Both conditions of (a && b ? x : y) go to y, which the compiler took out with x as it makes one value of them
+static const char* const kSharedArmScript = R"JS(
+  const has = (o, x) => o.indexOf(x) >= 0, box = x => ({x}), o = [1, 2, 3], wrong = new Set;
+  const one = (o, a) => a && has(o, a) ? -1 : 0, or = (o, a, b) => a || has(o, b) ? 1 : 2;
+  function two(o, a, b) { const k = box(a); return a && has(o, a) || b && has(o, b) ? -1 : 0; }
+  function later(o, a) { const n = a && has(o, a) ? 7 : 5; return n + box(a).x; }
+  function loop(o, a) { let s = 0; for (let i = 0; i < 9; i++) s += a && has(o, i) ? i : 1; return s; }
+  function three(o, a) { const k = [a]; return a && k.length > 0 && has(o, a) ? 3 : 4; }
+  for (let i = 0; i < 20000; i++) {
+    const a = i % 5, b = i % 3, in1 = a > 0 && a < 4;
+    const got = [one(o, a), two(o, a, b), later(o, a), or(o, i % 2, a), loop(o, i % 2), three(o, a)];
+    const want = [in1 ? -1 : 0, in1 || b ? -1 : 0, (in1 ? 7 : 5) + a, i % 2 || in1 ? 1 : 2, i % 2 ? 12 : 9, in1 ? 3 : 4];
+    for (let k = 0; k < want.length; k++) if (got[k] !== want[k]) wrong.add(k + ": " + got[k] + " instead of " + want[k]);
+  }
+  var bad = [...wrong].join();
+)JS";
+
 [[gnu::noinline, gnu::cold]] static bool runStackCellRegressions(bool verifyIr) {
   bool ok = true;
   for (const char* src : kStackCellScripts)
@@ -94234,6 +94255,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runSharedShapeRegressions(verifyIr);
     ok &= runHostHookRegressions(verifyIr);
     ok &= runStackCellRegressions(verifyIr);
+    ok &= runScriptRegressions("one value of two arms", {kSharedArmScript}, verifyIr);
     ok &= runNewNameRegressions(verifyIr);
     ok &= runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr);
     ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
