@@ -2382,10 +2382,12 @@ Expr* CParser::primary() {
       if (locE->ftmpls)
         for (CxxFuncTmpl* ft : *locE->ftmpls)
           allTmpls.push(ft);
-      Vec<Type*> argTys;
-      for (Expr* a : args)
-        argTys.push(a->ty);
-      cxxCollectAdl(t.s, argTys, cands, &allTmpls);
+      if (!locE->blockFns) {  // [basic.lookup.argdep]/3
+        Vec<Type*> argTys;
+        for (Expr* a : args)
+          argTys.push(a->ty);
+        cxxCollectAdl(t.s, argTys, cands, &allTmpls);
+      }
       CxxFunc* cf = cxxResolveCall(cands, allTmpls, expl, hasExpl, args, lv, cs, l, S(t.s));
       return cxxCallFunc(cf, nullptr, args, l);
     }
@@ -2498,13 +2500,14 @@ Expr* CParser::primary() {
               cands.push(f);
           for (CxxFuncTmpl* ft : ftmpls)
             allTmpls.push(ft);
-          // of a namespace: also those a using-directive adds
-          if (cands.n ? !cands[0]->owner : !allTmpls[0]->owner)
+          // of a namespace: also those that a using-directive adds and the arguments' ([basic.lookup.argdep]/3)
+          if (cands.n ? !cands[0]->owner : !allTmpls[0]->owner) {
             cxxCollectFns(t.s, cands, &allTmpls);
-          Vec<Type*> argTys;
-          for (Expr* a : args)
-            argTys.push(a->ty);
-          cxxCollectAdl(t.s, argTys, cands, &allTmpls);
+            Vec<Type*> argTys;
+            for (Expr* a : args)
+              argTys.push(a->ty);
+            cxxCollectAdl(t.s, argTys, cands, &allTmpls);
+          }
           CxxFunc* cf = cxxResolveCall(cands, allTmpls, explArgs, hasExpl, args, lv, cs, l, S(t.s));
           return cxxCallFunc(cf, nullptr, args, l);
         }
@@ -3495,6 +3498,22 @@ static void addFns(const Ent* e, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls)
   if (tmpls && e->ftmpls)
     for (CxxFuncTmpl* ft : *e->ftmpls)
       addOnce(*tmpls, ft);
+}
+
+// a function that a block declares: hides those of the scopes around it ([basic.scope.hiding]/1)
+void CParser::cxxBindBlockFn(CxxFunc* f, const Loc& l) {
+  Ent* e = get(names, f->name);
+  const bool same = e && e->k == Ent::Overload && e->depth == depth;
+  if (!same || !e->blockFns) {
+    Vec<CxxFunc*>* fns = A.make<Vec<CxxFunc*>>();
+    if (same)  // a using-declaration's
+      addFns(e, *fns, nullptr);
+    else
+      e = bind(f->name, Ent::Overload, nullptr, l);
+    e->overloads = fns;
+    e->blockFns = true;
+  }
+  addOnce(*e->overloads, f);
 }
 
 // [namespace.qual]/2: the functions of the namespace sc and its inline ones, without any

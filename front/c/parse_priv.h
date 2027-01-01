@@ -645,8 +645,9 @@ struct Ent {
   const Member_* bits = nullptr;  // the bit-field of the struct at var that it names
   u32 depth = 0;
   u32 fnBaseDepth = 0;
-  bool outer = false;  // of a function around the local class whose code is read
-  u32 pos = 0;         // the token that first declares it in a namespace, 0: visible everywhere
+  bool outer = false;     // of a function around the local class whose code is read
+  bool blockFns = false;  // functions that a block declares
+  u32 pos = 0;            // the token that first declares it in a namespace, 0: visible everywhere
   Loc loc;
 };
 inline void CxxScope::setEnt(Sym s, Ent* e, u32 pos) {
@@ -4284,6 +4285,7 @@ struct CParser : ConstHooks {
   Expr* cxxPartPtr(CStruct* d, const CStruct::BaseSub& b, Var* tv, const Loc& l);
   void cxxCollectAdl(Sym name, const Vec<Type*>& types, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
   Ent* cxxFnsIn(CxxScope* sc, Ent* e) const;
+  void cxxBindBlockFn(CxxFunc* f, const Loc& l);
   void cxxCollectFns(Sym name, Vec<CxxFunc*>& cands, Vec<CxxFuncTmpl*>* tmpls) const;
   template <class F>
   bool cxxEachNs(CxxScope* sc, Sym name, bool all, u32 gen, F&& f) const;

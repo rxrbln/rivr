@@ -5574,6 +5574,8 @@ void CParser::declaration(Vec<Stmt*>* out) {
           cf->mangled = asmLink;
           cf->fn->name = asmLink;
         }
+        if (out && !owner)
+          cxxBindBlockFn(cf, d.loc);
         if (first && !out && k() == T_ASSIGN && key(1) == K_delete) {
           cf->isDeleted = true;
           at += 2;

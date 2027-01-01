@@ -309,6 +309,90 @@ int run() {
 
 }  // namespace t_latedef
 
+// [basic.lookup.argdep]/3: a member found from a local or nested class keeps the argument's namespace out
+namespace t_outerhide {
+struct In {
+  int v;
+};
+int pick(In* i) { return i->v + 1; }
+struct Outer {
+  static int pick(In* i) { return t_outerhide::pick(i) * 10; }
+  struct Nested {
+    In* p;
+    int get() const { return pick(p); }
+  };
+  int run(In* i) {
+    struct Local {
+      In* p;
+      int get() const { return pick(p); }
+    };
+    return Local{i}.get() + Nested{i}.get();
+  }
+  int outside(In* i);
+};
+int Outer::outside(In* i) {
+  struct Local {
+    In* p;
+    int get() const { return pick(p); }
+  };
+  return Local{i}.get();
+}
+int run() {
+  In i{4};
+  Outer o;
+  return o.run(&i) + o.outside(&i) - 150;
+}
+
+}  // namespace t_outerhide
+
+// the same of a function that a block declares, which also hides those around it, not of a using-declaration
+namespace t_blockfn {
+struct In {
+  int v;
+};
+int pick(In* i) { return i->v + 1; }
+int size(int) { return 1; }
+int both(In*) { return 5; }
+}  // namespace t_blockfn
+int pick(void*);
+int size(double) { return 2; }
+int both(int) { return 6; }
+namespace t_blockfn {
+int over(int) { return 10; }
+int over(char) { return 20; }
+int run() {
+  In i{4};
+  int r;
+  {
+    int pick(void*), size(int);
+    r = pick(&i) + size(2.5);
+    auto p = pick;
+    r += p(&i);
+  }
+  {
+    using ::both;
+    r = r * 10 + both(&i);
+  }
+  {
+    int over(int);
+    r = r * 100 + over('a');
+    {
+      int over(char);
+      r += over('a');
+    }
+    int over(char);
+    r += over('a');
+  }
+  return r + pick(&i) - 101555;
+}
+int pick(void*) { return 50; }
+}  // namespace t_blockfn
+int outer(t_blockfn::In* x) {
+  int pick(void*);
+  return pick(x) - 7;
+}
+int pick(void*) { return 7; }
+
 int main() {
   I(t_fieldhide::run());
   I(t_usehide::run());
@@ -317,5 +401,8 @@ int main() {
   I(t_retname::run());
   I(t_crtp2::run());
   I(t_latedef::run());
+  I(t_outerhide::run());
+  I(t_blockfn::run());
+  I(outer(nullptr));
   NL;
 }
