@@ -5454,7 +5454,7 @@ struct JSRuntime {
                 o.slots = nullptr;
                 return true;
               },
-              job.buildFree, gcSweepSticky, false);
+              job.buildFree, gcSweepSticky, !gcSweepSticky);
           locObjs.push_back(std::move(wo));
         } else if (job.poolKind == 1) {
           SweptArrChunk wa{};
@@ -5479,7 +5479,7 @@ struct JSRuntime {
                 a.len = a.cap = 0;
                 return true;
               },
-              job.buildFree, gcSweepSticky, false);
+              job.buildFree, gcSweepSticky, !gcSweepSticky);
           locArrs.push_back(std::move(wa));
         } else {
           SweptStrChunk ws{};
@@ -5513,7 +5513,7 @@ struct JSRuntime {
                 s.len = 0;
                 return true;
               },
-              job.buildFree, gcSweepSticky, false);
+              job.buildFree, gcSweepSticky, !gcSweepSticky);
           locStrs.push_back(std::move(ws));
         }
       }
@@ -6245,8 +6245,76 @@ struct JSRuntime {
     return !gcWeakCaches || !isTag(v, TAG_FUNC) || !asPtr<JSClosure>(v)->proto || holdsCaches(asPtr<JSClosure>(v)->proto);
   }
 
+  // Compiled code calls a function that usually allocates nothing without a list of its values. They are in its frame or
+  // in registers if that function then gets to a getter, valueOf() or a BigInt: whatever looks like a cell is a root
+#if defined(__GNUC__) || defined(__clang__)
+  __attribute__((no_sanitize_address, no_sanitize_thread))
+#endif
+  [[gnu::noinline]] void markStackWords(uintptr_t top, bool major) {
+#if defined(__GNUC__) && !defined(__rivr__)
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+#else
+    uintptr_t sp = vmCurrentStackPtr();
+#endif
+    objPool.sortChunks();
+    arrPool.sortChunks();
+    strPool.sortChunks();
+    clPool.sortChunks();
+    uvPool.sortChunks();
+    taPool.sortChunks();
+    biPool.sortChunks();
+    uintptr_t last = 0;
+    for (sp &= ~(uintptr_t)(alignof(void*) - 1); sp + sizeof(uintptr_t) <= top; sp += alignof(void*)) {
+      const uintptr_t w = *(const volatile uintptr_t*)sp;
+      if (w == last)
+        continue;
+      last = w;
+      uintptr_t p = w;
+      JSVal t = 0;  // 0: an address without a tag
+      if constexpr (sizeof(uintptr_t) == 8) {
+        if (const JSVal v = w; v >> 48) {
+          if (!isHeapVal(v))
+            continue;
+          t = isBigIntPtr(v) ? TAG_BIGINT_PREFIX : v & TAG_MASK;
+          p = isBigIntPtr(v) ? (uintptr_t)asBigIntPtr(v) : (uintptr_t)(v & PTR_MASK);
+        }
+      }
+      const auto cell = [&](const auto& pool, JSVal tag) {
+        return t && t != tag ? nullptr : pool.cellAt(p, GC_LIVE, major, gcMarksSticky);
+      };
+      if (JSObject* o = cell(objPool, TAG_OBJ))
+        markObj(o);
+      else if (JSArray* a = cell(arrPool, TAG_ARR))
+        markArr(a);
+      else if (JSString* s = cell(strPool, TAG_STR))
+        markStr(s);
+      else if (JSClosure* c = cell(clPool, TAG_FUNC))
+        markClosure(c);
+      else if (Upval* u = cell(uvPool, TAG_UPVAL))
+        markUpval(u);
+      else if (JSTypedArray* ta = t && t != TAG_TYPED ? nullptr : taPool.cellAt(p, GC_LIVE))
+        markTyped(ta);
+      else if (JSBigInt* b = t && t != TAG_BIGINT_PREFIX ? nullptr : biPool.cellAt(p, GC_LIVE))
+        markBigInt(b);
+    }
+  }
+  [[gnu::noinline]] void markStack(bool major) {
+    const uintptr_t top = vmGetStackTop();
+    if (!top || vmCurrentStackPtr() >= top)
+      return;  // directAlloc of the compiler knows that
+#if defined(__GNUC__) && !defined(__rivr__)
+    __builtin_unwind_init();  // saves the registers that belong to the callers
+#else
+    std::jmp_buf regs;
+    (void)setjmp(regs);
+#endif
+    markStackWords(top, major);
+    __asm__ volatile("");  // no tail call, which would drop them
+  }
+
   void markAllRoots(bool minor) {
     gcWeakCaches = !minor;
+    markStack(!minor);
     jitAllHeld = !minor && !findRunningCode();
     markVal(lastReInputVal);
     for (size_t i = 0; i < globals.size(); i++)
@@ -6692,7 +6760,7 @@ struct JSRuntime {
         [](const JSObject&, u32 fl) {
           return (fl & (GC_PIN | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_DICT | OBJ_EXT_SLOTS | OBJ_EXOTIC_PROTO)) != 0;
         },
-        buildFree, gcSweepSticky, false);
+        buildFree, gcSweepSticky, !gcSweepSticky);
   }
   size_t sweepOneArrChunk(bool buildFree) {
     if (buildFree)
@@ -6702,7 +6770,7 @@ struct JSRuntime {
         [](const JSArray& o, u32 fl) {
           return (o.data && o.data != o.inlineData) || (fl & (GC_PIN | ARR_BIG_SPARSE | ARR_CUSTOM_PROTO));
         },
-        buildFree, gcSweepSticky, false);
+        buildFree, gcSweepSticky, !gcSweepSticky);
   }
   size_t sweepOneStrChunk(bool buildFree) {
     if (buildFree)
@@ -6712,7 +6780,7 @@ struct JSRuntime {
         [](const JSString& s, u32 fl) {
           return (fl & (GC_PIN | STR_BUF | STR_HAS_U16)) != 0 || (s.data && s.data != s.inlineBuf);
         },
-        buildFree, gcSweepSticky, false);
+        buildFree, gcSweepSticky, !gcSweepSticky);
   }
   size_t sweepOneClChunk(bool buildFree) {
     if (buildFree)
@@ -6732,14 +6800,14 @@ struct JSRuntime {
           cl.homeObj = JS_UNDEF;
         },
         [](const JSClosure& cl, u32 fl) { return (fl & GC_PIN) != 0 || (cl.upvals && cl.upvals != cl.inlineUpvals); },
-        buildFree, gcSweepSticky, false);
+        buildFree, gcSweepSticky, !gcSweepSticky);
   }
   size_t sweepOneUvChunk(bool buildFree) {
     if (buildFree)
       uvPool.selectSparsestUnswept();
     return uvPool.sweepOneChunk(
         GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; }, [](const Upval&, u32) { return false; },
-        buildFree, gcSweepSticky, false);
+        buildFree, gcSweepSticky, !gcSweepSticky);
   }
   void finishAllLazySweeps() {
     waitConcurrentSweep();
@@ -8373,7 +8441,7 @@ struct JSRuntime {
               o.slots = nullptr;
               return true;
             },
-            true, gcSweepSticky, false);
+            true, gcSweepSticky, !gcSweepSticky);
         allocSinceGC += objPool.applySweptChunk(
             sc,
             [&](JSObject& o) {
@@ -8421,6 +8489,7 @@ struct JSRuntime {
     } else {
       u32 acap = 0;
       bool pooled = false;
+      o->flags = 0;
       o->slots = allocObjExtSlots(need, acap, pooled);
       o->cap = acap;
       std::fill(o->slots, o->slots + acap, JS_UNDEF);
@@ -8520,6 +8589,7 @@ struct JSRuntime {
       GcFrame gf{gcTop, &fillVal, 1};
       gcTop = &gf;
       a = allocArrSlot();
+      a->flags = 0;  // in case that there is no memory for the elements
       gcTop = gf.prev;
     } else {
       a = allocArrSlot();
@@ -8955,6 +9025,7 @@ struct JSRuntime {
     if (len == 1 && (uint8_t)p[0] < 128 && asciiStrs[(uint8_t)p[0]])
       return asciiStrs[(uint8_t)p[0]];
     JSString* s = allocStrSlot();
+    s->flags = 0;
     u32 bufFlag = 0;
     if (len <= STR_INLINE_MAX) {
       static constexpr uint64_t kZero[3] = {0, 0, 0};
@@ -9099,6 +9170,7 @@ struct JSRuntime {
     if (len > kMaxStrLen)
       throwRangeError("Invalid string length");
     JSString* s = allocStrSlot(!pin);
+    s->flags = 0;
     allocBytes += len;
     u32 bufFlag = 0;
     char* mem = nullptr;
@@ -81041,7 +81113,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   };
   std::unordered_map<const JSProto*, std::vector<u8>> mustThrowMap;
   auto directAlloc = [&](JSProto* p) {
-    if (p->sawStrAdd || p->hasTry)
+    if (p->sawStrAdd || p->hasTry || !vmGetStackTop())  // the last: see markStack()
       return true;
     const auto& mt = (mustThrowMap[p] = computeMustThrow(p));
     for (u32 pc = 0; pc < (u32)p->code.size(); pc++) {
@@ -85095,6 +85167,34 @@ for (const c of ["let x; { let x; { let x; } }", "try {} catch (e) { var e; }", 
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
 // their first call, and with the code of the compiler threads as soon as it is asked for; they collect failures in `bad`
 // Each script leaves what went wrong in `bad`, which is read before the next one starts; the last one has to have it
+// What a function holds while the one that it calls, which allocates nothing as a rule, gets to a BigInt or other code
+static const char* kHeldByCallerScript = R"JS(
+var bad = (() => {
+  const out = [], P = 2n ** 90n - 33n, made = i => { const t = []; for (let j = 0; j < 3; j++) t.push({ j }); return i + t.length - 3; };
+  const rest = a => { const r = a % P; return r >= 0n ? r : P + r; };
+  const more = "let r = a.q ? 1 : 2; for (let k = 0; k < 2; k++) r += k * 2; if (r > 99) r = r / 3 - 1; if (r === 77) return r % 5; return ";
+  const mk = e => new Function("a", "b", more + e);
+  const value = i => ({ valueOf() { return made(i); } }), getter = i => ({ get p() { return made(i); } });
+  const sub = mk("a - b"), neg = mk("-a"), less = mk("a < b"), prop = mk("a.p");
+  const tests = {
+    bigint: i => { const x = P * 3n + BigInt(i), a = rest(x), b = rest(x); return a === b && a === BigInt(i); },
+    sub: i => { const a = [i], b = sub(value(i), 1); return a[0] === i && b === i - 1; },
+    neg: i => { const a = [i], b = neg(value(i)); return a[0] === i && b === -i; },
+    less: i => { const a = [i], b = less(value(i), i + 1); return a[0] === i && b; },
+    text: i => { const a = "text " + i, b = sub(value(i), 1); return a === "text " + i && b === i - 1; },
+    getter: i => { const a = [i], b = prop(i % 700 ? { p: i } : getter(i)); return a[0] === i && b === i; },
+  };
+  for (const k in tests) {
+    const f = tests[k];
+    let n = 0;
+    for (let i = 1; i < 2200; i++)
+      if (!f(i)) n++;
+    if (n) out.push(k + ": " + n + " wrong");
+  }
+  return out.join();
+})();
+)JS";
+
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1) {
   bool ok = true;
@@ -94390,6 +94490,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
