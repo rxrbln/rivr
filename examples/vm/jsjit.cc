@@ -172,13 +172,28 @@ enum NativeKind : u8 {
   NK_WASM_TAG = 42,
   NK_WASM_EXCEPTION = 43,
   NK_SEQ_ITER = 44,
-  NK_HOST_NAMED = 45  // an object of the host with properties that come and go: see hostNamedProperty
+  NK_HOST_NAMED = 45,  // an object of the host with properties that come and go: see hostNamedProperty
+  NK_JSON_SOURCE = 46,
+  NK_RAW_JSON = 47  // made by JSON.rawJSON(), has no nativeData
 };
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
   SIK_STRING = 1,
   SIK_MAP = 2,
   SIK_SET = 3,
+};
+// Where the values of a JSON text came from, in the order of the text, for the reviver of JSON.parse()
+struct JSJsonSource {
+  static constexpr u32 kNone = ~0u;
+  struct Rec {
+    JSVal val = JS_UNDEF;
+    u32 pid = kNone;             // of a member of an object
+    u32 start = 0, len = 0;      // the text of the value
+    u32 next = 0;                // the first one behind the value and all in it
+  };
+  std::vector<Rec> recs;
+  std::unordered_map<u64, u32> byKey;  // (object, property id), of objects whose keys are not in the order of the text
+  bool complete = false;               // until then the values are held by what is parsed
 };
 struct JSSeqIter {
   JSVal src = JS_UNDEF;
@@ -4191,6 +4206,11 @@ struct JSRuntime {
         markVal(static_cast<JSSeqIter*>(o->nativeData)->src);
         break;
       }
+      case NK_JSON_SOURCE:
+        if (auto* js = static_cast<JSJsonSource*>(o->nativeData); js->complete)
+          for (const auto& r : js->recs)
+            markVal(r.val);
+        break;
       default: break;
       }
     }
@@ -19978,6 +19998,7 @@ static void destroyNativeObj(JSObject& o) {
     break;
 #endif
   case NK_SEQ_ITER: delete static_cast<JSSeqIter*>(o.nativeData); break;
+  case NK_JSON_SOURCE: delete static_cast<JSJsonSource*>(o.nativeData); break;
   default: break;
   }
   o.nativeData = nullptr;
@@ -21406,6 +21427,7 @@ struct JsonParser {
   KEnt kcache[KCACHE];
   JSVal* vcache = nullptr;  // GC-rooted short string value cache owned by caller frame
   TEnt tcache[TCACHE];
+  JSJsonSource* src = nullptr;  // for parseVal<true>()
 
   inline JSVal internShortVal(std::string_view sv) {
     u32 n = (u32)sv.size();
@@ -21555,6 +21577,36 @@ struct JsonParser {
     }
     rt.throwSyntaxError("Unterminated string in JSON");
   }
+  template <bool KEEP>
+  inline JSVal parseMember(u32 pid) {
+    if constexpr (!KEEP)
+      return parseVal<false>();
+    skipWs();
+    const size_t at = src->recs.size(), start = pos;
+    src->recs.push_back({JS_UNDEF, pid, (u32)start, 0, 0});
+    const JSVal v = parseVal<true>();
+    JSJsonSource::Rec& r = src->recs[at];
+    r.val = v;
+    r.len = (u32)(pos - start);
+    r.next = (u32)src->recs.size();
+    return v;
+  }
+  // Of several members with the same key only the last one counts
+  void dropRepeated(size_t first) {
+    auto& recs = src->recs;
+    std::unordered_map<u32, u32> last;
+    for (u32 c = (u32)first; c < recs.size(); c = recs[c].next) {
+      auto [it, isNew] = last.emplace(recs[c].pid, c);
+      if (isNew)
+        continue;
+      for (u32 i = it->second, end = recs[i].next; i < end; i++) {
+        recs[i].val = JS_UNDEF;
+        recs[i].pid = JSJsonSource::kNone;
+      }
+      it->second = c;
+    }
+  }
+  template <bool KEEP>
   JSVal parseVal() {
     rt.checkStack();
     skipWs();
@@ -21581,6 +21633,8 @@ struct JsonParser {
         return ov;
       }
       u32 sid = 0;
+      const size_t firstRec = KEEP ? src->recs.size() : 0;
+      bool repeated = false;
       for (;;) {
         skipWs();
         if (pos >= s.size() || s[pos] != '"')
@@ -21622,7 +21676,7 @@ struct JsonParser {
         skipWs();
         if (pos >= s.size() || s[pos++] != ':')
           rt.throwSyntaxError("Expected ':' after property name in JSON");
-        JSVal v = parseVal();
+        JSVal v = parseMember<KEEP>(pid);
         if (tHit) {
           if (__builtin_expect(rt.shapes[sid].objSlotTargetWatched, 0))
             rt.invalidateObjSlotTarget(sid);
@@ -21651,6 +21705,8 @@ struct JsonParser {
             }
             rt.noteShapeWrite(nsid, slot, v, true);
           } else {
+            if constexpr (KEEP)
+              repeated |= rt.objHasOwn(o, pid);
             createDataProp(rt, o, pid, v);
             sid = o->shapeId;
           }
@@ -21666,6 +21722,8 @@ struct JsonParser {
         }
         rt.throwSyntaxError("Expected ',' or '}' after property value in JSON");
       }
+      if (KEEP && repeated)
+        dropRepeated(firstRec);
       rt.vtop--;
       return ov;
     }
@@ -21683,7 +21741,7 @@ struct JsonParser {
         return av;
       }
       for (;;) {
-        JSVal v = parseVal();
+        JSVal v = parseMember<KEEP>(JSJsonSource::kNone);
         if (a->len >= a->cap)
           rt.arrEnsure(a, a->len + 1);
         a->data[a->len++] = v;
@@ -21782,6 +21840,14 @@ struct JsonParser {
     }
     pos = p;
     return fromNum(dv);
+  }
+  template <bool KEEP>
+  JSVal parseAll() {
+    const JSVal v = parseMember<KEEP>(JSJsonSource::kNone);
+    skipWs();
+    if (pos != s.size())
+      rt.throwSyntaxError("Unexpected non-whitespace character after JSON");
+    return v;
   }
 };
 
@@ -21903,6 +21969,13 @@ static inline JSVal jsonUnboxPrimitive(JSRuntime* rt, JSVal v) {
   return roots[1];
 }
 
+static inline bool isRawJson(JSVal v) {
+  return isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_NATIVE) && asPtr<JSObject>(v)->nativeKind == NK_RAW_JSON;
+}
+static inline void appendRawJson(JSRuntime* rt, JSVal v, std::string& out) {
+  out += strView(asPtr<JSString>(rt->getObjProp(asPtr<JSObject>(v), rt->internProp("rawJSON"))));
+}
+
 static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth, JSVal keyVal, int64_t keyIdx) {
   rt->checkStack();
   if (rt->jsonVisited.size() - baseDepth > 512)
@@ -21987,8 +22060,11 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
     rt->gcTop = gf.prev;
   }
   // Step 4: unbox Number/String/Boolean/BigInt wrapper objects (after .toJSON).
-  if (isTag(v, TAG_OBJ) &&
-      __builtin_expect((asPtr<JSObject>(v)->flags & OBJ_NATIVE) && asPtr<JSObject>(v)->nativeKind == NK_PRIM_BOX, 0)) {
+  if (isTag(v, TAG_OBJ) && __builtin_expect(asPtr<JSObject>(v)->flags & OBJ_NATIVE, 0)) {
+    if (isRawJson(v)) {
+      appendRawJson(rt, v, out);
+      return true;
+    }
     JSVal root = v;
     GcFrame gf{rt->gcTop, &root, 1};
     rt->gcTop = &gf;
@@ -22250,44 +22326,117 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
   return true;
 }
 
-static JSVal jsonReviveWalk(JSRuntime* rt, JSVal reviver, JSVal holder, JSVal name) {
-  rt->checkStack();
-  JSVal val = rt->getElem(holder, name);
-  JSVal roots[4] = {reviver, holder, name, val};
-  GcFrame gf{rt->gcTop, roots, 4};
-  rt->gcTop = &gf;
-  if (isTag(val, TAG_ARR)) {
-    JSArray* a = asPtr<JSArray>(val);
-    for (u32 i = 0; i < a->len; i++) {
-      JSVal k = fromPtr(TAG_STR, rt->newString(std::to_string(i)));
-      JSVal nv = jsonReviveWalk(rt, reviver, val, k);
-      if (nv == JS_UNDEF)
-        a->data[i] = JS_UNDEF;
-      else {
-        a->data[i] = nv;
-        a->flags |= arrValFlags(nv);
-        JSRuntime::wbArrVal(a, nv);
+static JSVal natObjectFreeze(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c);
+static bool definePropertyCore(JSRuntime* rt, JSVal objVal, JSVal keyVal, JSVal descVal, bool throwOnFail);
+
+// ECMA-262 25.5.1.1 InternalizeJSONProperty
+struct JsonReviver {
+  static constexpr u32 kNone = JSJsonSource::kNone;
+  JSRuntime* rt;
+  JSVal reviver, text;  // the caller holds both, and the object of `src`
+  JSJsonSource* src;  // null if the reviver can not see its third argument
+  const u32 pidSource = rt->internProp("source");
+
+  static bool wantsContext(JSRuntime* rt, JSVal reviver) {
+    JSProto* p = isTag(reviver, TAG_FUNC) ? asPtr<JSClosure>(reviver)->proto : nullptr;
+    if (p && p->isLazy)
+      rt->materializeLazyProto(p);
+    return !p || p->nparams > 2 || p->hasRest || p->hasArguments || !p->evalSites.empty();
+  }
+  // CreateDataProperty, or [[Delete]] for undefined; what an object refuses is no error. The caller holds all three
+  void put(JSVal obj, JSVal key, u32 idx, JSVal v) {
+    if (v == JS_UNDEF) {
+      rt->delElem(obj, key);
+      return;
+    }
+    if (isTag(obj, TAG_ARR)) {
+      JSArray* a = asPtr<JSArray>(obj);
+      if (idx < a->len && !(a->flags & (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_HOST_LIST))) {
+        rt->arrSetAt(a, idx, v);
+        return;
+      }
+    } else if (isTag(obj, TAG_OBJ)) {
+      JSObject* o = asPtr<JSObject>(obj);
+      const u32 pid = rt->propKeyId(key);
+      constexpr u32 kPlain = OBJ_DICT | OBJ_CONST_FOLDED;
+      if (!(o->flags & (OBJ_SLOW_SET & ~kPlain)) && rt->objHasOwn(o, pid)) {
+        rt->setObjProp(o, pid, v);
+        return;
       }
     }
-  } else if (isTag(val, TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(val);
-    std::vector<u32> keys = rt->objOwnKeys(o);
-    for (u32 pid : keys) {
-      if (rt->propIsSym[pid] || !rt->isPropEnumerable(o, pid))
-        continue;
-      JSVal k = fromPtr(TAG_STR, rt->propStrs[pid]);
-      JSVal nv = jsonReviveWalk(rt, reviver, val, k);
-      if (nv == JS_UNDEF)
-        rt->delProp(val, pid);
-      else
-        createDataProp(*rt, o, pid, nv);
-    }
+    JSVal desc = makeDataDesc(rt, v, true, true, true);
+    GcFrame gf{rt->gcTop, &desc, 1};
+    rt->gcTop = &gf;
+    definePropertyCore(rt, obj, key, desc, false);
+    rt->gcTop = gf.prev;
   }
-  JSVal ca[2] = {name, val};
-  JSVal res = rt->call(reviver, holder, ca, 2);
-  rt->gcTop = gf.prev;
-  return res;
-}
+  // The member `pid` of the object `at`; `cur` is where it is if the keys are in the order of the text
+  u32 member(u32 at, u32& cur, u32 pid, bool& indexed) {
+    const auto& recs = src->recs;
+    const u32 end = recs[at].next;
+    if (cur < end && recs[cur].pid == pid) {
+      const u32 c = cur;
+      cur = recs[c].next;
+      return c;
+    }
+    if (!indexed) {
+      indexed = true;
+      for (u32 c = at + 1; c < end; c = recs[c].next)
+        if (recs[c].pid != kNone)
+          src->byKey[(u64)at << 32 | recs[c].pid] = c;
+    }
+    const auto it = src->byKey.find((u64)at << 32 | pid);
+    return it == src->byKey.end() ? kNone : it->second;
+  }
+  // `at`: what the text had here, if anything
+  JSVal walk(JSVal holder, JSVal name, u32 at) {
+    rt->checkStack();
+    JSVal roots[7] = {holder, name, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+    JSVal &val = roots[2], &ctx = roots[3], &keys = roots[4], &key = roots[5], &elem = roots[6];
+    GcFrame gf{rt->gcTop, roots, 7};
+    rt->gcTop = &gf;
+    val = rt->getElem(holder, name);
+    if (at != kNone && !jsSameValue(src->recs[at].val, val))
+      at = kNone;  // the reviver replaced it
+    const bool isObj = isObjectLike(val);
+    if (isObj) {
+      const u32 end = at != kNone ? src->recs[at].next : 0;
+      u32 cur = at != kNone ? at + 1 : 0;
+      if (rt->isArrayVal(val)) {
+        const double n = isTag(val, TAG_ARR) ? asPtr<JSArray>(val)->len : rt->toNumberVal(rt->getProp(val, rt->propLength));
+        for (double i = 0; i < n && i < 9007199254740991.0; i++) {
+          u32 c = kNone;
+          if (cur < end)
+            cur = src->recs[c = cur].next;
+          key = fromPtr(TAG_STR, rt->newString(rt->toString(fromNum(i))));
+          elem = walk(val, key, c);
+          put(val, key, i < kNone ? (u32)i : kNone, elem);
+        }
+      } else {
+        keys = natObjectKeys(rt, JS_UNDEF, &val, 1);
+        bool indexed = false;
+        for (u32 i = 0; i < asPtr<JSArray>(keys)->len; i++) {
+          key = rt->arrGetAt(asPtr<JSArray>(keys), i);
+          const u32 c = at != kNone ? member(at, cur, rt->propKeyId(key), indexed) : kNone;
+          elem = walk(val, key, c);
+          put(val, key, kNone, elem);
+        }
+      }
+    }
+    if (src)
+      ctx = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    if (at != kNone && !isObj) {
+      const JSJsonSource::Rec& r = src->recs[at];
+      elem = fromPtr(TAG_STR, rt->newString(strView(asPtr<JSString>(text)).substr(r.start, r.len)));
+      createDataProp(*rt, asPtr<JSObject>(ctx), pidSource, elem);
+    }
+    JSVal ca[3] = {name, val, ctx};
+    const JSVal res = rt->call(reviver, holder, ca, src ? 3 : 2);
+    rt->gcTop = gf.prev;
+    return res;
+  }
+};
 
 struct JsonStringifyOpts {
   JSVal replacerFn = JS_UNDEF;
@@ -22323,6 +22472,11 @@ struct JsonStringifyOpts {
   }
   // Step 4: unbox Number/String/Boolean/BigInt wrapper objects.
   if (isTag(roots[2], TAG_OBJ)) {
+    if (isRawJson(roots[2])) {
+      appendRawJson(rt, roots[2], out);
+      rt->gcTop = gf.prev;
+      return true;
+    }
     roots[2] = jsonUnboxPrimitive(rt, roots[2]);
     v = roots[2];
   }
@@ -22543,43 +22697,63 @@ static JSVal natJsonParse(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     rt->throwSyntaxError("Unexpected end of JSON input");
   rt->maybeGC();
-  JSVal res = JS_UNDEF;
-  if (isTag(a[0], TAG_STR)) {
-    JSString* js = asPtr<JSString>(a[0]);
-    JSVal roots[2 + JsonParser::VCACHE];
-    roots[0] = a[0];
-    roots[1] = n > 1 ? a[1] : JS_UNDEF;
-    for (size_t i = 0; i < JsonParser::VCACHE; i++)
-      roots[2 + i] = JS_UNDEF;
-    GcFrame gf{rt->gcTop, roots, countof(roots)};
-    rt->gcTop = &gf;
-    JsonParser jp{*rt, strView(js), 0, {}, roots + 2, {}};
-    res = jp.parseVal();
-    jp.skipWs();
-    if (jp.pos != jp.s.size())
-      rt->throwSyntaxError("Unexpected non-whitespace character after JSON");
-    rt->gcTop = gf.prev;
+  JSVal roots[6 + JsonParser::VCACHE];
+  for (JSVal& r : roots)
+    r = JS_UNDEF;
+  JSVal &text = roots[0], &reviver = roots[1], &srcObj = roots[2], &holder = roots[3], &name = roots[4], &res = roots[5];
+  text = a[0];
+  reviver = n > 1 ? a[1] : JS_UNDEF;
+  GcFrame gf{rt->gcTop, roots, countof(roots)};
+  rt->gcTop = &gf;
+  if (!isTag(text, TAG_STR))
+    text = fromPtr(TAG_STR, rt->newString(rt->toText(text)));
+  JsonParser jp{*rt, strView(asPtr<JSString>(text)), 0, {}, roots + 6, {}};
+  if (!JSRuntime::isCallableTarget(reviver)) {
+    res = jp.parseAll<false>();
   } else {
-    std::string s = rt->toString(a[0]);
-    JsonParser jp{*rt, s, 0, {}, nullptr, {}};
-    res = jp.parseVal();
-    jp.skipWs();
-    if (jp.pos != jp.s.size())
-      rt->throwSyntaxError("Unexpected non-whitespace character after JSON");
+    if (JsonReviver::wantsContext(rt, reviver)) {
+      srcObj = fromPtr(TAG_OBJ, rt->newObject(0, nullptr));
+      jp.src = attachNative<JSJsonSource, NK_JSON_SOURCE>(asPtr<JSObject>(srcObj));
+      res = jp.parseAll<true>();
+      jp.src->complete = true;
+      JSRuntime::wbObj(asPtr<JSObject>(srcObj));
+    } else {
+      res = jp.parseAll<false>();
+    }
+    holder = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    name = fromPtr(TAG_STR, rt->newString(""));
+    createDataProp(*rt, asPtr<JSObject>(holder), rt->internProp(""), res);
+    res = JsonReviver{rt, reviver, text, jp.src}.walk(holder, name, jp.src ? 0 : JsonReviver::kNone);
   }
-  if (n > 1 && isTag(a[1], TAG_FUNC)) {
-    JSObject* rootHolder = rt->newObject(0, rt->objProto);
-    JSVal hv = fromPtr(TAG_OBJ, rootHolder);
-    JSVal emptyKey = fromPtr(TAG_STR, rt->newString(""));
-    JSVal roots[4] = {res, a[1], hv, emptyKey};
-    GcFrame gf{rt->gcTop, roots, 4};
-    rt->gcTop = &gf;
-    rt->setObjProp(rootHolder, rt->internProp(""), res);
-    res = jsonReviveWalk(rt, a[1], hv, emptyKey);
-    rt->gcTop = gf.prev;
-  }
+  rt->gcTop = gf.prev;
   return res;
 }
+// ECMA-262 25.5.3: an object that JSON.stringify() writes as the text that it was made from
+static JSVal natJsonRawJson(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  rt->maybeGC();
+  JSVal roots[2] = {n ? a[0] : JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (!isTag(roots[0], TAG_STR))
+    roots[0] = fromPtr(TAG_STR, rt->newString(rt->toText(roots[0])));
+  const std::string_view sv = strView(asPtr<JSString>(roots[0]));
+  const auto isWs = [](char c) { return c == '\t' || c == '\n' || c == '\r' || c == ' '; };
+  if (sv.empty() || isWs(sv.front()) || isWs(sv.back()) || sv.front() == '{' || sv.front() == '[')
+    rt->throwSyntaxError("Invalid value for JSON.rawJSON");
+  JsonParser jp{*rt, sv, 0, {}, nullptr, {}};
+  jp.parseAll<false>();
+  JSObject* o = rt->newObject(0, nullptr);
+  o->proto = nullptr;
+  roots[1] = fromPtr(TAG_OBJ, o);
+  rt->setObjProp(o, rt->internProp("rawJSON"), roots[0]);
+  o->flags |= OBJ_NATIVE;
+  ObjSlabPool::markSlow(o);
+  o->nativeKind = NK_RAW_JSON;
+  natObjectFreeze(rt, JS_UNDEF, &roots[1], 1);
+  rt->gcTop = gf.prev;
+  return roots[1];
+}
+static JSVal natJsonIsRawJson(JSRuntime*, JSVal, const JSVal* a, u32 n) { return n && isRawJson(a[0]) ? JS_TRUE : JS_FALSE; }
 static JSVal natJsonStringify(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     return JS_UNDEF;
@@ -32505,7 +32679,7 @@ void JSRuntime::initBuiltins() {
   globals[internGlobal("Intl")] = intlVal;
 
   JSObject* jsonObj = newBuiltinObj(objProto, false);
-  addMethods(jsonObj, {{"parse", natJsonParse, 2}, {"stringify", natJsonStringify, 3}});
+  addMethods(jsonObj, {{"parse", natJsonParse, 2}, {"stringify", natJsonStringify, 3}, {"rawJSON", natJsonRawJson, 1}, {"isRawJSON", natJsonIsRawJson, 1}});
   setBuiltinProp(jsonObj, propSymToStringTag, fromPtr(TAG_STR, newString("JSON", true)));
   jsonVal = fromPtr(TAG_OBJ, jsonObj);
   globals[internGlobal("JSON")] = jsonVal;
@@ -80471,6 +80645,32 @@ static bool runLargeFuncRegressions(bool verifyIr) {
   }
   return ok;
 }
+// JSON.parse() gives its reviver the source of a value, JSON.rawJSON() writes one
+static const char* const kJsonSourceScript = R"JS(
+  var bad = '';
+  const T = (want, f) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad += want + ' is ' + r + ' in ' + f + ';'; };
+  // Each call of the reviver as key, source and kind of the value
+  const W = (text, change) => { let s = ''; const r = JSON.parse(text, function (k, v, c) { s += `${k}:${c.source}:${typeof v} `; if (change) change(this, k); return v; }); return s + JSON.stringify(r); };
+  T('9007199254740993', () => JSON.parse('9007199254740993', (k, v, c) => c.source)); T('":"x\\u0041":string "xA"'.slice(1), () => W(' "x\\u0041" '));
+  T('a:1.50:number 0:1e3:number 1:-0:number 2:true:boolean 3:null:object 4:"s":string b:undefined:object d:undefined:object c:undefined:object :undefined:object {"a":1.5,"b":[1000,0,true,null,"s"],"c":{"d":[]}}', () => W('{"a":1.50 , "b":[1e3, -0,true,null,"s"],"c":{"d":[]}}'));
+  T('a:3:number :undefined:object {"a":3}', () => W('{"a":1,"a":{"b":2},"a":3}')); T('b:2:number a:undefined:object :undefined:object {"a":{"b":2}}', () => W('{"a":1,"a":{"b":2}}'));
+  T('1:11:number 2:22:number b:1:number 0:5:number a:undefined:object :undefined:object {"1":11,"2":22,"b":1,"a":[5]}', () => W('{"b":1,"2":22,"1":11,"a":[5]}'));
+  T('0:1:number 1:undefined:number 2:3:number :undefined:object [1,9,3]', () => W('[1,2,3]', (o, k) => { if (k === '0') o[1] = 9; })); T('0:1:number 1:2:number 2:3:number :undefined:object [1,2,3]', () => W('[1,2,3]', (o, k) => { if (k === '0') o[1] = 2; }));
+  T('p:1:number r:undefined:number q:undefined:object :undefined:object {"p":1,"q":{"r":1}}', () => W('{"p":1,"q":{"r":1}}', (o, k) => { if (k === 'p') o.q = { r: 1 }; }));
+  T('p:1:number q:undefined:undefined r:3:number :undefined:object {"p":1,"r":3,"z":7}', () => W('{"p":1,"q":2,"r":3}', (o, k) => { if (k === 'p') { delete o.q; o.z = 7; } }));
+  T('0:1:number 1:2:number 2:undefined:undefined 3:undefined:undefined :undefined:object [1,2]', () => W('[1,2,3,4]', (o, k) => { if (k === '0') o.length = 2; })); T('__proto__:5:number a:1:number :undefined:object {"__proto__":5,"a":1}', () => W('{"__proto__":5,"a":1}'));
+  T('0:1:number 0:undefined:object 0:undefined:number 1:undefined:number 1:undefined:object :undefined:object [[1],[8,9]]', () => W('[[1],[2]]', (o, k) => { if (k === '0' && Array.isArray(o[0])) o[1] = new Proxy([8, 9], {}); }));
+  T('"ä😀\\n"', () => JSON.parse('"ä😀\\n"', (k, v, c) => c.source)); T('3', () => JSON.parse('1', (...a) => a.length)); T('false,true,false,3', () => { const r = JSON.parse('[1,[2,3],4]', (k, v) => v === 2 || v === 4 ? undefined : v); return [0 in r[1], 1 in r[1], 2 in r, r.length]; });
+  T('[2,4]', () => JSON.stringify(JSON.parse('[1,2]', new Proxy((k, v) => typeof v === 'number' ? v * 2 : v, {})))); T('true,source,', () => { let s = []; JSON.parse('[1]', (k, v, c) => { s.push(Object.getOwnPropertyNames(c)); if (k) s.unshift(Object.getPrototypeOf(c) === Object.prototype); }); return s; });
+  T('1,2,1', () => JSON.stringify(JSON.parse('{"a":1,"b":2,"c":1}', function (k, v) { if (k === 'a') Object.freeze(this); return k ? 7 : v; })).replace(/[^\d,]/g, ''));
+  { const o = Array.from({ length: 3000 }, (_, i) => ({ i, ['k' + i]: 't' + i, 7: [i / 3] })), t = JSON.stringify(o); let n = 0; T('true,12000', () => [JSON.stringify(JSON.parse(t, (k, v, c) => { if (typeof v !== 'object') { n++; if (c.source !== JSON.stringify(v)) return 'bad'; } return v; })) === t, n + 3000]); }
+  { let m = 0, t = '{' + Array.from({ length: 20000 }, (_, i) => `"${i % 9000}":${i}`).join() + '}'; T('9000', () => { JSON.parse(t, (k, v, c) => { if (+c.source === v && v % 9000 === +k && v >= 11000) m++; return v; }); return m; }); }
+  for (const t of ['', ' 1', '1 ', '{}', '[]', '\n1', 'abc', undefined, '1 2', '"a', '-', '01']) T('SyntaxError', () => JSON.rawJSON(t)); T('TypeError', () => JSON.rawJSON(Symbol())); T('TypeError', () => JSON.parse(Symbol()));
+  T('1,1,1,undefined', () => { const s = []; JSON.parse('1', (k, v) => s.push(k.length + v)); JSON.parse('1', function () { s.push(arguments[2].source); }); JSON.parse('1', (k, ...r) => s.push(r[1].source)); JSON.parse('1', (k, v, { source } = {}) => s.push(source + '')); JSON.parse('[1]', (k, v, { source } = {}) => s.push(source + '')); return [s[0], s[1], s[2], s[5]]; }); T('SyntaxError', () => JSON.parse('[1,{"a":2}', (k, v) => v)); T('RangeError', () => JSON.parse('[1,{"a":2}]', (k, v) => { if (v === 2) throw new RangeError; return v; }));
+  const R = JSON.rawJSON; T('[12345678901234567890,"s",{"a":1,"b":null,"c":-0}]', () => JSON.stringify([R('12345678901234567890'), R('"s"'), { a: R(1n), b: R(null), c: R('-0') }])); T('1e1000{\n "a": 1.0\n}', () => JSON.stringify(R('1e1000')) + JSON.stringify({ a: R('1.0') }, null, 1));
+  T('{"n":1,"s":"q"}', () => JSON.stringify({ n: 1n, s: 'q' }, (k, v) => typeof v === 'bigint' ? R(String(v)) : v)); T('true,false,false,false', () => [JSON.isRawJSON(R('1')), JSON.isRawJSON({ rawJSON: '1' }), JSON.isRawJSON(1), JSON.isRawJSON()]);
+  T('true,,rawJSON,"x",1,1,rawJSON', () => [Object.isFrozen(R('1')), Object.getPrototypeOf(R('1')), Object.keys(R('"x"')), R('"x"').rawJSON, R.length, JSON.isRawJSON.length, R.name]); T('DataCloneError', () => structuredClone(R('1')));
+)JS";
 // The compiler does not run getters or traps
 static const char* const kPeekScript = R"JS(
   var bad = '', calls = 0;
@@ -85149,6 +85349,7 @@ var bad = out.every(x => x === true) ? '' : out.join();
         !runScriptRegressions("with statement", {kWithScript}, verifyIr) ||
         !runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr) ||
         !runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr) ||
+        !runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr) ||
         !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
