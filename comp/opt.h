@@ -880,6 +880,7 @@ struct Opt : OptEpochs {
   void loopForest();
   void loopDepth(Vec<u32>& depth);
   void sinkCompares();
+  void sinkSums();
   void preheaders();
   // a header's predecessors: the latches (back edges) and the others, by dominators LoopHeaders may have kept
   void splitPreds(Block* H, Vec<Block*>& latches, Vec<Block*>& outside) {

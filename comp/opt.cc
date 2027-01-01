@@ -9081,81 +9081,94 @@ void Opt::sinkCompares() {
           u->aux = u->aux ? 1002 - u->aux : 0;
         }
     }
-  // Sink pure Add/Sub into a single-predecessor successor that dominates all its uses,
-  // avoiding dead work on sibling branches and enabling flag fusion (sub/add; jz/jnz).
-  if (f->blocks.n > 1) {
-    bool haveDom = false;
-    for (Block* B : f->blocks) {
-      if (B->succs.n < 2)
+  sinkSums();
+}
+
+// A pure Add/Sub goes down into the single-predecessor successors of branches as long as they dominate all its
+// uses, avoiding dead work on sibling branches and enabling flag fusion (sub/add; jz/jnz)
+RIVR_NOINLINE void Opt::sinkSums() {
+  auto sums = [](const Inst* i) { return !i->dead && (i->op == Op::Add || i->op == Op::Sub) && i->ty == IT_W && !i->vol && i->users.n; };
+  auto below = [](const Block* b, const Block* p) { return p->succs.n >= 2 && b != p && b->preds.n == 1 && b->preds[0] == p; };
+  bool any = false;
+  for (u32 k = 0; k < f->blocks.n && !any; k++) {
+    const Block* B = f->blocks[k];
+    if (B->succs.n >= 2)
+      for (const Inst* i : B->insts)
+        if (sums(i))
+          for (const Inst* u : i->users)
+            any |= !u->dead && u->op != Op::DbgValue && u->op != Op::Phi && below(u->bb, B);
+  }
+  if (!any)
+    return;
+  dominators();
+  // by instruction: the block it came from and the next one that moved to the same block; by block: the first
+  Vec<Block*> from;
+  Vec<Inst*> next, first;
+  from.resize(f->nextId);
+  next.resize(f->nextId);
+  first.resize(order.n);
+  // The uses of an instruction are in their last place when it is its turn
+  for (u32 r = rpo.n; r-- > 0;) {
+    Block* B = rpo[r];
+    if (B->succs.n < 2)
+      continue;
+    for (u32 k = B->insts.n; k-- > 0;) {
+      Inst* i = B->insts[k];
+      if (!sums(i))
         continue;
-      bool hasSinglePred = false;
-      for (Block* S : B->succs)
-        if (S != B && S->preds.n == 1 && S->preds[0] == B) {
-          hasSinglePred = true;
-          break;
+      Block* to = nullptr;
+      for (Inst* u : i->users)
+        if (!u->dead && u->op != Op::DbgValue && u->op != Op::Phi && u->bb != B) {
+          const Block* o = from[u->id] ? from[u->id] : u->bb;
+          if ((o == B || below(o, B)) && (!to || order[u->bb->id] < order[to->id]))
+            to = u->bb;
         }
-      if (!hasSinglePred)
+      if (!to)
         continue;
-      bool moved = false;
-      for (u32 idx = B->insts.n; idx-- > 0;) {
-        Inst* i = B->insts[idx];
-        if (i->dead || (i->op != Op::Add && i->op != Op::Sub) || i->ty != IT_W || i->vol || !i->users.n)
-          continue;
-        Block* target = nullptr;
-        for (Inst* u : i->users) {
-          if (u->dead || u->op == Op::DbgValue)
-            continue;
-          if (u->op != Op::Phi && u->bb != B && u->bb->preds.n == 1 && u->bb->preds[0] == B) {
-            target = u->bb;
-            break;
-          }
+      auto reach = [&](Block* use) {
+        while (to != B && !dominates(to, use))
+          to = to->preds[0];
+      };
+      for (Inst* u : i->users)
+        if (!u->dead && u->op != Op::DbgValue) {
+          if (u->op != Op::Phi)
+            reach(u->bb);
+          else
+            for (u32 e = 0; e < u->args.n; e++)
+              if (u->args[e] == i)
+                reach(u->bb->preds[e]);
         }
-        if (!target)
-          continue;
-        if (!haveDom) {
-          dominators();
-          haveDom = true;
-        }
-        bool ok = true;
-        for (Inst* u : i->users) {
-          if (u->dead || u->op == Op::DbgValue)
-            continue;
-          if (u->op == Op::Phi) {
-            for (u32 k = 0; k < u->args.n; k++)
-              if (u->args[k] == i && !dominates(target, u->bb->preds[k])) {
-                ok = false;
-                break;
-              }
-            if (!ok)
-              break;
-          } else if (!dominates(target, u->bb)) {
-            ok = false;
-            break;
-          }
-        }
-        if (!ok)
-          continue;
-        for (u32 m = i->users.n; m-- > 0;) {
-          Inst* d = i->users[m];
-          if (d->op == Op::DbgValue && !dominates(target, d->bb))
-            dropArgs(d);
-        }
-        u32 at = 0;
-        while (at < target->insts.n && target->insts[at]->op == Op::Phi)
-          at++;
-        target->insts.insert(at, i);
-        i->bb = target;
-        moved = true;
-        irEpoch++;
+      if (to == B)
+        continue;
+      for (u32 m = i->users.n; m-- > 0;) {
+        Inst* d = i->users[m];
+        if (d->op == Op::DbgValue && !dominates(to, d->bb))
+          dropArgs(d);
       }
-      if (moved) {
-        u32 w = 0;
-        for (Inst* i : B->insts)
-          if (i->bb == B)
-            B->insts[w++] = i;
-        B->insts.resize(w);
-      }
+      from[i->id] = B;
+      next[i->id] = first[to->id];
+      first[to->id] = i;
+      i->bb = to;
+      irEpoch++;
     }
+  }
+  Vec<Inst*> own;
+  for (Block* B : f->blocks) {
+    // own instructions come after the phis and those that moved here, which are not in the list yet
+    own.clear();
+    for (Inst* i : B->insts)
+      if (i->bb == B)
+        own.push(i);
+    if (own.n == B->insts.n && !first[B->id])
+      continue;
+    B->insts.clear();
+    u32 k = 0;
+    for (; k < own.n && own[k]->op == Op::Phi; k++)
+      B->insts.push(own[k]);
+    for (Inst* i = first[B->id]; i; i = next[i->id])
+      B->insts.push(i);
+    for (; k < own.n; k++)
+      B->insts.push(own[k]);
   }
 }
 
