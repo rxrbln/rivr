@@ -135,6 +135,7 @@ static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192;
 static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024, UV_STACK = 2048, CL_STACK_HO = 4096;
 static constexpr u32 CL_OWN_PROPS = 8192;  // name and length are in props like other properties, or deleted
+static constexpr u32 CL_FOLDED = 1u << 20;  // the compiler saw it as the only closure of its function
 static constexpr u32 INLINE_SLOTS = 7;
 enum NativeKind : u8 {
   NK_NONE = 0,
@@ -1004,6 +1005,7 @@ struct PropIC {
   u8 count = 0;
   bool mega = false;
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale (needs recompile)
+  u8 losses = 0;   // how often a collection emptied it after the compiler had read it
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
   PropICEntry* ensureEntries() {
@@ -1026,12 +1028,39 @@ struct CallIC {
   u8 count = 0;
   bool mega = false;
   u8 icFlags = 1;
+  u8 losses = 0;
   JSProto* owner = nullptr;
   JSVal targets[MAX_CALL_PIC] = {};
+};
+// Functions whose caches the compilation under way has read: its code may have pointers from them
+struct JitUseLog {
+  u32 stamp = 0, last = 0;
+  std::vector<JSProto*> protos;
+};
+static thread_local JitUseLog jitUseLog;
+struct JitUseScope {
+  u32 stamp = jitUseLog.stamp;
+  std::vector<JSProto*> protos = std::move(jitUseLog.protos);
+  JitUseScope() {
+    jitUseLog.protos.clear();
+    if (!++jitUseLog.last)
+      jitUseLog.last = 1;
+    jitUseLog.stamp = jitUseLog.last;
+  }
+  ~JitUseScope() {
+    jitUseLog.stamp = stamp;
+    jitUseLog.protos = std::move(protos);
+  }
 };
 template <typename P>
 static inline P* jitUse(P* p) {
   p->jitSeen = true;
+  if (p->singleClosure)
+    p->singleClosure->flags |= CL_FOLDED;
+  if (jitUseLog.stamp && p->jitUseStamp != jitUseLog.stamp) {
+    p->jitUseStamp = jitUseLog.stamp;
+    jitUseLog.protos.push_back(const_cast<JSProto*>(p));
+  }
   return p;
 }
 struct UpvalDesc {
@@ -1190,7 +1219,10 @@ struct JSProto {
   JSClosure* singleClosure = nullptr;
   bool singleClosurePinned = false;
   bool singleClosureSpec = false;
-  mutable bool jitSeen = false;  // the compiler read its caches, whose objects must live as long as the code
+  mutable bool jitSeen = false;  // the compiler read its caches
+  bool jitLost = false;          // during a collection: something in them is gone
+  mutable u32 jitUseStamp = 0;
+  u32 jitRunStamp = 0;  // jitRunNo if code on the stack has pointers from its caches
   bool noArrHdrMut = false;
   std::vector<BcInst> code;
   std::vector<double> nums;
@@ -1303,11 +1335,9 @@ struct JSProto {
   u8 asyncQueued = 0;
 };
 
-struct JitCode;
 struct JitBundle {
   JitImage img;
   Obj obj;
-  std::shared_ptr<JitCode> code;
 };
 // The frame table of an image, for the unwinder
 struct JitFrames {
@@ -1346,10 +1376,12 @@ struct JitCode {
   std::vector<u8> packed;
   std::unique_ptr<Places> unpacked;  // for the first error
   std::unique_ptr<JitFrames> frames;
-  const JitImage* img = nullptr;  // null until it is installed
   Obj* obj = nullptr;
   [[gnu::cold]] void packPlaces(const IRModule& M, Obj& o);
   [[gnu::cold]] const Places& placeTable();
+  std::vector<JSProto*> uses;                  // whose caches it has pointers from
+  std::vector<std::pair<JSProto*, u32>> made;  // functions it is the code of, and their jitProtoEpoch
+  const JitImage* img = nullptr;               // null until it is installed
 };
 // Joins the places of the lowering with those of the inliner, and keeps the ones that calls have
 void JitCode::packPlaces(const IRModule& M, Obj& o) {
@@ -2702,6 +2734,7 @@ struct JSRuntime {
   std::vector<std::unique_ptr<JSProto>> protos;
   std::vector<JSProto*> rootProtos;
   std::vector<JSProto*> gcColdProtos;    // of them, those whose caches a major collection does not keep alive
+  std::vector<JSClosure*> gcShells;      // dead call targets that the compiler has read
   std::vector<JSProto*> gcScopedProtos;  // of them, those that are roots only while their global object lives
   inline void noteRootProto(JSProto* p) {
     if (!p)
@@ -2719,6 +2752,9 @@ struct JSRuntime {
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
   std::vector<JSVal> jitPinnedRoots;
+  std::vector<std::shared_ptr<JitCode>> jitCode;
+  u32 jitRunNo = 0;          // of the last search for running code
+  bool jitAllHeld = false;   // the stack could not be searched
   u64 jitInvalidEpoch = 1;
   std::unique_ptr<Target> jitTarget;
 
@@ -5695,7 +5731,55 @@ struct JSRuntime {
     t.byteOffset = 0;
   }
 
+  // Finds the code that has a frame on the stack, by the return addresses there. False if the stack is not known
+#if defined(__GNUC__) || defined(__clang__)
+  __attribute__((no_sanitize_address, no_sanitize_thread))
+#endif
+  [[gnu::noinline, gnu::cold]] bool findRunningCode() {
+    jitRunNo++;
+    for (JSProto* p : jitUseLog.protos)
+      p->jitRunStamp = jitRunNo;
+    std::vector<std::pair<uintptr_t, const JitCode*>> at;
+    uintptr_t hi = 0;
+    for (const auto& c : jitCode)
+      if (c->img) {
+        at.push_back({(uintptr_t)c->img->base, c.get()});
+        hi = std::max(hi, (uintptr_t)c->img->base + c->img->size);
+      }
+    if (at.empty())
+      return true;
+    const uintptr_t top = vmGetStackTop();
+    uintptr_t sp = vmCurrentStackPtr() & ~(uintptr_t)(alignof(void*) - 1);
+    if (!top || sp >= top)
+      return false;
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__rivr__)
+    __builtin_unwind_init();  // register windows too
+#endif
+    std::sort(at.begin(), at.end());
+    const uintptr_t lo = at[0].first;
+    for (; sp + sizeof(uintptr_t) <= top; sp += alignof(void*)) {
+      uintptr_t w = *(const volatile uintptr_t*)sp;
+#ifdef __aarch64__
+      w &= 0x0000ffffffffffffULL;  // signed return addresses
+#endif
+      if (w < lo || w > hi)
+        continue;
+      auto it = std::upper_bound(at.begin(), at.end(), w, [](uintptr_t a, const auto& e) { return a < e.first; });
+      if (const JitCode* c = (--it)->second; w <= it->first + c->img->size)
+        for (JSProto* p : c->uses)
+          p->jitRunStamp = jitRunNo;
+    }
+    return true;
+  }
+  // Whether a major collection keeps what is in the caches of p
+  bool holdsCaches(const JSProto* p) const { return p->jitSeen && (jitAllHeld || p->jitRunStamp == jitRunNo); }
+  bool holdsPinned(JSVal v) const {
+    return !gcWeakCaches || !isTag(v, TAG_FUNC) || !asPtr<JSClosure>(v)->proto || holdsCaches(asPtr<JSClosure>(v)->proto);
+  }
+
   void markAllRoots(bool minor) {
+    gcWeakCaches = !minor;
+    jitAllHeld = !minor && !findRunningCode();
     markVal(lastReInputVal);
     for (size_t i = 0; i < globals.size(); i++)
       if (minor || !globalScope[i])
@@ -5728,7 +5812,8 @@ struct JSRuntime {
     for (JSVal jv : jsonVisited)
       markVal(jv);
     for (JSVal jpr : jitPinnedRoots)
-      markVal(jpr);
+      if (holdsPinned(jpr))
+        markVal(jpr);
     for (JSClosure* c : {arrayCtor, taCtor, f64Ctor, i32Ctor, u8Ctor, u8cCtor, f32Ctor, u32Ctor, i16Ctor, u16Ctor, i8Ctor, bi64Ctor,
                          bu64Ctor, f16Ctor, bufferCtor, objectCtor, stringCtor, numberCtor, boolCtor, errorCtor, typeErrorCtor,
                          rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor, evalErrorCtor, aggErrorCtor, suppressedErrorCtor,
@@ -5807,7 +5892,6 @@ struct JSRuntime {
     }
     gcScopedProtos.clear();
     gcColdProtos.clear();
-    gcWeakCaches = !minor;
     for (JSProto* p : rootProtos) {
       if (minor && !p->minorDirty)
         continue;
@@ -5828,7 +5912,7 @@ struct JSRuntime {
     if (p->hasUnpinnedVals)
       for (JSVal v : p->vals)
         markVal(v);
-    if (gcWeakCaches && !p->jitSeen && !p->singleClosurePinned && !p->singleClosureSpec) {
+    if (gcWeakCaches && !holdsCaches(p)) {
       gcColdProtos.push_back(p);
       return;
     }
@@ -5845,21 +5929,95 @@ struct JSRuntime {
       for (u8 i = 0; i < ic.count; i++)
         markVal(ic.targets[i]);
   }
-  // The caches of code that was never compiled forget what nothing else holds
+  // A closure that only stands for its function in the cache of a call: compiled code has nothing it captured
+  static bool canBeShell(JSVal v) {
+    if (!isTag(v, TAG_FUNC))
+      return false;
+    const JSClosure* c = asPtr<JSClosure>(v);
+    return c->proto && !(c->flags & CL_FOLDED) && !c->props && !c->superProto && c->superCtor == JS_UNDEF && c->homeObj == JS_UNDEF;
+  }
+  // The caches forget what nothing else holds, and code with pointers to it goes. Call targets that the compiler has
+  // read go to gcShells
   void dropDeadCaches() {
+    std::vector<JSProto*> lost, victims;
+    const auto lose = [&](JSProto* p) {
+      if (p->jitSeen && !p->jitLost) {
+        p->jitLost = true;
+        lost.push_back(p);
+      }
+    };
+    // What comes and goes all the time is not worth code of its own
+    const auto empty = [&](auto& ic, JSProto* p) {
+      ic.count = 0;
+      if (!p->jitSeen)
+        return;
+      lose(p);
+      ic.mega |= ++ic.losses >= 2;
+      ic.icFlags = ic.mega ? 0 : 1;
+    };
     for (JSProto* p : gcColdProtos) {
-      if (p->singleClosure && !isValMarked(fromPtr(TAG_FUNC, p->singleClosure)))
+      if (p->singleClosure && !isValMarked(fromPtr(TAG_FUNC, p->singleClosure))) {
         p->singleClosure = nullptr;
+        p->singleClosurePinned = false;
+        lose(p);
+        if (p->singleClosureSpec) {
+          p->singleClosureSpec = false;
+          if (auto it = singleClosureDeps.find(p); it != singleClosureDeps.end()) {
+            for (JSProto* d : it->second)
+              addDepProto(victims, d);
+            singleClosureDeps.erase(it);
+          }
+        }
+      }
       for (PropIC& ic : p->propICs)
         for (u8 i = 0; i < ic.count; i++)
           if (const PropICEntry& e = ic.entries[i]; (e.proto && !(e.proto->flags & GC_PIN) && !ObjSlabPool::isMarkedBit(e.proto)) || !isValMarked(e.cachedVal))
-            ic.count = 0;
+            empty(ic, p);
       for (CallIC& ic : p->callICs)
         for (u8 i = 0; i < ic.count; i++)
-          if (!isValMarked(ic.targets[i]))
-            ic.count = 0;
+          if (!isValMarked(ic.targets[i])) {
+            if (p->jitSeen && canBeShell(ic.targets[i]))
+              gcShells.push_back(asPtr<JSClosure>(ic.targets[i]));
+            else
+              empty(ic, p);
+          }
     }
     gcColdProtos.clear();
+    if (!gcWeakCaches)
+      return;
+    const auto dropPinned = [&](std::vector<JSVal>& pins) {
+      size_t w = 0;
+      for (JSVal v : pins)
+        if (isTag(v, TAG_FUNC) && !isValMarked(v))
+          lose(asPtr<JSClosure>(v)->proto);
+        else
+          pins[w++] = v;
+      pins.resize(w);
+    };
+    dropPinned(jitPinnedRoots);
+    for (ScriptScope& sc : scriptScopes)
+      dropPinned(sc.pinned);
+    if (!lost.empty())
+      for (const auto& c : jitCode)
+        if (std::any_of(c->uses.begin(), c->uses.end(), [](const JSProto* p) { return p->jitLost; }))
+          for (const auto& m : c->made)
+            if (m.first->jitProtoEpoch == m.second)
+              victims.push_back(m.first);
+    for (JSProto* p : lost)
+      p->jitLost = false;
+    invalidateProtos(victims);
+  }
+  // After all that is weak was looked at: the closures in gcShells stay, without what they captured
+  void keepShells() {
+    for (JSClosure* c : gcShells) {
+      for (u32 i = 0; i < c->nupvals; i++)
+        if (Upval* u = c->upvals[i]; u && !isValMarked(fromPtr(TAG_UPVAL, u))) {
+          u->val = JS_UNDEF;
+          markUpval(u);
+        }
+      markClosure(c);
+    }
+    gcShells.clear();
   }
   // Functions of a global object that is gone never run again
   void dropScopedProtos() {
@@ -6169,7 +6327,7 @@ struct JSRuntime {
                 chg = true;
               }
             for (JSVal v : sc.pinned)
-              if (!isValMarked(v)) {
+              if (holdsPinned(v) && !isValMarked(v)) {
                 markVal(v);
                 chg = true;
               }
@@ -6339,6 +6497,8 @@ struct JSRuntime {
 #endif
     if (hostPostGcSweep)
       hostPostGcSweep(this, hostMarkData);
+
+    keepShells();
 
     // Weak-sweep shortStrCache while mark bits are valid so live short strings survive GC
     if (shortStrCacheDirty && shortStrCache) {
@@ -70433,7 +70593,7 @@ struct JitLower {
                       return kVal(f, hit, (i64)g.constRetVal);
                     }
                     JSClosure* tcl = asPtr<JSClosure>(g.cachedVal);
-                    JSProto* tp = tcl->proto;
+                    JSProto* tp = jitUse(tcl->proto);
                     tp->singleClosurePinned = true;
                     auto bit = batchMap.find(tp);
                     const BatchEntry* be = bit != batchMap.end() ? &bit->second : nullptr;
@@ -78565,6 +78725,7 @@ struct JitLower {
       return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
   }
   const JitShare share{this};
+  const JitUseScope useScope;
   bool isMedSuite = !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled &&
                     protos.size() >= 480u && protos.size() < 600u;
   bool isFastO2Suite = isMedSuite && !asyncOnly && !icRecompile;
@@ -79611,9 +79772,14 @@ struct JitLower {
     return false;
   };
   const auto codeMade = [&] {
-    auto made = std::make_shared<JitCode>();
-    made->lowered = std::move(jl.places);
-    return made;
+    auto code = std::make_shared<JitCode>();
+    code->uses = jitUseLog.protos;
+    code->made.push_back({root, root->jitProtoEpoch});
+    for (const auto& e : entries)
+      if (std::get<0>(e) != root)
+        code->made.push_back({std::get<0>(e), std::get<0>(e)->jitProtoEpoch});
+    code->lowered = std::move(jl.places);
+    return code;
   };
   // Lower callees before root so IR-proven flags (e.g. noArrHdrMut) are visible to callers in the same batch.
   for (size_t i = batch.size(); i-- > 0;) {
@@ -79953,6 +80119,7 @@ struct JitLower {
     job->compiled = [](const IRModule& m, Obj& o, void* user) { static_cast<JitCode*>(user)->packPlaces(m, o); };
     if (!asyncJit.enqueue(std::move(job)))
       return false;
+    jitCode.push_back(code);
     asyncSubmitted.fetch_add(1, std::memory_order_release);
     if (entries.empty()) {
       if (root->asyncQueued < 255u)
@@ -80046,9 +80213,10 @@ struct JitLower {
       root->ensureOsr().osrEntries[osrPc] = (JitOsrFn)ptr;
   }
   indexJitPatchSites(bundle->img);
-  bundle->code = codeMade();
-  bundle->code->packPlaces(M, bundle->obj);
-  placeJitCode(*bundle->code, bundle->img, bundle->obj);
+  const std::shared_ptr<JitCode> code = codeMade();
+  code->packPlaces(M, bundle->obj);
+  placeJitCode(*code, bundle->img, bundle->obj);
+  jitCode.push_back(code);
   jitBundles.push_back(std::move(bundle));
   if (isBaselineTier && osrPc != UINT32_MAX && root->id > 0 && !root->asyncQueued && asyncJit.enabled && !isOwnAsyncJitFull())
     jitCompileBatch(root, UINT32_MAX, true, (protos.size() >= 480u && protos.size() < 600u) ? 2u : 3u, false, true);
@@ -83599,6 +83767,66 @@ static const char* const kColdCacheScript = R"JS(
   t('getter', () => { const p = { get m() { return p; } }, d = Object.create(p); new Function('d', 'd.m; d.m; return 1')(d); return p; });
   var again = new Function('o', 'return o.m() + o.m()'); { const p = { m() { return 1; } }; again(Object.create(p)); }
 )JS";
+// What hot code captured goes with its closure, but not while the code runs
+static constexpr const char* kWarmCacheScript = R"JS(
+var refs = {}, bad = '';
+const N = 20000, times = f => { let r; for (let i = 0; i < N; i++) r = f(i); return r; };
+const wide = () => ({ big: [1, 2, 3], n: 0 });
+const keep = (name, make) => { refs[name] = []; for (let i = 0; i < 3; i++) refs[name].push(make(i)); };
+var makers = {
+  arrow() { const d = wide(), f = () => d.n++; for (let i = 0; i < N; i++) f(); return [d, f]; },
+  loop() { const d = wide(), f = function () { for (let i = 0; i < N; i++) d.n++; }; f(); return [d, f]; },
+  inlined() { const d = wide(), f = () => d.n++, g = () => { for (let i = 0; i < N; i++) f(); }; g(); g(); return [d, f, g]; },
+  method() { const d = wide(); class A { m() { return d.n++; } } const a = new A; for (let i = 0; i < N; i++) a.m(); return [d, A, a]; },
+  derived() { const d = wide(); class A { constructor() { this.d = d; } } class B extends A { constructor() { super(); this.e = d; } } for (let i = 0; i < N; i++) new B; return [d, A, B]; },
+  callback() { const d = wide(), f = () => d.n++; times(f); return [d]; },
+  proto() { const d = wide(), p = { m() { return d.n++; } }, o = Object.create(p); for (let i = 0; i < N; i++) o.m(); return [d, p]; },
+  typed() { const d = new Float64Array(64), f = i => d[i & 63] += i; for (let i = 0; i < N; i++) f(i); return [d, f]; },
+  spec() { const d = wide(), f = () => d.big.length; let s = 0; for (let i = 0; i < N; i++) s += f(); return [d, f]; },
+};
+for (const n in makers) keep(n, () => makers[n]().map(o => new WeakRef(o)));
+// dropped and collected while its own code and a caller that has it inlined run
+var hold = null;
+const inside = () => { const d = { n: 7, a: [5, 6] }, f = i => { if (i === N - 1) { hold = null; collect(); } return d.n + d.a[i & 1]; }; hold = f; let s = 0; for (let i = 0; i < N; i++) { const h = hold; s += h(i); } return s; };
+const swap = () => { let f = (d => i => d.n + (i & 1))({ n: 3 }), s = 0; for (let i = 0; i < N; i++) { s += f(i); if (i === N / 2) { f = (d => i => d.n + (i & 1))({ n: 4 }); collect(); for (let k = 0; k < 50; k++) refs.junk = [{ n: k }, () => k]; } } return s; };
+for (let k = 0; k < 4; k++) {
+  if (inside() !== 250000) bad += 'inside ' + k + ';';
+  if (swap() !== 79999) bad += 'swap ' + k + ';';
+  collect();
+}
+delete refs.junk;
+)JS";
+// Old return addresses below the present frame would keep code alive
+[[gnu::noinline]] static void clearStackBelow() {
+  volatile char old[1 << 16];
+  for (volatile char& c : old)
+    c = 0;
+}
+static bool runWarmCacheRegressions(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    rt.globals[rt.internGlobal("collect")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal {
+      clearStackBelow();
+      r->collectGC(true);
+      return JS_UNDEF;
+    }));
+    ok &= evalRegression(rt, kWarmCacheScript, false);
+    rt.drainMicrotasks();
+    rt.asyncJit.flush();
+    clearStackBelow();
+    rt.collectGC(true);
+    rt.collectGC(true);
+    ok &= evalRegression(rt, "for (const n in refs) { const k = refs[n].map(l => l.map(r => +!!r.deref()).join('')).join(' '); if (k.includes('1')) bad += n + ' keeps ' + k + ';'; } for (const n in makers) { const [d] = makers[n](); if (!d.big) { if (d[63] === 0) bad += 'typed;'; } else if (n !== 'derived' && n !== 'spec' && d.n < N) bad += 'again ' + n + d.n + ';'; }", false);
+    if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+      fprintf(stderr, "FAIL caches of hot code (mode=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
 static bool runColdCacheRegressions(bool verifyIr) {
   bool ok = true;
   for (int mode = 0; mode < 2; mode++) {
@@ -89375,7 +89603,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
         !runLargeRegressions(verifyIr) || !runLargeFuncRegressions(verifyIr) || !runArrayMemoryRegressions(verifyIr) || !runValueHashRegressions() ||
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runImportedNameRegressions(verifyIr) ||
-        !runColdCacheRegressions(verifyIr) ||
+        !runColdCacheRegressions(verifyIr) || !runWarmCacheRegressions(verifyIr) ||
         !runErrorPlaceRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||

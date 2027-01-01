@@ -139,6 +139,28 @@ bool vmWithStack(Fn& fn) {
   return fn();
 }
 
+// End of this thread's stack, or 0 if it is not known or the stack is not in one piece that grows down
+inline uintptr_t vmGetStackTop() {
+#ifdef _WIN32
+  uintptr_t low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  return high;
+#elif defined(__linux__) && !defined(__hppa__) && !defined(__ia64__)
+  static thread_local uintptr_t top = 0;
+  pthread_attr_t attr;
+  if (!top && pthread_getattr_np(pthread_self(), &attr) == 0) {
+    void* addr = nullptr;
+    size_t sz = 0;
+    if (pthread_attr_getstack(&attr, &addr, &sz) == 0 && addr)
+      top = (uintptr_t)addr + sz;
+    pthread_attr_destroy(&attr);
+  }
+  return top;
+#else
+  return 0;
+#endif
+}
+
 inline bool vmStackOverflow(uintptr_t sp, uintptr_t limit) {
   if (!limit)
     return false;
