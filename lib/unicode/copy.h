@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Made by scripts/make-unicode.py --copy: the number is the SHA-256 of all other headers, its first 64 bits
 
-#if defined(LIB_UNICODE_COPY) && LIB_UNICODE_COPY != 0xaf2fa020b9ce9f3du
+#if defined(LIB_UNICODE_COPY) && LIB_UNICODE_COPY != 0x7b1f178d576413c5u
 #error "two versions of lib/unicode"
 #endif
-#define LIB_UNICODE_COPY 0xaf2fa020b9ce9f3du
+#define LIB_UNICODE_COPY 0x7b1f178d576413c5u
