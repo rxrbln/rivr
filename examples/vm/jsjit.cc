@@ -39310,6 +39310,7 @@ struct Parser {
   static bool isPatternLit(const Ast* e) { return !e->paren && (e->kind == AstKind::ArrLit || e->kind == AstKind::ObjLit); }
   // A literal as the target of an assignment; patterns with a value of their own have been checked before
   void checkPattern(const Ast* lit) {
+    DepthScope ds(this);
     static constexpr const char* kMsg = "Invalid destructuring assignment target";
     auto element = [&](const Ast* e) {
       if ((e->kind == AstKind::Assign && e->op == '=' && !e->paren) || e->kind == AstKind::AssignPat)
@@ -41486,6 +41487,7 @@ struct Compiler {
       auto clearIifeTree = [&](auto& self, JSProto* pr) -> void {
         if (!pr)
           return;
+        rt.checkStack();
         pr->isIife = false;
         for (const BcInst& bi : pr->code)
           if (bi.op == BcOp::SetProp && bi.imm < pr->propICs.size())
@@ -42195,6 +42197,7 @@ struct Compiler {
     }
     if (ctx->parent->isGlobal)
       return -1;
+    rt.checkStack();
     int pUv = resolveUpvalIn(ctx->parent, name);
     if (pUv >= 0) {
       u32 idx = (u32)ctx->proto->upvalDescs.size();
@@ -42368,7 +42371,7 @@ struct Compiler {
   }
 
   [[gnu::noinline, gnu::cold]] static void forEachPatNameRaw(const Ast* pat, void (*cb)(void*, const std::string&), void* ud) {
-    if (!pat)
+    if (!pat || atStackEnd())
       return;
     if (pat->kind == AstKind::Ident) {
       if (!pat->str.empty())
@@ -42981,7 +42984,7 @@ struct Compiler {
            (n->kind == AstKind::VarDecl && n->op == T_AWAIT_USING);
   }
   static bool findTopLevelAwait(const Ast* n) {
-    if (!n)
+    if (!n || atStackEnd())
       return false;
     if (isAwaitNode(n))
       return true;
@@ -43347,7 +43350,8 @@ struct Compiler {
 
   // `fixed`: the variables of the function around `child` that are set once; direct: they are its locals, and not what it
   // captured itself. once: that function runs once
-  static void markConstUpvals(JSProto* child, const std::vector<bool>& fixed, bool direct, bool once) {
+  void markConstUpvals(JSProto* child, const std::vector<bool>& fixed, bool direct, bool once) {
+    rt.checkStack();
     std::vector<bool> childFixed(child->upvalDescs.size(), false);
     for (size_t u = 0; u < child->upvalDescs.size(); u++) {
       const UpvalDesc d = child->upvalDescs[u];
@@ -44223,6 +44227,7 @@ struct Compiler {
                        const std::string& baseFieldsInitVar = {},
                        const std::string& derivedFieldsInitVar = {},
                        bool isDerivedCtor = false, bool bindSelfName = false, bool isIife = false) {
+    rt.checkStack();
     if (!isIife && fc && fc->isGlobal && !fc->parent && fc->evalResSlot != UINT32_MAX && fc->prog &&
         fc->prog->list.size() == 1 && !fnAst->flag && fnAst->params().size() == 6 &&
         fnAst->params()[0].name == "exports" && fnAst->params()[1].name == "require" &&
@@ -44282,6 +44287,7 @@ struct Compiler {
   }
 
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
+    rt.checkStack();
     if (!asExpr && isModuleName(cl->str, false)) {
       compileClass(cl, true);
       emitSetModuleName(cl->str);
@@ -44806,6 +44812,7 @@ struct Compiler {
 
   // Pops top-of-stack value and binds it into a destructuring pattern or assignment target.
   [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp) {
+    rt.checkStack();
     if (!pat) {
       emit(BcOp::Pop);
       return;
@@ -45133,6 +45140,7 @@ struct Compiler {
   }
 
   [[gnu::noinline, gnu::cold]] void compileStmt(const Ast* s) {
+    rt.checkStack();
     if (!s)
       return;
     const PlaceScope place(this, s->pos);
@@ -48651,6 +48659,10 @@ struct LazyScan {
   void pattern(const Ast* p, int decl) {
     if (!p || keep)
       return;
+    if (vmStackOverflow(vmCurrentStackPtr(), vmGetStackLimit())) {
+      keep = true;
+      return;
+    }
     switch (p->kind) {
     case AstKind::Ident:
       if (!decl)
@@ -83137,9 +83149,9 @@ template <typename F>
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
 // their first call, they collect failures in `bad`
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
-                                                              void (*setup)(JSRuntime&) = nullptr) {
+                                                              void (*setup)(JSRuntime&) = nullptr, int step = 1) {
   bool ok = true;
-  for (int mode = 0; mode < 8; mode++) {
+  for (int mode = 0; mode < 8; mode += step) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = (mode & 1) != 0;
@@ -83157,9 +83169,12 @@ template <typename F>
   return ok;
 }
 
-// Runs fn on a thread with a stack of this size
+// Runs fn on a thread with a stack of this size, which is more with the large frames of AddressSanitizer
 template <typename Fn>
 static bool onStack(size_t bytes, Fn fn) {
+#ifdef __SANITIZE_ADDRESS__
+  bytes *= 8;
+#endif
 #ifdef _WIN32
   return fn();
 #else
@@ -83176,6 +83191,48 @@ static bool onStack(size_t bytes, Fn fn) {
   return started && pthread_join(thread, nullptr) == 0 && job.ok;
 #endif
 }
+
+// Each kind of node inside itself, in steps up to where the parser gives up: no later pass may get past the end of the stack
+static const char* const kNestScript = R"JS(
+var bad = [];
+const KINDS = {
+  block: ["{", "1", "}"], blockLet: ["{ let a; ", "1", "}"], blockFn: ["{ function g() {} ", "g()", "}"], iff: ["if (1) ", "1", ""], ifElse: ["if (0) ; else ", "1", ""], ifBlock: ["if (1) { ", "1", "}"],
+  forr: ["for (let i = 0; i < 1; i++) ", "1", ""], forBlock: ["for (const a of [1]) { ", "1", "}"], forIn: ["for (const a in { b: 1 }) { ", "1", "}"], whil: ["while (x0()) ", "1", ""], doo: ["do ", "1", "; while (0)"],
+  label: ["a#: ", "1", ""], switc: ["switch (1) { case 1: ", "1", "}"], tryy: ["try { ", "1", "} finally { }"], fin: ["try { } finally { ", "1", "}", 11], tryCatch: ["try { ", "1", "} catch (e) { e }"], catchh: ["try { throw 1 } catch (e) { ", "1", "}"],
+  wit: ["with ({}) ", "q9 = typeof q9", ""], withBlock: ["with ({}) { let b; ", "q9 = typeof q9", " }"], fnDecls: ["function f() { f; ", "f", "} f();"], upval: ["upv (function () { return ", "up", " })()"], upvalSet: ["upv (() => { ", "up = 1", " })();"], fnDecl: ["function f() { ", "1", "}"], fnCall: ["(function () { ", "1", "})();"], arrowBlock: ["(() => { ", "1", "})();"],
+  using: ["{ using a = null; ", "1", "}"], varPat: ["var ", "[".repeat(1) + "z]", " = [[]]"], classMeth: ["(class { m() { ", "1", "} });"], classStat: ["(class { static { ", "1", "} });"],
+  paren: ["(", "1", ")"], arr: ["[", "1", "]"], obj: ["({ a: ", "1", "})"], objComp: ["({ [", "1", "]: 1 })"], objMeth: ["({ m() { return ", "1", " } })"], objGet: ["({ get m() { return ", "1", " } })"], not: ["!", "1", ""], neg: ["- ", "1", ""], typeo: ["typeof ", "1", ""],
+  voidd: ["void ", "1", ""], cond: ["0 ? 0 : ", "1", ""], condMid: ["1 ? ", "1", " : 0"], condTest: ["(", "1", " ? 1 : 0)"], and: ["(1 && ", "1", ")"], or: ["(", "0", " || 0)"], nullish: ["(null ?? ", "1", ")"], comma: ["(0, ", "1", ")"],
+  bin: ["(1 + ", "1", ")"], binLeft: ["", "1", " + 1"], binCmp: ["(", "1", " < 1)"], pow: ["1 ** ", "1", ""], assign: ["a = ", "1", ""], assignOp: ["a += ", "1", ""], assignAnd: ["a &&= ", "1", ""], call: ["x1(", "1", ")"], callArgs: ["x1(1, ", "1", ")"],
+  callSpread: ["x1(...[", "1", "])"], newe: ["new Object(", "1", ")"], spread: ["[...", "[]", "]"], elem: ["o[", "'o'", "]"], member: ["", "o", ".o"], memberIdx: ["", "o", "['o']"], opt: ["", "o", "?.o"], optIdx: ["", "o", "?.['o']"], callChain: ["", "x2", "()"], del: ["delete ", "o.p", ""],
+  tmpl: ["`${", "1", "}`"], tag: ["x1`${", "1", "}`"], arrow: ["() => ", "1", ""], arrowBody: ["(() => ", "1", ")()"], arrowDef: ["((a = ", "1", ") => a)()"], fnExpr: ["(function () { return ", "1", " })()"], fnOuter: ["(function () { return ", "o", " })()"], asyncFn: ["async () => ", "1", ""],
+  awaitt: ["(async () => { await ", "1", " })"], gen: ["(function* () { yield ", "1", " })"], genStar: ["[...(function* () { yield* ", "[]", " })()]"], evalIn: ["(function () { eval(''); return ", "1", " })()", 250], args: ["(function () { return arguments, ", "1", " })()"],
+  klass: ["class { static x = ", "1", " }"], klassComp: ["class { [", "1", "] }"], klassExt: ["class extends (", "Object", ") { }"], klassField: ["new class { x = ", "1", " }"], klassPriv: ["class { #a; static x = ", "1", " }"], klassCtor: ["new class { constructor() { ", "1", " } }"], superr: ["new class extends Object { constructor() { super(", "1", "); } }"],
+  patArr: ["pat [", "a", "]"], patObj: ["pat { a: ", "a", " }"], patDef: ["pat [a = ", "1", "]"], patRest: ["pat [...", "a", "]"], patComp: ["pat { [", "1", "]: a }"], asArr: ["as [", "a", "]"], asObj: ["as { a: ", "a", " }"], asDef: ["as [a = ", "1", "]"], parArr: ["par [", "a", "]"], parObj: ["par { a: ", "a", " }"], parDef: ["par [a = ", "1", "]"], forPat: ["for [", "a", "]"], catPat: ["cat [", "a", "]"],
+  impor: ["0 && import(", "1", ")"], inn: ["(1 in ", "o", " ? o : o)"], inst: ["(", "o", " instanceof Object)"], assignEl: ["o[", "1", "] = 1"], regCap: ["re (", "a", ")"], regNon: ["re (?:", "a", ")*"], regLook: ["re (?=", "a", ")"], regBack: ["re (?<=", "a", ")"], regAlt: ["re (b|", "a", ")"], regLazy: ["re (?:", "a", "){1,3}?"], regSet: ["rv [", "a", "]"], regNeg: ["re (?!", "a", ")"],
+  json: ["json [", "1", "]"], jsonObj: ["json {\"a\":", "1", "}"],
+};
+const WRAP = { upv: s => `(function (up) { ${s} })(1);`, pat: s => `var ${s} = {};`, as: s => `var a; (${s} = {});`, par: s => `(function (${s}) { })([]);`, for: s => `for (const ${s} of []) ;`, cat: s => `try { throw [] } catch (${s}) { }` };
+globalThis.x0 = () => false; globalThis.x1 = v => 1; globalThis.x2 = () => x2; globalThis.o = {}; o.o = o;
+const ways = [s => (0, eval)(s), s => { const a = 1; return eval(s); }, s => new Function(s), s => new Function(s)(), s => (0, eval)("(function* () { " + s + "\n })")().next(), s => (0, eval)("(async function () { " + s + "\n })")().catch(() => 0), s => (0, eval)("(class { static m() { " + s + "\n } })").m()];
+const ok = e => e instanceof RangeError || e instanceof SyntaxError || e instanceof TypeError || e instanceof ReferenceError;
+let kinds = 0;
+const deep = (d, f) => d ? deep(d - 1, f) + "" : f();
+for (const k in KINDS) {
+  let [a, m, z, max = 1e4] = KINDS[k]; const w = /^(upv|pat|as|par|for|cat|re|rv|json) /.exec(a)?.[1]; if (w) a = a.slice(w.length + 1);
+  const nest = n => (a.includes("#") ? Array.from({ length: n }, (_, i) => a.replace("#", i)).join("") : a.repeat(n)) + m + z.repeat(n);
+  const use = w === "re" || w === "rv" ? [s => new RegExp(s, w === "rv" ? "v" : "").test("aaaa")] : w === "json" ? [s => JSON.stringify(JSON.parse(s))] : ways;
+  // Looks for the depth where the end of the stack is an error, which is just behind that where a pass without a check crashes
+  kinds++;
+  for (let i = 0; i < use.length; i++)
+    for (let lo = 1, hi = max, n = max; n && (use.length < 7 || i % 7 === kinds % 7 || (i + 3) % 7 === kinds % 7);) {
+      const src = WRAP[w] ? WRAP[w](nest(n)) : nest(n); let end = false;
+      try { i & 1 ? deep(200, () => use[i](src)) : use[i](src); } catch (e) { end = e instanceof RangeError; if (!ok(e)) bad.push(k + i + " " + n + ": " + String(e).slice(0, 90)); }
+      end ? hi = n : lo = n;
+      n = hi - lo > Math.max(1, lo >> 6) && lo < max ? (lo + hi) >> 1 : 0;
+    }
+}
+)JS";
 
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
@@ -90706,6 +90763,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
       ok = false;
     for (const size_t kb : {256u, 1024u})
       if (!onStack(kb << 10, [&] { return runScriptRegressions("end of the stack", {kStackEndScript}, verifyIr); }))
+        ok = false;
+    for (const size_t kb : {256u, 1024u})
+      if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
         ok = false;
     if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
       ok = false;
