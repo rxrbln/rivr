@@ -64123,6 +64123,8 @@ struct JitLower {
           br(f, lb, nb);
           initB = nb;
         }
+        for (u32 i = 0; i < jf->nparams; i++)  // for the guards below
+          fixedArgs.push_back(ldVal(f, initB, localPtrs[i], TC_LOCAL_W));
       }
       for (u32 i = 0; i < jf->nlocals; i++) {
         if (hoistedTaKind[i] != 0x7f) {
@@ -64217,7 +64219,7 @@ struct JitLower {
         if (!inl)
           bHoistSlow->isDeopt = true;
         hoistSlowB = bHoistSlow;
-        for (u32 k = 0; k < jf->nparams; k++)
+        for (u32 k = 0; (inl || fixedArity) && k < jf->nparams; k++)
           stOffVal(f, bHoistSlow, argBuf, (i64)k * 8, fixedArgs[k], TC_GC_STATE);
         Inst* slowRv = nullptr;
         if (inl) {
@@ -64238,7 +64240,8 @@ struct JitLower {
           stVal(f, bHoistSlow, inl->retSlot, slowRv, TC_LOCAL_W);
           br(f, bHoistSlow, inl->retMergeB);
         } else {
-          slowRv = callH(f, bHoistSlow, getH(H_CALLINTERP), {rtA, clA, thisA, argBuf, kW(f, bHoistSlow, jf->nparams)});
+          slowRv = callH(f, bHoistSlow, getH(H_CALLINTERP),
+                         {rtA, clA, thisA, fixedArity ? argBuf : argsA, fixedArity ? kW(f, bHoistSlow, jf->nparams) : argcA});
           if (needsFastGc && !deferGcFrame)
             VmIRBuilder{f}.emitGcFrameUnlink(bHoistSlow, &rt.gcTop, savedGcPrev, TC_GC_STATE);
           VmIRBuilder{f}.ret(bHoistSlow, slowRv);
@@ -80875,13 +80878,17 @@ struct JitLower {
               Inst* raw = insAt(Op::Load, kValTy, localPtrs[li]);
               raw->size = 8;
               raw->tc = TC_LOCAL_W;
-              lv = insAt(Op::Bitcast, kValTy, insAt(Op::IToF, IT_F64, raw));
+              Inst* fv = insAt(Op::IToF, IT_F64, raw);
+              fv->sign = true;
+              lv = insAt(Op::Bitcast, kValTy, fv);
             } else if (intLoc[li] == IL_TA_INT) {
               Inst* raw = insAt(Op::Load, kValTy, localPtrs[li]);
               raw->size = 8;
               raw->tc = TC_LOCAL_W;
               Inst* isU = insAt(Op::Eq, IT_W, raw, insK((i64)JS_UNDEF, kValTy));
-              Inst* bx = insAt(Op::Bitcast, kValTy, insAt(Op::IToF, IT_F64, raw));
+              Inst* fv = insAt(Op::IToF, IT_F64, raw);
+              fv->sign = true;
+              Inst* bx = insAt(Op::Bitcast, kValTy, fv);
               lv = insAt(Op::Select, kValTy, isU, insK((i64)JS_UNDEF, kValTy), bx);
             } else if (numLoc[li]) {
               Inst* fv = insAt(Op::Load, IT_F64, localPtrs[li]);
