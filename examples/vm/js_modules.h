@@ -825,6 +825,7 @@ struct ModuleLoader {
       m->dirty = true;
     }
     const std::string prevFile = std::exchange(rt.currentParseFile, m->url);
+    const JSRuntime::RealmOf realm(&rt, m->scope);
     const u32 prevScope = std::exchange(rt.compileScope, m->scope), prevReferrer = std::exchange(rt.compileReferrer, ~0u);
     JSProto *init = nullptr, *body = nullptr;
     const bool ok = tryTo(err, [&] {
