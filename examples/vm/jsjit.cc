@@ -7533,6 +7533,8 @@ struct JSRuntime {
     exoticProtos[a] = proto ? fromPtr(TAG_OBJ, proto) : JS_NULL;
   }
   inline void arrAppend(JSArray* a, JSVal v) {
+    if (__builtin_expect((a->flags & (ARR_VAL_CACHED | ARR_OBJ_MONO)) != 0, 0))
+      invalidateArrVal(a);
     if (a->flags & ARR_I32) {
       if (isInt32Val(v)) {
         if (a->len >= a->cap)
@@ -22558,6 +22560,7 @@ struct JsonReviver {
     if (isTag(obj, TAG_ARR)) {
       JSArray* a = asPtr<JSArray>(obj);
       if (idx < a->len && !(a->flags & (ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_PROPS | ARR_RE_MATCH | ARR_HOST_LIST))) {
+        rt->invalidateArrVal(a);
         rt->arrSetAt(a, idx, v);
         return;
       }
@@ -84683,6 +84686,7 @@ T("inner let shadow", () => new Function("with(this){ let x = 42; return [x, (()
 T("loop with", () => { const fns = []; for (let i = 0; i < 3; i++) { with ({ v: i * 10 }) { fns.push(() => v); } } return fns.map(f => f()).join(","); }, "0,10,20");
 T("constructor hidden", () => { const keys = o => { const r = []; for (const k in o) r.push(k); return r.join(); }; function F() {} function G() { this.a = 1; } G.prototype.b = 2; function* g() {} const o = Object.create(F.prototype); o.c = 3; return [keys(new F()), keys(new G()), keys(o), Object.keys(F.prototype).length, new F().constructor === F, Object.getOwnPropertyNames(F.prototype), Object.getOwnPropertyNames(g.prototype).length, JSON.stringify(Object.assign({}, G.prototype)), F.prototype.propertyIsEnumerable("constructor")].join("|"); }, "|a,b|c|0|true|constructor|0|{\"b\":2}|false");
 T("objects of a list that leave their shape", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const change of [l => delete l[3].a, l => Object.defineProperty(l[4], "b", { get() { return 100; } }), l => { l[5] = Object.assign(l[5], { c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1 }); delete l[5].b; }]) { const f = sum(), l = []; for (let i = 0; i < 20; i++) l.push(new P(i, 1)); warm(f, l); change(l); r.push(warm(f, l)); } return r.join(); }, "NaN,309,NaN");
+T("reviver in a list of objects", () => { const P = function (a, b) { this.a = a; this.b = b; }, warm = (f, l) => { let s = 0; for (let k = 0; k < 3000; k++) s = f(l); return s; }, sum = () => new Function("l", "let s = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; s += o.a + o.b; } return s;"); const r = []; for (const v1 of [{ b: 1, a: 9 }, 7, null, { a: 1, b: 2, c: 3 }]) { const f = sum(), src = '[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]'; warm(f, JSON.parse(src)); const l = JSON.parse(src, function (k, v) { if (k === "0") warm(f, this); return k === "1" ? v1 : v; }); try { r.push(warm(f, l)); } catch (e) { r.push(e.name); } } return r.join(); }, "24,NaN,TypeError,17");
 T("top-level with", () => { let out = ""; with ({ greet: "hi" }) { function tf() { return greet + "!"; } out = tf(); } return out; }, "hi!");
 )JS";
 
