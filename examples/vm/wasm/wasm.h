@@ -477,9 +477,11 @@ struct Tag {
 };
 
 // Runtime WebAssembly exception instance (allocated on throw, held by exnref or JS WebAssembly.Exception).
-struct WasmException {
+struct WasmException : std::enable_shared_from_this<WasmException> {
   std::shared_ptr<Tag> tag;
   std::vector<Val> payload;
+  uint64_t activation = 0;  // the outermost call in which an instance holds it
+  bool isRef = false;       // an exnref may name it from anywhere
 };
 
 // Runtime table entry (32 bytes on both 32-bit and 64-bit hosts).
@@ -571,6 +573,7 @@ struct alignas(16) ExnFrame {
   jmp_buf env;                // offset 0: _setjmp target
   ExnFrame* prev = nullptr;   // linked list of active try_table frames
   void* caughtExn = nullptr;  // WasmException* caught here
+  uint32_t depth = 0;         // WasmCtx::exnDepth outside of this block
 };
 static_assert(offsetof(ExnFrame, env) == 0);
 
@@ -622,7 +625,7 @@ struct alignas(16) WasmCtx {
   MemView* mems = nullptr;           // offset 88: multi-memory views
   uintptr_t stackLimit = 0;          // offset 96: stack overflow guard limit
   FastHost* fastHosts = nullptr;     // offset 104: direct typed host import callbacks
-  uint32_t exnDepth = 0;             // offset 112: active try_table nesting depth
+  uint32_t exnDepth = 0;             // offset 112: try blocks around the code that runs
   uint32_t lastGrowEpoch = 0;        // offset 116: cached gGrowEpoch from last sync
   void** codeFns = nullptr;          // offset 120: what the stubs call
   uint32_t lazyIdx = 0;              // offset 128: the function whose stub runs
@@ -743,6 +746,8 @@ public:
   void tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len);
   void invokeHost(uint32_t importIdx, uint32_t nArgs);
   void throwTag(uint32_t tagIdx);
+  [[noreturn]] void raise(WasmException* ex);
+  WasmException* holdException(std::shared_ptr<WasmException> ex);
   void throwRef(uint64_t exnRef);
   uint64_t matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef);
   void syncCtx();
@@ -784,6 +789,7 @@ private:
   std::vector<bool> _elemDropped;
   std::vector<std::vector<TableEntry>> _elemValues;
   std::vector<std::shared_ptr<WasmException>> _exnArena;
+  size_t _exnLimit = 64;  // size at which those without use are dropped
   std::shared_ptr<WasmException> _lastExn;
   WasmCtx _ctx{};
 };

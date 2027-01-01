@@ -1087,7 +1087,10 @@ bool validateModule(const Module& mod, std::string* err) {
                                 Loop,
                                 If,
                                 Else,
-                                TryTable };
+                                TryTable,
+                                Try,
+                                Catch,
+                                CatchAll };
   struct CtrlFrame {
     CtrlOp op = CtrlOp::Block;
     std::vector<ValType> startTypes;
@@ -1292,6 +1295,51 @@ bool validateModule(const Module& mod, std::string* err) {
         if (tidx >= mod.types.size() || !popVals(mod.types[tidx].params))
           return fail("throw operand type mismatch");
         markUnreachable();
+        break;
+      }
+      case 0x06: {  // try
+        std::vector<ValType> inT, outT;
+        if (!readBlockType(r, inT, outT))
+          return fail("invalid try block type");
+        if (!popVals(inT))
+          return fail("try parameter type mismatch");
+        pushCtrl(CtrlOp::Try, std::move(inT), std::move(outT));
+        break;
+      }
+      case 0x07:    // catch
+      case 0x19: {  // catch_all
+        CtrlFrame f;
+        uint32_t tagIdx = 0;
+        if (!popCtrl(f))
+          return fail("try result type mismatch");
+        if (f.op != CtrlOp::Try && f.op != CtrlOp::Catch)
+          return fail("catch without try");
+        if (op == 0x07 && (!r.readU32(tagIdx) || tagIdx >= totalTags || mod.tagTypeIdx(tagIdx) >= mod.types.size()))
+          return fail("catch tag index out of range");
+        pushCtrl(op == 0x07 ? CtrlOp::Catch : CtrlOp::CatchAll,
+                 op == 0x07 ? mod.types[mod.tagTypeIdx(tagIdx)].params : std::vector<ValType>{}, std::move(f.endTypes));
+        break;
+      }
+      case 0x09: {  // rethrow
+        uint32_t depth = 0;
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("rethrow label out of range");
+        const CtrlOp at = ctrls[ctrls.size() - 1 - depth].op;
+        if (at != CtrlOp::Catch && at != CtrlOp::CatchAll)
+          return fail("rethrow label is no catch");
+        markUnreachable();
+        break;
+      }
+      case 0x18: {  // delegate
+        CtrlFrame f;
+        uint32_t depth = 0;
+        if (!popCtrl(f))
+          return fail("try result type mismatch");
+        if (f.op != CtrlOp::Try)
+          return fail("delegate without try");
+        if (!r.readU32(depth) || depth >= ctrls.size())
+          return fail("delegate label out of range");
+        pushVals(f.endTypes);
         break;
       }
       case 0x0A:  // throw_ref

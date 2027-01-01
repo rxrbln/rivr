@@ -65,10 +65,12 @@ struct TrapFrame {
   WasmCtx* activeCtx = nullptr;
   uintptr_t guardBase = 0;
   uintptr_t guardEnd = 0;
+  uint32_t exnDepth = 0;
 };
 
 thread_local TrapFrame* gTrapFrame = nullptr;
 thread_local ExnFrame* gExnFrame = nullptr;
+thread_local uint64_t gActivation = 0;  // counts the outermost calls
 
 #ifdef RIVR_WASM_HAS_GUARD_MEM
 struct GuardRegion {
@@ -146,7 +148,9 @@ void ensureSigsegvHandler() {
 
 inline void setupTrapFrame(TrapFrame& frame, WasmCtx* ctx, const std::vector<std::shared_ptr<Memory>>& mems) {
   frame.prev = gTrapFrame;
+  gActivation += !frame.prev;
   frame.activeCtx = ctx;
+  frame.exnDepth = ctx->exnDepth;
   if (!mems.empty() && mems[0] && mems[0]->isGuarded()) {
 #ifdef RIVR_WASM_HAS_GUARD_MEM
     ensureSigsegvHandler();
@@ -1142,6 +1146,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     return tcode;
@@ -1168,6 +1173,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1197,6 +1203,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1226,6 +1233,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1255,6 +1263,7 @@ void Instance::syncFastCtx() {
   if (code != 0) {
     gExnFrame = savedExn;
     gTrapFrame = frame.prev;
+    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     if (outError)
@@ -1441,53 +1450,24 @@ void Instance::invokeHost(uint32_t importIdx, uint32_t nArgs) {
   syncFastCtx();
 }
 
-void Instance::throwTag(uint32_t tagIdx) {
-  if (tagIdx >= _tags.size() || !_tags[tagIdx])
-    rivr_wasm_trap(&_ctx, TRAP_UNREACHABLE);
-  const auto& tag = _tags[tagIdx];
-  auto ex = std::make_shared<WasmException>();
-  ex->tag = tag;
-  size_t n = tag->type.params.size();
-  ex->payload.resize(n);
-  for (size_t i = 0; i < n; i++) {
-    ValType t = tag->type.params[i];
-    if (t == ValType::V128) {
-      ex->payload[i].type = t;
-      std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
-    } else {
-      ex->payload[i] = Val::fromRawSlot(t, _argBuf[2 * i]);
-    }
+// Keeps an exception as long as code can refer to it: an exnref for good, others until the outermost call returns
+WasmException* Instance::holdException(std::shared_ptr<WasmException> ex) {
+  if (_exnArena.size() >= _exnLimit) {
+    _exnArena.erase(std::remove_if(_exnArena.begin(), _exnArena.end(),
+                                   [](const auto& e) { return !e->isRef && e->activation != gActivation; }),
+                    _exnArena.end());
+    _exnLimit = std::max<size_t>(64, _exnArena.size() * 2);
   }
-  _exnArena.push_back(ex);
+  ex->activation = gActivation;
   _lastExn = ex;
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
-    gExnFrame = f->prev;
-    f->caughtExn = ex.get();
-    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
-  }
-  rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
+  if (_exnArena.empty() || _exnArena.back() != ex)
+    _exnArena.push_back(std::move(ex));
+  return _lastExn.get();
 }
 
-void Instance::throwRef(uint64_t exnRef) {
-  if (exnRef == REF_NULL || exnRef == 0)
-    rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
-  auto* ex = reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef));
-  std::shared_ptr<WasmException> held;
-  for (auto it = _exnArena.rbegin(); it != _exnArena.rend(); ++it) {
-    if (it->get() == ex) {
-      held = *it;
-      break;
-    }
-  }
-  if (!held) {
-    held = std::make_shared<WasmException>(*ex);
-    _exnArena.push_back(held);
-    ex = held.get();
-  }
-  _lastExn = held;
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
+// Goes to the innermost handler; the frames that are left run no destructors
+void Instance::raise(WasmException* ex) {
+  if (ExnFrame* f = gExnFrame) {
     gExnFrame = f->prev;
     f->caughtExn = ex;
     WASM_LONGJMP(f->env, TRAP_EXCEPTION);
@@ -1495,9 +1475,37 @@ void Instance::throwRef(uint64_t exnRef) {
   rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
 }
 
+void Instance::throwTag(uint32_t tagIdx) {
+  if (tagIdx >= _tags.size() || !_tags[tagIdx])
+    rivr_wasm_trap(&_ctx, TRAP_UNREACHABLE);
+  auto make = [&] {
+    auto ex = std::make_shared<WasmException>();
+    ex->tag = _tags[tagIdx];
+    const std::vector<ValType>& params = ex->tag->type.params;
+    ex->payload.resize(params.size());
+    for (size_t i = 0; i < params.size(); i++) {
+      if (params[i] == ValType::V128) {
+        ex->payload[i].type = params[i];
+        std::memcpy(ex->payload[i].v128.u8, &_argBuf[2 * i], 16);
+      } else {
+        ex->payload[i] = Val::fromRawSlot(params[i], _argBuf[2 * i]);
+      }
+    }
+    return holdException(std::move(ex));
+  };
+  raise(make());
+}
+
+void Instance::throwRef(uint64_t exnRef) {
+  if (exnRef == REF_NULL || exnRef == 0)
+    rivr_wasm_trap(&_ctx, TRAP_NULL_EXN);
+  raise(holdException(reinterpret_cast<WasmException*>(static_cast<uintptr_t>(exnRef))->shared_from_this()));
+}
+
 uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {
   if (!frame || !frame->caughtExn)
     return 0;
+  _ctx.exnDepth = frame->depth;  // the blocks that the exception left did not count themselves out
   auto* ex = static_cast<WasmException*>(frame->caughtExn);
   if (tagIdx >= 0) {
     if ((size_t)tagIdx >= _tags.size() || !_tags[tagIdx] || !ex->tag || ex->tag.get() != _tags[tagIdx].get())
@@ -1518,6 +1526,7 @@ uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t with
     }
   }
   if (withRef != 0) {
+    ex->isRef = true;
     _retBuf[2 * nPayload] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ex));
     _retBuf[2 * nPayload + 1] = 0;
   }
@@ -1703,16 +1712,14 @@ float rivr_wasm_f32_nearest(float x) {
 // Exception handling (Wasm 3.0 try_table / throw / throw_ref)
 
 void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
-  if (ctx)
-    ctx->exnDepth++;
+  frame->depth = ctx->exnDepth++;
   frame->prev = gExnFrame;
   frame->caughtExn = nullptr;
   gExnFrame = frame;
 }
 
 void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
-  if (ctx && ctx->exnDepth)
-    ctx->exnDepth--;
+  ctx->exnDepth = frame->depth;
   if (gExnFrame == frame)
     gExnFrame = frame->prev;
 }
@@ -1730,16 +1737,7 @@ uint64_t rivr_wasm_exn_match(WasmCtx* ctx, ExnFrame* frame, int32_t tagIdx, uint
 }
 
 void rivr_wasm_exn_rethrow(WasmCtx* ctx, ExnFrame* frame) {
-  void* ex = frame ? frame->caughtExn : nullptr;
-  if (!ex)
-    rivr_wasm_trap(ctx, TRAP_NULL_EXN);
-  if (gExnFrame != nullptr) {
-    ExnFrame* f = gExnFrame;
-    gExnFrame = f->prev;
-    f->caughtExn = ex;
-    WASM_LONGJMP(f->env, TRAP_EXCEPTION);
-  }
-  rivr_wasm_trap(ctx, TRAP_EXCEPTION);
+  ctx->inst->throwRef(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(frame->caughtExn)));
 }
 
 // Threads / Atomics

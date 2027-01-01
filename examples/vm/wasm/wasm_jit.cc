@@ -500,7 +500,8 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
   switch (in.op) {
   case 0x02:    // block
   case 0x03:    // loop
-  case 0x04: return skipBlockType(r);  // if
+  case 0x04:                           // if
+  case 0x06: return skipBlockType(r);  // try
   case 0x1F:    // try_table
     if (!skipBlockType(r) || !r.readU32(n))
       return false;
@@ -524,7 +525,10 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
     return true;
   case 0x11:  // call_indirect
   case 0x13: return r.readU32(in.a) && r.readU32(in.b);  // return_call_indirect
+  case 0x07:    // catch
   case 0x08:    // throw
+  case 0x09:    // rethrow
+  case 0x18:    // delegate
   case 0x0C:    // br
   case 0x0D:    // br_if
   case 0x10:    // call
@@ -590,6 +594,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
   };
   for (Instr in; nextInstr(mod, r, in);)
     switch (in.op) {
+    case 0x06:
     case 0x1F:
       bi.tryTable = true;
       bi.noTrap = false;
@@ -603,6 +608,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
       loops++;
       break;
     case 0x0B:
+    case 0x18:
       if (!blocks.empty()) {
         loops -= blocks.back();
         blocks.pop_back();
@@ -619,6 +625,7 @@ static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
       bi.complex = true;
       break;
     case 0x08:
+    case 0x09:
     case 0x12:
     case 0x15:
       bi.complex = true;
@@ -1314,7 +1321,7 @@ struct WasmCompiler {
   }
 
   struct CtrlFrame {
-    uint8_t kind = 0;  // 0=func, 1=block, 2=loop, 3=if, 4=try_table
+    uint8_t kind = 0;  // 0=func, 1=block, 2=loop, 3=if, 4=try_table, 5=try
     std::vector<ValType> paramTypes;
     std::vector<ValType> resultTypes;
     std::vector<u32> paramSlots;
@@ -1323,8 +1330,12 @@ struct WasmCompiler {
     Block* endBlk = nullptr;
     Block* elseBlk = nullptr;
     u32 exnSlot = UINT32_MAX;
+    Block* catchBlk = nullptr;  // of try: where an exception goes that no catch so far has taken
+    bool inCatch = false;       // the throw took the ExnFrame off the list
+    bool left = false;          // by a delegate, which has gone to the end already
     size_t stackHeight = 0;
     bool unreachable = false;
+    bool listed() const { return exnSlot != UINT32_MAX && !inCatch; }
   };
 
   struct PeelCtx {
@@ -1602,18 +1613,49 @@ struct WasmCompiler {
 
     auto hasExnFramesFrom = [&](size_t targetIdx) -> bool {
       for (size_t i = cstack.size(); i-- > targetIdx;)
-        if (cstack[i].kind == 4 && cstack[i].exnSlot != UINT32_MAX)
+        if (cstack[i].listed())
           return true;
       return false;
     };
 
     auto emitPopExnFrames = [&](Block* b, size_t targetIdx) {
       for (size_t i = cstack.size(); i-- > targetIdx;)
-        if (cstack[i].kind == 4 && cstack[i].exnSlot != UINT32_MAX)
+        if (cstack[i].listed())
           emitCall(f, b, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, b, cstack[i].exnSlot)});
     };
 
     auto emitPopAllExnFrames = [&](Block* b) { emitPopExnFrames(b, 0); };
+
+    // Lists the ExnFrame of a try block; returns the block of its body
+    auto emitTry = [&](CtrlFrame& cf, Block*& catchB) -> Block* {
+      cf.exnSlot = f->slots.n;
+      f->slots.push(Slot{(u32)sizeof(ExnFrame), 16});
+      Inst* exnPtr = slotAddr(f, cur, cf.exnSlot);
+      emitCall(f, cur, hostFn(H_EXN_PUSH), IT_VOID, {ctx, exnPtr});
+      Inst* rc = emitCall(f, cur, hostFn(H_SETJMP), IT_W, {exnPtr});
+      Inst* isNormal = emit(f, cur, Op::Eq, IT_W, zext32(f, cur, rc), cnst(f, cur, 0));
+      Block* bodyB = newBlk(f);
+      catchB = newBlk(f);
+      vmEmitCondBrProb(f, cur, isNormal, bodyB, catchB, VM_PROB_LIKELY);
+      return bodyB;
+    };
+
+    // Goes to the end of a block with its results
+    auto leaveBlock = [&](CtrlFrame& cf) {
+      for (size_t k = cf.resultTypes.size(); k-- > 0;)
+        storeToSlot(f, cur, cf.resultSlots[k], pop().first, cf.resultTypes[k], hasTryTable);
+      if (cf.listed())
+        emitCall(f, cur, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, cur, cf.exnSlot)});
+      br(f, cur, cf.endBlk);
+    };
+
+    auto emitRethrow = [&](Block* b, u32 exnSlot) {
+      emitCall(f, b, hostFn(H_EXN_RETHROW), IT_VOID, {ctx, slotAddr(f, b, exnSlot)});
+      if (f->retVal)
+        emit(f, b, Op::Ret, IT_VOID, cnst(f, b, 0, f->retTy));
+      else
+        emit(f, b, Op::Ret, IT_VOID);
+    };
 
     auto passCallArg = [&](Inst* v, ValType vt) -> Inst* {
       if (vt == ValType::V128 && hasNativeVec())
@@ -1752,16 +1794,9 @@ struct WasmCompiler {
           continue;
         }
 
-        u32 exnSlot = f->slots.n;
-        f->slots.push(Slot{(u32)sizeof(ExnFrame), 16});
-        cf.exnSlot = exnSlot;
-        Inst* exnPtr = slotAddr(f, cur, exnSlot);
-        emitCall(f, cur, hostFn(H_EXN_PUSH), IT_VOID, {ctx, exnPtr});
-        Inst* rc = emitCall(f, cur, hostFn(H_SETJMP), IT_W, {exnPtr});
-        Inst* isNormal = emit(f, cur, Op::Eq, IT_W, zext32(f, cur, rc), cnst(f, cur, 0));
-        Block* bodyB = newBlk(f);
-        Block* catchB = newBlk(f);
-        vmEmitCondBrProb(f, cur, isNormal, bodyB, catchB, VM_PROB_LIKELY);
+        Block* catchB = nullptr;
+        Block* bodyB = emitTry(cf, catchB);
+        const u32 exnSlot = cf.exnSlot;
 
         // Build catch dispatch chain (labels refer to surrounding cstack before cf is pushed)
         Block* ccur = catchB;
@@ -1794,11 +1829,7 @@ struct WasmCompiler {
           br(f, matchB, target.breakBlk);
           ccur = nextB;
         }
-        emitCall(f, ccur, hostFn(H_EXN_RETHROW), IT_VOID, {ctx, slotAddr(f, ccur, exnSlot)});
-        if (f->retVal)
-          emit(f, ccur, Op::Ret, IT_VOID, cnst(f, ccur, 0, f->retTy));
-        else
-          emit(f, ccur, Op::Ret, IT_VOID);
+        emitRethrow(ccur, exnSlot);
 
         cur = bodyB;
         size_t nParams = cf.paramTypes.size();
@@ -1806,6 +1837,72 @@ struct WasmCompiler {
         cf.stackHeight = vstack.size() >= nParams ? vstack.size() - nParams : vstack.size();
         cstack.push_back(std::move(cf));
         continue;
+      }
+
+      if (op == 0x06) {  // try blockType
+        CtrlFrame cf;
+        cf.kind = 5;
+        if (!readBlockType(r, cf.paramTypes, cf.resultTypes)) {
+          err = "invalid try block type";
+          return false;
+        }
+        for (ValType rt : cf.resultTypes)
+          cf.resultSlots.push_back(addSlot(f, wasmSlotSize(rt)));
+        cf.endBlk = cf.breakBlk = newBlk(f);
+        if (isDead()) {
+          cf.unreachable = true;
+          cf.stackHeight = vstack.size();
+        } else {
+          cur = emitTry(cf, cf.catchBlk);
+          cf.stackHeight = vstack.size() - cf.paramTypes.size();
+        }
+        cstack.push_back(std::move(cf));
+        continue;
+      }
+
+      if (op == 0x07 || op == 0x19) {  // catch tag, catch_all
+        CtrlFrame& cf = cstack.back();
+        uint32_t tagIdx = 0;
+        if (cf.kind != 5 || (op == 0x07 && (!r.readU32(tagIdx) || tagIdx >= mod.totalTags()))) {
+          err = "bad catch";
+          return false;
+        }
+        if (!cf.unreachable)
+          leaveBlock(cf);
+        cf.inCatch = true;
+        cf.unreachable = !cf.catchBlk;
+        vstack.resize(cf.stackHeight);
+        cur = nullptr;
+        if (Block* from = cf.catchBlk) {
+          Inst* matched = emitCall(f, from, hostFn(H_EXN_MATCH), kI64Ty,
+                                   {ctx, slotAddr(f, from, cf.exnSlot), cnst(f, from, op == 0x07 ? (i64)tagIdx : -1),
+                                    cnst(f, from, 0)});
+          cur = newBlk(f);
+          cf.catchBlk = newBlk(f);
+          condBr(f, from, emit(f, from, Op::Ne, IT_W, matched, cnst(f, from, 0, kI64Ty)), cur, cf.catchBlk);
+          if (op == 0x07) {
+            const std::vector<ValType>& payload = mod.types[mod.tagTypeIdx(tagIdx)].params;
+            Inst* retBuf = payload.empty() ? nullptr : loadField(f, cur, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
+            for (size_t k = 0; k < payload.size(); k++)
+              push(loadValFromBuf(f, cur, retBuf, (i64)k * 16, payload[k]), payload[k]);
+          }
+        }
+        continue;
+      }
+
+      if (op == 0x18) {  // delegate label: an end whose exceptions go to the handler around that label
+        CtrlFrame& cf = cstack.back();
+        uint32_t label = 0;
+        if (cf.kind != 5 || cf.inCatch || !r.readU32(label) || (size_t)label + 2 > cstack.size()) {
+          err = "bad delegate";
+          return false;
+        }
+        if (!cf.unreachable)
+          leaveBlock(cf);
+        cf.left = cf.inCatch = true;
+        if (cf.catchBlk)
+          emitPopExnFrames(cf.catchBlk, cstack.size() - 1 - label);
+        op = 0x0B;
       }
 
       if (op == 0x05) {  // else
@@ -1835,16 +1932,10 @@ struct WasmCompiler {
 
       if (op == 0x0B) {  // end
         // Pop results BEFORE cstack.pop_back()
-        if (!cstack.back().unreachable) {
-          CtrlFrame& top = cstack.back();
-          for (size_t k = top.resultTypes.size(); k-- > 0;) {
-            auto v = pop();
-            storeToSlot(f, cur, top.resultSlots[k], v.first, top.resultTypes[k], hasTryTable);
-          }
-          if (top.kind == 4 && top.exnSlot != UINT32_MAX)
-            emitCall(f, cur, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, cur, top.exnSlot)});
-          br(f, cur, top.endBlk);
-        }
+        if (!cstack.back().unreachable && !cstack.back().left)
+          leaveBlock(cstack.back());
+        if (cstack.back().catchBlk)
+          emitRethrow(cstack.back().catchBlk, cstack.back().exnSlot);
         CtrlFrame cf = std::move(cstack.back());
         cstack.pop_back();
         if (cf.kind == 3 && cf.elseBlk) {
@@ -1900,7 +1991,7 @@ struct WasmCompiler {
         float fv = 0;
         double dv = 0;
         uint8_t b = 0;
-        if (op == 0x08 || op == 0x0C || op == 0x0D || op == 0x10 || op == 0x12 || op == 0x14 || op == 0x15 ||
+        if (op == 0x08 || op == 0x09 || op == 0x0C || op == 0x0D || op == 0x10 || op == 0x12 || op == 0x14 || op == 0x15 ||
             (op >= 0x20 && op <= 0x26) || op == 0x3F || op == 0x40 || op == 0xD2 || op == 0xD5 || op == 0xD6) {
           if (!r.readU32(u))
             return false;
@@ -2023,6 +2114,17 @@ struct WasmCompiler {
           emit(f, cur, Op::Ret, IT_VOID, cnst(f, cur, 0, f->retTy));
         else
           emit(f, cur, Op::Ret, IT_VOID);
+        cstack.back().unreachable = true;
+        cur = nullptr;
+        break;
+      }
+      case 0x09: {  // rethrow label
+        uint32_t label = 0;
+        if (!r.readU32(label) || label >= cstack.size() || cstack[cstack.size() - 1 - label].kind != 5) {
+          err = "bad rethrow";
+          return false;
+        }
+        emitRethrow(cur, cstack[cstack.size() - 1 - label].exnSlot);
         cstack.back().unreachable = true;
         cur = nullptr;
         break;
@@ -5152,7 +5254,7 @@ bool WasmCode::begin(std::string& err) {
         reach(in.a);
       else if (in.op == 0x26)  // table.set
         changes(in.a, false);
-      else if (in.op == 0x1F)  // no Switch in functions that catch
+      else if (in.op == 0x1F || in.op == 0x06)  // no Switch in functions that catch
         std::fill(constTable.begin(), constTable.end(), (uint8_t)0);
       else if (in.op == 0xFC && (in.sub == 12 || in.sub == 14 || in.sub == 15 || in.sub == 17))  // init, copy, grow, fill
         changes(in.sub == 12 ? in.b : in.a, in.sub == 15);
