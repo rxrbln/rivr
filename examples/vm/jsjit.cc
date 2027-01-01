@@ -22338,7 +22338,30 @@ struct JsonReviver {
   JSRuntime* rt;
   JSVal reviver, text;  // the caller holds both, and the object of `src`
   JSJsonSource* src;  // null if the reviver can not see its third argument
+  std::vector<u32> pids;  // keys of the objects on the way to the current value
   const u32 pidSource = rt->internProp("source");
+
+  static constexpr u32 kPlain = OBJ_DICT | OBJ_CONST_FOLDED;
+  static bool isPlain(const JSObject* o) { return !(o->flags & (OBJ_SLOW_SET & ~kPlain)); }
+  // Appends the keys of an object to `pids` if it has only plain members, and none whose place differs from the order of creation
+  bool addKeys(const JSObject* o) {
+    if (!isPlain(o))
+      return false;
+    const size_t from = pids.size();
+    if (o->flags & OBJ_DICT) {
+      const std::vector<u32> keys = rt->asDict(o)->orderedKeys();
+      pids.insert(pids.end(), keys.begin(), keys.end());
+    } else {
+      const std::vector<u32>& keys = rt->shapes[o->shapeId].propOrder;
+      pids.insert(pids.end(), keys.begin(), keys.end());
+    }
+    for (size_t i = from; i < pids.size(); i++)
+      if (u32 idx; rt->propIsSym[pids[i]] || rt->isArrayIndexPid(pids[i], idx)) {
+        pids.resize(from);
+        return false;
+      }
+    return true;
+  }
 
   static bool wantsContext(JSRuntime* rt, JSVal reviver) {
     JSProto* p = isTag(reviver, TAG_FUNC) ? asPtr<JSClosure>(reviver)->proto : nullptr;
@@ -22361,8 +22384,7 @@ struct JsonReviver {
     } else if (isTag(obj, TAG_OBJ)) {
       JSObject* o = asPtr<JSObject>(obj);
       const u32 pid = rt->propKeyId(key);
-      constexpr u32 kPlain = OBJ_DICT | OBJ_CONST_FOLDED;
-      if (!(o->flags & (OBJ_SLOW_SET & ~kPlain)) && rt->objHasOwn(o, pid)) {
+      if (isPlain(o) && rt->objHasOwn(o, pid)) {
         rt->setObjProp(o, pid, v);
         return;
       }
@@ -22411,10 +22433,19 @@ struct JsonReviver {
           u32 c = kNone;
           if (cur < end)
             cur = src->recs[c = cur].next;
-          key = fromPtr(TAG_STR, rt->newString(rt->toString(fromNum(i))));
+          key = fromPtr(TAG_STR, rt->newString(std::to_string((u64)i)));
           elem = walk(val, key, c);
           put(val, key, i < kNone ? (u32)i : kNone, elem);
         }
+      } else if (const size_t from = pids.size(); isTag(val, TAG_OBJ) && addKeys(asPtr<JSObject>(val))) {
+        bool indexed = false;
+        for (size_t i = from, to = pids.size(); i < to; i++) {
+          const u32 pid = pids[i], c = at != kNone ? member(at, cur, pid, indexed) : kNone;
+          key = fromPtr(TAG_STR, rt->propStrs[pid]);
+          elem = walk(val, key, c);
+          put(val, key, kNone, elem);
+        }
+        pids.resize(from);
       } else {
         keys = natObjectKeys(rt, JS_UNDEF, &val, 1);
         bool indexed = false;
@@ -22725,7 +22756,19 @@ static JSVal natJsonParse(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     holder = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
     name = fromPtr(TAG_STR, rt->newString(""));
     createDataProp(*rt, asPtr<JSObject>(holder), rt->internProp(""), res);
-    res = JsonReviver{rt, reviver, text, jp.src}.walk(holder, name, jp.src ? 0 : JsonReviver::kNone);
+    bool ok = false;
+    {
+      JsonReviver walker{rt, reviver, text, jp.src, {}};
+      ErrFrame ef;
+      rt->pushErrFrame(ef);
+      if (!setjmp(ef.env)) {
+        res = walker.walk(holder, name, jp.src ? 0 : JsonReviver::kNone);
+        ok = true;
+      }
+      rt->errTop = ef.prev;
+    }
+    if (!ok)
+      rt->throwVal(rt->thrownVal);
   }
   rt->gcTop = gf.prev;
   return res;
