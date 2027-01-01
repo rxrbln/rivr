@@ -916,7 +916,8 @@ enum BinSub : u32 {
   B_GT,
   B_GE,
   B_INSTANCEOF,
-  B_IN
+  B_IN,
+  B_FORIN  // whether a for-in loop over b still gets to the key a
 };
 enum UnSub : u32 { U_NEG,
                    U_POS,
@@ -13287,6 +13288,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal evalStep(u32 sub, JSVal a) {
     return isBigInt(a) ? evalBigIntBin(sub, a, newBigInt(VmBigInt::fromI64(1))) : evalBin(sub, a, fromNum(1.0));
   }
+  bool forInHas(JSVal obj, JSVal key);
   JSVal evalBin(u32 sub, JSVal a, JSVal b) {
     if (isNum(a) && isNum(b) && sub <= B_GE)
       return evalBinNum(sub, a, b);
@@ -13366,6 +13368,8 @@ struct JSRuntime : JSIntrinsics {
     }
     if (sub == B_INSTANCEOF)
       return isInstanceOf(a, b) ? JS_TRUE : JS_FALSE;
+    if (sub == B_FORIN)
+      return forInHas(b, a) ? JS_TRUE : JS_FALSE;
     if (sub == B_IN) {
       if (!isObjectLike(b))
         throwTypeError("Cannot use 'in' operator to search for '" + toString(a) + "' in " + toString(b));
@@ -36913,11 +36917,88 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
   JSVal args[2] = {a0, a1};
   return natStrReplace(rt, strV, args, 2);
 }
+// The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
+static bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
+  constexpr u32 kOther = OBJ_PROXY | OBJ_EXOTIC_PROTO | OBJ_NATIVE | OBJ_DICT;
+  if (o->flags & (kOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META))
+    return false;
+  u32 idx = 0;
+  for (const JSObject* p = o->proto; p; p = p->proto) {
+    if (p->flags & kOther)
+      return false;
+    const auto& order = rt->shapes[p->shapeId].propOrder;
+    const auto meta = p->flags & OBJ_HAS_META ? rt->propMeta.find(const_cast<JSObject*>(p)) : rt->propMeta.end();
+    const auto hidden = [&](u32 pid) {
+      if (rt->propIsSym[pid] || ((p->flags & OBJ_CTOR_META) && pid == rt->propConstructor))
+        return true;
+      if (meta == rt->propMeta.end())
+        return false;
+      const auto it = meta->second.find(pid);
+      return it != meta->second.end() && !it->second.enumerable;
+    };
+    if ((p->flags & OBJ_ARGS_META) || !std::all_of(order.begin(), order.end(), hidden))
+      return false;
+    if (p->flags & OBJ_HAS_ACC)
+      if (const auto it = rt->findAccessors(const_cast<JSObject*>(p), rt->propCallee); it != rt->accessors.end())
+        for (const auto& kv : it->second)
+          if (!hidden(kv.first))
+            return false;
+  }
+  const auto& order = rt->shapes[o->shapeId].propOrder;
+  if (std::any_of(order.begin(), order.end(), [&](u32 pid) { return rt->isArrayIndexPid(pid, idx); }))
+    return false;
+  rt->arrEnsure(out, (u32)order.size());
+  for (const u32 pid : order)
+    if (!rt->propIsSym[pid])
+      out->data[out->len++] = fromPtr(TAG_STR, rt->propStrs[pid]);
+  if (out->len)
+    out->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
+  JSRuntime::wbArr(out);
+  return true;
+}
+// A property that is deleted before a for-in loop gets to it does not count, EnumerateObjectProperties of ECMA-262.
+// Those of a proxy are asked for their attributes only now
+bool JSRuntime::forInHas(JSVal obj, JSVal key) {
+  const u32 pid = propKeyId(key);
+  u32 idx = 0, proxies = 0;
+  if (isTag(obj, TAG_OBJ)) {
+    const JSObject* o = asPtr<JSObject>(obj);
+    if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY)
+      return true;
+  } else if (isTag(obj, TAG_ARR)) {
+    JSArray* a = asPtr<JSArray>(obj);
+    if (isArrayIndexPid(pid, idx) && idx < a->len && !isArrHole(a, idx))
+      return true;
+  }
+  JSVal roots[3] = {obj, key, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 3};
+  gcTop = &gf;
+  bool has = !isObjectLike(obj);
+  while (!has && isObjectLike(roots[0])) {
+    if (isTag(roots[0], TAG_OBJ) && (asPtr<JSObject>(roots[0])->flags & OBJ_PROXY)) {
+      roots[2] = proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), key);
+      if (isTag(roots[2], TAG_OBJ)) {
+        has = isTruthy(getObjProp(asPtr<JSObject>(roots[2]), internProp("enumerable")));
+        break;
+      }
+    } else if (hasOwnVal(this, roots[0], key)) {
+      has = true;
+      break;
+    }
+    roots[0] = nextProto(roots[0], proxies);
+  }
+  gcTop = gf.prev;
+  return has;
+}
 [[gnu::noinline, gnu::cold]] static JSVal js_get_keys(JSRuntime* rt, JSVal obj) {
   JSArray* out = rt->newArray(0);
-  JSVal roots[5] = {fromPtr(TAG_ARR, out), obj, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 5};
+  JSVal roots[4] = {fromPtr(TAG_ARR, out), obj, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
+  if (isTag(obj, TAG_OBJ) && plainForInKeys(rt, asPtr<JSObject>(obj), out)) {
+    rt->gcTop = gf.prev;
+    return roots[0];
+  }
   std::unordered_set<u32> seen;
   auto emitKey = [&](u32 pid, bool en) {
     if (rt->propIsSym[pid])
@@ -36937,17 +37018,9 @@ static JSVal js_str_replace(JSRuntime* rt, JSVal strV, JSVal a0, JSVal a1) {
         roots[2] = keys;
         if (isTag(keys, TAG_ARR)) {
           JSArray* ka = asPtr<JSArray>(keys);
-          for (u32 i = 0; i < ka->len; i++) {
-            JSVal kv = ka->data[i];
-            if (!isSym(kv)) {
-              JSVal d = rt->proxyGetOwnPropDesc(p, kv);
-              roots[4] = d;
-              if (isTag(d, TAG_OBJ)) {
-                bool en = isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->internProp("enumerable")));
-                emitKey(rt->propKeyId(kv), en);
-              }
-            }
-          }
+          for (u32 i = 0; i < ka->len; i++)  // forInHas() asks whether they are enumerable
+            if (!isSym(ka->data[i]))
+              emitKey(rt->propKeyId(ka->data[i]), true);
         }
         continue;
       }
@@ -45541,11 +45614,14 @@ struct Compiler {
         return;
       }
       u32 iterS = allocLocal(), lenS = allocLocal(), idxS = allocLocal();
+      const u32 objS = isOf ? 0 : allocLocal(), keyS = isOf ? 0 : allocLocal();
       compileLoopHead(s);
-      if (isOf)
+      if (isOf) {
         emit(BcOp::IterStart, 1);
-      else
+      } else {
+        emit(BcOp::StoreLocal, objS);
         emit(BcOp::GetKeys);
+      }
       emit(BcOp::StoreLocal, iterS);
       emit(BcOp::IterLen);
       emit(BcOp::StoreLocal, lenS);
@@ -45568,7 +45644,7 @@ struct Compiler {
           vref = resolveRef(s->str);
       }
       u32 hdr = curPc();
-      u32 jf = ~0u, jIterDone = ~0u, stepDone = ~0u;
+      u32 jf = ~0u, jIterDone = ~0u, stepDone = ~0u, jGone = ~0u;
       if (isOf) {
         // Support both fast indexed containers (lenS >= 0) AND lazy [Symbol.iterator] (lenS < 0)!
         const auto jmpUnlessBelow = [&](double n) {
@@ -45633,6 +45709,11 @@ struct Compiler {
         emit(BcOp::BinOp, B_ADD);
         emit(BcOp::StoreLocal, idxS);
         emit(BcOp::Pop);
+        emit(BcOp::StoreLocal, keyS);
+        emit(BcOp::LoadLocal, objS);
+        emit(BcOp::BinOp, B_FORIN);
+        jGone = emit(BcOp::JmpFalse);
+        emit(BcOp::LoadLocal, keyS);
       }
       bool isUsingFor = isOf && (s->op == T_USING || s->op == T_AWAIT_USING);
       bool isAsyncUsingFor = isOf && (s->op == T_AWAIT_USING);
@@ -45711,6 +45792,8 @@ struct Compiler {
         patch(jIterDone, endPc);
         patch(stepDone, endPc);
       }
+      if (!isOf)
+        patch(jGone, contPc);
       bool noBreakCont = fc->loops.back().breaks.empty() && fc->loops.back().conts.empty();
       for (u32 p : fc->loops.back().breaks)
         patch(p, endPc);
@@ -55708,7 +55791,7 @@ struct JitLower {
           } else if (in.op == BcOp::BinOp) {
             popB();
             popB();
-            stk.push_back((in.imm >= B_EQ && in.imm <= B_IN) ? 1 : 0);
+            stk.push_back((in.imm >= B_EQ && in.imm <= B_FORIN) ? 1 : 0);
           } else if (in.op == BcOp::UnOp) {
             popB();
             stk.push_back(in.imm == U_NOT ? 1 : 0);
@@ -55826,7 +55909,7 @@ struct JitLower {
       case BcOp::Ret:
       case BcOp::GetElem:
       case BcOp::SetElem:
-        if (op == BcOp::BinOp && (c[k].imm == B_IN || c[k].imm == B_INSTANCEOF))
+        if (op == BcOp::BinOp && (c[k].imm >= B_INSTANCEOF))
           return false;
         break;
       case BcOp::PushVal:
@@ -56580,7 +56663,7 @@ struct JitLower {
           bool wideA = false;
           u8 rbits = 64;
           bool rNN = false;
-          if (sub >= B_EQ && sub <= B_IN) {
+          if (sub >= B_EQ && sub <= B_FORIN) {
             rk = LT_BOOL;
             if (!hasBigInt && sub >= B_LT && sub <= B_GE) {
               rA = a.loc;
@@ -58991,7 +59074,7 @@ struct JitLower {
               case BcOp::BinOp:
               case BcOp::UnOp:
               case BcOp::Math:
-                if (bi.op == BcOp::BinOp && (bi.imm == B_IN || bi.imm == B_INSTANCEOF))
+                if (bi.op == BcOp::BinOp && (bi.imm >= B_INSTANCEOF))
                   canNumArrFn = false;
                 break;
               case BcOp::PushVal:
@@ -70574,7 +70657,7 @@ struct JitLower {
               vst.back() = {callColdAlloc(cur, vst.size() - 1, getH(H_BIN), {rtA, kW(f, cur, sub), asBoxed(cur, va), asBoxed(cur, vb)}), VK_BOOL};
               return;
             }
-            if (sub == B_IN) {
+            if (sub == B_IN || sub == B_FORIN) {
               vst.back() = {callColdAlloc(cur, vst.size() - 1, getH(H_BIN), {rtA, kW(f, cur, sub), asBoxed(cur, va), asBoxed(cur, vb)}), VK_BOOL};
               return;
             }
@@ -86705,6 +86788,28 @@ var bad = []; { const b = new ArrayBuffer(8), T = (n, got, want) => { if (got !=
   T("write", (() => { let s = 0; for (let i = 0; i < 3000; i++) { new Uint8Array(b)[i % 9] = i; s += new Uint8Array(b)[i % 9] === undefined ? 1 : 0; } return s + new Uint8Array(b)[3]; })(), 508); }
 )JS";
 
+// Properties that come and go while a for-in loop runs
+static const char* const kForInScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); };
+const keys = (o, f) => { const r = []; for (const k in o) { r.push(k); if (f) f(k, o); } return r.join(""); };
+for (let round = 0; round < 300; round++) {
+  T("deleted", keys({ a: 1, b: 2, c: 3 }, (k, o) => { if (k === "a") delete o.b; }), "ac");
+  T("deleted and made again", keys({ a: 1, b: 2, c: 3 }, (k, o) => { if (k === "a") { delete o.b; o.b = 1; } }), "abc");
+  T("added", keys({ a: 1 }, (k, o) => { o.z = 1; }), "a"); T("itself", keys({ a: 1, b: 2 }, (k, o) => { delete o[k]; }), "ab");
+  T("array", keys([1, 2, 3], (k, a) => { a.pop(); }), "01"); T("holes", keys([1, , 3]), "02"); T("text", keys("abc"), "012"); T("none", keys(null) + keys(undefined) + keys(5) + keys({}), "");
+  T("order", keys({ b: 1, 10: 1, a: 1, 9: 1, [Symbol.iterator]: 1 }), "910ba");
+  const p = { x: 1, y: 2 }, o = Object.create(p, { x: { value: 1, enumerable: false, configurable: true }, w: { value: 1, enumerable: true } });
+  T("hidden by a property that is not enumerable", keys(o), "wy"); T("of the prototype", keys(Object.create({ q: 1, r: 2 }), (k, o) => { delete Object.getPrototypeOf(o).r; }), "q");
+  T("getters", keys({ get g() { return 1; }, h: 1 }), "gh"); T("class", keys(new (class { f = 1; m() { } get a() { return 1; } })()), "f");
+  T("function", keys(Object.assign(() => 1, { s: 1, t: 2 }), (k, f) => { delete f.t; }), "s"); T("typed array", keys(new Uint8Array(3)), "012"); T("String object", keys(Object.assign(new String("ab"), { c: 1 })), "01c");
+  let n = 0; for (const k in { a: 1, b: 2, c: 3 }) { if (k === "b") continue; n++; } for (var v in { a: 1, b: 2 }) break; T("continue, break", n + v, "2a");
+}
+const log = [], proxy = new Proxy({ a: 1, b: 2, c: 3 }, { ownKeys(t) { log.push("keys"); return Reflect.ownKeys(t); }, getOwnPropertyDescriptor(t, k) { log.push("descriptor " + k); return k === "b" ? { value: 1, configurable: true, enumerable: false } : Reflect.getOwnPropertyDescriptor(t, k); }, has() { log.push("has"); return true; }, getPrototypeOf() { log.push("prototype"); return null; } });
+Object.defineProperty(proxy, "b", { enumerable: false }); log.length = 0; for (const k in proxy) log.push(k); T("proxy", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
+log.length = 0; for (const k in Object.create(proxy)) log.push(k); T("proxy as prototype", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
+Object.defineProperty(Object.prototype, "extra", { value: 1, enumerable: true, configurable: true }); T("enumerable in Object.prototype", keys({ a: 1 }), "aextra"); Object.defineProperty(Object.prototype, "extra", { enumerable: false }); T("no longer", keys({ a: 1 }), "a"); delete Object.prototype.extra;
+)JS";
+
 // Functions and classes that take their name from a computed key
 static const char* const kComputedNameScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); }, N = (...fs) => fs.map(f => f.name).join(), G = (o, k, w) => Object.getOwnPropertyDescriptor(o, k)[w || "get"].name;
@@ -95560,6 +95665,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
+    ok &= runScriptRegressions("for-in", {kForInScript}, verifyIr);
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;
