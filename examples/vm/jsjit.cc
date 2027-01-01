@@ -69911,6 +69911,7 @@ struct JitLower {
             slowRoots.push_back(initVals[j]);
         for (u32 j = 0; j < cnt; j++) {
           Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA}, kValTy, slowRoots.empty() ? nullptr : &slowRoots);
+          slowRoots.push_back(rS);  // its local is not live yet at this pc
           if (items[j].kind != 0)
             stVal(f, bSlow, ptrOf(f, bSlow, rS), initVals[j], TC_UPVAL_VAL);
           stVal(f, bSlow, localPtrs[items[j].slot], rS, TC_LOCAL_W);
@@ -70574,8 +70575,10 @@ struct JitLower {
                 stVal(f, bFast, localPtrs[code[pc + j].imm], boxPtr(f, bFast, uvp, TAG_UPVAL), TC_LOCAL_W);
               }
               br(f, bFast, bM);
+              std::vector<Inst*> made;  // their locals are not live yet at this pc
               for (u32 j = 0; j < runK; j++) {
-                Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA});
+                Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_ALLOCUV), {rtA}, kValTy, &made);
+                made.push_back(rS);
                 stVal(f, bSlow, localPtrs[code[pc + j].imm], rS, TC_LOCAL_W);
               }
               br(f, bSlow, bM);
