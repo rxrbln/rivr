@@ -41911,6 +41911,37 @@ struct Compiler {
     return s;
   }
 
+  // What a for-in or for-of goes over: the names that the loop declares have no value there
+  void compileLoopHead(const Ast* s) {
+    OnFrame<std::unordered_set<std::string_view>> own(&rt), inner(&rt);
+    const u8 flags = precomputeAstFlags(s->a);
+    if (s->op && s->op != T_VAR) {
+      ownIdents(s->a, own);
+      if (flags & SF_FUNC)
+        collectRefs(s->a, inner, false);
+    }
+    fc->scopes.emplace_back();
+    auto declare = [&](const std::string& nm) {
+      const bool boxed = inner.count(nm) || (flags & SF_EVAL);
+      if (!boxed && !own.count(nm))
+        return;
+      const u32 slot = allocLocal(nm, boxed, false, true, false);
+      if (boxed)
+        emit(BcOp::AllocUpval, slot);
+      emitVal(JS_TDZ);
+      emit(boxed ? BcOp::StoreCell : BcOp::StoreLocal, slot);
+      emit(BcOp::Pop);
+    };
+    if (s->op && s->op != T_VAR) {
+      if (s->c)
+        forEachPatName(s->c, declare);
+      else
+        declare(s->str);
+    }
+    compileExpr(s->a);
+    fc->scopes.pop_back();
+  }
+
   // Declarations of a script are globals only outside of every block, loop, switch and catch
   bool atGlobalScope() const { return fc->isGlobal && fc->scopes.empty(); }
   bool inBlockScope() const { return fc->scopes.size() > (fc->isGlobal ? 0u : 1u); }
@@ -45999,7 +46030,7 @@ struct Compiler {
         bool isUsingFor = (s->op == T_USING || s->op == T_AWAIT_USING);
         bool isAsyncUsingFor = (s->op == T_AWAIT_USING);
         u32 iterS = allocLocal(), stepS = allocLocal();
-        compileExpr(s->a);
+        compileLoopHead(s);
         emit(BcOp::GetIter, 1);  // async iterator (or AsyncFromSyncIterator wrapper)
         emit(BcOp::StoreLocal, iterS);
         emit(BcOp::Pop);
@@ -46116,7 +46147,7 @@ struct Compiler {
         return;
       }
       u32 iterS = allocLocal(), lenS = allocLocal(), idxS = allocLocal();
-      compileExpr(s->a);
+      compileLoopHead(s);
       emit(isOf ? BcOp::IterStart : BcOp::GetKeys);
       emit(BcOp::StoreLocal, iterS);
       emit(BcOp::IterLen);
@@ -86185,6 +86216,20 @@ t("class key", () => { class C { [C.x]() { } } });
 t("loop", () => { let s = ""; for (let i = 0; i < 3; i++) { if (i) { try { s += y; } catch (e) { s += e.name[0]; } } let y = i; s += y; } return s; });
 t("for let", () => { for (let i = i; ;) return i; });
 t("for of", () => { for (let x of [x]) return x; });
+const no = n => "Cannot access '" + n + "' before initialization", head = (n, want, f) => { let r; try { r = f(); } catch (e) { r = e.message; } if (r !== want) bad.push("for, " + n + ": " + r); };
+head("of", no("x"), () => { for (let x of [x]) return 1; });
+head("in", no("x"), () => { for (const x in { a: x }) return 1; });
+head("outer name", no("x"), () => { let x = 5; for (let x of [x]) return x; });
+head("pattern", no("b"), () => { let b = 5; for (const { a, b } of [b]) return b; });
+head("parameter", no("x"), () => (x => { for (let x of [x]) return x; })(4));
+head("closure", no("x"), () => { let x = 7; for (let x of [() => x]) return x(); });
+head("closure called", no("x"), () => { let x = 7; for (let x of [(() => x)()]) return x; });
+head("assignment", no("x"), () => { let x = 7; for (const x of [x = 3]) return x; });
+head("typeof", no("x"), () => { for (let x of [typeof x]) return x; });
+head("var", undefined, () => { for (var x of [x]) return x; });
+head("name after it", 5, () => { let x = 5; for (let x of [1]); return x; });
+head("head of an inner loop", "1,2", () => { const r = []; for (let x of [[1], [2]]) for (let y of x) r.push(y); return r.join(); });
+head("closures of the body", "1,2", () => { const r = []; for (let x of [1, 2]) r.push(() => x); return r.map(f => f()).join(); });
 t("switch", () => { switch (1) { case 0: let z = 1; case 1: return z; } });
 t("switch2", () => { switch (1) { case 1: z = 1; break; case 2: let z = 1; } return "no"; });
 t("typeof", () => { typeof q; let q; });
