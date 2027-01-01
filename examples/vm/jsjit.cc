@@ -283,8 +283,9 @@ using GcFrame = VmGcFrame;
 using SmallU32Map = VmSmallU32Map;
 
 // V8-style flat open-addressed dictionary table for dynamic string-keyed objects (OBJ_DICT)
-// Bytes that the hash tables of this thread got since maybeGC() last asked
+// Bytes that the hash tables and joined strings of this thread got since maybeGC() last asked
 static thread_local size_t tableGrowth = 0;
+static thread_local size_t oldTextGrowth = 0;  // of it, that of strings that only a major collection frees
 struct JSDict {
   static constexpr u32 EMPTY = ~0u, TOMB = ~1u;
   struct Entry {
@@ -715,6 +716,9 @@ static char* jsStrCopyRope(const JSString* root, char* dst, const char* begin = 
     std::abort();
   jsStrCopyRope(s, mem);
   mem[len] = '\0';
+  tableGrowth += len;
+  if (StrSlabPool::isMarkedBit(s))
+    oldTextGrowth += len;
   s->data = mem;
   s->flags = (s->flags & ~(STR_ROPE | STR_ROPE_ASCII)) | (isAsc ? STR_ASCII : 0u);
   StrSlabPool::markDirty(s);
@@ -3808,7 +3812,7 @@ struct JSRuntime {
   size_t vtop = 0;
   size_t allocSinceGC = 0, allocBytes = 0, gcThreshold = 131072, gcByteThreshold = 48u << 20, gcRuns = 0;
   size_t gcMinorRuns = 0, gcMajorRuns = 0, gcOldLive = 0, gcLastMajorLive = 0, gcLastMajorChunks = 0;
-  size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements outside of the cells
+  size_t gcMarkedElems = 0, gcOldElems = 0, gcLastMajorElems = 0;  // bytes of elements and long texts outside of the cells
   size_t taAllocSinceGC = 0, biAllocSinceGC = 0, taAllocBytes = 0;
   u32 gcHighSurvMajors = 0;
   bool gcHighSurvival = false;
@@ -5618,9 +5622,7 @@ struct JSRuntime {
                 } else if (tag == TAG_STR) {
                   JSString* cs = asPtr<JSString>(v);
                   if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs)) {
-                    gcMarkedLive++;
-                    if (__builtin_expect(cs->flags & STR_ROPE, 0))
-                      gcStrQ.push_back(cs);
+                    noteMarkedStr(cs);
                   }
                 } else if (tag == TAG_ARR) {
                   JSArray* ca = asPtr<JSArray>(v);
@@ -5708,9 +5710,7 @@ struct JSRuntime {
                   } else if (tag == TAG_STR) {
                     JSString* cs = asPtr<JSString>(v);
                     if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs)) {
-                      gcMarkedLive++;
-                      if (__builtin_expect(cs->flags & STR_ROPE, 0))
-                        gcStrQ.push_back(cs);
+                      noteMarkedStr(cs);
                     }
                   } else if (tag == TAG_ARR) {
                     JSArray* ca = asPtr<JSArray>(v);
@@ -5783,9 +5783,7 @@ struct JSRuntime {
               } else if (tag == TAG_STR) {
                 JSString* cs = asPtr<JSString>(v);
                 if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs)) {
-                  gcMarkedLive++;
-                  if (__builtin_expect(cs->flags & STR_ROPE, 0))
-                    gcStrQ.push_back(cs);
+                  noteMarkedStr(cs);
                 }
               } else if (tag == TAG_ARR) {
                 JSArray* ca = asPtr<JSArray>(v);
@@ -5857,9 +5855,7 @@ struct JSRuntime {
           } else if (tag == TAG_STR) {
             JSString* cs = asPtr<JSString>(v);
             if (!(cs->flags & GC_PIN) && StrSlabPool::testAndSetMark(cs)) {
-              gcMarkedLive++;
-              if (__builtin_expect(cs->flags & STR_ROPE, 0))
-                gcStrQ.push_back(cs);
+              noteMarkedStr(cs);
             }
           } else if (tag == TAG_FUNC) {
             JSClosure* cc = asPtr<JSClosure>(v);
@@ -5879,9 +5875,7 @@ struct JSRuntime {
         JSString* ch[3] = {rs->rope.left, rs->rope.right, rs->rope.tail};
         for (JSString* c : ch) {
           if (c && !(c->flags & GC_PIN) && StrSlabPool::testAndSetMark(c)) {
-            gcMarkedLive++;
-            if (__builtin_expect(c->flags & STR_ROPE, 0))
-              gcStrQ.push_back(c);
+            noteMarkedStr(c);
           }
         }
       }
@@ -5936,15 +5930,19 @@ struct JSRuntime {
       t = asPtr<JSTypedArray>(it->second);
     }
   }
+  inline void noteMarkedStr(JSString* s) {
+    gcMarkedLive++;
+    if (__builtin_expect(s->flags & STR_ROPE, 0))
+      gcStrQ.push_back(s);
+    else if (s->len > STR_INLINE_MAX)
+      gcMarkedElems += s->len;
+  }
   void markStr(JSString* s) {
     if (!s || (s->flags & GC_PIN) || !StrSlabPool::testAndSetMark(s))
       return;
-    gcMarkedLive++;
-    if (__builtin_expect(s->flags & STR_ROPE, 0)) {
-      gcStrQ.push_back(s);
-      if (!gcMarking)
-        drainMarkQ();
-    }
+    noteMarkedStr(s);
+    if (__builtin_expect(s->flags & STR_ROPE, 0) && !gcMarking)
+      drainMarkQ();
   }
   void markUpval(Upval* u) {
     if (!u)
@@ -6606,6 +6604,7 @@ struct JSRuntime {
     size_t majorObjLimit = std::clamp<size_t>(gcLastMajorLive * 3, gcMinObjThreshold, gcMaxObjThreshold);
     size_t majorChunkLimit = gcLastMajorChunks * 2 + 48;
     size_t majorElemLimit = std::max(gcLastMajorElems, gcMinByteThreshold) * 2;
+    gcOldElems += std::exchange(oldTextGrowth, 0);
     const bool onlyBytes = allocSinceGC < gcThreshold && allocBytes >= gcByteThreshold;
     bool skipMinor = gcHighSurvival && gcHighSurvMajors < 32u && gcLastMajorLive >= gcMinObjThreshold;
     bool isMajor = forceMajor || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
@@ -8944,6 +8943,8 @@ struct JSRuntime {
     jsStrCopyRope(s, dst);
     dst[len] = '\0';
     allocBytes += len;
+    if (StrSlabPool::isMarkedBit(s))
+      oldTextGrowth += len;
     s->data = dst;
     s->flags = (s->flags & ~(STR_ROPE | STR_ROPE_ASCII)) | bufFlag | (isAsc ? STR_ASCII : 0u);
     StrSlabPool::markDirty(s);
@@ -8992,6 +8993,13 @@ struct JSRuntime {
     // Where halves meet the text gets shorter, jsStrPut() joins them
     const u32 seams = isAsc ? 0 : (u32)halvesMeet(sa, sb) + (sc && halvesMeet(sb, sc));
     tot -= 2 * seams;
+    if (__builtin_expect(allocBytes + tableGrowth >= gcByteThreshold, 0)) {  // text of ropes that were joined
+      JSVal roots[3] = {rootA, rootB, rootC};
+      GcFrame gf{gcTop, roots, 3};
+      gcTop = &gf;
+      maybeGC();
+      gcTop = gf.prev;
+    }
     auto allocStrRooted3 = [&]() -> JSString* {
       if (__builtin_expect(strBump < strEnd, 1))
         return strBump++;
@@ -86339,6 +86347,32 @@ const grow = (a, s) => { let n = 0; try { for (let i = 0; i < 300; i++) { const 
 for (const [a, s, want] of [["", "x", 45150], ["abc", "\u00e4\u20ac", 91200], ["y".repeat(100), "z".repeat(50), 2287500]]) { const n = grow(a, s); if (n !== want) bad.push("lengths " + n); }
 )JS";
 
+// The memory that strings hold: room to grow follows the length, and joined texts count for the collector, also old ones
+[[gnu::noinline, gnu::cold]] static bool runStringMemoryRegressions() {
+  bool ok = true;
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33) && !defined(__SANITIZE_ADDRESS__)
+  const auto held = [] {
+    const struct mallinfo2 m = mallinfo2();
+    return m.uordblks + m.hblkhd;
+  };
+  for (const bool jit : {false, true})
+    for (const auto& [src, most] : {std::pair("let a = ''; for (let i = 0; i < 60; i++) { const b = a + 1; a += 1; }", 50),
+                                    std::pair("for (let i = 0; i < 40; i++) { let a = 's'; while (a.length < 1 << 24) { a += a; if (a > 5) break; } }", 400),
+                                    std::pair("for (let i = 0; i < 16; i++) { let a = 's'; while (a.length < 1 << 26) { a += a; if (a > 5) break; } }", 400)}) {
+      JSRuntime rt(false);
+      rt.jitEnabled = jit;
+      const size_t before = held();
+      const bool ran = evalRegression(rt, src, false);
+      const size_t after = held();
+      if (ran && after < before + (size_t(most) << 20))
+        continue;
+      fprintf(stderr, "FAIL memory of strings (jit %d): %zu MB, %zu collections: %s\n", jit, (after - before) >> 20, rt.gcRuns, src);
+      ok = false;
+    }
+#endif
+  return ok;
+}
+
 // Recursion that ends by itself is not an error as long as the stack has room
 static const char* const kDeepScript = R"JS(
 var bad = [];
@@ -94436,6 +94470,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
         ok = false;
     ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
     ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
+    ok &= runStringMemoryRegressions();
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
