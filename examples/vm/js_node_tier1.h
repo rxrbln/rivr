@@ -187,11 +187,11 @@ static JSVal natCallSiteToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 static bool hasFrameName(const JSProto* p) {
   return p && !p->name.empty() && p->name != "<main>" && p->name != "__main__" && p->name != "<anon>" && p->name != "<arrow>";
 }
-static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::CallFrame& f) {
+static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::PlacedFrame& f) {
   const JSProto* const p = f.proto;
   u32 line = 1, column = 1;
   if (p)
-    rt->placeIn(p, JSRuntime::frameOffset(f), line, column);
+    rt->placeIn(p, f.off, line, column);
   JSObject* o = rt->newObject(0, rt->objProto);
   JSVal ov = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &ov, 1};
@@ -235,18 +235,13 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::CallFrame& f) {
     if (isTag(pf, TAG_FUNC))
       prepFn = pf;
   }
-  std::vector<JSRuntime::CallFrame> frames;
-  int startIdx = (int)rt->callStack.size() - 1;
+  std::vector<JSRuntime::PlacedFrame> frames = rt->framesNow(skipProto ? SIZE_MAX : (size_t)limit);
   if (skipProto) {
-    for (int i = startIdx; i >= 0; i--) {
-      if (rt->callStack[(size_t)i].proto == skipProto) {
-        startIdx = i - 1;
-        break;
-      }
-    }
+    const auto it = std::find_if(frames.begin(), frames.end(), [&](const auto& f) { return f.proto == skipProto; });
+    if (it != frames.end())
+      frames.erase(frames.begin(), it + 1);
+    frames.resize(std::min(frames.size(), (size_t)limit));
   }
-  for (int i = startIdx; i >= 0 && (int)frames.size() < limit; i--)
-    frames.push_back(rt->callStack[(size_t)i]);
 
   JSVal targV = fromPtr(TAG_OBJ, target);
   if (isTag(prepFn, TAG_FUNC) && !rt->inPrepStack && rt->callDepth < 320) {
@@ -290,7 +285,7 @@ static JSVal makeCallSiteObj(JSRuntime* rt, const JSRuntime::CallFrame& f) {
       continue;
     }
     u32 line = 1, column = 1;
-    rt->placeIn(p, JSRuntime::frameOffset(f), line, column);
+    rt->placeIn(p, f.off, line, column);
     const bool named = hasFrameName(p);
     if (named)
       st += p->name + " (";

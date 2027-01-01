@@ -282,6 +282,7 @@ struct MFunc {
   bool returnsTwice = false;      // IRFunc::returnsTwice
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)
   bool jitCC = false;             // CC_JIT calling convention: trampoline saves callee-saved regs
+  bool keepPlaces = false;        // IRModule::keepPlaces
   bool baseline = false;          // Tier-1 baseline compile: single-pass regalloc, skip heavy opts
   bool hasTraps = false;          // contains MF_TRAP instructions referencing handler blocks in m.coff
   bool hasDbg = false;            // contains MF_DBG instructions (OP_DBG markers)

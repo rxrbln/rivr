@@ -2823,6 +2823,7 @@ void ISel::run() {
   mf.hasTraps = f.hasTraps;
   mf.jitCC = (f.abi.cc ? f.abi.cc : M.cc) == CC_JIT;
   mf.returnsTwice = f.returnsTwice;
+  mf.keepPlaces = M.keepPlaces;
   if (mf.hasAlloca)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {

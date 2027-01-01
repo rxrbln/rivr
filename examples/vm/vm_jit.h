@@ -720,6 +720,7 @@ struct VmAsyncResult {
   JitImage img;
   Obj obj;
   std::vector<VmAsyncExport> exports;
+  std::shared_ptr<void> user;  // of the job
 };
 
 struct VmAsyncJob {
@@ -732,6 +733,8 @@ struct VmAsyncJob {
   std::unique_ptr<IRModule> M;
   Vec<JitSym> syms;
   std::vector<VmAsyncExport> exports;
+  std::shared_ptr<void> user;  // what the host wants back with the code
+  void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
 
   void addSym(const char* name, void* addr) {
     size_t n = std::strlen(name);
@@ -871,9 +874,12 @@ private:
         res->epoch = job->epoch;
         res->tier = job->tier;
         res->exports = std::move(job->exports);
+        res->user = std::move(job->user);
         StrBuf err;
         job->opt.stop = &stop_;
         if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
+          if (job->compiled)
+            job->compiled(*job->M, res->obj, res->user.get());
           res->obj.ir = nullptr;
           for (auto& ex : res->exports)
             ex.ptr = res->img.lookup(res->obj, ex.name.c_str());

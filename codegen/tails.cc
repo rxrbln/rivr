@@ -60,7 +60,7 @@ struct Tails {
   }
 
   // a total order of instructions, 0: the same but for the source position
-  static i32 order(const MInst& a, const MInst& b) {
+  i32 order(const MInst& a, const MInst& b) const {
     auto cmp = [](auto x, auto y) { return x < y ? -1 : x > y ? 1
                                                               : 0; };
     i32 c = cmp(a.op, b.op);
@@ -82,6 +82,14 @@ struct Tails {
       c = cmp(a.pred << 8 | a.msize, b.pred << 8 | b.msize);
     for (u32 k = 0; k < (u32)a.nd + a.nu && !c; k++)
       c = cmp(a.r[k], b.r[k]);
+    // calls of JIT code keep theirs, the stacks of errors show it
+    if (!c && f.keepPlaces && (a.line != b.line || a.site != b.site)) {
+      Vec<u32> uses, defs;
+      bool clobber = false;
+      instOperands(T, f, a, uses, defs, clobber);
+      if (clobber)
+        c = cmp((u64)a.line << 16 | a.site, (u64)b.line << 16 | b.site);
+    }
     return c;
   }
 

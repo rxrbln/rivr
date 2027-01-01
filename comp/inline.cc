@@ -409,7 +409,7 @@ struct Inliner {
     at--;
 
     // sites, slots and variables of the copy follow the caller's
-    bool keepSites = M.debug || hasBuildError;
+    bool keepSites = M.debug || M.keepPlaces || hasBuildError;
     u32 site = 0, siteBase = 0;
     if (keepSites) {
       site = f->sites.n + 1;

@@ -239,7 +239,7 @@ $(BUILD)/examples/vm/%.o: examples/vm/%.cc $(BUILD)/.compile-host
 	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -MMD -MP -c -o $@ $<
 $(BUILD)/examples/vm/jsjit.o: examples/vm/jsjit.cc $(BUILD)/.compile-host
 	@mkdir -p $(dir $@)
-	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -DRIVR_JS_WASM -MMD -MP -c -o $@ $<
+	$(CXX) $(RIVR_BASE_CXXFLAGS) $(HOST_BACKEND_DEFS) -fasynchronous-unwind-tables -DRIVR_JS_WASM -MMD -MP -c -o $@ $<
 $(BUILD)/luajit $(BUILD)/jvm: $(BUILD)/%: $(BUILD)/examples/vm/%.o $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $< $(BUILD)/librivr-host.a $(LDFLAGS)
 $(BUILD)/jsjit: $(BUILD)/examples/vm/jsjit.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a

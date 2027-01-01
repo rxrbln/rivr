@@ -1,6 +1,7 @@
 // rivr - ES6-subset JavaScript VM + RIR SSA JIT using librivr.a
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
+#include "codegen/dwarf.h"
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/abi.h"
@@ -55,6 +56,12 @@
 #include <thread>
 #include <type_traits>
 #include <unistd.h>
+#if defined(__GNUC__) && !defined(__rivr__) && !defined(__APPLE__)
+#include <unwind.h>
+#define JS_UNWIND 1
+extern "C" void __register_frame(void*);
+extern "C" void __deregister_frame(void*);
+#endif
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -1296,10 +1303,165 @@ struct JSProto {
   u8 asyncQueued = 0;
 };
 
+struct JitCode;
 struct JitBundle {
   JitImage img;
   Obj obj;
+  std::shared_ptr<JitCode> code;
 };
+// The frame table of an image, for the unwinder
+struct JitFrames {
+  Vec<u8> eh;
+  ~JitFrames() {
+#ifdef JS_UNWIND
+    if (eh.n)
+      __deregister_frame(eh.p);
+#endif
+  }
+  void add([[maybe_unused]] const JitImage& img, [[maybe_unused]] Obj& o, [[maybe_unused]] ObjTarget& T) {
+#ifdef JS_UNWIND
+    Vec<Pair<u32, u32>> starts;
+    buildEhFrame(o, T, eh, starts);
+    for (const auto& s : starts) {
+      const uintptr_t at = (uintptr_t)img.func(o, s.second);
+      memcpy(eh.p + s.first, &at, sizeof at);
+    }
+    __register_frame(eh.p);
+#endif
+  }
+};
+// Where code is from: at `off` of the source of a function (~0: its start), inlined at the place parent - 1
+struct CodePlace {
+  const JSProto* proto = nullptr;
+  u32 off = ~0u, parent = 0;
+};
+struct JitCode {
+  static constexpr u32 NO_PLACE = 1;  // a call whose frame does not count; Loc::line of the others is their place + 2
+  struct Places {
+    std::vector<CodePlace> places;
+    std::vector<std::pair<u32, u32>> rows;  // from this offset of the code on: place + 1, or 0
+  };
+  std::vector<CodePlace> lowered;    // until the code is made
+  std::vector<const JSProto*> from;  // the functions of the places in `packed`: places, then rows, as varints
+  std::vector<u8> packed;
+  std::unique_ptr<Places> unpacked;  // for the first error
+  std::unique_ptr<JitFrames> frames;
+  const JitImage* img = nullptr;  // null until it is installed
+  Obj* obj = nullptr;
+  [[gnu::cold]] void packPlaces(const IRModule& M, Obj& o);
+  [[gnu::cold]] const Places& placeTable();
+};
+// Joins the places of the lowering with those of the inliner, and keeps the ones that calls have
+void JitCode::packPlaces(const IRModule& M, Obj& o) {
+  std::vector<u32> ids(lowered.size(), 0);  // by index in `lowered`: place + 1
+  std::unordered_map<const JSProto*, u32> fromIdx;
+  std::vector<CodePlace> out;
+  std::map<std::tuple<const JSProto*, u32, u32>, u32> have;
+  const auto add = [&](const CodePlace& p) {
+    auto [it, ins] = have.emplace(std::make_tuple(p.proto, p.off, p.parent), (u32)out.size() + 1);
+    if (ins)
+      out.push_back(p);
+    return it->second;
+  };
+  // The place of a Loc::line, inlined at `outer`
+  const auto placeOf = [&](u32 line, u32 outer) {
+    if (line <= NO_PLACE)
+      return outer;
+    std::vector<u32> chain;
+    for (u32 i = line - 1; i; i = lowered[i - 1].parent)
+      chain.push_back(i - 1);
+    for (size_t k = chain.size(); k-- > 0;)
+      outer = add(CodePlace{lowered[chain[k]].proto, lowered[chain[k]].off, outer});
+    return outer;
+  };
+  std::vector<std::pair<u32, u32>> rows;
+  const auto row = [&](u32 off, u32 id) {
+    if (!rows.empty() && rows.back().first == off)
+      rows.back().second = id;
+    else if (!rows.empty() ? rows.back().second != id : id != 0)
+      rows.push_back({off, id});
+  };
+  std::vector<std::pair<u32, u32>> lines;
+  for (u32 i = 0; i < o.lines.n; i++)
+    lines.push_back({o.lines[i].off, o.lines[i].line});
+  std::sort(lines.begin(), lines.end());
+  std::vector<u32> order;
+  for (u32 i = 0; i < o.funcs.n; i++)
+    if (o.funcs[i].emitted)
+      order.push_back(i);
+  std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return o.funcs[a].off < o.funcs[b].off; });
+  for (const u32 fi : order) {
+    const ObjFunc& f = o.funcs[fi];
+    const auto& sites = M.funcs[fi]->sites;
+    std::vector<std::pair<u32, u32>> starts;  // offset, line (+ 1) or site (+ 1, with the top bit)
+    std::vector<u32> outer(sites.n + 1, ~0u);
+    const auto outerOf = [&](u32 site) {
+      std::vector<u32> todo;
+      for (u32 s = site; s && outer[s] == ~0u; s = sites[s - 1].parent)
+        todo.push_back(s);
+      outer[0] = 0;
+      for (size_t k = todo.size(); k-- > 0;)
+        outer[todo[k]] = placeOf(sites[todo[k] - 1].call.line, outer[sites[todo[k] - 1].parent]);
+      return outer[site];
+    };
+    u32 line = 0, site = 0;
+    auto l = std::lower_bound(lines.begin(), lines.end(), std::make_pair(f.off, 0u));
+    row(f.off, 0);
+    for (u32 k = 0, in = 0; l != lines.end() || k < f.sites.n;) {
+      const u32 siteAt = k < f.sites.n ? (in ? f.sites[k].end : f.sites[k].start) : ~0u;
+      const u32 at = std::min(siteAt, l != lines.end() ? l->first : ~0u);
+      if (at >= f.off + f.size)
+        break;
+      if (at == siteAt) {
+        site = in ? 0 : f.sites[k].site;
+        k += in;
+        in ^= 1;
+      } else
+        line = (l++)->second;
+      row(at, placeOf(line, outerOf(site)));
+    }
+  }
+  u32 prevOff = 0;
+  putVarint(packed, (u32)out.size());
+  for (u32 i = 0; i < out.size(); i++) {
+    auto [it, ins] = fromIdx.emplace(out[i].proto, (u32)from.size());
+    if (ins)
+      from.push_back(out[i].proto);
+    putVarint(packed, it->second);
+    putVarint(packed, zigzag((i32)(out[i].off - prevOff)));
+    putVarint(packed, out[i].parent ? i + 1 - out[i].parent : 0);
+    prevOff = out[i].off;
+  }
+  std::pair<u32, u32> last{0, 0};
+  for (const auto& r : rows) {
+    putVarint(packed, r.first - last.first);
+    putVarint(packed, zigzag((i32)(r.second - last.second)));
+    last = r;
+  }
+  packed.shrink_to_fit();
+  std::vector<CodePlace>().swap(lowered);
+  o.lines.reset();
+}
+const JitCode::Places& JitCode::placeTable() {
+  if (!unpacked) {
+    unpacked = std::make_unique<Places>();
+    size_t at = 0;
+    u32 n = packed.empty() ? 0 : getVarint(packed, at), off = 0;
+    unpacked->places.reserve(n);
+    for (u32 i = 0; i < n; i++) {
+      const JSProto* p = from[getVarint(packed, at)];
+      off += (u32)unzigzag(getVarint(packed, at));
+      const u32 up = getVarint(packed, at);
+      unpacked->places.push_back(CodePlace{p, off, up ? i + 1 - up : 0});
+    }
+    for (std::pair<u32, u32> r{0, 0}; at < packed.size();) {
+      r.first += getVarint(packed, at);
+      r.second += (u32)unzigzag(getVarint(packed, at));
+      unpacked->rows.push_back(r);
+    }
+  }
+  return *unpacked;
+}
 struct ErrFrame {
   jmp_buf env;
   ErrFrame* prev = nullptr;
@@ -2584,7 +2746,9 @@ struct JSRuntime {
   bool reLastIndexCustom = false;
   struct CallFrame {
     const JSProto* proto;
-    const volatile size_t* pc = nullptr;  // of the interpreter: the next instruction
+    uintptr_t at = 0;  // the address of the interpreter's pc, the next instruction. Odd for compiled code: an address above its frames
+    CallFrame(const JSProto* p = nullptr, uintptr_t a = 0) : proto(p), at(a) {}
+    const volatile size_t* pc() const { return at & 1 ? nullptr : (const volatile size_t*)at; }
   };
   std::vector<CallFrame> callStack;
   // Line and column (from 1, in UTF-16 units) in a source: marks a kilobyte apart, made for the first error in it
@@ -2637,7 +2801,65 @@ struct JSRuntime {
     if (off != ~0u && p->sourceBuf)
       sourcePlace(p->sourceBuf, off, line, column);
   }
-  static u32 frameOffset(const CallFrame& f) { return f.proto && f.pc && *f.pc ? f.proto->placeAt((u32)*f.pc - 1) : ~0u; }
+  // The functions that run, the innermost first, and where they are in their source: at most `limit`
+  struct PlacedFrame {
+    const JSProto* proto;
+    u32 off;
+  };
+  std::map<uintptr_t, JitCode*> jitCodeAt;  // by the start of the image
+  struct FrameWalk {
+    JSRuntime* rt;
+    size_t limit, next;  // entries of callStack to come
+    bool compiled = false;  // since the last entry
+    std::vector<PlacedFrame> out;
+    // The entries of callStack below an address of the stack
+    void entriesTo(uintptr_t addr) {
+      for (; next && out.size() < limit && (rt->callStack[next - 1].at & ~(uintptr_t)1) < addr; next--) {
+        const CallFrame& f = rt->callStack[next - 1];
+        const volatile size_t* const pc = f.pc();
+        if (!(f.at & 1) || !compiled)
+          out.push_back({f.proto, f.proto && pc && *pc ? f.proto->placeAt((u32)*pc - 1) : ~0u});
+        compiled = false;
+      }
+    }
+    void code(uintptr_t ip) {
+      auto it = rt->jitCodeAt.upper_bound(ip);
+      if (it == rt->jitCodeAt.begin())
+        return;
+      --it;
+      JitCode& c = *it->second;
+      if (ip - it->first >= c.img->size)
+        return;
+      compiled = true;
+      const JitCode::Places& t = c.placeTable();
+      const u32 off = (u32)(ip - it->first);
+      auto r = std::upper_bound(t.rows.begin(), t.rows.end(), std::make_pair(off, ~0u));
+      if (r != t.rows.begin())
+        for (u32 i = std::prev(r)->second; i && out.size() < limit; i = t.places[i - 1].parent)
+          out.push_back({t.places[i - 1].proto, t.places[i - 1].off});
+    }
+  };
+  [[gnu::noinline, gnu::cold]] std::vector<PlacedFrame> framesNow(size_t limit) {
+    FrameWalk w{this, limit, callStack.size(), false, {}};
+#ifdef JS_UNWIND
+    if (!jitCodeAt.empty() && limit) {
+      for (const auto& c : jitCodeAt)
+        if (!c.second->frames && c.second->obj) {
+          c.second->frames = std::make_unique<JitFrames>();
+          c.second->frames->add(*c.second->img, *c.second->obj, *jitTarget);
+        }
+      _Unwind_Backtrace([](_Unwind_Context* ctx, void* arg) -> _Unwind_Reason_Code {
+        FrameWalk& w = *static_cast<FrameWalk*>(arg);
+        w.entriesTo(_Unwind_GetCFA(ctx));
+        if (w.out.size() < w.limit)
+          w.code(_Unwind_GetIP(ctx) - 1);
+        return w.out.size() < w.limit && w.next ? _URC_NO_REASON : _URC_END_OF_STACK;
+      }, &w);
+    }
+#endif
+    w.entriesTo(UINTPTR_MAX);
+    return std::move(w.out);
+  }
   // Where thrownVal was thrown
   struct ThrowPlace {
     const JSProto* proto = nullptr;
@@ -3895,6 +4117,11 @@ struct JSRuntime {
   }
   static void* reenterFixedFor(u32 nparams);
   void reconcileJitPatchSites(JitImage& img);
+  void placeJitCode(JitCode& c, const JitImage& img, Obj& obj) {
+    c.img = &img;
+    c.obj = &obj;
+    jitCodeAt[(uintptr_t)img.base] = &c;
+  }
   [[gnu::noinline, gnu::cold]] void installAsyncJit() {
     std::vector<std::unique_ptr<VmAsyncResult>> ready;
     if (!asyncJit.drainReady(ready))
@@ -3930,6 +4157,8 @@ struct JSRuntime {
         asyncEpochDrops++;
         continue;
       }
+      if (auto* c = static_cast<JitCode*>(res->user.get()))
+        placeJitCode(*c, res->img, res->obj);
       u64 lastDec = 0;
       for (size_t ei = 0; ei < res->exports.size(); ei++) {
         const auto& ex = res->exports[ei];
@@ -12170,9 +12399,9 @@ struct JSRuntime {
   [[noreturn, gnu::noinline, gnu::cold]] void throwVal(JSVal v) {
     if (v != thrownVal) {
       throwPlace = {};
-      if (!callStack.empty()) {
-        throwPlace.proto = callStack.back().proto;
-        throwPlace.off = frameOffset(callStack.back());
+      if (const auto f = framesNow(1); !f.empty()) {
+        throwPlace.proto = f[0].proto;
+        throwPlace.off = f[0].off;
       }
     }
     thrownVal = v;
@@ -35757,7 +35986,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     for (uint64_t i = 0; i < argc; i++)
       rt->vstack[savedTop + 2 + i] = args[i];
     rt->vtop = savedTop + rcnt;
-    rt->callStack.push_back({proto});
+    rt->callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
     ++rt->callDepth;
     JSVal* rptr = &rt->vstack[savedTop];
     JSVal r = proto->jitEntry(rt, asPtr<JSClosure>(rptr[0]), rptr[1], rptr + 2, (u32)argc);
@@ -35845,7 +36074,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
   for (u32 i = 0; i < proto->nlocals; i++)
     rt->vstack[locBase + i] = (i < proto->nparams && i < argc) ? args[i] : JS_UNDEF;
   rt->vtop = locBase + proto->nlocals;
-  rt->callStack.push_back({proto});
+  rt->callStack.emplace_back(proto);
   JSVal rv = rt->execBytecode<false>(cl, thisVal, args, (u32)argc, nullptr, nullptr, nullptr, locBase, rt->vtop, savedTop);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
@@ -36153,7 +36382,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
     else if (isTag(v, TAG_UPVAL) || isTag(v, TAG_FUNC))
       rt->vstack[i] = isTag(v, TAG_FUNC) ? mover.val(v) : fromPtr(TAG_UPVAL, mover.captured(asPtr<Upval>(v)));
   }
-  rt->callStack.push_back({proto});
+  rt->callStack.emplace_back(proto);
   JSVal rv = rt->execBytecode<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
@@ -46864,9 +47093,9 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   GcFrame gf{gcTop, locCopy.data(), locCopy.size()};
   gcTop = &gf;
   const size_t frame = callStack.size() - 1;
-  const auto* const pc = std::exchange(callStack[frame].pc, nullptr);
+  callStack[frame].at |= 1;
   JSVal r = it->second(this, cl, thisVal, locCopy.data());
-  callStack[frame].pc = pc;
+  callStack[frame].at &= ~(uintptr_t)1;
   gcTop = gf.prev;
   if (__builtin_expect(r == JS_TDZ, 0))
     return false;
@@ -47100,7 +47329,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
   volatile size_t pc = IsGen ? gp->pc : startPc;
-  callStack.back().pc = &pc;
+  callStack.back().at = (uintptr_t)&pc;
 
   auto push = [&](JSVal v) {
     if constexpr (IsGen) {
@@ -47801,7 +48030,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
   }
   gp->state = JSGenObj::GEN_EXECUTING;
   const size_t depth = callStack.size();
-  callStack.push_back({gp->cl->proto});
+  callStack.emplace_back(gp->cl->proto, vmCurrentStackPtr() | 1);
 
   // Fast path for synchronous generators without try/catch: skip setjmp/ErrFrame setup!
   if (kind == RESUME_NEXT && !gp->isAsync && !gp->isAsyncGen && !gp->cl->proto->hasTry) {
@@ -49165,7 +49394,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       if (!isLargeForJit() || ((proto->callCount & 63u) == 0 && jitShareLeft()))
         jitCompileBatch(proto, UINT32_MAX, true, (u8)(proto->jitTier + 1), false, true);
     if (proto->jitEntry) {
-      callStack.push_back({proto});
+      callStack.emplace_back(proto, vmCurrentStackPtr() | 1);
       ++callDepth;
       JSVal r = proto->jitEntry(this, cl, thisVal, args, argc);
       --callDepth;
@@ -49200,7 +49429,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       proto->nonNumArrParamMask |= (1u << i);
   }
   vtop = locBase + proto->nlocals;
-  callStack.push_back({proto});
+  callStack.emplace_back(proto);
   ++callDepth;
   const JSVal* vbase = vstack.data();
   bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
@@ -49982,6 +50211,66 @@ struct JitLower {
     H_COUNT
   };
   u32 h[H_COUNT];
+
+  // Gives the calls that lowerFunc() makes their place, by the numbers of the instructions
+  std::vector<CodePlace> places;
+  struct PlaceMarks {
+    JitLower& jl;
+    IRFunc* f;
+    const JSProto* proto;
+    const bool inlined;
+    PlaceMarks* const outer;
+    const u32 parent;  // place + 1
+    std::vector<std::pair<u32, u32>> offs;   // of the function: pc and offset in the source
+    std::vector<std::pair<u32, u32>> marks;  // from this instruction on: place + 1
+    std::unordered_map<u32, u32> known;      // offset: place + 1
+    std::vector<std::pair<u32, u32>>& list() { return inlined ? outer->list() : marks; }
+    PlaceMarks(JitLower& jl, IRFunc* f, const JSProto* proto, bool inlined)
+        : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks), parent(inlined && !outer->list().empty() ? outer->list().back().second : 0) {
+      jl.placeMarks = this;
+      u32 pc = 0, off = 0;
+      for (size_t i = 0; i < proto->places.size();) {
+        pc += getVarint(proto->places, i);
+        off += (u32)unzigzag(getVarint(proto->places, i));
+        offs.push_back({pc, off});
+      }
+      mark(~0u);
+    }
+    void mark(u32 off) {
+      u32& id = known[off];
+      if (!id) {
+        jl.places.push_back(CodePlace{proto, off, parent});
+        id = (u32)jl.places.size();
+      }
+      auto& l = list();
+      if (l.empty() || l.back().second != id)
+        l.push_back({f->nextId, id});
+    }
+    void at(u32 pc) {
+      const auto it = std::upper_bound(offs.begin(), offs.end(), std::make_pair(pc, ~0u));
+      mark(it == offs.begin() ? ~0u : std::prev(it)->second);
+    }
+    ~PlaceMarks() {
+      jl.placeMarks = outer;
+      if (inlined) {
+        list().push_back({f->nextId, parent});
+        return;
+      }
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (i->op == Op::Call || i->op == Op::CallInd) {
+            const auto it = std::upper_bound(marks.begin(), marks.end(), std::make_pair(i->id, ~0u));
+            if (it == marks.begin())
+              continue;
+            u32 id = std::prev(it)->second;
+            // The interpreter goes on with this activation: it has an entry of its own
+            if (i->op == Op::Call && ((u32)i->imm == jl.h[H_BAILOUT] || (u32)i->imm == jl.h[H_CALLINTERP]))
+              id = jl.places[id - 1].parent;
+            i->loc.line = id ? id + 1 : JitCode::NO_PLACE;
+          }
+    }
+  };
+  PlaceMarks* placeMarks = nullptr;
 
   JitLower(JSRuntime& r, IRModule& m, const Target& t, Vec<JitSym>& s,
            const std::unordered_map<JSProto*, BatchEntry>& bm, const std::unordered_map<JSProto*, u32>& nf,
@@ -57581,6 +57870,7 @@ struct JitLower {
   [[gnu::cold]] void lowerFunc(JSProto* jf, IRFunc* f, bool fixedArity, bool needsFastGc, u32 osrPc = UINT32_MAX, bool unifiedOsr = false,
                                const InlineSelfCtx* inl = nullptr, bool isGen = false, bool needsStackCheck = true,
                                const SpecCbCtx* spec = nullptr, const SelfInnerCtx* selfIn = nullptr) {
+    PlaceMarks placed(*this, f, jf, inl != nullptr);
     const auto& code = jf->code;
     u32 n = (u32)code.size();
     u32 entryPc = (osrPc == UINT32_MAX || unifiedOsr) ? 0u : osrPc;
@@ -67125,6 +67415,7 @@ struct JitLower {
           return;
         if (useHomes)
           sendHome();
+        placed.at(pc);
         bool coldFb = inFastLoopFallback(pc);
         if (vst.empty() && !coldFb) {
           BcOp op0 = code[pc].op;
@@ -78955,6 +79246,7 @@ struct JitLower {
   auto Mptr = std::make_unique<IRModule>();
   IRModule& M = *Mptr;
   vmInitModule(M, T);
+  M.keepPlaces = true;
   Vec<JitSym> syms;
   vmRegLegalizeHelpers(M, syms, T);
   std::deque<std::string> symNames;
@@ -79318,6 +79610,11 @@ struct JitLower {
     root->jitTooLarge = root->jitTried = root->jitGenTried = true;
     return false;
   };
+  const auto codeMade = [&] {
+    auto made = std::make_shared<JitCode>();
+    made->lowered = std::move(jl.places);
+    return made;
+  };
   // Lower callees before root so IR-proven flags (e.g. noArrHdrMut) are visible to callers in the same batch.
   for (size_t i = batch.size(); i-- > 0;) {
     JSProto* p = batch[i];
@@ -79651,6 +79948,9 @@ struct JitLower {
     }
     if (!osrName.empty())
       job->addExport(osrName.c_str(), (u64)(uintptr_t)root, 2, root->jitProtoEpoch);
+    const std::shared_ptr<JitCode> code = codeMade();
+    job->user = code;
+    job->compiled = [](const IRModule& m, Obj& o, void* user) { static_cast<JitCode*>(user)->packPlaces(m, o); };
     if (!asyncJit.enqueue(std::move(job)))
       return false;
     asyncSubmitted.fetch_add(1, std::memory_order_release);
@@ -79746,6 +80046,9 @@ struct JitLower {
       root->ensureOsr().osrEntries[osrPc] = (JitOsrFn)ptr;
   }
   indexJitPatchSites(bundle->img);
+  bundle->code = codeMade();
+  bundle->code->packPlaces(M, bundle->obj);
+  placeJitCode(*bundle->code, bundle->img, bundle->obj);
   jitBundles.push_back(std::move(bundle));
   if (isBaselineTier && osrPc != UINT32_MAX && root->id > 0 && !root->asyncQueued && asyncJit.enabled && !isOwnAsyncJitFull())
     jitCompileBatch(root, UINT32_MAX, true, (protos.size() >= 480u && protos.size() < 600u) ? 2u : 3u, false, true);
@@ -85904,6 +86207,62 @@ static bool runImportedNameRegressions(bool verifyIr) {
   }
   return ok;
 }
+// Where errors come from, in functions that ran often and then fail: lines and columns as in V8
+static const char* const kErrorPlaceScript = R"JS(
+  var bad = '';
+  const cases = {
+    prop: `function f(o) {\n  let s = 1;\n  return s + o.x;\n}\nconst good = { x: 1 }, bad = null;`,
+    nested: `function c(o) { const t = 1; return t + o.a.b; }\nfunction b(o) {\n  return c(o) + 1;\n}\nfunction f(o) {\n  return 2 *\n    b(o);\n}\nconst good = { a: { b: 1 } }, bad = {};`,
+    make: `function c(n) { if (n > 5) throw new Error('big'); return n; }\nfunction f(n) {\n  let s = 0;\n  for (let i = 0; i < 3; i++) s +=\n c(n);\n  return s;\n}\nconst good = 1, bad = 9;`,
+    method: `class A { constructor(v) { this.v = v; } get(o) { return o.k.z + this.v; } }\nclass B extends A { run(o) {\n  return this.get(o); } }\nconst b = new B(3);\nfunction f(o) { return b.run(o); }\nconst good = { k: { z: 1 } }, bad = {};`,
+    callback: `function f(a) {\n  return a.map(x => x.y.z).length;\n}\nconst good = [{ y: { z: 1 } }, { y: { z: 2 } }], bad = [{ y: { z: 1 } }, {}];`,
+    callval: `function f(g) {\n  const r = 1;\n  return r + g();\n}\nconst good = () => 1, bad = 5;`,
+    loop: `function f(a) {\n  let s = 0;\n  for (let i = 0; i < a.length; i++)\n    s += a[i].v;\n  return s;\n}\nconst good = [{ v: 1 }, { v: 2 }], bad = [{ v: 1 }, undefined];`,
+    ctor: `class P { constructor(o) { this.q = o.w.r; } }\nfunction f(o) {\n  return new P(o).q;\n}\nconst good = { w: { r: 1 } }, bad = {};`,
+    closure: `const mk = k => o => o.a[k].b;\nconst g = mk('m');\nfunction f(o) { return 1 + g(o); }\nconst good = { a: { m: { b: 1 } } }, bad = { a: {} };`,
+    two: `function h(o) { return o.p.q; }\nfunction f(o) {\n  let r = h(good);\n  if (o !== good) r += h(o);\n  return r;\n}\nconst good = { p: { q: 1 } }, bad = {};`,
+    rec: `function r(n, o) { return n ? r(n - 1, o) : o.z.z; }\nfunction f(o) { return 1 + r(3, o); }\nconst good = { z: { z: 1 } }, bad = {};`,
+    conv: `function f(o) {\n  return 1 + +o;\n}\nconst good = 1, bad = Symbol.iterator;`,
+    thrown: `function c(o) { if (o.stop) throw o; return 1; }\nfunction f(o) { try { return c(o); } finally { o.n = 1; } }\nconst good = { stop: false }, bad = new TypeError('t');\nbad.stop = true;`,
+    str: `function f(s) {\n  return s.toUpperCase().slice(1);\n}\nconst good = 'abc', bad = 5;`,
+  };
+  const want = {prop: '3:16 9:1 9:11', nested: '1:59 3:10 7:5 13:1 13:11', make: '1:48 5:2 12:1 12:11', method: '1:76 3:15 5:26 10:1 10:11', callback: '2:25 2:12 8:1 8:11', callval: '3:14 9:1 9:11', loop: '4:15 11:1 11:11', ctor: '1:55 3:10 9:1 9:11', closure: '1:43 3:28 8:1 8:11', two: '1:42 4:24 11:1 11:11', rec: '1:63 1:45 1:45 1:45 2:28 7:1 7:11', conv: '2:14 8:1 8:11', thrown: '3:37 8:11', str: '2:12 8:1 8:11'};
+  for (const k in cases) {
+    let s = 'no error';
+    try { (0, eval)('(function () {' + cases[k] + `\nfor (let i = 0; i < 30000; i++) f(good);\n\n\nf(bad); })()`); } catch (e) { s = e.stack.split('\n    at ').slice(1).map(l => l.match(/\d+:\d+(?=\)?$)/)).join(' '); }
+    if (!s.startsWith(want[k] + ' ')) bad += k + ' is at ' + s + ';';
+  }
+)JS";
+static bool runErrorPlaceRegressions(bool verifyIr) {
+  static constexpr struct {
+    const char *src, *want;
+  } kCases[] = {
+      {"\n  nope();", "2:3"},
+      {"let a = 1;\n  let b = ;", "2:11"},
+      {"/* ä😀 */ throw 5;", "1:11"},
+      {"function f(i) {\n  if (i === 20000)\n    throw { i };\n}\nfor (let i = 0; i < 30000; i++) f(i);", "3:5"},
+      {"function f(i) { try { if (i) throw i; } finally { } }\nf(1);", "1:30"},
+      {"try { throw 1; } catch (e) {\n throw e; }", "2:2"},
+      {"const e = new Error('a');\n\nthrow e;", "3:1"},
+      {"[1].forEach(x => {\n  x.y.z; });", "2:7"},
+  };
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++)
+    for (const auto& c : kCases) {
+      JSRuntime rt(false);
+      rt.verifyIr = verifyIr;
+      rt.jitEnabled = mode != 0;
+      std::string url, got = "no error";
+      u32 line = 0, column = 0;
+      if (!runCaught(rt, [&] { rt.evalSource(c.src, false, "http://a/b.js"); }))
+        got = rt.errorPlace(rt.thrownVal, url, line, column) ? std::to_string(line) + ':' + std::to_string(column) : "unknown";
+      if (got != c.want) {
+        fprintf(stderr, "FAIL place of an error (mode=%d): %s instead of %s in %s\n", mode, got.c_str(), c.want, c.src);
+        ok = false;
+      }
+    }
+  return ok;
+}
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
   // First of all, while nothing of the process is set up yet
   const bool threadsOk = runThreadRegressions(verifyIr);
@@ -89017,6 +89376,7 @@ static bool runImportedNameRegressions(bool verifyIr) {
         !runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr) ||
         !runImportedNameRegressions(verifyIr) ||
         !runColdCacheRegressions(verifyIr) ||
+        !runErrorPlaceRegressions(verifyIr) || !runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr) ||
         !runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr) ||
         !runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr) ||
         !runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr) ||
