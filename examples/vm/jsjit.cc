@@ -4300,7 +4300,7 @@ struct JSRuntime {
       cic.icFlags = (u8)((cic.icFlags & ~3u) | (cic.mega ? 0u : keepTrack));
   }
   [[gnu::noinline, gnu::cold]] void noteIcStaleHit(JSProto* owner) {
-    if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     if (!owner || (owner->hasTry && !canJitTryProto(owner)) || owner->isAsync || owner->isGen || verifyIr || dumpIr)
       return;
@@ -4445,6 +4445,15 @@ struct JSRuntime {
     c.img = &img;
     c.obj = &obj;
     jitCodeAt[(uintptr_t)img.base] = &c;
+  }
+  // For tests: the code of the compiler threads is taken at each n-th question for it, whatever time it needs
+  u32 jitPace = 0, jitAsked = 0;
+  inline bool jitCodeReady() { return __builtin_expect(jitPace != 0, 0) ? jitPaceReady() : asyncJit.hasReady.load(std::memory_order_relaxed); }
+  [[gnu::noinline, gnu::cold]] bool jitPaceReady() {
+    if (++jitAsked % jitPace)
+      return false;
+    asyncJit.flush();
+    return asyncJit.hasReady.load(std::memory_order_relaxed);
   }
   [[gnu::noinline, gnu::cold]] void installAsyncJit() {
     std::vector<std::unique_ptr<VmAsyncResult>> ready;
@@ -6598,7 +6607,7 @@ struct JSRuntime {
     for (MatchText& t : matchTexts)
       if (t.str)
         t = MatchText();
-    if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     // Finish any remaining unswept chunks from previous GC before setting new mark bits.
     finishAllLazySweeps();
@@ -37217,7 +37226,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       }
     }
     if (proto->asyncQueued) {
-      if (rt->asyncJit.hasReady.load(std::memory_order_relaxed))
+      if (rt->jitCodeReady())
         rt->installAsyncJit();
     } else {
       u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
@@ -37864,7 +37873,7 @@ static bool isDirectT3Ta(const JSProto* p) {
   return false;
 }
 static uintptr_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
-  if (__builtin_expect(rt->asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+  if (__builtin_expect(rt->jitCodeReady(), 0))
     rt->installAsyncJit();
   if (!p || p->jitTier >= 2 || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
@@ -37879,7 +37888,7 @@ static uintptr_t js_promote_tier2(JSRuntime* rt, JSProto* p) {
   return 0;
 }
 static uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
-  if (__builtin_expect(rt->asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+  if (__builtin_expect(rt->jitCodeReady(), 0))
     rt->installAsyncJit();
   if (!p || p->jitTier >= 3 || p->jitTier3Tried || p->asyncQueued || rt->verifyIr || rt->dumpIr || !rt->asyncJit.enabled)
     return 0;
@@ -37900,7 +37909,7 @@ static uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
                       rt->asyncJit.active.load(std::memory_order_relaxed) == 0u)
                          ? 15.0
                          : 45.0;
-  if (rt->firstJitMs <= 0.0 || (vmNowMs() - rt->firstJitMs) < minWarmMs || rt->jitCompiles >= 256u ||
+  if (rt->firstJitMs <= 0.0 || (!rt->jitPace && (vmNowMs() - rt->firstJitMs) < minWarmMs) || rt->jitCompiles >= 256u ||
       rt->asyncJit.dropped.load(std::memory_order_relaxed) > 0u ||
       rt->asyncJit.pending.load(std::memory_order_relaxed) > 0u ||
       rt->asyncJit.active.load(std::memory_order_relaxed) >= std::max<u32>(1u, rt->asyncJit.maxWorkers() / 2u))
@@ -48577,7 +48586,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 [[gnu::noinline]] bool JSRuntime::tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase,
                                              size_t savedTop, u32 tgt, JSVal& out) {
-  if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+  if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
   JSProto::OsrState& os = proto->ensureOsr();
   auto it = os.osrEntries.find(tgt);
@@ -51041,7 +51050,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     return gRoots[2];
   }
   if (jitEnabled && (!proto->hasTry || canJitTryProto(proto))) {
-    if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+    if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
     bool ready = proto->hasLoops ? (++proto->callCount >= 2 &&
@@ -64774,7 +64783,9 @@ struct JitLower {
       bool skipCoerceThis = !hoistThisOnly && hoistedObjSid[thisObjIdx] != 0;
       bool coerceThisDeopt = !selfIn && !inl && fixedArity && !unifiedOsr && !isGen && !jf->isStrict && !jf->isArrow &&
                              jfUsesThis && !skipCoerceThis && osrPc == UINT32_MAX && !jf->sawNonObjThis;
-      if (!selfIn && !jf->isStrict && !jf->isArrow && jfUsesThis && !skipCoerceThis && !coerceThisDeopt && osrPc == UINT32_MAX) {
+      // The inner function gets its own arguments unpacked and checked, but not those of its copy in itself
+      const bool checkedIn = selfIn && !inl;
+      if (!checkedIn && !jf->isStrict && !jf->isArrow && jfUsesThis && !skipCoerceThis && !coerceThisDeopt && osrPc == UINT32_MAX) {
         Block *bCoerce = f->newBlock(nullptr), *bThisDone = f->newBlock(nullptr);
         condBr(f, initB, isObjectLikeIR(f, initB, thisA), bThisDone, bCoerce, 999);
         Inst* coerced = callH(f, bCoerce, getH(H_COERCE_THIS), {rtA, thisA});
@@ -64791,7 +64802,7 @@ struct JitLower {
           if (hoistedObjSid[i] != 0)
             anyHoistObj = true;
       bool needNumGuard = false;
-      if (!selfIn) {
+      if (!checkedIn) {
         for (u32 i = 0; i < jf->nparams && i < 32; i++)
           if ((hoistedNumMask & (1u << i)) && !(inl && inl->inNumArgs && (*inl->inNumArgs)[i]))
             needNumGuard = true;
@@ -64808,15 +64819,15 @@ struct JitLower {
         if (entryNumArrMask != 0)
           useHoistProtoEpoch = true;
       }
-      bool needI32Guard = (!selfIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && lt.verifiedI32Params != 0);
-      bool needTaEpGuard = (!selfIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && (!safeGlobalTaKinds.empty() || !safeUpvalTaKinds.empty()));
+      bool needI32Guard = (!checkedIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && lt.verifiedI32Params != 0);
+      bool needTaEpGuard = (!checkedIn && fixedArity && !unifiedOsr && osrPc == UINT32_MAX && (!safeGlobalTaKinds.empty() || !safeUpvalTaKinds.empty()));
       hasTaEpGuard = needTaEpGuard;
-      bool needEaGuard = (!selfIn && (!eaGlobalGuards.empty() || !eaUpvalGuards.empty() || !eaExtUvGuards.empty() || !eaNoPropsGuards.empty() || needEaProtoEpoch || !hoistNumShapeMasks.empty()));
+      bool needEaGuard = (!checkedIn && (!eaGlobalGuards.empty() || !eaUpvalGuards.empty() || !eaExtUvGuards.empty() || !eaNoPropsGuards.empty() || needEaProtoEpoch || !hoistNumShapeMasks.empty()));
       bool anyHoistArrIntBail = false;
       for (u32 i = 0; i < jf->nlocals; i++)
         if (hoistedArrIntBail[i])
           anyHoistArrIntBail = true;
-      if (selfIn) {
+      if (checkedIn) {
         for (u32 i = 0; i <= jf->nparams; i++)
           if (hoistedObjSid[i] != 0)
             hoistedObjPtr[i] = ptrOf(f, initB, (i == thisObjIdx) ? thisA : fixedArgs[i]);
@@ -81841,7 +81852,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
 #endif
   if (root->isLazy || (root->hasTry && (osrPc != UINT32_MAX || !canJitTryProto(root))) || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
-  if (__builtin_expect(asyncJit.hasReady.load(std::memory_order_relaxed), 0))
+  if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
   if (execDeadlineMs > 0.0 && vmNowMs() + 25.0 >= execDeadlineMs)
     return false;
@@ -83581,7 +83592,7 @@ bool JSRuntime::canJitTryProto(const JSProto* p) {
         opt.noLoopVec = true;
       }
     }
-    opt.verifyIr = false;
+    opt.verifyIr = jitPace != 0;
     opt.dumpIr = false;
     auto job = std::make_unique<VmAsyncJob>();
     job->tag = (u64)osrPc;
@@ -86341,15 +86352,16 @@ template <typename F>
 }
 
 // Runs scripts of one runtime as interpreter and JIT, script and eval code, with functions compiled at once and at
-// their first call, they collect failures in `bad`
+// their first call, and with the code of the compiler threads as soon as it is asked for; they collect failures in `bad`
 // Each script leaves what went wrong in `bad`, which is read before the next one starts; the last one has to have it
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1) {
   bool ok = true;
-  for (int mode = 0; mode < 8; mode += step) {
+  for (int mode = 0; mode <= 8; mode = mode < 8 ? std::min(mode + step, 8) : 9) {
     JSRuntime rt(false);
-    rt.verifyIr = verifyIr;
-    rt.jitEnabled = (mode & 1) != 0;
+    rt.verifyIr = verifyIr && mode < 8;  // it would keep the compiler threads off, which check their code with jitPace
+    rt.jitEnabled = (mode & 1) != 0 || mode == 8;
+    rt.jitPace = mode == 8;
     rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
     u32 rejected = 0;
     rt.hostUnhandledRejection = [](JSRuntime* r, JSObject*, JSVal v, void* n) {
@@ -86843,6 +86855,38 @@ t("typeof", () => { typeof q; let q; });
 t("block", () => { { w = 1; } let w; return "no"; });
 t("label", () => { l: { l2 = 1; } let l2; return "no"; });
 for (const n in WANT) if (got[n] !== WANT[n]) bad.push(n + ": " + got[n]);
+)JS";
+
+// A function that calls itself and is put into itself: each level checks what it gets
+static const char* const kCopiedCallScript = R"JS(
+var bad = [];
+const check = (what, got, want) => { if (!Object.is(got, want) && !bad.some(b => b.startsWith(what))) bad.push(what + ": " + String(got) + " instead of " + String(want)); };
+let depth = 0, outside = 1;
+const nums = { b: 2.5, get g() { return 1; } }, list = { v: 1, next: null, get g() { return 1; } }, self = globalThis;
+list.next = list;
+const s1 = { v: 1, next: null }, s2 = { w: 5, v: 2, next: s1 }, s3 = { x: 7, w: 6, v: 3, next: s2 }, s4 = { v: 4, next: s3 };
+function half(a, b) { depth++; return depth < 18 ? half(nums.b, a + a) : b; }
+function sum(o, a, i) { return i < 20 ? sum(o.next, o.v, i + 1) + a : a; }
+function own(n) { return n > 0 ? own(n - 1) + (this === self ? 1 : 100) : 0; }
+function shapes(o) { return o.next ? shapes(o.next) * 10 + o.v : o.v; }
+function first(o) { const n = o.next; return n ? first(n) + o.v * 1.5 : o.v; }
+function text(n) { return n > 0 ? text(n - 1) + outside : 0; }
+for (let i = 0; i < 3000; i++) {
+  depth = 0;
+  check("number from a property", half(1.5, 1), 5);
+  check("numbers of a list", sum(list, 2, 0), 22);
+  check("this", own(9), 9);
+  check("number outside", text(4), 4);
+  const f = { v: 1, next: { v: 2, next: null } };
+  check("one shape", shapes(f), 21);
+  check("one shape, numbers", first(f), 3.5);
+}
+outside = "a";
+for (let i = 0; i < 2000; i++) {
+  check("text outside", text(4), "0aaaa");
+  check("other shapes", shapes(s4), 4 + 30 + 200 + 1000);
+  check("other shapes, numbers", first(s4), 14.5);
+}
 )JS";
 
 // Programs with errors, which the parser, the early errors and the compiler find, and errors that pass natives and functions with try
@@ -94995,6 +95039,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
       if (!runScriptRegressions(what, {src}, verifyIr))
         ok = false;
+    ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
     if (!runFailedCodeRegressions())
       ok = false;
     if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
@@ -95027,6 +95072,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
 #ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
   bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false;
+  u32 jitPace = 0;
   size_t lazyMinSource = 4096;
   int fileIdx = -1;
   for (int i = 1; i < argc; i++) {
@@ -95040,6 +95086,8 @@ int main(int argc, char** argv) {
         dumpIr = true;
       else if (a == "--verify-ir")
         verifyIr = true;
+      else if (a.rfind("--jit-pace=", 0) == 0)
+        jitPace = (u32)strtoul(a.c_str() + 11, nullptr, 10);
       else if (a == "--stats")
         showStats = true;
       else if (a == "--lazy")
@@ -95069,6 +95117,7 @@ int main(int argc, char** argv) {
   if (showStats)
     rt.stats = true;
   rt.jitEnabled = !forceInterp;
+  rt.jitPace = jitPace;
   rt.lazyMinSource = lazyMinSource;
   {
     std::string fpath(argv[fileIdx]);
