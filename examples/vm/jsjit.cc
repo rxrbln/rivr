@@ -35262,11 +35262,20 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
   return rv;
 }
 // Compiled code calls this, then setjmp(), before its first try. The frame is in errTop while the code is in one
-static JSVal js_try_enter(JSRuntime* rt, ErrFrame* ef, JSProto* p) {
+// With `region` it goes on in a loop that the interpreter began inside of this try, and replaces its frames
+static JSVal js_try_enter(JSRuntime* rt, ErrFrame* ef, JSProto* p, uintptr_t region) {
   ef->gen = nullptr;
   ef->jit = p;
-  ef->jitRegion = 0;
+  ef->jitRegion = (u32)region;
+  for (u32 d = p->tryDepth((u32)region); d; d--) {
+    for (OpenIter& oi : rt->openIters)
+      if (oi.errFrame == rt->errTop)
+        oi.errFrame = ef, oi.tryDepth = d;
+    rt->errTop = rt->errTop->prev;
+  }
   rt->fillErrFrame(*ef);
+  if (region)
+    rt->errTop = ef;
   return JS_UNDEF;
 }
 // After an error: the number of the try whose handler runs now, in the one around it
@@ -47704,7 +47713,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if constexpr (!IsGen) {
         if (tgt < pc) {
           proto->totalBackedges++;
-          if (allowOsr && vtop == stBase && jitEnabled && !proto->hasTry) {
+          if (allowOsr && vtop == stBase && jitEnabled && canJitTry(proto)) {
             JSVal osrRes;
             vmClearRegisters();  // they would stay saved for as long as the loop runs
             if (tryOsrJump(proto, cl, thisVal, locBase, savedTop, tgt, osrRes))
@@ -50847,7 +50856,7 @@ struct JitLower {
         {"js_ta_copy_fwd", (void*)&js_ta_copy_fwd, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, kValTy}},
         {"js_arr_foreach_get", (void*)&js_arr_foreach_get, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_mark_obj_slot_poly", (void*)&js_mark_obj_slot_poly, IT_VOID, 3, {IT_W, IT_W, IT_W}},
-        {"js_try_enter", (void*)&js_try_enter, kValTy, 3, {IT_W, IT_W, IT_W}},
+        {"js_try_enter", (void*)&js_try_enter, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
         {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
         {"js_try_caught", (void*)&js_try_caught, IT_W, 2, {IT_W, IT_W}},
     };
@@ -59163,6 +59172,12 @@ struct JitLower {
       }
     }
 
+    std::vector<JSProto::TryRegion> tryRegions;
+    std::vector<u32> regionAt;
+    if (jf->hasTry && !inl && !isGen)
+      regionAt = findTryRegions(jf, tryRegions);
+    const u32 osrRegion = entryPc && entryPc < regionAt.size() ? regionAt[entryPc] : 0;  // a loop inside of this try goes on here
+
     std::vector<int> depth(n, -1);
     std::vector<u32> wl = {entryPc};
     depth[entryPc] = 0;
@@ -59174,6 +59189,8 @@ struct JitLower {
         wl.push_back(t);
       }
     };
+    for (u32 k = osrRegion; k; k = tryRegions[k - 1].outer)
+      pushSt(tryRegions[k - 1].catchPc, 0);
     while (!wl.empty()) {
       u32 pc = wl.back();
       wl.pop_back();
@@ -59256,14 +59273,12 @@ struct JitLower {
     // Its try: one frame for errors, and behind it a copy of each local that a handler reads. Calls see both, so each
     // store before one is made
     Inst *tryFrame = nullptr, *tryPrev = nullptr;
-    std::vector<JSProto::TryRegion> tryRegions;
-    std::vector<u32> regionAt;
     std::vector<i64> tryCopyAt(jf->nlocals, 0);
     std::unordered_set<const Block*> tryEntries;
     u32 singleTry = UINT32_MAX;
     if (jf->hasTry && !inl && !isGen) {
-      regionAt = findTryRegions(jf, tryRegions);
-      singleTry = findSingleTry(jf, tryRegions);  // calls that do not get there pay nothing
+      if (!osrRegion)
+        singleTry = findSingleTry(jf, tryRegions);  // calls that do not get there pay nothing
       u64 read = 0;
       for (const u64 l : localsOfHandlers(jf))
         read |= l;
@@ -60508,7 +60523,7 @@ struct JitLower {
 
     // An error comes back from setjmp() once more: to the handler of the try that the code was in
     const auto emitTryEnter = [&](Block* b) {
-      callH(f, b, getH(H_TRY_ENTER), {rtA, tryFrame, kW(f, b, (i64)(uintptr_t)jf)});
+      callH(f, b, getH(H_TRY_ENTER), {rtA, tryFrame, kW(f, b, (i64)(uintptr_t)jf), kW(f, b, osrRegion)});
       tryPrev = ldOffPtr(f, b, tryFrame, (i64)offsetof(ErrFrame, prev), TC_GC_STATE);
       Inst* again = callH(f, b, getH(H_TRY_SETJMP), {tryFrame}, IT_W);  // an int
       if constexpr (kVmIs64)
@@ -80952,7 +80967,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   if (!mayRunCompiled(root))
     return false;
   const RealmOf realm(this, root->callScope);
-  if (root->isLazy || (root->hasTry && (osrPc != UINT32_MAX || !canJitTry(root))) || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
+  if (root->isLazy || !canJitTry(root) || root->isAsync || root->jitTooLarge || (osrPc != UINT32_MAX && root->elideArgsLocal != UINT32_MAX))
     return false;
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
@@ -82228,7 +82243,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   }
 
   // Declare batch IRFuncs (unify normal + OSR entry into ONE IRFunc when !skipNonOsrRoot!)
-  bool unifiedRootOsr = (osrPc != UINT32_MAX && !skipNonOsrRoot && !root->hasArguments && !root->hasRest);
+  bool unifiedRootOsr = (osrPc != UINT32_MAX && !skipNonOsrRoot && !root->hasTry && !root->hasArguments && !root->hasRest);
   u32 genRootFnIdx = UINT32_MAX;
   std::unordered_map<JSProto*, BatchEntry> batchMap;
   for (size_t i = 0; i < batch.size(); i++) {
@@ -86054,6 +86069,31 @@ function thrown(i) { const a = pair(i); try { throw i; } finally { kept[1] = pai
 function constant(i) { const a = pair(i), c = 1; try { c = 2; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
 function readLater(i) { const a = pair(i); try { return later; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
 function writeNone(i) { "use strict"; const a = pair(i); try { noSuchName = a; } catch (e) { kept[1] = e; return a[0] + a[1].i; } }
+)JS";
+
+// Loops with try, and in one, that go on as compiled code while they run
+static const char* const kTryOsrScript = R"JS(
+var bad = [];
+{
+  const N = 9000, thr = (x, at) => { if (x % 1000 === at) throw x; return x; }, closed = [];
+  const check = (what, got, want) => { if (String(got) !== String(want)) bad.push(what + ": " + got + " instead of " + want); };
+  const list = log => ({ [Symbol.iterator]() { let i = 0; return { next: () => ({ done: i >= N, value: i++ }), return() { closed.push(log); return {}; } }; } });
+  check("try in the loop", (() => { let s = 0, e = 0; for (let i = 0; i < N; i++) try { s += thr(i, 999); } catch (x) { e += x; } finally { s++; } return s + "," + e; })(), "40459509,44991");
+  check("loop in the try", (() => { let s = 0, i = 0; try { for (; i < N; i++) s += thr(i, 1234 - 1000 + 8000); } catch (x) { s = -1; } try { for (i = 0; i < N; i++) s += thr(i < 8500 ? 1 : 8777, 777); } catch (x) { return s + "," + i + "," + x; } })(), "40504000,8500,8777");
+  check("two around it", (() => { const r = []; for (let k = 0; k < 2; k++) try { try { for (let i = 0; i < N; i++) { if (i === 8000) { r.push(k); thr(5, 5); } } } finally { r.push("f" + k); thr(7, 7); } } catch (x) { r.push(x); } return r; })(), "0,f0,7,1,f1,7");
+  check("error that leaves the function", (() => { let i = 0, n = 0; const f = () => { try { for (;; i++) if (i === N) thr(3, 3); } finally { n++; } }; try { f(); } catch (x) { return [i, n, x]; } })(), [N, 1, 3]);
+  check("return out of it", (() => { let n = 0; const f = () => { try { try { for (let i = 0; ; i++) if (i === N) return i; } finally { n++; } } finally { n += 10; } }; return [f(), n]; })(), [N, 11]);
+  check("error after it", (() => { const f = () => { try { for (let i = 0; ; i++) if (i === N) return i; } catch { return -1; } }; try { f(); thr(1, 1); } catch (x) { return x; } })(), 1);
+  check("iterator of a loop around the try", (() => { let s = 0; for (const x of list("a")) { try { s += thr(x, 500); } catch { s -= 1; } if (x === N - 5) break; } return s; })(), (() => { let s = 0; for (let x = 0; x <= N - 5; x++) s += x % 1000 === 500 ? -1 : x; return s; })());
+  check("iterator in the try", (() => { let s = 0; try { for (const x of list("b")) { s++; if (x === N - 7) thr(9, 9); } } catch (x) { return s + "," + x; } })(), N - 6 + ",9");
+  check("iterator between two", (() => { const r = []; try { for (const a of list("c")) { try { for (const x of list("d")) if (x === N - 7) thr(9, 9); } catch (x) { r.push(x); } if (a === 1) thr(8, 8); } } catch (x) { r.push(x); } return r; })(), "9,9,8");
+  check("closed", closed, "a,b,d,d,c");
+  check("locals", (() => { const o = { n: 0 }; let t = "x", d = 0.5, c = 0; const add = () => { c++; }; try { for (let i = 0; i < N; i++) { o.n++; d += 0.5; add(); if (i % 3000 === 0) t += i; if (i === N - 1) thr(1, 1); } } catch (x) { return [o.n, t, d, c, x]; } })(), "9000,x030006000,4500.5,9000,1");
+  check("arguments", (function (a) { let s = 0; for (let i = 0; i < N; i++) try { arguments[0] = i; s += thr(a, 1); } catch { s += arguments.length; } return s; })(1, 2, 3), 40495500 - 36009 + 27);
+}
+let top1 = 0;
+for (let i = 0; i < 9000; i++) try { if (i % 4000 === 1) throw i; top1++; } catch (e) { top1 += e; }
+if (top1 !== 8997 + 12003) bad.push("script: " + top1);
 )JS";
 
 // Functions with try that use more than their own locals
@@ -95048,6 +95088,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
+    ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
     ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
