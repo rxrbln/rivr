@@ -62,6 +62,7 @@ struct CTok {
 };
 
 int cPrec(u16 k);  // of a binary operator, 0 for none
+bool cIntSuffix(const char* s, bool& uns, u32* longs = nullptr);
 // a character of the source's UTF-8, or an escape sequence
 u32 cWideChar(const char*& p);
 // the value of a character constant from after its opening quote
@@ -91,7 +92,7 @@ void cCompile(const Vec<const char*>& paths, const Target& T, const Vec<const ch
 // the macros defined before a source's first line
 void cPredefine(const Target& T, StrBuf& out, u32 cStd = 2011, bool cxx = false, u32 cxxStd = 1998);
 bool cUnsignedChar(const Target& T);
-bool cHasBuiltin(Sym s, bool cxx);  // __has_builtin
+bool cHasBuiltin(Sym s, const Target& T, bool cxx);  // __has_builtin
 bool cHasAttribute(std::string_view s, const Target& T, bool cxx);
 
 // parser state to restore, also when an error leaves its scope for a CTry

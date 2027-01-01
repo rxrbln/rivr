@@ -2594,13 +2594,13 @@ Expr* CParser::primary() {
     return e;
   }
   if (s == "__builtin_return_address" && k(1) == T_LPAREN) {
+    if (!cHasBuiltin(t.s, T, cxx))
+      cError(l, "a program for target '%s' cannot read its return address", T.name);
     at += 2;
     const i64 level = constInt("a level");
     expect(T_RPAREN);
     if (level < 0)
       cError(l, "negative level for '__builtin_return_address'");
-    if (T.cc == CC_BPF)
-      cError(l, "a program for target '%s' cannot read its return address", T.name);
     // of the callers' frames nothing is known
     Expr* e = mk(EK::Call, types.ptr(types.tvoid), l);
     if (level)
@@ -3962,19 +3962,27 @@ Expr* CParser::cxxNewExpr(const Loc& l) {
       cError(l, "too many initializers");
     Var* nv = newVar(strtab.internf("__new_n_%u", statics++), tuintptr(), l);
     ss.push(let(nv, countExpr ? countExpr : num(given, tuintptr(), l), l));
-    if (given && countExpr && countExpr->k != EK::Int) {
-      Stmt* few = mkS(SK::If, l);
-      few->e = mkBin(T_LT, nameOf(nv, l), num(given, tuintptr(), l), types.tbool, l);
-      Vec<Expr*> none;
-      few->then_ = exprStmt(cxxCallDirectFn(cxxEhFn("__cxa_throw_bad_array_new_length", types.tvoid, {}, l), none, l));
-      ss.push(few);
-    }
-    if (inner != 1)
-      ss.push(store(nameOf(nv, l), mkBin(T_STAR, nameOf(nv, l), num(inner, tuintptr(), l), tuintptr(), l)));
-    u64 hdrSz = cxxCookie(one, global);
-    size = mkBin(T_STAR, nameOf(nv, l), num(one->size(), tuintptr(), l), tuintptr(), l);
+    // a length that does not fit asks for the greatest size, which no allocation has
+    const u64 max = lowMask(8 * types.ptrBytes), each = inner * one->size();
+    u64 hdrSz = cxxCookie(one, global), extra = hdrSz;
+    if (cxxOverAligned(one) && cxxOwnAligned())
+      extra += one->align();
+    const u64 limit = each ? (max - extra) / each : max;
+    const bool fixed = !countExpr || countExpr->k == EK::Int;
+    if ((countExpr && fixed ? countExpr->ival : given) > limit)
+      cError(l, "the array of 'new' is too large");
+    size = mkBin(T_STAR, nameOf(nv, l), num(each, tuintptr(), l), tuintptr(), l);
     if (hdrSz)
       size = mkBin(T_PLUS, size, num(hdrSz, tuintptr(), l), tuintptr(), l);
+    if (!fixed) {
+      Expr* more = given ? mkBin(T_MINUS, nameOf(nv, l), num(given, tuintptr(), l), tuintptr(), l) : nameOf(nv, l);
+      size = select(mkBin(T_GT, more, num(limit - given, tuintptr(), l), types.tbool, l), num(max, tuintptr(), l), size, l);
+    }
+    Var* sizeV = newVar(strtab.internf("__new_s_%u", statics++), tuintptr(), l);
+    ss.push(let(sizeV, size, l));
+    size = nameOf(sizeV, l);
+    if (inner != 1)
+      ss.push(store(nameOf(nv, l), mkBin(T_STAR, nameOf(nv, l), num(inner, tuintptr(), l), tuintptr(), l)));
     Type *pu8 = types.ptr(types.tu8), *pone = types.ptr(one);
     Var* rawV = newVar(strtab.internf("__new_raw_%u", statics++), pu8, l);
     Expr* raw = allocate(true);

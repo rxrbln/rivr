@@ -59,7 +59,7 @@ struct Eval {
   ConstSource* src = nullptr;
   const u32 word;
   Vec<Obj> objs;
-  Vec<u32> ofGlobal, ofFunc;  // object + 1
+  IdVec<u32> ofGlobal, ofFunc;  // object + 1
 
   Eval(IRModule& m, const Vec<u8>& k, u32 g, bool fl) : M(m), known(k), self(g), flip(fl), word(m.ptrBits / 8) {
     ofGlobal.resize(m.globals.n);

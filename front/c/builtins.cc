@@ -154,6 +154,7 @@ static const CBuiltin builtins[] = {
     {"ia32_pause", BK_ELSEWHERE},
     {"trap", BK_ELSEWHERE},
     {"prefetch", BK_ELSEWHERE},
+    {"return_address", BK_ELSEWHERE},
     {"constant_p", BK_ELSEWHERE},
     {"is_constant_evaluated", BK_ELSEWHERE},
     {"offsetof", BK_ELSEWHERE},
@@ -1086,8 +1087,13 @@ Expr* CParser::builtin(Sym s, const Loc& l) {
 
 }  // namespace rivr_c
 
-bool cHasBuiltin(Sym s, bool cxx) {
+bool cHasBuiltin(Sym s, const Target& T, bool cxx) {
   std::string_view n = S(s), pre = "__builtin_";
-  return rivr_c::builtinOf(s).b || rivr_c::CParser::isAtomicBuiltin(n) || (cxx ? rivr_c::CParser::cxxIsTypeTraitName(n) : n == "__builtin_choose_expr" || n == "__builtin_types_compatible_p") ||
+  if (n == "__builtin_return_address")
+    return T.cc != CC_BPF;
+  u32 op, sources, last;
+  bool word;
+  return rivr_c::builtinOf(s).b || rivr_c::riscvBuiltinOp(T, n, op, sources, last, word) || rivr_c::CParser::isAtomicBuiltin(n) ||
+         (cxx ? rivr_c::CParser::cxxIsTypeTraitName(n) : n == "__builtin_choose_expr" || n == "__builtin_types_compatible_p") ||
          (n.substr(0, pre.size()) == pre && rivr_c::isOverflow(n.substr(pre.size())));
 }

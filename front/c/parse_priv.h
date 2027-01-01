@@ -1868,7 +1868,7 @@ struct CParser : ConstHooks {
   static Type* fnQuals(Type* f, u8 quals) {
     Type::Ident id;
     id.quals = quals;
-    f = types.fn(f->elem, f->params);
+    f = types.fn(f->elem, f->params, f->variadic, f->cConv);
     return quals ? types.kin(f, id) : f;
   }
   Type* volatOf(Type* t) const {
@@ -2536,6 +2536,8 @@ struct CParser : ConstHooks {
     return x;
   }
   i64 constOf(Expr* e, const char* what, const Loc& l) {
+    if (e->noConst)
+      cError(l, "%s has to be an integer constant", what);
     bool saved = strictConst;
     strictConst = !cxx;
     e = foldWord(e, l);
@@ -2565,6 +2567,8 @@ struct CParser : ConstHooks {
     return sfinae([&] { iv = constant(raw); }) ? iv : nullptr;
   }
   Expr* constant(Expr* e) {
+    if (e->noConst)
+      cError(e->loc, "the initializer of a static object has to be constant");
     if (e->k == EK::Str && e->ty->kind == Type::Array)  // of an #embed
       return e;
     if (cxx && e->k == EK::Name && e->var && e->var->value)
@@ -2851,10 +2855,11 @@ struct CParser : ConstHooks {
   Expr* wideCall(const char* name, Vec<Expr*>& args, const Loc& l);
   Words floatWords(Expr* e, Vec<Stmt*>& ss);
   Expr* wideToFloat(const Words& w, bool sign, Type* t, const Loc& l);
-  void wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l);
+  void wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l, bool& noConst);
   Expr* wideOfWords(Type* t, Expr* lo, Expr* hi, Vec<Stmt*>& ss, const Loc& l);
   Expr* toWide(Expr* e, Type* t);
   Expr* wideConst(Expr* e);
+  Expr* notConst(Expr* e);
   Expr* fromWide(Expr* e, Type* t);
   Expr* wideUnary(Tok op, Expr* e, const Loc& l);
   Expr* wideBinary(Tok op, Expr* a, Expr* b, const Loc& l);

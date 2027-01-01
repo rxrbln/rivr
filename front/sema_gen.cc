@@ -187,7 +187,7 @@ RIVR_NOINLINE void Sema::vtable(StructDecl* d) {
     Expr* a = mkExpr(EK::Addr, d->loc);
     a->fn = f;
     a->ty = pu8;
-    f->used = true;
+    use(f);
     es.push(a);
   }
   lit->args = m.A.slice(es);
@@ -254,7 +254,7 @@ RIVR_NOINLINE Type* Sema::resolvedCall(Expr* e, u32 from) {
   Func* f = e->fn;
   signature(f);
   if (f != fn)
-    f->used = true;
+    use(f);
   u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
   const char* nm = f->member ? S(f->mname) : S(f->name);
   checkArity(e->loc, nm, f, e->args.n - self, self);
@@ -529,7 +529,7 @@ RIVR_NOINLINE Func* Sema::implicitMember(StructDecl* d, u8 kind) {
   f->mname = d->name;
   f->mpub = true;  // implicit members are public
   f->loc = d->loc;
-  f->used = true;
+  use(f);
   f->name = strtab.internf(kind == MK_DTOR ? "%s.~%s" : "%s.%s.0", S(d->name), S(d->name));
   Vec<Param> ps;
   Param p{};
@@ -575,7 +575,7 @@ RIVR_NOINLINE void Sema::members(StructDecl* d) {
     Func* f = d->funcs[k];
     f->pub = d->pub && (f->mpub || f->member == MK_DTOR);
     if (f->member == MK_CTOR || f->member == MK_DTOR)
-      f->used = true;
+      use(f);
     if (d->isUnion && (f->member == MK_CTOR || f->member == MK_DTOR))
       errorAt(f->loc, "a union has no constructors or destructor");
     if (f->member == MK_METHOD || f->member == MK_STATIC) {
@@ -980,7 +980,7 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   }
   e->fn = f;
   if (f != fn)
-    f->used = true;
+    use(f);
   checkArity(e->loc, S(g->name), f, e->args.n, 0);
   checkCallArgs(f, e->args);
   return f->ret;

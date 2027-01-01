@@ -11,6 +11,7 @@
 struct Sema {
   Module& m;
   Vec<Func*> fnBySym;
+  Vec<Func*> pending;
   Vec<StructDecl*> structBySym;
   Vec<EnumDecl*> enumBySym;
   Vec<Generic*> genBySym;
@@ -412,5 +413,6 @@ struct Sema {
   // instance (and every copy of an inline for)
   Vec<Var*> instVars;
   void unusedInstVars();
+  void use(Func* f);
   void run();
 };

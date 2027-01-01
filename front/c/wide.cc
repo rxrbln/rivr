@@ -53,6 +53,9 @@ Expr* CParser::kept(Expr* e, Vec<Stmt*>& ss) { return e->k == EK::Int ? e : name
 CParser::Words CParser::wideWords(Expr* e, Vec<Stmt*>& ss) {
   Loc l = e->loc;
   if (wideOf(e->ty)) {
+    if (e->k == EK::Name && e->var && e->var->global)
+      if (Expr* c = wideConst(e))
+        e = c;
     // a literal, a word left out is 0
     auto word = [&](u32 i) { return i < e->args.n && e->args[i] ? e->args[i] : num(0, types.tu64, l); };
     if (e->k == EK::StructLit && word(0)->k == EK::Int && word(1)->k == EK::Int)
@@ -133,8 +136,11 @@ Expr* CParser::wideToFloat(const Words& w, bool sign, Type* t, const Loc& l) {
 }
 
 // x to its quotient or remainder by y
-void CParser::wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l) {
+void CParser::wideDivide(bool rem, bool sign, Words& x, const Words& y, Vec<Stmt*>& ss, const Loc& l, bool& noConst) {
   Type* u = types.tu64;
+  bool overflow = sign && x.lo->k == EK::Int && x.hi->k == EK::Int && y.lo->k == EK::Int && y.hi->k == EK::Int &&
+                  !x.lo->ival && x.hi->ival == (u64)1 << 63 && y.lo->ival == ~0ull && y.hi->ival == ~0ull;
+  noConst |= overflow && cxx && !m.wrapv;
   if (x.lo->k == EK::Int && x.hi->k == EK::Int && y.lo->k == EK::Int && y.hi->k == EK::Int && (y.lo->ival | y.hi->ival)) {
     u64 n[2] = {x.lo->ival, x.hi->ival}, d[2] = {y.lo->ival, y.hi->ival}, r[2] = {0, 0};
     auto negate = [](u64* v) {
@@ -199,13 +205,20 @@ Expr* CParser::toWide(Expr* e, Type* t) {
     return e;
   Vec<Stmt*> ss;
   Words w = wideWords(e, ss);
-  return wideOfWords(t, w.lo, w.hi, ss, e->loc);
+  Expr* x = wideOfWords(t, w.lo, w.hi, ss, e->loc);
+  x->noConst |= e->noConst;
+  return x;
 }
 
 // the constant value of e, null for none
 Expr* CParser::wideConst(Expr* e) {
+  if (e->noConst)
+    return nullptr;
   if (e->k == EK::StructLit)
     return e;
+  if (e->k == EK::Name && e->var && e->var->global && !e->var->replaceable && !e->ty->vol)
+    if (Expr* v = value(e->var); v && !v->noConst && v->k == EK::StructLit)
+      return v;
   Expr* x = zero(e->ty->plain(), e->loc);
   for (u32 i = 0; i < x->args.n; i++) {
     i64 v;
@@ -216,6 +229,14 @@ Expr* CParser::wideConst(Expr* e) {
   return x;
 }
 
+// e as no constant, which no operator folds either
+Expr* CParser::notConst(Expr* e) {
+  Vec<Stmt*> none;
+  e = seq(none, e);
+  e->noConst = true;
+  return e;
+}
+
 Expr* CParser::fromWide(Expr* e, Type* t) {
   if (!isScalar(t))
     cError(e->loc, "cannot convert __int128");
@@ -223,10 +244,12 @@ Expr* CParser::fromWide(Expr* e, Type* t) {
   Words w = wideWords(e, ss);
   if (t->isFloat()) {
     Expr* x = wideToFloat(w, wideOf(e->ty) == 1, t, e->loc);
-    return ss.n ? seq(ss, x) : x;
+    x = ss.n ? seq(ss, x) : x;
+    return e->noConst ? notConst(x) : x;
   }
   Expr* x = t->kind == Type::Bool ? isTrue(binary(T_PIPE, w.lo, w.hi, e->loc)) : cast(w.lo, t);
-  return ss.n ? seq(ss, x) : x;
+  x = ss.n ? seq(ss, x) : x;
+  return e->noConst ? notConst(x) : x;
 }
 
 Expr* CParser::wideUnary(Tok op, Expr* e, const Loc& l) {
@@ -244,6 +267,8 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   bool sign = wideOf(a->ty) != 2 && (sh || wideOf(b->ty) != 2);
   Vec<Stmt*> ss;
   Words x = wideWords(a, ss), y = wideWords(b, ss);
+  bool noConst = a->noConst || b->noConst ||
+                 (sh && y.lo->k == EK::Int && y.hi->k == EK::Int && (y.hi->ival || y.lo->ival >= 128));
   auto get = [&](Expr* e) { return A.make<Expr>(*e); };
   // constant operands give a constant, also where there is no function for variables
   auto op2 = [&](Tok o, Expr* p, Expr* q, Type* t) {
@@ -252,12 +277,15 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   auto bin = [&](Tok o, Expr* p, Expr* q) { return op2(o, p, q, u); };
   auto rel = [&](Tok o, Expr* p, Expr* q) { return op2(o, p, q, types.tbool); };
   auto k = [&](u64 v) { return num(v, u, l); };
-  auto result = [&](Expr* e) { return ss.n ? seq(ss, e) : e; };
+  auto result = [&](Expr* e) {
+    e = ss.n ? seq(ss, e) : e;
+    return noConst ? notConst(e) : e;
+  };
   Expr *lo = nullptr, *hi = nullptr;
   switch (op) {
   case T_SLASH:
   case T_PERCENT:
-    wideDivide(op == T_PERCENT, sign, x, y, ss, l);
+    wideDivide(op == T_PERCENT, sign, x, y, ss, l, noConst);
     lo = x.lo;
     hi = x.hi;
     break;
@@ -334,7 +362,22 @@ Expr* CParser::wideBinary(Tok op, Expr* a, Expr* b, const Loc& l) {
   }
   default: cError(l, "invalid operands %s and %s", tn(a->ty), tn(b->ty));
   }
-  return wideOfWords(wideType(sign, l), lo, hi, ss, l);
+  bool known = lo->k == EK::Int && hi->k == EK::Int;
+  for (Expr* e : {x.lo, x.hi, y.lo, y.hi})
+    known &= e->k == EK::Int;
+  if (known && sign && cxx && !m.wrapv) {
+    u64 p = x.hi->ival, q = y.hi->ival, r = hi->ival;
+    if (op == T_PLUS || op == T_MINUS) {
+      noConst |= ((op == T_PLUS ? ~(p ^ q) : p ^ q) & (p ^ r)) >> 63;
+    } else if (op == T_STAR && (y.lo->ival | q)) {  // a product that fits has x as its quotient by y
+      Words back{lo, hi};
+      wideDivide(false, true, back, y, ss, l, noConst);
+      noConst |= back.lo->ival != x.lo->ival || back.hi->ival != p;
+    }
+  }
+  Expr* r = wideOfWords(wideType(sign, l), lo, hi, ss, l);
+  r->noConst |= noConst;
+  return r;
 }
 
 }  // namespace rivr_c

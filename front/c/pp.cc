@@ -7,12 +7,35 @@
 #include "codegen/riscv/riscv.h"
 #include "codegen/x86/x86.h"
 #include "comp/compile.h"
+#include <errno.h>
 #include <float.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 CTry* cSfinaeJmp = nullptr;
 CSaved* cSaved = nullptr;
+
+bool cIntSuffix(const char* s, bool& uns, u32* longs) {
+  bool u = false;
+  u32 l = 0;
+  char lc = 0;
+  for (; *s; s++)
+    if ((*s | 32) == 'u') {
+      if (u)
+        return false;
+      u = true;
+    } else if ((*s | 32) == 'l') {
+      if (l == 2 || (l == 1 && (*s != lc || (s[-1] | 32) != 'l')))
+        return false;
+      lc = *s;
+      l++;
+    } else
+      return false;
+  uns |= u;
+  if (longs)
+    *longs += l;
+  return true;
+}
 
 void cError(const Loc& l, const char* fmt, ...) {
   if (cSfinaeJmp) {
@@ -1353,17 +1376,24 @@ struct PP {
       case C_NUM: {
         const char* s = S(x.s);
         bool bin = s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
+        const char* start = bin ? s + 2 : s;
         char* e;
-        r.v = strtoull(bin ? s + 2 : s, &e, bin ? 2 : 0);
-        if (bin && e == s + 2)
+        errno = 0;
+        r.v = strtoull(start, &e, bin ? 2 : 0);
+        if (e == start)
           cError(x.loc, "'%s' is no integer constant", s);
-        for (; *e; e++) {
-          r.uns |= *e == 'u' || *e == 'U';
-          if (!cxx && (std::string_view(e, 2) == "wb" || std::string_view(e, 2) == "WB"))
-            e++;
-          else if (*e != 'u' && *e != 'U' && *e != 'l' && *e != 'L')
-            cError(x.loc, "'%s' is no integer constant", s);
+        if (errno)
+          cError(x.loc, "'%s' is too large", s);
+        if (std::string_view x = e; !cxx && x.size() > 1) {
+          bool un = (x[0] | 32) == 'u', back = !un && (x.back() | 32) == 'u';
+          x = x.substr(un, x.size() - un - back);
+          if (x == "wb" || x == "WB") {
+            r.uns = un || back;
+            e += strlen(e);
+          }
         }
+        if (!cIntSuffix(e, r.uns))
+          cError(x.loc, "'%s' is no integer constant", s);
         r.uns |= (i64)r.v < 0;
         return r;
       }
@@ -1509,7 +1539,7 @@ struct PP {
           }
           std::string_view sv = arg ? S(arg) : std::string_view();
           if (at.s == sHasBuiltin)
-            yes = arg && cHasBuiltin(arg, cxx);
+            yes = arg && cHasBuiltin(arg, *target, cxx);
           else if (at.s == sHasAttr)
             yes = cHasAttribute(sv, *target, cxx);
           else if (at.s == sHasCAttr || at.s == sHasCppAttr)

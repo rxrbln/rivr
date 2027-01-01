@@ -4162,9 +4162,8 @@ Expr* CParser::number(const CTok& t) {
   if (errno)
     cError(t.loc, "'%s' is too large", p);
   char* sfxStart = e;
-  bool u = false, badSfx = false;
+  bool u = false;
   u32 l = 0;
-  char lc = 0;
   // the suffixes of Microsoft's headers: i64, ui64 (and of 8 to 32 bits)
   if (T.pe) {
     std::string_view x = e;
@@ -4194,25 +4193,7 @@ Expr* CParser::number(const CTok& t) {
       return num(v, bitInt(n, !(un || back)), t.loc);
     }
   }
-  for (; *e; e++)
-    if ((*e | 32) == 'u') {
-      if (u) {
-        badSfx = true;
-        break;
-      }
-      u = true;
-    } else if ((*e | 32) == 'l') {
-      if (l == 2 || (l == 1 && (*e != lc || (e[-1] | 32) != 'l'))) {
-        badSfx = true;
-        break;
-      }
-      lc = *e;
-      l++;
-    } else {
-      badSfx = true;
-      break;
-    }
-  if (badSfx) {
+  if (!cIntSuffix(e, u, &l)) {
     if (cxx && *sfxStart) {
       Sym udlSym = strtab.internf("operator\"\"%s", sfxStart);
       if (Ent* ue = cxxLookupName(udlSym); ue && ue->k == Ent::Overload) {

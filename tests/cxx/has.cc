@@ -16,6 +16,9 @@
 #if !__has_builtin(__builtin_expect_with_probability) || !__has_builtin(__sync_fetch_and_add) || !__has_builtin(__is_enum) || __has_builtin(__builtin_choose_expr) || __has_builtin(__builtin_nonsense)
 #error __has_builtin
 #endif
+#if !defined(__riscv) && __has_builtin(__builtin_riscv_clz_32)
+#error a RISC-V builtin is unavailable on other targets
+#endif
 
 struct Empty {};
 struct Holder {

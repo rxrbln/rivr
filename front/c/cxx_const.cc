@@ -91,6 +91,8 @@ const Expr* CParser::constObject(const Expr* e) const {
 
 // the constant value of e: an address of static storage plus an offset, or an integer
 bool CParser::address(Expr* e, Address& a) const {
+  if (e->noConst)
+    return false;
   auto integer = [&](i64 v) { return a.off = v, true; };
   switch (e->k) {
   case EK::Str: return lvAddress(e, a);
@@ -266,7 +268,7 @@ struct CParser::ConstVars : CSaved {
   void expr(const Expr* e) {
     if (!e)
       return;
-    ok &= !(e->k == EK::Call && e->builtin == BI_SRET_ADDR);
+    ok &= !e->noConst && !(e->k == EK::Call && e->builtin == BI_SRET_ADDR);
     if (e->k == EK::Name && !e->fn && e->var && !e->var->global)
       see(e->var);
     expr(e->a);

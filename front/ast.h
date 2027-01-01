@@ -243,8 +243,9 @@ struct Expr {
   bool cXval : 1;    // C++ xvalue (rvalue reference result)
   bool exact : 1;    // Binary T_SLASH: no remainder (a pointer difference)
   bool noOvf : 1;    // Binary T_SLASH, T_PERCENT: never INT_MIN / -1; clz, ctz: never of 0; + - *: no overflow, << >>: by less than the width (undefined in C)
+  bool noConst : 1;  // undefined as an integer constant expression
   u8 expect : 2;     // a condition expected to be 1 true, 2 false (__builtin_expect)
-  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), exact(false), noOvf(false), expect(0) {}
+  Expr() : multiOk(false), ro(false), lit(0), cRank(0), cConst(false), cXval(false), exact(false), noOvf(false), noConst(false), expect(0) {}
   Loc loc;
   Sym sym = 0;  // C extended Float: the bits above the low 64, a string of 8 bytes
   Type* ty = nullptr;

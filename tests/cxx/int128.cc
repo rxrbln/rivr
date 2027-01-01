@@ -39,6 +39,9 @@ static_assert(thirds(-16) == -6 && double(thirds(16)) == 6.0 && __int128(-2.5) =
 constexpr U128 most = ~U128(0);
 static_assert(most / 10 % 10 == 5 && most % 1000003 == most - most / 1000003 * 1000003);
 static_assert((__int128)1 << 64);
+constexpr __int128 greatest = most >> 1, least = -greatest - 1;
+static_assert(greatest + least == -1 && least / 2 * 2 == least && greatest * -1 == least + 1 && least - least == 0);
+static_assert(((__int128)1 << 63) * -((__int128)1 << 64) == least && (long long)(least + 5) + 1 == 6);
 enum { Seven = (__int128)7 << 70 >> 70 };
 static int table[(__int128)8] = {5, 6, 7, 8};
 

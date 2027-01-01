@@ -6,6 +6,10 @@
 #include <stdarg.h>
 #include "rt.h"
 
+#if !__has_builtin(__builtin_return_address)
+#error __has_builtin must agree with the parser
+#endif
+
 typedef __UINTPTR_TYPE__ addr;
 #define NOT_INLINE __attribute__((noinline))
 void* volatile seen;

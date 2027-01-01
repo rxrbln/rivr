@@ -4454,9 +4454,12 @@ struct Lower {
     Vec<Block*> work;
     auto reaches = [&](Block* to, Inst* p, const Deref* one, bool real) {
       seen.assign(f->blocks.n, 0);
-      for (const Deref& d : derefs)
-        if (one ? &d == one : d.p == p)
-          seen[d.b->id] = 1;
+      if (one)
+        seen[one->b->id] = 1;
+      else
+        for (const Deref& d : derefs)
+          if (d.p == p)
+            seen[d.b->id] = 1;
       auto go = [&](Block* b) {
         if (b && !seen[b->id]) {
           seen[b->id] = 1;
@@ -4479,12 +4482,17 @@ struct Lower {
     };
     for (const Check& c : checks) {
       const Loc& l = c.b->term()->loc;
+      bool first = true, skip = false;
       for (const Deref& d : derefs) {
         bool before = d.p == c.p && d.loc.file == l.file && d.loc.line <= l.line &&
                       (d.loc.line < f->loc.line) == (l.line < f->loc.line);
         if (!before)
           continue;
-        if (reaches(c.b, c.p, nullptr, false) || !reaches(c.b, nullptr, nullptr, true))
+        if (first) {
+          skip = reaches(c.b, c.p, nullptr, false) || !reaches(c.b, nullptr, nullptr, true);
+          first = false;
+        }
+        if (skip)
           break;
         if (!reaches(c.b, c.p, &d, false)) {
           f->nullChecks.push(makePair(d.loc, l));

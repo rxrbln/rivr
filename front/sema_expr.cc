@@ -574,11 +574,11 @@ RIVR_NOINLINE Type* Sema::ctorCall(Expr* e, StructDecl* d) {
   if (needsDtor(d)) {
     if (!access(d, d->dtor->mpub))
       denied(e->loc, d, "destructor", d->name);
-    d->dtor->used = true;
+    use(d->dtor);
   }
   signature(c);
   if (c != fn)
-    c->used = true;
+    use(c);
   checkCallArgs(c, e->args, 0, 1);
   e->k = EK::Ctor;
   e->fn = c;
@@ -745,7 +745,7 @@ Type* Sema::call(Expr* e, Type* ex) {
   }
   signature(f);
   if (f != fn)
-    f->used = true;
+    use(f);
   checkArity(e->loc, S(f->name), f, e->args.n, 0);
   checkCallArgs(f, e->args);
   if (std::string_view(S(f->name)) == "mem_set" && e->args.n == 3 && isZero(e->args[2]) &&
@@ -1024,7 +1024,7 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
     if (e->targs.n) {
       if ((e->fn = instFn(e->sym, e->targs, e->loc))) {
         if (e->fn != fn)
-          e->fn->used = true;
+          use(e->fn);
         t = e->fn->ty;
       }
       break;
@@ -1058,7 +1058,7 @@ RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
       e->fn = f;
       signature(e->fn);
       if (e->fn != fn)
-        e->fn->used = true;
+        use(e->fn);
       t = e->fn->ty;
       break;
     }
@@ -2573,7 +2573,7 @@ void Sema::lifetime(Stmt* s, Type* t) {
   if (needsDtor(d)) {
     if (!access(d, d->dtor->mpub))
       denied(s->loc, d, "destructor", d->name);
-    d->dtor->used = true;
+    use(d->dtor);
     Stmt* x = mkStmt(SK::Expr, s->loc);
     x->e = mkCall(d->dtor, self, s->loc);
     x->e->ty = types.tvoid;

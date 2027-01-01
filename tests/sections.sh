@@ -133,5 +133,21 @@ for g in "" -g; do
 		fails=1
 	fi
 done
+cat > "$d/a.cc" <<'C'
+struct X {
+  int v;
+  X();
+  ~X();
+};
+X::X() : v(7) {}
+X::~X() {}
+C
+"${RIVR:-build/rivr}" -O2 -shared "$d/a.cc" -o "$d/a.so"
+for sym in _ZN1XC1Ev _ZN1XC2Ev _ZN1XD1Ev _ZN1XD2Ev; do
+	if ! nm -D --defined-only "$d/a.so" | grep -q " $sym$"; then
+		echo "FAIL sections: dynamic C++ alias $sym"
+		fails=1
+	fi
+done
 [ $fails = 0 ] && echo "sections passed"
 exit $fails

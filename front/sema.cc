@@ -89,6 +89,7 @@ Type* Types::like(Type* t) {
   q->sign = t->sign;
   q->word = t->word;
   q->variadic = t->variadic;
+  q->cConv = t->cConv;
   q->named = t->named;
   q->elem = t->elem;
   q->len = t->len;
@@ -1759,6 +1760,13 @@ void Sema::unusedInstVars() {
   }
 }
 
+void Sema::use(Func* f) {
+  if (!f->used) {
+    f->used = true;
+    pending.push(f);
+  }
+}
+
 void Sema::run() {
   fnBySym.resize(strtab.size());
   structBySym.resize(strtab.size());
@@ -1879,68 +1887,70 @@ void Sema::run() {
   for (u32 k = 0; k < m.globals.n; k++)
     if (m.globals[k]->var)
       global(m.globals[k]->var);
-  bool more = true;
-  while (more) {
-    more = false;
-    for (u32 k = 0; k < m.funcs.n; k++) {
-      Func* f = m.funcs[k];
-      if (f->checked)
-        continue;
-      bool imp = f->loc.file < srcFiles.n && srcFiles[f->loc.file].imported;
-      bool need = checkAll || !imp || f->used || (!program && f->pub) || f->name == symMain ||
-                  (tgt && tgt->argsFn && S(f->name) == std::string_view(tgt->argsFn)) ||
-                  (tgt && tgt->syscallFn && S(f->name) == std::string_view(tgt->syscallFn));
-      if (!need)
-        continue;
-      f->checked = true;
-      more = true;
-      curFile = f->loc.file;
-      fn = f;
-      depth = f->depth;
-      u32 mark = errorCount();
-      popScope(0);
-      moved.clear();
-      varDepth.clear();
-      scopeDepth = 0;
-      moveLocals.clear();
-      defers.clear();
-      for (Param& p : f->params) {
-        pushScope(p.name, p.var);
-        if (p.var && noCopy(p.var->ty)) {
-          p.var->read = true;
-          StructDecl* d = p.var->ty->plain()->sd;
-          if (d && d->dtor) {
-            if (!access(d, d->dtor->mpub))
-              denied(p.loc, d, "destructor", d->name);
-            d->dtor->used = true;
-          }
+  auto need = [&](Func* f) {
+    bool imp = f->loc.file < srcFiles.n && srcFiles[f->loc.file].imported;
+    return checkAll || !imp || f->used || (!program && f->pub) || f->name == symMain ||
+           (tgt && tgt->argsFn && S(f->name) == std::string_view(tgt->argsFn)) ||
+           (tgt && tgt->syscallFn && S(f->name) == std::string_view(tgt->syscallFn));
+  };
+  // in the order of the source first, then as they are used; bodies add more
+  pending.clear();
+  for (u32 head = 0, seen = 0;;) {
+    for (; seen < m.funcs.n; seen++)
+      if (!m.funcs[seen]->checked && need(m.funcs[seen]))
+        pending.push(m.funcs[seen]);
+    if (head == pending.n)
+      break;
+    Func* f = pending[head++];
+    if (f->checked)
+      continue;
+    f->checked = true;
+    curFile = f->loc.file;
+    fn = f;
+    depth = f->depth;
+    u32 mark = errorCount();
+    popScope(0);
+    moved.clear();
+    varDepth.clear();
+    scopeDepth = 0;
+    moveLocals.clear();
+    defers.clear();
+    for (Param& p : f->params) {
+      pushScope(p.name, p.var);
+      if (p.var && noCopy(p.var->ty)) {
+        p.var->read = true;
+        StructDecl* d = p.var->ty->plain()->sd;
+        if (d && d->dtor) {
+          if (!access(d, d->dtor->mpub))
+            denied(p.loc, d, "destructor", d->name);
+          use(d->dtor);
         }
       }
-      // the value ending the body of a function with a result is returned
-      if (f->ret->kind != Type::Void && f->body->tail) {
-        if (Type* t = valueOf(f->body, f->ret)) {
-          Loc loc = tailLoc(f->body);
-          same(loc, t, f->ret);
-          if (noCopy(f->ret) && !bad(t) && !isMoveValStmt(f->body))
-            copied(loc, f->ret);
-          if (Var* lv = localAddrStmt(f->body))
-            errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
-        }
-      } else {
-        if (f->ret->kind != Type::Void)
-          endsFunc(f->body);
-        stmt(f->body);
-      }
-      for (Var* v : f->vars)
-        if (f->inst)
-          instVars.push(v);
-        else
-          unused(v);
-      if (errorCount() == mark)
-        desugarRaii(f);
-      if (f->inst && errorCount() > mark)
-        noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
     }
+    // the value ending the body of a function with a result is returned
+    if (f->ret->kind != Type::Void && f->body->tail) {
+      if (Type* t = valueOf(f->body, f->ret)) {
+        Loc loc = tailLoc(f->body);
+        same(loc, t, f->ret);
+        if (noCopy(f->ret) && !bad(t) && !isMoveValStmt(f->body))
+          copied(loc, f->ret);
+        if (Var* lv = localAddrStmt(f->body))
+          errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
+      }
+    } else {
+      if (f->ret->kind != Type::Void)
+        endsFunc(f->body);
+      stmt(f->body);
+    }
+    for (Var* v : f->vars)
+      if (f->inst)
+        instVars.push(v);
+      else
+        unused(v);
+    if (errorCount() == mark)
+      desugarRaii(f);
+    if (f->inst && errorCount() > mark)
+      noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
   }
   depth = 0;
   unusedInstVars();

@@ -1734,8 +1734,11 @@ void buildElfDynamic(Vec<u8>& out, Obj& o, ObjTarget& T, const ElfDynOpts& opt, 
   dataDyn.resize(o.dataOff.n);
   auto funcSyms = [&]() {
     for (u32 i = 0; i < o.funcs.n; i++)
-      if (o.funcs[i].emitted && !o.funcs[i].local)
+      if (o.funcs[i].emitted && !o.funcs[i].local) {
         dsyms.push(DynSym{true, false, i, e.addCName(dynstr, S(o.funcs[i].name))});
+        if (o.funcs[i].alias)
+          dsyms.push(DynSym{true, false, i, e.addCName(dynstr, S(o.funcs[i].alias))});
+      }
   };
   if (mips)
     funcSyms();

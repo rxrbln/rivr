@@ -314,6 +314,17 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
       return ch == 'I' ? v >= -2048 && v < 2048 : ch == 'J' ? !v
                                               : ch == 'K'   ? v >= 0 && v < 32
                                                             : ch == 'i' || ch == 'n';
+    if (isX86) {
+      switch (ch) {
+      case 'I': return v >= 0 && v <= 31;
+      case 'J': return v >= 0 && v <= 63;
+      case 'K': return v == (i8)v;
+      case 'L': return v == 0xFF || v == 0xFFFF;
+      case 'M': return v >= 0 && v <= 3;
+      case 'N': return v == (u8)v;
+      default: return ch == 'i' || ch == 'n';
+      }
+    }
     switch (ch) {
     case 'I': return isPpc ? v == (i16)v : v >= 1 && v <= 8;
     case 'J': return isPpc ? (T.wordBits() == 32 ? v == (i32)v && !(v & 0xFFFF) : (u64)v == ((u64)v & 0xFFFF0000ull)) : v == (i16)v;
@@ -392,7 +403,7 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
     bool hasReg = false, hasMem = false, hasImm = false, hasXmm = false, hasQ = false;
     u32 fixed = ~0u;
     i64 cv = 0;
-    const bool constant = !isX86 && !op.isOut && constantOf(op.e, cv);
+    const bool constant = !op.isOut && constantOf(op.e, cv);
     for (char ch : cs) {
       if (isArm64) {
         // w, x and y: v0 to v31, to v15, to v7
@@ -421,8 +432,10 @@ void CParser::cAsmStmt(Loc l, Vec<Stmt*>* out) {
         hasXmm = true;
       } else if (ch == 'm') {
         hasMem = true;
-      } else if (ch == 'i' || ch == 'n' || ch == 'I' || ch == 'N') {
+      } else if (ch == 'i' || ch == 'n') {
         hasImm = true;
+      } else if (isX86 && ch >= 'I' && ch <= 'N') {
+        hasImm |= constant && letterFits(ch, cv);
       }
     }
     op.isAddr &= !hasQ;

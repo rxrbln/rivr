@@ -6,6 +6,16 @@
 #include <stdint.h>
 #include "rt.h"
 
+#if !__has_builtin(__builtin_riscv_clz_32) || !__has_builtin(__builtin_riscv_clmul_32) || __has_builtin(__builtin_riscv_nonsense)
+#error __has_builtin must use the RISC-V builtin recognizer
+#endif
+#if __riscv_xlen == 32 && __has_builtin(__builtin_riscv_clz_64)
+#error a 64-bit RISC-V builtin is unavailable on rv32
+#endif
+#if __riscv_xlen == 64 && !__has_builtin(__builtin_riscv_clz_64)
+#error a 64-bit RISC-V builtin is available on rv64
+#endif
+
 #if defined(__riscv_zbb) && defined(__riscv_zbc)
 typedef unsigned long word;
 
