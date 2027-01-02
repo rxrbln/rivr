@@ -244,10 +244,11 @@ static bool resolve(rivr_wasm::Module& mod, const WasmCompileOptions& options, s
 // Gives the imports that resolve() marked. Strings are only kept once the instance has them
 static void provide(JSRuntime* rt, const rivr_wasm::Module& mod, rivr_wasm::HostImports& to) {
   const bool isEnabled = std::exchange(rt->gcEnabled, false);
-  for (const rivr_wasm::Import& imp : mod.imports) {
+  for (size_t i = 0; i < mod.imports.size(); i++) {
+    const rivr_wasm::Import& imp = mod.imports[i];
     if (!imp.builtin)
       continue;
-    const std::string key = imp.module + "." + imp.name;
+    const std::string key = to.key(mod, i);
     if (imp.builtin != kStringConstant) {
       to.fastFuncs[key] = rivr_wasm::FastHost{kBuiltins[imp.builtin - 1].fn, rt};
       continue;

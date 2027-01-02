@@ -949,6 +949,12 @@ private:
 using HostFunc = std::function<bool(const std::vector<Val>&, std::vector<Val>&)>;
 
 struct HostImports {
+  // What the names in these maps are: "module.name" of an import, or its number where two may have the same name
+  bool isByNumber = false;
+  std::string key(const Module& mod, size_t i) const {
+    return isByNumber ? std::to_string(i) : mod.imports[i].module + "." + mod.imports[i].name;
+  }
+  std::unordered_map<std::string, uint64_t> funcRefs;  // functions of other instances, which have to live as long as this one
   std::unordered_map<std::string, HostFunc> funcs;
   std::unordered_map<std::string, FastHost> fastFuncs;
   std::unordered_map<std::string, FuncType> funcTypes;
@@ -1048,6 +1054,7 @@ public:
   void setHostException(std::shared_ptr<WasmException> ex) { _hostExn = std::move(ex); }
   void raiseHostError();
   WasmCtx* ctx() { return &_ctx; }
+  bool isA(const FuncCell& func, uint32_t typeIdx) const;  // whether it can be used where the module wants this type
   uint64_t funcRef(uint32_t funcIdx);  // a reference to it, which stays valid as long as the instance
   bool evalGcConst(struct ConstReader& r, std::vector<Val>& st);
   bool evalConstExpr(const ConstExpr& expr, ValType expected, Val& out, std::string* err = nullptr);

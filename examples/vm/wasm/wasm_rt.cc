@@ -653,9 +653,16 @@ uint64_t Instance::funcRef(uint32_t funcIdx) {
   if (funcIdx >= _funcCells.size())
     return REF_NULL;
   FuncCell& cell = _funcCells[funcIdx];
+  if (cell.ownerCtx != &_ctx)
+    return cell.rawRef;
   if (!cell.jitFn)
     cell.jitFn = _compiled->callable(funcIdx);
   return cellRef(&cell);
+}
+
+bool Instance::isA(const FuncCell& func, uint32_t typeIdx) const {
+  const auto* ctx = static_cast<const WasmCtx*>(func.ownerCtx);
+  return typeIdx < _mod->rtts.size() && ctx->inst->funcRtt(func.func)->isA(_mod->rtts[typeIdx]);
 }
 
 // Makes what references to the functions name. Those that the code of the module refers to have a stub already
@@ -721,7 +728,7 @@ void Instance::placeCode(uint32_t funcIdx) {
   const size_t imported = _mod->numImportedFuncs;
   const size_t work = 64 + (funcIdx < imported ? 0 : _mod->funcs[funcIdx - imported].code.size());
   for (Instance* user : _compiled->users) {
-    if (funcIdx < user->_funcCells.size() && user->_funcCells[funcIdx].jitFn)
+    if (funcIdx < user->_funcCells.size() && user->_funcCells[funcIdx].jitFn && user->_funcCells[funcIdx].ownerCtx == &user->_ctx)
       user->_funcCells[funcIdx].jitFn = _compiled->stubFns[funcIdx];
     user->_stubWork += work;
     user->replaceStubs();
@@ -1161,10 +1168,20 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   _lastExn.reset();
 
   // 1. Resolve imports.
-  for (const Import& imp : _mod->imports) {
-    std::string key = imp.module + "." + imp.name;
+  std::vector<std::pair<uint32_t, uint64_t>> linked;  // functions of other instances
+  for (size_t i = 0; i < _mod->imports.size(); i++) {
+    const Import& imp = _mod->imports[i];
+    const std::string key = imports.key(*_mod, i);
     switch (imp.kind) {
     case 0: {  // func
+      if (const auto ref = imports.funcRefs.find(key); ref != imports.funcRefs.end()) {
+        if (!isA(*funcCell(ref->second), imp.typeIdx))
+          return fail("func import type mismatch: " + key);
+        linked.emplace_back((uint32_t)_hostFuncs.size(), ref->second);
+        _hostFuncs.emplace_back();
+        _fastHosts.emplace_back();
+        break;
+      }
       auto it = imports.funcs.find(key);
       auto fit = imports.fastFuncs.find(key);
       if (imp.isDirect && fit != imports.fastFuncs.end()) {
@@ -1258,6 +1275,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
   _compiled->users.push_back(this);
   linkFunctions();
+  for (const auto& [func, ref] : linked)
+    _funcCells[func] = *funcCell(ref);
 
   // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
   static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;

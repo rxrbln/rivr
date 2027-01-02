@@ -1759,6 +1759,34 @@ struct WasmCompiler {
       callDirect(bFast, ent, fnPtr);
       b = bSlow;
     }
+    // A function of another instance, by what its references name: that has its newest code
+    Inst* cells = loadField(f, b, ctx, offsetof(WasmCtx, funcCells), kPtrSz, IT_W, false, false, TC_RO);
+    Inst* cell = importIdx ? emit(f, b, Op::Add, IT_W, cells, cnst(f, b, (i64)importIdx * (i64)sizeof(FuncCell))) : cells;
+    Inst* owner = loadField(f, b, cell, offsetof(FuncCell, ownerCtx), kPtrSz, IT_W, false, false, TC_RO);
+    Block *bLinked = newBlk(f), *bHost = newBlk(f);
+    condBr(f, b, emit(f, b, Op::Ne, IT_W, owner, ctx), bLinked, bHost);
+    Inst* ref = loadField(f, bLinked, cell, offsetof(FuncCell, rawRef), 8, kI64Ty, false, false, TC_RO);
+    Inst* fn = loadField(f, bLinked, refToPtr(f, bLinked, ref), offsetof(FuncCell, jitFn), kPtrSz);
+    Inst* call = emit(f, bLinked, Op::CallInd, funcRetIrTy(ft), fn, owner);
+    call->imm = sigOf(typeIdx);
+    for (Inst* a : pArgs)
+      addArg(call, a);
+    const bool isV128 = !ft.results.empty() && ft.results[0] == ValType::V128;
+    if (ft.results.size() <= 1 && !isV128) {
+      call->aux = CALL_TAIL;
+    } else {  // its other results are in the buffer of its instance
+      Inst* from = loadField(f, bLinked, owner, offsetof(WasmCtx, retBuf), kPtrSz);
+      Inst* to = loadField(f, bLinked, ctx, offsetof(WasmCtx, retBuf), kPtrSz);
+      for (size_t k = isV128 ? 0 : 1; k < ft.results.size(); k++) {
+        Inst *at = cnst(f, bLinked, (i64)k * 16), *to16 = emit(f, bLinked, Op::Add, IT_W, to, at);
+        copyV128(f, bLinked, to16, emit(f, bLinked, Op::Add, IT_W, from, at));
+      }
+    }
+    if (ft.results.empty() || isV128)
+      emit(f, bLinked, Op::Ret, IT_VOID);
+    else
+      emit(f, bLinked, Op::Ret, IT_VOID, call);
+    b = bHost;
     if (!ft.params.empty()) {
       Inst* buf = loadField(f, b, ctx, offsetof(WasmCtx, argBuf), kPtrSz, IT_W, false, false, TC_RO);
       for (uint32_t k = 0; k < ft.params.size(); k++)
@@ -4532,7 +4560,10 @@ struct WasmCompiler {
           return false;
         Inst* cells = loadField(f, cur, ctx, offsetof(WasmCtx, funcCells), kPtrSz, IT_W, false, false, TC_RO);
         Inst* cell = fidx ? emit(f, cur, Op::Add, IT_W, cells, cnst(f, cur, (i64)fidx * (i64)sizeof(FuncCell))) : cells;
-        push(ptrToRef(f, cur, cell), asNonNull(ValType::FuncRef));
+        // That of an imported function is in its own instance
+        push(fidx < numImportedFuncs ? loadField(f, cur, cell, offsetof(FuncCell, rawRef), 8, kI64Ty, false, false, TC_RO)
+                                     : ptrToRef(f, cur, cell),
+             asNonNull(ValType::FuncRef));
         break;
       }
       case 0xD4: {  // ref.as_non_null

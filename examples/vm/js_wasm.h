@@ -1778,6 +1778,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
 
   rivr_wasm::HostImports hostImports;
   hostImports.heap = rt->wasmState->heap;
+  hostImports.isByNumber = true;
   if (rt->hostPoll || rt->execDeadlineMs > 0.0)
     hostImports.poll = [rt] { return rt->execTimedOut = rt->pastDeadline(); };
   if (!rt->verifyIr && !rt->dumpIr)
@@ -1787,7 +1788,11 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   std::vector<JSObject*> importedGlobalObjs;
   std::vector<JSObject*> importedTagObjs;
 
-  for (const auto& imp : mod->imports) {
+  uint32_t numFuncs = 0;
+  for (size_t at = 0; at < mod->imports.size(); at++) {
+    const auto& imp = mod->imports[at];
+    const uint32_t funcIdx = numFuncs;
+    numFuncs += imp.kind == 0;
     if (imp.builtin) {
       if (imp.kind == 3)
         importedGlobalObjs.push_back(nullptr);
@@ -1799,12 +1804,22 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     if (!isObjectLike(modVal))
       rt->throwTypeError("WebAssembly.Instance(): import module '" + imp.module + "' is not an object");
     JSVal val = rt->getProp(modVal, rt->internProp(imp.name));
-    std::string key = imp.module + "." + imp.name;
+    const std::string key = imp.module + "." + imp.name, number = hostImports.key(*mod, at);
 
     if (imp.kind == 0) {
       if (!JSRuntime::isCallableTarget(val))
         wasmThrowLinkError(rt, "Import '" + key + "' is not a function");
       wi->hostFuncRoots.push_back(val);
+      if (const JSWasmFunc* wf = asWasmFuncVal(val)) {  // it is the same function here, and called without JavaScript
+        const uint64_t ref = wf->inst->funcRef(wf->funcIdx);
+        if (!wf->inst->funcRtt(wf->funcIdx)->isA(mod->rtts[imp.typeIdx]))
+          wasmThrowLinkError(rt, "Import '" + key + "' is a function of another type");
+        hostImports.funcRefs[number] = ref;
+        if (wi->funcWrappers.size() <= funcIdx)
+          wi->funcWrappers.resize(funcIdx + 1, JS_UNDEF);
+        wi->funcWrappers[funcIdx] = val;
+        continue;
+      }
       rivr_wasm::FuncType ft = mod->types[imp.typeIdx];
       if (ft.results.size() == 1 && !ft.params.empty() && ft.params.size() <= 2) {
         void* ffn = nullptr;
@@ -1844,10 +1859,10 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
           wi->fastHostCtxs.push_back(
               JSWasmFastHostCtx{rt, val, fcl, fp ? &fp->jitFast : nullptr, fp ? &fp->jitFastFixed : nullptr,
                                 fp ? fp->callScope : 0, wi->realm});
-          hostImports.fastFuncs[key] = rivr_wasm::FastHost{ffn, &wi->fastHostCtxs.back()};
+          hostImports.fastFuncs[number] = rivr_wasm::FastHost{ffn, &wi->fastHostCtxs.back()};
         }
       }
-      hostImports.funcs[key] = [rt, val, ft, self, realm = wi->realm](const std::vector<rivr_wasm::Val>& args,
+      hostImports.funcs[number] = [rt, val, ft, self, realm = wi->realm](const std::vector<rivr_wasm::Val>& args,
                                              std::vector<rivr_wasm::Val>& results) -> bool {
         JSRuntime* const curRt = rt;
         const WasmRealm in(rt, realm);
@@ -1915,7 +1930,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         wasmThrowLinkError(rt, "Import table '" + key + "' initial size too small");
       if (imp.tableLimits.hasMax && (!wt->table->hasMax() || wt->table->max() > imp.tableLimits.max))
         wasmThrowLinkError(rt, "Import table '" + key + "' maximum size exceeds limit");
-      hostImports.tables[key] = wt->table;
+      hostImports.tables[number] = wt->table;
       importedTableObjs.push_back(asPtr<JSObject>(val));
     } else if (imp.kind == 2) {
       auto* wmem = asNativeVal<JSWasmMemory, NK_WASM_MEMORY>(val);
@@ -1929,7 +1944,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         wasmThrowLinkError(rt, "Import memory '" + key + "' initial pages too small");
       if (imp.memLimits.hasMax && (!wmem->mem->hasMax() || wmem->mem->maxPages() > imp.memLimits.max))
         wasmThrowLinkError(rt, "Import memory '" + key + "' maximum pages exceed limit");
-      hostImports.memories[key] = wmem->mem;
+      hostImports.memories[number] = wmem->mem;
       importedMemObjs.push_back(asPtr<JSObject>(val));
     } else if (imp.kind == 3) {
       if (auto* wg = asNativeVal<JSWasmGlobal, NK_WASM_GLOBAL>(val)) {
@@ -1937,7 +1952,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         if (wg->global->mut_ != imp.globalMut ||
             (imp.globalMut ? have != imp.globalType : !rivr_wasm::isSubtype(have, imp.globalType)))
           wasmThrowLinkError(rt, "Import global '" + key + "' type or mutability mismatch");
-        hostImports.globals[key] = wg->global;
+        hostImports.globals[number] = wg->global;
         importedGlobalObjs.push_back(asPtr<JSObject>(val));
       } else if (!imp.globalMut) {
         if (imp.globalType == rivr_wasm::ValType::I64) {
@@ -1957,7 +1972,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         JSObject* gObj = wasmWrapGlobal(rt, g);
         wi->globalWrappers.push_back(gObj);
         g->setVal(wasmJsToVal(rt, val, imp.globalType));
-        hostImports.globals[key] = g;
+        hostImports.globals[number] = g;
         importedGlobalObjs.push_back(gObj);
       } else {
         wasmThrowLinkError(rt, "Mutable import global '" + key + "' must be a WebAssembly.Global");
@@ -1968,7 +1983,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Tag");
       if (imp.typeIdx >= mod->types.size() || wt->tag->type.params != mod->types[imp.typeIdx].params)
         wasmThrowLinkError(rt, "Import tag '" + key + "' parameter types mismatch");
-      hostImports.tags[key] = wt->tag;
+      hostImports.tags[number] = wt->tag;
       importedTagObjs.push_back(asPtr<JSObject>(val));
     }
   }
