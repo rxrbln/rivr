@@ -3345,6 +3345,9 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("invalid IR type", b, i);
       if (i->op == Op::Const && (i->ty == IT_VOID || isVecTy(i->ty)))
         fail("invalid Const type", b, i);
+      // The registers that bring the arguments are anyone's after it
+      if (i->op == Op::Arg && b != f->blocks[0])
+        fail("argument read outside of the entry block", b, i);
       if (i->op == Op::VLoad && (i->args.n != 2 || i->imm < 0))
         fail("malformed VLoad", b, i);
       if (i->op == Op::VStore) {
