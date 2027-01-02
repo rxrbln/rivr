@@ -1163,9 +1163,13 @@ struct ElemIC {
   bool sawNonNum = false;
   bool sawOob = false;
   bool sawI32 = false;
+  bool sawBoxed = false;  // an array with elements that is not ARR_I32
   bool sawOther = false;  // the object was neither an array nor a typed array
   bool sawDeopt = false;
   bool noDeopt = false;
+  JSProto* owner = nullptr;
+  u64 compiledFor = 0;  // what was seen() when the function was last compiled
+  u64 seen() const { return (u64)kind << 8 | (u64)sawSparse | (u64)sawNonInt << 1 | (u64)sawNonNum << 2 | (u64)sawOob << 3 | (u64)sawI32 << 4 | (u64)sawBoxed << 5 | (u64)sawOther << 6; }
 };
 struct CallIC {
   u8 count = 0;
@@ -4721,7 +4725,11 @@ struct JSRuntime : JSIntrinsics {
     return sid;
   }
   inline void recElemArrObj(ElemIC* ic, JSArray* a) {
-    if (!ic || ic->elemObjSid == UINT32_MAX)
+    if (!ic)
+      return;
+    if (a->len && !(a->flags & ARR_I32))
+      ic->sawBoxed = true;
+    if (ic->elemObjSid == UINT32_MAX)
       return;
     u32 sid = probeArrObjMono(a);
     if (sid == 0)
@@ -4864,6 +4872,8 @@ struct JSRuntime : JSIntrinsics {
       pic.icFlags = (u8)((pic.icFlags & ~3u) | (pic.mega ? 0u : keepTrack));
     for (auto& cic : p->callICs)
       cic.icFlags = (u8)((cic.icFlags & ~3u) | (cic.mega ? 0u : keepTrack));
+    for (ElemIC& eic : p->elemICs)
+      eic.compiledFor = eic.seen();
   }
   [[gnu::noinline, gnu::cold]] void noteIcStaleHit(JSProto* owner) {
     if (__builtin_expect(jitCodeReady(), 0))
@@ -4933,6 +4943,9 @@ struct JSRuntime : JSIntrinsics {
         anyStale = true;
     for (const PropIC& pic : owner->propICs)
       if (pic.icFlags & 2u)
+        anyStale = true;
+    for (const ElemIC& eic : owner->elemICs)
+      if (eic.seen() != eic.compiledFor)
         anyStale = true;
     if (!anyStale) {
       clearIcStale(owner);
@@ -13526,6 +13539,8 @@ struct JSRuntime : JSIntrinsics {
           ic->sawNonNum = true;
         if (a->flags & ARR_I32)
           ic->sawI32 = true;
+        else if (a->len)
+          ic->sawBoxed = true;
       }
       double dn = asNum(idxVal);
       int64_t i = (int64_t)dn;
@@ -16078,6 +16093,59 @@ static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return JS_UNDEF;
 }
+// The element of an array or what is like one, if there is one
+static bool elemIfAny(JSRuntime* rt, JSVal th, int64_t i, JSVal& v) {
+  if (isTag(th, TAG_ARR)) {
+    JSArray* arr = asPtr<JSArray>(th);
+    if (i < arr->len && !rt->arrElemsRunScript(arr)) {
+      if (rt->isArrHole(arr, (u32)i))
+        return false;
+      v = rt->arrGetAt(arr, (u32)i);
+      return true;
+    }
+  }
+  const JSVal iv = fromNum((double)i);
+  if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
+    return false;
+  v = rt->getElem(th, iv);
+  return true;
+}
+// First index in [i, end) whose element is equal to `target` as === or, with `zero`, SameValueZero has it, or `end`.
+// The elements are all there; `step` is -1 to search down from i to end
+template <int step>
+static int64_t findDense(const JSArray* arr, int64_t i, int64_t end, JSVal target, bool zero) {
+  const auto scan = [&](const auto* p, auto want) {
+    for (; (end - i) * step >= 8; i += 8 * step) {
+      bool hit = false;
+      for (int k = 0; k < 8; k++)
+        hit |= p[i + k * step] == want;
+      if (hit)
+        break;
+    }
+    while (i != end && p[i] != want)
+      i += step;
+    return i;
+  };
+  const double num = isNum(target) ? asNum(target) : 0.0;
+  if (arr->flags & ARR_I32)
+    return isNum(target) && num >= INT32_MIN && num <= INT32_MAX && num == (double)(int32_t)num ? scan(reinterpret_cast<const int32_t*>(arr->data), (int32_t)num) : end;
+  if (isNum(target)) {
+    const bool nan = std::isnan(num);
+    if (nan && !zero)
+      return end;
+    for (; i != end; i += step)
+      if (const JSVal v = arr->data[i]; isNum(v) && (asNum(v) == num || (nan && std::isnan(asNum(v)))))
+        break;
+    return i;
+  }
+  if (isTag(target, TAG_STR) || isBigInt(target)) {
+    for (; i != end; i += step)
+      if (arr->data[i] == target || (!isNum(arr->data[i]) && jsSameValueZero(arr->data[i], target)))
+        break;
+    return i;
+  }
+  return scan(arr->data, target);
+}
 static JSVal natArrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.indexOf called on null or undefined");
@@ -16103,18 +16171,16 @@ static JSVal natArrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return fromNum(-1.0);
   double fd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
   int64_t s = std::isnan(fd) ? 0 : clampIdx(idxFromNum(fd), len);
-  bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
-  for (u32 i = (u32)s; i < len; i++) {
-    JSVal el;
-    if (hasHoles && rt->isArrHole(arr, i)) {
-      JSVal iv = fromNum((double)i);
-      if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-        continue;
-      el = rt->getElem(th, iv);
-    } else {
-      el = rt->arrGetAt(arr, i);
+  for (int64_t i = s; i < len; i++) {
+    // Script that ran since may have changed the array
+    if (const int64_t end = std::min({len, arr->len, arr->cap}); i < end && !(arr->flags & (ARR_SPARSE | ARR_BIG_SPARSE)) && !rt->arrElemsRunScript(arr)) {
+      i = findDense<1>(arr, i, end, target, false);
+      if (i != end)
+        return fromNum((double)i);
+      if (i == len)
+        break;
     }
-    if (rt->evalBin(B_SEQ, el, target) == JS_TRUE)
+    if (JSVal el; elemIfAny(rt, th, i, el) && rt->evalBin(B_SEQ, el, target) == JS_TRUE)
       return fromNum((double)i);
   }
   return fromNum(-1.0);
@@ -16136,10 +16202,15 @@ static JSVal natArrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   u32 len = arr->len;
   double fd = (n > 1 && a[1] != JS_UNDEF) ? rt->toNumberVal(a[1]) : 0.0;
   int64_t s = std::isnan(fd) ? 0 : clampIdx(idxFromNum(fd), len);
-  bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
-  for (u32 i = (u32)s; i < len; i++) {
-    JSVal el = (hasHoles && rt->isArrHole(arr, i)) ? rt->getElem(th, fromNum((double)i)) : rt->arrGetAt(arr, i);
-    if (jsSameValueZero(el, target))
+  for (int64_t i = s; i < len; i++) {
+    if (const int64_t end = std::min({len, arr->len, arr->cap}); i < end && !(arr->flags & (ARR_SPARSE | ARR_BIG_SPARSE)) && !rt->arrElemsRunScript(arr)) {
+      i = findDense<1>(arr, i, end, target, true);
+      if (i != end)
+        return JS_TRUE;
+      if (i == len)
+        break;
+    }
+    if (jsSameValueZero(rt->getElem(th, fromNum((double)i)), target))
       return JS_TRUE;
   }
   return JS_FALSE;
@@ -16332,20 +16403,7 @@ struct ArrLike {
   ArrLike(const ArrLike&) = delete;
   JSVal self() const { return roots[0]; }
   // The element, if there is one. Script that ran since may have changed the array
-  bool get(int64_t i, JSVal& v) const {
-    if (isTag(self(), TAG_ARR)) {
-      JSArray* arr = asPtr<JSArray>(self());
-      if (i < arr->len && !rt->arrElemsRunScript(arr) && !rt->isArrHole(arr, (u32)i)) {
-        v = rt->arrGetAt(arr, (u32)i);
-        return true;
-      }
-    }
-    const JSVal iv = fromNum((double)i);
-    if (rt->evalBin(B_IN, iv, self()) != JS_TRUE)
-      return false;
-    v = rt->getElem(self(), iv);
-    return true;
-  }
+  bool get(int64_t i, JSVal& v) const { return elemIfAny(rt, self(), i, v); }
   void set(int64_t i, JSVal v) const { rt->setElem(self(), fromNum((double)i), v, nullptr, true); }
   void del(int64_t i) const { rt->delElem(self(), fromNum((double)i), true); }
   JSVal done(JSVal v) {
@@ -16788,27 +16846,10 @@ static JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isTa)  // elements that are gone are not found
     s = std::min<int64_t>(s, (int64_t)asPtr<JSTypedArray>(th)->len - 1);
   JSArray* arr = isArr ? asPtr<JSArray>(th) : nullptr;
-  bool hasHoles = isArr && (arr->flags & ARR_SPARSE) != 0;
   for (int64_t i = s; i >= 0; i--) {
-    JSVal el;
-    if (isArr) {
-      if (hasHoles && rt->isArrHole(arr, (u32)i)) {
-        JSVal iv = fromNum((double)i);
-        if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-          continue;
-        el = rt->getElem(th, iv);
-      } else {
-        el = rt->arrGetAt(arr, (u32)i);
-      }
-    } else if (isTa) {
-      el = rt->getElem(th, fromNum((double)i));
-    } else {
-      JSVal iv = fromNum((double)i);
-      if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-        continue;
-      el = rt->getElem(th, iv);
-    }
-    if (rt->evalBin(B_SEQ, el, target) == JS_TRUE)
+    if (arr && i < std::min(arr->len, arr->cap) && !(arr->flags & (ARR_SPARSE | ARR_BIG_SPARSE)) && !rt->arrElemsRunScript(arr))
+      return fromNum((double)findDense<-1>(arr, i, -1, target, false));
+    if (JSVal el; elemIfAny(rt, th, i, el) && rt->evalBin(B_SEQ, el, target) == JS_TRUE)
       return fromNum((double)i);
   }
   return fromNum(-1.0);
@@ -36406,6 +36447,11 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   return v;
 }
 static JSVal js_delprop(JSRuntime* rt, JSVal o, uintptr_t pid, uintptr_t strict) { return rt->delProp(o, (u32)pid, strict != 0); }
+// Compiled code came here with something that it was not compiled for
+static inline void noteElemHit(JSRuntime* rt, ElemIC* ic) {
+  if (__builtin_expect(ic->seen() != ic->compiledFor, 0))
+    rt->noteIcStaleHit(ic->owner);
+}
 static JSVal js_getelem(JSRuntime* rt, JSVal o, JSVal i, ElemIC* ic) {
   if (isNullish(o))
     rt->throwNullishElem(o, i);
@@ -36413,14 +36459,17 @@ static JSVal js_getelem(JSRuntime* rt, JSVal o, JSVal i, ElemIC* ic) {
   // Compiled code that expects numbers leaves with such a value, the next one shall not
   if (r >= (JSVal)TAG_OBJ)
     ic->sawNonNum = true;
+  noteElemHit(rt, ic);
   return r;
 }
 static JSVal js_setelem(JSRuntime* rt, JSVal o, JSVal i, JSVal v, ElemIC* ic) {
   rt->setElem(o, i, v, ic, false);
+  noteElemHit(rt, ic);
   return v;
 }
 static JSVal js_setelem_strict(JSRuntime* rt, JSVal o, JSVal i, JSVal v, ElemIC* ic) {
   rt->setElem(o, i, v, ic, true);
+  noteElemHit(rt, ic);
   return v;
 }
 static JSVal js_throw_tdz(JSRuntime* rt, uintptr_t name) {
@@ -43255,7 +43304,7 @@ struct Compiler {
   }
   u32 addElemIC() {
     u32 idx = (u32)fc->proto->elemICs.size();
-    fc->proto->elemICs.push_back(ElemIC{IC_UNINIT});
+    fc->proto->elemICs.emplace_back().owner = fc->proto;
     return idx;
   }
   u32 addCallIC(const Ast* call = nullptr) {
@@ -77372,6 +77421,7 @@ struct JitLower {
           [&]() __attribute__((noinline, cold)) {
             bool isSet = in.op == BcOp::SetElem;
             ElemIC* eic = &jf->elemICs[in.imm];
+            eic->compiledFor = eic->seen();
             VItem vval = isSet ? vst.back() : VItem{};
             if (isSet)
               vst.pop_back();
@@ -77967,10 +78017,11 @@ struct JitLower {
                                                           (n <= 256 && f->blocks.n < 220 && (vidx.kind == VK_INT || vidx.kind == VK_NUM))))) {
               bool idxRawInt = (vidx.kind == VK_INT || vidx.kind == VK_INT_UNDEF);
               bool useDenseCache = (!useHoistArr && bbDenseArrObj != nullptr && bbDenseArrObj == obj && (!isSet || bbDenseArrWr));
-              bool wantDenseI32 = !useHoistArr && !useDenseCache && !eic->sawNonInt && eic->sawI32 && !rt.hasAnyBigInt;
+              bool wantDenseI32 = !useHoistArr && !useDenseCache && !eic->sawNonInt && !eic->sawBoxed && eic->sawI32 && !rt.hasAnyBigInt;
+              const bool bothReps = !useHoistArr && !useDenseCache && eic->sawI32 && !wantDenseI32;  // packed arrays and others
               bool allowSparseSet = isSet && !useHoistArr && !useDenseCache && (eic->sawSparse || eic->kind == IC_UNINIT) && !wantDenseI32;
               bool startDenseCache = false, startDenseCacheWr = isSet;
-              if (!useHoistArr && !useDenseCache && !allowSparseSet && !eic->sawSparse && !wantDenseI32) {
+              if (!useHoistArr && !useDenseCache && !allowSparseSet && !eic->sawSparse && !wantDenseI32 && !bothReps) {
                 for (u32 q = pc + 1; q < n && !leader[q] && q <= pc + 24; q++) {
                   BcOp qop = code[q].op;
                   if (qop == BcOp::SetElem) {
@@ -78052,60 +78103,35 @@ struct JitLower {
               Inst* afl = nullptr;
               Inst* i32ValFlagOk = nullptr;
               Inst* hoistI32AppOk = nullptr;
+              // The stored value as an int32; `ok` says whether it is one, null if it always is
+              auto storedI32 = [&](Block* bl, Inst*& ok) -> Inst* {
+                ok = nullptr;
+                if (valProvenI32Set)
+                  return (vval.kind == VK_INT || vval.kind == VK_INT_UNDEF) ? vval.val : kVal(f, bl, (i64)(i32)asNum((JSVal)vval.val->imm));
+                Inst* sv = vval.kind == VK_NUM ? bitcastW(f, bl, vval.val) : asBoxed(bl, vval);
+                Inst* fv = vval.kind == VK_NUM ? vval.val : bitcastF(f, bl, sv);
+                Inst* iv = ext32(f, bl, Op::SExt, fToI(f, bl, fv));
+                ok = binW(f, bl, Op::And, bin(f, bl, Op::FEq, IT_W, iToF(f, bl, iv), fv), binC(f, bl, Op::Ne, sv, (i64)0x8000000000000000ULL));
+                if (vval.kind != VK_NUM)
+                  ok = binW(f, bl, Op::And, isNumIR(f, bl, sv), ok);
+                return iv;
+              };
               if (isSet && useDenseI32 && !useHoistArr && !useDenseCache) {
-                Inst* ok = idxExact ? idxExact : kW(f, b2, 1);
-                if (valProvenI32Set) {
-                  denseI32Val = (vval.kind == VK_INT || vval.kind == VK_INT_UNDEF)
-                                    ? vval.val
-                                    : kVal(f, b2, (i64)(i32)asNum((JSVal)vval.val->imm));
-                } else if (vval.kind == VK_NUM) {
-                  Inst* fv = vval.val;
-                  Inst* iv = ext32(f, b2, Op::SExt, fToI(f, b2, fv));
-                  Inst* rawW = bitcastW(f, b2, fv);
-                  Inst* okI = binW(f, b2, Op::And, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, iv), fv),
-                                   binC(f, b2, Op::Ne, rawW, (i64)0x8000000000000000ULL));
+                Inst *ok = idxExact ? idxExact : kW(f, b2, 1), *okI;
+                denseI32Val = storedI32(b2, okI);
+                if (okI)
                   ok = binW(f, b2, Op::And, ok, okI);
-                  denseI32Val = iv;
-                } else {
-                  Inst* sv = asBoxed(b2, vval);
-                  Inst* fv = bitcastF(f, b2, sv);
-                  Inst* iv = ext32(f, b2, Op::SExt, fToI(f, b2, fv));
-                  Inst* okI = binW(f, b2, Op::And, isNumIR(f, b2, sv),
-                                   binW(f, b2, Op::And, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, iv), fv),
-                                        binC(f, b2, Op::Ne, sv, (i64)0x8000000000000000ULL)));
-                  ok = binW(f, b2, Op::And, ok, okI);
-                  denseI32Val = iv;
-                }
                 afl = ldOff(f, b2, p, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 u32 i32Mask = ARR_I32 | ARR_FROZEN | ARR_SPARSE | ARR_BIG_SPARSE | ARR_VAL_CACHED | ARR_OBJ_MONO;
                 i32ValFlagOk = binW(f, b2, Op::And, ok, binC(f, b2, Op::Eq, binC(f, b2, Op::And, afl, i32Mask), ARR_I32));
                 inBnd = binW(f, b2, Op::And, inBnd, i32ValFlagOk);
               } else {
                 if (isSet && (useHoistArrI32 || useDenseI32)) {
-                  Inst* okH = idxExact ? idxExact : kW(f, b2, 1);
-                  if (valProvenI32Set) {
-                    denseI32Val = (vval.kind == VK_INT || vval.kind == VK_INT_UNDEF)
-                                      ? vval.val
-                                      : kVal(f, b2, (i64)(i32)asNum((JSVal)vval.val->imm));
-                  } else if (vval.kind == VK_NUM) {
-                    Inst* fv = vval.val;
-                    Inst* iv = ext32(f, b2, Op::SExt, fToI(f, b2, fv));
-                    Inst* rawW = bitcastW(f, b2, fv);
-                    Inst* okI = binW(f, b2, Op::And, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, iv), fv),
-                                     binC(f, b2, Op::Ne, rawW, (i64)0x8000000000000000ULL));
+                  Inst *okH = idxExact ? idxExact : kW(f, b2, 1), *okI;
+                  denseI32Val = storedI32(b2, okI);
+                  if (okI) {
                     okH = binW(f, b2, Op::And, okH, okI);
                     inBnd = binW(f, b2, Op::And, inBnd, okI);
-                    denseI32Val = iv;
-                  } else {
-                    Inst* sv = asBoxed(b2, vval);
-                    Inst* fv = bitcastF(f, b2, sv);
-                    Inst* iv = ext32(f, b2, Op::SExt, fToI(f, b2, fv));
-                    Inst* okI = binW(f, b2, Op::And, isNumIR(f, b2, sv),
-                                     binW(f, b2, Op::And, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, iv), fv),
-                                          binC(f, b2, Op::Ne, sv, (i64)0x8000000000000000ULL)));
-                    okH = binW(f, b2, Op::And, okH, okI);
-                    inBnd = binW(f, b2, Op::And, inBnd, okI);
-                    denseI32Val = iv;
                   }
                   bool idxJustRead = vidx.i32IdxInBnd || (bbI32RdArr == taSrc && bbI32RdIdxVal != nullptr && bbI32RdIdxVal == vidx.val);
                   if (useHoistArrI32 && !idxJustRead)
@@ -78124,6 +78150,8 @@ struct JitLower {
                                    : (startDenseCache ? (ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32)
                                                       : (retDenseNumF64 ? (ARR_SPARSE | ARR_BIG_SPARSE | ARR_HAS_NON_NUM | ARR_CUSTOM_PROTO | ARR_I32)
                                                                         : (inlineHoleUndef ? (ARR_BIG_SPARSE | ARR_CUSTOM_PROTO | ARR_I32) : (ARR_BIG_SPARSE | ARR_I32))));
+                    if (bothReps)
+                      mask &= ~ARR_I32;
                     inBnd = binW(f, b2, Op::And, inBnd, flagMaskZero(f, b2, afl, mask));
                     if (inlineHoleUndef) {
                       Inst* noProt = binC(f, b2, Op::Eq, ld(f, b2, kW(f, b2, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0);
@@ -78253,6 +78281,18 @@ struct JitLower {
               bool retHoistInt = !isSet && useHoistArrInt && !rt.hasAnyBigInt;
               Inst* rF = nullptr;
               if (isSet) {
+                if (bothReps) {
+                  Block *bPk = f->newBlock(nullptr), *bBx = f->newBlock(nullptr), *bPkWr = bPk;
+                  condBr(f, bF, flagMaskZero(f, bF, afl, ARR_I32), bBx, bPk, 500);
+                  Inst *okI, *iv = storedI32(bPk, okI);
+                  if (okI) {
+                    bPkWr = f->newBlock(nullptr);
+                    condBr(f, bPk, okI, bPkWr, bS, 999);
+                  }
+                  st(f, bPkWr, elemPtr(f, bPkWr, dp, ii, 2), truncW(f, bPkWr, iv), 4, TC_ARR_DATA);
+                  br(f, bPkWr, bM);
+                  bF = bBx;
+                }
                 Block* bWr = bF;
                 if (useHoistArrInt || useHoistArrI32 || useDenseI32) {
                   Inst* iv = (useHoistArrI32 || useDenseI32)
@@ -78337,7 +78377,19 @@ struct JitLower {
                 rF = retHoistNumF64 ? fv : bitcastW(f, bF, fv);
                 br(f, bF, bM);
               } else {
-                rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : kValTy, 8, false, TC_ARR_DATA);
+                if (bothReps) {
+                  Block *bPk = f->newBlock(nullptr), *bBx = f->newBlock(nullptr), *bEl = f->newBlock(nullptr);
+                  condBr(f, bF, flagMaskZero(f, bF, afl, ARR_I32), bBx, bPk, 500);
+                  Inst* fv = iToF(f, bPk, sext64(f, bPk, ld(f, bPk, elemPtr(f, bPk, dp, ii, 2), IT_W, 4, true, TC_ARR_DATA)));
+                  Inst* iv = retHoistNumF64 ? fv : bitcastW(f, bPk, fv);
+                  br(f, bPk, bEl);
+                  Inst* bv = ld(f, bBx, addr, retHoistNumF64 ? IT_F64 : kValTy, 8, false, TC_ARR_DATA);
+                  br(f, bBx, bEl);
+                  rF = phi2(f, bEl, retHoistNumF64 ? IT_F64 : kValTy, iv, bv);
+                  bF = bEl;
+                } else {
+                  rF = ld(f, bF, addr, retHoistNumF64 ? IT_F64 : kValTy, 8, false, TC_ARR_DATA);
+                }
                 u32 hoistObjSid = (useHoistArr && !isSet && canDeoptHere(vst.size(), &vidx)) ? hoistedArrObjSid[(u32)taSrc] : 0u;
                 if (hoistObjSid != 0) {
                   rt.watchObjShapeTarget(hoistObjSid);
@@ -89148,6 +89200,124 @@ true
 4 true
 7 1
 end`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Long parts of strings. The results are those of node
+static const char* kStrPartScript = R"JS(
+var bad;
+{
+const out = [], log = (...x) => out.push(x.join(" "));
+const sum = s => { let h = 0; for (let i = 0; i < s.length; i += 7) h = (h * 31 + s.charCodeAt(i)) | 0; return h + ":" + s.length; };
+let base = ""; for (let i = 0; i < 4000; i++) base += "line " + i + " {x}\n";
+const flat = base.slice(0); let s = base, toks = 0, h = 0;
+while (s.length) { const m = s.match(/^(\w+|\s+|[{}])/); h = (h * 33 + m[0].length) | 0; toks++; s = s.slice(m[0].length); } log(toks, h);
+let a = base.slice(10), b = base.slice(10, 30000), c = base.substring(20000), d = a.substr(5, 40000); base += "tail"; a += "!"; log(sum(a), sum(b), sum(c), sum(d), sum(base));
+let bld = ""; for (let i = 0; i < 3000; i++) bld += "ab" + i; const cut = bld.slice(3); for (let i = 0; i < 3000; i++) bld += "z"; log(sum(cut), sum(bld), cut.endsWith("2999"), bld.endsWith("zzz"));
+let x = cut; for (let i = 0; i < 50; i++) { x = x.slice(1) + "q"; } log(sum(x));
+const keep = []; for (let i = 0; i < 2000; i++) { const q = flat.slice(i, i + 30000); keep.push(q.slice(7)); if (keep.length > 20) keep.shift(); } log(keep.map(sum).join());
+log(+("  " + "0".repeat(2000) + "1234.5xyz").slice(2, 2008), parseFloat(("9".repeat(5) + ".25" + "7".repeat(3000)).slice(1, 800)), JSON.parse(("[" + "1,".repeat(1000) + "2]garbage").slice(0, 2003)).length);
+const o = {}; const key = ("k".repeat(3000) + "tail"); o[key.slice(4)] = 1; log(Object.keys(o)[0].length, o["k".repeat(2996) + "tail"], key.slice(4) === "k".repeat(2996) + "tail", new Map([[key.slice(4), 5]]).get("k".repeat(2996) + "tail"));
+const u = "ä" + flat; log(sum(u.slice(1)), u.slice(1) === flat, flat.slice(0, 9000).split("\n").length, flat.slice(5).replace(/^\w+/, "").length, /\n$/.test(flat.slice(3)), /0$/.test(flat.slice(0, 1006)));
+log(eval(("  'x'; /*" + " ".repeat(2000) + "*/ 7 + 1 garbage(").slice(0, 2018))); log(flat.slice(5).toUpperCase().slice(0, 20).trim(), flat.slice(0, 700).concat("|").length, flat.slice(1) < flat.slice(2), flat.slice(6).indexOf("line 3999"), flat.slice(6).lastIndexOf("line 0 "));
+bad = "";
+const all = out.join("\n"), want = `32000 725575082
+1863443467:54881 -356852044:29990 476036885:34890 2124062215:40000 481712086:54894
+-1603737305:16887 -1178191498:19890 true true
+1061189278:16887
+-1961997329:29993,-759081849:29993,2128065931:29993,1304518802:29993,2004044962:29993,1016784142:29993,-1900999282:29993,-37011828:29993,-1455829150:29993,-1911942968:29993,-1908718519:29993,-1643752406:29993,-454595658:29993,-1712532968:29993,473121462:29993,-1707794232:29993,-1760677546:29993,1633283283:29993,1493916410:29993,995144067:29993
+1234.5 9999.257777777777 1001
+3000 1 true 5
+481712086:54890 true 701 54884 true false
+8
+0 {X}
+LINE 1 {X}
+LIN 701 true 54870 -1`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Searches in arrays, and places of code that see arrays of each kind. The results are those of node
+static const char* kElemScript = R"JS(
+var bad;
+{
+const out = [], log = (...x) => out.push(x.join(" "));
+const big = 10n ** 20n, o = {}, f = () => 1, s = "text " + "x".repeat(40);
+const lists = {
+  ints: Array.from({ length: 40 }, (_, i) => i - 3), doubles: Array.from({ length: 40 }, (_, i) => i / 2 - 1), zeros: [1, -0, 0.5, NaN, 0], strs: Array.from({ length: 30 }, (_, i) => "s" + i),
+  mixed: [1, "1", true, null, undefined, NaN, o, f, big, s, -0, 2147483648, 1e300, Infinity, [], 1, s, o], holes: [1, , 3, , undefined, 3], empty: [], far: Object.assign([1, 2], { length: 50 }),
+};
+const wants = [0, -0, 1, 1.5, 3, 7, -3, 36, NaN, "1", "s7", "s29", "text " + "x".repeat(40), true, false, null, undefined, o, {}, f, 10n ** 20n, 5n, 2147483648, 1e300, Infinity, -Infinity, 2 ** 40, Symbol.iterator];
+const from = [undefined, 0, 1, 9, 30, -1, -2, -9, -100, 100, Infinity, -Infinity, NaN, 1.9];
+for (const k in lists) { let r = ""; for (const w of wants) for (const i of from) r += (i === undefined ? [lists[k].indexOf(w), lists[k].lastIndexOf(w), +lists[k].includes(w)] : [lists[k].indexOf(w, i), lists[k].lastIndexOf(w, i), +lists[k].includes(w, i)]) + ";";
+  let h = 0; for (let i = 0; i < r.length; i++) h = (h * 31 + r.charCodeAt(i)) | 0; log(k, r.length, h); }
+// what the second argument and getters do to the array
+const shrink = n => { const a = [1, 2, undefined, 4, 5]; return [a, { valueOf() { a.length = n; return 0; } }]; };
+for (const m of ["indexOf", "includes"]) for (const w of [undefined, 2, 5]) { const [a, i] = shrink(2); log(m, w, a[m](w, i)); }
+{ const a = [1, 2, 3, 4, 5, 6]; log("last", a.lastIndexOf(6, { valueOf() { a.length = 3; return 5; } }), a.lastIndexOf(3, { valueOf() { a.length = 0; return 5; } })); }
+{ const a = [1, 2, 3, 4]; let n = 0; Object.defineProperty(a, 1, { get() { n++; a.length = 3; return 9; }, configurable: true }); log("getter", a.indexOf(4), a.includes(undefined), n, a.indexOf(9)); }
+{ const a = [1, , 3]; a.__proto__ = { __proto__: Array.prototype, 1: 7 }; log("proto", a.indexOf(7), a.lastIndexOf(7), a.includes(7), a.includes(undefined)); }
+{ const a = [5, 6]; a[3e9] = 7; log("sparse", a.includes(undefined), a.indexOf(6), a.lastIndexOf(7), a.lastIndexOf(7, -1)); }
+log("like", Array.prototype.indexOf.call("hello", "l"), Array.prototype.lastIndexOf.call({ length: 3, 1: 4 }, 4), Array.prototype.includes.call({ length: 1 }, undefined), Array.prototype.indexOf.call(new Uint8Array([3, 4]), 4));
+// one place reads and writes packed, double, general and sparse arrays
+const get = (a, i) => a[i], put = (a, i, v) => { a[i] = v; }, num = (a, i) => a[i] * 2, add = (a, i) => a[i] + 1, cmp = (a, i) => a[i] < 5;
+const made = () => [[1, 2, 3, 4], [1.5, 2.5, 3.5, 4.5], ["a", "b", "c", "d"], [1, , 3, 4], [o, null, undefined, true], [-0, 2147483648, NaN, 1], [1n, 2n, 3n, 4n]];
+const show = v => Object.is(v, -0) ? "-0" : typeof v === "object" && v ? "obj" : typeof v === "bigint" ? v + "n" : String(v);
+for (let round = 0; round < 3; round++) for (const [name, fn] of Object.entries({ get, num, add, cmp })) { let r = ""; const as = made();
+  for (let n = 0; n < 3000; n++) { const a = as[round === 0 ? 0 : round === 1 ? n & 1 : n % 6], v = fn(a, n & 3); if (n > 2900) r += show(v) + ","; } for (const a of as) for (const i of [-1, 4, 0.5, "1"]) try { r += show(fn(a, i)) + ","; } catch (e) { r += e.name + ","; } log(name, round, r); }
+for (let round = 0; round < 3; round++) { const as = made(), vs = [7, 2.5, -0, "s", 2147483648, -5, NaN, null, 9]; for (let n = 0; n < 6000; n++) { const a = as[round ? n % 7 : 0]; put(a, n % (round > 1 ? 6 : 4), round === 1 ? n % 50 : vs[n % 9]); if (n % 1000 === 999) as[0] = [1, 2, 3, 4]; } log("put", round, as.map(a => a.map(show).join("/") + a.length).join(" ")); }
+// a branch that is seen only after the code was made
+const late = (t, i, on) => { let r = 0; for (let k = 0; k < 8; k++) if (on) r ^= t[0][(i + k) & 255] ^ t[1][(i * k) & 255]; return r; };
+const T = [Array.from({ length: 256 }, (_, i) => i * 77 | 0), Array.from({ length: 256 }, (_, i) => i * 0.5)]; let sum = 0;
+for (let i = 0; i < 3000; i++) sum += late(T, i, false); for (let i = 0; i < 9000; i++) sum = (sum + late(T, i, true)) | 0; log("late", sum);
+// a class definition in between does not change what is found through prototypes
+class P { m() { return 1; } get g() { return 2; } static s() { return 3; } } class Q extends P { n() { return super.m() + 10; } }
+const use = q => q.m() + q.n() + q.g + Q.s(); let u = 0; for (let i = 0; i < 4000; i++) { u += use(new Q()); if (i % 500 === 499) { class X extends Q { m() { return i; } } u += new X().m() + use(new X()); } }
+log("class", u); P.prototype.m = () => 100; u = 0; for (let i = 0; i < 100; i++) u += use(new Q()); log("class 2", u); Object.defineProperty(Q.prototype, "g", { get: () => 1000 }); u = 0; for (let i = 0; i < 100; i++) u += use(new Q()); log("class 3", u);
+{ class A {} const a = new A(); const r = x => x.v; for (let i = 0; i < 2000; i++) r(a); A.prototype.v = 5; log("class 4", r(a)); class B extends A {} const b = new B(); for (let i = 0; i < 2000; i++) r(b); A.prototype.v = 6; B.prototype.w = 1; log(r(a), r(b)); B.prototype.v = 7; log(r(b)); delete B.prototype.v; log(r(b)); Object.setPrototypeOf(B.prototype, { v: 8 }); log(r(b)); }
+bad = "";
+const all = out.join("\n"), want = `ints 3059 -615807750
+doubles 3061 -2017954749
+zeros 3081 -228169437
+strs 3121 -251978255
+mixed 3012 -990112544
+holes 3086 -1491240019
+empty 3136 -1229216552
+far 3119 -1597387981
+indexOf  -1
+indexOf 2 1
+indexOf 5 -1
+includes  true
+includes 2 true
+includes 5 false
+last -1 -1
+getter -1 false 2 1
+proto 1 1 true false
+sparse true 1 3000000000 3000000000
+like 2 1 true 1
+get 0 2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,1,2,3,4,undefined,undefined,undefined,2,undefined,undefined,undefined,2.5,undefined,undefined,undefined,b,undefined,undefined,undefined,undefined,undefined,undefined,undefined,null,undefined,undefined,undefined,2147483648,undefined,undefined,undefined,2n,
+num 0 4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,2,4,6,8,NaN,NaN,NaN,4,NaN,NaN,NaN,5,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,NaN,NaN,NaN,4294967296,NaN,NaN,NaN,TypeError,
+add 0 3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,2,3,4,5,NaN,NaN,NaN,3,NaN,NaN,NaN,3.5,NaN,NaN,NaN,b1,NaN,NaN,NaN,NaN,NaN,NaN,NaN,1,NaN,NaN,NaN,2147483649,NaN,NaN,NaN,TypeError,
+cmp 0 true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,false,false,true,false,false,false,true,false,false,false,false,false,false,false,false,false,false,false,true,false,false,false,false,false,false,false,true,
+get 1 2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,1,2.5,3,4.5,undefined,undefined,undefined,2,undefined,undefined,undefined,2.5,undefined,undefined,undefined,b,undefined,undefined,undefined,undefined,undefined,undefined,undefined,null,undefined,undefined,undefined,2147483648,undefined,undefined,undefined,2n,
+num 1 5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,2,5,6,9,NaN,NaN,NaN,4,NaN,NaN,NaN,5,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,NaN,NaN,NaN,4294967296,NaN,NaN,NaN,TypeError,
+add 1 3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,2,3.5,4,5.5,NaN,NaN,NaN,3,NaN,NaN,NaN,3.5,NaN,NaN,NaN,b1,NaN,NaN,NaN,NaN,NaN,NaN,NaN,1,NaN,NaN,NaN,2147483649,NaN,NaN,NaN,TypeError,
+cmp 1 true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,false,false,false,true,false,false,false,true,false,false,false,false,false,false,false,false,false,false,false,true,false,false,false,false,false,false,false,true,
+get 2 undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,1,2.5,c,4,obj,2147483648,3,4.5,a,undefined,undefined,1,undefined,undefined,undefined,2,undefined,undefined,undefined,2.5,undefined,undefined,undefined,b,undefined,undefined,undefined,undefined,undefined,undefined,undefined,null,undefined,undefined,undefined,2147483648,undefined,undefined,undefined,2n,
+num 2 NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,2,5,NaN,8,NaN,4294967296,6,9,NaN,NaN,NaN,2,NaN,NaN,NaN,4,NaN,NaN,NaN,5,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,0,NaN,NaN,NaN,4294967296,NaN,NaN,NaN,TypeError,
+add 2 NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,2,3.5,c1,5,[object Object]1,2147483649,4,5.5,a1,NaN,NaN,2,NaN,NaN,NaN,3,NaN,NaN,NaN,3.5,NaN,NaN,NaN,b1,NaN,NaN,NaN,NaN,NaN,NaN,NaN,1,NaN,NaN,NaN,2147483649,NaN,NaN,NaN,TypeError,
+cmp 2 false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,true,true,false,true,false,false,true,true,false,false,false,true,false,false,false,true,false,false,false,true,false,false,false,false,false,false,false,false,false,false,false,true,false,false,false,false,false,false,false,true,
+put 0 1/2/3/44 1.5/2.5/3.5/4.54 a/b/c/d4 1//3/44 obj/null/undefined/true4 -0/2147483648/NaN/14 1n/2n/3n/4n4
+put 1 1/2/3/44 22/43/36/294 30/23/44/374 38/31/24/454 46/39/32/254 26/47/40/334 34/27/48/414
+put 2 1/2/3/44 7/null/-5/s/2.5/96 7/2.5/9/NaN/2147483648/-06 s/2.5/-0/7/null/-56 NaN/2147483648/-0/s/2.5/96 7/null/-5/s/2147483648/-06 s/2.5/9/NaN/2147483648/-56
+late 19655136
+class 104112
+class 2 21500
+class 3 121300
+class 4 5
+6 6
+7
+6
+8`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
@@ -100453,6 +100623,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
+    ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
+    ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
