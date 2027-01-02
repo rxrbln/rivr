@@ -7794,7 +7794,7 @@ inline std::string regexError(const std::string& pat, const std::string& flags) 
   std::string e = f.read(flags);
   if (!e.empty() || pat.find_first_of("\\()[]{}*+?") == std::string::npos)
     return e;
-  ReParser p;
+  ReParser p(true);
   p.parse(pat, {f.ic, f.ml, f.da}, f.u, f.v);
   return std::move(p.error);
 }
@@ -7819,6 +7819,13 @@ inline std::string strPart(JSRuntime* rt, JSVal v, size_t from, size_t to) {
 }
 
 const ReHost reHostOf(JSRuntime* rt);
+[[gnu::noinline, gnu::cold]] void buildRegExp(JSRuntime* rt, ReEngine& eng);
+inline const ReEngine& builtRegExp(JSRuntime* rt, JSRegExp& re) {
+  ReEngine& eng = ensureReCompiled(re);
+  if (__builtin_expect(!eng.isBuilt(), 0))
+    buildRegExp(rt, eng);
+  return eng;
+}
 
 // One pattern on one string, with the groups of the last match as byte offsets in `s`. The caller holds the string
 struct ReRun {
@@ -7833,7 +7840,7 @@ struct ReRun {
   int32_t few[ReEngine::kInlineGrps * 2];
 
   ReRun(JSRuntime* r, JSRegExp& re, JSVal strV)
-      : rt(r), eng(ensureReCompiled(re)), str(asPtr<JSString>(strV)), s(strView(str)), ascii((str->flags & STR_ASCII) != 0),
+      : rt(r), eng(builtRegExp(r, re)), str(asPtr<JSString>(strV)), s(strView(str)), ascii((str->flags & STR_ASCII) != 0),
         ngrps(eng.ngroups + 1) {
     if (__builtin_expect(ngrps > ReEngine::kInlineGrps, 0))
       more.resize(ngrps * 2);
