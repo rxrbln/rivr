@@ -1500,7 +1500,8 @@ struct JSProto {
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
   u32 genSteps = 0;
-  std::vector<u32> genLoops;  // the loops at which jitGen can be entered, also one that it is made for next
+  std::vector<u32> genLoops;    // the loops at which the next jitGen can be entered
+  std::vector<u32> genEntries;  // those of the present one
   u32 hoistBails = 0;
   u32 nonNumParamMask = 0;
   u32 nonIntParamMask = 0;
@@ -1705,6 +1706,7 @@ struct CodePlace {
   u32 off = ~0u, parent = 0;
 };
 struct JitCode {
+  std::vector<u32> genLoops;  // of a generator: JSProto::genEntries
   static constexpr u32 NO_PLACE = 1;  // a call whose frame does not count; Loc::line of the others is their place + 2
   struct Places {
     std::vector<CodePlace> places;
@@ -5232,6 +5234,8 @@ struct JSRuntime : JSIntrinsics {
           JSProto* p = reinterpret_cast<JSProto*>(ex.target);
           if (p->asyncQueued)
             p->asyncQueued--;
+          if (ex.kind & 64u)
+            p->jitGenTried = false;
         }
         asyncEpochDrops++;
         continue;
@@ -5251,7 +5255,11 @@ struct JSRuntime : JSIntrinsics {
         }
         u8 ek = ex.kind & 3u;
         bool forceInst = (ex.kind & 16u) != 0;
-        if (ek == 0) {
+        if (ex.kind & 64u) {
+          p->jitGen = (JitGenFn)ex.ptr;
+          p->jitCanAlloc = (ex.kind & 32u) == 0;
+          p->genEntries = static_cast<JitCode*>(res->user.get())->genLoops;
+        } else if (ek == 0) {
           if (!forceInst && res->tier < p->jitTier)
             continue;
           p->jitEntry = (JitEntryFn)ex.ptr;
@@ -37734,6 +37742,10 @@ void JSRuntime::dropJitLoops(JSProto* p) {
     p->osr->osrEntries.clear();
     p->osr->osrTried.clear();
   }
+  if (p->isGen || p->isAsync) {  // what is being made for it relies on the same
+    ++p->jitProtoEpoch;
+    p->asyncQueued = 0;
+  }
   p->jitGen = nullptr;
   p->jitGenTried = false;
 }
@@ -51251,6 +51263,8 @@ bool JSRuntime::canStepJit(const JSGenObj* gp) {
   JSProto* p = gp->cl->proto;
   if (!mayRunCompiled(p))
     return false;
+  if (__builtin_expect(p->asyncQueued && jitCodeReady(), 0))
+    installAsyncJit();
   if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
   return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
@@ -51260,14 +51274,17 @@ bool JSRuntime::canStepJit(const JSGenObj* gp) {
 [[gnu::noinline]] bool JSRuntime::canEnterGenLoop(JSProto* p, u32 tgt) {
   if (!mayRunCompiled(p) || !canJitTry(p))
     return false;
-  const auto isEntry = [&] { return std::find(p->genLoops.begin(), p->genLoops.end(), tgt) != p->genLoops.end(); };
-  if (p->jitGen && isEntry())
+  if (__builtin_expect(p->asyncQueued && jitCodeReady(), 0))
+    installAsyncJit();
+  if (p->jitGen && std::find(p->genEntries.begin(), p->genEntries.end(), tgt) != p->genEntries.end())
     return true;
+  if (p->asyncQueued)
+    return false;
   JSProto::OsrState& os = p->ensureOsr();
   if ((p->jitGenTried && !p->jitGen) || os.osrTried.count(tgt) || ++os.backedgeHits[tgt] < 256u)
     return false;
   os.backedgeHits[tgt] = 0;
-  const bool isNew = !isEntry();
+  const bool isNew = std::find(p->genLoops.begin(), p->genLoops.end(), tgt) == p->genLoops.end();
   if (isNew)
     p->genLoops.push_back(tgt);
   const JitGenFn before = std::exchange(p->jitGen, nullptr);
@@ -51276,9 +51293,11 @@ bool JSRuntime::canStepJit(const JSGenObj* gp) {
   if (p->jitGen)
     return true;
   // Put off, or it cannot be compiled: the code that there was has no entry here
+  p->jitGen = before;
+  if (p->asyncQueued)
+    return false;
   if (isNew)
     p->genLoops.pop_back();
-  p->jitGen = before;
   if (p->jitGenTried)
     os.osrTried.insert(tgt);
   return false;
@@ -85111,7 +85130,9 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   if (!asyncOnly && isLargeForJit()) {
     if (!jitShareLeft())
       return false;
-    if (!isGenRoot && osrPc == UINT32_MAX && !(root->hasTry && root->hasLoops && root->code.size() <= 256u))
+    if (isGenRoot)
+      return jitCompileBatch(root, osrPc, true, 1, icRecompile, true);
+    if (osrPc == UINT32_MAX && !(root->hasTry && root->hasLoops && root->code.size() <= 256u))
       return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
   }
   const JitShare share{this};
@@ -86524,6 +86545,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       if (std::get<0>(e) != root)
         code->made.push_back({std::get<0>(e), std::get<0>(e)->jitProtoEpoch});
     code->lowered = std::move(jl.places);
+    code->genLoops = root->genLoops;
     return code;
   };
   bool emittedAnyT2Counter = false;
@@ -86789,7 +86811,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
   if (!asyncOnly && nonBlocking && tightDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
     return false;
   if (asyncOnly) {
-    if (isGenRoot || !asyncJit.enabled)
+    if (!asyncJit.enabled)
       return false;
     if (asyncTier == 0) {
       u32 maxT0B = tightDeadline ? 4096u : 12288u;
@@ -86898,19 +86920,22 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     }
     if (!osrName.empty())
       job->addExport(osrName.c_str(), (u64)(uintptr_t)root, 2, root->jitProtoEpoch);
+    if (isGenRoot)
+      job->addExport("js_gen_0", (u64)(uintptr_t)root, (u8)(64u | (canAlloc[root] ? 0u : 32u)), root->jitProtoEpoch);
     const std::shared_ptr<JitCode> code = makeCode();
     job->user = code;
     job->compiled = [](const IRModule& m, Obj& o, void* user) { static_cast<JitCode*>(user)->packPlaces(m, o); };
-    if (!asyncJit.enqueue(std::move(job)))
+    if (!asyncJit.enqueue(std::move(job))) {
+      root->jitGenTried = false;
       return false;
+    }
     jitCode.push_back(code);
     if (firstJitMs <= 0.0)
       firstJitMs = vmNowMs();
     asyncSubmitted.fetch_add(1, std::memory_order_release);
-    if (entries.empty()) {
-      if (root->asyncQueued < 255u)
-        root->asyncQueued++;
-    } else {
+    if ((entries.empty() || isGenRoot) && root->asyncQueued < 255u)
+      root->asyncQueued++;
+    {
       for (auto& [p, en, fnName, pAlloc] : entries) {
         (void)en;
         (void)fnName;
@@ -86963,6 +86988,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
     if (void* ptr = bundle->img.lookup(bundle->obj, "js_gen_0")) {
       root->jitGen = (JitGenFn)ptr;
       root->jitCanAlloc = canAlloc[root];
+      root->genEntries = root->genLoops;
     }
   }
   for (auto& [p, en, fnName, pAlloc] : entries) {
@@ -92971,6 +92997,70 @@ var bad = [];
     for (let i = 0; i < 3; i++) if (all(s) !== w) { bad.push(n + ": " + all(s) + " for " + w); break; }
 })();
 )JS";
+
+// Generators and asynchronous functions of a large page are compiled by helper threads
+static const char* const kGenJobScript = R"JS(
+var bad = [], left = 0; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// as many functions as a large page has: from then on helper threads compile
+var many = []; for (let i = 0; i < 3400; i++) many.push(new Function("x", "return x + " + i)); let sumOf = 0; for (const f of many) sumOf += f(1); T("many", sumOf, 5781700);
+const turn = () => new Promise(r => setTimeout(r, 0));
+function* count(n) { for (let i = 0; i < n; i++) yield i; }
+function* nested(n) { let s = 0; for (let i = 0; i < n; i++) { for (let k = 0; k < 20; k++) s += i ^ k; if (i % 7 === 0) yield s; } for (let j = 0; j < n; j++) { s -= j; if (j % 5 === 0) yield s + [1, yield* count(2)].length; } return s; }
+function* careful(n) { for (let i = 0; i < n; i++) try { const got = yield i; if (got) throw got; } catch (e) { yield "caught " + e; } finally { left++; } }
+async function add(n, f) { let s = 0; for (let i = 0; i < n; i++) { s += await f(i); if (i % 50 === 0) await turn(); } return s; }
+async function loops(n) { let s = 0; for (let i = 0; i < n; i++) { for (let k = 0; k < 300; k++) s = (s + i * k) | 0; await null; } for (let j = 0; j < n; j++) { for (let k = 0; k < 300; k++) s = (s ^ j + k) | 0; if (j % 9 === 0) await turn(); } return s; }
+async function* stream(n) { for (let i = 0; i < n; i++) { if (i % 40 === 0) await turn(); yield [i, i + await i]; } }
+async function fails(n) { let s = ""; for (let i = 0; i < n; i++) try { await (i % 3 ? i : Promise.reject("r" + i)); } catch (e) { s = e; } return s; }
+class Box { constructor(v) { this.v = v; } get() { return this.v; } } const boxes = Array.from({ length: 9 }, (_, i) => new Box(i));
+async function uses(n) { let s = 0; for (let i = 0; i < n; i++) { s += boxes[i % 9].get(); await 0; } return s; }
+const sum = it => { let s = 0; for (const x of it) s = (s * 31 + Number(x)) | 0; return s; };
+var rounds = 0;
+const all = async () => {
+  for (let round = 0; round < 6; round++) {
+    T("count " + round, sum(count(2000)), 765768680); T("nested " + round, sum(nested(300)), 2067449680);
+    const c = careful(200); let s = ""; for (let r = c.next(), i = 0; !r.done; r = c.next(++i % 50 === 0 ? i : 0)) if (typeof r.value === "string") s += r.value + ";"; T("careful " + round, s, "caught 50;caught 100;caught 150;caught 200;".slice(0, s.length)); T("length", s.length > 20, true);
+    T("add " + round, await add(500, i => i & 1 ? i : Promise.resolve(i)), 124750); T("loops " + round, await loops(300), 2011522500); let n = 0, m = 0; for await (const [a, b] of stream(300)) { n += a; m += b; } T("stream " + round, [n, m], "44850,89700");
+    T("fails " + round, await fails(200), "r198"); T("uses " + round, await uses(900), 3600); await turn();
+    if (round === 2) { Box.prototype.get = function () { return this.v * 2; }; T("method exchanged", await uses(900), 7200); Box.prototype.get = function () { return this.v; }; }
+    if (round === 3) { boxes[4] = { v: "x", get() { return 100; } }; T("other shape", await uses(900), 3600 - 400 + 10000); boxes[4] = new Box(4); }
+  }
+  rounds++;
+};
+all();
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runGenJobRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kGenJobScript, false);
+  const char* const names[] = {"count", "nested", "careful", "add", "loops", "stream", "fails", "uses"};
+  const auto isLeft = [&](const char* n) {
+    const JSVal f = *rt.globalSlotAddr(rt.internGlobal(n));
+    return !isTag(f, TAG_FUNC) || !asPtr<JSClosure>(f)->proto->jitGen;
+  };
+  const bool threads = rt.asyncJit.enabled;
+  for (int i = 0; ok && i < 400; i++) {
+    ok = runCaught(rt, [&] { rt.runEventLoop(); });
+    if (!threads || std::none_of(std::begin(names), std::end(names), isLeft))
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    ok &= evalRegression(rt, "all();", false);
+  }
+  const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad")));
+  if (!ok || !bad.empty() || toNumber(*rt.globalSlotAddr(rt.internGlobal("rounds"))) < 1) {
+    fprintf(stderr, "FAIL generators of a large page: %s\n", bad.c_str());
+    ok = false;
+  }
+  if (threads)
+    for (const char* n : names)
+      if (isLeft(n)) {
+        fprintf(stderr, "FAIL generator '%s' of a large page is never compiled\n", n);
+        ok = false;
+      }
+  if (threads && rt.jitCompiles) {
+    fprintf(stderr, "FAIL %zu generators of a large page are compiled on the main thread\n", rt.jitCompiles);
+    ok = false;
+  }
+  return ok;
+}
 
 // Long parts of a string share its text, which has to stay as it was whatever happens to the whole
 static const char* const kStringPartScript = R"JS(
@@ -103200,6 +103290,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runGenJobRegressions();
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
