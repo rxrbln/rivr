@@ -894,6 +894,27 @@ using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res, void* fn);
 
 struct WasmCode;
 
+// Leaves a call that ended in a trap, and does not return
+using TrapExit = void (*)(void* host, Instance* inst, int32_t trap);
+
+struct TrapFrame {
+  TrapFrame* prev;
+  ExnFrame* exn;
+  WasmCtx* activeCtx;
+  uintptr_t stack;  // where that of the WebAssembly begins
+  TrapExit leave;
+  void* host;
+  uint32_t exnDepth;
+};
+
+// Of a thread. Compiled code of a host links its own frames here
+struct CallState {
+  TrapFrame* trap = nullptr;
+  ExnFrame* exn = nullptr;
+  uint64_t activation = 0;  // counts the outermost calls
+};
+CallState& callState();
+
 // The functions of a module; each is compiled when it is called for the first time
 struct CompiledModule {
   std::vector<Instance*> users;
@@ -971,16 +992,21 @@ public:
   bool fnNoTrap(uint32_t funcIdx) const {
     return _compiled && funcIdx < _compiled->funcTypeIds.size() && _compiled->isNoTrap(funcIdx);
   }
-  // Zero-allocation trap-safe direct JIT call fast paths (used by jsjit -> wasmjit bridge).
+  // Where the code of a function that has some is, also when a better tier takes its place
+  void* const* codeSlot(uint32_t funcIdx) const { return &_compiled->codeFns[funcIdx]; }
   const FuncType* funcTypeOf(uint32_t funcIdx) const {
     if (!_compiled || funcIdx >= _compiled->funcTypeIds.size())
       return nullptr;
     return &_mod->types[_compiled->funcTypeIds[funcIdx]];
   }
-  bool callFastI32_1(void* fn, int32_t a0, int32_t& out, std::string* outError = nullptr);
-  bool callFastI32_2(void* fn, int32_t a0, int32_t a1, int32_t& out, std::string* outError = nullptr);
-  bool callFastF64_1(void* fn, double a0, double& out, std::string* outError = nullptr);
-  bool callFastF64_2(void* fn, double a0, double a1, double& out, std::string* outError = nullptr);
+  // With two words for each argument and result. False with the reason in `err` if there is no code, or it ended in a trap
+  bool callRaw(uint32_t funcIdx, uint64_t* args, uint64_t* res, std::string& err);
+  // The same in steps, for a host that leaves the frames of a trap itself: `leave` gets its `host` and does not return
+  void enter(EntryFn entry, void* fn, uint64_t* args, uint64_t* res, TrapExit leave, void* host);
+  EntryFn entryOf(uint32_t funcIdx, std::string& err) { return _compiled->entry(_compiled->funcTypeIds[funcIdx], err); }
+  bool isOptimized(uint32_t funcIdx) const { return _compiled->isOptimized[funcIdx]; }
+  const std::atomic<bool>* hasReady() const { return _compiled->hasReady; }
+  void* readyCode(uint32_t funcIdx) const { return _compiled->isWanted(funcIdx) ? nullptr : _compiled->codeFns[funcIdx]; }
 
   // Runtime helpers invoked by JIT-compiled code
   int64_t growMemory(uint32_t memIdx, uint64_t delta);

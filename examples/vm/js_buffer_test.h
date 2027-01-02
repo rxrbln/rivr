@@ -349,32 +349,37 @@ names: 0,toFixedLengthBuffer
 )JS";
 #endif
 
+// Runs cases that print a line each. mode 0: interpreter, 1: compiler, 2: compiler without other threads
+static bool hasAnswers(const char* what, const char* tests, const char* answers, int mode, bool verifyIr) {
+  JSRuntime rt(false);
+  rt.verifyIr = verifyIr;
+  rt.jitEnabled = mode != 0;
+  if (mode == 2)
+    rt.asyncJit.enabled = false;
+  std::string got;
+  if (!runCaught(rt, [&] {
+        rt.evalSource(std::string("var out = ''; var print = s => { out += s + '\\n'; };") + tests, false);
+        rt.runEventLoop();
+        got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("out")));
+      }))
+    got += rt.toString(rt.thrownVal);
+  bool ok = true;
+  const auto line = [](std::string_view& text) {
+    const std::string_view l = text.substr(0, text.find('\n'));
+    text.remove_prefix(std::min(l.size() + 1, text.size()));
+    return l;
+  };
+  for (std::string_view a = got, b = answers; !a.empty() || !b.empty();)
+    if (const std::string_view x = line(a), y = line(b); x != y) {
+      fprintf(stderr, "FAIL %s (mode %d)\n  got  %.*s\n  want %.*s\n", what, mode, (int)std::min<size_t>(x.size(), 600), x.data(),
+              (int)std::min<size_t>(y.size(), 600), y.data());
+      ok = false;
+    }
+  return ok;
+}
+
 static bool testBuffers(bool verifyIr) {
   bool ok = true;
-  const auto run = [&](const char* tests, const char* answers, int mode) {
-    JSRuntime rt(false);
-    rt.verifyIr = verifyIr;
-    rt.jitEnabled = mode != 0;
-    if (mode == 2)
-      rt.asyncJit.enabled = false;
-    std::string got;
-    if (!runCaught(rt, [&] {
-          rt.evalSource(std::string("var out = ''; var print = s => { out += s + '\\n'; };") + tests, false);
-          got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("out")));
-        }))
-      got += rt.toString(rt.thrownVal);
-    const auto line = [](std::string_view& text) {
-      const std::string_view l = text.substr(0, text.find('\n'));
-      text.remove_prefix(std::min(l.size() + 1, text.size()));
-      return l;
-    };
-    for (std::string_view a = got, b = answers; !a.empty() || !b.empty();)
-      if (const std::string_view x = line(a), y = line(b); x != y) {
-        fprintf(stderr, "FAIL buffers (mode %d)\n  got  %.*s\n  want %.*s\n", mode, (int)std::min<size_t>(x.size(), 600), x.data(),
-                (int)std::min<size_t>(y.size(), 600), y.data());
-        ok = false;
-      }
-  };
 #ifdef RIVR_JS_WASM
   {  // another thread makes a shared memory longer
     JSRuntime rt(false);
@@ -389,11 +394,11 @@ static bool testBuffers(bool verifyIr) {
   }
 #endif
   for (int mode = 0; mode < 3; mode++) {
-    run(kBufferTests, kBufferAnswers, mode);
+    ok &= hasAnswers("buffers", kBufferTests, kBufferAnswers, mode, verifyIr);
     if (mode != 0)
-      run(kArrayTests, kArrayAnswers, mode);
+      ok &= hasAnswers("arrays", kArrayTests, kArrayAnswers, mode, verifyIr);
 #ifdef RIVR_JS_WASM
-    run(kMemoryBufferTests, kMemoryBufferAnswers, mode);
+    ok &= hasAnswers("buffers of memories", kMemoryBufferTests, kMemoryBufferAnswers, mode, verifyIr);
 #endif
   }
   return ok;

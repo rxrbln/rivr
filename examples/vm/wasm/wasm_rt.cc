@@ -67,19 +67,42 @@ const char* trapMessage(int32_t code) {
 
 namespace {
 
-struct TrapFrame {
+// Of a call that returns when it ended in a trap
+struct JumpFrame : TrapFrame {
   jmp_buf env;
-  TrapFrame* prev = nullptr;
-  WasmCtx* activeCtx = nullptr;
-  uintptr_t guardBase = 0;
-  uintptr_t guardEnd = 0;
-  uint32_t exnDepth = 0;
-  uintptr_t stack = 0;  // where that of the WebAssembly begins
 };
 
-thread_local TrapFrame* gTrapFrame = nullptr;
-thread_local ExnFrame* gExnFrame = nullptr;
-thread_local uint64_t gActivation = 0;  // counts the outermost calls
+thread_local CallState gCalls;
+
+inline void link(TrapFrame& frame, WasmCtx* ctx, TrapExit leave, void* host) {
+  frame.prev = gCalls.trap;
+  frame.exn = gCalls.exn;
+  frame.activeCtx = ctx;
+  frame.exnDepth = ctx->exnDepth;
+  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+  frame.leave = leave;
+  frame.host = host;
+  gCalls.activation += !frame.prev;
+  gCalls.trap = &frame;
+  gCalls.exn = nullptr;
+}
+
+inline void unlink(const TrapFrame& frame) {
+  gCalls.exn = frame.exn;
+  gCalls.trap = frame.prev;
+}
+
+[[noreturn]] void leaveByTrap(TrapFrame* frame, int32_t code) {
+  if (!frame->leave)
+    WASM_LONGJMP(static_cast<JumpFrame*>(frame)->env, code ? code : 1);
+  WasmCtx* const ctx = frame->activeCtx;
+  unlink(*frame);
+  ctx->exnDepth = frame->exnDepth;
+  const int32_t trap = ctx->trap ? ctx->trap : code;
+  ctx->trap = 0;
+  frame->leave(frame->host, ctx->inst, trap);
+  std::abort();
+}
 
 #ifdef RIVR_WASM_HAS_GUARD_MEM
 // Read by other threads and the handler of the signal at any time: between two uses `base` is beyond every address
@@ -124,22 +147,14 @@ void unregisterGuardRegion(uintptr_t base) {
 
 void wasmSigsegvHandler(int sig, siginfo_t* si, void* uctx) {
   (void)uctx;
-  TrapFrame* tf = gTrapFrame;
+  TrapFrame* tf = gCalls.trap;
   if (tf && tf->activeCtx && si) {
     uintptr_t fault = reinterpret_cast<uintptr_t>(si->si_addr);
-    bool inGuard = (tf->guardBase < tf->guardEnd && fault >= tf->guardBase && fault < tf->guardEnd);
-    if (!inGuard) {
-      for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next) {
-        if (r->active.load(std::memory_order_relaxed) && fault >= r->base && fault < r->end) {
-          inGuard = true;
-          break;
-        }
+    for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next)
+      if (r->active.load(std::memory_order_relaxed) && fault >= r->base && fault < r->end) {
+        tf->activeCtx->trap = TRAP_OOB_MEM;
+        leaveByTrap(tf, TRAP_OOB_MEM);
       }
-    }
-    if (inGuard) {
-      tf->activeCtx->trap = TRAP_OOB_MEM;
-      WASM_LONGJMP(tf->env, TRAP_OOB_MEM);
-    }
   }
   sigaction(SIGSEGV, &gPrevSigsegv, nullptr);
   raise(sig);
@@ -155,20 +170,6 @@ void ensureSigsegvHandler() {
   });
 }
 #endif
-
-inline void setupTrapFrame(TrapFrame& frame, WasmCtx* ctx, const std::vector<std::shared_ptr<Memory>>& mems) {
-  frame.prev = gTrapFrame;
-  gActivation += !frame.prev;
-  frame.activeCtx = ctx;
-  frame.exnDepth = ctx->exnDepth;
-  if (!mems.empty() && mems[0] && mems[0]->isGuarded()) {
-#ifdef RIVR_WASM_HAS_GUARD_MEM
-    ensureSigsegvHandler();
-#endif
-    frame.guardBase = reinterpret_cast<uintptr_t>(mems[0]->data());
-    frame.guardEnd = frame.guardBase + mems[0]->reservedBytes();
-  }
-}
 
 }  // namespace
 
@@ -252,22 +253,24 @@ namespace {
 }  // namespace
 
 uintptr_t outermostCall() {
-  const TrapFrame* frame = gTrapFrame;
+  const TrapFrame* frame = gCalls.trap;
   while (frame && frame->prev)
     frame = frame->prev;
   return frame ? frame->stack : 0;
 }
 
-bool hasHandler() { return gExnFrame != nullptr; }
+CallState& callState() { return gCalls; }
+
+bool hasHandler() { return gCalls.exn != nullptr; }
 
 void saveFrames(void*& trap, void*& exn) {
-  trap = gTrapFrame;
-  exn = gExnFrame;
+  trap = gCalls.trap;
+  exn = gCalls.exn;
 }
 
 void restoreFrames(void* trap, void* exn) {
-  gTrapFrame = static_cast<TrapFrame*>(trap);
-  gExnFrame = static_cast<ExnFrame*>(exn);
+  gCalls.trap = static_cast<TrapFrame*>(trap);
+  gCalls.exn = static_cast<ExnFrame*>(exn);
 }
 
 // ============================================================================
@@ -1440,149 +1443,39 @@ void Instance::syncFastCtx() {
 }
 
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn) {
-  TrapFrame frame;
-  setupTrapFrame(frame, &_ctx, _mems);
-  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  gTrapFrame = &frame;
-  ExnFrame* volatile savedExn = gExnFrame;
-  gExnFrame = nullptr;
+  JumpFrame frame;
+  link(frame, &_ctx, nullptr, nullptr);
   int code = WASM_SETJMP(frame.env);
   if (code != 0) {
-    gExnFrame = savedExn;
-    gTrapFrame = frame.prev;
+    unlink(frame);
     _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     return tcode;
   }
   entry(&_ctx, rawArgs, rawRes, fn);
-  gExnFrame = savedExn;
-  gTrapFrame = frame.prev;
+  unlink(frame);
   return 0;
 }
 
-[[gnu::noinline]] bool Instance::callFastI32_1(void* fn, int32_t a0, int32_t& out, std::string* outError) {
-  if (!fn) {
-    if (outError)
-      *outError = "invalid wasm function pointer";
-    return false;
-  }
+void Instance::enter(EntryFn entry, void* fn, uint64_t* args, uint64_t* res, TrapExit leave, void* host) {
   syncFastCtx();
   TrapFrame frame;
-  setupTrapFrame(frame, &_ctx, _mems);
-  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  gTrapFrame = &frame;
-  ExnFrame* volatile savedExn = gExnFrame;
-  gExnFrame = nullptr;
-  int code = WASM_SETJMP(frame.env);
-  if (code != 0) {
-    gExnFrame = savedExn;
-    gTrapFrame = frame.prev;
-    _ctx.exnDepth = frame.exnDepth;
-    int tcode = _ctx.trap ? _ctx.trap : code;
-    _ctx.trap = 0;
-    if (outError)
-      *outError = trapMessage(tcode);
-    return false;
-  }
-  int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t)>(fn)(&_ctx, a0);
-  gExnFrame = savedExn;
-  gTrapFrame = frame.prev;
-  out = res;
-  return true;
+  link(frame, &_ctx, leave, host);
+  entry(&_ctx, args, res, fn);
+  unlink(frame);
 }
 
-[[gnu::noinline]] bool Instance::callFastI32_2(void* fn, int32_t a0, int32_t a1, int32_t& out, std::string* outError) {
-  if (!fn) {
-    if (outError)
-      *outError = "invalid wasm function pointer";
+bool Instance::callRaw(uint32_t funcIdx, uint64_t* args, uint64_t* res, std::string& err) {
+  void* const fn = codeOf(funcIdx, err);
+  const EntryFn entry = fn ? entryOf(funcIdx, err) : nullptr;
+  if (!entry)
     return false;
-  }
   syncFastCtx();
-  TrapFrame frame;
-  setupTrapFrame(frame, &_ctx, _mems);
-  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  gTrapFrame = &frame;
-  ExnFrame* volatile savedExn = gExnFrame;
-  gExnFrame = nullptr;
-  int code = WASM_SETJMP(frame.env);
-  if (code != 0) {
-    gExnFrame = savedExn;
-    gTrapFrame = frame.prev;
-    _ctx.exnDepth = frame.exnDepth;
-    int tcode = _ctx.trap ? _ctx.trap : code;
-    _ctx.trap = 0;
-    if (outError)
-      *outError = trapMessage(tcode);
-    return false;
-  }
-  int32_t res = reinterpret_cast<int32_t (*)(WasmCtx*, int32_t, int32_t)>(fn)(&_ctx, a0, a1);
-  gExnFrame = savedExn;
-  gTrapFrame = frame.prev;
-  out = res;
-  return true;
-}
-
-[[gnu::noinline]] bool Instance::callFastF64_1(void* fn, double a0, double& out, std::string* outError) {
-  if (!fn) {
-    if (outError)
-      *outError = "invalid wasm function pointer";
-    return false;
-  }
-  syncFastCtx();
-  TrapFrame frame;
-  setupTrapFrame(frame, &_ctx, _mems);
-  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  gTrapFrame = &frame;
-  ExnFrame* volatile savedExn = gExnFrame;
-  gExnFrame = nullptr;
-  int code = WASM_SETJMP(frame.env);
-  if (code != 0) {
-    gExnFrame = savedExn;
-    gTrapFrame = frame.prev;
-    _ctx.exnDepth = frame.exnDepth;
-    int tcode = _ctx.trap ? _ctx.trap : code;
-    _ctx.trap = 0;
-    if (outError)
-      *outError = trapMessage(tcode);
-    return false;
-  }
-  double res = reinterpret_cast<double (*)(WasmCtx*, double)>(fn)(&_ctx, a0);
-  gExnFrame = savedExn;
-  gTrapFrame = frame.prev;
-  out = res;
-  return true;
-}
-
-[[gnu::noinline]] bool Instance::callFastF64_2(void* fn, double a0, double a1, double& out, std::string* outError) {
-  if (!fn) {
-    if (outError)
-      *outError = "invalid wasm function pointer";
-    return false;
-  }
-  syncFastCtx();
-  TrapFrame frame;
-  setupTrapFrame(frame, &_ctx, _mems);
-  frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  gTrapFrame = &frame;
-  ExnFrame* volatile savedExn = gExnFrame;
-  gExnFrame = nullptr;
-  int code = WASM_SETJMP(frame.env);
-  if (code != 0) {
-    gExnFrame = savedExn;
-    gTrapFrame = frame.prev;
-    _ctx.exnDepth = frame.exnDepth;
-    int tcode = _ctx.trap ? _ctx.trap : code;
-    _ctx.trap = 0;
-    if (outError)
-      *outError = trapMessage(tcode);
-    return false;
-  }
-  double res = reinterpret_cast<double (*)(WasmCtx*, double, double)>(fn)(&_ctx, a0, a1);
-  gExnFrame = savedExn;
-  gTrapFrame = frame.prev;
-  out = res;
-  return true;
+  const int trap = invokeEntryWithTrap(entry, args, res, fn);
+  if (trap)
+    err = trapMessage(trap);
+  return !trap;
 }
 
 bool Instance::call(const std::string& exportName, const std::vector<Val>& args, std::vector<Val>& results,
@@ -1603,11 +1496,9 @@ bool Instance::call(const std::string& exportName, const std::vector<Val>& args,
 bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std::vector<Val>& results,
                              std::string* outError) {
   std::string why;
-  void* fn = codeOf(funcIdx, why);
-  EntryFn entry = fn ? _compiled->entry(_compiled->funcTypeIds[funcIdx], why) : nullptr;
-  if (!entry) {
+  if (!_compiled || funcIdx >= _compiled->funcTypeIds.size()) {
     if (outError)
-      *outError = why;
+      *outError = "invalid wasm function index";
     return false;
   }
   const FuncType& ft = _mod->types[_compiled->funcTypeIds[funcIdx]];
@@ -1627,12 +1518,9 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
   }
 
   std::vector<uint64_t> rawRes(ft.results.size() * 2, 0);
-  syncCtx();
-  int trap = invokeEntryWithTrap(entry, rawArgs.empty() ? nullptr : rawArgs.data(),
-                                 rawRes.empty() ? nullptr : rawRes.data(), fn);
-  if (trap != 0) {
+  if (!callRaw(funcIdx, rawArgs.data(), rawRes.data(), why)) {
     if (outError)
-      *outError = trapMessage(trap);
+      *outError = why;
     return false;
   }
 
@@ -1758,11 +1646,11 @@ bool Instance::callHost(uint32_t importIdx, uint32_t nArgs) {
 WasmException* Instance::holdException(std::shared_ptr<WasmException> ex) {
   if (_exnArena.size() >= _exnLimit) {
     _exnArena.erase(std::remove_if(_exnArena.begin(), _exnArena.end(),
-                                   [](const auto& e) { return !e->isRef && e->activation != gActivation; }),
+                                   [](const auto& e) { return !e->isRef && e->activation != gCalls.activation; }),
                     _exnArena.end());
     _exnLimit = std::max<size_t>(64, _exnArena.size() * 2);
   }
-  ex->activation = gActivation;
+  ex->activation = gCalls.activation;
   _lastExn = ex;
   if (_exnArena.empty() || _exnArena.back() != ex)
     _exnArena.push_back(std::move(ex));
@@ -1771,8 +1659,8 @@ WasmException* Instance::holdException(std::shared_ptr<WasmException> ex) {
 
 // Goes to the innermost handler; the frames that are left run no destructors
 void Instance::raise(WasmException* ex) {
-  if (ExnFrame* f = gExnFrame) {
-    gExnFrame = f->prev;
+  if (ExnFrame* f = gCalls.exn) {
+    gCalls.exn = f->prev;
     f->caughtExn = ex;
     WASM_LONGJMP(f->env, TRAP_EXCEPTION);
   }
@@ -1934,8 +1822,8 @@ void rivr_wasm_sync_fast_ctx(WasmCtx* ctx) {
 void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
   if (ctx)
     ctx->trap = code;
-  if (gTrapFrame)
-    WASM_LONGJMP(gTrapFrame->env, code ? code : 1);
+  if (gCalls.trap)
+    leaveByTrap(gCalls.trap, code);
   std::abort();
 }
 
@@ -2026,15 +1914,15 @@ float rivr_wasm_f32_nearest(float x) {
 
 void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
   frame->depth = ctx->exnDepth++;
-  frame->prev = gExnFrame;
+  frame->prev = gCalls.exn;
   frame->caughtExn = nullptr;
-  gExnFrame = frame;
+  gCalls.exn = frame;
 }
 
 void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
   ctx->exnDepth = frame->depth;
-  if (gExnFrame == frame)
-    gExnFrame = frame->prev;
+  if (gCalls.exn == frame)
+    gCalls.exn = frame->prev;
 }
 
 void rivr_wasm_throw(WasmCtx* ctx, uint32_t tagIdx) {

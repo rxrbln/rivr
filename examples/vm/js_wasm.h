@@ -28,12 +28,6 @@ struct JSWasmState {
   std::shared_ptr<rivr_wasm::GcHeap> heap;
   std::unordered_map<uint64_t, JSObject*> gcWrappers;  // what JavaScript has of objects of WebAssembly GC
   uint32_t wasmCallDepth = 0;
-  static constexpr uint32_t kMaxCallScratchDepth = 8;
-  struct CallScratch {
-    std::vector<rivr_wasm::Val> args;
-    std::vector<rivr_wasm::Val> res;
-  };
-  CallScratch callScratch[kMaxCallScratchDepth];
   std::unordered_map<rivr_wasm::Instance*, JSObject*> instMap;
 
   struct AsyncDone {
@@ -61,6 +55,7 @@ struct JSWasmState {
   std::vector<std::unique_ptr<JitBundle>> wasmBridgeBundles;
   std::unordered_map<uint64_t, void*> wasmPureHostCache;
   void* wasmDirectThunk[5] = {};
+  std::unordered_map<std::string, void*> plainCalls;  // JSWasmFunc::call by the types of the signature
 };
 
 struct JSWasmModule {
@@ -127,9 +122,17 @@ struct JSWasmFunc {
   std::shared_ptr<rivr_wasm::Instance> inst;
   uint32_t funcIdx = 0;
   rivr_wasm::FuncType type;
-  void* directFn = nullptr;
+  void* const* directFn = nullptr;  // where the code of the best tier is
   uint8_t fastKind = 0;
   bool noTrap = false;
+  bool hasV128 = false;
+  bool isPlain = false;  // numbers without BigInt, few of them, and at most one result
+  rivr_wasm::EntryFn entry = nullptr;
+  // Once the optimized code is there: a compiled call, which returns JS_HOLE if the general way must be taken
+  using Call = JSVal (*)(JSRuntime* rt, JSWasmFunc* wf, JSVal callee, const JSVal* args, uintptr_t argc);
+  Call call = nullptr;
+  rivr_wasm::WasmCtx* ctx = nullptr;
+  const std::atomic<bool>* hasReady = nullptr;
 };
 
 // Runs what follows in a realm, for code that WebAssembly or the event loop called
@@ -1378,204 +1381,153 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
   wasmThrowTrap(rt, err);
 }
 
+[[noreturn, gnu::noinline, gnu::cold]] static void wasmLeaveByTrap(void* host, rivr_wasm::Instance* inst, int32_t trap) {
+  auto* rt = static_cast<JSRuntime*>(host);
+  rt->wasmState->wasmCallDepth--;
+  OnFrame<std::string> err(rt);
+  err.assign(rivr_wasm::trapMessage(trap));
+  wasmThrowCallFailure(rt, inst, err);
+}
+
+static constexpr size_t kPlainParams = 8;
+static void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf);
+
+// Calls a function that has its code, with numbers only. False if it must be called in the general way
+static bool wasmCallPlain(JSRuntime* rt, JSClosure* cl, const JSVal* a, u32 n, JSVal& out) {
+  using rivr_wasm::ValType;
+  auto* const wf = static_cast<JSWasmFunc*>(asPtr<JSObject>(cl->upvals[0]->val)->nativeData);
+  const size_t np = wf->type.params.size();
+  if (!wf->entry || n < np || rt->needsRealm(cl))
+    return false;
+  void* const fn = wf->inst->readyCode(wf->funcIdx);
+  if (!fn)
+    return false;
+  uint64_t args[2 * kPlainParams], res[2];
+  const ValType* const types = wf->type.params.data();
+  for (size_t i = 0; i < np; i++) {
+    if (!isNum(a[i]))
+      return false;
+    const double d = asNum(a[i]);
+    args[2 * i] = 0;
+    if (types[i] == ValType::I32) {
+      const int32_t v = (int32_t)d;
+      args[2 * i] = (uint32_t)((double)v == d ? v : vmToInt32(d));
+    } else if (types[i] == ValType::F64) {
+      std::memcpy(&args[2 * i], &d, 8);
+    } else {
+      const float s = (float)d;
+      std::memcpy(&args[2 * i], &s, 4);
+    }
+  }
+  JSVal keep = fromPtr(TAG_FUNC, cl);  // and with it the instance
+  GcFrame gf{rt->gcTop, &keep, 1};
+  rt->gcTop = &gf;
+  {
+    const JSRuntime::InCompiled in(rt);
+    rt->wasmState->wasmCallDepth++;
+    wf->inst->enter(wf->entry, fn, args, res, wasmLeaveByTrap, rt);
+    rt->wasmState->wasmCallDepth--;
+  }
+  rt->gcTop = gf.prev;
+  if (!wf->call && rt->jitEnabled && wf->inst->isOptimized(wf->funcIdx))
+    wasmMakeCall(rt, wf);
+  out = wf->type.results.empty() ? JS_UNDEF : wasmValToJs(rt, rivr_wasm::Val::fromRawSlot(wf->type.results[0], res[0]));
+  return true;
+}
+
 static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  using rivr_wasm::ValType;
   JSClosure* cl = rt->curNativeCl;
   if (!cl || cl->nupvals < 1 || !cl->upvals[0])
     wasmThrowRuntimeError(rt, "Invalid WebAssembly exported function");
   auto* wf = asNativeVal<JSWasmFunc, NK_WASM_FUNC>(cl->upvals[0]->val);
   if (!wf || !wf->inst)
     wasmThrowRuntimeError(rt, "Invalid WebAssembly exported function");
+  if (wf->hasV128)
+    rt->throwTypeError("Cannot call WebAssembly function with v128 parameter or return type from JavaScript");
+  if (JSVal out; wf->isPlain && wasmCallPlain(rt, cl, a, n, out))
+    return out;
 
-  // Pin closure, instance object (and its hostFuncRoots/fastHostCtxs), and native Instance
-  // across argument coercion, Wasm execution, and re-entrant JS host imports that may trigger GC.
-  JSVal keepRoots[2] = {fromPtr(TAG_FUNC, cl), wf->instObj ? fromPtr(TAG_OBJ, wf->instObj) : JS_UNDEF};
-  GcFrame keepGf{rt->gcTop, keepRoots, 2};
-  rt->gcTop = &keepGf;
-  struct WasmGcGuard {
-    JSRuntime* rt;
-    GcFrame* prev;
-    ~WasmGcGuard() { rt->gcTop = prev; }
-  } keepGuard{rt, keepGf.prev};
-  std::shared_ptr<rivr_wasm::Instance> keepInst = wf->inst;
+  // The closure keeps the instance, also when the conversions or imported functions begin a collection
+  JSVal keep[2] = {fromPtr(TAG_FUNC, cl), wf->instObj ? fromPtr(TAG_OBJ, wf->instObj) : JS_UNDEF};
+  GcFrame gf{rt->gcTop, keep, 2};
+  rt->gcTop = &gf;
+  rivr_wasm::Instance* inst = wf->inst.get();
   wasmLimitHandles(rt);
   const JSRuntime::InCompiled in(rt);
 
-  if (wf->fastKind != 0 && !wf->directFn) {
-    std::string err;
-    wf->directFn = wf->inst->codeOf(wf->funcIdx, err);
-    wf->noTrap = wf->directFn && wf->inst->fnNoTrap(wf->funcIdx);
-  }
-  if (wf->directFn && wf->fastKind != 0) {
-    JSWasmState* st = rt->wasmState;
-    struct WasmDepthGuard {
-      JSWasmState* st;
-      ~WasmDepthGuard() { st->wasmCallDepth--; }
-    };
-    std::string err;
-    switch (wf->fastKind) {
-    case 1: {
-      int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
-      int32_t res = 0;
-      st->wasmCallDepth++;
-      WasmDepthGuard dg{st};
-      if (keepInst->callFastI32_1(wf->directFn, p0, res, &err))
-        return fromNum((double)res);
-      wasmThrowCallFailure(rt, keepInst.get(), err);
-    }
-    case 2: {
-      int32_t p0 = n > 0 ? vmToInt32(isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : 0;
-      int32_t p1 = n > 1 ? vmToInt32(isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : 0;
-      int32_t res = 0;
-      st->wasmCallDepth++;
-      WasmDepthGuard dg{st};
-      if (keepInst->callFastI32_2(wf->directFn, p0, p1, res, &err))
-        return fromNum((double)res);
-      wasmThrowCallFailure(rt, keepInst.get(), err);
-    }
-    case 3: {
-      double p0 =
-          n > 0 ? (isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : std::numeric_limits<double>::quiet_NaN();
-      double res = 0.0;
-      st->wasmCallDepth++;
-      WasmDepthGuard dg{st};
-      if (keepInst->callFastF64_1(wf->directFn, p0, res, &err))
-        return fromNum(res);
-      wasmThrowCallFailure(rt, keepInst.get(), err);
-    }
-    case 4: {
-      double p0 =
-          n > 0 ? (isNum(a[0]) ? asNum(a[0]) : rt->toNumberVal(a[0])) : std::numeric_limits<double>::quiet_NaN();
-      double p1 =
-          n > 1 ? (isNum(a[1]) ? asNum(a[1]) : rt->toNumberVal(a[1])) : std::numeric_limits<double>::quiet_NaN();
-      double res = 0.0;
-      st->wasmCallDepth++;
-      WasmDepthGuard dg{st};
-      if (keepInst->callFastF64_2(wf->directFn, p0, p1, res, &err))
-        return fromNum(res);
-      wasmThrowCallFailure(rt, keepInst.get(), err);
-    }
-    default: break;
-    }
-  }
-
-  if (wasmFuncTypeHasV128(wf->type))
-    rt->throwTypeError("Cannot call WebAssembly function with v128 parameter or return type from JavaScript");
-
-  JSWasmState* st = rt->wasmState;
-  const size_t nParams = wf->type.params.size();
-  const size_t nResults = wf->type.results.size();
-  rivr_wasm::Val stackArgs[8];
-  std::vector<rivr_wasm::Val> heapArgs;
-  rivr_wasm::Val* argDst = stackArgs;
-  if (nParams > 8) {
-    heapArgs.resize(nParams);
-    argDst = heapArgs.data();
-  }
-  if (nParams > 0) {
-    // Convert other params first (may call JS valueOf/toString and trigger GC or re-enter Wasm),
-    // then ExternRef and AnyRef params (pure handle table lookup, never triggers GC or throws).
-    for (size_t i = 0; i < nParams; i++) {
-      if (!wasmIsValueRef(wf->type.params[i])) {
-        JSVal arg = (i < n) ? a[i] : JS_UNDEF;
-        argDst[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
-      }
-    }
-    for (size_t i = 0; i < nParams; i++) {
-      if (wasmIsValueRef(wf->type.params[i])) {
-        JSVal arg = (i < n) ? a[i] : JS_UNDEF;
-        argDst[i] = wasmJsToVal(rt, arg, wf->type.params[i]);
-      }
-    }
-  }
-
-  const uint32_t depth = st->wasmCallDepth;
-  const bool useScratch = (depth < JSWasmState::kMaxCallScratchDepth);
-  static const std::vector<rivr_wasm::Val> kEmptyArgs;
-  std::vector<rivr_wasm::Val> heapRes;
-  const std::vector<rivr_wasm::Val>* wArgsPtr = &kEmptyArgs;
-  if (nParams > 8) {
-    wArgsPtr = &heapArgs;
-  } else if (nParams > 0) {
-    if (useScratch) {
-      auto& sb = st->callScratch[depth].args;
-      if (sb.capacity() < 8u)
-        sb.reserve(8u);
-      sb.assign(stackArgs, stackArgs + nParams);
-      wArgsPtr = &sb;
-    } else {
-      heapArgs.assign(stackArgs, stackArgs + nParams);
-      wArgsPtr = &heapArgs;
-    }
-  }
-  std::vector<rivr_wasm::Val>& wRes = useScratch ? st->callScratch[depth].res : heapRes;
-  if (wRes.capacity() < std::max<size_t>(nResults, 4u))
-    wRes.reserve(std::max<size_t>(nResults, 4u));
-  wRes.clear();
-
-  std::string err;
-  st->wasmCallDepth++;
-  bool ok = keepInst->callFuncIndex(wf->funcIdx, *wArgsPtr, wRes, &err);
-  if (!ok) {
-    st->wasmCallDepth--;
-    wasmThrowCallFailure(rt, keepInst.get(), err);
-  }
-
-  if (wRes.empty()) {
-    st->wasmCallDepth--;
-    return JS_UNDEF;
-  }
-  if (wRes.size() == 1) {
-    if (wasmIsValueRef(wRes[0].type)) {
-      JSVal rv = wasmValueRefToJs(rt, wRes[0].u.raw);
-      st->wasmCallDepth--;
-      return rv;
-    }
-    rivr_wasm::Val singleRes = wRes[0];
-    st->wasmCallDepth--;
-    return wasmValToJs(rt, singleRes);
-  }
-  // Extract ExternRef and AnyRef results before releasing wasmCallDepth, then allocate JSArray
-  const size_t resCnt = wRes.size();
-  JSVal stackJsRes[4];
-  std::vector<JSVal> heapJsRes;
-  JSVal* jsResPtr = stackJsRes;
-  if (resCnt > 4) {
-    heapJsRes.assign(resCnt, JS_UNDEF);
-    jsResPtr = heapJsRes.data();
+  // Two words for each argument and result, as compiled code passes them, and the values for an array of results
+  const std::vector<ValType>&params = wf->type.params, &results = wf->type.results;
+  const size_t words = 2 * (params.size() + results.size()) + (results.size() > 1 ? results.size() : 0);
+  uint64_t few[16];
+  OnFrame<std::vector<uint64_t>> many(words > 16 ? rt : nullptr);
+  uint64_t* args = few;
+  if (words > 16) {
+    many.resize(words);
+    args = many.data();
   } else {
-    for (size_t i = 0; i < resCnt; i++)
-      stackJsRes[i] = JS_UNDEF;
+    std::fill_n(few, words, 0);
   }
-  rivr_wasm::Val stackResCopy[4];
-  std::vector<rivr_wasm::Val> heapResCopy;
-  const rivr_wasm::Val* resSrc = wRes.data();
-  if (useScratch) {
-    // Copy out before decrementing wasmCallDepth in case wasmValToJs triggers GC/re-entry
-    if (resCnt <= 4) {
-      for (size_t i = 0; i < resCnt; i++)
-        stackResCopy[i] = wRes[i];
-      resSrc = stackResCopy;
-    } else {
-      heapResCopy = wRes;
-      resSrc = heapResCopy.data();
+  uint64_t* const res = args + 2 * params.size();
+  const auto number = [&](JSVal v) { return isNum(v) ? asNum(v) : rt->toNumberVal(v); };
+  bool hasValueRefs = false;
+  for (size_t i = 0; i < params.size(); i++) {
+    const JSVal v = i < n ? a[i] : JS_UNDEF;
+    switch (params[i]) {
+    case ValType::I32: args[2 * i] = (uint32_t)vmToInt32(number(v)); break;
+    case ValType::F64: {
+      const double d = number(v);
+      std::memcpy(&args[2 * i], &d, 8);
+      break;
+    }
+    default:
+      if (wasmIsValueRef(params[i]))
+        hasValueRefs = true;
+      else
+        args[2 * i] = wasmJsToVal(rt, v, params[i]).toRawSlot();
     }
   }
-  for (size_t i = 0; i < resCnt; i++)
-    if (wasmIsValueRef(resSrc[i].type))
-      jsResPtr[i] = wasmValueRefToJs(rt, resSrc[i].u.raw);
-  st->wasmCallDepth--;
-  GcFrame rgf{rt->gcTop, jsResPtr, resCnt};
-  rt->gcTop = &rgf;
-  for (size_t i = 0; i < resCnt; i++)
-    if (!wasmIsValueRef(resSrc[i].type))
-      jsResPtr[i] = wasmValToJs(rt, resSrc[i]);
-  JSArray* out = rt->newArray((u32)resCnt);
-  for (size_t i = 0; i < resCnt; i++) {
-    out->data[i] = jsResPtr[i];
-    out->flags |= arrValFlags(jsResPtr[i]);
-    JSRuntime::wbArrVal(out, jsResPtr[i]);
+  // Handles of values last: the conversions of the others can begin a collection
+  for (size_t i = 0; i < params.size() && hasValueRefs; i++)
+    if (wasmIsValueRef(params[i]))
+      args[2 * i] = wasmJsToVal(rt, i < n ? a[i] : JS_UNDEF, params[i]).toRawSlot();
+
+  OnFrame<std::string> err(rt);
+  if (wf->fastKind != 0 && !wf->directFn) {
+    wf->directFn = inst->codeOf(wf->funcIdx, err) ? inst->codeSlot(wf->funcIdx) : nullptr;
+    wf->noTrap = wf->directFn && inst->fnNoTrap(wf->funcIdx);
   }
-  rt->gcTop = rgf.prev;
+  void* const fn = inst->codeOf(wf->funcIdx, err);
+  if (fn && !wf->entry)
+    wf->entry = inst->entryOf(wf->funcIdx, err);
+  if (!fn || !wf->entry)
+    wasmThrowCallFailure(rt, inst, err);
+  JSWasmState* const st = rt->wasmState;
+  st->wasmCallDepth++;
+  inst->enter(wf->entry, fn, args, res, wasmLeaveByTrap, rt);
+  if (results.size() <= 1) {
+    const ValType t = results.empty() ? ValType::I32 : results[0];
+    // (references to values are taken before a collection can end them)
+    const JSVal ref = wasmIsValueRef(t) ? wasmValueRefToJs(rt, res[0]) : JS_UNDEF;
+    st->wasmCallDepth--;
+    return results.empty() || wasmIsValueRef(t) ? ref : wasmValToJs(rt, rivr_wasm::Val::fromRawSlot(t, res[0]));
+  }
+  JSVal* const vals = res + 2 * results.size();
+  for (size_t i = 0; i < results.size(); i++)
+    vals[i] = wasmIsValueRef(results[i]) ? wasmValueRefToJs(rt, res[2 * i]) : JS_UNDEF;
+  st->wasmCallDepth--;
+  GcFrame rgf{rt->gcTop, vals, (u32)results.size()};
+  rt->gcTop = &rgf;
+  for (size_t i = 0; i < results.size(); i++)
+    if (!wasmIsValueRef(results[i]))
+      vals[i] = wasmValToJs(rt, rivr_wasm::Val::fromRawSlot(results[i], res[2 * i]));
+  JSArray* out = rt->newArray((u32)results.size());
+  for (size_t i = 0; i < results.size(); i++) {
+    out->data[i] = vals[i];
+    out->flags |= arrValFlags(vals[i]);
+    JSRuntime::wbArrVal(out, vals[i]);
+  }
+  rt->gcTop = gf.prev;
   return fromPtr(TAG_ARR, out);
 }
 
@@ -1785,7 +1737,14 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
   rt->gcTop = &gf;
   JSObject* meta = rt->newObject(0, rt->objProto);
   roots[1] = fromPtr(TAG_OBJ, meta);
-  attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, nullptr, fastKind, false});
+  const auto isNumber = [](rivr_wasm::ValType t) {
+    return t == rivr_wasm::ValType::I32 || t == rivr_wasm::ValType::F64 || t == rivr_wasm::ValType::F32;
+  };
+  const bool isPlain = ft.params.size() <= kPlainParams && ft.results.size() <= 1 &&
+                       std::all_of(ft.params.begin(), ft.params.end(), isNumber) &&
+                       std::all_of(ft.results.begin(), ft.results.end(), isNumber);
+  attachNative<JSWasmFunc, NK_WASM_FUNC>(
+      meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, nullptr, fastKind, false, wasmFuncTypeHasV128(ft), isPlain});
   JSClosure* cl = wasmNewFunc(rt, natWasmExportedFunc, 1);
   cl->upvals[0] = rt->newUpval(roots[1]);
   cl->nativeLen = (int8_t)std::min<size_t>(ft.params.size(), 127);

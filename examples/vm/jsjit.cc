@@ -38001,6 +38001,24 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
       const JSRuntime::InCompiled in(rt);
       return p->jitEntry(rt, cl, thisVal, args, (u32)argc);
     }
+#ifdef RIVR_JS_WASM
+    if (cl->native == natWasmExportedFunc) {
+      rt->checkStack();
+      if (ic && (ic->count == 0 || ic->targets[0] != callee || (ic->icFlags & 2u))) {
+        rt->recCall(ic, callee);
+        if (ic->icFlags & 2u)
+          rt->noteIcStaleHit(ic->owner);
+      }
+      JSWasmFunc* const wf = asWasmFuncVal(callee);
+      if (wf && wf->call) {
+        const JSRuntime::InCompiled in(rt);
+        if (const JSVal out = wf->call(rt, wf, callee, args, argc); out != JS_HOLE)
+          return out;
+      }
+      if (JSVal out; wf && wf->isPlain && wasmCallPlain(rt, cl, args, (u32)argc, out))
+        return out;
+    }
+#endif
   }
 slow:
   rt->checkCallee(callee, false, ic);
@@ -81414,7 +81432,7 @@ struct JitLower {
                     wArgs[k] = asF64(bFast, argItems[k]);
                   br(f, bChk, bFast);
                 }
-                Inst* wFn = kW(f, bFast, (i64)(uintptr_t)wf->directFn);
+                Inst* wFn = ldPtr(f, bFast, kW(f, bFast, (i64)(uintptr_t)wf->directFn), TC_ANY);
                 Inst* wCtx = kW(f, bFast, (i64)(uintptr_t)wf->inst->ctx());
                 Inst* cW = f->emitEnd(bFast, Op::CallInd, isI32 ? IT_W : IT_F64);
                 cW->imm = getWasmCallSig(wf->fastKind);
@@ -86072,6 +86090,169 @@ static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) 
   rt->wasmState->wasmBridgeBundles.push_back(std::move(bundle));
   rt->wasmState->wasmPureHostCache.emplace(key, ptr);
   return ptr;
+}
+
+// Compiles the call of functions with the signature of wf, as wasmCallPlain() does it
+static void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
+  using namespace rivr_wasm;
+  using J = JitLower;
+  if constexpr (!kVmIs64)
+    return;
+  const std::vector<ValType>&params = wf->type.params, &results = wf->type.results;
+  JSWasmState* const st = rt->wasmState;
+  if (!wf->directFn)
+    wf->directFn = wf->inst->codeSlot(wf->funcIdx);
+  wf->ctx = wf->inst->ctx();
+  wf->hasReady = wf->inst->hasReady();
+  std::string key;
+  for (const ValType t : params)
+    key += (char)t;
+  key += ':';
+  for (const ValType t : results)
+    key += (char)t;
+  const auto [it, isNew] = st->plainCalls.try_emplace(key, nullptr);
+  wf->call = (JSWasmFunc::Call)it->second;
+  if (!isNew)
+    return;
+  if (!rt->jitTarget)
+    rt->jitTarget = vmMakeHostTarget(true);
+  if (!rt->jitTarget)
+    return;
+  Target& T = *rt->jitTarget;
+  IRModule M;
+  vmInitModule(M, T);
+  Vec<JitSym> syms;
+  vmRegLegalizeHelpers(M, syms, T);
+  constexpr u8 kPtrSz = (u8)sizeof(void*);
+  const auto irType = [](ValType t) { return (u8)(t == ValType::I32 ? IT_W : t == ValType::F64 ? IT_F64 : IT_F32); };
+  const auto abiArg = [&](u8 ty) {
+    AbiArg a;
+    a.ty = ty;
+    a.size = ty == IT_W ? kPtrSz : ty == IT_F64 ? 8 : 4;
+    return a;
+  };
+  CallSig& cs = M.sigs.add();
+  Vec<AbiArg> ps;
+  ps.resize(1 + (u32)params.size());
+  ps[0] = abiArg(IT_W);
+  for (u32 i = 0; i < params.size(); i++)
+    ps[1 + i] = abiArg(irType(params[i]));
+  AbiArg ret;
+  if (!results.empty()) {
+    ret = abiArg(irType(results[0]));
+    cs.retTy.push(ret.ty);
+  }
+  AbiSig abi;
+  abiSignature(M, ps, ret, abi);
+  cs.locs = std::move(abi.locs);
+  cs.rets = std::move(abi.rets);
+  cs.locFirst = std::move(abi.locFirst);
+  cs.argStack = abi.argStack;
+  cs.pop = abi.pop;
+  const u32 sig = M.sigs.n - 1;
+
+  IRFunc* f = vmAddIRFunc(M, "wasm_call", kVmValTy, {IT_W, IT_W, kVmValTy, IT_W, IT_W}, true);
+  Block *b = f->newBlock(nullptr), *const general = f->newBlock(nullptr);
+  Inst* arg[5];
+  for (u32 i = 0; i < 5; i++) {
+    arg[i] = f->emitEnd(b, Op::Arg, i == 2 ? (u8)kVmValTy : (u8)IT_W);
+    arg[i]->imm = i;
+  }
+  Inst *const rtA = arg[0], *const wfA = arg[1], *const args = arg[3];
+  Inst *const frame = VmIRBuilder{f}.slot(b, sizeof(TrapFrame), 8), *const gcFrame = VmIRBuilder{f}.slot(b, sizeof(GcFrame), 8),
+             *const root = VmIRBuilder{f}.slot(b, 8, 8);
+  const auto inRt = [&](const void* field) { return (i64)((const char*)field - (const char*)rt); };
+  const auto need = [&](Inst* cond) {
+    Block* next = f->newBlock(nullptr);
+    J::condBr(f, b, cond, next, general, 999);
+    b = next;
+  };
+  VmIRBuilder{f}.ret(general, J::kVal(f, general, (i64)JS_HOLE));
+  if (!params.empty())
+    need(J::binW(f, b, Op::LeU, J::kW(f, b, (i64)params.size()), arg[4]));
+  // The realm of the function runs, the context knows all memories and tables, and no new code waits
+  Inst* const ctx = J::ldOffPtr(f, b, wfA, offsetof(JSWasmFunc, ctx));
+  Inst* const cl = J::ptrOf(f, b, arg[2]);
+  Inst* ok = J::binW(f, b, Op::Eq, J::ldOff(f, b, cl, offsetof(JSClosure, realm), IT_W, 4), J::ldOff(f, b, rtA, inRt(&rt->curRealm), IT_W, 4));
+  ok = J::binW(f, b, Op::And, ok,
+               J::binW(f, b, Op::Eq, J::ldOff(f, b, J::kW(f, b, (i64)(uintptr_t)&gGrowEpoch), 0, IT_W, 4),
+                       J::ldOff(f, b, ctx, offsetof(WasmCtx, lastGrowEpoch), IT_W, 4)));
+  ok = J::binW(f, b, Op::And, ok, J::binC(f, b, Op::Eq, J::ldOff(f, b, J::ldOffPtr(f, b, wfA, offsetof(JSWasmFunc, hasReady)), 0, IT_W, 1), 0));
+  need(ok);
+  std::vector<Inst*> vals;
+  for (u32 i = 0; i < params.size(); i++) {
+    Inst* const v = J::ldOffVal(f, b, args, (i64)i * 8);
+    need(J::isNumIR(f, b, v));
+    Inst* const d = J::bitcastF(f, b, v);
+    if (params[i] == ValType::I32) {
+      Inst* const n = VmIRBuilder{f}.fToI(b, d);
+      need(J::bin(f, b, Op::FEq, IT_W, VmIRBuilder{f}.iToF(b, n), d));
+      vals.push_back(J::ext32(f, b, Op::ZExt, n));
+    } else {
+      vals.push_back(params[i] == ValType::F64 ? d : VmIRBuilder{f}.un(b, Op::FConv, IT_F32, d));
+    }
+  }
+  const auto topOfGc = inRt(&rt->gcTop);
+  Inst* const gcPrev = J::ldOffPtr(f, b, rtA, topOfGc);
+  J::stOffVal(f, b, root, 0, arg[2]);
+  J::stOffPtr(f, b, gcFrame, offsetof(GcFrame, prev), gcPrev);
+  J::stOffPtr(f, b, gcFrame, offsetof(GcFrame, slots), root);
+  J::stOff(f, b, gcFrame, offsetof(GcFrame, count), J::kW(f, b, 1), sizeof(GcFrame::count));
+  J::stOffPtr(f, b, rtA, topOfGc, gcFrame);
+  Inst* const calls = J::kW(f, b, (i64)(uintptr_t)&callState());
+  Inst *const trap = J::ldOffPtr(f, b, calls, offsetof(CallState, trap)), *const exn = J::ldOffPtr(f, b, calls, offsetof(CallState, exn));
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, prev), trap);
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, exn), exn);
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, activeCtx), ctx);
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, stack), frame);
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, leave), J::kW(f, b, (i64)(uintptr_t)&wasmLeaveByTrap));
+  J::stOffPtr(f, b, frame, offsetof(TrapFrame, host), rtA);
+  J::stOff(f, b, frame, offsetof(TrapFrame, exnDepth), J::ldOff(f, b, ctx, offsetof(WasmCtx, exnDepth), IT_W, 4), 4);
+  J::stOff(f, b, ctx, offsetof(WasmCtx, trap), J::kW(f, b, 0), 4);
+  Inst* const count = J::ldOff(f, b, calls, offsetof(CallState, activation), IT_W, 8);
+  J::stOff(f, b, calls, offsetof(CallState, activation), J::binW(f, b, Op::Add, count, J::binC(f, b, Op::Eq, trap, 0)), 8);
+  J::stOffPtr(f, b, calls, offsetof(CallState, trap), frame);
+  J::stOffPtr(f, b, calls, offsetof(CallState, exn), J::kW(f, b, 0));
+  Inst* const depthAt = J::kW(f, b, (i64)(uintptr_t)&st->wasmCallDepth);
+  Inst* const depth = J::ldOff(f, b, depthAt, 0, IT_W, 4);
+  J::stOff(f, b, depthAt, 0, J::binC(f, b, Op::Add, depth, 1), 4);
+
+  Inst* const fn = J::ldOffPtr(f, b, J::ldOffPtr(f, b, wfA, offsetof(JSWasmFunc, directFn)), 0);
+  Inst* const call = f->emitEnd(b, Op::CallInd, results.empty() ? (u8)IT_VOID : irType(results[0]));
+  call->imm = sig;
+  addArg(call, fn);
+  addArg(call, ctx);
+  for (Inst* v : vals)
+    addArg(call, v);
+
+  J::stOff(f, b, depthAt, 0, depth, 4);
+  J::stOffPtr(f, b, calls, offsetof(CallState, exn), exn);
+  J::stOffPtr(f, b, calls, offsetof(CallState, trap), trap);
+  J::stOffPtr(f, b, rtA, topOfGc, gcPrev);
+  Inst* out;
+  if (results.empty()) {
+    out = J::kVal(f, b, (i64)JS_UNDEF);
+  } else if (results[0] == ValType::I32) {
+    out = J::bitcastW(f, b, VmIRBuilder{f}.iToF(b, J::ext32(f, b, Op::SExt, call)));
+  } else {
+    Inst* const d = results[0] == ValType::F64 ? call : VmIRBuilder{f}.un(b, Op::FConv, IT_F64, call);
+    u32 at = b->insts.n;
+    out = J::bitcastW(f, b, J::cleanNum(f, b, at, d));
+  }
+  VmIRBuilder{f}.ret(b, out);
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.contract = false;
+  opt.mathErrno = false;
+  opt.verifyIr = rt->verifyIr;
+  auto bundle = std::make_unique<JitBundle>();
+  StrBuf err;
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+    return;
+  it->second = bundle->img.lookup(bundle->obj, "wasm_call");
+  st->wasmBridgeBundles.push_back(std::move(bundle));
+  wf->call = (JSWasmFunc::Call)it->second;
 }
 
 static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
@@ -95903,6 +96084,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
 #include "examples/vm/js_wasm_test.h"
 #endif
 #include "examples/vm/js_buffer_test.h"
+#include "examples/vm/js_call_test.h"
 
 // Interfaces of the host in a second realm: copies with the code and the state of the first ones
 [[gnu::noinline, gnu::cold]] static bool runHostKindRegressions(bool verifyIr) {
@@ -99249,6 +99431,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= testWasmApi(verifyIr);
 #endif
     ok &= testBuffers(verifyIr);
+    ok &= testCalls(verifyIr);
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
     {
       JSRuntime rtGc;
@@ -99860,7 +100043,7 @@ int main(int argc, char** argv) {
 #ifdef RIVR_JS_WASM
       else if (a == "--test-wasm") {  // those of the WebAssembly API alone
         JSRuntime::checksRoots = true;
-        return runWasmJsTests(true) | !testWasmApi(true) | !testBuffers(true);
+        return runWasmJsTests(true) | !testWasmApi(true) | !testBuffers(true) | !testCalls(true);
       }
 #endif
       else if (a == "-h" || a == "--help")
