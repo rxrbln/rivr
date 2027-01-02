@@ -598,6 +598,7 @@ JSVal js_str_append_owned(JSRuntime* rt, JSVal a, JSVal b) {
   return fromPtr(TAG_STR, r);
 }
 
+constexpr size_t kMostCopied = 256;  // longer texts are joined when someone reads them
 JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
   if (__builtin_expect(isTag(a, TAG_STR) && isTag(c, TAG_STR) && isTag(b, TAG_STR), 1)) {
     if (__builtin_expect(rt->allocSinceGC >= rt->gcThreshold || rt->allocBytes >= rt->gcByteThreshold, 0)) {
@@ -618,58 +619,19 @@ JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
     u32 bLen = JSRuntime::jsNumToBuf(asNum(b), nbuf);
     const char* bData = nbuf;
     size_t tot = (size_t)sa->len + (size_t)bLen + (size_t)sc->len;
-    if (tot <= kMaxStrLen) {
-      bool isAsc = ((sa->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0) && ((sc->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0);
-      if (tot <= STR_INLINE_MAX) {
-        if (tot == 0 && rt->emptyStr)
-          return fromPtr(TAG_STR, rt->emptyStr);
-        JSString* r = nullptr;
-        if (__builtin_expect(rt->strBump < rt->strEnd, 1)) {
-          r = rt->strBump++;
-        } else if (rt->strPool.freeList) {
-          r = rt->strPool.popFree();
-        } else {
-          JSVal rts[3] = {a, b, c};
-          GcFrame gf{rt->gcTop, rts, 3};
-          rt->gcTop = &gf;
-          r = rt->refillStrSlot();
-          rt->gcTop = gf.prev;
-          sa = asPtr<JSString>(rts[0]);
-          sc = asPtr<JSString>(rts[2]);
-        }
-        static constexpr uint64_t kZero[3] = {0, 0, 0};
-        memcpy(r->inlineBuf, kZero, sizeof(kZero));
-        r->data = r->inlineBuf;
-        if (sa->len)
-          memcpy(r->inlineBuf, sa->data, sa->len);
-        if (bLen)
-          memcpy(r->inlineBuf + sa->len, bData, bLen);
-        if (sc->len)
-          memcpy(r->inlineBuf + sa->len + bLen, sc->data, sc->len);
-        r->len = (u32)tot;
-        r->hash = 0;
-        r->flags = GC_LIVE | (isAsc ? STR_ASCII : 0u);
-        if (!isAsc)
-          rt->hasNonAsciiStr = true;
-        r->cachedPid = ~0u;
-        return fromPtr(TAG_STR, r);
-      }
-      if (__builtin_expect(rt->allocSinceGC >= rt->gcThreshold || rt->allocBytes >= rt->gcByteThreshold, 0)) {
-        JSVal rts[3] = {a, b, c};
-        GcFrame gf{rt->gcTop, rts, 3};
-        rt->gcTop = &gf;
-        rt->maybeGC();
-        rt->gcTop = gf.prev;
-        sa = asPtr<JSString>(rts[0]);
-        sc = asPtr<JSString>(rts[2]);
-        a = rts[0];
-        b = rts[1];
-        c = rts[2];
-      }
-      if (__builtin_expect(sa->flags & STR_ROPE, 0))
-        rt->flattenRope(sa);
-      if (__builtin_expect(sc->flags & STR_ROPE, 0))
-        rt->flattenRope(sc);
+    if (tot > kMostCopied) {
+      JSVal rts[3] = {a, JS_UNDEF, c};
+      GcFrame gf{rt->gcTop, rts, 3};
+      rt->gcTop = &gf;
+      rts[1] = fromPtr(TAG_STR, rt->newStringRaw(nbuf, bLen, false, true));
+      const JSVal joined = js_concat3(rt, rts[0], rts[1], rts[2]);
+      rt->gcTop = gf.prev;
+      return joined;
+    }
+    bool isAsc = ((sa->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0) && ((sc->flags & (STR_ASCII | STR_ROPE_ASCII)) != 0);
+    if (tot <= STR_INLINE_MAX) {
+      if (tot == 0 && rt->emptyStr)
+        return fromPtr(TAG_STR, rt->emptyStr);
       JSString* r = nullptr;
       if (__builtin_expect(rt->strBump < rt->strEnd, 1)) {
         r = rt->strBump++;
@@ -684,33 +646,73 @@ JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
         sa = asPtr<JSString>(rts[0]);
         sc = asPtr<JSString>(rts[2]);
       }
-      StrChunk* ch = nullptr;
-      if (tot <= MAX_POOL_STR_CAP) {
-        ch = rt->buffer([&] { return rt->smallStrPool.alloc((u32)tot); });
-      } else {
-        ch = rt->mallocBuffer<StrChunk>(offsetof(StrChunk, buf) + tot + 1);
-        ch->cap = (u32)tot;
-        ch->initRef(0);
-      }
-      ch->used = (u32)tot;
+      static constexpr uint64_t kZero[3] = {0, 0, 0};
+      memcpy(r->inlineBuf, kZero, sizeof(kZero));
+      r->data = r->inlineBuf;
       if (sa->len)
-        std::memcpy(ch->buf, sa->data, sa->len);
+        memcpy(r->inlineBuf, sa->data, sa->len);
       if (bLen)
-        std::memcpy(ch->buf + sa->len, bData, bLen);
+        memcpy(r->inlineBuf + sa->len, bData, bLen);
       if (sc->len)
-        std::memcpy(ch->buf + sa->len + bLen, sc->data, sc->len);
-      ch->buf[tot] = '\0';
-      rt->allocBytes += (u32)tot + (u32)offsetof(StrChunk, buf);
-      r->data = ch->buf;
+        memcpy(r->inlineBuf + sa->len + bLen, sc->data, sc->len);
       r->len = (u32)tot;
       r->hash = 0;
-      r->flags = GC_LIVE | STR_BUF | (ch->bucket() << STR_BKT_SHIFT) | (isAsc ? STR_ASCII : 0u);
-      StrSlabPool::markDirty(r);
+      r->flags = GC_LIVE | (isAsc ? STR_ASCII : 0u);
       if (!isAsc)
         rt->hasNonAsciiStr = true;
       r->cachedPid = ~0u;
       return fromPtr(TAG_STR, r);
     }
+    if (__builtin_expect(rt->allocSinceGC >= rt->gcThreshold || rt->allocBytes >= rt->gcByteThreshold, 0)) {
+      JSVal rts[3] = {a, b, c};
+      GcFrame gf{rt->gcTop, rts, 3};
+      rt->gcTop = &gf;
+      rt->maybeGC();
+      rt->gcTop = gf.prev;
+      sa = asPtr<JSString>(rts[0]);
+      sc = asPtr<JSString>(rts[2]);
+      a = rts[0];
+      b = rts[1];
+      c = rts[2];
+    }
+    if (__builtin_expect(sa->flags & STR_ROPE, 0))
+      rt->flattenRope(sa);
+    if (__builtin_expect(sc->flags & STR_ROPE, 0))
+      rt->flattenRope(sc);
+    JSString* r = nullptr;
+    if (__builtin_expect(rt->strBump < rt->strEnd, 1)) {
+      r = rt->strBump++;
+    } else if (rt->strPool.freeList) {
+      r = rt->strPool.popFree();
+    } else {
+      JSVal rts[3] = {a, b, c};
+      GcFrame gf{rt->gcTop, rts, 3};
+      rt->gcTop = &gf;
+      r = rt->refillStrSlot();
+      rt->gcTop = gf.prev;
+      sa = asPtr<JSString>(rts[0]);
+      sc = asPtr<JSString>(rts[2]);
+    }
+    static_assert(kMostCopied <= MAX_POOL_STR_CAP);
+    StrChunk* ch = rt->buffer([&] { return rt->smallStrPool.alloc((u32)tot); });
+    ch->used = (u32)tot;
+    if (sa->len)
+      std::memcpy(ch->buf, sa->data, sa->len);
+    if (bLen)
+      std::memcpy(ch->buf + sa->len, bData, bLen);
+    if (sc->len)
+      std::memcpy(ch->buf + sa->len + bLen, sc->data, sc->len);
+    ch->buf[tot] = '\0';
+    rt->allocBytes += (u32)tot + (u32)offsetof(StrChunk, buf);
+    r->data = ch->buf;
+    r->len = (u32)tot;
+    r->hash = 0;
+    r->flags = GC_LIVE | STR_BUF | (ch->bucket() << STR_BKT_SHIFT) | (isAsc ? STR_ASCII : 0u);
+    StrSlabPool::markDirty(r);
+    if (!isAsc)
+      rt->hasNonAsciiStr = true;
+    r->cachedPid = ~0u;
+    return fromPtr(TAG_STR, r);
   }
   JSVal rts[3] = {a, b, c};
   GcFrame gf{rt->gcTop, rts, 3};
@@ -3160,32 +3162,22 @@ static inline u32 countDigits(u64 x) {
 }
 
 // Template literals: first what is not text or a whole number becomes text, then all goes straight into the new string
-JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
-  GcFrame gf{rt->gcTop, vals, n};
-  rt->gcTop = &gf;
-  rt->maybeGC();
-  const auto whole = [](JSVal v) {
-    const double d = asNum(v);
-    return d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d;
-  };
+// The parts vals[0] to vals[n - 1], strings or whole numbers, copied into one string
+static JSString* concatCopy(JSRuntime* rt, uintptr_t n, const JSVal* vals) {
   size_t tot = 0;
   bool isAsc = true;
   for (uintptr_t i = 0; i < n; i++) {
-    if (isNum(vals[i]) && whole(vals[i])) {
+    if (isNum(vals[i])) {
       const int64_t x = (int64_t)asNum(vals[i]);
       tot += (x < 0) + countDigits(x < 0 ? -x : x);
       continue;
     }
-    if (!isTag(vals[i], TAG_STR))
-      vals[i] = fromPtr(TAG_STR, rt->newString(rt->toText(vals[i])));
     JSString* s = asPtr<JSString>(vals[i]);
     if (s->flags & STR_ROPE)
       rt->flattenRope(s);
     isAsc &= (s->flags & STR_ASCII) != 0 || !s->len;
     tot += s->len;
   }
-  if (tot > kMaxStrLen)
-    rt->throwRangeError("Invalid string length");
   const auto fill = [&](char* d) {
     for (uintptr_t i = 0; i < n; i++) {
       if (isNum(vals[i])) {
@@ -3203,16 +3195,54 @@ JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
       }
     }
   };
-  JSString* r = nullptr;
   if (tot < 2 || !isAsc) {
     std::string out(tot, '\0');
     fill(out.data());
-    r = rt->newString(out);
-  } else {
-    char* d = nullptr;
-    r = rt->newAsciiText((u32)tot, d);
-    fill(d);
+    return rt->newString(out);
+  }
+  char* d = nullptr;
+  JSString* r = rt->newAsciiText((u32)tot, d);
+  fill(d);
+  return r;
+}
+
+JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
+  GcFrame gf{rt->gcTop, vals, n};
+  rt->gcTop = &gf;
+  rt->maybeGC();
+  const auto whole = [](JSVal v) {
+    const double d = asNum(v);
+    return d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d;
+  };
+  const auto isLong = [](JSVal v) { return isTag(v, TAG_STR) && asPtr<JSString>(v)->len > kMostCopied; };
+  size_t tot = 0;
+  bool anyLong = false;
+  for (uintptr_t i = 0; i < n; i++) {
+    if (isNum(vals[i]) && whole(vals[i])) {
+      tot += 17;  // at most
+      continue;
+    }
+    if (!isTag(vals[i], TAG_STR))
+      vals[i] = fromPtr(TAG_STR, rt->newString(rt->toText(vals[i])));
+    tot += asPtr<JSString>(vals[i])->len;
+    anyLong |= isLong(vals[i]);
+  }
+  JSVal out;
+  if (!anyLong && tot <= kMaxStrLen) {
+    out = fromPtr(TAG_STR, concatCopy(rt, n, vals));
+  } else {  // long parts are joined, so that a text can grow by a part at a time; what is between them is copied
+    JSVal roots[2] = {fromPtr(TAG_STR, rt->emptyStr), JS_UNDEF};
+    GcFrame own{rt->gcTop, roots, 2};
+    rt->gcTop = &own;
+    for (uintptr_t i = 0, e; i < n; i = e) {
+      e = i + 1;
+      while (!isLong(vals[i]) && e < n && !isLong(vals[e]))
+        e++;
+      roots[1] = isLong(vals[i]) ? vals[i] : fromPtr(TAG_STR, concatCopy(rt, e - i, vals + i));
+      roots[0] = fromPtr(TAG_STR, rt->newStringRope(asPtr<JSString>(roots[0]), asPtr<JSString>(roots[1]), nullptr, roots[0], roots[1], JS_UNDEF));
+    }
+    out = roots[0];
   }
   rt->gcTop = gf.prev;
-  return fromPtr(TAG_STR, r);
+  return out;
 }

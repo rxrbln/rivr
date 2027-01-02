@@ -2421,6 +2421,100 @@ if (Uint8Array.fromBase64) {
 if (bad) throw new Error('\n' + bad);
 )JS";
 
+// The quick ways of the methods of strings, their order and their sums with other values
+static const char* kStringWaysScript = R"JS(var bad = (() => {
+  const bad = [], is = (name, got, want) => { if (!Object.is(got, want)) bad.push(`${name}: ${String(got)} not ${String(want)}`); };
+  const hot = f => { let r; for (let i = 0; i < 3000; i++) r = f(i); return r; };
+  // Methods are looked up in String.prototype as it is now
+  const P = String.prototype, starts = P.startsWith;
+  const ask = s => s.startsWith('a') ? 1 : 0;
+  is('starts', hot(i => ask(i & 1 ? 'abc' : 'bcd')), 1);
+  P.startsWith = function () { return this.length > 5; };
+  is('replaced', ask('abc') + ',' + ask('bcdefgh'), '0,1');
+  Object.defineProperty(P, 'startsWith', { get() { return () => typeof this; }, configurable: true });
+  const kind = s => s.startsWith('a');
+  is('getter', hot(() => kind('abc')), 'object');
+  delete P.startsWith;
+  let why = '';
+  try { ask('abc'); } catch (e) { why = e.constructor.name; }
+  is('deleted', why, 'TypeError');
+  Object.defineProperty(P, 'startsWith', { value: starts, writable: true, configurable: true });
+  is('back', ask('abc'), 1);
+  const late = s => s.lateMethod && s.lateMethod();
+  is('none yet', hot(() => late('x')), undefined);
+  P.lateMethod = function () { return this + '!'; };
+  is('added', hot(() => late('x')), 'x!');
+  Object.prototype.deepMethod = function () { return this.length; };
+  const deep = s => s.deepMethod();
+  is('of Object.prototype', hot(() => deep('four')), 4);
+  delete Object.prototype.deepMethod;
+  delete P.lateMethod;
+  is('length', hot(() => 'four'.length) + P.length, 4);
+  is('index', hot(() => 'four'[1]), 'o');
+  is('no own name', Object.prototype.hasOwnProperty.call(P, 'length') + String(P[0]), 'trueundefined');
+  // Order by units of UTF-16
+  const list = ['', '\0', 'a', 'a\0', 'a\0b', 'aa', 'abcdefg', 'abcdefgh', 'abcdefghi', 'abcdefghijklmnopqrstuvw', 'abcdefghijklmnopqrstuvwx',
+    'abcdefghijklmnopqrstuvwy', 'b', 'é', 'éa', '\u07ff', '\ud7ff', '\ud800', '\ud800a', '\ud83d\ude00', '\ud83d\ude00a', '\ud83d\ude01', '\udc00', '\ue000', '\uffff'];
+  const units = (x, y) => { for (let i = 0; i < x.length && i < y.length; i++) if (x.charCodeAt(i) !== y.charCodeAt(i)) return x.charCodeAt(i) - y.charCodeAt(i); return x.length - y.length; };
+  const orders = (x, y) => [x < y, x <= y, x > y, x >= y].join();
+  for (let round = 0; round < 3; round++)
+    for (const x of list)
+      for (const y of list) {
+        const c = units(x, y);
+        is('order ' + escape(x) + ' ' + escape(y), orders(x, y), [c < 0, c <= 0, c > 0, c >= 0].join());
+      }
+  is('sort', list.slice().reverse().sort().map(escape).join(), list.slice().sort(units).map(escape).join());
+  const half = 'ab', rope = half.repeat(20) + half.repeat(30);
+  is('order of joined', rope < 'abab' + half.repeat(50), true);
+  // Booleans, null and undefined in arithmetic
+  is('sum', hot((() => { let n = 0; return i => n += i % 3 === 0; })()), 1000);
+  is('sum of a call', hot((() => { let n = 0; return i => n += 'abc'.startsWith(i & 1 ? 'a' : 'b'); })()), 1500);
+  is('difference', hot(i => (i > 5) - (i > 9999)), 1);
+  is('shift', hot(i => (i >= 0) << 4 | (i < 0)), 16);
+  is('compare', hot(i => (i >= 0) > (i < 0)), true);
+  const plus = (x, y) => x + y, less = (x, y) => x < y, mul = (x, y) => x * y;
+  hot(i => plus(i, 1)), hot(i => less(i, 1)), hot(i => mul(i, 1));
+  is('1 + undefined', plus(1, undefined), NaN);
+  is('null + true', plus(null, true), 1);
+  is('text + true', plus('1', true), '1true');
+  is('undefined < 1', less(undefined, 1), false);
+  is('null < true', less(null, true), true);
+  is('-0', mul(false, -1), -0);
+  // What is looked for
+  is('starts empty', 'abc'.startsWith('') && ''.startsWith(''), true);
+  is('ends', ['abc'.endsWith('bc'), 'abc'.endsWith('xabc'), 'aé'.endsWith('é'), 'éa'.endsWith('a'), 'abc'.endsWith('')].join(), 'true,false,true,true,true');
+  is('ends by a half', '\ud83d\ude00'.endsWith('\ude00') && '\ud83d\ude00'.startsWith('\ud83d'), true);
+  is('includes', ['éabc'.includes('bc'), 'abc'.includes(''), ''.includes('a'), rope.includes('ba')].join(), 'true,true,false,true');
+  // Made texts
+  is('split', 'abc'.split('').join() + 'abc'.split('', 2).length + 'abc'.split('', 0).length + ''.split('').length, 'a,b,c200');
+  const parts = 'abc'.split('');
+  parts.push(1), parts[0] = {};
+  is('split and write', parts.length + typeof parts[0], '4object');
+  for (const n of [0, 1, 2, 7, 8, 23, 24, 25, 1000]) {
+    is('repeat ' + n, 'abc'.repeat(n), Array(n + 1).join('abc'));
+    is('repeat one ' + n, 'x'.repeat(n), Array(n + 1).join('x'));
+    is('padStart ' + n, '12'.padStart(n, 'abc'), (Array(n + 1).join('abc').slice(0, Math.max(0, n - 2)) + '12'));
+    is('padEnd ' + n, '12'.padEnd(n), '12' + Array(Math.max(1, n - 1)).join(' '));
+  }
+  is('pad é', 'é'.padStart(3, 'ab') + 'a'.padEnd(3, 'é'), 'abéaéé');
+  is('codes', String.fromCharCode(65, 66) + String.fromCharCode(0xe9, 66) + String.fromCharCode('67', 68.9), 'ABéBCD');
+  is('trim', ['  a b ', '\t\u00a0a\ufeff\n', 'a', '', ' ', 'é ', ' é'].map(s => '<' + s.trim() + s.trimStart().length + s.trimEnd().length + '>').join(), '<a b45>,<a33>,<a11>,<00>,<00>,<é21>,<é12>');
+  is('substr', 'abcdefghij'.substr(-3, 2) + 'abcdefghij'.substr(2, 0) + 'abc'.substr(1) + 'aéb'.substr(1, 1), 'hibcé');
+  // The order of a language
+  const c = (x, y) => Math.sign(x.localeCompare(y));
+  is('locale', [c('a', 'b'), c('a', 'B'), c('A', 'b'), c('a', 'A'), c('a', 'á'), c('ab', 'áa'), c('résumé', 'resume'), c('a b', 'ab'), c('a', 'a'), c('', 'a'), c('a1', 'aa'), c('b', 'a\u0300')].join(),
+    '-1,-1,-1,-1,-1,1,1,-1,0,-1,-1,1');
+  // Long texts with a number between them
+  const long = 'é'.repeat(300), made = hot(i => `${long}${i}${long}`);
+  is('long with a number', made.length + made.slice(299, 305) + made.endsWith('é'), '604é2999étrue');
+  let grown = '';
+  for (let i = 0; i < 300; i++) grown = `${grown}<é${i}>${i * 0.5}${grown.length > 900 ? 'x'.repeat(300) : ''}|`;
+  is('grown', grown.length + grown.slice(0, 12) + grown.slice(-8), [...Array(300).keys()].reduce((n, i) => n + `<é${i}>${i * 0.5}|`.length, 0) + 300 * (grown.split('x'.repeat(300)).length - 1) + '<é0>0|<é1>0.' + 'xxxxxxx|');
+  is('halves of one', hot(i => `${'a'.repeat(300)}\ud83d${'\ude00' + 'b'.repeat(300)}${i}`).codePointAt(300), 0x1f600);
+  return bad.length ? bad.slice(0, 8).join('; ') : '';
+})()
+)JS";
+
 // Back references, look behind and groups in a look ahead; word boundaries that ignore case
 static const char* kRegExpMatchScript = R"JS(var bad = '';
 const show = m => m ? m.index + ':' + [...m].map(x => x === undefined ? 'u' : JSON.stringify(x)).join() : 'null';
@@ -17034,6 +17128,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runGiveBackTest());
     ok &= TEST_GROUP(runShapeSweepTest());
     ok &= TEST_GROUP(runScriptRegressions("matches of regular expressions", {kRegExpMatchScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("quick ways of strings", {kStringWaysScript}, verifyIr));
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     ok &= TEST_GROUP(runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr));
     // 29. Exact CFG stack-upval reachability, instanceof shape refinement, STR_LIT_ATOM eq, watchNoTypedArray & cold elem proto checks
