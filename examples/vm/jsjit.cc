@@ -2421,6 +2421,32 @@ if (Uint8Array.fromBase64) {
 if (bad) throw new Error('\n' + bad);
 )JS";
 
+// Back references, look behind and groups in a look ahead; word boundaries that ignore case
+static const char* kRegExpMatchScript = R"JS(var bad = '';
+const show = m => m ? m.index + ':' + [...m].map(x => x === undefined ? 'u' : JSON.stringify(x)).join() : 'null';
+const t = (re, text, want) => { for (let i = 0; i < 2; i++) { re.lastIndex = 0; const got = show(re.exec(text)); if (got !== want) { bad += `${re} on ${JSON.stringify(text)}: ${got}, not ${want}\n`; return; } } };
+// word boundaries that ignore case: U+017F and U+212A are letters only with /u
+t(/\b/iu, '\u017f', '0:""'); t(/\b/iu, 'é', 'null'); t(/(?i:\b)/u, '\u212a', '0:""'); t(/\b/i, '\u017f', 'null'); t(/\B/iu, 'a\u017f', '1:""'); t(/\b/iu, '', 'null');
+// back references
+t(/(['"])((?:(?!\1)[^\\\n]|\\.)*)\1/, `x = "it's \\" so" + 'b'`, `4:"\\"it's \\\\\\" so\\"","\\"","it's \\\\\\" so"`);
+t(/(a+)\1b/, 'aaaaab', '1:"aaaab","aa"'); t(/(a*)\1/, 'aaa', '0:"aa","a"'); t(/\1(a)/, 'a', '0:"a","a"'); t(/(a\1)/, 'aa', '0:"a","a"');
+t(/(ab)\1/i, 'xABab', '1:"ABab","AB"'); t(/(é)\1/i, 'éÉ', '0:"éÉ","é"'); t(/(k)\1/iu, 'k\u212a', '0:"k\u212a","k"'); t(/(k)\1/i, 'k\u212a', 'null'); t(/(.)\1/u, '😀😀', '0:"😀😀","😀"');
+t(/(?:(a)|b)*\1c/, 'abc', '0:"abc",u'); t(/(?<y>a)\k<y>|(?<z>b)\k<z>/, 'abb', '1:"bb",u,"b"'); t(/(?:(?<y>a)|(?<y>b))\k<y>/, 'abb', '1:"bb",u,"b"');
+t(/(([^]??)b|\1)[^]|a/, 'a', '0:"a","",u'); t(/(x*)\1y/, 'x'.repeat(40) + 'y', `0:"${'x'.repeat(40)}y","${'x'.repeat(20)}"`);
+// behind
+t(/(?<=\$)\d+(\.\d*)?/, 'cost 5 $10.53', '8:"10.53",".53"'); t(/(?<!\$)\b\d+/, '$10 20', '4:"20"'); t(/(?<=([a-z])+)\d/, 'abc1', '3:"1","a"');
+t(/(?<=(\d+)(\d+))$/, '1053', '4:"","1","053"'); t(/(?<=\1(a))b/, 'aab', '2:"b","a"'); t(/(?<=^|,)[^,]*/, 'a,b', '0:"a"'); t(/(?<=é+)x/, 'aéxééx', '2:"x"');
+t(/(?<=[^é])x/, 'éx😀x', '4:"x"'); t(/(?<=(?:ab|c)d{2,3})e/, 'adde cddde', '9:"e"'); t(/(?<=a(?=(b))b)c/, 'abc', '2:"c","b"'); t(/(?<!^a.*)c/, 'abc', 'null'); t(/(?<=😀)$/u, '😀', '2:""');
+// groups ahead
+t(/(?=(a+))a*b\1/, 'baaabac', '3:"aba","a"'); t(/(?=(a))(?:a\1b|(.))/, 'ac', '0:"a","a","a"'); t(/(?!(a)b)a/, 'aba', '2:"a",u'); t(/(?:(?=(\w))[ab])+c/, 'abc', '0:"abc","b"'); t(/(?:(?=(a))a|b)*/, 'ab', '0:"ab",u');
+// what need not be tried again, and what has to be
+t(/(?:a|ab)(?:c|bcd)(d*)/, 'abcd', '0:"abcd",""'); t(/(?:a|ab)*c/, 'abac', '0:"abac"'); t(/(?:ab|a)+b/, 'abab', '0:"abab"'); t(/(?:a|b)+?$/, 'abab', '0:"abab"');
+t(/(?:x|(y))*$/, 'xyx', '0:"xyx",u'); t(/(?:(a)|b)*/, 'abac', '0:"aba","a"'); t(/(?:ab)*a/, 'ababa', '0:"ababa"'); t(/(?:ab)?a/, 'ab', '0:"a"'); t(/(?:ab){0,1}/, 'aab', '0:""'); t(/(?:ab)+(c)?/, 'ababa', '0:"abab",u');
+t(/\w+\b-/, 'ab-', '0:"ab-"'); t(/\w*\s*=/, 'ab  =', '0:"ab  ="'); t(/a*(?=b)b/, 'aab', '0:"aab"'); t(/a*(?!b)a/, 'aaab', '0:"aaa"'); t(/é*ég/, 'ééég', '0:"ééég"'); t(/(?:é|x)+x/, 'éxéx', '0:"éxéx"');
+t(/--|\+\+|=>|\.{3}|\??\.(?!\d)|(?:&&|\|\||\?\?|[+\-%&|^]|\*{1,2}|<{1,2}|!=?|={1,2})=?|[?~,:;(){}]/y, '===', '0:"==="');
+t(/\/\*(?:[^*]|\*(?!\/))*(\*\/)?/, 'a /* b * c */ d', '2:"/* b * c */","*/"'); t(/"(?:[^"\\]|\\.)*"/, `"${'ab\\"'.repeat(900)}" "`, `0:${JSON.stringify(`"${'ab\\"'.repeat(900)}"`)}`);
+)JS";
+
 // A class definition touches nothing that compiled code has looked through, a method set later on does
 static bool runClassEpochTest() {
   JSRuntime rt(false);
@@ -16924,6 +16950,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
     ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
     ok &= runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr);
+    ok &= runScriptRegressions("matches of regular expressions", {kRegExpMatchScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
