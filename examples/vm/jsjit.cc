@@ -21151,29 +21151,35 @@ static void destroyNativeObj(JSObject& o) {
   o.nativeKind = NK_NONE;
 }
 
-static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::string& flags) {
+// The flags of a regular expression; gives what is wrong with them
+struct ReFlagSet {
   bool g = false, ic = false, ml = false, da = false, st = false, hi = false, u = false, v = false;
-  for (char c : flags)
-    if (c == 'g' && !g)
-      g = true;
-    else if (c == 'i' && !ic)
-      ic = true;
-    else if (c == 'm' && !ml)
-      ml = true;
-    else if (c == 's' && !da)
-      da = true;
-    else if (c == 'y' && !st)
-      st = true;
-    else if (c == 'd' && !hi)
-      hi = true;
-    else if (c == 'u' && !u)
-      u = true;
-    else if (c == 'v' && !v)
-      v = true;
-    else
-      rt->throwVal(rt->newErrorObj("SyntaxError", "Invalid RegExp flags: " + flags));
-  if (u && v)
-    rt->throwVal(rt->newErrorObj("SyntaxError", "RegExp flags 'u' and 'v' cannot both be set"));
+  static constexpr const char* kAll = "gimsyduv";
+  std::string read(const std::string& flags) {
+    for (char c : flags) {
+      const char* const at = strchr(kAll, c);
+      bool* const to = at && c ? std::array<bool*, 8>{&g, &ic, &ml, &da, &st, &hi, &u, &v}[(size_t)(at - kAll)] : nullptr;
+      if (!to || std::exchange(*to, true))
+        return "Invalid RegExp flags: " + flags;
+    }
+    return u && v ? "RegExp flags 'u' and 'v' cannot both be set" : "";
+  }
+};
+static std::string regexError(const std::string& pat, const std::string& flags) {
+  ReFlagSet f;
+  std::string e = f.read(flags);
+  if (!e.empty() || pat.find_first_of("\\()[]{}*+?") == std::string::npos)
+    return e;
+  ReParser p;
+  p.parse(pat, {f.ic, f.ml, f.da}, f.u, f.v);
+  return std::move(p.error);
+}
+
+static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::string& flags) {
+  ReFlagSet fl;
+  if (std::string e = fl.read(flags); !e.empty())
+    rt->throwSyntaxError(std::move(e));
+  const auto& [g, ic, ml, da, st, hi, u, v] = fl;
   if (rt->reCache.empty())
     rt->reCache.resize(JSRuntime::RE_CACHE_SIZE);
   size_t mask = JSRuntime::RE_CACHE_SIZE - 1u;
@@ -40963,6 +40969,7 @@ static bool hasOptInChain(const Ast* e) {
   return false;
 }
 
+static std::string regexError(const std::string& pat, const std::string& flags);
 struct Parser {
   Lexer lex;
   JSRuntime* rt = nullptr;
@@ -40993,6 +41000,7 @@ struct Parser {
   size_t arrowSeen = SIZE_MAX;        // the last one that did
   std::unordered_set<size_t> arrows;  // all that did, so that nested ones are not tried again
   int fnDepth = 0;
+  const bool reread = false;  // a part that was read without errors before
   AstArena mem;
   NameTable texts;                                 // property names and literals
   std::deque<std::vector<ImportSpec>> importLists;
@@ -41072,7 +41080,7 @@ struct Parser {
   }
   // For the body of a function that was skipped, or from its parameters on, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r, bool params)
-      : lex(std::string_view(*buf).substr(0, b.end), params ? b.parOff : b.off, params ? b.parLine : b.line, params ? b.parLineStart : b.lineStart, b.names && b.names->module), rt(r), inAsync(b.isAsync), inGen(b.isGen), fnDepth(1), sharedSrc(buf),
+      : lex(std::string_view(*buf).substr(0, b.end), params ? b.parOff : b.off, params ? b.parLine : b.line, params ? b.parLineStart : b.lineStart, b.names && b.names->module), rt(r), inAsync(b.isAsync), inGen(b.isGen), fnDepth(1), reread(true), sharedSrc(buf),
         lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), hostScript(b.names && b.names->hostScript) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
@@ -42932,6 +42940,9 @@ struct Parser {
     if (k == T_REGEX) {
       Ast* n = mk(AstKind::Regex);
       n->str = text(lex.text);
+      if (!reread)
+        if (std::string e = regexError(lex.text, lex.flagsStr); !e.empty())
+          fail(std::move(e));
       if (!lex.flagsStr.empty())
         extOf(n).str2 = text(lex.flagsStr);
       lex.next();
