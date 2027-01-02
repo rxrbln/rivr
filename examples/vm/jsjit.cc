@@ -2772,6 +2772,15 @@ struct MicrotaskRing {
     return buf[(head + len++) & (buf.size() - 1)];
   }
   inline void push_back(Microtask&& mt) { add() = std::move(mt); }
+  // Of the jobs that follow, their promises are loaded ahead: with many waiting they are no longer in the cache
+  void prefetch() const {
+    constexpr size_t kObject = 6, kRecord = 3;
+    if (len > kObject) {
+      __builtin_prefetch(buf[(head + kObject) & (buf.size() - 1)].child);
+      if (const JSObject* o = buf[(head + kRecord) & (buf.size() - 1)].child)
+        __builtin_prefetch(o->nativeData);
+    }
+  }
   inline Microtask pop_front() {
     size_t idx = head;
     head = (head + 1) & (buf.size() - 1);
@@ -15194,6 +15203,7 @@ struct JSRuntime : JSIntrinsics {
   void addReaction(JSObject* pObj, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind = JOB_REACTION);
   JSVal promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected);
   void enqueueMicrotask(Microtask& mt);  // takes what is in it
+  Microtask& newJob(JobKind kind, JSVal fn, JSVal arg);
   void drainMicrotasks();
   void runEventLoop();
   JSVal makeIterResult(JSVal val, bool done);
@@ -28769,6 +28779,18 @@ void JSRuntime::enqueueMicrotask(Microtask& mt) {
   microtasks.push_back(std::move(mt));
 }
 
+Microtask& JSRuntime::newJob(JobKind kind, JSVal fn, JSVal arg) {
+  Microtask& mt = microtasks.add();
+  mt.kind = kind;
+  mt.state = 0;
+  mt.fn = fn;
+  mt.arg = arg;
+  mt.onFulfilled = mt.onRejected = JS_UNDEF;
+  mt.alsSnap = alsContext;
+  mt.child = nullptr;
+  return mt;
+}
+
 void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr || pr->state != JSPromise::P_PENDING)
@@ -28804,23 +28826,14 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
       thenFn = f;
       roots[2] = thenFn;
       if (asNativeVal<JSPromise, NK_PROMISE>(roots[1]) && isTag(f, TAG_FUNC) && asPtr<JSClosure>(f)->native == natPromiseThen) {
-        Microtask mt;
-        mt.kind = JOB_PROMISE_THEN;
-        mt.fn = roots[2];
-        mt.arg = roots[1];
-        mt.child = pObj;
-        enqueueMicrotask(mt);
+        newJob(JOB_PROMISE_THEN, roots[2], roots[1]).child = pObj;
         gcTop = gf.prev;
         return;
       }
       auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
-      Microtask mt;
-      mt.kind = JOB_THENABLE;
-      mt.fn = roots[2];
-      mt.arg = roots[1];
+      Microtask& mt = newJob(JOB_THENABLE, roots[2], roots[1]);
       mt.onFulfilled = resFn;
       mt.onRejected = rejFn;
-      enqueueMicrotask(mt);
       gcTop = gf.prev;
       return;
     }
@@ -28924,6 +28937,7 @@ void JSRuntime::drainMicrotasks() {
       abortMicrotasksOnTimeout();
       return;
     }
+    microtasks.prefetch();
     Microtask mt = !nextTicks.empty() ? nextTicks.pop_front() : microtasks.pop_front();
     JSVal inlineRoots[6] = {mt.fn, mt.arg, mt.onFulfilled, mt.onRejected, mt.alsSnap,
                             mt.child ? fromPtr(TAG_OBJ, mt.child) : JS_UNDEF};
