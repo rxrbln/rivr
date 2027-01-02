@@ -707,7 +707,7 @@ JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
     r->len = (u32)tot;
     r->hash = 0;
     r->flags = GC_LIVE | STR_BUF | (ch->bucket() << STR_BKT_SHIFT) | (isAsc ? STR_ASCII : 0u);
-    StrSlabPool::markDirty(r);
+    StrSlabPool::markNew(r);
     if (!isAsc)
       rt->hasNonAsciiStr = true;
     r->cachedPid = ~0u;

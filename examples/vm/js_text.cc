@@ -247,7 +247,7 @@ JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputS
         arr->data = mem;
         arr->cap = acap;
         arr->flags = GC_LIVE | rt->realmBits() | ARR_POOLED_DATA | ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT | ARR_RE_MATCH;
-        ArraySlabPool::markDirty(arr);
+        ArraySlabPool::markNew(arr);
       }
       arr->len = ngrps;
       arr->reInput = asPtr<JSString>(inputStrV);
@@ -280,7 +280,7 @@ JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputS
           arr->data[i] = fromPtr(TAG_STR, st);
         }
       }
-      ArraySlabPool::markDirty(arr);
+      ArraySlabPool::markNew(arr);
       return fromPtr(TAG_ARR, arr);
     }
   }

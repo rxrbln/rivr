@@ -473,6 +473,17 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
     if (!__atomic_load_n(&h->hasDirty, __ATOMIC_RELAXED))
       __atomic_store_n(&h->hasDirty, 1u, __ATOMIC_RELAXED);
   }
+  // The same for a cell that was just handed out. No other thread sweeps its chunk: a collection ends all sweeps and lets
+  // go of the chunks in use, and a swept one comes back before it has cells to give. A lock would wait for the new cell
+  static inline void markNew(T* p) {
+    ChunkHdr* h = chunkOf(p);
+    if constexpr (kUseBitmap) {
+      const u32 idx = slotIdxOf(h, p);
+      u64& w = h->dirtyBits[idx >> 6];
+      __atomic_store_n(&w, __atomic_load_n(&w, __ATOMIC_RELAXED) | 1ULL << (idx & 63u), __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&h->hasDirty, 1u, __ATOMIC_RELAXED);
+  }
   static inline void markSlow(T* p) { markDirty(p); }
   static inline void markChunk(T* p) { chunkOf(p)->hasMarked = 1; }
   static inline void markPinned(T* p) {

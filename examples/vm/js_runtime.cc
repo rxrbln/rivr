@@ -5056,7 +5056,7 @@ JSArray* JSRuntime::newArray(u32 n, bool hasHeap, bool fill, JSVal fillVal) {
       std::fill(a->data, a->data + n, fillVal);
     a->len = n;
     a->flags = GC_LIVE | ARR_POOLED_DATA | realmBits() | baseFl;
-    ArraySlabPool::markDirty(a);
+    ArraySlabPool::markNew(a);
   } else {
     JSVal* mem = mallocBuffer<JSVal>((size_t)n * sizeof(JSVal));
     a->data = mem;
@@ -5065,11 +5065,11 @@ JSArray* JSRuntime::newArray(u32 n, bool hasHeap, bool fill, JSVal fillVal) {
       std::fill(a->data, a->data + n, fillVal);
     a->len = n;
     a->flags = GC_LIVE | realmBits() | baseFl;
-    ArraySlabPool::markDirty(a);
+    ArraySlabPool::markNew(a);
   }
   if (__builtin_expect(curRealm >= arrRealms, 0)) {
     a->flags |= ARR_CUSTOM_PROTO;
-    ArraySlabPool::markDirty(a);
+    ArraySlabPool::markNew(a);
     setExoticProto(a, fromPtr(TAG_OBJ, arrProto));
   }
   return a;
@@ -5501,7 +5501,7 @@ JSString* JSRuntime::partOf(JSString* s, u32 from, u32 len) {
   r->hash = 0;
   r->cachedPid = ~0u;
   r->flags = GC_LIVE | STR_BUF | STR_BUF_SHARED | STR_PART | STR_ASCII | (ch->bucket() << STR_BKT_SHIFT);
-  StrSlabPool::markDirty(r);
+  StrSlabPool::markNew(r);
   return r;
 }
 
@@ -5560,7 +5560,7 @@ JSString* JSRuntime::newStringRawHash(const char* p, u32 len, u32 h, bool pin) {
   if (pin)
     StrSlabPool::markPinned(s);
   if (pin || len > STR_INLINE_MAX)
-    StrSlabPool::markDirty(s);
+    StrSlabPool::markNew(s);
   if (!isAsc)
     hasNonAsciiStr = true;
   s->cachedPid = ~0u;
@@ -5606,7 +5606,7 @@ JSString* JSRuntime::newAsciiText(u32 len, char*& text) {
     s->flags = 0;  // in case that there is no memory for the text
     allocBytes += len;
     s->data = newStrBuf(len, bufFlag);
-    StrSlabPool::markDirty(s);
+    StrSlabPool::markNew(s);
   }
   text = const_cast<char*>(s->data);
   s->len = len;
@@ -5640,7 +5640,7 @@ JSString* JSRuntime::newAsciiText(u32 len, char*& text) {
     s->flags = GC_LIVE | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
     if (pin) {
       StrSlabPool::markPinned(s);
-      StrSlabPool::markDirty(s);
+      StrSlabPool::markNew(s);
     }
     if (!isAsc)
       hasNonAsciiStr = true;
@@ -5683,7 +5683,7 @@ JSString* JSRuntime::newAsciiText(u32 len, char*& text) {
   s->flags = GC_LIVE | bufFlag | (pin ? GC_PIN : 0u) | (isAsc ? STR_ASCII : 0u);
   if (pin)
     StrSlabPool::markPinned(s);
-  StrSlabPool::markDirty(s);
+  StrSlabPool::markNew(s);
   if (!isAsc)
     hasNonAsciiStr = true;
   s->cachedPid = ~0u;
@@ -5812,7 +5812,7 @@ JSString* JSRuntime::newStringRope(JSString* sa, JSString* sb, JSString* sc, JSV
       r->hash = 0;
       r->flags = GC_LIVE | STR_BUF | STR_BUF_TAIL | STR_BUF_SHARED | (ch->bucket() << STR_BKT_SHIFT) |
                  (isAsc ? STR_ASCII : 0u);
-      StrSlabPool::markDirty(r);
+      StrSlabPool::markNew(r);
       if (!isAsc)
         hasNonAsciiStr = true;
       r->cachedPid = ~0u;
@@ -5896,7 +5896,7 @@ JSString* JSRuntime::newStringConcatRaw(JSString* sa, const char* bData, u32 bLe
       r->hash = 0;
       r->flags = GC_LIVE | STR_BUF | STR_BUF_TAIL | STR_BUF_SHARED | (ch->bucket() << STR_BKT_SHIFT) |
                  (isAsc ? STR_ASCII : 0u);
-      StrSlabPool::markDirty(r);
+      StrSlabPool::markNew(r);
       if (!isAsc)
         hasNonAsciiStr = true;
       r->cachedPid = ~0u;
@@ -5941,7 +5941,7 @@ JSString* JSRuntime::newStringConcatRaw(JSString* sa, const char* bData, u32 bLe
   r->len = (u32)tot;
   r->hash = 0;
   r->flags = GC_LIVE | STR_BUF | STR_BUF_TAIL | (ch->bucket() << STR_BKT_SHIFT) | (isAsc ? STR_ASCII : 0u);
-  StrSlabPool::markDirty(r);
+  StrSlabPool::markNew(r);
   if (!isAsc)
     hasNonAsciiStr = true;
   r->cachedPid = ~0u;
