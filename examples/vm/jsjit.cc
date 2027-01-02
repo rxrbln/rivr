@@ -223,6 +223,7 @@ enum NativeKind : u8 {
   NK_INTL_SEGMENTS = 48,
   NK_WASM_GC = 49,  // nativeData: an object of WebAssembly GC, which the heap of these owns
   NK_ITER_STATE = 50,
+  NK_ITER_HELPER = 51,
 };
 // Arguments, named objects of the host, the units of String objects, lastIndex
 static constexpr bool hasOddNames(NativeKind k) { return k == NK_ARGS || k == NK_HOST_NAMED || k == NK_PRIM_BOX || k == NK_REGEXP || k == NK_PROXY; }
@@ -2472,6 +2473,7 @@ struct OpenIter {
   ErrFrame* errFrame = nullptr;
   size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator or of compiled code
   bool stepping = false;       // an error of next() does not close it
+  bool helper = false;         // a JSIterHelper that runs: an error is its end
 };
 enum JobKind : u8 { JOB_CALL = 0,
                     JOB_REACTION = 1,
@@ -2673,9 +2675,29 @@ struct JSDisposableStack {
   bool disposed = false;
   bool isAsync = false;
 };
-// What an iterator of the engine does; next() and return() of its prototype call these
+// What next() of an iterator over the matches of a regular expression calls
 struct JSIterState {
-  JSVal next = JS_UNDEF, ret = JS_UNDEF;
+  JSVal next = JS_UNDEF;
+};
+// An object of a method of Iterator.prototype, Iterator.concat() or Iterator.from()
+struct JSIterHelper {
+  enum Kind : u8 { Map,
+                   Filter,
+                   Take,
+                   Drop,
+                   FlatMap,
+                   Concat,
+                   Wrap };
+  enum State : u8 { Start,
+                    Ready,
+                    Running,
+                    Done };
+  JSVal iter = JS_UNDEF, next = JS_UNDEF;
+  JSVal fn = JS_UNDEF;                           // of Concat an array with each iterable and its method
+  JSVal inner = JS_UNDEF, innerNext = JS_UNDEF;  // of FlatMap and Concat, while it has values
+  double count = 0.0;                            // the index, or how many to take or to drop
+  Kind kind = Map;
+  State state = Start;
 };
 struct JSEventEmitter {
   struct Listener {
@@ -5816,7 +5838,12 @@ struct JSRuntime : JSIntrinsics {
       case NK_ITER_STATE: {
         const auto* st = static_cast<JSIterState*>(o->nativeData);
         markVal(st->next);
-        markVal(st->ret);
+        break;
+      }
+      case NK_ITER_HELPER: {
+        const auto* h = static_cast<JSIterHelper*>(o->nativeData);
+        for (const JSVal v : {h->iter, h->next, h->fn, h->inner, h->innerNext})
+          markVal(v);
         break;
       }
       case NK_FINALIZATION_REG: {
@@ -13463,6 +13490,10 @@ struct JSRuntime : JSIntrinsics {
       what += " " + toString(v);
     throwTypeError(what + " is not iterable (cannot read property Symbol(Symbol.iterator))");
   }
+  // A value in the text of an error
+  std::string shownText(JSVal v) {
+    return isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>" : toString(v);
+  }
   [[noreturn, gnu::noinline, gnu::cold]] void throwIterResult(JSVal v) {
     throwTypeError("Iterator result " + toString(v) + " is not an object");
   }
@@ -15024,7 +15055,9 @@ struct JSRuntime : JSIntrinsics {
         while (leaves()) {
           const OpenIter oi = openIters.back();
           openIters.pop_back();
-          if (!oi.stepping)
+          if (oi.helper)
+            static_cast<JSIterHelper*>(asPtr<JSObject>(oi.iter)->nativeData)->state = JSIterHelper::Done;
+          else if (!oi.stepping)
             closeIterator(oi.iter, true);
         }
         thrownVal = savedV;
@@ -21170,6 +21203,7 @@ static void destroyNativeObj(JSObject& o) {
   case NK_FINALIZATION_REG: delete static_cast<JSFinalizationReg*>(o.nativeData); break;
   case NK_DISPOSABLE_STACK: delete static_cast<JSDisposableStack*>(o.nativeData); break;
   case NK_ITER_STATE: delete static_cast<JSIterState*>(o.nativeData); break;
+  case NK_ITER_HELPER: delete static_cast<JSIterHelper*>(o.nativeData); break;
   case NK_EVENT_EMITTER: delete static_cast<JSEventEmitter*>(o.nativeData); break;
   case NK_EVENT_TARGET: delete static_cast<JSEventTarget*>(o.nativeData); break;
   case NK_ABORT_SIGNAL: delete static_cast<JSAbortSignal*>(o.nativeData); break;
@@ -27941,49 +27975,229 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return set
 }
 
 // --- ES2025 Iterator Helpers (Iterator.from + Iterator.prototype.*) ---
-static void iterClose(JSRuntime* rt, JSVal iter) {
-  if (!isTag(iter, TAG_OBJ))
-    return;
-  JSVal retFn = rt->getProp(iter, rt->internProp("return"));
-  if (rt->isCallable(retFn))
-    rt->call(retFn, iter, nullptr, 0);
-}
-static JSVal iterStep(JSRuntime* rt, JSVal iter, bool& done) {
-  JSVal nextFn = rt->getProp(iter, rt->propNext);
-  if (!rt->isCallable(nextFn))
-    rt->throwTypeError("Iterator .next is not a function");
-  JSVal res = rt->call(nextFn, iter, nullptr, 0);
+static JSVal natIterHelperNext(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal iterHelperStep(JSRuntime* rt, JSVal self, JSIterHelper* h);
+// The value of the next step (ECMA-262 7.4.9), or JS_RET_SENTINEL at the end. Iterators of the engine need no object for it
+static JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next) {
+  if (auto* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(iter); si && isPlainNext(si, next))
+    return seqIterStep(rt, si);
+  if (auto* h = asNativeVal<JSIterHelper, NK_ITER_HELPER>(iter); h && nativeOf(next) == natIterHelperNext)
+    return iterHelperStep(rt, iter, h);
+  JSVal res = rt->call(next, iter, nullptr, 0);
   if (!isObjectLike(res))
     rt->throwIterResult(res);
-  done = isTruthy(rt->getProp(res, rt->propDone));
-  return done ? JS_UNDEF : rt->getProp(res, rt->propValue);
+  GcFrame gf{rt->gcTop, &res, 1};
+  rt->gcTop = &gf;
+  const JSVal v = isTruthy(rt->getProp(res, rt->propDone)) ? JS_RET_SENTINEL : rt->getProp(res, rt->propValue);
+  rt->gcTop = gf.prev;
+  return v;
 }
-static JSVal iterHelperReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_FALSE) {
-    cl->upvals[1]->val = JS_TRUE;
-    iterClose(rt, cl->upvals[0]->val);
+// Runs f(); an error that leaves it closes the iterator
+template <class Fn>
+static void closingOnError(JSRuntime* rt, JSVal iter, Fn&& f) {
+  const size_t below = rt->openIters.size();
+  rt->noteOpenIter(iter);
+  f();
+  rt->openIters.resize(below);
+}
+static JSVal iterReturnMethod(JSRuntime* rt, JSVal iter) { return rt->getProp(iter, rt->propReturn); }
+// GetIteratorFlattenable (7.4.12)
+static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings, const char* who) {
+  if (!isObjectLike(obj) && !(allowStrings && isTag(obj, TAG_STR)))
+    rt->throwTypeError(std::string(who) + " called on non-object");
+  const JSVal method = rt->getProp(obj, rt->propSymIterator);
+  if (isNullish(method))
+    return obj;
+  const JSVal it = rt->call(method, obj, nullptr, 0);
+  if (!isObjectLike(it))
+    rt->throwNotIterable(obj);
+  return it;
+}
+static JSVal makeIterHelper(JSRuntime* rt, JSIterHelper::Kind kind, JSVal iter, JSVal fn, double count) {
+  JSVal roots[3] = {iter, fn, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  if (kind != JSIterHelper::Concat)
+    roots[2] = rt->getProp(iter, rt->propNext);
+  JSObject* o = rt->newObject(0, kind == JSIterHelper::Wrap ? rt->iterWrapProto : rt->iterHelperProto);
+  auto* h = attachNative<JSIterHelper, NK_ITER_HELPER>(o);
+  h->iter = iter;
+  h->next = roots[2];
+  h->fn = fn;
+  h->count = count;
+  h->kind = kind;
+  JSRuntime::wbObj(o);
+  rt->gcTop = gf.prev;
+  return fromPtr(TAG_OBJ, o);
+}
+// The next value of a helper that is Running, see iterHelperStep()
+static JSVal iterHelperBody(JSRuntime* rt, JSVal self, JSIterHelper* h) {
+  JSVal v = JS_UNDEF;
+  GcFrame gf{rt->gcTop, &v, 1};
+  rt->gcTop = &gf;
+  const auto step = [&] { return (v = iterStepValue(rt, h->iter, h->next)) != JS_RET_SENTINEL; };
+  const auto callback = [&] {
+    JSVal res = JS_UNDEF;
+    closingOnError(rt, h->iter, [&] {
+      const JSVal args[2] = {v, fromNum(h->count++)};
+      res = rt->call(h->fn, JS_UNDEF, args, 2);
+    });
+    return res;
+  };
+  const auto setInner = [&](JSVal it) {
+    v = it;
+    const JSVal next = rt->getProp(it, rt->propNext);
+    h->inner = it;
+    h->innerNext = next;
+    JSRuntime::wbObj(asPtr<JSObject>(self));
+  };
+  switch (h->kind) {
+  case JSIterHelper::Map:
+    if (step())
+      v = callback();
+    break;
+  case JSIterHelper::Filter:
+    while (step() && !isTruthy(callback())) {
+    }
+    break;
+  case JSIterHelper::Take:
+    if (h->count <= 0.0) {
+      rt->closeIterator(h->iter, false);
+      v = JS_RET_SENTINEL;
+      break;
+    }
+    h->count--;
+    step();
+    break;
+  case JSIterHelper::Drop:
+    while (h->count > 0.0) {
+      h->count--;
+      if (!step())
+        break;
+    }
+    if (v != JS_RET_SENTINEL)
+      step();
+    break;
+  case JSIterHelper::FlatMap:
+    for (;;) {
+      if (h->inner != JS_UNDEF) {
+        closingOnError(rt, h->iter, [&] { v = iterStepValue(rt, h->inner, h->innerNext); });
+        if (v != JS_RET_SENTINEL)
+          break;
+        h->inner = h->innerNext = JS_UNDEF;
+      }
+      if (!step())
+        break;
+      v = callback();
+      closingOnError(rt, h->iter, [&] { setInner(getIteratorFlattenable(rt, v, false, "Iterator.prototype.flatMap")); });
+    }
+    break;
+  case JSIterHelper::Concat:
+    for (;;) {
+      if (h->inner != JS_UNDEF) {
+        if ((v = iterStepValue(rt, h->inner, h->innerNext)) != JS_RET_SENTINEL)
+          break;
+        h->inner = h->innerNext = JS_UNDEF;
+      }
+      const JSArray* const items = asPtr<JSArray>(h->fn);  // each iterable and its method
+      const u32 at = (u32)h->count;
+      if (at >= items->len) {
+        v = JS_RET_SENTINEL;
+        break;
+      }
+      h->count += 2.0;
+      const JSVal it = rt->call(items->data[at + 1], items->data[at], nullptr, 0);
+      if (!isObjectLike(it))
+        rt->throwNotIterable(it);
+      setInner(it);
+    }
+    break;
+  case JSIterHelper::Wrap:
+    step();
+    break;
+  }
+  rt->gcTop = gf.prev;
+  return v;
+}
+// Runs f() as the code of a helper: it is at its end when an error leaves it, see throwVal()
+template <class Fn>
+static void runIterHelper(JSRuntime* rt, JSVal self, JSIterHelper* h, Fn&& f) {
+  if (h->state == JSIterHelper::Running)
+    rt->throwTypeError("Generator is already running");
+  rt->checkStack();
+  GcFrame gf{rt->gcTop, &self, 1};
+  rt->gcTop = &gf;
+  const size_t below = rt->openIters.size();
+  rt->noteOpenIter(self);
+  rt->openIters.back().helper = true;
+  h->state = JSIterHelper::Running;
+  h->state = f();
+  rt->openIters.resize(below);
+  rt->gcTop = gf.prev;
+  if (h->state == JSIterHelper::Done)
+    h->iter = h->next = h->fn = h->inner = h->innerNext = JS_UNDEF;
+}
+static JSVal iterHelperStep(JSRuntime* rt, JSVal self, JSIterHelper* h) {
+  JSVal v = JS_RET_SENTINEL;
+  if (h->state != JSIterHelper::Done)
+    runIterHelper(rt, self, h, [&] { return (v = iterHelperBody(rt, self, h)) == JS_RET_SENTINEL ? JSIterHelper::Done : JSIterHelper::Ready; });
+  return v;
+}
+static JSIterHelper* iterHelperThis(JSRuntime* rt, JSVal th, bool wrap, const char* name) {
+  auto* h = asNativeVal<JSIterHelper, NK_ITER_HELPER>(th);
+  if (!h || (h->kind == JSIterHelper::Wrap) != wrap)
+    rt->throwTypeError(std::string("Method ") + (wrap ? "%WrapForValidIteratorPrototype%." : "Iterator Helper.prototype.") + name + " called on incompatible receiver " + rt->shownText(th));
+  return h;
+}
+static JSVal natIterHelperNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSVal v = iterHelperStep(rt, th, iterHelperThis(rt, th, false, "next"));
+  return v == JS_RET_SENTINEL ? rt->makeIterResult(JS_UNDEF, true) : rt->makeIterResult(v, false);
+}
+static JSVal natIterHelperReturn(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  JSIterHelper* const h = iterHelperThis(rt, th, false, "return");
+  if (h->state == JSIterHelper::Start) {
+    h->state = JSIterHelper::Done;
+    if (h->kind != JSIterHelper::Concat)
+      rt->closeIterator(h->iter, false);
+  } else if (h->state != JSIterHelper::Done) {
+    runIterHelper(rt, th, h, [&] {
+      if (h->kind == JSIterHelper::Concat) {
+        rt->closeIterator(h->inner, false);
+        return JSIterHelper::Done;
+      }
+      if (h->inner != JS_UNDEF)
+        closingOnError(rt, h->iter, [&] { rt->closeIterator(h->inner, false); });
+      rt->closeIterator(h->iter, false);
+      return JSIterHelper::Done;
+    });
   }
   return rt->makeIterResult(JS_UNDEF, true);
 }
-template <bool IsReturn>
-static JSVal natIterStateCall(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+// An iterator from Iterator.from() passes on what the one of the program gives
+static JSVal natIterWrapNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSIterHelper* const h = iterHelperThis(rt, th, true, "next");
+  return rt->call(h->next, h->iter, nullptr, 0);
+}
+static JSVal natIterWrapReturn(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  const JSVal it = iterHelperThis(rt, th, true, "return")->iter, fn = iterReturnMethod(rt, it);
+  return isNullish(fn) ? rt->makeIterResult(JS_UNDEF, true) : rt->call(fn, it, nullptr, 0);
+}
+static JSVal natReStrIterNext(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const auto* st = asNativeVal<JSIterState, NK_ITER_STATE>(th);
-  const JSVal fn = st ? (IsReturn ? st->ret : st->next) : JS_UNDEF;
-  if (fn == JS_UNDEF)
-    rt->throwTypeError(IsReturn ? "return() called on an incompatible receiver" : "next() called on an incompatible receiver");
-  return rt->call(fn, th, a, n);
+  if (!st)
+    rt->throwTypeError("Method RegExp String Iterator.prototype.next called on incompatible receiver " + rt->shownText(th));
+  return rt->call(st->next, th, a, n);
 }
 static JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 // Iterator.prototype[Symbol.dispose] and %AsyncIteratorPrototype%[Symbol.asyncDispose]
 static JSVal natIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const JSVal fn = rt->getProp(th, rt->internProp("return"));
+  const JSVal fn = iterReturnMethod(rt, th);
   if (!isNullish(fn))
     rt->call(fn, th, nullptr, 0);
   return JS_UNDEF;
 }
 static JSVal natAsyncIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const JSVal fn = rt->getProp(th, rt->internProp("return"));
+  const JSVal fn = iterReturnMethod(rt, th);
   JSVal roots[2] = {JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
@@ -27994,56 +28208,6 @@ static JSVal natAsyncIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   const JSVal res = rt->promiseThen(asPtr<JSObject>(roots[0]), roots[1], JS_UNDEF);
   rt->gcTop = gf.prev;
   return res;
-}
-static JSVal makeIterWrapper(JSRuntime* rt, JSNativeFn nextFn, u32 nup, const JSVal* initUvs, JSObject* proto = nullptr, JSNativeFn retFn = iterHelperReturn) {
-  std::vector<JSVal> roots(initUvs, initUvs + nup);
-  roots.push_back(JS_UNDEF);
-  roots.push_back(JS_UNDEF);
-  roots.push_back(JS_UNDEF);
-  GcFrame gf{rt->gcTop, roots.data(), roots.size()};
-  rt->gcTop = &gf;
-  JSObject* it = rt->newObject(0, proto ? proto : rt->iterHelperProto);
-  JSVal iv = fromPtr(TAG_OBJ, it);
-  roots[nup] = iv;
-  std::vector<Upval*> uvs(nup);
-  for (u32 i = 0; i < nup; i++)
-    uvs[i] = rt->newUpval(roots[i]);
-  JSClosure* nxt = rt->newClosure(nullptr, nextFn, nup);
-  roots[nup + 1] = fromPtr(TAG_FUNC, nxt);
-  for (u32 i = 0; i < nup; i++)
-    nxt->upvals[i] = uvs[i];
-  JSClosure* ret = rt->newClosure(nullptr, retFn, 2);
-  roots[nup + 2] = fromPtr(TAG_FUNC, ret);
-  ret->upvals[0] = uvs[0];
-  ret->upvals[1] = uvs[1];
-  attachNative<JSIterState, NK_ITER_STATE>(it, JSIterState{roots[nup + 1], roots[nup + 2]});
-  JSRuntime::wbObj(it);
-  rt->gcTop = gf.prev;
-  return iv;
-}
-// An iterator from Iterator.from() passes on what the one of the program gives
-static JSVal natIterWrapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  const JSClosure* cl = rt->curNativeCl;
-  return rt->call(cl->upvals[1]->val, cl->upvals[0]->val, nullptr, 0);
-}
-static JSVal natIterWrapReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  const JSVal it = rt->curNativeCl->upvals[0]->val, fn = rt->getProp(it, rt->internProp("return"));
-  return isNullish(fn) ? rt->makeIterResult(JS_UNDEF, true) : rt->call(fn, it, nullptr, 0);
-}
-static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings) {
-  if (allowStrings && isTag(obj, TAG_STR))
-    return rt->makeArrayIter(obj);
-  if (!isObjectLike(obj))
-    rt->throwNotIterable(obj);
-  JSVal symFn = rt->getProp(obj, rt->propSymIterator);
-  if (rt->isCallable(symFn))
-    return rt->call(symFn, obj, nullptr, 0);
-  if (symFn == JS_UNDEF || symFn == JS_NULL) {
-    JSVal nf = rt->getProp(obj, rt->propNext);
-    if (rt->isCallable(nf))
-      return obj;
-  }
-  rt->throwNotIterable(obj);
 }
 static bool inheritsIterProto(JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_OBJ))
@@ -28090,365 +28254,132 @@ static JSVal natIteratorCtor(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_OBJ, rt->newObject(0, proto));
 }
 static JSVal natIteratorFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0)
-    rt->throwTypeError("Iterator.from requires an argument");
-  JSVal it = getIteratorFlattenable(rt, a[0], true);
-  if (inheritsIterProto(rt, it))
-    return it;
+  JSVal it = getIteratorFlattenable(rt, n ? a[0] : JS_UNDEF, true, "Iterator.from");
   GcFrame gf{rt->gcTop, &it, 1};
   rt->gcTop = &gf;
-  const JSVal uvs[2] = {it, rt->getProp(it, rt->propNext)};
-  const JSVal res = makeIterWrapper(rt, natIterWrapNext, 2, uvs, rt->iterWrapProto, natIterWrapReturn);
+  const JSVal res = makeIterHelper(rt, JSIterHelper::Wrap, it, JS_UNDEF, 0.0);
   rt->gcTop = gf.prev;
-  return res;
+  return inheritsIterProto(rt, it) ? it : res;
 }
-[[gnu::noinline, gnu::cold]] static JSVal natIterConcatNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  JSArray* pairs = asPtr<JSArray>(cl->upvals[0]->val);
-  for (;;) {
-    if (cl->upvals[3]->val == JS_UNDEF) {
-      u32 idx = (u32)asNum(cl->upvals[2]->val);
-      if (idx >= pairs->len) {
-        cl->upvals[1]->val = JS_TRUE;
-        return rt->makeIterResult(JS_UNDEF, true);
-      }
-      cl->upvals[2]->val = fromNum((double)(idx + 2));
-      JSVal obj = pairs->data[idx];
-      JSVal fn = pairs->data[idx + 1];
-      JSVal sub = rt->call(fn, obj, nullptr, 0);
-      if (!isObjectLike(sub))
-        rt->throwTypeError("Iterator.concat iterable did not return an object");
-      cl->upvals[3]->val = sub;
-      JSRuntime::wbUpvalVal(cl->upvals[3], sub);
-    }
-    bool done = false;
-    JSVal v = iterStep(rt, cl->upvals[3]->val, done);
-    if (!done)
-      return rt->makeIterResult(v, false);
-    cl->upvals[3]->val = JS_UNDEF;
-  }
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIterConcatReturn(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_FALSE) {
-    cl->upvals[1]->val = JS_TRUE;
-    if (cl->upvals[3]->val != JS_UNDEF) {
-      JSVal sub = cl->upvals[3]->val;
-      cl->upvals[3]->val = JS_UNDEF;
-      iterClose(rt, sub);
-    }
-  }
-  return rt->makeIterResult(JS_UNDEF, true);
-}
-[[gnu::noinline, gnu::cold]] static JSVal natIteratorConcat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSArray* pairs = rt->newArray(n * 2);
-  JSVal pv = fromPtr(TAG_ARR, pairs);
-  GcFrame gf{rt->gcTop, &pv, 1};
+static JSVal natIteratorConcat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal items = fromPtr(TAG_ARR, rt->newArray(0));
+  GcFrame gf{rt->gcTop, &items, 1};
   rt->gcTop = &gf;
   for (u32 i = 0; i < n; i++) {
     if (!isObjectLike(a[i]))
-      rt->throwTypeError("Iterator.concat requires iterable objects");
-    JSVal symFn = rt->getProp(a[i], rt->propSymIterator);
-    if (!rt->isCallable(symFn))
-      rt->throwTypeError("Iterator.concat argument is not iterable");
-    pairs->data[i * 2] = a[i];
-    pairs->data[i * 2 + 1] = symFn;
+      rt->throwTypeError("Iterator.concat called on non-object");
+    const JSVal method = rt->getProp(a[i], rt->propSymIterator);
+    if (!rt->isCallable(method))
+      rt->throwNotIterable(a[i]);
+    rt->arrAppend(asPtr<JSArray>(items), a[i]);
+    rt->arrAppend(asPtr<JSArray>(items), method);
   }
-  JSObject* it = rt->newObject(0, rt->iterHelperProto);
-  JSVal iv = fromPtr(TAG_OBJ, it);
-  GcFrame gf2{rt->gcTop, &iv, 1};
-  rt->gcTop = &gf2;
-  Upval* uvs[4] = {rt->newUpval(pv), rt->newUpval(JS_FALSE), rt->newUpval(fromNum(0.0)), rt->newUpval(JS_UNDEF)};
-  JSClosure* nxt = rt->newClosure(nullptr, natIterConcatNext, 4);
-  JSClosure* ret = rt->newClosure(nullptr, natIterConcatReturn, 4);
-  for (int i = 0; i < 4; i++) {
-    nxt->upvals[i] = uvs[i];
-    ret->upvals[i] = uvs[i];
-  }
-  attachNative<JSIterState, NK_ITER_STATE>(it, JSIterState{fromPtr(TAG_FUNC, nxt), fromPtr(TAG_FUNC, ret)});
-  JSRuntime::wbObj(it);
+  const JSVal res = makeIterHelper(rt, JSIterHelper::Concat, JS_UNDEF, items, 0.0);
   rt->gcTop = gf.prev;
-  return iv;
+  return res;
 }
-static JSVal natIterMapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  bool done = false;
-  JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-  if (done) {
-    cl->upvals[1]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  double idx = asNum(cl->upvals[3]->val);
-  cl->upvals[3]->val = fromNum(idx + 1.0);
-  JSVal ca[2] = {v, fromNum(idx)};
-  JSVal mv = rt->call(cl->upvals[2]->val, JS_UNDEF, ca, 2);
-  return rt->makeIterResult(mv, false);
-}
-static JSVal natIterMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.map requires a function");
-  JSVal uvs[4] = {th, JS_FALSE, cb, fromNum(0.0)};
-  return makeIterWrapper(rt, natIterMapNext, 4, uvs);
-}
-static JSVal natIterFilterNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-    if (done) {
-      cl->upvals[1]->val = JS_TRUE;
-      return rt->makeIterResult(JS_UNDEF, true);
-    }
-    double idx = asNum(cl->upvals[3]->val);
-    cl->upvals[3]->val = fromNum(idx + 1.0);
-    JSVal ca[2] = {v, fromNum(idx)};
-    if (isTruthy(rt->call(cl->upvals[2]->val, JS_UNDEF, ca, 2)))
-      return rt->makeIterResult(v, false);
-  }
-}
-static JSVal natIterFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.filter requires a function");
-  JSVal uvs[4] = {th, JS_FALSE, cb, fromNum(0.0)};
-  return makeIterWrapper(rt, natIterFilterNext, 4, uvs);
-}
-static double parseIterLimit(JSRuntime* rt, const JSVal* a, u32 n, const char* nm) {
-  double d = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
-  if (std::isnan(d) || d < 0.0)
-    rt->throwRangeError(std::string("Iterator.prototype.") + nm + " requires a non-negative limit");
-  return std::isinf(d) ? d : std::trunc(d);
-}
-static JSVal natIterTakeNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  double rem = asNum(cl->upvals[2]->val);
-  if (rem <= 0.0) {
-    cl->upvals[1]->val = JS_TRUE;
-    iterClose(rt, cl->upvals[0]->val);
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  cl->upvals[2]->val = fromNum(rem - 1.0);
-  bool done = false;
-  JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-  if (done) {
-    cl->upvals[1]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  return rt->makeIterResult(v, false);
-}
-static JSVal natIterTake(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+static void iterThis(JSRuntime* rt, JSVal th, const char* name) {
   if (!isObjectLike(th))
-    rt->throwTypeError("Iterator.prototype.take called on non-object");
-  double lim = parseIterLimit(rt, a, n, "take");
-  JSVal uvs[3] = {th, JS_FALSE, fromNum(lim)};
-  return makeIterWrapper(rt, natIterTakeNext, 3, uvs);
+    rt->throwTypeError(std::string("Iterator.prototype.") + name + " called on non-object");
 }
-static JSVal natIterDropNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  double rem = asNum(cl->upvals[2]->val);
-  while (rem > 0.0) {
-    bool done = false;
-    iterStep(rt, cl->upvals[0]->val, done);
-    if (done) {
-      cl->upvals[1]->val = JS_TRUE;
-      cl->upvals[2]->val = fromNum(0.0);
-      return rt->makeIterResult(JS_UNDEF, true);
-    }
-    rem -= 1.0;
-    cl->upvals[2]->val = fromNum(rem);
-  }
-  bool done = false;
-  JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-  if (done) {
-    cl->upvals[1]->val = JS_TRUE;
-    return rt->makeIterResult(JS_UNDEF, true);
-  }
-  return rt->makeIterResult(v, false);
+// The function of a method of Iterator.prototype; the iterator is closed if it is none
+static JSVal iterCallback(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, const char* name) {
+  iterThis(rt, th, name);
+  const JSVal fn = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (fn == JS_UNDEF)
+    closingOnError(rt, th, [&] { rt->throwNotCallable(n ? a[0] : JS_UNDEF, false); });
+  return fn;
 }
-static JSVal natIterDrop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th))
-    rt->throwTypeError("Iterator.prototype.drop called on non-object");
-  double lim = parseIterLimit(rt, a, n, "drop");
-  JSVal uvs[3] = {th, JS_FALSE, fromNum(lim)};
-  return makeIterWrapper(rt, natIterDropNext, 3, uvs);
+static double iterLimit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, const char* name) {
+  iterThis(rt, th, name);
+  double d = 0.0;
+  closingOnError(rt, th, [&] {
+    const JSVal v = n ? a[0] : JS_UNDEF;
+    d = std::trunc(rt->toNumberVal(v));
+    if (!(d >= 0.0))
+      rt->throwRangeError(rt->shownText(v) + " must be positive");
+  });
+  return d;
 }
-static JSVal natIterFlatMapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
-  JSClosure* cl = rt->curNativeCl;
-  if (cl->upvals[1]->val == JS_TRUE)
-    return rt->makeIterResult(JS_UNDEF, true);
-  for (;;) {
-    if (cl->upvals[4]->val != JS_UNDEF) {
-      bool id = false;
-      JSVal iv = iterStep(rt, cl->upvals[4]->val, id);
-      if (!id)
-        return rt->makeIterResult(iv, false);
-      cl->upvals[4]->val = JS_UNDEF;
-    }
-    bool done = false;
-    JSVal v = iterStep(rt, cl->upvals[0]->val, done);
-    if (done) {
-      cl->upvals[1]->val = JS_TRUE;
-      return rt->makeIterResult(JS_UNDEF, true);
-    }
-    double idx = asNum(cl->upvals[3]->val);
-    cl->upvals[3]->val = fromNum(idx + 1.0);
-    JSVal ca[2] = {v, fromNum(idx)};
-    JSVal mapped = rt->call(cl->upvals[2]->val, JS_UNDEF, ca, 2);
-    cl->upvals[4]->val = getIteratorFlattenable(rt, mapped, false);
-    JSRuntime::wbUpvalVal(cl->upvals[4], cl->upvals[4]->val);
-  }
-}
-static JSVal natIterFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.flatMap requires a function");
-  JSVal uvs[5] = {th, JS_FALSE, cb, fromNum(0.0), JS_UNDEF};
-  return makeIterWrapper(rt, natIterFlatMapNext, 5, uvs);
-}
+static JSVal natIterMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return makeIterHelper(rt, JSIterHelper::Map, th, iterCallback(rt, th, a, n, "map"), 0.0); }
+static JSVal natIterFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return makeIterHelper(rt, JSIterHelper::Filter, th, iterCallback(rt, th, a, n, "filter"), 0.0); }
+static JSVal natIterFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return makeIterHelper(rt, JSIterHelper::FlatMap, th, iterCallback(rt, th, a, n, "flatMap"), 0.0); }
+static JSVal natIterTake(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return makeIterHelper(rt, JSIterHelper::Take, th, JS_UNDEF, iterLimit(rt, th, a, n, "take")); }
+static JSVal natIterDrop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return makeIterHelper(rt, JSIterHelper::Drop, th, JS_UNDEF, iterLimit(rt, th, a, n, "drop")); }
 static JSVal natIterToArray(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isObjectLike(th))
-    rt->throwTypeError("Iterator.prototype.toArray called on non-object");
-  JSArray* out = rt->newArray(0);
-  JSVal roots[2] = {th, fromPtr(TAG_ARR, out)};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
-      break;
-    rt->arrAppend(out, v);
-  }
-  rt->gcTop = gf.prev;
-  return roots[1];
-}
-static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.forEach requires a function");
-  JSVal roots[2] = {th, cb};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  double idx = 0.0;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
-      break;
-    JSVal ca[2] = {v, fromNum(idx++)};
-    rt->call(roots[1], JS_UNDEF, ca, 2);
-  }
-  rt->gcTop = gf.prev;
-  return JS_UNDEF;
-}
-static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.reduce requires a function");
-  double idx = 0.0;
-  JSVal acc = JS_UNDEF;
-  if (n >= 2) {
-    acc = a[1];
-  } else {
-    bool done = false;
-    acc = iterStep(rt, th, done);
-    if (done)
-      rt->throwTypeError("Reduce of empty iterator with no initial value");
-    idx = 1.0;
-  }
-  JSVal roots[3] = {th, cb, acc};
+  iterThis(rt, th, "toArray");
+  JSVal roots[3] = {th, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
-      break;
-    JSVal ca[3] = {roots[2], v, fromNum(idx++)};
-    roots[2] = rt->call(roots[1], JS_UNDEF, ca, 3);
-  }
+  roots[1] = rt->getProp(th, rt->propNext);
+  roots[2] = fromPtr(TAG_ARR, rt->newArray(0));
+  for (JSVal v; (v = iterStepValue(rt, th, roots[1])) != JS_RET_SENTINEL;)
+    rt->arrAppend(asPtr<JSArray>(roots[2]), v);
   rt->gcTop = gf.prev;
   return roots[2];
 }
-static JSVal natIterSome(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.some requires a function");
-  JSVal roots[2] = {th, cb};
-  GcFrame gf{rt->gcTop, roots, 2};
+// Calls fn with each value and its index, until use(result, value) says that it is enough: then the iterator is closed
+template <class Use>
+static void forEachStep(JSRuntime* rt, JSVal th, JSVal fn, Use&& use) {
+  JSVal roots[4] = {th, fn, JS_UNDEF, JS_UNDEF};  // next, value
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  double idx = 0.0;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
+  roots[2] = rt->getProp(th, rt->propNext);
+  for (double idx = 0.0; (roots[3] = iterStepValue(rt, th, roots[2])) != JS_RET_SENTINEL; idx++) {
+    bool enough = false;
+    closingOnError(rt, th, [&] {
+      const JSVal args[2] = {roots[3], fromNum(idx)};
+      enough = use(rt->call(fn, JS_UNDEF, args, 2), roots[3]);
+    });
+    if (enough) {
+      rt->closeIterator(th, false);
       break;
-    JSVal ca[2] = {v, fromNum(idx++)};
-    if (isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
-      iterClose(rt, th);
-      rt->gcTop = gf.prev;
-      return JS_TRUE;
     }
   }
   rt->gcTop = gf.prev;
-  return JS_FALSE;
+}
+static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  forEachStep(rt, th, iterCallback(rt, th, a, n, "forEach"), [](JSVal, JSVal) { return false; });
+  return JS_UNDEF;
+}
+static JSVal natIterSome(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  bool found = false;
+  forEachStep(rt, th, iterCallback(rt, th, a, n, "some"), [&](JSVal res, JSVal) { return found = isTruthy(res); });
+  return found ? JS_TRUE : JS_FALSE;
 }
 static JSVal natIterEvery(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.every requires a function");
-  JSVal roots[2] = {th, cb};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  double idx = 0.0;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
-      break;
-    JSVal ca[2] = {v, fromNum(idx++)};
-    if (!isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
-      iterClose(rt, th);
-      rt->gcTop = gf.prev;
-      return JS_FALSE;
-    }
-  }
-  rt->gcTop = gf.prev;
-  return JS_TRUE;
+  bool failed = false;
+  forEachStep(rt, th, iterCallback(rt, th, a, n, "every"), [&](JSVal res, JSVal) { return failed = !isTruthy(res); });
+  return failed ? JS_FALSE : JS_TRUE;
 }
 static JSVal natIterFind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isObjectLike(th) || cb == JS_UNDEF)
-    rt->throwTypeError("Iterator.prototype.find requires a function");
-  JSVal roots[2] = {th, cb};
-  GcFrame gf{rt->gcTop, roots, 2};
+  JSVal found = JS_UNDEF;
+  GcFrame gf{rt->gcTop, &found, 1};
   rt->gcTop = &gf;
-  double idx = 0.0;
-  for (;;) {
-    bool done = false;
-    JSVal v = iterStep(rt, th, done);
-    if (done)
-      break;
-    JSVal ca[2] = {v, fromNum(idx++)};
-    if (isTruthy(rt->call(roots[1], JS_UNDEF, ca, 2))) {
-      iterClose(rt, th);
-      rt->gcTop = gf.prev;
-      return v;
-    }
-  }
+  forEachStep(rt, th, iterCallback(rt, th, a, n, "find"), [&](JSVal res, JSVal v) {
+    const bool is = isTruthy(res);
+    if (is)
+      found = v;
+    return is;
+  });
   rt->gcTop = gf.prev;
-  return JS_UNDEF;
+  return found;
+}
+static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSVal roots[5] = {th, iterCallback(rt, th, a, n, "reduce"), JS_UNDEF, JS_UNDEF, JS_UNDEF};  // next, what it has so far, value
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[2] = rt->getProp(th, rt->propNext);
+  roots[3] = n >= 2 ? a[1] : iterStepValue(rt, th, roots[2]);
+  if (roots[3] == JS_RET_SENTINEL)
+    rt->throwTypeError("Reduce of a done iterator with no initial value");
+  for (double idx = n >= 2 ? 0.0 : 1.0; (roots[4] = iterStepValue(rt, th, roots[2])) != JS_RET_SENTINEL; idx++)
+    closingOnError(rt, th, [&] {
+      const JSVal args[3] = {roots[3], roots[4], fromNum(idx)};
+      roots[3] = rt->call(roots[1], JS_UNDEF, args, 3);
+    });
+  rt->gcTop = gf.prev;
+  return roots[3];
 }
 
 // --- ES2026 DisposableStack & AsyncDisposableStack ---
@@ -33722,11 +33653,11 @@ void JSRuntime::initBuiltins() {
   propMeta[iterProto][propSymToStringTag] = PropMeta{false, false, true};
   iterHelperProto = newBuiltinObj(iterProto);
   setBuiltinProp(iterHelperProto, propSymToStringTag, fromPtr(TAG_STR, newString("Iterator Helper", !curRealm)));
-  addMethods(iterHelperProto, {{"next", natIterStateCall<false>}, {"return", natIterStateCall<true>}});
+  addMethods(iterHelperProto, {{"next", natIterHelperNext}, {"return", natIterHelperReturn}});
   iterWrapProto = newBuiltinObj(iterProto);
-  addMethods(iterWrapProto, {{"next", natIterStateCall<false>}, {"return", natIterStateCall<true>}});
+  addMethods(iterWrapProto, {{"next", natIterWrapNext}, {"return", natIterWrapReturn}});
   reStrIterProto = newBuiltinObj(iterProto);
-  addMethod(reStrIterProto, "next", natIterStateCall<false>);
+  addMethod(reStrIterProto, "next", natReStrIterNext);
   setBuiltinProp(reStrIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("RegExp String Iterator", !curRealm)));
   setBuiltinProp(iterProto, propSymDispose, mkNamed(natIterDispose, "[Symbol.dispose]"));
   arrIterProto = newBuiltinObj(iterProto);
@@ -52699,8 +52630,7 @@ void JSRuntime::throwNotCallable(JSVal v, bool isNew, const CallIC* site) {
   }
   text = withoutHiddenPrefix(std::move(text));
   if (text.empty())
-    text = isTag(v, TAG_STR) ? "\"" + toString(v) + "\"" : isObjectLike(v) ? "#<Object>"
-                                                                           : toString(v);
+    text = shownText(v);
   throwTypeError(text + (isNew ? " is not a constructor" : " is not a function"));
 }
 
@@ -91905,6 +91835,40 @@ Array.prototype.extra = 5; String.prototype.extra = 6; for (let k = 0; k < 300; 
 const a = [1, 2]; eq('before', call(a, 0), 1); a.at = () => 'mine'; eq('own', call(a, 0), 'mine'); delete a.at; eq('no more', call(a, 0), 1); Object.setPrototypeOf(a, { at: () => 'other' }); eq('another prototype', call(a, 0), 'other');
 for (let i = 0; i < 40; i++) String.prototype['n' + i] = i; eq('many names', cp('a'), 97); for (let i = 0; i < 40; i++) delete String.prototype['n' + i]; eq('fewer names', cp('a'), 97);
 )JS";
+// Iteration: next, results that are no objects, closing, the methods of Iterator.prototype
+static const char* kItersScript = R"JS(
+let bad = '', log = [];
+const eq = (n, a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) bad += n + ': ' + x + ' instead of ' + y + '; '; };
+const t = (n, f, want) => { log = []; let r; try { r = f(); } catch (e) { r = e.name + ' ' + e.message; } eq(n, log.length ? [r, ...log] : r, want); };
+const it = (o = {}, lim = 3) => ({ __proto__: Iterator.prototype, i: 0, next() { return { value: this.i, done: this.i++ >= lim }; }, return() { log.push('closed'); return {}; }, ...o });
+const name = f => { try { f(); } catch (e) { return e.name; } };
+const of = o => ({ [Symbol.iterator]: () => o });
+// next is read once
+const swaps = () => of({ i: 0, next() { this.next = () => { throw new Error('other'); }; return { value: this.i, done: this.i++ >= 3 }; } });
+for (let k = 0; k < 200; k++) {
+  t('loop', () => { let s = 0; for (const x of swaps()) s += x; return s; }, 3); t('yield*', () => [...(function* () { yield* swaps(); })()], [0, 1, 2]);
+  t('pattern', () => { const [a, b, ...c] = swaps(); return [a, b, c]; }, [0, 1, [2]]); t('pattern of members', () => { const o = {};[o.a, o.b = 7, ...o.c] = swaps(); return o; }, { a: 0, b: 1, c: [2] });
+  t('waiting pattern', () => { const g = (function* () { const [a = yield, b = yield] = of({ n: 0, get next() { this.n++; return () => ({ value: undefined, done: false }); }, return: undefined }); return [a, b]; })(); g.next(); g.next(1); return g.next(2).value; }, [1, 2]);
+  t('helpers', () => Iterator.from(swaps()).map(x => x + 1).toArray(), [1, 2, 3]);
+}
+for (const v of [1, 'ab', undefined, null, true]) { const w = 'TypeError Iterator result ' + v + ' is not an object'; for (let k = 0; k < 50; k++) { t('no object', () => { for (const x of of({ next: () => v })); }, w); t('no object yield*', () => [...(function* () { yield* of({ next: () => v }); })()], w); } t('no object pattern', () => { const [a] = of({ next: () => v }); }, w); t('no object toArray', () => it({ next: () => v }).toArray(), w); t('no object map', () => it({ next: () => v }).map(x => x).next(), w); }
+// Errors close what is open, but not when next() itself has failed
+const boom = () => { throw new Error('boom'); }, E = 'Error boom';
+for (const k of ['map', 'filter', 'flatMap']) { t(k, () => it()[k](boom).next(), [E, 'closed']); t(k + ' is done', () => { const h = it()[k](boom); try { h.next(); } catch { } return h.next().done; }, [true, 'closed']); t(k + ' next', () => it({ next: boom })[k](x => x).next(), E); t(k + ' of none', () => name(() => it()[k](5)), ['TypeError', 'closed']); }
+for (const k of ['reduce', 'forEach', 'some', 'every', 'find']) { t(k, () => it()[k](boom), [E, 'closed']); t(k + ' next', () => it({ next: boom })[k](x => x), E); t(k + ' of none', () => name(() => it()[k](5)), ['TypeError', 'closed']); t(k + ' of 1', () => Iterator.prototype[k].call(1, x => x), 'TypeError Iterator.prototype.' + k + ' called on non-object'); }
+for (const k of ['take', 'drop']) { t(k, () => it()[k](NaN), ['RangeError NaN must be positive', 'closed']); t(k + ' -1', () => it()[k](-1), ['RangeError -1 must be positive', 'closed']); t(k + ' error', () => it()[k]({ valueOf: boom }), [E, 'closed']); }
+t('enough', () => [it().some(x => x == 1), it().every(x => x < 1), it().find(x => x == 1), it().find(x => x == 9)], [[true, false, 1, null], 'closed', 'closed', 'closed']);
+t('take', () => [[...it().take(2)], [...it().take(0)], [...it().take(Infinity)], [...it().take(1.9)], [...it().drop(-0.5)], [...it().drop(2)], [...it().drop(Infinity)]], [[[0, 1], [], [0, 1, 2], [0], [0, 1, 2], [2], []], 'closed', 'closed', 'closed']);
+t('inner', () => { const h = it().flatMap(() => it({ return() { log.push('inner'); return {}; } })); return [h.next(), h.return(), h.next()]; }, [[{ value: 0, done: false }, { done: true }, { done: true }], 'inner', 'closed']);
+t('inner fails', () => { const h = it().flatMap(() => it({ return: boom })); h.next(); return h.return(); }, [E, 'closed']); t('inner next fails', () => it().flatMap(() => it({ next: boom })).next(), [E, 'closed']); t('inner string', () => it().flatMap(() => 'ab').next(), ['TypeError Iterator.prototype.flatMap called on non-object', 'closed']);
+t('return', () => { const h = it().map(x => x); return [h.return(), h.next(), h.return()].map(r => r.done); }, [[true, true, true], 'closed']); t('return fails', () => it({ return: boom }).map(x => x).return(), E); t('return gives 1', () => name(() => it({ return: () => 1 }).map(x => x).return()), 'TypeError');
+t('running', () => { const h = it().map(() => h.next()); return h.next(); }, ['TypeError Generator is already running', 'closed']); t('running return', () => { const h = it().map(() => h.return()); return h.next(); }, ['TypeError Generator is already running', 'closed']);
+t('receiver', () => it().map(x => x).next.call({}), 'TypeError Method Iterator Helper.prototype.next called on incompatible receiver #<Object>');
+t('concat', () => { const h = Iterator.concat([1, 2], of(it())); return [h.next().value, h.next().value, h.next().value, h.return().done, h.next().done]; }, [[1, 2, 0, true, true], 'closed']); t('concat unused', () => Iterator.concat(of(it())).return().done, true); t('concat all', () => [...Iterator.concat([], [1], new Set([2]), [3, 4])], [1, 2, 3, 4]);
+t('from', () => [Iterator.from('ab').toArray(), [...Iterator.from({ i: 0, next() { return { done: this.i++ > 1, value: this.i }; } })], Iterator.from([1].values()) instanceof Iterator], [['a', 'b'], [1, 2], true]);
+t('chain', () => [1, 2, 3, 4, 5, 6].values().map(x => x * 2).filter(x => x > 2).drop(1).take(3).flatMap(x => [x, x]).toArray(), [6, 6, 8, 8, 10, 10]); t('reduce', () => [it().reduce((a, x, i) => a + x * i), it().reduce((a, x, i) => a + x * i, 10), it({}, 0).reduce((a, b) => a, 3)], [5, 15, 3]); t('reduce none', () => it({}, 0).reduce((a, b) => a), 'TypeError Reduce of a done iterator with no initial value');
+t('patched', () => { const P = Object.getPrototypeOf([].values()), nx = P.next; let n = 0; P.next = function () { n++; return nx.call(this); }; try { return [[1, 2].values().map(x => x).toArray(), n]; } finally { P.next = nx; } }, [[1, 2], 3]);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -103718,6 +103682,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr);
     ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
     ok &= runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr);
+    ok &= runScriptRegressions("iteration", {kItersScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
