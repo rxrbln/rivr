@@ -46230,7 +46230,7 @@ struct Compiler {
     p->hasNonSimpleParams = hasNonSimpleParams;
     if (hasNonSimpleParams && hasDirective)
       rt.throwSyntaxError("Illegal 'use strict' directive in function with non-simple parameter list");
-    if (p->isStrict && !p->isMethod && !isCtor)
+    if (p->isStrict && !p->isMethod && !isCtor && !reuseProto)  // else done, and the name may be one of a property
       checkStrictName(fnAst->str);
     OnFrame<std::unordered_set<std::string>> seenParams(&rt);
     {
@@ -94589,6 +94589,33 @@ static const char* const kSharedArmScript = R"JS(
   return ok;
 }
 
+// The name that a function has from a property may be a reserved word, its own may not, also if compiled at the first call
+[[gnu::noinline, gnu::cold]] static bool runPropertyNameRegressions(bool verifyIr) {
+  static const char* const kSrc = R"JS(
+  const words = ['let', 'static', 'yield', 'implements', 'interface', 'package', 'private', 'protected', 'public', 'eval', 'arguments'], wrong = [];
+  const values = ['function () { var q = 7; return q; }', '() => { var q = 7; return q; }', 'class { static call() { return 7; } }'];
+  const result = (src) => { try { return (0, eval)(src); } catch (e) { return e.name; } };
+  for (const w of words) {
+    for (const v of values) for (const src of [`var f = { ${w}: ${v} }.${w};`, `class A { ${w} = ${v} } var f = new A().${w};`, `class A { static ${w} = ${v} } var f = A.${w};`]) {
+      const got = result(`(function () { "use strict"; ${src} return f.call() + f.name; })()`);
+      if (got !== 7 + w) wrong.push(src + ' ' + got);
+    }
+    for (const src of [`function ${w}() { }`, `(function ${w}() { })`, `(function (${w}) { })`, `(function ${w}() { "use strict"; })`])
+      if (result(`(function () { "use strict"; ${src} })`) !== 'SyntaxError') wrong.push(src);
+  }
+  if (wrong.length) throw new Error(wrong.length + ' wrong: ' + wrong[0]);
+)JS";
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+    ok &= evalRegression(rt, kSrc, false);
+  }
+  return ok;
+}
+
 // Functions of more than 64 locals: what is read later survives the collections in between. The first calls are interpreted
 static const char* const kManyLocalsScript = R"JS(
   var bad = '', junk;
@@ -103040,6 +103067,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runStackCellRegressions(verifyIr);
     ok &= runScriptRegressions("one value of two arms", {kSharedArmScript}, verifyIr);
     ok &= runNewNameRegressions(verifyIr);
+    ok &= runPropertyNameRegressions(verifyIr);
     ok &= runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr);
     ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
     ok &= runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr);
