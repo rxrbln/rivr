@@ -37237,8 +37237,9 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
     rt->vtop = savedTop;
     return r;
   };
-  if (__builtin_expect(proto->noHoistObj && proto->jitEntry != nullptr && (rt->callStack.empty() || rt->callStack.back().proto != proto), 0))
-    return callRejitted();
+  // Its code assumes nothing that could fail at the entry again. Without code the call counts like any other
+  if (__builtin_expect(proto->noHoistObj && (rt->callStack.empty() || rt->callStack.back().proto != proto), 0))
+    return proto->jitEntry ? callRejitted() : rt->runFunc(cl, thisVal, args, (u32)argc);
   if (__builtin_expect(!proto->noHoistObj, 1)) {
     const JSProto* curCaller = rt->callStack.empty() ? nullptr : rt->callStack.back().proto;
     if (proto->asyncQueued || (curCaller && curCaller != proto && curCaller->asyncQueued)) {
@@ -93668,6 +93669,21 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
       ok = false;
       break;
     }
+  // A function whose code left at the entry for good is compiled again although only compiled code calls it
+  {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    ok &= evalRegression(rt, "var calls = 0; function again() { return ++calls; }", false);
+    auto* cl = asPtr<JSClosure>(*rt.globalSlotAddr(rt.internGlobal("again")));
+    cl->proto->noHoistObj = true;
+    for (int i = 0; i < 2000; i++)
+      js_call_interp(&rt, cl, JS_UNDEF, nullptr, 0);
+    const double calls = toNumber(*rt.globalSlotAddr(rt.internGlobal("calls")));
+    if (calls != 2000 || !cl->proto->jitEntry) {
+      fprintf(stderr, "FAIL function that is only called from compiled code: %g calls, %s\n", calls, cl->proto->jitEntry ? "compiled" : "never compiled");
+      ok = false;
+    }
+  }
   return ok;
 }
 
