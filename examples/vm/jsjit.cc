@@ -1577,6 +1577,7 @@ struct JSProto {
     std::unordered_map<u32, u32> backedgeHits;
     std::unordered_map<u32, JitOsrFn> osrEntries;
     std::unordered_set<u32> osrTried;
+    u32 exits = 0;  // how often the function was left after code had been made for its loops
   };
   std::unique_ptr<OsrState> osr;
   u64 totalBackedges = 0;
@@ -15049,7 +15050,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
   [[gnu::noinline]] JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
-                     ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0, bool allowOsr = true);
+                     ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0);
   // Whether a function can be compiled, as far as its try are concerned
   static bool canJitTry(JSProto* p) {
     if (p->hasTry && p->jitTryOk > 1)
@@ -37914,6 +37915,14 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
     proto->noHoistObj = true;
     rt->dropJitEntry(proto);
   }
+  // The rest runs in the interpreter, a loop until there is code for what it meets now. Each exit from that is one more
+  // frame here, so the next code is made after twice as many rounds, see tryOsrJump()
+  if (JSProto::OsrState* const os = proto->osr.get(); os && !(os->osrEntries.empty() && os->osrTried.empty())) {
+    os->osrEntries.clear();
+    os->osrTried.clear();
+    os->backedgeHits.clear();
+    os->exits++;
+  }
   u32 resumePc = (u32)(pcAndCounts & 0xffffffffu);
   u32 nloc = (u32)((pcAndCounts >> 32) & 0xffffu);
   u32 nstk = (u32)((pcAndCounts >> 48) & 0x1fffu);
@@ -37942,7 +37951,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
   // A cache that knows the place of a name in a table: when that alone has changed the code is still right
   PropIC* const tableIC = isIcDeopt ? tableCacheAt(proto, resumePc) : nullptr;
   const u32 tableIdx = tableIC ? tableIC->dictIdx : 0;
-  JSVal rv = rt->interpret<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
+  JSVal rv = rt->interpret<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
   if (tableIC && tableIC->moved < 32 && tableIC->dictIdx != tableIdx && ++tableIC->moved)
@@ -50292,6 +50301,8 @@ void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofReturn) {
     // avoid compiling a separate OSR batch unless the single call runs a very long loop.
     if (proto->jitEntry && proto->id > 0)
       thresh = std::max(thresh, 4096u);
+    if (os.exits)
+      thresh = std::max(thresh, 4096u) << std::min(os.exits - 1, 12u);
     // In multi-loop functions, delay OSR on early call/alloc setup loops so the hot
     // compute loop compiles with warm ICs and without dead setup code or setup callees.
     if (proto->id > 0 && proto->loops.size() >= 4) {
@@ -50313,11 +50324,12 @@ void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofReturn) {
       if (isLarge && !jitShareLeft()) {
         os.backedgeHits[tgt] = 0;
       } else if ((isLarge || (proto->code.size() > 8192u) || (proto->code.size() > 2048u && protos.size() >= 600u)) && !verifyIr && !dumpIr && asyncJit.enabled) {
-        if (!proto->jitEntry && !proto->asyncQueued && !isOwnAsyncJitFull()) {
+        if ((!proto->jitEntry || os.exits) && !proto->asyncQueued && !isOwnAsyncJitFull()) {
           os.osrTried.insert(tgt);
           if (asyncJit.maxWorkers() >= 2u && !proto->hasArguments && !proto->hasRest && proto->elideArgsLocal == UINT32_MAX)
-            jitCompileBatch(proto, tgt, true, 0, false, true);
-          jitCompileBatch(proto, UINT32_MAX, true, 1, false, true);
+            jitCompileBatch(proto, tgt, true, os.exits ? 1 : 0, false, true);
+          if (!proto->jitEntry)
+            jitCompileBatch(proto, UINT32_MAX, true, 1, false, true);
         } else {
           os.backedgeHits[tgt] = thresh > 64u ? thresh - 64u : 0u;
         }
@@ -50581,7 +50593,7 @@ void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofReturn) {
 
 template <bool IsGen>
 JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u32 argc, JSObject* genObj, JSGenObj* gp,
-                              ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc, bool allowOsr) {
+                              ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc) {
   const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
@@ -50822,7 +50834,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if constexpr (!IsGen) {
         if (tgt < pc) {
           proto->totalBackedges++;
-          if (allowOsr && vtop == stBase && jitEnabled && canJitTry(proto)) {
+          if (vtop == stBase && jitEnabled && canJitTry(proto)) {
             JSVal osrRes;
             vmClearRegisters();  // they would stay saved for as long as the loop runs
             if (tryOsrJump(proto, cl, thisVal, locBase, savedTop, tgt, osrRes))
@@ -92998,6 +93010,44 @@ var bad = [];
 })();
 )JS";
 
+// Long loops that leave their compiled code in the middle, and go on in other code
+static const char* const kLoopExitScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const mk = (k, v) => { const o = {}; for (let i = 0; i < k; i++) o["p" + k + "_" + i] = i; o.v = v; o.get = function () { return this.v; }; return o; };
+const few = Array.from({ length: 9 }, (_, i) => mk(i, i + 1));
+// one long loop that meets something new after each part
+function shapes(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + few[i * 9 / n | 0].v * (i & 7)) | 0; return s; }
+function calls(n) { let s = 0; for (let i = 0; i < n; i++) s = (s + few[i * 9 / n | 0].get() + i) | 0; return s; }
+function kinds(n) { let s = 0, t = ""; for (let i = 0; i < n; i++) { s += i > n / 2 ? 0.5 : 1; if (i === n - 5) t = 7n; if (i === n - 4) s = "x" + s; } return s + t; }
+function inner(n) { let s = 0; for (let k = 0; k < 9; k++) for (let i = 0; i < n; i++) s = (s ^ few[k].v + i) | 0; return s; }
+function guarded(n) { let s = 0, f = 0; for (let i = 0; i < n; i++) { try { s = (s + few[i * 9 / n | 0].v) | 0; if (i % 50000 === 7) throw i; } catch (e) { s = (s + e) | 0; } finally { f++; } } return s + ":" + f; }
+function holds(n) { const fs = []; let s = 0; for (let i = 0; i < n; i++) { let j = few[i * 9 / n | 0].v; if (i % 20000 === 1) fs.push(() => j++ + i); s = (s + j) | 0; } return s + ":" + fs.map(f => f() + f()).join(); }
+function wraps(n) { function w() { return few[3].get(); } let s = 0; for (let i = 0; i < n; i++) s += w(); return s; }
+function lists(n) { const a = [1, 2, 3]; let s = 0; for (let i = 0; i < n; i++) { if (i === n >> 1) a[1] = 2.5; if (i === n * 3 >> 2) { a[2] = "4"; delete a[0]; } s += Number(a[i % 3] || 0); } return s; }
+function given() { let s = 0; for (let i = 0; i < arguments[0]; i++) s = (s + few[i * 9 / arguments[0] | 0].v + arguments.length) | 0; return s; }
+function rest(n, ...r) { let s = 0; for (let i = 0; i < n; i++) s = (s + few[i * 9 / n | 0].v + r[i & 1]) | 0; return s; }
+function deep(n, d) { let s = 0; for (let i = 0; i < n; i++) { s = (s + few[i * 9 / n | 0].v) | 0; if (i === n - 1 && d) s = (s + deep(n, d - 1)) | 0; } return s; }
+for (let i = 0; i < 3; i++) for (const f of [shapes, calls, kinds, inner, guarded, holds, wraps, lists]) f(900); rest(900, 1, 2); given(900);
+const N = 400000;
+for (let r = 0; r < 2; r++) T("round " + r, [shapes(N), calls(N), kinds(N), inner(N / 4), guarded(N), holds(N), wraps(N), lists(N), rest(N, 1, 2), given(N, 1), deep(N / 4, 3)], "7000028,-1602578628,x2999990.50.50.57,100000,3400052:400000,1999996:5,40005,80005,120007,160007,200009,240009,280011,320011,360013,400013,440013,480015,520015,560017,600017,640019,680019,720021,760021,1600000,833331,2599996,2799996,1999984");
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runLoopExitRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kLoopExitScript, false);
+  ok &= evalRegression(rt, "for (let i = 0; i < 20; i++) { shapes(900); calls(900); wraps(900); } var parts = few.map((_, k) => n => { let s = 0; for (let i = 0; i < n; i++) s += few[i < 9000 ? 0 : k].v; return s; }); for (const f of parts) { f(5000); f(5000); }", false);
+  u64 before = 0, after = 0;
+  for (const auto& p : rt.protos)
+    before += p ? p->totalBackedges : 0;
+  ok &= evalRegression(rt, "const long = 4000000; shapes(long); calls(long); wraps(long); for (const f of parts) f(long);", false);
+  for (const auto& p : rt.protos)
+    after += p ? p->totalBackedges : 0;
+  if (after - before > 4000000) {
+    fprintf(stderr, "FAIL loops that left their code stay in the interpreter: %llu of 48000000 rounds\n", (unsigned long long)(after - before));
+    ok = false;
+  }
+  return ok;
+}
+
 // Generators and asynchronous functions of a large page are compiled by helper threads
 static const char* const kGenJobScript = R"JS(
 var bad = [], left = 0; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -103291,6 +103341,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runGenJobRegressions();
+    ok &= runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr);
+    ok &= runLoopExitRegressions();
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
