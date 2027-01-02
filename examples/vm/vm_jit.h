@@ -1634,6 +1634,7 @@ struct VmAsyncJit {
   std::atomic<u32> pending{0};
   std::atomic<u32> active{0};
   std::atomic<u64> completed{0};
+  inline static std::atomic<u32> rejected{0};  // compiled code with errors, in the whole process
   std::atomic<u64> dropped{0};
   bool enabled = true;
 
@@ -1859,6 +1860,11 @@ private:
               ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
           } else {
             res->failed = true;
+            // What is stopped leaves without a text
+            if (err.buf.n && !job->M->stopped()) {
+              fprintf(stderr, "jit: a thread found an error in %s: %s\n", res->exports.empty() ? "code" : res->exports[0].name.c_str(), err.c_str());
+              rejected.fetch_add(1, std::memory_order_relaxed);
+            }
             if (stop_)
               res.reset();
           }

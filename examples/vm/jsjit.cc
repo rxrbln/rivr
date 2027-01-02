@@ -17449,6 +17449,11 @@ struct TestGroups {
 #if defined(RIVR_JS_WASM) && !defined(RIVR_JS_EMBED)
   ok &= TEST_GROUP(runWasmJsTests(verifyIr) == 0);
 #endif
+  // The script goes on in the interpreter then, and its result is right
+  if (const u32 n = VmAsyncJit::rejected.load()) {
+    fprintf(stderr, "FAIL %u times a compiler thread found an error in its code\n", n);
+    ok = false;
+  }
   return ok;
 }
 #undef TEST_GROUP
