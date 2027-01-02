@@ -1174,11 +1174,14 @@ struct AstName {
 };
 // add() changes nothing for a string that is there: threads that read functions of one program again share its names
 struct NameTable {
+  struct Slot {
+    u32 id1, hash;  // id + 1, and the upper half of the hash: most other names are told apart without reading them
+  };
   std::deque<AstName> names;
-  std::vector<u32> table;  // by hash: id + 1
+  std::vector<Slot> table;  // by hash
   size_t slotOf(std::string_view s, size_t hash) const {
     size_t i = hash & (table.size() - 1);
-    while (table[i] && (names[table[i] - 1].hash != hash || names[table[i] - 1].text != s))
+    while (table[i].id1 && (table[i].hash != (u32)((u64)hash >> 32) || names[table[i].id1 - 1].text != s))
       i = (i + 1) & (table.size() - 1);
     return i;
   }
@@ -2727,7 +2730,16 @@ struct JSRuntime : JSIntrinsics {
   std::vector<std::string> propNames;
   std::vector<std::string> propJsonKeys;
   std::vector<JSString*> propStrs;
-  std::unordered_map<std::string, JSString*> strLitPool;
+  // Short literals of all programs, by their hash. They are never freed
+  struct LitPool {
+    struct Slot {
+      JSString* str;
+      size_t hash;
+    };
+    std::vector<Slot> table;
+    size_t count = 0;
+    Slot& slotOf(std::string_view s, size_t hash);
+  } strLitPool;
   struct ShortStrEnt {
     u64 key;
     JSString* s;
@@ -5535,18 +5547,8 @@ struct JSRuntime : JSIntrinsics {
   JSString* newStringConcatRaw(JSString* sa, const char* bData, u32 bLen, bool bAsc, JSVal rootA, JSVal rootB);
   JSString* newShortAscii(std::string_view a, std::string_view b, std::string_view c);
   JSString* newString(std::string_view sv, bool pin = false) { return newStringRaw(sv.data(), (u32)sv.size(), pin); }
-  JSString* internLitStr(const std::string& s) {
-    if (s.size() <= 64u) {
-      auto it = strLitPool.find(s);
-      if (it != strLitPool.end())
-        return it->second;
-      JSString* st = newStringRaw(s.data(), (u32)s.size(), true);
-      st->flags |= STR_LIT_ATOM;
-      strLitPool.emplace(s, st);
-      return st;
-    }
-    return newStringRaw(s.data(), (u32)s.size(), true);
-  }
+  JSString* internLitStr(std::string_view s) { return internLitStr(s, std::hash<std::string_view>()(s)); }
+  JSString* internLitStr(std::string_view s, size_t hash);
   [[gnu::noinline, gnu::cold]] Upval* refillUvSlot();
   [[gnu::noinline]] Upval* newUpval(JSVal init = JS_UNDEF);
   [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot(bool native);

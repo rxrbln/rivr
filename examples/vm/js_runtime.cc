@@ -169,18 +169,52 @@ char* jsStrCopyRope(const JSString* root, char* dst, const char* begin) {
 
 // --- Bytecode ISA & Polymorphic Inline Caches ---
 
+JSRuntime::LitPool::Slot& JSRuntime::LitPool::slotOf(std::string_view s, size_t hash) {
+  size_t i = hash & (table.size() - 1);
+  while (table[i].str && (table[i].hash != hash || std::string_view(table[i].str->data, table[i].str->len) != s))
+    i = (i + 1) & (table.size() - 1);
+  return table[i];
+}
+JSString* JSRuntime::internLitStr(std::string_view s, size_t hash) {
+  if (s.size() > 64u)
+    return newStringRaw(s.data(), (u32)s.size(), true);
+  LitPool& pool = strLitPool;
+  if (pool.count * 2 >= pool.table.size()) {
+    std::vector<LitPool::Slot> old(std::max<size_t>(pool.table.size() * 2, 256));
+    old.swap(pool.table);
+    for (const LitPool::Slot& o : old)
+      if (o.str) {
+        size_t i = o.hash & (pool.table.size() - 1);
+        while (pool.table[i].str)
+          i = (i + 1) & (pool.table.size() - 1);
+        pool.table[i] = o;
+      }
+  }
+  if (JSString* const known = pool.slotOf(s, hash).str)
+    return known;
+  JSString* const st = newStringRaw(s.data(), (u32)s.size(), true);
+  st->flags |= STR_LIT_ATOM;
+  pool.slotOf(s, hash) = {st, hash};
+  pool.count++;
+  return st;
+}
+
 const AstName* NameTable::add(std::string_view s) {
   const size_t hash = std::hash<std::string_view>()(s);
   if (!table.empty())
-    if (const u32 t = table[slotOf(s, hash)])
+    if (const u32 t = table[slotOf(s, hash)].id1)
       return &names[t - 1];
   if (names.size() * 2 >= table.size()) {
-    table.assign(std::max<size_t>(table.size() * 2, 16), 0);
-    for (const AstName& n : names)
-      table[slotOf(n.text, n.hash)] = n.id + 1;
+    table.assign(std::max<size_t>(table.size() * 2, 16), Slot{});
+    for (const AstName& n : names) {
+      size_t i = n.hash & (table.size() - 1);
+      while (table[i].id1)
+        i = (i + 1) & (table.size() - 1);
+      table[i] = {n.id + 1, (u32)((u64)n.hash >> 32)};
+    }
   }
   names.push_back({std::string(s), hash, (u32)names.size()});
-  table[slotOf(s, hash)] = (u32)names.size();
+  table[slotOf(s, hash)] = {(u32)names.size(), (u32)((u64)hash >> 32)};
   return &names.back();
 }
 

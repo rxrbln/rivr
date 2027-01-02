@@ -7691,7 +7691,7 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
       emit(BcOp::GetProp, addPropIC(rt.propValue));
     }
     return;
-  case AstKind::Str: emitVal(fromPtr(TAG_STR, rt.internLitStr(e->str))); return;
+  case AstKind::Str: emitVal(fromPtr(TAG_STR, rt.internLitStr(e->str, e->str.n->hash))); return;
   case AstKind::Regex: {
     u32 idx = (u32)fc->proto->regexLits.size();
     fc->proto->regexLits.push_back({e->str, e->str2()});
