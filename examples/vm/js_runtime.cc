@@ -572,6 +572,8 @@ void JSRuntime::shutdownGcWorkers() {
 
 // The function that an address lies in, or null
 JSProto* JSRuntime::protoAt(uintptr_t a) {
+  if (protosSeen == protos.size() && (protosByAddr.empty() || a < (uintptr_t)protosByAddr.front() || a >= (uintptr_t)(protosByAddr.back() + 1)))
+    return nullptr;
   if (protosSeen != protos.size()) {
     const size_t mid = protosByAddr.size();
     for (; protosSeen < protos.size(); protosSeen++)
@@ -950,7 +952,7 @@ void JSRuntime::invalidateAllJit(const char*) {
     installAsyncJit();
   if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
-  if (owner->isAsync || owner->isGen)
+  if (owner->suspends())
     return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
@@ -1123,7 +1125,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
       asyncEpochDrops++;
       continue;
     }
-    bool batchStale = false;
+    bool batchStale = res->failed || res->dropped;
     for (const auto& ex : res->exports) {
       if (!ex.target)
         continue;
@@ -1143,7 +1145,17 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         if (p->asyncQueued)
           p->asyncQueued--;
         if (ex.kind & 64u)
-          p->jitGenTried = false;
+          p->jitGenTried = res->failed;
+      }
+      if (auto* c = static_cast<JitCode*>(res->user.get()))
+        c->made.clear();  // it does not come any more
+      // The loop may ask again, for code that failed nobody does
+      if (!res->exports.empty()) {
+        JSProto* const p = reinterpret_cast<JSProto*>(res->exports.back().target);
+        if (p && p->osr && !res->failed && (res->exports.back().kind & 3u) == 2u)
+          p->osr->osrTried.erase((u32)res->tag);
+        if (JSProto* const root = reinterpret_cast<JSProto*>(res->exports[0].target); root && res->failed)
+          root->jitTooLarge = true;
       }
       asyncEpochDrops++;
       continue;
@@ -1173,7 +1185,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
           continue;
         p->jitEntry = (JitEntryFn)ex.ptr;
         p->jitTried = true;
-        p->jitTier = res->tier;
+        p->jitTier = (ex.kind & 128u) ? std::min<u8>(res->tier, 2u) : res->tier;
         if (res->tier == 2 && p->jitTier2Ms == 0)
           p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
         if (res->tier >= 2)
@@ -1538,13 +1550,15 @@ bool JSRuntime::isValMarked(JSVal v) const {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
       break;
     }
@@ -2836,8 +2850,9 @@ void JSRuntime::markAllRoots(bool minor) {
       }
     }
   }
-  markStr(strArguments);
   markVal(valObjToStr);
+  for (JSVal f : settleFns)
+    markVal(f);
   for (JSArray* ja : joinActive)
     markArr(ja);
   for (JSVal jv : jsonVisited)
@@ -2877,13 +2892,15 @@ void JSRuntime::markAllRoots(bool minor) {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
     }
 #ifdef RIVR_JS_WASM
@@ -3801,6 +3818,16 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   return 1;
 }
 
+// The element gets its own value in place of that of the parameter
+Upval* JSRuntime::unmapArg(JSObject* o, u32 pid) {
+  const int mi = (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS ? mappedArgIdx(o, pid) : -1;
+  if (mi < 0)
+    return nullptr;
+  Upval* cell = std::exchange(static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi], nullptr);
+  storeOwn(o, pid, cell->val, nullptr);
+  return cell;
+}
+
 // Strict arguments objects get their accessor `callee` when somebody looks at it
 [[gnu::noinline, gnu::cold]] void JSRuntime::makeArgsCallee(JSObject* o) {
   if (!(o->flags & OBJ_ARGS_META) || accessors.count(o))
@@ -3905,6 +3932,8 @@ void JSRuntime::convertToDict(JSObject* o) {
   o->cap = 0;
   o->shapeId = dictShapeId;
   o->flags = (o->flags & ~(OBJ_EXT_SLOTS | OBJ_POOLED_SLOTS)) | OBJ_DICT;
+  if (o->flags & OBJ_KEPT_META)
+    o->flags |= OBJ_HAS_META;  // the shape told what is hidden
   ObjSlabPool::markSlow(o);
 }
 
@@ -4508,6 +4537,8 @@ bool JSRuntime::moveShapeToProto(JSObject* o, JSObject* pr) {
     sid = transitionShape(sid, names[i]);
     noteShapeWrite(sid, i, o->slots[i], true);
   }
+  for (const u32 pid : std::vector<u32>(shapes[from].hidden))
+    sid = hiddenShapeFor(sid, pid);
   o->shapeId = slowSet ? slowSetShapeFor(sid) : sid;
   o->proto = pr;
   wbObj(o);
@@ -4539,34 +4570,39 @@ u32 JSRuntime::slowSetShapeFor(u32 sid) {
   return nsid;
 }
 
+// What is known about the slots of a shape holds for the one after it
+void JSRuntime::inheritShapeFacts(u32 existing, u32 sid) {
+  u64 inherited = shapes[sid].nonNumMask;
+  if ((shapes[existing].nonNumMask & inherited) != inherited)
+    markShapeNonNum(existing, inherited);
+  if (!shapes[sid].nonNumExt.empty()) {
+    for (u32 wi = 0; wi < (u32)shapes[sid].nonNumExt.size(); wi++) {
+      u64 inh = shapes[sid].nonNumExt[wi];
+      if (inh && (wi >= shapes[existing].nonNumExt.size() || (shapes[existing].nonNumExt[wi] & inh) != inh))
+        markShapeNonNumExt(existing, wi, inh);
+    }
+  }
+  u64 inhBool = shapes[sid].nonBoolMask;
+  if ((shapes[existing].nonBoolMask & inhBool) != inhBool)
+    markShapeNonBool(existing, inhBool);
+  if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
+    shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
+  size_t nchk = std::min(shapes[sid].slotObjShape.size(), shapes[existing].slotObjShape.size());
+  for (size_t s = 0; s < nchk; s++) {
+    u32 ps = shapes[sid].slotObjShape[s], es = shapes[existing].slotObjShape[s];
+    if (ps != 0 && ps != es) {
+      if (es == 0 && ps != UINT32_MAX && (shapes[existing].objSlotMonoMask & (1ULL << s)))
+        shapes[existing].slotObjShape[s] = ps;
+      else
+        markShapeObjSlotPoly(existing, (u32)s);
+    }
+  }
+}
+
 u32 JSRuntime::transitionShape(u32 sid, u32 pid) {
   u32 existing = shapes[sid].trans.find(pid);
   if (existing != SmallU32Map::EMPTY) {
-    u64 inherited = shapes[sid].nonNumMask;
-    if ((shapes[existing].nonNumMask & inherited) != inherited)
-      markShapeNonNum(existing, inherited);
-    if (!shapes[sid].nonNumExt.empty()) {
-      for (u32 wi = 0; wi < (u32)shapes[sid].nonNumExt.size(); wi++) {
-        u64 inh = shapes[sid].nonNumExt[wi];
-        if (inh && (wi >= shapes[existing].nonNumExt.size() || (shapes[existing].nonNumExt[wi] & inh) != inh))
-          markShapeNonNumExt(existing, wi, inh);
-      }
-    }
-    u64 inhBool = shapes[sid].nonBoolMask;
-    if ((shapes[existing].nonBoolMask & inhBool) != inhBool)
-      markShapeNonBool(existing, inhBool);
-    if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
-      shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
-    size_t nchk = std::min(shapes[sid].slotObjShape.size(), shapes[existing].slotObjShape.size());
-    for (size_t s = 0; s < nchk; s++) {
-      u32 ps = shapes[sid].slotObjShape[s], es = shapes[existing].slotObjShape[s];
-      if (ps != 0 && ps != es) {
-        if (es == 0 && ps != UINT32_MAX && (shapes[existing].objSlotMonoMask & (1ULL << s)))
-          shapes[existing].slotObjShape[s] = ps;
-        else
-          markShapeObjSlotPoly(existing, (u32)s);
-      }
-    }
+    inheritShapeFacts(existing, sid);
     if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
       shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
     else if (shapes[existing].monoObjWrites < 0xffffu && shapes[existing].objSlotMonoMask != 0)
@@ -4632,11 +4668,54 @@ u32 JSRuntime::accessorShapeFor(u32 sid, u32 pid) {
   ns.objSlotTargetWatched = false;
   ns.slotObjShape.clear();
   ns.trans.clear();
-  if (ns.propSlot.erase(pid))
+  if (ns.propSlot.erase(pid)) {
     ns.propOrder.erase(std::remove(ns.propOrder.begin(), ns.propOrder.end(), pid), ns.propOrder.end());
+    ns.hidden.erase(std::remove_if(ns.hidden.begin(), ns.hidden.end(), [&](u32 e) { return (e & ~Shape::KEEP) == pid; }), ns.hidden.end());
+  }
   shapes[sid].trans.set(key, nsid);
   pushShapeMeta(ns.nslots, ns.nonNumMask);
   return shapes.add(std::move(ns), sid, key);
+}
+
+u32 JSRuntime::hiddenShapeFor(u32 sid, u32 entry) {
+  if (shapes[sid].hides(entry))
+    return sid;
+  const u32 key = ShapeTable::HID | entry;
+  if (const u32 existing = shapes[sid].trans.find(key); existing != SmallU32Map::EMPTY) {
+    inheritShapeFacts(existing, sid);
+    return existing;
+  }
+  Shape ns = shapes[sid];
+  const u32 nsid = (u32)shapes.size();
+  ns.hoistedWatched = ns.sawTrans = ns.numExtWatched = ns.objSlotTargetWatched = false;
+  ns.numSlotWatchedMask = ns.boolSlotWatchedMask = ns.objSlotWatchedMask = 0;
+  ns.plainToPrimEpoch = 0;
+  ns.slowSetClone = ns.hasSlowSet ? nsid : 0;
+  ns.trans.clear();
+  ns.hidden.push_back(entry);
+  shapes[sid].trans.set(key, nsid);
+  pushShapeMeta(ns.nslots, ns.nonNumMask);
+  return shapes.add(std::move(ns), sid, key);
+}
+
+// The attributes of an own property. An object whose shape can tell them stays as fast as others
+void JSRuntime::setPropMeta(JSObject* o, u32 pid, PropMeta m) {
+  propMeta[o][pid] = m;
+  if (m.writable && !(o->flags & (OBJ_SLOW_SET | OBJ_ODD))) {
+    const Shape& sh = shapes[o->shapeId];
+    const u32 entry = m.enumerable && !m.configurable ? pid | Shape::KEEP : pid;
+    const bool told = m.enumerable && m.configurable ? true : sh.hides(entry);
+    if (!(m.enumerable && sh.hides(pid)) && (told || !shapeTransFull(o->shapeId, ShapeTable::HID | entry))) {
+      setObjSlowFlags(o, OBJ_KEPT_META);
+      if (!told) {
+        noteShapeLeft(o);
+        o->shapeId = hiddenShapeFor(o->shapeId, entry);
+        bumpObjMetaEpoch();
+      }
+      return;
+    }
+  }
+  setObjSlowFlags(o, OBJ_HAS_META);
 }
 
 void JSRuntime::markProtoValChain(JSVal pv) {
@@ -6229,20 +6308,20 @@ void JSRuntime::materializeArgsMeta(JSObject* o) {
   if (o->flags & OBJ_HAS_ACC)
     makeArgsCallee(o);
   o->flags = (o->flags & ~OBJ_ARGS_META) | OBJ_HAS_META;
+  if (!(o->flags & OBJ_NATIVE))
+    attachNative<JSMappedArgs, NK_ARGS>(o);  // it is known by that from now on
   ensureObjSlowSet(o);
   ObjSlabPool::markSlow(o);
-  markPidRO(propSymToStringTag);
   if (o->flags & OBJ_HAS_ACC)
     markPidRO(propCallee);
   auto& pm = propMeta[o];
   pm[propLength] = PropMeta{true, false, true};
   pm[propCallee] = (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
   pm[propSymIterator] = PropMeta{true, false, true};
-  pm[propSymToStringTag] = PropMeta{false, false, true};
 }
 
 bool JSRuntime::isPropEnumerable(JSObject* o, u32 pid) {
-  if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)))
+  if (!(o->flags & (OBJ_HAS_META | OBJ_KEPT_META | OBJ_ARGS_META | OBJ_CTOR_META)))
     return pid != propLastIndex || !bareRe(o);
   if ((o->flags & OBJ_CTOR_META) && pid == propConstructor)
     return false;
@@ -8334,7 +8413,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
       noteCustomHasInstance();
     if (pid == propSymSpecies)
       customSpecies = true;
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8360,7 +8439,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   if (o->flags & OBJ_DICT) {
     asDict(o)->erase(pid);
     eraseOwnKey(o, pid);
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8370,7 +8449,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
     convertToDict(o);
     asDict(o)->erase(pid);
     eraseOwnKey(o, pid);
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8384,6 +8463,9 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   u32 sid = (o->flags & OBJ_SLOW_SET) ? slowSetShapeFor(0) : 0;
   for (auto& kv : keep)
     sid = transitionShape(sid, kv.first);
+  for (const u32 p : std::vector<u32>(shapes[o->shapeId].hidden))
+    if ((p & ~Shape::KEEP) != pid)
+      sid = hiddenShapeFor(sid, p);
   if (o->flags & OBJ_HAS_ACC)
     sid = accessorShapeFor(sid, pid);
   noteShapeLeft(o);
@@ -8401,7 +8483,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   }
   for (u32 i = (u32)keep.size(); i < o->cap; i++)
     o->slots[i] = JS_UNDEF;
-  if (o->flags & OBJ_HAS_META) {
+  if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
     if (auto it = propMeta.find(o); it != propMeta.end())
       it->second.erase(pid);
   }
@@ -8784,7 +8866,7 @@ JSVal JSRuntime::boxPrimitive(JSVal v) {
   JSObject* o = newObject(0, proto);
   attachNative<JSPrimBox, NK_PRIM_BOX>(o, JSPrimBox{v});
   if (isTag(v, TAG_STR)) {
-    setObjProp(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
+    storeOwn(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))), nullptr);
     setObjSlowFlags(o, OBJ_HAS_META);
     ObjSlabPool::markSlow(o);
     propMeta[o][propLength] = PropMeta{false, false, false};

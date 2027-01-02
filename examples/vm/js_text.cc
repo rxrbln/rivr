@@ -1546,7 +1546,7 @@ bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth
       size_t nProps = rt->shapes[sid].propOrder.size();
       for (size_t idx = 0; idx < nProps; idx++) {
         u32 pid = rt->shapes[sid].propOrder[idx];
-        if (rt->propIsSym[pid] || ((o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) && !rt->isPropEnumerable(o, pid)))
+        if (rt->propIsSym[pid] || rt->isSlotHidden(o, pid))
           continue;
         JSVal pv = JS_UNDEF;
         if (__builtin_expect(o->shapeId == sid && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC)), 1)) {

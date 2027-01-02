@@ -1586,6 +1586,7 @@ JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   rt->setObjSlowFlags(ctor->props, OBJ_HAS_META);
   ObjSlabPool::markSlow(ctor->props);
   rt->propMeta[ctor->props][rt->propPrototype] = PropMeta{false, false, false};
+  ctor->homeObj = fromPtr(TAG_OBJ, protoObj);
   JSRuntime::wbObj(ctor->props);
   JSRuntime::wbClosure(ctor);
   if (ctor->props->flags & OBJ_PROTO)
@@ -1650,13 +1651,17 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     s.trans.clear();
   }
   s.id = sid;
-  const bool acc = f.key == ACC_ANY || (f.key & ACC), trans = f.parent < at.size() && f.key != CLONE;
+  const bool trans = f.parent < at.size() && f.key != CLONE, acc = f.key == ACC_ANY || (f.key & ACC);
   if (f.key == CLONE || acc)
     s.hasSlowSet = true;
   if (trans && acc) {
     s.hasAcc = true;
-    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid))
+    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid)) {
       s.propOrder.erase(std::remove(s.propOrder.begin(), s.propOrder.end(), pid), s.propOrder.end());
+      s.hidden.erase(std::remove_if(s.hidden.begin(), s.hidden.end(), [&](u32 e) { return (e & ~Shape::KEEP) == pid; }), s.hidden.end());
+    }
+  } else if (trans && (f.key & HID)) {
+    s.hidden.push_back(f.key & ~HID);
   } else if (trans) {
     u32 idx = 0;
     s.hasToJSON |= f.key == rt->propToJSON;
@@ -1700,7 +1705,6 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!strict)
     add(rt->propCallee);
   add(rt->propSymIterator);
-  add(rt->propSymToStringTag);
   s.nonNumMask = ~0ULL;
   s.nonBoolMask = ~0ULL;
   rt->pushShapeMeta(s.nslots, s.nonNumMask);
@@ -1731,8 +1735,7 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     *sl++ = fromNum((double)argc);
     if (!strict)
       *sl++ = fromPtr(TAG_FUNC, cl);
-    *sl++ = rt->cachedArrIter;
-    *sl = fromPtr(TAG_STR, rt->strArguments);
+    *sl = rt->cachedArrIter;
     o->flags |= OBJ_HAS_HEAP | OBJ_ARGS_META;
     if (strict) {
       o->flags |= OBJ_HAS_ACC;  // see makeArgsCallee()
@@ -1786,7 +1789,6 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   JSVal arrIter = rt->getObjProp(rt->arrProto, rt->propSymIterator);
   rt->setObjProp(o, rt->propSymIterator, arrIter);
-  rt->setObjProp(o, rt->propSymToStringTag, fromPtr(TAG_STR, rt->strArguments));
   rt->setObjSlowFlags(o, OBJ_ARGS_META);
   rt->gcTop = gfCl.prev;
   return ov;
@@ -2375,15 +2377,7 @@ bool noForInKeys(JSRuntime* rt, const JSObject* p) {
     if (p->flags & kForInOther)
       return false;
     const auto& order = rt->shapes[p->shapeId].propOrder;
-    const auto meta = p->flags & OBJ_HAS_META ? rt->propMeta.find(const_cast<JSObject*>(p)) : rt->propMeta.end();
-    const auto hidden = [&](u32 pid) {
-      if (rt->propIsSym[pid] || ((p->flags & OBJ_CTOR_META) && pid == rt->propConstructor))
-        return true;
-      if (meta == rt->propMeta.end())
-        return false;
-      const auto it = meta->second.find(pid);
-      return it != meta->second.end() && !it->second.enumerable;
-    };
+    const auto hidden = [&, names = HiddenNames(*rt, p)](u32 pid) { return rt->propIsSym[pid] || names(pid); };
     if ((p->flags & OBJ_ARGS_META) || !std::all_of(order.begin(), order.end(), hidden))
       return false;
     if (p->flags & OBJ_HAS_ACC)
@@ -2421,15 +2415,16 @@ bool plainForInKeys(JSRuntime* rt, JSArray* a, JSArray* out) {
 
 // The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
 bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
-  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) || !noForInKeys(rt, o->proto))
+  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_ARGS_META)) || !noForInKeys(rt, o->proto))
     return false;
   u32 idx = 0;
-  const auto& order = rt->shapes[o->shapeId].propOrder;
+  const HiddenNames hidden(*rt, o);
+  const auto& order = hidden.sh.propOrder;
   if (std::any_of(order.begin(), order.end(), [&](u32 pid) { return rt->isArrayIndexPid(pid, idx); }))
     return false;
   rt->arrEnsure(out, (u32)order.size());
   for (const u32 pid : order)
-    if (!rt->propIsSym[pid])
+    if (!rt->propIsSym[pid] && !hidden(pid))
       out->data[out->len++] = fromPtr(TAG_STR, rt->propStrs[pid]);
   if (out->len)
     out->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
@@ -2891,8 +2886,8 @@ JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr
         rt->setObjSlowFlags(dst, OBJ_HAS_META);
         ObjSlabPool::markSlow(dst);
         rt->propMeta[dst][p] = PropMeta{true, false, true};
-      } else if ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
-        rt->propMeta[dst][p] = PropMeta{true, true, true};
+      } else if ((dst->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
+        rt->setPropMeta(dst, p, PropMeta{true, true, true});
       }
       if (p == rt->propSymHasInstance)
         rt->customHasInstance = true;

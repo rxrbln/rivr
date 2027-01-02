@@ -22,6 +22,11 @@ void JSRuntime::initBuiltins() {
   strProto = newBuiltinObj(objProto);
   numProto = newBuiltinObj(objProto);
   boolProto = newBuiltinObj(objProto);
+  attachNative<JSPrimBox, NK_PRIM_BOX>(numProto, JSPrimBox{fromNum(0.0)});
+  attachNative<JSPrimBox, NK_PRIM_BOX>(boolProto, JSPrimBox{JS_FALSE});
+  attachNative<JSPrimBox, NK_PRIM_BOX>(strProto, JSPrimBox{fromPtr(TAG_STR, newString(""))});
+  setBuiltinProp(strProto, propLength, fromNum(0.0));
+  propMeta[strProto][propLength] = PropMeta{false, false, false};
   fnProto = newBuiltinObj(objProto);
   asyncFnProto = newBuiltinObj(fnProto);
   genFnProto = newBuiltinObj(fnProto);
@@ -156,7 +161,6 @@ void JSRuntime::initBuiltins() {
   if (first) {
     customHasInstance = false;
     propCallee = internProp("callee");
-    strArguments = newString("Arguments", true);
     valTypeUndef = fromPtr(TAG_STR, internLitStr("undefined"));
     valTypeBool = fromPtr(TAG_STR, internLitStr("boolean"));
     valTypeNum = fromPtr(TAG_STR, internLitStr("number"));
@@ -235,6 +239,13 @@ void JSRuntime::initBuiltins() {
   fnArrPush = getObjProp(arrProto, propPush);
   fnArrPop = getObjProp(arrProto, propPop);
   fnArrForEach = getObjProp(arrProto, propForEach);
+  fnArrMap = getObjProp(arrProto, internProp("map"));
+  fnArrFilter = getObjProp(arrProto, internProp("filter"));
+  fnArrReduce = getObjProp(arrProto, internProp("reduce"));
+  fnArrSome = getObjProp(arrProto, internProp("some"));
+  fnArrEvery = getObjProp(arrProto, internProp("every"));
+  fnArrFind = getObjProp(arrProto, internProp("find"));
+  fnArrFindIndex = getObjProp(arrProto, internProp("findIndex"));
   fnArrIter = getObjProp(arrProto, internProp("values"));
   setBuiltinProp(arrProto, propSymIterator, fnArrIter);
 

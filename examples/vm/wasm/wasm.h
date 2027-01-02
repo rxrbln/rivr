@@ -5,6 +5,7 @@
 
 #include "codegen/jit.h"
 #include "comp/ir.h"
+#include "examples/vm/wasm/wasm_calls.h"
 #include <atomic>
 #include <cassert>
 #include <csetjmp>
@@ -936,12 +937,6 @@ struct TrapFrame {
   void* host;
 };
 
-// Of a thread. Compiled code of a host links its own frames here
-struct CallState {
-  TrapFrame* trap = nullptr;
-  ExnFrame* exn = nullptr;  // the innermost try block around the code that runs, of any instance
-  uint64_t activation = 0;  // counts the outermost calls
-};
 CallState& callState();
 
 // The functions of a module; each is compiled when it is called for the first time
@@ -1143,10 +1138,6 @@ bool hasHandler();  // whether code that runs would get an exception
 
 bool isRefOf(uint64_t ref, ValType type);  // of the hierarchy of any
 uintptr_t outermostCall();  // where the stack of the WebAssembly that runs begins, or 0
-
-// Save/restore active Wasm trap/exception frames across host exception unwinds.
-void saveFrames(void*& trap, void*& exn);
-void restoreFrames(void* trap, void* exn);
 
 // Host helper symbols exposed to JIT-compiled Wasm code.
 extern "C" {

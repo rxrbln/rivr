@@ -72,8 +72,6 @@ struct JumpFrame : TrapFrame {
   jmp_buf env;
 };
 
-thread_local CallState gCalls;
-
 inline void link(TrapFrame& frame, WasmCtx* ctx, TrapExit leave, void* host) {
   frame.prev = gCalls.trap;
   frame.exn = gCalls.exn;
@@ -260,16 +258,6 @@ uintptr_t outermostCall() {
 CallState& callState() { return gCalls; }
 
 bool hasHandler() { return gCalls.exn != nullptr; }
-
-void saveFrames(void*& trap, void*& exn) {
-  trap = gCalls.trap;
-  exn = gCalls.exn;
-}
-
-void restoreFrames(void* trap, void* exn) {
-  gCalls.trap = static_cast<TrapFrame*>(trap);
-  gCalls.exn = static_cast<ExnFrame*>(exn);
-}
 
 // ============================================================================
 // Memory (unshared growable + shared fixed-base atomic with wait/notify)

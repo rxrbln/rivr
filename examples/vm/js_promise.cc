@@ -5,6 +5,24 @@
 
 // --- Promise, Microtask Queue & Timers ---
 
+static JSVal settledPromise(JSRuntime* rt, JSVal v, void (JSRuntime::*settle)(JSObject*, JSVal)) {
+  GcFrame gf{rt->gcTop, &v, 1};
+  rt->gcTop = &gf;
+  JSObject* p = rt->newPromise();
+  (rt->*settle)(p, v);  // it roots both
+  rt->gcTop = gf.prev;
+  return fromPtr(TAG_OBJ, p);
+}
+JSVal natAsyncReturned(JSRuntime* rt, JSVal, const JSVal* a, u32) { return settledPromise(rt, a[0], &JSRuntime::resolvePromise); }
+JSVal natAsyncThrew(JSRuntime* rt, JSVal, const JSVal* a, u32) { return settledPromise(rt, a[0], &JSRuntime::rejectPromise); }
+
+JSVal JSRuntime::settleFn(JSNativeFn how) {
+  JSVal& f = settleFns[how == natAsyncThrew];
+  if (f == JS_UNDEF)
+    f = fromPtr(TAG_FUNC, newClosure(nullptr, how));
+  return f;
+}
+
 void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr || pr->state != JSPromise::P_PENDING)

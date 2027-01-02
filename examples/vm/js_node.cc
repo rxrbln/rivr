@@ -792,10 +792,8 @@ void JSRuntime::setTargetOwn(JSObject* t, u32 pid, JSVal val, PropMeta meta) {
   setObjProp(t, pid, val);
   t->proto = proto;
   t->flags |= rules;
-  if (meta.writable && meta.enumerable && meta.configurable && !(rules & (OBJ_HAS_META | OBJ_KEPT_META)))
-    return;
-  setObjSlowFlags(t, meta.writable && meta.enumerable ? OBJ_KEPT_META : OBJ_HAS_META);
-  propMeta[t][pid] = meta;
+  if (!(meta.writable && meta.enumerable && meta.configurable) || (rules & (OBJ_HAS_META | OBJ_KEPT_META)))
+    setPropMeta(t, pid, meta);
 }
 
 // After a change of the property in the target
