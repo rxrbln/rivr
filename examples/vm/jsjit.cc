@@ -123,6 +123,7 @@ static constexpr u32 GC_LIVE = 1, GC_MARK = 2, GC_PIN = 4, OBJ_PROTO = 8, OBJ_HA
 static constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_SEALED = 512, OBJ_NONEXT = 1024;
 static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
 static constexpr u32 OBJ_CTOR_META = 2097152;                                                                                                                                                                                                               // `constructor` is hidden without an entry in propMeta
+static constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see hostKinds
 static constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
@@ -157,6 +158,7 @@ static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF
 static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024, UV_STACK = 2048, CL_STACK_HO = 4096;
 static constexpr u32 CL_OWN_PROPS = 8192;   // name and length are in props like other properties, or deleted
 static constexpr u32 CL_FOLDED = 1u << 20;  // the compiler saw it as the only closure of its function
+static constexpr u32 CL_HOST_KIND = 1u << 21;  // like OBJ_HOST_KIND
 static constexpr u32 INLINE_SLOTS = 7;
 static constexpr u32 MAX_NUM_TRACK_SLOTS = 512;
 enum NativeKind : u8 {
@@ -841,7 +843,7 @@ struct JSClosure {
   JSVal homeObj;
   const char* nativeName;
   int8_t nativeLen;
-  u32 realm;  // of a native function
+  u32 realm;  // of a native function, or one of the host
   JSClosure* nextFree;
   Upval* inlineUpvals[CL_INLINE_UPVALS];
 };
@@ -981,7 +983,8 @@ enum BinSub : u32 {
   B_GE,
   B_INSTANCEOF,
   B_IN,
-  B_FORIN  // whether a for-in loop over b still gets to the key a
+  B_FORIN,  // whether a for-in loop over b still gets to the key a
+  B_KINDOF  // instanceof in scripts of the host: b stands for the same class of all realms
 };
 enum UnSub : u32 { U_NEG,
                    U_POS,
@@ -2601,6 +2604,21 @@ struct JSIntrinsics {
   JSVal objProtoDefValOf = JS_UNDEF, objProtoDefToStr = JS_UNDEF;
   bool bufProtoReady = false, hashProtosReady = false, asyncIterInited = false;
   // All that the collector has to know
+  // Classes of the engine that are not in ECMA-262. The host can put members of its own into them
+  template <class F>
+  void eachWebClass(F f) {
+    f(domExceptionProto, domExceptionCtor);
+    f(eventEmitterProto, eventEmitterCtor);
+    f(eventTargetProto, eventTargetCtor);
+    f(eventProto, eventCtor);
+    f(customEventProto, customEventCtor);
+    f(abortSignalProto, abortSignalCtor);
+    f(abortCtrlProto, abortCtrlCtor);
+    f(urlProto, urlCtor);
+    f(urlParamsProto, urlParamsCtor);
+    f(textEncoderProto, textEncoderCtor);
+    f(textDecoderProto, textDecoderCtor);
+  }
   template <class ObjFn, class FuncFn, class ValFn>
   void each(ObjFn obj, FuncFn func, ValFn val) const {
     for (JSObject* o : taProtos)
@@ -2749,11 +2767,85 @@ struct JSRuntime : JSIntrinsics {
     JSIntrinsics own;  // old while the realm runs, the runtime has them then
     u32 scope = 0;     // of its scripts
     bool marked = false;
+    JSObject* globals = nullptr;               // the built-in objects by name
+    std::unordered_map<JSVal, JSVal> copies;  // of what is in hostKinds, by the original
+    std::unordered_map<JSVal, JSVal> callees;  // functions of the engine that code of the host calls here
   };
+  // The interfaces and functions that the host defines for every window, as they were when it handed them over. Code of the
+  // host that runs in another realm sees a copy, made when it first meets one: with the code and the captured variables of the
+  // original, so that its state is the same one everywhere
+  struct HostKind {
+    struct Prop {
+      u32 pid;
+      PropMeta meta;
+      bool isAcc;
+      JSVal val, setter;  // the value, or getter and setter
+    };
+    std::vector<Prop> props;
+    JSVal parent = JS_UNDEF;  // the prototype of an object
+    u32 flags = 0;
+  };
+  std::unordered_map<JSVal, HostKind> hostKinds;       // by function or object of realm 0; functions without properties are not in it
+  std::unordered_map<JSVal, JSVal> hostOrigins;  // the original in realm 0 of a copy, or of a built-in object
+  std::unordered_map<u32, JSVal> hostMembers;    // of the global object, whatever the page does with that
+  bool hostKindsYoung = false;                   // until a complete collection has marked them
+  u32 hostFnRealm = 0x7fffffff;                  // of a function that compiled code of the host makes, kAnyRealm until then
+  bool hostIsSetUp = false;                      // functions that its code makes from now on belong to the window for which it runs
+  std::vector<JSClosure*> hostClasses;           // made since the set-up began, whether they have a global name or not
+  void addHostKind(JSVal v);
+  // `keep`: there can be other windows
+  void finishHostSetUp(bool keep) {
+    for (size_t i = 0; keep && i < hostClasses.size(); i++)
+      addHostKind(fromPtr(TAG_FUNC, hostClasses[i]));
+    hostClasses.clear();
+    hostIsSetUp = true;
+    hostFnRealm = 0;
+  }
+  // What `v` of realm 0 is in the realm of a script scope
+  JSVal hostViewIn(u32 scope, JSVal v);
+  void addHostMember(u32 pid, JSVal v) {
+    hostMembers[pid] = v;
+    addHostKind(v);
+  }
+  JSVal hostCopy(JSVal v);
+  // What `v` of realm 0 is for code of the host in the running realm
+  JSVal hostView(JSVal v) {
+    return (isTag(v, TAG_FUNC) && (asPtr<JSClosure>(v)->flags & CL_HOST_KIND)) || (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_HOST_KIND)) ? hostCopy(v) : v;
+  }
+  // Not in realm 0. What the engine has made and the host left as it was is in the globals of the realm
+  JSVal hostGlobal(u32 pid, JSVal v) {
+    const auto it = hostMembers.find(pid);
+    const bool isMember = it != hostMembers.end();
+    const JSVal first = isMember ? it->second : v, here = hostView(first);
+    JSObject* const own = realms[curRealm]->globals;
+    return (!isMember || (here == first && isObjectLike(first))) && own && objHasOwn(own, pid) ? getObjProp(own, pid) : here;
+  }
+  JSVal hostOrigin(JSVal v) const {
+    const auto it = hostOrigins.find(v);
+    return it == hostOrigins.end() ? v : it->second;
+  }
+  JSVal builtinOfRealm(JSVal v) const;
+  // A function of the engine that the host calls makes its results, and throws, in the running realm. Scripts do not see it
+  JSVal hostCallee(JSVal fn) {
+    const JSClosure* cl = isTag(fn, TAG_FUNC) ? asPtr<JSClosure>(fn) : nullptr;
+    return cl && cl->native && !cl->realm && !(cl->flags & CL_HOST_KIND) ? calleeOfRealm(fn) : fn;
+  }
+  JSVal calleeOfRealm(JSVal fn);
+  bool isOfHost(JSVal v) const {
+    const JSClosure* cl = isTag(v, TAG_FUNC) ? asPtr<JSClosure>(v) : nullptr;
+    return cl && (cl->proto ? cl->proto->callScope == kAnyScope : cl->realm == kAnyRealm || (cl->flags & CL_HOST_KIND));
+  }
+  bool hasHostMember(JSObject* proto, const JSClosure* ctor);
+  // Functions of built-in objects that interfaces of the host have too: number of the object, name
+  std::unordered_map<JSVal, std::pair<size_t, u32>> hostShared;
+  void noteShared(JSVal v);
+  void fillHostCopy(JSObject* o, const HostKind& kind);
+  void forgetRealm(u32 n);
+  bool isKindOf(JSVal v, JSVal ctor);
   std::vector<std::unique_ptr<Realm>> realms;  // empty without a second one; those that are gone are null
   u32 curRealm = 0;
   u32 arrRealms = ARR_REALMS;  // those whose number fits into the flags of an array
-  static constexpr u32 kAnyRealm = ~0u;  // of native functions that work for their caller
+  static constexpr u32 kAnyRealm = 0x7fffffff;  // of native functions that work for their caller
   u32 nativeRealm = kAnyRealm;           // of those that are made now
   JSObject* realmGlobals = nullptr;  // gets the globals of the realm that initBuiltins() fills
   static constexpr u32 kAnyScope = 0x7fffffff;
@@ -3659,7 +3751,7 @@ struct JSRuntime : JSIntrinsics {
   }
   const JSIntrinsics& intrinsics(u32 realm) const { return __builtin_expect(realm == curRealm, 1) ? static_cast<const JSIntrinsics&>(*this) : realms[realm]->own; }
   // ECMA-262 GetFunctionRealm
-  u32 realmOfFunc(const JSClosure* cl) const { return cl->proto ? realmOfScope(cl->proto->callScope) : cl->realm < realms.size() ? cl->realm : 0; }
+  u32 realmOfFunc(const JSClosure* cl) const { return cl->proto && cl->proto->callScope != kAnyScope ? realmOfScope(cl->proto->callScope) : cl->realm < realms.size() ? cl->realm : 0; }
   u32 realmOfFunc(JSVal fn) const;
   // Whether `o` is the built-in object `which` of any realm
   bool isIntrinsic(const JSObject* o, JSObject* JSIntrinsics::* which) const {
@@ -6276,8 +6368,7 @@ struct JSRuntime : JSIntrinsics {
             markUpval(c->upvals[i]);
         if (!scriptScopes.empty() && c->proto && c->proto->scope && scriptScopes[c->proto->scope].obj)
           markObj(scriptScopes[c->proto->scope].obj);
-        if (c->native)
-          markRealm(c->realm);
+        markRealm(c->realm);
       }
       while (uvH < gcUvQ.size()) {
         JSVal v = gcUvQ[uvH++]->val;
@@ -6694,6 +6785,21 @@ struct JSRuntime : JSIntrinsics {
     markObj(requireCacheObj);
     if (curRealm)
       markIntrinsics(realms[0]->own);
+    for (JSClosure* c : hostClasses)
+      markVal(fromPtr(TAG_FUNC, c));
+    if (!minor || hostKindsYoung) {
+      hostKindsYoung = minor;
+      for (const auto& [pid, v] : hostMembers)
+        markVal(v);
+      for (const auto& [v, kind] : hostKinds) {
+        markVal(v);
+        markVal(kind.parent);
+        for (const HostKind::Prop& p : kind.props) {
+          markVal(p.val);
+          markVal(p.setter);
+        }
+      }
+    }
     markStr(strArguments);
     markVal(valObjToStr);
     for (JSArray* ja : joinActive)
@@ -7386,6 +7492,13 @@ struct JSRuntime : JSIntrinsics {
             if (Realm* r = sc.realm ? realms[sc.realm].get() : nullptr; r && !r->marked) {
               r->marked = chg = true;
               markIntrinsics(r->own);
+              markObj(r->globals);
+              for (const auto& c : r->copies)
+                markVal(c.second);
+              for (const auto& c : r->callees) {
+                markVal(c.first);
+                markVal(c.second);
+              }
             }
             if (isHeapVal(sc.self) && !isValMarked(sc.self)) {
               markVal(sc.self);
@@ -7449,7 +7562,7 @@ struct JSRuntime : JSIntrinsics {
         for (const auto& g : sc.gids)
           globals[g.second] = JS_TDZ;
         if (sc.realm)
-          realms[sc.realm].reset();
+          forgetRealm(sc.realm);
         sc = ScriptScope{};
         it = scriptScopeIds.erase(it);
       } else {
@@ -8217,12 +8330,25 @@ struct JSRuntime : JSIntrinsics {
     static_cast<JSIntrinsics&>(*this) = realms[realm]->own;
     curRealm = realm;
   }
-  // Whether a call from `from` cannot enter the code of `callee` directly
-  bool isOtherScope(const JSProto* callee, u32 from) const {
-    return hasScriptScopes && (callee->callScope == kAnyScope ? realmOfScope(from) != 0 : callee->callScope != from);
+  // Where the function runs, kAnyScope: where its caller does
+  u32 scopeOfFunc(const JSClosure* cl) const {
+    const u32 s = cl->proto->callScope;
+    return s != kAnyScope || cl->realm == kAnyRealm ? s : cl->realm ? realms[cl->realm]->scope : 0;
+  }
+  // Whether a call from `from` cannot enter the code of `callee` directly. Compiled code of the host runs in scope 0
+  bool isOtherScope(const JSClosure* callee, u32 from) const {
+    if (!hasScriptScopes)
+      return false;
+    if (callee->proto->callScope == kAnyScope && callee->realm != kAnyRealm && callee->realm)
+      return true;
+    const u32 s = scopeOfFunc(callee);
+    return s == kAnyScope ? realmOfScope(from) != 0 : s != (from == kAnyScope ? 0 : from);
   }
   bool needsRealm(const JSClosure* native) const { return native->realm != curRealm && native->realm != kAnyRealm; }
-  bool needsScope(const JSProto* callee) const { return hasScriptScopes && callee->callScope != kAnyScope && callee->callScope != curScope; }
+  bool needsScope(const JSClosure* callee) const {
+    const u32 s = hasScriptScopes ? scopeOfFunc(callee) : kAnyScope;
+    return s != kAnyScope && s != curScope;
+  }
   // A function of the host runs in the realm of its caller, its compiled code only in realm 0
   bool mayRunCompiled(const JSProto* p) const { return !curRealm || (p->callScope != kAnyScope && curRealm < arrRealms); }
   // Code is compiled with the built-in objects of its own realm
@@ -8249,9 +8375,8 @@ struct JSRuntime : JSIntrinsics {
         r->enterRealm(r->realmOfScope(scope));
       }
     }
-    ScopeSwitch(JSRuntime* r, const JSProto* callee) : ScopeSwitch(r, callee && r->needsScope(callee) ? callee->callScope : r->curScope) {}
-    // For a native function of another realm
-    ScopeSwitch(JSRuntime* r, const JSClosure* native) : ScopeSwitch(r, native->realm ? r->realms[native->realm]->scope : 0) {}
+    ScopeSwitch(JSRuntime* r, const JSClosure* callee)
+        : ScopeSwitch(r, callee->proto ? (r->needsScope(callee) ? r->scopeOfFunc(callee) : r->curScope) : callee->realm == kAnyRealm ? r->curScope : callee->realm ? r->realms[callee->realm]->scope : 0) {}
     ~ScopeSwitch() {
       rt->curScope = prev;
       rt->enterRealm(rt->realmOfScope(prev));
@@ -8267,7 +8392,7 @@ struct JSRuntime : JSIntrinsics {
       if (p)
         for (CallIC& ic : p->callICs)
           for (u8 i = 0; i < ic.count; i++)
-            if (isTag(ic.targets[i], TAG_FUNC) && asPtr<JSClosure>(ic.targets[i])->proto && isOtherScope(asPtr<JSClosure>(ic.targets[i])->proto, p->callScope)) {
+            if (isTag(ic.targets[i], TAG_FUNC) && asPtr<JSClosure>(ic.targets[i])->proto && isOtherScope(asPtr<JSClosure>(ic.targets[i]), p->callScope)) {
               ic.mega = true;
               ic.count = 0;
               break;
@@ -10196,7 +10321,7 @@ struct JSRuntime : JSIntrinsics {
     cl->homeObj = JS_UNDEF;
     cl->nativeName = nullptr;
     cl->nativeLen = 0;
-    cl->realm = nativeRealm;
+    cl->realm = !p ? nativeRealm : p->callScope == kAnyScope && (curRealm || hostIsSetUp) ? curRealm : kAnyRealm;
     if (p) {
       p->closureCount++;
       if (p->closureCount == 1) {
@@ -10206,6 +10331,8 @@ struct JSRuntime : JSIntrinsics {
         clearSingleClosure(p);
       }
     }
+    if (p && p->isCtor && p->callScope == kAnyScope && !hostIsSetUp)
+      hostClasses.push_back(cl);
     return cl;
   }
 
@@ -10323,7 +10450,7 @@ struct JSRuntime : JSIntrinsics {
   bool recPropAcc(PropIC* ic, PropKind kind, u32 sid, JSObject* proto, JSVal fn) {
     if (!ic || ic->mega)
       return false;
-    if (const JSProto* p = asPtr<JSClosure>(fn)->proto; p && ic->owner && isOtherScope(p, ic->owner->callScope)) {
+    if (const JSClosure* c = asPtr<JSClosure>(fn); c->proto && ic->owner && isOtherScope(c, ic->owner->callScope)) {
       ic->mega = true;  // call() sets the global object
       markIcStale(ic);
       return true;
@@ -10399,12 +10526,12 @@ struct JSRuntime : JSIntrinsics {
     if (cl->flags & CL_STACK)
       return false;
     JSProto* p = cl->proto;
-    if (p && ic->owner && isOtherScope(p, ic->owner->callScope)) {
+    if (p && ic->owner && isOtherScope(cl, ic->owner->callScope)) {
       ic->mega = true;
       ic->icFlags &= (u8)~1u;
       return true;
     }
-    bool dedupProto = (p && p->singleClosure == nullptr);
+    bool dedupProto = (p && p->singleClosure == nullptr && !(hasScriptScopes && p->callScope == kAnyScope));
     for (u8 i = 0; i < ic->count; i++) {
       if (ic->targets[i] == callee)
         return false;
@@ -13963,6 +14090,8 @@ struct JSRuntime : JSIntrinsics {
     }
     if (sub == B_INSTANCEOF)
       return isInstanceOf(a, b) ? JS_TRUE : JS_FALSE;
+    if (sub == B_KINDOF)
+      return isKindOf(a, b) ? JS_TRUE : JS_FALSE;
     if (sub == B_FORIN)
       return forInHas(b, a) ? JS_TRUE : JS_FALSE;
     if (sub == B_IN) {
@@ -15256,7 +15385,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   if (nVals > 1) {
     if (isTag(cmp, TAG_FUNC)) {
       JSClosure* ccl = asPtr<JSClosure>(cmp);
-      const JSRuntime::ScopeSwitch scope(rt, ccl->proto);
+      const JSRuntime::ScopeSwitch scope(rt, ccl);
       const bool compiled = ccl->proto && rt->mayRunCompiled(ccl->proto);
       if (compiled && !ccl->proto->jitEntry && !ccl->proto->jitTried && nVals >= 16 && rt->jitEnabled)
         rt->jitCompileBatch(ccl->proto, UINT32_MAX, false, 2, false, true);
@@ -15358,7 +15487,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 }
 static inline JSNativeFn nativeOf(JSVal fn) { return isTag(fn, TAG_FUNC) ? asPtr<JSClosure>(fn)->native : nullptr; }
 static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal thisArg = JS_UNDEF) {
-  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl->proto, rt->curScope), 0)) {
+  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl, rt->curScope), 0)) {
     JSVal sa[] = {a0, a1, a2};
     return rt->call(cb, thisArg, sa, countof(sa));
   }
@@ -15382,7 +15511,7 @@ static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0
   return rt->call(cb, thisArg, ca, 3);
 }
 static inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal a3) {
-  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl->proto, rt->curScope), 0)) {
+  if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl, rt->curScope), 0)) {
     JSVal sa[] = {a0, a1, a2, a3};
     return rt->call(cb, JS_UNDEF, sa, countof(sa));
   }
@@ -33524,6 +33653,241 @@ void JSRuntime::setBuiltinGlobal(const char* name, JSVal v) {
   setObjSlowFlags(realmGlobals, OBJ_HAS_META);
   propMeta[realmGlobals][pid] = PropMeta{true, false, true};
 }
+// The built-in object of the running realm that is there what `v` is in realm 0
+JSVal JSRuntime::calleeOfRealm(JSVal fn) {
+  Realm& r = *realms[curRealm];
+  if (const auto it = r.callees.find(fn); it != r.callees.end())
+    return it->second;
+  JSVal here = builtinOfRealm(fn);
+  if (here == fn) {
+    const JSClosure* src = asPtr<JSClosure>(fn);
+    const bool prevGc = std::exchange(gcEnabled, false);
+    JSClosure* cl = newClosure(nullptr, src->native, src->nupvals);
+    gcEnabled = prevGc;
+    cl->realm = curRealm;
+    cl->nativeName = src->nativeName;
+    cl->nativeLen = src->nativeLen;
+    cl->flags |= src->flags & (CL_CTOR | CL_NEW_ONLY);
+    std::copy_n(src->upvals, src->nupvals, cl->upvals);
+    here = fromPtr(TAG_FUNC, cl);
+  }
+  r.callees.emplace(fn, here);
+  return here;
+}
+
+// Seen from realm 0, whose objects scripts have not changed yet
+void JSRuntime::noteShared(JSVal v) {
+  if (!isTag(v, TAG_FUNC) || asPtr<JSClosure>(v)->proto || isOfHost(v) || hostShared.count(v))
+    return;
+  size_t n = 0;
+  each([&](JSObject* o) {
+        for (const u32 pid : o && !hostShared.count(v) ? objOwnKeys(o) : std::vector<u32>{})
+          if (!objHasOwnAcc(o, pid) && getObjProp(o, pid) == v)
+            hostShared.emplace(v, std::pair{n, pid});
+        n++;
+      }, [](const auto*) {}, [](JSVal) {});
+}
+
+bool JSRuntime::hasHostMember(JSObject* proto, const JSClosure* ctor) {
+  for (JSObject* o : {proto, ctor ? ctor->props : nullptr})
+    if (o)
+      for (const u32 pid : objOwnKeys(o))
+        if (!objHasOwnAcc(o, pid) && isOfHost(getObjProp(o, pid)))
+          return true;
+  return false;
+}
+
+JSVal JSRuntime::builtinOfRealm(JSVal v) const {
+  if (const auto it = realms[curRealm]->copies.find(v); it != realms[curRealm]->copies.end())
+    return it->second;
+  size_t at = 0, n = 0;
+  const auto find = [&](const void* p) { if (++n; !at && p == asPtr<void>(v)) at = n; };
+  const auto none = [&](JSVal) { ++n; };
+  realms[0]->own.each([&](JSObject* o) { find(o); }, [&](JSClosure* c) { find(c); }, none);
+  if (!at)
+    return v;
+  n = 0;
+  each([&](JSObject* o) { if (++n == at) v = fromPtr(TAG_OBJ, o); }, [&](JSClosure* c) { if (++n == at) v = fromPtr(TAG_FUNC, c); }, none);
+  return v;
+}
+
+void JSRuntime::forgetRealm(u32 n) {
+  for (auto it = hostOrigins.begin(); it != hostOrigins.end();) {
+    const JSVal v = it->first;
+    const bool live = isTag(v, TAG_OBJ) ? ObjSlabPool::isMarkedBit(asPtr<JSObject>(v)) : ClosureSlabPool::isMarkedBit(asPtr<JSClosure>(v));
+    it = live ? std::next(it) : hostOrigins.erase(it);
+  }
+  realms[n].reset();
+}
+
+// Called by the host for an interface or function of realm 0 as soon as it is complete
+void JSRuntime::addHostKind(JSVal v) {
+  const auto snap = [&](JSObject* o, HostKind& kind) {
+    std::vector<u32> keys = objAllOwnKeys(o);
+    std::vector<u32> own = objOwnKeys(o);
+    if (const auto it = accessors.find(o); it != accessors.end())
+      for (const auto& a : it->second)
+        own.push_back(a.first);
+    for (const u32 pid : own)  // state of the host itself
+      if (propIsSym[pid] >= 2 && std::find(keys.begin(), keys.end(), pid) == keys.end())
+        keys.push_back(pid);
+    for (const u32 pid : keys) {
+      HostKind::Prop p{pid, {isPropWritable(o, pid), isPropEnumerable(o, pid), isPropConfigurable(o, pid)}, objHasOwnAcc(o, pid), JS_UNDEF, JS_UNDEF};
+      if (p.isAcc) {
+        const Accessor& a = accessors[o][pid];
+        p.val = a.getter;
+        p.setter = a.setter;
+      } else {
+        p.val = getObjProp(o, pid);
+        noteShared(p.val);
+      }
+      kind.props.push_back(p);
+    }
+  };
+  hostKindsYoung = true;
+  if (isTag(v, TAG_FUNC)) {
+    JSClosure* cl = asPtr<JSClosure>(v);
+    bool isHost = isOfHost(v);
+    eachWebClass([&](JSObject* proto, const JSClosure* ctor) { isHost |= ctor == cl && proto && hasHostMember(proto, ctor); });
+    if (!isHost || (cl->flags & CL_HOST_KIND))
+      return;
+    cl->flags |= CL_HOST_KIND;
+    cl->realm = 0;
+    HostKind kind;
+    kind.flags = cl->flags;
+    if (cl->props)
+      snap(cl->props, kind);
+    addHostKind(cl->superCtor);
+    for (const HostKind::Prop& p : kind.props) {
+      if (isTag(p.val, TAG_FUNC) || p.pid == propPrototype)
+        addHostKind(p.val);
+      addHostKind(p.setter);
+    }
+    if (!kind.props.empty())
+      hostKinds.emplace(v, std::move(kind));
+  } else if (isTag(v, TAG_OBJ)) {
+    JSObject* o = asPtr<JSObject>(v);
+    bool isBuiltin = false;
+    each([&](const JSObject* b) { isBuiltin |= b == o; }, [](const auto*) {}, [](JSVal) {});
+    eachWebClass([&](JSObject* proto, const JSClosure* ctor) { isBuiltin &= proto != o || !hasHostMember(o, ctor); });
+    if (isBuiltin || (o->flags & (OBJ_HOST_KIND | OBJ_PROXY)))
+      return;
+    o->flags |= OBJ_HOST_KIND;
+    HostKind kind;
+    kind.parent = getProtoVal(v);
+    snap(o, kind);
+    addHostKind(kind.parent);
+    for (const HostKind::Prop& p : kind.props) {
+      if (isTag(p.val, TAG_FUNC))
+        addHostKind(p.val);
+      addHostKind(p.setter);
+    }
+    hostKinds.emplace(v, std::move(kind));
+  }
+}
+
+void JSRuntime::fillHostCopy(JSObject* o, const HostKind& kind) {
+  const auto view = [&](JSVal v) {
+    if (const JSVal c = hostView(v); c != v || !isObjectLike(v))
+      return c;
+    const JSVal c = builtinOfRealm(v);  // else one of the engine in a class that has others of the host
+    return c == v && isTag(v, TAG_FUNC) && !asPtr<JSClosure>(v)->proto ? hostCopy(v) : c;
+  };
+  bool hasMeta = false;
+  for (const HostKind::Prop& p : kind.props) {
+    if (p.isAcc) {
+      if (p.val != JS_UNDEF)
+        defineAccessor(o, p.pid, view(p.val), false);
+      if (p.setter != JS_UNDEF)
+        defineAccessor(o, p.pid, view(p.setter), true);
+    } else {
+      setObjProp(o, p.pid, view(p.val));
+    }
+    if (!p.meta.writable || !p.meta.enumerable || !p.meta.configurable) {
+      hasMeta = true;
+      propMeta[o][p.pid] = p.meta;
+      if (!p.meta.writable)
+        markPidRO(p.pid);
+    }
+  }
+  if (hasMeta)
+    setObjSlowFlags(o, OBJ_HAS_META);
+}
+
+JSVal JSRuntime::hostViewIn(u32 scope, JSVal v) {
+  const ScopeSwitch in(this, scope);
+  return curRealm ? hostView(v) : v;
+}
+
+// Runs no script, so nothing can throw
+JSVal JSRuntime::hostCopy(JSVal v) {
+  if (!curRealm)
+    return v;
+  Realm& r = *realms[curRealm];
+  if (const auto it = r.copies.find(v); it != r.copies.end())
+    return it->second;
+  const bool prevGc = std::exchange(gcEnabled, false);
+  const auto view = [&](JSVal w) {
+    const JSVal c = hostView(w);
+    return c == w && isObjectLike(w) ? builtinOfRealm(w) : c;
+  };
+  const auto found = hostKinds.find(v);
+  const HostKind* kind = found == hostKinds.end() ? nullptr : &found->second;
+  JSVal made;
+  if (isTag(v, TAG_FUNC)) {
+    const JSClosure* src = asPtr<JSClosure>(v);
+    JSClosure* cl = newClosure(nullptr, src->native, src->nupvals);
+    made = fromPtr(TAG_FUNC, cl);
+    r.copies.emplace(v, made);
+    hostOrigins[made] = v;
+    cl->proto = src->proto;
+    cl->realm = curRealm;
+    cl->nativeName = src->nativeName;
+    cl->nativeLen = src->nativeLen;
+    cl->flags |= (kind ? kind->flags : src->flags) & (CL_CTOR | CL_NEW_ONLY | CL_OWN_PROPS);
+    std::copy_n(src->upvals, src->nupvals, cl->upvals);
+    cl->superCtor = view(src->superCtor);
+    if (src->superProto)
+      cl->superProto = asPtr<JSObject>(view(fromPtr(TAG_OBJ, src->superProto)));
+    cl->homeObj = view(src->homeObj);
+    if (kind) {
+      cl->props = newObject(0, nullptr);
+      fillHostCopy(cl->props, *kind);
+      cl->props->proto = isTag(cl->superCtor, TAG_FUNC) ? funcProps(asPtr<JSClosure>(cl->superCtor)) : funcProtoFor(cl);
+      noteShapeProto(cl->props->shapeId, cl->props->proto);
+      markProtoChain(cl->props->proto);
+    }
+  } else {
+    JSObject* o = newObject(0, nullptr);
+    made = fromPtr(TAG_OBJ, o);
+    r.copies.emplace(v, made);
+    hostOrigins[made] = v;
+    if (kind) {
+      fillHostCopy(o, *kind);
+      const JSVal parent = view(kind->parent);
+      o->proto = isTag(parent, TAG_OBJ) ? asPtr<JSObject>(parent) : nullptr;
+      noteShapeProto(o->shapeId, o->proto);
+      if (o->proto)
+        markProtoChain(o->proto);
+    }
+    setObjSlowFlags(o, OBJ_PROTO);
+  }
+  gcEnabled = prevGc;
+  return made;
+}
+
+bool JSRuntime::isKindOf(JSVal v, JSVal ctor) {
+  if (isInstanceOf(v, ctor))
+    return true;
+  if (hostOrigins.empty() || !isObjectLike(v) || !isTag(ctor, TAG_FUNC))
+    return false;
+  const JSVal kind = hostOrigin(getProp(ctor, propPrototype));
+  for (JSVal p = v; isObjectLike(p) && !(isTag(p, TAG_OBJ) && (asPtr<JSObject>(p)->flags & OBJ_PROXY));)
+    if (p = getProtoVal(p); hostOrigin(p) == kind)
+      return true;
+  return false;
+}
+
 bool JSRuntime::newRealm(JSVal global, JSVal self, JSObject* target) {
   const u32 scope = scriptScopeFor(global, self);
   if (!scope || scriptScopes[scope].realm || std::any_of(protos.begin(), protos.end(), [&](const auto& p) { return p && p->scope == scope; }))
@@ -33551,6 +33915,42 @@ bool JSRuntime::newRealm(JSVal global, JSVal self, JSObject* target) {
     nextBuiltinShape = 0;
     initBuiltins();
     realmGlobals = nullptr;
+    realms[n]->globals = target;
+    size_t nth = 0;
+    each([&](JSObject* o) {
+          for (const auto& [v, at] : hostShared)
+            if (at.first == nth && o && objHasOwn(o, at.second))
+              realms[n]->copies.emplace(v, getObjProp(o, at.second));
+          nth++;
+        }, [](const auto*) {}, [](JSVal) {});
+    std::vector<JSVal> first;
+    const auto keep = [&](auto* p, JSVal tag) { first.push_back(p ? fromPtr(tag, p) : JS_UNDEF); };
+    realms[0]->own.each([&](JSObject* o) { keep(o, TAG_OBJ); }, [&](JSClosure* c) { keep(c, TAG_FUNC); }, [&](JSVal v) { first.push_back(v); });
+    size_t at = 0;
+    const auto pair = [&](JSVal v) {
+      if (const JSVal f = first[at++]; isObjectLike(v) && v != f)
+        hostOrigins[v] = f;
+    };
+    each([&](JSObject* o) { pair(o ? fromPtr(TAG_OBJ, o) : JS_UNDEF); }, [&](JSClosure* c) { pair(c ? fromPtr(TAG_FUNC, c) : JS_UNDEF); }, pair);
+    // The engine makes its objects with what the host has made of these classes
+    std::vector<std::pair<JSObject*, JSClosure*>> ofHost;
+    realms[0]->own.eachWebClass([&](JSObject* proto, JSClosure* ctor) { ofHost.emplace_back(proto, ctor); });
+    size_t web = 0;
+    eachWebClass([&](JSObject*& proto, JSClosure*& ctor) {
+      const auto [firstProto, firstCtor] = ofHost[web++];
+      if (firstCtor && (firstCtor->flags & CL_HOST_KIND))
+        ctor = asPtr<JSClosure>(hostView(fromPtr(TAG_FUNC, firstCtor)));
+      if (!firstProto || !(firstProto->flags & OBJ_HOST_KIND))
+        return;
+      JSObject* const plain = std::exchange(proto, asPtr<JSObject>(hostView(fromPtr(TAG_OBJ, firstProto))));
+      eachWebClass([&](JSObject* o, const JSClosure*) {
+        if (!o || o->proto != plain)
+          return;
+        o->proto = proto;
+        noteShapeProto(o->shapeId, proto);
+        markProtoChain(proto);
+      });
+    });
     enterRealm(prev);
   }
   gcTop = gf.prev;
@@ -35916,7 +36316,7 @@ static JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
   if (gp->isAsyncGen)
     return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, arg);
   JSProto* p = gp->cl->proto;
-  if (__builtin_expect(p->jitGen != nullptr && !p->hasTry && !p->jitGenStack && !p->hasRest && !p->hasArguments && gp->stack.empty() && !rt->isOtherScope(p, rt->curScope) &&
+  if (__builtin_expect(p->jitGen != nullptr && !p->hasTry && !p->jitGenStack && !p->hasRest && !p->hasArguments && gp->stack.empty() && !rt->isOtherScope(gp->cl, rt->curScope) &&
                            (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD),
                        1)) {
     JSVal roots[2] = {th, arg};
@@ -37257,7 +37657,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
   if (__builtin_expect(isTag(callee, TAG_FUNC), 1)) {
     JSClosure* cl = asPtr<JSClosure>(callee);
     JSProto* p = cl->proto;
-    if (__builtin_expect(p && p->jitEntry && !(cl->flags & CL_NEW_ONLY) && !p->isCtor && !rt->isOtherScope(p, rt->curScope), 1)) {
+    if (__builtin_expect(p && p->jitEntry && !(cl->flags & CL_NEW_ONLY) && !p->isCtor && !rt->isOtherScope(cl, rt->curScope), 1)) {
       if (!p->isStrict && !p->isArrow && !isObjectLike(thisVal)) {
         if (__builtin_expect(thisVal == JS_UNDEF || thisVal == JS_NULL, 1))
           thisVal = rt->globalThisVal;
@@ -42001,6 +42401,8 @@ struct Compiler {
   }
   u32 curPc() const { return (u32)fc->proto->code.size(); }
   u32 emit(BcOp op, u32 imm = 0, u32 aux = 0) {
+    if (op == BcOp::BinOp && imm == B_INSTANCEOF && fc->proto->isHostScript)
+      imm = B_KINDOF;  // objects of other windows, too
     if (!fc->loops.empty() && op == BcOp::StoreCell && imm < fc->localReassigned.size())
       fc->localReassigned[imm] = true;
     if (fc->proto->isIife && (op == BcOp::MakeArguments || op == BcOp::ArgsLen || op == BcOp::ArgsElem)) {
@@ -48727,6 +49129,8 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       push(js_call_super_spread(this, cl, tv, argArr, curNT));
     } else {
       JSVal argArr = pop(), tv = pop(), callee = pop();
+      if (curRealm && proto->callScope == kAnyScope)
+        callee = hostCallee(callee);
       push(js_call_spread(this, in.imm, callee, tv, argArr, &proto->callICs[in.aux]));
     }
     break;
@@ -48833,6 +49237,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
   const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
   JSProto* proto = cl->proto;
   const auto& code = proto->code;
+  const bool seesCopies = curRealm && proto->callScope == kAnyScope;
   volatile size_t pc = IsGen ? gp->pc : startPc;
   callStack.back().at = (uintptr_t)&pc;
   interpLoops->from = vmFrameBottom();
@@ -48975,9 +49380,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       wbUpvalVal(uv, uv->val);
       break;
     }
-    case BcOp::LoadUpval:
-      push(cl->upvals[in.imm] ? cl->upvals[in.imm]->val : JS_TDZ);
+    case BcOp::LoadUpval: {
+      const JSVal v = cl->upvals[in.imm] ? cl->upvals[in.imm]->val : JS_TDZ;
+      push(__builtin_expect(seesCopies, 0) ? hostView(v) : v);
       break;
+    }
     case BcOp::StoreUpval:
       if (!cl->upvals[in.imm]) {
         cl->upvals[in.imm] = newUpval(JS_UNDEF);
@@ -48998,7 +49405,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
             throwRefError(in.imm < globalNames.size() ? (globalNames[in.imm] + " is not defined") : "ReferenceError");
         }
       }
-      push(gv);
+      push(__builtin_expect(seesCopies, 0) ? hostGlobal(internProp(globalNames[in.imm]), gv) : gv);
       break;
     }
     case BcOp::StoreGlobal:
@@ -49191,6 +49598,13 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::GetProp: {
       JSVal o = top();
       PropIC& ic = proto->propICs[in.imm];
+      if (__builtin_expect(seesCopies, 0)) {
+        if (isNullish(o) && !ic.priv)
+          throwNullishProp(o, ic.propId);
+        const JSVal v = ic.priv ? privGet(o, &ic) : getProp(o, ic.propId, &ic);
+        top() = o == globalThisVal ? hostGlobal(ic.propId, v) : hostView(v);
+        break;
+      }
       if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
         JSObject* obj = asPtr<JSObject>(o);
         const PropICEntry& e = ic.entries[0];
@@ -49290,7 +49704,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::GetElem: {
       JSVal idx = peek(1), o = peek(2);
       ElemIC& eic = proto->elemICs[in.imm];
-      if (__builtin_expect(isNum(idx), 1)) {
+      if (__builtin_expect(isNum(idx) && !seesCopies, 1)) {
         double di = asNum(idx);
         u32 ui = (u32)(int64_t)di;
         if (__builtin_expect((double)ui == di, 1)) {
@@ -49335,7 +49749,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         throwNullishElem(o, idx);
       JSVal r = getElem(o, idx, &eic);
       pop();
-      top() = r;
+      top() = __builtin_expect(seesCopies, 0) ? hostView(r) : r;
       break;
     }
     case BcOp::SetElem: {
@@ -49351,6 +49765,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       JSVal callee = peek(n + 1);
       checkCallee(callee, false, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], callee);
+      if (__builtin_expect(seesCopies, 0))
+        peek(n + 1) = callee = hostCallee(callee);
       push(withArgs(n, 1, [&](JSVal* p) { return call(callee, JS_UNDEF, p, n); }));
       break;
     }
@@ -49359,6 +49775,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       JSVal tv = peek(n + 2), callee = peek(n + 1);
       checkCallee(callee, false, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], callee);
+      if (__builtin_expect(seesCopies, 0)) {
+        if (const JSClosure* c = isTag(callee, TAG_FUNC) ? asPtr<JSClosure>(callee) : nullptr; c && (c->native == natFnCall || c->native == natFnApply))
+          peek(n + 2) = tv = hostCallee(tv);
+        peek(n + 1) = callee = hostCallee(callee);
+      }
       if (n == 2 && proto->elideArgsLocal != UINT32_MAX && pc >= 2 &&
           code[pc - 2].op == BcOp::LoadLocal && code[pc - 2].imm == proto->elideArgsLocal) {
         JSVal thisArg = peek(2);
@@ -49374,6 +49795,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       JSVal ctor = peek(n + 1);
       checkCallee(ctor, true, &proto->callICs[in.imm]);
       recCall(&proto->callICs[in.imm], ctor);
+      if (__builtin_expect(seesCopies, 0))
+        peek(n + 1) = ctor = hostCallee(ctor);
       push(withArgs(n, 1, [&](JSVal* p) { return construct(ctor, p, n); }));
       break;
     }
@@ -49566,7 +49989,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     gcTop = gf.prev;
     return makeIterResult(JS_UNDEF, true);
   }
-  const ScopeSwitch scope(this, gp->scope ? gp->scope : needsScope(gp->cl->proto) ? gp->cl->proto->callScope : curScope);
+  const ScopeSwitch scope(this, gp->scope ? gp->scope : needsScope(gp->cl) ? scopeOfFunc(gp->cl) : curScope);
   const auto returned = [&] {
     if (!gp->isAsyncGen)
       return makeIterResult(gp->returnVal, true);
@@ -51045,8 +51468,8 @@ template <typename F>
 JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
   const InCompiled in(this);
-  if (__builtin_expect(needsScope(cl->proto), 0)) {
-    const ScopeSwitch scope(this, cl->proto);
+  if (__builtin_expect(needsScope(cl), 0)) {
+    const ScopeSwitch scope(this, cl);
     return runFunc(cl, thisVal, args, argc);
   }
   if (__builtin_expect(execDeadlineMs > 0.0, 0)) {
@@ -66986,6 +67409,10 @@ struct JitLower {
         rt.markSharedUpvalMulti(sub, u);
       }
     };
+    auto realmOfNew = [&](Block* blk, const JSProto* sub) -> Inst* {
+      return sub->callScope == JSRuntime::kAnyScope ? ldOff(f, blk, kW(f, blk, (i64)(uintptr_t)&rt.hostFnRealm), 0, IT_W, 4, false, TC_ANY)
+                                                    : kW(f, blk, (i64)JSRuntime::kAnyRealm);
+    };
     auto emitStackClosure = [&](Block* blk, JSProto* sub, bool isHo = false) -> Inst* {
       noteJitClosureUpvals(sub);
       Inst* clSlot = mkSlot((u32)sizeof(JSClosure));
@@ -67009,6 +67436,7 @@ struct JitLower {
       }
       stOffPtr(f, blk, clSlot, (i64)offsetof(JSClosure, nativeName), kW(f, blk, 0), TC_ANY);
       stOff(f, blk, clSlot, (i64)offsetof(JSClosure, nativeLen), kW(f, blk, 0), 1, TC_ANY);
+      stOff(f, blk, clSlot, (i64)offsetof(JSClosure, realm), realmOfNew(blk, sub), 4, TC_ANY);
       Inst* curUvs = nullptr;
       for (u32 u = 0; u < nup; u++) {
         const UpvalDesc& d = sub->upvalDescs[u];
@@ -71939,7 +72367,7 @@ struct JitLower {
               vst.back() = {callColdAlloc(cur, vst.size() - 1, getH(H_BIN), {rtA, kW(f, cur, sub), asBoxed(cur, va), asBoxed(cur, vb)}), VK_BOOL};
               return;
             }
-            if (sub == B_IN || sub == B_FORIN) {
+            if (sub == B_IN || sub == B_FORIN || sub == B_KINDOF) {
               vst.back() = {callColdAlloc(cur, vst.size() - 1, getH(H_BIN), {rtA, kW(f, cur, sub), asBoxed(cur, va), asBoxed(cur, vb)}), VK_BOOL};
               return;
             }
@@ -77798,6 +78226,7 @@ struct JitLower {
               }
               stOffPtr(f, bAlloc, clp, (i64)offsetof(JSClosure, nativeName), kW(f, bAlloc, 0), TC_ANY);
               stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, nativeLen), kW(f, bAlloc, 0), 1, TC_ANY);
+              stOff(f, bAlloc, clp, (i64)offsetof(JSClosure, realm), realmOfNew(bAlloc, sub), 4, TC_ANY);
               for (u32 ui = 0; ui < nup; ui++)
                 stOffPtr(f, bAlloc, clp, (i64)offsetof(JSClosure, inlineUpvals) + (i64)ui * kPtrSz, capUvs[ui], TC_ANY);
               Inst* rF = boxPtr(f, bAlloc, clp, TAG_FUNC);
@@ -78138,13 +78567,19 @@ struct JitLower {
           std::vector<VItem> argItems(argc);
           std::vector<Inst*> args(argc);
           // A callee known at run time only: `ok`, and it does not need another curScope
-          auto sameScope = [&](Block* blk, Inst* proto, Inst* ok) -> Inst* {
+          auto sameScope = [&](Block* blk, Inst* closure, Inst* proto, Inst* ok) -> Inst* {
             if (!rt.hasScriptScopes)
               return ok;
             Inst* cs = ldOff(f, blk, proto, (i64)((const char*)&jf->callScope - (const char*)jf), IT_W, 4, false, TC_RO);
             if (rt.realmOfScope(jf->callScope))
               return binW(f, blk, Op::And, ok, binC(f, blk, Op::Eq, cs, (i64)jf->callScope));
-            return binW(f, blk, Op::And, ok, binW(f, blk, Op::Or, binC(f, blk, Op::Eq, cs, (i64)jf->callScope), binC(f, blk, Op::Eq, cs, (i64)JSRuntime::kAnyScope)));
+            // Functions of the host: those of the page, and those that work for their caller
+            Inst* realm = ldOff(f, blk, closure, (i64)offsetof(JSClosure, realm), IT_W, 4, false, TC_RO);
+            Inst* here = binC(f, blk, Op::Eq, realm, (i64)JSRuntime::kAnyRealm);
+            if (!jf->callScope || jf->callScope == JSRuntime::kAnyScope)
+              here = binW(f, blk, Op::Or, here, binC(f, blk, Op::Eq, realm, 0));
+            Inst* host = binW(f, blk, Op::And, binC(f, blk, Op::Eq, cs, (i64)JSRuntime::kAnyScope), here);
+            return binW(f, blk, Op::And, ok, jf->callScope == JSRuntime::kAnyScope ? host : binW(f, blk, Op::Or, binC(f, blk, Op::Eq, cs, (i64)jf->callScope), host));
           };
           auto emitMatClosure = [&](Block* blk, JSProto* sub, size_t rootKeep) -> Inst* {
             std::vector<Inst*> matUvs;
@@ -79730,7 +80165,7 @@ struct JitLower {
                   Inst* isCls = ldOff(f, bJit, tp, ctorOff, IT_W, 1, false, TC_RO);
                   Inst* okCall = binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0),
                                       binW(f, bJit, Op::And, binC(f, bJit, Op::Eq, isCls, 0), tagEq(f, bJit, args[0], TAG_OBJ)));
-                  condBr(f, bJit, sameScope(bJit, tp, okCall), bHit, bSlow, 999);
+                  condBr(f, bJit, sameScope(bJit, tcl, tp, okCall), bHit, bSlow, 999);
                   for (u32 k = 1; k < argc; k++)
                     stOffVal(f, bHit, argBuf, (i64)(k - 1) * 8, args[k], TC_GC_STATE);
                   Inst* prevGc = nullptr;
@@ -80476,7 +80911,7 @@ struct JitLower {
                   tgts.push_back({t, tcl, nullptr, 0, mn});
                 return;
               }
-              if (tcl->proto->isCtor || rt.isOtherScope(tcl->proto, jf->callScope))
+              if (tcl->proto->isCtor || rt.isOtherScope(tcl, jf->callScope))
                 return;
               JSVal cRetV = JS_UNDEF;
               if (isConstRetMethod(tcl->proto, &cRetV)) {
@@ -80612,7 +81047,7 @@ struct JitLower {
                 Block *bNoAlloc = f->newBlock(nullptr), *bMaybeAlloc = f->newBlock(nullptr),
                       *bFastAlloc = f->newBlock(nullptr), *bEntryChk = f->newBlock(nullptr),
                       *bEntry = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
-                condBr(f, bJit, sameScope(bJit, tp, binC(f, bJit, Op::Eq, fk, (i64)(argc + 1u))), bNoAlloc, bMaybeAlloc, 700);
+                condBr(f, bJit, sameScope(bJit, tcl, tp, binC(f, bJit, Op::Eq, fk, (i64)(argc + 1u))), bNoAlloc, bMaybeAlloc, 700);
                 // Ultra-fast direct indirect call: fixed-arity non-allocating callee (zero GC root flush!)
                 Inst* jfPtr0 = ldOffPtr(f, bNoAlloc, tp, jfOff, TC_ANY);
                 Inst* effTv0 = emitEffTv(bNoAlloc);
@@ -80626,7 +81061,7 @@ struct JitLower {
                   addArg(rNoAlloc, args[k]);
                 br(f, bNoAlloc, bDone);
                 // Fast fixed-arity allocating callee
-                condBr(f, bMaybeAlloc, sameScope(bMaybeAlloc, tp, binC(f, bMaybeAlloc, Op::Eq, fk, (i64)((argc + 1u) | 0x80000000u))), bFastAlloc, bEntryChk, 800);
+                condBr(f, bMaybeAlloc, sameScope(bMaybeAlloc, tcl, tp, binC(f, bMaybeAlloc, Op::Eq, fk, (i64)((argc + 1u) | 0x80000000u))), bFastAlloc, bEntryChk, 800);
                 Inst* prevGc1 = nullptr;
                 if (needsFastGc && !deferGcFrame) {
                   flushRoots(bFastAlloc, vst.size());
@@ -80651,7 +81086,7 @@ struct JitLower {
                 // Generic vararg jitEntry fallback
                 Inst* je = ldOffPtr(f, bEntryChk, tp, jeOff, TC_ANY);
                 Inst* isCls = ldOff(f, bEntryChk, tp, ctorOff, IT_W, 1, false, TC_RO);
-                condBr(f, bEntryChk, sameScope(bEntryChk, tp, binW(f, bEntryChk, Op::And, binC(f, bEntryChk, Op::Ne, je, 0), binC(f, bEntryChk, Op::Eq, isCls, 0))), bEntry, bSlowI, 500);
+                condBr(f, bEntryChk, sameScope(bEntryChk, tcl, tp, binW(f, bEntryChk, Op::And, binC(f, bEntryChk, Op::Ne, je, 0), binC(f, bEntryChk, Op::Eq, isCls, 0))), bEntry, bSlowI, 500);
                 Inst* prevGc2 = nullptr;
                 if (needsFastGc && !deferGcFrame) {
                   flushRoots(bEntry, vst.size());
@@ -80683,7 +81118,7 @@ struct JitLower {
                 i64 ctorOff = (i64)((const char*)&jf->isCtor - (const char*)jf);
                 Inst* je = ldOffPtr(f, bJit, tp, jeOff, TC_ANY);
                 Inst* isCls = ldOff(f, bJit, tp, ctorOff, IT_W, 1, false, TC_RO);
-                condBr(f, bJit, sameScope(bJit, tp, binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0), binC(f, bJit, Op::Eq, isCls, 0))), bHit, bSlowI, 950);
+                condBr(f, bJit, sameScope(bJit, tcl, tp, binW(f, bJit, Op::And, binC(f, bJit, Op::Ne, je, 0), binC(f, bJit, Op::Eq, isCls, 0))), bHit, bSlowI, 950);
                 Inst* prevGc = nullptr;
                 if (needsFastGc && !deferGcFrame) {
                   flushRoots(bHit, vst.size());
@@ -94145,6 +94580,135 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
 #include "examples/vm/js_wasm_test.h"
 #endif
 
+// Interfaces of the host in a second realm: copies with the code and the state of the first ones
+[[gnu::noinline, gnu::cold]] static bool runHostKindRegressions(bool verifyIr) {
+  static const char kHost[] = R"JS(
+    let n = 0; const count = () => ++n, state = new WeakMap(), G = globalThis;
+    class Base { constructor() { state.set(this, count()); } static of() { return new this(); } static sub() { return new Item('sub'); } get number() { return state.get(this); } set number(v) { state.set(this, v); }
+      list() { return [new Item('l'), [1].map(x => x), {}, new Map()]; } fail() { throw new TypeError('t'); } deep() { return null.x; } takes(o) { return o instanceof Base; } any(o) { return [o instanceof Error, o instanceof G.Promise, o instanceof Array]; }
+      async later() { await null; return new Item('later'); } *all() { yield new Item('a'); yield [2]; } back() { return () => new Item('back'); } viaGlobal() { const k = 'Hidden'; return [new G.Item('g'), G.Promise.resolve(1), Promise.resolve(2), new box.Hidden, new box[k], box.give(), Object.getPrototypeOf(box.give())]; } [Symbol.iterator]() { return [1, 2][Symbol.iterator](); } }
+    class Item extends Base { constructor(t) { super(); this.text = t; } takes(o) { return super.takes(o) + 1; } toString() { return 'item ' + this.text; } }
+    class Hidden extends Base {} const box = { Hidden, give() { return new Hidden; } };
+    class Broken extends Error { constructor() { super('b'); } get name() { return 'Broken'; } }
+    function give() { return new Item('given'); } function call(f) { return f(new Item('called')); } function raise() { throw new Broken; }
+    class Event { constructor() { this.#kind = 'e'; } #kind; get kind() { return this.#kind; } } const single = Object.create(Base.prototype);
+    const old = [1, 2], slice = old.slice; function lists() { return [old.slice(), old.map(x => x), slice.call(old), old.concat(...[old]), new Map([[1, 2]]), Object.keys(old), new (class extends Map {})]; } function rejects() { new Array(-1); }
+    function makes(v) { return () => v; } const told = new WeakMap; EventTarget.prototype.addEventListener = function(f) { told.set(this, f); }; TextDecoder.give = () => new Item('static'); EventTarget.prototype.send = function() { return told.get(this)(new Event); };
+    Base.prototype.each = Array.prototype.entries;
+    Object.assign(G, { Base, Item, Broken, give, call, raise, Event, single, makes });
+  )JS";
+  static const char kUse[] = R"JS((other => {
+    let bad = ''; const T = (n, got, want) => { if (String(got) !== String(want)) bad += n + ': ' + got + ' instead of ' + want + '; '; }, P = Object.getPrototypeOf, mine = v => v instanceof Object, names = ['Base', 'Item', 'Broken', 'give', 'call', 'raise'];
+    T('own', names.map(k => mine(self[k])), 'true,true,true,true,true,true'); const S = self, O = other;
+    T('differ', names.map(k => S[k] !== O[k]), 'true,true,true,true,true,true'); T('chain', [P(S.Item) === S.Base, P(S.Item.prototype) === S.Base.prototype, P(S.Base.prototype) === Object.prototype, P(S.Base) === Function.prototype, S.Base.prototype.constructor === S.Base, P(S.Broken) === Error, P(S.Broken.prototype) === Error.prototype], Array(7).fill(true));
+    for (const c of ['Base', 'Item']) for (const of of [o => o, o => o.prototype]) { const a = of(S[c]), b = of(O[c]); T('keys', Reflect.ownKeys(a).map(String), Reflect.ownKeys(b).map(String)); for (const k of Reflect.ownKeys(a)) { const x = Object.getOwnPropertyDescriptor(a, k), y = Object.getOwnPropertyDescriptor(b, k); T('attributes of ' + String(k), [x.writable, x.enumerable, x.configurable, !!x.get, !!x.set], [y.writable, y.enumerable, y.configurable, !!y.get, !!y.set]); for (const m of ['get', 'set', 'value']) if (typeof x[m] === 'function') { T('function ' + String(k), [mine(x[m]), x[m].name, x[m].length, x[m] !== y[m]], ['true', y[m].name, y[m].length, 'true']); } } }
+    for (let round = 0; round < 400; round++) {
+      const i = new S.Item('x'), o = new O.Item('y');
+      T('made', [mine(i), mine(o), i instanceof S.Base, o instanceof S.Base, `${i}`, `${o}`], 'true,false,true,false,item x,item y'); T('common state', o.number - i.number, 1); S.Base.prototype.__lookupSetter__('number').call(o, 7); T('state of another', [o.number, Object.getOwnPropertyDescriptor(S.Base.prototype, 'number').get.call(o)], '7,7');
+      T('list', i.list().map(mine).concat(mine(i.list())), 'true,true,true,true,true'); T('list of another', o.list().map(mine).concat(mine(o.list())), 'false,false,false,false,false'); T('borrowed', S.Base.prototype.list.call(o).map(mine), 'true,true,true,true');
+      T('takes', [i.takes(o), o.takes(i), i.takes({}), S.Base.prototype.takes.call(i, o)], '2,2,1,true'); T('any', [i.any(new O.Broken), i.any(Promise.resolve()), o.any([]), i.any({})], 'true,false,false,false,true,false,false,false,true,false,false,false');
+      T('static', [mine(S.Base.of()), S.Base.of() instanceof S.Base, mine(O.Base.of()), S.Item.of().constructor === S.Item, mine(S.Base.sub())], 'true,true,false,true,true');
+      for (const [w, want] of [[S, true], [O, false]]) { for (const f of [() => w.Base.prototype.fail(), () => w.Base.prototype.deep(), w.raise]) try { f(); bad += 'no error; '; } catch (e) { T('error', [e instanceof Error, mine(e)], [want, want]); } }
+      T('functions', [mine(S.give()), mine(O.give()), S.call(mine), O.call(mine), mine(i.back()()), mine(o.back()()), i.viaGlobal().map(mine), [...i].length], 'true,false,true,false,true,false,true,true,true,true,true,true,true,2'); T('generator', [[...i.all()].map(mine), mine(i.all()), mine(o.all())], 'true,true,true,false');
+      class Here extends S.Item { constructor() { super('h'); this.more = 1; } get number() { return -super.number; } } const h = new Here; T('derived', [h instanceof Here, h.number < 0, h.takes(o), `${h}`, mine(h.later())], 'true,true,2,item h,true');
+    }
+    new S.Item('p').later().then(v => { tell.push(mine(v)); }); new O.Item('p').later().then(v => { tell.push(mine(v)); });
+    return bad; }))JS";
+  bool ok = true;
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    std::string bad;
+    const auto global = [&](const char* name) { return *rt.globalSlotAddr(rt.internGlobal(name)); };
+    const bool ran = runCaught(rt, [&] {
+      OnFrame<Parser> parser(&rt, kHost, &rt);
+      parser.hostScript = true;
+      const Ast* prog = parser.parseProgram();
+      OnFrame<Compiler> comp(&rt, rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+      const char* const names[] = {"Base", "Item", "Broken", "give", "call", "raise", "Event", "single", "lists", "rejects", "makes", "EventTarget", "TextEncoder", "TextDecoder"};
+      rt.eventProto = asPtr<JSObject>(rt.getProp(global("Event"), rt.propPrototype));
+      rt.hiddenPrefix = "\x01";
+      rt.setObjProp(asPtr<JSObject>(global("single")), rt.internProp("\x01state"), fromNum(5));
+      rt.defineAccessor(asPtr<JSObject>(global("single")), rt.internProp("\x01" "asked"), global("give"), false);
+      for (const char* name : names)
+        rt.addHostMember(rt.internProp(name), global(name));
+      rt.finishHostSetUp(true);
+      // Hot in the page before there is another realm
+      rt.evalSource("var tell = [], self = { Base, Item, Broken, give, call, raise }, page = self, list = Base.prototype.list; for (let i = 0; i < 3000; i++) if (new Item('a').list().length !== 4 || !give().takes(new Base)) throw 'page'; Base.prototype.list = null", false);
+      for (const char* name : {"A", "B"}) {
+        rt.evalSource(std::string("var ") + name + " = Object.create(null); " + name + ".tell = tell; " + name + ".self = " + name, false);
+        const JSVal g = global(name);
+        JSVal made = fromPtr(TAG_OBJ, rt.newObject(0, rt.objProto));
+        GcFrame gf{rt.gcTop, &made, 1};
+        rt.gcTop = &gf;
+        rt.newRealm(g, g, asPtr<JSObject>(made));
+        const JSRuntime::ScopeSwitch scope(&rt, rt.scriptScopeFor(g, JS_UNDEF));
+        for (const char* built : {"Object", "Array", "Error", "Function", "Promise", "Reflect", "String", "Map", "AbortController", "RangeError"})
+          rt.setProp(g, rt.internProp(built), rt.getProp(made, rt.internProp(built)));
+        for (const char* kind : names)
+          rt.setProp(g, rt.internProp(kind), rt.hostGlobal(rt.internProp(kind), global(kind)));
+        rt.gcTop = gf.prev;
+      }
+      rt.collectGC();
+      if (rt.toString(rt.evalSource("typeof A.Base.prototype.list + Base.prototype.list", true)) != "functionnull")
+        bad += "a copy is not as the host made it;";
+      rt.evalSource("Base.prototype.list = list; tell.length = 0", false);
+      const auto use = [&](const char* in, const char* other) {
+        const JSVal f = in ? rt.evalSource(kUse, true, "", global(in)) : rt.evalSource(kUse, true);
+        const JSVal o = global(other);
+        bad += rt.toString(rt.call(f, JS_UNDEF, &o, 1));
+      };
+      use("A", "page");
+      use(nullptr, "A");
+      use("A", "B");
+      rt.drainMicrotasks();
+      if (const std::string told = rt.toString(rt.evalSource("tell.join()", true)); told != "true,false,true,false,true,false")
+        bad += "promises give " + told + ";";
+      if (const std::string seen = rt.toString(rt.evalSource("globalThis.Item = class {}; var a = new A.Base, seen = [a.viaGlobal()[0] instanceof A.Item, a.list()[0] instanceof A.Item]; a = null; seen.join()", true)); seen != "true,true")
+        bad += "a class of the page is seen in a frame " + seen + ";";
+      if (rt.toString(rt.evalSource("[new A.Event().kind, A.Event !== Event, A.single instanceof A.Base, A.single !== single].join()", true)) != "e,true,true,true")
+        bad += "the events or a single object of the host are not those of the frame;";
+      if (const JSVal single = rt.getProp(global("A"), rt.internProp("single"));
+          rt.toString(rt.getObjProp(asPtr<JSObject>(single), rt.internProp("\x01state"))) != "5" || rt.toString(rt.getProp(single, rt.internProp("\x01" "asked"))) != "item given")
+        bad += "a single object of the host has lost its state;";
+      // A class of the engine with methods of the host, one without, and a function that belongs to both
+      if (const std::string got = rt.toString(rt.evalSource("(() => { const t = new A.EventTarget, s = new A.AbortController().signal; t.addEventListener(e => e.kind); s.addEventListener(e => e instanceof A.Event);"
+                                                            "return [t.send(), s.send(), A.EventTarget !== EventTarget, s instanceof A.EventTarget, t instanceof EventTarget, new A.TextEncoder().encode('a') instanceof A.Object,"
+                                                            " A.Base.prototype.each === A.Array.prototype.entries, A.Base.prototype.each !== Array.prototype.entries, A.lists().every(v => v instanceof A.Object), lists().every(v => v instanceof Object), (() => { try { A.rejects(); } catch (e) { return e instanceof A.RangeError; } })()].join(); })()", true)); got != "e,true,true,true,false,true,true,true,true,true,true")
+        bad += "classes of the engine give " + got + ";";
+      // One with a static method of the host only
+      if (const std::string got = rt.toString(rt.evalSource("[A.TextDecoder !== TextDecoder, A.TextDecoder.give() instanceof A.Item, A.TextDecoder.give !== TextDecoder.give, new A.TextDecoder().decode(new Uint8Array([97])), new A.TextDecoder instanceof A.TextDecoder, A.TextDecoder.prototype.decode instanceof A.Function].join()", true)); got != "true,true,true,a,true,true")
+        bad += "a static method of the host gives " + got + ";";
+      // Compiled code makes functions where there were some of another realm
+      rt.evalSource("for (let i = 0; i < 20000; i++) A.makes(i)", false);
+      rt.collectGC();
+      rt.evalSource("var many = []; for (let i = 0; i < 20000; i++) many.push(makes(i))", false);
+      JSArray* const many = asPtr<JSArray>(global("many"));
+      for (u32 i = 0, other = 0; i < many->len && !other; i++)
+        if (other = asPtr<JSClosure>(rt.getElem(fromPtr(TAG_ARR, many), fromNum(i)))->realm; other)
+          bad += "a function made by compiled code has the realm " + std::to_string(other) + ";";
+      rt.evalSource("many = null", false);
+      // A realm lives as long as one of its functions, and nothing is left of it then
+      rt.evalSource("var kept = A.Item.prototype.back; tell = B = null", false);
+      rt.collectGC();
+      rt.evalSource("A = null", false);
+      rt.collectGC();
+      bad += rt.toString(rt.evalSource("kept.call(new Base)() instanceof Object ? 'a kept function has left its realm;' : ''", true));
+      rt.evalSource("kept = null", false);
+      rt.collectGC();
+      if (!rt.hostOrigins.empty())
+        bad += std::to_string(rt.hostOrigins.size()) + " copies are left;";
+    });
+    if (!ran || !bad.empty()) {
+      fprintf(stderr, "FAIL interfaces of the host by realm (mode=%d): %s\n", mode, ran ? bad.substr(0, 1500).c_str() : rt.toString(rt.thrownVal).c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Doubles whose bits a script chose are NaN wherever they arrive
 static bool runNanRegressions(bool verifyIr) {
   static const char kTest[] = R"JS((() => {
@@ -97719,6 +98283,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runWarmCacheRegressions(verifyIr);
     ok &= runErrorPlaceRegressions(verifyIr);
     ok &= runHostFrameRegressions(verifyIr);
+    ok &= runHostKindRegressions(verifyIr);
     ok &= runNanRegressions(verifyIr);
     ok &= runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr);
     ok &= runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr);

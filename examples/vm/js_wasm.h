@@ -1611,7 +1611,7 @@ static inline void wasmMaybeSyncFastCtx(rivr_wasm::WasmCtx* ctx) {
 static inline bool wasmCallsDirectly(const JSWasmFastHostCtx* fh, u32 numArgs) {
   const JSProto* p = fh->cl ? fh->cl->proto : nullptr;
   return p && p->jitFastFixed && p->nparams == numArgs && !p->isCtor && !p->isGen && !p->isAsync &&
-         !fh->rt->isOtherScope(p, fh->rt->curScope);
+         !fh->rt->isOtherScope(fh->cl, fh->rt->curScope);
 }
 
 static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) {
