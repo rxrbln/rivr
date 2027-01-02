@@ -225,6 +225,7 @@ enum NativeKind : u8 {
   NK_WASM_GC = 49,  // nativeData: an object of WebAssembly GC, which the heap of these owns
   NK_ITER_STATE = 50,
   NK_ITER_HELPER = 51,
+  NK_TEMPORAL = 52,
 };
 // Arguments, named objects of the host, the units of String objects, lastIndex
 constexpr bool hasOddNames(NativeKind k) { return k == NK_ARGS || k == NK_HOST_NAMED || k == NK_PRIM_BOX || k == NK_REGEXP || k == NK_PROXY; }
@@ -2557,6 +2558,7 @@ struct JSIntrinsics {
   JSObject *dateProto = nullptr, *urlProto = nullptr, *urlParamsProto = nullptr;
   JSObject *textEncoderProto = nullptr, *textDecoderProto = nullptr;
   JSObject* taProtos[12] = {};
+  JSObject* temporalProtos[8] = {};  // by TemporalKind, null until something needs them
   JSClosure *arrayCtor = nullptr, *taCtor = nullptr, *f64Ctor = nullptr, *i32Ctor = nullptr, *u8Ctor = nullptr, *u8cCtor = nullptr;
   JSClosure *f32Ctor = nullptr, *u32Ctor = nullptr, *i16Ctor = nullptr, *u16Ctor = nullptr, *i8Ctor = nullptr;
   JSClosure *bi64Ctor = nullptr, *bu64Ctor = nullptr, *f16Ctor = nullptr, *bufferCtor = nullptr;
@@ -2581,7 +2583,7 @@ struct JSIntrinsics {
   JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
   JSVal atomicsVal = JS_UNDEF;
   u32 intlFallback = 0;  // the symbol of ECMA-402 8.2, as a key; 0 if nobody needed it
-  JSVal reflectVal = JS_UNDEF;
+  JSVal reflectVal = JS_UNDEF, temporalVal = JS_UNDEF;
   // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
   struct ReProtoFn {
     u64 epoch = 0;
@@ -2622,6 +2624,8 @@ struct JSIntrinsics {
   void each(ObjFn obj, FuncFn func, ValFn val) const {
     for (JSObject* o : taProtos)
       obj(o);
+    for (JSObject* o : temporalProtos)
+      obj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto, genFnProto, asyncGenFnProto,
           intlNumProto, intlDtProto, intlColProto, intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto,
           intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, iterWrapProto, reStrIterProto, asyncIterProto,
@@ -2640,7 +2644,7 @@ struct JSIntrinsics {
           intlColCtor, intlPlurCtor, intlListCtor, intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor, intlLocaleCtor, eventEmitterCtor, eventCtor,
           customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor})
       func(c);
-    for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, fnArrPush, fnArrPop,
+    for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, temporalVal, fnArrPush, fnArrPop,
           fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
           fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
           fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
@@ -2759,7 +2763,7 @@ struct JSRuntime : JSIntrinsics {
     JSObject* obj = nullptr;            // null once it is gone
     JSVal self = JS_UNDEF;              // `this` of its scripts and sloppy functions
     std::unordered_map<u32, u32> gids;  // by property id
-    std::unordered_set<u32> unmade;     // properties that the host makes when they are needed, see makeGlobal()
+    std::unordered_set<u32> unmade;     // properties that are made when they are needed, see makeGlobal()
     std::vector<JSVal> pinned;          // what compiled code of its functions needs
     u32 realm = 0;                      // number in `realms`; 0 is that of the runtime, which others share
   };
@@ -6253,6 +6257,8 @@ struct JSRuntime : JSIntrinsics {
   // Value of a name that neither the scripts nor the global object of evalSource() have, or false
   bool (*hostMissingGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name, JSVal& out) = nullptr;
   void addUnmadeGlobal(JSVal obj, u32 pid, PropMeta meta);
+  void addUnmadeBuiltins(u32 scope);
+  JSVal temporalNamespace();
   // The value of a name of addUnmadeGlobal(), asked for once
   JSVal (*hostMakeGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name) = nullptr;
   // Named properties of an object made by makeHostNamed(); they come before its own ones. Without `out` it only asks
@@ -7638,6 +7644,7 @@ inline JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 }
 #include "examples/vm/js_intl_number.h"
 
+#include "examples/vm/js_temporal.h"
 #include "examples/vm/js_intl_date.h"
 #include "examples/vm/js_intl_phrase.h"
 #include "examples/vm/js_intl_segmenter.h"
@@ -10721,14 +10728,29 @@ inline void JSRuntime::addUnmadeGlobal(JSVal obj, u32 pid, PropMeta meta) {
   scriptScopes[scope].unmade.insert(pid);
   gcTop = gf.prev;
 }
-// Asks the host for a property that so far has only its name and attributes
+// Large built-in objects that few scripts use
+inline void JSRuntime::addUnmadeBuiltins(u32 scope) {
+  const u32 pid = internProp("Temporal");
+  if (scriptScopes.empty())
+    scriptScopes.resize(1);
+  if (objHasOwn(globalTargetObj(scope), pid))
+    return;
+  setTargetOwn(globalTargetObj(scope), pid, JS_UNDEF, {true, false, true});
+  scriptScopes[scope].unmade.insert(pid);
+}
+// Makes a property that so far has only its name and attributes, or asks the host for it
 inline void JSRuntime::makeGlobal(u32 scope, u32 pid) {
-  if (!scope || !scriptScopes[scope].unmade.erase(pid))
+  if (scope >= scriptScopes.size() || !scriptScopes[scope].unmade.erase(pid))
     return;
   JSVal v[2] = {JS_UNDEF, scriptScopeObj(scope)};
   GcFrame gf{gcTop, v, 2};
   gcTop = &gf;
-  v[0] = hostMakeGlobal(this, v[1], propKeyToVal(pid));
+  if (propNames[pid] == "Temporal") {
+    const RealmOf realm(this, scope);
+    v[0] = temporalNamespace();
+  } else {
+    v[0] = hostMakeGlobal(this, v[1], propKeyToVal(pid));
+  }
   JSObject* const t = globalTargetObj(scope);
   setTargetOwn(t, pid, v[0], {isPropWritable(t, pid), isPropEnumerable(t, pid), isPropConfigurable(t, pid)});
   globalFromTarget(scope, pid);
@@ -10757,7 +10779,7 @@ inline bool JSRuntime::globalHas(u32 scope, u32 pid) {
   return globalIsProp(globalIdOf(scope, pid)) || evalBin(B_IN, propKeyToVal(pid), fromPtr(TAG_OBJ, globalTargetObj(scope))) == JS_TRUE;
 }
 inline bool JSRuntime::globalDelete(u32 scope, u32 pid) {
-  if (scope && isPropConfigurable(globalTargetObj(scope), pid))
+  if (scope < scriptScopes.size() && isPropConfigurable(globalTargetObj(scope), pid))
     scriptScopes[scope].unmade.erase(pid);
   findGlobal(scope, pid);
   globalToTarget(scope, pid);

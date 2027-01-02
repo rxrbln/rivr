@@ -11200,6 +11200,73 @@ var bad = "";
   if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += i + ": " + v + " instead of " + W[i] + "; "; });
 }
 )JS";
+static const char* const kTemporalScript = R"JS(
+// Temporal: times of zones, balancing, rounding, calendars and errors
+var bad = "";
+{
+  const T = Temporal, D = T.PlainDate, fails = (f) => { try { return f(); } catch (e) { return e.name; } };
+  const day = (text, ca) => { const d = D.from(text).withCalendar(ca); return [d.eraYear, d.era, d.year, d.month, d.monthCode, d.day, d.inLeapYear, d.daysInYear].join(); };
+  const ny = (text, disambiguation) => T.PlainDateTime.from(text).toZonedDateTime("America/New_York", { disambiguation }).toString();
+  const tests = [
+    // Hours that are left out or come twice
+    [() => ny("2024-03-10T02:30"), "2024-03-10T03:30:00-04:00[America/New_York]"],
+    [() => ny("2024-03-10T02:30", "earlier"), "2024-03-10T01:30:00-05:00[America/New_York]"],
+    [() => ny("2024-03-10T02:30", "reject"), "RangeError"],
+    [() => ny("2024-11-03T01:30") + ny("2024-11-03T01:30", "later"), "2024-11-03T01:30:00-04:00[America/New_York]2024-11-03T01:30:00-05:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-03-10T12:00[America/New_York]").hoursInDay, "23"],
+    [() => T.ZonedDateTime.from("2024-11-03T12:00[America/New_York]").round("day"), "2024-11-04T00:00:00-05:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-03-09T12:00[America/New_York]").add({ days: 1 }).since("2024-03-09T12:00[America/New_York]"), "PT23H"],
+    [() => T.ZonedDateTime.from("2024-03-09T12:00[America/New_York]").add({ hours: 24 }), "2024-03-10T13:00:00-04:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-07-01T00:00[America/New_York]").getTimeZoneTransition("previous"), "2024-03-10T03:00:00-04:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-07-01T00:00+09:00[America/New_York]"), "RangeError"],
+    [() => T.ZonedDateTime.from("2011-12-29T12:00[Pacific/Apia]").add({ days: 1 }), "2011-12-31T12:00:00+14:00[Pacific/Apia]"],
+    // Exact numbers
+    [() => T.Instant.fromEpochNanoseconds(-1n), "1969-12-31T23:59:59.999999999Z"],
+    [() => new T.Instant(8640000000000000000000n), "+275760-09-13T00:00:00Z"],
+    [() => new T.Instant(8640000000000000000001n), "RangeError"],
+    [() => T.Instant.from("2024-01-01T00:00:00.5Z").round({ smallestUnit: "second", roundingMode: "halfEven" }), "2024-01-01T00:00:00Z"],
+    [() => T.Instant.from("2016-12-31T23:59:60Z"), "2016-12-31T23:59:59Z"],
+    [() => new T.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, Number.MAX_SAFE_INTEGER), "PT9007199.254740991S"],
+    [() => T.Duration.from({ seconds: Number.MAX_SAFE_INTEGER, nanoseconds: 999999999 }), "PT9007199254740991.999999999S"],
+    [() => T.Duration.from({ seconds: Number.MAX_SAFE_INTEGER, nanoseconds: 1000000000 }), "RangeError"],
+    [() => T.Duration.from({ hours: 1, minutes: -1 }), "RangeError"],
+    [() => [T.Duration.from({ nanoseconds: 1 }).total("day"), T.Duration.from({ milliseconds: 2 ** 53 - 1, microseconds: 999 }).total("millisecond")].join(" "), "1.1574074074074074e-14 9007199254740992"],
+    [() => T.Duration.from("P1M1D").round({ smallestUnit: "month", relativeTo: "2024-01-31", roundingMode: "ceil" }), "P2M"],
+    [() => [T.Duration.from("PT36H").round({ largestUnit: "day" }), T.Duration.from("P1M").total({ unit: "day", relativeTo: "2023-02-01" })].join(" "), "P1DT12H 28"],
+    [() => T.Duration.from("P1M").round({ largestUnit: "day" }), "RangeError"],
+    [() => [T.Duration.compare("P1M", "P30D", { relativeTo: "2023-02-01" }), T.Duration.compare("PT60M", "PT1H")].join(" "), "-1 0"],
+    [() => T.Duration.from("-P1Y2M3W4DT5H6M7.008009001S").negated(), "P1Y2M3W4DT5H6M7.008009001S"],
+    // Dates of the calendar of ISO 8601
+    [() => [D.from("2024-01-31").add({ months: 1 }), fails(() => D.from("2024-01-31").add({ months: 1 }, { overflow: "reject" }))].join(" "), "2024-02-29 RangeError"],
+    [() => [D.from("2024-02-29").until("2025-02-28", { largestUnit: "year" }), D.from("2023-01-31").until("2023-03-01", { largestUnit: "month" })].join(" "), "P11M30D P1M1D"],
+    [() => [D.from("2021-01-01").weekOfYear, D.from("2021-01-01").yearOfWeek, D.from("2020-12-31").dayOfYear].join(), "53,2020,366"],
+    [() => [new D(-271821, 4, 19), fails(() => new D(-271821, 4, 18)), new D(275760, 9, 13), fails(() => new D(275760, 9, 14))].join(), "-271821-04-19,RangeError,+275760-09-13,RangeError"],
+    [() => [T.PlainYearMonth.from("2024-02").daysInMonth, T.PlainMonthDay.from("02-29").toPlainDate({ year: 2023 })].join(" "), "29 2023-02-28"],
+    [() => [T.PlainTime.from("23:59:59.9999").round("second"), T.PlainTime.from("10:00").until("09:30")].join(" "), "00:00:00 -PT30M"],
+    [() => T.PlainDate.from("2024-02-10T00:00Z"), "RangeError"],
+    [() => [D.from("20240210"), D.from("2024-02-10[u-ca=hebrew]"), fails(() => D.from("2024-02-10[!x-y=z]")), fails(() => D.from("-000000-01-01"))].join(" "), "2024-02-10 2024-02-10[u-ca=hebrew] RangeError RangeError"],
+    // The other calendars
+    [() => [day("2024-10-03", "hebrew"), day("2024-03-10", "hebrew"), day("2024-03-11", "hebrew")].join(" "), "5785,am,5785,1,M01,1,false,355 5784,am,5784,6,M05L,30,true,383 5784,am,5784,7,M06,1,true,383"],
+    [() => [day("2024-02-10", "chinese"), day("2023-03-22", "chinese"), day("2018-11-08", "chinese"), day("2027-02-06", "dangi")].join(" "), ",,2024,1,M01,1,false,354 ,,2023,3,M02L,1,true,384 ,,2018,10,M10,1,false,354 ,,2026,12,M12,30,false,355"],
+    [() => [day("2019-04-30", "japanese"), day("2019-05-01", "japanese"), day("1872-12-31", "japanese"), day("-000001-01-01", "gregory")].join(" "), "31,heisei,2019,4,M04,30,false,365 1,reiwa,2019,5,M05,1,false,365 1872,ce,1872,12,M12,31,true,366 2,bce,-1,1,M01,1,false,365"],
+    [() => [day("2024-03-20", "persian"), day("2023-09-12", "ethiopic"), day("2023-09-11", "coptic"), day("2024-07-07", "islamic-umalqura")].join(" "), "1403,ap,1403,1,M01,1,true,366 2016,am,2016,1,M01,1,false,365 1739,am,1739,13,M13,6,true,366 1446,ah,1446,1,M01,1,false,354"],
+    [() => [D.from({ calendar: "hebrew", year: 5785, monthCode: "M05L", day: 30 }), fails(() => D.from({ calendar: "hebrew", year: 5785, monthCode: "M05L", day: 1 }, { overflow: "reject" }))].join(" "), "2025-03-29[u-ca=hebrew] RangeError"],
+    [() => [D.from("2024-02-29[u-ca=hebrew]").add({ years: 1 }), D.from("2023-03-22[u-ca=chinese]").until("2024-02-10[u-ca=chinese]", { largestUnit: "year" })].join(" "), "2025-03-20[u-ca=hebrew] P11M"],
+    [() => [T.PlainMonthDay.from({ calendar: "chinese", monthCode: "M11L", day: 11 }), T.PlainMonthDay.from({ calendar: "hebrew", monthCode: "M05L", day: 1 })].join(" "), "2034-01-01[u-ca=chinese] 1970-02-07[u-ca=hebrew]"],
+    [() => D.from("2024-02-10").withCalendar("islamic"), "RangeError"],
+    [() => [D.from({ calendar: "gregory", era: "bce", eraYear: 1, month: 1, day: 1 }), D.from({ calendar: "japanese", era: "showa", eraYear: 1, month: 1, day: 1 })].join(" "), "0000-01-01[u-ca=gregory] 1926-01-01[u-ca=japanese]"],
+    // The objects
+    [() => T.PlainDate(2024, 1, 1), "TypeError"],
+    [() => +D.from("2024-02-10"), "TypeError"],
+    [() => { let log = ""; D.from({ get year() { log += "y"; return 2024; }, get month() { log += "m"; return 2; }, get day() { log += "d"; return 1; }, get calendar() { log += "c"; } }); return log; }, "cdmy"],
+    [() => Object.prototype.toString.call(T.Now) + Object.keys(T) + Object.getOwnPropertyNames(T).sort(), "[object Temporal.Now]Duration,Instant,Now,PlainDate,PlainDateTime,PlainMonthDay,PlainTime,PlainYearMonth,ZonedDateTime"],
+    [() => JSON.stringify([new Date(5).toTemporalInstant(), new T.PlainYearMonth(2024, 2)]), '["1970-01-01T00:00:00.005Z","2024-02"]'],
+    [() => D.from("2024-02-10").toLocaleString("en", { dateStyle: "long" }) + " " + T.PlainTime.from("13:05").toLocaleString("de") + " " + fails(() => D.from("2024-02-10").toLocaleString("en", { timeStyle: "long" })), "February 10, 2024 13:05:00 TypeError"],
+    [() => new Intl.DateTimeFormat("en", { timeZone: "Asia/Tokyo" }).formatRange(T.PlainDate.from("2024-02-10"), T.PlainDate.from("2024-02-12")), "2/10/2024\u2009\u2013\u20092/12/2024"],
+  ];
+  tests.forEach(([f, want], i) => { const got = String(fails(f)); if (got !== want) bad += i + ": " + got + " instead of " + want + "; "; });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -16286,6 +16353,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     if (!runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("Atomics", {kAtomicsScript}, verifyIr))
+      ok = false;
+    if (!runScriptRegressions("Temporal", {kTemporalScript}, verifyIr))
       ok = false;
     if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
       ok = false;

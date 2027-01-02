@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -41,6 +42,48 @@ struct VmTimeZone {
     return types.front();
   }
 
+  // Whether the offsets are the same at all times
+  bool isSameTime(const VmTimeZone& o) const {
+    constexpr int64_t kThreeYears = int64_t{1100} * 86400;  // all that the rules can differ in
+    int64_t t = std::min(transitions.empty() ? 0 : transitions.front().first, o.transitions.empty() ? 0 : o.transitions.front().first) - 1;
+    const int64_t end = std::max(transitions.empty() ? 0 : transitions.back().first, o.transitions.empty() ? 0 : o.transitions.back().first) + kThreeYears;
+    while (t < end && at(t).seconds == o.at(t).seconds) {
+      int64_t mine = 0, other = 0;
+      const bool more = nextChange(t, mine);
+      if (more != o.nextChange(t, other) || mine != other)
+        return false;
+      if (!more)
+        return true;
+      t = mine;
+    }
+    return t >= end;
+  }
+
+  // When the offset changes next after a point in time, and when it did last before one; false if it does not
+  bool nextChange(int64_t utc, int64_t& out) const {
+    for (auto it = std::upper_bound(transitions.begin(), transitions.end(), utc, [](int64_t t, const auto& tr) { return t < tr.first; }); it != transitions.end(); ++it)
+      if (isChange(it->first))
+        return out = it->first, true;
+    const int64_t from = transitions.empty() ? utc : std::max(utc, transitions.back().first);
+    for (int64_t y = yearOf(from + ruleStd.seconds); hasRule && !ruleDst.abbr.empty() && y < yearOf(from + ruleStd.seconds) + 3; y++)
+      for (const int64_t t : changesOf(y))
+        if (t > from && isChange(t))
+          return out = t, true;
+    return false;
+  }
+  bool previousChange(int64_t utc, int64_t& out) const {
+    for (int64_t y = yearOf(utc + ruleStd.seconds), last = y - 3; hasRule && !ruleDst.abbr.empty() && y > last; y--) {
+      const auto at = changesOf(y);
+      for (const int64_t t : {at[1], at[0]})
+        if (t < utc && (transitions.empty() || t > transitions.back().first) && isChange(t))
+          return out = t, true;
+    }
+    for (auto it = std::lower_bound(transitions.begin(), transitions.end(), utc, [](const auto& tr, int64_t t) { return tr.first < t; }); it != transitions.begin();)
+      if (isChange((--it)->first))
+        return out = it->first, true;
+    return false;
+  }
+
   // The zone of a name in any case, or of an offset such as +02:00. Null if there is none
   static std::shared_ptr<const VmTimeZone> find(std::string_view id) {
     static std::mutex mu;
@@ -56,6 +99,11 @@ struct VmTimeZone {
       known.emplace(std::move(key), z);
     return z;
   }
+
+  // Names for UTC, which need no file
+  static constexpr const char* kUtcNames[] = {"UTC", "GMT", "Etc/UTC", "Etc/GMT", "Etc/UCT", "UCT", "Zulu", "Etc/Zulu", "Universal", "Etc/Universal", "Greenwich", "Etc/Greenwich",
+                                              "GMT0", "GMT+0", "GMT-0", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0"};
+  static bool isUtc(std::string_view name) { return std::find(std::begin(kUtcNames), std::end(kUtcNames), name) != std::end(kUtcNames); }
 
   // Name of the zone of the system. offsetNow is for a system that only has rules without a name.
   // It is asked for each date that is written: looked up again only if the setting has changed
@@ -108,7 +156,7 @@ struct VmTimeZone {
 private:
   static std::string findSystemName(int offsetNow) {
     if (const auto z = findSystem())
-      return z->name;
+      return isUtc(z->name) ? "UTC" : z->name;
     const int h = offsetNow / 3600;
     return h == 0 ? "UTC" : std::string("Etc/GMT") + (h > 0 ? "-" : "+") + std::to_string(std::abs(h));
   }
@@ -125,6 +173,9 @@ private:
   RuleDate toDst, toStd;
 
   static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+  static bool isSame(std::string_view lowered, std::string_view name) {
+    return lowered.size() == name.size() && std::equal(name.begin(), name.end(), lowered.begin(), [](char a, char b) { return lower(a) == b; });
+  }
 
   static int64_t daysFromCivil(int64_t y, int m, int d) {
     y -= m <= 2;
@@ -133,7 +184,7 @@ private:
     return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
   }
   static int64_t yearOf(int64_t utc) {
-    int64_t days = utc / 86400 - (utc % 86400 < 0), y = 1970 + days / 366;
+    int64_t days = utc / 86400 - (utc % 86400 < 0), y = 1970 + days * 400 / 146097 - 1;
     while (daysFromCivil(y + 1, 1, 1) <= days)
       y++;
     while (daysFromCivil(y, 1, 1) > days)
@@ -164,6 +215,13 @@ private:
     const int64_t on = ruleTime(toDst, y) - ruleStd.seconds, off = ruleTime(toStd, y) - ruleDst.seconds;
     const bool dst = on < off ? utc >= on && utc < off : utc >= on || utc < off;
     return dst ? ruleDst : ruleStd;
+  }
+
+  bool isChange(int64_t utc) const { return at(utc).seconds != at(utc - 1).seconds; }
+  // Of the rule in a year, in the order of time
+  std::array<int64_t, 2> changesOf(int64_t y) const {
+    const int64_t on = ruleTime(toDst, y) - ruleStd.seconds, off = ruleTime(toStd, y) - ruleDst.seconds;
+    return {std::min(on, off), std::max(on, off)};
   }
 
   struct RuleReader {
@@ -316,9 +374,11 @@ private:
       z->name = std::move(name);
       return z;
     };
-    for (const char* utc : {"utc", "gmt", "etc/utc", "etc/gmt", "etc/uct", "uct", "zulu", "etc/zulu", "universal", "etc/universal", "greenwich", "etc/greenwich"})
-      if (key == utc)
-        return fixed("UTC", 0);
+    for (const char* name : kUtcNames)
+      if (isSame(key, name)) {
+        fixed("UTC", 0)->name = name;
+        return z;
+      }
     if (!key.empty() && (key[0] == '+' || key[0] == '-')) {
       std::string d;
       for (size_t i = 1; i < key.size(); i++) {
@@ -347,10 +407,10 @@ private:
       const size_t end = std::min(key.find('/', start), key.size());
       const std::string_view part = std::string_view(key).substr(start, end - start);
       std::string found;
-      if (!part.empty() && part[0] != '.')
+      if (!part.empty() && part[0] != '.' && (start || (part != "posix" && part != "right" && part != "posixrules" && part != "localtime")))
         for (const auto& e : std::filesystem::directory_iterator(path, ec)) {
           const std::string f = e.path().filename().string();
-          if (f.size() == part.size() && std::equal(f.begin(), f.end(), part.begin(), [](char a, char b) { return lower(a) == b; })) {
+          if (isSame(part, f)) {
             found = f;
             break;
           }

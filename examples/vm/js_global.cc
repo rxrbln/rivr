@@ -570,6 +570,7 @@ void JSRuntime::initBuiltins() {
                          {"setUTCMilliseconds", natDateSetField<true, 6>, 1},
                          {"getYear", natDateGetYear, 0},
                          {"setYear", natDateSetYear, 1},
+                         {"toTemporalInstant", natDateToTemporalInstant},
                          {"toISOString", natDateToISOString},
                          {"toJSON", natDateToJSON, 1},
                          {"toUTCString", natDateToUTCString},
@@ -1372,6 +1373,7 @@ void JSRuntime::initBuiltins() {
   if (first) {
     builtinGlobalCount = (u32)globals.size();
     std::fill(globalNonEnum.begin(), globalNonEnum.end(), 1);
+    addUnmadeBuiltins(0);
     lazyGlobalsReady = true;
     for (const JSObject* o : std::exchange(builtinObjs, {}))
       builtinShapes.push_back(o->shapeId);
@@ -1644,6 +1646,7 @@ bool JSRuntime::newRealm(JSVal global, JSVal self, JSObject* target) {
     for (const u32 pid : made)
       globalFromTarget(scope, pid);
   }
+  addUnmadeBuiltins(scope);
   gcTop = gf.prev;
   return true;
 }

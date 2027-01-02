@@ -4140,13 +4140,11 @@ void JSRuntime::detachArrayBuffer(JSObject* abObj) {
 u32 JSRuntime::scriptScopeFor(JSVal obj, JSVal self) {
   if (!isTag(obj, TAG_OBJ) || obj == globalThisVal)
     return 0;
+  if (scriptScopes.empty())
+    scriptScopes.resize(1);
   auto [it, ins] = scriptScopeIds.emplace(asPtr<JSObject>(obj), (u32)scriptScopes.size());
   if (!hasScriptScopes)
     startScriptScopes();
-  if (ins && scriptScopes.empty()) {
-    it->second = 1;
-    scriptScopes.resize(1);
-  }
   const u32 scope = it->second;
   if (ins) {
     ScriptScope& sc = scriptScopes.emplace_back();

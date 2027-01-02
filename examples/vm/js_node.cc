@@ -801,7 +801,7 @@ void JSRuntime::setTargetOwn(JSObject* t, u32 pid, JSVal val, PropMeta meta) {
 // After a change of the property in the target
 void JSRuntime::globalFromTarget(u32 scope, u32 pid) {
   const u32 gid = globalIdOf(scope, pid);
-  if (gid == UINT32_MAX || globalLexical[gid] || (scope && scriptScopes[scope].unmade.count(pid)))
+  if (gid == UINT32_MAX || globalLexical[gid] || (scope < scriptScopes.size() && scriptScopes[scope].unmade.count(pid)))
     return;
   JSObject* const t = globalTargetObj(scope);
   JSVal v = JS_UNDEF;
@@ -842,7 +842,7 @@ bool JSRuntime::globalSet(u32 scope, u32 pid, JSVal val, JSVal receiver) {
       storeGlobalSlot(gid, val);
   } else {
     JSObject* const t = globalTargetObj(scope);
-    if (scope && isPropWritable(t, pid))
+    if (scope < scriptScopes.size() && isPropWritable(t, pid))
       scriptScopes[scope].unmade.erase(pid);
     bool rule = objHasOwnAcc(t, pid);
     if (!rule && !objHasOwn(t, pid))
@@ -936,7 +936,7 @@ void JSRuntime::declareGlobalFn(u32 gid, bool stays, bool make) {
   if (!globalIsProp(gid) && !hasGlobalTargetProp(gid))
     return declareGlobalVar(gid, stays, true);
   const u32 scope = globalScope[gid], pid = internProp(globalNames[gid]);
-  if (scope)
+  if (scope < scriptScopes.size())
     scriptScopes[scope].unmade.erase(pid);
   globalToTarget(scope, pid);
   JSObject* const t = globalTargetObj(scope);

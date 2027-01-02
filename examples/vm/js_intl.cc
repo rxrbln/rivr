@@ -1257,7 +1257,7 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 
 // ECMA-402 11.1.2, CreateDateTimeFormat; `all` for toLocaleString(), which shows date and time
-[[gnu::cold]] JSIntlDateFmt intlDateFormat(JSRuntime* rt, JSVal locales, JSVal given, IntlDateKind required, bool all) {
+[[gnu::cold]] JSIntlDateFmt intlDateFormat(JSRuntime* rt, JSVal locales, JSVal given, IntlDateKind required, bool all, const temporal::Zone* zone) {
   static constexpr const char of[] = "DateTimeFormat";
   using W = intl::DateWidth;
   OnFrame<IntlChoice> choice(rt, intlChoose(rt, locales));
@@ -1302,8 +1302,10 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!o.hour_letter)
     o.hour_letter = usual;
   OnFrame<JSIntlDateFmt> out(rt);
-  if (const JSVal v = get("timeZone"); v != JS_UNDEF) {
-    const OnFrame<std::string> name(rt, strView(asPtr<JSString>(toStrVal(rt, v))));
+  if (const JSVal v = get("timeZone"); v != JS_UNDEF || zone) {
+    if (v != JS_UNDEF && zone)
+      rt->throwTypeError("Invalid option : timeZone");
+    const OnFrame<std::string> name(rt, zone ? temporal::zoneName(*zone) : std::string(strView(asPtr<JSString>(toStrVal(rt, v)))));
     out.zone = VmTimeZone::find(name);
     if (!out.zone)
       rt->throwRangeError("Invalid time zone specified: " + name);
@@ -1337,6 +1339,7 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   o.date_style = (intl::DateStyle)intlNamed(rt, options, of, "dateStyle", intl::kDateStyleNames, (size_t)intl::DateStyle::None);
   o.time_style = (intl::DateStyle)intlNamed(rt, options, of, "timeStyle", intl::kDateStyleNames, (size_t)intl::DateStyle::None);
   rt->gcTop = gf.prev;
+  out.given = o;
   const bool dateStyle = o.date_style != intl::DateStyle::None, timeStyle = o.time_style != intl::DateStyle::None;
   if (dateStyle || timeStyle) {
     if (field)
@@ -1352,15 +1355,126 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       o.hour = o.minute = o.second = W::Numeric;
   }
   out.format = intlKnownDateFormat(choice, o);
-  if (o.zone != intl::ZoneWidth::None || o.time_style <= intl::DateStyle::Long)
-    out.names = intl::ZoneNames(choice.name, choice.locale, o.system, out.timeZone);
+  if (zone || o.zone != intl::ZoneWidth::None || o.time_style <= intl::DateStyle::Long)
+    out.names = intl::ZoneNames(choice.name, choice.locale, o.system, out.timeZone == "+00:00" ? "Etc/GMT" : out.timeZone);
   out.locale = std::move(choice.tag);
+  out.name = std::move(choice.name);
+  out.data = choice.locale;
+  out.zoned = zone;
   return out;
 }
 
-intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, double ms, intl::Moment& m) {
-  const VmTimeZone::Offset off = f.zone ? f.zone->at((int64_t)std::floor(ms / 1000.0)) : localZoneOffset(ms);
-  const DateParts p = utcPartsFromMs(ms + off.seconds * 1000.0);
+// GetDateTimeFormat and AdjustDateTimeStyleFormat; false if the options are all for something else
+static bool intlTemporalOptions(const JSIntlDateFmt& f, TemporalKind kind, intl::DateOptions& o) {
+  using W = intl::DateWidth;
+  using Kind = TemporalKind;
+  using Style = intl::DateStyle;
+  const intl::DateOptions& given = f.given;
+  const bool months = kind == Kind::PlainYearMonth || kind == Kind::PlainMonthDay;
+  const bool dates = kind != Kind::PlainTime, times = kind == Kind::PlainTime || kind == Kind::PlainDateTime;
+  o = given;
+  if (given.date_style != Style::None || given.time_style != Style::None) {
+    if (kind == Kind::Instant)
+      return true;
+    // A style without the name of the zone
+    o.time_style = times && given.time_style != Style::None ? std::max(given.time_style, Style::Medium) : Style::None;
+    if (!dates)
+      o.date_style = Style::None;
+    if (months && o.date_style != Style::None) {
+      const intl::DateFields has = intl::DateFormat(f.name, f.data, o).fields();
+      static_cast<intl::DateFields&>(o) = {};
+      o.date_style = Style::None;
+      o.month = has.month;
+      if (kind == Kind::PlainMonthDay)
+        o.day = has.day;
+      else
+        o.era = has.era, o.year = has.year;
+      return true;
+    }
+    return o.date_style != Style::None || o.time_style != Style::None;
+  }
+  const bool any = given.has_date() || given.has_time();
+  if (kind != Kind::Instant) {
+    static_cast<intl::DateFields&>(o) = {};
+    if (dates) {
+      if (!months)
+        o.weekday = given.weekday;
+      if (kind != Kind::PlainMonthDay)
+        o.era = given.era, o.year = given.year;
+      o.month = given.month;
+      if (kind != Kind::PlainYearMonth)
+        o.day = given.day;
+    }
+    if (times)
+      o.day_period = given.day_period, o.hour = given.hour, o.minute = given.minute, o.second = given.second, o.fraction = given.fraction;
+  }
+  if (o.has_date() || o.has_time())
+    return true;
+  if (any)
+    return false;
+  if (dates)
+    o.month = W::Numeric;
+  if (dates && kind != Kind::PlainMonthDay)
+    o.year = W::Numeric;
+  if (dates && kind != Kind::PlainYearMonth)
+    o.day = W::Numeric;
+  if (times || kind == Kind::Instant)
+    o.hour = o.minute = o.second = W::Numeric;
+  if (f.zoned && o.zone == intl::ZoneWidth::None)
+    o.zone = intl::ZoneWidth::Short;
+  return true;
+}
+
+IntlDateValue intlDateValue(JSRuntime* rt, const JSVal* a, u32 n) {
+  IntlDateValue v;
+  if (n == 0 || a[0] == JS_UNDEF)
+    v.ms = nowUtcMs();
+  else if (const JSTemporal* const t = asTemporal(a[0]); t && t->kind != TemporalKind::Duration)
+    v.temporal = t;
+  else if (const auto* d = asNativeVal<JSDate, NK_DATE>(a[0]))
+    v.ms = d->ms;
+  else
+    v.ms = rt->toNumberVal(a[0]);
+  return v;
+}
+
+void intlHandleDate(JSRuntime* rt, const JSIntlDateFmt& f, IntlDateValue& v) {
+  if (!v.temporal) {
+    if (!std::isfinite(v.ms) || std::fabs(v.ms) > 8.64e15)
+      rt->throwRangeError("Invalid time value");
+    v.ms = std::trunc(v.ms);
+    v.format = &f.format;
+    return;
+  }
+  const JSTemporal& t = *v.temporal;
+  const TemporalKind kind = t.kind;
+  if (kind == TemporalKind::ZonedDateTime)
+    rt->throwTypeError("Intl.DateTimeFormat does not format a Temporal.ZonedDateTime, use its toLocaleString()");
+  const bool months = kind == TemporalKind::PlainYearMonth || kind == TemporalKind::PlainMonthDay;
+  if (kind != TemporalKind::Instant && kind != TemporalKind::PlainTime && t.calendar != f.given.calendar && (months || t.calendar != intl::Calendar::Iso))
+    rt->throwRangeError("The calendar is not that of the Intl.DateTimeFormat");
+  v.plain = kind != TemporalKind::Instant;
+  temporal::DateTime at = t.iso;
+  if (kind == TemporalKind::PlainTime)
+    at.date = {1970, 1, 1};
+  else if (kind != TemporalKind::PlainDateTime)
+    at.time = {{12}};
+  v.ms = (double)(int64_t)temporal::floorDiv(v.plain ? temporal::utcOf(at) : t.ns, 1000000);
+  for (const auto& [of, format] : f.temporal)
+    if (of == kind) {
+      v.format = &format;
+      return;
+    }
+  intl::DateOptions o;
+  if (!intlTemporalOptions(f, kind, o))
+    rt->throwTypeError("The options of the Intl.DateTimeFormat have no field of the Temporal object");
+  v.format = &f.temporal.emplace_back(kind, intl::DateFormat(f.name, f.data, o)).second;
+}
+
+intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, const IntlDateValue& v, intl::Moment& m) {
+  const double ms = v.ms;
+  const int seconds = v.plain ? 0 : f.zone ? f.zone->at((int64_t)std::floor(ms / 1000.0)).seconds : localZoneOffset(ms).seconds;
+  const DateParts p = utcPartsFromMs(ms + seconds * 1000.0);
   m.year = p.year;
   m.month = p.month;
   m.day = p.day;
@@ -1611,6 +1725,8 @@ bool intlCanonicalCode(intl::NameType type, std::string& code) {
 // ECMA-402 13.5.3, ToDurationRecord
 intl::Duration intlDuration(JSRuntime* rt, JSVal v) {
   intl::Duration out = {};
+  if (const JSTemporal* const t = asTemporal(v, TemporalKind::Duration))
+    return t->duration;
   if (isTag(v, TAG_STR)) {
     const std::string_view text = strView(asPtr<JSString>(v));
     if (!intl::parse_duration(text, out))
