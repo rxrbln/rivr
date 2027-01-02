@@ -52139,7 +52139,7 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     }
     if (cl == objectCtor && effNT != ctorVal)
       r = fromPtr(TAG_OBJ, newObject(0, objProto));
-    else if (cl == dateCtor || cl == proxyCtor)
+    else if (cl == dateCtor || cl == proxyCtor || cl == reCtor)
       r = cl->native(this, JS_TRUE, args, argc);
     else if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
       r = boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
