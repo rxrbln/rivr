@@ -1,4 +1,4 @@
-// Loops of async functions and generators, calls into WebAssembly, and its vectors in memory, with the answers of node
+// Loops of async functions and generators, calls into WebAssembly, its imports and its vectors in memory, with the answers of node
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -116,6 +116,234 @@ recursion: ["RangeError","RangeError",6]
 grow: [1,131072,0,"RuntimeError",8997]
 this, call and apply: [3,6,9,[3,6],12,"TypeError"]
 many: [3002,4]
+)JS";
+static const char kLinkTests[] =
+R"JS({
+  const leb = n => { const r = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; r.push(b); } while (n); return r; };
+  const sec = (id, b) => [id, ...leb(b.length), ...b], str = s => [...leb(s.length), ...[...s].map(c => c.charCodeAt())], I = 127, F = 124;
+  const list = (id, a) => a && a.length ? sec(id, [...leb(a.length), ...a.flat(9)]) : [], body = c => { const b = [0, ...c, 11]; return [...leb(b.length), ...b]; };
+  const bytes = m => new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...list(1, m.types), ...list(2, m.imports), ...list(3, m.funcs), ...list(4, m.tables), ...list(5, m.mems), ...list(6, m.globals),
+    ...list(7, m.exports), ...(m.start === undefined ? [] : sec(8, [m.start])), ...list(9, m.elems), ...list(10, (m.code || []).map(body)), ...list(11, m.datas)]);
+  const fn = (p, r) => [96, p.length, ...p, r.length, ...r], types = [fn([I], [I]), fn([F], [F]), fn([], [])], imp = (m, n, ...k) => [...str(m), ...str(n), ...k], ex = (n, k, i) => [...str(n), k, i];
+  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e.name; } print(name + ': ' + r); };
+  const make = (m, i) => new WebAssembly.Instance(new WebAssembly.Module(bytes(m)), i).exports, valid = m => WebAssembly.validate(bytes(m));
+
+  // ref.func needs the function in an export, a global, an element segment or the start of a table
+  const refs = { types, funcs: [0, 2], code: [[32, 0], [210, 0, 26]] };
+  say('ref.func, undeclared', () => valid(refs));
+  say('ref.func, exported', () => valid({ ...refs, exports: [ex('f', 0, 0)] }));
+  say('ref.func, other export', () => valid({ ...refs, exports: [ex('f', 0, 1)] }));
+  say('ref.func, global', () => valid({ ...refs, globals: [[112, 0, 210, 0, 11]] }));
+  say('ref.func, declared', () => valid({ ...refs, elems: [[3, 0, 1, 0]] }));
+  say('ref.func, passive', () => valid({ ...refs, elems: [[1, 0, 1, 0]] }));
+  say('ref.func, expressions', () => valid({ ...refs, elems: [[5, 112, 1, 210, 0, 11]] }));
+  say('ref.func, table', () => valid({ ...refs, tables: [[64, 0, 112, 0, 1, 210, 0, 11]] }));
+  say('ref.func, start', () => valid({ types, funcs: [2], code: [[210, 0, 26]], start: 0 }));
+
+  // The same name for imports of different types, and names whose parts give the same text
+  const twice = { types, imports: [imp('m', 'f', 0, 0), imp('m', 'f', 0, 1)], funcs: [0, 1], code: [[32, 0, 16, 0], [32, 0, 16, 1]], exports: [ex('i', 0, 2), ex('f', 0, 3)] };
+  say('one name, two types', () => { const e = make(twice, { m: { f: x => x / 2 } }); return [e.i(7), e.f(7)]; });
+  const dots = { types, imports: [imp('a.b', 'c', 0, 0), imp('a', 'b.c', 0, 0), imp('a', 'b.c', 3, I, 0), imp('a.b', 'c', 3, I, 0)], funcs: [0, 0], code: [[32, 0, 16, 0], [32, 0, 16, 1]], exports: [ex('x', 0, 2), ex('y', 0, 3), ex('g', 3, 0), ex('h', 3, 1)] };
+  say('names with points', () => make(dots, { 'a.b': { c: x => x + 1 }, a: { 'b.c': x => x + 2 } }));
+  let asked = 0;
+  const two = { types, imports: [imp('a.b', 'c', 0, 0), imp('a', 'b.c', 0, 0)], funcs: [0, 0], code: [[32, 0, 16, 0], [32, 0, 16, 1]], exports: [ex('x', 0, 2), ex('y', 0, 3)] };
+  say('functions with points', () => { const e = make(two, { 'a.b': { c: x => x + 1 }, a: { 'b.c': x => x + 2 } }); return [e.x(1), e.y(1)]; });
+  say('each import is read once', () => { const e = make(twice, { m: { get f() { const n = ++asked; return x => x * n; } } }); return [e.i(5), e.f(5), asked]; });
+
+  // Functions of WebAssembly have to have the type that the import says
+  const from = make({ types, funcs: [0, 1, 2], code: [[32, 0], [32, 0], []], exports: [ex('i', 0, 0), ex('f', 0, 1), ex('n', 0, 2)] });
+  const want = t => ({ types, imports: [imp('m', 'f', 0, t)], funcs: [t], code: [t === 2 ? [16, 0] : [32, 0, 16, 0]], exports: [ex('g', 0, 1), ex('again', 0, 0)] });
+  for (const k of ['i', 'f', 'n']) for (const t of [0, 1, 2]) say('import ' + k + ' as ' + t, () => { const e = make(want(t), { m: { f: from[k] } }); return [e.g(3), e.again === from[k]]; });
+  say('import of an import', () => { const e = make(want(0), { m: { f: x => x + 1 } }); return make(want(0), { m: { f: e.again } }).g(3); });
+  say('import of an import, other type', () => { const e = make(want(0), { m: { f: x => x + 1 } }); return make(want(1), { m: { f: e.again } }).g(3); });
+  say('bound', () => make(want(1), { m: { f: from.i.bind(null) } }).g(3.5));
+  for (const v of [undefined, 1, {}, 'start', null]) say('no function: ' + String(v), () => make(want(0), { m: { f: v } }));
+  say('no module', () => make(want(0), {})); say('no imports', () => make(want(0)));
+
+  // What stops the instantiation, with names that have words of the messages in them
+  const table = [112, 0, 2], mem = [0, 1];
+  say('elements', () => make({ types, funcs: [0], code: [[32, 0]], tables: [table], elems: [[0, 65, 1, 11, 2, 0, 0]] }));
+  say('data', () => make({ mems: [mem], datas: [[0, 65, ...[255, 255, 3], 11, 2, 1, 2]] }));
+  say('data behind', () => make({ mems: [mem], datas: [[0, 65, 127, 11, 1, 2]] }));
+  say('start', () => make({ types, funcs: [2], code: [[0]], start: 0 }));
+  say('start throws', () => make({ types, imports: [imp('m', 'f', 0, 2)], start: 0 }, { m: { f() { throw new RangeError('trap'); } } }));
+  for (const n of ['trap', 'start', 'overflow indirect', 'x'])
+    say('memory ' + n, () => make({ imports: [imp('m', n, 2, 0, 3)] }, { m: { [n]: new WebAssembly.Memory({ initial: 1 }) } }));
+  say('table', () => make({ imports: [imp('unreachable', 'start', 1, 112, 0, 3)] }, { unreachable: { start: new WebAssembly.Table({ initial: 1, element: 'anyfunc' }) } }));
+  say('global', () => make({ imports: [imp('trap', 'start', 3, I, 1)] }, { trap: { start: 1 } }));
+  say('table of 20 million', () => make({ tables: [[112, 0, ...leb(20000000)]] }));
+  say('table of 10 million', () => make({ tables: [[112, 0, ...leb(10000000)]], exports: [ex('t', 1, 0)] }).t.length);
+  say('table with a large maximum', () => make({ tables: [[112, 1, 1, ...leb(4294967295)]], exports: [ex('t', 1, 0)] }).t.length);
+  // What was written before the instantiation stopped stays
+  const t = new WebAssembly.Table({ initial: 3, element: 'anyfunc' }), m = new WebAssembly.Memory({ initial: 1 });
+  say('stopped late', () => make({ types, imports: [imp('m', 't', 1, 112, 0, 1), imp('m', 'm', 2, 0, 1)], funcs: [0], code: [[32, 0, 65, 9, 106]], elems: [[0, 65, 1, 11, 1, 0]], datas: [[0, 65, 4, 11, 1, 77], [0, 65, 127, 11, 1, 2]] }, { m: { t, m } }));
+  say('and stays', () => [t.get(1)(1), t.get(0), new Uint8Array(m.buffer)[4]]);
+}
+// Instances that share a memory and a table see at once what another of them makes longer
+{
+  const leb = n => { const r = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; r.push(b); } while (n); return r; };
+  const sec = (id, b) => [id, ...leb(b.length), ...b], str = s => [...leb(s.length), ...[...s].map(c => c.charCodeAt())], I = 127;
+  const list = (id, a) => sec(id, [...leb(a.length), ...a.flat(9)]), body = c => { const b = [0, ...c, 11]; return [...leb(b.length), ...b]; };
+  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e.name; } print(name + ': ' + r); };
+  const share = (memMax, flags) => {
+    const fns = {
+      memSize: [0, [63, 0]], tabSize: [0, [252, 16, 0]], growMem: [1, [32, 0, 64, 0]], growTab: [1, [208, 112, 32, 0, 252, 15, 0]], setSelf: [1, [32, 0, 210, 0, 38, 0, 65, 7]],
+      load: [1, [32, 0, 40, 2, 0]], loadA: [1, [32, 0, 254, 16, 2, 0]], store: [2, [32, 0, 32, 1, 54, 2, 0, 32, 0]], call: [2, [32, 1, 32, 0, 17, 1, 0]],
+      // calls entry a with b, and then asks its own sizes and the last place
+      callThenSizes: [2, [32, 1, 32, 0, 17, 1, 0, 26, 63, 0, 65, 232, 7, 108, 252, 16, 0, 106]], callThenLast: [2, [32, 1, 32, 0, 17, 1, 0, 26, 63, 0, 65, 16, 116, 65, 4, 107, 254, 16, 2, 0]],
+      callThenIndirect: [2, [32, 1, 32, 0, 17, 1, 0, 26, 65, 9, 252, 16, 0, 65, 1, 107, 17, 1, 0]] };
+    const names = Object.keys(fns), mod = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...list(1, [[96, 0, 1, I], [96, 1, I, 1, I], [96, 2, I, I, 1, I]]),
+      ...list(2, [[...str('m'), ...str('m'), 2, flags, 1, ...leb(memMax)], [...str('m'), ...str('t'), 1, 112, 0, 2], [...str('m'), ...str('js'), 0, 1]]), ...list(3, names.map(n => fns[n][0])),
+      ...list(7, names.map((n, i) => [...str(n), 0, i + 1])), ...list(9, [[3, 0, 1, 0]]), ...list(10, names.map(n => body(fns[n][1])))]));
+    const m = new WebAssembly.Memory({ initial: 1, maximum: memMax, shared: flags === 3 }), t = new WebAssembly.Table({ initial: 2, element: 'anyfunc' });
+    const js = { f: x => x }, one = () => new WebAssembly.Instance(mod, { m: { m, t, js: x => js.f(x) } }).exports;
+    return { m, t, js, a: one(), b: one() };
+  };
+  for (const [kind, max, flags] of [['', 100, 1], ['shared, ', 100, 3]]) {
+    const { m, t, js, a, b } = share(max, flags), both = () => [a.memSize(), b.memSize(), a.tabSize(), b.tabSize()];
+    say(kind + 'grown by a', () => [a.growMem(1), a.growTab(3), both()]);
+    say(kind + 'grown by the page', () => [m.grow(1), t.grow(5), both()]);
+    t.set(0, b.growMem); t.set(1, b.growTab);
+    say(kind + 'b grows while a runs', () => [a.callThenSizes(0, 2), a.callThenSizes(1, 5000), both()]);
+    a.setSelf(0);
+    js.f = x => { b.growMem(2); b.store(b.memSize() * 65536 - 4, x); return x; };
+    say(kind + 'the last place', () => [a.callThenLast(0, 77), b.callThenLast(0, 78), both()]);
+    js.f = x => { t.grow(20000); t.set(t.length - 1, b.growTab); return x; };
+    say(kind + 'a new entry', () => [a.callThenIndirect(0, 1), b.callThenIndirect(0, 1), both()]);
+    t.set(2, b.growTab); js.f = x => { t.set(2, b.load); t.set(t.length - 1, a.growMem); return x; };
+    say(kind + 'entries of b', () => [a.callThenSizes(2, 50000), a.callThenIndirect(0, 1), both()]);
+    js.f = x => { b.growMem(1); m.grow(1); b.growTab(10000); t.grow(10000); return x; };
+    say(kind + 'grown in a function of the page', () => { a.setSelf(4); return [a.callThenSizes(4, 1), a.callThenLast(4, 1), both()]; });
+  }
+}
+// Limits of tables
+{
+  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e.name; } print(name + ': ' + r); };
+  say('a new table over the limit', () => new WebAssembly.Table({ initial: 10000001, element: 'anyfunc' }).length);
+  say('grown to the limit', () => { const t = new WebAssembly.Table({ initial: 1, element: 'externref' }); return [t.grow(9999998), t.grow(1), t.length]; });
+  say('grown over it', () => new WebAssembly.Table({ initial: 1, element: 'externref' }).grow(10000000));
+  say('grown over its maximum', () => new WebAssembly.Table({ initial: 1, maximum: 2, element: 'externref' }).grow(2));
+}
+// Calls of functions of another instance: all types, traps, exceptions, tail calls and recursion
+{
+  const leb = n => { const r = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; r.push(b); } while (n); return r; };
+  const sec = (id, b) => [id, ...leb(b.length), ...b], str = s => [...leb(s.length), ...[...s].map(c => c.charCodeAt())], I = 127, L = 126, S = 125, F = 124, V = 123;
+  const list = (id, a) => a.length ? sec(id, [...leb(a.length), ...a.flat(9)]) : [], body = c => { const b = [0, ...c, 11]; return [...leb(b.length), ...b]; };
+  const types = [[[I], [I]], [[I], [I, L, F]], [[V], [V]], [[L, S], [L]], [[], []], [[V, I], [V, I, V]], [[I, I, I, I, I, I, I, I, I], [I]]].map(([p, r]) => [96, p.length, ...p, r.length, ...r]);
+  const make = (imports, fns, i) => new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...list(1, types), ...list(2, [...imports.map(([n, t]) => [...str('m'), ...str(n), 0, t]), [...str('m'), ...str('t'), 1, 112, 0, 1]]),
+    ...list(3, Object.values(fns).map(f => f[0])), ...list(7, Object.keys(fns).map((n, k) => [...str(n), 0, k + imports.length])), ...list(10, Object.values(fns).map(f => body(f[1])))])), { m: i }).exports;
+)JS"
+R"JS(  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e instanceof Error ? e.name : 'thrown ' + e; } print(name + ': ' + (Array.isArray(r) ? r.map(x => typeof x === 'bigint' ? x + 'n' : Object.is(x, -0) ? '-0' : x) : r)); };
+  const hot = f => { let r; for (let i = 0; i < 3000; i++) r = f(); return r; }, t = new WebAssembly.Table({ initial: 4, element: 'anyfunc' }), js = { f: x => x + 1 };
+  const b = make([['js', 0]], { inc: [0, [32, 0, 16, 0]], many: [1, [32, 0, 32, 0, 172, 66, 127, 126, 32, 0, 183, 68, 0, 0, 0, 0, 0, 0, 224, 63, 162]], vec: [2, [32, 0, 32, 0, 253, 174, 1]], long: [3, [32, 0, 32, 1, 187, 176, 124]], trap: [0, [0]],
+    swap: [5, [32, 0, 32, 0, 253, 174, 1, 32, 1, 65, 1, 106, 32, 0]], nine: [6, [32, 0, 32, 8, 65, 10, 108, 106]], viaTable: [0, [32, 0, 65, 1, 107, 65, 0, 17, 0, 0]], tailTable: [0, [32, 0, 65, 1, 107, 65, 0, 19, 0, 0]] }, { t, js: x => js.f(x) });
+  const a = make(['inc', 'many', 'vec', 'long', 'trap', 'swap', 'nine', 'viaTable', 'tailTable'].map((n, i) => [n, [0, 1, 2, 3, 0, 5, 6, 0, 0][i]]), {
+    inc2: [0, [32, 0, 16, 0, 16, 0]], many2: [1, [32, 0, 16, 1]], sum: [0, [32, 0, 16, 1, 176, 124, 167, 106]], vec2: [0, [32, 0, 253, 17, 16, 2, 253, 27, 3]], long2: [3, [32, 0, 32, 1, 16, 3]], trap2: [0, [32, 0, 16, 4]],
+    swap2: [0, [32, 0, 253, 17, 32, 0, 16, 5, 253, 27, 2, 106, 65, 1, 108, 33, 0, 253, 27, 1, 32, 0, 106]], nine2: [0, [32, 0, 65, 2, 65, 3, 65, 4, 65, 5, 65, 6, 65, 7, 65, 8, 65, 9, 16, 6]],
+    safe: [0, [6, I, 32, 0, 16, 0, 25, 65, 99, 11]], safeTrap: [0, [6, I, 32, 0, 16, 4, 25, 65, 99, 11]],
+    down: [0, [32, 0, 69, 4, I, 65, 7, 5, 32, 0, 16, 7, 65, 1, 106, 11]], tail: [0, [32, 0, 69, 4, I, 65, 7, 5, 32, 0, 18, 8, 11]] }, { ...b, t });
+  say('two calls', () => hot(() => a.inc2(5)));
+  say('several results', () => hot(() => a.many2(7)));
+  say('and their sum', () => hot(() => a.sum(10)));
+  say('vectors', () => hot(() => a.vec2(21)));
+  say('64 bits', () => hot(() => a.long2(5n, 2.5)));
+  say('vectors among the results', () => hot(() => a.swap2(9)));
+  say('nine arguments', () => hot(() => a.nine2(1)));
+  say('a trap', () => a.trap2(1));
+  say('a trap is no exception', () => a.safeTrap(1));
+  say('a handler around it', () => hot(() => a.safe(1)));
+  js.f = x => { if (x > 2999) throw 'f ' + x; return x; };
+  say('exceptions of the page', () => { let n = 0; for (let i = 0; i < 6000; i++) n += a.safe(i); return n; });
+  say('without a handler', () => a.inc2(3000));
+  say('after it', () => [a.inc2(1), a.safe(5000)]);
+  t.set(0, a.down); say('recursion', () => a.down(500));
+  say('without end', () => { try { a.down(1 << 30); } catch (e) { return e instanceof RangeError || e instanceof WebAssembly.RuntimeError; } });
+  t.set(0, a.tail); say('tail calls', () => a.tail(1000000));
+}
+)JS";
+static const char kLinkAnswers[] =
+R"JS(ref.func, undeclared: false
+ref.func, exported: true
+ref.func, other export: false
+ref.func, global: true
+ref.func, declared: true
+ref.func, passive: true
+ref.func, expressions: true
+ref.func, table: true
+ref.func, start: false
+one name, two types: 3,3.5
+names with points: LinkError
+functions with points: 2,3
+each import is read once: 5,10,2
+import i as 0: 3,true
+import i as 1: LinkError
+import i as 2: LinkError
+import f as 0: LinkError
+import f as 1: 3,true
+import f as 2: LinkError
+import n as 0: LinkError
+import n as 1: LinkError
+import n as 2: ,true
+import of an import: 4
+import of an import, other type: LinkError
+bound: 3
+no function: undefined: LinkError
+no function: 1: LinkError
+no function: [object Object]: LinkError
+no function: start: LinkError
+no function: null: LinkError
+no module: TypeError
+no imports: TypeError
+elements: RuntimeError
+data: RuntimeError
+data behind: RuntimeError
+start: RuntimeError
+start throws: RangeError
+memory trap: LinkError
+memory start: LinkError
+memory overflow indirect: LinkError
+memory x: LinkError
+table: LinkError
+global: LinkError
+table of 20 million: CompileError
+table of 10 million: 10000000
+table with a large maximum: 1
+stopped late: RuntimeError
+and stays: 10,,77
+grown by a: 1,2,2,2,5,5
+grown by the page: 2,5,3,3,10,10
+b grows while a runs: 5010,10010,5,5,5010,5010
+the last place: 77,78,9,9,5010,5010
+a new entry: 25010,45019,9,9,45028,45028
+entries of b: 104028,9,18,18,95028,95028
+grown in a function of the page: 135028,0,22,22,135028,135028
+shared, grown by a: 1,2,2,2,5,5
+shared, grown by the page: 2,5,3,3,10,10
+shared, b grows while a runs: 5010,10010,5,5,5010,5010
+shared, the last place: 77,78,9,9,5010,5010
+shared, a new entry: 25010,45019,9,9,45028,45028
+shared, entries of b: 104028,9,18,18,95028,95028
+shared, grown in a function of the page: 135028,0,22,22,135028,135028
+a new table over the limit: RangeError
+grown to the limit: 1,9999999,10000000
+grown over it: RangeError
+grown over its maximum: RangeError
+two calls: 7
+several results: 7,-7n,3.5
+and their sum: 5
+vectors: 42
+64 bits: 7
+vectors among the results: 37
+nine arguments: 91
+a trap: RuntimeError
+a trap is no exception: RuntimeError
+a handler around it: 2
+exceptions of the page: 4411500
+without a handler: thrown f 3000
+after it: 1,-29
+recursion: 507
+without end: true
+tail calls: 7
 )JS";
 static const char kVectorMemoryTests[] =
 R"JS(function wasmVectorMemory() {
@@ -480,6 +708,7 @@ static bool testCalls(bool verifyIr) {
     ok &= hasAnswers("loops of generators", kGenLoopTests, kGenLoopAnswers, mode, verifyIr);
 #ifdef RIVR_JS_WASM
     ok &= hasAnswers("calls into WebAssembly", kPlainCallTests, kPlainCallAnswers, mode, verifyIr);
+    ok &= hasAnswers("linking", kLinkTests, kLinkAnswers, mode, verifyIr);
     ok &= hasAnswers("vectors in memory", kVectorMemoryTests, kVectorMemoryAnswers, mode, verifyIr);
 #endif
   }
