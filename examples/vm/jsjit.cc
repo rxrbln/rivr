@@ -648,6 +648,7 @@ struct StrChunk {
 };
 struct JSPromise;
 struct JSGenObj;
+struct JSRegExp;
 struct SmallStrBufPool {
   static constexpr u32 kSizes[5] = {64, 128, 512, 2048, 8192};
   static constexpr u32 kCaps[5] = {51, 115, 499, 2035, 8179};
@@ -673,15 +674,22 @@ struct SmallStrBufPool {
     pool.releaseEmpty([](u32 b) { return (size_t)kSizes[b]; });
   }
 };
-// Promises and generators, of which programs with asynchronous functions make one or two for each call
+// The parts of objects of which programs make many: for a call of an asynchronous function, a loop over an array, and a
+// regular expression
 struct RecordPool {
+  template <class T, class... All>
+  static constexpr u32 indexIn() {
+    u32 i = 0;
+    (void)((std::is_same_v<T, All> || (i++, false)) || ...);
+    return i;
+  }
   template <class T>
-  static constexpr u32 bucketOf() { return std::is_same_v<T, JSPromise> ? 0u : 1u; }
+  static constexpr u32 bucketOf() { return indexIn<T, JSPromise, JSGenObj, JSSeqIter, JSRegExp>(); }
   static size_t sizeOf(u32 b);
-  VmBucketPool<2> pool;
+  VmBucketPool<4> pool;
   template <class T>
   T* alloc() {
-    static_assert(std::is_same_v<T, JSPromise> || std::is_same_v<T, JSGenObj>);
+    static_assert(bucketOf<T>() < 4);
     void* p = pool.allocFreeList(bucketOf<T>(), sizeof(T), 65536u / sizeof(T));
     return p ? new (p) T : nullptr;
   }
@@ -2591,7 +2599,10 @@ struct JSGenObj {
       tryStack.insert(tryStack.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
   }
 };
-size_t RecordPool::sizeOf(u32 b) { return b ? sizeof(JSGenObj) : sizeof(JSPromise); }
+size_t RecordPool::sizeOf(u32 b) {
+  static constexpr size_t kSizes[] = {sizeof(JSPromise), sizeof(JSGenObj), sizeof(JSSeqIter), sizeof(JSRegExp)};
+  return kSizes[b];
+}
 struct JSWeakRef {
   JSVal target = JS_UNDEF;
 };
@@ -6863,10 +6874,14 @@ struct JSRuntime : JSIntrinsics {
       recordPool.free(static_cast<JSPromise*>(o.nativeData));
     else if (o.nativeKind == NK_GEN && o.nativeData)
       recordPool.free(static_cast<JSGenObj*>(o.nativeData));
+    else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
+      recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
+    else if (o.nativeKind == NK_REGEXP && o.nativeData)
+      recordPool.free(static_cast<JSRegExp*>(o.nativeData));
     else
       destroyNativeObj(o);
   }
-  // As attachNative(), for a promise or generator
+  // As attachNative(), for what comes from recordPool
   template <class T, NativeKind K>
   T* attachRecord(JSObject* o) {
     JSVal root = fromPtr(TAG_OBJ, o);
@@ -6874,7 +6889,7 @@ struct JSRuntime : JSIntrinsics {
     gcTop = &gf;
     T* p = buffer([&] { return recordPool.alloc<T>(); });
     gcTop = gf.prev;
-    o->flags |= OBJ_NATIVE;
+    o->flags |= hasOddNames(K) ? OBJ_NATIVE | OBJ_ODD : OBJ_NATIVE;
     ObjSlabPool::markSlow(o);
     o->nativeKind = K;
     o->nativeData = p;
@@ -21066,43 +21081,12 @@ static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
 
 JSRegExp::~JSRegExp() = default;
 
-static thread_local std::vector<JSRegExp*> gReNativePool;
-
-static inline JSRegExp* allocReNative() {
-  if (!gReNativePool.empty()) {
-    JSRegExp* r = gReNativePool.back();
-    gReNativePool.pop_back();
-    r->litPat = nullptr;
-    r->litFlags = nullptr;
-    r->rawCompiled = nullptr;
-    r->global = r->icase = r->multiline = r->dotAll = r->sticky = r->hasIndices = r->unicode = r->unicodeSets = false;
-    r->lastIndex = 0;
-    return r;
-  }
-  return new JSRegExp();
-}
-
-static inline void freeReNative(JSRegExp* r) {
-  if (!r)
-    return;
-  r->litPat = nullptr;
-  r->litFlags = nullptr;
-  r->rawCompiled = nullptr;
-  if (r->compiled)
-    r->compiled.reset();
-  if (gReNativePool.size() < 4096)
-    gReNativePool.push_back(r);
-  else
-    delete r;
-}
-
 static void destroyNativeObj(JSObject& o) {
   if (!(o.flags & OBJ_NATIVE) || !o.nativeData)
     return;
   switch ((NativeKind)o.nativeKind) {
   case NK_MAP: delete static_cast<JSMap*>(o.nativeData); break;
   case NK_SET: delete static_cast<JSSet*>(o.nativeData); break;
-  case NK_REGEXP: freeReNative(static_cast<JSRegExp*>(o.nativeData)); break;
   case NK_WEAKMAP: delete static_cast<JSWeakMap*>(o.nativeData); break;
   case NK_WEAKSET: delete static_cast<JSWeakSet*>(o.nativeData); break;
   case NK_ARRAYBUFFER: {
@@ -21162,7 +21146,6 @@ static void destroyNativeObj(JSObject& o) {
     destroyWasmNativeObj(o);
     break;
 #endif
-  case NK_SEQ_ITER: delete static_cast<JSSeqIter*>(o.nativeData); break;
   case NK_JSON_SOURCE: delete static_cast<JSJsonSource*>(o.nativeData); break;
   default: break;
   }
@@ -21233,11 +21216,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
       rt->maybeGC();
   }
   JSObject* o = rt->newObject(0, rt->reProto);
-  JSRegExp* re = allocReNative();
-  o->flags |= OBJ_NATIVE | OBJ_ODD;
-  ObjSlabPool::markSlow(o);
-  o->nativeKind = NK_REGEXP;
-  o->nativeData = re;
+  JSRegExp* re = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
   re->pattern.assign(pat.data(), pat.size());
   re->flags.assign(flags.data(), flags.size());
   re->global = g;
@@ -21705,11 +21684,7 @@ static JSVal holdEngine(JSRuntime* rt, JSVal rx) {
   if (re->rawCompiled || !re->compiled)
     return rx;
   JSObject* o = rt->newObject(0, rt->reProto);
-  JSRegExp* copy = allocReNative();
-  o->flags |= OBJ_NATIVE | OBJ_ODD;
-  ObjSlabPool::markSlow(o);
-  o->nativeKind = NK_REGEXP;
-  o->nativeData = copy;
+  JSRegExp* copy = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
   copy->compiled = re->compiled;
   return fromPtr(TAG_OBJ, o);
 }
@@ -27742,7 +27717,8 @@ JSVal JSRuntime::makeSeqIter(JSVal src, u8 mode, u8 kind) {
                     : kind == SIK_PARAMS ? paramsIterProto
                                        : arrIterProto;
   JSObject* it = newObject(0, proto ? proto : iterProto);
-  JSSeqIter* si = attachNative<JSSeqIter, NK_SEQ_ITER>(it, JSSeqIter{roots[0], 0u, mode, kind});
+  JSSeqIter* si = attachRecord<JSSeqIter, NK_SEQ_ITER>(it);
+  *si = JSSeqIter{roots[0], 0u, mode, kind};
   if (auto* m = asNativeVal<JSMap, NK_MAP>(roots[0]))
     si->at = m->begin();
   else if (auto* s = asNativeVal<JSSet, NK_SET>(roots[0]))
@@ -39922,11 +39898,7 @@ static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
   if (idx < pr->regexLitCache.size() && pr->regexLitCache[(size_t)idx].eng) {
     const auto& c = pr->regexLitCache[(size_t)idx];
     JSObject* o = rt->newObject(0, rt->reProto);
-    JSRegExp* re = allocReNative();
-    o->flags |= OBJ_NATIVE | OBJ_ODD;
-    ObjSlabPool::markSlow(o);
-    o->nativeKind = NK_REGEXP;
-    o->nativeData = re;
+    JSRegExp* re = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
     re->litPat = &rf.first;
     re->litFlags = &rf.second;
     u8 m = c.flMask;
