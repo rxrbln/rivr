@@ -14953,6 +14953,11 @@ static constexpr JSNativeFn natMathCos = natMath1<static_cast<double (*)(double)
 static constexpr JSNativeFn natMathTan = natMath1<static_cast<double (*)(double)>(std::tan)>;
 static constexpr JSNativeFn natMathExp = natMath1<static_cast<double (*)(double)>(std::exp)>;
 static constexpr JSNativeFn natMathLog = natMath1<static_cast<double (*)(double)>(std::log)>;
+static JSVal natMathAtan2(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  double y = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
+  double x = n > 1 ? rt->toNumberVal(a[1]) : std::nan("");
+  return fromNum(std::atan2(y, x));
+}
 static JSVal natMathPow(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   double x = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
   double y = n > 1 ? rt->toNumberVal(a[1]) : std::nan("");
@@ -34058,28 +34063,23 @@ void JSRuntime::initBuiltins() {
                     {"sin", natMathSin, 1},
                     {"cos", natMathCos, 1},
                     {"tan", natMathTan, 1},
-                    {"asin", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::asin(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"acos", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::acos(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"atan", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::atan(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"atan2", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-                       double y = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
-                       double x = n > 1 ? rt->toNumberVal(a[1]) : std::nan("");
-                       return fromNum(std::atan2(y, x));
-                     },
-                     2},
+                    {"asin", natMath1<std::asin>, 1},
+                    {"acos", natMath1<std::acos>, 1},
+                    {"atan", natMath1<std::atan>, 1},
+                    {"atan2", natMathAtan2, 2},
                     {"exp", natMathExp, 1},
-                    {"expm1", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::expm1(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
+                    {"expm1", natMath1<std::expm1>, 1},
                     {"log", natMathLog, 1},
-                    {"log2", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log2(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"log10", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log10(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"log1p", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log1p(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
+                    {"log2", natMath1<std::log2>, 1},
+                    {"log10", natMath1<std::log10>, 1},
+                    {"log1p", natMath1<std::log1p>, 1},
                     {"cbrt", natMath1<jsCbrt>, 1},
-                    {"sinh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::sinh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"cosh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::cosh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"tanh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::tanh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"asinh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::asinh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"acosh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::acosh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"atanh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::atanh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
+                    {"sinh", natMath1<std::sinh>, 1},
+                    {"cosh", natMath1<std::cosh>, 1},
+                    {"tanh", natMath1<std::tanh>, 1},
+                    {"asinh", natMath1<std::asinh>, 1},
+                    {"acosh", natMath1<std::acosh>, 1},
+                    {"atanh", natMath1<std::atanh>, 1},
                     {"hypot", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
                        std::vector<double> vals;
                        vals.reserve(n);
@@ -38336,7 +38336,7 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
         return out;
     }
 #endif
-    if (!p && ic && ic->count && ic->targets[0] == callee && !(ic->icFlags & 2u) && cl->native && !(cl->flags & CL_NEW_ONLY) && !rt->needsRealm(cl)) {
+    if (!p && (!ic || (ic->count && ic->targets[0] == callee && !(ic->icFlags & 2u))) && cl->native && !(cl->flags & CL_NEW_ONLY) && !rt->needsRealm(cl)) {
       rt->checkStack();
       return rt->callNative(cl, thisVal, args, (u32)argc);
     }
@@ -53283,6 +53283,85 @@ struct JitLower {
       }
     }
     return false;
+  }
+
+  // Built-in functions that run no code of the script with such a `this` and such arguments: compiled code calls them itself
+  struct DirectNat {
+    enum : u8 { ANY = 0, STR = 255 };  // what `this` is, or a NativeKind
+    enum : u8 { NUMS = 1, PRIMS = 2, MAY_ALLOC = 4 };
+    const char* name;
+    JSNativeFn fn;
+    u8 self, flags;
+  };
+  static const DirectNat* directNat(const JSRuntime& rt, JSVal callee) {
+    static const DirectNat kNats[] = {
+        {"js_n_map_get", natMapGet, NK_MAP, 0},
+        {"js_n_map_has", natMapHas, NK_MAP, 0},
+        {"js_n_map_set", natMapSet, NK_MAP, DirectNat::MAY_ALLOC},
+        {"js_n_map_delete", natMapDelete, NK_MAP, 0},
+        {"js_n_set_has", natSetHas, NK_SET, 0},
+        {"js_n_set_add", natSetAdd, NK_SET, DirectNat::MAY_ALLOC},
+        {"js_n_set_delete", natSetDelete, NK_SET, 0},
+        {"js_n_wm_get", natWeakMapGet, NK_WEAKMAP, 0},
+        {"js_n_wm_has", natWeakMapHas, NK_WEAKMAP, 0},
+        {"js_n_wm_set", natWeakMapSet, NK_WEAKMAP, DirectNat::MAY_ALLOC},
+        {"js_n_wm_delete", natWeakMapDelete, NK_WEAKMAP, 0},
+        {"js_n_ws_has", natWeakSetHas, NK_WEAKSET, 0},
+        {"js_n_ws_add", natWeakSetAdd, NK_WEAKSET, DirectNat::MAY_ALLOC},
+        {"js_n_ws_delete", natWeakSetDelete, NK_WEAKSET, 0},
+        {"js_n_lower", natStrCase<false, false>, DirectNat::STR, DirectNat::MAY_ALLOC},
+        {"js_n_upper", natStrCase<true, false>, DirectNat::STR, DirectNat::MAY_ALLOC},
+        {"js_n_trim", natStrTrimEnds<true, true>, DirectNat::STR, DirectNat::MAY_ALLOC},
+        {"js_n_trim_start", natStrTrimEnds<true, false>, DirectNat::STR, DirectNat::MAY_ALLOC},
+        {"js_n_trim_end", natStrTrimEnds<false, true>, DirectNat::STR, DirectNat::MAY_ALLOC},
+        {"js_n_str_cpat", natStrCodePointAt, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_str_at", natStrAt, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_str_starts", natStrStartsWith, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_str_ends", natStrEndsWith, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_str_includes", natStrIncludes, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_str_last", natStrLastIndexOf, DirectNat::STR, DirectNat::PRIMS | DirectNat::MAY_ALLOC},
+        {"js_n_asin", natMath1<std::asin>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_acos", natMath1<std::acos>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_atan", natMath1<std::atan>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_atan2", natMathAtan2, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_expm1", natMath1<std::expm1>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_log2", natMath1<std::log2>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_log10", natMath1<std::log10>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_log1p", natMath1<std::log1p>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_cbrt", natMath1<jsCbrt>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_sinh", natMath1<std::sinh>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_cosh", natMath1<std::cosh>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_tanh", natMath1<std::tanh>, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_round", natMathRound, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_trunc", natMathTrunc, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_sign", natMathSign, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_clz32", natMathClz32, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_imul", natMathImul, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_fround", natMathFround, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_min", natMathMin, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_max", natMathMax, DirectNat::ANY, DirectNat::NUMS},
+        {"js_n_random", natMathRandom, DirectNat::ANY, 0},
+        {"js_n_is_int", natNumIsInt, DirectNat::ANY, 0},
+        {"js_n_is_safe", natNumIsSafeInt, DirectNat::ANY, 0},
+        {"js_n_is_finite", natNumIsFinite, DirectNat::ANY, 0},
+        {"js_n_is_nan", natNumIsNaN, DirectNat::ANY, 0},
+    };
+    if (!isTag(callee, TAG_FUNC))
+      return nullptr;
+    const JSClosure* cl = asPtr<JSClosure>(callee);
+    if (cl->proto || !cl->native || cl->nupvals || (cl->flags & CL_NEW_ONLY) || rt.needsRealm(cl))
+      return nullptr;
+    for (const DirectNat& d : kNats)
+      if (d.fn == cl->native)
+        return &d;
+    return nullptr;
+  }
+  std::unordered_map<const DirectNat*, u32> directIdx;
+  u32 directNatIdx(const DirectNat& d) {
+    const auto [it, isNew] = directIdx.try_emplace(&d, 0);
+    if (isNew)
+      it->second = vmRegHost(M, syms, d.name, (void*)d.fn, kValTy, {IT_W, kValTy, IT_W, IT_W}, true);
+    return it->second;
   }
 
   // The others can run code of the script: accessors, a Proxy, valueOf, toString, iterators, callbacks
@@ -76464,7 +76543,22 @@ struct JitLower {
                         std::vector<Inst*> noArgs;
                         rG = emitJitCallTarget(hit, gp, be, be ? 0u : extJitSyms.at(gp), kW(f, hit, (i64)(uintptr_t)gcl), obj, noArgs, vst.size(), false);
                       } else {
-                        rG = callColdAlloc(hit, vst.size(), getH(H_CALLV), {rtA, kVal(f, hit, (i64)g.cachedVal), obj, kW(f, hit, 0), argBuf, kW(f, hit, 0)});
+                        Block *bSize = nullptr, *bCall = hit;
+                        if (const u8 nk = gp ? NK_NONE : gcl->native == natMapSize ? NK_MAP : gcl->native == natSetSize ? NK_SET : NK_NONE) {
+                          bSize = f->newBlock(nullptr), bCall = f->newBlock(nullptr);
+                          condBr(f, hit, binC(f, hit, Op::Eq, ldOff(f, hit, p, (i64)offsetof(JSObject, nativeKind), IT_W, 1, false, TC_OBJ_FLAGS), nk), bSize, bCall, 999);
+                        }
+                        rG = callColdAlloc(bCall, vst.size(), getH(H_CALLV), {rtA, kVal(f, bCall, (i64)g.cachedVal), obj, kW(f, bCall, 0), argBuf, kW(f, bCall, 0)});
+                        if (bSize) {
+                          static_assert(offsetof(JSMap, count) == offsetof(JSSet, count));
+                          Inst* mp = ldOffPtr(f, bSize, p, (i64)offsetof(JSObject, nativeData), TC_RO);
+                          Inst* cnt = ldOff(f, bSize, mp, (i64)offsetof(JSMap, count), IT_W, 4, false, TC_HASH_META);
+                          Inst* rN = bitcastW(f, bSize, iToF(f, bSize, zext64(f, bSize, cnt)));
+                          hit = f->newBlock(nullptr);
+                          br(f, bSize, hit);
+                          br(f, bCall, hit);
+                          rG = phi2(f, hit, kValTy, rN, rG);
+                        }
                       }
                       refreshHoistedArrs(hit);
                       phiVals.push_back(rG);
@@ -81438,8 +81532,11 @@ struct JitLower {
                   condBr(f, bChk, binC(f, bChk, Op::Eq, ldOff(f, bChk, op, (i64)offsetof(JSObject, nativeKind), IT_W, 1, false, TC_OBJ_FLAGS), expNk), bMp, bSlow, 999);
                   Inst* mp = ldOffPtr(f, bMp, op, (i64)offsetof(JSObject, nativeData), TC_RO);
                   condBr(f, bMp, binC(f, bMp, Op::Ne, ldOff(f, bMp, mp, (i64)offsetof(JSMap, bktCap), IT_W, 4, false, TC_HASH_META), 0), bHash, bMiss, 999);
-                  HashProbeRes pr = emitHashProbe0(f, bHash, mp, key, isSetHas, isMapGet, bSlow, 750);
+                  Block* const bFind = f->newBlock(nullptr);  // not in the first place, or a key whose hash is not known
+                  HashProbeRes pr = emitHashProbe0(f, bHash, mp, key, isSetHas, isMapGet, bFind, 750);
                   br(f, pr.bEmpty, bMiss);
+                  stOffVal(f, bFind, argBuf, 0, key, TC_GC_STATE);
+                  Inst* rFind = callH(f, bFind, directNatIdx(*directNat(rt, expFn)), {rtA, tv, argBuf, kW(f, bFind, 1)});
                   if (isMapGet) {
                     stVal(f, pr.bStrOk, pr.ep, key, TC_HASH_DATA);
                     emitSlabWriteBarrier<ObjSlabPool>(f, pr.bStrOk, op);
@@ -81452,11 +81549,12 @@ struct JitLower {
                   br(f, pr.bHit, bM);
                   Inst* rMiss = kVal(f, bMiss, (i64)(isMapGet ? JS_UNDEF : JS_FALSE));
                   br(f, bMiss, bM);
+                  br(f, bFind, bM);
                   Inst* rS = emitSlowMeth(bSlow);
                   br(f, bSlow, bM);
                   cur = bM;
                   vst.resize(baseKeep);
-                  vst.push_back({phi3(f, bM, rHit, rMiss, rS), VK_ANY});
+                  vst.push_back({phiN(f, bM, {rHit, rMiss, rFind, rS}), VK_ANY});
                   return true;
                 }
                 if (!coldFb && (argc == 2) && !ic->mega && ic->count == 1 && ic->targets[0] == rt.fnMapSet && rt.fnMapSet != JS_UNDEF) {
@@ -81610,6 +81708,43 @@ struct JitLower {
                   condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnGenNext), tagEq(f, cur, tv, TAG_OBJ)), bF, bSlow, 999);
                   Inst* a0 = argc > 0 ? args[0] : kVal(f, bF, (i64)JS_UNDEF);
                   Inst* rF = callColdAlloc(bF, vst.size(), getH(H_GENNEXT), {rtA, tv, a0});
+                  br(f, bF, bM);
+                  Inst* rS = emitSlowMeth(bSlow);
+                  br(f, bSlow, bM);
+                  cur = bM;
+                  vst.resize(baseKeep);
+                  vst.push_back({phi2(f, bM, kValTy, rF, rS), VK_ANY});
+                  refreshHoistedArrs(cur);
+                  return true;
+                }
+                if (const DirectNat* d = !coldFb && !ic->mega && ic->count == 1 ? directNat(rt, ic->targets[0]) : nullptr) {
+                  Inst* ok = binC(f, cur, Op::Eq, callee, (i64)ic->targets[0]);
+                  if (d->self == DirectNat::STR)
+                    ok = binW(f, cur, Op::And, ok, tagEq(f, cur, tv, TAG_STR));
+                  else if (d->self != DirectNat::ANY)
+                    ok = binW(f, cur, Op::And, ok, tagEq(f, cur, tv, TAG_OBJ));
+                  for (u32 k = 0; k < argc && (d->flags & (DirectNat::NUMS | DirectNat::PRIMS)); k++) {
+                    if (argItems[k].kind == VK_INT || argItems[k].kind == VK_NUM)
+                      continue;
+                    Inst* is = isNumIR(f, cur, args[k]);
+                    if (d->flags & DirectNat::PRIMS)
+                      is = binW(f, cur, Op::Or, is, binW(f, cur, Op::Or, tagEq(f, cur, args[k], TAG_STR), binC(f, cur, Op::Eq, args[k], (i64)JS_UNDEF)));
+                    ok = binW(f, cur, Op::And, ok, is);
+                  }
+                  Block *bF = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                  condBr(f, cur, ok, bF, bSlow, 999);
+                  if (d->self != DirectNat::ANY && d->self != DirectNat::STR) {
+                    Block* bKind = bF;
+                    bF = f->newBlock(nullptr);
+                    Inst* nk = ldOff(f, bKind, ptrOf(f, bKind, tv), (i64)offsetof(JSObject, nativeKind), IT_W, 1, false, TC_OBJ_FLAGS);
+                    condBr(f, bKind, binC(f, bKind, Op::Eq, nk, d->self), bF, bSlow, 999);
+                  }
+                  for (u32 k = 0; k < argc; k++)
+                    stOffVal(f, bF, argBuf, (i64)k * 8, args[k], TC_GC_STATE);
+                  const u32 h = directNatIdx(*d);
+                  Inst* const nArgs = kW(f, bF, argc);
+                  Inst* rF = d->flags & DirectNat::MAY_ALLOC ? callColdAlloc(bF, vst.size(), h, {rtA, tv, argBuf, nArgs})
+                                                             : callH(f, bF, h, {rtA, tv, argBuf, nArgs});
                   br(f, bF, bM);
                   Inst* rS = emitSlowMeth(bSlow);
                   br(f, bSlow, bM);
@@ -90193,6 +90328,80 @@ dog.  40 400 135000 135000 true 3002
 -1 -1 928576 0 true
 0`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Built-in functions that compiled code calls itself: with every kind of `this` and argument, and after changes
+static const char* kDirectNatScript = R"JS(
+var bad = '';
+const same = (name, f, args, want) => {
+  for (let i = 0; i < 3000; i++) { const r = f(...args[i % args.length]), w = want[i % args.length]; if (!Object.is(r, w)) { bad += name + ' ' + i % args.length + ': ' + String(r) + ';'; return; } }
+};
+const odd = (name, f, args, want) => {  // after it is compiled
+  args.forEach((a, i) => { let r; try { r = f(...a); } catch (e) { r = e.constructor.name; } if (!Object.is(r, want[i])) bad += name + ' odd ' + i + ': ' + String(r) + ';'; });
+};
+// Keys that share their place in the table, strings that are not the same cell, NaN and -0
+const m = new Map(), s = new Set(), ks = [];
+for (let i = 0; i < 40; i++) { const k = {i}; ks.push(k); m.set(k, i).set(i * 1024, i).set('key' + i, i).set(i + 0.5, -i); s.add(k).add(i * 1024).add('key' + i); }
+m.set(NaN, 'nan').set(-0, 0).set(undefined, 'u').set(1n, 'big').set('a key that does not fit into the cell of a string', 'long'); s.add(NaN).add(undefined).add(0);
+const mget = (m, k) => m.get(k), mhas = (m, k) => m.has(k), shas = (s, k) => s.has(k);
+const keys = [...ks.map(k => [m, k]), ...ks.map((_, i) => [m, i * 1024]), ...ks.map((_, i) => [m, 'ke' + 'y'.repeat(1) + i]), ...ks.map((_, i) => [m, i + 0.5]), [m, NaN], [m, -0], [m, undefined], [m, 1n],
+  [m, ['a key that does not fit ', 'into the cell of a string'].join('')], [m, {}], [m, 'none'], [m, 7], [m, null], [m]];
+same('Map.get', mget, keys, [...ks.map((_, i) => i), ...ks.map((_, i) => i), ...ks.map((_, i) => i), ...ks.map((_, i) => -i), 'nan', 0, 'u', 'big', 'long', undefined, undefined, undefined, undefined, 'u']);
+same('Map.has', mhas, keys, keys.map((_, i) => i < 165 || i === 169));
+const skeys = [...ks.map(k => [s, k]), ...ks.map((_, i) => [s, i * 1024]), ...ks.map((_, i) => [s, 'ke' + 'y'.repeat(1) + i]), [s, NaN], [s, -0], [s, undefined], [s, {}], [s, 'none'], [s, 7], [s, null], [s]];
+same('Set.has', shas, skeys, skeys.map((_, i) => i < 123 || i === 127));
+odd('Map.get', mget, [[{get: k => k + 1}, 1], [s, 1], [new Proxy(m, {}), 1], [null, 1], [Object.create(Map.prototype), 1], [new WeakMap([[ks[0], 9]]), ks[0]]], [2, 'TypeError', 'TypeError', 'TypeError', 'TypeError', 9]);
+odd('Set.has', shas, [[m, 0], [ks, 1], [new Set([1]), 1]], [true, 'TypeError', true]);
+// Changes: what was added and deleted is seen
+{
+  const set = (m, k, v) => m.set(k, v), add = (s, k) => s.add(k), del = (m, k) => m.delete(k), size = m => m.size;
+  const a = new Map(), b = new Set(), w = new WeakMap(), ws = new WeakSet(), n = [];
+  for (let r = 0; r < 200; r++) {
+    for (let i = 0; i < 20; i++) { const k = ks[i]; if (set(a, k, i) !== a || add(b, i % 7) !== b || set(w, k, i + r) !== w || add(ws, k) !== ws || size(a) !== i + 1) n.push('set ' + i); }
+    for (let i = 0; i < 20; i++) if (mget(w, ks[i]) !== i + r || !mhas(w, ks[i]) || !mhas(ws, ks[i])) n.push('weak ' + i);
+    for (let i = 0; i < 20; i += 2) if (!del(a, ks[i]) || del(a, ks[i]) || !del(w, ks[i]) || mhas(w, ks[i]) || !del(ws, ks[i]) || mhas(ws, ks[i])) n.push('delete ' + i);
+    if (size(a) !== 10 || size(b) !== 7 || mget(a, ks[2]) !== undefined || mget(a, ks[3]) !== 3) n.push('size ' + size(a));
+    a.clear();
+  }
+  if (n.length) bad += n.slice(0, 3).join() + ';';
+  odd('size', size, [[a], [b], [{size: 3}], [Object.create(Map.prototype)], [Object.setPrototypeOf(new Set([1]), Map.prototype)], [[]]], [0, 7, 3, 'TypeError', 'TypeError', undefined]);
+  odd('WeakMap.set', set, [[w, 1, 1], [w, Symbol.iterator, 1], [w, Symbol.for('x'), 1], [s, 1, 1]], ['TypeError', w, 'TypeError', 'TypeError']);
+  const tried = (w, k) => { const l = {k: 1}; try { w.set(k, l); } catch (e) { return e.constructor.name + l.k; } return l.k; };
+  same('WeakMap.set in try', tried, [[w, ks[1]], [w, 5], [w, ks[2]]], [1, 'TypeError1', 1]);
+}
+// Strings
+const lower = s => s.toLowerCase(), upper = s => s.toUpperCase(), trim = s => s.trim() + s.trimStart() + s.trimEnd(), cp = (s, i) => s.codePointAt(i), at = (s, i) => s.at(i);
+const has = (s, t, p) => s.includes(t, p), starts = (s, t, p) => s.startsWith(t, p), ends = (s, t, p) => s.endsWith(t, p), last = (s, t) => s.lastIndexOf(t);
+same('toLowerCase', lower, [['ABC'], ['abc'], [''], ['ÄÖ\u0130'], ['A'.repeat(60)]], ['abc', 'abc', '', 'äöi\u0307', 'a'.repeat(60)]);
+same('toUpperCase', upper, [['abc'], ['ABC'], ['stra\u00dfe']], ['ABC', 'ABC', 'STRASSE']);
+same('trim', trim, [[' a '], ['b'], ['\u2003c\ufeff']], ['aa  a', 'bbb', 'cc\ufeff\u2003c']);
+same('codePointAt', cp, [['a\u{1F600}b', 1], ['a\u{1F600}b', 2], ['a\u{1F600}b', 3], ['a\u{1F600}b', 9], ['abc'], ['abc', '1'], ['abc', -1], ['abc', 1.9]], [0x1F600, 0xDE00, 98, undefined, 97, 98, undefined, 98]);
+same('at', at, [['abc', -1], ['abc', 1], ['a\u00e4c', 1], ['abc', 5], ['abc', NaN]], ['c', 'b', '\u00e4', undefined, 'a']);
+same('includes', has, [['abcabc', 'ca'], ['abcabc', 'ca', 3], ['a1', 1], ['undefined'], ['abc', '']], [true, false, true, true, true]);
+same('startsWith', starts, [['abc', 'ab'], ['abc', 'bc', 1], ['abc', 'bc']], [true, true, false]);
+same('endsWith', ends, [['abc', 'bc'], ['abc', 'ab', 2], ['abc', 'ab']], [true, true, false]);
+same('lastIndexOf', last, [['abcabc', 'bc'], ['abc', 'x'], ['abc', '']], [4, -1, 3]);
+{
+  let calls = 0; const o = {toString() { calls++; return 'b'; }};
+  odd('includes', has, [['abc', o], ['abc', /b/], [['x', o], o], ['abc', Symbol()], [{includes: () => 4}, 1]], [true, 'TypeError', true, 'TypeError', 4]);
+  odd('codePointAt', cp, [['abc', {valueOf() { calls++; return 2; }}], [new String('abc'), 1]], [99, 98]);
+  odd('toLowerCase', lower, [[new String('AB')], [null], [{toLowerCase() { return 5; }}], [7]], ['ab', 'TypeError', 5, 'TypeError']);
+  if (calls !== 2) bad += 'calls ' + calls + ';';
+}
+// Numbers
+const sign = x => Math.sign(x), atan2 = (y, x) => Math.atan2(y, x), cbrt = x => Math.cbrt(x), clz = x => Math.clz32(x), fr = x => Math.fround(x), log2 = x => Math.log2(x), isInt = x => Number.isInteger(x);
+same('sign', sign, [[-3], [0], [-0], [NaN], [5.5], ['-2']], [-1, 0, -0, NaN, 1, -1]);
+same('atan2', atan2, [[0, -0], [-0, 1], [1], [1, 1]], [Math.PI, -0, NaN, Math.PI / 4]);
+same('cbrt', cbrt, [[27], [-8], []], [3, -2, NaN]);
+same('clz32', clz, [[1], [0], [-1], [2 ** 32]], [31, 32, 0, 32]);
+same('fround', fr, [[1.1], [1e300]], [1.100000023841858, Infinity]);
+same('log2', log2, [[8], [0], [-1]], [3, -Infinity, NaN]);
+same('isInteger', isInt, [[1], [1.5], ['1'], [], [-0]], [true, false, false, false, true]);
+{
+  let calls = 0; const o = {valueOf() { calls++; return -4; }};
+  odd('sign', sign, [[o], [1n], [Symbol()]], [-1, 'TypeError', 'TypeError']);
+  if (calls !== 1) bad += 'valueOf ' + calls + ';';
+  const own = Math.sign; Math.sign = x => 'mine' + x; if (sign(3) !== 'mine3') bad += 'replaced;'; Math.sign = own; if (sign(3) !== 1) bad += 'put back;';
 }
 )JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
@@ -101517,6 +101726,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("searches in strings", {kFindTextScript}, verifyIr);
+    ok &= runScriptRegressions("built-in functions without a detour", {kDirectNatScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
