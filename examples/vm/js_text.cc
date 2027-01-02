@@ -928,6 +928,7 @@ JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
               if (const int g = findMatchedGroupIdx(run.eng, name, [&](u32 i) { return run.grps[i * 2]; }); g >= 0)
                 put((u32)g);
             });
+      checkTextSize(rt, out);
       copied = e;
       if (run.ngrps > 1)
         recordLegacyReMatch(run, b, e);
@@ -988,8 +989,7 @@ JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
     out.append(run.s, copied, (size_t)off((size_t)i * ngrps * 2) - copied).append(strView(r));
     allAscii &= (r->flags & STR_ASCII) != 0;
     copied = (size_t)off((size_t)i * ngrps * 2 + 1);
-    if (out.size() > kMaxStrLen)
-      rt->throwRangeError("Invalid string length");
+    checkTextSize(rt, out);
   }
   out.append(run.s, copied);
   rt->gcTop = gf.prev;
@@ -1067,6 +1067,7 @@ JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
             if (v != JS_UNDEF)
               text += rt->toString(v);
           });
+      checkTextSize(rt, text);
       piece = fromPtr(TAG_STR, rt->newString(text));
     }
     if (pos >= next) {

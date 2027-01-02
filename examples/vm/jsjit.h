@@ -8197,11 +8197,20 @@ JSVal natStrSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
-// ECMA-262 GetSubstitution. group(i) and named(name) append and return false if there is no such group
+// Before the text of a result grows beyond all memory
+inline void checkTextSize(JSRuntime* rt, std::string& out) {
+  if (__builtin_expect(out.size() <= kMaxStrLen, 1))
+    return;
+  std::string().swap(out);  // the error does not come back here
+  rt->throwRangeError("Invalid string length");
+}
+
+// ECMA-262 GetSubstitution. group(i) and named(name) append and return false if there is no such group.
+// Ends early when the text is too long, which the caller reports
 template <typename Matched, typename Before, typename After, typename Group, typename Named>
 void expandReplacement(std::string& out, std::string_view repl, u32 ngroups, bool hasNames, Matched&& matched, Before&& before, After&& after,
                               Group&& group, Named&& named) {
-  for (size_t i = 0; i < repl.size();) {
+  for (size_t i = 0; i < repl.size() && out.size() <= kMaxStrLen;) {
     const char* d = (const char*)std::memchr(repl.data() + i, '$', repl.size() - i);
     const size_t at = d ? (size_t)(d - repl.data()) : repl.size();
     out.append(repl, i, at - i);
@@ -8323,8 +8332,7 @@ JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       expandReplacement(
           out, strView(asPtr<JSString>(roots[2])), 0, false, [&] { out += pat; }, [&] { out.append(s, 0, at); }, [&] { out.append(s, copied); }, [](u32) {},
           [](const std::string&) {});
-    if (out.size() > kMaxStrLen)
-      rt->throwRangeError("Invalid string length");
+    checkTextSize(rt, out);
   }
   out.append(s, copied);
   res = fromPtr(TAG_STR, rt->newString(out));
