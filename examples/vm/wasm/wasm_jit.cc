@@ -4,6 +4,8 @@
 
 #include "comp/abi.h"
 #include "vm_jit.h"
+#include "wasm_base.h"
+#include "wasm_code.h"
 #include "wasm_gc.h"
 #include <cmath>
 #include <cstdio>
@@ -265,117 +267,6 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_simd_store_lane", (void*)rivr_wasm_simd_store_lane, IT_VOID, 6, {IT_W, IT_W, IT_W, kI64Ty, IT_W, IT_W}},
 };
 
-struct CodeReader {
-  const uint8_t* p;
-  size_t n;
-  size_t pos = 0;
-  bool sawExn = false;
-
-  bool eof() const { return pos >= n; }
-  bool readByte(uint8_t& out) {
-    if (pos >= n)
-      return false;
-    out = p[pos++];
-    return true;
-  }
-  bool readBytes(void* dst, size_t len) {
-    if (len > n - pos)
-      return false;
-    std::memcpy(dst, p + pos, len);
-    pos += len;
-    return true;
-  }
-  bool skip(size_t len) {
-    if (len > n - pos)
-      return false;
-    pos += len;
-    return true;
-  }
-  bool readU32(uint32_t& out) {
-    uint32_t r = 0;
-    unsigned shift = 0;
-    for (int i = 0; i < 5; i++) {
-      uint8_t b = 0;
-      if (!readByte(b))
-        return false;
-      r |= (uint32_t)(b & 0x7F) << shift;
-      if ((b & 0x80) == 0) {
-        out = r;
-        return true;
-      }
-      shift += 7;
-    }
-    return false;
-  }
-  bool readU64(uint64_t& out) {
-    uint64_t r = 0;
-    unsigned shift = 0;
-    for (int i = 0; i < 10; i++) {
-      uint8_t b = 0;
-      if (!readByte(b))
-        return false;
-      r |= (uint64_t)(b & 0x7F) << shift;
-      if ((b & 0x80) == 0) {
-        out = r;
-        return true;
-      }
-      shift += 7;
-    }
-    return false;
-  }
-  bool readI32(int32_t& out) {
-    uint32_t r = 0;
-    unsigned shift = 0;
-    uint8_t b = 0;
-    for (int i = 0; i < 5; i++) {
-      if (!readByte(b))
-        return false;
-      r |= (uint32_t)(b & 0x7F) << shift;
-      shift += 7;
-      if ((b & 0x80) == 0) {
-        if (shift < 32 && (b & 0x40))
-          r |= (~0u << shift);
-        out = (int32_t)r;
-        return true;
-      }
-    }
-    return false;
-  }
-  bool readS33(int64_t& out) { return readI64(out); }
-  bool readI64(int64_t& out) {
-    uint64_t r = 0;
-    unsigned shift = 0;
-    uint8_t b = 0;
-    for (int i = 0; i < 10; i++) {
-      if (!readByte(b))
-        return false;
-      r |= (uint64_t)(b & 0x7F) << shift;
-      shift += 7;
-      if ((b & 0x80) == 0) {
-        if (shift < 64 && (b & 0x40))
-          r |= (~0ull << shift);
-        out = (int64_t)r;
-        return true;
-      }
-    }
-    return false;
-  }
-  bool readF32(float& out) {
-    uint8_t b[4];
-    if (!readBytes(b, 4))
-      return false;
-    out = readLeF32(b);
-    return true;
-  }
-  bool readF64(double& out) {
-    uint8_t b[8];
-    if (!readBytes(b, 8))
-      return false;
-    out = readLeF64(b);
-    return true;
-  }
-};
-
 static u8 wasmToIrTy(ValType t) {
   switch (t) {
   case ValType::F32: return IT_F32;
@@ -479,210 +370,6 @@ static bool isSimdShiftSubop(uint32_t sub) {
 static bool isSimdToScalarSubop(uint32_t sub) {
   return sub == 83 || sub == 99 || sub == 100 || sub == 131 || sub == 132 || sub == 163 || sub == 164 || sub == 195 ||
          sub == 196;
-}
-
-// One instruction: its opcode, the one behind a prefix, and the first two immediate operands that are indices, or the
-// value of i32.const
-struct Instr {
-  uint8_t op = 0;
-  uint32_t sub = 0, a = 0, b = 0;
-};
-
-static bool skipValType(const Module& mod, CodeReader& r) {
-  ValType t = ValType::I32;
-  return readValType(r, mod.rtts, t);
-}
-static bool skipBlockType(const Module& mod, CodeReader& r) {
-  if (r.eof())
-    return false;
-  int64_t v = 0;
-  if (r.p[r.pos] == 0x40)
-    return r.skip(1);
-  return isValTypeByte(r.p[r.pos]) ? skipValType(mod, r) : r.readS33(v);
-}
-
-static bool skipMemArg(const Module& mod, CodeReader& r) {
-  uint32_t align = 0, mem = 0, off32 = 0;
-  uint64_t off64 = 0;
-  if (!r.readU32(align) || ((align & 0x40) && !r.readU32(mem)))
-    return false;
-  return mod.memIs64(mem) ? r.readU64(off64) : r.readU32(off32);
-}
-
-static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
-  in = Instr{};
-  if (!r.readByte(in.op))
-    return false;
-  int32_t i32 = 0;
-  int64_t i64 = 0;
-  uint32_t n = 0, u = 0;
-  uint8_t byte = 0;
-  switch (in.op) {
-  case 0x02:    // block
-  case 0x03:    // loop
-  case 0x04:                           // if
-  case 0x06: return skipBlockType(mod, r);  // try
-  case 0x1F:    // try_table
-    if (!skipBlockType(mod, r) || !r.readU32(n))
-      return false;
-    for (; n; n--)
-      if (!r.readByte(byte) || (byte < 2 && !r.readU32(u)) || !r.readU32(u))
-        return false;
-    return true;
-  case 0xFB: {  // objects
-    ValType t = ValType::AnyRef;
-    if (!r.readU32(in.sub))
-      return false;
-    if (in.sub >= 26 || in.sub == 15)
-      return true;
-    if (in.sub >= 24)
-      return r.readByte(byte) && r.readU32(in.a) && readHeapType(r, mod.rtts, true, t) && readHeapType(r, mod.rtts, true, t);
-    if (in.sub >= 20)
-      return readHeapType(r, mod.rtts, true, t);
-    const bool hasTwo = (in.sub >= 2 && in.sub <= 5) || (in.sub >= 8 && in.sub <= 10) || in.sub >= 17;
-    return r.readU32(in.a) && (!hasTwo || r.readU32(in.b));
-  }
-  case 0x0E:  // br_table
-    if (!r.readU32(n))
-      return false;
-    for (uint64_t k = 0; k <= n; k++)
-      if (!r.readU32(u))
-        return false;
-    return true;
-  case 0x1C:  // select with types
-    if (!r.readU32(n))
-      return false;
-    for (; n; n--)
-      if (!skipValType(mod, r))
-        return false;
-    return true;
-  case 0x11:  // call_indirect
-  case 0x13: return r.readU32(in.a) && r.readU32(in.b);  // return_call_indirect
-  case 0x07:    // catch
-  case 0x08:    // throw
-  case 0x09:    // rethrow
-  case 0x18:    // delegate
-  case 0x0C:    // br
-  case 0x0D:    // br_if
-  case 0x10:    // call
-  case 0x12:    // return_call
-  case 0x14:    // call_ref
-  case 0x15:    // return_call_ref
-  case 0x20:    // local.get
-  case 0x21:    // local.set
-  case 0x22:    // local.tee
-  case 0x23:    // global.get
-  case 0x24:    // global.set
-  case 0x25:    // table.get
-  case 0x26:    // table.set
-  case 0x3F:    // memory.size
-  case 0x40:    // memory.grow
-  case 0xD2:    // ref.func
-  case 0xD5:    // br_on_null
-  case 0xD6: return r.readU32(in.a);  // br_on_non_null
-  case 0x41:
-    if (!r.readI32(i32))
-      return false;
-    in.a = (uint32_t)i32;
-    return true;
-  case 0x42:  // i64.const: the low and the high half
-    if (!r.readI64(i64))
-      return false;
-    in.a = (uint32_t)i64, in.b = (uint32_t)((uint64_t)i64 >> 32);
-    return true;
-  case 0xD0: return r.readI64(i64);  // ref.null
-  case 0x43: return r.skip(4);
-  case 0x44: return r.skip(8);
-  case 0xFC:
-    if (!r.readU32(in.sub))
-      return false;
-    if (in.sub == 8 || in.sub == 10 || in.sub == 12 || in.sub == 14)
-      return r.readU32(in.a) && r.readU32(in.b);
-    return in.sub < 9 || in.sub > 17 || r.readU32(in.a);
-  case 0xFD:
-    if (!r.readU32(in.sub))
-      return false;
-    if (in.sub <= 11 || in.sub == 92 || in.sub == 93)
-      return skipMemArg(mod, r);
-    if (in.sub >= 84 && in.sub <= 91)
-      return skipMemArg(mod, r) && r.skip(1);
-    if (in.sub == 12 || in.sub == 13)
-      return r.skip(16);
-    return in.sub < 21 || in.sub > 34 || r.skip(1);
-  case 0xFE:
-    if (!r.readU32(in.sub))
-      return false;
-    return in.sub == 3 ? r.skip(1) : skipMemArg(mod, r);
-  default: return (in.op < 0x28 || in.op > 0x3E) || skipMemArg(mod, r);
-  }
-}
-
-// What the code of a function needs around its body
-struct BodyInfo {
-  bool tryTable = false, call = false, callInLoop = false, loop = false, tail = false, complex = false, noTrap = true;
-  uint32_t selfCalls = 0;
-};
-
-static BodyInfo scanBody(const Module& mod, const FuncBody& fb, uint32_t self) {
-  BodyInfo bi;
-  CodeReader r{fb.code.data(), fb.code.size(), 0};
-  std::vector<bool> blocks;  // whether each is a loop
-  uint32_t loops = 0;
-  auto calls = [&] {
-    bi.call = true;
-    bi.callInLoop |= loops > 0;
-    bi.noTrap = false;
-  };
-  for (Instr in; nextInstr(mod, r, in);)
-    switch (in.op) {
-    case 0x06:
-    case 0x1F:
-      bi.tryTable = true;
-      bi.noTrap = false;
-      blocks.push_back(false);
-      break;
-    case 0x02:
-    case 0x04: blocks.push_back(false); break;
-    case 0x03:
-      bi.loop = true;
-      blocks.push_back(true);
-      loops++;
-      break;
-    case 0x0B:
-    case 0x18:
-      if (!blocks.empty()) {
-        loops -= blocks.back();
-        blocks.pop_back();
-      }
-      break;
-    case 0x10:
-      bi.selfCalls += in.a == self;
-      calls();
-      break;
-    case 0x14: calls(); break;
-    case 0x11:
-    case 0x13:
-      bi.tail |= in.op == 0x13;
-      calls();
-      bi.complex = true;
-      break;
-    case 0x08:
-    case 0x09:
-    case 0x12:
-    case 0x15:
-      bi.tail |= in.op == 0x12 || in.op == 0x15;
-      bi.complex = true;
-      bi.noTrap = false;
-      break;
-    case 0xFC: bi.noTrap &= in.sub < 8; break;
-    case 0xFD: bi.noTrap &= !(in.sub <= 11 || (in.sub >= 84 && in.sub <= 93)); break;
-    default:
-      if (in.op == 0x00 || in.op == 0x0A || in.op == 0xD4 || in.op == 0xFE || in.op == 0xFB || in.op == 0x25 || in.op == 0x26 ||
-          (in.op >= 0x28 && in.op <= 0x40) || (in.op >= 0x6D && in.op <= 0x70) || (in.op >= 0x7F && in.op <= 0x82) ||
-          (in.op >= 0xA8 && in.op <= 0xB1))
-        bi.noTrap = false;
-    }
-  return bi;
 }
 
 // A loop that calls nothing and goes on while `value rel bound`, where the value is a local that changes by `step` once in
@@ -961,6 +648,7 @@ struct WasmCode {
   std::vector<std::vector<Site>> sites;  // calls of functions without optimized code
   std::unordered_map<uint64_t, void*> loopFns;  // of function and loop
   std::vector<void*> compileFns;         // per type: compiles ctx->lazyIdx and calls it
+  void* firstCallFn = nullptr;           // the same for all types, of the first compiler
   std::vector<EntryFn> entries;          // per type
 
   WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options);
@@ -973,6 +661,8 @@ struct WasmCode {
   std::shared_ptr<Unit> lowerLoop(uint32_t func, uint32_t loop, std::string& err);
   std::shared_ptr<Unit> lowerFunc(uint32_t func, std::string& err);
   void* place(Unit& u);
+  void* placeBase(const BaseCode& code, std::string& err);
+  void* makeBase(uint32_t func, std::string& err);
   void setCode(uint32_t func, void* fn, bool isQuick);
   bool compileLater(uint32_t func, uint32_t loop, VmAsyncJit& helpers, std::string& err);
   std::vector<uint32_t> takeReady();
@@ -6425,8 +6115,11 @@ bool WasmCode::compile(IRModule& M, Vec<JitSym>& syms, int optLevel, Obj& obj, s
   return true;
 }
 
+CodeCounts codeCounts;
+
 bool WasmCode::Unit::compile(Target& T) {
   Obj obj;
+  (isQuick ? codeCounts.quick : codeCounts.optimized)++;
   img = compileIR(*M, syms, T, isQuick ? 1 : 2, isQuick, verifyIR, stop.get(), *cache, obj, err);
   if (img)
     fn = img->func(obj, root);
@@ -6439,8 +6132,118 @@ WasmCode::~WasmCode() {
     u->stop->store(true, std::memory_order_relaxed);
 }
 
+// Puts code of the first compiler into the cache. A call goes through an address behind the code if it can not reach
+void* WasmCode::placeBase(const BaseCode& code, std::string& err) {
+  constexpr u32 kStub = 8;  // jmp [rip + d], and the address of 8 bytes
+  std::vector<uint32_t> funcs;
+  for (const BaseCode::Call& c : code.calls)
+    funcs.push_back(c.func);
+  std::sort(funcs.begin(), funcs.end());
+  funcs.erase(std::unique(funcs.begin(), funcs.end()), funcs.end());
+  if (!makeStubs(funcs, err))
+    return nullptr;
+  std::vector<const void*> hosts;
+  for (const BaseCode::HostCall& c : code.hostCalls)
+    if (std::find(hosts.begin(), hosts.end(), c.fn) == hosts.end())
+      hosts.push_back(c.fn);
+
+  auto img = std::make_unique<JitImage>();
+  struct Job {
+    WasmCode& w;
+    const BaseCode& code;
+    const std::vector<uint32_t>& funcs;
+    const std::vector<const void*>& hosts;
+    JitImage& img;
+    u64 stubs;  // offsets
+    u64 slots;
+  } job{*this, code, funcs, hosts, *img, alignUp(code.bytes.size(), 8), 0};
+  job.slots = job.stubs + (funcs.size() + hosts.size()) * kStub;
+  img->place(*cache, job.slots + (funcs.size() + hosts.size()) * 8, [](void* ctx, u8* to, u64 at) {
+    const Job& j = *(const Job*)ctx;
+    JitImage& img = j.img;
+    std::memcpy(to, j.code.bytes.data(), j.code.bytes.size());
+    img.stubVA = at + j.stubs;
+    img.stubSize = kStub;
+    auto setRel = [&](u64 site, u64 target) {  // false: too far away
+      const i64 d = (i64)(target - (at + site + 4));
+      const i32 rel = (i32)d;
+      std::memcpy(to + site, &rel, 4);
+      return d == rel;
+    };
+    for (size_t k = 0; k < j.funcs.size() + j.hosts.size(); k++) {
+      const void* fn = k < j.funcs.size() ? j.w.out.stubFns[j.funcs[k]] : j.hosts[k - j.funcs.size()];
+      const u64 stub = j.stubs + k * kStub, slot = j.slots + k * 8;
+      const u8 jmp[kStub] = {0xFF, 0x25, 0, 0, 0, 0, 0xCC, 0xCC};
+      std::memcpy(to + stub, jmp, kStub);
+      setRel(stub + 2, at + slot);
+      std::memcpy(to + slot, &fn, 8);
+      if (k < j.funcs.size())
+        img.extGot.push(Pair<Sym, u64>{Sym{}, (u64)(uintptr_t)(to + slot)});
+    }
+    for (const BaseCode::Call& c : j.code.calls) {
+      const u32 k = (u32)(std::lower_bound(j.funcs.begin(), j.funcs.end(), c.func) - j.funcs.begin());
+      if (!setRel(c.at, (u64)(uintptr_t)j.w.out.stubFns[c.func]))
+        setRel(c.at, img.stubVA + k * kStub);
+      img.extRel32.push(JitExtCall{Sym{}, at + c.at - 1, k});
+    }
+    for (const BaseCode::HostCall& c : j.code.hostCalls) {
+      const u64 k = (u64)(std::find(j.hosts.begin(), j.hosts.end(), c.fn) - j.hosts.begin());
+      if (!setRel(c.at, (u64)(uintptr_t)c.fn))
+        setRel(c.at, img.stubVA + (j.funcs.size() + k) * kStub);
+    }
+  }, &job);
+  void* fn = img->base;
+  for (u32 i = 0; i < code.calls.size(); i++)
+    if (const uint32_t func = code.calls[i].func; !out.isOptimized[func])
+      sites[func].push_back({img.get(), i, true});
+  images.push_back(std::move(img));
+  return fn;
+}
+
+// The code of the first compiler, or null if it does not know something in the function
+void* WasmCode::makeBase(uint32_t func, std::string& err) {
+  if (!hasBaseCompiler() || func < numImportedFuncs || tier == Tier::Quick || tier == Tier::Optimized)
+    return nullptr;
+  const void* truncFns[16];
+  for (u32 k = 0; k < 16; k++)
+    truncFns[k] = kHostDescs[H_TRUNC_I32_F32_S + k].fn;
+  const BaseInput in{mod, func, numImportedFuncs, out.funcTypeIds, globalTypes, tableElemTypes, &out.callsLeft[func],
+                     &out.hotFns[func], kQuickRuns, truncFns, guardMem0, isPolled};
+  BaseCode code;
+  if (!baseCompile(in, code))
+    return nullptr;
+  codeCounts.first++;
+  return placeBase(code, err);
+}
+
 // Stubs for those functions that have neither code nor a stub
 bool WasmCode::makeStubs(const std::vector<uint32_t>& funcs, std::string& err) {
+  if (hasBaseCompiler()) {
+    std::vector<uint32_t> missing;
+    for (uint32_t f : funcs)
+      if (!out.stubFns[f])
+        missing.push_back(f);
+    if (missing.empty())
+      return true;
+    if (!firstCallFn) {
+      BaseCode code;
+      baseFirstCall(code);
+      firstCallFn = placeBase(code, err);
+      std::fill(compileFns.begin(), compileFns.end(), firstCallFn);
+    }
+    BaseCode code;
+    std::vector<size_t> at;
+    for (uint32_t f : missing) {
+      at.push_back(code.bytes.size());
+      baseStub(f, code.bytes);
+    }
+    u8* const fns = (u8*)placeBase(code, err);
+    for (size_t k = 0; k < missing.size(); k++) {
+      out.stubFns[missing[k]] = fns + at[k];
+      out.codeFns[missing[k]] = firstCallFn;
+    }
+    return true;
+  }
   WasmCompiler c(*this);
   std::vector<std::pair<uint32_t, u32>> stubs, firsts;  // function or type, and its index in the unit
   for (uint32_t f : funcs) {
@@ -6568,7 +6371,7 @@ void WasmCode::setCode(uint32_t func, void* fn, bool isQuick) {
   out.hasCode[func] = true;
   out.isOptimized[func] = !isQuick;
   out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
-  out.callsLeft[func] = !isQuick ? 0 : tier == Tier::Quick ? INT32_MAX : kQuickRuns;
+  out.callsLeft[func] = !isQuick ? 0 : tier == Tier::Quick || tier == Tier::First ? INT32_MAX : kQuickRuns;
   for (const Site& at : sites[func])
     patch(at, fn);
   if (!isQuick)
@@ -6638,6 +6441,13 @@ std::vector<uint32_t> WasmCode::takeReady() {
 bool WasmCode::makeFunc(uint32_t func, VmAsyncJit* helpers, std::string& err) {
   if (out.hasCode[func] && helpers && helpers->enabled)
     return compileLater(func, Unit::NO_LOOP, *helpers, err);
+  if (!out.hasCode[func])
+    if (void* fn = makeBase(func, err)) {
+      if (!makeStubs({func}, err))
+        return false;
+      setCode(func, fn, true);
+      return true;
+    }
   std::shared_ptr<Unit> u;
   if (!out.hasCode[func] && startsQuick(func)) {
     WasmCompiler c(*this);

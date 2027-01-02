@@ -452,8 +452,10 @@ struct CustomSection {
 };
 
 struct CompiledModule;
-// Which compiler makes the code of a module: the quick one first and the other for what runs often, or one alone for tests
+// Which compiler makes the code of a module: the first one and the optimizing one for what runs often, or one alone for
+// tests. The quick one is for what the first one does not know
 enum class Tier : uint8_t { Both,
+                            First,
                             Quick,
                             Optimized };
 struct CodeOptions {
@@ -915,6 +917,12 @@ static_assert(offsetof(WasmCtx, memBase) == 0);
 using EntryFn = void (*)(WasmCtx* ctx, uint64_t* args, uint64_t* res, void* fn);
 
 struct WasmCode;
+
+// How many functions each compiler has made code for in this process
+struct CodeCounts {
+  std::atomic<uint32_t> first{0}, quick{0}, optimized{0};
+};
+extern CodeCounts codeCounts;
 
 // Leaves a call that ended in a trap, and does not return
 using TrapExit = void (*)(void* host, Instance* inst, int32_t trap);

@@ -2893,7 +2893,7 @@ int main(int argc, char** argv) {
       isSpec = true;
     else if (std::strncmp(argv[i], "--tier=", 7) == 0) {
       bothTiers = false;
-      spec.tier = !std::strcmp(argv[i] + 7, "quick") ? rivr_wasm::Tier::Quick : !std::strcmp(argv[i] + 7, "optimized") ? rivr_wasm::Tier::Optimized : rivr_wasm::Tier::Both;
+      spec.tier = !std::strcmp(argv[i] + 7, "first") ? rivr_wasm::Tier::First : !std::strcmp(argv[i] + 7, "quick") ? rivr_wasm::Tier::Quick : !std::strcmp(argv[i] + 7, "optimized") ? rivr_wasm::Tier::Optimized : rivr_wasm::Tier::Both;
     } else if (std::strncmp(argv[i], "--jobs=", 7) == 0)
       spec.jobs = std::max(1, std::atoi(argv[i] + 7));
     else if (std::strncmp(argv[i], "--seconds=", 10) == 0)
