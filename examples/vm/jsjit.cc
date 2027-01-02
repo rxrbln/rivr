@@ -2733,6 +2733,7 @@ struct JSIntrinsics {
   JSVal fnBufWriteU32LE = JS_UNDEF, fnBufWriteU32BE = JS_UNDEF, fnBufWriteI32LE = JS_UNDEF, fnBufWriteI32BE = JS_UNDEF;
   JSVal fnArrIter = JS_UNDEF, fnHasInstance = JS_UNDEF, cachedArrIter = JS_UNDEF;
   u64 cachedArrIterEpoch = 0;
+  u64 arrCtorEpoch = ~0ull;  // as long as the names `constructor` of prototypes are as then, that of arrays is the built-in one
   JSVal objProtoDefValOf = JS_UNDEF, objProtoDefToStr = JS_UNDEF;
   bool bufProtoReady = false, hashProtosReady = false, asyncIterInited = false;
   // All that the collector has to know
@@ -4221,6 +4222,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal valTypeUndef = JS_UNDEF, valTypeBool = JS_UNDEF, valTypeNum = JS_UNDEF, valTypeStr = JS_UNDEF;
   JSVal valTypeObj = JS_UNDEF, valTypeFunc = JS_UNDEF, valTypeSym = JS_UNDEF, valTypeBigint = JS_UNDEF;
   bool customHasInstance = false;
+  bool customSpecies = false;  // some constructor has a Symbol.species that is not the built-in one
   bool hasAnyTypedArray = false;
   u32 propPrototype = 0, propConstructor = 0, propProto = 0, propMessage = 0, propName = 0, propStack = 0, propCause = 0;
   u32 propValue = 0, propDone = 0, propNext = 0, propReturn = 0, propThen = 0, propDefault = 0, propEsModule = 0;
@@ -10894,6 +10896,8 @@ struct JSRuntime : JSIntrinsics {
       noteConstObjMut(o, pid);
     if (pid == propSymHasInstance)
       noteCustomHasInstance();
+    if (pid == propSymSpecies)
+      customSpecies = true;
     if (pid >= pidHasAccessor.size())
       pidHasAccessor.resize(pid + 1, 0);
     pidHasAccessor[pid] = 1;
@@ -13284,6 +13288,8 @@ struct JSRuntime : JSIntrinsics {
       eraseOwnKey(o, pid);
       if (pid == propSymHasInstance)
         noteCustomHasInstance();
+      if (pid == propSymSpecies)
+        customSpecies = true;
       if (o->flags & OBJ_HAS_META) {
         if (auto it = propMeta.find(o); it != propMeta.end())
           it->second.erase(pid);
@@ -15409,27 +15415,55 @@ static JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->arrSetAt(arr, (u32)i, val);
   return th;
 }
+// SpeciesConstructor (ECMA-262 7.3.22), undefined for the built-in one
+static JSVal speciesCtor(JSRuntime* rt, JSVal obj, JSClosure* builtin) {
+  const JSVal own = fromPtr(TAG_FUNC, builtin), ctor = rt->getProp(obj, rt->propConstructor);
+  if (ctor == JS_UNDEF || (ctor == own && !rt->customSpecies))
+    return JS_UNDEF;
+  if (!isObjectLike(ctor))
+    rt->throwTypeError("The .constructor property is not an object");
+  const JSVal species = rt->getProp(ctor, rt->propSymSpecies);
+  if (isNullish(species) || species == own)
+    return JS_UNDEF;
+  if (!isConstructorVal(rt, species))
+    rt->throwTypeError("object.constructor[Symbol.species] is not a constructor");
+  return species;
+}
 static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = nullptr) {
   if (plain)
     *plain = true;
   const JSArray* from = isTag(orig, TAG_ARR) ? asPtr<JSArray>(orig) : nullptr;
+  const auto made = [&] { return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from)); };
   if (!rt->isArrayVal(orig))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
-  JSVal ctor = rt->getProp(orig, rt->propConstructor);
+    return made();
+  JSVal ctor = JS_UNDEF;
+  // Mostly the array has nothing of its own, and the prototype its constructor as before
+  if (from && !(from->flags & (ARR_CUSTOM_PROTO | ARR_HAS_PROPS)) && rt->arrCtorEpoch == rt->propProtoEp(rt->propConstructor)) {
+    if (!rt->customSpecies)
+      return made();
+    ctor = fromPtr(TAG_FUNC, rt->arrayCtor);
+  } else {
+    ctor = rt->getProp(orig, rt->propConstructor);
+    if (from && ctor == fromPtr(TAG_FUNC, rt->arrayCtor) && rt->getObjProp(rt->arrProto, rt->propConstructor) == ctor && !rt->objHasOwnAcc(rt->arrProto, rt->propConstructor))
+      rt->arrCtorEpoch = rt->propProtoEp(rt->propConstructor);
+  }
   // That of another realm counts as none
-  if (ctor == JS_UNDEF || (isTag(ctor, TAG_FUNC) && asPtr<JSClosure>(ctor) == rt->intrinsics(rt->realmOfFunc(asPtr<JSClosure>(ctor))).arrayCtor))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
+  if (ctor == JS_UNDEF)
+    return made();
+  if (isTag(ctor, TAG_FUNC))
+    if (const u32 realm = rt->realmOfFunc(asPtr<JSClosure>(ctor)); asPtr<JSClosure>(ctor) == rt->intrinsics(realm).arrayCtor && (realm != rt->curRealm || !rt->customSpecies))
+      return made();
   if (!isObjectLike(ctor))
-    rt->throwTypeError("Species constructor is not an object");
-  JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
-  if (isNullish(sp))
-    return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
-  if (!isConstructorVal(rt, sp))
-    rt->throwTypeError("Symbol.species is not a constructor");
+    rt->throwTypeError("object.constructor[Symbol.species] is not a constructor");
+  const JSVal species = rt->getProp(ctor, rt->propSymSpecies);
+  if (isNullish(species) || species == fromPtr(TAG_FUNC, rt->arrayCtor))
+    return made();
+  if (!isConstructorVal(rt, species))
+    rt->throwTypeError("object.constructor[Symbol.species] is not a constructor");
   if (plain)
     *plain = false;
-  JSVal lenV = fromNum((double)len);
-  return rt->construct(sp, &lenV, 1);
+  const JSVal lenV = fromNum((double)len);
+  return rt->construct(species, &lenV, 1);
 }
 [[gnu::noinline]] static JSVal natArrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
@@ -17420,21 +17454,12 @@ static JSClosure* taDefaultCtor(JSRuntime* rt, u32 kind) {
   }
 }
 // The constructor of new typed arrays made from this one, undefined for the built-in one of the kind
-// SpeciesConstructor: undefined for the default one
-static JSVal speciesCtor(JSRuntime* rt, JSVal orig, JSVal defCtor) {
-  const JSVal ctor = rt->getProp(orig, rt->propConstructor);
-  if (ctor == JS_UNDEF || ctor == defCtor)
-    return JS_UNDEF;
-  if (!isObjectLike(ctor))
-    rt->throwTypeError("Species constructor is not an object");
-  const JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
-  if (isNullish(sp) || sp == defCtor)
-    return JS_UNDEF;
-  if (!isConstructorVal(rt, sp))
-    rt->throwTypeError("Symbol.species is not a constructor");
-  return sp;
+static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) {
+  JSClosure* const builtin = taDefaultCtor(rt, kind);
+  if (rt->getProtoVal(fromPtr(TAG_FUNC, builtin)) != fromPtr(TAG_FUNC, rt->taCtor))  // has the getter
+    rt->customSpecies = true;
+  return speciesCtor(rt, orig, builtin);
 }
-static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) { return speciesCtor(rt, orig, fromPtr(TAG_FUNC, taDefaultCtor(rt, kind))); }
 static JSVal taSpeciesCreate(JSRuntime* rt, JSVal orig, u32 kind, u32 len) {
   const JSVal sp = taSpeciesCtor(rt, orig, kind);
   if (sp == JS_UNDEF)
@@ -21661,15 +21686,9 @@ static JSVal natMatchAllNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   rt->gcTop = gf.prev;
   return res;
 }
-// A new expression from one with other flags, by the constructor that the old one names
-static JSVal reSpeciesNew(JSRuntime* rt, JSVal rx, JSVal flags) {
-  JSVal ctor = rt->getProp(rx, rt->propConstructor), species = JS_UNDEF;
-  if (ctor != JS_UNDEF) {
-    if (!isObjectLike(ctor))
-      rt->throwTypeError("The .constructor property is not an object");
-    species = rt->getProp(ctor, rt->propSymSpecies);
-  }
-  JSVal roots[3] = {rx, flags, isNullish(species) ? fromPtr(TAG_FUNC, rt->reCtor) : species};
+// A new expression from one with other flags, by what speciesCtor() says about the old one
+static JSVal reSpeciesNew(JSRuntime* rt, JSVal species, JSVal rx, JSVal flags) {
+  JSVal roots[3] = {rx, flags, species == JS_UNDEF ? fromPtr(TAG_FUNC, rt->reCtor) : species};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   JSVal res = rt->construct(roots[2], roots, 2);
@@ -21683,10 +21702,11 @@ static JSVal natReSymMatchAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
   roots[1] = toStrVal(rt, roots[1]);
+  roots[3] = speciesCtor(rt, roots[0], rt->reCtor);
   roots[2] = toStrVal(rt, rt->getProp(roots[0], rt->internProp("flags")));
   const std::string_view fl = strView(asPtr<JSString>(roots[2]));
   const bool global = fl.find('g') != fl.npos, uni = fl.find_first_of("uv") != fl.npos;
-  roots[2] = reSpeciesNew(rt, roots[0], roots[2]);
+  roots[2] = reSpeciesNew(rt, roots[3], roots[0], roots[2]);
   rt->setProp(roots[2], rt->propLastIndex, fromNum(toLengthNum(rt, rt->getProp(roots[0], rt->propLastIndex))), nullptr, true);
   JSObject* it = rt->newObject(0, rt->reStrIterProto);
   roots[3] = fromPtr(TAG_OBJ, it);
@@ -21774,7 +21794,8 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, roots, 6};
   rt->gcTop = &gf;
   roots[1] = toStrVal(rt, roots[1]);
-  const bool plain = isPlainRe(rt, roots[0]) && rt->getProp(roots[0], rt->propConstructor) == fromPtr(TAG_FUNC, rt->reCtor);
+  roots[4] = speciesCtor(rt, roots[0], rt->reCtor);
+  const bool plain = roots[4] == JS_UNDEF && isPlainRe(rt, roots[0]);
   bool uni = false;
   if (!plain) {
     roots[3] = toStrVal(rt, rt->getProp(roots[0], rt->internProp("flags")));
@@ -21782,7 +21803,7 @@ static JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     uni = fl.find_first_of("uv") != fl.npos;
     if (fl.find('y') == fl.npos)
       roots[3] = fromPtr(TAG_STR, rt->newString(std::string(fl) + 'y'));
-    roots[3] = reSpeciesNew(rt, roots[0], roots[3]);
+    roots[3] = reSpeciesNew(rt, roots[4], roots[0], roots[3]);
   }
   const u32 lim = roots[2] == JS_UNDEF ? UINT32_MAX : (u32)vmToInt32(rt->toNumberVal(roots[2]));
   JSArray* out = rt->newArray(0);
@@ -24813,6 +24834,8 @@ static bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const Pr
       rt->markPidRO(pid);
     if (pid == rt->propSymHasInstance)
       rt->customHasInstance = true;
+    if (pid == rt->propSymSpecies)
+      rt->customSpecies = true;
     if (pid == rt->propCall)
       rt->anyFuncOwnCall = true;
     if (pid == rt->propApply) {
@@ -24915,6 +24938,8 @@ static bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const Pr
     rt->markPidRO(pid);
   if (pid == rt->propSymHasInstance)
     rt->customHasInstance = true;
+  if (pid == rt->propSymSpecies)
+    rt->customSpecies = true;
   rt->bumpObjMetaEpochObj(o);
   if (o->flags & OBJ_PROTO) {
     rt->bumpProtoEpochProp(pid);
@@ -26234,9 +26259,8 @@ static JSVal natAbSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
   const int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
   const u32 cnt = e > s ? (u32)(e - s) : 0;
-  const JSVal ctor = rt->getObjProp(Shared ? rt->sabProto : rt->abProto, rt->propConstructor);
   JSVal out;
-  if (const JSVal sp = speciesCtor(rt, th, ctor); sp == JS_UNDEF) {
+  if (const JSVal sp = speciesCtor(rt, th, Shared ? rt->sabCtor : rt->abCtor); sp == JS_UNDEF) {
     out = fromPtr(TAG_OBJ, rt->newArrayBuffer(cnt, Shared));
   } else {
     const JSVal arg = fromNum((double)cnt);
@@ -28776,33 +28800,25 @@ static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->throwTypeError("Promise.prototype.then called on non-Promise");
   JSVal onF = n > 0 ? a[0] : JS_UNDEF;
   JSVal onR = n > 1 ? a[1] : JS_UNDEF;
-  JSVal ctor = rt->getProp(th, rt->propConstructor);
-  if (ctor != JS_UNDEF && ctor != fromPtr(TAG_FUNC, rt->promiseCtor)) {
-    if (!isObjectLike(ctor))
-      rt->throwTypeError("Species constructor is not an object");
-    JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
-    if (!isNullish(sp) && sp != fromPtr(TAG_FUNC, rt->promiseCtor)) {
-      if (!isConstructorVal(rt, sp))
-        rt->throwTypeError("Symbol.species is not a constructor");
-      JSVal roots[6] = {th, onF, onR, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-      GcFrame gf{rt->gcTop, roots, 6};
-      rt->gcTop = &gf;
-      newPromiseOf(rt, sp, roots + 3);
-      const JSVal resProm = roots[3], resFn = roots[4], rejFn = roots[5];
-      JSClosure* fWrap = rt->newClosure(nullptr, natPromSpeciesFwd, 4);
-      fWrap->upvals[0] = rt->newUpval(onF);
-      fWrap->upvals[1] = rt->newUpval(resFn);
-      fWrap->upvals[2] = rt->newUpval(rejFn);
-      fWrap->upvals[3] = rt->newUpval(JS_FALSE);
-      JSClosure* rWrap = rt->newClosure(nullptr, natPromSpeciesFwd, 4);
-      rWrap->upvals[0] = rt->newUpval(onR);
-      rWrap->upvals[1] = rt->newUpval(resFn);
-      rWrap->upvals[2] = rt->newUpval(rejFn);
-      rWrap->upvals[3] = rt->newUpval(JS_TRUE);
-      rt->promiseThen(asPtr<JSObject>(th), fromPtr(TAG_FUNC, fWrap), fromPtr(TAG_FUNC, rWrap));
-      rt->gcTop = gf.prev;
-      return resProm;
-    }
+  if (const JSVal sp = speciesCtor(rt, th, rt->promiseCtor); sp != JS_UNDEF) {
+    JSVal roots[6] = {th, onF, onR, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+    GcFrame gf{rt->gcTop, roots, 6};
+    rt->gcTop = &gf;
+    newPromiseOf(rt, sp, roots + 3);
+    const JSVal resProm = roots[3], resFn = roots[4], rejFn = roots[5];
+    JSClosure* fWrap = rt->newClosure(nullptr, natPromSpeciesFwd, 4);
+    fWrap->upvals[0] = rt->newUpval(onF);
+    fWrap->upvals[1] = rt->newUpval(resFn);
+    fWrap->upvals[2] = rt->newUpval(rejFn);
+    fWrap->upvals[3] = rt->newUpval(JS_FALSE);
+    JSClosure* rWrap = rt->newClosure(nullptr, natPromSpeciesFwd, 4);
+    rWrap->upvals[0] = rt->newUpval(onR);
+    rWrap->upvals[1] = rt->newUpval(resFn);
+    rWrap->upvals[2] = rt->newUpval(rejFn);
+    rWrap->upvals[3] = rt->newUpval(JS_TRUE);
+    rt->promiseThen(asPtr<JSObject>(th), fromPtr(TAG_FUNC, fWrap), fromPtr(TAG_FUNC, rWrap));
+    rt->gcTop = gf.prev;
+    return resProm;
   }
   return rt->promiseThen(asPtr<JSObject>(th), onF, onR);
 }
@@ -28813,8 +28829,6 @@ static JSVal callThen(JSRuntime* rt, JSVal th, JSVal onF, JSVal onR) {
   return isTag(then, TAG_FUNC) && asPtr<JSClosure>(then)->native == natPromiseThen ? natPromiseThen(rt, th, fns, 2) : rt->call(then, th, fns, 2);
 }
 static JSVal natPromiseCatch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!asNativeVal<JSPromise, NK_PROMISE>(th))
-    rt->throwTypeError("Promise.prototype.catch called on non-Promise");
   return callThen(rt, th, JS_UNDEF, n > 0 ? a[0] : JS_UNDEF);
 }
 // A call of resolve or reject of a class that extends Promise
@@ -28872,51 +28886,38 @@ static JSVal natFinReturnVal(JSRuntime* rt, JSVal, const JSVal*, u32) {
 static JSVal natFinThrowErr(JSRuntime* rt, JSVal, const JSVal*, u32) {
   rt->throwVal(rt->curNativeCl->upvals[0]->val);
 }
-static JSVal natFinOnFulfilled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[4] = {rt->curNativeCl->upvals[0]->val, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+// The two functions of finally(), upvalues: the callback and the constructor (ECMA-262 27.2.5.3)
+template <bool Rejected>
+static JSVal natFinally(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  const JSClosure* cl = rt->curNativeCl;
+  JSVal roots[4] = {cl->upvals[1]->val, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSVal finRes = rt->call(roots[0], JS_UNDEF, nullptr, 0);
-  roots[2] = finRes;
-  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &roots[2], 1);
-  roots[2] = pr;
-  JSClosure* retCl = rt->newClosure(nullptr, natFinReturnVal, 1);
-  retCl->upvals[0] = rt->newUpval(roots[1]);
-  roots[3] = fromPtr(TAG_FUNC, retCl);
-  JSVal r = rt->promiseThen(asPtr<JSObject>(roots[2]), roots[3], JS_UNDEF);
-  rt->gcTop = gf.prev;
-  return r;
-}
-static JSVal natFinOnRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[4] = {rt->curNativeCl->upvals[0]->val, n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 4};
-  rt->gcTop = &gf;
-  JSVal finRes = rt->call(roots[0], JS_UNDEF, nullptr, 0);
-  roots[2] = finRes;
-  JSVal pr = natPromiseResolve(rt, JS_UNDEF, &roots[2], 1);
-  roots[2] = pr;
-  JSClosure* thrCl = rt->newClosure(nullptr, natFinThrowErr, 1);
-  thrCl->upvals[0] = rt->newUpval(roots[1]);
-  roots[3] = fromPtr(TAG_FUNC, thrCl);
-  JSVal r = rt->promiseThen(asPtr<JSObject>(roots[2]), roots[3], JS_UNDEF);
+  roots[2] = rt->call(cl->upvals[0]->val, JS_UNDEF, nullptr, 0);
+  roots[2] = natPromiseResolve(rt, roots[0], &roots[2], 1);
+  JSClosure* const after = rt->newClosure(nullptr, Rejected ? natFinThrowErr : natFinReturnVal, 1);
+  roots[3] = fromPtr(TAG_FUNC, after);
+  after->upvals[0] = rt->newUpval(roots[1]);
+  const JSVal r = callThen(rt, roots[2], roots[3], JS_UNDEF);
   rt->gcTop = gf.prev;
   return r;
 }
 static JSVal natPromiseFinally(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!asNativeVal<JSPromise, NK_PROMISE>(th))
-    rt->throwTypeError("Promise.prototype.finally called on non-Promise");
-  const JSVal fn = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th))
+    rt->throwTypeError("Promise.prototype.finally called on a non-object");
+  const JSVal species = speciesCtor(rt, th, rt->promiseCtor), fn = n ? rt->asFunc(a[0]) : JS_UNDEF;
   if (fn == JS_UNDEF)
     return callThen(rt, th, n ? a[0] : JS_UNDEF, n ? a[0] : JS_UNDEF);
-  JSVal roots[4] = {th, fn, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 4};
+  JSVal roots[5] = {th, fn, species == JS_UNDEF ? fromPtr(TAG_FUNC, rt->promiseCtor) : species, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
   for (int i = 0; i < 2; i++) {
-    JSClosure* on = rt->newClosure(nullptr, i ? natFinOnRejected : natFinOnFulfilled, 1);
-    roots[2 + i] = fromPtr(TAG_FUNC, on);
+    JSClosure* on = rt->newClosure(nullptr, i ? natFinally<true> : natFinally<false>, 2);
+    roots[3 + i] = fromPtr(TAG_FUNC, on);
     on->upvals[0] = rt->newUpval(fn);
+    on->upvals[1] = rt->newUpval(roots[2]);
   }
-  const JSVal res = callThen(rt, th, roots[2], roots[3]);
+  const JSVal res = callThen(rt, th, roots[3], roots[4]);
   rt->gcTop = gf.prev;
   return res;
 }
@@ -32894,7 +32895,7 @@ static JSVal natExportStar(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 void JSRuntime::initBuiltins() {
   nativeRealm = curRealm;
-  const bool first = !curRealm, hadGc = gcEnabled;  // the later ones share names, symbols and shapes with it
+  const bool first = !curRealm, hadGc = gcEnabled, hadSpecies = customSpecies;  // the later ones share names, symbols and shapes with it
   if (first && builtinsInitialized)
     return;
   builtinsInitialized = true;
@@ -33823,7 +33824,6 @@ void JSRuntime::initBuiltins() {
   abortCtrlCtor = mkCtor("AbortController", natAbortCtrlCtor, abortCtrlProto);
 
   abCtor = mkCtor("ArrayBuffer", natAbCtor, abProto);
-  defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   abCtor->flags |= CL_NEW_ONLY;
   defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   addMethod(abCtor->props, "isView", natAbIsView, 1);
@@ -34269,6 +34269,7 @@ void JSRuntime::initBuiltins() {
   }
   nativeRealm = kAnyRealm;
   gcEnabled = first || hadGc;
+  customSpecies = hadSpecies;
 }
 void JSRuntime::setBuiltinGlobal(const char* name, JSVal v) {
   if (!curRealm) {
@@ -35942,8 +35943,10 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       setObjProp(sabCtor->props, propPrototype, fromPtr(TAG_OBJ, sabProto));
       setObjSlowFlags(sabCtor->props, OBJ_HAS_META);
       propMeta[sabCtor->props][propPrototype] = PropMeta{false, false, false};
-      setBuiltinPropH(this, sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
+      const bool hadSpecies = customSpecies;
       defineBuiltinAccH(this, sabCtor->props, propSymSpecies, natSelfIter, false);
+      customSpecies = hadSpecies;
+      setBuiltinPropH(this, sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
       sabProto->flags |= OBJ_HAS_META;
       ObjSlabPool::markSlow(sabProto);
       propMeta[sabProto][propConstructor] = PropMeta{true, false, true};
@@ -89840,6 +89843,78 @@ boolean TypeError TypeError TypeError false false false undefined TypeError
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Symbol.species of built-in constructors, the line of %TypedArray%[Symbol.species] by ECMA-262. The results are those of node
+static const char* kSpecScript = R"JS(
+var bad;
+{
+// Symbol.species
+const out = [], log = (...a) => { let r = ""; for (const x of a) r += (typeof x === "string" ? x : x && typeof x === "object" ? "obj " + (x.constructor ? x.constructor.name : "") : String(x)) + " "; out.push(r.trimEnd()); }; const t = f => { try { return f(); } catch (e) { return e.name; } };
+class Foo extends Array { } const D = (C, v) => Object.defineProperty(C, Symbol.species, { value: v, configurable: true }), old = {}; for (const C of [Array, Map, Promise, RegExp, ArrayBuffer, Object.getPrototypeOf(Uint8Array)]) old[C.name] = Object.getOwnPropertyDescriptor(C, Symbol.species);
+const run = () => { const a = [3, 1, 2], id = x => x; let r = ""; for (const m of ["slice", "concat", "filter", "map", "splice", "flat", "flatMap"]) { let q; try { q = m === "filter" || m === "map" || m === "flatMap" ? a[m](id) : a[m](); q = q.constructor.name; } catch (e) { q = e.name; } r += q + " "; } log(r); };
+for (let i = 0; i < 300; i++) [1].slice(); run(); D(Array, Foo); run(); D(Array, undefined); run(); D(Array, null); run(); D(Array, 5); log(t(() => [1].slice())); D(Array, () => 1); log(t(() => [1].map(x => x))); D(Array, function (n) { return { n, constructor: { name: "obj" + n } }; }); run(); Object.defineProperty(Array, Symbol.species, old.Array); run(); delete Array[Symbol.species]; run(); Object.defineProperty(Array, Symbol.species, old.Array); run();
+const a = [1, 2]; a.constructor = Foo; log(a.slice().constructor.name, [1].slice().constructor.name); a.constructor = undefined; log(a.slice().constructor.name); a.constructor = { [Symbol.species]: Foo }; log(a.map(x => x) instanceof Foo); a.constructor = 1; log(t(() => a.slice()));
+const pc = Array.prototype.constructor; Array.prototype.constructor = Foo; run(); Array.prototype.constructor = Object; run(); delete Array.prototype.constructor; run(); Array.prototype.constructor = pc; run();
+const TA = Object.getPrototypeOf(Uint8Array), u = new Uint8Array([1, 2, 3]); class U2 extends Uint8Array { } const tt = () => log(u.slice().constructor.name, u.map(x => x).constructor.name, u.filter(x => x).constructor.name, u.subarray(1).constructor.name); tt(); D(TA, U2); tt(); D(Uint8Array, Uint16Array); log(t(tt)); delete Uint8Array[Symbol.species]; Object.defineProperty(TA, Symbol.species, old.TypedArray); tt();
+class P2 extends Promise { } D(Promise, P2); log(Promise.resolve(1).then(x => x).constructor.name, Promise.resolve(1).finally(x => x).constructor.name, Promise.resolve(1).catch(x => x).constructor.name); D(Promise, undefined); log(Promise.resolve(1).then(x => x).constructor.name); D(Promise, 1); log(t(() => Promise.resolve(1).then())); Object.defineProperty(Promise, Symbol.species, old.Promise); log(Promise.resolve(1).then(x => x).constructor.name);
+class AB extends ArrayBuffer { } D(ArrayBuffer, AB); log(new ArrayBuffer(8).slice(1).constructor.name); D(ArrayBuffer, Array); log(t(() => new ArrayBuffer(8).slice(1))); Object.defineProperty(ArrayBuffer, Symbol.species, old.ArrayBuffer); log(new ArrayBuffer(8).slice(1).constructor.name);
+let n = 0; class R2 extends RegExp { exec(s) { n++; return super.exec(s); } } D(RegExp, R2); log("a,b,c".split(/,/).join("|"), n > 0, [..."a1b2".matchAll(/\d/g)].length, n); Object.defineProperty(RegExp, Symbol.species, old.RegExp); n = 0; log("a,b,c".split(/,/).join("|"), n); { const r = /,/; r.constructor = R2; log("a,b".split(r).join("|"), n > 0); }
+class SB extends SharedArrayBuffer { } log(Object.getOwnPropertyNames(SharedArrayBuffer).join(), typeof Object.getOwnPropertyDescriptor(SharedArrayBuffer, Symbol.species), new SB(4).slice(1).constructor.name, new SharedArrayBuffer(4).slice(1).byteLength); D(SharedArrayBuffer, ArrayBuffer); log(t(() => new SharedArrayBuffer(4).slice(1)));
+for (const C of [class extends ArrayBuffer { constructor(n) { super(n - 1); } }, class extends ArrayBuffer { constructor(n) { super(n + 5); } }]) { const b = new ArrayBuffer(8); b.constructor = { [Symbol.species]: C }; log(t(() => b.slice(2).byteLength)); } { const b = new ArrayBuffer(8); b.constructor = { [Symbol.species]: function () { return b; } }; log(t(() => b.slice(2))); b.constructor = { [Symbol.species]: function (n) { const q = new ArrayBuffer(n); b.transfer(); return q; } }; log(t(() => b.slice(2))); }
+Object.setPrototypeOf(Uint16Array, class { static get [Symbol.species]() { return Uint32Array; } }); log(new Uint16Array(3).slice().constructor.name); Object.setPrototypeOf(Uint16Array, TA); log(new Uint16Array(3).slice().constructor.name);
+const order = []; class P3 extends Promise { then(a, b) { order.push("then3"); return super.then(a, b); } static resolve(x) { order.push("resolve3"); return super.resolve(x); } }
+const th = { then(a, b) { order.push("own " + typeof a + typeof b); return "ret"; }, constructor: P3 }; log(Promise.prototype.finally.call(th, () => 1), Promise.prototype.finally.call(th, 5), Promise.prototype.catch.call(th, 1)); for (const v of [1, undefined, {}]) log(t(() => Promise.prototype.finally.call(v, () => 1)), t(() => Promise.prototype.catch.call(v, () => 1)));
+(async () => { order.push(await P3.resolve(1).finally(() => 2)); order.push(await P3.reject(3).finally(() => P3.resolve(4)).catch(e => "c" + e)); order.push(await Promise.reject(5).finally(() => { throw 6; }).catch(e => "d" + e)); order.push(P3.resolve(1).finally(() => 1) instanceof P3); await 1; log(order.join()); })();
+bad = "never ended";
+(async () => { for (let i = 0; i < 20000; i++) await i; bad = "";
+const all = out.join("\n"), want = `Array Array Array Array Array Array Array
+Foo Foo Foo Foo Foo Foo Foo
+Array Array Array Array Array Array Array
+Array Array Array Array Array Array Array
+TypeError
+TypeError
+obj3 obj0 obj0 obj3 obj0 obj0 obj0
+Array Array Array Array Array Array Array
+Array Array Array Array Array Array Array
+Array Array Array Array Array Array Array
+Foo Array
+Array
+true
+TypeError
+Foo Foo Foo Foo Foo Foo Foo
+Object Object Object Object Object Object Object
+Object Object Object Object Object Object Object
+Array Array Array Array Array Array Array
+Uint8Array Uint8Array Uint8Array Uint8Array
+U2 U2 U2 U2
+RangeError
+Uint8Array Uint8Array Uint8Array Uint8Array
+P2 P2 P2
+Promise
+TypeError
+Promise
+AB
+TypeError
+ArrayBuffer
+a|b|c true 2 8
+a|b|c 0
+a|b true
+length,name,prototype object SB 3
+TypeError
+TypeError
+11
+TypeError
+TypeError
+Uint32Array
+Uint16Array
+ret ret ret
+TypeError TypeError
+TypeError TypeError
+TypeError TypeError
+own functionfunction,own numbernumber,own undefinednumber,resolve3,then3,then3,then3,then3,1,then3,then3,resolve3,then3,then3,then3,c3,d6,resolve3,then3,true,then3 `;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+})();
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101151,6 +101226,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
     ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
     ok &= runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr);
+    ok &= runScriptRegressions("Symbol.species", {kSpecScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
