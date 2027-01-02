@@ -6242,6 +6242,53 @@ for (let i = 1; i < 40; i++) {
 (0, eval)("var gone = 1"); delete globalThis.gone; (0, eval)("var gone = 1"); T("global", globalThis.gone, 1); delete globalThis.gone;
 bad.shift(); bad.length = Math.min(bad.length, 12);
 )JS";
+static const char* const kSiblingScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// closures of one function that the same closure made, with more captures than fit into a closure
+function outer(z) {
+  let a = z, b = 1, c = 2, d = 3, e = 4, f = 5, g = 6, h = 7, i = 8, j = 9, k = 10, l = 11, m = 12, n = 13, o = 14, p = 15, q = 16, r = 17, late;
+  const sum = () => a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r;
+  const make = () => ({ get: () => a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r, set: v => { a = v; b = c = d = e = f = g = h = i = j = k = l = m = n = o = p = q = r = 1; },
+    gen: function* () { yield a + b + c + d + e + f + g + h + i + j; a++; yield k + l + m + n + o + p + q + r + a; }, later: () => late + a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r,
+    ev: s => eval(s), self() { return this === undefined ? 0 : a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r + this.x; }, x: 1 });
+  const loop = () => { const all = []; for (let t = 0; t < 3; t++) all.push(() => t + a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r); return all; };
+  return { make, sum, loop, late: v => { late = v; } };
+}
+for (let round = 0; round < 60; round++) {
+  const A = outer(0), B = outer(1000), x = A.make(), y = A.make(), u = B.make(), v = B.make();
+  T("own", [x.get(), y.get(), u.get(), v.get()], "153,153,1153,1153");
+  let err = ""; try { x.later(); } catch (e) { err = e.name; } T("undefined yet", err, ""); A.late(5); T("late", [x.later(), y.later(), Number.isNaN(u.later())], "158,158,true");
+  T("loop", A.loop().map(w => w()).concat(B.loop().map(w => w())), "153,154,155,1153,1154,1155");
+  const s1 = x.gen(), s2 = y.gen(); T("generators", [s1.next().value, s2.next().value, s1.next().value, s2.next().value], "45,45,109,110");
+  T("eval", [x.ev("a + r"), y.ev("var w = a; w + 1"), x.ev("typeof w")], "19,3,undefined");
+  T("this", [x.self(), y.self.call({ x: 7 })], "156,162");
+  y.set(3); T("written", [x.get(), y.get(), A.sum(), u.get(), B.sum()], "20,20,20,1153,1153");
+  const many = []; for (let t = 0; t < 40; t++) many.push(A.make()); many[7].set(t7 = round); T("many", many.map(w => w.get()).filter(w => w !== round + 17).length, 0);
+}
+var t7; bad.shift(); bad.length = Math.min(bad.length, 12);
+)JS";
+// The closures of one function that one closure made have one array, as long as one of them is there
+[[gnu::noinline, gnu::cold]] static bool runSiblingRegressions() {
+  JSRuntime rt(false);
+  const std::string src = "{" + std::string(kSiblingScript).replace(0, std::string(kSiblingScript).find("function outer"), "") + "}";
+  const std::string head = src.substr(1, src.find("for (let round") - 1);
+  bool ok = evalRegression(rt, (head + "var A = outer(0), x = A.make().get, y = A.make().get, other = outer(0).make().get;").c_str(), false);
+  const auto closure = [&](const char* name) { return asPtr<JSClosure>(rt.globals[rt.internScopeGlobal(name)]); };
+  const size_t refs = ok ? SharedUpvals::of(closure("x")->upvals)->refs : 0;
+  if (ok && (closure("x")->upvals != closure("y")->upvals || closure("x")->upvals == closure("other")->upvals || refs != 2)) {
+    fprintf(stderr, "FAIL closures do not share what they captured (%zu)\n", refs);
+    return false;
+  }
+  ok = ok && evalRegression(rt, "y = null; for (let i = 0; i < 200; i++) A.make();", false);
+  rt.collectGC();
+  while (rt.sweepOneClChunk(false)) {
+  }
+  if (ok && SharedUpvals::of(closure("x")->upvals)->refs != 1) {
+    fprintf(stderr, "FAIL an array has %zu closures, not 1\n", SharedUpvals::of(closure("x")->upvals)->refs);
+    return false;
+  }
+  return ok;
+}
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
 // promises with properties of their own, before and after they have jobs
@@ -16842,6 +16889,9 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften));
     ok &= TEST_GROUP(runEvalCodeRegressions());
     ok &= TEST_GROUP(runOldCodeRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("captures of siblings", {kSiblingScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("captures of siblings, many collections", {kSiblingScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runSiblingRegressions());
     ok &= TEST_GROUP(runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr));
