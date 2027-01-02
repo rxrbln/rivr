@@ -78155,6 +78155,8 @@ struct JitLower {
                 }
               }
               bool didDenseApp = false;
+              Inst *const appPtr = p, *const appFl = afl, *const appOldLen = len;
+              Inst *appP = nullptr, *appLen = nullptr, *appData = nullptr;  // after an append: of the array
               if (i32ValFlagOk) {
                 Block *bTryApp = f->newBlock(nullptr), *bApp = f->newBlock(nullptr);
                 condBr(f, b2, inBnd, bF, bTryApp, 950);
@@ -78190,10 +78192,23 @@ struct JitLower {
                 stPtr(f, bApp, arrLenSlots[(u32)taSrc], truncW(f, bApp, nlen), TC_LOCAL_W);
                 stPtr(f, bApp, arrDataSlots[(u32)taSrc], adp, TC_LOCAL_W);
                 br(f, bApp, bM);
-              } else if (isSet && emitTierCounter != 1u && f->blocks.n < 1200u && !useHoistArr && !useDenseCache && !startDenseCache && !useDenseI32 && inBnd) {
+              } else if (isSet && emitTierCounter != 1u && f->blocks.n < 1200u && !useHoistArrInt && !useHoistArrI32 && !useDenseI32 && inBnd) {
                 didDenseApp = true;
                 Block *bTryApp = f->newBlock(nullptr), *bApp = f->newBlock(nullptr);
                 condBr(f, b2, inBnd, bF, bTryApp, 950);
+                Inst *p = appPtr, *afl = appFl, *len = appOldLen;
+                if (useHoistArr || useDenseCache) {
+                  // What is known of the array can be out of date here: read it again
+                  Block* bHdr = f->newBlock(nullptr);
+                  Inst* isArr = tagEq(f, bTryApp, obj, TAG_ARR);
+                  if (useHoistArrNum && valMayNonNum)
+                    isArr = binW(f, bTryApp, Op::And, isArr, isNumIR(f, bTryApp, asBoxed(bTryApp, vval)));
+                  condBr(f, bTryApp, isArr, bHdr, bS, 950);
+                  bTryApp = bHdr;
+                  p = ptrOf(f, bTryApp, obj);
+                  afl = ldOff(f, bTryApp, p, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                  len = ldOff(f, bTryApp, p, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
+                }
                 Inst* cap = zext64(f, bTryApp, ldOff(f, bTryApp, p, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR));
                 u32 appForbid = ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE | ARR_SPARSE |
                                 ARR_BIG_SPARSE | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_CUSTOM_PROTO | ARR_I32;
@@ -78208,7 +78223,13 @@ struct JitLower {
                 Inst* adp = ldPtr(f, bApp, p, TC_ARR_HDR);
                 Inst* svApp = asBoxed(bApp, vval);
                 stVal(f, bApp, elemPtr(f, bApp, adp, ii, 3), svApp, TC_ARR_DATA);
-                stOff(f, bApp, p, (i64)offsetof(JSArray, len), truncW(f, bApp, binC(f, bApp, Op::Add, ii, 1)), 4, TC_ARR_HDR);
+                Inst* nlen = truncW(f, bApp, binC(f, bApp, Op::Add, ii, 1));
+                stOff(f, bApp, p, (i64)offsetof(JSArray, len), nlen, 4, TC_ARR_HDR);
+                if (useHoistArr) {
+                  stPtr(f, bApp, arrLenSlots[(u32)taSrc], nlen, TC_LOCAL_W);
+                  stPtr(f, bApp, arrDataSlots[(u32)taSrc], adp, TC_LOCAL_W);
+                }
+                appP = p, appLen = nlen, appData = adp;
                 if (!valProvenI32Set) {
                   if (vitemMayBeHeap(vval))
                     emitSlabWriteBarrier<ArraySlabPool>(f, bApp, p);
@@ -78433,14 +78454,20 @@ struct JitLower {
               }
               Inst* rS = nullptr;
               if (retHoistInt) {
-                // Behind the end, or a getter or a conversion made another array of it
+                // Behind the end, or a getter or a conversion made another array of it, or one got longer by its other name
                 if (canDeoptHere(vst.size(), &vidx)) {
                   const u32 mask = keptArrMask((u32)taSrc) | ARR_I32;
-                  Inst* flags = ldOff(f, bS, ldPtr(f, bS, arrPtrSlots[(u32)taSrc], TC_LOCAL_W), (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                  Inst* arr = ldPtr(f, bS, arrPtrSlots[(u32)taSrc], TC_LOCAL_W);
+                  Inst* flags = ldOff(f, bS, arr, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                   Inst* isSame = binC(f, bS, Op::Eq, binC(f, bS, Op::And, flags, (i64)mask), ARR_I32);
                   Inst* noProto = binC(f, bS, Op::Eq, ld(f, bS, kW(f, bS, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0);
                   Block *bEnd = f->newBlock(nullptr), *bOther = f->newBlock(nullptr);
-                  condBr(f, bS, binW(f, bS, Op::And, isSame, noProto), bEnd, bOther, 999);
+                  Block* bNum = f->newBlock(nullptr);
+                  Inst *known = binW(f, bS, Op::And, isSame, noProto), *isNum = isNumChk(bS, vidx);
+                  condBr(f, bS, isNum ? binW(f, bS, Op::And, known, isNum) : known, bNum, bOther, 999);
+                  Inst *at = asF64(bNum, vidx), *now = iToF(f, bNum, zext64(f, bNum, ldOff(f, bNum, arr, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR)));
+                  Inst* inside = binW(f, bNum, Op::And, bin(f, bNum, Op::FLt, IT_W, kF(f, bNum, -1.0), at), bin(f, bNum, Op::FLt, IT_W, at, now));
+                  condBr(f, bNum, inside, bOther, bEnd, 1);
                   emitBailoutExit(bOther, pc, vst.size(), &vidx, true);
                   bS = bEnd;
                 } else {
@@ -78492,23 +78519,26 @@ struct JitLower {
                 bbArrData[(u32)taSrc] = nullptr;
               }
               bbHoistField.clear();
+              auto merge = [&](Inst* vApp, Inst* vFast, Inst* vSlow) {
+                return appP ? phi3(f, bM, vApp, vFast, vSlow) : phi2(f, bM, vFast->ty, vFast, vSlow);
+              };
               if (startDenseCache) {
-                Inst* mergedObj = trackF ? phi2(f, bM, kValTy, obj, rldF) : obj;
+                Inst* mergedObj = trackF ? merge(obj, obj, rldF) : obj;
                 if (trackF)
                   bbHoistField[bbDenseArrFKey] = {mergedObj, VK_ANY};
                 bbDenseArrObj = mergedObj;
-                bbDenseArrPtr = phi2(f, bM, IT_W, p, zeroS);
-                bbDenseArrLen = phi2(f, bM, IT_W, len, zeroS);
-                bbDenseArrData = phi2(f, bM, IT_W, dp, zeroS);
+                bbDenseArrPtr = merge(appP, p, zeroS);
+                bbDenseArrLen = merge(appLen, len, zeroS);
+                bbDenseArrData = merge(appData, dp, zeroS);
                 bbDenseArrFl = isSet ? nullptr : phi2(f, bM, IT_W, afl, allArrFlS);
                 bbDenseArrWr = startDenseCacheWr;
               } else if (useDenseCache) {
                 if (trackF) {
-                  Inst* mergedObj = phi2(f, bM, kValTy, obj, rldF);
+                  Inst* mergedObj = merge(obj, obj, rldF);
                   bbHoistField[bbDenseArrFKey] = {mergedObj, VK_ANY};
                   bbDenseArrObj = mergedObj;
                 }
-                bbDenseArrLen = phi2(f, bM, IT_W, len, zeroS);
+                bbDenseArrLen = merge(appLen, len, zeroS);
                 if (isSet)
                   bbDenseArrFl = nullptr;
               } else {
@@ -90031,6 +90061,104 @@ TypeError
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Writes at the end of arrays, and what compiled code knows of other arrays. The results are those of node
+static const char* kAppendScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.join(' '));
+function rep(f, n = 3000) { let r; for (let i = 0; i < n; i++) r = f(i); return r; }
+// several arrays in locals, one of them grows
+function keys(a, t, u, w) {
+  const b = a.length, d = a.slice(0), e = [];
+  let c, n;
+  for (n = b; n < 4 * b + 28; n++) { c = d[n - 1]; if (n % b === 0) c = t[c >>> 24] << 24 ^ u[c >> 16 & 255]; d[n] = d[n - b] ^ c; }
+  for (c = 0; n; c++, n--) e[c] = w[t[d[n - 1] >>> 24]] ^ u[d[n - 1] & 255];
+  return d.concat(e);
+}
+const T = [], U = [], W = [];
+for (let i = 0; i < 256; i++) { T[i] = i * 7 & 255; U[i] = (i * 0x01010101) | 0; W[i] = (i * 0x10203) ^ 5; }
+T.push({}); T.pop(); W.push('x'); W.pop();
+log(rep(() => keys([0x7e1e7bac, 0xb0976892, 0xdbe85df7, 0x0acaf01f], T, U, W)));
+// two names for one array
+function alias(a, b) { let s = 0; for (let i = 0; i < 40; i++) { a[i] = i * 1.5; s += b[i]; s += b.length; } return s; }
+log(rep(() => { const a = []; return alias(a, a); }));
+function alias2(a, b, c, d) { let s = 0; for (let i = 0; i < 40; i++) { a[i] = i; s += b[i] + c[i & 3] + d[i & 1]; b[i] = 'q'; s += a[i] === 'q' ? 1 : 1000; } return s; }
+log(rep(() => { const a = []; return alias2(a, a, [1, 2, 3, 4], [5, 6]); }));
+// the local gets another array between the base and the write
+function other(x, y, z) { let d = x, k = 0; for (let i = 0; i < 30; i++) { d[d.length] = (d = d === x ? y : x, i); k += d.length + z[i & 1]; } return k + ':' + x + ':' + y; }
+log(rep(() => other([], [], [1, 2])));
+// values of every kind
+function kinds(v, n) { const d = []; for (let i = 0; i < n; i++) d[i] = v[i % v.length]; return d; }
+const vs = [1, -0, 1.5, 'a', undefined, null, true, NaN, 1n, Symbol.iterator, {}, [], 4294967296];
+log(rep(() => kinds(vs, 30)).map(x => typeof x + (Object.is(x, -0) ? '-' : '')));
+// not at the end, no array, an index that is none
+function at(d, i, v) { let r = 0; for (let k = 0; k < 20; k++) { d[i] = v; r += d.length | 0; i += 1; } return r; }
+rep(() => at([], 0, 1)); rep(() => at([], 0, 'x'));
+let h = [1, 2]; at(h, 5, 7); log(h.length, 2 in h, h[5], Object.keys(h).length);
+h = [1, 2]; at(h, 1.5, 7); log(h.length, Object.keys(h).slice(0, 4));
+h = {}; at(h, 0, 7); log(Object.keys(h).length, String(h.length));
+h = [1]; at(h, -1, 3); log(h.length, h[-1], h[0]);
+h = [1]; at(h, '1', 3); log(h.length, Object.keys(h).join());
+// arrays that take nothing at their end
+for (const fix of [Object.freeze, Object.seal, Object.preventExtensions, a => Object.defineProperty(a, 'length', { writable: false })]) {
+  h = fix([1, 2]); at(h, 2, 9); log(h, h.length);
+  try { (function (d) { 'use strict'; for (let i = 0; i < 3; i++) d[2 + i] = i; })(h); log('no error'); } catch (e) { log(e.name); }
+}
+// a setter above the arrays, found late; it changes the other arrays
+function late(a, b, c, e, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = i; s += b[i & 1] + c[i & 1] + e[i & 1]; } return s; }
+rep(() => late([], [1, 2], [3, 4], [5, 6], 20));
+{
+  const b = [1, 2], c = [3, 4], e = [5, 6], a = [];
+  Object.defineProperty(Array.prototype, 10, { configurable: true, set(v) { b.length = 0; b[1] = 100; c[0] = 'c'; e.length = 1; log('set', v); } });
+  log(late(a, b, c, e, 14), a.length, 10 in a, Object.keys(a).length);
+  delete Array.prototype[10];
+}
+{
+  class B extends Array {}
+  const b = [1, 2], a = new B();
+  Object.defineProperty(B.prototype, 3, { set(v) { b[0] = 50; } });
+  log(late(a, b, [1, 1], [0, 0], 8), a.length, Object.keys(a).join());
+}
+// several arrays filled in one loop, each read again at once
+function fill(n) { const a = [], b = [], c = [], o = { l: [] }; let x = 1; for (let i = 0; i < n; i++) { b[a[i] = i ^ x] = i; c[i] = a[i] + 0.5; o.l[i] = c[i] * 2; o.l[i] += a[i]; x = a[i] & 1; } return [a, b.length, c, o.l].join('|'); }
+log(rep(() => fill(33)));
+function nested(g, n) { for (let i = 0; i < n; i++) { g[0][i] = i; g[1][i] = g[0][i] + 'z'; g[0][i] = g[1][i] + g[0].length; } return g.join('|'); }
+log(rep(() => nested([[], []], 26)));
+// numbers only, then something else
+function nums(d, v, n) { let s = 0; for (let i = 0; i < n; i++) { d[i] = v; s += d[i] * 2; } return s; }
+rep(() => nums([], 2, 20)); rep(() => nums([], 2.5, 20));
+log(nums([], '3', 20), nums([], { valueOf() { return 4; } }, 20), nums([], null, 5), nums([], undefined, 5));
+function two(x, y, v) { let s = 0; for (let i = 0; i < 24; i++) { x[i] = v; s += y[i & 3] * 2; } return s; }
+rep(() => two([], [1, 2, 3, 4], 1)); { const y = [1, 2, 3, 4]; log(two(y, y, { valueOf() { return 5; } }), two(y, y, '6')); }
+bad = "";
+const all = out.join("\n"), want = `2115926956,2962712722,3689438711,181071903,-220941978,1111742964,-1716812797,-1822329828,-1766469625,-722073101,1297976816,-566429204,-1198920645,1820321224,555903032,-14773804,1603793445,870848493,315260885,-304812543,-264034575,-1012190948,-782151991,1018536136,-503934140,576561752,-214111087,-813085607,-1048634675,-484263787,270423044,-543745955,1340640602,-1396034097,-1126932021,1665366422,-1179922919,358742998,-1447716323,-889789557,-916637457,-599997639,1971935524,-1082148177,-1349067519,605504184,960311600,-275771241,-1962113508,498934469,-700255894,420874033,-1776223604,-873495646,-814045738,1517488164,1564765971,74769745,-1784611057,-846576867,1509100199,-1858610565,1488422551,1147341364,-932347615,-915293719,474592998,-245313468,24835701,-710203222,-309844281,633280235,-735174598,953215112,-935517679,993209126,-318846753,-252983644,-214013550,119354188,471406102,53239179,-197432677,1727617977,525964232,-150402299,-1841090329,-1394718209
+1990
+1140
+270:0,2,4,6,8,10,12,14,16,18,20,22,24,26,28:1,3,5,7,9,11,13,15,17,19,21,23,25,27,29
+number,number-,number,string,undefined,object,boolean,number,bigint,symbol,object,object,number,number,number-,number,string,undefined,object,boolean,number,bigint,symbol,object,object,number,number,number-,number,string
+25 false 7 22
+2 0,1,1.5,2.5
+20 undefined
+19 3 3
+1111111112 0,1,11,111,1111,11111,111111,1111111,11111111,111111111,1111111111,11111111111,111111111111,1111111111111,11111111111111,111111111111111,1111111111111111,11111111111111111,111111111111111111,1111111111111111111,11111111111111111111
+1,2 2
+TypeError
+1,2 2
+TypeError
+1,2 2
+TypeError
+1,2 2
+TypeError
+set 10
+105undefinedc5NaNundefinedc5NaN 14 true 13
+118 8 0,1,2,4,5,6,7
+1,0,2,3,5,4,6,7,9,8,10,11,13,12,14,15,17,16,18,19,21,20,22,23,25,24,26,27,29,28,30,31,33|34|1.5,0.5,2.5,3.5,5.5,4.5,6.5,7.5,9.5,8.5,10.5,11.5,13.5,12.5,14.5,15.5,17.5,16.5,18.5,19.5,21.5,20.5,22.5,23.5,25.5,24.5,26.5,27.5,29.5,28.5,30.5,31.5,33.5|4,1,7,10,16,13,19,22,28,25,31,34,40,37,43,46,52,49,55,58,64,61,67,70,76,73,79,82,88,85,91,94,100
+0z1,1z2,2z3,3z4,4z5,5z6,6z7,7z8,8z9,9z10,10z11,11z12,12z13,13z14,14z15,15z16,16z17,17z18,18z19,19z20,20z21,21z22,22z23,23z24,24z25,25z26|0z,1z,2z,3z,4z,5z,6z,7z,8z,9z,10z,11z,12z,13z,14z,15z,16z,17z,18z,19z,20z,21z,22z,23z,24z,25z
+120 160 0 NaN
+240 288`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101334,6 +101462,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
+    ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
