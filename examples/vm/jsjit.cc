@@ -9844,6 +9844,17 @@ struct JSRuntime : JSIntrinsics {
     arrForgetProto(a);
     exoticProtos[a] = proto ? fromPtr(TAG_OBJ, proto) : JS_NULL;
   }
+  // Says exactly what is in a new array: the ways for arrays of numbers are not for others
+  static JSArray* arrTyped(JSArray* a) {
+    constexpr u32 kAny = ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
+    if (!(a->flags & kAny) || (a->flags & (ARR_I32 | ARR_SPARSE | ARR_BIG_SPARSE)))
+      return a;
+    u32 fl = 0;
+    for (u32 i = 0; i < a->len && fl != kAny; i++)
+      fl |= arrValFlags(a->data[i]);
+    a->flags = (a->flags & ~kAny) | fl;
+    return a;
+  }
   inline void arrAppend(JSArray* a, JSVal v) {
     if (__builtin_expect((a->flags & (ARR_VAL_CACHED | ARR_OBJ_MONO)) != 0, 0))
       invalidateArrVal(a);
@@ -15243,7 +15254,7 @@ static JSVal natArrayOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSArray* arr = rt->newArray(n);
   for (u32 i = 0; i < n; i++)
     arr->data[i] = a[i];
-  return fromPtr(TAG_ARR, arr);
+  return fromPtr(TAG_ARR, JSRuntime::arrTyped(arr));
 }
 static uint64_t toGenericLen(JSRuntime* rt, JSVal th) {
   if (isNullish(th))
@@ -16091,6 +16102,7 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       out->flags |= arrValFlags(mv);
       JSRuntime::wbArrVal(out, mv);
     }
+    JSRuntime::arrTyped(out);
   } else {
     for (u32 i = 0; i < len; i++) {
       JSVal el;
@@ -16952,7 +16964,7 @@ static JSVal natArrSplice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if ((arr->flags & ARR_SPARSE) && arr->holeCount == 0 && !(arr->flags & ARR_BIG_SPARSE))
     arr->flags &= ~ARR_SPARSE;
   arr->len = newLen;
-  return fromPtr(TAG_ARR, removed);
+  return fromPtr(TAG_ARR, JSRuntime::arrTyped(removed));
 }
 static JSVal natArrToSpliced(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   ArrCopy c(rt, th, "toSpliced");
@@ -38695,7 +38707,7 @@ static JSVal js_collect_rest(JSRuntime* rt, const JSVal* args, uintptr_t argc, u
     a->data[i] = args[nfixed + i];
   if (args && n)
     rt->gcTop = gf.prev;
-  return fromPtr(TAG_ARR, a);
+  return fromPtr(TAG_ARR, JSRuntime::arrTyped(a));
 }
 static JSVal js_arr_foreach_get(JSRuntime* rt, JSVal th, uintptr_t idx) {
   JSArray* arr = asPtr<JSArray>(th);
