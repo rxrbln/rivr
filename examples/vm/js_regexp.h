@@ -193,8 +193,8 @@ struct ReCharSet {
   explicit ReCharSet(CpSet set) : s(std::move(set)) {
     memset(low, 0, sizeof(low));
     for (const auto& [lo, hi] : s.r)
-      for (u32 c = lo; c <= hi && c < 0x800; c++)
-        low[c >> 6] |= 1ull << (c & 63);
+      if (lo < 0x800)
+        setBits(low, lo, std::min(hi, 0x7ffu));
     full[0] = low[0];
     full[1] = low[1];
     for (u32 b = 0xc2; b < 0xf5; b++) {
@@ -229,8 +229,13 @@ struct ReCharSet {
       return;
     dense.assign(((end - base) >> 6) + 1, 0);
     for (auto it = first + below; it != s.r.end(); ++it)
-      for (u32 c = it->first; c <= it->second && (c - base) >> 6 < dense.size(); c++)
-        dense[(c - base) >> 6] |= 1ull << ((c - base) & 63);
+      if (const size_t n = dense.size() * 64, at = it->first - base; at < n)
+        setBits(dense.data(), at, std::min<size_t>(it->second - base, n - 1));
+  }
+  // The bits from `lo` to `hi`
+  static void setBits(uint64_t* to, size_t lo, size_t hi) {
+    for (size_t w = lo >> 6; w <= hi >> 6; w++)
+      to[w] |= (w == lo >> 6 ? ~0ull << (lo & 63) : ~0ull) & (w == hi >> 6 ? ~0ull >> (63 - (hi & 63)) : ~0ull);
   }
   bool ascii() const { return !(full[3] | part[3]); }
   // What `part` leaves open, by all bytes but the last one, if that are few and of one length; otherwise empty
@@ -340,6 +345,7 @@ struct ReParser {
   std::vector<u32> pat;
   size_t pos = 0;
   bool uni = false, sets = false, named = false;  // /u or /v, /v, the pattern has named groups
+  const bool checks;                              // only for errors and the names of groups: the tree has no sets
   ReFlags fl;
   u32 ngroups = 0, total = 0;
   std::string error;
@@ -350,6 +356,7 @@ struct ReParser {
   std::map<std::string, std::vector<u32>> groupNames;
   std::vector<std::string> nameOrder;
 
+  explicit ReParser(bool checks) : checks(checks) {}
   using Names = std::set<std::string>;
   struct ClassSet {
     CpSet s;
@@ -409,6 +416,8 @@ struct ReParser {
   }
 
   ReNode* mkSet(CpSet s, bool closeCase) {
+    if (checks)
+      return mk(ReNode::Set);
     if (closeCase)
       reCloseCase(s, uni);
     ReNode* n = mk(ReNode::Set);
@@ -796,7 +805,7 @@ struct ReParser {
     return r;
   }
   ReNode* mkClassSet(ClassSet c, bool back) {
-    if (c.strs.empty())
+    if (c.strs.empty() || checks)
       return mkSet(std::move(c.s), fl.icase);
     if (fl.icase)
       reCloseCase(c.s, true);
@@ -1180,9 +1189,10 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
 
   size_t memSize() const { return sizeof(*this) + code.size() * sizeof(ReInsn) + tree.size() * (sizeof(ReNode) + 32) + charSets.size() * sizeof(ReCharSet); }
 
+  // Finds the errors and the groups. Everything else waits for the first search, which many expressions never see
   void compile(std::string_view pat, ReFlags f, bool u, bool v) {
-    ReParser p;
-    const ReNode* root = p.parse(pat, f, u, v);
+    ReParser p(true);
+    p.parse(pat, f, u, v);
     error = std::move(p.error);
     if (!error.empty())
       return;
@@ -1190,6 +1200,16 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
     ngroups = p.ngroups;
     groupNameMap = std::move(p.groupNames);
     uniqueGroupNames = std::move(p.nameOrder);
+    source = pat;
+    flags = f;
+    sets = v;
+  }
+  bool isBuilt() const { return built; }
+  void build() {
+    ReParser p(false);
+    const ReNode* root = p.parse(source, flags, uni && !sets, sets);
+    source = {};
+    built = true;
     charSets = std::move(p.charSets);
     tries = std::move(p.tries);
     nregs = (ngroups + 1) * 2;
@@ -1204,7 +1224,11 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
   // ASCII only. compiled: false for a text that is not proper WTF-8.
   bool search(std::string_view s, size_t from, bool sticky, bool ascii, bool compiled, int32_t* grps, const ReHost& host,
               bool verifyIr = false) const {
-    if (!error.empty() || from > s.size() || (anchoredBol && from > 0))
+    if (!error.empty())
+      return false;
+    if (__builtin_expect(!built, 0))
+      const_cast<ReEngine*>(this)->build();
+    if (from > s.size() || (anchoredBol && from > 0))
       return false;
     const Code& prog = jit[!ascii];
     if (compiled && useJit) {
@@ -1284,6 +1308,9 @@ private:
   static constexpr u64 kThreadWork = 2048, kHereWork = 65536;
   static constexpr size_t kLongText = 65536;
   u32 openLooks = 0;
+  std::string source;  // until it is built
+  ReFlags flags;
+  bool sets = false, built = false;
   std::vector<ReInsn> code;
   std::vector<std::vector<u32>> refs;
   std::vector<std::unique_ptr<ReCharSet>> charSets;

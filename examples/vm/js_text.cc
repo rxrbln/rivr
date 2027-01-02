@@ -79,6 +79,13 @@ void destroyNativeObj(JSObject& o) {
   o.nativeKind = NK_NONE;
 }
 
+void buildRegExp(JSRuntime* rt, ReEngine& eng) {
+  if (!rt->stackHas(16 * 1024))
+    rt->throwRangeError("Maximum call stack size exceeded");
+  eng.build();
+  rt->allocBytes += eng.memSize();
+}
+
 JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::string& flags) {
   ReFlagSet fl;
   if (std::string e = fl.read(flags); !e.empty())
@@ -113,9 +120,6 @@ JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::string& fl
     rt->reCache[dst].pat = pat;
     rt->reCache[dst].flags = flags;
     rt->reCache[dst].eng = eng;
-    rt->allocBytes += eng->memSize();
-    if (rt->allocBytes >= (16u << 20))
-      rt->maybeGC();
   }
   JSObject* o = rt->newObject(0, rt->reProto);
   JSRegExp* re = rt->attachRecord<JSRegExp, NK_REGEXP>(o);

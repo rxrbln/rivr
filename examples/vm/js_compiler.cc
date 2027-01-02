@@ -306,7 +306,7 @@ int Lexer::next() {
   tokStart = pos;
   tokLine = line;
   tokCol = (u32)(pos - lineStart + 1);
-  text = rawText = flagsStr = {};
+  text = {}, rawText = {}, flagsStr = {};  // a chain would load each from the one just stored in halves, and wait
   legacy = badEscape = false;
   auto finish = [&](int k) {
     // Property names after `.` or `?.` (including keywords like `obj.default / 60`)
@@ -2604,7 +2604,7 @@ JSProto* copyProto(JSRuntime* rt, const JSProto* s, const std::shared_ptr<PrivSe
   SAME(startLine), SAME(startCol), SAME(length), SAME(nparams), SAME(nlocals), SAME(isArrow), SAME(isMethod), SAME(isCtor), SAME(isDerivedCtor), SAME(isDefaultDerivedCtor);
   SAME(hasRest), SAME(hasArguments), SAME(hasNonSimpleParams), SAME(usesNewTarget), SAME(usesUserNewTarget), SAME(isStrict), SAME(hasTry), SAME(hasLoops), SAME(hasHoClosure);
   SAME(isAsync), SAME(isGen), SAME(bindsAtCall), SAME(neverWaits), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
-  SAME(mappedArgSlots), SAME(code), SAME(nums), SAME(vals), SAME(objLits), SAME(regexLits), SAME(upvalDescs), SAME(places), SAME(callees), SAME(loops), SAME(switches), SAME(evalSites);
+  SAME(mappedArgSlots), SAME(code), SAME(nums), SAME(vals), SAME(objLits), SAME(regexLits), SAME(upvalDescs), SAME(places), SAME(callees), SAME(loops), SAME(splits), SAME(switches), SAME(evalSites);
   SAME(hasUnpinnedVals), SAME(privBase), SAME(privCount), SAME(isClassEval);
 #undef SAME
   p->id = (u32)rt->protos.size() - 1;
@@ -3552,19 +3552,24 @@ void Compiler::splitLocals(JSProto* p) {
       x = set[x] = set[set[x]];
     return x;
   };
-  std::vector<std::pair<u32, u32>> at;  // instruction and value
+  struct Use {
+    u32 pc, v, before;  // the value, and for a store the one that it replaces, if that is known
+  };
+  std::vector<Use> at;
   for (u32 b = 0; b < nB; b++) {
+    std::fill(cur.begin(), cur.end(), kNone);
     eachIn(b, [&](u32 c, u32 k) { cur[c] = base[b] + k; });
     for (u32 pc = start[b]; pc < start[b + 1]; pc++) {
       const BcInst& bi = p->code[pc];
       if ((bi.op != BcOp::LoadLocal && bi.op != BcOp::StoreLocal) || bi.imm >= nl || cand[bi.imm] == kNone)
         continue;
       u32& v = cur[cand[bi.imm]];
+      const u32 before = v;
       if (bi.op == BcOp::StoreLocal) {
         v = (u32)set.size();
         set.push_back(v);
       }
-      at.push_back({pc, v});
+      at.push_back({pc, v, before});
     }
     eachNext(b, [&](u32 to) {
       eachIn(to, [&](u32 c, u32 k) {
@@ -3591,8 +3596,35 @@ void Compiler::splitLocals(JSProto* p) {
     taken[l] = true;
     return to;
   };
-  for (const auto& [pc, v] : at)
-    p->code[pc].imm = slotOf(v, p->code[pc].imm);
+  // A new value of a name ends the others, whose places would keep their cells until the function returns
+  std::vector<std::vector<u32>> places(locals.size());
+  const auto holds = [&](u32 c, u32 to) {
+    if (std::find(places[c].begin(), places[c].end(), to) == places[c].end())
+      places[c].push_back(to);
+  };
+  std::vector<u32> isSplit(locals.size(), 0);
+  for (const Use& u : at) {
+    BcInst& bi = p->code[u.pc];
+    const u32 l = bi.imm, c = cand[l], to = slotOf(u.v, l);
+    bi.imm = to;
+    isSplit[c] |= to != l;
+    const BcInst& val = p->code[u.pc ? u.pc - 1 : 0];
+    if (bi.op == BcOp::LoadLocal ? to < p->nparams : val.op != BcOp::PushNum && val.op != BcOp::PushVal && !(val.op == BcOp::BinOp && val.imm >= B_LT && val.imm <= B_GE))
+      holds(c, to);
+    bi.aux = bi.op == BcOp::StoreLocal && (u.before == kNone || find(u.before) != find(u.v)) ? c + 1 : 0;
+  }
+  for (size_t c = 0; c < locals.size(); c++)
+    if (isSplit[c] && !places[c].empty()) {
+      if (locals[c] < p->nparams)
+        holds((u32)c, locals[c]);
+      p->splits.push_back(std::move(places[c]));
+      isSplit[c] = (u32)p->splits.size();
+    } else {
+      isSplit[c] = 0;
+    }
+  for (const Use& u : at)
+    if (u32& aux = p->code[u.pc].aux)
+      aux = isSplit[aux - 1];
   for (ForLoopHint& h : p->loops)
     for (u32* l : {&h.ivLocal, &h.boundLocal, &h.stepLocal})
       if (const u32 b = h.headerPc < n ? bbOf[h.headerPc] : 0, old = *l; old < nl && cand[old] != kNone)

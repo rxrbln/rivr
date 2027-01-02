@@ -5598,6 +5598,14 @@ const log = [], proxy = new Proxy({ a: 1, b: 2, c: 3 }, { ownKeys(t) { log.push(
 Object.defineProperty(proxy, "b", { enumerable: false }); log.length = 0; for (const k in proxy) log.push(k); T("proxy", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
 log.length = 0; for (const k in Object.create(proxy)) log.push(k); T("proxy as prototype", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
 Object.defineProperty(Object.prototype, "extra", { value: 1, enumerable: true, configurable: true }); T("enumerable in Object.prototype", keys({ a: 1 }), "aextra"); Object.defineProperty(Object.prototype, "extra", { enumerable: false }); T("no longer", keys({ a: 1 }), "a"); delete Object.prototype.extra;
+class Base { } class Sub extends Base { } const sub = new Sub(); sub.a = 1; const own = Object.defineProperty({ a: 1, b: 2, c: 3 }, "b", { enumerable: false });
+for (let round = 0; round < 300; round++) {
+  T("nothing above", keys(sub), "a"); Base.prototype.z = 1; T("new above", keys(sub), "az"); Object.defineProperty(Base.prototype, "z", { enumerable: false }); T("hidden above", keys(sub), "a"); delete Base.prototype.z;
+  Object.setPrototypeOf(Sub.prototype, { y: 1 }); T("other prototype above", keys(sub), "ay"); Object.setPrototypeOf(Sub.prototype, Base.prototype); T("as before", keys(sub), "a");
+  Object.defineProperty(Base.prototype, "g", { get() { return 1; }, enumerable: true, configurable: true }); T("getter above", keys(sub), "ag"); delete Base.prototype.g;
+  const q = { a: 1 }; Object.defineProperty(q, "id", { value: round }); q.b = 2; T("own hidden", keys(q), "ab"); T("redefined", keys(own), "ac"); Object.defineProperty(q, "id2", { value: 1, enumerable: true }); q[7] = 1; T("with an index", keys(q), "7abid2");
+  const late = { }; T("empty", keys(Object.create(late)), ""); late.k = 1; T("no more", keys(Object.create(late)), "k");
+}
 )JS";
 
 // Functions and classes that take their name from a computed key
@@ -9251,6 +9259,63 @@ static JSArray* leftList;
   }
 #endif
   return true;
+}
+// Lists that a function lets go while K other values stay: neither a register nor a spill slot may keep one. K makes the
+// allocator choose other places
+static const JSArray* watched;
+static const char* const kDeadValueScript = R"JS(
+var bad = [];
+const list = () => new Array(503).fill(1), len = l => { let n = 0; for (let i = 0; i < l.length; i++) n += l[i]; return n; };
+const kinds = {
+  line: "sum += list.length;",
+  loop: "for (let q = 0; q < 50; q++) sum += list[q];",
+  branch: "if (sum & 1) sum += len(list); else sum += list[7];",
+  "loop with calls": "for (let q = 0; q < 3; q++) sum += len(list);",
+};
+for (let k = 0; k < 14; k++) for (const kind in kinds) {
+  const names = Array.from({ length: k }, (_, i) => "v" + i);
+  const f = new Function("make", "len", "test", `
+    ${names.map((v, i) => `let ${v} = { a: ${i} };`).join(" ")}
+    let sum = 0, kept = 0;
+    for (let r = 0; r < 4; r++) {
+      let list = make(); sum += len(list);
+      ${kinds[kind]}
+      if (test) { watch(list); list = null; sum += len(make()); due(); if (lives()) kept++; }
+      ${names.map(v => `${v}.a += sum & 7; sum += ${v}.a;`).join(" ")}
+    }
+    return kept;`);
+  for (let i = 0; i < 60; i++) f(list, len, false);
+  for (let i = 0; i < 60; i++) f(list, len, i > 40);
+  const kept = f(list, len, true); if (kept) bad.push(kind + " with " + k + ": " + kept);
+}
+)JS";
+static size_t dueAt;
+static void addWatchFns(JSRuntime& rt) {
+  // The next call of compiled code collects before its helper runs, as it does by itself: what is left of older calls
+  // below is not searched. Else lives() does it
+  *rt.globalSlotAddr(rt.internGlobal("due")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal*, u32) {
+    dueAt = rt->gcRuns;
+    rt->allocSinceGC = 2 * rt->gcThreshold;
+    return JS_UNDEF;
+  }));
+  *rt.globalSlotAddr(rt.internGlobal("watch")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal* a, u32) {
+    watched = asPtr<JSArray>(a[0]);
+    return JS_UNDEF;
+  }));
+  *rt.globalSlotAddr(rt.internGlobal("lives")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal*, u32) {
+    if (rt->gcRuns == dueAt)
+      rt->collectGC(true);
+    rt->finishAllLazySweeps();
+    bool found = false;  // its memory may be gone with the list
+    rt->arrPool.forEachChunk([&](const JSArray* cells, u32 n) {
+      found |= watched >= cells && watched < cells + n && (watched->flags & GC_LIVE) && watched->len == 503;
+    });
+    return found ? JS_TRUE : JS_FALSE;
+  }));
+}
+// In the interpreter: compiled code still has the last values in the arrays of roots of its GC frames
+static bool runLetGoRegressions(bool verifyIr) {
+  return runScriptRegressions("values that are let go", {kDeadValueScript}, verifyIr, [](JSRuntime& rt) { addWatchFns(rt); rt.jitEnabled = false; }, 2);
 }
 static bool runWarmCacheRegressions(bool verifyIr) {
   bool ok = true;
@@ -17208,6 +17273,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runWarmCacheRegressions(verifyIr));
     ok &= TEST_GROUP(runOldStackRegressions());
     ok &= TEST_GROUP(runOldWordRegressions());
+    ok &= TEST_GROUP(runLetGoRegressions(verifyIr));
     ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
     ok &= TEST_GROUP(runHostKindRegressions(verifyIr));

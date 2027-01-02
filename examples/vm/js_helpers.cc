@@ -2484,7 +2484,13 @@ JSVal js_str_indexof(JSRuntime* rt, JSVal strVal, JSVal subVal, JSVal posVal) {
 
 // Whether neither `p` nor its prototypes have a property for a for-in loop
 bool noForInKeys(JSRuntime* rt, const JSObject* p) {
+  auto& known = rt->noKeys[((uintptr_t)p >> 6) % countof(rt->noKeys)];
+  if (!p || (known.proto == p && known.epoch == rt->protoEpoch))
+    return true;
+  const JSObject* const from = p;
+  bool noted = true;  // each change of an object with OBJ_PROTO is one of the epoch
   for (; p; p = p->proto) {
+    noted &= (p->flags & OBJ_PROTO) != 0;
     if (p->flags & kForInOther)
       return false;
     const auto& order = rt->shapes[p->shapeId].propOrder;
@@ -2497,6 +2503,8 @@ bool noForInKeys(JSRuntime* rt, const JSObject* p) {
           if (!hidden(kv.first))
             return false;
   }
+  if (noted)
+    known = {from, rt->protoEpoch};
   return true;
 }
 
