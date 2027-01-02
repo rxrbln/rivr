@@ -43757,7 +43757,7 @@ struct Compiler {
                        (lb->strictKeep && outerStrict);
       if (mustEager) {
         Parser lp(fnAst->ext->srcBuf, *lb, &rt);
-        Ast* bodyBlk = lp.parseBlock();
+        Ast* bodyBlk = lp.parseFuncBody();  // it knows "use strict"
         Ast syn = *fnAst;
         syn.a = bodyBlk;
         return compileFuncBody(&syn, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
@@ -90486,10 +90486,11 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
     named = 'own'; log.push(named, window.named); var viaVar = 1; log.push(window.viaVar, Object.keys(window).includes('mine')); log.join();
   )JS";
   bool ok = true;
-  for (int mode = 0; mode < 2; mode++) {
+  for (int mode = 0; mode < 4; mode++) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
-    rt.jitEnabled = mode != 0;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
     rt.hostMissingGlobal = [](JSRuntime* r, JSVal, JSVal name, JSVal& out) {
       if (r->toString(name) != "named")
         return false;
@@ -90504,12 +90505,12 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
       rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
       const std::string res = rt.toString(rt.evalSource(kFrame, true, "", *rt.globalSlotAddr(rt.internGlobal("frame")), *rt.globalSlotAddr(rt.internGlobal("win"))));
       if (res != "true,true,,true,true,true,true,1200,1200,el:named,string,undefined,false,ReferenceError: gone is not defined,gone is not defined,own,own,1,false") {
-        fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, res.c_str());
+        fprintf(stderr, "FAIL this of a script with a global object (mode=%d): %s\n", mode, res.c_str());
         ok = false;
       }
     });
     if (!ran) {
-      fprintf(stderr, "FAIL this of a script with a global object (jit=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
+      fprintf(stderr, "FAIL this of a script with a global object (mode=%d): %s\n", mode, rt.toString(rt.thrownVal).c_str());
       ok = false;
     }
     rt.collectGC();
@@ -90517,7 +90518,7 @@ globalThis.gsA = 7; if (gsA !== 7 || !Object.hasOwn(globalThis, "gsA")) bad.push
     ok &= evalRegression(rt, "frame = win = null;", false);
     rt.collectGC();
     if (before != 1 || !rt.scriptScopeIds.empty()) {
-      fprintf(stderr, "FAIL this of a script with a global object (jit=%d): the object is kept\n", mode);
+      fprintf(stderr, "FAIL this of a script with a global object (mode=%d): the object is kept\n", mode);
       ok = false;
     }
   }
