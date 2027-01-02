@@ -4797,6 +4797,20 @@ JSObject* JSRuntime::newObject(u32 sid, JSObject* proto) {
   return o;
 }
 
+void JSRuntime::setProtoOfNew(JSObject* o, JSVal proto) {
+  markProtoValChain(proto);
+  if (isTag(proto, TAG_OBJ) && !(asPtr<JSObject>(proto)->flags & OBJ_PROXY)) {
+    o->proto = asPtr<JSObject>(proto);
+  } else {
+    o->proto = nullptr;
+    setObjSlowFlags(o, OBJ_EXOTIC_PROTO);
+    ObjSlabPool::markSlow(o);
+    setExoticProto(o, proto);
+    bumpProtoEpochAll();
+  }
+  wbObj(o);
+}
+
 [[gnu::noinline, gnu::cold]] JSArray* JSRuntime::refillArrSlot() {
   ArraySlabPool::syncBump(arrBumpStart, arrBump);
   arrBump = arrEnd = arrBumpStart = nullptr;

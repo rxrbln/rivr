@@ -5211,6 +5211,49 @@ let turns = 0; queueMicrotask(function f() { if (++turns < 5000) queueMicrotask(
 )JS";
 
 // Natives that make closures with cells, while each allocation may collect
+static const char* const kGenParamScript = R"JS(
+var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
+const thrown = f => { try { f(); return "none"; } catch (e) { return e.constructor.name + ":" + e.message; } };
+let log = [];
+function* g(a = log.push("a"), { b } = { b: log.push("b") }, ...[c]) { log.push("body"); const x = yield a + b; log.push(x); try { yield x; } finally { log.push("fin"); } }
+let it = g(); is("at call", log.join(), "a,b"); is("first", it.next("lost").value, 3); it.next("sent"); is("sent", log.join(), "a,b,body,sent"); it.return(7); is("fin", log.join(), "a,b,body,sent,fin");
+it = g(); it.return(1); is("return before start", log.slice(-2).join(), "a,b"); is("done", it.next().done, true);
+it = g(); is("throw before start", thrown(() => it.throw(new Error("t"))), "Error:t"); is("done2", it.next().done, true);
+is("sync gen throws at call", thrown(() => (function* ({ q }) {})(null)).split(":")[0], "TypeError");
+is("async gen throws at call", thrown(() => (async function* (x = (() => { throw new RangeError("r"); })()) {})()), "RangeError:r");
+is("method", thrown(() => ({ *m([x]) {} }).m(5)).split(":")[0], "TypeError");
+is("class", thrown(() => new (class { async *m([x]) {} })().m(5)).split(":")[0], "TypeError");
+g.prototype.extra = 9; is("proto", g().extra, 9); is("instanceof", g() instanceof g, true);
+function* h() { yield 1; } const H = h.prototype; h.prototype = 3; is("no object", Object.getPrototypeOf(h()), Object.getPrototypeOf(H)); h.prototype = [4]; is("array", h()[0], 4);
+h.prototype = new Proxy(H, {}); is("proxy", h().next === H.next, true);
+function* k(a = (k.prototype = H)) { yield a; } is("order", Object.getPrototypeOf(k()), H);
+function* args(a, b = 2) { yield arguments.length; yield* arguments; } is("arguments", [...args(1, 2, 3)].join(), "3,1,2,3");
+function* ev(a = eval("var z = 5; z"), c = () => z) { yield a + c(); } is("eval", ev().next().value, 10);
+function* self(f = () => self2, self2 = 3) { var self2 = 4; yield f(); yield self2; } is("two scopes", [...self()].join(), "3,4");
+function* rec() { try { it2.next(); } catch (e) { yield e.constructor.name; } } const it2 = rec(); is("running", it2.next().value, "TypeError");
+function* inp(x = (() => { try { return 1; } finally { log = ["f"]; } })()) { yield x; } inp(); is("finally", log[0], "f");
+function* hot(n, { k: q = 1 } = {}) { let s = 0; for (let i = 0; i < n; i++) s += yield i * q; return s; }
+let sum = 0; for (let r = 0; r < 3000; r++) { const i = hot(20, { k: 2 }); let v = i.next(); while (!v.done) { sum += v.value; v = i.next(1); } sum += v.value; } is("compiled", sum, 3000 * 400);
+let sum2 = 0; for (let r = 0; r < 3000; r++) for (const v of hot(20)) sum2 += v; is("for of", sum2, 3000 * 190);
+(async () => { async function* ag({ a = 1 } = {}, b = a) { const r = yield a + b; yield r; } const i = ag(); is("async", (await i.next(5)).value, 2); is("async2", (await i.next(5)).value, 5); is("async proto", Object.getPrototypeOf(ag()), ag.prototype);
+  const j = ag(); is("async return", (await j.return(3)).value, 3); let n = 0; for (let r = 0; r < 300; r++) for await (const v of ag({ a: r })) n += v || 0; is("async hot", n, 89700); })();
+)JS";
+static const char* const kMapSliceScript = R"JS(
+var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + a); };
+const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, A = Array.prototype;
+for (const len of [Infinity, "Infinity", 2 ** 32, 2 ** 53]) is("map " + len, thrown(() => A.map.call({ 0: 1, length: len }, x => x)), "RangeError");
+is("slice", thrown(() => A.slice.call({ length: 2 ** 32 }, 0)), "RangeError"); is("slice at the end", A.slice.call({ length: 2 ** 53 - 1, [2 ** 53 - 2]: 7 }, -2)[1], 7);
+is("length first", thrown(() => A.map.call({ get length() { throw new EvalError; } })), "EvalError");
+{ const a = [1, 2, 3, 4, 5]; const r = a.map(x => { a.length = 2; return x; }); is("shorter", r.length + "," + (2 in r), "5,false"); }
+{ const a = [1, , 3]; const r = a.map((x, i) => { a[1] = 9; return x * 2; }); is("filled hole", r.join(), "2,18,6"); }
+const made = (d, f) => { const a = [1, 2]; a.constructor = { [Symbol.species]: function () { const o = []; Object.defineProperty(o, 0, d); return o; } }; return thrown(() => JSON.stringify(Object.getOwnPropertyDescriptor(f(a), 0))); };
+for (const f of [a => a.map(x => x), a => a.slice()]) { is("fixed element", made({ value: 5, configurable: false }, f), "TypeError"); is("read-only element", made({ value: 5, configurable: true }, f), '{"value":1,"writable":true,"enumerable":true,"configurable":true}'); }
+class L extends Array {} is("subclass", new L(1, 2, 3).map(x => x + 1) instanceof L, true); is("text", A.map.call("ab", x => x + x).join(), "aa,bb");
+let s = 0; for (let i = 0; i < 400; i++) s += [1, 2, 3].map(x => x * i).slice(1)[1]; is("many", s, 239400);
+// A loop over numbers checks the constant index before it uses its counter as a number with a fraction
+const loop = (n, s) => { const u = new Float32Array(n); u[0] = 2; for (let i = 1; i < n; i++) s += u[0] + i; return s; };
+for (let i = 0; i < 300; i++) is("counter", loop(200, 5), 5 + 199 * 2 + 19900);
+)JS";
 static const char* const kNativeClosureScript = R"JS(
 var bad = [], done = 0; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } }), slow = v => new Promise(r => queueMicrotask(() => r(v)));
 const A = async (n, f, want) => { for (let i = 0; i < 40; i++) { let r; try { r = await f(i); } catch (e) { r = "!" + e; } if (String(r) !== want) { bad.push(n + " " + i + ": " + r); return; } } done++; };
@@ -16249,6 +16292,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values given to natives", {kGivenToNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
+    ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

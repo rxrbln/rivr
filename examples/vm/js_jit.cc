@@ -2491,8 +2491,11 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
     Block* curB = bodyB;
     Inst* ivfVal = nullptr;
     auto getIvf = [&]() -> Inst* {
-      if (!ivfVal)
+      if (!ivfVal) {
         ivfVal = ld(f, bodyB, ivfSlot, IT_F64, 8, false, TC_LOCAL_F);
+        if (curB != bodyB)  // its branch is there already
+          std::swap(bodyB->insts.p[bodyB->insts.n - 1], bodyB->insts.p[bodyB->insts.n - 2]);
+      }
       return ivfVal;
     };
     struct FItem {

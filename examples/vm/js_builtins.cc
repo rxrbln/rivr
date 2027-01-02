@@ -452,11 +452,27 @@ JSVal speciesCtor(JSRuntime* rt, JSVal obj, JSClosure* builtin) {
   return species;
 }
 
-JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain) {
+// ECMA-262 CreateDataPropertyOrThrow for an element of an array or of what a species constructor gave
+static void defineElem(JSRuntime* rt, JSVal to, uint64_t i, JSVal v) {
+  if (isTag(to, TAG_ARR) && i < UINT32_MAX)
+    return rt->arrDefineElem(asPtr<JSArray>(to), (u32)i, v);
+  JSVal roots[3] = {to, v, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  roots[2] = makeDataDesc(rt, v, true, true, true);
+  definePropertyCore(rt, to, fromNum((double)i), roots[2], true);
+  rt->gcTop = gf.prev;
+}
+
+JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, uint64_t len, bool* plain) {
   if (plain)
     *plain = true;
   const JSArray* from = isTag(orig, TAG_ARR) ? asPtr<JSArray>(orig) : nullptr;
-  const auto made = [&] { return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from)); };
+  const auto made = [&] {
+    if (len > UINT32_MAX)
+      rt->throwRangeError("Invalid array length");
+    return fromPtr(TAG_ARR, rt->newArrayOfLen((u32)len, from));
+  };
   if (!rt->isArrayVal(orig))
     return made();
   JSVal ctor = JS_UNDEF;
@@ -498,15 +514,16 @@ JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain) {
   const int64_t len = arr ? arr->len : (int64_t)toGenericLen(rt, th);
   int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
   int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
-  u32 cnt = e > s ? (u32)std::min<int64_t>(e - s, arr ? UINT32_MAX : kMaxDenseArr) : 0;
+  const int64_t all = e > s ? e - s : 0;
   bool plain = false;
-  JSVal outV = arrSpeciesCreate(rt, th, cnt, &plain);
+  JSVal outV = arrSpeciesCreate(rt, th, (uint64_t)all, &plain);
   JSVal roots[2] = {th, outV};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   // The arguments and the constructor may have changed the array
   if (plain && arr && arr->len >= e && !rt->arrElemsRunScript(arr)) {
     JSArray* res = asPtr<JSArray>(outV);
+    const u32 cnt = (u32)all;
     if (!((arr->flags | res->flags) & ARR_BIG_SPARSE)) {
       rt->arrEnsure(res, cnt);
       res->len = cnt;
@@ -570,10 +587,9 @@ JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain) {
     rt->gcTop = gf.prev;
     return outV;
   }
-  JSArray* out = isTag(outV, TAG_ARR) ? asPtr<JSArray>(outV) : nullptr;
   if (plain)
-    rt->arrSetHoles(out, cnt);
-  for (u32 i = 0; i < cnt; i++) {
+    rt->arrSetHoles(asPtr<JSArray>(outV), (u32)all);
+  for (int64_t i = 0; i < all; i++) {
     JSVal iv = fromNum((double)(s + i)), ev;
     if (arr && s + i < arr->len && !rt->isArrHole(arr, (u32)(s + i)) && !rt->arrElemsRunScript(arr))
       ev = rt->arrGetAt(arr, (u32)(s + i));
@@ -581,12 +597,9 @@ JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain) {
       ev = rt->getElem(th, iv);
     else
       continue;
-    if (out)
-      rt->arrDefineElem(out, i, ev);
-    else
-      rt->setElem(outV, fromNum((double)i), ev, nullptr, true);
+    defineElem(rt, outV, (uint64_t)i, ev);
   }
-  rt->setProp(outV, rt->propLength, fromNum((double)cnt), nullptr, true);
+  rt->setProp(outV, rt->propLength, fromNum((double)all), nullptr, true);
   rt->gcTop = gf.prev;
   return outV;
 }
@@ -864,78 +877,50 @@ JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.map called on null or undefined");
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (cb == JS_UNDEF)
-    rt->throwTypeError("Array.prototype.map callback is not a function");
-  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
-  if (!isTag(th, TAG_ARR)) {
-    if (!isObjectLike(th))
-      th = rt->boxPrimitive(th);
-    uint64_t len = toGenericLen(rt, th);
-    u32 ulen = (u32)std::min<uint64_t>(len, kMaxDenseArr);
-    JSVal outV = arrSpeciesCreate(rt, th, ulen);
-    JSVal roots[4] = {th, cb, outV, thisArg};
-    GcFrame gf{rt->gcTop, roots, 4};
-    rt->gcTop = &gf;
-    for (u32 i = 0; i < ulen; i++) {
-      JSVal iv = fromNum((double)i);
-      if (rt->evalBin(B_IN, iv, th) != JS_TRUE) {
-        if (isTag(outV, TAG_ARR))
-          rt->markArrHole(asPtr<JSArray>(outV), i);
-        continue;
-      }
-      JSVal ca[3] = {rt->getElem(th, iv), iv, th};
-      JSVal mv = rt->call(roots[1], thisArg, ca, 3);
-      rt->setElem(outV, iv, mv, nullptr, true);
-    }
-    rt->gcTop = gf.prev;
-    return outV;
-  }
-  JSArray* arr = asPtr<JSArray>(th);
-  u32 len = arr->len;
-  JSVal outV = arrSpeciesCreate(rt, th, len);
-  JSVal roots[4] = {th, cb, outV, thisArg};
+  if (!isObjectLike(th))
+    th = rt->boxPrimitive(th);
+  JSVal roots[4] = {th, JS_UNDEF, JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSClosure* ccl = asPtr<JSClosure>(cb);
-  maybeJitArrCb(rt, ccl, len);
-  bool hasHoles = (arr->flags & ARR_SPARSE) != 0;
-  if (isTag(outV, TAG_ARR)) {
-    JSArray* out = asPtr<JSArray>(outV);
-    rt->arrEnsure(out, len);
-    out->len = len;
-    for (u32 i = 0; i < len; i++) {
-      JSVal el;
-      if (hasHoles && rt->isArrHole(arr, i)) {
-        JSVal iv = fromNum((double)i);
-        if (rt->evalBin(B_IN, iv, th) != JS_TRUE) {
-          rt->markArrHole(out, i);
-          continue;
-        }
-        el = rt->getElem(th, iv);
-      } else {
-        el = rt->arrGetAt(arr, i);
-      }
-      JSVal mv = callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg);
-      out->data[i] = mv;
-      out->flags |= arrValFlags(mv);
-      JSRuntime::wbArrVal(out, mv);
-    }
-    JSRuntime::arrTyped(out);
-  } else {
-    for (u32 i = 0; i < len; i++) {
-      JSVal el;
-      if (hasHoles && rt->isArrHole(arr, i)) {
-        JSVal iv = fromNum((double)i);
-        if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-          continue;
-        el = rt->getElem(th, iv);
-      } else {
-        el = rt->arrGetAt(arr, i);
-      }
-      rt->setElem(outV, fromNum((double)i), callArrCb3(rt, ccl, roots[1], el, fromNum((double)i), th, thisArg), nullptr, true);
-    }
+  JSArray* const arr = isTag(th, TAG_ARR) ? asPtr<JSArray>(th) : nullptr;
+  const uint64_t len = arr ? arr->len : toGenericLen(rt, th);
+  const JSVal cb = roots[1] = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
+    rt->throwTypeError("Array.prototype.map callback is not a function");
+  bool plain = false;
+  const JSVal outV = roots[2] = arrSpeciesCreate(rt, th, len, &plain);
+  JSClosure* const ccl = asPtr<JSClosure>(cb);
+  if (arr)
+    maybeJitArrCb(rt, ccl, (u32)len);
+  JSArray* const out = plain ? asPtr<JSArray>(outV) : nullptr;  // that the callback can not reach
+  const bool dense = plain && !(out->flags & ARR_BIG_SPARSE);
+  if (dense) {
+    rt->arrEnsure(out, (u32)len);
+    out->len = (u32)len;
   }
+  for (uint64_t i = 0; i < len; i++) {
+    const JSVal iv = fromNum((double)i);
+    JSVal el;
+    if (arr && i < arr->len && !rt->arrElemsRunScript(arr) && !rt->isArrHole(arr, (u32)i)) {
+      el = rt->arrGetAt(arr, (u32)i);
+    } else if (rt->evalBin(B_IN, iv, th) == JS_TRUE) {
+      el = rt->getElem(th, iv);
+    } else {
+      if (dense)
+        rt->markArrHole(out, (u32)i);
+      continue;
+    }
+    const JSVal mv = callArrCb3(rt, ccl, cb, el, iv, th, roots[3]);
+    if (!dense) {
+      defineElem(rt, outV, i, mv);
+      continue;
+    }
+    out->data[i] = mv;
+    out->flags |= arrValFlags(mv);
+    JSRuntime::wbArrVal(out, mv);
+  }
+  if (dense)
+    JSRuntime::arrTyped(out);
   rt->gcTop = gf.prev;
   return outV;
 }
@@ -3191,13 +3176,8 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->markProtoChain(p);
     o = rt->newObject(rt->rootShapeForProto(p), p);
   } else if (isObjectLike(argRoots[0])) {
-    rt->markProtoValChain(argRoots[0]);
-    o = rt->newObject(0, nullptr);
-    o->proto = nullptr;
-    rt->setObjSlowFlags(o, OBJ_EXOTIC_PROTO);
-    ObjSlabPool::markSlow(o);
-    rt->setExoticProto(o, argRoots[0]);
-    rt->bumpProtoEpochAll();
+    o = rt->newObject();
+    rt->setProtoOfNew(o, argRoots[0]);
   } else {
     o = rt->newObject(0, nullptr);
     o->proto = nullptr;

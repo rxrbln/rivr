@@ -1351,6 +1351,7 @@ struct JSProto {
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
+  bool bindsAtCall = false;  // a generator whose parameters run code: the call goes up to the first Yield, which has aux 1
   bool jitTried = false, jitGenTried = false, isLazy = false;
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
@@ -2231,6 +2232,7 @@ struct JSGenObj {
   bool isAsyncGen = false;
   bool awaiting = false;
   bool returnAwaited = false;  // the value of return() has been waited for
+  bool binding = false;        // the call itself runs it, up to where the parameters are bound
   JSGenObj* prevActive = nullptr;
   ErrFrame* savedErr = nullptr;
   GenLocals locals;
@@ -5328,6 +5330,7 @@ struct JSRuntime : JSIntrinsics {
     return refillObjSlot();
   }
   JSObject* newObject(u32 sid = 0, JSObject* proto = nullptr);
+  void setProtoOfNew(JSObject* o, JSVal proto);  // of an object of shape 0 without properties; any object can be the prototype
   [[gnu::noinline, gnu::cold]] JSArray* refillArrSlot();
   // Counts memory outside of the cells. The next new object or array collects when there is enough of it, as the place
   // that asks for the memory often can not
@@ -6408,7 +6411,7 @@ inline int64_t clampIdx(int64_t idx, int64_t len) {
 }
 JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal speciesCtor(JSRuntime* rt, JSVal obj, JSClosure* builtin);
-JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = nullptr);
+JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, uint64_t len, bool* plain = nullptr);
 [[gnu::noinline]] JSVal natArrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 [[gnu::noinline, gnu::cold]] void stableSortIndices(JSRuntime* rt, std::vector<size_t>& idx, bool (*less)(void*, size_t, size_t),
@@ -15619,9 +15622,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::Yield:
       if constexpr (IsGen) {
         JSVal yv = pop();
-        gp->state = JSGenObj::GEN_SUSPENDED_YIELD;
+        gp->state = in.aux ? JSGenObj::GEN_SUSPENDED_START : JSGenObj::GEN_SUSPENDED_YIELD;
         if (genEf)
           errTop = genEf->prev;
+        if (in.aux)
+          return JS_UNDEF;
         if (gp->isAsyncGen) {
           return settleRequest(gp, yv, false);
         }
@@ -15711,7 +15716,7 @@ inline bool JSRuntime::canStepJit(const JSGenObj* gp) {
     installAsyncJit();
   if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
-  return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
+  return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments || p->bindsAtCall));  // it has no arguments
 }
 
 inline void JSRuntime::stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg) {

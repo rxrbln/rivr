@@ -559,6 +559,8 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       }
       throwVal(roots[1]);
     }
+    if (gp->pc)
+      gp->stack.push_back(JS_UNDEF);  // its parameters are bound
   } else if (gp->state == JSGenObj::GEN_SUSPENDED_YIELD) {
     if (delegates) {
       gp->stack.push_back(roots[1]);
@@ -643,7 +645,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       gcTop = gf.prev;
       callStack.resize(depth);
       gp->state = JSGenObj::GEN_COMPLETED;
-      if (!execTimedOut && (gp->isAsyncGen || gp->isAsync)) {
+      if (!execTimedOut && !gp->binding && (gp->isAsyncGen || gp->isAsync)) {
         JSObject* rp = gp->promiseObj;
         gp->promiseObj = nullptr;
         if (rp)
@@ -1598,13 +1600,8 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
   cRoots[4] = protoObj ? fromPtr(TAG_OBJ, protoObj) : exoticProtoVal;
   JSObject* obj = nullptr;
   if (exoticProtoVal != JS_UNDEF) {
-    markProtoValChain(exoticProtoVal);
-    obj = newObject(0, nullptr);
-    obj->proto = nullptr;
-    setObjSlowFlags(obj, OBJ_EXOTIC_PROTO);
-    ObjSlabPool::markSlow(obj);
-    setExoticProto(obj, exoticProtoVal);
-    bumpProtoEpochAll();
+    obj = newObject();
+    setProtoOfNew(obj, exoticProtoVal);
   } else {
     obj = newObject(rootShapeForProto(protoObj), protoObj);
   }
@@ -1726,7 +1723,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     bool isAG = proto->isGen && proto->isAsync;
     if (isAG && !asyncIterInited)
       ensureAsyncIterator();
-    JSObject* gObj = newObject(0, isAG ? asyncGenProto : (proto->isGen ? genProto : objProto));
+    JSObject* gObj = newObject(0, objProto);
     gRoots[2] = fromPtr(TAG_OBJ, gObj);
     auto* gp = attachRecord<JSGenObj, NK_GEN>(gObj);
     gp->cl = cl;
@@ -1750,6 +1747,16 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       gcTop = gfGen.prev;
       return pv;
     }
+    if (proto->bindsAtCall) {
+      gp->binding = true;
+      stepGen(gObj, RESUME_NEXT, JS_UNDEF);
+      gp->binding = false;
+    }
+    // What a function of the host makes belongs to its caller
+    const bool ofHost = proto->callScope == kAnyScope;
+    const JSVal pv = ofHost ? JS_UNDEF : getProp(gRoots[0], propPrototype);
+    const JSIntrinsics& in = ofHost ? *this : intrinsics(realmOfFunc(cl));
+    setProtoOfNew(gObj, isObjectLike(pv) ? pv : fromPtr(TAG_OBJ, isAG ? in.asyncGenProto : in.genProto));
     gcTop = gfGen.prev;
     return gRoots[2];
   }
