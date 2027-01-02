@@ -2308,15 +2308,35 @@ struct JSPromise {
   enum State : u8 { P_PENDING = 0,
                     P_FULFILLED = 1,
                     P_REJECTED = 2 };
+  enum Resume : u8 { R_CALL = 0,     // calls a function, and child gets what it returns
+                     R_AWAIT = 1,    // child is the generator that waits
+                     R_RETURN = 2 };  // the same, in its method return()
   struct Reaction {
-    JSObject* child = nullptr;
+    JSObject* child = nullptr;  // nothing if nobody wants the result
     JSVal onFulfilled = JS_UNDEF, onRejected = JS_UNDEF;
     JSVal alsSnap = JS_UNDEF;
+    Resume resume = R_CALL;
   };
   State state = P_PENDING;
   bool handled = false;
+  u32 waiting = 0;
   JSVal result = JS_UNDEF;
-  std::vector<Reaction> reactions;
+  Reaction first;  // few have more than one
+  std::vector<Reaction> more;
+
+  void add(const Reaction& r) {
+    if (waiting++)
+      more.push_back(r);
+    else
+      first = r;
+  }
+  template <class F>
+  void forEach(F&& f) const {
+    if (waiting)
+      f(first);
+    for (const Reaction& r : more)
+      f(r);
+  }
 };
 enum ResumeKind : u8 { RESUME_NEXT = 0,
                        RESUME_THROW = 1,
@@ -2352,7 +2372,7 @@ struct JSGenObj {
   std::vector<JSVal> locals, stack, restArgs;
   std::vector<TryEntry> tryStack;
   std::vector<OpenIter> openIters;  // while it does not run
-  std::deque<AsyncGenReq> reqQueue;
+  std::unique_ptr<std::deque<AsyncGenReq>> reqQueue;  // of asynchronous generators
   // While compiled code runs: its try, and when it stops the number of operands, which are behind the locals
   u32 jitRegion = 0, jitDepth = 0;
   bool inJit = false;
@@ -2467,8 +2487,9 @@ struct JSHmac {
   std::vector<uint8_t> key, buf;
 };
 struct Microtask {
-  u8 kind = 0;  // 0=callback, 1=promise reaction, 2=thenable, 3=callback with args
+  u8 kind = 0;  // 0=callback, 1=promise reaction, 2=thenable, 3=callback with args, 4=promise that child follows
   u8 state = 0;
+  JSPromise::Resume resume = JSPromise::R_CALL;
   JSVal fn = JS_UNDEF, arg = JS_UNDEF, onFulfilled = JS_UNDEF, onRejected = JS_UNDEF;
   JSVal alsSnap = JS_UNDEF;
   JSObject* child = nullptr;
@@ -2713,6 +2734,7 @@ struct JSRuntime : JSIntrinsics {
   SmallStrBufPool smallStrPool;
   SmallArrDataPool arrDataPool;
   SmallObjSlotsPool objSlotsPool;
+  VmBucketPool<2> asyncPool;  // JSPromise and JSGenObj
   inline JSVal* allocObjExtSlots(u32 need, u32& outCap, bool& outPooled) {
     if (need <= SmallObjSlotsPool::kMaxCap) {
       outPooled = true;
@@ -5484,12 +5506,12 @@ struct JSRuntime : JSIntrinsics {
       case NK_PROMISE: {
         auto* pr = static_cast<JSPromise*>(o->nativeData);
         markVal(pr->result);
-        for (const auto& rc : pr->reactions) {
+        pr->forEach([&](const JSPromise::Reaction& rc) {
           markObj(rc.child);
           markVal(rc.onFulfilled);
           markVal(rc.onRejected);
           markVal(rc.alsSnap);
-        }
+        });
         break;
       }
       case NK_GEN: {
@@ -5506,10 +5528,11 @@ struct JSRuntime : JSIntrinsics {
           markVal(v);
         for (JSVal v : g->restArgs)
           markVal(v);
-        for (const auto& rq : g->reqQueue) {
-          markVal(rq.arg);
-          markObj(rq.promiseObj);
-        }
+        if (g->reqQueue)
+          for (const auto& rq : *g->reqQueue) {
+            markVal(rq.arg);
+            markObj(rq.promiseObj);
+          }
         break;
       }
       case NK_URL:
@@ -6603,8 +6626,13 @@ struct JSRuntime : JSIntrinsics {
         propMeta.erase(&o);
       if (o.flags & OBJ_EXOTIC_PROTO)
         eraseExoticProto(&o);
-      if (o.flags & OBJ_NATIVE)
+      if (o.flags & OBJ_NATIVE) {
+        const u8 kind = o.nativeKind;
+        void* const mem = o.nativeData;
         destroyNativeObj(o);
+        if (mem && (kind == NK_PROMISE || kind == NK_GEN))
+          asyncPool.freeBucket(kind == NK_GEN, mem);
+      }
     }
     if (o.flags & OBJ_DICT)
       delete reinterpret_cast<JSDict*>(o.slots);
@@ -6904,10 +6932,11 @@ struct JSRuntime : JSIntrinsics {
           markVal(v);
         for (JSVal v : g->restArgs)
           markVal(v);
-        for (const auto& rq : g->reqQueue) {
-          markVal(rq.arg);
-          markObj(rq.promiseObj);
-        }
+        if (g->reqQueue)
+          for (const auto& rq : *g->reqQueue) {
+            markVal(rq.arg);
+            markObj(rq.promiseObj);
+          }
       }
 #ifdef RIVR_JS_WASM
     markWasmRoots(this, minor);
@@ -7365,6 +7394,7 @@ struct JSRuntime : JSIntrinsics {
     smallStrPool.releaseEmpty();
     arrDataPool.releaseEmpty();
     objSlotsPool.releaseEmpty();
+    asyncPool.releaseEmpty([](u32 b) { return b ? sizeof(JSGenObj) : sizeof(JSPromise); });
   }
   // A buffer of `take`. If the system has no memory for it, then from what lies free in the pools, or an error
   template <class F>
@@ -14555,10 +14585,23 @@ struct JSRuntime : JSIntrinsics {
   void resolvePromise(JSObject* pObj, JSVal val);
   void rejectPromise(JSObject* pObj, JSVal reason);
   JSVal promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected);
+  void react(JSObject* pObj, const JSPromise::Reaction& r);
+  void settlePromise(JSObject* pObj, JSPromise* pr, JSPromise::State state, JSVal val);
+  template <class T, NativeKind K>
+  T* attachAsync(JSObject* o) {
+    constexpr u32 kBucket = K == NK_GEN;
+    void* const mem = buffer([&] { return asyncPool.allocBucket(kBucket, sizeof(T), kBucket ? 128 : 512); });
+    o->flags |= OBJ_NATIVE;
+    ObjSlabPool::markSlow(o);
+    o->nativeKind = K;
+    o->nativeData = new (mem) T();
+    return static_cast<T*>(o->nativeData);
+  }
   void enqueueMicrotask(const Microtask& mt);
   void drainMicrotasks();
   void runEventLoop();
   JSVal makeIterResult(JSVal val, bool done);
+  void answerRequest(JSGenObj* gp, JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);
   bool canStepJit(const JSGenObj* gp);
   bool canEnterGenLoop(JSProto* p, u32 tgt);
@@ -14566,7 +14609,10 @@ struct JSRuntime : JSIntrinsics {
   void stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg);
   void pumpAsyncGen(JSObject* genObj);
   JSVal enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg);
-  void awaitInGen(JSObject* genObj, JSVal promise, JSNativeFn fulfilled);
+  void awaitInGen(JSObject* genObj, JSVal v, JSPromise::Resume resume);
+  void goOnAfterAwait(JSObject* genObj, JSPromise::Resume resume, bool isFulfilled, JSVal v);
+  bool isPlainPromise(JSVal v);
+  JSVal awaited(JSVal v);
   JSVal promiseFor(JSVal v);
   JSVal makeSeqIter(JSVal src, u8 mode = 0, u8 kind = SIK_ARRAY);
   JSVal makeArrayIter(JSVal src, u8 mode = 0);
@@ -20552,8 +20598,8 @@ static void destroyNativeObj(JSObject& o) {
     break;
   }
   case NK_PROXY: delete static_cast<JSProxy*>(o.nativeData); break;
-  case NK_PROMISE: delete static_cast<JSPromise*>(o.nativeData); break;
-  case NK_GEN: delete static_cast<JSGenObj*>(o.nativeData); break;
+  case NK_PROMISE: static_cast<JSPromise*>(o.nativeData)->~JSPromise(); break;  // their memory is of asyncPool
+  case NK_GEN: static_cast<JSGenObj*>(o.nativeData)->~JSGenObj(); break;
   case NK_DATE: delete static_cast<JSDate*>(o.nativeData); break;
   case NK_URL: delete static_cast<JSUrl*>(o.nativeData); break;
   case NK_URL_PARAMS: delete static_cast<JSUrlParams*>(o.nativeData); break;
@@ -27000,12 +27046,21 @@ static JSVal natAsyncWrapResult(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   bool done = rt->curNativeCl->upvals[0]->val == JS_TRUE;
   return rt->makeIterResult(n > 0 ? a[0] : JS_UNDEF, done);
 }
+// A value of the sync iterator that is a rejected promise ends the iteration, upvalue: the iterator
+static JSVal natAsyncCloseSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  JSVal reason = n > 0 ? a[0] : JS_UNDEF;
+  GcFrame gf{rt->gcTop, &reason, 1};
+  rt->gcTop = &gf;
+  rt->closeIterator(rt->curNativeCl->upvals[0]->val, true);
+  rt->throwVal(reason);
+}
 // next, return and throw of the async iterator around a sync one, upvalues: that one and the name
 static JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* p = rt->newPromise();
   const JSVal pv = fromPtr(TAG_OBJ, p);
   JSVal roots[5] = {rt->curNativeCl->upvals[0]->val, pv, n ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
   const u32 pid = rt->propKeyId(rt->curNativeCl->upvals[1]->val);
+  volatile JSVal toClose = JS_UNDEF;  // the iterator, if an error now ends the iteration
   GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
   ErrFrame ef;
@@ -27027,16 +27082,23 @@ static JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       rt->throwIterResult(step);
     const bool done = isTruthy(rt->getProp(step, rt->propDone));
     const JSVal val = roots[3] = rt->getProp(step, rt->propValue);
-    JSObject* vp = rt->newPromise();
-    roots[4] = fromPtr(TAG_OBJ, vp);
-    rt->resolvePromise(vp, val);
+    const bool closes = !done && pid != rt->propReturn;
+    if (closes)
+      toClose = roots[0];
+    roots[4] = rt->awaited(val);
+    toClose = JS_UNDEF;
     JSClosure* wrap = rt->newClosure(nullptr, natAsyncWrapResult, 1);
     roots[3] = fromPtr(TAG_FUNC, wrap);
     wrap->upvals[0] = rt->newUpval(done ? JS_TRUE : JS_FALSE);
+    JSClosure* close = closes ? rt->newClosure(nullptr, natAsyncCloseSync, 1) : nullptr;
+    if (close)
+      close->upvals[0] = rt->newUpval(roots[0]);
     rt->errTop = ef.prev;
-    rt->resolvePromise(p, rt->promiseThen(vp, roots[3], JS_UNDEF));
+    rt->react(asPtr<JSObject>(roots[4]), {p, roots[3], close ? fromPtr(TAG_FUNC, close) : JS_UNDEF, rt->alsContext});
   } else {
     rt->errTop = ef.prev;
+    if (toClose != JS_UNDEF)
+      rt->closeIterator(toClose, true);
     rt->rejectPromise(p, rt->thrownVal);
   }
   rt->gcTop = gf.prev;
@@ -28039,6 +28101,7 @@ static JSVal natGenThrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 // --- Promise, Microtask Queue & Timers ---
 
+static JSVal natPromiseThen(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 static JSVal natPromiseResolveFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSClosure* cl = rt->curNativeCl;
   if (cl->upvals[1]->val == JS_TRUE)
@@ -28071,7 +28134,7 @@ static std::pair<JSVal, JSVal> makeResolveRejectPair(JSRuntime* rt, JSObject* pO
 JSObject* JSRuntime::newPromise() {
   maybeGC();
   JSObject* o = newObject(0, promiseProto);
-  attachNative<JSPromise, NK_PROMISE>(o);
+  attachAsync<JSPromise, NK_PROMISE>(o);
   return o;
 }
 
@@ -28095,50 +28158,64 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
     gcTop = gf.prev;
     return;
   }
-  if (asNativeVal<JSPromise, NK_PROMISE>(roots[1])) {
-    auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
-    promiseThen(asPtr<JSObject>(roots[1]), resFn, rejFn);
-    gcTop = gf.prev;
-    return;
-  }
-  if (isTag(roots[1], TAG_OBJ) || isTag(roots[1], TAG_FUNC)) {
-    JSVal thenFn = getProp(roots[1], propThen);
-    if (const JSVal f = asFunc(thenFn); f != JS_UNDEF) {
-      thenFn = f;
-      roots[2] = thenFn;
-      auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
+  if (isObjectLike(roots[1])) {
+    ErrFrame ef;
+    pushErrFrame(ef);
+    if (setjmp(ef.env) == 0) {
+      roots[2] = asFunc(getProp(roots[1], propThen));
+      errTop = ef.prev;
+    } else {
+      errTop = ef.prev;
+      gcTop = gf.prev;
+      if (execTimedOut)
+        throwVal(thrownVal);
+      rejectPromise(pObj, thrownVal);
+      return;
+    }
+    if (roots[2] != JS_UNDEF) {
       Microtask mt;
-      mt.kind = 2;
-      mt.fn = roots[2];
       mt.arg = roots[1];
-      mt.onFulfilled = resFn;
-      mt.onRejected = rejFn;
+      if (asPtr<JSClosure>(roots[2])->native == natPromiseThen && asNativeVal<JSPromise, NK_PROMISE>(roots[1])) {
+        mt.kind = 4;
+        mt.child = pObj;
+      } else {
+        auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
+        mt.kind = 2;
+        mt.fn = roots[2];
+        mt.onFulfilled = resFn;
+        mt.onRejected = rejFn;
+      }
       enqueueMicrotask(mt);
       gcTop = gf.prev;
       return;
     }
   }
-  if (pr->state != JSPromise::P_PENDING) {
-    gcTop = gf.prev;
-    return;
-  }
-  pr->state = JSPromise::P_FULFILLED;
-  pr->result = roots[1];
-  wbObjVal(pObj, roots[1]);
-  auto reacts = std::move(pr->reactions);
-  pr->reactions.clear();
-  for (const auto& rc : reacts) {
-    Microtask mt;
-    mt.kind = 1;
-    mt.state = JSPromise::P_FULFILLED;
-    mt.arg = roots[1];
-    mt.child = rc.child;
-    mt.onFulfilled = rc.onFulfilled;
-    mt.onRejected = rc.onRejected;
-    mt.alsSnap = rc.alsSnap;
-    microtasks.push_back(std::move(mt));
-  }
+  if (pr->state == JSPromise::P_PENDING)
+    settlePromise(pObj, pr, JSPromise::P_FULFILLED, roots[1]);
   gcTop = gf.prev;
+}
+
+static Microtask reactionJob(const JSPromise::Reaction& r, JSPromise::State state, JSVal arg) {
+  Microtask mt;
+  mt.kind = 1;
+  mt.state = state;
+  mt.resume = r.resume;
+  mt.arg = arg;
+  mt.child = r.child;
+  mt.onFulfilled = r.onFulfilled;
+  mt.onRejected = r.onRejected;
+  mt.alsSnap = r.alsSnap;
+  return mt;
+}
+
+void JSRuntime::settlePromise(JSObject* pObj, JSPromise* pr, JSPromise::State state, JSVal val) {
+  pr->state = state;
+  pr->result = val;
+  wbObjVal(pObj, val);
+  pr->forEach([&](const JSPromise::Reaction& r) { microtasks.push_back(reactionJob(r, state, val)); });
+  pr->waiting = 0;
+  pr->first = {};
+  std::vector<JSPromise::Reaction>().swap(pr->more);
 }
 
 void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
@@ -28147,24 +28224,21 @@ void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr || pr->state != JSPromise::P_PENDING)
     return;
-  pr->state = JSPromise::P_REJECTED;
-  pr->result = reason;
-  wbObjVal(pObj, reason);
-  auto reacts = std::move(pr->reactions);
-  pr->reactions.clear();
-  if (reacts.empty() && !pr->handled && hostUnhandledRejection)
+  if (!pr->waiting && !pr->handled && hostUnhandledRejection)
     unhandledRejections.push_back(pObj);
-  for (const auto& rc : reacts) {
-    Microtask mt;
-    mt.kind = 1;
-    mt.state = JSPromise::P_REJECTED;
-    mt.arg = reason;
-    mt.child = rc.child;
-    mt.onFulfilled = rc.onFulfilled;
-    mt.onRejected = rc.onRejected;
-    mt.alsSnap = rc.alsSnap;
-    microtasks.push_back(std::move(mt));
+  settlePromise(pObj, pr, JSPromise::P_REJECTED, reason);
+}
+
+// ECMA-262 27.2.5.4.1 PerformPromiseThen
+void JSRuntime::react(JSObject* pObj, const JSPromise::Reaction& r) {
+  auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
+  pr->handled = true;
+  if (pr->state != JSPromise::P_PENDING) {
+    microtasks.push_back(reactionJob(r, pr->state, pr->result));
+    return;
   }
+  pr->add(r);
+  wbObj(pObj);
 }
 
 JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected) {
@@ -28172,28 +28246,14 @@ JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected
   GcFrame gf{gcTop, roots, 3};
   gcTop = &gf;
   JSObject* child = newPromise();
-  JSVal fFn = asFunc(onFulfilled);
-  JSVal rFn = asFunc(onRejected);
-  if (auto* pr = asNative<JSPromise, NK_PROMISE>(pObj)) {
-    pr->handled = true;
-    if (pr->state == JSPromise::P_PENDING) {
-      pr->reactions.push_back(JSPromise::Reaction{child, fFn, rFn, alsContext});
-      wbObj(pObj);
-    } else {
-      Microtask mt;
-      mt.kind = 1;
-      mt.state = pr->state;
-      mt.arg = pr->result;
-      mt.child = child;
-      mt.onFulfilled = fFn;
-      mt.onRejected = rFn;
-      mt.alsSnap = alsContext;
-      microtasks.push_back(std::move(mt));
-    }
-  }
+  if (asNative<JSPromise, NK_PROMISE>(pObj))
+    react(pObj, {child, asFunc(onFulfilled), asFunc(onRejected), alsContext});
   gcTop = gf.prev;
   return fromPtr(TAG_OBJ, child);
 }
+
+// Whether then() of a promise makes one of this class
+bool JSRuntime::isPlainPromise(JSVal v) { return asNativeVal<JSPromise, NK_PROMISE>(v) && getProp(v, propConstructor) == fromPtr(TAG_FUNC, promiseCtor); }
 
 void JSRuntime::drainMicrotasks() {
 #ifdef RIVR_JS_WASM
@@ -28278,10 +28338,12 @@ void JSRuntime::drainMicrotasks() {
         }
         throwVal(thrownVal);
       }
-    } else if (mt.kind == 1) {
+    } else if (mt.kind == 1 || mt.kind == 4) {
       JSVal handler = (mt.state == JSPromise::P_FULFILLED) ? mt.onFulfilled : mt.onRejected;
-      if (handler == JS_UNDEF) {
-        if (mt.state == JSPromise::P_FULFILLED)
+      if (mt.kind == 1 && mt.resume == JSPromise::R_CALL && handler == JS_UNDEF) {
+        if (!mt.child)
+          ;
+        else if (mt.state == JSPromise::P_FULFILLED)
           resolvePromise(mt.child, mt.arg);
         else
           rejectPromise(mt.child, mt.arg);
@@ -28289,10 +28351,25 @@ void JSRuntime::drainMicrotasks() {
         ErrFrame ef;
         pushErrFrame(ef);
         if (setjmp(ef.env) == 0) {
-          JSVal hFn = (mt.state == JSPromise::P_FULFILLED) ? mt.onFulfilled : mt.onRejected;
-          JSVal r = call(hFn, JS_UNDEF, &mt.arg, 1);
-          errTop = ef.prev;
-          resolvePromise(mt.child, r);
+          if (mt.kind == 4) {
+            if (isPlainPromise(mt.arg)) {
+              react(asPtr<JSObject>(mt.arg), {mt.child, JS_UNDEF, JS_UNDEF, mt.alsSnap});
+            } else {
+              auto [resFn, rejFn] = makeResolveRejectPair(this, mt.child);
+              const JSVal fns[2] = {resFn, rejFn};
+              natPromiseThen(this, mt.arg, fns, 2);
+            }
+            errTop = ef.prev;
+          } else if (mt.resume != JSPromise::R_CALL) {
+            goOnAfterAwait(mt.child, mt.resume, mt.state == JSPromise::P_FULFILLED, mt.arg);
+            errTop = ef.prev;
+          } else {
+            JSVal hFn = (mt.state == JSPromise::P_FULFILLED) ? mt.onFulfilled : mt.onRejected;
+            JSVal r = call(hFn, JS_UNDEF, &mt.arg, 1);
+            errTop = ef.prev;
+            if (mt.child)
+              resolvePromise(mt.child, r);
+          }
         } else {
           errTop = ef.prev;
           if (execTimedOut) {
@@ -28305,7 +28382,7 @@ void JSRuntime::drainMicrotasks() {
               throwVal(thrownVal);
             return;
           }
-          rejectPromise(mt.child, thrownVal);
+          rejectPromise(mt.child && mt.resume == JSPromise::R_CALL ? mt.child : newPromise(), thrownVal);
         }
       }
     } else if (mt.kind == 2) {
@@ -28645,7 +28722,7 @@ static JSVal natPromiseAll(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     step->upvals[1] = rt->newUpval(fromNum((double)i));
     step->upvals[2] = remUv;
     step->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, step), roots[6]);
+    rt->react(asPtr<JSObject>(p), {nullptr, fromPtr(TAG_FUNC, step), roots[6], rt->alsContext});
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -28666,7 +28743,7 @@ static JSVal natPromiseRace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   roots[3] = rejFn;
   for (size_t i = 0; i < items.size(); i++) {
     JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
-    rt->promiseThen(asPtr<JSObject>(p), roots[2], roots[3]);
+    rt->react(asPtr<JSObject>(p), {nullptr, roots[2], roots[3], rt->alsContext});
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -28731,7 +28808,7 @@ static JSVal natPromiseSettledStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
     onR->upvals[2] = remUv;
     onR->upvals[3] = outUv;
     onR->upvals[4] = rt->newUpval(JS_FALSE);
-    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR));
+    rt->react(asPtr<JSObject>(p), {nullptr, fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR), rt->alsContext});
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -28793,7 +28870,7 @@ static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     onR->upvals[1] = rt->newUpval(fromNum((double)i));
     onR->upvals[2] = remUv;
     onR->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), roots[6], fromPtr(TAG_FUNC, onR));
+    rt->react(asPtr<JSObject>(p), {nullptr, roots[6], fromPtr(TAG_FUNC, onR), rt->alsContext});
   }
   rt->gcTop = gf.prev;
   return ov;
@@ -49311,39 +49388,14 @@ struct Compiler {
 
 // --- Bytecode VM Interpreter & Loop-Header OSR ---
 
-static JSVal natAsyncFulfilled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSObject* obj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
-  if (auto* gp = asNative<JSGenObj, NK_GEN>(obj); gp && gp->isAsyncGen) {
-    gp->awaiting = false;
-    rt->stepGen(obj, RESUME_NEXT, n > 0 ? a[0] : JS_UNDEF);
-    if (!gp->awaiting)
-      rt->pumpAsyncGen(obj);
-    return JS_UNDEF;
-  }
-  rt->stepAsync(obj, RESUME_NEXT, n > 0 ? a[0] : JS_UNDEF);
-  return JS_UNDEF;
-}
-static JSVal natAsyncReturned(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSObject* obj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
-  auto* gp = asNative<JSGenObj, NK_GEN>(obj);
+void JSRuntime::goOnAfterAwait(JSObject* genObj, JSPromise::Resume resume, bool isFulfilled, JSVal v) {
+  auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
+  const bool isReturn = resume == JSPromise::R_RETURN && isFulfilled;
   gp->awaiting = false;
-  gp->returnAwaited = true;
-  rt->stepGen(obj, RESUME_RETURN, n > 0 ? a[0] : JS_UNDEF);
-  if (!gp->awaiting)
-    rt->pumpAsyncGen(obj);
-  return JS_UNDEF;
-}
-static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSObject* obj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
-  if (auto* gp = asNative<JSGenObj, NK_GEN>(obj); gp && gp->isAsyncGen) {
-    gp->awaiting = false;
-    rt->stepGen(obj, RESUME_THROW, n > 0 ? a[0] : JS_UNDEF);
-    if (!gp->awaiting)
-      rt->pumpAsyncGen(obj);
-    return JS_UNDEF;
-  }
-  rt->stepAsync(obj, RESUME_THROW, n > 0 ? a[0] : JS_UNDEF);
-  return JS_UNDEF;
+  gp->returnAwaited |= isReturn;
+  stepGen(genObj, !isFulfilled ? RESUME_THROW : isReturn ? RESUME_RETURN : RESUME_NEXT, v);
+  if (gp->isAsyncGen && !gp->awaiting)
+    pumpAsyncGen(genObj);
 }
 
 [[gnu::noinline]] bool JSRuntime::tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase,
@@ -50239,10 +50291,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         if (genEf)
           errTop = genEf->prev;
         if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(yv, false));
+          answerRequest(gp, yv, false);
           return JS_UNDEF;
         }
         return makeIterResult(yv, false);
@@ -50250,13 +50299,13 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       break;
     case BcOp::Await:
       if constexpr (IsGen) {
-        JSVal av = pop();
+        const JSVal av = awaited(pop());
         gp->state = JSGenObj::GEN_SUSPENDED_YIELD;
         if (gp->isAsyncGen)
           gp->awaiting = true;
         if (genEf)
           errTop = genEf->prev;
-        awaitInGen(genObj, natPromiseResolve(this, JS_UNDEF, &av, 1), natAsyncFulfilled);
+        awaitInGen(genObj, av, JSPromise::R_AWAIT);
         return JS_UNDEF;
       }
       break;
@@ -50267,10 +50316,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         if (genEf)
           errTop = genEf->prev;
         if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(rv, true));
+          answerRequest(gp, rv, true);
           return JS_UNDEF;
         }
         if (gp->isAsync) {
@@ -50298,10 +50344,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     if (genEf)
       errTop = genEf->prev;
     if (gp->isAsyncGen) {
-      JSObject* rp = gp->promiseObj;
-      gp->promiseObj = nullptr;
-      if (rp)
-        resolvePromise(rp, makeIterResult(JS_UNDEF, true));
+      answerRequest(gp, JS_UNDEF, true);
       return JS_UNDEF;
     }
     if (gp->isAsync) {
@@ -50320,18 +50363,24 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
   }
 }
 
-// Goes on with fulfilled(value) or natAsyncRejected(reason) for the generator
-void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, JSNativeFn fulfilled) {
-  JSVal roots[4] = {promise, JS_UNDEF, JS_UNDEF, fromPtr(TAG_OBJ, genObj)};
-  GcFrame gf{gcTop, roots, 4};
+// The generator goes on when the promise is settled
+void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, JSPromise::Resume resume) {
+  react(asPtr<JSObject>(promise), {genObj, JS_UNDEF, JS_UNDEF, alsContext, resume});
+}
+// ECMA-262 27.2.4.7.1 PromiseResolve
+JSVal JSRuntime::awaited(JSVal v) {
+  JSVal roots[2] = {v, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
-  for (const bool ok : {true, false}) {
-    JSClosure* fn = newClosure(nullptr, ok ? fulfilled : natAsyncRejected, 1);
-    roots[ok ? 1 : 2] = fromPtr(TAG_FUNC, fn);
-    fn->upvals[0] = newUpval(roots[3]);
+  if (isPlainPromise(v)) {
+    gcTop = gf.prev;
+    return v;
   }
-  promiseThen(asPtr<JSObject>(roots[0]), roots[1], roots[2]);
+  JSObject* p = newPromise();
+  roots[1] = fromPtr(TAG_OBJ, p);
+  resolvePromise(p, roots[0]);
   gcTop = gf.prev;
+  return roots[1];
 }
 // The promise for a value, rejected if that cannot be made
 JSVal JSRuntime::promiseFor(JSVal v) {
@@ -50341,7 +50390,7 @@ JSVal JSRuntime::promiseFor(JSVal v) {
   ErrFrame ef;
   pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    pr = natPromiseResolve(this, JS_UNDEF, &root, 1);
+    pr = awaited(root);
     errTop = ef.prev;
     gcTop = gf.prev;
     return pr;
@@ -50413,19 +50462,20 @@ JSVal JSRuntime::stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef) {
     res = p->jitGen(this, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, arg);
   }
   gp->leaveJit();
-  if (ef)
-    errTop = ef->prev;
-  const bool done = gp->pc == UINT32_MAX;
-  gp->state = done ? JSGenObj::GEN_COMPLETED : JSGenObj::GEN_SUSPENDED_YIELD;
   const auto waiting = gp->locals.begin() + (ptrdiff_t)nl;
   gp->stack.assign(waiting, waiting + gp->jitDepth);
-  if (!done && p->code[gp->pc - 1].op == BcOp::Await) {
+  const bool done = gp->pc == UINT32_MAX, awaits = !done && p->code[gp->pc - 1].op == BcOp::Await;
+  if (awaits)
+    res = awaited(res);  // its errors are of the function
+  if (ef)
+    errTop = ef->prev;
+  gp->state = done ? JSGenObj::GEN_COMPLETED : JSGenObj::GEN_SUSPENDED_YIELD;
+  if (awaits) {
     if (gp->isAsyncGen)
       gp->awaiting = true;
-    awaitInGen(genObj, natPromiseResolve(this, JS_UNDEF, &res, 1), natAsyncFulfilled);
+    awaitInGen(genObj, res, JSPromise::R_AWAIT);
   } else if (gp->isAsyncGen) {
-    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
-      resolvePromise(rp, makeIterResult(res, done));
+    answerRequest(gp, res, done);
   } else if (gp->isAsync) {
     resolvePromise(gp->promiseObj, res);
   } else {
@@ -50444,12 +50494,12 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     gcTop = gf.prev;
     return makeIterResult(JS_UNDEF, true);
   }
-  const ScopeSwitch scope(this, gp->scope ? gp->scope : needsScope(gp->cl) ? scopeOfFunc(gp->cl) : curScope);
+  const u32 ownScope = scopeOfFunc(gp->cl);  // a function of the host goes on in the one of its caller
+  const ScopeSwitch scope(this, gp->scope ? gp->scope : ownScope != kAnyScope ? ownScope : gp->isAsync ? 0 : curScope);
   const auto returned = [&] {
     if (!gp->isAsyncGen)
       return makeIterResult(gp->returnVal, true);
-    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
-      resolvePromise(rp, makeIterResult(gp->returnVal, true));
+    answerRequest(gp, gp->returnVal, true);
     return JS_UNDEF;
   };
   if (gp->state == JSGenObj::GEN_EXECUTING) {
@@ -50463,21 +50513,17 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     if (!at)
       gp->state = JSGenObj::GEN_COMPLETED;
     gp->awaiting = true;
-    awaitInGen(genObj, promiseFor(roots[1]), natAsyncReturned);
+    awaitInGen(genObj, promiseFor(roots[1]), JSPromise::R_RETURN);
     gcTop = gf.prev;
     return JS_UNDEF;
   }
   if (gp->state == JSGenObj::GEN_COMPLETED) {
     gcTop = gf.prev;
     if (gp->isAsyncGen) {
-      JSObject* rp = gp->promiseObj;
-      gp->promiseObj = nullptr;
-      if (rp) {
-        if (kind == RESUME_THROW)
-          rejectPromise(rp, roots[1]);
-        else
-          resolvePromise(rp, makeIterResult(kind == RESUME_RETURN ? roots[1] : JS_UNDEF, true));
-      }
+      if (kind != RESUME_THROW)
+        answerRequest(gp, kind == RESUME_RETURN ? roots[1] : JS_UNDEF, true);
+      else if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
+        rejectPromise(rp, roots[1]);
       return JS_UNDEF;
     }
     if (kind == RESUME_THROW)
@@ -50527,10 +50573,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       gp->state = JSGenObj::GEN_COMPLETED;
       gcTop = gf.prev;
       if (gp->isAsyncGen) {
-        JSObject* rp = gp->promiseObj;
-        gp->promiseObj = nullptr;
-        if (rp)
-          resolvePromise(rp, makeIterResult(roots[1], true));
+        answerRequest(gp, roots[1], true);
         return JS_UNDEF;
       }
       return makeIterResult(roots[1], true);
@@ -50655,6 +50698,18 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   return res;
 }
 
+// The request that an asynchronous generator works on gets its result, and nothing else may hold the promise by then
+void JSRuntime::answerRequest(JSGenObj* gp, JSVal val, bool done) {
+  JSObject* const p = std::exchange(gp->promiseObj, nullptr);
+  if (!p)
+    return;
+  JSVal root = fromPtr(TAG_OBJ, p);
+  GcFrame gf{gcTop, &root, 1};
+  gcTop = &gf;
+  resolvePromise(p, makeIterResult(val, done));
+  gcTop = gf.prev;
+}
+
 void JSRuntime::stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg) {
   stepGen(asyncObj, kind, arg);
 }
@@ -50663,9 +50718,9 @@ void JSRuntime::pumpAsyncGen(JSObject* genObj) {
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
   if (!gp || !gp->isAsyncGen)
     return;
-  while (!gp->reqQueue.empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
-    auto req = gp->reqQueue.front();
-    gp->reqQueue.pop_front();
+  while (gp->reqQueue && !gp->reqQueue->empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
+    auto req = gp->reqQueue->front();
+    gp->reqQueue->pop_front();
     gp->promiseObj = req.promiseObj;
     wbObj(genObj);
     stepGen(genObj, req.kind, req.arg);
@@ -50679,7 +50734,9 @@ JSVal JSRuntime::enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
   JSObject* reqP = newPromise();
   JSVal pv = fromPtr(TAG_OBJ, reqP);
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
-  gp->reqQueue.push_back(JSGenObj::AsyncGenReq{kind, roots[1], reqP});
+  if (!gp->reqQueue)
+    gp->reqQueue = std::make_unique<std::deque<JSGenObj::AsyncGenReq>>();
+  gp->reqQueue->push_back(JSGenObj::AsyncGenReq{kind, roots[1], reqP});
   wbObj(genObj);
   if (!gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING)
     pumpAsyncGen(genObj);
@@ -51963,7 +52020,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
       ensureAsyncIterator();
     JSObject* gObj = newObject(0, isAG ? asyncGenProto : (proto->isGen ? genProto : objProto));
     gRoots[2] = fromPtr(TAG_OBJ, gObj);
-    auto* gp = attachNative<JSGenObj, NK_GEN>(gObj);
+    auto* gp = attachAsync<JSGenObj, NK_GEN>(gObj);
     gp->cl = cl;
     gp->thisVal = thisVal;
     gp->isAsync = proto->isAsync;
@@ -89777,13 +89834,13 @@ T("array methods of a string", () => JSON.stringify([Array.prototype.concat.call
 T("descriptors", i => JSON.stringify(Object.getOwnPropertyDescriptors({ ["p" + i]: "v" + i })) === `{"p${i}":{"value":"v${i}","writable":true,"enumerable":true,"configurable":true}}`, "true");
 T("groups", () => JSON.stringify([..."2026-01-02 2027-03-04".matchAll(/(?<y>\d+)-(?<m>\d+)/g)].map(m => ({ ...m.groups }))), '[{"y":"2026","m":"01"},{"y":"2027","m":"03"}]');
 T("text", i => ["a-b-c".split("-").map(x => x.toUpperCase()).join("") + "x".padStart(3, "ab"), "aXbX".replace(/X/g, (m, at) => m + at), JSON.stringify(JSON.parse('{"a":[1,{"b":"c"}]}'))].join(), 'ABCabx,aX1bX3,{"a":[1,{"b":"c"}]}');
-const C = async (n, g, want) => { const r = []; for (let i = 0; i < 5; i++) for await (const x of g()) r.push(x); if (r.join("") !== want.repeat(5)) bad.push(n + ": " + r); return 1; };
+const open = new Set, C = async (n, g, want) => { open.add(n); const r = []; for (let i = 0; i < 5; i++) for await (const x of g()) r.push(x); if (r.join("") !== want.repeat(5)) bad.push(n + ": " + r); open.delete(n); return 1; };
 let ended = 0; const end = n => { ended += n; }, lost = e => { bad.push("async: " + e); };
 C("async generator", async function* () { yield 1; yield 2; }, "12").then(end, lost);
 C("with await", async function* () { await 0; yield later(1); }, "1").then(end, lost);
 C("of a list", async function* () { yield* [1, later(2)]; }, "12").then(end, lost);
 C("in another", async function* () { yield* (async function* () { yield 1; yield 2; })(); }, "12").then(end, lost);
-let turns = 0; queueMicrotask(function f() { if (++turns < 5000) queueMicrotask(f); else if (ended !== 4) bad.push("only " + ended + " loops ended"); });
+let turns = 0; queueMicrotask(function f() { if (++turns < 5000) queueMicrotask(f); else if (ended !== 4) bad.push("only " + ended + " loops ended, not " + [...open]); });
 )JS";
 
 // Natives that make closures with cells, while each allocation may collect
@@ -90019,7 +90076,7 @@ const T = {
   evals: () => { const f = () => eval("1 + f()"); return f(); },
   fnCtor: () => { globalThis.ff = new Function("return 1 + ff()"); return ff(); },
   stackProp: () => { Error.prepareStackTrace = (e, s) => { return String(new Error("x").stack); }; try { return typeof new Error("y").stack; } finally { delete Error.prepareStackTrace; } },
-  thenable: () => { const o = { get then() { return Promise.resolve(o); } }; try { Promise.resolve(o); } catch (e) { return e.name; } return 1; },
+  thenable: () => { const o = { get then() { const p = Promise.resolve(o), f = () => 0; p.then(f, f); return p; } }; try { Promise.resolve(o); } catch (e) { return e.name; } return 1; },
   async: () => { const f = async () => 1 + await f(); f().catch(() => 0); return 1; },
   ropes: () => { let s = "x".repeat(50); for (let i = 0; i < N; i++) s = i & 1 ? s + "ab".repeat(20) : "cd".repeat(20) + s; return s.charCodeAt(77) && s.length; },
   gcDeep: () => { let o = mk(N * 5, p => ({ p, a: [p] })); for (let i = 0; i < 2e5; i++) o = { o }; return typeof o; },
@@ -96152,6 +96209,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
 #endif
 #include "examples/vm/js_buffer_test.h"
 #include "examples/vm/js_call_test.h"
+#include "examples/vm/js_promise_test.h"
 
 // Interfaces of the host in a second realm: copies with the code and the state of the first ones
 [[gnu::noinline, gnu::cold]] static bool runHostKindRegressions(bool verifyIr) {
@@ -99499,6 +99557,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
 #endif
     ok &= testBuffers(verifyIr);
     ok &= testCalls(verifyIr);
+    ok &= testPromises(verifyIr);
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
     {
       JSRuntime rtGc;
