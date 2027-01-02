@@ -950,7 +950,7 @@ void JSRuntime::invalidateAllJit(const char*) {
     installAsyncJit();
   if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
-  if (owner->isAsync || owner->isGen)
+  if (owner->suspends())
     return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
@@ -2838,6 +2838,8 @@ void JSRuntime::markAllRoots(bool minor) {
   }
   markStr(strArguments);
   markVal(valObjToStr);
+  for (JSVal f : settleFns)
+    markVal(f);
   for (JSArray* ja : joinActive)
     markArr(ja);
   for (JSVal jv : jsonVisited)

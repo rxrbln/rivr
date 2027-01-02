@@ -1351,6 +1351,8 @@ struct JSProto {
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
+  bool neverWaits = false;  // asynchronous without await: an ordinary function that returns a promise, see emitSettled()
+  bool suspends() const { return isGen || (isAsync && !neverWaits); }
   bool jitTried = false, jitGenTried = false, isLazy = false;
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
@@ -3133,6 +3135,8 @@ struct JSRuntime : JSIntrinsics {
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
   std::vector<JSVal> jitPinnedRoots;
+  JSVal settleFns[2] = {JS_UNDEF, JS_UNDEF};  // what asynchronous functions that never wait call, see emitSettled()
+  JSVal settleFn(JSNativeFn how);
   std::vector<std::shared_ptr<JitCode>> jitCode;
   u32 jitRunNo = 0;         // of the last search for running code
   std::vector<const JitCode*> jitRunning;  // what it found
@@ -12610,7 +12614,7 @@ inline void JSRuntime::dropJitLoops(JSProto* p) {
     p->osr->osrEntries.clear();
     p->osr->osrTried.clear();
   }
-  if (p->isGen || p->isAsync) {  // what is being made for it relies on the same
+  if (p->suspends()) {  // what is being made for it relies on the same
     ++p->jitProtoEpoch;
     p->asyncQueued = 0;
   }
@@ -12725,6 +12729,9 @@ inline JSVal js_get_super_elem(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVa
   return rt->superGet(sp ? fromPtr(TAG_OBJ, sp) : JS_NULL, rt->propKeyId(key), thisVal);
 }
 JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32);
+// The promises of asynchronous functions that never wait
+JSVal natAsyncReturned(JSRuntime* rt, JSVal, const JSVal* a, u32);
+JSVal natAsyncThrew(JSRuntime* rt, JSVal, const JSVal* a, u32);
 [[gnu::noinline, gnu::cold]] u32 makeArgsShape(JSRuntime* rt, u32 argc, bool strict);
 [[gnu::noinline, gnu::cold]] JSVal js_make_arguments(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc);
 [[gnu::noinline, gnu::cold]] JSVal js_args_elem_slow(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc, JSVal idx);
@@ -14917,6 +14924,14 @@ struct Compiler {
     emit(BcOp::Pop);
   }
 
+  // The promise of a function that never waits, for what the next instruction pushes
+  template <class Fn>
+  void emitSettled(JSNativeFn how, Fn&& value) {
+    emitVal(JS_UNDEF);
+    emitVal(rt.settleFn(how));
+    value();
+    emit(BcOp::CallMethod, addCallIC(), 1);
+  }
   void addCleanup(CleanupItem item) {
     item.tryDepth = fc->tryDepth;
     fc->activeFinallies.push_back(item);

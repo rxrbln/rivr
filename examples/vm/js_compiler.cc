@@ -2578,7 +2578,7 @@ JSProto* copyProto(JSRuntime* rt, const JSProto* s, const std::shared_ptr<PrivSe
   SAME(name), SAME(nameOff), SAME(sourceBuf), SAME(sourceOff), SAME(sourceLen), SAME(isHostScript), SAME(fileName), SAME(scope), SAME(callScope), SAME(referrer);
   SAME(startLine), SAME(startCol), SAME(length), SAME(nparams), SAME(nlocals), SAME(isArrow), SAME(isMethod), SAME(isCtor), SAME(isDerivedCtor), SAME(isDefaultDerivedCtor);
   SAME(hasRest), SAME(hasArguments), SAME(hasNonSimpleParams), SAME(usesNewTarget), SAME(usesUserNewTarget), SAME(isStrict), SAME(hasTry), SAME(hasLoops), SAME(hasHoClosure);
-  SAME(isAsync), SAME(isGen), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
+  SAME(isAsync), SAME(isGen), SAME(neverWaits), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
   SAME(mappedArgSlots), SAME(code), SAME(nums), SAME(vals), SAME(objLits), SAME(regexLits), SAME(upvalDescs), SAME(places), SAME(callees), SAME(loops), SAME(switches), SAME(evalSites);
   SAME(hasUnpinnedVals), SAME(privBase), SAME(privCount), SAME(isClassEval);
 #undef SAME
@@ -4957,17 +4957,36 @@ if (fnAst->srcBuf()) {
   if (!baseFieldsInitVar.empty())
     emitCallFieldsInit(baseFieldsInitVar);
   // Compile body
+  p->neverWaits = p->isAsync && !p->isGen && !hasNonSimpleParams && moduleBody != &ctx && !hasTopLevelAwait(fnAst->a);
+  const bool isEmpty = fnAst->a && fnAst->a->kind == AstKind::Block && fnAst->a->list.empty();
+  u32 ptAll = ~0u;
+  if (p->neverWaits && !isEmpty) {
+    p->hasTry = true;
+    ptAll = emit(BcOp::PushTry);
+    fc->tryDepth++;
+  }
   if (fnAst->a && fnAst->a->kind == AstKind::Block) {
     if (!seenParams.empty())
       validateBlockEarlyErrors(fnAst->a, &seenParams);
     compileBlockBody(fnAst->a, false);
   } else if (fnAst->a)
     compileStmt(fnAst->a);
+  if (ptAll != ~0u) {
+    fc->tryDepth--;
+    emit(BcOp::PopTry);
+  }
   if (isDerivedCtor)
     emitLoadThis();
+  else if (p->neverWaits)
+    emitSettled(natAsyncReturned, [&] { emitVal(JS_UNDEF); });
   else
     emitVal(JS_UNDEF);
   emit(BcOp::Ret);
+  if (ptAll != ~0u) {
+    patch(ptAll, curPc());
+    emitSettled(natAsyncThrew, [&] { emit(BcOp::GetThrown); });
+    emit(BcOp::Ret);
+  }
   // Detect functions where `arguments` is ONLY passed to `f.apply(thisArg, arguments)`
   // or read via `arguments.length` / `arguments[expr]` (zero-alloc virtual arguments!)
   if (p->hasArguments && !p->isAsync && !p->isGen && !p->hasTry) {
@@ -5755,7 +5774,8 @@ void Compiler::emitExit(Exit ex, u32 retSlot) {
   if (!left) {
     leaveTry(tryDepth);
     if (ex.kind == Exit::Return) {
-      emit(BcOp::LoadLocal, retSlot);
+      const auto value = [&] { emit(BcOp::LoadLocal, retSlot); };
+      fc->proto->neverWaits ? emitSettled(natAsyncReturned, value) : value();
       emit(BcOp::Ret);
     } else {
       const u32 jmp = emit(BcOp::Jmp);

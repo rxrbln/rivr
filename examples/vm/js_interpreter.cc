@@ -1693,7 +1693,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     if (!isObjectLike(thisVal))
       thisVal = coerceSloppyThis(thisVal);
   }
-  if (proto->isGen || proto->isAsync) {
+  if (proto->suspends()) {
     JSVal gRoots[4] = {fromPtr(TAG_FUNC, cl), thisVal, JS_UNDEF, JS_UNDEF};
     GcFrame gfGen{gcTop, gRoots, 4};
     gcTop = &gfGen;

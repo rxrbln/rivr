@@ -8594,12 +8594,12 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     if (osrPc == UINT32_MAX && !asyncOnly) {
       root->callCount = 0;
       root->totalBackedges = 0;
-      if (root->isGen || root->isAsync)
+      if (root->suspends())
         root->genSteps = 0;
     }
     return false;
   };
-  const bool isGenRoot = root->isGen || root->isAsync;
+  const bool isGenRoot = root->suspends();
   if (!asyncOnly && isLargeForJit()) {
     if (!jitShareLeft())
       return false;
