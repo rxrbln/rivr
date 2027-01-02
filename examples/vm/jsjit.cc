@@ -4346,6 +4346,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal pendingNewTarget = JS_UNDEF;
   JSClosure* pendingNewTargetCl = nullptr;
   bool hasAnyBigInt = false;
+  bool listIsProto = false;  // some object has inherited from an array or a typed array
   void markHasBigInt() {
     if (!hasAnyBigInt) {
       hasAnyBigInt = true;
@@ -9052,6 +9053,7 @@ struct JSRuntime : JSIntrinsics {
       e.sid = it->second;
       return it->second;
     }
+    markProtoChain(pr);
     Shape s;
     s.uniqueProto = pr;
     pushShapeMeta(0);
@@ -9203,6 +9205,29 @@ struct JSRuntime : JSIntrinsics {
     const Shape& s = shapes[sid];
     if (__builtin_expect(!s.multiProto && s.uniqueProto != pr, 0))
       markShapeMultiProto(sid);
+  }
+  // The object gets the shape that one made with this prototype has, so all that is known about the shape it had stays
+  // true. Not if others inherit from it, or if it has something that its shape does not tell
+  bool moveShapeToProto(JSObject* o, JSObject* pr) {
+    constexpr u32 kOwnWay = OBJ_PROTO | OBJ_HAS_ACC | OBJ_PROXY | OBJ_DICT | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO | OBJ_HOST | OBJ_HOST_KIND | OBJ_ODD;
+    const u32 from = o->shapeId;
+    const std::vector<u32> names = shapes[from].propOrder;
+    const bool slowSet = shapes[from].hasSlowSet;
+    if ((o->flags & kOwnWay) || shapes[from].hasAcc || names.size() != shapes[from].nslots)
+      return false;
+    for (u32 i = 0; i < names.size(); i++)
+      if (shapes[from].propSlot.find(names[i]) != i)
+        return false;
+    u32 sid = rootShapeForProto(pr);
+    for (u32 i = 0; i < names.size(); i++) {
+      sid = transitionShape(sid, names[i]);
+      noteShapeWrite(sid, i, o->slots[i], true);
+    }
+    o->shapeId = slowSet ? slowSetShapeFor(sid) : sid;
+    o->proto = pr;
+    wbObj(o);
+    bumpObjMetaEpochTrans(from);
+    return true;
   }
   inline bool shapeImpliesProto(u32 sid, JSObject* pr) const {
     return pr && sid < shapes.size() && !shapes[sid].multiProto && shapes[sid].uniqueProto == pr;
@@ -9378,10 +9403,12 @@ struct JSRuntime : JSIntrinsics {
         }
       } else if (isTag(pv, TAG_ARR)) {
         JSArray* a = asPtr<JSArray>(pv);
+        listIsProto = true;
         if ((a->flags & ARR_HAS_PROPS) && a->propsObj)
           markProtoChain(a->propsObj);
         pv = arrProtoValFor(a);
       } else if (isTag(pv, TAG_TYPED)) {
+        listIsProto = true;
         pv = taProtoValFor(asPtr<JSTypedArray>(pv));
       } else if (isTag(pv, TAG_FUNC)) {
         JSClosure* cl = asPtr<JSClosure>(pv);
@@ -25775,6 +25802,7 @@ static JSVal natObjectGetProto(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return rt->getProtoVal(a[0]);
 }
 static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throwOnFail) {
+  const JSVal made = objVal;  // below, a function is the object with its properties
   if (protoVal != JS_NULL && !isObjectLike(protoVal))
     rt->throwTypeError("Object prototype may only be an Object or null");
   auto hasCycle = [&](JSVal target, JSVal cand) -> bool {
@@ -25807,7 +25835,8 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
     rt->setArrProto(a, protoVal);
     rt->gcTop = gf.prev;
     rt->markProtoValChain(protoVal);
-    rt->bumpProtoEpochAll();
+    if (rt->listIsProto)
+      rt->bumpProtoEpochAll();
     return true;
   }
   if (isTag(objVal, TAG_TYPED)) {
@@ -25824,7 +25853,8 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
     if (isHeapVal(protoVal))
       rt->dirtyTAs.push_back(t);
     rt->markProtoValChain(protoVal);
-    rt->bumpProtoEpochAll();
+    if (rt->listIsProto)
+      rt->bumpProtoEpochAll();
     return true;
   }
   if (isTag(objVal, TAG_FUNC)) {
@@ -25893,6 +25923,11 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
     return false;
   }
   if (isTag(protoVal, TAG_OBJ) && !(asPtr<JSObject>(protoVal)->flags & OBJ_PROXY)) {
+    JSObject* const pr = asPtr<JSObject>(protoVal);
+    if (isTag(made, TAG_OBJ) && rt->moveShapeToProto(o, pr)) {
+      rt->markProtoChain(pr);
+      return true;
+    }
     if (o->flags & OBJ_EXOTIC_PROTO) {
       o->flags &= ~OBJ_EXOTIC_PROTO;
       rt->eraseExoticProto(o);
@@ -92364,6 +92399,110 @@ t("regexp", () => /(a|b)*c/.test("ab".repeat(50000) + "c"));
 t("sort", () => { const f = n => n ? [1, 2].sort(() => f(n - 1) * 0)[0] + 0 : 0; return f(1000); });
 )JS";
 
+// The same class body with other bases, and classes that appear while code for their bases is compiled
+static const char* const kClassAgainScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (got !== want) bad.push(n + ": " + got + " for " + want); };
+class A { constructor(x) { this.a = x; } who() { return "A"; } get g() { return "gA" + this.a; } static make() { return "mA"; } static get s() { return "sA"; } }
+class B { constructor(x) { this.b = x; } who() { return "B"; } get g() { return "gB" + this.b; } static make() { return "mB"; } static get s() { return "sB"; } }
+class C extends A { who() { return "C" + super.who(); } static make() { return "mC" + super.make(); } }
+const mix = Base => class M extends Base { constructor(x) { super(x + 1); this.m = x; } who() { return "M" + super.who(); } up() { return super.who() + super.g; } get g() { return "gM" + super.g; } static make() { return "M" + super.make(); } static t() { return this.s + super.s; } own() { return this.m; } };
+const hot = (K, n) => { let r; for (let i = 0; i < n; i++) { const o = new K(i); r = [o.who(), o.up(), o.g, K.make(), K.s, K.t(), o.own(), o instanceof A, o instanceof B, o instanceof K, Object.getPrototypeOf(K).name, K.prototype.constructor === K].join(); } return r; };
+const want = (b, n, x) => [`M${b}`, `${b}${b === "B" ? "gB" : "gA"}${n}`, `gM${b === "B" ? "gB" : "gA"}${n}`, x, b === "B" ? "sB" : "sA", b === "B" ? "sBsB" : "sAsA", n - 1, b !== "B", b === "B", true, b[0], true].join();
+for (let r = 0; r < 6; r++) for (const n of [1, 700, 3]) {
+  T("A " + r + n, hot(mix(A), n), want("A", n, "MmA")); T("B " + r + n, hot(mix(B), n), want("B", n, "MmB")); T("C " + r + n, hot(mix(C), n), want("CA", n, "MmCmA"));
+}
+// one place that meets classes of many evaluations, with methods of the same names
+const one = k => { class L { v() { return k; } w() { return this.v() + 1; } static z() { return k * 2; } } class S extends L { v() { return super.v() + 10; } static z() { return super.z() + 1; } } return S; };
+const use = (K) => { const o = new K(); return o.v() * 1000 + o.w() * 100000 + K.z(); };
+for (let i = 0; i < 4000; i++) { const g = use(one(i % 7)), k = i % 7; if (g !== (k + 10) * 1000 + (k + 11) * 100000 + k * 2 + 1) { bad.push("one " + i + ": " + g); break; } }
+// a function that was called as a method before it becomes the base, and a base that changes later
+function F() { this.f = 1; } F.prototype.hi = function () { return "hi" + this.f; }; F.st = 5;
+const callHi = o => o.hi(); for (let i = 0; i < 900; i++) callHi(new F());
+class G extends F { } const g = new G(); for (let i = 0; i < 900; i++) T("hi", callHi(g), "hi1"); T("st", G.st, 5);
+F.prototype.hi = function () { return "ho"; }; T("changed", callHi(g) + callHi(new F()), "hoho"); F.st = 6; T("st 2", G.st, 6);
+G.prototype.hi = () => "own"; T("own", callHi(g) + callHi(new F()), "ownho");
+Object.setPrototypeOf(G.prototype, B.prototype); delete G.prototype.hi; T("moved", String(g.hi) + g.who(), "undefinedB"); Object.setPrototypeOf(G, B); T("static moved", G.make() + G.st, "mBundefined");
+// null and wrong bases, static blocks, fields and names
+T("null", Object.getPrototypeOf((class extends null { }).prototype), null); for (const b of [1, {}, () => 1]) { let e = ""; try { class X extends b { } } catch (x) { e = x.name; } T("wrong", e, "TypeError"); }
+const st = b => { const l = []; class Y extends b { static q = super.make(); static { l.push(this.q, Y.make(), new.target === undefined); } z = super.who(); } return l.concat(new Y(1).z).join(); };
+for (let i = 0; i < 600; i++) { T("static " + i, st(i & 1 ? A : B), i & 1 ? "mA,mA,true,A" : "mB,mB,true,B"); if (bad.length) break; }
+// compiled writes and reads from before the class was there
+for (let round = 0; round < 4; round++) {
+  const mk = new Function("return [class Base { static st = 1; static sm() { return 1; } pm() { return 1; } }, (F, v) => { F.st = v; }, (F, v) => { F.prototype.q = v; }, K => K.st, K => K.sm(), o => o.pm(), o => o.q]")();
+  const [Base, setSt, setQ, getSt, callSm, callPm, getQ] = mk, loop = (f, ...a) => { let r; for (let i = 0; i < 1500; i++) r = f(...a); return r; };
+  loop(setSt, Base, 2); loop(setQ, Base, 2); loop(getSt, Base); loop(callSm, Base); loop(callPm, new Base);
+  class D1 extends Base { } class D2 extends D1 { } const d = new D2;
+  T("read", [loop(getSt, D1), loop(getSt, D2), loop(callSm, D2), loop(callPm, d), loop(getQ, d)].join(), "2,2,1,1,2");
+  setSt(Base, 3); setQ(Base, 3); T("written", [getSt(D1), getSt(D2), loop(getSt, D2), getQ(d), loop(getQ, d)].join(), "3,3,3,3,3");
+  Base.sm = () => 4; Base.prototype.pm = () => 4; T("replaced", [callSm(D2), loop(callSm, D1), callPm(d), loop(callPm, d)].join(), "4,4,4,4");
+  setSt(D1, 5); setQ(D1, 5); T("shadowed", [getSt(D2), getSt(Base), getQ(d), getQ(new Base)].join(), "5,3,5,3");
+  delete D1.st; delete D1.prototype.q; T("deleted", [getSt(D2), loop(getSt, D1), getQ(d)].join(), "3,3,3");
+  class E1 extends D1 { static st = 7; static sm() { return 8; } pm() { return 9; } } T("others", [getSt(E1), callSm(E1), callPm(new E1), getSt(D2), callSm(D2), callPm(d)].join(), "7,8,9,3,4,4");
+  Object.defineProperty(Base, "st", { get() { return "get" + (this === D2); }, configurable: true }); T("getter", [getSt(D2), loop(getSt, D1)].join(), "gettrue,getfalse");
+}
+// a class made in the middle of a running compiled loop
+const mid = () => { class P { k() { return 1; } } let K = P, o = new P, n = 0; for (let i = 0; i < 3000; i++) { n += o.k(); if (i === 2000) { K = class extends P { k() { return super.k() + 1; } }; o = new K; } if (i === 2500) P.prototype.k = () => 10; } return n; }; T("middle", mid(), 2001 + 500 * 2 + 499 * 11);
+)JS";
+
+// Objects and lists whose prototype is exchanged, and prototypes that change, while compiled code relies on the old state
+static const char* const kProtoSwapScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const fresh = s => new Function(s)(), hot = (f, ...a) => { let r; for (let i = 0; i < 1500; i++) r = f(...a); return r; };
+// lists: compiled code that has only seen ordinary ones meets one whose prototype is exchanged
+for (let round = 0; round < 3; round++) {
+  const [push, pop, at, each, len, name, set, ins] = fresh("return [(a, v) => a.push(v), a => a.pop(), (a, i) => a[i], a => { let n = 0; a.forEach(x => n += x); return n; }, a => a.length, a => a.nick, (a, v) => { a.nick = v; return Object.hasOwn(a, 'nick'); }, a => a instanceof Array]");
+  const a = [1, 2, , 4]; for (let i = 0; i < 1500; i++) { push(a, 1); pop(a); at(a, 1); at(a, 2); each(a); len(a); name(a); ins(a); } hot(set, [1], 2);
+  const P = { __proto__: Array.prototype, push(v) { return "push" + v; }, forEach() { }, nick: "P", 2: "hole" };
+  Object.setPrototypeOf(a, P); T("array " + round, [push(a, 5), pop(a), at(a, 2), each(a), len(a), name(a), ins(a), hot(push, a, 6), hot(at, a, 2), push([1], 2)], "push5,4,hole,0,3,P,true,push6,hole,2");
+  Object.defineProperty(P, "nick", { set(v) { this[0] = v; }, get() { return "got" + this[0]; } }); T("array setter", [set(a, 7), a[0], name(a), hot(set, a, 8), name(a)], "false,7,got7,false,got8");
+  a.__proto__ = null; T("array null", [a.push, at(a, 2), ins(a), name(a)], ",,false,");
+  const [sub, tlen, get, tname, join] = fresh("return [(t, i) => t.sub(i), t => t.length, (t, i) => t[i], t => t.nick, t => t.join()]"), B = function () { };
+  B.prototype = Object.create(Uint8Array.prototype, { sub: { value: function (i) { return "sub" + this[i]; } }, nick: { get() { return "n" + this.length; } } });
+  Uint8Array.prototype.sub = () => "plain"; const t = new Uint8Array([3, 4]); for (let i = 0; i < 1500; i++) { sub(t, 0); tlen(t); get(t, 1); tname(t); join(t); }
+  t.__proto__ = B.prototype; T("typed " + round, [sub(t, 1), tlen(t), get(t, 1), tname(t), join(t), hot(sub, t, 0), hot(tname, t), sub(new Uint8Array(1), 0), t instanceof B], "sub4,2,4,n2,3,4,sub3,n2,plain,true"); delete Uint8Array.prototype.sub;
+  // a list that others inherit from
+  const proto = [10, 20], o = Object.create(proto), F = function () { }; F.prototype = proto; const f = new F, read = fresh("return o => o.extra"), idx = fresh("return o => o[5]"); hot(read, o); hot(read, f); hot(idx, o); hot(idx, f);
+  Object.setPrototypeOf(proto, { __proto__: Array.prototype, extra: "E", 5: "five" }); T("list as prototype", [read(o), read(f), idx(o), idx(f), hot(read, o), hot(idx, f)], "E,E,five,five,E,five");
+}
+// objects
+for (let round = 0; round < 3; round++) {
+  const [x, m, add, setA, inn, str, keys] = fresh("return [o => o.x, o => o.m(), (o, v) => { o.z = v; return Object.hasOwn(o, 'z'); }, (o, v) => { o.a = v; return o.a; }, (o, k) => k in o, o => `${o}`, o => { let s = ''; for (const k in o) s += k; return s; }]");
+  class A { constructor() { this.a = 1; this.b = "b"; } m() { return "A" + this.a; } get x() { return "xA"; } toString() { return "strA"; } }
+  class B { m() { return "B" + this.a + this.b; } get x() { return "xB" + this.b; } set z(v) { this.b = v; } toString() { return "strB"; } } B.prototype.e = 1;
+  const as = Array.from({ length: 4 }, () => new A); for (let i = 0; i < 1500; i++) { const o = as[i & 3]; x(o); m(o); setA(o, 1); inn(o, "z"); str(o); keys(o); add(new A, 1); }
+  const o = as[1]; Object.setPrototypeOf(o, B.prototype);
+  T("object " + round, [x(o), m(o), setA(o, 5), m(o), inn(o, "z"), str(o), keys(o), add(o, 9), o.b, o instanceof B, o instanceof A], "xBb,B1b,5,B5b,true,strB,abe,false,9,true,false");
+  T("others " + round, [x(as[0]), m(as[0]), add(as[0], 3), as[0].z, inn(as[2], "z"), str(as[2]), keys(as[2]), hot(m, as[2]), hot(m, o), hot(x, o), hot(add, o, 2), o.b], "xA,A1,true,3,false,strA,ab,A1,B5b9,xB9,false,2".replace("B5b9", "B59"));
+  o.q = 1; delete o.a; o.a = 2; T("goes on", [keys(o), m(o), JSON.stringify(o)], 'bqae,B22,{"b":2,"q":1,"a":2}');
+  Object.setPrototypeOf(o, A.prototype); T("back", [x(o), m(o), add(o, 4), keys(o)], "xA,A2,true,bqaz"); Object.setPrototypeOf(o, null); T("none", [x(o), inn(o, "m"), keys(o), typeof o.toString], ",false,bqaz,undefined");
+  // one that others inherit from, one with accessors, hidden and frozen properties, one of many names, errors, functions, a map
+  const p = { k: 1 }, c = Object.create(p), k2 = fresh("return o => o.k2"); hot(k2, c); hot(k2, p); Object.setPrototypeOf(p, { k2: "late" }); T("in the chain", [k2(c), k2(p), hot(k2, c)], "late,late,late");
+  const acc = { get g() { return this.m(); }, v: 1 }; Object.defineProperty(acc, "h", { value: 2, enumerable: false }); Object.setPrototypeOf(acc, { m: () => "am" }); T("accessor", [acc.g, keys(acc), acc.h, (() => { try { "use strict"; acc.h = 3; } catch { } return acc.h; })()], "am,gvm,2,2");
+)JS"
+                                            R"JS(  const many = {}; for (let i = 0; i < 300; i++) many["n" + i] = i; Object.setPrototypeOf(many, { m: () => "many" }); let sum = 0; for (const k of Object.keys(many)) sum += many[k]; T("many", [many.m(), sum, many.n299], "many,44850,299");
+  function E(msg) { const e = new Error(msg); Object.setPrototypeOf(e, E.prototype); e.code = 5; return e; } E.prototype = Object.create(Error.prototype, { name: { value: "E" }, constructor: { value: E } }); const er = hot(E, "text"); T("error", [er, er.code, er instanceof E, Object.keys(er), typeof er.stack], "E: text,5,true,code,string");
+  function G() { } G.own = 1; const st = fresh("return f => f.st"); hot(st, G); Object.setPrototypeOf(G, { __proto__: Function.prototype, st: "S" }); T("function", [st(G), hot(st, G), G.own, typeof G.call], "S,S,1,function");
+  const mp = new Map([[1, 2]]); Object.setPrototypeOf(mp, { __proto__: Map.prototype, get2() { return this.get(1); } }); T("map", [mp.get2(), mp.size], "2,1"); const d = new Date(0), re = /a/g; Object.setPrototypeOf(d, { __proto__: Date.prototype, y() { return this.getTime(); } }); Object.setPrototypeOf(re, { __proto__: RegExp.prototype, t() { return this.test("ba"); } }); T("natives", [d.y(), re.t(), re.lastIndex, d instanceof Date], "0,true,2,true");
+}
+// exchanged while compiled loops over it run
+const loop = (o, k, swap) => { let s = ""; for (let i = 0; i < 3000; i++) { const r = o.v(); if (i === k) swap(o); if (i % 1000 === 999) s += r + o.u; } return s; };
+for (let r = 0; r < 4; r++) { class A { v() { return 1; } get u() { return "a"; } } const o = new A; o.w = 1; T("running " + r, loop(o, 1500, o => Object.setPrototypeOf(o, { v: () => 2, u: "b" })), "1a2b2b"); const l = [1, 2, 3]; l.v = undefined; delete l.v; Array.prototype.v = () => 1; Object.defineProperty(Array.prototype, "u", { value: "a", configurable: true }); T("running list " + r, loop(l, 1500, l => { l.__proto__ = { v: () => 2, u: "b" }; }), "1a2b2b"); delete Array.prototype.v; delete Array.prototype.u; }
+// the slot of an object that always held one shape
+{ const get = fresh("return h => h.o.a + h.o.f()"), mk = () => { const o = { a: 1 }; Object.setPrototypeOf(o, { f: () => 1 }); return { o }; }; class K { constructor() { this.a = 1; } f() { return 1; } } const hs = Array.from({ length: 30 }, () => ({ o: new K })); for (let i = 0; i < 3000; i++) get(hs[i % 30]); Object.setPrototypeOf(hs[3].o, { f: () => 10 }); T("held", [get(hs[3]), get(hs[4]), get(mk()), hot(get, hs[3])], "11,2,2,11"); }
+// what inherits from the prototype of a function or class when it changes afterwards
+for (const kind of ["function F() { } return F", "return class F { }", "const F = function () { }; F.prototype = { plain: 1 }; return F", "class P { } return class F extends P { }"]) for (let round = 0; round < 2; round++) {
+  const F = fresh(kind), [put, get, call, has, mk] = fresh("return [(o, v) => { o.late = v; return Object.hasOwn(o, 'late'); }, o => o.miss, o => o.meth && o.meth(), o => 'miss' in o, F => new F]");
+  for (let i = 0; i < 1500; i++) { const o = mk(F); put(o, 1); get(o); call(o); has(o); }
+  const o = mk(F); Object.defineProperty(F.prototype, "late", { set(v) { this.took = v; }, configurable: true }); T("setter " + kind, [put(o, 5), o.took, hot(put, mk(F), 6)], "false,5,false");
+  F.prototype.miss = "m"; F.prototype.meth = () => "c"; T("later " + kind, [get(o), call(o), has(o), hot(get, o), hot(call, mk(F))], "m,c,true,m,c");
+  delete F.prototype.late; delete F.prototype.miss; F.prototype.meth = () => "d"; T("again " + kind, [put(o, 7), get(o), call(o), has(o)], "true,,d,false");
+  Object.setPrototypeOf(F.prototype, { miss: "deep", set late2(v) { this.took = v; } }); T("deep " + kind, [get(o), has(o), get(mk(F)), hot(get, o)], "deep,true,deep,deep"); F.prototype = { miss: "new" }; T("new one " + kind, kind.includes("class") ? [get(mk(F)), get(o)] : [get(mk(F)), get(o)], kind.includes("class") ? "deep,deep" : "new,deep");
+}
+{ const names = Array.from({ length: 400 }, (_, i) => "m" + i), Big = fresh("return class { " + names.map(n => n + "() { return '" + n + "'; }").join(" ") + " }"), b = new Big, c = fresh("return o => o.m7() + o.m399()"); T("big", [hot(c, b), names.every(n => b[n]() === n)], "m7m399,true"); Big.prototype.m7 = () => "x"; T("big changed", c(b), "xm399"); }
+// an array of a subclass, and natives that make objects with the prototype of new.target
+{ class L extends Array { last() { return this[this.length - 1]; } } const l = L.of(1, 2), f = fresh("return l => l.last()"); hot(f, l); L.prototype.last = () => "other"; T("list class", [f(l), f(L.of(3))], "other,other"); class M extends Map { two() { return 2; } } const m = new M, g = fresh("return m => m.two()"); hot(g, m); M.prototype.two = () => 3; T("map class", g(m), 3); class Er extends Error { get name() { return "Er"; } } const e = new Er("t"), h = fresh("return e => e.name"); hot(h, e); Object.defineProperty(Er.prototype, "name", { value: "Er2" }); T("error class", [h(e), String(e)], "Er2,Er2: t"); const r = Reflect.construct(function () { }, [], L); T("reflect", [r instanceof L, r.last()], "true,other"); }
+)JS";
+
 // Long parts of a string share its text, which has to stay as it was whatever happens to the whole
 static const char* const kStringPartScript = R"JS(
 var bad = []; const check = (n, ok) => { if (!ok) bad.push(n); };
@@ -93681,6 +93820,18 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
     const double calls = toNumber(*rt.globalSlotAddr(rt.internGlobal("calls")));
     if (calls != 2000 || !cl->proto->jitEntry) {
       fprintf(stderr, "FAIL function that is only called from compiled code: %g calls, %s\n", calls, cl->proto->jitEntry ? "compiled" : "never compiled");
+      ok = false;
+    }
+  }
+  // Nothing that is compiled can know a class that is being made. Without verifyIr, which compiles again only a few times
+  JSRuntime made(false);
+  ok &= evalRegression(made, "class Base { m() { return 1; } } class Used extends Base { } const used = new Used; let sum = 0; function one(o) { return [o].map(x => x.m()).length; } function work() { for (let i = 0; i < 2000; i++) sum += one(used); } for (let i = 0; i < 20; i++) work();", false);
+  for (const char* other : {"class Other extends Base { m() { return 2; } }", "function Other() { } Other.prototype.m = function () { return 2; };",
+                            "new Uint8Array(4).__proto__ = { __proto__: Uint8Array.prototype, m: 2 };", "Object.setPrototypeOf({ a: i }, used);", "Object.setPrototypeOf([i], null);"}) {
+    const size_t before = made.jitCompiles;
+    ok &= evalRegression(made, ("for (let i = 0; i < 100; i++) { " + std::string(other) + " work(); }").c_str(), false);
+    if (made.jitCompiles > before + 10) {
+      fprintf(stderr, "FAIL compiled code is discarded for nothing: %zu compilations in 100 rounds of %s\n", made.jitCompiles - before, other);
       ok = false;
     }
   }
@@ -102514,6 +102665,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStringPartScript}, verifyIr);
+    ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
+    ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
