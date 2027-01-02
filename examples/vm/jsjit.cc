@@ -1191,7 +1191,7 @@ struct EvalSite {
   std::vector<std::string> withs;  // names of the bindings with the objects of `with`, innermost first
   bool isStrict = false;
   bool isGlobal = false;
-  bool inField = false;  // of a class, where `arguments` is an error
+  u8 allowed = 0;  // what the code around allows, see Parser::Allowed
   std::vector<EvalBinding> bindings;
   std::unordered_map<std::string, PrivName> privPids;
 };
@@ -39350,6 +39350,8 @@ struct Parser {
   // What the code around allows. A function has its own, an arrow function that of the code around it, except for `return`
   struct Allowed {
     bool ret = true, newTarget = true, superProp = true, superCall = true, arguments = true, awaitName = true;
+    u8 forEval() const { return newTarget | superProp << 1 | superCall << 2 | arguments << 3; }
+    static Allowed inEval(u8 b) { return {false, (b & 1) != 0, (b & 2) != 0, (b & 4) != 0, (b & 8) != 0, true}; }
   } allowed;
   struct Label {
     std::string name;
@@ -41156,6 +41158,7 @@ struct Parser {
           e = idx;
         } else if (lex.kind == '(') {
           Ast* c = mk(AstKind::Call, callPos(e, at));
+          c->op = allowed.forEval();  // for a direct eval
           c->flag = true;
           c->a = e;
           c->startLine = (u32)start;
@@ -41196,6 +41199,7 @@ struct Parser {
         e = idx;
       } else if (lex.kind == '(') {
         Ast* c = mk(AstKind::Call, callPos(e, at));
+        c->op = allowed.forEval();  // for a direct eval
         c->a = e;
         c->startLine = (u32)start;
         c->startCol = (u32)end;
@@ -41663,7 +41667,7 @@ struct Compiler {
   struct FnCtx {
     FnCtx* parent = nullptr;
     JSProto* proto = nullptr;
-    bool isGlobal = false, isArrow = false, isField = false, boxAllLocals = false, isEval = false, evalParentGlobal = false;
+    bool isGlobal = false, isArrow = false, boxAllLocals = false, isEval = false, evalParentGlobal = false;
     std::unordered_set<std::string> evalLocalUpvals;
     u32 thisCellSlot = UINT32_MAX;
     u32 evalResSlot = UINT32_MAX;
@@ -43931,7 +43935,6 @@ struct Compiler {
     ctx.proto = p;
     ctx.isGlobal = false;
     ctx.isArrow = false;
-    ctx.isField = true;
     ctx.scopes.emplace_back();
     for (const auto& fi : fields) {
       if (fi.def->fn) {
@@ -48174,10 +48177,7 @@ struct Compiler {
         EvalSite site;
         site.isStrict = fc->proto->isStrict;
         site.isGlobal = fc->isGlobal;
-        const FnCtx* own = fc;
-        while (own->isArrow && own->parent)
-          own = own->parent;
-        site.inField = own->isField;
+        site.allowed = (u8)e->op;
         for (const auto& cs : classScopes)
           for (const auto& kv : cs.privPids)
             site.privPids[kv.first] = kv.second;
@@ -50312,8 +50312,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   const u32 prevScope = std::exchange(rt->compileScope, cl->proto->scope);
   OnFrame<Parser> parser(rt, src, rt);
   parser.strict = site.isStrict;
-  parser.allowed.ret = false;
-  parser.allowed.arguments = !site.inField;
+  parser.allowed = Parser::Allowed::inEval(site.allowed);
   parser.inEval = true;
   if (site.isGlobal)
     parser.allowed = {false, false, false, false, true, true};
@@ -88162,6 +88161,17 @@ var bad = [], ge = eval;
 let top1 = 1;
 )JS";
 
+// What eval code may contain depends on the code around the call
+static const char* const kEvalPlacesScript = R"JS(
+var bad = []; { const E = (n, f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name; } if (r !== want) bad.push(n + ": " + r); }, S = "SyntaxError", ge = eval;
+  function plain(s) { return eval(s); } function strict(s) { "use strict"; return eval(s); } const o = { __proto__: { v: 5 }, m(s) { return eval(s); }, a(s) { return (() => eval(s))(); }, n(s) { return (function () { return eval(s); })(); }, get g() { return eval("super.v"); } };
+  class B { constructor() { this.b = 1; } get v() { return 6; } } class D extends B { constructor(s, arrow) { let r = arrow ? (() => eval(s))() : eval(s); if (s !== "super()") super(); return { r: r && r.b }; } f = eval("super.v"); } class F extends B { constructor() { super(); } x = eval("new.target"); static t(s) { return new (class { y = eval(s); })().y; } q(s) { return eval(s); } }
+  for (const s of ["super.x", "() => super.x", "super[1]", "super()", "() => super()"]) { E("plain " + s, () => plain(s), S); E("strict " + s, () => strict(s), S); E("global " + s, () => ge(s), S); E("in a global eval " + s, () => ge("eval(" + JSON.stringify(s) + ")"), S); E("in a strict one " + s, () => ge("'use strict'; eval(" + JSON.stringify(s) + ")"), S); E("in a function of a method " + s, () => o.n(s), S); }
+  E("global new.target", () => ge("new.target"), S); E("in a global eval new.target", () => ge("'use strict'; eval('new.target')"), S); E("arrow there", () => ge("(() => eval('new.target'))()"), S); E("plain new.target", () => plain("new.target"), "undefined"); E("new", () => typeof new (function () { this.t = eval("new.target"); })().t, "function");
+  E("method", () => o.m("super.v"), "5"); E("arrow in a method", () => o.a("super.v"), "5"); E("eval in eval", () => o.m("eval('super.v')"), "5"); E("arrow in eval", () => o.m("(() => super.v)()"), "5"); E("function in eval", () => o.m("(function () { return super.v; })()"), S); E("getter", () => o.g, "5"); E("super() in a method", () => o.m("super()"), S); E("method of a class", () => new F().q("super.v"), "6"); E("super() there", () => new F().q("super()"), S);
+  E("derived", () => new D("super()").r, "1"); E("derived, arrow", () => new D("super()", 1).r, "1"); E("field", () => new F().x, "undefined"); E("arguments in a field", () => F.t("arguments"), S); E("arrow with arguments there", () => F.t("() => arguments"), S); E("function there", () => F.t("(function () { return arguments.length; })(1, 2)"), "2"); E("super() in a field", () => F.t("super()"), S); E("return", () => plain("return 1"), S); }
+)JS";
+
 // Properties that come and go while a for-in loop runs
 static const char* const kForInScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); };
@@ -97583,7 +97593,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("for-in", {kForInScript}, verifyIr);
     ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
-    ok &= runScriptRegressions("eval names", {kEvalNamesScript}, verifyIr);
+    ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeadFunctionTest();
     ok &= runGiveBackTest();
