@@ -571,6 +571,125 @@ const same = () => [run('spin', 9), run('held', 8), run('over', 7), run('calls',
   return rt.toString(rt.thrownVal);
 }
 
+// What the API makes belongs to the realm of the function that was called, the answers are those of Chromium. A and B are
+// the global objects of two more realms
+static const char* const kWasmRealmTests = R"JS(
+var res = '', kept;
+{
+const uleb = n => { const r = []; do { const b = n & 127; n >>>= 7; r.push(n ? b | 128 : b); } while (n); return r; };
+const vec = a => [...uleb(a.length), ...a.flat()], sec = (id, body) => [id, ...uleb(body.length), ...body], str = s => vec([...s].map(c => [c.charCodeAt(0)]));
+const I = 0x7f, get = n => [0x20, n], types = [[0x60, 0, 0], [0x60, 0, 2, I, I], [0x60, 0, 1, 0x70], [0x60, 0, 1, I], [0x60, 1, I, 1, I]];
+const fns = { trap: [0, [0x00]], two: [1, [0x41, 1, 0x41, 2]], getf: [2, [0xd2, 5]], hidden: [3, [0x41, 7]], growm: [3, [0x41, 1, 0x40, 0]], thrower: [0, [0x08, 0]], callcb: [3, [0x10, 0]], deep: [3, [0x10, 9]],
+  viaTable: [3, [0x41, 1, 0x11, 3, 0]], loopTable: [4, [...get(0), 0x41, 1, 0x11, 4, 0]],
+  loop: [4, [2, 64, 3, 64, ...get(0), 0x45, 0x0d, 1, ...get(1), ...get(0), 0x10, 1, 0x6a, 0x21, 1, ...get(0), 0x41, 1, 0x6b, 0x21, 0, 0x0c, 0, 0x0b, 0x0b, ...get(1)]] };
+const names = Object.keys(fns), bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(1, vec(types)), ...sec(2, vec([[...str('e'), ...str('cb'), 0, 3], [...str('e'), ...str('each'), 0, 4]])), ...sec(3, vec(names.map(n => [fns[n][0]]))),
+  ...sec(4, [1, 0x70, 0, 2]), ...sec(5, [1, 1, 1, 4]), ...sec(13, [1, 0, 0]), ...sec(6, [1, 0x70, 1, 0xd2, 5, 0x0b]),
+  ...sec(7, vec([...names.filter(n => n !== 'hidden').map(n => [...str(n), 0, names.indexOf(n) + 2]), [...str('tab'), 1, 0], [...str('mem'), 2, 0], [...str('glob'), 3, 0], [...str('tag'), 4, 0]])),
+  ...sec(9, [1, 0, 0x41, 0, 0x0b, 1, 5]), ...sec(10, vec(names.map(n => { const b = [...(n === 'loop' ? [1, 1, I] : [0]), ...fns[n][1], 0x0b]; return [...uleb(b.length), ...b]; }))), ...sec(0, [...str('own'), 1, 2, 3])]);
+const P = Object.getPrototypeOf, W = WebAssembly, AW = A.WebAssembly, imp = (cb = () => 1, each = x => x) => ({ e: { cb, each } }), mk = (w, cb, each) => new w.WebAssembly.Instance(new w.WebAssembly.Module(bytes), imp(cb, each)).exports;
+// The realm and the class that a value has its prototype from
+const of = v => {
+  for (const [n, w] of [['A', A], ['B', B], ['here', globalThis]]) {
+    for (const k of ['Object', 'Array', 'Function', 'Promise', 'ArrayBuffer', 'SharedArrayBuffer', 'TypeError', 'RangeError', 'Error']) if (w[k] && w[k].prototype === P(v)) return n + '.' + k;
+    for (const k of ['Module', 'Instance', 'Memory', 'Table', 'Global', 'Tag', 'Exception', 'CompileError', 'LinkError', 'RuntimeError']) if (w.WebAssembly[k].prototype === P(v)) return n + '.' + k;
+  }
+  return '? ' + String(P(v));
+};
+let bad = '';
+const is = (name, got, want) => { if (got !== want) bad += `${name}: ${got}, not ${want}\n`; };
+const T = (name, want, f) => { let r; try { r = of(f()); } catch (e) { r = 'throws ' + of(e); } is(name, r, want.includes('.') ? want : want[0] === '!' ? 'throws A.' + want.slice(1) : 'A.' + want); };
+const getter = (w, k, n) => Object.getOwnPropertyDescriptor(w.WebAssembly[k].prototype, n).get, mod = new W.Module(bytes), x = mk(A), h = mk(globalThis);
+const isOwn = w => w.eval('(x => { const a = [x], o = { x }; return Object.getPrototypeOf(a) === Array.prototype && Object.getPrototypeOf(o) === Object.prototype && a[0] === o.x ? 1 : 0; })');
+function sync() {
+  T('Module', 'Module', () => new AW.Module(bytes)); T('Instance', 'Instance', () => new AW.Instance(mod, imp()));
+  for (const [k, c] of [['trap', 'Function'], ['tab', 'Table'], ['mem', 'Memory'], ['glob', 'Global'], ['tag', 'Tag']]) T('export ' + k, c, () => x[k]);
+  is('exports', [P(x), Object.isFrozen(x), x.trap instanceof A.Function, x.trap instanceof Function].join(), ',true,true,false');
+  T('first get() of here', 'here.Function', () => W.Table.prototype.get.call(mk(A).tab, 0)); T('first get() of A', 'Function', () => AW.Table.prototype.get.call(mk(globalThis).tab, 0));
+  T('value of a global', 'here.Function', () => getter(globalThis, 'Global', 'value').call(mk(A).glob)); T('function as result', 'Function', () => mk(A).getf());
+  T('results', 'Array', () => x.two()); T('trap', '!RuntimeError', () => x.trap()); T('exception', '!Exception', () => x.thrower()); T('recursion', '!RangeError', () => x.deep()); T('null in a table', '!RuntimeError', () => x.viaTable());
+  T('buffer', 'ArrayBuffer', () => x.mem.buffer); T('buffer by here', 'ArrayBuffer', () => getter(globalThis, 'Memory', 'buffer').call(mk(A).mem)); T('grown by here', 'here.ArrayBuffer', () => { const m = mk(A).mem; m.buffer; W.Memory.prototype.grow.call(m, 1); return m.buffer; });
+  T('grown by code', 'ArrayBuffer', () => { const e = mk(A); e.mem.buffer; e.growm(); return e.mem.buffer; }); T('first buffer after that', 'ArrayBuffer', () => { const e = mk(A); e.growm(); return getter(globalThis, 'Memory', 'buffer').call(e.mem); });
+  T('result of an import', '!TypeError', () => mk(A, () => Symbol()).callcb()); T('same through a table', 'throws here.TypeError', () => { const e = mk(A); e.tab.set(1, mk(globalThis, () => Symbol()).callcb); return e.viaTable(); }); T('same of numbers', 'throws here.TypeError', () => { const e = mk(A); e.tab.set(1, mk(globalThis, undefined, () => Symbol()).loop); return e.loopTable(1); });
+  T('import throws', 'throws here.TypeError', () => mk(A, () => { throw new TypeError; }).callcb()); T('import traps', 'throws here.RuntimeError', () => mk(A, () => h.trap()).callcb()); T('import of A traps', '!RuntimeError', () => mk(globalThis, () => x.trap()).callcb()); T('import of A throws', '!RangeError', () => mk(globalThis, A.Function('throw new RangeError')).callcb());
+  T('bad module', '!CompileError', () => new AW.Module(new Uint8Array(8))); T('no bytes', '!TypeError', () => new AW.Module(1)); T('link error', '!LinkError', () => new AW.Instance(mod, { e: { cb: 1 } })); T('no imports', '!TypeError', () => new AW.Instance(mod));
+  T('RuntimeError()', 'RuntimeError', () => AW.RuntimeError('x')); T('LinkError', 'LinkError', () => new AW.LinkError('x')); T('errors', 'Error', () => AW.CompileError.prototype); T('grow()', '!RangeError', () => x.mem.grow(100)); T('grow() of others', '!TypeError', () => AW.Memory.prototype.grow.call({}, 1)); T('get()', '!RangeError', () => x.tab.get(99));
+  T('Memory', 'Memory', () => new AW.Memory({ initial: 1 })); T('Table', 'Table', () => new AW.Table({ element: 'anyfunc', initial: 1 })); T('Global', 'Global', () => new AW.Global({ value: 'i32' })); T('Tag', 'Tag', () => new AW.Tag({ parameters: [] })); T('Exception', 'Exception', () => new AW.Exception(new W.Tag({ parameters: [] }), [])); T('JSTag', 'Tag', () => AW.JSTag);
+  if (globalThis.SharedArrayBuffer) T('shared', 'SharedArrayBuffer', () => new AW.Memory({ initial: 1, maximum: 2, shared: true }).buffer);
+  for (const [k, c] of [['exports', 'Object'], ['imports', 'Object'], ['customSections', 'ArrayBuffer']]) { T(k, 'Array', () => AW.Module[k](mod, 'own')); T('item of ' + k, c, () => AW.Module[k](mod, 'own')[0]); }
+  class Mine extends AW.Memory {} is('subclass', new Mine({ initial: 1 }) instanceof Mine && new Mine({ initial: 1 }).buffer instanceof A.ArrayBuffer, true);
+  is('same functions', [x.tab.get(0) === x.tab.get(0), x.getf() === x.tab.get(0), x.glob.value === x.tab.get(0)].join(), 'true,true,true');
+  is('keys', [AW, AW.Module, AW.Instance.prototype, AW.Memory.prototype, AW.Table.prototype, AW.Global.prototype, AW.Exception.prototype].map(o => Object.keys(o).filter(k => k !== 'promising' && k !== 'JSTag').sort()).join(' '), 'compile,compileStreaming,instantiate,instantiateStreaming,validate customSections,exports,imports exports buffer,grow get,grow,length,set value,valueOf getArg,is');
+  // Calls from and into compiled code, each function in its own realm
+  for (const w of [A, B, globalThis]) for (const v of [A, B, globalThis]) {
+    const own = isOwn(v), e = mk(w, () => own(1), own), d = mk(globalThis); d.tab.set(1, e.loop); d.tab.set(0, e.callcb);
+    for (let i = 0; i < 3; i++) is('hot import', [e.loop(3000), d.loopTable(3000), isOwn(w)(1), isOwn(globalThis)(1)].join(), '3000,3000,1,1');
+    const calls = v.eval('(f => { let n = 0; for (let i = 0; i < 3000; i++) n += f(1) + (Object.getPrototypeOf([i]) === Array.prototype); return n; })'); is('hot export', calls(e.loop), 6000);
+  }
+}
+const later = async (name, f, want, parts) => {
+  let p, r; T(name, 'Promise', () => p = f()); try { r = await p; } catch (e) { r = e; } T('result of ' + name, want, () => r);
+  if (parts) { T('module of ' + name, 'Module', () => r.module); T('instance of ' + name, 'Instance', () => r.instance); T('function of ' + name, 'Function', () => r.instance.exports.trap); }
+};
+const resp = (b, w = globalThis) => w.Response ? new w.Response(b, { headers: { 'Content-Type': 'application/wasm' } }) : { arrayBuffer: async () => b.buffer };
+async function async_() {
+  const no = new Uint8Array(8);
+  await later('compile()', () => AW.compile(bytes), 'Module'); await later('instantiate()', () => AW.instantiate(bytes, imp()), 'Object', true); await later('instantiate() of a module', () => AW.instantiate(mod, imp()), 'Instance');
+  await later('compile() of no module', () => AW.compile(no), 'CompileError'); await later('compile() of nothing', () => AW.compile(), 'TypeError'); await later('instantiate() without imports', () => AW.instantiate(bytes, {}), 'TypeError');
+  await later('compileStreaming()', () => AW.compileStreaming(Promise.resolve(resp(bytes, A))), 'Module'); await later('instantiateStreaming()', () => AW.instantiateStreaming(resp(bytes), imp()), 'Object', true); await later('compileStreaming() of nothing', () => AW.compileStreaming(1), 'TypeError'); await later('compileStreaming() of no module', () => AW.compileStreaming(resp(no)), 'CompileError');
+  await A.eval('Promise').resolve().then(A.eval('(f => () => f())')(() => T('in a job', 'Array', () => x.two())));
+}
+(async () => { for (let i = 0; i < 2; i++) { sync(); await async_(); } })().then(() => { res = bad || 'OK'; }, e => { res = bad + e + e.stack; }); kept = mk(A).mem;
+}
+)JS";
+
+static bool testWasmRealms(bool verifyIr) {
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode & 1;
+    if (mode & 2) {  // the host compiles in the background
+      rt.wasmAsyncMinBytes = 0;
+      rt.hostScheduleAsync = [](std::function<void()> job, void*) { job(); };
+    }
+    std::string got;
+    for (const char* name : {"A", "B"}) {
+      const JSVal g = rt.evalSource(std::string("var ") + name + " = {}; " + name, true);
+      if (!rt.newRealm(g, g, asPtr<JSObject>(g)))
+        got += "no realm;";
+    }
+    const bool ran = runCaught(rt, [&] {
+      rt.evalSource(kWasmRealmTests, false);
+      do
+        rt.runEventLoop();
+      while (rt.hasReadyWasmAsync());
+      got += rt.toString(*rt.globalSlotAddr(rt.internGlobal("res")));
+      // What is made in a realm keeps it, and nothing else of the API
+      const auto live = [&] {
+        rt.collectGC();
+        rt.collectGC();
+        return std::count_if(rt.realms.begin(), rt.realms.end(), [](const auto& r) { return r != nullptr; });
+      };
+      rt.evalSource("A.WebAssembly.compile(new Uint8Array(8)).catch(() => 0); A = B = sync = async_ = null", false);
+      do
+        rt.runEventLoop();
+      while (rt.hasReadyWasmAsync());
+      if (live() != 2 || rt.evalSource("kept.buffer.byteLength === 65536 && !(kept.buffer instanceof ArrayBuffer) && kept.buffer.constructor.name === 'ArrayBuffer'", true) != JS_TRUE)
+        got += "; the realm of a memory is gone";
+      rt.evalSource("kept = null", false);
+      if (const auto n = live(); n != 1)
+        got += "; " + std::to_string(n - 1) + " realms are left";
+    });
+    if (!ran)
+      got += rt.toString(rt.thrownVal);
+    if (got != "OK" || rt.curRealm) {
+      fprintf(stderr, "FAIL realms of WebAssembly (mode %d): %s\n", mode, got.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 static bool testWasmApi(bool verifyIr) {
   bool ok = true;
   for (const bool jit : {false, true}) {
@@ -606,5 +725,5 @@ static bool testWasmApi(bool verifyIr) {
       }
     }
   }
-  return ok;
+  return ok && testWasmRealms(verifyIr);
 }

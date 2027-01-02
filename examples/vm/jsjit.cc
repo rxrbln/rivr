@@ -2506,6 +2506,8 @@ struct JSIntrinsics {
   JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
   JSObject *errorProto = nullptr, *typeErrorProto = nullptr, *rangeErrorProto = nullptr;
   JSObject* memoryError = nullptr;  // made in advance
+  JSObject *wasmModuleProto = nullptr, *wasmInstanceProto = nullptr, *wasmMemoryProto = nullptr, *wasmTableProto = nullptr, *wasmGlobalProto = nullptr;
+  JSObject *wasmTagProto = nullptr, *wasmExceptionProto = nullptr, *wasmCompileErrProto = nullptr, *wasmLinkErrProto = nullptr, *wasmRuntimeErrProto = nullptr;
   JSObject *refErrorProto = nullptr, *syntaxErrorProto = nullptr, *uriErrorProto = nullptr, *evalErrorProto = nullptr, *aggErrorProto = nullptr;
   JSObject* suppressedErrorProto = nullptr;
   JSObject* domExceptionProto = nullptr;
@@ -2571,7 +2573,8 @@ struct JSIntrinsics {
           weakRefProto, finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto, memoryError, refErrorProto,
           syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto, domExceptionProto, dispStackProto, asyncDispStackProto,
           eventEmitterProto, eventProto, customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto, dateProto,
-          urlProto, urlParamsProto, textEncoderProto, textDecoderProto})
+          urlProto, urlParamsProto, textEncoderProto, textDecoderProto, wasmModuleProto, wasmInstanceProto, wasmMemoryProto, wasmTableProto,
+          wasmGlobalProto, wasmTagProto, wasmExceptionProto, wasmCompileErrProto, wasmLinkErrProto, wasmRuntimeErrProto})
       obj(o);
     for (JSClosure* c : {arrayCtor, taCtor, f64Ctor, i32Ctor, u8Ctor, u8cCtor, f32Ctor, u32Ctor, i16Ctor, u16Ctor, i8Ctor, bi64Ctor, bu64Ctor, f16Ctor, bufferCtor,
           objectCtor, stringCtor, numberCtor, boolCtor, errorCtor, typeErrorCtor, rangeErrorCtor, refErrorCtor, syntaxErrorCtor, uriErrorCtor,
@@ -27448,6 +27451,8 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
 }
 
 void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
+  if (reason == thrownVal)  // the promise has it now
+    thrownVal = JS_UNDEF;
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr || pr->state != JSPromise::P_PENDING)
     return;
@@ -33174,17 +33179,13 @@ void JSRuntime::initBuiltins() {
   }
   initTier1Builtins();
   addBuiltinMethodH(this, fnProto, "toString", natFnToStringProxyAware, 0);
-  if (!first) {
+#ifdef RIVR_JS_WASM
+  initWebAssemblyGlobal(this);
+#endif
+  if (!first) {  // in the first one they come later
     initLazyGlobal("SharedArrayBuffer", 0);
     initLazyGlobal("Atomics", 0);
   }
-#ifdef RIVR_JS_WASM
-  nativeRealm = kAnyRealm;  // all realms share it
-  if (first)
-    initWebAssemblyGlobal(this);
-  else
-    setBuiltinGlobal("WebAssembly", globals[internGlobal("WebAssembly")]);
-#endif
   for (JSObject* o : {objProto, fnProto, arrProto, strProto, boolProto, dateProto, reProto, mapProto, setProto, weakMapProto, weakSetProto,
                       weakRefProto, finRegProto, promiseProto, bigIntProto, abProto, dvProto, taProto, errorProto, typeErrorProto,
                       rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
@@ -84639,8 +84640,14 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   Inst* fixPtr = JitLower::ldOff(f, bChkFixed, ud, (i64)offsetof(JSWasmFastHostCtx, jitFastFixedPtr), IT_W, kPtrSz,
                                  false, TC_RO);
   Inst* isFixed = JitLower::ldOff(f, bChkFixed, fixPtr, 0, IT_W, 1, false, TC_ANY);
-  JitLower::condBr(f, bChkFixed, JitLower::binW(f, bChkFixed, Op::Ne, isFixed, JitLower::kW(f, bChkFixed, 0)), bFast,
-                   bSlow, 999);
+  // ... and the scope that runs is that of the function
+  Inst* rtPtr = JitLower::ldOff(f, bChkFixed, ud, (i64)offsetof(JSWasmFastHostCtx, rt), IT_W, kPtrSz, false, TC_RO);
+  Inst* scope = JitLower::ldOff(f, bChkFixed, rtPtr, (i64)((char*)&rt->curScope - (char*)rt), IT_W, 4, false, TC_ANY);
+  Inst* fnScope = JitLower::ldOff(f, bChkFixed, ud, (i64)offsetof(JSWasmFastHostCtx, callScope), IT_W, 4, false, TC_RO);
+  JitLower::condBr(f, bChkFixed,
+                   JitLower::binW(f, bChkFixed, Op::And, JitLower::binW(f, bChkFixed, Op::Ne, isFixed, JitLower::kW(f, bChkFixed, 0)),
+                                  JitLower::binW(f, bChkFixed, Op::Eq, scope, fnScope)),
+                   bFast, bSlow, 999);
 
   // Slow path: tail-call wasmFastHost* (handles exnDepth, warmup -> JS JIT, or deopted proto)
   Inst* fbCall = f->emitEnd(bSlow, Op::Call, argTy);
@@ -84655,7 +84662,6 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   f->emitEnd(bSlow, Op::Ret, IT_VOID, IRFunc::zeroLoc, fbCall);
 
   // 3. Fast path: load rt, cl, *jitFastPtr, box args in registers, call jitFast directly
-  Inst* rtPtr = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, rt), IT_W, kPtrSz, false, TC_RO);
   Inst* clPtr = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, cl), IT_W, kPtrSz, false, TC_RO);
   Inst* jfSlot = JitLower::ldOff(f, bFast, ud, (i64)offsetof(JSWasmFastHostCtx, jitFastPtr), IT_W, kPtrSz, false, TC_RO);
   Inst* jfFn = JitLower::ldOff(f, bFast, jfSlot, 0, IT_W, kPtrSz, false, TC_ANY);
@@ -97109,8 +97115,14 @@ int main(int argc, char** argv) {
 #endif
       else if (a == "--bench" || a == "--test")
         runTest = true;
+#ifdef RIVR_JS_WASM
+      else if (a == "--test-wasm") {  // those of the WebAssembly API alone
+        JSRuntime::checksRoots = true;
+        return runWasmJsTests(true) | !testWasmApi(true);
+      }
+#endif
       else if (a == "-h" || a == "--help")
-        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [--frame] [file.js [args...]]\n"), 0;
+        return printf("usage: jsjit [--bench|--test|--test-wasm] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [--frame] [file.js [args...]]\n"), 0;
       else {
         fileIdx = i;
         break;

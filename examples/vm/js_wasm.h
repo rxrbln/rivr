@@ -6,32 +6,10 @@
 #include "examples/vm/wasm/wasm_gc.h"
 
 struct JSWasmState {
-  JSVal wasmObj = JS_UNDEF;
   JSVal pendingHostErr = JS_UNDEF;
   bool hasPendingHostErr = false;
   JSVal lastTrap = JS_UNDEF;  // the error of a trap, which no handler in WebAssembly may take
   std::shared_ptr<rivr_wasm::Tag> jsTag;  // WebAssembly.JSTag: any other value that JavaScript throws
-  JSObject* jsTagObj = nullptr;
-  JSObject* compileErrProto = nullptr;
-  JSObject* linkErrProto = nullptr;
-  JSObject* runtimeErrProto = nullptr;
-  JSClosure* compileErrCtor = nullptr;
-  JSClosure* linkErrCtor = nullptr;
-  JSClosure* runtimeErrCtor = nullptr;
-  JSObject* moduleProto = nullptr;
-  JSObject* instanceProto = nullptr;
-  JSObject* memoryProto = nullptr;
-  JSObject* tableProto = nullptr;
-  JSObject* globalProto = nullptr;
-  JSObject* tagProto = nullptr;
-  JSObject* exceptionProto = nullptr;
-  JSClosure* moduleCtor = nullptr;
-  JSClosure* instanceCtor = nullptr;
-  JSClosure* memoryCtor = nullptr;
-  JSClosure* tableCtor = nullptr;
-  JSClosure* globalCtor = nullptr;
-  JSClosure* tagCtor = nullptr;
-  JSClosure* exceptionCtor = nullptr;
   struct ExternRefSlot {
     JSVal val = JS_UNDEF;
     bool alive = false;
@@ -75,6 +53,7 @@ struct JSWasmState {
     JSObject* promiseObj = nullptr;
     JSVal importObj = JS_UNDEF;
     bool isInstantiate = false;
+    u32 realm = 0;
   };
   std::shared_ptr<AsyncQueue> asyncQueue;
   std::unordered_map<uint64_t, PendingJob> pendingJobs;
@@ -92,6 +71,8 @@ struct JSWasmMemoryState {
   JSRuntime* rt = nullptr;
   JSObject* bufferObj = nullptr;
   bool alive = true;
+  JSObject* self = nullptr;
+  u32 realm = 0;  // where the next buffer belongs
 };
 
 struct JSWasmMemory {
@@ -121,11 +102,14 @@ struct JSWasmFastHostCtx {
   JSClosure* cl = nullptr;
   void* const* jitFastPtr = nullptr;
   const bool* jitFastFixedPtr = nullptr;
+  u32 callScope = 0;
+  u32 realm = 0;  // of the instance
 };
 static_assert(std::is_standard_layout_v<JSWasmFastHostCtx>, "JSWasmFastHostCtx must be standard layout");
 
 struct JSWasmInstance {
   JSRuntime* rt = nullptr;
+  u32 realm = 0;
   std::shared_ptr<rivr_wasm::Instance> inst;
   JSObject* exportsObj = nullptr;
   std::vector<JSVal> hostFuncRoots;
@@ -146,6 +130,18 @@ struct JSWasmFunc {
   uint8_t fastKind = 0;
   bool noTrap = false;
 };
+
+// Runs what follows in a realm, for code that WebAssembly or the event loop called
+struct WasmRealm : JSRuntime::ScopeSwitch {
+  WasmRealm(JSRuntime* rt, u32 realm)
+      : ScopeSwitch(rt, realm == rt->curRealm ? rt->curScope : realm ? rt->realms[realm]->scope : 0) {}
+};
+
+static JSClosure* wasmNewFunc(JSRuntime* rt, JSNativeFn fn, u32 numUpvals) {
+  JSClosure* cl = rt->newClosure(nullptr, fn, numUpvals);
+  cl->realm = rt->curRealm;
+  return cl;
+}
 
 static void destroyWasmState(JSWasmState* st) {
   if (st && st->asyncQueue) {
@@ -222,20 +218,14 @@ static void markWasmRoots(JSRuntime* rt, bool minor) {
   JSWasmState* st = rt->wasmState;
   if (!st)
     return;
-  rt->markVal(st->wasmObj);
+  if (!st->wasmCallDepth)
+    st->lastTrap = JS_UNDEF;
   rt->markVal(st->pendingHostErr);
   rt->markVal(st->lastTrap);
-  if (st->jsTagObj)
-    rt->markObj(st->jsTagObj);
-  for (JSObject* o : {st->compileErrProto, st->linkErrProto, st->runtimeErrProto, st->moduleProto, st->instanceProto,
-                      st->memoryProto, st->tableProto, st->globalProto, st->tagProto, st->exceptionProto})
-    rt->markObj(o);
-  for (JSClosure* c : {st->compileErrCtor, st->linkErrCtor, st->runtimeErrCtor, st->moduleCtor, st->instanceCtor,
-                       st->memoryCtor, st->tableCtor, st->globalCtor, st->tagCtor, st->exceptionCtor})
-    rt->markClosure(c);
   for (const auto& kv : st->pendingJobs) {
     rt->markObj(kv.second.promiseObj);
     rt->markVal(kv.second.importObj);
+    rt->markRealm(kv.second.realm);
   }
   if ((minor || st->wasmCallDepth > 0) && !st->instMap.empty()) {
     // Keep live Wasm instances rooted during minor GC (JIT table.set / cross-instance element
@@ -294,8 +284,10 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
   switch ((NativeKind)o->nativeKind) {
   case NK_WASM_MEMORY: {
     auto* wm = static_cast<JSWasmMemory*>(o->nativeData);
-    if (wm && wm->state)
+    if (wm && wm->state) {
       rt->markObj(wm->state->bufferObj);
+      rt->markRealm(wm->state->realm);
+    }
     break;
   }
   case NK_WASM_TABLE: {
@@ -322,6 +314,7 @@ static void markWasmNativeObj(JSRuntime* rt, JSObject* o) {
     auto* wi = static_cast<JSWasmInstance*>(o->nativeData);
     if (wi) {
       rt->markObj(wi->exportsObj);
+      rt->markRealm(wi->realm);
       for (JSVal v : wi->hostFuncRoots)
         rt->markVal(v);
       for (JSVal v : wi->funcWrappers)
@@ -430,23 +423,23 @@ static JSVal newWasmError(JSRuntime* rt, JSObject* proto, const char* nm, std::s
 }
 
 [[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowCompileError(JSRuntime* rt, std::string_view msg) {
-  rt->throwVal(newWasmError(rt, rt->wasmState->compileErrProto, "CompileError", msg));
+  rt->throwVal(newWasmError(rt, rt->wasmCompileErrProto, "CompileError", msg));
 }
 [[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowLinkError(JSRuntime* rt, std::string_view msg) {
-  rt->throwVal(newWasmError(rt, rt->wasmState->linkErrProto, "LinkError", msg));
+  rt->throwVal(newWasmError(rt, rt->wasmLinkErrProto, "LinkError", msg));
 }
 [[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowRuntimeError(JSRuntime* rt, std::string_view msg) {
-  rt->throwVal(newWasmError(rt, rt->wasmState->runtimeErrProto, "RuntimeError", msg));
+  rt->throwVal(newWasmError(rt, rt->wasmRuntimeErrProto, "RuntimeError", msg));
 }
 
 static JSVal natWasmCompileErrCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  return makeWasmErrorObj(rt, th, rt->wasmState->compileErrProto, "CompileError", a, n);
+  return makeWasmErrorObj(rt, th, rt->wasmCompileErrProto, "CompileError", a, n);
 }
 static JSVal natWasmLinkErrCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  return makeWasmErrorObj(rt, th, rt->wasmState->linkErrProto, "LinkError", a, n);
+  return makeWasmErrorObj(rt, th, rt->wasmLinkErrProto, "LinkError", a, n);
 }
 static JSVal natWasmRuntimeErrCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  return makeWasmErrorObj(rt, th, rt->wasmState->runtimeErrProto, "RuntimeError", a, n);
+  return makeWasmErrorObj(rt, th, rt->wasmRuntimeErrProto, "RuntimeError", a, n);
 }
 
 // --- Conversion & BufferSource Helpers ---
@@ -755,6 +748,7 @@ static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
   bool shared = wm->mem->isShared();
   if (shared && !rt->sabProto)
     rt->initLazyGlobal("SharedArrayBuffer", rt->internGlobal("SharedArrayBuffer"));
+  const WasmRealm in(rt, wm->state->realm);
   JSObject* abObj = rt->newObject(0, shared ? rt->sabProto : rt->abProto);
   u32 bl = (u32)wm->mem->byteSize();
   uint64_t maxBytes64 = wm->mem->hasMax() ? wm->mem->maxPages() * (uint64_t)rivr_wasm::Memory::PAGE_SIZE : (uint64_t)bl;
@@ -767,14 +761,22 @@ static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
 
 static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory> mem) {
   mem->limitMaxPages(WASM_JS_MAX_PAGES);
-  JSObject* o = rt->newObject(0, rt->wasmState->memoryProto);
+  JSObject* o = rt->newObject(0, rt->wasmMemoryProto);
   auto st = std::make_shared<JSWasmMemoryState>();
   st->rt = rt;
   st->bufferObj = nullptr;
   st->alive = true;
+  st->self = o;
+  st->realm = rt->curRealm;
   attachNative<JSWasmMemory, NK_WASM_MEMORY>(o, JSWasmMemory{mem, st});
   mem->addGrowCallback([st](uint8_t* newBase, size_t newBytes, bool shared) {
-    if (!st->alive || !st->bufferObj)
+    if (!st->alive)
+      return;
+    if (!shared) {
+      st->realm = st->rt->curRealm;
+      ObjSlabPool::writeBarrier(st->self);
+    }
+    if (!st->bufferObj)
       return;
     auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(st->bufferObj);
     if (!ab)
@@ -868,7 +870,7 @@ static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 // --- Table Wrapper ---
 
 static JSObject* wasmWrapTable(JSRuntime* rt, std::shared_ptr<rivr_wasm::Table> tbl) {
-  JSObject* o = rt->newObject(0, rt->wasmState->tableProto);
+  JSObject* o = rt->newObject(0, rt->wasmTableProto);
   attachNative<JSWasmTable, NK_WASM_TABLE>(o, JSWasmTable{std::move(tbl)});
   return o;
 }
@@ -968,7 +970,7 @@ static JSVal natWasmTableGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 // --- Global Wrapper ---
 
 static JSObject* wasmWrapGlobal(JSRuntime* rt, std::shared_ptr<rivr_wasm::Global> glob) {
-  JSObject* o = rt->newObject(0, rt->wasmState->globalProto);
+  JSObject* o = rt->newObject(0, rt->wasmGlobalProto);
   attachNative<JSWasmGlobal, NK_WASM_GLOBAL>(o, JSWasmGlobal{std::move(glob)});
   return o;
 }
@@ -1019,7 +1021,7 @@ static JSVal natWasmGlobalSetValue(JSRuntime* rt, JSVal th, const JSVal* a, u32 
 // --- Tag & Exception Wrappers ---
 
 static JSObject* wasmWrapTag(JSRuntime* rt, std::shared_ptr<rivr_wasm::Tag> tag) {
-  JSObject* o = rt->newObject(0, rt->wasmState->tagProto);
+  JSObject* o = rt->newObject(0, rt->wasmTagProto);
   attachNative<JSWasmTag, NK_WASM_TAG>(o, JSWasmTag{std::move(tag)});
   return o;
 }
@@ -1054,7 +1056,7 @@ static JSVal natWasmTagCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 static JSObject* wasmWrapException(JSRuntime* rt, std::shared_ptr<rivr_wasm::WasmException> ex) {
   const bool isEnabled = std::exchange(rt->gcEnabled, false);  // only the new object will keep what it refers to
-  JSObject* o = rt->newObject(0, rt->wasmState->exceptionProto);
+  JSObject* o = rt->newObject(0, rt->wasmExceptionProto);
   rt->gcEnabled = isEnabled;
   ex->host = wasmJsToExternRef(rt, fromPtr(TAG_OBJ, o));
   attachNative<JSWasmException, NK_WASM_EXCEPTION>(o, JSWasmException{std::move(ex)});
@@ -1085,10 +1087,12 @@ static void wasmHostThrew(JSRuntime* rt, rivr_wasm::Instance* inst) {
       ex->payload.push_back(rivr_wasm::Val::makeExternRef(wasmJsToExternRef(rt, v)));
     }
     inst->setHostException(std::move(ex));
+    rt->thrownVal = JS_UNDEF;
     return;
   }
   st->pendingHostErr = v;
   st->hasPendingHostErr = true;
+  rt->thrownVal = JS_UNDEF;
 }
 
 static JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1194,7 +1198,7 @@ static JSObject* wasmCompileModuleBytes(JSRuntime* rt, const uint8_t* ptr, size_
   std::string err;
   if (!wasmParse(ptr, len, options, *mod, err))
     wasmThrowCompileError(rt, err.empty() ? "Invalid WebAssembly module" : err);
-  JSObject* o = rt->newObject(0, rt->wasmState->moduleProto);
+  JSObject* o = rt->newObject(0, rt->wasmModuleProto);
   attachNative<JSWasmModule, NK_WASM_MODULE>(o, JSWasmModule{std::move(mod)});
   return o;
 }
@@ -1303,6 +1307,15 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
 
 // --- Exported Function Wrapper ---
 
+[[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowTrap(JSRuntime* rt, const std::string& err) {
+  JSWasmState* st = rt->wasmState;
+  if (err == rivr_wasm::trapMessage(rivr_wasm::TRAP_STACK_OVERFLOW))  // the same as in JavaScript
+    st->lastTrap = rt->newErrorObj("RangeError", "Maximum call stack size exceeded");
+  else
+    st->lastTrap = newWasmError(rt, rt->wasmRuntimeErrProto, "RuntimeError", err.empty() ? "WebAssembly trap" : err);
+  rt->throwVal(st->lastTrap);
+}
+
 [[noreturn, gnu::noinline, gnu::cold]] static void wasmThrowCallFailure(JSRuntime* rt, rivr_wasm::Instance* inst,
                                                                         const std::string& err) {
   JSWasmState* st = rt->wasmState;
@@ -1318,8 +1331,7 @@ static JSVal natWasmModuleCustomSections(JSRuntime* rt, JSVal, const JSVal* a, u
     const JSVal e = wasmExceptionToJs(rt, std::move(ex));
     rt->throwVal(e);
   }
-  st->lastTrap = newWasmError(rt, st->runtimeErrProto, "RuntimeError", err.empty() ? "WebAssembly trap" : err);
-  rt->throwVal(st->lastTrap);
+  wasmThrowTrap(rt, err);
 }
 
 static JSVal natWasmExportedFunc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1544,6 +1556,7 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
 [[gnu::noinline, gnu::cold]] static int32_t wasmFastHostI32Exn(rivr_wasm::WasmCtx* ctx, JSWasmFastHostCtx* fh,
                                                                const JSVal* ca, u32 n) {
   JSRuntime* rt = fh->rt;
+  const WasmRealm in(rt, fh->realm);
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
@@ -1563,6 +1576,7 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
 [[gnu::noinline, gnu::cold]] static double wasmFastHostF64Exn(rivr_wasm::WasmCtx* ctx, JSWasmFastHostCtx* fh,
                                                               const JSVal* ca, u32 n) {
   JSRuntime* rt = fh->rt;
+  const WasmRealm in(rt, fh->realm);
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
@@ -1594,16 +1608,21 @@ static inline void wasmMaybeSyncFastCtx(rivr_wasm::WasmCtx* ctx) {
     ctx->inst->syncFastCtx();
 }
 
+static inline bool wasmCallsDirectly(const JSWasmFastHostCtx* fh, u32 numArgs) {
+  const JSProto* p = fh->cl ? fh->cl->proto : nullptr;
+  return p && p->jitFastFixed && p->nparams == numArgs && !p->isCtor && !p->isGen && !p->isAsync &&
+         !fh->rt->isOtherScope(p, fh->rt->curScope);
+}
+
 static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = wasmI32ToJsNum(a0);
   if (__builtin_expect(ctx->exnDepth != 0, 0))
     return wasmFastHostI32Exn(ctx, fh, &v0, 1);
   JSClosure* cl = fh->cl;
+  const WasmRealm in(fh->rt, fh->realm);
   JSVal ret;
-  if (__builtin_expect(cl && cl->proto && cl->proto->jitFastFixed && cl->proto->nparams == 1 && !cl->proto->isCtor &&
-                           !cl->proto->isGen && !cl->proto->isAsync,
-                       1))
+  if (__builtin_expect(wasmCallsDirectly(fh, 1), 1))
     ret = reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal)>(cl->proto->jitFast)(fh->rt, cl, JS_UNDEF,
                                                                                                 v0);
   else
@@ -1620,10 +1639,9 @@ static int32_t wasmFastHostI32_2(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0, 
     return wasmFastHostI32Exn(ctx, fh, ca, 2);
   }
   JSClosure* cl = fh->cl;
+  const WasmRealm in(fh->rt, fh->realm);
   JSVal ret;
-  if (__builtin_expect(cl && cl->proto && cl->proto->jitFastFixed && cl->proto->nparams == 2 && !cl->proto->isCtor &&
-                           !cl->proto->isGen && !cl->proto->isAsync,
-                       1)) {
+  if (__builtin_expect(wasmCallsDirectly(fh, 2), 1)) {
     ret = reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal)>(cl->proto->jitFast)(
         fh->rt, cl, JS_UNDEF, v0, v1);
   } else {
@@ -1640,10 +1658,9 @@ static double wasmFastHostF64_1(rivr_wasm::WasmCtx* ctx, void* ud, double a0) {
   if (__builtin_expect(ctx->exnDepth != 0, 0))
     return wasmFastHostF64Exn(ctx, fh, &v0, 1);
   JSClosure* cl = fh->cl;
+  const WasmRealm in(fh->rt, fh->realm);
   JSVal ret;
-  if (__builtin_expect(cl && cl->proto && cl->proto->jitFastFixed && cl->proto->nparams == 1 && !cl->proto->isCtor &&
-                           !cl->proto->isGen && !cl->proto->isAsync,
-                       1))
+  if (__builtin_expect(wasmCallsDirectly(fh, 1), 1))
     ret = reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal)>(cl->proto->jitFast)(fh->rt, cl, JS_UNDEF,
                                                                                                 v0);
   else
@@ -1660,10 +1677,9 @@ static double wasmFastHostF64_2(rivr_wasm::WasmCtx* ctx, void* ud, double a0, do
     return wasmFastHostF64Exn(ctx, fh, ca, 2);
   }
   JSClosure* cl = fh->cl;
+  const WasmRealm in(fh->rt, fh->realm);
   JSVal ret;
-  if (__builtin_expect(cl && cl->proto && cl->proto->jitFastFixed && cl->proto->nparams == 2 && !cl->proto->isCtor &&
-                           !cl->proto->isGen && !cl->proto->isAsync,
-                       1)) {
+  if (__builtin_expect(wasmCallsDirectly(fh, 2), 1)) {
     ret = reinterpret_cast<JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal)>(cl->proto->jitFast)(
         fh->rt, cl, JS_UNDEF, v0, v1);
   } else {
@@ -1726,7 +1742,7 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
   JSObject* meta = rt->newObject(0, rt->objProto);
   roots[1] = fromPtr(TAG_OBJ, meta);
   attachNative<JSWasmFunc, NK_WASM_FUNC>(meta, JSWasmFunc{instObj, wi->inst, funcIdx, ft, nullptr, fastKind, false});
-  JSClosure* cl = rt->newClosure(nullptr, natWasmExportedFunc, 1);
+  JSClosure* cl = wasmNewFunc(rt, natWasmExportedFunc, 1);
   cl->upvals[0] = rt->newUpval(roots[1]);
   cl->nativeLen = (int8_t)std::min<size_t>(ft.params.size(), 127);
   cl->props = rt->newObject(0, rt->fnProto);
@@ -1759,12 +1775,13 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
 
-  JSObject* instObj = rt->newObject(0, rt->wasmState->instanceProto);
+  JSObject* instObj = rt->newObject(0, rt->wasmInstanceProto);
   roots[2] = fromPtr(TAG_OBJ, instObj);
   auto inst = std::make_shared<rivr_wasm::Instance>();
   rivr_wasm::Instance* const self = inst.get();
   auto* wi = attachNative<JSWasmInstance, NK_WASM_INSTANCE>(instObj);
   wi->rt = rt;
+  wi->realm = rt->curRealm;
   wi->inst = inst;
   inst->compiled = [rt](double ms) {  // this is not the time of the script
     if (rt->execDeadlineMs > 0.0)
@@ -1830,19 +1847,22 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
               !fp->usesNewTarget) {
             if (void* pureFn = jsCompileWasmPureHost(rt, fp, fk))
               ffn = pureFn;
-            else if (fp->nparams == ft.params.size()) {
+            else if (fp->nparams == ft.params.size() && fp->callScope != JSRuntime::kAnyScope &&
+                     rt->realmOfScope(fp->callScope) == wi->realm) {
               if (void* thunk = jsGetWasmDirectThunk(rt, fk))
                 ffn = thunk;
             }
           }
           wi->fastHostCtxs.push_back(
-              JSWasmFastHostCtx{rt, val, fcl, fp ? &fp->jitFast : nullptr, fp ? &fp->jitFastFixed : nullptr});
+              JSWasmFastHostCtx{rt, val, fcl, fp ? &fp->jitFast : nullptr, fp ? &fp->jitFastFixed : nullptr,
+                                fp ? fp->callScope : 0, wi->realm});
           hostImports.fastFuncs[key] = rivr_wasm::FastHost{ffn, &wi->fastHostCtxs.back()};
         }
       }
-      hostImports.funcs[key] = [rt, val, ft, self](const std::vector<rivr_wasm::Val>& args,
+      hostImports.funcs[key] = [rt, val, ft, self, realm = wi->realm](const std::vector<rivr_wasm::Val>& args,
                                              std::vector<rivr_wasm::Val>& results) -> bool {
         JSRuntime* const curRt = rt;
+        const WasmRealm in(rt, realm);
         const rivr_wasm::FuncType curFt = ft;
         if (wasmFuncTypeHasV128(curFt)) {
           curRt->wasmState->pendingHostErr = curRt->newErrorObj("TypeError", "Cannot pass v128 to JavaScript import");
@@ -1993,7 +2013,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     if (rt->execTimedOut)
       rt->checkExecDeadlineSlow();
     if (wasmIsRuntimeTrapErr(err))
-      wasmThrowRuntimeError(rt, err);
+      wasmThrowTrap(rt, err);
     wasmThrowLinkError(rt, err.empty() ? "WebAssembly instantiation failed" : err);
   }
 
@@ -2018,6 +2038,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     wi->tagWrappers[i] = importedTagObjs[i];
 
   JSObject* expObj = rt->newObject(0, nullptr);
+  expObj->proto = nullptr;
   wi->exportsObj = expObj;
 
   for (const auto& exp : mod->exports) {
@@ -2051,6 +2072,7 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     }
     rt->setObjProp(expObj, rt->internProp(exp.name), expVal);
   }
+  rt->setObjSlowFlags(expObj, OBJ_FROZEN | OBJ_SEALED);
 
   ObjSlabPool::writeBarrier(instObj);
   rt->gcTop = gf.prev;
@@ -2074,7 +2096,7 @@ static JSVal natWasmInstanceExports(JSRuntime* rt, JSVal th, const JSVal*, u32) 
 // --- Async Promise APIs (compile, instantiate, compileStreaming, instantiateStreaming) ---
 
 static JSObject* wasmWrapParsedModule(JSRuntime* rt, std::shared_ptr<rivr_wasm::Module> mod) {
-  JSObject* o = rt->newObject(0, rt->wasmState->moduleProto);
+  JSObject* o = rt->newObject(0, rt->wasmModuleProto);
   attachNative<JSWasmModule, NK_WASM_MODULE>(o, JSWasmModule{std::move(mod)});
   return o;
 }
@@ -2113,6 +2135,7 @@ static void drainWasmAsyncJobs(JSRuntime* rt) {
     JSObject* p = jit->second.promiseObj;
     JSVal impObj = jit->second.importObj;
     bool isInst = jit->second.isInstantiate;
+    const WasmRealm in(rt, jit->second.realm);
     st->pendingJobs.erase(jit);
 
     JSVal roots[2] = {fromPtr(TAG_OBJ, p), impObj};
@@ -2159,7 +2182,7 @@ static bool wasmTryScheduleAsyncCompile(JSRuntime* rt, JSObject* outP, const uin
   if (ptr && len > 0)
     bytes.assign(ptr, ptr + len);
   uint64_t jobId = st->nextJobId++;
-  st->pendingJobs[jobId] = JSWasmState::PendingJob{outP, importObj, isInstantiate};
+  st->pendingJobs[jobId] = JSWasmState::PendingJob{outP, importObj, isInstantiate, rt->curRealm};
   st->asyncQueue->pendingCount.fetch_add(1, std::memory_order_relaxed);
   auto queue = st->asyncQueue;
   rt->hostScheduleAsync(
@@ -2334,12 +2357,12 @@ static void wasmHandleStreamResponse(JSRuntime* rt, JSObject* outP, JSVal respVa
     JSVal abRes = rt->call(abFn, roots[1], nullptr, 0);
     JSVal thenFn = JS_UNDEF;
     if (wasmIsThenable(rt, abRes, thenFn)) {
-      JSClosure* onBytes = rt->newClosure(nullptr, natWasmStreamOnBytes, 4);
+      JSClosure* onBytes = wasmNewFunc(rt, natWasmStreamOnBytes, 4);
       onBytes->upvals[0] = rt->newUpval(roots[0]);
       onBytes->upvals[1] = rt->newUpval(isInstantiate ? JS_TRUE : JS_FALSE);
       onBytes->upvals[2] = rt->newUpval(roots[2]);
       onBytes->upvals[3] = rt->newUpval(roots[3]);
-      JSClosure* onRej = rt->newClosure(nullptr, natWasmStreamReject, 1);
+      JSClosure* onRej = wasmNewFunc(rt, natWasmStreamReject, 1);
       onRej->upvals[0] = rt->newUpval(roots[0]);
       if (asNativeVal<JSPromise, NK_PROMISE>(abRes)) {
         rt->promiseThen(asPtr<JSObject>(abRes), fromPtr(TAG_FUNC, onBytes), fromPtr(TAG_FUNC, onRej));
@@ -2380,12 +2403,12 @@ static JSVal wasmStartStreaming(JSRuntime* rt, const JSVal* a, u32 n, bool isIns
     ErrFrame ef;
     rt->pushErrFrame(ef);
     if (setjmp(ef.env) == 0) {
-      JSClosure* onResp = rt->newClosure(nullptr, natWasmStreamOnResponse, 4);
+      JSClosure* onResp = wasmNewFunc(rt, natWasmStreamOnResponse, 4);
       onResp->upvals[0] = rt->newUpval(roots[0]);
       onResp->upvals[1] = rt->newUpval(isInstantiate ? JS_TRUE : JS_FALSE);
       onResp->upvals[2] = rt->newUpval(roots[2]);
       onResp->upvals[3] = rt->newUpval(roots[3]);
-      JSClosure* onRej = rt->newClosure(nullptr, natWasmStreamReject, 1);
+      JSClosure* onRej = wasmNewFunc(rt, natWasmStreamReject, 1);
       onRej->upvals[0] = rt->newUpval(roots[0]);
       if (asNativeVal<JSPromise, NK_PROMISE>(roots[1])) {
         rt->promiseThen(asPtr<JSObject>(roots[1]), fromPtr(TAG_FUNC, onResp), fromPtr(TAG_FUNC, onRej));
@@ -2415,7 +2438,8 @@ static JSVal natWasmInstantiateStreaming(JSRuntime* rt, JSVal, const JSVal* a, u
 
 // --- WebAssembly Global Initialization ---
 
-static void initWebAssemblyGlobal(JSRuntime* rt) {
+// What the realms share
+static void initWasmState(JSRuntime* rt) {
   auto* st = new JSWasmState();
   rt->wasmState = st;
   st->heap = std::make_shared<rivr_wasm::GcHeap>();
@@ -2426,107 +2450,73 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
     if (auto it = st->gcWrappers.find(ref); it != st->gcWrappers.end())
       rt->markObj(it->second);
   };
-
-  // Error subclasses inheriting from Error.prototype
-  auto mkErr = [&](const char* name, JSNativeFn fn, JSObject*& protoOut, JSClosure*& ctorOut) {
-    protoOut = newBuiltinObjH(rt, rt->errorProto);
-    setBuiltinPropH(rt, protoOut, rt->propName, fromPtr(TAG_STR, rt->newString(name, true)));
-    setBuiltinPropH(rt, protoOut, rt->propMessage, fromPtr(TAG_STR, rt->newString("", true)));
-    ctorOut = mkHiddenCtorH(rt, name, fn, protoOut);
-  };
-  mkErr("CompileError", natWasmCompileErrCtor, st->compileErrProto, st->compileErrCtor);
-  mkErr("LinkError", natWasmLinkErrCtor, st->linkErrProto, st->linkErrCtor);
-  mkErr("RuntimeError", natWasmRuntimeErrCtor, st->runtimeErrProto, st->runtimeErrCtor);
-
-  // WebAssembly.Module
-  st->moduleProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->moduleProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Module", true)));
-  st->moduleCtor = mkHiddenCtorH(rt, "Module", natWasmModuleCtor, st->moduleProto);
-  st->moduleCtor->flags |= CL_NEW_ONLY;
-  addBuiltinMethodsH(rt, st->moduleCtor->props,
-                     {{"exports", natWasmModuleExports, 1},
-                      {"imports", natWasmModuleImports, 1},
-                      {"customSections", natWasmModuleCustomSections, 2}});
-
-  // WebAssembly.Instance
-  st->instanceProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->instanceProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Instance", true)));
-  addBuiltinAccsH(rt, st->instanceProto, {{"exports", natWasmInstanceExports, nullptr}});
-  st->instanceCtor = mkHiddenCtorH(rt, "Instance", natWasmInstanceCtor, st->instanceProto);
-  st->instanceCtor->flags |= CL_NEW_ONLY;
-
-  // WebAssembly.Memory
-  st->memoryProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->memoryProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Memory", true)));
-  addBuiltinAccsH(rt, st->memoryProto, {{"buffer", natWasmMemoryBuffer, nullptr}});
-  addBuiltinMethodsH(rt, st->memoryProto, {{"grow", natWasmMemoryGrow, 1}});
-  st->memoryCtor = mkHiddenCtorH(rt, "Memory", natWasmMemoryCtor, st->memoryProto);
-  st->memoryCtor->flags |= CL_NEW_ONLY;
-
-  // WebAssembly.Table
-  st->tableProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->tableProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Table", true)));
-  addBuiltinAccsH(rt, st->tableProto, {{"length", natWasmTableLength, nullptr}});
-  addBuiltinMethodsH(rt, st->tableProto,
-                     {{"get", natWasmTableGet, 1}, {"set", natWasmTableSet, 1}, {"grow", natWasmTableGrow, 1}});
-  st->tableCtor = mkHiddenCtorH(rt, "Table", natWasmTableCtor, st->tableProto);
-  st->tableCtor->flags |= CL_NEW_ONLY;
-
-  // WebAssembly.Global
-  st->globalProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->globalProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Global", true)));
-  addBuiltinAccsH(rt, st->globalProto, {{"value", natWasmGlobalGetValue, natWasmGlobalSetValue}});
-  addBuiltinMethodsH(rt, st->globalProto, {{"valueOf", natWasmGlobalGetValue, 0}});
-  st->globalCtor = mkHiddenCtorH(rt, "Global", natWasmGlobalCtor, st->globalProto);
-  st->globalCtor->flags |= CL_NEW_ONLY;
-
-  // WebAssembly.Tag
-  st->tagProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->tagProto, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("WebAssembly.Tag", true)));
-  st->tagCtor = mkHiddenCtorH(rt, "Tag", natWasmTagCtor, st->tagProto);
-  st->tagCtor->flags |= CL_NEW_ONLY;
-
   rivr_wasm::FuncType jsTagType;
   jsTagType.params.push_back(rivr_wasm::ValType::ExternRef);
   st->jsTag = std::make_shared<rivr_wasm::Tag>(std::move(jsTagType));
-  st->jsTagObj = wasmWrapTag(rt, st->jsTag);
+}
 
-  // WebAssembly.Exception
-  st->exceptionProto = newBuiltinObjH(rt, rt->objProto);
-  setBuiltinPropH(rt, st->exceptionProto, rt->propSymToStringTag,
-                  fromPtr(TAG_STR, rt->newString("WebAssembly.Exception", true)));
-  addBuiltinMethodsH(rt, st->exceptionProto,
-                     {{"is", natWasmExceptionIs, 1}, {"getArg", natWasmExceptionGetArg, 2}});
-  st->exceptionCtor = mkHiddenCtorH(rt, "Exception", natWasmExceptionCtor, st->exceptionProto);
-  st->exceptionCtor->flags |= CL_NEW_ONLY;
-
-  // WebAssembly namespace object
+// The WebAssembly object of the running realm
+static void initWebAssemblyGlobal(JSRuntime* rt) {
+  if (!rt->wasmState)
+    initWasmState(rt);
   JSObject* wa = newBuiltinObjH(rt, rt->objProto, false);
-  setBuiltinPropH(rt, wa, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("WebAssembly", true)));
-  setBuiltinPropH(rt, wa, rt->internProp("CompileError"), fromPtr(TAG_FUNC, st->compileErrCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("LinkError"), fromPtr(TAG_FUNC, st->linkErrCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("RuntimeError"), fromPtr(TAG_FUNC, st->runtimeErrCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Module"), fromPtr(TAG_FUNC, st->moduleCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Instance"), fromPtr(TAG_FUNC, st->instanceCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Memory"), fromPtr(TAG_FUNC, st->memoryCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Table"), fromPtr(TAG_FUNC, st->tableCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Global"), fromPtr(TAG_FUNC, st->globalCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Tag"), fromPtr(TAG_FUNC, st->tagCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("Exception"), fromPtr(TAG_FUNC, st->exceptionCtor));
-  setBuiltinPropH(rt, wa, rt->internProp("JSTag"), fromPtr(TAG_OBJ, st->jsTagObj));
+  setBuiltinPropH(rt, wa, rt->propSymToStringTag, fromPtr(TAG_STR, rt->newString("WebAssembly", !rt->curRealm)));
+
+  const auto add = [&](const char* name, JSClosure* ctor) {
+    const u32 pid = rt->internProp(name);
+    setBuiltinPropH(rt, wa, pid, fromPtr(TAG_FUNC, ctor));
+    rt->setObjSlowFlags(wa, OBJ_HAS_META);
+    rt->propMeta[wa][pid] = PropMeta{true, false, true};
+  };
+  const auto addError = [&](const char* name, JSNativeFn fn, JSObject*& proto) {
+    proto = newBuiltinObjH(rt, rt->errorProto);
+    setBuiltinPropH(rt, proto, rt->propName, fromPtr(TAG_STR, rt->newString(name, !rt->curRealm)));
+    setBuiltinPropH(rt, proto, rt->propMessage, fromPtr(TAG_STR, rt->newString("", !rt->curRealm)));
+    add(name, mkHiddenCtorH(rt, name, fn, proto));
+  };
+  addError("CompileError", natWasmCompileErrCtor, rt->wasmCompileErrProto);
+  addError("LinkError", natWasmLinkErrCtor, rt->wasmLinkErrProto);
+  addError("RuntimeError", natWasmRuntimeErrCtor, rt->wasmRuntimeErrProto);
+
+  const auto addClass = [&](const char* name, JSNativeFn fn, JSObject*& proto) {
+    proto = newBuiltinObjH(rt, rt->objProto);
+    setBuiltinPropH(rt, proto, rt->propSymToStringTag,
+                    fromPtr(TAG_STR, rt->newString(std::string("WebAssembly.") + name, !rt->curRealm)));
+    JSClosure* ctor = mkHiddenCtorH(rt, name, fn, proto);
+    ctor->flags |= CL_NEW_ONLY;
+    add(name, ctor);
+    return ctor;
+  };
+  JSClosure* module = addClass("Module", natWasmModuleCtor, rt->wasmModuleProto);
+  addBuiltinMethodsH(rt, module->props,
+                     {{"exports", natWasmModuleExports, 1},
+                      {"imports", natWasmModuleImports, 1},
+                      {"customSections", natWasmModuleCustomSections, 2}});
+  addClass("Instance", natWasmInstanceCtor, rt->wasmInstanceProto);
+  addBuiltinAccsH(rt, rt->wasmInstanceProto, {{"exports", natWasmInstanceExports, nullptr}});
+  addClass("Memory", natWasmMemoryCtor, rt->wasmMemoryProto);
+  addBuiltinAccsH(rt, rt->wasmMemoryProto, {{"buffer", natWasmMemoryBuffer, nullptr}});
+  addBuiltinMethodsH(rt, rt->wasmMemoryProto, {{"grow", natWasmMemoryGrow, 1}});
+  addClass("Table", natWasmTableCtor, rt->wasmTableProto);
+  addBuiltinAccsH(rt, rt->wasmTableProto, {{"length", natWasmTableLength, nullptr}});
+  addBuiltinMethodsH(rt, rt->wasmTableProto,
+                     {{"get", natWasmTableGet, 1}, {"set", natWasmTableSet, 1}, {"grow", natWasmTableGrow, 1}});
+  addClass("Global", natWasmGlobalCtor, rt->wasmGlobalProto);
+  addBuiltinAccsH(rt, rt->wasmGlobalProto, {{"value", natWasmGlobalGetValue, natWasmGlobalSetValue}});
+  addBuiltinMethodsH(rt, rt->wasmGlobalProto, {{"valueOf", natWasmGlobalGetValue, 0}});
+  addClass("Tag", natWasmTagCtor, rt->wasmTagProto);
+  addClass("Exception", natWasmExceptionCtor, rt->wasmExceptionProto);
+  addBuiltinMethodsH(rt, rt->wasmExceptionProto,
+                     {{"is", natWasmExceptionIs, 1}, {"getArg", natWasmExceptionGetArg, 2}});
+
+  setBuiltinPropH(rt, wa, rt->internProp("JSTag"), fromPtr(TAG_OBJ, wasmWrapTag(rt, rt->wasmState->jsTag)));
   addBuiltinMethodsH(rt, wa,
                      {{"validate", natWasmValidate, 1},
                       {"compile", natWasmCompile, 1},
                       {"instantiate", natWasmInstantiate, 1},
                       {"compileStreaming", natWasmCompileStreaming, 1},
                       {"instantiateStreaming", natWasmInstantiateStreaming, 1}});
-  st->wasmObj = fromPtr(TAG_OBJ, wa);
-  rt->globals[rt->internGlobal("WebAssembly")] = st->wasmObj;
+  rt->setBuiltinGlobal("WebAssembly", fromPtr(TAG_OBJ, wa));
 }
 
 // Where hostAllowsWasm is asked, with modules that are compiled at once and in the background
