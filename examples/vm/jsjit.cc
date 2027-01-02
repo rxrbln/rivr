@@ -82784,7 +82784,7 @@ struct JitLower {
                 return;
               }
               Inst* rSlow = nullptr;
-              if (!coldFb && !hasElidedArg && calleeItem.fromGetElem) {
+              if (!coldFb && !hasElidedArg && (calleeItem.fromGetElem || tgts.size() < (size_t)ic->count)) {  // one may be compiled later
                 rSlow = emitIndirectJitCall(bSlow);
               } else {
                 std::vector<Inst*> slowMatClosures;
