@@ -62576,7 +62576,7 @@ struct JitLower {
       u32 pFloatUseMask = 0u;
       if (!inl && emitTierCounter != 1u && !jf->noHoistObj && fixedArity && osrPc == UINT32_MAX && !unifiedOsr && !rt.hasAnyBigInt &&
           jf->callCount > 0 && jf->nparams > 0 && jf->nparams <= 8 && jf->code.size() <= 2048u) {
-        std::vector<u8> pNumUse(jf->nparams, 0), pNonNum(jf->nparams, 0), pArrBase(jf->nparams, 0), pMutParam(jf->nparams, 0);
+        std::vector<u8> pNumUse(jf->nparams, 0), pNonNum(jf->nparams, 0), pArrBase(jf->nparams, 0), pMutParam(jf->nparams, 0), pLoad(jf->nparams, 0);
         auto isStrictNumBin = [](u32 sub) { return (sub >= B_SUB && sub <= B_USHR) || (sub >= B_LT && sub <= B_GE); };
         bool canNumArrFn = jf->hasLoops && arrProtoClean();
         std::unordered_set<u32> calleeUvSet, jfUvSet;
@@ -62587,6 +62587,7 @@ struct JitLower {
           if (bi.op == BcOp::LoadLocal) {
             es.push_back(bi.imm < jf->nparams ? (int)bi.imm : -1);
             if (bi.imm < jf->nparams && k + 1 < n) {
+              pLoad[bi.imm] = 1;
               BcOp nx = code[k + 1].op;
               auto isEqBin = [](u32 op) { return op == B_EQ || op == B_NE || op == B_SEQ || op == B_SNE; };
               bool prevNonNumVal = (k > 0 && code[k - 1].op == BcOp::PushVal && !isNum(jf->vals[code[k - 1].imm]));
@@ -62732,8 +62733,10 @@ struct JitLower {
           }
         }
         u8 minU = jf->hasLoops ? 1u : 2u;
+        // Where all arguments of many calls were numbers, it does not matter what the function does with them
+        const bool seenOften = jf->callCount >= 32 && jf->deoptCount == 0;
         for (u32 i = 0; i < jf->nparams; i++)
-          if (!pNonNum[i] && pNumUse[i] >= minU && !(jf->nonNumParamMask & (1u << i)))
+          if (((seenOften && pLoad[i]) || (!pNonNum[i] && pNumUse[i] >= minU)) && !(jf->nonNumParamMask & (1u << i)))
             assumedMask |= (1u << i);
         if (canNumArrFn) {
           for (u32 uv : uninitCalleeUvs)
