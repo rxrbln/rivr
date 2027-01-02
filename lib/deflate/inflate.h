@@ -5,6 +5,8 @@
 #ifndef LIB_DEFLATE_INFLATE_H
 #define LIB_DEFLATE_INFLATE_H
 
+#include "symbols.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -137,23 +139,6 @@ struct Codes {
 };
 
 template <class Source, class Sink> bool inflate_block(BitReader<Source>& br, const Codes& litlen, const Codes& dist, Sink& out) {
-    static constexpr uint16_t kLenBase[29] = {
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-    };
-    static constexpr uint8_t kLenExtra[29] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-    };
-    static constexpr uint16_t kDistBase[30] = {
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-    };
-    static constexpr uint8_t kDistExtra[30] = {
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-    };
-
     for (;;) {
         uint16_t sym = 0u;
         if (!litlen.decode(br, &sym)) return false;
@@ -217,14 +202,11 @@ template <class Source, class Sink> bool inflate(BitReader<Source>& br, Sink& ou
             hclen += 4u;
             if (hlit > 286u || hdist > 30u) return false;
 
-            static constexpr uint8_t kOrder[19] = {
-                16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
-            };
             uint8_t cl_lens[19]{};
             for (uint32_t i = 0u; i < hclen; ++i) {
                 uint32_t v = 0u;
                 if (!br.read_bits(3u, &v)) return false;
-                cl_lens[kOrder[i]] = static_cast<uint8_t>(v);
+                cl_lens[kLengthOrder[i]] = static_cast<uint8_t>(v);
             }
             Codes cl_tbl{};
             if (!cl_tbl.build(cl_lens, 19u)) return false;

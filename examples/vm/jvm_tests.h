@@ -1150,7 +1150,7 @@ __attribute__((noinline, cold)) static bool writeZipFile(const std::string& path
   };
   std::vector<CdInfo> cds;
   for (const auto& it : items) {
-    uint32_t crc = vmCrc32Update(0, it.raw.data(), it.raw.size());
+    uint32_t crc = flate::crc32(0, it.raw.data(), it.raw.size());
     std::vector<uint8_t> comp;
     uint16_t zipMethod = it.method == 0 ? 0 : 8;
     if (it.method == 0)

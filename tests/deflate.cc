@@ -1,4 +1,4 @@
-// Tests of lib/deflate/inflate.h, with the streams of the VMs' compressor and with fixed ones
+// Tests of lib/deflate, with streams of its own and fixed ones of zlib
 // Copyright (C) 2027 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -52,6 +52,51 @@ int main() {
         CHECK(!flate::inflate(bits, less) && less.size < size);
       }
     }
+
+  // In parts of any size, with each wrapping
+  {
+    std::vector<uint8_t> data = sample(200000, 5);
+    const std::vector<uint8_t> noise = sample(150000, 256);
+    data.insert(data.end(), noise.begin(), noise.end());
+    data.resize(900000, 'x');
+    for (const flate::Wrap wrap : {flate::Wrap::None, flate::Wrap::Zlib, flate::Wrap::Gzip})
+      for (const size_t most : {1u, 700u, 100000u, 1000000u}) {
+        flate::Encoder encoder(wrap);
+        std::vector<uint8_t> packed;
+        uint32_t state = 1;
+        for (size_t at = 0; at < data.size();) {
+          state = state * 1103515245u + 12345u;
+          const size_t n = std::min<size_t>(data.size() - at, 1 + (state >> 8) % most);
+          encoder.write(data.data() + at, n, false, packed);
+          at += n;
+        }
+        encoder.write(nullptr, 0, true, packed);
+        out.clear();
+        CHECK(wrap == flate::Wrap::None   ? vmInflateRaw(packed.data(), packed.size(), out)
+              : wrap == flate::Wrap::Zlib ? vmZlibDecompress(packed.data(), packed.size(), out)
+                                          : vmGzipDecompress(packed.data(), packed.size(), out));
+        CHECK(out == data && packed.size() < 223000);
+      }
+  }
+
+  // Codes that Huffman would make longer than what the format has: the counts are Fibonacci numbers
+  for (const uint32_t most : {7u, 15u}) {
+    uint32_t count[19] = {1, 1};
+    uint8_t lens[19];
+    for (uint32_t i = 2; i < 19; i++)
+      count[i] = count[i - 1] + count[i - 2];
+    flate::code_lengths(count, 19, most, lens);
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < 19; i++) {
+      CHECK(lens[i] >= 1 && lens[i] <= most && (i == 0 || lens[i] <= lens[i - 1]));
+      sum += 1u << (most - lens[i]);
+    }
+    CHECK(sum == 1u << most);
+  }
+
+  const uint8_t* const digits = reinterpret_cast<const uint8_t*>("123456789");
+  CHECK(flate::crc32(0, digits, 9) == 0xCBF43926u && flate::crc32(flate::crc32(0, digits, 4), digits + 4, 5) == 0xCBF43926u);
+  CHECK(flate::adler32(1, digits, 9) == 0x091E01DEu && flate::adler32(flate::adler32(1, digits, 4), digits + 4, 5) == 0x091E01DEu);
 
   // Cut and damaged streams end, without an access outside of them (run with the sanitizers)
   const std::vector<uint8_t> data = sample(5000, 7), packed = vmDeflateRaw(data.data(), data.size());

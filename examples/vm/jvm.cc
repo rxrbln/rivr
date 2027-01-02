@@ -17816,7 +17816,7 @@ __attribute__((noinline, cold)) static void jvmZipOutCloseEntry(void* zos) {
   auto* st = (JZipOutState*)(uintptr_t)raw;
   if (!st || !st->inEntry)
     return;
-  uint32_t crc = vmCrc32Update(0, st->curData.data(), st->curData.size());
+  uint32_t crc = flate::crc32(0, st->curData.data(), st->curData.size());
   std::vector<uint8_t> payload;
   uint16_t method = st->curMethod;
   if (method == 0) {
@@ -27120,13 +27120,13 @@ __attribute__((noinline, cold)) static bool tryBuiltinBigDecAndZip(JvmRuntime& r
     if (mn == "update") {
       if (pRaw[0] == 'I') {
         uint8_t b = (uint8_t)ca[1].i();
-        *val = isCrc ? vmCrc32Update(*val, &b, 1) : vmAdler32Update(*val, &b, 1);
+        *val = isCrc ? flate::crc32(*val, &b, 1) : flate::adler32(*val, &b, 1);
       } else {
         JHeader* arr = (JHeader*)ca[1].p();
         int32_t off = pRaw.size() == 3 ? ca[2].i() : 0;
         int32_t len = pRaw.size() == 3 ? ca[3].i() : arr->len;
         const uint8_t* p = (const uint8_t*)(arr + 1) + off;
-        *val = isCrc ? vmCrc32Update(*val, p, (size_t)len) : vmAdler32Update(*val, p, (size_t)len);
+        *val = isCrc ? flate::crc32(*val, p, (size_t)len) : flate::adler32(*val, p, (size_t)len);
       }
       return true;
     }
