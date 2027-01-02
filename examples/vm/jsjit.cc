@@ -24578,7 +24578,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
     rt->throwNotIterable(src);
   create(nullptr);
   const JSNativeFn nat = isTag(roots[2], TAG_FUNC) ? asPtr<JSClosure>(roots[2])->native : nullptr;
-  if (mapFn == JS_UNDEF && !own && (nat == natArrIter || nat == natTaIter || nat == natStrIter || nat == natMapIter || nat == natSetIter)) {
+  if (mapFn == JS_UNDEF && !own && !rt->hasAnyAccessor(rt->propSymIterator) && (nat == natArrIter || nat == natTaIter || nat == natStrIter || nat == natMapIter || nat == natSetIter)) {
     OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(src));
     GcFrame gfI{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gfI;
