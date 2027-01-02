@@ -1319,6 +1319,7 @@ struct LazyBody {
   size_t lineStart = 0, endLineStart = 0;
   bool strict = false;      // has the directive
   bool strictKeep = false;  // to compile at once in strict code, which has an error there
+  bool isAsync = false, isGen = false;
   std::shared_ptr<LazyNames> names;
   std::vector<FreeName> freeNames;
   std::vector<std::shared_ptr<const LazyBody>> inner;
@@ -40904,6 +40905,7 @@ struct Parser {
   std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
   std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
   bool keepBody = false;                                               // (function, it is probably called at once
+  size_t arrowCalled = SIZE_MAX;                                       // the same for an arrow function that starts here
   AstExtra& extOf(Ast* n) {
     if (!n->ext) {
       extraPool.emplace_back();
@@ -40951,7 +40953,7 @@ struct Parser {
   }
   // For the body of a function that was skipped, with known ends of the functions in it
   Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
-      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart, b.names && b.names->module), rt(r), fnDepth(1), sharedSrc(buf),
+      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart, b.names && b.names->module), rt(r), inAsync(b.isAsync), inGen(b.isGen), fnDepth(1), sharedSrc(buf),
         lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), hostScript(b.names && b.names->hostScript) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
@@ -41361,6 +41363,14 @@ struct Parser {
     lex.kind = '}';
     lex.next();
   }
+  void parseBodyOf(Ast* fn, bool keep = false) {
+    for (const auto& par : fn->params())
+      keep |= par.pat || par.def;
+    if (!keep && lex.kind == '{' && lex.src.size() >= lazyMinSource)
+      parseLazyBody(fn);
+    else
+      fn->a = parseFuncBody();
+  }
   // Parses a body and drops the tree again, unless the compiler has to see it at once, see LazyScan
   void parseLazyBody(Ast* fn) {
     u32 off = (u32)lex.tokStart, line = lex.tokLine;
@@ -41422,19 +41432,10 @@ struct Parser {
     fnDepth++;
     auto& parVec = extOf(fn).params;
     parVec = parseParamList();
-    bool simpleParams = true;
     hostModule = false;
     for (const auto& par : parVec)
       hostModule |= par.name == "__import_meta";
-    for (const auto& par : parVec)
-      if (par.pat || par.def) {
-        simpleParams = false;
-        break;
-      }
-    if (simpleParams && !keep && !fn->isAsync && !fn->isGen && lex.kind == '{' && lex.src.size() >= lazyMinSource)
-      parseLazyBody(fn);
-    else
-      fn->a = parseFuncBody();
+    parseBodyOf(fn, keep);
     setFuncSource(fn, st, lex.prevEnd);
     fnDepth--;
     allowed = prev;
@@ -41591,7 +41592,7 @@ struct Parser {
       } else {
         extOf(fn).params = parseParamList();
       }
-      fn->a = parseFuncBody();
+      parseBodyOf(fn, !fn->flag2);
       size_t mEnd = lex.prevEnd;
       setFuncSource(fn, mStart, mEnd);
       fnDepth--;
@@ -42289,7 +42290,7 @@ struct Parser {
     expect(T_ARROW);
     const bool prevRet = std::exchange(allowed.ret, true);
     if (lex.kind == '{')
-      fn->a = parseFuncBody();
+      parseBodyOf(fn, st == arrowCalled);
     else {
       Ast* ret = mk(AstKind::Return);
       ret->a = parseAssign();
@@ -42915,6 +42916,7 @@ struct Parser {
       const bool canBeArrow = at == arrowFrom;
       lex.next();
       keepBody = lex.kind == T_FN;
+      arrowCalled = lex.tokStart;
       if (!canBeArrow) {
         Ast* e = parseExpr();
         expect(')');
@@ -43044,7 +43046,7 @@ struct Parser {
               extOf(fn).params.push_back(std::move(sp));
               expect(')');
             }
-            fn->a = parseFuncBody();
+            parseBodyOf(fn);
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             allowed = prev;
@@ -43075,7 +43077,7 @@ struct Parser {
             const Allowed prev = std::exchange(allowed, {true, true, true, false, true, true});
             fnDepth++;
             extOf(fn).params = parseParamList();
-            fn->a = parseFuncBody();
+            parseBodyOf(fn);
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             allowed = prev;
@@ -43104,7 +43106,7 @@ struct Parser {
             const Allowed prev = std::exchange(allowed, {true, true, true, false, true, true});
             fnDepth++;
             extOf(fn).params = parseParamList();
-            fn->a = parseFuncBody();
+            parseBodyOf(fn);
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             allowed = prev;
@@ -43175,6 +43177,9 @@ static JSProto* copyProto(JSRuntime* rt, const JSProto* s, const std::shared_ptr
   p->forwardCtorPropId = set->named(s->forwardCtorPropId);
   if (s->calleeBuf)
     p->calleeBuf = std::make_unique<std::string>(*s->calleeBuf);
+  p->isLazy = s->isLazy;  // then it uses no private names of the class
+  if (s->lazy)
+    p->lazy = std::make_unique<LazyFuncInfo>(*s->lazy);
   for (BcInst& in : p->code)
     if (in.op == BcOp::HasPriv)
       in.imm = set->named(in.imm);
@@ -43714,6 +43719,14 @@ struct Compiler {
         merge(par.def, stopLex);
       }
       merge(n->a, stopLex);
+      if (const LazyBody* b = n->lazy(); b && !n->a && !stopLex)
+        for (LazyBody::FreeName f : b->freeNames) {
+          const std::string& nm = b->names->names[f.id];
+          if (nm == "arguments")
+            fl |= SF_ARGS;
+          else if (nm == "<new.target>")
+            fl |= SF_NT | SF_USER_NT;
+        }
       fl &= ~(SF_AWAIT | SF_OWN_EVAL);
     } else if (n->kind == AstKind::Class) {
       fl |= SF_FUNC;
@@ -45903,7 +45916,7 @@ struct Compiler {
     // Handle lazily pre-parsed function bodies: defer AST & bytecode compilation until first call!
     if (const LazyBody* lb = fnAst->lazy(); lb && !fnAst->a) {
       bool outerStrict = (fc && fc->proto && fc->proto->isStrict) || !classScopes.empty();
-      bool mustEager = isIife || isCtor || isDerivedCtor || !classScopes.empty() ||
+      bool mustEager = isIife || isCtor || isDerivedCtor ||
                        !baseFieldsInitVar.empty() || !derivedFieldsInitVar.empty() ||
                        (fc && (fc->boxAllLocals || hasAnyWith() || importSeq != 0 ||
                                (fc->isGlobal && inBlockScope()))) ||
@@ -45934,8 +45947,10 @@ struct Compiler {
       p->startCol = fnAst->startCol;
       p->isArrow = fnAst->flag;
       p->isMethod = fnAst->flag2;
+      p->isAsync = fnAst->isAsync;
+      p->isGen = fnAst->isGen;
       bool hasDirective = lb->strict;
-      p->isStrict = (fc && fc->proto && fc->proto->isStrict) || hasDirective;
+      p->isStrict = outerStrict || hasDirective;
       bool hasNonSimpleParams = false;
       u32 nfixed = 0;
       for (const auto& par : fnAst->params()) {
@@ -51479,6 +51494,7 @@ struct LazyScan {
   LazyNames& t;
   bool keep = false, strictKeep = false;
   bool strict = false, superOk = false;
+  bool ownThis = false;  // `this` and new.target are not those of the code around
   std::vector<u32> freeIds;
   struct Undo {
     u32 id, lexFunc, lexScope;
@@ -51520,9 +51536,9 @@ struct LazyScan {
   struct FuncState {
     LazyScan& s;
     u32 fnSerial;
-    bool strict, superOk;
+    bool strict, superOk, ownThis;
     Jumps jumps;
-    explicit FuncState(LazyScan& s_) : s(s_), fnSerial(s_.fnSerial), strict(s_.strict), superOk(s_.superOk), jumps(std::move(s_.jumps)) {
+    explicit FuncState(LazyScan& s_) : s(s_), fnSerial(s_.fnSerial), strict(s_.strict), superOk(s_.superOk), ownThis(s_.ownThis), jumps(std::move(s_.jumps)) {
       s.fnSerial = ++s.t.serial;
       s.jumps = {};
     }
@@ -51530,6 +51546,7 @@ struct LazyScan {
       s.fnSerial = fnSerial;
       s.strict = strict;
       s.superOk = superOk;
+      s.ownThis = ownThis;
       s.jumps = std::move(jumps);
     }
     FuncState(const FuncState&) = delete;
@@ -51657,8 +51674,10 @@ struct LazyScan {
     FuncState state(*this);
     bool arrow = f->flag, directive = C::hasUseStrictDirective(f->a), simple = true;
     strict |= directive;
-    if (!arrow)
+    if (!arrow) {
       superOk = method;
+      ownThis = true;
+    }
     if (!method && !arrow)
       bindName(f->str);
     for (const auto& par : f->params())
@@ -51768,7 +51787,7 @@ struct LazyScan {
           continue;
         }
         FuncState state(*this);
-        superOk = true;
+        superOk = ownThis = true;
         Scope in(*this);
         if (m.elemKind == 2) {
           hoistVars(m.fn);
@@ -51815,6 +51834,14 @@ struct LazyScan {
     switch (n->kind) {
     case AstKind::Ident:
       use(t.id(n->str), false);
+      return;
+    case AstKind::This:
+      if (!ownThis)
+        use(t.id(kThis), false);
+      return;
+    case AstKind::NewTarget:
+      if (!ownThis)
+        use(t.id(kNewTarget), false);
       return;
     case AstKind::Func:
       func(n, n->flag2);
@@ -52042,9 +52069,9 @@ struct LazyScan {
     }
   }
 
-  static const std::string kArguments;
+  static const std::string kArguments, kThis, kNewTarget;
 };
-const std::string LazyScan::kArguments = "arguments";
+const std::string LazyScan::kArguments = "arguments", LazyScan::kThis = "<this>", LazyScan::kNewTarget = "<new.target>";
 
 bool Parser::bindsLet(const Ast* pat) {
   std::vector<std::string> names;
@@ -52056,6 +52083,8 @@ bool Parser::scanLazyBody(const Ast* fn, LazyBody& b) {
   s.func(fn, false);
   b.strict = Compiler::hasUseStrictDirective(fn->a);
   b.strictKeep = s.strictKeep;
+  b.isAsync = fn->isAsync;
+  b.isGen = fn->isGen;
   b.freeNames.reserve(s.freeIds.size());
   for (u32 id : s.freeIds)
     b.freeNames.push_back({id, (std::exchange(b.names->freeUse[id], (u8)0) & 2u) ? 1u : 0u});
@@ -52662,6 +52691,8 @@ template <typename F>
   syn->str = (p->name == "<anon>") ? "" : p->name;
   syn->flag = p->isArrow;
   syn->flag2 = p->isMethod;
+  syn->isAsync = p->isAsync;
+  syn->isGen = p->isGen;
   syn->startLine = p->startLine;
   syn->startCol = p->startCol;
   syn->a = bodyBlk;
