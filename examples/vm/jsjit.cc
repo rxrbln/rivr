@@ -6824,7 +6824,8 @@ struct JSRuntime : JSIntrinsics {
     t.byteOffset = 0;
   }
 
-  // Finds the code that has a frame on the stack, by the return addresses there. False if the stack is not known
+  // Finds the code that has a frame on the stack, by the return addresses there: all are below the function that entered
+  // the first one. Above, in the frames of the host, are only old ones. False if that is on another stack
 #if defined(__GNUC__) || defined(__clang__)
   __attribute__((no_sanitize_address, no_sanitize_thread))
 #endif
@@ -6840,16 +6841,16 @@ struct JSRuntime : JSIntrinsics {
         at.push_back({(uintptr_t)c->img->base, c.get()});
         hi = std::max(hi, (uintptr_t)c->img->base + (uintptr_t)c->img->size);
       }
-    if (at.empty())
+    if (at.empty() || !jitOuter)
       return true;
-    const uintptr_t top = vmGetStackTop();
+    const uintptr_t top = jitOuter;
 #if defined(__GNUC__) && !defined(__rivr__)
     uintptr_t sp = (uintptr_t)__builtin_frame_address(0);  // not the variables here, which point to code as well
 #else
     uintptr_t sp = vmCurrentStackPtr();
 #endif
     sp &= ~(uintptr_t)(alignof(void*) - 1);
-    if (!top || sp >= top)
+    if (sp >= top)
       return false;
 #if defined(__GNUC__) && !defined(__clang__) && !defined(__rivr__)
     __builtin_unwind_init();  // register windows too
@@ -94731,12 +94732,19 @@ delete refs.junk;
 }
 static bool runWarmCacheRegressions(bool verifyIr) {
   bool ok = true;
+  // A frame of the host that has old return addresses at each collection: no code runs there
+  static volatile uintptr_t* old;
+  static constexpr size_t kOld = 256;
+  volatile uintptr_t inHost[kOld];
+  old = inHost;
   for (int mode = 0; mode < 2; mode++) {
     JSRuntime rt(false);
     rt.verifyIr = verifyIr;
     rt.jitEnabled = mode != 0;
     rt.globals[rt.internGlobal("collect")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal {
       clearStackBelow();
+      for (size_t i = 0; i < kOld; i++)
+        old[i] = i < r->jitCode.size() && r->jitCode[i]->img ? (uintptr_t)r->jitCode[i]->img->base + 1 : 0;
       r->collectGC(true);
       return JS_UNDEF;
     }));
