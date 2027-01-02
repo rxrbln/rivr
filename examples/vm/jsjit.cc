@@ -2211,6 +2211,112 @@ static JSVal copyOfGlobal(JSRuntime& rt) {
   return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) { globalThis[k]; Object.defineProperty(own, k, Object.getOwnPropertyDescriptor(globalThis, k)); } own.globalThis = own; return own; })()", true);
 }
 
+// The methods of arrays as ECMA-262 has them: callbacks that change the array, lengths, results of other classes
+static const char* kArrayRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+function dump(a) { let s = ''; for (let i = 0; i < a.length; i++) s += (i ? ',' : '') + (i in a ? String(a[i]) : '-'); return s; }
+const A = Array.prototype;
+// callbacks that change the array
+is([1, 2, 3, 4, 5].every(function (v, i, a) { a.length = 3; return v !== undefined; }), true, 'every');
+is([1, 2, 3, 4, 5].some(function (v, i, a) { a.length = 3; return v === undefined; }), false, 'some');
+is(dump([1, 2, 3, 4, 5].filter(function (v, i, a) { a.length = 2; return true; })), '1,2', 'filter');
+is([1, 2, 3, 4, 5].reduce(function (x, v, i, a) { a.length = 3; return x + v; }), 6, 'reduce');
+is([1, 2, 3, 4, 5].reduceRight(function (x, v, i, a) { a.length = 2; return x + v; }), 12, 'reduceRight');
+is([1, 2, 3].find(function (v, i, a) { a.length = 1; return v === undefined; }), undefined, 'find');
+is([3, 2, 1].findLastIndex(function (v, i, a) { a.length = 1; return v === undefined; }), 1, 'findLastIndex');
+is(dump([1, 2, 3, 4].map(function (v, i, a) { delete a[i + 1]; return v * 2; })), '2,-,6,-', 'map');
+// the length comes before the callback
+for (const m of ['every', 'some', 'filter', 'map', 'reduce', 'reduceRight', 'forEach', 'find', 'findIndex', 'findLast', 'flatMap']) {
+  let n = 0;
+  throws(TypeError, () => A[m].call({ get length() { n++; return 0; } }), m);
+  is(n, 1, m + ' length');
+}
+// results are defined and not assigned
+function Fixed() { return Object.defineProperty({}, '0', { value: 1, configurable: false }); }
+function ReadOnly() { return Object.defineProperty({}, '0', { value: 1, configurable: true }); }
+for (const [m, arg] of [['map', x => x], ['filter', x => 1], ['flat'], ['flatMap', x => x], ['concat', 1], ['slice', 0], ['splice', 0]]) {
+  const a = [7];
+  a.constructor = { [Symbol.species]: Fixed };
+  throws(TypeError, () => a[m](arg), m + ' fixed');
+  a[0] = 7;
+  a.length = 1;
+  a.constructor = { [Symbol.species]: ReadOnly };
+  const d = Object.getOwnPropertyDescriptor(a[m](arg), 0);
+  is(d.value + ' ' + d.writable + d.enumerable + d.configurable, '7 truetruetrue', m + ' defines');
+}
+throws(TypeError, () => Array.of.call(Fixed, 5), 'of');
+throws(TypeError, () => Array.from.call(Fixed, [5]), 'from');
+is(Array.of.call(Math.max, 1, 2).length, 2, 'of without a constructor');
+// fixed arrays
+const fixed = Object.defineProperty([1, 2], 'length', { writable: false });
+for (const m of ['push', 'unshift', 'pop', 'shift'])
+  throws(TypeError, () => fixed[m](), m + ' fixed length');
+throws(TypeError, () => Object.freeze([]).push(), 'push nothing');
+is(dump(Object.freeze([1]).reverse()), '1', 'reverse one');
+is(dump(Object.seal([5, , 1, ,]).sort()), '1,5,-,-'.slice(0, 7), 'sort sealed');
+is(delete Object.freeze([1]).x, true, 'delete nothing');
+(function () {
+  'use strict';
+  const add = (a, v) => a.push(v), cut = a => a.pop();
+  for (let i = 0; i < 20000; i++) { const a = [1]; add(a, i); cut(a); }
+  const a = Object.defineProperty([1, 2], 'length', { writable: false });
+  throws(TypeError, () => add(a, 3), 'hot push');
+  throws(TypeError, () => cut(a), 'hot pop');
+  is(a.length, 2, 'hot length');
+  let set = 0;
+  Object.defineProperty(A, 1, { set() { set++; }, configurable: true });
+  add([0], 3);
+  [0].splice(1, 0, 4);
+  [0].unshift(4);
+  delete A[1];
+  is(set, 3, 'setters of the prototype');
+})();
+// lengths
+const big = [];
+big.length = 4294967295;
+throws(RangeError, () => big.push('x'), 'push too long');
+is(big[4294967295], 'x', 'pushed too far');
+const l = [1, 2, 3];
+l.length = '2';
+is(l.length, 2, 'length "2"');
+l.length = new Number(1);
+is(l.length, 1, 'length Number');
+throws(RangeError, () => { l.length = {}; }, 'length {}');
+throws(RangeError, () => Object.defineProperty([], 'length', { value: -1, configurable: true }), 'define length');
+let asked = 0;
+throws(TypeError, () => Object.defineProperty(l, 'length', { value: { valueOf() { if (++asked == 2) Object.defineProperty(l, 'length', { writable: false }); return 0; } } }), 'length fixed meanwhile');
+is(asked, 2, 'length converted');
+throws(TypeError, () => [].toSpliced.call({ length: 2 ** 53 - 1 }, 0, 0, 1), 'toSpliced');
+// concat
+const args = (function (a) { return arguments; })(1, 2, 3);
+Object.defineProperty(args, 0, { get() { throw new EvalError; } });
+args[Symbol.isConcatSpreadable] = true;
+throws(EvalError, () => [].concat(args), 'concat arguments');
+throws(TypeError, () => [1].concat({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true }), 'concat too long');
+is(dump([1, , 3].concat([, 5], 6, [[7]])), '1,-,3,-,5,6,7', 'concat holes');
+const far = []; far[3000000000] = 1;
+const far2 = [0].concat(far, 2);
+is(far2.length + ' ' + far2[3000000001] + far2[3000000002], '3000000003 12', 'concat far');
+// flat
+const log = [], spy = new Proxy([1, [2, , 3]], { get(t, p, r) { log.push(String(p)); return Reflect.get(t, p, r); } });
+is(dump(A.flat.call(spy)), '1,2,3', 'flat');
+is(log.join(), 'length,constructor,0,1', 'flat reads');
+// others
+is(A.toString.call({ join: 1 }), '[object Object]', 'toString');
+is([].includes(1, { valueOf() { throw 1; } }), false, 'includes');
+const cw = []; for (let i = 0; i < 1024; i++) cw[i] = i;
+cw.copyWithin(0, { valueOf() { cw.length = 20; return 1000; } });
+is(dump(cw), ','.repeat(19).split('').map(() => '-').join() + ',-', 'copyWithin');
+const del = [];
+A.sort.call(new Proxy([, , 0], { deleteProperty(t, k) { del.push(k); return delete t[k]; } }));
+is(del.join(), '1,2', 'sort deletes');
+let read = 0;
+A.sort.call({ length: 1, get 0() { read++; } });
+is(read, 0, 'sort of one');
+if (bad) throw new Error('\n' + bad);
+)JS";
+
 // A class definition touches nothing that compiled code has looked through, a method set later on does
 static bool runClassEpochTest() {
   JSRuntime rt(false);
@@ -16412,6 +16518,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
     ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
     ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);

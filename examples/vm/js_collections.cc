@@ -548,7 +548,7 @@ JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     if (own) {
       roots[5] = v;
-      rt->setElem(roots[1], fromNum((double)at), v, nullptr, true);
+      defineElem(rt, roots[1], at, v);
     } else {
       if (at >= kMaxDenseArr)
         rt->throwRangeError("Invalid array length");
@@ -651,6 +651,25 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
   return ok;
 }
 
+// The value of a new length: ECMA-262 ArraySetLength, which converts it twice
+JSVal arrayLength(JSRuntime* rt, JSVal v) {
+  double d;
+  if (isNum(v)) {
+    d = asNum(v);
+  } else {
+    GcFrame gf{rt->gcTop, &v, 1};
+    rt->gcTop = &gf;
+    const double first = rt->toNumberVal(v);
+    d = rt->toNumberVal(v);
+    rt->gcTop = gf.prev;
+    if ((double)(u32)toInt32(fromNum(first)) != d)
+      d = -1;
+  }
+  if (!(d >= 0.0 && d <= 4294967295.0 && d == std::floor(d)))
+    rt->throwRangeError("Invalid array length");
+  return fromNum(d + 0.0);
+}
+
 [[gnu::noinline, gnu::cold]] bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const PropDesc& desc, bool throwOnFail) {
   rt->spreadIfRe(objVal);
   const bool hasGet = desc.hasGet, hasSet = desc.hasSet, hasVal = desc.hasVal, hasW = desc.hasW, hasEnum = desc.hasEnum, hasConf = desc.hasConf;
@@ -661,19 +680,11 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
     if (!isSym(keyVal)) {
       std::string ks = rt->toString(keyVal);
       if (ks == "length" && !(arr->flags & ARR_HOST_LIST)) {
-        if (isAccDesc || (hasConf && dC) || (hasEnum && dE)) {
-          if (throwOnFail)
-            rt->throwTypeError("Cannot redefine property: length");
-          return false;
-        }
-        bool lenW = !(arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE));
-        if (!lenW && ((hasW && dW) || (hasVal && toNumber(dVal) != (double)arr->len))) {
-          if (throwOnFail)
-            rt->throwTypeError("Cannot redefine property: length");
-          return false;
-        }
-        const bool ok = !hasVal || toNumber(dVal) == (double)arr->len || rt->setPropBool(objVal, rt->propLength, dVal);
-        if (hasW && !dW)
+        JSVal lenV = hasVal ? arrayLength(rt, dVal) : JS_UNDEF;
+        const bool fixed = (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE)) != 0;
+        const bool ok = !isAccDesc && !(hasConf && dC) && !(hasEnum && dE) && !(fixed && hasW && dW) &&
+                        (!hasVal || asNum(lenV) == (double)arr->len || (!fixed && rt->setPropBool(objVal, rt->propLength, lenV)));
+        if (hasW && !dW && !isAccDesc && !(hasConf && dC) && !(hasEnum && dE) && (!fixed || ok))
           arr->flags |= ARR_LEN_NONWRITABLE;
         if (!ok && throwOnFail)
           rt->throwTypeError("Cannot redefine property: length");

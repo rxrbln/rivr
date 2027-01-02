@@ -3778,6 +3778,10 @@ struct JSRuntime : JSIntrinsics {
       return false;
     return arrProtoHasElem || ((a->flags & ARR_CUSTOM_PROTO) && customArrProtoHasElem(a));
   }
+  // Whether a new element of the array may meet a setter or a property that can not be written
+  bool arrNewElemRunsScript(JSArray* a) const {
+    return arrHasOddElems(a) || __builtin_expect(arrProtoHasElem, 0) || ((a->flags & ARR_CUSTOM_PROTO) && customArrProtoHasElem(a));
+  }
   [[gnu::noinline, gnu::cold]] bool customArrProtoHasElem(JSArray* a) const;
   inline void clearArrHole(JSArray* a, u32 idx) {
     if (!(a->flags & ARR_SPARSE))
@@ -6378,12 +6382,9 @@ inline JSVal natArrayIsArray(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 bool isConstructorVal(const JSRuntime* rt, JSVal v);
 // Whether Array.of() and Array.from() make their result with this
-inline bool isOwnArrayCtor(JSRuntime* rt, JSVal th) {
-  if (!isTag(th, TAG_FUNC))
-    return isTag(th, TAG_OBJ) && (asPtr<JSObject>(th)->flags & OBJ_PROXY) && JSRuntime::isCallableTarget(th);
-  const JSProto* p = asPtr<JSClosure>(th)->proto;
-  return asPtr<JSClosure>(th) != rt->arrayCtor && !(p && (p->isArrow || p->isMethod || p->isAsync || p->isGen));
-}
+inline bool isOwnArrayCtor(JSRuntime* rt, JSVal th) { return th != fromPtr(TAG_FUNC, rt->arrayCtor) && isConstructorVal(rt, th); }
+void defineElem(JSRuntime* rt, JSVal to, uint64_t i, JSVal v);
+JSVal arrayLength(JSRuntime* rt, JSVal v);
 JSVal natArrayOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 inline uint64_t toGenericLen(JSRuntime* rt, JSVal th) {
   if (isNullish(th))
@@ -6478,13 +6479,12 @@ inline JSVal callArrCb4(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal
   }
   return rt->call(cb, JS_UNDEF, ca, 4);
 }
+JSVal natObjToString(JSRuntime* rt, JSVal th, const JSVal*, u32);
 inline JSVal natArrToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   JSVal joinFn = rt->getProp(th, rt->internProp("join"));
-  if (isTag(joinFn, TAG_FUNC))
-    return rt->call(joinFn, th, nullptr, 0);
-  return rt->call(rt->getObjProp(rt->objProto, rt->internProp("toString")), th, nullptr, 0);
+  return rt->isCallable(joinFn) ? rt->call(joinFn, th, nullptr, 0) : natObjToString(rt, th, nullptr, 0);
 }
 inline bool JSRuntime::joinsAsBuiltin(JSVal arr) {
   JSVal s = getProp(arr, internProp("toString")), j = getProp(arr, internProp("join"));
@@ -6497,9 +6497,23 @@ inline void maybeJitArrCb(JSRuntime* rt, JSClosure* ccl, u32 len) {
 }
 JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+inline JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-bool elemIfAny(JSRuntime* rt, JSVal th, int64_t i, JSVal& v);
+bool elemIfAnySlow(JSRuntime* rt, JSVal th, int64_t i, JSVal& v);
+// The element of an array or of what is like one, if there is one. Script that ran since may have changed it
+inline bool elemIfAny(JSRuntime* rt, JSVal th, int64_t i, JSVal& v) {
+  if (isTag(th, TAG_ARR)) {
+    JSArray* const arr = asPtr<JSArray>(th);
+    if (i < arr->len && !rt->arrElemsRunScript(arr)) {
+      if (rt->isArrHole(arr, (u32)i))
+        return false;
+      v = rt->arrGetAt(arr, (u32)i);
+      return true;
+    }
+  }
+  return elemIfAnySlow(rt, th, i, v);
+}
+JSVal arrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, const char* what, int step, bool isTa);
 // First index in [i, end) whose element is equal to `target` as === or, with `zero`, SameValueZero has it, or `end`.
 // The elements are all there; `step` is -1 to search down from i to end
 template <int step>
@@ -6557,6 +6571,17 @@ struct ArrLike {
   bool get(int64_t i, JSVal& v) const { return elemIfAny(rt, self(), i, v); }
   void set(int64_t i, JSVal v) const { rt->setElem(self(), fromNum((double)i), v, nullptr, true); }
   void del(int64_t i) const { rt->delElem(self(), fromNum((double)i), true); }
+  void move(int64_t from, int64_t to) const {
+    if (JSVal v; get(from, v))
+      set(to, v);
+    else
+      del(to);
+  }
+  JSVal setLength(int64_t n) const {
+    const JSVal v = fromNum((double)n);
+    rt->setProp(self(), rt->propLength, v, nullptr, true);
+    return v;
+  }
   JSVal done(JSVal v) {
     rt->gcTop = gf.prev;
     return v;
@@ -6564,24 +6589,8 @@ struct ArrLike {
 };
 [[gnu::noinline, gnu::cold]] JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-void flattenInto(JSRuntime* rt, JSVal out, int64_t& at, JSVal src, double depth, JSVal fn, JSVal thisArg);
-inline JSVal natArrFlat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  ArrLike c(rt, th, "flat");
-  const double d = n > 0 && a[0] != JS_UNDEF ? std::trunc(rt->toNumberVal(a[0])) : 1;
-  c.roots[1] = arrSpeciesCreate(rt, c.self(), 0);
-  int64_t at = 0;
-  flattenInto(rt, c.roots[1], at, c.self(), std::isnan(d) ? 0 : d, JS_UNDEF, JS_UNDEF);
-  return c.done(c.roots[1]);
-}
-inline JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  ArrLike c(rt, th, "flatMap", n > 1 ? a[1] : JS_UNDEF);
-  if (n < 1 || !JSRuntime::isCallableTarget(a[0]))
-    rt->throwTypeError("flatMap mapper function is not callable");
-  c.roots[1] = arrSpeciesCreate(rt, c.self(), 0);
-  int64_t at = 0;
-  flattenInto(rt, c.roots[1], at, c.self(), 1, a[0], c.roots[2]);
-  return c.done(c.roots[1]);
-}
+JSVal natArrFlat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 inline JSTypedArray* taThis(JSRuntime* rt, JSVal th, const char* what);
 JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isTa, int mode);
 template <bool IsTa, int Mode>
@@ -6605,6 +6614,8 @@ struct ArrCopy {
   }
   ArrCopy(const ArrCopy&) = delete;
   void create(int64_t n) {
+    if (n > 9007199254740991LL)
+      rt->throwTypeError("Invalid array length");
     if (n > (int64_t)UINT32_MAX)
       rt->throwRangeError("Invalid array length");
     roots[1] = fromPtr(TAG_ARR, rt->newArray((u32)n));
@@ -6661,7 +6672,6 @@ inline JSVal natArrWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 JSVal natArrCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
-JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 [[gnu::noinline, gnu::cold]] JSVal natArrToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 inline JSVal natArrKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(arrThis(rt, th, "keys"), 1); }
 inline JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(arrThis(rt, th, "entries"), 2); }
@@ -6684,6 +6694,12 @@ inline JSTypedArray* taMade(JSRuntime* rt, JSVal v, double len) {
   return asPtr<JSTypedArray>(v);
 }
 // A method of arrays as that of typed arrays
+inline JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return arrReduce(rt, th, a, n, "reduce", 1, false); }
+inline JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return arrReduce(rt, th, a, n, "reduceRight", -1, false); }
+inline JSVal natTaReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  taThis(rt, th, "reduceRight");
+  return arrReduce(rt, th, a, n, "reduceRight", -1, true);
+}
 template <JSNativeFn Fn>
 JSVal natTaLike(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   taThis(rt, th, "method");

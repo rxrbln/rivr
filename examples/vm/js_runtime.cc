@@ -7915,10 +7915,13 @@ bool JSRuntime::setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic) {
     if (pid == propLength) {
       if (a->flags & ARR_LEN_NONWRITABLE)
         return false;
-      double d = toNumber(val);
-      u32 nlen = (u32)d;
-      if (!std::isfinite(d) || d < 0.0 || d > 4294967295.0 || (double)nlen != d)
-        throwRangeError("Invalid array length");
+      JSVal roots[2] = {objVal, val};
+      GcFrame gf{gcTop, roots, 2};
+      gcTop = &gf;
+      u32 nlen = (u32)asNum(arrayLength(this, val));
+      gcTop = gf.prev;
+      if (a->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE))  // since the conversion
+        return nlen == a->len;
       bool allGone = true;
       if (nlen > a->len) {
         arrClearObjMono(a);
@@ -8799,14 +8802,18 @@ JSVal JSRuntime::delElem(JSVal objVal, JSVal idxVal, bool strict) {
     JSArray* a = asPtr<JSArray>(objVal);
     idxVal = elemKey(idxVal, objVal);
     const bool free = (a->flags & ARR_HOST_LIST) && (!isNum(idxVal) || asNum(idxVal) < 0 || asNum(idxVal) >= a->len);
-    if ((a->flags & (ARR_FROZEN | ARR_SEALED)) && !free) {
-      if (strict)
-        throwTypeError("Cannot delete property of frozen or sealed array");
-      return JS_FALSE;
-    }
     double d = isNum(idxVal) ? asNum(idxVal) : -1.0;
     int64_t i = (int64_t)d;
-    if (std::isfinite(d) && d >= 0.0 && d <= 4294967294.0 && (double)i == d) {
+    const bool isIdx = d >= 0.0 && d <= 4294967294.0 && (double)i == d;
+    if ((a->flags & (ARR_FROZEN | ARR_SEALED)) && !free) {
+      u32 pid = isIdx ? 0 : propKeyId(idxVal);
+      const bool absent = isIdx ? (i >= a->len || isArrHole(a, (u32)i)) && !arrOddElem(a, (u32)i, pid)
+                                : pid != propLength && !(a->flags & ARR_RE_MATCH) && !((a->flags & ARR_HAS_PROPS) && a->propsObj && objHasOwnAny(a->propsObj, pid));
+      if (!absent && strict)
+        throwTypeError("Cannot delete property of frozen or sealed array");
+      return absent ? JS_TRUE : JS_FALSE;
+    }
+    if (isIdx) {
       if (a->flags & ARR_HAS_PROPS) {
         if (a->propsObj) {
           u32 pid = internProp(std::to_string(i));

@@ -257,7 +257,7 @@ void JSRuntime::initBuiltins() {
                        {"map", natTaMap, 1},
                        {"filter", natTaFilter, 1},
                        {"reduce", natTaReduce, 1},
-                       {"reduceRight", natTaLike<natArrReduceRight>, 1},
+                       {"reduceRight", natTaReduceRight, 1},
                        {"forEach", natSeqPred<true, 0>, 1},
                        {"every", natSeqPred<true, 1>, 1},
                        {"some", natSeqPred<true, 2>, 1},
