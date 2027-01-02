@@ -40807,7 +40807,7 @@ struct Ast {
   bool flag = false, flag2 = false;  // prefix/post, isArrow, isOptional, isDelegate, isDefaultExport, isForAwait, isPrivate, isParen
   bool isAsync = false, isGen = false;
   bool paren = false;  // in parentheses, where an optional chain ends
-  u8 scanFlags = 0;    // 1=directEval, 2=lexicalArgs, 4=lexicalNewTarget, 8=scanned, see Compiler::SF_*
+  u16 scanFlags = 0;   // see Compiler::SF_*
   int op = 0;
   u32 startLine = 1, startCol = 1;  // of a call: offsets of start and end of the callee
   u32 pos = ~0u;                    // offset that an error in it is reported at
@@ -43865,13 +43865,14 @@ struct Compiler {
     }
     return fc->boxAllLocals || fc->captures(name);
   }
-  static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64, SF_OWN_EVAL = 128;
-  static u8 precomputeAstFlags(Ast* n) {
+  static constexpr u16 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64, SF_OWN_EVAL = 128;
+  static constexpr u16 SF_SUPER = 256;  // of a function that is no arrow function: it has one itself
+  static u16 precomputeAstFlags(Ast* n) {
     if (!n || atStackEnd())
       return 0;
     if (n->scanFlags & SF_SCANNED)
       return n->scanFlags & ~SF_SCANNED;
-    u8 fl = 0;
+    u16 fl = 0;
     if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval")
       fl |= SF_EVAL | SF_OWN_EVAL;
     if (n->kind == AstKind::Ident && n->str == "arguments")
@@ -43880,13 +43881,17 @@ struct Compiler {
       fl |= SF_NT | SF_USER_NT;
     else if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super)
       fl |= SF_NT;
+    if (n->kind == AstKind::Super)
+      fl |= SF_SUPER;
     if (isAwaitNode(n))
       fl |= SF_AWAIT;
     auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT | SF_OWN_EVAL) {
       if (!ch)
         return;
-      u8 cf = precomputeAstFlags(ch);
+      u16 cf = precomputeAstFlags(ch);
       fl |= (cf & pass);
+      if (ch->kind != AstKind::Func || ch->flag)
+        fl |= cf & SF_SUPER;
       if (!stopLex)
         fl |= (cf & (SF_ARGS | SF_NT | SF_USER_NT));
     };
@@ -43912,7 +43917,9 @@ struct Compiler {
       merge(n->a, false);
       for (const auto& m : n->methods()) {
         merge(m.keyExpr, false);
+        const u16 outer = fl;
         merge(m.fn, m.elemKind != 1, SF_EVAL | SF_FUNC);
+        fl &= outer | ~SF_SUPER;
       }
     } else {
       merge(n->a, false);
@@ -43943,6 +43950,8 @@ struct Compiler {
   }
   // Of this function, not of one inside it
   static bool hasOwnEval(const Ast* n) { return hasDirectEval(n) && (n->scanFlags & SF_OWN_EVAL); }
+  // Whether `super` can be in this method: then it needs its object
+  static bool needsHome(const Ast* fn) { return (precomputeAstFlags(const_cast<Ast*>(fn)) & (SF_SUPER | SF_EVAL)) != 0; }
   static bool hasDirectEval(const Ast* n) {
     if (!n)
       return false;
@@ -45562,7 +45571,7 @@ struct Compiler {
   static bool hasLexicalRef(const Ast* n, bool checkArgs, bool checkNT, bool userNTOnly = false) {
     if (!n)
       return false;
-    u8 fl = (n->scanFlags & SF_SCANNED) ? n->scanFlags : precomputeAstFlags(const_cast<Ast*>(n));
+    u16 fl = (n->scanFlags & SF_SCANNED) ? n->scanFlags : precomputeAstFlags(const_cast<Ast*>(n));
     return (checkArgs && (fl & SF_ARGS)) || (checkNT && (fl & (userNTOnly ? SF_USER_NT : SF_NT)));
   }
 
@@ -49582,7 +49591,7 @@ struct Compiler {
             rt.throwSyntaxError("Duplicate __proto__ fields are not allowed in object literals");
           seenProto = true;
         }
-        if (p.keyExpr || p.isSpread || p.accKind != 0 || p.isMethod || (!p.isShorthand && p.key == "__proto__"))
+        if (p.keyExpr || p.isSpread || p.accKind != 0 || (p.isMethod ? needsHome(p.val) : !p.isShorthand && p.key == "__proto__"))
           anyDyn = true;
       }
       if (!anyDyn) {
@@ -49605,11 +49614,13 @@ struct Compiler {
             if (p.keyExpr) {
               compileExpr(p.keyExpr);
               compileExpr(p.val);
-              emit(BcOp::SetHomeObj, 3);
+              if (needsHome(p.val))
+                emit(BcOp::SetHomeObj, 3);
               emit(BcOp::DefAccessorDyn, (p.accKind == 2 ? 1u : 0u) | DEF_NAMES);
             } else {
               compileExpr(p.val);
-              emit(BcOp::SetHomeObj, 2);
+              if (needsHome(p.val))
+                emit(BcOp::SetHomeObj, 2);
               emit(BcOp::DefAccessor, rt.internProp(p.key), p.accKind == 2 ? 1u : 0u);
             }
             emit(BcOp::Pop);
@@ -49630,19 +49641,19 @@ struct Compiler {
             }
             compileExpr(p.val);
             fc->scopes.resize(outerScopes);
-            if (p.isMethod)
+            if (p.isMethod && needsHome(p.val))
               emit(BcOp::SetHomeObj, 3);
             emit(BcOp::DefAccessorDyn, 3u | (p.isMethod ? DEF_NAMES : namesFunc(p.val)));
             emit(BcOp::Pop);
           } else {
             emit(BcOp::Dup);
             compileExpr(p.val);
-            if (p.isMethod)
+            if (p.isMethod && needsHome(p.val))
               emit(BcOp::SetHomeObj, 2);
             if (!p.isMethod && !p.isShorthand && p.key == "__proto__")
               emit(BcOp::DefAccessor, rt.internProp(p.key), LIT_PROTO);
             else
-              emit(BcOp::DefAccessor, rt.internProp(p.key), 3u);
+              emit(BcOp::SetProp, addPropIC(rt.internProp(p.key), FIELD_DEFINE));
             emit(BcOp::Pop);
           }
         }
