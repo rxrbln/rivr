@@ -127,6 +127,8 @@ static constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see ho
 static constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
 // A prototype of a class or function that no lookup went through yet, so that no cache depends on it: OBJ_PROTO follows then
 static constexpr u32 OBJ_NEW_PROTO = 8388608;
+// Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
+static constexpr u32 OBJ_ODD = 16777216;
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -221,6 +223,8 @@ enum NativeKind : u8 {
   NK_WASM_GC = 49,  // nativeData: an object of WebAssembly GC, which the heap of these owns
   NK_ITER_STATE = 50,
 };
+// Arguments, named objects of the host, the units of String objects, lastIndex
+static constexpr bool hasOddNames(NativeKind k) { return k == NK_ARGS || k == NK_HOST_NAMED || k == NK_PRIM_BOX || k == NK_REGEXP || k == NK_PROXY; }
 enum SeqIterKind : u8 {
   SIK_ARRAY = 0,
   SIK_STRING = 1,
@@ -564,7 +568,7 @@ static inline T* asNativeVal(JSVal v) {
 template <class T, NativeKind K, class... Args>
 static inline T* attachNative(JSObject* o, Args&&... args) {
   T* p = new T(std::forward<Args>(args)...);
-  o->flags |= OBJ_NATIVE;
+  o->flags |= hasOddNames(K) ? OBJ_NATIVE | OBJ_ODD : OBJ_NATIVE;
   ObjSlabPool::markSlow(o);
   o->nativeKind = K;
   o->nativeData = p;
@@ -11481,7 +11485,22 @@ struct JSRuntime : JSIntrinsics {
   // The place of a property in an object that has a table instead of a shape, if the cache still knows it. Accessors are
   // not in the table
   static JSDict::Entry* dictHit(const JSObject* o, const PropIC* ic) {
-    return (o->flags & (OBJ_DICT | OBJ_PROXY | OBJ_NATIVE)) == OBJ_DICT ? asDict(o)->at(ic->dictIdx, ic->propId) : nullptr;
+    return (o->flags & (OBJ_DICT | OBJ_PROXY | OBJ_ODD)) == OBJ_DICT ? asDict(o)->at(ic->dictIdx, ic->propId) : nullptr;
+  }
+  // The prototype that a string or an array without names of its own takes its methods from, if it has a table
+  const JSObject* methodTable(JSVal v) const {
+    JSVal p = JS_UNDEF;
+    if (isTag(v, TAG_STR) && strProto)
+      return strProto->flags & OBJ_DICT ? strProto : nullptr;
+    if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
+      p = arrProtoValFor(asPtr<JSArray>(v));
+    return isTag(p, TAG_OBJ) && (asPtr<JSObject>(p)->flags & OBJ_DICT) ? asPtr<JSObject>(p) : nullptr;
+  }
+  void recMethod(const JSObject* table, PropIC* ic) const {
+    if (ic->propId == propLength || (ic->propId < propArrIdx.size() && propArrIdx[ic->propId] != UINT32_MAX))
+      return;  // they have these themselves
+    if (const JSDict* d = asDict(table); d->lastSlot < d->cap && d->tbl[d->lastSlot].pid == ic->propId)
+      ic->dictIdx = d->lastSlot;
   }
   static void recDict(PropIC* ic, const JSObject* o) {
     if (!ic)
@@ -11560,7 +11579,7 @@ struct JSRuntime : JSIntrinsics {
         }
       }
     }
-    if (ic && !ic->mega && !(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE)) && receiver == 0) {
+    if (ic && !ic->mega && !(o->flags & (OBJ_HAS_ACC | OBJ_ODD)) && receiver == 0) {
       bool isExotic = (o->flags & OBJ_EXOTIC_PROTO) != 0;
       for (u8 i = 0; i < ic->count; i++) {
         PropICEntry& e = ic->entries[i];
@@ -11592,7 +11611,7 @@ struct JSRuntime : JSIntrinsics {
         if (e.kind == PK_GETTER && e.shapeId == o->shapeId && e.proto == o->proto && e.epoch == propProtoEp(pid))
           return call(e.cachedVal, fromPtr(TAG_OBJ, o), nullptr, 0);
       }
-    } else if (!skipMega && megaGetCache && !(o->flags & (OBJ_NATIVE | OBJ_DICT)) &&
+    } else if (!skipMega && megaGetCache && !(o->flags & (OBJ_ODD | OBJ_DICT)) &&
                (!(o->flags & OBJ_HAS_ACC) || !hasAnyAccessor(pid)) && receiver == 0) {
       const MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
       if (me.shapeId == o->shapeId && me.pid == pid) {
@@ -11626,7 +11645,7 @@ struct JSRuntime : JSIntrinsics {
       u32 sl = shapes[o->shapeId].propSlot.find(pid);
       if (sl != SmallU32Map::EMPTY) {
         JSVal v = o->slots[sl];
-        if (!(o->flags & OBJ_NATIVE) && receiver == 0) {
+        if (!(o->flags & OBJ_ODD) && receiver == 0) {
           if (!(o->flags & OBJ_HAS_ACC))
             recPropOwn(ic, o->shapeId, sl);
           if (sl < 65536u && (!(o->flags & OBJ_HAS_ACC) || !hasAnyAccessor(pid))) {
@@ -11653,7 +11672,7 @@ struct JSRuntime : JSIntrinsics {
         if (ait != accessors.end()) {
           auto pit = ait->second.find(pid);
           if (pit != ait->second.end()) {
-            if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_PROXY)) && isTag(pit->second.getter, TAG_FUNC)) {
+            if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_ODD | OBJ_PROXY)) && isTag(pit->second.getter, TAG_FUNC)) {
               markProtoChain(o->proto);
               recPropAcc(ic, PK_GETTER, o->shapeId, o->proto, pit->second.getter);
             } else if (ic) {
@@ -11666,7 +11685,7 @@ struct JSRuntime : JSIntrinsics {
       JSVal pv = JS_UNDEF;
       if (objGetOwn(p, pid, pv)) {
         markProtoChain(o->proto);
-        if (o->proto && receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO))) {
+        if (o->proto && receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_ODD | OBJ_EXOTIC_PROTO))) {
           recPropProto(ic, o->shapeId, o->proto, pv);
           MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
           me.shapeId = o->shapeId;
@@ -11691,7 +11710,7 @@ struct JSRuntime : JSIntrinsics {
       }
     }
     markProtoChain(o->proto);
-    if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO))) {
+    if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_ODD | OBJ_EXOTIC_PROTO))) {
       if (o->proto)
         recPropProto(ic, o->shapeId, o->proto, JS_UNDEF);
       MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
@@ -12268,7 +12287,7 @@ struct JSRuntime : JSIntrinsics {
       JSClosure* cl = asPtr<JSClosure>(objVal);
       if (cl->props) {
         JSObject* pr = cl->props;
-        if (__builtin_expect(!(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)), 1)) {
+        if (__builtin_expect(!(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)), 1)) {
           u32 sl = shapes[pr->shapeId].propSlot.find(pid);
           if (sl != SmallU32Map::EMPTY) {
             recPropFuncOwn(ic, pr->shapeId, sl);
@@ -12294,7 +12313,7 @@ struct JSRuntime : JSIntrinsics {
       }
       if (pid == propPrototype && funcHasLazyProto(cl)) {
         if (JSObject* fp = ensureFuncProto(cl)) {
-          if (cl->props && !(cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+          if (cl->props && !(cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
             u32 sl = shapes[cl->props->shapeId].propSlot.find(pid);
             if (sl != SmallU32Map::EMPTY) {
               recPropFuncOwn(ic, cl->props->shapeId, sl);
@@ -12369,7 +12388,7 @@ struct JSRuntime : JSIntrinsics {
               recPropOwn(ic, o->shapeId, sl);
             return true;
           }
-          if (!objHasAcc && receiver == 0 && !(o->flags & OBJ_NATIVE) && ms.slot < o->cap && !anyFrozenObj &&
+          if (!objHasAcc && receiver == 0 && !(o->flags & OBJ_ODD) && ms.slot < o->cap && !anyFrozenObj &&
               (!accPid || protoChainNoAcc(o->proto)) && (!hasAnyRO(pid) || protoChainNoRO(o->proto))) {
             u32 oldSid = o->shapeId, nsid = ms.newShapeId, sl = ms.slot;
             o->shapeId = nsid;
@@ -12411,7 +12430,7 @@ struct JSRuntime : JSIntrinsics {
           }
           return true;
         }
-        if (!objHasAcc && ic && !ic->mega && !(o->flags & OBJ_NATIVE) && receiver == 0) {
+        if (!objHasAcc && ic && !ic->mega && !(o->flags & OBJ_ODD) && receiver == 0) {
           for (u8 i = 0; i < ic->count; i++) {
             const PropICEntry& e = ic->entries[i];
             if (e.kind == PK_SETTER && e.shapeId == o->shapeId && e.proto == o->proto && e.epoch == propProtoEp(pid)) {
@@ -12421,7 +12440,7 @@ struct JSRuntime : JSIntrinsics {
           }
         }
         bool roPid = hasAnyRO(pid);
-        if (__builtin_expect(!objHasAcc && !(o->flags & OBJ_NATIVE) && receiver == 0 && !anyFrozenObj &&
+        if (__builtin_expect(!objHasAcc && !(o->flags & OBJ_ODD) && receiver == 0 && !anyFrozenObj &&
                                  (!accPid || protoChainNoAcc(o->proto)) && (!roPid || protoChainNoRO(o->proto)),
                              1)) {
           u32 oldSid = o->shapeId;
@@ -12517,7 +12536,7 @@ struct JSRuntime : JSIntrinsics {
           auto pit = ait->second.find(pid);
           if (pit != ait->second.end()) {
             if (p != o && (receiver == 0 || receiver == fromPtr(TAG_OBJ, o)) &&
-                !(o->flags & (OBJ_SLOW_SET | OBJ_NATIVE)) && isTag(pit->second.setter, TAG_FUNC)) {
+                !(o->flags & (OBJ_SLOW_SET | OBJ_ODD)) && isTag(pit->second.setter, TAG_FUNC)) {
               markProtoChain(o->proto);
               recPropAcc(ic, PK_SETTER, o->shapeId, o->proto, pit->second.setter);
             } else if (ic) {
@@ -12934,7 +12953,7 @@ struct JSRuntime : JSIntrinsics {
     JSVal out = JS_UNDEF;
     if (!o || !objGetOwn(o, pid, out))
       throwPriv(v, pid, false);
-    if (!(o->flags & (OBJ_PROXY | OBJ_NATIVE | OBJ_DICT))) {
+    if (!(o->flags & (OBJ_PROXY | OBJ_ODD | OBJ_DICT))) {
       const u32 sl = shapes[o->shapeId].propSlot.find(pid);
       if (!(o->flags & OBJ_HAS_ACC) && isTag(v, TAG_OBJ))
         recPropOwn(ic, o->shapeId, sl);
@@ -12983,7 +13002,7 @@ struct JSRuntime : JSIntrinsics {
   // Writes or makes a data property of the object itself, whatever its prototypes and flags say
   void storeOwn(JSObject* o, u32 pid, JSVal val, PropIC* ic) {
     const u32 oldSid = o->shapeId;
-    if (o->flags & (OBJ_SLOW_SET | OBJ_NATIVE))
+    if (o->flags & (OBJ_SLOW_SET | OBJ_ODD))
       ic = nullptr;
     if (isHeapVal(val)) {
       o->flags |= OBJ_HAS_HEAP;
@@ -13451,7 +13470,7 @@ struct JSRuntime : JSIntrinsics {
       if (isTag(idxVal, TAG_STR) || isNum(idxVal)) {
         if (o->flags & OBJ_DICT)
           recElem(ic, EK_DICT);
-        else if (!(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE)))
+        else if (!(o->flags & (OBJ_HAS_ACC | OBJ_ODD)))
           recElem(ic, EK_OBJ_STR);
       }
       return getObjProp(o, propKeyId(idxVal));
@@ -14405,7 +14424,7 @@ struct JSRuntime : JSIntrinsics {
         if (o->flags & OBJ_PROXY)
           return proxyHas(o, isSym(a) ? a : fromPtr(TAG_STR, newString(toString(a)))) ? JS_TRUE : JS_FALSE;
         u32 pid = propKeyId(a);
-        if (__builtin_expect(!(o->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO)), 1)) {
+        if (__builtin_expect(!(o->flags & (OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO)), 1)) {
           u32 sl = shapes[o->shapeId].propSlot.find(pid);
           if (sl != SmallU32Map::EMPTY) {
             if (megaGetCache && sl < 65536u) {
@@ -14792,7 +14811,7 @@ struct JSRuntime : JSIntrinsics {
   // Named properties of an object made by makeHostNamed(); they come before its own ones. Without `out` it only asks
   bool (*hostNamedProperty)(JSRuntime* rt, JSObject* o, const std::string& name, JSVal* out) = nullptr;
   void makeHostNamed(JSObject* o) {
-    o->flags |= OBJ_NATIVE;
+    o->flags |= OBJ_NATIVE | OBJ_ODD;
     o->nativeKind = NK_HOST_NAMED;
   }
   bool hostNamed(JSObject* o, u32 pid, JSVal* out) {
@@ -18897,7 +18916,7 @@ static JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   JSVal key = n > 0 ? a[0] : JS_UNDEF;
-  if (isTag(th, TAG_OBJ) && !(asPtr<JSObject>(th)->flags & (OBJ_PROXY | OBJ_NATIVE))) {
+  if (isTag(th, TAG_OBJ) && !(asPtr<JSObject>(th)->flags & (OBJ_PROXY | OBJ_ODD))) {
     JSObject* o = asPtr<JSObject>(th);
     u32 pid = rt->propKeyId(key);
     return (rt->objHasOwnAny(o, pid) && rt->isPropEnumerable(o, pid)) ? JS_TRUE : JS_FALSE;
@@ -20875,7 +20894,7 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
   }
   JSObject* o = rt->newObject(0, rt->reProto);
   JSRegExp* re = allocReNative();
-  o->flags |= OBJ_NATIVE;
+  o->flags |= OBJ_NATIVE | OBJ_ODD;
   ObjSlabPool::markSlow(o);
   o->nativeKind = NK_REGEXP;
   o->nativeData = re;
@@ -21325,7 +21344,7 @@ static JSVal holdEngine(JSRuntime* rt, JSVal rx) {
     return rx;
   JSObject* o = rt->newObject(0, rt->reProto);
   JSRegExp* copy = allocReNative();
-  o->flags |= OBJ_NATIVE;
+  o->flags |= OBJ_NATIVE | OBJ_ODD;
   ObjSlabPool::markSlow(o);
   o->nativeKind = NK_REGEXP;
   o->nativeData = copy;
@@ -36174,7 +36193,7 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
-    if (!(obj->flags & (OBJ_PROXY | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO)) &&
+    if (!(obj->flags & (OBJ_PROXY | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO)) &&
         (!(obj->flags & OBJ_HAS_ACC) || !rt->hasAnyAccessor(pid))) {
       const auto& me = rt->megaGetCache[JSRuntime::megaHash(obj->shapeId, pid) & JSRuntime::MEGA_GET_MASK];
       if (me.shapeId == obj->shapeId && me.pid == pid) {
@@ -36231,9 +36250,13 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (isTag(o, TAG_ARR) && !ic->priv)
     if (JSVal v; rt->arrPropsHit(asPtr<JSArray>(o), ic->propId, v))
       return v;
+  // Methods of strings and arrays, from the table of the prototype
+  const JSObject* const table = rt->methodTable(o);
+  if (const JSDict::Entry* e = table ? JSRuntime::dictHit(table, ic) : nullptr)
+    return e->val;
   if (isTag(o, TAG_FUNC)) {
     JSObject* pr = asPtr<JSClosure>(o)->props;
-    if (pr && !(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+    if (pr && !(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
       u32 pid = ic->propId;
       const auto& me = rt->megaGetCache[JSRuntime::megaHash(pr->shapeId, pid) & JSRuntime::MEGA_GET_MASK];
       if (me.shapeId == pr->shapeId && me.pid == pid && me.kind == PK_OWN) {
@@ -36246,6 +36269,8 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (isNullish(o) && !ic->priv)
     rt->throwNullishProp(o, ic->propId);
   JSVal r = __builtin_expect(ic->priv, 0) ? rt->privGet(o, ic) : rt->getProp(o, ic->propId, ic);
+  if (table && !ic->priv)
+    rt->recMethod(table, ic);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
   return r;
@@ -36261,7 +36286,7 @@ static inline void storeDict(JSObject* o, JSDict::Entry* e, JSVal v) {
 static JSVal js_setfield(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (ic->priv != FIELD_DEFINE)
     rt->privSet(o, ic, v);
-  else if (JSObject* obj = isTag(o, TAG_OBJ) ? asPtr<JSObject>(o) : nullptr; obj && !(obj->flags & (OBJ_SLOW_SET | OBJ_NATIVE | OBJ_KEPT_META)))
+  else if (JSObject* obj = isTag(o, TAG_OBJ) ? asPtr<JSObject>(o) : nullptr; obj && !(obj->flags & (OBJ_SLOW_SET | OBJ_ODD | OBJ_KEPT_META)))
     rt->storeOwn(obj, ic->propId, v, ic);
   else
     js_def_accessor(rt, o, ic->propId, v, 3);
@@ -36305,7 +36330,7 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
             return v;
           }
           bool roPid = rt->hasAnyRO(pid);
-          if (!objHasAcc && !(obj->flags & OBJ_NATIVE) && !rt->anyFrozenObj &&
+          if (!objHasAcc && !(obj->flags & OBJ_ODD) && !rt->anyFrozenObj &&
               (!accPid || JSRuntime::protoChainNoAcc(obj->proto)) &&
               (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
             u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
@@ -36396,7 +36421,7 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
             return v;
           }
           bool roPid = rt->hasAnyRO(pid);
-          if (!objHasAcc && !(obj->flags & OBJ_NATIVE) && !rt->anyFrozenObj &&
+          if (!objHasAcc && !(obj->flags & OBJ_ODD) && !rt->anyFrozenObj &&
               (!accPid || JSRuntime::protoChainNoAcc(obj->proto)) &&
               (!roPid || JSRuntime::protoChainNoRO(obj->proto))) {
             u32 oldSid = obj->shapeId, nsid = ms.newShapeId, sl = ms.slot;
@@ -39007,7 +39032,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   const u32 pid = propKeyId(key);
   if (isTag(obj, TAG_OBJ)) {
     const JSObject* o = asPtr<JSObject>(obj);
-    if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY)
+    if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY)
       return true;
   }
   JSVal roots[3] = {obj, key, JS_UNDEF};
@@ -39568,7 +39593,7 @@ static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
     const auto& c = pr->regexLitCache[(size_t)idx];
     JSObject* o = rt->newObject(0, rt->reProto);
     JSRegExp* re = allocReNative();
-    o->flags |= OBJ_NATIVE;
+    o->flags |= OBJ_NATIVE | OBJ_ODD;
     ObjSlabPool::markSlow(o);
     o->nativeKind = NK_REGEXP;
     o->nativeData = re;
@@ -50310,12 +50335,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
         JSObject* obj = asPtr<JSObject>(o);
         const PropICEntry& e = ic.entries[0];
-        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & (OBJ_HAS_ACC | OBJ_NATIVE)), 1)) {
+        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & (OBJ_HAS_ACC | OBJ_ODD)), 1)) {
           top() = obj->slots[e.slot];
           break;
         }
         if (e.kind == PK_PROTO && obj->shapeId == e.shapeId && obj->proto == e.proto && e.epoch == propProtoEp(ic.propId) &&
-            !(obj->flags & (OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO))) {
+            !(obj->flags & (OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO))) {
           top() = e.cachedVal;
           break;
         }
@@ -50358,7 +50383,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
             break;
           }
         } else if (__builtin_expect(e.kind == PK_TRANS && obj->shapeId == e.shapeId &&
-                                        !(obj->flags & (OBJ_SLOW_SET | OBJ_NATIVE)) && e.slot < obj->cap &&
+                                        !(obj->flags & (OBJ_SLOW_SET | OBJ_ODD)) && e.slot < obj->cap &&
                                         !hasAnyAccessor(ic.propId) && !anyFrozenObj && !hasAnyRO(ic.propId) &&
                                         ic.propId != propSymHasInstance && !shapes[e.shapeId].objSlotTargetWatched,
                                     1)) {
@@ -53608,7 +53633,7 @@ struct JitLower {
     condBr(f, b, tagEq(f, b, obj, TAG_OBJ), bObj, bMiss, 999);
     Inst* p = ptrOf(f, bObj, obj);
     Inst* fl = ldOff(f, bObj, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
-    condBr(f, bObj, binC(f, bObj, Op::Eq, binC(f, bObj, Op::And, fl, OBJ_DICT | OBJ_PROXY | OBJ_NATIVE), OBJ_DICT), bDict, bMiss, 999);
+    condBr(f, bObj, binC(f, bObj, Op::Eq, binC(f, bObj, Op::And, fl, OBJ_DICT | OBJ_PROXY | OBJ_ODD), OBJ_DICT), bDict, bMiss, 999);
     Inst* d = ldOffPtr(f, bDict, p, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
     Inst* idx = ld(f, bDict, kW(f, bDict, (i64)(uintptr_t)&ic->dictIdx), IT_W, 4, false, TC_DICT_META);
     condBr(f, bDict, binW(f, bDict, Op::LtU, idx, ldOff(f, bDict, d, (i64)offsetof(JSDict, cap), IT_W, 4, false, TC_DICT_META)), bIn, bMiss, 999);
@@ -60465,13 +60490,13 @@ struct JitLower {
             JSVal v = JS_UNDEF;
             if (isTag(obj.cval, TAG_OBJ)) {
               JSObject* o = asPtr<JSObject>(obj.cval);
-              if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))
+              if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))
                 return false;
               out.protoMarkObjs.push_back(o);
               v = rt.peekProp(o, pic.propId);
             } else if (isTag(obj.cval, TAG_FUNC)) {
               JSClosure* cl = asPtr<JSClosure>(obj.cval);
-              if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)))
+              if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)))
                 return false;
               out.protoMarkObjs.push_back(cl->props);
               v = rt.peekProp(cl->props, pic.propId);
@@ -60637,7 +60662,7 @@ struct JitLower {
             if (!isTag(obj.cval, TAG_OBJ))
               return false;
             JSObject* o = asPtr<JSObject>(obj.cval);
-            if ((o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)) || rt.shapes[o->shapeId].nslots > INLINE_SLOTS)
+            if ((o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)) || rt.shapes[o->shapeId].nslots > INLINE_SLOTS)
               return false;
             out.protoMarkObjs.push_back(o);
             JSVal v = rt.peekProp(o, pic.propId);
@@ -60861,13 +60886,13 @@ struct JitLower {
           JSVal v = JS_UNDEF;
           if (isTag(obj.cval, TAG_OBJ)) {
             JSObject* o = asPtr<JSObject>(obj.cval);
-            if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))
+            if (o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))
               return false;
             out.protoMarkObjs.push_back(o);
             v = rt.peekProp(o, pic.propId);
           } else if (isTag(obj.cval, TAG_FUNC)) {
             JSClosure* cl = asPtr<JSClosure>(obj.cval);
-            if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)))
+            if (!cl->props || (cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)))
               return false;
             out.protoMarkObjs.push_back(cl->props);
             v = rt.peekProp(cl->props, pic.propId);
@@ -65002,13 +65027,13 @@ struct JitLower {
           JSObject* mo = nullptr;
           if (isTag(base, TAG_OBJ)) {
             JSObject* o = asPtr<JSObject>(base);
-            if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+            if (!(o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
               mo = o;
               v = rt.peekProp(o, pic.propId);
             }
           } else if (isTag(base, TAG_FUNC)) {
             JSClosure* cl = asPtr<JSClosure>(base);
-            if (cl->props && !(cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+            if (cl->props && !(cl->props->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
               mo = cl->props;
               v = rt.peekProp(cl->props, pic.propId);
             }
@@ -69311,7 +69336,7 @@ struct JitLower {
                           (i64)JSRuntime::MEGA_GET_MASK);
         Inst* me = elemPtr(f, bChk, kW(f, bChk, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
         Inst* ok = binW(f, bChk, Op::And,
-                        binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT),
+                        binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
                              binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)),
                         binW(f, bChk, Op::And,
                              binW(f, bChk, Op::Eq, ld(f, bChk, me, IT_W, 4, false, TC_HASH_DATA), sid),
@@ -69628,7 +69653,7 @@ struct JitLower {
             JSVal cv = (JSVal)ov.val->imm;
             if (isTag(cv, TAG_OBJ)) {
               JSObject* co = asPtr<JSObject>(cv);
-              if (elideProtoWatch && !(co->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
+              if (elideProtoWatch && !(co->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
                 JSVal pv = rt.peekProp(co, pic.propId);
                 if (isNum(pv)) {
                   rt.watchConstObjProp(co, pic.propId);
@@ -75776,7 +75801,7 @@ struct JitLower {
                                     binW(f, bMChk, Op::Eq, ld(f, bMChk, me, IT_W, 4, false, TC_HASH_DATA), msid),
                                     binC(f, bMChk, Op::Eq, ldOff(f, bMChk, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), (i64)mpid));
                     }
-                    condBr(f, bMChk, binW(f, bMChk, Op::And, flagMaskZero(f, bMChk, mfl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO), mKeyOk), bMHit, bGetSlow, 900);
+                    condBr(f, bMChk, binW(f, bMChk, Op::And, flagMaskZero(f, bMChk, mfl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO), mKeyOk), bMHit, bGetSlow, 900);
                     Inst* mk = ldOff(f, bMHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
                     condBr(f, bMHit, binC(f, bMHit, Op::Eq, mk, PK_OWN), bMOwn, bMPr, 200);
                     Inst* msl = ldOff(f, bMOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
@@ -76393,7 +76418,7 @@ struct JitLower {
                 Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
                 Inst* objPr = needProtoLoad ? ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO) : nullptr;
                 Inst* accFlOk = anyGetter ? flagMaskZero(f, bChk, ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS),
-                                                         OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT)
+                                                         OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT)
                                           : nullptr;
                 struct GetGrp {
                   u8 kind;
@@ -76624,7 +76649,7 @@ struct JitLower {
                                   binW(f, bMChk, Op::Eq, ld(f, bMChk, me, IT_W, 4, false, TC_HASH_DATA), msid),
                                   binC(f, bMChk, Op::Eq, ldOff(f, bMChk, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), (i64)mpid));
                   }
-                  condBr(f, bMChk, binW(f, bMChk, Op::And, flagMaskZero(f, bMChk, mfl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO), mKeyOk), bMHit, bCallSlow, 900);
+                  condBr(f, bMChk, binW(f, bMChk, Op::And, flagMaskZero(f, bMChk, mfl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO), mKeyOk), bMHit, bCallSlow, 900);
                   Inst* mk = ldOff(f, bMHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
                   condBr(f, bMHit, binC(f, bMHit, Op::Eq, mk, PK_OWN), bMOwn, bMPr, 850);
                   Inst* msl = ldOff(f, bMOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
@@ -76737,7 +76762,7 @@ struct JitLower {
                                 (i64)JSRuntime::MEGA_GET_MASK);
               Inst* me = elemPtr(f, bChk, kW(f, bChk, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
               Inst* ok = binW(f, bChk, Op::And,
-                              flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO),
+                              flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO),
                               emitMegaGetKeyOk(bChk, me, sid));
               condBr(f, bChk, ok, bHit, bSlow, 950);
               condBr(f, bFnChk, tagEq(f, bFnChk, obj, TAG_FUNC), bFnPr, bSlow, 500);
@@ -76752,7 +76777,7 @@ struct JitLower {
               Inst* fnMe = elemPtr(f, bFnProbe, kW(f, bFnProbe, (i64)(uintptr_t)rt.megaGetCache.get()), fnIdx, 5);
               Inst* fnOk = binW(f, bFnProbe, Op::And,
                                 binW(f, bFnProbe, Op::And,
-                                     flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT),
+                                     flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
                                      emitMegaGetKeyOk(bFnProbe, fnMe, fnSid)),
                                 binC(f, bFnProbe, Op::Eq, ldOff(f, bFnProbe, fnMe, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA), PK_OWN));
               Block* bFnHit = f->newBlock(nullptr);
@@ -77088,7 +77113,7 @@ struct JitLower {
                     needSetterProto = true;
               Inst* p = ptrOf(f, bChk, obj);
               Inst* fl = needSlowSetChk ? ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS) : nullptr;
-              Inst* flOk = needSlowSetChk ? flagMaskZero(f, bChk, fl, anySetter ? (OBJ_SLOW_SET | OBJ_NATIVE) : OBJ_SLOW_SET) : nullptr;
+              Inst* flOk = needSlowSetChk ? flagMaskZero(f, bChk, fl, anySetter ? (OBJ_SLOW_SET | OBJ_ODD) : OBJ_SLOW_SET) : nullptr;
               Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
               Inst* objPr = needSetterProto ? ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO) : nullptr;
               Block* cBlk = bChk;
@@ -77280,7 +77305,7 @@ struct JitLower {
                 condBr(f, bMHit, binC(f, bMHit, Op::Eq, isTr, 0), bMStore, bMTrans, 850);
                 Inst* mcap = ldOff(f, bMTrans, mp, (i64)offsetof(JSObject, cap), IT_W, 4, false, TC_OBJ_SHAPE);
                 Inst* mTrOk = binW(f, bMTrans, Op::And, binC(f, bMTrans, Op::Eq, isTr, 1),
-                                   binW(f, bMTrans, Op::And, flagMaskZero(f, bMTrans, mfl, OBJ_NATIVE), binW(f, bMTrans, Op::LtU, msl, mcap)));
+                                   binW(f, bMTrans, Op::And, flagMaskZero(f, bMTrans, mfl, OBJ_ODD), binW(f, bMTrans, Op::LtU, msl, mcap)));
                 condBr(f, bMTrans, mTrOk, bMTransDo, bCallSlow, 999);
                 Inst* nsid = ldOff(f, bMTransDo, ms, (i64)offsetof(JSRuntime::MegaSetEntry, newShapeId), IT_W, 4, false, TC_HASH_DATA);
                 st(f, bMTransDo, mp, nsid, 4, TC_OBJ_SHAPE);
@@ -77372,7 +77397,7 @@ struct JitLower {
               Block* bTransDo = f->newBlock(nullptr);
               Inst* mcap = ldOff(f, bTrans, p, (i64)offsetof(JSObject, cap), IT_W, 4, false, TC_OBJ_SHAPE);
               Inst* trOk = binW(f, bTrans, Op::And, binC(f, bTrans, Op::Eq, isTr, 1),
-                                binW(f, bTrans, Op::And, flagMaskZero(f, bTrans, fl, OBJ_NATIVE), binW(f, bTrans, Op::LtU, msl, mcap)));
+                                binW(f, bTrans, Op::And, flagMaskZero(f, bTrans, fl, OBJ_ODD), binW(f, bTrans, Op::LtU, msl, mcap)));
               condBr(f, bTrans, trOk, bTransDo, bSlow, 999);
               Inst* nsid = ldOff(f, bTransDo, ms, (i64)offsetof(JSRuntime::MegaSetEntry, newShapeId), IT_W, 4, false, TC_HASH_DATA);
               st(f, bTransDo, p, nsid, 4, TC_OBJ_SHAPE);
@@ -78818,7 +78843,7 @@ struct JitLower {
                 phiVals.push_back(kVal(f, bDUndef, (i64)JS_UNDEF));
                 br(f, bDUndef, bM);
               } else {
-                condBr(f, bChk, binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO), binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)), bMega, bSlow, 950);
+                condBr(f, bChk, binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO), binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)), bMega, bSlow, 950);
               }
               Inst* sid = ld(f, bMega, op, IT_W, 4, false, TC_OBJ_SHAPE);
               Inst* hIdx = binC(f, bMega, Op::And,
@@ -78829,7 +78854,7 @@ struct JitLower {
                                binW(f, bMega, Op::Eq, ld(f, bMega, me, IT_W, 4, false, TC_HASH_DATA), sid),
                                binW(f, bMega, Op::Eq, ldOff(f, bMega, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), pid));
               if (k == EK_OBJ_OR_DICT)
-                mOk = binW(f, bMega, Op::And, flagMaskZero(f, bMega, fl, OBJ_NATIVE | OBJ_EXOTIC_PROTO), mOk);
+                mOk = binW(f, bMega, Op::And, flagMaskZero(f, bMega, fl, OBJ_ODD | OBJ_EXOTIC_PROTO), mOk);
               condBr(f, bMega, mOk, bMHit, bSlow, 900);
               Inst* mk = ldOff(f, bMHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
               condBr(f, bMHit, binC(f, bMHit, Op::Eq, mk, PK_OWN), bMOwn, bMPr, 800);
@@ -89390,6 +89415,74 @@ out.push("wrong " + wrong, checks);
 bad = "";
 const all = out.join("\n"), want = `wrong 0
 47980`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Names of built-in objects from the cache of a site, which also sees other objects. The results are those of node
+static const char* kNativeNamesScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.join(" "));
+class M extends Map { #p = 1; constructor(x) { super(); this.x = x; } get(k) { return "own " + super.get(k); } bump() { return ++this.#p; } set y(v) { this.x = v * 2; } get y() { return this.x + 1; } }
+function* gen() { yield 1; yield 2; }
+const plain = { get(k) { return "plain " + k; }, has() { return "ph"; }, size: "ps", then: 5, next: () => "pn", x: 9, lastIndex: "pl", length: "len", 0: "zero", callee: "pc" };
+const objs = () => { const m = new Map([[1, "one"]]), mine = new M(4), odd = new Map(); mine.set(1, "sub"); odd.get = () => "shadow"; odd.x = 7;
+  return [m, new Set([1]), mine, odd, plain, gen(), Promise.resolve(1), new Date(0), /a/g, (function () { return arguments; })(5, 6), new String("hey"), new Number(4), new WeakMap(), new ArrayBuffer(8), new DataView(new ArrayBuffer(4)), [1, 2], "str", new Uint8Array(3), Object.create(Map.prototype), {}]; };
+const g = [o => o.get && o.get !== 1 ? typeof o.get : "no get", o => o.x, o => o.lastIndex, o => o.length, o => o[0], o => o.callee === undefined ? "-" : typeof o.callee, o => o.constructor.name, o => typeof o.next, o => typeof o.then, o => o.nothing, o => typeof o.byteLength, o => typeof o.toString, o => typeof o.slice, o => "x" in o, o => typeof o.includes];
+let last; for (let i = 0; i < 400; i++) { const os = objs(); last = g.map(f => os.map(o => { if (o instanceof String === false && typeof o === "string") return String(f === g[13] ? "-" : f(o)); try { return String(f(o)); } catch (e) { return e.name; } }).join()); }
+last.forEach(l => log(l));
+// one site for each collection, hot, then the methods change
+const m = new Map(), s = new Set(); for (let i = 0; i < 50; i++) { m.set(i, i * 2); s.add(i * 3); }
+function sum() { let t = 0; for (let i = 0; i < 200; i++) { if (m.has(i)) t += m.get(i); if (s.has(i)) t++; t += m.size; } return t; }
+for (let i = 0; i < 300; i++) sum(); log(sum());
+const orig = Map.prototype.get; Map.prototype.get = function (k) { return 1000; }; log(sum()); Map.prototype.get = orig; log(sum());
+m.has = () => false; log(sum()); delete m.has; log(sum()); Object.defineProperty(Map.prototype, "size", { get() { return 1; }, configurable: true }); log(sum());
+Object.setPrototypeOf(m, { has: () => true, get: () => 3, size: 0 }); log(sum());
+// stores
+function put(o, v) { o.tag = v; o.lastIndex = v; o.y = v; return o.tag + "," + o.lastIndex + "," + o.y + "," + Object.keys(o); }
+let r; for (let i = 0; i < 300; i++) { const a = [new Map(), new M(1), {}, /x/g, new Date(0), new Set(), new M(2)]; a.push(Object.preventExtensions(new Map())); r = a.map((o, k) => put(o, i + k)); }
+log(r.join(" | "));
+const sub = new M(3); for (let i = 0; i < 200; i++) sub.bump(); log(sub.bump(), sub.get(1), sub.y);
+// methods of strings and arrays
+function low(v) { return v.at(0) + v.includes("b") + v.concat("z").length; }
+for (let i = 0; i < 300; i++) r = [low("abc"), low(["a", "b"]), low(new String("b"))]; log(r);
+const at = String.prototype.at; String.prototype.at = () => "changed"; log(low("abc")); delete String.prototype.at; try { low("abc"); } catch (e) { log(e.name); } String.prototype.at = at; log(low("abc"));
+const own = ["q"]; own.at = () => "own"; log(low(own), low(["a"])); class A extends Array { at() { return "class"; } } log(low(A.of("b")));
+Object.defineProperty(Array.prototype, "includes", { get() { return () => this.length; }, configurable: true }); log(low(["a", "b", "c"]));
+const it = gen(), steps = []; for (let i = 0; i < 4; i++) { const n = it.next(); steps.push(n.value, n.done); } log(steps);
+bad = "";
+const all = out.join("\n"), want = `function,no get,function,function,function,no get,no get,no get,no get,no get,no get,no get,function,no get,no get,no get,no get,no get,function,no get
+undefined,undefined,4,7,9,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined
+undefined,undefined,undefined,undefined,pl,undefined,undefined,undefined,0,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined
+undefined,undefined,undefined,undefined,len,undefined,undefined,undefined,undefined,2,3,undefined,undefined,undefined,undefined,2,3,3,undefined,undefined
+undefined,undefined,undefined,undefined,zero,undefined,undefined,undefined,undefined,5,h,undefined,undefined,undefined,undefined,1,s,0,undefined,undefined
+-,-,-,-,string,-,-,-,-,function,-,-,-,-,-,-,-,-,-,-
+Map,Set,M,Map,Object,,Promise,Date,RegExp,Object,String,Number,WeakMap,ArrayBuffer,DataView,Array,String,Uint8Array,Map,Object
+undefined,undefined,undefined,undefined,function,function,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined
+undefined,undefined,undefined,undefined,number,undefined,function,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined
+undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined
+undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,number,number,undefined,undefined,number,undefined,undefined
+function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function,function
+undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,function,undefined,undefined,function,undefined,function,function,function,undefined,undefined
+false,false,true,true,true,false,false,false,false,false,false,false,false,false,false,false,-,false,false,false
+undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,function,undefined,undefined,undefined,undefined,function,function,function,undefined,undefined
+12500
+60050
+12500
+10050
+12500
+2700
+650
+299,299,299,tag,lastIndex,y | 300,300,601,x,tag,lastIndex | 301,301,301,tag,lastIndex,y | 302,302,302,tag,y | 303,303,303,tag,lastIndex,y | 304,304,304,tag,lastIndex,y | 305,305,611,x,tag,lastIndex | undefined,undefined,undefined,
+202 own undefined 4
+atrue4,atrue3,btrue2
+changedtrue4
+TypeError
+atrue4
+ownfalse2 afalse2
+classtrue2
+a34
+1,false,2,false,,true,,true`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
@@ -100699,6 +100792,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
+    ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
