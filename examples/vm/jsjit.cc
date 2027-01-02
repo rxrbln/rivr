@@ -8185,7 +8185,11 @@ static JSArray* leftList;
   JSRuntime rt(false);
   callOverOldWords(&rt);
   rt.finishAllLazySweeps();
-  if ((leftList->flags & GC_LIVE) && leftList->len == 5003) {
+  bool isLeft = false;  // its memory may be gone with the list
+  rt.arrPool.forEachChunk([&](const JSArray* cells, u32 n) {
+    isLeft |= leftList >= cells && leftList < cells + n && (leftList->flags & GC_LIVE) && leftList->len == 5003;
+  });
+  if (isLeft) {
     fprintf(stderr, "FAIL an old word of the stack keeps a list\n");
     return false;
   }
