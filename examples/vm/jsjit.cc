@@ -6787,6 +6787,11 @@ t(() => { const a = new Uint16Array(8), put = (a, i, v) => { a[i] = v; return v;
 t(() => { const put = (a, i, v) => { a[i] = v; }, all = [new Int8Array(4), new Float32Array(4), new Uint8ClampedArray(4), [0, 0, 0, 0], {}, new Float64Array(4)]; for (const a of all) for (let i = 0; i < N; i++) put(a, i & 3, i + 0.5); return all.map(a => a[3]); }, "-97,3999.5,255,3999.5,3999.5,3999.5");
 t(() => { const a = new Int32Array(4); let n = 0; const o = { valueOf() { n++; return 7; } }, put = (i, v) => { a[i] = v; }; for (let i = 0; i < N; i++) put(i & 3, i); put(0, o); put(9, o); put(1, "12"); put(2, undefined); put(3, 2 ** 32 + 5); return [a, n]; }, "7,12,0,5,2");
 t(() => { const a = new Uint8Array(1000), b = new Uint8Array(1000); let s = 0; for (let k = 0; k < 20; k++) for (let i = 0; i < 1005; i++) { a[i] = i; b[i] = a[i] + 1; s += b[i] | 0; } return s; }, String((() => { let s = 0; for (let i = 0; i < 1000; i++) s += ((i & 255) + 1) & 255; return s * 20; })()));
+// set() from every kind to every other, as element by element, also within one buffer
+t(() => { const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array], from = [0, -1, 1.5, 127, 128, 255, 256, -129, 32768, 65535, 65536.7, 2 ** 31, 2 ** 32 + 3, -(2 ** 31) - 1, 1e20, NaN, Infinity, -0], r = [];
+  for (const A of kinds) for (const B of kinds) { const b = B.from(from), x = new A(20), y = new A(20); x.set(b, 1); b.forEach((v, i) => { y[i + 1] = v; }); if (!x.every((v, i) => Object.is(v, y[i]))) r.push(A.name + " " + B.name);
+    const m = new ArrayBuffer(256), u = new A(m, 8, 9), w = new B(m, 0, 9); w.set(from.slice(3, 12)); const want = new A(9); w.forEach((v, i) => { want[i] = v; }); u.set(w); if (!u.every((v, i) => Object.is(v, want[i]))) r.push("within " + A.name + " " + B.name); }
+  const big = new BigUint64Array(2); big.set(new BigInt64Array([-1n, 5n])); return [r, big]; }, ",18446744073709551615,5");
 )JS";
 // Caches of the global names of a script that has a global object of its own
 static const char* const kOwnGlobalScript = R"JS(

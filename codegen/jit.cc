@@ -1154,6 +1154,35 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
   gdbNotify(e, JIT_REGISTER_FN);
 }
 
+void JitImage::place(JitCodeCache& cache, u64 bytes, void (*write)(void* ctx, u8* to, u64 at), void* ctx) {
+  if (base)
+    fatal("internal: JitImage already loaded");
+  {
+    SpinLock hold(cache.lock);
+    base = cache.reserve(bytes, &rwBase);
+    cache.commit(bytes);
+  }
+  size = bytes;
+  fromCache = true;
+  L.loadVA = L.textVA = (u64)(uintptr_t)base;
+#if defined(__APPLE__) && defined(__aarch64__)
+  pthread_jit_write_protect_np(0);
+  write(ctx, base, L.textVA);
+  flushCode(base, bytes);
+  pthread_jit_write_protect_np(1);
+#else
+  const u64 page = hostPageSize();
+  u8* const from = (u8*)((uintptr_t)base & ~(uintptr_t)(page - 1));
+  const size_t span = (size_t)alignUp((u64)(base + bytes - from), page);
+  if (!rwBase && mprotect(from, span, PROT_READ | PROT_WRITE) != 0)
+    fatal("cannot unprotect JIT code cache for emission");
+  write(ctx, rwBase ? rwBase : base, L.textVA);
+  if (!rwBase && mprotect(from, span, PROT_READ | PROT_EXEC) != 0)
+    fatal("cannot protect JIT code cache");
+  flushCode(base, bytes);
+#endif
+}
+
 JitImage::~JitImage() {
   if (entry) {
     SpinLock lock(jitDebugLock);

@@ -82,6 +82,8 @@ struct JitImage {
   ~JitImage();
   void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr,
             const Vec<JitSym>* hostSyms = nullptr, JitCodeCache* cache = nullptr);
+  // Takes `bytes` of a cache for finished code. write(ctx, to, at) fills them in: `to` is where it writes what runs at `at`
+  void place(JitCodeCache& cache, u64 bytes, void (*write)(void* ctx, u8* to, u64 at), void* ctx);
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
   void* rwAddr(const void* rx) const {
     if (!rx)
