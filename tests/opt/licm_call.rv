@@ -1,0 +1,44 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// machine LICM separates call-clobbered peak pressure from callee-saved
+// pressure so loop-invariant addresses hoist out of loops containing calls
+// ir-target: arm64
+// ir-flags: --verify-ir --verify-mir
+
+[64]u64 ga;
+[64]u64 gb;
+u64 gsum;
+
+fn u64 side(u64 v) {
+    gsum += v;
+    v ^ 0x55aa
+}
+
+pub fn u64 drive(usize n, fn u64(u64) cb) {
+    u64 acc = 0;
+    for (usize i = 0; i < n; i += 1) {
+        usize idx = i & 63;
+        u64 t0 = ga[idx] + gb[idx];
+        u64 t1 = t0 * 3 + 1;
+        u64 t2 = t1 ^ (t0 >> 1);
+        u64 r = cb(t2);
+        ga[idx] = r;
+        gb[idx] = r + t1;
+        acc += r;
+    }
+    acc
+}
+
+fn isize main() {
+    for (usize i = 0; i < countof(ga); i += 1) {
+        ga[i] = i as u64 + 1;
+        gb[i] = i as u64 * 2 + 3;
+    }
+    gsum = 0;
+    fn u64(u64) cb = side;
+    u64 r = drive(12, cb);
+    if (r == 0 || gsum == 0)
+        return 1;
+    0
+}

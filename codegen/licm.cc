@@ -21,7 +21,7 @@ namespace {
 // moved definitions seen and the last one (value numbering)
 struct VReg {
   u32 ndef, nIn, blk, last, reads, mreads, canon, seen, at, cost;
-  bool used, ok, mark, touched;
+  bool used, ok, mark, touched, every;
 };
 
 const u32 NO = UINT32_MAX;
@@ -38,7 +38,7 @@ struct LicmScratch {
   };
   Vec<u32> us, ds, touched;
   Vec<VReg> v;
-  Vec<u64> live, inLoop;
+  Vec<u64> live, inLoop, crossCall;
   Vec<Vec<u32>> added;
   Vec<Pair<u32, u32>> cand;
   Vec<u32> order, body, between;
@@ -58,6 +58,7 @@ struct LicmScratch {
         TRIM_VEC(v),
         TRIM_VEC(live),
         TRIM_VEC(inLoop),
+        TRIM_VEC(crossCall),
         TRIM_VEC(cand),
         TRIM_VEC(order),
         TRIM_VEC(body),
@@ -99,13 +100,14 @@ struct Licm {
   Vec<VReg>& v;
   Vec<u64>& live;
   Vec<u64>& inLoop;
+  Vec<u64>& crossCall;
   const LiveSets* lv = nullptr;  // before hoisting
   Vec<Vec<u32>>& added;          // by block: the vregs hoisting made live into it
   Vec<Pair<u32, u32>>& cand;
 
   Licm(MFunc& fn, Target& t, LicmScratch& s)
       : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), us(s.us), ds(s.ds), touched(s.touched), v(s.v),
-        live(s.live), inLoop(s.inLoop), added(s.added), cand(s.cand) {}
+        live(s.live), inLoop(s.inLoop), crossCall(s.crossCall), added(s.added), cand(s.cand) {}
 
   RIVR_NOINLINE void ops(const MInst& m) {
     us.clear();
@@ -169,15 +171,20 @@ struct Licm {
   }
 
   // walks block b back from the vregs live at its end to its start (live);
-  // most: the most live at once, per class, of the vregs in count if given
-  RIVR_NOINLINE void walk(u32 b, u32* most, const Vec<u64>* count = nullptr) {
+  // most: the most live at once, per class, of the vregs in count if given;
+  // callMost: when given, the most callee-saved vregs live at once in b
+  RIVR_NOINLINE void walk(u32 b, u32* most, const Vec<u64>* count = nullptr, u32* callMost = nullptr) {
     live.fill(0);
-    u32 cnt[RC_COUNT] = {};
+    u32 cnt[RC_COUNT] = {}, ccnt[RC_COUNT] = {};
     auto set = [&](u32 x, bool on) {
       if ((live[x >> 6] >> (x & 63) & 1) != on) {
         live[x >> 6] ^= 1ull << (x & 63);
-        if (!count || (*count)[x >> 6] >> (x & 63) & 1)
-          cnt[f.vclass[x]] += on ? 1 : -1;
+        if (!count || (*count)[x >> 6] >> (x & 63) & 1) {
+          u32 cl = f.vclass[x];
+          cnt[cl] += on ? 1 : -1;
+          if (callMost && (crossCall[x >> 6] >> (x & 63) & 1))
+            ccnt[cl] += on ? 1 : -1;
+        }
       }
     };
     for (u32 s : f.blocks[b].succs) {
@@ -196,11 +203,17 @@ struct Licm {
       for (u32 d : ds)
         if (isVreg(d))
           set(d - VREG0, false);
+      if (callMost && clob)
+        for (u32 c = 0; c < RC_COUNT; c++)
+          callMost[c] = cnt[c] > callMost[c] ? cnt[c] : callMost[c];
       for (u32 u : us)
         if (isVreg(u))
           set(u - VREG0, true);
-      for (u32 c = 0; c < RC_COUNT; c++)
+      for (u32 c = 0; c < RC_COUNT; c++) {
         most[c] = cnt[c] > most[c] ? cnt[c] : most[c];
+        if (callMost)
+          callMost[c] = ccnt[c] > callMost[c] ? ccnt[c] : callMost[c];
+      }
     }
   }
 
@@ -404,6 +417,7 @@ struct Licm {
           x.ok = x.nIn++ ? x.ok && x.blk == b && !x.mark : true;
           x.blk = b;
           x.last = k;
+          x.every = every;
           x.cost += T.rematCost(is[k]);
         }
         if (c)
@@ -442,7 +456,7 @@ struct Licm {
       v[r].ok &= v[r].nIn == v[r].ndef && !liveIn(h, r) && (hasPre || !(live[r >> 6] >> (r & 63) & 1));
     auto resetTouched = [&]() {
       for (u32 r : touched)
-        v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = 0;
+        v[r].nIn = v[r].reads = v[r].mreads = v[r].cost = v[r].ok = v[r].mark = v[r].touched = v[r].every = 0;
     };
     auto anyOk = [&]() {
       for (u32 r : touched)
@@ -460,21 +474,25 @@ struct Licm {
     // callee-saved register it would take. The pressure counts the vregs the
     // loop reads or writes: those live through it unused spill around it
     // cheaply
-    u32 most[RC_COUNT] = {}, room[RC_COUNT] = {};
+    u32 most[RC_COUNT] = {}, callMost[RC_COUNT] = {}, room[RC_COUNT] = {}, callRoom[RC_COUNT] = {};
     inLoop.assign(W, 0);
     for (u32 r : touched)
       inLoop[r >> 6] |= 1ull << (r & 63);
     for (u32 b : body)
-      walk(b, most, &inLoop);
+      walk(b, most, &inLoop, calls ? callMost : nullptr);
     for (u32 c = 0; c < RC_COUNT; c++)
-      for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
-        room[c] += !calls || callKept.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
+      for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c]) {
+        room[c]++;
+        callRoom[c] += !calls || callKept.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
+      }
     // and the scratch registers the allocator takes while nothing spills
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 k = 0; k < countof(T.ri.scratch[c]) && T.ri.scratch[c][0] != T.ri.scratch[c][1]; k++) {
         u32 r = T.ri.scratch[c][k];
-        room[c] += (T.ri.scratchFree[c] >> k & 1) &&
-                   (!calls || callKept.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r))));
+        if (T.ri.scratchFree[c] >> k & 1) {
+          room[c]++;
+          callRoom[c] += !calls || callKept.has(r) || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
+        }
       }
     // a one-instruction chain equal to a held one merges into it: no register
     Vec<u32> kept, rematCands;
@@ -488,49 +506,57 @@ struct Licm {
         }
       }
     u32 rematHoist[RC_COUNT] = {};
-    for (u32 c = cand.n; c-- > 0;) {
-      ops(at(c));
-      bool all = true;
-      for (u32 d : ds) {
-        VReg& x = v[d - VREG0];
-        if (x.ok && x.last == cand[c].second) {
-          bool held = x.reads > x.mreads, dup = false;
-          u8 cl = f.vclass[d - VREG0];
-          for (u32 k : kept)
-            dup |= x.nIn == 1 && sameOne(at(c), at(k));
-          // an operand from before the loop that only moved code reads then
-          // leaves its register to the result
-          bool frees = false;
-          for (u32 u : us)
-            if (isVreg(u) && !self(u) && f.vclass[u - VREG0] == cl && !v[u - VREG0].nIn) {
-              u32 n = 0;
-              for (u32 w : us)
-                n += w == u;
-              frees |= v[u - VREG0].reads == v[u - VREG0].mreads + n;
-            }
-          bool sharedRemat = false;
-          if (!dup && held && !frees && !calls && most[cl] >= room[cl] && rematHoist[cl] < 2 &&
-              x.nIn == 1 && x.cost > 1 && T.remat(at(c)) && rematCands.n >= 3) {
-            u32 cnt = 0;
-            for (u32 k : rematCands)
-              if (k <= c && sameOne(at(c), at(k)) && ++cnt >= 3) {
-                sharedRemat = true;
-                break;
+    for (int pass = 0; pass < 2; pass++)
+      for (u32 c = cand.n; c-- > 0;) {
+        ops(at(c));
+        if (!ds.n || v[ds[0] - VREG0].every != (pass == 0))
+          continue;
+        bool all = true;
+        for (u32 d : ds) {
+          VReg& x = v[d - VREG0];
+          if (x.ok && x.last == cand[c].second) {
+            bool held = x.reads > x.mreads, dup = false;
+            u8 cl = f.vclass[d - VREG0];
+            for (u32 k : kept)
+              dup |= x.nIn == 1 && sameOne(at(c), at(k));
+            // an operand from before the loop that only moved code reads then
+            // leaves its register to the result
+            bool frees = false;
+            for (u32 u : us)
+              if (isVreg(u) && !self(u) && f.vclass[u - VREG0] == cl && !v[u - VREG0].nIn) {
+                u32 n = 0;
+                for (u32 w : us)
+                  n += w == u;
+                frees |= v[u - VREG0].reads == v[u - VREG0].mreads + n;
               }
+            bool sharedRemat = false;
+            if (!dup && held && !frees && !calls && most[cl] >= room[cl] && rematHoist[cl] < 2 &&
+                x.nIn == 1 && x.cost > 1 && T.remat(at(c)) && rematCands.n >= 3) {
+              u32 cnt = 0;
+              for (u32 k : rematCands)
+                if (k <= c && sameOne(at(c), at(k)) && ++cnt >= 3) {
+                  sharedRemat = true;
+                  break;
+                }
+            }
+            bool fits = most[cl] < room[cl] && (!calls || callMost[cl] + 1 < callRoom[cl]);
+            x.ok = dup || sharedRemat || (!(x.cost < 2 && calls && held) && (!held || frees || fits));
+            if (sharedRemat)
+              rematHoist[cl]++;
+            if (x.ok && held && !dup && !frees) {
+              most[cl]++;
+              if (calls)
+                callMost[cl]++;
+            }
+            if (x.ok && held && !dup && x.nIn == 1)
+              kept.push(c);
           }
-          x.ok = dup || sharedRemat || (!(x.cost < 2 && calls && held) && (!held || frees || most[cl] < room[cl]));
-          if (sharedRemat)
-            rematHoist[cl]++;
-          most[cl] += x.ok && held && !dup && !frees;
-          if (x.ok && held && !dup && x.nIn == 1)
-            kept.push(c);
+          all &= x.ok;
         }
-        all &= x.ok;
+        for (u32 u : us)
+          if (all && isVreg(u) && !self(u))
+            v[u - VREG0].mreads++;
       }
-      for (u32 u : us)
-        if (all && isVreg(u) && !self(u))
-          v[u - VREG0].mreads++;
-    }
     prune();
     if (!anyOk()) {
       resetTouched();
@@ -585,6 +611,8 @@ struct Licm {
     msort(outs, [](u32 a, u32 b) { return a < b; });
     for (u32 k = 0; k < outs.n; k++)
       if (!k || outs[k] != outs[k - 1]) {
+        if (calls)
+          crossCall[outs[k] >> 6] |= 1ull << (outs[k] & 63);
         for (u32 q : body)
           addLive(q, outs[k]);
         for (u32 q : between)
@@ -913,6 +941,39 @@ struct Licm {
       }
     liveness();
     live.resize(W);
+    crossCall.assign(W, 0);
+    for (u32 b = 0; b < nb; b++) {
+      bool hasCall = false;
+      for (const MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG)) {
+          ops(m);
+          if (clob) {
+            hasCall = true;
+            break;
+          }
+        }
+      if (!hasCall)
+        continue;
+      live.fill(0);
+      for (u32 s : f.blocks[b].succs)
+        for (u32 k = lv->inOff[s]; k < lv->inOff[s + 1]; k++)
+          live[lv->in[k] >> 6] |= 1ull << (lv->in[k] & 63);
+      Vec<MInst>& is = f.blocks[b].insts;
+      for (u32 k = is.n; k-- > 0;) {
+        if (is[k].flags & MF_DBG)
+          continue;
+        ops(is[k]);
+        for (u32 d : ds)
+          if (isVreg(d))
+            live[(d - VREG0) >> 6] &= ~(1ull << ((d - VREG0) & 63));
+        if (clob)
+          for (u32 w = 0; w < W; w++)
+            crossCall[w] |= live[w];
+        for (u32 u : us)
+          if (isVreg(u))
+            live[(u - VREG0) >> 6] |= 1ull << ((u - VREG0) & 63);
+      }
+    }
     // innermost first: an inner loop's body is a part of the outer one's
     Vec<u32>& order = sc.order;
     order.clear();

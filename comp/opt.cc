@@ -2690,6 +2690,9 @@ bool Opt::simplifyInst(Inst* i) {
         break;
       if (choose(i))
         return true;
+      // (x & c1) | (x & c2) -> x & (c1 | c2)
+      if (a->op == Op::And && b->op == Op::And && a->args[0] == b->args[0] && isC(a->args[1]) && isC(b->args[1]))
+        return mutate2K(i, Op::And, a->args[0], canonW((i64)((u64)(a->args[1]->imm | b->args[1]->imm)), W));
       // A following OR restores every bit the AND could clear.
       if (isC(b) && a->op == Op::And && isC(a->args[1]) && !(bounds(a->args[0]).uMask() & ~(u64)(a->args[1]->imm | b->imm)))
         return mutate2(i, Op::Or, a->args[0], b);
@@ -2723,6 +2726,9 @@ bool Opt::simplifyInst(Inst* i) {
           }
         }
       }
+      // (x & c1) ^ (x & c2) -> x & (c1 ^ c2)
+      if (i->ty == IT_W && a->op == Op::And && b->op == Op::And && a->args[0] == b->args[0] && isC(a->args[1]) && isC(b->args[1]))
+        return mutate2K(i, Op::And, a->args[0], canonW((i64)((u64)(a->args[1]->imm ^ b->args[1]->imm)), W));
       // (x - 1) ^ -1 -> -x
       if (i->ty == IT_W && isK(b, -1) &&
           ((a->op == Op::Add && a->ty == IT_W && isK(a->args[1], -1)) ||

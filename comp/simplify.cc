@@ -244,6 +244,14 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   }
   if (op == Op::Or && a == b)
     v = a;
+  // (x & c1) | (x & c2) -> x when (c1 | c2) covers the word (Add/Xor when c1 & c2 == 0)
+  if (!v && (op == Op::Or || op == Op::Add || op == Op::Xor) &&
+      a->op == Op::And && b->op == Op::And && a->args.n == 2 && b->args.n == 2 &&
+      a->args[0] == b->args[0] && isC(a->args[1]) && isC(b->args[1])) {
+    u64 wm = lowMask(W), c1 = (u64)a->args[1]->imm & wm, c2 = (u64)b->args[1]->imm & wm;
+    if ((c1 | c2) == wm && (op == Op::Or || !(c1 & c2)))
+      v = a->args[0];
+  }
   // ((x - 1) | (k - 1)) + 1 -> x when k is a power of two and x is a multiple of k
   if (op == Op::Add && !v) {
     Inst* o = isK(b, 1) ? a : isK(a, 1) ? b

@@ -7128,6 +7128,23 @@ struct EarlyExit : VecBase {
     return s ? (a + s - 1) / s : 1;
   }
   Vec<Block*> made;  // the vector loops' blocks
+  Block *dxSrc = nullptr, *dxTgt = nullptr;
+  Vec<Pair<Block*, Inst*>> dxHits;
+  RIVR_NOINLINE void emitStop(Block* blk, Inst* at, bool canDirect) {
+    if (canDirect && dxTgt) {
+      u32 q = 0;
+      while (dxTgt->preds[q] != dxSrc)
+        q++;
+      br(blk, dxTgt);
+      for (Inst* px : dxTgt->insts)
+        if (px->op == Op::Phi)
+          addArg(px, px->args[q] == iv ? at : px->args[q]);
+      dxHits.push(makePair(blk, at));
+      return;
+    }
+    br(blk, H);
+    addArg(iv, at);
+  }
   Block* blockAfter(Block* after) {
     Block* b = irBlockAfter(f, after);
     made.push(b);
@@ -7319,16 +7336,14 @@ struct EarlyExit : VecBase {
         if (nxt)
           condbr(curX, mkW(curX, Op::VAll, m), nxt, hit);
         Inst* at = mkW(hit, Op::Add, base, make(hit, Op::VFirst, IT_W, m));
-        br(hit, H);
-        addArg(iv, at);
+        emitStop(hit, at, !got);
         curX = nxt;
       }
     } else {
       Inst* first = make(VX, Op::VFirst, IT_W, !ff && U.partial && !nl ? body(VX, vi, got) : all);
       first->imm = nl;
       Inst* at = mkW(VX, Op::Add, vi, first);
-      br(VX, H);
-      addArg(iv, at);
+      emitStop(VX, at, !got);
     }
     nl = 0;
   }
@@ -7362,6 +7377,31 @@ struct EarlyExit : VecBase {
     splats.resize(f->nextId);
     inP.resize(f->nextId);
     i32 al = alignedMem();
+    dxSrc = dxTgt = nullptr;
+    dxHits.clear();
+    if (!ff) {
+      Block *src = nullptr, *tgt = nullptr;
+      u32 nCond = 0;
+      for (Block* b : chain) {
+        Inst* t = b->term();
+        if (t->op == Op::CondBr && role[t->args[0]->id] != 4) {
+          nCond++;
+          src = b;
+          tgt = t->tgt[in[t->tgt[0]->id] ? 1 : 0];
+        }
+      }
+      bool onlyIv = nCond == 1 && tgt && !in[tgt->id];
+      for (Block* b : chain)
+        for (Inst* x : b->insts)
+          if (onlyIv && !x->dead && x != iv && x->op != Op::DbgValue)
+            for (Inst* u : x->users)
+              if (!u->dead && u->op != Op::DbgValue && !inLoop(u))
+                onlyIv = false;
+      if (onlyIv) {
+        dxSrc = src;
+        dxTgt = tgt;
+      }
+    }
     Block* E = blockAfter(L);
     made.clear();
     // the latch goes to the vector loop: after a vector's exit or a failed
@@ -7419,9 +7459,28 @@ struct EarlyExit : VecBase {
     if (bound && mem.n == 1 && !U.xfer && !strict()) {
       addArg(ei, iv->args[0]);
       moveEdge(f, P, H, E);
+      repairDirect();
     } else
       probe(E, ei, ff || U.xfer ? rent(a0, a1) : strict() ? U.align / S
                                                           : 0);
+  }
+
+  RIVR_NOINLINE void repairDirect() {
+    if (!dxHits.n)
+      return;
+    Opt::Repair rep(o);
+    rep.reset(iv->ty);
+    Vec<u8> skip;
+    skip.assign(f->blocks.n, 0);
+    for (Block* b : chain)
+      skip[b->id] = 1;
+    for (Block* b : made)
+      skip[b->id] = 1;
+    rep.dead = iv;
+    rep.define(iv->bb, iv);
+    for (const auto& h : dxHits)
+      rep.define(h.first, h.second);
+    rep.rewrite(iv, &skip);
   }
 
   // The preheader enters copies of the scalar chain: the first PEEL steps as
@@ -7431,8 +7490,10 @@ struct EarlyExit : VecBase {
   // from lanes, attempts on fixed units are cheap: none
   static const u32 PEEL = 2;
   RIVR_NOINLINE void probe(Block* E, Inst* ei, u32 kc) {
-    if (!kc)
+    if (!kc) {
+      repairDirect();
       return;
+    }
     u32 pk = 0;
     while (H->preds[pk] != P)
       pk++;
@@ -7560,12 +7621,24 @@ struct EarlyExit : VecBase {
         skip.assign(f->blocks.n, 0);
         for (Block* b : chain)
           skip[b->id] = 1;
+        for (Block* b : made)
+          skip[b->id] = 1;
       }
       rep.dead = outs[q];
       rep.define(outs[q]->bb, outs[q]);
       for (u32 p = q; p < defs.n; p += outs.n)
         rep.define(at[p], defs[p]);
+      if (outs[q] == iv)
+        for (const auto& h : dxHits)
+          rep.define(h.first, h.second);
       rep.rewrite(outs[q], &skip);
+    }
+    if (dxHits.n) {
+      bool hadIv = false;
+      for (Inst* x : outs)
+        hadIv |= x == iv;
+      if (!hadIv)
+        repairDirect();
     }
   }
 

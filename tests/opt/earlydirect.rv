@@ -1,0 +1,65 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// early-exit vector loops with one lane exit jump directly to the exit block
+// from VFirst without bouncing back through the scalar header
+// ir-target: x86-64
+// ir-flags: --verify-ir --verify-mir
+// ir: vfirst
+
+const isize N = 300;
+[N]u8 buf;
+
+pub fn isize scan_shared(*u8 p, isize n) {
+    isize i = 0;
+    while (i < n && p[i] < 0x80)
+        i += 1;
+    i
+}
+
+pub fn isize scan_split(*u8 p, isize n) {
+    isize i = 0;
+    while i < n {
+        if (p[i] >= 0x80)
+            return i + 1000;
+        i += 1;
+    }
+    i
+}
+
+pub fn isize scan_outer(*u8 p, isize n) {
+    isize i = 0, total = 0;
+    while i < n {
+        isize start = i;
+        while (i < n && p[i] < 0x80)
+            i += 1;
+        total += i - start;
+        if (i == n)
+            break;
+        total += 10;
+        i += 1;
+    }
+    total
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1)
+        buf[i] = (i & 0x7f) as u8;
+    for (isize pos = 0; pos <= N; pos += 1) {
+        if (pos < N)
+            buf[pos] = 0xc3;
+        if (scan_shared(&buf[0], N) != pos)
+            return 1;
+        isize want = if (pos < N) pos + 1000 else N;
+        if (scan_split(&buf[0], N) != want)
+            return 2;
+        isize want_o = if (pos < N) N - 1 + 10 else N;
+        if (scan_outer(&buf[0], N) != want_o)
+            return 3;
+        if (pos < N)
+            buf[pos] = (pos & 0x7f) as u8;
+    }
+    if (scan_shared(&buf[0], 0) != 0 || scan_split(&buf[0], 0) != 0 || scan_outer(&buf[0], 0) != 0)
+        return 4;
+    0
+}

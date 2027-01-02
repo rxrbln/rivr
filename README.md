@@ -181,6 +181,9 @@ lanes: byte signs by `vpmovmskb` as on AVX2, compares by a narrower
 `kortest`. Short runs avoid the latency of moving a k register's mask and
 loads split across cache lines (utf8 `valid` on mixed text: 835M to 748M
 cycles on Zen 5, AVX2 701M).
+When a non-first-faulting early-exit scan has a single lane exit and no
+loop value other than its index escapes, `VFirst` branches directly to
+that exit block with SSA repair instead of re-entering the scalar header.
 At `-O2` and above, a bounded switch index can address a dense table
 directly. Unused high entries select the default without a separate
 range check. The extra entries share one control-flow edge.
@@ -189,8 +192,9 @@ a state joined around a loop from a few constants needs no range check.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, fold conditional bit
 toggles into a shifted XOR even when another path skips the store,
-discard masks overwritten by later bitwise operations, propagate exact
-branch conditions into phi
+discard masks overwritten by later bitwise operations, fold complementary
+and overlapping masked unions (`(x & c1) | (x & c2)`, disjoint `Add`/`Xor`),
+propagate exact branch conditions into phi
 operands, bound guarded unit-step induction variables (through casts and
 signed limit offsets), fold power-of-two and bounded remainder-zero tests,
 carry shifted/masked load expressions across read-only loops, sink stores
@@ -199,6 +203,10 @@ both halves in one register when a copy shifts the word by one field,
 keep local buffers private across noncapturing private calls,
 and lower 32-bit targets' 64-bit (and soft 32-bit) division via Möller–Granlund
 reciprocal multiplication.
+Machine LICM tracks call-preserved register pressure separately from peak
+loop pressure (with one register of callee-saved headroom) and prioritizes
+blocks executed every iteration ahead of conditional blocks, letting
+loop-invariant addresses hoist cleanly out of loops with calls.
 Signed division and remainder by ±2 use the dividend's sign bit directly
 for rounding toward zero. The optimizer folds comparisons on phi values
 when every incoming edge proves the same result. At `-O2` and `-O3`, a

@@ -1,0 +1,50 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// complementary and overlapping masked unions simplify:
+// (x & c1) | (x & c2) -> x when (c1 | c2) covers all bits,
+// (x & c1) + (x & c2) -> x when disjoint and complete,
+// and partial masks combine into one And
+// ir-target: x86-64
+// ir-flags: --verify-ir
+// ir-no: = or
+// ir-no: = xor
+
+pub fn u64 full_or(u64 x) {
+    (x & 3) | (x & (~3 as u64))
+}
+
+pub fn u64 full_add(u64 x) {
+    (x & 7) + (x & (~7 as u64))
+}
+
+pub fn u64 full_xor(u64 x) {
+    u64 m = 0x0f0f0f0f0f0f0f0f;
+    (x & m) ^ (x & ~m)
+}
+
+pub fn u64 part_or(u64 x) {
+    (x & 0x30) | (x & 0x0f)
+}
+
+pub fn u64 part_xor(u64 x) {
+    (x & 0x3c) ^ (x & 0x0f)
+}
+
+fn isize main() {
+    [4]u64 xs = [0, 1, 0x123456789abcdef0, ~0 as u64];
+    for (usize i = 0; i < countof(xs); i += 1) {
+        u64 x = xs[i];
+        if (full_or(x) != x)
+            return 1;
+        if (full_add(x) != x)
+            return 2;
+        if (full_xor(x) != x)
+            return 3;
+        if (part_or(x) != (x & 0x3f))
+            return 4;
+        if (part_xor(x) != (x & 0x33))
+            return 5;
+    }
+    0
+}
