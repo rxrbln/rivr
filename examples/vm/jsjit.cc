@@ -5539,6 +5539,52 @@ for (let i = 0; i < 40; i++) sum += rk(2000);
   return ok;
 }
 
+// Generators and asynchronous functions get new code for what they meet after they were compiled
+static const char* const kGenStaleScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const M = { k: 0, next() { return ++this.k % 3000; } };
+// an inner function is made again in each run and called in a long loop
+function run() { let c = 0; function step() { return M.next(); } while (step()) c++; return c; }
+async function arun() { let c = 0; function step() { return M.next(); } while (step()) c++; return c; }
+function* grun() { let c = 0; function step() { return M.next(); } while (step()) c++; yield c; }
+const objs = Array.from({ length: 4 }, (_, i) => { const o = {}; for (let k = 0; k < i; k++) o["p" + i + k] = k; o.v = i + 1; o.get = [function () { return this.v; }, function () { return this.v * 2; }, function () { return this.v + 3; }, function () { return -this.v; }][i]; return o; });
+function* shapes(list, n) { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + o.get(); if (i % 100 === 99) yield s; } return s; }
+async function ashapes(list, n) { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + o.get(); if (i % 100 === 99) await s; } return s; }
+// as plain functions, for the sums
+const plain = (list, n) => { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + [o.v, o.v * 2, o.v + 3, -o.v][objs.indexOf(o)]; } return s; };
+const end = it => { let r; do r = it.next(); while (!r.done); return r.value; };
+(async () => {
+  for (let i = 0; i < 12; i++) { T("function " + i, run(), 2999); T("async " + i, await arun(), 2999); T("generator " + i, [...grun()], 2999); }
+  for (const n of [1, 1, 2, 2, 3, 3, 4, 4]) for (let i = 0; i < 12; i++) {
+    const list = objs.slice(0, n); T("shapes " + n, end(shapes(list, 1200)), plain(list, 1200)); T("async shapes " + n, await ashapes(list, 1200), plain(list, 1200));
+  }
+  // two at work in turn, one begun with the old code
+  const a = shapes(objs, 3000), b = shapes(objs.slice(1, 3), 3000); let x, y; for (;;) { const r = a.next(), q = b.next(); if (!r.done) x = r.value; if (!q.done) y = q.value; if (r.done && q.done) break; }
+  T("in turn", [x, y], [plain(objs, 3000), plain(objs.slice(1, 3), 3000)]);
+  bad.end = 1;
+})();
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runGenStaleRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kGenStaleScript, false);
+  rt.drainMicrotasks();
+  if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+    fprintf(stderr, "FAIL generators with old caches: %s\n", bad.c_str());
+    ok = false;
+  }
+  for (const auto& p : rt.protos) {
+    if (p && (p->name == "shapes" || p->name == "ashapes") && !p->icRecompiles) {
+      fprintf(stderr, "FAIL %s has the code from before it met other shapes\n", p->name.c_str());
+      ok = false;
+    }
+    if (p && p->name == "step" && p->singleClosurePinned) {
+      fprintf(stderr, "FAIL the code of a function knows only one closure of those that it makes\n");
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // The first text that is not ASCII comes after the code was compiled
 static const char* const kLateWideTextScript = R"JS(
 var bad = [];
@@ -16075,6 +16121,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
+    ok &= runGenStaleRegressions();
     ok &= runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr);
     ok &= runKnownValueRegressions();
     ok &= runKnownValueCacheRegressions();

@@ -1462,6 +1462,7 @@ struct JSProto {
   u32 tryDepth(u32 region) const { return region ? tryRegions[region - 1].depth : 0; }
   u8 jitTryOk = 2;  // JSRuntime::canJitTry(), 2: not asked yet
   JitGenFn jitGen = nullptr;
+  bool hasJitCode() const { return jitEntry || jitGen; }
   u32 jitGenStack = 0;  // the most operands that wait below the value of a yield or await
   void* jitFast = nullptr;
   u32 jitFastKey = 0;  // 0=not fast-callable; else (nparams+1) | (jitCanAlloc ? 0x80000000u : 0u)
@@ -4308,6 +4309,7 @@ struct JSRuntime : JSIntrinsics {
     for (ElemIC& eic : p->elemICs)
       eic.compiledFor = eic.seen();
   }
+  void renewJitGen(JSProto* p);
   [[gnu::noinline, gnu::cold]] void noteIcStaleHit(JSProto* owner);
   [[gnu::noinline, gnu::cold]] void onMegaGetOwn(PropIC* ic, u32 sid, u32 slot);
   [[gnu::noinline, gnu::cold]] void onMegaGetProto(PropIC* ic, u32 sid, JSObject* proto, JSVal val);
@@ -5520,13 +5522,13 @@ struct JSRuntime : JSIntrinsics {
     if (ic->owner)
       ic->owner->icGen++;
     if (ic->mega) {
-      if (ic->owner && ic->owner->jitEntry && ic->owner->hasLoops && ic->owner->icRecompiles < 1)
+      if (ic->owner && ic->owner->hasJitCode() && ic->owner->hasLoops && ic->owner->icRecompiles < 1)
         ic->icFlags = (u8)((ic->icFlags & ~1u) | 2u);
       else
         ic->icFlags &= (u8)~3u;
       return;
     }
-    if (ic->owner && ic->owner->jitEntry && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
+    if (ic->owner && ic->owner->hasJitCode() && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
       ic->icFlags |= 2u;
   }
   static inline void markIcStale(CallIC* ic) {
@@ -5536,7 +5538,7 @@ struct JSRuntime : JSIntrinsics {
       ic->icFlags &= (u8)~3u;
       return;
     }
-    if (ic->owner && ic->owner->jitEntry && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
+    if (ic->owner && ic->owner->hasJitCode() && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
       ic->icFlags |= 2u;
   }
   static bool recPropOwn(PropIC* ic, u32 sid, u32 slot);

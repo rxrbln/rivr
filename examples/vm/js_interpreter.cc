@@ -349,6 +349,28 @@ JSVal JSRuntime::promiseFor(JSVal v) {
   return fromPtr(TAG_OBJ, p);
 }
 
+// The caches of a generator or asynchronous function have learned more since it was compiled: the next step or loop takes
+// new code. What there is stays until then
+void JSRuntime::renewJitGen(JSProto* p) {
+  if (!p->jitGen || p->asyncQueued)
+    return;
+  const bool isLast = p->icRecompiles >= 2 || p->code.size() > 1536u;
+  if (!isLast && (++p->icMisses < (p->hasLoops ? 128u : 512u) || isOwnAsyncJitFull() || !hasIcRecompileBudget()))
+    return;
+  p->icMisses = 0;
+  if (!isLast) {
+    p->icRecompiles++;
+    spendIcRecompileToken();
+    const JitGenFn before = std::exchange(p->jitGen, nullptr);
+    p->jitGenTried = false;
+    jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
+    if (!p->jitGen)
+      p->jitGen = before;
+  }
+  if (!p->asyncQueued)
+    clearIcStale(p);
+}
+
 // Whether a loop of a generator or asynchronous function goes on in compiled code, which is made when it has run for long
 [[gnu::noinline]] bool JSRuntime::canEnterGenLoop(JSProto* p, u32 tgt) {
   if (!mayRunCompiled(p) || !canJitTry(p))

@@ -933,8 +933,10 @@ void JSRuntime::invalidateAllJit(const char*) {
 [[gnu::noinline, gnu::cold]] void JSRuntime::noteIcStaleHit(JSProto* owner) {
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
-  if (!owner || !canJitTry(owner) || owner->isAsync || owner->isGen || verifyIr || dumpIr)
+  if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
+  if (owner->isAsync || owner->isGen)
+    return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
       return;
@@ -1150,6 +1152,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         p->jitGen = (JitGenFn)ex.ptr;
         p->jitCanAlloc = (ex.kind & 32u) == 0;
         p->genEntries = static_cast<JitCode*>(res->user.get())->genLoops;
+        clearIcStale(p);
       } else if (ek == 0) {
         if (!forceInst && res->tier < p->jitTier)
           continue;

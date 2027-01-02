@@ -21217,7 +21217,8 @@
               }
               JSProto* tp = dt.cl->proto;
               Inst* clPtr = nullptr;
-              if (tp->upvalDescs.empty() && jitUse(tp)->singleClosure == dt.cl) {
+              // Another closure of the function may come: where that does not lead to new code, or if it is made here
+              if (usePolyDeopt && tp->upvalDescs.empty() && jitUse(tp)->singleClosure == dt.cl && std::find(jf->subProtos.begin(), jf->subProtos.end(), tp) == jf->subProtos.end()) {
                 tp->singleClosurePinned = true;
                 condBr(f, cBlk, binC(f, cBlk, Op::Eq, callee, (i64)dt.clVal), hit, miss, (i + 1 < tgts.size()) ? 500 : 999);
                 clPtr = kW(f, hit, (i64)(uintptr_t)dt.cl);
