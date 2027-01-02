@@ -1067,12 +1067,14 @@ struct PropIC {
     return mega && count ? entries[0].cachedVal : 0;
   }
   bool iterResult = false;  // `done` of what next() gave, which has to be an object
+  bool ran = false;         // asked at least once, also where nothing could be kept
   bool ofArrays = false;  // found in the named properties of an array, or a class of arrays
   u32 dictIdx = ~0u;    // where a JSDict had the name last
   u8 moved = 0;         // exits of compiled code because that was another place
   u8 prims = 0;         // which values without names of their own had it from their prototype: PRIM_STR, PRIM_ARR
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
+  bool neverRan() const { return !ran && !count && !mega && !losses && !priv && !prims && !(icFlags & ~1u) && dictIdx == ~0u; }
   PropICEntry* ensureEntries() {
     if (!entries)
       entries = std::make_unique<PropICEntry[]>(MAX_PIC);

@@ -149,6 +149,8 @@ static bool coldTrap(Block* b) {
 static bool coldGuard(Block* b) {
   if (!b->preds.n)
     return false;
+  if (b->rare)
+    return true;
   for (Block* p : b->preds) {
     Inst* pt = p->term();
     if (!pt || pt->op != Op::CondBr || !pt->aux || pt->tgt[0] == pt->tgt[1])
@@ -782,6 +784,7 @@ struct Inliner {
         bm.push(callerDeopt);
       } else {
         Block* nb = block(f, b);
+        nb->rare |= g->blocks[k]->rare;
         bm.push(nb);
       }
     }
@@ -1059,6 +1062,7 @@ struct Inliner {
     for (u32 k = 0; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
       Block* nb = block(nf, nullptr);
+      nb->rare = g->blocks[k]->rare;
       nb->id = k;
       bm.push(nb);
       nf->blocks.push(nb);
@@ -1389,6 +1393,7 @@ struct Inliner {
     bm.resize(g->blocks.n);
     for (u32 k = 0; k < blocks.n; k++) {
       Block* nb = block(cold, nullptr);
+      nb->rare = blocks[k]->rare;
       nb->id = k;
       bm[blocks[k]->id] = nb;
       cold->blocks.push(nb);
@@ -2412,6 +2417,7 @@ struct Inliner {
             for (u32 k = 0; k < f->blocks.n; k++) {
               f->blocks[k]->id = k;
               Block* nb = block(&snap, nullptr);
+              nb->rare = f->blocks[k]->rare;
               nb->id = k;
               bm.push(nb);
               snap.blocks.push(nb);

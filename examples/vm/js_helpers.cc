@@ -6,6 +6,7 @@
 // --- Host Callbacks Exposed to JIT via JitSym ---
 
 JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
+  ic->ran = true;
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
@@ -105,6 +106,7 @@ JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
 }
 
 JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  ic->ran = true;
   if (__builtin_expect(ic->priv, 0))
     return js_setfield(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
@@ -197,6 +199,7 @@ JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
 }
 
 JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
+  ic->ran = true;
   if (__builtin_expect(ic->priv, 0))
     return js_setfield(rt, o, ic, v);
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {

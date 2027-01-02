@@ -439,10 +439,11 @@ struct Block {
   bool rem : 1;      // a remainder loop's block (vector, unrolled loops): not unrolled
   bool called : 1;   // a call of several blocks was inlined here (the call heuristic)
   bool isDeopt : 1;  // cold speculative deoptimization exit (Ret without side effects)
+  bool rare : 1;     // has not run so far, as the program that runs knows
   bool isEhPad = false;
   u16 ehPadIdx = 0;  // 1-based index into IRFunc::ehPads, 0 = none
   u16 ehAction = 0;  // 1-based index into IRFunc::ehActions, 0 = cleanup only
-  Block() : rem(false), called(false), isDeopt(false) {}
+  Block() : rem(false), called(false), isDeopt(false), rare(false) {}
   Inst* term() const {
     if (!insts.n)
       return nullptr;

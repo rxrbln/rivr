@@ -7007,6 +7007,32 @@ void Opt::dominatingConditions() {
         }
       }
     }
+    // What b's own branch decides holds on its edges straight into a join, too
+    if (Inst* t = b->term(); t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1] && !isC(t->args[0])) {
+      Inst* c = t->args[0];
+      for (u32 tk = 0; tk < 2; tk++) {
+        Block* s = t->tgt[tk];
+        if (s->preds.n < 2)
+          continue;
+        u32 pk = 0;
+        while (s->preds[pk] != b)
+          pk++;
+        for (Inst* p : s->insts) {
+          if (p->dead || p->op == Op::DbgValue)
+            continue;
+          if (p->op != Op::Phi)
+            break;
+          Inst* a = p->args[pk];
+          if (a->op == Op::Select && a->args.n == 3 && a->args[0] == c) {
+            setArg(p, pk, a->args[1 + tk]);
+            changed = true;
+          } else if (a == c && c->ty == IT_W && (tk || bounds(c).isBool())) {
+            setArg(p, pk, entryConst(f, p, !tk, IT_W));
+            changed = true;
+          }
+        }
+      }
+    }
   };
   domWalk(enter, [&] {
     popFacts(marks.back().facts);
@@ -8775,6 +8801,8 @@ double Opt::branchProb(Block* b) {
   Inst* t = b->term();
   if (t->op == Op::CondBr && isC(t->args[0]))  // decided, by the unswitcher
     return (t->args[0]->imm != 0) == (b->succs[0] == t->tgt[0]);
+  if (b->succs.n == 2 && b->succs[0]->rare != b->succs[1]->rare)
+    return b->succs[0]->rare ? 0.002 : 0.998;
   if (t->aux) {
     double q = (t->aux - 1) / 1000.0;
     return b->succs[0] == t->tgt[0] ? q : 1 - q;

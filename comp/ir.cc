@@ -950,6 +950,7 @@ Block* IRFunc::newBlock(const Block* like, bool sealed, bool push) {
   if (like) {
     b->ehPadIdx = like->ehPadIdx;
     b->ehAction = like->ehAction;
+    b->rare = like->rare;
   }
   b->sealed = sealed;
   b->reachable = sealed;

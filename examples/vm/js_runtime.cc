@@ -6840,6 +6840,8 @@ JSVal JSRuntime::peekProp(JSObject* o, u32 pid) {
 }
 
 JSVal JSRuntime::getObjProp(JSObject* o, u32 pid, PropIC* ic, JSVal receiver, bool skipMega) {
+  if (ic)
+    ic->ran = true;
   if (o->flags & OBJ_PROXY) {
     if (JSVal gv; tryGetGlobalFast(o, pid, gv))
       return gv;
@@ -7455,6 +7457,8 @@ JSObject* JSRuntime::ensureFuncProto(JSClosure* cl) {
 }
 
 JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
+  if (ic)
+    ic->ran = true;
   if (isTag(objVal, TAG_OBJ)) {
     if (ic && pid == propLength)
       ic->icFlags |= 8u;
@@ -7648,6 +7652,8 @@ JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
 }
 
 bool JSRuntime::setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic, JSVal receiver, bool wideShape, bool skipMega) {
+  if (ic)
+    ic->ran = true;
   const bool isFreeWrite = (o->flags & OBJ_SLOW_SET) == OBJ_CONST_FOLDED && !isPropConstFolded(pid) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY;
   if (__builtin_expect((!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) || isFreeWrite) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
     bool accPid = hasAnyAccessor(pid);
@@ -8069,6 +8075,8 @@ void JSRuntime::setArrProto(JSArray* a, JSVal proto) {
 }
 
 bool JSRuntime::setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic) {
+  if (ic)
+    ic->ran = true;
   if (isTag(objVal, TAG_OBJ))
     return setObjPropBool(asPtr<JSObject>(objVal), pid, val, ic);
   if (isTag(objVal, TAG_TYPED)) {
