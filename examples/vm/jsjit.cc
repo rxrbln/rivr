@@ -2573,9 +2573,15 @@ struct JSGenObj {
     SmallVec<AsyncGenReq, 1> v;
     u32 head = 0;
     bool empty() const { return head == v.n; }
-    void push_back(const AsyncGenReq& r) { v.push(r); }
+    void add(ResumeKind kind, JSVal arg, JSObject* promiseObj) {  // in place, as MicrotaskRing::add()
+      AsyncGenReq& r = v.add();
+      r.kind = kind;
+      r.arg = arg;
+      r.promiseObj = promiseObj;
+    }
     AsyncGenReq take() {
-      const AsyncGenReq r = v[head++];
+      const AsyncGenReq& at = v[head++];
+      const AsyncGenReq r{at.kind, at.arg, at.promiseObj};
       if (head == v.n || (head >= 32 && head * 2 >= v.n)) {
         std::copy(v.p + head, v.p + v.n, v.p);
         v.n -= head;
@@ -51412,8 +51418,12 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   // The iterators that it has open wait in the generator while it does not run
   const size_t itersBelow = openIters.size();
   const auto takeIters = [&] {
-    for (const OpenIter& oi : gp->openIters)
-      openIters.push_back(OpenIter{oi.iter, errTop, oi.tryDepth});
+    for (const OpenIter& oi : gp->openIters) {
+      OpenIter& to = openIters.emplace_back();
+      to.iter = oi.iter;
+      to.errFrame = errTop;
+      to.tryDepth = oi.tryDepth;
+    }
     gp->openIters.clear();
   };
   const auto leaveIters = [&] {
@@ -51597,7 +51607,7 @@ JSVal JSRuntime::enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
   JSObject* reqP = newPromise();
   JSVal pv = fromPtr(TAG_OBJ, reqP);
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
-  gp->reqQueue.push_back(JSGenObj::AsyncGenReq{kind, roots[1], reqP});
+  gp->reqQueue.add(kind, roots[1], reqP);
   wbObj(genObj);
   if (!gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING)
     pumpAsyncGen(genObj);
