@@ -73,6 +73,7 @@ struct JSWasmMemoryState {
   bool alive = true;
   JSObject* self = nullptr;
   u32 realm = 0;  // where the next buffer belongs
+  std::thread::id thread = std::this_thread::get_id();  // the one that runs `rt`
 };
 
 struct JSWasmMemory {
@@ -740,23 +741,47 @@ static bool wasmFuncTypeHasV128(const rivr_wasm::FuncType& ft) {
 
 static constexpr uint64_t WASM_JS_MAX_PAGES = UINT32_MAX / rivr_wasm::Memory::PAGE_SIZE;
 
-static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
-  if (wm->state->bufferObj)
-    return wm->state->bufferObj;
+// A new buffer for a memory: of fixed length, or one that follows it
+static JSObject* wasmNewMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm, bool follows) {
   if (wm->mem->byteSize() > UINT32_MAX)
     rt->throwRangeError("WebAssembly.Memory.buffer: memory exceeds ArrayBuffer limit");
-  bool shared = wm->mem->isShared();
+  const bool shared = wm->mem->isShared();
   if (shared && !rt->sabProto)
     rt->initLazyGlobal("SharedArrayBuffer", rt->internGlobal("SharedArrayBuffer"));
   const WasmRealm in(rt, wm->state->realm);
+  const u32 len = (u32)wm->mem->byteSize();
+  const u32 max = follows ? (u32)std::min<uint64_t>(UINT32_MAX, wm->mem->maxPages() * rivr_wasm::Memory::PAGE_SIZE) : len;
   JSObject* abObj = rt->newObject(0, shared ? rt->sabProto : rt->abProto);
-  u32 bl = (u32)wm->mem->byteSize();
-  uint64_t maxBytes64 = wm->mem->hasMax() ? wm->mem->maxPages() * (uint64_t)rivr_wasm::Memory::PAGE_SIZE : (uint64_t)bl;
-  u32 maxBl = maxBytes64 > UINT32_MAX ? UINT32_MAX : (u32)maxBytes64;
-  attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(
-      abObj, JSArrayBuffer{wm->mem->data(), bl, shared, maxBl, false, false, true});
+  auto* ab = attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj, JSArrayBuffer{wm->mem->data(), len, shared, max, follows, false, true});
+  ab->owner = wm->state->self;
+  ObjSlabPool::writeBarrier(abObj);
+  if (follows) {
+    rivr_wasm::Memory* mem = wm->mem.get();
+    ab->hostResize = [mem](u32 to) {
+      const size_t now = mem->byteSize();
+      return to >= now && to % rivr_wasm::Memory::PAGE_SIZE == 0 && mem->grow((to - now) / rivr_wasm::Memory::PAGE_SIZE) >= 0;
+    };
+    if (shared) {
+      ab->hostLength = [mem] { return (u32)mem->byteSize(); };
+      ab->hostSized = &rt->hostSized;
+      rt->hostSized.push_back(ab);
+    }
+  }
   wm->state->bufferObj = abObj;
+  ObjSlabPool::writeBarrier(wm->state->self);
+  if (shared) {
+    const JSVal v = fromPtr(TAG_OBJ, abObj);
+    natObjectFreeze(rt, JS_UNDEF, &v, 1);
+  }
   return abObj;
+}
+// WebAssembly JS API, refresh the memory buffer: shared memory that has grown has a new buffer, the old one stays as it is
+static JSObject* wasmEnsureMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm) {
+  JSObject* now = wm->state->bufferObj;
+  const auto* ab = now ? asNative<JSArrayBuffer, NK_ARRAYBUFFER>(now) : nullptr;
+  if (ab && (ab->resizable || ab->byteLen == wm->mem->byteSize()))
+    return now;
+  return wasmNewMemoryBuffer(rt, wm, false);
 }
 
 static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory> mem) {
@@ -764,29 +789,26 @@ static JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory
   JSObject* o = rt->newObject(0, rt->wasmMemoryProto);
   auto st = std::make_shared<JSWasmMemoryState>();
   st->rt = rt;
-  st->bufferObj = nullptr;
-  st->alive = true;
   st->self = o;
   st->realm = rt->curRealm;
   attachNative<JSWasmMemory, NK_WASM_MEMORY>(o, JSWasmMemory{mem, st});
   mem->addGrowCallback([st](uint8_t* newBase, size_t newBytes, bool shared) {
-    if (!st->alive)
+    // Other threads see that shared memory has grown in syncHostLengths()
+    if (!st->alive || (shared && st->thread != std::this_thread::get_id()))
       return;
     if (!shared) {
       st->realm = st->rt->curRealm;
       ObjSlabPool::writeBarrier(st->self);
     }
-    if (!st->bufferObj)
-      return;
-    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(st->bufferObj);
+    auto* ab = st->bufferObj ? asNative<JSArrayBuffer, NK_ARRAYBUFFER>(st->bufferObj) : nullptr;
     if (!ab)
       return;
-    if (shared) {
+    if (ab->resizable) {
       ab->data = newBase;
-      ab->byteLen = (u32)newBytes;
-      st->rt->taEpoch++;
+      st->rt->setBufferLength(*ab, (u32)std::min<size_t>(newBytes, UINT32_MAX));
     } else {
-      st->rt->detachArrayBuffer(st->bufferObj);
+      if (!shared)
+        st->rt->detachArrayBuffer(st->bufferObj);
       st->bufferObj = nullptr;
     }
   });
@@ -843,6 +865,28 @@ static JSVal natWasmMemoryBuffer(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSObject* buf = wasmEnsureMemoryBuffer(rt, wm);
   ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
   return fromPtr(TAG_OBJ, buf);
+}
+
+// toFixedLengthBuffer() and toResizableBuffer()
+template <bool Follows>
+static JSVal natWasmMemoryTo(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  auto* wm = asNativeVal<JSWasmMemory, NK_WASM_MEMORY>(th);
+  if (!wm)
+    rt->throwTypeError("The receiver is not a WebAssembly.Memory");
+  JSObject* old = wasmEnsureMemoryBuffer(rt, wm);
+  const auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(old);
+  if (ab->resizable == Follows)
+    return fromPtr(TAG_OBJ, old);
+  if (Follows && !wm->mem->hasMax())
+    rt->throwTypeError("WebAssembly.Memory.toResizableBuffer(): the memory has no maximum");
+  JSVal root = fromPtr(TAG_OBJ, old);
+  GcFrame gf{rt->gcTop, &root, 1};
+  rt->gcTop = &gf;
+  JSObject* made = wasmNewMemoryBuffer(rt, wm, Follows);
+  rt->gcTop = gf.prev;
+  if (!ab->shared)
+    rt->detachArrayBuffer(old);
+  return fromPtr(TAG_OBJ, made);
 }
 
 static JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -2496,7 +2540,7 @@ static void initWebAssemblyGlobal(JSRuntime* rt) {
   addBuiltinAccsH(rt, rt->wasmInstanceProto, {{"exports", natWasmInstanceExports, nullptr}});
   addClass("Memory", natWasmMemoryCtor, rt->wasmMemoryProto);
   addBuiltinAccsH(rt, rt->wasmMemoryProto, {{"buffer", natWasmMemoryBuffer, nullptr}});
-  addBuiltinMethodsH(rt, rt->wasmMemoryProto, {{"grow", natWasmMemoryGrow, 1}});
+  addBuiltinMethodsH(rt, rt->wasmMemoryProto, {{"grow", natWasmMemoryGrow, 1}, {"toFixedLengthBuffer", natWasmMemoryTo<false>}, {"toResizableBuffer", natWasmMemoryTo<true>}});
   addClass("Table", natWasmTableCtor, rt->wasmTableProto);
   addBuiltinAccsH(rt, rt->wasmTableProto, {{"length", natWasmTableLength, nullptr}});
   addBuiltinMethodsH(rt, rt->wasmTableProto,
@@ -2802,7 +2846,7 @@ static int runWasmJsTests(bool verifyIr) {
       new Int32Array(sbuf1)[0] = 98765;
       check("smem_grow", smem.grow(1) === 1);
       const sbuf2 = smem.buffer;
-      check("smem_inplace", sbuf2 === sbuf1 && sbuf1.byteLength === 131072 && new Int32Array(sbuf1)[0] === 98765);
+      check("smem_new_buffer", sbuf2 !== sbuf1 && sbuf1.byteLength === 65536 && sbuf2.byteLength === 131072 && new Int32Array(sbuf2)[0] === 98765);
       check("smem_nomax", catches(() => new WebAssembly.Memory({ initial: 1, shared: true }), TypeError));
 
       const m64 = new WebAssembly.Memory({ initial: 1n, maximum: 3n, address: "i64" });

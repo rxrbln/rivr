@@ -405,8 +405,6 @@ int64_t Memory::grow(uint64_t delta) {
     std::lock_guard<std::mutex> lk(_mu);
     uint64_t cap = _is64 ? MAX_PAGES_64 : MAX_PAGES;
     prevPages = _pages.load(std::memory_order_relaxed);
-    if (delta == 0)
-      return (int64_t)prevPages;
     if (delta > _maxPages || prevPages > _maxPages - delta || prevPages + delta > cap)
       return -1;
 
@@ -416,7 +414,9 @@ int64_t Memory::grow(uint64_t delta) {
         return -1;
     }
     newBytes = (size_t)nextPages * PAGE_SIZE;
-    if (_guarded) {
+    if (!delta) {
+      // The storage stays, but the script gets a new buffer
+    } else if (_guarded) {
 #ifdef RIVR_WASM_HAS_GUARD_MEM
       if (mprotect(_base + (size_t)prevPages * PAGE_SIZE, (size_t)delta * PAGE_SIZE, PROT_READ | PROT_WRITE) != 0)
         return -1;

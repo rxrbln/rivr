@@ -152,6 +152,8 @@ static inline bool isInt32Val(JSVal v) {
   return isHeapVal(v) ? (ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT) : (ARR_HAS_NON_NUM | ARR_HAS_NON_INT);
 }
 static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16, TA_HAS_VIEWS = 32;  // TA_HAS_VIEWS: see newTypedView
+// Out of the bounds of its buffer, or this is detached. On a buffer with maxByteLength; its length follows the buffer
+static constexpr u32 TA_OOB = 64, TA_RESIZABLE = 128, TA_TRACKS = 256;
 static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF = 64, STR_BUF_TAIL = 128,
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192,
                      STR_BUF_OWNED = 16384, STR_LIT_ATOM = 32768;
@@ -596,9 +598,11 @@ struct JSTypedArray {
   void* data;
   JSTypedArray* backing;
   u32 flags;
+  u32 viewLen;  // with TA_RESIZABLE: length and place it was made with, len and byteOffset are 0 out of bounds
   JSTypedArray* nextFree;
   JSObject* bufferObj;
   u32 byteOffset;
+  u32 viewOffset;
   JSObject* namedProps;
 };
 static_assert(std::is_standard_layout_v<JSTypedArray>, "JSTypedArray must be standard layout");
@@ -2092,6 +2096,7 @@ struct JSWeakMap {
 struct JSWeakSet {
   std::unordered_set<JSVal> entries;
 };
+struct JSDataView;
 struct JSArrayBuffer {
   uint8_t* data = nullptr;
   u32 byteLen = 0;
@@ -2102,14 +2107,55 @@ struct JSArrayBuffer {
   bool external = false;
   bool manyViews = false;          // typed arrays; else `view` is the only one, if it still lives
   JSTypedArray* view = nullptr;
+  std::vector<JSTypedArray*> views = {};  // with maxByteLength: all, and some that are gone
+  JSDataView* dataViews = nullptr;
+  // External data that the owner can make longer or shorter: resize() and grow() ask, other threads may have done it
+  std::function<bool(u32)> hostResize = {};
+  std::function<u32()> hostLength = {};
+  std::vector<JSArrayBuffer*>* hostSized = nullptr;  // the list of its runtime, with hostLength
+  JSObject* owner = nullptr;  // lives as long as the buffer
   void addView(JSTypedArray* t) {
-    manyViews |= view && view != t;
-    view = t;
+    if (!resizable) {
+      manyViews |= view && view != t;
+      view = t;
+      return;
+    }
+    if (views.size() == views.capacity() && !views.empty()) {
+      std::sort(views.begin(), views.end());
+      views.erase(std::unique(views.begin(), views.end()), views.end());
+      views.erase(std::remove_if(views.begin(), views.end(), [this](const JSTypedArray* v) { return !has(v); }), views.end());
+      views.reserve(std::max<size_t>(8, views.size() * 2));
+    }
+    views.push_back(t);
+  }
+  bool has(const JSTypedArray* t) const {
+    return (t->flags & GC_LIVE) && t->bufferObj && asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj) == this;
   }
 };
+// byteOffset, byteLen and data are those of now, 0 out of bounds. Compiled code reads byteLen and data
 struct JSDataView {
   JSObject* bufferObj = nullptr;
   u32 byteOffset = 0, byteLen = 0;
+  uint8_t* data = nullptr;
+  u32 viewOffset = 0, viewLen = 0;
+  bool tracks = false, oob = false;
+  JSArrayBuffer* buffer = nullptr;  // whose list it is in, until that is gone
+  JSDataView *prev = nullptr, *next = nullptr;
+  // Length and place on the buffer as it is now
+  void place() {
+    const u64 end = (u64)viewOffset + (tracks ? 0 : viewLen);
+    oob = buffer->detached || end > buffer->byteLen;
+    byteOffset = oob ? 0 : viewOffset;
+    byteLen = oob ? 0 : tracks ? buffer->byteLen - viewOffset : viewLen;
+    data = oob || !buffer->data ? nullptr : buffer->data + viewOffset;
+  }
+  void unlink() {
+    if (!buffer)
+      return;
+    (prev ? prev->next : buffer->dataViews) = next;
+    if (next)
+      next->prev = prev;
+  }
 };
 struct Upval;
 // The exports of a module as the members of its namespace object, in the order of their names
@@ -3822,30 +3868,6 @@ struct JSRuntime : JSIntrinsics {
       return fromPtr(TAG_OBJ, bigIntProto);
     return JS_NULL;
   }
-  inline u32 taLiveLen(JSTypedArray* t) const {
-    if (!t || !t->data)
-      return 0;
-    if (t->bufferObj) {
-      auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj);
-      if (!ab || ab->detached || !ab->data)
-        return 0;
-      if (t->byteOffset > ab->byteLen)
-        return 0;
-      u32 esz = (t->kind == TA_F64 || t->kind == TA_I64 || t->kind == TA_U64)   ? 8u
-                : (t->kind == TA_I32 || t->kind == TA_U32 || t->kind == TA_F32) ? 4u
-                : (t->kind == TA_I16 || t->kind == TA_U16 || t->kind == TA_F16) ? 2u
-                                                                                : 1u;
-      u32 avail = (u32)((ab->byteLen - t->byteOffset) / esz);
-      return std::min(t->len, avail);
-    }
-    return t->len;
-  }
-  // An empty view keeps its place as long as the buffer reaches it
-  u32 taLiveOffset(JSTypedArray* t) const {
-    if (!t->len && t->bufferObj && t->byteOffset > asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj)->byteLen)
-      return 0;
-    return !t->len || taLiveLen(t) ? t->byteOffset : 0;
-  }
   inline JSVal arrGetAt(JSArray* a, u32 idx) const {
     if (a->flags & ARR_I32)
       return (idx < a->len && idx < a->cap) ? fromNum((double)reinterpret_cast<const int32_t*>(a->data)[idx]) : JS_UNDEF;
@@ -4283,6 +4305,7 @@ struct JSRuntime : JSIntrinsics {
   static constexpr u32 PROTO_PROP_EPOCHS = 256u;
   static constexpr u32 SHAPE_NUM_EPOCHS = 256u;
   u64 protoEpoch = 1, numFieldEpoch = 1, objMetaEpoch = 1, taEpoch = 1, shapeGuardEpoch = 1;
+  u64 taLenEpoch = 1;  // a typed array has got another length or place, other than by a store to a variable
   u32 slowCallEpoch = 0;
   u64 protoPropEpoch[PROTO_PROP_EPOCHS];
   u64 shapeNumEpoch[SHAPE_NUM_EPOCHS];
@@ -5143,6 +5166,7 @@ struct JSRuntime : JSIntrinsics {
     return execTimedOut || (execDeadlineMs > 0.0 && now >= execDeadlineMs);
   }
   [[gnu::noinline, gnu::cold]] void checkExecDeadlineSlow() {
+    syncHostLengths();  // a loop can wait for it
     if (pastDeadline()) {
       execTimedOut = true;
       execTickCounter = UINT32_MAX;  // the next tick of compiled code looks again: a host function can have caught the error
@@ -5410,6 +5434,9 @@ struct JSRuntime : JSIntrinsics {
         break;
       case NK_DATAVIEW:
         markObj(static_cast<JSDataView*>(o->nativeData)->bufferObj);
+        break;
+      case NK_ARRAYBUFFER:
+        markObj(static_cast<JSArrayBuffer*>(o->nativeData)->owner);
         break;
       case NK_PROXY: {
         auto* pr = static_cast<JSProxy*>(o->nativeData);
@@ -8229,6 +8256,8 @@ struct JSRuntime : JSIntrinsics {
     noteBytes(allocLen);
     JSObject* o = newObject(0, shared ? sabProto : abProto);
     uint8_t* data = (uint8_t*)std::calloc(allocLen ? allocLen : 1, 1);
+    if (!data)
+      throwRangeError("Array buffer allocation failed");
     attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(
         o, JSArrayBuffer{data, byteLen, shared, resizable ? allocLen : byteLen, resizable, false});
     return o;
@@ -8277,6 +8306,54 @@ struct JSRuntime : JSIntrinsics {
     asNative<JSArrayBuffer, NK_ARRAYBUFFER>(ab)->manyViews = (t->flags & TA_HAS_VIEWS) != 0;
     return ab;
   }
+  static void placeView(JSTypedArray& t, const JSArrayBuffer& ab) {
+    const u32 esz = taElemSize(t.kind);
+    const bool tracks = (t.flags & TA_TRACKS) != 0, oob = t.viewOffset + (tracks ? 0 : (u64)t.viewLen * esz) > ab.byteLen;
+    t.byteOffset = oob ? 0 : t.viewOffset;
+    t.len = oob ? 0 : tracks ? (ab.byteLen - t.viewOffset) / esz : t.viewLen;
+    t.data = oob ? nullptr : ab.data + t.viewOffset;
+    t.flags = oob ? t.flags | TA_OOB : t.flags & ~TA_OOB;
+  }
+  std::vector<JSArrayBuffer*> hostSized;  // those with hostLength
+  // Takes over the lengths that other threads gave to shared memory. Whether one has changed
+  bool syncHostLengths() {
+    bool any = false;
+    for (JSArrayBuffer* ab : hostSized)
+      if (const u32 len = ab->hostLength(); len != ab->byteLen) {
+        setBufferLength(*ab, len);
+        any = true;
+      }
+    return any;
+  }
+  // The buffer has got longer or shorter: its views follow it, go out of bounds or come back
+  void setBufferLength(JSArrayBuffer& ab, u32 byteLen) {
+    ab.byteLen = byteLen;
+    for (JSTypedArray* t : ab.views)
+      if (ab.has(t))
+        placeView(*t, ab);
+    for (JSDataView* d = ab.dataViews; d; d = d->next)
+      d->place();
+    taLenEpoch++;
+  }
+  JSObject* newDataView(JSObject* abObj, u32 byteOff, u32 len, bool tracks = false) {
+    JSVal root = fromPtr(TAG_OBJ, abObj);
+    GcFrame gf{gcTop, &root, 1};
+    gcTop = &gf;
+    JSObject* o = newObject(0, dvProto);
+    gcTop = gf.prev;
+    JSDataView* d = attachNative<JSDataView, NK_DATAVIEW>(o);
+    d->bufferObj = abObj;
+    d->viewOffset = byteOff;
+    d->viewLen = len;
+    d->tracks = tracks;
+    d->buffer = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj);
+    d->next = d->buffer->dataViews;
+    if (d->next)
+      d->next->prev = d;
+    d->buffer->dataViews = d;
+    d->place();
+    return o;
+  }
   // The caller has freed or moved the data. The views get empty here, compiled code reads their length directly.
   void detachArrayBuffer(JSObject* abObj) {
     auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj);
@@ -8289,7 +8366,13 @@ struct JSRuntime : JSIntrinsics {
       setTypedBuffer(&t, abObj);
       t.data = nullptr;
       t.len = t.byteOffset = 0;
+      t.flags |= TA_OOB;
     };
+    for (JSTypedArray* t : std::exchange(ab->views, {}))
+      empty(*t);
+    for (JSDataView* d = ab->dataViews; d; d = d->next)
+      d->place();
+    taLenEpoch++;
     if (ab->manyViews)
       taPool.forEachChunk([&](JSTypedArray* c, size_t n) { std::for_each(c, c + n, empty); });
     else if (ab->view)
@@ -9635,20 +9718,27 @@ struct JSRuntime : JSIntrinsics {
     setRealm(t);
     return t;
   }
-  JSTypedArray* newTypedFromBuffer(u32 k, JSObject* abObj, u32 byteOff, u32 len) {
+  JSTypedArray* newTypedFromBuffer(u32 k, JSObject* abObj, u32 byteOff, u32 len, bool tracks = false) {
     allocSinceGC++;
     taAllocSinceGC++;
     JSTypedArray* t = taPool.alloc();
     noteTypedArray();
     t->kind = k;
     t->len = len;
-    t->data = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj)->data + byteOff;
+    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj);
+    t->data = ab->data + byteOff;
     t->backing = nullptr;
     t->flags = GC_LIVE;
     t->bufferObj = abObj;
-    asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj)->addView(t);
+    ab->addView(t);
     t->byteOffset = byteOff;
     t->namedProps = nullptr;
+    if (ab->resizable) {
+      t->flags |= TA_RESIZABLE | (tracks ? TA_TRACKS : 0);
+      t->viewOffset = byteOff;
+      t->viewLen = len;
+      placeView(*t, *ab);
+    }
     setRealm(t);
     return t;
   }
@@ -11476,7 +11566,7 @@ struct JSRuntime : JSIntrinsics {
         if (pid < propNames.size() && !propIsSym[pid]) {
           double dn = 0.0;
           if (isCanonicalNumericIndex(propNames[pid], dn)) {
-            u32 llen = taLiveLen(t);
+            u32 llen = t->len;
             int64_t i = (int64_t)dn;
             if (!std::isfinite(dn) || dn < 0.0 || dn >= (double)llen || (double)i != dn)
               return JS_UNDEF;
@@ -11484,11 +11574,11 @@ struct JSRuntime : JSIntrinsics {
           }
         }
         if (pid == propLength)
-          return fromNum((double)taLiveLen(t));
+          return fromNum((double)t->len);
         if (pid == propByteLength)
-          return fromNum((double)taLiveLen(t) * taElemSize(t->kind));
+          return fromNum((double)t->len * taElemSize(t->kind));
         if (pid == propByteOffset)
-          return fromNum((double)taLiveOffset(t));
+          return fromNum((double)t->byteOffset);
         if (pid == propBuffer)
           return fromPtr(TAG_OBJ, getTypedBuffer(t));
         pv = taProtoValFor(t);
@@ -11587,7 +11677,7 @@ struct JSRuntime : JSIntrinsics {
         if (pid < propNames.size() && !propIsSym[pid]) {
           double dn = 0.0;
           if (isCanonicalNumericIndex(propNames[pid], dn)) {
-            u32 llen = taLiveLen(t);
+            u32 llen = t->len;
             int64_t i = (int64_t)dn;
             return std::isfinite(dn) && dn >= 0.0 && (double)i == dn && (uint64_t)i < llen;
           }
@@ -11883,7 +11973,7 @@ struct JSRuntime : JSIntrinsics {
       if (pid == propLength) {
         if (ic)
           ic->icFlags |= IC_LEN_TA;
-        return fromNum((double)taLiveLen(t));
+        return fromNum((double)t->len);
       }
       if (__builtin_expect(pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX, 0)) {
         if (ic)
@@ -11891,9 +11981,9 @@ struct JSRuntime : JSIntrinsics {
         return getElem(objVal, fromNum((double)propArrIdx[pid]));
       }
       if (pid == propByteLength)
-        return fromNum((double)taLiveLen(t) * taElemSize(t->kind));
+        return fromNum((double)t->len * taElemSize(t->kind));
       if (pid == propByteOffset)
-        return fromNum((double)taLiveOffset(t));
+        return fromNum((double)t->byteOffset);
       if (pid == propBuffer)
         return fromPtr(TAG_OBJ, getTypedBuffer(t));
       JSVal prVal = taProtoValFor(t);
@@ -13015,7 +13105,9 @@ struct JSRuntime : JSIntrinsics {
           return getProp(objVal, internProp(ks));
       }
       recElem(ic, t->kind);
-      u32 llen = taLiveLen(t);
+      if (dn >= (double)t->len && (t->flags & TA_RESIZABLE))
+        syncHostLengths();
+      u32 llen = t->len;
       if (!std::isfinite(dn) || dn < 0.0 || dn >= (double)llen)
         return JS_UNDEF;
       int64_t i = (int64_t)dn;
@@ -13154,7 +13246,9 @@ struct JSRuntime : JSIntrinsics {
       } else if (t->kind == TA_I64 || t->kind == TA_U64) {
         toBigIntValue(val);
       }
-      u32 llen = taLiveLen(t);
+      if (dn >= (double)t->len && (t->flags & TA_RESIZABLE))
+        syncHostLengths();
+      u32 llen = t->len;
       if (!(dn >= 0.0 && dn < (double)llen) || dn != (double)(int64_t)dn) {
         if (ic)
           ic->sawOob = true;
@@ -13490,7 +13584,7 @@ struct JSRuntime : JSIntrinsics {
           if (isNum(idxVal))
             dn = asNum(idxVal);
           int64_t i = (int64_t)dn;
-          if (std::isfinite(dn) && dn >= 0.0 && (double)i == dn && (uint64_t)i < taLiveLen(t)) {
+          if (std::isfinite(dn) && dn >= 0.0 && (double)i == dn && (uint64_t)i < t->len) {
             if (strict)
               throwTypeError("Cannot delete indexed property of TypedArray");
             return JS_FALSE;
@@ -14122,7 +14216,7 @@ struct JSRuntime : JSIntrinsics {
           double dn = 0.0;
           if (isCanonicalNumericIndex(ks, dn)) {
             int64_t i = (int64_t)dn;
-            u32 llen = taLiveLen(t);
+            u32 llen = t->len;
             return (std::isfinite(dn) && dn >= 0.0 && (double)i == dn && (uint64_t)i < llen) ? JS_TRUE : JS_FALSE;
           }
           if (ks == "length" || ks == "byteLength" || ks == "byteOffset" || ks == "buffer")
@@ -16097,18 +16191,21 @@ static JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   flattenInto(rt, c.roots[1], at, c.self(), 1, a[0], c.roots[2]);
   return c.done(c.roots[1]);
 }
+static JSTypedArray* taThis(JSRuntime* rt, JSVal th, const char* what);
 // Shared predicate/iteration loop for Array and TypedArray (modes: 0=forEach, 1=every, 2=some, 3=find, 4=findIndex, 5=findLast, 6=findLastIndex)
 static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isTa, int mode) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
+  if (isTa)
+    taThis(rt, th, "method");
   const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if ((isTa && !isTag(th, TAG_TYPED)) || cb == JS_UNDEF)
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Array predicate method requires a function");
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTa && !isObjectLike(th))
     th = rt->boxPrimitive(th);
   bool isArr = !isTa && isTag(th, TAG_ARR);
-  uint64_t len = isTa ? rt->taLiveLen(asPtr<JSTypedArray>(th)) : (isArr ? asPtr<JSArray>(th)->len : toGenericLen(rt, th));
+  uint64_t len = isTa ? asPtr<JSTypedArray>(th)->len : (isArr ? asPtr<JSArray>(th)->len : toGenericLen(rt, th));
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
@@ -16436,7 +16533,7 @@ static JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isObjectLike(th))
     th = rt->boxPrimitive(th);
   bool isArr = isTag(th, TAG_ARR), isTa = isTag(th, TAG_TYPED);
-  uint64_t len = isArr ? asPtr<JSArray>(th)->len : (isTa ? rt->taLiveLen(asPtr<JSTypedArray>(th)) : toGenericLen(rt, th));
+  uint64_t len = isArr ? asPtr<JSArray>(th)->len : (isTa ? asPtr<JSTypedArray>(th)->len : toGenericLen(rt, th));
   if (len == 0)
     return fromNum(-1.0);
   JSVal target = n > 0 ? a[0] : JS_UNDEF;
@@ -16450,6 +16547,8 @@ static JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     else
       s = std::min<int64_t>((int64_t)len - 1, idxFromNum(d));
   }
+  if (isTa)  // elements that are gone are not found
+    s = std::min<int64_t>(s, (int64_t)asPtr<JSTypedArray>(th)->len - 1);
   JSArray* arr = isArr ? asPtr<JSArray>(th) : nullptr;
   bool hasHoles = isArr && (arr->flags & ARR_SPARSE) != 0;
   for (int64_t i = s; i >= 0; i--) {
@@ -16487,8 +16586,9 @@ static JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (i-- < 0)
       rt->throwTypeError("Reduce of empty array with no initial value");
   }
+  const bool isTa = isTag(c.self(), TAG_TYPED);
   for (; i >= 0; i--)
-    if (JSVal v; c.get(i, v)) {
+    if (JSVal v = JS_UNDEF; c.get(i, v) || isTa) {
       JSVal ca[4] = {c.roots[2], v, fromNum((double)i), c.self()};
       c.roots[2] = rt->call(a[0], JS_UNDEF, ca, 4);
     }
@@ -16522,6 +16622,51 @@ static JSVal natArrKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt-
 static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeArrayIter(arrThis(rt, th, "entries"), 2); }
 
 // TypedArray builtins
+static inline bool taIsBig(u32 kind) { return kind == TA_I64 || kind == TA_U64; }
+// ValidateTypedArray: what the methods of typed arrays are called on
+static JSTypedArray* taThis(JSRuntime* rt, JSVal th, const char* what) {
+  if (!isTag(th, TAG_TYPED))
+    rt->throwTypeError("this is not a typed array.");
+  JSTypedArray* t = asPtr<JSTypedArray>(th);
+  if (t->flags & TA_OOB)
+    rt->throwTypeError(std::string("Cannot perform %TypedArray%.prototype.") + what + " on a detached or out-of-bounds ArrayBuffer");
+  return t;
+}
+// What the constructor of a class made, for at least len elements
+static JSTypedArray* taMade(JSRuntime* rt, JSVal v, double len) {
+  if (!isTag(v, TAG_TYPED) || (asPtr<JSTypedArray>(v)->flags & TA_OOB) || asPtr<JSTypedArray>(v)->len < len)
+    rt->throwTypeError("The constructor did not return a typed array of the length");
+  return asPtr<JSTypedArray>(v);
+}
+// A method of arrays as that of typed arrays
+template <JSNativeFn Fn>
+static JSVal natTaLike(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  taThis(rt, th, "method");
+  return Fn(rt, th, a, n);
+}
+static double toIndexNum(JSRuntime* rt, JSVal v, const char* msg) {
+  const double d = v == JS_UNDEF ? 0.0 : rt->toNumberVal(v), t = std::isnan(d) ? 0.0 : std::trunc(d) + 0.0;
+  if (t < 0.0 || t > 9007199254740991.0)
+    rt->throwRangeError(msg);
+  return t;
+}
+// A typed array on a buffer, without hasLen as long as this reaches
+static JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool hasLen, double len) {
+  auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj);
+  const u32 esz = taElemSize(kind);
+  if (ab->detached)
+    rt->throwTypeError("Cannot construct TypedArray on detached ArrayBuffer");
+  if (byteOff > ab->byteLen)
+    rt->throwRangeError("Invalid TypedArray byteOffset");
+  const u32 off = (u32)byteOff;
+  if (!hasLen && !ab->resizable && ab->byteLen % esz)
+    rt->throwRangeError("The byte length of the buffer should be a multiple of the element size");
+  if (!hasLen)
+    return fromPtr(TAG_TYPED, rt->newTypedFromBuffer(kind, abObj, off, (ab->byteLen - off) / esz, ab->resizable));
+  if (len * esz > ab->byteLen - off)
+    rt->throwRangeError("Invalid TypedArray length");
+  return fromPtr(TAG_TYPED, rt->newTypedFromBuffer(kind, abObj, off, (u32)len));
+}
 // The elements of an iterable or else of an object like an array
 [[gnu::noinline]] static std::vector<JSVal> typedSourceItems(JSRuntime* rt, JSVal src) {
   const JSVal symIt = rt->getProp(src, rt->propSymIterator);
@@ -16555,18 +16700,13 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
       rt->throwRangeError(std::move(msg));
     return (u32)t;
   };
-  if (auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(a[0])) {
-    if (ab->detached)
-      rt->throwTypeError("Cannot construct TypedArray on detached ArrayBuffer");
-    JSObject* abObj = asPtr<JSObject>(a[0]);
-    u32 esz = taElemSize(kind);
-    u32 boff = (n > 1 && a[1] != JS_UNDEF) ? toIndex(a[1], "Invalid TypedArray byteOffset") : 0u;
-    if (boff > ab->byteLen || (boff % esz) != 0)
-      rt->throwRangeError("Invalid TypedArray byteOffset");
-    u32 len = (n > 2 && a[2] != JS_UNDEF) ? toIndex(a[2], "Invalid TypedArray length") : ((ab->byteLen - boff) / esz);
-    if ((uint64_t)boff + (uint64_t)len * esz > ab->byteLen)
-      rt->throwRangeError("Invalid TypedArray length");
-    return fromPtr(TAG_TYPED, rt->newTypedFromBuffer(kind, abObj, boff, len));
+  if (asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(a[0])) {
+    const double boff = toIndexNum(rt, n > 1 ? a[1] : JS_UNDEF, "Invalid TypedArray byteOffset");
+    if (std::fmod(boff, taElemSize(kind)) != 0)
+      rt->throwRangeError("The byte offset of a TypedArray should be a multiple of the element size");
+    const bool hasLen = n > 2 && a[2] != JS_UNDEF;
+    const double len = hasLen ? toIndexNum(rt, a[2], "Invalid TypedArray length") : 0;  // may run code
+    return taOnBuffer(rt, kind, asPtr<JSObject>(a[0]), boff, hasLen, len);
   }
   if (isTag(a[0], TAG_ARR)) {
     JSArray* src = asPtr<JSArray>(a[0]);
@@ -16578,6 +16718,10 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
   }
   if (isTag(a[0], TAG_TYPED)) {
     JSTypedArray* src = asPtr<JSTypedArray>(a[0]);
+    if (src->flags & TA_OOB)
+      rt->throwTypeError("Cannot construct a TypedArray from one on a detached or too short ArrayBuffer");
+    if (taIsBig(src->kind) != taIsBig(kind))
+      rt->throwTypeError("Cannot mix BigInt and other types, use explicit conversions");
     JSTypedArray* t = rt->newTypedArray(kind, src->len);
     JSVal tv = fromPtr(TAG_TYPED, t);
     if (src->kind == kind) {
@@ -16609,8 +16753,7 @@ static JSVal natTaCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->throwTypeError("TypedArray.of requires a constructor");
   JSVal lenV = fromNum((double)n);
   JSVal out = rt->construct(th, &lenV, 1);
-  if (!isTag(out, TAG_TYPED))
-    rt->throwTypeError("TypedArray.of constructor did not return a TypedArray");
+  taMade(rt, out, n);
   GcFrame gf{rt->gcTop, &out, 1};
   rt->gcTop = &gf;
   for (u32 i = 0; i < n; i++)
@@ -16630,8 +16773,7 @@ static JSVal natTaCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   std::vector<JSVal> items = typedSourceItems(rt, a[0]);
   JSVal lenV = fromNum((double)items.size());
   JSVal out = rt->construct(th, &lenV, 1);
-  if (!isTag(out, TAG_TYPED))
-    rt->throwTypeError("TypedArray.from constructor did not return a TypedArray");
+  taMade(rt, out, (double)items.size());
   JSVal roots[3] = {out, mapFn, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
@@ -16877,17 +17019,16 @@ static JSVal natUint8SetFromHex(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
   return fromPtr(TAG_OBJ, res);
 }
 static JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    return th;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t len = rt->taLiveLen(t);
-  const bool big = t->kind == TA_I64 || t->kind == TA_U64;
+  JSTypedArray* t = taThis(rt, th, "fill");
+  const int64_t len = t->len;
+  const bool big = taIsBig(t->kind);
   const int64_t bv = big ? bigFromVal(rt->toBigIntValue(n > 0 ? a[0] : JS_UNDEF)).toI64() : 0;
   const double dv = big ? 0.0 : n > 0 ? rt->toNumberVal(a[0])
                                       : std::nan("");
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  const int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
   int64_t e = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
-  e = std::min<int64_t>(e, rt->taLiveLen(t));  // the conversions can change the buffer
+  taThis(rt, th, "fill");  // the conversions can change the buffer
+  e = std::min<int64_t>(e, t->len);
   if (big) {
     for (int64_t i = s; i < e; i++)
       ((int64_t*)t->data)[i] = bv;
@@ -16957,28 +17098,29 @@ static JSClosure* taDefaultCtor(JSRuntime* rt, u32 kind) {
   }
 }
 // The constructor of new typed arrays made from this one, undefined for the built-in one of the kind
-static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) {
-  JSVal ctor = rt->getProp(orig, rt->propConstructor);
-  JSClosure* defC = taDefaultCtor(rt, kind);
-  if (ctor == JS_UNDEF || ctor == fromPtr(TAG_FUNC, defC))
+// SpeciesConstructor: undefined for the default one
+static JSVal speciesCtor(JSRuntime* rt, JSVal orig, JSVal defCtor) {
+  const JSVal ctor = rt->getProp(orig, rt->propConstructor);
+  if (ctor == JS_UNDEF || ctor == defCtor)
     return JS_UNDEF;
   if (!isObjectLike(ctor))
     rt->throwTypeError("Species constructor is not an object");
-  JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
-  if (isNullish(sp) || sp == fromPtr(TAG_FUNC, defC))
+  const JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
+  if (isNullish(sp) || sp == defCtor)
     return JS_UNDEF;
   if (!isConstructorVal(rt, sp))
     rt->throwTypeError("Symbol.species is not a constructor");
   return sp;
 }
+static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) { return speciesCtor(rt, orig, fromPtr(TAG_FUNC, taDefaultCtor(rt, kind))); }
 static JSVal taSpeciesCreate(JSRuntime* rt, JSVal orig, u32 kind, u32 len) {
   const JSVal sp = taSpeciesCtor(rt, orig, kind);
   if (sp == JS_UNDEF)
     return fromPtr(TAG_TYPED, rt->newTypedArray(kind, len));
   JSVal lenV = fromNum((double)len);
   JSVal res = rt->construct(sp, &lenV, 1);
-  if (!isTag(res, TAG_TYPED) || asPtr<JSTypedArray>(res)->len < len)
-    rt->throwTypeError("TypedArray species constructor did not return a valid TypedArray");
+  if (taIsBig(taMade(rt, res, len)->kind) != taIsBig(kind))
+    rt->throwTypeError("TypedArray species constructor returned one with elements of the other type");
   return res;
 }
 // Calls Fn with numbers in place of the objects among the arguments of the bits in Mask (ToNumber). That runs
@@ -17005,155 +17147,164 @@ static JSVal natTaSubarray(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.subarray called on non-TypedArray");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t len = t->len;
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
-  u32 cnt = e > s ? (u32)(e - s) : 0;
+  const int64_t len = t->len;
+  const int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  const bool hasEnd = n > 1 && a[1] != JS_UNDEF, tracks = (t->flags & TA_TRACKS) && !hasEnd;
+  const int64_t e = hasEnd ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
+  const u32 cnt = e > s ? (u32)(e - s) : 0;
+  const double off = (double)(t->flags & TA_RESIZABLE ? t->viewOffset : t->byteOffset) + (double)s * taElemSize(t->kind);
   if (const JSVal sp = taSpeciesCtor(rt, th, t->kind); sp != JS_UNDEF) {
-    const double off = toNumber(rt->getProp(th, rt->internProp("byteOffset")));
-    JSVal args[3] = {rt->getProp(th, rt->internProp("buffer")), fromNum(off + (double)s * taElemSize(t->kind)), fromNum((double)cnt)};
+    JSVal args[3] = {fromPtr(TAG_OBJ, rt->getTypedBuffer(t)), fromNum(off), fromNum((double)cnt)};
     GcFrame gf{rt->gcTop, args, 3};
     rt->gcTop = &gf;
-    const JSVal out = rt->construct(sp, args, 3);
+    const JSVal out = rt->construct(sp, args, tracks ? 2 : 3);
     rt->gcTop = gf.prev;
-    if (!isTag(out, TAG_TYPED))
-      rt->throwTypeError("TypedArray species constructor did not return a valid TypedArray");
+    if (taIsBig(taMade(rt, out, 0)->kind) != taIsBig(t->kind))
+      rt->throwTypeError("TypedArray species constructor returned one with elements of the other type");
+    return out;
+  }
+  if (t->flags & (TA_RESIZABLE | TA_OOB)) {
+    const JSVal out = taOnBuffer(rt, t->kind, t->bufferObj, off, !tracks, cnt);
+    asPtr<JSTypedArray>(out)->flags |= t->flags & TA_BUFFER;
     return out;
   }
   return fromPtr(TAG_TYPED, rt->newTypedView(t, (u32)s, cnt));
 }
-static JSVal taClonePlain(JSRuntime* rt, JSVal th) {
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
+static JSVal taClonePlain(JSRuntime* rt, JSVal th, const char* what) {
+  const JSTypedArray* t = taThis(rt, th, what);
   JSTypedArray* out = rt->newTypedArray(t->kind, t->len);
   if (t->len)
     memcpy(out->data, t->data, (size_t)t->len * taElemSize(t->kind));
   return fromPtr(TAG_TYPED, out);
 }
 static JSVal natTaSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    rt->throwTypeError("TypedArray.prototype.slice called on non-TypedArray");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  u32 llen = rt->taLiveLen(t);
-  if (t->bufferObj) {
-    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj);
-    if (!ab || ab->detached)
-      rt->throwTypeError("TypedArray buffer is detached");
-  }
-  int64_t len = llen;
-  int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
-  u32 cnt = e > s ? (u32)(e - s) : 0;
+  JSTypedArray* t = taThis(rt, th, "slice");
+  const int64_t len = t->len;
+  const int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  const int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
+  const u32 cnt = e > s ? (u32)(e - s) : 0;
   JSVal ov = taSpeciesCreate(rt, th, t->kind, cnt);
-  if (!isTag(ov, TAG_TYPED))
+  if (!cnt)
     return ov;
+  taThis(rt, th, "slice");  // the code that ran can have changed the buffer
   JSTypedArray* out = asPtr<JSTypedArray>(ov);
-  u32 curLen = rt->taLiveLen(t), outLen = rt->taLiveLen(out);
-  u32 copyCnt = (s < (int64_t)curLen) ? std::min<u32>(cnt, std::min<u32>(curLen - (u32)s, outLen)) : 0;
-  if (copyCnt) {
-    if (out->kind == t->kind) {
-      u32 esz = taElemSize(t->kind);
-      memcpy(out->data, (uint8_t*)t->data + (size_t)s * esz, (size_t)copyCnt * esz);
-    } else {
-      for (u32 i = 0; i < copyCnt; i++)
-        rt->setElem(ov, fromNum((double)i), rt->getElem(th, fromNum((double)(s + i))));
-    }
+  const int64_t now = std::min<int64_t>(e, t->len) - s;
+  if (out->kind == t->kind && now > 0) {
+    const size_t esz = taElemSize(t->kind), bytes = std::min<size_t>((size_t)now, out->len) * esz;
+    const uint8_t* from = (const uint8_t*)t->data + (size_t)s * esz;
+    uint8_t* to = (uint8_t*)out->data;
+    if (to > from && to < from + bytes)  // byte after byte, by the standard
+      for (size_t i = 0; i < bytes; i++)
+        to[i] = from[i];
+    else
+      memmove(to, from, bytes);
+  } else if (now > 0) {
+    GcFrame gf{rt->gcTop, &ov, 1};
+    rt->gcTop = &gf;
+    for (int64_t i = 0; i < now; i++)
+      rt->setElem(ov, fromNum((double)i), rt->getElem(th, fromNum((double)(s + i))));
+    rt->gcTop = gf.prev;
   }
   return ov;
 }
 static JSVal natTaSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1)
-    return JS_UNDEF;
+  if (!isTag(th, TAG_TYPED))
+    rt->throwTypeError("this is not a typed array.");
   JSTypedArray* dst = asPtr<JSTypedArray>(th);
-  double od = n > 1 ? toNumber(a[1]) : 0.0;
-  if (std::isnan(od))
-    od = 0.0;
-  if (od < 0.0 || !std::isfinite(od))
+  const double off = n > 1 ? rt->toNumberVal(a[1]) : 0.0, od = std::isnan(off) ? 0.0 : std::trunc(off);
+  if (od < 0.0)
     rt->throwRangeError("Offset is out of bounds");
-  u32 dlen = rt->taLiveLen(dst);
-  if (od > (double)dlen)
-    rt->throwRangeError("Offset is out of bounds");
-  u32 off = (u32)od;
-  if (isTag(a[0], TAG_ARR)) {
-    JSArray* src = asPtr<JSArray>(a[0]);
-    if (src->len > dlen - off)
-      rt->throwRangeError("Source is too large");
-    for (u32 i = 0; i < src->len; i++)
-      rt->setElem(th, fromNum((double)(off + i)), rt->arrRead(src, i));
-  } else if (isTag(a[0], TAG_TYPED)) {
-    JSTypedArray* src = asPtr<JSTypedArray>(a[0]);
-    u32 slen = rt->taLiveLen(src);
-    if (slen > dlen - off)
-      rt->throwRangeError("Source is too large");
+  taThis(rt, th, "set");
+  const double room = (double)dst->len - od;
+  if (n > 0 && isTag(a[0], TAG_TYPED)) {
+    const JSTypedArray* src = asPtr<JSTypedArray>(a[0]);
+    if (src->flags & TA_OOB)
+      rt->throwTypeError("Cannot perform %TypedArray%.prototype.set from a detached or out-of-bounds ArrayBuffer");
+    if (taIsBig(src->kind) != taIsBig(dst->kind))
+      rt->throwTypeError("Cannot mix BigInt and other types, use explicit conversions");
+    const u32 len = src->len;
+    if (len > room)
+      rt->throwRangeError("Offset is out of bounds");
+    uint8_t* to = (uint8_t*)dst->data + (size_t)od * taElemSize(dst->kind);
+    const uint8_t* from = (const uint8_t*)src->data;
+    const size_t fromBytes = (size_t)len * taElemSize(src->kind), toBytes = (size_t)len * taElemSize(dst->kind);
     if (src->kind == dst->kind) {
-      if (slen > 0) {
-        u32 esz = taElemSize(dst->kind);
-        memmove((uint8_t*)dst->data + (size_t)off * esz, src->data, (size_t)slen * esz);
-      }
-    } else {
-      const uint8_t* sb = (const uint8_t*)src->data;
-      const uint8_t* se = sb + (size_t)src->len * taElemSize(src->kind);
-      const uint8_t* db = (const uint8_t*)dst->data + (size_t)off * taElemSize(dst->kind);
-      const uint8_t* de = db + (size_t)src->len * taElemSize(dst->kind);
-      if (sb < de && db < se) {
-        std::vector<JSVal> tmp(src->len);
-        for (u32 i = 0; i < src->len; i++)
-          tmp[i] = rt->getElem(a[0], fromNum((double)i));
-        for (u32 i = 0; i < src->len; i++)
-          rt->setElem(th, fromNum((double)(off + i)), tmp[i]);
-      } else {
-        for (u32 i = 0; i < src->len; i++)
-          rt->setElem(th, fromNum((double)(off + i)), rt->getElem(a[0], fromNum((double)i)));
-      }
+      if (len)
+        memmove(to, from, fromBytes);
+      return JS_UNDEF;
     }
+    JSVal sv = a[0];
+    if (from < to + toBytes && to < from + fromBytes)
+      sv = taClonePlain(rt, sv, "set");
+    GcFrame gf{rt->gcTop, &sv, 1};
+    rt->gcTop = &gf;
+    for (u32 i = 0; i < len; i++)
+      rt->setElem(th, fromNum(od + i), rt->getElem(sv, fromNum((double)i)));
+    rt->gcTop = gf.prev;
+    return JS_UNDEF;
   }
-  return JS_UNDEF;
+  if (n < 1 || isNullish(a[0]))
+    rt->throwTypeError("Cannot convert undefined or null to object");
+  ArrLike src(rt, a[0], "set");
+  if (src.len > room)
+    rt->throwRangeError("Offset is out of bounds");
+  const bool arr = isTag(src.self(), TAG_ARR);
+  for (int64_t i = 0; i < src.len; i++) {
+    JSVal v = JS_UNDEF;
+    if (!arr)
+      v = rt->getElem(src.self(), fromNum((double)i));
+    else
+      src.get(i, v);
+    rt->setElem(th, fromNum(od + (double)i), v);
+  }
+  return src.done(JS_UNDEF);
 }
 static JSVal natTaAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    return JS_UNDEF;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t idx = n > 0 ? idxFromNum(toNumber(a[0])) : 0;
+  const int64_t len = taThis(rt, th, "at")->len;
+  int64_t idx = n > 0 ? idxFromNum(rt->toNumberVal(a[0])) : 0;
   if (idx < 0)
-    idx += (int64_t)t->len;
-  return (idx >= 0 && (uint64_t)idx < t->len) ? rt->getElem(th, fromNum((double)idx)) : JS_UNDEF;
+    idx += len;
+  return idx >= 0 && idx < len ? rt->getElem(th, fromNum((double)idx)) : JS_UNDEF;
 }
 static JSVal natTaIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1)
+  const JSTypedArray* t = taThis(rt, th, "indexOf");
+  const u32 len = t->len;
+  if (!len || n < 1)
     return fromNum(-1.0);
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), t->len) : 0;
-  for (u32 i = (u32)s; i < t->len; i++)
+  const int64_t s = n > 1 ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  for (u32 i = (u32)s; i < std::min(len, t->len); i++)
     if (rt->evalBin(B_SEQ, rt->getElem(th, fromNum((double)i)), a[0]) == JS_TRUE)
       return fromNum((double)i);
   return fromNum(-1.0);
 }
 static JSVal natTaIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1)
+  const u32 len = taThis(rt, th, "includes")->len;
+  if (!len)
     return JS_FALSE;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  int64_t s = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(toNumber(a[1])), t->len) : 0;
-  for (u32 i = (u32)s; i < t->len; i++)
-    if (jsSameValueZero(rt->getElem(th, fromNum((double)i)), a[0]))
+  const JSVal want = n > 0 ? a[0] : JS_UNDEF;
+  const int64_t s = n > 1 ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  for (u32 i = (u32)s; i < len; i++)
+    if (jsSameValueZero(rt->getElem(th, fromNum((double)i)), want))
       return JS_TRUE;
   return JS_FALSE;
 }
 static JSVal natTaJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    return fromPtr(TAG_STR, rt->newString(""));
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  std::string sep = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : ",";
+  const JSTypedArray* t = taThis(rt, th, "join");
+  const u32 len = t->len;
+  const std::string sep = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : ",";
   std::string out;
-  for (u32 i = 0; i < t->len; i++) {
+  for (u32 i = 0; i < len; i++) {
     if (i)
       out += sep;
-    out += rt->toString(rt->getElem(th, fromNum((double)i)));
+    if (out.size() > kMaxStrLen)
+      rt->throwRangeError("Invalid string length");
+    if (i < t->len)
+      out += rt->toString(rt->getElem(th, fromNum((double)i)));
   }
   return fromPtr(TAG_STR, rt->newString(out));
 }
-static JSVal natTaReverse(JSRuntime*, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_TYPED))
-    return th;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
+static JSVal natTaReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  JSTypedArray* t = taThis(rt, th, "reverse");
   u32 esz = taElemSize(t->kind);
   uint8_t* p = (uint8_t*)t->data;
   uint8_t tmp[8];
@@ -17167,15 +17318,15 @@ static JSVal natTaReverse(JSRuntime*, JSVal th, const JSVal*, u32) {
   return th;
 }
 static JSVal natTaCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    rt->throwTypeError("this is not a typed array.");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  const int64_t len = rt->taLiveLen(t);
-  int64_t to = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
-  int64_t from = n > 1 ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
-  int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
-  // valueOf() of an argument may have detached or shrunk the buffer
-  const int64_t now = std::min<int64_t>(len, rt->taLiveLen(t)), cnt = std::min({fin - from, len - to, now - from, now - to});
+  JSTypedArray* t = taThis(rt, th, "copyWithin");
+  const int64_t len = t->len;
+  const int64_t to = n > 0 ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  const int64_t from = n > 1 ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : 0;
+  const int64_t fin = n > 2 && a[2] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[2])), len) : len;
+  if (std::min(fin - from, len - to) <= 0)
+    return th;
+  taThis(rt, th, "copyWithin");  // valueOf() of an argument can have changed the buffer
+  const int64_t now = std::min<int64_t>(len, t->len), cnt = std::min({fin - from, len - to, now - from, now - to});
   const size_t esz = taElemSize(t->kind);
   if (cnt > 0)
     memmove((char*)t->data + to * esz, (const char*)t->data + from * esz, (size_t)cnt * esz);
@@ -17197,15 +17348,13 @@ static int cmpFloatElem(const void* a, const void* b) {
   return (x > y) - (x < y);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natTaSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    return th;
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
   const JSVal cmp = n ? rt->asFunc(a[0]) : JS_UNDEF;
   if (n && a[0] != JS_UNDEF && cmp == JS_UNDEF)
     rt->throwTypeError("The comparison function must be a function or undefined");
+  JSTypedArray* t = taThis(rt, th, "sort");
   if (t->len <= 1)
     return th;
-  if (!isTag(cmp, TAG_FUNC)) {
+  if (cmp == JS_UNDEF) {
     int (*qcmp)(const void*, const void*) = nullptr;
     size_t esz = 0;
     switch (t->kind) {
@@ -17237,10 +17386,10 @@ static int cmpFloatElem(const void* a, const void* b) {
   rt->gcTop = &gf;
   GcFrame gf2{rt->gcTop, vals.data(), vals.size()};
   rt->gcTop = &gf2;
-  if (isTag(cmp, TAG_FUNC))
+  if (cmp != JS_UNDEF)
     stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
       JSVal ca[2] = {x, y};
-      return toNumber(rt->call(cmp, JS_UNDEF, ca, 2)) < 0.0;
+      return rt->toNumberVal(rt->call(cmp, JS_UNDEF, ca, 2)) < 0.0;
     });
   else if (t->kind == TA_I64 || t->kind == TA_U64)
     stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
@@ -17257,102 +17406,99 @@ static int cmpFloatElem(const void* a, const void* b) {
         return std::signbit(dx) && !std::signbit(dy);
       return dx < dy;
     });
-  for (u32 i = 0; i < t->len; i++)
+  for (u32 i = 0; i < vals.size() && i < t->len; i++)
     rt->setElem(th, fromNum((double)i), vals[i]);
   rt->gcTop = gf.prev;
   return th;
 }
 static JSVal natTaToSorted(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    rt->throwTypeError("TypedArray.prototype.toSorted called on non-TypedArray");
-  JSVal copy = taClonePlain(rt, th);
-  return natTaSort(rt, copy, a, n);
+  if (n > 0 && a[0] != JS_UNDEF && !rt->isCallable(a[0]))
+    rt->throwTypeError("The comparison function must be a function or undefined");
+  return natTaSort(rt, taClonePlain(rt, th, "toSorted"), a, n);
 }
 static JSVal natTaToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_TYPED))
-    rt->throwTypeError("TypedArray.prototype.toReversed called on non-TypedArray");
-  JSVal copy = taClonePlain(rt, th);
-  return natTaReverse(rt, copy, nullptr, 0);
+  return natTaReverse(rt, taClonePlain(rt, th, "toReversed"), nullptr, 0);
 }
 static JSVal natTaWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED))
-    rt->throwTypeError("TypedArray.prototype.with called on non-TypedArray");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  const u32 len = rt->taLiveLen(t);
+  const JSTypedArray* t = taThis(rt, th, "with");
+  const u32 len = t->len;
   int64_t idx = n > 0 ? idxFromNum(rt->toNumberVal(a[0])) : 0;
   if (idx < 0)
     idx += len;
   JSVal v = n > 1 ? a[1] : JS_UNDEF;
-  if (t->kind != TA_I64 && t->kind != TA_U64)
-    v = fromNum(rt->toNumberVal(v));
-  // The conversions may have made the buffer shorter
-  const u32 live = std::min(rt->taLiveLen(t), len);
-  if (idx < 0 || idx >= live)
+  v = taIsBig(t->kind) ? rt->toBigIntValue(v) : fromNum(rt->toNumberVal(v));
+  // The conversions may have changed the length of the buffer
+  if (idx < 0 || idx >= t->len)
     rt->throwRangeError("Invalid index in TypedArray.prototype.with");
-  JSTypedArray* out = rt->newTypedArray(t->kind, len);
+  const u32 live = std::min(t->len, len);
+  if (live < len && taIsBig(t->kind))
+    rt->throwTypeError("Cannot convert undefined to a BigInt");
+  GcFrame gf{rt->gcTop, &v, 1};
+  rt->gcTop = &gf;
+  const JSVal out = fromPtr(TAG_TYPED, rt->newTypedArray(t->kind, len));
   if (live)
-    memcpy(out->data, t->data, (size_t)live * taElemSize(t->kind));
-  rt->setElem(fromPtr(TAG_TYPED, out), fromNum((double)idx), v);
-  return fromPtr(TAG_TYPED, out);
+    memcpy(asPtr<JSTypedArray>(out)->data, t->data, (size_t)live * taElemSize(t->kind));
+  for (u32 i = live; i < len; i++)
+    rt->setElem(out, fromNum((double)i), JS_UNDEF);
+  rt->setElem(out, fromNum((double)idx), v);
+  rt->gcTop = gf.prev;
+  return out;
+}
+// The function among the arguments of a method of typed arrays
+static JSVal taCallback(JSRuntime* rt, const JSVal* a, u32 n) {
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
+    rt->throwTypeError("The callback of a method of a typed array is not a function");
+  return cb;
 }
 static JSVal natTaMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
-    rt->throwTypeError("TypedArray.prototype.map requires a function");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
-  JSVal ov = taSpeciesCreate(rt, th, t->kind, t->len);
-  JSVal roots[4] = {th, cb, thisArg, ov};
+  const JSTypedArray* t = taThis(rt, th, "map");
+  const u32 len = t->len;
+  JSVal roots[4] = {th, taCallback(rt, a, n), n > 1 ? a[1] : JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  for (u32 i = 0; i < t->len; i++) {
-    JSVal ca[3] = {rt->getElem(th, fromNum((double)i)), fromNum((double)i), th};
-    rt->setElem(ov, fromNum((double)i), rt->call(roots[1], thisArg, ca, 3));
+  roots[3] = taSpeciesCreate(rt, th, t->kind, len);
+  for (u32 i = 0; i < len; i++) {
+    const JSVal iv = fromNum((double)i);
+    JSVal ca[3] = {rt->getElem(th, iv), iv, th};
+    rt->setElem(roots[3], iv, rt->call(roots[1], roots[2], ca, 3));
   }
   rt->gcTop = gf.prev;
-  return ov;
+  return roots[3];
 }
 static JSVal natTaFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
-    rt->throwTypeError("TypedArray.prototype.filter requires a function");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
-  std::vector<JSVal> kept;
-  JSVal roots[3] = {th, cb, thisArg};
-  GcFrame gf{rt->gcTop, roots, 3};
+  const JSTypedArray* t = taThis(rt, th, "filter");
+  const u32 len = t->len;
+  JSVal roots[5] = {th, taCallback(rt, a, n), n > 1 ? a[1] : JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
-  for (u32 i = 0; i < t->len; i++) {
-    JSVal el = rt->getElem(th, fromNum((double)i));
-    JSVal ca[3] = {el, fromNum((double)i), th};
-    if (isTruthy(rt->call(roots[1], thisArg, ca, 3)))
-      kept.push_back(el);
+  JSArray* kept = rt->newArray(0);
+  roots[3] = fromPtr(TAG_ARR, kept);
+  for (u32 i = 0; i < len; i++) {
+    const JSVal iv = fromNum((double)i);
+    roots[4] = rt->getElem(th, iv);
+    JSVal ca[3] = {roots[4], iv, th};
+    if (isTruthy(rt->call(roots[1], roots[2], ca, 3)))
+      rt->arrAppend(kept, roots[4]);
   }
-  GcFrame gf2{rt->gcTop, kept.data(), kept.size()};
-  rt->gcTop = &gf2;
-  JSVal ov = taSpeciesCreate(rt, th, t->kind, (u32)kept.size());
-  for (u32 i = 0; i < (u32)kept.size(); i++)
-    rt->setElem(ov, fromNum((double)i), kept[i]);
+  roots[4] = taSpeciesCreate(rt, th, t->kind, kept->len);
+  for (u32 i = 0; i < kept->len; i++)
+    rt->setElem(roots[4], fromNum((double)i), rt->arrGetAt(kept, i));
   rt->gcTop = gf.prev;
-  return ov;
+  return roots[4];
 }
 static JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
-    rt->throwTypeError("TypedArray.prototype.reduce requires a function");
-  JSTypedArray* t = asPtr<JSTypedArray>(th);
-  u32 i = 0;
-  JSVal acc = JS_UNDEF;
-  if (n >= 2)
-    acc = a[1];
-  else if (t->len > 0)
-    acc = rt->getElem(th, fromNum((double)(i++)));
-  else
-    rt->throwTypeError("Reduce of empty typed array with no initial value");
-  JSVal roots[3] = {th, cb, acc};
+  const u32 len = taThis(rt, th, "reduce")->len;
+  JSVal roots[3] = {th, taCallback(rt, a, n), n > 1 ? a[1] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  for (; i < t->len; i++) {
+  u32 i = 0;
+  if (n < 2) {
+    if (!len)
+      rt->throwTypeError("Reduce of empty typed array with no initial value");
+    roots[2] = rt->getElem(th, fromNum((double)i++));
+  }
+  for (; i < len; i++) {
     JSVal ca[4] = {roots[2], rt->getElem(th, fromNum((double)i)), fromNum((double)i), th};
     roots[2] = rt->call(roots[1], JS_UNDEF, ca, 4);
   }
@@ -18288,7 +18434,7 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       }
     }
   } else if (isTag(roots[1], TAG_TYPED)) {
-    u32 tlen = rt->taLiveLen(asPtr<JSTypedArray>(roots[1]));
+    u32 tlen = asPtr<JSTypedArray>(roots[1])->len;
     for (u32 i = 0; i < tlen; i++) {
       u32 pid = rt->internProp(std::to_string(i));
       if (isExcluded(pid))
@@ -20390,10 +20536,19 @@ static void destroyNativeObj(JSObject& o) {
     auto* ab = static_cast<JSArrayBuffer*>(o.nativeData);
     if (!ab->external)
       std::free(ab->data);
+    for (JSDataView* d = ab->dataViews; d; d = d->next)
+      d->buffer = nullptr;
+    if (auto* in = ab->hostSized)
+      in->erase(std::remove(in->begin(), in->end(), ab), in->end());
     delete ab;
     break;
   }
-  case NK_DATAVIEW: delete static_cast<JSDataView*>(o.nativeData); break;
+  case NK_DATAVIEW: {
+    auto* dv = static_cast<JSDataView*>(o.nativeData);
+    dv->unlink();
+    delete dv;
+    break;
+  }
   case NK_PROXY: delete static_cast<JSProxy*>(o.nativeData); break;
   case NK_PROMISE: delete static_cast<JSPromise*>(o.nativeData); break;
   case NK_GEN: delete static_cast<JSGenObj*>(o.nativeData); break;
@@ -22768,7 +22923,7 @@ static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t ba
     checkCircular();
     rt->jsonVisited.push_back(v);
     JSTypedArray* t = asPtr<JSTypedArray>(v);
-    u32 tlen = rt->taLiveLen(t);
+    u32 tlen = t->len;
     if (fastBufJson) {
       out += "{\"type\":\"Buffer\",\"data\":[";
       const uint8_t* p = (const uint8_t*)t->data;
@@ -23165,7 +23320,7 @@ struct JsonStringifyOpts {
         roots[3] = JS_UNDEF;
       }
     } else {
-      u32 tlen = rt->taLiveLen(asPtr<JSTypedArray>(roots[2]));
+      u32 tlen = asPtr<JSTypedArray>(roots[2])->len;
       for (u32 i = 0; i < tlen; i++) {
         std::string kn = std::to_string(i);
         roots[3] = fromPtr(TAG_STR, rt->newString(kn));
@@ -23909,7 +24064,7 @@ static JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n
       }
     }
   } else if (isTag(roots[0], TAG_TYPED)) {
-    u32 tlen = rt->taLiveLen(asPtr<JSTypedArray>(roots[0]));
+    u32 tlen = asPtr<JSTypedArray>(roots[0])->len;
     rt->arrEnsure(asPtr<JSArray>(roots[1]), tlen);
     for (u32 i = 0; i < tlen; i++) {
       JSVal ks = entries ? fromPtr(TAG_STR, rt->newString(std::to_string(i))) : JS_UNDEF;
@@ -24000,6 +24155,7 @@ static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return ov;
 }
 static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natTaIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natMapIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
@@ -24049,7 +24205,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
     rt->throwNotIterable(src);
   create(nullptr);
   const JSNativeFn nat = isTag(roots[2], TAG_FUNC) ? asPtr<JSClosure>(roots[2])->native : nullptr;
-  if (nat == natArrIter || nat == natStrIter || nat == natMapIter || nat == natSetIter) {
+  if (nat == natArrIter || nat == natTaIter || nat == natStrIter || nat == natMapIter || nat == natSetIter) {
     OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(src));
     GcFrame gfI{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gfI;
@@ -24709,6 +24865,10 @@ static JSVal natObjectGetOwnPropDescs(JSRuntime* rt, JSVal, const JSVal* a, u32 
   rt->gcTop = gf.prev;
   return all;
 }
+// ECMAScript, IsTypedArrayFixedLength
+static bool taFixedLength(const JSTypedArray* t) {
+  return !(t->flags & TA_RESIZABLE) || (!(t->flags & TA_TRACKS) && asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj)->shared);
+}
 static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u32 arrFl, const char* proxyErr) {
   if (n == 0)
     return JS_UNDEF;
@@ -24746,8 +24906,10 @@ static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u3
     JSObject* o;
     if (isTag(a[0], TAG_TYPED)) {
       JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
+      if (!taFixedLength(t))
+        rt->throwTypeError("Cannot prevent the extension of a typed array on a resizable ArrayBuffer");
       o = rt->typedNamedProps(t);
-      if (objFl != OBJ_NONEXT && rt->taLiveLen(t)) {
+      if (objFl != OBJ_NONEXT && t->len) {
         rt->setObjSlowFlags(o, OBJ_NONEXT);
         rt->throwTypeError(objFl & OBJ_FROZEN ? "Cannot freeze array buffer views with elements"
                                               : "Cannot seal array buffer views with elements");
@@ -24799,7 +24961,7 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
   }
   if (isTag(a[0], TAG_TYPED)) {
     JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
-    if (!t->namedProps || rt->taLiveLen(t))
+    if (!t->namedProps || t->len)
       return JS_FALSE;
     const JSVal props = fromPtr(TAG_OBJ, t->namedProps);
     return objIsRestrictedImpl(rt, &props, 1, frozen);
@@ -24906,9 +25068,11 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
   }
   if (isTag(v, TAG_TYPED)) {
     JSTypedArray* src = asPtr<JSTypedArray>(v);
+    if (src->flags & TA_OOB)
+      rt->throwVal(makeDomError(rt, "DataCloneError", "Cannot clone a typed array of a detached or too short ArrayBuffer"));
     JSObject* srcBuf = rt->getTypedBuffer(src);
     JSVal clonedBufV = structuredCloneRec(rt, fromPtr(TAG_OBJ, srcBuf), seen);
-    JSTypedArray* dst = rt->newTypedFromBuffer(src->kind, asPtr<JSObject>(clonedBufV), src->byteOffset, src->len);
+    JSTypedArray* dst = rt->newTypedFromBuffer(src->kind, asPtr<JSObject>(clonedBufV), src->byteOffset, src->len, (src->flags & TA_TRACKS) != 0);
     JSVal dv = fromPtr(TAG_TYPED, dst);
     seen[v] = dv;
     keepRoot(dv);
@@ -24948,9 +25112,10 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
       }
       case NK_DATAVIEW: {
         auto* sdv = static_cast<JSDataView*>(o->nativeData);
+        if (sdv->oob)
+          rt->throwVal(makeDomError(rt, "DataCloneError", "Cannot clone a DataView of a detached or too short ArrayBuffer"));
         JSVal clonedBufV = structuredCloneRec(rt, fromPtr(TAG_OBJ, sdv->bufferObj), seen);
-        JSObject* d = rt->newObject(0, rt->dvProto);
-        attachNative<JSDataView, NK_DATAVIEW>(d, JSDataView{asPtr<JSObject>(clonedBufV), sdv->byteOffset, sdv->byteLen});
+        JSObject* d = rt->newDataView(asPtr<JSObject>(clonedBufV), sdv->byteOffset, sdv->byteLen, sdv->tracks);
         JSVal dv = fromPtr(TAG_OBJ, d);
         seen[v] = dv;
         keepRoot(dv);
@@ -25064,8 +25229,9 @@ static JSVal natStructuredClone(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   for (size_t i = 0; i < moved.size(); i++) {
     auto* from = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(moved[i]);
     auto* to = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(made[i]);
-    to->byteLen = from->byteLen;
     to->external = false;
+    if (to->byteLen != from->byteLen)
+      rt->setBufferLength(*to, from->byteLen);
     rt->detachArrayBuffer(asPtr<JSObject>(moved[i]));
   }
   rt->vtop = savedTop;
@@ -25624,30 +25790,22 @@ static JSVal natFinRegUnregister(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
 }
 
 // --- ArrayBuffer & DataView Builtins (with ES2024 Resizable/Growable & transfer) ---
-[[gnu::noinline, gnu::cold]] static void parseMaxByteLenOpt(JSRuntime* rt, const JSVal* a, u32 n, int64_t len,
-                                                            bool& resizable, u32& maxLen) {
-  resizable = false;
-  maxLen = (u32)len;
-  if (n > 1 && isObjectLike(a[1])) {
-    JSVal mv = rt->getProp(a[1], rt->internProp("maxByteLength"));
-    if (mv != JS_UNDEF) {
-      double md = rt->toNumberVal(mv);
-      if (std::isnan(md) || md < 0.0 || md > 2147483647.0 || (int64_t)md < len)
-        rt->throwRangeError("Invalid maxByteLength");
-      resizable = true;
-      maxLen = (u32)(int64_t)md;
-    }
-  }
+// Length and, in `max`, the maxByteLength for a new buffer; a negative `max` is none
+static u32 bufferLengths(JSRuntime* rt, const JSVal* a, u32 n, double& max) {
+  const double len = toIndexNum(rt, n > 0 ? a[0] : JS_UNDEF, "Invalid array buffer length");
+  const JSVal mv = n > 1 && isObjectLike(a[1]) ? rt->getProp(a[1], rt->internProp("maxByteLength")) : JS_UNDEF;
+  max = mv == JS_UNDEF ? -1 : toIndexNum(rt, mv, "Invalid array buffer max length");
+  if (mv != JS_UNDEF && len > max)
+    rt->throwRangeError("Invalid array buffer max length");
+  if (std::max(len, max) > UINT32_MAX)
+    rt->throwRangeError("Array buffer allocation failed");
+  return (u32)len;
 }
 static JSVal natAbCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  double max;
+  const u32 len = bufferLengths(rt, a, n, max);
   rt->maybeGC();
-  int64_t len = n > 0 ? (int64_t)toNumber(a[0]) : 0;
-  if (len < 0)
-    rt->throwRangeError("Invalid ArrayBuffer length");
-  bool resizable = false;
-  u32 maxLen = (u32)len;
-  parseMaxByteLenOpt(rt, a, n, len, resizable, maxLen);
-  return fromPtr(TAG_OBJ, rt->newArrayBuffer((u32)len, false, resizable, maxLen));
+  return fromPtr(TAG_OBJ, rt->newArrayBuffer(len, false, max >= 0, max >= 0 ? (u32)max : len));
 }
 static JSVal natAbIsView(JSRuntime*, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
@@ -25656,16 +25814,20 @@ static JSVal natAbIsView(JSRuntime*, JSVal, const JSVal* a, u32 n) {
     return JS_TRUE;
   return JS_FALSE;
 }
-static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+template <bool Shared>
+static JSArrayBuffer* abThis(JSRuntime* rt, JSVal th) {
   auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(th);
-  if (!ab)
-    rt->throwTypeError("Not an ArrayBuffer");
-  return fromNum(ab->detached ? 0.0 : (double)ab->byteLen);
+  if (!ab || ab->shared != Shared)
+    rt->throwTypeError(Shared ? "Not a SharedArrayBuffer" : "Not an ArrayBuffer");
+  if (ab->hostLength)
+    rt->syncHostLengths();
+  return ab;
 }
+template <bool Shared>
+static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) { return fromNum((double)abThis<Shared>(rt, th)->byteLen); }
+template <bool Shared>
 [[gnu::noinline, gnu::cold]] static JSVal natAbMaxByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(th);
-  if (!ab)
-    rt->throwTypeError("Not an ArrayBuffer");
+  const auto* ab = abThis<Shared>(rt, th);
   return fromNum(ab->detached ? 0.0 : (double)ab->maxByteLen);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natAbResizable(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -25686,16 +25848,20 @@ static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     rt->throwTypeError("Not an ArrayBuffer");
   if (!ab->resizable)
     rt->throwTypeError("ArrayBuffer is not resizable");
+  const double nd = toIndexNum(rt, n > 0 ? a[0] : JS_UNDEF, "Invalid newByteLength for ArrayBuffer.prototype.resize");  // may run code
   if (ab->detached)
     rt->throwTypeError("Cannot resize a detached ArrayBuffer");
-  double nd = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
-  if (std::isnan(nd) || nd < 0.0 || nd > (double)ab->maxByteLen)
+  if (nd > (double)ab->maxByteLen)
     rt->throwRangeError("Invalid newByteLength for ArrayBuffer.prototype.resize");
-  u32 nl = (u32)(int64_t)nd;
-  if (nl < ab->byteLen && ab->data)
+  const u32 nl = (u32)nd;
+  if (ab->hostResize) {
+    if (!ab->hostResize(nl))
+      rt->throwRangeError("ArrayBuffer.prototype.resize: the memory cannot have this length");
+    return JS_UNDEF;
+  }
+  if (nl < ab->byteLen)
     memset(ab->data + nl, 0, ab->byteLen - nl);
-  ab->byteLen = nl;
-  rt->taEpoch++;
+  rt->setBufferLength(*ab, nl);
   return JS_UNDEF;
 }
 [[gnu::noinline, gnu::cold]] static JSVal abTransferImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool toFixed) {
@@ -25720,30 +25886,37 @@ static JSVal natAbByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 [[gnu::noinline, gnu::cold]] static JSVal natAbTransferToFixedLength(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return abTransferImpl(rt, th, a, n, true);
 }
+template <bool Shared>
 static JSVal natAbSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(th);
-  if (!ab)
-    rt->throwTypeError("Not an ArrayBuffer");
+  auto* ab = abThis<Shared>(rt, th);
   if (ab->detached)
     rt->throwTypeError("Cannot slice a detached ArrayBuffer");
-  int64_t len = ab->byteLen;
-  int64_t s = (n > 0 && a[0] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[0])), len) : 0;
-  int64_t e = (n > 1 && a[1] != JS_UNDEF) ? clampIdx(idxFromNum(toNumber(a[1])), len) : len;
-  u32 cnt = e > s ? (u32)(e - s) : 0;
-  JSObject* out = rt->newArrayBuffer(cnt, ab->shared);
-  if (cnt)
-    memcpy(asNative<JSArrayBuffer, NK_ARRAYBUFFER>(out)->data, ab->data + s, cnt);
-  return fromPtr(TAG_OBJ, out);
+  const int64_t len = ab->byteLen;
+  const int64_t s = n > 0 && a[0] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[0])), len) : 0;
+  const int64_t e = n > 1 && a[1] != JS_UNDEF ? clampIdx(idxFromNum(rt->toNumberVal(a[1])), len) : len;
+  const u32 cnt = e > s ? (u32)(e - s) : 0;
+  const JSVal ctor = rt->getObjProp(Shared ? rt->sabProto : rt->abProto, rt->propConstructor);
+  JSVal out;
+  if (const JSVal sp = speciesCtor(rt, th, ctor); sp == JS_UNDEF) {
+    out = fromPtr(TAG_OBJ, rt->newArrayBuffer(cnt, Shared));
+  } else {
+    const JSVal arg = fromNum((double)cnt);
+    out = rt->construct(sp, &arg, 1);
+  }
+  auto* to = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(out);
+  if (!to || to->shared != Shared || to->detached || to == ab || to->data == ab->data || to->byteLen < cnt)
+    rt->throwTypeError("The constructor of the species did not return another buffer of the length");
+  if (ab->detached)  // by the code that ran, which can also have made it shorter
+    rt->throwTypeError("Cannot slice a detached ArrayBuffer");
+  if (const int64_t now = std::min<int64_t>(e, ab->byteLen) - s; now > 0)
+    memcpy(to->data, ab->data + s, std::min((size_t)now, (size_t)cnt));
+  return out;
 }
 static JSVal natSabCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  double max;
+  const u32 len = bufferLengths(rt, a, n, max);
   rt->maybeGC();
-  int64_t len = n > 0 ? (int64_t)toNumber(a[0]) : 0;
-  if (len < 0)
-    rt->throwRangeError("Invalid SharedArrayBuffer length");
-  bool growable = false;
-  u32 maxLen = (u32)len;
-  parseMaxByteLenOpt(rt, a, n, len, growable, maxLen);
-  return fromPtr(TAG_OBJ, rt->newArrayBuffer((u32)len, true, growable, maxLen));
+  return fromPtr(TAG_OBJ, rt->newArrayBuffer(len, true, max >= 0, max >= 0 ? (u32)max : len));
 }
 [[gnu::noinline, gnu::cold]] static JSVal natSabGrowable(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* ab = asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(th);
@@ -25757,11 +25930,16 @@ static JSVal natSabCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->throwTypeError("Not a SharedArrayBuffer");
   if (!ab->resizable)
     rt->throwTypeError("SharedArrayBuffer is not growable");
-  double nd = n > 0 ? rt->toNumberVal(a[0]) : 0.0;
-  if (std::isnan(nd) || nd < (double)ab->byteLen || nd > (double)ab->maxByteLen)
+  const double nd = toIndexNum(rt, n > 0 ? a[0] : JS_UNDEF, "Invalid newByteLength for SharedArrayBuffer.prototype.grow");
+  rt->syncHostLengths();
+  if (nd < (double)ab->byteLen || nd > (double)ab->maxByteLen)
     rt->throwRangeError("Invalid newByteLength for SharedArrayBuffer.prototype.grow");
-  ab->byteLen = (u32)(int64_t)nd;
-  rt->taEpoch++;
+  if (ab->hostResize) {  // alone finds out what other threads do
+    if (!ab->hostResize((u32)nd))
+      rt->throwRangeError("SharedArrayBuffer.prototype.grow: the memory cannot have this length");
+    return JS_UNDEF;
+  }
+  rt->setBufferLength(*ab, (u32)nd);
   return JS_UNDEF;
 }
 
@@ -25806,15 +25984,32 @@ static T execAtomicPrim(T* p, AtomicOpKind op, T val, T rep) {
   return T{};
 }
 
-static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
-  if (n < 2 || !isTag(a[0], TAG_TYPED))
+static JSTypedArray* atomicsArray(JSRuntime* rt, JSVal v) {
+  if (!isTag(v, TAG_TYPED))
     rt->throwTypeError("Atomics requires an integer TypedArray");
-  JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
-  if (t->kind == TA_F32 || t->kind == TA_F64 || t->kind == TA_F16)
-    rt->throwTypeError("Atomics does not support floating-point TypedArrays");
-  int64_t idx = idxFromNum(rt->toNumberVal(a[1]));
-  if (idx < 0 || (uint64_t)idx >= t->len)
+  if (asPtr<JSTypedArray>(v)->flags & TA_OOB)
+    rt->throwTypeError("Cannot perform an operation of Atomics on a detached or out-of-bounds ArrayBuffer");
+  return asPtr<JSTypedArray>(v);
+}
+static size_t atomicsIndex(JSRuntime* rt, const JSTypedArray* t, JSVal v) {
+  rt->syncHostLengths();
+  const u32 len = t->len;
+  const double d = toIndexNum(rt, v, "Atomics index out of range");
+  if (d >= len)
     rt->throwRangeError("Atomics index out of range");
+  return (size_t)d;
+}
+// After conversions, which can have changed the buffer
+static void atomicsAgain(JSRuntime* rt, const JSTypedArray* t, size_t idx) {
+  atomicsArray(rt, fromPtr(TAG_TYPED, const_cast<JSTypedArray*>(t)));
+  if (idx >= t->len)
+    rt->throwRangeError("Atomics index out of range");
+}
+static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
+  JSTypedArray* t = atomicsArray(rt, n ? a[0] : JS_UNDEF);
+  if (t->kind == TA_F32 || t->kind == TA_F64 || t->kind == TA_F16 || t->kind == TA_U8C)
+    rt->throwTypeError("Atomics requires an integer TypedArray");
+  const size_t idx = atomicsIndex(rt, t, n > 1 ? a[1] : JS_UNDEF);
   bool isBig = (t->kind == TA_I64 || t->kind == TA_U64);
   uint64_t uv = 0, urep = 0;
   JSVal stored = n > 2 ? a[2] : JS_UNDEF;  // the result of store() is the value before it is cut to the element
@@ -25836,6 +26031,7 @@ static JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n)
     else
       urep = (uint64_t)(int64_t)toInt32(fromNum(rt->toNumberVal(rArg)));
   }
+  atomicsAgain(rt, t, idx);
   JSVal res = JS_UNDEF;
   switch (t->kind) {
   case TA_I8: res = fromNum((double)execAtomicPrim<int8_t>((int8_t*)t->data + idx, op, (int8_t)uv, (int8_t)urep)); break;
@@ -25861,30 +26057,28 @@ static JSVal natAtomicsIsLockFree(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 [[gnu::noinline, gnu::cold]] static const void* validateAtomicsWaitTarget(JSRuntime* rt, const JSVal* a, u32 n,
                                                                           bool requireShared, JSTypedArray*& outTa,
                                                                           size_t& outIdx, bool& isShared) {
-  if (n < 2 || !isTag(a[0], TAG_TYPED))
-    rt->throwTypeError("Atomics.wait/notify requires an Int32Array or BigInt64Array");
-  JSTypedArray* t = asPtr<JSTypedArray>(a[0]);
+  JSTypedArray* t = atomicsArray(rt, n ? a[0] : JS_UNDEF);
   if (t->kind != TA_I32 && t->kind != TA_I64)
     rt->throwTypeError("Atomics.wait/notify requires an Int32Array or BigInt64Array");
   auto* ab = t->bufferObj ? asNative<JSArrayBuffer, NK_ARRAYBUFFER>(t->bufferObj) : nullptr;
   isShared = (ab && ab->shared);
   if (requireShared && !isShared)
     rt->throwTypeError("Atomics.wait/waitAsync requires a SharedArrayBuffer");
-  int64_t idx = idxFromNum(rt->toNumberVal(a[1]));
-  if (idx < 0 || (uint64_t)idx >= t->len)
-    rt->throwRangeError("Atomics index out of range");
   outTa = t;
-  outIdx = (size_t)idx;
+  outIdx = atomicsIndex(rt, t, n > 1 ? a[1] : JS_UNDEF);
+  atomicsAgain(rt, t, outIdx);
   return (const uint8_t*)t->data + outIdx * taElemSize(t->kind);
 }
 [[gnu::noinline, gnu::cold]] static bool atomicsMatchesExpected(JSRuntime* rt, JSTypedArray* t, size_t idx,
                                                                 JSVal expVal) {
   if (t->kind == TA_I64) {
     int64_t exp = bigFromVal(rt->toBigIntValue(expVal)).toI64();
+    atomicsAgain(rt, t, idx);
     int64_t cur = __atomic_load_n((int64_t*)t->data + idx, __ATOMIC_SEQ_CST);
     return cur == exp;
   }
   int32_t exp = toInt32(fromNum(rt->toNumberVal(expVal)));
+  atomicsAgain(rt, t, idx);
   int32_t cur = __atomic_load_n((int32_t*)t->data + idx, __ATOMIC_SEQ_CST);
   return cur == exp;
 }
@@ -26025,18 +26219,20 @@ static JSVal natDvCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto* ab = n > 0 ? asNativeVal<JSArrayBuffer, NK_ARRAYBUFFER>(a[0]) : nullptr;
   if (!ab)
     rt->throwTypeError("First argument to DataView constructor must be an ArrayBuffer");
-  if (ab->detached)
-    rt->throwTypeError("Cannot construct DataView on detached ArrayBuffer");
-  JSObject* bufObj = asPtr<JSObject>(a[0]);
-  int64_t boff = (n > 1 && a[1] != JS_UNDEF) ? (int64_t)toNumber(a[1]) : 0;
-  if (boff < 0 || (uint64_t)boff > ab->byteLen)
-    rt->throwRangeError("Start offset is outside the bounds of the buffer");
-  int64_t blen = (n > 2 && a[2] != JS_UNDEF) ? (int64_t)toNumber(a[2]) : ((int64_t)ab->byteLen - boff);
-  if (blen < 0 || (uint64_t)(boff + blen) > ab->byteLen)
+  const double off = toIndexNum(rt, n > 1 ? a[1] : JS_UNDEF, "Start offset is outside the bounds of the buffer");
+  const auto check = [&] {
+    if (ab->detached)
+      rt->throwTypeError("Cannot construct DataView on detached ArrayBuffer");
+    if (off > ab->byteLen)
+      rt->throwRangeError("Start offset is outside the bounds of the buffer");
+  };
+  check();
+  const bool hasLen = n > 2 && a[2] != JS_UNDEF;
+  const double len = hasLen ? toIndexNum(rt, a[2], "Invalid DataView length") : 0;  // may run code
+  check();
+  if (off + len > ab->byteLen)
     rt->throwRangeError("Invalid DataView length");
-  JSObject* dv = rt->newObject(0, rt->dvProto);
-  attachNative<JSDataView, NK_DATAVIEW>(dv, JSDataView{bufObj, (u32)boff, (u32)blen});
-  return fromPtr(TAG_OBJ, dv);
+  return fromPtr(TAG_OBJ, rt->newDataView(asPtr<JSObject>(a[0]), (u32)off, hasLen ? (u32)len : ab->byteLen - (u32)off, !hasLen && ab->resizable));
 }
 static JSVal natTaBuffer(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
@@ -26047,18 +26243,18 @@ static JSVal natTaByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.byteLength requires a TypedArray");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  return fromNum((double)rt->taLiveLen(t) * taElemSize(t->kind));
+  return fromNum((double)t->len * taElemSize(t->kind));
 }
 static JSVal natTaByteOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.byteOffset requires a TypedArray");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  return fromNum((double)rt->taLiveOffset(t));
+  return fromNum((double)t->byteOffset);
 }
 static JSVal natTaLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("TypedArray.prototype.length requires a TypedArray");
-  return fromNum((double)rt->taLiveLen(asPtr<JSTypedArray>(th)));
+  return fromNum((double)asPtr<JSTypedArray>(th)->len);
 }
 static JSVal natTaToStringTag(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_TYPED))
@@ -26070,44 +26266,30 @@ static JSVal natTaToStringTag(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   u32 k = asPtr<JSTypedArray>(th)->kind;
   return fromPtr(TAG_STR, rt->newString(k < 12u ? kNames[k] : "TypedArray", true));
 }
-static JSVal natDvBuffer(JSRuntime*, JSVal th, const JSVal*, u32) {
+static JSDataView* dvThis(JSRuntime* rt, JSVal th) {
   auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
-  return dv ? fromPtr(TAG_OBJ, dv->bufferObj) : JS_UNDEF;
-}
-static JSDataView* dvAttached(JSRuntime* rt, JSVal th) {
-  auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
-  if (dv && asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj)->detached)
-    rt->throwTypeError("ArrayBuffer is detached");
+  if (!dv)
+    rt->throwTypeError("Not a DataView");
   return dv;
 }
-static JSVal natDvByteOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* dv = dvAttached(rt, th);
-  return fromNum(dv ? (double)dv->byteOffset : 0.0);
+static JSDataView* dvInBounds(JSRuntime* rt, JSDataView* dv) {
+  if (dv->oob)
+    rt->throwTypeError("The DataView is out of the bounds of its buffer, or this is detached");
+  return dv;
 }
-static JSVal natDvByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* dv = dvAttached(rt, th);
-  return fromNum(dv ? (double)dv->byteLen : 0.0);
-}
+static JSVal natDvBuffer(JSRuntime* rt, JSVal th, const JSVal*, u32) { return fromPtr(TAG_OBJ, dvThis(rt, th)->bufferObj); }
+static JSVal natDvByteOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) { return fromNum((double)dvInBounds(rt, dvThis(rt, th))->byteOffset); }
+static JSVal natDvByteLength(JSRuntime* rt, JSVal th, const JSVal*, u32) { return fromNum((double)dvInBounds(rt, dvThis(rt, th))->byteLen); }
 static inline bool hostIsLittleEndian() {
   uint16_t x = 1;
   return *(uint8_t*)&x == 1;
 }
-static uint8_t* dvBytePtr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, size_t sz) {
-  auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(th);
-  if (!dv)
-    rt->throwTypeError("Not a DataView");
-  auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj);
-  if (!ab || ab->detached || !ab->data)
-    rt->throwTypeError("ArrayBuffer is detached");
-  double d = n > 0 ? toNumber(a[0]) : 0.0;
-  if (std::isnan(d))
-    d = 0.0;
-  if (!std::isfinite(d) || d < 0.0 || d > (double)dv->byteLen)
-    rt->throwRangeError("Offset is outside the bounds of the DataView");
-  uint64_t off = (uint64_t)d;
-  if (off > dv->byteLen || sz > dv->byteLen - off || dv->byteOffset > ab->byteLen || off + sz > ab->byteLen - dv->byteOffset)
-    rt->throwRangeError("Offset is outside the bounds of the DataView");
-  return ab->data + dv->byteOffset + off;
+static constexpr const char* kDvRange = "Offset is outside the bounds of the DataView";
+// The bytes at an index, after all conversions: these can have changed the buffer
+static uint8_t* dvBytes(JSRuntime* rt, JSDataView* dv, double at, size_t sz) {
+  if (at + (double)sz > dvInBounds(rt, dv)->byteLen)
+    rt->throwRangeError(kDvRange);
+  return dv->data + (size_t)at;
 }
 static void copyEndian(void* dst, const void* src, size_t sz, bool le) {
   memcpy(dst, src, sz);
@@ -26115,45 +26297,45 @@ static void copyEndian(void* dst, const void* src, size_t sz, bool le) {
     std::reverse((uint8_t*)dst, (uint8_t*)dst + sz);
 }
 template <class T>
-static JSVal dvGetImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+static T dvGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSDataView* dv = dvThis(rt, th);
+  const double at = toIndexNum(rt, n > 0 ? a[0] : JS_UNDEF, kDvRange);
   T v{};
-  copyEndian(&v, dvBytePtr(rt, th, a, n, sizeof(T)), sizeof(T), n > 1 && isTruthy(a[1]));
-  return fromNum((double)v);
+  copyEndian(&v, dvBytes(rt, dv, at, sizeof(T)), sizeof(T), n > 1 && isTruthy(a[1]));
+  return v;
+}
+// `bits` converts the value, which may run code
+template <class T, class Conv>
+static JSVal dvSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, Conv bits) {
+  JSDataView* dv = dvThis(rt, th);
+  const double at = toIndexNum(rt, n > 0 ? a[0] : JS_UNDEF, kDvRange);
+  const T v = bits(n > 1 ? a[1] : JS_UNDEF);
+  copyEndian(dvBytes(rt, dv, at, sizeof(T)), &v, sizeof(T), n > 2 && isTruthy(a[2]));
+  return JS_UNDEF;
 }
 template <class T>
+static JSVal dvGetImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return fromNum((double)dvGet<T>(rt, th, a, n)); }
+template <class T>
 static JSVal dvSetImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  uint8_t* p = dvBytePtr(rt, th, a, n, sizeof(T));
-  double num = n > 1 ? toNumber(a[1]) : std::nan("");
-  T v{};
-  if constexpr (std::is_floating_point_v<T>)
-    v = (T)num;
-  else
-    v = (T)toInt32(fromNum(num));
-  copyEndian(p, &v, sizeof(T), n > 2 && isTruthy(a[2]));
-  return JS_UNDEF;
+  return dvSet<T>(rt, th, a, n, [&](JSVal v) {
+    const double d = rt->toNumberVal(v);
+    if constexpr (std::is_floating_point_v<T>)
+      return (T)d;
+    else
+      return (T)toInt32(fromNum(d));
+  });
 }
 template <bool Signed>
 static JSVal dvGetBig64Impl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  uint64_t u = 0;
-  copyEndian(&u, dvBytePtr(rt, th, a, n, 8), 8, n > 1 && isTruthy(a[1]));
+  const uint64_t u = dvGet<uint64_t>(rt, th, a, n);
   return rt->newBigInt(Signed ? VmBigInt::fromI64((int64_t)u) : VmBigInt::fromU64(u));
 }
-static JSVal natDvGetFloat16(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  uint16_t h = 0;
-  copyEndian(&h, dvBytePtr(rt, th, a, n, 2), 2, n > 1 && isTruthy(a[1]));
-  return fromNum(vmF16ToF64(h));
-}
+static JSVal natDvGetFloat16(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return fromNum(vmF16ToF64(dvGet<uint16_t>(rt, th, a, n))); }
 static JSVal natDvSetFloat16(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  uint8_t* p = dvBytePtr(rt, th, a, n, 2);
-  uint16_t h = vmF64ToF16(n > 1 ? rt->toNumberVal(a[1]) : std::nan(""));
-  copyEndian(p, &h, 2, n > 2 && isTruthy(a[2]));
-  return JS_UNDEF;
+  return dvSet<uint16_t>(rt, th, a, n, [&](JSVal v) { return vmF64ToF16(rt->toNumberVal(v)); });
 }
 static JSVal natDvSetBig64(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const uint64_t u = (uint64_t)bigFromVal(rt->toBigIntValue(n > 1 ? a[1] : JS_UNDEF)).toI64();
-  uint8_t* p = dvBytePtr(rt, th, a, n, 8);
-  copyEndian(p, &u, 8, n > 2 && isTruthy(a[2]));
-  return JS_UNDEF;
+  return dvSet<uint64_t>(rt, th, a, n, [&](JSVal v) { return (uint64_t)bigFromVal(rt->toBigIntValue(v)).toI64(); });
 }
 
 // --- Proxy & Reflect Builtins ---
@@ -26258,6 +26440,8 @@ static JSVal natReflectPreventExtensions(JSRuntime* rt, JSVal, const JSVal* a, u
     if (o->flags & OBJ_PROXY)
       return rt->proxyPreventExtensions(o) ? JS_TRUE : JS_FALSE;
   }
+  if (isTag(a[0], TAG_TYPED) && !taFixedLength(asPtr<JSTypedArray>(a[0])))
+    return JS_FALSE;
   natObjectPreventExtensions(rt, JS_UNDEF, a, 1);
   return JS_TRUE;
 }
@@ -26712,6 +26896,8 @@ static JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si) {
     si->idx = idx;
     return fromPtr(TAG_STR, ch);
   }
+  if (isTag(src, TAG_TYPED))
+    taThis(rt, src, "values");
   u32 len = isTag(src, TAG_ARR)     ? asPtr<JSArray>(src)->len
             : isTag(src, TAG_TYPED) ? asPtr<JSTypedArray>(src)->len
             : isTag(src, TAG_OBJ)   ? (u32)std::max(0.0, toNumber(rt->getObjProp(asPtr<JSObject>(src), rt->propLength)))
@@ -26834,6 +27020,7 @@ JSVal JSRuntime::makeArrayIter(JSVal src, u8 mode) {
 }
 
 static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
+static JSVal natTaIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
 JSVal JSRuntime::getIterator(JSVal iterable) {
   if (isNullish(iterable))
@@ -26847,7 +27034,9 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
   if (!isCallable(fn))
     throwNotIterable(iterable);
   JSNativeFn nat = nativeOf(fn);
-  if (((isTag(iterable, TAG_ARR) || isTag(iterable, TAG_TYPED)) && nat == natArrIter) ||
+  if (isTag(iterable, TAG_TYPED) && nat == natTaIter)
+    return natTaIter(this, iterable, nullptr, 0);
+  if ((isTag(iterable, TAG_ARR) && nat == natArrIter) ||
       (isTag(iterable, TAG_STR) && (nat == natStrIter || nat == natArrIter)))
     return makeArrayIter(iterable);
   JSVal it = call(fn, iterable, nullptr, 0);
@@ -26856,6 +27045,10 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
   return it;
 }
 
+static JSVal natTaIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  taThis(rt, th, "values");
+  return rt->makeSeqIter(th, 0, SIK_ARRAY);
+}
 static JSVal natArrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return rt->makeSeqIter(isTag(th, TAG_STR) ? th : arrThis(rt, th, "values"), 0, SIK_ARRAY); }
 static JSVal natStrIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (isNullish(th))
@@ -26879,7 +27072,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return set
     throwNotIterable(roots[0]);
   }
   JSNativeFn nat = nativeOf(fn);
-  if (nat == natArrIter || nat == natStrIter) {
+  if (nat == natArrIter || nat == natTaIter || nat == natStrIter) {
     if (isTag(roots[0], TAG_ARR) && nat == natArrIter) {
       JSArray* a = asPtr<JSArray>(roots[0]);
       if (!(a->flags & (ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32))) {
@@ -26906,9 +27099,9 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return set
       gcTop = gf.prev;
       return out;
     }
-    if (isTag(roots[0], TAG_TYPED) && nat == natArrIter) {
-      JSTypedArray* t = asPtr<JSTypedArray>(roots[0]);
-      u32 llen = taLiveLen(t);
+    if (isTag(roots[0], TAG_TYPED) && nat == natTaIter) {
+      JSTypedArray* t = taThis(this, roots[0], "values");
+      u32 llen = t->len;
       JSArray* acc = newArray(0);
       roots[1] = fromPtr(TAG_ARR, acc);
       arrEnsure(acc, llen);
@@ -28087,6 +28280,7 @@ void JSRuntime::drainMicrotasks() {
 }
 
 void JSRuntime::runEventLoop() {
+  syncHostLengths();
   runEventLoopTier1();
 }
 
@@ -28797,9 +28991,8 @@ static JSVal natTextDecDecode(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     ptr = ab->data;
     len = ab->byteLen;
   } else if (auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(a[0])) {
-    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj);
-    ptr = ab ? ab->data + dv->byteOffset : nullptr;
-    len = ab ? dv->byteLen : 0;
+    ptr = dv->data;
+    len = dv->byteLen;
   } else {
     rt->throwTypeError("TextDecoder.decode requires a BufferSource");
   }
@@ -29381,8 +29574,7 @@ static bool extractByteView(JSVal v, const uint8_t*& ptr, size_t& len) {
     return true;
   }
   if (auto* dv = asNativeVal<JSDataView, NK_DATAVIEW>(v)) {
-    auto* ab = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj);
-    ptr = ab ? ab->data + dv->byteOffset : nullptr;
+    ptr = dv->data;
     len = dv->byteLen;
     return true;
   }
@@ -32607,16 +32799,15 @@ void JSRuntime::initBuiltins() {
   setBuiltinProp(arrProto, propSymIterator, fnArrIter);
 
   addMethods(taProto, {{"fill", natTaFill, 1},
-                       {"subarray", natWithNumbers<natTaSubarray, 3>, 2},
-                       {"slice", natWithNumbers<natTaSlice, 3>, 2},
-                       {"set", natWithNumbers<natTaSet, 2>, 1},
-                       {"at", natWithNumbers<natTaAt, 1>, 1},
-                       {"indexOf", natWithNumbers<natTaIndexOf, 2>, 1},
-                       {"lastIndexOf", natArrLastIndexOf, 1},
-                       {"includes", natWithNumbers<natTaIncludes, 2>, 1},
+                       {"subarray", natTaSubarray, 2},
+                       {"slice", natTaSlice, 2},
+                       {"set", natTaSet, 1},
+                       {"at", natTaAt, 1},
+                       {"indexOf", natTaIndexOf, 1},
+                       {"lastIndexOf", natTaLike<natArrLastIndexOf>, 1},
+                       {"includes", natTaIncludes, 1},
                        {"join", natTaJoin, 1},
-                       {"toString", natTaJoin},
-                       {"toLocaleString", natArrToLocaleString},
+                       {"toLocaleString", natTaLike<natArrToLocaleString>},
                        {"reverse", natTaReverse},
                        {"copyWithin", natTaCopyWithin, 2},
                        {"sort", natTaSort, 1},
@@ -32626,7 +32817,7 @@ void JSRuntime::initBuiltins() {
                        {"map", natTaMap, 1},
                        {"filter", natTaFilter, 1},
                        {"reduce", natTaReduce, 1},
-                       {"reduceRight", natArrReduceRight, 1},
+                       {"reduceRight", natTaLike<natArrReduceRight>, 1},
                        {"forEach", natSeqPred<true, 0>, 1},
                        {"every", natSeqPred<true, 1>, 1},
                        {"some", natSeqPred<true, 2>, 1},
@@ -32634,9 +32825,10 @@ void JSRuntime::initBuiltins() {
                        {"findIndex", natSeqPred<true, 4>, 1},
                        {"findLast", natSeqPred<true, 5>, 1},
                        {"findLastIndex", natSeqPred<true, 6>, 1},
-                       {"values", natArrIter},
-                       {"keys", natArrKeys},
-                       {"entries", natArrEntries}});
+                       {"values", natTaIter},
+                       {"keys", natTaLike<natArrKeys>},
+                       {"entries", natTaLike<natArrEntries>}});
+  setBuiltinProp(taProto, internProp("toString"), getObjProp(arrProto, internProp("toString")));
   defineBuiltinAccH(this, taProto, propBuffer, natTaBuffer, false);
   defineBuiltinAccH(this, taProto, propByteLength, natTaByteLength, false);
   defineBuiltinAccH(this, taProto, propByteOffset, natTaByteOffset, false);
@@ -33066,11 +33258,11 @@ void JSRuntime::initBuiltins() {
                             {"getOrInsertComputed", natWeakMapGetOrInsertComputed, 2}});
   addMethods(weakSetProto, {{"add", natWeakSetAdd, 1}, {"has", natWeakSetHas, 1}, {"delete", natWeakSetDelete, 1}});
 
-  defineBuiltinAccH(this, abProto, propByteLength, natAbByteLength, false);
-  addAccs(abProto, {{"maxByteLength", natAbMaxByteLength, nullptr},
+  defineBuiltinAccH(this, abProto, propByteLength, natAbByteLength<false>, false);
+  addAccs(abProto, {{"maxByteLength", natAbMaxByteLength<false>, nullptr},
                     {"resizable", natAbResizable, nullptr},
                     {"detached", natAbDetached, nullptr}});
-  addMethods(abProto, {{"slice", natWithNumbers<natAbSlice, 3>, 2},
+  addMethods(abProto, {{"slice", natAbSlice<false>, 2},
                        {"resize", natAbResize, 1},
                        {"transfer", natAbTransfer},
                        {"transferToFixedLength", natAbTransferToFixedLength}});
@@ -33078,26 +33270,26 @@ void JSRuntime::initBuiltins() {
   defineBuiltinAccH(this, dvProto, propBuffer, natDvBuffer, false);
   defineBuiltinAccH(this, dvProto, propByteOffset, natDvByteOffset, false);
   defineBuiltinAccH(this, dvProto, propByteLength, natDvByteLength, false);
-  addMethods(dvProto, {{"getInt8", natWithNumbers<dvGetImpl<int8_t>, 1>, 1},
-                       {"getUint8", natWithNumbers<dvGetImpl<uint8_t>, 1>, 1},
-                       {"getInt16", natWithNumbers<dvGetImpl<int16_t>, 1>, 1},
-                       {"getUint16", natWithNumbers<dvGetImpl<uint16_t>, 1>, 1},
-                       {"getInt32", natWithNumbers<dvGetImpl<int32_t>, 1>, 1},
-                       {"getUint32", natWithNumbers<dvGetImpl<uint32_t>, 1>, 1},
-                       {"getFloat32", natWithNumbers<dvGetImpl<float>, 1>, 1},
-                       {"getFloat64", natWithNumbers<dvGetImpl<double>, 1>, 1},
-                       {"getFloat16", natWithNumbers<natDvGetFloat16, 1>, 1},
-                       {"setInt8", natWithNumbers<dvSetImpl<int8_t>, 3>, 2},
-                       {"setUint8", natWithNumbers<dvSetImpl<uint8_t>, 3>, 2},
-                       {"setInt16", natWithNumbers<dvSetImpl<int16_t>, 3>, 2},
-                       {"setUint16", natWithNumbers<dvSetImpl<uint16_t>, 3>, 2},
-                       {"setInt32", natWithNumbers<dvSetImpl<int32_t>, 3>, 2},
-                       {"setUint32", natWithNumbers<dvSetImpl<uint32_t>, 3>, 2},
-                       {"setFloat32", natWithNumbers<dvSetImpl<float>, 3>, 2},
-                       {"setFloat64", natWithNumbers<dvSetImpl<double>, 3>, 2},
-                       {"setFloat16", natWithNumbers<natDvSetFloat16, 3>, 2},
-                       {"getBigInt64", natWithNumbers<dvGetBig64Impl<true>, 1>, 1},
-                       {"getBigUint64", natWithNumbers<dvGetBig64Impl<false>, 1>, 1},
+  addMethods(dvProto, {{"getInt8", dvGetImpl<int8_t>, 1},
+                       {"getUint8", dvGetImpl<uint8_t>, 1},
+                       {"getInt16", dvGetImpl<int16_t>, 1},
+                       {"getUint16", dvGetImpl<uint16_t>, 1},
+                       {"getInt32", dvGetImpl<int32_t>, 1},
+                       {"getUint32", dvGetImpl<uint32_t>, 1},
+                       {"getFloat32", dvGetImpl<float>, 1},
+                       {"getFloat64", dvGetImpl<double>, 1},
+                       {"getFloat16", natDvGetFloat16, 1},
+                       {"setInt8", dvSetImpl<int8_t>, 2},
+                       {"setUint8", dvSetImpl<uint8_t>, 2},
+                       {"setInt16", dvSetImpl<int16_t>, 2},
+                       {"setUint16", dvSetImpl<uint16_t>, 2},
+                       {"setInt32", dvSetImpl<int32_t>, 2},
+                       {"setUint32", dvSetImpl<uint32_t>, 2},
+                       {"setFloat32", dvSetImpl<float>, 2},
+                       {"setFloat64", dvSetImpl<double>, 2},
+                       {"setFloat16", natDvSetFloat16, 2},
+                       {"getBigInt64", dvGetBig64Impl<true>, 1},
+                       {"getBigUint64", dvGetBig64Impl<false>, 1},
                        {"setBigInt64", natDvSetBig64, 2},
                        {"setBigUint64", natDvSetBig64, 2}});
   fnDvGetI32 = getObjProp(dvProto, internProp("getInt32"));
@@ -33302,12 +33494,13 @@ void JSRuntime::initBuiltins() {
              {{"abort", natAbortSignalStaticAbort}, {"timeout", natAbortSignalTimeout}, {"any", natAbortSignalAny}});
   abortCtrlCtor = mkCtor("AbortController", natAbortCtrlCtor, abortCtrlProto);
 
-  abCtor = mkCtor("ArrayBuffer", natWithNumbers<natAbCtor, 1>, abProto);
+  abCtor = mkCtor("ArrayBuffer", natAbCtor, abProto);
+  defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   abCtor->flags |= CL_NEW_ONLY;
   defineBuiltinAccH(this, abCtor->props, propSymSpecies, natSelfIter, false);
   addMethod(abCtor->props, "isView", natAbIsView, 1);
   setBuiltinProp(abProto, propSymToStringTag, fromPtr(TAG_STR, newString("ArrayBuffer", !curRealm)));
-  dvCtor = mkCtor("DataView", natWithNumbers<natDvCtor, 6>, dvProto);
+  dvCtor = mkCtor("DataView", natDvCtor, dvProto);
   dvCtor->flags |= CL_NEW_ONLY;
   setBuiltinProp(dvProto, propSymToStringTag, fromPtr(TAG_STR, newString("DataView", !curRealm)));
 
@@ -35410,10 +35603,10 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
   if (name == "SharedArrayBuffer") {
     if (!sabCtor) {
       sabProto = make(sabShapeAt, true);
-      addBuiltinAccsH(this, sabProto, {{"byteLength", natAbByteLength, nullptr}, {"maxByteLength", natAbMaxByteLength, nullptr}, {"growable", natSabGrowable, nullptr}});
-      addBuiltinMethodsH(this, sabProto, {{"slice", natWithNumbers<natAbSlice, 3>, 2}, {"grow", natSabGrow, 1}});
+      addBuiltinAccsH(this, sabProto, {{"byteLength", natAbByteLength<true>, nullptr}, {"maxByteLength", natAbMaxByteLength<true>, nullptr}, {"growable", natSabGrowable, nullptr}});
+      addBuiltinMethodsH(this, sabProto, {{"slice", natAbSlice<true>, 2}, {"grow", natSabGrow, 1}});
       setBuiltinPropH(this, sabProto, propSymToStringTag, fromPtr(TAG_STR, newString("SharedArrayBuffer", true)));
-      sabCtor = newClosure(nullptr, natWithNumbers<natSabCtor, 1>);
+      sabCtor = newClosure(nullptr, natSabCtor);
       sabCtor->flags |= CL_CTOR | CL_NEW_ONLY;
       sabCtor->nativeName = "SharedArrayBuffer";
       sabCtor->nativeLen = 1;
@@ -35422,6 +35615,7 @@ void JSRuntime::initLazyGlobal(std::string_view name, u32 gid) {
       setObjSlowFlags(sabCtor->props, OBJ_HAS_META);
       propMeta[sabCtor->props][propPrototype] = PropMeta{false, false, false};
       setBuiltinPropH(this, sabProto, propConstructor, fromPtr(TAG_FUNC, sabCtor));
+      defineBuiltinAccH(this, sabCtor->props, propSymSpecies, natSelfIter, false);
       sabProto->flags |= OBJ_HAS_META;
       ObjSlabPool::markSlow(sabProto);
       propMeta[sabProto][propConstructor] = PropMeta{true, false, true};
@@ -35677,7 +35871,7 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
     }
     if (isTag(o, TAG_TYPED)) {
       ic->icFlags |= IC_LEN_TA;
-      return fromNum((double)rt->taLiveLen(asPtr<JSTypedArray>(o)));
+      return fromNum((double)asPtr<JSTypedArray>(o)->len);
     }
   }
   if (isTag(o, TAG_FUNC)) {
@@ -38088,7 +38282,7 @@ static uintptr_t js_ta_copy_fwd(JSRuntime* rt, JSVal dstVal, JSVal srcVal, JSVal
     if (!ab || ab->detached)
       return 0;
   }
-  if (end > rt->taLiveLen(da) || end > rt->taLiveLen(sa))
+  if (end > da->len || end > sa->len)
     return 0;
   u32 cnt = end - start;
   if (cnt > 0) {
@@ -38555,7 +38749,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
       }
       if (isTag(cur, TAG_TYPED)) {
         JSTypedArray* t = asPtr<JSTypedArray>(cur);
-        u32 llen = rt->taLiveLen(t);
+        u32 llen = t->len;
         for (u32 i = 0; i < llen; i++)
           emitKey(rt->internProp(std::to_string(i)), true);
         cur = rt->taProtoValFor(t);
@@ -38583,22 +38777,26 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   rt->gcTop = gf.prev;
   return roots[0];
 }
-// What a loop goes through: a value with a length and elements, or an iterator. Code of the page can run between the
-// steps of a loop, a spread takes all elements at once
-[[gnu::noinline, gnu::cold]] static JSVal js_iter_start(JSRuntime* rt, JSVal v, uintptr_t isLoop) {
+enum IterFor : u8 { IF_ALL,   // all elements at once, or a pattern in which no other code runs
+                    IF_LOOP,  // code of the page can run between the steps
+                    IF_PATTERN };
+// What a loop goes through: a value with a length and elements, or an iterator
+[[gnu::noinline, gnu::cold]] static JSVal js_iter_start(JSRuntime* rt, JSVal v, uintptr_t what) {
   if (isNullish(v))
     rt->throwNotIterable(v);
   JSVal fn = rt->getProp(v, rt->propSymIterator);
   if (!rt->isCallable(fn))
     rt->throwNotIterable(v);
   JSNativeFn nat = nativeOf(fn);
-  if (nat == natArrIter) {
-    if (isTag(v, TAG_ARR) || isTag(v, TAG_TYPED))
-      return v;
+  if (isTag(v, TAG_ARR) && nat == natArrIter)
+    return v;
+  if (isTag(v, TAG_TYPED) && nat == natTaIter && what != IF_PATTERN) {
+    taThis(rt, v, "values");
+    return v;
   }
   if ((nat == natStrIter || nat == natArrIter) && isTag(v, TAG_STR) && (asPtr<JSString>(v)->flags & STR_ASCII))
     return v;
-  if (isTag(v, TAG_OBJ) && !isLoop) {
+  if (isTag(v, TAG_OBJ) && what != IF_LOOP) {
     JSObject* o = asPtr<JSObject>(v);
     if (asNative<JSMap, NK_MAP>(o) && nat == natMapIter)
       return mapEntriesArr(rt, v);
@@ -38620,11 +38818,11 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   }
   return it;
 }
-static JSVal js_iter_len(JSVal v) {
+static JSVal js_iter_len(JSRuntime* rt, JSVal v) {
   if (isTag(v, TAG_ARR))
     return fromNum((double)asPtr<JSArray>(v)->len);
-  if (isTag(v, TAG_TYPED))
-    return fromNum((double)asPtr<JSTypedArray>(v)->len);
+  if (isTag(v, TAG_TYPED))  // no longer in its buffer: the next step is an error
+    return fromNum((double)taThis(rt, v, "values")->len);
   if (isTag(v, TAG_STR))
     return fromNum((double)asPtr<JSString>(v)->len);
   if (isTag(v, TAG_OBJ)) {
@@ -46196,7 +46394,8 @@ struct Compiler {
     if (pat->kind == AstKind::ArrPat || pat->kind == AstKind::ArrLit) {
       if (pat->kind == AstKind::ArrLit && pat->flag)
         rt.throwSyntaxError("Rest element must be last element");
-      emit(BcOp::IterStart);
+      const auto plain = [](const Ast* el) { return !el || el->kind == AstKind::Ident || ((el->kind == AstKind::RestPat || el->kind == AstKind::Spread) && el->a && el->a->kind == AstKind::Ident); };
+      emit(BcOp::IterStart, std::all_of(pat->list.begin(), pat->list.end(), plain) ? 0u : 2u);
       u32 srcS = allocLocal(), lenS = allocLocal();
       emit(BcOp::StoreLocal, srcS);
       emit(BcOp::IterLen);
@@ -49094,7 +49293,7 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   case BcOp::GetKeys: top() = js_get_keys(this, top()); break;
   case BcOp::IterStart: top() = js_iter_start(this, top(), in.imm); break;
-  case BcOp::IterLen: top() = js_iter_len(top()); break;
+  case BcOp::IterLen: top() = js_iter_len(this, top()); break;
   case BcOp::GetIter: {
     const JSVal it = top();
     top() = js_get_iter(this, it, in.imm);
@@ -52649,7 +52848,7 @@ struct JitLower {
         {"js_u8_le32_slow", (void*)&js_u8_le32_slow, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
         {"js_get_keys", (void*)&js_get_keys, kValTy, 2, {IT_W, kValTy}},
         {"js_iter_start", (void*)&js_iter_start, kValTy, 3, {IT_W, kValTy, IT_W}},
-        {"js_iter_len", (void*)&js_iter_len, kValTy, 1, {kValTy}},
+        {"js_iter_len", (void*)&js_iter_len, kValTy, 2, {IT_W, kValTy}},
         {"js_get_iter", (void*)&js_get_iter, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_direct_eval", (void*)&js_direct_eval, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, IT_W}},
         {"js_iter_track", (void*)&js_iter_track, kValTy, 3, {IT_W, kValTy, IT_W}},
@@ -60603,6 +60802,127 @@ struct JitLower {
     }
   };
 
+  struct KeptTa {
+    Inst *ptr, *len, *data;
+    bool global;  // of a global or captured variable: valid as long as taEpoch is that of the compilation
+  };
+  // Code that a call runs can detach a buffer or give it another length. Behind each such call, lengths and data that
+  // are read later come from the arrays again
+  [[gnu::noinline, gnu::cold]] void reloadTas(IRFunc* f, Block* slotB, const std::vector<KeptTa>& kept, Inst* stale, const JSTypedArray* none, u64 epoch) {
+    std::unordered_set<u32> noCode;
+    for (u32 id = 0; id < H_COUNT; id++)
+      if (h[id] != UINT32_MAX && runsNoCode(id) && id != H_CHECK_DEADLINE)  // that syncs lengths with other threads
+        noCode.insert(h[id]);
+    const size_t words = kept.size() * 2 / 64 + 1;
+    std::unordered_map<const Inst*, u32> bitOf;  // of the slot of a length, and behind it that of the data
+    for (u32 i = 0; i < (u32)kept.size(); i++) {
+      bitOf[kept[i].len] = i * 2;
+      bitOf[kept[i].data] = i * 2 + 1;
+    }
+    using Bits = std::vector<u64>;
+    const auto before = [&](const Inst* i, Bits& live) {
+      if (i->dead || (i->op != Op::Load && i->op != Op::Store))
+        return;
+      if (const auto it = bitOf.find(i->args[0]); it != bitOf.end()) {
+        const u64 m = 1ULL << (it->second % 64);
+        u64& w = live[it->second / 64];
+        w = i->op == Op::Load ? w | m : w & ~m;
+      }
+    };
+    std::unordered_map<const Block*, Bits> in;
+    for (const Block* b : f->blocks)
+      in.emplace(b, Bits(words));
+    const auto out = [&](const Block* b) {
+      Bits live(words);
+      for (const Block* to : b->succs)
+        for (size_t w = 0; w < words; w++)
+          live[w] |= in[to][w];
+      return live;
+    };
+    for (bool more = true; more;) {
+      more = false;
+      for (u32 k = f->blocks.n; k-- > 0;) {
+        const Block* b = f->blocks[k];
+        Bits live = out(b);
+        for (u32 j = b->insts.n; j-- > 0;)
+          before(b->insts[j], live);
+        if (live != in[b]) {
+          in[b] = std::move(live);
+          more = true;
+        }
+      }
+    }
+    for (Block* b : f->blocks) {
+      if (b->isDeopt)
+        continue;
+      Bits live = out(b);
+      for (u32 j = b->insts.n; j-- > 0;) {
+        const Inst* i = b->insts[j];
+        before(i, live);
+        if (i->dead || (i->op != Op::CallInd && (i->op != Op::Call || noCode.count((u32)i->imm))))
+          continue;
+        u32 at = j + 1;
+        const auto put = [&](Op op, std::initializer_list<Inst*> args, u8 size, u8 tc) {
+          Inst* x = f->emitAt(b, at++, op, op == Op::Store ? IT_VOID : IT_W);
+          for (Inst* a : args)
+            addArg(x, a);
+          x->size = size;
+          x->tc = tc;
+          return x;
+        };
+        const auto load = [&](Inst* p, size_t off, u8 size, u8 tc) {
+          return put(Op::Load, {off ? put(Op::Add, {p, f->emitConstAt(b, at++, (i64)off)}, 0, TC_ANY) : p}, size, tc);
+        };
+        Inst* changed = nullptr;
+        const auto epochChanged = [&] {
+          if (!changed) {
+            Inst* now = f->emitConstAt(b, at++, (i64)(uintptr_t)&rt.taEpoch);
+            now = f->emitAt(b, at++, Op::Load, kValTy, IRFunc::zeroLoc, now);
+            now->size = 8;
+            now->tc = TC_EPOCH;
+            Inst* then = f->emitConstAt(b, at++, (i64)epoch, kValTy);
+            changed = put(Op::Ne, {now, then}, 0, TC_ANY);
+          }
+          return changed;
+        };
+        if (stale)
+          put(Op::Store, {stale, put(Op::Or, {load(stale, 0, kPtrSz, TC_LOCAL_W), epochChanged()}, 0, TC_ANY)}, kPtrSz, TC_LOCAL_W);
+        for (u32 k = 0; k < (u32)kept.size(); k++) {
+          const u64 m = live[k * 2 / 64] >> (k * 2 % 64) & 3;
+          if (!m)
+            continue;
+          const KeptTa& t = kept[k];
+          Inst* p = load(t.ptr, 0, kPtrSz, TC_LOCAL_W);
+          if (m & 1) {
+            Inst* len = load(p, offsetof(JSTypedArray, len), 4, TC_RO);
+            if (t.global)
+              len = put(Op::Select, {epochChanged(), f->emitConstAt(b, at++, 0), len}, 0, TC_ANY);
+            put(Op::Store, {t.len, len}, kPtrSz, TC_LOCAL_W);
+          }
+          if (m & 2)
+            put(Op::Store, {t.data, load(p, offsetof(JSTypedArray, data), kPtrSz, TC_RO)}, kPtrSz, TC_LOCAL_W);
+        }
+      }
+    }
+    u32 at = 0;
+    for (u32 j = 0; j < slotB->insts.n; j++)
+      if (slotB->insts[j]->op == Op::Slot)
+        at = j + 1;
+    const auto init = [&](Inst* slot, i64 v) {
+      Inst* c = f->emitConstAt(slotB, at++, v);
+      Inst* x = f->emitAt(slotB, at++, Op::Store, IT_VOID, IRFunc::zeroLoc, slot, c);
+      x->size = kPtrSz;
+      x->tc = TC_LOCAL_W;
+    };
+    for (const KeptTa& t : kept) {
+      init(t.ptr, (i64)(uintptr_t)none);
+      init(t.len, 0);
+      init(t.data, 0);
+    }
+    if (stale)
+      init(stale, 0);
+  }
+
   // Lower a JSProto into an IRFunc (fixedArity, general wrapper, unified OSR+normal, pure OSR, or resumable generator).
   [[gnu::cold]] void lowerFunc(JSProto* jf, IRFunc* f, bool fixedArity, bool needsFastGc, u32 osrPc = UINT32_MAX, bool unifiedOsr = false,
                                const InlineSelfCtx* inl = nullptr, bool isGen = false, bool needsStackCheck = true,
@@ -60629,7 +60949,6 @@ struct JitLower {
     std::unordered_set<u32> taMayMutateGids;
     bool hasTaEpGuard = false;
     bool needTaEpBail = false;
-    bool taCallsClean = false;
     bool specTaInBounds = false;
     LocalTypes lt;
     if (isGen || (emitTierCounter == 1u && !jf->hasLoops && !inl && !selfIn && !spec && osrPc == UINT32_MAX && !unifiedOsr)) {
@@ -60939,7 +61258,6 @@ struct JitLower {
             }
           }
         }
-        taCallsClean = callsClean;
         if (callsClean) {
           for (const BcInst& bi : code) {
             if (bi.op == BcOp::LoadGlobal && !rt.isGlobalDeleted(bi.imm) && bi.imm < rt.globals.size() && !gWr.count(bi.imm) && safeGlobalTaKinds.size() < 12) {
@@ -61959,7 +62277,21 @@ struct JitLower {
       deferGcFrame = safeDefer;
     }
     std::vector<Inst*> localPtrs(jf->nlocals), stackPtrs((size_t)maxD + 1);
-    std::vector<Inst*> taDataSlots(jf->nlocals, nullptr), taLenSlots(jf->nlocals, nullptr);
+    std::vector<Inst*> taDataSlots(jf->nlocals, nullptr), taLenSlots(jf->nlocals, nullptr), taPtrSlots(jf->nlocals, nullptr);
+    static JSTypedArray noTa{};  // stands for a local that has no typed array of the kind
+    // Of an array that is kept in a local: itself, its length and its data. Length and data are loaded again behind
+    // each call that can have changed them (reloadTas)
+    const auto mkTaSlots = [&](u32 i) {
+      taDataSlots[i] = mkSlot(kPtrSz);
+      taLenSlots[i] = mkSlot(kPtrSz);
+      taPtrSlots[i] = mkSlot(kPtrSz);
+    };
+    const auto addTaSlots = [&] {
+      taDataSlots.push_back(nullptr);
+      taLenSlots.push_back(nullptr);
+      taPtrSlots.push_back(nullptr);
+      mkTaSlots((u32)taPtrSlots.size() - 1);
+    };
     std::vector<u8> hoistedTaKind(jf->nlocals, 0x7f);
     std::vector<Inst*> arrDataSlots(jf->nlocals, nullptr), arrLenSlots(jf->nlocals, nullptr);
     std::vector<bool> hoistedArr(jf->nlocals, false), hoistedArrWr(jf->nlocals, false), hoistedArrNum(jf->nlocals, false),
@@ -62007,8 +62339,7 @@ struct JitLower {
         stOff(f, b0, stackUvSlots[i], (i64)offsetof(Upval, flags), kW(f, b0, GC_LIVE | GC_MARK | GC_PIN | UV_STACK), 4, TC_ANY);
       }
       if ((taLoc[i] & 0x80) && (taLoc[i] & 0x7f) <= TA_I8) {
-        taDataSlots[i] = mkSlot(kPtrSz);
-        taLenSlots[i] = mkSlot(kPtrSz);
+        mkTaSlots(i);
       }
     }
     for (int i = 0; i <= maxD && !useHomes; i++)
@@ -62974,8 +63305,7 @@ struct JitLower {
           locElemHint[i] = hk;
         if (hk <= TA_I8) {
           hoistedTaKind[i] = (u8)hk;
-          taDataSlots[i] = mkSlot(kPtrSz);
-          taLenSlots[i] = mkSlot(kPtrSz);
+          mkTaSlots(i);
         } else if (hk == EK_ARR && (isEntryArr || (!obsSparse[i] && hoistedArrList.size() < 6 && mutCalls <= 8))) {
           hoistedArr[i] = true;
           hoistedArrWr[i] = obsSet[i];
@@ -63024,8 +63354,7 @@ struct JitLower {
         hoistedGtaMap[gid] = sidx;
         hoistedGtaList.push_back({false, gid, sidx, (u8)ta->kind, ta->data, ta->len, nullptr, 0});
         hoistedTaKind.push_back((u8)ta->kind);
-        taDataSlots.push_back(mkSlot(kPtrSz));
-        taLenSlots.push_back(mkSlot(kPtrSz));
+        addTaSlots();
       }
       if (jitUse(jf)->singleClosure) {
         for (auto [uid, cnt] : uTaUses) {
@@ -63043,14 +63372,14 @@ struct JitLower {
           hoistedUtaMap[uid] = sidx;
           hoistedGtaList.push_back({true, uid, sidx, (u8)ta->kind, ta->data, ta->len, nullptr, 0});
           hoistedTaKind.push_back((u8)ta->kind);
-          taDataSlots.push_back(mkSlot(kPtrSz));
-          taLenSlots.push_back(mkSlot(kPtrSz));
+          addTaSlots();
         }
       }
     }
 
     auto emitProbeHoistedTa = [&](Block*& blk, u32 loc, Inst* val) __attribute__((noinline, cold)) {
       stPtr(f, blk, taLenSlots[loc], kW(f, blk, 0), TC_LOCAL_W);
+      stPtr(f, blk, taPtrSlots[loc], kW(f, blk, (i64)(uintptr_t)&noTa), TC_LOCAL_W);
       Block *bChkK = f->newBlock(nullptr), *bSet = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
       Inst* okTag = tagEq(f, blk, val, TAG_TYPED);
       if (loc >= jf->nlocals) {
@@ -63062,6 +63391,7 @@ struct JitLower {
       condBr(f, bChkK, bin(f, bChkK, Op::Eq, IT_W, ld(f, bChkK, tp, IT_W, 4, false, TC_RO), kW(f, bChkK, hoistedTaKind[loc])), bSet, bDone, 999);
       stPtr(f, bSet, taLenSlots[loc], ldOff(f, bSet, tp, (i64)offsetof(JSTypedArray, len), IT_W, 4, false, TC_RO), TC_LOCAL_W);
       stPtr(f, bSet, taDataSlots[loc], ldOffPtr(f, bSet, tp, (i64)offsetof(JSTypedArray, data), TC_RO), TC_LOCAL_W);
+      stPtr(f, bSet, taPtrSlots[loc], tp, TC_LOCAL_W);
       br(f, bSet, bDone);
       blk = bDone;
     };
@@ -63168,6 +63498,7 @@ struct JitLower {
             Inst* tp = ptrOf(f, isTa, v);
             stPtr(f, isTa, taLenSlots[i], ldOff(f, isTa, tp, (i64)offsetof(JSTypedArray, len), IT_W, 4, false, TC_RO), TC_LOCAL_W);
             stPtr(f, isTa, taDataSlots[i], ldOffPtr(f, isTa, tp, (i64)offsetof(JSTypedArray, data), TC_RO), TC_LOCAL_W);
+            stPtr(f, isTa, taPtrSlots[i], tp, TC_LOCAL_W);
             br(f, isTa, nxt);
             blk = nxt;
           } else if (hoistedArr[i]) {
@@ -65608,12 +65939,12 @@ struct JitLower {
       br(f, bProm, bCont);
       initB = bCont;
     }
-    bool anyConstTa = false, anyConstTaPostChk = false;
+    bool anyConstTa = false;
     {
       bool canConstTa = !inl && !selfIn && fixedArity && !isGen && !unifiedOsr && !jf->noHoistObj && !jf->noSpecDeopt &&
                         !jf->hasTry && !jf->hasArguments && !jf->usesNewTarget && !jf->hasRest && jf->evalSites.empty() &&
                         (!safeGlobalTaKinds.empty() || !safeUpvalTaKinds.empty()) &&
-                        (taCallsClean || (!anyStackElidedUv && eaCands.empty()));
+                        !anyStackElidedUv && eaCands.empty();
       if (canConstTa) {
         for (auto& g : hoistedGtaList) {
           if (!g.snapData || g.snapLen == 0)
@@ -65627,10 +65958,10 @@ struct JitLower {
             anyConstTa = true;
           }
         }
-        if (anyConstTa && !taCallsClean)
-          anyConstTaPostChk = true;
       }
     }
+    // Set behind calls once the constants are not those of the arrays any more
+    Inst* taStaleSlot = anyConstTa ? mkSlot(kPtrSz) : nullptr;
     if (isGen) {
       const auto enter = [&](Block* b, u32 pc) {
         tryEntries.insert(b);
@@ -67829,7 +68160,7 @@ struct JitLower {
         safeGlobalTaKinds.erase(gid);
       taMayMutateGids.clear();
     }
-    Inst* bailBufSlot = (specShapeGuard || canIcDeopt || elideProtoWatch || canWasmDeopt || needTaEpBail || specTaInBounds || anyConstTaPostChk)
+    Inst* bailBufSlot = (specShapeGuard || canIcDeopt || elideProtoWatch || canWasmDeopt || needTaEpBail || specTaInBounds || anyConstTa)
                             ? mkSlot((jf->nlocals + (u32)stackPtrs.size() + 2u) * 8u)
                             : nullptr;
     Block* sharedBailB = nullptr;
@@ -67992,6 +68323,10 @@ struct JitLower {
       auto endKnown = [&]() {
         folds.ranBefore |= ranCode;
         const bool elem = lastOp == BcOp::GetElem || lastOp == BcOp::SetElem;
+        if (ranCode)
+          for (u32 i = 0; i < (u32)taDataSlots.size(); i++)
+            if (i < jf->nlocals || !hoistedGtaList[i - jf->nlocals].constData)
+              bbTaLen[i] = bbTaData[i] = nullptr;
         if (ranCode && lastOp != BcOp::GetProp && lastOp != BcOp::SetProp) {  // these look after it themselves
           std::fill(uvHas.begin(), uvHas.end(), 0);
           bbKnownShape.clear();
@@ -69522,7 +69857,10 @@ struct JitLower {
         condBr(f, bNotArr, tagEq(f, bNotArr, v, TAG_TYPED), bTa, bNotTa, 500);
         Inst* tl = ldOff(f, bTa, ptrOf(f, bTa, v), (i64)offsetof(JSTypedArray, len), IT_W, 4, false, TC_RO);
         Inst* tr = boxed ? bitcastW(f, bTa, uToF(f, bTa, tl)) : zext64(f, bTa, tl);
-        br(f, bTa, bM);
+        if (propIc)
+          br(f, bTa, bM);
+        else  // none left, or out of bounds: js_iter_len() tells
+          condBr(f, bTa, binC(f, bTa, Op::Ne, tl, 0), bM, bSlow, 999);
         condBr(f, bNotTa, tagEq(f, bNotTa, v, TAG_STR), bStr, bSlow, boxed ? 999 : 500);
         Inst* sp = ptrOf(f, bStr, v);
         Block* bStrLen = bStr;
@@ -69542,7 +69880,7 @@ struct JitLower {
         Inst* strR = boxed ? bitcastW(f, bStrLen, uToF(f, bStrLen, sl)) : zext64(f, bStrLen, sl);
         br(f, bStrLen, bM);
         Inst* sr = propIc ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, v, kW(f, bSlow, (i64)(uintptr_t)propIc)})
-                          : fToI(f, bSlow, un(f, bSlow, Op::Bitcast, IT_F64, callH(f, bSlow, getH(H_ITERLEN), {v})));
+                          : fToI(f, bSlow, un(f, bSlow, Op::Bitcast, IT_F64, callColdAlloc(bSlow, vst.size(), getH(H_ITERLEN), {rtA, v})));
         br(f, bSlow, bM);
         b = bM;
         Inst* phi = f->emitEnd(bM, Op::Phi, kValTy);
@@ -71587,6 +71925,7 @@ struct JitLower {
               Inst* td = ldOffPtr(f, cur, tp, (i64)offsetof(JSTypedArray, data), TC_RO);
               stPtr(f, cur, taLenSlots[in.imm], tl, TC_LOCAL_W);
               stPtr(f, cur, taDataSlots[in.imm], td, TC_LOCAL_W);
+              stPtr(f, cur, taPtrSlots[in.imm], tp, TC_LOCAL_W);
               bbTaLen[in.imm] = tl;
               bbTaData[in.imm] = td;
             } else if (hoistedArr[in.imm]) {
@@ -80556,10 +80895,8 @@ struct JitLower {
                     Inst* offI = (offIt.kind == VK_INT) ? offIt.val : fToI(f, bDv, asF64(bDv, offIt));
                     Inst* blen = zext64(f, bDv, ldOff(f, bDv, dv, (i64)offsetof(JSDataView, byteLen), IT_W, 4, false, TC_RO));
                     condBr(f, bDv, binW(f, bDv, Op::And, binW(f, bDv, Op::LtU, offI, blen), binW(f, bDv, Op::LeU, binC(f, bDv, Op::Add, offI, 4), blen)), bFast, bSlow, 999);
-                    Inst* abObj = ldOffPtr(f, bFast, dv, (i64)offsetof(JSDataView, bufferObj), TC_RO);
-                    Inst* boff = ldOff(f, bFast, dv, (i64)offsetof(JSDataView, byteOffset), IT_W, 4, false, TC_RO);
-                    Inst* base = ldOffPtr(f, bFast, ldOffPtr(f, bFast, abObj, (i64)offsetof(JSObject, nativeData), TC_RO), (i64)offsetof(JSArrayBuffer, data), TC_RO);
-                    Inst* addr = binW(f, bFast, Op::Add, binW(f, bFast, Op::Add, base, boff), truncW(f, bFast, offI));
+                    Inst* base = ldOffPtr(f, bFast, dv, (i64)offsetof(JSDataView, data), TC_RO);
+                    Inst* addr = binW(f, bFast, Op::Add, base, truncW(f, bFast, offI));
                     Inst* valI = isSet ? ((valIt.kind == VK_INT) ? valIt.val : fToI32(f, bFast, asF64(bFast, valIt))) : nullptr;
                     Inst* rF = emitWord32Op(f, bFast, addr, isSet, isSigned, constLeKnown, constLe, hasLe ? args[leArgIdx] : nullptr, valI);
                     if (isSet)
@@ -82829,7 +83166,7 @@ struct JitLower {
           stVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.thrownVal), kVal(f, cur, (i64)JS_UNDEF), TC_GC_STATE);
           break;
         }
-        if (!term && anyConstTaPostChk && pc + 1 < n && bailBufSlot != nullptr &&
+        if (!term && anyConstTa && pc + 1 < n && bailBufSlot != nullptr &&
             (didRefreshTa || storeGlobalMayTa || in.op == BcOp::GetProp || in.op == BcOp::SetProp || in.op == BcOp::DelProp ||
              in.op == BcOp::DelElem || in.op == BcOp::DelGlobal ||
              in.op == BcOp::StoreCell || in.op == BcOp::StoreUpval || in.op == BcOp::GetSuperProp ||
@@ -82839,6 +83176,11 @@ struct JitLower {
           Block *bOk = f->newBlock(nullptr), *bBail = f->newBlock(nullptr);
           Inst* ep = ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.taEpoch), TC_EPOCH);
           condBr(f, cur, binC(f, cur, Op::Eq, ep, (i64)taEpochSnap), bOk, bBail, 999);
+          emitSharedTaBail(bBail, pc + 1, vst.size(), nullptr);
+          cur = bOk;
+        } else if (!term && anyConstTa && ranCode && pc + 1 < n) {
+          Block *bOk = f->newBlock(nullptr), *bBail = f->newBlock(nullptr);
+          condBr(f, cur, binC(f, cur, Op::Eq, ldPtr(f, cur, taStaleSlot, TC_LOCAL_W), 0), bOk, bBail, 999);
           emitSharedTaBail(bBail, pc + 1, vst.size(), nullptr);
           cur = bOk;
         }
@@ -82889,6 +83231,12 @@ struct JitLower {
         }
       }
     }
+    std::vector<KeptTa> kept;
+    for (u32 i = 0; i < (u32)taPtrSlots.size(); i++)
+      if (taPtrSlots[i] && (i < jf->nlocals || !hoistedGtaList[i - jf->nlocals].constData))
+        kept.push_back({taPtrSlots[i], taLenSlots[i], taDataSlots[i], i >= jf->nlocals});
+    if (!kept.empty() || taStaleSlot)
+      reloadTas(f, slotB, kept, taStaleSlot, &noTa, taEpochSnap);
     if (tryFrame || (isGen && jf->hasTry)) {
       std::unordered_map<const Inst*, u32> ofLocal;
       for (u32 i = 0; i < jf->nlocals; i++)
@@ -95066,6 +95414,7 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
 #ifdef RIVR_JS_WASM
 #include "examples/vm/js_wasm_test.h"
 #endif
+#include "examples/vm/js_buffer_test.h"
 
 // Interfaces of the host in a second realm: copies with the code and the state of the first ones
 [[gnu::noinline, gnu::cold]] static bool runHostKindRegressions(bool verifyIr) {
@@ -98411,6 +98760,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
 #ifdef RIVR_JS_WASM
     ok &= testWasmApi(verifyIr);
 #endif
+    ok &= testBuffers(verifyIr);
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
     {
       JSRuntime rtGc;
@@ -99014,7 +99364,7 @@ int main(int argc, char** argv) {
 #ifdef RIVR_JS_WASM
       else if (a == "--test-wasm") {  // those of the WebAssembly API alone
         JSRuntime::checksRoots = true;
-        return runWasmJsTests(true) | !testWasmApi(true);
+        return runWasmJsTests(true) | !testWasmApi(true) | !testBuffers(true);
       }
 #endif
       else if (a == "-h" || a == "--help")

@@ -618,7 +618,7 @@ function sync() {
   for (const [k, c] of [['exports', 'Object'], ['imports', 'Object'], ['customSections', 'ArrayBuffer']]) { T(k, 'Array', () => AW.Module[k](mod, 'own')); T('item of ' + k, c, () => AW.Module[k](mod, 'own')[0]); }
   class Mine extends AW.Memory {} is('subclass', new Mine({ initial: 1 }) instanceof Mine && new Mine({ initial: 1 }).buffer instanceof A.ArrayBuffer, true);
   is('same functions', [x.tab.get(0) === x.tab.get(0), x.getf() === x.tab.get(0), x.glob.value === x.tab.get(0)].join(), 'true,true,true');
-  is('keys', [AW, AW.Module, AW.Instance.prototype, AW.Memory.prototype, AW.Table.prototype, AW.Global.prototype, AW.Exception.prototype].map(o => Object.keys(o).filter(k => k !== 'promising' && k !== 'JSTag').sort()).join(' '), 'compile,compileStreaming,instantiate,instantiateStreaming,validate customSections,exports,imports exports buffer,grow get,grow,length,set value,valueOf getArg,is');
+  is('keys', [AW, AW.Module, AW.Instance.prototype, AW.Memory.prototype, AW.Table.prototype, AW.Global.prototype, AW.Exception.prototype].map(o => Object.keys(o).filter(k => k !== 'promising' && k !== 'JSTag').sort()).join(' '), 'compile,compileStreaming,instantiate,instantiateStreaming,validate customSections,exports,imports exports buffer,grow,toFixedLengthBuffer,toResizableBuffer get,grow,length,set value,valueOf getArg,is');
   // Calls from and into compiled code, each function in its own realm
   for (const w of [A, B, globalThis]) for (const v of [A, B, globalThis]) {
     const own = isOwn(v), e = mk(w, () => own(1), own), d = mk(globalThis); d.tab.set(1, e.loop); d.tab.set(0, e.callcb);
