@@ -1150,6 +1150,13 @@ struct PropIC {
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale; bit 2-3,6: arr/other/ta len; bit 4-5: deopt backoff
   u8 losses = 0;   // how often a collection emptied it after the compiler had read it
   u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE; FIELD_DEFINE makes the public field of a class
+  // The getter that all known shapes of a full cache have, or 0
+  JSVal fullGetter() const {
+    for (u8 i = 0; i < count; i++)
+      if (entries[i].kind != PK_GETTER || entries[i].cachedVal != entries[0].cachedVal)
+        return 0;
+    return mega && count ? entries[0].cachedVal : 0;
+  }
   bool ofArrays = false;  // found in the named properties of an array, or a class of arrays
   u32 dictIdx = ~0u;    // where a JSDict had the name last
   u8 moved = 0;         // exits of compiled code because that was another place
@@ -11693,8 +11700,8 @@ struct JSRuntime : JSIntrinsics {
       if (me.shapeId == o->shapeId && me.pid == pid) {
         if (me.kind == PK_OWN)
           return o->slots[me.slot];
-        if (me.kind == PK_PROTO && !(o->flags & OBJ_EXOTIC_PROTO) && me.proto == o->proto && me.epoch == (u32)propProtoEp(pid))
-          return me.cachedVal;
+        if (!(o->flags & OBJ_EXOTIC_PROTO) && me.proto == o->proto && me.epoch == (u32)propProtoEp(pid))
+          return me.kind == PK_GETTER ? call(me.cachedVal, fromPtr(TAG_OBJ, o), nullptr, 0) : me.cachedVal;
       }
     }
     JSVal rec = receiver ? receiver : fromPtr(TAG_OBJ, o);
@@ -11753,6 +11760,14 @@ struct JSRuntime : JSIntrinsics {
             if (receiver == 0 && !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_ODD | OBJ_PROXY)) && isTag(pit->second.getter, TAG_FUNC)) {
               markProtoChain(o->proto);
               recPropAcc(ic, PK_GETTER, o->shapeId, o->proto, pit->second.getter);
+              MegaGetEntry& me = megaGetCache[megaHash(o->shapeId, pid) & MEGA_GET_MASK];
+              me.shapeId = o->shapeId;
+              me.pid = pid;
+              me.proto = o->proto;
+              me.epoch = (u32)propProtoEp(pid);
+              me.cachedVal = pit->second.getter;
+              me.kind = PK_GETTER;
+              megaGetHasProto = true;
             } else if (ic) {
               ic->mega = true;
             }
@@ -36304,6 +36319,13 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
               ic->mega = true;
           }
           return me.cachedVal;
+        }
+        // Until the cache of the place is full the slow way fills it
+        if (me.kind == PK_GETTER && ic->mega && me.proto == obj->proto && me.epoch == (u32)rt->propProtoEp(pid)) {
+          const JSVal r = rt->call(me.cachedVal, o, nullptr, 0);
+          if (__builtin_expect(ic->icFlags & 2u, 0))
+            rt->noteIcStaleHit(ic->owner);
+          return r;
         }
       }
     } else if (const JSDict::Entry* e = JSRuntime::dictHit(obj, ic)) {
@@ -76905,20 +76927,38 @@ struct JitLower {
               Inst* epLo = kVmIs64 ? ext32(f, bProto, Op::ZExt, ldVal(f, bProto, kW(f, bProto, (i64)(uintptr_t)rt.propProtoEpAddr(pid)), TC_EPOCH))
                                    : truncW(f, bProto, ldVal(f, bProto, kW(f, bProto, (i64)(uintptr_t)rt.propProtoEpAddr(pid)), TC_EPOCH));
               Inst* pOk = binW(f, bProto, Op::And,
-                               binC(f, bProto, Op::Eq, mk, PK_PROTO),
-                               binW(f, bProto, Op::And,
-                                    binW(f, bProto, Op::Eq, ldOffPtr(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), TC_HASH_DATA),
-                                         ofArr ? arrPr : ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
-                                    binW(f, bProto, Op::Eq, ldOff(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
-                                         epLo)));
-              Block* bPHit = f->newBlock(nullptr);
-              condBr(f, bProto, pOk, bPHit, bSlow, 950);
+                               binW(f, bProto, Op::Eq, ldOffPtr(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), TC_HASH_DATA),
+                                    ofArr ? arrPr : ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
+                               binW(f, bProto, Op::Eq, ldOff(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
+                                    epLo));
+              Block *bPHit = f->newBlock(nullptr), *bKind = f->newBlock(nullptr);
+              condBr(f, bProto, pOk, bKind, bSlow, 950);
+              const JSVal getter = ofArr ? 0 : ic->fullGetter();
+              JSProto* const gp = getter ? asPtr<JSClosure>(getter)->proto : nullptr;
+              const BatchEntry* const gbe = gp ? findCallableBatch(gp) : nullptr;
+              Inst* rG = nullptr;
+              if (gbe || (gp && extJitSyms.count(gp))) {
+                Block *bG = f->newBlock(nullptr), *bGHit = f->newBlock(nullptr);
+                condBr(f, bKind, binC(f, bKind, Op::Eq, mk, PK_GETTER), bG, bPHit, 950);
+                condBr(f, bG, binC(f, bG, Op::Eq, ldOffVal(f, bG, me, (i64)offsetof(JSRuntime::MegaGetEntry, cachedVal), TC_HASH_DATA), (i64)getter), bGHit, bSlow, 950);
+                std::vector<Inst*> noArgs;
+                rG = emitJitCallTarget(bGHit, gp, gbe, gbe ? 0u : extJitSyms.at(gp), kW(f, bGHit, (i64)(uintptr_t)asPtr<JSClosure>(getter)), obj, noArgs, vst.size(), false);
+                refreshHoistedArrs(bGHit);
+                br(f, bGHit, bM);
+              } else {
+                condBr(f, bKind, binC(f, bKind, Op::Eq, mk, PK_PROTO), bPHit, bSlow, 950);
+              }
               Inst* rPr = ldOffVal(f, bPHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, cachedVal), TC_HASH_DATA);
               br(f, bPHit, bM);
               Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               br(f, bSlow, bM);
               cur = bM;
-              vst.back() = {ofArr ? phi3(f, bM, rOwn, rPr, rS) : phiN(f, bM, {rFn, rOwn, rPr, rS}), VK_ANY};
+              std::vector<Inst*> vals{rOwn, rPr, rS};  // in the order of the branches to bM
+              if (rG)
+                vals.insert(vals.begin() + 1, rG);
+              if (rFn)
+                vals.insert(vals.begin(), rFn);
+              vst.back() = {phiN(f, bM, vals), VK_ANY};
             } else {
               bbHoistField.clear();
               bbKnownShape.clear();
@@ -84774,7 +84814,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           else if (!pic.mega && (pic.count == 0 || (pic.count == 1 && pic.entries[0].kind == PK_FUNC_OWN)))
             tryAdd(traceConstPropChain(cur, pc, true));
         }
-        if (!pic.mega)
+        if (!pic.mega || pic.fullGetter())
           for (u8 i = 0; i < pic.count; i++)
             if (pic.entries[i].kind == PK_PROTO || pic.entries[i].kind == PK_GETTER || pic.entries[i].kind == PK_SETTER)
               tryAdd(pic.entries[i].cachedVal);
@@ -85564,7 +85604,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           }
         }
     for (const PropIC& pic : jitUse(cur)->propICs)
-      if (!pic.mega)
+      if (!pic.mega || pic.fullGetter())
         for (u8 i = 0; i < pic.count; i++)
           if (pic.entries[i].kind == PK_PROTO || pic.entries[i].kind == PK_GETTER || pic.entries[i].kind == PK_SETTER)
             regExt(pic.entries[i].cachedVal);
@@ -85703,7 +85743,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
         for (u8 k = 0; k < cic.count; k++)
           noteEdge(cic.targets[k]);
     for (const PropIC& pic : jitUse(cur)->propICs)
-      if (!pic.mega)
+      if (!pic.mega || pic.fullGetter())
         for (u8 k = 0; k < pic.count; k++)
           if (pic.entries[k].kind == PK_PROTO || pic.entries[k].kind == PK_GETTER || pic.entries[k].kind == PK_SETTER)
             noteEdge(pic.entries[k].cachedVal);
@@ -90702,6 +90742,62 @@ for (const [n, rec] of [['array', [1]], ['typed array', new Uint8Array(1)], ['fu
   Object.preventExtensions(rec); eq('closed ' + n, Reflect.set({}, 'more', 2, rec), false);
 }
 const ra = [1, 2, 3]; eq('length', Reflect.set({}, 'length', 1, ra) && ra.join(), '1'); eq('element', Reflect.set({}, '2', 9, ra) && ra.length, 3);
+)JS";
+// Getters of objects of many shapes, and classes with many static names
+static const char* kGetterScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b && !(a !== a && b !== b)) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+class T {
+  constructor(i) { if (i & 1) this.a = 1; if (i & 2) this.b = 2; if (i & 4) this.c = 3; if (i & 8) this.d = 4; this.v = i; }
+  get twice() { return this.v * 2; }
+  get list() { return [this.v, {v: this.v}]; }
+  get fails() { if (this.v === 11) throw new RangeError('eleven'); return 1; }
+  get deep() { return this.v > 0 ? new T(this.v - 1).deep + 1 : 0; }
+}
+const all = []; for (let i = 0; i < 16; i++) all.push(new T(i));
+function sum(n) { let s = 0; for (let i = 0; i < n; i++) s += all[i & 15].twice; return s; }
+eq('16 shapes', sum(64000), 64000 / 16 * 240);
+function lists(n) { let s = 0; for (let i = 0; i < n; i++) { const l = all[i & 15].list; s += l[0] + l[1].v; } return s; }
+eq('getter that allocates', lists(64000), 64000 / 16 * 240);
+function thrown(n) { let c = 0; for (let i = 0; i < n; i++) try { all[i & 15].fails; } catch (e) { if (e instanceof RangeError) c++; } return c; }
+eq('getter that throws', thrown(16000), 1000);
+function deep(n) { let s = 0; for (let i = 0; i < n; i++) s += all[i & 15].deep; return s; }
+eq('getter in itself', deep(8000), 8000 / 16 * 120);
+const read = o => o.twice;
+for (let i = 0; i < 20000; i++) read(all[i & 15]);
+all[3].twice = 1; eq('without a setter', read(all[3]), 6);
+Object.defineProperty(all[3], 'twice', {value: 'own'}); eq('own', read(all[3]), 'own');
+Object.defineProperty(all[4], 'twice', {get() { return 'own getter'; }}); eq('own getter', read(all[4]), 'own getter');
+eq('others', read(all[5]), 10);
+Object.setPrototypeOf(all[6], {get twice() { return 'other'; }}); eq('other prototype', read(all[6]), 'other');
+Object.setPrototypeOf(all[7], {twice: 'value'}); eq('value there', read(all[7]), 'value');
+Object.setPrototypeOf(all[8], null); eq('no prototype', read(all[8]), undefined);
+eq('text', read('abc'), undefined); eq('function', read(read), undefined); eq('proxy', read(new Proxy(all[9], {})), 18);
+Object.defineProperty(T.prototype, 'twice', {get() { return 'changed'; }, configurable: true});
+for (const i of [0, 1, 2, 5, 9]) eq('changed ' + i, read(all[i]), 'changed');
+Object.defineProperty(T.prototype, 'twice', {value: 7, configurable: true}); eq('value', read(all[1]), 7);
+delete T.prototype.twice; eq('removed', read(all[1]), undefined);
+// A getter that changes what the loop has read before
+class W { constructor(i, t) { if (i & 1) this.a = 1; if (i & 2) this.b = 2; if (i & 4) this.c = 3; if (i & 8) this.d = 4; this.t = t; }
+  get next() { const t = this.t; t.n++; if (t.n === 5000) { delete t.x; t.y = 1; t.x = 'late'; } if (t.n === 6000) t.list.length = 1; return t.n; } }
+function change() {
+  const t = {n: 0, x: 1, list: [1, 2, 3]}, ws = []; for (let i = 0; i < 16; i++) ws.push(new W(i, t));
+  const r = [0, 0, 0]; for (let i = 0; i < 9000; i++) { ws[i & 15].next; if (t.x === 1) r[0]++; else if (t.x === 'late') r[1]++; if (t.list[2] === undefined) r[2]++; }
+  return r.join();
+}
+eq('changes by a getter', change(), '4999,4001,3001');
+// Many names of a class
+class N { static m0() {} static m1() {} static m2() {} static m3() {} static m4() {} static m5() {} static m6() {} static m7() {} static m8() {} static m9() {}
+  static n0() {} static n1() {} static n2() {} static n3() {} static n4() {} static n5() {} static n6() {} static n7() {} static n8() {} static n9() {}
+  static o0() {} static o1() {} static o2() {} static o3() {} static o4() {} static o5() {} static o6() {} static o7() {} static o8() {} static o9() {}
+  static p0() {} static p1() {} static p2() {} static p3() {} static p4() {} static p5() {} static p6() {} static p7() {} static p8() { return 8; } }
+N.K = Symbol('k'); N.L = Symbol('l');
+function names(n) { let c = 0; for (let i = 0; i < n; i++) { if (N.K !== N.L) c++; if (N.p8() === 8) c++; } return c; }
+eq('names of a class', names(50000), 100000);
+N.K = N.L; eq('changed name', names(10), 10); delete N.L; eq('removed name', N.L, undefined); eq('their order', Object.getOwnPropertyNames(N).slice(0, 5).join() + Object.keys(N), 'length,name,prototype,m0,m1K');
+function F() {} for (let i = 0; i < 700; i++) F['k' + i] = i;
+function many(n) { let s = 0; for (let i = 0; i < n; i++) s += F.k699 + F.k5; return s; }
+eq('a function with many names', many(30000), 30000 * 704); F.k5 = 6; eq('after a write', many(10), 7050); delete F.k5; eq('after a removal', many(1), NaN);
 )JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
@@ -102031,6 +102127,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr);
     ok &= runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr);
+    ok &= runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
