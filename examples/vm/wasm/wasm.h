@@ -732,6 +732,8 @@ inline TableEntry tableEntry(ValType type, uint64_t ref) {
 
 class Table {
 public:
+  static constexpr uint32_t MAX_SIZE = 10000000;  // WebAssembly JavaScript Interface 9
+
   Table() = default;
   Table(ValType elemType, uint32_t initial, uint32_t max = 0xFFFFFFFFu, bool hasMax = false)
       : _elemType(elemType), _max(max), _hasMax(hasMax), _entries(initial) {}
@@ -971,6 +973,13 @@ struct HostImports {
 
 class Instance : public std::enable_shared_from_this<Instance> {
 public:
+  // Why instantiate() failed: an import, a limit of this implementation, its code, or a trap
+  enum class Failure : uint8_t { Link,
+                                 Memory,
+                                 Compile,
+                                 Trap };
+  Failure failure() const { return _failure; }
+
   Instance() = default;
   ~Instance();
 
@@ -1076,6 +1085,7 @@ private:
   int32_t _pollRounds = 0;
   std::shared_ptr<Module> _mod;
   std::shared_ptr<CompiledModule> _compiled;
+  Failure _failure = Failure::Link;
   size_t _stubWork = 0;  // bytes compiled since the tables were searched for stubs
   std::vector<std::shared_ptr<Memory>> _mems;
   std::vector<std::shared_ptr<Table>> _tables;

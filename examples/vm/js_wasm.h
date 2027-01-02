@@ -947,6 +947,8 @@ static JSVal natWasmTableCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (maximum < initial)
       rt->throwRangeError("WebAssembly.Table(): maximum must be >= initial");
   }
+  if (initial > rivr_wasm::Table::MAX_SIZE)
+    rt->throwRangeError("WebAssembly.Table(): initial size is over the limit");
   auto tbl = std::make_shared<rivr_wasm::Table>(elemType, initial, maximum, hasMax);
   JSObject* tblObj = wasmWrapTable(rt, tbl);
   JSVal roots[2] = {fromPtr(TAG_OBJ, tblObj), n >= 2 ? a[1] : JS_UNDEF};
@@ -1744,13 +1746,6 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
 
 // --- Instance ---
 
-static bool wasmIsRuntimeTrapErr(const std::string& err) {
-  return err.find("trap") != std::string::npos || err.find("out of bounds") != std::string::npos ||
-         err.find("unreachable") != std::string::npos || err.find("division") != std::string::npos ||
-         err.find("overflow") != std::string::npos || err.find("indirect") != std::string::npos ||
-         err.find("uninitialized") != std::string::npos || err.find("start") != std::string::npos;
-}
-
 static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal importObj) {
   auto* wm = asNative<JSWasmModule, NK_WASM_MODULE>(modObj);
   if (!wm || !wm->mod)
@@ -2015,9 +2010,12 @@ static JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal im
     rt->gcTop = gf.prev;
     if (rt->execTimedOut)
       rt->checkExecDeadlineSlow();
-    if (wasmIsRuntimeTrapErr(err))
-      wasmThrowTrap(rt, err);
-    wasmThrowLinkError(rt, err.empty() ? "WebAssembly instantiation failed" : err);
+    switch (inst->failure()) {
+    case rivr_wasm::Instance::Failure::Link: wasmThrowLinkError(rt, err);
+    case rivr_wasm::Instance::Failure::Memory: rt->throwRangeError("WebAssembly.Instance(): " + err);
+    case rivr_wasm::Instance::Failure::Compile: wasmThrowCompileError(rt, err);
+    case rivr_wasm::Instance::Failure::Trap: wasmThrowTrap(rt, err);
+    }
   }
 
   uint32_t totalMems = mod->numImportedMems + (uint32_t)mod->memories.size();

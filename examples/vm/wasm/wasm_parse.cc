@@ -1120,6 +1120,8 @@ bool validateModule(const Module& mod, std::string* err) {
       return false;
     if (!t.hasInit && !isNullable(t.elemType))
       return fail("table of references that cannot be null needs an initial value");
+    if (t.limits.min > Table::MAX_SIZE)
+      return fail("initial size of a table is over the limit");
   }
 
   for (size_t i = 0; i < mod.globals.size(); i++)

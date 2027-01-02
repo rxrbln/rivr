@@ -572,13 +572,12 @@ void Table::attach(Instance* user) {
 }
 
 int32_t Table::grow(uint32_t delta, const TableEntry& init) {
-  static constexpr uint32_t MAX_TABLE_ENTRIES = 1u << 24;
   uint32_t cur = (uint32_t)_entries.size();
   if (delta == 0)
     return (int32_t)cur;
   if (_hasMax && (delta > _max || cur > _max - delta))
     return -1;
-  if (delta > MAX_TABLE_ENTRIES || cur > MAX_TABLE_ENTRIES - delta)
+  if (delta > MAX_SIZE || cur > MAX_SIZE - delta)
     return -1;
   _entries.resize((size_t)cur + delta, init);
   for (Instance* user : _users)
@@ -1142,6 +1141,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
 
   leaveCode();
   leaveViews();
+  _failure = Failure::Link;
   _mod = std::move(mod);
   if (!_heap) {
     static thread_local const std::shared_ptr<GcHeap> ofThread = std::make_shared<GcHeap>();
@@ -1256,6 +1256,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // 2. Allocate defined memories.
+  _failure = Failure::Memory;
   for (const MemDef& md : _mod->memories) {
     auto m = std::make_shared<Memory>();
     if (!m->init(md.limits.min, md.limits.max, md.limits.hasMax, md.limits.shared, md.limits.is64))
@@ -1270,6 +1271,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   options.isPolled = (bool)(_poll = imports.poll);
   _helpers = imports.helpers;
   std::string compErr;
+  _failure = Failure::Compile;
   _compiled = _mod->compiled(options, compErr);
   if (!_compiled)
     return fail(compErr.empty() ? "wasm JIT compilation failed" : compErr);
@@ -1278,11 +1280,9 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   for (const auto& [func, ref] : linked)
     _funcCells[func] = *funcCell(ref);
 
-  // 3. Allocate defined tables (cap initial size to avoid OOM/bad_alloc on huge limits).
-  static constexpr uint64_t MAX_TABLE_INIT = 1u << 24;
+  // 3. Allocate defined tables.
+  _failure = Failure::Trap;  // all that can fail from here on
   for (const TableDef& td : _mod->tables) {
-    if (td.limits.min > MAX_TABLE_INIT)
-      return fail("table initial size exceeds implementation limit");
     auto tbl = std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max, td.limits.hasMax);
     if (td.hasInit && td.limits.min > 0) {
       Val iv;
