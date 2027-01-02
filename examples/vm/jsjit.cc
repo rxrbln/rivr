@@ -319,6 +319,7 @@ struct JSDict {
   Entry* tbl = nullptr;
   u32 cap = 0, mask = 0, count = 0, used = 0, nextOrder = 0;
   mutable u32 lastSlot = ~0u;
+  u32* watch = nullptr;  // counts up when an entry leaves its place, for caches that have its address
 
   explicit JSDict(size_t initCap = 64) {
     cap = (u32)initCap;
@@ -328,7 +329,14 @@ struct JSDict {
     for (u32 i = 0; i < cap; i++)
       tbl[i] = Entry{EMPTY, 0, JS_UNDEF};
   }
-  ~JSDict() { std::free(tbl); }
+  ~JSDict() {
+    moved();
+    std::free(tbl);
+  }
+  void moved() {
+    if (watch)
+      ++*watch;
+  }
   JSDict(const JSDict&) = delete;
   JSDict& operator=(const JSDict&) = delete;
 
@@ -359,7 +367,10 @@ struct JSDict {
     mask = nm;
     used = nused;
     lastSlot = ~0u;
+    moved();
   }
+  // The entry of a name at the place where it was before; find() and set() leave it in lastSlot
+  inline Entry* at(u32 idx, u32 pid) const { return idx < cap && tbl[idx].pid == pid ? &tbl[idx] : nullptr; }
   inline Entry* find(u32 pid) {
     if (lastSlot < cap && tbl[lastSlot].pid == pid)
       return &tbl[lastSlot];
@@ -429,6 +440,7 @@ struct JSDict {
         if (lastSlot == p)
           lastSlot = ~0u;
         count--;
+        moved();
         return true;
       }
       if (tp == EMPTY)
@@ -1025,11 +1037,13 @@ enum class BcOp : u8 {
   IterTrack,
   WithObj,
   WithHas,
+  LoadScoped,  // pops the global object of the script, pushes the value of the name; imm: pid and WITH_MISSING_TYPEOF, aux: cache
   CheckTdz,
   ThrowConst,
   DelGlobal,
   Ret
 };
+static constexpr bool isScopeOp(BcOp op) { return op == BcOp::WithHas || op == BcOp::LoadScoped; }
 
 struct BcInst {
   BcOp op;
@@ -1046,7 +1060,8 @@ enum PropKind : u8 { PK_NONE = 0,
                      PK_TRANS = 3,
                      PK_FUNC_OWN = 4,
                      PK_GETTER = 5,
-                     PK_SETTER = 6 };
+                     PK_SETTER = 6,
+                     PK_HAS = 7 };  // of WithHas: cachedVal tells if the name is there
 struct PropICEntry {
   u32 shapeId = IC_UNINIT;
   u32 newShapeId = IC_UNINIT;
@@ -1065,6 +1080,13 @@ struct PropIC {
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale; bit 2-3,6: arr/other/ta len; bit 4-5: deopt backoff
   u8 losses = 0;   // how often a collection emptied it after the compiler had read it
   u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE; FIELD_DEFINE makes the public field of a class
+  bool ofScripts = false;  // of LoadScoped and WithHas: the name is looked up in the global object of its scripts
+  u8 lex = 0;              // which have declared it with let, const or class
+  u32 lexEpoch = 0;     // value of JSRuntime::lexEpoch when `lex` was found out
+  u32 placeEpoch = 0;   // and `place`, 0 without one
+  JSVal* place = nullptr;  // value of a global name in the table of the global object
+  u32 dictIdx = ~0u;    // where a JSDict had the name last
+  u8 moved = 0;         // exits of compiled code because that was another place
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
   PropICEntry* ensureEntries() {
@@ -2699,6 +2721,7 @@ struct JSRuntime : JSIntrinsics {
   std::unordered_map<const JSObject*, u32> scriptScopeIds;
   std::vector<u32> globalScope;        // number of the scope of each global
   u32 compileScope = 0;                // for the code that is being compiled
+  u32 lexEpoch = 1;                    // changes with ScriptScope::lexical, the tables of global objects and the names that are read-only somewhere
   std::vector<uint8_t> globalLexical;  // 1 for let, const and class, which are not properties of globalThis
   std::vector<uint8_t> propMutInFn;
   std::vector<uint8_t> propConstFolded;
@@ -3403,7 +3426,7 @@ struct JSRuntime : JSIntrinsics {
   inline void markPidRO(u32 pid) {
     if (pid >= pidHasRO.size())
       pidHasRO.resize(pid + 1, 0);
-    pidHasRO[pid] = 1;
+    lexEpoch += !std::exchange(pidHasRO[pid], 1);
     invalidateMegaSetTrans();
   }
   struct MegaGetEntry {
@@ -10795,6 +10818,44 @@ struct JSRuntime : JSIntrinsics {
     return getProtoVal(v);
   }
   // For the compiler: the value of a property without running script. JS_UNDEF if a getter or trap would give it
+  // The place of a property in an object that has a table instead of a shape, if the cache still knows it. Accessors are
+  // not in the table
+  static JSDict::Entry* dictHit(const JSObject* o, const PropIC* ic) {
+    return (o->flags & (OBJ_DICT | OBJ_PROXY | OBJ_NATIVE)) == OBJ_DICT ? asDict(o)->at(ic->dictIdx, ic->propId) : nullptr;
+  }
+  static void recDict(PropIC* ic, const JSObject* o) {
+    if (!ic)
+      return;
+    if (std::exchange(ic->dictIdx, asDict(o)->lastSlot) == ~0u && !ic->count)
+      markIcStale(ic);
+  }
+  // Brings the cache of a name of the scripts of `o` up to date; the value, if it is in the table of `o` and, for a
+  // store, writable
+  JSVal* placeOf(JSObject* o, PropIC* ic, bool store = false) {
+    if (ic->placeEpoch == lexEpoch)
+      return ic->place;
+    if (!ic->lex && ic->lexEpoch != lexEpoch) {
+      if (const auto it = scriptScopeIds.find(o); it != scriptScopeIds.end() && scriptScopes[it->second].lexical.count(ic->propId))
+        ic->lex = 1;
+      ic->lexEpoch = ic->lex ? 0 : lexEpoch;  // code compiled before that finds the cache changed for good
+    }
+    ic->placeEpoch = 0;
+    ic->place = nullptr;
+    JSDict* const d = ic->lex || (o->flags & (OBJ_PROXY | OBJ_NATIVE)) || (store && hasAnyRO(ic->propId)) ? nullptr : asDict(o);
+    if (JSDict::Entry* e = d ? d->find(ic->propId) : nullptr) {
+      d->watch = &lexEpoch;
+      ic->place = &e->val;
+      ic->placeEpoch = lexEpoch;
+    }
+    return ic->place;
+  }
+  JSDict::Entry* dictStoreHit(const JSObject* o, const PropIC* ic) const {
+    JSDict::Entry* e = dictHit(o, ic);
+    return e && !(o->flags & (OBJ_FROZEN | OBJ_CONST_FOLDED | OBJ_PROTO | OBJ_ARGS_META)) &&
+                   (!(o->flags & OBJ_HAS_META) || !hasAnyRO(ic->propId))
+               ? e
+               : nullptr;
+  }
   JSVal peekProp(JSObject* o, u32 pid) {
     if (__builtin_expect(propIsSym[pid] == 2, 0)) {
       JSVal v = JS_UNDEF;
@@ -10920,8 +10981,10 @@ struct JSRuntime : JSIntrinsics {
       }
     }
     if (o->flags & OBJ_DICT) {
-      if (const auto* e = asDict(o)->find(pid))
+      if (const auto* e = asDict(o)->find(pid)) {
+        recDict(ic, o);
         return e->val;
+      }
     } else {
       u32 sl = shapes[o->shapeId].propSlot.find(pid);
       if (sl != SmallU32Map::EMPTY) {
@@ -11897,6 +11960,7 @@ struct JSRuntime : JSIntrinsics {
       }
       if (auto* e = d->find(pid)) {
         e->val = val;
+        recDict(ic, o);
         return true;
       }
       if ((o->flags & (OBJ_SEALED | OBJ_NONEXT)) && !isHiddenProp(pid)) {
@@ -12728,11 +12792,12 @@ struct JSRuntime : JSIntrinsics {
         toBigIntValue(val);
       }
       u32 llen = taLiveLen(t);
-      if (!std::isfinite(dn) || dn < 0.0 || dn >= (double)llen)
+      if (!(dn >= 0.0 && dn < (double)llen) || dn != (double)(int64_t)dn) {
+        if (ic)
+          ic->sawOob = true;
         return true;
-      int64_t i = (int64_t)dn;
-      if ((double)i != dn || i < 0 || (uint64_t)i >= llen)
-        return true;
+      }
+      const int64_t i = (int64_t)dn;
       switch (t->kind) {
       case TA_F64: ((double*)t->data)[i] = toNumber(val); break;
       case TA_I32: ((int32_t*)t->data)[i] = toInt32(val); break;
@@ -34763,6 +34828,8 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
           return me.cachedVal;
         }
       }
+    } else if (const JSDict::Entry* e = JSRuntime::dictHit(obj, ic)) {
+      return e->val;
     } else if (o == rt->globalThisVal) {
       JSVal gv;
       if (rt->tryGetGlobalThisFast(ic->propId, gv))
@@ -34812,6 +34879,13 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
     rt->noteIcStaleHit(ic->owner);
   return r;
 }
+static inline void storeDict(JSObject* o, JSDict::Entry* e, JSVal v) {
+  if (isHeapVal(v)) {
+    o->flags |= OBJ_HAS_HEAP;
+    JSRuntime::wbObj(o);
+  }
+  e->val = v;
+}
 // Private names, and DefineField of a public one
 static JSVal js_setfield(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (ic->priv != FIELD_DEFINE)
@@ -34830,6 +34904,10 @@ static JSVal js_setprop(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
+    if (JSDict::Entry* e = rt->dictStoreHit(obj, ic)) {
+      storeDict(obj, e, v);
+      return v;
+    }
     if (__builtin_expect(!(obj->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)), 1)) {
       bool accPid = rt->hasAnyAccessor(pid);
       bool objHasAcc = (obj->flags & OBJ_HAS_ACC) != 0;
@@ -34917,6 +34995,10 @@ static JSVal js_setprop_strict(JSRuntime* rt, JSVal o, PropIC* ic, JSVal v) {
   if (__builtin_expect(isTag(o, TAG_OBJ), 1)) {
     JSObject* obj = asPtr<JSObject>(o);
     u32 pid = ic->propId;
+    if (JSDict::Entry* e = rt->dictStoreHit(obj, ic)) {
+      storeDict(obj, e, v);
+      return v;
+    }
     if (__builtin_expect(!(obj->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)), 1)) {
       bool accPid = rt->hasAnyAccessor(pid);
       bool objHasAcc = (obj->flags & OBJ_HAS_ACC) != 0;
@@ -36039,6 +36121,13 @@ void JSRuntime::invalidateProtoWatched() {
     invalidateProtos(victims);
   }
 }
+static PropIC* tableCacheAt(JSProto* p, u32 pc) {
+  if (pc >= p->code.size())
+    return nullptr;
+  const BcInst& bi = p->code[pc];
+  const u32 idx = isScopeOp(bi.op) ? bi.aux : bi.op == BcOp::GetProp || bi.op == BcOp::SetProp ? bi.imm : UINT32_MAX;
+  return idx < p->propICs.size() && (isScopeOp(bi.op) || p->propICs[idx].dictIdx != ~0u) ? &p->propICs[idx] : nullptr;
+}
 // Compiled code keeps closures that do not escape, and the cells they capture, in its frame. What may outlive the frame
 // gets copies on the heap from here: one for each, so that what was shared stays shared. Does not collect
 struct StackMover {
@@ -36167,9 +36256,16 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       rt->vstack[i] = isTag(v, TAG_FUNC) ? mover.val(v) : fromPtr(TAG_UPVAL, mover.captured(asPtr<Upval>(v)));
   }
   rt->callStack.emplace_back(proto);
+  // A cache that knows the place of a name in a table: when that alone has changed the code is still right
+  PropIC* const tableIC = isIcDeopt ? tableCacheAt(proto, resumePc) : nullptr;
+  const u32 tableIdx = tableIC ? tableIC->dictIdx : 0, tableEpoch = tableIC ? tableIC->placeEpoch : 0;
   JSVal rv = rt->interpret<false>(cl, thisVal, nullptr, 0, nullptr, nullptr, nullptr, locBase, stBase, savedTop, resumePc, false);
   if (!rt->callStack.empty())
     rt->callStack.pop_back();
+  if (tableIC && tableEpoch)
+    rt->placeOf(asPtr<JSObject>(rt->scriptScopeObj(proto->scope)), tableIC, proto->code[resumePc].op == BcOp::SetProp);
+  if (tableIC && tableIC->moved < 32 && (tableEpoch ? tableIC->placeEpoch && tableIC->placeEpoch != tableEpoch : tableIC->dictIdx != tableIdx) && ++tableIC->moved)
+    return rv;
   if (isIcDeopt) {
     bool siteMarked = false;
     bool samePc = (proto->lastDeoptPc == resumePc);
@@ -36177,7 +36273,10 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
     if (resumePc < proto->code.size()) {
       bool largeApp = (rt->protos.size() >= 600u && (!proto->hasLoops || proto->code.size() > 200u));
       const BcInst& bi = proto->code[resumePc];
-      if ((bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) && bi.imm < proto->propICs.size()) {
+      if (tableIC) {
+        tableIC->icFlags |= IC_NO_DEOPT | IC_SAW_DEOPT;
+        siteMarked = true;
+      } else if ((bi.op == BcOp::GetProp || bi.op == BcOp::SetProp) && bi.imm < proto->propICs.size()) {
         PropIC& pic = proto->propICs[bi.imm];
         if (largeApp || pic.mega || pic.count >= 4u) {
           bool toNoDeopt = (pic.icFlags & IC_SAW_DEOPT) != 0 || samePc || pic.mega || pic.count >= 4u;
@@ -37773,7 +37872,7 @@ static JSVal js_with_obj(JSRuntime* rt, JSVal v) {
 // Kinds of WithHas for the global object of a script, in its operand beside the property id
 static constexpr u32 WITH_GLOBAL = 1u << 31;  // no Symbol.unscopables, let and const come first
 static constexpr u32 WITH_STORE = 1u << 30;   // assignment in sloppy code, which makes the property
-static constexpr u32 WITH_THIS = 1u << 29;    // the `this` of a call: that of the script for functions of the host, else undefined
+static constexpr u32 WITH_THIS = 1u << 29;    // the `this` of a call: that of the script with this number for functions of the host, else undefined
 static constexpr u32 WITH_PID = WITH_THIS - 1;
 static constexpr u32 WITH_SELF = WITH_GLOBAL | WITH_THIS;    // `this` of the script
 static constexpr u32 WITH_MISSING = WITH_STORE | WITH_THIS;  // value of a name that the object does not have
@@ -37795,32 +37894,80 @@ static JSVal js_with_missing(JSRuntime* rt, JSVal obj, u32 pid, bool forTypeof) 
     rt->throwRefError(rt->propNames[pid] + " is not defined");
   return found ? out[0] : JS_UNDEF;
 }
-static JSVal js_with_has(JSRuntime* rt, JSVal obj, uintptr_t pid) {
+// HasProperty for `with`, where Symbol.unscopables hides names, or for the global object of a script, which has none
+static JSVal js_with_lookup(JSRuntime* rt, JSVal obj, u32 pid, PropIC* ic, bool isWith) {
+  constexpr u32 kOther = OBJ_PROXY | OBJ_NATIVE | OBJ_EXOTIC_PROTO;
+  if (JSObject* o = isTag(obj, TAG_OBJ) ? asPtr<JSObject>(obj) : nullptr; o && !(o->flags & kOther)) {
+    const u64 epoch = rt->propProtoEp(pid) + rt->propProtoEp(rt->propSymUnscopables);
+    for (u8 i = 0; i < ic->count; i++)  // slot 1: the object itself has it
+      if (const PropICEntry& e = ic->entries[i]; e.shapeId == o->shapeId && (e.slot || (e.proto == o->proto && e.epoch == epoch)))
+        return e.cachedVal;
+    bool has = rt->objHasOwn(o, pid), other = false;
+    const bool own = has && !isWith;
+    for (JSObject* p = o; p && !own && !other; p = p->proto) {
+      has = has || rt->objHasOwnAny(p, pid);
+      other = (p->flags & kOther) || (isWith && rt->objHasOwnAny(p, rt->propSymUnscopables));
+    }
+    if (!other) {
+      if (ic->count < MAX_PIC && !(o->flags & (own ? OBJ_DICT : OBJ_DICT | OBJ_HAS_ACC))) {
+        rt->markProtoChain(o->proto);
+        PropICEntry& e = ic->ensureEntries()[ic->count++];
+        e.kind = PK_HAS;
+        e.shapeId = o->shapeId;
+        e.slot = own;
+        e.proto = own ? nullptr : o->proto;
+        e.epoch = rt->propProtoEp(pid) + rt->propProtoEp(rt->propSymUnscopables);
+        e.cachedVal = has ? JS_TRUE : JS_FALSE;
+        if (ic->owner)
+          rt->noteRootProto(ic->owner);
+        JSRuntime::markIcStale(ic);
+      }
+      return has ? JS_TRUE : JS_FALSE;
+    }
+  }
+  if (rt->evalBin(B_IN, rt->propKeyToVal(pid), obj) != JS_TRUE)
+    return JS_FALSE;
+  if (!isWith)
+    return JS_TRUE;
+  const JSVal unsc = rt->getProp(obj, rt->propSymUnscopables);
+  return isObjectLike(unsc) && isTruthy(rt->getProp(unsc, pid)) ? JS_FALSE : JS_TRUE;
+}
+static JSVal js_with_has(JSRuntime* rt, JSVal obj, uintptr_t pid, PropIC* ic) {
+  const u32 id = (u32)pid & WITH_PID;
   if (pid & WITH_THIS) {
-    const u32 kind = (u32)pid & ~WITH_PID, id = (u32)pid & WITH_PID;
+    const u32 kind = (u32)pid & ~WITH_PID;
     if (kind == WITH_MISSING || kind == WITH_MISSING_TYPEOF)
       return js_with_missing(rt, obj, id, kind == WITH_MISSING_TYPEOF);
-    if (kind == WITH_THIS) {
-      const JSVal fn = rt->getProp(obj, id);
-      if (isTag(fn, TAG_FUNC) && asPtr<JSClosure>(fn)->proto && !asPtr<JSClosure>(fn)->proto->isHostScript)
-        return JS_UNDEF;
-    }
+    if (kind == WITH_THIS)  // `obj` is the function
+      return isTag(obj, TAG_FUNC) && asPtr<JSClosure>(obj)->proto && !asPtr<JSClosure>(obj)->proto->isHostScript ? JS_UNDEF
+                                                                                                                 : rt->scriptScopes[id].self;
     const auto it = rt->scriptScopeIds.find(asPtr<JSObject>(obj));
     return it != rt->scriptScopeIds.end() ? rt->scriptScopes[it->second].self : obj;
   }
   if (pid & WITH_GLOBAL) {
-    const u32 id = (u32)pid & WITH_PID;
-    if (auto it = rt->scriptScopeIds.find(asPtr<JSObject>(obj)); it != rt->scriptScopeIds.end() && rt->scriptScopes[it->second].lexical.count(id))
+    const bool found = ic->ofScripts && rt->placeOf(asPtr<JSObject>(obj), ic);
+    if (ic->lex)
       return JS_FALSE;
-    return pid & WITH_STORE ? JS_TRUE : rt->evalBin(B_IN, rt->propKeyToVal(id), obj);
+    if (found || (pid & WITH_STORE))
+      return JS_TRUE;
   }
-  JSVal keyVal = rt->propKeyToVal((u32)pid);
-  if (rt->evalBin(B_IN, keyVal, obj) != JS_TRUE)
-    return JS_FALSE;
-  JSVal unsc = rt->getProp(obj, rt->propSymUnscopables);
-  if (isObjectLike(unsc) && isTruthy(rt->getProp(unsc, (u32)pid)))
-    return JS_FALSE;
-  return JS_TRUE;
+  return js_with_lookup(rt, obj, id, ic, !(pid & WITH_GLOBAL));
+}
+// Value of a name for scripts with a global object of their own. The cache is that of a property of the object
+static JSVal js_load_scoped(JSRuntime* rt, JSVal obj, uintptr_t pid, PropIC* ic) {
+  const u32 id = (u32)pid & WITH_PID;
+  JSObject* const o = asPtr<JSObject>(obj);
+  if (const JSVal* v = rt->placeOf(o, ic))
+    return *v;
+  if (!ic->lex) {
+    if (!(o->flags & (OBJ_DICT | OBJ_PROXY | OBJ_NATIVE)))
+      for (u8 i = 0; i < ic->count; i++)
+        if (const PropICEntry& e = ic->entries[i]; e.shapeId == o->shapeId && e.kind == PK_OWN)
+          return o->slots[e.slot];
+    if (rt->objHasOwn(o, id) || rt->evalBin(B_IN, rt->propKeyToVal(id), obj) == JS_TRUE)
+      return rt->getProp(obj, id, ic);
+  }
+  return js_with_missing(rt, obj, id, ((u32)pid & ~WITH_PID) == WITH_MISSING_TYPEOF);
 }
 static JSVal js_slice_rest(JSRuntime* rt, JSVal src, uintptr_t from) {
   JSVal roots[2] = {src, JS_UNDEF};
@@ -41417,6 +41564,7 @@ struct Compiler {
       size_t scopeDepth = 0;
     };
     std::vector<WithBinding> withSlots;
+    std::unordered_map<u32, u32> scopedICs;  // of LoadScoped, by property id: one for all places of the function
     const EvalSite* evalSite = nullptr;  // of an eval in `with`
     const EvalVars* evalVars = nullptr;
     bool ownEvalVars = false;
@@ -42215,8 +42363,11 @@ struct Compiler {
     OnFrame<std::vector<u32>> done(&rt);
     for (const VarRef& obj : r.with->objs) {
       emitLoadVar(obj);
-      emit(BcOp::WithHas, r.idx | (obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL
-                                                                                                                                     : 0u));
+      const u32 kind = obj.scriptGlobal ? WITH_GLOBAL | (store && !fc->proto->isStrict ? WITH_STORE : 0u) : obj.evalVars ? WITH_GLOBAL
+                                                                                                                          : 0u;
+      const u32 ic = addPropIC(r.idx);
+      fc->proto->propICs[ic].ofScripts = obj.scriptGlobal;
+      emit(BcOp::WithHas, r.idx | kind, ic);
       const u32 jMiss = emit(BcOp::JmpFalse);
       hit(obj);
       done.push_back(emit(BcOp::Jmp));
@@ -42269,20 +42420,26 @@ struct Compiler {
   }
   // Function to call and the `this` for it
   void emitLoadCallee(const VarRef& r) {
-    if (r.kind == VarKind::With) {
+    if (r.kind == VarKind::With && scopedOnly(r)) {
+      emitLoadScoped(r);
+      emit(BcOp::Dup);
+      emit(BcOp::WithHas, WITH_THIS | fc->proto->scope);
+      emit(BcOp::Swap);
+    } else if (r.kind == VarKind::With) {
       emitWithLookup(
           r,
           [&](const VarRef& obj) {
             if (obj.evalVars)
               emitVal(JS_UNDEF);
             emitLoadVar(obj);
-            if (obj.scriptGlobal) {
-              emit(BcOp::WithHas, r.idx | WITH_THIS);
-              emitLoadVar(obj);
-            } else if (!obj.evalVars) {
+            if (!obj.scriptGlobal && !obj.evalVars)
               emit(BcOp::Dup);
-            }
             emit(BcOp::GetProp, addPropIC(r.idx));
+            if (obj.scriptGlobal) {
+              emit(BcOp::Dup);
+              emit(BcOp::WithHas, WITH_THIS | fc->proto->scope);
+              emit(BcOp::Swap);
+            }
           },
           [&] {
             emitVal(JS_UNDEF);
@@ -42357,8 +42514,21 @@ struct Compiler {
     } else
       emitLoadVar(r.with->inner, forTypeof);
   }
+  // Only the global object of the script, and no other binding, can have the name
+  static bool scopedOnly(const VarRef& r) { return r.with->objs.size() == 1 && r.with->objs[0].scriptGlobal && r.with->inner.kind == VarKind::Global; }
+  void emitLoadScoped(const VarRef& r, bool forTypeof = false) {
+    emitLoadVar(r.with->objs[0]);
+    const auto [ic, isNew] = fc->scopedICs.try_emplace(r.idx, 0);
+    if (isNew) {
+      ic->second = addPropIC(r.idx);
+      fc->proto->propICs[ic->second].ofScripts = true;
+    }
+    emit(BcOp::LoadScoped, r.idx | (forTypeof ? WITH_MISSING_TYPEOF : WITH_MISSING), ic->second);
+  }
   void emitLoadVar(const VarRef& r, bool forTypeof = false) {
-    if (r.kind == VarKind::With) {
+    if (r.kind == VarKind::With && scopedOnly(r)) {
+      emitLoadScoped(r, forTypeof);
+    } else if (r.kind == VarKind::With) {
       emitWithLookup(
           r,
           [&](const VarRef& obj) {
@@ -42373,11 +42543,11 @@ struct Compiler {
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
         emit(BcOp::CheckTdz, r.tdzName);
     } else if (r.kind == VarKind::Cell) {
-      emit(BcOp::LoadCell, r.idx);
+      emit(BcOp::LoadCell, r.idx, r.scriptGlobal);  // 1: what scriptScopeObj() has
       if (r.idx < fc->localInitDone.size() && !fc->localInitDone[r.idx])
         emit(BcOp::CheckTdz, r.tdzName);
     } else if (r.kind == VarKind::Upval) {
-      emit(BcOp::LoadUpval, r.idx);
+      emit(BcOp::LoadUpval, r.idx, r.scriptGlobal);
       if (r.idx < fc->upvalMayTdz.size() && fc->upvalMayTdz[r.idx])
         emit(BcOp::CheckTdz, r.tdzName);
     } else if (forTypeof) {
@@ -43354,7 +43524,7 @@ struct Compiler {
         if (sc.lexical.count(rt.internProp(nm)))
           rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
     for (const std::string& nm : lex)
-      sc.lexical.insert(rt.internProp(nm));
+      rt.lexEpoch += sc.lexical.insert(rt.internProp(nm)).second;
     noteBlockFns(prog, [&](const std::string& nm) { return sc.lexical.count(rt.internProp(nm)) != 0; }, [&](const std::string& nm) { vars.push_back(nm); });
     for (const std::string& nm : vars)
       declareScopeVar(nm, !isEval);
@@ -44335,7 +44505,7 @@ struct Compiler {
           for (u32 t : p->switches[bi.imm].uniqueTargets)
             if (t < isJmpTgt.size())
               isJmpTgt[t] = 1;
-        } else if (bi.op == BcOp::DirectEval || bi.op == BcOp::WithObj || bi.op == BcOp::WithHas) {
+        } else if (bi.op == BcOp::DirectEval || bi.op == BcOp::WithObj || isScopeOp(bi.op)) {
           ok = false;
         } else if (bi.op == BcOp::MakeArguments) {
           maLoc = bi.imm;
@@ -48239,7 +48409,8 @@ static JSVal natAsyncRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       openIters.back().tryDepth = gp->tryStack.size();
     break;
   case BcOp::WithObj: top() = js_with_obj(this, top()); break;
-  case BcOp::WithHas: top() = js_with_has(this, top(), in.imm); break;
+  case BcOp::LoadScoped: top() = js_load_scoped(this, top(), in.imm, proto->propICs.data() + in.aux); break;
+  case BcOp::WithHas: top() = js_with_has(this, top(), in.imm, proto->propICs.data() + in.aux); break;
   case BcOp::CheckTdz:
     if (top() == JS_TDZ)
       throwTdz(in.imm);
@@ -48652,6 +48823,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         top() = privGet(o, &ic);
         break;
       }
+      if (isTag(o, TAG_OBJ))
+        if (const JSDict::Entry* e = dictHit(asPtr<JSObject>(o), &ic)) {
+          top() = e->val;
+          break;
+        }
       if (isNullish(o))
         throwNullishProp(o, ic.propId);
       top() = getProp(o, ic.propId, &ic);
@@ -48712,6 +48888,13 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         top() = v;
         break;
       }
+      if (isTag(o, TAG_OBJ))
+        if (JSDict::Entry* e = dictStoreHit(asPtr<JSObject>(o), &ic)) {
+          storeDict(asPtr<JSObject>(o), e, v);
+          pop();
+          top() = v;
+          break;
+        }
       if (isNullish(o))
         throwNullishProp(o, ic.propId, true);
       setProp(o, ic.propId, v, &ic, proto->isStrict);
@@ -50866,6 +51049,7 @@ struct LocalLiveness {
       case BcOp::DirectEval:
       case BcOp::WithObj:
       case BcOp::WithHas:
+      case BcOp::LoadScoped:
       case BcOp::MakeArguments:
       case BcOp::PushTry:
       case BcOp::Await:
@@ -51154,7 +51338,7 @@ struct JitLower {
     ldr[0] = 1;
     for (u32 pc = 0; pc < n; pc++) {
       BcOp op = cc[pc].op;
-      if (op == BcOp::DirectEval || op == BcOp::WithObj || op == BcOp::WithHas)
+      if (op == BcOp::DirectEval || op == BcOp::WithObj || isScopeOp(op))
         return false;
       if (op == BcOp::Jmp || op == BcOp::JmpFalse || op == BcOp::JmpTrue || op == BcOp::JmpNotNullish) {
         if (cc[pc].imm < n)
@@ -51436,6 +51620,7 @@ struct JitLower {
     H_ITERTRACK,
     H_WITHOBJ,
     H_WITHHAS,
+    H_LOADSCOPED,
     H_SLICEREST,
     H_OBJREST,
     H_COPYPROPS,
@@ -51746,7 +51931,8 @@ struct JitLower {
         {"js_direct_eval", (void*)&js_direct_eval, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, IT_W}},
         {"js_iter_track", (void*)&js_iter_track, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_with_obj", (void*)&js_with_obj, kValTy, 2, {IT_W, kValTy}},
-        {"js_with_has", (void*)&js_with_has, kValTy, 3, {IT_W, kValTy, IT_W}},
+        {"js_with_has", (void*)&js_with_has, kValTy, 4, {IT_W, kValTy, IT_W, IT_W}},
+        {"js_load_scoped", (void*)&js_load_scoped, kValTy, 4, {IT_W, kValTy, IT_W, IT_W}},
         {"js_slice_rest", (void*)&js_slice_rest, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_obj_rest", (void*)&js_obj_rest, kValTy, 4, {IT_W, kValTy, IT_W, IT_W}},
         {"js_copy_props", (void*)&js_copy_props, kValTy, 3, {IT_W, kValTy, kValTy}},
@@ -51876,6 +52062,36 @@ struct JitLower {
   }
   // Whether the array has none of `mask` and the prototype that arrays have in the realm of this code
   Inst* ownArrFlags(IRFunc* f, Block* b, Inst* fl, u32 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, (i64)(mask | ARR_CUSTOM_PROTO | ARR_REALM_MASK)), (i64)rt.realmBits()); }
+  static void lexUnchanged(IRFunc* f, Block*& b, const JSRuntime& rt, const PropIC* ic, Block* bMiss) {
+    Block* const bSame = f->newBlock(nullptr);
+    const auto load = [&](const u32* p) { return ld(f, b, kW(f, b, (i64)(uintptr_t)p), IT_W, 4, false, TC_EPOCH); };
+    condBr(f, b, binW(f, b, Op::Eq, load(&rt.lexEpoch), load(&ic->lexEpoch)), bSame, bMiss, 999);
+    b = bSame;
+  }
+  // The value that PropIC::place points to; the function is left, or `bMiss` reached, when that is no longer so
+  static Inst* placeAddr(IRFunc* f, Block*& b, const JSRuntime& rt, const PropIC* ic, Block* bMiss) {
+    Block* const bSame = f->newBlock(nullptr);
+    const auto load = [&](const u32* p) { return ld(f, b, kW(f, b, (i64)(uintptr_t)p), IT_W, 4, false, TC_EPOCH); };
+    condBr(f, b, binW(f, b, Op::Eq, load(&rt.lexEpoch), load(&ic->placeEpoch)), bSame, bMiss, 999);
+    b = bSame;
+    return ldPtr(f, b, kW(f, b, (i64)(uintptr_t)&ic->place), TC_EPOCH);
+  }
+  // JSRuntime::dictHit(): the entry of `pid` in the table of an object; `b` goes on where it is
+  static Inst* dictEntry(IRFunc* f, Block*& b, Inst* obj, const PropIC* ic, u32 pid, Block* bMiss) {
+    Block *bObj = f->newBlock(nullptr), *bDict = f->newBlock(nullptr), *bIn = f->newBlock(nullptr), *bHit = f->newBlock(nullptr);
+    condBr(f, b, tagEq(f, b, obj, TAG_OBJ), bObj, bMiss, 999);
+    Inst* p = ptrOf(f, bObj, obj);
+    Inst* fl = ldOff(f, bObj, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
+    condBr(f, bObj, binC(f, bObj, Op::Eq, binC(f, bObj, Op::And, fl, OBJ_DICT | OBJ_PROXY | OBJ_NATIVE), OBJ_DICT), bDict, bMiss, 999);
+    Inst* d = ldOffPtr(f, bDict, p, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
+    Inst* idx = ld(f, bDict, kW(f, bDict, (i64)(uintptr_t)&ic->dictIdx), IT_W, 4, false, TC_DICT_META);
+    condBr(f, bDict, binW(f, bDict, Op::LtU, idx, ldOff(f, bDict, d, (i64)offsetof(JSDict, cap), IT_W, 4, false, TC_DICT_META)), bIn, bMiss, 999);
+    static_assert(sizeof(JSDict::Entry) == 16);
+    Inst* e = elemPtr(f, bIn, ldOffPtr(f, bIn, d, (i64)offsetof(JSDict, tbl), TC_DICT_META), idx, 4);
+    condBr(f, bIn, binC(f, bIn, Op::Eq, ldOff(f, bIn, e, (i64)offsetof(JSDict::Entry, pid), IT_W, 4, false, TC_DICT_ENT), (i64)pid), bHit, bMiss, 999);
+    b = bHit;
+    return e;
+  }
   static inline Inst* flagMaskZero(IRFunc* f, Block* b, Inst* fl, i64 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, mask), 0); }
   [[gnu::noinline]] static Inst* emitTaAddr(IRFunc* f, Block* b, Inst* dp, Inst* idx, u32 k) {
     Inst* iw = truncW(f, b, idx);
@@ -60430,7 +60646,7 @@ struct JitLower {
       for (const BcInst& bi : sub->code)
         if (bi.op == BcOp::DirectEval || bi.op == BcOp::CallSuper || bi.op == BcOp::GetSuperProp ||
             bi.op == BcOp::GetSuperElem || bi.op == BcOp::MakeArguments || bi.op == BcOp::SetHomeObj ||
-            bi.op == BcOp::GetNewTarget || bi.op == BcOp::WithObj || bi.op == BcOp::WithHas)
+            bi.op == BcOp::GetNewTarget || bi.op == BcOp::WithObj || isScopeOp(bi.op))
           return false;
       return true;
     };
@@ -60473,7 +60689,7 @@ struct JitLower {
         return;
       for (u32 k = 0; k < fnN; k++) {
         BcOp op = fn->code[k].op;
-        if (op == BcOp::DirectEval || op == BcOp::MakeArguments || op == BcOp::WithObj || op == BcOp::WithHas)
+        if (op == BcOp::DirectEval || op == BcOp::MakeArguments || op == BcOp::WithObj || isScopeOp(op))
           return;
       }
       std::vector<u8> isHoCl(fnN, 0);
@@ -60621,7 +60837,7 @@ struct JitLower {
         !jf->usesNewTarget) {
       bool okFn = true;
       for (u32 k = 0; k < n; k++)
-        if (code[k].op == BcOp::DirectEval || code[k].op == BcOp::MakeArguments || code[k].op == BcOp::WithObj || code[k].op == BcOp::WithHas) {
+        if (code[k].op == BcOp::DirectEval || code[k].op == BcOp::MakeArguments || code[k].op == BcOp::WithObj || isScopeOp(code[k].op)) {
           okFn = false;
           break;
         }
@@ -60823,6 +61039,7 @@ struct JitLower {
         case BcOp::IterTrack:
         case BcOp::WithObj:
         case BcOp::WithHas:
+      case BcOp::LoadScoped:
         case BcOp::SliceRest:
         case BcOp::ObjRest:
         case BcOp::CopyProps:
@@ -62108,7 +62325,7 @@ struct JitLower {
       if (op == BcOp::CallVal || op == BcOp::CallMethod || op == BcOp::Construct ||
           op == BcOp::CallSpread || op == BcOp::CallSuper || op == BcOp::DelGlobal ||
           op == BcOp::DelProp || op == BcOp::DirectEval || op == BcOp::DynImport ||
-          op == BcOp::WithObj || op == BcOp::WithHas) {
+          op == BcOp::WithObj || isScopeOp(op)) {
         noGlobalDelInFn = false;
         break;
       }
@@ -62309,7 +62526,7 @@ struct JitLower {
             bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || bi.op == BcOp::DelElem ||
             bi.op == BcOp::CallSpread || bi.op == BcOp::CallSuper ||
             bi.op == BcOp::ToStr || bi.op == BcOp::Concat || bi.op == BcOp::DynImport ||
-            bi.op == BcOp::DirectEval || bi.op == BcOp::IterTrack || bi.op == BcOp::WithHas || (!canIcDeopt && mayRunCodeAt(k))) {
+            bi.op == BcOp::DirectEval || bi.op == BcOp::IterTrack || isScopeOp(bi.op) || (!canIcDeopt && mayRunCodeAt(k))) {
           mutAt[k] = 1;
         } else if (bi.op == BcOp::Construct) {
           const CallIC& cic = jitUse(jf)->callICs[bi.imm];
@@ -62661,7 +62878,7 @@ struct JitLower {
           if (bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::CallSpread ||
               bi.op == BcOp::CallSuper || bi.op == BcOp::Construct || bi.op == BcOp::DirectEval ||
               bi.op == BcOp::DelProp || bi.op == BcOp::DefAccessor || bi.op == BcOp::DefAccessorDyn ||
-              bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || bi.op == BcOp::WithHas ||
+              bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || isScopeOp(bi.op) ||
               bi.op == BcOp::IterTrack || bi.op == BcOp::ToStr || bi.op == BcOp::Concat ||
               bi.op == BcOp::DynImport || 
               bi.op == BcOp::NewObj) {
@@ -64229,7 +64446,7 @@ struct JitLower {
             bi.op == BcOp::DelProp || bi.op == BcOp::SetElem || bi.op == BcOp::DelElem ||
             bi.op == BcOp::DefAccessor || bi.op == BcOp::DefAccessorDyn || bi.op == BcOp::CopyProps ||
             bi.op == BcOp::SetClassProto || bi.op == BcOp::DirectEval || bi.op == BcOp::DynImport ||
-            bi.op == BcOp::WithObj || bi.op == BcOp::WithHas || bi.op == BcOp::ToStr ||
+            bi.op == BcOp::WithObj || isScopeOp(bi.op) || bi.op == BcOp::ToStr ||
             bi.op == BcOp::Concat || (bi.op == BcOp::BinOp && bi.imm == B_ADD))
           return false;
       return true;
@@ -65102,7 +65319,7 @@ struct JitLower {
               const BcInst& bi = p->code[k];
               if (bi.op == BcOp::DelProp || bi.op == BcOp::DefAccessor || bi.op == BcOp::DefAccessorDyn ||
                   bi.op == BcOp::CopyProps || bi.op == BcOp::SetClassProto || bi.op == BcOp::DirectEval ||
-                  bi.op == BcOp::CallSpread || bi.op == BcOp::CallSuper || bi.op == BcOp::WithHas ||
+                  bi.op == BcOp::CallSpread || bi.op == BcOp::CallSuper || isScopeOp(bi.op) ||
                   bi.op == BcOp::IterTrack || bi.op == BcOp::DynImport)
                 return true;
               if (bi.op == BcOp::SetProp) {
@@ -70597,6 +70814,10 @@ struct JitLower {
           locHas[in.imm] = 0;
           break;
         case BcOp::LoadCell: {
+          if (in.aux && !coldFb && rt.scriptScopes[jf->scope].obj) {  // alive while a function of the scope runs
+            vst.push_back({kVal(f, cur, (i64)rt.scriptScopeObj(jf->scope)), VK_ANY});
+            break;
+          }
           if (stackUvCell[in.imm]) {
             JSProto* kcp = localKnownClProto[in.imm];
             vst.push_back({ldVal(f, cur, stackUvSlots[in.imm], TC_UPVAL_VAL), VK_ANY, 0x7f, nullptr, -1, BM_NONE, -1, kcp});
@@ -70652,6 +70873,10 @@ struct JitLower {
           break;
         }
         case BcOp::LoadUpval: {
+          if (in.aux && !coldFb && rt.scriptScopes[jf->scope].obj) {  // alive while a function of the scope runs
+            vst.push_back({kVal(f, cur, (i64)rt.scriptScopeObj(jf->scope)), VK_ANY});
+            break;
+          }
           if (in.imm < hoistedIntUv.size() && hoistedIntUv[in.imm]) {
             VItem it{hoistedIntUv[in.imm], VK_INT};
             it.intBits = 16;
@@ -74674,6 +74899,17 @@ struct JitLower {
               bbHoistField.clear();
               bbKnownShape.clear();
               bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+              if (ic->dictIdx != ~0u) {
+                Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+                Inst* e = dictEntry(f, cur, obj, ic, ic->propId, bSlow);
+                Inst* rHit = ldOffVal(f, cur, e, (i64)offsetof(JSDict::Entry, val), TC_DICT_ENT);
+                br(f, cur, bM);
+                Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+                br(f, bSlow, bM);
+                cur = bM;
+                vst.back() = {phi2(f, bM, kValTy, rHit, rSlow), VK_ANY};
+                return;
+              }
               vst.back() = {callColdAlloc(cur, vst.size(), getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
             }
           }();
@@ -75272,7 +75508,36 @@ struct JitLower {
               bbKnownShape.clear();
               bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
               std::vector<Inst*> setExtra = {val};
+              Block* bDone = nullptr;
+              JSObject* const own = jf->scope ? rt.scriptScopes[jf->scope].obj : nullptr;
+              const bool inTable = own && !ic->priv && obj->op == Op::Const && obj->imm == (i64)fromPtr(TAG_OBJ, own) && rt.placeOf(own, &jf->propICs[in.imm], true);
+              if ((inTable || ic->dictIdx != ~0u) && !ic->priv) {  // a number in the table of an object, see dictStoreHit()
+                Block *bSlow = f->newBlock(nullptr), *bPlain = f->newBlock(nullptr);
+                if (vval.kind != VK_INT && vval.kind != VK_NUM) {
+                  Block* bNum = f->newBlock(nullptr);
+                  condBr(f, cur, isNumIR(f, cur, val), bNum, bSlow, 900);
+                  cur = bNum;
+                }
+                Inst* e = inTable ? placeAddr(f, cur, rt, ic, bSlow)
+                                  : binC(f, cur, Op::Add, dictEntry(f, cur, obj, ic, ic->propId, bSlow), (i64)offsetof(JSDict::Entry, val));
+                Inst* fl = ldOff(f, cur, ptrOf(f, cur, obj), (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
+                condBr(f, cur, flagMaskZero(f, cur, fl, OBJ_FROZEN | OBJ_CONST_FOLDED | OBJ_PROTO | OBJ_ARGS_META | (inTable ? 0 : OBJ_HAS_META)), bPlain, bSlow, 999);
+                stVal(f, bPlain, e, val, TC_DICT_ENT);
+                if ((vval.kind == VK_INT || vval.kind == VK_NUM) && !(ic->icFlags & IC_NO_DEOPT) && canDeoptHere(vst.size(), &vval)) {
+                  emitBailoutExit(bSlow, pc, vst.size(), &vval, true);
+                  cur = bPlain;
+                  vst.back() = vval;
+                  return;
+                }
+                bDone = f->newBlock(nullptr);
+                br(f, bPlain, bDone);
+                cur = bSlow;
+              }
               callColdAlloc(cur, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic), val}, kValTy, &setExtra);
+              if (bDone) {
+                br(f, cur, bDone);
+                cur = bDone;
+              }
               refreshHoistedArrs(cur);
             }
             vst.back() = vval;
@@ -75719,6 +75984,34 @@ struct JitLower {
                 Inst* addr = emitTaAddr(f, bF, dp, ii, k);
                 cur = bF;
                 emitSpecTaRes(bF, addr);
+                return;
+              }
+              // A store leaves the code as a load does: behind a call all that was loaded before is unknown
+              if (isSet && !isSafeGta && !coldFb && !eic->noDeopt && !jf->sawTaOob && !eic->sawOob && (idxRawInt || vidx.kind == VK_NUM) &&
+                  (vval.kind == VK_INT || vval.kind == VK_NUM || valRawInt) && canDeoptHere(vst.size(), &vidx) && canDeoptHere(vst.size(), &vval)) {
+                const auto leave = [&](Block* b, bool oob) {
+                  vst.push_back(vidx);
+                  emitBailoutExit(b, pc, vst.size(), &vval, !oob, oob);
+                  vst.pop_back();
+                };
+                if (g1)
+                  leave(bS, false);
+                if (!provenTa && !useHoistTa) {
+                  Block *bKindOk = f->newBlock(nullptr), *bKind = f->newBlock(nullptr);
+                  condBr(f, b2, binC(f, b2, Op::Eq, ld(f, b2, p, IT_W, 4, false, TC_RO), k), bKindOk, bKind, 999);
+                  leave(bKind, false);
+                  b2 = bKindOk;
+                }
+                Inst* inBnd = binW(f, b2, Op::LtU, ii, zext64(f, b2, len));
+                if (!idxRawInt)
+                  inBnd = binW(f, b2, Op::And, bin(f, b2, Op::FEq, IT_W, iToF(f, b2, ii), asF64(b2, vidx)), inBnd);
+                Block* const bOob = f->newBlock(nullptr);
+                condBr(f, b2, inBnd, bF, bOob, 999);
+                leave(bOob, true);
+                Inst* dp = fastTaSlot ? getTaData(bF, (u32)taSrc) : ldOffPtr(f, bF, p, (i64)offsetof(JSTypedArray, data), TC_RO);
+                emitTaStore(f, bF, k, emitTaAddr(f, bF, dp, ii, k), k == TA_F64 || k == TA_F32 ? asF64(bF, vval) : valRawInt ? vval.val : fToI32(f, bF, asF64(bF, vval)));
+                cur = bF;
+                vst.back() = vval;
                 return;
               }
               Inst* g2 = binW(f, b2, Op::LtU, ii, zext64(f, b2, len));
@@ -77183,10 +77476,116 @@ struct JitLower {
           flushRoots(cur, vst.size());
           vst.back() = {callH(f, cur, getH(H_WITHOBJ), {rtA, asBoxed(cur, vst.back())}), VK_ANY};
           break;
-        case BcOp::WithHas:
-          flushRoots(cur, vst.size());
-          vst.back() = {callH(f, cur, getH(H_WITHHAS), {rtA, asBoxed(cur, vst.back()), kW(f, cur, in.imm)}), in.imm >> 29 & 1 ? VK_ANY : VK_BOOL};
+        case BcOp::LoadScoped: {
+          PropIC* const ic = &jitUse(jf)->propICs[in.aux];
+          const bool inTable = rt.scriptScopes[jf->scope].obj && rt.placeOf(rt.scriptScopes[jf->scope].obj, ic);
+          Inst* obj = asBoxed(cur, vst.back());
+          const auto emitCall = [&](Block* b) {
+            return callColdAlloc(b, vst.size(), getH(H_LOADSCOPED), {rtA, obj, kW(f, b, (i64)in.imm), kW(f, b, (i64)(uintptr_t)ic)});
+          };
+          const PropICEntry* e = !ic->mega && ic->count == 1 && ic->entries[0].kind == PK_OWN ? &ic->entries[0] : nullptr;
+          if (coldFb || ic->lex || ic->lexEpoch != rt.lexEpoch || (!e && !inTable)) {
+            vst.back() = {emitCall(cur), VK_ANY};
+            break;
+          }
+          const bool exits = !(ic->icFlags & IC_NO_DEOPT) && canDeoptHere(vst.size());
+          Block* const bSlow = f->newBlock(nullptr);
+          Inst* rHit;
+          if (inTable) {
+            rHit = ldVal(f, cur, placeAddr(f, cur, rt, ic, bSlow), TC_DICT_ENT);
+          } else {
+            lexUnchanged(f, cur, rt, ic, bSlow);
+            Block *bObj = f->newBlock(nullptr), *bHit = f->newBlock(nullptr);
+            condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bObj, bSlow, 999);
+            Inst* p = ptrOf(f, bObj, obj);
+            condBr(f, bObj, binC(f, bObj, Op::Eq, ld(f, bObj, p, IT_W, 4, false, TC_OBJ_SHAPE), e->shapeId), bHit, bSlow, 999);
+            cur = bHit;
+            rHit = ldOffVal(f, cur, ldOffPtr(f, cur, p, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR), (i64)e->slot * 8, TC_ANY);
+          }
+          if (exits) {
+            emitBailoutExit(bSlow, pc, vst.size(), nullptr, true);
+            vst.back() = {rHit, VK_ANY};
+            break;
+          }
+          bbHoistField.clear();
+          bbKnownShape.clear();
+          bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+          Block* const bM = f->newBlock(nullptr);
+          br(f, cur, bM);
+          Inst* rSlow = emitCall(bSlow);
+          br(f, bSlow, bM);
+          cur = bM;
+          vst.back() = {phi2(f, bM, kValTy, rHit, rSlow), VK_ANY};
           break;
+        }
+        case BcOp::WithHas: {
+          PropIC* const ic = jitUse(jf)->propICs.data() + in.aux;  // there is none for WITH_THIS
+          Inst* obj = asBoxed(cur, vst.back());
+          const auto emitCall = [&](Block* b) {
+            return callColdAlloc(b, vst.size(), getH(H_WITHHAS), {rtA, obj, kW(f, b, (i64)in.imm), kW(f, b, (i64)(uintptr_t)ic)});
+          };
+          const bool ofThis = (in.imm & ~WITH_PID) == WITH_THIS, lookup = !(in.imm & WITH_THIS), global = lookup && ic->ofScripts;
+          const bool inTable = global && rt.scriptScopes[jf->scope].obj && rt.placeOf(rt.scriptScopes[jf->scope].obj, ic);
+          if (global && ic->lex) {
+            vst.back() = {kVal(f, cur, (i64)JS_FALSE), VK_BOOL};
+            break;
+          }
+          const PropICEntry* e = lookup && ic->count == 1 ? &ic->entries[0] : nullptr;
+          const u64 epName = rt.propProtoEp(in.imm & WITH_PID), epHide = rt.propProtoEp(rt.propSymUnscopables);
+          if (e && !e->slot && e->epoch != epName + epHide)
+            e = nullptr;
+          const bool always = global && (in.imm & WITH_STORE);
+          if (coldFb || !(ofThis || e || always || inTable) || (global && ic->lexEpoch != rt.lexEpoch)) {
+            vst.back() = {emitCall(cur), lookup ? VK_BOOL : VK_ANY};
+            break;
+          }
+          const bool exits = global && !(ic->icFlags & IC_NO_DEOPT) && canDeoptHere(vst.size());
+          Block* const bSlow = f->newBlock(nullptr);
+          const auto need = [&](Inst* c) {
+            Block* b = f->newBlock(nullptr);
+            condBr(f, cur, c, b, bSlow, 999);
+            cur = b;
+          };
+          const auto epochIs = [&](u32 pid, u64 ep) { need(binC(f, cur, Op::Eq, ldVal(f, cur, kW(f, cur, (i64)(uintptr_t)rt.propProtoEpAddr(pid)), TC_EPOCH), (i64)ep)); };
+          JSVal res = JS_TRUE;
+          if (global && (always || !inTable))
+            lexUnchanged(f, cur, rt, ic, bSlow);
+          if (ofThis) {
+            res = JS_UNDEF;
+            need(tagEq(f, cur, obj, TAG_FUNC));
+            Inst* pr = ldOffPtr(f, cur, ptrOf(f, cur, obj), (i64)offsetof(JSClosure, proto), TC_ANY);
+            need(binC(f, cur, Op::Ne, pr, 0));
+            need(binC(f, cur, Op::Eq, ldOff(f, cur, pr, (i64)offsetof(JSProto, isHostScript), IT_W, 1, false, TC_ANY), 0));
+          } else if (!always && !inTable) {
+            need(tagEq(f, cur, obj, TAG_OBJ));
+            Inst* p = ptrOf(f, cur, obj);
+            need(binC(f, cur, Op::Eq, ld(f, cur, p, IT_W, 4, false, TC_OBJ_SHAPE), e->shapeId));
+            if (!e->slot) {
+              need(binC(f, cur, Op::Eq, ldOffPtr(f, cur, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO), (i64)(uintptr_t)e->proto));
+              epochIs(in.imm & WITH_PID, epName);
+              epochIs(rt.propSymUnscopables, epHide);
+            }
+            res = e->cachedVal;
+          } else if (!always) {
+            placeAddr(f, cur, rt, ic, bSlow);
+          }
+          Inst* rHit = kVal(f, cur, (i64)res);
+          if (exits) {
+            emitBailoutExit(bSlow, pc, vst.size(), nullptr, true);
+            vst.back() = {rHit, VK_BOOL};
+            break;
+          }
+          bbHoistField.clear();
+          bbKnownShape.clear();
+          bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+          Block* const bM = f->newBlock(nullptr);
+          br(f, cur, bM);
+          Inst* rSlow = emitCall(bSlow);
+          br(f, bSlow, bM);
+          cur = bM;
+          vst.back() = {phi2(f, bM, kValTy, rHit, rSlow), lookup ? VK_BOOL : VK_ANY};
+          break;
+        }
         case BcOp::CheckTdz: {
           if (vst.back().eaId >= 0 || vst.back().kind == VK_NUM || vst.back().kind == VK_INT ||
               vst.back().kind == VK_BOOL ||
@@ -82459,7 +82858,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           in.op == BcOp::GetKeys || in.op == BcOp::GetIter || in.op == BcOp::SliceRest ||
           in.op == BcOp::ObjRest || in.op == BcOp::CopyProps || in.op == BcOp::DefAccessor ||
           in.op == BcOp::DefAccessorDyn || in.op == BcOp::DynImport ||
-          in.op == BcOp::DirectEval || in.op == BcOp::WithObj || in.op == BcOp::WithHas ||
+          in.op == BcOp::DirectEval || in.op == BcOp::WithObj || isScopeOp(in.op) ||
           in.op == BcOp::HasPriv ||
           in.op == BcOp::NewRegex || in.op == BcOp::ToStr || in.op == BcOp::Concat ||
           in.op == BcOp::SetClassProto)
@@ -82585,7 +82984,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           in.op == BcOp::CopyProps || in.op == BcOp::SetClassProto || in.op == BcOp::DelElem ||
           in.op == BcOp::CallSpread || in.op == BcOp::CallSuper ||
           in.op == BcOp::ToStr || in.op == BcOp::Concat || in.op == BcOp::DynImport ||
-          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || in.op == BcOp::WithHas) {
+          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || isScopeOp(in.op)) {
         ok = false;
         break;
       }
@@ -82675,7 +83074,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           in.op == BcOp::CopyProps || in.op == BcOp::SetClassProto || in.op == BcOp::DelElem ||
           in.op == BcOp::CallSpread ||
           in.op == BcOp::ToStr || in.op == BcOp::Concat || in.op == BcOp::DynImport ||
-          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || in.op == BcOp::WithObj || in.op == BcOp::WithHas) {
+          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || in.op == BcOp::WithObj || isScopeOp(in.op)) {
         ok = false;
         break;
       }
@@ -82888,7 +83287,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       if (in.op == BcOp::DelProp || in.op == BcOp::DelGlobal || in.op == BcOp::DefAccessor || in.op == BcOp::DefAccessorDyn ||
           in.op == BcOp::CopyProps || in.op == BcOp::SetClassProto || in.op == BcOp::DelElem || in.op == BcOp::CallSpread ||
           in.op == BcOp::CallSuper || in.op == BcOp::ToStr || in.op == BcOp::Concat || in.op == BcOp::DynImport ||
-          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || in.op == BcOp::WithObj || in.op == BcOp::WithHas)
+          in.op == BcOp::DirectEval || in.op == BcOp::IterTrack || in.op == BcOp::WithObj || isScopeOp(in.op))
         return false;
       if (in.op == BcOp::GetProp) {
         const PropIC& pic = cp->propICs[in.imm];
@@ -86537,8 +86936,13 @@ var bad = (() => {
 })();
 )JS";
 
+// An object with the built-in names, for a script with a global object of its own
+static JSVal copyOfGlobal(JSRuntime& rt) {
+  return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) own[k] = globalThis[k]; own.globalThis = own; return own; })()", true);
+}
+
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
-                                                              void (*setup)(JSRuntime&) = nullptr, int step = 1) {
+                                                              void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
   for (int mode = 0; mode <= 8; mode = mode < 8 ? std::min(mode + step, 8) : 9) {
     JSRuntime rt(false);
@@ -86554,17 +86958,18 @@ var bad = (() => {
     rt.hostMarkData = &rejected;
     if (setup)
       setup(rt);
+    const JSVal own = ownGlobal ? copyOfGlobal(rt) : JS_UNDEF;
     std::string before;
     size_t k = 0;
     for (const char* src : srcs) {
       const char* failed = nullptr;
-      if (!evalRegression(rt, src, (mode & 2) != 0))
+      if (!(ownGlobal ? runCaught(rt, [&] { rt.evalSource(src, false, "", own, own); }) : evalRegression(rt, src, (mode & 2) != 0)))
         failed = "threw";
       if (!runCaught(rt, [&] { rt.drainMicrotasks(); }))
         failed = "a microtask threw";
       if (std::exchange(rejected, 0))
         failed = "left a rejected promise";
-      const JSVal v = *rt.globalSlotAddr(rt.internGlobal("bad"));
+      const JSVal v = ownGlobal ? rt.getProp(own, rt.internProp("bad")) : *rt.globalSlotAddr(rt.internGlobal("bad"));
       std::string bad = v == JS_TDZ || v == JS_UNDEF ? std::string() : rt.toString(v);
       if (++k == srcs.size() && (v == JS_TDZ || v == JS_UNDEF))
         failed = "has no result";
@@ -87858,6 +88263,118 @@ t(() => A.s(new A), "'#s' was defined without a getter");
 )JS";
 
 // Private names are slots that only their class sees, in all kinds of objects and in compiled code
+// Caches of `with`: properties that come and go, Symbol.unscopables, proxies
+static const char* const kWithCacheScript = R"JS(
+var bad = [];
+var t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name + ": " + e.message; } if (r !== want) bad.push(r + ", not " + want); };
+var x = "outer", y = "outer y", N = 3000;
+function rd(o) { with (o) return x; }
+function wr(o, v) { with (o) x = v; }
+function call(o) { with (o) return f(); }
+function f() { return this === undefined || this === globalThis ? "outer f" : "?"; }
+function many(o, n) { let r = ""; for (let i = 0; i < n; i++) r = rd(o); return r; }
+// Properties come and go, in the object and its prototypes
+t(() => { const o = { a: 1 }; const r = [many(o, N)]; o.x = 1; r.push(many(o, N)); delete o.x; r.push(many(o, N)); o.x = undefined; r.push(many(o, N)); return r; }, "outer,1,outer,");
+t(() => { const p = {}, q = Object.create(p), o = Object.create(q); const r = [many(o, N)]; p.x = 1; r.push(many(o, N)); q.x = 2; r.push(many(o, N)); delete q.x; r.push(many(o, N)); delete p.x; r.push(many(o, N)); Object.setPrototypeOf(q, { x: 3 }); r.push(many(o, N)); Object.setPrototypeOf(o, null); r.push(many(o, N)); return r; }, "outer,1,2,1,outer,3,outer");
+t(() => { const p = {}, o = Object.create(p); many(o, N); Object.defineProperty(p, "x", { get() { return this === o; }, configurable: true }); return many(o, N); }, "true");
+t(() => { const o = { a: 1 }; many(o, N); Object.defineProperty(o, "x", { get: () => 7 }); return many(o, N); }, "7");
+t(() => { const o = Object.create(null); o.x = 4; const r = [many(o, N)]; Object.setPrototypeOf(o, { [Symbol.unscopables]: { x: true } }); r.push(many(o, N)); return r; }, "4,outer");
+t(() => { try { Object.prototype.x = 9; return many({ b: 1 }, N); } finally { delete Object.prototype.x; } }, "9");
+t(() => many({ b: 1 }, N), "outer");
+// Symbol.unscopables: in the object, in a prototype, changed later
+t(() => { const o = { x: 1 }; const r = [many(o, N)]; o[Symbol.unscopables] = { x: true }; r.push(many(o, N)); o[Symbol.unscopables].x = false; r.push(many(o, N)); o[Symbol.unscopables] = 5; r.push(many(o, N)); return r; }, "1,outer,1,1");
+t(() => { const p = {}, o = Object.create(p); o.x = 1; const r = [many(o, N)]; p[Symbol.unscopables] = { __proto__: { x: 1 } }; r.push(many(o, N)); delete p[Symbol.unscopables]; r.push(many(o, N)); return r; }, "1,outer,1");
+t(() => { const r = []; for (let i = 0; i < N; i++) with ([1, 2]) r[i % 3] = [typeof values, length, typeof concat]; return r[0]; }, "undefined,2,function");
+// Proxies are asked each time, in order
+t(() => { let log = []; const o = new Proxy({ x: 5 }, { has(a, k) { log.push("has " + String(k)); return k in a; }, get(a, k) { log.push("get " + String(k)); return a[k]; } }); many(o, N); const n = log.length; log = []; rd(o); return n + log.join(); }, 3 * 3000 + "has x,get Symbol(Symbol.unscopables),get x");
+t(() => { const o = Object.create(new Proxy({}, { has: (a, k) => k === "x", get: (a, k) => k === "x" ? "trap" : undefined })); return many(o, N); }, "trap");
+// Other kinds of objects, one after the other at the same place
+t(() => { const all = [{ x: 1 }, { a: 1, x: 2 }, { a: 1 }, [], () => 1, Object.create({ x: 3 }), Object.freeze({ x: 4 }), "str", 5, new Map, Object.assign(() => 1, { x: 6 }), { get x() { return 7; } }]; let r; for (let i = 0; i < N; i++) r = all.map(rd); return r; }, "1,2,outer,outer,outer,3,4,outer,outer,outer,6,7");
+t(() => rd(null), "TypeError: " + (() => { try { rd(null); } catch (e) { return e.message; } })());
+// A table instead of a shape
+t(() => { const o = {}; for (let i = 0; i < 600; i++) o["k" + i] = i; const r = [many(o, N)]; o.x = 1; r.push(many(o, N)); for (let i = 600; i < 3000; i++) o["k" + i] = i; r.push(many(o, N)); delete o.x; r.push(many(o, N)); o.x = 2; for (let i = 0; i < 2990; i++) delete o["k" + i]; r.push(many(o, N)); o[Symbol.unscopables] = { x: 1 }; r.push(many(o, N)); return r; }, "outer,1,1,outer,2,outer");
+t(() => { const o = {}; for (let i = 0; i < 600; i++) o["k" + i] = i; o.v = 1; let s = 0; const g = () => o.v, p = v => { "use strict"; o.v = v; };
+  for (let i = 0; i < N; i++) { p(g() + 1); s += o.v; } const r = [s]; p("str"); r.push(g()); Object.defineProperty(o, "v", { value: 3, writable: false }); try { p(4); } catch (e) { r.push(e.name); } r.push(g());
+  Object.defineProperty(o, "v", { get: () => "acc", set(v) { r.push("set" + v); } }); p(5); r.push(g()); Object.freeze(o); delete o.v; return r; }, "4504500,str,TypeError,3,set5,acc");
+// Assignments look for the object before the value
+t(() => { const o = { x: 1 }; for (let i = 0; i < N; i++) wr(o, i); const r = [o.x, x]; delete o.x; wr(o, "new"); r.push(x, "x" in o); x = "outer"; return r; }, "2999,outer,new,false");
+t(() => { const o = { x: 1 }; for (let i = 0; i < N; i++) { o.x = 1; with (o) x = (delete o.x, 2); } return [o.x, x]; }, "2,outer");
+t(() => { const o = { x: 1 }; for (let i = 0; i < N; i++) with (o) { x += 2; x++; } return o.x; }, "9001");
+t(() => { const o = Object.freeze({ x: 1 }); for (let i = 0; i < N; i++) wr(o, i); return o.x; }, "1");
+t(() => { let n = 0; const o = Object.create({ set x(v) { n += v; } }); for (let i = 0; i < N; i++) wr(o, 2); return n + "," + Object.keys(o).length; }, "6000,0");
+// Calls: the object is `this`
+t(() => { const o = { f() { return this === o; } }; const r = []; for (let i = 0; i < N; i++) r[0] = call(o); delete o.f; r.push(call(o)); return r; }, "true,outer f");
+t(() => { const o = { x: 1, y: 2 }, p = { y: 3 }; let s = ""; for (let i = 0; i < N; i++) with (o) with (p) s = x + "," + y + "," + typeof z + "," + N; return s; }, "1,3,undefined,3000");
+)JS";
+// Stores in typed arrays: outside, of other kinds, of values that are no numbers
+static const char* const kTypedStoreScript = R"JS(
+var bad = [];
+var t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name + ": " + e.message; } if (r !== want) bad.push(r + ", not " + want); };
+var N = 4000;
+t(() => { const a = new Uint16Array(8), put = (a, i, v) => { a[i] = v; return v; }; let s = 0; for (let i = 0; i < N; i++) s += put(a, i & 7, i); s += put(a, 8, 1) + put(a, -1, 1) + put(a, 1.5, 1); for (let i = 0; i < N; i++) s += put(a, i & 15, i); return [s, a, Object.keys(a).length]; }, "15996003,3984,3985,3986,3987,3988,3989,3990,3991,8");
+t(() => { const put = (a, i, v) => { a[i] = v; }, all = [new Int8Array(4), new Float32Array(4), new Uint8ClampedArray(4), [0, 0, 0, 0], {}, new Float64Array(4)]; for (const a of all) for (let i = 0; i < N; i++) put(a, i & 3, i + 0.5); return all.map(a => a[3]); }, "-97,3999.5,255,3999.5,3999.5,3999.5");
+t(() => { const a = new Int32Array(4); let n = 0; const o = { valueOf() { n++; return 7; } }, put = (i, v) => { a[i] = v; }; for (let i = 0; i < N; i++) put(i & 3, i); put(0, o); put(9, o); put(1, "12"); put(2, undefined); put(3, 2 ** 32 + 5); return [a, n]; }, "7,12,0,5,2");
+t(() => { const a = new Uint8Array(1000), b = new Uint8Array(1000); let s = 0; for (let k = 0; k < 20; k++) for (let i = 0; i < 1005; i++) { a[i] = i; b[i] = a[i] + 1; s += b[i] | 0; } return s; }, String((() => { let s = 0; for (let i = 0; i < 1000; i++) s += ((i & 255) + 1) & 255; return s * 20; })()));
+)JS";
+// Caches of the global names of a script that has a global object of its own
+static const char* const kOwnGlobalScript = R"JS(
+var bad = [];
+var t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.name + ": " + e.message; } if (r !== want) bad.push(r + ", not " + want); };
+var n = 0, arr = [1, 2, 3], N = 3000;
+function add(a, b) { return a + b; }
+function inc() { n = add(n, 1); return n; }
+t(() => { for (let i = 0; i < N; i++) inc(); return n + "," + globalThis.n + "," + Object.hasOwn(globalThis, "n"); }, "3000,3000,true");
+t(() => { let s = 0; for (let i = 0; i < N; i++) { arr[i % 3] = i; s += arr[1]; } return s + "," + arr; }, "4495504,2997,2998,2999");
+// Kinds of values one after the other
+t(() => { const r = []; for (const v of [1, 1.5, "s", null, undefined, true, { a: 1 }]) { for (let i = 0; i < N; i++) n = v; r.push(typeof n, globalThis.n === v); } return r; }, "number,true,number,true,string,true,object,true,undefined,true,boolean,true,object,true");
+// Names that are not there, or come and go
+const lateGet = () => late, lateType = () => typeof late, lateSet = v => { late = v; }, lateStrict = v => { "use strict"; late = v; };
+t(() => { for (let i = 0; i < N; i++) lateType(); return lateType(); }, "undefined");
+t(() => lateGet(), "ReferenceError: late is not defined");
+t(() => lateStrict(1), "ReferenceError: late is not defined");
+t(() => { lateSet(5); let r; for (let i = 0; i < N; i++) r = lateGet(); return [r, globalThis.late, lateType()]; }, "5,5,number");
+t(() => { delete globalThis.late; return lateType(); }, "undefined");
+t(() => lateGet(), "ReferenceError: late is not defined");
+t(() => { Object.defineProperty(globalThis, "late", { get: () => "got", set(v) { arr = v; }, configurable: true }); let r; for (let i = 0; i < N; i++) { r = lateGet(); lateSet(i); } return [r, arr]; }, "got,2999");
+t(() => { Object.defineProperty(globalThis, "late", { value: 7, writable: false, configurable: true }); for (let i = 0; i < N; i++) lateSet(i); return lateGet(); }, "7");
+t(() => lateStrict(1).x, lateStrictText());
+t(() => { delete globalThis.late; Object.setPrototypeOf(globalThis, { late: "proto" }); let r; for (let i = 0; i < N; i++) r = lateGet(); Object.getPrototypeOf(globalThis).late = "proto 2"; return [r, lateGet(), lateType()]; }, "proto,proto 2,string");
+t(() => { Object.setPrototypeOf(globalThis, Object.prototype); return lateType(); }, "undefined");
+function lateStrictText() { const o = Object.defineProperty({}, "late", { value: 7 }); try { (function () { "use strict"; o.late = 1; })(); } catch (e) { return e.name + ": " + e.message.replace("#<Object>", textOf()); } }
+function textOf() { try { (function () { "use strict"; const g = globalThis; g.late = 1; })(); } catch (e) { return /object '([^']*)'/.exec(e.message)?.[1] ?? "?"; } return "?"; }
+// The table of the object grows and shrinks around the names
+t(() => { for (let i = 0; i < 5000; i++) globalThis["g" + i] = i; const a = []; for (let i = 0; i < N; i++) { n = i; a[0] = n + g17; } for (let i = 20; i < 5000; i++) delete globalThis["g" + i]; for (let i = 0; i < N; i++) { n = i; a[1] = n + g17; } return [a, typeof g18, typeof g21, inc()]; }, "3016,3016,number,undefined,3000");
+// Calls
+var self0 = this;
+function who() { return this === globalThis; }
+function whoStrict() { "use strict"; return this; }
+t(() => { let r; for (let i = 0; i < N; i++) r = [who(), whoStrict()]; return r; }, "true,");
+t(() => { let r = 0; for (let i = 0; i < N; i++) { if (i === N - 10) add = (a, b) => a * b; r = add(3, 4); } return r; }, "12");
+t(() => { add = 5; return add(1, 2); }, "TypeError: add is not a function");
+t(() => [NaN, typeof undefined, Infinity, typeof Math.max, Array.isArray(arr = [])], "NaN,undefined,Infinity,function,true");
+// Names declared with let and const are not in the object
+let lex = 1; const con = 2;
+t(() => { for (let i = 0; i < N; i++) lex += con; return [lex, "lex" in globalThis, typeof globalThis.con]; }, "6001,false,undefined");
+// For the next script
+globalThis.shade = "object";
+var shadeOf = () => shade, setShade = v => { shade = v; };
+t(() => { let r; for (let i = 0; i < N; i++) { setShade(i); r = shadeOf(); } shade = "object"; return r; }, "2999");
+// The same place with several tables
+t(() => { const all = [3000, 2000, 1000].map(c => { const o = {}; for (let i = 0; i < c; i++) o["k" + i] = i; o.v = c; return o; }); let s = 0; for (let i = 0; i < N; i++) { const o = all[i % 3]; s += o.v; o.v = o.v + 1; } return [s, all.map(o => o.v)]; }, "7498500,4000,3000,2000");
+// Variables of an eval in a function have an object of their own for each call
+function evals(s, k) { eval(s); let r = 0; for (let i = 0; i < 20; i++) r += typeof ev === "undefined" ? 0 : ev; return r + k; }
+t(() => { const r = []; for (let i = 0; i < 300; i++) r[i % 4] = evals(i % 2 ? "var ev = " + i : "", i); return r; }, "296,6237,298,6279");
+t(() => { eval("for (let i = 0; i < 700; i++) eval('var w' + i + ' = i'); var ev = 1;"); let a = 0; for (let i = 0; i < N; i++) { ev = ev + 1; a = ev + w5; } return [a, typeof w699, typeof globalThis.w5]; }, "3006,number,undefined");
+// A number of the global object that becomes read-only, with other attributes before
+Object.defineProperty(globalThis, "attr", { value: 1, writable: true, enumerable: false, configurable: true });
+var attrSet = v => { for (let i = 0; i < 50; i++) attr = v + i; return attr; };
+t(() => { const r = []; for (let i = 0; i < 400; i++) r[0] = attrSet(i); Object.defineProperty(globalThis, "attr", { writable: false }); for (let i = 0; i < 400; i++) r[1] = attrSet(i + 1000); Object.defineProperty(globalThis, "attr", { writable: true }); r[2] = attrSet(5); return [r, Object.keys(globalThis).includes("attr")]; }, "448,448,54,false");
+)JS";
+static const char* const kOwnGlobalNextScript = R"JS(
+let shade = "let";
+t(() => { const r = [shadeOf(), globalThis.shade]; for (let i = 0; i < N; i++) setShade(i); return [...r, shadeOf(), globalThis.shade, typeof shade]; }, "let,object,2999,object,number");
+t(() => { add = (a, b) => a + b; n = 3000; return inc() + n; }, "6002");
+)JS";
 static const char* const kPrivateSlotScript = R"JS(
 var bad = [];
 const t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.message; } if (r !== want) bad.push(r + ", not " + want); };
@@ -96365,6 +96882,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr);
     ok &= runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr);
     ok &= runScriptRegressions("private members", {kPrivateSlotScript}, verifyIr);
+    ok &= runScriptRegressions("stores in typed arrays", {kTypedStoreScript}, verifyIr);
+    ok &= runScriptRegressions("names in with", {kWithCacheScript}, verifyIr);
+    ok &= runScriptRegressions("names of an own global object", {kOwnGlobalScript, kOwnGlobalNextScript}, verifyIr, nullptr, 1, true);
     ok &= runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr);
     ok &= runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr);
     ok &= runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr);
@@ -96554,7 +97074,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
 
 #ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
-  bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false, gcStress = false;
+  bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false, gcStress = false, ownGlobal = false;
   u32 jitPace = 0;
   size_t lazyMinSource = 4096;
   int fileIdx = -1;
@@ -96577,6 +97097,8 @@ int main(int argc, char** argv) {
         lazyMinSource = 0;
       else if (a == "--no-lazy")
         lazyMinSource = SIZE_MAX;
+      else if (a == "--frame")
+        ownGlobal = true;  // runs the program with a global object of its own, like a script of a frame
       else if (a == "--gc-stress")
         gcStress = true;  // collects as often as the allocation asks
 #if defined(__linux__) && !defined(__SANITIZE_ADDRESS__)
@@ -96588,7 +97110,7 @@ int main(int argc, char** argv) {
       else if (a == "--bench" || a == "--test")
         runTest = true;
       else if (a == "-h" || a == "--help")
-        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [file.js [args...]]\n"), 0;
+        return printf("usage: jsjit [--bench|--test] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [--frame] [file.js [args...]]\n"), 0;
       else {
         fileIdx = i;
         break;
@@ -96627,6 +97149,12 @@ int main(int argc, char** argv) {
     rt.globals[rt.internGlobal("__dirname")] = fromPtr(TAG_STR, rt.newString(rt.currentDir));
   }
   rt.setCliArgs(argv[0], argc, argv, fileIdx);
+  if (ownGlobal) {
+    const JSVal own = copyOfGlobal(rt);
+    rt.evalSource(src, false, "", own, own);
+    rt.runEventLoop();
+    return 0;
+  }
 
   double tStart = vmNowMs();
   Parser parser(src);
