@@ -10,6 +10,7 @@ struct JSIntlDateFmt {
   std::shared_ptr<const VmTimeZone> zone;  // null for the one of the system
   intl::DateFormat format;
   intl::ZoneNames names;  // only if the format shows the zone
+  JSVal bound = JS_UNDEF;  // what the getter `format` gave
 };
 
 inline intl::DateWidth intlDateWidth(JSRuntime* rt, JSVal options, const char* name, std::initializer_list<intl::DateWidth> allowed) {
@@ -117,13 +118,11 @@ inline JSVal natIntlDtFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(intlDateText(*f, intlDateArg(rt, a, n))));
 }
 inline JSVal natIntlDtGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  intlThisDate(rt, th, "format");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlDtFmtCall, 1);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
+  th = intlUnwrap<JSIntlDateFmt, NK_INTL_DT>(rt, th, rt->intlDtProto);
+  return intlBound(rt, th, intlThisDate(rt, th, "format")->bound, natIntlDtFmtCall, 1);
 }
 [[gnu::noinline, gnu::cold]] JSVal natIntlDtResolved(JSRuntime* rt, JSVal th, const JSVal*, u32);
-[[gnu::noinline, gnu::cold]] JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+[[gnu::noinline, gnu::cold]] JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
 template <int Mode>  // toLocaleString(), toLocaleDateString(), toLocaleTimeString()
 JSVal natDateToLocale(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {

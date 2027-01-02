@@ -1770,6 +1770,7 @@ JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->joinActive.push_back(arr);
   }
   std::string out;
+  const JSVal args[2] = {n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};  // always both (ECMA-402 20.5.1)
   for (int64_t i = 0; i < c.len; i++) {
     if (i)
       out.push_back(',');
@@ -1779,7 +1780,7 @@ JSVal natArrReduceRight(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (isNullish(el))
       continue;
     c.roots[2] = rt->getProp(el, rt->internProp("toLocaleString"));
-    out += rt->toText(rt->call(c.roots[2], el, a, n));
+    out += rt->toText(rt->call(c.roots[2], el, args, 2));
   }
   if (arr)
     rt->joinActive.pop_back();

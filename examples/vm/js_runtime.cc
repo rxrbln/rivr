@@ -1636,6 +1636,9 @@ bool JSRuntime::isValMarked(JSVal v) const {
       markVal(static_cast<JSSeqIter*>(o->nativeData)->src);
       break;
     }
+    case NK_INTL_NUM: markVal(static_cast<JSIntlNumFmt*>(o->nativeData)->bound); break;
+    case NK_INTL_DT: markVal(static_cast<JSIntlDateFmt*>(o->nativeData)->bound); break;
+    case NK_INTL_COL: markVal(static_cast<JSIntlCollator*>(o->nativeData)->bound); break;
     case NK_INTL_SEGMENTS: markVal(static_cast<JSIntlSegments*>(o->nativeData)->text); break;
     case NK_JSON_SOURCE:
       if (auto* js = static_cast<JSJsonSource*>(o->nativeData); js->complete)

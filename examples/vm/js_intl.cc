@@ -657,9 +657,7 @@ JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isUtc, 
   }
   if (locales == JS_NULL)
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if (!isObjectLike(locales))
-    return seen;
-  JSVal locRoot = locales;
+  JSVal locRoot = isObjectLike(locales) ? locales : rt->boxPrimitive(locales);
   GcFrame gf{rt->gcTop, &locRoot, 1};
   rt->gcTop = &gf;
   double lenD = rt->toNumberVal(rt->getProp(locRoot, rt->propLength));
@@ -716,7 +714,7 @@ JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isUtc, 
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natIntlSupportedValuesOf(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  std::string key = rt->toString(n > 0 ? a[0] : JS_UNDEF);
+  const OnFrame<std::string> key(rt, strView(asPtr<JSString>(toStrVal(rt, n > 0 ? a[0] : JS_UNDEF))));
   std::vector<std::string_view> items;
   if (key == "calendar") {
     intl::each_text(intl::data::kCalendars, [&](size_t, std::string_view name) {
@@ -727,13 +725,19 @@ JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isUtc, 
     std::sort(items.begin(), items.end());
   } else if (key == "collation") {
     intl::each_text(intl::data::kCollationTypes, [&](size_t i, std::string_view name) {
-      if (i != intl::data::kStandardType && i != intl::data::kSearchType)
+      const bool used = std::any_of(std::begin(intl::data::kCollations), std::end(intl::data::kCollations), [&](const auto& c) { return c.type == i; });
+      if (used && i != intl::data::kStandardType && i != intl::data::kSearchType)
         items.push_back(name);
       return false;
     });
   } else if (key == "currency") {
+    // Some of them have a name in few languages only
+    intl::Locale english = intl::kRoot;
+    intl::find_locale("en", english);
+    const intl::DisplayNames names(english, intl::NameType::Currency, intl::Width::Long, false);
     for (size_t at = 0; at + 3 < countof(intl::data::kCurrencies); at += 3)
-      items.emplace_back(intl::data::kCurrencies + at, 3);
+      if (const std::string_view code(intl::data::kCurrencies + at, 3); !names.of(code).empty())
+        items.push_back(code);
   } else if (key == "numberingSystem") {
     for (const auto& system : intl::data::kSystems)
       items.emplace_back(system.name);
@@ -1127,7 +1131,7 @@ const intl::NumberFormat& intlNumberFormat(JSRuntime* rt, IntlChoice& choice, JS
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natIntlNumResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* nf = intlThisNumber(rt, th, "resolvedOptions");
+  const auto* nf = intlThisNumber(rt, intlUnwrap<JSIntlNumFmt, NK_INTL_NUM>(rt, th, rt->intlNumProto), "resolvedOptions");
   const intl::NumberOptions& f = nf->format;
   JSObject* o = rt->newObject(0, rt->objProto);
   intlSetText(rt, o, "locale", nf->locale);
@@ -1143,7 +1147,7 @@ const intl::NumberFormat& intlNumberFormat(JSRuntime* rt, IntlChoice& choice, JS
   }
   intlSetDigits(rt, o, f);
   if (f.grouping == intl::Grouping::Never)
-    rt->setObjProp(o, rt->internProp("useGrouping"), JS_FALSE);
+    createDataProp(*rt, o, rt->internProp("useGrouping"), JS_FALSE);
   else
     intlSetText(rt, o, "useGrouping", intl::kGroupingNames[(size_t)f.grouping]);
   intlSetText(rt, o, "notation", intl::kNotationNames[(size_t)f.notation]);
@@ -1154,14 +1158,28 @@ const intl::NumberFormat& intlNumberFormat(JSRuntime* rt, IntlChoice& choice, JS
   return fromPtr(TAG_OBJ, o);
 }
 
-[[gnu::noinline, gnu::cold]] JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+JSVal intlChain(JSRuntime* rt, JSVal th, JSObject* proto, JSVal made) {
+  if (!intlInherits(rt, th, proto))
+    return made;
+  JSVal roots[2] = {th, made};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  PropDesc d;
+  d.v[PropDesc::kValue] = made;
+  d.hasVal = d.hasW = d.hasEnum = d.hasConf = true;
+  definePropertyAs(rt, th, rt->propKeyToVal(intlFallbackKey(rt)), d, true);
+  rt->gcTop = gf.prev;
+  return th;
+}
+
+[[gnu::noinline, gnu::cold]] JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   OnFrame<IntlChoice> choice(rt, intlChoose(rt, n > 0 ? a[0] : JS_UNDEF));
   OnFrame<std::string> unit(rt);
   const intl::NumberFormat& format = intlNumberFormat(rt, choice, n > 1 ? a[1] : JS_UNDEF, unit);
   JSIntlNumFmt nf{std::move(choice.tag), std::move(unit), format};
   JSObject* o = rt->newObject(0, rt->intlNumProto);
   attachNative<JSIntlNumFmt, NK_INTL_NUM>(o, std::move(nf));
-  return fromPtr(TAG_OBJ, o);
+  return intlChain(rt, th, rt->intlNumProto, fromPtr(TAG_OBJ, o));
 }
 
 // --- Intl.PluralRules ---
@@ -1180,13 +1198,19 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     intlSetText(rt, o, "compactDisplay", intl::kWidthNames[(size_t)f.compact_width]);
   intlSetDigits(rt, o, pr->format);
   JSArray* const names = rt->newArray(0);
-  rt->setObjProp(o, rt->internProp("pluralCategories"), fromPtr(TAG_ARR, names));
-  for (std::string_view rules = pr->rules; !rules.empty();) {
-    rt->arrAppend(names, fromPtr(TAG_STR, rt->newString(rules.substr(0, rules.find(':')))));
-    const size_t end = rules.find(';');
-    rules = end == rules.npos ? std::string_view() : rules.substr(end + 1);
-  }
-  rt->arrAppend(names, fromPtr(TAG_STR, rt->newString("other")));
+  createDataProp(*rt, o, rt->internProp("pluralCategories"), fromPtr(TAG_ARR, names));
+  const auto has = [&](std::string_view name) {
+    for (std::string_view rules = pr->rules; !rules.empty();) {
+      if (rules.substr(0, rules.find(':')) == name)
+        return true;
+      const size_t end = rules.find(';');
+      rules = end == rules.npos ? std::string_view() : rules.substr(end + 1);
+    }
+    return name == "other";
+  };
+  for (const std::string_view name : intl::kPluralNames)
+    if (has(name))
+      rt->arrAppend(names, fromPtr(TAG_STR, rt->newString(name)));
   intlSetRounding(rt, o, pr->format);
   rt->gcTop = gf.prev;
   return root;
@@ -1257,7 +1281,7 @@ JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   o.hour_letter = kLetters[intlNamed(rt, options, of, "hourCycle", kCycles, 0)];
   const char usual = intl::default_hour(choice.name);
   if (hour12 != JS_UNDEF) {
-    const bool short12 = usual == 'h' || usual == 'K', japan = choice.name.size() > 3 && choice.name.compare(choice.name.size() - 3, 3, "-JP") == 0;
+    const bool short12 = usual == 'h' || usual == 'K', japan = choice.name == "ja" || (choice.name.size() > 3 && choice.name.compare(choice.name.size() - 3, 3, "-JP") == 0);
     o.hour_letter = !isTruthy(hour12) ? (short12 ? 'H' : usual) : short12 ? usual
                                                               : japan     ? 'K'
                                                                           : 'h';
@@ -1349,7 +1373,7 @@ intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, double ms, intl::M
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natIntlDtResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* f = intlThisDate(rt, th, "resolvedOptions");
+  const auto* f = intlThisDate(rt, intlUnwrap<JSIntlDateFmt, NK_INTL_DT>(rt, th, rt->intlDtProto), "resolvedOptions");
   JSObject* const o = rt->newObject(0, rt->objProto);
   JSVal root = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &root, 1};
@@ -1370,7 +1394,7 @@ intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, double ms, intl::M
     intlSetText(rt, o, "hourCycle", letter == 'K' ? "h11" : letter == 'h' ? "h12"
                                                         : letter == 'H'   ? "h23"
                                                                           : "h24");
-    rt->setObjProp(o, rt->internProp("hour12"), letter == 'K' || letter == 'h' ? JS_TRUE : JS_FALSE);
+    createDataProp(*rt, o, rt->internProp("hour12"), letter == 'K' || letter == 'h' ? JS_TRUE : JS_FALSE);
   }
   put("weekday", has.weekday);
   put("era", has.era);
@@ -1382,7 +1406,7 @@ intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, double ms, intl::M
   put("minute", has.minute);
   put("second", has.second);
   if (!styles && has.fraction)
-    rt->setObjProp(o, rt->internProp("fractionalSecondDigits"), fromNum(has.fraction));
+    createDataProp(*rt, o, rt->internProp("fractionalSecondDigits"), fromNum(has.fraction));
   if (!styles && has.zone != intl::ZoneWidth::None)
     intlSetText(rt, o, "timeZoneName", intl::kZoneWidthNames[(size_t)has.zone]);
   if (options.date_style != intl::DateStyle::None)
@@ -1393,11 +1417,11 @@ intl::DateFormat::ZoneText intlMoment(const JSIntlDateFmt& f, double ms, intl::M
   return root;
 }
 
-[[gnu::noinline, gnu::cold]] JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+[[gnu::noinline, gnu::cold]] JSVal natIntlDtFmtCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSIntlDateFmt f = intlDateFormat(rt, n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF, IntlDateKind::Any, false);
   JSObject* o = rt->newObject(0, rt->intlDtProto);
   attachNative<JSIntlDateFmt, NK_INTL_DT>(o, std::move(f));
-  return fromPtr(TAG_OBJ, o);
+  return intlChain(rt, th, rt->intlDtProto, fromPtr(TAG_OBJ, o));
 }
 
 // --- Intl.ListFormat ---
@@ -1417,11 +1441,13 @@ intl::Parts intlListText(JSRuntime* rt, JSVal th, const char* name, const JSVal*
   intl::Parts out(parts);
   if (n == 0 || a[0] == JS_UNDEF)
     return out;
-  const OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
-  for (const JSVal v : items)
+  OnFrame<std::vector<std::string>> items(rt);
+  forEachItem(rt, a[0], [&](JSVal v) {
     if (!isTag(v, TAG_STR))
       rt->throwTypeError("Iterable yielded a non-String value");
-  const auto text = [&](size_t i) { return strView(asPtr<JSString>(items[i])); };
+    items.push_back(rt->toText(v));
+  });
+  const auto text = [&](size_t i) { return std::string_view(items[i]); };
   lf->format.format(
       items.size(), text, [&](size_t i) { out.add(intl::Part::Element, text(i)); }, [&](std::string_view t) { out.add(intl::Part::Literal, t); });
   return out;

@@ -2071,6 +2071,7 @@ struct JSProxy {
 struct JSIntlNumFmt {
   std::string locale, unit;
   intl::NumberFormat format;
+  JSVal bound = JS_UNDEF;  // what the getter `format` gave
 };
 struct JSIntlPluralRules {
   std::string locale, name;  // as it is shown, and in the data
@@ -2579,6 +2580,7 @@ struct JSIntrinsics {
   JSVal mathVal = JS_UNDEF, jsonVal = JS_UNDEF, consoleVal = JS_UNDEF, perfVal = JS_UNDEF, dateVal = JS_UNDEF;
   JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
   JSVal atomicsVal = JS_UNDEF;
+  u32 intlFallback = 0;  // the symbol of ECMA-402 8.2, as a key; 0 if nobody needed it
   JSVal reflectVal = JS_UNDEF;
   // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
   struct ReProtoFn {
@@ -7588,12 +7590,42 @@ inline JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
 }
 [[gnu::noinline, gnu::cold]] JSVal natIntlLocaleMaximize(JSRuntime* rt, JSVal th, const JSVal*, u32);
 [[gnu::noinline, gnu::cold]] JSVal natIntlLocaleMinimize(JSRuntime* rt, JSVal th, const JSVal*, u32);
+void createDataProp(JSRuntime& rt, JSObject* o, u32 pid, JSVal v);
 inline void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
   JSVal root = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &root, 1};
   rt->gcTop = &gf;
-  rt->setObjProp(o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
+  createDataProp(*rt, o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
   rt->gcTop = gf.prev;
+}
+
+// ECMA-402 1.1, 11.1.1 and 15.1.1: an object of the old kind, that has a prototype of Intl and the real object behind a symbol
+inline bool intlInherits(JSRuntime* rt, JSVal v, JSObject* proto) {
+  u32 proxies = 0;
+  while (isObjectLike(v) && (v = rt->nextProto(v, proxies)) != fromPtr(TAG_OBJ, proto)) {
+  }
+  return isObjectLike(v);
+}
+inline u32 intlFallbackKey(JSRuntime* rt) {
+  if (!rt->intlFallback)
+    rt->intlFallback = rt->symbols[rt->newSymbol("IntlLegacyConstructedSymbol", true)].propId;
+  return rt->intlFallback;
+}
+JSVal intlChain(JSRuntime* rt, JSVal th, JSObject* proto, JSVal made);
+template <class T, NativeKind Kind>
+JSVal intlUnwrap(JSRuntime* rt, JSVal th, JSObject* proto) {
+  return !asNativeVal<T, Kind>(th) && intlInherits(rt, th, proto) ? rt->getProp(th, intlFallbackKey(rt)) : th;
+}
+// What the getters format and compare give: one function for each object, which is its first upvalue
+inline JSVal intlBound(JSRuntime* rt, JSVal object, JSVal& bound, JSNativeFn native, int8_t length) {
+  if (bound == JS_UNDEF) {
+    JSClosure* const fn = rt->newClosure(nullptr, native, 1);
+    fn->upvals[0] = rt->newUpval(object);
+    fn->nativeLen = length;
+    bound = fromPtr(TAG_FUNC, fn);
+    JSRuntime::wbObj(asPtr<JSObject>(object));
+  }
+  return bound;
 }
 inline JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) {
   JSVal out = fromPtr(TAG_ARR, rt->newArray(0));
