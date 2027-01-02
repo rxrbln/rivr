@@ -20070,6 +20070,7 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
   attachNative<JSIntlLocale, NK_INTL_LOCALE>(o, std::move(loc));
   return fromPtr(TAG_OBJ, o);
 }
+static constexpr const char* kIntlWeekdays[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
 [[gnu::noinline, gnu::cold]] static JSVal natIntlLocaleCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || (!isTag(a[0], TAG_STR) && !isObjectLike(a[0])))
     rt->throwTypeError("First argument to Intl.Locale constructor can't be empty or missing");
@@ -20117,19 +20118,47 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
         }
         loc.region = intlToUpper(s);
       }
+      if (readStr("variants", s)) {
+        loc.variants.clear();
+        bool good = true;
+        for (size_t at = 0, end; good && at <= s.size(); at = end + 1) {
+          end = std::min(s.find('-', at), s.size());
+          std::string one = intlToLower(s.substr(at, end - at));
+          good = intlIsVariantSubtag(one) && std::find(loc.variants.begin(), loc.variants.end(), one) == loc.variants.end();
+          loc.variants.push_back(std::move(one));
+        }
+        if (!good) {
+          rt->gcTop = gf.prev;
+          rt->throwRangeError("variants is not a well-formed variants value");
+        }
+      }
+      intl::canonicalize(loc);
+      const auto setKey = [&](const char* key, std::string_view v) {
+        const std::string value(intl::canonical_value(key, intlToLower(v)));
+        loc.setUKey(key, value == "true" ? "" : value);
+      };
       if (readStr("calendar", s)) {
         if (!intlIsUValStr(s)) {
           rt->gcTop = gf.prev;
           rt->throwRangeError("calendar is not a well-formed calendar value");
         }
-        loc.setUKey("ca", intlToLower(s));
+        setKey("ca", s);
       }
       if (readStr("collation", s)) {
         if (!intlIsUValStr(s)) {
           rt->gcTop = gf.prev;
           rt->throwRangeError("collation is not a well-formed collation value");
         }
-        loc.setUKey("co", intlToLower(s));
+        setKey("co", s);
+      }
+      if (readStr("firstDayOfWeek", s)) {
+        if (s.size() == 1 && s[0] >= '0' && s[0] <= '7')
+          s = kIntlWeekdays[(s[0] - '0') % 7];
+        if (!intlIsUValStr(s)) {
+          rt->gcTop = gf.prev;
+          rt->throwRangeError("firstDayOfWeek is not a well-formed firstDayOfWeek value");
+        }
+        setKey("fw", s);
       }
       if (readStr("hourCycle", s)) {
         if (s != "h11" && s != "h12" && s != "h23" && s != "h24") {
@@ -20153,7 +20182,7 @@ static bool parseBcp47Locale(std::string_view input, JSIntlLocale& out);
           rt->gcTop = gf.prev;
           rt->throwRangeError("numberingSystem is not a well-formed numberingSystem value");
         }
-        loc.setUKey("nu", intlToLower(s));
+        setKey("nu", s);
       }
       rt->gcTop = gf.prev;
       loc.rebuildStrings();
@@ -20184,29 +20213,35 @@ static JSVal natIntlLocaleRegion(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   const auto& s = requireIntlLocale(rt, th, "region")->region;
   return s.empty() ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(s));
 }
+static JSVal intlLocaleKey(JSRuntime* rt, JSVal th, const char* what, std::string_view key) {
+  const auto* v = requireIntlLocale(rt, th, what)->findUKey(key);
+  return v ? fromPtr(TAG_STR, rt->newString(*v)) : JS_UNDEF;
+}
+static JSVal natIntlLocaleFirstDay(JSRuntime* rt, JSVal th, const JSVal*, u32) { return intlLocaleKey(rt, th, "firstDayOfWeek", "fw"); }
+static JSVal natIntlLocaleVariants(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  std::string out;
+  for (const std::string& one : requireIntlLocale(rt, th, "variants")->variants)
+    out += (out.empty() ? "" : "-") + one;
+  return out.empty() ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(out));
+}
 static JSVal natIntlLocaleCalendar(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* v = requireIntlLocale(rt, th, "calendar")->findUKey("ca");
-  return (!v || v->empty()) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(*v));
+  return intlLocaleKey(rt, th, "calendar", "ca");
 }
 static JSVal natIntlLocaleCollation(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* v = requireIntlLocale(rt, th, "collation")->findUKey("co");
-  return (!v || v->empty()) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(*v));
+  return intlLocaleKey(rt, th, "collation", "co");
 }
 static JSVal natIntlLocaleHourCycle(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* v = requireIntlLocale(rt, th, "hourCycle")->findUKey("hc");
-  return (!v || v->empty()) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(*v));
+  return intlLocaleKey(rt, th, "hourCycle", "hc");
 }
 static JSVal natIntlLocaleCaseFirst(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* v = requireIntlLocale(rt, th, "caseFirst")->findUKey("kf");
-  return (!v || v->empty()) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(*v));
+  return intlLocaleKey(rt, th, "caseFirst", "kf");
 }
 static JSVal natIntlLocaleNumeric(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   const auto* v = requireIntlLocale(rt, th, "numeric")->findUKey("kn");
   return (v && (v->empty() || *v == "true")) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const auto* v = requireIntlLocale(rt, th, "numberingSystem")->findUKey("nu");
-  return (!v || v->empty()) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(*v));
+  return intlLocaleKey(rt, th, "numberingSystem", "nu");
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlLocaleMaximize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSIntlLocale loc = *requireIntlLocale(rt, th, "maximize");
@@ -20241,6 +20276,7 @@ static JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 #include "examples/vm/js_intl_date.h"
 #include "examples/vm/js_intl_phrase.h"
 #include "examples/vm/js_intl_segmenter.h"
+#include "examples/vm/js_intl_locale.h"
 #include "examples/vm/js_intl_collator.h"
 
 static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
@@ -32689,7 +32725,9 @@ void JSRuntime::initBuiltins() {
   defBuiltAcc(intlLocaleProto, "language", natIntlLocaleLanguage, false);
   defBuiltAcc(intlLocaleProto, "script", natIntlLocaleScript, false);
   defBuiltAcc(intlLocaleProto, "region", natIntlLocaleRegion, false);
+  defBuiltAcc(intlLocaleProto, "variants", natIntlLocaleVariants, false);
   defBuiltAcc(intlLocaleProto, "calendar", natIntlLocaleCalendar, false);
+  defBuiltAcc(intlLocaleProto, "firstDayOfWeek", natIntlLocaleFirstDay, false);
   defBuiltAcc(intlLocaleProto, "collation", natIntlLocaleCollation, false);
   defBuiltAcc(intlLocaleProto, "hourCycle", natIntlLocaleHourCycle, false);
   defBuiltAcc(intlLocaleProto, "caseFirst", natIntlLocaleCaseFirst, false);
@@ -32697,7 +32735,14 @@ void JSRuntime::initBuiltins() {
   defBuiltAcc(intlLocaleProto, "numberingSystem", natIntlLocaleNumberingSystem, false);
   addMethods(intlLocaleProto, {{"toString", natIntlLocaleToString},
                                {"maximize", natIntlLocaleMaximize},
-                               {"minimize", natIntlLocaleMinimize}});
+                               {"minimize", natIntlLocaleMinimize},
+                               {"getCalendars", natIntlLocaleGetCalendars},
+                               {"getCollations", natIntlLocaleGetCollations},
+                               {"getHourCycles", natIntlLocaleGetHourCycles},
+                               {"getNumberingSystems", natIntlLocaleGetNumberingSystems},
+                               {"getTimeZones", natIntlLocaleGetTimeZones},
+                               {"getTextInfo", natIntlLocaleGetTextInfo},
+                               {"getWeekInfo", natIntlLocaleGetWeekInfo}});
   setBuiltinProp(intlLocaleProto, propSymToStringTag, fromPtr(TAG_STR, newString("Intl.Locale", !curRealm)));
 
   addMethods(urlParamsProto, {{"get", natUrlParamsGet, 1},
@@ -90127,6 +90172,31 @@ static const char* const kIntlZoneScript = R"JS(
   if (p !== 'hour=12|literal=:|minute=00|literal=\u202f|dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
+// What Intl.Locale says of a locale, and the options that it takes
+static const char* const kIntlLocaleScript = R"JS(
+  var bad = '';
+  const J = JSON.stringify, L = (t, o) => new Intl.Locale(t, o), T = (w, got, want) => { if (J(got) !== J(want)) bad += w + ' ' + J(got) + ' not ' + J(want) + ';'; };
+  const E = (w, f, k) => { try { f(); bad += w + ' passes;'; } catch (e) { if (e.name !== k) bad += w + ' ' + e.name + ';'; } };
+  for (const [t, d] of [['ar', 'rtl'], ['he-IL', 'rtl'], ['de', 'ltr'], ['ar-Latn', 'ltr'], ['az-Arab', 'rtl'], ['ks-Deva', 'ltr'], ['en-Zzzz', undefined], ['zh-TW', 'ltr'], ['ur-IN', 'rtl']]) T(t, L(t).getTextInfo(), { direction: d });
+  if (!('direction' in L('en-Zzzz').getTextInfo())) bad += 'no direction;';
+  for (const [t, f, w] of [['en-US', 7, [6, 7]], ['de', 1, [6, 7]], ['fa-IR', 6, [5]], ['he', 7, [5, 6]], ['en-IN', 7, [7]], ['ar-AF', 6, [4, 5]], ['en-u-rg-dezzzz', 1, [6, 7]], ['en-US-u-fw-wed', 3, [6, 7]], ['en-US-u-fw-xyz', 7, [6, 7]], ['und-u-sd-gbsct', 1, [6, 7]], ['tlh', 1, [6, 7]]])
+    T(t, L(t).getWeekInfo(), { firstDay: f, weekend: w });
+  T('calendars', [L('th').getCalendars(), L('en-US').getCalendars(), L('ja').getCalendars(), L('de-u-ca-roc').getCalendars(), L('en-US-u-rg-thzzzz').getCalendars()], [['buddhist', 'gregory'], ['gregory'], ['gregory', 'japanese'], ['roc'], ['buddhist', 'gregory']]);
+  T('hours', [L('en-US').getHourCycles(), L('de').getHourCycles(), L('ja').getHourCycles(), L('en-IL').getHourCycles(), L('de-u-hc-h11').getHourCycles()], [['h12', 'h23'], ['h23', 'h12'], ['h23', 'h11', 'h12'], ['h23', 'h12'], ['h11']]);
+  T('systems', [L('ar-EG').getNumberingSystems(), L('en').getNumberingSystems(), L('en-u-nu-thai').getNumberingSystems(), L('tlh').getNumberingSystems()], [['arab'], ['latn'], ['thai'], ['latn']]);
+  T('collations', [L('de').getCollations(), L('tlh').getCollations(), L('de-u-co-eor').getCollations()], [['emoji', 'eor', 'phonebk'], ['emoji', 'eor'], ['eor']]);
+  T('zones', [L('de').getTimeZones(), L('de-DE').getTimeZones(), L('de-CH').getTimeZones(), 'x' in L('en-XA').getTimeZones()], [undefined, ['Europe/Berlin', 'Europe/Busingen'], ['Europe/Zurich'], false]);
+  const o = L('en-Latn-US', { firstDayOfWeek: 1, variants: 'Spanglis-fonipa', calendar: 'islamicc' });
+  T('options', [String(o), o.firstDayOfWeek, o.variants, o.calendar, L('en', { firstDayOfWeek: '7' }).firstDayOfWeek, L('en').firstDayOfWeek, L('en').variants, L('en-u-kf').caseFirst], ['en-Latn-US-fonipa-spanglis-u-ca-islamic-civil-fw-mon', 'mon', 'fonipa-spanglis', 'islamic-civil', 'sun', null, null, '']);
+  E('a variant twice', () => L('en', { variants: 'fonipa-fonipa' }), 'RangeError'); E('no variant', () => L('en', { variants: '' }), 'RangeError'); E('a bad day', () => L('en', { firstDayOfWeek: 'm' }), 'RangeError');
+  for (const k of ['getTextInfo', 'getWeekInfo', 'getCalendars', 'getTimeZones']) E(k, () => Intl.Locale.prototype[k].call({}), 'TypeError');
+  const R = (l, h) => new Intl.DateTimeFormat(l, { timeZone: 'UTC', hour: h, minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23' }).formatRange(18549007, 18550008);
+  T('ranges', [R('de', '2-digit'), R('en', '2-digit')], ['05:09:09,007\u2009\u2013\u200905:09:10,008', '05:09:09.007\u2009\u2013\u200905:09:10.008']);
+  const P = (l, o) => new Intl.PluralRules(l, o), N = P('fr', { notation: 'compact', compactDisplay: 'long' });
+  T('plurals', [P('fr').select(1e6), P('fr').select(1.5e6), N.select(1.5e6), N.select(1000), P('en', { notation: 'scientific' }).select(1e4)], ['many', 'other', 'many', 'other', 'other']);
+  T('their options', [Object.keys(N.resolvedOptions()).slice(0, 5), N.resolvedOptions().compactDisplay, P('fr').resolvedOptions().notation, 'compactDisplay' in P('fr').resolvedOptions()], [['locale', 'type', 'notation', 'compactDisplay', 'minimumIntegerDigits'], 'long', 'standard', false]);
+  E('a bad notation', () => P('en', { notation: 'x' }), 'RangeError');
+)JS";
 // How Intl.Collator and localeCompare() sort, as Chromium does
 static const char* const kIntlSortScript = R"JS(
   var bad = '';
@@ -97661,6 +97731,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("console never throws", {kConsoleScript}, verifyIr);
     ok &= runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr);
     ok &= runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr);
+    ok &= runScriptRegressions("what is usual in a locale", {kIntlLocaleScript}, verifyIr);
     ok &= runScriptRegressions("sorting", {kIntlSortScript}, verifyIr);
     ok &= runScriptRegressions("segments", {kIntlSegmentScript}, verifyIr);
     ok &= runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr);

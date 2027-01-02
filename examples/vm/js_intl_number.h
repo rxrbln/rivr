@@ -421,6 +421,10 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->gcTop = &gf;
   intlSetText(rt, o, "locale", pr->locale);
   intlSetText(rt, o, "type", pr->ordinal ? "ordinal" : "cardinal");
+  const intl::NumberOptions& f = pr->format.options();
+  intlSetText(rt, o, "notation", intl::kNotationNames[(size_t)f.notation]);
+  if (f.notation == intl::Notation::Compact)
+    intlSetText(rt, o, "compactDisplay", intl::kWidthNames[(size_t)f.compact_width]);
   intlSetDigits(rt, o, pr->format);
   JSArray* const names = rt->newArray(0);
   rt->setObjProp(o, rt->internProp("pluralCategories"), fromPtr(TAG_ARR, names));
@@ -435,7 +439,7 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return root;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natIntlPluralCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  static constexpr const char *of = "PluralRules", *kTypes[] = {"cardinal", "ordinal"}, *kMatchers[] = {"lookup", "best fit"};
+  static constexpr const char *of = "PluralRules", *kTypes[] = {"cardinal", "ordinal"}, *kMatchers[] = {"lookup", "best fit"}, *kDisplays[] = {"short", "long"};
   OnFrame<IntlChoice> choice(rt, intlChoose(rt, n > 0 ? a[0] : JS_UNDEF));
   JSVal options = intlOptions(rt, n > 1 ? a[1] : JS_UNDEF);
   GcFrame gf{rt->gcTop, &options, 1};
@@ -444,7 +448,10 @@ static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   OnFrame<JSIntlPluralRules> pr(rt);
   pr.ordinal = intlNamed(rt, options, of, "type", kTypes, 0) != 0;
   OnFrame<intl::NumberOptions> o(rt);
-  intlReadDigits(rt, options, of, o, 0, 3, false);
+  o.notation = (intl::Notation)intlNamed(rt, options, of, "notation", intl::kNotationNames, 0);
+  const size_t display = intlNamed(rt, options, of, "compactDisplay", kDisplays, 0);
+  o.compact_width = display ? intl::Width::Long : intl::Width::Short;
+  intlReadDigits(rt, options, of, o, 0, 3, o.notation == intl::Notation::Compact);
   pr.format = intl::NumberFormat(choice.name, choice.locale, o);
   pr.rules = pr.ordinal ? intl::ordinal_rules(choice.name) : intl::cardinal_rules(choice.name);
   pr.locale = std::move(choice.tag);

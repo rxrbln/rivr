@@ -1,7 +1,7 @@
 // Patterns and names of dates and times (Unicode CLDR 49)
 // Copyright (C) 2027 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only AND Unicode-3.0
-// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: b4bfe0e3ee3d82be39d51a9bda92c3443d07fd950057550259625de80cf986aa
+// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: 69cdc9e9e321777f862071a31a583a20d7f44ac77d257e55e4e1556339593f92
 // The data: Copyright © 1991-2026 Unicode, Inc., see LICENSE
 
 #ifndef LIB_INTL_DATA_DATES_H
@@ -42,14 +42,6 @@ inline constexpr char kIntervals[] =
     "mv/B\000hmv/a\000hmv/h\000hmv/m\000hmvvvv/a\000hmvvvv/h\000hmvvvv/m\000hv/B\000hv/a\000hv/h\000hvvvv/a\000hvvvv/h\000y/y\000yM/M\000yM/y\000yMEd/M\000yMEd/d\000yMEd/y\000yMMM"
     "/M\000yMMM/y\000yMMMEEEEd/M\000yMMMEEEEd/d\000yMMMEEEEd/y\000yMMMEd/M\000yMMMEd/d\000yMMMEd/y\000yMMMM/M\000yMMMM/y\000yMMMMEEEEd/M\000yMMMMEEEEd/d\000yMMMM"
     "EEEEd/y\000yMMMMEd/M\000yMMMMEd/d\000yMMMMEd/y\000yMMMMd/M\000yMMMMd/d\000yMMMMd/y\000yMMMd/M\000yMMMd/d\000yMMMd/y\000yMd/M\000yMd/d\000yMd/y\000";
-
-// Regions whose clock has 12 hours, and languages in a region with the letter of their hour
-inline constexpr char kClock12[] =
-    "419\000AE\000AG\000AL\000AS\000AU\000BB\000BD\000BH\000BM\000BN\000BO\000BS\000BT\000CA\000CO\000CR\000CU\000CY\000DJ\000DM\000DO\000DZ\000EC\000EG\000EH\000ER\000ET\000FJ\000FM\000GD\000GH\000GM\000GR\000GT\000GU\000GY\000HK\000HN\000IN"
-    "\000IQ\000JM\000JO\000KH\000KI\000KN\000KP\000KR\000KW\000KY\000LB\000LC\000LR\000LS\000LY\000MH\000MO\000MP\000MR\000MW\000MX\000MY\000NA\000NI\000NZ\000OM\000PA\000PE\000PG\000PH\000PK\000PR\000PS\000PW\000QA\000SA\000SB\000SD\000SG\000SL"
-    "\000SO\000SS\000SV\000SY\000SZ\000TC\000TD\000TN\000TO\000TT\000TW\000UM\000US\000VC\000VE\000VG\000VI\000VU\000WS\000YE\000af-ZA=H\000ar-001=h\000ca-ES=H\000en-001=h\000en-HK=h\000en-IL=H\000en-MY=h\000e"
-    "s-BR=H\000es-ES=H\000es-GQ=H\000fr-CA=H\000gl-ES=H\000gu-IN=h\000hi-IN=h\000it-CH=H\000it-IT=H\000kn-IN=h\000ku-SY=H\000ml-IN=h\000mr-IN=h\000pa-IN=h\000ta-IN=h\000t"
-    "e-IN=h\000zu-ZA=H\000";
 
 // When the parts of a day begin and end, in minutes: a to j for midnight, noon, and two each for morning, afternoon, evening, night
 inline constexpr struct {

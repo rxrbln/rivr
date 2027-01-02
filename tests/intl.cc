@@ -215,6 +215,22 @@ static void date_tests() {
     same("range of years, de", date_range("de", text, a, moment(2028, 3, 5, 0, 9, 0)), "1. Jan. 2027\u2009–\u20095. März 2028");
     same("range of minutes, en", date_range("en", time, a, moment(2027, 1, 1, 5, 9, 45)), "9:00\u2009–\u20099:45\u202fAM");
     same("range of times on days", date_range("en", time, a, moment(2027, 1, 5, 2, 9, 0)), "1/1/2027, 9:00\u202fAM\u2009–\u20091/5/2027, 9:00\u202fAM");
+    DateOptions parts;
+    parts.minute = parts.second = W::TwoDigit, parts.fraction = 3;
+    const Moment c{2027, 0, 1, 5, 9, 5, 9, 7}, e{2027, 0, 1, 5, 9, 6, 9, 7};
+    same("range of parts of a second, en", date_range("en", parts, c, e), "05:09.007\u2009\u2013\u200906:09.007");
+    same("range of parts of a second, de", date_range("de", parts, c, e), "05:09,007\u2009\u2013\u200906:09,007");
+    const auto place = [](const char* name, const char* rg = "", const char* sd = "") {
+        const Place p(tag_of(name), rg, sd);
+        return std::string(p.week()) + ' ' + std::string(p.hours());
+    };
+    same("week and hours", place("en-US") + ", " + place("de") + ", " + place("fa") + ", " + place("ar-AF") + ", " + place("ja"), "767 hH, 167 Hh, 65 Hh, 645 Hh, 767 HKh");
+    same("those of a language in a region", place("en-IL") + ", " + place("he-IL"), "756 Hh, 756 Hh");
+    same("those of another region", place("en-US", "dezzzz") + ", " + place("en", "", "gbsct") + ", " + place("en-US", "de") + ", " + place("en-US", "1zzzzz"), "167 Hh, 167 Hh, 767 hH, 767 hH");
+    same("those of no known region", place("tlh") + ", " + place("und-QO"), "167 Hh, 167 H");
+    const auto leftwards = [](const char* name) { return right_to_left(tag_of(name)).value_or(false); };
+    CHECK(leftwards("ar") && leftwards("he-IL") && leftwards("az-Arab") && !leftwards("ar-Latn") && !leftwards("de") && !leftwards("ja"));
+    CHECK(!right_to_left(tag_of("en-Zzzz")) && right_to_left(tag_of("en")));
     same("range of times with the day", date_range("en", both, a, moment(2027, 1, 1, 5, 17, 30)), "Jan 1, 2027, 9:00\u202fAM\u2009–\u20095:30\u202fPM");
 
 #if LIB_INTL_CALENDARS

@@ -6,7 +6,7 @@
 #define LIB_INTL_CALENDAR_H
 
 #include "locale.h"
-#include "subtags.h"
+#include "places.h"
 #include "data/calendars.h"
 
 #include <algorithm>
@@ -243,16 +243,8 @@ inline bool find_calendar(std::string_view name, Calendar& out) {
 }
 // The one that the region of a locale uses
 inline Calendar default_calendar(std::string_view name) {
-    Subtags  tag = tag_of(name);
-    Calendar out = Calendar::Gregorian;
-    if (!LIB_INTL_CALENDARS) return out;
-    if (tag.region.empty()) maximize(tag);
-    each_text(data::kCalendarOfRegion, [&](size_t, std::string_view known) {
-        if (known.substr(0, known.size() - 1) != tag.region) return false;
-        out = static_cast<Calendar>(known.back() - 'a');
-        return true;
-    });
-    return out;
+    if (!LIB_INTL_CALENDARS) return Calendar::Gregorian;
+    return static_cast<Calendar>(Place(tag_of(name)).calendars()[0] - 'a');
 }
 
 } // namespace intl

@@ -7,7 +7,7 @@
 
 #include "number.h"
 #include "pattern.h"
-#include "subtags.h"
+#include "places.h"
 
 #include <algorithm>
 #include <functional>
@@ -54,22 +54,7 @@ struct Moment {
 };
 
 // The hour that the clock of a locale has: h is 1 to 12, H is 0 to 23, K is 0 to 11
-inline char default_hour(std::string_view name) {
-    Subtags tag = tag_of(name);
-    if (tag.region.empty()) maximize(tag);
-    char found = 'H';
-    each_text(data::kClock12, [&](size_t, std::string_view known) {
-        const size_t sign = known.find('=');
-        if (sign == known.npos) {
-            if (known == tag.region) found = 'h';
-        } else if (const size_t dash = known.find('-'); known.substr(0, dash) == tag.language && known.substr(dash + 1, sign - dash - 1) == tag.region) {
-            found = known[sign + 1];
-            return true;
-        }
-        return false;
-    });
-    return found;
-}
+inline char default_hour(std::string_view name) { return Place(tag_of(name)).hours()[0]; }
 
 // Which part of the day a minute of it is, 0 to 9 in the order of data::kDayPeriods; -1 if the language has none
 inline int day_period(std::string_view name, int minute) {
@@ -132,14 +117,7 @@ public:
             _pattern = date.empty() ? time : time.empty() ? date : Patterns::filled(of(Item::JoinFull, options.date_style), {time, date});
             return;
         }
-        Patterns patterns(_texts, usual);
-        for (const size_t system : {options.system, size_t{0}})
-            if (const std::string_view sign = find(numbers, locale, data::kNumberOfSystem + system * data::kNumberItems + static_cast<size_t>(data::NumberItem::Decimal));
-                system < data::kSystemsWithData && sign.data()) {
-                patterns.set_decimal(sign);
-                break;
-            }
-        _pattern = with_hour(patterns.best(skeleton(options, _hour)));
+        _pattern = with_hour(patterns_of(usual).best(skeleton(options, _hour)));
     }
 
     const std::string& name() const { return _name; }
@@ -391,7 +369,7 @@ private:
                                  field == Field::Hour || field == Field::Minute || field == Field::Zone;
             (is_date ? plain_date : plain_time).append(shorter ? 1 : f.size, f.letter);
         }
-        Patterns               patterns(_texts, default_hour(_name));
+        Patterns               patterns = patterns_of(default_hour(_name));
         const auto             pattern_of = [&](const std::string& skeleton) { return with_hour(patterns.best(skeleton)); };
         out.second = pattern_of(has.text());
         const std::string&     wanted = time.empty() ? plain_date : plain_time;
@@ -475,6 +453,17 @@ private:
         }
     }
 
+    // With the decimal sign of the numbers for parts of a second
+    Patterns patterns_of(char usual) const {
+        Patterns out(_texts, usual);
+        for (const size_t system : {_options.system, size_t{0}})
+            if (const std::string_view sign = find(numbers, _texts.locale, data::kNumberOfSystem + system * data::kNumberItems + static_cast<size_t>(data::NumberItem::Decimal));
+                system < data::kSystemsWithData && sign.data()) {
+                out.set_decimal(sign);
+                break;
+            }
+        return out;
+    }
     std::string with_hour(std::string_view pattern) const {
         std::string out;
         each_token(pattern, [&](std::string_view run, bool letters) {

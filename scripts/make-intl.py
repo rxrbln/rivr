@@ -372,10 +372,6 @@ def dates(locales):
         return found if found is not None else ""
     other.reduce(fallback)
     a.other = other
-    # Where a clock has 12 hours; some languages differ from their region
-    hours = locales.p.get("", "supplementalData")["timeData"]
-    a.hours = [Locales.tag(k) for k, t in sorted(hours.items()) if t["preferred"] in "hK" or "_" in k]
-    a.hours = [k + ("=" + hours[k.replace("-", "_")]["preferred"] if "-" in k else "") for k in a.hours]
     minutes = lambda t: int(t[:2]) * 60 + int(t[3:])
     periods, by = locales.p.get("", "dayPeriods"), {}
     for language, rule in periods["locales"].items():
@@ -762,7 +758,34 @@ def tables_of_calendars(source):
             f"inline constexpr uint16_t kUmalqura[] = {{\n{rows(months)}\n}};\n\n")
 
 
-def files(package, scripts, calendar_tables):
+def directions_of_scripts(source):
+    """The scripts that are written from left to right, and the others"""
+    known = re.findall(r"^    0x\w+ \| ([\w |]+),  // (\w{4})$", (source / "uscript_props.cpp").read_text(encoding="utf-8"), re.M)
+    return [sorted(s for flags, s in known if ("RTL" in flags) == rtl and s not in ("Zyyy", "Zinh", "Zzzz")) for rtl in (False, True)]
+
+
+def places(locales, directions):
+    data = locales.p.get("", "supplementalData")
+    named = {c: chr(ord("a") + i) for i, (_, c) in enumerate(CALENDARS)}
+    several = lambda v: [v] if isinstance(v, str) else v
+    body = "// Each is a region, or a language in a region, and behind = what is usual there, in the order of use\n// The letters of the hours\n"
+    body += texts("kHoursOfPlace", [f"{Locales.tag(k)}=" + "".join(dict.fromkeys(h[0] for h in [t["preferred"], *several(t["allowed"])])) for k, t in sorted(data["timeData"].items())])
+    body += "// The first day of a week, 1 for Monday to 7, and those of the weekend\n"
+    day = lambda n: (n + 5) % 7 + 1 # ICU has 1 for Sunday
+    weeks = []
+    for region, (first, _, begin, _, end, _) in sorted(data["weekData"].items()):
+        weekend = sorted(day(begin + i) for i in range((end - begin) % 7 + 1))
+        weeks.append(f"{region}={day(first)}" + "".join(map(str, weekend)))
+    body += texts("kWeekOfPlace", weeks)
+    body += "// The calendars that there are, a for the first one of kCalendars\n"
+    body += texts("kCalendarsOfPlace", [f"{r}=" + "".join(named[c] for c in v if c in named) for r, v in sorted(data["calendarPreferenceData"].items())])
+    for name, about, list_ in zip(("kLeftToRight", "kRightToLeft"), ("Scripts from left to right", "and from right to left"), directions):
+        joined = "".join(list_)
+        body += f"// {about}\ninline constexpr char {name}[] =\n" + "\n".join("    " + quoted(joined[i:i + 120]) for i in range(0, len(joined), 120)) + ";\n"
+    return body
+
+
+def files(package, scripts, calendar_tables, directions):
     locales = Locales(package)
     version, out, sizes = locales.version, {}, {}
     put = lambda name, about, body, includes="": out.__setitem__(name + ".h", header(name, about, version, body, includes))
@@ -810,20 +833,16 @@ def files(package, scripts, calendar_tables):
     body += "enum class DateItem : uint8_t {\n" + rows(d.item_names) + "\n};\n\n"
     body += "// The skeletons that have a pattern; for an interval with the largest field that differs behind a /\n"
     body += texts("kSkeletons", d.skeletons) + texts("kIntervals", [f"{k}/{f}" for k, f in d.intervals])
-    body += "\n// Regions whose clock has 12 hours, and languages in a region with the letter of their hour\n" + texts("kClock12", d.hours)
     body += "\n// When the parts of a day begin and end, in minutes: a to j for midnight, noon, and two each for morning, afternoon, evening, night\n"
     body += "inline constexpr struct {\n    const char* languages;\n    const char* rules;\n} kDayPeriods[] = {\n"
     body += "".join(f"    {{{quoted(x)}, {quoted(y)}}},\n" for x, y in d.periods) + "};\n\n" + area_text(d)
     put("dates", d.about, body, block)
     o = d.other
-    preferred = locales.p.get("", "supplementalData")["calendarPreferenceData"]
-    place = [c for _, c in CALENDARS]
     body = "// The calendars; the second one is for what the ones after it share\n" + texts("kCalendars", [n for n, _ in CALENDARS])
-    body += "// Regions that do not use the first one, each with the letter a for the first, b for the second ...\n"
-    body += texts("kCalendarOfRegion", [f"{r}{chr(ord('a') + place.index(v[0]))}" for r, v in sorted(preferred.items()) if v[0] != "gregorian"])
     body += calendar_tables + area_text(o)
     put("calendars", o.about, body, block)
     sizes.update(dates=d.size, calendars=o.size)
+    put("places", "What is usual in the regions, and the direction of scripts", places(locales, directions))
     r = regions(locales)
     put("regions", r.about, "// The codes of the regions; each has a name and a short one\n" + texts("kRegions", r.codes) + "\n" + area_text(r), block)
     z = zones(locales)
@@ -882,7 +901,8 @@ def main(args):
             sys.exit(f"no data file of ICU in {directory}")
         uscript = next(p for p in (directory / "common/unicode/uscript.h", directory / "../../common/unicode/uscript.h") if p.exists())
         codes = re.findall(r"USCRIPT_\w+\s*=\s*(\d+),\s*/\*\s*(\w{4})\s*\*/", uscript.read_text(encoding="utf-8"))
-        made, sizes, locales = files(Package(found[0]), {int(n): name for n, name in codes}, tables_of_calendars(uscript.parents[2] / "i18n"))
+        made, sizes, locales = files(Package(found[0]), {int(n): name for n, name in codes}, tables_of_calendars(uscript.parents[2] / "i18n"),
+                                     directions_of_scripts(uscript.parents[1]))
         for name, text in made.items():
             path = OUT / name
             if not check:

@@ -44,6 +44,16 @@ template <class Put> void each_zone([[maybe_unused]] Put&& put) {
 #endif
 }
 
+// Calls put(name) for the zones of a region
+template <class Put> void each_zone_of([[maybe_unused]] std::string_view region, [[maybe_unused]] Put&& put) {
+#if LIB_INTL_ZONES
+    each_text(data::kZoneNames, [&](size_t i, std::string_view name) {
+        if (data::kZones[i].region == region) put(name);
+        return false;
+    });
+#endif
+}
+
 class ZoneNames {
 public:
     ZoneNames() = default;

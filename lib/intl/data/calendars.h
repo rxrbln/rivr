@@ -1,7 +1,7 @@
 // Patterns and names of the calendars that are not the Gregorian one (Unicode CLDR 49)
 // Copyright (C) 2027 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only AND Unicode-3.0
-// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: 5c75f278c14fc070304a19e82beb9bc90eb0845a93f69a7c8a520ebd5ef87261
+// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: 53ae3dba481fe553310f54514b051baeedfc8918cf244d11193573e277a1a245
 // The data: Copyright © 1991-2026 Unicode, Inc., see LICENSE
 
 #ifndef LIB_INTL_DATA_CALENDARS_H
@@ -17,9 +17,6 @@ namespace intl::data {
 inline constexpr char kCalendars[] =
     "gregory\000generic\000buddhist\000coptic\000ethioaa\000ethiopic\000hebrew\000indian\000islamic-civil\000islamic-tbla\000islamic-umalqura\000iso8601\000japan"
     "ese\000persian\000roc\000";
-// Regions that do not use the first one, each with the letter a for the first, b for the second ...
-inline constexpr char kCalendarOfRegion[] =
-    "AFn\000IRn\000THc\000";
 
 // Years of the Persian calendar that have no leap day though the rule of 33 years gives them one, which the next year has
 inline constexpr uint16_t kPersianCommon[] = {
