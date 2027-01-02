@@ -92,13 +92,13 @@ inline void unlink(const TrapFrame& frame) {
 }
 
 [[noreturn]] void leaveByTrap(TrapFrame* frame, int32_t code) {
+  if (code != TRAP_EXCEPTION)
+    frame->activeCtx->inst->takeException();  // one that nobody asked for
   if (!frame->leave)
     WASM_LONGJMP(static_cast<JumpFrame*>(frame)->env, code ? code : 1);
   WasmCtx* const ctx = frame->activeCtx;
   unlink(*frame);
-  const int32_t trap = ctx->trap ? ctx->trap : code;
-  ctx->trap = 0;
-  frame->leave(frame->host, ctx->inst, trap);
+  frame->leave(frame->host, ctx->inst, code);
   std::abort();
 }
 
@@ -150,7 +150,6 @@ void wasmSigsegvHandler(int sig, siginfo_t* si, void* uctx) {
     uintptr_t fault = reinterpret_cast<uintptr_t>(si->si_addr);
     for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next)
       if (r->active.load(std::memory_order_relaxed) && fault >= r->base && fault < r->end) {
-        tf->activeCtx->trap = TRAP_OOB_MEM;
         leaveByTrap(tf, TRAP_OOB_MEM);
       }
   }
@@ -774,6 +773,9 @@ void Instance::replaceStubs() {
 Instance::~Instance() {
   leaveCode();
   leaveViews();
+  for (const auto& ex : _exnArena)
+    if (ex->holder == this)
+      ex->holder = nullptr;
   if (_heap)
     _heap->instances.erase(std::remove(_heap->instances.begin(), _heap->instances.end(), this), _heap->instances.end());
 }
@@ -1413,7 +1415,6 @@ void Instance::syncCtx() {
   _ctx.globalPtrs = _globalPtrs.empty() ? nullptr : _globalPtrs.data();
   _ctx.tables = _tableViews.empty() ? nullptr : _tableViews.data();
   _ctx.numTables = (uint32_t)_tableViews.size();
-  _ctx.trap = 0;
   _ctx.codeFns = _compiled ? _compiled->codeFns.data() : nullptr;
   _ctx.argBuf = _argBuf.empty() ? nullptr : _argBuf.data();
   _ctx.retBuf = _retBuf.empty() ? nullptr : _retBuf.data();
@@ -1464,9 +1465,7 @@ void Instance::leaveViews() {
   int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     unlink(frame);
-    int tcode = _ctx.trap ? _ctx.trap : code;
-    _ctx.trap = 0;
-    return tcode;
+      return code;
   }
   entry(&_ctx, rawArgs, rawRes, fn);
   unlink(frame);
@@ -1475,7 +1474,6 @@ void Instance::leaveViews() {
 
 void Instance::enter(EntryFn entry, void* fn, uint64_t* args, uint64_t* res, TrapExit leave, void* host) {
   takeCode();
-  _ctx.trap = 0;
   TrapFrame frame;
   link(frame, &_ctx, leave, host);
   entry(&_ctx, args, res, fn);
@@ -1488,7 +1486,6 @@ bool Instance::callRaw(uint32_t funcIdx, uint64_t* args, uint64_t* res, std::str
   if (!entry)
     return false;
   takeCode();
-  _ctx.trap = 0;
   const int trap = invokeEntryWithTrap(entry, args, res, fn);
   if (trap)
     err = trapMessage(trap);
@@ -1664,10 +1661,10 @@ WasmException* Instance::holdException(std::shared_ptr<WasmException> ex) {
     _exnLimit = std::max<size_t>(64, _exnArena.size() * 2);
   }
   ex->activation = gCalls.activation;
-  _lastExn = ex;
+  ex->holder = this;
   if (_exnArena.empty() || _exnArena.back() != ex)
     _exnArena.push_back(std::move(ex));
-  return _lastExn.get();
+  return _exnArena.back().get();
 }
 
 // Goes to the innermost handler; the frames that are left run no destructors
@@ -1677,6 +1674,8 @@ void Instance::raise(WasmException* ex) {
     f->caughtExn = ex;
     WASM_LONGJMP(f->env, TRAP_EXCEPTION);
   }
+  if (gCalls.trap)
+    gCalls.trap->activeCtx->inst->_lastExn = ex->shared_from_this();  // who entered the code asks the instance it entered
   rivr_wasm_trap(&_ctx, TRAP_EXCEPTION);
 }
 
@@ -1724,6 +1723,8 @@ uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t with
     if ((size_t)tagIdx >= _tags.size() || !_tags[tagIdx] || !ex->tag || ex->tag.get() != _tags[tagIdx].get())
       return 0;
   }
+  if (ex->holder != this)
+    holdException(ex->shared_from_this());
   size_t nPayload = (tagIdx >= 0) ? ex->payload.size() : 0;
   size_t needSlots = (nPayload + (withRef ? 1 : 0)) * 2;
   if (_retBuf.size() < needSlots) {
@@ -1743,7 +1744,6 @@ uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t with
     _retBuf[2 * nPayload] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ex));
     _retBuf[2 * nPayload + 1] = 0;
   }
-  _lastExn.reset();
   return 1;
 }
 
@@ -1825,8 +1825,7 @@ inline uint64_t doAtomicCmpxchg(uint8_t* ptr, uint64_t expected, uint64_t rep) {
 extern "C" {
 
 void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
-  if (ctx)
-    ctx->trap = code;
+  (void)ctx;
   if (gCalls.trap)
     leaveByTrap(gCalls.trap, code);
   std::abort();

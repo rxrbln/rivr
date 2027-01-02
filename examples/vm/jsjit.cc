@@ -86208,7 +86208,6 @@ static void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, stack), frame);
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, leave), J::kW(f, b, (i64)(uintptr_t)&wasmLeaveByTrap));
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, host), rtA);
-  J::stOff(f, b, ctx, offsetof(WasmCtx, trap), J::kW(f, b, 0), 4);
   Inst* const count = J::ldOff(f, b, calls, offsetof(CallState, activation), IT_W, 8);
   J::stOff(f, b, calls, offsetof(CallState, activation), J::binW(f, b, Op::Add, count, J::binC(f, b, Op::Eq, trap, 0)), 8);
   J::stOffPtr(f, b, calls, offsetof(CallState, trap), frame);

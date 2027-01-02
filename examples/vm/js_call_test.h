@@ -260,6 +260,22 @@ R"JS(  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e inst
   say('without end', () => { try { a.down(1 << 30); } catch (e) { return e instanceof RangeError || e instanceof WebAssembly.RuntimeError; } });
   t.set(0, a.tail); say('tail calls', () => a.tail(1000000));
 }
+// Exceptions and traps that leave one instance for another, or for the page
+{
+  const sec = (id, b) => [id, b.length, ...b], str = s => [s.length, ...[...s].map(c => c.charCodeAt())], body = c => [c.length + 2, 0, ...c, 11], I = 127;
+  const make = (imports, fns, i) => new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...sec(1, [2, 96, 1, I, 1, I, 96, 1, I, 0]), ...sec(2, [imports.length + 2, ...imports.flatMap(n => [1, 109, ...str(n), 0, 0]), 1, 109, 1, 84, 4, 0, 1, 1, 109, 1, 116, 1, 112, 0, 1]),
+    ...sec(3, [Object.keys(fns).length, ...Object.keys(fns).map(() => 0)]), ...sec(7, [Object.keys(fns).length, ...Object.keys(fns).flatMap((n, k) => [...str(n), 0, k + imports.length])]), ...sec(10, [Object.keys(fns).length, ...Object.values(fns).flatMap(body)])])), { m: i }).exports;
+  const T = new WebAssembly.Tag({ parameters: ['i32'] }), t = new WebAssembly.Table({ initial: 1, element: 'anyfunc' });
+  const say = (name, f) => { let r; try { r = f(); } catch (e) { r = e instanceof WebAssembly.Exception ? 'exception ' + (e.is(T) && e.getArg(T, 0)) : e.name; } print(name + ': ' + r); };
+  const b = make([], { thrower: [32, 0, 8, 0], own: [6, I, 32, 0, 8, 0, 7, 0, 65, 100, 106, 11], trap: [0], div: [65, 1, 32, 0, 109] }, { T, t });
+  const a = make(['thrower', 'own', 'trap', 'div'], { pass: [32, 0, 16, 0], table: [32, 0, 65, 0, 17, 0, 0], take: [6, I, 32, 0, 16, 0, 7, 0, 65, 10, 106, 11], takeTable: [6, I, 32, 0, 65, 0, 17, 0, 0, 7, 0, 65, 20, 106, 11],
+    again: [6, I, 32, 0, 16, 0, 7, 0, 16, 1, 26, 9, 0, 11], many: [3, I, 6, I, 32, 0, 16, 0, 7, 0, 16, 1, 11, 26, 32, 0, 65, 1, 107, 34, 0, 65, 0, 74, 13, 0, 32, 0, 11], trap: [32, 0, 16, 2], div: [32, 0, 16, 3] }, { ...b, T, t });
+  t.set(0, b.thrower);
+  for (const n of ['pass', 'table', 'take', 'takeTable', 'again', 'trap', 'div']) say(n, () => a[n](7));
+  say('division by zero', () => a.div(0)); say('pass once more', () => a.pass(8)); say('after a trap', () => { try { b.trap(1); } catch { } return a.take(1); });
+  say('many', () => a.many(3000)); say('again after many', () => a.again(9));
+  t.set(0, a.again); say('there and back', () => a.table(5));
+}
 )JS";
 static const char kLinkAnswers[] =
 R"JS(ref.func, undeclared: false
@@ -344,6 +360,19 @@ after it: 1,-29
 recursion: 507
 without end: true
 tail calls: 7
+pass: exception 7
+table: exception 7
+take: 17
+takeTable: 27
+again: exception 7
+trap: RuntimeError
+div: 0
+division by zero: RuntimeError
+pass once more: exception 8
+after a trap: 11
+many: 0
+again after many: exception 9
+there and back: exception 5
 )JS";
 static const char kVectorMemoryTests[] =
 R"JS(function wasmVectorMemory() {

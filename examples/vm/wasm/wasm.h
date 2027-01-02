@@ -694,6 +694,7 @@ struct WasmException : std::enable_shared_from_this<WasmException> {
   std::shared_ptr<Tag> tag;
   std::vector<Val> payload;
   uint64_t activation = 0;  // the outermost call in which an instance holds it
+  const Instance* holder = nullptr;  // the last one that did
   bool isRef = false;       // an exnref may name it from anywhere
   uint64_t host = REF_NULL;  // externref of the JavaScript object that stands for it
 };
@@ -850,7 +851,6 @@ struct alignas(16) WasmCtx {
   uint64_t** globalPtrs = nullptr;      // offset 16
   TableView* tables = nullptr;          // offset 24
   uint32_t numTables = 0;               // offset 32
-  int32_t trap = 0;                     // offset 36
   const FuncCell* funcCells = nullptr;  // offset 40: what references to the functions of the instance name
   uint64_t* argBuf = nullptr;           // offset 48
   uint64_t* retBuf = nullptr;           // offset 56
@@ -872,7 +872,6 @@ static_assert(offsetof(WasmCtx, memSize) == 8);
 static_assert(offsetof(WasmCtx, globalPtrs) == 16);
 static_assert(offsetof(WasmCtx, tables) == 24);
 static_assert(offsetof(WasmCtx, numTables) == 32);
-static_assert(offsetof(WasmCtx, trap) == 36);
 static_assert(offsetof(WasmCtx, funcCells) == 40);
 static_assert(offsetof(WasmCtx, argBuf) == 48);
 static_assert(offsetof(WasmCtx, retBuf) == 56);
