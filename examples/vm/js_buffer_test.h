@@ -363,10 +363,15 @@ static bool testBuffers(bool verifyIr) {
           got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("out")));
         }))
       got += rt.toString(rt.thrownVal);
-    std::istringstream a(got), b(answers);
-    for (std::string x, y; std::getline(b, y);)
-      if (!std::getline(a, x) || x != y) {
-        fprintf(stderr, "FAIL buffers (mode %d)\n  got  %.600s\n  want %.600s\n", mode, x.c_str(), y.c_str());
+    const auto line = [](std::string_view& text) {
+      const std::string_view l = text.substr(0, text.find('\n'));
+      text.remove_prefix(std::min(l.size() + 1, text.size()));
+      return l;
+    };
+    for (std::string_view a = got, b = answers; !a.empty() || !b.empty();)
+      if (const std::string_view x = line(a), y = line(b); x != y) {
+        fprintf(stderr, "FAIL buffers (mode %d)\n  got  %.*s\n  want %.*s\n", mode, (int)std::min<size_t>(x.size(), 600), x.data(),
+                (int)std::min<size_t>(y.size(), 600), y.data());
         ok = false;
       }
   };
