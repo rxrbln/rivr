@@ -727,13 +727,14 @@ JSVal natWasmExceptionCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto tagPtr = wt->tag;
   const auto& params = tagPtr->type.params;
   auto items = rt->iterableToVec(a[1]);
+  items.push_back(JS_UNDEF);  // for the object
+  GcFrame gf{rt->gcTop, items.data(), items.size()};
+  rt->gcTop = &gf;
   auto ex = std::make_shared<rivr_wasm::WasmException>();
   ex->tag = std::move(tagPtr);
   ex->payload.resize(params.size());
   JSObject* exObj = wasmWrapException(rt, ex);
-  items.push_back(fromPtr(TAG_OBJ, exObj));
-  GcFrame gf{rt->gcTop, items.data(), items.size()};
-  rt->gcTop = &gf;
+  items.back() = fromPtr(TAG_OBJ, exObj);
   // Convert other values first (may coerce/GC), then ExternRef and AnyRef (non-allocating)
   for (size_t i = 0; i < params.size(); i++) {
     if (!wasmIsValueRef(params[i])) {

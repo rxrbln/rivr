@@ -1260,6 +1260,8 @@ JSVal natAbortSignalTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
     rt->throwTypeError("AbortSignal.any requires an iterable of AbortSignals");
   OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
+  GcFrame gf{rt->gcTop, items.data(), items.size()};
+  rt->gcTop = &gf;
   std::vector<JSObject*> srcSigs;
   srcSigs.reserve(items.size());
   for (JSVal v : items) {
@@ -1275,6 +1277,7 @@ JSVal natAbortSignalTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (sa->aborted) {
       outAs->aborted = true;
       outAs->reason = sa->reason;
+      rt->gcTop = gf.prev;
       return fromPtr(TAG_OBJ, outSig);
     }
   }
@@ -1282,6 +1285,7 @@ JSVal natAbortSignalTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     asNative<JSAbortSignal, NK_ABORT_SIGNAL>(s)->dependents.push_back(outSig);
     JSRuntime::wbObj(s);
   }
+  rt->gcTop = gf.prev;
   return fromPtr(TAG_OBJ, outSig);
 }
 

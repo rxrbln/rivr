@@ -720,6 +720,17 @@ void parseQueryIntoParams(JSUrlParams& up, std::string_view q) {
   }
 }
 
+static void addParamPair(JSRuntime* rt, JSUrlParams* up, JSVal from) {
+  const OnFrame<std::vector<JSVal>> pair(rt, rt->iterableToVec(from));
+  if (pair.size() != 2)
+    rt->throwTypeError("URLSearchParams pair must have length 2");
+  JSVal roots[2] = {pair[0], pair[1]};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  OnFrame<std::string> name(rt, rt->toUsv(roots[0]));
+  up->entries.push_back({name, rt->toUsv(roots[1])});
+  rt->gcTop = gf.prev;
+}
 [[gnu::noinline, gnu::cold]] JSVal natUrlParamsCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* o = rt->newObject(0, rt->urlParamsProto);
   auto* up = attachNative<JSUrlParams, NK_URL_PARAMS>(o);
@@ -734,21 +745,16 @@ void parseQueryIntoParams(JSUrlParams& up, std::string_view q) {
       up->entries = other->entries;
     } else if (isTag(a[0], TAG_ARR)) {
       JSArray* arr = asPtr<JSArray>(a[0]);
-      for (u32 i = 0; i < arr->len; i++) {
-        auto pair = rt->iterableToVec(rt->arrRead(arr, i));
-        if (pair.size() != 2)
-          rt->throwTypeError("URLSearchParams pair must have length 2");
-        up->entries.push_back({rt->toUsv(pair[0]), rt->toUsv(pair[1])});
-      }
+      for (u32 i = 0; i < arr->len; i++)
+        addParamPair(rt, up, rt->arrRead(arr, i));
     } else if (isTag(a[0], TAG_OBJ)) {
       JSObject* so = asPtr<JSObject>(a[0]);
       if (isTag(rt->getObjProp(so, rt->propSymIterator), TAG_FUNC)) {
-        for (JSVal item : rt->iterableToVec(a[0])) {
-          auto pair = rt->iterableToVec(item);
-          if (pair.size() != 2)
-            rt->throwTypeError("URLSearchParams pair must have length 2");
-          up->entries.push_back({rt->toUsv(pair[0]), rt->toUsv(pair[1])});
-        }
+        OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
+        GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+        rt->gcTop = &gfItems;
+        for (const JSVal item : items)
+          addParamPair(rt, up, item);
       } else {
         for (u32 pid : rt->objAllOwnKeys(so, true, false)) {
           if (!rt->objHasOwnAny(so, pid) || !rt->isPropEnumerable(so, pid))

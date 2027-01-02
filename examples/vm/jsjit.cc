@@ -5625,6 +5625,31 @@ const add = (p, i) => { p.x = i; p.y = { i }; return p.x; };
   bad.shift();
 })();
 )JS";
+static const char* const kGivenToNativeScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + String(got).slice(0, 80) + " for " + String(want).slice(0, 80)); };
+const X = (n, f) => { try { f(); } catch (e) { bad.push(n + " " + e); } };
+// values that only a native function has while scripts run that make many others
+const N = 12, fill = () => { let a = []; for (let i = 0; i < 4; i++) a.push({ i, s: "fill" + i, t: [i] }); return a.length; };
+const num = i => ({ v: i, valueOf() { fill(); return this.v; } }), str = i => ({ v: "s" + i, toString() { fill(); return this.v; } });
+const all = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join();
+const like = f => { const o = { length: N }; for (let i = 0; i < N; i++) Object.defineProperty(o, i, { get() { fill(); return f(i); } }); return o; };
+function* gen(f, n = N) { for (let i = 0; i < n; i++) yield f(i); }
+const keysOf = f => ({ size: N, has: () => { fill(); return true; }, keys: () => { let i = 0; return { next() { fill(); return i < N ? { done: false, value: f(i++) } : { done: true }; } }; } });
+X("typed like", () => T("typed like", new Uint8Array(like(num)).join(), all(N, i => i)));
+X("typed iterable", () => T("typed iterable", new Float64Array({ [Symbol.iterator]: () => gen(num) }).join(), all(N, i => i)));
+X("from like", () => T("from like", Int16Array.from(like(num)).join(), all(N, i => i)));
+X("from class", () => { class C extends Int32Array { constructor(n) { fill(); super(n); } } T("from class", C.from(gen(num)).join(), all(N, i => i)); });
+X("big sort", () => { const b = new BigInt64Array(60).map((_, i) => 1234567890123n + BigInt((i * 7) % 60)); b.sort((x, y) => x < y ? -1 : x > y ? 1 : 0); T("big sort", b.every((v, i) => v === 1234567890123n + BigInt(i)), true); });
+const names = s => [...s].map(o => o.v).join();
+X("union", () => T("union", names(new Set().union(keysOf(i => ({ v: i })))), all(N, i => i)));
+X("symmetric", () => T("symmetric", names(new Set().symmetricDifference(keysOf(i => ({ v: i })))), all(N, i => i)));
+X("difference", () => { const s = new Set(Array.from({ length: N }, (_, i) => ({ v: i }))); let k = 0; const r = s.difference({ size: N, has: () => { fill(); return k++ % 2 === 1; }, keys() {} }); s.clear(); fill(); T("difference", names(r), all(N / 2, i => 2 * i)); });
+X("superset", () => T("superset", new Set(["a"]).isSupersetOf({ size: 1, has() {}, keys: () => { let i = 0; return { next() { fill(); return i++ < 50 ? { value: ["a"].join("") } : { done: true }; } }; } }), true));
+X("aggregate", () => { for (let k = 0; k < 3; k++) { const e = new AggregateError(gen(i => ({ v: i }))); fill(); T("aggregate", names(e.errors), all(N, i => i)); } });
+X("params", () => { const pair = i => gen(j => str(i * 2 + j), 2), want = all(N, i => "s" + 2 * i + "=s" + (2 * i + 1)).replace(/,/g, "&"); T("params iterable", new URLSearchParams({ [Symbol.iterator]: () => gen(pair) }), want); T("params array", new URLSearchParams([...gen(pair)]), want); });
+X("signals", () => { if (typeof AbortSignal !== "function" || !AbortSignal.any) return; for (let k = 0; k < 3; k++) { const s = AbortSignal.any(gen(i => i < N - 1 ? new AbortController().signal : AbortSignal.abort({ v: "why" }))); fill(); T("signals", s.aborted && s.reason.v, "why"); } });
+X("exception", () => { const tag = new WebAssembly.Tag({ parameters: ["externref", "f64", "externref"] }); const one = i => i === 1 ? num(4) : { v: i }, both = { length: 3, get 0() { return one(0); }, get 1() { return one(1); }, get 2() { return one(2); }, [Symbol.iterator]: () => gen(one, 3) }; for (let k = 0; k < 3; k++) { const e = new WebAssembly.Exception(tag, both); fill(); T("exception", [e.getArg(tag, 0).v, e.getArg(tag, 1), e.getArg(tag, 2).v], [0, 4, 2]); } });
+)JS";
 static const char* const kEqualityScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
 // loose and strict comparison of values of all types in hot code, and of two results of typeof
@@ -16199,6 +16224,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("values given to natives", {kGivenToNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);

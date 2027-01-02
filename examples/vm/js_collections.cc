@@ -189,16 +189,22 @@ std::vector<JSVal> SetLike::keys(JSRuntime* rt) const {
         out.push_back(fast->entries[i]);
     return out;
   }
-  JSVal it = rt->call(keysFn, obj, nullptr, 0);
-  std::vector<JSVal> out;
-  JSVal nextFn = rt->getProp(it, rt->propNext);
+  enum { ITER, NEXT, STEP, OUT, N };
+  JSVal roots[N] = {JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, N};
+  rt->gcTop = &gf;
+  roots[ITER] = rt->call(keysFn, obj, nullptr, 0);
+  JSArray* const out = rt->newArray(0);  // where collections find them
+  roots[OUT] = fromPtr(TAG_ARR, out);
+  roots[NEXT] = rt->getProp(roots[ITER], rt->propNext);
   for (;;) {
-    JSVal step = rt->call(nextFn, it, nullptr, 0);
-    if (isTruthy(rt->getProp(step, rt->propDone)))
+    roots[STEP] = rt->call(roots[NEXT], roots[ITER], nullptr, 0);
+    if (isTruthy(rt->getProp(roots[STEP], rt->propDone)))
       break;
-    out.push_back(rt->getProp(step, rt->propValue));
+    rt->arrAppend(out, rt->getProp(roots[STEP], rt->propValue));
   }
-  return out;
+  rt->gcTop = gf.prev;
+  return {out->data, out->data + out->len};
 }
 
 SetLike getSetLike(JSRuntime* rt, JSVal v) {
@@ -230,6 +236,7 @@ JSVal natSetUnion(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       res->add(s->entries[i]);
   for (JSVal v : o.keys(rt))
     res->add(v);
+  JSRuntime::wbObj(ro);
   rt->gcTop = gf.prev;
   return rv;
 }
@@ -245,12 +252,15 @@ JSVal natSetIntersection(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = &gf;
   if ((double)s->count <= o.size) {
     for (u32 i = 0; i < s->entLen; i++)
-      if (s->alive[i] && o.has(rt, s->entries[i]))
+      if (s->alive[i] && o.has(rt, s->entries[i])) {
         res->add(s->entries[i]);
+        JSRuntime::wbObj(ro);
+      }
   } else {
     for (JSVal v : o.keys(rt))
       if (s->has(v))
         res->add(v);
+    JSRuntime::wbObj(ro);
   }
   rt->gcTop = gf.prev;
   return rv;
@@ -266,8 +276,10 @@ JSVal natSetDifference(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   for (u32 i = 0; i < s->entLen; i++)
-    if (s->alive[i] && !o.has(rt, s->entries[i]))
+    if (s->alive[i] && !o.has(rt, s->entries[i])) {
       res->add(s->entries[i]);
+      JSRuntime::wbObj(ro);
+    }
   rt->gcTop = gf.prev;
   return rv;
 }
@@ -289,6 +301,7 @@ JSVal natSetSymmetricDifference(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
       res->erase(v);
     else
       res->add(v);
+  JSRuntime::wbObj(ro);
   rt->gcTop = gf.prev;
   return rv;
 }

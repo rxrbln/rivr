@@ -1830,11 +1830,15 @@ JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool 
   const uint64_t len = toGenericLen(rt, src);
   if (len > kMaxDenseArr)
     rt->throwRangeError("Invalid typed array length");
-  std::vector<JSVal> items;
-  items.reserve(std::min<size_t>(len, kMaxDenseHoles));
+  JSArray* const items = rt->newArray(0);  // where collections find them
+  JSVal roots[2] = {src, fromPtr(TAG_ARR, items)};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  rt->arrEnsure(items, (u32)std::min<uint64_t>(len, kMaxDenseHoles));
   for (uint64_t i = 0; i < len; i++)
-    items.push_back(rt->getElem(src, fromNum((double)i)));
-  return items;
+    rt->arrAppend(items, rt->getElem(src, fromNum((double)i)));
+  rt->gcTop = gf.prev;
+  return {items->data, items->data + items->len};
 }
 
 [[gnu::noinline, gnu::cold]] JSVal makeTypedFromArgs(JSRuntime* rt, u32 kind, const JSVal* a, u32 n) {
@@ -1887,11 +1891,15 @@ JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool 
     return tv;
   }
   if (isTag(a[0], TAG_OBJ)) {
-    std::vector<JSVal> items = typedSourceItems(rt, a[0]);
-    JSTypedArray* t = rt->newTypedArray(kind, (u32)items.size());
-    JSVal tv = fromPtr(TAG_TYPED, t);
+    OnFrame<std::vector<JSVal>> items(rt, typedSourceItems(rt, a[0]));
+    GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+    rt->gcTop = &gfItems;
+    JSVal tv = fromPtr(TAG_TYPED, rt->newTypedArray(kind, (u32)items.size()));
+    GcFrame gf{rt->gcTop, &tv, 1};
+    rt->gcTop = &gf;
     for (u32 i = 0; i < (u32)items.size(); i++)
       rt->setElem(tv, fromNum((double)i), items[i]);
+    rt->gcTop = gfItems.prev;
     return tv;
   }
   u32 len = toIndex(a[0], "Invalid typed array length");
@@ -1921,15 +1929,15 @@ JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool 
   if (n > 1 && a[1] != JS_UNDEF && mapFn == JS_UNDEF)
     rt->throwTypeError("TypedArray.from mapfn is not a function");
   JSVal thisArg = n > 2 ? a[2] : JS_UNDEF;
-  std::vector<JSVal> items = typedSourceItems(rt, a[0]);
-  JSVal lenV = fromNum((double)items.size());
-  JSVal out = rt->construct(th, &lenV, 1);
-  taMade(rt, out, (double)items.size());
-  JSVal roots[3] = {out, mapFn, thisArg};
+  JSVal roots[3] = {JS_UNDEF, mapFn, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
+  OnFrame<std::vector<JSVal>> items(rt, typedSourceItems(rt, a[0]));
   GcFrame gf2{rt->gcTop, items.data(), items.size()};
   rt->gcTop = &gf2;
+  JSVal lenV = fromNum((double)items.size());
+  const JSVal out = roots[0] = rt->construct(th, &lenV, 1);
+  taMade(rt, out, (double)items.size());
   for (u32 i = 0; i < (u32)items.size(); i++) {
     JSVal v = items[i];
     if (mapFn != JS_UNDEF) {
@@ -2431,14 +2439,14 @@ JSVal natTaCopyWithin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   if (t->len > kMaxDenseArr)
     rt->throwRangeError("Invalid typed array length");
-  std::vector<JSVal> vals(t->len);
-  for (u32 i = 0; i < t->len; i++)
-    vals[i] = rt->getElem(th, fromNum((double)i));
   JSVal roots[2] = {th, cmp};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
+  OnFrame<std::vector<JSVal>> vals(rt, t->len, JS_UNDEF);
   GcFrame gf2{rt->gcTop, vals.data(), vals.size()};
   rt->gcTop = &gf2;
+  for (u32 i = 0; i < t->len; i++)
+    vals[i] = rt->getElem(th, fromNum((double)i));
   if (cmp != JS_UNDEF)
     stableSortValsFn(rt, vals, [&](JSVal x, JSVal y) {
       JSVal ca[2] = {x, y};
@@ -3735,6 +3743,8 @@ JSVal natAggregateErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{});
+  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
+  rt->gcTop = &gfItems;
   JSArray* ea = rt->newArray((u32)items.size());
   for (u32 i = 0; i < (u32)items.size(); i++)
     ea->data[i] = items[i];
