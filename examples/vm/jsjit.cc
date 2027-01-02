@@ -37789,11 +37789,13 @@ void JSRuntime::dropDeadFunctions() {
     }
   codeKept = codeMade = 0;
   std::unordered_set<const void*> sources;
+  for (const auto& p : protos)
+    if (p && !dead(p.get()))
+      dropFrom(p->batchCallers);
   for (auto& p : protos)
     if (p && dead(p.get())) {
       p.reset();
     } else if (p) {
-      dropFrom(p->batchCallers);
       codeKept += sizeof(JSProto) + p->code.capacity() * sizeof(BcInst);
       if (p->sourceBuf && sources.insert(p->sourceBuf.get()).second)
         codeKept += p->sourceBuf->size();
