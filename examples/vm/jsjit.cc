@@ -125,6 +125,8 @@ static constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192,
 static constexpr u32 OBJ_CTOR_META = 2097152;                                                                                                                                                                                                               // `constructor` is hidden without an entry in propMeta
 static constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see hostKinds
 static constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
+// A prototype of a class or function that no lookup went through yet, so that no cache depends on it: OBJ_PROTO follows then
+static constexpr u32 OBJ_NEW_PROTO = 8388608;
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -11990,7 +11992,7 @@ struct JSRuntime : JSIntrinsics {
       setObjProp(p, propConstructor, clV);
       p->flags |= OBJ_CTOR_META;
     }
-    setObjSlowFlags(p, OBJ_PROTO);
+    p->flags |= OBJ_NEW_PROTO;
     JSObject* savedProto = cl->props->proto;
     u32 savedFlags = cl->props->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
     cl->props->proto = nullptr;
@@ -12549,7 +12551,7 @@ struct JSRuntime : JSIntrinsics {
       return false;
     }
     u32 oldSid = o->shapeId;
-    u32 dictThresh = ((o->flags & OBJ_PROTO) || ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
+    u32 dictThresh = ((o->flags & (OBJ_PROTO | OBJ_NEW_PROTO)) || ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
     if (shapes[oldSid].nslots >= dictThresh ||
         shapeTransFull(oldSid, pid)) {
       noteObjShapeGuardMut(o);
@@ -13133,7 +13135,7 @@ struct JSRuntime : JSIntrinsics {
       }
       return JS_TRUE;
     }
-    if (!(o->flags & OBJ_PROTO) && shapes[o->shapeId].nslots > 8) {
+    if (!(o->flags & (OBJ_PROTO | OBJ_NEW_PROTO)) && shapes[o->shapeId].nslots > 8) {
       convertToDict(o);
       asDict(o)->erase(pid);
       eraseOwnKey(o, pid);
@@ -37855,7 +37857,7 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
       rt->markProtoChain(baseProto);
     protoObj = rt->newObject(0, baseProto);
     protoObj->proto = baseProto;
-    rt->setObjSlowFlags(protoObj, OBJ_PROTO);
+    protoObj->flags |= OBJ_NEW_PROTO;
   }
   {
     JSObject* savedP = protoObj->proto;
@@ -37879,7 +37881,8 @@ static JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   rt->propMeta[ctor->props][rt->propPrototype] = PropMeta{false, false, false};
   JSRuntime::wbObj(ctor->props);
   JSRuntime::wbClosure(ctor);
-  rt->bumpProtoEpochAll();
+  if (ctor->props->flags & OBJ_PROTO)
+    rt->bumpProtoEpochAll();
   if (baseCtorExotic != JS_UNDEF) {
     rt->setObjSlowFlags(ctor->props, OBJ_EXOTIC_PROTO);
     ObjSlabPool::markSlow(ctor->props);
@@ -64857,7 +64860,7 @@ struct JitLower {
       auto addEaGuardsFrom = [&](u32 prodPc) {
         needEaProtoEpoch = true;
         for (auto* o : markAtPc[prodPc])
-          rt.setObjSlowFlags(o, OBJ_PROTO);
+          rt.markProtoChain(o);
         u32 loadPc = prodPc;
         while (loadPc && code[loadPc].op != BcOp::LoadGlobal)
           loadPc--;
@@ -65690,19 +65693,19 @@ struct JitLower {
               if (pp >= 0)
                 addEaGuardsFrom((u32)pp);
               if (ec.ctor.isForwardCtor) {
-                rt.setObjSlowFlags(asPtr<JSClosure>(ec.expectedFn)->props, OBJ_PROTO);
+                rt.markProtoChain(asPtr<JSClosure>(ec.expectedFn)->props);
                 rt.markProtoChain(ec.ctor.protoObj);
-                rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                rt.markProtoChain(rt.fnProto);
                 if (ec.ctor.tgtCl->props)
-                  rt.setObjSlowFlags(ec.ctor.tgtCl->props, OBJ_PROTO);
+                  rt.markProtoChain(ec.ctor.tgtCl->props);
                 if (ec.ctor.guardSelfUv)
                   eaExtUvGuards.push_back({ec.ctor.guardSelfUv, ec.ctor.expectedSelfFn});
               } else {
-                rt.setObjSlowFlags(asPtr<JSClosure>(ec.expectedFn)->props, OBJ_PROTO);
+                rt.markProtoChain(asPtr<JSClosure>(ec.expectedFn)->props);
               }
               guardGlobals(ec.pc, ec.ctor.globalGuards);
               for (JSObject* mo : ec.ctor.protoMarkObjs) {
-                rt.setObjSlowFlags(mo, OBJ_PROTO);
+                rt.markProtoChain(mo);
                 needEaProtoEpoch = true;
               }
               for (auto& eu : ec.ctor.extUvGuards)
@@ -65710,7 +65713,7 @@ struct JitLower {
               for (JSClosure* nc : ec.ctor.noPropsGuards)
                 eaNoPropsGuards.push_back(nc);
               if (ec.ctor.needsFnProtoMark) {
-                rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                rt.markProtoChain(rt.fnProto);
                 needEaProtoEpoch = true;
               }
               if (ec.lazyNestedMask != 0) {
@@ -65726,19 +65729,19 @@ struct JitLower {
               else
                 needEaProtoEpoch = true;
               for (auto* o : ec.pm.protoMarkObjs)
-                rt.setObjSlowFlags(o, OBJ_PROTO);
+                rt.markProtoChain(o);
               guardGlobals(ec.pc, ec.pm.globalGuards);
               for (auto& eu : ec.pm.extUvGuards)
                 eaExtUvGuards.push_back(eu);
               for (JSClosure* nc : ec.pm.noPropsGuards)
                 eaNoPropsGuards.push_back(nc);
               if (ec.pm.needsFnProtoMark) {
-                rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                rt.markProtoChain(rt.fnProto);
                 needEaProtoEpoch = true;
               }
               if (ec.pm.retCtor.tgtCl) {
                 rt.markProtoChain(ec.pm.retCtor.protoObj);
-                rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                rt.markProtoChain(rt.fnProto);
                 if (ec.pm.retCtor.guardSelfUv)
                   eaExtUvGuards.push_back({ec.pm.retCtor.guardSelfUv, ec.pm.retCtor.expectedSelfFn});
               }
@@ -65860,7 +65863,7 @@ struct JitLower {
           if (pp >= 0 && constAtPc[(u32)pp].first)
             addEaGuardsFrom((u32)pp);
           for (auto* o : pmi.protoMarkObjs) {
-            rt.setObjSlowFlags(o, OBJ_PROTO);
+            rt.markProtoChain(o);
             needEaProtoEpoch = true;
           }
           guardGlobals(callPc, pmi.globalGuards);
@@ -73001,7 +73004,7 @@ struct JitLower {
                     if (!(cpr->flags & OBJ_CONST_TAINTED))
                       rt.watchConstObjProp(cpr, rt.propPrototype);
                     else
-                      rt.setObjSlowFlags(cpr, OBJ_PROTO);
+                      rt.markProtoChain(cpr);
                     Inst* av = asBoxed(cur, va);
                     Inst* bv = asBoxed(cur, vb);
                     bool watchInst = canElideProtoFn && emitTierCounter != 1u && rt.curWatchProto &&
@@ -80516,9 +80519,9 @@ struct JitLower {
             if (usePureBail) {
               if (needStandaloneGuards) {
                 for (JSObject* mo : topPmi.protoMarkObjs)
-                  rt.setObjSlowFlags(mo, OBJ_PROTO);
+                  rt.markProtoChain(mo);
                 if (topPmi.needsFnProtoMark)
-                  rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                  rt.markProtoChain(rt.fnProto);
               }
               if (needCalleeGuard || needObjThisGuard || needStandaloneGuards) {
                 Inst* gOk = needCalleeGuard ? binC(f, cur, Op::Eq, asBoxed(cur, calleeItem), (i64)ic->targets[0]) : nullptr;
@@ -80577,11 +80580,11 @@ struct JitLower {
             } else if (needCalleeGuard || needMutThisGuard || needStandaloneGuards || needObjThisGuard) {
               if (needStandaloneGuards) {
                 for (JSObject* mo : topPmi.protoMarkObjs)
-                  rt.setObjSlowFlags(mo, OBJ_PROTO);
+                  rt.markProtoChain(mo);
                 if (topPmi.returnsFresh && topPmi.retCtor.protoObj)
                   rt.markProtoChain(topPmi.retCtor.protoObj);
                 if (topPmi.needsFnProtoMark || (topPmi.returnsFresh && topPmi.retCtor.isForwardCtor))
-                  rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                  rt.markProtoChain(rt.fnProto);
               }
               Inst* calW = asBoxed(cur, calleeItem);
               Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -82687,7 +82690,7 @@ struct JitLower {
                   protoObj = asPtr<JSObject>(pv);
                   isSimpleCtor = supSimple;
                   guardSuperCtor = ccl->superCtor;
-                  rt.setObjSlowFlags(ccl->props, OBJ_PROTO);
+                  rt.markProtoChain(ccl->props);
                 }
               }
             }
@@ -82731,14 +82734,14 @@ struct JitLower {
                           if (!(ccl->props->flags & OBJ_CONST_TAINTED))
                             rt.watchConstObjProp(ccl->props, rt.propPrototype);
                           else
-                            rt.setObjSlowFlags(ccl->props, OBJ_PROTO);
+                            rt.markProtoChain(ccl->props);
                           rt.markProtoChain(po);
-                          rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                          rt.markProtoChain(rt.fnProto);
                           if (scl->props)
                             if (!(scl->props->flags & OBJ_CONST_TAINTED))
                               rt.watchConstObjProp(scl->props, rt.propApply);
                             else
-                              rt.setObjSlowFlags(scl->props, OBJ_PROTO);
+                              rt.markProtoChain(scl->props);
                           else if (isEmptyProto)
                             guardInitNoProps = true;
                           else
@@ -82747,7 +82750,7 @@ struct JitLower {
                             if (!(icl->props->flags & OBJ_CONST_TAINTED))
                               rt.watchConstObjProp(icl->props, rt.propApply);
                             else
-                              rt.setObjSlowFlags(icl->props, OBJ_PROTO);
+                              rt.markProtoChain(icl->props);
                           else if (!isEmptyProto)
                             guardInitNoProps = true;
                           else
@@ -82773,14 +82776,14 @@ struct JitLower {
                           if (!(ccl->props->flags & OBJ_CONST_TAINTED))
                             rt.watchConstObjProp(ccl->props, rt.propPrototype);
                           else
-                            rt.setObjSlowFlags(ccl->props, OBJ_PROTO);
+                            rt.markProtoChain(ccl->props);
                           rt.markProtoChain(po);
-                          rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                          rt.markProtoChain(rt.fnProto);
                           if (icl->props)
                             if (!(icl->props->flags & OBJ_CONST_TAINTED))
                               rt.watchConstObjProp(icl->props, rt.propApply);
                             else
-                              rt.setObjSlowFlags(icl->props, OBJ_PROTO);
+                              rt.markProtoChain(icl->props);
                           else
                             guardInitNoProps = true;
                         }
@@ -82806,7 +82809,7 @@ struct JitLower {
                     if (!(ccl->props->flags & OBJ_CONST_TAINTED))
                       rt.watchConstObjProp(ccl->props, rt.propPrototype);
                     else
-                      rt.setObjSlowFlags(ccl->props, OBJ_PROTO);
+                      rt.markProtoChain(ccl->props);
                   }
                 }
               }
@@ -82818,9 +82821,9 @@ struct JitLower {
 
               if (isSimpleCtor) {
                 if (simpleMeta.needsFnProtoMark)
-                  rt.setObjSlowFlags(rt.fnProto, OBJ_PROTO);
+                  rt.markProtoChain(rt.fnProto);
                 for (JSObject* mo : simpleMeta.protoMarkObjs)
-                  rt.setObjSlowFlags(mo, OBJ_PROTO);
+                  rt.markProtoChain(mo);
                 auto markNestedProtos = [&](auto& selfM, const std::vector<SimpleInitField>& flds) -> void {
                   for (const auto& sf : flds)
                     if (sf.kind == SF_NEW_CTOR && sf.nestedCtor) {
@@ -88772,6 +88775,18 @@ static JSVal copyOfGlobal(JSRuntime& rt) {
   return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) { globalThis[k]; Object.defineProperty(own, k, Object.getOwnPropertyDescriptor(globalThis, k)); } own.globalThis = own; return own; })()", true);
 }
 
+// A class definition touches nothing that compiled code has looked through, a method set later on does
+static bool runClassEpochTest() {
+  JSRuntime rt(false);
+  bool ok = runCaught(rt, [&] { rt.evalSource("class A { m() { return 1; } } class B extends A {} var b = new B(), r = 0; for (let i = 0; i < 9; i++) r += b.m();", false); });
+  const u32 before = rt.protoEpoch;
+  ok &= runCaught(rt, [&] { rt.evalSource("class C extends B { m() { return 2; } static s() {} get g() { return 3; } } class D {} function F() {} F.prototype.x = 1; r += b.m();", false); });
+  const bool kept = rt.protoEpoch == before;
+  ok &= runCaught(rt, [&] { rt.evalSource("r += new C().m() + new C().g; A.prototype.m = () => 100; r += b.m(); if (r !== 115) throw r;", false); });
+  if (!ok || !kept)
+    fprintf(stderr, "FAIL class definitions: %s\n", ok ? "they discard what is known of prototypes" : rt.toString(rt.thrownVal).c_str());
+  return ok && kept;
+}
 // GlobalDeclarationInstantiation (ECMA-262 16.1.7): a script that declares what it must not is refused before it runs
 static bool runDeclareRegressions(bool verifyIr) {
   static const struct {
@@ -100138,6 +100153,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
+    ok &= runClassEpochTest();
     ok &= runDeadFunctionTest();
     ok &= runGiveBackTest();
     ok &= runShapeSweepTest();
