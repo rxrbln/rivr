@@ -5585,6 +5585,17 @@ const end = it => { let r; do r = it.next(); while (!r.done); return r.value; };
   return ok;
 }
 
+static const char* const kEqualityScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// loose and strict comparison of values of all types in hot code, and of two results of typeof
+const long = "x".repeat(40), cut = s => (s + "!").slice(0, -1), V = [1, 0, -0, NaN, 1.5, "1", "", "a", cut("a"), cut("abcdefgh"), "abcdefgh", "abcdefgi", cut("abcdefghijklmnopq"), "abcdefghijklmnopq", long, cut(long), long + "y", "ä", cut("ä"), true, false, null, undefined, {}, [], [1], () => 1, Symbol.iterator, { valueOf() { calls++; return 1; } }, { toString() { calls++; return "a"; } }]; var calls = 0;
+const S = { eq: (a, b) => a == b, ne: (a, b) => a != b, seq: (a, b) => a === b, sne: (a, b) => a !== b, ty: (a, b) => typeof a == typeof b, tn: (a, b) => typeof a != typeof b, ts: (a, b) => typeof a === typeof b, tx: (a, b) => typeof a !== typeof b, tl: (a, b) => { const t = typeof a; return t == typeof b; }, tt: (a, b) => typeof typeof a == typeof b };
+const table = f => { calls = 0; let r = 0, h = 0; for (const a of V) for (const b of V) { const x = f(a, b); if (typeof x !== "boolean") bad.push("type"); if (x) r++; h = (h * 31 + (x ? 7 : 3)) | 0; } return r + "/" + h + "/" + calls; };
+const WANT = "eq83/-372397020/88 ne817/1090991708/88 seq41/919685436/0 sne859/-201090748/0 ty264/663548760/0 tn636/55045928/0 ts264/663548760/0 tx636/55045928/0 tl264/663548760/0 tt420/1230317504/0 equals2000"; const got = []; for (const k in S) { const first = table(S[k]); for (let i = 0; i < 60; i++) { const now = table(S[k]); if (now !== first) { bad.push(k + " changes " + first + " " + now); break; } } got.push(k + first); }
+function equals(a, b) { if (typeof a != typeof b) return false; switch (typeof a) { case "object": if (!a) return !b; case "function": return a.equals(b); default: return a == b; } }
+let n = 0; for (let i = 0; i < 20000; i++) n += equals(V[i % 20], V[(i * 7) % 20]) ? 1 : 0; got.push("equals" + n);
+T("table", got.join(" "), WANT);
+)JS";
 // The first text that is not ASCII comes after the code was compiled
 static const char* const kLateWideTextScript = R"JS(
 var bad = [];
@@ -16127,6 +16138,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
     ok &= runGenStaleRegressions();
     ok &= runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr);

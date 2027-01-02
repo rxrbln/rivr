@@ -6789,6 +6789,7 @@
     Inst* elemFl = nullptr;
     JSVal constFoldVal = JS_HOLE;
     bool fromGetElem = false;
+    bool isTypeName = false;  // of typeof: one of the strings of the runtime
     int idxBaseLoc = -1;
     i32 idxBaseOff = 0;
     u8 idxBaseSh = 0;
@@ -12069,6 +12070,43 @@
             vst.back() = {emitBitwiseInt(f, cur, sub, ai, bi), VK_INT};
             return;
           }
+          if (va.isTypeName && vb.isTypeName && sub >= B_EQ && (sub == B_EQ || sub == B_NE || sub == B_SEQ || sub == B_SNE)) {
+            Inst* rc = binW(f, cur, sub == B_EQ || sub == B_SEQ ? Op::Eq : Op::Ne, va.val, vb.val);
+            vst.back() = {boxBool(f, cur, rc), VK_BOOL, 0x7f, rc};
+            return;
+          }
+          // Whether two strings are equal that are not the same one
+          const auto otherStrEq = [&](Block*& bl, Inst* ab, Inst* bb) -> Inst* {
+            const auto call = [&](Block* b) { return binC(f, b, Op::Eq, callColdAlloc(b, vst.size() - 1, getH(H_BIN), {rtA, kW(f, b, B_SEQ), ab, bb}), (i64)JS_TRUE); };
+            if (coldFb || jf->code.size() > 256u)
+              return call(bl);
+            Inst *sa = ptrOf(f, bl, ab), *sb = ptrOf(f, bl, bb);
+            Inst* fa = ldOff(f, bl, sa, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
+            Inst* fb = ldOff(f, bl, sb, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
+            Inst* bothAtom = binC(f, bl, Op::Ne, binC(f, bl, Op::And, binW(f, bl, Op::And, fa, fb), (i64)STR_LIT_ATOM), 0);
+            Block *bCmp = f->newBlock(nullptr), *bLenEq = f->newBlock(nullptr), *bInl = f->newBlock(nullptr),
+                  *bLong = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
+            std::vector<Inst*> vals{kW(f, bl, 0)};
+            condBr(f, bl, bothAtom, bDone, bCmp, 800);
+            Inst* la = ldOff(f, bCmp, sa, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+            Inst* lb = ldOff(f, bCmp, sb, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+            vals.push_back(kW(f, bCmp, 0));
+            condBr(f, bCmp, binW(f, bCmp, Op::Eq, la, lb), bLenEq, bDone, 100);
+            condBr(f, bLenEq, binC(f, bLenEq, Op::LeU, la, (i64)STR_INLINE_MAX), bInl, bLong, 900);
+            const auto diffAt = [&](i64 at) {
+              return binVal(f, bInl, Op::Xor, ldOffVal(f, bInl, sa, (i64)offsetof(JSString, inlineBuf) + at, TC_RO),
+                            ldOffVal(f, bInl, sb, (i64)offsetof(JSString, inlineBuf) + at, TC_RO));
+            };
+            Inst* d0 = diffAt(0);
+            Inst* d1 = diffAt(8);
+            Inst* d2 = diffAt(16);
+            vals.push_back(binC(f, bInl, Op::Eq, binVal(f, bInl, Op::Or, d0, binVal(f, bInl, Op::Or, d1, d2)), 0));
+            br(f, bInl, bDone);
+            vals.push_back(call(bLong));
+            br(f, bLong, bDone);
+            bl = bDone;
+            return phiN(f, bDone, vals);
+          };
           if (sub == B_SEQ || sub == B_SNE) {
             bool ne = (sub == B_SNE);
             auto tryConstSeq = [&](const VItem& cv, const VItem& ov) -> Inst* {
@@ -12144,37 +12182,9 @@
               br(f, bEqNum, bDone);
               Inst* bothStr = binW(f, bNe, Op::And, tagEq(f, bNe, ab, TAG_STR), tagEq(f, bNe, bb, TAG_STR));
               condBr(f, bNe, bothStr, bStr, bNeNonStr, 600);
-              if (coldFb || jf->code.size() > 256u) {
-                eqVals.push_back(binC(f, bStr, Op::Eq, callColdAlloc(bStr, vst.size() - 1, getH(H_BIN), {rtA, kW(f, bStr, sub), ab, bb}), (i64)JS_TRUE));
-                br(f, bStr, bDone);
-              } else {
-                Inst *sa = ptrOf(f, bStr, ab), *sb = ptrOf(f, bStr, bb);
-                Inst* fa = ldOff(f, bStr, sa, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
-                Inst* fb = ldOff(f, bStr, sb, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
-                Inst* bothAtom = binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, binW(f, bStr, Op::And, fa, fb), (i64)STR_LIT_ATOM), 0);
-                Block *bStrCmp = f->newBlock(nullptr), *bLenEq = f->newBlock(nullptr),
-                      *bInl = f->newBlock(nullptr), *bLong = f->newBlock(nullptr);
-                Inst* kNeFast = kW(f, bStr, ne ? 1 : 0);
-                condBr(f, bStr, bothAtom, bDone, bStrCmp, 800);
-                eqVals.push_back(kNeFast);
-                Inst* la = ldOff(f, bStrCmp, sa, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
-                Inst* lb = ldOff(f, bStrCmp, sb, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
-                Inst* kLenNe = kW(f, bStrCmp, ne ? 1 : 0);
-                condBr(f, bStrCmp, binW(f, bStrCmp, Op::Eq, la, lb), bLenEq, bDone, 100);
-                eqVals.push_back(kLenNe);
-                condBr(f, bLenEq, binC(f, bLenEq, Op::LeU, la, (i64)STR_INLINE_MAX), bInl, bLong, 900);
-                Inst* d0 = binVal(f, bInl, Op::Xor, ldOffVal(f, bInl, sa, (i64)offsetof(JSString, inlineBuf), TC_RO),
-                                  ldOffVal(f, bInl, sb, (i64)offsetof(JSString, inlineBuf), TC_RO));
-                Inst* d1 = binVal(f, bInl, Op::Xor, ldOffVal(f, bInl, sa, (i64)offsetof(JSString, inlineBuf) + 8, TC_RO),
-                                  ldOffVal(f, bInl, sb, (i64)offsetof(JSString, inlineBuf) + 8, TC_RO));
-                Inst* d2 = binVal(f, bInl, Op::Xor, ldOffVal(f, bInl, sa, (i64)offsetof(JSString, inlineBuf) + 16, TC_RO),
-                                  ldOffVal(f, bInl, sb, (i64)offsetof(JSString, inlineBuf) + 16, TC_RO));
-                Inst* diff = binVal(f, bInl, Op::Or, d0, binVal(f, bInl, Op::Or, d1, d2));
-                eqVals.push_back(binC(f, bInl, ne ? Op::Ne : Op::Eq, diff, 0));
-                br(f, bInl, bDone);
-                eqVals.push_back(binC(f, bLong, Op::Eq, callColdAlloc(bLong, vst.size() - 1, getH(H_BIN), {rtA, kW(f, bLong, sub), ab, bb}), (i64)JS_TRUE));
-                br(f, bLong, bDone);
-              }
+              Inst* strEq = otherStrEq(bStr, ab, bb);
+              eqVals.push_back(ne ? binC(f, bStr, Op::Xor, strEq, 1) : strEq);
+              br(f, bStr, bDone);
               Inst* bothZero = binC(f, bNeNonStr, Op::Eq, binC(f, bNeNonStr, Op::Shl, binVal(f, bNeNonStr, Op::Or, ab, bb), 1), 0);
               eqVals.push_back(ne ? binC(f, bNeNonStr, Op::Xor, bothZero, 1) : bothZero);
               br(f, bNeNonStr, bDone);
@@ -12396,16 +12406,27 @@
                           return ne ? binC(f, bf, Op::Xor, eq, 1) : eq;
                         },
                         [&](Block*& bs) {
-                          Inst* hr = callColdAlloc(bs, vst.size() - 1, getH(H_BIN), {rtA, kW(f, bs, sub), ab, bb});
-                          if (elideProtoWatch && pc + 1 < n && watchedReach[pc + 1] && canProtoDeoptHere(vst.size() - 1)) {
-                            Block *bEpOk = f->newBlock(nullptr), *bEpBail = f->newBlock(nullptr);
-                            Inst* ep = ld(f, bs, kW(f, bs, (i64)(uintptr_t)&watchProto->jitProtoEpoch), IT_W, 4, false, TC_EPOCH);
-                            condBr(f, bs, binC(f, bs, Op::Eq, ep, (i64)watchProtoEpochSnap), bEpOk, bEpBail, 999);
-                            VItem hrIt{hr, VK_BOOL};
-                            emitBailoutExit(bEpBail, pc + 1, vst.size() - 1, &hrIt, true);
-                            bs = bEpOk;
-                          }
-                          return binC(f, bs, Op::Eq, hr, (i64)JS_TRUE);
+                          Inst* bothStr = binW(f, bs, Op::And, tagEq(f, bs, ab, TAG_STR), tagEq(f, bs, bb, TAG_STR));
+                          return fastSlow(
+                              f, bs, bothStr,
+                              [&](Block*& bt) {
+                                Inst* eq = fastSlow(
+                                    f, bt, binW(f, bt, Op::Eq, ab, bb), [&](Block*& bl) { return kW(f, bl, 1); }, [&](Block*& bl) { return otherStrEq(bl, ab, bb); }, 300);
+                                return ne ? binC(f, bt, Op::Xor, eq, 1) : eq;
+                              },
+                              [&](Block*& bs) {
+                                Inst* hr = callColdAlloc(bs, vst.size() - 1, getH(H_BIN), {rtA, kW(f, bs, sub), ab, bb});
+                                if (elideProtoWatch && pc + 1 < n && watchedReach[pc + 1] && canProtoDeoptHere(vst.size() - 1)) {
+                                  Block *bEpOk = f->newBlock(nullptr), *bEpBail = f->newBlock(nullptr);
+                                  Inst* ep = ld(f, bs, kW(f, bs, (i64)(uintptr_t)&watchProto->jitProtoEpoch), IT_W, 4, false, TC_EPOCH);
+                                  condBr(f, bs, binC(f, bs, Op::Eq, ep, (i64)watchProtoEpochSnap), bEpOk, bEpBail, 999);
+                                  VItem hrIt{hr, VK_BOOL};
+                                  emitBailoutExit(bEpBail, pc + 1, vst.size() - 1, &hrIt, true);
+                                  bs = bEpOk;
+                                }
+                                return binC(f, bs, Op::Eq, hr, (i64)JS_TRUE);
+                              },
+                              800);
                         },
                         900);
                   },
@@ -13151,6 +13172,8 @@
           } else {
             vst.back() = {callH(f, cur, getH(H_TYPEOF), {rtA, asBoxed(cur, va)}), VK_ANY};
           }
+          if (code[pc].op == BcOp::UnOp)
+            vst.back().isTypeName = true;
         } else {
           vst.back() = {kVal(f, cur, (i64)JS_UNDEF), VK_ANY};
         }
