@@ -3440,7 +3440,6 @@ struct JSRuntime : JSIntrinsics {
     }
     exoticProtos.erase(p);
   }
-  bool reLastIndexCustom = false;
   struct CallFrame {
     const JSProto* proto;
     uintptr_t at = 0;  // the address of the interpreter's pc, the next instruction. Odd for compiled code: an address above its frames
@@ -8028,10 +8027,28 @@ struct JSRuntime : JSIntrinsics {
   static inline JSDict* asDict(const JSObject* o) {
     return (o->flags & OBJ_DICT) ? reinterpret_cast<JSDict*>(o->slots) : nullptr;
   }
+  // The record of a regular expression that holds its lastIndex itself: it has no other names of its own, and the value
+  // is a whole number of 32 bits. spreadRe() makes an ordinary property of it
+  static JSRegExp* bareRe(const JSObject* o) {
+    return (o->flags & OBJ_ODD) && o->nativeKind == NK_REGEXP ? static_cast<JSRegExp*>(o->nativeData) : nullptr;
+  }
+  [[gnu::noinline, gnu::cold]] void spreadRe(JSObject* o) {
+    const double at = bareRe(o)->lastIndex;
+    o->flags &= ~OBJ_ODD;
+    storeOwn(o, propLastIndex, fromNum(at), nullptr);
+    propMeta[o][propLastIndex] = PropMeta{true, false, false};
+    o->flags |= OBJ_HAS_META;
+    ensureObjSlowSet(o);
+    ObjSlabPool::markSlow(o);
+  }
+  void spreadIfRe(JSVal v) {
+    if (isTag(v, TAG_OBJ) && bareRe(asPtr<JSObject>(v)))
+      spreadRe(asPtr<JSObject>(v));
+  }
   inline bool objHasOwn(const JSObject* o, u32 pid) const {
     if (o->flags & OBJ_DICT)
       return asDict(o)->find(pid) != nullptr;
-    return shapes[o->shapeId].propSlot.has(pid);
+    return shapes[o->shapeId].propSlot.has(pid) || (__builtin_expect(pid == propLastIndex, 0) && bareRe(o));
   }
   [[gnu::noinline, gnu::cold]] int mappedArgIdx(const JSObject* o, u32 pid) const {
     if (pid >= propNames.size() || propIsSym[pid])
@@ -8083,9 +8100,15 @@ struct JSRuntime : JSIntrinsics {
       out = o->slots[sl];
       return true;
     }
+    if (const JSRegExp* re = __builtin_expect(pid == propLastIndex, 0) ? bareRe(o) : nullptr) {
+      out = fromNum((double)re->lastIndex);
+      return true;
+    }
     return false;
   }
   std::vector<u32> objOwnKeys(const JSObject* o) const {
+    if (__builtin_expect(bareRe(o) != nullptr, 0))
+      const_cast<JSRuntime*>(this)->spreadRe(const_cast<JSObject*>(o));
     if (o->flags & OBJ_DICT)
       return asDict(o)->orderedKeys();
     return shapes[o->shapeId].propOrder;
@@ -8166,6 +8189,8 @@ struct JSRuntime : JSIntrinsics {
   }
   std::vector<u32> objAllOwnKeys(const JSObject* o, bool includeStr = true, bool includeSym = true) const {
     std::vector<u32> raw;
+    if (__builtin_expect(bareRe(o) != nullptr, 0))
+      const_cast<JSRuntime*>(this)->spreadRe(const_cast<JSObject*>(o));
     if (o->flags & OBJ_HAS_ACC) {
       const_cast<JSRuntime*>(this)->findAccessors(const_cast<JSObject*>(o), propCallee);
       auto oit = ownPropOrder.find(const_cast<JSObject*>(o));
@@ -10903,8 +10928,6 @@ struct JSRuntime : JSIntrinsics {
       noteObjShapeGuardMut(o);
       noteProtoPropWrite(o, pid);
     }
-    if (o == reProto && pid == propLastIndex)
-      reLastIndexCustom = true;
     bumpObjMetaEpochObj(o);
     Accessor& acc = accessors[o][pid];
     wbObj(o);
@@ -11053,7 +11076,7 @@ struct JSRuntime : JSIntrinsics {
   }
   bool isPropEnumerable(JSObject* o, u32 pid) {
     if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)))
-      return true;
+      return pid != propLastIndex || !bareRe(o);
     if ((o->flags & OBJ_CTOR_META) && pid == propConstructor)
       return false;
     if (o->flags & OBJ_ARGS_META)
@@ -11097,7 +11120,7 @@ struct JSRuntime : JSIntrinsics {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED))
       return isHiddenProp(pid);
     if (!(o->flags & (OBJ_HAS_META | OBJ_KEPT_META | OBJ_ARGS_META)))
-      return true;
+      return pid != propLastIndex || !bareRe(o);
     if (o->flags & OBJ_ARGS_META)
       return argsDefaultMeta(o, pid).configurable;
     auto it = propMeta.find(o);
@@ -11622,9 +11645,9 @@ struct JSRuntime : JSIntrinsics {
       }
     }
     JSVal rec = receiver ? receiver : fromPtr(TAG_OBJ, o);
-    if (pid == propLastIndex && (o->flags & (OBJ_NATIVE | OBJ_HAS_ACC | OBJ_PROXY)) == OBJ_NATIVE &&
-        o->nativeKind == NK_REGEXP && o->shapeId == 0 && o->proto == reProto && !reLastIndexCustom)
-      return fromNum((double)static_cast<JSRegExp*>(o->nativeData)->lastIndex);
+    if (pid == propLastIndex)
+      if (const JSRegExp* re = bareRe(o))
+        return fromNum((double)re->lastIndex);
     if ((o->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
       auto ait = findAccessors(o, pid);
       if (ait != accessors.end()) {
@@ -11667,6 +11690,8 @@ struct JSRuntime : JSIntrinsics {
         JSVal r = proxyGet(p, propKeyToVal(pid), rec);
         return r;
       }
+      if (__builtin_expect(pid == propLastIndex, 0) && bareRe(p))
+        spreadRe(p);  // the value gets into caches
       if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
         auto ait = findAccessors(p, pid);
         if (ait != accessors.end()) {
@@ -12512,12 +12537,13 @@ struct JSRuntime : JSIntrinsics {
       return r;
     }
     JSVal rec = receiver ? receiver : fromPtr(TAG_OBJ, o);
-    if (pid == propLastIndex && (o->flags & (OBJ_NATIVE | OBJ_HAS_ACC | OBJ_PROXY | OBJ_FROZEN)) == OBJ_NATIVE &&
-        o->nativeKind == NK_REGEXP && o->shapeId == 0 && o->proto == reProto && !reLastIndexCustom &&
-        (!receiver || receiver == fromPtr(TAG_OBJ, o))) {
-      double d = isNum(val) ? asNum(val) : toNumberVal(val);
-      static_cast<JSRegExp*>(o->nativeData)->lastIndex = (u32)std::max<int64_t>(0, (int64_t)d);
-      return true;
+    if (JSRegExp* re = __builtin_expect((o->flags & OBJ_ODD) != 0, 0) ? bareRe(o) : nullptr) {
+      if (const u32 at = isNum(val) ? (u32)(int64_t)std::clamp(asNum(val), 0.0, 4294967295.0) : 0;
+          pid == propLastIndex && rec == fromPtr(TAG_OBJ, o) && val == fromNum((double)at)) {
+        re->lastIndex = at;
+        return true;
+      }
+      spreadRe(o);
     }
     JSObject* last = o;
     bool foundOwn = false;
@@ -13001,6 +13027,8 @@ struct JSRuntime : JSIntrinsics {
   }
   // Writes or makes a data property of the object itself, whatever its prototypes and flags say
   void storeOwn(JSObject* o, u32 pid, JSVal val, PropIC* ic) {
+    if (__builtin_expect((o->flags & OBJ_ODD) != 0, 0) && bareRe(o))
+      spreadRe(o);
     const u32 oldSid = o->shapeId;
     if (o->flags & (OBJ_SLOW_SET | OBJ_ODD))
       ic = nullptr;
@@ -13224,7 +13252,7 @@ struct JSRuntime : JSIntrinsics {
     JSObject* o = asPtr<JSObject>(objVal);
     if (o->flags & OBJ_PROXY)
       return finish(proxyDelete(o, propKeyToVal(pid)));
-    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && pid < propNames.size() && propNames[pid] == "lastIndex")
+    if (pid == propLastIndex && bareRe(o))
       return finish(false);
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
@@ -13254,8 +13282,6 @@ struct JSRuntime : JSIntrinsics {
         return finish(false);
       accessors[o].erase(pid);
       eraseOwnKey(o, pid);
-      if (o == reProto && pid == propLastIndex)
-        reLastIndexCustom = true;
       if (pid == propSymHasInstance)
         noteCustomHasInstance();
       if (o->flags & OBJ_HAS_META) {
@@ -13279,8 +13305,6 @@ struct JSRuntime : JSIntrinsics {
       noteObjShapeGuardMut(o);
       noteProtoPropWrite(o, pid);
     }
-    if (o == reProto && pid == propLastIndex)
-      reLastIndexCustom = true;
     if (pid == propSymHasInstance)
       noteCustomHasInstance();
     if (o->flags & OBJ_DICT) {
@@ -18789,8 +18813,6 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
       return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_HOST_NAMED)
       return rt->hostNamed(o, pid, nullptr);
-    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(key) && rt->toString(key) == "lastIndex")
-      return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
       if (isTag(bv, TAG_STR) && !isSym(key)) {
@@ -21296,8 +21318,7 @@ static inline bool isSimpleReObj(const JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_OBJ))
     return false;
   const JSObject* o = asPtr<JSObject>(v);
-  return o->proto == rt->reProto && o->shapeId == 0 &&
-         !(o->flags & (OBJ_DICT | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_SEALED));
+  return JSRuntime::bareRe(o) && o->proto == rt->reProto;
 }
 static inline bool isDefaultReProtoFn(JSRuntime* rt, u32 pid, JSVal (*expected)(JSRuntime*, JSVal, const JSVal*, u32),
                                       JSRuntime::ReProtoFn& c) {
@@ -21500,15 +21521,6 @@ static JSVal natReToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   std::string src = rt->toString(rt->getProp(th, rt->internProp("source")));
   std::string fl = rt->toString(rt->getProp(th, rt->internProp("flags")));
   return fromPtr(TAG_STR, rt->newString("/" + src + "/" + fl));
-}
-static JSVal natReGetLastIndex(JSRuntime*, JSVal th, const JSVal*, u32) {
-  auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th);
-  return fromNum(re ? (double)re->lastIndex : 0.0);
-}
-static JSVal natReSetLastIndex(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(th); re && n > 0)
-    re->lastIndex = (u32)std::min(toLengthNum(rt, a[0]), 4294967295.0);
-  return JS_UNDEF;
 }
 template <bool JSRegExp::* F>
 static JSVal natReFlag(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -24610,6 +24622,7 @@ static bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const Pr
   return ok;
 }
 [[gnu::noinline, gnu::cold]] static bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const PropDesc& desc, bool throwOnFail) {
+  rt->spreadIfRe(objVal);
   const bool hasGet = desc.hasGet, hasSet = desc.hasSet, hasVal = desc.hasVal, hasW = desc.hasW, hasEnum = desc.hasEnum, hasConf = desc.hasConf;
   const bool isAccDesc = hasGet || hasSet, isDataDesc = hasVal || hasW, dW = desc.w, dE = desc.e, dC = desc.c;
   const JSVal dGet = desc.v[PropDesc::kGet], dSet = desc.v[PropDesc::kSet], dVal = desc.v[PropDesc::kValue];
@@ -24988,12 +25001,7 @@ static JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   JSObject* o = asPtr<JSObject>(a[0]);
   if (o->flags & OBJ_PROXY)
     return rt->proxyGetOwnPropDesc(o, isSym(a[1]) ? a[1] : fromPtr(TAG_STR, rt->newString(rt->toString(a[1]))));
-  if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_REGEXP && !isSym(a[1])) {
-    if (rt->toString(a[1]) == "lastIndex") {
-      auto* re = static_cast<JSRegExp*>(o->nativeData);
-      return makeDataDesc(rt, fromNum((double)re->lastIndex), !(o->flags & OBJ_FROZEN), false, false);
-    }
-  }
+  rt->spreadIfRe(a[0]);
   if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
     JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
     if (isTag(bv, TAG_STR) && !isSym(a[1])) {
@@ -25172,6 +25180,7 @@ static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u3
         restrictProxy(rt, a[0], objFl & OBJ_FROZEN);
       return a[0];
     }
+    rt->spreadIfRe(fromPtr(TAG_OBJ, o));
     rt->setObjSlowFlags(o, objFl);
     if (objFl & OBJ_FROZEN) {
       rt->anyFrozenObj = true;
@@ -33335,7 +33344,6 @@ void JSRuntime::initBuiltins() {
   fnReExec = getObjProp(reProto, propExec);
   addAccs(reProto, {{"source", natReGetSource, nullptr},
                     {"flags", natReGetFlags, nullptr},
-                    {"lastIndex", natReGetLastIndex, natReSetLastIndex},
                     {"global", natReFlag<&JSRegExp::global>, nullptr},
                     {"ignoreCase", natReFlag<&JSRegExp::icase>, nullptr},
                     {"multiline", natReFlag<&JSRegExp::multiline>, nullptr},
@@ -75941,19 +75949,13 @@ struct JitLower {
               } else {
                 vst.back() = {emitIndexedLen(cur, obj, true, ic), VK_ANY};
               }
-            } else if (!coldFb && ic->propId == rt.propLastIndex && !rt.reLastIndexCustom && ic->count == 0) {
+            } else if (!coldFb && ic->propId == rt.propLastIndex && ic->count == 0) {
               Block *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bSlow, 999);
               Inst* p = ptrOf(f, bChk, obj);
               Inst* fl = ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
               Inst* nk = ldOff(f, bChk, p, (i64)offsetof(JSObject, nativeKind), IT_W, 1, false, TC_RO);
-              Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
-              Inst* pr = ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO);
-              Inst* ok = binW(f, bChk, Op::And,
-                              binW(f, bChk, Op::And,
-                                   binC(f, bChk, Op::Eq, binC(f, bChk, Op::And, fl, OBJ_NATIVE | OBJ_HAS_ACC | OBJ_PROXY), OBJ_NATIVE),
-                                   binC(f, bChk, Op::Eq, nk, NK_REGEXP)),
-                              binW(f, bChk, Op::And, binC(f, bChk, Op::Eq, sid, 0), binC(f, bChk, Op::Eq, pr, (i64)(uintptr_t)rt.reProto)));
+              Inst* ok = binW(f, bChk, Op::And, binC(f, bChk, Op::Ne, binC(f, bChk, Op::And, fl, OBJ_ODD), 0), binC(f, bChk, Op::Eq, nk, NK_REGEXP));
               condBr(f, bChk, ok, bHit, bSlow, 999);
               Inst* nd = ldOffPtr(f, bHit, p, (i64)offsetof(JSObject, nativeData), TC_RO);
               Inst* li = ldOff(f, bHit, nd, (i64)offsetof(JSRegExp, lastIndex), IT_W, 4, false, TC_ANY);
@@ -76852,7 +76854,7 @@ struct JitLower {
             }
             Inst* val = asBoxed(cur, vval);
             bool valMayHeap = vitemMayBeHeap(vval);
-            if (!coldFb && ic->propId == rt.propLastIndex && !rt.reLastIndexCustom && ic->count == 0) {
+            if (!coldFb && ic->propId == rt.propLastIndex && ic->count == 0) {
               Block *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Inst* g0 = tagEq(f, cur, obj, TAG_OBJ);
               if (vval.kind != VK_INT && vval.kind != VK_NUM)
@@ -76861,18 +76863,15 @@ struct JitLower {
               Inst* p = ptrOf(f, bChk, obj);
               Inst* fl = ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
               Inst* nk = ldOff(f, bChk, p, (i64)offsetof(JSObject, nativeKind), IT_W, 1, false, TC_RO);
-              Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
-              Inst* pr = ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO);
-              Inst* ok = binW(f, bChk, Op::And,
-                              binW(f, bChk, Op::And,
-                                   binC(f, bChk, Op::Eq, binC(f, bChk, Op::And, fl, OBJ_NATIVE | OBJ_HAS_ACC | OBJ_PROXY | OBJ_FROZEN), OBJ_NATIVE),
-                                   binC(f, bChk, Op::Eq, nk, NK_REGEXP)),
-                              binW(f, bChk, Op::And, binC(f, bChk, Op::Eq, sid, 0), binC(f, bChk, Op::Eq, pr, (i64)(uintptr_t)rt.reProto)));
+              Inst* ok = binW(f, bChk, Op::And, binC(f, bChk, Op::Ne, binC(f, bChk, Op::And, fl, OBJ_ODD), 0), binC(f, bChk, Op::Eq, nk, NK_REGEXP));
+              // Other numbers than whole ones of 32 bits go to spreadRe()
+              Inst* iv = vval.kind == VK_INT ? vval.val : fToI(f, bChk, asF64(bChk, vval));
+              ok = binW(f, bChk, Op::And, ok, binC(f, bChk, Op::LtU, iv, (i64)1 << 32));
+              if (vval.kind != VK_INT)
+                ok = binW(f, bChk, Op::And, ok, binW(f, bChk, Op::Eq, bitcastW(f, bChk, iToF(f, bChk, iv)), bitcastW(f, bChk, asF64(bChk, vval))));
               condBr(f, bChk, ok, bHit, bSlow, 999);
               Inst* nd = ldOffPtr(f, bHit, p, (i64)offsetof(JSObject, nativeData), TC_RO);
-              Inst* iv = (vval.kind == VK_INT) ? vval.val : fToI(f, bHit, asF64(bHit, vval));
-              Inst* clamped = truncW(f, bHit, sel(f, bHit, binC(f, bHit, Op::LtS, iv, 0), kVal(f, bHit, 0), iv));
-              stOff(f, bHit, nd, (i64)offsetof(JSRegExp, lastIndex), clamped, 4, TC_ANY);
+              stOff(f, bHit, nd, (i64)offsetof(JSRegExp, lastIndex), truncW(f, bHit, iv), 4, TC_ANY);
               br(f, bHit, bM);
               std::vector<Inst*> setExtra = {val};
               callColdAlloc(bSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val}, kValTy, &setExtra);
@@ -89486,6 +89485,64 @@ a34
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// lastIndex is a property of each regular expression, which holds any value. The results are those of node
+static const char* kLastIndexScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.join(" "));
+const d = (o, k) => { const x = Object.getOwnPropertyDescriptor(o, k); return x ? JSON.stringify(x) : "none"; };
+log(d(RegExp.prototype, "lastIndex"), "lastIndex" in RegExp.prototype, Object.create(RegExp.prototype).lastIndex, d(/a/g, "lastIndex"), Object.getOwnPropertyNames(/a/g));
+const r = /a/g; for (const v of ["1", 1.5, -1, null, true, 2 ** 32 + 1, Infinity]) { r.lastIndex = v; log(typeof r.lastIndex, String(r.lastIndex), JSON.stringify(r.exec("aaa")), String(r.lastIndex)); }
+const o = { valueOf() { log("valueOf"); return 1; } }; r.lastIndex = o; log(r.lastIndex === o, r.test("aaa"), r.lastIndex);
+const n = /a/; n.lastIndex = o; log(n.test("a"), n.lastIndex === o);
+Object.defineProperty(r, "lastIndex", { value: 0, writable: false }); log(d(r, "lastIndex")); try { r.test("aaa"); } catch (e) { log(e.name); } try { "use strict"; r.lastIndex = 3; } catch (e) { log(e.name); } log(r.lastIndex);
+try { (function () { "use strict"; r.lastIndex = 3; })(); } catch (e) { log(e.name); }
+try { Object.defineProperty(/a/, "lastIndex", { get() { } }); } catch (e) { log(e.name); } try { Object.defineProperty(/a/, "lastIndex", { enumerable: true }); } catch (e) { log(e.name); }
+const f = Object.freeze(/a/g); log(d(f, "lastIndex"), Object.isFrozen(f)); try { f.exec("ba"); } catch (e) { log(e.name); } try { f.exec("b"); } catch (e) { log(e.name); }
+log(delete /a/.lastIndex, Reflect.set(r, "lastIndex", 5), Reflect.set({}, "lastIndex", 5, /a/), Reflect.has(/a/, "lastIndex"), /a/.hasOwnProperty("lastIndex"));
+class S extends RegExp { extra = 1; } const s = new S("a", "g"); s.test("aa"); log(s.lastIndex, d(s, "lastIndex"), Object.getOwnPropertyNames(s)); s.lastIndex = 0; log(s.test("aa"), s.lastIndex);
+const np = /a/g; Object.setPrototypeOf(np, null); np.lastIndex = 2; log(np.lastIndex, d(np, "lastIndex")); log(RegExp.prototype.exec.call(np, "aaa").index, np.lastIndex);
+RegExp.prototype.lastIndex = 9; log(/a/g.lastIndex, Object.create(RegExp.prototype).lastIndex); delete RegExp.prototype.lastIndex;
+Object.defineProperty(RegExp.prototype, "lastIndex", { get() { return 77; }, set() { log("setter"); }, configurable: true }); const q = /a/g; q.lastIndex = 1; log(q.lastIndex, q.exec("aaa").index); delete RegExp.prototype.lastIndex;
+const inh = Object.create(/b/g); inh.lastIndex = 4; log(inh.lastIndex, Object.getPrototypeOf(inh).lastIndex, Object.keys(inh));
+let t = 0; for (let i = 0; i < 500; i++) { const x = /b/g; x.lastIndex = i & 3; t += x.test("abab") ? x.lastIndex : 100; x.lastIndex = i & 1 ? "1" : 1; t += +x.lastIndex; } log(t);
+log(JSON.stringify(Object.assign({}, /a/g)), "aXa".replace(r.constructor("a", "g"), "b")); const y = /a/y; y.lastIndex = "1"; log(y.test("ba"), y.lastIndex, y.test("ba"), y.lastIndex);
+bad = "";
+const all = out.join("\n"), want = `none false  {"value":0,"writable":true,"enumerable":false,"configurable":false} lastIndex
+string 1 ["a"] 2
+number 1.5 ["a"] 2
+number -1 ["a"] 1
+object null ["a"] 1
+boolean true ["a"] 2
+number 4294967297 null 0
+number Infinity null 0
+valueOf
+true true 2
+valueOf
+true true
+{"value":0,"writable":false,"enumerable":false,"configurable":false}
+TypeError
+0
+TypeError
+TypeError
+TypeError
+{"value":0,"writable":false,"enumerable":false,"configurable":false} true
+TypeError
+TypeError
+false false true true true
+1 {"value":1,"writable":true,"enumerable":false,"configurable":false} lastIndex,extra
+true 1
+2 {"value":2,"writable":true,"enumerable":false,"configurable":false}
+2 3
+0 9
+1 1
+4 0 lastIndex
+2000
+{} bXb
+true 2 false 0`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -100793,6 +100850,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
+    ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
