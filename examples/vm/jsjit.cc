@@ -216,6 +216,7 @@ enum SeqIterKind : u8 {
   SIK_STRING = 1,
   SIK_MAP = 2,
   SIK_SET = 3,
+  SIK_PARAMS = 4,  // URLSearchParams
 };
 // Where the values of a JSON text came from, in the order of the text, for the reviver of JSON.parse()
 struct JSJsonSource {
@@ -2500,7 +2501,7 @@ struct JSIntrinsics {
   JSObject *intlDispProto = nullptr, *intlDurProto = nullptr, *intlLocaleProto = nullptr;
   JSObject *mapProto = nullptr, *setProto = nullptr, *reProto = nullptr;
   JSObject *promiseProto = nullptr, *iterProto = nullptr, *iterHelperProto = nullptr, *iterWrapProto = nullptr, *reStrIterProto = nullptr, *asyncIterProto = nullptr, *genProto = nullptr, *asyncGenProto = nullptr;
-  JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr;
+  JSObject *arrIterProto = nullptr, *strIterProto = nullptr, *mapIterProto = nullptr, *setIterProto = nullptr, *paramsIterProto = nullptr;
   JSObject *symProto = nullptr, *bigIntProto = nullptr;
   JSObject *weakMapProto = nullptr, *weakSetProto = nullptr, *weakRefProto = nullptr, *finRegProto = nullptr;
   JSObject *abProto = nullptr, *sabProto = nullptr, *dvProto = nullptr;
@@ -2569,7 +2570,7 @@ struct JSIntrinsics {
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto, genFnProto, asyncGenFnProto,
           intlNumProto, intlDtProto, intlColProto, intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto,
           intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, iterWrapProto, reStrIterProto, asyncIterProto,
-          genProto, asyncGenProto, arrIterProto, strIterProto, mapIterProto, setIterProto, symProto, bigIntProto, weakMapProto, weakSetProto,
+          genProto, asyncGenProto, arrIterProto, strIterProto, mapIterProto, setIterProto, paramsIterProto, symProto, bigIntProto, weakMapProto, weakSetProto,
           weakRefProto, finRegProto, abProto, sabProto, dvProto, errorProto, typeErrorProto, rangeErrorProto, memoryError, refErrorProto,
           syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto, domExceptionProto, dispStackProto, asyncDispStackProto,
           eventEmitterProto, eventProto, customEventProto, eventTargetProto, abortSignalProto, abortCtrlProto, hashProto, hmacProto, dateProto,
@@ -26289,6 +26290,21 @@ static JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si) {
   }
   if (src == JS_UNDEF)
     return JS_RET_SENTINEL;
+  if (si->kind == SIK_PARAMS) {  // Web IDL 3.7.10.2: looks at the list of that moment, also behind its end
+    const auto& entries = asNativeVal<JSUrlParams, NK_URL_PARAMS>(src)->entries;
+    if (si->idx >= entries.size())
+      return JS_RET_SENTINEL;
+    const auto& [name, value] = entries[si->idx++];
+    JSVal r[2] = {mode ? fromPtr(TAG_STR, rt->newString(name)) : JS_UNDEF, JS_UNDEF};
+    if (mode == 1)
+      return r[0];
+    GcFrame gf{rt->gcTop, r, 2};
+    rt->gcTop = &gf;
+    r[1] = fromPtr(TAG_STR, rt->newString(value));
+    const JSVal out = mode == 2 ? pair(r[0], r[1]) : r[1];
+    rt->gcTop = gf.prev;
+    return out;
+  }
   u32 idx = si->idx;
   if (isTag(src, TAG_STR) && mode == 0) {
     JSString* s = asPtr<JSString>(src);
@@ -26405,6 +26421,7 @@ JSVal JSRuntime::makeSeqIter(JSVal src, u8 mode, u8 kind) {
   JSObject* proto = kind == SIK_STRING ? strIterProto
                     : kind == SIK_MAP  ? mapIterProto
                     : kind == SIK_SET  ? setIterProto
+                    : kind == SIK_PARAMS ? paramsIterProto
                                        : arrIterProto;
   JSObject* it = newObject(0, proto ? proto : iterProto);
   JSSeqIter* si = attachNative<JSSeqIter, NK_SEQ_ITER>(it, JSSeqIter{roots[0], 0u, mode, kind});
@@ -28603,28 +28620,11 @@ static JSVal natUrlParamsToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 static JSVal natUrlParamsSize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromNum((double)requireUrlParams(rt, th)->entries.size());
 }
-[[gnu::noinline, gnu::cold]] static JSVal urlParamsIterImpl(JSRuntime* rt, JSVal th, int mode) {
-  auto* up = requireUrlParams(rt, th);
-  JSArray* out = rt->newArray((u32)up->entries.size());
-  JSVal ov = fromPtr(TAG_ARR, out);
-  GcFrame gf{rt->gcTop, &ov, 1};
-  rt->gcTop = &gf;
-  for (u32 i = 0; i < (u32)up->entries.size(); i++) {
-    if (mode == 0) {
-      JSArray* p = rt->newArray(2);
-      p->data[0] = fromPtr(TAG_STR, rt->newString(up->entries[i].first));
-      p->data[1] = fromPtr(TAG_STR, rt->newString(up->entries[i].second));
-      out->data[i] = fromPtr(TAG_ARR, p);
-    } else {
-      out->data[i] = fromPtr(TAG_STR, rt->newString(mode == 1 ? up->entries[i].first : up->entries[i].second));
-    }
-  }
-  rt->gcTop = gf.prev;
-  return rt->makeArrayIter(ov);
+template <u8 Mode>
+static JSVal natUrlParamsIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  requireUrlParams(rt, th);
+  return rt->makeSeqIter(th, Mode, SIK_PARAMS);
 }
-static JSVal natUrlParamsEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return urlParamsIterImpl(rt, th, 0); }
-static JSVal natUrlParamsKeys(JSRuntime* rt, JSVal th, const JSVal*, u32) { return urlParamsIterImpl(rt, th, 1); }
-static JSVal natUrlParamsValues(JSRuntime* rt, JSVal th, const JSVal*, u32) { return urlParamsIterImpl(rt, th, 2); }
 static JSVal natUrlParamsForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* up = requireUrlParams(rt, th);
   if (n < 1 || !isTag(a[0], TAG_FUNC))
@@ -28634,11 +28634,12 @@ static JSVal natUrlParamsForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gfOuter{rt->gcTop, roots, 3};
   rt->gcTop = &gfOuter;
-  auto snap = up->entries;
-  for (const auto& kv : snap) {
-    JSVal ca[3] = {fromPtr(TAG_STR, rt->newString(kv.second)), fromPtr(TAG_STR, rt->newString(kv.first)), th};
+  for (size_t i = 0; i < up->entries.size(); i++) {  // of that moment: the callback may change them
+    JSVal ca[3] = {JS_UNDEF, JS_UNDEF, th};
     GcFrame gf{rt->gcTop, ca, 3};
     rt->gcTop = &gf;
+    ca[0] = fromPtr(TAG_STR, rt->newString(up->entries[i].second));
+    ca[1] = fromPtr(TAG_STR, rt->newString(up->entries[i].first));
     rt->call(roots[1], thisArg, ca, 3);
     rt->gcTop = gf.prev;
   }
@@ -32318,6 +32319,9 @@ void JSRuntime::initBuiltins() {
   setIterProto = newBuiltinObj(iterProto);
   addMethod(setIterProto, "next", natSeqIterNext<SIK_SET>);
   setBuiltinProp(setIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("Set Iterator", !curRealm)));
+  paramsIterProto = newBuiltinObj(iterProto);
+  addMethod(paramsIterProto, "next", natSeqIterNext<SIK_PARAMS>);
+  setBuiltinProp(paramsIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("URLSearchParams Iterator", !curRealm)));
 
   addMethods(genProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
   fnGenNext = getObjProp(genProto, propNext);
@@ -32479,9 +32483,9 @@ void JSRuntime::initBuiltins() {
                               {"has", natUrlParamsHas, 1},
                               {"sort", natUrlParamsSort},
                               {"toString", natUrlParamsToString},
-                              {"entries", natUrlParamsEntries},
-                              {"keys", natUrlParamsKeys},
-                              {"values", natUrlParamsValues},
+                              {"entries", natUrlParamsIter<2>},
+                              {"keys", natUrlParamsIter<1>},
+                              {"values", natUrlParamsIter<0>},
                               {"forEach", natUrlParamsForEach, 1}});
   defBuiltAcc(urlParamsProto, "size", natUrlParamsSize, false);
   setBuiltinProp(urlParamsProto, propSymIterator, getObjProp(urlParamsProto, internProp("entries")));
@@ -33027,7 +33031,7 @@ void JSRuntime::initBuiltins() {
   dateVal = fromPtr(TAG_FUNC, dateCtor);
 
   urlCtor = mkCtor("URL", natUrlCtor, urlProto);
-  addMethods(urlCtor->props, {{"canParse", natUrlCanParse}, {"parse", natUrlParse}});
+  addMethods(urlCtor->props, {{"canParse", natUrlCanParse, 1}, {"parse", natUrlParse, 1}});
   urlParamsCtor = mkCtor("URLSearchParams", natUrlParamsCtor, urlParamsProto);
   textEncoderCtor = mkCtor("TextEncoder", natTextEncoderCtor, textEncoderProto);
   textDecoderCtor = mkCtor("TextDecoder", natTextDecoderCtor, textDecoderProto);
@@ -33190,7 +33194,7 @@ void JSRuntime::initBuiltins() {
   for (JSObject* o : {objProto, fnProto, arrProto, strProto, boolProto, dateProto, reProto, mapProto, setProto, weakMapProto, weakSetProto,
                       weakRefProto, finRegProto, promiseProto, bigIntProto, abProto, dvProto, taProto, errorProto, typeErrorProto,
                       rangeErrorProto, refErrorProto, syntaxErrorProto, uriErrorProto, evalErrorProto, aggErrorProto, suppressedErrorProto,
-                      iterProto, iterHelperProto, iterWrapProto, reStrIterProto, arrIterProto, strIterProto, mapIterProto, setIterProto, asyncIterProto, genProto, asyncGenProto,
+                      iterProto, iterHelperProto, iterWrapProto, reStrIterProto, arrIterProto, strIterProto, mapIterProto, setIterProto, paramsIterProto, asyncIterProto, genProto, asyncGenProto,
                       asyncFnProto, genFnProto, asyncGenFnProto, dispStackProto, asyncDispStackProto, intlNumProto, intlDtProto, intlColProto,
                       intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto, intlDispProto, intlDurProto, intlLocaleProto})
     hideBuiltinClassH(this, o);
@@ -37776,7 +37780,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
     rt->gcTop = &gf;
     const JSVal next = rt->getProp(it, rt->propNext);
     const JSNativeFn step = isTag(next, TAG_FUNC) ? asPtr<JSClosure>(next)->native : nullptr;
-    si->plain = (step == natSeqIterNext<SIK_ARRAY> || step == natSeqIterNext<SIK_STRING> || step == natSeqIterNext<SIK_MAP> || step == natSeqIterNext<SIK_SET>) &&
+    si->plain = (step == natSeqIterNext<SIK_ARRAY> || step == natSeqIterNext<SIK_STRING> || step == natSeqIterNext<SIK_MAP> || step == natSeqIterNext<SIK_SET> || step == natSeqIterNext<SIK_PARAMS>) &&
                 isNullish(rt->getProp(it, rt->propReturn));
     rt->gcTop = gf.prev;
   }
@@ -90037,6 +90041,15 @@ static const char* const kTextBytesScript = R"JS(
   }, '%2C%u20AC%2CTypeError%2Ca');
   T(() => escape(new URLSearchParams('a=%ff%e2%82&b=%F0%9F%98%80').get('a')) + escape(new URLSearchParams('b=%F0%9F%98%80').get('b')), '%uFFFD%uFFFD%uD83D%uDE00');
   T(() => encodeURIComponent('\u{1f600}') + new URLSearchParams([['k', '\ud83d']]), '%F0%9F%98%80k=%EF%BF%BD');
+  // The iterators of URLSearchParams and forEach() see what is added and deleted under way
+  T(() => {
+    const P = () => new URLSearchParams('a=1&b=2&c=3'), r = []; let p = P();
+    p.forEach((v, k) => { p.delete('b'); r.push(k + v); });
+    p = P(); for (const [k, v] of p) { r.push(k + v); p.delete(k); } r.push(p);
+    p = P(); for (const k of p.keys()) { r.push(k); if (r.length < 9) p.append(k + 'x', 0); }
+    const i = (p = new URLSearchParams('q=1')).values(); r.push(i.next().value, i.next().done); p.append('z', 2); r.push(i.next().value, i.next().done);
+    return [...r, [...P()].join(';'), [...new Map(P()).values()], Array.from(P().values()), i[Symbol.toStringTag], i[Symbol.iterator]() === i, URLSearchParams.prototype.entries === URLSearchParams.prototype[Symbol.iterator]].join();
+  }, 'a1,c3,a1,c3,b=2,a,b,c,ax,bx,cx,1,true,2,true,a,1;b,2;c,3,1,2,3,1,2,3,URLSearchParams Iterator,true,true');
 )JS";
 // URLs of the URL Standard
 static const char* const kUrlScript = R"JS(
