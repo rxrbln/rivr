@@ -2565,7 +2565,7 @@ struct JSIntrinsics {
     u64 epoch = 0;
     bool isDefault = false;
   };
-  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn;
+  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn, reFlagFns;
   // Pinned builtin method closures for JIT inlining
   JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
         fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
@@ -6158,6 +6158,8 @@ struct JSRuntime : JSIntrinsics {
   JSVal call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc);
   JSVal construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget = JS_UNDEF);
   JSVal protoFromNewTarget(JSVal r, JSVal newTarget);
+  JSVal protoOfNewTarget(JSVal newTarget, JSVal usual);
+  JSVal giveProto(JSVal r, JSVal proto);
   JSVal intrinsicOfRealm(JSVal v, u32 realm) const;
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
@@ -6996,6 +6998,11 @@ inline constexpr u32 DEF_NAMES = 8, DEF_NAMES_OBJ = 16, LIT_PROTO = 32;  // LIT_
 JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr_t isSet);
 bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth = 0, JSVal keyVal = JS_UNDEF, int64_t keyIdx = -1);
 
+// ECMA-262 WhiteSpace and LineTerminator beyond ASCII
+constexpr bool isWideSpace(uint32_t c) {
+  return c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;
+}
+
 // Object, Error, Function, console, Date, performance builtins
 inline JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n > 0 && isObjectLike(a[0]))
@@ -7310,10 +7317,7 @@ struct DateReader {
     // Characters outside of ASCII are white space or parts of words
     for (size_t i = 0; i < sv.size();) {
       const uint32_t c = vmTakeChar(sv, i);
-      bool ws = c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
-                c == 0x3000 || c == 0xfeff;
-      s.push_back(c < 0x80 ? (char)c : ws ? ' '
-                                          : '\x7f');
+      s.push_back(c < 0x80 ? (char)c : isWideSpace(c) ? ' ' : '\x7f');
     }
     cur = scan();
   }
@@ -7736,6 +7740,7 @@ JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputS
 JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 
 JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+JSVal constructRegExp(JSRuntime* rt, JSVal newTarget, const JSVal* a, u32 n);
 // For RegExp.$1 and the like
 inline void recordLegacyReMatch(ReRun& run, size_t start, size_t end) {
   JSRuntime* rt = run.rt;
@@ -7873,6 +7878,7 @@ JSVal natReLegacyProp(JSRuntime* rt, JSVal, const JSVal*, u32) {
     from = (size_t)rt->lastReGrps[i * 2], to = (size_t)rt->lastReGrps[i * 2 + 1];
   return fromPtr(TAG_STR, rt->newString(std::string(inp.substr(from, to - from))));
 }
+std::string reSourceText(const std::string& pattern);
 inline JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_OBJ))
     rt->throwTypeError("RegExp.prototype.source getter called on non-object");
@@ -7882,8 +7888,7 @@ inline JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       return fromPtr(TAG_STR, rt->newString("(?:)"));
     rt->throwTypeError("RegExp.prototype.source getter called on incompatible receiver");
   }
-  const std::string& ps = re->patStr();
-  return fromPtr(TAG_STR, rt->newString(ps.empty() ? "(?:)" : ps));
+  return fromPtr(TAG_STR, rt->newString(reSourceText(re->patStr())));
 }
 [[gnu::noinline, gnu::cold]] JSVal natReGetFlags(JSRuntime* rt, JSVal th, const JSVal*, u32);
 inline JSVal natReToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -7912,9 +7917,11 @@ JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
+[[gnu::cold]] bool findDefaultReFlags(JSRuntime* rt);
 // An expression whose methods and flags nobody has changed
 inline bool isPlainRe(JSRuntime* rt, JSVal v) {
-  return isSimpleReObj(rt, v) && asNativeVal<JSRegExp, NK_REGEXP>(v) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn);
+  return isSimpleReObj(rt, v) && asNativeVal<JSRegExp, NK_REGEXP>(v) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn) &&
+         (rt->reFlagFns.epoch == rt->protoEpoch ? rt->reFlagFns.isDefault : findDefaultReFlags(rt));
 }
 inline void checkReMethod(JSRuntime* rt, JSVal fn) {
   if (!JSRuntime::isCallableTarget(fn))

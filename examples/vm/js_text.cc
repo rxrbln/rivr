@@ -329,8 +329,8 @@ JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputS
       JSRuntime::wbArr(ind);
     }
     keep[1] = makeGroupsObj(rt, run.eng, [&](u32 i) { return grps[i * 2]; }, [&](u32 i) { return ind->data[i]; });
-    rt->setProp(keep[0], rt->propGroups, keep[1]);
-    rt->setProp(roots[0], rt->propIndices, keep[0]);
+    js_def_accessor(rt, keep[0], rt->propGroups, keep[1], 3);
+    js_def_accessor(rt, roots[0], rt->propIndices, keep[0], 3);
   }
   rt->gcTop = gf.prev;
   return roots[0];
@@ -344,10 +344,7 @@ JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   out.reserve(s.size() * 2);
   auto appendHex = [&](uint32_t cp) {
     char buf[16];
-    if (cp <= 0xff)
-      snprintf(buf, sizeof buf, "\\x%02x", cp);
-    else
-      snprintf(buf, sizeof buf, "\\u%04x", cp);
+    snprintf(buf, sizeof buf, cp <= 0xff ? "\\x%02x" : "\\u%04x", cp);
     out += buf;
   };
   size_t i = 0;
@@ -374,7 +371,7 @@ JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       out += "\\r";
     else if (cp == ',' || cp == '-' || cp == '=' || cp == '<' || cp == '>' || cp == '#' || cp == '&' ||
              cp == '!' || cp == '%' || cp == ':' || cp == ';' || cp == '@' || cp == '~' || cp == '\'' ||
-             cp == '`' || cp == '"' || cp == ' ' || cp == 0x2028 || cp == 0x2029 || cp == 0xfeff) {
+             cp == '`' || cp == '"' || cp == ' ' || isWideSpace(cp) || (cp >= 0xd800 && cp <= 0xdfff)) {
       appendHex(cp);
     } else {
       out.append(s.data() + prev, i - prev);
@@ -384,13 +381,61 @@ JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 
-// ECMA-262 22.2.4.1; `th` is true for new
-JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 2};
+// ECMA-262 22.2.6.13.1 EscapeRegExpPattern
+std::string reSourceText(const std::string& p) {
+  if (p.empty())
+    return "(?:)";
+  if (p.find_first_of("/\n\r\xe2") == p.npos)
+    return p;
+  std::string out;
+  out.reserve(p.size() + 8);
+  bool inClass = false;
+  for (size_t i = 0; i < p.size(); i++) {
+    const bool escaped = p[i] == '\\' && i + 1 < p.size();
+    i += escaped;
+    const bool separator = p.compare(i, 2, "\xe2\x80") == 0 && i + 2 < p.size() && (p[i + 2] == '\xa8' || p[i + 2] == '\xa9');
+    if (p[i] == '\n' || p[i] == '\r') {
+      out += p[i] == '\n' ? "\\n" : "\\r";
+    } else if (separator) {
+      out += p[i += 2] == '\xa8' ? "\\u2028" : "\\u2029";
+    } else {
+      if (escaped || (p[i] == '/' && !inClass))
+        out += '\\';
+      else if (p[i] == '[' || p[i] == ']')
+        inClass = p[i] == '[';
+      out += p[i];
+    }
+  }
+  return out;
+}
+
+bool findDefaultReFlags(JSRuntime* rt) {
+  static constexpr std::pair<const char*, JSNativeFn> kGetters[] = {
+      {"flags", natReGetFlags}, {"hasIndices", natReFlag<&JSRegExp::hasIndices>}, {"global", natReFlag<&JSRegExp::global>},
+      {"ignoreCase", natReFlag<&JSRegExp::icase>}, {"multiline", natReFlag<&JSRegExp::multiline>}, {"dotAll", natReFlag<&JSRegExp::dotAll>},
+      {"unicode", natReFlag<&JSRegExp::unicode>}, {"unicodeSets", natReFlag<&JSRegExp::unicodeSets>}, {"sticky", natReFlag<&JSRegExp::sticky>}};
+  rt->reFlagFns.isDefault = std::all_of(std::begin(kGetters), std::end(kGetters), [&](const auto& g) {
+    JSVal proxy;
+    const Accessor* acc = rt->accessorOf(fromPtr(TAG_OBJ, rt->reProto), rt->internProp(g.first), proxy);
+    return acc && isTag(acc->getter, TAG_FUNC) && asPtr<JSClosure>(acc->getter)->native == g.second;
+  });
+  rt->reFlagFns.epoch = rt->protoEpoch;
+  return rt->reFlagFns.isDefault;
+}
+
+JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return constructRegExp(rt, JS_UNDEF, a, n); }
+
+// ECMA-262 22.2.4.1; newTarget is undefined in a call
+JSVal constructRegExp(JSRuntime* rt, JSVal newTarget, const JSVal* a, u32 n) {
+  JSVal roots[4] = {n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF, newTarget, fromPtr(TAG_OBJ, rt->reProto)};
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
   const bool isRe = isRegExpArg(rt, roots[0]);
-  if (isRe && th != JS_TRUE && roots[1] == JS_UNDEF && rt->getProp(roots[0], rt->propConstructor) == fromPtr(TAG_FUNC, rt->reCtor)) {
+  const auto findProto = [&] {
+    if (roots[2] != JS_UNDEF && roots[2] != fromPtr(TAG_FUNC, rt->reCtor))
+      roots[3] = rt->protoOfNewTarget(roots[2], roots[3]);
+  };
+  if (isRe && roots[2] == JS_UNDEF && roots[1] == JS_UNDEF && rt->getProp(roots[0], rt->propConstructor) == fromPtr(TAG_FUNC, rt->reCtor)) {
     rt->gcTop = gf.prev;
     return roots[0];
   }
@@ -399,6 +444,7 @@ JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     pat = src->patStr();
     if (roots[1] == JS_UNDEF)
       fl = src->flagsStr();
+    findProto();
   } else {
     if (isRe) {
       const JSVal like = roots[0];
@@ -410,12 +456,13 @@ JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         roots[1] = rt->getProp(like, rt->internProp("flags"));
       rt->gcTop = gfL.prev;
     }
+    findProto();
     if (roots[0] != JS_UNDEF)
       pat = rt->toText(roots[0]);
   }
   if (roots[1] != JS_UNDEF)
     fl = rt->toText(roots[1]);
-  const JSVal made = makeRegExpObj(rt, pat, fl);
+  const JSVal made = rt->giveProto(makeRegExpObj(rt, pat, fl), roots[3]);
   rt->gcTop = gf.prev;
   return made;
 }
@@ -622,14 +669,14 @@ JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       res = fromNum((double)run.unitOf(run.start()));
     }
   } else {
-    auto setIfOther = [&](JSVal v) {
-      if (!sameValEq(rt, rt->getProp(roots[0], rt->propLastIndex), v))
+    auto setIfOther = [&](JSVal old, JSVal v) {
+      if (!sameValEq(rt, old, v))
         rt->setProp(roots[0], rt->propLastIndex, v, nullptr, true);
     };
     roots[2] = rt->getProp(roots[0], rt->propLastIndex);
-    setIfOther(fromNum(0.0));
+    setIfOther(roots[2], fromNum(0.0));
     roots[3] = reExec(rt, roots[0], roots[1]);
-    setIfOther(roots[2]);
+    setIfOther(rt->getProp(roots[0], rt->propLastIndex), roots[2]);
     if (roots[3] != JS_NULL)
       res = rt->getProp(roots[3], rt->propIndex);
   }
@@ -659,7 +706,8 @@ JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = &gf;
   roots[1] = toStrVal(rt, roots[1]);
   roots[4] = speciesCtor(rt, roots[0], rt->reCtor);
-  const bool plain = roots[4] == JS_UNDEF && isPlainRe(rt, roots[0]);
+  // A limit that is an object can change the expression or its methods
+  const bool plain = roots[4] == JS_UNDEF && !isObjectLike(roots[2]) && isPlainRe(rt, roots[0]);
   bool uni = false;
   if (!plain) {
     roots[3] = toStrVal(rt, rt->getProp(roots[0], rt->internProp("flags")));
@@ -677,7 +725,7 @@ JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return out->len < lim;
   };
   if (lim == 0) {
-  } else if (plain && isPlainRe(rt, roots[0])) {
+  } else if (plain) {
     ReRun run(rt, *asNativeVal<JSRegExp, NK_REGEXP>(roots[0]), roots[1]);
     const size_t size = run.s.size();
     size_t p = 0;

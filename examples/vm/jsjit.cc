@@ -3640,6 +3640,29 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 }
 )JS";
 // RegExp() by ECMA-262 22.2.4.1. The results are those of node
+// What ECMA-262 says about source, flags, lastIndex and the order of looks
+static const char* kRegExpRulesScript = R"JS(
+var bad = "";
+{
+const P = RegExp.prototype, check = (what, is, want) => { if (is !== want) bad += what + ": " + is + ";"; }, t = f => { try { return f(); } catch (e) { return e.name; } };
+check("source", ["/", "\\/", "[/]", "[\\]/]/", "\n\r", "\\\n", "\\\\n", "\u2028a\u2029", "\\\u2028", "\u2027\u20ac", "\\"+"\\/"].map(x => RegExp(x).source).join(" "), String.raw`\/ \/ [/] [\]/]\/ \n\r \n \\n \u2028a\u2029 \u2028 \u2027\u20ac \\\/`.replace("\\u2027\\u20ac", "\u2027\u20ac"));
+check("text", String(RegExp("\n/", "g")), "/\\n\\//g"); check("copy", RegExp(RegExp("\n")).test("\n"), true); check("escape", RegExp.escape("\ud800\u{1f600}\xa0\u3000\udfff \u2028"), "\\ud800\u{1f600}\\xa0\\u3000\\udfff\\x20\\u2028");
+Object.defineProperty(Array.prototype, "indices", { set() { bad += "setter;"; }, configurable: true }); Object.defineProperty(Array.prototype, "groups", { set() { bad += "setter;"; }, configurable: true });
+const m = /(?<x>.)/d.exec("a"); check("indices", String(m.indices) + m.indices.groups.x + Object.keys(m), "0,1,0,10,10,1,index,input,groups,indices"); delete Array.prototype.indices; delete Array.prototype.groups;
+const seen = [], like = { get lastIndex() { seen.push("get"); return 5; }, set lastIndex(v) { seen.push("set" + v); }, exec() { seen.push("exec"); return null; } };
+P[Symbol.search].call(like, "a"); check("search", seen.join(), "get,set0,exec,get");
+const re = /a/; check("limit", re[Symbol.split]("abba", { valueOf() { re.compile("b"); return -1; } }).join("|"), "|bb|");
+const order = []; class R extends RegExp { } Reflect.construct(RegExp, [/a/, { toString() { order.push("flags"); return ""; } }], Object.defineProperty(function () { }.bind(), "prototype", { get() { order.push("prototype"); } })); check("order", order.join(), "prototype,flags");
+check("class", new R("a") instanceof R && new R(/a/g).flags, "g"); check("names", Object.getOwnPropertyDescriptor(RegExp, "$&").get.toString() + Object.getOwnPropertyDescriptor(RegExp, "$1").get, "function () { [native code] }function get $1() { [native code] }");
+const flags = Object.getOwnPropertyDescriptor(P, "flags"), global = Object.getOwnPropertyDescriptor(P, "global"), exec = P.exec;
+for (let i = 0; i < 3; i++) check("before", "1a2A3".split(/a/i).join() + "aa".replace(/a/g, "b") + "aa".match(/a/g), "1,2,3bba,a");
+Object.defineProperty(P, "global", { get() { return false; }, configurable: true }); check("global", "axx".replace(/x/g, "b") + "axx".match(/x/g).index + "aXx".split(/x/i), "abx1a,,"); Object.defineProperty(P, "global", global);
+Object.defineProperty(P, "flags", { value: "g", configurable: true }); check("flags", "aa".replace(/b/, "b") + t(() => [..."aa".matchAll(/a/)].length), "aa2"); delete P.flags; check("no flags", t(() => "a".split(/a/)), "SyntaxError"); Object.defineProperty(P, "flags", flags);
+check("exec", /a/[Symbol.split]("abba", { valueOf() { P.exec = () => null; return 9; } }).join(), "abba"); P.exec = exec;
+check("after", "1a2A3".split(/a/i).join() + "aa".replace(/a/g, "b"), "1,2,3bb");
+}
+if (bad) throw new Error(bad);
+)JS";
 static const char* kRegExpCtorScript = R"JS(
 var bad = "";
 {
@@ -16258,6 +16281,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
+    ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);

@@ -1372,14 +1372,30 @@ JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
   JSVal roots[3] = {r, newTarget, JS_UNDEF};
   GcFrame gf{gcTop, roots, 3};
   gcTop = &gf;
+  roots[2] = protoOfNewTarget(newTarget, getProtoVal(r));
+  const JSVal made = giveProto(roots[0], roots[2]);
+  gcTop = gf.prev;
+  return made;
+}
+
+// ES262 10.1.14 GetPrototypeFromConstructor; `usual` is the prototype of the running realm
+JSVal JSRuntime::protoOfNewTarget(JSVal newTarget, JSVal usual) {
+  GcFrame gf{gcTop, &newTarget, 1};
+  gcTop = &gf;
   JSVal pv = getProp(newTarget, propPrototype);
   if (!isObjectLike(pv))
-    pv = intrinsicOfRealm(getProtoVal(roots[0]), realmOfFunc(roots[1]));
-  roots[2] = pv;
-  if (pv == getProtoVal(roots[0])) {
-    gcTop = gf.prev;
-    return roots[0];
-  }
+    pv = intrinsicOfRealm(usual, realmOfFunc(newTarget));
+  gcTop = gf.prev;
+  return pv;
+}
+
+// For an object that nobody has seen
+JSVal JSRuntime::giveProto(JSVal r, JSVal pv) {
+  if (pv == getProtoVal(r))
+    return r;
+  JSVal roots[2] = {r, pv};
+  GcFrame gf{gcTop, roots, 2};
+  gcTop = &gf;
   if (isTag(pv, TAG_OBJ) && !(asPtr<JSObject>(pv)->flags & OBJ_PROXY)) {
     JSObject* np = asPtr<JSObject>(pv);
     if (isTag(r, TAG_OBJ) && !(asPtr<JSObject>(r)->flags & (OBJ_EXOTIC_PROTO | OBJ_CONST_FOLDED))) {
@@ -1528,7 +1544,11 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
     }
     if (cl == objectCtor && effNT != ctorVal)
       r = fromPtr(TAG_OBJ, newObject(0, objProto));
-    else if (cl == dateCtor || cl == proxyCtor || cl == reCtor)
+    else if (cl == reCtor) {
+      r = constructRegExp(this, effNT, args, argc);
+      gcTop = gfNat.prev;
+      return r;
+    } else if (cl == dateCtor || cl == proxyCtor)
       r = cl->native(this, JS_TRUE, args, argc);
     else if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
       r = boxPrimitive(cl->native(this, JS_UNDEF, args, argc));

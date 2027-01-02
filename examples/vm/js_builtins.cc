@@ -3937,6 +3937,10 @@ JSVal fnText(JSRuntime* rt, const JSClosure* cl) {
     nm = cl->nativeName;
   if (p && p->isCtor && !p->isHostScript)
     return fromPtr(TAG_STR, rt->newString("class " + nm + (nm.empty() ? "" : " ") + "{ [native code] }"));
+  // Nor is the name of an accessor such as $&
+  const std::string_view id = std::string_view(nm).substr(nm.compare(0, 4, "get ") == 0 || nm.compare(0, 4, "set ") == 0 ? 4 : 0);
+  if (id.substr(0, 1) != "[" && !std::all_of(id.begin(), id.end(), [](char c) { return (u8)c >= 0x80 || std::isalnum((u8)c) || c == '_' || c == '$'; }))
+    nm.clear();
   return fromPtr(TAG_STR, rt->newString("function " + nm + "() { [native code] }"));
 }
 
