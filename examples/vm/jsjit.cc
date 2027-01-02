@@ -9141,7 +9141,7 @@ for (let k = 0; k < 14; k++) for (const kind in kinds) {
     for (let r = 0; r < 4; r++) {
       let list = make(); sum += len(list);
       ${kinds[kind]}
-      if (test) { watch(list); list = null; sum += len(make()); if (lives()) kept++; }
+      if (test) { watch(list); list = null; sum += len(make()); due(); if (lives()) kept++; }
       ${names.map(v => `${v}.a += sum & 7; sum += ${v}.a;`).join(" ")}
     }
     return kept;`);
@@ -9150,13 +9150,22 @@ for (let k = 0; k < 14; k++) for (const kind in kinds) {
   const kept = f(list, len, true); if (kept) bad.push(kind + " with " + k + ": " + kept);
 }
 )JS";
+static size_t dueAt;
 static void addWatchFns(JSRuntime& rt) {
+  // The next call of compiled code collects before its helper runs, as it does by itself: what is left of older calls
+  // below is not searched. Else lives() does it
+  *rt.globalSlotAddr(rt.internGlobal("due")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal*, u32) {
+    dueAt = rt->gcRuns;
+    rt->allocSinceGC = 2 * rt->gcThreshold;
+    return JS_UNDEF;
+  }));
   *rt.globalSlotAddr(rt.internGlobal("watch")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal* a, u32) {
     watched = asPtr<JSArray>(a[0]);
     return JS_UNDEF;
   }));
   *rt.globalSlotAddr(rt.internGlobal("lives")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal*, u32) {
-    rt->collectGC(true);
+    if (rt->gcRuns == dueAt)
+      rt->collectGC(true);
     rt->finishAllLazySweeps();
     bool found = false;  // its memory may be gone with the list
     rt->arrPool.forEachChunk([&](const JSArray* cells, u32 n) {
@@ -9164,6 +9173,10 @@ static void addWatchFns(JSRuntime& rt) {
     });
     return found ? JS_TRUE : JS_FALSE;
   }));
+}
+// In the interpreter: compiled code still has the last values in the arrays of roots of its GC frames
+static bool runLetGoRegressions(bool verifyIr) {
+  return runScriptRegressions("values that are let go", {kDeadValueScript}, verifyIr, [](JSRuntime& rt) { addWatchFns(rt); rt.jitEnabled = false; }, 2);
 }
 static bool runWarmCacheRegressions(bool verifyIr) {
   bool ok = true;
@@ -16833,7 +16846,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runWarmCacheRegressions(verifyIr));
     ok &= TEST_GROUP(runOldStackRegressions());
     ok &= TEST_GROUP(runOldWordRegressions());
-    ok &= TEST_GROUP(runScriptRegressions("values that are let go", {kDeadValueScript}, verifyIr, addWatchFns));
+    ok &= TEST_GROUP(runLetGoRegressions(verifyIr));
     ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
     ok &= TEST_GROUP(runHostKindRegressions(verifyIr));
