@@ -394,6 +394,9 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
   using Lists = VmChunkLists<ChunkHdr>;
   using Lists::chunks, Lists::byAddr, Lists::chunkEmpty, Lists::emptyChunks;
   VmList<size_t> unsweptChunks;
+  // Chunks that got old in a minor collection, with holes where cells have died. Marks say which ones live until the
+  // next major collection, which sweeps all chunks
+  VmList<ChunkHdr*> withHoles;
   T* freeList = nullptr;
   size_t live = 0;
   size_t nTaken = 0;  // chunks since the last collection
@@ -673,6 +676,17 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
     return n;
   }
 
+  // Before the pool takes a new chunk: hands an old one over to the sweep, if half of it or more is free
+  bool sweepHoles() {
+    while (!withHoles.empty()) {
+      const size_t ci = withHoles.back()->chunkIdx;
+      withHoles.pop_back();
+      if (chunkLiveCount(ci) * 2 <= CHUNK)
+        return unsweptChunks.push_back(ci);
+    }
+    return false;
+  }
+
   inline void selectSparsestUnswept() {
     if constexpr (!kUseBitmap)
       return;
@@ -795,8 +809,10 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
 
   void beginLazySweep(bool minor = false) {
     freeList = nullptr;
-    if (!minor)
+    if (!minor) {
       live = 0;
+      withHoles.clear();
+    }
     unsweptChunks.clear();
     for (size_t ci = 0; ci < chunks.size(); ci++) {
       if (chunkEmpty[ci])
@@ -812,9 +828,10 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
         chunkEmpty[ci] = 1;
         emptyChunks.push_back(ci);
       } else if (minor && !h->hasDirty && !h->hasPinned) {
-        // O(1) minor promotion: no dead slots have external resources, so defer hole recovery to major GC.
+        // O(1) minor promotion: no dead slots have external resources, so their holes wait until cells are needed.
         h->hasOld = 1;
         h->hasYoung = 0;
+        withHoles.push_back(h);
       } else {
         unsweptChunks.push_back(ci);
       }
@@ -1360,6 +1377,8 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
           h->hasOld = 1;
         }
         h->hasYoung = (buildFreeList && freed > 0) ? 1u : 0u;
+        if (!buildFreeList && stickyMarks)
+          withHoles.push_back(h);
         live += chunkLive;
         return freed;
       }

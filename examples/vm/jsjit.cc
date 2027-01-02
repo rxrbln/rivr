@@ -7069,6 +7069,14 @@ struct JSRuntime : JSIntrinsics {
         GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; }, [](const Upval&, u32) { return false; },
         buildFree, gcSweepSticky, !gcSweepSticky);
   }
+  // Whether the free list has cells from the holes of an old chunk
+  template <class Pool, class Sweep>
+  bool refillFromHoles(Pool& pool, Sweep&& sweep) {
+    if (!pool.sweepHoles())
+      return false;
+    allocSinceGC += sweep();
+    return pool.freeList != nullptr;
+  }
   void finishAllLazySweeps() {
     waitConcurrentSweep();
     drainSweptObjs(true);
@@ -8833,6 +8841,8 @@ struct JSRuntime : JSIntrinsics {
           return objPool.popFree();
       }
     }
+    if (refillFromHoles(objPool, [&] { return sweepOneObjChunk(true); }))
+      return objPool.popFree();
     sweepLazyBackground(2);
     JSObject* mem = objPool.allocChunk();
     if (!mem)
@@ -8917,6 +8927,8 @@ struct JSRuntime : JSIntrinsics {
       if (arrPool.freeList)
         return arrPool.popFree();
     }
+    if (refillFromHoles(arrPool, [&] { return sweepOneArrChunk(true); }))
+      return arrPool.popFree();
     sweepLazyBackground(2);
     JSArray* mem = arrPool.allocChunk();
     if (!mem)
@@ -9384,6 +9396,8 @@ struct JSRuntime : JSIntrinsics {
       if (strPool.freeList)
         return strPool.popFree();
     }
+    if (refillFromHoles(strPool, [&] { return sweepOneStrChunk(true); }))
+      return strPool.popFree();
     sweepLazyBackground(2);
     JSString* mem = strPool.allocChunk();
     if (!mem)
@@ -9923,6 +9937,8 @@ struct JSRuntime : JSIntrinsics {
       if (uvPool.freeList)
         return uvPool.popFree();
     }
+    if (refillFromHoles(uvPool, [&] { return sweepOneUvChunk(true); }))
+      return uvPool.popFree();
     Upval* mem = uvPool.allocChunk();
     if (!mem)
       return cellWithoutChunk(uvPool, uvBumpStart, uvBump, uvEnd, false);
@@ -9971,6 +9987,8 @@ struct JSRuntime : JSIntrinsics {
       if (clPool.freeList)
         return clPool.popFree();
     }
+    if (refillFromHoles(clPool, [&] { return sweepOneClChunk(true); }))
+      return clPool.popFree();
     JSClosure* mem = clPool.allocChunk();
     if (!mem)
       return cellWithoutChunk(clPool, clBumpStart, clBump, clEnd, true);
