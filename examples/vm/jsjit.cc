@@ -5071,6 +5071,8 @@ struct JSRuntime : JSIntrinsics {
   void (*hostScheduleAsync)(std::function<void()>, void*) = nullptr;
   void* hostScheduleAsyncData = nullptr;
   size_t wasmAsyncMinBytes = 4096;
+  // For compileStreaming() and instantiateStreaming(): a promise of the bytes of what should be a Response, or it throws
+  JSVal (*hostResponseBytes)(JSRuntime*, JSVal) = nullptr;
   inline bool hasReadyWasmAsync() const {
 #ifdef RIVR_JS_WASM
     return wasmHasReadyAsync(this);

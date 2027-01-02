@@ -2341,12 +2341,12 @@ static void wasmHandleStreamResponse(JSRuntime* rt, JSObject* outP, JSVal respVa
   rt->gcTop = &gf;
   const uint8_t* ptr = nullptr;
   size_t len = 0;
-  if (wasmExtractBufferSource(roots[1], ptr, len)) {
+  if (!rt->hostResponseBytes && wasmExtractBufferSource(roots[1], ptr, len)) {
     wasmFinishStreamingBytes(rt, outP, roots[1], isInstantiate, roots[2], roots[3]);
     rt->gcTop = gf.prev;
     return;
   }
-  if (!isObjectLike(roots[1])) {
+  if (!rt->hostResponseBytes && !isObjectLike(roots[1])) {
     rt->rejectPromise(outP, rt->newErrorObj("TypeError", "WebAssembly streaming requires a Response or BufferSource"));
     rt->gcTop = gf.prev;
     return;
@@ -2354,10 +2354,15 @@ static void wasmHandleStreamResponse(JSRuntime* rt, JSObject* outP, JSVal respVa
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal abFn = rt->getProp(roots[1], rt->internProp("arrayBuffer"));
-    if (!JSRuntime::isCallableTarget(abFn))
-      rt->throwTypeError("WebAssembly streaming: Response object missing arrayBuffer() method");
-    JSVal abRes = rt->call(abFn, roots[1], nullptr, 0);
+    JSVal abRes;
+    if (rt->hostResponseBytes) {
+      abRes = rt->hostResponseBytes(rt, roots[1]);
+    } else {
+      JSVal abFn = rt->getProp(roots[1], rt->internProp("arrayBuffer"));
+      if (!JSRuntime::isCallableTarget(abFn))
+        rt->throwTypeError("WebAssembly streaming: Response object missing arrayBuffer() method");
+      abRes = rt->call(abFn, roots[1], nullptr, 0);
+    }
     JSVal thenFn = JS_UNDEF;
     if (wasmIsThenable(rt, abRes, thenFn)) {
       JSClosure* onBytes = wasmNewFunc(rt, natWasmStreamOnBytes, 4);
