@@ -23831,39 +23831,108 @@ static JSVal natJsonStringify(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 
 // --- Map & Set Builtins ---
 
+template <class T, NativeKind K>
+static inline T* thisOf(JSRuntime* rt, JSVal th, const char* method) {
+  T* const p = asNativeVal<T, K>(th);
+  if (__builtin_expect(!p, 0))
+    rt->throwTypeError(std::string("Method ") + method + " called on incompatible receiver");
+  return p;
+}
+static JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si);
+static bool isPlainNext(const JSSeqIter* si, JSVal next);
+static JSVal natMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+static JSVal natSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+static JSVal natWeakMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+static JSVal natWeakSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+// Calls fn for each value of an iterable, as the loops of ECMA-262 with IteratorStepValue do: an error of fn closes the iterator.
+// `method` is the one of Symbol.iterator if the caller has it
+template <class Fn>
+static void forEachItem(JSRuntime* rt, JSVal iterable, Fn&& fn, JSVal method = JS_UNDEF) {
+  JSVal roots[4] = {iterable, JS_UNDEF, JS_UNDEF, JS_UNDEF};  // iterator, next, result
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  if (isNullish(iterable))
+    rt->throwNotIterable(iterable);
+  roots[1] = method == JS_UNDEF ? rt->getProp(iterable, rt->propSymIterator) : method;
+  if (!rt->isCallable(roots[1]))
+    rt->throwNotIterable(iterable);
+  roots[1] = rt->call(roots[1], iterable, nullptr, 0);
+  if (!isObjectLike(roots[1]))
+    rt->throwTypeError("Result of the Symbol.iterator method is not an object");
+  roots[2] = rt->getProp(roots[1], rt->propNext);
+  JSSeqIter* const si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(roots[1]);
+  const bool plain = si && isPlainNext(si, roots[2]);  // steps without an object for the result
+  volatile bool inItem = false;
+  ErrFrame ef;
+  rt->pushErrFrame(ef);
+  if (setjmp(ef.env) != 0) {
+    rt->errTop = ef.prev;
+    if (inItem && !rt->execTimedOut)
+      rt->closeIterator(roots[1], true);
+    rt->throwVal(rt->thrownVal);
+  }
+  for (;;) {
+    if (plain) {
+      if ((roots[3] = seqIterStep(rt, si)) == JS_RET_SENTINEL) {
+        roots[3] = JS_UNDEF;
+        break;
+      }
+    } else {
+      rt->checkStack();
+      roots[3] = rt->call(roots[2], roots[1], nullptr, 0);
+      if (!isObjectLike(roots[3]))
+        rt->throwIterResult(roots[3]);
+      if (isTruthy(rt->getProp(roots[3], rt->propDone)))
+        break;
+      roots[3] = rt->getProp(roots[3], rt->propValue);
+    }
+    inItem = true;
+    fn(roots[3]);
+    inItem = false;
+  }
+  rt->errTop = ef.prev;
+  rt->gcTop = gf.prev;
+}
+// The items that a collection is made of go through its method add or set (ECMA-262 24.1.1.2)
+static void fillCollection(JSRuntime* rt, JSVal coll, JSVal items) {
+  const bool pairs = asNativeVal<JSMap, NK_MAP>(coll) || asNativeVal<JSWeakMap, NK_WEAKMAP>(coll);
+  JSVal roots[4] = {coll, rt->getProp(coll, rt->internProp(pairs ? "set" : "add")), JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  if (!rt->isCallable(roots[1]))
+    rt->throwTypeError(std::string("'") + rt->toString(roots[1]) + "' returned for property '" + (pairs ? "set" : "add") + "' of a collection is not a function");
+  const JSNativeFn own = isTag(roots[1], TAG_FUNC) ? asPtr<JSClosure>(roots[1])->native : nullptr;
+  const bool direct = own == natMapSet || own == natSetAdd || own == natWeakMapSet || own == natWeakSetAdd;
+  forEachItem(rt, items, [&](JSVal item) {
+    roots[2] = item;
+    if (pairs) {
+      if (!isObjectLike(item))
+        rt->throwTypeError("Iterator value " + rt->toString(item) + " is not an entry object");
+      const JSVal key = rt->getElem(item, fromNum(0.0));
+      roots[3] = rt->getElem(item, fromNum(1.0));
+      roots[2] = key;
+    }
+    if (direct)
+      own(rt, roots[0], roots + 2, pairs ? 2 : 1);
+    else
+      rt->call(roots[1], roots[0], roots + 2, pairs ? 2 : 1);
+  });
+  rt->gcTop = gf.prev;
+}
 [[gnu::noinline, gnu::cold]] static JSVal natMapCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->mapProto);
-  auto* m = attachNative<JSMap, NK_MAP>(o);
-  JSVal mv = fromPtr(TAG_OBJ, o);
-  if (n > 0 && !isNullish(a[0])) {
-    JSVal roots[2] = {mv, a[0]};
-    GcFrame gf{rt->gcTop, roots, 2};
-    rt->gcTop = &gf;
-    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[1]));
-    GcFrame gf2{rt->gcTop, items.data(), items.size()};
-    rt->gcTop = &gf2;
-    for (JSVal item : items) {
-      if (!isObjectLike(item))
-        rt->throwTypeError("Iterator value is not an entry object");
-      JSVal k = JS_UNDEF, v = JS_UNDEF;
-      if (isTag(item, TAG_ARR) && !(asPtr<JSArray>(item)->flags & (ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32))) {
-        JSArray* pair = asPtr<JSArray>(item);
-        k = pair->len > 0 ? pair->data[0] : JS_UNDEF;
-        v = pair->len > 1 ? pair->data[1] : JS_UNDEF;
-      } else {
-        k = rt->getElem(item, fromNum(0.0));
-        v = rt->getElem(item, fromNum(1.0));
-      }
-      m->set(k, v);
-      JSRuntime::wbObj(o);
-    }
-    rt->gcTop = gf.prev;
-  }
-  return mv;
+  attachNative<JSMap, NK_MAP>(o);
+  JSVal ov = fromPtr(TAG_OBJ, o);
+  GcFrame gf{rt->gcTop, &ov, 1};
+  rt->gcTop = &gf;
+  if (n && !isNullish(a[0]))
+    fillCollection(rt, ov, a[0]);
+  rt->gcTop = gf.prev;
+  return ov;
 }
 static JSVal natMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (auto* m = asNativeVal<JSMap, NK_MAP>(th)) {
+  if (auto* m = thisOf<JSMap, NK_MAP>(rt, th, "Map.prototype.set")) {
     if (!m->room())
       rt->throwRangeError("Map maximum size exceeded");
     JSVal k = n > 0 ? a[0] : JS_UNDEF, v = n > 1 ? a[1] : JS_UNDEF;
@@ -23873,23 +23942,21 @@ static JSVal natMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return th;
 }
-static JSVal natMapGet(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* m = asNativeVal<JSMap, NK_MAP>(th);
-  if (!m)
-    return JS_UNDEF;
+static JSVal natMapGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* m = thisOf<JSMap, NK_MAP>(rt, th, "Map.prototype.get");
   int64_t idx = m->findIdx(n > 0 ? a[0] : JS_UNDEF);
   return idx >= 0 ? m->entries[(size_t)idx].second : JS_UNDEF;
 }
-static JSVal natMapHas(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* m = asNativeVal<JSMap, NK_MAP>(th);
-  return (m && m->has(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
+static JSVal natMapHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* m = thisOf<JSMap, NK_MAP>(rt, th, "Map.prototype.has");
+  return (m->has(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natMapDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* m = asNativeVal<JSMap, NK_MAP>(th);
-  return (m && m->erase(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
+static JSVal natMapDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* m = thisOf<JSMap, NK_MAP>(rt, th, "Map.prototype.delete");
+  return (m->erase(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natMapClear(JSRuntime*, JSVal th, const JSVal*, u32) {
-  if (auto* m = asNativeVal<JSMap, NK_MAP>(th))
+static JSVal natMapClear(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  if (auto* m = thisOf<JSMap, NK_MAP>(rt, th, "Map.prototype.clear"))
     m->clear();
   return JS_UNDEF;
 }
@@ -23932,9 +23999,9 @@ static JSVal natMapClear(JSRuntime*, JSVal th, const JSVal*, u32) {
   rt->gcTop = gf.prev;
   return v;
 }
-static JSVal natMapSize(JSRuntime*, JSVal th, const JSVal*, u32) {
-  auto* m = asNativeVal<JSMap, NK_MAP>(th);
-  return fromNum(m ? (double)m->count : 0.0);
+static JSVal natMapSize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  auto* m = thisOf<JSMap, NK_MAP>(rt, th, "get Map.prototype.size");
+  return fromNum((double)m->count);
 }
 static JSVal mapEntriesArr(JSRuntime* rt, JSVal th) {
   JSArray* out = rt->newArray(0);
@@ -23995,12 +24062,13 @@ static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[3] = {itemsArg, cb, mv};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[0]));
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSVal ca[2] = {items[i], fromNum((double)i)};
+  double i = 0;
+  forEachItem(rt, roots[0], [&](JSVal item) {
+    JSVal ca[2] = {item, fromNum(i++)};
     JSVal key = rt->call(roots[1], JS_UNDEF, ca, 2);
     if (isNum(key) && asNum(key) == 0.0)
       key = fromNum(0.0);  // normalize -0 to +0
+    roots[0] = key;
     int idx = m->findIdx(key);
     JSArray* bucket = nullptr;
     if (idx >= 0 && isTag(m->entries[(size_t)idx].second, TAG_ARR))
@@ -24010,8 +24078,8 @@ static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       m->set(key, fromPtr(TAG_ARR, bucket));
       JSRuntime::wbObj(mo);
     }
-    rt->arrAppend(bucket, items[i]);
-  }
+    rt->arrAppend(bucket, item);
+  });
   rt->gcTop = gf.prev;
   return mv;
 }
@@ -24019,22 +24087,17 @@ static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natSetCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->setProto);
-  auto* s = attachNative<JSSet, NK_SET>(o);
+  attachNative<JSSet, NK_SET>(o);
   JSVal ov = fromPtr(TAG_OBJ, o);
-  if (n > 0 && !isNullish(a[0])) {
-    JSVal roots[2] = {ov, a[0]};
-    GcFrame gf{rt->gcTop, roots, 2};
-    rt->gcTop = &gf;
-    for (JSVal v : rt->iterableToVec(a[0])) {
-      s->add(v);
-      JSRuntime::wbObjVal(o, v);
-    }
-    rt->gcTop = gf.prev;
-  }
+  GcFrame gf{rt->gcTop, &ov, 1};
+  rt->gcTop = &gf;
+  if (n && !isNullish(a[0]))
+    fillCollection(rt, ov, a[0]);
+  rt->gcTop = gf.prev;
   return ov;
 }
 static JSVal natSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (auto* s = asNativeVal<JSSet, NK_SET>(th)) {
+  if (auto* s = thisOf<JSSet, NK_SET>(rt, th, "Set.prototype.add")) {
     if (!s->room())
       rt->throwRangeError("Set maximum size exceeded");
     JSVal v = n > 0 ? a[0] : JS_UNDEF;
@@ -24043,22 +24106,22 @@ static JSVal natSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return th;
 }
-static JSVal natSetHas(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* s = asNativeVal<JSSet, NK_SET>(th);
-  return (s && s->has(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
+static JSVal natSetHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* s = thisOf<JSSet, NK_SET>(rt, th, "Set.prototype.has");
+  return (s->has(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natSetDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* s = asNativeVal<JSSet, NK_SET>(th);
-  return (s && s->erase(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
+static JSVal natSetDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* s = thisOf<JSSet, NK_SET>(rt, th, "Set.prototype.delete");
+  return (s->erase(n > 0 ? a[0] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natSetClear(JSRuntime*, JSVal th, const JSVal*, u32) {
-  if (auto* s = asNativeVal<JSSet, NK_SET>(th))
+static JSVal natSetClear(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  if (auto* s = thisOf<JSSet, NK_SET>(rt, th, "Set.prototype.clear"))
     s->clear();
   return JS_UNDEF;
 }
-static JSVal natSetSize(JSRuntime*, JSVal th, const JSVal*, u32) {
-  auto* s = asNativeVal<JSSet, NK_SET>(th);
-  return fromNum(s ? (double)s->count : 0.0);
+static JSVal natSetSize(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  auto* s = thisOf<JSSet, NK_SET>(rt, th, "get Set.prototype.size");
+  return fromNum((double)s->count);
 }
 static JSVal setValuesArr(JSRuntime* rt, JSVal th) {
   JSArray* out = rt->newArray(0);
@@ -24405,29 +24468,18 @@ static JSVal natObjectEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal natObjectFromEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* o = rt->newObject(0, rt->objProto);
-  JSVal ov = fromPtr(TAG_OBJ, o);
-  JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, ov};
-  GcFrame gf{rt->gcTop, roots, 2};
+  JSVal roots[4] = {n > 0 ? a[0] : JS_UNDEF, fromPtr(TAG_OBJ, o), JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  if (n > 0) {
-    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(a[0]));
-    for (JSVal it : items) {
-      if (isTag(it, TAG_ARR)) {
-        JSVal kv[2] = {rt->arrRead(asPtr<JSArray>(it), 0), JS_UNDEF};
-        GcFrame gfKv{rt->gcTop, kv, 2};
-        rt->gcTop = &gfKv;
-        kv[1] = rt->arrRead(asPtr<JSArray>(it), 1);
-        createDataProp(*rt, o, rt->propKeyId(kv[0]), kv[1]);
-        rt->gcTop = gfKv.prev;
-      } else if (isObjectLike(it)) {
-        JSVal k = rt->getElem(it, fromNum(0.0));
-        JSVal v = rt->getElem(it, fromNum(1.0));
-        createDataProp(*rt, o, rt->propKeyId(k), v);
-      }
-    }
-  }
+  forEachItem(rt, roots[0], [&](JSVal item) {
+    if (!isObjectLike(item))
+      rt->throwTypeError("Iterator value " + rt->toString(item) + " is not an entry object");
+    roots[2] = rt->getElem(item, fromNum(0.0));
+    roots[3] = rt->getElem(item, fromNum(1.0));
+    createDataProp(*rt, o, rt->propKeyId(roots[2]), roots[3]);
+  });
   rt->gcTop = gf.prev;
-  return ov;
+  return roots[1];
 }
 static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   const JSVal cb = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
@@ -24440,9 +24492,9 @@ static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[3] = {itemsArg, cb, ov};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[0]));
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSVal ca[2] = {items[i], fromNum((double)i)};
+  double i = 0;
+  forEachItem(rt, roots[0], [&](JSVal item) {
+    JSVal ca[2] = {item, fromNum(i++)};
     u32 pid = rt->propKeyId(rt->call(roots[1], JS_UNDEF, ca, 2));
     JSVal curB = JS_UNDEF;
     JSArray* bucket = nullptr;
@@ -24452,8 +24504,8 @@ static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       bucket = rt->newArray(0);
       rt->setObjProp(o, pid, fromPtr(TAG_ARR, bucket));
     }
-    rt->arrAppend(bucket, items[i]);
-  }
+    rt->arrAppend(bucket, item);
+  });
   rt->gcTop = gf.prev;
   return ov;
 }
@@ -24508,7 +24560,7 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
     rt->throwNotIterable(src);
   create(nullptr);
   const JSNativeFn nat = isTag(roots[2], TAG_FUNC) ? asPtr<JSClosure>(roots[2])->native : nullptr;
-  if (nat == natArrIter || nat == natTaIter || nat == natStrIter || nat == natMapIter || nat == natSetIter) {
+  if (mapFn == JS_UNDEF && !own && (nat == natArrIter || nat == natTaIter || nat == natStrIter || nat == natMapIter || nat == natSetIter)) {
     OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(src));
     GcFrame gfI{rt->gcTop, items.data(), items.size()};
     rt->gcTop = &gfI;
@@ -24516,29 +24568,8 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32);
       add(v);
     return finish();
   }
-  roots[2] = rt->call(roots[2], src, nullptr, 0);
-  if (!isObjectLike(roots[2]))
-    rt->throwTypeError("Result of the Symbol.iterator method is not an object");
-  roots[3] = rt->getProp(roots[2], rt->propNext);
-  for (;;) {
-    rt->checkStack();
-    const JSVal res = roots[4] = rt->call(roots[3], roots[2], nullptr, 0);
-    if (!isObjectLike(res))
-      rt->throwIterResult(res);
-    if (isTruthy(rt->getProp(res, rt->propDone)))
-      return finish();
-    roots[4] = rt->getProp(res, rt->propValue);
-    ErrFrame ef;
-    rt->pushErrFrame(ef);
-    if (setjmp(ef.env) == 0) {
-      add(roots[4]);
-      rt->errTop = ef.prev;
-    } else {
-      rt->errTop = ef.prev;
-      rt->closeIterator(roots[2], true);
-      rt->throwVal(rt->thrownVal);
-    }
-  }
+  forEachItem(rt, src, add, roots[2]);
+  return finish();
 }
 
 // --- Object Meta-API, Symbol, BigInt, WeakMap/WeakSet, ArrayBuffer/DataView, Proxy/Reflect ---
@@ -25935,61 +25966,38 @@ static JSVal natBigIntValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 [[gnu::noinline, gnu::cold]] static JSVal natWeakMapCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->weakMapProto);
-  auto* wm = attachNative<JSWeakMap, NK_WEAKMAP>(o);
+  attachNative<JSWeakMap, NK_WEAKMAP>(o);
   rt->liveWeakMaps.push_back(o);
   JSVal ov = fromPtr(TAG_OBJ, o);
-  JSVal roots[2] = {ov, n > 0 ? a[0] : JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 2};
+  GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
-  if (n > 0 && !isNullish(roots[1])) {
-    OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[1]));
-    GcFrame gf2{rt->gcTop, items.data(), items.size()};
-    rt->gcTop = &gf2;
-    for (JSVal item : items) {
-      if (!isObjectLike(item))
-        rt->throwTypeError("Iterator value is not an entry object");
-      JSVal k = JS_UNDEF, v = JS_UNDEF;
-      if (isTag(item, TAG_ARR) && !(asPtr<JSArray>(item)->flags & (ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32))) {
-        JSArray* p = asPtr<JSArray>(item);
-        k = p->len > 0 ? p->data[0] : JS_UNDEF;
-        v = p->len > 1 ? p->data[1] : JS_UNDEF;
-      } else {
-        k = rt->getElem(item, fromNum(0.0));
-        v = rt->getElem(item, fromNum(1.0));
-      }
-      if (!isObjectLike(k))
-        rt->throwTypeError("Invalid value used as weak map key");
-      wm->entries[k] = v;
-    }
-    rt->gcTop = gf2.prev;
-  }
+  if (n && !isNullish(a[0]))
+    fillCollection(rt, ov, a[0]);
   rt->gcTop = gf.prev;
   return ov;
 }
 static JSVal natWeakMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
-  if (!wm)
-    return th;
+  auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.set");
   JSVal k = n > 0 ? a[0] : JS_UNDEF, v = n > 1 ? a[1] : JS_UNDEF;
   if (!isObjectLike(k))
     rt->throwTypeError("Invalid value used as weak map key");
   wm->entries[k] = v;
   return th;
 }
-static JSVal natWeakMapGet(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
-  if (!wm || n == 0 || !isObjectLike(a[0]))
+static JSVal natWeakMapGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.get");
+  if (n == 0 || !isObjectLike(a[0]))
     return JS_UNDEF;
   auto fit = wm->entries.find(a[0]);
   return fit != wm->entries.end() ? fit->second : JS_UNDEF;
 }
-static JSVal natWeakMapHas(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
-  return (wm && n > 0 && isObjectLike(a[0]) && wm->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
+static JSVal natWeakMapHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.has");
+  return (n > 0 && isObjectLike(a[0]) && wm->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natWeakMapDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
-  return (wm && n > 0 && isObjectLike(a[0]) && wm->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
+static JSVal natWeakMapDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.delete");
+  return (n > 0 && isObjectLike(a[0]) && wm->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natWeakMapGetOrInsert(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
@@ -26029,38 +26037,31 @@ static JSVal natWeakMapDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
 static JSVal natWeakSetCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->weakSetProto);
-  auto* ws = attachNative<JSWeakSet, NK_WEAKSET>(o);
+  attachNative<JSWeakSet, NK_WEAKSET>(o);
   rt->liveWeakSets.push_back(o);
   JSVal ov = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
-  if (n > 0 && !isNullish(a[0])) {
-    for (JSVal k : rt->iterableToVec(a[0])) {
-      if (!isObjectLike(k))
-        rt->throwTypeError("Invalid value used in weak set");
-      ws->entries.insert(k);
-    }
-  }
+  if (n && !isNullish(a[0]))
+    fillCollection(rt, ov, a[0]);
   rt->gcTop = gf.prev;
   return ov;
 }
 static JSVal natWeakSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* ws = asNativeVal<JSWeakSet, NK_WEAKSET>(th);
-  if (!ws)
-    return th;
+  auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.add");
   JSVal k = n > 0 ? a[0] : JS_UNDEF;
   if (!isObjectLike(k))
     rt->throwTypeError("Invalid value used in weak set");
   ws->entries.insert(k);
   return th;
 }
-static JSVal natWeakSetHas(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* ws = asNativeVal<JSWeakSet, NK_WEAKSET>(th);
-  return (ws && n > 0 && isObjectLike(a[0]) && ws->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
+static JSVal natWeakSetHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.has");
+  return (n > 0 && isObjectLike(a[0]) && ws->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
 }
-static JSVal natWeakSetDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
-  auto* ws = asNativeVal<JSWeakSet, NK_WEAKSET>(th);
-  return (ws && n > 0 && isObjectLike(a[0]) && ws->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
+static JSVal natWeakSetDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.delete");
+  return (n > 0 && isObjectLike(a[0]) && ws->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
 }
 
 // --- WeakRef & FinalizationRegistry Builtins ---
@@ -27245,6 +27246,16 @@ static JSVal natSeqIterNext(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     rt->throwTypeError("Iterator.prototype.next called on incompatible receiver");
   const JSVal v = seqIterStep(rt, si);
   return v == JS_RET_SENTINEL ? rt->makeIterResult(JS_UNDEF, true) : rt->makeIterResult(v, false);
+}
+// Whether `next` of a built-in iterator is the own one, so that seqIterStep() does the same
+static bool isPlainNext(const JSSeqIter* si, JSVal next) {
+  const JSNativeFn fn = isTag(next, TAG_FUNC) ? asPtr<JSClosure>(next)->native : nullptr;
+  return fn == (si->kind == SIK_ARRAY    ? natSeqIterNext<SIK_ARRAY>
+                : si->kind == SIK_STRING ? natSeqIterNext<SIK_STRING>
+                : si->kind == SIK_MAP    ? natSeqIterNext<SIK_MAP>
+                : si->kind == SIK_SET    ? natSeqIterNext<SIK_SET>
+                : si->kind == SIK_PARAMS ? natSeqIterNext<SIK_PARAMS>
+                                         : nullptr);
 }
 static JSVal natSelfIter(JSRuntime*, JSVal th, const JSVal*, u32) { return th; }
 
@@ -28952,7 +28963,7 @@ static JSVal natJoinStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 template <Join K>
 static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  enum { CTOR, PROMISE, RESOLVE, REJECT, ITER, NEXT, MAKE, LIST, REST, DONE, ITEM, ON_OK, ON_BAD, N_ROOTS };
+  enum { CTOR, PROMISE, RESOLVE, REJECT, ITER, MAKE, LIST, REST, DONE, ITEM, ON_OK, ON_BAD, N_ROOTS };
   JSVal roots[N_ROOTS];
   std::fill(roots, roots + N_ROOTS, JS_UNDEF);
   roots[CTOR] = th;
@@ -28961,7 +28972,6 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = &gf;
   newCapability(rt, th, roots + PROMISE, K == Join::All ? "all" : K == Join::Settled ? "allSettled" : K == Join::Any ? "any" : "race");
   const bool own = th == fromPtr(TAG_FUNC, rt->promiseCtor);
-  volatile bool inItem = false;  // an error closes the iterator
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) != 0) {
@@ -28969,8 +28979,6 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (rt->execTimedOut)
       rt->throwVal(rt->thrownVal);
     roots[ITEM] = rt->thrownVal;
-    if (inItem)
-      rt->closeIterator(roots[ITER], true);
     rt->call(roots[REJECT], JS_UNDEF, roots + ITEM, 1);
     rt->gcTop = gf.prev;
     return roots[PROMISE];
@@ -28979,13 +28987,6 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!rt->isCallable(roots[MAKE]))
     rt->throwTypeError("Promise resolve or reject function is not callable");
   const bool ownMake = own && nativeOf(roots[MAKE]) == natPromiseResolveOf;
-  // An array whose iterator nobody has changed needs none
-  const bool ofArray = isTag(roots[ITER], TAG_ARR) && nativeOf(rt->getProp(roots[ITER], rt->propSymIterator)) == natArrIter &&
-                       nativeOf(rt->peekProp(rt->arrIterProto, rt->propNext)) == natSeqIterNext<SIK_ARRAY>;
-  if (!ofArray) {
-    roots[ITER] = rt->getIterator(roots[ITER]);
-    roots[NEXT] = rt->getProp(roots[ITER], rt->propNext);
-  }
   if (K != Join::Race) {
     roots[LIST] = fromPtr(TAG_UPVAL, rt->newUpval(fromPtr(TAG_ARR, rt->newArray(0))));
     roots[REST] = fromPtr(TAG_UPVAL, rt->newUpval(fromNum(1.0)));
@@ -29006,26 +29007,15 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->gcTop = gfAt.prev;
     return fromPtr(TAG_FUNC, cl);
   };
-  for (u32 i = 0;; i++) {
-    if (ofArray) {
-      if (i >= asPtr<JSArray>(roots[ITER])->len)
-        break;
-      roots[ITEM] = rt->getElem(roots[ITER], fromNum((double)i));
-    } else {
-      roots[ITEM] = rt->call(roots[NEXT], roots[ITER], nullptr, 0);
-      if (!isObjectLike(roots[ITEM]))
-        rt->throwIterResult(roots[ITEM]);
-      if (isTruthy(rt->getProp(roots[ITEM], rt->propDone)))
-        break;
-      roots[ITEM] = rt->getProp(roots[ITEM], rt->propValue);
-      inItem = true;
-    }
+  double i = 0;
+  forEachItem(rt, roots[ITER], [&](JSVal item) {
+    roots[ITEM] = item;
     if (K != Join::Race)
       rt->arrAppend(list(), JS_UNDEF);
     roots[ITEM] = ownMake ? natPromiseResolve(rt, th, roots + ITEM, 1) : rt->call(roots[MAKE], th, roots + ITEM, 1);
     if (K != Join::Race) {
       roots[ON_OK] = roots[ON_BAD] = JS_UNDEF;
-      Upval* at = rt->newUpval(fromNum((double)i));
+      Upval* at = rt->newUpval(fromNum(i++));
       roots[ON_OK] = K == Join::Any ? roots[RESOLVE] : step(natJoinStep<K, true>, at);
       roots[ON_BAD] = K == Join::All ? roots[REJECT] : step(natJoinStep<K, false>, K == Join::Any ? at : asPtr<JSClosure>(roots[ON_OK])->upvals[0]);
       Upval* rest = asPtr<Upval>(roots[REST]);
@@ -29037,8 +29027,7 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->addReaction(asPtr<JSObject>(roots[ITEM]), JSPromise::Reaction{nullptr, roots[ON_OK], roots[ON_BAD], rt->alsContext});  // nobody sees its result
     else
       rt->call(then, roots[ITEM], roots + ON_OK, 2);
-    inItem = false;
-  }
+  });
   if (K != Join::Race) {
     Upval* rest = asPtr<Upval>(roots[REST]);
     rest->val = fromNum(asNum(rest->val) - 1.0);
@@ -39176,8 +39165,7 @@ enum IterFor : u8 { IF_ALL,   // all elements at once, or a pattern in which no 
     GcFrame gf{rt->gcTop, &root, 1};
     rt->gcTop = &gf;
     const JSVal next = rt->getProp(it, rt->propNext);
-    const JSNativeFn step = isTag(next, TAG_FUNC) ? asPtr<JSClosure>(next)->native : nullptr;
-    si->plain = (step == natSeqIterNext<SIK_ARRAY> || step == natSeqIterNext<SIK_STRING> || step == natSeqIterNext<SIK_MAP> || step == natSeqIterNext<SIK_SET> || step == natSeqIterNext<SIK_PARAMS>) &&
+    si->plain = isPlainNext(si, next) &&
                 isNullish(rt->getProp(it, rt->propReturn));
     rt->gcTop = gf.prev;
   }
@@ -52032,6 +52020,14 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
       return effNT == ctorVal ? r : protoFromNewTarget(r, effNT);
     }
     JSVal r;
+    if (effNT != ctorVal && argc && !isNullish(args[0]) && (cl == mapCtor || cl == setCtor || cl == weakMapCtor || cl == weakSetCtor)) {
+      r = protoFromNewTarget(cl->native(this, JS_UNDEF, nullptr, 0), effNT);  // its class can have a method add or set
+      GcFrame gf{gcTop, &r, 1};
+      gcTop = &gf;
+      fillCollection(this, r, args[0]);
+      gcTop = gfNat.prev;
+      return r;
+    }
     if (cl == objectCtor && effNT != ctorVal)
       r = fromPtr(TAG_OBJ, newObject(0, objProto));
     else if (cl == dateCtor || cl == proxyCtor)
@@ -89706,6 +89702,110 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 })();
 }
 )JS";
+// Constructors of collections take the method add or set of the object; loops over iterables close them. The results are those of node
+static const char* kCollScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.map(String).join(" "));
+class M extends Map { set(k, v) { log("M.set", k); return super.set(k, v + 1); } } const m = new M([[1, 2], [3, 4]]); log([...m]);
+class S extends Set { add(v) { log("S.add", v); return super.add(v * 2); } } log([...new S([1, 2, 2])]);
+const a = {}, b = {}; class W extends WeakMap { set(k, v) { log("W.set"); return super.set(k, v); } } log(new W([[a, 1]]).get(a)); class V extends WeakSet { add(v) { log("V.add"); return super.add(v); } } log(new V([b]).has(b));
+const old = Map.prototype.set; Map.prototype.set = function (k, v) { log("patched", k); return old.call(this, k, v); }; log([...new Map([[5, 6]])]); Map.prototype.set = 1; try { new Map([[1, 2]]); } catch (e) { log(e.name); } log(new Map().size, new Map(null).size); Map.prototype.set = old;
+const it = { [Symbol.iterator]() { let i = 0; return { next: () => (log("next"), { value: i === 1 ? 5 : [i, i], done: i++ === 3 }), return() { log("closed"); return {}; } }; } };
+for (const C of [Map, Set, WeakMap, WeakSet]) try { log(new C(it).size); } catch (e) { log(C.name, e.name); }
+const sa = Set.prototype.add; Set.prototype.add = function (v) { log("add"); return sa.call(this, v); }; log(new Set("ab").size); Set.prototype.add = sa;
+log(new Map([{ 0: "k", 1: "v" }, ["z"]]).get("k"), new Map([, [1, 2]].slice(1)).size); for (const x of [5, [5], ["ab"], [null]]) try { log(new Map(x).size); } catch (e) { log(e.name); }
+class Early extends Map { f = 1; set(k, v) { log("f", this.f); return super.set(k, v); } } new Early([[1, 1]]);
+class Obs extends Map { constructor(x) { super(x); this.seen = true; } } log(new Obs([[1, 2]]).get(1)); const big = new Map(Array.from({ length: 500 }, (_, i) => [i, i * 2])); log(big.size, big.get(499), new Set(big.keys()).size, new Map(big).get(7), new Set(new Set([1, 2])).size);
+for (const [C, ms] of [[Map, ["get", "set", "has", "delete", "clear", "forEach", "keys"]], [Set, ["add", "has", "delete", "clear", "values"]], [WeakMap, ["get", "set", "has", "delete"]], [WeakSet, ["add", "has", "delete"]]]) for (const x of ms) for (const t of [{}, undefined, new Date()]) try { C.prototype[x].call(t, {}, () => 1); log("no error", C.name, x); } catch (e) { if (!(e instanceof TypeError)) log(e.name); }
+try { Object.getOwnPropertyDescriptor(Map.prototype, "size").get.call({}); } catch (e) { log(e.name); }
+const src = () => ({ i: 0, [Symbol.iterator]() { return this; }, next() { log("n" + this.i); return { value: ["k" + this.i, this.i], done: this.i++ === 3 }; }, return() { log("ret"); return {}; } });
+for (const f of [() => Object.fromEntries(src()), () => Object.groupBy(src(), (x, i) => i & 1 ? "odd" : "even"), () => [...Map.groupBy(src(), (x, i) => i & 1)], () => Array.from(src(), (x, i) => i * 2), () => Object.fromEntries([1]), () => Object.fromEntries({ [Symbol.iterator]: () => ({ next: () => ({ value: 1 }), return() { log("ret2"); return {}; } }) }), () => Object.groupBy(src(), () => { throw "cb"; }), () => Map.groupBy(src(), () => { throw "cb"; }), () => Array.from(src(), () => { throw "cb"; }), () => Object.fromEntries(), () => Array.from({ get [Symbol.iterator]() { log("get it"); return Array.prototype.values; }, length: 2, 0: 7, 1: 8 })]) try { log(JSON.stringify(f())); } catch (e) { log(e.name ?? e); }
+{ const a = [1, 2, 3]; log(Array.from(a, (x, i) => { if (i === 0) a.push(9); return x; })); const q = new Set([1, 2]); log(Array.from(q, x => { if (x < 5) q.add(x + 4); return x; })); }
+bad = "";
+const all = out.join("\n"), want = `M.set 1
+M.set 3
+1,3,3,5
+S.add 1
+S.add 2
+S.add 2
+2,4
+W.set
+1
+V.add
+true
+patched 5
+5,6
+TypeError
+0 0
+next
+next
+closed
+Map TypeError
+next
+next
+next
+next
+3
+next
+closed
+WeakMap TypeError
+next
+next
+closed
+WeakSet TypeError
+add
+add
+2
+v 1
+TypeError
+TypeError
+TypeError
+TypeError
+f undefined
+2
+500 998 500 14 2
+TypeError
+n0
+n1
+n2
+n3
+{"k0":0,"k1":1,"k2":2}
+n0
+n1
+n2
+n3
+{"even":[["k0",0],["k2",2]],"odd":[["k1",1]]}
+n0
+n1
+n2
+n3
+[[0,[["k0",0],["k2",2]]],[1,[["k1",1]]]]
+n0
+n1
+n2
+n3
+[0,2,4]
+TypeError
+ret2
+TypeError
+n0
+ret
+cb
+n0
+ret
+cb
+n0
+ret
+cb
+TypeError
+get it
+[7,8]
+1,2,3,9
+1,2,5,6`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101015,6 +101115,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
+    ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
