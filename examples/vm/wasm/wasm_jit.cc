@@ -921,6 +921,7 @@ struct WasmCode {
   const Module& mod;
   CompiledModule& out;
   const bool guardMem0, verifyIR, isPolled;
+  const Tier tier;
   std::unique_ptr<Target> target;
   std::shared_ptr<JitCodeCache> cache = std::make_shared<JitCodeCache>();
   std::vector<std::unique_ptr<JitImage>> images;
@@ -6242,7 +6243,7 @@ struct WasmCompiler {
 }  // namespace
 
 WasmCode::WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options)
-    : mod(m), out(o), guardMem0(options.guardMem0), verifyIR(options.verifyIR), isPolled(options.isPolled), target(vmMakeHostTarget(true)) {
+    : mod(m), out(o), guardMem0(options.guardMem0), verifyIR(options.verifyIR), isPolled(options.isPolled), tier(options.tier), target(vmMakeHostTarget(true)) {
   for (const Import& imp : mod.imports)
     if (imp.kind == 0)
       out.funcTypeIds.push_back(imp.typeIdx);
@@ -6457,7 +6458,7 @@ bool WasmCode::makeStubs(const std::vector<uint32_t>& funcs, std::string& err) {
 // Whether the first code of a function comes from the quick compiler. The optimized one follows at a later call or round of
 // a loop
 bool WasmCode::startsQuick(uint32_t func) const {
-  if (func < numImportedFuncs)
+  if (func < numImportedFuncs || tier == Tier::Optimized)
     return false;
   const BodyInfo bi = scanBody(mod, mod.funcs[func - numImportedFuncs], func);
   if (bi.tail)
@@ -6550,7 +6551,7 @@ void WasmCode::setCode(uint32_t func, void* fn, bool isQuick) {
   out.hasCode[func] = true;
   out.isOptimized[func] = !isQuick;
   out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
-  out.callsLeft[func] = isQuick ? kQuickRuns : 0;
+  out.callsLeft[func] = !isQuick ? 0 : tier == Tier::Quick ? INT32_MAX : kQuickRuns;
   for (const Site& at : sites[func])
     patch(at, fn);
   if (!isQuick)

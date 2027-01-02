@@ -449,12 +449,17 @@ struct CustomSection {
 };
 
 struct CompiledModule;
+// Which compiler makes the code of a module: the quick one first and the other for what runs often, or one alone for tests
+enum class Tier : uint8_t { Both,
+                            Quick,
+                            Optimized };
 struct CodeOptions {
   bool verifyIR = false;
   bool guardMem0 = false;  // memory 0 has pages without access behind it
   bool isPolled = false;   // loops call rivr_wasm_poll() from time to time
+  Tier tier = Tier::Both;
   bool operator==(const CodeOptions& o) const {
-    return verifyIR == o.verifyIR && guardMem0 == o.guardMem0 && isPolled == o.isPolled;
+    return verifyIR == o.verifyIR && guardMem0 == o.guardMem0 && isPolled == o.isPolled && tier == o.tier;
   }
 };
 
@@ -968,6 +973,7 @@ struct HostImports {
   std::function<bool()> poll;
   VmAsyncJit* helpers = nullptr;  // compiler threads for optimized code, which stay longer than the instance
   std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
+  Tier tier = Tier::Both;
 };
 
 class Instance : public std::enable_shared_from_this<Instance> {

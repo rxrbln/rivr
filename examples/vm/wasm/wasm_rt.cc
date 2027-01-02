@@ -1271,6 +1271,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   options.verifyIR = verifyIR;
   options.guardMem0 = sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded();
   options.isPolled = (bool)(_poll = imports.poll);
+  options.tier = imports.tier;
   _helpers = imports.helpers;
   std::string compErr;
   _failure = Failure::Compile;
