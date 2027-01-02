@@ -4063,6 +4063,7 @@ struct JSRuntime : JSIntrinsics {
   u32 compileReferrer = ~0u;    // for code of eval() and new Function: the referrer of the caller
   size_t lazyMinSource = 4096;  // functions of a source of this size are compiled at their first call
   JSVal alsContext = JS_UNDEF;
+  JSVal (*codeForEval)(JSRuntime*, JSVal) = nullptr;  // HostGetCodeForEval: the text of an object, else undefined
   Tier1State* tier1 = nullptr;
 
   // GC & VM state
@@ -31799,15 +31800,27 @@ static JSVal natSetIoTick(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 // --- eval, new Function & CommonJS require ---
+// What eval() runs: a text, or an object that the host knows one of
+static JSVal evalText(JSRuntime* rt, JSVal v) {
+  if (!rt->codeForEval || !isTag(v, TAG_OBJ))
+    return v;
+  const JSVal text = rt->codeForEval(rt, v);
+  return isTag(text, TAG_STR) ? text : v;
+}
 static JSVal natEval(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->hasEval = true;
   if (n == 0)
     return JS_UNDEF;
-  if (!isTag(a[0], TAG_STR))
-    return a[0];
-  std::string_view src = strView(asPtr<JSString>(a[0]));
+  JSVal code = evalText(rt, a[0]);
+  if (!isTag(code, TAG_STR))
+    return code;
+  GcFrame gf{rt->gcTop, &code, 1};
+  rt->gcTop = &gf;
+  std::string_view src = strView(asPtr<JSString>(code));
   rt->checkEvalAllowed(src);
-  return rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th), JSRuntime::CodeKind::Eval);
+  const JSVal out = rt->evalInScope(src, true, rt->activeReferrerId(), rt->scopeOfCall(th), JSRuntime::CodeKind::Eval);
+  rt->gcTop = gf.prev;
+  return out;
 }
 static void checkOneFunction(JSRuntime* rt, const std::string& src);
 static JSVal makeDynFunc(JSRuntime* rt, const char* prefix, const JSVal* a, u32 n) {
@@ -50447,6 +50460,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
     return r;
   }
   rt->hasEval = true;
+  roots[1] = evalText(rt, roots[1]);
   if (!isTag(roots[1], TAG_STR)) {
     rt->gcTop = gf.prev;
     return roots[1];
