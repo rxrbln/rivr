@@ -90195,6 +90195,7 @@ static const char* const kIntlLocaleScript = R"JS(
   const P = (l, o) => new Intl.PluralRules(l, o), N = P('fr', { notation: 'compact', compactDisplay: 'long' });
   T('plurals', [P('fr').select(1e6), P('fr').select(1.5e6), N.select(1.5e6), N.select(1000), P('en', { notation: 'scientific' }).select(1e4)], ['many', 'other', 'many', 'other', 'other']);
   T('their options', [Object.keys(N.resolvedOptions()).slice(0, 5), N.resolvedOptions().compactDisplay, P('fr').resolvedOptions().notation, 'compactDisplay' in P('fr').resolvedOptions()], [['locale', 'type', 'notation', 'compactDisplay', 'minimumIntegerDigits'], 'long', 'standard', false]);
+  T('of BigInt and text', [P('pl').select(12345678901234567890n), P('fr').select(10n ** 21n), P('de').selectRange(1n, 2n), P('pl').select('12345678901234567893')], ['many', 'many', 'other', 'few']);
   E('a bad notation', () => P('en', { notation: 'x' }), 'RangeError');
 )JS";
 // How Intl.Collator and localeCompare() sort, as Chromium does

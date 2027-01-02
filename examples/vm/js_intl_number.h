@@ -400,17 +400,16 @@ static JSIntlPluralRules* intlThisPlural(JSRuntime* rt, JSVal th, const char* na
 }
 static JSVal natIntlPluralSelect(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const auto* pr = intlThisPlural(rt, th, "select");
-  const intl::Decimal number(n > 0 ? rt->toNumberVal(a[0]) : std::nan(""));
-  return fromPtr(TAG_STR, rt->newString(intl::kPluralNames[(size_t)pr->format.plural_of(number, pr->rules)]));
+  return fromPtr(TAG_STR, rt->newString(intl::kPluralNames[(size_t)pr->format.plural_of(intlDecimal(rt, n > 0 ? a[0] : JS_UNDEF), pr->rules)]));
 }
 static JSVal natIntlPluralSelectRange(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const auto* pr = intlThisPlural(rt, th, "selectRange");
   if (n < 2 || a[0] == JS_UNDEF || a[1] == JS_UNDEF)
     rt->throwTypeError("startRange or endRange cannot be undefined");
-  const double from = rt->toNumberVal(a[0]), to = rt->toNumberVal(a[1]);
-  if (std::isnan(from) || std::isnan(to))
+  OnFrame<intl::Decimal> from(rt, intlDecimal(rt, a[0])), to(rt, intlDecimal(rt, a[1]));
+  if (from.kind == intl::Decimal::Kind::Nan || to.kind == intl::Decimal::Kind::Nan)
     rt->throwRangeError("Invalid range");
-  const auto of = [&](double v) { return pr->format.plural_of(intl::Decimal(v), pr->rules); };
+  const auto of = [&](const intl::Decimal& v) { return pr->format.plural_of(v, pr->rules); };
   return fromPtr(TAG_STR, rt->newString(intl::kPluralNames[(size_t)intl::plural_range(pr->name, of(from), of(to))]));
 }
 static JSVal natIntlPluralResolved(JSRuntime* rt, JSVal th, const JSVal*, u32) {
