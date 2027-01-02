@@ -256,23 +256,77 @@ bool wasmExtractBufferSource(JSVal v, const uint8_t*& outPtr, size_t& outLen) {
   return false;
 }
 
-int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) {
+// ToBigInt of a value that is none
+static VmBigInt wasmToBigInt(JSRuntime* rt, JSVal v) {
   if (isObjectLike(v))
     v = rt->toPrimitive(v, "number");
   if (isBigInt(v))
-    return bigFromVal(v).toI64();
-  if (v == JS_TRUE)
-    return 1;
-  if (v == JS_FALSE)
-    return 0;
-  if (isTag(v, TAG_STR)) {
-    bool ok = false;
-    VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
-    if (!ok)
-      rt->throwSyntaxError("Cannot convert string to a BigInt");
-    return bn.toI64();
+    return bigFromVal(v);
+  if (v == JS_TRUE || v == JS_FALSE)
+    return VmBigInt::fromU64(v == JS_TRUE);
+  if (!isTag(v, TAG_STR))
+    rt->throwTypeError("Cannot convert value to a BigInt");
+  bool ok = false;
+  if (VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok); ok)
+    return bn;
+  rt->throwSyntaxError("Cannot convert string to a BigInt");
+}
+
+int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) { return isBigInt(v) ? bigFromVal(v).toI64() : wasmToBigInt(rt, v).toI64(); }
+
+uint64_t wasmToAddress(JSRuntime* rt, JSVal v, bool is64, const char* what) {
+  if (!is64)
+    return wasmToEnforceUint32(rt, v, what);
+  bool fits = false;
+  uint64_t n = 0;
+  {
+    const VmBigInt bn = wasmToBigInt(rt, v);
+    fits = !bn.neg && bn.d.size() <= 2;
+    n = fits ? (uint64_t)bn.toI64() : 0;
   }
-  rt->throwTypeError("Cannot convert value to a BigInt");
+  if (!fits)
+    rt->throwTypeError(std::string(what) + " out of uint64 range");
+  return n;
+}
+
+// WebAssembly JavaScript Interface 9: what makes a module a CompileError although it is valid
+const char* wasmOverLimit(const rivr_wasm::Module& mod, size_t bytes) {
+  const size_t imports = mod.imports.size();
+  if (bytes > 1u << 30)
+    return "the module is too large";
+  if (std::max({mod.types.size(), imports, mod.exports.size(), mod.numImportedFuncs + mod.funcs.size(),
+                mod.numImportedGlobals + mod.globals.size(), (size_t)mod.totalTags()}) > 1000000)
+    return "too many definitions";
+  if (mod.datas.size() > 100000 || mod.totalTables() > 100000 || mod.totalMems() > 100)
+    return "too many data segments, tables or memories";
+  const auto isOver = [](const rivr_wasm::Limits& lim, uint64_t most) { return lim.min > most || (lim.hasMax && lim.max > most); };
+  constexpr uint64_t kMaxPages64 = (1ull << 37) - 1;
+  for (const auto& imp : mod.imports)
+    if (imp.kind == 1 && imp.tableLimits.min > rivr_wasm::Table::MAX_SIZE)
+      return "initial size of a table is over the limit";
+    else if (imp.kind == 2 && isOver(imp.memLimits, kMaxPages64))
+      return "a memory is over the limit";
+  for (const auto& t : mod.tables)
+    if (t.limits.min > rivr_wasm::Table::MAX_SIZE)
+      return "initial size of a table is over the limit";
+  for (const auto& m : mod.memories)
+    if (isOver(m.limits, kMaxPages64))
+      return "a memory is over the limit";
+  for (const auto& seg : mod.elems)
+    if (std::max(seg.funcIndices.size(), seg.elemExprs.size()) > 10000000)
+      return "too many elements in a segment";
+  for (const rivr_wasm::Rtt* t : mod.rtts) {
+    if (t->supers.size() > 64)
+      return "too many supertypes";
+    if (std::max(t->func.params.size(), t->func.results.size()) > 1000)
+      return "too many parameters or results";
+    if (t->fields.size() > 10000)
+      return "too many fields";
+  }
+  for (const auto& fb : mod.funcs)
+    if (fb.size > 7654321 || fb.locals.size() + mod.types[fb.typeIdx].params.size() > 50000)
+      return "a function is too large";
+  return nullptr;
 }
 
 uint64_t wasmJsToExternRef(JSRuntime* rt, JSVal v) {
@@ -440,7 +494,7 @@ JSObject* wasmNewMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm, bool follows) {
     rt->initLazyGlobal("SharedArrayBuffer", rt->internGlobal("SharedArrayBuffer"));
   const WasmRealm in(rt, wm->state->realm);
   const u32 len = (u32)wm->mem->byteSize();
-  const u32 max = follows ? (u32)std::min<uint64_t>(UINT32_MAX, wm->mem->maxPages() * rivr_wasm::Memory::PAGE_SIZE) : len;
+  const u32 max = follows ? (u32)std::min<uint64_t>(UINT32_MAX, wm->mem->growLimit() * rivr_wasm::Memory::PAGE_SIZE) : len;
   JSObject* abObj = rt->newObject(0, shared ? rt->sabProto : rt->abProto);
   auto* ab = attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(abObj, JSArrayBuffer{wm->mem->data(), len, shared, max, follows, false, true});
   ab->owner = wm->state->self;
@@ -467,7 +521,7 @@ JSObject* wasmNewMemoryBuffer(JSRuntime* rt, JSWasmMemory* wm, bool follows) {
 }
 
 JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory> mem) {
-  mem->limitMaxPages(WASM_JS_MAX_PAGES);
+  mem->limitPages(WASM_JS_MAX_PAGES);
   JSObject* o = rt->newObject(0, rt->wasmMemoryProto);
   auto st = std::make_shared<JSWasmMemoryState>();
   st->rt = rt;
@@ -497,45 +551,46 @@ JSObject* wasmWrapMemory(JSRuntime* rt, std::shared_ptr<rivr_wasm::Memory> mem) 
   return o;
 }
 
+// The "address" of a descriptor, and its "initial" and "maximum" by it
+struct WasmLimitsArg {
+  bool is64 = false, hasMax = false;
+  uint64_t initial = 0, maximum = UINT64_MAX;
+};
+
+static WasmLimitsArg wasmToLimits(JSRuntime* rt, JSVal desc) {
+  WasmLimitsArg lim;
+  if (const JSVal address = rt->getProp(desc, rt->internProp("address")); address != JS_UNDEF) {
+    const std::string type = rt->toString(address);
+    lim.is64 = type == "i64";
+    if (!lim.is64 && type != "i32")
+      rt->throwTypeError("WebAssembly: invalid address type: " + type);
+  }
+  const JSVal initial = rt->getProp(desc, rt->internProp("initial"));
+  if (initial == JS_UNDEF)
+    rt->throwTypeError("WebAssembly: descriptor.initial is required");
+  lim.initial = wasmToAddress(rt, initial, lim.is64, "initial");
+  if (const JSVal maximum = rt->getProp(desc, rt->internProp("maximum")); maximum != JS_UNDEF) {
+    lim.hasMax = true;
+    lim.maximum = wasmToAddress(rt, maximum, lim.is64, "maximum");
+  }
+  return lim;
+}
+
 JSVal natWasmMemoryCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 1 || !isObjectLike(a[0]))
     rt->throwTypeError("WebAssembly.Memory(): descriptor must be an object");
-  JSVal desc = a[0];
-  JSVal addrV = rt->getProp(desc, rt->internProp("address"));
-  bool is64 = false;
-  if (addrV != JS_UNDEF) {
-    std::string addrStr = rt->toString(addrV);
-    if (addrStr == "i64")
-      is64 = true;
-    else if (addrStr != "i32")
-      rt->throwTypeError("WebAssembly.Memory(): invalid address type: " + addrStr);
-  }
-  uint64_t maxLimit = is64 ? rivr_wasm::Memory::MAX_PAGES_64 : rivr_wasm::Memory::MAX_PAGES;
-  JSVal initV = rt->getProp(desc, rt->internProp("initial"));
-  if (initV == JS_UNDEF)
-    rt->throwTypeError("WebAssembly.Memory(): descriptor.initial is required");
-  uint64_t initial = is64 ? wasmToEnforceUint64(rt, initV, "initial") : wasmToEnforceUint32(rt, initV, "initial");
-  if (initial > maxLimit)
-    rt->throwRangeError("WebAssembly.Memory(): initial pages exceed maximum");
-  if (initial > WASM_JS_MAX_PAGES)
-    rt->throwRangeError("WebAssembly.Memory(): initial exceeds ArrayBuffer limit");
-  JSVal maxV = rt->getProp(desc, rt->internProp("maximum"));
-  bool hasMax = (maxV != JS_UNDEF);
-  uint64_t maximum = maxLimit;
-  if (hasMax) {
-    maximum = is64 ? wasmToEnforceUint64(rt, maxV, "maximum") : wasmToEnforceUint32(rt, maxV, "maximum");
-    if (maximum > maxLimit)
-      rt->throwRangeError("WebAssembly.Memory(): maximum pages exceed limit");
-    if (maximum < initial)
-      rt->throwRangeError("WebAssembly.Memory(): maximum must be >= initial");
-  }
-  JSVal shV = rt->getProp(desc, rt->internProp("shared"));
-  bool shared = (shV != JS_UNDEF) && isTruthy(shV);
-  if (shared && !hasMax)
+  const WasmLimitsArg lim = wasmToLimits(rt, a[0]);
+  const bool shared = isTruthy(rt->getProp(a[0], rt->internProp("shared")));
+  const uint64_t most = lim.is64 ? rivr_wasm::Memory::MAX_DECLARED_PAGES_64 : rivr_wasm::Memory::MAX_PAGES;
+  if (lim.initial > most || (lim.hasMax && lim.maximum > most))
+    rt->throwRangeError("WebAssembly.Memory(): more pages than can be addressed");
+  if (lim.hasMax && lim.maximum < lim.initial)
+    rt->throwRangeError("WebAssembly.Memory(): maximum must be >= initial");
+  if (shared && !lim.hasMax)
     rt->throwTypeError("WebAssembly.Memory(): shared memory must specify maximum");
   auto mem = std::make_shared<rivr_wasm::Memory>();
-  uint64_t allocMax = maximum > WASM_JS_MAX_PAGES ? WASM_JS_MAX_PAGES : maximum;
-  if (!mem->init(initial, allocMax, hasMax, shared, is64))
+  mem->limitPages(WASM_JS_MAX_PAGES);
+  if (!mem->init(lim.initial, std::min(lim.maximum, most), lim.hasMax, shared, lim.is64))
     rt->throwRangeError("WebAssembly.Memory(): failed to allocate memory");
   return fromPtr(TAG_OBJ, wasmWrapMemory(rt, std::move(mem)));
 }
@@ -546,9 +601,8 @@ JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("WebAssembly.Memory.prototype.grow requires a WebAssembly.Memory");
   if (n < 1)
     rt->throwTypeError("WebAssembly.Memory.grow(): delta argument is required");
-  bool is64 = wm->mem->is64();
-  uint64_t delta = is64 ? wasmToEnforceUint64(rt, a[0], "delta") : wasmToEnforceUint32(rt, a[0], "delta");
-  int64_t oldPages = wm->mem->grow(delta);
+  const bool is64 = wm->mem->is64();
+  const int64_t oldPages = wm->mem->grow(wasmToAddress(rt, a[0], is64, "delta"));
   if (oldPages < 0)
     rt->throwRangeError("WebAssembly.Memory.grow(): unable to grow memory");
   if (!wm->mem->isShared()) {
@@ -559,50 +613,34 @@ JSVal natWasmMemoryGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
     rt->gcTop = gf.prev;
   }
-  return is64 ? rt->newBigInt(VmBigInt::fromU64((uint64_t)oldPages)) : fromNum((double)oldPages);
+  return wasmFromAddress(rt, (uint64_t)oldPages, is64);
 }
 
 // --- Table Wrapper ---
 
+// The value of an argument, or the default of the type of the elements without it
+static rivr_wasm::TableEntry wasmToEntry(JSRuntime* rt, const JSVal* a, u32 n, u32 at, rivr_wasm::ValType type) {
+  const JSVal none = type == rivr_wasm::ValType::ExternRef ? JS_UNDEF : JS_NULL;
+  return wasmJsToTableEntry(rt, n > at ? a[at] : none, type);
+}
+
 JSVal natWasmTableCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 1 || !isObjectLike(a[0]))
     rt->throwTypeError("WebAssembly.Table(): descriptor must be an object");
-  JSVal desc = a[0];
-  JSVal elemV = rt->getProp(desc, rt->internProp("element"));
-  std::string elemStr = rt->toString(elemV);
+  const std::string elem = rt->toString(rt->getProp(a[0], rt->internProp("element")));
   rivr_wasm::ValType elemType;
-  if (elemStr == "anyfunc" || elemStr == "funcref")
-    elemType = rivr_wasm::ValType::FuncRef;
-  else if (elemStr == "externref")
-    elemType = rivr_wasm::ValType::ExternRef;
-  else
-    rt->throwTypeError("WebAssembly.Table(): invalid element type: " + elemStr);
-  JSVal initV = rt->getProp(desc, rt->internProp("initial"));
-  if (initV == JS_UNDEF)
-    rt->throwTypeError("WebAssembly.Table(): descriptor.initial is required");
-  uint32_t initial = wasmToEnforceUint32(rt, initV, "initial");
-  JSVal maxV = rt->getProp(desc, rt->internProp("maximum"));
-  bool hasMax = (maxV != JS_UNDEF);
-  uint32_t maximum = 0xFFFFFFFFu;
-  if (hasMax) {
-    maximum = wasmToEnforceUint32(rt, maxV, "maximum");
-    if (maximum < initial)
-      rt->throwRangeError("WebAssembly.Table(): maximum must be >= initial");
-  }
-  if (initial > rivr_wasm::Table::MAX_SIZE)
+  if (!wasmParseValType(elem, elemType) || !rivr_wasm::isRefType(elemType) || elem == "funcref" || elem == "exnref")
+    rt->throwTypeError("WebAssembly.Table(): invalid element type: " + elem);
+  const WasmLimitsArg lim = wasmToLimits(rt, a[0]);
+  if (lim.hasMax && lim.maximum < lim.initial)
+    rt->throwRangeError("WebAssembly.Table(): maximum must be >= initial");
+  const rivr_wasm::TableEntry init = wasmToEntry(rt, a, n, 1, elemType);
+  if (lim.initial > rivr_wasm::Table::MAX_SIZE)
     rt->throwRangeError("WebAssembly.Table(): initial size is over the limit");
-  auto tbl = std::make_shared<rivr_wasm::Table>(elemType, initial, maximum, hasMax);
-  JSObject* tblObj = wasmWrapTable(rt, tbl);
-  JSVal roots[2] = {fromPtr(TAG_OBJ, tblObj), n >= 2 ? a[1] : JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  if (n >= 2) {
-    rivr_wasm::TableEntry initEnt = wasmJsToTableEntry(rt, roots[1], elemType);
-    if (initial > 0)
-      tbl->fill(0, initEnt, initial);
-  }
-  rt->gcTop = gf.prev;
-  return roots[0];
+  const uint32_t size = (uint32_t)lim.initial;
+  auto tbl = std::make_shared<rivr_wasm::Table>(elemType, size, lim.maximum, lim.hasMax, lim.is64);
+  tbl->fill(0, init, size);
+  return fromPtr(TAG_OBJ, wasmWrapTable(rt, std::move(tbl)));
 }
 
 JSVal natWasmTableSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -611,11 +649,9 @@ JSVal natWasmTableSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("WebAssembly.Table.prototype.set requires a WebAssembly.Table");
   if (n < 1)
     rt->throwTypeError("WebAssembly.Table.set(): index argument is required");
-  uint32_t idx = wasmToEnforceUint32(rt, a[0], "index");
-  rivr_wasm::TableEntry ent;
-  if (n >= 2)
-    ent = wasmJsToTableEntry(rt, a[1], wt->table->elemType());
-  if (!wt->table->set(idx, ent))
+  const uint64_t idx = wasmToAddress(rt, a[0], wt->table->is64(), "index");
+  const rivr_wasm::TableEntry ent = wasmToEntry(rt, a, n, 1, wt->table->elemType());
+  if (idx >= wt->table->size() || !wt->table->set((uint32_t)idx, ent))
     rt->throwRangeError("WebAssembly.Table.set(): index out of range");
   ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
   return JS_UNDEF;
@@ -627,15 +663,14 @@ JSVal natWasmTableGrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("WebAssembly.Table.prototype.grow requires a WebAssembly.Table");
   if (n < 1)
     rt->throwTypeError("WebAssembly.Table.grow(): delta argument is required");
-  uint32_t delta = wasmToEnforceUint32(rt, a[0], "delta");
-  rivr_wasm::TableEntry ent;
-  if (n >= 2)
-    ent = wasmJsToTableEntry(rt, a[1], wt->table->elemType());
-  int32_t oldLen = wt->table->grow(delta, ent);
+  const bool is64 = wt->table->is64();
+  const uint64_t delta = wasmToAddress(rt, a[0], is64, "delta");
+  const rivr_wasm::TableEntry ent = wasmToEntry(rt, a, n, 1, wt->table->elemType());
+  const int32_t oldLen = delta > rivr_wasm::Table::MAX_SIZE ? -1 : wt->table->grow((uint32_t)delta, ent);
   if (oldLen < 0)
     rt->throwRangeError("WebAssembly.Table.grow(): unable to grow table");
   ObjSlabPool::writeBarrier(asPtr<JSObject>(th));
-  return fromNum((double)oldLen);
+  return wasmFromAddress(rt, (uint64_t)oldLen, is64);
 }
 
 // --- Global Wrapper ---
@@ -689,7 +724,7 @@ JSVal natWasmTagCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (!items.empty())
     rt->gcTop = gf.prev;
-  auto tag = std::make_shared<rivr_wasm::Tag>(std::move(ft));
+  auto tag = std::make_shared<rivr_wasm::Tag>(rivr_wasm::plainFuncType(std::move(ft)));
   return fromPtr(TAG_OBJ, wasmWrapTag(rt, std::move(tag)));
 }
 
@@ -1406,26 +1441,16 @@ JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal importObj
       auto* wt = asNativeVal<JSWasmTable, NK_WASM_TABLE>(val);
       if (!wt || !wt->table)
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Table");
-      if (wt->table->elemType() != imp.tableElemType)
-        wasmThrowLinkError(rt, "Import table '" + key + "' element type mismatch");
-      if (wt->table->size() < imp.tableLimits.min)
-        wasmThrowLinkError(rt, "Import table '" + key + "' initial size too small");
-      if (imp.tableLimits.hasMax && (!wt->table->hasMax() || wt->table->max() > imp.tableLimits.max))
-        wasmThrowLinkError(rt, "Import table '" + key + "' maximum size exceeds limit");
+      if (const char* why = wt->table->mismatch(imp.tableElemType, imp.tableLimits))
+        wasmThrowLinkError(rt, "Import table '" + key + "': " + why);
       hostImports.tables[number] = wt->table;
       importedTableObjs.push_back(asPtr<JSObject>(val));
     } else if (imp.kind == 2) {
       auto* wmem = asNativeVal<JSWasmMemory, NK_WASM_MEMORY>(val);
       if (!wmem || !wmem->mem)
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Memory");
-      if (wmem->mem->isShared() != imp.memLimits.shared)
-        wasmThrowLinkError(rt, "Import memory '" + key + "' shared flag mismatch");
-      if (wmem->mem->is64() != imp.memLimits.is64)
-        wasmThrowLinkError(rt, "Import memory '" + key + "' address type mismatch");
-      if (wmem->mem->pages() < imp.memLimits.min)
-        wasmThrowLinkError(rt, "Import memory '" + key + "' initial pages too small");
-      if (imp.memLimits.hasMax && (!wmem->mem->hasMax() || wmem->mem->maxPages() > imp.memLimits.max))
-        wasmThrowLinkError(rt, "Import memory '" + key + "' maximum pages exceed limit");
+      if (const char* why = wmem->mem->mismatch(imp.memLimits))
+        wasmThrowLinkError(rt, "Import memory '" + key + "': " + why);
       hostImports.memories[number] = wmem->mem;
       importedMemObjs.push_back(asPtr<JSObject>(val));
     } else if (imp.kind == 3) {
@@ -1463,8 +1488,8 @@ JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal importObj
       auto* wt = asNativeVal<JSWasmTag, NK_WASM_TAG>(val);
       if (!wt || !wt->tag)
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Tag");
-      if (imp.typeIdx >= mod->types.size() || wt->tag->type.params != mod->types[imp.typeIdx].params)
-        wasmThrowLinkError(rt, "Import tag '" + key + "' parameter types mismatch");
+      if (imp.typeIdx >= mod->types.size() || wt->tag->rtt != mod->rtts[imp.typeIdx])
+        wasmThrowLinkError(rt, "Import tag '" + key + "' type mismatch");
       hostImports.tags[number] = wt->tag;
       importedTagObjs.push_back(asPtr<JSObject>(val));
     }
@@ -1881,7 +1906,7 @@ void initWasmState(JSRuntime* rt) {
   };
   rivr_wasm::FuncType jsTagType;
   jsTagType.params.push_back(rivr_wasm::ValType::ExternRef);
-  st->jsTag = std::make_shared<rivr_wasm::Tag>(std::move(jsTagType));
+  st->jsTag = std::make_shared<rivr_wasm::Tag>(rivr_wasm::plainFuncType(std::move(jsTagType)));
 }
 
 // The WebAssembly object of the running realm
@@ -2336,6 +2361,31 @@ int runWasmJsTests(bool verifyIr) {
       const sentinel = { k: 1 };
       etbl.set(0, sentinel);
       check("etbl_ops", etbl.get(0) === sentinel && etbl.grow(1, "hi") === 1 && etbl.length === 2 && etbl.get(1) === "hi");
+
+      // 8b. Tables and memories with 64-bit addresses, and the limits of descriptors and modules; as Chrome has them
+      const T = (o, ...v) => new WebAssembly.Table(o, ...v), M = (o) => new WebAssembly.Memory(o), big = { element: "anyfunc", address: "i64" };
+      check("tbl64_len", T({ ...big, initial: 1n }).length === 1n && T({ ...big, initial: "2" }).length === 2n);
+      check("tbl64_type", catches(() => T({ ...big, initial: 1 }), TypeError) && catches(() => T({ ...big, initial: -1n }), TypeError) &&
+        catches(() => T({ ...big, initial: 1n << 64n }), TypeError) && catches(() => T({ element: "anyfunc", initial: 1n }), TypeError) &&
+        catches(() => T({ element: "anyfunc", address: null, initial: 1 }), TypeError));
+      check("tbl64_range", catches(() => T({ ...big, initial: 10000001n }), RangeError) && catches(() => T({ ...big, initial: 2n, maximum: 1n }), RangeError));
+      check("tbl64_grow", T({ ...big, initial: 1n, maximum: (1n << 64n) - 1n }).grow(3n) === 1n);
+      const x64 = T({ element: "externref", address: "i64", initial: 2n }, "x");
+      check("tbl64_get", x64.get(1n) === "x" && catches(() => x64.get(1), TypeError) && catches(() => x64.get(2n), RangeError) && catches(() => x64.get(1n << 63n), RangeError));
+      check("tbl64_set", x64.set(0n, 5) === undefined && x64.get(0n) === 5 && (x64.set(0n), x64.get(0n)) === undefined);
+      check("tbl64_more", x64.grow(2n, "y") === 2n && x64.get(3n) === "y" && x64.grow(1n) === 4n && x64.get(4n) === undefined && catches(() => x64.grow(1n << 40n), RangeError));
+      check("tbl_elem", T({ element: "anyref", initial: 1 }).get(0) === null && T({ element: "externref", initial: 1 }).get(0) === undefined &&
+        ["funcref", "exnref", "i32"].every((element) => catches(() => T({ element, initial: 1 }), TypeError)));
+      const asked = [], spy = (o) => new Proxy(o, { get(t, k) { asked.push(k); return t[k]; } });
+      T(spy({ element: "anyfunc", initial: 1 })), M(spy({ initial: 1 }));
+      check("limits_order", asked.join() === "element,address,initial,maximum,address,initial,maximum,shared");
+      check("mem64_grow", M({ address: "i64", initial: 1n }).grow(1n) === 1n && catches(() => M({ address: "i64", initial: 1n }).grow(1), TypeError));
+      check("mem64_range", catches(() => M({ address: "i64", initial: 1n, maximum: (1n << 48n) + 1n }), RangeError) && catches(() => M({ address: "i64", initial: 1n << 37n }), RangeError));
+      check("mem_max", M({ initial: 0, maximum: 65536 }).grow(1) === 0 && catches(() => M({ initial: 0, maximum: 65537 }), RangeError) &&
+        M({ initial: 0, maximum: 65536, shared: true }).grow(1) === 0);
+      const ofTable = (...lim) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 4, lim.length + 2, 1, 0x70, ...lim]);
+      check("mod_limits", new WebAssembly.Module(ofTable(0, 0x80, 0xad, 0xe2, 4)) && new WebAssembly.Module(ofTable(1, 0, 0x81, 0xad, 0xe2, 4)) &&
+        catches(() => new WebAssembly.Module(ofTable(0, 0x81, 0xad, 0xe2, 4)), WebAssembly.CompileError) && !WebAssembly.validate(ofTable(0, 0x81, 0xad, 0xe2, 4)));
 
       // 9. Async APIs: compile, instantiate, compileStreaming, instantiateStreaming
       const cm = await WebAssembly.compile(addBytes);
