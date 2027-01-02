@@ -95216,6 +95216,19 @@ static bool runNanRegressions(bool verifyIr) {
     held: (a, i) => { const v = a[i]; id(i); return v; }, thrown: (a, i) => { const v = a[i]; try { if (i >= 0) throw v; } catch (e) { return e; } },
     view: (a, i) => new DataView(a.buffer).getFloat64(0, true), view32: (a, i) => new DataView(a.buffer).getFloat32(4, true), view16: (a, i) => new DataView(a.buffer).getFloat16(6, true), viewNegated: (a, i) => -new DataView(a.buffer).getFloat64(0, true),
     yielded: (a, i) => { for (const v of (function* () { const v = a[i]; yield i; yield v; })()) if (v !== i) return v; } };
+  // Compiled code is left while it has such doubles: for objects of another shape, and a changed array
+  const leavers = {
+    field: ['(a, i, p, j) => { const v = a[i], w = -v, q = p[j & 1 ? 0 : 1]; return [v, w, q.x + q.z]; }', () => [{ x: 1, z: 1 }, { x: 2, z: 1 }], p => { p[0] = { y: 1, x: 1, z: 2 }; }],
+    object: ['(a, i, p, j) => { const v = a[i], w = -v, q = p[j].x; return [v, w, q]; }', () => Array.from({ length: 64 }, (_, x) => ({ x })), p => { p[5] = { y: 1, x: 2 }; }],
+    element: ['(a, i, p, j) => { const v = a[i], w = -v; p[j] = p[j] + 1; return [v, w]; }', () => Array.from({ length: 64 }, (_, x) => x + 0.5), p => { p[3] = {}; }] };
+  const leave = (name, [f, make, change], a) => {
+    const run = new Function('return ' + f)(), p = make();
+    for (let n = 0; n < 9000; n++) {
+      if (n === 8000) change(p);
+      const r = run(a, n & 3, p, n & 63);
+      for (let k = 0; k < 2; k++) if (typeof r[k] !== 'number' || r[k] === r[k]) { bad.push(name + ' ' + n + ' ' + typeof r[k]); return; }
+    }
+  };
   const id = v => v;
   const see = (name, f, a) => {
     for (let n = 0; n < 1500; n++) { const v = f(a, n & 3); if (typeof v !== 'number' || v === v) { bad.push(name + ' ' + n + ' ' + typeof v); return; } }
@@ -95223,6 +95236,7 @@ static bool runNanRegressions(bool verifyIr) {
   for (const s in sources) for (const top of s === 'f64' ? tops : [0x7ff8, 0xffff]) {
     const a = sources[s](top);
     for (const r in readers) if (s === 'f64' || !r.startsWith('view')) see(s + ' ' + top.toString(16) + ' ' + r, new Function('id', 'return ' + readers[r])(id), a);
+    for (const r in leavers) leave(s + ' ' + top.toString(16) + ' left ' + r, leavers[r], a);
   }
   // Loops that are entered while they run
   const late = new Function('a', 'let v, o = { x: 0 }; for (let k = 0; k < 30000; k++) { v = a[k & 7]; if (!(k & 1023)) o.x = v; } return [v, o.x];');
@@ -95243,6 +95257,13 @@ static bool runNanRegressions(bool verifyIr) {
     see(name + 'one', new Function('f', 'return (a, i) => f(i)')(e.f)); see(name + 'two', new Function('f', 'return (a, i) => f(i, 1)')(e.t));
     see(name + 'kept', new Function('f', 'return (a, i) => { const o = [{}, 1]; o[1] = f(i) + 1; return o[1]; }')(e.f));
     see(name + 'f32', new Function('f', 'return (a, i) => f(i)')(e.s)); see(name + 'global', (a, i) => e.g.value);
+    const d = [0x44, 1, 0, 0, 0, 0, 0, top & 255, top >> 8];
+    // x: reads the field of a struct, y: an element of an array
+    const k = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 13, 3, 0x5f, 1, 124, 1, 0x5e, 124, 1, 96, 1, 124, 1, 124, 3, 3, 2, 2, 2,
+      7, 9, 2, 1, 120, 0, 0, 1, 121, 0, 1, 10, 42, 2, 18, 0, ...d, 0xfb, 0, 0, 0xfb, 2, 0, 0, 11, 21, 0, ...d, 65, 3, 0xfb, 6, 1, 65, 2, 0xfb, 11, 1, 11]))).exports;
+    see(name + 'struct', new Function('f', 'return (a, i) => f(i)')(k.x)); see(name + 'array', new Function('f', 'return (a, i) => -f(i)')(k.y));
+    const held = new WebAssembly.Table({ element: 'externref', initial: 2 }), own = new WebAssembly.Global({ value: 'f64', mutable: true }, 0), from = sources.f64(top);
+    see(name + 'table', (a, i) => { held.set(i & 1, a[i]); return held.get(i & 1); }, from); see(name + 'own global', (a, i) => { own.value = a[i]; return -own.value; }, from);
     see(name + 'import', (a, i) => { got = 0; e.c(i); return got; }); see(name + 'negated', (a, i) => { got = 0; e.c(i); return -got; }); see(name + 'global negated', (a, i) => -e.g.value);
   })JS";
 #else
