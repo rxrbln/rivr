@@ -1149,6 +1149,7 @@ struct PropIC {
   u8 icFlags = 1;  // bit 0: track mega hits; bit 1: stale; bit 2-3,6: arr/other/ta len; bit 4-5: deopt backoff
   u8 losses = 0;   // how often a collection emptied it after the compiler had read it
   u8 priv = 0;     // private name: PRIV_ACCESS or PRIV_DEFINE; FIELD_DEFINE makes the public field of a class
+  bool ofArrays = false;  // found in the named properties of an array, or a class of arrays
   u32 dictIdx = ~0u;    // where a JSDict had the name last
   u8 moved = 0;         // exits of compiled code because that was another place
   JSProto* owner = nullptr;
@@ -12287,8 +12288,11 @@ struct JSRuntime : JSIntrinsics {
       } else if (a->flags & ARR_HAS_PROPS) {
         if (a->propsObj) {
           JSVal v = JS_UNDEF;
-          if (arrPropsHit(a, pid, v) || arrPropsFind(a, pid, v))
+          if (arrPropsHit(a, pid, v) || arrPropsFind(a, pid, v)) {
+            if (ic)
+              ic->ofArrays = true;
             return v;
+          }
           if (objGetOwn(a->propsObj, pid, v))
             return v;
           if ((a->propsObj->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
@@ -36251,8 +36255,10 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
     }
   }
   if (isTag(o, TAG_ARR) && !ic->priv)
-    if (JSVal v; rt->arrPropsHit(asPtr<JSArray>(o), ic->propId, v))
+    if (JSVal v; rt->arrPropsHit(asPtr<JSArray>(o), ic->propId, v)) {
+      ic->ofArrays = true;
       return v;
+    }
   // Methods of strings and arrays, from the table of the prototype
   const JSObject* const table = rt->methodTable(o);
   if (const JSDict::Entry* e = table ? JSRuntime::dictHit(table, ic) : nullptr)
@@ -76738,14 +76744,29 @@ struct JitLower {
                 bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
                 vst.back() = {callColdAlloc(cur, vst.size(), getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}), VK_ANY};
               }
-            } else if (ic->mega) {
+            } else if (ic->mega || ic->ofArrays) {
               bbHoistField.clear();
               bbKnownShape.clear();
               bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+              // An array has the same in JSArray::propsObj, and its prototype there, if it is not the one of all arrays
+              const bool ofArr = !ic->mega;
               Block *bChk = f->newBlock(nullptr), *bFnChk = f->newBlock(nullptr), *bFnPr = f->newBlock(nullptr),
                     *bHit = f->newBlock(nullptr), *bOwn = f->newBlock(nullptr),
                     *bProto = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
-              condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bFnChk, 980);
+              Inst *p = nullptr, *arrPr = nullptr;
+              if (ofArr) {
+                Block *bArr = f->newBlock(nullptr), *bProps = f->newBlock(nullptr);
+                condBr(f, cur, tagEq(f, cur, obj, TAG_ARR), bArr, bSlow, 999);
+                Inst* a = ptrOf(f, bArr, obj);
+                Inst* afl = ldOff(f, bArr, a, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                condBr(f, bArr, binC(f, bArr, Op::Eq, binC(f, bArr, Op::And, afl, ARR_HAS_PROPS | ARR_RE_MATCH), ARR_HAS_PROPS), bProps, bSlow, 999);
+                p = ldOffPtr(f, bProps, a, (i64)offsetof(JSArray, propsObj), TC_ANY);
+                condBr(f, bProps, binC(f, bProps, Op::Ne, p, 0), bChk, bSlow, 999);
+                arrPr = sel(f, bChk, ownArrFlags(f, bChk, afl, 0), kW(f, bChk, (i64)(uintptr_t)rt.arrProto), ldOffPtr(f, bChk, p, (i64)offsetof(JSObject, nativeData), TC_ANY));
+              } else {
+                condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bChk, bFnChk, 980);
+                p = ptrOf(f, bChk, obj);
+              }
               u32 pid = ic->propId;
               auto emitMegaGetKeyOk = [&](Block* blk, Inst* mePtr, Inst* sidW) -> Inst* {
                 if constexpr (kVmIs64) {
@@ -76762,7 +76783,6 @@ struct JitLower {
                               binC(f, blk, Op::Eq, ldOff(f, blk, mePtr, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), (i64)pid));
                 }
               };
-              Inst* p = ptrOf(f, bChk, obj);
               Inst* fl = ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
               Inst* sid = ld(f, bChk, p, IT_W, 4, false, TC_OBJ_SHAPE);
               Inst* hIdx = binC(f, bChk, Op::And,
@@ -76770,30 +76790,33 @@ struct JitLower {
                                 (i64)JSRuntime::MEGA_GET_MASK);
               Inst* me = elemPtr(f, bChk, kW(f, bChk, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
               Inst* ok = binW(f, bChk, Op::And,
-                              flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO),
+                              flagMaskZero(f, bChk, fl, ofArr ? OBJ_HAS_ACC | OBJ_DICT : OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO),
                               emitMegaGetKeyOk(bChk, me, sid));
               condBr(f, bChk, ok, bHit, bSlow, 950);
-              condBr(f, bFnChk, tagEq(f, bFnChk, obj, TAG_FUNC), bFnPr, bSlow, 500);
-              Inst* fnPr = ldOffPtr(f, bFnPr, ptrOf(f, bFnPr, obj), (i64)offsetof(JSClosure, props), TC_ANY);
-              Block* bFnProbe = f->newBlock(nullptr);
-              condBr(f, bFnPr, binC(f, bFnPr, Op::Ne, fnPr, 0), bFnProbe, bSlow, 900);
-              Inst* fnFl = ldOff(f, bFnProbe, fnPr, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
-              Inst* fnSid = ld(f, bFnProbe, fnPr, IT_W, 4, false, TC_OBJ_SHAPE);
-              Inst* fnIdx = binC(f, bFnProbe, Op::And,
-                                 binC(f, bFnProbe, Op::Xor, binC(f, bFnProbe, Op::Mul, fnSid, (i64)2654435761u), (i64)(pid * 40503u)),
-                                 (i64)JSRuntime::MEGA_GET_MASK);
-              Inst* fnMe = elemPtr(f, bFnProbe, kW(f, bFnProbe, (i64)(uintptr_t)rt.megaGetCache.get()), fnIdx, 5);
-              Inst* fnOk = binW(f, bFnProbe, Op::And,
-                                binW(f, bFnProbe, Op::And,
-                                     flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
-                                     emitMegaGetKeyOk(bFnProbe, fnMe, fnSid)),
-                                binC(f, bFnProbe, Op::Eq, ldOff(f, bFnProbe, fnMe, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA), PK_OWN));
-              Block* bFnHit = f->newBlock(nullptr);
-              condBr(f, bFnProbe, fnOk, bFnHit, bSlow, 900);
-              Inst* fnSl = ldOff(f, bFnHit, fnMe, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
-              Inst* fnSp = ldOffPtr(f, bFnHit, fnPr, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
-              Inst* rFn = ldVal(f, bFnHit, elemPtr(f, bFnHit, fnSp, fnSl, 3), TC_ANY);
-              br(f, bFnHit, bM);
+              Inst* rFn = nullptr;
+              if (!ofArr) {
+                condBr(f, bFnChk, tagEq(f, bFnChk, obj, TAG_FUNC), bFnPr, bSlow, 500);
+                Inst* fnPr = ldOffPtr(f, bFnPr, ptrOf(f, bFnPr, obj), (i64)offsetof(JSClosure, props), TC_ANY);
+                Block* bFnProbe = f->newBlock(nullptr);
+                condBr(f, bFnPr, binC(f, bFnPr, Op::Ne, fnPr, 0), bFnProbe, bSlow, 900);
+                Inst* fnFl = ldOff(f, bFnProbe, fnPr, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
+                Inst* fnSid = ld(f, bFnProbe, fnPr, IT_W, 4, false, TC_OBJ_SHAPE);
+                Inst* fnIdx = binC(f, bFnProbe, Op::And,
+                                   binC(f, bFnProbe, Op::Xor, binC(f, bFnProbe, Op::Mul, fnSid, (i64)2654435761u), (i64)(pid * 40503u)),
+                                   (i64)JSRuntime::MEGA_GET_MASK);
+                Inst* fnMe = elemPtr(f, bFnProbe, kW(f, bFnProbe, (i64)(uintptr_t)rt.megaGetCache.get()), fnIdx, 5);
+                Inst* fnOk = binW(f, bFnProbe, Op::And,
+                                  binW(f, bFnProbe, Op::And,
+                                       flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
+                                       emitMegaGetKeyOk(bFnProbe, fnMe, fnSid)),
+                                  binC(f, bFnProbe, Op::Eq, ldOff(f, bFnProbe, fnMe, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA), PK_OWN));
+                Block* bFnHit = f->newBlock(nullptr);
+                condBr(f, bFnProbe, fnOk, bFnHit, bSlow, 900);
+                Inst* fnSl = ldOff(f, bFnHit, fnMe, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
+                Inst* fnSp = ldOffPtr(f, bFnHit, fnPr, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
+                rFn = ldVal(f, bFnHit, elemPtr(f, bFnHit, fnSp, fnSl, 3), TC_ANY);
+                br(f, bFnHit, bM);
+              }
               Inst* mk = ldOff(f, bHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
               condBr(f, bHit, binC(f, bHit, Op::Eq, mk, PK_OWN), bOwn, bProto, 850);
               Inst* msl = ldOff(f, bOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
@@ -76806,7 +76829,7 @@ struct JitLower {
                                binC(f, bProto, Op::Eq, mk, PK_PROTO),
                                binW(f, bProto, Op::And,
                                     binW(f, bProto, Op::Eq, ldOffPtr(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), TC_HASH_DATA),
-                                         ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
+                                         ofArr ? arrPr : ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
                                     binW(f, bProto, Op::Eq, ldOff(f, bProto, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
                                          epLo)));
               Block* bPHit = f->newBlock(nullptr);
@@ -76816,7 +76839,7 @@ struct JitLower {
               Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               br(f, bSlow, bM);
               cur = bM;
-              vst.back() = {phiN(f, bM, {rFn, rOwn, rPr, rS}), VK_ANY};
+              vst.back() = {ofArr ? phi3(f, bM, rOwn, rPr, rS) : phiN(f, bM, {rFn, rOwn, rPr, rS}), VK_ANY};
             } else {
               bbHoistField.clear();
               bbKnownShape.clear();
@@ -90404,6 +90427,42 @@ same('isInteger', isInt, [[1], [1.5], ['1'], [], [-0]], [true, false, false, fal
   const own = Math.sign; Math.sign = x => 'mine' + x; if (sign(3) !== 'mine3') bad += 'replaced;'; Math.sign = own; if (sign(3) !== 1) bad += 'put back;';
 }
 )JS";
+// Named properties and methods of arrays and of classes of arrays in compiled code, and after changes
+static const char* kArrSubScript = R"JS(
+var bad = '';
+class M extends Array {
+  constructor(r, c) { super(r); this.rows = r; this.cols = c; for (let i = 0; i < r; i++) this[i] = new Array(c).fill(0); }
+  get(i, j) { return this[i][j]; }
+  set(i, j, v) { this[i][j] = v; return this; }
+  get size() { return this.rows * this.cols; }
+  sum() { let s = 0; for (let i = 0; i < this.rows; i++) for (let j = 0; j < this.cols; j++) s += this.get(i, j); return s; }
+}
+class N extends M { get(i, j) { return super.get(i, j) + 1; } }
+const fill = m => { for (let i = 0; i < m.rows; i++) for (let j = 0; j < m.cols; j++) m.set(i, j, i * j); return m; };
+const rows = o => o.rows, sum = o => o.sum(), size = o => o.size, getOf = o => o.get, lenOf = o => o.length;
+const check = (name, r, w) => { if (!Object.is(r, w)) bad += name + ': ' + String(r) + ' not ' + String(w) + ';'; };
+const a = fill(new M(4, 5)), b = new N(3, 3);
+for (let i = 0; i < 20000; i++) if (rows(a) !== 4 || sum(a) !== 60 || size(a) !== 20 || getOf(a) !== M.prototype.get) { bad += 'loop ' + i + ';'; break; }
+// Other arrays and objects at the same places
+check('other class', sum(b), 9); check('its rows', rows(b), 3); check('its size', size(b), 9);
+check('array', rows([1, 2]), undefined); check('object', rows({rows: 'x'}), 'x'); check('string', rows('abc'), undefined);
+check('array of a class', rows(new M(0, 0)), 0); check('made by map', a.map(x => x) instanceof M, true); check('made by map, rows', rows(a.slice(1, 3)), 2);
+const raw = (s, ...v) => s.raw.length + s[0].length + v.length; for (let i = 0; i < 5000; i++) if (raw`a${i}b${1}` !== 6) { bad += 'raw;'; break; }
+const re = m => m.index + ':' + m.input + ':' + m.groups; for (let i = 0; i < 5000; i++) if (re(/b/.exec('ab')) !== '1:ab:undefined') { bad += 're;'; break; }
+const plain = [1, 2, 3]; plain.rows = 7; for (let i = 0; i < 5000; i++) if (rows(plain) !== 7 || lenOf(plain) !== 3) { bad += 'plain;'; break; }
+const own = Object.assign([3, 4], {get: 1, sum() { return 'own'; }}); check('own method', sum(own), 'own'); check('own value', getOf(own), 1);
+// Changes after it is compiled
+a.rows = 2; check('written', sum(a), 0 + 10); a.rows = 4; a.extra = 1; check('one more property', sum(a), 60); check('rows after it', rows(a), 4);
+M.prototype.get = function (i, j) { return 1; }; check('method replaced', sum(a), 20);
+a.get = () => 2; check('hidden by its own', sum(a), 40); delete a.get; check('deleted', sum(a), 20);
+Object.defineProperty(a, 'rows', {get() { return 1; }, configurable: true}); check('accessor', sum(a), 5); check('accessor, rows', rows(a), 1);
+Object.defineProperty(a, 'rows', {value: 3, writable: false, configurable: true}); check('read only', sum(a), 15);
+Object.setPrototypeOf(a, {sum() { return 'new ' + this.length; }}); check('prototype', sum(a), 'new 4'); check('no longer there', getOf(a), undefined);
+Object.setPrototypeOf(a, null); try { sum(a); bad += 'no prototype;'; } catch (e) { check('error', e.constructor.name, 'TypeError'); }
+Object.setPrototypeOf(a, new Proxy({}, {get: (t, k) => k === 'rows' ? 1 : () => 'proxy ' + String(k)})); check('proxy', sum(a), 'proxy sum');
+Array.prototype.rows = 'all'; check('of all arrays', rows([1]), 'all'); check('of all arrays, own', rows(plain), 7); const c = [1]; c.x = 1; check('of all arrays, with properties', rows(c), 'all'); delete Array.prototype.rows;
+check('deleted there', rows(c), undefined); check('deleted there, array', rows([1]), undefined);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101727,6 +101786,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("searches in strings", {kFindTextScript}, verifyIr);
     ok &= runScriptRegressions("built-in functions without a detour", {kDirectNatScript}, verifyIr);
+    ok &= runScriptRegressions("named properties of arrays in compiled code", {kArrSubScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
