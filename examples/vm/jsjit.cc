@@ -4458,7 +4458,7 @@ struct JSRuntime : JSIntrinsics {
       invalidateAllJit();
     }
   }
-  bool hasNonAsciiStr = false;
+  bool hasNonAsciiStr = false;  // only a hint for what is worth to be compiled, code must look at the flags of a text
   bool inNewErr = false, inPrepStack = false, inUncaughtPrint = false;  // against recursion while an error is created or shown
   std::string currentDir = ".";
   std::string currentParseFile;
@@ -71245,19 +71245,14 @@ struct JitLower {
           condBr(f, bTa, binC(f, bTa, Op::Ne, tl, 0), bM, bSlow, 999);
         condBr(f, bNotTa, tagEq(f, bNotTa, v, TAG_STR), bStr, bSlow, boxed ? 999 : 500);
         Inst* sp = ptrOf(f, bStr, v);
-        Block* bStrLen = bStr;
-        Inst* u16R = nullptr;
-        if (rt.hasNonAsciiStr) {
-          bStrLen = f->newBlock(nullptr);
-          Block *bStrU16 = f->newBlock(nullptr), *bStrU16Hit = f->newBlock(nullptr);
-          Inst* sfl = ldOff(f, bStr, sp, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
-          condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII | STR_ROPE_ASCII), 0), bStrLen, bStrU16, 950);
-          auto [fe, feHit] = emitU16FastProbe(bStrU16, sp);
-          condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
-          Inst* ul = ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
-          u16R = boxed ? bitcastW(f, bStrU16Hit, uToF(f, bStrU16Hit, ul)) : zext64(f, bStrU16Hit, ul);
-          br(f, bStrU16Hit, bM);
-        }
+        Block *bStrLen = f->newBlock(nullptr), *bStrU16 = f->newBlock(nullptr), *bStrU16Hit = f->newBlock(nullptr);
+        Inst* sfl = ldOff(f, bStr, sp, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
+        condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII | STR_ROPE_ASCII), 0), bStrLen, bStrU16, 950);
+        auto [fe, feHit] = emitU16FastProbe(bStrU16, sp);
+        condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
+        Inst* ul = ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
+        Inst* u16R = boxed ? bitcastW(f, bStrU16Hit, uToF(f, bStrU16Hit, ul)) : zext64(f, bStrU16Hit, ul);
+        br(f, bStrU16Hit, bM);
         Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
         Inst* strR = boxed ? bitcastW(f, bStrLen, uToF(f, bStrLen, sl)) : zext64(f, bStrLen, sl);
         br(f, bStrLen, bM);
@@ -71268,8 +71263,7 @@ struct JitLower {
         Inst* phi = f->emitEnd(bM, Op::Phi, kValTy);
         addArg(phi, ar);
         addArg(phi, tr);
-        if (u16R)
-          addArg(phi, u16R);
+        addArg(phi, u16R);
         addArg(phi, strR);
         addArg(phi, sr);
         return phi;
@@ -76595,18 +76589,13 @@ struct JitLower {
                 br(f, bTa, bM);
                 condBr(f, bNotTa, tagEq(f, bNotTa, obj, TAG_STR), bStr, bSlow, 999);
                 Inst* sp = ptrOf(f, bStr, obj);
-                Block* bStrLen = bStr;
-                Inst* rU16 = nullptr;
-                if (rt.hasNonAsciiStr) {
-                  bStrLen = f->newBlock(nullptr);
-                  Block *bStrU16 = f->newBlock(nullptr), *bStrU16Hit = f->newBlock(nullptr);
-                  Inst* sfl = ldOff(f, bStr, sp, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
-                  condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII | STR_ROPE_ASCII), 0), bStrLen, bStrU16, 950);
-                  auto [fe, feHit] = emitU16FastProbe(bStrU16, sp);
-                  condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
-                  rU16 = cmpLen(bStrU16Hit, ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA));
-                  br(f, bStrU16Hit, bM);
-                }
+                Block *bStrLen = f->newBlock(nullptr), *bStrU16 = f->newBlock(nullptr), *bStrU16Hit = f->newBlock(nullptr);
+                Inst* sfl = ldOff(f, bStr, sp, (i64)offsetof(JSString, flags), IT_W, 4, false, TC_ANY);
+                condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII | STR_ROPE_ASCII), 0), bStrLen, bStrU16, 950);
+                auto [fe, feHit] = emitU16FastProbe(bStrU16, sp);
+                condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
+                Inst* rU16 = cmpLen(bStrU16Hit, ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA));
+                br(f, bStrU16Hit, bM);
                 Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO));
                 br(f, bStrLen, bM);
                 Inst* sv = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
@@ -76614,12 +76603,7 @@ struct JitLower {
                 Inst* rSlow = binC(f, bSlow, Op::Eq, sb, (i64)JS_TRUE);
                 br(f, bSlow, bM);
                 cur = bM;
-                std::vector<Inst*> cmpPhis = {rArr, rTa};
-                if (rU16)
-                  cmpPhis.push_back(rU16);
-                cmpPhis.push_back(rStr);
-                cmpPhis.push_back(rSlow);
-                Inst* cPhi = phiN(f, bM, cmpPhis);
+                Inst* cPhi = phiN(f, bM, {rArr, rTa, rU16, rStr, rSlow});
                 vst.pop_back();
                 vst.back() = {sel(f, bM, cPhi, kVal(f, bM, (i64)JS_TRUE), kVal(f, bM, (i64)JS_FALSE)), VK_BOOL, 0x7f, cPhi};
                 pc++;
@@ -82179,11 +82163,6 @@ struct JitLower {
                   condBr(f, cur, ok, bChk, bSlow, 999);
                   Inst* ci = truncW(f, bChk, binC(f, bChk, Op::And, (a0.kind == VK_INT) ? a0.val : fToI32(f, bChk, asF64(bChk, a0)), 0xffff));
                   condBr(f, bChk, binC(f, bChk, Op::LtU, ci, 256), bIn, bSlow, 999);
-                  if (!rt.hasNonAsciiStr) {
-                    Inst* naA = kW(f, bIn, (i64)(uintptr_t)&rt.hasNonAsciiStr);
-                    Inst* naV = binW(f, bIn, Op::Or, ld(f, bIn, naA, IT_W, 1, false, TC_EPOCH), binC(f, bIn, Op::ShrL, ci, 7));
-                    st(f, bIn, naA, naV, 1, TC_EPOCH);
-                  }
                   Inst* sc = ldPtr(f, bIn, elemPtr(f, bIn, kW(f, bIn, (i64)(uintptr_t)&rt.asciiStrs[0]), ci, kPtrSh), TC_RO);
                   Inst* rIn = boxPtr(f, bIn, sc, TAG_STR);
                   br(f, bIn, bM);
@@ -92976,6 +92955,23 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// The first text that is not ASCII comes after the code was compiled
+static const char* const kLateWideTextScript = R"JS(
+var bad = [];
+(() => {
+  // compiled while there are only ASCII texts
+  const len = s => s.length, less = (s, n) => { let k = 0; for (let i = 0; i < s.length; i++) k++; return k + n; }, is = (s, n) => s.length === n, steps = s => { let n = 0; for (let i = s.length; i > 0; i -= 9) n += i; return n; },
+    le = (s, i) => (s.charCodeAt(i) << 24 | s.charCodeAt(i + 1) << 16 | s.charCodeAt(i + 2) << 8 | s.charCodeAt(i + 3)) >>> 0, iter = s => { let n = 0; for (const c of s) n++; return n; }, last = s => s[s.length - 1];
+  const all = s => [len(s), less(s, 0), is(s, 100), steps(s), le(s, 1), iter(s), last(s).charCodeAt(0)].join();
+  const plain = "x".repeat(100), want = "100,100,true,606,2021161080,100,120";
+  for (let i = 0; i < 9000; i++) if (all(plain + "") !== want) { bad.push("ASCII " + all(plain)); break; }
+  const e = String.fromCharCode(0xe9), star = String.fromCharCode(0x2b50), pair = String.fromCharCode(0xd83c, 0xdf77);
+  for (const [n, s, w] of [["two bytes", e + "x".repeat(99), "100,100,true,606,2021161080,100,120"], ["three bytes", "x".repeat(99) + star, "100,100,true,606,2021161080,100,11088"],
+    ["pairs", pair.repeat(50), "100,100,true,606,4294967100,50,57207"], ["short", "a" + e + e + e + star, "5,5,false,5,3924421456,5,11088"], ["long", (e + "y").repeat(5000), "10000,10000,false,5560556,2045344233,10000,121"]])
+    for (let i = 0; i < 3; i++) if (all(s) !== w) { bad.push(n + ": " + all(s) + " for " + w); break; }
+})();
+)JS";
+
 // Long parts of a string share its text, which has to stay as it was whatever happens to the whole
 static const char* const kStringPartScript = R"JS(
 var bad = []; const check = (n, ok) => { if (!ok) bad.push(n); };
@@ -103175,6 +103171,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("parts of strings", {kStringPartScript}, verifyIr);
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
+    ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
