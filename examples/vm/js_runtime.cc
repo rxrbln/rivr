@@ -233,6 +233,7 @@ void JSProto::shrinkVectors() {
   callees.shrink_to_fit();
   places.shrink_to_fit();
   loops.shrink_to_fit();
+  splits.shrink_to_fit();
   switches.shrink_to_fit();
   evalSites.shrink_to_fit();
 }
@@ -254,6 +255,7 @@ void JSProto::resetCode() {
   places.clear();
   calleeBuf.reset();
   loops.clear();
+  splits.clear();
   switches.clear();
   evalSites.clear();
   mappedArgSlots.clear();

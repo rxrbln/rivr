@@ -9113,6 +9113,50 @@ static JSArray* leftList;
 #endif
   return true;
 }
+// Lists that a function lets go while K other values stay: neither a register nor a spill slot may keep one. K makes the
+// allocator choose other places
+static const JSArray* watched;
+static const char* const kDeadValueScript = R"JS(
+var bad = [];
+const list = () => new Array(503).fill(1), len = l => { let n = 0; for (let i = 0; i < l.length; i++) n += l[i]; return n; };
+const kinds = {
+  line: "sum += list.length;",
+  loop: "for (let q = 0; q < 50; q++) sum += list[q];",
+  branch: "if (sum & 1) sum += len(list); else sum += list[7];",
+  "loop with calls": "for (let q = 0; q < 3; q++) sum += len(list);",
+};
+for (let k = 0; k < 14; k++) for (const kind in kinds) {
+  const names = Array.from({ length: k }, (_, i) => "v" + i);
+  const f = new Function("make", "len", "test", `
+    ${names.map((v, i) => `let ${v} = { a: ${i} };`).join(" ")}
+    let sum = 0, kept = 0;
+    for (let r = 0; r < 4; r++) {
+      let list = make(); sum += len(list);
+      ${kinds[kind]}
+      if (test) { watch(list); list = null; sum += len(make()); if (lives()) kept++; }
+      ${names.map(v => `${v}.a += sum & 7; sum += ${v}.a;`).join(" ")}
+    }
+    return kept;`);
+  for (let i = 0; i < 60; i++) f(list, len, false);
+  for (let i = 0; i < 60; i++) f(list, len, i > 40);
+  const kept = f(list, len, true); if (kept) bad.push(kind + " with " + k + ": " + kept);
+}
+)JS";
+static void addWatchFns(JSRuntime& rt) {
+  *rt.globalSlotAddr(rt.internGlobal("watch")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal* a, u32) {
+    watched = asPtr<JSArray>(a[0]);
+    return JS_UNDEF;
+  }));
+  *rt.globalSlotAddr(rt.internGlobal("lives")) = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* rt, JSVal, const JSVal*, u32) {
+    rt->collectGC(true);
+    rt->finishAllLazySweeps();
+    bool found = false;  // its memory may be gone with the list
+    rt->arrPool.forEachChunk([&](const JSArray* cells, u32 n) {
+      found |= watched >= cells && watched < cells + n && (watched->flags & GC_LIVE) && watched->len == 503;
+    });
+    return found ? JS_TRUE : JS_FALSE;
+  }));
+}
 static bool runWarmCacheRegressions(bool verifyIr) {
   bool ok = true;
   // A frame of the host that has old return addresses at each collection: no code runs there
@@ -16781,6 +16825,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runWarmCacheRegressions(verifyIr));
     ok &= TEST_GROUP(runOldStackRegressions());
     ok &= TEST_GROUP(runOldWordRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("values that are let go", {kDeadValueScript}, verifyIr, addWatchFns));
     ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
     ok &= TEST_GROUP(runHostKindRegressions(verifyIr));

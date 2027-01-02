@@ -10920,6 +10920,10 @@
         }
         break;
       case BcOp::StoreLocal:
+        if (in.aux)
+          for (u32 l : jf->splits[in.aux - 1])
+            if (l != in.imm && isHome[l])
+              stVal(f, cur, localPtrs[l], kVal(f, cur, (i64)JS_UNDEF), TC_LOCAL_W);
         if (!bbTaProven.empty()) {
           size_t w = 0;
           for (size_t ti = 0; ti < bbTaProven.size(); ti++)

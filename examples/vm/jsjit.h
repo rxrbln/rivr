@@ -1474,6 +1474,7 @@ struct JSProto {
   std::vector<CalleeText> callees;         // by call IC: where the expression of the callee is in sourceBuf, or in calleeBuf
   std::unique_ptr<std::string> calleeBuf;  // of code without sourceBuf
   std::vector<ForLoopHint> loops;
+  std::vector<std::vector<u32>> splits;  // locals of one name that may hold cells: a StoreLocal with aux ends the values of splits[aux - 1]
   std::vector<SwitchTable> switches;
   std::vector<EvalSite> evalSites;
   struct OsrState {
@@ -15419,7 +15420,13 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     }
     case BcOp::Swap: std::swap(peek(1), peek(2)); break;
     case BcOp::LoadLocal: push(localRef(in.imm)); break;
-    case BcOp::StoreLocal: localRef(in.imm) = top(); break;
+    case BcOp::StoreLocal:
+      localRef(in.imm) = top();
+      if (__builtin_expect(in.aux, 0))
+        for (u32 l : proto->splits[in.aux - 1])
+          if (l != in.imm)
+            localRef(l) = JS_UNDEF;
+      break;
     case BcOp::AllocUpval:
       maybeGC();
       if (!(isTag(localRef(in.imm), TAG_UPVAL) && asPtr<Upval>(localRef(in.imm))->val == JS_TDZ))
