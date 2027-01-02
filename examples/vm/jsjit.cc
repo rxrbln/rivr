@@ -10586,6 +10586,11 @@ struct JSRuntime : JSIntrinsics {
       return p->isCallable;  // as its target was when the proxy was made
     return isTag(v, TAG_FUNC);
   }
+  bool isCallable(JSVal v) const { return isCallableTarget(v) || isFnProto(v); }
+  // The function to call for v: itself, or one that calls the proxy of a function or Function.prototype. JS_UNDEF if v is
+  // not callable. Not for a value that scripts get back
+  JSVal asFunc(JSVal v) { return __builtin_expect(isTag(v, TAG_FUNC), 1) ? v : isCallable(v) ? wrapCallable(v) : JS_UNDEF; }
+  JSVal wrapCallable(JSVal v);
   JSVal superGet(JSVal proto, u32 pid, JSVal thisVal) {
     if (!isTag(proto, TAG_OBJ))
       throwNullishProp(JS_NULL, pid);
@@ -10646,7 +10651,7 @@ struct JSRuntime : JSIntrinsics {
     if (obj != receiver && (isSym(key) || !isArrayIndexKey(key))) {
       JSVal proxy;
       if (const Accessor* a = accessorOf(obj, propKeyId(key), proxy))
-        return isTag(a->getter, TAG_FUNC) ? call(a->getter, receiver, nullptr, 0) : JS_UNDEF;
+        return a->getter != JS_UNDEF ? call(a->getter, receiver, nullptr, 0) : JS_UNDEF;
       if (proxy != JS_UNDEF)
         return proxyGet(asPtr<JSObject>(proxy), key, receiver);
     }
@@ -10711,7 +10716,7 @@ struct JSRuntime : JSIntrinsics {
     gcTop = &gf;
     JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propGet);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'get' trap is not a function");
       }
@@ -10731,7 +10736,7 @@ struct JSRuntime : JSIntrinsics {
             gcTop = gf.prev;
             throwTypeError("Proxy 'get' trap result violates non-configurable non-writable invariant");
           }
-          if (hasAcc && !isTag(accessors[to][pid].getter, TAG_FUNC) && res != JS_UNDEF) {
+          if (hasAcc && accessors[to][pid].getter == JS_UNDEF && res != JS_UNDEF) {
             gcTop = gf.prev;
             throwTypeError("Proxy 'get' trap result violates non-configurable accessor invariant");
           }
@@ -10756,7 +10761,7 @@ struct JSRuntime : JSIntrinsics {
     gcTop = &gf;
     JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propSet);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'set' trap is not a function");
       }
@@ -10775,7 +10780,7 @@ struct JSRuntime : JSIntrinsics {
             gcTop = gf.prev;
             throwTypeError("Proxy 'set' trap result violates non-configurable non-writable invariant");
           }
-          if (hasAcc && !isTag(accessors[to][pid].setter, TAG_FUNC)) {
+          if (hasAcc && accessors[to][pid].setter == JS_UNDEF) {
             gcTop = gf.prev;
             throwTypeError("Proxy 'set' trap result violates non-configurable accessor invariant");
           }
@@ -10798,7 +10803,7 @@ struct JSRuntime : JSIntrinsics {
     gcTop = &gf;
     JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propHas);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'has' trap is not a function");
       }
@@ -10834,7 +10839,7 @@ struct JSRuntime : JSIntrinsics {
     gcTop = &gf;
     JSVal trap = isHiddenKey(keyVal) ? JS_UNDEF : getProp(roots[2], propDeleteProperty);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'deleteProperty' trap is not a function");
       }
@@ -10869,7 +10874,7 @@ struct JSRuntime : JSIntrinsics {
       gcTop = &gfArgs;
     JSVal trap = getProp(roots[2], propApply);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'apply' trap is not a function");
       }
@@ -10899,7 +10904,7 @@ struct JSRuntime : JSIntrinsics {
       gcTop = &gfArgs;
     JSVal trap = getProp(roots[2], propConstruct);
     if (!isNullish(trap)) {
-      if (!isTag(trap, TAG_FUNC)) {
+      if (!isCallable(trap)) {
         gcTop = gf.prev;
         throwTypeError("Proxy 'construct' trap is not a function");
       }
@@ -11095,7 +11100,7 @@ struct JSRuntime : JSIntrinsics {
         if (pit != ait->second.end()) {
           if (ic)
             ic->mega = true;
-          return isTag(pit->second.getter, TAG_FUNC) ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
+          return pit->second.getter != JS_UNDEF ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
         }
       }
     }
@@ -11141,7 +11146,7 @@ struct JSRuntime : JSIntrinsics {
             } else if (ic) {
               ic->mega = true;
             }
-            return isTag(pit->second.getter, TAG_FUNC) ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
+            return pit->second.getter != JS_UNDEF ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
           }
         }
       }
@@ -11224,7 +11229,7 @@ struct JSRuntime : JSIntrinsics {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end())
-                return isTag(pit->second.getter, TAG_FUNC) ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
+                return pit->second.getter != JS_UNDEF ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
             }
           }
           JSVal v = JS_UNDEF;
@@ -11268,7 +11273,7 @@ struct JSRuntime : JSIntrinsics {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end())
-                return isTag(pit->second.getter, TAG_FUNC) ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
+                return pit->second.getter != JS_UNDEF ? call(pit->second.getter, rec, nullptr, 0) : JS_UNDEF;
             }
           }
           JSVal v = JS_UNDEF;
@@ -11391,7 +11396,7 @@ struct JSRuntime : JSIntrinsics {
           if (ait != accessors.end()) {
             auto pit = ait->second.find(pid);
             if (pit != ait->second.end()) {
-              if (isTag(pit->second.setter, TAG_FUNC)) {
+              if (pit->second.setter != JS_UNDEF) {
                 call(pit->second.setter, rec, &val, 1);
                 return 1;
               }
@@ -11420,7 +11425,7 @@ struct JSRuntime : JSIntrinsics {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
-                if (isTag(pit->second.setter, TAG_FUNC)) {
+                if (pit->second.setter != JS_UNDEF) {
                   call(pit->second.setter, rec, &val, 1);
                   return 1;
                 }
@@ -11455,7 +11460,7 @@ struct JSRuntime : JSIntrinsics {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
-                if (isTag(pit->second.setter, TAG_FUNC)) {
+                if (pit->second.setter != JS_UNDEF) {
                   call(pit->second.setter, rec, &val, 1);
                   return 1;
                 }
@@ -11952,7 +11957,7 @@ struct JSRuntime : JSIntrinsics {
             } else if (ic) {
               ic->mega = true;
             }
-            if (isTag(pit->second.setter, TAG_FUNC)) {
+            if (pit->second.setter != JS_UNDEF) {
               call(pit->second.setter, rec, &val, 1);
               return true;
             }
@@ -12989,7 +12994,7 @@ struct JSRuntime : JSIntrinsics {
             if (ait != accessors.end()) {
               auto pit = ait->second.find(pid);
               if (pit != ait->second.end()) {
-                if (!isTag(pit->second.setter, TAG_FUNC))
+                if (pit->second.setter == JS_UNDEF)
                   return failStrict();
                 call(pit->second.setter, objVal, &val, 1);
                 return true;
@@ -13241,7 +13246,7 @@ struct JSRuntime : JSIntrinsics {
         break;
       if (objHasOwnAcc(p, pid)) {
         const auto& acc = accessors[p][pid];
-        if (isTag(acc.setter, TAG_FUNC)) {
+        if (acc.setter != JS_UNDEF) {
           call(acc.setter, globalThisVal, &val, 1);
           return true;
         }
@@ -14057,7 +14062,7 @@ struct JSRuntime : JSIntrinsics {
       pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
         JSVal retFn = getProp(r2[0], propReturn);
-        if (!isNullish(retFn) && isTag(retFn, TAG_FUNC))
+        if (isCallable(retFn))
           call(retFn, r2[0], nullptr, 0);
         errTop = ef.prev;
       } else {
@@ -14069,7 +14074,7 @@ struct JSRuntime : JSIntrinsics {
     }
     JSVal retFn = getProp(root, propReturn);
     if (!isNullish(retFn)) {
-      if (!isTag(retFn, TAG_FUNC)) {
+      if (!isCallable(retFn)) {
         gcTop = gf.prev;
         throwTypeError("Iterator return is not a function");
       }
@@ -14394,7 +14399,7 @@ static JSVal natMathRandom(JSRuntime* rt, JSVal, const JSVal*, u32) {
     rt->throwTypeError("Math.sumPrecise requires an iterable");
   JSVal iter = rt->getIterator(a[0]);
   JSVal nextFn = rt->getProp(iter, rt->propNext);
-  if (!isTag(nextFn, TAG_FUNC))
+  if (!rt->isCallable(nextFn))
     rt->throwTypeError("Iterator .next is not a function");
   JSVal roots[2] = {iter, nextFn};
   GcFrame gf{rt->gcTop, roots, 2};
@@ -14527,6 +14532,7 @@ static JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natArrayIsArray(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return (n > 0 && rt->isArrayVal(a[0])) ? JS_TRUE : JS_FALSE;
 }
+static bool isConstructorVal(const JSRuntime* rt, JSVal v);
 // Whether Array.of() and Array.from() make their result with this
 static bool isOwnArrayCtor(JSRuntime* rt, JSVal th) {
   if (!isTag(th, TAG_FUNC))
@@ -14860,7 +14866,7 @@ static JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = 
   JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
   if (isNullish(sp))
     return fromPtr(TAG_ARR, rt->newArrayOfLen(len, from));
-  if (!isTag(sp, TAG_FUNC))
+  if (!isConstructorVal(rt, sp))
     rt->throwTypeError("Symbol.species is not a constructor");
   if (plain)
     *plain = false;
@@ -15084,8 +15090,8 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 [[gnu::noinline, gnu::cold]] static JSVal natArrSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.sort called on null or undefined");
-  JSVal cmp = n > 0 ? a[0] : JS_UNDEF;
-  if (cmp != JS_UNDEF && !isTag(cmp, TAG_FUNC))
+  const JSVal cmp = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (n && a[0] != JS_UNDEF && cmp == JS_UNDEF)
     rt->throwTypeError("The comparison function must be either a function or undefined");
   if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th)))
     return arrLikeSort(rt, th, a, n);
@@ -15241,6 +15247,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   rt->gcTop = gf.prev;
   return th;
 }
+static inline JSNativeFn nativeOf(JSVal fn) { return isTag(fn, TAG_FUNC) ? asPtr<JSClosure>(fn)->native : nullptr; }
 static inline JSVal callArrCb3(JSRuntime* rt, JSClosure* ccl, JSVal cb, JSVal a0, JSVal a1, JSVal a2, JSVal thisArg = JS_UNDEF) {
   if (ccl->proto && __builtin_expect(rt->isOtherScope(ccl->proto, rt->curScope), 0)) {
     JSVal sa[] = {a0, a1, a2};
@@ -15311,9 +15318,9 @@ static inline void maybeJitArrCb(JSRuntime* rt, JSClosure* ccl, u32 len) {
 static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.map called on null or undefined");
-  if (n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Array.prototype.map callback is not a function");
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
@@ -15388,9 +15395,9 @@ static JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.filter called on null or undefined");
-  if (n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Array.prototype.filter callback is not a function");
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
@@ -15446,9 +15453,9 @@ static JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.reduce called on null or undefined");
-  if (n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Array.prototype.reduce callback is not a function");
-  JSVal cb = a[0];
   JSVal initVal = (n >= 2) ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     if (!isObjectLike(th))
@@ -15526,9 +15533,9 @@ static JSVal natArrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isNullish(th))
     rt->throwTypeError("Array.prototype.forEach called on null or undefined");
-  if (n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Array.prototype.forEach callback is not a function");
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTag(th, TAG_ARR)) {
     JSVal roots[3] = {th, cb, thisArg};
@@ -15926,9 +15933,9 @@ static JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isTa, int mode) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if ((isTa && !isTag(th, TAG_TYPED)) || n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if ((isTa && !isTag(th, TAG_TYPED)) || cb == JS_UNDEF)
     rt->throwTypeError("Array predicate method requires a function");
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   if (!isTa && !isObjectLike(th))
     th = rt->boxPrimitive(th);
@@ -16044,7 +16051,7 @@ struct ArrCopy {
   }
 };
 static JSVal natArrToSorted(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (n > 0 && a[0] != JS_UNDEF && !isTag(a[0], TAG_FUNC))
+  if (n > 0 && a[0] != JS_UNDEF && !rt->isCallable(a[0]))
     rt->throwTypeError("The comparison function must be a function or undefined");
   ArrCopy c(rt, th, "toSorted");
   c.create(c.len);
@@ -16351,7 +16358,7 @@ static JSVal natArrEntries(JSRuntime* rt, JSVal th, const JSVal*, u32) { return 
 [[gnu::noinline]] static std::vector<JSVal> typedSourceItems(JSRuntime* rt, JSVal src) {
   const JSVal symIt = rt->getProp(src, rt->propSymIterator);
   if (!isNullish(symIt)) {
-    if (!isTag(symIt, TAG_FUNC))
+    if (!rt->isCallable(symIt))
       rt->throwTypeError("Symbol.iterator is not a function");
     return rt->iterableToVec(src);
   }
@@ -16430,7 +16437,7 @@ static JSVal natTaCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return makeTypedFromArgs(rt, Kind, a, n);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natTaOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_FUNC))
+  if (!isConstructorVal(rt, th))
     rt->throwTypeError("TypedArray.of requires a constructor");
   JSVal lenV = fromNum((double)n);
   JSVal out = rt->construct(th, &lenV, 1);
@@ -16444,12 +16451,12 @@ static JSVal natTaCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return out;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natTaFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_FUNC))
+  if (!isConstructorVal(rt, th))
     rt->throwTypeError("TypedArray.from requires a constructor");
   if (n == 0 || isNullish(a[0]))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  JSVal mapFn = (n > 1 && a[1] != JS_UNDEF) ? a[1] : JS_UNDEF;
-  if (mapFn != JS_UNDEF && !isTag(mapFn, TAG_FUNC))
+  const JSVal mapFn = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
+  if (n > 1 && a[1] != JS_UNDEF && mapFn == JS_UNDEF)
     rt->throwTypeError("TypedArray.from mapfn is not a function");
   JSVal thisArg = n > 2 ? a[2] : JS_UNDEF;
   std::vector<JSVal> items = typedSourceItems(rt, a[0]);
@@ -16792,7 +16799,7 @@ static JSVal taSpeciesCtor(JSRuntime* rt, JSVal orig, u32 kind) {
   JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
   if (isNullish(sp) || sp == fromPtr(TAG_FUNC, defC))
     return JS_UNDEF;
-  if (!isTag(sp, TAG_FUNC))
+  if (!isConstructorVal(rt, sp))
     rt->throwTypeError("Symbol.species is not a constructor");
   return sp;
 }
@@ -17025,8 +17032,8 @@ static int cmpFloatElem(const void* a, const void* b) {
   if (!isTag(th, TAG_TYPED))
     return th;
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal cmp = n > 0 ? a[0] : JS_UNDEF;
-  if (cmp != JS_UNDEF && !isTag(cmp, TAG_FUNC))
+  const JSVal cmp = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (n && a[0] != JS_UNDEF && cmp == JS_UNDEF)
     rt->throwTypeError("The comparison function must be a function or undefined");
   if (t->len <= 1)
     return th;
@@ -17121,10 +17128,10 @@ static JSVal natTaWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromPtr(TAG_TYPED, out);
 }
 static JSVal natTaMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
     rt->throwTypeError("TypedArray.prototype.map requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   JSVal ov = taSpeciesCreate(rt, th, t->kind, t->len);
   JSVal roots[4] = {th, cb, thisArg, ov};
@@ -17138,10 +17145,10 @@ static JSVal natTaMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return ov;
 }
 static JSVal natTaFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
     rt->throwTypeError("TypedArray.prototype.filter requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   std::vector<JSVal> kept;
   JSVal roots[3] = {th, cb, thisArg};
@@ -17162,10 +17169,10 @@ static JSVal natTaFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return ov;
 }
 static JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isTag(th, TAG_TYPED) || cb == JS_UNDEF)
     rt->throwTypeError("TypedArray.prototype.reduce requires a function");
   JSTypedArray* t = asPtr<JSTypedArray>(th);
-  JSVal cb = a[0];
   u32 i = 0;
   JSVal acc = JS_UNDEF;
   if (n >= 2)
@@ -18332,7 +18339,7 @@ static bool defineArrAccessor(JSRuntime* rt, JSVal arr, JSVal key, JSVal fn, boo
 static JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isSet) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  if (n < 2 || !rt->isCallable(a[1]))
     rt->throwTypeError("Getter/setter must be a function");
   if (isTag(th, TAG_ARR)) {
     defineArrAccessor(rt, th, a[0], a[1], isSet);
@@ -18625,6 +18632,18 @@ static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal r = rt->call(th, thisArg, args.data(), (u32)args.size());
   rt->gcTop = gf.prev;
   return r;
+}
+static JSVal natCallWrapped(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return rt->call(rt->curNativeCl->upvals[0]->val, th, a, n); }
+[[gnu::noinline, gnu::cold]] JSVal JSRuntime::wrapCallable(JSVal v) {
+  JSVal roots[2] = {v, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 2};
+  gcTop = &gf;
+  JSClosure* const cl = newClosure(nullptr, natCallWrapped, 1);
+  roots[1] = fromPtr(TAG_FUNC, cl);
+  cl->upvals[0] = newUpval(v);
+  wbClosure(cl);
+  gcTop = gf.prev;
+  return roots[1];
 }
 static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSClosure* cl = rt->curNativeCl;
@@ -23232,7 +23251,8 @@ static JSVal natMapClear(JSRuntime*, JSVal th, const JSVal*, u32) {
   auto* m = asNativeVal<JSMap, NK_MAP>(th);
   if (!m)
     rt->throwTypeError("Map.prototype.getOrInsertComputed called on non-Map");
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  const JSVal cb = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Map.prototype.getOrInsertComputed requires a callback function");
   JSVal k = a[0];
   if (isNum(k) && asNum(k) == 0.0)
@@ -23240,7 +23260,7 @@ static JSVal natMapClear(JSRuntime*, JSVal th, const JSVal*, u32) {
   int64_t idx = m->findIdx(k);
   if (idx >= 0)
     return m->entries[(size_t)idx].second;
-  JSVal roots[3] = {th, k, a[1]};
+  JSVal roots[3] = {th, k, cb};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   JSVal v = rt->call(roots[2], JS_UNDEF, &roots[1], 1);
@@ -23286,9 +23306,10 @@ static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* m = asNativeVal<JSMap, NK_MAP>(th);
   if (!m)
     rt->throwTypeError("Map.prototype.forEach called on incompatible receiver");
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Map.prototype.forEach callback is not a function");
-  JSVal cb = a[0], thisArg = n > 1 ? a[1] : JS_UNDEF;
+  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
@@ -23302,9 +23323,10 @@ static JSVal natMapForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 
 static JSVal natMapGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  const JSVal cb = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Map.groupBy requires an iterable and callback function");
-  JSVal itemsArg = a[0], cb = a[1];
+  JSVal itemsArg = a[0];
   JSObject* mo = rt->newObject(0, rt->mapProto);
   auto* m = attachNative<JSMap, NK_MAP>(mo);
   JSVal mv = fromPtr(TAG_OBJ, mo);
@@ -23397,9 +23419,10 @@ static JSVal natSetForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* s = asNativeVal<JSSet, NK_SET>(th);
   if (!s)
     rt->throwTypeError("Set.prototype.forEach called on incompatible receiver");
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Set.prototype.forEach callback is not a function");
-  JSVal cb = a[0], thisArg = n > 1 ? a[1] : JS_UNDEF;
+  JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
@@ -23454,7 +23477,7 @@ static SetLike getSetLike(JSRuntime* rt, JSVal v) {
     rt->throwRangeError("Invalid Set-like size");
   JSVal hf = rt->getProp(v, rt->internProp("has"));
   JSVal kf = rt->getProp(v, rt->internProp("keys"));
-  if (!isTag(hf, TAG_FUNC) || !isTag(kf, TAG_FUNC))
+  if (!rt->isCallable(hf) || !rt->isCallable(kf))
     rt->throwTypeError("Set-like object must provide has() and keys()");
   return SetLike{nullptr, v, sz, hf, kf};
 }
@@ -23745,9 +23768,10 @@ static JSVal natObjectFromEntries(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return ov;
 }
 static JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  const JSVal cb = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Object.groupBy requires an iterable and callback function");
-  JSVal itemsArg = a[0], cb = a[1];
+  JSVal itemsArg = a[0];
   JSObject* o = rt->newObject(0, nullptr);
   o->proto = nullptr;
   JSVal ov = fromPtr(TAG_OBJ, o);
@@ -23894,9 +23918,9 @@ static bool definePropertyDesc(JSRuntime* rt, JSVal objVal, JSVal keyVal, JSVal 
     rt->throwTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
   JSVal dGet = hasGet ? descGet("get") : JS_UNDEF;
   JSVal dSet = hasSet ? descGet("set") : JS_UNDEF;
-  if (hasGet && dGet != JS_UNDEF && !isTag(dGet, TAG_FUNC))
+  if (hasGet && dGet != JS_UNDEF && !rt->isCallable(dGet))
     rt->throwTypeError("Getter must be a function");
-  if (hasSet && dSet != JS_UNDEF && !isTag(dSet, TAG_FUNC))
+  if (hasSet && dSet != JS_UNDEF && !rt->isCallable(dSet))
     rt->throwTypeError("Setter must be a function");
   JSVal dVal = hasVal ? descGet("value") : JS_UNDEF;
   bool dW = hasW ? isTruthy(descGet("writable")) : false;
@@ -25208,7 +25232,8 @@ static JSVal natWeakMapDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
   auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
   if (!wm)
     rt->throwTypeError("WeakMap.prototype.getOrInsertComputed called on non-WeakMap");
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  const JSVal cb = n > 1 ? rt->asFunc(a[1]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("WeakMap.prototype.getOrInsertComputed requires a callback function");
   JSVal k = a[0];
   if (!isObjectLike(k))
@@ -25216,7 +25241,7 @@ static JSVal natWeakMapDelete(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
   auto it = wm->entries.find(k);
   if (it != wm->entries.end())
     return it->second;
-  JSVal roots[3] = {th, k, a[1]};
+  JSVal roots[3] = {th, k, cb};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
   JSVal v = rt->call(roots[2], JS_UNDEF, &roots[1], 1);
@@ -25278,11 +25303,12 @@ static JSVal natWeakRefDeref(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return wr->target;
 }
 static JSVal natFinRegCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("FinalizationRegistry: cleanup must be a function");
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->finRegProto);
-  attachNative<JSFinalizationReg, NK_FINALIZATION_REG>(o)->cleanupCb = a[0];
+  attachNative<JSFinalizationReg, NK_FINALIZATION_REG>(o)->cleanupCb = cb;
   rt->liveFinRegs.push_back(o);
   return fromPtr(TAG_OBJ, o);
 }
@@ -26005,9 +26031,9 @@ static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal
     JSObject* d = asPtr<JSObject>(desc);
     if (rt->objHasOwn(d, pidGet) || rt->objHasOwn(d, pidSet)) {
       const JSVal setter = rt->getObjProp(d, pidSet);
-      if (isTag(setter, TAG_FUNC))
+      if (setter != JS_UNDEF)
         rt->call(setter, roots[3], &roots[2], 1);
-      return done(isTag(setter, TAG_FUNC));
+      return done(setter != JS_UNDEF);
     }
     if (!isTruthy(rt->getObjProp(d, pidWritable)))
       return done(false);
@@ -26069,7 +26095,7 @@ JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propGetProtoOf);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'getPrototypeOf' trap is not a function");
     JSVal res = call(trap, handler, &target, 1);
     if (res != JS_NULL && !isObjectLike(res))
@@ -26091,7 +26117,7 @@ bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propSetProtoOf);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'setPrototypeOf' trap is not a function");
     JSVal a[2] = {target, proto};
     bool ok = isTruthy(call(trap, handler, a, 2));
@@ -26112,7 +26138,7 @@ bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propIsExtensible);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'isExtensible' trap is not a function");
     bool res = isTruthy(call(trap, handler, &target, 1));
     bool tgtExt = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
@@ -26130,7 +26156,7 @@ bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propPreventExtensions);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'preventExtensions' trap is not a function");
     bool res = isTruthy(call(trap, handler, &target, 1));
     if (res && natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE)
@@ -26152,7 +26178,7 @@ JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   JSVal trap = getProp(handler, propGetOwnPropDesc);
   bool isGlobalProxy = (isTag(globalThisVal, TAG_OBJ) && pObj == asPtr<JSObject>(globalThisVal));
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'getOwnPropertyDescriptor' trap is not a function");
     JSVal a[2] = {target, keyVal};
     JSVal res = call(trap, handler, a, 2);
@@ -26207,7 +26233,7 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propDefineProperty);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'defineProperty' trap is not a function");
     JSVal a[3] = {target, keyVal, descVal};
     bool ok = isTruthy(call(trap, handler, a, 3));
@@ -26257,7 +26283,7 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
   JSVal target = pr->target, handler = pr->handler;
   JSVal trap = getProp(handler, propOwnKeys);
   if (!isNullish(trap)) {
-    if (!isTag(trap, TAG_FUNC))
+    if (!isCallable(trap))
       throwTypeError("Proxy 'ownKeys' trap is not a function");
     JSVal raw = call(trap, handler, &target, 1);
     if (!isObjectLike(raw))
@@ -26468,7 +26494,7 @@ JSVal JSRuntime::getAsyncIterator(JSVal iterable) {
     if (auto* g = asNative<JSGenObj, NK_GEN>(o); g && g->isAsyncGen)
       return iterable;
     JSVal afn = getObjProp(o, propSymAsyncIterator);
-    if (isTag(afn, TAG_FUNC))
+    if (isCallable(afn))
       return call(afn, iterable, nullptr, 0);
   }
   JSVal syncIter = getIterator(iterable);
@@ -26525,9 +26551,9 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
       return iterable;
   }
   JSVal fn = getProp(iterable, propSymIterator);
-  if (!isTag(fn, TAG_FUNC))
+  if (!isCallable(fn))
     throwNotIterable(iterable);
-  JSNativeFn nat = asPtr<JSClosure>(fn)->native;
+  JSNativeFn nat = nativeOf(fn);
   if (((isTag(iterable, TAG_ARR) || isTag(iterable, TAG_TYPED)) && nat == natArrIter) ||
       (isTag(iterable, TAG_STR) && (nat == natStrIter || nat == natArrIter)))
     return makeArrayIter(iterable);
@@ -26555,11 +26581,11 @@ static JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return set
   GcFrame gf{gcTop, roots, 5};
   gcTop = &gf;
   JSVal fn = getProp(roots[0], propSymIterator);
-  if (!isTag(fn, TAG_FUNC)) {
+  if (!isCallable(fn)) {
     gcTop = gf.prev;
     throwNotIterable(roots[0]);
   }
-  JSNativeFn nat = asPtr<JSClosure>(fn)->native;
+  JSNativeFn nat = nativeOf(fn);
   if (nat == natArrIter || nat == natStrIter) {
     if (isTag(roots[0], TAG_ARR) && nat == natArrIter) {
       JSArray* a = asPtr<JSArray>(roots[0]);
@@ -26667,12 +26693,12 @@ static void iterClose(JSRuntime* rt, JSVal iter) {
   if (!isTag(iter, TAG_OBJ))
     return;
   JSVal retFn = rt->getProp(iter, rt->internProp("return"));
-  if (isTag(retFn, TAG_FUNC))
+  if (rt->isCallable(retFn))
     rt->call(retFn, iter, nullptr, 0);
 }
 static JSVal iterStep(JSRuntime* rt, JSVal iter, bool& done) {
   JSVal nextFn = rt->getProp(iter, rt->propNext);
-  if (!isTag(nextFn, TAG_FUNC))
+  if (!rt->isCallable(nextFn))
     rt->throwTypeError("Iterator .next is not a function");
   JSVal res = rt->call(nextFn, iter, nullptr, 0);
   if (!isObjectLike(res))
@@ -26758,11 +26784,11 @@ static JSVal getIteratorFlattenable(JSRuntime* rt, JSVal obj, bool allowStrings)
   if (!isObjectLike(obj))
     rt->throwNotIterable(obj);
   JSVal symFn = rt->getProp(obj, rt->propSymIterator);
-  if (isTag(symFn, TAG_FUNC))
+  if (rt->isCallable(symFn))
     return rt->call(symFn, obj, nullptr, 0);
   if (symFn == JS_UNDEF || symFn == JS_NULL) {
     JSVal nf = rt->getProp(obj, rt->propNext);
-    if (isTag(nf, TAG_FUNC))
+    if (rt->isCallable(nf))
       return obj;
   }
   rt->throwNotIterable(obj);
@@ -26873,7 +26899,7 @@ static JSVal natIteratorFrom(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (!isObjectLike(a[i]))
       rt->throwTypeError("Iterator.concat requires iterable objects");
     JSVal symFn = rt->getProp(a[i], rt->propSymIterator);
-    if (!isTag(symFn, TAG_FUNC))
+    if (!rt->isCallable(symFn))
       rt->throwTypeError("Iterator.concat argument is not iterable");
     pairs->data[i * 2] = a[i];
     pairs->data[i * 2 + 1] = symFn;
@@ -26911,9 +26937,10 @@ static JSVal natIterMapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   return rt->makeIterResult(mv, false);
 }
 static JSVal natIterMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.map requires a function");
-  JSVal uvs[4] = {th, JS_FALSE, a[0], fromNum(0.0)};
+  JSVal uvs[4] = {th, JS_FALSE, cb, fromNum(0.0)};
   return makeIterWrapper(rt, natIterMapNext, 4, uvs);
 }
 static JSVal natIterFilterNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
@@ -26935,9 +26962,10 @@ static JSVal natIterFilterNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   }
 }
 static JSVal natIterFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.filter requires a function");
-  JSVal uvs[4] = {th, JS_FALSE, a[0], fromNum(0.0)};
+  JSVal uvs[4] = {th, JS_FALSE, cb, fromNum(0.0)};
   return makeIterWrapper(rt, natIterFilterNext, 4, uvs);
 }
 static double parseIterLimit(JSRuntime* rt, const JSVal* a, u32 n, const char* nm) {
@@ -27030,9 +27058,10 @@ static JSVal natIterFlatMapNext(JSRuntime* rt, JSVal, const JSVal*, u32) {
   }
 }
 static JSVal natIterFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.flatMap requires a function");
-  JSVal uvs[5] = {th, JS_FALSE, a[0], fromNum(0.0), JS_UNDEF};
+  JSVal uvs[5] = {th, JS_FALSE, cb, fromNum(0.0), JS_UNDEF};
   return makeIterWrapper(rt, natIterFlatMapNext, 5, uvs);
 }
 static JSVal natIterToArray(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -27053,9 +27082,10 @@ static JSVal natIterToArray(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return roots[1];
 }
 static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.forEach requires a function");
-  JSVal roots[2] = {th, a[0]};
+  JSVal roots[2] = {th, cb};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   double idx = 0.0;
@@ -27071,9 +27101,9 @@ static JSVal natIterForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.reduce requires a function");
-  JSVal cb = a[0];
   double idx = 0.0;
   JSVal acc = JS_UNDEF;
   if (n >= 2) {
@@ -27100,9 +27130,10 @@ static JSVal natIterReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return roots[2];
 }
 static JSVal natIterSome(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.some requires a function");
-  JSVal roots[2] = {th, a[0]};
+  JSVal roots[2] = {th, cb};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   double idx = 0.0;
@@ -27122,9 +27153,10 @@ static JSVal natIterSome(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_FALSE;
 }
 static JSVal natIterEvery(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.every requires a function");
-  JSVal roots[2] = {th, a[0]};
+  JSVal roots[2] = {th, cb};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   double idx = 0.0;
@@ -27144,9 +27176,10 @@ static JSVal natIterEvery(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_TRUE;
 }
 static JSVal natIterFind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isObjectLike(th) || n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (!isObjectLike(th) || cb == JS_UNDEF)
     rt->throwTypeError("Iterator.prototype.find requires a function");
-  JSVal roots[2] = {th, a[0]};
+  JSVal roots[2] = {th, cb};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   double idx = 0.0;
@@ -27213,7 +27246,7 @@ static JSVal dispUseImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool is
   } else {
     fn = rt->getProp(val, rt->propSymDispose);
   }
-  if (!isTag(fn, TAG_FUNC))
+  if (!rt->isCallable(fn))
     rt->throwTypeError("Object does not have a dispose method");
   ds->stack.push_back(JSDisposableStack::Entry{val, fn, false, isAsyncFn});
   JSRuntime::wbObj(asPtr<JSObject>(th));
@@ -27227,7 +27260,7 @@ static JSVal dispAdoptImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool 
     rt->throwRefError("DisposableStack has already been disposed");
   JSVal val = n > 0 ? a[0] : JS_UNDEF;
   JSVal fn = n > 1 ? a[1] : JS_UNDEF;
-  if (!isTag(fn, TAG_FUNC))
+  if (!rt->isCallable(fn))
     rt->throwTypeError("onDispose must be a function");
   ds->stack.push_back(JSDisposableStack::Entry{val, fn, true, isAsync});
   JSRuntime::wbObj(asPtr<JSObject>(th));
@@ -27240,7 +27273,7 @@ static JSVal dispDeferImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool 
   if (ds->disposed)
     rt->throwRefError("DisposableStack has already been disposed");
   JSVal fn = n > 0 ? a[0] : JS_UNDEF;
-  if (!isTag(fn, TAG_FUNC))
+  if (!rt->isCallable(fn))
     rt->throwTypeError("onDispose must be a function");
   ds->stack.push_back(JSDisposableStack::Entry{JS_UNDEF, fn, false, isAsync});
   JSRuntime::wbObj(asPtr<JSObject>(th));
@@ -27508,7 +27541,8 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
   }
   if (isTag(roots[1], TAG_OBJ) || isTag(roots[1], TAG_FUNC)) {
     JSVal thenFn = getProp(roots[1], propThen);
-    if (isTag(thenFn, TAG_FUNC)) {
+    if (const JSVal f = asFunc(thenFn); f != JS_UNDEF) {
+      thenFn = f;
       roots[2] = thenFn;
       auto [resFn, rejFn] = makeResolveRejectPair(this, pObj);
       Microtask mt;
@@ -27576,8 +27610,8 @@ JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected
   GcFrame gf{gcTop, roots, 3};
   gcTop = &gf;
   JSObject* child = newPromise();
-  JSVal fFn = isTag(onFulfilled, TAG_FUNC) ? onFulfilled : JS_UNDEF;
-  JSVal rFn = isTag(onRejected, TAG_FUNC) ? onRejected : JS_UNDEF;
+  JSVal fFn = asFunc(onFulfilled);
+  JSVal rFn = asFunc(onRejected);
   if (auto* pr = asNative<JSPromise, NK_PROMISE>(pObj)) {
     pr->handled = true;
     if (pr->state == JSPromise::P_PENDING) {
@@ -27764,9 +27798,10 @@ void JSRuntime::runEventLoop() {
 }
 
 static JSVal natPromiseCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("Promise resolver is not a function");
-  JSVal roots[4] = {JS_UNDEF, a[0], JS_UNDEF, JS_UNDEF};
+  JSVal roots[4] = {JS_UNDEF, cb, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
   JSObject* p = rt->newPromise();
@@ -27807,10 +27842,9 @@ static void newPromiseOf(JSRuntime* rt, JSVal ctor, JSVal* out) {
   out[1] = execCl->upvals[0]->val;
   out[2] = execCl->upvals[1]->val;
   rt->gcTop = gf.prev;
-  if (!isTag(out[1], TAG_FUNC) || !isTag(out[2], TAG_FUNC))
+  if (!rt->isCallable(out[1]) || !rt->isCallable(out[2]))
     rt->throwTypeError("Promise resolve or reject function is not callable");
 }
-static bool isConstructorVal(const JSRuntime* rt, JSVal v);
 // Whether a static method of Promise works for a class that extends it
 static bool isPromiseClass(JSRuntime* rt, JSVal th) { return th != JS_UNDEF && th != fromPtr(TAG_FUNC, rt->promiseCtor) && isConstructorVal(rt, th); }
 // The methods that wait for several promises, or call a function: errors reject the promise, which has the class of `this`
@@ -27872,7 +27906,7 @@ static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       rt->throwTypeError("Species constructor is not an object");
     JSVal sp = rt->getProp(ctor, rt->propSymSpecies);
     if (!isNullish(sp) && sp != fromPtr(TAG_FUNC, rt->promiseCtor)) {
-      if (!isTag(sp, TAG_FUNC))
+      if (!isConstructorVal(rt, sp))
         rt->throwTypeError("Symbol.species is not a constructor");
       JSVal roots[6] = {th, onF, onR, JS_UNDEF, JS_UNDEF, JS_UNDEF};
       GcFrame gf{rt->gcTop, roots, 6};
@@ -27984,9 +28018,9 @@ static JSVal natFinOnRejected(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natPromiseFinally(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!asNativeVal<JSPromise, NK_PROMISE>(th))
     rt->throwTypeError("Promise.prototype.finally called on non-Promise");
-  JSVal fn = n > 0 ? a[0] : JS_UNDEF;
-  if (!isTag(fn, TAG_FUNC))
-    return callThen(rt, th, fn, fn);
+  const JSVal fn = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (fn == JS_UNDEF)
+    return callThen(rt, th, n ? a[0] : JS_UNDEF, n ? a[0] : JS_UNDEF);
   JSVal roots[4] = {th, fn, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
@@ -28219,7 +28253,8 @@ static JSVal natPromiseTry(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal pv = fromPtr(TAG_OBJ, p);
   GcFrame gf{rt->gcTop, &pv, 1};
   rt->gcTop = &gf;
-  if (n == 0 || !isTag(a[0], TAG_FUNC)) {
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF) {
     rt->rejectPromise(p, rt->newErrorObj("TypeError", "Promise.try requires a function"));
     rt->gcTop = gf.prev;
     return pv;
@@ -28227,7 +28262,7 @@ static JSVal natPromiseTry(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal r = rt->call(a[0], JS_UNDEF, n > 1 ? a + 1 : nullptr, n > 1 ? n - 1 : 0);
+    JSVal r = rt->call(cb, JS_UNDEF, n > 1 ? a + 1 : nullptr, n > 1 ? n - 1 : 0);
     rt->errTop = ef.prev;
     rt->resolvePromise(p, r);
   } else {
@@ -28704,9 +28739,9 @@ static JSVal natUrlParamsIter(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 static JSVal natUrlParamsForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* up = requireUrlParams(rt, th);
-  if (n < 1 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("URLSearchParams.forEach requires a callback");
-  JSVal cb = a[0];
   JSVal thisArg = n > 1 ? a[1] : JS_UNDEF;
   JSVal roots[3] = {th, cb, thisArg};
   GcFrame gfOuter{rt->gcTop, roots, 3};
@@ -28906,16 +28941,18 @@ static JSVal natUrlGetSearchParams(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 
 static JSVal natQueueMicrotask(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("queueMicrotask requires a function");
   Microtask mt;
   mt.kind = 0;
-  mt.fn = a[0];
+  mt.fn = cb;
   rt->enqueueMicrotask(mt);
   return JS_UNDEF;
 }
 static JSVal natSetTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("setTimeout requires a callback function");
   double d = n > 1 ? toNumber(a[1]) : 0.0;
   if (!std::isfinite(d) || d < 0.0)
@@ -28925,7 +28962,7 @@ static JSVal natSetTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   tm.seq = rt->nextTimerSeq++;
   tm.delayMs = d;
   tm.fireAtMs = vmNowMs() + d;
-  tm.fn = a[0];
+  tm.fn = cb;
   tm.alsSnap = rt->alsContext;
   for (u32 i = 2; i < n; i++)
     tm.args.push_back(a[i]);
@@ -28934,7 +28971,8 @@ static JSVal natSetTimeout(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return makeTimerHandleObj(rt, id);
 }
 static JSVal natSetInterval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("setInterval requires a callback function");
   double d = n > 1 ? toNumber(a[1]) : 1.0;
   if (!std::isfinite(d) || d < 1.0)
@@ -28946,7 +28984,7 @@ static JSVal natSetInterval(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   tm.fireAtMs = vmNowMs() + d;
   tm.intervalMs = d;
   tm.isInterval = true;
-  tm.fn = a[0];
+  tm.fn = cb;
   tm.alsSnap = rt->alsContext;
   for (u32 i = 2; i < n; i++)
     tm.args.push_back(a[i]);
@@ -30182,11 +30220,12 @@ static JSVal procWriteStream(JSRuntime* rt, FILE* fp, const JSVal* a, u32 n) {
 static JSVal natStdoutWrite(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return procWriteStream(rt, stdout, a, n); }
 static JSVal natStderrWrite(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return procWriteStream(rt, stderr, a, n); }
 static JSVal natProcNextTick(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("process.nextTick requires a function");
   Microtask mt;
   mt.kind = 3;
-  mt.fn = a[0];
+  mt.fn = cb;
   mt.alsSnap = rt->alsContext;
   for (u32 i = 1; i < n; i++)
     mt.args.push_back(a[i]);
@@ -30213,7 +30252,7 @@ static JSVal natEventEmitterCtor(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 static JSVal eeAddImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool once) {
   auto* ee = ensureEventEmitter(rt, th);
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  if (n < 2 || !rt->isCallable(a[1]))
     rt->throwTypeError("Listener must be a function");
   JSVal ev = a[0];
   for (auto& kv : ee->events)
@@ -30382,7 +30421,7 @@ static JSVal natEventTargetCtor(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_OBJ, o);
 }
 static JSVal natEtAddListener(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (n < 2 || !isTag(a[1], TAG_FUNC))
+  if (n < 2 || !isObjectLike(a[1]))
     return JS_UNDEF;
   auto* et = getEventTarget(rt, th, true);
   if (!et)
@@ -30448,7 +30487,10 @@ static JSVal natEtDispatchEvent(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
   for (JSVal fn : toCall) {
     if (isTruthy(rt->getObjProp(evObj, stopPid)))
       break;
-    rt->call(fn, th, &a[0], 1);
+    if (rt->isCallable(fn))
+      rt->call(fn, th, &a[0], 1);
+    else
+      rt->call(rt->getProp(fn, rt->internProp("handleEvent")), fn, &a[0], 1);
   }
   bool prevented = isTruthy(rt->getObjProp(evObj, rt->internProp("defaultPrevented")));
   rt->gcTop = gf.prev;
@@ -30486,7 +30528,7 @@ static void triggerAbortSignal(JSRuntime* rt, JSObject* sigObj, bool hasReason, 
     GcFrame evf{rt->gcTop, &ev, 1};
     rt->gcTop = &evf;
     const JSVal handler = asNativeVal<JSAbortSignal, NK_ABORT_SIGNAL>(sv)->onabort;
-    if (isTag(handler, TAG_FUNC))
+    if (rt->isCallable(handler))
       rt->call(handler, sv, &ev, 1);
     natEtDispatchEvent(rt, sv, &ev, 1);
     rt->gcTop = evf.prev;
@@ -30512,9 +30554,9 @@ static JSVal natAbortSignalGetOnAbort(JSRuntime* rt, JSVal th, const JSVal*, u32
   auto* as = asNativeVal<JSAbortSignal, NK_ABORT_SIGNAL>(th);
   return as ? as->onabort : JS_NULL;
 }
-static JSVal natAbortSignalSetOnAbort(JSRuntime*, JSVal th, const JSVal* a, u32 n) {
+static JSVal natAbortSignalSetOnAbort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (auto* as = asNativeVal<JSAbortSignal, NK_ABORT_SIGNAL>(th)) {
-    as->onabort = (n > 0 && isTag(a[0], TAG_FUNC)) ? a[0] : JS_NULL;
+    as->onabort = (n > 0 && rt->isCallable(a[0])) ? a[0] : JS_NULL;
     JSRuntime::wbObjVal(asPtr<JSObject>(th), as->onabort);
   }
   return JS_UNDEF;
@@ -37807,9 +37849,9 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   if (isNullish(v))
     rt->throwNotIterable(v);
   JSVal fn = rt->getProp(v, rt->propSymIterator);
-  if (!isTag(fn, TAG_FUNC))
+  if (!rt->isCallable(fn))
     rt->throwNotIterable(v);
-  JSNativeFn nat = asPtr<JSClosure>(fn)->native;
+  JSNativeFn nat = nativeOf(fn);
   if (nat == natArrIter) {
     if (isTag(v, TAG_ARR) || isTag(v, TAG_TYPED))
       return v;
@@ -87995,6 +88037,23 @@ var bad = [];
   T("sort", [[0, 1, 3], [3, 1, 0], [0, 1, 3, 1], "0,1,2"], () => { Array.prototype[1] = 0; try { const k = [3, , 1], own = [3, , 1].sort(); return [[3, , 1].sort(), [3, , 1].sort((a, b) => b - a), [...k.toSorted(), k.sort()[1]], Object.keys(own).join()]; } finally { delete Array.prototype[1]; } }); }
 )JS";
 
+// A proxy of a function, and Function.prototype, can be called like one by everything that calls
+static const char* const kCallableScript = R"JS(
+var bad = [];
+{ const px = f => new Proxy(f, {}), id = px(x => x), yes = px(() => true), add = px((a, b) => a + b), desc = px((a, b) => b - a), A = [3, 1, 2], U = new Uint8Array(A), log = [];
+  const T = (n, f, want) => { let r; try { r = f(); } catch (e) { r = e.name; } if (String(r) !== want) bad.push(n + ": " + String(r).slice(0, 80)); };
+  for (const X of [A, U]) { T("each", () => { let n = 0; X.forEach(px(v => { n += v; })); return n; }, "6"); T("map", () => X.map(px(x => x * 2)), "6,2,4"); T("filter", () => X.filter(px(x => x > 1)), "3,2"); T("tests", () => [X.some(yes), X.every(yes), X.find(yes), X.findIndex(yes), X.findLast(yes), X.findLastIndex(yes)], "true,true,3,0,2,2"); T("reduce", () => X.reduce(add) + X.reduceRight(add, 1), "13"); T("sort", () => [X.slice().sort(desc), X.toSorted(desc)], "3,2,1,3,2,1"); T("from", () => X.constructor.from([1, 2], px(x => x + 1)), "2,3"); }
+  T("like an array", () => [A.flatMap(px(x => [x, x])), Array.prototype.map.call({ length: 2, 0: 1, 1: 2 }, id)], "3,3,1,1,2,2,1,2"); T("collections", () => { let n = 0; new Map([[1, 2]]).forEach(px(v => { n += v; })); new Set([5]).forEach(px(v => { n += v; })); return n + new Map().getOrInsertComputed(1, px(() => 3)) + new WeakMap().getOrInsertComputed({}, px(() => 4)); }, "14"); T("groups", () => JSON.stringify([Object.groupBy(A, px(x => x % 2)), [...Map.groupBy(A, px(x => x % 2))]]), '[{"0":[2],"1":[3,1]},[[1,[3,1]],[0,[2]]]]');
+  T("iterators", () => { const I = () => A.values(); let n = 0; I().forEach(px(v => { n += v; })); return [[...I().map(px(x => x + 1))], [...I().filter(px(x => x > 1))], [...I().flatMap(px(x => [x]))], I().some(yes), I().every(yes), I().find(yes), I().reduce(add), n]; }, "4,2,3,3,2,3,1,2,true,true,3,6,6");
+  T("iterable", () => [[...{ [Symbol.iterator]: px(() => [1, 2].values()) }], [...new Map({ [Symbol.iterator]: px(() => [[1, 2]].values()) })], Iterator.from({ next: px(() => ({ done: true })) }).toArray().length, Array.from({ [Symbol.iterator]: px(() => [4].values()) }), new Uint8Array({ [Symbol.iterator]: px(() => [5].values()) })], "1,2,1,2,0,4,5"); T("iterator closed", () => { let c = 0; const [a] = { [Symbol.iterator]: px(() => ({ next: px(() => ({ value: 7, done: false })), return: px(() => (c++, {})) })) }; for (const x of { [Symbol.iterator]: px(() => ({ next: px(() => ({ value: 7, done: false })), return: px(() => (c++, {})) })) }) break; return a + "" + c; }, "72");
+  T("accessors", () => { let v = 0; const q = Object.defineProperty({}, "x", { get: px(() => v), set: px(w => { v = w; }), configurable: true }), r = Object.create(q), c = {}; for (let i = 0; i < 300; i++) q.x = q.x + 1; r.x = r.x + 1; c.__defineGetter__("y", px(() => 4)); class Z { } Object.defineProperty(Z.prototype, "y", { get: px(function () { return this.w; }) }); const z = new Z(); z.w = 8; let s = 0; for (let i = 0; i < 300; i++) s += z.y; return [v, c.y, s, typeof Object.getOwnPropertyDescriptor(q, "x").get, Reflect.set(q, "x", 1), q.x]; }, "301,4,2400,function,true,1");
+  T("traps", () => { const p = new Proxy(function () { }, { get: px(() => 11), has: px(() => true), set: px(() => true), deleteProperty: px(() => true), ownKeys: px(() => ["prototype"]), apply: px(() => 12), construct: px(() => ({ k: 13 })), getPrototypeOf: px(() => null) }); p.q = 1; return [p.zz, "b" in p, delete p.z, p(), new p().k, Object.getPrototypeOf(p), Reflect.ownKeys(p)]; }, "11,true,true,12,13,,prototype"); T("species", () => { class S extends Array { static get [Symbol.species]() { return px(Array); } } class V extends Uint8Array { static get [Symbol.species]() { return px(Uint8Array); } } return [new S(1, 2).map(x => x), new V([1, 2]).slice(1), px(Uint8Array).of(5), px(Uint8Array).from([6])]; }, "1,2,2,5,6");
+  T("not a constructor", () => { class S extends Array { static get [Symbol.species]() { return () => [1]; } } return new S(1, 2).map(x => x); }, "TypeError"); T("set methods", () => [...new Set([1, 2]).intersection({ size: 1, has: px(x => x === 2), keys: px(() => [2].values()) })], "2"); T("dispose", () => { let n = 0; const s = new DisposableStack(); s.defer(px(() => { n++; })); s.adopt(1, px(v => { n += v; })); s.use({ [Symbol.dispose]: px(() => { n++; }) }); s.dispose(); return n; }, "3"); T("Function.prototype", () => [1, 2].map(Function.prototype).length + "" + [2, 1].sort(Function.prototype), "22,1");
+  T("no callable", () => [() => A.map(new Proxy({}, {})), () => queueMicrotask(new Proxy({}, {})), () => queueMicrotask({}), () => new Promise({}), () => A.sort(new Proxy({}, {})), () => A.sort(null), () => Object.defineProperty({}, "x", { get: new Proxy({}, {}) }), () => { const r = Proxy.revocable(() => 1, {}); r.revoke(); return A.map(r.proxy); }].map(f => { try { return f(); } catch (e) { return e.name; } }).join(), Array(8).fill("TypeError").join()); T("registry", () => typeof new FinalizationRegistry(id), "object"); T("timers", () => { clearTimeout(setTimeout(id, 1)); clearInterval(setInterval(id, 1)); return 1; }, "1");
+  new Promise(px(r => r(1))).then(px(v => log.push("then" + v))).finally(px(() => log.push("finally"))); Promise.reject(2).catch(px(v => log.push("catch" + v))); Promise.resolve({ then: px(r => r("thenable")) }).then(v => log.push(v)); Promise.try(px(v => { log.push("try" + v); }), 5); queueMicrotask(px(function () { log.push("task" + arguments.length); })); (async () => { log.push("await" + await { then: px(r => r(9)) }); for await (const x of { [Symbol.asyncIterator]: px(() => ({ next: px(async () => ({ done: true })) })) }); log.push("loop"); })();
+  (async () => { for (let i = 0; i < 40; i++) await 0; if (log.sort().join() !== "await9,catch2,finally,loop,task0,then1,thenable,try5") bad.push("jobs: " + log); })(); }
+)JS";
+
 // Properties that come and go while a for-in loop runs
 static const char* const kForInScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); };
@@ -97356,6 +97415,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
     ok &= runScriptRegressions("for-in", {kForInScript}, verifyIr);
     ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
+    ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runDeadFunctionTest();
     ok &= runGiveBackTest();
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls

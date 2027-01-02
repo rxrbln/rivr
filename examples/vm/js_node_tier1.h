@@ -1026,14 +1026,15 @@ static JSVal makeTimerHandleObj(JSRuntime* rt, u32 id) {
 }
 
 static JSVal natSetImmediate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_FUNC))
+  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
+  if (cb == JS_UNDEF)
     rt->throwTypeError("setImmediate requires a callback function");
   JSTimer tm;
   tm.id = rt->nextTimerId++;
   tm.seq = rt->nextTimerSeq++;
   tm.delayMs = 0.0;
   tm.fireAtMs = vmNowMs();
-  tm.fn = a[0];
+  tm.fn = cb;
   tm.alsSnap = rt->alsContext;
   for (u32 i = 1; i < n; i++)
     tm.args.push_back(a[i]);
