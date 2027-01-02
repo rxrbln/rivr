@@ -492,7 +492,8 @@ struct VmBigInt {
     if (b == e)
       return fail();
     uint32_t base = autoMode ? 10u : (uint32_t)radix;
-    if (autoMode && b + 1 < e && sv[b] == '0') {
+    const bool hasSign = b > 0 && (sv[b - 1] == '+' || sv[b - 1] == '-');
+    if (autoMode && !hasSign && b + 1 < e && sv[b] == '0') {
       char p = sv[b + 1];
       if (p == 'x' || p == 'X') {
         base = 16;

@@ -521,7 +521,7 @@ inline double vmFastFmod(double a, double b) {
   return std::fmod(a, b);
 }
 
-// Fast exact pow for common exponents (0.5, 2.0, +0, small positive integers).
+// pow() without the call where the result is exact or rounded only once, so that it is the same everywhere
 inline double vmFastPow(double a, double b) {
   if (b == 0.5 && a >= 0.0)
     return a == 0.0 ? 0.0 : std::sqrt(a);
@@ -529,7 +529,7 @@ inline double vmFastPow(double a, double b) {
     return a * a;
   if (a == 0.0 && b > 0.0 && !std::signbit(a))
     return 0.0;
-  if (a > 0.0 && std::isfinite(a) && b >= 1.0 && b <= 1024.0) {
+  if (a > 0.0 && a < 9007199254740992.0 && a == (double)(int64_t)a && b >= 1.0 && b <= 1024.0) {
     int n = (int)b;
     if ((double)n == b) {
       double r = 1.0, base = a;
@@ -540,10 +540,19 @@ inline double vmFastPow(double a, double b) {
         if (n)
           base *= base;
       }
-      return r;
+      // Without a rounding on the way, or a power of two
+      if (r <= 9007199254740992.0 || ((uint64_t)a & ((uint64_t)a - 1)) == 0)
+        return r;
     }
   }
   return std::pow(a, b);
+}
+
+// Number::exponentiate of ECMA-262, also Math.pow() of Java: other than in C, 1 to the power of NaN or infinity is NaN
+inline double vmPowNaN(double a, double b) {
+  if (!std::isfinite(b) && (b != b || a == 1.0 || a == -1.0))
+    return std::nan("");
+  return vmFastPow(a, b);
 }
 
 // ECMA-262 ToInt32 / Lua bit.tobit exact 32-bit modular conversion.

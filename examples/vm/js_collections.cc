@@ -1833,7 +1833,7 @@ JSVal JSRuntime::toBigIntValue(JSVal v) {
   if (!isTag(v, TAG_STR))
     throwTypeError((isSym(v) ? std::string("Cannot convert symbol") : "Cannot convert " + toString(v)) + " to a BigInt");
   bool ok = false;
-  const VmBigInt b = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+  const VmBigInt b = JSRuntime::bigFromText(v, ok);
   if (!ok)
     throwSyntaxError("Cannot convert " + toString(v) + " to a BigInt");
   return newBigInt(b);
@@ -1874,7 +1874,7 @@ JSVal natBigIntCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (isTag(v, TAG_STR)) {
     bool ok = false;
-    VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+    VmBigInt bn = JSRuntime::bigFromText(v, ok);
     if (!ok)
       rt->throwSyntaxError("Cannot convert string to a BigInt");
     return rt->newBigInt(bn);
@@ -2493,7 +2493,7 @@ bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
 
 JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "getPrototypeOf");
   if (pr->ns)
     return JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
@@ -2518,7 +2518,7 @@ JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
 
 bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "setPrototypeOf");
   if (pr->ns)
     return proto == JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
@@ -2542,7 +2542,7 @@ bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
 
 bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "isExtensible");
   if (pr->ns)
     return false;
   JSVal target = pr->target, handler = pr->handler;
@@ -2563,7 +2563,7 @@ bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
 
 bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "preventExtensions");
   if (pr->ns)
     return true;
   if (pr->globalOf != ~0u)
@@ -2583,7 +2583,7 @@ bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
 
 JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "getOwnPropertyDescriptor");
   if (pr->ns) {
     const u32 pid = propKeyId(keyVal);
     if (!nsHas(*pr->ns, pid))
@@ -2644,7 +2644,7 @@ bool JSRuntime::nsDefine(const JSModuleNs& ns, u32 pid, JSVal desc) {
 
 bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "defineProperty");
   if (pr->ns)
     return nsDefine(*pr->ns, propKeyId(keyVal), descVal);
   if (pr->globalOf != ~0u)
@@ -2688,7 +2688,7 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
 
 JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "ownKeys");
   if (pr->ns) {
     const std::shared_ptr<JSModuleNs> ns = pr->ns;
     JSArray* keys = newArray((u32)ns->members.size() + 1);

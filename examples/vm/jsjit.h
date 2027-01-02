@@ -5705,10 +5705,10 @@ struct JSRuntime : JSIntrinsics {
   bool isPropWritable(JSObject* o, u32 pid);
   bool isPropConfigurable(JSObject* o, u32 pid);
 
-  JSProxy* requireProxy(JSObject* pObj) {
+  JSProxy* requireProxy(JSObject* pObj, const char* trap) {
     auto* pr = asNative<JSProxy, NK_PROXY>(pObj);
     if (!pr || pr->revoked)
-      throwTypeError("Cannot perform operation on a proxy that has been revoked");
+      throwTypeError(std::string("Cannot perform '") + trap + "' on a proxy that has been revoked");
     return pr;
   }
   static bool isCallableTarget(JSVal v) {
@@ -6022,7 +6022,7 @@ struct JSRuntime : JSIntrinsics {
 
   bool isArrayVal(JSVal v) {
     while (isTag(v, TAG_OBJ) && (asPtr<JSObject>(v)->flags & OBJ_PROXY))
-      v = requireProxy(asPtr<JSObject>(v))->target;
+      v = requireProxy(asPtr<JSObject>(v), "IsArray")->target;
     return isTag(v, TAG_ARR) ? !(asPtr<JSArray>(v)->flags & ARR_HOST_LIST) : isArrayProto(v);
   }
   // Array.prototype is an array itself, here an object with a length
@@ -6177,6 +6177,14 @@ struct JSRuntime : JSIntrinsics {
   bool isInstanceOf(JSVal lhs, JSVal rhs);
 
   JSVal evalBigIntBin(u32 sub, JSVal a, JSVal b);
+  // ToNumeric: a number or a BigInt
+  JSVal toNumeric(JSVal v) {
+    if (isObjectLike(v))
+      v = toPrimitive(v, "number");
+    return isBigInt(v) ? v : fromNum(toNumberVal(v));
+  }
+  // StringToBigInt, ok tells whether the text is one
+  static VmBigInt bigFromText(JSVal v, bool& ok) { return VmBigInt::fromStr(trimWs(strView(asPtr<JSString>(v))), 0, &ok); }
 
   JSVal evalUn(u32 sub, JSVal v);
 
@@ -6187,7 +6195,7 @@ struct JSRuntime : JSIntrinsics {
                                         : sub == B_MUL   ? x * y
                                         : sub == B_DIV   ? x / y
                                         : sub == B_MOD   ? vmFastFmod(x, y)
-                                                         : std::pow(x, y));
+                                                         : vmPowNaN(x, y));
     if (sub <= B_USHR) {
       int32_t xi = toInt32(a), yi = toInt32(b);
       if (sub == B_USHR)
@@ -6406,7 +6414,7 @@ inline JSVal natMathAtan2(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 inline JSVal natMathPow(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   double x = n > 0 ? rt->toNumberVal(a[0]) : std::nan("");
   double y = n > 1 ? rt->toNumberVal(a[1]) : std::nan("");
-  return fromNum(std::pow(x, y));
+  return fromNum(vmPowNaN(x, y));
 }
 inline JSVal natMathImul(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   int32_t x = n > 0 ? toInt32(fromNum(rt->toNumberVal(a[0]))) : 0;
@@ -12624,7 +12632,7 @@ inline JSVal js_unop(JSRuntime* rt, uintptr_t sub, JSVal v) {
   return res;
 }
 inline double js_fmod(double a, double b) { return vmFastFmod(a, b); }
-inline double js_pow(double a, double b) { return vmFastPow(a, b); }
+inline double js_pow(double a, double b) { return vmPowNaN(a, b); }
 inline double js_sin(double a) { return std::sin(a); }
 inline double js_cos(double a) { return std::cos(a); }
 inline double js_tan(double a) { return std::tan(a); }
@@ -13617,6 +13625,7 @@ struct Parser {
   bool caseItem = false;              // ... and right in a clause of a switch
   bool atTop = false;                 // ... of the program
   bool hostModule = false;            // the next body is a module, which the host has put in a function
+  bool inHostModule = false;          // within such a body
   bool noIn = false;                  // `in` ends the expression: the head of a for statement
   bool cover = false;                 // there was a = 1 in an object literal, which has to become a pattern
   size_t arrowFrom = SIZE_MAX;        // a parenthesis here can start the parameters of an arrow function
@@ -13780,7 +13789,7 @@ struct Parser {
   bool isReserved(const std::string& s) const {
     switch (s.size()) {
     case 3: return strict && s == "let";
-    case 4: return s == "enum";
+    case 4: return s == "enum" || s == "with";
     case 5: return s == "yield" ? strict || inGen : s == "await" && (inAsync || lex.module || !allowed.awaitName);
     case 6: return strict && (s == "public" || s == "static");
     case 7: return strict && (s == "package" || s == "private");
@@ -13790,6 +13799,8 @@ struct Parser {
     }
   }
   void checkName(const std::string& s) {
+    if (s == "with")
+      fail("Unexpected token 'with'");
     if (isReserved(s))
       fail(s == "enum" || s == "await" ? "Unexpected reserved word" : "Unexpected strict mode reserved word");
   }
@@ -14904,6 +14915,17 @@ struct Compiler {
       emitLoadThis();
   }
   void emitBindThis();
+  // The constructor of a derived class, which returns `this` for undefined
+  bool givesThis() const { return !fc->isArrow && fc->proto && fc->proto->isDerivedCtor && checksSuper(); }
+  void emitThisIfUndef() {
+    emit(BcOp::Dup);
+    emitVal(JS_UNDEF);
+    emit(BcOp::BinOp, B_SEQ);
+    const u32 jKeep = emit(BcOp::JmpFalse);
+    emit(BcOp::Pop);
+    emitLoadThis();
+    patch(jKeep, curPc());
+  }
   void emitLoadThis() {
     if (fc->isArrow || (fc->proto && fc->proto->isDerivedCtor) || (fc->isEval && checksSuper())) {
       VarRef r = resolveVar("<this>");

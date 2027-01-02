@@ -5317,6 +5317,46 @@ let ta; for (let i = 0; i < 30; i++) ta = app(20000) + ';' + app2(20000);
 const tplGot = [th, ts, te, ta.length, ta.slice(0, 20), ta.slice(-12), tl.length].join('/');
 var bad = tplGot == "-831866497/616456615/TypeError/999/10021560,207,804,aba/ab,922;0,6,0/10754" ? [] : [tplGot];
 )JS";
+// All operators with BigInt, objects and texts; the hash is that of node 26
+static const char* const kOperatorScript = R"JS(
+const t = f => { try { const v = f(); return typeof v + ':' + String(v); } catch (e) { return e.name + ':' + e.message; } }; const r = [];
+const O = Object, vo = v => ({ valueOf: () => v }), tp = v => ({ [Symbol.toPrimitive]: () => v }), ts = v => ({ valueOf: () => ({}), toString: () => v }); class ME extends Error { constructor() { super('mine'); this.name = 'ME'; } } const th = { [Symbol.toPrimitive]() { throw new ME; } };
+const ops = { add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, div: (a, b) => a / b, mod: (a, b) => a % b, pow: (a, b) => a ** b, and: (a, b) => a & b, or: (a, b) => a | b, xor: (a, b) => a ^ b, shl: (a, b) => a << b, shr: (a, b) => a >> b, ushr: (a, b) => a >>> b, lt: (a, b) => a < b, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b, eq: (a, b) => a == b };
+const vals = [0b101n, 0b10n, O(3n), vo(4n), tp(2n), ts(6n), th, 2, '1', '0.', '9007199254740993', 9007199254740992n, 'x', '', ' 7 ', '0x10', undefined, null, true, Infinity, -1, NaN, Symbol.iterator, [5n], [3], new Date(0)];
+for (const k in ops) for (let pass = 0; pass < 2; pass++) { let s = ''; for (const a of vals) for (const b of vals) s += t(() => ops[k](a, b)) + '|'; r.push(k + ' ' + s); }
+const p = (a, b) => a ** b; r.push([p(-1, Infinity), p(-1, -Infinity), p(1, Infinity), p(1, NaN), p(NaN, 0), (-1) ** Infinity, Math.pow(-1, -Infinity), 1 ** NaN, (-8) ** (1 / 3), (-0) ** -1, (-0) ** -3, 2 ** -1074].join());
+let bh = 0; for (const l of r) for (let i = 0; i < l.length; i++) bh = (bh * 31 + l.charCodeAt(i)) | 0;
+var bad = bh === 318115599 ? [] : [bh];
+)JS";
+// Powers have the same last digits in the interpreter, in compiled loops and in node 26
+static const char* const kPowerScript = R"JS(
+let pq = 0n; const ph = (r) => { for (const v of new BigUint64Array(r.buffer)) pq = (pq * 31n + v) & 0xffffffffffffn; };
+function f(n) { const o = new Float64Array(n); let x = 0.37; for (let i = 0; i < n; i++) { x += 0.001; o[i] = x ** ((i % 30) + 3); } return o; } let r; for (let k = 0; k < 60; k++) r = f(20000); ph(r);
+function g(n) { const o = new Float64Array(n); let x = 0.37; for (let i = 0; i < n; i++) { x += 0.001; o[i] = Math.pow(x, (i % 30) + 3); } return o; } for (let k = 0; k < 60; k++) r = g(20000); ph(r);
+var bad = pq === 277424404777894n ? [] : [pq];
+)JS";
+// What node 26 says
+static const char* const kRareSyntaxScript = R"JS(
+const lg = []; const T = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name + ': ' + e.message; } lg.push(n + ' ' + r); };
+T('key once', () => { let c = 0; const k = { toString() { c++; return 'p'; } }, b = { p: 2 }; b[k] += 3; b[k]++; b[k] &&= 4; return [c, b.p].join(); });
+T('null base', () => { const k = { toString() { throw new Error('key'); } }; null[k] += 1; });
+T('fin', () => { class C extends class {} { constructor() { try { return; } finally { super(); } } } return typeof new C; });
+T('raw', () => JSON.stringify(Object.getOwnPropertyDescriptor((s => s)`a`, 'raw')));
+T('html close', () => (0, eval)('/**/--> x\n/*\n*/--> y\n7'));
+T('super null set', () => { class A { m() { super.x = 1; } } Object.setPrototypeOf(A.prototype, null); return new A().m(); });
+T('static proto', () => { class A { static get ['prototype']() {} } });
+T('static order', () => { class A { static 2() {} static a() {} static 1() {} static ['c']() {} } return Object.getOwnPropertyNames(A).join(); });
+T('eval spread', () => { var x = 'local'; globalThis.x = 'global'; return eval(...['x']); });
+T('await id', () => (0, eval)('class A { static { (function await() {}); } }; "ok"'));
+T('field accessor', () => { class A { accessor; x = 1; } return Object.keys(new A).join(); });
+T('revoked', () => { const { proxy, revoke } = Proxy.revocable(function () {}, {}); revoke(); new proxy; });
+T('private ext', () => { class B { constructor(o) { return o; } } class C extends B { #x = 1; } new C(Object.preventExtensions({})); return 'allowed'; });
+T('heritage', () => (0, eval)('class C extends (o => o.#f) { #f = 1 }'));
+T('delete super', () => { const o = { m() { delete super[{ toString() { throw new Error('key'); } }]; } }; o.m(); });
+T('import.meta', () => (0, eval)('import.meta'));
+const lgWant = ["key once 6,4","null base TypeError: Cannot read properties of null","fin object","raw {\"value\":[\"a\"],\"writable\":false,\"enumerable\":false,\"configurable\":false}","html close 7","super null set TypeError: Cannot set properties of null (setting 'x')","static proto TypeError: Classes may not have a static property named 'prototype'","static order 1,2,length,name,prototype,a,c","eval spread local","await id ok","field accessor accessor,x","revoked TypeError: Cannot perform 'construct' on a proxy that has been revoked","private ext allowed","heritage SyntaxError: Private field '#f' must be declared in an enclosing class","delete super ReferenceError: Unsupported reference to 'super'","import.meta SyntaxError: Cannot use 'import.meta' outside a module"];
+var bad = lg.filter((x, i) => x !== lgWant[i]);
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -16504,6 +16544,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr);
     ok &= runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr);
     ok &= runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr);
+    ok &= runScriptRegressions("operators", {kOperatorScript}, verifyIr);
+    ok &= runScriptRegressions("powers", {kPowerScript}, verifyIr);
+    ok &= runScriptRegressions("rare syntax", {kRareSyntaxScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

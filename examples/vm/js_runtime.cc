@@ -6517,7 +6517,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] JSVal JSRuntime::proxyGet(JSObject* pObj, JSVal keyVal, JSVal receiver) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "get");
   if (pr->isSuper)
     return superGet(pr->target, propKeyId(keyVal), pr->handler);
   if (pr->ns)
@@ -6565,7 +6565,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] bool JSRuntime::proxySet(JSObject* pObj, JSVal keyVal, JSVal val, JSVal receiver) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "set");
   if (pr->isSuper)
     return superSet(pObj, pr, propKeyId(keyVal), val);
   if (pr->ns)
@@ -6612,7 +6612,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] bool JSRuntime::proxyHas(JSObject* pObj, JSVal keyVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "has");
   if (pr->ns)
     return nsHas(*pr->ns, propKeyId(keyVal));
   if (pr->globalOf != ~0u)
@@ -6649,7 +6649,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] bool JSRuntime::proxyDelete(JSObject* pObj, JSVal keyVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "deleteProperty");
   if (pr->isSuper)
     throwRefError("Unsupported reference to 'super'");
   if (pr->ns)
@@ -6688,7 +6688,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] JSVal JSRuntime::proxyApply(JSObject* pObj, JSVal thisVal, const JSVal* args, u32 argc) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "apply");
   JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, thisVal, JS_UNDEF};
   GcFrame gf{gcTop, roots, 5};
   gcTop = &gf;
@@ -6719,7 +6719,7 @@ const Accessor* JSRuntime::accessorOf(JSVal v, u32 pid, JSVal& proxy) {
 
 [[gnu::noinline, gnu::cold]] JSVal JSRuntime::proxyConstruct(JSObject* pObj, const JSVal* args, u32 argc, JSVal newTarget) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "construct");
   JSVal roots[5] = {fromPtr(TAG_OBJ, pObj), pr->target, pr->handler, newTarget, JS_UNDEF};
   GcFrame gf{gcTop, roots, 5};
   gcTop = &gf;
@@ -9414,11 +9414,11 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
       eq = !std::isnan(d) && VmBigInt::cmpDouble(bigFromVal(b), d) == 0;
     } else if (isBigInt(a) && isTag(b, TAG_STR)) {
       bool ok = false;
-      VmBigInt pb = VmBigInt::fromStr(strView(asPtr<JSString>(b)), 0, &ok);
+      VmBigInt pb = bigFromText(b, ok);
       eq = ok && VmBigInt::cmp(bigFromVal(a), pb) == 0;
     } else if (isTag(a, TAG_STR) && isBigInt(b)) {
       bool ok = false;
-      VmBigInt pa = VmBigInt::fromStr(strView(asPtr<JSString>(a)), 0, &ok);
+      VmBigInt pa = bigFromText(a, ok);
       eq = ok && VmBigInt::cmp(pa, bigFromVal(b)) == 0;
     } else if ((isNum(a) && isTag(b, TAG_STR)) || (isTag(a, TAG_STR) && isNum(b))) {
       eq = (toNumberVal(a) == toNumberVal(b));
@@ -9548,40 +9548,14 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     }
     return JS_FALSE;
   }
-  if (isBigInt(a) || isBigInt(b)) {
-    if (sub <= B_USHR) {
-      if (!isBigInt(a) || !isBigInt(b))
-        throwTypeError("Cannot mix BigInt and other types, use explicit conversions");
-      return evalBigIntBin(sub, a, b);
-    }
-    // Relational comparisons (< <= > >=) between BigInt and BigInt/Number
-    if (isBigInt(a) && isBigInt(b))
-      return evalBigIntBin(sub, a, b);
-    double d = isBigInt(a) ? toNumberVal(b) : toNumberVal(a);
-    if (std::isnan(d))
-      return JS_FALSE;
-    int c = isBigInt(a) ? VmBigInt::cmpDouble(bigFromVal(a), d) : -VmBigInt::cmpDouble(bigFromVal(b), d);
-    bool r = sub == B_LT ? c < 0 : sub == B_LE ? c <= 0
-                               : sub == B_GT   ? c > 0
-                                               : c >= 0;
-    return r ? JS_TRUE : JS_FALSE;
-  }
-  if (sub <= B_POW) {
-    double x = toNumberVal(a), y = toNumberVal(b);
-    return fromNum(sub == B_ADD ? x + y : sub == B_SUB ? x - y
-                                      : sub == B_MUL   ? x * y
-                                      : sub == B_DIV   ? x / y
-                                      : sub == B_MOD   ? vmFastFmod(x, y)
-                                                       : std::pow(x, y));
-  }
   if (sub <= B_USHR) {
-    int32_t x = toInt32(fromNum(toNumberVal(a))), y = toInt32(fromNum(toNumberVal(b)));
-    if (sub == B_USHR)
-      return fromNum((double)((uint32_t)x >> (y & 31)));
-    return fromNum((double)(sub == B_OR ? (x | y) : sub == B_XOR ? (x ^ y)
-                                                : sub == B_AND   ? (x & y)
-                                                : sub == B_SHL   ? (int32_t)((uint32_t)x << (y & 31))
-                                                                 : (x >> (y & 31))));
+    a = toNumeric(a);
+    b = toNumeric(b);
+    if (isNum(a) && isNum(b))
+      return evalBinNum(sub, a, b);
+    if (!isBigInt(a) || !isBigInt(b))
+      throwTypeError("Cannot mix BigInt and other types, use explicit conversions");
+    return evalBigIntBin(sub, a, b);
   }
   if (isTag(a, TAG_OBJ) && isTag(b, TAG_OBJ) && valObjToStr != JS_UNDEF &&
       isPlainDefaultToPrim(asPtr<JSObject>(a)) && isPlainDefaultToPrim(asPtr<JSObject>(b)))
@@ -9590,18 +9564,28 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     a = toPrimitive(a, "number");
   if (isObjectLike(b))
     b = toPrimitive(b, "number");
-  if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
-    const int c = utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b)));
-    const bool r = sub == B_LT ? c < 0 : sub == B_LE ? c <= 0
-                                     : sub == B_GT   ? c > 0
-                                                     : c >= 0;
-    return r ? JS_TRUE : JS_FALSE;
+  const auto ordered = [&](int c) {
+    return (sub == B_LT ? c < 0 : sub == B_LE ? c <= 0 : sub == B_GT ? c > 0 : c >= 0) ? JS_TRUE : JS_FALSE;
+  };
+  if (isTag(a, TAG_STR) && isTag(b, TAG_STR))
+    return ordered(utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b))));
+  if (isBigInt(a) ? isTag(b, TAG_STR) : isBigInt(b) && isTag(a, TAG_STR)) {
+    bool ok = false;
+    const VmBigInt t = bigFromText(isBigInt(a) ? b : a, ok);
+    if (!ok)
+      return JS_FALSE;
+    return ordered(isBigInt(a) ? VmBigInt::cmp(bigFromVal(a), t) : VmBigInt::cmp(t, bigFromVal(b)));
   }
-  double x = toNumberVal(a), y = toNumberVal(b);
-  bool r = sub == B_LT ? x < y : sub == B_LE ? x <= y
-                             : sub == B_GT   ? x > y
-                                             : x >= y;
-  return r ? JS_TRUE : JS_FALSE;
+  a = toNumeric(a);
+  b = toNumeric(b);
+  if (isNum(a) && isNum(b))
+    return evalBinNum(sub, a, b);
+  if (isBigInt(a) && isBigInt(b))
+    return ordered(VmBigInt::cmp(bigFromVal(a), bigFromVal(b)));
+  const double d = asNum(isBigInt(a) ? b : a);
+  if (std::isnan(d))
+    return JS_FALSE;
+  return ordered(isBigInt(a) ? VmBigInt::cmpDouble(bigFromVal(a), d) : -VmBigInt::cmpDouble(bigFromVal(b), d));
 }
 
 JSVal JSRuntime::evalTypeof(JSVal v) {

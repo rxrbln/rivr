@@ -224,6 +224,7 @@ int Lexer::next() {
   prevLine = line;
   prevLineStart = lineStart;
   hadNewline = false;
+  const bool first = !pos;
   const char* data = src.data();
   const size_t sz = src.size();
   while (pos < sz) {
@@ -286,7 +287,7 @@ int Lexer::next() {
       }
     } else if (uc < 0x80) {
       if ((uc == '<' && !module && pos + 3 < sz && data[pos + 1] == '!' && data[pos + 2] == '-' && data[pos + 3] == '-') ||
-          ((hadNewline || pos == 0) && uc == '-' && !module && pos + 2 < sz && data[pos + 1] == '-' && data[pos + 2] == '>'))
+          ((hadNewline || first) && uc == '-' && !module && pos + 2 < sz && data[pos + 1] == '-' && data[pos + 2] == '>'))
         while (pos < sz && !isLineTermAt(pos))
           pos++;
       else
@@ -878,9 +879,11 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
   fn->isAsync = isAsync;
   fn->isGen = match('*');
   bool prevA = inAsync, prevG = inGen;
+  const Allowed outer = allowed;
   if (!needName) {  // the name of an expression is inside of it
     inAsync = fn->isAsync;
     inGen = fn->isGen;
+    allowed.awaitName = true;
   }
   if (lex.kind == T_ID || lex.kind == T_LET) {
     fn->str = ident(lex.text);
@@ -888,6 +891,7 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
     lex.next();
   } else if (needName)
     err("expected function name");
+  allowed = outer;
   inAsync = fn->isAsync;
   inGen = fn->isGen;
   const AllowIn in(*this);
@@ -898,7 +902,9 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
   hostModule = false;
   for (const auto& par : parVec)
     hostModule |= par.name == "__import_meta";
+  const bool inHost = std::exchange(inHostModule, inHostModule || hostModule);
   parseBodyOf(fn, keep);
+  inHostModule = inHost;
   setFuncSource(fn, st, lex.prevEnd);
   fnDepth--;
   allowed = prev;
@@ -2282,7 +2288,9 @@ Ast* Parser::parseNew() {
   if (k == T_IMPORT) {
     lex.next();
     if (match('.')) {
-      if (lex.isWord("meta") && !inEval) {
+      if (lex.isWord("meta")) {
+        if (inEval || !(lex.module || inHostModule))
+          fail("Cannot use 'import.meta' outside a module");
         lex.next();
         Ast* m = mk(AstKind::Ident);
         m->str = ident("__import_meta");
@@ -5487,9 +5495,12 @@ void Compiler::bindClass(const Ast* cl, bool atGlobal) {
     classKeys.erase(it);
   }
   emit(BcOp::Dup);
-  if (cl->a)
+  if (cl->a) {  // without the private names of the class
+    ClassScope own = std::move(classScopes.back());
+    classScopes.pop_back();
     compileExpr(cl->a);
-  else
+    classScopes.push_back(std::move(own));
+  } else
     emitVal(JS_HOLE);
   emit(BcOp::SetClassProto);  // Stack: [ctor, protoObj]
   if (!fieldsInitVar.empty()) {
@@ -5802,6 +5813,8 @@ void Compiler::emitExit(Exit ex, u32 retSlot) {
     if (ex.kind == Exit::Return) {
       const auto value = [&] { emit(BcOp::LoadLocal, retSlot); };
       fc->proto->neverWaits ? emitSettled(natAsyncReturned, value) : value();
+      if (givesThis())
+        emitThisIfUndef();
       emit(BcOp::Ret);
     } else {
       const u32 jmp = emit(BcOp::Jmp);
@@ -6479,21 +6492,16 @@ bool Compiler::hasOwnValue(AstKind k) {
     }
     return;
   }
-  case AstKind::Return:
+  case AstKind::Return: {
+    // A `finally` can still call super()
+    const bool late = !fc->activeFinallies.empty() && givesThis();
     if (s->a) {
       compileExpr(s->a);
       if (fc->proto->isGen && fc->proto->isAsync)
         emit(BcOp::Await);
-      if (!fc->isArrow && fc->proto->isDerivedCtor && checksSuper()) {
-        emit(BcOp::Dup);
-        emitVal(JS_UNDEF);
-        emit(BcOp::BinOp, B_SEQ);
-        const u32 jKeep = emit(BcOp::JmpFalse);
-        emit(BcOp::Pop);
-        emitLoadThis();
-        patch(jKeep, curPc());
-      }
-    } else if (fc->proto && fc->proto->isDerivedCtor)
+      if (!late && givesThis())
+        emitThisIfUndef();
+    } else if (!late && fc->proto && fc->proto->isDerivedCtor)
       emitLoadThis();
     else
       emitVal(JS_UNDEF);
@@ -6506,6 +6514,7 @@ bool Compiler::hasOwnValue(AstKind k) {
     }
     emit(BcOp::Ret);
     return;
+  }
   case AstKind::Throw:
     compileExpr(s->a);
     emit(BcOp::Throw);
@@ -7804,6 +7813,9 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
     JSVal cookedV = fromPtr(TAG_ARR, cooked);
     rt.setProp(cookedV, rt.internProp("raw"), fromPtr(TAG_ARR, raw));
     if ((cooked->flags & ARR_HAS_PROPS) && cooked->propsObj) {
+      PropMeta hidden;
+      hidden.enumerable = false;
+      rt.setPropMeta(cooked->propsObj, rt.internProp("raw"), hidden);
       rt.setObjSlowFlags(cooked->propsObj, OBJ_FROZEN | OBJ_SEALED);
     }
     cooked->flags |= ARR_FROZEN | ARR_SEALED;
@@ -7987,7 +7999,16 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
   case AstKind::Unary:
     if (e->op == T_DELETE) {
       u32 st = fc->proto->isStrict ? 1u : 0u;
-      if (e->a->kind == AstKind::Member) {
+      if ((e->a->kind == AstKind::Member || e->a->kind == AstKind::Index) && e->a->a->kind == AstKind::Super) {
+        emitLoadThis();
+        emit(BcOp::Pop);
+        if (e->a->kind == AstKind::Index) {
+          compileExpr(e->a->b);
+          emit(BcOp::Pop);
+        }
+        emitNative([](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal { r->throwRefError("Unsupported reference to 'super'"); });
+        emit(BcOp::CallVal, addCallIC(), 0);
+      } else if (e->a->kind == AstKind::Member) {
         if (e->a->flag2)
           rt.throwSyntaxError("Private fields can not be deleted");
         const std::vector<u32> shortJmps = compileDelBase(e->a);
@@ -8489,7 +8510,7 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
       return;
     }
     // Direct eval(...) call (ES §13.3.6.1): capture enclosing lexical/local scope & strictness!
-    if (!sp && e->a->kind == AstKind::Ident && e->a->str == "eval") {
+    if (e->a->kind == AstKind::Ident && e->a->str == "eval") {
       EvalSite site;
       site.isStrict = fc->proto->isStrict;
       site.isGlobal = fc->isGlobal || (fc->isEval && fc->evalParentGlobal && !fc->proto->isStrict);
@@ -8547,6 +8568,10 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
       emitLoadVar(resolveRef("eval"));
       if (e->list.empty()) {
         emitVal(JS_UNDEF);
+      } else if (sp) {
+        compileSpreadArray(e->list, true);
+        emitNum(0.0);
+        emit(BcOp::GetElem, addElemIC());
       } else {
         compileExpr(e->list[0]);
         for (size_t i = 1; i < e->list.size(); i++) {

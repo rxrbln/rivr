@@ -3000,7 +3000,7 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
     for (u32 pid : ord)
-      if (u32 idx; ofArr && rt->isArrayIndexPid(pid, idx))
+      if (u32 idx; (ofArr || (ofFunc && !onlyEnum)) && rt->isArrayIndexPid(pid, idx))
         continue;
       else if (!onlyEnum ? !ofFunc || (pid != rt->propLength && pid != rt->propName && pid != rt->propPrototype)
                     : rt->isPropEnumerable(o, pid))
@@ -3037,6 +3037,12 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
       pushKey(fromPtr(TAG_STR, rt->propStrs[rt->propLength]));
   } else if (isTag(a[0], TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(a[0]);
+    if (!onlyEnum && cl->props) {
+      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(cl->props, true, false));
+      for (u32 pid : ord)
+        if (u32 idx; rt->isArrayIndexPid(pid, idx))
+          pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
+    }
     if (!onlyEnum)
       for (u32 pid : {rt->propLength, rt->propName, rt->propPrototype})
         if (rt->isFuncBuiltin(cl, pid) || (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl)) ||

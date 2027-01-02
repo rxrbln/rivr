@@ -2984,6 +2984,9 @@ JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr
   rt->gcTop = &gf;
   u32 pid = rt->propKeyId(roots[1]);
   rt->gcTop = gf.prev;
+  if (pid == rt->propPrototype && isTag(roots[0], TAG_FUNC))
+    if (JSClosure* cl = asPtr<JSClosure>(roots[0]); JSRuntime::funcHasLazyProto(cl) || (cl->props && rt->objHasOwnAny(cl->props, pid)))
+      rt->throwTypeError("Classes may not have a static property named 'prototype'");
   return js_def_accessor(rt, roots[0], pid, roots[2], isSet);
 }
 
