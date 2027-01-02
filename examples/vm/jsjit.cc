@@ -12833,7 +12833,7 @@ struct JSRuntime : JSIntrinsics {
 
   bool isCanonicalNumericIndex(std::string_view sv, double& outD) {
     if (sv == "-0") {
-      outD = -0.0;
+      outD = -1;  // no index of any element either
       return true;
     }
     if (sv.empty())
@@ -18515,9 +18515,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
       std::string ks = rt->toString(key);
       if (ks == "length" && !(arr->flags & ARR_HOST_LIST))
         return true;
-      char* end = nullptr;
-      long long idx = std::strtoll(ks.c_str(), &end, 10);
-      if (end && *end == '\0' && idx >= 0 && (uint64_t)idx < arr->len && !rt->isArrHole(arr, (u32)idx))
+      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < arr->len && !rt->isArrHole(arr, idx))
         return true;
     }
     if (arr->flags & ARR_RE_MATCH) {
@@ -18534,9 +18532,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
     JSTypedArray* t = asPtr<JSTypedArray>(obj);
     if (!isSym(key)) {
       std::string ks = rt->toString(key);
-      char* end = nullptr;
-      long long idx = std::strtoll(ks.c_str(), &end, 10);
-      if (end && *end == '\0' && idx >= 0 && (uint64_t)idx < t->len)
+      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < t->len)
         return true;
     }
     return t->namedProps && rt->objHasOwnAny(t->namedProps, rt->propKeyId(key));
@@ -18547,9 +18543,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
       std::string ks = rt->toString(key);
       if (ks == "length")
         return true;
-      char* end = nullptr;
-      long long idx = std::strtoll(ks.c_str(), &end, 10);
-      if (end && *end == '\0' && idx >= 0 && (uint64_t)idx < s->len)
+      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < rt->strU16Len(s))
         return true;
     }
     return false;
@@ -24385,18 +24379,18 @@ static bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const Pr
   }
   if (isTag(objVal, TAG_TYPED)) {
     if (!isSym(keyVal)) {
-      std::string ks = rt->toString(keyVal);
-      double d = strToNum(ks);
-      int64_t ii = (int64_t)d;
-      if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks) {
-        JSTypedArray* t = asPtr<JSTypedArray>(objVal);
-        if ((uint64_t)ii >= t->len || isAccDesc) {
+      double idx = 0;
+      if (isNum(keyVal))
+        idx = asNum(keyVal) + 0.0;  // the key of -0 is "0"
+      if (isNum(keyVal) || rt->isCanonicalNumericIndex(rt->toString(keyVal), idx)) {
+        const bool isIndex = idx >= 0 && idx < (double)asPtr<JSTypedArray>(objVal)->len && std::floor(idx) == idx;
+        if (!isIndex || isAccDesc || (hasConf && !dC) || (hasEnum && !dE) || (hasW && !dW)) {
           if (throwOnFail)
-            rt->throwTypeError("Cannot define indexed property on TypedArray");
+            rt->throwTypeError(isIndex ? "Cannot redefine property: " + rt->toString(keyVal) : "Invalid typed array index");
           return false;
         }
         if (hasVal)
-          rt->setElem(objVal, fromNum((double)ii), dVal);
+          rt->setElem(objVal, fromNum(idx), dVal);
         return true;
       }
     }
