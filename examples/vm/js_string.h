@@ -89,6 +89,15 @@ static JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natStrCodePointAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "codePointAt");
   const int64_t i = c.integer(0);
+  if (const JSString* str = c.self(); i >= 0 && str->len <= 64 && !(str->flags & STR_ASCII)) {
+    const std::string_view sv = strView(str);
+    const VmUtf16Pos at = vmUtf16ToByte(sv, (size_t)i);
+    if (at.byte >= sv.size())
+      return c.done(JS_UNDEF);
+    size_t k = at.byte;
+    const uint32_t cp = vmTakeChar(sv, k);
+    return c.done(fromNum(at.low ? 0xdc00 + (cp & 0x3ff) : cp));
+  }
   const int32_t cu = rt->strU16CharCodeAt(c.self(), i);
   if (cu < 0)
     return c.done(JS_UNDEF);
