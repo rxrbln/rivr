@@ -8310,6 +8310,12 @@ static JSArray* leftList;
     fprintf(stderr, "FAIL an old word of the stack keeps a list\n");
     return false;
   }
+  rt.allocSinceGC = rt.gcThreshold * 2;
+  ((JSVal (*)(JSRuntime*, uintptr_t, JSVal, JSVal))JitLower::fromClean<&js_binop>())(&rt, B_MUL, fromNum(2), fromNum(3));
+  if (rt.isGcDue()) {
+    fprintf(stderr, "FAIL a collection stays due for as long as no helper allocates\n");
+    return false;
+  }
 #endif
   return true;
 }

@@ -3261,7 +3261,7 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
 }
 
 // Calls leave old addresses in their frames. Later ones come to the same place, and what they do not write in their own
-// frames would be found as values by a collection in there. So that is cleared after each, and where one is due
+// frames would be found as values by a collection in there. So that is cleared around each, see collectDue()
 [[gnu::noinline]] void JSRuntime::clearStackBelow() {
   volatile uintptr_t old[4096 / sizeof(uintptr_t)];
   for (volatile uintptr_t& w : old)
@@ -3714,6 +3714,14 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   if (memoryLow)
     gcThreshold = std::min(gcThreshold, std::max<size_t>(liveAll / 16, 4096));
   launchConcurrentSweep();
+}
+
+// Before a helper that allocates: here are only few frames, and nothing old in them
+[[gnu::noinline]] void JSRuntime::collectDue() {
+  if (!isGcNow(3))
+    return;
+  clearStackBelow();
+  collectGC(false);
 }
 
 [[gnu::noinline, gnu::cold]] void JSRuntime::spreadRe(JSObject* o) {

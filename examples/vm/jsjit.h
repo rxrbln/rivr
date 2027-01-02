@@ -4814,17 +4814,18 @@ struct JSRuntime : JSIntrinsics {
            uvPool.hasUnswept() || gcSweepRunning.load(std::memory_order_relaxed);
   }
   [[gnu::always_inline]] bool isGcDue() const { return allocSinceGC >= gcThreshold || allocBytes + tableGrowth >= gcByteThreshold; }
-  inline void maybeGC() {
-    if (!gcEnabled)
-      return;
+  // While another thread still sweeps, a collection waits for some more: this share of the threshold, as a shift
+  inline bool isGcNow(u32 more) {
     allocBytes += std::exchange(tableGrowth, 0);
-    if (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) {
-      if (gcSweepRunning.load(std::memory_order_relaxed) &&
-          allocSinceGC < gcThreshold + (gcThreshold >> 2) && allocBytes < gcByteThreshold + (gcByteThreshold >> 2))
-        return;
-      collectGC(false);
-    }
+    return gcEnabled && (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) &&
+           (!gcSweepRunning.load(std::memory_order_relaxed) || allocSinceGC >= gcThreshold + (gcThreshold >> more) ||
+            allocBytes >= gcByteThreshold + (gcByteThreshold >> more));
   }
+  inline void maybeGC() {
+    if (isGcNow(2))
+      collectGC(false);
+  }
+  [[gnu::noinline]] void collectDue();
 
   // --- Interning, Symbols, BigInts, Shapes & Object Allocation ---
   static inline JSDict* asDict(const JSObject* o) {
@@ -15270,7 +15271,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (tgt <= pc)
         checkExecDeadline();
       if (tgt < pc && __builtin_expect(isGcDue(), 0))
-        clearStackBelow();
+        collectDue();
       if constexpr (!IsGen) {
         if (tgt < pc) {
           proto->totalBackedges++;
@@ -16496,13 +16497,13 @@ struct JitLower {
   bool ranCode = false;           // the code made so far can have run other code of the script
   JSProto* lostShapes = nullptr;  // this function has to do without shapes and arrays of integers known at its entry
 
-  // A helper that allocates, called with the stack below the compiled code cleared if it is going to collect
+  // A helper that allocates: if a collection is due, it comes before
   template <auto Fn, typename... A>
   [[gnu::noinline]] static JSVal callBody(JSRuntime* rt, A... a) { return Fn(rt, a...); }
   template <auto Fn, typename... A>
   static JSVal clean(JSRuntime* rt, A... a) {
     if (__builtin_expect(rt->isGcDue(), 0))
-      JSRuntime::clearStackBelow();
+      rt->collectDue();
     return callBody<Fn, A...>(rt, a...);
   }
   template <auto Fn, typename... A>
