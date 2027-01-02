@@ -1402,9 +1402,9 @@ JSRuntime::~JSRuntime() {
       freeStrData(s);
   });
   ClosureSlabPool::syncBump(clBumpStart, clBump);
-  clPool.forEachDirtySlot([](JSClosure& cl) {
-    if ((cl.flags & GC_LIVE) && cl.upvals && cl.upvals != cl.inlineUpvals)
-      std::free(cl.upvals);
+  clPool.forEachDirtySlot([this](JSClosure& cl) {
+    if (cl.flags & GC_LIVE)
+      freeUpvals(cl);
   });
   biPool.forEachChunk([](JSBigInt* c, size_t n) {
     for (size_t i = 0; i < n; i++)
@@ -3242,9 +3242,8 @@ size_t JSRuntime::sweepOneClChunk(bool buildFree) {
     clPool.selectSparsestUnswept();
   return clPool.sweepOneChunk(
       GC_LIVE, GC_MARK | GC_PIN, GC_MARK,
-      [](JSClosure& cl) {
-        if (cl.upvals && cl.upvals != cl.inlineUpvals)
-          std::free(cl.upvals);
+      [this](JSClosure& cl) {
+        freeUpvals(cl);
         cl.upvals = nullptr;
         cl.nupvals = 0;
         cl.proto = nullptr;
@@ -5895,7 +5894,9 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
     for (u32 i = 0; i < nup; i++)
       cl->inlineUpvals[i] = nullptr;
   } else {
-    cl->upvals = (Upval**)std::calloc(nup, sizeof(Upval*));
+    cl->flags = 0;  // in case that there is no memory for them
+    cl->upvals = nullptr;
+    cl->upvals = allocUpvals(nup);
     ClosureSlabPool::markDirty(cl);
   }
   cl->flags = GC_LIVE;
