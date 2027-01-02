@@ -1735,8 +1735,7 @@ static JSVal wasmGetOrCreateFuncWrapper(JSRuntime* rt, JSObject* instObj, uint32
   JSClosure* cl = wasmNewFunc(rt, natWasmExportedFunc, 1);
   cl->upvals[0] = rt->newUpval(roots[1]);
   cl->nativeLen = (int8_t)std::min<size_t>(ft.params.size(), 127);
-  cl->props = rt->newObject(0, rt->fnProto);
-  rt->setObjProp(cl->props, rt->propName, fromPtr(TAG_STR, rt->newString(std::to_string(funcIdx))));
+  cl->nativeName = rt->builtinAccNames.emplace(std::to_string(funcIdx)).first->c_str();  // by the standard
   JSVal fnVal = fromPtr(TAG_FUNC, cl);
   wi->funcWrappers[funcIdx] = fnVal;
   ObjSlabPool::writeBarrier(instObj);

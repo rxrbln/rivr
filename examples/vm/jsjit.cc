@@ -38635,7 +38635,8 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
 #ifdef RIVR_JS_WASM
     if (cl->native == natWasmExportedFunc) {
       rt->checkStack();
-      if (ic && (ic->count == 0 || ic->targets[0] != callee || (ic->icFlags & 2u))) {
+      const auto isNew = [&] { return !ic->mega && std::find(ic->targets, ic->targets + ic->count, callee) == ic->targets + ic->count; };
+      if (ic && ((ic->icFlags & 2u) || isNew())) {
         rt->recCall(ic, callee);
         if (ic->icFlags & 2u)
           rt->noteIcStaleHit(ic->owner);
@@ -82812,6 +82813,53 @@ struct JitLower {
                   hasElidedArg = true;
                 }
               }
+            bool mayBeExport = false;  // a function of WebAssembly was called here, or it may have been
+#ifdef RIVR_JS_WASM
+            if constexpr (kVmIs64) {
+              mayBeExport = ic->mega && rt.wasmState && !rt.wasmState->instMap.empty();
+              for (u8 i = 0; i < ic->count; i++)
+                mayBeExport |= asWasmFuncVal(ic->targets[i]) != nullptr;
+            }
+#endif
+            // The general call, with the arguments in argBuf. Exports with optimized code are called by their stub
+            auto callGeneral = [&](Block*& blk, const std::vector<Inst*>* extraVals = nullptr) __attribute__((noinline, cold)) -> Inst* {
+              Block *bGen = blk, *bEnd = nullptr;
+              Inst* rStub = nullptr;
+#ifdef RIVR_JS_WASM
+              if (mayBeExport) {
+                Block *bFn = f->newBlock(nullptr), *bWasm = f->newBlock(nullptr), *bStub = f->newBlock(nullptr);
+                bGen = f->newBlock(nullptr);
+                bEnd = f->newBlock(nullptr);
+                condBr(f, blk, tagEq(f, blk, callee, TAG_FUNC), bFn, bGen, 950);
+                Inst* const xcl = ptrOf(f, bFn, callee);
+                condBr(f, bFn, binC(f, bFn, Op::Eq, ldOffPtr(f, bFn, xcl, offsetof(JSClosure, native), TC_ANY), (i64)(uintptr_t)&natWasmExportedFunc), bWasm, bGen, 950);
+                Inst* const cell = ldOffPtr(f, bWasm, ldOffPtr(f, bWasm, xcl, offsetof(JSClosure, upvals), TC_ANY), 0, TC_ANY);
+                Inst* const owner = ptrOf(f, bWasm, ldOffVal(f, bWasm, cell, offsetof(Upval, val)));
+                Inst* const wf = ldOffPtr(f, bWasm, owner, offsetof(JSObject, nativeData), TC_ANY);
+                Inst* const stub = ldOffPtr(f, bWasm, wf, offsetof(JSWasmFunc, call), TC_ANY);
+                condBr(f, bWasm, binC(f, bWasm, Op::Ne, stub, 0), bStub, bGen, 999);
+                Inst* prevGc = nullptr;
+                if (needsFastGc && !deferGcFrame)
+                  flushRoots(bStub, vst.size(), extraVals);
+                else if (const u32 r = fillRoots(bStub, vst.size(), extraVals))
+                  prevGc = VmIRBuilder{f}.emitGcFrameLink(bStub, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)r, TC_GC_STATE, TC_GC_STATE);
+                Inst* const argcV = kW(f, bStub, argc);
+                rStub = f->emitEnd(bStub, Op::CallInd, kValTy);
+                rStub->imm = getJitEntryCallSig();  // JSWasmFunc::Call has the same types
+                for (Inst* a : {stub, rtA, wf, callee, argBuf, argcV})
+                  addArg(rStub, a);
+                if (prevGc)
+                  VmIRBuilder{f}.emitGcFrameUnlink(bStub, &rt.gcTop, prevGc, TC_GC_STATE);
+                condBr(f, bStub, binC(f, bStub, Op::Ne, rStub, (i64)JS_HOLE), bEnd, bGen, 999);
+              }
+#endif
+              Inst* const rGen = callColdAlloc(bGen, vst.size(), getH(hCall), {rtA, callee, tv, kW(f, bGen, argc), argBuf, kW(f, bGen, (i64)(uintptr_t)ic)}, kValTy, extraVals);
+              if (!rStub)
+                return rGen;
+              br(f, bGen, bEnd);
+              blk = bEnd;
+              return phi2(f, bEnd, kValTy, rStub, rGen);
+            };
             auto emitIndirectJitCall = [&](Block*& blk) -> Inst* {
               Block *bChk = f->newBlock(nullptr), *bJit = f->newBlock(nullptr), *bSlowI = f->newBlock(nullptr), *bMI = f->newBlock(nullptr);
               Inst* g0 = tagEq(f, blk, callee, TAG_FUNC);
@@ -82940,7 +82988,7 @@ struct JitLower {
               }
               for (u32 k = 0; k < argc; k++)
                 stOffVal(f, bSlowI, argBuf, (i64)k * 8, args[k], TC_GC_STATE);
-              Inst* rS = callColdAlloc(bSlowI, vst.size(), getH(hCall), {rtA, callee, tv, kW(f, bSlowI, argc), argBuf, kW(f, bSlowI, (i64)(uintptr_t)ic)});
+              Inst* rS = callGeneral(bSlowI);
               br(f, bSlowI, bMI);
               blk = bMI;
               return phi2(f, bMI, kValTy, rF, rS);
@@ -83377,7 +83425,7 @@ struct JitLower {
               for (const auto& dt : tgts)
                 if (dt.mathNat == MN_NONE && !dt.isConstRet && (dt.be || dt.hoSpecIdx != UINT32_MAX))
                   anyBatchJs = true;
-              bool usePolyDeopt = !calleeItem.fromGetElem && !hasElidedArg && !(ic->icFlags & IC_NO_DEOPT) && canDeoptHere(vst.size()) && canDeoptHere(baseKeep);
+              bool usePolyDeopt = !calleeItem.fromGetElem && !hasElidedArg && !mayBeExport && !(ic->icFlags & IC_NO_DEOPT) && canDeoptHere(vst.size()) && canDeoptHere(baseKeep);
               Block* bPost = (usePolyDeopt && anyBatchJs) ? f->newBlock(nullptr) : nullptr;
               Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Block* cBlk = cur;
@@ -83512,8 +83560,7 @@ struct JitLower {
                     slowMatClosures.push_back(av);
                   stOffVal(f, bSlow, argBuf, (i64)k * 8, av);
                 }
-                rSlow = callColdAlloc(bSlow, vst.size(), getH(hCall), {rtA, callee, tv, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)}, kValTy,
-                                      slowMatClosures.empty() ? nullptr : &slowMatClosures);
+                rSlow = callGeneral(bSlow, slowMatClosures.empty() ? nullptr : &slowMatClosures);
               }
               if (wantBoolCond)
                 rSlow = emitTruthy(f, bSlow, rSlow, false);
@@ -83544,7 +83591,7 @@ struct JitLower {
             }
             for (u32 k = 0; k < argc; k++)
               stOffVal(f, cur, argBuf, (i64)k * 8, args[k]);
-            Inst* r = callColdAlloc(cur, vst.size(), getH(hCall), {rtA, callee, tv, kW(f, cur, argc), argBuf, kW(f, cur, (i64)(uintptr_t)ic)});
+            Inst* r = callGeneral(cur);
             vst.resize(baseKeep);
             vst.push_back({r, false});
             refreshHoistedArrs(cur);
@@ -93009,6 +93056,55 @@ var bad = [];
     for (let i = 0; i < 3; i++) if (all(s) !== w) { bad.push(n + ": " + all(s) + " for " + w); break; }
 })();
 )JS";
+
+#ifdef RIVR_JS_WASM
+// Compiled functions call the exports of WebAssembly: some at one place, with other values, traps, and by way of imports
+static const char* const kWasmExportScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const str = s => [s.length, ...[...s].map(c => c.charCodeAt(0))], sec = (id, b) => [id, b.length, ...b], fn = (...b) => [b.length + 2, 0, ...b, 11];
+// import cb (i32)->i32; add and div (i32,i32)->i32, half (f64)->f64, rec (i32)->i32 by way of cb, same (f32)->f32, inc (i64)->i64, none ()->()
+const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+  ...sec(1, [6, 96, 1, 127, 1, 127, 96, 2, 127, 127, 1, 127, 96, 1, 124, 1, 124, 96, 1, 125, 1, 125, 96, 1, 126, 1, 126, 96, 0, 0]),
+  ...sec(2, [1, ...str("e"), ...str("cb"), 0, 0]),
+  ...sec(3, [7, 1, 1, 2, 0, 3, 4, 5]),
+  ...sec(7, [7, ...str("add"), 0, 1, ...str("div"), 0, 2, ...str("half"), 0, 3, ...str("rec"), 0, 4, ...str("same"), 0, 5, ...str("inc"), 0, 6, ...str("none"), 0, 7]),
+  ...sec(10, [7, ...fn(32, 0, 32, 1, 106), ...fn(32, 0, 32, 1, 109), ...fn(32, 0, 68, 0, 0, 0, 0, 0, 0, 224, 63, 162),
+    ...fn(32, 0, 69, 4, 127, 65, 7, 5, 32, 0, 65, 1, 107, 16, 0, 65, 1, 106, 11), ...fn(32, 0), ...fn(32, 0, 66, 1, 124), ...fn()])]);
+const mod = new WebAssembly.Module(bytes);
+let cb = x => ex.rec(x), kept = [];
+const make = () => new WebAssembly.Instance(mod, { e: { cb: x => cb(x) } }).exports;
+let ex = make();
+const err = f => { try { return f(); } catch (e) { return e instanceof Error ? e.name : "thrown " + e; } };
+const call = (f, a, b) => f(a, b), one = (f, a) => f(a), zero = f => f(), M = {}, meth = (...a) => M.f(...a), meth2 = (a, b) => M.f(a, b);
+const jsAdd = (a, b) => (a + b) | 0;
+function warm(f, ...a) { for (let i = 0; i < 6000; i++) f(...a); }
+warm(call, ex.add, 1, 2); warm(call, ex.div, 6, 2); warm(call, jsAdd, 1, 2); warm(one, ex.half, 3); warm(one, ex.same, 1.5); warm(one, ex.rec, 2); warm(zero, ex.none);
+M.f = ex.add; warm(meth2, 1, 2); M.f = jsAdd; warm(meth2, 1, 2); M.f = ex.div; warm(meth2, 8, 2);
+const more = [make(), make(), make(), make(), make(), make()]; for (const m of more) for (const k of ["add", "div"]) warm(call, m[k], 9, 3);
+for (let round = 0; round < 2; round++) {
+  T("numbers", [call(ex.add, 2147483647, 1), call(ex.add, 4294967296 + 5, 1), call(ex.add, NaN, 1), call(ex.add, 1.9, -1.9), call(ex.add, -0, 0), call(ex.add, 1e300, 2), call(ex.add, Infinity, 3)], "-2147483648,6,1,0,0,2,3");
+  const log = [], v = n => ({ valueOf() { log.push(n); return n; } });
+  T("others", [call(ex.add, "7", true), call(ex.add, undefined, 4), call(ex.add, null, [5]), call(ex.add, v(3), v(4)), ex.add(1), ex.add(), ex.add(1, 2, v(9)), one(ex.half, "5"), one(ex.half), one(ex.same, 0.1), one(ex.half, -0) === 0 && 1 / one(ex.half, -0)], "8,4,5,7,1,0,3,2.5,NaN,0.10000000149011612,-Infinity");
+  T("order", log, "3,4");
+  T("no conversion", [err(() => call(ex.add, 1n, 1)), err(() => call(ex.add, Symbol(), 1)), err(() => call(ex.add, 1, { valueOf() { throw 5; } })), err(() => one(ex.inc, 1)), one(ex.inc, 41n)], "TypeError,TypeError,thrown 5,TypeError,42");
+  T("trap", [err(() => call(ex.div, 1, 0)), err(() => call(ex.div, -2147483648, -1)), call(ex.div, -7, 2), err(() => meth2(1, 0)), meth2(9, 2)], "RuntimeError,RuntimeError,-3,RuntimeError,4");
+  T("nothing", [zero(ex.none), zero(() => 3)], ",3");
+  M.f = ex.add; T("method", [meth2(1, 2), meth(1, 2, 3)], "3,3"); M.f = jsAdd; T("method of JavaScript", meth2(3, 4), 7); M.f = ex.div;
+  T("through an import", [one(ex.rec, 0), one(ex.rec, 50)], "7,57");
+  cb = x => { const o = { x, list: [x, { x }] }; kept.push(o); if (x % 10 === 3) for (let i = 0; i < 300; i++) kept.push({ i }); return one(ex.rec, x) + o.list[1].x - x; };
+  T("import that allocates", [one(ex.rec, 200), kept.length > 0], "207,true"); kept = [];
+  cb = x => { if (x === 20) throw "up"; try { return one(ex.rec, x); } finally { kept.push(x); } };
+  T("import that throws", [err(() => one(ex.rec, 30)), kept.join(), one(ex.rec, 5), call(ex.add, 1, 1)], "thrown up,21,22,23,24,25,26,27,28,29,12,2"); kept = [];
+  cb = x => one(ex.rec, x);
+  T("without an end", [err(() => one(ex.rec, 1e9)), one(ex.rec, 9)], "RangeError,16");
+  cb = x => { const old = ex; ex = make(); return one(ex.rec, x) + call(old.add, 1, -1); };
+  T("instances that go", one(ex.rec, 60), 67); cb = x => ex.rec(x);
+  const bound = ex.add.bind(null, 5); warm(one, bound, 1); T("bound", [one(bound, 6), ex.add.call(null, 1, 2), ex.add.apply(null, [3, 4]), Reflect.apply(ex.add, null, [5, 6]), [1, 2].map(ex.half)], "11,3,7,11,0.5,1");
+  T("new", err(() => new ex.add(1, 2)), "TypeError"); T("own property", (ex.add.zz = 5, ex.add.zz + ex.add.name + ex.add.length), "512");
+}
+T("sum", (() => { let s = 0; for (let i = 0; i < 300000; i++) s = (i & 1 ? ex.add : i & 2 ? jsAdd : more[i % 6].add)(s, i); return s; })(), 300000 * 299999 / 2 % 2 ** 32 | 0);
+)JS";
+#endif
 
 // Long loops that leave their compiled code in the middle, and go on in other code
 static const char* const kLoopExitScript = R"JS(
@@ -103343,6 +103439,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runGenJobRegressions();
     ok &= runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr);
     ok &= runLoopExitRegressions();
+#ifdef RIVR_JS_WASM
+    ok &= runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr);
+#endif
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
