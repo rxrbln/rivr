@@ -18899,7 +18899,7 @@ static JSVal natBooleanCtor(JSRuntime*, JSVal, const JSVal* a, u32 n) {
 
 static JSVal natObjectDefineProperty(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr_t isSet);
-static constexpr u32 DEF_NAMES = 8, DEF_NAMES_OBJ = 16;
+static constexpr u32 DEF_NAMES = 8, DEF_NAMES_OBJ = 16, LIT_PROTO = 32;  // LIT_PROTO: `__proto__: value` of a literal
 static JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr_t isSet);
 static bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth = 0, JSVal keyVal = JS_UNDEF, int64_t keyIdx = -1);
 
@@ -39721,6 +39721,10 @@ static JSVal natObjRest(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr_t isSet) {
   u32 p = (u32)pid;
+  if (isSet == LIT_PROTO) {
+    natObjSetProtoAcc(rt, obj, &fn, 1);
+    return obj;
+  }
   if (isSet == 2 || isSet == 3) {
     // isSet == 2: ECMA-262 CreateMethodProperty ({ writable: true, enumerable: false, configurable: true })
     // isSet == 3: ECMA-262 CreateDataPropertyOrThrow ({ writable: true, enumerable: true, configurable: true })
@@ -49636,7 +49640,7 @@ struct Compiler {
             if (p.isMethod)
               emit(BcOp::SetHomeObj, 2);
             if (!p.isMethod && !p.isShorthand && p.key == "__proto__")
-              emit(BcOp::SetProp, addPropIC(rt.internProp(p.key)));
+              emit(BcOp::DefAccessor, rt.internProp(p.key), LIT_PROTO);
             else
               emit(BcOp::DefAccessor, rt.internProp(p.key), 3u);
             emit(BcOp::Pop);
