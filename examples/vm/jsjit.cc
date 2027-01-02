@@ -2542,6 +2542,32 @@ struct ValVec : SmallVec<JSVal, N> {
     this->n = (u32)(to - from);
   }
 };
+// The locals of a generator: more than the first come from the pool for the elements of arrays
+struct GenLocals : ValVec<12> {
+  void giveBack(SmallArrDataPool& pool) {
+    if (p == inl || cap > SmallArrDataPool::kMaxCap)
+      return;
+    pool.free(p, cap);
+    p = inl;
+    cap = countof(inl);
+  }
+  // False without memory
+  bool growIn(SmallArrDataPool& pool, u32 m) {
+    if (m <= cap)
+      return true;
+    u32 newCap = m;
+    JSVal* q = m <= SmallArrDataPool::kMaxCap ? pool.alloc(m, newCap) : (JSVal*)std::malloc((size_t)m * sizeof(JSVal));
+    if (!q)
+      return false;
+    std::copy(p, p + n, q);
+    if (p != inl && cap > SmallArrDataPool::kMaxCap)
+      std::free(p);
+    giveBack(pool);
+    p = q;
+    cap = newCap;
+    return true;
+  }
+};
 struct JSGenObj {
   enum State : u8 { GEN_SUSPENDED_START = 0,
                     GEN_EXECUTING = 1,
@@ -2570,7 +2596,7 @@ struct JSGenObj {
   bool returnAwaited = false;  // the value of return() has been waited for
   JSGenObj* prevActive = nullptr;
   ErrFrame* savedErr = nullptr;
-  ValVec<12> locals;
+  GenLocals locals;
   ValVec<4> stack;
   std::vector<JSVal> restArgs;
   std::vector<TryEntry> tryStack;
@@ -6934,7 +6960,7 @@ struct JSRuntime : JSIntrinsics {
     if (o.nativeKind == NK_PROMISE && o.nativeData)
       recordPool.free(static_cast<JSPromise*>(o.nativeData));
     else if (o.nativeKind == NK_GEN && o.nativeData)
-      recordPool.free(static_cast<JSGenObj*>(o.nativeData));
+      static_cast<JSGenObj*>(o.nativeData)->locals.giveBack(arrDataPool), recordPool.free(static_cast<JSGenObj*>(o.nativeData));
     else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
       recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
     else if (o.nativeKind == NK_REGEXP && o.nativeData)
@@ -51475,8 +51501,10 @@ bool JSRuntime::canStepJit(const JSGenObj* gp) {
 JSVal JSRuntime::stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef) {
   JSProto* p = gp->cl->proto;
   const size_t nl = p->nlocals;
-  if (gp->locals.size() < nl + p->jitGenStack)
+  if (gp->locals.size() < nl + p->jitGenStack) {
+    buffer([&] { return gp->locals.growIn(arrDataPool, (u32)(nl + p->jitGenStack)); });
     gp->locals.resize(nl + p->jitGenStack, JS_UNDEF);
+  }
   JSVal arg = JS_UNDEF;
   if (!gp->stack.empty()) {
     arg = gp->stack.back();
@@ -53073,7 +53101,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     gp->isAsyncGen = isAG;
     if (proto->isAsync && proto->callScope == kAnyScope)
       gp->scope = curScope;
-    gp->locals.reserve((u32)(proto->nlocals + proto->jitGenStack));
+    buffer([&] { return gp->locals.growIn(arrDataPool, (u32)(proto->nlocals + proto->jitGenStack)); });
     gp->locals.assign(proto->nlocals, JS_UNDEF);
     for (u32 i = 0; i < proto->nparams && i < argc; i++)
       gp->locals[i] = args[i];
