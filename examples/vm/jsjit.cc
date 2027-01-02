@@ -3910,10 +3910,22 @@ struct JSRuntime : JSIntrinsics {
     return o == this->*which || ((o->flags & OBJ_PROTO) && std::any_of(realms.begin(), realms.end(), [&](const auto& r) { return r && r->own.*which == o; }));
   }
   bool isFnProto(JSVal v) const { return isTag(v, TAG_OBJ) && isIntrinsic(asPtr<JSObject>(v), &JSIntrinsics::fnProto); }
+  // The object of the named properties of an array with a prototype of its own keeps that at hand in nativeData
+  static void arrForgetProto(JSArray* a) {
+    if ((a->flags & (ARR_HAS_PROPS | ARR_RE_MATCH)) == ARR_HAS_PROPS && a->propsObj)
+      a->propsObj->nativeData = nullptr;
+  }
   inline JSVal arrProtoValFor(JSArray* a) const {
     if (a->flags & ARR_CUSTOM_PROTO) {
+      JSObject* const props = (a->flags & (ARR_HAS_PROPS | ARR_RE_MATCH)) == ARR_HAS_PROPS ? a->propsObj : nullptr;
+      if (props && props->nativeData)
+        return fromPtr(TAG_OBJ, props->nativeData);
       auto it = exoticProtos.find(a);
-      return it != exoticProtos.end() ? it->second : JS_NULL;
+      if (it == exoticProtos.end())
+        return JS_NULL;
+      if (props && isTag(it->second, TAG_OBJ))
+        props->nativeData = asPtr<JSObject>(it->second);
+      return it->second;
     }
     JSObject* const own = intrinsics(a->flags >> ARR_REALM_SHIFT).arrProto;
     return own ? fromPtr(TAG_OBJ, own) : JS_NULL;
@@ -9738,6 +9750,7 @@ struct JSRuntime : JSIntrinsics {
     arrClearObjMono(a);
     a->flags |= ARR_HOST_LIST | ARR_FROZEN | ARR_CUSTOM_PROTO;
     ArraySlabPool::markDirty(a);
+    arrForgetProto(a);
     exoticProtos[a] = proto ? fromPtr(TAG_OBJ, proto) : JS_NULL;
   }
   inline void arrAppend(JSArray* a, JSVal v) {
@@ -12088,6 +12101,61 @@ struct JSRuntime : JSIntrinsics {
     return po;
   }
 
+  // Named property of an array, its own or of its prototype, from the cache of getObjProp()
+  inline bool arrPropsHit(JSArray* a, u32 pid, JSVal& out) {
+    if ((a->flags & (ARR_HAS_PROPS | ARR_RE_MATCH)) != ARR_HAS_PROPS || !a->propsObj || !megaGetCache)
+      return false;
+    const JSObject* const po = a->propsObj;
+    const MegaGetEntry& me = megaGetCache[megaHash(po->shapeId, pid) & MEGA_GET_MASK];
+    if (me.shapeId != po->shapeId || me.pid != pid || (po->flags & (OBJ_HAS_ACC | OBJ_DICT)))
+      return false;
+    if (me.kind == PK_OWN) {
+      out = po->slots[me.slot];
+      return true;
+    }
+    if (me.kind != PK_PROTO || me.epoch != (u32)propProtoEp(pid) || arrProtoValFor(a) != fromPtr(TAG_OBJ, me.proto))
+      return false;
+    out = me.cachedVal;
+    return true;
+  }
+  // Looks a data property up and enters it there; false if it is not a plain one
+  [[gnu::noinline]] bool arrPropsFind(JSArray* a, u32 pid, JSVal& out) {
+    JSObject* const po = a->propsObj;
+    if (!megaGetCache || (po->flags & (OBJ_HAS_ACC | OBJ_DICT)) || propIsSym[pid] == 2)
+      return false;
+    MegaGetEntry me;
+    me.shapeId = po->shapeId;
+    me.pid = pid;
+    if (const u32 sl = shapes[po->shapeId].propSlot.find(pid); sl != SmallU32Map::EMPTY) {
+      if (sl >= 65536u)
+        return false;
+      me.slot = (u16)sl;
+      me.kind = PK_OWN;
+      out = po->slots[sl];
+      megaGetCache[megaHash(po->shapeId, pid) & MEGA_GET_MASK] = me;
+      return true;
+    }
+    const JSVal pv = arrProtoValFor(a);
+    if (!isTag(pv, TAG_OBJ))
+      return false;
+    for (JSObject* p = asPtr<JSObject>(pv); p; p = p->proto) {
+      if ((p->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO)) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED) ||
+          ((p->flags & OBJ_HAS_ACC) && objHasOwnAcc(p, pid)))
+        return false;
+      if (!objGetOwn(p, pid, out))
+        continue;
+      markProtoChain(asPtr<JSObject>(pv));
+      me.proto = asPtr<JSObject>(pv);
+      me.epoch = (u32)propProtoEp(pid);
+      me.cachedVal = out;
+      me.kind = PK_PROTO;
+      megaGetHasProto = true;
+      megaGetCache[megaHash(po->shapeId, pid) & MEGA_GET_MASK] = me;
+      return true;
+    }
+    return false;
+  }
+
   JSVal getProp(JSVal objVal, u32 pid, PropIC* ic = nullptr) {
     if (isTag(objVal, TAG_OBJ)) {
       if (ic && pid == propLength)
@@ -12116,6 +12184,8 @@ struct JSRuntime : JSIntrinsics {
       } else if (a->flags & ARR_HAS_PROPS) {
         if (a->propsObj) {
           JSVal v = JS_UNDEF;
+          if (arrPropsHit(a, pid, v) || arrPropsFind(a, pid, v))
+            return v;
           if (objGetOwn(a->propsObj, pid, v))
             return v;
           if ((a->propsObj->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
@@ -25454,6 +25524,7 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
     rt->arrClearObjMono(a);
     a->flags |= ARR_CUSTOM_PROTO;
     ArraySlabPool::markDirty(a);
+    JSRuntime::arrForgetProto(a);
     rt->setExoticProto(a, protoVal);
     JSRuntime::wbArrVal(a, protoVal);
     rt->markProtoValChain(protoVal);
@@ -36110,6 +36181,9 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       return fromNum((double)asPtr<JSTypedArray>(o)->len);
     }
   }
+  if (isTag(o, TAG_ARR) && !ic->priv)
+    if (JSVal v; rt->arrPropsHit(asPtr<JSArray>(o), ic->propId, v))
+      return v;
   if (isTag(o, TAG_FUNC)) {
     JSObject* pr = asPtr<JSClosure>(o)->props;
     if (pr && !(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT))) {
@@ -51780,6 +51854,7 @@ JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
       arrClearObjMono(a);
       a->flags |= ARR_CUSTOM_PROTO;
       ArraySlabPool::markDirty(a);
+      arrForgetProto(a);
       exoticProtos[a] = pv;
       wbArr(a);
     } else if (isTag(r, TAG_TYPED)) {
@@ -89025,6 +89100,57 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 })();
 }
 )JS";
+// Named properties of arrays and of their prototypes. The results are those of node
+static const char* kArrPropsScript = R"JS(
+var bad;
+{
+const out = [], log = (...x) => out.push(x.map(String).join(" "));
+class M extends Array { constructor(r, c) { super(r); this.rows = r; this.cols = c; for (let i = 0; i < r; i++) this[i] = [i, i + 1]; } get size() { return this.rows * this.cols; } sum() { let s = 0; for (let i = 0; i < this.rows; i++) for (let j = 0; j < this.cols; j++) s += this[i][j]; return s; } who() { return "M"; } }
+const m = new M(3, 2), read = a => a.rows + "," + a.cols + "," + a.size + "," + a.who() + "," + a.sum() + "," + a.length + "," + a.none + "," + a.at(0);
+for (let i = 0; i < 300; i++) { const r = read(m); if (i % 100 == 0) log(r); }
+M.prototype.who = function () { return "new"; }; log(read(m));
+M.prototype.none = "here"; log(read(m)); delete M.prototype.none; log(read(m)); Array.prototype.none = "array"; log(read(m)); delete Array.prototype.none; log(read(m));
+Object.defineProperty(M.prototype, "none", { get() { return "got " + this.rows; }, configurable: true }); log(read(m)); delete M.prototype.none; log(read(m));
+m.none = "own"; log(read(m)); delete m.none; log(read(m));
+class N extends M { who() { return "N"; } } const who = a => a.who(); for (let i = 0; i < 300; i++) who(m);
+Object.setPrototypeOf(m, N.prototype); log(read(m), who(m), m instanceof N); Object.setPrototypeOf(m, Array.prototype); log(m.rows, m.who, m.sum); for (let i = 0; i < 300; i++) m.who;
+Object.setPrototypeOf(m, null); log(m.rows, m.who, m.push, m.length); Object.setPrototypeOf(m, M.prototype); log(read(m));
+const o = { rows: 1, cols: 2 }, p = { rows: 5, cols: 6, __proto__: M.prototype }; const get = x => x.rows + "/" + x.who; for (let i = 0; i < 300; i++) { get(o); get(p); get(m); } log(get(o).slice(0, 12), get(p) == get(m), get(p).slice(0, 5));
+const q = [1, 2]; q.rows = 9; log(get(q)); q.x = 1; Object.defineProperty(q, "rows", { get() { return "acc"; } }); log(get(q)); log(Object.getPrototypeOf(q) === Array.prototype);
+const re = /(.)b/.exec("ab"); const ri = r => r.index + r.input + r.groups + r.length; for (let i = 0; i < 300; i++) ri(re); re.foo = 1; log(ri(re), re.foo);
+const px = [3]; px.a = 1; Object.setPrototypeOf(px, new Proxy({}, { get(t, k) { return "px " + String(k); } })); for (let i = 0; i < 200; i++) px.b; log(px.a, px.b);
+const sy = Symbol("s"), sa = [1]; sa[sy] = 4; sa.k = 1; for (let i = 0; i < 200; i++) sa[sy]; log(sa[sy], sa[Symbol.iterator] === Array.prototype[Symbol.iterator]);
+const nm = [1, 2, 3]; nm.foo = 1; for (let i = 0; i < 100; i++) nm["1"]; nm[1] = 7; log(nm["1"], nm["foo"]);
+let keep = []; for (let i = 0; i < 20000; i++) { const a = new (i & 1 ? M : N)(2, 2); keep.push(a); if (a.who() != (i & 1 ? "new" : "N")) log("WRONG", i); if (keep.length > 500) keep = []; } log("end");
+bad = "";
+const all = out.join("\n"), want = `3,2,6,M,9,3,undefined,0,1
+3,2,6,M,9,3,undefined,0,1
+3,2,6,M,9,3,undefined,0,1
+3,2,6,new,9,3,undefined,0,1
+3,2,6,new,9,3,here,0,1
+3,2,6,new,9,3,undefined,0,1
+3,2,6,new,9,3,array,0,1
+3,2,6,new,9,3,undefined,0,1
+3,2,6,new,9,3,got 3,0,1
+3,2,6,new,9,3,undefined,0,1
+3,2,6,new,9,3,own,0,1
+3,2,6,new,9,3,undefined,0,1
+3,2,6,N,9,3,undefined,0,1 N true
+3 undefined undefined
+3 undefined undefined 3
+3,2,6,new,9,3,undefined,0,1
+1/undefined false 5/fun
+9/undefined
+acc/undefined
+true
+0abundefined2 1
+1 px b
+4 true
+7 1
+end`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -100326,6 +100452,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
+    ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
