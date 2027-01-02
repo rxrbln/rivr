@@ -553,6 +553,13 @@ static bool testFMinMaxModes(Target& T) {
     return fprintf(stderr, "testFMinMaxModes: fmin_ieee failed\n"), false;
   if (b64(fmax_ieee(nz, pz)) != 0 || b64(fmax_ieee(pz, nz)) != 0 || !std::isnan(fmax_ieee(nan, 1.0)) || !std::isnan(fmax_ieee(1.0, nan)))
     return fprintf(stderr, "testFMinMaxModes: fmax_ieee failed\n"), false;
+  // IEEE 754-2019 9.6: a signaling NaN gives a quiet one
+  const u64 quiet = 1ull << 51, sbits = 0x7FFull << 52 | 1ull << 50;
+  double snan = 0;
+  memcpy(&snan, &sbits, sizeof snan);
+  for (auto fn : {fmin_ieee, fmax_ieee})
+    if (!(b64(fn(snan, 1.0)) & quiet) || !(b64(fn(1.0, snan)) & quiet) || !std::isnan(fn(snan, 1.0)) || !std::isnan(fn(1.0, snan)))
+      return fprintf(stderr, "testFMinMaxModes: signaling NaN\n"), false;
   float fnan = std::nanf("");
   if (fminf_num(fnan, 2.0f) != 2.0f || fminf_num(2.0f, fnan) != 2.0f || !std::isnan(fmaxf_ieee(fnan, 2.0f)) || !std::isnan(fmaxf_ieee(2.0f, fnan)))
     return fprintf(stderr, "testFMinMaxModes: f32 failed\n"), false;

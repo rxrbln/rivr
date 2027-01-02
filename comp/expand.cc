@@ -862,7 +862,7 @@ struct Expander : Rewriter {
     }
     bool propNan = i->imm == FMM_IEEE;
     Block* pre = cur;
-    Block *b2 = f->newBlock(pre), *b3 = f->newBlock(pre), *b4 = f->newBlock(pre);
+    Block *b2 = f->newBlock(pre), *b3 = f->newBlock(pre), *b4 = propNan ? nullptr : f->newBlock(pre);
     Block *b5 = f->newBlock(pre), *b6 = f->newBlock(pre);
     Inst* c1 = mk(Op::FLt, IT_W, isMin ? a : b, isMin ? b : a);
     Inst* br1 = raw(Op::CondBr, c1, nullptr);
@@ -884,18 +884,25 @@ struct Expander : Rewriter {
     br2->tgt[0] = join;
     br2->tgt[1] = b3;
     link(b2, join, b3);
-    // b3: a != a (a is NaN) -> propNan ? a : b
-    Inst* c3 = addBlkInst(b3, Op::FNe, IT_W, a, a);
+    Inst* c3 = propNan ? addBlkInst(b3, Op::FEq, IT_W, a, b) : addBlkInst(b3, Op::FNe, IT_W, a, a);
     Inst* br3 = addBlkInst(b3, Op::CondBr, IT_VOID, c3);
-    br3->tgt[0] = join;
-    br3->tgt[1] = b4;
-    link(b3, join, b4);
-    // b4: b != b (b is NaN) -> propNan ? b : a
-    Inst* c4 = addBlkInst(b4, Op::FNe, IT_W, b, b);
-    Inst* br4 = addBlkInst(b4, Op::CondBr, IT_VOID, c4);
-    br4->tgt[0] = join;
-    br4->tgt[1] = b5;
-    link(b4, join, b5);
+    if (propNan) {
+      // b3: a NaN goes to the sum in b6, as an operation that makes it quiet
+      br3->tgt[0] = b5;
+      br3->tgt[1] = b6;
+      link(b3, b5, b6);
+    } else {
+      // b3: a != a (a is NaN) -> b
+      br3->tgt[0] = join;
+      br3->tgt[1] = b4;
+      link(b3, join, b4);
+      // b4: b != b (b is NaN) -> a
+      Inst* c4 = addBlkInst(b4, Op::FNe, IT_W, b, b);
+      Inst* br4 = addBlkInst(b4, Op::CondBr, IT_VOID, c4);
+      br4->tgt[0] = join;
+      br4->tgt[1] = b5;
+      link(b4, join, b5);
+    }
     // b5: a != 0.0 (equal non-zero, including inf) -> a
     Inst* z = f->emitConstEnd(b5, 0, ty, loc);
     Inst* c5 = addBlkInst(b5, Op::FNe, IT_W, a, z);
@@ -903,7 +910,7 @@ struct Expander : Rewriter {
     br5->tgt[0] = join;
     br5->tgt[1] = b6;
     link(b5, join, b6);
-    // b6: both +/-0.0 -> max: a + b (+0 wins); min: -((-a) + (-b)) (-0 wins)
+    // b6: both +/-0.0, or a NaN -> max: a + b (+0 wins); min: -((-a) + (-b)) (-0 wins)
     Inst* zr = isMin ? addBlkInst(b6, Op::FNeg, ty,
                                   addBlkInst(b6, Op::FAdd, ty, addBlkInst(b6, Op::FNeg, ty, a),
                                              addBlkInst(b6, Op::FNeg, ty, b)))
@@ -915,8 +922,10 @@ struct Expander : Rewriter {
     Inst* r = mk(Op::Phi, ty);
     addArg(r, a);
     addArg(r, b);
-    addArg(r, propNan ? a : b);
-    addArg(r, propNan ? b : a);
+    if (!propNan) {
+      addArg(r, b);
+      addArg(r, a);
+    }
     addArg(r, a);
     addArg(r, zr);
     return r;
