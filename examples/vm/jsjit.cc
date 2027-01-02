@@ -41684,6 +41684,7 @@ struct Compiler {
     u32 posNoted = ~0u, pcNoted = 0;  // the last entry of JSProto::places
     const Ast* prog = nullptr;        // script or eval body
     const Ast* scopeRoot = nullptr;   // outermost statement of a script that has a scope
+    bool evalScope = false;           // global eval code: scopes[0] has its let, const and class
     bool scopeRefsPending = false;
     std::unordered_set<const Ast*> blockFns;  // see noteBlockFns()
   };
@@ -41998,7 +41999,7 @@ struct Compiler {
 
   // Declarations of a script are globals only outside of every block, loop, switch and catch
   bool atGlobalScope() const { return fc->isGlobal && fc->scopes.empty(); }
-  bool inBlockScope() const { return fc->scopes.size() > (fc->isGlobal ? 0u : 1u); }
+  bool inBlockScope() const { return fc->scopes.size() > (fc->isGlobal && !fc->evalScope ? 0u : 1u); }
   bool isVarGlobal(const std::string& name) const {
     return fc->isGlobal || (fc->isEval && !fc->proto->isStrict && fc->evalParentGlobal && !fc->evalLocalUpvals.count(name));
   }
@@ -43362,9 +43363,10 @@ struct Compiler {
     for (const Ast* s : blk->list) {
       if (const Ast* fn = isHoistedFn(s)) {
         compileFuncExpr(fn);
-        if (rt.compileScope && fc->isGlobal && atGlobalScope())
+        const bool isGlobalFn = fc->isGlobal && !inBlockScope();
+        if (rt.compileScope && isGlobalFn)
           emitAssignVar(resolveRef(fn->str));
-        else if (atGlobalScope())
+        else if (isGlobalFn)
           emitStoreDeclGlobal(rt.internScopeGlobal(fn->str));
         else
           emitStoreVar(resolveVar(fn->str));
@@ -43561,6 +43563,14 @@ struct Compiler {
     }
     root.prog = prog;
     fc = &root;
+    if (root.isGlobal) {
+      pushScope(prog);
+      root.evalScope = true;
+    }
+    if (rt.compileScope && !site)
+      enterScriptScope(prog, false, true);
+    else
+      declareGlobalVars(prog, false, lexEnvNames);
     if (evalP->isStrict) {
       OnFrame<std::vector<std::string>> own(&rt);
       hoistVarDecls(prog, own);
@@ -43576,7 +43586,6 @@ struct Compiler {
     emitVal(JS_UNDEF);
     emit(BcOp::StoreLocal, root.evalResSlot);
     emit(BcOp::Pop);
-    noteBlockFns(prog, [&](const std::string& nm) { return lexEnvNames.count(nm) != 0; }, [](const std::string&) {});
     compileBlockBody(prog, true);
     emit(BcOp::LoadLocal, root.evalResSlot);
     emit(BcOp::Ret);
@@ -43584,11 +43593,58 @@ struct Compiler {
     if (pushedPriv)
       classScopes.pop_back();
     finish(evalP);
+    makeNewVars();
     return evalP;
   }
 
-  // A script or eval code makes the property of a var that is new; runs at once after it was compiled. Only that of eval
-  // code can be deleted
+  // The variables and functions of a program, which appear when it has compiled without an error and runs then
+  struct NewVar {
+    std::string name;
+    bool stays;  // only those of eval code can be deleted
+  };
+  std::vector<NewVar> newVars;
+  void collectVars(const Ast* prog, std::vector<std::string>& vars) {
+    hoistVarDecls(prog, vars, 0, true);
+    for (const Ast* st : prog->list)
+      if (st->kind == AstKind::Func && !st->str.empty())
+        vars.push_back(st->str);
+  }
+  bool isGlobalLexical(const std::string& name) {
+    return rt.compileScope ? rt.scriptScopes[rt.compileScope].lexical.count(rt.internProp(name)) != 0 : rt.globalLexical[rt.internGlobal(name)] != 0;
+  }
+  // Those that are not variables of a function; `taken` has the lexical names around an eval
+  void declareGlobalVars(const Ast* prog, bool stays, const std::unordered_set<std::string>& taken = {}) {
+    OnFrame<std::vector<std::string>> vars(&rt);
+    if (!fc->proto->isStrict || !fc->isEval)
+      collectVars(prog, vars);
+    vars.erase(std::remove_if(vars.begin(), vars.end(), [&](const std::string& nm) { return !isVarGlobal(nm); }), vars.end());
+    for (const std::string& nm : vars)
+      if (isGlobalLexical(nm))
+        rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
+    noteBlockFns(prog, [&](const std::string& nm) { return taken.count(nm) || (isVarGlobal(nm) && isGlobalLexical(nm)); }, [&](const std::string& nm) {
+      if (isVarGlobal(nm))
+        vars.push_back(nm);
+    });
+    for (std::string& nm : vars)
+      newVars.push_back({std::move(nm), stays});
+  }
+  void makeNewVars() {
+    for (const NewVar& v : newVars) {
+      if (rt.compileScope) {
+        declareScopeVar(v.name, v.stays);
+        continue;
+      }
+      const u32 gid = rt.internGlobal(v.name);
+      if (rt.globals[gid] == JS_TDZ) {
+        if (rt.hasGlobalTargetProp(gid))
+          continue;
+        rt.globals[gid] = JS_UNDEF;
+      }
+      if (v.stays)
+        rt.globalNonConfig[gid] = 1;
+    }
+    newVars.clear();
+  }
   void declareScopeVar(const std::string& name, bool stays) {
     const JSVal obj = rt.scriptScopeObj(rt.compileScope);
     const u32 pid = rt.internProp(name);
@@ -43601,33 +43657,28 @@ struct Compiler {
     }
   }
   // The names of a script with a global object of its own, which is `this`
-  void enterScriptScope(const Ast* prog, bool isEval) {
-    auto& sc = rt.scriptScopes[rt.compileScope];
-    OnFrame<std::vector<std::string>> vars(&rt);
-    OnFrame<std::vector<std::string>> lex(&rt);
-    hoistVarDecls(prog, vars, 0, true);
-    for (const Ast* st : prog->list)
-      if (st->kind == AstKind::Class)
-        lex.push_back(st->str);
-      else if (st->kind == AstKind::Func)
-        vars.push_back(st->str);
-      else if (st->kind == AstKind::VarDecl && st->op != T_VAR) {
-        for (const auto& v : st->vars()) {
-          if (v.pat)
-            forEachPatName(v.pat, [&](const std::string& nm) { lex.push_back(nm); });
-          else
-            lex.push_back(v.name);
+  void enterScriptScope(const Ast* prog, bool stays, bool isEval) {
+    declareGlobalVars(prog, stays);
+    if (!isEval) {
+      auto& lexical = rt.scriptScopes[rt.compileScope].lexical;
+      OnFrame<std::vector<std::string>> lex(&rt);
+      for (const Ast* st : prog->list)
+        if (st->kind == AstKind::Class)
+          lex.push_back(st->str);
+        else if (st->kind == AstKind::VarDecl && st->op != T_VAR) {
+          for (const auto& v : st->vars()) {
+            if (v.pat)
+              forEachPatName(v.pat, [&](const std::string& nm) { lex.push_back(nm); });
+            else
+              lex.push_back(v.name);
+          }
         }
-      }
-    for (const auto* names : {&vars, &lex})
-      for (const std::string& nm : *names)
-        if (sc.lexical.count(rt.internProp(nm)))
+      for (const std::string& nm : lex)
+        if (lexical.count(rt.internProp(nm)))
           rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
-    for (const std::string& nm : lex)
-      rt.lexEpoch += sc.lexical.insert(rt.internProp(nm)).second;
-    noteBlockFns(prog, [&](const std::string& nm) { return sc.lexical.count(rt.internProp(nm)) != 0; }, [&](const std::string& nm) { vars.push_back(nm); });
-    for (const std::string& nm : vars)
-      declareScopeVar(nm, !isEval);
+      for (const std::string& nm : lex)
+        rt.lexEpoch += lexical.insert(rt.internProp(nm)).second;
+    }
     const u32 ws = allocLocal("", true);
     emit(BcOp::AllocUpval, ws);
     emit(BcOp::PushThis);
@@ -43652,22 +43703,9 @@ struct Compiler {
       emit(BcOp::Pop);
     }
     if (rt.compileScope)
-      enterScriptScope(prog, returnLastExpr);
-    else {
-      OnFrame<std::vector<std::string>> hvars(&rt);
-      hoistVarDecls(prog, hvars, 0, true);
-      noteBlockFns(prog, [&](const std::string& nm) { return rt.globalLexical[rt.internGlobal(nm)] != 0; }, [&](const std::string& nm) { hvars.push_back(nm); });
-      for (const auto& vn : hvars) {
-        u32 gid = rt.internGlobal(vn);
-        if (rt.globals[gid] == JS_TDZ) {
-          if (rt.hasGlobalTargetProp(gid))
-            continue;
-          rt.globals[gid] = JS_UNDEF;
-        }
-        if (!returnLastExpr && gid < rt.globalNonConfig.size())
-          rt.globalNonConfig[gid] = 1;
-      }
-    }
+      enterScriptScope(prog, !returnLastExpr, false);
+    else
+      declareGlobalVars(prog, !returnLastExpr);
     compileBlockBody(prog, true);
     if (returnLastExpr)
       emit(BcOp::LoadLocal, root.evalResSlot);
@@ -43676,6 +43714,7 @@ struct Compiler {
     emit(BcOp::Ret);
     fc = nullptr;
     finish(mainP);
+    makeNewVars();
     return mainP;
   }
 
@@ -44023,7 +44062,7 @@ struct Compiler {
       bool mustEager = isIife || isCtor || isDerivedCtor || !classScopes.empty() ||
                        !baseFieldsInitVar.empty() || !derivedFieldsInitVar.empty() ||
                        (fc && (fc->boxAllLocals || hasAnyWith() || importSeq != 0 ||
-                               (fc->isGlobal && !fc->scopes.empty()))) ||
+                               (fc->isGlobal && (inBlockScope() || (fc->evalScope && !fc->scopes[0].empty()))))) ||
                        (lb->strictKeep && outerStrict);
       if (mustEager) {
         Parser lp(fnAst->ext->srcBuf, *lb, &rt);
@@ -45437,7 +45476,7 @@ struct Compiler {
         rt.makeGlobalLexical(gid);
       if (isConst && fc->loops.empty())
         rt.globalIsConst[gid] = 1;
-      if (fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
+      if (!isVar && fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
         rt.globalNonConfig[gid] = 1;
       if ((declOp == T_CONST || declOp == T_VAR || declOp == T_LET) && fc->loops.empty() && rt.globalConst[gid] == 0)
         rt.globalConst[gid] = 1;
@@ -45809,12 +45848,9 @@ struct Compiler {
       }
       if (s->op == T_VAR && !vi.init) {
         if (rt.compileScope && isVarGlobal(vi.name)) {
-          if (fc->isEval)
-            declareScopeVar(vi.name, false);
+          continue;
         } else if (isVarGlobal(vi.name)) {
           u32 gid = rt.internScopeGlobal(vi.name);
-          if (fc->isGlobal && fc->evalResSlot == UINT32_MAX && gid < rt.globalNonConfig.size())
-            rt.globalNonConfig[gid] = 1;
           if (gid < rt.globalConst.size())
             rt.markGlobalConstMut(gid);
           emitVal(JS_UNDEF);
@@ -50158,7 +50194,7 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
     needOneFunction(this, prog, src.size());
   double t1 = stats ? vmNowMs() : 0.0;
   OnFrame<Compiler> comp(this, *this);
-  JSProto* p = comp.compileProgram(prog, returnLastExpr);
+  JSProto* p = kind == CodeKind::Eval ? comp.compileEval(prog, {}, false, true) : comp.compileProgram(prog, returnLastExpr);
   compileReferrer = prevRef;
   compileScope = prevScope;
   if (stats) {
