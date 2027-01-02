@@ -8190,8 +8190,18 @@ runUnswPass:
       }
       ranCode = false;
     };
+    auto noteTopBool = [&](u32 dstPc) {
+      if (activeUnsw || dstPc >= n)
+        return;
+      if (vst.empty() || (int)vst.size() != depth[dstPc] || vst.back().kind != VK_BOOL)
+        bbTopBool[dstPc] = 2;
+      else if (!bbTopBool[dstPc])
+        bbTopBool[dstPc] = 1;
+    };
+    // For each edge to a block, with the stack as it is there
     auto propKnownTo = [&](u32 dstPc) {
       endKnown();
+      noteTopBool(dstPc);
       if (activeUnsw || emitTierCounter == 1u || dstPc >= n || dstPc <= startPc || bbInPoison[dstPc])
         return;
       u32 dstBid = bbId[dstPc];
@@ -8383,10 +8393,6 @@ runUnswPass:
       if (v.kind == VK_INT_UNDEF)
         return bin(f, b, Op::Ne, IT_W, v.val, kVal(f, b, (i64)JS_UNDEF));
       return isNumIR(f, b, asBoxed(b, v));
-    };
-    auto noteTopBool = [&](u32 dstPc) {
-      if (!activeUnsw && dstPc < n && !vst.empty())
-        bbTopBool[dstPc] = (vst.back().kind == VK_BOOL) ? (bbTopBool[dstPc] == 2 ? 2 : 1) : 2;
     };
     auto flushVst = [&]() __attribute__((noinline)) {
       for (size_t i = 0; i < vst.size(); i++)
@@ -23187,7 +23193,6 @@ runUnswPass:
         }
         break;
       case BcOp::Jmp:
-        noteTopBool(in.imm);
         propKnownTo(in.imm);
         flushVst();
         br(f, cur, edgeTgt(pc, in.imm, vst.size()));
@@ -23199,7 +23204,6 @@ runUnswPass:
         vst.pop_back();
         if (cv.eaId >= 0) {
           u32 dst = in.op == BcOp::JmpTrue ? in.imm : pc + 1;
-          noteTopBool(dst);
           propKnownTo(dst);
           flushVst();
           br(f, cur, edgeTgt(pc, dst, vst.size()));
@@ -23226,12 +23230,10 @@ runUnswPass:
               bbFwdPredCount[chainDst]++;
           }
           if (in.op == BcOp::JmpFalse) {
-            noteTopBool(pc + 1);
             propKnownTo(pc + 1);
             flushVst();
             condBr(f, cur, cond, tgtFor(pc, pc + 1), tgtFor(in.imm, chainDst));
           } else {
-            noteTopBool(pc + 1);
             propKnownTo(pc + 1);
             flushVst();
             condBr(f, cur, cond, tgtFor(in.imm, chainDst), tgtFor(pc, pc + 1));
@@ -23370,8 +23372,6 @@ runUnswPass:
             break;
           }
         }
-        noteTopBool(in.imm);
-        noteTopBool(pc + 1);
         if (cv.instOfLoc >= 0 && cv.instOfSid != 0) {
           u32 trueDst = (in.op == BcOp::JmpTrue) ? in.imm : pc + 1;
           u32 falseDst = (in.op == BcOp::JmpTrue) ? pc + 1 : in.imm;
@@ -23431,6 +23431,9 @@ runUnswPass:
         const SwitchTable& sw = jf->switches[in.imm];
         auto cv = vst.back();
         vst.pop_back();
+        noteTopBool(sw.defPc);
+        for (const u32 to : sw.targets)
+          noteTopBool(to);
         flushVst();
         Block* bDef = edgeTgt(pc, sw.defPc, vst.size());
         Block* bSw = cur;
@@ -23602,7 +23605,6 @@ runUnswPass:
     }
     if (!term) {
       if (pc < n && bbAt[pc]) {
-        noteTopBool(pc);
         propKnownTo(pc);
         flushVst();
         br(f, cur, edgeTgt(pc - 1, pc, vst.size()));

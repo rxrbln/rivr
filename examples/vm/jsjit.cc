@@ -9263,6 +9263,62 @@ static JSArray* leftList;
 // Lists that a function lets go while K other values stay: neither a register nor a spill slot may keep one. K makes the
 // allocator choose other places
 static const JSArray* watched;
+// The value of ?? in compiled code: a boolean from its right side says nothing about the left one
+static const char* const kNullishValueScript = R"JS(
+var bad = [];
+const o = {}, vals = [o, null, 1, "x", o, undefined, 0, true, o], wants = [o, true, 1, "x", o, true, 9, true, o];
+for (const e of ["(x ?? !x) || 9", "((x ?? x) ?? !x) || 9"]) {
+  const f = new Function("x", "return " + e);
+  for (let i = 0; i < 6000; i++) { const r = f(vals[i % 9]); if (r !== wants[i % 9]) { bad.push(e + " of value " + i % 9 + " is " + String(r)); break; } }
+}
+)JS";
+// A condition says the same as its value, and asks the same operands in the same order
+static const char* const kCondScript = R"JS(
+let seed = 7, log = "";
+const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+const vals = [0, 1, "", "x", null, undefined, NaN, -0, {}, [], true, false, 0n, 2n, 1.5, Symbol.iterator];
+const ask = (k, v) => { log += k; return v; };
+const make = (depth, leaf) => {
+  const kind = depth ? rnd(7) : 0;
+  if (kind < 2) return leaf();
+  if (kind === 2) return "!" + make(depth - 1, leaf);
+  if (kind === 3) return "!(" + make(depth - 1, leaf) + ")";
+  const op = kind === 4 ? " && " : kind === 5 ? " || " : " ?? ";
+  let s = "(" + make(depth - 1, leaf) + ")";
+  for (let n = 1 + rnd(3); n--;) s += op + "(" + make(depth - 1, leaf) + ")";
+  return s;
+};
+const forms = {
+  if: e => `if (${e}) r = 1; else r = 0;`,
+  ifOnly: e => `r = 0; if (${e}) { r = 1; }`,
+  ternary: e => `r = (${e}) ? 1 : 0;`,
+  while: e => `r = 0; while (${e}) { r = 1; break; }`,
+  for: e => `r = 0; for (let i = 0; ${e}; i++) { r = 1; if (i >= 0) break; }`,
+  do: e => `r = -1; do { if (++r) break; } while (${e});`,
+  not: e => `r = 1; if (!(${e})) r = 0;`,
+};
+let bad = [];
+for (let t = 0; t < 40; t++) {
+  let n = 0;
+  const e = make(4, () => rnd(3) ? "ask(" + n++ + ", p[" + rnd(4) + "])" : "p[" + rnd(4) + "]");
+  const want = new Function("ask", "p", `const v = ${e}; return v ? 1 : 0;`);
+  for (const name in forms) {
+    const f = new Function("ask", "p", `let r; ${forms[name](e)} return r;`);
+    for (let i = 0; i < 130; i++) {
+      const p = [0, 0, 0, 0].map(() => vals[rnd(vals.length)]);
+      log = ""; const a = want(ask, p), la = log;
+      log = ""; const b = f(ask, p), lb = log;
+      if (a !== b || la !== lb) { bad.push(name + ": " + e + " gives " + b + " [" + lb + "], not " + a + " [" + la + "]"); break; }
+    }
+  }
+}
+// yield within one, and many operands
+function* g(a) { if ((yield 1) && !(yield 2) || a) return "yes"; return "no"; }
+const run = (a, ...s) => { const it = g(a); it.next(); let r; for (const v of s) { r = it.next(v); if (r.done) return r.value; } };
+bad.push(...[run(0, 1, 0) === "yes", run(0, 1, 1) === "no", run(0, 0) === "no", run(1, 0) === "yes"].map((ok, i) => ok ? 0 : "yield " + i).filter(Boolean));
+if (new Function("a", "return " + "a && ".repeat(3000) + "1 ? 5 : 6")(1) !== 5) bad.push("many");
+if (bad.length) throw new Error(bad.length + " wrong: " + bad.slice(0, 3).join("; "));
+)JS";
 static const char* const kDeadValueScript = R"JS(
 var bad = [];
 const list = () => new Array(503).fill(1), len = l => { let n = 0; for (let i = 0; i < l.length; i++) n += l[i]; return n; };
@@ -17332,6 +17388,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runOldStackRegressions());
     ok &= TEST_GROUP(runOldWordRegressions());
     ok &= TEST_GROUP(runLetGoRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("conditions", {kNullishValueScript, kCondScript}, verifyIr, nullptr, 2));
     ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
     ok &= TEST_GROUP(runHostKindRegressions(verifyIr));
