@@ -8,7 +8,7 @@
 // ir-target: x86-64
 // ir-only: rare often
 // asm-count: 8 push
-// asm-count: 4 st64	rsp, r1
+// asm-count: 5 st64	rsp,
 
 [8]u64 store;
 isize used, sel;

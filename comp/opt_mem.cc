@@ -2669,7 +2669,34 @@ RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
       return false;
     return s->bb == l->bb || (M->vec.bytes && isC(s->args[2]));
   }
-  if (l->op != Op::Load || s->op != Op::Store)
+  if (l->op != Op::Load)
+    return false;
+  if (s->op == Op::VStore) {
+    u32 vn = wholeVec(s);
+    if (!vn || l->ty != IT_W || !l->size || l->size > 8 || s->size != laneBytes(v->ty))
+      return false;
+    u32 vbytes = vn * s->size;
+    i64 soff = 0, loff = 0, lend = 0, send = 0;
+    Inst *sb = addrBase(s->args[0], soff), *lb = addrBase(l->args[0], loff);
+    if (!sameAddr(sb, lb) || soff > loff || __builtin_add_overflow(loff, (i64)l->size, &lend) ||
+        __builtin_add_overflow(soff, (i64)vbytes, &send) || lend > send)
+      return false;
+    if (v->op == Op::VSplat && v->ty == IT_V8 && isC(v->args[0]))
+      return true;
+    if (v->op == Op::VLoad && wholeVec(v) == vn && v->size == s->size) {
+      i64 goff = 0;
+      Inst* gb = addrBase(v->args[0], goff);
+      if (gb->op == Op::Global && (u32)gb->imm < M->globals.n && goff >= 0) {
+        const Global& g = M->globals[(u32)gb->imm];
+        u64 start = 0;
+        return g.sect == Global::RODATA && !g.undef && !g.refs.n &&
+               !__builtin_add_overflow((u64)goff, (u64)(loff - soff), &start) &&
+               start <= g.data.n && l->size <= g.data.n - start;
+      }
+    }
+    return false;
+  }
+  if (s->op != Op::Store)
     return false;
   if (s->size == l->size && sameAddr(s->args[0], l->args[0])) {
     if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
@@ -2737,6 +2764,27 @@ RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
     return false;
   if (l->op == Op::VLoad) {
     replace(l, v);
+    return true;
+  }
+  if (s->op == Op::VStore) {
+    i64 soff = 0, loff = 0;
+    addrBase(s->args[0], soff);
+    addrBase(l->args[0], loff);
+    u64 val = 0;
+    if (v->op == Op::VSplat) {
+      u8 bv = (u8)v->args[0]->imm;
+      for (u32 k = 0; k < l->size; k++)
+        val = (val << 8) | bv;
+    } else {
+      i64 goff = 0;
+      Inst* gb = addrBase(v->args[0], goff);
+      const Global& g = M->globals[(u32)gb->imm];
+      u64 start = (u64)goff + (u64)(loff - soff);
+      for (u32 k = 0; k < l->size; k++)
+        val = (val << 8) | g.data[start + (M->bigEndian ? k : l->size - 1 - k)];
+    }
+    i64 res = canonW(extConst((i64)val, l->size * 8, l->sign), M->wordBits);
+    replace(l, constBefore(l, res, IT_W));
     return true;
   }
   if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
@@ -3123,9 +3171,44 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     return mayAlias(sa, isz, xa, xsz, at, itc, xtc);
   };
 
+  auto roVStore = [&](Inst* s, u32 sz, const Global*& g, u64& goff) -> bool {
+    if (s->op != Op::VStore || !sz)
+      return false;
+    u32 vn = wholeVec(s);
+    Inst* v = s->args[1];
+    if (!vn || v->op != Op::VLoad || wholeVec(v) != vn || s->size != laneBytes(v->ty) || v->size != s->size ||
+        vn * s->size != sz)
+      return false;
+    i64 o = 0;
+    Inst* gb = addrBase(v->args[0], o);
+    if (gb->op != Op::Global || (u32)gb->imm >= M->globals.n || o < 0)
+      return false;
+    const Global& gl = M->globals[(u32)gb->imm];
+    if (gl.sect != Global::RODATA || gl.undef || gl.refs.n || (u64)o + sz > gl.data.n)
+      return false;
+    g = &gl;
+    goff = (u64)o;
+    return true;
+  };
   auto mayAliasStore = [&](Inst* sa, const MemOp& im, Inst* x, const MemOp& xm) -> bool {
-    if (sameObject(im.base, xm.base))
-      return constOffsetsOverlap(*M, im.off, im.size, xm.off, xm.size);
+    if (sameObject(im.base, xm.base)) {
+      if (!constOffsetsOverlap(*M, im.off, im.size, xm.off, xm.size))
+        return false;
+      const Global *gi = nullptr, *gx = nullptr;
+      u64 oi = 0, ox = 0;
+      i64 iend = 0, xend = 0;
+      if (sameAddr(im.base, xm.base) && roVStore(im.i, im.size, gi, oi) && roVStore(x, xm.size, gx, ox) &&
+          !__builtin_add_overflow(im.off, (i64)im.size, &iend) && !__builtin_add_overflow(xm.off, (i64)xm.size, &xend)) {
+        i64 lo = im.off > xm.off ? im.off : xm.off;
+        i64 hi = iend < xend ? iend : xend;
+        bool same = lo < hi;
+        for (i64 p = lo; same && p < hi; p++)
+          same = gi->data[oi + (u64)(p - im.off)] == gx->data[ox + (u64)(p - xm.off)];
+        if (same)
+          return false;
+      }
+      return true;
+    }
     return storeMayAlias(sa, im.size, im.tc, x->args[0], xm.size, xm.tc);
   };
 
@@ -4232,6 +4315,8 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
   if (!(fnMemFlags & BM_CALL))
     return;
   bool mis = (M->features & FT_MISALIGNED) != 0;
+  bool vec16 = mis && (M->features & FT_VEC) && M->vec.bytes >= 16 && M->vec.regs >= 8 && !M->vec.align && !M->vec.realign &&
+               M->vec.caps[0];
   u32 maxChunk = mis ? M->wordBits / 8 : 1;
   u32 maxCopy = mis ? 8 * maxChunk : 8;
   u32 maxSet = mis && !M->size ? 16 * maxChunk : maxCopy;
@@ -4363,6 +4448,32 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         }
       };
       auto emitCopy = [&](Inst* dst, Inst* src, u64 n) {
+        if (vec16 && n >= 16) {
+          Inst* vals[8];
+          u64 offs[8];
+          u32 nc = 0;
+          Inst* vl = emitConst(16);
+          for (u64 off = 0; off < n && nc < countof(vals);) {
+            if (off + 16 > n)
+              off = n - 16;
+            Inst* ld = insertAt(b, at++, Op::VLoad, IT_V8, i->loc, ptrAt(src, off), vl);
+            ld->size = 1;
+            ld->aux = 0;
+            ld->tc = TC_ANY;
+            vals[nc] = ld;
+            offs[nc] = off;
+            nc++;
+            off += 16;
+          }
+          for (u32 k = 0; k < nc; k++) {
+            Inst* st = insertAt(b, at++, Op::VStore, IT_VOID, i->loc, ptrAt(dst, offs[k]), vals[k]);
+            addArg(st, vl);
+            st->size = 1;
+            st->aux = 0;
+            st->tc = TC_ANY;
+          }
+          return;
+        }
         // Load all chunks before storing so memmove is overlap-safe.
         Inst* vals[16];
         u32 sz[16];
@@ -4479,7 +4590,10 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         u64 len;
         if (!roString(i->args[1], data, len) || len + 1 > maxCopy)
           continue;
-        emitData(i->args[0], data, len + 1, len + 1);
+        if (vec16 && len + 1 >= 16)
+          emitCopy(i->args[0], i->args[1], len + 1);
+        else
+          emitData(i->args[0], data, len + 1, len + 1);
         Inst* r = nm == sStpcpy ? ptrAt(i->args[0], len) : i->args[0];
         j = at;
         replace(i, r);
@@ -4494,8 +4608,12 @@ RIVR_NOINLINE void Opt::inlineMemCalls() {
         if (n > maxCopy)
           continue;
         u64 copyN = slen < n ? slen : n;
-        if (n)
-          emitData(i->args[0], data, copyN, n);
+        if (n) {
+          if (vec16 && n >= 16 && copyN == n)
+            emitCopy(i->args[0], i->args[1], n);
+          else
+            emitData(i->args[0], data, copyN, n);
+        }
         j = at;
         replace(i, i->args[0]);
         continue;

@@ -70,7 +70,7 @@ for S in $SUITES; do
 	# a suite's C side: tests/bench/SUITEk.c, or the files of tests/bench/SUITE
 	# with the names of tests/bench/SUITEk.h (an archive)
 	cbuild() {
-		local CC=${3:-$CC}
+		local CC="${3:-$CC}"
 		if [ -d tests/bench/$S ]; then
 			rm -f $D/$S/c-$2.o
 			for c in tests/bench/$S/*.c; do
@@ -102,7 +102,7 @@ for S in $SUITES; do
 	tcc= tobj=
 	if [ -n "$TCC" ] && [ ! -f tests/bench/${S}k.cpp ] && [ -n "$cobjs" ] &&
 		{ [ $S != nn16 ] || echo '_Float16 x;' | $TCC -c - -o /dev/null > /dev/null 2>&1; }; then
-		cbuild -fno-asynchronous-unwind-tables t $TCC || exit 1
+		cbuild -fno-asynchronous-unwind-tables t "$TCC" || exit 1
 		tcc="-DBENCH_TCC -z noexecstack" tobj=$D/$S/c-t.o
 	fi
 	libs=

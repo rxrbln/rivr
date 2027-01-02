@@ -3,7 +3,8 @@
 // order is a new one with probability 1 / i, so the branch to its update takes
 // the 5% side (each unrolled copy and the remainder). Values a test before let
 // through say nothing (p500, which "p50" counts too)
-// ir-count: 17 p50
+// ir-only: argmin argmax filtered
+// ir-count: 12 p50
 // ir-count: 2 p500
 volatile isize g = 0;
 

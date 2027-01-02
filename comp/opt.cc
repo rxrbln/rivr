@@ -10116,11 +10116,21 @@ void Opt::run() {
       follow(RELOAD);
     if (PASS(sinkLoopStores))
       follow(RELOAD);
+    if (PASS(unrollLoops, SHORT))
+      follow(FIX_PURE);
+    if (PASS(hoistInvariants))
+      follow(RELOAD);
     if (PASS(unswitchLoops, unswitchBudget, false)) {
       follow(FIX_PURE);
       // loops without the branches may be short enough
-      if (PASS(unrollLoops, SHORT))
+      if (PASS(unrollLoops, SHORT)) {
         follow(FIX_PURE);
+        if (PASS(hoistInvariants)) {
+          follow(RELOAD);
+          if (PASS(unswitchLoops, unswitchBudget, false))
+            follow(FIX_PURE);
+        }
+      }
     }
     if (PASS(hoistInvariants))
       follow(RELOAD);

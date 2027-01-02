@@ -132,8 +132,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows, bool ilp32, bool dos) {
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
   // Microsoft x64 keeps rsi, rdi and xmm6-xmm15 (their low 128 bits) over calls
-  static const u8 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, RBP, R12, R13, R14, R15};
-  static const u8 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, RBP, R12, R13, R14, R15};
+  static const u8 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R14, R15, R12, R13, RBP};
+  static const u8 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R14, R15, R12, R13, RBP};
   initRegs(RC_INT, windows ? winOrder : order, countof(order), 0, R10, R11, 3);
   ri.needsDisp.set(R13);
   ri.needsDisp.set(RBP);
@@ -2245,6 +2245,13 @@ struct X64Emitter : Emitter {
     u8 opc = (u8)pmo;
     if (mem && data)
       rmr = dataReg != NONE ? dataReg : 0;
+    struct RestoreX {
+      u32& r;
+      u32 v;
+      ~RestoreX() { r = v; }
+    } _rx{xreg, xreg};
+    if (mem && !data && !pcrel && xreg != NONE && !xshift && !disp && (rmr & 7) == 5 && (xreg & 7) != 5)
+      std::swap(rmr, xreg);
     // with AVX, legacy SSE forms as VEX.128 (vvvv: the two-address destination)
     if (vexAll && !(aux & (X_VEX | X_EVEX | X_MMX)))
       aux |= X_VEX | X_V128;
@@ -2474,9 +2481,13 @@ struct X64Emitter : Emitter {
       b8(pre);
     if (data)
       base = dataReg != NONE ? dataReg : 0;
+    u32 savedX = xreg;
+    if (!data && !pcrel && xreg != NONE && !xshift && !disp && (base & 7) == 5 && (xreg & 7) != 5)
+      std::swap(base, xreg);
     rex(w, reg, base, byteRegs ? 1u : 0u, xreg != NONE ? xreg : 0);
     emitOp(op);
     modmem(reg, base, disp);
+    xreg = savedX;
   }
   static u32 sse(const MInst& m) { return m.aux & 1 ? 0xF2 : 0xF3; }
   // a scalar SSE instruction 0F opc: legacy, or VEX.128 with vvvv (0 none)

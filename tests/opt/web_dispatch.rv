@@ -8,7 +8,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ir-target: x86-64
 // ir-only: run
-// asm-next: addi	r15 <- r15, 1 | ld8u	rdx <- rbp
+// asm-next: addi	rbp <- rbp, 1 | ld8u	rdx <- r14
 // asm-count: 5 mov	r
 
 [8]u64 store;

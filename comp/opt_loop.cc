@@ -1367,6 +1367,37 @@ RIVR_NOINLINE bool Opt::peelShort(Block* H) {
   u32 s = isC(c->args[0]);
   Inst *v = c->args[s], *ext = v->op == Op::SExt || v->op == Op::ZExt ? v : nullptr;
   Inst* iv = ext ? v->args[0] : v;
+  // Conditional-step loop invariant: iv = Phi(C, Select(p, alt, iv)) where the
+  // latch exits whenever alt is selected implies iv == C on every iteration.
+  if (T == latch && H->preds.n == 2 && isC(c->args[1 - s]) && iv->op == Op::Select && iv->ty == IT_W) {
+    Inst *a = iv->args[1], *b = iv->args[2], *phi = nullptr, *alt = nullptr;
+    if (a->op == Op::Phi && a->bb == H && isC(a->args[L.pk]) && a->args[1 - L.pk] == iv)
+      phi = a, alt = b;
+    else if (b->op == Op::Phi && b->bb == H && isC(b->args[L.pk]) && b->args[1 - L.pk] == iv)
+      phi = b, alt = a;
+    if (phi) {
+      auto extend = [](Inst* e, i64 x) { return e ? extConst(x, (u32)e->imm, e->op == Op::SExt) : x; };
+      i64 c0 = phi->args[L.pk]->imm, altC = 0;
+      bool hasAlt = false;
+      Inst* aw = alt->op == Op::SExt || alt->op == Op::ZExt ? alt : nullptr;
+      Inst* ae = aw ? aw->args[0] : alt;
+      if (isC(ae)) {
+        altC = extend(aw, ae->imm);
+        hasAlt = true;
+      } else if ((ae->op == Op::Add || ae->op == Op::Sub) && ae->args[0] == phi && isC(ae->args[1])) {
+        u64 y = ae->op == Op::Add ? (u64)c0 + (u64)ae->args[1]->imm : (u64)c0 - (u64)ae->args[1]->imm;
+        altC = extend(aw, canonW((i64)y, M->wordBits));
+        hasAlt = true;
+      }
+      i64 r = 0, z = extend(ext, altC), k = c->args[1 - s]->imm;
+      if (hasAlt && foldBinary(c->op, IT_W, s ? k : z, s ? z : k, M->wordBits, r, (u32)c->imm) &&
+          !L.in[decided(t, r)->id]) {
+        replace(phi, phi->args[L.pk]);
+        changed = true;
+        return true;
+      }
+    }
+  }
   if (iv->op != Op::Phi)
     iv = iv->args.n ? iv->args[0] : iv;
   if (!isC(c->args[1 - s]) || iv->op != Op::Phi || iv->bb != H || !isC(iv->args[L.pk]))
@@ -4421,6 +4452,13 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
       }
       if (!c)
         c = cs ? cs : part;
+      // Prefer the underlying boolean compare when c is its negation (!x) so both
+      // the negated branch and direct selects on x fold in one unswitch.
+      auto negOf = [](Inst* t, Inst* x) {
+        return t->op == Op::Xor && t->args[0] == x && isK(t->args[1], 1);
+      };
+      if (c && c->op == Op::Xor && isK(c->args[1], 1) && isCmp(c->args[0]->op) && liftable(L, c->args[0]))
+        c = c->args[0];
       if (!c || netGrowth > (i32)limit || (early && !memory))
         continue;
       // Both passes spend the same function-wide growth budget.
@@ -4439,7 +4477,7 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
           for (Inst* i : b->insts)
             if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select)) {
               Inst* test = i->args[0];
-              if (test == c)
+              if (test == c || negOf(test, c))
                 decided += fabs(freq[b->id]);
               else if (mixed(test) && (test->args[0] == c || test->args[1] == c))
                 decided += fabs(freq[b->id]) / 2;
@@ -4484,6 +4522,11 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
             if (i->dead || (i->op != Op::CondBr && i->op != Op::Select))
               continue;
             Inst* test = i->args[0];
+            if (negOf(test, c)) {
+              setArg(i, 0, constBefore(i, side ? 1 : 0, IT_W));
+              j++;
+              continue;
+            }
             if (test != c) {
               if (!mixed(test) || (test->args[0] != c && test->args[1] != c))
                 continue;
