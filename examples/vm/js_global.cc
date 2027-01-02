@@ -475,13 +475,13 @@ void JSRuntime::initBuiltins() {
   addMethod(paramsIterProto, "next", natSeqIterNext<SIK_PARAMS>);
   setBuiltinProp(paramsIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("URLSearchParams Iterator", !curRealm)));
 
-  addMethods(genProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
+  addMethods(genProto, {{"next", natGenResume<RESUME_NEXT>, 1}, {"return", natGenResume<RESUME_RETURN>, 1}, {"throw", natGenResume<RESUME_THROW>, 1}});
   fnGenNext = getObjProp(genProto, propNext);
   setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", !curRealm)));
 
   setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkNamed(natSelfIter, "[Symbol.asyncIterator]"));
   setBuiltinProp(asyncIterProto, propSymAsyncDispose, mkNamed(natAsyncIterDispose, "[Symbol.asyncDispose]"));
-  addMethods(asyncGenProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
+  addMethods(asyncGenProto, {{"next", natAsyncGenResume<RESUME_NEXT>, 1}, {"return", natAsyncGenResume<RESUME_RETURN>, 1}, {"throw", natAsyncGenResume<RESUME_THROW>, 1}});
   setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", !curRealm)));
 
   addMethod(errorProto, "toString", natErrorToString);
@@ -865,6 +865,15 @@ void JSRuntime::initBuiltins() {
                           {"$9", natReLegacyProp<13>, natReLegacySet}});
 
   iteratorCtor = mkCtor("Iterator", natIteratorCtor, iterProto);
+  for (const bool isSet : {false, true}) {
+    JSClosure* cl = newClosure(nullptr, isSet ? natIterCtorSet : natIterCtorGet, isSet ? 0 : 1);
+    cl->nativeName = isSet ? "set constructor" : "get constructor";
+    cl->nativeLen = isSet;
+    defineAccessor(iterProto, propConstructor, fromPtr(TAG_FUNC, cl), isSet);
+    if (!isSet)
+      cl->upvals[0] = newUpval(fromPtr(TAG_FUNC, iteratorCtor));
+  }
+  propMeta[iterProto][propConstructor] = PropMeta{false, false, true};
   addMethods(iteratorCtor->props, {{"from", natIteratorFrom, 1}, {"concat", natIteratorConcat}});
   dispStackCtor = mkCtor("DisposableStack", natDispStackCtor, dispStackProto);
   asyncDispStackCtor = mkCtor("AsyncDisposableStack", natAsyncDispStackCtor, asyncDispStackProto);

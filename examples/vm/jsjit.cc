@@ -3639,6 +3639,90 @@ const all = out.join("\n"), want = `2503 27 1
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Generators, the helpers of iterators, descriptors of proxies and Array.fromAsync as ECMA-262 has them
+static const char* kIteratorRulesScript = R"JS(var bad = "";
+{
+const is = (name, got, want) => { if (got !== want) bad += name + ": " + String(got) + " instead of " + String(want) + "\n"; };
+const fails = (name, f, type) => { try { f(); bad += name + ": no error\n"; } catch (e) { if (!(e instanceof type)) bad += name + ": " + e + "\n"; } };
+const closing = (next = () => ({ done: true })) => ({ __proto__: Iterator.prototype, closed: 0, next, return() { this.closed++; return {}; } });
+// Objects of generators have the prototype of their function
+function* gen() { yield this === undefined ? 0 : 1; yield 2; }
+gen.prototype.more = function() { return [...this].length; };
+is("prototype", Object.getPrototypeOf(gen()), gen.prototype);
+is("instanceof", gen() instanceof gen, true);
+is("method", gen().more(), 2);
+const own = { *m() { yield 1; }, async *a() {} };
+is("of a method", Object.getPrototypeOf(own.m()), own.m.prototype);
+is("of an async one", Object.getPrototypeOf(own.a()), own.a.prototype);
+is("tag", Object.getPrototypeOf(gen.prototype)[Symbol.toStringTag] + Object.getPrototypeOf(own.a.prototype)[Symbol.toStringTag], "GeneratorAsyncGenerator");
+function* odd() { yield 3; }
+odd.prototype = null;
+is("no prototype", Object.getPrototypeOf(odd()), Object.getPrototypeOf(gen.prototype));
+odd.prototype = [];
+is("an array as prototype", Array.isArray(Object.getPrototypeOf(odd())), true);
+fails("next of another kind", () => gen.prototype.next.call(own.a()), TypeError);
+let sum = 0;
+for (let i = 0; i < 3000; i++) { const g = gen(); sum += g.next().value + g.next().value + (g.next().done ? 1 : 0); }
+is("many steps", sum, 12000);
+// Limits
+for (const name of ["take", "drop"])
+  for (const wrong of [NaN, undefined, -1, 2 ** 53, { valueOf() { return -Infinity; } }]) {
+    const it = closing();
+    fails(name + " " + typeof wrong, () => it[name](wrong), RangeError);
+    is(name + " closes", it.closed, 1);
+  }
+is("limits that are right", [..."abc"].values().take(Infinity).drop(null).toArray().join(), "a,b,c");
+let reads = 0;
+closing(function() { return { done: false, get value() { return ++reads; } }; }).drop(3).next();
+is("values of what is dropped", reads, 1);
+// The accessors of Iterator.prototype
+const acc = Object.getOwnPropertyDescriptor(Iterator.prototype, "constructor");
+is("constructor", typeof acc.get + typeof acc.set + acc.enumerable + acc.configurable, "functionfunctionfalsetrue");
+is("its value", Iterator.prototype.constructor, Iterator);
+fails("set on the prototype", () => { "use strict"; Iterator.prototype.constructor = 1; }, TypeError);
+const below = Object.create(Iterator.prototype);
+below.constructor = 5;
+is("set below it", JSON.stringify(Object.getOwnPropertyDescriptor(below, "constructor")), '{"value":5,"writable":true,"enumerable":true,"configurable":true}');
+// An error of the value of a step does not close
+const broken = { [Symbol.iterator]() { return this; }, closed: 0, next() { return { done: false, get value() { throw new RangeError; } }; }, return() { this.closed++; return {}; } };
+for (let i = 0; i < 300; i++)
+  fails("value", () => { for (const x of broken); }, RangeError);
+is("loops close", broken.closed, 0);
+// Proxies give complete descriptors, which fit those of the target
+const part = new Proxy({}, { getOwnPropertyDescriptor: () => ({ configurable: true }) });
+is("completed", JSON.stringify(Object.getOwnPropertyDescriptor(part, "x")), '{"writable":false,"enumerable":false,"configurable":true}');
+const target = Object.defineProperty({}, "x", { value: 1, writable: true });
+fails("writable as not writable", () => Object.getOwnPropertyDescriptor(new Proxy(target, { getOwnPropertyDescriptor: () => ({ value: 1 }) }), "x"), TypeError);
+fails("defined otherwise", () => Object.defineProperty(new Proxy(target, { defineProperty: () => true }), "x", { value: 1, writable: false }), TypeError);
+const dead = Proxy.revocable({}, {});
+dead.revoke();
+is("of a revoked proxy", typeof new Proxy(dead.proxy, {}), "object");
+// What is asynchronous throws at the end
+const log = [], note = (name, p) => p.then(v => log.push(name + " " + JSON.stringify(v)), e => log.push(name + " " + e.constructor.name));
+async function* slow() { yield 1; yield 2; }
+const closable = { closed: 0, i: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: Promise.resolve(this.i++) }; }, return() { this.closed++; return {}; } };
+const before = bad;
+bad = "never ended";
+(async () => {
+  await note("async", Array.fromAsync(slow(), async x => x * 2));
+  await note("promises", Array.fromAsync([Promise.resolve(1), 2]));
+  await note("array-like", Array.fromAsync({ length: 2, 0: Promise.resolve("a"), 1: "b" }, (x, i) => x + i));
+  await note("wrong", Array.fromAsync({ [Symbol.asyncIterator]: 1 }));
+  await note("closes", Array.fromAsync(closable, x => { if (x === 2) throw new RangeError; return x; }));
+  await note("closed", Promise.resolve(closable.closed));
+  const poisoned = Promise.resolve(0);
+  Object.defineProperty(poisoned, "constructor", { get() { throw new EvalError; } });
+  const it = { closed: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: poisoned }; }, return() { this.closed++; return {}; } };
+  await note("poisoned", (async () => { for await (const x of it); })());
+  await note("closed", Promise.resolve(it.closed));
+  const P = Object.getPrototypeOf(Object.getPrototypeOf(slow.prototype));
+  await note("dispose", P[Symbol.asyncDispose].call({ get return() { throw new SyntaxError; } }));
+  await note("receiver", Object.getPrototypeOf(slow.prototype).next.call({}));
+  const want = 'async [2,4]|promises [1,2]|array-like ["a0","b1"]|wrong TypeError|closes RangeError|closed 1|poisoned EvalError|closed 1|dispose SyntaxError|receiver TypeError';
+  bad = before + (log.join("|") !== want ? log.join("|") : "");
+})();
+}
+)JS";
 // RegExp() by ECMA-262 22.2.4.1. The results are those of node
 // What ECMA-262 says about source, flags, lastIndex and the order of looks
 static const char* kRegExpRulesScript = R"JS(
@@ -16327,6 +16411,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
     ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);

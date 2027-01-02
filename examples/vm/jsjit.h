@@ -2578,6 +2578,7 @@ struct JSIntrinsics {
   JSVal fnBufReadU32LE = JS_UNDEF, fnBufReadU32BE = JS_UNDEF, fnBufReadI32LE = JS_UNDEF, fnBufReadI32BE = JS_UNDEF;
   JSVal fnBufWriteU32LE = JS_UNDEF, fnBufWriteU32BE = JS_UNDEF, fnBufWriteI32LE = JS_UNDEF, fnBufWriteI32BE = JS_UNDEF;
   JSVal fnArrIter = JS_UNDEF, fnHasInstance = JS_UNDEF, cachedArrIter = JS_UNDEF;
+  JSVal fnFromAsync = JS_UNDEF;  // the code of Array.fromAsync, once used
   u64 cachedArrIterEpoch = 0;
   u64 arrCtorEpoch = ~0ull;  // as long as the names `constructor` of prototypes are as then, that of arrays is the built-in one
   JSVal objProtoDefValOf = JS_UNDEF, objProtoDefToStr = JS_UNDEF;
@@ -2624,7 +2625,7 @@ struct JSIntrinsics {
           fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
           fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
           fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
-          fnArrIter, fnHasInstance, cachedArrIter, objProtoDefValOf, objProtoDefToStr})
+          fnArrIter, fnHasInstance, fnFromAsync, cachedArrIter, objProtoDefValOf, objProtoDefToStr})
       val(v);
   }
 };
@@ -5776,8 +5777,7 @@ struct JSRuntime : JSIntrinsics {
     return in.fnProto;
   }
   static inline bool funcHasLazyProto(const JSClosure* cl) {
-    return cl && !cl->native && cl->proto && !cl->proto->isArrow && !cl->proto->isMethod &&
-           (!cl->proto->isAsync || cl->proto->isGen);
+    return cl && !cl->native && cl->proto && (cl->proto->isGen || (!cl->proto->isArrow && !cl->proto->isMethod && !cl->proto->isAsync));
   }
   // Whether `pid` is a property that the function has without an entry in props
   bool isFuncBuiltin(const JSClosure* cl, u32 pid) const {
@@ -6210,7 +6210,8 @@ struct JSRuntime : JSIntrinsics {
   JSVal makeSeqIter(JSVal src, u8 mode = 0, u8 kind = SIK_ARRAY);
   JSVal makeArrayIter(JSVal src, u8 mode = 0);
   JSVal getIterator(JSVal iterable);
-  JSVal getAsyncIterator(JSVal iterable);
+  JSVal getAsyncIterator(JSVal iterable, bool orNone = false);
+  JSVal asyncFromSyncIterator(JSVal syncIter);
   std::vector<JSVal> iterableToVec(JSVal iterable);
   // Runs a script. `referrer` is for import() in it if that is not currentParseFile. Does not ask hostAllowsEval
   // With `globalObject` its names are the properties of that object, and `this` is the object. let, const and class are
@@ -9477,6 +9478,22 @@ inline JSVal natAsyncWrapResult(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return rt->makeIterResult(n > 0 ? a[0] : JS_UNDEF, done);
 }
 JSVal natPromiseResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+JSVal natPromiseReject(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+// A promise rejected with the error of f(), undefined if it has none
+template <class Fn>
+JSVal rejectedBy(JSRuntime* rt, Fn&& f) {
+  GcFrame* const top = rt->gcTop;
+  ErrFrame ef;
+  rt->pushErrFrame(ef);
+  if (setjmp(ef.env) == 0) {
+    f();
+    rt->errTop = ef.prev;
+    return JS_UNDEF;
+  }
+  rt->errTop = ef.prev;
+  rt->gcTop = top;
+  return natPromiseReject(rt, fromPtr(TAG_FUNC, rt->promiseCtor), &rt->thrownVal, 1);
+}
 // A value of the sync iterator that is a rejected promise ends the iteration, upvalue: the iterator
 inline JSVal natAsyncCloseSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal reason = n > 0 ? a[0] : JS_UNDEF;
@@ -9513,7 +9530,7 @@ inline JSVal natSetIter(JSRuntime* rt, JSVal th, const JSVal*, u32) { return set
 // --- ES2025 Iterator Helpers (Iterator.from + Iterator.prototype.*) ---
 inline JSVal natIterHelperNext(JSRuntime* rt, JSVal th, const JSVal*, u32);
 inline JSVal iterHelperStep(JSRuntime* rt, JSVal self, JSIterHelper* h);
-JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next);
+JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next, bool wanted = true);
 // Runs f(); an error that leaves it closes the iterator
 template <class Fn>
 void closingOnError(JSRuntime* rt, JSVal iter, Fn&& f) {
@@ -9609,7 +9626,10 @@ inline bool inheritsIterProto(JSRuntime* rt, JSVal v) {
 }
 // Iterator.prototype[Symbol.toStringTag]: scripts older than Iterator give objects that inherit from it a tag by assignment
 inline JSVal natIterTagGet(JSRuntime* rt, JSVal, const JSVal*, u32) { return fromPtr(TAG_STR, rt->newString("Iterator")); }
-JSVal natIterTagSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+inline JSVal natIterCtorGet(JSRuntime* rt, JSVal, const JSVal*, u32) { return rt->curNativeCl->upvals[0]->val; }
+JSVal setBelowIterProto(JSRuntime* rt, JSVal th, u32 pid, JSVal v);
+inline JSVal natIterTagSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return setBelowIterProto(rt, th, rt->propSymToStringTag, n ? a[0] : JS_UNDEF); }
+inline JSVal natIterCtorSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return setBelowIterProto(rt, th, rt->propConstructor, n ? a[0] : JS_UNDEF); }
 inline JSVal natIteratorCtor(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_FUNC) || asPtr<JSClosure>(th) == rt->iteratorCtor)
     rt->throwTypeError("Abstract class Iterator cannot be directly constructed");
@@ -9646,8 +9666,8 @@ inline double iterLimit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, const ch
   closingOnError(rt, th, [&] {
     const JSVal v = n ? a[0] : JS_UNDEF;
     d = std::trunc(rt->toNumberVal(v));
-    if (!(d >= 0.0))
-      rt->throwRangeError(rt->shownText(v) + " must be positive");
+    if (!(d >= 0.0) || (d > 9007199254740991.0 && !std::isinf(d)))
+      rt->throwRangeError(rt->shownText(v) + " must be positive and an integer that is safe");
   });
   return d;
 }
@@ -9810,29 +9830,21 @@ inline JSVal natAsyncDispDisposeWithErr(JSRuntime* rt, JSVal th, const JSVal* a,
   return disposeAsyncStackImpl(rt, th, true, n > 0 ? a[0] : JS_UNDEF);
 }
 
-inline JSVal natGenNext(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+// next(), return() and throw() of generators
+template <ResumeKind Kind>
+JSVal natGenResume(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* gp = asNativeVal<JSGenObj, NK_GEN>(th);
-  if (!gp)
+  if (!gp || gp->isAsyncGen)
     rt->throwTypeError("Not a generator");
-  if (gp->isAsyncGen)
-    return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, n > 0 ? a[0] : JS_UNDEF);
-  return rt->stepGen(asPtr<JSObject>(th), RESUME_NEXT, n > 0 ? a[0] : JS_UNDEF);
+  return rt->stepGen(asPtr<JSObject>(th), Kind, n > 0 ? a[0] : JS_UNDEF);
 }
-inline JSVal natGenReturn(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+// Those of async generators reject
+template <ResumeKind Kind>
+JSVal natAsyncGenResume(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* gp = asNativeVal<JSGenObj, NK_GEN>(th);
-  if (!gp)
-    rt->throwTypeError("Not a generator");
-  if (gp->isAsyncGen)
-    return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_RETURN, n > 0 ? a[0] : JS_UNDEF);
-  return rt->stepGen(asPtr<JSObject>(th), RESUME_RETURN, n > 0 ? a[0] : JS_UNDEF);
-}
-inline JSVal natGenThrow(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* gp = asNativeVal<JSGenObj, NK_GEN>(th);
-  if (!gp)
-    rt->throwTypeError("Not a generator");
-  if (gp->isAsyncGen)
-    return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_THROW, n > 0 ? a[0] : JS_UNDEF);
-  return rt->stepGen(asPtr<JSObject>(th), RESUME_THROW, n > 0 ? a[0] : JS_UNDEF);
+  if (!gp || !gp->isAsyncGen)
+    return rejectedBy(rt, [&] { rt->throwTypeError("Not an async generator"); });
+  return rt->enqueueAsyncGen(asPtr<JSObject>(th), Kind, n > 0 ? a[0] : JS_UNDEF);
 }
 
 // --- Promise, Microtask Queue & Timers ---

@@ -713,10 +713,8 @@ JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
 
 JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
   auto* gp = asNativeVal<JSGenObj, NK_GEN>(th);
-  if (!gp)
+  if (!gp || gp->isAsyncGen)
     rt->throwTypeError("Not a generator");
-  if (gp->isAsyncGen)
-    return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, arg);
   JSProto* p = gp->cl->proto;
   if (__builtin_expect(p->jitGen != nullptr && !p->hasTry && !p->jitGenStack && !p->hasRest && !p->hasArguments && gp->stack.empty() && !rt->isOtherScope(gp->cl, rt->curScope) &&
                            (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD),

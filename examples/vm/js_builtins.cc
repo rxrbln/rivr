@@ -141,6 +141,18 @@ JSVal natArrayCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_ARR, arr);
 }
 
+// ECMA-262 CreateDataPropertyOrThrow for an element of an array or of what a species constructor gave
+static void defineElem(JSRuntime* rt, JSVal to, uint64_t i, JSVal v) {
+  if (isTag(to, TAG_ARR) && i < UINT32_MAX)
+    return rt->arrDefineElem(asPtr<JSArray>(to), (u32)i, v);
+  JSVal roots[3] = {to, v, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 3};
+  rt->gcTop = &gf;
+  roots[2] = makeDataDesc(rt, v, true, true, true);
+  definePropertyCore(rt, to, fromNum((double)i), roots[2], true);
+  rt->gcTop = gf.prev;
+}
+
 JSVal natArrayOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (isOwnArrayCtor(rt, th)) {
     JSVal lenV = fromNum((double)n);
@@ -148,7 +160,7 @@ JSVal natArrayOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     GcFrame gf{rt->gcTop, &out, 1};
     rt->gcTop = &gf;
     for (u32 i = 0; i < n; i++)
-      rt->setElem(out, fromNum((double)i), a[i], nullptr, true);
+      defineElem(rt, out, i, a[i]);
     rt->setProp(out, rt->propLength, fromNum((double)n), nullptr, true);
     rt->gcTop = gf.prev;
     return out;
@@ -450,18 +462,6 @@ JSVal speciesCtor(JSRuntime* rt, JSVal obj, JSClosure* builtin) {
   if (!isConstructorVal(rt, species))
     rt->throwTypeError("object.constructor[Symbol.species] is not a constructor");
   return species;
-}
-
-// ECMA-262 CreateDataPropertyOrThrow for an element of an array or of what a species constructor gave
-static void defineElem(JSRuntime* rt, JSVal to, uint64_t i, JSVal v) {
-  if (isTag(to, TAG_ARR) && i < UINT32_MAX)
-    return rt->arrDefineElem(asPtr<JSArray>(to), (u32)i, v);
-  JSVal roots[3] = {to, v, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  roots[2] = makeDataDesc(rt, v, true, true, true);
-  definePropertyCore(rt, to, fromNum((double)i), roots[2], true);
-  rt->gcTop = gf.prev;
 }
 
 JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, uint64_t len, bool* plain) {
@@ -2652,20 +2652,100 @@ JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_FALSE;
 }
 
+// Array.fromAsync (ECMA-262 23.1.2.1.1); what it needs is passed in, as pages can change their globals
+static constexpr const char* kFromAsyncSrc = R"JS(
+(function(apply, construct, isConstructor, isObject, method, asyncIteratorOf, define, TypeError) {
+  "use strict";
+  return async function(items, mapper, thisArg) {
+    const C = this, mapping = mapper !== undefined;
+    if (mapping && typeof mapper !== "function")
+      throw new TypeError("Array.fromAsync: the mapping function is not callable");
+    const iterator = asyncIteratorOf(items);
+    let k = 0;
+    if (iterator === undefined) {
+      const source = method(items), length = method(items, "length");
+      const A = isConstructor(C) ? construct(C, [length]) : [];
+      for (; k < length; k++) {
+        let v = await source[k];
+        if (mapping)
+          v = await apply(mapper, thisArg, [v, k]);
+        define(A, k, v);
+      }
+      A.length = length;
+      return A;
+    }
+    const A = isConstructor(C) ? construct(C, []) : [], next = iterator.next;
+    for (;; k++) {
+      const step = await apply(next, iterator, []);
+      if (!isObject(step))
+        throw new TypeError("Iterator result is not an object");
+      if (step.done) {
+        A.length = k;
+        return A;
+      }
+      let v = step.value;
+      try {
+        if (mapping)
+          v = await apply(mapper, thisArg, [v, k]);
+        define(A, k, v);
+      } catch (e) {
+        try {
+          const close = method(iterator, "return");
+          if (close !== undefined)
+            await apply(close, iterator, []);
+        } catch {
+        }
+        throw e;
+      }
+    }
+  };
+})
+)JS";
+
+static JSVal makeFromAsync(JSRuntime* rt) {
+  JSVal roots[9] = {};
+  GcFrame gf{rt->gcTop, roots, 9};
+  rt->gcTop = &gf;
+  static constexpr JSNativeFn kHelpers[] = {
+      natReflectApply, natReflectConstruct,
+      [](JSRuntime* rt, JSVal, const JSVal* a, u32) -> JSVal { return isConstructorVal(rt, a[0]) ? JS_TRUE : JS_FALSE; },
+      [](JSRuntime*, JSVal, const JSVal* a, u32) -> JSVal { return isObjectLike(a[0]) ? JS_TRUE : JS_FALSE; },
+      // (v): ToObject, (v, "length"): LengthOfArrayLike, (v, "return"): GetMethod
+      [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) -> JSVal {
+        if (n < 2)
+          return isObjectLike(a[0]) ? a[0] : rt->boxPrimitive(a[0]);
+        const u32 pid = rt->propKeyId(a[1]);
+        if (pid == rt->propLength)
+          return fromNum((double)toGenericLen(rt, a[0]));
+        const JSVal fn = rt->getProp(a[0], pid);
+        if (isNullish(fn))
+          return JS_UNDEF;
+        if (!rt->isCallable(fn))
+          rt->throwNotCallable(fn, false);
+        return fn;
+      },
+      [](JSRuntime* rt, JSVal, const JSVal* a, u32) -> JSVal { return rt->getAsyncIterator(a[0], true); },
+      [](JSRuntime* rt, JSVal, const JSVal* a, u32) -> JSVal {
+        defineElem(rt, a[0], (uint64_t)asNum(a[1]), a[2]);
+        return JS_UNDEF;
+      }};
+  for (size_t i = 0; i < std::size(kHelpers); i++)
+    roots[i] = fromPtr(TAG_FUNC, rt->newClosure(nullptr, kHelpers[i]));
+  roots[7] = fromPtr(TAG_FUNC, rt->typeErrorCtor);
+  roots[8] = rt->evalInScope(kFromAsyncSrc, true, ~0u, rt->curRealm ? rt->realms[rt->curRealm]->scope : 0);
+  const JSVal fn = rt->call(roots[8], JS_UNDEF, roots, 8);
+  rt->gcTop = gf.prev;
+  return fn;
+}
+
 JSVal natArrayFromAsync(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSObject* p = rt->newPromise();
-  JSVal pv = fromPtr(TAG_OBJ, p);
-  ErrFrame ef;
-  rt->pushErrFrame(ef);
-  if (setjmp(ef.env) == 0) {
-    JSVal arr = natArrayFrom(rt, th, a, n);
-    rt->errTop = ef.prev;
-    rt->resolvePromise(p, arr);
-  } else {
-    rt->errTop = ef.prev;
-    rt->rejectPromise(p, rt->thrownVal);
+  if (rt->fnFromAsync == JS_UNDEF) {
+    GcFrame gf{rt->gcTop, &th, 1}, gfA{&gf, const_cast<JSVal*>(a), n};
+    rt->gcTop = &gfA;
+    rt->fnFromAsync = makeFromAsync(rt);
+    rt->gcTop = gf.prev;
   }
-  return pv;
+  return rt->call(rt->fnFromAsync, th, a, n);
 }
 
 JSVal natEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
