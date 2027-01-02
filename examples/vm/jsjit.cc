@@ -1419,6 +1419,10 @@ struct LazyBody {
   bool strict = false;      // has the directive
   bool strictKeep = false;  // to compile at once in strict code, which has an error there
   bool isAsync = false, isGen = false;
+  bool concise = false;     // the expression of an arrow function
+  bool withParams = false;  // the parameters have patterns or defaults, and are read again as well
+  u32 parOff = 0, parLine = 1;
+  size_t parLineStart = 0;
   std::shared_ptr<LazyNames> names;
   std::vector<FreeName> freeNames;
   std::vector<std::shared_ptr<const LazyBody>> inner;
@@ -41001,6 +41005,10 @@ struct Parser {
   std::unordered_map<u32, std::shared_ptr<const LazyBody>> lazyKnown;  // by offset
   std::vector<std::shared_ptr<const LazyBody>> lazyInner;              // of the current function
   bool keepBody = false;                                               // (function, it is probably called at once
+  struct ParamPlace {
+    u32 off = 0, line = 1;
+    size_t lineStart = 0, inner = 0;  // number of lazyInner before it
+  } lastParams;
   size_t arrowCalled = SIZE_MAX;                                       // the same for an arrow function that starts here
   AstExtra& extOf(Ast* n) {
     if (!n->ext)
@@ -41062,9 +41070,9 @@ struct Parser {
     if (r)
       lazyMinSource = r->lazyMinSource;
   }
-  // For the body of a function that was skipped, with known ends of the functions in it
-  Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r)
-      : lex(std::string_view(*buf).substr(0, b.end), b.off, b.line, b.lineStart, b.names && b.names->module), rt(r), inAsync(b.isAsync), inGen(b.isGen), fnDepth(1), sharedSrc(buf),
+  // For the body of a function that was skipped, or from its parameters on, with known ends of the functions in it
+  Parser(const std::shared_ptr<const std::string>& buf, const LazyBody& b, JSRuntime* r, bool params)
+      : lex(std::string_view(*buf).substr(0, b.end), params ? b.parOff : b.off, params ? b.parLine : b.line, params ? b.parLineStart : b.lineStart, b.names && b.names->module), rt(r), inAsync(b.isAsync), inGen(b.isGen), fnDepth(1), sharedSrc(buf),
         lazyMinSource(0), lazyNames(b.names), hiddenPrefix(b.names ? b.names->hiddenPrefix : std::string()), hostScript(b.names && b.names->hostScript) {
     for (const auto& i : b.inner)
       lazyKnown.emplace(i->off, i);
@@ -41415,6 +41423,7 @@ struct Parser {
   AstVec<Param> parseParamList() {
     const AllowIn in(*this);
     AstVec<Param> ps;
+    const ParamPlace here = {(u32)lex.tokStart, lex.tokLine, lex.lineStart, lazyInner.size()};
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
       Param p;
@@ -41438,6 +41447,7 @@ struct Parser {
         break;
     }
     expect(')');
+    lastParams = here;
     return ps;
   }
 
@@ -41472,16 +41482,30 @@ struct Parser {
     lex.kind = '}';
     lex.next();
   }
-  void parseBodyOf(Ast* fn, bool keep = false) {
+  // A short expression is compiled sooner than it is skipped
+  static constexpr u32 kSkipExpr = 64;
+  Ast* parseBodyTree(bool concise) {
+    if (!concise)
+      return parseFuncBody();
+    Ast* ret = mk(AstKind::Return);
+    ret->a = parseAssign();
+    Ast* blk = mk(AstKind::Block);
+    blk->list.add(mem, ret);
+    return blk;
+  }
+  // `params`: lastParams has the place of them
+  void parseBodyOf(Ast* fn, bool keep = false, bool params = true) {
+    bool simple = true;
     for (const auto& par : fn->params())
-      keep |= par.pat || par.def;
-    if (!keep && lex.kind == '{' && lex.src.size() >= lazyMinSource)
-      parseLazyBody(fn);
+      simple &= !par.pat && !par.def;
+    const bool concise = fn->flag && lex.kind != '{';
+    if (!keep && (simple || params) && (concise || lex.kind == '{') && lex.src.size() >= lazyMinSource)
+      parseLazyBody(fn, concise, !simple);
     else
-      fn->a = parseFuncBody();
+      fn->a = parseBodyTree(concise);
   }
   // Parses a body and drops the tree again, unless the compiler has to see it at once, see LazyScan
-  void parseLazyBody(Ast* fn) {
+  void parseLazyBody(Ast* fn, bool concise, bool withParams) {
     u32 off = (u32)lex.tokStart, line = lex.tokLine;
     size_t lineStart = lex.lineStart;
     if (auto it = lazyKnown.find(off); it != lazyKnown.end()) {
@@ -41489,9 +41513,18 @@ struct Parser {
       return;
     }
     const AstArena::Mark before = mem.at;
-    const size_t innerSz = lazyInner.size();
-    fn->a = parseFuncBody();
+    const ParamPlace par = lastParams;
+    const size_t innerSz = withParams ? par.inner : lazyInner.size();
+    fn->a = parseBodyTree(concise);
+    if (concise && lex.prevEnd - off < kSkipExpr)
+      return;
     auto b = std::make_shared<LazyBody>();
+    b->concise = concise;
+    if ((b->withParams = withParams)) {
+      b->parOff = par.off;
+      b->parLine = par.line;
+      b->parLineStart = par.lineStart;
+    }
     ident({});
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
@@ -41699,7 +41732,7 @@ struct Parser {
       } else {
         extOf(fn).params = parseParamList();
       }
-      parseBodyOf(fn, !fn->flag2);
+      parseBodyOf(fn, !fn->flag2, accKind != 2);
       size_t mEnd = lex.prevEnd;
       setFuncSource(fn, mStart, mEnd);
       fnDepth--;
@@ -42400,15 +42433,7 @@ struct Parser {
     inAsync = isAsync;
     inGen = false;
     const bool prevRet = std::exchange(allowed.ret, true);
-    if (lex.kind == '{')
-      parseBodyOf(fn, st == arrowCalled);
-    else {
-      Ast* ret = mk(AstKind::Return);
-      ret->a = parseAssign();
-      Ast* blk = mk(AstKind::Block);
-      blk->list.add(mem, ret);
-      fn->a = blk;
-    }
+    parseBodyOf(fn, st == arrowCalled);
     allowed.ret = prevRet;
     size_t en = lex.prevEnd;
     setFuncSource(fn, st, en);
@@ -43157,7 +43182,7 @@ struct Parser {
               extOf(fn).params.add(mem, sp);
               expect(')');
             }
-            parseBodyOf(fn);
+            parseBodyOf(fn, false, false);
             setFuncSource(fn, omStart, lex.prevEnd);
             fnDepth--;
             allowed = prev;
@@ -46050,8 +46075,8 @@ struct Compiler {
                                (fc->isGlobal && inBlockScope()))) ||
                        (lb->strictKeep && outerStrict);
       if (mustEager) {
-        Parser lp(fnAst->srcBuf(), *lb, &rt);
-        Ast* bodyBlk = lp.parseFuncBody();  // it knows "use strict"
+        Parser lp(fnAst->srcBuf(), *lb, &rt, false);
+        Ast* bodyBlk = lp.parseBodyTree(lb->concise);  // it knows "use strict"
         Ast syn = *fnAst;
         syn.a = bodyBlk;
         syn.ext->uses = nullptr;  // the numbers in the body are its own
@@ -46082,9 +46107,9 @@ struct Compiler {
       bool hasNonSimpleParams = false;
       u32 nfixed = 0;
       for (const auto& par : fnAst->params()) {
+        hasNonSimpleParams |= par.isRest || par.pat || par.def;
         if (par.isRest) {
           p->hasRest = true;
-          hasNonSimpleParams = true;
           break;
         }
         nfixed++;
@@ -51813,7 +51838,7 @@ struct LazyScan {
     for (const auto& par : f->params())
       if (par.pat || par.def || par.isRest) {
         simple = false;
-        if (par.def && (f->isAsync || f->isGen))
+        if (par.def && (f->isAsync || f->isGen) && Parser::suspends(par.def))
           keep = true;
       }
     if (directive && !simple)
@@ -52820,9 +52845,8 @@ template <typename F>
     p->resetCode();
     throwVal(thrownVal);
   }
-  OnFrame<Parser> parser(this, li->srcBuf, *li->body, this);
-  Ast* bodyBlk = parser.parseBlock();
-  double t1 = stats ? vmNowMs() : 0.0;
+  const LazyBody& body = *li->body;
+  OnFrame<Parser> parser(this, li->srcBuf, body, this, body.withParams);
   Ast* syn = parser.mk(AstKind::Func);
   syn->str = p->name == "<anon>" ? AstStr() : parser.text(p->name);
   syn->flag = p->isArrow;
@@ -52831,14 +52855,21 @@ template <typename F>
   syn->isGen = p->isGen;
   syn->startLine = p->startLine;
   syn->startCol = p->startCol;
-  syn->a = bodyBlk;
   auto& pv = parser.extOf(syn).params;
-  for (size_t i = 0; i < li->paramNames.size(); i++) {
-    Param pr;
-    pr.name = parser.ident(li->paramNames[i]);
-    pr.isRest = li->hasRest && (i + 1 == li->paramNames.size());
-    pv.add(parser.mem, pr);
+  if (body.withParams) {
+    pv = parser.parseParamList();
+    if (p->isArrow)
+      parser.expect(T_ARROW);
+  } else {
+    for (size_t i = 0; i < li->paramNames.size(); i++) {
+      Param pr;
+      pr.name = parser.ident(li->paramNames[i]);
+      pr.isRest = li->hasRest && (i + 1 == li->paramNames.size());
+      pv.add(parser.mem, pr);
+    }
   }
+  syn->a = body.concise ? parser.parseBodyTree(true) : parser.parseBlock();
+  double t1 = stats ? vmNowMs() : 0.0;
   OnFrame<Compiler> comp(this, *this);
   {
     const OnFrame<Compiler::NewProtos> newProtos(this, *this);
