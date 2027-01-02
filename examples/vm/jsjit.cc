@@ -1152,6 +1152,7 @@ struct PropICEntry {
 };
 static constexpr u8 PRIV_ACCESS = 1, PRIV_DEFINE = 2, FIELD_DEFINE = 3;
 static constexpr u8 IC_SAW_DEOPT = 16u, IC_NO_DEOPT = 32u, IC_LEN_TA = 64u;
+static constexpr u8 PRIM_STR = 1, PRIM_ARR = 2;
 struct PropIC {
   u32 propId = 0;
   u8 count = 0;
@@ -1169,6 +1170,7 @@ struct PropIC {
   bool ofArrays = false;  // found in the named properties of an array, or a class of arrays
   u32 dictIdx = ~0u;    // where a JSDict had the name last
   u8 moved = 0;         // exits of compiled code because that was another place
+  u8 prims = 0;         // which values without names of their own had it from their prototype: PRIM_STR, PRIM_ARR
   JSProto* owner = nullptr;
   std::unique_ptr<PropICEntry[]> entries;
   PropICEntry* ensureEntries() {
@@ -11764,20 +11766,46 @@ struct JSRuntime : JSIntrinsics {
   static JSDict::Entry* dictHit(const JSObject* o, const PropIC* ic) {
     return (o->flags & (OBJ_DICT | OBJ_PROXY | OBJ_ODD)) == OBJ_DICT ? asDict(o)->at(ic->dictIdx, ic->propId) : nullptr;
   }
-  // The prototype that a string or an array without names of its own takes its methods from, if it has a table
-  const JSObject* methodTable(JSVal v) const {
+  // The prototype that a string or an array without names of its own takes its methods from
+  const JSObject* methodHome(JSVal v) const {
     JSVal p = JS_UNDEF;
     if (isTag(v, TAG_STR) && strProto)
-      return strProto->flags & OBJ_DICT ? strProto : nullptr;
-    if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
+      p = fromPtr(TAG_OBJ, strProto);
+    else if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
       p = arrProtoValFor(asPtr<JSArray>(v));
-    return isTag(p, TAG_OBJ) && (asPtr<JSObject>(p)->flags & OBJ_DICT) ? asPtr<JSObject>(p) : nullptr;
+    return isTag(p, TAG_OBJ) && !(asPtr<JSObject>(p)->flags & (OBJ_PROXY | OBJ_ODD)) ? asPtr<JSObject>(p) : nullptr;
   }
-  void recMethod(const JSObject* table, PropIC* ic) const {
-    if (ic->propId == propLength || (ic->propId < propArrIdx.size() && propArrIdx[ic->propId] != UINT32_MAX))
+  // Finds the method again that recMethod() has noted, in the table of the prototype or by its shape
+  const JSVal* methodHit(const JSObject* home, const PropIC* ic) const {
+    if (home->flags & OBJ_DICT) {
+      const JSDict::Entry* e = dictHit(home, ic);
+      return e ? &e->val : nullptr;
+    }
+    const u32 pid = ic->propId;
+    const MegaGetEntry& me = megaGetCache[megaHash(home->shapeId, pid) & MEGA_GET_MASK];
+    return me.shapeId == home->shapeId && me.pid == pid && me.kind == PK_OWN && !((home->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) ? &home->slots[me.slot] : nullptr;
+  }
+  void recMethod(JSVal v, const JSObject* home, PropIC* ic) {
+    const u32 pid = ic->propId;
+    if (pid == propLength || (pid < propArrIdx.size() && propArrIdx[pid] != UINT32_MAX))
       return;  // they have these themselves
-    if (const JSDict* d = asDict(table); d->lastSlot < d->cap && d->tbl[d->lastSlot].pid == ic->propId)
-      ic->dictIdx = d->lastSlot;
+    if (home->flags & OBJ_DICT) {
+      if (const JSDict* d = asDict(home); d->lastSlot < d->cap && d->tbl[d->lastSlot].pid == pid)
+        ic->dictIdx = d->lastSlot;
+      return;
+    }
+    const u32 slot = shapes[home->shapeId].propSlot.find(pid);
+    if (slot >= 65536u || ((home->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)))
+      return;
+    MegaGetEntry& me = megaGetCache[megaHash(home->shapeId, pid) & MEGA_GET_MASK];
+    me.shapeId = home->shapeId;
+    me.pid = pid;
+    me.slot = (u16)slot;
+    me.kind = PK_OWN;
+    const u8 kind = isTag(v, TAG_STR) ? PRIM_STR : PRIM_ARR;
+    if (!(ic->prims & kind) && !ic->count)
+      markIcStale(ic);
+    ic->prims |= kind;
   }
   static void recDict(PropIC* ic, const JSObject* o) {
     if (!ic)
@@ -36557,10 +36585,10 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       ic->ofArrays = true;
       return v;
     }
-  // Methods of strings and arrays, from the table of the prototype
-  const JSObject* const table = rt->methodTable(o);
-  if (const JSDict::Entry* e = table ? JSRuntime::dictHit(table, ic) : nullptr)
-    return e->val;
+  // Methods of strings and arrays
+  const JSObject* const home = ic->priv ? nullptr : rt->methodHome(o);
+  if (const JSVal* v = home ? rt->methodHit(home, ic) : nullptr)
+    return *v;
   if (isTag(o, TAG_FUNC)) {
     JSObject* pr = asPtr<JSClosure>(o)->props;
     if (pr && !(pr->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT))) {
@@ -36578,8 +36606,8 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
   if (isNullish(o) && !ic->priv)
     rt->throwNullishProp(o, ic->propId);
   JSVal r = __builtin_expect(ic->priv, 0) ? rt->privGet(o, ic) : rt->getProp(o, ic->propId, ic);
-  if (table && !ic->priv)
-    rt->recMethod(table, ic);
+  if (home)
+    rt->recMethod(o, home, ic);
   if (__builtin_expect(ic->icFlags & 2u, 0))
     rt->noteIcStaleHit(ic->owner);
   return r;
@@ -77600,6 +77628,41 @@ struct JitLower {
               bbHoistField.clear();
               bbKnownShape.clear();
               bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+              // Methods of strings and arrays: while the prototype has the shape of now, they are where they are now
+              Block* bPrimM = nullptr;
+              std::vector<Inst*> primVals;
+              for (const u8 kind : {PRIM_STR, PRIM_ARR}) {
+                const JSObject* const home = kind == PRIM_STR ? rt.strProto : rt.arrProto;
+                if (coldFb || !(ic->prims & kind) || ic->priv || !home || (home->flags & (OBJ_DICT | OBJ_PROXY | OBJ_ODD | OBJ_HAS_ACC)))
+                  continue;
+                const u32 slot = rt.shapes[home->shapeId].propSlot.find(ic->propId);
+                if (slot == SmallU32Map::EMPTY)
+                  continue;
+                Block *bHome = f->newBlock(nullptr), *bHit = f->newBlock(nullptr), *bNext = f->newBlock(nullptr);
+                if (kind == PRIM_STR) {
+                  condBr(f, cur, tagEq(f, cur, obj, TAG_STR), bHome, bNext, 900);
+                } else {
+                  Block* bArr = f->newBlock(nullptr);
+                  condBr(f, cur, tagEq(f, cur, obj, TAG_ARR), bArr, bNext, 900);
+                  Inst* afl = ldOff(f, bArr, ptrOf(f, bArr, obj), (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+                  condBr(f, bArr, ownArrFlags(f, bArr, afl, ARR_HAS_PROPS | ARR_RE_MATCH), bHome, bNext, 900);
+                }
+                Inst* hp = kW(f, bHome, (i64)(uintptr_t)home);
+                Inst* same = binC(f, bHome, Op::Eq, ld(f, bHome, hp, IT_W, 4, false, TC_OBJ_SHAPE), (i64)home->shapeId);
+                condBr(f, bHome, binW(f, bHome, Op::And, same, flagMaskZero(f, bHome, ldOff(f, bHome, hp, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS), OBJ_DICT | OBJ_PROXY | OBJ_ODD | OBJ_HAS_ACC)), bHit, bNext, 999);
+                primVals.push_back(ldVal(f, bHit, elemPtr(f, bHit, ldOffPtr(f, bHit, hp, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR), kW(f, bHit, slot), 3), TC_ANY));
+                if (!bPrimM)
+                  bPrimM = f->newBlock(nullptr);
+                br(f, bHit, bPrimM);
+                cur = bNext;
+              }
+              if (bPrimM) {
+                primVals.push_back(callColdAlloc(cur, vst.size(), getH(H_GETP), {rtA, obj, kW(f, cur, (i64)(uintptr_t)ic)}));
+                br(f, cur, bPrimM);
+                cur = bPrimM;
+                vst.back() = {phiN(f, cur, primVals), VK_ANY};
+                return;
+              }
               if (ic->dictIdx != ~0u) {
                 Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
                 Inst* e = dictEntry(f, cur, obj, ic, ic->propId, bSlow);
@@ -91777,6 +91840,26 @@ const cases = [[s1, s1, true], [s1, s2, true], [s1, 'x', false], [f, f, true], [
   [o, o, true], [o, {}, false], [NaN, NaN, false], [1, 1, true], [null, undefined, true], [null, 0, false], [true, 1, true], [true, '1', true], [text, s1, true], [s1, text, true], ['', false, true], [f, String(f), true], [0, -0, true], [undefined, undefined, true], ['1', 1, true]];
 for (let k = 0; k < 400; k++) for (const [x, z, want] of cases) { eq('==', same(x, z), want); eq('!=', other(x, z), !want); eq('typeof ==', kinds(x, z), typeof x === typeof z); eq('typeof !=', unlike(x, z), typeof x !== typeof z); }
 )JS";
+// Methods of strings and arrays, while the prototypes change
+static const char* kPrimsScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+const call = (o, a) => o.at(a), rev = o => o.toReversed(), cp = s => s.codePointAt(0), get = o => o.at, len = o => o.length, own = o => o.extra;
+const objs = [['a', 'b', 'c'], 'abc', { at: i => 'o' + i }, new Uint8Array([7, 8, 9]), Object.assign(['x'], { at: () => 'own' }), new (class extends Array { at() { return 'class'; } })(3), 'xabc'.match(/abc/)], want = ['b', 'b', 'o1', 8, 'own', 'class', undefined];
+for (let k = 0; k < 500; k++) for (let i = 0; i < objs.length; i++) eq('at', call(objs[i], 1), want[i]);
+for (let k = 0; k < 500; k++) { eq('code point', cp('\u{1f0a1}'), 0x1f0a1); eq('reversed', rev([1, 2, 3]).join(), '3,2,1'); eq('no name', own('abc') ?? own([1]), undefined); eq('function', get('abc'), String.prototype.at); eq('function of arrays', get([]), Array.prototype.at); }
+// The prototypes change
+const cpOld = String.prototype.codePointAt, atA = Array.prototype.at;
+String.prototype.codePointAt = function () { return 'new ' + this; }; for (let k = 0; k < 50; k++) eq('replaced', cp('a'), 'new a');
+Object.defineProperty(String.prototype, 'codePointAt', { get() { return () => 'getter'; }, configurable: true }); for (let k = 0; k < 50; k++) eq('getter', cp('a'), 'getter');
+delete String.prototype.codePointAt; let e = ''; try { cp('a'); } catch (x) { e = x.constructor.name; } eq('deleted', e, 'TypeError');
+Object.prototype.codePointAt = () => 'base'; eq('from Object', cp('a'), 'base'); delete Object.prototype.codePointAt;
+Object.defineProperty(String.prototype, 'codePointAt', { value: cpOld, writable: true, configurable: true }); for (let k = 0; k < 50; k++) eq('back', cp('a'), 97);
+Array.prototype.at = () => 'patched'; eq('patched', call([1], 0), 'patched'); eq('the string', call('q', 0), 'q'); Array.prototype.at = atA; eq('again', call([1], 0), 1);
+Array.prototype.extra = 5; String.prototype.extra = 6; for (let k = 0; k < 300; k++) { eq('new name', own([]), 5); eq('new name of strings', own(''), 6); } delete Array.prototype.extra; delete String.prototype.extra; eq('gone', own([]) ?? own(''), undefined);
+const a = [1, 2]; eq('before', call(a, 0), 1); a.at = () => 'mine'; eq('own', call(a, 0), 'mine'); delete a.at; eq('no more', call(a, 0), 1); Object.setPrototypeOf(a, { at: () => 'other' }); eq('another prototype', call(a, 0), 'other');
+for (let i = 0; i < 40; i++) String.prototype['n' + i] = i; eq('many names', cp('a'), 97); for (let i = 0; i < 40; i++) delete String.prototype['n' + i]; eq('fewer names', cp('a'), 97);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -103589,6 +103672,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr);
     ok &= runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr);
     ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
+    ok &= runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
