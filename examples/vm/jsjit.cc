@@ -12398,8 +12398,11 @@ struct JSRuntime : JSIntrinsics {
           }
         } else {
           JSVal v = JS_UNDEF;
-          if (objGetOwn(pr, pid, v))
+          if (objGetOwn(pr, pid, v)) {
+            if ((pr->flags & (OBJ_DICT | OBJ_PROXY | OBJ_ODD)) == OBJ_DICT)
+              recDict(ic, pr);
             return v;
+          }
           if ((pr->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid)) {
             auto ait = findAccessors(pr, pid);
             if (ait != accessors.end() && ait->second.count(pid))
@@ -36352,6 +36355,8 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
           rt->onMegaGetFuncOwn(ic, pr->shapeId, me.slot);
         return pr->slots[me.slot];
       }
+    } else if (const JSDict::Entry* e = pr && !ic->priv ? JSRuntime::dictHit(pr, ic) : nullptr) {
+      return e->val;
     }
   }
   if (isNullish(o) && !ic->priv)
@@ -39511,7 +39516,7 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
       u32 savedFlags = dst->flags & (OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
       dst->proto = nullptr;
       dst->flags &= ~(OBJ_HAS_META | OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT | OBJ_EXOTIC_PROTO);
-      rt->setObjProp(dst, p, fn);
+      rt->setObjPropBool(dst, p, fn, nullptr, 0, true);  // their number does not grow while a program runs
       dst->proto = savedProto;
       dst->flags |= savedFlags;
       if (!enumerable) {
