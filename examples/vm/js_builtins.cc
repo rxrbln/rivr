@@ -896,18 +896,13 @@ JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     out->len = (u32)len;
   }
   for (uint64_t i = 0; i < len; i++) {
-    const JSVal iv = fromNum((double)i);
     JSVal el;
-    if (arr && i < arr->len && !rt->arrElemsRunScript(arr) && !rt->isArrHole(arr, (u32)i)) {
-      el = rt->arrGetAt(arr, (u32)i);
-    } else if (rt->evalBin(B_IN, iv, th) == JS_TRUE) {
-      el = rt->getElem(th, iv);
-    } else {
+    if (!elemIfAny(rt, th, (int64_t)i, el)) {
       if (dense)
         rt->markArrHole(out, (u32)i);
       continue;
     }
-    const JSVal mv = callArrCb3(rt, ccl, cb, el, iv, th, roots[3]);
+    const JSVal mv = callArrCb3(rt, ccl, cb, el, fromNum((double)i), th, roots[3]);
     if (!dense) {
       defineElem(rt, outV, i, mv);
       continue;
@@ -921,6 +916,15 @@ JSVal natArrMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return outV;
 }
+
+// The array that map() or filter() of an array fill, or undefined if script could notice how it is made
+JSVal js_arr_cb_out(JSRuntime* rt, JSVal th, uintptr_t isMap) {
+  const JSArray* from = asPtr<JSArray>(th);
+  if ((from->flags & (ARR_CUSTOM_PROTO | ARR_HAS_PROPS)) || rt->arrCtorEpoch != rt->propProtoEp(rt->propConstructor) || rt->customSpecies || from->len > kMaxDenseHoles)
+    return JS_UNDEF;
+  return fromPtr(TAG_ARR, rt->newArray(isMap ? from->len : 0));
+}
+void js_arr_map_hole(JSRuntime* rt, JSVal out, uintptr_t i) { rt->markArrHole(asPtr<JSArray>(out), (u32)i); }
 
 JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   ArrLike c(rt, th, "filter", n > 1 ? a[1] : JS_UNDEF);
@@ -2910,12 +2914,12 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->arrAppend(asPtr<JSArray>(roots[1]), kv);
   };
   // The shape of an ordinary object has its names in their order
-  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_ARGS_META | OBJ_ODD;
   if (JSObject* o = isTag(a[0], TAG_OBJ) ? asPtr<JSObject>(a[0]) : nullptr; o && !(o->flags & kOwnWay) && !rt->shapes[o->shapeId].hasIdxKey) {
-    const std::vector<u32>& names = rt->shapes[o->shapeId].propOrder;
-    rt->arrEnsure(out, (u32)names.size());
-    for (u32 pid : names)
-      if (!rt->propIsSym[pid])
+    const HiddenNames hidden(*rt, o);
+    rt->arrEnsure(out, (u32)hidden.sh.propOrder.size());
+    for (u32 pid : hidden.sh.propOrder)
+      if (!rt->propIsSym[pid] && !(onlyEnum && hidden(pid)))
         pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
     rt->gcTop = gf.prev;
     return outV;
@@ -2932,7 +2936,7 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
           if (onlyEnum) {
             roots[3] = rt->proxyGetOwnPropDesc(o, kv);
             if (!isTag(roots[3], TAG_OBJ) ||
-                !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->internProp("enumerable"))))
+                !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->propEnumerable)))
               continue;
           }
           pushKey(kv);
@@ -3033,12 +3037,13 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 // Copies the properties of an ordinary object if no getter, setter or trap can take part: `dst`, which is rooted, is
 // ordinary too, or undefined for a new object. `set` is for Object.assign(), which does not define them
 bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u32>* excl, bool set) {
-  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_ARGS_META | OBJ_ODD;
   JSObject* d = isTag(dst, TAG_OBJ) ? asPtr<JSObject>(dst) : nullptr;
   if ((s->flags & kOwnWay) || (d ? (d->flags & (OBJ_SLOW_SET | OBJ_ODD | OBJ_KEPT_META)) != 0 : set || dst != JS_UNDEF))
     return false;
-  const Shape& sh = rt->shapes[s->shapeId];
-  bool all = !excl && !sh.hasSlowSet && !sh.hasAcc && s->proto == rt->objProto && (!d || (d->shapeId == 0 && d->proto == rt->objProto));
+  const HiddenNames hidden(*rt, s);
+  const Shape& sh = hidden.sh;
+  bool all = !excl && !sh.hasSlowSet && !sh.hasAcc && sh.hidden.empty() && !(s->flags & OBJ_CTOR_META) && s->proto == rt->objProto && (!d || (d->shapeId == 0 && d->proto == rt->objProto));
   for (const JSObject* p = set ? d->proto : nullptr; p; p = p->proto)
     if (p->flags & (OBJ_PROXY | OBJ_ODD | OBJ_EXOTIC_PROTO | OBJ_ARGS_META | OBJ_FROZEN))
       return false;
@@ -3065,7 +3070,7 @@ bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u3
     return true;
   }
   for (const u32 pid : sh.propOrder)
-    if (rt->propIsSym[pid] < 2 && !(excl && std::find(excl->begin(), excl->end(), pid) != excl->end()))
+    if (rt->propIsSym[pid] < 2 && !hidden(pid) && !(excl && std::find(excl->begin(), excl->end(), pid) != excl->end()))
       rt->storeOwn(d, pid, s->slots[sh.propSlot.find(pid)], nullptr);
   return true;
 }
@@ -3118,7 +3123,7 @@ bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u3
           roots[4] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[1]), roots[3]);
           if (!isTag(roots[4], TAG_OBJ))
             continue;
-          if (!isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->internProp("enumerable"))))
+          if (!isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->propEnumerable)))
             continue;
           JSVal pv = rt->proxyGet(asPtr<JSObject>(roots[1]), roots[3], roots[1]);
           writeKeyVal(roots[3], pv);
@@ -3222,6 +3227,13 @@ JSVal natObjectAssign(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal to = isObjectLike(a[0]) ? a[0] : rt->boxPrimitive(a[0]);
   if (n <= 1)
     return to;
+  if (n == 2) {
+    GcFrame gf{rt->gcTop, &to, 1};
+    rt->gcTop = &gf;
+    copyOwnEnumProps(rt, to, a[1], nullptr, true);
+    rt->gcTop = gf.prev;
+    return to;
+  }
   // Copy args out of vstack in case getters reallocate vstack during iteration.
   OnFrame<std::vector<JSVal>> roots(rt);
   roots.reserve(n);
@@ -3303,7 +3315,7 @@ JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   JSVal da[2] = {th, key};
   JSVal d = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
-  return isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->internProp("enumerable"))) ? JS_TRUE : JS_FALSE;
+  return isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->propEnumerable)) ? JS_TRUE : JS_FALSE;
 }
 
 JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {

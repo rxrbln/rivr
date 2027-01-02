@@ -4487,6 +4487,7 @@ for (let i = 0; i < 300; i++) { eq('forward', fwd(i, 1), 15 + i + 1); eq('apply'
     rt.verifyIr = verifyIr && mode < 8;  // it would keep the compiler threads off, which check their code with jitPace
     rt.jitEnabled = (mode & 1) != 0 || mode == 8;
     rt.jitPace = mode == 8;
+    rt.jitHere = mode != 8;
     rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
     u32 rejected = 0;
     rt.hostUnhandledRejection = [](JSRuntime* r, JSObject*, JSVal v, void* n) {
@@ -5532,6 +5533,84 @@ let sum2 = 0; for (let r = 0; r < 3000; r++) for (const v of hot(20)) sum2 += v;
 (async () => { async function* ag({ a = 1 } = {}, b = a) { const r = yield a + b; yield r; } const i = ag(); is("async", (await i.next(5)).value, 2); is("async2", (await i.next(5)).value, 5); is("async proto", Object.getPrototypeOf(ag()), ag.prototype);
   const j = ag(); is("async return", (await j.return(3)).value, 3); let n = 0; for (let r = 0; r < 300; r++) for await (const v of ag({ a: r })) n += v || 0; is("async hot", n, 89700); })();
 )JS";
+// Random changes of attributes, and all ways to list an object; the numbers are those of node 26
+static const char* const kHiddenKeyScript = R"JS(
+let seed = 1; const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n), names = ['a', 'b', 'c', 'd', 'x', 'y', '1', '0'], sym = Symbol('s'); let h = 0;
+const mix = s => { for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; };
+function show(o) { const r = [Object.keys(o).join(), Object.getOwnPropertyNames(o).join(), Object.entries(o).join(';')]; let f = ''; for (const k in o) f += k + ','; r.push(f, JSON.stringify(o), JSON.stringify({ ...o }), JSON.stringify(Object.assign({}, o)), Object.keys(Object.assign({ z: 1 }, o)).join());
+  const { a, ...rest } = o; r.push(JSON.stringify(rest), Object.keys(o).map(k => o.propertyIsEnumerable(k)).join(), JSON.stringify(Object.getOwnPropertyDescriptors(o)), String(Object.getOwnPropertySymbols(o).length + Object.getOwnPropertySymbols({ ...o }).length)); return r.join('|'); }
+const tr = f => { try { return String(f()); } catch (e) { return e.name; } };
+function step(o) { const k = rnd(9) ? names[rnd(8)] : sym, v = rnd(5) ? rnd(100) : rnd(2) ? 't' + rnd(9) : { q: rnd(9) };
+  switch (rnd(14)) {
+    case 0: case 1: case 2: return tr(() => { Object.defineProperty(o, k, { value: v, writable: true, configurable: rnd(4) > 0, enumerable: false }); return 'hid'; });
+    case 3: return tr(() => { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: true }); return 'all'; });
+    case 4: return tr(() => { Object.defineProperty(o, k, { enumerable: rnd(2) > 0 }); return 'enum'; });
+    case 5: return tr(() => { Object.defineProperty(o, k, { value: v, writable: rnd(2) > 0, configurable: true }); return 'ro'; });
+    case 6: return tr(() => { Object.defineProperty(o, k, { get() { return 7; }, configurable: true, enumerable: rnd(2) > 0 }); return 'get'; });
+    case 7: case 8: return tr(() => { 'use strict'; return delete o[k]; });
+    case 9: case 10: case 11: return tr(() => { o[k] = v; return 'set'; });
+    case 12: return rnd(6) ? tr(() => { Object.assign(o, { a: 1, [k]: 2 }); return 'assign'; }) : tr(() => { rnd(2) ? Object.seal(o) : Object.freeze(o); return 'froz'; });
+    default: if (!rnd(3)) return tr(() => { Object.setPrototypeOf(o, rnd(2) ? { p: 1 } : Object.prototype); return 'proto'; }); for (let i = 0; i < (rnd(4) ? 1 : 12); i++) o['n' + i] = i; return 'many'; } }
+for (let t = 0; t < 6000; t++) { const o = rnd(2) ? {} : { a: 1, b: 'x', c: 3 }; let s = ''; for (let i = 0, n = 1 + rnd(9); i < n; i++) s += step(o) + ' '; const l = s + show(o); mix(l); }
+// Many objects of one shape in compiled code
+function use(a) { let s = 0; for (let i = 0; i < a.length; i++) { a[i].h = a[i].a + i; a[i].a = i; s += a[i].h; for (const k in a[i]) s += k.length; s += Object.keys(a[i]).length + JSON.stringify(a[i]).length; } return s; }
+const list = []; for (let i = 0; i < 300; i++) { const o = { a: i }; if (i % 3) Object.defineProperty(o, 'h', { value: 0, writable: true, configurable: true, enumerable: i % 3 == 1 }); else o.h = 0; o.z = i; list.push(o); } let sum = 0; for (let i = 0; i < 60; i++) sum += use(list);
+// A class field does not redefine what can not be redefined, also in compiled code
+class Given { constructor(o) { return o; } } class Field extends Given { f = 1; } let refused = 0;
+for (let i = 0; i < 3000; i++) { const o = { f: 0 }; if (i % 100 == 99) Object.defineProperty(o, 'f', { configurable: false }); try { new Field(o); } catch (e) { refused++; } }
+const revived = JSON.parse('{"a":1,"b":2}', function (k, v) { if (k == 'a') Object.defineProperty(this, 'b', { configurable: false }); return k == 'b' ? 22 : v; }).b;
+const got = [h, sum, refused, revived].join(); var bad = got == "1496404904,5864520,30,2" ? [] : [got];
+)JS";
+// The methods of arrays with a function written at the call, in hot loops; the number is that of node 26
+static const char* const kArrayCallbackScript = R"JS(
+const out = []; const say = (n, ...v) => out.push(n + ' ' + v.map(x => typeof x == 'string' ? x : JSON.stringify(x)).join(' '));
+const hot = (n, f) => { let r; for (let i = 0; i < 400; i++) r = f(i); say(n, r); };
+const ints = Array.from({ length: 40 }, (_, i) => i), halves = ints.map(x => x / 2), words = ints.map(x => 'w' + x % 7), mixed = ints.map(x => x % 4 == 0 ? x : x % 4 == 1 ? x + 0.5 : x % 4 == 2 ? 's' + x : x % 8 == 3 ? null : { x }), holes = ints.slice(); delete holes[3]; delete holes[39];
+for (const [n, a] of Object.entries({ ints, halves, words, mixed, holes, none: [], one: [-0] })) {
+  hot(n + ' map', i => a.map(x => x)); hot(n + ' map index', i => a.map((x, k) => k + i)); hot(n + ' map three', i => a.map((x, k, all) => all.length - k)); hot(n + ' map to other', i => a.map(x => typeof x == 'number' ? [x] : 'q' + i)); hot(n + ' filter', i => a.filter((x, k) => k % 3)); hot(n + ' filter value', i => a.filter(x => x)); hot(n + ' some', i => a.some(x => x === 7)); hot(n + ' every', i => a.every(x => x !== 7)); hot(n + ' find', i => [a.find(x => x > 20), a.find(x => x === undefined)]); hot(n + ' findIndex', i => [a.findIndex(x => x > 20), a.findIndex(x => x === undefined), a.findIndex(x => Object.is(x, -0))]); hot(n + ' reduce', i => a.reduce((s, x) => s + x, 0)); hot(n + ' reduce text', i => a.reduce((s, x, k) => s + k, '').length); hot(n + ' reduce all', i => a.reduce((s, x, k, all) => s + all.length, 0)); hot(n + ' reduce list', i => a.reduce((s, x) => { s.push(x); return s; }, []).length); hot(n + ' reduce object', i => Object.keys(a.reduce((s, x, k) => { s['k' + k % 5] = k; return s; }, {})).join());
+  hot(n + ' forEach', i => { let s = ''; a.forEach((x, k) => { s += k; }); return s.length; }); hot(n + ' arguments', i => { let c = 0; a.forEach(function () { c += arguments.length; }); a.map(function () { c += arguments.length; }); a.reduce(function () { c += arguments.length; }, 0); a.some(function (...r) { c += r.length; }); return c; }); hot(n + ' this', i => { const t = new Set; a.map(function () { 'use strict'; t.add(String(this)); }); a.some(() => { t.add(typeof this); }); return [...t].join(); }); }
+hot('captured', i => { let n = 0; const f = []; const r = ints.map(x => { n += x; f.push(() => n + x); return () => n; }); return [n, f[3](), r[5]()]; });
+hot('nested', i => ints.slice(0, 6).map(x => ints.filter(y => y % 6 == x).reduce((s, y) => s + y * x, i)));
+hot('objects', i => ints.map(x => ({ x, s: 'a' + x })).filter(o => o.x % 9 == 0).map(o => o.s + o.x)); hot('chain', i => { const l = []; for (let k = 0; k < 30; k++) l.push(ints.map(x => 'text ' + x + k).filter(s => s.length > 7)); return l[29].length + l[3][4]; });
+hot('throws', i => { const l = []; for (const m of ['forEach', 'map', 'filter', 'some', 'every', 'find', 'findIndex', 'reduce']) try { let c = 0; if (m == 'map') ints.map(x => { if (++c == 9) throw Error(m + c); return x; }); else if (m == 'filter') ints.filter(x => { if (++c == 9) throw Error(m + c); return x; }); else if (m == 'reduce') ints.reduce((s, x) => { if (++c == 9) throw Error(m + c); return x; }, 0); else ints[m](x => { if (++c == 9) throw Error(m + c); return m == 'every'; }); } catch (e) { l.push(e.message); } return l.join(); });
+class Sub extends Array { } const sub = Sub.from([1, 2, 3, 4]); hot('species', i => { const a = sub.map(x => x * 2), b = sub.filter(x => x % 2); return [a instanceof Sub, b instanceof Sub, a.length, b.length, a[3]]; });
+const late = () => { const a = [1, 2, 3, 4, 5]; return m => { a.length = 5; a.fill(7); let c = 0; a[m]((x, i) => { if (!c++) a.length = 2; return m == 'every'; }); return c; }; }; hot('shorter', i => ['some', 'every', 'filter', 'map', 'forEach', 'find', 'findIndex'].map(late()));
+hot('shorter here', i => { const r = []; let a = [1, 2, 3, 4], c = 0; a.some(x => { c++; a.length = 2; }); a = [1, 2, 3, 4]; a.filter(x => { c++; a.length = 2; }); a = [1, 2, 3, 4]; a.find(x => { c++; a.length = 2; }); a = [1, 2, 3, 4]; a.reduce((s, x) => { c++; a.length = 2; }, 0); a = [1, 2, 3, 4]; r.push(a.map(x => { a.length = 2; return x; }).length); a = [1, 2, 3, 4]; a.map(x => { c++; a.push(x); return x; }); r.push(a.length, c); return r; });
+const was = Array.prototype.map; hot('replaced', i => { if (i == 300) Array.prototype.map = function () { return 'mine'; }; const r = ints.map(x => x); if (i == 350) Array.prototype.map = was; return i == 340 ? r : typeof r; }); Array.prototype.map = was; try { ints.map(3); } catch (e) { say('no function', e.name); }
+{ let n = 0, t = 0; const big = [[1.5, 2], ['a', 'b'], [{}, null], [1, 2]]; for (let i = 0; i < 4000; i++) { const r = big[i & 3].map(x => x); n += r.length; r.push(i); t += typeof r[0] == 'number' ? r[0] + r[2] : 1; } say('kinds', n, t); }
+let h = 0; const all = out.join('\n'); for (let i = 0; i < all.length; i++) h = (h * 31 + all.charCodeAt(i)) | 0;
+var bad = h === 783675619 ? [] : [h, ...out];
+)JS";
+// The sums are those of node 26
+static const char* const kNonNumScript = R"JS(
+// What compiled code stores into objects, and other code that took the property for a number
+const out = []; const ints = Array.from({ length: 40 }, (_, i) => i);
+{ let r, t; for (let i = 0; i < 400; i++) r = ints.map(x => ({ x, s: 'a' + x })); for (let i = 0; i < 3000; i++) t = r.map(o => o.s + o.x); out.push(t[3], t[39]); }
+{ class P { constructor(a, b) { this.a = a; this.b = b; } sum() { return this.a + this.b; } set(v) { this.a = v; } } const l = []; for (let i = 0; i < 64; i++) l.push(new P(i, 1)); const f = () => { let s = 0; for (const p of l) s += p.sum(); return s; }; let s; for (let i = 0; i < 2000; i++) s = f(); out.push(s); const mk = v => { for (let i = 0; i < 3000; i++) l[i & 63] = new P(v, i & 3); }; mk(5); out.push(f()); mk('t'); out.push(f().length, l[3].sum()); const put = v => { for (let i = 0; i < 3000; i++) l[i & 63].set(v); }; put(7); out.push(f()); put({ valueOf() { return 2; } }); out.push(f()); put('z'); out.push(l[5].sum()); }
+{ function run(n, v) { const a = []; let s = 0; for (let i = 0; i < n; i++) { const o = { k: i < n / 2 ? i : v, n: i }; a.push(o); if (i) s = (typeof s == 'string' ? 0 : s) + a[i - 1].k + a[i - 1].n; } return s; } out.push(run(6000, 1), run(6000, 'q'), run(6000, null)); }
+{ function pt(x, y) { return { x, y }; } const dot = (a, b) => a.x * b.x + a.y * b.y; let s = 0; for (let i = 0; i < 20000; i++) s += dot(pt(i, 1), pt(1, i)); for (let i = 0; i < 300; i++) s += dot(pt('3', 1), pt(1, '4')); out.push(s, dot(pt('3', 1), pt(1, '4')), pt('a', 1).x + 1); }
+{ class N { constructor(v) { this.v = v; this.next = null; } } let s = ''; for (let k = 0; k < 2; k++) for (let i = 0; i < 5000; i++) { const n = new N(k ? 'v' + i : i); n.next = new N(n.v); s = n.next.v + n.v; } out.push(s); }
+const nnGot = out.join();
+var bad = nnGot == "a33,a3939,2080,416,129,t3,544,224,z1,22492500,0q5998,22489501,399982100,7,a1,v4999v4999" ? [] : [nnGot];
+)JS";
+// The numbers are those of node 26
+static const char* const kTextJoinScript = R"JS(
+// Template literals: whole numbers of every length, signs, other values, characters beyond ASCII, lengths around 24
+const tl = []; const tf = (a, b) => `${a}|${b}`;
+const tn = [0, -0, 1, -1, NaN, 1e21, -1e-7, 0.5, 2 ** 53 - 1, -(2 ** 53 - 1), 2 ** 53, 2 ** 63, null, undefined, true, 12n, '', 'ä', '\ud83d', '\ude00', [1, 2], { toString() { return 'obj'; } }];
+for (let p = 1, i = 0; i < 16; i++, p *= 10) tn.push(p, p - 1, p + 1, -p, p * 9 + 7);
+for (const a of tn) for (const b of tn) tl.push(tf(a, b));
+for (let n = 0; n < 70; n++) { const q = 'x'.repeat(n); tl.push(`${q}`, `a${q}`, `${q}${n}${q}`, `é${q}`, `${q}é`); }
+let th = 0; for (const t of tl) { th = (th * 31 + t.length) | 0; for (let i = 0; i < t.length; i++) th = (th * 31 + t.charCodeAt(i)) | 0; }
+let ts = 0; for (let i = 0; i < 200000; i++) { const t = `k${i}:${i * 7919}`; ts = (ts * 31 + t.length + t.charCodeAt(t.length - 1)) | 0; }
+let te = ''; try { `${Symbol('q')}`; } catch (e) { te = e.name; }
+// Appending in place, with the length read and other references kept
+function app(n) { let s = '', k = [], l = 0; for (let i = 0; i < n; i++) { s += 'ab'; l += s.length; if (i % 97 == 0) k.push(s); if (s.length > 1000) s = ''; } return [l, k.length, k.map(x => x.length).join('+').length, k[5], s.length].join(); }
+function app2(n) { let s = 'q', p = '', eq = 0; for (let i = 0; i < n; i++) { const b = s.length; s += i % 10; if (s.length !== b + 1) eq++; if (i % 50 == 0) { if (p.length && !s.startsWith(p)) eq++; p = s; } if (s.length == 4000) { s = 'ä'; p = ''; } } return [eq, s.length, p.length].join(); }
+let ta; for (let i = 0; i < 30; i++) ta = app(20000) + ';' + app2(20000);
+const tplGot = [th, ts, te, ta.length, ta.slice(0, 20), ta.slice(-12), tl.length].join('/');
+var bad = tplGot == "-831866497/616456615/TypeError/999/10021560,207,804,aba/ab,922;0,6,0/10754" ? [] : [tplGot];
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -5857,6 +5936,26 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// The same text at the same place is compiled once, and its code goes when nobody asks for it any more
+[[gnu::noinline, gnu::cold]] static bool runEvalCodeRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, R"JS(
+globalThis.run = (s, a) => eval(s); globalThis.text = "const f = () => a + 1; f()"; var bad = run(text, 1) + run(text, 2) - 5 || "";
+)JS", false);
+  const size_t before = rt.protos.size();
+  ok &= evalRegression(rt, "for (let i = 0; i < 50; i++) if (run(text, i) !== i + 1 || new Function('b', 'return b + 2')(i) !== i + 2) bad += i + ' ';", false);
+  if (const size_t more = rt.protos.size() - before; more > 8) {
+    fprintf(stderr, "FAIL the same text gave %zu functions\n", more);
+    ok = false;
+  }
+  ok &= evalRegression(rt, "for (let i = 0; i < 20000; i++) if (run(text + '+' + i, i) !== 2 * i + 1) bad += i + ' ';", false);
+  if (rt.evalCodes.size() > 100) {
+    fprintf(stderr, "FAIL the code of %zu texts is kept\n", rt.evalCodes.size());
+    ok = false;
+  }
+  return ok;
+}
+
 // Writes of objects of which compiled code knows other values, and of the names that it knows later
 static const char* const kKnownValueScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -6024,6 +6123,44 @@ let sameThis = async function () { return this; };
   const deep = async n => n ? deep(n - 1) : "deep"; T("deep", await deep(500), "deep"); const over = async () => over(); T("over", await over().then(() => "ends", e => e.name), "RangeError");
   bad.shift();
 })();
+)JS";
+static const char* const kEvalCodeScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// The same text at the same place again: nothing of the last time may be left
+const seen = x => { let n = 0; return () => ++n + x; };
+function strict(src, a) { "use strict"; let b = a * 2; const c = a + 1; var got = eval(src); return [got, b]; }
+function sloppy(src, a) { let b = a * 2; var got = eval(src); return [got, b, typeof added === "undefined" ? "none" : typeof added === "function" ? added() : added]; }
+function early(src, first) { if (first) { try { return eval(src); } catch (e) { return e.name; } } let late = 7; return eval(src); }
+function tdz(src, k) { let out = []; for (let i = 0; i < 2; i++) { try { out.push(eval(src)); } catch (e) { out.push(e.name); } if (i === k) break; } let z = 5; out.push(eval(src)); return out; }
+function one(src, when) { let r; const f = () => eval(src); try { r = f(); } catch (e) { r = e.name; } let w = when; return [r, f()]; }
+function withObj(o, src) { with (o) { return eval(src); } }
+class K { #p; constructor(p) { this.#p = p; } run(src) { return eval(src); } static of(k) { return class extends K { run(src) { return eval(src) + k; } }; } }
+function args(src) { return eval(src); }
+globalThis.cnt = 0;
+for (let i = 1; i < 40; i++) {
+  T("closure " + i, strict("var x = b++; const f = () => x + c; (() => { let t = 0; for (let k = 0; k < 90; k++) t += f(); return t; })()", i), [90 * (3 * i + 1), 2 * i + 1]);
+  T("object", strict("({ a, r: /x/g, arr: [1, a], f() { return this.a + a; } }).f()", i)[0], 2 * i);
+  T("fresh", strict("class Q { static n = 0; #v = a; get v() { return ++Q.n + this.#v; } }; new Q().v + new Q().v", i)[0], 2 * i + 3);
+  T("var " + i, sloppy("var added = a + 1; added", i), [i + 1, 2 * i, i + 1]); T("fn", sloppy("function added() { return b + 1 } 0", i), [0, 2 * i, 2 * i + 1]); T("no var", sloppy("b = a; 5", i), [5, i, "none"]);
+  T("maybe", sloppy("if (a % 2) { var added = 'odd'; } a", i), [i, 2 * i, i % 2 ? "odd" : "none"]);
+  T("own strict", sloppy("'use strict'; var added = 3; added", i), [3, 2 * i, "none"]);
+  T("tdz", tdz("typeof z === 'number' ? z + 1 : 0", i % 2), i % 2 ? ["ReferenceError", "ReferenceError", 6] : ["ReferenceError", 6]);
+  T("one", one("w + 1", i), ["ReferenceError", i + 1]);
+  T("with", [withObj({ q: i }, "typeof q === 'undefined' ? 'no' : q"), withObj({}, "typeof q === 'undefined' ? 'no' : q")], [i, "no"]);
+  T("private", new K(i).run("this.#p++; this.#p"), i + 1); T("super", new (K.of(i))(1).run("super.toString === Object.prototype.toString"), i + 1);
+  T("args", args("arguments.length + arguments[0].length", 1, 2), 41); T("this", args.call({ m: i }, "this.m"), i); T("newtarget", new (function (s) { this.t = eval(s); })("typeof new.target").t, "function");
+  const tag = s => s, t1 = args("(s => s)`a${0}b`"), t2 = args("(s => s)`a${0}b`"); T("template", [t1 === t2, t1.join()], [false, "a,b"]);
+  const lazy = "(() => { const g = () => (s => s)`q`; return [g() === g(), g()]; })()", l1 = args(lazy), l2 = args(lazy); T("template inside", [l1[0], l2[0], l1[1] === l2[1]], [true, true, false]);
+  const F = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"), G = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"); T("Function", [F === G, F.prototype === G.prototype, F.call({}, i, 1)(), G.call({ n: 1 }, i, 1)()], [false, false, i + 1, i + 2]);
+  F.mark = i; T("no mark", [new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++").mark, F.name, F.length, F + ""], [undefined, "anonymous", 2, "function anonymous(a,b\n) {\nthis.n = (this.n || 0) + a; return () => this.n + b++\n}"]);
+  T("counter", [args("let n = 0; const up = () => ++n; up(); up()"), args("let n = 0; const up = () => ++n; up(); up()")], [2, 2]);
+  T("nested", args("args('1 + ' + args('2 * 3'))"), 7); T("self", args("(globalThis.cnt++ % 4) ? args('(globalThis.cnt++ % 4) ? 1 : 2') : 3") > 0, true);
+  T("error", (() => { try { args("let a; let a;"); } catch (e) { return e.name; } })(), "SyntaxError"); T("thrown", (() => { try { args("null.x" + ""); } catch (e) { return e.name; } })(), "TypeError");
+  T("regexp", args("const re = /a/g; re.test('a') + '' + re.lastIndex"), "true1"); T("early", [early("typeof late", 1), early("late", 0)], ["ReferenceError", 7]);
+  const e1 = args("(function f() { return f; })"), e2 = args("(function f() { return f; })"); T("functions", [e1 === e2, e1() === e1, e2() === e2], [false, true, true]);
+}
+(0, eval)("var gone = 1"); delete globalThis.gone; (0, eval)("var gone = 1"); T("global", globalThis.gone, 1); delete globalThis.gone;
+bad.shift(); bad.length = Math.min(bad.length, 12);
 )JS";
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -13015,6 +13152,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
   return ok;
 }
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
+  JSRuntime::jitHereFirst = true;
   // First of all, while nothing of the process is set up yet
   const bool threadsOk = runThreadRegressions(verifyIr);
   JSRuntime rt;
@@ -16628,6 +16766,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
     ok &= runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften);
+    ok &= runEvalCodeRegressions();
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
@@ -16653,6 +16794,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
     ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
     ok &= runScriptRegressions("rules of the language", {kLanguageScript}, verifyIr);
+    ok &= runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr);
+    ok &= runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr);
+    ok &= runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr);
+    ok &= runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

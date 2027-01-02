@@ -129,7 +129,7 @@ inline constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_S
 inline constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
 inline constexpr u32 OBJ_CTOR_META = 2097152;                                                                                                                                                                                                               // `constructor` is hidden without an entry in propMeta
 inline constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see hostKinds
-inline constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
+inline constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, all of writable properties; the shape tells which are hidden
 // A prototype of a class or function that no lookup went through yet, so that no cache depends on it: OBJ_PROTO follows then
 inline constexpr u32 OBJ_NEW_PROTO = 33554432;
 // Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
@@ -421,6 +421,9 @@ struct Shape {
   std::vector<u32> slotObjShape;
   SmallU32Map propSlot, trans;
   std::vector<u32> propOrder;
+  static constexpr u32 KEEP = 0x20000000u;
+  std::vector<u32> hidden;  // the names that are not enumerable, and with KEEP those that are, but can not be deleted
+  bool hides(u32 pid) const { return std::find(hidden.begin(), hidden.end(), pid) != hidden.end(); }
 };
 // The shapes by number. A number belongs to one shape for ever, as caches, compiled code and natives keep numbers; the
 // data of a shape that is out of use goes, and comes back when something still asks for it
@@ -428,6 +431,7 @@ struct ShapeTable {
   static constexpr u32 FIXED = ~0u, ROOT = ~1u;      // instead of a parent: stays, or the first one of a prototype
   static constexpr u32 CLONE = ~1u;                  // instead of a key: see slowSetShapeFor()
   static constexpr u32 ACC = 0x80000000u, ACC_ANY = 0xfffffffdu;  // see accessorShapeFor()
+  static constexpr u32 HID = 0x40000000u;            // see hiddenShapeFor()
   struct Origin {
     u32 parent, key;
   };
@@ -1132,6 +1136,18 @@ struct EvalVars {
   std::string object;                     // the binding with the object
   bool skip = false;                      // no later eval can add names that this code has to see
 };
+// Code of eval() and Function() for the next time that the same text comes to the same place
+struct EvalCode {
+  JSProto* code = nullptr;
+  const JSProto* from = nullptr;  // the function with the eval(), none for Function()
+  u32 site = 0;                   // in that function, or the scope of Function()
+  u32 referrer = ~0u;
+  std::vector<std::string> names;  // around the eval(), with those that had no value
+  std::vector<bool> tdz;
+  bool hasVars = false;
+  std::vector<std::string> vars;  // that this eval() adds to the function
+  bool used = true;               // since functions were collected
+};
 struct ForLoopHint {
   u32 headerPc = 0, bodyPc = 0, stepPc = 0, endPc = 0;
   u32 ivLocal = 0, boundLocal = UINT32_MAX, stepLocal = UINT32_MAX;
@@ -1185,11 +1201,14 @@ struct AstName {
 };
 // add() changes nothing for a string that is there: threads that read functions of one program again share its names
 struct NameTable {
+  struct Slot {
+    u32 id1, hash;  // id + 1, and the upper half of the hash: most other names are told apart without reading them
+  };
   std::deque<AstName> names;
-  std::vector<u32> table;  // by hash: id + 1
+  std::vector<Slot> table;  // by hash
   size_t slotOf(std::string_view s, size_t hash) const {
     size_t i = hash & (table.size() - 1);
-    while (table[i] && (names[table[i] - 1].hash != hash || names[table[i] - 1].text != s))
+    while (table[i].id1 && (table[i].hash != (u32)((u64)hash >> 32) || names[table[i].id1 - 1].text != s))
       i = (i + 1) & (table.size() - 1);
     return i;
   }
@@ -1524,6 +1543,28 @@ struct JSProto {
   u8 asyncQueued = 0;
 };
 
+// The call that gets the closure made at pc as its last argument, or before one simple value as in reduce(f, 0); else 0
+inline u32 callOfClosure(const JSProto* p, u32 pc) {
+  const auto op = [&](u32 k) { return k < (u32)p->code.size() ? p->code[k].op : BcOp::Ret; };
+  const auto isCall = [&](u32 k) { return op(k) == BcOp::CallMethod || op(k) == BcOp::CallVal; };
+  if (isCall(pc + 1))
+    return pc + 1;
+  switch (op(pc + 1)) {
+  case BcOp::NewArr:
+    if (p->code[pc + 1].imm)
+      return 0;
+    [[fallthrough]];
+  case BcOp::PushNum:
+  case BcOp::PushVal:
+  case BcOp::PushThis:
+  case BcOp::LoadLocal:
+  case BcOp::LoadUpval:
+    return isCall(pc + 2) && p->code[pc + 2].aux >= 2 ? pc + 2 : 0;
+  default:
+    return 0;
+  }
+}
+
 struct JitBundle {
   JitImage img;
   Obj obj;
@@ -1562,6 +1603,10 @@ struct JitCode {
     std::vector<std::pair<u32, u32>> rows;  // from this offset of the code on: place + 1, or 0
   };
   std::vector<CodePlace> lowered;    // until the code is made
+  // By function of the module: from which instruction on calls have which place + 1
+  std::vector<std::pair<IRFunc*, std::vector<std::pair<u32, u32>>>> marks;
+  std::array<u32, 2> toInterpreter{};  // helpers that go on with the activation of their caller
+  [[gnu::cold]] void finishIr(IRModule& M, bool verify);
   std::vector<const JSProto*> from;  // the functions of the places in `packed`: places, then rows, as varints
   std::vector<u8> packed;
   std::unique_ptr<Places> unpacked;  // for the first error
@@ -2610,7 +2655,8 @@ struct JSIntrinsics {
   };
   ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn, reFlagFns;
   // Pinned builtin method closures for JIT inlining
-  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
+  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnArrMap = JS_UNDEF, fnArrFilter = JS_UNDEF, fnArrReduce = JS_UNDEF, fnArrSome = JS_UNDEF,
+        fnArrEvery = JS_UNDEF, fnArrFind = JS_UNDEF, fnArrFindIndex = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
         fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
   JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
   JSVal fnFnApply = JS_UNDEF, fnFnCall = JS_UNDEF, fnParseInt = JS_UNDEF;
@@ -2663,7 +2709,7 @@ struct JSIntrinsics {
           customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor})
       func(c);
     for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, fnArrPush, fnArrPop,
-          fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
+          fnArrForEach, fnArrMap, fnArrFilter, fnArrReduce, fnArrSome, fnArrEvery, fnArrFind, fnArrFindIndex, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
           fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
           fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
           fnArrIter, fnHasInstance, fnFromAsync, cachedArrIter, objProtoDefValOf, objProtoDefToStr})
@@ -2737,7 +2783,16 @@ struct JSRuntime : JSIntrinsics {
   std::vector<std::string> propNames;
   std::vector<std::string> propJsonKeys;
   std::vector<JSString*> propStrs;
-  std::unordered_map<std::string, JSString*> strLitPool;
+  // Short literals of all programs, by their hash. They are never freed
+  struct LitPool {
+    struct Slot {
+      JSString* str;
+      size_t hash;
+    };
+    std::vector<Slot> table;
+    size_t count = 0;
+    Slot& slotOf(std::string_view s, size_t hash);
+  } strLitPool;
   struct ShortStrEnt {
     u64 key;
     JSString* s;
@@ -3184,6 +3239,10 @@ struct JSRuntime : JSIntrinsics {
   std::vector<const JitCode*> jitRunning;  // what it found
   u32 compiling = 0;        // programs and functions that are being compiled
   u32 liveNo = 0;           // of the last search for functions that are used
+  std::unordered_multimap<size_t, EvalCode> evalCodes;  // by the hash of the text
+  EvalCode* evalCodeFor(std::string_view src, const EvalCode& place);
+  void keepEvalCode(std::string_view src, EvalCode&& made);
+  std::unordered_set<size_t> evalSeen;  // hashes of texts that were evaluated once since the last major collection
   size_t codeMade = 0, codeKept = 0;  // bytes of functions and sources: since then, and what it left
   std::vector<JSProto*> protosByAddr;  // as far as protoAt() has seen them
   size_t protosSeen = 0;
@@ -3330,7 +3389,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal webStreamsVal = JS_UNDEF, webFetchVal = JS_UNDEF, tcpNativeVal = JS_UNDEF;
   JSVal ioTickFn = JS_UNDEF;
   JSObject* requireCacheObj = nullptr;
-  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0;
+  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0, dataDescShapeId = 0, accDescShapeId = 0;
   // Common method property ids
   u32 propPush = 0, propPop = 0, propForEach = 0, propCharCodeAt = 0, propCharAt = 0, propIndexOf = 0, propSlice = 0, propSubstring = 0, propReplace = 0;
   u32 propLastIndex = 0, propExec = 0, propTest = 0, propIndex = 0, propInput = 0, propGroups = 0, propIndices = 0, propCall = 0;
@@ -3847,6 +3906,7 @@ struct JSRuntime : JSIntrinsics {
   bool customSpecies = false;  // some constructor has a Symbol.species that is not the built-in one
   bool hasAnyTypedArray = false;
   u32 propPrototype = 0, propConstructor = 0, propProto = 0, propMessage = 0, propName = 0, propStack = 0, propCause = 0;
+  u32 propWritable = 0, propEnumerable = 0, propConfigurable = 0;
   u32 propValue = 0, propDone = 0, propNext = 0, propReturn = 0, propThen = 0, propDefault = 0, propEsModule = 0;
   u32 propGet = 0, propSet = 0, propHas = 0, propDeleteProperty = 0, propApply = 0, propConstruct = 0, propOwnKeys = 0;
   u32 propGetProtoOf = 0, propSetProtoOf = 0, propIsExtensible = 0, propPreventExtensions = 0;
@@ -4490,17 +4550,27 @@ struct JSRuntime : JSIntrinsics {
     ~JitShare();
   };
   bool jitBusy = false;
+  static constexpr u32 kLargeForJit = 3072;
   bool isLargeForJit() const {
     if (!asyncJit.enabled || verifyIr || dumpIr)
       return false;
-    if (protos.size() >= 3072u)
+    if (protos.size() >= kLargeForJit)
       return true;
     if (execDeadlineMs > 0.0 && protos.size() >= 600u)
       return (execDeadlineMs - vmNowMs() < 500.0) ||
              asyncJit.pending.load(std::memory_order_relaxed) >= asyncJit.maxPending() / 2u;
     return false;
   }
+  // Calls and rounds of loops after which functions of a large program are compiled, 0 in others. The more functions
+  // there are, the more of them run only while it starts. A loop that runs long in one call does not wait for it
+  u32 jitWorkDue() const {
+    const size_t n = protos.size();
+    return n < kLargeForJit || !isLargeForJit() ? 0 : (u32)std::min<size_t>(64u + (n - kLargeForJit) / 4u, 4096u);
+  }
   [[gnu::noinline]] bool jitShareLeft();
+  // For tests that look at the code: no thread makes what would be made here
+  static inline bool jitHereFirst = false;
+  bool jitHere = jitHereFirst;
   size_t jitCompiles = 0, asyncEpochDrops = 0;
   // Instructions of the IR for all functions of a compilation. Beyond it the code is not worth its time and memory
   u64 jitIrLimit = 1u << 19;
@@ -5359,12 +5429,20 @@ struct JSRuntime : JSIntrinsics {
     }
   }
   u32 transitionShape(u32 sid, u32 pid);
+  void inheritShapeFacts(u32 existing, u32 sid);
   // Objects with own accessors have shapes of their own, shared by all that got there from the same shape. A key that
   // had a slot loses it; which accessors there are is not in the shape
   u32 accessorTransKey(u32 sid, u32 pid) const {
     return shapes[sid].propSlot.find(pid) != SmallU32Map::EMPTY ? ShapeTable::ACC | pid : ShapeTable::ACC_ANY;
   }
   u32 accessorShapeFor(u32 sid, u32 pid);
+  // The shape of an object of shape `sid` whose writable property is as an entry of Shape::hidden tells
+  u32 hiddenShapeFor(u32 sid, u32 entry);
+  void setPropMeta(JSObject* o, u32 pid, PropMeta m);
+  // Whether an own property with a slot is left out where the names of an object are listed
+  bool isSlotHidden(JSObject* o, u32 pid) {
+    return o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META) ? !isPropEnumerable(o, pid) : (o->flags & OBJ_KEPT_META) && shapes[o->shapeId].hides(pid);
+  }
   inline bool shapeTransFull(u32 sid, u32 key) const {
     return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && !roomForShape(sid);
   }
@@ -5504,6 +5582,8 @@ struct JSRuntime : JSIntrinsics {
     return refillStrSlot(mayCollect);
   }
   char* newStrBuf(u32 len, u32& flags);
+  // A string of `len` bytes of ASCII, at least two, which the caller writes to `text`
+  JSString* newAsciiText(u32 len, char*& text);
   JSString* partOf(JSString* s, u32 from, u32 len);
   JSString* newStringRawHash(const char* p, u32 len, u32 h, bool pin = false);
   // A text that has become short by the join: strings of this length are compared by their inline bytes
@@ -5539,18 +5619,8 @@ struct JSRuntime : JSIntrinsics {
   JSString* newStringConcatRaw(JSString* sa, const char* bData, u32 bLen, bool bAsc, JSVal rootA, JSVal rootB);
   JSString* newShortAscii(std::string_view a, std::string_view b, std::string_view c);
   JSString* newString(std::string_view sv, bool pin = false) { return newStringRaw(sv.data(), (u32)sv.size(), pin); }
-  JSString* internLitStr(const std::string& s) {
-    if (s.size() <= 64u) {
-      auto it = strLitPool.find(s);
-      if (it != strLitPool.end())
-        return it->second;
-      JSString* st = newStringRaw(s.data(), (u32)s.size(), true);
-      st->flags |= STR_LIT_ATOM;
-      strLitPool.emplace(s, st);
-      return st;
-    }
-    return newStringRaw(s.data(), (u32)s.size(), true);
-  }
+  JSString* internLitStr(std::string_view s) { return internLitStr(s, std::hash<std::string_view>()(s)); }
+  JSString* internLitStr(std::string_view s, size_t hash);
   [[gnu::noinline, gnu::cold]] Upval* refillUvSlot();
   [[gnu::noinline]] Upval* newUpval(JSVal init = JS_UNDEF);
   [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot(bool native);
@@ -6243,6 +6313,8 @@ struct JSRuntime : JSIntrinsics {
   Microtask& newJob(JobKind kind, JSVal fn, JSVal arg);
   void drainMicrotasks();
   void runEventLoop();
+  // An ordinary object of a shape made at the start, with a value for each of its slots, at most INLINE_SLOTS
+  JSVal newShaped(u32 sid, std::initializer_list<JSVal> vals);
   JSVal makeIterResult(JSVal val, bool done);
   JSVal settleRequest(JSGenObj* gp, JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);
@@ -8166,6 +8238,29 @@ inline JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { 
 
 // --- JSON.parse & JSON.stringify ---
 
+// Which names of an object with slots are not enumerable, with one look into the tables for all of them
+struct HiddenNames {
+  const JSRuntime& rt;
+  const Shape& sh;
+  const std::unordered_map<u32, PropMeta>* meta = nullptr;
+  u32 ctor = ~0u;
+  HiddenNames(const JSRuntime& r, const JSObject* o) : rt(r), sh(r.shapes[o->shapeId]) {
+    if (o->flags & OBJ_HAS_META)
+      if (const auto it = r.propMeta.find(const_cast<JSObject*>(o)); it != r.propMeta.end())
+        meta = &it->second;
+    if (o->flags & OBJ_CTOR_META)
+      ctor = r.propConstructor;
+  }
+  bool operator()(u32 pid) const {
+    if (pid == ctor)
+      return true;
+    if (!meta)
+      return sh.hides(pid);
+    const auto it = meta->find(pid);
+    return it != meta->end() && !it->second.enumerable;
+  }
+};
+
 // ECMA-262 CreateDataProperty on an ordinary object, `__proto__` and other members of its prototype have no effect
 inline void createDataProp(JSRuntime& rt, JSObject* o, u32 pid, JSVal v) {
   const auto inherits = [&] {
@@ -8632,7 +8727,7 @@ struct JsonReviver {
   const u32 pidSource = rt->internProp("source");
 
   static constexpr u32 kPlain = OBJ_DICT | OBJ_CONST_FOLDED;
-  static bool isPlain(const JSObject* o) { return !(o->flags & (OBJ_SLOW_SET & ~kPlain)); }
+  static bool isPlain(const JSObject* o) { return !(o->flags & ((OBJ_SLOW_SET | OBJ_KEPT_META) & ~kPlain)); }
   bool addKeys(const JSObject* o);
 
   static bool wantsContext(JSRuntime* rt, JSVal reviver) {
@@ -12907,6 +13002,10 @@ JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal,
 inline JSVal js_call_spread_scope(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal, JSVal argArr, CallIC* ic) {
   return js_call_spread(rt, mode, callee, mode == 2 ? thisVal : rt->thisOfCall(callee, thisVal, rt->curScope), argArr, ic);
 }
+inline void js_mark_non_num(JSRuntime* rt, uintptr_t sid, u64 bits) {
+  if (bits & ~rt->shapes[(u32)sid].nonNumMask)
+    rt->markShapeNonNum((u32)sid, bits);
+}
 inline void js_mark_obj_slot_poly(JSRuntime* rt, uintptr_t sid, uintptr_t slot) {
   rt->markShapeObjSlotPoly((u32)sid, (u32)slot);
 }
@@ -12923,16 +13022,11 @@ inline JSVal js_collect_rest(JSRuntime* rt, const JSVal* args, uintptr_t argc, u
   return fromPtr(TAG_ARR, JSRuntime::arrTyped(a));
 }
 inline JSVal js_arr_foreach_get(JSRuntime* rt, JSVal th, uintptr_t idx) {
-  JSArray* arr = asPtr<JSArray>(th);
-  u32 i = (u32)idx;
-  if (i >= arr->len || ((arr->flags & ARR_SPARSE) && rt->isArrHole(arr, i))) {
-    JSVal iv = fromNum((double)i);
-    if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-      return JS_HOLE;
-    return rt->getElem(th, iv);
-  }
-  return rt->arrGetAt(arr, i);
+  JSVal v;
+  return elemIfAny(rt, th, (int64_t)idx, v) ? v : JS_HOLE;
 }
+JSVal js_arr_cb_out(JSRuntime* rt, JSVal th, uintptr_t isMap);
+void js_arr_map_hole(JSRuntime* rt, JSVal out, uintptr_t i);
 JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v);
 inline void js_pack_i32_arr(JSRuntime* rt, JSArray* a) {
   rt->slowCallEpoch++;
@@ -13628,6 +13722,7 @@ struct Parser {
     ~LoopScope() { depth -= by; }
   };
   const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
+  bool sawTagged = false;  // a tagged template, which has an object of its own each time the text is evaluated
   bool inEval = false;  // no modules and no `await` there
   bool allowAwait() const { return inAsync || (fnDepth == 0 && !inEval); }
 
@@ -15791,7 +15886,7 @@ inline bool JSRuntime::canStepJit(const JSGenObj* gp) {
     return false;
   if (__builtin_expect(p->asyncQueued && jitCodeReady(), 0))
     installAsyncJit();
-  if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
+  if (!p->jitGen && !p->jitGenTried && !p->asyncQueued && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
   return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments || p->bindsAtCall));  // it has no arguments
 }
@@ -16500,7 +16595,10 @@ struct JitLower {
     H_ARR_COPY_I32,
     H_TA_COPY_FWD,
     H_ARR_FOREACH_GET,
+    H_ARR_CB_OUT,
+    H_ARR_MAP_HOLE,
     H_MARK_OBJ_POLY,
+    H_MARK_NON_NUM,
     H_TRY_ENTER,
     H_TRY_SETJMP,
     H_TRY_CAUGHT,
@@ -16512,6 +16610,7 @@ struct JitLower {
   std::vector<CodePlace> places;
   std::vector<std::pair<u32, u32>> pmOffs;
   std::vector<std::pair<u32, u32>> pmMarks;
+  decltype(JitCode::marks) marksOf;
   struct PlaceMarks {
     JitLower& jl;
     IRFunc* f;
@@ -16524,14 +16623,14 @@ struct JitLower {
     u32 lastOff = ~0u;
     u32 noneId = 0;     // place + 1 for off == ~0u
     SmallU32Map known;  // offset: place + 1 (inline up to 8 entries, zero heap allocs)
-    std::vector<std::pair<u32, u32>>& list() { return jl.pmMarks; }
+    std::vector<std::pair<u32, u32>> around;  // those of the function that is lowered meanwhile
     PlaceMarks(JitLower& jl, IRFunc* f, const JSProto* proto, bool inlined)
         : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks),
           parent(inlined && !jl.pmMarks.empty() ? jl.pmMarks.back().second : 0),
           offsBase(jl.pmOffs.size()), offCur(offsBase) {
       jl.placeMarks = this;
       if (!inlined)
-        jl.pmMarks.clear();
+        around.swap(jl.pmMarks);
       u32 pc = 0, off = 0;
       for (size_t i = 0; i < proto->places.size();) {
         pc += getVarint(proto->places, i);
@@ -16542,7 +16641,16 @@ struct JitLower {
     }
     void mark(u32 off);
     void at(u32 pc);
-    ~PlaceMarks();
+    ~PlaceMarks() {
+      jl.pmOffs.resize(offsBase);
+      jl.placeMarks = outer;
+      if (inlined) {
+        jl.pmMarks.push_back({f->nextId, parent});
+        return;
+      }
+      jl.marksOf.emplace_back(f, std::move(jl.pmMarks));
+      jl.pmMarks = std::move(around);
+    }
   };
   PlaceMarks* placeMarks = nullptr;
 

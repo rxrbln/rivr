@@ -393,7 +393,7 @@ JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
           roots[3] = kv;
           roots[4] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), roots[3]);
           if (!isTag(roots[4], TAG_OBJ) ||
-              !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->internProp("enumerable"))))
+              !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->propEnumerable)))
             continue;
           JSVal pv = rt->proxyGet(asPtr<JSObject>(roots[0]), roots[3], roots[0]);
           pushItem(roots[3], pv);
@@ -591,10 +591,10 @@ void readPropDesc(JSRuntime* rt, JSVal from, PropDesc& d) {
     has = rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[pid]), from) == JS_TRUE;
     return has ? rt->getProp(from, pid) : JS_UNDEF;
   };
-  d.e = isTruthy(read(rt->internProp("enumerable"), d.hasEnum));
-  d.c = isTruthy(read(rt->internProp("configurable"), d.hasConf));
+  d.e = isTruthy(read(rt->propEnumerable, d.hasEnum));
+  d.c = isTruthy(read(rt->propConfigurable, d.hasConf));
   d.v[PropDesc::kValue] = read(rt->propValue, d.hasVal);
-  d.w = isTruthy(read(rt->internProp("writable"), d.hasW));
+  d.w = isTruthy(read(rt->propWritable, d.hasW));
   const auto func = [&](const char* name, const char* what, bool& has) {
     const JSVal f = read(rt->internProp(name), has);
     if (f != JS_UNDEF && !rt->isCallable(f))
@@ -827,9 +827,8 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
       o->proto = savedProto;
       o->flags |= savedFlags;
     }
-    rt->setObjSlowFlags(o, OBJ_HAS_META);
-    ObjSlabPool::markSlow(o);
-    rt->propMeta[o][pid] = pm;
+    if (isAccDesc || !pm.writable || !pm.enumerable || !pm.configurable)
+      rt->setPropMeta(o, pid, pm);
     if (!pm.writable)
       rt->markPidRO(pid);
     if (pid == rt->propSymHasInstance)
@@ -931,9 +930,7 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
       }
     }
   }
-  rt->setObjSlowFlags(o, OBJ_HAS_META);
-  ObjSlabPool::markSlow(o);
-  rt->propMeta[o][pid] = pm;
+  rt->setPropMeta(o, pid, pm);
   if (!pm.writable)
     rt->markPidRO(pid);
   if (pid == rt->propSymHasInstance)
@@ -964,7 +961,7 @@ void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
   for (u32 i = 0; i < keys->len; i++) {
     const JSVal at[2] = {roots[1], rt->arrGetAt(keys, i)};
     roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, at, 2);
-    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->internProp("enumerable"))))
+    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->propEnumerable)))
       continue;
     roots[4] = rt->getElem(roots[1], keys->data[i]);
     PropDesc d;
@@ -982,17 +979,7 @@ void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
 }
 
 JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
-  JSObject* d = rt->newObject(0, rt->objProto);
-  JSVal dv = fromPtr(TAG_OBJ, d);
-  JSVal roots[2] = {val, dv};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  rt->setObjProp(d, rt->propValue, roots[0]);
-  rt->setObjProp(d, rt->internProp("writable"), w ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("enumerable"), e ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("configurable"), c ? JS_TRUE : JS_FALSE);
-  rt->gcTop = gf.prev;
-  return dv;
+  return rt->newShaped(rt->dataDescShapeId, {val, w ? JS_TRUE : JS_FALSE, e ? JS_TRUE : JS_FALSE, c ? JS_TRUE : JS_FALSE});
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1117,17 +1104,8 @@ JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   }
   if (!isAcc)
     return makeDataDesc(rt, ownVal, pm.writable, pm.enumerable, pm.configurable);
-  JSObject* d = rt->newObject(0, rt->objProto);
-  JSVal dv = fromPtr(TAG_OBJ, d);
-  GcFrame gf{rt->gcTop, &dv, 1};
-  rt->gcTop = &gf;
   const Accessor& acc = rt->accessors[o][pid];
-  rt->setObjProp(d, rt->propGet, acc.getter);
-  rt->setObjProp(d, rt->propSet, acc.setter);
-  rt->setObjProp(d, rt->internProp("enumerable"), pm.enumerable ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("configurable"), pm.configurable ? JS_TRUE : JS_FALSE);
-  rt->gcTop = gf.prev;
-  return dv;
+  return rt->newShaped(rt->accDescShapeId, {acc.getter, acc.setter, pm.enumerable ? JS_TRUE : JS_FALSE, pm.configurable ? JS_TRUE : JS_FALSE});
 }
 
 JSVal natObjectGetOwnPropSyms(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -2469,7 +2447,7 @@ bool setOnReceiver(JSRuntime* rt, JSVal key, JSVal val, JSVal rec) {
     desc = makeDataDesc(rt, roots[2], true, true, true);
   } else {
     JSObject* d = asPtr<JSObject>(desc);
-    const u32 pidWritable = rt->internProp("writable");
+    const u32 pidWritable = rt->propWritable;
     ok = rt->objHasOwn(d, pidWritable) && isTruthy(rt->getObjProp(d, pidWritable));
     if (ok) {
       desc = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
@@ -2489,8 +2467,8 @@ bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
   JSVal& desc = roots[4];
   if (!isSym(key))
     roots[1] = fromPtr(TAG_STR, rt->newString(rt->toString(key)));
-  const u32 pid = rt->propKeyId(roots[1]), pidWritable = rt->internProp("writable"),
-            pidGet = rt->internProp("get"), pidSet = rt->internProp("set");
+  const u32 pid = rt->propKeyId(roots[1]), pidWritable = rt->propWritable,
+            pidGet = rt->propGet, pidSet = rt->propSet;
   auto done = [&](bool ok) {
     rt->gcTop = gf.prev;
     return ok;
@@ -2785,7 +2763,7 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
         tgtPids.insert(tpid);
         JSVal ga[2] = {target, tk};
         JSVal td = natObjectGetOwnPropDesc(this, JS_UNDEF, ga, 2);
-        bool nonCfg = (td != JS_UNDEF && !isTruthy(getProp(td, internProp("configurable"))));
+        bool nonCfg = (td != JS_UNDEF && !isTruthy(getProp(td, propConfigurable)));
         if ((nonCfg || !tgtExt) && !seenPids.count(tpid))
           throwTypeError("Proxy 'ownKeys' trap omitted non-configurable or non-extensible target key");
       }
@@ -2803,31 +2781,35 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
 
 // --- Builtin Iterators & Generator Prototype ---
 
-JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
+JSVal JSRuntime::newShaped(u32 sid, std::initializer_list<JSVal> vals) {
   JSObject* o = nullptr;
   if (__builtin_expect(objBump < objEnd, 1)) {
     o = objBump++;
   } else if (objPool.freeList) {
     o = objPool.popFree();
   } else {
-    JSVal r = val;
-    GcFrame gf{gcTop, &r, 1};
+    GcFrame gf{gcTop, const_cast<JSVal*>(vals.begin()), vals.size()};
     gcTop = &gf;
     o = refillObjSlot();
-    val = r;
     gcTop = gf.prev;
   }
-  o->shapeId = iterResultShapeId;
+  o->shapeId = sid;
   o->cap = INLINE_SLOTS;
   o->slots = o->inlineSlots;
-  o->inlineSlots[0] = val;
-  o->inlineSlots[1] = done ? JS_TRUE : JS_FALSE;
+  u32 n = 0, fl = GC_LIVE;
+  for (const JSVal v : vals) {
+    o->inlineSlots[n++] = v;
+    if (isHeapVal(v))
+      fl |= OBJ_HAS_HEAP;
+  }
   o->proto = objProto;
-  o->flags = GC_LIVE | (isHeapVal(val) ? OBJ_HAS_HEAP : 0u);
+  o->flags = fl;
   o->nativeKind = NK_NONE;
   o->nativeData = nullptr;
   return fromPtr(TAG_OBJ, o);
 }
+
+JSVal JSRuntime::makeIterResult(JSVal val, bool done) { return newShaped(iterResultShapeId, {val, done ? JS_TRUE : JS_FALSE}); }
 
 // The next value of a built-in iterator, or JS_RET_SENTINEL at the end
 JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si) {

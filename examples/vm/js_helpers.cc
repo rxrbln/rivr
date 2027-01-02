@@ -934,6 +934,7 @@ void JSRuntime::reconcileJitPatchSites(JitImage& img) {
 }
 
 void JSRuntime::dropDeadFunctions() {
+  evalSeen.clear();
   if ((!gcStress && (!codeMade || codeMade * 2 < codeKept)) || jitAllHeld || compiling || jitUseLog.stamp || isOwnAsyncJitBusy() || asyncJit.hasReady.load())
     return;
   if (!++liveNo) {
@@ -973,6 +974,9 @@ void JSRuntime::dropDeadFunctions() {
   use(throwPlace.proto);
   for (const JitCode* c : jitRunning)
     useCode(c);
+  for (auto& e : evalCodes)
+    if (std::exchange(e.second.used, false))
+      use(e.second.code);
   for (const auto& p : protos)
     if (p && p->held)
       use(p.get());
@@ -1008,6 +1012,8 @@ void JSRuntime::dropDeadFunctions() {
   };
   for (auto* list : {&rootProtos, &minorDirtyProtos, &protosByAddr, &allProtoDeps, &arrProtoDeps, &customHasInstDeps, &noTaDeps})
     dropFrom(*list);
+  for (auto it = evalCodes.begin(); it != evalCodes.end();)
+    it = dead(it->second.code) || (it->second.from && dead(it->second.from)) ? evalCodes.erase(it) : std::next(it);
   gcColdProtos.clear();
   gcScopedProtos.clear();
   dropFromMap(shapeNumDeps), dropFromMap(shapeBoolDeps), dropFromMap(shapeObjDeps), dropFromMap(constObjDeps);
@@ -1649,13 +1655,17 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     s.trans.clear();
   }
   s.id = sid;
-  const bool acc = f.key == ACC_ANY || (f.key & ACC), trans = f.parent < at.size() && f.key != CLONE;
+  const bool trans = f.parent < at.size() && f.key != CLONE, acc = f.key == ACC_ANY || (f.key & ACC);
   if (f.key == CLONE || acc)
     s.hasSlowSet = true;
   if (trans && acc) {
     s.hasAcc = true;
-    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid))
+    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid)) {
       s.propOrder.erase(std::remove(s.propOrder.begin(), s.propOrder.end(), pid), s.propOrder.end());
+      s.hidden.erase(std::remove_if(s.hidden.begin(), s.hidden.end(), [&](u32 e) { return (e & ~Shape::KEEP) == pid; }), s.hidden.end());
+    }
+  } else if (trans && (f.key & HID)) {
+    s.hidden.push_back(f.key & ~HID);
   } else if (trans) {
     u32 idx = 0;
     s.hasToJSON |= f.key == rt->propToJSON;
@@ -2371,15 +2381,7 @@ bool noForInKeys(JSRuntime* rt, const JSObject* p) {
     if (p->flags & kForInOther)
       return false;
     const auto& order = rt->shapes[p->shapeId].propOrder;
-    const auto meta = p->flags & OBJ_HAS_META ? rt->propMeta.find(const_cast<JSObject*>(p)) : rt->propMeta.end();
-    const auto hidden = [&](u32 pid) {
-      if (rt->propIsSym[pid] || ((p->flags & OBJ_CTOR_META) && pid == rt->propConstructor))
-        return true;
-      if (meta == rt->propMeta.end())
-        return false;
-      const auto it = meta->second.find(pid);
-      return it != meta->second.end() && !it->second.enumerable;
-    };
+    const auto hidden = [&, names = HiddenNames(*rt, p)](u32 pid) { return rt->propIsSym[pid] || names(pid); };
     if ((p->flags & OBJ_ARGS_META) || !std::all_of(order.begin(), order.end(), hidden))
       return false;
     if (p->flags & OBJ_HAS_ACC)
@@ -2417,15 +2419,16 @@ bool plainForInKeys(JSRuntime* rt, JSArray* a, JSArray* out) {
 
 // The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
 bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
-  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) || !noForInKeys(rt, o->proto))
+  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_ARGS_META)) || !noForInKeys(rt, o->proto))
     return false;
   u32 idx = 0;
-  const auto& order = rt->shapes[o->shapeId].propOrder;
+  const HiddenNames hidden(*rt, o);
+  const auto& order = hidden.sh.propOrder;
   if (std::any_of(order.begin(), order.end(), [&](u32 pid) { return rt->isArrayIndexPid(pid, idx); }))
     return false;
   rt->arrEnsure(out, (u32)order.size());
   for (const u32 pid : order)
-    if (!rt->propIsSym[pid])
+    if (!rt->propIsSym[pid] && !hidden(pid))
       out->data[out->len++] = fromPtr(TAG_STR, rt->propStrs[pid]);
   if (out->len)
     out->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
@@ -2454,7 +2457,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
     if (isTag(roots[0], TAG_OBJ) && (asPtr<JSObject>(roots[0])->flags & OBJ_PROXY)) {
       roots[2] = proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), key);
       if (isTag(roots[2], TAG_OBJ)) {
-        has = isTruthy(getObjProp(asPtr<JSObject>(roots[2]), internProp("enumerable")));
+        has = isTruthy(getObjProp(asPtr<JSObject>(roots[2]), propEnumerable));
         break;
       }
     } else if (hasOwnVal(this, roots[0], key)) {
@@ -2887,8 +2890,8 @@ JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr
         rt->setObjSlowFlags(dst, OBJ_HAS_META);
         ObjSlabPool::markSlow(dst);
         rt->propMeta[dst][p] = PropMeta{true, false, true};
-      } else if ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
-        rt->propMeta[dst][p] = PropMeta{true, true, true};
+      } else if ((dst->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
+        rt->setPropMeta(dst, p, PropMeta{true, true, true});
       }
       if (p == rt->propSymHasInstance)
         rt->customHasInstance = true;
@@ -3005,63 +3008,113 @@ JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
   return v;
 }
 
+// A short copy without a call
+static inline void putText(char* d, const char* p, u32 n) {
+  if (n >= 8) {
+    memcpy(d, p, n);
+  } else if (n >= 4) {
+    u32 a, b;
+    memcpy(&a, p, 4);
+    memcpy(&b, p + n - 4, 4);
+    memcpy(d, &a, 4);
+    memcpy(d + n - 4, &b, 4);
+  } else if (n) {
+    d[0] = p[0];
+    d[n >> 1] = p[n >> 1];
+    d[n - 1] = p[n - 1];
+  }
+}
+
+// Writes a whole number of `n` digits, eight at a time: each step halves the groups of digits within a word
+static inline void putDigits(char* p, u64 x, u32 n) {
+  do {
+    const u64 q = x < 100000000 ? 0 : x / 100000000;
+    const u32 r = (u32)(x - q * 100000000), k = n > 8 ? 8 : n;
+    u64 w = r / 10000 | (u64)(r % 10000) << 32;
+    const u64 h = (w * 10486 >> 20) & 0x7f0000007fULL;
+    w = h | (w - h * 100) << 16;
+    const u64 t = (w * 103 >> 10) & 0x000f000f000f000fULL;
+    w = (t | (w - t * 10) << 8) | 0x3030303030303030ULL;
+    n -= k;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    w >>= 8 * (8 - k);
+    putText(p + n, (const char*)&w, k);
+#else
+    for (u32 d = 0; d < k; d++)
+      p[n + d] = (char)(w >> 8 * (8 - k + d));
+#endif
+    x = q;
+  } while (n);
+}
+
+static inline u32 countDigits(u64 x) {
+  static constexpr auto kPow = [] {
+    std::array<u64, 20> t{};
+    u64 v = 1;
+    for (u64& e : t) {
+      e = v;
+      v *= 10;
+    }
+    return t;
+  }();
+  const u32 g = (u32)(64 - __builtin_clzll(x | 1)) * 1233 >> 12;
+  return g + (x >= kPow[g]) + (x == 0);
+}
+
+// Template literals: first what is not text or a whole number becomes text, then all goes straight into the new string
 JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
   GcFrame gf{rt->gcTop, vals, n};
   rt->gcTop = &gf;
   rt->maybeGC();
-  char sbuf[64];
-  u32 spos = 0;
-  std::string out;
-  bool spilled = false;
-  auto appendBytes = [&](const char* p, size_t len) {
-    if (!spilled && spos + len <= sizeof(sbuf)) {
-      if (len)
-        memcpy(sbuf + spos, p, len);
-      spos += (u32)len;
-      return;
-    }
-    if (!spilled) {
-      if (spos + len > kMaxStrLen)
-        rt->throwRangeError("Invalid string length");
-      out.reserve(std::max<size_t>(64, spos + len));
-      out.append(sbuf, spos);
-      spilled = true;
-    } else if (out.size() + len > kMaxStrLen) {
-      rt->throwRangeError("Invalid string length");
-    }
-    out.append(p, len);
+  const auto whole = [](JSVal v) {
+    const double d = asNum(v);
+    return d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d;
   };
-  for (uint64_t i = 0; i < n; i++) {
-    JSVal v = vals[i];
-    if (isTag(v, TAG_STR)) {
-      JSString* s = asPtr<JSString>(v);
-      if (__builtin_expect(s->flags & STR_ROPE, 0))
-        rt->flattenRope(s);
-      appendBytes(s->data ? s->data : "", s->len);
-    } else if (isNum(v)) {
-      double d = asNum(v);
-      if (d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d) {
-        int64_t x = (int64_t)d;
-        if (x >= 0 && x < 10) {
-          char c = (char)('0' + x);
-          appendBytes(&c, 1);
-        } else if (spilled) {
-          vmAppendInt64(x, out);
-        } else {
-          std::string tmp;
-          vmAppendInt64(x, tmp);
-          appendBytes(tmp.data(), tmp.size());
-        }
-      } else {
-        std::string tmp = rt->toString(v);
-        appendBytes(tmp.data(), tmp.size());
-      }
-    } else {
-      std::string tmp = rt->toText(v);
-      appendBytes(tmp.data(), tmp.size());
+  size_t tot = 0;
+  bool isAsc = true;
+  for (uintptr_t i = 0; i < n; i++) {
+    if (isNum(vals[i]) && whole(vals[i])) {
+      const int64_t x = (int64_t)asNum(vals[i]);
+      tot += (x < 0) + countDigits(x < 0 ? -x : x);
+      continue;
     }
+    if (!isTag(vals[i], TAG_STR))
+      vals[i] = fromPtr(TAG_STR, rt->newString(rt->toText(vals[i])));
+    JSString* s = asPtr<JSString>(vals[i]);
+    if (s->flags & STR_ROPE)
+      rt->flattenRope(s);
+    isAsc &= (s->flags & STR_ASCII) != 0 || !s->len;
+    tot += s->len;
   }
-  JSVal res = fromPtr(TAG_STR, spilled ? rt->newString(out) : rt->newStringRaw(sbuf, spos));
+  if (tot > kMaxStrLen)
+    rt->throwRangeError("Invalid string length");
+  const auto fill = [&](char* d) {
+    for (uintptr_t i = 0; i < n; i++) {
+      if (isNum(vals[i])) {
+        const int64_t x = (int64_t)asNum(vals[i]);
+        const u64 u = x < 0 ? -x : x;
+        if (x < 0)
+          *d++ = '-';
+        const u32 k = countDigits(u);
+        putDigits(d, u, k);
+        d += k;
+      } else {
+        const JSString* s = asPtr<JSString>(vals[i]);
+        putText(d, s->data, s->len);
+        d += s->len;
+      }
+    }
+  };
+  JSString* r = nullptr;
+  if (tot < 2 || !isAsc) {
+    std::string out(tot, '\0');
+    fill(out.data());
+    r = rt->newString(out);
+  } else {
+    char* d = nullptr;
+    r = rt->newAsciiText((u32)tot, d);
+    fill(d);
+  }
   rt->gcTop = gf.prev;
-  return res;
+  return fromPtr(TAG_STR, r);
 }
