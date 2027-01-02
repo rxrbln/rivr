@@ -7066,6 +7066,8 @@
   // non-concat non-literal stores clear STR_BUF_OWNED, and no escaping Load/Closure can reach `B_ADD; Store L`
   // without passing a non-concat Store L.
   std::vector<u8> ownedStrConcatPc, ownedStrResetPc;
+  // The length of a string is constant, except where this code appends in place
+  auto lenTc = [&] { return ownedStrConcatPc.empty() ? TC_RO : TC_ANY; };
   if (jf->sawStrAdd && !inl && !jf->hasTry && !jf->hasArguments &&
       jf->evalSites.empty() && jf->nlocals > jf->nparams && jf->nlocals <= 64u) {
     u64 candLocalMask = 0, candCellMask = 0, cellUseMask = 0;
@@ -7190,7 +7192,9 @@
         std::fill(vis.begin(), vis.end(), 0);
         q.clear();
         for (u32 k = 0; k < n; k++) {
-          bool esc = (code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k]);
+          // Reading only the length keeps no reference
+          bool esc = code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k] &&
+                     !(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::GetProp && jitUse(jf)->propICs[code[k + 1].imm].propId == rt.propLength);
           if (!esc && isCell && code[k].op == BcOp::Closure) {
             for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
               if (d.inLocal && d.idx == L) {
@@ -8985,7 +8989,7 @@
       Inst* ul = ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
       Inst* u16R = boxed ? bitcastW(f, bStrU16Hit, uToF(f, bStrU16Hit, ul)) : zext64(f, bStrU16Hit, ul);
       br(f, bStrU16Hit, bM);
-      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc());
       Inst* strR = boxed ? bitcastW(f, bStrLen, uToF(f, bStrLen, sl)) : zext64(f, bStrLen, sl);
       br(f, bStrLen, bM);
       Inst* sr = propIc ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, v, kW(f, bSlow, (i64)(uintptr_t)propIc)})
@@ -14348,7 +14352,7 @@
               condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
               Inst* rU16 = cmpLen(bStrU16Hit, ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA));
               br(f, bStrU16Hit, bM);
-              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO));
+              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc()));
               br(f, bStrLen, bM);
               Inst* sv = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               Inst* sb = callColdAlloc(bSlow, vst.size() - 2, getH(H_BIN), {rtA, kW(f, bSlow, bop), asBoxed(bSlow, lhsItem), sv});
@@ -14478,7 +14482,7 @@
                 condBr(f, cur, binW(f, cur, Op::And, tagOk, binW(f, cur, Op::Eq, tv, obj)), bChk, bSlow, 999);
                 Inst* ap = ptrOf(f, bChk, obj);
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                 Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
                 Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);
@@ -14527,7 +14531,7 @@
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, binW(f, bChk, Op::And, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), binC(f, bChk, Op::Eq, ld(f, bChk, kW(f, bChk, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0)), bMut, bSlow, 999);
                 condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                 stVal(f, bFast, elemPtr(f, bFast, ldPtr(f, bFast, ap, TC_ARR_HDR), alen, 3), a0, TC_ARR_DATA);
                 if (code[pc + 1].op == BcOp::PushNum || (code[pc + 1].op == BcOp::LoadLocal && (numLoc[code[pc + 1].imm] || intLoc[code[pc + 1].imm] == IL_EXACT))) {
@@ -19827,7 +19831,7 @@
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), binC(f, bChk, Op::Eq, ld(f, bChk, kW(f, bChk, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0)), bMut, bSlow, 999);
                 condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                 stVal(f, bFast, elemPtr(f, bFast, ldPtr(f, bFast, ap, TC_ARR_HDR), alen, 3), args[0], TC_ARR_DATA);
                 if (vitemMayBeHeap(argItems[0]) || (argItems[0].kind != VK_NUM && argItems[0].kind != VK_INT)) {
@@ -19868,7 +19872,7 @@
                 condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnArrPop), tagEq(f, cur, tv, TAG_ARR)), bChk, bSlow, 999);
                 Inst* ap = ptrOf(f, bChk, tv);
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                 Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
                 Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);

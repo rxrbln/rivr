@@ -1499,7 +1499,7 @@ bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth
           pRoots[2] = kv;
           pRoots[3] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(pRoots[0]), pRoots[2]);
           if (!isTag(pRoots[3], TAG_OBJ) ||
-              !isTruthy(rt->getObjProp(asPtr<JSObject>(pRoots[3]), rt->internProp("enumerable"))))
+              !isTruthy(rt->getObjProp(asPtr<JSObject>(pRoots[3]), rt->propEnumerable)))
             continue;
           pRoots[3] = rt->proxyGet(asPtr<JSObject>(pRoots[0]), pRoots[2], pRoots[0]);
           if (pRoots[3] == JS_UNDEF || isSym(pRoots[3]))
@@ -1937,7 +1937,7 @@ JSVal JsonReviver::walk(JSVal holder, JSVal name, u32 at) {
             prRoots[1] = kv;
             prRoots[2] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[2]), prRoots[1]);
             if (!isTag(prRoots[2], TAG_OBJ) ||
-                !isTruthy(rt->getObjProp(asPtr<JSObject>(prRoots[2]), rt->internProp("enumerable"))))
+                !isTruthy(rt->getObjProp(asPtr<JSObject>(prRoots[2]), rt->propEnumerable)))
               continue;
             prRoots[2] = rt->proxyGet(asPtr<JSObject>(roots[2]), prRoots[1], roots[2]);
             std::string kn(strView(asPtr<JSString>(prRoots[1])));
@@ -1946,12 +1946,10 @@ JSVal JsonReviver::walk(JSVal holder, JSVal name, u32 at) {
         }
         rt->gcTop = prgf.prev;
       } else {
-        const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
+        OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(o, true, false));
+        ord.erase(std::remove_if(ord.begin(), ord.end(), [&](u32 pid) { return !rt->isPropEnumerable(o, pid); }), ord.end());
         for (u32 pid : ord) {
-          JSObject* curO = asPtr<JSObject>(roots[2]);
-          if (!rt->objHasOwnAny(curO, pid) || !rt->isPropEnumerable(curO, pid))
-            continue;
-          JSVal pv = rt->getObjProp(curO, pid);
+          JSVal pv = rt->getObjProp(asPtr<JSObject>(roots[2]), pid);
           emitPair(rt->propNames[pid], fromPtr(TAG_STR, rt->propStrs[pid]), pv);
         }
       }
@@ -2153,7 +2151,7 @@ JSVal natJsonStringify(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSObject* wrapper = rt->newObject(0, rt->objProto);
   roots[3] = fromPtr(TAG_OBJ, wrapper);
   roots[4] = fromPtr(TAG_STR, rt->newString(""));
-  rt->setObjProp(asPtr<JSObject>(roots[3]), rt->internProp(""), roots[0]);
+  createDataProp(*rt, asPtr<JSObject>(roots[3]), rt->internProp(""), roots[0]);
   size_t baseDepth = rt->jsonVisited.size();
   bool reentrant = rt->jsonStringifyDepth > 0;
   std::string localOut;

@@ -2211,6 +2211,216 @@ static JSVal copyOfGlobal(JSRuntime& rt) {
   return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) { globalThis[k]; Object.defineProperty(own, k, Object.getOwnPropertyDescriptor(globalThis, k)); } own.globalThis = own; return own; })()", true);
 }
 
+// The methods of arrays as ECMA-262 has them: callbacks that change the array, lengths, results of other classes
+static const char* kArrayRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+function dump(a) { let s = ''; for (let i = 0; i < a.length; i++) s += (i ? ',' : '') + (i in a ? String(a[i]) : '-'); return s; }
+const A = Array.prototype;
+// callbacks that change the array
+is([1, 2, 3, 4, 5].every(function (v, i, a) { a.length = 3; return v !== undefined; }), true, 'every');
+is([1, 2, 3, 4, 5].some(function (v, i, a) { a.length = 3; return v === undefined; }), false, 'some');
+is(dump([1, 2, 3, 4, 5].filter(function (v, i, a) { a.length = 2; return true; })), '1,2', 'filter');
+is([1, 2, 3, 4, 5].reduce(function (x, v, i, a) { a.length = 3; return x + v; }), 6, 'reduce');
+is([1, 2, 3, 4, 5].reduceRight(function (x, v, i, a) { a.length = 2; return x + v; }), 12, 'reduceRight');
+is([1, 2, 3].find(function (v, i, a) { a.length = 1; return v === undefined; }), undefined, 'find');
+is([3, 2, 1].findLastIndex(function (v, i, a) { a.length = 1; return v === undefined; }), 1, 'findLastIndex');
+is(dump([1, 2, 3, 4].map(function (v, i, a) { delete a[i + 1]; return v * 2; })), '2,-,6,-', 'map');
+// the length comes before the callback
+for (const m of ['every', 'some', 'filter', 'map', 'reduce', 'reduceRight', 'forEach', 'find', 'findIndex', 'findLast', 'flatMap']) {
+  let n = 0;
+  throws(TypeError, () => A[m].call({ get length() { n++; return 0; } }), m);
+  is(n, 1, m + ' length');
+}
+// results are defined and not assigned
+function Fixed() { return Object.defineProperty({}, '0', { value: 1, configurable: false }); }
+function ReadOnly() { return Object.defineProperty({}, '0', { value: 1, configurable: true }); }
+for (const [m, arg] of [['map', x => x], ['filter', x => 1], ['flat'], ['flatMap', x => x], ['concat', 1], ['slice', 0], ['splice', 0]]) {
+  const a = [7];
+  a.constructor = { [Symbol.species]: Fixed };
+  throws(TypeError, () => a[m](arg), m + ' fixed');
+  a[0] = 7;
+  a.length = 1;
+  a.constructor = { [Symbol.species]: ReadOnly };
+  const d = Object.getOwnPropertyDescriptor(a[m](arg), 0);
+  is(d.value + ' ' + d.writable + d.enumerable + d.configurable, '7 truetruetrue', m + ' defines');
+}
+throws(TypeError, () => Array.of.call(Fixed, 5), 'of');
+throws(TypeError, () => Array.from.call(Fixed, [5]), 'from');
+is(Array.of.call(Math.max, 1, 2).length, 2, 'of without a constructor');
+// fixed arrays
+const fixed = Object.defineProperty([1, 2], 'length', { writable: false });
+for (const m of ['push', 'unshift', 'pop', 'shift'])
+  throws(TypeError, () => fixed[m](), m + ' fixed length');
+throws(TypeError, () => Object.freeze([]).push(), 'push nothing');
+is(dump(Object.freeze([1]).reverse()), '1', 'reverse one');
+throws(TypeError, () => Object.seal([5, , 1, ,]).sort(), 'sort sealed');
+is(delete Object.freeze([1]).x, true, 'delete nothing');
+(function () {
+  'use strict';
+  const add = (a, v) => a.push(v), cut = a => a.pop();
+  for (let i = 0; i < 20000; i++) { const a = [1]; add(a, i); cut(a); }
+  const a = Object.defineProperty([1, 2], 'length', { writable: false });
+  throws(TypeError, () => add(a, 3), 'hot push');
+  throws(TypeError, () => cut(a), 'hot pop');
+  is(a.length, 2, 'hot length');
+  let set = 0;
+  Object.defineProperty(A, 1, { set() { set++; }, configurable: true });
+  add([0], 3);
+  [0].splice(1, 0, 4);
+  [0].unshift(4);
+  delete A[1];
+  is(set, 3, 'setters of the prototype');
+})();
+// lengths
+const big = [];
+big.length = 4294967295;
+throws(RangeError, () => big.push('x'), 'push too long');
+is(big[4294967295], 'x', 'pushed too far');
+const l = [1, 2, 3];
+l.length = '2';
+is(l.length, 2, 'length "2"');
+l.length = new Number(1);
+is(l.length, 1, 'length Number');
+throws(RangeError, () => { l.length = {}; }, 'length {}');
+throws(RangeError, () => Object.defineProperty([], 'length', { value: -1, configurable: true }), 'define length');
+let asked = 0;
+throws(TypeError, () => Object.defineProperty(l, 'length', { value: { valueOf() { if (++asked == 2) Object.defineProperty(l, 'length', { writable: false }); return 0; } } }), 'length fixed meanwhile');
+is(asked, 2, 'length converted');
+throws(TypeError, () => [].toSpliced.call({ length: 2 ** 53 - 1 }, 0, 0, 1), 'toSpliced');
+// concat
+const args = (function (a) { return arguments; })(1, 2, 3);
+Object.defineProperty(args, 0, { get() { throw new EvalError; } });
+args[Symbol.isConcatSpreadable] = true;
+throws(EvalError, () => [].concat(args), 'concat arguments');
+throws(TypeError, () => [1].concat({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true }), 'concat too long');
+is(dump([1, , 3].concat([, 5], 6, [[7]])), '1,-,3,-,5,6,7', 'concat holes');
+const both = (function (a, b) { Object.defineProperty(arguments, 0, { value: 7 }); const x = a; Object.defineProperty(arguments, 1, { writable: false }); b = 9; a = 8; return [x, arguments[0], arguments[1]].join(); })(1, 2);
+is(both, '7,8,2', 'elements that are parameters');
+is((function (a) { a = 3; Object.freeze(arguments); a = 5; return arguments[0]; })(1), 3, 'frozen arguments');
+is((function (a) { Object.defineProperty(arguments, 0, { get: () => 4 }); a = 5; return arguments[0]; })(1), 4, 'an accessor in place of a parameter');
+is((function (a) { Object.defineProperty(arguments, 0, { value: 10, writable: false }); return a; })(1), 10, 'the value of a read-only element');
+const far = []; far[3000000000] = 1;
+const far2 = [0].concat(far, 2);
+is(far2.length + ' ' + far2[3000000001] + far2[3000000002], '3000000003 12', 'concat far');
+// flat
+const log = [], spy = new Proxy([1, [2, , 3]], { get(t, p, r) { log.push(String(p)); return Reflect.get(t, p, r); } });
+is(dump(A.flat.call(spy)), '1,2,3', 'flat');
+is(log.join(), 'length,constructor,0,1', 'flat reads');
+// others
+is(A.toString.call({ join: 1 }), '[object Object]', 'toString');
+is([].includes(1, { valueOf() { throw 1; } }), false, 'includes');
+const cw = []; for (let i = 0; i < 1024; i++) cw[i] = i;
+cw.copyWithin(0, { valueOf() { cw.length = 20; return 1000; } });
+is(dump(cw), ','.repeat(19).split('').map(() => '-').join() + ',-', 'copyWithin');
+const del = [];
+A.sort.call(new Proxy([, , 0], { deleteProperty(t, k) { del.push(k); return delete t[k]; } }));
+is(del.join(), '1,2', 'sort deletes');
+let read = 0;
+A.sort.call({ length: 1, get 0() { read++; } });
+is(read, 0, 'sort of one');
+if (bad) throw new Error('\n' + bad);
+)JS";
+
+// Numbers as text, symbols that are no text, sets, errors, views and base64 as ECMA-262 has them
+static const char* kValueRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+// numbers
+is([2.5.toFixed(0), 1.5.toFixed(0), (-2.5).toFixed(0), 0.125.toFixed(2), 0.5.toFixed(0), 1.005.toFixed(2), 1.45.toFixed(1), 8.345.toFixed(2)].join(),
+   '3,2,-3,0.13,1,1.00,1.4,8.35', 'toFixed');
+is([25..toExponential(0), 12345..toExponential(3), 0..toExponential(2), 123456..toExponential(), 0.1.toExponential(), 5e-324.toExponential(), (0.1 + 0.2).toExponential(), 1e21.toExponential(), (-1.5).toExponential(0)].join(),
+   '3e+1,1.235e+4,0.00e+0,1.23456e+5,1e-1,5e-324,3.0000000000000004e-1,1e+21,-2e+0', 'toExponential');
+is([25..toPrecision(1), 2.5.toPrecision(1), 99.99.toPrecision(3), 0.000001.toPrecision(2), 1e-7.toPrecision(2), 123.456.toPrecision(4), 1e21.toPrecision(3), 0..toPrecision(3), 35..toPrecision(2), (-1.25).toPrecision(2)].join(),
+   '3e+1,3,100,0.0000010,1.0e-7,123.5,1.00e+21,0.00,35,-1.3', 'toPrecision');
+is(Infinity.toExponential(1000) + NaN.toPrecision(1000), 'InfinityNaN', 'digits of NaN');
+throws(RangeError, () => 1..toPrecision(0), 'toPrecision(0)');
+is(Math.round(0.49999999999999994), 0, 'round just below a half');
+is(Math.round(4503599627370497), 4503599627370497, 'round a large number');
+is([Math.round(-0.5), Math.round(2.5), Math.round(-2.5), Math.round(-3.7)].join(), '0,3,-2,-4', 'round');
+const pow = (a, b) => a ** b;
+for (let i = 0; i < 3000; i++) pow(i, 1.5);
+for (const f of [pow, Math.pow, (a, b) => eval('a ** b')]) {
+  is([f(1, NaN), f(-1, Infinity), f(1, -Infinity), f(NaN, 0), f(-Infinity, 0.5), f(-0, 0.5), f(1.1, 10), f(1.0000001, 1000)].join(),
+     'NaN,NaN,NaN,1,Infinity,0,2.5937424601000023,1.0001000049952247', 'pow');
+}
+// objects around primitives
+is(Number.prototype.toString() + Boolean.prototype.valueOf() + String.prototype.length + (String.prototype == ''), '0false0true', 'prototypes');
+const tag = Object.prototype.toString;
+is([Number.prototype, Boolean.prototype, String.prototype, TypeError.prototype].map(o => tag.call(o)).join(), '[object Number],[object Boolean],[object String],[object Object]', 'tags');
+is('x'.concat('abc'.slice(1), 'q'.length), 'xbc1', 'methods of strings');
+// symbols are no text
+const sym = Symbol('66');
+for (const f of [() => new String(sym), () => String.raw({ raw: [sym] }), () => String.raw({ raw: 'ab' }, sym), () => Symbol.for(sym), () => new Error(sym), () => Error.prototype.toString.call({ name: 'x', message: sym }), () => new AggregateError([], sym)])
+  throws(TypeError, f, String(f));
+is(String(sym), 'Symbol(66)', 'String(symbol)');
+// BigInt from text
+for (const t of ['1_0', '-0x1', '+0b1', '0x', '00b', '10n', '1 2', '-', '--1']) throws(SyntaxError, () => BigInt(t), t);
+is([BigInt('\u00a0 0x1f\ufeff'), BigInt(''), BigInt('-12'), 1_000n, '0b11' == 3n].join(), '31,0,-12,1000,true', 'BigInt');
+// errors
+throws(TypeError, () => new AggregateError(), 'AggregateError without errors');
+is(Object.getOwnPropertyNames(new Error('a', { cause: 1 })).join(), 'stack,message,cause', 'order of the properties');
+is(new Error('a', Object.assign(() => 1, { cause: 7 })).cause, 7, 'cause in a function');
+is(tag.call(new RangeError) + tag.call(Object.create(Error.prototype)), '[object Error][object Object]', 'tag of errors');
+is(new Error('ab').stack.split('\n')[0], 'Error: ab', 'stack');
+// operands that are objects
+is([Object(6n) & 3n, { valueOf: () => 2n } * 3n, 2n ** Object(3n), 7n / { toString: () => '2', valueOf: () => 2n }, 1n < { valueOf: () => 2n }, 1n > '0.', 9007199254740993n > '9007199254740992', '0x10' <= 16n].join(), '2,6,8,3,true,false,true,true', 'BigInt with objects');
+throws(TypeError, () => 1n + { valueOf: () => 1 }, 'BigInt and a number');
+let log = '';
+throws(TypeError, () => ({ valueOf() { log += 'a'; return Symbol(); } }) * ({ valueOf() { log += 'b'; } }), 'a symbol is no number');
+is(log, 'a', 'the left operand comes first');
+// descriptors
+const made = {};
+throws(TypeError, () => Object.defineProperties(made, { a: { value: 1 }, b: 2 }), 'a descriptor that is a number');
+is('a' in made, false, 'nothing is defined before all is read');
+is(JSON.stringify(Object.create({}, Object.assign(() => 1, { p: { value: 3, enumerable: true } }))), '{"p":3}', 'properties of a function');
+const getter = () => 1, far = Object.create(new Proxy({}, { getOwnPropertyDescriptor: () => ({ get: getter, configurable: true }) }));
+is(far.__lookupGetter__('x'), getter, '__lookupGetter__ asks a proxy');
+throws(TypeError, () => Object.freeze({}).__defineGetter__('x', getter), '__defineGetter__ on a frozen object');
+is(Object.prototype.isPrototypeOf.call(null, 1), false, 'isPrototypeOf of a number');
+is(tag.call(new Proxy(getter, {})) + tag.call(Object.defineProperty(Object(Symbol()), Symbol.toStringTag, { value: 1 })), '[object Function][object Object]', 'tags of proxies and symbols');
+// sets and what is like one
+const calls = [];
+const like = (size, list) => ({
+  get size() { calls.push('size'); return size; },
+  has(v) { calls.push('has ' + v); return list.includes(v); },
+  keys() { calls.push('keys'); let i = 0; return { next() { calls.push('next'); return { done: i >= list.length, value: list[i++] }; }, return() { calls.push('return'); return {}; } }; },
+});
+const s = new Set([1, 2, 3, 4]);
+is([...s.difference(like(2, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,keys,next,next,next', 'difference by keys');
+is([...s.difference(like(9, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,has 1,has 2,has 3,has 4', 'difference by has');
+is(s.isDisjointFrom(like(3, [8, 2, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isDisjointFrom closes');
+is(s.isSupersetOf(like(3, [2, 8, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isSupersetOf closes');
+is([...s.union(new Set([7, 1]))].join() + ' ' + [...s.intersection(new Set([9, 4, 2]))].join() + ' ' + [...s.symmetricDifference(new Set([1, 5]))].join(), '1,2,3,4,7 4,2 2,3,4,5', 'sets');
+for (const m of ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom']) {
+  throws(TypeError, () => s[m]([1]), m + ' of an array');
+  throws(RangeError, () => s[m]({ size: -1, has() {}, keys() {} }), m + ' of a negative size');
+}
+class Odd extends Set { has() { return true; } }
+is(s.isSubsetOf(new Odd([6, 7, 8, 9])), true, 'a set with its own has()');
+// views
+const ab = new ArrayBuffer(4, { maxByteLength: 8 }), dv = new DataView(ab, 1), nt = function () {}.bind();
+Object.defineProperty(nt, 'prototype', { get() { ab.resize(1); return DataView.prototype; } });
+throws(RangeError, () => Reflect.construct(DataView, [ab, 2], nt), 'DataView of a buffer that shrinks');
+// JSON
+is(JSON.stringify({ get a() { delete this.b; return 1; }, b: 2 }, (k, v) => k == 'b' ? String(v) : v), '{"a":1,"b":"undefined"}', 'a key that is gone');
+if (Uint8Array.fromBase64) {
+  const u = (t, o) => Uint8Array.fromBase64(t, o).join();
+  is(u('Zg') + '|' + u('Z g = =') + '|' + u('Zm8=') + '|' + u('Zm9vYg', { lastChunkHandling: 'stop-before-partial' }) + '|' + u('_-8', { alphabet: 'base64url' }), '102|102|102,111|102,111,111|255,239', 'fromBase64');
+  for (const t of ['Z', 'Zg=', 'Zg===', 'Zm9v=', 'Z*', 'Zm8=a', '_-8']) throws(SyntaxError, () => u(t), t);
+  throws(SyntaxError, () => u('Zh==', { lastChunkHandling: 'strict' }), 'bits left');
+  throws(TypeError, () => u('', { alphabet: Object('base64') }), 'an alphabet is not converted');
+  const to = new Uint8Array(5).fill(255);
+  throws(SyntaxError, () => to.setFromBase64('MjYyZm.9v'), 'error in the middle');
+  is(to.join(), '50,54,50,255,255', 'what came before an error');
+  const r = to.setFromBase64('Zm9vYmFyYg');
+  is(r.read + ' ' + r.written + ' ' + to.join(), '4 3 102,111,111,255,255', 'as much as fits');
+  const h = to.setFromHex('0102030405ff');
+  is(h.read + ' ' + h.written + ' ' + to.toHex() + ' ' + to.toBase64({ omitPadding: true }), '10 5 0102030405 AQIDBAU', 'hex');
+}
+if (bad) throw new Error('\n' + bad);
+)JS";
+
 // A class definition touches nothing that compiled code has looked through, a method set later on does
 static bool runClassEpochTest() {
   JSRuntime rt(false);
@@ -3637,6 +3847,90 @@ const all = out.join("\n"), want = `2503 27 1
 1309
 1004:12`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Generators, the helpers of iterators, descriptors of proxies and Array.fromAsync as ECMA-262 has them
+static const char* kIteratorRulesScript = R"JS(var bad = "";
+{
+const is = (name, got, want) => { if (got !== want) bad += name + ": " + String(got) + " instead of " + String(want) + "\n"; };
+const fails = (name, f, type) => { try { f(); bad += name + ": no error\n"; } catch (e) { if (!(e instanceof type)) bad += name + ": " + e + "\n"; } };
+const closing = (next = () => ({ done: true })) => ({ __proto__: Iterator.prototype, closed: 0, next, return() { this.closed++; return {}; } });
+// Objects of generators have the prototype of their function
+function* gen() { yield this === undefined ? 0 : 1; yield 2; }
+gen.prototype.more = function() { return [...this].length; };
+is("prototype", Object.getPrototypeOf(gen()), gen.prototype);
+is("instanceof", gen() instanceof gen, true);
+is("method", gen().more(), 2);
+const own = { *m() { yield 1; }, async *a() {} };
+is("of a method", Object.getPrototypeOf(own.m()), own.m.prototype);
+is("of an async one", Object.getPrototypeOf(own.a()), own.a.prototype);
+is("tag", Object.getPrototypeOf(gen.prototype)[Symbol.toStringTag] + Object.getPrototypeOf(own.a.prototype)[Symbol.toStringTag], "GeneratorAsyncGenerator");
+function* odd() { yield 3; }
+odd.prototype = null;
+is("no prototype", Object.getPrototypeOf(odd()), Object.getPrototypeOf(gen.prototype));
+odd.prototype = [];
+is("an array as prototype", Array.isArray(Object.getPrototypeOf(odd())), true);
+fails("next of another kind", () => gen.prototype.next.call(own.a()), TypeError);
+let sum = 0;
+for (let i = 0; i < 3000; i++) { const g = gen(); sum += g.next().value + g.next().value + (g.next().done ? 1 : 0); }
+is("many steps", sum, 12000);
+// Limits
+for (const name of ["take", "drop"])
+  for (const wrong of [NaN, undefined, -1, 2 ** 53, { valueOf() { return -Infinity; } }]) {
+    const it = closing();
+    fails(name + " " + typeof wrong, () => it[name](wrong), RangeError);
+    is(name + " closes", it.closed, 1);
+  }
+is("limits that are right", [..."abc"].values().take(Infinity).drop(null).toArray().join(), "a,b,c");
+let reads = 0;
+closing(function() { return { done: false, get value() { return ++reads; } }; }).drop(3).next();
+is("values of what is dropped", reads, 1);
+// The accessors of Iterator.prototype
+const acc = Object.getOwnPropertyDescriptor(Iterator.prototype, "constructor");
+is("constructor", typeof acc.get + typeof acc.set + acc.enumerable + acc.configurable, "functionfunctionfalsetrue");
+is("its value", Iterator.prototype.constructor, Iterator);
+fails("set on the prototype", () => { "use strict"; Iterator.prototype.constructor = 1; }, TypeError);
+const below = Object.create(Iterator.prototype);
+below.constructor = 5;
+is("set below it", JSON.stringify(Object.getOwnPropertyDescriptor(below, "constructor")), '{"value":5,"writable":true,"enumerable":true,"configurable":true}');
+// An error of the value of a step does not close
+const broken = { [Symbol.iterator]() { return this; }, closed: 0, next() { return { done: false, get value() { throw new RangeError; } }; }, return() { this.closed++; return {}; } };
+for (let i = 0; i < 300; i++)
+  fails("value", () => { for (const x of broken); }, RangeError);
+is("loops close", broken.closed, 0);
+// Proxies give complete descriptors, which fit those of the target
+const part = new Proxy({}, { getOwnPropertyDescriptor: () => ({ configurable: true }) });
+is("completed", JSON.stringify(Object.getOwnPropertyDescriptor(part, "x")), '{"writable":false,"enumerable":false,"configurable":true}');
+const target = Object.defineProperty({}, "x", { value: 1, writable: true });
+fails("writable as not writable", () => Object.getOwnPropertyDescriptor(new Proxy(target, { getOwnPropertyDescriptor: () => ({ value: 1 }) }), "x"), TypeError);
+fails("defined otherwise", () => Object.defineProperty(new Proxy(target, { defineProperty: () => true }), "x", { value: 1, writable: false }), TypeError);
+const dead = Proxy.revocable({}, {});
+dead.revoke();
+is("of a revoked proxy", typeof new Proxy(dead.proxy, {}), "object");
+// What is asynchronous throws at the end
+const log = [], note = (name, p) => p.then(v => log.push(name + " " + JSON.stringify(v)), e => log.push(name + " " + e.constructor.name));
+async function* slow() { yield 1; yield 2; }
+const closable = { closed: 0, i: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: Promise.resolve(this.i++) }; }, return() { this.closed++; return {}; } };
+const before = bad;
+bad = "never ended";
+(async () => {
+  await note("async", Array.fromAsync(slow(), async x => x * 2));
+  await note("promises", Array.fromAsync([Promise.resolve(1), 2]));
+  await note("array-like", Array.fromAsync({ length: 2, 0: Promise.resolve("a"), 1: "b" }, (x, i) => x + i));
+  await note("wrong", Array.fromAsync({ [Symbol.asyncIterator]: 1 }));
+  await note("closes", Array.fromAsync(closable, x => { if (x === 2) throw new RangeError; return x; }));
+  await note("closed", Promise.resolve(closable.closed));
+  const poisoned = Promise.resolve(0);
+  Object.defineProperty(poisoned, "constructor", { get() { throw new EvalError; } });
+  const it = { closed: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: poisoned }; }, return() { this.closed++; return {}; } };
+  await note("poisoned", (async () => { for await (const x of it); })());
+  await note("closed", Promise.resolve(it.closed));
+  const P = Object.getPrototypeOf(Object.getPrototypeOf(slow.prototype));
+  await note("dispose", P[Symbol.asyncDispose].call({ get return() { throw new SyntaxError; } }));
+  await note("receiver", Object.getPrototypeOf(slow.prototype).next.call({}));
+  const want = 'async [2,4]|promises [1,2]|array-like ["a0","b1"]|wrong TypeError|closes RangeError|closed 1|poisoned EvalError|closed 1|dispose SyntaxError|receiver TypeError';
+  bad = before + (log.join("|") !== want ? log.join("|") : "");
+})();
 }
 )JS";
 // RegExp() by ECMA-262 22.2.4.1. The results are those of node
@@ -5299,6 +5593,82 @@ const out = []; const ints = Array.from({ length: 40 }, (_, i) => i);
 const nnGot = out.join();
 var bad = nnGot == "a33,a3939,2080,416,129,t3,544,224,z1,22492500,0q5998,22489501,399982100,7,a1,v4999v4999" ? [] : [nnGot];
 )JS";
+// The numbers are those of node 26
+static const char* const kTextJoinScript = R"JS(
+// Template literals: whole numbers of every length, signs, other values, characters beyond ASCII, lengths around 24
+const tl = []; const tf = (a, b) => `${a}|${b}`;
+const tn = [0, -0, 1, -1, NaN, 1e21, -1e-7, 0.5, 2 ** 53 - 1, -(2 ** 53 - 1), 2 ** 53, 2 ** 63, null, undefined, true, 12n, '', 'ä', '\ud83d', '\ude00', [1, 2], { toString() { return 'obj'; } }];
+for (let p = 1, i = 0; i < 16; i++, p *= 10) tn.push(p, p - 1, p + 1, -p, p * 9 + 7);
+for (const a of tn) for (const b of tn) tl.push(tf(a, b));
+for (let n = 0; n < 70; n++) { const q = 'x'.repeat(n); tl.push(`${q}`, `a${q}`, `${q}${n}${q}`, `é${q}`, `${q}é`); }
+let th = 0; for (const t of tl) { th = (th * 31 + t.length) | 0; for (let i = 0; i < t.length; i++) th = (th * 31 + t.charCodeAt(i)) | 0; }
+let ts = 0; for (let i = 0; i < 200000; i++) { const t = `k${i}:${i * 7919}`; ts = (ts * 31 + t.length + t.charCodeAt(t.length - 1)) | 0; }
+let te = ''; try { `${Symbol('q')}`; } catch (e) { te = e.name; }
+// Appending in place, with the length read and other references kept
+function app(n) { let s = '', k = [], l = 0; for (let i = 0; i < n; i++) { s += 'ab'; l += s.length; if (i % 97 == 0) k.push(s); if (s.length > 1000) s = ''; } return [l, k.length, k.map(x => x.length).join('+').length, k[5], s.length].join(); }
+function app2(n) { let s = 'q', p = '', eq = 0; for (let i = 0; i < n; i++) { const b = s.length; s += i % 10; if (s.length !== b + 1) eq++; if (i % 50 == 0) { if (p.length && !s.startsWith(p)) eq++; p = s; } if (s.length == 4000) { s = 'ä'; p = ''; } } return [eq, s.length, p.length].join(); }
+let ta; for (let i = 0; i < 30; i++) ta = app(20000) + ';' + app2(20000);
+const tplGot = [th, ts, te, ta.length, ta.slice(0, 20), ta.slice(-12), tl.length].join('/');
+var bad = tplGot == "-831866497/616456615/TypeError/999/10021560,207,804,aba/ab,922;0,6,0/10754" ? [] : [tplGot];
+)JS";
+// All operators with BigInt, objects and texts; the hash is that of node 26
+static const char* const kOperatorScript = R"JS(
+const t = f => { try { const v = f(); return typeof v + ':' + String(v); } catch (e) { return e.name + ':' + e.message; } }; const r = [];
+const O = Object, vo = v => ({ valueOf: () => v }), tp = v => ({ [Symbol.toPrimitive]: () => v }), ts = v => ({ valueOf: () => ({}), toString: () => v }); class ME extends Error { constructor() { super('mine'); this.name = 'ME'; } } const th = { [Symbol.toPrimitive]() { throw new ME; } };
+const ops = { add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, div: (a, b) => a / b, mod: (a, b) => a % b, pow: (a, b) => a ** b, and: (a, b) => a & b, or: (a, b) => a | b, xor: (a, b) => a ^ b, shl: (a, b) => a << b, shr: (a, b) => a >> b, ushr: (a, b) => a >>> b, lt: (a, b) => a < b, le: (a, b) => a <= b, gt: (a, b) => a > b, ge: (a, b) => a >= b, eq: (a, b) => a == b };
+const vals = [0b101n, 0b10n, O(3n), vo(4n), tp(2n), ts(6n), th, 2, '1', '0.', '9007199254740993', 9007199254740992n, 'x', '', ' 7 ', '0x10', undefined, null, true, Infinity, -1, NaN, Symbol.iterator, [5n], [3], new Date(0)];
+for (const k in ops) for (let pass = 0; pass < 2; pass++) { let s = ''; for (const a of vals) for (const b of vals) s += t(() => ops[k](a, b)) + '|'; r.push(k + ' ' + s); }
+const p = (a, b) => a ** b; r.push([p(-1, Infinity), p(-1, -Infinity), p(1, Infinity), p(1, NaN), p(NaN, 0), (-1) ** Infinity, Math.pow(-1, -Infinity), 1 ** NaN, (-8) ** (1 / 3), (-0) ** -1, (-0) ** -3, 2 ** -1074].join());
+let bh = 0; for (const l of r) for (let i = 0; i < l.length; i++) bh = (bh * 31 + l.charCodeAt(i)) | 0;
+var bad = bh === 318115599 ? [] : [bh];
+)JS";
+// Powers have the same last digits in the interpreter, in compiled loops and in node 26
+static const char* const kPowerScript = R"JS(
+let pq = 0n; const ph = (r) => { for (const v of new BigUint64Array(r.buffer)) pq = (pq * 31n + v) & 0xffffffffffffn; };
+function f(n) { const o = new Float64Array(n); let x = 0.37; for (let i = 0; i < n; i++) { x += 0.001; o[i] = x ** ((i % 30) + 3); } return o; } let r; for (let k = 0; k < 60; k++) r = f(20000); ph(r);
+function g(n) { const o = new Float64Array(n); let x = 0.37; for (let i = 0; i < n; i++) { x += 0.001; o[i] = Math.pow(x, (i % 30) + 3); } return o; } for (let k = 0; k < 60; k++) r = g(20000); ph(r);
+var bad = pq === 277424404777894n ? [] : [pq];
+)JS";
+// What node 26 says
+static const char* const kRareSyntaxScript = R"JS(
+const lg = []; const T = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name + ': ' + e.message; } lg.push(n + ' ' + r); };
+T('key once', () => { let c = 0; const k = { toString() { c++; return 'p'; } }, b = { p: 2 }; b[k] += 3; b[k]++; b[k] &&= 4; return [c, b.p].join(); });
+T('null base', () => { const k = { toString() { throw new Error('key'); } }; null[k] += 1; });
+T('fin', () => { class C extends class {} { constructor() { try { return; } finally { super(); } } } return typeof new C; });
+T('raw', () => JSON.stringify(Object.getOwnPropertyDescriptor((s => s)`a`, 'raw')));
+T('html close', () => (0, eval)('/**/--> x\n/*\n*/--> y\n7'));
+T('super null set', () => { class A { m() { super.x = 1; } } Object.setPrototypeOf(A.prototype, null); return new A().m(); });
+T('static proto', () => { class A { static get ['prototype']() {} } });
+T('static order', () => { class A { static 2() {} static a() {} static 1() {} static ['c']() {} } return Object.getOwnPropertyNames(A).join(); });
+T('eval spread', () => { var x = 'local'; globalThis.x = 'global'; return eval(...['x']); });
+T('await id', () => (0, eval)('class A { static { (function await() {}); } }; "ok"'));
+T('field accessor', () => { class A { accessor; x = 1; } return Object.keys(new A).join(); });
+T('revoked', () => { const { proxy, revoke } = Proxy.revocable(function () {}, {}); revoke(); new proxy; });
+T('private ext', () => { class B { constructor(o) { return o; } } class C extends B { #x = 1; } new C(Object.preventExtensions({})); return 'allowed'; });
+T('heritage', () => (0, eval)('class C extends (o => o.#f) { #f = 1 }'));
+T('delete super', () => { const o = { m() { delete super[{ toString() { throw new Error('key'); } }]; } }; o.m(); });
+T('import.meta', () => (0, eval)('import.meta'));
+const lgWant = ["key once 6,4","null base TypeError: Cannot read properties of null","fin object","raw {\"value\":[\"a\"],\"writable\":false,\"enumerable\":false,\"configurable\":false}","html close 7","super null set TypeError: Cannot set properties of null (setting 'x')","static proto TypeError: Classes may not have a static property named 'prototype'","static order 1,2,length,name,prototype,a,c","eval spread local","await id ok","field accessor accessor,x","revoked TypeError: Cannot perform 'construct' on a proxy that has been revoked","private ext allowed","heritage SyntaxError: Private field '#f' must be declared in an enclosing class","delete super ReferenceError: Unsupported reference to 'super'","import.meta SyntaxError: Cannot use 'import.meta' outside a module"];
+var bad = lg.filter((x, i) => x !== lgWant[i]);
+)JS";
+// What node 26 says
+static const char* const kDefaultCtorScript = R"JS(
+// Classes without a constructor, with and without fields: what the one above sees, also when that changes
+const po = []; const mk = (C, n, ...a) => { let o; for (let i = 0; i < n; i++) o = new C(...a); return o; }; const mk3 = (C, n) => { let o; for (let i = 0; i < n; i++) o = new C(i, i + 1, i + 2); return o; };
+class A { constructor(x, y = 7) { this.x = x; this.y = y; } } class B extends A { q = 3; } class C extends B { r = this.q + this.x; } class D extends C {} class E extends D { #p = 1; get p() { return this.#p; } }
+for (const K of [B, C, D, E]) { const o = mk3(K, 20000); po.push(JSON.stringify(o), K.length, K.name, new K().y, new K(1, undefined).y, new K(1, null).y, o instanceof A, Object.getPrototypeOf(o) === K.prototype); } po.push(new E(1).p, String(B), B.toString().length);
+class N { constructor() { this.n = arguments.length; } } class N1 extends N { f = 1; } class N2 extends N1 { g = 2; } po.push(mk3(N1, 9000).n, mk3(N2, 9000).n, new N2().n, new N2(1, 2, 3, 4, 5, 6, 7, 8).n);
+class R { constructor(...a) { this.n = a.length; } } class R1 extends R { f = 1; } po.push(mk3(R1, 9000).n, new R1(1).n);
+class W { constructor(a, b, c, d, e, f, g, h) { this.s = [a, b, c, d, e, f, g, h].join(''); } } class W1 extends W { k = 1; } po.push(mk(W1, 3000, 1, 2, 3, 4, 5, 6, 7, 8).s);
+po.push(mk3(C, 9000).n); Object.setPrototypeOf(B, N); po.push(mk3(C, 9000).n, new C(1).n, new C().n, new D(1, 2).n, new E(1, 2, 3, 4).n, new E().x); Object.setPrototypeOf(B, A); po.push(mk3(E, 9000).y, new C().n);
+class T { constructor() { this.t = new.target.name; } } class T1 extends T { z = 1; } class T2 extends T1 { y = 2; } po.push(mk3(T2, 9000).t, new T1().t, Reflect.construct(T1, [], A).t);
+class X1 extends Array { k = 1; } class X2 extends Map { k = 2; } class X3 extends Error { k = 3; } po.push(new X1(1, 2, 3).length, new X1(4).length, new X2([[1, 2]]).get(1), new X3('m').message, mk(X1, 9000, 5).length);
+function F(a) { this.a = a; } F.prototype.g = function () { return this.a; }; class F1 extends F { h = this.g(); } po.push(mk3(F1, 9000).h); function F2(a) { this.a = eval('arguments.length'); } class F3 extends F2 { h = 1; } po.push(mk3(F3, 9000).a);
+class Z { constructor(a) { return a; } } class Z1 extends Z { v = 5; } const zo = {}; po.push(mk(Z1, 9000, zo) === zo, zo.v, new Z1(1).v); try { new (class extends null { a = 1; })(); } catch (e) { po.push(e.name); }
+const often = (B) => class extends B { w = 1; }; let ob = A; for (let i = 0; i < 40; i++) ob = often(ob); po.push(JSON.stringify(mk(ob, 300, 4))); try { B(); } catch (e) { po.push(e.message); }
+const plainGot = po.join('|');
+var bad = plainGot === "{\"x\":19999,\"y\":20000,\"q\":3}|0|B|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|C|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|D|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|E|7|7||true|true|1|class B extends A { q = 3; }|28|3|3|0|8|3|1|12345678||3|1|0|2|4||9000||T2|T1|A|3|4|2|m|5|8999|3|true|5|5|TypeError|{\"x\":4,\"y\":7,\"w\":1}|Class constructor B cannot be invoked without 'new'" ? [] : [plainGot];
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -5624,6 +5994,48 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// The same text at the same place is compiled once, and its code goes when nobody asks for it any more
+[[gnu::noinline, gnu::cold]] static bool runEvalCodeRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, R"JS(
+globalThis.run = (s, a) => eval(s); globalThis.text = "const f = () => a + 1; f()"; var bad = run(text, 1) + run(text, 2) - 5 || "";
+)JS", false);
+  const size_t before = rt.protos.size();
+  ok &= evalRegression(rt, "for (let i = 0; i < 50; i++) if (run(text, i) !== i + 1 || new Function('b', 'return b + 2')(i) !== i + 2) bad += i + ' ';", false);
+  if (const size_t more = rt.protos.size() - before; more > 8) {
+    fprintf(stderr, "FAIL the same text gave %zu functions\n", more);
+    ok = false;
+  }
+  ok &= evalRegression(rt, "for (let i = 0; i < 20000; i++) if (run(text + '+' + i, i) !== 2 * i + 1) bad += i + ' ';", false);
+  if (rt.evalCodes.size() > 100) {
+    fprintf(stderr, "FAIL the code of %zu texts is kept\n", rt.evalCodes.size());
+    ok = false;
+  }
+  return ok;
+}
+
+// A function that is inlined meets other objects: old code of its callers goes on for a while, which is no reason to
+// give up what the new code of the function knows
+[[gnu::noinline, gnu::cold]] static bool runOldCodeRegressions() {
+  JSRuntime rt(true);
+  rt.jitPace = 1;
+  bool ok = evalRegression(rt, R"JS(
+var bad = ""; const objs = [{ array: [1, 2, 3, 4] }, { t: 1, array: [1, 2, 3, 4] }];
+function inner(o, n) { const a = o.array; let s = 0; while (--n >= 0) s += a[n] & 0x3fff; return s; }
+function one(o) { let s = 0; for (let i = 0; i < 4; i++) s += inner(o, 4); return s; }
+function two(o) { let s = 1; for (let i = 0; i < 4; i++) s += inner(o, 4); return s; }
+function both(o, n) { for (let i = 0; i < n; i++) if (one(o) !== 40 || two(o) !== 41) bad += i + " "; }
+both(objs[0], 30000); both(objs[1], 30000); for (let i = 0; i < 3000; i++) both(objs[i & 1], 3);
+if (bad) throw new Error(bad.slice(0, 200));
+)JS", false);
+  for (const auto& p : rt.protos)
+    if (p && p->name == "inner" && p->noSpecDeopt) {
+      fprintf(stderr, "FAIL old code of callers counts against a function (%d exits)\n", p->deoptCount);
+      ok = false;
+    }
+  return ok;
+}
+
 // Writes of objects of which compiled code knows other values, and of the names that it knows later
 static const char* const kKnownValueScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -5791,6 +6203,44 @@ let sameThis = async function () { return this; };
   const deep = async n => n ? deep(n - 1) : "deep"; T("deep", await deep(500), "deep"); const over = async () => over(); T("over", await over().then(() => "ends", e => e.name), "RangeError");
   bad.shift();
 })();
+)JS";
+static const char* const kEvalCodeScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// The same text at the same place again: nothing of the last time may be left
+const seen = x => { let n = 0; return () => ++n + x; };
+function strict(src, a) { "use strict"; let b = a * 2; const c = a + 1; var got = eval(src); return [got, b]; }
+function sloppy(src, a) { let b = a * 2; var got = eval(src); return [got, b, typeof added === "undefined" ? "none" : typeof added === "function" ? added() : added]; }
+function early(src, first) { if (first) { try { return eval(src); } catch (e) { return e.name; } } let late = 7; return eval(src); }
+function tdz(src, k) { let out = []; for (let i = 0; i < 2; i++) { try { out.push(eval(src)); } catch (e) { out.push(e.name); } if (i === k) break; } let z = 5; out.push(eval(src)); return out; }
+function one(src, when) { let r; const f = () => eval(src); try { r = f(); } catch (e) { r = e.name; } let w = when; return [r, f()]; }
+function withObj(o, src) { with (o) { return eval(src); } }
+class K { #p; constructor(p) { this.#p = p; } run(src) { return eval(src); } static of(k) { return class extends K { run(src) { return eval(src) + k; } }; } }
+function args(src) { return eval(src); }
+globalThis.cnt = 0;
+for (let i = 1; i < 40; i++) {
+  T("closure " + i, strict("var x = b++; const f = () => x + c; (() => { let t = 0; for (let k = 0; k < 90; k++) t += f(); return t; })()", i), [90 * (3 * i + 1), 2 * i + 1]);
+  T("object", strict("({ a, r: /x/g, arr: [1, a], f() { return this.a + a; } }).f()", i)[0], 2 * i);
+  T("fresh", strict("class Q { static n = 0; #v = a; get v() { return ++Q.n + this.#v; } }; new Q().v + new Q().v", i)[0], 2 * i + 3);
+  T("var " + i, sloppy("var added = a + 1; added", i), [i + 1, 2 * i, i + 1]); T("fn", sloppy("function added() { return b + 1 } 0", i), [0, 2 * i, 2 * i + 1]); T("no var", sloppy("b = a; 5", i), [5, i, "none"]);
+  T("maybe", sloppy("if (a % 2) { var added = 'odd'; } a", i), [i, 2 * i, i % 2 ? "odd" : "none"]);
+  T("own strict", sloppy("'use strict'; var added = 3; added", i), [3, 2 * i, "none"]);
+  T("tdz", tdz("typeof z === 'number' ? z + 1 : 0", i % 2), i % 2 ? ["ReferenceError", "ReferenceError", 6] : ["ReferenceError", 6]);
+  T("one", one("w + 1", i), ["ReferenceError", i + 1]);
+  T("with", [withObj({ q: i }, "typeof q === 'undefined' ? 'no' : q"), withObj({}, "typeof q === 'undefined' ? 'no' : q")], [i, "no"]);
+  T("private", new K(i).run("this.#p++; this.#p"), i + 1); T("super", new (K.of(i))(1).run("super.toString === Object.prototype.toString"), i + 1);
+  T("args", args("arguments.length + arguments[0].length", 1, 2), 41); T("this", args.call({ m: i }, "this.m"), i); T("newtarget", new (function (s) { this.t = eval(s); })("typeof new.target").t, "function");
+  const tag = s => s, t1 = args("(s => s)`a${0}b`"), t2 = args("(s => s)`a${0}b`"); T("template", [t1 === t2, t1.join()], [false, "a,b"]);
+  const lazy = "(() => { const g = () => (s => s)`q`; return [g() === g(), g()]; })()", l1 = args(lazy), l2 = args(lazy); T("template inside", [l1[0], l2[0], l1[1] === l2[1]], [true, true, false]);
+  const F = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"), G = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"); T("Function", [F === G, F.prototype === G.prototype, F.call({}, i, 1)(), G.call({ n: 1 }, i, 1)()], [false, false, i + 1, i + 2]);
+  F.mark = i; T("no mark", [new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++").mark, F.name, F.length, F + ""], [undefined, "anonymous", 2, "function anonymous(a,b\n) {\nthis.n = (this.n || 0) + a; return () => this.n + b++\n}"]);
+  T("counter", [args("let n = 0; const up = () => ++n; up(); up()"), args("let n = 0; const up = () => ++n; up(); up()")], [2, 2]);
+  T("nested", args("args('1 + ' + args('2 * 3'))"), 7); T("self", args("(globalThis.cnt++ % 4) ? args('(globalThis.cnt++ % 4) ? 1 : 2') : 3") > 0, true);
+  T("error", (() => { try { args("let a; let a;"); } catch (e) { return e.name; } })(), "SyntaxError"); T("thrown", (() => { try { args("null.x" + ""); } catch (e) { return e.name; } })(), "TypeError");
+  T("regexp", args("const re = /a/g; re.test('a') + '' + re.lastIndex"), "true1"); T("early", [early("typeof late", 1), early("late", 0)], ["ReferenceError", 7]);
+  const e1 = args("(function f() { return f; })"), e2 = args("(function f() { return f; })"); T("functions", [e1 === e2, e1() === e1, e2() === e2], [false, true, true]);
+}
+(0, eval)("var gone = 1"); delete globalThis.gone; (0, eval)("var gone = 1"); T("global", globalThis.gone, 1); delete globalThis.gone;
+bad.shift(); bad.length = Math.min(bad.length, 12);
 )JS";
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -16430,6 +16880,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
     ok &= runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften);
+    ok &= runEvalCodeRegressions();
+    ok &= runOldCodeRegressions();
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
@@ -16459,6 +16913,11 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr);
     ok &= runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr);
     ok &= runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr);
+    ok &= runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr);
+    ok &= runScriptRegressions("operators", {kOperatorScript}, verifyIr);
+    ok &= runScriptRegressions("powers", {kPowerScript}, verifyIr);
+    ok &= runScriptRegressions("rare syntax", {kRareSyntaxScript}, verifyIr);
+    ok &= runScriptRegressions("classes without constructor", {kDefaultCtorScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
@@ -16492,6 +16951,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
     ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
