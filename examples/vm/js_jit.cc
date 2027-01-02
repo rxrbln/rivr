@@ -6125,192 +6125,6 @@ std::vector<u64> JitLower::localsOfHandlers(const JSProto* jf) {
             }
           }
         }
-// Compile once-per-runtime out-of-line leaf megamorphic property lookup/store stubs
-// (`js_mega_get_obj`, `js_mega_get_any`, `js_mega_set_num`, `js_mega_set_any`) into `codeArenas.cold`,
-// shrinking hot-loop machine code and keeping callee-saved registers live across megamorphic probes.
-[[gnu::cold]] void JSRuntime::ensureMegaStubs() {
-  if (megaGetObjStub || !jitTarget || !megaGetCache || !megaSetCache)
-    return;
-  using J = JitLower;
-  Target& T = *jitTarget;
-  IRModule M;
-  vmInitModule(M, T);
-  Vec<JitSym> syms;
-  vmRegLegalizeHelpers(M, syms, T);
-
-  auto emitKeyOk = [](IRFunc* f, Block* b, Inst* ent, Inst* sid, Inst* pid, i64 pidOff) -> Inst* {
-    if constexpr (kVmIs64)
-      return J::binW(f, b, Op::Eq, J::ldVal(f, b, ent, J::TC_HASH_DATA), vmEmitPackedMegaKey(f, b, sid, pid));
-    else
-      return J::binW(f, b, Op::And,
-                     J::binW(f, b, Op::Eq, J::ld(f, b, ent, IT_W, 4, false, J::TC_HASH_DATA), sid),
-                     J::binW(f, b, Op::Eq, J::ldOff(f, b, ent, pidOff, IT_W, 4, false, J::TC_HASH_DATA), pid));
-  };
-
-  auto buildMegaGet = [&](const char* name, bool allowFunc) {
-    IRFunc* f = vmAddIRFunc(M, name, kVmValTy, {kVmValTy, IT_W}, true);
-    f->nothrow = true;
-    Block *b0 = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
-          *bOwn = f->newBlock(nullptr), *bProto = f->newBlock(nullptr), *bPHit = f->newBlock(nullptr),
-          *bMiss = f->newBlock(nullptr);
-    Inst* obj = f->emitEnd(b0, Op::Arg, kVmValTy);
-    obj->imm = 0;
-    Inst* pid = f->emitEnd(b0, Op::Arg, IT_W);
-    pid->imm = 1;
-    Block* bNotObj = allowFunc ? f->newBlock(nullptr) : bMiss;
-    J::condBr(f, b0, J::tagEq(f, b0, obj, TAG_OBJ), bChk, bNotObj, 950);
-
-    Inst* p = J::ptrOf(f, bChk, obj);
-    Inst* fl = J::ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
-    Inst* sid = J::ld(f, bChk, p, IT_W, 4, false, J::TC_OBJ_SHAPE);
-    Inst* hIdx = J::binC(f, bChk, Op::And,
-                         J::binW(f, bChk, Op::Xor, J::binC(f, bChk, Op::Mul, sid, (i64)2654435761u),
-                                 J::binC(f, bChk, Op::Mul, pid, (i64)40503u)),
-                         (i64)MEGA_GET_MASK);
-    Inst* me = J::elemPtr(f, bChk, J::kW(f, bChk, (i64)(uintptr_t)megaGetCache.get()), hIdx, 5);
-    Inst* ok = J::binW(f, bChk, Op::And,
-                       J::binW(f, bChk, Op::And,
-                               J::flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO),
-                               J::binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)),
-                       emitKeyOk(f, bChk, me, sid, pid, (i64)offsetof(MegaGetEntry, pid)));
-    J::condBr(f, bChk, ok, bHit, bMiss, 900);
-
-    Inst* mk = J::ldOff(f, bHit, me, (i64)offsetof(MegaGetEntry, kind), IT_W, 1, false, J::TC_HASH_DATA);
-    J::condBr(f, bHit, J::binC(f, bHit, Op::Eq, mk, PK_OWN), bOwn, bProto, 800);
-    Inst* msl = J::ldOff(f, bOwn, me, (i64)offsetof(MegaGetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
-    Inst* sp = J::ldOffPtr(f, bOwn, p, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
-    VmIRBuilder{f}.ret(bOwn, J::ldVal(f, bOwn, J::elemPtr(f, bOwn, sp, msl, 3), TC_ANY));
-
-    Inst* epPtr = J::elemPtr(f, bProto, J::kW(f, bProto, (i64)(uintptr_t)&protoPropEpoch[0]),
-                             J::binC(f, bProto, Op::And, pid, (i64)(PROTO_PROP_EPOCHS - 1u)), 3);
-    Inst* epLo = kVmIs64 ? J::ext32(f, bProto, Op::ZExt, J::ldVal(f, bProto, epPtr, J::TC_EPOCH))
-                         : J::truncW(f, bProto, J::ldVal(f, bProto, epPtr, J::TC_EPOCH));
-    Inst* pOk = J::binW(f, bProto, Op::And, J::binC(f, bProto, Op::Eq, mk, PK_PROTO),
-                        J::binW(f, bProto, Op::And,
-                                J::binW(f, bProto, Op::Eq, J::ldOffPtr(f, bProto, me, (i64)offsetof(MegaGetEntry, proto), J::TC_HASH_DATA),
-                                        J::ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), J::TC_OBJ_PROTO)),
-                                J::binW(f, bProto, Op::Eq, J::ldOff(f, bProto, me, (i64)offsetof(MegaGetEntry, epoch), IT_W, 4, false, J::TC_HASH_DATA),
-                                        epLo)));
-    J::condBr(f, bProto, pOk, bPHit, bMiss, 900);
-    VmIRBuilder{f}.ret(bPHit, J::ldOffVal(f, bPHit, me, (i64)offsetof(MegaGetEntry, cachedVal), J::TC_HASH_DATA));
-
-    if (allowFunc) {
-      Block *bFnPr = f->newBlock(nullptr), *bFnProbe = f->newBlock(nullptr), *bFnHit = f->newBlock(nullptr);
-      J::condBr(f, bNotObj, J::tagEq(f, bNotObj, obj, TAG_FUNC), bFnPr, bMiss, 500);
-      Inst* fnPr = J::ldOffPtr(f, bFnPr, J::ptrOf(f, bFnPr, obj), (i64)offsetof(JSClosure, props), TC_ANY);
-      J::condBr(f, bFnPr, J::binC(f, bFnPr, Op::Ne, fnPr, 0), bFnProbe, bMiss, 900);
-      Inst* fnFl = J::ldOff(f, bFnProbe, fnPr, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
-      Inst* fnSid = J::ld(f, bFnProbe, fnPr, IT_W, 4, false, J::TC_OBJ_SHAPE);
-      Inst* fnIdx = J::binC(f, bFnProbe, Op::And,
-                            J::binW(f, bFnProbe, Op::Xor, J::binC(f, bFnProbe, Op::Mul, fnSid, (i64)2654435761u),
-                                    J::binC(f, bFnProbe, Op::Mul, pid, (i64)40503u)),
-                            (i64)MEGA_GET_MASK);
-      Inst* fnMe = J::elemPtr(f, bFnProbe, J::kW(f, bFnProbe, (i64)(uintptr_t)megaGetCache.get()), fnIdx, 5);
-      Inst* fnOk = J::binW(f, bFnProbe, Op::And,
-                           J::binW(f, bFnProbe, Op::And,
-                                   J::flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
-                                   emitKeyOk(f, bFnProbe, fnMe, fnSid, pid, (i64)offsetof(MegaGetEntry, pid))),
-                           J::binC(f, bFnProbe, Op::Eq, J::ldOff(f, bFnProbe, fnMe, (i64)offsetof(MegaGetEntry, kind), IT_W, 1, false, J::TC_HASH_DATA), PK_OWN));
-      J::condBr(f, bFnProbe, fnOk, bFnHit, bMiss, 900);
-      Inst* fnSl = J::ldOff(f, bFnHit, fnMe, (i64)offsetof(MegaGetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
-      Inst* fnSp = J::ldOffPtr(f, bFnHit, fnPr, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
-      VmIRBuilder{f}.ret(bFnHit, J::ldVal(f, bFnHit, J::elemPtr(f, bFnHit, fnSp, fnSl, 3), TC_ANY));
-    }
-
-    VmIRBuilder{f}.ret(bMiss, J::kVal(f, bMiss, (i64)JS_RET_SENTINEL));
-  };
-
-  auto buildMegaSet = [&](const char* name, bool knownNum) {
-    IRFunc* f = vmAddIRFunc(M, name, IT_W, {kVmValTy, IT_W, kVmValTy}, true);
-    f->nothrow = true;
-    Block *b0 = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
-          *bTrans = f->newBlock(nullptr), *bTransDo = f->newBlock(nullptr), *bStore = f->newBlock(nullptr),
-          *bMiss = f->newBlock(nullptr);
-    Inst* obj = f->emitEnd(b0, Op::Arg, kVmValTy);
-    obj->imm = 0;
-    Inst* pid = f->emitEnd(b0, Op::Arg, IT_W);
-    pid->imm = 1;
-    Inst* val = f->emitEnd(b0, Op::Arg, kVmValTy);
-    val->imm = 2;
-    J::condBr(f, b0, J::tagEq(f, b0, obj, TAG_OBJ), bChk, bMiss, 950);
-
-    Inst* p = J::ptrOf(f, bChk, obj);
-    Inst* fl = J::ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
-    Inst* sid = J::ld(f, bChk, p, IT_W, 4, false, J::TC_OBJ_SHAPE);
-    Inst* hIdx = J::binC(f, bChk, Op::And,
-                         J::binW(f, bChk, Op::Xor, J::binC(f, bChk, Op::Mul, sid, (i64)2654435761u),
-                                 J::binC(f, bChk, Op::Mul, pid, (i64)40503u)),
-                         (i64)MEGA_SET_MASK);
-    Inst* ms = J::elemPtr(f, bChk, J::kW(f, bChk, (i64)(uintptr_t)megaSetCache.get()), hIdx, 4);
-    Inst* ok = J::binW(f, bChk, Op::And, J::flagMaskZero(f, bChk, fl, OBJ_SLOW_SET),
-                       emitKeyOk(f, bChk, ms, sid, pid, (i64)offsetof(MegaSetEntry, pid)));
-    Inst* msSt = J::ldOff(f, bChk, ms, (i64)offsetof(MegaSetEntry, nonNumOk), IT_W, 1, false, J::TC_HASH_DATA);
-    if (knownNum) {
-      ok = J::binW(f, bChk, Op::And, ok, J::binC(f, bChk, Op::Ne, msSt, 0));
-    } else {
-      Inst* nnOk = J::binW(f, bChk, Op::Or, J::binC(f, bChk, Op::Eq, msSt, 2),
-                           J::binW(f, bChk, Op::And, J::binC(f, bChk, Op::Eq, msSt, 1), J::isNumIR(f, bChk, val)));
-      ok = J::binW(f, bChk, Op::And, ok, nnOk);
-    }
-    J::condBr(f, bChk, ok, bHit, bMiss, 950);
-
-    Inst* msl = J::ldOff(f, bHit, ms, (i64)offsetof(MegaSetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
-    Inst* isTr = J::ldOff(f, bHit, ms, (i64)offsetof(MegaSetEntry, isTrans), IT_W, 1, false, J::TC_HASH_DATA);
-    J::condBr(f, bHit, J::binC(f, bHit, Op::Eq, isTr, 0), bStore, bTrans, 850);
-
-    Inst* mcap = J::ldOff(f, bTrans, p, (i64)offsetof(JSObject, cap), IT_W, 4, false, J::TC_OBJ_SHAPE);
-    Inst* trOk = J::binW(f, bTrans, Op::And, J::binC(f, bTrans, Op::Eq, isTr, 1),
-                         J::binW(f, bTrans, Op::And, J::flagMaskZero(f, bTrans, fl, OBJ_ODD), J::binW(f, bTrans, Op::LtU, msl, mcap)));
-    J::condBr(f, bTrans, trOk, bTransDo, bMiss, 999);
-    Inst* nsid = J::ldOff(f, bTransDo, ms, (i64)offsetof(MegaSetEntry, newShapeId), IT_W, 4, false, J::TC_HASH_DATA);
-    J::st(f, bTransDo, p, nsid, 4, J::TC_OBJ_SHAPE);
-    Inst* mepAddr = J::kW(f, bTransDo, (i64)(uintptr_t)&objMetaEpoch);
-    J::stVal(f, bTransDo, mepAddr, J::binVal(f, bTransDo, Op::Add, J::ldVal(f, bTransDo, mepAddr, J::TC_EPOCH), J::kVal(f, bTransDo, 1)), J::TC_EPOCH);
-    J::stPtr(f, bTransDo, J::kW(f, bTransDo, (i64)(uintptr_t)&valArr), J::kW(f, bTransDo, 0), J::TC_EPOCH);
-    J::br(f, bTransDo, bStore);
-
-    Inst* sp = J::ldOffPtr(f, bStore, p, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
-    J::stVal(f, bStore, J::elemPtr(f, bStore, sp, msl, 3), val, TC_ANY);
-    if (!knownNum) {
-      J::emitSlabWriteBarrier<ObjSlabPool>(f, bStore, p);
-      J::stOff(f, bStore, p, (i64)offsetof(JSObject, flags), J::binC(f, bStore, Op::Or, fl, OBJ_HAS_HEAP), 4, J::TC_OBJ_FLAGS);
-    }
-    VmIRBuilder{f}.ret(bStore, J::kW(f, bStore, 1));
-    VmIRBuilder{f}.ret(bMiss, J::kW(f, bMiss, 0));
-  };
-
-  buildMegaGet("js_mega_get_obj", false);
-  buildMegaGet("js_mega_get_any", true);
-  buildMegaSet("js_mega_set_num", true);
-  buildMegaSet("js_mega_set_any", false);
-
-  if (verifyIr)
-    J::verifyIrTypes(M);
-  CompileOptions opt;
-  opt.optLevel = 2;
-  opt.jitFast = false;
-  opt.strictAlias = 1;
-  opt.mathErrno = false;
-  opt.verifyIr = verifyIr;
-  opt.dumpIr = false;
-  auto img = std::make_unique<JitImage>();
-  Obj o;
-  StrBuf err;
-  if (jitCompileIR(M, T, opt, *img, o, &err, &syms, nullptr, &codeArenas.cold)) {
-    void* g0 = img->lookup(o, "js_mega_get_obj");
-    void* g1 = img->lookup(o, "js_mega_get_any");
-    void* s0 = img->lookup(o, "js_mega_set_num");
-    void* s1 = img->lookup(o, "js_mega_set_any");
-    if (g0 && g1 && s0 && s1) {
-      megaGetObjStub = g0;
-      megaGetAnyStub = g1;
-      megaSetNumStub = s0;
-      megaSetAnyStub = s1;
-      megaStubImg = std::move(img);
-    }
-  }
-}
-
 #ifdef RIVR_JS_WASM
         if (allowWasmI32 && !hasBigInt && rtPtr && in.imm < jitUse(jf)->callICs.size()) {
           const CallIC& cic = jitUse(jf)->callICs[in.imm];
@@ -10756,6 +10570,192 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   if (isBaselineTier && osrPc != UINT32_MAX && root->id > 0 && !root->asyncQueued && asyncJit.enabled && !isOwnAsyncJitFull())
     jitCompileBatch(root, UINT32_MAX, true, 2u, false, true);
   return true;
+}
+
+// Compile once-per-runtime out-of-line leaf megamorphic property lookup/store stubs
+// (`js_mega_get_obj`, `js_mega_get_any`, `js_mega_set_num`, `js_mega_set_any`) into `codeArenas.cold`,
+// shrinking hot-loop machine code and keeping callee-saved registers live across megamorphic probes.
+[[gnu::cold]] void JSRuntime::ensureMegaStubs() {
+  if (megaGetObjStub || !jitTarget || !megaGetCache || !megaSetCache)
+    return;
+  using J = JitLower;
+  Target& T = *jitTarget;
+  IRModule M;
+  vmInitModule(M, T);
+  Vec<JitSym> syms;
+  vmRegLegalizeHelpers(M, syms, T);
+
+  auto emitKeyOk = [](IRFunc* f, Block* b, Inst* ent, Inst* sid, Inst* pid, i64 pidOff) -> Inst* {
+    if constexpr (kVmIs64)
+      return J::binW(f, b, Op::Eq, J::ldVal(f, b, ent, J::TC_HASH_DATA), vmEmitPackedMegaKey(f, b, sid, pid));
+    else
+      return J::binW(f, b, Op::And,
+                     J::binW(f, b, Op::Eq, J::ld(f, b, ent, IT_W, 4, false, J::TC_HASH_DATA), sid),
+                     J::binW(f, b, Op::Eq, J::ldOff(f, b, ent, pidOff, IT_W, 4, false, J::TC_HASH_DATA), pid));
+  };
+
+  auto buildMegaGet = [&](const char* name, bool allowFunc) {
+    IRFunc* f = vmAddIRFunc(M, name, kVmValTy, {kVmValTy, IT_W}, true);
+    f->nothrow = true;
+    Block *b0 = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
+          *bOwn = f->newBlock(nullptr), *bProto = f->newBlock(nullptr), *bPHit = f->newBlock(nullptr),
+          *bMiss = f->newBlock(nullptr);
+    Inst* obj = f->emitEnd(b0, Op::Arg, kVmValTy);
+    obj->imm = 0;
+    Inst* pid = f->emitEnd(b0, Op::Arg, IT_W);
+    pid->imm = 1;
+    Block* bNotObj = allowFunc ? f->newBlock(nullptr) : bMiss;
+    J::condBr(f, b0, J::tagEq(f, b0, obj, TAG_OBJ), bChk, bNotObj, 950);
+
+    Inst* p = J::ptrOf(f, bChk, obj);
+    Inst* fl = J::ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
+    Inst* sid = J::ld(f, bChk, p, IT_W, 4, false, J::TC_OBJ_SHAPE);
+    Inst* hIdx = J::binC(f, bChk, Op::And,
+                         J::binW(f, bChk, Op::Xor, J::binC(f, bChk, Op::Mul, sid, (i64)2654435761u),
+                                 J::binC(f, bChk, Op::Mul, pid, (i64)40503u)),
+                         (i64)MEGA_GET_MASK);
+    Inst* me = J::elemPtr(f, bChk, J::kW(f, bChk, (i64)(uintptr_t)megaGetCache.get()), hIdx, 5);
+    Inst* ok = J::binW(f, bChk, Op::And,
+                       J::binW(f, bChk, Op::And,
+                               J::flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO),
+                               J::binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)),
+                       emitKeyOk(f, bChk, me, sid, pid, (i64)offsetof(MegaGetEntry, pid)));
+    J::condBr(f, bChk, ok, bHit, bMiss, 900);
+
+    Inst* mk = J::ldOff(f, bHit, me, (i64)offsetof(MegaGetEntry, kind), IT_W, 1, false, J::TC_HASH_DATA);
+    J::condBr(f, bHit, J::binC(f, bHit, Op::Eq, mk, PK_OWN), bOwn, bProto, 800);
+    Inst* msl = J::ldOff(f, bOwn, me, (i64)offsetof(MegaGetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
+    Inst* sp = J::ldOffPtr(f, bOwn, p, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
+    VmIRBuilder{f}.ret(bOwn, J::ldVal(f, bOwn, J::elemPtr(f, bOwn, sp, msl, 3), TC_ANY));
+
+    Inst* epPtr = J::elemPtr(f, bProto, J::kW(f, bProto, (i64)(uintptr_t)&protoPropEpoch[0]),
+                             J::binC(f, bProto, Op::And, pid, (i64)(PROTO_PROP_EPOCHS - 1u)), 3);
+    Inst* epLo = kVmIs64 ? J::ext32(f, bProto, Op::ZExt, J::ldVal(f, bProto, epPtr, J::TC_EPOCH))
+                         : J::truncW(f, bProto, J::ldVal(f, bProto, epPtr, J::TC_EPOCH));
+    Inst* pOk = J::binW(f, bProto, Op::And, J::binC(f, bProto, Op::Eq, mk, PK_PROTO),
+                        J::binW(f, bProto, Op::And,
+                                J::binW(f, bProto, Op::Eq, J::ldOffPtr(f, bProto, me, (i64)offsetof(MegaGetEntry, proto), J::TC_HASH_DATA),
+                                        J::ldOffPtr(f, bProto, p, (i64)offsetof(JSObject, proto), J::TC_OBJ_PROTO)),
+                                J::binW(f, bProto, Op::Eq, J::ldOff(f, bProto, me, (i64)offsetof(MegaGetEntry, epoch), IT_W, 4, false, J::TC_HASH_DATA),
+                                        epLo)));
+    J::condBr(f, bProto, pOk, bPHit, bMiss, 900);
+    VmIRBuilder{f}.ret(bPHit, J::ldOffVal(f, bPHit, me, (i64)offsetof(MegaGetEntry, cachedVal), J::TC_HASH_DATA));
+
+    if (allowFunc) {
+      Block *bFnPr = f->newBlock(nullptr), *bFnProbe = f->newBlock(nullptr), *bFnHit = f->newBlock(nullptr);
+      J::condBr(f, bNotObj, J::tagEq(f, bNotObj, obj, TAG_FUNC), bFnPr, bMiss, 500);
+      Inst* fnPr = J::ldOffPtr(f, bFnPr, J::ptrOf(f, bFnPr, obj), (i64)offsetof(JSClosure, props), TC_ANY);
+      J::condBr(f, bFnPr, J::binC(f, bFnPr, Op::Ne, fnPr, 0), bFnProbe, bMiss, 900);
+      Inst* fnFl = J::ldOff(f, bFnProbe, fnPr, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
+      Inst* fnSid = J::ld(f, bFnProbe, fnPr, IT_W, 4, false, J::TC_OBJ_SHAPE);
+      Inst* fnIdx = J::binC(f, bFnProbe, Op::And,
+                            J::binW(f, bFnProbe, Op::Xor, J::binC(f, bFnProbe, Op::Mul, fnSid, (i64)2654435761u),
+                                    J::binC(f, bFnProbe, Op::Mul, pid, (i64)40503u)),
+                            (i64)MEGA_GET_MASK);
+      Inst* fnMe = J::elemPtr(f, bFnProbe, J::kW(f, bFnProbe, (i64)(uintptr_t)megaGetCache.get()), fnIdx, 5);
+      Inst* fnOk = J::binW(f, bFnProbe, Op::And,
+                           J::binW(f, bFnProbe, Op::And,
+                                   J::flagMaskZero(f, bFnProbe, fnFl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT),
+                                   emitKeyOk(f, bFnProbe, fnMe, fnSid, pid, (i64)offsetof(MegaGetEntry, pid))),
+                           J::binC(f, bFnProbe, Op::Eq, J::ldOff(f, bFnProbe, fnMe, (i64)offsetof(MegaGetEntry, kind), IT_W, 1, false, J::TC_HASH_DATA), PK_OWN));
+      J::condBr(f, bFnProbe, fnOk, bFnHit, bMiss, 900);
+      Inst* fnSl = J::ldOff(f, bFnHit, fnMe, (i64)offsetof(MegaGetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
+      Inst* fnSp = J::ldOffPtr(f, bFnHit, fnPr, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
+      VmIRBuilder{f}.ret(bFnHit, J::ldVal(f, bFnHit, J::elemPtr(f, bFnHit, fnSp, fnSl, 3), TC_ANY));
+    }
+
+    VmIRBuilder{f}.ret(bMiss, J::kVal(f, bMiss, (i64)JS_RET_SENTINEL));
+  };
+
+  auto buildMegaSet = [&](const char* name, bool knownNum) {
+    IRFunc* f = vmAddIRFunc(M, name, IT_W, {kVmValTy, IT_W, kVmValTy}, true);
+    f->nothrow = true;
+    Block *b0 = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bHit = f->newBlock(nullptr),
+          *bTrans = f->newBlock(nullptr), *bTransDo = f->newBlock(nullptr), *bStore = f->newBlock(nullptr),
+          *bMiss = f->newBlock(nullptr);
+    Inst* obj = f->emitEnd(b0, Op::Arg, kVmValTy);
+    obj->imm = 0;
+    Inst* pid = f->emitEnd(b0, Op::Arg, IT_W);
+    pid->imm = 1;
+    Inst* val = f->emitEnd(b0, Op::Arg, kVmValTy);
+    val->imm = 2;
+    J::condBr(f, b0, J::tagEq(f, b0, obj, TAG_OBJ), bChk, bMiss, 950);
+
+    Inst* p = J::ptrOf(f, bChk, obj);
+    Inst* fl = J::ldOff(f, bChk, p, (i64)offsetof(JSObject, flags), IT_W, 4, false, J::TC_OBJ_FLAGS);
+    Inst* sid = J::ld(f, bChk, p, IT_W, 4, false, J::TC_OBJ_SHAPE);
+    Inst* hIdx = J::binC(f, bChk, Op::And,
+                         J::binW(f, bChk, Op::Xor, J::binC(f, bChk, Op::Mul, sid, (i64)2654435761u),
+                                 J::binC(f, bChk, Op::Mul, pid, (i64)40503u)),
+                         (i64)MEGA_SET_MASK);
+    Inst* ms = J::elemPtr(f, bChk, J::kW(f, bChk, (i64)(uintptr_t)megaSetCache.get()), hIdx, 4);
+    Inst* ok = J::binW(f, bChk, Op::And, J::flagMaskZero(f, bChk, fl, OBJ_SLOW_SET),
+                       emitKeyOk(f, bChk, ms, sid, pid, (i64)offsetof(MegaSetEntry, pid)));
+    Inst* msSt = J::ldOff(f, bChk, ms, (i64)offsetof(MegaSetEntry, nonNumOk), IT_W, 1, false, J::TC_HASH_DATA);
+    if (knownNum) {
+      ok = J::binW(f, bChk, Op::And, ok, J::binC(f, bChk, Op::Ne, msSt, 0));
+    } else {
+      Inst* nnOk = J::binW(f, bChk, Op::Or, J::binC(f, bChk, Op::Eq, msSt, 2),
+                           J::binW(f, bChk, Op::And, J::binC(f, bChk, Op::Eq, msSt, 1), J::isNumIR(f, bChk, val)));
+      ok = J::binW(f, bChk, Op::And, ok, nnOk);
+    }
+    J::condBr(f, bChk, ok, bHit, bMiss, 950);
+
+    Inst* msl = J::ldOff(f, bHit, ms, (i64)offsetof(MegaSetEntry, slot), IT_W, 2, false, J::TC_HASH_DATA);
+    Inst* isTr = J::ldOff(f, bHit, ms, (i64)offsetof(MegaSetEntry, isTrans), IT_W, 1, false, J::TC_HASH_DATA);
+    J::condBr(f, bHit, J::binC(f, bHit, Op::Eq, isTr, 0), bStore, bTrans, 850);
+
+    Inst* mcap = J::ldOff(f, bTrans, p, (i64)offsetof(JSObject, cap), IT_W, 4, false, J::TC_OBJ_SHAPE);
+    Inst* trOk = J::binW(f, bTrans, Op::And, J::binC(f, bTrans, Op::Eq, isTr, 1),
+                         J::binW(f, bTrans, Op::And, J::flagMaskZero(f, bTrans, fl, OBJ_ODD), J::binW(f, bTrans, Op::LtU, msl, mcap)));
+    J::condBr(f, bTrans, trOk, bTransDo, bMiss, 999);
+    Inst* nsid = J::ldOff(f, bTransDo, ms, (i64)offsetof(MegaSetEntry, newShapeId), IT_W, 4, false, J::TC_HASH_DATA);
+    J::st(f, bTransDo, p, nsid, 4, J::TC_OBJ_SHAPE);
+    Inst* mepAddr = J::kW(f, bTransDo, (i64)(uintptr_t)&objMetaEpoch);
+    J::stVal(f, bTransDo, mepAddr, J::binVal(f, bTransDo, Op::Add, J::ldVal(f, bTransDo, mepAddr, J::TC_EPOCH), J::kVal(f, bTransDo, 1)), J::TC_EPOCH);
+    J::stPtr(f, bTransDo, J::kW(f, bTransDo, (i64)(uintptr_t)&valArr), J::kW(f, bTransDo, 0), J::TC_EPOCH);
+    J::br(f, bTransDo, bStore);
+
+    Inst* sp = J::ldOffPtr(f, bStore, p, (i64)offsetof(JSObject, slots), J::TC_OBJ_SLOTS_PTR);
+    J::stVal(f, bStore, J::elemPtr(f, bStore, sp, msl, 3), val, TC_ANY);
+    if (!knownNum) {
+      J::emitSlabWriteBarrier<ObjSlabPool>(f, bStore, p);
+      J::stOff(f, bStore, p, (i64)offsetof(JSObject, flags), J::binC(f, bStore, Op::Or, fl, OBJ_HAS_HEAP), 4, J::TC_OBJ_FLAGS);
+    }
+    VmIRBuilder{f}.ret(bStore, J::kW(f, bStore, 1));
+    VmIRBuilder{f}.ret(bMiss, J::kW(f, bMiss, 0));
+  };
+
+  buildMegaGet("js_mega_get_obj", false);
+  buildMegaGet("js_mega_get_any", true);
+  buildMegaSet("js_mega_set_num", true);
+  buildMegaSet("js_mega_set_any", false);
+
+  if (verifyIr)
+    J::verifyIrTypes(M);
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.jitFast = false;
+  opt.strictAlias = 1;
+  opt.mathErrno = false;
+  opt.verifyIr = verifyIr;
+  opt.dumpIr = false;
+  auto img = std::make_unique<JitImage>();
+  Obj o;
+  StrBuf err;
+  if (vmWithStack([&] { return jitCompileIR(M, T, opt, *img, o, &err, &syms, nullptr, &codeArenas.cold); })) {
+    void* g0 = img->lookup(o, "js_mega_get_obj");
+    void* g1 = img->lookup(o, "js_mega_get_any");
+    void* s0 = img->lookup(o, "js_mega_set_num");
+    void* s1 = img->lookup(o, "js_mega_set_any");
+    if (g0 && g1 && s0 && s1) {
+      megaGetObjStub = g0;
+      megaGetAnyStub = g1;
+      megaSetNumStub = s0;
+      megaSetAnyStub = s1;
+      megaStubImg = std::move(img);
+    }
+  }
 }
 
 #if defined(RIVR_JS_WASM)
