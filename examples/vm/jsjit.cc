@@ -1302,6 +1302,22 @@ static inline u32 getVarint(const std::vector<u8>& in, size_t& at) {
 static inline u32 zigzag(i32 v) { return ((u32)v << 1) ^ (u32)(v >> 31); }
 static inline i32 unzigzag(u32 v) { return (i32)(v >> 1) ^ -(i32)(v & 1); }
 
+// The private names of one evaluation of a class: as many ids as those that its text has from `text` on, from `base` on.
+// They are free again when no function with them is left
+struct PrivSet {
+  struct Unused {
+    u32 text, base, count;
+  };
+  std::vector<Unused>& unused;  // JSRuntime::unusedPrivSets
+  const u32 text, base, count;
+  const std::shared_ptr<PrivSet> outer;  // of the classes around it
+  PrivSet(std::vector<Unused>& u, u32 t, u32 b, u32 n, std::shared_ptr<PrivSet> o) : unused(u), text(t), base(b), count(n), outer(std::move(o)) {}
+  PrivSet(const PrivSet&) = delete;
+  PrivSet& operator=(const PrivSet&) = delete;
+  ~PrivSet() { unused.push_back({text, base, count}); }
+  u32 named(u32 pid) const { return pid - text < count ? base + (pid - text) : pid; }
+};
+
 struct JSProto {
   std::string name;  // as shown in stack traces, `K.m` for a method of a class
   u32 nameOff = 0;   // start of the `name` property in it
@@ -1367,6 +1383,10 @@ struct JSProto {
   mutable u32 jitUseStamp = 0;
   u32 jitRunStamp = 0;  // jitRunNo if code on the stack has pointers from its caches
   u32 liveStamp = 0;    // see JSRuntime::dropDeadFunctions()
+  // A function that evaluates a class with private names, whose ids are these. All after the first get a copy of it
+  u32 privBase = 0, privCount = 0;
+  bool isClassEval = false, classEvalRan = false;
+  std::shared_ptr<PrivSet> privSet;  // of a copy, and of the functions in it
   bool held = false;    // the program itself, for who compiled it: has no closure yet
   bool noArrHdrMut = false;
   std::vector<BcInst> code;
@@ -3239,6 +3259,8 @@ struct JSRuntime : JSIntrinsics {
       t.join();
     gcWorkers.clear();
   }
+  std::vector<PrivSet::Unused> unusedPrivSets;             // objects can still have their names
+  std::unordered_map<u32, std::vector<u32>> freePrivSets;  // those that nothing has, by text
   std::vector<std::unique_ptr<JSProto>> protos;
   std::vector<JSProto*> rootProtos;
   std::vector<JSProto*> minorDirtyProtos;  // protos modified since the last minor GC
@@ -3409,8 +3431,15 @@ struct JSRuntime : JSIntrinsics {
     bool withHost;
     bool compiled = false;  // since the last entry
     const JSProto* interpreted = nullptr;  // function of the last entry, which may have begun as compiled code
+    u32 classOff = ~0u;                   // where the class is evaluated that the last frame was the function of
     std::vector<PlacedFrame> out = {};
     void add(const JSProto* p, u32 off) {
+      if (p && p->isClassEval) {
+        classOff = classOff == ~0u ? off : classOff;
+        return;
+      }
+      if (p && classOff != ~0u)
+        off = std::exchange(classOff, ~0u);
       if (withHost || !p || !p->isHostScript)
         out.push_back({p, off});
     }
@@ -7685,6 +7714,8 @@ struct JSRuntime : JSIntrinsics {
       dropDeadFunctions();
     if (isMajor && (shapes.live >= shapeSweepAt || gcStress))
       sweepShapes();
+    if (isMajor && unusedPrivSets.size() >= privSweepAt)
+      sweepPrivSets();
 
     // Weak-sweep shortStrCache while mark bits are valid so live short strings survive GC
     if (shortStrCacheDirty && shortStrCache) {
@@ -8825,6 +8856,30 @@ struct JSRuntime : JSIntrinsics {
     e.pr = pr;
     e.sid = sid;
     return sid;
+  }
+  size_t privSweepAt = 64;
+  // After the marking: private names that neither a function nor an object has can be those of another evaluation
+  [[gnu::noinline, gnu::cold]] void sweepPrivSets() {
+    std::vector<u8> shapeSeen(shapes.size()), used(propNames.size());
+    objPool.forEachMarked([&](const JSObject& o) {
+      if (o.flags & OBJ_DICT) {
+        const JSDict* const d = reinterpret_cast<const JSDict*>(o.slots);
+        for (u32 i = 0; d && i < d->cap; i++)
+          if (d->tbl[i].pid < JSDict::TOMB)
+            used[d->tbl[i].pid] = 1;
+      } else if (shapes.has(o.shapeId) && !std::exchange(shapeSeen[o.shapeId], 1)) {
+        for (const u32 pid : shapes.at[o.shapeId]->propOrder)
+          used[pid] = 1;
+      }
+    });
+    unusedPrivSets.erase(std::remove_if(unusedPrivSets.begin(), unusedPrivSets.end(), [&](const PrivSet::Unused& s) {
+                           if (std::any_of(used.begin() + s.base, used.begin() + s.base + s.count, [](u8 u) { return u != 0; }))
+                             return false;
+                           freePrivSets[s.text].push_back(s.base);
+                           return true;
+                         }),
+                         unusedPrivSets.end());
+    privSweepAt = std::max<size_t>(64, unusedPrivSets.size() * 2);
   }
   size_t shapeSweepAt = 8192;
   // After the marking: lets go of the shapes that no object has, no cache of a function knows and nothing watches
@@ -40086,6 +40141,7 @@ struct AstExtra {
   std::shared_ptr<const std::string> srcBuf;
   u32 srcOff = 0, srcLen = 0;
   bool hostScript = false;
+  bool evaluatedOften = false;           // a class with private names in a function or a loop
   std::shared_ptr<const LazyBody> lazy;  // instead of the body
   std::vector<std::string> strList, rawList;
   std::vector<bool> notCooked;  // of a tagged template: parts with a wrong escape
@@ -40289,6 +40345,13 @@ struct Parser {
         p->rt->throwRangeError("Maximum call stack size exceeded");
       p->err("Maximum call stack size exceeded");
     }
+  };
+  int loopDepth = 0;  // with the heads of the loops
+  struct LoopScope {
+    int& depth;
+    const int by;
+    LoopScope(Parser& p, bool loop) : depth(p.loopDepth), by(loop) { depth += by; }
+    ~LoopScope() { depth -= by; }
   };
   const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
   bool inEval = false;  // no modules and no `await` there
@@ -40955,6 +41018,7 @@ struct Parser {
     strict = prevS;
     expect('}');
     setFuncSource(cl, st, lex.prevEnd);
+    extOf(cl).evaluatedOften = !privates.empty() && (fnDepth || loopDepth);
     return cl;
   }
 
@@ -41218,7 +41282,9 @@ struct Parser {
     DepthScope ds(this);
     const bool inList = std::exchange(listItem, false), top = std::exchange(atTop, false);
     const size_t own = std::exchange(ownLabels, 0);
-    if (lex.kind == T_FOR || lex.kind == T_WHILE || lex.kind == T_DO)
+    const bool loop = lex.kind == T_FOR || lex.kind == T_WHILE || lex.kind == T_DO;
+    const LoopScope inLoop(*this, loop);
+    if (loop)
       for (size_t i = jumps.labels.size() - own; i < jumps.labels.size(); i++)
         jumps.labels[i].loop = true;
     if (lex.kind == '{')
@@ -42505,6 +42571,94 @@ struct Parser {
 static JSVal natImportWith(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal natDefineLiveExport(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal natObjRest(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+// A copy of a function and those in it, as it was compiled. It is of `set`, and of it has the private names where the
+// original has those of the text
+static JSProto* copyProto(JSRuntime* rt, const JSProto* s, const std::shared_ptr<PrivSet>& set) {
+  rt->protos.push_back(std::make_unique<JSProto>());
+  JSProto* const p = rt->protos.back().get();
+#define SAME(x) p->x = s->x
+  SAME(name), SAME(nameOff), SAME(sourceBuf), SAME(sourceOff), SAME(sourceLen), SAME(isHostScript), SAME(fileName), SAME(scope), SAME(callScope), SAME(referrer);
+  SAME(startLine), SAME(startCol), SAME(length), SAME(nparams), SAME(nlocals), SAME(isArrow), SAME(isMethod), SAME(isCtor), SAME(isDerivedCtor), SAME(isDefaultDerivedCtor);
+  SAME(hasRest), SAME(hasArguments), SAME(hasNonSimpleParams), SAME(usesNewTarget), SAME(usesUserNewTarget), SAME(isStrict), SAME(hasTry), SAME(hasLoops), SAME(hasHoClosure);
+  SAME(isAsync), SAME(isGen), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
+  SAME(mappedArgSlots), SAME(code), SAME(nums), SAME(vals), SAME(objLits), SAME(regexLits), SAME(upvalDescs), SAME(places), SAME(callees), SAME(loops), SAME(switches), SAME(evalSites);
+  SAME(hasUnpinnedVals), SAME(privBase), SAME(privCount), SAME(isClassEval);
+#undef SAME
+  p->id = (u32)rt->protos.size() - 1;
+  p->privSet = set;
+  p->classEvalRan = true;  // the names of the text are taken
+  p->forwardCtorPropId = set->named(s->forwardCtorPropId);
+  if (s->calleeBuf)
+    p->calleeBuf = std::make_unique<std::string>(*s->calleeBuf);
+  for (BcInst& in : p->code)
+    if (in.op == BcOp::HasPriv)
+      in.imm = set->named(in.imm);
+  for (std::vector<u32>& keys : p->objLits)
+    for (u32& pid : keys)
+      pid = set->named(pid);
+  for (EvalSite& site : p->evalSites)
+    for (auto& [name, n] : site.privPids)
+      for (u32* pid : {&n.pid, &n.setter, &n.brand})
+        *pid = set->named(*pid);
+  p->elemICs.resize(s->elemICs.size());
+  p->propICs.resize(s->propICs.size());
+  for (size_t i = 0; i < p->propICs.size(); i++) {
+    PropIC& ic = p->propICs[i];
+    ic.propId = set->named(s->propICs[i].propId);
+    ic.priv = s->propICs[i].priv;
+    ic.owner = s->propICs[i].owner ? p : nullptr;
+  }
+  p->callICs.resize(s->callICs.size());
+  for (size_t i = 0; i < p->callICs.size(); i++)
+    p->callICs[i].owner = s->callICs[i].owner ? p : nullptr;
+  const size_t bytes = sizeof(JSProto) + p->code.size() * sizeof(BcInst) + p->propICs.size() * sizeof(PropIC) + p->callICs.size() * sizeof(CallIC);
+  rt->codeMade += bytes;
+  tableGrowth += bytes;
+  oldTextGrowth += bytes;
+  if (p->hasUnpinnedVals)
+    rt->noteRootProto(p);
+  p->subProtos.reserve(s->subProtos.size());
+  for (const JSProto* sub : s->subProtos)
+    p->subProtos.push_back(copyProto(rt, sub, set));
+  return p;
+}
+// ECMA-262 15.7.14: every evaluation of a class has private names of its own. The function that it is in gets a copy with
+// others, unless it is the first one
+static JSVal natEvalClass(JSRuntime* rt, JSVal, const JSVal* a, u32) {
+  rt->checkStack();
+  JSVal roots[2] = {a[0], JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  JSProto* const text = asPtr<JSClosure>(a[0])->proto;
+  if (std::exchange(text->classEvalRan, true)) {
+    u32 base;
+    if (auto& bases = rt->freePrivSets[text->privBase]; !bases.empty()) {
+      base = bases.back();
+      bases.pop_back();
+    } else {
+      base = (u32)rt->propNames.size();
+      for (u32 i = 0; i < text->privCount; i++)
+        rt->newPrivateId(std::string(rt->propNames[text->privBase + i]), (JSRuntime::PrivKind)rt->propSymId[text->privBase + i]);
+    }
+    JSProto* const own = copyProto(rt, text, std::make_shared<PrivSet>(rt->unusedPrivSets, text->privBase, base, text->privCount, text->privSet));
+    own->held = true;
+    const JSClosure* from = asPtr<JSClosure>(roots[0]);
+    JSClosure* const cl = rt->newClosure(own, nullptr, from->nupvals);
+    from = asPtr<JSClosure>(roots[0]);
+    own->held = false;
+    roots[1] = fromPtr(TAG_FUNC, cl);
+    std::copy_n(from->upvals, from->nupvals, cl->upvals);
+    cl->superCtor = from->superCtor;
+    cl->superProto = from->superProto;
+    cl->homeObj = from->homeObj;
+    cl->realm = from->realm;
+    rt->noteClosureUpvals(own, cl);
+    roots[0] = roots[1];
+  }
+  const JSVal made = rt->call(roots[0], JS_UNDEF, nullptr, 0);
+  rt->gcTop = gf.prev;
+  return made;
+}
 static JSVal natToPropKey(JSRuntime* rt, JSVal, const JSVal* a, u32) { return rt->propKeyToVal(rt->propKeyId(a[0])); }
 struct Compiler {
   JSRuntime& rt;
@@ -42605,6 +42759,7 @@ struct Compiler {
     u32 local = 0;
   };
   std::unordered_map<const Ast*, ClassKey> classKeys;
+  static bool evaluatedOften(const Ast* cl) { return cl->ext && cl->ext->evaluatedOften; }
   static bool isAnon(const Ast* v, AstKind kind) { return v && v->kind == kind && (v->str.empty() || v->flag) && v->str2().empty(); }
   static u32 namesFunc(const Ast* v) { return isAnon(v, AstKind::Func) ? DEF_NAMES : 0u; }
   void emitPropKey(const Ast* key) {
@@ -42651,6 +42806,7 @@ struct Compiler {
     }
   };
   explicit Compiler(JSRuntime& r) : rt(r) {}
+  std::shared_ptr<PrivSet> privSet;  // of the function that evaluates this code
 
   JSProto* newProto(const std::string& name) {
     rt.protos.push_back(std::make_unique<JSProto>());
@@ -42658,6 +42814,7 @@ struct Compiler {
     p->referrer = rt.compileReferrer != ~0u ? rt.compileReferrer : rt.currentParseFile.empty() ? ~0u
                                                                                                : rt.internProp(rt.currentParseFile);
     p->scope = p->callScope = rt.compileScope;
+    p->privSet = privSet;
     p->name = name;
     p->id = (u32)rt.protos.size() - 1;
     noteCode(sizeof(JSProto));
@@ -43042,6 +43199,7 @@ struct Compiler {
       return;
     }
     if (n->kind == AstKind::Class) {
+      inInner |= evaluatedOften(n);  // by a function of its own
       collectRefs(n->a, refs, inInner);
       for (const auto& m : n->methods()) {
         collectRefs(m.keyExpr, refs, inInner);
@@ -44334,31 +44492,31 @@ struct Compiler {
     return n->kind == AstKind::Await || (n->kind == AstKind::ForOf && (n->flag || n->op == T_AWAIT_USING)) ||
            (n->kind == AstKind::VarDecl && n->op == T_AWAIT_USING);
   }
-  static bool findTopLevelAwait(const Ast* n) {
+  static bool findTopLevelAwait(const Ast* n, bool yield = false) {
     if (!n || atStackEnd())
       return false;
-    if (isAwaitNode(n))
+    if (yield ? n->kind == AstKind::Yield : isAwaitNode(n))
       return true;
     if (n->kind == AstKind::Func)
       return false;
     if (n->kind == AstKind::Class) {
-      if (findTopLevelAwait(n->a))
+      if (findTopLevelAwait(n->a, yield))
         return true;
       for (const auto& m : n->methods())
-        if (findTopLevelAwait(m.keyExpr))
+        if (findTopLevelAwait(m.keyExpr, yield))
           return true;
       return false;
     }
-    if (findTopLevelAwait(n->a) || findTopLevelAwait(n->b) || findTopLevelAwait(n->c) || findTopLevelAwait(n->d))
+    if (findTopLevelAwait(n->a, yield) || findTopLevelAwait(n->b, yield) || findTopLevelAwait(n->c, yield) || findTopLevelAwait(n->d, yield))
       return true;
     for (const Ast* ch : n->list)
-      if (findTopLevelAwait(ch))
+      if (findTopLevelAwait(ch, yield))
         return true;
     for (const auto& p : n->props())
-      if (findTopLevelAwait(p.keyExpr) || findTopLevelAwait(p.val))
+      if (findTopLevelAwait(p.keyExpr, yield) || findTopLevelAwait(p.val, yield))
         return true;
     for (const auto& v : n->vars())
-      if (findTopLevelAwait(v.pat) || findTopLevelAwait(v.init))
+      if (findTopLevelAwait(v.pat, yield) || findTopLevelAwait(v.init, yield))
         return true;
     return false;
   }
@@ -45690,18 +45848,116 @@ struct Compiler {
     emit(BcOp::NewObj, (u32)fc->proto->objLits.size() - 1);
   }
 
+  // What a class with private names is compiled as if it can be evaluated more than once: a call of a function that does it.
+  // So the names are in functions only, and each evaluation can have a copy of them with others
+  const Ast *classInside = nullptr, *classCall = nullptr;
+  bool callGen = false;
+  void emitClassCall(const Ast* cl, bool gen, bool async) {
+    OnFrame<Ast> fn(&rt), blk(&rt), ret(&rt);
+    OnFrame<AstExtra> ext(&rt);
+    ret.kind = AstKind::Return;
+    ret.a = const_cast<Ast*>(cl);
+    blk.kind = AstKind::Block;
+    blk.list.push_back(&ret);
+    fn.kind = AstKind::Func;
+    fn.flag = true;
+    fn.isGen = gen;
+    fn.isAsync = async;
+    fn.a = &blk;
+    fn.startLine = cl->startLine;
+    fn.startCol = cl->startCol;
+    fn.ext = &ext;
+    ext.srcBuf = cl->ext->srcBuf;
+    ext.srcOff = cl->ext->srcOff;
+    ext.srcLen = cl->ext->srcLen;
+    ext.hostScript = cl->ext->hostScript;
+    classInside = cl;
+    emitNative(natEvalClass);
+    compileFuncExpr(&fn);
+    emit(BcOp::CallVal, addCallIC(), 1);
+  }
+  void compileOftenClass(const Ast* cl) {
+    const auto suspends = [&](bool yield) {
+      return findTopLevelAwait(cl->a, yield) || std::any_of(cl->methods().begin(), cl->methods().end(), [&](const MethodDef& m) { return findTopLevelAwait(m.keyExpr, yield); });
+    };
+    const bool gen = fc->proto->isGen && suspends(true), async = suspends(false);
+    if (!gen && !async)
+      return emitClassCall(cl, false, false);
+    OnFrame<Ast> wait(&rt), call(&rt);
+    call.kind = AstKind::Class;
+    call.a = const_cast<Ast*>(cl);
+    wait.kind = gen ? AstKind::Yield : AstKind::Await;
+    wait.flag = gen;
+    wait.a = &call;
+    classCall = &call;
+    callGen = gen;
+    compileExpr(&wait);
+  }
+  // Then it needs the constant name inside of it also as a declaration, whose own name can get another value
+  static bool namesItself(const Ast* cl) {
+    if (cl->str.empty())
+      return false;
+    if (precomputeAstFlags(const_cast<Ast*>(cl)) & SF_EVAL)
+      return true;
+    std::unordered_set<std::string_view> refs;
+    collectRefs(cl, refs, false);
+    return refs.count(cl->str) != 0;
+  }
+  void bindClass(const Ast* cl, bool atGlobal) {
+    if (atGlobal) {
+      emitStoreDeclGlobal(rt.internScopeGlobal(cl->str), STORE_INIT);
+    } else if (!fc->scopes.empty() && fc->scopes.back().count(cl->str)) {
+      u32 s = fc->scopes.back()[cl->str];
+      emit(fc->localCaptured[s] ? BcOp::StoreCell : BcOp::StoreLocal, s);
+      fc->localInitDone[s] = true;
+    } else {
+      bool cap = shouldBox(cl->str);
+      u32 s = allocLocal(cl->str, cap);
+      if (cap) {
+        u32 tmp = allocLocal();
+        emit(BcOp::StoreLocal, tmp);
+        emit(BcOp::Pop);
+        emit(BcOp::AllocUpval, s);
+        emit(BcOp::LoadLocal, tmp);
+        emit(BcOp::StoreCell, s);
+      } else
+        emit(BcOp::StoreLocal, s);
+    }
+  }
+
   [[gnu::noinline, gnu::cold]] void compileClass(const Ast* cl, bool asExpr) {
     rt.checkStack();
+    if (classCall == cl) {
+      classCall = nullptr;
+      return emitClassCall(cl->a, callGen, !callGen || fc->proto->isAsync);
+    }
     if (!asExpr && isModuleName(cl->str, false)) {
       compileClass(cl, true);
       emitSetModuleName(cl->str);
       return;
     }
+    const bool inside = std::exchange(classInside, nullptr) == cl;
+    if (!inside && evaluatedOften(cl)) {
+      compileOftenClass(cl);
+      if (!asExpr && !cl->str.empty()) {
+        bindClass(cl, atGlobalScope());
+        emit(BcOp::Pop);
+      }
+      return;
+    }
+    if (!asExpr && !inside && namesItself(cl)) {
+      compileClass(cl, true);
+      bindClass(cl, atGlobalScope());
+      emit(BcOp::Pop);
+      return;
+    }
+    asExpr |= inside;
     // Set up lexical private-member scope for this class
     ClassScope cscope;
     const std::string& clName = cl->str.empty() ? cl->str2() : cl->str;
     const OnFrame<std::string> cPrefix(&rt, clName.empty() ? "<class>" : clName);
     u32 privBrand[2] = {0, 0};  // of instances and of the constructor
+    const u32 firstPid = (u32)rt.propNames.size();
     for (const auto& m : cl->methods())
       if (m.isPrivate && !cscope.privPids.count(m.name)) {
         PrivName n;
@@ -45719,6 +45975,11 @@ struct Compiler {
         }
         cscope.privPids[m.name] = n;
       }
+    if (inside) {
+      fc->proto->isClassEval = true;
+      fc->proto->privBase = firstPid;
+      fc->proto->privCount = (u32)rt.propNames.size() - firstPid;
+    }
     classScopes.push_back(std::move(cscope));
     const bool atGlobal = atGlobalScope();
     const size_t outerScopes = fc->scopes.size();
@@ -45727,23 +45988,30 @@ struct Compiler {
       pushScope(cl);
       exprNameSlot = allocLocal(cl->str, true, true, true, false);
       emit(BcOp::AllocUpval, exprNameSlot);
+      emitVal(JS_TDZ);
+      emit(BcOp::StoreCell, exprNameSlot);
+      emit(BcOp::Pop);
     }
 
-    // Pre-evaluate computed keys for instance fields & build instance field list
+    // The computed keys of fields are evaluated in their place among the elements, and kept: in a cell for the instances
     OnFrame<std::vector<FieldInit>> instFields(&rt);
+    OnFrame<std::unordered_map<const MethodDef*, u32>> keySlots(&rt);
     for (const auto& m : cl->methods()) {
-      if (m.isStatic)
+      if (m.elemKind != 1)
         continue;
-      if (m.elemKind == 1) {
-        FieldInit fi;
-        fi.def = &m;
-        if (m.keyExpr) {
-          fi.computedKeyVar = "__ck$" + std::to_string(++computedKeySeq);
-          emitPropKey(m.keyExpr);
-          emitBindClassCell(cl, fi.computedKeyVar);
-        }
-        instFields.push_back(std::move(fi));
+      if (m.isStatic) {
+        if (m.keyExpr)
+          keySlots[&m] = allocLocal();
+        continue;
       }
+      FieldInit fi;
+      fi.def = &m;
+      if (m.keyExpr) {
+        fi.computedKeyVar = "__ck$" + std::to_string(++computedKeySeq);
+        emitVal(JS_UNDEF);
+        keySlots[&m] = emitBindClassCell(cl, fi.computedKeyVar);
+      }
+      instFields.push_back(std::move(fi));
     }
 
     OnFrame<std::string> privMethodsVar(&rt);
@@ -45853,6 +46121,11 @@ struct Compiler {
     }
     // Attach prototype & static methods/accessors
     for (const auto& m : cl->methods()) {
+      if (m.elemKind == 1 && m.keyExpr) {
+        emitPropKey(m.keyExpr);
+        emit(m.isStatic ? BcOp::StoreLocal : BcOp::StoreCell, keySlots[&m]);
+        emit(BcOp::Pop);
+      }
       if (m.elemKind != 0 || m.isPrivate)
         continue;
       if (!m.isStatic && !m.keyExpr && m.name == "constructor")
@@ -45908,25 +46181,7 @@ struct Compiler {
       emit(BcOp::StoreCell, exprNameSlot);
       fc->localInitDone[exprNameSlot] = true;
     } else if (!asExpr && !cl->str.empty()) {
-      if (atGlobal) {
-        emitStoreDeclGlobal(rt.internScopeGlobal(cl->str), STORE_INIT);
-      } else if (!fc->scopes.empty() && fc->scopes.back().count(cl->str)) {
-        u32 s = fc->scopes.back()[cl->str];
-        emit(fc->localCaptured[s] ? BcOp::StoreCell : BcOp::StoreLocal, s);
-        fc->localInitDone[s] = true;
-      } else {
-        bool cap = shouldBox(cl->str);
-        u32 s = allocLocal(cl->str, cap);
-        if (cap) {
-          u32 tmp = allocLocal();
-          emit(BcOp::StoreLocal, tmp);
-          emit(BcOp::Pop);
-          emit(BcOp::AllocUpval, s);
-          emit(BcOp::LoadLocal, tmp);
-          emit(BcOp::StoreCell, s);
-        } else
-          emit(BcOp::StoreLocal, s);
-      }
+      bindClass(cl, atGlobal);
     }
 
     // Execute static fields and static initialization blocks in declaration order (with `this === ctor`)
@@ -45948,7 +46203,7 @@ struct Compiler {
         // static field (public, private, or computed)
         emit(BcOp::Dup);  // [ctor, ctor]
         if (m.keyExpr)
-          emitPropKey(m.keyExpr);
+          emit(BcOp::LoadLocal, keySlots[&m]);
         if (m.fn) {
           OnFrame<Ast> initFn(&rt), retSt(&rt), blk(&rt);
           retSt.kind = AstKind::Return;
@@ -48370,14 +48625,22 @@ struct Compiler {
             }
             emit(BcOp::Pop);
           } else if (p.keyExpr) {
+            const size_t outerScopes = fc->scopes.size();
             emit(BcOp::Dup);
-            if (isAnon(p.val, AstKind::Class)) {
+            if (isAnon(p.val, AstKind::Class) && evaluatedOften(p.val)) {
+              const OnFrame<std::string> key(&rt, "__ck$" + std::to_string(++computedKeySeq));
+              emitPropKey(p.keyExpr);
+              emit(BcOp::Dup);
+              emitBindClassCell(p.val, key);
+              classKeys[p.val].var = key;
+            } else if (isAnon(p.val, AstKind::Class)) {
               emitPropKey(p.keyExpr);
               emit(BcOp::StoreLocal, classKeys[p.val].local = allocLocal());
             } else {
               compileExpr(p.keyExpr);
             }
             compileExpr(p.val);
+            fc->scopes.resize(outerScopes);
             if (p.isMethod)
               emit(BcOp::SetHomeObj, 3);
             emit(BcOp::DefAccessorDyn, 3u | (p.isMethod ? DEF_NAMES : namesFunc(p.val)));
@@ -51074,6 +51337,7 @@ static JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* 
   Ast* prog = parser.parseProgram();
   double t1 = rt->stats ? vmNowMs() : 0.0;
   OnFrame<Compiler> comp(rt, *rt);
+  comp.privSet = cl->proto->privSet;
   OnFrame<EvalVars> vars(rt);
   JSVal varsObj = JS_UNDEF;
   OnFrame<std::vector<JSVal>> cells(rt);
@@ -90244,6 +90508,124 @@ args math 0: 1/22
 args math 1: ReferenceError: w is not defined
 args math 2: 1/22`.split("\n").forEach((w, i) => { if (out[i] !== w) bad.push(out[i] + ", not " + w); });
 )JS";
+// Every evaluation of a class has private names of its own, and its name inside of it is a constant
+static const char* const kClassEvalScript = R"JS(
+var bad = [];
+const out = [], t = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name + ': ' + e.message; } out.push(n + ' ' + r); };
+const has = (C, o) => { try { return C.get(o); } catch (e) { return e.name; } };
+const make = (v) => class K { #x = v; static get(o) { return o.#x; } static has(o) { return #x in o; } set(w) { this.#x = w; return this; } };
+const A = make(1), B = make(2);
+t('two', () => [A.get(new A), B.get(new B), has(A, new B), has(B, new A), A.has(new A), A.has(new B), A.name, B.name, A.toString() === B.toString()]);
+const Mix = (Base) => class extends Base { #m = Base.depth; static depth = (Base.depth || 0) + 1; all() { return [this.#m, ...(super.all ? super.all() : [])]; } #p() { return this.#m; } call() { return (super.call ? super.call() : '') + this.#p(); } get #g() { return 'g' + this.#m; } set #g(v) { this.#m = v; } acc(v) { super.acc?.(v); this.#g = v + this.#m; return this.#g; } };
+const M3 = Mix(Mix(Mix(Object)));
+t('mixins', () => { const o = new M3; return [o.all(), o.call(), o.acc('z'), o.all()].join('|'); });
+t('twice', () => { class R { constructor(o) { return o; } } const F = () => class extends R { #b = 1; #m() {} static q(o) { return #m in o; } }; const o = {}, X = F(), Y = F(); new X(o); new Y(o); let e = ''; try { new X(o); } catch (x) { e = x.message; } return [X.q(o), Y.q(o), e]; });
+t('static', () => { const S = (n) => class S { static #s = n; static #f() { return S.#s; } static r() { return S.#f(); } static { this.b = this.#s + 'b'; } static t(C) { return C.#s; } }; const a = S(1), b = S(2); return [a.r(), b.r(), a.b, b.b, has({ get: (o) => a.t(o) }, b)]; });
+t('loop', () => { const c = []; for (let i = 0; i < 4; i++) { class L { #i = i; static g(o) { return o.#i; } } c.push(L); } return c.map((C, i) => c.map((D) => has({ get: (o) => C.g(o) }, new D)).join('')).join(); });
+t('declaration', () => { const f = () => { class D { #v = 1; static me() { return D; } } const E = D; D = 0; return [D, E.me() === E, E.name].join('/'); }; return [f(), f()]; });
+t('const inside', () => { class D { #v; static set() { D = 1; } } D.set(); });
+t('names', () => { const k = Symbol('s'), o = { a: class { #x }, [k]: class { #x }, ['b' + 1]: class { #x }, c: class N { #x } }; let d = class { #x }; const { e = class { #x } } = {}; return [o.a.name, o[k].name, o.b1.name, o.c.name, d.name, e.name]; });
+t('static name', () => [1, 2].map((n) => { const q = class { #x; static name = 'own' + n; static len = this.name; }; return q.name + q.len; }));
+t('nested', () => { const O = (n) => class { #o = n; inner() { return class { #i = 1; static r(o, i) { return [has({ get: () => o.#o }), has({ get: () => i.#i })]; } }; } }; const a = new (O(1)), b = new (O(2)), I = a.inner(), J = a.inner(), K = b.inner(); return [I.r(a, new I), I.r(a, new J), I.r(b, new I), K.r(b, new K), K.r(a, new I)].join('|'); });
+t('this and arguments', function () { return [1, 2].map(() => { const C = class { #x = 1; [this.k + arguments.length] = 5; static v = this === undefined; }; return Object.keys(new C)[0] + C.v; }); }.bind({ k: 'key' }, 1, 2));
+t('keys', () => { const f = (o) => class { static #s = 3; static [(() => typeof o)()] = 1; static z = this.#s; }; return [Object.keys(f(1)), Object.keys(f('')), f(1).z].join('|'); });
+function* gen(o) { return class extends (yield 'base') { #x = o; [yield 'key'] = 1; get x() { return this.#x; } static [yield* [7, 8]] = 2; }; }
+t('yield', () => [1, 2].map((n) => { const g = gen(n), l = [g.next().value]; l.push(g.next(Array).value, g.next('kk').value, g.next().value); const r = g.next(); const o = new r.value; return [l, r.done, o instanceof Array, Object.keys(o), o.x].join(); }).join('|'));
+t('yield throws', () => { const g = gen(1); g.next(); try { g.throw(new RangeError('in')); } catch (e) { return e.message + g.next().done; } });
+t('new.target', () => { function F() { this.c = class { #x; static t = typeof new.target; [new.target.name] = 1; }; } return [1, 2].map(() => { const c = new F().c; return c.t + Object.keys(new c); }); });
+t('super', () => { class P { m() { return 'pm'; } } class Q extends P { m() { return class { #x; [super.m()] = 1; }; } } return [1, 2].map(() => Object.keys(new (new Q().m()))[0]); });
+t('constructor', () => { class P {} class Q extends P { constructor() { super(); this.c = class { #x = 1; [this.constructor.name]() {} g() { return this.#x; } }; } } return [1, 2].map(() => { const c = new Q().c; return Object.getOwnPropertyNames(c.prototype).join() + new c().g(); }); });
+t('eval', () => { const E = () => class { #e = 5; r(c) { return eval(c); } }; const a = new (E()), b = new (E()); return [a.r('this.#e'), b.r('this.#e'), b.r('(o) => #e in o')(b), b.r('(o) => #e in o')(a), a.r('(class { #e = 1; static t(o) { return #e in o; } })').t(a)]; });
+t('eval around', () => [1, 2].map((n) => eval('class V { #v = n; g() { return this.#v; } } new V().g()')));
+t('tdz', () => { const f = () => class T extends T { #x; }; f(); });
+t('tdz key', () => { const f = () => { class T { #x; [T.name] } }; f(); });
+t('not a base', () => { const f = (b) => class extends b { #x; }; f(5); });
+t('two lines', () => { const C = make(1); try { C.get({}); } catch (e) { return e.message; } });
+t('stack', () => { const thrower = () => { class C { #x; [null.x]; } }; let n = ''; for (let i = 0; i < 2; i++) try { thrower(); } catch (e) { n += e.stack.split('\n')[1].trim().split(' ')[1] + e.stack.split('thrower').length + ';'; } return n; });
+t('many', () => { const keep = make(0), o = new keep; let s = 0; for (let i = 0; i < 3000; i++) { const C = make(i); s += C.get(new C); if (C.has(o)) throw new Error('mixed up ' + i); } return [s, keep.get(o)]; });
+t('objects stay', () => { const objs = []; for (let i = 0; i < 300; i++) objs.push(new (make(i))); let n = 0; for (let i = 0; i < 2000; i++) { const C = make(i); for (let k = i % 50; k < 300; k += 50) n += C.has(objs[k]); } return n; });
+t('hot', () => { const C = make(0), D = make(0); let o = new C, p = new D, s = 0; for (let i = 0; i < 20000; i++) { o.set(i); p.set(-i); s += C.get(o) - D.get(p); } return s; });
+t(1, () => { class T extends T {} });
+t(2, () => { class T { [T.name] } });
+t(3, () => { const X = class T { [T.name]() {} }; });
+t(4, () => { const X = class T extends (() => T)() { }; });
+t(5, () => { let f; class T { [(f = () => T, 'a')] = 1; static s = f() === T; } return T.s; });
+t(6, () => { let f; class T { #p; [(f = () => T, 'a')] = 1; static s = f() === T; } const U = T; T = 0; return U.s && f() === U && T === 0; });
+t(7, () => { class T { static [(() => { try { return T.name; } catch (e) { return e.name; } })()] = 1; } return Object.keys(T).join(); });
+t(8, () => { let T = 1; { class T extends (() => T)() {} } });
+t(9, () => { const X = class T { static m() { T = 1; } }; X.m(); });
+t(10, () => { const X = class T { static x = T; static y = typeof T; }; return X.x === X && X.y; });
+t(1, () => { class D { static set() { D = 1; } } D.set(); });
+t(2, () => { class D { static me() { return D; } } const E = D; D = 0; return E.me() === E; });
+class G { static me() { return G; } static set() { G = 2; } }
+const H = G; t(3, () => { G = 0; return H.me() === H; }); t(4, () => H.set());
+t('order', () => {
+  const l = [], k = (n) => (l.push(n), n);
+  class A extends (k('h'), Object) { [k('m1')]() {} [k('f1')] = k('i1'); static [k('s1')]() {} static [k('sf')] = k('sv'); [k('f2')] = 2; static { k('blk'); } get [k('g')]() { return 1; } static [k('sf2')] = k('sv2'); }
+  l.push('|'); new A;
+  try { class B extends (k('h2'), 5) {} } catch (e) { l.push(e.name); }
+  class C { static [(k('x'), 'a')] = k('y'); [(k('z'), 'b')]() {} }
+  return l;
+});
+t('instanceof', () => { class T { is(o) { return o instanceof T; } } const a = new T, K = T; let n = 0; for (let i = 0; i < 20000; i++) n += a.is(i & 1 ? a : {}); T = Array; return n + ',' + a.is(new K); });
+(async () => {
+  const r = [];
+  for (const n of [1, 2]) r.push(class extends (await Object) { #x = n; [await 'aw' + n] = 1; g() { return this.#x; } });
+  out.push('await ' + r.map((C) => new C().g() + Object.keys(new C).join()));
+  async function* ag(o) { return class { #x = o; [yield 1] ; static [await 3] = 1; g() { return this.#x; } }; }
+  const g = ag(9); await g.next(); await 0;
+  out.push('async yield ' + await g.next('k').then((x) => x.done + Object.keys(x.value).join() + new x.value().g(), (e) => e.name));
+})().catch((e) => out.push('! ' + e)).then(() => out.push('end'));
+)JS";
+static const char* const kClassEvalAnswerScript = R"JS(
+var bad = [];
+`two 1,2,TypeError,TypeError,true,false,K,K,true
+mixins 2,1,|undefined12|gz2|z2,z1,zundefined
+twice true,true,Cannot initialize private methods of class anonymous twice on the same object
+static 1,2,1b,2b,TypeError
+loop 0TypeErrorTypeErrorTypeError,TypeError1TypeErrorTypeError,TypeErrorTypeError2TypeError,TypeErrorTypeErrorTypeError3
+declaration 0/true/D,0/true/D
+const inside TypeError: Assignment to constant variable.
+names a,[s],b1,N,d,e
+static name own1own1,own2own2
+nested 1,1|1,TypeError|TypeError,1|2,1|TypeError,TypeError
+this and arguments key2false,key2false
+keys number,z|string,z|3
+yield base,key,7,8,true,true,kk,1|base,key,7,8,true,true,kk,2
+yield throws intrue
+new.target undefinedF,undefinedF
+super pm,pm
+constructor constructor,Q,g1,constructor,Q,g1
+eval 5,5,true,false,false
+eval around 1,2
+tdz ReferenceError: Cannot access 'T' before initialization
+tdz key ReferenceError: Cannot access 'T' before initialization
+not a base TypeError: Class extends value 5 is not a constructor or null
+two lines Cannot read private member #x from an object whose class did not declare it
+stack thrower2;thrower2;
+many 4498500,0
+objects stay 0
+hot 399980000
+1 ReferenceError: Cannot access 'T' before initialization
+2 ReferenceError: Cannot access 'T' before initialization
+3 ReferenceError: Cannot access 'T' before initialization
+4 ReferenceError: Cannot access 'T' before initialization
+5 true
+6 true
+7 ReferenceError
+8 ReferenceError: Cannot access 'T' before initialization
+9 TypeError: Assignment to constant variable.
+10 function
+1 TypeError: Assignment to constant variable.
+2 true
+3 true
+4 TypeError: Assignment to constant variable.
+order h,m1,f1,s1,sf,f2,g,sf2,sv,blk,sv2,|,i1,h2,TypeError,x,z,y
+instanceof 10000,true
+await 1aw1,2aw2
+async yield true39
+end`.split("\n").forEach((w, i) => { if (out[i] !== w) bad.push(out[i] + ", not " + w); });
+)JS";
 static const char* const kPrivateSlotScript = R"JS(
 var bad = [];
 const t = (f, want) => { let r; try { r = String(f()); } catch (e) { r = e.message; } if (r !== want) bad.push(r + ", not " + want); };
@@ -99219,6 +99601,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr);
     ok &= runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr);
     ok &= runScriptRegressions("private members", {kPrivateSlotScript}, verifyIr);
+    ok &= runScriptRegressions("evaluations of a class", {kClassEvalScript, kClassEvalAnswerScript}, verifyIr);
     ok &= runScriptRegressions("stores in typed arrays", {kTypedStoreScript}, verifyIr);
     ok &= runScriptRegressions("names in with", {kWithCacheScript}, verifyIr);
     for (const bool own : {false, true}) {
