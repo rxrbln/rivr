@@ -126,9 +126,10 @@ static constexpr u32 OBJ_CTOR_META = 2097152;                                   
 static constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see hostKinds
 static constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
 // A prototype of a class or function that no lookup went through yet, so that no cache depends on it: OBJ_PROTO follows then
-static constexpr u32 OBJ_NEW_PROTO = 8388608;
+static constexpr u32 OBJ_NEW_PROTO = 33554432;
 // Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
 static constexpr u32 OBJ_ODD = 16777216;
+static_assert((OBJ_CTOR_META | OBJ_KEPT_META | OBJ_HOST_KIND | OBJ_ODD | OBJ_NEW_PROTO) == 31u * OBJ_CTOR_META, "flags of objects have bits of their own");
 static constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
 static constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 static constexpr u32 DICT_THRESHOLD = 32;
@@ -19009,7 +19010,7 @@ static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
   if (isTag(obj, TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(obj);
     if (idx != UINT32_MAX)
-      return idx < arr->len && !rt->isArrHole(arr, idx);
+      return (idx < arr->len && !rt->isArrHole(arr, idx)) || rt->arrOddElem(arr, idx, pid);
     if (pid == rt->propLength)
       return !(arr->flags & ARR_HOST_LIST);
     if (arr->flags & ARR_RE_MATCH)
@@ -89845,15 +89846,15 @@ function late() { try { switch (typeof inner) { case "undefined": return "u"; } 
 let calls = 0; const once = () => { calls++; return 5; };
 function effect() { switch (typeof once()) { case "string": return 1; case "object": return 2; case "number": return 3; } }
 function thrower() { switch (typeof null.x) { case "object": return 1; } }
-const all = [undefined, true, 1, 1.5, NaN, "", "x".repeat(99) + "y", sym, 1n, kind, class { }, px, null, {}, [], /x/, po, new String("")];
-let r = ""; for (let i = 0; i < 3000; i++) r = all.map(kind).join("") + all.map(x => dyn(x, () => "number", "symbol")).join("") + name() + late() + effect();
+const values = [undefined, true, 1, 1.5, NaN, "", "x".repeat(99) + "y", sym, 1n, kind, class { }, px, null, {}, [], /x/, po, new String("")];
+let r = ""; for (let i = 0; i < 3000; i++) r = values.map(kind).join("") + values.map(x => dyn(x, () => "number", "symbol")).join("") + name() + late() + effect();
 log(r, calls); try { thrower(); } catch (e) { log(e.name); }
-log(all.map(x => typeof x).join(), new Set(all.map(x => typeof x)).size, typeof 1 === "num" + "ber", typeof typeof 1);
+log(values.map(x => typeof x).join(), new Set(values.map(x => typeof x)).size, typeof 1 === "num" + "ber", typeof typeof 1);
 class M extends Array { constructor(r, c, f) { super(r); for (let i = 0; i < r; i++) { this[i] = new Array(c); for (let j = 0; j < c; j++) this[i][j] = f(i, j); } this.rows = r; this.cols = c; }
   get(i, j) { return this[i][j]; } set(i, j, v) { this[i][j] = v; return this; } div(v) { for (let i = 0; i < this.rows; i++) for (let j = 0; j < this.cols; j++) this.set(i, j, this.get(i, j) / v[i]); return this; } }
-let bad = 0; for (let n = 0; n < 400; n++) { const k = n % 4, m = new M(6, 5, (i, j) => k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1); const v = [1, 1, 1, 1, 1, 1]; m.div(v);
-  for (let i = 0; i < 6; i++) for (let j = 0; j < 5; j++) { const w = k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1; if (m[i][j] !== w && !(w === 0 && m[i][j] === 0)) bad++ < 3 && log(n, i, j, m[i][j], w); } }
-log("bad", bad);
+let wrong = 0; for (let n = 0; n < 400; n++) { const k = n % 4, m = new M(6, 5, (i, j) => k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1); const v = [1, 1, 1, 1, 1, 1]; m.div(v);
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 5; j++) { const w = k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1; if (m[i][j] !== w && !(w === 0 && m[i][j] === 0)) wrong++ < 3 && log(n, i, j, m[i][j], w); } }
+log("bad", wrong);
 bad = "";
 const all = out.join("\n"), want = `123334456777899999ddaaabbbdddddddddduReferenceError3 3000
 TypeError
@@ -90441,7 +90442,7 @@ ret ret ret
 TypeError TypeError
 TypeError TypeError
 TypeError TypeError
-own functionfunction,own numbernumber,own undefinednumber,resolve3,then3,then3,then3,then3,1,then3,then3,resolve3,then3,then3,then3,c3,d6,resolve3,then3,true,then3 `;
+own functionfunction,own numbernumber,own undefinednumber,resolve3,then3,then3,then3,then3,1,then3,then3,resolve3,then3,then3,then3,c3,d6,resolve3,then3,true,then3`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 })();
 }
@@ -92072,7 +92073,7 @@ var bad = [];
     T("hidden", [keys(hid()), J(Object.assign({}, hid())), J({ ...hid() }), J(Object.entries(hid())), J(hid()), hid().join(), [...hid()], hid().propertyIsEnumerable(1), 1 in hid()].join(" "), '02/02 {"0":1,"2":3} {"0":1,"2":3} [["0",1],["2",3]] [1,2,3] 1,2,3 1,2,3 false true');
     const a = ro(); wr(a, 1, 9); T("read only", a + E(() => { "use strict"; a[1] = 9; }) + Reflect.set(a, 1, 9) + Reflect.defineProperty(a, 1, { value: 9 }) + a, "1,2,3TypeErrorfalsetrue1,9,3");
     const g = acc(); wr(g, 1, 50); T("accessor", [g, rd(g, 1), sum(g), g.length, g.indexOf(100), g.map(x => x + 1), g.slice(1)].join(" "), "1,100,3 100 104 3 1 2,101,4 100,3");
-    const far = D([1, 2], 5, { get: () => 8, enumerable: true }); T("behind the end", [far.length, far.join("-"), keys(far), 4 in far, 5 in far].join(" "), "6 1-2----8 015/015 false true");
+    const far = D([1, 2], 5, { get: () => 8, enumerable: true }); T("behind the end", [far.length, far.join("-"), keys(far), 4 in far, 5 in far].join(" "), "6 1-2----8 015/015 false true"); T("own", [far.hasOwnProperty(5), Object.hasOwn(far, "5"), far.hasOwnProperty(4), acc().hasOwnProperty(1)].join(), "true,true,false,true");
     const f = fix(); f.length = 0; T("length", f.length + " " + E(() => { "use strict"; f.length = 1; }) + Reflect.deleteProperty(f, 1) + flags(f), "2 TypeErrorfalse0wec,1we,lengthw"); const h = hid(); h.length = 1; h.length = 3; T("cut", flags(h), "0wec,lengthw");
     const s = Object.seal([1, 2, 3]); s.length = 1; s[1] = 5; T("sealed", s + " " + E(() => D(s, 0, { enumerable: false })) + flags(D(s, 0, { writable: false })) + Object.isSealed(s) + Object.isFrozen(s), "1,5,3 TypeError0e,1we,2we,lengthwtruefalse");
     const z = Object.freeze(hid()); z[1] = 4; z.length = 0; T("frozen", z + flags(z) + Object.isFrozen(z) + E(() => D(z, 0, { value: 2 })) + Reflect.defineProperty(z, 0, { value: 1 }), "1,2,30e,1,2e,lengthtrueTypeErrortrue");
@@ -92460,7 +92461,7 @@ const T = {
   evals: () => { const f = () => eval("1 + f()"); return f(); },
   fnCtor: () => { globalThis.ff = new Function("return 1 + ff()"); return ff(); },
   stackProp: () => { Error.prepareStackTrace = (e, s) => { return String(new Error("x").stack); }; try { return typeof new Error("y").stack; } finally { delete Error.prepareStackTrace; } },
-  thenable: () => { const o = { get then() { const p = Promise.resolve(o), f = () => 0; p.then(f, f); return p; } }; try { Promise.resolve(o); } catch (e) { return e.name; } return 1; },
+  thenable: () => { const all = [], o = { get then() { const p = Promise.resolve(o); all.push(p); return p; } }; all.push(Promise.resolve(o)); for (const p of all) p.catch(() => 0); return 1; },  // one has the error
   async: () => { const f = async () => 1 + await f(); f().catch(() => 0); return 1; },
   ropes: () => { let s = "x".repeat(50); for (let i = 0; i < N; i++) s = i & 1 ? s + "ab".repeat(20) : "cd".repeat(20) + s; return s.charCodeAt(77) && s.length; },
   gcDeep: () => { let o = mk(N * 5, p => ({ p, a: [p] })); for (let i = 0; i < 2e5; i++) o = { o }; return typeof o; },
