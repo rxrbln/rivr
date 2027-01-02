@@ -89150,26 +89150,6 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 })();
 }
 )JS";
-// A promise whose constructor throws, in await and in return(). The results are those of node
-static const char* kAwaitCtorScript = R"JS(
-var bad;
-{
-const out = [];
-const B = Promise.resolve(4); let boom = true; Object.defineProperty(B, "constructor", { get() { if (boom) throw "ctor"; return Promise; } });
-async function hot(n) { let c = 0; for (let i = 0; i < n; i++) { try { for (const x of [1, 2]) await (i % 3 ? i : B); } catch (e) { c++; } finally { c += 1000; } } return c; }
-async function* ag() { try { yield 1; } catch (e) { out.push("in gen " + e); yield 2; } finally { out.push("fin"); } }
-(async () => { out.push(await hot(300)); const g = ag(); await g.next(); try { out.push(JSON.stringify(await g.return(B))); } catch (e) { out.push("ret " + e); } try { await ag().return(B); } catch (e) { out.push("start " + e); } try { await B; } catch (e) { out.push("caught " + e); } })();
-bad = "never ended";
-(async () => { for (let i = 0; i < 20000; i++) await i; bad = "";
-const all = out.join("\n"), want = `300100
-in gen ctor
-{"value":2,"done":false}
-start ctor
-caught ctor`;
-if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
-})();
-}
-)JS";
 // Named properties of arrays and of their prototypes. The results are those of node
 static const char* kArrPropsScript = R"JS(
 var bad;
@@ -89367,6 +89347,49 @@ const all = out.join("\n"), want = `123334456777899999ddaaabbbdddddddddduReferen
 TypeError
 undefined,boolean,number,number,number,string,string,symbol,bigint,function,function,function,object,object,object,object,object,object 8 true string
 bad 0`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// A promise whose constructor throws, in await and in return(). The results are those of node
+static const char* kAwaitCtorScript = R"JS(
+var bad;
+{
+const out = [];
+const B = Promise.resolve(4); let boom = true; Object.defineProperty(B, "constructor", { get() { if (boom) throw "ctor"; return Promise; } });
+async function hot(n) { let c = 0; for (let i = 0; i < n; i++) { try { for (const x of [1, 2]) await (i % 3 ? i : B); } catch (e) { c++; } finally { c += 1000; } } return c; }
+async function* ag() { try { yield 1; } catch (e) { out.push("in gen " + e); yield 2; } finally { out.push("fin"); } }
+(async () => { out.push(await hot(300)); const g = ag(); await g.next(); try { out.push(JSON.stringify(await g.return(B))); } catch (e) { out.push("ret " + e); } try { await ag().return(B); } catch (e) { out.push("start " + e); } try { await B; } catch (e) { out.push("caught " + e); } })();
+bad = "never ended";
+(async () => { for (let i = 0; i < 20000; i++) await i; bad = "";
+const all = out.join("\n"), want = `300100
+in gen ctor
+{"value":2,"done":false}
+start ctor
+caught ctor`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+})();
+}
+)JS";
+// Classes of characters whose ranges lie close together beyond U+0800. The results are those of node
+static const char* kDenseSetsScript = R"JS(
+var bad;
+{
+const out = []; let seed = 5; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+let wrong = 0, checks = 0;
+for (let k = 0; k < 300; k++) {
+  const span = 1 << (rnd(9) + 3), at = rnd(3) ? 0x700 + rnd(0x400) : 0x10000 + rnd(0xf0000), rs = [];
+  for (let i = rnd(12) + 1; i--;) { const lo = at + rnd(span); rs.push([lo, lo + (rnd(3) ? rnd(4) : rnd(200))]); }
+  if (rnd(5) === 0) rs.push([0x10ffff - rnd(70), 0x10ffff]);
+  const not = rnd(2), re = new RegExp("^[" + (not ? "^" : "") + rs.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("") + "]$", "u");
+  const chk = c => { if (c > 0x10ffff || c >= 0xd800 && c < 0xe000) return; checks++; if (re.test(String.fromCodePoint(c)) !== (rs.some(([a, b]) => c >= a && c <= b) !== !!not)) wrong++ || out.push(re.source + " " + c.toString(16)); };
+  for (const [a, b] of rs) for (let d = -2; d < 3; d++) { chk(a + d); chk(b + d); }
+  for (let i = 0; i < 100; i++) chk(at - 50 + rnd(span + 400));
+  for (const c of [0x7ff, 0x800, 0x801, 0xffff, 0x10000, 0x10fffe, 0x10ffff]) chk(c);
+}
+out.push("wrong " + wrong, checks);
+bad = "";
+const all = out.join("\n"), want = `wrong 0
+47980`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
@@ -100670,11 +100693,12 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
-    ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
+    ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
+    ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);

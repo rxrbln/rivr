@@ -186,6 +186,9 @@ struct ReCharSet {
   CpSet s;
   uint64_t full[4] = {0, 0, 0, 0}, part[4] = {0, 0, 0, 0};
   uint64_t low[32];
+  std::vector<uint64_t> dense;  // from `base` on, where the ranges beyond U+0800 lie close together
+  u32 base = 0;
+  bool below = false, above = false;  // what holds before and behind them
 
   explicit ReCharSet(CpSet set) : s(std::move(set)) {
     memset(low, 0, sizeof(low));
@@ -204,8 +207,31 @@ struct ReCharSet {
       else if (s.hasAny(lo, hi))
         VmReProg::setBit(part, (u8)b);
     }
+    makeDense();
   }
-  bool has(u32 c) const { return c < 0x800 ? low[c >> 6] >> (c & 63) & 1 : s.has(c); }
+  bool has(u32 c) const {
+    if (c < 0x800)
+      return low[c >> 6] >> (c & 63) & 1;
+    if (dense.empty())
+      return s.has(c);
+    const u32 at = c - base;
+    return c < base ? below : at >> 6 >= dense.size() ? above : dense[at >> 6] >> (at & 63) & 1;
+  }
+  void makeDense() {
+    const auto first = std::upper_bound(s.r.begin(), s.r.end(), 0x800u, [](u32 v, const auto& e) { return v <= e.second; });
+    if (first == s.r.end())
+      return;
+    below = first->first <= 0x800;
+    above = s.r.back().second == kUniMax;
+    base = below ? first->second + 1 : first->first;
+    const u32 end = above ? s.r.back().first : s.r.back().second + 1;
+    if (end <= base || ((end - base) >> 6) + 1 > (size_t)(s.r.end() - first) * 4)
+      return;
+    dense.assign(((end - base) >> 6) + 1, 0);
+    for (auto it = first + below; it != s.r.end(); ++it)
+      for (u32 c = it->first; c <= it->second && (c - base) >> 6 < dense.size(); c++)
+        dense[(c - base) >> 6] |= 1ull << ((c - base) & 63);
+  }
   bool ascii() const { return !(full[3] | part[3]); }
 };
 
