@@ -335,8 +335,6 @@ struct ModuleLoader {
         m.names.push_back(std::move(n));
       };
       own("<this>", false, true);
-      if (m.scope)
-        own(Compiler::kScriptGlobal, false, true);
       if (eval || all.count("__import_meta"))
         own("__import_meta", false, true);
       for (const std::string& name : order)
@@ -791,10 +789,6 @@ struct ModuleLoader {
       Upval* const u = rt.newUpval(m->names[i].lexical ? JS_TDZ : JS_UNDEF);
       m->cells.push_back(u);
       m->dirty = true;
-      if (m->names[i].name == Compiler::kScriptGlobal) {
-        u->val = rt.scriptScopeObj(m->scope);
-        JSRuntime::wbUpvalVal(u, u->val);
-      }
       if (m->names[i].name != "__import_meta")
         continue;
       JSObject* const meta = rt.newObject(0, nullptr);
