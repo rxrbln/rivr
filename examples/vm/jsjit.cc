@@ -90487,6 +90487,45 @@ for (let r = 0; r < 600; r++) {
 if (!bad && n + ' ' + sum !== '4800 137700') bad = n + ' ' + sum;
 }
 )JS";
+// An array with two names: one grows, the other is read. The results are those of node
+static const char* kAliasArrScript = R"JS(
+var bad = "";
+{
+const out = [], log = (...a) => out.push(a.join(" "));
+function rep(f, n = 2000) { let r; for (let i = 0; i < n; i++) r = f(i); return r; }
+function ints(a, b, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = i; s = (s + b[i]) | 0; s += b.length; } return s; }
+log(rep(() => { const a = [1, 2, 3]; return ints(a, a, 50); }), rep(() => ints([1], [5, 6, 7], 3)), ints([], [1], 4));
+function readInt(b, i) { let s = 0; for (let k = 0; k < 4; k++) s += b[i] === undefined ? 1000 : b[i] & 255; return s; }
+rep(() => readInt([1, 2, 3], 1)); log(readInt([1, 2, 3], 3), readInt([1, 2, 3], "1"), readInt([1, 2, 3], "length"), readInt([1, 2, 3], -1), readInt([1, 2, 3], 1.5), readInt([1, 2, 3], NaN), readInt([1, 2, 3], undefined));
+function grow(a, b, o, n) { let s = 0; for (let i = 0; i < n; i++) { o.a[o.a.length] = i * 3; s = (s * 7 + (b[i] & 1023)) | 0; } return s + ":" + a.length; }
+log(rep(() => { const a = [7, 8]; return grow(a, a, { a }, 40); }));
+function dbl(a, b, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = i + 0.25; s += b[i] * 2; } return s; }
+log(rep(() => { const a = []; return dbl(a, a, 50); }), rep(() => { const a = [1, 2, 3]; return dbl(a, a, 9); }));
+function objs(a, b, n) { let s = ""; for (let i = 0; i < n; i++) { a[i] = { v: i }; s += b[i].v; } return s; }
+log(rep(() => { const a = []; return objs(a, a, 20); }));
+function turn(a, b, c, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = i === 30 ? 0.5 : i; s += b[i] + b[i >> 1] + c[i & 1]; } return s; }
+log(rep(() => { const a = [1, 2]; return turn(a, a, [1, 2], 40); }));
+function cut(a, b, o, n) { let s = ""; for (let i = 0; i < n; i++) { a[a.length] = i; s = s + o + b[b.length - 1] + b[i]; } return s; }
+log(rep(j => { const a = []; let k = 0; return cut(a, a, { valueOf() { if (++k % 5 === 0) a.length = 2; return ""; } }, 14); }));
+function cut2(a, b, o, n) { let s = 0; for (let i = 0; i < n; i++) { a[a.length] = i + o; s += b[i] === undefined ? 100 : b[i]; } return s + ":" + a.length; }
+log(rep(j => { const a = [1, 2, 3]; let k = 0; return cut2(a, a, { valueOf() { if (++k === 9) { a.length = 1; a.push("x"); a.pop(); } return 1; } }, 20); }));
+function four(a, b, c, d, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = i; s += b[i] + c[i] + d[i]; d[i] = i * 2; s += a[i] - c[i]; } return s; }
+log(rep(() => { const a = [1, 2], z = [1, 1]; return four(a, a, z, z, 2) + four(a, a, a, a, 30); }));
+function into(a, b, n) { let s = 0; for (let i = 0; i < n; i++) { a[i] = b[i - 1] === undefined ? 1 : b[i - 1] + 1; s += b[i] ^ i; if (i === 20) a.length = 5, i = 4; if (s > 1e3) break; } return s + ":" + a.length; }
+log(rep(() => { const a = []; return into(a, a, 60); }));
+const all = out.join("\n"), want = `2503 27 1
+4000 8 12 4000 4000 4000 4000
+-530781502:42
+2475 76.5
+012345678910111213141516171819
+1190.5
+001122331undefined5undefined6undefined7undefined8undefined1undefined10undefined11undefined12undefined13undefined
+438:23
+1309
+1004:12`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101813,6 +101852,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("named properties of arrays in compiled code", {kArrSubScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
+    ok &= runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
