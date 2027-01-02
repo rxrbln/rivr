@@ -1180,6 +1180,9 @@ struct ElemIC {
   bool sawOther = false;  // the object was neither an array nor a typed array
   bool sawDeopt = false;
   bool noDeopt = false;
+  // For a cache that has seen several kinds: whether arrays are among them, and the last typed array of numbers
+  bool sawArr = false;
+  u8 taKind = 0xff;
   JSProto* owner = nullptr;
   u64 compiledFor = 0;  // what was seen() when the function was last compiled
   u64 seen() const { return (u64)kind << 8 | (u64)sawSparse | (u64)sawNonInt << 1 | (u64)sawNonNum << 2 | (u64)sawOob << 3 | (u64)sawI32 << 4 | (u64)sawBoxed << 5 | (u64)sawOther << 6; }
@@ -10908,6 +10911,10 @@ struct JSRuntime : JSIntrinsics {
   static void recElem(ElemIC* ic, u32 k) {
     if (!ic)
       return;
+    if (k == EK_ARR)
+      ic->sawArr = true;
+    else if (k <= TA_I8)
+      ic->taKind = (u8)k;
     if (ic->kind == IC_UNINIT)
       ic->kind = k;
     else if (ic->kind != k) {
@@ -77671,8 +77678,10 @@ struct JitLower {
             bool useHoistTa = !provenTa && taSrc >= 0 && hoistedTaKind[(u32)taSrc] == k;
             bool useHoistArr = !provenTa && !useHoistTa && taSrc >= 0 && (u32)taSrc < jf->nlocals && hoistedArr[(u32)taSrc] &&
                                (k == EK_ARR || k == IC_UNINIT) && (!isSet || hoistedArrWr[(u32)taSrc]);
-            if (useHoistArr && k == IC_UNINIT)
+            const bool manyKinds = k == IC_MEGA && eic->sawArr && !useHoistTa;  // arrays in line, and no exit for the others
+            if ((useHoistArr && k == IC_UNINIT) || manyKinds)
               k = EK_ARR;
+            const bool sawOther = eic->sawOther || manyKinds;
             bool isFastTaPath = !coldFb && k <= TA_I8 && ((provenTa && taSrc >= 0) || useHoistTa);
             Inst* obj = isFastTaPath ? nullptr : asBoxed(cur, vst.back());
             if (coldFb) {
@@ -78608,7 +78617,7 @@ struct JitLower {
                 Inst* iv = sext64(f, bF, ld(f, bF, addr, IT_W, 4, true, TC_ARR_DATA));
                 Inst* fv = iToF(f, bF, iv);
                 if (useDenseI32 && !useHoistArr && !useDenseCache && !startDenseCache && !retHoistInt &&
-                    !retHoistNumF64 && !retDenseNumF64 && !eic->sawSparse && !eic->sawOob && !eic->sawOther && !eic->noDeopt && canDeoptHere(vst.size(), &vidx)) {
+                    !retHoistNumF64 && !retDenseNumF64 && !eic->sawSparse && !eic->sawOob && !sawOther && !eic->noDeopt && canDeoptHere(vst.size(), &vidx)) {
                   br(f, bF, bM);
                   emitBailoutExit(bS, pc, vst.size(), &vidx, true);
                   cur = bM;
@@ -78642,7 +78651,7 @@ struct JitLower {
                 }
                 bool useElemDeopt = !useHoistArr && !useDenseCache && !startDenseCache && !retHoistInt &&
                                     !retHoistNumF64 && !retDenseNumF64 && !inlineHoleUndef && !eic->sawSparse &&
-                                    !eic->sawOob && !eic->sawOther && !eic->noDeopt && canDeoptHere(vst.size(), &vidx);
+                                    !eic->sawOob && !sawOther && !eic->noDeopt && canDeoptHere(vst.size(), &vidx);
                 if (useElemDeopt) {
                   condBr(f, bF, binC(f, bF, Op::Ne, rF, (i64)JS_HOLE), bM, bS, 999);
                   emitBailoutExit(bS, pc, vst.size(), &vidx, true);
@@ -78663,7 +78672,7 @@ struct JitLower {
               }
               bool idxJustReadSet = vidx.i32IdxInBnd || (bbI32RdArr == taSrc && bbI32RdIdxVal != nullptr && bbI32RdIdxVal == vidx.val);
               bool useSetElemDeopt = isSet && !didDenseApp && f->blocks.n < 400u && !useHoistArr && !useDenseCache && !startDenseCache && !useDenseI32 &&
-                                     !allowSparseSet && !eic->sawSparse && !eic->sawOob && !eic->sawOther && !eic->noDeopt &&
+                                     !allowSparseSet && !eic->sawSparse && !eic->sawOob && !sawOther && !eic->noDeopt &&
                                      vidx.eaId < 0 && !vidx.elidedClosure && canDeoptHere(vst.size() + 1, &vval);
               if (useSetElemDeopt || (isSet && useHoistArrI32 && idxJustReadSet && !useDenseCache && !startDenseCache && !eic->sawOob && !eic->sawNonInt && !eic->noDeopt &&
                                       canDeoptHere(vst.size() + 1, &vval) && vidx.eaId < 0 && !vidx.elidedClosure)) {
@@ -78705,9 +78714,31 @@ struct JitLower {
                 std::vector<Inst*> aeExtra = {idxW, valW};
                 rS = callColdAlloc(bS, vst.size(), getH(jf->isStrict ? H_SETE_STRICT : H_SETE), {rtA, obj, idxW, valW, kW(f, bS, (i64)(uintptr_t)eic)}, kValTy, &aeExtra);
               } else {
+                Inst* rT = nullptr;
+                Block *bTa = nullptr, *bEnd = nullptr;
+                if (manyKinds && eic->taKind <= TA_I8) {
+                  Inst* const isNum = isNumChk(bS, vidx);
+                  Block *bTag = f->newBlock(nullptr), *bIn = f->newBlock(nullptr), *bCall = f->newBlock(nullptr);
+                  bTa = f->newBlock(nullptr), bEnd = f->newBlock(nullptr);
+                  Inst* isTa = tagEq(f, bS, obj, TAG_TYPED);
+                  condBr(f, bS, isNum ? binW(f, bS, Op::And, isTa, isNum) : isTa, bTag, bCall, 999);
+                  Inst* tp = ptrOf(f, bTag, obj);
+                  condBr(f, bTag, binC(f, bTag, Op::Eq, ldOff(f, bTag, tp, (i64)offsetof(JSTypedArray, kind), IT_W, 4, false, TC_ANY), eic->taKind), bIn, bCall, 999);
+                  Inst* tl = zext64(f, bIn, ldOff(f, bIn, tp, (i64)offsetof(JSTypedArray, len), IT_W, 4, false, TC_ANY));
+                  Inst *at = asF64(bIn, vidx), *ti = fToI(f, bIn, at);
+                  condBr(f, bIn, binW(f, bIn, Op::And, binW(f, bIn, Op::LtU, ti, tl), bin(f, bIn, Op::FEq, IT_W, iToF(f, bIn, ti), at)), bTa, bCall, 999);
+                  rT = bitcastW(f, bTa, emitTaLoad(f, bTa, eic->taKind, emitTaAddr(f, bTa, ldOffPtr(f, bTa, tp, (i64)offsetof(JSTypedArray, data), TC_ANY), ti, eic->taKind), false));
+                  br(f, bTa, bEnd);
+                  bS = bCall;
+                }
                 Inst* idxW = asBoxed(bS, vidx);
                 std::vector<Inst*> aeExtra = {idxW};
                 rS = callColdAlloc(bS, vst.size(), getH(H_GETE), {rtA, obj, idxW, kW(f, bS, (i64)(uintptr_t)eic)}, kValTy, &aeExtra);
+                if (rT) {
+                  br(f, bS, bEnd);
+                  rS = phi2(f, bEnd, kValTy, rT, rS);
+                  bS = bEnd;
+                }
               }
               if (!retHoistInt && retHoistNumF64) {
                 if (rawUse) {
@@ -90878,6 +90909,38 @@ const MP = Object.getPrototypeOf(new Map().entries()), mnext = MP.next; MP.next 
 const it = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield 7; }; const other = list(...[1, 2]); Array.prototype[Symbol.iterator] = it; eq('iterator of arrays changed', other.length + other[0], 8);
 function* g() { const r = list(...(yield 1), yield 2); yield r.length; } const gi = g(); gi.next(); gi.next([1, 2]); eq('yield in it', gi.next(5).value, 3);
 )JS";
+// Places that see arrays and typed arrays, and arrays that the runtime fills
+static const char* kElemsScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b && !(a !== a && b !== b)) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+// One place reads arrays and typed arrays
+function sum(a, n) { let s = 0; for (let i = 0; i < n; i++) s += a[i & 3]; return s; }
+function put(a, n) { for (let i = 0; i < n; i++) a[i & 3] = i; return a[3]; }
+function at(a, i) { return a[i]; }
+const ints = [1, 2, 3, 4], half = [0.5, 1.5, 2.5, 3.5], text = ['a', 'b', 'c', 'd'];
+const u32 = new Uint32Array([1, 2, 3, 0xffffffff]), f64 = new Float64Array([0.5, 1, 2, NaN]), i8 = new Int8Array([-1, 2, 3, 4]), big = new BigInt64Array(4), f16 = typeof Float16Array === 'function' ? new Float16Array(4) : new Float32Array(4);
+for (let k = 0; k < 40; k++) {
+  eq('ints', sum(ints, 4000), 10000); eq('u32', sum(u32, 4000), 1000 * 4294967301); eq('half', sum(half, 4000), 8000); eq('i8', sum(i8, 4000), 8000); eq('f16', sum(f16, 4000), 0);
+  eq('text', sum(text, 4), '0abcd'); eq('f64', sum(f64, 4), NaN); eq('object', sum({0: 1, 1: 1, 2: 1, 3: 1}, 4000), 4000); eq('string', sum('1234', 4), '01234');
+  eq('put', put([0, 0, 0, 0], 4000), 3999); eq('put u8', put(new Uint8Array(4), 4000), 3999 & 255); eq('put nothing', put(new Uint8Array(2), 4000), undefined);
+  try { sum(big, 4); bad += 'no error; '; } catch (e) { eq('bigint', e.constructor.name, 'TypeError'); }
+}
+for (const [n, o, i, want] of [['end', ints, 4, undefined], ['end u32', u32, 4, undefined], ['before', u32, -1, undefined], ['not whole', u32, 1.5, undefined], ['a name', u32, '1', 2], ['NaN', u32, NaN, undefined], ['negative zero', u32, -0, 1], ['large', u32, 2 ** 53, undefined], ['a hole', [, 1], 0, undefined], ['infinite', ints, Infinity, undefined], ['a name of an array', ints, '2', 3], ['a name', ints, 'length', 4]])
+  for (let k = 0; k < 300; k++) eq(n, at(o, i), want);
+const buf = new ArrayBuffer(16, {maxByteLength: 64}), view = new Uint32Array(buf); view[3] = 7;
+for (let k = 0; k < 300; k++) at(view, 3); eq('resizable', at(view, 3), 7); buf.resize(8); eq('cut', at(view, 3), undefined); buf.resize(32); eq('grown', at(view, 3) + at(view, 7), 0);
+const gone = new Uint32Array(4); gone[1] = 5; eq('before the transfer', at(gone, 1), 5); structuredClone(gone.buffer, {transfer: [gone.buffer]}); eq('detached', at(gone, 1), undefined);
+// Arrays that the runtime makes: numbers, later other values
+const makers = {splice: () => [1, 2, 3, 4, 5].splice(1, 3), map: () => [1, 2, 3].map(x => x * 2), of: () => Array.of(1, 2, 3), rest: () => ((...a) => a)(1, 2, 3), mixed: () => ((...a) => a)(1, 'x', {}), half: () => [1, 2].map(x => x / 2), removed: () => ['a', {}, 1].splice(0, 2), none: () => [].splice(0), holes: () => [1, , 3].splice(0, 3), mapHoles: () => [1, , 3].map(x => x)};
+const total = a => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s; };
+for (const [n, f] of Object.entries(makers)) for (let k = 0; k < 300; k++) {
+  const a = f(), want = JSON.stringify(a), len = a.length;
+  const t = total(a); a.push({v: 1}); a[0] = 'text'; if (len && (a[0] !== 'text' || a[len].v !== 1)) bad += n + ' after other values; ';
+  if (JSON.stringify(f()) !== want || (n === 'splice' && t !== 9) || (n === 'map' && t !== 12) || (n === 'mixed' && t !== '1x[object Object]')) bad += n + '; ';
+}
+const kept = []; for (let i = 0; i < 20000; i++) kept.push([{i}].map(x => ({i: x.i})), [i, {i}].splice(1, 1), ((...a) => a)({i}));
+eq('objects in them live', kept.every((a, i) => a[0].i === (i / 3 | 0)), true);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -102208,6 +102271,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr);
     ok &= runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr);
     ok &= runScriptRegressions("spreads", {kSpreadScript}, verifyIr);
+    ok &= runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
