@@ -15087,7 +15087,7 @@ static JSVal arrLikeSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
   JSVal cmp = n > 0 ? a[0] : JS_UNDEF;
   if (cmp != JS_UNDEF && !isTag(cmp, TAG_FUNC))
     rt->throwTypeError("The comparison function must be either a function or undefined");
-  if (!isTag(th, TAG_ARR) || rt->arrHasOddElems(asPtr<JSArray>(th)))
+  if (!isTag(th, TAG_ARR) || rt->arrElemsRunScript(asPtr<JSArray>(th)))
     return arrLikeSort(rt, th, a, n);
   JSArray* arr = asPtr<JSArray>(th);
   const u32 len = arr->len;
@@ -87991,7 +87991,8 @@ var bad = [];
   T("not extensible", Array(7).fill("TypeError"), () => [a => a.shift(), a => a.splice(1, 1), a => a.splice(1, 0, 7, 8), a => a.unshift(0), a => a.fill(6), a => a.push(1), a => a.copyWithin(1, 0)].map(f => { try { f(Object.preventExtensions([1, , 3])); } catch (e) { return e.name; } })); T("frozen", ["TypeError", "1,2,3"], () => { const a = Object.freeze([1, 2, 3]); try { a.copyWithin(0, 1); } catch (e) { return [e.name, a + ""]; } });
   T("as a prototype", [false, 2, [], true, 5, "TypeError", [true, 8]], () => { "use strict"; const o = Object.create(Object.freeze([1, 2, 3])), r = [Reflect.set(o, 1, 5), o[1], Object.keys(o), Reflect.set(o, 7, 5), o[7]]; try { o[1] = 5; } catch (e) { r.push(e.name); } const q = Object.create(Object.defineProperty([1, 2], 1, { set(v) { r.push([this === q, v]); } })); q[1] = 8; return r; });
   T("fill", [[1, 4, 4], 1, 2, "6,6"], () => { const a = [1, 2, 3]; a.fill(4, { valueOf() { a.length = 2; return 1; } }); let n = 0; Object.defineProperty(Array.prototype, 1, { set() { n++; }, configurable: true }); const b = [1, , 3].fill(5), c = Object.keys(b).length; delete Array.prototype[1]; return [a, n, c, [1, 2].fill(6) + ""]; });
-  T("holes", ["1,9,3", [1, 9, 3], [9, 3]], () => { Array.prototype[1] = 9; try { const h = [1, , 3], [, ...r] = h; return [String(h), rest.apply(null, h), r]; } finally { delete Array.prototype[1]; } }); }
+  T("holes", ["1,9,3", [1, 9, 3], [9, 3]], () => { Array.prototype[1] = 9; try { const h = [1, , 3], [, ...r] = h; return [String(h), rest.apply(null, h), r]; } finally { delete Array.prototype[1]; } });
+  T("sort", [[0, 1, 3], [3, 1, 0], [0, 1, 3, 1], "0,1,2"], () => { Array.prototype[1] = 0; try { const k = [3, , 1], own = [3, , 1].sort(); return [[3, , 1].sort(), [3, , 1].sort((a, b) => b - a), [...k.toSorted(), k.sort()[1]], Object.keys(own).join()]; } finally { delete Array.prototype[1]; } }); }
 )JS";
 
 // Properties that come and go while a for-in loop runs
