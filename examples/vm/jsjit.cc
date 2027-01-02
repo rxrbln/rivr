@@ -158,7 +158,8 @@ static constexpr u32 TA_BUFFER = 8, TA_CUSTOM_PROTO = 16, TA_HAS_VIEWS = 32;  //
 static constexpr u32 TA_OOB = 64, TA_RESIZABLE = 128, TA_TRACKS = 256;
 static constexpr u32 STR_ASCII = 8, STR_HAS_U16 = 16, STR_HAS_HASH = 32, STR_BUF = 64, STR_BUF_TAIL = 128,
                      STR_BUF_SHARED = 256, STR_BKT_SHIFT = 9, STR_ROPE = 4096, STR_ROPE_ASCII = 8192,
-                     STR_BUF_OWNED = 16384, STR_LIT_ATOM = 32768;
+                     STR_BUF_OWNED = 16384, STR_LIT_ATOM = 32768,
+                     STR_PART = 65536;  // with STR_BUF: begins within the buffer JSString::chunk
 static constexpr u32 CL_CTOR = 256, CL_NEW_ONLY = 512, CL_STACK = 1024, UV_STACK = 2048, CL_STACK_HO = 4096;
 static constexpr u32 CL_OWN_PROPS = 8192;   // name and length are in props like other properties, or deleted
 static constexpr u32 CL_FOLDED = 1u << 20;  // the compiler saw it as the only closure of its function
@@ -720,6 +721,7 @@ struct JSString {
       JSString* right;
       JSString* tail;
     } rope;
+    StrChunk* chunk;
   };
 };
 static_assert(std::is_standard_layout_v<JSString>, "JSString must be standard layout");
@@ -729,6 +731,10 @@ static_assert(sizeof(JSString) == 48, "JSString must stay 48 bytes");
 static_assert(sizeof(JSString) == 44, "JSString must stay 44 bytes on 32-bit");
 #endif
 using StrSlabPool = VmAlignedSlabPool<JSString, 65536u, false, true, true>;
+// The buffer of a string with STR_BUF
+static inline StrChunk* strChunk(const JSString& s) {
+  return s.flags & STR_PART ? s.chunk : reinterpret_cast<StrChunk*>(s.data - offsetof(StrChunk, buf));
+}
 // Appends to the text that begins at `begin`; the two halves of a character that meet there become one of four bytes
 static inline char* jsStrPut(const char* begin, char* out, const char* p, u32 len) {
   if (utf8::is_half(p, len, true) && out - begin >= 3 && utf8::is_half(out - 3, 3, false)) {
@@ -2758,7 +2764,7 @@ struct JSRuntime : JSIntrinsics {
 
   inline void freeStrData(JSString& s) {
     if (s.flags & STR_BUF) {
-      StrChunk* ch = reinterpret_cast<StrChunk*>(s.data - offsetof(StrChunk, buf));
+      StrChunk* ch = strChunk(s);
       u32 bkt = (s.flags >> STR_BKT_SHIFT) & 7u;
       if (__builtin_expect(!(s.flags & STR_BUF_SHARED), 1) || ch->decRef()) {
         if (bkt)
@@ -5936,7 +5942,7 @@ struct JSRuntime : JSIntrinsics {
                   return false;
                 if (fl & STR_BUF) {
                   if (s.data) {
-                    StrChunk* ch = reinterpret_cast<StrChunk*>(s.data - offsetof(StrChunk, buf));
+                    StrChunk* ch = strChunk(s);
                     u32 bkt = (fl >> STR_BKT_SHIFT) & 7u;
                     if (__builtin_expect(!(fl & STR_BUF_SHARED), 1) ||
                         (__atomic_sub_fetch(&ch->refCount, 1u, __ATOMIC_ACQ_REL) & 0x0fffffffu) == 0) {
@@ -6561,7 +6567,7 @@ struct JSRuntime : JSIntrinsics {
     if (__builtin_expect(s->flags & STR_ROPE, 0))
       gcStrQ.push_back(s);
     else if (s->len > STR_INLINE_MAX)
-      gcMarkedElems += s->len;
+      gcMarkedElems += s->flags & STR_PART ? s->len / (s->chunk->refCount & 0x0fffffffu) : s->len;
   }
   void markStr(JSString* s) {
     if (!s || (s->flags & GC_PIN) || !StrSlabPool::testAndSetMark(s))
@@ -9920,6 +9926,44 @@ struct JSRuntime : JSIntrinsics {
       return strPool.popFree();
     return refillStrSlot(mayCollect);
   }
+  // Room for a text and the zero behind it
+  char* newStrBuf(u32 len, u32& flags) {
+    StrChunk* ch;
+    if (len <= MAX_POOL_STR_CAP) {
+      ch = buffer([&] { return smallStrPool.alloc(len); });
+    } else {
+      ch = mallocBuffer<StrChunk>(offsetof(StrChunk, buf) + (size_t)len + 1);
+      ch->cap = len;
+      ch->initRef(0);
+    }
+    ch->used = len;
+    ch->buf[len] = '\0';
+    flags = STR_BUF | (ch->bucket() << STR_BKT_SHIFT);
+    return ch->buf;
+  }
+  // A part of an ASCII string, which the caller holds. It shares the buffer if that is not much longer than the part, so
+  // that a text from which one word after the other is cut off is copied a few times only
+  JSString* partOf(JSString* s, u32 from, u32 len) {
+    if (len == s->len) {
+      if (s->flags & STR_BUF_OWNED)  // it may not grow in place any more
+        s->flags &= ~STR_BUF_OWNED;
+      return s;
+    }
+    if (len <= SMALL_STR_CAP || !(s->flags & STR_BUF) || strChunk(*s)->cap / 8 > len)
+      return newStringRaw(s->data + from, len, false, true);
+    JSString* r = allocStrSlot();
+    StrChunk* ch = strChunk(*s);
+    ch->incRef();
+    s->flags = (s->flags & ~STR_BUF_OWNED) | STR_BUF_SHARED;
+    r->data = s->data + from;
+    r->chunk = ch;
+    r->len = len;
+    r->hash = 0;
+    r->cachedPid = ~0u;
+    r->flags = GC_LIVE | STR_BUF | STR_BUF_SHARED | STR_PART | STR_ASCII | (ch->bucket() << STR_BKT_SHIFT);
+    StrSlabPool::markDirty(r);
+    return r;
+  }
   JSString* newStringRawHash(const char* p, u32 len, u32 h, bool pin = false) {
     if (len == 0 && emptyStr)
       return emptyStr;
@@ -9932,20 +9976,11 @@ struct JSRuntime : JSIntrinsics {
       static constexpr uint64_t kZero[3] = {0, 0, 0};
       memcpy(s->inlineBuf, kZero, sizeof(kZero));
       s->data = s->inlineBuf;
-    } else if (len <= MAX_POOL_STR_CAP) {
-      allocBytes += len;
-      StrChunk* ch = buffer([&] { return smallStrPool.alloc(len); });
-      ch->used = len;
-      s->data = ch->buf;
-      s->data[len] = '\0';
-      bufFlag = STR_BUF | (ch->bucket() << STR_BKT_SHIFT);
     } else {
       if (len > kMaxStrLen)
         throwRangeError("Invalid string length");
       allocBytes += len;
-      char* mem = mallocBuffer<char>((size_t)len + 1);
-      s->data = mem;
-      s->data[len] = '\0';
+      s->data = newStrBuf(len, bufFlag);
     }
     if (len)
       memcpy(s->data, p, len);
@@ -10070,17 +10105,8 @@ struct JSRuntime : JSIntrinsics {
     s->flags = 0;
     allocBytes += len;
     u32 bufFlag = 0;
-    char* mem = nullptr;
-    if (len <= MAX_POOL_STR_CAP) {
-      StrChunk* ch = buffer([&] { return smallStrPool.alloc(len); });
-      ch->used = len;
-      mem = ch->buf;
-      bufFlag = STR_BUF | (ch->bucket() << STR_BKT_SHIFT);
-    } else {
-      mem = mallocBuffer<char>((size_t)len + 1);
-    }
+    char* mem = newStrBuf(len, bufFlag);
     memcpy(mem, p, len);
-    mem[len] = '\0';
     s->data = mem;
     bool isAsc = knownAscii;
     if (!isAsc) {
@@ -10131,18 +10157,9 @@ struct JSRuntime : JSIntrinsics {
       s->flags = (s->flags & ~(STR_ROPE | STR_ROPE_ASCII)) | (isAsc ? STR_ASCII : 0u);
       return s->data;
     }
-    char* dst = nullptr;
     u32 bufFlag = 0;
-    if (len <= MAX_POOL_STR_CAP) {
-      StrChunk* ch = buffer([&] { return smallStrPool.alloc(len); });
-      ch->used = len;
-      dst = ch->buf;
-      bufFlag = STR_BUF | (ch->bucket() << STR_BKT_SHIFT);
-    } else {
-      dst = mallocBuffer<char>((size_t)len + 1);
-    }
+    char* dst = newStrBuf(len, bufFlag);
     jsStrCopyRope(s, dst);
-    dst[len] = '\0';
     allocBytes += len;
     if (StrSlabPool::isMarkedBit(s))
       oldTextGrowth += len;
@@ -20857,7 +20874,7 @@ struct ReRun {
     if (ascii) {
       if (from == 0 && (size_t)to == s.size())
         return fromPtr(TAG_STR, str);
-      return fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from), false, true));
+      return fromPtr(TAG_STR, rt->partOf(str, (u32)from, (u32)(to - from)));
     }
     const JSRuntime::MatchText& t = text();
     s = t.text;
@@ -21668,7 +21685,8 @@ static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       part = s.substr(from, to - from);
     rt->arrAppend(out, from == 0 && to == s.size() ? roots[0]
                        : units                     ? fromPtr(TAG_STR, rt->newString(part))
-                                                   : fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from), false, ascii)));
+                       : ascii                     ? fromPtr(TAG_STR, rt->partOf(str, (u32)from, (u32)(to - from)))
+                                                   : fromPtr(TAG_STR, rt->newStringRaw(s.data() + from, (u32)(to - from))));
     return out->len < lim;
   };
   std::string halves;
@@ -38627,7 +38645,7 @@ static inline JSString* allocStrFast(JSRuntime* rt) {
   s->cachedPid = ~0u;
   return fromPtr(TAG_STR, s);
 }
-static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n64) {
+static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n64, JSVal of) {
   u32 n = (u32)n64;
   if (n <= 8)
     return hostStrSlice8(rt, p, n);
@@ -38635,7 +38653,7 @@ static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n64) {
     return hostStrSlice16(rt, p, n);
   if (__builtin_expect(n <= STR_INLINE_MAX, 1))
     return hostStrSlice23(rt, p, n);
-  return fromPtr(TAG_STR, rt->newStringRaw(p, n));
+  return fromPtr(TAG_STR, rt->partOf(asPtr<JSString>(of), (u32)(p - asPtr<JSString>(of)->data), n));
 }
 static JSVal js_str_slice(JSRuntime* rt, JSVal strVal, JSVal a0, JSVal a1, uintptr_t isSubstr) {
   JSString* s = asPtr<JSString>(strVal);
@@ -38657,7 +38675,7 @@ static JSVal js_str_slice(JSRuntime* rt, JSVal strVal, JSVal a0, JSVal a1, uintp
     en = clampIdx(en, len);
   }
   if (s->flags & STR_ASCII)
-    return en > st ? hostStrSliceAscii(rt, s->data + st, (u32)(en - st)) : fromPtr(TAG_STR, rt->emptyStr);
+    return en > st ? hostStrSliceAscii(rt, s->data + st, (u32)(en - st), strVal) : fromPtr(TAG_STR, rt->emptyStr);
   return fromPtr(TAG_STR, rt->newString(rt->strU16Slice(s, st, en)));
 }
 static JSVal js_str_charcodeat(JSRuntime* rt, JSVal strVal, JSVal idxVal) {
@@ -53237,7 +53255,7 @@ struct JitLower {
         {"js_pack_i32_arr", (void*)&js_pack_i32_arr, IT_VOID, 2, {IT_W, IT_W}},
         {"js_stamp_arr_obj_mono", (void*)&js_stamp_arr_obj_mono, IT_W, 3, {IT_W, IT_W, IT_W}},
         {"js_str_slice", (void*)&js_str_slice, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
-        {"js_str_slice_ascii", (void*)&hostStrSliceAscii, kValTy, 3, {IT_W, IT_W, IT_W}},
+        {"js_str_slice_ascii", (void*)&hostStrSliceAscii, kValTy, 4, {IT_W, IT_W, IT_W, kValTy}},
         {"js_str_append_owned", (void*)&js_str_append_owned, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_str_charcodeat", (void*)&js_str_charcodeat, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_str_charat", (void*)&js_str_charat, kValTy, 3, {IT_W, kValTy, kValTy}},
@@ -81215,7 +81233,7 @@ struct JitLower {
                     condBr(f, bShortHit, binW(f, bShortHit, Op::Eq, ldVal(f, bShortHit, ep, TC_HASH_DATA), key), bShortOk, bSlice, 900);
                     phiVals.push_back(boxPtr(f, bShortOk, ldOffPtr(f, bShortOk, ep, (i64)offsetof(JSRuntime::ShortStrEnt, s), TC_HASH_DATA), TAG_STR));
                     br(f, bShortOk, bM);
-                    phiVals.push_back(callColdAlloc(bSlice, vst.size(), getH(H_STRSLICE_ASCII), {rtA, ptr, sl}));
+                    phiVals.push_back(callColdAlloc(bSlice, vst.size(), getH(H_STRSLICE_ASCII), {rtA, ptr, sl, tv}));
                     br(f, bSlice, bM);
                     phiVals.push_back(callColdAlloc(bSub, vst.size(), getH(H_STRSLICE), {rtA, tv, args[0], args[1], kW(f, bSub, isSubstr ? 1 : 0)}));
                     br(f, bSub, bM);
@@ -89993,6 +90011,24 @@ t("await", () => { const f = async n => n ? (await 0, 1) : f(1); return typeof f
 t("gen 2000", () => { function* g(n) { if (n) yield* g(n - 1); yield n; } let s = 0; for (const x of g(1000)) s += x; return s; });
 t("regexp", () => /(a|b)*c/.test("ab".repeat(50000) + "c"));
 t("sort", () => { const f = n => n ? [1, 2].sort(() => f(n - 1) * 0)[0] + 0 : 0; return f(1000); });
+)JS";
+
+// Long parts of a string share its text, which has to stay as it was whatever happens to the whole
+static const char* const kStringPartScript = R"JS(
+var bad = []; const check = (n, ok) => { if (!ok) bad.push(n); };
+let s = ""; const parts = [];
+for (let i = 0; i < 3000; i++) { s += "line " + i + ";"; if (i % 50 === 0) parts.push([s.length, s.slice(3), s.substring(0, s.length - 1), s.slice(0), s.trim(), s.split("0;")[0], /^.*[0-9]/.exec(s)[0]]); }
+const whole = s; s = null;
+for (let k = 0; k < 20; k++) { const junk = []; for (let i = 0; i < 2e3; i++) junk.push("x".repeat(200) + i); }
+parts.forEach(([n, a, b, c, d, e, f], i) => { const w = whole.slice(0, n); check("part " + i, a === w.slice(3) && a.length === n - 3 && b + ";" === w && c === w && d === w && e === w.split("0;")[0] && f === b); });
+const m = new Map(parts.map(p => [p[1], p[0]])), o = {};
+for (const p of parts) o[p[2]] = 1;
+check("keys", parts.every(p => m.get([...p[1]].join("")) === p[0]) && Object.keys(o).every((k, i) => k === parts[i][2]));
+let g = whole.slice(5); const h = g; g += "tail";
+check("appended", h === whole.slice(5) && g === h + "tail" && (h.slice(1) + "!").endsWith("2999;!"));
+let b = ""; for (let i = 0; i < 400; i++) { b += "ab"; if (i === 300) { const all = b.slice(0), rest = b.slice(1); for (let k = 0; k < 9000; k++) b += "c"; check("builder", all === "ab".repeat(301) && rest === all.slice(1)); } }
+check("numbers", parseInt(whole.slice(5)) === 0 && Number((" 12" + " ".repeat(300) + "9").slice(0, -1)) === 12);
+let cut = "token ".repeat(20000), n = 0; while (cut) { cut = cut.slice(6); n++; if (n === 7000) check("cut", cut.length === 13000 * 6 && cut.endsWith("token ")); } check("count", n === 20000);
 )JS";
 
 // Each of them comes to the end of the stack, or nearly: a value or a RangeError, but the program goes on
@@ -100084,6 +100120,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
     };
     ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
+    ok &= runScriptRegressions("parts of strings", {kStringPartScript}, verifyIr);
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
     ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);

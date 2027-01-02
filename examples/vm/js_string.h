@@ -61,7 +61,7 @@ struct StrCall {
     if (from == 0 && to >= len())
       return roots[0];
     if (ascii())
-      return fromPtr(TAG_STR, rt->newStringRaw(self()->data + from, (u32)(to - from)));
+      return fromPtr(TAG_STR, rt->partOf(self(), (u32)from, (u32)(to - from)));
     return fromPtr(TAG_STR, rt->newString(rt->strU16Slice(self(), from, to)));
   }
 };
@@ -221,7 +221,7 @@ static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const std::string_view s = c.text(), t = trimWs(s, Head, Tail);
   if (t.size() == s.size())
     return c.done(c.roots[0]);
-  return c.done(fromPtr(TAG_STR, rt->newStringRaw(t.data(), (u32)t.size())));
+  return c.done(fromPtr(TAG_STR, c.ascii() ? rt->partOf(c.self(), (u32)(t.data() - s.data()), (u32)t.size()) : rt->newString(t)));
 }
 
 // Locale: the methods that take a language, whose rules differ for a few

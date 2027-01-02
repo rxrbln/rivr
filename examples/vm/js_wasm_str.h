@@ -6,7 +6,7 @@
 // a trap. References that they were called with are on the stack, where a collection finds them, strings are rooted.
 #pragma once
 
-static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n);
+static JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n, JSVal of);
 
 // What a module is compiled with
 struct WasmCompileOptions {
@@ -102,7 +102,7 @@ static uint64_t substring(WasmCtx* ctx, void* ud, uint64_t ref, uint32_t start, 
   GcFrame gf{rt->gcTop, &v, 1};
   rt->gcTop = &gf;
   const std::string_view text = strView(s);
-  JSString* part = (s->flags & STR_ASCII) ? asPtr<JSString>(hostStrSliceAscii(rt, text.data() + start, end - start))
+  JSString* part = (s->flags & STR_ASCII) ? asPtr<JSString>(hostStrSliceAscii(rt, text.data() + start, end - start, fromPtr(TAG_STR, s)))
                                           : rt->newString(rt->strU16Slice(s, start, end));
   rt->gcTop = gf.prev;
   return refOf(rt, part);
