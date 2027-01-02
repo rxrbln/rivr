@@ -907,6 +907,31 @@ bool validateModule(const Module& mod, std::string* err) {
     return (sub >= 107 && sub <= 109) || (sub >= 139 && sub <= 141) || (sub >= 171 && sub <= 173) ||
            (sub >= 203 && sub <= 205);
   };
+  auto isSimdUnassigned = [](uint32_t sub) -> bool {
+    switch (sub) {
+    case 0x9a:
+    case 0xa2:
+    case 0xa5:
+    case 0xa6:
+    case 0xaf:
+    case 0xb0:
+    case 0xb2:
+    case 0xb3:
+    case 0xb4:
+    case 0xbb:
+    case 0xc2:
+    case 0xc5:
+    case 0xc6:
+    case 0xcf:
+    case 0xd0:
+    case 0xd2:
+    case 0xd3:
+    case 0xd4:
+    case 0xe2:
+    case 0xee: return true;
+    default: return false;
+    }
+  };
   auto isSimdToScalarSubop = [](uint32_t sub) -> bool {
     return sub == 83 || sub == 99 || sub == 100 || sub == 131 || sub == 132 || sub == 163 || sub == 164 || sub == 195 ||
            sub == 196;
@@ -2207,6 +2232,8 @@ bool validateModule(const Module& mod, std::string* err) {
         } else if (isSimdUnarySubop(subop)) {
           if (!unop(ValType::V128, ValType::V128))
             return fail("SIMD unary op operand type mismatch");
+        } else if (isSimdUnassigned(subop)) {
+          return fail("invalid SIMD opcode");
         } else {
           if (!binop(ValType::V128, ValType::V128))
             return fail("SIMD binary op operand type mismatch");
