@@ -9266,10 +9266,10 @@ static const JSArray* watched;
 // The value of ?? in compiled code: a boolean from its right side says nothing about the left one
 static const char* const kNullishValueScript = R"JS(
 var bad = [];
-const o = {}, vals = [o, null, 1, "x", o, undefined, 0, true, o], wants = [o, true, 1, "x", o, true, 9, true, o];
+const o = {}, given = [o, null, 1, "x", o, undefined, 0, true, o], wants = [o, true, 1, "x", o, true, 9, true, o];
 for (const e of ["(x ?? !x) || 9", "((x ?? x) ?? !x) || 9"]) {
   const f = new Function("x", "return " + e);
-  for (let i = 0; i < 6000; i++) { const r = f(vals[i % 9]); if (r !== wants[i % 9]) { bad.push(e + " of value " + i % 9 + " is " + String(r)); break; } }
+  for (let i = 0; i < 6000; i++) { const r = f(given[i % 9]); if (r !== wants[i % 9]) { bad.push(e + " of value " + i % 9 + " is " + String(r)); break; } }
 }
 )JS";
 // A condition says the same as its value, and asks the same operands in the same order
@@ -17388,7 +17388,8 @@ struct TestGroups {
     ok &= TEST_GROUP(runOldStackRegressions());
     ok &= TEST_GROUP(runOldWordRegressions());
     ok &= TEST_GROUP(runLetGoRegressions(verifyIr));
-    ok &= TEST_GROUP(runScriptRegressions("conditions", {kNullishValueScript, kCondScript}, verifyIr, nullptr, 2));
+    ok &= TEST_GROUP(runScriptRegressions("conditions", {kCondScript}, verifyIr, nullptr, 2));
+    ok &= TEST_GROUP(runScriptRegressions("values of ??", {kNullishValueScript}, verifyIr));
     ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
     ok &= TEST_GROUP(runHostKindRegressions(verifyIr));
