@@ -19695,6 +19695,14 @@ static void argsFromArrayLike(JSRuntime* rt, JSVal list, std::vector<JSVal>& out
   rt->gcTop = gf.prev;
 }
 static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t argc, JSVal* args, CallIC* ic);
+// One after the other: these were stored that way just before, and a wider load would wait for all of the stores
+static inline void copyFewVals(const JSVal* from, u32 n, JSVal* to) {
+  for (u32 i = 0; i < n; i++) {
+    JSVal v = from[i];
+    asm volatile("" : "+r"(v));
+    to[i] = v;
+  }
+}
 // Calls with copies of two lists of arguments, which the callee may change
 static JSVal callWithCopy(JSRuntime* rt, JSVal callee, JSVal thisVal, const JSVal* head, u32 nHead, const JSVal* tail = nullptr, u32 nTail = 0) {
   constexpr u32 kFew = 16;  // on the stack
@@ -19706,8 +19714,13 @@ static JSVal callWithCopy(JSRuntime* rt, JSVal callee, JSVal thisVal, const JSVa
     many.resize(n);
     args = many.data();
   }
-  std::copy_n(head, nHead, args);
-  std::copy_n(tail, nTail, args + nHead);
+  if (n > kFew) {
+    std::copy_n(head, nHead, args);
+    std::copy_n(tail, nTail, args + nHead);
+  } else {
+    copyFewVals(head, nHead, args);
+    copyFewVals(tail, nTail, args + nHead);
+  }
   JSVal roots[2] = {callee, thisVal};
   GcFrame gf{rt->gcTop, roots, 2};
   GcFrame gfArgs{&gf, args, n};
@@ -38513,7 +38526,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     if (__builtin_expect(sid == 0, 0))
       sid = makeArgsShape(rt, (u32)argc, strict);
     JSObject* o = rt->newObject(sid, rt->objProto);
-    std::copy_n(args, argc, o->slots);
+    copyFewVals(args, argc, o->slots);
     JSVal* sl = o->slots + argc;
     *sl++ = fromNum((double)argc);
     if (!strict)
@@ -38783,6 +38796,8 @@ static JSVal withItemsOf(JSRuntime* rt, JSArray* a, Fn&& fn) {
       args[i] = rt->arrGetAt(a, i);
   else
     std::copy_n(a->data, n, args);
+  else
+    copyFewVals(a->data, n, args);
   GcFrame gf{rt->gcTop, args, n};
   rt->gcTop = &gf;
   const JSVal r = fn(args, n);
