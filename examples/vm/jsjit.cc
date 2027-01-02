@@ -14930,6 +14930,14 @@ static double jsRound(double x) {
   return std::floor(x + 0.5);
 }
 
+// The library is off by one place for many cubes: one step with the exact rest corrects it
+static double jsCbrt(double x) {
+  const double t = std::cbrt(x);
+  if (!std::isfinite(t) || t == 0.0)
+    return t;
+  const double hi = t * t, lo = std::fma(t, t, -hi);
+  return t - (std::fma(hi, t, -x) + lo * t) / (3.0 * hi);
+}
 template <double (*Fn)(double)>
 static JSVal natMath1(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromNum(n ? Fn(rt->toNumberVal(a[0])) : std::nan(""));
@@ -34065,7 +34073,7 @@ void JSRuntime::initBuiltins() {
                     {"log2", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log2(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
                     {"log10", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log10(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
                     {"log1p", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::log1p(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
-                    {"cbrt", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::cbrt(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
+                    {"cbrt", natMath1<jsCbrt>, 1},
                     {"sinh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::sinh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
                     {"cosh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::cosh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
                     {"tanh", [](JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return fromNum(n ? std::tanh(rt->toNumberVal(a[0])) : std::nan("")); }, 1},
