@@ -97,7 +97,6 @@ struct VmReProg {
   size_t minMatchLen = 0;
 
   mutable u32 execCount = 0;
-  mutable u64 work = 0;  // of the matcher that interprets
   mutable bool jitTried = false;
   mutable VmReJitFn jitFn = nullptr;
 
