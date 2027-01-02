@@ -20,6 +20,13 @@
 //   returns >= 0 (match end offset, grps[0..2*ngroups+1] filled), -1 (no match), -2 (fallback)
 using VmReJitFn = int64_t (*)(const char* s, size_t len, size_t from, int64_t mode, int32_t* grps);
 
+// Characters whose bytes are all the same but for the last one
+struct VmReTail {
+  static constexpr size_t kMost = 4;  // that are worth code in line
+  u32 key;                            // the bytes before it, the first one in the highest place
+  u32 bytes;                          // in all
+  uint64_t last;                      // what the lowest 6 bits of the last one can be
+};
 struct VmReNode {
   enum Kind : u8 {
     Empty,
@@ -55,6 +62,7 @@ struct VmReNode {
   uint64_t mask[4] = {0, 0, 0, 0};
   uint64_t part[4] = {0, 0, 0, 0};
   const void* set = nullptr;  // for VmReProg::setStep where `part` holds
+  std::vector<VmReTail> tails;  // the same for compiled code, if there are any
   std::vector<u32> kids;
 };
 
@@ -878,15 +886,34 @@ struct VmReJitBuilder {
     Block *bCall = f->newBlock(nullptr), *bPart = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
     B.br(bFull, bJoin);
     B.condBr(bRest, emitTestMask(bRest, ch, n.part), bCall, failB);
-    Inst* step = emitSetStep(bCall, p, n);
-    B.condBr(bCall, B.cmp(bCall, Op::Ne, step, B.cW(bCall, 0)), bPart, failB);
+    Inst* step = emitSetStep(bCall, p, ch, n, bPart, failB);
     Inst* pPart = B.bin(bPart, Op::Add, IT_W, p, step);
     B.br(bPart, bJoin);
     b = bJoin;
     return B.phi2(bJoin, IT_W, pFull, pPart);
   }
-  Inst* emitSetStep(Block* b, Inst* p, const VmReNode& n) {
-    return B.call(b, getSetStep(), IT_W, {B.cW(b, (i64)(uintptr_t)n.set), B.bin(b, Op::Add, IT_W, argS, p)});
+  // The bytes of the character at p, which begins with ch, if it is in the set
+  Inst* emitSetStep(Block* b, Inst* p, Inst* ch, const VmReNode& n, Block* yesB, Block* noB) {
+    Inst* at = B.bin(b, Op::Add, IT_W, argS, p);
+    if (n.tails.empty() || T.wordBits() < 64) {
+      Inst* step = B.call(b, getSetStep(), IT_W, {B.cW(b, (i64)(uintptr_t)n.set), at});
+      B.condBr(b, B.cmp(b, Op::Ne, step, B.cW(b, 0)), yesB, noB);
+      return step;
+    }
+    const u32 len = n.tails[0].bytes;
+    Inst* step = B.cW(b, (i64)len);
+    Block* bIn = f->newBlock(nullptr);
+    B.condBr(b, B.cmp(b, Op::LeU, B.bin(b, Op::Add, IT_W, p, step), argLen), bIn, noB);
+    Inst* key = ch;
+    for (u32 i = 1; i + 1 < len; i++)
+      key = B.bin(bIn, Op::Or, IT_W, B.bin(bIn, Op::Shl, IT_W, key, B.cW(bIn, 8)), B.ldOff(bIn, at, i, IT_W, TC_ANY, 1, false));
+    Inst* last = B.bin(bIn, Op::Xor, IT_W, B.ldOff(bIn, at, len - 1, IT_W, TC_ANY, 1, false), B.cW(bIn, 0x80));
+    Inst* bits = B.cW(bIn, 0);
+    for (const VmReTail& t : n.tails)
+      bits = B.sel(bIn, B.cmp(bIn, Op::Eq, key, B.cW(bIn, (i64)t.key)), B.cW(bIn, (i64)t.last), bits);
+    Inst* hit = B.bin(bIn, Op::And, IT_W, B.bin(bIn, Op::ShrL, IT_W, bits, B.bin(bIn, Op::And, IT_W, last, B.cW(bIn, 63))), B.cW(bIn, 1));
+    B.condBr(bIn, B.bin(bIn, Op::And, IT_W, hit, B.cmp(bIn, Op::LtU, last, B.cW(bIn, 64))), yesB, noB);
+    return step;
   }
 
   // The same as emitSingleByteRep() for a leaf that is `wide`: limits count characters, a step back goes over one
@@ -995,8 +1022,7 @@ struct VmReJitBuilder {
       if (part) {
         Block *bCall = f->newBlock(nullptr), *bOn = f->newBlock(nullptr);
         B.condBr(bRest, emitTestMask(bRest, ch, atom.part), bCall, bExit);
-        Inst* step = emitSetStep(bCall, pPhi, atom);
-        B.condBr(bCall, B.cmp(bCall, Op::Ne, step, B.cW(bCall, 0)), bOn, bExit);
+        Inst* step = emitSetStep(bCall, pPhi, ch, atom, bOn, bExit);
         Inst* p2 = B.bin(bOn, Op::Add, IT_W, pPhi, step);
         B.br(bOn, bHdr);
         addArg(pPhi, p2);

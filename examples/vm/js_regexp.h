@@ -233,6 +233,28 @@ struct ReCharSet {
         dense[(c - base) >> 6] |= 1ull << ((c - base) & 63);
   }
   bool ascii() const { return !(full[3] | part[3]); }
+  // What `part` leaves open, by all bytes but the last one, if that are few and of one length; otherwise empty
+  std::vector<VmReTail> tails() const {
+    std::vector<VmReTail> out;
+    for (const auto& [lo, hi] : s.r)
+      for (u32 c = std::max(lo, 0x80u); c <= hi; c = (c | 63) + 1) {
+        char b[utf8::kMostBytes]{};
+        const u32 n = (u32)utf8::encode(c, b);
+        if (!VmReProg::testBit(part, (u8)b[0]))
+          continue;
+        u32 key = 0;
+        for (u32 i = 0; i + 1 < n; i++)
+          key = key << 8 | (u8)b[i];
+        // Halves of pairs, and U+FFFD, which stands for bytes that are no character
+        const bool odd = c >> 11 == 0xd800 >> 11 || (c <= utf8::kReplacement && utf8::kReplacement <= std::min(hi, c | 63));
+        if (out.empty() || out.back().key != key)
+          out.push_back({key, n, 0});
+        if (odd || out.size() > VmReTail::kMost || n != out[0].bytes)
+          return {};
+        out.back().last |= ~0ull >> (63 - (std::min(hi, c | 63) - c)) << (c & 63);
+      }
+    return out;
+  }
 };
 
 // For compiled expressions: bytes of the character at p if it is in the set, otherwise 0
@@ -1524,6 +1546,7 @@ private:
         p.nodes[id].wide = true;
         p.nodes[id].set = &s;
         std::memcpy(p.nodes[id].part, s.part, 32);
+        p.nodes[id].tails = s.tails();
       }
       return id;
     }

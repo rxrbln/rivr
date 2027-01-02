@@ -90463,6 +90463,30 @@ Object.setPrototypeOf(a, new Proxy({}, {get: (t, k) => k === 'rows' ? 1 : () => 
 Array.prototype.rows = 'all'; check('of all arrays', rows([1]), 'all'); check('of all arrays, own', rows(plain), 7); const c = [1]; c.x = 1; check('of all arrays, with properties', rows(c), 'all'); delete Array.prototype.rows;
 check('deleted there', rows(c), undefined); check('deleted there, array', rows([1]), undefined);
 )JS";
+// Sets of characters beyond ASCII in compiled expressions, against a look at each range
+static const char* kReSetsScript = R"JS(
+var bad = "";
+{
+let seed = 12345; const rnd = n => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % n;
+const pools = [[0xa0, 0x180], [0x3b1, 0x450], [0x4e00, 0x4f00], [0x1f0a0, 0x1f100], [0x20, 0x7f], [0xfff0, 0x10010], [0xd7f0, 0xd810], [0x2020, 0x2040], [0xdff0, 0xe010]];
+const ch = c => '\\u{' + c.toString(16) + '}'; let sum = 0, n = 0;
+for (let r = 0; r < 600; r++) {
+  const pool = pools[r % pools.length], other = pools[rnd(pools.length)], pick = (p = pool) => p[0] + rnd(p[1] - p[0]), ranges = [];
+  for (let k = 1 + rnd(4); k--;) { const a = pick(rnd(4) ? pool : other), b = rnd(3) ? a : Math.min(a + rnd(70), 0x10ffff); ranges.push([a, b]); }
+  const neg = rnd(5) === 0, set = '[' + (neg ? '^' : '') + ranges.map(([a, b]) => ch(a) + (a === b ? '' : '-' + ch(b))).join('') + ']', within = c => ranges.some(([a, b]) => c >= a && c <= b) !== neg;
+  let text = ''; for (let k = 0; k < 40; k++) text += String.fromCodePoint(rnd(2) ? ranges[rnd(ranges.length)][rnd(2)] : pick(rnd(3) ? pool : other));
+  const cs = [...text], one = new RegExp(set, 'gu'), many = new RegExp(set + '{2,3}', 'gu'), all = new RegExp(set + '+', 'gu'), lazy = new RegExp('(' + set + '*?)x|' + set + '$', 'u');
+  for (let t = 0; t < 8; t++) {
+    const want = cs.filter(c => within(c.codePointAt(0))), got = text.match(one) || [];
+    if (got.join() !== want.join()) { bad = 'wrong ' + set; break; }
+    const runs = []; let cur = ''; for (const c of cs) if (within(c.codePointAt(0))) cur += c; else { if (cur) runs.push(cur); cur = ''; } if (cur) runs.push(cur);
+    if ((text.match(all) || []).join() !== runs.join()) { bad = 'wrong runs ' + set; break; }
+    const m = (text.match(many) || []).map(x => [...x].length), l = (text + 'x').match(lazy); for (const x of m) sum = (sum * 31 + x) % 1000003; sum = (sum * 31 + (l ? l.index + l[0].length * 7 : 5)) % 1000003; n++;
+  }
+}
+if (!bad && n + ' ' + sum !== '4800 137700') bad = n + ' ' + sum;
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101792,6 +101816,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
+    ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
