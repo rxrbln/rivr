@@ -2548,7 +2548,7 @@ static JSVal natCryptoPbkdf2(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     err = rt->thrownVal;
   }
   Microtask mt;
-  mt.kind = 3;
+  mt.kind = JOB_CALL_ARGS;
   mt.fn = cb;
   mt.alsSnap = rt->alsContext;
   mt.args = {err, res};
