@@ -824,6 +824,10 @@ bool validateModule(const Module& mod, std::string* err) {
     return funcIdx < importTypes.size() ? importTypes[funcIdx] : mod.funcs[funcIdx - importTypes.size()].typeIdx;
   };
 
+  // ref.func in a body needs the function to be named outside of the bodies as well
+  std::vector<bool> isDeclared(totalFuncs, false);
+  std::vector<uint32_t> named;
+
   std::vector<ValType> globalTypes;
   std::vector<bool> globalMut;
   std::vector<ValType> tableElemTypes;
@@ -1073,6 +1077,7 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t fidx = 0;
         if (!r.readU32(fidx) || fidx >= totalFuncs)
           return fail("ref.func index out of range in const expr");
+        isDeclared[fidx] = true;
         st.push_back(funcRefType(fidx));
         break;
       }
@@ -1974,6 +1979,7 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t funcIdx = 0;
         if (!r.readU32(funcIdx) || funcIdx >= totalFuncs)
           return fail("ref.func index out of range");
+        named.push_back(funcIdx);
         pushKnown(funcRefType(funcIdx));
         break;
       }
@@ -2354,6 +2360,8 @@ bool validateModule(const Module& mod, std::string* err) {
     for (uint32_t fidx : seg.funcIndices)
       if (fidx >= totalFuncs)
         return fail("element segment func index out of range");
+      else
+        isDeclared[fidx] = true;
     for (const ConstExpr& e : seg.elemExprs)
       if (!validateConstExpr(e, seg.elemType, totalGlobals))
         return false;
@@ -2368,6 +2376,12 @@ bool validateModule(const Module& mod, std::string* err) {
     }
   }
 
+  for (const Export& ex : mod.exports)
+    if (ex.kind == 0)
+      isDeclared[ex.index] = true;
+  for (const uint32_t func : named)
+    if (!isDeclared[func])
+      return fail("undeclared reference to a function");
   return true;
 }
 
