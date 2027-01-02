@@ -83,6 +83,7 @@ struct VmReProg {
   size_t minMatchLen = 0;
 
   mutable u32 execCount = 0;
+  mutable u64 work = 0;  // of the matcher that interprets
   mutable bool jitTried = false;
   mutable VmReJitFn jitFn = nullptr;
 
@@ -583,8 +584,7 @@ struct VmReProg {
 struct VmReJitPool {
   JitCodeCache cache;
   std::vector<std::unique_ptr<JitImage>> fallbackImgs;
-  std::unique_ptr<Target> target;
-  std::mutex mu;
+  std::mutex mu;  // for fallbackImgs
 };
 
 inline VmReJitPool& vmReJitPool() {
@@ -2354,10 +2354,8 @@ inline VmReJitFn vmReCompileJit(const VmReProg& prog, bool verifyIr = false) {
   if (!prog.supported)
     return nullptr;
   auto& pool = vmReJitPool();
-  std::lock_guard<std::mutex> lk(pool.mu);
-  if (!pool.target)
-    pool.target = vmMakeHostTarget(false);
-  Target* T = pool.target.get();
+  static thread_local const std::unique_ptr<Target> target = vmMakeHostTarget(false);
+  Target* T = target.get();
   if (!T)
     return nullptr;
   JitCompileGuard guard;
@@ -2386,8 +2384,10 @@ inline VmReJitFn vmReCompileJit(const VmReProg& prog, bool verifyIr = false) {
   void* ptr = img->lookup(obj, "re_match");
   if (!ptr)
     return nullptr;
-  if (!img->fromCache)
+  if (!img->fromCache) {
+    std::lock_guard<std::mutex> lk(pool.mu);
     pool.fallbackImgs.push_back(std::move(img));
+  }
   return (VmReJitFn)ptr;
 }
 

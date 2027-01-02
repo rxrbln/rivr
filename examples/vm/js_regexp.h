@@ -1082,9 +1082,12 @@ struct ReParser {
 };
 
 // Called now and then by a long match, and with full = true when the stack has reached its limit; may leave by longjmp()
+struct ReEngine;
 struct ReHost {
   void* ctx = nullptr;
   void (*tick)(void* ctx, bool full) = nullptr;
+  // Has another thread call ReEngine::makeCode(wide); false if there is none
+  bool (*compile)(void* ctx, std::shared_ptr<const ReEngine> eng, bool wide) = nullptr;
 };
 
 // The program for the matcher in this file
@@ -1113,7 +1116,7 @@ struct ReInsn {
   u32 a = 0, b = 0, min = 0, max = 0;
 };
 
-struct ReEngine {
+struct ReEngine : std::enable_shared_from_this<ReEngine> {
   u32 ngroups = 0;
   bool uni = false, anchoredBol = false, isPureLit = false;
   std::string prefix;  // bytes every match begins with
@@ -1155,10 +1158,21 @@ struct ReEngine {
               bool verifyIr = false) const {
     if (!error.empty() || from > s.size() || (anchoredBol && from > 0))
       return false;
-    if (compiled && useJit && jit[!ascii].supported) {
-      const int64_t r = vmReJitExec(jit[!ascii], s.data(), s.size(), from, sticky ? 1 : 0, grps, ngroups + 1, verifyIr);
-      if (r >= -1)
-        return r >= 0;
+    const VmReProg& prog = jit[!ascii];
+    const bool canCompile = compiled && useJit && prog.supported;
+    if (canCompile) {
+      VmReJitFn fn = __atomic_load_n(&prog.jitFn, __ATOMIC_ACQUIRE);
+      if (!fn && !prog.jitTried && (verifyIr || s.size() - from >= kLongText || prog.work >= kHereWork)) {
+        prog.jitTried = true;
+        fn = makeCode(!ascii, verifyIr);
+      }
+      if (fn) {
+        if (const int64_t r = fn(s.data(), s.size(), from, sticky ? 1 : 0, grps); r >= -1)
+          return r >= 0;
+      } else if (prog.work >= kThreadWork && !prog.jitTried && host.compile) {
+        if (auto self = weak_from_this().lock())
+          prog.jitTried = host.compile(host.ctx, std::move(self), !ascii);
+      }
     }
     Run r{*this, (const u8*)s.data(), (const u8*)s.data() + s.size(), host};
     static thread_local std::vector<int32_t> regs;
@@ -1166,7 +1180,14 @@ struct ReEngine {
       regs.resize(nregs);
     r.regs = regs.data();
     const size_t limit = sticky || anchoredBol ? from : s.size();
+    struct Count {
+      const VmReProg& prog;
+      const Run& r;
+      size_t from, to;
+      ~Count() { prog.work += 16 + r.steps + (to - from); }
+    } count{prog, r, from, from};
     for (size_t i = from; i <= limit;) {
+      count.to = i;
       if (!sticky && !anchoredBol) {
         if (!prefix.empty()) {
           const void* f = vmReFastMemmem(s.data() + i, s.size() - i, prefix.data(), prefix.size());
@@ -1183,6 +1204,7 @@ struct ReEngine {
       std::fill_n(r.regs, nregs, -1);
       int32_t end = 0;
       if (r.run(0, (int32_t)i, end)) {
+        count.to = std::max(i, (size_t)end);
         grps[0] = (int32_t)i;
         grps[1] = end;
         for (u32 g = 1; g <= ngroups; g++) {
@@ -1199,7 +1221,18 @@ struct ReEngine {
     return false;
   }
 
+  // The machine code for a text that is ASCII only or `wide`. Any thread may make it
+  VmReJitFn makeCode(bool wide, bool verifyIr = false) const {
+    const VmReJitFn fn = vmReCompileJit(jit[wide], verifyIr);
+    if (fn)
+      __atomic_store_n(&jit[wide].jitFn, fn, __ATOMIC_RELEASE);
+    return fn;
+  }
+
 private:
+  // A compilation takes about as long as 50,000 steps. On another thread it costs the script nothing
+  static constexpr u64 kThreadWork = 2048, kHereWork = 65536;
+  static constexpr size_t kLongText = 65536;
   u32 openLooks = 0;
   std::vector<ReInsn> code;
   std::vector<std::vector<u32>> refs;

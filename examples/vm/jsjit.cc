@@ -20963,6 +20963,12 @@ static const ReHost reHostOf(JSRuntime* rt) {
             if (full)
               ((JSRuntime*)ctx)->throwRangeError("Maximum call stack size exceeded");
             ((JSRuntime*)ctx)->checkExecDeadlineSlow();
+          },
+          [](void* ctx, std::shared_ptr<const ReEngine> eng, bool wide) {
+            auto job = std::make_unique<VmAsyncJob>();
+            job->prio = 1;
+            job->run = [eng = std::move(eng), wide](Target&) { eng->makeCode(wide); };
+            return ((JSRuntime*)ctx)->asyncJit.enqueue(std::move(job));
           }};
 }
 
