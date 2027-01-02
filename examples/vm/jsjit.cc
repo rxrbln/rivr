@@ -104,10 +104,11 @@ static inline u32 asSym(JSVal v) { return (u32)(v & 0xffffffffULL); }
 static inline bool isBigIntPtr(JSVal v) { return (v & BIGINT_MASK) == TAG_BIGINT_PREFIX; }
 static inline bool isBigInt(JSVal v) { return v == JS_BIGINT_ZERO || isBigIntPtr(v); }
 static inline bool isObjectLike(JSVal v) { return isTag(v, TAG_OBJ) || isTag(v, TAG_ARR) || isTag(v, TAG_TYPED) || isTag(v, TAG_FUNC); }
+// One NaN for all: the bits of others are the tags of objects, for those without the sign once they are negated
 static inline JSVal fromNum(double d) {
   JSVal u = 0;
   memcpy(&u, &d, 8);
-  return u >= TAG_PRIM ? 0x7ff8000000000000ULL : u;
+  return d == d ? u : 0x7ff8000000000000ULL;
 }
 static inline double asNum(JSVal v) {
   double d = 0.0;
@@ -59706,6 +59707,86 @@ struct JitLower {
     bool sloppyThis = false;
   };
 
+  // The bits of fromNum(): others would be the tag of an object, or a pointer that the script made
+  static Inst* cleanNum(IRFunc* f, Block* b, u32& at, Inst* d) {
+    Inst* bits = f->emitAt(b, at++, Op::Bitcast, kValTy, IRFunc::zeroLoc, d);
+    Inst* isNumber = f->emitAt(b, at++, Op::FEq, IT_W, IRFunc::zeroLoc, d, d);
+    Inst* nan = f->emitConstAt(b, at++, (i64)fromNum(std::numeric_limits<double>::quiet_NaN()), kValTy);
+    Inst* val = f->emitAt(b, at++, Op::Select, kValTy, IRFunc::zeroLoc, isNumber, bits, nan);
+    return f->emitAt(b, at++, Op::Bitcast, IT_F64, IRFunc::zeroLoc, val);
+  }
+  // The floats in the arrays of a script have any bits, and arithmetic keeps those of a NaN. Cleans them where they
+  // become a value, go to memory other than arrays and plain variables, or leave the function: loops stay as they are
+  static void cleanNaNs(IRFunc* f) {
+    // The NaN that the processor makes is such a one itself on some: SPARC and 68k set all bits
+    static const bool ownIsTag = [] {
+      const volatile double inf = std::numeric_limits<double>::infinity();
+      const double nan = inf - inf;
+      JSVal bits;
+      memcpy(&bits, &nan, 8);
+      return (bits | 1ULL << 63) >= TAG_PRIM;
+    }();
+    const auto isRaw = [](const Inst* i) {
+      return isFloatTy(i->ty) && (i->op == Op::Load ? i->tc == TC_TA_DATA : ownIsTag && i->args.n && isFloatTy(i->args[0]->ty));
+    };
+    bool any = false;
+    for (const Block* b : f->blocks)
+      for (const Inst* i : b->insts)
+        any |= !i->dead && isRaw(i);
+    if (!any)
+      return;
+    enum : u8 { SHARED = 1,   // not only loaded and stored as a double
+                UNCLEAN = 2 };
+    std::vector<u8> slots(f->slots.n);
+    const auto isPlain = [&](const Inst* i) { return i->args[0]->op == Op::Slot && !(slots[(size_t)i->args[0]->imm] & SHARED); };
+    for (const Block* b : f->blocks)
+      for (const Inst* i : b->insts) {
+        const bool isVar = (i->op == Op::Load && i->ty == IT_F64) || (i->op == Op::Store && i->args[1]->ty == IT_F64);
+        for (u32 k = isVar; k < i->args.n && !i->dead; k++)
+          if (i->args[k]->op == Op::Slot)
+            slots[(size_t)i->args[k]->imm] |= SHARED;
+      }
+    std::unordered_set<const Inst*> unclean;
+    const auto isUnclean = [&](const Inst* i) { return isFloatTy(i->ty) && unclean.count(i); };
+    for (bool more = true; more;) {
+      more = false;
+      for (const Block* b : f->blocks)
+        for (const Inst* i : b->insts) {
+          if (i->dead || (!ownIsTag && (i->op == Op::Call || i->op == Op::CallInd)))  // (what these get is clean, so is what they return)
+            continue;
+          if (i->op == Op::Store) {
+            if (isUnclean(i->args[1]) && isPlain(i) && !(slots[(size_t)i->args[0]->imm] & UNCLEAN)) {
+              slots[(size_t)i->args[0]->imm] |= UNCLEAN;
+              more = true;
+            }
+          } else if (isFloatTy(i->ty) && !unclean.count(i)) {
+            bool is = isRaw(i) || (i->op == Op::Load && isPlain(i) && slots[(size_t)i->args[0]->imm] & UNCLEAN);
+            for (const Inst* a : i->args)
+              is |= isUnclean(a);
+            if (is) {
+              unclean.insert(i);
+              more = true;
+            }
+          }
+        }
+    }
+    for (Block* b : f->blocks)
+      for (u32 at = 0; at < b->insts.n; at++) {
+        Inst* i = b->insts[at];
+        const bool leaves = i->op == Op::Ret || i->op == Op::Call || i->op == Op::CallInd || (i->op == Op::Bitcast && !isFloatTy(i->ty)) ||
+                            (i->op == Op::Store && i->tc != TC_TA_DATA && !isPlain(i));
+        for (u32 k = 0; k < i->args.n && leaves && !i->dead; k++) {
+          Inst* a = i->args[k];
+          if (a->ty != IT_F64 || !isUnclean(a))
+            continue;
+          Inst* d = cleanNum(f, b, at, a);
+          removeUser(a, i);
+          i->args[k] = d;
+          d->users.push(i);
+        }
+      }
+  }
+
   // Whether the code calls functions of the program without the runtime, which would look at the stack itself
   bool callsDirectly(const JSProto* jf) {
     for (const BcInst& bi : jf->code)
@@ -79953,6 +80034,8 @@ struct JitLower {
                 addArg(cW, wCtx);
                 for (u32 k = 0; k < wantArgc; k++)
                   addArg(cW, wArgs[k]);
+                if (u32 at = bFast->insts.n; !isI32)
+                  cW = cleanNum(f, bFast, at, cW);
                 auto wasmI32ToValInt = [&](Block* blk, Inst* wv) -> Inst* {
                   if constexpr (kVmIs64) {
                     Inst* s32 = f->emitEnd(blk, Op::SExt, IT_W, IRFunc::zeroLoc, wv);
@@ -83922,6 +84005,8 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
           if (in->op == Op::Call && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller)
             addDepProto(irOwner[in->imm]->batchCallers, caller);
 
+  for (IRFunc* f : M.funcs)
+    JitLower::cleanNaNs(f);
   if (verifyIr)
     JitLower::verifyIrTypes(M);
 
@@ -84682,9 +84767,8 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
       Inst* df = VmIRBuilder{f}.iToF(bFast, JitLower::ext32(f, bFast, Op::SExt, a), true, IT_F64);
       return JitLower::bitcastW(f, bFast, df);
     }
-    Inst* raw = JitLower::bitcastW(f, bFast, a);
-    Inst* canon = JitLower::kVal(f, bFast, (i64)0x7ff8000000000000ULL);
-    return JitLower::sel(f, bFast, JitLower::isNumIR(f, bFast, raw), raw, canon, kVmValTy);
+    u32 at = bFast->insts.n;
+    return JitLower::bitcastW(f, bFast, JitLower::cleanNum(f, bFast, at, a));
   };
   Inst* v0 = boxArg(a0);
   Inst* v1 = a1 ? boxArg(a1) : nullptr;
@@ -93462,6 +93546,78 @@ static bool runErrorPlaceRegressions(bool verifyIr) {
 #include "examples/vm/js_wasm_test.h"
 #endif
 
+// Doubles whose bits a script chose are NaN wherever they arrive
+static bool runNanRegressions(bool verifyIr) {
+  static const char kTest[] = R"JS((() => {
+  const bad = [], tops = [0x7ff8, 0x7fff, 0xfff8, 0xfff9, 0xfffa, 0xfffc, 0xfffd, 0xfffe, 0xffff];
+  const sources = {
+    f64: top => { const a = new Float64Array(8), u = new Uint32Array(a.buffer); for (let i = 0; i < 16; i += 2) { u[i] = 1; u[i + 1] = top * 65536; } return a; },
+    f32: top => { const a = new Float32Array(8), u = new Uint32Array(a.buffer); u.fill(top === 0x7ff8 ? 0xffc00001 : 0xffffffff); return a; },
+    f16: top => { const a = new Float16Array(8); new Uint16Array(a.buffer).fill(top === 0x7ff8 ? 0xfe01 : 0xffff); return a; } };
+  const readers = {
+    direct: (a, i) => a[i], sum: (a, i) => a[i] + 1, negated: (a, i) => -a[i], product: (a, i) => a[i] * a[i + 1],
+    sqrt: (a, i) => Math.sqrt(a[i]), max: (a, i) => Math.max(a[i], 1), sin: (a, i) => Math.sin(a[i]), fround: (a, i) => Math.fround(a[i]),
+    either: (a, i) => i & 1 ? a[i] : a[i + 1], loop: (a, i) => { let s = 0; for (let k = 0; k < 4; k++) s += a[k]; return s; },
+    last: (a, i) => { let s; for (let k = 0; k < 4; k++) s = a[k]; return s; },
+    property: (a, i) => { const o = { x: 1, y: i }; o.x = a[i]; return o.x; }, element: (a, i) => { const o = [0.5, {}]; o[i & 1] = a[i]; return o[i & 1]; },
+    doubles: (a, i) => { const o = [0.5, 1.5]; o[i & 1] = a[i]; return o[i & 1]; }, captured: (a, i) => { let v = 0; const f = () => v; v = a[i]; return f(); },
+    literal: (a, i) => [a[i]][0], argument: (a, i) => id(a[i]), destructured: (a, i) => { const [x] = a; return x; },
+    callback: (a, i) => { let v; a.forEach(x => { v = x; }); return v; }, spread: (a, i) => [...a][i], from: (a, i) => Array.from(a)[i],
+    held: (a, i) => { const v = a[i]; id(i); return v; }, thrown: (a, i) => { const v = a[i]; try { if (i >= 0) throw v; } catch (e) { return e; } },
+    view: (a, i) => new DataView(a.buffer).getFloat64(0, true), view32: (a, i) => new DataView(a.buffer).getFloat32(4, true), view16: (a, i) => new DataView(a.buffer).getFloat16(6, true), viewNegated: (a, i) => -new DataView(a.buffer).getFloat64(0, true),
+    yielded: (a, i) => { for (const v of (function* () { const v = a[i]; yield i; yield v; })()) if (v !== i) return v; } };
+  const id = v => v;
+  const see = (name, f, a) => {
+    for (let n = 0; n < 1500; n++) { const v = f(a, n & 3); if (typeof v !== 'number' || v === v) { bad.push(name + ' ' + n + ' ' + typeof v); return; } }
+  };
+  for (const s in sources) for (const top of s === 'f64' ? tops : [0x7ff8, 0xffff]) {
+    const a = sources[s](top);
+    for (const r in readers) if (s === 'f64' || !r.startsWith('view')) see(s + ' ' + top.toString(16) + ' ' + r, new Function('id', 'return ' + readers[r])(id), a);
+  }
+  // Loops that are entered while they run
+  const late = new Function('a', 'let v, o = { x: 0 }; for (let k = 0; k < 30000; k++) { v = a[k & 7]; if (!(k & 1023)) o.x = v; } return [v, o.x];');
+  for (const top of tops) for (const v of late(sources.f64(top))) if (typeof v !== 'number' || v === v) bad.push('late ' + top.toString(16));
+  WASM
+  return bad.length ? bad.slice(0, 9).join() : 'OK';
+})())JS";
+#ifdef RIVR_JS_WASM
+  // (import "e" "h" (func (param f64) (result f64))), global g, and f: bits; f2: bits, of two arguments; c: calls h with them; s: f32
+  static const char kWasm[] = R"JS(
+  const bytes = top => { const d = [1, 0, 0, 0, 0, 0, top & 255, top >> 8], k = [0x44, ...d]; return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+    1, 17, 3, 96, 1, 124, 1, 124, 96, 2, 124, 124, 1, 124, 96, 1, 124, 1, 125, 2, 7, 1, 1, 101, 1, 104, 0, 0, 3, 5, 4, 0, 1, 0, 2, 6, 13, 1, 124, 0, ...k, 11,
+    7, 21, 5, 1, 102, 0, 1, 1, 116, 0, 2, 1, 99, 0, 3, 1, 115, 0, 4, 1, 103, 3, 0, 10, 47, 4, 11, 0, ...k, 11, 11, 0, ...k, 11, 13, 0, ...k, 16, 0, 11, 7, 0, 0x43, 255, 255, 255, 255, 11]
+    ); };
+  for (const top of tops) {
+    let got; const h = v => { got = v; return 1; };
+    const e = new WebAssembly.Instance(new WebAssembly.Module(bytes(top)), { e: { h } }).exports, name = 'wasm ' + top.toString(16) + ' ';
+    see(name + 'one', new Function('f', 'return (a, i) => f(i)')(e.f)); see(name + 'two', new Function('f', 'return (a, i) => f(i, 1)')(e.t));
+    see(name + 'kept', new Function('f', 'return (a, i) => { const o = [{}, 1]; o[1] = f(i) + 1; return o[1]; }')(e.f));
+    see(name + 'f32', new Function('f', 'return (a, i) => f(i)')(e.s)); see(name + 'global', (a, i) => e.g.value);
+    see(name + 'import', (a, i) => { got = 0; e.c(i); return got; }); see(name + 'negated', (a, i) => { got = 0; e.c(i); return -got; }); see(name + 'global negated', (a, i) => -e.g.value);
+  })JS";
+#else
+  static const char kWasm[] = "";
+#endif
+  std::string src = kTest;
+  src.replace(src.find("WASM"), 4, kWasm);
+  bool ok = true;
+  for (int mode = 0; mode < 3; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = mode != 0;
+    if (mode == 2)
+      rt.asyncJit.enabled = false;
+    std::string got;
+    if (!runCaught(rt, [&] { got = rt.toString(rt.evalSource(src, true)); }))
+      got = rt.toString(rt.thrownVal);
+    if (got != "OK") {
+      fprintf(stderr, "FAIL NaNs (mode=%d): %s\n", mode, got.c_str());
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Functions of a host script are neither in the stack of an error nor its place
 static bool runHostFrameRegressions(bool verifyIr) {
   static const char kHost[] = "function get(o) { return o.x.y; } function each(a, f) { for (const v of a) f(v); } class Made { constructor(o) { this.v = get(o); Error.captureStackTrace(this, Made); } }";
@@ -96964,6 +97120,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runWarmCacheRegressions(verifyIr);
     ok &= runErrorPlaceRegressions(verifyIr);
     ok &= runHostFrameRegressions(verifyIr);
+    ok &= runNanRegressions(verifyIr);
     ok &= runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr);
     ok &= runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr);
     ok &= runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr);
