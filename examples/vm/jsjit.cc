@@ -33042,6 +33042,8 @@ void JSRuntime::initBuiltins() {
   urlParamsCtor = mkCtor("URLSearchParams", natUrlParamsCtor, urlParamsProto);
   textEncoderCtor = mkCtor("TextEncoder", natTextEncoderCtor, textEncoderProto);
   textDecoderCtor = mkCtor("TextDecoder", natTextDecoderCtor, textDecoderProto);
+  for (JSClosure* c : {urlCtor, urlParamsCtor, textEncoderCtor, textDecoderCtor})
+    c->flags |= CL_NEW_ONLY;
   for (const auto& [proto, name] : std::initializer_list<std::pair<JSObject*, const char*>>{
            {symProto, "Symbol"}, {bigIntProto, "BigInt"}, {weakMapProto, "WeakMap"}, {weakSetProto, "WeakSet"}, {weakRefProto, "WeakRef"}, {finRegProto, "FinalizationRegistry"}, {dispStackProto, "DisposableStack"}, {asyncDispStackProto, "AsyncDisposableStack"}, {eventProto, "Event"}, {customEventProto, "CustomEvent"}, {eventTargetProto, "EventTarget"}, {abortSignalProto, "AbortSignal"}, {abortCtrlProto, "AbortController"}, {domExceptionProto, "DOMException"}, {urlProto, "URL"}, {urlParamsProto, "URLSearchParams"}, {textEncoderProto, "TextEncoder"}, {textDecoderProto, "TextDecoder"}})
     setBuiltinProp(proto, propSymToStringTag, fromPtr(TAG_STR, newString(name, !curRealm)));
@@ -89272,7 +89274,7 @@ static const char* const kErrorNameScript = R"JS(
     [() => ob?.b(), 'ob?.b is not a function'], [() => ob.b?.zz(), 'ob.b?.zz is not a function'], [() => ob . b . /* c */ zz ( ), 'ob.b.zz is not a function'], [function () { this.foo(); }.bind({}), 'this.foo is not a function'],
     [() => (function () { })()(), '(intermediate value)(...) is not a function'], [() => ob.ü(), 'ob.ü is not a function'], [() => Reflect.construct(5, []), '5 is not a constructor'],
     [() => { q; let q = 1; }, "Cannot access 'q' before initialization"], [() => { const g = () => q; g(); const q = 1; }, "Cannot access 'q' before initialization"],
-    [() => { class K { } K(); }, "Class constructor K cannot be invoked without 'new'"], [() => Map(), "Constructor Map requires 'new'"], [() => Intl.ListFormat('en'), "Constructor ListFormat requires 'new'"],
+    [() => { class K { } K(); }, "Class constructor K cannot be invoked without 'new'"], [() => Map(), "Constructor Map requires 'new'"], [() => Intl.ListFormat('en'), "Constructor ListFormat requires 'new'"], [() => URL('a:b'), "Constructor URL requires 'new'"],
     [() => new Map(5), 'number 5 is not iterable (cannot read property Symbol(Symbol.iterator))'], [() => new Set({}), 'object is not iterable (cannot read property Symbol(Symbol.iterator))'],
     [() => { for (let j = 0; j < 300; j++) (j < 299 ? { m() { } } : ob).o.m(); }, read('m', un)], [() => { function g(o) { return o.p.q; } for (let j = 0; j < 300; j++) g(j < 299 ? { p: { q: 1 } } : ob); }, read('q', un)],
     [() => { function g(o) { return o.m(); } for (let j = 0; j < 300; j++) g(j < 299 ? { m() { return 1; } } : ob); }, 'o.m is not a function'],
