@@ -1565,6 +1565,10 @@ struct JitCode {
     std::vector<std::pair<u32, u32>> rows;  // from this offset of the code on: place + 1, or 0
   };
   std::vector<CodePlace> lowered;    // until the code is made
+  // By function of the module: from which instruction on calls have which place + 1
+  std::vector<std::pair<IRFunc*, std::vector<std::pair<u32, u32>>>> marks;
+  std::array<u32, 2> toInterpreter{};  // helpers that go on with the activation of their caller
+  [[gnu::cold]] void finishIr(IRModule& M, bool verify);
   std::vector<const JSProto*> from;  // the functions of the places in `packed`: places, then rows, as varints
   std::vector<u8> packed;
   std::unique_ptr<Places> unpacked;  // for the first error
@@ -4489,17 +4493,27 @@ struct JSRuntime : JSIntrinsics {
     ~JitShare();
   };
   bool jitBusy = false;
+  static constexpr u32 kLargeForJit = 3072;
   bool isLargeForJit() const {
     if (!asyncJit.enabled || verifyIr || dumpIr)
       return false;
-    if (protos.size() >= 3072u)
+    if (protos.size() >= kLargeForJit)
       return true;
     if (execDeadlineMs > 0.0 && protos.size() >= 600u)
       return (execDeadlineMs - vmNowMs() < 500.0) ||
              asyncJit.pending.load(std::memory_order_relaxed) >= asyncJit.maxPending() / 2u;
     return false;
   }
+  // Calls and rounds of loops after which functions of a large program are compiled, 0 in others. The more functions
+  // there are, the more of them run only while it starts. A loop that runs long in one call does not wait for it
+  u32 jitWorkDue() const {
+    const size_t n = protos.size();
+    return n < kLargeForJit || !isLargeForJit() ? 0 : (u32)std::min<size_t>(64u + (n - kLargeForJit) / 4u, 4096u);
+  }
   [[gnu::noinline]] bool jitShareLeft();
+  // For tests that look at the code: no thread makes what would be made here
+  static inline bool jitHereFirst = false;
+  bool jitHere = jitHereFirst;
   size_t jitCompiles = 0, asyncEpochDrops = 0;
   // Instructions of the IR for all functions of a compilation. Beyond it the code is not worth its time and memory
   u64 jitIrLimit = 1u << 19;
@@ -15820,7 +15834,7 @@ inline bool JSRuntime::canStepJit(const JSGenObj* gp) {
     return false;
   if (__builtin_expect(p->asyncQueued && jitCodeReady(), 0))
     installAsyncJit();
-  if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
+  if (!p->jitGen && !p->jitGenTried && !p->asyncQueued && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
   return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments || p->bindsAtCall));  // it has no arguments
 }
@@ -16544,6 +16558,7 @@ struct JitLower {
   std::vector<CodePlace> places;
   std::vector<std::pair<u32, u32>> pmOffs;
   std::vector<std::pair<u32, u32>> pmMarks;
+  decltype(JitCode::marks) marksOf;
   struct PlaceMarks {
     JitLower& jl;
     IRFunc* f;
@@ -16556,14 +16571,14 @@ struct JitLower {
     u32 lastOff = ~0u;
     u32 noneId = 0;     // place + 1 for off == ~0u
     SmallU32Map known;  // offset: place + 1 (inline up to 8 entries, zero heap allocs)
-    std::vector<std::pair<u32, u32>>& list() { return jl.pmMarks; }
+    std::vector<std::pair<u32, u32>> around;  // those of the function that is lowered meanwhile
     PlaceMarks(JitLower& jl, IRFunc* f, const JSProto* proto, bool inlined)
         : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks),
           parent(inlined && !jl.pmMarks.empty() ? jl.pmMarks.back().second : 0),
           offsBase(jl.pmOffs.size()), offCur(offsBase) {
       jl.placeMarks = this;
       if (!inlined)
-        jl.pmMarks.clear();
+        around.swap(jl.pmMarks);
       u32 pc = 0, off = 0;
       for (size_t i = 0; i < proto->places.size();) {
         pc += getVarint(proto->places, i);
@@ -16574,7 +16589,16 @@ struct JitLower {
     }
     void mark(u32 off);
     void at(u32 pc);
-    ~PlaceMarks();
+    ~PlaceMarks() {
+      jl.pmOffs.resize(offsBase);
+      jl.placeMarks = outer;
+      if (inlined) {
+        jl.pmMarks.push_back({f->nextId, parent});
+        return;
+      }
+      jl.marksOf.emplace_back(f, std::move(jl.pmMarks));
+      jl.pmMarks = std::move(around);
+    }
   };
   PlaceMarks* placeMarks = nullptr;
 

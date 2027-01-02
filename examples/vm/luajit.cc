@@ -5007,7 +5007,7 @@ struct VM {
       return;
     u64 curEp = jitEpoch();
     for (auto& res : ready) {
-      if (!res)
+      if (!res || res->failed)
         continue;
       if (res->epoch != curEp) {
         for (const auto& ex : res->exports)

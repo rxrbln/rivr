@@ -1608,7 +1608,7 @@ struct JvmRuntime {
     if (!asyncJit.drainReady(ready))
       return;
     for (auto& res : ready) {
-      if (!res)
+      if (!res || res->failed)
         continue;
       if (res->epoch != chaEpoch) {
         for (const auto& ex : res->exports)
