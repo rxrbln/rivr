@@ -1125,7 +1125,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
       asyncEpochDrops++;
       continue;
     }
-    bool batchStale = false;
+    bool batchStale = res->failed || res->dropped;
     for (const auto& ex : res->exports) {
       if (!ex.target)
         continue;
@@ -1145,7 +1145,17 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         if (p->asyncQueued)
           p->asyncQueued--;
         if (ex.kind & 64u)
-          p->jitGenTried = false;
+          p->jitGenTried = res->failed;
+      }
+      if (auto* c = static_cast<JitCode*>(res->user.get()))
+        c->made.clear();  // it does not come any more
+      // The loop may ask again, for code that failed nobody does
+      if (!res->exports.empty()) {
+        JSProto* const p = reinterpret_cast<JSProto*>(res->exports.back().target);
+        if (p && p->osr && !res->failed && (res->exports.back().kind & 3u) == 2u)
+          p->osr->osrTried.erase((u32)res->tag);
+        if (JSProto* const root = reinterpret_cast<JSProto*>(res->exports[0].target); root && res->failed)
+          root->jitTooLarge = true;
       }
       asyncEpochDrops++;
       continue;
@@ -1175,7 +1185,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
           continue;
         p->jitEntry = (JitEntryFn)ex.ptr;
         p->jitTried = true;
-        p->jitTier = res->tier;
+        p->jitTier = (ex.kind & 128u) ? std::min<u8>(res->tier, 2u) : res->tier;
         if (res->tier == 2 && p->jitTier2Ms == 0)
           p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
         if (res->tier >= 2)

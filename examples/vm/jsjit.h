@@ -4483,6 +4483,9 @@ struct JSRuntime : JSIntrinsics {
     return n < kLargeForJit || !isLargeForJit() ? 0 : (u32)std::min<size_t>(64u + (n - kLargeForJit) / 4u, 4096u);
   }
   [[gnu::noinline]] bool jitShareLeft();
+  // For tests that look at the code: no thread makes what would be made here
+  static inline bool jitHereFirst = false;
+  bool jitHere = jitHereFirst;
   size_t jitCompiles = 0, asyncEpochDrops = 0;
   // Instructions of the IR for all functions of a compilation. Beyond it the code is not worth its time and memory
   u64 jitIrLimit = 1u << 19;
@@ -15752,7 +15755,7 @@ inline bool JSRuntime::canStepJit(const JSGenObj* gp) {
     return false;
   if (__builtin_expect(p->asyncQueued && jitCodeReady(), 0))
     installAsyncJit();
-  if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
+  if (!p->jitGen && !p->jitGenTried && !p->asyncQueued && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
   return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
 }

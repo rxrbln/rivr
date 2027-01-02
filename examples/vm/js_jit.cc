@@ -8597,6 +8597,12 @@ void JitCode::finishIr(IRModule& M, bool verify) {
     JitLower::expandToInt32(f);
 }
 
+// Which of the functions that wait for a compiler thread comes first
+static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
+  return (osrPc != UINT32_MAX ? 1000000ull : 0ull) + (p->hasLoops ? 100000ull : 0ull) + (again ? 50000ull : 0ull) + (u64)p->totalBackedges * 4ull +
+         (u64)p->callCount * 2ull + (u64)p->tier1Hits * 4ull;
+}
+
 [[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier, bool icRecompile, bool nonBlocking) {
 #ifdef BRWSR_NO_NATIVE_JIT
   (void)root;
@@ -8633,6 +8639,14 @@ void JitCode::finishIr(IRModule& M, bool verify) {
       return jitCompileBatch(root, osrPc, true, 1, icRecompile, true);
     if (osrPc == UINT32_MAX && !(root->hasTry && root->hasLoops && root->code.size() <= 256u))
       return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
+  }
+  const bool threads = nonBlocking && asyncJit.enabled && !dumpIr && !verifyIr && !jitHere;
+  if (threads && !asyncOnly && isOwnAsyncJitFull() && asyncJit.coldest() >= jitHeat(root, osrPc, icRecompile)) {
+    if (osrPc != UINT32_MAX && root->osr) {  // after as many rounds again
+      root->osr->osrTried.erase(osrPc);
+      root->osr->backedgeHits[osrPc] = 0;
+    }
+    return deferCompile();
   }
   const JitShare share{this};
   const JitUseScope useScope;
@@ -10302,10 +10316,37 @@ void JitCode::finishIr(IRModule& M, bool verify) {
   }
   if (!asyncOnly && nonBlocking && tightDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
     return false;
+  const bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
+                        totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
   if (asyncOnly) {
+    // below, by the tier
+  } else if (tinyLeafDirectT2 && totalBlocks <= 40u) {
+    opt.optLevel = 2;
+    opt.optSize = 1;
+    opt.jitFast = true;
+    opt.noInline = true;
+    opt.unroll = 0;
+    opt.noSlp = true;
+    opt.noLoopVec = true;
+  } else if (isBaselineTier || tier1FastStart) {
+    bool useTierFast = (totalBlocks <= 3600u && maxFuncBlocks <= 3600u);
+    opt.tierFast = useTierFast;
+    opt.baseline = !useTierFast;
+    opt.optLevel = useTierFast ? 1u : 0u;
+    opt.optSize = 0;
+    opt.jitFast = false;
+    opt.noInline = true;
+  }
+  if (!asyncOnly && opt.optLevel == 1)
+    opt.noInline = true;
+  // The script goes on while a thread optimizes. What takes less time than handing it over is made here
+  const bool handOver = !asyncOnly && threads && totalBlocks > 24u;
+  if (asyncOnly || handOver) {
     if (!asyncJit.enabled)
       return false;
-    if (asyncTier == 0) {
+    if (handOver) {
+      // the options are those of code that is made here
+    } else if (asyncTier == 0) {
       u32 maxT0B = tightDeadline ? 4096u : 12288u;
       if (totalBlocks > maxT0B) {
         root->jitTooLarge = !tightDeadline;
@@ -10390,12 +10431,11 @@ void JitCode::finishIr(IRModule& M, bool verify) {
     auto job = std::make_unique<VmAsyncJob>();
     job->tag = (u64)osrPc;
     job->epoch = jitEpoch();
-    job->heat = (asyncTier == 0)
+    job->heat = (!handOver && asyncTier == 0)
                     ? (UINT64_MAX - (u64)totalBlocks)
-                    : ((osrPc != UINT32_MAX ? 1000000ull : 0ull) + (root->hasLoops ? 100000ull : 0ull) +
-                       (icRecompile ? 50000ull : 0ull) + (u64)root->totalBackedges * 4ull + (u64)root->callCount * 2ull +
-                       (u64)root->tier1Hits * 4ull);
-    job->tier = icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
+                    : jitHeat(root, osrPc, icRecompile);
+    job->mayReplace = handOver;
+    job->tier = handOver ? (opt.optLevel < 2 ? 1 : opt.jitFast ? 2 : 3) : icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
     bool isTier3Upgrade = (asyncTier >= 3 && root->jitTier >= 2 && !icRecompile && osrPc == UINT32_MAX);
     job->prio = isTier3Upgrade ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || asyncTier <= 2 || icRecompile) ? 0 : 1);
     job->opt = std::move(opt);
@@ -10406,7 +10446,8 @@ void JitCode::finishIr(IRModule& M, bool verify) {
       if (pAlloc)
         p->jitCanAlloc = true;
       u8 noAllocBit = pAlloc ? 0u : 32u;
-      job->addExport(en.c_str(), (u64)(uintptr_t)p, (u8)(forceBit | noAllocBit | (noProtoMut[p] ? 4 : 0) | (noShapeMut[p] ? 8 : 0)), p->jitProtoEpoch, p->icGen);
+      const u8 withLoops = handOver && p == root && unifiedRootOsr ? 128u : 0u;  // not the best code for a call
+      job->addExport(en.c_str(), (u64)(uintptr_t)p, (u8)(withLoops | forceBit | noAllocBit | (noProtoMut[p] ? 4 : 0) | (noShapeMut[p] ? 8 : 0)), p->jitProtoEpoch, p->icGen);
       if (!fnName.empty())
         job->addExport(fnName.c_str(), (u64)(uintptr_t)p, (u8)(forceBit | noAllocBit | 1u), p->jitProtoEpoch, p->icGen);
     }
@@ -10440,29 +10481,13 @@ void JitCode::finishIr(IRModule& M, bool verify) {
           p->asyncQueued++;
       }
     }
+    if (handOver) {
+      jitCompiles++;
+      if (isBaselineTier && osrPc != UINT32_MAX && root->id > 0 && !root->asyncQueued && !isOwnAsyncJitFull())
+        jitCompileBatch(root, UINT32_MAX, true, 2u, false, true);
+    }
     return true;
   }
-  bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
-                        totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
-  if (tinyLeafDirectT2 && totalBlocks <= 40u) {
-    opt.optLevel = 2;
-    opt.optSize = 1;
-    opt.jitFast = true;
-    opt.noInline = true;
-    opt.unroll = 0;
-    opt.noSlp = true;
-    opt.noLoopVec = true;
-  } else if (isBaselineTier || tier1FastStart) {
-    bool useTierFast = (totalBlocks <= 3600u && maxFuncBlocks <= 3600u);
-    opt.tierFast = useTierFast;
-    opt.baseline = !useTierFast;
-    opt.optLevel = useTierFast ? 1u : 0u;
-    opt.optSize = 0;
-    opt.jitFast = false;
-    opt.noInline = true;
-  }
-  if (opt.optLevel == 1)
-    opt.noInline = true;
   const std::shared_ptr<JitCode> code = makeCode();
   code->finishIr(M, verifyIr);
   auto bundle = std::make_unique<JitBundle>();

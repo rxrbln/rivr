@@ -4170,6 +4170,7 @@ for (let i = 0; i < 300; i++) { eq('forward', fwd(i, 1), 15 + i + 1); eq('apply'
     rt.verifyIr = verifyIr && mode < 8;  // it would keep the compiler threads off, which check their code with jitPace
     rt.jitEnabled = (mode & 1) != 0 || mode == 8;
     rt.jitPace = mode == 8;
+    rt.jitHere = mode != 8;
     rt.lazyMinSource = (mode & 4) ? 0 : SIZE_MAX;
     u32 rejected = 0;
     rt.hostUnhandledRejection = [](JSRuntime* r, JSObject*, JSVal v, void* n) {
@@ -12626,6 +12627,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
   return ok;
 }
 [[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
+  JSRuntime::jitHereFirst = true;
   // First of all, while nothing of the process is set up yet
   const bool threadsOk = runThreadRegressions(verifyIr);
   JSRuntime rt;
