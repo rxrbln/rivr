@@ -269,6 +269,7 @@ struct CodeReader {
   const uint8_t* p;
   size_t n;
   size_t pos = 0;
+  bool sawExn = false;
 
   bool eof() const { return pos >= n; }
   bool readByte(uint8_t& out) {

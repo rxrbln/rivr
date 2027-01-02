@@ -189,4 +189,12 @@ const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rt
   return nullptr;
 }
 
+const Rtt* plainFuncType(FuncType func) {
+  std::vector<TypeDef> group(1);
+  group[0].func = std::move(func);
+  std::vector<const Rtt*> rtts;
+  addTypeGroup(group, rtts);
+  return rtts.at(0);
+}
+
 }  // namespace rivr_wasm

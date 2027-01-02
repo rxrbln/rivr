@@ -175,6 +175,7 @@ struct ConstReader {
   const uint8_t* p;
   size_t n;
   size_t pos = 0;
+  bool sawExn = false;
 
   bool eof() const { return pos >= n; }
   bool readByte(uint8_t& out) {
@@ -1248,7 +1249,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
         return fail("missing tag import: " + key);
       if (imp.typeIdx >= _mod->types.size())
         return fail("invalid tag import type: " + key);
-      if (it->second->type.params != _mod->types[imp.typeIdx].params)
+      if (it->second->rtt != _mod->rtts[imp.typeIdx])
         return fail("tag import type mismatch: " + key);
       _tags.push_back(it->second);
       break;
@@ -1305,10 +1306,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // 4b. Allocate defined exception tags.
-  for (uint32_t tidx : _mod->tags) {
-    FuncType ft = tidx < _mod->types.size() ? _mod->types[tidx] : FuncType{};
-    _tags.push_back(std::make_shared<Tag>(std::move(ft)));
-  }
+  for (uint32_t tidx : _mod->tags)
+    _tags.push_back(std::make_shared<Tag>(_mod->rtts[tidx]));
 
   // Sync context before active element segments expose ownerCtx = &_ctx in imported tables.
   _memViews.assign(_mems.size(), {});

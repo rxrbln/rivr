@@ -16,6 +16,7 @@ struct Reader {
   const uint8_t* p;
   size_t n;
   size_t pos = 0;
+  bool sawExn = false;  // a type of exceptions
 
   bool eof() const { return pos >= n; }
 
@@ -753,6 +754,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         fb.code.assign(b.p + b.pos, b.p + b.n);
       }
       if (!s.eof())
+        out.usesExn |= b.sawExn;
         return fail("trailing bytes in code section");
       break;
     }
@@ -796,6 +798,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
     }
   }
 
+    out.usesExn |= s.sawExn;
   if (out.funcs.size() != funcTypeIndices.size())
     return fail("function and code section count mismatch");
   if (out.dataCount >= 0 && (size_t)out.dataCount != out.datas.size())
@@ -829,6 +832,7 @@ bool validateModule(const Module& mod, std::string* err) {
   std::vector<uint32_t> named;
 
   std::vector<ValType> globalTypes;
+  bool usesTry = false, usesExn = mod.usesExn;  // the exceptions of old, and those of the standard
   std::vector<bool> globalMut;
   std::vector<ValType> tableElemTypes;
   std::vector<bool> tableIs64;
@@ -1538,6 +1542,7 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t tidx = mod.tagTypeIdx(tagIdx);
         if (tidx >= mod.types.size() || !popVals(mod.types[tidx].params))
           return fail("throw operand type mismatch");
+        usesTry = true;
         markUnreachable();
         break;
       }
@@ -1583,6 +1588,7 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("delegate without try");
         if (!r.readU32(depth) || depth >= ctrls.size())
           return fail("delegate label out of range");
+        usesExn = true;
         pushVals(f.endTypes);
         break;
       }
@@ -1762,6 +1768,7 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("invalid typed select type");
         if (!popValExpect(ValType::I32) || !popValExpect(vt) || !popValExpect(vt))
           return fail("typed select operand type mismatch");
+        usesExn = true;
         pushKnown(vt);
         break;
       }
@@ -2312,6 +2319,7 @@ bool validateModule(const Module& mod, std::string* err) {
       default:
         return fail("invalid opcode");
       }
+    usesExn |= r.sawExn;
     }
 
     if (!ctrls.empty())
@@ -2380,6 +2388,8 @@ bool validateModule(const Module& mod, std::string* err) {
 
   for (const Export& ex : mod.exports)
     if (ex.kind == 0)
+  if (usesTry && usesExn)
+    return fail("legacy exception handling together with the standard one");
       isDeclared[ex.index] = true;
   for (const uint32_t func : named)
     if (!isDeclared[func])

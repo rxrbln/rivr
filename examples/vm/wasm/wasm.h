@@ -370,6 +370,8 @@ struct TypeDef {
 };
 // Adds the Rtts of types that are defined together behind those that rtts has. Null, or what is wrong with them
 const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rtt*>& rtts);
+// The type that `func` is if nothing more is said of it
+const Rtt* plainFuncType(FuncType func);
 
 struct Limits {
   uint64_t min = 0;
@@ -485,6 +487,7 @@ struct Module {
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
 
+  bool usesExn = false;  // names a type of exceptions, outside of the bodies
   std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
   bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
   bool isFuncType(uint32_t idx) const { return idx < rtts.size() && rtts[idx]->kind == Rtt::Func; }
@@ -545,8 +548,8 @@ bool readHeapTypeBy(R& r, F&& concrete, bool nullable, ValType& out) {
   case 0x73: return is(ValType::FuncRef, RefKind::Bottom);
   case 0x6F: return is(ValType::ExternRef, RefKind::Top);
   case 0x72: return is(ValType::ExternRef, RefKind::Bottom);
-  case 0x69: return is(ValType::ExnRef, RefKind::Top);
-  case 0x74: return is(ValType::ExnRef, RefKind::Bottom);
+  case 0x69:
+  case 0x74: r.sawExn = true; return is(ValType::ExnRef, ht + 0x80 == 0x69 ? RefKind::Top : RefKind::Bottom);
   case 0x6E: return is(ValType::AnyRef, RefKind::Top);
   case 0x6D: return is(ValType::AnyRef, RefKind::Eq);
   case 0x6C: return is(ValType::AnyRef, RefKind::I31);
@@ -691,7 +694,8 @@ private:
 // Runtime exception tag (nominal identity by pointer address).
 struct Tag {
   FuncType type;
-  explicit Tag(FuncType ft = {}) : type(std::move(ft)) {}
+  const Rtt* rtt;  // an import has to be of the same type
+  explicit Tag(const Rtt* of) : type(of->func), rtt(of) {}
 };
 
 // Runtime WebAssembly exception instance (allocated on throw, held by exnref or JS WebAssembly.Exception).

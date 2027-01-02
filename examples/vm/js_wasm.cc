@@ -689,7 +689,7 @@ JSVal natWasmTagCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (!items.empty())
     rt->gcTop = gf.prev;
-  auto tag = std::make_shared<rivr_wasm::Tag>(std::move(ft));
+  auto tag = std::make_shared<rivr_wasm::Tag>(rivr_wasm::plainFuncType(std::move(ft)));
   return fromPtr(TAG_OBJ, wasmWrapTag(rt, std::move(tag)));
 }
 
@@ -1462,8 +1462,8 @@ JSObject* wasmInstantiateModule(JSRuntime* rt, JSObject* modObj, JSVal importObj
       auto* wt = asNativeVal<JSWasmTag, NK_WASM_TAG>(val);
       if (!wt || !wt->tag)
         wasmThrowLinkError(rt, "Import '" + key + "' is not a WebAssembly.Tag");
-      if (imp.typeIdx >= mod->types.size() || wt->tag->type.params != mod->types[imp.typeIdx].params)
-        wasmThrowLinkError(rt, "Import tag '" + key + "' parameter types mismatch");
+      if (imp.typeIdx >= mod->types.size() || wt->tag->rtt != mod->rtts[imp.typeIdx])
+        wasmThrowLinkError(rt, "Import tag '" + key + "' type mismatch");
       hostImports.tags[number] = wt->tag;
       importedTagObjs.push_back(asPtr<JSObject>(val));
     }
@@ -1880,7 +1880,7 @@ void initWasmState(JSRuntime* rt) {
   };
   rivr_wasm::FuncType jsTagType;
   jsTagType.params.push_back(rivr_wasm::ValType::ExternRef);
-  st->jsTag = std::make_shared<rivr_wasm::Tag>(std::move(jsTagType));
+  st->jsTag = std::make_shared<rivr_wasm::Tag>(rivr_wasm::plainFuncType(std::move(jsTagType)));
 }
 
 // The WebAssembly object of the running realm
