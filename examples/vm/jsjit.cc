@@ -44422,9 +44422,212 @@ struct Compiler {
     if (kReserved.count(s))
       rt.throwSyntaxError("Unexpected strict mode reserved word");
   }
+  // Gives the values of a local that never meet locals of their own. Scripts that were made small use a name for an
+  // array here and a number there, and then nothing would be known about the type of the local
+  static void splitLocals(JSProto* p) {
+    const u32 n = (u32)p->code.size(), nl = p->nlocals;
+    if (!p->evalSites.empty() || !p->mappedArgSlots.empty() || !n)
+      return;
+    constexpr u32 kNone = ~0u;
+    std::vector<u32> stores(nl, 0), cand(nl, kNone);  // stores: kNone for what the instructions do not say
+    for (u32 l = 0; l < p->nparams && l < nl; l++)
+      stores[l] = 1;
+    const auto keep = [&](u32 l) {
+      if (l < nl)
+        stores[l] = kNone;
+    };
+    for (const BcInst& bi : p->code)
+      if (bi.op == BcOp::StoreLocal) {
+        if (bi.imm < nl && stores[bi.imm] != kNone)
+          stores[bi.imm]++;
+      } else if (bi.op == BcOp::AllocUpval || bi.op == BcOp::LoadCell || bi.op == BcOp::StoreCell || bi.op == BcOp::MakeArguments) {
+        keep(bi.imm);
+      } else if (bi.op == BcOp::CollectRest) {
+        keep(bi.aux);
+      } else if (bi.op == BcOp::WithObj || bi.op == BcOp::WithHas) {
+        return;
+      } else if (bi.op == BcOp::Closure) {
+        for (const UpvalDesc& d : p->subProtos[bi.imm]->upvalDescs)
+          if (d.inLocal)
+            keep(d.idx);
+      }
+    keep(p->elideArgsLocal);
+    keep(p->derivedThisLocal);
+    for (const ForLoopHint& h : p->loops)
+      if (h.isForOf)
+        for (u32 l : {h.ivLocal, h.boundLocal, h.stepLocal, h.iterLocal, h.elemLocal})
+          keep(l);
+    std::vector<u32> locals;
+    for (u32 l = 0; l < nl; l++)
+      if (stores[l] != kNone && stores[l] > 1) {
+        cand[l] = (u32)locals.size();
+        locals.push_back(l);
+      }
+    if (locals.empty())
+      return;
+    // Basic blocks and which of the locals are read after their start
+    std::vector<u32> bbOf(n, 0), start;
+    const auto lead = [&](u32 pc) {
+      if (pc < n)
+        bbOf[pc] = 1;
+    };
+    lead(0);
+    for (u32 pc = 0; pc < n; pc++) {
+      const BcInst& bi = p->code[pc];
+      switch (bi.op) {
+      case BcOp::Switch:
+        for (u32 t : p->switches[bi.imm].uniqueTargets)
+          lead(t);
+        lead(p->switches[bi.imm].defPc);
+        lead(pc + 1);
+        break;
+      case BcOp::Jmp:
+      case BcOp::JmpFalse:
+      case BcOp::JmpTrue:
+      case BcOp::JmpNotNullish: lead(bi.imm); [[fallthrough]];
+      case BcOp::Ret:
+      case BcOp::Throw: lead(pc + 1); break;
+      case BcOp::PushTry: lead(bi.imm); break;
+      default: break;
+      }
+    }
+    for (const ForLoopHint& h : p->loops)
+      lead(h.headerPc);
+    for (u32 pc = 0; pc < n; pc++) {
+      if (bbOf[pc])
+        start.push_back(pc);
+      bbOf[pc] = (u32)start.size() - 1;
+    }
+    const u32 nB = (u32)start.size();
+    start.push_back(n);
+    const auto eachNext = [&](u32 b, auto&& fn) {
+      const u32 last = start[b + 1] - 1;
+      const BcInst& bi = p->code[last];
+      if (bi.op == BcOp::Switch) {
+        for (u32 t : p->switches[bi.imm].uniqueTargets)
+          fn(bbOf[t]);
+        fn(bbOf[p->switches[bi.imm].defPc]);
+        return;
+      }
+      if (bi.op == BcOp::Jmp || bi.op == BcOp::JmpFalse || bi.op == BcOp::JmpTrue || bi.op == BcOp::JmpNotNullish)
+        if (bi.imm < n)
+          fn(bbOf[bi.imm]);
+      if (bi.op != BcOp::Jmp && bi.op != BcOp::Ret && bi.op != BcOp::Throw && b + 1 < nB)
+        fn(b + 1);
+    };
+    const size_t words = (locals.size() + 63) / 64;
+    std::vector<u64> use(nB * words), def(nB * words), in(nB * words), out(words);
+    for (u32 b = 0; b < nB; b++)
+      for (u32 pc = start[b]; pc < start[b + 1]; pc++) {
+        const BcInst& bi = p->code[pc];
+        if ((bi.op != BcOp::LoadLocal && bi.op != BcOp::StoreLocal) || bi.imm >= nl || cand[bi.imm] == kNone)
+          continue;
+        const u32 c = cand[bi.imm];
+        const size_t w = b * words + c / 64;
+        const u64 bit = 1ULL << (c % 64);
+        if (bi.op == BcOp::StoreLocal)
+          def[w] |= bit;
+        else if (!(def[w] & bit))
+          use[w] |= bit;
+      }
+    for (bool more = true; std::exchange(more, false);)
+      for (u32 b = nB; b-- > 0;) {
+        std::fill(out.begin(), out.end(), 0);
+        eachNext(b, [&](u32 to) {
+          for (size_t w = 0; w < words; w++)
+            out[w] |= in[to * words + w];
+        });
+        for (size_t w = 0; w < words; w++) {
+          const u64 v = use[b * words + w] | (out[w] & ~def[b * words + w]);
+          more |= v != in[b * words + w];
+          in[b * words + w] = v;
+        }
+      }
+    // A handler sees the value from any place in its try: such locals stay. So does one that a loop has in its table
+    // and does not read at its start
+    const auto drop = [&](u32 l) {
+      if (l < nl)
+        cand[l] = kNone;
+    };
+    for (const BcInst& bi : p->code)
+      if (bi.op == BcOp::PushTry && bi.imm < n)
+        for (size_t c = 0; c < locals.size(); c++)
+          if (in[bbOf[bi.imm] * words + c / 64] >> (c % 64) & 1)
+            drop(locals[c]);
+    for (const ForLoopHint& h : p->loops)
+      for (u32 l : {h.ivLocal, h.boundLocal, h.stepLocal})
+        if (l < nl && cand[l] != kNone && (h.headerPc >= n || !(in[bbOf[h.headerPc] * words + cand[l] / 64] >> (cand[l] % 64) & 1)))
+          drop(l);
+    // A value is a store, or what a local has at the start of a block. Those that meet are one
+    const auto eachIn = [&](u32 b, auto&& fn) {
+      u32 k = 0;
+      for (size_t w = 0; w < words; w++)
+        for (u64 v = in[b * words + w]; v; v &= v - 1)
+          fn((u32)(w * 64) + (u32)__builtin_ctzll(v), k++);
+    };
+    std::vector<u32> base(nB), set, cur(locals.size(), kNone);
+    for (u32 b = 0; b < nB; b++) {
+      base[b] = (u32)set.size();
+      eachIn(b, [&](u32, u32) { set.push_back((u32)set.size()); });
+    }
+    const auto find = [&](u32 x) {
+      while (set[x] != x)
+        x = set[x] = set[set[x]];
+      return x;
+    };
+    std::vector<std::pair<u32, u32>> at;  // instruction and value
+    for (u32 b = 0; b < nB; b++) {
+      eachIn(b, [&](u32 c, u32 k) { cur[c] = base[b] + k; });
+      for (u32 pc = start[b]; pc < start[b + 1]; pc++) {
+        const BcInst& bi = p->code[pc];
+        if ((bi.op != BcOp::LoadLocal && bi.op != BcOp::StoreLocal) || bi.imm >= nl || cand[bi.imm] == kNone)
+          continue;
+        u32& v = cur[cand[bi.imm]];
+        if (bi.op == BcOp::StoreLocal) {
+          v = (u32)set.size();
+          set.push_back(v);
+        }
+        at.push_back({pc, v});
+      }
+      eachNext(b, [&](u32 to) {
+        eachIn(to, [&](u32 c, u32 k) {
+          if (cand[locals[c]] != kNone)
+            set[find(cur[c])] = find(base[to] + k);
+        });
+      });
+    }
+    // The value from the start of the function keeps its place, and so does the first one of a local that is no parameter
+    std::vector<u32> slot(set.size(), kNone);
+    std::vector<bool> taken(nl, false);
+    for (u32 l = 0; l < p->nparams && l < nl; l++)
+      taken[l] = true;
+    eachIn(0, [&](u32 c, u32 k) {
+      if (cand[locals[c]] != kNone) {
+        slot[find(base[0] + k)] = locals[c];
+        taken[locals[c]] = true;
+      }
+    });
+    const auto slotOf = [&](u32 v, u32 l) {
+      u32& to = slot[find(v)];
+      if (to == kNone)
+        to = taken[l] ? p->nlocals++ : l;
+      taken[l] = true;
+      return to;
+    };
+    for (const auto& [pc, v] : at)
+      p->code[pc].imm = slotOf(v, p->code[pc].imm);
+    for (ForLoopHint& h : p->loops)
+      for (u32* l : {&h.ivLocal, &h.boundLocal, &h.stepLocal})
+        if (const u32 b = h.headerPc < n ? bbOf[h.headerPc] : 0, old = *l; old < nl && cand[old] != kNone)
+          eachIn(b, [&](u32 c, u32 k) {
+            if (c == cand[old])
+              *l = slotOf(base[b] + k, old);
+          });
+  }
   void finish(JSProto* p) {
     if (std::exchange(astCut, false))
       rt.throwRangeError("Maximum call stack size exceeded");
+    splitLocals(p);
     p->shrinkVectors();
   }
   static u32 lengthOf(const Ast* fn) {
@@ -90941,6 +91144,46 @@ for (const [n, f] of Object.entries(makers)) for (let k = 0; k < 300; k++) {
 const kept = []; for (let i = 0; i < 20000; i++) kept.push([{i}].map(x => ({i: x.i})), [i, {i}].splice(1, 1), ((...a) => a)({i}));
 eq('objects in them live', kept.every((a, i) => a[0].i === (i / 3 | 0)), true);
 )JS";
+// Names that hold several things one after the other
+static const char* kWebsScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b && !(a !== a && b !== b)) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+// One name for values that have nothing to do with each other
+function small(a, b, c) { var d = a[b], e; a = d.length; for (b = 0, e = 0; b < a; b++) e += d[b]; b = c ? 'x' : e; for (d = 0; d < 3; d++) b += d; return b; }
+function merge(a) { var b; if (a > 1) b = a * 2; var r = b; b = 'text'; r += b; if (a > 2) b = 7; return r + b; }
+function first(a) { var r = a; a = [r, 1]; r = a[0]; a = a.length; return r + a; }
+function caught(a) { var b = 1; try { b = 2; if (a) a.b.c; b = 3; } catch (e) { b = b * 10; } a = b; b = 'done'; return a + b; }
+function final(a) { var b = 0; for (var i = 0; i < 3; i++) { try { b++; if (i == a) continue; b += 10; if (i == a - 5) return b; } finally { b += 100; } } i = b; b = 's'; return i + b; }
+function pick(a) { var b = a; switch (a) { case 0: b = 'zero'; break; case 1: b = 5; case 2: b += 1; break; default: a = 9; } var c = b; b = a; return c + '/' + b; }
+function nested(n) { var a = 0, i, j; for (i = 0; i < n; i++) { for (j = 0; j < 3; j++) { a += i * j; if (j == 1 && i % 2) break; } j = 'q' + j; if (j == 'q3') a++; } i = [a]; for (j = 5; j--;) i[0] += j; return i[0]; }
+function closed(a) { var b = 1; const f = () => b; b = a; a = f(); b = 'z'; return a + f(); }
+function args(a) { a = a + 1; var b = a; a = 'k'; return b + a + arguments[0]; }
+function strict(a) { 'use strict'; a = a + 1; var b = a; a = 'k'; return b + a + arguments[0]; }
+function defaults(a, b = a) { a = [a]; var c = a[0]; a = 3; b = b + 1; return c + a + b; }
+function rest(a, ...b) { a = b.length; b = a; a = 'r'; return b + a; }
+function direct(a) { var b = a; a = 'e'; var c = eval('a + b'); b = 1; a = 2; return c + eval('a + b'); }
+function* steps(a) { var b = a; a = yield b; b = [a]; try { a = yield b[0]; } catch (e) { a = e; } finally { b = 'f'; yield b; } b = a; a = 1; return b + a; }
+function late(a) { var b = 0; do { var c = b; b = 'n'; if (c) { b = c - 1; } else { b = a; a = 0; } } while (b); return c + a + b; }
+function same(a, a2) { a2 = a; a = a2; a2 = a; return a + a2; }
+function tdz(a) { let r = ''; for (let i = 0; i < 2; i++) { try { if (i == a) q; let q = 1; r += q; q = 's'; r += q; } catch (e) { r += e.constructor.name; } } return r; }
+function patterns([a, b], {c, d}) { [a, b] = [b, a]; ({c, d} = {c: d, d: c}); var t = a + '' + b + c + d; a = 1; b = 2; return t + a + b; }
+function entry() { var x; for (var i = 0; i < 3; i++) { if (i == 1) eq('kept', x, 'later'); if (i == 2) eq('kept number', x, 5); x = i ? 5 : 'later'; } x = typeof y; var y = 1; y = 2; return x + y; }
+for (let k = 0; k < 400; k++) {
+  eq('small', small([[1, 2, 3], [4.5, 5]], 0, false), 9); eq('small text', small([[1, 2], [4.5, 5]], 1, true), 'x012');
+  eq('merge', merge(0), 'undefinedtexttext'); eq('merge 2', merge(2), '4texttext'); eq('merge 3', merge(3), '6text7');
+  eq('first', first(k), k + 2); eq('caught', caught(), '3done'); eq('caught throws', caught({}), '20done');
+  eq('final', final(9), '333s'); eq('final continue', final(1), '323s'); eq('final return', final(6), 122);
+  eq('pick', [0, 1, 2, 3].map(pick).join(), 'zero/0,6/1,3/2,3/9');
+  eq('nested', nested(7), 59); eq('closed', closed(4), '4z'); eq('args', args(1), '2kk'); eq('strict', strict(1), '2k1');
+  eq('defaults', defaults(2), 8); eq('rest', rest(1, 2, 3), '2r'); if (k < 30) eq('eval', direct(5), 'e53');
+  const g = steps('a'); eq('step', g.next().value, 'a'); eq('step 2', g.next(5).value, 5); eq('step 3', k & 1 ? g.next(6).value : g.throw(7).value, 'f'); eq('step 4', g.next().value, k & 1 ? 7 : 8);
+  eq('late', late(3), 100 * 0 + 1); eq('same', same(2, 3), 4); eq('tdz', tdz(0), 'ReferenceError1s'); eq('tdz 1', tdz(1), '1sReferenceError');
+  eq('patterns', patterns([1, 2], {c: 3, d: 4}), '214312'); eq('entry', entry(), 'undefined2');
+}
+// A long loop where the names change their type behind it
+function long(a, n) { var b, c = 0; for (b = 0; b < n; b++) { c = c + a[b & 3] | 0; } b = a; a = c; c = b[0]; for (n = 0; n < 5; n++) { c += b[n] || 0; } return a + ':' + c; }
+eq('long', long([1, 2, 3, 4], 300000), '750000:11'); eq('long text', long(['1', '2', '3', '4'], 30), long(['1', '2', '3', '4'], 30));
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -102272,6 +102515,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr);
     ok &= runScriptRegressions("spreads", {kSpreadScript}, verifyIr);
     ok &= runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr);
+    ok &= runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
