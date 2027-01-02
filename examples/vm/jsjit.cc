@@ -72509,13 +72509,14 @@ struct JitLower {
             }
             if (sub == B_INSTANCEOF) {
               JSVal ctorV = JS_UNDEF;
+              const u32 at = pc > 1 && code[pc - 1].op == BcOp::CheckTdz ? pc - 2 : pc - 1;
               if (!coldFb && pc > 0 && !rt.customHasInstance && !rt.hasAnyAccessor(rt.propSymHasInstance)) {
-                if (code[pc - 1].op == BcOp::LoadGlobal && code[pc - 1].imm < rt.globals.size())
-                  ctorV = rt.globals[code[pc - 1].imm];
-                else if (code[pc - 1].op == BcOp::LoadUpval && jitUse(jf)->singleClosure &&
-                         code[pc - 1].imm < jitUse(jf)->singleClosure->nupvals && jitUse(jf)->singleClosure->upvals[code[pc - 1].imm]) {
+                if (code[at].op == BcOp::LoadGlobal && code[at].imm < rt.globals.size())
+                  ctorV = rt.globals[code[at].imm];
+                else if (code[at].op == BcOp::LoadUpval && jitUse(jf)->singleClosure && code[at].imm < jitUse(jf)->singleClosure->nupvals &&
+                         jitUse(jf)->singleClosure->upvals[code[at].imm]) {
                   rt.watchSingleClosure(jf);
-                  ctorV = jitUse(jf)->singleClosure->upvals[code[pc - 1].imm]->val;
+                  ctorV = jitUse(jf)->singleClosure->upvals[code[at].imm]->val;
                 }
               }
               if (isTag(ctorV, TAG_FUNC)) {
@@ -72608,8 +72609,8 @@ struct JitLower {
                     if (watchInst) {
                       rt.watchCustomHasInstance();
                       rt.watchProtoProp(rt.propPrototype);
-                      if (pc >= 2 && code[pc - 2].op == BcOp::LoadLocal) {
-                        u32 xLoc = code[pc - 2].imm;
+                      if (at >= 1 && code[at - 1].op == BcOp::LoadLocal) {
+                        u32 xLoc = code[at - 1].imm;
                         auto scanForShape = [&](u32 fromPc, u32 toPc) {
                           for (u32 k = fromPc; k + 1 < toPc && fastSid == 0; k++) {
                             if (code[k].op == BcOp::LoadLocal && code[k].imm == xLoc && code[k + 1].op == BcOp::GetProp) {
@@ -72670,16 +72671,16 @@ struct JitLower {
                     int refineLoc = -1;
                     if (watchInst && fastSid != 0 && elideProtoWatch && canIcDeopt && !jf->noSpecDeopt &&
                         bailBufSlot != nullptr && rt.isWatchedTargetShapeOk(fastSid) &&
-                        pc >= 2 && !leader[pc - 1] && !leader[pc] && code[pc - 2].op == BcOp::LoadLocal &&
-                        code[pc - 2].imm < jf->nlocals && code[pc - 2].imm < 64u &&
-                        !(badLocSidMask & (1ULL << code[pc - 2].imm)) &&
-                        (code[pc - 1].op == BcOp::LoadGlobal || code[pc - 1].op == BcOp::LoadUpval ||
-                         code[pc - 1].op == BcOp::LoadLocal || code[pc - 1].op == BcOp::LoadCell) &&
+                        at >= 1 && !leader[at] && !leader[pc - 1] && !leader[pc] && code[at - 1].op == BcOp::LoadLocal &&
+                        code[at - 1].imm < jf->nlocals && code[at - 1].imm < 64u &&
+                        !(badLocSidMask & (1ULL << code[at - 1].imm)) &&
+                        (code[at].op == BcOp::LoadGlobal || code[at].op == BcOp::LoadUpval ||
+                         code[at].op == BcOp::LoadLocal || code[at].op == BcOp::LoadCell) &&
                         canDeoptHere(vst.size() - 1) &&
                         ((pc + 1 < n && !leader[pc + 1] && (code[pc + 1].op == BcOp::JmpFalse || code[pc + 1].op == BcOp::JmpTrue)) ||
                          (pc + 2 < n && !leader[pc + 1] && !leader[pc + 2] && code[pc + 1].op == BcOp::UnOp &&
                           code[pc + 1].imm == U_NOT && (code[pc + 2].op == BcOp::JmpFalse || code[pc + 2].op == BcOp::JmpTrue)))) {
-                      refineLoc = (int)code[pc - 2].imm;
+                      refineLoc = (int)code[at - 1].imm;
                       rt.watchObjShapeTarget(fastSid);
                     }
                     Block* bObjSlow = bObj;
@@ -78558,17 +78559,15 @@ struct JitLower {
               hasMatUvs = true;
           if (!coldFb && !hasMatUvs && sub->upvalDescs.size() <= CL_INLINE_UPVALS) {
             noteJitClosureUpvals(sub);
-            if (!sub->upvalDescs.empty()) {
-              if (sub->closureCount < 2)
-                sub->closureCount = 2;
-              rt.clearSingleClosure(sub);
-            }
             auto emitFastClosure = [&]() __attribute__((noinline, cold)) -> Inst* {
               u32 nup = (u32)sub->upvalDescs.size();
               Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
               Inst* ok = nullptr;
               Inst* curUvs = nullptr;
               Inst* capUvs[CL_INLINE_UPVALS] = {};
+              // The runtime makes the first two, as it knows a function that has only one closure
+              if (nup && sub->closureCount < 2)
+                ok = binW(f, cur, Op::LtU, kW(f, cur, 1), ld(f, cur, kW(f, cur, (i64)(uintptr_t)&sub->closureCount), IT_W, 4, false, TC_ANY));
               for (u32 ui = 0; ui < nup; ui++) {
                 const UpvalDesc& d = sub->upvalDescs[ui];
                 Inst* chk = nullptr;
