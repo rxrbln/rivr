@@ -8,6 +8,7 @@
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
+#include "examples/vm/vm_vrtl_jit.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -1497,7 +1498,9 @@ struct VM {
   std::unordered_map<std::string, u32> globalIdx;
   std::deque<u64> globalVals;
   std::vector<LuaString*> globalNames;
-  JitCodeCache jitCache;
+  VmCodeArenas codeArenas;
+  VmCompileCache compileCache;
+  VmSpecSiteTracker specTracker;
   VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<JitImage>> jitImages;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
@@ -7329,13 +7332,19 @@ void VM::ffiWriteField(const CField& f, void* structBase, u64 val, u32 vlaMaxEle
     B.ret(entry, rv);
   }
 
-  CompileOptions opt;
-  opt.optLevel = 2;
-  opt.verifyIr = verifyIr;
-  opt.dumpIr = dumpIr;
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *cb->img, o, &err, &syms, nullptr, &jitCache)) {
+  bool cbOk = false;
+  if (!verifyIr && !dumpIr)
+    cbOk = vmCompileSingleFunc(compileCache, M, f, *cb->img, -2, &syms, &codeArenas.cold, &o, false, true, &err);
+  if (!cbOk) {
+    CompileOptions opt;
+    opt.optLevel = 2;
+    opt.verifyIr = verifyIr;
+    opt.dumpIr = dumpIr;
+    cbOk = jitCompileIR(M, *target, opt, *cb->img, o, &err, &syms, nullptr, &codeArenas.cold);
+  }
+  if (!cbOk) {
     cb->freed = true;
     cb->img.reset();
     raiseError(std::string("ffi: callback JIT failed: ") + err.c_str());
@@ -18617,6 +18626,12 @@ u64 VM::execBytecode(LuaThread* th, LuaClosure* cl, u64* args, u64 nargs, const 
             if (ready)
               jitCompile(nextFn);
           }
+        } else if (nextFn->jitEntry && nextFn->jitTier > 0 && nextFn->jitTier < 3 && !nextFn->asyncQueued &&
+                   !verifyIr && !dumpIr && asyncJit.enabled &&
+                   ((nextFn->jitTier == 1 && nextFn->callCount >= 32u) ||
+                    (nextFn->jitTier == 2 && nextFn->hasLoops && (nextFn->isNumeric || nextFn->code.size() <= 80u) &&
+                     nextFn->callCount >= 4096u))) {
+          jitCompile(nextFn, -1, true, (u8)(nextFn->jitTier + 1));
         }
         if (nextFn->jitEntry) {
           interpStack.pop_back();
@@ -19441,7 +19456,7 @@ u64 VM::call(u64 callee, u64* args, u64 nargs, u16 nwant) {
     }
   } else if (jitEnabled && !anyHookActive() && target && !cl->env && !fn->hasCustomEnv && fn->jitEntry &&
              fn->jitTier > 0 && fn->jitTier < 3 && !fn->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled &&
-             ((fn->jitTier == 1 && fn->callCount >= 64u) ||
+             ((fn->jitTier == 1 && fn->callCount >= 32u) ||
               (fn->jitTier == 2 && fn->hasLoops && (fn->isNumeric || fn->code.size() <= 80u) && fn->callCount >= 4096u))) {
     jitCompile(fn, -1, true, (u8)(fn->jitTier + 1));
   }
@@ -20195,7 +20210,8 @@ static u64 hostDeopt(VM* vm, LuaClosure* cl, u64* savedRegs, u64 pc, u64 unroote
   if (tbcTrap)
     fn->sawLiveTBC = true;
   u32 dc = ++fn->deoptCount;
-  bool needRecompile = (tbcTrap || dc == 4 || dc == 8);
+  bool siteDisabled = vm->specTracker.recordFault(VmSpecSiteTracker::makeSiteKey(fn, (u32)pc));
+  bool needRecompile = (tbcTrap || siteDisabled || dc == 4 || dc == 8);
   if (needRecompile)
     fn->invalidateWithUsers();
   if (unrooted)
@@ -27288,6 +27304,7 @@ static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
     }
     nf->nparams = nf->paramTy.n;
     nf->nothrow = true;
+    vmEnableJitCC(M, nf);
     if (allowFpContract(fn, ni))
       nf->contract = 1;
     if (fn != root && !fn->hasLoops && fn->code.size() <= 35)
@@ -27432,6 +27449,7 @@ struct BatchEntry {
   bool hasOutRet = false;
   bool hasOutDeopt = false;
   bool tforNumRet = false;
+  u8 fastCC = 0;
 };
 
 // Compute live registers right before each PC for minimal GC shadow-root flushing.
@@ -31873,7 +31891,8 @@ struct ExtJitSym {
           }
           coldPopRoots(hit, prevLazyG);
           if (isTailRet) {
-            bool canTail = !tailLocalSlot && !gcFrameSlot && !prevLazyG && !liveTBC && !isTforNumRet;
+            u8 calleeCC = (bit != batchMap.end() && bit->second.fixedArity) ? bit->second.fastCC : 0;
+            bool canTail = !tailLocalSlot && !gcFrameSlot && !prevLazyG && !liveTBC && !isTforNumRet && calleeCC == f->abi.cc;
             if (outDeoptP && bit != batchMap.end() && bit->second.hasOutDeopt) {
               if (canTail)
                 rv->aux |= CALL_TAIL;
@@ -31947,7 +31966,8 @@ struct ExtJitSym {
         }
       }
       // General call path (including MULTRET / multi-want / uncached / cold unexecuted branch)
-      if (useDeopt && fn->deoptCount < 4 && fn->code.size() <= 128 && !ic->mega && ic->count == 0 && !ic->hasMultArg && !isTailOp) {
+      if (useDeopt && fn->deoptCount < 4 && fn->code.size() <= 128 && !ic->mega && ic->count == 0 && !ic->hasMultArg && !isTailOp &&
+          vm.specTracker.canSpeculate(VmSpecSiteTracker::makeSiteKey(fn, (u32)pc))) {
         B.br(cur, getDeopt(pc));
         break;
       }
@@ -33014,6 +33034,8 @@ struct ExtJitSym {
         }
         gf->nparams = gf->paramTy.n;
         gf->nothrow = true;
+        if (i > 0 && (fn->hasLoops || isSelfRecProto(fn)))
+          vmEnableJitCC(M, gf);
         if (i > 0 && batch.size() > 12 && fn->code.size() > 60)
           gf->noinline = true;
         else if (i > 0 && !fn->hasLoops && ((batch.size() <= 16 && fn->code.size() <= 90) || (fn->code.size() <= 24 && fn->callICs.empty())))
@@ -33025,12 +33047,12 @@ struct ExtJitSym {
               fastRetOk = false;
               break;
             }
-        batchMap[fn] = {fn, gf->index, true, false, i == 0, useOsr, fastRetOk, false, false, false};
+        batchMap[fn] = {fn, gf->index, true, false, i == 0, useOsr, fastRetOk, false, false, false, gf->abi.cc};
       } else {
         std::string nm = "lua_e_" + u64Str(i);
         IRFunc* gf = vmAddIRFunc(M, nm.c_str(), IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
         gf->nothrow = true;
-        batchMap[fn] = {fn, gf->index, false, false, true, false, false, false, false, false};
+        batchMap[fn] = {fn, gf->index, false, false, true, false, false, false, false, false, 0};
       }
     }
     // Disable useFastRet on any callee whose returns must land in vm.retBuf (tail-returns, MULTRET, or >4 wanted values)
@@ -33393,8 +33415,17 @@ struct ExtJitSym {
         numNewTbl++;
   bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
   bool isTopOsrCompact = (osrHeadPc >= 0 && !root->name.empty() && root->name[0] == '@' && totalBlocks <= 320u);
-  opt.optLevel = isDecisionTree ? 0 : 2;
-  opt.jitFast = (!root->isNumeric && totalBlocks > 48u && !isTopOsrCompact) || (root->isNumeric && (!root->hasLoops || (totalBlocks > 60u && numNewTbl >= 2)));
+  bool useTier1Fast = !asyncOnly && !root->isNumeric && osrHeadPc < 0 && !isDecisionTree && !verifyIr && !dumpIr &&
+                      !forceJit && asyncJit.enabled && root->jitTier == 0 && (!root->hasLoops || totalBlocks > 80u);
+  if (useTier1Fast) {
+    opt.tierFast = true;
+    opt.optLevel = 1;
+    opt.jitFast = false;
+    opt.noInline = true;
+  } else {
+    opt.optLevel = isDecisionTree ? 0 : 2;
+    opt.jitFast = (!root->isNumeric && totalBlocks > 48u && !isTopOsrCompact) || (root->isNumeric && (!root->hasLoops || (totalBlocks > 60u && numNewTbl >= 2)));
+  }
   opt.strictAlias = 1;
   opt.mathErrno = false;
   opt.assoc = 1;
@@ -33411,6 +33442,8 @@ struct ExtJitSym {
       return nullptr;
     opt.optLevel = 2;
     opt.jitFast = (asyncTier <= 2);
+    opt.tierFast = false;
+    opt.noInline = false;
     opt.verifyIr = false;
     opt.dumpIr = false;
     auto job = std::make_unique<VmAsyncJob>();
@@ -33419,6 +33452,7 @@ struct ExtJitSym {
     job->heat = (root->hasLoops ? 100000ull : 0ull) + (u64)root->callCount * 2ull;
     job->tier = asyncTier;
     job->prio = (asyncTier <= 2) ? 0 : 1;
+    job->codeCache = codeArenas.forTier(asyncTier);
     job->opt = std::move(opt);
     job->M = std::move(Mptr);
     job->copySyms(syms);
@@ -33432,11 +33466,19 @@ struct ExtJitSym {
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
+  JitCodeCache* dstCache = codeArenas.forOpt(opt);
+  bool compiledOk = false;
+  if (useTier1Fast) {
+    if (IRFunc* sf = vmFindSingleDefinedFunc(M))
+      compiledOk = vmCompileSingleFunc(compileCache, M, sf, *img, -2, &syms, dstCache, &o, true, true, &err);
+  }
+  if (!compiledOk)
+    compiledOk = jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, dstCache);
+  if (!compiledOk) {
     std::fprintf(stderr, "luajit: JIT failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return nullptr;
   }
-  u8 installedTier = isDecisionTree ? 3 : ((opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3));
+  u8 installedTier = isDecisionTree ? 3 : ((useTier1Fast || opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3));
   for (auto& e : entries)
     if (void* p = img->lookup(o, e.second.c_str())) {
       if (e.second == "lua_g_0") {
@@ -33455,6 +33497,8 @@ struct ExtJitSym {
   if (osrHeadPc >= 0)
     osrEntry = (JitEntryFn)img->lookup(o, "lua_osr_0");
   jitImages.push_back(std::move(img));
+  if (useTier1Fast && root->hasLoops && !root->asyncQueued)
+    jitCompile(root, -1, true, 2);
   return osrEntry;
 }
 
@@ -33873,7 +33917,7 @@ struct ExtJitSym {
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
+  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &codeArenas.cold)) {
     std::fprintf(stderr, "luajit: Coro JIT failed for '%s': %s\n", fn->name.c_str(), err.c_str());
     return nullptr;
   }
@@ -34259,7 +34303,7 @@ struct ExtJitSym {
   auto img = std::make_unique<JitImage>();
   Obj o;
   StrBuf err;
-  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &jitCache)) {
+  if (!jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &codeArenas.hot)) {
     if (verifyIr || dumpIr)
       std::fprintf(stderr, "luajit: OSR JIT failed for '%s': %s\n", osr->name.c_str(), err.c_str());
     return nullptr;

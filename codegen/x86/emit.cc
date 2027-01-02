@@ -570,15 +570,17 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     case STI16:
     case STI32:
     case STI64: mem(OC_STORE, false, true, 0, m.op == STI64 && m32 ? 4 : 1 << (m.op - STI8)); break;
-    case LDF: mem(OC_FLOAD, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                           : 4);
-        break;
+    case LDF:
+      mem(OC_FLOAD, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                   : 4);
+      break;
     case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
     case MOVBE_LD: mem(OC_LOAD, true, false, 1, m.msize); break;
     case MOVBE_ST: mem(OC_STORE, false, true, 0, m.msize); break;
-    case STF: mem(OC_STORE, false, true, 0, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                           : 4);
-        break;
+    case STF:
+      mem(OC_STORE, false, true, 0, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                   : 4);
+      break;
     case VFMADD:
       if (m.aux & X_MEM)
         mem(OC_FMUL, true, false, 3, m.aux & (X_VEX | X_EVEX) ? 0 : ((m.aux >> X_LANE & 3) == 1 ? 2 : m.aux & X_W ? 8
@@ -647,15 +649,18 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     case FADDM:
     case FSUBM:
     case FMINM:
-    case FMAXM: mem(OC_FADD, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                            : 4);
-        break;
-    case FMULM: mem(OC_FMUL, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                            : 4);
-        break;
-    case FDIVM: mem(OC_FDIV, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                            : 4);
-        break;
+    case FMAXM:
+      mem(OC_FADD, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                  : 4);
+      break;
+    case FMULM:
+      mem(OC_FMUL, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                  : 4);
+      break;
+    case FDIVM:
+      mem(OC_FDIV, true, false, 2, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                  : 4);
+      break;
     case CMOVCCM:
       mem(OC_ALU, true, false, 2, m.aux & 1 || m32 ? 4 : 8);
       s.uses.push(FLAGS);
@@ -669,9 +674,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
                                                                   : 4);
       s.defs.push(FLAGS);
       break;
-    case FSQRTM: mem(OC_FDIV, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                             : 4);
-        break;
+    case FSQRTM:
+      mem(OC_FDIV, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                  : 4);
+      break;
     case VCVTUSI2FM:
     case CVTSI2FM: mem(OC_FADD, true, false, 1, m.aux & 2 || m32 ? 4 : 8); break;
     case CVTF2FM:
@@ -681,9 +687,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
                                                   : 4);
       break;
     case VCVTTF2USIM:
-    case CVTTF2SIM: mem(OC_FADD, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
-                                                                                : 4);
-        break;
+    case CVTTF2SIM:
+      mem(OC_FADD, true, false, 1, m.aux & FP_F16 ? 2 : m.aux & 1 ? 8
+                                                                  : 4);
+      break;
     case CMPMR:
     case CMPMI:
     case TESTMI:
@@ -2002,6 +2009,17 @@ void X86::finalize(MFunc& f) {
           if (r < 8 || !m32)
             f.usedRegs.set(r);
       }
+  } else if (!f.jitCC) {
+    bool hasJitCall = false;
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == P_CALL || m.op == P_CALLR) && (m.aux & CALL_JIT_CLOBBER)) {
+          hasJitCall = true;
+          break;
+        }
+    if (hasJitCall)
+      for (u32 r : {RBX, RBP, R12, R13, R14, R15})
+        f.usedRegs.set(r);
   }
   // break partial XMM register write false dependencies with xorps/vxorps
   bool vexAll = ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512);

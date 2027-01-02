@@ -273,6 +273,7 @@ u32 JitLower::requestHoSpec(JSProto* method, u32 cbParam, JSProto* cbProto, bool
   for (u32 k = 0; k < method->nparams; k++)
     sf->paramTy.push(kValTy);
   sf->nparams = sf->paramTy.n;
+  vmEnableJitCC(M, sf);
   sf->softInline = true;
   if (method->code.size() <= 56u)
     sf->inlineHint = true;
@@ -10381,6 +10382,8 @@ void JitLower::verifyIrTypes(const IRModule& M) {
                        (icRecompile ? 50000ull : 0ull) + (u64)root->totalBackedges * 4ull + (u64)root->callCount * 2ull +
                        (u64)root->tier1Hits * 4ull);
     job->tier = icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
+    job->codeCache = codeArenas.forTier(job->tier);
+    job->singleFuncFast = (opt.tierFast || opt.baseline) && !opt.verifyIr && !opt.dumpIr;
     bool isTier3Upgrade = (asyncTier >= 3 && root->jitTier >= 2 && !icRecompile && osrPc == UINT32_MAX);
     job->prio = isTier3Upgrade ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || asyncTier <= 2 || icRecompile) ? 0 : 1);
     job->opt = std::move(opt);
@@ -10449,7 +10452,16 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   double tJ0 = vmNowMs();
   if (firstJitMs <= 0.0)
     firstJitMs = tJ0;
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &jitCache)) {
+  JitCodeCache* dstCache = codeArenas.forOpt(opt);
+  bool compiledOk = false;
+  if ((opt.tierFast || opt.baseline) && !opt.verifyIr && !opt.dumpIr && !opt.debug) {
+    if (IRFunc* sf = vmFindSingleDefinedFunc(M))
+      compiledOk = vmCompileSingleFunc(compileCache, M, sf, bundle->img, opt.tierFast ? -2 : -1, &syms, dstCache,
+                                       &bundle->obj, !opt.contract, true, &err);
+  }
+  if (!compiledOk)
+    compiledOk = jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, dstCache);
+  if (!compiledOk) {
     fprintf(stderr, "jsjit: RIR JIT compile failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return false;
   }
@@ -10759,7 +10771,7 @@ void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) {
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   JitLower::expandToInt32(f);
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->codeArenas.cold))
     return cacheNone();
   void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_pure");
   if (!ptr)
@@ -10920,7 +10932,7 @@ void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
   opt.verifyIr = rt->verifyIr;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->codeArenas.cold))
     return;
   it->second = bundle->img.lookup(bundle->obj, "wasm_call");
   st->wasmBridgeBundles.push_back(std::move(bundle));
@@ -11097,7 +11109,7 @@ void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   opt.verifyIr = rt->verifyIr;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->codeArenas.cold))
     return nullptr;
   void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_direct");
   if (!ptr)

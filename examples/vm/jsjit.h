@@ -24,6 +24,7 @@
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
 #include "examples/vm/vm_slab.h"
+#include "examples/vm/vm_vrtl_jit.h"
 #include "examples/vm/vm_timezone.h"
 #include "examples/vm/vm_whatwg_url.h"
 #include "examples/vm/vm_url.h"
@@ -3146,7 +3147,8 @@ struct JSRuntime : JSIntrinsics {
       rootProtos.push_back(p);
     }
   }
-  JitCodeCache jitCache;
+  VmCodeArenas codeArenas;
+  VmCompileCache compileCache;
   VmAsyncJit asyncJit;
   std::atomic<u64> asyncSubmitted{0};
   std::vector<std::unique_ptr<JitBundle>> jitBundles;

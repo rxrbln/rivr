@@ -654,7 +654,7 @@ struct Inliner {
                 hasSe[k] = 1;
                 break;
               }
-            } else if (i->op == Op::VStore || i->op == Op::LoadTrap || isMemBarrier(i->op)) {
+            } else if (i->op == Op::VStore || i->op == Op::LoadTrap || i->op == Op::StoreTrap || isMemBarrier(i->op)) {
               hasSe[k] = 1;
               break;
             }
@@ -806,6 +806,8 @@ struct Inliner {
       bm[k]->id = f->blocks.n;
       f->blocks.push(bm[k]);
     }
+    if (g->hasTraps)
+      f->hasTraps = true;
     cont->id = f->blocks.n;
     f->blocks.push(cont);
     f->cfgEpoch++;

@@ -6,6 +6,7 @@
 #include "codegen/jit.h"
 #include "codegen/target.h"
 #include "comp/compile.h"
+#include "comp/diag.h"
 #include "comp/ir.h"
 #include "vm_slab.h"
 #include <algorithm>
@@ -90,15 +91,13 @@ inline uintptr_t vmCurrentStackPtr() {
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
 #if defined(__x86_64__) && defined(_WIN32)
   __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%esi, %%esi\n\txorl %%edi, %%edi\n\txorl %%r12d, %%r12d\n\t"
-                   "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d"
-                   ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "cc");
+                   "xorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "cc");
 #elif defined(__x86_64__)
   __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\txorl %%r14d, %%r14d\n\t"
                    "xorl %%r15d, %%r15d" ::: "rbx", "r12", "r13", "r14", "r15", "cc");
 #elif defined(__aarch64__)
   __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t"
-                   "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr"
-                   ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
+                   "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr" ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
 #endif
 #endif
 }
@@ -882,7 +881,9 @@ struct VmAsyncJob {
   std::unique_ptr<IRModule> M;
   Vec<JitSym> syms;
   std::vector<VmAsyncExport> exports;
-  std::shared_ptr<void> user;  // what the host wants back with the code
+  JitCodeCache* codeCache = nullptr;                                  // optional hot/cold arena override (defaults by tier)
+  bool singleFuncFast = false;                                        // use jitCompileFunc() fast single-function path when eligible
+  std::shared_ptr<void> user;                                         // what the host wants back with the code
   void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
   // Runs in place of the compilation of M, and hands over what it made itself: nothing comes back by drainReady()
   std::function<void(Target& T)> run;
@@ -904,7 +905,8 @@ struct VmAsyncJob {
 };
 
 struct VmAsyncJit {
-  JitCodeCache cache;  // shared near-text W^X cache (bump-locked ~100ns per bundle; optimal iTLB density)
+  JitCodeCache cache;      // hot T2/T3 near-text W^X cache (optimal iTLB density)
+  JitCodeCache coldCache;  // cold T1/baseline/stub cache (keeps hot loops dense in I-cache)
   std::atomic<bool> hasReady{false};
   std::atomic<u32> pending{0};
   std::atomic<u32> active{0};
@@ -922,6 +924,7 @@ struct VmAsyncJit {
       maxWorkers_ = cpus <= 2u ? 1u : std::min<u32>(4u, cpus - 1u);
     }
     maxPending_ = std::max<size_t>(32u, (size_t)maxWorkers_ * 16u);
+    coldCache.chunkBytes = 1ull << 20;
   }
   VmAsyncJit(const VmAsyncJit&) = delete;
   VmAsyncJit& operator=(const VmAsyncJit&) = delete;
@@ -1008,6 +1011,20 @@ private:
     return job;
   }
 
+  [[gnu::noinline]] static bool loadSingleFuncTrapped(JitImage& img, Obj& o, Target& T, const Vec<JitSym>* syms,
+                                                      JitCodeCache* dstCache, StrBuf* err) {
+    resetDiagErrors();
+    jmp_buf jb;
+    setFatalTrap(&jb, err);
+    bool ok = false;
+    if (setjmp(jb) == 0) {
+      img.load(o, T, false, nullptr, syms, dstCache);
+      ok = true;
+    }
+    clearFatalTrap();
+    return ok;
+  }
+
   void workerLoop() {
     std::unique_ptr<Target> T = vmMakeHostTarget(allowWide_);
     for (;;) {
@@ -1038,7 +1055,30 @@ private:
         res->user = std::move(job->user);
         StrBuf err;
         job->opt.stop = &stop_;
-        if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
+        JitCodeCache* dstCache = job->codeCache ? job->codeCache : (job->tier <= 1 ? &coldCache : &cache);
+        bool compiledOk = false;
+        if (job->singleFuncFast && !job->opt.verifyIr && !job->opt.dumpIr && !job->opt.debug &&
+            (job->opt.tierFast || job->opt.baseline)) {
+          IRFunc* singleF = nullptr;
+          for (u32 fi = 0; fi < job->M->funcs.n; fi++)
+            if (job->M->funcs[fi] && job->M->funcs[fi]->blocks.n) {
+              if (singleF) {
+                singleF = nullptr;
+                break;
+              }
+              singleF = job->M->funcs[fi];
+            }
+          if (singleF) {
+            if (!job->opt.contract)
+              singleF->contract = 0;
+            int sfOpt = job->opt.tierFast ? -2 : -1;
+            if (jitCompileFunc(*job->M, singleF, *T, res->obj, sfOpt))
+              compiledOk = loadSingleFuncTrapped(res->img, res->obj, *T, &job->syms, dstCache, &err);
+          }
+        }
+        if (!compiledOk)
+          compiledOk = jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, dstCache);
+        if (compiledOk) {
           if (job->compiled)
             job->compiled(*job->M, res->obj, res->user.get());
           res->obj.ir = nullptr;

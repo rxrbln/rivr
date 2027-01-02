@@ -101,10 +101,26 @@ void Opt::unreadSlots() {
 // address of). A store of an integer constant over whole fields (the
 // zeroing of a declaration) becomes one per field, of its bytes there.
 // Its debug variable becomes unavailable.
+static bool trapsTouchSlots(const IRFunc* f) {
+  if (!f->hasTraps)
+    return false;
+  for (const Block* b : f->blocks)
+    for (const Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0]) {
+        const Block* tb = i->tgt[0];
+        if (tb->succs.n)
+          return true;
+        for (const Inst* ti : tb->insts)
+          if (!ti->dead && (ti->op == Op::Slot || ti->op == Op::Load || ti->op == Op::Store))
+            return true;
+      }
+  return false;
+}
+
 void Opt::sroa() {
   if (f->slots.n)
     unreadSlots();
-  if (f->hasEh || f->hasTraps)
+  if (f->hasEh || trapsTouchSlots(f))
     return;
   struct Acc {
     Inst* u;
@@ -469,7 +485,7 @@ void Opt::sroa() {
 
 void Opt::promote() {
   u32 ns = f->slots.n;
-  if (f->hasEh || f->hasTraps || !ns)
+  if (f->hasEh || trapsTouchSlots(f) || !ns)
     return;
   Vec<u8>& bad = scrByte;
   Vec<u8>& kind = scrByte2;
@@ -1730,7 +1746,7 @@ void Opt::laneSums() {
 // other types are casts (VecUnit::casts).
 void Opt::promoteVectors() {
   u32 ns = f->slots.n;
-  if (f->hasEh || f->hasTraps || !ns)
+  if (f->hasEh || trapsTouchSlots(f) || !ns)
     return;
   auto zero = [](Inst* v) { return v->op == Op::VSplat && isC(v->args[0]) && !v->args[0]->imm; };
   // the accesses of each slot, all of one size or none

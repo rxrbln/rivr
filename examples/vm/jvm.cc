@@ -11,6 +11,7 @@
 #include "vm_regex_jit.h"
 #include "vm_text.h"
 #include "vm_url.h"
+#include "vm_vrtl_jit.h"
 #include "vm_zlib.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -1590,21 +1591,78 @@ struct JvmRuntime {
   struct OwnedJit {
     JitImage img;
     Obj obj;
+    VmTrapHandle trapHandle;
+  };
+  struct ChaPatchDep {
+    std::string targetCls;
+    std::string name;
+    std::string desc;
+    u32 tag = 0;
+    u64 siteKey = 0;
+    void* fallbackFn = nullptr;
+    JMethod* caller = nullptr;
   };
   std::vector<std::unique_ptr<JClass>> classes;
   std::unordered_map<std::string, JClass*> classMap;
   std::vector<std::string> classPaths;
   std::unordered_map<std::string, std::unique_ptr<JarArchive>> jarCache;
-  JitCodeCache jitCache;
+  VmCodeArenas codeArenas;
+  VmCompileCache compileCache;
+  VmPatchSiteRegistry patchRegistry;
+  VmSpecSiteTracker specTracker;
+  std::vector<ChaPatchDep> chaPatchDeps;
+  u32 nextPatchTag = 1;
   VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<OwnedJit>> extraJits;
   std::unordered_map<std::string, void*> jitTrampCache;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
+  std::vector<VmTrapHandle> trapHandles;
   std::vector<JitFrameRange> jitFrames;
   JitImage* mainJitImg = nullptr;
   uint64_t chaEpoch = 1;
-  ~JvmRuntime() { asyncJit.shutdown(); }
+  ~JvmRuntime() {
+    asyncJit.shutdown();
+    trapHandles.clear();
+    patchRegistry.clear();
+  }
+  [[gnu::noinline, gnu::cold]] void compileMethodTier1(JMethod* m);
   [[gnu::noinline, gnu::cold]] void enqueueAsyncMethod(JMethod* m, uint8_t targetTier);
+  [[gnu::noinline, gnu::cold]] void* registerChaPatchStub(JClass* targetCls, const std::string& name,
+                                                          const std::string& desc, u64 siteKey, u8 retTy,
+                                                          const std::vector<u8>& paramTys, void* initialFastFn,
+                                                          void* fallbackFn, JMethod* caller) {
+    if (!targetCls || !fallbackFn)
+      return nullptr;
+    auto oj = std::make_unique<OwnedJit>();
+    u32 tag = nextPatchTag++;
+    void* entry = vmBuildPatchStub(compileCache, &codeArenas.cold, patchRegistry, oj->img, oj->obj, tag, retTy,
+                                   paramTys.data(), (u32)paramTys.size(), fallbackFn, initialFastFn);
+    if (!entry)
+      return nullptr;
+    chaPatchDeps.push_back(ChaPatchDep{targetCls->name, name, desc, tag, siteKey, fallbackFn, caller});
+    extraJits.push_back(std::move(oj));
+    return entry;
+  }
+  [[gnu::noinline, gnu::cold]] void invalidateChaPatchDeps(JClass* newCls) {
+    if (!newCls || chaPatchDeps.empty())
+      return;
+    for (const ChaPatchDep& dep : chaPatchDeps) {
+      JClass* base = findClass(dep.targetCls);
+      if (!base || !isAssignableFrom(base, newCls))
+        continue;
+      bool overrides = false;
+      for (const JMethod& mm : newCls->methods)
+        if (!mm.isStatic && !mm.isAbstract && mm.name == dep.name && mm.desc == dep.desc) {
+          overrides = true;
+          break;
+        }
+      if (!overrides)
+        continue;
+      patchRegistry.patchTag(dep.tag, dep.fallbackFn);
+      if (specTracker.recordFault(dep.siteKey) && dep.caller && !dep.caller->asyncQueued)
+        enqueueAsyncMethod(dep.caller, std::max<uint8_t>(dep.caller->jitTier, 2));
+    }
+  }
   [[gnu::noinline, gnu::cold]] void installAsyncJit() {
     std::vector<std::unique_ptr<VmAsyncResult>> ready;
     if (!asyncJit.drainReady(ready))
@@ -1643,13 +1701,21 @@ struct JvmRuntime {
           added[k].hi = (k + 1 < added.size()) ? added[k + 1].lo : imgEnd;
         jitFrames.insert(jitFrames.end(), added.begin(), added.end());
       }
+      if (res->obj.trapTable.n) {
+        VmTrapHandle th;
+        th.registerFrom(res->img, res->obj);
+        if (th.h)
+          trapHandles.push_back(std::move(th));
+      }
+      if (res->obj.patchSites.n)
+        patchRegistry.registerImage(res->img, res->obj);
       asyncBundles.push_back(std::move(res));
     }
     refreshDispatchTables();
   }
   std::unordered_map<std::string, JHeader*> loggers;
   uint32_t loadedGroups = 0;
-  bool jitEnabled = false, jitVerifyIr = false, jitDumpIr = false, eagerJitAll = true;
+  bool jitEnabled = false, jitVerifyIr = false, jitDumpIr = false, eagerJitAll = true, lazyStartup = false;
   JClass* mainEntryCls = nullptr;
 
   // Cached built-in classes.
@@ -3631,6 +3697,7 @@ struct JvmRuntime {
     classes.push_back(std::move(cls));
     chaEpoch++;
     finalizeLayout(ptr);
+    invalidateChaPatchDeps(ptr);
     return ptr;
   }
 
@@ -8028,7 +8095,7 @@ static void jvmHostClinit(void* clsPtr) {
   if (gRt && m->jitTier > 0 && m->jitTier < 3 && !m->asyncQueued && !gRt->jitVerifyIr && !gRt->jitDumpIr &&
       gRt->asyncJit.enabled) {
     uint32_t c = ++m->jitCalls;
-    if ((m->jitTier == 1 && c >= 64u) || (m->jitTier == 2 && c >= 4096u))
+    if ((m->jitTier == 1 && c >= 32u) || (m->jitTier == 2 && c >= 4096u))
       gRt->enqueueAsyncMethod(m, (uint8_t)(m->jitTier + 1));
   }
   size_t n = args.size();
@@ -8090,6 +8157,9 @@ static void jvmHostClinit(void* clsPtr) {
 
 static JVal invokeMethod(JvmRuntime& rt, JClass& cls, JMethod& m, const std::vector<JVal>& args) {
   JVal r;
+  if (rt.jitEnabled && !m.jitFn && !m.jitFailed && !m.code.empty() && !cls.isBuiltin && m.name != "<clinit>" &&
+      !rt.jitVerifyIr && !rt.jitDumpIr && ++m.jitCalls >= 4u)
+    rt.compileMethodTier1(&m);
   if (rt.jitEnabled && m.jitFn && callJitFn(&m, args, r))
     return r;
   return interpret(rt, cls, m, args);
@@ -39027,6 +39097,7 @@ struct JvmJit {
   IRModule& M = *Mptr;
   JitImage img;
   Obj obj;
+  VmTrapHandle mainTrapHandle;
   std::unordered_map<std::string, uint32_t> hostFnIdx;
   std::unordered_map<std::string, HostMeta> hostMeta;
   Vec<JitSym> hostSyms;
@@ -39097,6 +39168,8 @@ struct JvmJit {
   }
 
   [[gnu::noinline, gnu::cold]] u32 internCallSig(u8 retTy, const std::vector<u8>& paramTys) {
+    if (gRt)
+      return gRt->compileCache.internSig(M, retTy, paramTys.data(), (u32)paramTys.size());
     auto scalarArg = [&](AbiArg& a, u8 ty) {
       a.ty = ty;
       if (ty == IT_VOID)
@@ -39903,6 +39976,7 @@ struct JvmJit {
       for (JType ct : lamCls->lambdaInfo->capTypes)
         sf->paramTy.push(toIRType(ct));
     sf->nparams = sf->paramTy.n;
+    vmEnableJitCC(M, sf);
     pendingSpecs.push_back({tm, locIdx, lamCls, nextDepth, scalarCaps, sf});
     return sf->index;
   }
@@ -44746,10 +44820,20 @@ struct JvmJit {
           u8 tcCls = isVol                                                                  ? (u8)TC_ANY
                      : (op == 0xb4 && canMarkRoInstField(owner, jf->offset, anyLoopMethod)) ? (u8)TC_RO
                                                                                             : fieldTbaa(owner, jf->offset, false);
-          emitNullCheck(objPtr);
+          bool canTrapNull = VmTrapRegistry::instance().active() && !blkNonNull.count(objPtr) && !blkCatch &&
+                             !activePromo && !isVol && jf->offset < 4096;
+          if (!canTrapNull)
+            emitNullCheck(objPtr);
           Inst* addr = irB.bin(cur, Op::Add, IT_W, objPtr, irB.cW(cur, jf->offset));
           if (op == 0xb4) {
-            Inst* ld = irB.ld(cur, addr, ty, tcCls, jf->size, jf->isSigned);
+            Inst* ld = canTrapNull
+                           ? vmEmitLoadTrap(f, cur, addr, emitTrap(0, nullptr, nullptr), ty, tcCls, jf->size, jf->isSigned)
+                           : irB.ld(cur, addr, ty, tcCls, jf->size, jf->isSigned);
+            if (canTrapNull) {
+              blkNonNull.insert(objPtr);
+              if (auto it = instFromLoc.find(objPtr); it != instFromLoc.end() && it->second < curLocNN.size())
+                curLocNN[it->second] = 1;
+            }
             if (isVol) {
               ld->vol = true;
               Inst* fnc = f->emitEnd(cur, Op::AtomicRmw, IT_VOID);
@@ -44763,7 +44847,14 @@ struct JvmJit {
               Inst* pre = f->emitEnd(cur, Op::AtomicRmw, IT_VOID);
               pre->imm = fenceImm(FENCE_PRE_STORE_SC);
             }
-            irB.st(cur, addr, val, tcCls, jf->size);
+            if (canTrapNull) {
+              vmEmitStoreTrap(f, cur, addr, val, emitTrap(0, nullptr, nullptr), tcCls, jf->size);
+              blkNonNull.insert(objPtr);
+              if (auto it = instFromLoc.find(objPtr); it != instFromLoc.end() && it->second < curLocNN.size())
+                curLocNN[it->second] = 1;
+            } else {
+              irB.st(cur, addr, val, tcCls, jf->size);
+            }
             if (isVol) {
               cur->insts.back()->vol = true;
               Inst* post = f->emitEnd(cur, Op::AtomicRmw, IT_VOID);
@@ -46293,7 +46384,8 @@ struct JvmJit {
                   for (Inst* a : callArgs)
                     addArg(c, a);
                   if (isTailPos && tm != &m && tm->jitOnlyRtThrow) {
-                    c->aux |= CALL_TAIL;
+                    if (M.funcs[callIdx]->abi.cc == f->abi.cc)
+                      c->aux |= CALL_TAIL;
                     irB.ret(cur, rty != JT_VOID ? c : nullptr);
                     pc = nxt + 1;
                     term = true;
@@ -46486,7 +46578,9 @@ struct JvmJit {
                 return emitRawVirtualCall(b, mn, md, ca, rty, vidx);
               };
 
-              bool guardIface = rt.usesDynamicProxy && (op == 0xb9 || tc == rt.clsObject);
+              u64 chaSiteKey = VmSpecSiteTracker::makeSiteKey(&m, (u32)pc);
+              bool guardIface = (rt.usesDynamicProxy && (op == 0xb9 || tc == rt.clsObject)) ||
+                                !rt.specTracker.canSpeculate(chaSiteKey);
               if (allSame && allJitted && uniqueM && !guardIface) {
                 if (!isPureLeafMethod(uniqueM))
                   blkHmProbe.map = nullptr;
@@ -46497,7 +46591,8 @@ struct JvmJit {
                 } else {
                   Inst* c = emitTargetCall(cur, targets[0]);
                   if (isTailPos && uniqueM != &m && uniqueM->jitOnlyRtThrow) {
-                    c->aux |= CALL_TAIL;
+                    if (M.funcs[(u32)c->imm]->abi.cc == f->abi.cc)
+                      c->aux |= CALL_TAIL;
                     irB.ret(cur, rty != JT_VOID ? c : nullptr);
                     pc = nxt + 1;
                     term = true;
@@ -46529,7 +46624,8 @@ struct JvmJit {
                   br->aux = (allJitted && ti + 1 == jitTargets.size()) ? 999 : 500;
                   Inst* c = emitTargetCall(hitB, jitTargets[ti]);
                   if (picTail) {
-                    c->aux |= CALL_TAIL;
+                    if (M.funcs[(u32)c->imm]->abi.cc == f->abi.cc)
+                      c->aux |= CALL_TAIL;
                     irB.ret(hitB, rty != JT_VOID ? c : nullptr);
                   } else {
                     if (resSlot)
@@ -46915,10 +47011,18 @@ struct JvmJit {
           stk.push_back({c, JT_REF});
         } else if (op == 0xbe) {
           Inst* arr = pop().v;
-          emitNullCheck(arr);
           if (auto cl = instConstLen.find(arr); cl != instConstLen.end()) {
+            emitNullCheck(arr);
             stk.push_back({irB.cW(cur, cl->second), JT_INT});
+          } else if (VmTrapRegistry::instance().active() && !blkNonNull.count(arr) && !blkCatch && !activePromo) {
+            Inst* addr = irB.bin(cur, Op::Add, IT_W, arr, irB.cW(cur, (i64)offsetof(JHeader, len)));
+            Inst* ld = vmEmitLoadTrap(f, cur, addr, emitTrap(0, nullptr, nullptr), IT_W, TC_RO, 4, true);
+            blkNonNull.insert(arr);
+            if (auto it = instFromLoc.find(arr); it != instFromLoc.end() && it->second < curLocNN.size())
+              curLocNN[it->second] = 1;
+            stk.push_back({ld, JT_INT});
           } else {
+            emitNullCheck(arr);
             Inst* ld = irB.ldOff(cur, arr, (i64)offsetof(JHeader, len), IT_W, TC_RO, 4, true);
             stk.push_back({ld, JT_INT});
           }
@@ -48799,7 +48903,8 @@ struct JvmJit {
     }
 
     // Register all eligible user methods into ONE IRModule so RIR can inline across classes
-    // (defer giant loop-free branch/switch methods to a fast -O1 tier to avoid compile bloat).
+    // (defer giant loop-free branch/switch methods or lazy-startup methods to a fast tierFast Tier-1 module).
+    VmTrapRegistry::instance().install();
     std::vector<std::pair<JClass*, JMethod*>> fastTierMethods;
     size_t nFuncs = 0;
     for (size_t ci = 0; ci < rt.classes.size(); ci++) {
@@ -48811,7 +48916,8 @@ struct JvmJit {
           continue;
         if (!rt.eagerJitAll && !pendingOnly && hasNoBackEdges(m) && !hotMethods.count(&m))
           continue;
-        if (!pendingOnly && isGiantLoopFreeMethod(m)) {
+        if (!pendingOnly && ((rt.lazyStartup && !verifyIr && !dumpIr) || isGiantLoopFreeMethod(m) ||
+                             (!rt.eagerJitAll && !verifyIr && !dumpIr && nFuncs > 24 && hasNoBackEdges(m) && m.code.size() > 64))) {
           fastTierMethods.push_back({c, &m});
           continue;
         }
@@ -49449,7 +49555,7 @@ struct JvmJit {
       opt.verifyIr = verifyIr;
       opt.dumpIr = dumpIr;
       StrBuf err;
-      if (!jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.jitCache)) {
+      if (!jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot)) {
         for (size_t ci = 0; ci < rt.classes.size(); ci++)
           for (auto& m : rt.classes[ci]->methods)
             if (m.irFuncIdx != ~0u) {
@@ -49460,8 +49566,10 @@ struct JvmJit {
           li->samThunkIrIdx = ~0u;
         return fprintf(stderr, "jvm: jitCompileIR failed: %s\n", err.c_str()), false;
       }
-      if (!pendingOnly)
+      if (!pendingOnly) {
         rt.mainJitImg = &outImg;
+        mainTrapHandle.registerFrom(outImg, outObj);
+      }
       uint8_t instTier = (opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3);
       std::vector<JitFrameRange> added;
       for (size_t ci = 0; ci < rt.classes.size(); ci++)
@@ -49518,7 +49626,9 @@ struct JvmJit {
       }
       CompileOptions fopt;
       fopt.optLevel = 1;
-      fopt.jitFast = true;
+      fopt.tierFast = !verifyIr && !dumpIr;
+      fopt.jitFast = verifyIr || dumpIr;
+      fopt.noInline = true;
       fopt.contract = false;
       fopt.assoc = 0;
       fopt.mathErrno = false;
@@ -49526,7 +49636,16 @@ struct JvmJit {
       fopt.verifyIr = verifyIr;
       fopt.dumpIr = dumpIr;
       StrBuf ferr;
-      if (jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms, nullptr, &rt.jitCache)) {
+      bool fastOk = false;
+      if (fopt.tierFast) {
+        if (IRFunc* sf = vmFindSingleDefinedFunc(fj.M))
+          fastOk = vmCompileSingleFunc(rt.compileCache, fj.M, sf, oj->img, -2, &fj.hostSyms, &rt.codeArenas.cold,
+                                       &oj->obj, true, true, &ferr);
+      }
+      if (!fastOk)
+        fastOk = jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms, nullptr, &rt.codeArenas.cold);
+      if (fastOk) {
+        oj->trapHandle.registerFrom(oj->img, oj->obj);
         std::vector<JitFrameRange> fadded;
         for (auto& cm : fastTierMethods)
           if (cm.second->irFuncIdx != ~0u) {
@@ -49557,6 +49676,7 @@ struct JvmJit {
   }
 
   ~JvmJit() {
+    mainTrapHandle.reset();
     if (gRt && gRt->mainJitImg == &img)
       gRt->mainJitImg = nullptr;
   }
@@ -49564,6 +49684,68 @@ struct JvmJit {
     return compileInto(rt, img, obj, verifyIr, dumpIr, false);
   }
 };
+
+[[gnu::noinline, gnu::cold]] void JvmRuntime::compileMethodTier1(JMethod* m) {
+  if (!m || !m->owner || m->code.empty() || m->jitFn || m->jitFailed)
+    return;
+  JitCompileGuard jitGuard;
+  Target* T = compileCache.ensureTarget(true);
+  if (!T)
+    return;
+  VmTrapRegistry::instance().install();
+  JvmJit aj;
+  vmInitModule(aj.M, *T);
+  aj.usesFieldReflect = true;
+  if (m->symName.empty())
+    m->symName = m->owner->name + "$" + m->name + "$" + m->desc;
+  IRFunc* f = vmAddIRFunc(aj.M, m->symName.c_str(), toIRType(m->ret), {}, true);
+  if (!m->isStatic)
+    f->paramTy.push(IT_W);
+  for (JType p : m->params)
+    f->paramTy.push(toIRType(p));
+  f->nparams = f->paramTy.n;
+  m->irFuncIdx = f->index;
+  aj.nUserFuncs = aj.M.funcs.n;
+  bool ok = aj.lowerMethod(*this, *m->owner, *m, f);
+  m->irFuncIdx = ~0u;
+  if (!ok) {
+    m->jitFailed = true;
+    return;
+  }
+  auto oj = std::make_unique<OwnedJit>();
+  StrBuf err;
+  bool compiled = false;
+  if (IRFunc* sf = vmFindSingleDefinedFunc(aj.M))
+    compiled = vmCompileSingleFunc(compileCache, aj.M, sf, oj->img, -2, &aj.hostSyms, &codeArenas.cold, &oj->obj, true,
+                                   true, &err);
+  if (!compiled) {
+    CompileOptions opt;
+    opt.optLevel = 1;
+    opt.tierFast = true;
+    opt.noInline = true;
+    opt.contract = false;
+    opt.assoc = 0;
+    opt.mathErrno = false;
+    opt.strictAlias = 1;
+    compiled = jitCompileIR(aj.M, *T, opt, oj->img, oj->obj, &err, &aj.hostSyms, nullptr, &codeArenas.cold);
+  }
+  if (!compiled) {
+    m->jitFailed = true;
+    return;
+  }
+  oj->trapHandle.registerFrom(oj->img, oj->obj);
+  m->jitFn = oj->img.lookup(oj->obj, m->symName.c_str());
+  if (!m->jitFn) {
+    m->jitFailed = true;
+    return;
+  }
+  m->jitTier = 1;
+  uintptr_t lo = (uintptr_t)m->jitFn;
+  uintptr_t hi = (uintptr_t)oj->img.base + (uintptr_t)oj->img.size;
+  jitFrames.push_back({lo, hi, m->owner, m});
+  extraJits.push_back(std::move(oj));
+  refreshDispatchTables();
+}
 
 [[gnu::noinline, gnu::cold]] void JvmRuntime::enqueueAsyncMethod(JMethod* m, uint8_t targetTier) {
   if (!m || !m->owner || m->code.empty() || m->asyncQueued || !asyncJit.enabled)
@@ -49598,6 +49780,7 @@ struct JvmJit {
   job->heat = (u64)m->jitCalls * 2ull + (u64)m->code.size();
   job->tier = targetTier;
   job->prio = (targetTier <= 2) ? 0 : 1;
+  job->codeCache = codeArenas.forTier(targetTier);
   job->opt.optLevel = 2;
   job->opt.jitFast = (targetTier <= 2);
   job->opt.optSize = (targetTier <= 2) ? 1 : 0;
@@ -49701,11 +49884,17 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
                                                            : call;
   irB.ret(tb, rv);
   auto oj = std::make_unique<JvmRuntime::OwnedJit>();
-  CompileOptions opt;
-  opt.optLevel = 1;
-  opt.verifyIr = rt.jitVerifyIr;
   StrBuf err;
-  if (!jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, nullptr, nullptr, &rt.jitCache))
+  bool trampOk = false;
+  if (!rt.jitVerifyIr && !rt.jitDumpIr)
+    trampOk = vmCompileSingleFunc(rt.compileCache, M, tf, oj->img, -2, nullptr, &rt.codeArenas.cold, &oj->obj, true, true, &err);
+  if (!trampOk) {
+    CompileOptions opt;
+    opt.optLevel = 1;
+    opt.verifyIr = rt.jitVerifyIr;
+    trampOk = jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, nullptr, nullptr, &rt.codeArenas.cold);
+  }
+  if (!trampOk)
     return nullptr;
   void* tr = oj->img.lookup(oj->obj, "_tramp");
   rt.extraJits.push_back(std::move(oj));
@@ -49736,8 +49925,10 @@ __attribute__((noinline, cold)) static void jvmCompilePendingClasses(JvmRuntime&
     return;
   auto oj = std::make_unique<JvmRuntime::OwnedJit>();
   JvmJit extra;
-  if (extra.compileInto(rt, oj->img, oj->obj, rt.jitVerifyIr, rt.jitDumpIr, true))
+  if (extra.compileInto(rt, oj->img, oj->obj, rt.jitVerifyIr, rt.jitDumpIr, true)) {
+    oj->trapHandle.registerFrom(oj->img, oj->obj);
     rt.extraJits.push_back(std::move(oj));
+  }
 }
 
 __attribute__((noinline, cold)) static void initBuiltinGroupStatics(JvmRuntime& rt, uint32_t g) {
@@ -49932,7 +50123,7 @@ __attribute__((noinline, cold)) static void initRuntimeStreams(JvmRuntime& rt) {
 
 __attribute__((noinline, cold)) static int runClassTarget(const std::string& target, const std::vector<std::string>& classPaths,
                                                           const char* methodName, const std::vector<std::string>& cliArgs,
-                                                          bool useJit, bool verifyIr, bool dumpIr) {
+                                                          bool useJit, bool verifyIr, bool dumpIr, bool lazyJit = false) {
   JvmRuntime rt;
   initRuntimeStreams(rt);
   for (const std::string& cp : classPaths)
@@ -49979,6 +50170,7 @@ __attribute__((noinline, cold)) static int runClassTarget(const std::string& tar
     return fprintf(stderr, "jvm: method not found in %s\n", target.c_str()), 1;
 
   rt.eagerJitAll = false;
+  rt.lazyStartup = lazyJit;
   rt.mainEntryCls = cls;
   JvmJit jit;
   if (useJit && !jit.compile(rt, verifyIr, dumpIr))
@@ -50024,7 +50216,8 @@ __attribute__((noinline, cold)) static int runClassTarget(const std::string& tar
 }
 
 __attribute__((noinline, cold)) static int runJarTarget(const std::string& jarPath, const std::vector<std::string>& extraClassPaths,
-                                                        const std::vector<std::string>& cliArgs, bool useJit, bool verifyIr, bool dumpIr) {
+                                                        const std::vector<std::string>& cliArgs, bool useJit, bool verifyIr, bool dumpIr,
+                                                        bool lazyJit = false) {
   JarArchive jar;
   if (!jar.load(jarPath))
     return fprintf(stderr, "jvm: failed to open jar %s\n", jarPath.c_str()), 1;
@@ -50055,7 +50248,7 @@ __attribute__((noinline, cold)) static int runJarTarget(const std::string& jarPa
   }
   for (const std::string& cp : extraClassPaths)
     cps.push_back(cp);
-  return runClassTarget(mainCls, cps, nullptr, cliArgs, useJit, verifyIr, dumpIr);
+  return runClassTarget(mainCls, cps, nullptr, cliArgs, useJit, verifyIr, dumpIr, lazyJit);
 }
 
 #include "jvm_tests.h"
@@ -50067,7 +50260,7 @@ int main(int argc, char** argv) {
   gMainStackBottom = gStackBottom = (uintptr_t)&stackAnchor;
   gMainStackLimit = gStackLimit = vmGetStackLimit();
 
-  bool useJit = true, bench = false, selfTest = false, verifyIr = false, dumpIr = false;
+  bool useJit = true, bench = false, selfTest = false, verifyIr = false, dumpIr = false, lazyJit = false;
   std::vector<std::string> classPaths;
   std::string target, jarTarget;
   const char* methodName = nullptr;
@@ -50080,6 +50273,10 @@ int main(int argc, char** argv) {
         useJit = false;
       else if (a == "--jit")
         useJit = true;
+      else if (a == "--lazy-jit")
+        lazyJit = true;
+      else if (a == "--eager-jit")
+        lazyJit = false;
       else if (a == "--test")
         selfTest = true;
       else if (a == "--bench")
@@ -50100,8 +50297,8 @@ int main(int argc, char** argv) {
       cliArgs.push_back(a);
   }
   if (!jarTarget.empty())
-    return runJarTarget(jarTarget, classPaths, cliArgs, useJit, verifyIr, dumpIr);
+    return runJarTarget(jarTarget, classPaths, cliArgs, useJit, verifyIr, dumpIr, lazyJit);
   if (target.empty() || selfTest)
     return runSelfTest(bench, verifyIr || !bench, dumpIr);
-  return runClassTarget(target, classPaths, methodName, cliArgs, useJit, verifyIr, dumpIr);
+  return runClassTarget(target, classPaths, methodName, cliArgs, useJit, verifyIr, dumpIr, lazyJit);
 }
