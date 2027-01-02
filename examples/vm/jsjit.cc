@@ -28714,30 +28714,18 @@ static void newPromiseOf(JSRuntime* rt, JSVal ctor, JSVal* out) {
 }
 // Whether a static method of Promise works for a class that extends it
 static bool isPromiseClass(JSRuntime* rt, JSVal th) { return th != JS_UNDEF && th != fromPtr(TAG_FUNC, rt->promiseCtor) && isConstructorVal(rt, th); }
-// The methods that wait for several promises, or call a function: errors reject the promise, which has the class of `this`
-template <JSVal (*Make)(JSRuntime*, JSVal, const JSVal*, u32)>
-static JSVal natPromiseOfClass(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal roots[5] = {th, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 5};
-  rt->gcTop = &gf;
-  ErrFrame ef;
-  rt->pushErrFrame(ef);
-  if (setjmp(ef.env) == 0) {
-    roots[1] = Make(rt, JS_UNDEF, a, n);
-    rt->errTop = ef.prev;
-  } else {
-    rt->errTop = ef.prev;
-    roots[1] = rt->thrownVal;
-    JSObject* p = rt->newPromise();
-    rt->rejectPromise(p, std::exchange(roots[1], fromPtr(TAG_OBJ, p)));
+// NewPromiseCapability (ECMA-262 27.2.1.5) for `this` of a static method: promise, resolve and reject
+static void newCapability(JSRuntime* rt, JSVal ctor, JSVal* out, const char* method) {
+  if (ctor != fromPtr(TAG_FUNC, rt->promiseCtor)) {
+    if (!isObjectLike(ctor))
+      rt->throwTypeError(std::string("Promise.") + method + " called on non-object");
+    if (!isConstructorVal(rt, ctor))
+      rt->throwTypeError(rt->toString(ctor) + " is not a constructor");
+    return newPromiseOf(rt, ctor, out);
   }
-  if (isPromiseClass(rt, roots[0])) {
-    newPromiseOf(rt, roots[0], roots + 2);
-    rt->promiseThen(asPtr<JSObject>(roots[1]), roots[3], roots[4]);
-    roots[1] = roots[2];
-  }
-  rt->gcTop = gf.prev;
-  return roots[1];
+  JSObject* p = rt->newPromise();
+  out[0] = fromPtr(TAG_OBJ, p);
+  std::tie(out[1], out[2]) = makeResolveRejectPair(rt, p);
 }
 static JSVal natPromSpeciesFwd(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal cb = rt->curNativeCl->upvals[0]->val;
@@ -28834,7 +28822,18 @@ static JSVal natPromiseResolve(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return roots[1];
 }
+// Promise.resolve() of scripts: without a class there is nothing to make
+static JSVal natPromiseResolveOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isObjectLike(th))
+    rt->throwTypeError("PromiseResolve called on non-object");
+  if (th != fromPtr(TAG_FUNC, rt->promiseCtor) && !isConstructorVal(rt, th) &&
+      !(n && asNativeVal<JSPromise, NK_PROMISE>(a[0]) && rt->getProp(a[0], rt->propConstructor) == th))
+    rt->throwTypeError(rt->toString(th) + " is not a constructor");
+  return natPromiseResolve(rt, th, a, n);
+}
 static JSVal natPromiseReject(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (!isObjectLike(th) || !isConstructorVal(rt, th))
+    rt->throwTypeError("PromiseReject called on non-object");
   if (isPromiseClass(rt, th))
     return promiseOfClass(rt, th, n > 0 ? a[0] : JS_UNDEF, true);
   JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
@@ -28901,212 +28900,164 @@ static JSVal natPromiseFinally(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return res;
 }
 
-static JSVal natPromiseAllStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSClosure* cl = rt->curNativeCl;
-  JSArray* res = asPtr<JSArray>(cl->upvals[0]->val);
-  u32 idx = (u32)asNum(cl->upvals[1]->val);
-  JSVal v = n > 0 ? a[0] : JS_UNDEF;
-  res->data[idx] = v;
-  res->flags |= arrValFlags(v);
-  JSRuntime::wbArrVal(res, v);
-  double rem = asNum(cl->upvals[2]->val) - 1.0;
-  cl->upvals[2]->val = fromNum(rem);
-  if (rem == 0.0)
-    rt->resolvePromise(asPtr<JSObject>(cl->upvals[3]->val), cl->upvals[0]->val);
-  return JS_UNDEF;
-}
-static JSVal natPromiseAll(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[7] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 7};
+// The error of Promise.any(); `errors` is rooted by the caller
+static JSVal allRejected(JSRuntime* rt, JSVal errors) {
+  JSVal err = rt->newErrorObj("AggregateError", "All promises were rejected");
+  GcFrame gf{rt->gcTop, &err, 1};
   rt->gcTop = &gf;
-  JSObject* out = rt->newPromise();
-  JSVal ov = fromPtr(TAG_OBJ, out);
-  roots[1] = ov;
-  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
-  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
-  if (!items.empty())
-    rt->gcTop = &gfItems;
-  JSArray* res = rt->newArray((u32)items.size());
-  roots[2] = fromPtr(TAG_ARR, res);
-  if (items.empty()) {
-    rt->resolvePromise(out, roots[2]);
-    rt->gcTop = gf.prev;
-    return ov;
-  }
-  Upval* resUv = rt->newUpval(roots[2]);
-  Upval* remUv = rt->newUpval(fromNum((double)items.size()));
-  Upval* outUv = rt->newUpval(ov);
-  roots[3] = fromPtr(TAG_UPVAL, resUv);
-  roots[4] = fromPtr(TAG_UPVAL, remUv);
-  roots[5] = fromPtr(TAG_UPVAL, outUv);
-  auto [_, rejFn] = makeResolveRejectPair(rt, out);
-  (void)_;
-  roots[6] = rejFn;
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
-    JSClosure* step = rt->newClosure(nullptr, natPromiseAllStep, 4);
-    step->upvals[0] = resUv;
-    step->upvals[1] = rt->newUpval(fromNum((double)i));
-    step->upvals[2] = remUv;
-    step->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, step), roots[6]);
-  }
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("errors"), errors);
   rt->gcTop = gf.prev;
-  return ov;
+  return err;
 }
-static JSVal natPromiseRace(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[4] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 4};
-  rt->gcTop = &gf;
-  JSObject* out = rt->newPromise();
-  JSVal ov = fromPtr(TAG_OBJ, out);
-  roots[1] = ov;
-  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
-  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
-  if (!items.empty())
-    rt->gcTop = &gfItems;
-  auto [resFn, rejFn] = makeResolveRejectPair(rt, out);
-  roots[2] = resFn;
-  roots[3] = rejFn;
-  for (size_t i = 0; i < items.size(); i++) {
-    JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
-    rt->promiseThen(asPtr<JSObject>(p), roots[2], roots[3]);
-  }
-  rt->gcTop = gf.prev;
-  return ov;
-}
-static JSVal natPromiseSettledStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+// Promise.all(), allSettled(), any() and race() (ECMA-262 27.2.4)
+enum class Join : u8 { All,
+                       Settled,
+                       Any,
+                       Race };
+// An item has its result: that goes into the list, and the last one settles the promise.
+// Cells: index or -1 after the first call, list, number of items to come, function that takes the list
+template <Join K, bool Ok>
+static JSVal natJoinStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSClosure* cl = rt->curNativeCl;
-  JSArray* res = asPtr<JSArray>(cl->upvals[0]->val);
-  u32 idx = (u32)asNum(cl->upvals[1]->val);
-  bool ok = cl->upvals[4]->val == JS_TRUE;
+  const double at = asNum(cl->upvals[0]->val);
+  if (at < 0)
+    return JS_UNDEF;
+  cl->upvals[0]->val = fromNum(-1.0);
   JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  JSObject* entry = rt->newObject(0, rt->objProto);
-  roots[1] = fromPtr(TAG_OBJ, entry);
-  rt->setObjProp(entry, rt->internProp("status"), fromPtr(TAG_STR, rt->newString(ok ? "fulfilled" : "rejected")));
-  rt->setObjProp(entry, rt->internProp(ok ? "value" : "reason"), roots[0]);
-  res->data[idx] = roots[1];
-  res->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
-  JSRuntime::wbArr(res);
+  if (K == Join::Settled) {
+    JSObject* entry = rt->newObject(0, rt->objProto);
+    roots[1] = fromPtr(TAG_OBJ, entry);
+    rt->setObjProp(entry, rt->internProp("status"), fromPtr(TAG_STR, rt->internLitStr(Ok ? "fulfilled" : "rejected")));
+    rt->setObjProp(entry, rt->internProp(Ok ? "value" : "reason"), roots[0]);
+    roots[0] = roots[1];
+  }
+  JSArray* list = asPtr<JSArray>(cl->upvals[1]->val);
+  list->data[(u32)at] = roots[0];
+  list->flags |= arrValFlags(roots[0]);
+  JSRuntime::wbArrVal(list, roots[0]);
+  const double rest = asNum(cl->upvals[2]->val) - 1.0;
+  cl->upvals[2]->val = fromNum(rest);
+  JSVal res = JS_UNDEF;
+  if (rest == 0.0) {
+    roots[0] = cl->upvals[1]->val;
+    roots[1] = cl->upvals[3]->val;
+    if (K == Join::Any)
+      roots[0] = allRejected(rt, roots[0]);
+    res = rt->call(roots[1], JS_UNDEF, roots, 1);
+  }
   rt->gcTop = gf.prev;
-  double rem = asNum(cl->upvals[2]->val) - 1.0;
-  cl->upvals[2]->val = fromNum(rem);
-  if (rem == 0.0)
-    rt->resolvePromise(asPtr<JSObject>(cl->upvals[3]->val), cl->upvals[0]->val);
-  return JS_UNDEF;
+  return res;
 }
-[[gnu::noinline, gnu::cold]] static JSVal natPromiseAllSettled(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[6] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 6};
+template <Join K>
+static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  enum { CTOR, PROMISE, RESOLVE, REJECT, ITER, NEXT, MAKE, LIST, REST, DONE, ITEM, ON_OK, ON_BAD, N_ROOTS };
+  JSVal roots[N_ROOTS];
+  std::fill(roots, roots + N_ROOTS, JS_UNDEF);
+  roots[CTOR] = th;
+  roots[ITER] = n > 0 ? a[0] : JS_UNDEF;
+  GcFrame gf{rt->gcTop, roots, N_ROOTS};
   rt->gcTop = &gf;
-  JSObject* out = rt->newPromise();
-  JSVal ov = fromPtr(TAG_OBJ, out);
-  roots[1] = ov;
-  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
-  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
-  if (!items.empty())
-    rt->gcTop = &gfItems;
-  JSArray* res = rt->newArray((u32)items.size());
-  roots[2] = fromPtr(TAG_ARR, res);
-  if (items.empty()) {
-    rt->resolvePromise(out, roots[2]);
+  newCapability(rt, th, roots + PROMISE, K == Join::All ? "all" : K == Join::Settled ? "allSettled" : K == Join::Any ? "any" : "race");
+  const bool own = th == fromPtr(TAG_FUNC, rt->promiseCtor);
+  volatile bool inItem = false;  // an error closes the iterator
+  ErrFrame ef;
+  rt->pushErrFrame(ef);
+  if (setjmp(ef.env) != 0) {
+    rt->errTop = ef.prev;
+    if (rt->execTimedOut)
+      rt->throwVal(rt->thrownVal);
+    roots[ITEM] = rt->thrownVal;
+    if (inItem)
+      rt->closeIterator(roots[ITER], true);
+    rt->call(roots[REJECT], JS_UNDEF, roots + ITEM, 1);
     rt->gcTop = gf.prev;
-    return ov;
+    return roots[PROMISE];
   }
-  Upval* resUv = rt->newUpval(roots[2]);
-  Upval* remUv = rt->newUpval(fromNum((double)items.size()));
-  Upval* outUv = rt->newUpval(ov);
-  roots[3] = fromPtr(TAG_UPVAL, resUv);
-  roots[4] = fromPtr(TAG_UPVAL, remUv);
-  roots[5] = fromPtr(TAG_UPVAL, outUv);
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
-    JSClosure* onF = rt->newClosure(nullptr, natPromiseSettledStep, 5);
-    onF->upvals[0] = resUv;
-    onF->upvals[1] = rt->newUpval(fromNum((double)i));
-    onF->upvals[2] = remUv;
-    onF->upvals[3] = outUv;
-    onF->upvals[4] = rt->newUpval(JS_TRUE);
-    JSClosure* onR = rt->newClosure(nullptr, natPromiseSettledStep, 5);
-    onR->upvals[0] = resUv;
-    onR->upvals[1] = rt->newUpval(fromNum((double)i));
-    onR->upvals[2] = remUv;
-    onR->upvals[3] = outUv;
-    onR->upvals[4] = rt->newUpval(JS_FALSE);
-    rt->promiseThen(asPtr<JSObject>(p), fromPtr(TAG_FUNC, onF), fromPtr(TAG_FUNC, onR));
+  roots[MAKE] = rt->getProp(th, rt->internProp("resolve"));
+  if (!rt->isCallable(roots[MAKE]))
+    rt->throwTypeError("Promise resolve or reject function is not callable");
+  const bool ownMake = own && nativeOf(roots[MAKE]) == natPromiseResolveOf;
+  // An array whose iterator nobody has changed needs none
+  const bool ofArray = isTag(roots[ITER], TAG_ARR) && nativeOf(rt->getProp(roots[ITER], rt->propSymIterator)) == natArrIter &&
+                       nativeOf(rt->peekProp(rt->arrIterProto, rt->propNext)) == natSeqIterNext<SIK_ARRAY>;
+  if (!ofArray) {
+    roots[ITER] = rt->getIterator(roots[ITER]);
+    roots[NEXT] = rt->getProp(roots[ITER], rt->propNext);
   }
+  if (K != Join::Race) {
+    roots[LIST] = fromPtr(TAG_UPVAL, rt->newUpval(fromPtr(TAG_ARR, rt->newArray(0))));
+    roots[REST] = fromPtr(TAG_UPVAL, rt->newUpval(fromNum(1.0)));
+    roots[DONE] = fromPtr(TAG_UPVAL, rt->newUpval(roots[K == Join::Any ? REJECT : RESOLVE]));
+  } else {
+    roots[ON_OK] = roots[RESOLVE];
+    roots[ON_BAD] = roots[REJECT];
+  }
+  auto list = [&] { return asPtr<JSArray>(asPtr<Upval>(roots[LIST])->val); };
+  auto step = [&](JSNativeFn fn, Upval* at) {
+    JSVal held = fromPtr(TAG_UPVAL, at);
+    GcFrame gfAt{rt->gcTop, &held, 1};
+    rt->gcTop = &gfAt;
+    JSClosure* cl = rt->newClosure(nullptr, fn, 4);
+    cl->upvals[0] = at;
+    for (u32 k = 0; k < 3; k++)
+      cl->upvals[k + 1] = asPtr<Upval>(roots[LIST + k]);
+    rt->gcTop = gfAt.prev;
+    return fromPtr(TAG_FUNC, cl);
+  };
+  for (u32 i = 0;; i++) {
+    if (ofArray) {
+      if (i >= asPtr<JSArray>(roots[ITER])->len)
+        break;
+      roots[ITEM] = rt->getElem(roots[ITER], fromNum((double)i));
+    } else {
+      roots[ITEM] = rt->call(roots[NEXT], roots[ITER], nullptr, 0);
+      if (!isObjectLike(roots[ITEM]))
+        rt->throwIterResult(roots[ITEM]);
+      if (isTruthy(rt->getProp(roots[ITEM], rt->propDone)))
+        break;
+      roots[ITEM] = rt->getProp(roots[ITEM], rt->propValue);
+      inItem = true;
+    }
+    if (K != Join::Race)
+      rt->arrAppend(list(), JS_UNDEF);
+    roots[ITEM] = ownMake ? natPromiseResolve(rt, th, roots + ITEM, 1) : rt->call(roots[MAKE], th, roots + ITEM, 1);
+    if (K != Join::Race) {
+      roots[ON_OK] = roots[ON_BAD] = JS_UNDEF;
+      Upval* at = rt->newUpval(fromNum((double)i));
+      roots[ON_OK] = K == Join::Any ? roots[RESOLVE] : step(natJoinStep<K, true>, at);
+      roots[ON_BAD] = K == Join::All ? roots[REJECT] : step(natJoinStep<K, false>, K == Join::Any ? at : asPtr<JSClosure>(roots[ON_OK])->upvals[0]);
+      Upval* rest = asPtr<Upval>(roots[REST]);
+      rest->val = fromNum(asNum(rest->val) + 1.0);
+    }
+    const JSVal then = rt->getProp(roots[ITEM], rt->propThen);
+    if (own && nativeOf(then) == natPromiseThen && asNativeVal<JSPromise, NK_PROMISE>(roots[ITEM]) &&
+        rt->peekProp(asPtr<JSObject>(roots[ITEM]), rt->propConstructor) == th)
+      rt->addReaction(asPtr<JSObject>(roots[ITEM]), JSPromise::Reaction{nullptr, roots[ON_OK], roots[ON_BAD], rt->alsContext});  // nobody sees its result
+    else
+      rt->call(then, roots[ITEM], roots + ON_OK, 2);
+    inItem = false;
+  }
+  if (K != Join::Race) {
+    Upval* rest = asPtr<Upval>(roots[REST]);
+    rest->val = fromNum(asNum(rest->val) - 1.0);
+    if (asNum(rest->val) == 0.0) {
+      roots[ITEM] = fromPtr(TAG_ARR, list());
+      if (K == Join::Any)
+        rt->throwVal(allRejected(rt, roots[ITEM]));
+      rt->call(roots[RESOLVE], JS_UNDEF, roots + ITEM, 1);
+    }
+  }
+  rt->errTop = ef.prev;
   rt->gcTop = gf.prev;
-  return ov;
-}
-static JSVal natPromiseAnyRejectStep(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSClosure* cl = rt->curNativeCl;
-  JSArray* errs = asPtr<JSArray>(cl->upvals[0]->val);
-  u32 idx = (u32)asNum(cl->upvals[1]->val);
-  JSVal ev = n > 0 ? a[0] : JS_UNDEF;
-  errs->data[idx] = ev;
-  errs->flags |= arrValFlags(ev);
-  JSRuntime::wbArrVal(errs, ev);
-  double rem = asNum(cl->upvals[2]->val) - 1.0;
-  cl->upvals[2]->val = fromNum(rem);
-  if (rem == 0.0) {
-    JSVal agg = rt->newErrorObj("AggregateError", "All promises were rejected");
-    GcFrame gf{rt->gcTop, &agg, 1};
-    rt->gcTop = &gf;
-    rt->setObjProp(asPtr<JSObject>(agg), rt->internProp("errors"), cl->upvals[0]->val);
-    rt->rejectPromise(asPtr<JSObject>(cl->upvals[3]->val), agg);
-    rt->gcTop = gf.prev;
-  }
-  return JS_UNDEF;
-}
-static JSVal natPromiseAny(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSVal roots[7] = {n > 0 ? a[0] : JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 7};
-  rt->gcTop = &gf;
-  JSObject* out = rt->newPromise();
-  JSVal ov = fromPtr(TAG_OBJ, out);
-  roots[1] = ov;
-  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(roots[0]) : std::vector<JSVal>{});
-  GcFrame gfItems{rt->gcTop, items.data(), items.size()};
-  if (!items.empty())
-    rt->gcTop = &gfItems;
-  if (items.empty()) {
-    JSVal agg = rt->newErrorObj("AggregateError", "All promises were rejected");
-    roots[2] = agg;
-    rt->setObjProp(asPtr<JSObject>(agg), rt->internProp("errors"), fromPtr(TAG_ARR, rt->newArray(0)));
-    rt->rejectPromise(out, agg);
-    rt->gcTop = gf.prev;
-    return ov;
-  }
-  JSArray* errs = rt->newArray((u32)items.size());
-  roots[2] = fromPtr(TAG_ARR, errs);
-  Upval* errsUv = rt->newUpval(roots[2]);
-  Upval* remUv = rt->newUpval(fromNum((double)items.size()));
-  Upval* outUv = rt->newUpval(ov);
-  roots[3] = fromPtr(TAG_UPVAL, errsUv);
-  roots[4] = fromPtr(TAG_UPVAL, remUv);
-  roots[5] = fromPtr(TAG_UPVAL, outUv);
-  auto [resFn, _] = makeResolveRejectPair(rt, out);
-  (void)_;
-  roots[6] = resFn;
-  for (u32 i = 0; i < (u32)items.size(); i++) {
-    JSVal p = natPromiseResolve(rt, JS_UNDEF, &items[i], 1);
-    JSClosure* onR = rt->newClosure(nullptr, natPromiseAnyRejectStep, 4);
-    onR->upvals[0] = errsUv;
-    onR->upvals[1] = rt->newUpval(fromNum((double)i));
-    onR->upvals[2] = remUv;
-    onR->upvals[3] = outUv;
-    rt->promiseThen(asPtr<JSObject>(p), roots[6], fromPtr(TAG_FUNC, onR));
-  }
-  rt->gcTop = gf.prev;
-  return ov;
+  return roots[PROMISE];
 }
 static JSVal natPromiseWithResolvers(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   JSVal roots[4] = {th, JS_UNDEF, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  newPromiseOf(rt, isPromiseClass(rt, th) ? th : fromPtr(TAG_FUNC, rt->promiseCtor), roots + 1);
+  newCapability(rt, th, roots + 1, "withResolvers");
   JSObject* out = rt->newObject(0, rt->objProto);
   roots[0] = fromPtr(TAG_OBJ, out);
   rt->setObjProp(out, rt->internProp("promise"), roots[1]);
@@ -29115,29 +29066,26 @@ static JSVal natPromiseWithResolvers(JSRuntime* rt, JSVal th, const JSVal*, u32)
   rt->gcTop = gf.prev;
   return roots[0];
 }
-static JSVal natPromiseTry(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSObject* p = rt->newPromise();
-  JSVal pv = fromPtr(TAG_OBJ, p);
-  GcFrame gf{rt->gcTop, &pv, 1};
+static JSVal natPromiseTry(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSVal roots[5] = {th, JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
-  const JSVal cb = n ? rt->asFunc(a[0]) : JS_UNDEF;
-  if (cb == JS_UNDEF) {
-    rt->rejectPromise(p, rt->newErrorObj("TypeError", "Promise.try requires a function"));
-    rt->gcTop = gf.prev;
-    return pv;
-  }
+  newCapability(rt, th, roots + 1, "try");
+  volatile bool ok = false;
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    JSVal r = rt->call(cb, JS_UNDEF, n > 1 ? a + 1 : nullptr, n > 1 ? n - 1 : 0);
-    rt->errTop = ef.prev;
-    rt->resolvePromise(p, r);
+    roots[4] = rt->call(n ? a[0] : JS_UNDEF, JS_UNDEF, n > 1 ? a + 1 : nullptr, n > 1 ? n - 1 : 0);
+    ok = true;
   } else {
-    rt->errTop = ef.prev;
-    rt->rejectPromise(p, rt->thrownVal);
+    roots[4] = rt->thrownVal;
   }
+  rt->errTop = ef.prev;
+  if (rt->execTimedOut)
+    rt->throwVal(rt->thrownVal);
+  rt->call(roots[ok ? 2 : 3], JS_UNDEF, roots + 4, 1);
   rt->gcTop = gf.prev;
-  return pv;
+  return roots[1];
 }
 
 // --- URI Encoding/Decoding, Base64 (atob/btoa), TextEncoder/TextDecoder, URL/URLSearchParams ---
@@ -33815,14 +33763,14 @@ void JSRuntime::initBuiltins() {
   promiseCtor = mkCtor("Promise", natPromiseCtor, promiseProto);
   promiseCtor->flags |= CL_NEW_ONLY;
   defineBuiltinAccH(this, promiseCtor->props, propSymSpecies, natSelfIter, false);
-  addMethods(promiseCtor->props, {{"resolve", natPromiseResolve, 1},
+  addMethods(promiseCtor->props, {{"resolve", natPromiseResolveOf, 1},
                                   {"reject", natPromiseReject, 1},
-                                  {"all", natPromiseOfClass<natPromiseAll>, 1},
-                                  {"race", natPromiseOfClass<natPromiseRace>, 1},
-                                  {"allSettled", natPromiseOfClass<natPromiseAllSettled>, 1},
-                                  {"any", natPromiseOfClass<natPromiseAny>, 1},
+                                  {"all", natPromiseJoin<Join::All>, 1},
+                                  {"race", natPromiseJoin<Join::Race>, 1},
+                                  {"allSettled", natPromiseJoin<Join::Settled>, 1},
+                                  {"any", natPromiseJoin<Join::Any>, 1},
                                   {"withResolvers", natPromiseWithResolvers},
-                                  {"try", natPromiseOfClass<natPromiseTry>, 1}});
+                                  {"try", natPromiseTry, 1}});
 
   symCtor = mkCtor("Symbol", natSymCtor, symProto);
   symCtor->flags &= ~CL_CTOR;
@@ -89543,6 +89491,221 @@ true 2 false 0`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Promise.all(), allSettled(), any(), race(), try() and withResolvers() of Promise and of classes. The results are those of node
+static const char* kJoinScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" ").trimEnd());
+const names = ["all", "allSettled", "any", "race"], show = (n, p) => p.then(v => log(n, "ok", v), e => log(n, "bad", e instanceof Error ? [e.name, e.message, e.errors] : e));
+for (const n of names) {
+  show(n + " mixed", Promise[n]([1, Promise.resolve(2), { then(r) { log("thenable"); r(3); } }, Promise.reject("no")]));
+  show(n + " empty", n === "race" ? Promise.resolve("never") : Promise[n]([])); show(n + " bad", Promise[n]([Promise.reject(1), Promise.reject(2)]));
+  show(n + " text", Promise[n]("ab")); show(n + " set", Promise[n](new Set([5, 6]))); show(n + " none", Promise[n]()); show(n + " number", Promise[n](5)); show(n + " holes", Promise[n]([, 1]));
+  show(n + " live", Promise[n]((() => { const a = [1, { then(r) { r("t"); } }]; Object.defineProperty(a[1], "constructor", { get() { a.push("late"); } }); return a; })()));
+  const it = (bad) => ({ i: 0, [Symbol.iterator]() { return this; }, get next() { log("get next"); return function () { if (this.i === 2 && bad === "next") throw "next!"; return { get value() { if (bad === "value") throw "value!"; return 7; }, done: this.i++ === 3 }; }; }, return() { log("closed " + bad); return {}; } });
+  show(n + " iter", Promise[n](it())); show(n + " next", Promise[n](it("next"))); show(n + " value", Promise[n](it("value")));
+  const then = it("then"); const P = Promise.resolve(1); P.then = () => { throw "then!"; }; show(n + " then", Promise[n]({ [Symbol.iterator]: () => ({ next: () => ({ value: P }), return() { log("closed own then"); return 1; } }) }));
+  class S extends Promise { static resolve(v) { log("S.resolve"); return super.resolve(v); } then(a, b) { log("S.then " + typeof a + typeof b); return super.then(a, b); } }
+  const s = S[n]([1, 2]); log(s instanceof S, s.constructor === S); s.then(v => log(n + " S", v)); show(n + " S empty", S[n](["x"]));
+  for (const t of [undefined, {}, () => { }, 5]) try { Promise[n].call(t, []); log("no error"); } catch (e) { log(n, e.name); }
+  function Cap(x) { let r, j; x(v => log("cap ok", v), v => log("cap bad", v)); this.mine = true; } Cap.resolve = v => ({ then(a, b) { const r = a(v); a("again"); log("step", r === undefined); } });
+  log(Promise[n].call(Cap, [1, 2]).mine); Cap.resolve = 5; Promise[n].call(Cap, [1]);
+  log(Promise[n].length, Promise[n].name);
+}
+const keep = Promise.resolve; Promise.resolve = function (v) { log("patched"); return keep.call(this, v); }; show("patched all", Promise.all([1])); Promise.resolve = keep;
+const nx = Object.getPrototypeOf([][Symbol.iterator]()), old = nx.next; nx.next = function () { log("own next"); return old.call(this); }; show("own next", Promise.all([1])); nx.next = old;
+show("try", Promise.try((a, b) => a + b, 1, 2)); show("try bad", Promise.try(() => { throw "x"; })); show("try none", Promise.try()); show("try promise", Promise.try(() => Promise.reject("r"))); class T extends Promise { } log(T.try(() => 1) instanceof T, T.withResolvers().promise instanceof T);
+for (const f of [() => Promise.try.call(undefined, () => 1), () => Promise.withResolvers.call(undefined), () => Promise.resolve.call(undefined, 1), () => Promise.resolve.call({}, 1), () => Promise.reject.call(undefined, 1), () => Promise.reject.call(() => 1, 1)]) try { f(); log("none"); } catch (e) { log(e.name); }
+const e = new AggregateError([1], "m"); log(Object.getOwnPropertyDescriptor(e, "errors")); Promise.any([]).catch(e => log(Object.getOwnPropertyDescriptor(e, "errors"), Object.keys(e), e.message));
+const big = Array.from({ length: 2000 }, (_, i) => i % 3 ? i : Promise.resolve(i)); Promise.all(big).then(v => log(v.length, v.every((x, i) => x === i))); Promise.allSettled(big).then(v => log(v.length, v.every((x, i) => x.value === i && x.status === "fulfilled")));
+bad = "never ended";
+(async () => { for (let i = 0; i < 20000; i++) await i; bad = "";
+const all = out.join("\n"), want = `get next
+get next
+get next
+closed own then
+S.resolve
+S.then functionfunction
+S.resolve
+S.then functionfunction
+true true
+S.then functionundefined
+S.resolve
+S.then functionfunction
+S.then functionfunction
+all TypeError
+all TypeError
+all TypeError
+all TypeError
+step true
+step true
+cap ok [1,2]
+true
+cap bad {}
+1 all
+get next
+get next
+get next
+closed own then
+S.resolve
+S.then functionfunction
+S.resolve
+S.then functionfunction
+true true
+S.then functionundefined
+S.resolve
+S.then functionfunction
+S.then functionfunction
+allSettled TypeError
+allSettled TypeError
+allSettled TypeError
+allSettled TypeError
+step true
+step true
+cap ok [{"status":"fulfilled","value":1},{"status":"fulfilled","value":2}]
+true
+cap bad {}
+1 allSettled
+get next
+get next
+get next
+closed own then
+S.resolve
+S.then functionfunction
+S.resolve
+S.then functionfunction
+true true
+S.then functionundefined
+S.resolve
+S.then functionfunction
+S.then functionfunction
+any TypeError
+any TypeError
+any TypeError
+any TypeError
+cap ok 1
+cap ok again
+step false
+cap ok 2
+cap ok again
+step false
+true
+cap bad {}
+1 any
+get next
+get next
+get next
+closed own then
+S.resolve
+S.then functionfunction
+S.resolve
+S.then functionfunction
+true true
+S.then functionundefined
+S.resolve
+S.then functionfunction
+S.then functionfunction
+race TypeError
+race TypeError
+race TypeError
+race TypeError
+cap ok 1
+cap ok again
+step false
+cap ok 2
+cap ok again
+step false
+true
+cap bad {}
+1 race
+patched
+own next
+own next
+true true
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+{"value":[1],"writable":true,"enumerable":false,"configurable":true}
+thenable
+all empty ok []
+all none bad ["TypeError","undefined is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+all number bad ["TypeError","number 5 is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+all next bad next!
+all value bad value!
+all then bad then!
+thenable
+allSettled empty ok []
+allSettled none bad ["TypeError","undefined is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+allSettled number bad ["TypeError","number 5 is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+allSettled next bad next!
+allSettled value bad value!
+allSettled then bad then!
+thenable
+any empty bad ["AggregateError","All promises were rejected",[]]
+any none bad ["TypeError","undefined is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+any number bad ["TypeError","number 5 is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+any next bad next!
+any value bad value!
+any then bad then!
+thenable
+race empty ok never
+race none bad ["TypeError","undefined is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+race number bad ["TypeError","number 5 is not iterable (cannot read property Symbol(Symbol.iterator))",null]
+race next bad next!
+race value bad value!
+race then bad then!
+try ok 3
+try bad bad x
+try none bad ["TypeError","undefined is not a function",null]
+{"value":[],"writable":true,"enumerable":false,"configurable":true} [] All promises were rejected
+all mixed bad no
+all bad bad 1
+all text ok ["a","b"]
+all set ok [5,6]
+all holes ok [null,1]
+all iter ok [7,7,7]
+all S [1,2]
+all S empty ok ["x"]
+allSettled bad ok [{"status":"rejected","reason":1},{"status":"rejected","reason":2}]
+allSettled text ok [{"status":"fulfilled","value":"a"},{"status":"fulfilled","value":"b"}]
+allSettled set ok [{"status":"fulfilled","value":5},{"status":"fulfilled","value":6}]
+allSettled holes ok [{"status":"fulfilled"},{"status":"fulfilled","value":1}]
+allSettled iter ok [{"status":"fulfilled","value":7},{"status":"fulfilled","value":7},{"status":"fulfilled","value":7}]
+allSettled S [{"status":"fulfilled","value":1},{"status":"fulfilled","value":2}]
+allSettled S empty ok [{"status":"fulfilled","value":"x"}]
+any mixed ok 1
+any bad bad ["AggregateError","All promises were rejected",[1,2]]
+any text ok a
+any set ok 5
+any holes ok
+any live ok 1
+any iter ok 7
+any S 1
+any S empty ok x
+race mixed ok 1
+race bad bad 1
+race text ok a
+race set ok 5
+race holes ok
+race live ok 1
+race iter ok 7
+race S 1
+race S empty ok x
+patched all ok [1]
+own next ok [1]
+2000 true
+2000 true
+all live ok [1,"t"]
+allSettled mixed ok [{"status":"fulfilled","value":1},{"status":"fulfilled","value":2},{"status":"fulfilled","value":3},{"status":"rejected","reason":"no"}]
+allSettled live ok [{"status":"fulfilled","value":1},{"status":"fulfilled","value":"t"}]
+try promise bad r`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+})();
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -100851,6 +101014,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
+    ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
