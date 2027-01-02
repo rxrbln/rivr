@@ -1538,13 +1538,15 @@ bool JSRuntime::isValMarked(JSVal v) const {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
       break;
     }
@@ -2879,13 +2881,15 @@ void JSRuntime::markAllRoots(bool minor) {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
     }
 #ifdef RIVR_JS_WASM

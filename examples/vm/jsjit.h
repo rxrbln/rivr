@@ -15,6 +15,9 @@
 #include "lib/intl/number.h"
 #include "lib/intl/subtags.h"
 #include "lib/intl/zone.h"
+#ifdef RIVR_JS_WASM
+#include "examples/vm/wasm/wasm_calls.h"
+#endif
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
@@ -2237,9 +2240,6 @@ struct JSGenObj {
   ErrFrame* savedErr = nullptr;
   GenLocals locals;
   ValVec<4> stack;
-  std::vector<JSVal> restArgs;
-  std::vector<TryEntry> tryStack;
-  std::vector<OpenIter> openIters;  // while it does not run
   struct ReqQueue {
     SmallVec<AsyncGenReq, 1> v;
     u32 head = 0;
@@ -2262,18 +2262,38 @@ struct JSGenObj {
     }
     auto begin() const { return v.begin() + head; }
     auto end() const { return v.begin() + v.n; }
-  } reqQueue;
-  // While compiled code runs: its try, and when it stops the number of operands, which are behind the locals
+  };
+  struct Rare {
+    std::vector<JSVal> restArgs;
+    std::vector<TryEntry> tryStack;
+    std::vector<OpenIter> openIters;  // while it does not run
+    ReqQueue reqQueue;
+  };
+  std::unique_ptr<Rare> rarely;  // what most have no need of
+  Rare& rare() {
+    if (!rarely)
+      rarely = std::make_unique<Rare>();
+    return *rarely;
+  }
+  const JSVal* args() const { return rarely && !rarely->restArgs.empty() ? rarely->restArgs.data() : nullptr; }
+  u32 argCount() const { return rarely ? (u32)rarely->restArgs.size() : 0; }
+  // Of compiled code: its try, also while it waits, and when it stops the number of operands, which are behind the locals
   u32 jitRegion = 0, jitDepth = 0;
   bool inJit = false;
-  size_t tries() const { return inJit ? cl->proto->tryDepth(jitRegion) : tryStack.size(); }
-  void leaveJit() {
-    inJit = false;
-    if (!tryStack.empty())
-      tryStack.clear();
+  size_t tries() const { return jitRegion ? cl->proto->tryDepth(jitRegion) : inJit || !rarely ? 0 : rarely->tryStack.size(); }
+  void enterJit() {
+    if (rarely)
+      rarely->tryStack.clear();
+    jitDepth = jitRegion = 0;
+    inJit = true;
+  }
+  // The same try for the interpreter
+  std::vector<TryEntry>& tryStack() {
+    std::vector<TryEntry>& ts = rare().tryStack;
     const auto& regions = cl->proto->tryRegions;
-    for (u32 k = jitRegion; k; k = regions[k - 1].outer)
-      tryStack.insert(tryStack.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
+    for (u32 k = std::exchange(jitRegion, 0); k; k = regions[k - 1].outer)
+      ts.insert(ts.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
+    return ts;
   }
 };
 inline size_t RecordPool::sizeOf(u32 b) {
@@ -2492,10 +2512,6 @@ void markWasmRoots(JSRuntime* rt, bool minor = false);
 void sweepWasmExternRefs(JSRuntime* rt);
 void markWasmNativeObj(JSRuntime* rt, JSObject* o);
 void destroyWasmNativeObj(JSObject& o);
-namespace rivr_wasm {
-void saveFrames(void*& trap, void*& exn);
-void restoreFrames(void* trap, void* exn);
-}  // namespace rivr_wasm
 inline void destroyWasmState(JSWasmState* st);
 inline u32 wasmGetCallDepth(const JSWasmState* st);
 inline void wasmSetCallDepth(JSWasmState* st, u32 d);
@@ -15039,8 +15055,9 @@ inline void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofRe
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
   gp->awaiting = false;
   gp->returnAwaited = ok && ofReturn;
+  const bool requests = gp->isAsyncGen;
   stepGen(genObj, !ok ? RESUME_THROW : ofReturn ? RESUME_RETURN : RESUME_NEXT, v);
-  if (gp->isAsyncGen && !gp->awaiting)
+  if (requests && !gp->awaiting)
     pumpAsyncGen(genObj);
 }
 
@@ -15361,7 +15378,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     }
     case BcOp::PushTry:
       if constexpr (IsGen) {
-        gp->tryStack.push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
+        gp->tryStack().push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
       } else {
         if (!tryStack)
           tryStack.make(this);
@@ -15386,8 +15403,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       break;
     case BcOp::PopTry:
       if constexpr (IsGen) {
-        if (!gp->tryStack.empty())
-          gp->tryStack.pop_back();
+        if (gp->tries())
+          gp->tryStack().pop_back();
       } else if (tryStack && !tryStack->empty()) {
         errTop = tryStack->back().ef.prev;
         tryStack->pop_back();
@@ -15639,7 +15656,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::Await:
       if constexpr (IsGen) {
         JSVal av = pop();
-        av = natPromiseResolve(this, fromPtr(TAG_FUNC, promiseCtor), &av, 1);  // its errors are those of this step
+        if (isObjectLike(av))
+          av = natPromiseResolve(this, fromPtr(TAG_FUNC, promiseCtor), &av, 1);  // its errors are those of this step
         gp->state = JSGenObj::GEN_SUSPENDED_YIELD;
         if (gp->isAsyncGen)
           gp->awaiting = true;
@@ -15703,6 +15721,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
 
 // The generator goes on with the result of a promise, for return(v) as its result
 inline void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, bool ofReturn) {
+  if (!isObjectLike(promise)) {  // as after a promise that has this value
+    Microtask& mt = newJob(ofReturn ? JOB_AWAIT_RETURN : JOB_AWAIT, JS_UNDEF, promise);
+    mt.state = JSPromise::P_FULFILLED;
+    mt.child = genObj;
+    return;
+  }
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), promise};
   GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
@@ -15730,8 +15754,8 @@ inline void JSRuntime::pumpAsyncGen(JSObject* genObj) {
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
   if (!gp || !gp->isAsyncGen)
     return;
-  while (!gp->reqQueue.empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
-    const auto req = gp->reqQueue.take();
+  while (gp->rarely && !gp->rarely->reqQueue.empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
+    const auto req = gp->rarely->reqQueue.take();
     gp->promiseObj = req.promiseObj;
     wbObj(genObj);
     stepGen(genObj, req.kind, req.arg);
