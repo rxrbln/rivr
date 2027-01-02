@@ -2299,6 +2299,7 @@ const both = (function (a, b) { Object.defineProperty(arguments, 0, { value: 7 }
 is(both, '7,8,2', 'elements that are parameters');
 is((function (a) { a = 3; Object.freeze(arguments); a = 5; return arguments[0]; })(1), 3, 'frozen arguments');
 is((function (a) { Object.defineProperty(arguments, 0, { get: () => 4 }); a = 5; return arguments[0]; })(1), 4, 'an accessor in place of a parameter');
+is((function (a) { Object.defineProperty(arguments, 0, { value: 10, writable: false }); return a; })(1), 10, 'the value of a read-only element');
 const far = []; far[3000000000] = 1;
 const far2 = [0].concat(far, 2);
 is(far2.length + ' ' + far2[3000000001] + far2[3000000002], '3000000003 12', 'concat far');

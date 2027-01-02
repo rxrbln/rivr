@@ -795,12 +795,11 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
     rt->gcTop = &gf;
     const bool ok = definePropertyAs(rt, objVal, keyVal, desc, false);
     rt->gcTop = gf.prev;
-    if (!ok || (!isAccDesc && !(hasW && !dW))) {
+    if (!ok || (!isAccDesc && !(hasW && !dW)))
       static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)strToNum(rt->propNames[pid])] = cell;
-      if (ok && hasVal) {
-        cell->val = dVal;
-        rt->wbUpvalVal(cell, dVal);
-      }
+    if (ok && hasVal) {  // also when it becomes read-only
+      cell->val = dVal;
+      rt->wbUpvalVal(cell, dVal);
     }
     if (!ok && throwOnFail)
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
