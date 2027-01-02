@@ -4053,9 +4053,11 @@ struct JSRuntime : JSIntrinsics {
     vmClearRegisters();
   }
   template <bool IsGen, typename... A>
-  [[gnu::always_inline]] JSVal interpret(const A&... a) {
+  [[gnu::always_inline]] JSVal interpret(JSClosure* cl, const A&... a) {
     const InterpLoop loop(this);
-    return execBytecode<IsGen>(a...);
+    if (!IsGen && cl->proto->hasTry)
+      return execBytecode<false, true>(cl, a...);
+    return execBytecode<IsGen, false>(cl, a...);
   }
   std::vector<JSVal> vstack;
   size_t vtop = 0;
@@ -6341,7 +6343,8 @@ struct JSRuntime : JSIntrinsics {
   JSVal giveProto(JSVal r, JSVal proto);
   JSVal intrinsicOfRealm(JSVal v, u32 realm) const;
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
-  template <bool IsGen>
+  // SetsJmp: with a try of its own. As setjmp() keeps the values around it out of the registers, others do without
+  template <bool IsGen, bool SetsJmp>
   [[gnu::noinline]] JSVal execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc, JSObject* genObj, JSGenObj* gp,
                      ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc = 0);
   // Whether a function can be compiled, as far as its try are concerned
@@ -15305,14 +15308,16 @@ inline void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofRe
     pumpAsyncGen(genObj);
 }
 
-template <bool IsGen>
+template <bool IsGen, bool SetsJmp>
 JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u32 argc, JSObject* genObj, JSGenObj* gp,
                               ErrFrame* genEf, size_t locBase, size_t stBase, size_t savedTop, size_t startPc) {
-  const JSVal* volatile args = argv;  // moves with the stack, also between setjmp() and longjmp()
+  // Moves with the stack, also between setjmp() and longjmp()
+  std::conditional_t<SetsJmp, const JSVal* volatile, const JSVal*> args = argv;
   JSProto* proto = cl->proto;
-  const auto& code = proto->code;
+  const BcInst* const code = proto->code.data();
+  const size_t codeSize = proto->code.size();
   const bool seesCopies = curRealm && proto->callScope == kAnyScope;
-  volatile size_t pc = IsGen ? gp->pc : startPc;
+  std::conditional_t<SetsJmp, volatile size_t, size_t> pc = IsGen ? gp->pc : startPc;
   callStack.back().at = (uintptr_t)&pc;
   interpLoops->from = vmFrameBottom();
 
@@ -15320,15 +15325,19 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     if constexpr (IsGen) {
       gp->stack.push_back(v);
     } else {
-      if (vtop >= vstack.size()) {
+      JSVal* const to = vstack.data() + vtop;
+      if (to < &*vstack.end()) {
+        *to = v;
+      } else {
         const JSVal* base = vstack.data();
         const bool inVstack = args && args >= base && args < base + vstack.size();
         const ptrdiff_t off = inVstack ? (args - base) : 0;
         vstack.resize(vstack.size() * 2, JS_UNDEF);
         if (inVstack)
           args = vstack.data() + off;
+        vstack[vtop] = v;
       }
-      vstack[vtop++] = v;
+      vtop++;
     }
   };
   auto pop = [&]() -> JSVal {
@@ -15410,8 +15419,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         rt->unwindTop = link.prev;
     }
   } tryStack;
-  while (pc < code.size()) {
-    const BcInst in = code[pc++];
+  while (pc < codeSize) {
+    const BcInst& in = code[pc++];
     if constexpr (IsGen)
       gp->pc = (u32)pc;
     switch (in.op) {
@@ -15629,7 +15638,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::PushTry:
       if constexpr (IsGen) {
         gp->tryStack().push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
-      } else {
+      } else if constexpr (SetsJmp) {
         if (!tryStack)
           tryStack.make(this);
         tryStack->emplace_back();
@@ -15649,6 +15658,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           if (execTimedOut)
             throwVal(thrownVal);
         }
+      } else {
+        __builtin_trap();  // JSProto::hasTry is missing
       }
       break;
     case BcOp::PopTry:
@@ -15853,7 +15864,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       recCall(&proto->callICs[in.imm], callee);
       if (__builtin_expect(seesCopies, 0))
         peek(n + 1) = callee = hostCallee(callee);
-      push(withArgs(n, 1, [&](JSVal* p) { return call(callee, thisOfCall(callee, JS_UNDEF, proto->callScope), p, n); }));
+      push(withArgs(n, 1, [&](JSVal* p) {
+        const JSVal self = thisOfCall(callee, JS_UNDEF, proto->callScope);
+        vmClearRegisters();  // the last values used here would stay saved on the stack for as long as the function runs
+        return call(callee, self, p, n);
+      }));
       break;
     }
     case BcOp::CallMethod: {
@@ -15873,7 +15888,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         push(js_call_apply_args(this, callee, tv, thisArg, cl, args, argc));
         break;
       }
-      push(withArgs(n, 2, [&](JSVal* p) { return call(callee, thisOfCall(callee, tv, proto->callScope), p, n); }));
+      push(withArgs(n, 2, [&](JSVal* p) {
+        const JSVal self = thisOfCall(callee, tv, proto->callScope);
+        vmClearRegisters();
+        return call(callee, self, p, n);
+      }));
       break;
     }
     case BcOp::Construct: {
@@ -15883,7 +15902,10 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       recCall(&proto->callICs[in.imm], ctor);
       if (__builtin_expect(seesCopies, 0))
         peek(n + 1) = ctor = hostCallee(ctor);
-      push(withArgs(n, 1, [&](JSVal* p) { return construct(ctor, p, n); }));
+      push(withArgs(n, 1, [&](JSVal* p) {
+        vmClearRegisters();
+        return construct(ctor, p, n);
+      }));
       break;
     }
     case BcOp::ArrPush: {
