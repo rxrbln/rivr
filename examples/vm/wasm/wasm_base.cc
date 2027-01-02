@@ -10,10 +10,10 @@
 
 #if defined(__x86_64__) && !defined(__ILP32__) && !defined(_WIN32)
 
+#include "codegen/x86/asm.h"
 #include "wasm_code.h"
 #include "wasm_gc.h"
 #include <algorithm>
-#include <cpuid.h>
 #include <csetjmp>
 #include <cstring>
 
@@ -21,29 +21,7 @@ namespace rivr_wasm {
 
 namespace {
 
-enum Reg : uint8_t { RAX,
-                     RCX,
-                     RDX,
-                     RBX,
-                     RSP,
-                     RBP,
-                     RSI,
-                     RDI,
-                     R8,
-                     R9,
-                     R10,
-                     R11,
-                     R12,
-                     R13,
-                     R14,
-                     R15,
-                     XMM0,
-                     XMM8 = XMM0 + 8,
-                     XMM14 = XMM0 + 14,
-                     XMM15,
-                     NO_REG = 0xFF };
-constexpr uint32_t bit(uint32_t r) { return 1u << r; }
-constexpr bool isXmm(uint32_t r) { return r >= XMM0; }
+using namespace rivr_x86;
 
 constexpr uint8_t CTX = RBX, MEM = R15, TMP = R11, FTMP = XMM15, FTMP2 = XMM14;
 constexpr uint32_t kIntArgs[] = {RDI, RSI, RDX, RCX, R8, R9};
@@ -52,245 +30,6 @@ constexpr uint32_t kOtherLocals[] = {R8, R9, R10};
 constexpr uint32_t kInts = bit(RAX) | bit(RCX) | bit(RDX) | bit(RSI) | bit(RDI) | bit(R8) | bit(R9) | bit(R10);
 constexpr uint32_t kFirstInts = bit(RSI) | bit(RDI) | bit(R8) | bit(R9) | bit(R10);  // the others have uses of their own
 constexpr uint32_t kFloats = 0x3FFFu << XMM0;
-
-// Condition codes of the instruction set, and equality of floats, where NaN sets the parity flag as well
-enum Cond : uint8_t { CC_O,
-                      CC_NO,
-                      CC_B,
-                      CC_AE,
-                      CC_E,
-                      CC_NE,
-                      CC_BE,
-                      CC_A,
-                      CC_S,
-                      CC_NS,
-                      CC_P,
-                      CC_NP,
-                      CC_L,
-                      CC_GE,
-                      CC_LE,
-                      CC_G,
-                      CC_FEQ,
-                      CC_FNE };
-constexpr Cond inverse(Cond c) { return (Cond)(c ^ 1); }
-constexpr Cond swapped(Cond c) {  // for exchanged operands
-  switch (c) {
-  case CC_B: return CC_A;
-  case CC_A: return CC_B;
-  case CC_AE: return CC_BE;
-  case CC_BE: return CC_AE;
-  case CC_L: return CC_G;
-  case CC_G: return CC_L;
-  case CC_GE: return CC_LE;
-  case CC_LE: return CC_GE;
-  default: return c;
-  }
-}
-
-enum Alu : uint8_t { ADD = 0,
-                     OR = 1,
-                     AND = 4,
-                     SUB = 5,
-                     XOR = 6,
-                     CMP = 7 };
-enum Shift : uint8_t { ROL = 0,
-                       ROR = 1,
-                       SHL = 4,
-                       SHR = 5,
-                       SAR = 7 };
-
-struct Mem {
-  uint8_t base = RBP, index = NO_REG, scale = 0;
-  int32_t disp = 0;
-};
-
-struct Label {
-  int32_t pos = -1, last = -1;  // the last jump to it: each has the place of the one before until the label is known
-  bool isUsed() const { return last >= 0; }
-};
-
-constexpr bool isInt8(int64_t v) { return v == (int8_t)v; }
-constexpr bool isInt32(int64_t v) { return v == (int32_t)v; }
-
-struct Features {
-  bool sse41 = false, popcnt = false, lzcnt = false, bmi1 = false, bmi2 = false;
-  Features() {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    if (__get_cpuid(1, &a, &b, &c, &d)) {
-      sse41 = c >> 19 & 1;
-      popcnt = c >> 23 & 1;
-    }
-    if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
-      bmi1 = b >> 3 & 1;
-      bmi2 = b >> 8 & 1;
-    }
-    if (__get_cpuid(0x80000001u, &a, &b, &c, &d))
-      lzcnt = c >> 5 & 1;
-  }
-};
-const Features& features() {
-  static const Features f;
-  return f;
-}
-
-class Asm {
-public:
-  std::vector<uint8_t>& out;
-  size_t n = 0;
-
-  explicit Asm(std::vector<uint8_t>& o) : out(o) { out.resize(std::max<size_t>(out.capacity(), 256)); }
-
-  void need(size_t bytes) {
-    if (out.size() - n < bytes)
-      out.resize(std::max(out.size() * 2, n + bytes));
-  }
-  void byte(uint32_t v) { out[n++] = (uint8_t)v; }
-  void word(uint32_t v) { std::memcpy(&out[n], &v, 4), n += 4; }
-  void quad(uint64_t v) { std::memcpy(&out[n], &v, 8), n += 8; }
-  void setWord(size_t at, uint32_t v) { std::memcpy(&out[at], &v, 4); }
-
-  // Opcodes of up to three bytes: 0x0FA2, 0x0F38F7. w: 64 bits; isByte: registers 4 to 7 are spl to dil only with a prefix
-  void op(int w, uint32_t prefix, uint32_t opc, uint32_t reg, uint32_t rm, bool isByte = false) {
-    need(32);
-    start(w, prefix, opc, reg, 0, rm, isByte);
-    byte(0xC0 | (reg & 7) << 3 | (rm & 7));
-  }
-  void op(int w, uint32_t prefix, uint32_t opc, uint32_t reg, const Mem& m, bool isByte = false) {
-    need(32);
-    start(w, prefix, opc, reg, m.index == NO_REG ? 0u : m.index, m.base, isByte);
-    address(reg, m);
-  }
-  void alu(int w, Alu a, uint32_t d, uint32_t s) { op(w, 0, a * 8u + 3, d, s); }
-  void alu(int w, Alu a, uint32_t d, const Mem& m) { op(w, 0, a * 8u + 3, d, m); }
-  template <class RM>
-  void aluImm(int w, Alu a, const RM& d, int32_t v) {
-    op(w, 0, isInt8(v) ? 0x83 : 0x81, a, d);
-    isInt8(v) ? byte((uint32_t)v) : word((uint32_t)v);
-  }
-  void mov(int w, uint32_t d, uint32_t s) { op(w, 0, 0x8B, d, s); }
-  void load(int w, uint32_t d, const Mem& m) { op(w, 0, 0x8B, d, m); }
-  void store(int w, const Mem& m, uint32_t s) { op(w, 0, 0x89, s, m); }
-  void storeImm(int w, const Mem& m, int32_t v) {
-    op(w, 0, 0xC7, 0, m);
-    word((uint32_t)v);
-  }
-  void lea(int w, uint32_t d, const Mem& m) { op(w, 0, 0x8D, d, m); }
-  void imm(uint32_t d, uint64_t v) {  // leaves the flags as they are
-    need(32);
-    if (v <= UINT32_MAX) {
-      if (d >= 8)
-        byte(0x41);
-      byte(0xB8 | (d & 7));
-      word((uint32_t)v);
-    } else if (isInt32((int64_t)v)) {
-      op(1, 0, 0xC7, 0, d);
-      word((uint32_t)v);
-    } else {
-      byte(0x48 | d >> 3);
-      byte(0xB8 | (d & 7));
-      quad(v);
-    }
-  }
-  void test(int w, uint32_t a, uint32_t b) { op(w, 0, 0x85, a, b); }
-  void shiftImm(int w, Shift s, uint32_t d, uint32_t v) {
-    op(w, 0, 0xC1, s, d);
-    byte(v);
-  }
-  void push(uint32_t r) {
-    need(32);
-    if (r >= 8)
-      byte(0x41);
-    byte(0x50 | (r & 7));
-  }
-  // Scalar floats; `r` are numbers of Reg
-  void fmov(uint32_t d, uint32_t s) { op(0, 0, 0x0F28, d - XMM0, s - XMM0); }
-  void fload(bool is64, uint32_t d, const Mem& m) { op(0, is64 ? 0xF2 : 0xF3, 0x0F10, d - XMM0, m); }
-  void fstore(bool is64, const Mem& m, uint32_t s) { op(0, is64 ? 0xF2 : 0xF3, 0x0F11, s - XMM0, m); }
-  template <class RM>
-  void fop(bool is64, uint32_t opc, uint32_t d, const RM& s) { op(0, is64 ? 0xF2 : 0xF3, opc, d - XMM0, s); }
-  void toXmm(int w, uint32_t d, uint32_t s) { op(w, 0x66, 0x0F6E, d - XMM0, s); }
-  void fromXmm(int w, uint32_t d, uint32_t s) { op(w, 0x66, 0x0F7E, s - XMM0, d); }
-  // shlx, shrx, sarx: d = s shifted by `by`
-  void shiftx(int w, uint32_t prefix, uint32_t d, uint32_t s, uint32_t by) {
-    need(32);
-    const uint32_t pp = prefix == 0x66 ? 1 : prefix == 0xF3 ? 2 : 3;
-    byte(0xC4);
-    byte((d < 8) << 7 | 1 << 6 | (s < 8) << 5 | 2);
-    byte((uint32_t)w << 7 | (~by & 15) << 3 | pp);
-    byte(0xF7);
-    byte(0xC0 | (d & 7) << 3 | (s & 7));
-  }
-
-  void jump(Label& l) { branch(0xEB, 0xE9, l); }
-  void jump(Cond c, Label& l) {
-    if (c == CC_FNE) {
-      jump(CC_NE, l);
-      jump(CC_P, l);
-    } else if (c == CC_FEQ) {
-      Label no;
-      jump(CC_P, no);
-      jump(CC_E, l);
-      bind(no);
-    } else {
-      branch(0x70u | c, 0x0F80u | c, l);
-    }
-  }
-  void bind(Label& l) {
-    l.pos = (int32_t)n;
-    for (int32_t at = l.last; at >= 0;) {
-      int32_t next;
-      std::memcpy(&next, &out[(size_t)at], 4);
-      setWord((size_t)at, (uint32_t)(l.pos - at - 4));
-      at = next;
-    }
-  }
-
-private:
-  void start(int w, uint32_t prefix, uint32_t opc, uint32_t reg, uint32_t index, uint32_t rm, bool isByte) {
-    if (prefix)
-      byte(prefix);
-    const uint32_t rex = 0x40u | (uint32_t)w << 3 | (reg >> 3 & 1) << 2 | (index >> 3 & 1) << 1 | (rm >> 3 & 1);
-    if (rex != 0x40 || isByte)
-      byte(rex);
-    if (opc > 0xFFFF)
-      byte(opc >> 16);
-    if (opc > 0xFF)
-      byte(opc >> 8);
-    byte(opc);
-  }
-  void address(uint32_t reg, const Mem& m) {
-    const uint32_t mod = m.disp == 0 && (m.base & 7) != RBP ? 0 : isInt8(m.disp) ? 1 : 2;
-    const uint32_t r = (reg & 7) << 3;
-    if (m.index != NO_REG || (m.base & 7) == RSP) {
-      byte(mod << 6 | r | 4);
-      byte((uint32_t)m.scale << 6 | (m.index == NO_REG ? 4u : m.index & 7u) << 3 | (m.base & 7));
-    } else {
-      byte(mod << 6 | r | (m.base & 7));
-    }
-    if (mod == 1)
-      byte((uint32_t)m.disp);
-    else if (mod == 2)
-      word((uint32_t)m.disp);
-  }
-  void branch(uint32_t shortOp, uint32_t longOp, Label& l) {
-    need(32);
-    if (l.pos >= 0 && isInt8(l.pos - (int64_t)n - 2)) {
-      byte(shortOp);
-      byte((uint32_t)(l.pos - (int32_t)n - 1));
-      return;
-    }
-    if (longOp > 0xFF)
-      byte(longOp >> 8);
-    byte(longOp);
-    if (l.pos >= 0) {
-      word((uint32_t)(l.pos - (int32_t)n - 4));
-    } else {
-      const int32_t at = (int32_t)n;
-      word((uint32_t)l.last);
-      l.last = at;
-    }
-  }
-};
 
 constexpr bool isFloat(ValType t) { return t == ValType::F32 || t == ValType::F64; }
 constexpr bool isWide(ValType t) { return t != ValType::I32 && t != ValType::F32; }
@@ -3128,6 +2867,215 @@ void baseFirstCall(BaseCode& out) {
   a.out.resize(a.n);
 }
 
+namespace {
+
+// Where each parameter of a function is, behind `hidden` pointers: a register, or the n-th place on the stack
+struct ArgPlaces {
+  struct Place {
+    ValType type;
+    uint32_t reg, stack;
+  };
+  std::vector<Place> each;
+  uint32_t onStack = 0;
+  ArgPlaces(const FuncType& f, size_t hidden) {
+    size_t nFloat = 0;
+    for (const ValType t : f.params)
+      if (isFloat(t) ? nFloat < 8 : hidden < std::size(kIntArgs))
+        each.push_back({t, isFloat(t) ? XMM0 + (uint32_t)nFloat++ : kIntArgs[hidden++], 0});
+      else
+        each.push_back({t, NO_REG, onStack++});
+  }
+};
+
+// Code around a call. A vector is passed by its address, and is returned in the buffer like the results after the first
+class Wrapper {
+public:
+  explicit Wrapper(BaseCode& o) : code(o), a(o.bytes) {}
+
+  void entry(const FuncType& f) {
+    const ArgPlaces args(f, 1);
+    enter({RBX, R12}, args.onStack);
+    a.mov(1, RBX, RDI);
+    a.mov(1, R12, RDX);
+    a.mov(1, TMP, RCX);
+    a.mov(1, RAX, RSI);
+    int32_t at = 0;
+    for (const auto& p : args.each) {
+      const Mem from{RAX, NO_REG, 0, at};
+      const uint32_t to = p.reg == NO_REG ? (uint32_t)R10 : p.reg;
+      if (p.type == ValType::V128)
+        a.lea(1, to, from);
+      else if (isXmm(to))
+        a.fload(p.type == ValType::F64, to, from);
+      else
+        a.load(isWide(p.type), to, from);
+      if (p.reg == NO_REG)
+        a.store(1, {RSP, NO_REG, 0, 8 * (int32_t)p.stack}, to);
+      at += 16;
+    }
+    a.op(0, 0, 0xFF, 2, TMP);
+    const bool inBuffer = isInBuffer(f);
+    if (!f.results.empty() && !inBuffer)
+      storeRaw(f.results[0], {R12}, isFloat(f.results[0]) ? XMM0 : RAX);
+    if (inBuffer || f.results.size() > 1) {
+      a.load(1, RAX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      copyResults(f, R12, RAX);
+    }
+    leave({RBX, R12});
+  }
+
+  void import(const FuncType& f, uint32_t func, bool isDirect, bool canBeFast) {
+    if (isDirect || canBeFast) {
+      const int32_t at = (int32_t)(func * sizeof(FastHost));
+      Label slow;
+      a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, fastHosts)});
+      if (!isDirect) {
+        a.test(1, RAX, RAX);
+        a.jump(CC_E, slow);
+        a.aluImm(1, CMP, Mem{RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, fn)}, 0);
+        a.jump(CC_E, slow);
+      }
+      const ArgPlaces from(f, 1), to(f, 2);
+      enter({}, to.onStack);
+      for (size_t i = 0; i < to.each.size(); i++)
+        if (to.each[i].reg == NO_REG)
+          passOnStack(from.each[i], to.each[i].stack);
+      for (size_t i = to.each.size(); i-- > 0;)
+        if (const uint32_t reg = to.each[i].reg; reg != NO_REG && reg != from.each[i].reg)
+          a.mov(1, reg, from.each[i].reg);
+      a.load(1, RSI, {RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, ud)});
+      a.op(0, 0, 0xFF, 2, Mem{RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, fn)});
+      if (!f.results.empty() && f.results[0] == ValType::I32)
+        a.mov(0, RAX, RAX);  // the upper half can have anything
+      leave({});
+      if (isDirect)
+        return;
+      a.bind(slow);
+    }
+    // A function of another instance, by what its references name: that has its newest code
+    const int32_t at = (int32_t)(func * sizeof(FuncCell));
+    Label host;
+    a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, funcCells)});
+    a.load(1, TMP, {RAX, NO_REG, 0, at + (int32_t)offsetof(FuncCell, ownerCtx)});
+    a.alu(1, CMP, TMP, RDI);
+    a.jump(CC_E, host);
+    a.load(1, RAX, {RAX, NO_REG, 0, at + (int32_t)offsetof(FuncCell, rawRef)});
+    const Mem linked{RAX, NO_REG, 0, offsetof(FuncCell, jitFn)};
+    if (f.results.size() <= 1 && !isInBuffer(f)) {
+      a.mov(1, RDI, TMP);
+      a.op(0, 0, 0xFF, 4, linked);
+    } else {  // its other results are in the buffer of its instance
+      const ArgPlaces args(f, 1);
+      enter({RBX, R12}, args.onStack);
+      a.mov(1, RBX, RDI);
+      a.mov(1, R12, TMP);
+      for (const auto& p : args.each)
+        if (p.reg == NO_REG)
+          passOnStack(p, p.stack);
+      a.mov(1, RDI, R12);
+      a.op(0, 0, 0xFF, 2, linked);
+      a.load(1, TMP, {R12, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      a.load(1, RCX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      copyResults(f, RCX, TMP);
+      leave({RBX, R12});
+    }
+    a.bind(host);
+    enter({RBX}, 0);
+    a.mov(1, RBX, RDI);
+    a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, argBuf)});
+    int32_t to = 0;
+    for (const auto& p : ArgPlaces(f, 1).each) {
+      uint32_t reg = p.reg;
+      if (reg == NO_REG)
+        a.load(isWide(p.type), reg = TMP, stackArg(p.stack));
+      if (p.type == ValType::V128)
+        copy16({RAX, NO_REG, 0, to}, {(uint8_t)reg});
+      else if (p.reg == NO_REG)
+        a.store(1, {RAX, NO_REG, 0, to}, reg);
+      else
+        storeRaw(p.type, {RAX, NO_REG, 0, to}, reg);
+      to += 16;
+    }
+    a.imm(RSI, func);
+    a.imm(RDX, f.params.size());
+    a.need(32);
+    a.byte(0xE8);
+    code.hostCalls.push_back({(uint32_t)a.n, (const void*)rivr_wasm_host_call});
+    a.word(0);
+    if (!f.results.empty() && !isInBuffer(f)) {
+      a.load(1, RAX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      const ValType t = f.results[0];
+      isFloat(t) ? a.fload(t == ValType::F64, XMM0, {RAX}) : a.load(isWide(t), RAX, {RAX});
+    }
+    leave({RBX});
+  }
+
+  void end() { a.out.resize(a.n); }
+
+private:
+  BaseCode& code;
+  Asm a;
+
+  static bool isInBuffer(const FuncType& f) { return !f.results.empty() && f.results[0] == ValType::V128; }
+  static Mem stackArg(uint32_t n) { return {RBP, NO_REG, 0, 16 + 8 * (int32_t)n}; }
+  static Mem savedAt(size_t n) { return {RBP, NO_REG, 0, -8 * (int32_t)(n + 1)}; }
+
+  void enter(std::initializer_list<uint32_t> saved, uint32_t onStack) {
+    a.push(RBP);
+    a.mov(1, RBP, RSP);
+    if (const size_t bytes = (8 * (saved.size() + onStack) + 15) & ~(size_t)15)
+      a.aluImm(1, SUB, RSP, (int32_t)bytes);
+    size_t n = 0;
+    for (const uint32_t r : saved)
+      a.store(1, savedAt(n++), r);
+  }
+  void leave(std::initializer_list<uint32_t> saved) {
+    size_t n = 0;
+    for (const uint32_t r : saved)
+      a.load(1, r, savedAt(n++));
+    a.need(32);
+    a.byte(0xC9);
+    a.byte(0xC3);
+  }
+  void passOnStack(const ArgPlaces::Place& from, uint32_t to) {
+    const Mem m{RSP, NO_REG, 0, 8 * (int32_t)to};
+    if (from.reg != NO_REG)
+      return isXmm(from.reg) ? a.fstore(true, m, from.reg) : a.store(1, m, from.reg);
+    a.load(1, TMP, stackArg(from.stack));
+    a.store(1, m, TMP);
+  }
+  // All 8 bytes of a place in a buffer, changes the register
+  void storeRaw(ValType t, const Mem& m, uint32_t s) {
+    if (t == ValType::F32)
+      a.fromXmm(0, TMP, s);
+    else if (t == ValType::I32)
+      a.mov(0, s, s);
+    t == ValType::F64 ? a.fstore(true, m, s) : a.store(1, m, t == ValType::F32 ? (uint32_t)TMP : s);
+  }
+  void copy16(const Mem& to, const Mem& from) {
+    a.op(0, 0, 0x0F10, FTMP - XMM0, from);
+    a.op(0, 0, 0x0F11, FTMP - XMM0, to);
+  }
+  void copyResults(const FuncType& f, uint8_t to, uint8_t from) {
+    for (size_t k = isInBuffer(f) ? 0 : 1; k < f.results.size(); k++)
+      copy16({to, NO_REG, 0, 16 * (int32_t)k}, {from, NO_REG, 0, 16 * (int32_t)k});
+  }
+};
+
+}  // namespace
+
+void baseEntry(const FuncType& type, BaseCode& out) {
+  Wrapper w(out);
+  w.entry(type);
+  w.end();
+}
+
+void baseImport(const FuncType& type, uint32_t func, bool isDirect, bool canBeFast, BaseCode& out) {
+  Wrapper w(out);
+  w.import(type, func, isDirect, canBeFast);
+  w.end();
+}
+
 }  // namespace rivr_wasm
 
 #else
@@ -3138,6 +3086,8 @@ bool hasBaseCompiler() { return false; }
 bool baseCompile(const BaseInput&, BaseCode&) { return false; }
 void baseStub(uint32_t, std::vector<uint8_t>&) {}
 void baseFirstCall(BaseCode&) {}
+void baseEntry(const FuncType&, BaseCode&) {}
+void baseImport(const FuncType&, uint32_t, bool, bool, BaseCode&) {}
 
 }  // namespace rivr_wasm
 

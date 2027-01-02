@@ -20,13 +20,18 @@
 #endif
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
+#include "examples/vm/vm_cacheir.h"
 #include "examples/vm/vm_crypto.h"
+#include "examples/vm/vm_diskcache.h"
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
+#include "examples/vm/vm_safepoint.h"
 #include "examples/vm/vm_slab.h"
+#include "examples/vm/vm_vrtl_jit.h"
 #include "examples/vm/vm_timezone.h"
 #include "examples/vm/vm_whatwg_url.h"
 #include "examples/vm/vm_url.h"
+#include "examples/vm/vm_watchpoint.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -225,6 +230,7 @@ enum NativeKind : u8 {
   NK_WASM_GC = 49,  // nativeData: an object of WebAssembly GC, which the heap of these owns
   NK_ITER_STATE = 50,
   NK_ITER_HELPER = 51,
+  NK_TEMPORAL = 52,
 };
 // Arguments, named objects of the host, the units of String objects, lastIndex
 constexpr bool hasOddNames(NativeKind k) { return k == NK_ARGS || k == NK_HOST_NAMED || k == NK_PRIM_BOX || k == NK_REGEXP || k == NK_PROXY; }
@@ -784,6 +790,13 @@ inline size_t wsHead(std::string_view s) {
                                                                                                                    : 0;
 }
 inline std::string_view trimWs(std::string_view s, bool head = true, bool tail = true) {
+  const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+  while (head && !s.empty() && space(s.front()))
+    s.remove_prefix(1);
+  while (tail && !s.empty() && space(s.back()))
+    s.remove_suffix(1);
+  if (s.empty() || ((u8)s.front() < 0x80 && (u8)s.back() < 0x80))
+    return s;
   while (size_t n = head ? wsHead(s) : 0)
     s.remove_prefix(n);
   while (tail && !s.empty()) {
@@ -1547,6 +1560,18 @@ struct JSProto {
   size_t lastMadeAt = 0;
   u32 correctedNo = 0;  // JSRuntime::jitNo when code was left last: older code does not know why
   u8 asyncQueued = 0;
+  JitEntryFn baselineEntry = nullptr;
+  void* baselineFast = nullptr;
+  bool baselineFastFixed = false;
+  VmDeoptState deoptState;
+  inline void preserveBaseline(u64 epoch) {
+    if (jitEntry && (!baselineEntry || deoptState.baselineEpoch != epoch)) {
+      baselineEntry = jitEntry;
+      baselineFast = jitFast;
+      baselineFastFixed = jitFastFixed;
+      deoptState.baselineEpoch = epoch;
+    }
+  }
 };
 
 // The call that gets the closure made at pc as its last argument, or before one simple value as in reduce(f, 0); else 0
@@ -1744,6 +1769,24 @@ inline bool jsStrEqual(const JSString* sa, const JSString* sb) {
   if (__builtin_expect(sb->flags & STR_ROPE, 0))
     jsStrFlattenMalloc(const_cast<JSString*>(sb));
   return memcmp(sa->data, sb->data, sa->len) == 0;
+}
+// Below, equal to or above 0, by the units of UTF-16. Short texts lie in the string itself, with zeros behind them
+inline int jsStrOrder(const JSString* a, const JSString* b) {
+  if (!(a->flags & b->flags & STR_ASCII) || a->len > STR_INLINE_MAX || b->len > STR_INLINE_MAX)
+    return utf16Compare(strView(a), strView(b));
+  for (u32 i = 0; i < sizeof(a->inlineBuf); i += 8) {
+    u64 x, y;
+    memcpy(&x, a->inlineBuf + i, 8);
+    memcpy(&y, b->inlineBuf + i, 8);
+    if (x != y) {
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+      x = __builtin_bswap64(x);
+      y = __builtin_bswap64(y);
+#endif
+      return x < y ? -1 : 1;
+    }
+  }
+  return (int)a->len - (int)b->len;
 }
 inline bool jsSameValueZero(JSVal a, JSVal b) {
   if (a == b)
@@ -2146,6 +2189,7 @@ struct JSProxy {
 struct JSIntlNumFmt {
   std::string locale, unit;
   intl::NumberFormat format;
+  JSVal bound = JS_UNDEF;  // what the getter `format` gave
 };
 struct JSIntlPluralRules {
   std::string locale, name;  // as it is shown, and in the data
@@ -2631,6 +2675,7 @@ struct JSIntrinsics {
   JSObject *dateProto = nullptr, *urlProto = nullptr, *urlParamsProto = nullptr;
   JSObject *textEncoderProto = nullptr, *textDecoderProto = nullptr;
   JSObject* taProtos[12] = {};
+  JSObject* temporalProtos[8] = {};  // by TemporalKind, null until something needs them
   JSClosure *arrayCtor = nullptr, *taCtor = nullptr, *f64Ctor = nullptr, *i32Ctor = nullptr, *u8Ctor = nullptr, *u8cCtor = nullptr;
   JSClosure *f32Ctor = nullptr, *u32Ctor = nullptr, *i16Ctor = nullptr, *u16Ctor = nullptr, *i8Ctor = nullptr;
   JSClosure *bi64Ctor = nullptr, *bu64Ctor = nullptr, *f16Ctor = nullptr, *bufferCtor = nullptr;
@@ -2654,7 +2699,8 @@ struct JSIntrinsics {
   JSVal mathVal = JS_UNDEF, jsonVal = JS_UNDEF, consoleVal = JS_UNDEF, perfVal = JS_UNDEF, dateVal = JS_UNDEF;
   JSVal intlVal = JS_UNDEF, evalFnVal = JS_UNDEF, throwTypeErrorFn = JS_UNDEF;
   JSVal atomicsVal = JS_UNDEF;
-  JSVal reflectVal = JS_UNDEF;
+  u32 intlFallback = 0;  // the symbol of ECMA-402 8.2, as a key; 0 if nobody needed it
+  JSVal reflectVal = JS_UNDEF, temporalVal = JS_UNDEF;
   // Whether a RegExp.prototype method is the builtin one, valid for one protoEpoch
   struct ReProtoFn {
     u64 epoch = 0;
@@ -2702,6 +2748,8 @@ struct JSIntrinsics {
   void each(ObjFn obj, FuncFn func, ValFn val) const {
     for (JSObject* o : taProtos)
       obj(o);
+    for (JSObject* o : temporalProtos)
+      obj(o);
     for (JSObject* o : {objProto, arrProto, taProto, u8Proto, bufProto, strProto, numProto, boolProto, fnProto, asyncFnProto, genFnProto, asyncGenFnProto,
           intlNumProto, intlDtProto, intlColProto, intlPlurProto, intlListProto, intlRtfProto, intlSegProto, intlSegmentsProto, intlSegIterProto,
           intlDispProto, intlDurProto, intlLocaleProto, mapProto, setProto, reProto, promiseProto, iterProto, iterHelperProto, iterWrapProto, reStrIterProto, asyncIterProto,
@@ -2720,7 +2768,7 @@ struct JSIntrinsics {
           intlColCtor, intlPlurCtor, intlListCtor, intlRtfCtor, intlSegCtor, intlDispCtor, intlDurCtor, intlLocaleCtor, eventEmitterCtor, eventCtor,
           customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor})
       func(c);
-    for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, fnArrPush, fnArrPop,
+    for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, temporalVal, fnArrPush, fnArrPop,
           fnArrForEach, fnArrMap, fnArrFilter, fnArrReduce, fnArrSome, fnArrEvery, fnArrFind, fnArrFindIndex, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
           fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
           fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
@@ -2805,15 +2853,8 @@ struct JSRuntime : JSIntrinsics {
     size_t count = 0;
     Slot& slotOf(std::string_view s, size_t hash);
   } strLitPool;
-  struct ShortStrEnt {
-    u64 key;
-    JSString* s;
-#if UINTPTR_MAX <= 0xFFFFFFFFu
-    u32 pad32;
-#endif
-  };
-  static_assert(sizeof(ShortStrEnt) == 16, "ShortStrEnt must be 16 bytes");
-  using ShortStrCache = VmDirectCache<ShortStrEnt, 13>;
+  using ShortStrCache = VmShortStrCache<JSString, 13>;
+  using ShortStrEnt = ShortStrCache::Entry;
   JSString* emptyStr = nullptr;
   JSString* asciiStrs[256] = {};
   u32 numPropIds[256];
@@ -2848,7 +2889,7 @@ struct JSRuntime : JSIntrinsics {
     JSObject* obj = nullptr;            // null once it is gone
     JSVal self = JS_UNDEF;              // `this` of its scripts and sloppy functions
     std::unordered_map<u32, u32> gids;  // by property id
-    std::unordered_set<u32> unmade;     // properties that the host makes when they are needed, see makeGlobal()
+    std::unordered_set<u32> unmade;     // properties that are made when they are needed, see makeGlobal()
     std::vector<JSVal> pinned;          // what compiled code of its functions needs
     u32 realm = 0;                      // number in `realms`; 0 is that of the runtime, which others share
   };
@@ -3237,12 +3278,24 @@ struct JSRuntime : JSIntrinsics {
       rootProtos.push_back(p);
     }
   }
-  JitCodeCache jitCache;
+  VmCodeArenas codeArenas;
+  VmCompileCache compileCache;
   VmAsyncJit asyncJit;
+  VmWatchEpoch protoWatch;
+  VmTrapScope trapScope;
+  VmDiskCache diskCache;
+  VmProfile diskProf;
   std::atomic<u64> asyncSubmitted{0};
+  std::atomic<u64> offThreadLowered{0};
+  void* megaGetObjStub = nullptr;
+  void* megaGetAnyStub = nullptr;
+  void* megaSetNumStub = nullptr;
+  void* megaSetAnyStub = nullptr;
+  std::unique_ptr<JitImage> megaStubImg;
+  void ensureMegaStubs();
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
-  std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
+  VmPatchIndex patchIdx;
   std::vector<JSVal> jitPinnedRoots;
   JSVal settleFns[2] = {JS_UNDEF, JS_UNDEF};  // what asynchronous functions that never wait call, see emitSettled()
   JSVal settleFn(JSNativeFn how);
@@ -4290,7 +4343,8 @@ struct JSRuntime : JSIntrinsics {
     tvec.push_back({sid, slot});
   }
   void patchOutProto(JSProto* p);
-  void dropJitEntry(JSProto* p);
+  void dropJitEntry(JSProto* p, bool clearBaseline = true);
+  bool restoreBaselineOrDrop(JSProto* p);
   static void dropJitLoops(JSProto* p);
   void dropJitCode(JSProto* p);
   bool isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>& made) const;
@@ -4307,6 +4361,7 @@ struct JSRuntime : JSIntrinsics {
   void invalidateProtoWatched();
   inline void bumpProtoEpochProp(u32 pid) {
     protoEpoch++;
+    protoWatch.invalidate();
     u32 st = pid & (PROTO_PROP_EPOCHS - 1u);
     protoPropEpoch[st]++;
     if (pid == propSymIterator || pid == propNext)
@@ -4316,6 +4371,7 @@ struct JSRuntime : JSIntrinsics {
   }
   inline void bumpProtoEpochAll() {
     protoEpoch++;
+    protoWatch.invalidate();
     for (u32 i = 0; i < PROTO_PROP_EPOCHS; i++)
       protoPropEpoch[i]++;
     seqPlain = 0;
@@ -4460,6 +4516,7 @@ struct JSRuntime : JSIntrinsics {
     c.img = &img;
     c.obj = &obj;
     jitCodeAt[(uintptr_t)img.base] = &c;
+    trapScope.registerImage(img, obj);
   }
   // For tests: the code of the compiler threads is taken at each n-th question for it, whatever time it needs
   u32 jitPace = 0, jitAsked = 0;
@@ -4841,13 +4898,15 @@ struct JSRuntime : JSIntrinsics {
         GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; }, [](const Upval&, u32) { return false; },
         buildFree, gcSweepSticky, !gcSweepSticky);
   }
-  // Whether the free list has cells from the holes of an old chunk
-  template <class Pool, class Sweep>
-  bool refillFromHoles(Pool& pool, Sweep&& sweep) {
+  // Whether the free list or bump tail has cells from the holes of an old chunk
+  template <class Pool, class T, class Sweep>
+  T* takeFromHoles(Pool& pool, T*& start, T*& bump, T*& end, Sweep&& sweep) {
     if (!pool.sweepHoles())
-      return false;
+      return nullptr;
     allocSinceGC += sweep();
-    return pool.freeList != nullptr;
+    if (pool.freeList)
+      return pool.popFree();
+    return pool.takeBumpTail(start, bump, end) ? bump++ : nullptr;
   }
   void finishAllLazySweeps();
   // Cells and buffers of what has died since the last collection
@@ -4874,7 +4933,7 @@ struct JSRuntime : JSIntrinsics {
   }
   // A buffer of `take`. If the system has no memory for it, then from what lies free in the pools, or an error
   template <class F>
-  inline auto buffer(F&& take) -> decltype(take()) {
+  inline auto buffer(F&& take, bool mayCollect = false) -> decltype(take()) {
     auto p = take();
     if (__builtin_expect(!p, 0)) {
       sweepAll();
@@ -4884,14 +4943,23 @@ struct JSRuntime : JSIntrinsics {
       single(true);
       p = take();
       single(false);
+      if (!p && mayCollect) {
+        collectGC(true);
+        sweepAll();
+        releasePools(true);
+        releaseBuffers();
+        single(true);
+        p = take();
+        single(false);
+      }
       if (!p)
         throwOutOfMemory();
     }
     return p;
   }
   template <class T>
-  inline T* mallocBuffer(size_t bytes) {
-    return (T*)buffer([&] { return std::malloc(bytes); });
+  inline T* mallocBuffer(size_t bytes, bool mayCollect = false) {
+    return (T*)buffer([&] { return std::malloc(bytes); }, mayCollect);
   }
   // The captured variables of a closure that has no room for them itself: a page makes many that see a whole bundle
   static u32 upvalWords(u32 n) { return (u32)((sizeof(SharedUpvals) + (size_t)n * sizeof(Upval*) + sizeof(JSVal) - 1) / sizeof(JSVal)); }
@@ -4920,7 +4988,7 @@ struct JSRuntime : JSIntrinsics {
   template <class Pool, class T>
   [[gnu::noinline, gnu::cold]] T* cellWithoutChunk(Pool& pool, T*& start, T*& bump, T*& end, bool mayCollect) {
     const auto hasFree = [&](size_t want) {
-      size_t n = pool.nEmpty() * Pool::CHUNK + (size_t)(end - bump);
+      size_t n = pool.nEmpty() * Pool::CHUNK + pool.tailFreeSlots() + (size_t)(end - bump);
       for (const T* c = pool.freeList; c && n < want; c = c->nextFree)
         n++;
       return n >= want;
@@ -4939,6 +5007,8 @@ struct JSRuntime : JSIntrinsics {
       return bump++;
     if (pool.freeList)
       return pool.popFree();
+    if (pool.takeBumpTail(start, bump, end))
+      return bump++;
     start = bump = pool.allocChunk();
     end = bump + pool.chunkSize();
     return bump++;
@@ -5595,7 +5665,7 @@ struct JSRuntime : JSIntrinsics {
     a->flags |= arrValFlags(v);
     wbArrVal(a, v);
   }
-  void arrEnsure(JSArray* a, u32 need);
+  void arrEnsure(JSArray* a, u32 need, bool mayCollect = false);
   JSObject* typedNamedProps(JSTypedArray* t);
   void setRealm(JSTypedArray* t) {
     t->flags |= realmBits();
@@ -5884,16 +5954,16 @@ struct JSRuntime : JSIntrinsics {
   // The prototype that a string or an array without names of its own takes its methods from
   const JSObject* methodHome(JSVal v) const {
     JSVal p = JS_UNDEF;
-    if (isTag(v, TAG_STR) && strProto)
-      p = fromPtr(TAG_OBJ, strProto);
-    else if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
+    if (isTag(v, TAG_STR))
+      return strProto;  // odd by its length and indices only, which recMethod() leaves out
+    if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
       p = arrProtoValFor(asPtr<JSArray>(v));
     return isTag(p, TAG_OBJ) && !(asPtr<JSObject>(p)->flags & (OBJ_PROXY | OBJ_ODD)) ? asPtr<JSObject>(p) : nullptr;
   }
   // Finds the method again that recMethod() has noted, in the table of the prototype or by its shape
   const JSVal* methodHit(const JSObject* home, const PropIC* ic) const {
     if (home->flags & OBJ_DICT) {
-      const JSDict::Entry* e = dictHit(home, ic);
+      const JSDict::Entry* e = asDict(home)->at(ic->dictIdx, ic->propId);
       return e ? &e->val : nullptr;
     }
     const u32 pid = ic->propId;
@@ -6416,6 +6486,8 @@ struct JSRuntime : JSIntrinsics {
   // Value of a name that neither the scripts nor the global object of evalSource() have, or false
   bool (*hostMissingGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name, JSVal& out) = nullptr;
   void addUnmadeGlobal(JSVal obj, u32 pid, PropMeta meta);
+  void addUnmadeBuiltins(u32 scope);
+  JSVal temporalNamespace();
   // The value of a name of addUnmadeGlobal(), asked for once
   JSVal (*hostMakeGlobal)(JSRuntime* rt, JSVal globalObject, JSVal name) = nullptr;
   // Named properties of an object made by makeHostNamed(); they come before its own ones. Without `out` it only asks
@@ -7746,12 +7818,42 @@ inline JSVal natIntlLocaleNumberingSystem(JSRuntime* rt, JSVal th, const JSVal*,
 }
 [[gnu::noinline, gnu::cold]] JSVal natIntlLocaleMaximize(JSRuntime* rt, JSVal th, const JSVal*, u32);
 [[gnu::noinline, gnu::cold]] JSVal natIntlLocaleMinimize(JSRuntime* rt, JSVal th, const JSVal*, u32);
+void createDataProp(JSRuntime& rt, JSObject* o, u32 pid, JSVal v);
 inline void intlSetText(JSRuntime* rt, JSObject* o, const char* name, std::string_view text) {
   JSVal root = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &root, 1};
   rt->gcTop = &gf;
-  rt->setObjProp(o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
+  createDataProp(*rt, o, rt->internProp(name), fromPtr(TAG_STR, rt->newString(text)));
   rt->gcTop = gf.prev;
+}
+
+// ECMA-402 1.1, 11.1.1 and 15.1.1: an object of the old kind, that has a prototype of Intl and the real object behind a symbol
+inline bool intlInherits(JSRuntime* rt, JSVal v, JSObject* proto) {
+  u32 proxies = 0;
+  while (isObjectLike(v) && (v = rt->nextProto(v, proxies)) != fromPtr(TAG_OBJ, proto)) {
+  }
+  return isObjectLike(v);
+}
+inline u32 intlFallbackKey(JSRuntime* rt) {
+  if (!rt->intlFallback)
+    rt->intlFallback = rt->symbols[rt->newSymbol("IntlLegacyConstructedSymbol", true)].propId;
+  return rt->intlFallback;
+}
+JSVal intlChain(JSRuntime* rt, JSVal th, JSObject* proto, JSVal made);
+template <class T, NativeKind Kind>
+JSVal intlUnwrap(JSRuntime* rt, JSVal th, JSObject* proto) {
+  return !asNativeVal<T, Kind>(th) && intlInherits(rt, th, proto) ? rt->getProp(th, intlFallbackKey(rt)) : th;
+}
+// What the getters format and compare give: one function for each object, which is its first upvalue
+inline JSVal intlBound(JSRuntime* rt, JSVal object, JSVal& bound, JSNativeFn native, int8_t length) {
+  if (bound == JS_UNDEF) {
+    JSClosure* const fn = rt->newClosure(nullptr, native, 1);
+    fn->upvals[0] = rt->newUpval(object);
+    fn->nativeLen = length;
+    bound = fromPtr(TAG_FUNC, fn);
+    JSRuntime::wbObj(asPtr<JSObject>(object));
+  }
+  return bound;
 }
 inline JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) {
   JSVal out = fromPtr(TAG_ARR, rt->newArray(0));
@@ -7764,6 +7866,7 @@ inline JSVal intlTextArray(JSRuntime* rt, const std::vector<std::string>& list) 
 }
 #include "examples/vm/js_intl_number.h"
 
+#include "examples/vm/js_temporal.h"
 #include "examples/vm/js_intl_date.h"
 #include "examples/vm/js_intl_phrase.h"
 #include "examples/vm/js_intl_segmenter.h"
@@ -8188,11 +8291,20 @@ JSVal natStrSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
-// ECMA-262 GetSubstitution. group(i) and named(name) append and return false if there is no such group
+// Before the text of a result grows beyond all memory
+inline void checkTextSize(JSRuntime* rt, std::string& out) {
+  if (__builtin_expect(out.size() <= kMaxStrLen, 1))
+    return;
+  std::string().swap(out);  // the error does not come back here
+  rt->throwRangeError("Invalid string length");
+}
+
+// ECMA-262 GetSubstitution. group(i) and named(name) append and return false if there is no such group.
+// Ends early when the text is too long, which the caller reports
 template <typename Matched, typename Before, typename After, typename Group, typename Named>
 void expandReplacement(std::string& out, std::string_view repl, u32 ngroups, bool hasNames, Matched&& matched, Before&& before, After&& after,
                               Group&& group, Named&& named) {
-  for (size_t i = 0; i < repl.size();) {
+  for (size_t i = 0; i < repl.size() && out.size() <= kMaxStrLen;) {
     const char* d = (const char*)std::memchr(repl.data() + i, '$', repl.size() - i);
     const size_t at = d ? (size_t)(d - repl.data()) : repl.size();
     out.append(repl, i, at - i);
@@ -8314,8 +8426,7 @@ JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       expandReplacement(
           out, strView(asPtr<JSString>(roots[2])), 0, false, [&] { out += pat; }, [&] { out.append(s, 0, at); }, [&] { out.append(s, copied); }, [](u32) {},
           [](const std::string&) {});
-    if (out.size() > kMaxStrLen)
-      rt->throwRangeError("Invalid string length");
+    checkTextSize(rt, out);
   }
   out.append(s, copied);
   res = fromPtr(TAG_STR, rt->newString(out));
@@ -10902,14 +11013,29 @@ inline void JSRuntime::addUnmadeGlobal(JSVal obj, u32 pid, PropMeta meta) {
   scriptScopes[scope].unmade.insert(pid);
   gcTop = gf.prev;
 }
-// Asks the host for a property that so far has only its name and attributes
+// Large built-in objects that few scripts use
+inline void JSRuntime::addUnmadeBuiltins(u32 scope) {
+  const u32 pid = internProp("Temporal");
+  if (scriptScopes.empty())
+    scriptScopes.resize(1);
+  if (objHasOwn(globalTargetObj(scope), pid))
+    return;
+  setTargetOwn(globalTargetObj(scope), pid, JS_UNDEF, {true, false, true});
+  scriptScopes[scope].unmade.insert(pid);
+}
+// Makes a property that so far has only its name and attributes, or asks the host for it
 inline void JSRuntime::makeGlobal(u32 scope, u32 pid) {
-  if (!scope || !scriptScopes[scope].unmade.erase(pid))
+  if (scope >= scriptScopes.size() || !scriptScopes[scope].unmade.erase(pid))
     return;
   JSVal v[2] = {JS_UNDEF, scriptScopeObj(scope)};
   GcFrame gf{gcTop, v, 2};
   gcTop = &gf;
-  v[0] = hostMakeGlobal(this, v[1], propKeyToVal(pid));
+  if (propNames[pid] == "Temporal") {
+    const RealmOf realm(this, scope);
+    v[0] = temporalNamespace();
+  } else {
+    v[0] = hostMakeGlobal(this, v[1], propKeyToVal(pid));
+  }
   JSObject* const t = globalTargetObj(scope);
   setTargetOwn(t, pid, v[0], {isPropWritable(t, pid), isPropEnumerable(t, pid), isPropConfigurable(t, pid)});
   globalFromTarget(scope, pid);
@@ -10938,7 +11064,7 @@ inline bool JSRuntime::globalHas(u32 scope, u32 pid) {
   return globalIsProp(globalIdOf(scope, pid)) || evalBin(B_IN, propKeyToVal(pid), fromPtr(TAG_OBJ, globalTargetObj(scope))) == JS_TRUE;
 }
 inline bool JSRuntime::globalDelete(u32 scope, u32 pid) {
-  if (scope && isPropConfigurable(globalTargetObj(scope), pid))
+  if (scope < scriptScopes.size() && isPropConfigurable(globalTargetObj(scope), pid))
     scriptScopes[scope].unmade.erase(pid);
   findGlobal(scope, pid);
   globalToTarget(scope, pid);
@@ -12681,44 +12807,8 @@ JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintptr_t aux
 inline JSVal js_coerce_sloppy_this(JSRuntime* rt, JSVal tv) { return rt->coerceSloppyThis(tv); }
 inline JSVal js_delelem(JSRuntime* rt, JSVal o, JSVal i, uintptr_t strict) { return rt->delElem(o, i, strict != 0); }
 inline double js_tonum(JSRuntime* rt, JSVal v) { return rt->toNumberVal(v); }
-inline u64 loadSmallBytes(const char* p, u32 n) {
-  if (n == 0)
-    return 0;
-  u64 w = 0;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  if (n >= 4) {
-    u32 hi = 0;
-    memcpy(&hi, p, 4);
-    w = (u64)hi << ((n - 4u) * 8u);
-    for (u32 i = 4; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << ((n - 1u - i) * 8u);
-  } else {
-    for (u32 i = 0; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << ((n - 1u - i) * 8u);
-  }
-#else
-  if (n >= 4) {
-    u32 lo = 0;
-    memcpy(&lo, p, 4);
-    w = lo;
-    for (u32 i = 4; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << (i * 8u);
-  } else {
-    for (u32 i = 0; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << (i * 8u);
-  }
-#endif
-  return w;
-}
-inline u64 combineSmallBytes(u64 wa, u32 na, u64 wb, u32 nb) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  (void)na;
-  return (wa << (nb * 8u)) | wb;
-#else
-  (void)nb;
-  return wa | (wb << (na * 8u));
-#endif
-}
+inline u64 loadSmallBytes(const char* p, u32 n) { return vmLoadSmallBytes(p, n); }
+inline u64 combineSmallBytes(u64 wa, u32 na, u64 wb, u32 nb) { return vmCombineSmallBytes(wa, na, wb, nb); }
 inline void storeSmallNum4(char* dst, u64 nw, u32 nlen) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   u32 w32 = (u32)(nw << ((4u - nlen) * 8u));
@@ -12829,11 +12919,12 @@ inline bool JSRuntime::isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>
   if (!c.img)
     return p->jitProtoEpoch == made.second;
   const auto has = [&](const void* at) { return (uintptr_t)at - (uintptr_t)c.img->base < c.img->size; };
-  return has((const void*)p->jitEntry) || has(p->jitFast) || has((const void*)p->jitGen) ||
+  return has((const void*)p->jitEntry) || has(p->jitFast) || has((const void*)p->baselineEntry) ||
+         has(p->baselineFast) || has((const void*)p->jitGen) ||
          (p->osr && std::any_of(p->osr->osrEntries.begin(), p->osr->osrEntries.end(), [&](const auto& e) { return has((const void*)e.second); }));
 }
 // Nothing calls the compiled code of p any more, neither other code nor the runtime. It can be compiled again
-inline void JSRuntime::dropJitEntry(JSProto* p) {
+inline void JSRuntime::dropJitEntry(JSProto* p, bool clearBaseline) {
   ++p->jitProtoEpoch;
   if (p->jitEntry || p->jitFast)
     patchOutProto(p);
@@ -12844,6 +12935,30 @@ inline void JSRuntime::dropJitEntry(JSProto* p) {
   p->jitTried = false;
   p->jitTier = 0;
   p->asyncQueued = 0;
+  if (clearBaseline) {
+    p->baselineEntry = nullptr;
+    p->baselineFast = nullptr;
+    p->baselineFastFixed = false;
+    p->deoptState.baselineEpoch = 0;
+  }
+}
+inline bool JSRuntime::restoreBaselineOrDrop(JSProto* p) {
+  if (p && p->deoptState.shouldDropToBaseline(p->baselineEntry != nullptr, jitInvalidEpoch) &&
+      p->baselineEntry != p->jitEntry) {
+    ++p->jitProtoEpoch;
+    p->jitEntry = p->baselineEntry;
+    p->jitFast = p->baselineFast;
+    p->jitFastFixed = p->baselineFastFixed;
+    p->jitTier = 1;
+    p->jitTried = true;
+    p->asyncQueued = 0;
+    p->updateJitFastKey();
+    void* ffb = (p->jitFast && p->jitFastFixed) ? p->jitFast : reenterFixedFor(p->nparams);
+    patchJitCallers(p, (void*)p->jitEntry, ffb);
+    return true;
+  }
+  dropJitEntry(p, false);
+  return false;
 }
 // The same for code that is entered in the middle: in a loop, or as a step of a generator
 inline void JSRuntime::dropJitLoops(JSProto* p) {
@@ -16497,40 +16612,8 @@ private:
 };
 
 struct JitLower {
-  // Compact flat associative array for small per-BB maps (0 allocs when empty, no per-node mallocs).
   template <class K, class V>
-  struct FlatMap {
-    std::vector<std::pair<K, V>> d;
-    bool empty() const { return d.empty(); }
-    size_t size() const { return d.size(); }
-    void clear() { d.clear(); }
-    auto begin() { return d.begin(); }
-    auto end() { return d.end(); }
-    auto begin() const { return d.begin(); }
-    auto end() const { return d.end(); }
-    auto find(const K& k) {
-      for (auto it = d.begin(); it != d.end(); ++it)
-        if (it->first == k)
-          return it;
-      return d.end();
-    }
-    auto find(const K& k) const {
-      for (auto it = d.begin(); it != d.end(); ++it)
-        if (it->first == k)
-          return it;
-      return d.end();
-    }
-    size_t count(const K& k) const { return find(k) != d.end() ? 1u : 0u; }
-    V& at(const K& k) { return find(k)->second; }
-    const V& at(const K& k) const { return find(k)->second; }
-    V& operator[](const K& k) {
-      if (auto it = find(k); it != d.end())
-        return it->second;
-      d.emplace_back(k, V{});
-      return d.back().second;
-    }
-    auto erase(typename std::vector<std::pair<K, V>>::iterator it) { return d.erase(it); }
-  };
+  using FlatMap = VmFlatMap<K, V>;
   JSRuntime& rt;
   IRModule& M;
   const Target& T;
@@ -16617,11 +16700,7 @@ struct JitLower {
   };
   template <class Pool>
   static inline void emitSlabWriteBarrier(IRFunc* f, Block* b, Inst* ptr) {
-    static_assert(sizeof(Pool::ChunkHdr::cardBytes) == Pool::NUM_CARDS,
-                  "emitSlabWriteBarrier requires a generational slab pool with cardBytes");
-    Inst* hdr = binC(f, b, Op::And, ptr, ~(i64)(Pool::ALIGN - 1u));
-    Inst* idx = binC(f, b, Op::And, binC(f, b, Op::ShrL, ptr, (i64)Pool::CARD_SHIFT), (i64)(Pool::NUM_CARDS - 1u));
-    st(f, b, bin(f, b, Op::Add, IT_W, hdr, idx), kW(f, b, 1), 1, TC_GC_CARD);
+    VmIRBuilder{f}.emitSlabWriteBarrier<Pool>(b, ptr, TC_GC_CARD);
   }
   u8 shapeSlotTbaa(u32 sid, u32 slot) const;
   u8 shapesSlotTbaa(const std::vector<u32>& sids, u32 slot) const;
@@ -16817,6 +16896,21 @@ struct JitLower {
     if (isNew)
       it->second = vmRegHost(M, syms, d.name, (void*)d.fn, kValTy, {IT_W, kValTy, IT_W, IT_W}, true);
     return it->second;
+  }
+
+  u32 megaStubId[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  u32 getMegaStub(u32 kind) {
+    if (megaStubId[kind] != UINT32_MAX)
+      return megaStubId[kind];
+    if (!rt.megaGetObjStub)
+      rt.ensureMegaStubs();
+    static const char* const kNames[4] = {"js_mega_get_obj", "js_mega_get_any", "js_mega_set_num", "js_mega_set_any"};
+    void* fns[4] = {rt.megaGetObjStub, rt.megaGetAnyStub, rt.megaSetNumStub, rt.megaSetAnyStub};
+    if (!fns[kind])
+      return UINT32_MAX;
+    if (kind < 2u)
+      return megaStubId[kind] = vmRegHost(M, syms, kNames[kind], fns[kind], kValTy, {kValTy, IT_W}, true);
+    return megaStubId[kind] = vmRegHost(M, syms, kNames[kind], fns[kind], IT_W, {kValTy, IT_W, kValTy}, true);
   }
 
   static bool runsNoCode(u32 id);
@@ -17356,6 +17450,44 @@ struct JitLower {
     KeptArr arr;
   };
   [[gnu::noinline, gnu::cold]] void reloadKept(IRFunc* f, Block* slotB, const std::vector<Kept>& kept, Inst* stale, const JSTypedArray* noTa, const JSArray* noArr, u64 epoch);
+
+  struct BumpSite {
+    Block *hdrB, *bumpB, *okB, *slowB;
+    void* bumpP;
+    size_t elemSz, totalSz;
+    u32 hdrPrefixEnd;
+    Inst *bumpAddr, *ptrVal, *nextInst, *endVal, *ptrStore, *resPhi;
+  };
+  struct UnswitchShape {
+    u32 sid = 0;
+    JSObject* proto = nullptr;
+  };
+  struct UnswitchLoop {
+    u32 hdrPc = 0, endPc = 0;
+    int recvLoc = -1;
+    bool needsWrOk = false;
+    Inst* recvPtr = nullptr;
+    std::vector<UnswitchShape> shapes;
+    std::vector<std::vector<Block*>> clones;
+  };
+  struct ActiveUnswitch {
+    int recvLoc;
+    u32 sid;
+    Inst* ptr;
+    JSObject* proto;
+    bool wrOk;
+  };
+  [[gnu::noinline, gnu::cold]] static void runBumpCoalesce(IRFunc* f, Block* slotB, std::vector<BumpSite>& bumpSites);
+  [[gnu::noinline, gnu::cold]] void planUnswitchLoops(
+      JSProto* jf, IRFunc* f, const std::vector<u32>& pendingUnswitchLoops,
+      const std::unordered_map<u32, Block*>& loopPre, const std::unordered_map<u32, const ForLoopHint*>& loopAt,
+      const std::vector<Block*>& bbAt, const std::vector<bool>& leader, const std::vector<u8>& skipDeadLoopPc,
+      const std::vector<std::pair<u32, u32>>& fastLoopRanges, const std::vector<int>& eaAtPc,
+      const std::vector<int>& pcLoadLocalEa, const std::vector<Inst*>& localPtrs, Inst* thisA,
+      const std::vector<bool>& numLoc, const std::vector<u8>& intLoc, const std::vector<bool>& boolLoc,
+      const std::vector<u32>& hoistedObjSid, u32 thisObjIdx, u32 osrPc, bool isGen, bool inl,
+      std::vector<u8>& bbInPoison, std::vector<u8>& bbTopBool,
+      std::vector<UnswitchLoop>& unswitchLoops, std::vector<std::pair<size_t, size_t>>& unswitchJobs);
 
   [[gnu::cold]] void lowerFunc(JSProto* jf, IRFunc* f, bool fixedArity, bool needsFastGc, u32 osrPc = UINT32_MAX, bool unifiedOsr = false,
                                const InlineSelfCtx* inl = nullptr, bool isGen = false, bool needsStackCheck = true,

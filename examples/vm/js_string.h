@@ -5,6 +5,8 @@
 // Part of jsjit.h, included there.
 #pragma once
 
+inline JSVal hostStrSliceAscii(JSRuntime* rt, const char* p, uintptr_t n, JSVal of);
+
 // `this` as a string, and the arguments converted in the order the methods ask for them
 struct StrCall {
   JSRuntime* rt;
@@ -61,10 +63,38 @@ struct StrCall {
     if (from == 0 && to >= len())
       return roots[0];
     if (ascii())
-      return fromPtr(TAG_STR, rt->partOf(self(), (u32)from, (u32)(to - from)));
+      return hostStrSliceAscii(rt, self()->data + from, (uintptr_t)(to - from), roots[0]);
     return fromPtr(TAG_STR, rt->newString(rt->strU16Slice(self(), from, to)));
   }
+  // A text of `size` bytes of ASCII, which fill() writes
+  template <class Fill>
+  JSVal madeAscii(u32 size, Fill fill) const {
+    char few[STR_INLINE_MAX + 1], *to = few;
+    if (size > STR_INLINE_MAX) {
+      JSString* s = rt->newAsciiText(size, to);
+      fill(to);
+      return fromPtr(TAG_STR, s);
+    }
+    fill(to);
+    return size < 2 ? fromPtr(TAG_STR, rt->newStringRaw(few, size)) : hostStrSliceAscii(rt, few, size, JS_UNDEF);
+  }
 };
+
+// Writes the text again and again until there are n bytes
+inline void fillWith(char* to, size_t n, std::string_view text) {
+  if (text.size() == 1) {
+    memset(to, text[0], n);
+    return;
+  }
+  for (size_t done = std::min(n, text.size()), from = 0; from < n; from = done, done = std::min(n, done * 2))
+    memcpy(to + from, from ? to : text.data(), done - from);
+}
+
+// Whether a[0] is all there is to look for, and of ASCII: then the bytes decide
+inline bool isPlainSearch(JSVal th, const JSVal* a, u32 n) {
+  return n == 1 && isTag(th, TAG_STR) && isTag(a[0], TAG_STR) && !(asPtr<JSString>(th)->flags & STR_ROPE) &&
+         (asPtr<JSString>(a[0])->flags & (STR_ROPE | STR_ASCII)) == STR_ASCII;
+}
 
 inline JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "at");
@@ -136,6 +166,8 @@ inline std::string_view searchText(StrCall& c, const char* name) {
   return strView(c.string(0));
 }
 inline JSVal natStrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isPlainSearch(th, a, n))
+    return vmFind(strView(asPtr<JSString>(th)), strView(asPtr<JSString>(a[0])), 0) != std::string_view::npos ? JS_TRUE : JS_FALSE;
   StrCall c(rt, th, a, n, "includes");
   const std::string_view sub = searchText(c, "includes");
   const int64_t from = std::clamp<int64_t>(c.integer(1), 0, c.len());
@@ -143,12 +175,20 @@ inline JSVal natStrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return c.done(sub.empty() || utf16Find(c.text(), sub, rt->strU16ToByte(c.self(), (size_t)from), false, at) ? JS_TRUE : JS_FALSE);
 }
 inline JSVal natStrStartsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isPlainSearch(th, a, n)) {
+    const std::string_view s = strView(asPtr<JSString>(th)), sub = strView(asPtr<JSString>(a[0]));
+    return s.size() >= sub.size() && memcmp(s.data(), sub.data(), sub.size()) == 0 ? JS_TRUE : JS_FALSE;
+  }
   StrCall c(rt, th, a, n, "startsWith");
   const std::string_view sub = searchText(c, "startsWith");
   const int64_t from = std::clamp<int64_t>(c.integer(1), 0, c.len());
   return c.done(utf16HasAt(c.text(), rt->strU16ToByte(c.self(), (size_t)from), sub) ? JS_TRUE : JS_FALSE);
 }
 inline JSVal natStrEndsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (isPlainSearch(th, a, n)) {
+    const std::string_view s = strView(asPtr<JSString>(th)), sub = strView(asPtr<JSString>(a[0]));
+    return s.size() >= sub.size() && memcmp(s.data() + (s.size() - sub.size()), sub.data(), sub.size()) == 0 ? JS_TRUE : JS_FALSE;
+  }
   StrCall c(rt, th, a, n, "endsWith");
   const std::string_view sub = searchText(c, "endsWith");
   const int64_t len = c.len(), to = c.arg(1) == JS_UNDEF ? len : std::clamp<int64_t>(c.integer(1), 0, len);
@@ -179,6 +219,11 @@ JSVal natStrPad(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const std::string_view s = c.text(), f = strView(fill);
   if ((double)need / (double)units * (double)f.size() + (double)s.size() > (double)kMaxStrLen)
     rt->throwRangeError("Invalid string length");
+  if (c.ascii() && (fill->flags & STR_ASCII))
+    return c.done(c.madeAscii((u32)(s.size() + (size_t)need), [&](char* to) {
+      memcpy(to + (Start ? need : 0), s.data(), s.size());
+      fillWith(to + (Start ? 0 : s.size()), (size_t)need, f);
+    }));
   std::string out;
   out.reserve(s.size() + (size_t)(need / units + 1) * f.size());
   if (!Start)
@@ -196,7 +241,8 @@ JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const std::string_view s = c.text(), t = trimWs(s, Head, Tail);
   if (t.size() == s.size())
     return c.done(c.roots[0]);
-  return c.done(fromPtr(TAG_STR, c.ascii() ? rt->partOf(c.self(), (u32)(t.data() - s.data()), (u32)t.size()) : rt->newString(t)));
+  const int64_t from = t.data() - s.data();
+  return c.done(c.ascii() ? c.part(from, from + (int64_t)t.size()) : fromPtr(TAG_STR, rt->newString(t)));
 }
 
 // Locale: the methods that take a language, whose rules differ for a few

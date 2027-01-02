@@ -10145,8 +10145,9 @@ void Opt::run() {
       follow(FIX_LATE);
     }
   }
+  bool jitHeavy = M->jitFast && (f->blocks.n > 64 || f->nextId > 1024);
   if (M->level >= 2) {
-    if (!full && PASS(hoistInvariants))
+    if (!full && (!M->jitFast || (!jitHeavy && hasLoops())) && PASS(hoistInvariants))
       follow(RELOAD);
     verify("opt-loops");
     if (!M->jitFast) {
@@ -10166,11 +10167,11 @@ void Opt::run() {
     if (PASS(thread))
       follow(FIX_PURE);
   }
-  if (M->level >= 2) {
+  if (M->level >= 2 && !M->jitFast) {
     verify("opt-control");
     changed = false;
     bool any = false, lateLoads = false;
-    if (step(PS_forwardLoads, [&] { any = loads(!M->jitFast && M->size < 2); return changed; })) {
+    if (step(PS_forwardLoads, [&] { any = loads(M->size < 2); return changed; })) {
       lateLoads = true;
       follow(TIDY);
       if (PASS(dominatingConditions) | PASS(foldBranches)) {
@@ -10186,7 +10187,7 @@ void Opt::run() {
       PASS(promoteVectors);
       follow(CLEAN);
     }
-    if (M->size < 2 && !M->jitFast && any && PASS(loadPRE)) {
+    if (M->size < 2 && any && PASS(loadPRE)) {
       follow(CLEAN);
       // A load phi can make a repeated branch decidable on one edge, and CSE'd addresses expose redundant loads.
       if (full && PASS(thread))
@@ -10219,7 +10220,7 @@ void Opt::run() {
   if (M->level >= 2 && !M->jitFast && PASS(composeSwitches))
     irCleanup(f);
   changed = false;
-  if (M->level >= 2) {
+  if (M->level >= 2 && (!M->jitFast || (!jitHeavy && hasLoops()))) {
     PASS(deadStores);
     dseIn.reset();
   }
@@ -10415,6 +10416,8 @@ Opt& getOpt(IRModule& m, IRFunc* f) {
   return o;
 }
 
+static bool dropSlotEnds(IRFunc* f);
+
 // after the generic expansion (-O1): its shifts, masks and constants
 // simplified, shared and narrowed like the optimizer's own code; the
 // address induction variables by the target's address modes
@@ -10426,16 +10429,20 @@ void Opt::finish(u32 level) {
     follow(TIDY);
   }
   if (level >= 2) {
-    preheaders();
-    if (PASS(reduceIVs))
-      follow(TIDY);
-    if (M->features & FT_CLOOP) {
-      setZeroAbove();
-      if (PASS(countedLoops))
+    bool jitHeavy = M->jitFast && (f->blocks.n > 64 || f->nextId > 1024);
+    bool doLoopLate = !M->jitFast || (!jitHeavy && hasLoops());
+    if (doLoopLate) {
+      preheaders();
+      if (PASS(reduceIVs))
+        follow(TIDY);
+      if (M->features & FT_CLOOP) {
+        setZeroAbove();
+        if (PASS(countedLoops))
+          follow(TIDY);
+      }
+      if (PASS(lftr))
         follow(TIDY);
     }
-    if (PASS(lftr))
-      follow(TIDY);
     if (!M->jitFast) {
       if (M->balance && !M->size && PASS(balanceSums))
         follow(CLEAN);
@@ -10518,16 +10525,21 @@ void Opt::finish(u32 level) {
     }
     if (guardedExt)
       irEpoch++;
-    if (PASS(narrowCompares) || guardedExt) {  // of expanded minima and guarded extensions
+    if (guardedExt || (!M->jitFast && PASS(narrowCompares))) {  // of expanded minima and guarded extensions
       PASS(narrow);
       follow(CLEAN);
     }
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
-  Vec<u8> emptied;
-  if (colorSlots(f, emptied)) {
-    forward(&emptied);
-    follow(CLEAN);
+  if (M->jitFast) {
+    if (f->slots.n)
+      dropSlotEnds(f);
+  } else {
+    Vec<u8> emptied;
+    if (colorSlots(f, emptied)) {
+      forward(&emptied);
+      follow(CLEAN);
+    }
   }
   if (PASS(collapsePhiBlocks))
     follow(CLEAN);

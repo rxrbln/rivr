@@ -41,6 +41,7 @@ void destroyNativeObj(JSObject& o) {
   case NK_DISPOSABLE_STACK: delete static_cast<JSDisposableStack*>(o.nativeData); break;
   case NK_ITER_STATE: delete static_cast<JSIterState*>(o.nativeData); break;
   case NK_ITER_HELPER: delete static_cast<JSIterHelper*>(o.nativeData); break;
+  case NK_TEMPORAL: delete static_cast<JSTemporal*>(o.nativeData); break;
   case NK_EVENT_EMITTER: delete static_cast<JSEventEmitter*>(o.nativeData); break;
   case NK_EVENT_TARGET: delete static_cast<JSEventTarget*>(o.nativeData); break;
   case NK_ABORT_SIGNAL: delete static_cast<JSAbortSignal*>(o.nativeData); break;
@@ -825,9 +826,17 @@ JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (lim == 0) {
   } else if (noSep) {
     rt->arrAppend(out, roots[0]);
+  } else if (sep.empty() && ascii) {
+    const u32 count = std::min((u32)s.size(), lim);
+    rt->arrEnsure(out, count);
+    for (u32 i = 0; i < count; i++)
+      out->data[i] = fromPtr(TAG_STR, rt->asciiStrs[(u8)s[i]]);
+    out->len = count;
+    if (count)
+      out->flags |= arrValFlags(out->data[0]);
   } else if (sep.empty()) {
     for (size_t i = 0, e; i < s.size(); i = e) {
-      e = ascii ? i + 1 : i + reCharLen((const u8*)s.data() + i, (const u8*)s.data() + s.size());
+      e = i + reCharLen((const u8*)s.data() + i, (const u8*)s.data() + s.size());
       if (!push(i, e))
         break;
     }
@@ -924,6 +933,7 @@ JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
               if (const int g = findMatchedGroupIdx(run.eng, name, [&](u32 i) { return run.grps[i * 2]; }); g >= 0)
                 put((u32)g);
             });
+      checkTextSize(rt, out);
       copied = e;
       if (run.ngrps > 1)
         recordLegacyReMatch(run, b, e);
@@ -984,8 +994,7 @@ JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
     out.append(run.s, copied, (size_t)off((size_t)i * ngrps * 2) - copied).append(strView(r));
     allAscii &= (r->flags & STR_ASCII) != 0;
     copied = (size_t)off((size_t)i * ngrps * 2 + 1);
-    if (out.size() > kMaxStrLen)
-      rt->throwRangeError("Invalid string length");
+    checkTextSize(rt, out);
   }
   out.append(run.s, copied);
   rt->gcTop = gf.prev;
@@ -1063,6 +1072,7 @@ JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
             if (v != JS_UNDEF)
               text += rt->toString(v);
           });
+      checkTextSize(rt, text);
       piece = fromPtr(TAG_STR, rt->newString(text));
     }
     if (pos >= next) {

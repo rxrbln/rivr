@@ -354,6 +354,13 @@ public:
         return true;
     }
 
+    // The first weight of a character of ASCII with nothing behind it that could join, else 0
+    static Weight ascii(const Tailored& order, std::string_view text, size_t at) {
+        const uint8_t c = at < text.size() ? static_cast<uint8_t>(text[at]) : uint8_t{0x80};
+        if (c >= 0x80 || (order.latin_rest()[c] & 7u) == kSlow || (at + 1 < text.size() && static_cast<uint8_t>(text[at + 1]) > 0xC5)) return 0;
+        return order.latin()[c];
+    }
+
     // A number is a weight by the count of its digits, and one for each four of them; more digits begin another one
     static constexpr size_t kMostDigits = 32000;
     static constexpr Weight number(size_t n) { return static_cast<uint64_t>(data::kPlaceOfNumbers) << kPlace | uint64_t{n} << kPrimary | data::kCommon; }
@@ -589,6 +596,12 @@ public:
         if (a == b) return 0;
         int out = 0;
         const size_t same = _order->lone() ? common(a, b) : 0;
+        if (_order->lone() && !_options.numeric && !_options.ignore_punctuation) { // mostly the first letters that differ decide
+            size_t at = same;
+            while (at < a.size() && at < b.size() && a[at] == b[at]) ++at;
+            const Weight x = primary(sorting::Fast::ascii(*_order, a, at)), y = primary(sorting::Fast::ascii(*_order, b, at));
+            if (x && y && x != y) return x < y ? -1 : 1;
+        }
         if (!by_levels<sorting::Fast>(a.substr(same), b.substr(same), out)) by_levels<sorting::Full>(a, b, out);
         return out;
     }

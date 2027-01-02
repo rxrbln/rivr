@@ -199,6 +199,15 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->arrSetAt(arr, arr->len++, a[i]);
     return fromNum((double)arr->len);
   }
+  auto ensureRooted = [&]() {
+    if (arr->len + n <= arr->cap)
+      return;
+    GcFrame gfT{rt->gcTop, &th, 1};
+    GcFrame gfA{&gfT, const_cast<JSVal*>(a), n};
+    rt->gcTop = &gfA;
+    rt->arrEnsure(arr, arr->len + n, true);
+    rt->gcTop = gfT.prev;
+  };
   if (arr->flags & ARR_I32) {
     bool allInt = true;
     for (u32 i = 0; i < n; i++)
@@ -207,7 +216,7 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         break;
       }
     if (allInt) {
-      rt->arrEnsure(arr, arr->len + n);
+      ensureRooted();
       int32_t* dp = reinterpret_cast<int32_t*>(arr->data);
       for (u32 i = 0; i < n; i++)
         dp[arr->len++] = (int32_t)asNum(a[i]);
@@ -215,7 +224,7 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     }
     rt->arrUnpackI32(arr);
   }
-  rt->arrEnsure(arr, arr->len + n);
+  ensureRooted();
   for (u32 i = 0; i < n; i++) {
     arr->data[arr->len++] = a[i];
     arr->flags |= arrValFlags(a[i]);
@@ -796,7 +805,7 @@ JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         }
       if (allStr) {
         stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
-          return utf16Compare(strView(asPtr<JSString>(x)), strView(asPtr<JSString>(y))) < 0;
+          return jsStrOrder(asPtr<JSString>(x), asPtr<JSString>(y)) < 0;
         });
       } else {
         std::vector<std::string> keys;
@@ -1552,6 +1561,7 @@ JSVal natSeqToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->joinActive.push_back(arr);
   }
   std::string out;
+  const JSVal args[2] = {n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};  // always both (ECMA-402 20.5.1)
   for (int64_t i = 0; i < c.len; i++) {
     if (i)
       out.push_back(',');
@@ -1561,7 +1571,7 @@ JSVal natSeqToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     if (isNullish(el))
       continue;
     c.roots[2] = rt->getProp(el, rt->internProp("toLocaleString"));
-    out += rt->toText(rt->call(c.roots[2], el, a, n));
+    out += rt->toText(rt->call(c.roots[2], el, args, 2));
   }
   if (arr)
     rt->joinActive.pop_back();
@@ -2377,6 +2387,8 @@ JSVal natStringFromCharCode(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         break;
       }
     }
+    if (okFast && allAsc && bl <= 8)
+      return hostStrSlice8(rt, buf, bl);
     if (okFast)
       return fromPtr(TAG_STR, rt->newStringRaw(buf, bl, false, allAsc));
   }
@@ -3844,6 +3856,8 @@ JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return c.done(fromPtr(TAG_STR, rt->emptyStr));
   if (d * (double)s.size() > (double)kMaxStrLen)
     rt->throwRangeError("Invalid string length");
+  if (c.ascii())
+    return c.done(c.madeAscii((u32)(s.size() * (size_t)d), [&](char* to) { fillWith(to, s.size() * (size_t)d, s); }));
   std::string out;
   out.reserve(s.size() * (size_t)d);
   for (size_t i = (size_t)d; i > 0; i--)

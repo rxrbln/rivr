@@ -4281,7 +4281,607 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
     splitRegion(f, T, at);
 }
 
+struct BaselineScratch {
+  Vec<u32> seenBlk;   // NONE, block id, or CROSS
+  Vec<u32> useCount;  // occurrence count for hot cross-block selection
+  Vec<i32> globalReg;
+  Vec<i32> localReg;
+  Vec<i32> spill;
+  Vec<u8> needStore;
+  Vec<u8> zeroBase;
+  Vec<u32> uses, defs;
+  Vec<MInst> outRev;
+  Vec<u32> crossList[RC_COUNT];
+  Vec<u32> localSlots[RC_COUNT];
+};
+static thread_local BaselineScratch bsc;
+
+// Fast O(N_insts) single-pass baseline register allocator for Tier-1 JIT:
+// Pass 1 classifies vregs as block-local vs cross-block without iterative CFG liveness.
+// Pass 2 assigns top cross-block vregs to dedicated safe global registers, others to stack home slots.
+// Pass 3 runs backward block-local allocation + rewriting in a single pass per block.
+static RIVR_NOINLINE bool baselineRegalloc(MFunc& f, Target& T, u32 first, SpillStats* stats) {
+  const RegInfo& ri = T.ri;
+  const u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
+  const u32 CROSS = NONE - 1;
+  if (f.hasDbg || f.returnsTwice)
+    return false;
+  if (!nv) {
+    if (f.hasSafepoints)
+      for (MBlock& b : f.blocks)
+        for (MInst& m : b.insts)
+          if (m.op == OP_SAFEPOINT)
+            m.flags = MF_DBG;
+    return true;
+  }
+  u8 clsUsed[RC_COUNT] = {};
+  for (u32 x = 0; x < nv; x++)
+    clsUsed[f.vclass[x]] = 1;
+  RegSet ordSet[RC_COUNT];
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    if (!clsUsed[c])
+      continue;
+    const Vec<u32>& ord = f.order[c].n ? f.order[c] : ri.order[c];
+    if (c == RC_X87 || (c == RC_VEC && !T.vecSpills()) || ri.scratch[c][0] == ri.scratch[c][1] || ord.n < 4)
+      return false;
+    for (u32 r : ord)
+      ordSet[c].set(r);
+  }
+
+  bsc.seenBlk.assign(nv, NONE);
+  bsc.useCount.assign(nv, 0);
+  bsc.zeroBase.assign(nv, 0);
+  bool hasCall = false;
+  RegSet fixedUsed;
+  const bool hasBDef = T.hasBranchDef;
+  const bool hasEarly = T.hasEarlyDef;
+  u32 maxNeed[RC_COUNT] = {};
+  auto markPhys = [&](u32 r) {
+    if (r < NPHYS)
+      fixedUsed.set(r);
+  };
+  for (u32 b = 0; b < nb; b++) {
+    const MBlock& mb = f.blocks[b];
+    for (const MInst& m : mb.insts) {
+      if (m.op == OP_ASM || (m.pred && isVreg(m.pred)) || (hasBDef && T.branchDef(m)) || (m.flags & MF_DBG))
+        return false;
+      if (m.op == OP_SAFEPOINT) {
+        for (u32 j = 0; j < m.nu; j++)
+          if (isVreg(m.r[j])) {
+            u32 x = m.r[j] - VREG0;
+            bsc.useCount[x]++;
+            if (bsc.seenBlk[x] != b)
+              bsc.seenBlk[x] = CROSS;
+          }
+        continue;
+      }
+      if (m.op == OP_TABLE)
+        continue;
+      if (m.index && m.shift && !m.imm && !(m.flags & MF_DATA) && isVreg(m.r[m.base]))
+        bsc.zeroBase[m.r[m.base] - VREG0] = 1;
+      InstOpsView ov = instOperandsView(T, f, m, bsc.uses, bsc.defs);
+      hasCall |= ov.clobber;
+      if (m.pred)
+        markPhys(m.pred);
+      u32 uCnt[RC_COUNT] = {}, dCnt[RC_COUNT] = {};
+      bool early = hasEarly && T.earlyDef(m);
+      // Uses before defs: any upward-exposed use in block b marks the vreg CROSS
+      for (u32 j = 0; j < ov.un; j++) {
+        u32 u = ov.up[j];
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          uCnt[f.vclass[x]]++;
+          bsc.useCount[x]++;
+          if (bsc.seenBlk[x] != b)
+            bsc.seenBlk[x] = CROSS;
+        } else {
+          markPhys(u);
+        }
+      }
+      for (u32 j = 0; j < ov.dn; j++) {
+        u32 d = ov.dp[j];
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          dCnt[f.vclass[x]]++;
+          bsc.useCount[x]++;
+          if (m.pred)
+            bsc.seenBlk[x] = CROSS;
+          else if (bsc.seenBlk[x] == NONE)
+            bsc.seenBlk[x] = b;
+          else if (bsc.seenBlk[x] != b)
+            bsc.seenBlk[x] = CROSS;
+        } else if (!ov.clobber || ri.calleeSaved.has(d)) {
+          markPhys(d);
+        }
+      }
+      for (u32 c = 0; c < RC_COUNT; c++) {
+        u32 need = early ? (uCnt[c] + dCnt[c]) : std::max(uCnt[c], dCnt[c]);
+        if (need > maxNeed[c])
+          maxNeed[c] = need;
+      }
+    }
+  }
+
+  // Ensure enough non-fixed registers exist in every used class so pickReg can never exhaust
+  if (f.vsub.n)
+    return false;
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    if (!clsUsed[c])
+      continue;
+    if (maxNeed[c] < 2)
+      maxNeed[c] = 2;
+    const Vec<u32>& ord = f.order[c].n ? f.order[c] : ri.order[c];
+    u32 nonFixed = 0;
+    for (u32 r : ord)
+      if (!ri.hasAny(fixedUsed, r))
+        nonFixed++;
+    if (nonFixed < maxNeed[c])
+      return false;
+  }
+
+  bsc.globalReg.assign(nv, -1);
+  bsc.spill.assign(nv, -1);
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    bsc.crossList[c].clear();
+    bsc.localSlots[c].clear();
+  }
+  for (u32 x = 0; x < nv; x++)
+    if (bsc.seenBlk[x] == CROSS)
+      bsc.crossList[f.vclass[x]].push(x);
+
+  auto allowed = [&](u32 x, u32 r) -> bool {
+    u8 k = x < f.vsub.n ? f.vsub[x] : 0;
+    return !k || ri.sub[k - 1].has(r);
+  };
+  RegSet globalTaken;
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    Vec<u32>& cl = bsc.crossList[c];
+    if (!cl.n)
+      continue;
+    const Vec<u32>& ord = f.order[c].n ? f.order[c] : ri.order[c];
+    u32 reserve = maxNeed[c];
+    if (c == RC_FP && clsUsed[RC_VEC])
+      reserve = std::max(reserve, maxNeed[RC_VEC]);
+    if (c == RC_VEC && clsUsed[RC_FP])
+      reserve = std::max(reserve, maxNeed[RC_FP]);
+    u32 pool[NPHYS], npool = 0, nonFixedAvail = 0;
+    for (u32 r : ord)
+      if (!ri.hasAny(fixedUsed, r) && !ri.hasAny(globalTaken, r))
+        nonFixedAvail++;
+    u32 maxGlob = nonFixedAvail > reserve ? nonFixedAvail - reserve : 0;
+    if (hasCall) {
+      for (u32 r : ord) {
+        if (npool >= maxGlob)
+          break;
+        if (!ri.calleeSaved.has(r) || (c == RC_VEC && ri.vecClobbered.has(r)))
+          continue;
+        if (ri.hasAny(fixedUsed, r) || ri.hasAny(globalTaken, r))
+          continue;
+        bool ok = true;
+        for (u32 a : ri.alias[r])
+          if (!ri.calleeSaved.has(a))
+            ok = false;
+        if (ok)
+          pool[npool++] = r;
+      }
+    } else {
+      for (u32 pass = 0; pass < 2 && npool < maxGlob; pass++)
+        for (u32 r : ord) {
+          if (npool >= maxGlob)
+            break;
+          bool cs = ri.calleeSaved.has(r);
+          if ((pass == 0) == cs)
+            continue;
+          if (ri.hasAny(fixedUsed, r) || ri.hasAny(globalTaken, r))
+            continue;
+          pool[npool++] = r;
+        }
+    }
+    u32 take = cl.n < npool ? cl.n : npool;
+    if (cl.n > take && take > 0) {
+      for (u32 i = 0; i < take; i++) {
+        u32 best = i;
+        for (u32 j = i + 1; j < cl.n; j++)
+          if (bsc.useCount[cl[j]] > bsc.useCount[cl[best]])
+            best = j;
+        if (best != i)
+          std::swap(cl[i], cl[best]);
+      }
+    }
+    for (u32 i = 0; i < cl.n; i++) {
+      u32 x = cl[i];
+      i32 pick = -1;
+      if (i < npool) {
+        for (u32 pass = 0; pass < 2 && pick < 0; pass++)
+          for (u32 p = 0; p < npool; p++) {
+            u32 r = pool[p];
+            if (ri.hasAny(globalTaken, r) || !allowed(x, r))
+              continue;
+            if (pass == 0 && bsc.zeroBase[x] && ri.needsDisp.has(r))
+              continue;
+            pick = (i32)r;
+            break;
+          }
+      }
+      if (pick >= 0) {
+        bsc.globalReg[x] = pick;
+        globalTaken.set((u32)pick);
+        f.usedRegs.set((u32)pick);
+      } else {
+        bsc.spill[x] = (i32)allocSpillSlot(f, T, (u8)c);
+      }
+    }
+  }
+
+  bsc.localReg.assign(nv, -1);
+  bsc.needStore.assign(nv, 0);
+  u32 regOwner[NPHYS];
+  for (u32 r = 0; r < NPHYS; r++)
+    regOwner[r] = NONE;
+  u32 activeList[NPHYS];
+
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    if (!mb.insts.n)
+      continue;
+    bsc.outRev.clear();
+    bsc.outRev.reserve(mb.insts.n + 8);
+    Vec<MInst>& outRev = bsc.outRev;
+    RegSet busyRegs = globalTaken;
+    RegSet physLive;
+    u32 activeN = 0;
+    u32 localSlotUsed[RC_COUNT] = {};
+
+    auto ensureSlot = [&](u32 x) -> u32 {
+      if (bsc.spill[x] >= 0)
+        return (u32)bsc.spill[x];
+      u8 c = f.vclass[x];
+      if (localSlotUsed[c] == bsc.localSlots[c].n)
+        bsc.localSlots[c].push(allocSpillSlot(f, T, c));
+      u32 s = bsc.localSlots[c][localSlotUsed[c]++];
+      bsc.spill[x] = (i32)s;
+      return s;
+    };
+    auto bindLocal = [&](u32 x, u32 r) {
+      bsc.localReg[x] = (i32)r;
+      regOwner[r] = x;
+      busyRegs.set(r);
+      activeList[activeN++] = r;
+      f.usedRegs.set(r);
+    };
+    auto unbindLocal = [&](u32 r) {
+      u32 x = regOwner[r];
+      if (x == NONE)
+        return;
+      bsc.localReg[x] = -1;
+      regOwner[r] = NONE;
+      busyRegs.clr(r);
+      for (u32 k = 0; k < activeN; k++)
+        if (activeList[k] == r) {
+          activeList[k] = activeList[--activeN];
+          break;
+        }
+    };
+    auto evictOne = [&](u32 q, const MInst& at) {
+      u32 y = regOwner[q];
+      if (y == NONE)
+        return;
+      u32 s = ensureSlot(y);
+      emitAccess(outRev, f, T, true, q, s, at, f.vclass[y]);
+      bsc.needStore[y] = 1;
+      unbindLocal(q);
+    };
+    auto evictOverlapping = [&](u32 r, const MInst& at) {
+      evictOne(r, at);
+      for (u32 a : ri.alias[r])
+        evictOne(a, at);
+    };
+    auto hasAnyFast = [&](const RegSet& s, u32 r) -> bool {
+      if (s.hasFast(r))
+        return true;
+      if (ri.alias[r].n)
+        for (u32 a : ri.alias[r])
+          if (s.hasFast(a))
+            return true;
+      return false;
+    };
+    auto pickReg = [&](u32 x, const RegSet& avoid, i32 hint, const MInst& at) -> u32 {
+      u8 c = f.vclass[x];
+      RegSet blocked;
+      for (u32 w = 0; w < countof(blocked.w); w++)
+        blocked.w[w] = busyRegs.w[w] | physLive.w[w] | avoid.w[w];
+      if (hint >= 0 && ordSet[c].hasFast((u32)hint) && !hasAnyFast(blocked, (u32)hint) && allowed(x, (u32)hint))
+        return (u32)hint;
+      const Vec<u32>& ord = f.order[c].n ? f.order[c] : ri.order[c];
+      i32 fbDisp = -1, fbCallee = -1;
+      for (u32 r : ord) {
+        if (hasAnyFast(blocked, r) || !allowed(x, r))
+          continue;
+        bool badDisp = bsc.zeroBase[x] && ri.needsDisp.hasFast(r);
+        bool isCS = ri.calleeSaved.hasFast(r);
+        if (!badDisp && !isCS)
+          return r;
+        if (!badDisp && fbCallee < 0)
+          fbCallee = (i32)r;
+        else if (fbDisp < 0)
+          fbDisp = (i32)r;
+      }
+      if (fbCallee >= 0)
+        return (u32)fbCallee;
+      if (fbDisp >= 0)
+        return (u32)fbDisp;
+      RegSet hard;
+      for (u32 w = 0; w < countof(hard.w); w++)
+        hard.w[w] = globalTaken.w[w] | physLive.w[w] | avoid.w[w];
+      for (u32 k = 0; k < activeN; k++) {
+        u32 r = activeList[k];
+        if (ri.cls[r] != c || hasAnyFast(hard, r) || !allowed(x, r))
+          continue;
+        evictOverlapping(r, at);
+        if (!hasAnyFast(busyRegs, r))
+          return r;
+      }
+      for (u32 r : ord) {
+        if (hasAnyFast(hard, r) || !allowed(x, r))
+          continue;
+        evictOverlapping(r, at);
+        if (!hasAnyFast(busyRegs, r))
+          return r;
+      }
+      fatal("internal: baseline regalloc exhausted class %u", c);
+    };
+
+    for (u32 i = mb.insts.n; i-- > 0;) {
+      MInst m = mb.insts[i];
+      const MInst orig = m;
+      if (m.op == OP_TABLE) {
+        outRev.pushFast(m);
+        continue;
+      }
+      if (m.op == OP_SAFEPOINT) {
+        for (u32 j = m.nu; j-- > 0;) {
+          if (!isVreg(m.r[j]))
+            continue;
+          u32 x = m.r[j] - VREG0;
+          if (bsc.globalReg[x] >= 0) {
+            m.r[j] = (u32)bsc.globalReg[x];
+          } else {
+            u32 s = ensureSlot(x);
+            if (bsc.localReg[x] >= 0) {
+              u32 r = (u32)bsc.localReg[x];
+              emitAccess(outRev, f, T, true, r, s, orig, f.vclass[x]);
+              unbindLocal(r);
+            }
+            bsc.needStore[x] = 1;
+            safepointSlot(m, j, s);
+          }
+        }
+        m.flags = MF_DBG;
+        outRev.pushFast(m);
+        continue;
+      }
+
+      InstOpsView ov = instOperandsView(T, f, m, bsc.uses, bsc.defs);
+      bool early = hasEarly && T.earlyDef(m);
+      u32 cd = 0, cs = 0;
+      bool isCp = !(m.flags & (MF_VOL | MF_SIDE)) && !m.pred && m.nd == 1 &&
+                  (m.nu == 1 || (m.nu == 2 && m.r[1] == m.r[2])) && T.isCopy(m, cd, cs);
+      if (isCp && isVreg(cd)) {
+        u32 dx = cd - VREG0;
+        if (bsc.seenBlk[dx] == b && bsc.localReg[dx] < 0 && !bsc.needStore[dx])
+          continue;
+      }
+
+      RegSet useFixed, defFixed;
+      if (m.pred)
+        useFixed.set(m.pred);
+      for (u32 j = 0; j < ov.un; j++)
+        if (!isVreg(ov.up[j]))
+          useFixed.set(ov.up[j]);
+      if (!ov.clobber)
+        for (u32 j = 0; j < ov.dn; j++)
+          if (!isVreg(ov.dp[j]))
+            defFixed.set(ov.dp[j]);
+
+      // Step 3B: handle call clobbers & defs
+      if (ov.clobber) {
+        for (u32 k = activeN; k-- > 0;) {
+          u32 r = activeList[k], y = regOwner[r];
+          bool clob = !f.callPreserved.has(r) &&
+                      (!ri.calleeSaved.has(r) || (f.vclass[y] == RC_VEC && ri.vecClobbered.has(r)));
+          for (u32 a : ri.alias[r])
+            if (!f.callPreserved.has(a) && !ri.calleeSaved.has(a))
+              clob = true;
+          if (clob)
+            evictOne(r, orig);
+        }
+        for (u32 w = 0; w < countof(physLive.w); w++)
+          physLive.w[w] &= (ri.calleeSaved.w[w] | f.callPreserved.w[w]);
+      } else {
+        for (u32 j = 0; j < ov.dn; j++)
+          if (!isVreg(ov.dp[j])) {
+            u32 d = ov.dp[j];
+            evictOverlapping(d, orig);
+            physLive.clr(d);
+            for (u32 a : ri.alias[d])
+              physLive.clr(a);
+          }
+      }
+
+      RegSet defReserved = defFixed;
+      u32 freeAfterDefs[MI_OPS], nFreeDefs = 0;
+      i32 copyDstReg = isCp && !isVreg(cd) ? (i32)cd : -1;
+      for (u32 j = 0; j < m.nd; j++) {
+        if (!isVreg(m.r[j])) {
+          defReserved.set(m.r[j]);
+          continue;
+        }
+        u32 vr = orig.r[j], x = vr - VREG0;
+        bool defAndUse = false;
+        for (u32 q = m.nd; q < (u32)m.nd + m.nu; q++)
+          if (orig.r[q] == vr) {
+            defAndUse = true;
+            break;
+          }
+        u32 defReg = 0;
+        if (bsc.globalReg[x] >= 0) {
+          defReg = (u32)bsc.globalReg[x];
+        } else if (bsc.localReg[x] >= 0) {
+          u32 lr = (u32)bsc.localReg[x];
+          if (((defAndUse || early) && ri.hasAny(useFixed, lr)) || ri.hasAny(defReserved, lr)) {
+            evictOne(lr, orig);
+            RegSet avoid = defReserved;
+            if (defAndUse || early)
+              for (u32 w = 0; w < countof(avoid.w); w++)
+                avoid.w[w] |= useFixed.w[w];
+            defReg = pickReg(x, avoid, -1, orig);
+            f.usedRegs.set(defReg);
+            if (defAndUse)
+              bindLocal(x, defReg);
+          } else {
+            defReg = lr;
+            if (!defAndUse)
+              freeAfterDefs[nFreeDefs++] = lr;
+          }
+        } else {
+          RegSet avoid = defReserved;
+          if (defAndUse || early)
+            for (u32 w = 0; w < countof(avoid.w); w++)
+              avoid.w[w] |= useFixed.w[w];
+          i32 hint = (isCp && !defAndUse && !early && !isVreg(cs)) ? (i32)cs : -1;
+          defReg = pickReg(x, avoid, hint, orig);
+          f.usedRegs.set(defReg);
+          if (defAndUse)
+            bindLocal(x, defReg);
+        }
+        m.r[j] = defReg;
+        defReserved.set(defReg);
+        if (isCp && j == 0)
+          copyDstReg = (i32)defReg;
+        if (bsc.globalReg[x] < 0 && (bsc.seenBlk[x] == CROSS || bsc.needStore[x])) {
+          u32 s = ensureSlot(x);
+          emitAccess(outRev, f, T, false, defReg, s, orig, f.vclass[x]);
+          bsc.needStore[x] = 0;
+        }
+      }
+      for (u32 k = 0; k < nFreeDefs; k++)
+        unbindLocal(freeAfterDefs[k]);
+
+      // Step 3C: handle physical and vreg uses
+      for (u32 j = 0; j < ov.un; j++)
+        if (!isVreg(ov.up[j])) {
+          evictOverlapping(ov.up[j], orig);
+          physLive.set(ov.up[j]);
+        }
+      if (m.pred) {
+        evictOverlapping(m.pred, orig);
+        physLive.set(m.pred);
+      }
+      RegSet useReserved = useFixed;
+      if (early)
+        for (u32 w = 0; w < countof(useReserved.w); w++)
+          useReserved.w[w] |= defReserved.w[w];
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+        if (isVreg(orig.r[j])) {
+          u32 x = orig.r[j] - VREG0;
+          if (bsc.globalReg[x] >= 0)
+            useReserved.set((u32)bsc.globalReg[x]);
+          else if (bsc.localReg[x] >= 0)
+            useReserved.set((u32)bsc.localReg[x]);
+        }
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++) {
+        u32 vr = orig.r[j];
+        if (!isVreg(vr))
+          continue;
+        bool reused = false;
+        for (u32 q = 0; q < j; q++)
+          if (orig.r[q] == vr) {
+            m.r[j] = m.r[q];
+            reused = true;
+            break;
+          }
+        if (reused)
+          continue;
+        u32 x = vr - VREG0;
+        if (bsc.globalReg[x] >= 0) {
+          m.r[j] = (u32)bsc.globalReg[x];
+          useReserved.set(m.r[j]);
+          continue;
+        }
+        if (bsc.localReg[x] >= 0) {
+          u32 lr = (u32)bsc.localReg[x];
+          if (early && ri.hasAny(defReserved, lr)) {
+            evictOne(lr, orig);
+            u32 nr = pickReg(x, useReserved, -1, orig);
+            bindLocal(x, nr);
+            m.r[j] = nr;
+            useReserved.set(nr);
+          } else {
+            m.r[j] = lr;
+            useReserved.set(lr);
+          }
+          continue;
+        }
+        i32 hint = (isCp && copyDstReg >= 0) ? copyDstReg : -1;
+        u32 nr = pickReg(x, useReserved, hint, orig);
+        bindLocal(x, nr);
+        m.r[j] = nr;
+        useReserved.set(nr);
+      }
+
+      // Step 3D: emit rewritten instruction (skipping self-copies)
+      u32 fd, fs;
+      if (!(isCp && T.isCopy(m, fd, fs) && fd == fs))
+        outRev.pushFast(m);
+    }
+
+    // Step 3F: reload cross-block home-slot vregs live at block entry
+    MInst ref = mb.insts[0];
+    for (u32 k = activeN; k-- > 0;) {
+      u32 r = activeList[k], x = regOwner[r];
+      u32 s = ensureSlot(x);
+      emitAccess(outRev, f, T, true, r, s, ref, f.vclass[x]);
+      bsc.localReg[x] = -1;
+      bsc.needStore[x] = 0;
+      regOwner[r] = NONE;
+    }
+    mb.insts.resize(outRev.n);
+    for (u32 k = 0; k < outRev.n; k++)
+      mb.insts[k] = outRev[outRev.n - 1 - k];
+  }
+
+  f.codeChanged();
+  if (stats && first < f.slots.n)
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts) {
+        if (slotOf(f, m, first) < 0)
+          continue;
+        if (spillStoreReg(m) >= 0)
+          stats->stores++;
+        else if (isSpillLoad(m))
+          stats->loads++;
+        else
+          stats->folded++;
+      }
+  if (nv > 8192) {
+    trimVec(bsc.seenBlk, 32768);
+    trimVec(bsc.useCount, 32768);
+    trimVec(bsc.globalReg, 32768);
+    trimVec(bsc.localReg, 32768);
+    trimVec(bsc.spill, 32768);
+    trimVec(bsc.needStore, 32768);
+    trimVec(bsc.zeroBase, 32768);
+    trimVec(bsc.outRev, 65536);
+  }
+  return true;
+}
+
 u32 regalloc(MFunc& f, Target& T, SpillStats* stats) {
+  if (f.baseline) {
+    u32 first = f.slots.n;
+    if (baselineRegalloc(f, T, first, stats))
+      return first;
+  }
   rsc.sp.outer.clear();
   Split& sp = rsc.sp;
   sp.temp.assign(f.nvregs - VREG0, 0);

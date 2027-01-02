@@ -68,11 +68,11 @@ inline std::string utf16SliceStr(std::string_view s, int64_t st, int64_t en) {
 
 // Order of two texts by UTF-16 units: that of the bytes, but characters beyond U+FFFF come before U+E000 to U+FFFF
 inline int utf16Compare(std::string_view a, std::string_view b) {
-  const size_t n = std::min(a.size(), b.size());
-  const int c = n ? std::memcmp(a.data(), b.data(), n) : 0;
-  if (c == 0)
+  const size_t n = std::min(a.size(), b.size()), i = utf8::same_prefix(a.data(), b.data(), n);
+  if (i == n)
     return a.size() < b.size() ? -1 : a.size() > b.size();
-  return !isAsciiView(a) && !isAsciiView(b) ? utf8::compare_units(a.data(), a.size(), b.data(), b.size()) : c;
+  const int x = (uint8_t)a[i], y = (uint8_t)b[i];
+  return std::max(x, y) >= 0xf0 && std::min(x, y) >= 0x80 ? utf8::compare_units(a.data(), a.size(), b.data(), b.size()) : x - y;
 }
 
 // Does `sub` stand at this place?

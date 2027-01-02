@@ -255,6 +255,12 @@ static void date_tests() {
     same("Japanese, last day of an era", in("ja", long_text, "japanese", moment(2019, 4, 30, 2, 9, 0)), "平成31年4月30日");
     same("Persian", in("fa", long_text, "persian", a), "۱۱ دی ۱۴۰۵");
     same("Republic of China", in("zh-TW", long_text, "roc", a), "民國116年1月1日");
+    same("Chinese, leap month", in("en", long_text, "chinese", moment(2023, 3, 22, 3, 9, 0)), "Second Monthbis 1, 2023(gui-mao)");
+    DateOptions long_style;
+    long_style.date_style = DateStyle::Long;
+    same("Chinese digits for days", in("zh", long_style, "chinese", moment(2023, 3, 22, 3, 9, 0)), "2023癸卯年闰二月初一");
+    same("Chinese, new year", in("zh", long_style, "chinese", moment(2024, 2, 10, 6, 9, 0)), "2024甲辰年正月初一");
+    same("Dangi", in("en", medium, "dangi", moment(2024, 2, 10, 6, 9, 0)), "Mo1 1, 2024");
     same("range in two months", [&] {
         DateOptions months;
         months.year = W::Numeric, months.month = W::Long, months.calendar = Calendar::Buddhist;

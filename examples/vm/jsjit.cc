@@ -2421,6 +2421,100 @@ if (Uint8Array.fromBase64) {
 if (bad) throw new Error('\n' + bad);
 )JS";
 
+// The quick ways of the methods of strings, their order and their sums with other values
+static const char* kStringWaysScript = R"JS(var bad = (() => {
+  const bad = [], is = (name, got, want) => { if (!Object.is(got, want)) bad.push(`${name}: ${String(got)} not ${String(want)}`); };
+  const hot = f => { let r; for (let i = 0; i < 3000; i++) r = f(i); return r; };
+  // Methods are looked up in String.prototype as it is now
+  const P = String.prototype, starts = P.startsWith;
+  const ask = s => s.startsWith('a') ? 1 : 0;
+  is('starts', hot(i => ask(i & 1 ? 'abc' : 'bcd')), 1);
+  P.startsWith = function () { return this.length > 5; };
+  is('replaced', ask('abc') + ',' + ask('bcdefgh'), '0,1');
+  Object.defineProperty(P, 'startsWith', { get() { return () => typeof this; }, configurable: true });
+  const kind = s => s.startsWith('a');
+  is('getter', hot(() => kind('abc')), 'object');
+  delete P.startsWith;
+  let why = '';
+  try { ask('abc'); } catch (e) { why = e.constructor.name; }
+  is('deleted', why, 'TypeError');
+  Object.defineProperty(P, 'startsWith', { value: starts, writable: true, configurable: true });
+  is('back', ask('abc'), 1);
+  const late = s => s.lateMethod && s.lateMethod();
+  is('none yet', hot(() => late('x')), undefined);
+  P.lateMethod = function () { return this + '!'; };
+  is('added', hot(() => late('x')), 'x!');
+  Object.prototype.deepMethod = function () { return this.length; };
+  const deep = s => s.deepMethod();
+  is('of Object.prototype', hot(() => deep('four')), 4);
+  delete Object.prototype.deepMethod;
+  delete P.lateMethod;
+  is('length', hot(() => 'four'.length) + P.length, 4);
+  is('index', hot(() => 'four'[1]), 'o');
+  is('no own name', Object.prototype.hasOwnProperty.call(P, 'length') + String(P[0]), 'trueundefined');
+  // Order by units of UTF-16
+  const list = ['', '\0', 'a', 'a\0', 'a\0b', 'aa', 'abcdefg', 'abcdefgh', 'abcdefghi', 'abcdefghijklmnopqrstuvw', 'abcdefghijklmnopqrstuvwx',
+    'abcdefghijklmnopqrstuvwy', 'b', 'é', 'éa', '\u07ff', '\ud7ff', '\ud800', '\ud800a', '\ud83d\ude00', '\ud83d\ude00a', '\ud83d\ude01', '\udc00', '\ue000', '\uffff'];
+  const units = (x, y) => { for (let i = 0; i < x.length && i < y.length; i++) if (x.charCodeAt(i) !== y.charCodeAt(i)) return x.charCodeAt(i) - y.charCodeAt(i); return x.length - y.length; };
+  const orders = (x, y) => [x < y, x <= y, x > y, x >= y].join();
+  for (let round = 0; round < 3; round++)
+    for (const x of list)
+      for (const y of list) {
+        const c = units(x, y);
+        is('order ' + escape(x) + ' ' + escape(y), orders(x, y), [c < 0, c <= 0, c > 0, c >= 0].join());
+      }
+  is('sort', list.slice().reverse().sort().map(escape).join(), list.slice().sort(units).map(escape).join());
+  const half = 'ab', rope = half.repeat(20) + half.repeat(30);
+  is('order of joined', rope < 'abab' + half.repeat(50), true);
+  // Booleans, null and undefined in arithmetic
+  is('sum', hot((() => { let n = 0; return i => n += i % 3 === 0; })()), 1000);
+  is('sum of a call', hot((() => { let n = 0; return i => n += 'abc'.startsWith(i & 1 ? 'a' : 'b'); })()), 1500);
+  is('difference', hot(i => (i > 5) - (i > 9999)), 1);
+  is('shift', hot(i => (i >= 0) << 4 | (i < 0)), 16);
+  is('compare', hot(i => (i >= 0) > (i < 0)), true);
+  const plus = (x, y) => x + y, less = (x, y) => x < y, mul = (x, y) => x * y;
+  hot(i => plus(i, 1)), hot(i => less(i, 1)), hot(i => mul(i, 1));
+  is('1 + undefined', plus(1, undefined), NaN);
+  is('null + true', plus(null, true), 1);
+  is('text + true', plus('1', true), '1true');
+  is('undefined < 1', less(undefined, 1), false);
+  is('null < true', less(null, true), true);
+  is('-0', mul(false, -1), -0);
+  // What is looked for
+  is('starts empty', 'abc'.startsWith('') && ''.startsWith(''), true);
+  is('ends', ['abc'.endsWith('bc'), 'abc'.endsWith('xabc'), 'aé'.endsWith('é'), 'éa'.endsWith('a'), 'abc'.endsWith('')].join(), 'true,false,true,true,true');
+  is('ends by a half', '\ud83d\ude00'.endsWith('\ude00') && '\ud83d\ude00'.startsWith('\ud83d'), true);
+  is('includes', ['éabc'.includes('bc'), 'abc'.includes(''), ''.includes('a'), rope.includes('ba')].join(), 'true,true,false,true');
+  // Made texts
+  is('split', 'abc'.split('').join() + 'abc'.split('', 2).length + 'abc'.split('', 0).length + ''.split('').length, 'a,b,c200');
+  const parts = 'abc'.split('');
+  parts.push(1), parts[0] = {};
+  is('split and write', parts.length + typeof parts[0], '4object');
+  for (const n of [0, 1, 2, 7, 8, 23, 24, 25, 1000]) {
+    is('repeat ' + n, 'abc'.repeat(n), Array(n + 1).join('abc'));
+    is('repeat one ' + n, 'x'.repeat(n), Array(n + 1).join('x'));
+    is('padStart ' + n, '12'.padStart(n, 'abc'), (Array(n + 1).join('abc').slice(0, Math.max(0, n - 2)) + '12'));
+    is('padEnd ' + n, '12'.padEnd(n), '12' + Array(Math.max(1, n - 1)).join(' '));
+  }
+  is('pad é', 'é'.padStart(3, 'ab') + 'a'.padEnd(3, 'é'), 'abéaéé');
+  is('codes', String.fromCharCode(65, 66) + String.fromCharCode(0xe9, 66) + String.fromCharCode('67', 68.9), 'ABéBCD');
+  is('trim', ['  a b ', '\t\u00a0a\ufeff\n', 'a', '', ' ', 'é ', ' é'].map(s => '<' + s.trim() + s.trimStart().length + s.trimEnd().length + '>').join(), '<a b45>,<a33>,<a11>,<00>,<00>,<é21>,<é12>');
+  is('substr', 'abcdefghij'.substr(-3, 2) + 'abcdefghij'.substr(2, 0) + 'abc'.substr(1) + 'aéb'.substr(1, 1), 'hibcé');
+  // The order of a language
+  const c = (x, y) => Math.sign(x.localeCompare(y));
+  is('locale', [c('a', 'b'), c('a', 'B'), c('A', 'b'), c('a', 'A'), c('a', 'á'), c('ab', 'áa'), c('résumé', 'resume'), c('a b', 'ab'), c('a', 'a'), c('', 'a'), c('a1', 'aa'), c('b', 'a\u0300')].join(),
+    '-1,-1,-1,-1,-1,1,1,-1,0,-1,-1,1');
+  // Long texts with a number between them
+  const long = 'é'.repeat(300), made = hot(i => `${long}${i}${long}`);
+  is('long with a number', made.length + made.slice(299, 305) + made.endsWith('é'), '604é2999étrue');
+  let grown = '';
+  for (let i = 0; i < 300; i++) grown = `${grown}<é${i}>${i * 0.5}${grown.length > 900 ? 'x'.repeat(300) : ''}|`;
+  is('grown', grown.length + grown.slice(0, 12) + grown.slice(-8), [...Array(300).keys()].reduce((n, i) => n + `<é${i}>${i * 0.5}|`.length, 0) + 300 * (grown.split('x'.repeat(300)).length - 1) + '<é0>0|<é1>0.' + 'xxxxxxx|');
+  is('halves of one', hot(i => `${'a'.repeat(300)}\ud83d${'\ude00' + 'b'.repeat(300)}${i}`).codePointAt(300), 0x1f600);
+  return bad.length ? bad.slice(0, 8).join('; ') : '';
+})()
+)JS";
+
 // Back references, look behind and groups in a look ahead; word boundaries that ignore case
 static const char* kRegExpMatchScript = R"JS(var bad = '';
 const show = m => m ? m.index + ':' + [...m].map(x => x === undefined ? 'u' : JSON.stringify(x)).join() : 'null';
@@ -6446,6 +6540,35 @@ for (let round = 0; round < 2; round++) {
 }
 T("sum", (() => { let s = 0; for (let i = 0; i < 300000; i++) s = (i & 1 ? ex.add : i & 2 ? jsAdd : more[i % 6].add)(s, i); return s; })(), 300000 * 299999 / 2 % 2 ** 32 | 0);
 )JS";
+// Calls with more arguments than registers and with several results: into a module, out to a host function, to another instance
+static const char* const kWasmWrapperScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const str = s => [s.length, ...[...s].map(c => c.charCodeAt(0))], leb = n => n < 128 ? [n] : [n & 127 | 128, n >> 7], sec = (id, b) => [id, ...leb(b.length), ...b], fn = (...b) => [...leb(b.length + 2), 0, ...b, 11];
+const I = 127, L = 126, F = 125, D = 124, kinds = Array.from({ length: 27 }, (_, k) => [I, L, F, D][(k * 7 + (k / 3 | 0)) % 4]), results = [F, I, L, D, I];
+// types: 0 many -> f64, 1 many -> five results, 2 f64 f64 -> f64, 3 i32 -> i32, 4 i32 f32 -> nothing, 5 nothing -> i64
+const types = [[kinds, [D]], [kinds, results], [[D, D], [D]], [[I], [I]], [[I, F], []], [[], [L]]], n = types.length;
+const all = t => types[t][0].flatMap((_, k) => [32, k]);
+const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...sec(1, [n, ...types.flatMap(([p, r]) => [96, p.length, ...p, r.length, ...r])]),
+  ...sec(2, [n, ...types.flatMap((_, t) => [...str("e"), ...str("f" + t), 0, t])]), ...sec(3, [n, ...types.keys()]),
+  ...sec(7, [2 * n, ...types.flatMap((_, t) => [...str("f" + t), 0, n + t, ...str("i" + t), 0, t])]), ...sec(10, [n, ...types.flatMap((_, t) => fn(...all(t), 16, t))])]);
+const mod = new WebAssembly.Module(bytes), values = kinds.map((k, i) => k === I ? -i * 1e7 | 0 : k === L ? BigInt(i) * -0x123456789n : k === F ? i + 0.25 : -i / 3);
+let seen = [];
+const note = f => (...a) => { seen.push(a.join()); return f(...a); };
+const host = { f0: note((...a) => a.reduce((s, x, k) => s + Number(x) * (k + 1), 0)), f1: note((...a) => [1.1, -(2 ** 31), -(2n ** 63n), a[26], "-1"]), f2: note((x, y) => x - 2 * y), f3: note(x => x - 4294967296 * 3), f4: note(() => "nothing"), f5: note(() => -5n) };
+const sum = values.reduce((s, x, k) => s + Number(x) * (k + 1), 0), five = [Math.fround(1.1), -2147483648, -(2n ** 63n), values[26], -1];
+let env = host;
+for (let depth = 0; depth < 4; depth++) {  // the instances after the first call the one before
+  const ex = new WebAssembly.Instance(mod, { e: env }).exports;
+  for (let round = 0; round < 300; round++) for (const k of ["f", "i"]) {
+    const name = k + depth + "." + round + " "; seen = [];
+    T(name + "many", ex[k + 0](...values), sum); T(name + "many results", ex[k + 1](...values), five); T(name + "two", ex[k + 2](1.5, -0.25), 2); T(name + "one", ex[k + 3](-7), -7);
+    T(name + "no result", ex[k + 4](-1, 0.5), undefined); T(name + "no argument", ex[k + 5](), -5);
+    T(name + "arguments", seen.join("|"), [values, values, "1.5,-0.25", "-7", "-1,0.5", ""].join("|"));
+    if (bad.length) break;
+  }
+  env = ex;
+}
+)JS";
 #endif
 
 // Long loops that leave their compiled code in the middle, and go on in other code
@@ -8905,7 +9028,7 @@ static const char* const kIntlZoneScript = R"JS(
       ['Europe/Berlin', Date.UTC(2150, 6, 1), '7/1/2150, 2:00 AM'], ['America/New_York', s, '3/30/2024, 9:00 PM'], ['Asia/Kolkata', s, '3/31/2024, 6:30 AM'], ['Australia/Lord_Howe', s, '3/31/2024, 12:00 PM']);
   for (const [z, t, w] of L) if (F(z, t, N) !== w) bad += z + ' ' + F(z, t, N) + ' not ' + w + ';';
   const p = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).formatToParts(0).map(x => x.type + '=' + x.value).join('|');
-  if (p !== 'hour=12|literal=:|minute=00|literal=\u202f|dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
+  if (p !== 'hour=12|literal=:|minute=00|literal= |dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
 // What Intl.Locale says of a locale, and the options that it takes
@@ -11854,6 +11977,73 @@ var bad = "";
   if (!W) globalThis.out = o; else o.forEach((v, i) => { if (v !== W[i]) bad += i + ": " + v + " instead of " + W[i] + "; "; });
 }
 )JS";
+static const char* const kTemporalScript = R"JS(
+// Temporal: times of zones, balancing, rounding, calendars and errors
+var bad = "";
+{
+  const T = Temporal, D = T.PlainDate, fails = (f) => { try { return f(); } catch (e) { return e.name; } };
+  const day = (text, ca) => { const d = D.from(text).withCalendar(ca); return [d.eraYear, d.era, d.year, d.month, d.monthCode, d.day, d.inLeapYear, d.daysInYear].join(); };
+  const ny = (text, disambiguation) => T.PlainDateTime.from(text).toZonedDateTime("America/New_York", { disambiguation }).toString();
+  const tests = [
+    // Hours that are left out or come twice
+    [() => ny("2024-03-10T02:30"), "2024-03-10T03:30:00-04:00[America/New_York]"],
+    [() => ny("2024-03-10T02:30", "earlier"), "2024-03-10T01:30:00-05:00[America/New_York]"],
+    [() => ny("2024-03-10T02:30", "reject"), "RangeError"],
+    [() => ny("2024-11-03T01:30") + ny("2024-11-03T01:30", "later"), "2024-11-03T01:30:00-04:00[America/New_York]2024-11-03T01:30:00-05:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-03-10T12:00[America/New_York]").hoursInDay, "23"],
+    [() => T.ZonedDateTime.from("2024-11-03T12:00[America/New_York]").round("day"), "2024-11-04T00:00:00-05:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-03-09T12:00[America/New_York]").add({ days: 1 }).since("2024-03-09T12:00[America/New_York]"), "PT23H"],
+    [() => T.ZonedDateTime.from("2024-03-09T12:00[America/New_York]").add({ hours: 24 }), "2024-03-10T13:00:00-04:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-07-01T00:00[America/New_York]").getTimeZoneTransition("previous"), "2024-03-10T03:00:00-04:00[America/New_York]"],
+    [() => T.ZonedDateTime.from("2024-07-01T00:00+09:00[America/New_York]"), "RangeError"],
+    [() => T.ZonedDateTime.from("2011-12-29T12:00[Pacific/Apia]").add({ days: 1 }), "2011-12-31T12:00:00+14:00[Pacific/Apia]"],
+    // Exact numbers
+    [() => T.Instant.fromEpochNanoseconds(-1n), "1969-12-31T23:59:59.999999999Z"],
+    [() => new T.Instant(8640000000000000000000n), "+275760-09-13T00:00:00Z"],
+    [() => new T.Instant(8640000000000000000001n), "RangeError"],
+    [() => T.Instant.from("2024-01-01T00:00:00.5Z").round({ smallestUnit: "second", roundingMode: "halfEven" }), "2024-01-01T00:00:00Z"],
+    [() => T.Instant.from("2016-12-31T23:59:60Z"), "2016-12-31T23:59:59Z"],
+    [() => new T.Duration(0, 0, 0, 0, 0, 0, 0, 0, 0, Number.MAX_SAFE_INTEGER), "PT9007199.254740991S"],
+    [() => T.Duration.from({ seconds: Number.MAX_SAFE_INTEGER, nanoseconds: 999999999 }), "PT9007199254740991.999999999S"],
+    [() => T.Duration.from({ seconds: Number.MAX_SAFE_INTEGER, nanoseconds: 1000000000 }), "RangeError"],
+    [() => T.Duration.from({ hours: 1, minutes: -1 }), "RangeError"],
+    [() => [T.Duration.from({ nanoseconds: 1 }).total("day"), T.Duration.from({ milliseconds: 2 ** 53 - 1, microseconds: 999 }).total("millisecond")].join(" "), "1.1574074074074074e-14 9007199254740992"],
+    [() => T.Duration.from("P1M1D").round({ smallestUnit: "month", relativeTo: "2024-01-31", roundingMode: "ceil" }), "P2M"],
+    [() => [T.Duration.from("PT36H").round({ largestUnit: "day" }), T.Duration.from("P1M").total({ unit: "day", relativeTo: "2023-02-01" })].join(" "), "P1DT12H 28"],
+    [() => T.Duration.from("P1M").round({ largestUnit: "day" }), "RangeError"],
+    [() => [T.Duration.compare("P1M", "P30D", { relativeTo: "2023-02-01" }), T.Duration.compare("PT60M", "PT1H")].join(" "), "-1 0"],
+    [() => T.Duration.from("-P1Y2M3W4DT5H6M7.008009001S").negated(), "P1Y2M3W4DT5H6M7.008009001S"],
+    // Dates of the calendar of ISO 8601
+    [() => [D.from("2024-01-31").add({ months: 1 }), fails(() => D.from("2024-01-31").add({ months: 1 }, { overflow: "reject" }))].join(" "), "2024-02-29 RangeError"],
+    [() => [D.from("2024-02-29").until("2025-02-28", { largestUnit: "year" }), D.from("2023-01-31").until("2023-03-01", { largestUnit: "month" })].join(" "), "P11M30D P1M1D"],
+    [() => [D.from("2021-01-01").weekOfYear, D.from("2021-01-01").yearOfWeek, D.from("2020-12-31").dayOfYear].join(), "53,2020,366"],
+    [() => [new D(-271821, 4, 19), fails(() => new D(-271821, 4, 18)), new D(275760, 9, 13), fails(() => new D(275760, 9, 14))].join(), "-271821-04-19,RangeError,+275760-09-13,RangeError"],
+    [() => [T.PlainYearMonth.from("2024-02").daysInMonth, T.PlainMonthDay.from("02-29").toPlainDate({ year: 2023 })].join(" "), "29 2023-02-28"],
+    [() => [T.PlainTime.from("23:59:59.9999").round("second"), T.PlainTime.from("10:00").until("09:30")].join(" "), "00:00:00 -PT30M"],
+    [() => T.PlainDate.from("2024-02-10T00:00Z"), "RangeError"],
+    [() => [D.from("20240210"), D.from("2024-02-10[u-ca=hebrew]"), fails(() => D.from("2024-02-10[!x-y=z]")), fails(() => D.from("-000000-01-01"))].join(" "), "2024-02-10 2024-02-10[u-ca=hebrew] RangeError RangeError"],
+    // The other calendars
+    [() => [day("2024-10-03", "hebrew"), day("2024-03-10", "hebrew"), day("2024-03-11", "hebrew")].join(" "), "5785,am,5785,1,M01,1,false,355 5784,am,5784,6,M05L,30,true,383 5784,am,5784,7,M06,1,true,383"],
+    [() => [day("2024-02-10", "chinese"), day("2023-03-22", "chinese"), day("2018-11-08", "chinese"), day("2027-02-06", "dangi")].join(" "), ",,2024,1,M01,1,false,354 ,,2023,3,M02L,1,true,384 ,,2018,10,M10,1,false,354 ,,2026,12,M12,30,false,355"],
+    [() => [day("2019-04-30", "japanese"), day("2019-05-01", "japanese"), day("1872-12-31", "japanese"), day("-000001-01-01", "gregory")].join(" "), "31,heisei,2019,4,M04,30,false,365 1,reiwa,2019,5,M05,1,false,365 1872,ce,1872,12,M12,31,true,366 2,bce,-1,1,M01,1,false,365"],
+    [() => [day("2024-03-20", "persian"), day("2023-09-12", "ethiopic"), day("2023-09-11", "coptic"), day("2024-07-07", "islamic-umalqura")].join(" "), "1403,ap,1403,1,M01,1,true,366 2016,am,2016,1,M01,1,false,365 1739,am,1739,13,M13,6,true,366 1446,ah,1446,1,M01,1,false,354"],
+    [() => [D.from({ calendar: "hebrew", year: 5785, monthCode: "M05L", day: 30 }), fails(() => D.from({ calendar: "hebrew", year: 5785, monthCode: "M05L", day: 1 }, { overflow: "reject" }))].join(" "), "2025-03-29[u-ca=hebrew] RangeError"],
+    [() => [D.from("2024-02-29[u-ca=hebrew]").add({ years: 1 }), D.from("2023-03-22[u-ca=chinese]").until("2024-02-10[u-ca=chinese]", { largestUnit: "year" })].join(" "), "2025-03-20[u-ca=hebrew] P11M"],
+    [() => [T.PlainMonthDay.from({ calendar: "chinese", monthCode: "M11L", day: 11 }), T.PlainMonthDay.from({ calendar: "hebrew", monthCode: "M05L", day: 1 })].join(" "), "2034-01-01[u-ca=chinese] 1970-02-07[u-ca=hebrew]"],
+    [() => D.from("2024-02-10").withCalendar("islamic"), "RangeError"],
+    [() => [D.from({ calendar: "gregory", era: "bce", eraYear: 1, month: 1, day: 1 }), D.from({ calendar: "japanese", era: "showa", eraYear: 1, month: 1, day: 1 })].join(" "), "0000-01-01[u-ca=gregory] 1926-01-01[u-ca=japanese]"],
+    // The objects
+    [() => T.PlainDate(2024, 1, 1), "TypeError"],
+    [() => +D.from("2024-02-10"), "TypeError"],
+    [() => { let log = ""; D.from({ get year() { log += "y"; return 2024; }, get month() { log += "m"; return 2; }, get day() { log += "d"; return 1; }, get calendar() { log += "c"; } }); return log; }, "cdmy"],
+    [() => Object.prototype.toString.call(T.Now) + Object.keys(T) + Object.getOwnPropertyNames(T).sort(), "[object Temporal.Now]Duration,Instant,Now,PlainDate,PlainDateTime,PlainMonthDay,PlainTime,PlainYearMonth,ZonedDateTime"],
+    [() => JSON.stringify([new Date(5).toTemporalInstant(), new T.PlainYearMonth(2024, 2)]), '["1970-01-01T00:00:00.005Z","2024-02"]'],
+    [() => D.from("2024-02-10").toLocaleString("en", { dateStyle: "long" }) + " " + T.PlainTime.from("13:05").toLocaleString("de") + " " + fails(() => D.from("2024-02-10").toLocaleString("en", { timeStyle: "long" })), "February 10, 2024 13:05:00 TypeError"],
+    [() => new Intl.DateTimeFormat("en", { timeZone: "Asia/Tokyo" }).formatRange(T.PlainDate.from("2024-02-10"), T.PlainDate.from("2024-02-12")), "2/10/2024\u2009\u2013\u20092/12/2024"],
+  ];
+  tests.forEach(([f, want], i) => { const got = String(fails(f)); if (got !== want) bad += i + ": " + got + " instead of " + want + "; "; });
+}
+)JS";
 static const char* const kFarIndexScript = R"JS(
 // Infinity and numbers beyond 2^63 as a position
 var bad = "";
@@ -12740,6 +12930,187 @@ T("watchNoTypedArray transition", () => sameFirst + ":" + (t2 === gTaSlot) + ":"
       fprintf(stderr, "FAIL error flag regression: got %s, want %s\n", got.c_str(), want);
       ok = false;
     }
+  return ok;
+}
+
+// Mini-CacheIR off-thread lowering, out-of-line megamorphic stubs, deopt-to-baseline, 2-way poly trial inlining, and PEA cold/bailout sinking
+[[gnu::noinline, gnu::cold]] static bool runSotaArchitectureRegressions(bool verifyIr) {
+  static const char* const kSotaSrc = R"JS(
+    // 1. Out-of-line megamorphic stubs (own, proto, transition, frozen, dynamic string key)
+    const protoP = { inherited: 7 };
+    const mObjs = [];
+    for (let i = 0; i < 12; i++) {
+      const o = Object.create(protoP);
+      o["k" + i] = i;
+      o.v = i + 1;
+      mObjs.push(o);
+    }
+    function megaRead(o) { return o.v + o.inherited; }
+    function megaDynRead(o, k) { return o[k]; }
+    function megaWrite(o, x) { o.w = x; return o.w; }
+    let megaSum = 0;
+    for (let r = 0; r < 400; r++) {
+      const o = mObjs[r % mObjs.length];
+      megaSum += megaRead(o) + megaDynRead(o, "v") + megaWrite(o, r & 7);
+    }
+    const frozObj = Object.freeze({ k0: 1, v: 5, w: 99 });
+    megaWrite(frozObj, 123);
+
+    // 2. Pure-numeric hot function (forward-branch DAG) for off-thread VmCacheIR lowering
+    function pureNumHot(x, y) {
+      const d = x * 3 - y;
+      return d > 0 ? ((d | 0) + 1) : -d;
+    }
+    let numSum = 0;
+    for (let r = 0; r < 600; r++) numSum += pureNumHot(r & 31, 20);
+
+    // 3. Guarded 2-way polymorphic trial inlining (direct CallIC & 2-way prototype method PropIC)
+    function polyA(x) { return x * 2 + 1; }
+    function polyB(x) { return x * 3 - 1; }
+    function runPolyCall(fns, n) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += fns[i & 1](i & 15);
+      return s;
+    }
+    function P1(v) { this.v = v; }
+    P1.prototype.step = function(d) { return this.v + d; };
+    function P2(v) { this.v = v; }
+    P2.prototype.step = function(d) { return this.v * 2 + d; };
+    function runPolyMethod(arr, n) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += arr[i & 1].step(i & 7);
+      return s;
+    }
+    const pFns = [polyA, polyB];
+    const pObjs = [new P1(10), new P2(7)];
+    let polyCallSum = 0, polyMethSum = 0;
+    for (let r = 0; r < 400; r++) {
+      polyCallSum += runPolyCall(pFns, 16);
+      polyMethSum += runPolyMethod(pObjs, 16);
+    }
+
+    // 4. Deopt-to-baseline preservation & hysteresis
+    function deoptTarget(o) { return o.a + o.b; }
+    const dt1 = { a: 3, b: 4 };
+    const dt2 = { c: 1, a: 10, b: 20 };
+    let dtSum = 0;
+    for (let r = 0; r < 600; r++) dtSum += deoptTarget(dt1);
+    dtSum += deoptTarget(dt2);
+    for (let r = 0; r < 100; r++) dtSum += deoptTarget(dt1);
+
+    // 5. Extended PEA: cold-branch sinking (StoreGlobal, StoreUpval, SetElem, Throw, 2 disjoint sinks) + bailout identity
+    var gEsc1 = null, gEsc2 = null;
+    let uvEsc = null;
+    const elemEsc = [null];
+    function peaColdSinks(n, mode) {
+      let acc = 0;
+      for (let i = 0; i < n; i++) {
+        const tmp = { x: i, y: i + 10 };
+        acc += tmp.x + tmp.y;
+        if (mode === 1 && i === n - 1) gEsc1 = tmp;
+        else if (mode === 2 && i === n - 1) uvEsc = tmp;
+        else if (mode === 3 && i === n - 1) elemEsc[0] = tmp;
+        else if (mode === 4 && i === n - 1) throw tmp;
+      }
+      return acc;
+    }
+    let peaAcc = 0;
+    for (let r = 0; r < 500; r++) peaAcc += peaColdSinks(20, 0);
+    peaColdSinks(20, 1);
+    peaColdSinks(20, 2);
+    peaColdSinks(20, 3);
+    let thrownObj = null;
+    try { peaColdSinks(20, 4); } catch (e) { thrownObj = e; }
+
+    // Bailout allocation sinking preserving === identity across unexpected shape miss
+    function peaBailoutId(o, i) {
+      const box = { x: i, y: i + 5 };
+      const alias = box;
+      const v = o.k;
+      if (v < 0) return [box, alias];
+      return box.x + box.y + v;
+    }
+    let bailSum = 0;
+    const bShape1 = { k: 2 };
+    for (let r = 0; r < 600; r++) bailSum += peaBailoutId(bShape1, r & 7);
+    const bPair = peaBailoutId({ z: 1, k: -1 }, 42);
+    const bailIdOk = Array.isArray(bPair) && bPair[0] === bPair[1] && bPair[0].x === 42 && bPair[0].y === 47;
+
+    var sotaRes = [
+      megaSum, frozObj.w, numSum, polyCallSum, polyMethSum, dtSum,
+      peaAcc,
+      gEsc1 ? gEsc1.x + ":" + gEsc1.y : "bad",
+      uvEsc ? uvEsc.x + ":" + uvEsc.y : "bad",
+      elemEsc[0] ? elemEsc[0].x + ":" + elemEsc[0].y : "bad",
+      thrownObj ? thrownObj.x + ":" + thrownObj.y : "bad",
+      bailSum, bailIdOk
+    ].join("|");
+  )JS";
+
+  // Compare interpreter vs sync JIT vs async JIT (exercising off-thread lowering + baseline preservation)
+  std::string interpRes;
+  bool ok = true;
+  for (int mode = 0; mode < 3; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode > 0);
+    rt.asyncJit.enabled = (mode == 2);
+    if (!evalRegression(rt, kSotaSrc, false)) {
+      fprintf(stderr, "FAIL SOTA regression (mode=%d): eval failed\n", mode);
+      return false;
+    }
+    std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("sotaRes")));
+    if (mode == 0) {
+      interpRes = got;
+    } else if (got != interpRes) {
+      fprintf(stderr, "FAIL SOTA regression (mode=%d): got %s, want %s\n", mode, got.c_str(), interpRes.c_str());
+      ok = false;
+    }
+    if (mode == 1) {
+      if (!rt.megaGetObjStub || !rt.megaGetAnyStub || !rt.megaSetNumStub || !rt.megaSetAnyStub) {
+        fprintf(stderr, "FAIL SOTA regression: out-of-line mega stubs not compiled\n");
+        ok = false;
+      }
+    }
+    if (mode == 2) {
+      JSProto* pnProto = nullptr;
+      for (auto& p : rt.protos)
+        if (p && p->name == "pureNumHot")
+          pnProto = p.get();
+      if (pnProto && rt.offThreadLowered.load(std::memory_order_relaxed) == 0)
+        rt.jitCompileBatch(pnProto, UINT32_MAX, true, 2u, false, true);
+      // Wait briefly for any queued off-thread lowering job to finish so we can verify offThreadLowered
+      for (int spin = 0; spin < 2000 && rt.offThreadLowered.load(std::memory_order_relaxed) == 0; spin++) {
+        rt.installAsyncJit();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      rt.installAsyncJit();
+      if (rt.offThreadLowered.load(std::memory_order_relaxed) == 0 || !pnProto || !pnProto->jitEntry) {
+        fprintf(stderr, "FAIL SOTA regression: offThreadLowered=%llu pnJit=%p\n",
+                (unsigned long long)rt.offThreadLowered.load(std::memory_order_relaxed), pnProto ? (void*)pnProto->jitEntry : nullptr);
+        ok = false;
+      }
+      // Execute the off-thread-lowered pure-numeric function including large ToInt32 (>2^53) edge cases
+      if (!evalRegression(rt, "var pnPost = pureNumHot(10, 20) + pureNumHot(2e16, 1);", false)) {
+        ok = false;
+      } else {
+        double want = 11.0 + ((double)vmToInt32(6e16 - 1.0) + 1.0);
+        double gotPost = toNumber(*rt.globalSlotAddr(rt.internGlobal("pnPost")));
+        if (gotPost != want) {
+          fprintf(stderr, "FAIL SOTA regression: off-thread pureNumHot got %.17g want %.17g\n", gotPost, want);
+          ok = false;
+        }
+      }
+      JSProto* dtProto = nullptr;
+      for (auto& p : rt.protos)
+        if (p && p->name == "deoptTarget")
+          dtProto = p.get();
+      if (!dtProto || (!dtProto->baselineEntry && !dtProto->jitEntry)) {
+        fprintf(stderr, "FAIL SOTA regression: deoptTarget lost baseline/jit entry\n");
+        ok = false;
+      }
+    }
+  }
   return ok;
 }
 
@@ -16933,6 +17304,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("result type", {kResultTypeScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr));
     ok &= TEST_GROUP(runDeoptRegressions(verifyIr));
+    ok &= TEST_GROUP(runSotaArchitectureRegressions(verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("shape of built-in objects", {kBuiltinShapeScript}, verifyIr));
     // 23. Unset locals, elements and properties that are not numbers
     ok &= TEST_GROUP(runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr));
@@ -16941,6 +17313,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("float order", {kFloatOrderScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("Atomics", {kAtomicsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Temporal", {kTemporalScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr));
     // 24. Nested closures inside with()
     ok &= TEST_GROUP(runScriptRegressions("with closure", {kWithClosureScript}, verifyIr));
@@ -16996,6 +17369,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runLoopExitRegressions());
 #ifdef RIVR_JS_WASM
     ok &= TEST_GROUP(runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("wrappers of WebAssembly calls", {kWasmWrapperScript}, verifyIr));
 #endif
     ok &= TEST_GROUP(runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr));
@@ -17070,6 +17444,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runGiveBackTest());
     ok &= TEST_GROUP(runShapeSweepTest());
     ok &= TEST_GROUP(runScriptRegressions("matches of regular expressions", {kRegExpMatchScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("quick ways of strings", {kStringWaysScript}, verifyIr));
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     ok &= TEST_GROUP(runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr));
     // 29. Exact CFG stack-upval reachability, instanceof shape refinement, STR_LIT_ATOM eq, watchNoTypedArray & cold elem proto checks

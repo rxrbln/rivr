@@ -42,6 +42,11 @@ bool baseCompile(const BaseInput& in, BaseCode& out);
 void baseStub(uint32_t func, std::vector<uint8_t>& out);
 // ... which is this until there is code: it asks for the function and goes on there with the same arguments
 void baseFirstCall(BaseCode& out);
+// The EntryFn of a type
+void baseEntry(const FuncType& type, BaseCode& out);
+// The code of an imported function: calls ctx->fastHosts (isDirect: always, canBeFast: if there is one), the function of
+// another instance, or the host
+void baseImport(const FuncType& type, uint32_t func, bool isDirect, bool canBeFast, BaseCode& out);
 bool hasBaseCompiler();
 
 }  // namespace rivr_wasm

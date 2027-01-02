@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import icucoll
+import lunar
 from icudata import Alias, Package
 
 OUT = Path(__file__).resolve().parent.parent / "lib/intl/data"
@@ -301,8 +302,9 @@ DATE_WIDTHS = ["wide", "abbreviated", "narrow"]
 # The calendars, the ones after the first with what CLDR calls them. Those with ERAS count them by these numbers
 CALENDARS = [("gregory", "gregorian"), ("generic", "generic"), ("buddhist", "buddhist"), ("coptic", "coptic"), ("ethioaa", "ethiopic-amete-alem"),
              ("ethiopic", "ethiopic"), ("hebrew", "hebrew"), ("indian", "indian"), ("islamic-civil", "islamic-civil"), ("islamic-tbla", "islamic-tbla"),
-             ("islamic-umalqura", "islamic-umalqura"), ("iso8601", "iso8601"), ("japanese", "japanese"), ("persian", "persian"), ("roc", "roc")]
-ERAS = {"gregorian": "01", "iso8601": "01", "roc": "01", "islamic-civil": "0", "islamic-tbla": "0", "islamic-umalqura": "0", "ethiopic": "01",
+             ("islamic-umalqura", "islamic-umalqura"), ("iso8601", "iso8601"), ("japanese", "japanese"), ("persian", "persian"), ("roc", "roc"),
+             ("chinese", "chinese"), ("dangi", "dangi")]
+ERAS = {"gregorian": "01", "iso8601": "01", "roc": "01", "islamic-civil": "01", "islamic-tbla": "01", "islamic-umalqura": "01", "ethiopic": "01",
         "coptic": "01"}
 
 
@@ -336,6 +338,10 @@ def date_texts(locales, name, calendar):
             eras = {**locales.table("", name, "calendar", "gregorian", "eras", w), **eras}
         keys = ERAS.get(calendar) or sorted(eras, key=int)
         row.append((f"Eras{w.capitalize()}", joined([eras.get(k, "") for k in keys]) if calendar != "generic" else None))
+    cyclic = calendar in ("chinese", "dangi") or None
+    row.append(("YearNames", cyclic and joined(of("cyclicNameSets", "years", "format", "abbreviated"))))
+    row += [(f"LeapMonth{w.capitalize()}", cyclic and of("monthPatterns", "format", w, "leap")) for w in DATE_WIDTHS]
+    row.append(("LeapMonthNumeric", cyclic and of("monthPatterns", "numeric", "all", "leap")))
     row.append(("IntervalFallback", of("intervalFormats", "fallback")))
     return row, {k: numbered(v) for k, v in table("availableFormats").items()}, \
         {(k, f): numbered(v) for k, t in table("intervalFormats").items() if k != "fallback" for f, v in table("intervalFormats", k).items()}
@@ -639,6 +645,10 @@ def subtags(package, scripts):
     zones = package.get("", "timezoneTypes")
     for old, new in zones["bcpTypeAlias"]["tz"].items():
         rules[f"utz-{old}"] = new
+    short = {name.replace(":", "/"): value for name, value in zones["typeMap"]["timezone"].items()}
+    for old, new in {**{n: n for n in short}, **zones["typeAlias"]["timezone"]}.items(): # those that are written like a value
+        if re.fullmatch("[A-Za-z0-9]{3,8}", old) and new in short and short[new] != old.lower():
+            rules[f"utz-{old.lower()}"] = short[new]
     for old, new in alias["subdivision"].items():
         for key in ("rg", "sd"):
             rules[f"u{key}-{old}"] = new["replacement"].split()[0]
@@ -755,13 +765,25 @@ def tables_of_calendars(source):
     return ("\n// Years of the Persian calendar that have no leap day though the rule of 33 years gives them one, which the next year has\n"
             f"inline constexpr uint16_t kPersianCommon[] = {{\n{rows(re.findall('[0-9]+', years))}\n}};\n"
             "\n// Umm al-Qura from 1300 on: the months of 30 days in each year, the first one in the bit 11\n"
-            f"inline constexpr uint16_t kUmalqura[] = {{\n{rows(months)}\n}};\n\n")
+            f"inline constexpr uint16_t kUmalqura[] = {{\n{rows(months)}\n}};\n\n" + lunar_tables())
+
+
+def lunar_tables():
+    """Years that begin with a new moon; the one day that the calendar of China differs from is where that is near midnight"""
+    def packed(zone):
+        for year, (start, sizes, leap) in zip(range(1900, 2101), lunar.years(1900, 2100, zone)):
+            first = start - (datetime.date(year, 1, 1) - datetime.date(1970, 1, 1)).days
+            yield hex(first << 17 | leap << 13 | sum((size == 30) << i for i, size in enumerate(sizes)))
+    body = "// The Chinese and the Korean calendar from 1900 on (scripts/lunar.py): the months of 30 days in each year, the first one in the bit 0;\n"
+    body += "// from bit 13 the place of the leap month, or 0; from bit 17 the first day after January 1\ninline constexpr uint32_t kLunar[2][201] = {\n"
+    return body + "".join(f"    {{\n{rows(packed(zone), indent='        ')}\n    }},\n" for zone in (lunar.chinese, lunar.korean)) + "};\n\n"
 
 
 def directions_of_scripts(source):
     """The scripts that are written from left to right, and the others"""
+    # CLDR's metadata of scripts leaves the direction of these open
     known = re.findall(r"^    0x\w+ \| ([\w |]+),  // (\w{4})$", (source / "uscript_props.cpp").read_text(encoding="utf-8"), re.M)
-    return [sorted(s for flags, s in known if ("RTL" in flags) == rtl and s not in ("Zyyy", "Zinh", "Zzzz")) for rtl in (False, True)]
+    return [sorted(s for flags, s in known if ("RTL" in flags) == rtl and s not in ("Brai", "Zyyy", "Zinh", "Zzzz")) for rtl in (False, True)]
 
 
 def places(locales, directions):
