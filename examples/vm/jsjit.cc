@@ -40660,6 +40660,7 @@ struct MethodDef {
   bool isCtor() const { return !isStatic && elemKind == 0 && accKind == 0 && !isPrivate && !keyExpr && name == "constructor"; }
 };
 
+struct NameUses;
 struct AstExtra {
   std::string str2;  // also the name that an anonymous function or class gets from its context
   u32 nameOff = 0;   // see JSProto
@@ -40667,6 +40668,8 @@ struct AstExtra {
   u32 srcOff = 0, srcLen = 0;
   bool hostScript = false;
   bool evaluatedOften = false;           // a class with private names in a function or a loop
+  const NameUses* uses = nullptr;        // of a function: where it has the numbers from `fnFirst` to `fnLast`
+  u32 fnFirst = 0, fnLast = 0;
   std::shared_ptr<const LazyBody> lazy;  // instead of the body
   std::vector<std::string> strList, rawList;
   std::vector<bool> notCooked;  // of a tagged template: parts with a wrong escape
@@ -40717,6 +40720,63 @@ static inline bool atStackEnd() {
     return false;
   return astCut = true;
 }
+
+// The functions in which each name of a syntax tree occurs. Functions are numbered in the order of their start, so that
+// those inside one are a range
+struct NameUses {
+  std::vector<u32> table;  // by hash: number of the name + 1
+  std::vector<std::string_view> names;
+  std::vector<std::pair<u32, u32>> all;  // name and function
+  std::vector<u32> start, fns;           // those of name i, in ascending order: fns[start[i]] up to fns[start[i + 1]]
+  std::vector<u32> last;                 // function of the last entry of a name
+  u32 nfns = 0;
+
+  size_t slotOf(std::string_view s) const {
+    size_t i = std::hash<std::string_view>()(s) & (table.size() - 1);
+    while (table[i] && names[table[i] - 1] != s)
+      i = (i + 1) & (table.size() - 1);
+    return i;
+  }
+  void add(std::string_view s, u32 fn) {
+    if (names.size() * 2 >= table.size()) {
+      table.assign(std::max<size_t>(table.size() * 2, 64), 0);
+      for (size_t i = 0; i < names.size(); i++)
+        table[slotOf(names[i])] = (u32)i + 1;
+    }
+    u32& t = table[slotOf(s)];
+    if (!t) {
+      names.push_back(s);
+      last.push_back(~0u);
+      t = (u32)names.size();
+    }
+    if (std::exchange(last[t - 1], fn) != fn)
+      all.emplace_back(t - 1, fn);
+  }
+  void finish() {
+    start.assign(names.size() + 1, 0);
+    for (const auto& [name, fn] : all)
+      start[name + 1]++;
+    for (size_t i = 0; i < names.size(); i++)
+      start[i + 1] += start[i];
+    fns.resize(all.size());
+    std::vector<u32> at(start.begin(), start.end() - 1);
+    for (const auto& [name, fn] : all)
+      fns[at[name]++] = fn;
+    for (size_t i = 0; i < names.size(); i++)
+      if (!std::is_sorted(fns.begin() + start[i], fns.begin() + start[i + 1]))
+        std::sort(fns.begin() + start[i], fns.begin() + start[i + 1]);
+    std::vector<std::pair<u32, u32>>().swap(all);
+    std::vector<u32>().swap(last);
+  }
+  // Whether a function from `first` to `end` has the name
+  bool in(std::string_view s, u32 first, u32 end) const {
+    const u32 t = table.empty() || first > end ? 0 : table[slotOf(s)];
+    if (!t)
+      return false;
+    const auto stop = fns.begin() + start[t], it = std::lower_bound(fns.begin() + start[t - 1], stop, first);
+    return it != stop && *it <= end;
+  }
+};
 
 // Shows what is called in an error message, in the form of V8
 static void appendCalleeText(const Ast* e, std::string& out, int depth = 0) {
@@ -43240,7 +43300,10 @@ struct Compiler {
     std::unordered_map<std::string, u32> upvalMap;
     std::vector<u8> upvalIsConst;
     std::vector<bool> upvalMayTdz;
-    std::unordered_set<std::string_view> capturedNames;
+    std::unordered_set<std::string_view> capturedNames;  // what functions inside use, or without this set:
+    const NameUses* uses = nullptr;                      // what those with the numbers `usesFrom` to `usesTo` use
+    u32 usesFrom = 1, usesTo = 0;
+    bool captures(std::string_view name) const { return uses ? uses->in(name, usesFrom, usesTo) : capturedNames.count(name) != 0; }
     std::unordered_set<std::string_view> outerNamesBase;
     size_t outerNamesBaseSz = SIZE_MAX;
     std::vector<LoopCtx> loops;
@@ -43276,6 +43339,7 @@ struct Compiler {
     std::unordered_set<const Ast*> blockFns;  // see noteBlockFns()
   };
   FnCtx* fc = nullptr;
+  std::vector<std::unique_ptr<NameUses>> nameUses;  // of the program, and of functions that are compiled by themselves
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
   // Anonymous classes that take their name from a computed key: the local variable that holds it, or the number of one
@@ -43611,10 +43675,11 @@ struct Compiler {
       u8 fl = precomputeAstFlags(const_cast<Ast*>(fc->scopeRoot));
       fc->boxAllLocals = (fl & SF_EVAL) != 0;
       fc->capturedNames.clear();
+      fc->uses = nullptr;
       if (fl & SF_FUNC)
         collectRefs(fc->scopeRoot, fc->capturedNames, false);
     }
-    return fc->boxAllLocals || fc->capturedNames.count(name) != 0;
+    return fc->boxAllLocals || fc->captures(name);
   }
   static constexpr u8 SF_EVAL = 1, SF_ARGS = 2, SF_NT = 4, SF_SCANNED = 8, SF_USER_NT = 16, SF_FUNC = 32, SF_AWAIT = 64, SF_OWN_EVAL = 128;
   static u8 precomputeAstFlags(Ast* n) {
@@ -43692,6 +43757,94 @@ struct Compiler {
     if (n->scanFlags & SF_SCANNED)
       return (n->scanFlags & SF_EVAL) != 0;
     return (precomputeAstFlags(const_cast<Ast*>(n)) & SF_EVAL) != 0;
+  }
+
+  // Notes what each function of a tree uses, as collectRefs() tells it, in one walk over all of it
+  static void noteUses(const Ast* n, NameUses& uses, u32 fn) {
+    if (!n || atStackEnd())
+      return;
+    switch (n->kind) {
+    case AstKind::Ident: uses.add(n->str, fn); break;
+    case AstKind::This:
+    case AstKind::Super: uses.add("<this>", fn); break;
+    case AstKind::NewTarget: uses.add("<new.target>", fn); break;
+    case AstKind::Call:
+      if (n->a && n->a->kind == AstKind::Super)
+        uses.add("<new.target>", fn);
+      break;
+    case AstKind::Func: {
+      if (!n->str.empty())
+        uses.add(n->str, fn);
+      const u32 own = ++uses.nfns;
+      for (const auto& p : n->params()) {
+        noteUses(p.pat, uses, own);
+        noteUses(p.def, uses, own);
+      }
+      if (const LazyBody* b = n->lazy())
+        for (LazyBody::FreeName f : b->freeNames)
+          uses.add(b->names->names[f.id], own);
+      noteUses(n->a, uses, own);
+      if (n->ext) {
+        n->ext->uses = &uses;
+        n->ext->fnFirst = own;
+        n->ext->fnLast = uses.nfns;
+      }
+      return;
+    }
+    case AstKind::Class:
+      if (evaluatedOften(n))
+        fn = ++uses.nfns;  // by a function of its own
+      noteUses(n->a, uses, fn);
+      for (const auto& m : n->methods()) {
+        noteUses(m.keyExpr, uses, fn);
+        if (m.fn)
+          noteUses(m.fn, uses, ++uses.nfns);
+      }
+      return;
+    case AstKind::Export:
+      if (n->str.empty()) {
+        const u32 other = ++uses.nfns;
+        auto add = [&](const std::string& nm) { uses.add(nm, other); };
+        if (!n->imports().empty()) {
+          for (const auto& sp : n->imports())
+            add(sp.local);
+        } else if (n->a && n->a->kind == AstKind::VarDecl) {
+          for (const auto& vi : n->a->vars())
+            if (vi.pat)
+              forEachPatName(vi.pat, add);
+            else if (!vi.name.empty())
+              add(vi.name);
+        } else if (n->a && (n->a->kind == AstKind::Func || n->a->kind == AstKind::Class) && !n->a->str.empty()) {
+          add(n->a->str);
+        }
+      }
+      break;
+    default: break;
+    }
+    for (const Ast* ch : {n->a, n->b, n->c, n->d})
+      noteUses(ch, uses, fn);
+    for (const Ast* ch : n->list)
+      noteUses(ch, uses, fn);
+    for (const auto& p : n->props()) {
+      noteUses(p.keyExpr, uses, fn);
+      noteUses(p.val, uses, fn);
+    }
+    for (const auto& v : n->vars()) {
+      noteUses(v.pat, uses, fn);
+      noteUses(v.init, uses, fn);
+    }
+  }
+  // For a script, or a function that is compiled by itself
+  void numberFunctions(const Ast* root, FnCtx& ctx) {
+    nameUses.push_back(std::make_unique<NameUses>());
+    NameUses& uses = *nameUses.back();
+    noteUses(root, uses, 0);
+    uses.finish();
+    ctx.uses = &uses;
+    ctx.usesFrom = root->kind == AstKind::Func ? 2 : 1;
+    ctx.usesTo = uses.nfns;
+    if (root->ext)
+      root->ext->uses = nullptr;
   }
 
   // Pre-scan AST inside a function to find names referenced by any nested function/arrow/class.
@@ -45291,7 +45444,7 @@ struct Compiler {
         if (b.isConst)
           if (const auto at = std::find(envNames.begin(), envNames.end(), b.name); at != envNames.end())
             root.upvalIsConst[(size_t)(at - envNames.begin())] = b.isConst;
-    collectRefs(prog, root.capturedNames, false);
+    numberFunctions(prog, root);
     root.prog = prog;
     fc = &root;
     if (parentGlobal && !evalP->isStrict)
@@ -45579,7 +45732,7 @@ struct Compiler {
     }
     FnCtx* saved = fc;
     fc = &ctx;
-    if (ctx.boxAllLocals || ctx.capturedNames.count("<this>")) {
+    if (ctx.boxAllLocals || ctx.captures("<this>")) {
       ctx.thisCellSlot = allocLocal("<this>", true);
       emit(BcOp::AllocUpval, ctx.thisCellSlot);
       emitPushThis();
@@ -45760,7 +45913,11 @@ struct Compiler {
         Ast* bodyBlk = lp.parseFuncBody();  // it knows "use strict"
         Ast syn = *fnAst;
         syn.a = bodyBlk;
-        return compileFuncBody(&syn, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
+        syn.ext->uses = nullptr;  // the numbers in the body are its own
+        const size_t nuses = nameUses.size();
+        JSProto* p = compileFuncBody(&syn, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
+        nameUses.resize(nuses);
+        return p;
       }
       const std::string& ctxName = fnAst->str2();
       JSProto* p = newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str));
@@ -46006,13 +46163,16 @@ struct Compiler {
       ctx.upvalIsConst = lazyInfo->upvalIsConst;
       ctx.upvalMayTdz = lazyInfo->upvalMayTdz;
     }
-    for (const auto& par : fnAst->params()) {
-      collectRefs(par.pat, ctx.capturedNames, false);
-      collectRefs(par.def, ctx.capturedNames, false);
+    for (const auto& par : fnAst->params())
       if (hasDirectEval(par.def))
         ctx.boxAllLocals = true;
+    if (const AstExtra* ex = fnAst->ext; ex && ex->uses) {
+      ctx.uses = ex->uses;
+      ctx.usesFrom = ex->fnFirst + 1;
+      ctx.usesTo = ex->fnLast;
+    } else {
+      numberFunctions(fnAst, ctx);
     }
-    collectRefs(fnAst->a, ctx.capturedNames, false);
 
     FnCtx* saved = fc;
     fc = &ctx;
@@ -46043,7 +46203,7 @@ struct Compiler {
     OnFrame<std::vector<std::pair<u32, bool>>> paramSlots(&rt);
     for (size_t i = 0; i < fnAst->params().size(); i++) {
       bool cap = !fnAst->params()[i].pat &&
-                 (mappedArgs || ctx.boxAllLocals || ctx.capturedNames.count(fnAst->params()[i].name) != 0);
+                 (mappedArgs || ctx.boxAllLocals || ctx.captures(fnAst->params()[i].name));
       u32 s = allocLocal(fnAst->params()[i].pat ? "" : fnAst->params()[i].name, cap);
       paramSlots.push_back({s, cap});
     }
@@ -46057,8 +46217,8 @@ struct Compiler {
       }
     }
     // Box captured `this` if an inner arrow function references `this` (or allocate mutable `<this>` for derived constructors)
-    if (!ctx.isArrow && (ctx.boxAllLocals || ctx.capturedNames.count("<this>") || isDerivedCtor)) {
-      const bool capThis = ctx.boxAllLocals || ctx.capturedNames.count("<this>");
+    if (!ctx.isArrow && (ctx.boxAllLocals || ctx.captures("<this>") || isDerivedCtor)) {
+      const bool capThis = ctx.boxAllLocals || ctx.captures("<this>");
       const bool checked = isDerivedCtor && !callsSuperFirst(fnAst);
       auto store = [&](u32 slot, auto&& value) {
         if (capThis)
@@ -46087,7 +46247,7 @@ struct Compiler {
     if (!ctx.isArrow) {
       if (needArgs) {
         p->hasArguments = true;
-        bool capA = ctx.boxAllLocals || ctx.capturedNames.count("arguments") != 0;
+        bool capA = ctx.boxAllLocals || ctx.captures("arguments");
         u32 as = allocLocal("arguments", capA);
         if (mappedArgs) {
           deferredArgsSlot = as;
@@ -46116,7 +46276,7 @@ struct Compiler {
       if (needNT) {
         p->usesNewTarget = true;
         p->usesUserNewTarget = userNT;
-        bool capNT = ctx.boxAllLocals || ctx.capturedNames.count("<new.target>") != 0;
+        bool capNT = ctx.boxAllLocals || ctx.captures("<new.target>");
         u32 ns = allocLocal("<new.target>", capNT);
         if (capNT)
           emit(BcOp::AllocUpval, ns);
