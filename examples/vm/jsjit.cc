@@ -21360,17 +21360,40 @@ static JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromPtr(TAG_STR, rt->newString(out));
 }
 
-static JSVal natRegExpCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  OnFrame<std::string> pat(rt, (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : "");
-  OnFrame<std::string> fl(rt, (n > 1 && a[1] != JS_UNDEF) ? rt->toText(a[1]) : "");
-  if (n > 0) {
-    if (auto* src = asNativeVal<JSRegExp, NK_REGEXP>(a[0])) {
-      pat = src->patStr();
-      if (n < 2 || a[1] == JS_UNDEF)
-        fl = src->flagsStr();
-    }
+// ECMA-262 22.2.4.1; `th` is true for new
+static JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSVal roots[2] = {n > 0 ? a[0] : JS_UNDEF, n > 1 ? a[1] : JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  const bool isRe = isRegExpArg(rt, roots[0]);
+  if (isRe && th != JS_TRUE && roots[1] == JS_UNDEF && rt->getProp(roots[0], rt->propConstructor) == fromPtr(TAG_FUNC, rt->reCtor)) {
+    rt->gcTop = gf.prev;
+    return roots[0];
   }
-  return makeRegExpObj(rt, pat, fl);
+  OnFrame<std::string> pat(rt), fl(rt);
+  if (const auto* src = asNativeVal<JSRegExp, NK_REGEXP>(roots[0])) {
+    pat = src->patStr();
+    if (roots[1] == JS_UNDEF)
+      fl = src->flagsStr();
+  } else {
+    if (isRe) {
+      const JSVal like = roots[0];
+      JSVal hold = like;
+      GcFrame gfL{rt->gcTop, &hold, 1};
+      rt->gcTop = &gfL;
+      roots[0] = rt->getProp(like, rt->internProp("source"));
+      if (roots[1] == JS_UNDEF)
+        roots[1] = rt->getProp(like, rt->internProp("flags"));
+      rt->gcTop = gfL.prev;
+    }
+    if (roots[0] != JS_UNDEF)
+      pat = rt->toText(roots[0]);
+  }
+  if (roots[1] != JS_UNDEF)
+    fl = rt->toText(roots[1]);
+  const JSVal made = makeRegExpObj(rt, pat, fl);
+  rt->gcTop = gf.prev;
+  return made;
 }
 // For RegExp.$1 and the like
 static inline void recordLegacyReMatch(ReRun& run, size_t start, size_t end) {
@@ -90526,6 +90549,35 @@ const all = out.join("\n"), want = `2503 27 1
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// RegExp() by ECMA-262 22.2.4.1. The results are those of node
+static const char* kRegExpCtorScript = R"JS(
+var bad = "";
+{
+const out = [], log = (...a) => out.push(a.join(" ")), t = f => { try { return f(); } catch (e) { return e.name; } };
+const r = /a[/]b/gi; log(RegExp(r) === r, new RegExp(r) === r, RegExp(r, undefined) === r, RegExp(r, "g") === r, String(RegExp(r, "")), String(new RegExp(r)), String(new RegExp(r, "m")));
+const seen = []; const spy = (o, n) => new Proxy(o, { get(x, k) { seen.push(n + String(k)); return Reflect.get(x, k, x); } });
+const like = { [Symbol.match]: true, source: "x+", flags: "y", toString() { return "no"; } };
+log(new RegExp(like), RegExp(like, "g"), RegExp(spy(like, ".")), seen.splice(0)); log(new RegExp(spy(like, "."), "m"), seen.splice(0)); log(RegExp(spy(/q/u, "."), undefined), seen.splice(0));
+like.constructor = RegExp; log(RegExp(like) === like, new RegExp(like) === like, RegExp(like, "i") === like);
+const own = /w/g; own.toString = () => "never"; Object.defineProperty(own, "source", { value: "never" }); Object.defineProperty(own, "flags", { value: "y" }); log(new RegExp(own).source, new RegExp(own).flags, new RegExp(own, "s").flags);
+own[Symbol.match] = false; log(RegExp(own) === own, new RegExp(own).source); own.constructor = 1; own[Symbol.match] = true; log(RegExp(own) === own);
+log(new RegExp().source, new RegExp(undefined).source, new RegExp(null).source, t(() => new RegExp("a", false)), t(() => new RegExp("a", null)), t(() => new RegExp(Symbol())), t(() => new RegExp("a", "gg")), new RegExp(12).source, new RegExp([1, 2]).source);
+const ord = []; t(() => new RegExp({ toString() { ord.push("p"); return "("; } }, { toString() { ord.push("f"); return "g"; } })); log(ord);
+class R extends RegExp { } const s = new R(r); log(s instanceof R, s.source, s.flags, t(() => R("a")));
+const all = out.join("\n"), want = `true false true false /a[/]b/ /a[/]b/gi /a[/]b/m
+/x+/y /x+/g /x+/y .Symbol(Symbol.match),.constructor,.source,.flags
+/x+/m .Symbol(Symbol.match),.source
+/q/u .Symbol(Symbol.match),.constructor
+true false false
+w g s
+false w
+false
+(?:) (?:) null SyntaxError SyntaxError TypeError SyntaxError 12 1,2
+p,f
+true a[/]b gi TypeError`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101856,6 +101908,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
+    ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
