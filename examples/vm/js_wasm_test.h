@@ -524,6 +524,79 @@ function wasmFailed() {
   const got = out.join(' '), want = 'RuntimeError RuntimeError RuntimeError RuntimeError 105 220 RuntimeError  221 444 true 97,98 902 RuntimeError';
   return got === want ? "OK" : `got  ${got}\nwant ${want}`;
 }
+// Every operation on vectors, each on many inputs, against node. What is no operation does not validate. Any NaN is as good
+function wasmVectors() {
+  const leb = n => { const r = []; do { let b = n & 127; n >>>= 7; if (n) b |= 128; r.push(b); } while (n); return r; };
+  const sec = (id, b) => [id, ...leb(b.length), ...b];
+  const ld = o => [65, ...leb(o).length > 1 ? sleb(o) : sleb(o), 0xfd, 0, 4, 0];
+  function sleb(n) { const r = []; for (;;) { const b = n & 127; n >>= 7; if ((n === 0 && !(b & 64)) || (n === -1 && b & 64)) { r.push(b); return r; } r.push(b | 128); } }
+  const forms = { vv: [[...ld(0), ...ld(16)], 0], v: [[...ld(0)], 0], vi: [[...ld(0), 65, ...sleb(32), 40, 2, 0], 0], vvv: [[...ld(0), ...ld(16), ...ld(48)], 0], v2i: [[...ld(0)], 1] };
+  const mod = (sub, [args, toInt]) => {
+    const op = [0xfd, ...leb(sub)], one = toInt ? [65, ...sleb(64), ...args, ...op, 54, 2, 0] : [65, ...sleb(64), ...args, ...op, 0xfd, 11, 4, 0];
+    const body = [0, ...one, 11];
+    return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...sec(1, [1, 96, 0, 0]), ...sec(3, [1, 0]), ...sec(5, [1, 0, 1]), ...sec(7, [2, 1, 109, 2, 0, 1, 102, 0, 0]), ...sec(10, [1, ...leb(body.length), ...body])]);
+  };
+  let seed = 12345; const rnd = () => seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+  const inputs = [];
+  for (const w of [0, 0xffffffff, 0x80000000, 0x7fffffff, 0x80008000, 0x7fff7fff, 0x80808080, 0x7f7f7f7f, 1, 0x3f800000, 0xbf800000, 0x7f800000, 0x40490fdb]) for (const x of [0, 0xffffffff, 0x80000000, 0x7fffffff, 0x80008000, 0x80808080, 0x01010101, 0x40000000, 0xff800000]) inputs.push([w, x, w ^ x, w, x, w, x, x, 5, 0, 0, 0, w, w, x, 0]);
+  for (let i = 0; i < 400; i++) inputs.push(Array.from({ length: 16 }, () => rnd() >>> 0));
+  for (let i = 0; i < 100; i++) { const f = new Float32Array(16).map(() => (rnd() % 2000 - 1000) / 8); inputs.push([...new Uint32Array(f.buffer)]); const d = new Float64Array(8).map(() => (rnd() % 2000000 - 1000000) / 64); inputs.push([...new Uint32Array(d.buffer)]); }
+  const isF = s => (s >= 94 && s <= 95) || (s >= 224 && s <= 255) || s === 103 || s === 104 || s === 105 || s === 106 || s === 116 || s === 117 || s === 122 || s === 148 || (s >= 261 && s <= 272);
+  const dbl = s => (s >= 236 && s <= 247) || [95, 116, 117, 122, 148, 254, 255, 263, 264, 271, 272].includes(s);
+  const got = [];
+  for (let sub = 12; sub < 256; sub++) for (const f in forms) {
+    if ((sub >= 13 && sub < 14)) continue;
+    const b = mod(sub, forms[f]); let e; if (!WebAssembly.validate(b)) continue;
+    e = new WebAssembly.Instance(new WebAssembly.Module(b)).exports;
+    const m = new Uint32Array(e.m.buffer); let h = 0, bad = 0;
+    for (const round of [0, 1, 2]) { let g = 0;
+      for (const x of inputs) { m.set(x, 0); m[16] = m[17] = m[18] = m[19] = 0; for (let k = 0; k < 8; k++) e.f();
+        const f32 = new Float32Array(e.m.buffer, 64, 4), f64 = new Float64Array(e.m.buffer, 64, 2), nan = isF(sub) ? [...f32].map(v => v !== v | 0).concat([...f64].map(v => v !== v | 0)) : [];
+        for (let i = 0; i < 4; i++) { let v = m[16 + i]; if (isF(sub) && (nan[i] || (dbl(sub) && nan[4 + (i >> 1)]))) v = 7; g = (Math.imul(g, 31) + v) | 0; } }
+      if (round && g !== h) bad = 1; h = g; }
+    got.push(sub + ' ' + f + ' ' + h + (bad ? ' changes' : ''));
+  }
+  const want = `14 vv 1264454399,35 vv -1913962536,36 vv 1886237928,37 vv 1434795741,38 vv 647460340,39 vv 451442187,
+40 vv 1238777588,41 vv -479166795,42 vv -1266502196,43 vv -1462520349,44 vv -675184948,
+45 vv -64685611,46 vv 36961003,47 vv 2054576252,48 vv 767570018,49 vv -2017615249,50 vv -730609015,
+51 vv 1989890641,52 vv 702884407,53 vv -2082300860,54 vv -795294626,55 vv -1949808277,
+56 vv 1922083669,57 vv -685808745,58 vv -1156613497,59 vv -1687074882,60 vv -1216270130,
+61 vv 1659350274,62 vv 1188545522,63 vv 658084137,64 vv 1128888889,65 vv -849709973,66 vv 821985365,
+67 vv -1020304904,68 vv -1984925048,69 vv -1870014877,70 vv 1460332275,71 vv 796094304,
+72 vv -823818912,73 vv 2107479232,74 vv -1785043872,75 vv -1391393760,76 vv -988949568,
+77 v 414472856,78 vv -723211659,79 vv 281014195,80 vv 1357102780,81 vv 2080314439,82 vvv 287831467,
+83 v2i -1396909388,94 v 1014992392,95 v 1948747218,96 v 505785162,97 v 1039536344,98 v 1542995233,
+99 v2i 1326392630,100 v2i -2128704443,101 vv -394543167,102 vv 331650815,103 v -951264000,
+104 v -1060105362,105 v 1684645508,106 v -26243258,107 vi -1114097644,108 vi 750740298,
+109 vi -264733486,110 vv 1929888305,111 vv 951171150,112 vv -78654146,113 vv -1542007009,
+114 vv -1011660372,115 vv 670667595,116 v 682652105,117 v 1541557649,118 vv -1929017828,
+119 vv -1112865059,120 vv -1732058347,121 vv 1746756180,122 v 1550000515,123 vv -1788489078,
+124 v -1672720371,125 v -1449786867,126 v 128083935,127 v 127363039,128 v 1999077486,
+129 v -1682807336,130 vv -1811554260,131 v2i 310078164,132 v2i 438889797,133 vv 662101083,
+134 vv -2050261091,135 v 765527314,136 v 1358312377,137 v -1761030382,138 v -928987207,
+139 vi 405931284,140 vi -778023226,141 vi -1267306810,142 vv -51812047,143 vv -283213368,
+144 vv -200156713,145 vv 1964952351,146 vv 352761716,147 vv -886319774,148 v 320744764,
+149 vv 80990805,150 vv 1531578344,151 vv 444122310,152 vv -897687223,153 vv 189768811,
+155 vv -975599222,156 vv -1256385919,157 vv -1252730138,158 vv 620790401,159 vv -2065599770,
+160 v -431216542,161 v 442197464,163 v2i -1980042031,164 v2i -216302305,167 v -1676752366,
+168 v -2001820231,169 v -196228590,170 v 990422457,171 vi 504353044,172 vi -1166643548,
+173 vi 1018168996,174 vv 633891121,177 vv -1518286049,181 vv 921227861,182 vv -1646268640,
+183 vv -606961034,184 vv -2014807535,185 vv 1240852155,186 vv 461474419,188 vv -126102655,
+189 vv 1115558886,190 vv -349777023,191 vv 193270758,192 v -1820152461,193 v -390374763,
+195 v2i -1396909388,196 v2i 87228588,199 v -1476139146,200 v -1241889397,201 v 1348764265,
+202 v 1953400673,203 vi -1241021131,204 vi -1805613860,205 vi -1316336146,206 vv 1191458560,
+209 vv 45318012,213 vv -71975942,214 vv -1839628512,215 vv 1811903904,216 vv -928537152,
+217 vv -1554526240,218 vv 1526801632,219 vv 900812544,220 vv -598993022,221 vv -1740229222,
+222 vv 1318295555,223 vv -754437386,224 v -1090149589,225 v -1090149589,227 v 176715981,
+228 vv -2013077203,229 vv 1315485047,230 vv 1257190592,231 vv 579620405,232 vv -1636869957,
+233 vv 980048591,234 vv -2134816973,235 vv 482101575,236 v -1700789592,237 v -1700789592,
+239 v 1040480886,240 vv -1307473145,241 vv -689679449,242 vv 1346141365,243 vv -1437166562,
+244 vv -713953195,245 vv 508678006,246 vv -964260093,247 vv 258371108,248 v -604071944,
+249 v -1973151871,250 v 1204164220,251 v 1746702787,252 v -780193751,253 v -408874231,
+254 v 854390252,255 v 1586231736`.replace(/\n/g, '').split(',');
+  const wrong = got.filter(x => !want.includes(x)).concat(want.filter(x => !got.includes(x)));
+  return wrong.length ? wrong.slice(0, 9).join() : 'OK';
+}
 )JS";
 
 // The limit of time ends WebAssembly as it ends scripts; no handler on the way sees that
@@ -697,7 +770,7 @@ static bool testWasmApi(bool verifyIr) {
     rt.verifyIr = verifyIr;
     rt.jitEnabled = jit;
     rt.evalSource(kWasmApiTests, false);
-    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects", "wasmStrings", "wasmFailed"}) {
+    for (const char* name : {"wasmErrors", "wasmReferences", "wasmObjects", "wasmStrings", "wasmFailed", "wasmVectors"}) {
       const std::string got = rt.toString(rt.evalSource(std::string(name) + "()", true));
       if (got != "OK") {
         fprintf(stderr, "FAIL WebAssembly API (jit %d) %s: %s\n", (int)jit, name, got.c_str());
