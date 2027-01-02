@@ -17,6 +17,7 @@ struct Stale {
   Vec<u64> liveIn, liveOut, callIn, callOut, loopIn, loopOut;
   Vec<u8> open, every;  // left out of its middle; 2: in each round of its loop, which has no loops in it, 1: in some
   Vec<u32> loopOf;      // by block: that loop, from 1 on
+  Vec<u8> rare;         // entered from blocks that run far more often: clears at its start what its calls and later ones need
   struct Clear {
     u32 at, place;
   };
@@ -111,6 +112,23 @@ struct Stale {
     }
   }
 
+  bool canStart(u32 b) const {
+    const Vec<MInst>& is = f.blocks[b].insts;
+    return !f.blocks[b].isEhPad && is.n && is[0].op != OP_TABLE;
+  }
+  void rareBlocks() {
+    const double FAR = 16;
+    const Vec<double>& freq = blockFreqs(f).freq;
+    const Preds& preds = blockPreds(f);
+    rare.assign(nb, 0);
+    for (u32 b = 1; b < nb; b++) {
+      bool far = false;
+      for (u32 p : preds[b])
+        far |= freq[p] > freq[b] * FAR;
+      rare[b] = far && every[b] != 2 && canStart(b);
+    }
+  }
+
   void solve() {
     Vec<u64> gen, kill, cgen, lgen, ckill, lkill;
     for (Vec<u64>* v : {&gen, &kill, &cgen, &lgen, &ckill, &lkill})
@@ -143,7 +161,20 @@ struct Stale {
       }
     }
     solveLiveness(f, W, gen, kill, liveIn, &liveOut);
-    solveLiveness(f, W, cgen, ckill, callIn, &callOut);
+    // The blocks before a rare one do not see what it asks for
+    Vec<u64> seenGen, seenKill;
+    seenGen.resize((size_t)nb * W);
+    seenKill.resize((size_t)nb * W);
+    for (u32 b = 0; b < nb; b++)
+      for (size_t k = (size_t)b * W; k < (size_t)(b + 1) * W; k++) {
+        seenGen[k] = rare[b] ? 0 : cgen[k];
+        seenKill[k] = rare[b] ? ~0ull : ckill[k];
+      }
+    solveLiveness(f, W, seenGen, seenKill, callIn, &callOut);
+    for (u32 b = 0; b < nb; b++)
+      if (rare[b])
+        for (size_t k = (size_t)b * W; k < (size_t)(b + 1) * W; k++)
+          callIn[k] = cgen[k] | (callOut[k] & ~ckill[k]);
     solveLiveness(f, W, lgen, lkill, loopIn, &loopOut);
   }
 
@@ -251,6 +282,7 @@ struct Stale {
   void run() {
     places();
     loops();
+    rareBlocks();
     solve();
     const DomTree& dom = blockDominators(f);
     const Preds& preds = blockPreds(f);
@@ -267,8 +299,7 @@ struct Stale {
       within(b, xg.p + (size_t)b * W, xk.p + (size_t)b * W);
       for (const Clear& c : clears)
         all.push(c);
-      const Vec<MInst>& is = f.blocks[b].insts;
-      if (!f.blocks[b].isEhPad && is.n && is[0].op != OP_TABLE)
+      if (canStart(b))
         for (u32 w = 0; w < W; w++) {
           size_t k = (size_t)b * W + w;
           mask[k] = track[w] & ~liveIn[k] & (every[b] == 2 ? loopIn : callIn)[k];
