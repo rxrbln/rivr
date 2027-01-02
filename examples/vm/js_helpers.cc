@@ -379,15 +379,13 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         return a;
       u32 tot = sa->len + sb->len;
       if (tot >= 2u && tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
-        u64 w = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(sb->data, sb->len), sb->len);
-        u64 key = w | ((u64)tot << 56);
-        size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-        if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
-          return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+        u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(sb->data, sb->len), sb->len) | ((u64)tot << 56);
+        auto& ent = rt->shortStrCache->atKey(key);
+        if (__builtin_expect(ent.key == key, 1))
+          return fromPtr(TAG_STR, ent.val);
         if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
           JSString* s = rt->newStringConcatRaw(sa, sb->data, sb->len, true, a, b);
-          rt->shortStrCache->entries[ci].key = key;
-          rt->shortStrCache->entries[ci].s = s;
+          ent = {key, s};
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
@@ -431,14 +429,13 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         u32 tot = sa->len + nlen;
         if (__builtin_expect(tot <= 7u && (sa->flags & STR_ASCII), 1)) {
           u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, nw, nlen) | ((u64)tot << 56);
-          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-          if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
-            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          auto& ent = rt->shortStrCache->atKey(key);
+          if (__builtin_expect(ent.key == key, 1))
+            return fromPtr(TAG_STR, ent.val);
           if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
             storeSmallNum4(nbuf, nw, nlen);
             JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
-            rt->shortStrCache->entries[ci].key = key;
-            rt->shortStrCache->entries[ci].s = s;
+            ent = {key, s};
             rt->shortStrCacheDirty = true;
             return fromPtr(TAG_STR, s);
           }
@@ -451,12 +448,11 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         u32 tot = sa->len + nlen;
         if (tot <= 7u && (sa->flags & STR_ASCII)) {
           u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(nbuf, nlen), nlen) | ((u64)tot << 56);
-          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-          if (rt->shortStrCache->entries[ci].key == key)
-            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          auto& ent = rt->shortStrCache->atKey(key);
+          if (ent.key == key)
+            return fromPtr(TAG_STR, ent.val);
           JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
-          rt->shortStrCache->entries[ci].key = key;
-          rt->shortStrCache->entries[ci].s = s;
+          ent = {key, s};
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
@@ -901,36 +897,27 @@ JSVal js_try_enter(JSRuntime* rt, ErrFrame* ef, JSProto* p, uintptr_t region) {
 }
 
 void JSRuntime::reconcileJitPatchSites(JitImage& img) {
-  auto refresh = [&](Sym s) {
+  VmPatchIndex::reconcile(img, [&](Sym s) -> void* {
     const char* nm = S(s);
     if (!nm || nm[0] != 'j' || nm[1] != 's' || nm[2] != '_' || nm[3] != 'p' || (nm[4] != 'e' && nm[4] != 'f') || nm[5] != '_')
-      return;
+      return nullptr;
     u32 id = 0;
     for (const char* p = nm + 6; *p; p++) {
       if (*p < '0' || *p > '9')
-        return;
+        return nullptr;
       id = id * 10u + (u32)(*p - '0');
     }
     if (id >= protos.size())
-      return;
+      return nullptr;
     JSProto* tp = protos[id].get();
     if (!tp)
-      return;
-    if (nm[4] == 'e') {
-      void* target = tp->jitEntry ? (void*)tp->jitEntry : (void*)&js_call_reenter;
-      img.patchCallSym(s, target);
-    } else {
-      void* target = (tp->jitFast && tp->jitFastFixed)
-                         ? tp->jitFast
-                         : (tp->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[tp->nparams] : nullptr);
-      if (target)
-        img.patchCallSym(s, target);
-    }
-  };
-  for (const auto& e : img.extGot)
-    refresh(e.first);
-  for (const auto& e : img.extRel32)
-    refresh(e.first);
+      return nullptr;
+    if (nm[4] == 'e')
+      return tp->jitEntry ? (void*)tp->jitEntry : (void*)&js_call_reenter;
+    return (tp->jitFast && tp->jitFastFixed)
+               ? tp->jitFast
+               : (tp->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[tp->nparams] : nullptr);
+  });
 }
 
 void JSRuntime::dropDeadFunctions() {
@@ -1195,15 +1182,18 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
       JSVal curV = rt->globals[gid];
       rt->globalSpecFail[gid] |= (!isNum(curV) ? 3u : (!isInt32Val(curV) ? 1u : 3u));
     }
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);
   } else if (isTaOobDeopt && !proto->sawTaOob) {
     proto->sawTaOob = true;
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);
   } else if (!isIcDeopt && !isTaOobDeopt && !isGlobSpecDeopt && !proto->noHoistObj) {
     proto->noHoistObj = true;
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
   }
   // The rest runs in the interpreter, a loop until there is code for what it meets now. Each exit from that is one more
   // frame here, so the next code is made after twice as many rounds, see osrEntryAt()
@@ -1299,90 +1289,99 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
         }
       }
     }
-    proto->correctedNo = ++rt->jitNo;
-    u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
-    bool hadEntry = (proto->jitEntry != nullptr);
-    bool largeApp = (rt->protos.size() >= 600u);
-    u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
-                    ? 6u
-                    : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
-                                : (rt->protos.size() >= 480u ? 2u : 6u));
-    bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
-    if (forceGlobalNoSpec && !proto->noSpecDeopt) {
-      proto->noSpecDeopt = true;
-      ++proto->jitProtoEpoch;
-      rt->dropJitLoops(proto);
-    }
-    bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
-    if (retryNoHoist) {
-      proto->noHoistObj = true;
-      ++proto->jitProtoEpoch;
-    }
-    if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
-      bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
-                        rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
-      if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
-        if (proto->deoptCount > 0)
-          proto->deoptCount--;
-      } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
+    if (proto->asyncQueued) {
+      if (rt->jitCodeReady())
+        rt->installAsyncJit();
+    } else {
+      proto->correctedNo = ++rt->jitNo;
+      u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
+      proto->deoptState.recordDeopt(resumePc);
+      bool hadEntry = (proto->jitEntry != nullptr);
+      bool largeApp = (rt->protos.size() >= 600u);
+      u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
+                      ? 6u
+                      : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
+                                  : (rt->protos.size() >= 480u ? 2u : 6u));
+      bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
+      if (forceGlobalNoSpec && !proto->noSpecDeopt) {
         proto->noSpecDeopt = true;
-        rt->dropJitEntry(proto);
+        ++proto->jitProtoEpoch;
         rt->dropJitLoops(proto);
-        if (!hadEntry && dc == 1u) {
-          u32 cascaded = 0;
-          for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-            JSProto* caller = proto->batchCallers[ci];
-            if (!caller || caller == proto)
-              continue;
-            if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+      }
+      bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
+      if (retryNoHoist) {
+        proto->noHoistObj = true;
+        ++proto->jitProtoEpoch;
+      }
+      if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
+        bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
+                          rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
+        if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
+          if (proto->deoptCount > 0)
+            proto->deoptCount--;
+        } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
+          proto->noSpecDeopt = true;
+          rt->restoreBaselineOrDrop(proto);
+          rt->dropJitLoops(proto);
+          // Suppress immediate caller-batch recompile storms on the first miss (hysteresis via VmDeoptState).
+          if (!hadEntry && proto->deoptState.shouldCascadeCallers(2u, 2u)) {
+            proto->deoptState.noteCascade();
+            u32 cascaded = 0;
+            for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+              JSProto* caller = proto->batchCallers[ci];
+              if (!caller || caller == proto)
+                continue;
+              if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+                if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+                  if (largeApp)
+                    caller->icRecompiles++;
+                  cascaded++;
+                }
+              } else if (!caller->jitEntry) {
+                rt->dropJitLoops(caller);
+              }
+            }
+          }
+        }
+      }
+      if ((dc == maxDc || (!hadEntry && dc == 2u)) && proto->deoptState.shouldCascadeCallers(2u, 2u)) {
+        proto->deoptState.noteCascade();
+        u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
+        u32 maxCascCnt = largeApp ? 2u : 4u;
+        u32 cascaded = 0;
+        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+          JSProto* caller = proto->batchCallers[ci];
+          if (caller && caller != proto)
+            rt->dropJitLoops(caller);
+          if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
+              caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
+              (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
+            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+              caller->icRecompiles++;
+              cascaded++;
+            }
+          }
+        }
+      } else if (dc == 16u) {
+        proto->noSpecDeopt = true;
+        proto->noHoistObj = true;
+        rt->restoreBaselineOrDrop(proto);
+        rt->dropJitLoops(proto);
+        u32 cascaded = 0;
+        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+          JSProto* caller = proto->batchCallers[ci];
+          if (caller && caller != proto) {
+            rt->dropJitLoops(caller);
+            if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
+                (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
               if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
                 if (largeApp)
                   caller->icRecompiles++;
                 cascaded++;
               }
-            } else if (!caller->jitEntry) {
-              rt->dropJitLoops(caller);
+            } else if (!rt->restoreBaselineOrDrop(caller)) {
+              rt->dropJitCode(caller);
             }
-          }
-        }
-      }
-    }
-    if (dc == maxDc || (!hadEntry && dc == 2u)) {
-      u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
-      u32 maxCascCnt = largeApp ? 2u : 4u;
-      u32 cascaded = 0;
-      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-        JSProto* caller = proto->batchCallers[ci];
-        if (caller && caller != proto)
-          rt->dropJitLoops(caller);
-        if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
-            caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
-            (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
-          if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-            caller->icRecompiles++;
-            cascaded++;
-          }
-        }
-      }
-    } else if (dc == 16u) {
-      proto->noSpecDeopt = true;
-      proto->noHoistObj = true;
-      rt->dropJitEntry(proto);
-      rt->dropJitLoops(proto);
-      u32 cascaded = 0;
-      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-        JSProto* caller = proto->batchCallers[ci];
-        if (caller && caller != proto) {
-          rt->dropJitLoops(caller);
-          if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
-              (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
-            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-              if (largeApp)
-                caller->icRecompiles++;
-              cascaded++;
-            }
-          } else {
-            rt->dropJitCode(caller);
           }
         }
       }
@@ -2105,15 +2104,24 @@ JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v) {
     return JS_UNDEF;
   JSArray* a = asPtr<JSArray>(arr);
   rt->invalidateArrVal(a);
+  auto ensureRooted = [&]() {
+    if (a->len < a->cap)
+      return;
+    JSVal roots[2] = {arr, v};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    rt->arrEnsure(a, a->len + 1, true);
+    rt->gcTop = gf.prev;
+  };
   if (a->flags & ARR_I32) {
     if (isInt32Val(v)) {
-      rt->arrEnsure(a, a->len + 1);
+      ensureRooted();
       reinterpret_cast<int32_t*>(a->data)[a->len++] = (int32_t)asNum(v);
       return fromNum((double)a->len);
     }
     rt->arrUnpackI32(a);
   }
-  rt->arrEnsure(a, a->len + 1);
+  ensureRooted();
   a->data[a->len++] = v;
   a->flags |= arrValFlags(v);
   JSRuntime::wbArrVal(a, v);
@@ -2318,12 +2326,12 @@ uintptr_t js_arr_copy_i32(JSRuntime* rt, JSVal dstVal, JSVal srcVal, JSVal ctrVa
 #endif
   }
   u64 key = 0;
-  size_t ci = 0;
+  JSRuntime::ShortStrEnt* ent = nullptr;
   if (n <= 7) {
     key = w | ((u64)n << 56);
-    ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-    if (rt->shortStrCache->entries[ci].key == key)
-      return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+    ent = &rt->shortStrCache->atKey(key);
+    if (ent->key == key)
+      return fromPtr(TAG_STR, ent->val);
   }
   u32 h = vmHashShort8(hw, n);
   JSString* s = allocStrFast(rt);
@@ -2335,9 +2343,8 @@ uintptr_t js_arr_copy_i32(JSRuntime* rt, JSVal dstVal, JSVal srcVal, JSVal ctrVa
   s->hash = h;
   s->flags = GC_LIVE | STR_ASCII | STR_HAS_HASH;
   s->cachedPid = ~0u;
-  if (n <= 7) {
-    rt->shortStrCache->entries[ci].key = key;
-    rt->shortStrCache->entries[ci].s = s;
+  if (ent) {
+    *ent = {key, s};
     rt->shortStrCacheDirty = true;
   }
   return fromPtr(TAG_STR, s);

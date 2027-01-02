@@ -2,6 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/jit.h"
+#include "examples/vm/vm_diskcache.h"
+#include "examples/vm/vm_safepoint.h"
+#include "examples/vm/vm_watchpoint.h"
 #include "codegen/link.h"
 #include "codegen/target.h"
 #include "comp/abi.h"
@@ -3032,6 +3035,646 @@ static bool testUltraCodegenOpts(Target& T) {
   return true;
 }
 
+#ifndef _WIN32
+static bool testStrTabConcurrent() {
+  struct Ctx {
+    std::atomic<bool> start{false};
+    std::atomic<bool> failed{false};
+    Sym sharedBase = 0;
+  };
+  struct Arg {
+    Ctx* ctx;
+    int tid;
+  };
+  Ctx ctx;
+  ctx.sharedBase = strtab.intern("strtab_hot_shared_0");
+  auto fn = [](void* p) -> void* {
+    Arg* a = (Arg*)p;
+    Ctx* c = a->ctx;
+    int tid = a->tid;
+    while (!c->start.load(std::memory_order_acquire)) {
+    }
+    char buf[64];
+    for (int i = 0; i < 2000; i++) {
+      Sym s0 = strtab.intern("strtab_hot_shared_0");
+      if (s0 != c->sharedBase) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+      int n = snprintf(buf, sizeof buf, "strtab_shared_%d", i & 255);
+      Sym s1 = strtab.intern(buf, (u32)n);
+      if (std::string_view(S(s1)) != std::string_view(buf, (size_t)n)) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+      n = snprintf(buf, sizeof buf, "strtab_t%d_u%d", tid, i);
+      Sym s2 = strtab.intern(buf, (u32)n);
+      if (std::string_view(S(s2)) != std::string_view(buf, (size_t)n) || strtab.intern(buf, (u32)n) != s2) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+    }
+    return nullptr;
+  };
+  pthread_t th[4];
+  Arg args[4];
+  for (int t = 0; t < 4; t++) {
+    args[t] = Arg{&ctx, t};
+    if (pthread_create(&th[t], nullptr, fn, &args[t]) != 0)
+      return false;
+  }
+  ctx.start.store(true, std::memory_order_release);
+  for (int t = 0; t < 4; t++)
+    pthread_join(th[t], nullptr);
+  if (ctx.failed.load()) {
+    fprintf(stderr, "testStrTabConcurrent failed\n");
+    return false;
+  }
+  return true;
+}
+#endif
+
+static intptr_t symTabHelperA(intptr_t x) { return x * 3 + 1; }
+static intptr_t symTabHelperB(intptr_t x) { return x * 5 + 2; }
+static intptr_t symTabHelperC(intptr_t x) { return x + 99; }
+
+static bool testJitSymTableAndReclaim(Target& T) {
+  JitSymTable symTab;
+  char nameBuf[64][32];
+  for (int i = 0; i < 64; i++) {
+    snprintf(nameBuf[i], sizeof nameBuf[i], "dummy_host_sym_%d", i);
+    symTab.add(nameBuf[i], (void*)&symTabHelperA, true);
+  }
+  symTab.add("symtab_fn", (void*)&symTabHelperA, true);
+  symTab.add("symtab_fn", (void*)&symTabHelperB, true);  // duplicate: first wins
+  symTab.add("symtab_ovr", (void*)&symTabHelperA, true);
+
+  JitCodeCache cache;
+  cache.chunkBytes = 256ull << 10;
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.jitFast = true;
+
+  auto compileAndRun = [&](intptr_t arg, const Vec<JitSym>* overrides, intptr_t want, std::unique_ptr<JitImage>& outImg,
+                           Obj& outObj) -> bool {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    IRFunc* e1 = addFunc(M, "symtab_fn", IT_W, {IT_W}, false);
+    IRFunc* e2 = addFunc(M, "symtab_ovr", IT_W, {IT_W}, false);
+    IRFunc* f = addFunc(M, "caller", IT_W, {IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* x = f->emitEnd(b, Op::Arg, IT_W);
+    x->imm = 0;
+    Inst* c1 = f->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, x);
+    c1->imm = e1->index;
+    Inst* c2 = f->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, c1);
+    c2->imm = e2->index;
+    f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, c2);
+    outImg = std::make_unique<JitImage>();
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, *outImg, outObj, &err, overrides, nullptr, &cache, &symTab)) {
+      fprintf(stderr, "testJitSymTableAndReclaim compile failed: %s\n", err.c_str());
+      return false;
+    }
+    auto fn = (intptr_t (*)(intptr_t))outImg->lookup(outObj, "caller");
+    if (!fn || fn(arg) != want) {
+      fprintf(stderr, "testJitSymTableAndReclaim got %lld want %lld\n", fn ? (long long)fn(arg) : -1ll, (long long)want);
+      return false;
+    }
+    return true;
+  };
+
+  {
+    std::unique_ptr<JitImage> img;
+    Obj o;
+    if (!compileAndRun(10, nullptr, 94, img, o))
+      return false;
+    Vec<JitSym> ovr;
+    ovr.push(JitSym{"symtab_ovr", (void*)&symTabHelperC, true});
+    std::unique_ptr<JitImage> img2;
+    Obj o2;
+    if (!compileAndRun(10, &ovr, 130, img2, o2))
+      return false;
+  }
+
+  std::unique_ptr<JitImage> ring[8];
+  Obj ringObj[8];
+  for (int i = 0; i < 300; i++) {
+    int slot = i & 7;
+    ring[slot].reset();
+    if (!compileAndRun(i & 31, nullptr, ((i & 31) * 3 + 1) * 3 + 1, ring[slot], ringObj[slot]))
+      return false;
+  }
+  for (int i = 0; i < 8; i++)
+    ring[i].reset();
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+  if (cache.chunks.n > 1) {
+    fprintf(stderr, "testJitSymTableAndReclaim: cache leaked chunks (%u)\n", cache.chunks.n);
+    return false;
+  }
+  if (cache.chunks.n == 1 && (cache.chunks[0].used != 0 || cache.freeList.n != 0)) {
+    fprintf(stderr, "testJitSymTableAndReclaim: incomplete reclamation (used=%llu free=%u)\n",
+            (unsigned long long)cache.chunks[0].used, cache.freeList.n);
+    return false;
+  }
+#endif
+  return true;
+}
+
+static bool testBaselineRegallocMultiArch(Target& hostT) {
+  auto buildStressModule = [](IRModule& M, Target& T) {
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    IRFunc* helper = addFunc(M, "base_helper", IT_W, {IT_W, IT_W}, false);
+    IRFunc* f = addFunc(M, "base_stress", IT_W, {IT_W, IT_W, IT_F64}, true);
+    Block* entry = f->newBlock(nullptr);
+    Block* loop = f->newBlock(nullptr);
+    Block* body = f->newBlock(nullptr);
+    Block* done = f->newBlock(nullptr);
+    Inst* n = f->emitEnd(entry, Op::Arg, IT_W);
+    n->imm = 0;
+    Inst* seed = f->emitEnd(entry, Op::Arg, IT_W);
+    seed->imm = 1;
+    Inst* fseed = f->emitEnd(entry, Op::Arg, IT_F64);
+    fseed->imm = 2;
+    Inst* c0 = f->emitConstEnd(entry, 0, IT_W);
+    Inst* cross[12];
+    for (int k = 0; k < 12; k++)
+      cross[k] = f->emitEnd(entry, Op::Add, IT_W, IRFunc::zeroLoc, seed, f->emitConstEnd(entry, k + 1, IT_W));
+    irEmitBr(f, entry, loop, IRFunc::zeroLoc);
+
+    Inst* phiI = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* phiAcc = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* phiF = f->emitEnd(loop, Op::Phi, IT_F64);
+    addArg(phiI, c0);
+    addArg(phiAcc, c0);
+    addArg(phiF, fseed);
+    Inst* cmp = f->emitEnd(loop, Op::LtS, IT_W, IRFunc::zeroLoc, phiI, n);
+    irEmitCondBr(f, loop, cmp, body, done, IRFunc::zeroLoc);
+
+    Inst* loc[18];
+    for (int k = 0; k < 18; k++)
+      loc[k] = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiI, cross[k % 12]);
+    Inst* call = f->emitEnd(body, Op::Call, IT_W, IRFunc::zeroLoc, loc[0], loc[1]);
+    call->imm = helper->index;
+    Inst* sum = call;
+    for (int k = 0; k < 18; k++)
+      sum = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, sum, loc[k]);
+    Inst* nextAcc = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiAcc, sum);
+    Inst* nextF = f->emitEnd(body, Op::FAdd, IT_F64, IRFunc::zeroLoc, phiF, fseed);
+    Inst* nextI = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiI, f->emitConstEnd(body, 1, IT_W));
+    irEmitBr(f, body, loop, IRFunc::zeroLoc);
+    addArg(phiI, nextI);
+    addArg(phiAcc, nextAcc);
+    addArg(phiF, nextF);
+
+    Inst* fi = f->emitEnd(done, Op::FToI, IT_W, IRFunc::zeroLoc, phiF);
+    fi->sign = true;
+    Inst* res = f->emitEnd(done, Op::Add, IT_W, IRFunc::zeroLoc, phiAcc, fi);
+    for (int k = 0; k < 12; k++)
+      res = f->emitEnd(done, Op::Add, IT_W, IRFunc::zeroLoc, res, cross[k]);
+    f->emitEnd(done, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+  };
+
+  const char* archs[] = {"x86-64", "arm64", "ppc", "rv64"};
+  for (const char* name : archs) {
+    Target* T = targetByName(name);
+    if (!T)
+      continue;
+    IRModule M;
+    buildStressModule(M, *T);
+    CompileOptions opt;
+    opt.optLevel = 0;
+    opt.baseline = true;
+    opt.verifyIr = true;
+    opt.verifyMir = true;
+    Obj o;
+    compileIR(M, *T, opt, o, false);
+    if (!o.text.n) {
+      fprintf(stderr, "testBaselineRegallocMultiArch(%s): empty text\n", name);
+      return false;
+    }
+  }
+
+  IRModule M;
+  buildStressModule(M, hostT);
+  CompileOptions opt;
+  opt.optLevel = 0;
+  opt.baseline = true;
+  opt.verifyIr = true;
+  opt.verifyMir = true;
+  Vec<JitSym> syms;
+  syms.push(JitSym{"base_helper", (void*)+[](intptr_t a, intptr_t b) -> intptr_t { return a ^ b; }, true});
+  JitCodeCache cache;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, hostT, opt, img, o, &err, &syms, nullptr, &cache)) {
+    fprintf(stderr, "testBaselineRegallocMultiArch(host) failed: %s\n", err.c_str());
+    return false;
+  }
+  auto fn = (intptr_t (*)(intptr_t, intptr_t, double))img.lookup(o, "base_stress");
+  if (!fn)
+    return false;
+  intptr_t n = 10, seed = 7;
+  double fseed = 1.5;
+  intptr_t want = 0;
+  double fsum = fseed;
+  for (intptr_t i = 0; i < n; i++) {
+    intptr_t l0 = i + seed + 1, l1 = i + seed + 2;
+    intptr_t s = l0 ^ l1;
+    for (int k = 0; k < 18; k++)
+      s += i + seed + (k % 12) + 1;
+    want += s;
+    fsum += fseed;
+  }
+  want += (intptr_t)fsum;
+  for (int k = 0; k < 12; k++)
+    want += seed + k + 1;
+  intptr_t got = fn(n, seed, fseed);
+  if (got != want) {
+    fprintf(stderr, "testBaselineRegallocMultiArch(host): got %lld want %lld\n", (long long)got, (long long)want);
+    return false;
+  }
+  return true;
+}
+
+static VmSafepointRegistry* gNovelSpReg = nullptr;
+static VmSafepointAnchor* gNovelSpTop = nullptr;
+static std::vector<uint64_t> gNovelSpSeen;
+static uint64_t novelGcProbe(uint64_t a0, uint64_t a1, uint64_t, uint64_t) {
+  gNovelSpSeen.clear();
+  if (gNovelSpReg)
+    gNovelSpReg->walkAnchorChain(gNovelSpTop, [](uint64_t v) { gNovelSpSeen.push_back(v); });
+  return a0 + a1;
+}
+static intptr_t novelHybridStackProbe(uintptr_t spTop) {
+  VmCpuRegs regs;
+  vmCaptureCalleeSavedRegs(regs);
+  volatile int anchor = 0;
+  uintptr_t lo = (uintptr_t)&anchor;
+  uintptr_t hi = spTop;
+  gNovelSpSeen.clear();
+  if (gNovelSpReg && lo < hi)
+    gNovelSpReg->scanStackHybrid(
+        lo, hi, regs,
+        [](uint64_t v) { gNovelSpSeen.push_back(v); },
+        [](uintptr_t) {});
+  return (intptr_t)gNovelSpSeen.size();
+}
+static intptr_t novelDiskHostAdd(intptr_t a, intptr_t b) { return a * 11 + b; }
+
+static bool testNovelJitTechniques(Target& T) {
+  // 1. Multi-frame precise Op::Safepoint stackmaps (VmSafepointRegistry + vmSafepointCall4 + CFI unwind + hybrid scan)
+  if (vmSafepointBridgeSupported() && T.elfMachine == EM_X86_64) {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+
+    IRFunc* spCall4 = addFunc(M, "vm_sp_call4", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, false);
+    IRFunc* hybridProbe = addFunc(M, "hybrid_probe", IT_W, {IT_W}, false);
+
+    // inner(a0..a5): holds 8 live values across vmSafepointCall4(novelGcProbe) -> Op::Safepoint(202)
+    IRFunc* inner = addFunc(M, "sp_inner", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    inner->noinline = true;
+    {
+      Block* b = inner->newBlock(nullptr);
+      Inst* a[6];
+      for (u32 i = 0; i < 6; i++) {
+        a[i] = inner->emitEnd(b, Op::Arg, IT_W);
+        a[i]->imm = i;
+      }
+      Inst* d0 = inner->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[0], a[1]);
+      Inst* d1 = inner->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[2], a[3]);
+      Inst* c = inner->emitEnd(b, Op::Call, IT_W);
+      c->imm = spCall4->index;
+      addArg(c, a[0]);
+      addArg(c, a[1]);
+      addArg(c, inner->emitConstEnd(b, 0, IT_W));
+      addArg(c, inner->emitConstEnd(b, 0, IT_W));
+      addArg(c, inner->emitConstEnd(b, (i64)(uintptr_t)&novelGcProbe, IT_W));
+      addArg(c, inner->emitConstEnd(b, (i64)(uintptr_t)&gNovelSpTop, IT_W));
+      Inst* sp = inner->emitEnd(b, Op::Safepoint, IT_VOID);
+      sp->imm = 202;
+      for (u32 i = 0; i < 6; i++)
+        addArg(sp, a[i]);
+      addArg(sp, d0);
+      addArg(sp, d1);
+      Inst* sum = c;
+      for (u32 i = 0; i < 6; i++)
+        sum = inner->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, a[i]);
+      sum = inner->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, d0);
+      sum = inner->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, d1);
+      inner->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, sum);
+    }
+
+    // outer(x0..x5): holds 8 distinct roots across Call(inner) -> Op::Safepoint(101)
+    IRFunc* outer = addFunc(M, "sp_outer", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    {
+      Block* b = outer->newBlock(nullptr);
+      Inst* x[6];
+      for (u32 i = 0; i < 6; i++) {
+        x[i] = outer->emitEnd(b, Op::Arg, IT_W);
+        x[i]->imm = i;
+      }
+      Inst* y0 = outer->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, x[0], outer->emitConstEnd(b, 1000, IT_W));
+      Inst* y1 = outer->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, x[1], outer->emitConstEnd(b, 2000, IT_W));
+      Inst* c = outer->emitEnd(b, Op::Call, IT_W);
+      c->imm = inner->index;
+      for (u32 i = 0; i < 6; i++)
+        addArg(c, outer->emitConstEnd(b, (i64)(5000 + i), IT_W));
+      Inst* sp = outer->emitEnd(b, Op::Safepoint, IT_VOID);
+      sp->imm = 101;
+      for (u32 i = 0; i < 6; i++)
+        addArg(sp, x[i]);
+      addArg(sp, y0);
+      addArg(sp, y1);
+      Inst* sum = c;
+      for (u32 i = 0; i < 6; i++)
+        sum = outer->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, x[i]);
+      sum = outer->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, y0);
+      sum = outer->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, y1);
+      outer->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, sum);
+    }
+
+    // hybrid_fn(spTop, v0..v4): tests JVM-style hybrid scanStackHybrid
+    IRFunc* hfn = addFunc(M, "sp_hybrid", IT_W, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+    {
+      Block* b = hfn->newBlock(nullptr);
+      Inst* a[6];
+      for (u32 i = 0; i < 6; i++) {
+        a[i] = hfn->emitEnd(b, Op::Arg, IT_W);
+        a[i]->imm = i;
+      }
+      Inst* s0 = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[1], a[2]);
+      Inst* s1 = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[3], a[4]);
+      Inst* s2 = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, a[4], a[5]);
+      Inst* c = hfn->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, a[0]);
+      c->imm = hybridProbe->index;
+      Inst* sp = hfn->emitEnd(b, Op::Safepoint, IT_VOID);
+      sp->imm = 303;
+      for (u32 i = 1; i < 6; i++)
+        addArg(sp, a[i]);
+      addArg(sp, s0);
+      addArg(sp, s1);
+      addArg(sp, s2);
+      Inst* sum = c;
+      for (u32 i = 1; i < 6; i++)
+        sum = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, a[i]);
+      sum = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, s0);
+      sum = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, s1);
+      sum = hfn->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, sum, s2);
+      hfn->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, sum);
+    }
+
+    Vec<JitSym> syms;
+    syms.push(JitSym{"vm_sp_call4", (void*)&vmSafepointCall4, true});
+    syms.push(JitSym{"hybrid_probe", (void*)&novelHybridStackProbe, true});
+    CompileOptions opt;
+    opt.optLevel = 2;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err, &syms))
+      return fprintf(stderr, "testNovelJitTechniques(safepoint) compile failed: %s\n", err.c_str()), false;
+
+    VmSafepointRegistry reg;
+    reg.registerImage(img, o);
+    gNovelSpReg = &reg;
+    gNovelSpTop = nullptr;
+
+    auto fnOuter = (intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))img.lookup(o, "sp_outer");
+    if (!fnOuter)
+      return fprintf(stderr, "testNovelJitTechniques: missing sp_outer\n"), false;
+    fnOuter(11, 22, 33, 44, 55, 66);
+    if (gNovelSpTop != nullptr || reg.stats.preciseFrames != 2 || gNovelSpSeen.size() != 16 ||
+        reg.stats.preciseRegRoots == 0 || reg.stats.preciseSlotRoots == 0) {
+      gNovelSpReg = nullptr;
+      return fprintf(stderr, "testNovelJitTechniques(safepoint): frames=%llu seen=%zu regs=%llu slots=%llu\n",
+                     (unsigned long long)reg.stats.preciseFrames, gNovelSpSeen.size(),
+                     (unsigned long long)reg.stats.preciseRegRoots, (unsigned long long)reg.stats.preciseSlotRoots),
+             false;
+    }
+    const uint64_t expected[16] = {5000, 5001, 5002, 5003, 5004, 5005, 10001, 10005,
+                                   11, 22, 33, 44, 55, 66, 1011, 2022};
+    for (uint64_t want : expected) {
+      bool found = false;
+      for (uint64_t got : gNovelSpSeen)
+        if (got == want) {
+          found = true;
+          break;
+        }
+      if (!found) {
+        gNovelSpReg = nullptr;
+        return fprintf(stderr, "testNovelJitTechniques(safepoint): missing exact root %llu\n",
+                       (unsigned long long)want),
+               false;
+      }
+    }
+
+    // Verify JVM-style hybrid scanStackHybrid skips JIT spill frames and visits precise roots.
+    volatile int stackTopAnchor = 0;
+    uint64_t framesBefore = reg.stats.preciseFrames;
+    auto fnHybrid = (intptr_t (*)(uintptr_t, intptr_t, intptr_t, intptr_t, intptr_t, intptr_t))img.lookup(o, "sp_hybrid");
+    if (!fnHybrid) {
+      gNovelSpReg = nullptr;
+      return false;
+    }
+    fnHybrid((uintptr_t)&stackTopAnchor, 701, 702, 703, 704, 705);
+    gNovelSpReg = nullptr;
+    if (reg.stats.preciseFrames <= framesBefore || reg.stats.bytesSkippedConservative == 0)
+      return fprintf(stderr, "testNovelJitTechniques(hybrid): frames=%llu skipped=%llu\n",
+                     (unsigned long long)(reg.stats.preciseFrames - framesBefore),
+                     (unsigned long long)reg.stats.bytesSkippedConservative),
+             false;
+  }
+
+  // 2. Zero-branch VmWatchPage & VmWatchEpoch guard pages via Op::LoadTrap + SIGSEGV recovery
+  if (VmWatchPage::supported() && (T.elfMachine == EM_X86_64 || T.elfMachine == EM_AARCH64)) {
+    VmWatchEpoch watchEpoch;
+    VmWatchPage resetPage;
+    if (!resetPage.init())
+      return fprintf(stderr, "testNovelJitTechniques(watch): resetPage.init failed\n"), false;
+    const void* epAddr = watchEpoch.currentAddr();
+    if (!epAddr)
+      return fprintf(stderr, "testNovelJitTechniques(watch): currentAddr null\n"), false;
+
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+
+    // watch_epoch_fn(n): returns n*10 on fast path, traps to n*100 + 7 on watchEpoch.invalidate()
+    {
+      IRFunc* f = addFunc(M, "watch_epoch_fn", IT_W, {IT_W}, true);
+      Block* entry = f->newBlock(nullptr);
+      Block* slow = f->newBlock(nullptr);
+      slow->isDeopt = true;
+      Inst* n = f->emitEnd(entry, Op::Arg, IT_W);
+      n->imm = 0;
+      vmEmitWatchGuard(f, entry, epAddr, slow);
+      Inst* fast = f->emitEnd(entry, Op::Mul, IT_W, IRFunc::zeroLoc, n, f->emitConstEnd(entry, 10, IT_W));
+      f->emitEnd(entry, Op::Ret, IT_VOID, IRFunc::zeroLoc, fast);
+      Inst* s1 = f->emitEnd(slow, Op::Mul, IT_W, IRFunc::zeroLoc, n, f->emitConstEnd(slow, 100, IT_W));
+      Inst* s2 = f->emitEnd(slow, Op::Add, IT_W, IRFunc::zeroLoc, s1, f->emitConstEnd(slow, 7, IT_W));
+      f->emitEnd(slow, Op::Ret, IT_VOID, IRFunc::zeroLoc, s2);
+    }
+    // watch_reset_fn(n): tests resettable trip() -> arm() cycle
+    {
+      IRFunc* f = addFunc(M, "watch_reset_fn", IT_W, {IT_W}, true);
+      Block* entry = f->newBlock(nullptr);
+      Block* slow = f->newBlock(nullptr);
+      slow->isDeopt = true;
+      Inst* n = f->emitEnd(entry, Op::Arg, IT_W);
+      n->imm = 0;
+      vmEmitWatchGuard(f, entry, resetPage.addr(), slow);
+      Inst* fast = f->emitEnd(entry, Op::Add, IT_W, IRFunc::zeroLoc, n, f->emitConstEnd(entry, 1, IT_W));
+      f->emitEnd(entry, Op::Ret, IT_VOID, IRFunc::zeroLoc, fast);
+      Inst* s = f->emitEnd(slow, Op::Add, IT_W, IRFunc::zeroLoc, n, f->emitConstEnd(slow, 999, IT_W));
+      f->emitEnd(slow, Op::Ret, IT_VOID, IRFunc::zeroLoc, s);
+    }
+
+    CompileOptions opt;
+    opt.optLevel = 2;
+    JitImage img;
+    Obj o;
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, img, o, &err))
+      return fprintf(stderr, "testNovelJitTechniques(watch) compile failed: %s\n", err.c_str()), false;
+    VmTrapScope trapScope;
+    trapScope.registerImage(img, o);
+    auto fnEp = (intptr_t (*)(intptr_t))img.lookup(o, "watch_epoch_fn");
+    auto fnRs = (intptr_t (*)(intptr_t))img.lookup(o, "watch_reset_fn");
+    if (!fnEp || !fnRs)
+      return false;
+    uint64_t hits0 = VmTrapRegistry::instance().trapHits();
+    if (fnEp(5) != 50 || VmTrapRegistry::instance().trapHits() != hits0)
+      return fprintf(stderr, "testNovelJitTechniques(watch): armed fast path failed\n"), false;
+    watchEpoch.invalidate();
+    if (fnEp(5) != 507 || VmTrapRegistry::instance().trapHits() != hits0 + 1)
+      return fprintf(stderr, "testNovelJitTechniques(watch): invalidated trap failed\n"), false;
+    if (fnRs(10) != 11)
+      return fprintf(stderr, "testNovelJitTechniques(watch): resetPage armed failed\n"), false;
+    resetPage.trip();
+    if (fnRs(10) != 1009)
+      return fprintf(stderr, "testNovelJitTechniques(watch): resetPage tripped failed\n"), false;
+    resetPage.arm();
+    if (fnRs(10) != 11)
+      return fprintf(stderr, "testNovelJitTechniques(watch): resetPage re-armed failed\n"), false;
+  }
+
+  // 3. FX!32 persistent relocatable Obj (.opt) & Profile (.prf) disk cache round-trip
+  {
+    char cacheDir[] = "tmp/jit-diskcache-test-XXXXXX";
+#ifndef _WIN32
+    if (!mkdtemp(cacheDir))
+      return fprintf(stderr, "testNovelJitTechniques(diskcache): mkdtemp failed\n"), false;
+#endif
+    auto buildMod = [&](IRModule& M, Vec<JitSym>& syms) {
+      M.wordBits = T.wordBits();
+      M.ptrBits = T.ptrBits();
+      M.bigEndian = T.bigEndian;
+      M.cc = T.cc;
+      IRFunc* ext = addFunc(M, "novel_disk_add", IT_W, {IT_W, IT_W}, false);
+      syms.push(JitSym{"novel_disk_add", (void*)&novelDiskHostAdd, true});
+      IRFunc* f = addFunc(M, "disk_kernel", IT_W, {IT_W, IT_W}, true);
+      Block* b = f->newBlock(nullptr);
+      Inst* a = f->emitEnd(b, Op::Arg, IT_W);
+      a->imm = 0;
+      Inst* bp = f->emitEnd(b, Op::Arg, IT_W);
+      bp->imm = 1;
+      Inst* c = f->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, a, bp);
+      c->imm = ext->index;
+      Inst* sp = f->emitEnd(b, Op::Safepoint, IT_VOID);
+      sp->imm = 77;
+      addArg(sp, a);
+      addArg(sp, bp);
+      Inst* out = f->emitEnd(b, Op::Add, IT_W, IRFunc::zeroLoc, c, a);
+      f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, out);
+    };
+
+    CompileOptions opt;
+    opt.optLevel = 2;
+    std::unordered_set<Sym> safeSyms = {strtab.intern("novel_disk_add")};
+    intptr_t coldRes = 0, warmRes = 0;
+    u32 coldSpCnt = 0, warmSpCnt = 0;
+    {
+      VmDiskCache dcCold;
+      dcCold.setDir(cacheDir);
+      IRModule M;
+      Vec<JitSym> syms;
+      buildMod(M, syms);
+      if (!VmDiskCache::isModuleRelocatable(M, safeSyms))
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): module unexpectedly non-relocatable\n"), false;
+      uint64_t kh = VmDiskCache::hashIRModule(M, T, opt, &syms);
+      JitImage img;
+      Obj o;
+      StrBuf err;
+      if (!dcCold.compileOrLoad("test", kh, M, T, opt, img, o, &err, &syms))
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): cold compile failed: %s\n", err.c_str()), false;
+      if (dcCold.objMisses != 1 || dcCold.objStores != 1 || dcCold.objHits != 0)
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): bad cold stats\n"), false;
+      coldSpCnt = o.safepoints.n;
+      auto fn = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, "disk_kernel");
+      coldRes = fn ? fn(7, 5) : -1;
+
+      VmProfile prof;
+      auto& pe = prof.getOrAdd(0xdeadbeef1234ull);
+      pe.callCount = 4096;
+      pe.loopHits = 100000;
+      pe.tier = 3;
+      pe.flags = 1;
+      pe.observedShapes = {17, 42, 99};
+      if (!dcCold.saveProfile("test", 0xfeedfaceull, prof))
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): saveProfile failed\n"), false;
+    }
+    {
+      // Warm start: brand new VmDiskCache, JitImage, Obj -> must hit disk with zero compileIR!
+      VmDiskCache dcWarm;
+      dcWarm.setDir(cacheDir);
+      IRModule M;
+      Vec<JitSym> syms;
+      buildMod(M, syms);
+      uint64_t kh = VmDiskCache::hashIRModule(M, T, opt, &syms);
+      JitImage img;
+      Obj o;
+      StrBuf err;
+      if (!dcWarm.compileOrLoad("test", kh, M, T, opt, img, o, &err, &syms))
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): warm load failed: %s\n", err.c_str()), false;
+      if (dcWarm.objHits != 1 || dcWarm.objMisses != 0)
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): warm start missed cache\n"), false;
+      warmSpCnt = o.safepoints.n;
+      auto fn = (intptr_t (*)(intptr_t, intptr_t))img.lookup(o, "disk_kernel");
+      warmRes = fn ? fn(7, 5) : -2;
+
+      VmProfile prof2;
+      if (!dcWarm.loadProfile("test", 0xfeedfaceull, prof2))
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): loadProfile failed\n"), false;
+      const VmProfileEntry* pe2 = prof2.find(0xdeadbeef1234ull);
+      if (!pe2 || pe2->callCount != 4096 || pe2->loopHits != 100000 || pe2->tier != 3 ||
+          pe2->observedShapes.size() != 3 || pe2->observedShapes[1] != 42)
+        return fprintf(stderr, "testNovelJitTechniques(diskcache): profile round-trip mismatch\n"), false;
+    }
+#ifndef _WIN32
+    std::string rmCmd = std::string("rm -rf ") + cacheDir;
+    (void)std::system(rmCmd.c_str());
+#endif
+    if (coldRes != 89 || warmRes != 89 || coldSpCnt == 0 || warmSpCnt != coldSpCnt)
+      return fprintf(stderr, "testNovelJitTechniques(diskcache): cold=%lld warm=%lld sp=%u/%u\n",
+                     (long long)coldRes, (long long)warmRes, coldSpCnt, warmSpCnt),
+             false;
+  }
+  return true;
+}
+
 #ifdef __linux__
 // Exercise the single-mapping fallback even on hosts with memfd_create.
 static bool testSingleMapping() {
@@ -3112,12 +3755,20 @@ int main() {
     return 1;
   if (!testPhase2PatchAndTrap(*T))
     return 1;
+  if (!testNovelJitTechniques(*T))
+    return 1;
   if (!testVec16s())
     return 1;
 #ifndef _WIN32
+  if (!testStrTabConcurrent())
+    return 1;
   if (!testPhase2ParallelCompile())
     return 1;
 #endif
+  if (!testJitSymTableAndReclaim(*T))
+    return 1;
+  if (!testBaselineRegallocMultiArch(*T))
+    return 1;
   printf("jit_api: OK (%s)\n", host);
   return 0;
 }

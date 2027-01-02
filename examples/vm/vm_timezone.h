@@ -19,6 +19,15 @@
 
 #include <sys/stat.h>
 
+// when a file was last changed: macOS names the POSIX.1-2008 field st_mtimespec
+inline const timespec& vmFileModified(const struct stat& st) {
+#if defined(__APPLE__)
+  return st.st_mtimespec;
+#else
+  return st.st_mtim;
+#endif
+}
+
 struct VmTimeZone {
   struct Offset {
     int seconds = 0;  // east of UTC
@@ -70,15 +79,9 @@ struct VmTimeZone {
     struct stat link = {};
     if (set.empty())
       lstat("/etc/localtime", &link);
-#if defined(__APPLE__)
-    const auto& last_mt = last.link.st_mtimespec;
-    const auto& cur_mt = link.st_mtimespec;
-#else
-    const auto& last_mt = last.link.st_mtim;
-    const auto& cur_mt = link.st_mtim;
-#endif
     if (last.name.empty() || last.tz != set || last.offset != offsetNow || last.link.st_ino != link.st_ino ||
-        last_mt.tv_sec != cur_mt.tv_sec || last_mt.tv_nsec != cur_mt.tv_nsec) {
+        vmFileModified(last.link).tv_sec != vmFileModified(link).tv_sec ||
+        vmFileModified(last.link).tv_nsec != vmFileModified(link).tv_nsec) {
       last.name = findSystemName(offsetNow);
       last.tz = set;
       last.link = link;

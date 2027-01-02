@@ -2642,26 +2642,67 @@ void ISel::phiCopies(Block* b) {
 }
 
 void ISel::safepoint(Inst* i) {
-  u32 n = i->args.n, from = cb->insts.n, call = from;
+  u32 n = i->args.n, from = cb->insts.n;
   mf.hasSafepoints = true;
-  // the table's entry has the return address of a call before it: no code of its own in between, constants before the call
+  // The table's entry must sit at the exact return address of the preceding call:
+  // place rematerialized constants before the call, and insert OP_SAFEPOINT right after
+  // the call (before any post-call return-value copies like `mov vret, rax`).
   Vec<u32> regs;
   for (Inst* a : i->args)
     regs.push(reg(a));
-  while (call && (cb->insts[call - 1].flags & MF_DBG))
-    call--;
+  auto definedHere = [&](const MInst& m) -> bool {
+    for (u32 d = 0; d < m.nd; d++)
+      for (u32 r : regs)
+        if (m.r[d] == r)
+          return true;
+    return false;
+  };
+  u32 call = from;
   bool clob = false;
-  if (cb->insts.n > from && call) {
-    Vec<u32> uses, defs;
-    instOperands(*tgt, mf, cb->insts[call - 1], uses, defs, clob);
+  Vec<u32> uses, defs;
+  while (call > 0) {
+    const MInst& prev = cb->insts[call - 1];
+    if (prev.flags & MF_DBG) {
+      call--;
+      continue;
+    }
+    uses.clear();
+    defs.clear();
+    clob = false;
+    instOperands(*tgt, mf, prev, uses, defs, clob);
+    if (clob)
+      break;
+    // Skip post-call return-value copies that do not define any safepoint root.
+    u32 cd = 0, cs = 0;
+    if (!definedHere(prev) && tgt->isCopy(prev, cd, cs)) {
+      call--;
+      continue;
+    }
+    break;
   }
-  for (u32 k = from; k < cb->insts.n && clob && tgt->remat(cb->insts[k]); k++) {
-    const MInst m = cb->insts[k];
-    for (u32 j = k; j >= call; j--)
-      cb->insts[j] = cb->insts[j - 1];
-    cb->insts[call++ - 1] = m;
+  u32 insertAt = clob ? call : cb->insts.n;
+  if (clob && cb->insts.n > from) {
+    // Move rematerialized constants for safepoint operands before the call instruction.
+    u32 dstCall = call - 1;
+    for (u32 k = from; k < cb->insts.n && tgt->remat(cb->insts[k]); k++) {
+      const MInst m = cb->insts[k];
+      for (u32 j = k; j > dstCall; j--)
+        cb->insts[j] = cb->insts[j - 1];
+      cb->insts[dstCall++] = m;
+      insertAt++;
+    }
   }
-  for (u32 k = 0; k < n || k == 0; k += 4) {
+  u32 nsp = n ? (n + 3u) / 4u : 1u;
+  if (insertAt < cb->insts.n) {
+    u32 oldN = cb->insts.n;
+    cb->insts.resize(oldN + nsp);
+    for (u32 j = oldN; j-- > insertAt;)
+      cb->insts[j + nsp] = cb->insts[j];
+  } else {
+    insertAt = cb->insts.n;
+    cb->insts.resize(insertAt + nsp);
+  }
+  for (u32 idx = 0, k = 0; idx < nsp; idx++, k += 4) {
     MInst m;
     m.imm = 0xE4;  // places 0 to 3
     m.op = OP_SAFEPOINT;
@@ -2671,7 +2712,7 @@ void ISel::safepoint(Inst* i) {
     m.nu = (u8)cnt;
     for (u32 j = 0; j < cnt; j++)
       m.r[j] = regs[k + j];
-    put(m);
+    cb->insts[insertAt + idx] = m;
   }
 }
 

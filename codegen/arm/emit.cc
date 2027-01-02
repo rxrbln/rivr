@@ -810,6 +810,21 @@ void ARM::finalize(MFunc& f) {
       s.offset = -++nVec;
   if (f.hasAlloca || nVec)
     framePointer(f, SP, X29);
+  if (!f.jitCC) {
+    bool hasJitCall = false;
+    for (const MBlock& b : f.blocks)
+      for (const MInst& m : b.insts)
+        if (!(m.flags & MF_DBG) && (m.op == P_CALL || m.op == P_CALLR) && (m.aux & (1u << 19))) {
+          hasJitCall = true;
+          break;
+        }
+    if (hasJitCall) {
+      for (u32 r = 19; r <= 29; r++)
+        f.usedRegs.set(r);
+      for (u32 r = 8; r <= 15; r++)
+        f.usedRegs.set(V0 + r);
+    }
+  }
   FrameSpec spec;
   spec.sp = SP;
   spec.nPhys = NPHYS;
