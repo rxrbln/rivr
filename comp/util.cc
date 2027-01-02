@@ -9,6 +9,7 @@ Vec<SrcFile> srcFiles;
 
 static thread_local jmp_buf* trapEnv = nullptr;
 static thread_local StrBuf* trapBuf = nullptr;
+static thread_local std::atomic_flag* heldLock = nullptr;  // fatal() leaves without destructors
 
 void setFatalTrap(jmp_buf* env, StrBuf* err) {
   trapEnv = env;
@@ -24,14 +25,17 @@ StrBuf* fatalTrapBuf() { return trapBuf; }
 void fatal(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
+  if (heldLock)
+    std::exchange(heldLock, nullptr)->clear(std::memory_order_release);
   if (trapEnv) {
-    if (trapBuf) {
+    if (StrBuf* out = trapBuf) {
+      trapBuf = nullptr;  // without memory for the text it comes here again
       char buf[512];
       int n = vsnprintf(buf, sizeof buf, fmt, ap);
-      trapBuf->put("rivr: ");
+      out->put("rivr: ");
       if (n > 0)
-        trapBuf->put(std::string_view(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1));
-      trapBuf->put('\n');
+        out->put(std::string_view(buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1));
+      out->put('\n');
     }
     va_end(ap);
     longjmp(*trapEnv, 1);
@@ -660,17 +664,15 @@ Sym StrTab::intern(const char* s, u32 len) {
   }
   while (lock.test_and_set(std::memory_order_acquire))
     cpuRelax();
+  heldLock = &lock;
   struct Unlock {
-    std::atomic_flag& f;
-    ~Unlock() { f.clear(std::memory_order_release); }
-  } guard{lock};
+    ~Unlock() { std::exchange(heldLock, nullptr)->clear(std::memory_order_release); }
+  } guard;
   auto pushEnt = [&](const char* str, u32 l, u32 hash) -> u32 {
     u32 id = nEnts;
     u32 ci = id >> CHUNK_SHIFT;
-    if (ci >= MAX_CHUNKS) {
-      lock.clear(std::memory_order_release);
+    if (ci >= MAX_CHUNKS)
       fatal("out of memory");
-    }
     if (!chunks[ci])
       chunks[ci] = (Ent*)mem.alloc(sizeof(Ent) * CHUNK_SIZE, alignof(Ent));
     chunks[ci][id & (CHUNK_SIZE - 1)] = Ent{str, l, hash};
@@ -680,10 +682,8 @@ Sym StrTab::intern(const char* s, u32 len) {
   Table* t = curTable.load(std::memory_order_relaxed);
   if (!t) {
     t = allocStrTable(1024);
-    if (!t) {
-      lock.clear(std::memory_order_release);
+    if (!t)
       fatal("out of memory");
-    }
     char* z = (char*)mem.alloc(1, 1);
     z[0] = 0;
     pushEnt(z, 0, fnv(z, 0));
@@ -704,17 +704,13 @@ Sym StrTab::intern(const char* s, u32 len) {
     memcpy(c, s, len);
   c[len] = 0;
   u32 id = pushEnt(c, len, h);
-  if ((u64)nEnts * 2 > t->cap) {
-    u64 ntCap = (u64)t->cap * 2;
-    if (ntCap > 0x80000000u) {
-      lock.clear(std::memory_order_release);
-      fatal("out of memory");
-    }
-    Table* nt = allocStrTable((u32)ntCap);
-    if (!nt) {
-      lock.clear(std::memory_order_release);
-      fatal("out of memory");
-    }
+  const bool grow = (u64)nEnts * 2 > t->cap;
+  Table* nt = grow && t->cap < 0x80000000u ? allocStrTable(t->cap * 2) : nullptr;
+  if (grow && !nt && nEnts + 1 >= t->cap) {  // the search ends at a free slot
+    atomicStoreU32(&nEnts, id);
+    fatal("out of memory");
+  }
+  if (nt) {
     nt->prev = t;
     for (u32 k = 0; k < nEnts; k++)
       place(nt, k, false);

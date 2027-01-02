@@ -1589,6 +1589,7 @@ struct VmAsyncResult {
 };
 
 struct VmAsyncJob {
+  std::unique_ptr<VmAsyncResult> res;  // made by enqueue(), which can do without when there is no memory
   u64 tag = 0;
   u64 epoch = 0;
   u64 heat = 0;  // higher heat compiles first within the same priority queue
@@ -1675,6 +1676,11 @@ struct VmAsyncJit {
   bool enqueue(std::unique_ptr<VmAsyncJob> job) {
     if (!enabled || !job || !(job->M || job->run || job->lower))
       return false;
+    if (!job->run && !job->res) {
+      job->res.reset(new (std::nothrow) VmAsyncResult);
+      if (!job->res)
+        return false;
+    }
     std::lock_guard<std::mutex> lk(mu_);
     if (!stop_ && job->mayReplace && highQ_.size() + lowQ_.size() >= maxPending_)
       dropColdest(job->heat);
@@ -1730,7 +1736,7 @@ struct VmAsyncJit {
 
 private:
   static std::unique_ptr<VmAsyncResult> noResult(VmAsyncJob& job) {
-    auto res = std::make_unique<VmAsyncResult>();
+    auto res = std::move(job.res);
     res->tag = job.tag;
     res->epoch = job.epoch;
     res->exports = std::move(job.exports);
@@ -1809,7 +1815,7 @@ private:
           job->lower = nullptr;
         }
         if (T && job->M) {
-          res = std::make_unique<VmAsyncResult>();
+          res = std::move(job->res);
           res->tag = job->tag;
           res->epoch = job->epoch;
           res->tier = job->tier;
