@@ -14809,6 +14809,7 @@ struct JSRuntime : JSIntrinsics {
   void drainMicrotasks();
   void runEventLoop();
   JSVal makeIterResult(JSVal val, bool done);
+  JSVal settleRequest(JSGenObj* gp, JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);
   bool canStepJit(const JSGenObj* gp);
   bool canEnterGenLoop(JSProto* p, u32 tgt);
@@ -27172,6 +27173,17 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
 
 // --- Builtin Iterators & Generator Prototype ---
 
+// Fulfills the promise of the request that an asynchronous generator answers. Often only what waits for it refers to it
+JSVal JSRuntime::settleRequest(JSGenObj* gp, JSVal val, bool done) {
+  if (JSObject* rp = std::exchange(gp->promiseObj, nullptr)) {
+    JSVal root = fromPtr(TAG_OBJ, rp);
+    GcFrame gf{gcTop, &root, 1};
+    gcTop = &gf;
+    resolvePromise(rp, makeIterResult(val, done));
+    gcTop = gf.prev;
+  }
+  return JS_UNDEF;
+}
 JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
   JSObject* o = nullptr;
   if (__builtin_expect(objBump < objEnd, 1)) {
@@ -50518,11 +50530,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         if (genEf)
           errTop = genEf->prev;
         if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(yv, false));
-          return JS_UNDEF;
+          return settleRequest(gp, yv, false);
         }
         return makeIterResult(yv, false);
       }
@@ -50547,11 +50555,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
         if (genEf)
           errTop = genEf->prev;
         if (gp->isAsyncGen) {
-          JSObject* rp = gp->promiseObj;
-          gp->promiseObj = nullptr;
-          if (rp)
-            resolvePromise(rp, makeIterResult(rv, true));
-          return JS_UNDEF;
+          return settleRequest(gp, rv, true);
         }
         if (gp->isAsync) {
           resolvePromise(gp->promiseObj, rv);
@@ -50578,11 +50582,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     if (genEf)
       errTop = genEf->prev;
     if (gp->isAsyncGen) {
-      JSObject* rp = gp->promiseObj;
-      gp->promiseObj = nullptr;
-      if (rp)
-        resolvePromise(rp, makeIterResult(JS_UNDEF, true));
-      return JS_UNDEF;
+      return settleRequest(gp, JS_UNDEF, true);
     }
     if (gp->isAsync) {
       resolvePromise(gp->promiseObj, JS_UNDEF);
@@ -50702,8 +50702,7 @@ JSVal JSRuntime::stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef) {
       gp->awaiting = true;
     awaitInGen(genObj, res);
   } else if (gp->isAsyncGen) {
-    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
-      resolvePromise(rp, makeIterResult(res, done));
+    settleRequest(gp, res, done);
   } else if (gp->isAsync) {
     resolvePromise(gp->promiseObj, res);
   } else {
@@ -50727,9 +50726,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   const auto returned = [&] {
     if (!gp->isAsyncGen)
       return makeIterResult(gp->returnVal, true);
-    if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
-      resolvePromise(rp, makeIterResult(gp->returnVal, true));
-    return JS_UNDEF;
+    return settleRequest(gp, gp->returnVal, true);
   };
   if (gp->state == JSGenObj::GEN_EXECUTING) {
     gcTop = gf.prev;
@@ -50749,14 +50746,10 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   if (gp->state == JSGenObj::GEN_COMPLETED) {
     gcTop = gf.prev;
     if (gp->isAsyncGen) {
-      JSObject* rp = gp->promiseObj;
-      gp->promiseObj = nullptr;
-      if (rp) {
-        if (kind == RESUME_THROW)
-          rejectPromise(rp, roots[1]);
-        else
-          resolvePromise(rp, makeIterResult(kind == RESUME_RETURN ? roots[1] : JS_UNDEF, true));
-      }
+      if (kind != RESUME_THROW)
+        return settleRequest(gp, kind == RESUME_RETURN ? roots[1] : JS_UNDEF, true);
+      if (JSObject* rp = std::exchange(gp->promiseObj, nullptr))
+        rejectPromise(rp, roots[1]);
       return JS_UNDEF;
     }
     if (kind == RESUME_THROW)
@@ -50806,11 +50799,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       gp->state = JSGenObj::GEN_COMPLETED;
       gcTop = gf.prev;
       if (gp->isAsyncGen) {
-        JSObject* rp = gp->promiseObj;
-        gp->promiseObj = nullptr;
-        if (rp)
-          resolvePromise(rp, makeIterResult(roots[1], true));
-        return JS_UNDEF;
+        return settleRequest(gp, roots[1], true);
       }
       return makeIterResult(roots[1], true);
     }
@@ -90168,6 +90157,39 @@ set 10
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Promises of asynchronous generators that only their reactions refer to. The results are those of node
+static const char* kAsyncGenPromiseScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.join(' '));
+async function* ag(k) { try { const x = yield k; log('got', x); yield Promise.resolve(2); } finally { await null; log('fin', k); } return 9; }
+(async () => { const g = ag(1); for (const r of [g.next(), g.next('a'), g.return(Promise.resolve('r')), g.next()]) log(JSON.stringify(await r)); })();
+(async () => { const g = ag(5); for (const r of [g.next(), g.next('b'), g.next(), g.next(), g.return(3), g.throw('t')]) try { log(JSON.stringify(await r)); } catch (e) { log('caught', e); } })();
+(async () => { const g = ag(7); for (const r of [g.return(4), g.next()]) log(JSON.stringify(await r)); })();
+(async () => { let n = 0; async function* many(to) { const pad = { a: [1, 2] }; for (let i = 0; i < to; i++) yield { i, pad }; } for (let k = 0; k < 60; k++) for await (const v of many(40)) n += v.i + v.pad.a[1]; log('many', n); })();
+bad = "never ended";
+(async () => { for (let i = 0; i < 20000; i++) await i; bad = "";
+const all = out.join("\n"), want = `got a
+got b
+{"value":1,"done":false}
+{"value":5,"done":false}
+{"value":4,"done":true}
+{"value":2,"done":false}
+{"value":2,"done":false}
+fin 5
+{"done":true}
+fin 1
+{"value":"r","done":true}
+{"value":9,"done":true}
+{"done":true}
+{"done":true}
+{"value":3,"done":true}
+caught t
+many 51600`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+})();
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101468,6 +101490,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
+    ok &= runScriptRegressions("promises of asynchronous generators", {kAsyncGenPromiseScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
