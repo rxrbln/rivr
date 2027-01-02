@@ -4872,6 +4872,23 @@ struct JSRuntime : JSIntrinsics {
   inline T* mallocBuffer(size_t bytes) {
     return (T*)buffer([&] { return std::malloc(bytes); });
   }
+  // The captured variables of a closure that has no room for them itself: a page makes many that see a whole bundle
+  static u32 upvalWords(u32 n) { return (u32)(((size_t)n * sizeof(Upval*) + sizeof(JSVal) - 1) / sizeof(JSVal)); }
+  Upval** allocUpvals(u32 n) {
+    const u32 words = upvalWords(n);
+    u32 cap = 0;
+    void* p = words <= SmallArrDataPool::kMaxCap ? buffer([&] { return arrDataPool.alloc(words, cap); }) : mallocBuffer<JSVal>((size_t)words * sizeof(JSVal));
+    std::memset(p, 0, (size_t)words * sizeof(JSVal));
+    return (Upval**)p;
+  }
+  void freeUpvals(JSClosure& cl) {
+    if (!cl.upvals || cl.upvals == cl.inlineUpvals)
+      return;
+    if (const u32 words = upvalWords(cl.nupvals); words <= SmallArrDataPool::kMaxCap)
+      arrDataPool.free((JSVal*)cl.upvals, words);
+    else
+      std::free(cl.upvals);
+  }
   // The system has no memory for a further chunk of a pool: takes a cell that is free again, or reports the error. Where
   // the caller has given its roots it collects for that, once: if that frees few cells, the next ones would do it again
   template <class Pool, class T>

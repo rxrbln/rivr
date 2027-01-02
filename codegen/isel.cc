@@ -3017,6 +3017,13 @@ void ISel::run() {
       file = mf.file;
       site = 0;
       entry();
+      if (M.clearStale) {
+        u32 n = cb->insts.n;
+        selImm(VREG0, 0);
+        if (cb->insts.n == n + 1)
+          mf.zero = cb->insts.back();
+        cb->insts.resize(n);
+      }
       if (readsRA)
         selRetAddr(retAddr = newV());
     }
