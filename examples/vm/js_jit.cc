@@ -9640,6 +9640,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   IRModule& M = *Mptr;
   vmInitModule(M, T);
   M.keepPlaces = true;
+  M.clearStale = true;
   Vec<JitSym> syms;
   vmRegLegalizeHelpers(M, syms, T);
   std::deque<std::string> symNames;

@@ -295,6 +295,7 @@ struct MFunc {
   bool scalableSlots = false;     // spill slots sized at run time (Target::reserveScalable done)
   bool jitCC = false;             // CC_JIT calling convention: trampoline saves callee-saved regs
   bool keepPlaces = false;        // IRModule::keepPlaces
+  MInst zero;                     // r[0] = 0 (IRModule::clearStale), nd 0: not wanted
   bool baseline = false;          // Tier-1 baseline compile: single-pass regalloc, skip heavy opts
   bool hasTraps = false;          // contains MF_TRAP instructions referencing handler blocks in m.coff
   bool hasSafepoints = false;     // contains OP_SAFEPOINT
