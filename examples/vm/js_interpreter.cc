@@ -1748,18 +1748,21 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     if (__builtin_expect(jitCodeReady(), 0))
       installAsyncJit();
     bool isTinyLeaf = !proto->isCtor && !proto->isMethod && proto->propICs.empty() && proto->callICs.empty() && proto->code.size() <= 24u;
-    bool ready = proto->hasLoops ? (++proto->callCount >= 2 &&
-                                    (proto->totalBackedges >= (proto->isCtor ? 4096u : 200u) ||
-                                     proto->callCount >= (proto->isCtor ? 1024u : 128u)))
-                                 : (++proto->callCount >= (proto->hasHoClosure ? 32u : (isTinyLeaf ? 128u : 512u)));
+    ++proto->callCount;
+    const u32 due = jitWorkDue();
+    bool ready = due               ? proto->callCount + proto->totalBackedges >= due
+                 : proto->hasLoops ? (proto->callCount >= 2 &&
+                                      (proto->totalBackedges >= (proto->isCtor ? 4096u : 200u) ||
+                                       proto->callCount >= (proto->isCtor ? 1024u : 128u)))
+                                   : (proto->callCount >= (proto->hasHoClosure ? 32u : (isTinyLeaf ? 128u : 512u)));
     if (!proto->jitEntry && !proto->jitTried && proto->id > 0) {
       bool isLargeApp = (protos.size() >= 600u);
       if (ready && !proto->asyncQueued) {
         bool syncTinyLeaf = !proto->hasLoops && proto->code.size() <= 16u && proto->callICs.empty() &&
                             proto->propICs.size() <= 3u && proto->elemICs.size() <= 1u;
         if (isLargeForJit()) {
-          // Asks again after twice as many calls, so the functions that are called most come first
-          if ((proto->hasLoops || (proto->callCount & (proto->callCount - 1u)) == 0) && !isOwnAsyncJitFull() && jitShareLeft()) {
+          // With a program that is not large asks again after twice as many calls, so the functions called most come first
+          if ((proto->hasLoops || (due ? (proto->callCount & 63u) == 0 : (proto->callCount & (proto->callCount - 1u)) == 0)) && !isOwnAsyncJitFull() && jitShareLeft()) {
             if (proto->hasTry && proto->hasLoops && proto->code.size() <= 256u)
               jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
             else
@@ -1779,7 +1782,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
         } else {
           jitCompileBatch(proto, UINT32_MAX, false, 2, false, true);
         }
-      } else if (!proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled && !isOwnAsyncJitFull() &&
+      } else if (!due && !proto->asyncQueued && !verifyIr && !dumpIr && asyncJit.enabled && !isOwnAsyncJitFull() &&
                  ((isLargeApp &&
                    ((proto->hasLoops && (proto->callCount >= 4u || proto->totalBackedges >= 64u)) ||
                     (!proto->hasLoops &&

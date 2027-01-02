@@ -4465,15 +4465,22 @@ struct JSRuntime : JSIntrinsics {
     ~JitShare();
   };
   bool jitBusy = false;
+  static constexpr u32 kLargeForJit = 3072;
   bool isLargeForJit() const {
     if (!asyncJit.enabled || verifyIr || dumpIr)
       return false;
-    if (protos.size() >= 3072u)
+    if (protos.size() >= kLargeForJit)
       return true;
     if (execDeadlineMs > 0.0 && protos.size() >= 600u)
       return (execDeadlineMs - vmNowMs() < 500.0) ||
              asyncJit.pending.load(std::memory_order_relaxed) >= asyncJit.maxPending() / 2u;
     return false;
+  }
+  // Calls and rounds of loops after which functions of a large program are compiled, 0 in others. The more functions
+  // there are, the more of them run only while it starts. A loop that runs long in one call does not wait for it
+  u32 jitWorkDue() const {
+    const size_t n = protos.size();
+    return n < kLargeForJit || !isLargeForJit() ? 0 : (u32)std::min<size_t>(64u + (n - kLargeForJit) / 4u, 4096u);
   }
   [[gnu::noinline]] bool jitShareLeft();
   size_t jitCompiles = 0, asyncEpochDrops = 0;
