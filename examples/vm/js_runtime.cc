@@ -3920,6 +3920,8 @@ void JSRuntime::convertToDict(JSObject* o) {
   o->cap = 0;
   o->shapeId = dictShapeId;
   o->flags = (o->flags & ~(OBJ_EXT_SLOTS | OBJ_POOLED_SLOTS)) | OBJ_DICT;
+  if (o->flags & OBJ_KEPT_META)
+    o->flags |= OBJ_HAS_META;  // the shape told what is hidden
   ObjSlabPool::markSlow(o);
 }
 
@@ -4523,6 +4525,8 @@ bool JSRuntime::moveShapeToProto(JSObject* o, JSObject* pr) {
     sid = transitionShape(sid, names[i]);
     noteShapeWrite(sid, i, o->slots[i], true);
   }
+  for (const u32 pid : std::vector<u32>(shapes[from].hidden))
+    sid = hiddenShapeFor(sid, pid);
   o->shapeId = slowSet ? slowSetShapeFor(sid) : sid;
   o->proto = pr;
   wbObj(o);
@@ -4554,34 +4558,39 @@ u32 JSRuntime::slowSetShapeFor(u32 sid) {
   return nsid;
 }
 
+// What is known about the slots of a shape holds for the one after it
+void JSRuntime::inheritShapeFacts(u32 existing, u32 sid) {
+  u64 inherited = shapes[sid].nonNumMask;
+  if ((shapes[existing].nonNumMask & inherited) != inherited)
+    markShapeNonNum(existing, inherited);
+  if (!shapes[sid].nonNumExt.empty()) {
+    for (u32 wi = 0; wi < (u32)shapes[sid].nonNumExt.size(); wi++) {
+      u64 inh = shapes[sid].nonNumExt[wi];
+      if (inh && (wi >= shapes[existing].nonNumExt.size() || (shapes[existing].nonNumExt[wi] & inh) != inh))
+        markShapeNonNumExt(existing, wi, inh);
+    }
+  }
+  u64 inhBool = shapes[sid].nonBoolMask;
+  if ((shapes[existing].nonBoolMask & inhBool) != inhBool)
+    markShapeNonBool(existing, inhBool);
+  if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
+    shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
+  size_t nchk = std::min(shapes[sid].slotObjShape.size(), shapes[existing].slotObjShape.size());
+  for (size_t s = 0; s < nchk; s++) {
+    u32 ps = shapes[sid].slotObjShape[s], es = shapes[existing].slotObjShape[s];
+    if (ps != 0 && ps != es) {
+      if (es == 0 && ps != UINT32_MAX && (shapes[existing].objSlotMonoMask & (1ULL << s)))
+        shapes[existing].slotObjShape[s] = ps;
+      else
+        markShapeObjSlotPoly(existing, (u32)s);
+    }
+  }
+}
+
 u32 JSRuntime::transitionShape(u32 sid, u32 pid) {
   u32 existing = shapes[sid].trans.find(pid);
   if (existing != SmallU32Map::EMPTY) {
-    u64 inherited = shapes[sid].nonNumMask;
-    if ((shapes[existing].nonNumMask & inherited) != inherited)
-      markShapeNonNum(existing, inherited);
-    if (!shapes[sid].nonNumExt.empty()) {
-      for (u32 wi = 0; wi < (u32)shapes[sid].nonNumExt.size(); wi++) {
-        u64 inh = shapes[sid].nonNumExt[wi];
-        if (inh && (wi >= shapes[existing].nonNumExt.size() || (shapes[existing].nonNumExt[wi] & inh) != inh))
-          markShapeNonNumExt(existing, wi, inh);
-      }
-    }
-    u64 inhBool = shapes[sid].nonBoolMask;
-    if ((shapes[existing].nonBoolMask & inhBool) != inhBool)
-      markShapeNonBool(existing, inhBool);
-    if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
-      shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
-    size_t nchk = std::min(shapes[sid].slotObjShape.size(), shapes[existing].slotObjShape.size());
-    for (size_t s = 0; s < nchk; s++) {
-      u32 ps = shapes[sid].slotObjShape[s], es = shapes[existing].slotObjShape[s];
-      if (ps != 0 && ps != es) {
-        if (es == 0 && ps != UINT32_MAX && (shapes[existing].objSlotMonoMask & (1ULL << s)))
-          shapes[existing].slotObjShape[s] = ps;
-        else
-          markShapeObjSlotPoly(existing, (u32)s);
-      }
-    }
+    inheritShapeFacts(existing, sid);
     if (shapes[existing].monoObjWrites < shapes[sid].monoObjWrites)
       shapes[existing].monoObjWrites = shapes[sid].monoObjWrites;
     else if (shapes[existing].monoObjWrites < 0xffffu && shapes[existing].objSlotMonoMask != 0)
@@ -4647,11 +4656,54 @@ u32 JSRuntime::accessorShapeFor(u32 sid, u32 pid) {
   ns.objSlotTargetWatched = false;
   ns.slotObjShape.clear();
   ns.trans.clear();
-  if (ns.propSlot.erase(pid))
+  if (ns.propSlot.erase(pid)) {
     ns.propOrder.erase(std::remove(ns.propOrder.begin(), ns.propOrder.end(), pid), ns.propOrder.end());
+    ns.hidden.erase(std::remove_if(ns.hidden.begin(), ns.hidden.end(), [&](u32 e) { return (e & ~Shape::KEEP) == pid; }), ns.hidden.end());
+  }
   shapes[sid].trans.set(key, nsid);
   pushShapeMeta(ns.nslots, ns.nonNumMask);
   return shapes.add(std::move(ns), sid, key);
+}
+
+u32 JSRuntime::hiddenShapeFor(u32 sid, u32 entry) {
+  if (shapes[sid].hides(entry))
+    return sid;
+  const u32 key = ShapeTable::HID | entry;
+  if (const u32 existing = shapes[sid].trans.find(key); existing != SmallU32Map::EMPTY) {
+    inheritShapeFacts(existing, sid);
+    return existing;
+  }
+  Shape ns = shapes[sid];
+  const u32 nsid = (u32)shapes.size();
+  ns.hoistedWatched = ns.sawTrans = ns.numExtWatched = ns.objSlotTargetWatched = false;
+  ns.numSlotWatchedMask = ns.boolSlotWatchedMask = ns.objSlotWatchedMask = 0;
+  ns.plainToPrimEpoch = 0;
+  ns.slowSetClone = ns.hasSlowSet ? nsid : 0;
+  ns.trans.clear();
+  ns.hidden.push_back(entry);
+  shapes[sid].trans.set(key, nsid);
+  pushShapeMeta(ns.nslots, ns.nonNumMask);
+  return shapes.add(std::move(ns), sid, key);
+}
+
+// The attributes of an own property. An object whose shape can tell them stays as fast as others
+void JSRuntime::setPropMeta(JSObject* o, u32 pid, PropMeta m) {
+  propMeta[o][pid] = m;
+  if (m.writable && !(o->flags & (OBJ_SLOW_SET | OBJ_ODD))) {
+    const Shape& sh = shapes[o->shapeId];
+    const u32 entry = m.enumerable && !m.configurable ? pid | Shape::KEEP : pid;
+    const bool told = m.enumerable && m.configurable ? true : sh.hides(entry);
+    if (!(m.enumerable && sh.hides(pid)) && (told || !shapeTransFull(o->shapeId, ShapeTable::HID | entry))) {
+      setObjSlowFlags(o, OBJ_KEPT_META);
+      if (!told) {
+        noteShapeLeft(o);
+        o->shapeId = hiddenShapeFor(o->shapeId, entry);
+        bumpObjMetaEpoch();
+      }
+      return;
+    }
+  }
+  setObjSlowFlags(o, OBJ_HAS_META);
 }
 
 void JSRuntime::markProtoValChain(JSVal pv) {
@@ -6257,7 +6309,7 @@ void JSRuntime::materializeArgsMeta(JSObject* o) {
 }
 
 bool JSRuntime::isPropEnumerable(JSObject* o, u32 pid) {
-  if (!(o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)))
+  if (!(o->flags & (OBJ_HAS_META | OBJ_KEPT_META | OBJ_ARGS_META | OBJ_CTOR_META)))
     return pid != propLastIndex || !bareRe(o);
   if ((o->flags & OBJ_CTOR_META) && pid == propConstructor)
     return false;
@@ -8349,7 +8401,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
       noteCustomHasInstance();
     if (pid == propSymSpecies)
       customSpecies = true;
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8375,7 +8427,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   if (o->flags & OBJ_DICT) {
     asDict(o)->erase(pid);
     eraseOwnKey(o, pid);
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8385,7 +8437,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
     convertToDict(o);
     asDict(o)->erase(pid);
     eraseOwnKey(o, pid);
-    if (o->flags & OBJ_HAS_META) {
+    if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
       if (auto it = propMeta.find(o); it != propMeta.end())
         it->second.erase(pid);
     }
@@ -8399,6 +8451,9 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   u32 sid = (o->flags & OBJ_SLOW_SET) ? slowSetShapeFor(0) : 0;
   for (auto& kv : keep)
     sid = transitionShape(sid, kv.first);
+  for (const u32 p : std::vector<u32>(shapes[o->shapeId].hidden))
+    if ((p & ~Shape::KEEP) != pid)
+      sid = hiddenShapeFor(sid, p);
   if (o->flags & OBJ_HAS_ACC)
     sid = accessorShapeFor(sid, pid);
   noteShapeLeft(o);
@@ -8416,7 +8471,7 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
   }
   for (u32 i = (u32)keep.size(); i < o->cap; i++)
     o->slots[i] = JS_UNDEF;
-  if (o->flags & OBJ_HAS_META) {
+  if (o->flags & (OBJ_HAS_META | OBJ_KEPT_META)) {
     if (auto it = propMeta.find(o); it != propMeta.end())
       it->second.erase(pid);
   }

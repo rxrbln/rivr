@@ -3072,12 +3072,12 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     rt->arrAppend(asPtr<JSArray>(roots[1]), kv);
   };
   // The shape of an ordinary object has its names in their order
-  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_ARGS_META | OBJ_ODD;
   if (JSObject* o = isTag(a[0], TAG_OBJ) ? asPtr<JSObject>(a[0]) : nullptr; o && !(o->flags & kOwnWay) && !rt->shapes[o->shapeId].hasIdxKey) {
-    const std::vector<u32>& names = rt->shapes[o->shapeId].propOrder;
-    rt->arrEnsure(out, (u32)names.size());
-    for (u32 pid : names)
-      if (!rt->propIsSym[pid])
+    const HiddenNames hidden(*rt, o);
+    rt->arrEnsure(out, (u32)hidden.sh.propOrder.size());
+    for (u32 pid : hidden.sh.propOrder)
+      if (!rt->propIsSym[pid] && !(onlyEnum && hidden(pid)))
         pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
     rt->gcTop = gf.prev;
     return outV;
@@ -3195,12 +3195,13 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 // Copies the properties of an ordinary object if no getter, setter or trap can take part: `dst`, which is rooted, is
 // ordinary too, or undefined for a new object. `set` is for Object.assign(), which does not define them
 bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u32>* excl, bool set) {
-  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_ARGS_META | OBJ_ODD;
   JSObject* d = isTag(dst, TAG_OBJ) ? asPtr<JSObject>(dst) : nullptr;
   if ((s->flags & kOwnWay) || (d ? (d->flags & (OBJ_SLOW_SET | OBJ_ODD | OBJ_KEPT_META)) != 0 : set || dst != JS_UNDEF))
     return false;
-  const Shape& sh = rt->shapes[s->shapeId];
-  bool all = !excl && !sh.hasSlowSet && !sh.hasAcc && s->proto == rt->objProto && (!d || (d->shapeId == 0 && d->proto == rt->objProto));
+  const HiddenNames hidden(*rt, s);
+  const Shape& sh = hidden.sh;
+  bool all = !excl && !sh.hasSlowSet && !sh.hasAcc && sh.hidden.empty() && !(s->flags & OBJ_CTOR_META) && s->proto == rt->objProto && (!d || (d->shapeId == 0 && d->proto == rt->objProto));
   for (const JSObject* p = set ? d->proto : nullptr; p; p = p->proto)
     if (p->flags & (OBJ_PROXY | OBJ_ODD | OBJ_EXOTIC_PROTO | OBJ_ARGS_META | OBJ_FROZEN))
       return false;
@@ -3227,7 +3228,7 @@ bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u3
     return true;
   }
   for (const u32 pid : sh.propOrder)
-    if (rt->propIsSym[pid] < 2 && !(excl && std::find(excl->begin(), excl->end(), pid) != excl->end()))
+    if (rt->propIsSym[pid] < 2 && !hidden(pid) && !(excl && std::find(excl->begin(), excl->end(), pid) != excl->end()))
       rt->storeOwn(d, pid, s->slots[sh.propSlot.find(pid)], nullptr);
   return true;
 }

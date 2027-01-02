@@ -5238,6 +5238,34 @@ let sum2 = 0; for (let r = 0; r < 3000; r++) for (const v of hot(20)) sum2 += v;
 (async () => { async function* ag({ a = 1 } = {}, b = a) { const r = yield a + b; yield r; } const i = ag(); is("async", (await i.next(5)).value, 2); is("async2", (await i.next(5)).value, 5); is("async proto", Object.getPrototypeOf(ag()), ag.prototype);
   const j = ag(); is("async return", (await j.return(3)).value, 3); let n = 0; for (let r = 0; r < 300; r++) for await (const v of ag({ a: r })) n += v || 0; is("async hot", n, 89700); })();
 )JS";
+// Random changes of attributes, and all ways to list an object; the numbers are those of node 26
+static const char* const kHiddenKeyScript = R"JS(
+let seed = 1; const rnd = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n), names = ['a', 'b', 'c', 'd', 'x', 'y', '1', '0'], sym = Symbol('s'); let h = 0;
+const mix = s => { for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; };
+function show(o) { const r = [Object.keys(o).join(), Object.getOwnPropertyNames(o).join(), Object.entries(o).join(';')]; let f = ''; for (const k in o) f += k + ','; r.push(f, JSON.stringify(o), JSON.stringify({ ...o }), JSON.stringify(Object.assign({}, o)), Object.keys(Object.assign({ z: 1 }, o)).join());
+  const { a, ...rest } = o; r.push(JSON.stringify(rest), Object.keys(o).map(k => o.propertyIsEnumerable(k)).join(), JSON.stringify(Object.getOwnPropertyDescriptors(o)), String(Object.getOwnPropertySymbols(o).length + Object.getOwnPropertySymbols({ ...o }).length)); return r.join('|'); }
+const tr = f => { try { return String(f()); } catch (e) { return e.name; } };
+function step(o) { const k = rnd(9) ? names[rnd(8)] : sym, v = rnd(5) ? rnd(100) : rnd(2) ? 't' + rnd(9) : { q: rnd(9) };
+  switch (rnd(14)) {
+    case 0: case 1: case 2: return tr(() => { Object.defineProperty(o, k, { value: v, writable: true, configurable: rnd(4) > 0, enumerable: false }); return 'hid'; });
+    case 3: return tr(() => { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: true }); return 'all'; });
+    case 4: return tr(() => { Object.defineProperty(o, k, { enumerable: rnd(2) > 0 }); return 'enum'; });
+    case 5: return tr(() => { Object.defineProperty(o, k, { value: v, writable: rnd(2) > 0, configurable: true }); return 'ro'; });
+    case 6: return tr(() => { Object.defineProperty(o, k, { get() { return 7; }, configurable: true, enumerable: rnd(2) > 0 }); return 'get'; });
+    case 7: case 8: return tr(() => { 'use strict'; return delete o[k]; });
+    case 9: case 10: case 11: return tr(() => { o[k] = v; return 'set'; });
+    case 12: return rnd(6) ? tr(() => { Object.assign(o, { a: 1, [k]: 2 }); return 'assign'; }) : tr(() => { rnd(2) ? Object.seal(o) : Object.freeze(o); return 'froz'; });
+    default: if (!rnd(3)) return tr(() => { Object.setPrototypeOf(o, rnd(2) ? { p: 1 } : Object.prototype); return 'proto'; }); for (let i = 0; i < (rnd(4) ? 1 : 12); i++) o['n' + i] = i; return 'many'; } }
+for (let t = 0; t < 6000; t++) { const o = rnd(2) ? {} : { a: 1, b: 'x', c: 3 }; let s = ''; for (let i = 0, n = 1 + rnd(9); i < n; i++) s += step(o) + ' '; const l = s + show(o); mix(l); }
+// Many objects of one shape in compiled code
+function use(a) { let s = 0; for (let i = 0; i < a.length; i++) { a[i].h = a[i].a + i; a[i].a = i; s += a[i].h; for (const k in a[i]) s += k.length; s += Object.keys(a[i]).length + JSON.stringify(a[i]).length; } return s; }
+const list = []; for (let i = 0; i < 300; i++) { const o = { a: i }; if (i % 3) Object.defineProperty(o, 'h', { value: 0, writable: true, configurable: true, enumerable: i % 3 == 1 }); else o.h = 0; o.z = i; list.push(o); } let sum = 0; for (let i = 0; i < 60; i++) sum += use(list);
+// A class field does not redefine what can not be redefined, also in compiled code
+class Given { constructor(o) { return o; } } class Field extends Given { f = 1; } let refused = 0;
+for (let i = 0; i < 3000; i++) { const o = { f: 0 }; if (i % 100 == 99) Object.defineProperty(o, 'f', { configurable: false }); try { new Field(o); } catch (e) { refused++; } }
+const revived = JSON.parse('{"a":1,"b":2}', function (k, v) { if (k == 'a') Object.defineProperty(this, 'b', { configurable: false }); return k == 'b' ? 22 : v; }).b;
+const got = [h, sum, refused, revived].join(); var bad = got == "1496404904,5864520,30,2" ? [] : [got];
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -16359,6 +16387,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
     ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
     ok &= runScriptRegressions("rules of the language", {kLanguageScript}, verifyIr);
+    ok &= runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

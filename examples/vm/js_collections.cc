@@ -827,9 +827,8 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
       o->proto = savedProto;
       o->flags |= savedFlags;
     }
-    rt->setObjSlowFlags(o, OBJ_HAS_META);
-    ObjSlabPool::markSlow(o);
-    rt->propMeta[o][pid] = pm;
+    if (isAccDesc || !pm.writable || !pm.enumerable || !pm.configurable)
+      rt->setPropMeta(o, pid, pm);
     if (!pm.writable)
       rt->markPidRO(pid);
     if (pid == rt->propSymHasInstance)
@@ -931,9 +930,7 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
       }
     }
   }
-  rt->setObjSlowFlags(o, OBJ_HAS_META);
-  ObjSlabPool::markSlow(o);
-  rt->propMeta[o][pid] = pm;
+  rt->setPropMeta(o, pid, pm);
   if (!pm.writable)
     rt->markPidRO(pid);
   if (pid == rt->propSymHasInstance)

@@ -129,7 +129,7 @@ inline constexpr u32 OBJ_FROZEN = 64, OBJ_PROXY = 128, OBJ_HAS_META = 256, OBJ_S
 inline constexpr u32 OBJ_DICT = 2048, OBJ_EXT_SLOTS = 4096, OBJ_HAS_HEAP = 8192, OBJ_ERROR = 16384, OBJ_ARGS_META = 32768, OBJ_CONST_FOLDED = 65536, OBJ_CONST_TAINTED = 131072, OBJ_EXOTIC_PROTO = 262144, OBJ_POOLED_SLOTS = 524288, OBJ_HOST = 1048576;  // OBJ_HOST: see hostMarkStep
 inline constexpr u32 OBJ_CTOR_META = 2097152;                                                                                                                                                                                                               // `constructor` is hidden without an entry in propMeta
 inline constexpr u32 OBJ_HOST_KIND = 8388608;  // each realm gets a copy, see hostKinds
-inline constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, but all of them only say that the property cannot be deleted
+inline constexpr u32 OBJ_KEPT_META = 4194304;                                                                                                                                                                                                               // propMeta has entries, all of writable properties; the shape tells which are hidden
 // A prototype of a class or function that no lookup went through yet, so that no cache depends on it: OBJ_PROTO follows then
 inline constexpr u32 OBJ_NEW_PROTO = 33554432;
 // Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
@@ -421,6 +421,9 @@ struct Shape {
   std::vector<u32> slotObjShape;
   SmallU32Map propSlot, trans;
   std::vector<u32> propOrder;
+  static constexpr u32 KEEP = 0x20000000u;
+  std::vector<u32> hidden;  // the names that are not enumerable, and with KEEP those that are, but can not be deleted
+  bool hides(u32 pid) const { return std::find(hidden.begin(), hidden.end(), pid) != hidden.end(); }
 };
 // The shapes by number. A number belongs to one shape for ever, as caches, compiled code and natives keep numbers; the
 // data of a shape that is out of use goes, and comes back when something still asks for it
@@ -428,6 +431,7 @@ struct ShapeTable {
   static constexpr u32 FIXED = ~0u, ROOT = ~1u;      // instead of a parent: stays, or the first one of a prototype
   static constexpr u32 CLONE = ~1u;                  // instead of a key: see slowSetShapeFor()
   static constexpr u32 ACC = 0x80000000u, ACC_ANY = 0xfffffffdu;  // see accessorShapeFor()
+  static constexpr u32 HID = 0x40000000u;            // see hiddenShapeFor()
   struct Origin {
     u32 parent, key;
   };
@@ -5328,12 +5332,20 @@ struct JSRuntime : JSIntrinsics {
     }
   }
   u32 transitionShape(u32 sid, u32 pid);
+  void inheritShapeFacts(u32 existing, u32 sid);
   // Objects with own accessors have shapes of their own, shared by all that got there from the same shape. A key that
   // had a slot loses it; which accessors there are is not in the shape
   u32 accessorTransKey(u32 sid, u32 pid) const {
     return shapes[sid].propSlot.find(pid) != SmallU32Map::EMPTY ? ShapeTable::ACC | pid : ShapeTable::ACC_ANY;
   }
   u32 accessorShapeFor(u32 sid, u32 pid);
+  // The shape of an object of shape `sid` whose writable property is as an entry of Shape::hidden tells
+  u32 hiddenShapeFor(u32 sid, u32 entry);
+  void setPropMeta(JSObject* o, u32 pid, PropMeta m);
+  // Whether an own property with a slot is left out where the names of an object are listed
+  bool isSlotHidden(JSObject* o, u32 pid) {
+    return o->flags & (OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META) ? !isPropEnumerable(o, pid) : (o->flags & OBJ_KEPT_META) && shapes[o->shapeId].hides(pid);
+  }
   inline bool shapeTransFull(u32 sid, u32 key) const {
     return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && !roomForShape(sid);
   }
@@ -8141,6 +8153,29 @@ inline JSVal natStrReplaceAll(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { 
 
 // --- JSON.parse & JSON.stringify ---
 
+// Which names of an object with slots are not enumerable, with one look into the tables for all of them
+struct HiddenNames {
+  const JSRuntime& rt;
+  const Shape& sh;
+  const std::unordered_map<u32, PropMeta>* meta = nullptr;
+  u32 ctor = ~0u;
+  HiddenNames(const JSRuntime& r, const JSObject* o) : rt(r), sh(r.shapes[o->shapeId]) {
+    if (o->flags & OBJ_HAS_META)
+      if (const auto it = r.propMeta.find(const_cast<JSObject*>(o)); it != r.propMeta.end())
+        meta = &it->second;
+    if (o->flags & OBJ_CTOR_META)
+      ctor = r.propConstructor;
+  }
+  bool operator()(u32 pid) const {
+    if (pid == ctor)
+      return true;
+    if (!meta)
+      return sh.hides(pid);
+    const auto it = meta->find(pid);
+    return it != meta->end() && !it->second.enumerable;
+  }
+};
+
 // ECMA-262 CreateDataProperty on an ordinary object, `__proto__` and other members of its prototype have no effect
 inline void createDataProp(JSRuntime& rt, JSObject* o, u32 pid, JSVal v) {
   if (__builtin_expect(rt.hasAnyAccessor(pid) || rt.hasAnyRO(pid) || rt.anyFrozenObj, 0) && rt.objHasOwnAny(rt.objProto, pid))
@@ -8601,7 +8636,7 @@ struct JsonReviver {
   const u32 pidSource = rt->internProp("source");
 
   static constexpr u32 kPlain = OBJ_DICT | OBJ_CONST_FOLDED;
-  static bool isPlain(const JSObject* o) { return !(o->flags & (OBJ_SLOW_SET & ~kPlain)); }
+  static bool isPlain(const JSObject* o) { return !(o->flags & ((OBJ_SLOW_SET | OBJ_KEPT_META) & ~kPlain)); }
   bool addKeys(const JSObject* o);
 
   static bool wantsContext(JSRuntime* rt, JSVal reviver) {
