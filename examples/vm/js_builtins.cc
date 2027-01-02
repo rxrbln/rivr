@@ -3590,7 +3590,7 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
     JSObject* o = asPtr<JSObject>(th);
     if (o->flags & OBJ_ERROR)
       builtinTag = "Error";
-    else if (o->flags & OBJ_ARGS_META)
+    else if ((o->flags & OBJ_ARGS_META) || ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS))
       builtinTag = "Arguments";
     else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;

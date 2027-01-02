@@ -5249,7 +5249,7 @@ is("using in a loop", run("let n = 0; for (using a = { [Symbol.dispose]() { n +=
 // eval in parameters can not declare what the function has; functions as the body of `if` have a scope
 is("eval arguments", run("function f(p = eval('var arguments')) {} f()"), "SyntaxError"); is("eval parameter", run("function f(a, p = eval('var a')) {} f()"), "SyntaxError");
 is("eval other", run("function f(a, p = eval('var b = 3; b')) { return p } return f()"), "3"); is("eval in an arrow", run("const f = (p = eval('var arguments = 1; arguments')) => p; return f()"), "1");
-is("if function", run("let f = 1; if (0) ; else function f() {} return f"), "1"); is("if function var", run("if (1) function f() { return 4 } return f()"), "4");
+is("if function", run("let f = 1; if (0) ; else function f() {} return f"), "1"); is("labelled function", run("if (1) l: function f() {}"), "SyntaxError"); is("if function var", run("if (1) function f() { return 4 } return f()"), "4");
 // Classes: super in a constructor without a base, and no iterator for the default constructor
 class B { constructor() { this.t = typeof super.toString; this.x = super.x; } } is("super", new B().t, "function"); Object.setPrototypeOf(B.prototype, { x: 5 }); is("super later", new B().x, 5);
 { const it = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = null; is("default constructor", thrown(() => new (class extends class { constructor(...a) { this.n = a.length; } } {})(1, 2).n), "2"); Array.prototype[Symbol.iterator] = it; }
@@ -5257,7 +5257,7 @@ class B { constructor() { this.t = typeof super.toString; this.x = super.x; } } 
 // Prototypes that are wrapper objects, and the own length of a String object
 is("Number", tag(Number.prototype) + Number.prototype.valueOf(), "[object Number]0"); is("String", tag(String.prototype) + String.prototype.length, "[object String]0"); is("Boolean", Boolean.prototype.valueOf(), false);
 for (let i = 0; i < 300; i++) is("length", new String("abc").length + Object("ab").length, 5); is("indexOf", Array.prototype.indexOf.call("abc", "b"), 1);
-is("arguments", (function () { return tag(arguments) + Object.getOwnPropertySymbols(arguments).length; })(), "[object Arguments]1"); is("proxy", tag(new Proxy(class {}, {})), "[object Function]");
+is("arguments", (function () { return tag(arguments) + Object.getOwnPropertySymbols(arguments).length; })(), "[object Arguments]1"); is("redefined arguments", (function () { "use strict"; Object.defineProperty(arguments, "x", { value: 1 }); return tag(arguments) + arguments; })(1), "[object Arguments][object Arguments]"); is("proxy", tag(new Proxy(class {}, {})), "[object Function]");
 is("toJSON", Date.prototype.toJSON.call({ toISOString: () => "x" }), "x"); is("toFixed", (1.4).toFixed(-0.5), "1");
 // Definitions: all descriptors first; elements of `arguments` that stay writable stay the parameters
 is("defineProperties", (() => { const o = {}; try { Object.defineProperties(o, { a: { value: 1 }, b: 4 }); } catch (e) { return e.name + Object.keys(Object.getOwnPropertyDescriptors(o)); } })(), "TypeError");
@@ -5696,6 +5696,40 @@ const self = new Promise(r => queueMicrotask(() => r(self))); self.catch(e => lo
 let many = 0; for (let i = 0; i < 3000; i++) p.then(() => { many++; if (i % 3 === 0) Promise.resolve(i).then(() => many++); });
 const pend = new Promise(r => { keep2 = r; }); var keep2; for (let i = 0; i < 5; i++) pend.then(v => log.push("pend" + i + v)); queueMicrotask(() => keep2("!"));
 (async () => { for (let i = 0; i < 60; i++) await 0; bad.pop(); T("many", many, 4000); T("log", log.join(" "), "t00 t11 t31,b, a1 r2 c2 thenfunction1false get9 m own await2 cc6 through2 pass1 th5 thrown8 TypeError pend0! pend1! pend2! pend3! pend4! innerlater p23 x14thenable for1 for7"); })();
+)JS";
+static const char* const kNeverWaitsScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// asynchronous functions that never wait, and those that do at a place that is easy to overlook
+const thenable = { then(r) { r("thenable"); } }, boom = { get then() { throw "get"; } }, log = [];
+class C { #p = 4; async priv() { return this.#p; } static async st(a, ...r) { return a + r.length; } async args() { return arguments.length + arguments[0]; } async sup() { return super.toString === Object.prototype.toString; } }
+const F = {
+  value: [async v => v, 3], undef: [async () => {}, undefined], body: [async function (v) { v + 1; }, undefined], thrown: [async v => { throw "e" + v; }, "!e3"],
+  typeError: [async v => v.x.y, "!TypeError"], tdz: [async () => { z; let z; }, "!ReferenceError"], promise: [async v => Promise.resolve(v + 1), 4], rejected: [async v => Promise.reject(v), "!3"],
+  thenable: [async () => thenable, "thenable"], getter: [async () => boom, "!get"], fin: [async v => { try { return v; } finally { log.push("f"); } }, 3], finOver: [async v => { try { throw 1; } finally { return v * 2; } }, 6],
+  caught: [async v => { try { null.x; } catch (e) { return e.name + v; } }, "TypeError3"], again: [async v => { try { throw v; } catch (e) { throw e + 1; } }, "!4"],
+  loop: [async v => { for (const x of [1, 2, v]) if (x === v) return x + 5; }, 8], sw: [async v => { switch (v) { case 3: return "three"; } }, "three"], nested: [async v => { const g = async () => { await 0; return v; }; return g(); }, 3],
+  rest: [(v) => C.st(v, 1, 2), 5], args: [v => new C().args(v, 0), 5], priv: [() => new C().priv(), 4], sup: [() => new C().sup(), true], evald: [async v => eval("v + 1"), 4], self: [async function f(v) { return v ? f(v - 1) : "end"; }, "end"],
+  def: [async (v, w = v.a.b) => w, "!TypeError"], wSwitch: [async v => { switch (await v) { case await 3: return "w"; } }, "w"], wDef: [async v => { const { a = await v } = {}; return a; }, 3], wKey: [async v => { class K { static [await "k"] = v; } return K.k; }, 3],
+  wTmpl: [async v => `${await v}`, 3], wTag: [async v => ((s, x) => x)`${await v}`, 3], wNew: [async v => new Array(await v).length, 3], wFor: [async v => { let s = 0; for await (const x of [v, v]) s += x; return s; }, 6], wOpt: [async v => ({ a: 1 })?.[await "a"], 1],
+  wIn: [async v => { for (const k in await { q: 1 }) return k; }, "q"], wObj: [async v => ({ [await "u"]: 1, ...await { w: 2 } }).w, 2], wSpread: [async v => [...await [v]][0], 3], wThrow: [async v => { throw await v; }, "!3"], wAssign: [async v => { let a; [a = await v] = []; return a; }, 3],
+  wLabel: [async v => { o: for (;;) { for (;;) { if (await 1) break o; } } return v; }, 3], wExt: [async v => { class K extends (await Array) {} return new K(v).length; }, 3], wComma: [async v => (0, await v), 3], wArrowArg: [async v => (x => x)(await v), 3],
+};
+const show = e => "!" + (e && e.name || e);
+let sameThis = async function () { return this; };
+(async () => {
+  for (const k in F) for (let i = 0; i < 3; i++) { const p = F[k][0](3); T("kind " + k, Object.getPrototypeOf(p) === Promise.prototype, true); T(k, await p.then(v => v, show), F[k][1]); }
+  T("this", (await sameThis.call(log)) === log, true); T("new", (() => { try { new sameThis(); } catch (e) { return e.name; } })(), "TypeError"); T("proto", "prototype" in sameThis, false);
+  log.length = 0; const a = F.value[0], b = F.promise[0], c = F.wComma[0];
+  b(1).then(() => log.push("promise")); a(1).then(() => log.push("value")); c(1).then(() => log.push("waits")); a(thenable).then(() => log.push("thenable")); Promise.resolve().then(() => log.push(1)).then(() => log.push(2)).then(() => log.push(3)).then(() => log.push(4));
+  for (let i = 0; i < 9; i++) await 0;
+  T("order", log.join(" "), "value 1 waits thenable 2 promise 3 4");
+  const add = async (x, y) => { if (y === 700) throw x; return x + y; }, sum = async n => { let s = 0; for (let i = 0; i < n; i++) s += i; return { s }; }; let t = 0, lost = 0;
+  for (let i = 0; i < 6000; i++) { try { t += await add(i, i % 1000); } catch (e) { lost += e; } if (i % 50 === 0) t += (await sum(i)).s; }
+  T("hot", [t, lost], [731817100, 19200]);
+  const many = []; for (let i = 0; i < 20000; i++) many.push(add({ i }.i, 1)); let m = 0; for (const p of many) m += await p; T("many", m, 200010000);
+  const deep = async n => n ? deep(n - 1) : "deep"; T("deep", await deep(500), "deep"); const over = async () => over(); T("over", await over().then(() => "ends", e => e.name), "RangeError");
+  bad.shift();
+})();
 )JS";
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -16299,6 +16333,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
+    ok &= runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr);
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);

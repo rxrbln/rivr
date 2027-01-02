@@ -950,7 +950,7 @@ void JSRuntime::invalidateAllJit(const char*) {
     installAsyncJit();
   if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
-  if (owner->isAsync || owner->isGen)
+  if (owner->suspends())
     return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
@@ -1538,13 +1538,15 @@ bool JSRuntime::isValMarked(JSVal v) const {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
       break;
     }
@@ -2837,6 +2839,8 @@ void JSRuntime::markAllRoots(bool minor) {
     }
   }
   markVal(valObjToStr);
+  for (JSVal f : settleFns)
+    markVal(f);
   for (JSArray* ja : joinActive)
     markArr(ja);
   for (JSVal jv : jsonVisited)
@@ -2876,13 +2880,15 @@ void JSRuntime::markAllRoots(bool minor) {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
     }
 #ifdef RIVR_JS_WASM
@@ -6238,16 +6244,16 @@ void JSRuntime::materializeArgsMeta(JSObject* o) {
   if (o->flags & OBJ_HAS_ACC)
     makeArgsCallee(o);
   o->flags = (o->flags & ~OBJ_ARGS_META) | OBJ_HAS_META;
+  if (!(o->flags & OBJ_NATIVE))
+    attachNative<JSMappedArgs, NK_ARGS>(o);  // it is known by that from now on
   ensureObjSlowSet(o);
   ObjSlabPool::markSlow(o);
-  markPidRO(propSymToStringTag);
   if (o->flags & OBJ_HAS_ACC)
     markPidRO(propCallee);
   auto& pm = propMeta[o];
   pm[propLength] = PropMeta{true, false, true};
   pm[propCallee] = (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
   pm[propSymIterator] = PropMeta{true, false, true};
-  pm[propSymToStringTag] = PropMeta{false, false, true};
 }
 
 bool JSRuntime::isPropEnumerable(JSObject* o, u32 pid) {

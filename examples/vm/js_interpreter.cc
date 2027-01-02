@@ -277,7 +277,7 @@
     const JSVal it = top();
     top() = js_get_iter(this, it, in.imm);
     if (isGen && in.imm > 1 && in.imm != kIterStep && !openIters.empty() && openIters.back().iter == it && gp->cl->proto->hasTry)
-      openIters.back().tryDepth = gp->tryStack.size();
+      openIters.back().tryDepth = gp->tries();
     break;
   }
   case BcOp::DirectEval: {
@@ -291,7 +291,7 @@
   case BcOp::IterTrack:
     js_iter_track(this, pop(), in.imm);
     if (isGen && in.imm == kIterOpen && gp->cl->proto->hasTry)
-      openIters.back().tryDepth = gp->tryStack.size();
+      openIters.back().tryDepth = gp->tries();
     break;
   case BcOp::WithObj: top() = js_with_obj(this, top()); break;
   case BcOp::WithHas: top() = js_with_has(this, top(), in.imm, proto->propICs.data() + in.aux); break;
@@ -418,20 +418,18 @@ JSVal JSRuntime::stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef) {
     std::copy(gp->stack.begin(), gp->stack.end() - 1, gp->locals.begin() + (ptrdiff_t)nl);
     gp->stack.clear();
   }
-  gp->jitDepth = 0;
-  gp->jitRegion = 0;
-  gp->inJit = true;
+  gp->enterJit();
   JSVal res;
   {
     const InCompiled in(this);
     res = p->jitGen(this, gp->cl, gp->thisVal, gp->locals.data(), &gp->pc, arg);
   }
-  gp->leaveJit();
+  gp->inJit = false;
   const bool done = gp->pc == UINT32_MAX;
   const auto waiting = gp->locals.begin() + (ptrdiff_t)nl;
   gp->stack.assign(waiting, waiting + gp->jitDepth);
   const bool awaits = !done && p->code[gp->pc - 1].op == BcOp::Await;
-  if (awaits)
+  if (awaits && isObjectLike(res))
     res = natPromiseResolve(this, fromPtr(TAG_FUNC, promiseCtor), &res, 1);  // its errors are those of this step
   if (ef)
     errTop = ef->prev;
@@ -497,21 +495,32 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       return makeIterResult(roots[1], true);
     return makeIterResult(JS_UNDEF, true);
   }
+  // No script sees the object of an asynchronous function: its record is free when it has ended
+  const auto dropEnded = [&] {
+    if (gp->state != JSGenObj::GEN_COMPLETED || !gp->isAsync || gp->isAsyncGen)
+      return;
+    dropNative(*genObj);
+    genObj->flags &= ~(OBJ_NATIVE | OBJ_ODD);
+    genObj->nativeData = nullptr;
+    genObj->nativeKind = NK_NONE;
+  };
   // The iterators that it has open wait in the generator while it does not run
   const size_t itersBelow = openIters.size();
   const auto takeIters = [&] {
-    for (const OpenIter& oi : gp->openIters) {
+    if (!gp->rarely)
+      return;
+    for (const OpenIter& oi : gp->rarely->openIters) {
       OpenIter& to = openIters.emplace_back();
       to.iter = oi.iter;
       to.next = oi.next;
       to.errFrame = errTop;
       to.tryDepth = oi.tryDepth;
     }
-    gp->openIters.clear();
+    gp->rarely->openIters.clear();
   };
   const auto leaveIters = [&] {
     if (openIters.size() > itersBelow) {
-      gp->openIters.assign(openIters.begin() + (ptrdiff_t)itersBelow, openIters.end());
+      gp->rare().openIters.assign(openIters.begin() + (ptrdiff_t)itersBelow, openIters.end());
       openIters.resize(itersBelow);
     }
   };
@@ -570,7 +579,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
       gp->stack.push_back(roots[1]);
     } else if (kind == RESUME_RETURN) {
       gp->returnVal = roots[1];
-      if (gp->tryStack.empty() && gp->openIters.empty()) {
+      if (!gp->tries() && !(gp->rarely && !gp->rarely->openIters.empty())) {
         gp->state = JSGenObj::GEN_COMPLETED;
         gcTop = gf.prev;
         return returned();
@@ -589,8 +598,8 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     activeGenObjs.push_back(genObj);
     takeIters();
     JSVal res = jit ? stepJitGen(genObj, gp, nullptr)
-                    : interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
-                                         (u32)gp->restArgs.size(), genObj, gp, nullptr, 0, 0, 0);
+                    : interpret<true>(gp->cl, gp->thisVal, gp->args(),
+                                         gp->argCount(), genObj, gp, nullptr, 0, 0, 0);
     leaveIters();
     callStack.resize(depth);
     activeGenObjs.pop_back();
@@ -608,7 +617,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   if (caught)
     clearAfterError();
   if (caught && gp->inJit) {
-    gp->leaveJit();
+    gp->inJit = false;
     wbObj(genObj);
   }
   if (!caught && kind == RESUME_THROW)
@@ -616,27 +625,27 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   if (caught ? thrownVal == JS_RET_SENTINEL : kind == RESUME_RETURN) {
     // Leaves loops and try from the inside up to a finally; an iterator that fails to close throws here
     for (bool fin = false; !fin;) {
-      while (openIters.size() > itersBelow && openIters.back().tryDepth >= gp->tryStack.size()) {
+      while (openIters.size() > itersBelow && openIters.back().tryDepth >= gp->tries()) {
         const JSVal it = openIters.back().iter;
         openIters.pop_back();
         closeIterator(it, false);
       }
-      if (gp->tryStack.empty()) {
+      if (!gp->tries()) {
         errTop = ef.prev;
         gcTop = gf.prev;
         callStack.resize(depth);
         gp->state = JSGenObj::GEN_COMPLETED;
         return returned();
       }
-      if (!(fin = gp->tryStack.back().isFinallyOnly))
-        gp->tryStack.pop_back();
+      if (!(fin = gp->tryStack().back().isFinallyOnly))
+        gp->tryStack().pop_back();
     }
     thrownVal = JS_RET_SENTINEL;
   }
   if (caught || kind == RESUME_RETURN) {
-    if (!execTimedOut && !gp->tryStack.empty()) {
-      auto te = gp->tryStack.back();
-      gp->tryStack.pop_back();
+    if (!execTimedOut && gp->tries()) {
+      auto te = gp->tryStack().back();
+      gp->tryStack().pop_back();
       gp->stack.resize(te.stackDepth);
       gp->pc = te.catchPc;
     } else {
@@ -650,6 +659,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
         gp->promiseObj = nullptr;
         if (rp)
           rejectPromise(rp, thrownVal);
+        dropEnded();
         return JS_UNDEF;
       }
       throwVal(thrownVal);
@@ -659,13 +669,14 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
   activeGenObjs.push_back(genObj);
   JSVal res = jit && gp->cl->proto->jitGen
                   ? stepJitGen(genObj, gp, &ef)
-                  : interpret<true>(gp->cl, gp->thisVal, gp->restArgs.empty() ? nullptr : gp->restArgs.data(),
-                                       (u32)gp->restArgs.size(), genObj, gp, &ef, 0, 0, 0);
+                  : interpret<true>(gp->cl, gp->thisVal, gp->args(),
+                                       gp->argCount(), genObj, gp, &ef, 0, 0, 0);
   leaveIters();
   callStack.resize(depth);
   activeGenObjs.pop_back();
   wbObj(genObj);
   gcTop = gf.prev;
+  dropEnded();
   return res;
 }
 
@@ -676,7 +687,7 @@ JSVal JSRuntime::enqueueAsyncGen(JSObject* genObj, ResumeKind kind, JSVal arg) {
   JSObject* reqP = newPromise();
   JSVal pv = fromPtr(TAG_OBJ, reqP);
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
-  gp->reqQueue.add(kind, roots[1], reqP);
+  gp->rare().reqQueue.add(kind, roots[1], reqP);
   wbObj(genObj);
   if (!gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING)
     pumpAsyncGen(genObj);
@@ -1710,7 +1721,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     if (!isObjectLike(thisVal))
       thisVal = coerceSloppyThis(thisVal);
   }
-  if (proto->isGen || proto->isAsync) {
+  if (proto->suspends()) {
     JSVal gRoots[4] = {fromPtr(TAG_FUNC, cl), thisVal, JS_UNDEF, JS_UNDEF};
     GcFrame gfGen{gcTop, gRoots, 4};
     gcTop = &gfGen;
@@ -1737,7 +1748,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     for (u32 i = 0; i < proto->nparams && i < argc; i++)
       gp->locals[i] = args[i];
     if ((proto->hasRest || proto->hasArguments) && argc > 0)
-      gp->restArgs.assign(args, args + argc);
+      gp->rare().restArgs.assign(args, args + argc);
     if (proto->isAsync && !proto->isGen) {
       JSObject* pObj = newPromise();
       gp->promiseObj = pObj;
