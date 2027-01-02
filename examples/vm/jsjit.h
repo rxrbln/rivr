@@ -1505,6 +1505,28 @@ struct JSProto {
   u8 asyncQueued = 0;
 };
 
+// The call that gets the closure made at pc as its last argument, or before one simple value as in reduce(f, 0); else 0
+inline u32 callOfClosure(const JSProto* p, u32 pc) {
+  const auto op = [&](u32 k) { return k < (u32)p->code.size() ? p->code[k].op : BcOp::Ret; };
+  const auto isCall = [&](u32 k) { return op(k) == BcOp::CallMethod || op(k) == BcOp::CallVal; };
+  if (isCall(pc + 1))
+    return pc + 1;
+  switch (op(pc + 1)) {
+  case BcOp::NewArr:
+    if (p->code[pc + 1].imm)
+      return 0;
+    [[fallthrough]];
+  case BcOp::PushNum:
+  case BcOp::PushVal:
+  case BcOp::PushThis:
+  case BcOp::LoadLocal:
+  case BcOp::LoadUpval:
+    return isCall(pc + 2) && p->code[pc + 2].aux >= 2 ? pc + 2 : 0;
+  default:
+    return 0;
+  }
+}
+
 struct JitBundle {
   JitImage img;
   Obj obj;
@@ -2591,7 +2613,8 @@ struct JSIntrinsics {
   };
   ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn, reFlagFns;
   // Pinned builtin method closures for JIT inlining
-  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
+  JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnArrMap = JS_UNDEF, fnArrFilter = JS_UNDEF, fnArrReduce = JS_UNDEF, fnArrSome = JS_UNDEF,
+        fnArrEvery = JS_UNDEF, fnArrFind = JS_UNDEF, fnArrFindIndex = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
         fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
   JSVal fnReExec = JS_UNDEF, fnReTest = JS_UNDEF;
   JSVal fnFnApply = JS_UNDEF, fnFnCall = JS_UNDEF, fnParseInt = JS_UNDEF;
@@ -2643,7 +2666,7 @@ struct JSIntrinsics {
           customEventCtor, eventTargetCtor, abortSignalCtor, abortCtrlCtor})
       func(c);
     for (JSVal v : {mathVal, jsonVal, consoleVal, perfVal, dateVal, intlVal, evalFnVal, throwTypeErrorFn, atomicsVal, reflectVal, fnArrPush, fnArrPop,
-          fnArrForEach, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
+          fnArrForEach, fnArrMap, fnArrFilter, fnArrReduce, fnArrSome, fnArrEvery, fnArrFind, fnArrFindIndex, fnStrCharCodeAt, fnStrCharAt, fnStrIndexOf, fnStrFromCharCode, fnStrSlice, fnStrSubstring, fnStrReplace, fnReExec, fnReTest,
           fnFnApply, fnFnCall, fnParseInt, fnMapGet, fnMapSet, fnMapHas, fnSetHas, fnGenNext, fnDvGetU32, fnDvGetI32, fnDvSetU32, fnDvSetI32,
           fnBufReadU32LE, fnBufReadU32BE, fnBufReadI32LE, fnBufReadI32BE, fnBufWriteU32LE, fnBufWriteU32BE, fnBufWriteI32LE, fnBufWriteI32BE,
           fnArrIter, fnHasInstance, cachedArrIter, objProtoDefValOf, objProtoDefToStr})
@@ -12913,6 +12936,10 @@ JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal,
 inline JSVal js_call_spread_scope(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal, JSVal argArr, CallIC* ic) {
   return js_call_spread(rt, mode, callee, mode == 2 ? thisVal : rt->thisOfCall(callee, thisVal, rt->curScope), argArr, ic);
 }
+inline void js_mark_non_num(JSRuntime* rt, uintptr_t sid, u64 bits) {
+  if (bits & ~rt->shapes[(u32)sid].nonNumMask)
+    rt->markShapeNonNum((u32)sid, bits);
+}
 inline void js_mark_obj_slot_poly(JSRuntime* rt, uintptr_t sid, uintptr_t slot) {
   rt->markShapeObjSlotPoly((u32)sid, (u32)slot);
 }
@@ -12928,17 +12955,13 @@ inline JSVal js_collect_rest(JSRuntime* rt, const JSVal* args, uintptr_t argc, u
     rt->gcTop = gf.prev;
   return fromPtr(TAG_ARR, JSRuntime::arrTyped(a));
 }
+bool elemIfAny(JSRuntime* rt, JSVal th, int64_t i, JSVal& v);
 inline JSVal js_arr_foreach_get(JSRuntime* rt, JSVal th, uintptr_t idx) {
-  JSArray* arr = asPtr<JSArray>(th);
-  u32 i = (u32)idx;
-  if (i >= arr->len || ((arr->flags & ARR_SPARSE) && rt->isArrHole(arr, i))) {
-    JSVal iv = fromNum((double)i);
-    if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
-      return JS_HOLE;
-    return rt->getElem(th, iv);
-  }
-  return rt->arrGetAt(arr, i);
+  JSVal v;
+  return elemIfAny(rt, th, (int64_t)idx, v) ? v : JS_HOLE;
 }
+JSVal js_arr_cb_out(JSRuntime* rt, JSVal th, uintptr_t isMap);
+void js_arr_map_hole(JSRuntime* rt, JSVal out, uintptr_t i);
 JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v);
 inline void js_pack_i32_arr(JSRuntime* rt, JSArray* a) {
   rt->slowCallEpoch++;
@@ -16506,7 +16529,10 @@ struct JitLower {
     H_ARR_COPY_I32,
     H_TA_COPY_FWD,
     H_ARR_FOREACH_GET,
+    H_ARR_CB_OUT,
+    H_ARR_MAP_HOLE,
     H_MARK_OBJ_POLY,
+    H_MARK_NON_NUM,
     H_TRY_ENTER,
     H_TRY_SETJMP,
     H_TRY_CAUGHT,

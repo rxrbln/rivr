@@ -239,6 +239,13 @@ void JSRuntime::initBuiltins() {
   fnArrPush = getObjProp(arrProto, propPush);
   fnArrPop = getObjProp(arrProto, propPop);
   fnArrForEach = getObjProp(arrProto, propForEach);
+  fnArrMap = getObjProp(arrProto, internProp("map"));
+  fnArrFilter = getObjProp(arrProto, internProp("filter"));
+  fnArrReduce = getObjProp(arrProto, internProp("reduce"));
+  fnArrSome = getObjProp(arrProto, internProp("some"));
+  fnArrEvery = getObjProp(arrProto, internProp("every"));
+  fnArrFind = getObjProp(arrProto, internProp("find"));
+  fnArrFindIndex = getObjProp(arrProto, internProp("findIndex"));
   fnArrIter = getObjProp(arrProto, internProp("values"));
   setBuiltinProp(arrProto, propSymIterator, fnArrIter);
 

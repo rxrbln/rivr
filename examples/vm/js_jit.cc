@@ -520,6 +520,7 @@ bool JitLower::runsNoCode(u32 id) {
   case H_ARR_FILL_I32:
   case H_ARR_COPY_I32:
   case H_MARK_OBJ_POLY:
+  case H_MARK_NON_NUM:
   case H_TRY_ENTER:
   case H_TRY_SETJMP:
     return true;
@@ -630,7 +631,10 @@ u32 JitLower::getH(u32 id) {
       {"js_arr_copy_i32", (void*)&js_arr_copy_i32, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
       {"js_ta_copy_fwd", (void*)&js_ta_copy_fwd, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, kValTy}},
       {"js_arr_foreach_get", (void*)&js_arr_foreach_get, kValTy, 3, {IT_W, kValTy, IT_W}},
+      {"js_arr_cb_out", (void*)&js_arr_cb_out, kValTy, 3, {IT_W, kValTy, IT_W}},
+      {"js_arr_map_hole", (void*)&js_arr_map_hole, IT_VOID, 3, {IT_W, kValTy, IT_W}},
       {"js_mark_obj_slot_poly", (void*)&js_mark_obj_slot_poly, IT_VOID, 3, {IT_W, IT_W, IT_W}},
+      {"js_mark_non_num", (void*)&js_mark_non_num, IT_VOID, 3, {IT_W, IT_W, kValTy}},
       {"js_try_enter", (void*)&js_try_enter, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
       {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
       {"js_try_caught", (void*)&js_try_caught, IT_W, 2, {IT_W, IT_W}},
@@ -8891,8 +8895,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
           for (u8 i = 0; i < cic.count; i++)
             tryAdd(cic.targets[i]);
         }
-      } else if (in.op == BcOp::Closure && pc + 1 < (u32)cur->code.size() &&
-                 (cur->code[pc + 1].op == BcOp::CallMethod || cur->code[pc + 1].op == BcOp::CallVal)) {
+      } else if (in.op == BcOp::Closure && callOfClosure(cur, pc)) {
         JSProto* sp = cur->subProtos[in.imm];
         if (sp && !sp->isLazy && !sp->hasTry && !sp->isAsync && !sp->isGen && !inBatch.count(sp) &&
             batch.size() < maxBatch && batchCode + sp->code.size() <= 1536u &&
@@ -9724,8 +9727,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       }
     }
     for (u32 pc = 0; pc + 1 < (u32)cur->code.size(); pc++) {
-      if (cur->code[pc].op == BcOp::Closure &&
-          (cur->code[pc + 1].op == BcOp::CallMethod || cur->code[pc + 1].op == BcOp::CallVal)) {
+      if (cur->code[pc].op == BcOp::Closure && callOfClosure(cur, pc)) {
         JSProto* sp = cur->subProtos[cur->code[pc].imm];
         if (sp && sp->jitEntry && !inBatch.count(sp) && !extJitSyms.count(sp)) {
           bool useFast = (!sp->hasTry && sp->jitFast && sp->jitFastFixed);
