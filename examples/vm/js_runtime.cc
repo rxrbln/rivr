@@ -408,6 +408,21 @@ void JSIntlLocale::rebuildStrings() {
   }
 }
 
+void JSPromise::add(JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) {
+  if (hasFirst) {
+    if (!more)
+      more = std::make_unique<std::vector<Reaction>>();
+    more->push_back({child, onFulfilled, onRejected, alsSnap, kind});
+    return;
+  }
+  hasFirst = true;
+  firstKind = kind;
+  firstChild = child;
+  firstFulfilled = onFulfilled;
+  firstRejected = onRejected;
+  firstAls = alsSnap;
+}
+
 // False without memory
 bool GenLocals::growIn(SmallArrDataPool& pool, u32 m) {
   if (m <= cap)
@@ -875,7 +890,7 @@ void JSRuntime::invalidateAllJit(const char*) {
   tier3TokensAt = 0.0;
   icRecompileTokensAt = 0.0;
   hasNoDeadlineJit = false;
-  std::fill(propConstFolded.begin(), propConstFolded.end(), 0);
+  std::fill(propFolded.begin(), propFolded.end(), 0);
   std::fill(std::begin(protoPropBucketCnt), std::end(protoPropBucketCnt), (u16)0);
   protoPropDeps.clear();
   allProtoDeps.clear();
@@ -933,8 +948,10 @@ void JSRuntime::invalidateAllJit(const char*) {
 [[gnu::noinline, gnu::cold]] void JSRuntime::noteIcStaleHit(JSProto* owner) {
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
-  if (!owner || !canJitTry(owner) || owner->isAsync || owner->isGen || verifyIr || dumpIr)
+  if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
+  if (owner->isAsync || owner->isGen)
+    return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
       return;
@@ -1150,6 +1167,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         p->jitGen = (JitGenFn)ex.ptr;
         p->jitCanAlloc = (ex.kind & 32u) == 0;
         p->genEntries = static_cast<JitCode*>(res->user.get())->genLoops;
+        clearIcStale(p);
       } else if (ek == 0) {
         if (!forceInst && res->tier < p->jitTier)
           continue;
@@ -1500,11 +1518,11 @@ bool JSRuntime::isValMarked(JSVal v) const {
     case NK_PROMISE: {
       auto* pr = static_cast<JSPromise*>(o->nativeData);
       markVal(pr->result);
-      pr->forEachReaction([&](const JSPromise::Reaction& rc) {
-        markObj(rc.child);
-        markVal(rc.onFulfilled);
-        markVal(rc.onRejected);
-        markVal(rc.alsSnap);
+      pr->forEachReaction([&](JobKind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) {
+        markObj(child);
+        markVal(onFulfilled);
+        markVal(onRejected);
+        markVal(alsSnap);
       });
       break;
     }
@@ -2562,6 +2580,21 @@ void JSRuntime::markVal(JSVal v) {
     markUpval(asPtr<Upval>(v));
 }
 
+void JSRuntime::dropNative(JSObject& o) {
+  if (o.flags & OBJ_PACKED)
+    static_cast<JSPromise*>(o.nativeData)->~JSPromise();
+  else if (o.nativeKind == NK_PROMISE && o.nativeData)
+    recordPool.free(static_cast<JSPromise*>(o.nativeData));
+  else if (o.nativeKind == NK_GEN && o.nativeData)
+    static_cast<JSGenObj*>(o.nativeData)->locals.giveBack(arrDataPool), recordPool.free(static_cast<JSGenObj*>(o.nativeData));
+  else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
+    recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
+  else if (o.nativeKind == NK_REGEXP && o.nativeData)
+    recordPool.free(static_cast<JSRegExp*>(o.nativeData));
+  else
+    destroyNativeObj(o);
+}
+
 [[gnu::noinline]] void JSRuntime::finalizeSlowObj(JSObject& o) {
   if (o.flags & (OBJ_HAS_ACC | OBJ_HAS_META | OBJ_KEPT_META | OBJ_NATIVE | OBJ_EXOTIC_PROTO)) {
     if (o.flags & OBJ_HAS_ACC) {
@@ -3258,7 +3291,7 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
 }
 
 // Calls leave old addresses in their frames. Later ones come to the same place, and what they do not write in their own
-// frames would be found as values by a collection in there. So that is cleared after each, and where one is due
+// frames would be found as values by a collection in there. So that is cleared around each, see collectDue()
 [[gnu::noinline]] void JSRuntime::clearStackBelow() {
   volatile uintptr_t old[4096 / sizeof(uintptr_t)];
   for (volatile uintptr_t& w : old)
@@ -3711,6 +3744,14 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   if (memoryLow)
     gcThreshold = std::min(gcThreshold, std::max<size_t>(liveAll / 16, 4096));
   launchConcurrentSweep();
+}
+
+// Before a helper that allocates: here are only few frames, and nothing old in them
+[[gnu::noinline]] void JSRuntime::collectDue() {
+  if (!isGcNow(3))
+    return;
+  clearStackBelow();
+  collectGC(false);
 }
 
 [[gnu::noinline, gnu::cold]] void JSRuntime::spreadRe(JSObject* o) {
@@ -4754,6 +4795,20 @@ JSObject* JSRuntime::newObject(u32 sid, JSObject* proto) {
   o->nativeKind = NK_NONE;
   o->nativeData = nullptr;
   return o;
+}
+
+void JSRuntime::setProtoOfNew(JSObject* o, JSVal proto) {
+  markProtoValChain(proto);
+  if (isTag(proto, TAG_OBJ) && !(asPtr<JSObject>(proto)->flags & OBJ_PROXY)) {
+    o->proto = asPtr<JSObject>(proto);
+  } else {
+    o->proto = nullptr;
+    setObjSlowFlags(o, OBJ_EXOTIC_PROTO);
+    ObjSlabPool::markSlow(o);
+    setExoticProto(o, proto);
+    bumpProtoEpochAll();
+  }
+  wbObj(o);
 }
 
 [[gnu::noinline, gnu::cold]] JSArray* JSRuntime::refillArrSlot() {
@@ -7375,6 +7430,17 @@ JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
 }
 
 [[gnu::noinline]] void JSRuntime::growSlots(JSObject* o, u32 slot) {
+  if (o->flags & OBJ_PACKED) {
+    auto* packed = static_cast<JSPromise*>(o->nativeData);
+    *attachRecord<JSPromise, NK_PROMISE>(o) = std::move(*packed);
+    packed->~JSPromise();
+    o->flags &= ~OBJ_PACKED;
+    o->slots = o->inlineSlots;
+    o->cap = INLINE_SLOTS;
+    std::fill(o->inlineSlots, o->inlineSlots + INLINE_SLOTS, JS_UNDEF);
+    if (slot < INLINE_SLOTS)
+      return;
+  }
   const u32 ncap = std::max(o->cap * 2, slot + 1);
   u32 acap = 0;
   bool pooled = false;
@@ -7389,7 +7455,8 @@ JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
 }
 
 bool JSRuntime::setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic, JSVal receiver, bool wideShape, bool skipMega) {
-  if (__builtin_expect(!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
+  const bool isFreeWrite = (o->flags & OBJ_SLOW_SET) == OBJ_CONST_FOLDED && !isPropConstFolded(pid) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY;
+  if (__builtin_expect((!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) || isFreeWrite) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
     bool accPid = hasAnyAccessor(pid);
     bool objHasAcc = (o->flags & OBJ_HAS_ACC) != 0;
     if (!objHasAcc || !accPid) {

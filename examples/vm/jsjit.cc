@@ -3640,6 +3640,29 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 }
 )JS";
 // RegExp() by ECMA-262 22.2.4.1. The results are those of node
+// What ECMA-262 says about source, flags, lastIndex and the order of looks
+static const char* kRegExpRulesScript = R"JS(
+var bad = "";
+{
+const P = RegExp.prototype, check = (what, is, want) => { if (is !== want) bad += what + ": " + is + ";"; }, t = f => { try { return f(); } catch (e) { return e.name; } };
+check("source", ["/", "\\/", "[/]", "[\\]/]/", "\n\r", "\\\n", "\\\\n", "\u2028a\u2029", "\\\u2028", "\u2027\u20ac", "\\"+"\\/"].map(x => RegExp(x).source).join(" "), String.raw`\/ \/ [/] [\]/]\/ \n\r \n \\n \u2028a\u2029 \u2028 \u2027\u20ac \\\/`.replace("\\u2027\\u20ac", "\u2027\u20ac"));
+check("text", String(RegExp("\n/", "g")), "/\\n\\//g"); check("copy", RegExp(RegExp("\n")).test("\n"), true); check("escape", RegExp.escape("\ud800\u{1f600}\xa0\u3000\udfff \u2028"), "\\ud800\u{1f600}\\xa0\\u3000\\udfff\\x20\\u2028");
+Object.defineProperty(Array.prototype, "indices", { set() { bad += "setter;"; }, configurable: true }); Object.defineProperty(Array.prototype, "groups", { set() { bad += "setter;"; }, configurable: true });
+const m = /(?<x>.)/d.exec("a"); check("indices", String(m.indices) + m.indices.groups.x + Object.keys(m), "0,1,0,10,10,1,index,input,groups,indices"); delete Array.prototype.indices; delete Array.prototype.groups;
+const seen = [], like = { get lastIndex() { seen.push("get"); return 5; }, set lastIndex(v) { seen.push("set" + v); }, exec() { seen.push("exec"); return null; } };
+P[Symbol.search].call(like, "a"); check("search", seen.join(), "get,set0,exec,get");
+const re = /a/; check("limit", re[Symbol.split]("abba", { valueOf() { re.compile("b"); return -1; } }).join("|"), "|bb|");
+const order = []; class R extends RegExp { } Reflect.construct(RegExp, [/a/, { toString() { order.push("flags"); return ""; } }], Object.defineProperty(function () { }.bind(), "prototype", { get() { order.push("prototype"); } })); check("order", order.join(), "prototype,flags");
+check("class", new R("a") instanceof R && new R(/a/g).flags, "g"); check("names", Object.getOwnPropertyDescriptor(RegExp, "$&").get.toString() + Object.getOwnPropertyDescriptor(RegExp, "$1").get, "function () { [native code] }function get $1() { [native code] }");
+const flags = Object.getOwnPropertyDescriptor(P, "flags"), global = Object.getOwnPropertyDescriptor(P, "global"), exec = P.exec;
+for (let i = 0; i < 3; i++) check("before", "1a2A3".split(/a/i).join() + "aa".replace(/a/g, "b") + "aa".match(/a/g), "1,2,3bba,a");
+Object.defineProperty(P, "global", { get() { return false; }, configurable: true }); check("global", "axx".replace(/x/g, "b") + "axx".match(/x/g).index + "aXx".split(/x/i), "abx1a,,"); Object.defineProperty(P, "global", global);
+Object.defineProperty(P, "flags", { value: "g", configurable: true }); check("flags", "aa".replace(/b/, "b") + t(() => [..."aa".matchAll(/a/)].length), "aa2"); delete P.flags; check("no flags", t(() => "a".split(/a/)), "SyntaxError"); Object.defineProperty(P, "flags", flags);
+check("exec", /a/[Symbol.split]("abba", { valueOf() { P.exec = () => null; return 9; } }).join(), "abba"); P.exec = exec;
+check("after", "1a2A3".split(/a/i).join() + "aa".replace(/a/g, "b"), "1,2,3bb");
+}
+if (bad) throw new Error(bad);
+)JS";
 static const char* kRegExpCtorScript = R"JS(
 var bad = "";
 {
@@ -5188,6 +5211,49 @@ let turns = 0; queueMicrotask(function f() { if (++turns < 5000) queueMicrotask(
 )JS";
 
 // Natives that make closures with cells, while each allocation may collect
+static const char* const kGenParamScript = R"JS(
+var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
+const thrown = f => { try { f(); return "none"; } catch (e) { return e.constructor.name + ":" + e.message; } };
+let log = [];
+function* g(a = log.push("a"), { b } = { b: log.push("b") }, ...[c]) { log.push("body"); const x = yield a + b; log.push(x); try { yield x; } finally { log.push("fin"); } }
+let it = g(); is("at call", log.join(), "a,b"); is("first", it.next("lost").value, 3); it.next("sent"); is("sent", log.join(), "a,b,body,sent"); it.return(7); is("fin", log.join(), "a,b,body,sent,fin");
+it = g(); it.return(1); is("return before start", log.slice(-2).join(), "a,b"); is("done", it.next().done, true);
+it = g(); is("throw before start", thrown(() => it.throw(new Error("t"))), "Error:t"); is("done2", it.next().done, true);
+is("sync gen throws at call", thrown(() => (function* ({ q }) {})(null)).split(":")[0], "TypeError");
+is("async gen throws at call", thrown(() => (async function* (x = (() => { throw new RangeError("r"); })()) {})()), "RangeError:r");
+is("method", thrown(() => ({ *m([x]) {} }).m(5)).split(":")[0], "TypeError");
+is("class", thrown(() => new (class { async *m([x]) {} })().m(5)).split(":")[0], "TypeError");
+g.prototype.extra = 9; is("proto", g().extra, 9); is("instanceof", g() instanceof g, true);
+function* h() { yield 1; } const H = h.prototype; h.prototype = 3; is("no object", Object.getPrototypeOf(h()), Object.getPrototypeOf(H)); h.prototype = [4]; is("array", h()[0], 4);
+h.prototype = new Proxy(H, {}); is("proxy", h().next === H.next, true);
+function* k(a = (k.prototype = H)) { yield a; } is("order", Object.getPrototypeOf(k()), H);
+function* args(a, b = 2) { yield arguments.length; yield* arguments; } is("arguments", [...args(1, 2, 3)].join(), "3,1,2,3");
+function* ev(a = eval("var z = 5; z"), c = () => z) { yield a + c(); } is("eval", ev().next().value, 10);
+function* self(f = () => self2, self2 = 3) { var self2 = 4; yield f(); yield self2; } is("two scopes", [...self()].join(), "3,4");
+function* rec() { try { it2.next(); } catch (e) { yield e.constructor.name; } } const it2 = rec(); is("running", it2.next().value, "TypeError");
+function* inp(x = (() => { try { return 1; } finally { log = ["f"]; } })()) { yield x; } inp(); is("finally", log[0], "f");
+function* hot(n, { k: q = 1 } = {}) { let s = 0; for (let i = 0; i < n; i++) s += yield i * q; return s; }
+let sum = 0; for (let r = 0; r < 3000; r++) { const i = hot(20, { k: 2 }); let v = i.next(); while (!v.done) { sum += v.value; v = i.next(1); } sum += v.value; } is("compiled", sum, 3000 * 400);
+let sum2 = 0; for (let r = 0; r < 3000; r++) for (const v of hot(20)) sum2 += v; is("for of", sum2, 3000 * 190);
+(async () => { async function* ag({ a = 1 } = {}, b = a) { const r = yield a + b; yield r; } const i = ag(); is("async", (await i.next(5)).value, 2); is("async2", (await i.next(5)).value, 5); is("async proto", Object.getPrototypeOf(ag()), ag.prototype);
+  const j = ag(); is("async return", (await j.return(3)).value, 3); let n = 0; for (let r = 0; r < 300; r++) for await (const v of ag({ a: r })) n += v || 0; is("async hot", n, 89700); })();
+)JS";
+static const char* const kMapSliceScript = R"JS(
+var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + a); };
+const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, A = Array.prototype;
+for (const len of [Infinity, "Infinity", 2 ** 32, 2 ** 53]) is("map " + len, thrown(() => A.map.call({ 0: 1, length: len }, x => x)), "RangeError");
+is("slice", thrown(() => A.slice.call({ length: 2 ** 32 }, 0)), "RangeError"); is("slice at the end", A.slice.call({ length: 2 ** 53 - 1, [2 ** 53 - 2]: 7 }, -2)[1], 7);
+is("length first", thrown(() => A.map.call({ get length() { throw new EvalError; } })), "EvalError");
+{ const a = [1, 2, 3, 4, 5]; const r = a.map(x => { a.length = 2; return x; }); is("shorter", r.length + "," + (2 in r), "5,false"); }
+{ const a = [1, , 3]; const r = a.map((x, i) => { a[1] = 9; return x * 2; }); is("filled hole", r.join(), "2,18,6"); }
+const made = (d, f) => { const a = [1, 2]; a.constructor = { [Symbol.species]: function () { const o = []; Object.defineProperty(o, 0, d); return o; } }; return thrown(() => JSON.stringify(Object.getOwnPropertyDescriptor(f(a), 0))); };
+for (const f of [a => a.map(x => x), a => a.slice()]) { is("fixed element", made({ value: 5, configurable: false }, f), "TypeError"); is("read-only element", made({ value: 5, configurable: true }, f), '{"value":1,"writable":true,"enumerable":true,"configurable":true}'); }
+class L extends Array {} is("subclass", new L(1, 2, 3).map(x => x + 1) instanceof L, true); is("text", A.map.call("ab", x => x + x).join(), "aa,bb");
+let s = 0; for (let i = 0; i < 400; i++) s += [1, 2, 3].map(x => x * i).slice(1)[1]; is("many", s, 239400);
+// A loop over numbers checks the constant index before it uses its counter as a number with a fraction
+const loop = (n, s) => { const u = new Float32Array(n); u[0] = 2; for (let i = 1; i < n; i++) s += u[0] + i; return s; };
+for (let i = 0; i < 300; i++) is("counter", loop(200, 5), 5 + 199 * 2 + 19900);
+)JS";
 static const char* const kNativeClosureScript = R"JS(
 var bad = [], done = 0; const later = v => ({ then(r, j) { v < 0 ? j(-v) : r(v); } }), slow = v => new Promise(r => queueMicrotask(() => r(v)));
 const A = async (n, f, want) => { for (let i = 0; i < 40; i++) { let r; try { r = await f(i); } catch (e) { r = "!" + e; } if (String(r) !== want) { bad.push(n + " " + i + ": " + r); return; } } done++; };
@@ -5468,6 +5534,199 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// Writes of objects of which compiled code knows other values, and of the names that it knows later
+static const char* const kKnownValueScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// objects of which code knows some values, here the functions and `c`, and writes others
+const mk = () => ({ c: 7, k: 0, a: 1, b: 2, one() { return 1; }, inc() { return ++this.k; }, set(v) { this.k = v; }, move(d) { this.a = this.a + d; this.b = this.b - d; return this.a * this.b; } });
+const M = mk(), P = mk(), Q = mk(), R = mk(), S = mk(), list = [mk(), mk(), mk()];
+function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += M.one() + M.c + M.inc(); return s; }
+const sum = (from, n) => { let s = 0; for (let i = 1; i <= n; i++) s += 8 + from + i; return s; };
+for (let i = 0; i < 6; i++) T("counter " + i, hot(3000), sum(i * 3000, 3000));
+// now a loop that takes the written name as a value that stays, and then writes of every kind
+const read = { M: n => { let s = 0; for (let i = 0; i < n; i++) s += M.k; return s; }, P: n => { let s = 0; for (let i = 0; i < n; i++) s += P.k + P.a; return s; }, Q: n => { let s = 0; for (let i = 0; i < n; i++) s += Q.a + Q.b; return s; }, R: n => { let s = 0; for (let i = 0; i < n; i++) s += R.k + R.c; return s; }, S: n => { let s = 0; for (let i = 0; i < n; i++) s += S.k; return s; } };
+const k0 = M.k; for (let i = 0; i < 20; i++) T("known k " + i, read.M(1000), k0 * 1000);
+hot(1); T("k after a write", read.M(1000), (k0 + 1) * 1000); hot(2500); T("k after writes", read.M(1000), (k0 + 2501) * 1000);
+function put(o, v) { o.k = v; } function both(o, d) { const x = o.a + d, y = o.b - d; o.a = x; o.b = y; return x * y; }
+function useP(n) { let s = 0; for (let i = 0; i < n; i++) { s += P.one() + P.c; put(P, i); } return s; }
+T("put", [useP(4000), P.k], [32000, 3999]); for (let i = 0; i < 20; i++) T("known P.k", read.P(1000), 4000000); put(P, 5); T("put after", read.P(1000), 6000);
+function useQ(n) { let s = 0; for (let i = 0; i < n; i++) { s += Q.one(); both(Q, 1); Q.move(1); } return s; }
+useQ(4000); T("both", [Q.a, Q.b], [8001, -7998]); for (let i = 0; i < 20; i++) T("known Q", read.Q(1000), 3000); both(Q, 4); Q.b = 1; T("both after", read.Q(1000), 8006000); Q.move(6); T("move after", read.Q(1000), 8006000); Q.b = 0; T("b after", read.Q(1000), 8011000);
+function run(o, n) { for (let i = 0; i < n; i++) { o.k = o.k + 1; o.a = o.a + o.k; } return o.a; }
+for (let i = 0; i < 20; i++) { R.one(); T("R.c", read.R(1000), (R.k + 7) * 1000); } run(R, 3000); T("loop", [R.k, R.a], [3000, 4501501]); T("loop after", read.R(1000), 3007000); run(R, 1); T("loop after 1", read.R(1000), 3008000);
+// the value becomes one that stays while a loop that writes it is at work
+function during(n) { let s = 0; for (let i = 0; i < n; i++) { S.set(i); if (i === n - 50) for (let j = 0; j < 40; j++) s += read.S(500); } return s + S.k; }
+for (let i = 0; i < 4; i++) T("during " + i, during(4000), 3950 * 500 * 40 + 3999);
+const A = list[0], B = list[1]; let t = 0; for (let i = 0; i < 3000; i++) t += A.one() + B.one() + A.c; T("t", t, 27000);
+function all(n) { for (let r = 0; r < n; r++) for (let i = 0; i < list.length; i++) { const o = list[i]; o.a = o.a + 1; o.b = o.b + o.a; } }
+all(1000); const ra = n => { let s = 0; for (let i = 0; i < n; i++) s += A.a; return s; }; for (let i = 0; i < 20; i++) T("known A.a", ra(1000), 1001000); all(2); T("A.a after", ra(1000), 1003000);
+Object.freeze(M); M.k = 1; T("frozen", M.k, k0 + 2501); Object.defineProperty(P, "k", { set(v) { this.a = v; }, get() { return 3; } }); put(P, 9); T("accessor", [P.k, P.a], [3, 9]);
+delete R.k; put(R, 4); T("again", [R.k, Object.keys(R).pop()], [4, "k"]);
+// names that no function has written yet are taken as values that stay; the functions that write them come later
+const kinds = { one: "for (let i = 0; i < n; i++) o.NAME = v", param: "for (let i = 0; i < n; i++) w1(o, v)", two: "for (let i = 0; i < n; i++) w2(o, v)", method: "for (let i = 0; i < n; i++) { this.NAME = v; }", list: "const l = [o, o, o]; for (let j = 0; j < n; j++) for (let i = 0; i < l.length; i++) { const e = l[i]; e.NAME = e.NAME * 0 + v; }", row: "let a = 1, b = 2; for (let i = 0; i < n; i++) { const x = o.p0 + a, y = o.p1 - b; o.NAME = x * 0 + y * 0 + v; o.p0 = y; o.p1 = x; a = 1 - a; b = 2 - b; }" };
+for (const [kind, body] of Object.entries(kinds)) {
+  const name = "late_" + kind, mk = () => ({ p0: 1, p1: 2, [name]: 5, ["z_" + name]: 1 }), v = globalThis["V" + kind] = mk(), w = globalThis["U" + kind] = mk();
+  const rd = new Function("n", `let s = 0; for (let i = 0; i < n; i++) s += V${kind}.${name} + V${kind}.z_${name}; return s;`), ru = new Function("n", `let s = 0; for (let i = 0; i < n; i++) s += U${kind}.z_${name}; return s;`);
+  for (let i = 0; i < 20; i++) { T(kind, rd(1000), 6000); T(kind, ru(1000), 1000); }
+  w["z_" + name] = 2; T(kind, ru(1000), 2000);
+  const wr = new Function("o", "v", "n", `const w1 = (o, v) => { o.NAME = v; }, w2 = (o, v) => { const t = o.p0; o.NAME = v; o.p1 = t; o.p0 = t; }; ${body}`.replaceAll("NAME", name));
+  for (let i = 0; i < 20; i++) wr.call(w, w, i, 1000); T(kind + " other", w[name], 19); T(kind + " before", rd(1000), 6000);
+  wr.call(v, v, 9, 1); T(kind + " after", rd(1000), 10000); wr.call(v, v, 11, 2000); T(kind + " after all", rd(1000), 12000);
+}
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runKnownValueRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kKnownValueScript, false);
+  if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+    fprintf(stderr, "FAIL writes beside known values: %s\n", bad.c_str());
+    ok = false;
+  }
+  return ok;
+}
+// bump() meets its object only when a value of it is known
+[[gnu::noinline, gnu::cold]] static bool runKnownValueCacheRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, R"JS(
+globalThis.K = { k: 0, c: 5 }; var sum = 0; const rk = new Function("n", "let s = 0; for (let i = 0; i < n; i++) s += K.c; return s;");
+for (let i = 0; i < 40; i++) sum += rk(2000);
+)JS", false);
+  const JSVal known = *rt.globalSlotAddr(rt.internGlobal("K"));
+  if (!isTag(known, TAG_OBJ) || !(asPtr<JSObject>(known)->flags & OBJ_CONST_FOLDED)) {
+    fprintf(stderr, "FAIL no value of the object is known\n");
+    ok = false;
+  }
+  ok &= evalRegression(rt, "function bump(o, n) { for (let i = 0; i < n; i++) o.k = i; } bump(K, 3000);", false);
+  for (const auto& p : rt.protos)
+    for (const PropIC& ic : p->propICs)
+      if (p->name == "bump" && ic.propId == rt.internProp("k") && !ic.count) {
+        fprintf(stderr, "FAIL a write beside a known value has no cache\n");
+        ok = false;
+      }
+  return ok;
+}
+
+// Generators and asynchronous functions get new code for what they meet after they were compiled
+static const char* const kGenStaleScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const M = { k: 0, next() { return ++this.k % 3000; } };
+// an inner function is made again in each run and called in a long loop
+function run() { let c = 0; function step() { return M.next(); } while (step()) c++; return c; }
+async function arun() { let c = 0; function step() { return M.next(); } while (step()) c++; return c; }
+function* grun() { let c = 0; function step() { return M.next(); } while (step()) c++; yield c; }
+const objs = Array.from({ length: 4 }, (_, i) => { const o = {}; for (let k = 0; k < i; k++) o["p" + i + k] = k; o.v = i + 1; o.get = [function () { return this.v; }, function () { return this.v * 2; }, function () { return this.v + 3; }, function () { return -this.v; }][i]; return o; });
+function* shapes(list, n) { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + o.get(); if (i % 100 === 99) yield s; } return s; }
+async function ashapes(list, n) { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + o.get(); if (i % 100 === 99) await s; } return s; }
+// as plain functions, for the sums
+const plain = (list, n) => { let s = 0; for (let i = 0; i < n; i++) { const o = list[i % list.length]; s += o.v + [o.v, o.v * 2, o.v + 3, -o.v][objs.indexOf(o)]; } return s; };
+const end = it => { let r; do r = it.next(); while (!r.done); return r.value; };
+(async () => {
+  for (let i = 0; i < 12; i++) { T("function " + i, run(), 2999); T("async " + i, await arun(), 2999); T("generator " + i, [...grun()], 2999); }
+  for (const n of [1, 1, 2, 2, 3, 3, 4, 4]) for (let i = 0; i < 12; i++) {
+    const list = objs.slice(0, n); T("shapes " + n, end(shapes(list, 1200)), plain(list, 1200)); T("async shapes " + n, await ashapes(list, 1200), plain(list, 1200));
+  }
+  // two at work in turn, one begun with the old code
+  const a = shapes(objs, 3000), b = shapes(objs.slice(1, 3), 3000); let x, y; for (;;) { const r = a.next(), q = b.next(); if (!r.done) x = r.value; if (!q.done) y = q.value; if (r.done && q.done) break; }
+  T("in turn", [x, y], [plain(objs, 3000), plain(objs.slice(1, 3), 3000)]);
+  bad.end = 1;
+})();
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runGenStaleRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kGenStaleScript, false);
+  rt.drainMicrotasks();
+  if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+    fprintf(stderr, "FAIL generators with old caches: %s\n", bad.c_str());
+    ok = false;
+  }
+  for (const auto& p : rt.protos) {
+    if (p && (p->name == "shapes" || p->name == "ashapes") && !p->icRecompiles) {
+      fprintf(stderr, "FAIL %s has the code from before it met other shapes\n", p->name.c_str());
+      ok = false;
+    }
+    if (p && p->name == "step" && p->singleClosurePinned) {
+      fprintf(stderr, "FAIL the code of a function knows only one closure of those that it makes\n");
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+// The order of jobs of every kind, as in Chromium
+static const char* const kJobScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const log = []; const tick = typeof process === "object" && process.nextTick ? process.nextTick : (f, ...a) => queueMicrotask(() => f(...a));
+tick((...a) => log.push("t0" + a.length)); tick((...a) => log.push("t1" + a), 1); tick((...a) => log.push("t3" + a), 1, "b", null);
+const p = Promise.resolve(1), q = Promise.reject(2); let keep;
+p.then(v => log.push("a" + v)); q.then(v => log.push("no"), v => log.push("r" + v)); q.catch(v => log.push("c" + v)).then(v => log.push("cc" + v)); q.then(1).then(null, v => log.push("through" + v)); p.then().then(v => log.push("pass" + v));
+new Promise(r => r({ then(ok, no) { log.push("then" + (typeof ok) + ok.length + (ok === no)); ok(5); no(6); throw 7; } })).then(v => log.push("th" + v));
+new Promise(r => r({ then(ok, no) { throw 8; } })).then(null, v => log.push("thrown" + v)); new Promise(r => r({ get then() { throw 9; } })).catch(v => log.push("get" + v));
+new Promise(r => r(new Promise(k => { keep = k; }))).then(v => log.push("inner" + v)); queueMicrotask(() => { log.push("m"); keep("later"); });
+class P2 extends Promise { then(a, b) { log.push("own"); return super.then(a, b); } } new Promise(r => r(P2.resolve(3))).then(v => log.push("p2" + v));
+const self = new Promise(r => queueMicrotask(() => r(self))); self.catch(e => log.push(e.constructor.name));
+(async () => { try { await q; } catch (e) { log.push("await" + e); } log.push("x" + await p + await 4 + await { then(r) { r("thenable"); } }); for await (const v of [p, 7]) log.push("for" + v); })();
+let many = 0; for (let i = 0; i < 3000; i++) p.then(() => { many++; if (i % 3 === 0) Promise.resolve(i).then(() => many++); });
+const pend = new Promise(r => { keep2 = r; }); var keep2; for (let i = 0; i < 5; i++) pend.then(v => log.push("pend" + i + v)); queueMicrotask(() => keep2("!"));
+(async () => { for (let i = 0; i < 60; i++) await 0; bad.pop(); T("many", many, 4000); T("log", log.join(" "), "t00 t11 t31,b, a1 r2 c2 thenfunction1false get9 m own await2 cc6 through2 pass1 th5 thrown8 TypeError pend0! pend1! pend2! pend3! pend4! innerlater p23 x14thenable for1 for7"); })();
+)JS";
+static const char* const kPromisePropScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// promises with properties of their own, before and after they have jobs
+const late = []; const mk = () => { let r; const p = new Promise((k, j) => { r = [k, j]; }); late.push(r); return p; };
+class P extends Promise { a = 1; b = [2]; static get [Symbol.species]() { return Promise; } sum() { return this.a + this.b[0]; } }
+const add = (p, i) => { p.x = i; p.y = { i }; return p.x; };
+(async () => {
+  const log = []; let n = 0;
+  for (let i = 0; i < 400; i++) {
+    const p = mk(); for (let k = 0; k < i % 4; k++) p.then(v => n += v, () => n += 10); if (i % 3) add(p, i); p.then(v => n += v, v => n -= v); if (i % 5 === 0) for (let k = 0; k < 9; k++) p["k" + k] = k;
+    if (i % 2) late[i][0](1); else if (i % 4) late[i][1](2); else late[i][0](Promise.resolve(3)); await p.catch(() => 0);
+    if (i % 3) T("x" + i, [p.x, p.y.i], [i, i]); T("keys " + i, Object.keys(p).length, (i % 3 ? 2 : 0) + (i % 5 ? 0 : 9)); if (!(i % 7)) { delete p.x; T("gone", "x" in p, false); }
+    if (i % 50 === 0) { const big = []; for (let k = 0; k < 20000; k++) big.push({ k }); }
+  }
+  T("sum", n, 2700);
+  const s = []; for (let i = 0; i < 300; i++) { const p = new P(r => r(i)); s.push(p.sum() + await p); T("class", [p instanceof P, p.constructor === P, p.then(() => 1) instanceof P, Object.keys(p)], [true, true, false, "a,b"]); } T("fields", s.reduce((a, b) => a + b), 300 * 3 + 299 * 150);
+  const q = Promise.resolve(5); Object.defineProperty(q, "hidden", { value: 1 }); Object.defineProperty(q, "acc", { get() { return 7; }, enumerable: true }); Object.defineProperty(q, Symbol.toStringTag, { value: "Q" }); T("defined", [q.hidden, q.acc, String(q), Object.keys(q), await q], [1, 7, "[object Q]", "acc", 5]);
+  const f = Object.freeze(Promise.resolve(6)); try { "use strict"; f.x = 1; } catch (e) {} T("frozen", [f.x, await f], [undefined, 6]); const o = Object.setPrototypeOf(Promise.resolve(8), { z: 9 }); o.w = 1; T("proto", [o.z, o.w, await Promise.prototype.then.call(o, v => v)], [9, 1, 8]);
+  const own = Promise.resolve(1); own.then = function (a) { a("mine"); }; T("own then", [await own, await new Promise(r => r(own))], [1, "mine"]); const sp = Object.assign(Promise.resolve(2), { m: 1, n: 2 }); T("assign", [sp.m, sp.n, JSON.stringify(sp), await sp], [1, 2, '{"m":1,"n":2}', 2]);
+  const all = []; for (let i = 0; i < 2000; i++) { const p = mk(); all.push(p); for (let k = 0; k < 3; k++) p.then(() => n++); } n = 0; for (const r of late.slice(-2000)) r[0](1); await Promise.all(all); T("all", n, 6000);
+  bad.shift();
+})();
+)JS";
+static const char* const kGivenToNativeScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + String(got).slice(0, 80) + " for " + String(want).slice(0, 80)); };
+const X = (n, f) => { try { f(); } catch (e) { bad.push(n + " " + e); } };
+// values that only a native function has while scripts run that make many others
+const N = 12, fill = () => { let a = []; for (let i = 0; i < 4; i++) a.push({ i, s: "fill" + i, t: [i] }); return a.length; };
+const num = i => ({ v: i, valueOf() { fill(); return this.v; } }), str = i => ({ v: "s" + i, toString() { fill(); return this.v; } });
+const all = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join();
+const like = f => { const o = { length: N }; for (let i = 0; i < N; i++) Object.defineProperty(o, i, { get() { fill(); return f(i); } }); return o; };
+function* gen(f, n = N) { for (let i = 0; i < n; i++) yield f(i); }
+const keysOf = f => ({ size: N, has: () => { fill(); return true; }, keys: () => { let i = 0; return { next() { fill(); return i < N ? { done: false, value: f(i++) } : { done: true }; } }; } });
+X("typed like", () => T("typed like", new Uint8Array(like(num)).join(), all(N, i => i)));
+X("typed iterable", () => T("typed iterable", new Float64Array({ [Symbol.iterator]: () => gen(num) }).join(), all(N, i => i)));
+X("from like", () => T("from like", Int16Array.from(like(num)).join(), all(N, i => i)));
+X("from class", () => { class C extends Int32Array { constructor(n) { fill(); super(n); } } T("from class", C.from(gen(num)).join(), all(N, i => i)); });
+X("big sort", () => { const b = new BigInt64Array(60).map((_, i) => 1234567890123n + BigInt((i * 7) % 60)); b.sort((x, y) => x < y ? -1 : x > y ? 1 : 0); T("big sort", b.every((v, i) => v === 1234567890123n + BigInt(i)), true); });
+const names = s => [...s].map(o => o.v).join();
+X("union", () => T("union", names(new Set().union(keysOf(i => ({ v: i })))), all(N, i => i)));
+X("symmetric", () => T("symmetric", names(new Set().symmetricDifference(keysOf(i => ({ v: i })))), all(N, i => i)));
+X("difference", () => { const s = new Set(Array.from({ length: N }, (_, i) => ({ v: i }))); let k = 0; const r = s.difference({ size: N, has: () => { fill(); return k++ % 2 === 1; }, keys() {} }); s.clear(); fill(); T("difference", names(r), all(N / 2, i => 2 * i)); });
+X("superset", () => T("superset", new Set(["a"]).isSupersetOf({ size: 1, has() {}, keys: () => { let i = 0; return { next() { fill(); return i++ < 50 ? { value: ["a"].join("") } : { done: true }; } }; } }), true));
+X("aggregate", () => { for (let k = 0; k < 3; k++) { const e = new AggregateError(gen(i => ({ v: i }))); fill(); T("aggregate", names(e.errors), all(N, i => i)); } });
+X("params", () => { const pair = i => gen(j => str(i * 2 + j), 2), want = all(N, i => "s" + 2 * i + "=s" + (2 * i + 1)).replace(/,/g, "&"); T("params iterable", new URLSearchParams({ [Symbol.iterator]: () => gen(pair) }), want); T("params array", new URLSearchParams([...gen(pair)]), want); });
+X("signals", () => { if (typeof AbortSignal !== "function" || !AbortSignal.any) return; for (let k = 0; k < 3; k++) { const s = AbortSignal.any(gen(i => i < N - 1 ? new AbortController().signal : AbortSignal.abort({ v: "why" }))); fill(); T("signals", s.aborted && s.reason.v, "why"); } });
+X("exception", () => { const tag = new WebAssembly.Tag({ parameters: ["externref", "f64", "externref"] }); const one = i => i === 1 ? num(4) : { v: i }, both = { length: 3, get 0() { return one(0); }, get 1() { return one(1); }, get 2() { return one(2); }, [Symbol.iterator]: () => gen(one, 3) }; for (let k = 0; k < 3; k++) { const e = new WebAssembly.Exception(tag, both); fill(); T("exception", [e.getArg(tag, 0).v, e.getArg(tag, 1), e.getArg(tag, 2).v], [0, 4, 2]); } });
+)JS";
+static const char* const kEqualityScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// loose and strict comparison of values of all types in hot code, and of two results of typeof
+const long = "x".repeat(40), cut = s => (s + "!").slice(0, -1), V = [1, 0, -0, NaN, 1.5, "1", "", "a", cut("a"), cut("abcdefgh"), "abcdefgh", "abcdefgi", cut("abcdefghijklmnopq"), "abcdefghijklmnopq", long, cut(long), long + "y", "ä", cut("ä"), true, false, null, undefined, {}, [], [1], () => 1, Symbol.iterator, { valueOf() { calls++; return 1; } }, { toString() { calls++; return "a"; } }]; var calls = 0;
+const S = { eq: (a, b) => a == b, ne: (a, b) => a != b, seq: (a, b) => a === b, sne: (a, b) => a !== b, ty: (a, b) => typeof a == typeof b, tn: (a, b) => typeof a != typeof b, ts: (a, b) => typeof a === typeof b, tx: (a, b) => typeof a !== typeof b, tl: (a, b) => { const t = typeof a; return t == typeof b; }, tt: (a, b) => typeof typeof a == typeof b };
+const table = f => { calls = 0; let r = 0, h = 0; for (const a of V) for (const b of V) { const x = f(a, b); if (typeof x !== "boolean") bad.push("type"); if (x) r++; h = (h * 31 + (x ? 7 : 3)) | 0; } return r + "/" + h + "/" + calls; };
+const WANT = "eq83/-372397020/88 ne817/1090991708/88 seq41/919685436/0 sne859/-201090748/0 ty264/663548760/0 tn636/55045928/0 ts264/663548760/0 tx636/55045928/0 tl264/663548760/0 tt420/1230317504/0 equals2000"; const got = []; for (const k in S) { const first = table(S[k]); for (let i = 0; i < 60; i++) { const now = table(S[k]); if (now !== first) { bad.push(k + " changes " + first + " " + now); break; } } got.push(k + first); }
+function equals(a, b) { if (typeof a != typeof b) return false; switch (typeof a) { case "object": if (!a) return !b; case "function": return a.equals(b); default: return a == b; } }
+let n = 0; for (let i = 0; i < 20000; i++) n += equals(V[i % 20], V[(i * 7) % 20]) ? 1 : 0; got.push("equals" + n);
+T("table", got.join(" "), WANT);
+)JS";
 // The first text that is not ASCII comes after the code was compiled
 static const char* const kLateWideTextScript = R"JS(
 var bad = [];
@@ -8185,8 +8444,18 @@ static JSArray* leftList;
   JSRuntime rt(false);
   callOverOldWords(&rt);
   rt.finishAllLazySweeps();
-  if ((leftList->flags & GC_LIVE) && leftList->len == 5003) {
+  bool isLeft = false;  // its memory may be gone with the list
+  rt.arrPool.forEachChunk([&](const JSArray* cells, u32 n) {
+    isLeft |= leftList >= cells && leftList < cells + n && (leftList->flags & GC_LIVE) && leftList->len == 5003;
+  });
+  if (isLeft) {
     fprintf(stderr, "FAIL an old word of the stack keeps a list\n");
+    return false;
+  }
+  rt.allocSinceGC = rt.gcThreshold * 2;
+  ((JSVal (*)(JSRuntime*, uintptr_t, JSVal, JSVal))JitLower::fromClean<&js_binop>())(&rt, B_MUL, fromNum(2), fromNum(3));
+  if (rt.isGcDue()) {
+    fprintf(stderr, "FAIL a collection stays due for as long as no helper allocates\n");
     return false;
   }
 #endif
@@ -16000,6 +16269,14 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
+    ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
+    ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
+    ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
+    ok &= runGenStaleRegressions();
+    ok &= runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr);
+    ok &= runKnownValueRegressions();
+    ok &= runKnownValueCacheRegressions();
     ok &= runGenJobRegressions();
     ok &= runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr);
     ok &= runLoopExitRegressions();
@@ -16013,7 +16290,10 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("values given to natives", {kGivenToNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
+    ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
+    ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
@@ -16046,6 +16326,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
+    ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);

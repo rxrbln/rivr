@@ -131,8 +131,10 @@ inline constexpr u32 OBJ_KEPT_META = 4194304;                                   
 inline constexpr u32 OBJ_NEW_PROTO = 33554432;
 // Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
 inline constexpr u32 OBJ_ODD = 16777216;
-static_assert((OBJ_CTOR_META | OBJ_KEPT_META | OBJ_HOST_KIND | OBJ_ODD | OBJ_NEW_PROTO) == 31u * OBJ_CTOR_META, "flags of objects have bits of their own");
-inline constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
+// The places of its own properties hold its promise, which goes elsewhere when it gets the first one: see growSlots()
+inline constexpr u32 OBJ_PACKED = 67108864;
+static_assert((OBJ_CTOR_META | OBJ_KEPT_META | OBJ_HOST_KIND | OBJ_ODD | OBJ_NEW_PROTO | OBJ_PACKED) == 63u * OBJ_CTOR_META, "flags of objects have bits of their own");
+inline constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO | OBJ_PACKED;
 inline constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 inline constexpr u32 DICT_THRESHOLD = 32;
 inline constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072, ARR_HOST_LIST = 262144, ARR_OBJ_MONO = 524288, ARR_OBJ_POLY = 1048576;  // ARR_HOST_LIST: see arrSetHostList
@@ -1349,6 +1351,7 @@ struct JSProto {
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
+  bool bindsAtCall = false;  // a generator whose parameters run code: the call goes up to the first Yield, which has aux 1
   bool jitTried = false, jitGenTried = false, isLazy = false;
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
@@ -1462,6 +1465,7 @@ struct JSProto {
   u32 tryDepth(u32 region) const { return region ? tryRegions[region - 1].depth : 0; }
   u8 jitTryOk = 2;  // JSRuntime::canJitTry(), 2: not asked yet
   JitGenFn jitGen = nullptr;
+  bool hasJitCode() const { return jitEntry || jitGen; }
   u32 jitGenStack = 0;  // the most operands that wait below the value of a yield or await
   void* jitFast = nullptr;
   u32 jitFastKey = 0;  // 0=not fast-callable; else (nparams+1) | (jitCanAlloc ? 0x80000000u : 0u)
@@ -2138,24 +2142,30 @@ struct JSPromise {
   State state = P_PENDING;
   bool handled = false;
   bool hasFirst = false;
+  JobKind firstKind = JOB_REACTION;
   JSVal result = JS_UNDEF;
-  Reaction first;  // most have no other
-  std::vector<Reaction> more;
+  // The first reaction, most have no other
+  JSObject* firstChild = nullptr;
+  JSVal firstFulfilled = JS_UNDEF, firstRejected = JS_UNDEF, firstAls = JS_UNDEF;
+  std::unique_ptr<std::vector<Reaction>> more;
 
-  Reaction& add() {
-    if (hasFirst)
-      return more.emplace_back();
-    hasFirst = true;
-    return first;
-  }
+  void add(JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap);
   template <class Fn>
   void forEachReaction(Fn&& fn) const {
     if (hasFirst)
-      fn(first);
-    for (const Reaction& r : more)
-      fn(r);
+      fn(firstKind, firstChild, firstFulfilled, firstRejected, firstAls);
+    if (more)
+      for (const Reaction& r : *more)
+        fn(r.kind, r.child, r.onFulfilled, r.onRejected, r.alsSnap);
+  }
+  void dropReactions() {
+    hasFirst = false;
+    firstChild = nullptr;
+    firstFulfilled = firstRejected = firstAls = JS_UNDEF;
+    more.reset();
   }
 };
+static_assert(sizeof(JSPromise) <= sizeof(JSObject::inlineSlots) && alignof(JSPromise) <= alignof(JSVal));
 enum ResumeKind : u8 { RESUME_NEXT = 0,
                        RESUME_THROW = 1,
                        RESUME_RETURN = 2 };
@@ -2222,6 +2232,7 @@ struct JSGenObj {
   bool isAsyncGen = false;
   bool awaiting = false;
   bool returnAwaited = false;  // the value of return() has been waited for
+  bool binding = false;        // the call itself runs it, up to where the parameters are bound
   JSGenObj* prevActive = nullptr;
   ErrFrame* savedErr = nullptr;
   GenLocals locals;
@@ -2556,7 +2567,7 @@ struct JSIntrinsics {
     u64 epoch = 0;
     bool isDefault = false;
   };
-  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn;
+  ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn, reFlagFns;
   // Pinned builtin method closures for JIT inlining
   JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
         fnStrFromCharCode = JS_UNDEF, fnStrSlice = JS_UNDEF, fnStrSubstring = JS_UNDEF, fnStrReplace = JS_UNDEF;
@@ -2830,7 +2841,8 @@ struct JSRuntime : JSIntrinsics {
   u32 compileScope = 0;                // for the code that is being compiled
   std::vector<uint8_t> globalLexical;  // 1 for let, const and class, which are not properties of globalThis
   std::vector<uint8_t> propMutInFn;
-  std::vector<uint8_t> propConstFolded;
+  // By name: OBJ_CONST_FOLDED if code relies on the value that some object has there. Compiled writes load it, so it stays in place
+  std::deque<u32> propFolded;
   JSProto* curWatchProto = nullptr;
   std::unordered_map<u32, std::vector<JSProto*>> protoPropDeps;
   std::vector<JSProto*> allProtoDeps;
@@ -2865,16 +2877,21 @@ struct JSRuntime : JSIntrinsics {
       propMutInFn.resize(pid + 1, 0);
     propMutInFn[pid] = 1;
   }
+  inline u32* propFoldedAddr(u32 pid) {
+    if (pid >= propFolded.size())
+      propFolded.resize(pid + 1, 0);
+    return &propFolded[pid];
+  }
   inline void notePropConstFolded(u32 pid) {
-    if (pid >= propConstFolded.size())
-      propConstFolded.resize(pid + 1, 0);
-    propConstFolded[pid] = 1;
+    *propFoldedAddr(pid) = OBJ_CONST_FOLDED;
   }
   inline void watchConstObjProp(JSObject* o, u32 pid) {
     if (!o)
       return;
     setObjSlowFlags(o, OBJ_CONST_FOLDED);
     notePropConstFolded(pid);
+    if (shapes[o->shapeId].hoistedWatched)
+      shapeGuardEpoch++;
     if (JSProto* p = curWatchProto) {
       auto& vec = constObjDeps[o];
       for (const auto& e : vec)
@@ -2883,8 +2900,13 @@ struct JSRuntime : JSIntrinsics {
       vec.push_back({pid, p});
     }
   }
+  // Whether a write of an own property must go the whole way. Code relies on some values of OBJ_CONST_FOLDED, the others are free
+  inline bool isSlowWrite(const JSObject* o, u32 pid) const {
+    const u32 fl = o->flags & OBJ_SLOW_SET;
+    return __builtin_expect(fl != 0, 0) && (fl != OBJ_CONST_FOLDED || isPropConstFolded(pid));
+  }
   inline bool isPropConstFolded(u32 pid) const {
-    return pid < propConstFolded.size() && propConstFolded[pid] != 0;
+    return pid < propFolded.size() && propFolded[pid] != 0;
   }
   [[gnu::noinline, gnu::cold]] void noteConstObjMut(JSObject* o, u32 pid = UINT32_MAX);
   inline void noteGlobalFolded(u32 gid) {
@@ -4297,6 +4319,7 @@ struct JSRuntime : JSIntrinsics {
     for (ElemIC& eic : p->elemICs)
       eic.compiledFor = eic.seen();
   }
+  void renewJitGen(JSProto* p);
   [[gnu::noinline, gnu::cold]] void noteIcStaleHit(JSProto* owner);
   [[gnu::noinline, gnu::cold]] void onMegaGetOwn(PropIC* ic, u32 sid, u32 slot);
   [[gnu::noinline, gnu::cold]] void onMegaGetProto(PropIC* ic, u32 sid, JSObject* proto, JSVal val);
@@ -4554,18 +4577,7 @@ struct JSRuntime : JSIntrinsics {
   }
   void markVal(JSVal v);
 
-  void dropNative(JSObject& o) {
-    if (o.nativeKind == NK_PROMISE && o.nativeData)
-      recordPool.free(static_cast<JSPromise*>(o.nativeData));
-    else if (o.nativeKind == NK_GEN && o.nativeData)
-      static_cast<JSGenObj*>(o.nativeData)->locals.giveBack(arrDataPool), recordPool.free(static_cast<JSGenObj*>(o.nativeData));
-    else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
-      recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
-    else if (o.nativeKind == NK_REGEXP && o.nativeData)
-      recordPool.free(static_cast<JSRegExp*>(o.nativeData));
-    else
-      destroyNativeObj(o);
-  }
+  void dropNative(JSObject& o);
   // As attachNative(), for what comes from recordPool
   template <class T, NativeKind K>
   T* attachRecord(JSObject* o) {
@@ -4801,17 +4813,18 @@ struct JSRuntime : JSIntrinsics {
            uvPool.hasUnswept() || gcSweepRunning.load(std::memory_order_relaxed);
   }
   [[gnu::always_inline]] bool isGcDue() const { return allocSinceGC >= gcThreshold || allocBytes + tableGrowth >= gcByteThreshold; }
-  inline void maybeGC() {
-    if (!gcEnabled)
-      return;
+  // While another thread still sweeps, a collection waits for some more: this share of the threshold, as a shift
+  inline bool isGcNow(u32 more) {
     allocBytes += std::exchange(tableGrowth, 0);
-    if (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) {
-      if (gcSweepRunning.load(std::memory_order_relaxed) &&
-          allocSinceGC < gcThreshold + (gcThreshold >> 2) && allocBytes < gcByteThreshold + (gcByteThreshold >> 2))
-        return;
-      collectGC(false);
-    }
+    return gcEnabled && (allocSinceGC >= gcThreshold || allocBytes >= gcByteThreshold) &&
+           (!gcSweepRunning.load(std::memory_order_relaxed) || allocSinceGC >= gcThreshold + (gcThreshold >> more) ||
+            allocBytes >= gcByteThreshold + (gcByteThreshold >> more));
   }
+  inline void maybeGC() {
+    if (isGcNow(2))
+      collectGC(false);
+  }
+  [[gnu::noinline]] void collectDue();
 
   // --- Interning, Symbols, BigInts, Shapes & Object Allocation ---
   static inline JSDict* asDict(const JSObject* o) {
@@ -5317,6 +5330,7 @@ struct JSRuntime : JSIntrinsics {
     return refillObjSlot();
   }
   JSObject* newObject(u32 sid = 0, JSObject* proto = nullptr);
+  void setProtoOfNew(JSObject* o, JSVal proto);  // of an object of shape 0 without properties; any object can be the prototype
   [[gnu::noinline, gnu::cold]] JSArray* refillArrSlot();
   // Counts memory outside of the cells. The next new object or array collects when there is enough of it, as the place
   // that asks for the memory often can not
@@ -5509,13 +5523,13 @@ struct JSRuntime : JSIntrinsics {
     if (ic->owner)
       ic->owner->icGen++;
     if (ic->mega) {
-      if (ic->owner && ic->owner->jitEntry && ic->owner->hasLoops && ic->owner->icRecompiles < 1)
+      if (ic->owner && ic->owner->hasJitCode() && ic->owner->hasLoops && ic->owner->icRecompiles < 1)
         ic->icFlags = (u8)((ic->icFlags & ~1u) | 2u);
       else
         ic->icFlags &= (u8)~3u;
       return;
     }
-    if (ic->owner && ic->owner->jitEntry && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
+    if (ic->owner && ic->owner->hasJitCode() && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
       ic->icFlags |= 2u;
   }
   static inline void markIcStale(CallIC* ic) {
@@ -5525,7 +5539,7 @@ struct JSRuntime : JSIntrinsics {
       ic->icFlags &= (u8)~3u;
       return;
     }
-    if (ic->owner && ic->owner->jitEntry && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
+    if (ic->owner && ic->owner->hasJitCode() && ic->owner->icRecompiles < (ic->owner->hasLoops ? 2u : 1u))
       ic->icFlags |= 2u;
   }
   static bool recPropOwn(PropIC* ic, u32 sid, u32 slot);
@@ -6147,6 +6161,8 @@ struct JSRuntime : JSIntrinsics {
   JSVal call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc);
   JSVal construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget = JS_UNDEF);
   JSVal protoFromNewTarget(JSVal r, JSVal newTarget);
+  JSVal protoOfNewTarget(JSVal newTarget, JSVal usual);
+  JSVal giveProto(JSVal r, JSVal proto);
   JSVal intrinsicOfRealm(JSVal v, u32 realm) const;
   JSVal runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   template <bool IsGen>
@@ -6395,7 +6411,7 @@ inline int64_t clampIdx(int64_t idx, int64_t len) {
 }
 JSVal natArrFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal speciesCtor(JSRuntime* rt, JSVal obj, JSClosure* builtin);
-JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, u32 len, bool* plain = nullptr);
+JSVal arrSpeciesCreate(JSRuntime* rt, JSVal orig, uint64_t len, bool* plain = nullptr);
 [[gnu::noinline]] JSVal natArrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 [[gnu::noinline, gnu::cold]] void stableSortIndices(JSRuntime* rt, std::vector<size_t>& idx, bool (*less)(void*, size_t, size_t),
@@ -6985,6 +7001,11 @@ inline constexpr u32 DEF_NAMES = 8, DEF_NAMES_OBJ = 16, LIT_PROTO = 32;  // LIT_
 JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr_t isSet);
 bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth = 0, JSVal keyVal = JS_UNDEF, int64_t keyIdx = -1);
 
+// ECMA-262 WhiteSpace and LineTerminator beyond ASCII
+constexpr bool isWideSpace(uint32_t c) {
+  return c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff;
+}
+
 // Object, Error, Function, console, Date, performance builtins
 inline JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n > 0 && isObjectLike(a[0]))
@@ -7299,10 +7320,7 @@ struct DateReader {
     // Characters outside of ASCII are white space or parts of words
     for (size_t i = 0; i < sv.size();) {
       const uint32_t c = vmTakeChar(sv, i);
-      bool ws = c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f ||
-                c == 0x3000 || c == 0xfeff;
-      s.push_back(c < 0x80 ? (char)c : ws ? ' '
-                                          : '\x7f');
+      s.push_back(c < 0x80 ? (char)c : isWideSpace(c) ? ' ' : '\x7f');
     }
     cur = scan();
   }
@@ -7725,6 +7743,7 @@ JSVal makeMatchArray(JSRuntime* rt, const JSRegExp& re, ReRun& run, JSVal inputS
 JSVal natRegExpEscape(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 
 JSVal natRegExpCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+JSVal constructRegExp(JSRuntime* rt, JSVal newTarget, const JSVal* a, u32 n);
 // For RegExp.$1 and the like
 inline void recordLegacyReMatch(ReRun& run, size_t start, size_t end) {
   JSRuntime* rt = run.rt;
@@ -7862,6 +7881,7 @@ JSVal natReLegacyProp(JSRuntime* rt, JSVal, const JSVal*, u32) {
     from = (size_t)rt->lastReGrps[i * 2], to = (size_t)rt->lastReGrps[i * 2 + 1];
   return fromPtr(TAG_STR, rt->newString(std::string(inp.substr(from, to - from))));
 }
+std::string reSourceText(const std::string& pattern);
 inline JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!isTag(th, TAG_OBJ))
     rt->throwTypeError("RegExp.prototype.source getter called on non-object");
@@ -7871,8 +7891,7 @@ inline JSVal natReGetSource(JSRuntime* rt, JSVal th, const JSVal*, u32) {
       return fromPtr(TAG_STR, rt->newString("(?:)"));
     rt->throwTypeError("RegExp.prototype.source getter called on incompatible receiver");
   }
-  const std::string& ps = re->patStr();
-  return fromPtr(TAG_STR, rt->newString(ps.empty() ? "(?:)" : ps));
+  return fromPtr(TAG_STR, rt->newString(reSourceText(re->patStr())));
 }
 [[gnu::noinline, gnu::cold]] JSVal natReGetFlags(JSRuntime* rt, JSVal th, const JSVal*, u32);
 inline JSVal natReToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -7901,9 +7920,11 @@ JSVal natReSymSearch(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymReplace(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natReSymSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
+[[gnu::cold]] bool findDefaultReFlags(JSRuntime* rt);
 // An expression whose methods and flags nobody has changed
 inline bool isPlainRe(JSRuntime* rt, JSVal v) {
-  return isSimpleReObj(rt, v) && asNativeVal<JSRegExp, NK_REGEXP>(v) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn);
+  return isSimpleReObj(rt, v) && asNativeVal<JSRegExp, NK_REGEXP>(v) && isDefaultReProtoFn(rt, rt->propExec, natReExec, rt->reExecFn) &&
+         (rt->reFlagFns.epoch == rt->protoEpoch ? rt->reFlagFns.isDefault : findDefaultReFlags(rt));
 }
 inline void checkReMethod(JSRuntime* rt, JSVal fn) {
   if (!JSRuntime::isCallableTarget(fn))
@@ -9843,13 +9864,17 @@ inline std::pair<JSVal, JSVal> makeResolveRejectPair(JSRuntime* rt, JSObject* pO
   JSClosure* rejCl = rt->newClosure(nullptr, natPromiseRejectFn, 2);
   rejCl->upvals[0] = pUv;
   rejCl->upvals[1] = settled;
+  resCl->nativeLen = rejCl->nativeLen = 1;
   return {fromPtr(TAG_FUNC, resCl), fromPtr(TAG_FUNC, rejCl)};
 }
 
 inline JSObject* JSRuntime::newPromise() {
   maybeGC();
-  JSObject* o = newObject(0, promiseProto);
-  attachRecord<JSPromise, NK_PROMISE>(o);
+  JSObject* o = newObject(slowSetShapeFor(rootShapeForProto(promiseProto)), promiseProto);
+  o->cap = 0;
+  o->flags |= OBJ_NATIVE | OBJ_PACKED;
+  o->nativeKind = NK_PROMISE;
+  o->nativeData = new (o->inlineSlots) JSPromise;
   return o;
 }
 
@@ -9873,10 +9898,8 @@ inline Microtask& JSRuntime::newJob(JobKind kind, JSVal fn, JSVal arg) {
 
 // The jobs of a promise that has got its result
 inline void JSRuntime::settleReactions(JSPromise* pr) {
-  pr->forEachReaction([&](const JSPromise::Reaction& rc) { addReactionJob(pr, rc.child, rc.onFulfilled, rc.onRejected, rc.alsSnap, rc.kind); });
-  pr->hasFirst = false;
-  if (!pr->more.empty())
-    pr->more = {};
+  pr->forEachReaction([&](JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) { addReactionJob(pr, child, onFulfilled, onRejected, alsSnap, kind); });
+  pr->dropReactions();
 }
 inline void JSRuntime::addReactionJob(const JSPromise* pr, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind) {
   Microtask& mt = microtasks.add();
@@ -15257,7 +15280,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (tgt <= pc)
         checkExecDeadline();
       if (tgt < pc && __builtin_expect(isGcDue(), 0))
-        clearStackBelow();
+        collectDue();
       if constexpr (!IsGen) {
         if (tgt < pc) {
           proto->totalBackedges++;
@@ -15429,7 +15452,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
         JSObject* obj = asPtr<JSObject>(o);
         const PropICEntry& e = ic.entries[0];
-        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & OBJ_SLOW_SET), 1)) {
+        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !isSlowWrite(obj, ic.propId), 1)) {
           u32 sl = e.slot;
           const Shape& esh = shapes[e.shapeId];
           if (__builtin_expect(sl >= MAX_NUM_TRACK_SLOTS ||
@@ -15599,9 +15622,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::Yield:
       if constexpr (IsGen) {
         JSVal yv = pop();
-        gp->state = JSGenObj::GEN_SUSPENDED_YIELD;
+        gp->state = in.aux ? JSGenObj::GEN_SUSPENDED_START : JSGenObj::GEN_SUSPENDED_YIELD;
         if (genEf)
           errTop = genEf->prev;
+        if (in.aux)
+          return JS_UNDEF;
         if (gp->isAsyncGen) {
           return settleRequest(gp, yv, false);
         }
@@ -15691,7 +15716,7 @@ inline bool JSRuntime::canStepJit(const JSGenObj* gp) {
     installAsyncJit();
   if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
-  return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
+  return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments || p->bindsAtCall));  // it has no arguments
 }
 
 inline void JSRuntime::stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg) {
@@ -16483,13 +16508,13 @@ struct JitLower {
   bool ranCode = false;           // the code made so far can have run other code of the script
   JSProto* lostShapes = nullptr;  // this function has to do without shapes and arrays of integers known at its entry
 
-  // A helper that allocates, called with the stack below the compiled code cleared if it is going to collect
+  // A helper that allocates: if a collection is due, it comes before
   template <auto Fn, typename... A>
   [[gnu::noinline]] static JSVal callBody(JSRuntime* rt, A... a) { return Fn(rt, a...); }
   template <auto Fn, typename... A>
   static JSVal clean(JSRuntime* rt, A... a) {
     if (__builtin_expect(rt->isGcDue(), 0))
-      JSRuntime::clearStackBelow();
+      rt->collectDue();
     return callBody<Fn, A...>(rt, a...);
   }
   template <auto Fn, typename... A>
@@ -16568,6 +16593,19 @@ struct JitLower {
   Inst* ownArrFlags(IRFunc* f, Block* b, Inst* fl, u32 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, (i64)(mask | ARR_CUSTOM_PROTO | ARR_REALM_MASK)), (i64)rt.realmBits()); }
   static Inst* dictEntry(IRFunc* f, Block*& b, Inst* obj, const PropIC* ic, u32 pid, Block* bMiss);
   static inline Inst* flagMaskZero(IRFunc* f, Block* b, Inst* fl, i64 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, mask), 0); }
+  // JSRuntime::isSlowWrite() of an object with these flags is false for all of the names
+  Inst* areFreeWrites(IRFunc* f, Block* b, Inst* fl, const std::vector<u32>& pids) {
+    Inst* mask = nullptr;
+    for (size_t i = 0; i < pids.size(); i++) {
+      if (std::find(pids.begin(), pids.begin() + (ptrdiff_t)i, pids[i]) != pids.begin() + (ptrdiff_t)i)
+        continue;
+      Inst* m = ld(f, b, kW(f, b, (i64)(uintptr_t)rt.propFoldedAddr(pids[i])), IT_W, 4, false, TC_EPOCH);
+      mask = mask ? binW(f, b, Op::Or, mask, m) : m;
+    }
+    if (!mask)
+      return flagMaskZero(f, b, fl, OBJ_SLOW_SET);
+    return binC(f, b, Op::Eq, binW(f, b, Op::And, fl, binC(f, b, Op::Or, mask, OBJ_SLOW_SET & ~OBJ_CONST_FOLDED)), 0);
+  }
   [[gnu::noinline]] static Inst* emitTaAddr(IRFunc* f, Block* b, Inst* dp, Inst* idx, u32 k);
   [[gnu::noinline]] static Inst* emitTaLoad(IRFunc* f, Block* b, u32 k, Inst* addr, bool rawInt);
   [[gnu::noinline]] static void emitTaStore(IRFunc* f, Block* b, u32 k, Inst* addr, Inst* val);
@@ -16883,6 +16921,7 @@ struct JitLower {
     bool polyProp = false;
     bool usesArr = false;
     u32 mutThisSid = 0;
+    std::vector<u32> mutThisPids;
     SimpleCtorInfo retCtor;
     bool thisEscapes = false;
     bool sloppyThis = false;       // reads this, and is no strict code

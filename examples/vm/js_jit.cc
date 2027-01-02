@@ -2491,8 +2491,11 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
     Block* curB = bodyB;
     Inst* ivfVal = nullptr;
     auto getIvf = [&]() -> Inst* {
-      if (!ivfVal)
+      if (!ivfVal) {
         ivfVal = ld(f, bodyB, ivfSlot, IT_F64, 8, false, TC_LOCAL_F);
+        if (curB != bodyB)  // its branch is there already
+          std::swap(bodyB->insts.p[bodyB->insts.n - 1], bodyB->insts.p[bodyB->insts.n - 2]);
+      }
       return ivfVal;
     };
     struct FItem {
@@ -3649,6 +3652,8 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
   std::unordered_set<u32> writtenLocs, readBeforeWrite, redLocs, tmpLocs, invNumLocs;
   std::unordered_map<u32, u32> invObjShape;
   std::unordered_map<u32, bool> invObjWritten;
+  std::vector<u32> elemWrPids;
+  std::unordered_map<u32, std::vector<u32>> invObjWrPids;
   std::vector<std::pair<u32, u32>> invObjFields, invObjWrittenFields;
   auto addField = [](std::vector<std::pair<u32, u32>>& v, u32 loc, u32 sl) {
     for (auto& p : v)
@@ -3753,8 +3758,10 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
         if (elemShape != UINT32_MAX && elemShape != sid)
           return false;
         elemShape = sid;
-        if (isSet)
+        if (isSet) {
           elemWritten = true;
+          elemWrPids.push_back(pic.propId);
+        }
       } else if (obj.kind == AItem::A_LOC && obj.loc != lp.ivLocal && obj.loc != arrLoc &&
                  !writtenLocs.count(obj.loc) && !invNumLocs.count(obj.loc)) {
         auto it = invObjShape.find(obj.loc);
@@ -3764,6 +3771,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
         addField(invObjFields, obj.loc, sl);
         if (isSet) {
           invObjWritten[obj.loc] = true;
+          invObjWrPids[obj.loc].push_back(pic.propId);
           addField(invObjWrittenFields, obj.loc, sl);
         }
       } else {
@@ -3896,7 +3904,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
       Inst* ok = bin(f, cur, Op::Eq, IT_W, ext32(f, cur, Op::ZExt, ld(f, cur, op, IT_W, 4, false, TC_OBJ_SHAPE)), kW(f, cur, sid));
       if (invObjWritten[loc] && rt.shapes[sid].hasSlowSet) {
         Inst* fl = ext32(f, cur, Op::ZExt, ldOff(f, cur, op, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS));
-        ok = bin(f, cur, Op::And, IT_W, ok, bin(f, cur, Op::Eq, IT_W, bin(f, cur, Op::And, IT_W, fl, kW(f, cur, OBJ_SLOW_SET)), kW(f, cur, 0)));
+        ok = binW(f, cur, Op::And, ok, areFreeWrites(f, cur, fl, invObjWrPids[loc]));
       }
       emitGuard(f, cur, genHdr, ok);
       invObjPtr[loc] = op;
@@ -3949,7 +3957,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
     Inst* ok = bin(f, b, Op::Eq, IT_W, ext32(f, b, Op::ZExt, ld(f, b, elPtr, IT_W, 4, false, TC_OBJ_SHAPE)), kW(f, b, elemShape));
     if (elemWritten && rt.shapes[elemShape].hasSlowSet) {
       Inst* fl = ext32(f, b, Op::ZExt, ldOff(f, b, elPtr, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS));
-      ok = bin(f, b, Op::And, IT_W, ok, bin(f, b, Op::Eq, IT_W, bin(f, b, Op::And, IT_W, fl, kW(f, b, OBJ_SLOW_SET)), kW(f, b, 0)));
+      ok = binW(f, b, Op::And, ok, areFreeWrites(f, b, fl, elemWrPids));
     }
     for (auto& [loc, op] : invObjPtr)
       if (elemWritten || invObjWritten[loc])
@@ -4086,6 +4094,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
   const auto& code = jf->code;
   u32 arrLoc = UINT32_MAX, outerObjLoc = UINT32_MAX, innerObjLoc = UINT32_MAX, elemShape = UINT32_MAX;
   bool outerWritten = false, innerWritten = false;
+  std::vector<u32> elemWrPids;
   std::unordered_set<u32> outerSetupLocs, innerTmpLocs, redLocs, invNumLocs, readBeforeWrite;
   std::vector<u32> outerFieldSlots, outerWrittenSlots;
   auto addSlot = [](std::vector<u32>& v, u32 sl) {
@@ -4343,6 +4352,8 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
       if (elemShape != UINT32_MAX && elemShape != sid)
         return false;
       elemShape = sid;
+      if (isSet)
+        elemWrPids.push_back(pic.propId);
       AItem obj = stk.back();
       if (obj.kind == AItem::A_INNER_OBJ) {
         if (isSet)
@@ -4484,7 +4495,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
   Inst* cok = bin(f, chkOk, Op::Eq, IT_W, ext32(f, chkOk, Op::ZExt, ld(f, chkOk, cp, IT_W, 4, false, TC_OBJ_SHAPE)), kW(f, chkOk, elemShape));
   if ((outerWritten || innerWritten) && rt.shapes[elemShape].hasSlowSet) {
     Inst* fl = ext32(f, chkOk, Op::ZExt, ldOff(f, chkOk, cp, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS));
-    cok = bin(f, chkOk, Op::And, IT_W, cok, bin(f, chkOk, Op::Eq, IT_W, bin(f, chkOk, Op::And, IT_W, fl, kW(f, chkOk, OBJ_SLOW_SET)), kW(f, chkOk, 0)));
+    cok = binW(f, chkOk, Op::And, cok, areFreeWrites(f, chkOk, fl, elemWrPids));
   }
   Block* chkStep = f->newBlock(nullptr);
   if (precheckDistinct) {
@@ -4528,7 +4539,7 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
     outVal->boundConst = lp.boundConst;
     outVal->isLe = lp.isLe;
     outVal->elemShape = elemShape;
-    outVal->checkedWritable = (outerWritten || innerWritten);
+    outVal->checkedWritable = (outerWritten || innerWritten) && !rt.shapes[elemShape].hasSlowSet;
     stPtr(f, oStart, outVal->validSlot, kW(f, oStart, 1), TC_LOCAL_W);
     stPtr(f, oStart, outVal->arrDataSlot, arrData, TC_LOCAL_W);
     stVal(f, oStart, outVal->bnSlot, bnI, TC_LOCAL_W);
@@ -7892,6 +7903,7 @@ bool JitLower::analyzePureMethod(const JSProto* mp, PureMethInfo& out, u32 depth
           return false;
         out.mutatesThis = true;
         out.mutThisSid = sid;
+        out.mutThisPids.push_back(pic.propId);
         markEsc(val);
         stk.back() = {-1, JS_UNDEF};
         pc++;
@@ -8013,6 +8025,7 @@ bool JitLower::analyzePureMethod(const JSProto* mp, PureMethInfo& out, u32 depth
             return false;
           out.mutatesThis = true;
           out.mutThisSid = sub.mutThisSid;
+          out.mutThisPids.insert(out.mutThisPids.end(), sub.mutThisPids.begin(), sub.mutThisPids.end());
         } else {
           return false;
         }

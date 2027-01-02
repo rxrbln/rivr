@@ -2578,7 +2578,7 @@ JSProto* copyProto(JSRuntime* rt, const JSProto* s, const std::shared_ptr<PrivSe
   SAME(name), SAME(nameOff), SAME(sourceBuf), SAME(sourceOff), SAME(sourceLen), SAME(isHostScript), SAME(fileName), SAME(scope), SAME(callScope), SAME(referrer);
   SAME(startLine), SAME(startCol), SAME(length), SAME(nparams), SAME(nlocals), SAME(isArrow), SAME(isMethod), SAME(isCtor), SAME(isDerivedCtor), SAME(isDefaultDerivedCtor);
   SAME(hasRest), SAME(hasArguments), SAME(hasNonSimpleParams), SAME(usesNewTarget), SAME(usesUserNewTarget), SAME(isStrict), SAME(hasTry), SAME(hasLoops), SAME(hasHoClosure);
-  SAME(isAsync), SAME(isGen), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
+  SAME(isAsync), SAME(isGen), SAME(bindsAtCall), SAME(isIife), SAME(elideArgsLocal), SAME(forwardCtorSelfUv), SAME(derivedThisLocal), SAME(forwardCtorStatic), SAME(constUpvalMask), SAME(iifeConstUpvalMask);
   SAME(mappedArgSlots), SAME(code), SAME(nums), SAME(vals), SAME(objLits), SAME(regexLits), SAME(upvalDescs), SAME(places), SAME(callees), SAME(loops), SAME(switches), SAME(evalSites);
   SAME(hasUnpinnedVals), SAME(privBase), SAME(privCount), SAME(isClassEval);
 #undef SAME
@@ -4901,6 +4901,12 @@ if (fnAst->srcBuf()) {
     } else {
       emit(BcOp::MakeArguments, deferredArgsSlot);
     }
+  }
+  if (p->isGen && hasNonSimpleParams) {  // errors up to here are those of the call
+    p->bindsAtCall = true;
+    emitVal(JS_UNDEF);
+    emit(BcOp::Yield, 0, 1);
+    emit(BcOp::Pop);
   }
   // Hoist all `var` declarations to function entry so captured vars inside branches always have valid cells!
   {
