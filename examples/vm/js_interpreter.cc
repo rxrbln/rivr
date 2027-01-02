@@ -1121,12 +1121,48 @@ void LazyScan::node(const Ast* n) {
   }
 }
 
+EvalCode* JSRuntime::evalCodeFor(std::string_view src, const EvalCode& place) {
+  for (auto [it, end] = evalCodes.equal_range(std::hash<std::string_view>()(src)); it != end; ++it) {
+    EvalCode& e = it->second;
+    if (e.from == place.from && e.site == place.site && e.referrer == place.referrer && e.names == place.names && e.tdz == place.tdz &&
+        std::string_view(*e.code->sourceBuf) == src) {
+      e.used = true;
+      return &e;
+    }
+  }
+  return nullptr;
+}
+void JSRuntime::keepEvalCode(std::string_view src, EvalCode&& made) {
+  if (!made.code->sourceBuf || std::string_view(*made.code->sourceBuf) != src)
+    return;
+  // Most texts come only once: the code of one is kept from the second time on
+  const size_t hash = std::hash<std::string_view>()(src);
+  if (evalSeen.insert(hash).second)
+    return;
+  evalCodes.emplace(hash, std::move(made));
+}
+
 JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 referrer, u32 scope, CodeKind kind) {
   JSVal self = scope ? scriptScopes[scope].self : globalThisVal;
   GcFrame gf{gcTop, &self, 1};
   gcTop = &gf;
   const RealmOf realm(this, scope);  // templates are made here
   const u32 prevScope = std::exchange(compileScope, scope);
+  const auto run = [&](JSProto* p) {
+    JSClosure* cl = newClosure(p);
+    p->held = false;
+    const JSVal res = runFunc(cl, self, nullptr, 0);
+    gcTop = gf.prev;
+    return res;
+  };
+  OnFrame<EvalCode> place(this);
+  place.site = scope;
+  place.referrer = referrer;
+  if (kind == CodeKind::Function)
+    if (const EvalCode* known = evalCodeFor(src, place)) {
+      compileScope = prevScope;
+      return run(known->code);
+    }
   double t0 = stats ? vmNowMs() : 0.0;
   const u32 prevRef = std::exchange(compileReferrer, referrer);  // an error frame restores it, too
   OnFrame<Parser> parser(this, src, this);
@@ -1145,16 +1181,16 @@ JSVal JSRuntime::evalInScope(std::string_view src, bool returnLastExpr, u32 refe
     parseMs += t1 - t0;
     bcCompileMs += t2 - t1;
   }
-  JSClosure* cl = newClosure(p);
-  p->held = false;
-  const JSVal res = runFunc(cl, self, nullptr, 0);
-  gcTop = gf.prev;
-  return res;
+  if (kind == CodeKind::Function && !parser.sawTagged) {
+    place.code = p;
+    keepEvalCode(src, std::move(place));
+  }
+  return run(p);
 }
 
 JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals, uintptr_t siteIdx, JSVal* args2) {
-  JSVal roots[3] = {args2[0], args2[1], thisVal};
-  GcFrame gf{rt->gcTop, roots, 3};
+  JSVal roots[4] = {args2[0], args2[1], thisVal, JS_UNDEF};  // the last: the closure to run
+  GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
   if (roots[0] != rt->evalFnVal) {
     JSVal r = rt->call(roots[0], JS_UNDEF, &roots[1], 1);
@@ -1190,31 +1226,49 @@ JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals,
   }
   GcFrame gfUv{rt->gcTop, uvRoots.data(), uvRoots.size()};
   rt->gcTop = &gfUv;
-  const OnFrame<std::string> src(rt, strView(asPtr<JSString>(roots[1])));
+  const std::string_view src = strView(asPtr<JSString>(roots[1]));
   rt->checkEvalAllowed(src);
+  OnFrame<EvalCode> place(rt);
+  place.from = cl->proto;
+  place.site = (u32)siteIdx;
+  place.names = envNames;
+  for (const Upval* uv : envUpvals)
+    place.tdz.push_back(uv->val == JS_TDZ);
+  if (const EvalCode* e = rt->evalCodeFor(src, place)) {
+    place.code = e->code;
+    place.hasVars = e->hasVars;
+    place.vars = e->vars;
+    roots[3] = fromPtr(TAG_FUNC, rt->newClosure(e->code, nullptr, (u32)(envUpvals.size() + e->vars.size())));
+  }
+  const bool known = place.code != nullptr;
   double t0 = rt->stats ? vmNowMs() : 0.0;
   const u32 prevRef = std::exchange(rt->compileReferrer, cl->proto->referrer);
   const JSRuntime::RealmOf realm(rt, cl->proto->callScope);
   const u32 prevScope = std::exchange(rt->compileScope, cl->proto->scope);
-  OnFrame<Parser> parser(rt, src, rt);
-  parser.strict = site.isStrict;
-  parser.allowed = Parser::Allowed::inEval(site.allowed);
-  parser.inEval = true;
-  Ast* prog = parser.parseProgram();
+  std::optional<OnFrame<Parser>> parser;
+  Ast* prog = nullptr;
+  if (!known) {
+    parser.emplace(rt, src, rt);
+    parser->strict = site.isStrict;
+    parser->allowed = Parser::Allowed::inEval(site.allowed);
+    parser->inEval = true;
+    prog = parser->parseProgram();
+  }
   double t1 = rt->stats ? vmNowMs() : 0.0;
   OnFrame<Compiler> comp(rt, *rt);
   comp.privSet = cl->proto->privSet;
   OnFrame<EvalVars> vars(rt);
   JSVal varsObj = JS_UNDEF;
   OnFrame<std::vector<JSVal>> cells(rt);
-  if (!site.isStrict && !site.isGlobal && !Compiler::hasUseStrictDirective(prog))
+  if (known ? place.hasVars : !site.isStrict && !site.isGlobal && !Compiler::hasUseStrictDirective(prog))
     for (const std::string& w : site.withs)
       if (w.rfind(kEvalVars, 0) == 0) {
         vars.object = w;
         varsObj = envUpvals[(size_t)(std::find(envNames.begin(), envNames.end(), w) - envNames.begin())]->val;
         break;
       }
-  if (varsObj != JS_UNDEF) {
+  place.hasVars = varsObj != JS_UNDEF;
+  if (place.hasVars && !known) {
     // Those of the function itself, which an eval inside an eval does not have as locals
     const size_t at = std::find(site.withs.begin(), site.withs.end(), vars.object) - site.withs.begin();
     for (const EvalBinding& b : site.bindings)
@@ -1230,12 +1284,13 @@ JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals,
       if (!localEnvNames.count(nm))
         vars.names.insert(nm);
     vars.skip = site.once && cl->proto->evalSites.size() == 1 && !Compiler::hasDirectEval(prog);
-    cells.assign(vars.names.size(), JS_UNDEF);
+    place.vars.assign(vars.names.begin(), vars.names.end());
   }
+  cells.assign(place.vars.size(), JS_UNDEF);
   GcFrame gfCells{rt->gcTop, cells.data(), cells.size()};
   rt->gcTop = &gfCells;
   size_t nCell = 0;
-  for (const std::string& nm : vars.names) {
+  for (const std::string& nm : place.vars) {
     JSObject* vo = asPtr<JSObject>(varsObj);
     const u32 pid = rt->internProp(nm);
     Upval* uv = rt->objHasOwnAny(vo, pid) ? asPtr<JSClosure>(rt->accessors[vo][pid].getter)->upvals[0] : rt->newUpval();
@@ -1244,10 +1299,10 @@ JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals,
     localEnvNames.insert(nm);
     envUpvals.push_back(uv);
   }
-  JSProto* ep = comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
+  JSProto* const ep = known ? place.code : comp.compileEval(prog, envNames, site.isStrict, site.isGlobal, localEnvNames, lexEnvNames,
                                  &site, varsObj != JS_UNDEF ? &vars : nullptr, envUpvals);
   nCell = 0;
-  for (const std::string& nm : vars.names) {
+  for (const std::string& nm : place.vars) {
     const JSVal cell = cells[nCell++];
     if (rt->objHasOwnAny(asPtr<JSObject>(varsObj), rt->internProp(nm)))
       continue;
@@ -1264,8 +1319,16 @@ JSVal js_direct_eval(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVal* locals,
     rt->parseMs += t1 - t0;
     rt->bcCompileMs += t2 - t1;
   }
-  JSClosure* ecl = rt->newClosure(ep, nullptr, (u32)envUpvals.size());
-  ep->held = false;
+  if (!known) {
+    // Code that declares globals does so each time
+    if (!parser->sawTagged && (ep->isStrict || !site.isGlobal)) {
+      place.code = ep;
+      rt->keepEvalCode(src, std::move(place));
+    }
+    roots[3] = fromPtr(TAG_FUNC, rt->newClosure(ep, nullptr, (u32)envUpvals.size()));
+    ep->held = false;
+  }
+  JSClosure* const ecl = asPtr<JSClosure>(roots[3]);
   for (size_t i = 0; i < envUpvals.size(); i++)
     ecl->upvals[i] = envUpvals[i];
   ecl->superCtor = cl->superCtor;

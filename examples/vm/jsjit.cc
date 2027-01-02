@@ -5469,6 +5469,26 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// The same text at the same place is compiled once, and its code goes when nobody asks for it any more
+[[gnu::noinline, gnu::cold]] static bool runEvalCodeRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, R"JS(
+globalThis.run = (s, a) => eval(s); globalThis.text = "const f = () => a + 1; f()"; var bad = run(text, 1) + run(text, 2) - 5 || "";
+)JS", false);
+  const size_t before = rt.protos.size();
+  ok &= evalRegression(rt, "for (let i = 0; i < 50; i++) if (run(text, i) !== i + 1 || new Function('b', 'return b + 2')(i) !== i + 2) bad += i + ' ';", false);
+  if (const size_t more = rt.protos.size() - before; more > 8) {
+    fprintf(stderr, "FAIL the same text gave %zu functions\n", more);
+    ok = false;
+  }
+  ok &= evalRegression(rt, "for (let i = 0; i < 20000; i++) if (run(text + '+' + i, i) !== 2 * i + 1) bad += i + ' ';", false);
+  if (rt.evalCodes.size() > 100) {
+    fprintf(stderr, "FAIL the code of %zu texts is kept\n", rt.evalCodes.size());
+    ok = false;
+  }
+  return ok;
+}
+
 // Writes of objects of which compiled code knows other values, and of the names that it knows later
 static const char* const kKnownValueScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -5636,6 +5656,44 @@ let sameThis = async function () { return this; };
   const deep = async n => n ? deep(n - 1) : "deep"; T("deep", await deep(500), "deep"); const over = async () => over(); T("over", await over().then(() => "ends", e => e.name), "RangeError");
   bad.shift();
 })();
+)JS";
+static const char* const kEvalCodeScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// The same text at the same place again: nothing of the last time may be left
+const seen = x => { let n = 0; return () => ++n + x; };
+function strict(src, a) { "use strict"; let b = a * 2; const c = a + 1; var got = eval(src); return [got, b]; }
+function sloppy(src, a) { let b = a * 2; var got = eval(src); return [got, b, typeof added === "undefined" ? "none" : typeof added === "function" ? added() : added]; }
+function early(src, first) { if (first) { try { return eval(src); } catch (e) { return e.name; } } let late = 7; return eval(src); }
+function tdz(src, k) { let out = []; for (let i = 0; i < 2; i++) { try { out.push(eval(src)); } catch (e) { out.push(e.name); } if (i === k) break; } let z = 5; out.push(eval(src)); return out; }
+function one(src, when) { let r; const f = () => eval(src); try { r = f(); } catch (e) { r = e.name; } let w = when; return [r, f()]; }
+function withObj(o, src) { with (o) { return eval(src); } }
+class K { #p; constructor(p) { this.#p = p; } run(src) { return eval(src); } static of(k) { return class extends K { run(src) { return eval(src) + k; } }; } }
+function args(src) { return eval(src); }
+globalThis.cnt = 0;
+for (let i = 1; i < 40; i++) {
+  T("closure " + i, strict("var x = b++; const f = () => x + c; (() => { let t = 0; for (let k = 0; k < 90; k++) t += f(); return t; })()", i), [90 * (3 * i + 1), 2 * i + 1]);
+  T("object", strict("({ a, r: /x/g, arr: [1, a], f() { return this.a + a; } }).f()", i)[0], 2 * i);
+  T("fresh", strict("class Q { static n = 0; #v = a; get v() { return ++Q.n + this.#v; } }; new Q().v + new Q().v", i)[0], 2 * i + 3);
+  T("var " + i, sloppy("var added = a + 1; added", i), [i + 1, 2 * i, i + 1]); T("fn", sloppy("function added() { return b + 1 } 0", i), [0, 2 * i, 2 * i + 1]); T("no var", sloppy("b = a; 5", i), [5, i, "none"]);
+  T("maybe", sloppy("if (a % 2) { var added = 'odd'; } a", i), [i, 2 * i, i % 2 ? "odd" : "none"]);
+  T("own strict", sloppy("'use strict'; var added = 3; added", i), [3, 2 * i, "none"]);
+  T("tdz", tdz("typeof z === 'number' ? z + 1 : 0", i % 2), i % 2 ? ["ReferenceError", "ReferenceError", 6] : ["ReferenceError", 6]);
+  T("one", one("w + 1", i), ["ReferenceError", i + 1]);
+  T("with", [withObj({ q: i }, "typeof q === 'undefined' ? 'no' : q"), withObj({}, "typeof q === 'undefined' ? 'no' : q")], [i, "no"]);
+  T("private", new K(i).run("this.#p++; this.#p"), i + 1); T("super", new (K.of(i))(1).run("super.toString === Object.prototype.toString"), i + 1);
+  T("args", args("arguments.length + arguments[0].length", 1, 2), 41); T("this", args.call({ m: i }, "this.m"), i); T("newtarget", new (function (s) { this.t = eval(s); })("typeof new.target").t, "function");
+  const tag = s => s, t1 = args("(s => s)`a${0}b`"), t2 = args("(s => s)`a${0}b`"); T("template", [t1 === t2, t1.join()], [false, "a,b"]);
+  const lazy = "(() => { const g = () => (s => s)`q`; return [g() === g(), g()]; })()", l1 = args(lazy), l2 = args(lazy); T("template inside", [l1[0], l2[0], l1[1] === l2[1]], [true, true, false]);
+  const F = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"), G = new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++"); T("Function", [F === G, F.prototype === G.prototype, F.call({}, i, 1)(), G.call({ n: 1 }, i, 1)()], [false, false, i + 1, i + 2]);
+  F.mark = i; T("no mark", [new Function("a", "b", "this.n = (this.n || 0) + a; return () => this.n + b++").mark, F.name, F.length, F + ""], [undefined, "anonymous", 2, "function anonymous(a,b\n) {\nthis.n = (this.n || 0) + a; return () => this.n + b++\n}"]);
+  T("counter", [args("let n = 0; const up = () => ++n; up(); up()"), args("let n = 0; const up = () => ++n; up(); up()")], [2, 2]);
+  T("nested", args("args('1 + ' + args('2 * 3'))"), 7); T("self", args("(globalThis.cnt++ % 4) ? args('(globalThis.cnt++ % 4) ? 1 : 2') : 3") > 0, true);
+  T("error", (() => { try { args("let a; let a;"); } catch (e) { return e.name; } })(), "SyntaxError"); T("thrown", (() => { try { args("null.x" + ""); } catch (e) { return e.name; } })(), "TypeError");
+  T("regexp", args("const re = /a/g; re.test('a') + '' + re.lastIndex"), "true1"); T("early", [early("typeof late", 1), early("late", 0)], ["ReferenceError", 7]);
+  const e1 = args("(function f() { return f; })"), e2 = args("(function f() { return f; })"); T("functions", [e1 === e2, e1() === e1, e2() === e2], [false, true, true]);
+}
+(0, eval)("var gone = 1"); delete globalThis.gone; (0, eval)("var gone = 1"); T("global", globalThis.gone, 1); delete globalThis.gone;
+bad.shift(); bad.length = Math.min(bad.length, 12);
 )JS";
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -16241,6 +16299,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
     ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
     ok &= runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr);
+    ok &= runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften);
+    ok &= runEvalCodeRegressions();
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);

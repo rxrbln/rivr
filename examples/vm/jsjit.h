@@ -1109,6 +1109,18 @@ struct EvalVars {
   std::string object;                     // the binding with the object
   bool skip = false;                      // no later eval can add names that this code has to see
 };
+// Code of eval() and Function() for the next time that the same text comes to the same place
+struct EvalCode {
+  JSProto* code = nullptr;
+  const JSProto* from = nullptr;  // the function with the eval(), none for Function()
+  u32 site = 0;                   // in that function, or the scope of Function()
+  u32 referrer = ~0u;
+  std::vector<std::string> names;  // around the eval(), with those that had no value
+  std::vector<bool> tdz;
+  bool hasVars = false;
+  std::vector<std::string> vars;  // that this eval() adds to the function
+  bool used = true;               // since functions were collected
+};
 struct ForLoopHint {
   u32 headerPc = 0, bodyPc = 0, stepPc = 0, endPc = 0;
   u32 ivLocal = 0, boundLocal = UINT32_MAX, stepLocal = UINT32_MAX;
@@ -3162,6 +3174,10 @@ struct JSRuntime : JSIntrinsics {
   std::vector<const JitCode*> jitRunning;  // what it found
   u32 compiling = 0;        // programs and functions that are being compiled
   u32 liveNo = 0;           // of the last search for functions that are used
+  std::unordered_multimap<size_t, EvalCode> evalCodes;  // by the hash of the text
+  EvalCode* evalCodeFor(std::string_view src, const EvalCode& place);
+  void keepEvalCode(std::string_view src, EvalCode&& made);
+  std::unordered_set<size_t> evalSeen;  // hashes of texts that were evaluated once since the last major collection
   size_t codeMade = 0, codeKept = 0;  // bytes of functions and sources: since then, and what it left
   std::vector<JSProto*> protosByAddr;  // as far as protoAt() has seen them
   size_t protosSeen = 0;
@@ -13598,6 +13614,7 @@ struct Parser {
     ~LoopScope() { depth -= by; }
   };
   const uintptr_t stackLimit = rt ? rt->cStackLimit : vmGetStackLimit();
+  bool sawTagged = false;  // a tagged template, which has an object of its own each time the text is evaluated
   bool inEval = false;  // no modules and no `await` there
   bool allowAwait() const { return inAsync || (fnDepth == 0 && !inEval); }
 

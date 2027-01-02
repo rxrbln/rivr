@@ -936,6 +936,7 @@ void JSRuntime::reconcileJitPatchSites(JitImage& img) {
 }
 
 void JSRuntime::dropDeadFunctions() {
+  evalSeen.clear();
   if ((!gcStress && (!codeMade || codeMade * 2 < codeKept)) || jitAllHeld || compiling || jitUseLog.stamp || isOwnAsyncJitBusy() || asyncJit.hasReady.load())
     return;
   if (!++liveNo) {
@@ -975,6 +976,9 @@ void JSRuntime::dropDeadFunctions() {
   use(throwPlace.proto);
   for (const JitCode* c : jitRunning)
     useCode(c);
+  for (auto& e : evalCodes)
+    if (std::exchange(e.second.used, false))
+      use(e.second.code);
   for (const auto& p : protos)
     if (p && p->held)
       use(p.get());
@@ -1010,6 +1014,8 @@ void JSRuntime::dropDeadFunctions() {
   };
   for (auto* list : {&rootProtos, &minorDirtyProtos, &protosByAddr, &allProtoDeps, &arrProtoDeps, &customHasInstDeps, &noTaDeps})
     dropFrom(*list);
+  for (auto it = evalCodes.begin(); it != evalCodes.end();)
+    it = dead(it->second.code) || (it->second.from && dead(it->second.from)) ? evalCodes.erase(it) : std::next(it);
   gcColdProtos.clear();
   gcScopedProtos.clear();
   dropFromMap(shapeNumDeps), dropFromMap(shapeBoolDeps), dropFromMap(shapeObjDeps), dropFromMap(constObjDeps);

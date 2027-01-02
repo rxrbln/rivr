@@ -2002,6 +2002,7 @@ void Parser::parseArgList(AstVec<Ast*>& out, bool inLiteral) {
 }
 
 Ast* Parser::parseTaggedTemplate(Ast* tag) {
+  sawTagged = true;
   Ast* tt = mk(AstKind::TaggedTemplate);
   tt->a = tag;
   AstExtra& ex = extOf(tt);

@@ -3117,6 +3117,8 @@ void JSRuntime::dropScopedProtos() {
   for (const auto& p : protos)
     if (p && p->scope && !scriptScopes[p->scope].obj)
       p->held = false;
+  for (auto it = evalCodes.begin(); it != evalCodes.end();)
+    it = it->second.code->scope && !scriptScopes[it->second.code->scope].obj ? evalCodes.erase(it) : std::next(it);
   size_t w = 0;
   for (JSProto* p : rootProtos) {
     if (!p->scope || scriptScopes[p->scope].obj) {
