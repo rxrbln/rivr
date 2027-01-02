@@ -157,9 +157,9 @@ struct VmChunkLists {
   VmList<size_t> emptyChunks;
   size_t nSorted = 0;
 
+  bool room(size_t n) { return chunks.reserve(n) && byAddr.reserve(n) && chunkEmpty.reserve(n) && emptyChunks.reserve(n); }
   bool addChunk(Chunk* c) {
-    const size_t n = chunks.size() + 1;
-    if (!chunks.reserve(n) || !byAddr.reserve(n) || !chunkEmpty.reserve(n) || !emptyChunks.reserve(n))
+    if (!room(chunks.size() + 1))
       return false;
     chunks.push_back(c);
     byAddr.push_back(c);
@@ -397,6 +397,10 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
   T* freeList = nullptr;
   size_t live = 0;
   size_t nTaken = 0;  // chunks since the last collection
+  // Who catches the error that there is no memory needs some: an untouched chunk, which also a pool without cells has,
+  // or the last empty one. They are for use when the error was thrown
+  void* reserve = nullptr;
+  bool reserveOpen = false;
 
   VmAlignedSlabPool() = default;
   VmAlignedSlabPool(const VmAlignedSlabPool&) = delete;
@@ -405,6 +409,7 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
   ~VmAlignedSlabPool() {
     for (ChunkHdr* h : chunks)
       vmFreeChunk(h, ALIGN);
+    vmFreeChunk(reserve, ALIGN);
   }
 
   static inline ChunkHdr* chunkOf(T* p) { return (ChunkHdr*)((uintptr_t)p & ~(uintptr_t)(ALIGN - 1u)); }
@@ -482,9 +487,14 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
       h->bumpUsed = used;
   }
 
+  size_t nEmpty() const { return emptyChunks.size() - (!reserve && !reserveOpen && !emptyChunks.empty()); }
   T* allocChunk() {
     nTaken++;
-    if (!emptyChunks.empty()) {
+    if (!reserve && !reserveOpen)
+      reserve = vmAllocChunk(ALIGN, ALIGN);
+    if (nEmpty()) {
+      if (emptyChunks.size() > 1)
+        reserveOpen = false;
       size_t idx = emptyChunks.back();
       emptyChunks.pop_back();
       chunkEmpty[idx] = 0;
@@ -496,22 +506,50 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
       clearCards(h);
       return elemsOf(h);
     }
-    void* raw = vmAllocChunk(ALIGN, ALIGN);
-    if (!raw)
-      return nullptr;
+    // With room in the lists for the reserve
+    const size_t n = chunks.size() + 2;
+    void* raw = (reserve || reserveOpen) && unsweptChunks.reserve(n) && this->room(n) ? vmAllocChunk(ALIGN, ALIGN) : nullptr;
+    if (raw && reserveOpen) {  // the script comes first then
+      reserve = vmAllocChunk(ALIGN, ALIGN);
+      reserveOpen = !reserve;
+    }
+    return raw ? elemsOf(addRaw(raw)) : nullptr;
+  }
+  // After a collection. While the last one is in use only if there is also memory for the script
+  void takeReserve() {
+    if (reserve)
+      return;
+    reserve = vmAllocChunk(ALIGN, ALIGN);
+    if (!reserveOpen)
+      return;
+    void* const more = reserve ? vmAllocChunk(ALIGN, ALIGN) : nullptr;
+    vmFreeChunk(more, ALIGN);
+    if (more)
+      reserveOpen = false;
+    else
+      vmFreeChunk(std::exchange(reserve, nullptr), ALIGN);
+  }
+  void useReserve() {
+    if (const size_t n = chunks.size() + 1; reserve && unsweptChunks.reserve(n) && this->room(n)) {
+      ChunkHdr* h = addRaw(std::exchange(reserve, nullptr));
+      h->hasYoung = 0;
+      chunkEmpty[h->chunkIdx] = 1;
+      emptyChunks.push_back(h->chunkIdx);
+    }
+    reserveOpen = !reserve;
+  }
+  ChunkHdr* addRaw(void* raw) {
     std::memset(raw, 0, kUseBitmap ? HDR_BYTES : ALIGN);
     ChunkHdr* h = (ChunkHdr*)raw;
     h->chunkIdx = (u32)chunks.size();
     h->hasYoung = 1;
-    if (!unsweptChunks.reserve(chunks.size() + 1) || !this->addChunk(h)) {
-      vmFreeChunk(raw, ALIGN);
-      return nullptr;
-    }
-    return elemsOf(h);
+    this->addChunk(h);
+    return h;
   }
   // Gives empty chunks back to the system, except `keep` of them. Nothing may be unswept, as the numbers of the chunks
-  // change
+  // change. The last one stays if it is the reserve
   void releaseEmpty(size_t keep) {
+    keep = std::max<size_t>(keep, !reserve);
     if (emptyChunks.size() <= keep)
       return;
     const size_t n = emptyChunks.size() - keep;

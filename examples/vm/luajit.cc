@@ -2282,7 +2282,7 @@ struct VM {
       runGC();
     size_t live = gcLive();
     size_t budget = (gcStopped || gcInhibit) ? CHUNK : (live < gcThreshold ? (gcThreshold - live) : 1);
-    if (!tblPool.emptyChunks.empty()) {
+    if (tblPool.nEmpty()) {
       LuaTable* c = tblPool.allocChunk();
       size_t take = std::min<size_t>(CHUNK, budget);
       tblBumpStart = c;
@@ -2686,7 +2686,7 @@ struct VM {
     strGcThreshold = std::max<size_t>(16 * 1024 * 1024, strBytes * 2 + 2 * 1024 * 1024);
     gcStepWork = 0;
     // Prime tblBump/tblBumpEnd immediately from reclaimed empty slabs so post-GC JIT alloc stays fast
-    if (!tblPool.emptyChunks.empty()) {
+    if (tblPool.nEmpty()) {
       constexpr size_t CHUNK = decltype(tblPool)::chunkSize();
       size_t live = gcLive();
       size_t budget = (gcStopped || gcInhibit) ? CHUNK : (live < gcThreshold ? (gcThreshold - live) : 1);
