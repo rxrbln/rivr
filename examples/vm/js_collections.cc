@@ -180,187 +180,181 @@ JSVal natSetForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return JS_UNDEF;
 }
 
-std::vector<JSVal> SetLike::keys(JSRuntime* rt) const {
-  if (fast) {
-    std::vector<JSVal> out;
-    out.reserve(fast->count);
-    for (u32 i = 0; i < fast->entLen; i++)
-      if (fast->alive[i])
-        out.push_back(fast->entries[i]);
-    return out;
+// One of the methods that take another set or what has size, has and keys like one
+struct SetOp {
+  JSRuntime* rt;
+  JSSet *s, *other = nullptr, *res = nullptr;  // `other` is a set with the built-in methods, which need no call
+  double size;
+  enum { THIS, OTHER, RESULT, HAS, KEYS, ITER, NEXT, VAL, N };
+  JSVal roots[N];
+  GcFrame gf;
+  SetOp(JSRuntime* r, JSVal th, const JSVal* a, u32 n, bool makes = false) : rt(r), s(asNativeVal<JSSet, NK_SET>(th)) {
+    std::fill_n(roots, +N, JS_UNDEF);
+    roots[THIS] = th;
+    const JSVal v = roots[OTHER] = n > 0 ? a[0] : JS_UNDEF;
+    if (!s)
+      rt->throwTypeError("Set method called on incompatible receiver");
+    if (!isObjectLike(v))
+      rt->throwTypeError("Set operation argument must be an object");
+    gf = {rt->gcTop, roots, N};
+    rt->gcTop = &gf;
+    size = rt->toNumberVal(rt->getProp(v, rt->internProp("size")));
+    if (std::isnan(size))
+      rt->throwTypeError("The size of the other set is not a number");
+    size = std::trunc(size);
+    if (size < 0.0)
+      rt->throwRangeError("Invalid size of the other set");
+    const auto method = [&](const char* name) {
+      const JSVal f = rt->getProp(v, rt->internProp(name));
+      if (!rt->isCallable(f))
+        rt->throwTypeError("The other set has no method " + std::string(name));
+      return f;
+    };
+    roots[HAS] = method("has");
+    roots[KEYS] = method("keys");
+    if (nativeOf(roots[HAS]) == natSetHas && nativeOf(roots[KEYS]) == natSetValues && hasPlainNext(rt->setIterProto, natSeqIterNext<SIK_SET>, rt->propNext, rt))
+      other = asNativeVal<JSSet, NK_SET>(v);
+    if (makes) {
+      JSObject* const o = rt->newObject(0, rt->setProto);
+      res = attachNative<JSSet, NK_SET>(o);
+      roots[RESULT] = fromPtr(TAG_OBJ, o);
+    }
   }
-  enum { ITER, NEXT, STEP, OUT, N };
-  JSVal roots[N] = {JS_UNDEF, JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, N};
-  rt->gcTop = &gf;
-  roots[ITER] = rt->call(keysFn, obj, nullptr, 0);
-  JSArray* const out = rt->newArray(0);  // where collections find them
-  roots[OUT] = fromPtr(TAG_ARR, out);
-  roots[NEXT] = rt->getProp(roots[ITER], rt->propNext);
-  for (;;) {
-    roots[STEP] = rt->call(roots[NEXT], roots[ITER], nullptr, 0);
-    if (isTruthy(rt->getProp(roots[STEP], rt->propDone)))
-      break;
-    rt->arrAppend(out, rt->getProp(roots[STEP], rt->propValue));
+  SetOp(const SetOp&) = delete;
+  bool otherHas(JSVal v) { return other ? other->has(v) : isTruthy(rt->call(roots[HAS], roots[OTHER], &v, 1)); }
+  void add(JSVal v) {
+    res->add(v);
+    JSRuntime::wbObjVal(asPtr<JSObject>(roots[RESULT]), v);
   }
-  rt->gcTop = gf.prev;
-  return {out->data, out->data + out->len};
-}
-
-SetLike getSetLike(JSRuntime* rt, JSVal v) {
-  if (!isObjectLike(v))
-    rt->throwTypeError("Set operation argument must be an object");
-  if (auto* s = asNativeVal<JSSet, NK_SET>(v))
-    return SetLike{s, v, (double)s->count, JS_UNDEF, JS_UNDEF};
-  double sz = rt->toNumberVal(rt->getProp(v, rt->internProp("size")));
-  if (std::isnan(sz) || sz < 0.0)
-    rt->throwRangeError("Invalid Set-like size");
-  JSVal hf = rt->getProp(v, rt->internProp("has"));
-  JSVal kf = rt->getProp(v, rt->internProp("keys"));
-  if (!rt->isCallable(hf) || !rt->isCallable(kf))
-    rt->throwTypeError("Set-like object must provide has() and keys()");
-  return SetLike{nullptr, v, sz, hf, kf};
-}
+  void copy() {
+    for (u32 i = 0; i < s->entLen; i++)
+      if (s->alive[i])
+        add(s->entries[i]);
+  }
+  // f(value) for what is in a set until it returns false; calls may change the set
+  template <class Fn>
+  bool eachOf(JSSet* set, Fn&& f) {
+    if (other) {  // no script runs
+      for (u32 i = 0; i < set->entLen; i++)
+        if (set->alive[i] && !f(set->entries[i]))
+          return false;
+      return true;
+    }
+    TableCursor at = set->begin();
+    for (u32 i; (i = set->next(at)) != ~0u;)
+      if (!f(roots[VAL] = set->entries[i]))
+        return false;
+    return true;
+  }
+  void openKeys() {
+    if (other)
+      return;
+    roots[ITER] = rt->call(roots[KEYS], roots[OTHER], nullptr, 0);
+    if (!isObjectLike(roots[ITER]))
+      rt->throwTypeError("keys() of the other set gave no iterator");
+    roots[NEXT] = rt->getProp(roots[ITER], rt->propNext);
+  }
+  template <class Fn>
+  bool eachKey(Fn&& f) {
+    if (other)
+      return eachOf(other, f);
+    while ((roots[VAL] = iterStepValue(rt, roots[ITER], roots[NEXT])) != JS_RET_SENTINEL)
+      if (!f(roots[VAL])) {
+        rt->closeIterator(roots[ITER], false);
+        return false;
+      }
+    return true;
+  }
+  JSVal done(JSVal v) {
+    rt->gcTop = gf.prev;
+    return v;
+  }
+  JSVal done() { return done(roots[RESULT]); }
+};
 
 JSVal natSetUnion(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  JSObject* ro = rt->newObject(0, rt->setProto);
-  auto* res = attachNative<JSSet, NK_SET>(ro);
-  JSVal rv = fromPtr(TAG_OBJ, ro);
-  JSVal roots[3] = {th, o.obj, rv};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  for (u32 i = 0; i < s->entLen; i++)
-    if (s->alive[i])
-      res->add(s->entries[i]);
-  for (JSVal v : o.keys(rt))
-    res->add(v);
-  JSRuntime::wbObj(ro);
-  rt->gcTop = gf.prev;
-  return rv;
+  SetOp o(rt, th, a, n, true);
+  o.openKeys();
+  o.copy();
+  o.eachKey([&](JSVal v) { return o.add(v), true; });
+  return o.done();
 }
 
 JSVal natSetIntersection(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  JSObject* ro = rt->newObject(0, rt->setProto);
-  auto* res = attachNative<JSSet, NK_SET>(ro);
-  JSVal rv = fromPtr(TAG_OBJ, ro);
-  JSVal roots[3] = {th, o.obj, rv};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  if ((double)s->count <= o.size) {
-    for (u32 i = 0; i < s->entLen; i++)
-      if (s->alive[i] && o.has(rt, s->entries[i])) {
-        res->add(s->entries[i]);
-        JSRuntime::wbObj(ro);
-      }
+  SetOp o(rt, th, a, n, true);
+  if (o.s->count <= o.size) {
+    o.eachOf(o.s, [&](JSVal v) {
+      if (o.otherHas(v))
+        o.add(v);
+      return true;
+    });
   } else {
-    for (JSVal v : o.keys(rt))
-      if (s->has(v))
-        res->add(v);
-    JSRuntime::wbObj(ro);
+    o.openKeys();
+    o.eachKey([&](JSVal v) {
+      if (o.s->has(v))
+        o.add(v);
+      return true;
+    });
   }
-  rt->gcTop = gf.prev;
-  return rv;
+  return o.done();
 }
 
 JSVal natSetDifference(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  JSObject* ro = rt->newObject(0, rt->setProto);
-  auto* res = attachNative<JSSet, NK_SET>(ro);
-  JSVal rv = fromPtr(TAG_OBJ, ro);
-  JSVal roots[3] = {th, o.obj, rv};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  for (u32 i = 0; i < s->entLen; i++)
-    if (s->alive[i] && !o.has(rt, s->entries[i])) {
-      res->add(s->entries[i]);
-      JSRuntime::wbObj(ro);
-    }
-  rt->gcTop = gf.prev;
-  return rv;
+  SetOp o(rt, th, a, n, true);
+  if (o.other) {
+    o.eachOf(o.s, [&](JSVal v) {
+      if (!o.other->has(v))
+        o.add(v);
+      return true;
+    });
+  } else if (o.s->count <= o.size) {
+    o.copy();
+    o.eachOf(o.res, [&](JSVal v) {
+      if (o.otherHas(v))
+        o.res->erase(v);
+      return true;
+    });
+  } else {
+    o.copy();
+    o.openKeys();
+    o.eachKey([&](JSVal v) { return o.res->erase(v), true; });
+  }
+  return o.done();
 }
 
 JSVal natSetSymmetricDifference(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  JSObject* ro = rt->newObject(0, rt->setProto);
-  auto* res = attachNative<JSSet, NK_SET>(ro);
-  JSVal rv = fromPtr(TAG_OBJ, ro);
-  JSVal roots[3] = {th, o.obj, rv};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  for (u32 i = 0; i < s->entLen; i++)
-    if (s->alive[i])
-      res->add(s->entries[i]);
-  for (JSVal v : o.keys(rt))
-    if (s->has(v))
-      res->erase(v);
+  SetOp o(rt, th, a, n, true);
+  o.openKeys();
+  o.copy();
+  o.eachKey([&](JSVal v) {
+    if (o.s->has(v))
+      o.res->erase(v);
     else
-      res->add(v);
-  JSRuntime::wbObj(ro);
-  rt->gcTop = gf.prev;
-  return rv;
+      o.add(v);
+    return true;
+  });
+  return o.done();
 }
 
 JSVal natSetIsSubsetOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  if ((double)s->count > o.size)
-    return JS_FALSE;
-  JSVal roots[2] = {th, o.obj};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  for (u32 i = 0; i < s->entLen; i++)
-    if (s->alive[i] && !o.has(rt, s->entries[i])) {
-      rt->gcTop = gf.prev;
-      return JS_FALSE;
-    }
-  rt->gcTop = gf.prev;
-  return JS_TRUE;
+  SetOp o(rt, th, a, n);
+  return o.done(o.s->count <= o.size && o.eachOf(o.s, [&](JSVal v) { return o.otherHas(v); }) ? JS_TRUE : JS_FALSE);
 }
 
 JSVal natSetIsSupersetOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  if ((double)s->count < o.size)
-    return JS_FALSE;
-  JSVal roots[2] = {th, o.obj};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  for (JSVal v : o.keys(rt))
-    if (!s->has(v)) {
-      rt->gcTop = gf.prev;
-      return JS_FALSE;
-    }
-  rt->gcTop = gf.prev;
-  return JS_TRUE;
+  SetOp o(rt, th, a, n);
+  if (o.s->count < o.size)
+    return o.done(JS_FALSE);
+  o.openKeys();
+  return o.done(o.eachKey([&](JSVal v) { return o.s->has(v); }) ? JS_TRUE : JS_FALSE);
 }
 
 JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  auto* s = requireSet(rt, th);
-  SetLike o = getSetLike(rt, n > 0 ? a[0] : JS_UNDEF);
-  JSVal roots[2] = {th, o.obj};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  if ((double)s->count <= o.size) {
-    for (u32 i = 0; i < s->entLen; i++)
-      if (s->alive[i] && o.has(rt, s->entries[i])) {
-        rt->gcTop = gf.prev;
-        return JS_FALSE;
-      }
-  } else {
-    for (JSVal v : o.keys(rt))
-      if (s->has(v)) {
-        rt->gcTop = gf.prev;
-        return JS_FALSE;
-      }
-  }
-  rt->gcTop = gf.prev;
-  return JS_TRUE;
+  SetOp o(rt, th, a, n);
+  if (o.s->count <= o.size)
+    return o.done(o.eachOf(o.s, [&](JSVal v) { return !o.otherHas(v); }) ? JS_TRUE : JS_FALSE);
+  o.openKeys();
+  return o.done(o.eachKey([&](JSVal v) { return !o.s->has(v); }) ? JS_TRUE : JS_FALSE);
 }
 
 // --- Object.values / Object.entries / Object.fromEntries / Array.from ---
@@ -399,7 +393,7 @@ JSVal natSetIsDisjointFrom(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
           roots[3] = kv;
           roots[4] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), roots[3]);
           if (!isTag(roots[4], TAG_OBJ) ||
-              !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->internProp("enumerable"))))
+              !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->propEnumerable)))
             continue;
           JSVal pv = rt->proxyGet(asPtr<JSObject>(roots[0]), roots[3], roots[0]);
           pushItem(roots[3], pv);
@@ -548,7 +542,7 @@ JSVal natObjectGroupBy(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     }
     if (own) {
       roots[5] = v;
-      rt->setElem(roots[1], fromNum((double)at), v, nullptr, true);
+      defineElem(rt, roots[1], at, v);
     } else {
       if (at >= kMaxDenseArr)
         rt->throwRangeError("Invalid array length");
@@ -597,10 +591,10 @@ void readPropDesc(JSRuntime* rt, JSVal from, PropDesc& d) {
     has = rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[pid]), from) == JS_TRUE;
     return has ? rt->getProp(from, pid) : JS_UNDEF;
   };
-  d.e = isTruthy(read(rt->internProp("enumerable"), d.hasEnum));
-  d.c = isTruthy(read(rt->internProp("configurable"), d.hasConf));
+  d.e = isTruthy(read(rt->propEnumerable, d.hasEnum));
+  d.c = isTruthy(read(rt->propConfigurable, d.hasConf));
   d.v[PropDesc::kValue] = read(rt->propValue, d.hasVal);
-  d.w = isTruthy(read(rt->internProp("writable"), d.hasW));
+  d.w = isTruthy(read(rt->propWritable, d.hasW));
   const auto func = [&](const char* name, const char* what, bool& has) {
     const JSVal f = read(rt->internProp(name), has);
     if (f != JS_UNDEF && !rt->isCallable(f))
@@ -620,7 +614,7 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
   rt->gcTop = &gf;
   const auto put = [&](const char* name, bool has, JSVal val) {
     if (has)
-      rt->setObjProp(asPtr<JSObject>(v), rt->internProp(name), val);
+      createDataProp(*rt, asPtr<JSObject>(v), rt->internProp(name), val);
   };
   const auto flag = [](bool b) { return b ? JS_TRUE : JS_FALSE; };
   put("value", d.hasVal, d.v[PropDesc::kValue]);
@@ -651,6 +645,25 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
   return ok;
 }
 
+// The value of a new length: ECMA-262 ArraySetLength, which converts it twice
+JSVal arrayLength(JSRuntime* rt, JSVal v) {
+  double d;
+  if (isNum(v)) {
+    d = asNum(v);
+  } else {
+    GcFrame gf{rt->gcTop, &v, 1};
+    rt->gcTop = &gf;
+    const double first = rt->toNumberVal(v);
+    d = rt->toNumberVal(v);
+    rt->gcTop = gf.prev;
+    if ((double)(u32)toInt32(fromNum(first)) != d)
+      d = -1;
+  }
+  if (!(d >= 0.0 && d <= 4294967295.0 && d == std::floor(d)))
+    rt->throwRangeError("Invalid array length");
+  return fromNum(d + 0.0);
+}
+
 [[gnu::noinline, gnu::cold]] bool definePropertyAs(JSRuntime* rt, JSVal objVal, JSVal keyVal, const PropDesc& desc, bool throwOnFail) {
   rt->spreadIfRe(objVal);
   const bool hasGet = desc.hasGet, hasSet = desc.hasSet, hasVal = desc.hasVal, hasW = desc.hasW, hasEnum = desc.hasEnum, hasConf = desc.hasConf;
@@ -661,23 +674,11 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
     if (!isSym(keyVal)) {
       std::string ks = rt->toString(keyVal);
       if (ks == "length" && !(arr->flags & ARR_HOST_LIST)) {
-        // 10.4.2.4 ArraySetLength converts the value twice
-        const double newLen = hasVal ? (double)(u32)vmToInt32(rt->toNumberVal(dVal)) : 0;
-        if (hasVal && newLen != rt->toNumberVal(dVal))
-          rt->throwRangeError("Invalid array length");
-        if (isAccDesc || (hasConf && dC) || (hasEnum && dE)) {
-          if (throwOnFail)
-            rt->throwTypeError("Cannot redefine property: length");
-          return false;
-        }
-        bool lenW = !(arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE));
-        if (!lenW && ((hasW && dW) || (hasVal && newLen != (double)arr->len))) {
-          if (throwOnFail)
-            rt->throwTypeError("Cannot redefine property: length");
-          return false;
-        }
-        const bool ok = !hasVal || newLen == (double)arr->len || rt->setPropBool(objVal, rt->propLength, fromNum(newLen));
-        if (hasW && !dW)
+        JSVal lenV = hasVal ? arrayLength(rt, dVal) : JS_UNDEF;
+        const bool fixed = (arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE)) != 0;
+        const bool ok = !isAccDesc && !(hasConf && dC) && !(hasEnum && dE) && !(fixed && hasW && dW) &&
+                        (!hasVal || asNum(lenV) == (double)arr->len || (!fixed && rt->setPropBool(objVal, rt->propLength, lenV)));
+        if (hasW && !dW && !isAccDesc && !(hasConf && dC) && !(hasEnum && dE) && (!fixed || ok))
           arr->flags |= ARR_LEN_NONWRITABLE;
         if (!ok && throwOnFail)
           rt->throwTypeError("Cannot redefine property: length");
@@ -794,12 +795,11 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
     rt->gcTop = &gf;
     const bool ok = definePropertyAs(rt, objVal, keyVal, desc, false);
     rt->gcTop = gf.prev;
-    if (!ok || (!isAccDesc && !(hasW && !dW))) {
+    if (!ok || (!isAccDesc && !(hasW && !dW)))
       static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)strToNum(rt->propNames[pid])] = cell;
-      if (ok && hasVal) {
-        cell->val = dVal;
-        rt->wbUpvalVal(cell, dVal);
-      }
+    if (ok && hasVal) {  // also when it becomes read-only
+      cell->val = dVal;
+      rt->wbUpvalVal(cell, dVal);
     }
     if (!ok && throwOnFail)
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
@@ -827,9 +827,8 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
       o->proto = savedProto;
       o->flags |= savedFlags;
     }
-    rt->setObjSlowFlags(o, OBJ_HAS_META);
-    ObjSlabPool::markSlow(o);
-    rt->propMeta[o][pid] = pm;
+    if (isAccDesc || !pm.writable || !pm.enumerable || !pm.configurable)
+      rt->setPropMeta(o, pid, pm);
     if (!pm.writable)
       rt->markPidRO(pid);
     if (pid == rt->propSymHasInstance)
@@ -931,9 +930,7 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
       }
     }
   }
-  rt->setObjSlowFlags(o, OBJ_HAS_META);
-  ObjSlabPool::markSlow(o);
-  rt->propMeta[o][pid] = pm;
+  rt->setPropMeta(o, pid, pm);
   if (!pm.writable)
     rt->markPidRO(pid);
   if (pid == rt->propSymHasInstance)
@@ -964,7 +961,7 @@ void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
   for (u32 i = 0; i < keys->len; i++) {
     const JSVal at[2] = {roots[1], rt->arrGetAt(keys, i)};
     roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, at, 2);
-    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->internProp("enumerable"))))
+    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->propEnumerable)))
       continue;
     roots[4] = rt->getElem(roots[1], keys->data[i]);
     PropDesc d;
@@ -982,17 +979,7 @@ void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
 }
 
 JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
-  JSObject* d = rt->newObject(0, rt->objProto);
-  JSVal dv = fromPtr(TAG_OBJ, d);
-  JSVal roots[2] = {val, dv};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  rt->setObjProp(d, rt->propValue, roots[0]);
-  rt->setObjProp(d, rt->internProp("writable"), w ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("enumerable"), e ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("configurable"), c ? JS_TRUE : JS_FALSE);
-  rt->gcTop = gf.prev;
-  return dv;
+  return rt->newShaped(rt->dataDescShapeId, {val, w ? JS_TRUE : JS_FALSE, e ? JS_TRUE : JS_FALSE, c ? JS_TRUE : JS_FALSE});
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1000,6 +987,15 @@ JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
     rt->throwTypeError("Cannot convert undefined or null to object");
   if (n < 2)
     return JS_UNDEF;
+  if (isObjectLike(a[1])) {
+    JSVal r[2] = {a[0], JS_UNDEF};
+    GcFrame gf{rt->gcTop, r, 2};
+    rt->gcTop = &gf;
+    r[1] = toPropKey(rt, a[1]);
+    const JSVal d = natObjectGetOwnPropDesc(rt, JS_UNDEF, r, 2);
+    rt->gcTop = gf.prev;
+    return d;
+  }
   if (isTag(a[0], TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(a[0]);
     if (arr->flags & ARR_RE_MATCH)
@@ -1108,17 +1104,8 @@ JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
   }
   if (!isAcc)
     return makeDataDesc(rt, ownVal, pm.writable, pm.enumerable, pm.configurable);
-  JSObject* d = rt->newObject(0, rt->objProto);
-  JSVal dv = fromPtr(TAG_OBJ, d);
-  GcFrame gf{rt->gcTop, &dv, 1};
-  rt->gcTop = &gf;
   const Accessor& acc = rt->accessors[o][pid];
-  rt->setObjProp(d, rt->propGet, acc.getter);
-  rt->setObjProp(d, rt->propSet, acc.setter);
-  rt->setObjProp(d, rt->internProp("enumerable"), pm.enumerable ? JS_TRUE : JS_FALSE);
-  rt->setObjProp(d, rt->internProp("configurable"), pm.configurable ? JS_TRUE : JS_FALSE);
-  rt->gcTop = gf.prev;
-  return dv;
+  return rt->newShaped(rt->accDescShapeId, {acc.getter, acc.setter, pm.enumerable ? JS_TRUE : JS_FALSE, pm.configurable ? JS_TRUE : JS_FALSE});
 }
 
 JSVal natObjectGetOwnPropSyms(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -1706,6 +1693,7 @@ bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throwOnFail)
       cl->props = rt->newObject(0, rt->funcProtoFor(cl));
       JSRuntime::wbClosure(cl);
     }
+    rt->dropPlainCtor(cl);
     if (isTag(protoVal, TAG_FUNC)) {
       cl->superCtor = protoVal;
       JSRuntime::wbClosure(cl);
@@ -1855,7 +1843,7 @@ JSVal JSRuntime::toBigIntValue(JSVal v) {
   if (!isTag(v, TAG_STR))
     throwTypeError((isSym(v) ? std::string("Cannot convert symbol") : "Cannot convert " + toString(v)) + " to a BigInt");
   bool ok = false;
-  const VmBigInt b = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+  const VmBigInt b = strToBigInt(strView(asPtr<JSString>(v)), &ok);
   if (!ok)
     throwSyntaxError("Cannot convert " + toString(v) + " to a BigInt");
   return newBigInt(b);
@@ -1896,7 +1884,7 @@ JSVal natBigIntCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   if (isTag(v, TAG_STR)) {
     bool ok = false;
-    VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+    VmBigInt bn = strToBigInt(strView(asPtr<JSString>(v)), &ok);
     if (!ok)
       rt->throwSyntaxError("Cannot convert string to a BigInt");
     return rt->newBigInt(bn);
@@ -2345,9 +2333,6 @@ JSVal natProxyCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("Constructor Proxy requires 'new'");
   if (n < 2 || !isObjectLike(a[0]) || !isObjectLike(a[1]))
     rt->throwTypeError("Cannot create proxy with a non-object as target or handler");
-  if ((isTag(a[0], TAG_OBJ) && (asPtr<JSObject>(a[0])->flags & OBJ_PROXY) && asNative<JSProxy, NK_PROXY>(asPtr<JSObject>(a[0]))->revoked) ||
-      (isTag(a[1], TAG_OBJ) && (asPtr<JSObject>(a[1])->flags & OBJ_PROXY) && asNative<JSProxy, NK_PROXY>(asPtr<JSObject>(a[1]))->revoked))
-    rt->throwTypeError("Cannot create proxy with a revoked proxy as target or handler");
   JSObject* p = rt->newObject(rt->proxyShapeId, nullptr);
   p->flags |= OBJ_PROXY;
   attachNative<JSProxy, NK_PROXY>(p, JSProxy{a[0], a[1], false, JSRuntime::isCallableTarget(a[0])});
@@ -2463,7 +2448,7 @@ bool setOnReceiver(JSRuntime* rt, JSVal key, JSVal val, JSVal rec) {
     desc = makeDataDesc(rt, roots[2], true, true, true);
   } else {
     JSObject* d = asPtr<JSObject>(desc);
-    const u32 pidWritable = rt->internProp("writable");
+    const u32 pidWritable = rt->propWritable;
     ok = rt->objHasOwn(d, pidWritable) && isTruthy(rt->getObjProp(d, pidWritable));
     if (ok) {
       desc = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
@@ -2483,8 +2468,8 @@ bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
   JSVal& desc = roots[4];
   if (!isSym(key))
     roots[1] = fromPtr(TAG_STR, rt->newString(rt->toString(key)));
-  const u32 pid = rt->propKeyId(roots[1]), pidWritable = rt->internProp("writable"),
-            pidGet = rt->internProp("get"), pidSet = rt->internProp("set");
+  const u32 pid = rt->propKeyId(roots[1]), pidWritable = rt->propWritable,
+            pidGet = rt->propGet, pidSet = rt->propSet;
   auto done = [&](bool ok) {
     rt->gcTop = gf.prev;
     return ok;
@@ -2515,7 +2500,7 @@ bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
 
 JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "getPrototypeOf");
   if (pr->ns)
     return JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
@@ -2540,7 +2525,7 @@ JSVal JSRuntime::proxyGetProtoOf(JSObject* pObj) {
 
 bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "setPrototypeOf");
   if (pr->ns)
     return proto == JS_NULL;
   JSVal target = pr->target, handler = pr->handler;
@@ -2564,7 +2549,7 @@ bool JSRuntime::proxySetProtoOf(JSObject* pObj, JSVal proto) {
 
 bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "isExtensible");
   if (pr->ns)
     return false;
   JSVal target = pr->target, handler = pr->handler;
@@ -2585,7 +2570,7 @@ bool JSRuntime::proxyIsExtensible(JSObject* pObj) {
 
 bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "preventExtensions");
   if (pr->ns)
     return true;
   if (pr->globalOf != ~0u)
@@ -2603,9 +2588,24 @@ bool JSRuntime::proxyPreventExtensions(JSObject* pObj) {
   return natReflectPreventExtensions(this, JS_UNDEF, &target, 1) == JS_TRUE;
 }
 
+// IsCompatiblePropertyDescriptor (ECMA-262 10.1.6.2), `now` is null without the property
+static bool isCompatibleDesc(JSRuntime* rt, bool extensible, const PropDesc& d, const PropDesc* now) {
+  if (!now)
+    return extensible;
+  if (now->c)
+    return true;
+  const bool acc = d.hasGet || d.hasSet, data = d.hasVal || d.hasW, nowAcc = now->hasGet || now->hasSet;
+  if ((d.hasConf && d.c) || (d.hasEnum && d.e != now->e) || ((acc || data) && acc != nowAcc))
+    return false;
+  const auto same = [&](bool has, u8 which) { return !has || sameValEq(rt, d.v[which], now->v[which]); };
+  if (nowAcc)
+    return same(d.hasGet, PropDesc::kGet) && same(d.hasSet, PropDesc::kSet);
+  return now->w || (!(d.hasW && d.w) && same(d.hasVal, PropDesc::kValue));
+}
+
 JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "getOwnPropertyDescriptor");
   if (pr->ns) {
     const u32 pid = propKeyId(keyVal);
     if (!nsHas(*pr->ns, pid))
@@ -2623,22 +2623,32 @@ JSVal JSRuntime::proxyGetOwnPropDesc(JSObject* pObj, JSVal keyVal) {
     JSVal res = call(trap, handler, a, 2);
     if (res != JS_UNDEF && !isTag(res, TAG_OBJ))
       throwTypeError("Proxy 'getOwnPropertyDescriptor' trap returned non-object");
-    bool tgtExt = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
-    JSVal tgtDesc = natObjectGetOwnPropDesc(this, JS_UNDEF, a, 2);
+    PropDesc now, given;
+    GcFrame gfNow{gcTop, now.v, PropDesc::kValues}, gfGiven{&gfNow, given.v, PropDesc::kValues};
+    gcTop = &gfGiven;
+    const JSVal tgtDesc = natObjectGetOwnPropDesc(this, JS_UNDEF, a, 2);
+    const bool has = tgtDesc != JS_UNDEF;
+    if (has)
+      readPropDesc(this, tgtDesc, now);
     if (res == JS_UNDEF) {
-      if (tgtDesc != JS_UNDEF) {
-        if (!isTruthy(getProp(tgtDesc, internProp("configurable"))) || !tgtExt)
-          throwTypeError("Proxy 'getOwnPropertyDescriptor' trap returned undefined for non-configurable or non-extensible target property");
-      }
+      if (has && (!now.c || natObjectIsExtensible(this, JS_UNDEF, &target, 1) != JS_TRUE))
+        throwTypeError("Proxy 'getOwnPropertyDescriptor' trap returned undefined for non-configurable or non-extensible target property");
+      gcTop = gfNow.prev;
       return JS_UNDEF;
     }
-    bool resCfg = isTruthy(getProp(res, internProp("configurable")));
-    if (tgtDesc == JS_UNDEF) {
-      if (!tgtExt || !resCfg)
-        throwTypeError("Proxy 'getOwnPropertyDescriptor' trap violated invariant for non-existent target property");
-    } else if (!resCfg && isTruthy(getProp(tgtDesc, internProp("configurable")))) {
-      throwTypeError("Proxy 'getOwnPropertyDescriptor' trap reported configurable target property as non-configurable");
-    }
+    const bool extensible = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
+    readPropDesc(this, res, given);
+    // CompletePropertyDescriptor
+    given.hasEnum = given.hasConf = true;
+    const bool accessor = given.hasGet || given.hasSet;
+    given.hasGet = given.hasSet = accessor;
+    given.hasVal = given.hasW = !accessor;
+    if (!isCompatibleDesc(this, extensible, given, has ? &now : nullptr))
+      throwTypeError("Proxy 'getOwnPropertyDescriptor' trap returned a descriptor that is incompatible with the target property");
+    if (!given.c && (!has || now.c || (given.hasW && !given.w && now.w)))
+      throwTypeError("Proxy 'getOwnPropertyDescriptor' trap reported a property as non-configurable that the target has otherwise");
+    res = propDescObject(this, given);
+    gcTop = gfNow.prev;
     return res;
   }
   JSVal a[2] = {target, keyVal};
@@ -2666,7 +2676,7 @@ bool JSRuntime::nsDefine(const JSModuleNs& ns, u32 pid, JSVal desc) {
 
 bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "defineProperty");
   if (pr->ns)
     return nsDefine(*pr->ns, propKeyId(keyVal), descVal);
   if (pr->globalOf != ~0u)
@@ -2679,29 +2689,22 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
     JSVal a[3] = {target, keyVal, descVal};
     bool ok = isTruthy(call(trap, handler, a, 3));
     if (ok) {
-      bool tgtExt = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE;
       JSVal ga[2] = {target, keyVal};
-      JSVal tgtDesc = natObjectGetOwnPropDesc(this, JS_UNDEF, ga, 2);
-      u32 pidCfg = internProp("configurable");
-      bool hasCfg = isObjectLike(descVal) && evalBin(B_IN, fromPtr(TAG_STR, propStrs[pidCfg]), descVal) == JS_TRUE;
-      bool settingNonCfg = hasCfg && !isTruthy(getProp(descVal, pidCfg));
-      if (tgtDesc == JS_UNDEF) {
-        if (!tgtExt || settingNonCfg)
-          throwTypeError("Proxy 'defineProperty' trap violated invariant on non-existent target property");
-      } else {
-        bool tgtCfg = isTruthy(getProp(tgtDesc, pidCfg));
-        if (settingNonCfg && tgtCfg)
-          throwTypeError("Proxy 'defineProperty' trap cannot define configurable target property as non-configurable");
-        if (!tgtCfg) {
-          if (hasCfg && isTruthy(getProp(descVal, pidCfg)))
-            throwTypeError("Proxy 'defineProperty' trap cannot redefine non-configurable property as configurable");
-          u32 pidWr = internProp("writable");
-          bool hasWr = isObjectLike(descVal) && evalBin(B_IN, fromPtr(TAG_STR, propStrs[pidWr]), descVal) == JS_TRUE;
-          bool tgtWr = isTruthy(getProp(tgtDesc, pidWr));
-          if (!tgtWr && hasWr && isTruthy(getProp(descVal, pidWr)))
-            throwTypeError("Proxy 'defineProperty' trap cannot redefine non-writable property as writable");
-        }
-      }
+      PropDesc now, given;
+      GcFrame gfNow{gcTop, now.v, PropDesc::kValues}, gfGiven{&gfNow, given.v, PropDesc::kValues};
+      gcTop = &gfGiven;
+      readPropDesc(this, descVal, given);
+      const JSVal tgtDesc = natObjectGetOwnPropDesc(this, JS_UNDEF, ga, 2);
+      const bool extensible = natObjectIsExtensible(this, JS_UNDEF, &target, 1) == JS_TRUE, has = tgtDesc != JS_UNDEF, fixes = given.hasConf && !given.c;
+      if (has)
+        readPropDesc(this, tgtDesc, now);
+      if (!isCompatibleDesc(this, extensible, given, has ? &now : nullptr))
+        throwTypeError("Proxy 'defineProperty' trap added a property that is incompatible with the target");
+      if (fixes && (!has || now.c))
+        throwTypeError("Proxy 'defineProperty' trap cannot define a property as non-configurable that the target has not so");
+      if (has && now.hasW && !now.c && now.w && given.hasW && !given.w)
+        throwTypeError("Proxy 'defineProperty' trap cannot define a property as non-writable that the target has writable");
+      gcTop = gfNow.prev;
     }
     return ok;
   }
@@ -2710,7 +2713,7 @@ bool JSRuntime::proxyDefineProperty(JSObject* pObj, JSVal keyVal, JSVal descVal)
 
 JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
   checkStack();
-  auto* pr = requireProxy(pObj);
+  auto* pr = requireProxy(pObj, "ownKeys");
   if (pr->ns) {
     const std::shared_ptr<JSModuleNs> ns = pr->ns;
     JSArray* keys = newArray((u32)ns->members.size() + 1);
@@ -2761,7 +2764,7 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
         tgtPids.insert(tpid);
         JSVal ga[2] = {target, tk};
         JSVal td = natObjectGetOwnPropDesc(this, JS_UNDEF, ga, 2);
-        bool nonCfg = (td != JS_UNDEF && !isTruthy(getProp(td, internProp("configurable"))));
+        bool nonCfg = (td != JS_UNDEF && !isTruthy(getProp(td, propConfigurable)));
         if ((nonCfg || !tgtExt) && !seenPids.count(tpid))
           throwTypeError("Proxy 'ownKeys' trap omitted non-configurable or non-extensible target key");
       }
@@ -2779,31 +2782,35 @@ JSVal JSRuntime::proxyOwnKeys(JSObject* pObj) {
 
 // --- Builtin Iterators & Generator Prototype ---
 
-JSVal JSRuntime::makeIterResult(JSVal val, bool done) {
+JSVal JSRuntime::newShaped(u32 sid, std::initializer_list<JSVal> vals) {
   JSObject* o = nullptr;
   if (__builtin_expect(objBump < objEnd, 1)) {
     o = objBump++;
   } else if (objPool.freeList) {
     o = objPool.popFree();
   } else {
-    JSVal r = val;
-    GcFrame gf{gcTop, &r, 1};
+    GcFrame gf{gcTop, const_cast<JSVal*>(vals.begin()), vals.size()};
     gcTop = &gf;
     o = refillObjSlot();
-    val = r;
     gcTop = gf.prev;
   }
-  o->shapeId = iterResultShapeId;
+  o->shapeId = sid;
   o->cap = INLINE_SLOTS;
   o->slots = o->inlineSlots;
-  o->inlineSlots[0] = val;
-  o->inlineSlots[1] = done ? JS_TRUE : JS_FALSE;
+  u32 n = 0, fl = GC_LIVE;
+  for (const JSVal v : vals) {
+    o->inlineSlots[n++] = v;
+    if (isHeapVal(v))
+      fl |= OBJ_HAS_HEAP;
+  }
   o->proto = objProto;
-  o->flags = GC_LIVE | (isHeapVal(val) ? OBJ_HAS_HEAP : 0u);
+  o->flags = fl;
   o->nativeKind = NK_NONE;
   o->nativeData = nullptr;
   return fromPtr(TAG_OBJ, o);
 }
+
+JSVal JSRuntime::makeIterResult(JSVal val, bool done) { return newShaped(iterResultShapeId, {val, done ? JS_TRUE : JS_FALSE}); }
 
 // The next value of a built-in iterator, or JS_RET_SENTINEL at the end
 JSVal seqIterStep(JSRuntime* rt, JSSeqIter* si) {
@@ -2889,7 +2896,7 @@ JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   ErrFrame ef;
   rt->pushErrFrame(ef);
   if (setjmp(ef.env) == 0) {
-    const JSVal fn = rt->getProp(roots[0], pid);
+    const JSVal fn = pid == rt->propNext ? rt->curNativeCl->upvals[2]->val : rt->getProp(roots[0], pid);
     if (pid != rt->propNext && isNullish(fn)) {
       if (pid != rt->propReturn) {
         rt->closeIterator(roots[0], false);
@@ -2908,7 +2915,7 @@ JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     const bool closes = !done && pid != rt->propReturn;
     if (closes)
       toClose = roots[0];
-    roots[4] = natPromiseResolve(rt, JS_UNDEF, &val, 1);
+    roots[4] = natPromiseResolve(rt, fromPtr(TAG_FUNC, rt->promiseCtor), &val, 1);
     toClose = JS_UNDEF;
     JSClosure* wrap = rt->newClosure(nullptr, natAsyncWrapResult, 1);
     roots[3] = fromPtr(TAG_FUNC, wrap);
@@ -2928,31 +2935,47 @@ JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return pv;
 }
 
-JSVal JSRuntime::getAsyncIterator(JSVal iterable) {
-  if (auto* g = asNativeVal<JSGenObj, NK_GEN>(iterable); g && g->isAsyncGen)
-    return iterable;
-  if (const JSVal afn = isNullish(iterable) ? JS_UNDEF : getProp(iterable, propSymAsyncIterator); !isNullish(afn)) {
+// With `orNone`, undefined for what has neither method
+JSVal JSRuntime::getAsyncIterator(JSVal iterable, bool orNone) {
+  if (isNullish(iterable))
+    throwNotIterable(iterable);
+  const JSVal afn = getProp(iterable, propSymAsyncIterator);
+  if (!isNullish(afn)) {
     if (!isCallable(afn))
-      throwTypeError("The value of Symbol.asyncIterator is not a function");
+      throwTypeError("The method Symbol.asyncIterator is not a function");
     const JSVal it = call(afn, iterable, nullptr, 0);
     if (!isObjectLike(it))
       throwTypeError("Result of the Symbol.asyncIterator method is not an object");
     return it;
   }
-  JSVal syncIter = getIterator(iterable);
-  JSVal roots[1] = {syncIter};
-  GcFrame gf{gcTop, roots, 1};
+  JSVal fn = getProp(iterable, propSymIterator);
+  if (orNone && isNullish(fn))
+    return JS_UNDEF;
+  if (!isCallable(fn))
+    throwNotIterable(iterable);
+  fn = call(fn, iterable, nullptr, 0);
+  if (!isObjectLike(fn))
+    throwTypeError("Result of the Symbol.iterator method is not an object");
+  return asyncFromSyncIterator(fn);
+}
+
+// CreateAsyncFromSyncIterator (ECMA-262 27.1.6.1)
+JSVal JSRuntime::asyncFromSyncIterator(JSVal syncIter) {
+  JSVal roots[2] = {syncIter, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
+  const JSVal next = roots[1] = getProp(syncIter, propNext);
   JSObject* ait = newObject(0, objProto);
   JSVal av = fromPtr(TAG_OBJ, ait);
-  JSVal r2[2] = {syncIter, av};
-  GcFrame gf2{gcTop, r2, 2};
+  JSVal r2[1] = {av};
+  GcFrame gf2{gcTop, r2, 1};
   gcTop = &gf2;
   for (const u32 pid : {propNext, propReturn, internProp("throw")}) {
-    JSClosure* fn = newClosure(nullptr, natAsyncFromSync, 2);
+    JSClosure* fn = newClosure(nullptr, natAsyncFromSync, 3);
     setObjProp(ait, pid, fromPtr(TAG_FUNC, fn));
     fn->upvals[0] = newUpval(syncIter);
     fn->upvals[1] = newUpval(propKeyToVal(pid));
+    fn->upvals[2] = newUpval(next);
   }
   setObjProp(ait, propSymAsyncIterator, fromPtr(TAG_FUNC, newClosure(nullptr, natSelfIter)));
   gcTop = gf.prev;
@@ -3119,8 +3142,8 @@ JSVal JSRuntime::getIterator(JSVal iterable) {
 
 // --- ES2025 Iterator Helpers (Iterator.from + Iterator.prototype.*) ---
 
-// The value of the next step (ECMA-262 7.4.9), or JS_RET_SENTINEL at the end. Iterators of the engine need no object for it
-JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next) {
+// The value of the next step (ECMA-262 7.4.9) unless not `wanted`, or JS_RET_SENTINEL at the end. Iterators of the engine need no object for it
+JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next, bool wanted) {
   if (auto* si = asNativeVal<JSSeqIter, NK_SEQ_ITER>(iter); si && isPlainNext(si, next))
     return seqIterStep(rt, si);
   if (auto* h = asNativeVal<JSIterHelper, NK_ITER_HELPER>(iter); h && nativeOf(next) == natIterHelperNext)
@@ -3130,7 +3153,7 @@ JSVal iterStepValue(JSRuntime* rt, JSVal iter, JSVal next) {
     rt->throwIterResult(res);
   GcFrame gf{rt->gcTop, &res, 1};
   rt->gcTop = &gf;
-  const JSVal v = isTruthy(rt->getProp(res, rt->propDone)) ? JS_RET_SENTINEL : rt->getProp(res, rt->propValue);
+  const JSVal v = isTruthy(rt->getProp(res, rt->propDone)) ? JS_RET_SENTINEL : wanted ? rt->getProp(res, rt->propValue) : JS_UNDEF;
   rt->gcTop = gf.prev;
   return v;
 }
@@ -3195,7 +3218,7 @@ JSVal iterHelperBody(JSRuntime* rt, JSVal self, JSIterHelper* h) {
   case JSIterHelper::Drop:
     while (h->count > 0.0) {
       h->count--;
-      if (!step())
+      if ((v = iterStepValue(rt, h->iter, h->next, false)) == JS_RET_SENTINEL)
         break;
     }
     if (v != JS_RET_SENTINEL)
@@ -3265,38 +3288,42 @@ JSVal natIterHelperReturn(JSRuntime* rt, JSVal th, const JSVal*, u32) {
 }
 
 JSVal natAsyncIterDispose(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  const JSVal fn = iterReturnMethod(rt, th);
   JSVal roots[2] = {JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  if (!isNullish(fn))
-    roots[0] = rt->call(fn, th, nullptr, 0);
-  roots[0] = natPromiseResolve(rt, JS_UNDEF, roots, 1);
-  roots[1] = fromPtr(TAG_FUNC, rt->newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal*, u32) -> JSVal { return JS_UNDEF; }));
-  const JSVal res = rt->promiseThen(asPtr<JSObject>(roots[0]), roots[1], JS_UNDEF);
+  const JSVal failed = rejectedBy(rt, [&] {
+    const JSVal fn = iterReturnMethod(rt, th);
+    if (!isNullish(fn))
+      roots[0] = rt->call(fn, th, nullptr, 0);
+    roots[0] = natPromiseResolve(rt, fromPtr(TAG_FUNC, rt->promiseCtor), roots, 1);
+  });
+  if (failed == JS_UNDEF) {
+    roots[1] = fromPtr(TAG_FUNC, rt->newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal*, u32) -> JSVal { return JS_UNDEF; }));
+    roots[0] = rt->promiseThen(asPtr<JSObject>(roots[0]), roots[1], JS_UNDEF);
+  }
   rt->gcTop = gf.prev;
-  return res;
+  return failed == JS_UNDEF ? roots[0] : failed;
 }
 
-JSVal natIterTagSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const JSVal v = n > 0 ? a[0] : JS_UNDEF, key = rt->propKeyToVal(rt->propSymToStringTag);
+// SetterThatIgnoresPrototypeProperties (ECMA-262 27.1.4.1)
+JSVal setBelowIterProto(JSRuntime* rt, JSVal th, u32 pid, JSVal v) {
   if (!isObjectLike(th))
-    rt->throwTypeError("set Iterator.prototype[Symbol.toStringTag] called on non-object");
+    rt->throwTypeError("A setter of Iterator.prototype called on non-object");
   if (th == fromPtr(TAG_OBJ, rt->iterProto))
-    rt->throwTypeError("Cannot assign to read only property 'Symbol(Symbol.toStringTag)' of Iterator.prototype");
-  if (hasOwnVal(rt, th, key)) {
-    rt->setProp(th, rt->propSymToStringTag, v, nullptr, true);
-    return JS_UNDEF;
-  }
-  JSVal roots[5] = {th, key, JS_UNDEF, v, JS_UNDEF};
+    rt->throwTypeError("Cannot assign to read only property '" + rt->propKeyText(pid) + "' of Iterator.prototype");
+  JSVal roots[5] = {th, rt->propKeyToVal(pid), JS_UNDEF, v, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
-  JSObject* d = rt->newObject(0, rt->objProto);
-  roots[2] = fromPtr(TAG_OBJ, d);
-  rt->setObjProp(d, rt->propValue, v);
-  for (const char* attr : {"writable", "enumerable", "configurable"})
-    rt->setObjProp(d, rt->internProp(attr), JS_TRUE);
-  natObjectDefineProperty(rt, JS_UNDEF, roots, 3);
+  if (hasOwnVal(rt, th, roots[1])) {
+    rt->setProp(th, pid, v, nullptr, true);
+  } else {
+    JSObject* d = rt->newObject(0, rt->objProto);
+    roots[2] = fromPtr(TAG_OBJ, d);
+    rt->setObjProp(d, rt->propValue, v);
+    for (const char* attr : {"writable", "enumerable", "configurable"})
+      rt->setObjProp(d, rt->internProp(attr), JS_TRUE);
+    natObjectDefineProperty(rt, JS_UNDEF, roots, 3);
+  }
   rt->gcTop = gf.prev;
   return JS_UNDEF;
 }

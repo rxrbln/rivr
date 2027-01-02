@@ -1608,7 +1608,7 @@ struct JvmRuntime {
     if (!asyncJit.drainReady(ready))
       return;
     for (auto& res : ready) {
-      if (!res)
+      if (!res || res->failed)
         continue;
       if (res->epoch != chaEpoch) {
         for (const auto& ex : res->exports)
@@ -7961,7 +7961,7 @@ __attribute__((noinline, cold)) static int32_t jvmCheckDistinctRefArr(void* arrO
 static double jvmSin(double x) { return sin(x); }
 static double jvmCos(double x) { return cos(x); }
 static double jvmTan(double x) { return tan(x); }
-static double jvmPow(double a, double b) { return vmFastPow(a, b); }
+static double jvmPow(double a, double b) { return vmPowNaN(a, b); }
 static double jvmLog(double x) { return log(x); }
 static double jvmExp(double x) { return exp(x); }
 static double jvmAtan2(double y, double x) { return atan2(y, x); }

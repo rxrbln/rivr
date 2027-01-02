@@ -915,6 +915,15 @@
     }
     return false;
   };
+  // Methods of arrays that are compiled as a loop around their callback
+  enum ArrCbKind : u8 { ACB_NONE, ACB_FOREACH, ACB_MAP, ACB_FILTER, ACB_REDUCE, ACB_SOME, ACB_EVERY, ACB_FIND, ACB_FINDINDEX };
+  auto arrCbKindOf = [&](JSVal fn) -> u8 {
+    const JSVal fns[] = {rt.fnArrForEach, rt.fnArrMap, rt.fnArrFilter, rt.fnArrReduce, rt.fnArrSome, rt.fnArrEvery, rt.fnArrFind, rt.fnArrFindIndex};
+    for (u32 k = 0; fn != JS_UNDEF && k < countof(fns); k++)
+      if (fns[k] == fn)
+        return (u8)(k + 1);
+    return ACB_NONE;
+  };
   auto isHoNonEscapingCall = [&](const JSProto* fn, const std::vector<u8>& ldr, u32 k) -> bool {
     u32 fnN = (u32)fn->code.size();
     if (!(k + 1 < fnN && !ldr[k + 1] && fn->code[k + 1].op == BcOp::CallMethod && fn->code[k + 1].aux >= 1))
@@ -923,7 +932,7 @@
     const CallIC& ncic = jitUse(fn)->callICs[fn->code[k + 1].imm];
     if (ncic.mega || ncic.count == 0 || ncic.count > 4)
       return false;
-    if (cbArg == 0 && ncic.count == 1 && ncic.targets[0] == rt.fnArrForEach && rt.fnArrForEach != JS_UNDEF)
+    if (cbArg == 0 && ncic.count == 1 && arrCbKindOf(ncic.targets[0]) != ACB_NONE)
       return true;
     bool anyHo = false;
     for (u8 i = 0; i < ncic.count; i++) {
@@ -1124,11 +1133,14 @@
   };
   auto isDeferrableClosurePc = [&](u32 k) -> bool {
     JSProto* sub = jf->subProtos[code[k].imm];
-    if (jf->hasTry || !(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::CallMethod && code[k + 1].aux >= 1 &&
-          canElideClosure(sub) &&
-          (findCallableBatch(sub) || extJitSyms.count(sub))))
+    const u32 at = callOfClosure(jf, k);
+    if (jf->hasTry || !at || code[at].op != BcOp::CallMethod || leader[k + 1] || leader[at] || !canElideClosure(sub) ||
+        !(findCallableBatch(sub) || extJitSyms.count(sub)))
       return false;
-    return isHoNonEscapingCall(jf, jfLeaderU8, k);
+    if (at == k + 1)
+      return isHoNonEscapingCall(jf, jfLeaderU8, k);
+    const CallIC& cic = jitUse(jf)->callICs[code[at].imm];
+    return code[at].aux == 2 && !cic.mega && cic.count == 1 && arrCbKindOf(cic.targets[0]) == ACB_REDUCE;
   };
   std::vector<u8> stackElidedUv(jf->nlocals, 0);
   std::vector<u8> stackUvCell(jf->nlocals, 0);
@@ -7054,6 +7066,8 @@
   // non-concat non-literal stores clear STR_BUF_OWNED, and no escaping Load/Closure can reach `B_ADD; Store L`
   // without passing a non-concat Store L.
   std::vector<u8> ownedStrConcatPc, ownedStrResetPc;
+  // The length of a string is constant, except where this code appends in place
+  auto lenTc = [&] { return ownedStrConcatPc.empty() ? TC_RO : TC_ANY; };
   if (jf->sawStrAdd && !inl && !jf->hasTry && !jf->hasArguments &&
       jf->evalSites.empty() && jf->nlocals > jf->nparams && jf->nlocals <= 64u) {
     u64 candLocalMask = 0, candCellMask = 0, cellUseMask = 0;
@@ -7178,7 +7192,9 @@
         std::fill(vis.begin(), vis.end(), 0);
         q.clear();
         for (u32 k = 0; k < n; k++) {
-          bool esc = (code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k]);
+          // Reading only the length keeps no reference
+          bool esc = code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k] &&
+                     !(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::GetProp && jitUse(jf)->propICs[code[k + 1].imm].propId == rt.propLength);
           if (!esc && isCell && code[k].op == BcOp::Closure) {
             for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
               if (d.inLocal && d.idx == L) {
@@ -7735,6 +7751,15 @@
         return;
       u32 r = fillRoots(b, keepVst, extraVals);
       stOffVal(f, b, gcFrameSlot, (i64)offsetof(GcFrame, count), kVal(f, b, r), TC_GC_STATE);
+    };
+    // Slots of a shape, by their bits, get values that are not numbers: the first time the runtime has to know, as code relies on it
+    auto emitMarkNonNum = [&](Block*& b, u32 sid, Inst* bits) __attribute__((noinline, cold)) {
+      Block *bNew = f->newBlock(nullptr), *bKnown = f->newBlock(nullptr);
+      Inst* known = ldOffVal(f, b, ldPtr(f, b, kW(f, b, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH), (i64)sid * 8, TC_EPOCH);
+      condBr(f, b, binW(f, b, Op::Eq, binVal(f, b, Op::And, known, bits), bits), bKnown, bNew, 950);
+      callH(f, bNew, getH(H_MARK_NON_NUM), {rtA, kW(f, bNew, sid), bits}, IT_VOID);
+      br(f, bNew, bKnown);
+      b = bKnown;
     };
     auto emitMegaStrProbe = [&](Block* b, Inst* oV, Inst* kV, Block* bHit, Block* bSlow, Inst*& outOp) __attribute__((noinline, cold)) -> Inst* {
       Block* bChk = f->newBlock(nullptr);
@@ -8294,13 +8319,7 @@
               emitSlabWriteBarrier<ObjSlabPool>(f, bNn, op);
             }
             if (needNn) {
-              Inst* nnTbl = ldPtr(f, bNn, kW(f, bNn, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH);
-              Inst* curM = ldOffVal(f, bNn, nnTbl, (i64)sid * 8, TC_EPOCH);
-              stOffVal(f, bNn, nnTbl, (i64)sid * 8, binC(f, bNn, Op::Or, curM, (i64)(1ULL << sl)), TC_EPOCH);
-              Inst* epA = kW(f, bNn, (i64)(uintptr_t)&rt.numFieldEpoch);
-              stVal(f, bNn, epA, binC(f, bNn, Op::Add, ldVal(f, bNn, epA, TC_EPOCH), 1), TC_EPOCH);
-              Inst* sepA = kW(f, bNn, (i64)(uintptr_t)rt.shapeNumEpAddr(sid));
-              stVal(f, bNn, sepA, binC(f, bNn, Op::Add, ldVal(f, bNn, sepA, TC_EPOCH), 1), TC_EPOCH);
+              emitMarkNonNum(bNn, sid, kVal(f, bNn, (i64)(1ULL << sl)));
             }
             br(f, bNn, bDone);
             bl = bDone;
@@ -8866,13 +8885,11 @@
         bBump = f->newBlock(nullptr);
         Block* bNonNum = f->newBlock(nullptr);
         condBr(f, b, numOk, bBump, bNonNum, 999);
-        Inst* nnTbl = ldPtr(f, bNonNum, kW(f, bNonNum, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH);
-        Inst* curM = ldOffVal(f, bNonNum, nnTbl, (i64)sid * 8, TC_EPOCH);
-        stOffVal(f, bNonNum, nnTbl, (i64)sid * 8, binC(f, bNonNum, Op::Or, curM, (i64)~nnMask), TC_EPOCH);
-        Inst* epA = kW(f, bNonNum, (i64)(uintptr_t)&rt.numFieldEpoch);
-        stVal(f, bNonNum, epA, binC(f, bNonNum, Op::Add, ldVal(f, bNonNum, epA, TC_EPOCH), 1), TC_EPOCH);
-        Inst* sepA = kW(f, bNonNum, (i64)(uintptr_t)rt.shapeNumEpAddr(sid));
-        stVal(f, bNonNum, sepA, binC(f, bNonNum, Op::Add, ldVal(f, bNonNum, sepA, TC_EPOCH), 1), TC_EPOCH);
+        Inst* bits = kVal(f, bNonNum, 0);
+        for (u32 s = 0; s < ec.nslots; s++)
+          if (s < 64 && !(nnMask & (1ULL << s)) && vals[s].kind != VK_NUM && vals[s].kind != VK_INT)
+            bits = binVal(f, bNonNum, Op::Or, bits, sel(f, bNonNum, isNumIR(f, bNonNum, asBoxed(bNonNum, vals[s])), kVal(f, bNonNum, 0), kVal(f, bNonNum, (i64)(1ULL << s)), kValTy));
+        emitMarkNonNum(bNonNum, sid, bits);
         br(f, bNonNum, bRefill);
       }
       Inst* oPtr = emitFastAllocObj(bBump, bRefill);
@@ -8972,7 +8989,7 @@
       Inst* ul = ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
       Inst* u16R = boxed ? bitcastW(f, bStrU16Hit, uToF(f, bStrU16Hit, ul)) : zext64(f, bStrU16Hit, ul);
       br(f, bStrU16Hit, bM);
-      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc());
       Inst* strR = boxed ? bitcastW(f, bStrLen, uToF(f, bStrLen, sl)) : zext64(f, bStrLen, sl);
       br(f, bStrLen, bM);
       Inst* sr = propIc ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, v, kW(f, bSlow, (i64)(uintptr_t)propIc)})
@@ -14335,7 +14352,7 @@
               condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
               Inst* rU16 = cmpLen(bStrU16Hit, ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA));
               br(f, bStrU16Hit, bM);
-              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO));
+              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc()));
               br(f, bStrLen, bM);
               Inst* sv = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               Inst* sb = callColdAlloc(bSlow, vst.size() - 2, getH(H_BIN), {rtA, kW(f, bSlow, bop), asBoxed(bSlow, lhsItem), sv});
@@ -14465,7 +14482,7 @@
                 condBr(f, cur, binW(f, cur, Op::And, tagOk, binW(f, cur, Op::Eq, tv, obj)), bChk, bSlow, 999);
                 Inst* ap = ptrOf(f, bChk, obj);
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                 Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
                 Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);
@@ -14514,7 +14531,7 @@
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, binW(f, bChk, Op::And, ownArrFlags(f, bChk, fl, ARR_HAS_PROPS | ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), binC(f, bChk, Op::Eq, ld(f, bChk, kW(f, bChk, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0)), bMut, bSlow, 999);
                 condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                 stVal(f, bFast, elemPtr(f, bFast, ldPtr(f, bFast, ap, TC_ARR_HDR), alen, 3), a0, TC_ARR_DATA);
                 if (code[pc + 1].op == BcOp::PushNum || (code[pc + 1].op == BcOp::LoadLocal && (numLoc[code[pc + 1].imm] || intLoc[code[pc + 1].imm] == IL_EXACT))) {
@@ -19023,13 +19040,7 @@
                         emitSlabWriteBarrier<ObjSlabPool>(f, bNn, op);
                       }
                       if (needNn) {
-                        Inst* nnTbl = ldPtr(f, bNn, kW(f, bNn, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH);
-                        Inst* curM = ldOffVal(f, bNn, nnTbl, (i64)sid * 8, TC_EPOCH);
-                        stOffVal(f, bNn, nnTbl, (i64)sid * 8, binC(f, bNn, Op::Or, curM, (i64)(1ULL << sl)), TC_EPOCH);
-                        Inst* epA = kW(f, bNn, (i64)(uintptr_t)&rt.numFieldEpoch);
-                        stVal(f, bNn, epA, binC(f, bNn, Op::Add, ldVal(f, bNn, epA, TC_EPOCH), 1), TC_EPOCH);
-                        Inst* sepA = kW(f, bNn, (i64)(uintptr_t)rt.shapeNumEpAddr(sid));
-                        stVal(f, bNn, sepA, binC(f, bNn, Op::Add, ldVal(f, bNn, sepA, TC_EPOCH), 1), TC_EPOCH);
+                        emitMarkNonNum(bNn, sid, kVal(f, bNn, (i64)(1ULL << sl)));
                       }
                       br(f, bNn, bDone);
                       b = bDone;
@@ -19256,13 +19267,11 @@
                   bBump = f->newBlock(nullptr);
                   Block* bNonNum = f->newBlock(nullptr);
                   condBr(f, b, numOk, bBump, bNonNum, 999);
-                  Inst* nnTbl = ldPtr(f, bNonNum, kW(f, bNonNum, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH);
-                  Inst* curM = ldOffVal(f, bNonNum, nnTbl, (i64)sid * 8, TC_EPOCH);
-                  stOffVal(f, bNonNum, nnTbl, (i64)sid * 8, binC(f, bNonNum, Op::Or, curM, (i64)~nnMask), TC_EPOCH);
-                  Inst* epA = kW(f, bNonNum, (i64)(uintptr_t)&rt.numFieldEpoch);
-                  stVal(f, bNonNum, epA, binC(f, bNonNum, Op::Add, ldVal(f, bNonNum, epA, TC_EPOCH), 1), TC_EPOCH);
-                  Inst* sepA = kW(f, bNonNum, (i64)(uintptr_t)rt.shapeNumEpAddr(sid));
-                  stVal(f, bNonNum, sepA, binC(f, bNonNum, Op::Add, ldVal(f, bNonNum, sepA, TC_EPOCH), 1), TC_EPOCH);
+                  Inst* bits = kVal(f, bNonNum, 0);
+                  for (u32 s = 0; s < fvals.size(); s++)
+                    if (s < 64 && !(nnMask & (1ULL << s)) && fvals[s].kind != VK_NUM && fvals[s].kind != VK_INT)
+                      bits = binVal(f, bNonNum, Op::Or, bits, sel(f, bNonNum, isNumIR(f, bNonNum, asBoxed(bNonNum, fvals[s])), kVal(f, bNonNum, 0), kVal(f, bNonNum, (i64)(1ULL << s)), kValTy));
+                  emitMarkNonNum(bNonNum, sid, bits);
                   br(f, bNonNum, bRefill);
                 }
                 Inst* oPtr = emitFastAllocObj(bBump, bRefill);
@@ -19431,12 +19440,10 @@
                 Inst* spS = ptrOf(f, bSlow, objS);
                 st(f, bSlow, spS, kW(f, bSlow, ec.sid), 4, TC_OBJ_SHAPE);
                 stOff(f, bSlow, spS, (i64)offsetof(JSObject, flags), binC(f, bSlow, Op::Or, ldOff(f, bSlow, spS, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS), OBJ_HAS_HEAP), 4, TC_OBJ_FLAGS);
-                Inst* nnTbl = ldPtr(f, bSlow, kW(f, bSlow, (i64)(uintptr_t)&rt.shapeNonNumData), TC_EPOCH);
-                stOffVal(f, bSlow, nnTbl, (i64)ec.sid * 8, kVal(f, bSlow, -1), TC_EPOCH);
-                Inst* epA = kW(f, bSlow, (i64)(uintptr_t)&rt.numFieldEpoch);
-                stVal(f, bSlow, epA, binC(f, bSlow, Op::Add, ldVal(f, bSlow, epA, TC_EPOCH), 1), TC_EPOCH);
-                Inst* sepA = kW(f, bSlow, (i64)(uintptr_t)rt.shapeNumEpAddr(ec.sid));
-                stVal(f, bSlow, sepA, binC(f, bSlow, Op::Add, ldVal(f, bSlow, sepA, TC_EPOCH), 1), TC_EPOCH);
+                Inst* bits = kVal(f, bSlow, 0);
+                for (u32 s = 0; s < ec.nslots && s < 64u; s++)
+                  bits = binVal(f, bSlow, Op::Or, bits, sel(f, bSlow, isNumIR(f, bSlow, ldVal(f, bSlow, ec.slots[s], TC_LOCAL_W)), kVal(f, bSlow, 0), kVal(f, bSlow, (i64)(1ULL << s)), kValTy));
+                emitMarkNonNum(bSlow, ec.sid, bits);
                 for (u32 s = 0; s < ec.nslots; s++)
                   stOffVal(f, bSlow, spS, (i64)offsetof(JSObject, inlineSlots) + (i64)s * 8, ldVal(f, bSlow, ec.slots[s], TC_LOCAL_W), shapeSlotTbaa(ec.sid, s));
                 slowArgs[k] = objS;
@@ -19531,66 +19538,143 @@
           }
         }
 
-        // Inline JIT Array.prototype.forEach(cb) with direct callback inlining & zero-alloc stack closure elision!
-        if (!coldFb && isMeth && argc == 1 && rt.fnArrForEach != JS_UNDEF && argItems[0].knownCbProto &&
-            (calleeItem.builtinId == BM_ARR_FOREACH || (!ic->mega && ic->count == 1 && ic->targets[0] == rt.fnArrForEach))) {
+        // forEach, map, filter, reduce, some, every, find and findIndex of an array: a loop that calls the function written there
+        const u8 acb = coldFb || !isMeth || !argc || !argItems[0].knownCbProto ? (u8)ACB_NONE
+                       : calleeItem.builtinId == BM_ARR_FOREACH               ? (u8)ACB_FOREACH
+                       : !ic->mega && ic->count == 1                          ? arrCbKindOf(ic->targets[0])
+                                                                              : (u8)ACB_NONE;
+        if (acb != ACB_NONE && argc == (acb == ACB_REDUCE ? 2u : 1u) && (argc == 1 || args[1])) {
           JSProto* cbp = argItems[0].knownCbProto;
           const BatchEntry* cbe = findCallableBatch(cbp);
           auto eit = extJitSyms.find(cbp);
           if (cbe || eit != extJitSyms.end()) {
-            u32 cbExt = cbe ? 0u : eit->second;
-            Block *bChk = f->newBlock(nullptr), *bPre = f->newBlock(nullptr), *bHdr = f->newBlock(nullptr),
-                  *bBody = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
-            condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnArrForEach), tagEq(f, cur, tv, TAG_ARR)), bChk, bSlow, 999);
+            const u32 cbExt = cbe ? 0u : eit->second;
+            const bool elided = argItems[0].elidedClosure;
+            const JSVal fnV = acb == ACB_FOREACH ? rt.fnArrForEach : ic->targets[0];
+            Block *bChk = f->newBlock(nullptr), *bPre = f->newBlock(nullptr), *bHdr = f->newBlock(nullptr), *bBody = f->newBlock(nullptr),
+                  *bIn = f->newBlock(nullptr), *bNotDense = f->newBlock(nullptr), *bCall = f->newBlock(nullptr), *bStep = f->newBlock(nullptr),
+                  *bEnd = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+            condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)fnV), tagEq(f, cur, tv, TAG_ARR)), bChk, bSlow, 999);
             Inst* ap = ptrOf(f, bChk, tv);
             Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-            condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bPre, bSlow, 999);
-            Inst* cbPtr = argItems[0].elidedClosure ? emitStackClosure(bPre, cbp, true) : ptrOf(f, bPre, args[0]);
+            const size_t slowKeep = elided ? baseKeep + 2 : vst.size();
+            size_t keep = slowKeep;
+            Inst *outV = nullptr, *outP = nullptr;
+            Block* bDense = bPre;
+            if (acb == ACB_MAP || acb == ACB_FILTER) {
+              bDense = f->newBlock(nullptr);
+              outV = callColdAlloc(bDense, slowKeep, getH(H_ARR_CB_OUT), {rtA, tv, kW(f, bDense, acb == ACB_MAP)});
+              condBr(f, bDense, binC(f, bDense, Op::Ne, outV, (i64)JS_UNDEF), bPre, bSlow, 999);
+              outP = ptrOf(f, bPre, outV);
+              vst.resize(keep);
+              vst.push_back({outV, VK_ANY});
+              keep++;
+            }
+            condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bDense, bSlow, 999);
+            Inst* cbPtr = elided ? emitStackClosure(bPre, cbp, true) : ptrOf(f, bPre, args[0]);
             Inst* initLen = ldOff(f, bPre, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
-            Inst* iSlot = mkSlot(kPtrSz);
+            Inst* outData = acb == ACB_MAP ? ldPtr(f, bPre, outP, TC_ARR_HDR) : nullptr;
+            Inst *iSlot = mkSlot(kPtrSz), *resSlot = mkSlot(8);  // the result, and until then what reduce() has so far
             stPtr(f, bPre, iSlot, kW(f, bPre, 0), TC_LOCAL_W);
-            Inst* undefK = kVal(f, bPre, (i64)JS_UNDEF);
-            size_t feKeep = argItems[0].elidedClosure ? baseKeep + 2 : vst.size();
+            stVal(f, bPre, resSlot, acb == ACB_REDUCE ? args[1] : kVal(f, bPre, (i64)JS_UNDEF), TC_LOCAL_W);
             br(f, bPre, bHdr);
             Inst* iv = ldPtr(f, bHdr, iSlot, TC_LOCAL_W);
-            condBr(f, bHdr, binW(f, bHdr, Op::LtU, iv, initLen), bBody, bM, 950);
+            condBr(f, bHdr, binW(f, bHdr, Op::LtU, iv, initLen), bBody, bEnd, 950);
             Inst* curLen = ldOff(f, bBody, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
             Inst* curCap = ldOff(f, bBody, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
             Inst* curFl = ldOff(f, bBody, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-            Block *bIn = f->newBlock(nullptr), *bNotDense = f->newBlock(nullptr),
-                  *bCall = f->newBlock(nullptr), *bStep = f->newBlock(nullptr);
-            Inst* denseOk = binW(f, bBody, Op::And,
-                                 binW(f, bBody, Op::And, binW(f, bBody, Op::LtU, iv, curLen), binW(f, bBody, Op::LtU, iv, curCap)),
+            Inst* denseOk = binW(f, bBody, Op::And, binW(f, bBody, Op::And, binW(f, bBody, Op::LtU, iv, curLen), binW(f, bBody, Op::LtU, iv, curCap)),
                                  flagMaskZero(f, bBody, curFl, ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32));
             condBr(f, bBody, denseOk, bIn, bNotDense, 999);
-            Inst* dp = ldPtr(f, bIn, ap, TC_ARR_HDR);
-            Inst* elFast = ldVal(f, bIn, elemPtr(f, bIn, dp, iv, 3), TC_ARR_DATA);
-            condBr(f, bIn, binC(f, bIn, Op::Ne, elFast, (i64)JS_HOLE), bCall, bStep, 999);
-            Inst* elSlow = callColdAlloc(bNotDense, feKeep, getH(H_ARR_FOREACH_GET), {rtA, tv, iv});
-            condBr(f, bNotDense, binC(f, bNotDense, Op::Ne, elSlow, (i64)JS_HOLE), bCall, bStep, 500);
+            Inst* elFast = ldVal(f, bIn, elemPtr(f, bIn, ldPtr(f, bIn, ap, TC_ARR_HDR), iv, 3), TC_ARR_DATA);
+            condBr(f, bIn, binC(f, bIn, Op::Ne, elFast, (i64)JS_HOLE), bCall, bNotDense, 999);
+            Inst* elSlow = callColdAlloc(bNotDense, keep, getH(H_ARR_FOREACH_GET), {rtA, tv, iv});
+            Inst* isEl = binC(f, bNotDense, Op::Ne, elSlow, (i64)JS_HOLE);
+            if (acb == ACB_FIND || acb == ACB_FINDINDEX) {  // these do not leave out what is not there
+              elSlow = sel(f, bNotDense, isEl, elSlow, kVal(f, bNotDense, (i64)JS_UNDEF));
+              br(f, bNotDense, bCall);
+            } else if (acb == ACB_MAP) {
+              Block* bHole = f->newBlock(nullptr);
+              condBr(f, bNotDense, isEl, bCall, bHole, 500);
+              callH(f, bHole, getH(H_ARR_MAP_HOLE), {rtA, outV, iv}, IT_VOID);
+              br(f, bHole, bStep);
+            } else {
+              condBr(f, bNotDense, isEl, bCall, bStep, 500);
+            }
             Inst* el = phi2(f, bCall, kValTy, elFast, elSlow);
+            if (acb == ACB_FILTER || acb == ACB_FIND) {  // needed after the call
+              vst.resize(keep);
+              vst.push_back({el, VK_ANY});
+              keep++;
+            }
             std::vector<Inst*> cbArgs;
+            if (acb == ACB_REDUCE)
+              cbArgs.push_back(ldVal(f, bCall, resSlot, TC_LOCAL_W));
+            const u32 want = cbp->hasArguments || cbp->hasRest ? 4u : cbp->nparams;
             cbArgs.push_back(el);
-            if (cbp->nparams >= 2)
+            if (want > cbArgs.size())
               cbArgs.push_back(bitcastW(f, bCall, uToF(f, bCall, iv)));
-            if (cbp->nparams >= 3)
+            if (want > cbArgs.size())
               cbArgs.push_back(tv);
-            emitJitCallTarget(bCall, cbp, cbe, cbExt, cbPtr, kVal(f, bCall, (i64)JS_UNDEF), cbArgs, feKeep, argItems[0].elidedClosure);
-            br(f, bCall, bStep);
+            Inst* r = emitJitCallTarget(bCall, cbp, cbe, cbExt, cbPtr, kVal(f, bCall, (i64)JS_UNDEF), cbArgs, keep, elided);
+            // Puts a value into the new array, which says what kinds of values it has
+            const auto putOut = [&](Block*& b, Inst* data, Inst* at, Inst* v) {
+              stVal(f, b, elemPtr(f, b, data, at, 3), v, TC_ARR_DATA);
+              Inst* flA = binC(f, b, Op::Add, outP, (i64)offsetof(JSArray, flags));
+              emitArrFlagUpdate(b, flA, ld(f, b, flA, IT_W, 4, false, TC_ARR_HDR), v, ARR_HAS_HEAP | ARR_HAS_NON_NUM);
+              emitSlabWriteBarrier<ArraySlabPool>(f, b, outP);
+            };
+            Block* bNow = bCall;
+            if (acb == ACB_MAP) {
+              putOut(bNow, outData, iv, r);
+            } else if (acb == ACB_REDUCE) {
+              stVal(f, bNow, resSlot, r, TC_LOCAL_W);
+            } else if (acb != ACB_FOREACH) {
+              Block* bHit = f->newBlock(nullptr);
+              Inst* is = emitTruthy(f, bNow, r, false);
+              if (acb == ACB_EVERY)
+                condBr(f, bNow, is, bStep, bHit, 900);
+              else
+                condBr(f, bNow, is, bHit, bStep, acb == ACB_FILTER ? 500 : 100);
+              bNow = bHit;
+              if (acb == ACB_FILTER) {
+                Block *bRoom = f->newBlock(nullptr), *bGrow = f->newBlock(nullptr);
+                Inst* olen = ldOff(f, bNow, outP, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
+                condBr(f, bNow, binW(f, bNow, Op::LtU, olen, ldOff(f, bNow, outP, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR)), bRoom, bGrow, 950);
+                callColdAlloc(bGrow, keep, getH(H_PUSH), {rtA, outV, el});
+                br(f, bGrow, bStep);
+                stOff(f, bRoom, outP, (i64)offsetof(JSArray, len), binC(f, bRoom, Op::Add, olen, 1), 4, TC_ARR_HDR);
+                putOut(bRoom, ldPtr(f, bRoom, outP, TC_ARR_HDR), olen, el);
+                bNow = bRoom;
+              } else {
+                stVal(f, bNow, resSlot, acb == ACB_SOME ? kVal(f, bNow, (i64)JS_TRUE) : acb == ACB_EVERY ? kVal(f, bNow, (i64)JS_FALSE) : acb == ACB_FIND ? el : bitcastW(f, bNow, uToF(f, bNow, iv)), TC_LOCAL_W);
+                br(f, bNow, bM);
+                bNow = nullptr;
+              }
+            }
+            if (bNow)
+              br(f, bNow, bStep);
             stPtr(f, bStep, iSlot, binC(f, bStep, Op::Add, iv, 1), TC_LOCAL_W);
             br(f, bStep, bHdr);
-            Inst* slowA0 = argItems[0].elidedClosure ? emitMatClosure(bSlow, cbp, baseKeep + 2) : args[0];
+            if (acb != ACB_REDUCE)
+              stVal(f, bEnd, resSlot, outV                     ? outV
+                                      : acb == ACB_SOME        ? kVal(f, bEnd, (i64)JS_FALSE)
+                                      : acb == ACB_EVERY       ? kVal(f, bEnd, (i64)JS_TRUE)
+                                      : acb == ACB_FINDINDEX   ? kVal(f, bEnd, (i64)fromNum(-1.0))
+                                                               : kVal(f, bEnd, (i64)JS_UNDEF), TC_LOCAL_W);
+            br(f, bEnd, bM);
+            Inst* slowA0 = elided ? emitMatClosure(bSlow, cbp, slowKeep) : args[0];
             stOffVal(f, bSlow, argBuf, 0, slowA0, TC_GC_STATE);
-            std::vector<Inst*> slowExtra;
-            if (argItems[0].elidedClosure)
-              slowExtra.push_back(slowA0);
-            Inst* rS = callColdAlloc(bSlow, argItems[0].elidedClosure ? baseKeep + 2 : vst.size(), getH(hCall),
-                                     {rtA, callee, tv, kW(f, bSlow, 1), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)},
-                                     kValTy, slowExtra.empty() ? nullptr : &slowExtra);
+            for (u32 k = 1; k < argc; k++)
+              stOffVal(f, bSlow, argBuf, (i64)k * 8, args[k], TC_GC_STATE);
+            const std::vector<Inst*> slowExtra = {slowA0};
+            Inst* rS = callColdAlloc(bSlow, slowKeep, getH(hCall), {rtA, callee, tv, kW(f, bSlow, argc), argBuf, kW(f, bSlow, (i64)(uintptr_t)ic)},
+                                     kValTy, elided ? &slowExtra : nullptr);
+            stVal(f, bSlow, resSlot, rS, TC_LOCAL_W);
             br(f, bSlow, bM);
             cur = bM;
             vst.resize(baseKeep);
-            vst.push_back({phi2(f, bM, kValTy, undefK, rS), VK_ANY});
+            vst.push_back({ldVal(f, bM, resSlot, TC_LOCAL_W), VK_ANY});
             refreshHoistedArrs(cur);
             break;
           }
@@ -19747,7 +19831,7 @@
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
                 Inst* alen = ldOff(f, bChk, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 Inst* acap = ldOff(f, bChk, ap, (i64)offsetof(JSArray, cap), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_NONEXT | ARR_LEN_NONWRITABLE | ARR_VAL_CACHED | ARR_OBJ_MONO | ARR_BIG_SPARSE | ARR_I32), binC(f, bChk, Op::Eq, ld(f, bChk, kW(f, bChk, (i64)(uintptr_t)&rt.arrProtoHasElem), IT_W, 1, false, TC_EPOCH), 0)), bMut, bSlow, 999);
                 condBr(f, bMut, binW(f, bMut, Op::LtU, alen, acap), bFast, bGrow, 999);
                 stVal(f, bFast, elemPtr(f, bFast, ldPtr(f, bFast, ap, TC_ARR_HDR), alen, 3), args[0], TC_ARR_DATA);
                 if (vitemMayBeHeap(argItems[0]) || (argItems[0].kind != VK_NUM && argItems[0].kind != VK_INT)) {
@@ -19788,7 +19872,7 @@
                 condBr(f, cur, binW(f, cur, Op::And, binC(f, cur, Op::Eq, callee, (i64)rt.fnArrPop), tagEq(f, cur, tv, TAG_ARR)), bChk, bSlow, 999);
                 Inst* ap = ptrOf(f, bChk, tv);
                 Inst* fl = ldOff(f, bChk, ap, (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
-                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
+                condBr(f, bChk, flagMaskZero(f, bChk, fl, ARR_FROZEN | ARR_LEN_NONWRITABLE | ARR_SEALED | ARR_VAL_CACHED | ARR_SPARSE | ARR_BIG_SPARSE | ARR_I32), bMut, bSlow, 999);
                 Inst* alen = ldOff(f, bMut, ap, (i64)offsetof(JSArray, len), IT_W, 4, false, TC_ARR_HDR);
                 condBr(f, bMut, binC(f, bMut, Op::Ne, alen, 0), bNonEmp, bEmp, 999);
                 Inst* nlen = binC(f, bNonEmp, Op::Sub, alen, 1);
@@ -22704,16 +22788,20 @@
   }
   // Prove on the lowered IR whether every reachable non-deopt return path avoids all calls and array-header mutations.
   if (!inl && !spec && !selfIn && osrPc == UINT32_MAX && !unifiedOsr && !isGen && f->blocks.n > 0) {
-    std::unordered_set<Block*> reachFwd, reachNorm;
+    u32 ids = 0;
+    for (const Block* b : f->blocks)
+      ids = std::max(ids, b->id + 1);
+    std::vector<u8> reachFwd(ids), reachNorm(ids);  // by number of the block
+    const auto first = [](std::vector<u8>& seen, const Block* b) { return !std::exchange(seen[b->id], 1); };
     std::vector<Block*> fq = {f->blocks[0]}, bq;
-    reachFwd.insert(f->blocks[0]);
+    first(reachFwd, f->blocks[0]);
     for (size_t qi = 0; qi < fq.size(); qi++) {
       Block* b = fq[qi];
       if (b->isDeopt)
         continue;
       for (u32 si = 0; si < b->succs.n; si++) {
         Block* sb = b->succs[si];
-        if (!sb->isDeopt && reachFwd.insert(sb).second)
+        if (!sb->isDeopt && first(reachFwd, sb))
           fq.push_back(sb);
       }
     }
@@ -22721,7 +22809,7 @@
       if (b->isDeopt || !b->insts.n)
         continue;
       Inst* tr = b->insts[b->insts.n - 1];
-      if (tr->op == Op::Ret && tr->imm != RET_NEVER && reachNorm.insert(b).second)
+      if (tr->op == Op::Ret && tr->imm != RET_NEVER && first(reachNorm, b))
         bq.push_back(b);
     }
     bool pureFast = !bq.empty();
@@ -22744,7 +22832,7 @@
       }
       for (u32 pi = 0; pi < b->preds.n && pureFast; pi++) {
         Block* pb = b->preds[pi];
-        if (reachFwd.count(pb) && reachNorm.insert(pb).second)
+        if (reachFwd[pb->id] && first(reachNorm, pb))
           bq.push_back(pb);
       }
     }

@@ -713,10 +713,8 @@ JSVal js_concat3(JSRuntime* rt, JSVal a, JSVal b, JSVal c) {
 
 JSVal js_gen_next(JSRuntime* rt, JSVal th, JSVal arg) {
   auto* gp = asNativeVal<JSGenObj, NK_GEN>(th);
-  if (!gp)
+  if (!gp || gp->isAsyncGen)
     rt->throwTypeError("Not a generator");
-  if (gp->isAsyncGen)
-    return rt->enqueueAsyncGen(asPtr<JSObject>(th), RESUME_NEXT, arg);
   JSProto* p = gp->cl->proto;
   if (__builtin_expect(p->jitGen != nullptr && !p->hasTry && !p->jitGenStack && !p->hasRest && !p->hasArguments && gp->stack.empty() && !rt->isOtherScope(gp->cl, rt->curScope) &&
                            (gp->state == JSGenObj::GEN_SUSPENDED_START || gp->state == JSGenObj::GEN_SUSPENDED_YIELD),
@@ -936,6 +934,7 @@ void JSRuntime::reconcileJitPatchSites(JitImage& img) {
 }
 
 void JSRuntime::dropDeadFunctions() {
+  evalSeen.clear();
   if ((!gcStress && (!codeMade || codeMade * 2 < codeKept)) || jitAllHeld || compiling || jitUseLog.stamp || isOwnAsyncJitBusy() || asyncJit.hasReady.load())
     return;
   if (!++liveNo) {
@@ -975,6 +974,9 @@ void JSRuntime::dropDeadFunctions() {
   use(throwPlace.proto);
   for (const JitCode* c : jitRunning)
     useCode(c);
+  for (auto& e : evalCodes)
+    if (std::exchange(e.second.used, false))
+      use(e.second.code);
   for (const auto& p : protos)
     if (p && p->held)
       use(p.get());
@@ -988,6 +990,8 @@ void JSRuntime::dropDeadFunctions() {
     todo.pop_back();
     for (const JSProto* q : p->subProtos)
       use(q);
+    use(p->plainCtor);
+    use(p->plainOf);
     for (auto [it, end] = codeOf.equal_range(p); it != end; ++it)
       useCode(it->second);
   }
@@ -1010,6 +1014,8 @@ void JSRuntime::dropDeadFunctions() {
   };
   for (auto* list : {&rootProtos, &minorDirtyProtos, &protosByAddr, &allProtoDeps, &arrProtoDeps, &customHasInstDeps, &noTaDeps})
     dropFrom(*list);
+  for (auto it = evalCodes.begin(); it != evalCodes.end();)
+    it = dead(it->second.code) || (it->second.from && dead(it->second.from)) ? evalCodes.erase(it) : std::next(it);
   gcColdProtos.clear();
   gcScopedProtos.clear();
   dropFromMap(shapeNumDeps), dropFromMap(shapeBoolDeps), dropFromMap(shapeObjDeps), dropFromMap(constObjDeps);
@@ -1160,7 +1166,23 @@ JSVal StackMover::val(JSVal v) {
   return fromPtr(TAG_FUNC, dst);
 }
 
+// Makes the functions new that enter this code
+void JSRuntime::replaceOldCode(JitCode& c) {
+  for (size_t i = 0; i < c.made.size(); i++) {
+    const auto made = c.made[i];
+    JSProto* const p = made.first;
+    if (!isCodeOf(c, made) || p->asyncQueued)
+      continue;
+    if (p->osr)
+      dropJitLoops(p);
+    const bool onThread = asyncJit.enabled;
+    if (p->jitEntry && isCodeOf(c, made) && !(onThread && isOwnAsyncJitFull()))
+      jitCompileBatch(p, UINT32_MAX, onThread, std::max<u8>(p->jitTier, 2u), true, onThread);
+  }
+}
+
 JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, const JSVal* buf) {
+  const uintptr_t codeAddress = (uintptr_t)__builtin_return_address(0);
   rt->slowCallEpoch++;
   JSProto* proto = cl->proto;
   bool isGlobSpecDeopt = ((pcAndCounts >> 63) & 1u) != 0;
@@ -1225,8 +1247,24 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
   if (tableIC && tableIC->moved < 32 && tableIC->dictIdx != tableIdx && ++tableIC->moved)
     return rv;
   if (isIcDeopt) {
+    // Code from before the last correction, as inlined in a caller, tells nothing about that correction
+    if (JitCode* const from = rt->codeOfAddress(codeAddress); from && from->no < proto->correctedNo) {
+      if (rt->stats)
+        fprintf(stderr, "  [jit] %-20s left at %u by old code\n", proto->name.c_str(), resumePc);
+      rt->replaceOldCode(*from);
+      return rv;
+    }
+    // Nor does this count while new code is on its way: the next exit would look like one that had been corrected
+    if (proto->asyncQueued) {
+      if (rt->jitCodeReady())
+        rt->installAsyncJit();
+      return rv;
+    }
     bool siteMarked = false;
     bool samePc = (proto->lastDeoptPc == resumePc);
+    if (rt->stats)
+      fprintf(stderr, "  [jit] %-20s left at %u, op %d%s, in %s\n", proto->name.c_str(), resumePc, resumePc < proto->code.size() ? (int)proto->code[resumePc].op : -1,
+              samePc ? " as the last time" : "", rt->callStack.empty() ? "" : rt->callStack.back().proto->name.c_str());
     proto->lastDeoptPc = resumePc;
     if (resumePc < proto->code.size()) {
       bool largeApp = (rt->protos.size() >= 600u && (!proto->hasLoops || proto->code.size() > 200u));
@@ -1261,94 +1299,90 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
         }
       }
     }
-    if (proto->asyncQueued) {
-      if (rt->jitCodeReady())
-        rt->installAsyncJit();
-    } else {
-      u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
-      bool hadEntry = (proto->jitEntry != nullptr);
-      bool largeApp = (rt->protos.size() >= 600u);
-      u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
-                      ? 6u
-                      : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
-                                  : (rt->protos.size() >= 480u ? 2u : 6u));
-      bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
-      if (forceGlobalNoSpec && !proto->noSpecDeopt) {
+    proto->correctedNo = ++rt->jitNo;
+    u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
+    bool hadEntry = (proto->jitEntry != nullptr);
+    bool largeApp = (rt->protos.size() >= 600u);
+    u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
+                    ? 6u
+                    : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
+                                : (rt->protos.size() >= 480u ? 2u : 6u));
+    bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
+    if (forceGlobalNoSpec && !proto->noSpecDeopt) {
+      proto->noSpecDeopt = true;
+      ++proto->jitProtoEpoch;
+      rt->dropJitLoops(proto);
+    }
+    bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
+    if (retryNoHoist) {
+      proto->noHoistObj = true;
+      ++proto->jitProtoEpoch;
+    }
+    if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
+      bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
+                        rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
+      if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
+        if (proto->deoptCount > 0)
+          proto->deoptCount--;
+      } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
         proto->noSpecDeopt = true;
-        ++proto->jitProtoEpoch;
-        rt->dropJitLoops(proto);
-      }
-      bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
-      if (retryNoHoist) {
-        proto->noHoistObj = true;
-        ++proto->jitProtoEpoch;
-      }
-      if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
-        bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
-                          rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
-        if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
-          if (proto->deoptCount > 0)
-            proto->deoptCount--;
-        } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
-          proto->noSpecDeopt = true;
-          rt->dropJitEntry(proto);
-          rt->dropJitLoops(proto);
-          if (!hadEntry && dc == 1u) {
-            u32 cascaded = 0;
-            for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-              JSProto* caller = proto->batchCallers[ci];
-              if (!caller || caller == proto)
-                continue;
-              if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
-                if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-                  if (largeApp)
-                    caller->icRecompiles++;
-                  cascaded++;
-                }
-              } else if (!caller->jitEntry) {
-                rt->dropJitLoops(caller);
-              }
-            }
-          }
-        }
-      }
-      if (dc == maxDc || (!hadEntry && dc == 2u)) {
-        u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
-        u32 maxCascCnt = largeApp ? 2u : 4u;
-        u32 cascaded = 0;
-        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-          JSProto* caller = proto->batchCallers[ci];
-          if (caller && caller != proto)
-            rt->dropJitLoops(caller);
-          if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
-              caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
-              (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
-            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-              caller->icRecompiles++;
-              cascaded++;
-            }
-          }
-        }
-      } else if (dc == 16u) {
-        proto->noSpecDeopt = true;
-        proto->noHoistObj = true;
         rt->dropJitEntry(proto);
         rt->dropJitLoops(proto);
-        u32 cascaded = 0;
-        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-          JSProto* caller = proto->batchCallers[ci];
-          if (caller && caller != proto) {
-            rt->dropJitLoops(caller);
-            if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
-                (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+        if (!hadEntry && dc == 1u) {
+          u32 cascaded = 0;
+          for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+            JSProto* caller = proto->batchCallers[ci];
+            if (!caller || caller == proto)
+              continue;
+            if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
               if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
                 if (largeApp)
                   caller->icRecompiles++;
                 cascaded++;
               }
-            } else {
-              rt->dropJitCode(caller);
+            } else if (!caller->jitEntry) {
+              rt->dropJitLoops(caller);
             }
+          }
+        }
+      }
+    }
+    if (dc == maxDc || (!hadEntry && dc == 2u)) {
+      u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
+      u32 maxCascCnt = largeApp ? 2u : 4u;
+      u32 cascaded = 0;
+      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+        JSProto* caller = proto->batchCallers[ci];
+        if (caller && caller != proto)
+          rt->dropJitLoops(caller);
+        if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
+            caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
+            (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
+          if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+            caller->icRecompiles++;
+            cascaded++;
+          }
+        }
+      }
+    } else if (dc == 16u) {
+      proto->noSpecDeopt = true;
+      proto->noHoistObj = true;
+      rt->dropJitEntry(proto);
+      rt->dropJitLoops(proto);
+      u32 cascaded = 0;
+      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+        JSProto* caller = proto->batchCallers[ci];
+        if (caller && caller != proto) {
+          rt->dropJitLoops(caller);
+          if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
+              (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+              if (largeApp)
+                caller->icRecompiles++;
+              cascaded++;
+            }
+          } else {
+            rt->dropJitCode(caller);
           }
         }
       }
@@ -1651,13 +1685,17 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     s.trans.clear();
   }
   s.id = sid;
-  const bool acc = f.key == ACC_ANY || (f.key & ACC), trans = f.parent < at.size() && f.key != CLONE;
+  const bool trans = f.parent < at.size() && f.key != CLONE, acc = f.key == ACC_ANY || (f.key & ACC);
   if (f.key == CLONE || acc)
     s.hasSlowSet = true;
   if (trans && acc) {
     s.hasAcc = true;
-    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid))
+    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid)) {
       s.propOrder.erase(std::remove(s.propOrder.begin(), s.propOrder.end(), pid), s.propOrder.end());
+      s.hidden.erase(std::remove_if(s.hidden.begin(), s.hidden.end(), [&](u32 e) { return (e & ~Shape::KEEP) == pid; }), s.hidden.end());
+    }
+  } else if (trans && (f.key & HID)) {
+    s.hidden.push_back(f.key & ~HID);
   } else if (trans) {
     u32 idx = 0;
     s.hasToJSON |= f.key == rt->propToJSON;
@@ -1906,6 +1944,41 @@ uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
   else if (!p->asyncQueued && !rt->isOwnAsyncJitFull())
     p->jitTier3Tried = true;
   return 0;
+}
+
+// A class without a constructor gives its arguments to the one above as a list. Where that does not see how many
+// there are, from the next object on the body with parameters is used, which can be compiled into its callers
+bool JSRuntime::takePlainCtor(JSClosure* cl) {
+  const JSProto* p = cl->proto;
+  if (!p || cl->native || p->plainOf || !p->plainCtor || !isTag(cl->superCtor, TAG_FUNC))
+    return p && p->plainOf;
+  JSClosure* sup = asPtr<JSClosure>(cl->superCtor);
+  if (sup->native || !sup->proto || sup->proto->isLazy || (sup->proto->plainCtor && !takePlainCtor(sup)))
+    return false;
+  const JSProto* q = sup->proto;
+  if (q->hasRest || q->hasArguments || !q->evalSites.empty() || q->nparams > p->plainCtor->nparams)
+    return false;
+  cl->proto = p->plainCtor;
+  countClosure(cl->proto, cl);
+  return true;
+}
+
+void JSRuntime::dropPlainCtor(JSClosure* cl) {
+  if (!cl->proto || !cl->proto->plainOf)
+    return;
+  ClosureSlabPool::syncBump(clBumpStart, clBump);
+  std::vector<JSClosure*> todo{cl};
+  while (!todo.empty()) {
+    JSClosure* const c = todo.back();
+    todo.pop_back();
+    c->proto = c->proto->plainOf;
+    clPool.forEachChunk([&](JSClosure* d, u32 n) {
+      for (JSClosure* e = d + n; d < e; d++)
+        if ((d->flags & GC_LIVE) && !d->native && d->proto && d->proto->plainOf && d->superCtor == fromPtr(TAG_FUNC, c))
+          todo.push_back(d);
+    });
+  }
+  bumpProtoEpochAll();
 }
 
 JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_t argc, JSVal* args, JSVal curNT) {
@@ -2373,15 +2446,7 @@ bool noForInKeys(JSRuntime* rt, const JSObject* p) {
     if (p->flags & kForInOther)
       return false;
     const auto& order = rt->shapes[p->shapeId].propOrder;
-    const auto meta = p->flags & OBJ_HAS_META ? rt->propMeta.find(const_cast<JSObject*>(p)) : rt->propMeta.end();
-    const auto hidden = [&](u32 pid) {
-      if (rt->propIsSym[pid] || ((p->flags & OBJ_CTOR_META) && pid == rt->propConstructor))
-        return true;
-      if (meta == rt->propMeta.end())
-        return false;
-      const auto it = meta->second.find(pid);
-      return it != meta->second.end() && !it->second.enumerable;
-    };
+    const auto hidden = [&, names = HiddenNames(*rt, p)](u32 pid) { return rt->propIsSym[pid] || names(pid); };
     if ((p->flags & OBJ_ARGS_META) || !std::all_of(order.begin(), order.end(), hidden))
       return false;
     if (p->flags & OBJ_HAS_ACC)
@@ -2419,15 +2484,16 @@ bool plainForInKeys(JSRuntime* rt, JSArray* a, JSArray* out) {
 
 // The keys of an object whose prototypes have none for a loop, which is the usual case; false for all others
 bool plainForInKeys(JSRuntime* rt, JSObject* o, JSArray* out) {
-  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_HAS_META | OBJ_ARGS_META | OBJ_CTOR_META)) || !noForInKeys(rt, o->proto))
+  if ((o->flags & (kForInOther | OBJ_HAS_ACC | OBJ_ARGS_META)) || !noForInKeys(rt, o->proto))
     return false;
   u32 idx = 0;
-  const auto& order = rt->shapes[o->shapeId].propOrder;
+  const HiddenNames hidden(*rt, o);
+  const auto& order = hidden.sh.propOrder;
   if (std::any_of(order.begin(), order.end(), [&](u32 pid) { return rt->isArrayIndexPid(pid, idx); }))
     return false;
   rt->arrEnsure(out, (u32)order.size());
   for (const u32 pid : order)
-    if (!rt->propIsSym[pid])
+    if (!rt->propIsSym[pid] && !hidden(pid))
       out->data[out->len++] = fromPtr(TAG_STR, rt->propStrs[pid]);
   if (out->len)
     out->flags |= ARR_HAS_HEAP | ARR_HAS_NON_NUM | ARR_HAS_NON_INT;
@@ -2456,7 +2522,7 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
     if (isTag(roots[0], TAG_OBJ) && (asPtr<JSObject>(roots[0])->flags & OBJ_PROXY)) {
       roots[2] = proxyGetOwnPropDesc(asPtr<JSObject>(roots[0]), key);
       if (isTag(roots[2], TAG_OBJ)) {
-        has = isTruthy(getObjProp(asPtr<JSObject>(roots[2]), internProp("enumerable")));
+        has = isTruthy(getObjProp(asPtr<JSObject>(roots[2]), propEnumerable));
         break;
       }
     } else if (hasOwnVal(this, roots[0], key)) {
@@ -2889,8 +2955,8 @@ JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, uintptr
         rt->setObjSlowFlags(dst, OBJ_HAS_META);
         ObjSlabPool::markSlow(dst);
         rt->propMeta[dst][p] = PropMeta{true, false, true};
-      } else if ((dst->flags & OBJ_HAS_META) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
-        rt->propMeta[dst][p] = PropMeta{true, true, true};
+      } else if ((dst->flags & (OBJ_HAS_META | OBJ_KEPT_META)) && rt->propMeta.count(dst) && rt->propMeta[dst].count(p)) {
+        rt->setPropMeta(dst, p, PropMeta{true, true, true});
       }
       if (p == rt->propSymHasInstance)
         rt->customHasInstance = true;
@@ -2981,6 +3047,9 @@ JSVal js_def_accessor_dyn(JSRuntime* rt, JSVal obj, JSVal key, JSVal fn, uintptr
   rt->gcTop = &gf;
   u32 pid = rt->propKeyId(roots[1]);
   rt->gcTop = gf.prev;
+  if (pid == rt->propPrototype && isTag(roots[0], TAG_FUNC))
+    if (JSClosure* cl = asPtr<JSClosure>(roots[0]); JSRuntime::funcHasLazyProto(cl) || (cl->props && rt->objHasOwnAny(cl->props, pid)))
+      rt->throwTypeError("Classes may not have a static property named 'prototype'");
   return js_def_accessor(rt, roots[0], pid, roots[2], isSet);
 }
 
@@ -3007,63 +3076,113 @@ JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
   return v;
 }
 
+// A short copy without a call
+static inline void putText(char* d, const char* p, u32 n) {
+  if (n >= 8) {
+    memcpy(d, p, n);
+  } else if (n >= 4) {
+    u32 a, b;
+    memcpy(&a, p, 4);
+    memcpy(&b, p + n - 4, 4);
+    memcpy(d, &a, 4);
+    memcpy(d + n - 4, &b, 4);
+  } else if (n) {
+    d[0] = p[0];
+    d[n >> 1] = p[n >> 1];
+    d[n - 1] = p[n - 1];
+  }
+}
+
+// Writes a whole number of `n` digits, eight at a time: each step halves the groups of digits within a word
+static inline void putDigits(char* p, u64 x, u32 n) {
+  do {
+    const u64 q = x < 100000000 ? 0 : x / 100000000;
+    const u32 r = (u32)(x - q * 100000000), k = n > 8 ? 8 : n;
+    u64 w = r / 10000 | (u64)(r % 10000) << 32;
+    const u64 h = (w * 10486 >> 20) & 0x7f0000007fULL;
+    w = h | (w - h * 100) << 16;
+    const u64 t = (w * 103 >> 10) & 0x000f000f000f000fULL;
+    w = (t | (w - t * 10) << 8) | 0x3030303030303030ULL;
+    n -= k;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    w >>= 8 * (8 - k);
+    putText(p + n, (const char*)&w, k);
+#else
+    for (u32 d = 0; d < k; d++)
+      p[n + d] = (char)(w >> 8 * (8 - k + d));
+#endif
+    x = q;
+  } while (n);
+}
+
+static inline u32 countDigits(u64 x) {
+  static constexpr auto kPow = [] {
+    std::array<u64, 20> t{};
+    u64 v = 1;
+    for (u64& e : t) {
+      e = v;
+      v *= 10;
+    }
+    return t;
+  }();
+  const u32 g = (u32)(64 - __builtin_clzll(x | 1)) * 1233 >> 12;
+  return g + (x >= kPow[g]) + (x == 0);
+}
+
+// Template literals: first what is not text or a whole number becomes text, then all goes straight into the new string
 JSVal js_concat(JSRuntime* rt, uintptr_t n, JSVal* vals) {
   GcFrame gf{rt->gcTop, vals, n};
   rt->gcTop = &gf;
   rt->maybeGC();
-  char sbuf[64];
-  u32 spos = 0;
-  std::string out;
-  bool spilled = false;
-  auto appendBytes = [&](const char* p, size_t len) {
-    if (!spilled && spos + len <= sizeof(sbuf)) {
-      if (len)
-        memcpy(sbuf + spos, p, len);
-      spos += (u32)len;
-      return;
-    }
-    if (!spilled) {
-      if (spos + len > kMaxStrLen)
-        rt->throwRangeError("Invalid string length");
-      out.reserve(std::max<size_t>(64, spos + len));
-      out.append(sbuf, spos);
-      spilled = true;
-    } else if (out.size() + len > kMaxStrLen) {
-      rt->throwRangeError("Invalid string length");
-    }
-    out.append(p, len);
+  const auto whole = [](JSVal v) {
+    const double d = asNum(v);
+    return d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d;
   };
-  for (uint64_t i = 0; i < n; i++) {
-    JSVal v = vals[i];
-    if (isTag(v, TAG_STR)) {
-      JSString* s = asPtr<JSString>(v);
-      if (__builtin_expect(s->flags & STR_ROPE, 0))
-        rt->flattenRope(s);
-      appendBytes(s->data ? s->data : "", s->len);
-    } else if (isNum(v)) {
-      double d = asNum(v);
-      if (d >= -9007199254740991.0 && d <= 9007199254740991.0 && d == (double)(int64_t)d) {
-        int64_t x = (int64_t)d;
-        if (x >= 0 && x < 10) {
-          char c = (char)('0' + x);
-          appendBytes(&c, 1);
-        } else if (spilled) {
-          vmAppendInt64(x, out);
-        } else {
-          std::string tmp;
-          vmAppendInt64(x, tmp);
-          appendBytes(tmp.data(), tmp.size());
-        }
-      } else {
-        std::string tmp = rt->toString(v);
-        appendBytes(tmp.data(), tmp.size());
-      }
-    } else {
-      std::string tmp = rt->toText(v);
-      appendBytes(tmp.data(), tmp.size());
+  size_t tot = 0;
+  bool isAsc = true;
+  for (uintptr_t i = 0; i < n; i++) {
+    if (isNum(vals[i]) && whole(vals[i])) {
+      const int64_t x = (int64_t)asNum(vals[i]);
+      tot += (x < 0) + countDigits(x < 0 ? -x : x);
+      continue;
     }
+    if (!isTag(vals[i], TAG_STR))
+      vals[i] = fromPtr(TAG_STR, rt->newString(rt->toText(vals[i])));
+    JSString* s = asPtr<JSString>(vals[i]);
+    if (s->flags & STR_ROPE)
+      rt->flattenRope(s);
+    isAsc &= (s->flags & STR_ASCII) != 0 || !s->len;
+    tot += s->len;
   }
-  JSVal res = fromPtr(TAG_STR, spilled ? rt->newString(out) : rt->newStringRaw(sbuf, spos));
+  if (tot > kMaxStrLen)
+    rt->throwRangeError("Invalid string length");
+  const auto fill = [&](char* d) {
+    for (uintptr_t i = 0; i < n; i++) {
+      if (isNum(vals[i])) {
+        const int64_t x = (int64_t)asNum(vals[i]);
+        const u64 u = x < 0 ? -x : x;
+        if (x < 0)
+          *d++ = '-';
+        const u32 k = countDigits(u);
+        putDigits(d, u, k);
+        d += k;
+      } else {
+        const JSString* s = asPtr<JSString>(vals[i]);
+        putText(d, s->data, s->len);
+        d += s->len;
+      }
+    }
+  };
+  JSString* r = nullptr;
+  if (tot < 2 || !isAsc) {
+    std::string out(tot, '\0');
+    fill(out.data());
+    r = rt->newString(out);
+  } else {
+    char* d = nullptr;
+    r = rt->newAsciiText((u32)tot, d);
+    fill(d);
+  }
   rt->gcTop = gf.prev;
-  return res;
+  return fromPtr(TAG_STR, r);
 }

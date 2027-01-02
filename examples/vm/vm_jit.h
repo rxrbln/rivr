@@ -870,6 +870,8 @@ struct VmAsyncResult {
   Obj obj;
   std::vector<VmAsyncExport> exports;
   std::shared_ptr<void> user;  // of the job
+  bool failed = false;         // there is no code
+  bool dropped = false;        // it made place for others, or nobody needs it any more: may be asked for again
 };
 
 struct VmAsyncJob {
@@ -883,10 +885,13 @@ struct VmAsyncJob {
   Vec<JitSym> syms;
   std::vector<VmAsyncExport> exports;
   std::shared_ptr<void> user;  // what the host wants back with the code
-  void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
+  // Called by the thread that compiles it, before and after
+  void (*prepare)(IRModule& M, void* user) = nullptr;
+  void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;
   // Runs in place of the compilation of M, and hands over what it made itself: nothing comes back by drainReady()
   std::function<void(Target& T)> run;
   std::shared_ptr<std::atomic<bool>> stop;  // of run: set when the threads have to end
+  bool mayReplace = false;  // with a full queue, one that is less hot
 
   void addSym(const char* name, void* addr) {
     size_t n = std::strlen(name);
@@ -951,6 +956,8 @@ struct VmAsyncJit {
     if (!enabled || !job || !(job->M || job->run))
       return false;
     std::lock_guard<std::mutex> lk(mu_);
+    if (!stop_ && job->mayReplace && highQ_.size() + lowQ_.size() >= maxPending_)
+      dropColdest(job->heat);
     size_t qsz = highQ_.size() + lowQ_.size();
     if (stop_ || qsz >= maxPending_ || (job->prio > 0 && qsz >= maxPending_ / 2)) {
       dropped.fetch_add(1, std::memory_order_relaxed);
@@ -972,6 +979,17 @@ struct VmAsyncJit {
     return true;
   }
 
+  // How hot the job is that a hotter one can replace
+  u64 coldest() {
+    std::lock_guard<std::mutex> lk(mu_);
+    u64 least = ~0ull;
+    for (const auto* q : {&lowQ_, &highQ_})
+      for (const auto& job : *q)
+        if (job->M)
+          least = std::min(least, job->heat);
+    return least;
+  }
+
   bool drainReady(std::vector<std::unique_ptr<VmAsyncResult>>& out) {
     if (!hasReady.load(std::memory_order_acquire))
       return false;
@@ -991,6 +1009,27 @@ struct VmAsyncJit {
   }
 
 private:
+  static std::unique_ptr<VmAsyncResult> noResult(VmAsyncJob& job) {
+    auto res = std::make_unique<VmAsyncResult>();
+    res->tag = job.tag;
+    res->epoch = job.epoch;
+    res->exports = std::move(job.exports);
+    res->user = std::move(job.user);
+    return res;
+  }
+  void dropColdest(u64 heat) {
+    for (auto* q : {&lowQ_, &highQ_}) {
+      const auto it = std::min_element(q->begin(), q->end(), [](const auto& a, const auto& b) { return (a->M ? a->heat : ~0ull) < (b->M ? b->heat : ~0ull); });
+      if (it == q->end() || !(*it)->M || (*it)->heat >= heat)
+        continue;
+      doneQ_.push_back(noResult(**it));
+      doneQ_.back()->dropped = true;
+      hasReady.store(true, std::memory_order_release);
+      dropped.fetch_add(1, std::memory_order_relaxed);
+      q->erase(it);
+      return;
+    }
+  }
   static std::unique_ptr<VmAsyncJob> popHottest(std::deque<std::unique_ptr<VmAsyncJob>>& q) {
     size_t best = 0;
     u64 bestHeat = q[0]->heat;
@@ -1038,6 +1077,8 @@ private:
         res->user = std::move(job->user);
         StrBuf err;
         job->opt.stop = &stop_;
+        if (job->prepare)
+          job->prepare(*job->M, res->user.get());
         if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
           if (job->compiled)
             job->compiled(*job->M, res->obj, res->user.get());
@@ -1045,7 +1086,9 @@ private:
           for (auto& ex : res->exports)
             ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
         } else {
-          res.reset();
+          res->failed = true;
+          if (stop_)
+            res.reset();
         }
       }
       {
@@ -1053,7 +1096,7 @@ private:
         if (res) {
           doneQ_.push_back(std::move(res));
           hasReady.store(true, std::memory_order_release);
-          completed.fetch_add(1, std::memory_order_relaxed);
+          completed.fetch_add(!doneQ_.back()->failed, std::memory_order_relaxed);
         }
         if (job->stop)
           running_.erase(std::find(running_.begin(), running_.end(), job->stop));

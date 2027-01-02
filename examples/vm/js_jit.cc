@@ -352,39 +352,6 @@ void JitLower::PlaceMarks::at(u32 pc) {
     mark(off);
 }
 
-JitLower::PlaceMarks::~PlaceMarks() {
-  jl.pmOffs.resize(offsBase);
-  jl.placeMarks = outer;
-  if (inlined) {
-    jl.pmMarks.push_back({f->nextId, parent});
-    return;
-  }
-  const auto& marks = jl.pmMarks;
-  const size_t mn = marks.size();
-  if (!mn)
-    return;
-  size_t mi = 0;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (i->op == Op::Call || i->op == Op::CallInd) {
-        u32 iid = i->id;
-        if (iid < marks[0].first)
-          continue;
-        if (iid < marks[mi].first) {
-          const auto it = std::upper_bound(marks.begin(), marks.end(), std::make_pair(iid, ~0u));
-          mi = (size_t)(it - marks.begin()) - 1;
-        } else {
-          while (mi + 1 < mn && marks[mi + 1].first <= iid)
-            mi++;
-        }
-        u32 id = marks[mi].second;
-        // The interpreter goes on with this activation: it has an entry of its own
-        if (i->op == Op::Call && ((u32)i->imm == jl.h[H_BAILOUT] || (u32)i->imm == jl.h[H_CALLINTERP]))
-          id = jl.places[id - 1].parent;
-        i->loc.line = id ? id + 1 : JitCode::NO_PLACE;
-      }
-}
-
 bool JitLower::isConstRetMethod(const JSProto* p, JSVal* outVal) {
   if (!p || p->isLazy || p->hasTry || p->isAsync || p->isGen || p->hasRest || p->hasArguments || p->usesNewTarget)
     return false;
@@ -520,6 +487,7 @@ bool JitLower::runsNoCode(u32 id) {
   case H_ARR_FILL_I32:
   case H_ARR_COPY_I32:
   case H_MARK_OBJ_POLY:
+  case H_MARK_NON_NUM:
   case H_TRY_ENTER:
   case H_TRY_SETJMP:
     return true;
@@ -630,7 +598,10 @@ u32 JitLower::getH(u32 id) {
       {"js_arr_copy_i32", (void*)&js_arr_copy_i32, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
       {"js_ta_copy_fwd", (void*)&js_ta_copy_fwd, IT_W, 5, {IT_W, kValTy, kValTy, kValTy, kValTy}},
       {"js_arr_foreach_get", (void*)&js_arr_foreach_get, kValTy, 3, {IT_W, kValTy, IT_W}},
+      {"js_arr_cb_out", (void*)&js_arr_cb_out, kValTy, 3, {IT_W, kValTy, IT_W}},
+      {"js_arr_map_hole", (void*)&js_arr_map_hole, IT_VOID, 3, {IT_W, kValTy, IT_W}},
       {"js_mark_obj_slot_poly", (void*)&js_mark_obj_slot_poly, IT_VOID, 3, {IT_W, IT_W, IT_W}},
+      {"js_mark_non_num", (void*)&js_mark_non_num, IT_VOID, 3, {IT_W, IT_W, kValTy}},
       {"js_try_enter", (void*)&js_try_enter, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
       {"_setjmp", (void*)&_setjmp, IT_W, 1, {IT_W}},
       {"js_try_caught", (void*)&js_try_caught, IT_W, 2, {IT_W, IT_W}},
@@ -5753,8 +5724,23 @@ std::vector<u64> JitLower::localsOfHandlers(const JSProto* jf) {
       return true;
     }
     bool chg = false;
-    for (u32 i = 0; i < nl; i++)
-      chg |= mergeLocal(db, i, cur[i], curB[i], curNN[i]);
+    const auto eight = [](const u8* p) {
+      u64 v;
+      memcpy(&v, p, 8);
+      return v;
+    };
+    for (u32 i = 0; i < nl; i++) {
+      // Most are as they were: eight at once, if no number of bits is above 50
+      for (; i + 8 <= nl; i += 8) {
+        const u64 bits = eight(&curB[i]);
+        if (((eight(&cur[i]) ^ eight(&st[off + i])) | (bits ^ eight(&stBits[off + i])) | (eight(&curNN[i]) ^ eight(&stNonNeg[off + i])) |
+             (((bits & 0x7f7f7f7f7f7f7f7fULL) + 0x4d4d4d4d4d4d4d4dULL) & 0x8080808080808080ULL)) != 0)
+          break;
+      }
+      for (const u32 end = std::min(nl, i + 8); i < end; i++)
+        chg |= mergeLocal(db, i, cur[i], curB[i], curNN[i]);
+      i--;
+    }
     if (!stStk[db].empty()) {
       if (stStk[db].size() != curStk.size()) {
         stStk[db].clear();
@@ -8301,33 +8287,47 @@ JitLower::FoldTrack::~FoldTrack() {
       w = i->op == Op::Load ? w | m : w & ~m;
     }
   };
-  std::unordered_map<const Block*, Bits> in;
+  // By number of the block, `words` each: what it reads before it writes it, what it does not write, and what is live in front of it
+  u32 ids = 0;
   for (const Block* b : f->blocks)
-    in.emplace(b, Bits(words));
-  const auto out = [&](const Block* b) {
-    Bits live(words);
+    ids = std::max(ids, b->id + 1);
+  Bits reads(ids * words), keeps(ids * words), in(ids * words);
+  Bits none(words), all(words, ~0ULL);
+  for (const Block* b : f->blocks) {
+    std::fill(none.begin(), none.end(), 0);
+    std::fill(all.begin(), all.end(), ~0ULL);
+    for (u32 j = b->insts.n; j-- > 0;) {
+      before(b->insts[j], none);
+      before(b->insts[j], all);
+    }
+    for (size_t w = 0; w < words; w++) {
+      reads[b->id * words + w] = none[w];
+      keeps[b->id * words + w] = all[w];
+    }
+  }
+  const auto out = [&](const Block* b, size_t w) {
+    u64 live = 0;
     for (const Block* to : b->succs)
-      for (size_t w = 0; w < words; w++)
-        live[w] |= in[to][w];
+      live |= in[to->id * words + w];
     return live;
   };
   for (bool more = true; more;) {
     more = false;
     for (u32 k = f->blocks.n; k-- > 0;) {
       const Block* b = f->blocks[k];
-      Bits live = out(b);
-      for (u32 j = b->insts.n; j-- > 0;)
-        before(b->insts[j], live);
-      if (live != in[b]) {
-        in[b] = std::move(live);
-        more = true;
+      for (size_t w = 0; w < words; w++) {
+        const u64 live = reads[b->id * words + w] | (keeps[b->id * words + w] & out(b, w));
+        more |= live != in[b->id * words + w];
+        in[b->id * words + w] = live;
       }
     }
   }
   for (Block* b : f->blocks) {
     if (b->isDeopt)
       continue;
-    Bits live = out(b);
+    Bits live(words);
+    for (size_t w = 0; w < words; w++)
+      live[w] = out(b, w);
     for (u32 j = b->insts.n; j-- > 0;) {
       const Inst* i = b->insts[j];
       before(i, live);
@@ -8575,6 +8575,42 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   }
 }
 
+// What is left to do to the IR after the lowering needs nothing of the runtime: the thread that compiles it does this
+void JitCode::finishIr(IRModule& M, bool verify) {
+  for (const auto& [f, list] : marks) {
+    if (list.empty())
+      continue;
+    size_t at = 0;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if ((i->op != Op::Call && i->op != Op::CallInd) || i->id < list[0].first)
+          continue;
+        if (i->id < list[at].first)
+          at = (size_t)(std::upper_bound(list.begin(), list.end(), std::make_pair(i->id, ~0u)) - list.begin()) - 1;
+        while (at + 1 < list.size() && list[at + 1].first <= i->id)
+          at++;
+        u32 id = list[at].second;
+        // The interpreter goes on with this activation: it has an entry of its own
+        if (i->op == Op::Call && ((u32)i->imm == toInterpreter[0] || (u32)i->imm == toInterpreter[1]))
+          id = lowered[id - 1].parent;
+        i->loc.line = id ? id + 1 : NO_PLACE;
+      }
+  }
+  marks = {};
+  for (IRFunc* f : M.funcs)
+    JitLower::cleanNaNs(f);
+  if (verify)
+    JitLower::verifyIrTypes(M);
+  for (IRFunc* f : M.funcs)
+    JitLower::expandToInt32(f);
+}
+
+// Which of the functions that wait for a compiler thread comes first
+static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
+  return (osrPc != UINT32_MAX ? 1000000ull : 0ull) + (p->hasLoops ? 100000ull : 0ull) + (again ? 50000ull : 0ull) + (u64)p->totalBackedges * 4ull +
+         (u64)p->callCount * 2ull + (u64)p->tier1Hits * 4ull;
+}
+
 [[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier, bool icRecompile, bool nonBlocking) {
 #ifdef BRWSR_NO_NATIVE_JIT
   (void)root;
@@ -8611,6 +8647,14 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       return jitCompileBatch(root, osrPc, true, 1, icRecompile, true);
     if (osrPc == UINT32_MAX && !(root->hasTry && root->hasLoops && root->code.size() <= 256u))
       return jitCompileBatch(root, UINT32_MAX, true, root->code.size() < 2048u, icRecompile, true);
+  }
+  const bool threads = nonBlocking && asyncJit.enabled && !dumpIr && !verifyIr && !jitHere;
+  if (threads && !asyncOnly && isOwnAsyncJitFull() && asyncJit.coldest() >= jitHeat(root, osrPc, icRecompile)) {
+    if (osrPc != UINT32_MAX && root->osr) {  // after as many rounds again
+      root->osr->osrTried.erase(osrPc);
+      root->osr->backedgeHits[osrPc] = 0;
+    }
+    return deferCompile();
   }
   const JitShare share{this};
   const JitUseScope useScope;
@@ -8891,8 +8935,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
           for (u8 i = 0; i < cic.count; i++)
             tryAdd(cic.targets[i]);
         }
-      } else if (in.op == BcOp::Closure && pc + 1 < (u32)cur->code.size() &&
-                 (cur->code[pc + 1].op == BcOp::CallMethod || cur->code[pc + 1].op == BcOp::CallVal)) {
+      } else if (in.op == BcOp::Closure && callOfClosure(cur, pc)) {
         JSProto* sp = cur->subProtos[in.imm];
         if (sp && !sp->isLazy && !sp->hasTry && !sp->isAsync && !sp->isGen && !inBatch.count(sp) &&
             batch.size() < maxBatch && batchCode + sp->code.size() <= 1536u &&
@@ -9724,8 +9767,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       }
     }
     for (u32 pc = 0; pc + 1 < (u32)cur->code.size(); pc++) {
-      if (cur->code[pc].op == BcOp::Closure &&
-          (cur->code[pc + 1].op == BcOp::CallMethod || cur->code[pc + 1].op == BcOp::CallVal)) {
+      if (cur->code[pc].op == BcOp::Closure && callOfClosure(cur, pc)) {
         JSProto* sp = cur->subProtos[cur->code[pc].imm];
         if (sp && sp->jitEntry && !inBatch.count(sp) && !extJitSyms.count(sp)) {
           bool useFast = (!sp->hasTry && sp->jitFast && sp->jitFastFixed);
@@ -10015,6 +10057,7 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   std::vector<JSProto*> holds;
   const auto makeCode = [&] {
     auto code = std::make_shared<JitCode>();
+    code->no = jitNo;
     code->uses = jitUseLog.protos;
     code->holds = std::move(holds);
     code->made.push_back({root, root->jitProtoEpoch});
@@ -10023,6 +10066,8 @@ void JitLower::verifyIrTypes(const IRModule& M) {
         code->made.push_back({std::get<0>(e), std::get<0>(e)->jitProtoEpoch});
     code->lowered = std::move(jl.places);
     code->genLoops = root->genLoops;
+    code->marks = std::move(jl.marksOf);
+    code->toInterpreter = {jl.h[JitLower::H_BAILOUT], jl.h[JitLower::H_CALLINTERP]};
     return code;
   };
   bool emittedAnyT2Counter = false;
@@ -10124,28 +10169,21 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     irOwner[fi] = p;
   for (const auto& sp : jl.pendingHoSpecs)
     irOwner[sp.irFunc->index] = sp.method;
-  for (u32 fi = 0; fi < M.funcs.n; fi++)
-    if (JSProto* caller = irOwner[fi])
-      for (const Block* b : M.funcs[fi]->blocks)
-        for (const Inst* in : b->insts)
-          if (in->op == Op::Call && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller)
-            addDepProto(irOwner[in->imm]->batchCallers, caller);
-
-  for (IRFunc* f : M.funcs)
-    JitLower::cleanNaNs(f);
-  if (verifyIr)
-    JitLower::verifyIrTypes(M);
-
   for (const auto& e : extJitSyms)
     holds.push_back(e.first);
   for (const auto& e : numFuncs)
     holds.push_back(e.first);
-  for (const IRFunc* f : M.funcs)
-    for (const Block* b : f->blocks)
+  for (u32 fi = 0; fi < M.funcs.n; fi++) {
+    JSProto* const caller = irOwner[fi];
+    for (const Block* b : M.funcs[fi]->blocks)
       for (const Inst* in : b->insts)
-        if (in->op == Op::Const && in->ty != IT_F64)
-          if (JSProto* p = protoAt((uintptr_t)in->imm))
+        if (in->op == Op::Const) {
+          if (JSProto* p = in->ty != IT_F64 ? protoAt((uintptr_t)in->imm) : nullptr)
             holds.push_back(p);
+        } else if (in->op == Op::Call && caller && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller) {
+          addDepProto(irOwner[in->imm]->batchCallers, caller);
+        }
+  }
   std::sort(holds.begin(), holds.end());
   holds.erase(std::unique(holds.begin(), holds.end()), holds.end());
 
@@ -10270,8 +10308,6 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     opt.noLoopVec = true;
     opt.noSlp = true;
   }
-  for (IRFunc* g : M.funcs)
-    JitLower::expandToInt32(g);
   opt.strictAlias = 1;
   opt.contract = false;
   opt.assoc = 0;
@@ -10287,10 +10323,37 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   }
   if (!asyncOnly && nonBlocking && tightDeadline && (totalBlocks > 4096u || maxFuncBlocks > 2048u))
     return false;
+  const bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
+                        totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
   if (asyncOnly) {
+    // below, by the tier
+  } else if (tinyLeafDirectT2 && totalBlocks <= 40u) {
+    opt.optLevel = 2;
+    opt.optSize = 1;
+    opt.jitFast = true;
+    opt.noInline = true;
+    opt.unroll = 0;
+    opt.noSlp = true;
+    opt.noLoopVec = true;
+  } else if (isBaselineTier || tier1FastStart) {
+    bool useTierFast = (totalBlocks <= 3600u && maxFuncBlocks <= 3600u);
+    opt.tierFast = useTierFast;
+    opt.baseline = !useTierFast;
+    opt.optLevel = useTierFast ? 1u : 0u;
+    opt.optSize = 0;
+    opt.jitFast = false;
+    opt.noInline = true;
+  }
+  if (!asyncOnly && opt.optLevel == 1)
+    opt.noInline = true;
+  // The script goes on while a thread optimizes. What takes less time than handing it over is made here
+  const bool handOver = !asyncOnly && threads && totalBlocks > 24u;
+  if (asyncOnly || handOver) {
     if (!asyncJit.enabled)
       return false;
-    if (asyncTier == 0) {
+    if (handOver) {
+      // the options are those of code that is made here
+    } else if (asyncTier == 0) {
       u32 maxT0B = tightDeadline ? 4096u : 12288u;
       if (totalBlocks > maxT0B) {
         root->jitTooLarge = !tightDeadline;
@@ -10375,12 +10438,12 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     auto job = std::make_unique<VmAsyncJob>();
     job->tag = (u64)osrPc;
     job->epoch = jitEpoch();
-    job->heat = (asyncTier == 0)
+    job->heat = (!handOver && asyncTier == 0)
                     ? (UINT64_MAX - (u64)totalBlocks)
-                    : ((osrPc != UINT32_MAX ? 1000000ull : 0ull) + (root->hasLoops ? 100000ull : 0ull) +
-                       (icRecompile ? 50000ull : 0ull) + (u64)root->totalBackedges * 4ull + (u64)root->callCount * 2ull +
-                       (u64)root->tier1Hits * 4ull);
-    job->tier = icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
+                    : jitHeat(root, osrPc, icRecompile);
+    job->mayReplace = handOver;
+    job->tier = handOver ? (opt.optLevel < 2 ? 1 : opt.jitFast ? 2 : 3) : icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
+    const int newTier = job->tier;
     bool isTier3Upgrade = (asyncTier >= 3 && root->jitTier >= 2 && !icRecompile && osrPc == UINT32_MAX);
     job->prio = isTier3Upgrade ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || asyncTier <= 2 || icRecompile) ? 0 : 1);
     job->opt = std::move(opt);
@@ -10391,7 +10454,8 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       if (pAlloc)
         p->jitCanAlloc = true;
       u8 noAllocBit = pAlloc ? 0u : 32u;
-      job->addExport(en.c_str(), (u64)(uintptr_t)p, (u8)(forceBit | noAllocBit | (noProtoMut[p] ? 4 : 0) | (noShapeMut[p] ? 8 : 0)), p->jitProtoEpoch, p->icGen);
+      const u8 withLoops = handOver && p == root && unifiedRootOsr ? 128u : 0u;  // not the best code for a call
+      job->addExport(en.c_str(), (u64)(uintptr_t)p, (u8)(withLoops | forceBit | noAllocBit | (noProtoMut[p] ? 4 : 0) | (noShapeMut[p] ? 8 : 0)), p->jitProtoEpoch, p->icGen);
       if (!fnName.empty())
         job->addExport(fnName.c_str(), (u64)(uintptr_t)p, (u8)(forceBit | noAllocBit | 1u), p->jitProtoEpoch, p->icGen);
     }
@@ -10401,12 +10465,19 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       job->addExport("js_gen_0", (u64)(uintptr_t)root, (u8)(64u | (canAlloc[root] ? 0u : 32u)), root->jitProtoEpoch);
     const std::shared_ptr<JitCode> code = makeCode();
     job->user = code;
+    if (verifyIr)
+      code->finishIr(M, true);
+    else
+      job->prepare = [](IRModule& m, void* user) { static_cast<JitCode*>(user)->finishIr(m, false); };
     job->compiled = [](const IRModule& m, Obj& o, void* user) { static_cast<JitCode*>(user)->packPlaces(m, o); };
     if (!asyncJit.enqueue(std::move(job))) {
       root->jitGenTried = false;
       return false;
     }
     jitCode.push_back(code);
+    if (stats)
+      fprintf(stderr, "  [jit] %-20s osr=%4d funcs=%2zu blocks=%3u maxB=%3u tier=%d%s for a thread\n", root->name.c_str(),
+              osrPc == UINT32_MAX ? -1 : (int)osrPc, batch.size(), totalBlocks, maxFuncBlocks, newTier, icRecompile ? " again" : "");
     if (firstJitMs <= 0.0)
       firstJitMs = vmNowMs();
     asyncSubmitted.fetch_add(1, std::memory_order_release);
@@ -10421,29 +10492,15 @@ void JitLower::verifyIrTypes(const IRModule& M) {
           p->asyncQueued++;
       }
     }
+    if (handOver) {
+      jitCompiles++;
+      if (isBaselineTier && osrPc != UINT32_MAX && root->id > 0 && !root->asyncQueued && !isOwnAsyncJitFull())
+        jitCompileBatch(root, UINT32_MAX, true, 2u, false, true);
+    }
     return true;
   }
-  bool tier1FastStart = !isBaselineTier && osrPc == UINT32_MAX && !isGenRoot && !dumpIr && !verifyIr && asyncJit.enabled && isDispatchBatch &&
-                        totalBlocks > (protos.size() >= 600u ? 640u : 1024u);
-  if (tinyLeafDirectT2 && totalBlocks <= 40u) {
-    opt.optLevel = 2;
-    opt.optSize = 1;
-    opt.jitFast = true;
-    opt.noInline = true;
-    opt.unroll = 0;
-    opt.noSlp = true;
-    opt.noLoopVec = true;
-  } else if (isBaselineTier || tier1FastStart) {
-    bool useTierFast = (totalBlocks <= 3600u && maxFuncBlocks <= 3600u);
-    opt.tierFast = useTierFast;
-    opt.baseline = !useTierFast;
-    opt.optLevel = useTierFast ? 1u : 0u;
-    opt.optSize = 0;
-    opt.jitFast = false;
-    opt.noInline = true;
-  }
-  if (opt.optLevel == 1)
-    opt.noInline = true;
+  const std::shared_ptr<JitCode> code = makeCode();
+  code->finishIr(M, verifyIr);
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   double tJ0 = vmNowMs();
@@ -10504,7 +10561,6 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       root->ensureOsr().osrEntries[osrPc] = (JitOsrFn)ptr;
   }
   indexJitPatchSites(bundle->img);
-  const std::shared_ptr<JitCode> code = makeCode();
   code->packPlaces(M, bundle->obj);
   placeJitCode(*code, bundle->img, bundle->obj);
   jitCode.push_back(code);

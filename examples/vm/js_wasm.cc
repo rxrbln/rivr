@@ -267,7 +267,7 @@ static VmBigInt wasmToBigInt(JSRuntime* rt, JSVal v) {
   if (!isTag(v, TAG_STR))
     rt->throwTypeError("Cannot convert value to a BigInt");
   bool ok = false;
-  if (VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok); ok)
+  if (VmBigInt bn = strToBigInt(strView(asPtr<JSString>(v)), &ok); ok)
     return bn;
   rt->throwSyntaxError("Cannot convert string to a BigInt");
 }

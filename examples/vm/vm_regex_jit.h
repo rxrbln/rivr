@@ -41,7 +41,8 @@ struct VmReNode {
     Alt,
     Rep,
     Group,
-    Lookahead,
+    Look,  // ahead, or behind where its contents have `back`
+    Backref,
   } kind = Empty;
   bool neg = false;
   bool lazy = false;
@@ -51,7 +52,7 @@ struct VmReNode {
   bool hasGroup = false;
   bool canMatchEmpty = false;
   bool isSingleByte = false;
-  bool deterministic = false;
+  bool back = false;  // is matched from its end, in a look behind; a Seq has its parts in that order
   bool wide = false;  // of a character that can have more than one byte: `mask` decides by the first one, `part` not
   u8 ch = 0;
   u32 minR = 1, maxR = 1;
@@ -64,6 +65,9 @@ struct VmReNode {
   const void* set = nullptr;  // for VmReProg::setStep where `part` holds
   std::vector<VmReTail> tails;  // the same for compiled code, if there are any
   std::vector<u32> kids;
+  std::vector<u32> refs;  // groups of a Backref, of which at most one has matched
+  // For a Backref that ignores case: where text[b, z) ends, or begins if `back`, at `at`; -1 if it is not there
+  int64_t (*refStep)(const char* text, intptr_t b, intptr_t z, intptr_t at, intptr_t len) = nullptr;
 };
 
 struct VmReProg {
@@ -176,7 +180,7 @@ struct VmReProg {
       std::vector<u32> fused;
       size_t i = 0;
       while (i < flat.size()) {
-        if (nodes[flat[i]].kind == VmReNode::Lit) {
+        if (nodes[flat[i]].kind == VmReNode::Lit && !nodes[flat[i]].back) {
           size_t j = i + 1;
           bool ic = nodes[flat[i]].icase;
           while (j < flat.size() && nodes[flat[j]].kind == VmReNode::Lit && nodes[flat[j]].icase == ic)
@@ -248,7 +252,6 @@ struct VmReProg {
     n.groupMask = 0;
     n.canMatchEmpty = false;
     n.isSingleByte = false;
-    n.deterministic = true;
     n.minBytes = 0;
     n.maxBytes = 0;
     switch (n.kind) {
@@ -258,10 +261,14 @@ struct VmReProg {
     case VmReNode::WordB:
       n.canMatchEmpty = true;
       break;
+    case VmReNode::Backref:
+      n.canMatchEmpty = true;
+      n.maxBytes = SIZE_MAX;
+      break;
     case VmReNode::Lit:
     case VmReNode::Dot:
     case VmReNode::ClassMask:
-      n.isSingleByte = true;
+      n.isSingleByte = !n.back;
       n.minBytes = 1;
       n.maxBytes = n.wide ? 4 : 1;
       break;
@@ -276,13 +283,11 @@ struct VmReProg {
         n.hasGroup |= kn.hasGroup;
         n.groupMask |= kn.groupMask;
         n.canMatchEmpty &= kn.canMatchEmpty;
-        n.deterministic &= kn.deterministic;
         n.minBytes += kn.minBytes;
         n.maxBytes = (n.maxBytes == SIZE_MAX || kn.maxBytes == SIZE_MAX) ? SIZE_MAX : (n.maxBytes + kn.maxBytes);
       }
       break;
     case VmReNode::Alt:
-      n.deterministic = false;
       n.minBytes = n.kids.empty() ? 0 : SIZE_MAX;
       for (u32 k : n.kids) {
         const VmReNode& kn = nodes[k];
@@ -298,7 +303,6 @@ struct VmReProg {
       n.hasGroup = kn.hasGroup;
       n.groupMask = kn.groupMask;
       n.canMatchEmpty = (n.minR == 0) || kn.canMatchEmpty;
-      n.deterministic = (n.minR == n.maxR) && kn.deterministic;
       n.minBytes = kn.minBytes * (size_t)n.minR;
       n.maxBytes = (n.maxR == UINT32_MAX || kn.maxBytes == SIZE_MAX) ? SIZE_MAX : (kn.maxBytes * (size_t)n.maxR);
       break;
@@ -308,19 +312,15 @@ struct VmReProg {
       n.hasGroup = true;
       n.groupMask = kn.groupMask | (n.grpIdx > 0 && n.grpIdx <= kMaxGroups ? (1ULL << n.grpIdx) : 0ULL);
       n.canMatchEmpty = kn.canMatchEmpty;
-      n.deterministic = kn.deterministic;
       n.minBytes = kn.minBytes;
       n.maxBytes = kn.maxBytes;
       break;
     }
-    case VmReNode::Lookahead: {
+    case VmReNode::Look: {
       const VmReNode& kn = nodes[n.kids[0]];
-      if (kn.hasGroup) {
-        supported = false;
-        return;
-      }
+      n.hasGroup = kn.hasGroup;
+      n.groupMask = kn.groupMask;
       n.canMatchEmpty = true;
-      n.deterministic = false;
       break;
     }
     }
@@ -334,7 +334,7 @@ struct VmReProg {
       return !n.multiline;
     if (n.kind == VmReNode::Seq && !n.kids.empty())
       return mustStartAtBol(n.kids[0], d + 1);
-    if ((n.kind == VmReNode::Group || (n.kind == VmReNode::Lookahead && !n.neg)) && !n.kids.empty())
+    if ((n.kind == VmReNode::Group || (n.kind == VmReNode::Look && !n.neg && !nodes[n.kids[0]].back)) && !n.kids.empty())
       return mustStartAtBol(n.kids[0], d + 1);
     if (n.kind == VmReNode::Alt && !n.kids.empty()) {
       for (u32 k : n.kids)
@@ -353,7 +353,7 @@ struct VmReProg {
       return n.multiline;
     if (n.kind == VmReNode::Seq && !n.kids.empty())
       return mustStartAtMlBol(n.kids[0], d + 1);
-    if ((n.kind == VmReNode::Group || (n.kind == VmReNode::Lookahead && !n.neg)) && !n.kids.empty())
+    if ((n.kind == VmReNode::Group || (n.kind == VmReNode::Look && !n.neg && !nodes[n.kids[0]].back)) && !n.kids.empty())
       return mustStartAtMlBol(n.kids[0], d + 1);
     if (n.kind == VmReNode::Alt && !n.kids.empty()) {
       for (u32 k : n.kids)
@@ -477,8 +477,8 @@ struct VmReProg {
     flushRun();
   }
 
-  // Compute set of bytes that MUST appear first when matching node `idx` (skipAnchors controls Bol/WordB/Lookahead)
-  bool computeFirstMaskRec(u32 idx, uint64_t out[4], bool skipAnchors, int d = 0) const {
+  // Compute set of bytes that MUST appear first when matching node `idx`; false if it can match nothing
+  bool computeFirstMaskRec(u32 idx, uint64_t out[4], int d = 0) const {
     if (d > 32)
       return false;
     const VmReNode& n = nodes[idx];
@@ -499,14 +499,14 @@ struct VmReProg {
       return true;
     }
     if (n.kind == VmReNode::Group && !n.kids.empty())
-      return computeFirstMaskRec(n.kids[0], out, skipAnchors, d + 1);
+      return computeFirstMaskRec(n.kids[0], out, d + 1);
     if (n.kind == VmReNode::Rep && !n.kids.empty())
-      return n.minR >= 1 ? computeFirstMaskRec(n.kids[0], out, skipAnchors, d + 1) : false;
+      return n.minR >= 1 ? computeFirstMaskRec(n.kids[0], out, d + 1) : false;
     if (n.kind == VmReNode::Alt && !n.kids.empty()) {
       uint64_t acc[4] = {0, 0, 0, 0};
       for (u32 k : n.kids) {
         uint64_t sub[4] = {0, 0, 0, 0};
-        if (!computeFirstMaskRec(k, sub, skipAnchors, d + 1))
+        if (!computeFirstMaskRec(k, sub, d + 1))
           return false;
         for (int i = 0; i < 4; i++)
           acc[i] |= sub[i];
@@ -515,31 +515,19 @@ struct VmReProg {
         out[i] |= acc[i];
       return true;
     }
-    if (n.kind == VmReNode::Seq) {
-      uint64_t acc[4] = {0, 0, 0, 0};
-      for (u32 k : n.kids) {
-        const VmReNode& kn = nodes[k];
-        if (kn.kind == VmReNode::Bol || kn.kind == VmReNode::WordB || kn.kind == VmReNode::Lookahead) {
-          if (!skipAnchors)
-            return false;
-          continue;
-        }
-        if (kn.kind == VmReNode::Rep && kn.minR == 0 && !kn.kids.empty()) {
-          uint64_t sub[4] = {0, 0, 0, 0};
-          if (!computeFirstMaskRec(kn.kids[0], sub, skipAnchors, d + 1))
-            return false;
-          for (int i = 0; i < 4; i++)
-            acc[i] |= sub[i];
-          continue;
-        }
-        uint64_t sub[4] = {0, 0, 0, 0};
-        if (!computeFirstMaskRec(k, sub, skipAnchors, d + 1))
-          return false;
-        for (int i = 0; i < 4; i++)
-          out[i] |= acc[i] | sub[i];
+    return n.kind == VmReNode::Seq && computeSeqFirst(n.kids.data(), n.kids.size(), out, d + 1);
+  }
+  // The same of nodes one after the other. What only looks at the text can but take bytes away
+  bool computeSeqFirst(const u32* ids, size_t count, uint64_t out[4], int d = 0) const {
+    for (size_t i = 0; i < count; i++) {
+      const VmReNode& kn = nodes[ids[i]];
+      if (kn.kind == VmReNode::Empty || kn.kind == VmReNode::Bol || kn.kind == VmReNode::Eol || kn.kind == VmReNode::WordB || kn.kind == VmReNode::Look)
+        continue;
+      const bool skips = kn.kind == VmReNode::Rep && kn.minR == 0;
+      if (!computeFirstMaskRec(skips ? kn.kids[0] : ids[i], out, d + 1))
+        return false;
+      if (!skips)
         return true;
-      }
-      return false;
     }
     return false;
   }
@@ -574,7 +562,7 @@ struct VmReProg {
       extractReqSubTop(root);
       if (reqSub.size() <= prefix.size())
         reqSub.clear();
-      if (prefix.empty() && minMatchLen > 0 && computeFirstMaskRec(root, firstMask, true)) {
+      if (prefix.empty() && minMatchLen > 0 && computeFirstMaskRec(root, firstMask)) {
         if (~(firstMask[0] & firstMask[1] & firstMask[2] & firstMask[3]) != 0) {
           hasFirstMask = true;
           int pop = __builtin_popcountll(firstMask[0]) + __builtin_popcountll(firstMask[1]) +
@@ -1267,13 +1255,72 @@ struct VmReJitBuilder {
     const VmReNode& fn = prog.nodes[followNodes[0]];
     if (followCount == 1 && tailEnd && fn.kind == VmReNode::Eol && !fn.multiline)
       return true;
-    uint64_t fMask[4] = {0, 0, 0, 0};
-    if (prog.computeFirstMaskRec(followNodes[0], fMask, false)) {
-      uint64_t atomMask[4];
+    uint64_t fMask[4] = {0, 0, 0, 0}, atomMask[4];
+    if (prog.computeSeqFirst(followNodes, followCount, fMask)) {
       VmReProg::leafFirst(atom, atomMask);
       return VmReProg::masksDisjoint(atomMask, fMask);
     }
-    return false;
+    return cannotFail(followNodes, followCount, tailEnd);
+  }
+
+  // Whether the rest of the expression matches anywhere, so nothing before it is tried again
+  bool cannotFail(const u32* follow, size_t followN, bool tailEnd) const {
+    if (!tailEnd || prog.allowFullMatch)
+      return false;
+    for (size_t i = 0; i < followN; i++) {
+      const VmReNode* k = &prog.nodes[follow[i]];
+      while (k->kind == VmReNode::Group)
+        k = &prog.nodes[k->kids[0]];
+      if (k->kind != VmReNode::Empty && !(k->kind == VmReNode::Rep && k->minR == 0))
+        return false;
+    }
+    return true;
+  }
+
+  // How X? and X* or X+ are matched where X is never empty. Disjoint: the next byte tells if X or what follows can
+  // match here. Tail: what follows matches always. Else the way out has to be kept for later
+  enum class RepWay : u8 { Full, Disjoint, Tail };
+  RepWay repWay(const VmReNode& n, const u32* follow, size_t followN, bool tailEnd) const {
+    uint64_t x[4] = {}, y[4] = {};
+    if (prog.nodes[n.kids[0]].canMatchEmpty)
+      return RepWay::Full;
+    if (followN && prog.computeFirstMaskRec(n.kids[0], x) && prog.computeSeqFirst(follow, followN, y) && VmReProg::masksDisjoint(x, y))
+      return RepWay::Disjoint;
+    return !n.lazy && cannotFail(follow, followN, tailEnd) ? RepWay::Tail : RepWay::Full;
+  }
+  static bool isLoop(const VmReNode& n, const VmReNode& atom) { return n.minR <= 1 && n.maxR == UINT32_MAX && !atom.canMatchEmpty; }
+
+  // For the parts of an Alt: the bytes each begins with, whether that is known, and whether none after it begins so
+  struct AltPart {
+    uint64_t first[4] = {0, 0, 0, 0};
+    bool known = false, alone = false;
+  };
+  std::vector<AltPart> altParts(const VmReNode& n) const {
+    std::vector<AltPart> parts(n.kids.size());
+    uint64_t later[4] = {0, 0, 0, 0};
+    bool laterKnown = true;
+    for (size_t i = parts.size(); i--;) {
+      AltPart& p = parts[i];
+      p.known = prog.computeFirstMaskRec(n.kids[i], p.first);
+      laterKnown &= p.known;
+      p.alone = laterKnown && VmReProg::masksDisjoint(p.first, later);
+      for (int w = 0; w < 4; w++)
+        later[w] |= p.first[w];
+    }
+    return parts;
+  }
+  bool isAltExclusive(const VmReNode& n) const {
+    const auto parts = altParts(n);
+    return std::all_of(parts.begin(), parts.end(), [](const AltPart& p) { return p.alone; });
+  }
+  bool looksDirectly(const VmReNode& n) const { return !n.hasGroup && !nodeUsesBt(n.kids[0], nullptr, 0, false); }
+
+  // Goes to yesB if the byte at sp is one of the mask, to noB if not or at the end of the text
+  void emitNextIn(Block* b, const uint64_t mask[4], Block* yesB, Block* noB) {
+    Inst* sp = ldSp(b);
+    Block* bIn = f->newBlock(nullptr);
+    B.condBr(b, B.cmp(b, Op::LtU, sp, argLen), bIn, noB, VM_PROB_LIKELY);
+    B.condBr(bIn, emitTestMask(bIn, B.ld(bIn, B.bin(bIn, Op::Add, IT_W, argS, sp), IT_W, TC_ANY, 1, false), mask), yesB, noB);
   }
 
   // Check if subtree can push any backtrack frame under the given continuation
@@ -1290,6 +1337,12 @@ struct VmReJitBuilder {
     case VmReNode::Group:
       return nodeUsesBt(n.kids[0], follow, followN, tailEnd);
     case VmReNode::Alt: {
+      if (isAltExclusive(n)) {
+        for (u32 k : n.kids)
+          if (nodeUsesBt(k, follow, followN, tailEnd))
+            return true;
+        return false;
+      }
       if (!(followN == 0 && tailEnd && !prog.allowFullMatch))
         return true;
       for (size_t i = 0; i + 1 < n.kids.size(); i++)
@@ -1301,10 +1354,15 @@ struct VmReJitBuilder {
       const VmReNode& atom = prog.nodes[n.kids[0]];
       if (atom.isSingleByte)
         return n.minR != n.maxR && (n.lazy || !isPossessiveFollow(atom, follow, followN, tailEnd));
-      return true;
+      const bool once = n.minR == 0 && n.maxR == 1;
+      if (!once && !isLoop(n, atom))
+        return true;
+      const RepWay way = repWay(n, follow, followN, tailEnd);
+      const bool inside = once ? nodeUsesBt(n.kids[0], follow, followN, tailEnd) : nodeUsesBt(n.kids[0], nullptr, 0, false);
+      return way == RepWay::Full || inside || (way == RepWay::Tail && (atom.hasGroup || n.minR));
     }
-    case VmReNode::Lookahead:
-      return true;
+    case VmReNode::Look:
+      return !looksDirectly(n);
     default:
       return false;
     }
@@ -1325,7 +1383,9 @@ struct VmReJitBuilder {
       break;
     case VmReNode::Alt: {
       bool canLocalOnly = (followN == 0 && tailEnd && !prog.allowFullMatch);
-      if (canLocalOnly) {
+      if (isAltExclusive(n)) {
+        canLocalOnly = true;
+      } else if (canLocalOnly) {
         for (size_t i = 0; i + 1 < n.kids.size(); i++)
           if (prog.nodes[n.kids[i]].hasGroup || nodeUsesBt(n.kids[i], follow, followN, tailEnd)) {
             canLocalOnly = false;
@@ -1348,9 +1408,10 @@ struct VmReJitBuilder {
         needsBt = true;
         return;
       }
-      needsBt = true;
+      needsBt |= nodeUsesBt(idx, follow, followN, tailEnd);
       bool simpleOpt = (n.minR == 0 && n.maxR == 1);
-      bool simpleStar = (n.minR == 0 && n.maxR == UINT32_MAX && !atom.canMatchEmpty);
+      bool simpleStar = isLoop(n, atom);
+      numLaSlots += simpleStar;
       if (simpleOpt && atom.canMatchEmpty) {
         usesRepState = true;
         numRepStates += 1;
@@ -1358,11 +1419,14 @@ struct VmReJitBuilder {
         usesRepState = true;
         numRepStates += 2;
       }
-      scanResources(n.kids[0], nullptr, 0, false);
+      if (simpleOpt && !atom.canMatchEmpty)
+        scanResources(n.kids[0], follow, followN, tailEnd);
+      else
+        scanResources(n.kids[0], nullptr, 0, false);
       break;
     }
-    case VmReNode::Lookahead:
-      needsBt = true;
+    case VmReNode::Look:
+      needsBt |= !looksDirectly(n);
       numLaSlots += 2;
       scanResources(n.kids[0], nullptr, 0, false);
       break;
@@ -1500,7 +1564,7 @@ struct VmReJitBuilder {
 
   // Compile an Alt of >= 4 literal branches using Op::Switch on the first byte
   bool tryEmitLitSwitchAlt(Block* b, Block* nextB, Block* failB, const VmReNode& alt, bool localOnly) {
-    if (alt.kids.size() < 4)
+    if (alt.kids.size() < 4 || alt.back)
       return false;
     struct Entry {
       std::string_view lit;
@@ -1585,11 +1649,89 @@ struct VmReJitBuilder {
   u32 curRepIdx = 0;
   u32 curLaIdx = 0;
 
+  void emitLeafBack(Block* b, const VmReNode& n, Block* nextB, Block* failB) {
+    Inst* sp = ldSp(b);
+    Block* at = f->newBlock(nullptr);
+    B.condBr(b, B.cmp(b, Op::Ne, sp, B.cW(b, 0)), at, failB, VM_PROB_LIKELY);
+    Inst* p = nullptr;
+    if (n.wide) {  // over the bytes that continue a character
+      Block *bHdr = f->newBlock(nullptr), *bAt = f->newBlock(nullptr);
+      B.br(at, bHdr);
+      Inst* q = f->emitEnd(bHdr, Op::Phi, IT_W);
+      addArg(q, sp);
+      p = B.bin(bHdr, Op::Sub, IT_W, q, B.cW(bHdr, 1));
+      Inst* c = B.ld(bHdr, B.bin(bHdr, Op::Add, IT_W, argS, p), IT_W, TC_ANY, 1, false);
+      B.condBr(bHdr, B.cmp(bHdr, Op::Eq, B.bin(bHdr, Op::And, IT_W, c, B.cW(bHdr, 0xc0)), B.cW(bHdr, 0x80)), bHdr, bAt);
+      addArg(q, p);
+      emitWideStep(bAt, p, n, failB);
+      at = bAt;
+    } else {
+      p = B.bin(at, Op::Sub, IT_W, sp, B.cW(at, 1));
+      Inst* c = B.ld(at, B.bin(at, Op::Add, IT_W, argS, p), IT_W, TC_ANY, 1, false);
+      Block* bOk = f->newBlock(nullptr);
+      B.condBr(at, emitTestMask(at, c, n.mask), bOk, failB);
+      at = bOk;
+    }
+    stSp(at, p);
+    B.br(at, nextB);
+  }
+
+  void emitBackref(Block* b, const VmReNode& n, Block* nextB, Block* failB) {
+    Inst *from = B.cW(b, 0), *to = B.cW(b, 0), *zero = B.cW(b, 0);
+    for (u32 g : n.refs) {
+      Inst* s = B.ldOff(b, argGrps, (i64)g * 8, IT_W, TC_RE_GRPS, 4, true);
+      Inst* e = B.ldOff(b, argGrps, (i64)g * 8 + 4, IT_W, TC_RE_GRPS, 4, true);
+      Inst* set = B.cmp(b, Op::LeS, zero, B.bin(b, Op::Or, IT_W, s, e));
+      from = B.sel(b, set, s, from);
+      to = B.sel(b, set, e, to);
+    }
+    Inst *len = B.bin(b, Op::Sub, IT_W, to, from), *sp = ldSp(b);
+    Block *bAny = f->newBlock(nullptr), *bHdr = f->newBlock(nullptr), *bOn = f->newBlock(nullptr), *bDone = f->newBlock(nullptr);
+    B.condBr(b, B.cmp(b, Op::Ne, len, zero), bAny, nextB, VM_PROB_LIKELY);
+    if (n.refStep) {
+      const std::string name = "__vmre_ref_" + std::to_string((uintptr_t)n.refStep);
+      const u32 fn = vmRegHost(M, syms, name.c_str(), (void*)n.refStep, kVmValTy, {IT_W, IT_W, IT_W, IT_W, IT_W}, true);
+      Inst* r = B.call(bAny, fn, kVmValTy, {argS, from, to, sp, argLen});
+      r = kVmIs64 ? r : B.truncW(bAny, r);
+      B.condBr(bAny, B.cmp(bAny, Op::LeS, B.cW(bAny, 0), r), bDone, failB);
+      stSp(bDone, r);
+      B.br(bDone, nextB);
+      return;
+    }
+    Inst* end = B.bin(bAny, n.back ? Op::Sub : Op::Add, IT_W, sp, len);
+    Inst *a = B.bin(bAny, Op::Add, IT_W, argS, from), *t = B.bin(bAny, Op::Add, IT_W, argS, n.back ? end : sp), *first = B.cW(bAny, 0);
+    B.condBr(bAny, n.back ? B.cmp(bAny, Op::LeU, len, sp) : B.cmp(bAny, Op::LeU, end, argLen), bHdr, failB, VM_PROB_LIKELY);
+    Inst* i = f->emitEnd(bHdr, Op::Phi, IT_W);
+    addArg(i, first);
+    Inst* same = B.cmp(bHdr, Op::Eq, B.ld(bHdr, B.bin(bHdr, Op::Add, IT_W, a, i), IT_W, TC_ANY, 1, false),
+                       B.ld(bHdr, B.bin(bHdr, Op::Add, IT_W, t, i), IT_W, TC_ANY, 1, false));
+    B.condBr(bHdr, same, bOn, failB);
+    Inst* i1 = B.bin(bOn, Op::Add, IT_W, i, B.cW(bOn, 1));
+    B.condBr(bOn, B.cmp(bOn, Op::LtU, i1, len), bHdr, bDone);
+    addArg(i, i1);
+    stSp(bDone, end);
+    B.br(bDone, nextB);
+  }
+
+  // Takes back the last choice of a position, which is where b goes on
+  void emitPopSp(Block* b) const {
+    Inst* ntop = B.bin(b, Op::Sub, IT_W, B.ldPtr(b, btTopSlot, TC_RE_BTTOP), B.cW(b, 1));
+    stSp(b, B.ldPtr(b, B.elemPtr(b, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
+    B.stPtr(b, btTopSlot, ntop, TC_RE_BTTOP);
+  }
+
   void emitNode(Block* b, u32 idx, Block* nextB, Block* failB, const u32* follow, size_t followN, bool tailEnd) {
     const VmReNode& n = prog.nodes[idx];
+    if (n.back && (n.kind == VmReNode::Lit || n.kind == VmReNode::Dot || n.kind == VmReNode::ClassMask)) {
+      emitLeafBack(b, n, nextB, failB);
+      return;
+    }
     switch (n.kind) {
     case VmReNode::Empty:
       B.br(b, nextB);
+      return;
+    case VmReNode::Backref:
+      emitBackref(b, n, nextB, failB);
       return;
     case VmReNode::Lit: {
       Inst* sp = ldSp(b);
@@ -1699,10 +1841,10 @@ struct VmReJitBuilder {
       }
       if (needsBt)
         b = emitBtPushUndoGrp(b, g);
-      B.stOff(b, argGrps, (i64)g * 8, ldSp(b), TC_RE_GRPS, 4);
+      B.stOff(b, argGrps, (i64)g * 8 + (n.back ? 4 : 0), ldSp(b), TC_RE_GRPS, 4);
       Block* closeB = f->newBlock(nullptr);
       emitNode(b, n.kids[0], closeB, failB, follow, followN, tailEnd);
-      B.stOff(closeB, argGrps, (i64)g * 8 + 4, ldSp(closeB), TC_RE_GRPS, 4);
+      B.stOff(closeB, argGrps, (i64)g * 8 + (n.back ? 0 : 4), ldSp(closeB), TC_RE_GRPS, 4);
       B.br(closeB, nextB);
       return;
     }
@@ -1715,8 +1857,11 @@ struct VmReJitBuilder {
             break;
           }
       }
-      if (tryEmitLitSwitchAlt(b, nextB, failB, n, localOnly))
+      const std::vector<AltPart> parts = altParts(n);
+      const bool exclusive = std::all_of(parts.begin(), parts.end(), [](const AltPart& p) { return p.alone; });
+      if (tryEmitLitSwitchAlt(b, nextB, failB, n, localOnly || exclusive))
         return;
+      localOnly &= !exclusive;
       Inst* altSp = localOnly ? ldSp(b) : nullptr;
       Block* cur = b;
       for (size_t i = 0; i < n.kids.size(); i++) {
@@ -1729,23 +1874,29 @@ struct VmReJitBuilder {
           stSp(nextAltB, altSp);
           cur = nextAltB;
         } else {
-          Block* altHandlerB = f->newBlock(nullptr);
-          i64 stId = allocState(altHandlerB);
-          cur = emitBtPush2(cur, ldSp(cur), stId);
+          Block *otherB = f->newBlock(nullptr), *handlerB = otherB;
+          if (parts[i].known) {
+            Block* mayB = f->newBlock(nullptr);
+            emitNextIn(cur, parts[i].first, mayB, otherB);
+            cur = mayB;
+          }
+          if (!parts[i].alone) {
+            if (parts[i].known)
+              handlerB = f->newBlock(nullptr);
+            cur = emitBtPush2(cur, ldSp(cur), allocState(handlerB));
+            emitPopSp(handlerB);
+            if (handlerB != otherB)
+              B.br(handlerB, otherB);
+          }
           emitNode(cur, n.kids[i], nextB, failB, follow, followN, tailEnd);
-          // Handler pops savedSp and tries next branch
-          Inst* top = B.ldPtr(altHandlerB, btTopSlot, TC_RE_BTTOP);
-          Inst* ntop = B.bin(altHandlerB, Op::Sub, IT_W, top, B.cW(altHandlerB, 1));
-          stSp(altHandlerB, B.ldPtr(altHandlerB, B.elemPtr(altHandlerB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
-          B.stPtr(altHandlerB, btTopSlot, ntop, TC_RE_BTTOP);
-          cur = altHandlerB;
+          cur = otherB;
         }
       }
       return;
     }
     case VmReNode::Rep: {
       const VmReNode& atom = prog.nodes[n.kids[0]];
-      if (atom.wide) {
+      if (atom.wide && !atom.back) {
         emitWideRep(b, nextB, failB, n, atom, follow, followN, tailEnd);
         return;
       }
@@ -1754,8 +1905,29 @@ struct VmReJitBuilder {
         return;
       }
       // Subcase 1: optional atom? / atom??
+      const RepWay way = repWay(n, follow, followN, tailEnd);
+      uint64_t first[4] = {0, 0, 0, 0};
+      const bool known = !atom.canMatchEmpty && prog.computeFirstMaskRec(n.kids[0], first);
       if (n.minR == 0 && n.maxR == 1) {
         u32 startSlotIdx = atom.canMatchEmpty ? curRepIdx++ : 0;
+        if (known && (way == RepWay::Disjoint || !n.lazy)) {
+          Block* mayB = f->newBlock(nullptr);
+          emitNextIn(b, first, mayB, nextB);
+          b = mayB;
+        }
+        if (way == RepWay::Disjoint) {
+          b = emitClearSubGroups(b, atom.groupMask);
+          emitNode(b, n.kids[0], nextB, failB, follow, followN, tailEnd);
+          return;
+        }
+        if (way == RepWay::Tail && !atom.hasGroup && !nodeUsesBt(n.kids[0], follow, followN, tailEnd)) {
+          Block* skipB = f->newBlock(nullptr);
+          Inst* sp = ldSp(b);
+          emitNode(b, n.kids[0], nextB, skipB, follow, followN, tailEnd);
+          stSp(skipB, sp);
+          B.br(skipB, nextB);
+          return;
+        }
         Block* runAtomB = f->newBlock(nullptr);
         if (!n.lazy) {
           Block* skipB = f->newBlock(nullptr);
@@ -1790,34 +1962,39 @@ struct VmReJitBuilder {
         }
         return;
       }
-      // Subcase 2: unbounded non-empty atom* / atom*?
-      if (n.minR == 0 && n.maxR == UINT32_MAX && !atom.canMatchEmpty) {
-        Block* loopHeadB = f->newBlock(nullptr);
-        B.br(b, loopHeadB);
-        Block* hCur = emitBudgetTick(loopHeadB);
-        if (!n.lazy) {
-          Block* exitB = f->newBlock(nullptr);
-          i64 stId = allocState(exitB);
-          hCur = emitBtPush2(hCur, ldSp(hCur), stId);
-          hCur = emitClearSubGroups(hCur, atom.groupMask);
-          emitNode(hCur, n.kids[0], loopHeadB, failB, nullptr, 0, false);
-          Inst* top = B.ldPtr(exitB, btTopSlot, TC_RE_BTTOP);
-          Inst* ntop = B.bin(exitB, Op::Sub, IT_W, top, B.cW(exitB, 1));
-          stSp(exitB, B.ldPtr(exitB, B.elemPtr(exitB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
-          B.stPtr(exitB, btTopSlot, ntop, TC_RE_BTTOP);
-          B.br(exitB, nextB);
-        } else {
-          Block* moreB = f->newBlock(nullptr);
-          i64 stId = allocState(moreB);
-          hCur = emitBtPush2(hCur, ldSp(hCur), stId);
-          B.br(hCur, nextB);
-          Inst* top = B.ldPtr(moreB, btTopSlot, TC_RE_BTTOP);
-          Inst* ntop = B.bin(moreB, Op::Sub, IT_W, top, B.cW(moreB, 1));
-          stSp(moreB, B.ldPtr(moreB, B.elemPtr(moreB, btBufSlot, ntop, kVmPtrShift), TC_RE_BTBUF));
-          B.stPtr(moreB, btTopSlot, ntop, TC_RE_BTTOP);
-          moreB = emitClearSubGroups(moreB, atom.groupMask);
-          emitNode(moreB, n.kids[0], loopHeadB, failB, nullptr, 0, false);
+      // Subcase 2: unbounded non-empty atom* and atom+, which begins with the atom
+      if (isLoop(n, atom)) {
+        Block *headB = f->newBlock(nullptr), *bodyB = f->newBlock(nullptr), *againB = headB;
+        const i64 topAt = (i64)curLaIdx++ * kVmPtrSz;
+        const bool tail = way == RepWay::Tail, direct = tail && !nodeUsesBt(idx, follow, followN, tailEnd);
+        if (tail && !direct) {
+          // Nothing within an atom that has matched is tried again
+          B.stOffPtr(b, laSlot, topAt, B.ldPtr(b, btTopSlot, TC_RE_BTTOP), TC_RE_LA);
+          againB = f->newBlock(nullptr);
+          B.stPtr(againB, btTopSlot, B.ldOffPtr(againB, laSlot, topAt, TC_RE_LA), TC_RE_BTTOP);
+          B.br(againB, headB);
         }
+        B.br(b, n.minR ? bodyB : headB);
+        Block *h = needsBt ? emitBudgetTick(headB) : headB, *atomFailB = failB;
+        if (known && (way == RepWay::Disjoint || !n.lazy)) {
+          Block* mayB = way == RepWay::Disjoint ? bodyB : f->newBlock(nullptr);
+          emitNextIn(h, first, mayB, nextB);
+          h = mayB;
+        }
+        if (direct) {
+          atomFailB = f->newBlock(nullptr);
+          stSp(atomFailB, ldSp(h));
+          B.br(atomFailB, nextB);
+          B.br(h, bodyB);
+        } else if (way != RepWay::Disjoint) {
+          Block* laterB = f->newBlock(nullptr);
+          h = emitBtPush2(h, ldSp(h), allocState(laterB));
+          B.br(h, n.lazy ? nextB : bodyB);
+          emitPopSp(laterB);
+          B.br(laterB, n.lazy ? bodyB : nextB);
+        }
+        bodyB = emitClearSubGroups(bodyB, atom.groupMask);
+        emitNode(bodyB, n.kids[0], againB, atomFailB, nullptr, 0, false);
         return;
       }
       // Subcase 3: general Rep(atom, minR, maxR, lazy) with undo-trailed cnt & startPos
@@ -1881,10 +2058,23 @@ struct VmReJitBuilder {
       }
       return;
     }
-    case VmReNode::Lookahead: {
-      // inner has no capturing groups (verified by prepare())
+    case VmReNode::Look: {
       u32 laIdx = curLaIdx;
       curLaIdx += 2;
+      if (looksDirectly(n)) {
+        Inst* sp = ldSp(b);
+        Block *hitB = f->newBlock(nullptr), *missB = f->newBlock(nullptr);
+        emitNode(b, n.kids[0], hitB, missB, nullptr, 0, false);
+        stSp(hitB, sp);
+        stSp(missB, sp);
+        B.br(hitB, n.neg ? failB : nextB);
+        B.br(missB, n.neg ? nextB : failB);
+        return;
+      }
+      // What its groups were stays below the choices that are discarded
+      for (u32 g = 1; g <= prog.ngroups; g++)
+        if (n.groupMask & (1ULL << g))
+          b = emitBtPushUndoGrp(b, g);
       Inst* savedSp = ldSp(b);
       Inst* savedTop = B.ldPtr(b, btTopSlot, TC_RE_BTTOP);
       B.stOffPtr(b, laSlot, (i64)laIdx * kVmPtrSz, savedSp, TC_RE_LA);
@@ -2005,9 +2195,9 @@ struct VmReJitBuilder {
         for (u32 ri = 0; ri < numRepStates; ri++)
           B.stOffPtr(entryB, repStateSlot, (i64)ri * kVmPtrSz, B.cW(entryB, 0), TC_RE_STATE);
       }
-      if (numLaSlots > 0)
-        laSlot = B.slot(entryB, numLaSlots * kVmPtrSz, kVmPtrSz);
     }
+    if (numLaSlots > 0)
+      laSlot = B.slot(entryB, numLaSlots * kVmPtrSz, kVmPtrSz);
 
     retNoMatchB = f->newBlock(nullptr);
     retConst(retNoMatchB, -1);
