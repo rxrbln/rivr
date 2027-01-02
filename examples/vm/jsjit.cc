@@ -19080,6 +19080,45 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = agf.prev;
   return ov;
 }
+// Copies the properties of an ordinary object if no getter, setter or trap can take part: `dst`, which is rooted, is
+// ordinary too, or undefined for a new object. `set` is for Object.assign(), which does not define them
+static bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u32>* excl, bool set) {
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  JSObject* d = isTag(dst, TAG_OBJ) ? asPtr<JSObject>(dst) : nullptr;
+  if ((s->flags & kOwnWay) || (d ? (d->flags & (OBJ_SLOW_SET | OBJ_ODD | OBJ_KEPT_META)) != 0 : set || dst != JS_UNDEF))
+    return false;
+  const Shape& sh = rt->shapes[s->shapeId];
+  bool all = !excl && !sh.hasSlowSet && !sh.hasAcc && s->proto == rt->objProto && (!d || (d->shapeId == 0 && d->proto == rt->objProto));
+  for (const JSObject* p = set ? d->proto : nullptr; p; p = p->proto)
+    if (p->flags & (OBJ_PROXY | OBJ_ODD | OBJ_EXOTIC_PROTO | OBJ_ARGS_META | OBJ_FROZEN))
+      return false;
+  for (const u32 pid : sh.propOrder) {
+    if (pid == rt->propSymHasInstance || (set && (pid == rt->propProto || rt->hasAnyRO(pid) || rt->hasAnyAccessor(pid))))
+      return false;
+    all &= rt->propIsSym[pid] < 2;
+  }
+  if (!d) {
+    d = rt->newObject(all ? s->shapeId : 0, rt->objProto);
+    dst = fromPtr(TAG_OBJ, d);
+  } else if (all) {
+    if (sh.nslots > d->cap)
+      rt->growSlots(d, sh.nslots - 1);
+    d->shapeId = s->shapeId;
+    rt->bumpObjMetaEpochTrans(0);
+  }
+  if (all) {
+    std::copy(s->slots, s->slots + sh.nslots, d->slots);
+    if (s->flags & OBJ_HAS_HEAP) {
+      d->flags |= OBJ_HAS_HEAP;
+      JSRuntime::wbObj(d);
+    }
+    return true;
+  }
+  for (const u32 pid : sh.propOrder)
+    if (rt->propIsSym[pid] < 2 && !(excl && std::find(excl->begin(), excl->end(), pid) != excl->end()))
+      rt->storeOwn(d, pid, s->slots[sh.propSlot.find(pid)], nullptr);
+  return true;
+}
 [[gnu::noinline]] static void copyOwnEnumProps(JSRuntime* rt, JSVal dst, JSVal src,
                                                const std::vector<u32>* excl, bool useSetStrict) {
   if (isNullish(src))
@@ -19087,6 +19126,10 @@ static JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal roots[5] = {dst, src, JS_UNDEF, JS_UNDEF, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 5};
   rt->gcTop = &gf;
+  if (isTag(src, TAG_OBJ) && copyPlainProps(rt, roots[0], asPtr<JSObject>(src), excl, useSetStrict)) {
+    rt->gcTop = gf.prev;
+    return;
+  }
   auto isExcluded = [&](u32 pid) -> bool {
     return excl && std::find(excl->begin(), excl->end(), pid) != excl->end();
   };
@@ -39831,10 +39874,18 @@ static JSVal js_def_accessor(JSRuntime* rt, JSVal obj, uintptr_t pid, JSVal fn, 
   }
   return obj;
 }
+// dst: undefined for a new object
 static JSVal js_copy_props(JSRuntime* rt, JSVal dst, JSVal src) {
-  if (isTag(dst, TAG_OBJ) && !isNullish(src))
-    copyOwnEnumProps(rt, dst, src, nullptr, false);
-  return dst;
+  JSVal roots[2] = {dst, src};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  if (!isTag(src, TAG_OBJ) || !copyPlainProps(rt, roots[0], asPtr<JSObject>(src), nullptr, false)) {
+    if (roots[0] == JS_UNDEF)
+      roots[0] = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+    copyOwnEnumProps(rt, roots[0], src, nullptr, false);
+  }
+  rt->gcTop = gf.prev;
+  return roots[0];
 }
 // SetFunctionName of ECMA-262 for a key that only the running program knows
 static void setFuncName(JSRuntime* rt, JSVal fn, u32 pid, const char* prefix) {
@@ -43885,7 +43936,7 @@ struct Compiler {
       fl |= SF_SUPER;
     if (isAwaitNode(n))
       fl |= SF_AWAIT;
-    auto merge = [&](Ast* ch, bool stopLex, u8 pass = SF_EVAL | SF_FUNC | SF_AWAIT | SF_OWN_EVAL) {
+    auto merge = [&](Ast* ch, bool stopLex, u16 pass = SF_EVAL | SF_FUNC | SF_AWAIT | SF_OWN_EVAL) {
       if (!ch)
         return;
       u16 cf = precomputeAstFlags(ch);
@@ -49603,8 +49654,12 @@ struct Compiler {
         fc->proto->objLits.push_back(std::move(pids));
         emit(BcOp::NewObj, (u32)fc->proto->objLits.size() - 1);
       } else {
-        fc->proto->objLits.push_back({});
-        emit(BcOp::NewObj, (u32)fc->proto->objLits.size() - 1);
+        if (e->props()[0].isSpread) {
+          emitVal(JS_UNDEF);  // the first spread makes the object
+        } else {
+          fc->proto->objLits.push_back({});
+          emit(BcOp::NewObj, (u32)fc->proto->objLits.size() - 1);
+        }
         for (const auto& p : e->props()) {
           if (p.isSpread) {
             compileExpr(p.val);
@@ -91884,6 +91939,31 @@ t('from', () => [Iterator.from('ab').toArray(), [...Iterator.from({ i: 0, next()
 t('chain', () => [1, 2, 3, 4, 5, 6].values().map(x => x * 2).filter(x => x > 2).drop(1).take(3).flatMap(x => [x, x]).toArray(), [6, 6, 8, 8, 10, 10]); t('reduce', () => [it().reduce((a, x, i) => a + x * i), it().reduce((a, x, i) => a + x * i, 10), it({}, 0).reduce((a, b) => a, 3)], [5, 15, 3]); t('reduce none', () => it({}, 0).reduce((a, b) => a), 'TypeError Reduce of a done iterator with no initial value');
 t('patched', () => { const P = Object.getPrototypeOf([].values()), nx = P.next; let n = 0; P.next = function () { n++; return nx.call(this); }; try { return [[1, 2].values().map(x => x).toArray(), n]; } finally { P.next = nx; } }, [[1, 2], 3]);
 )JS";
+// Copies of objects, and methods of literals
+static const char* kObjCopyScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; }, js = JSON.stringify;
+const sym = Symbol('s'), up = o => ({ ...o, z: 1 }), upd = (o, v) => ({ ...o, a: v }), cp = o => ({ ...o }), as = o => Object.assign({}, o), two = (a, b) => ({ ...a, ...b }), rest = o => { const { a, ...r } = o; return r; }, mid = o => ({ q: 0, ...o, m() { return this.q; } });
+class C { #p = 1; a = 2; b = 'x'; get g() { return 1; } static has(o) { return #p in o; } }
+const frozen = Object.freeze({ a: 1, b: 2 }), acc = { get a() { return 'got'; }, b: 3 }, hid = Object.defineProperty({ a: 1 }, 'h', { value: 5, enumerable: false }), ro = Object.defineProperty({}, 'a', { value: 7, enumerable: true }), big = {}; for (let i = 0; i < 70; i++) big['k' + i] = i;
+const list = [[{ a: 1, b: 2 }, '{"a":1,"b":2'], [{}, '{'], [{ b: 2 }, '{"b":2'], [new C, '{"a":2,"b":"x"'], [frozen, '{"a":1,"b":2'], [acc, '{"a":"got","b":3'], [hid, '{"a":1'], [ro, '{"a":7'], [[5, 6], '{"0":5,"1":6'], ['uv', '{"0":"u","1":"v"'], [null, '{'], [undefined, '{'], [7, '{'], [{ b: 1, 3: 'i', 1: 'j' }, '{"1":"j","3":"i","b":1'], [new Proxy({ a: 1, c: 2 }, {}), '{"a":1,"c":2'], [Object.create({ inherited: 1 }, { o: { value: 1, enumerable: true } }), '{"o":1'], [Object.assign(() => 1, { f: 1 }), '{"f":1'], [big, js(big).slice(0, -1)]];
+for (let k = 0; k < 120; k++) for (const [o, w] of list) {
+  const sep = w === '{' ? '' : ','; eq('spread', js(up(o)), w + sep + '"z":1}'); eq('copy', js(cp(o)), w + '}'); eq('assign', js(as(o)), w + '}'); eq('two', js(two(o, { zz: 1 })), w + sep + '"zz":1}'); eq('method', mid(o).m(), 0);
+  const c = cp(o); c.a = 'new'; c.n1 = 1; c.n2 = {}; delete c.b; eq('changed', c.a + c.n1 + ('b' in c), 'new1false'); eq('source stays', js(cp(o)), w + '}'); if (o != null) eq('rest', 'a' in rest(o), false); eq('update', upd(o, k).a, k); eq('proto', Object.getPrototypeOf(c), Object.prototype);
+}
+eq('symbol', cp({ [sym]: 4 })[sym], 4); eq('symbol of rest', rest({ [sym]: 4 })[sym], 4); eq('private', C.has(cp(new C)), false); eq('not frozen', Object.isFrozen(cp(frozen)) || Object.isFrozen(as(frozen)), false);
+// Defined, not set; Object.assign() sets
+let calls = 0; const P = Object.prototype; Object.defineProperty(P, 'a', { set(v) { calls++; }, get() { return 'proto'; }, configurable: true }); eq('define', js([up({ a: 1 }), calls]), '[{"a":1,"z":1},0]'); eq('define later', upd({}, 3).a, 3); eq('set', js([as({ a: 1 }), calls]), '[{},1]'); delete P.a;
+Object.defineProperty(P, 'b', { value: 1, writable: false, configurable: true }); eq('define over read-only', cp({ b: 2 }).b, 2); let e = ''; try { as({ b: 2 }); } catch (x) { e = x.name; } eq('set over read-only', e, 'TypeError'); delete P.b;
+const own = JSON.parse('{"__proto__":{"x":1}}'); eq('__proto__ copied', js(cp(own)), '{"__proto__":{"x":1}}'); eq('__proto__ set', as(own).x, 1); eq('__proto__ in a literal', ({ ...own, __proto__: { y: 2 } }).y, 2);
+eq('setter in the literal', js({ set a(v) { calls = 'bad'; }, ...{ a: 5 } }), '{"a":5}'); eq('getter after', ({ ...{ a: 5 }, get a() { return 6; } }).a, 6); eq('target with setter', (() => { let g; Object.assign({ set a(v) { g = v; } }, { a: 8 }); return g; })(), 8);
+// Getters that change the source, and order
+const ch = { get a() { delete this.b; this.c = 9; return 1; }, b: 2 }; eq('changes', js({ ...ch }), '{"a":1}'); const order = []; cp(new Proxy({ x: 1, y: 2 }, { ownKeys: t => (order.push('keys'), Reflect.ownKeys(t)), getOwnPropertyDescriptor: (t, k) => (order.push('d' + k), Reflect.getOwnPropertyDescriptor(t, k)), get: (t, k) => (order.push('g' + k), t[k]) })); eq('order', order.join(), 'keys,dx,gx,dy,gy');
+// Methods: super and eval need the object, others do not
+const base = { hi() { return 'base ' + this.n; }, get gg() { return 'bg'; } }; const mk = n => ({ __proto__: base, n, hi() { return 'sub ' + super.hi(); }, arrow() { return (() => super.hi())(); }, ev() { return eval('super.hi()'); }, plain() { return this.n; }, nested() { return { __proto__: { v: 3 }, w() { return super.v; } }.w(); }, get gg() { return super.gg + '!'; }, def(x = super.hi()) { return x; }, *gen() { yield super.hi(); }, async as() { return super.hi(); }, ['c' + 1]() { return super.hi(); }, cls() { return class { a = super.toString; }; }, pat({ x = super.hi() } = {}) { return x; } });
+for (let i = 0; i < 60; i++) { const o = mk(i), b = 'base ' + i; eq('super', o.hi(), 'sub ' + b); eq('arrow', o.arrow(), b); eq('eval', o.ev(), b); eq('plain', o.plain(), i); eq('nested', o.nested(), 3); eq('accessor', o.gg, 'bg!'); eq('default', o.def(), b); eq('generator', o.gen().next().value, b); eq('computed', o.c1(), b); eq('pattern', o.pat(), b); }
+const lit = i => ({ a: i, f() { return this.a; }, g() { return this.f() + 1; }, async h() { }, *k() { } }); let s = 0; for (let i = 0; i < 500; i++) s += lit(i).g(); eq('methods', s, 125250); eq('keys', Object.keys(lit(1)).join(), 'a,f,g,h,k'); eq('name', lit(1).f.name, 'f'); let ne = ''; try { new (lit(1).f); } catch (x) { ne = x.name; } eq('no constructor', ne, 'TypeError'); eq('again', lit(2).f === lit(2).f, false);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -103698,6 +103778,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
     ok &= runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr);
     ok &= runScriptRegressions("iteration", {kItersScript}, verifyIr);
+    ok &= runScriptRegressions("copies of objects", {kObjCopyScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
