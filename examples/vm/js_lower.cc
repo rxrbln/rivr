@@ -13365,10 +13365,10 @@ runUnswPass:
                                 binC(f, bProbe, Op::Shl, nw2, (i64)(alen * 8u)));
 #endif
               Inst* key = sel(f, bProbe, is1, k1, k2, kValTy);
-              Inst* ci = truncW(f, bProbe, binC(f, bProbe, Op::ShrL, binC(f, bProbe, Op::Mul, key, (i64)0x9e3779b97f4a7c15ULL), 64 - JSRuntime::ShortStrCache::kBits));
-              Inst* ep = elemPtr(f, bProbe, kW(f, bProbe, (i64)(uintptr_t)rt.shortStrCache->entries), ci, 4);
-              condBr(f, bProbe, binW(f, bProbe, Op::Eq, ldVal(f, bProbe, ep, TC_HASH_DATA), key), bHit, bSlow, 990);
-              Inst* rF = boxPtr(f, bHit, ldOffPtr(f, bHit, ep, (i64)offsetof(JSRuntime::ShortStrEnt, s), TC_HASH_DATA), TAG_STR);
+              Inst* hitS = VmIRBuilder{f}.emitShortStrProbeKey(
+                  bProbe, key, rt.shortStrCache->entries, JSRuntime::ShortStrCache::kBits,
+                  (u32)offsetof(JSRuntime::ShortStrEnt, val), TC_HASH_DATA, bHit, bSlow, 990);
+              Inst* rF = boxPtr(f, bHit, hitS, TAG_STR);
               br(f, bHit, bM);
               Inst* rS = callColdAlloc(bSlow, vst.size() - 1, getH(H_BIN), {rtA, kW(f, bSlow, sub), asBoxed(bSlow, va), asBoxed(bSlow, vb)});
               br(f, bSlow, bM);
@@ -20934,21 +20934,10 @@ runUnswPass:
                   Inst* canShort = binW(f, bShortChk, Op::And, binC(f, bShortChk, Op::LeU, sl, 7),
                                         binW(f, bShortChk, Op::LeU, binC(f, bShortChk, Op::Add, i0W, 8), slen));
                   condBr(f, bShortChk, canShort, bShortHit, bSlice, 700);
-                  Inst* raw = ldVal(f, bShortHit, ptr, TC_RO);
-                  raw->aux = 1;
-                  Inst* sh = binW(f, bShortHit, Op::Sub, kW(f, bShortHit, 64), binC(f, bShortHit, Op::Shl, sl, 3));
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                  Inst* key = binVal(f, bShortHit, Op::Or, binVal(f, bShortHit, Op::ShrL, raw, sh),
-                                     binVal(f, bShortHit, Op::Shl, zext64(f, bShortHit, sl), kW(f, bShortHit, 56)));
-#else
-                  Inst* key = binVal(f, bShortHit, Op::Or,
-                                     binVal(f, bShortHit, Op::And, raw, binVal(f, bShortHit, Op::ShrL, kVal(f, bShortHit, -1), sh)),
-                                     binVal(f, bShortHit, Op::Shl, zext64(f, bShortHit, sl), kW(f, bShortHit, 56)));
-#endif
-                  Inst* ci = truncW(f, bShortHit, binC(f, bShortHit, Op::ShrL, binC(f, bShortHit, Op::Mul, key, (i64)0x9e3779b97f4a7c15ULL), 64 - JSRuntime::ShortStrCache::kBits));
-                  Inst* ep = elemPtr(f, bShortHit, kW(f, bShortHit, (i64)(uintptr_t)rt.shortStrCache->entries), ci, 4);
-                  condBr(f, bShortHit, binW(f, bShortHit, Op::Eq, ldVal(f, bShortHit, ep, TC_HASH_DATA), key), bShortOk, bSlice, 900);
-                  phiVals.push_back(boxPtr(f, bShortOk, ldOffPtr(f, bShortOk, ep, (i64)offsetof(JSRuntime::ShortStrEnt, s), TC_HASH_DATA), TAG_STR));
+                  Inst* hitS = VmIRBuilder{f}.emitShortStrProbe(
+                      bShortHit, ptr, sl, rt.shortStrCache->entries, JSRuntime::ShortStrCache::kBits,
+                      (u32)offsetof(JSRuntime::ShortStrEnt, val), TC_HASH_DATA, bShortOk, bSlice, 900);
+                  phiVals.push_back(boxPtr(f, bShortOk, hitS, TAG_STR));
                   br(f, bShortOk, bM);
                   phiVals.push_back(callColdAlloc(bSlice, vst.size(), getH(H_STRSLICE_ASCII), {rtA, ptr, sl, tv}));
                   br(f, bSlice, bM);

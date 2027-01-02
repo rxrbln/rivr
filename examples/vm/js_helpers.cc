@@ -379,15 +379,13 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         return a;
       u32 tot = sa->len + sb->len;
       if (tot >= 2u && tot <= 7u && ((sa->flags & sb->flags) & STR_ASCII)) {
-        u64 w = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(sb->data, sb->len), sb->len);
-        u64 key = w | ((u64)tot << 56);
-        size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-        if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
-          return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+        u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(sb->data, sb->len), sb->len) | ((u64)tot << 56);
+        auto& ent = rt->shortStrCache->atKey(key);
+        if (__builtin_expect(ent.key == key, 1))
+          return fromPtr(TAG_STR, ent.val);
         if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
           JSString* s = rt->newStringConcatRaw(sa, sb->data, sb->len, true, a, b);
-          rt->shortStrCache->entries[ci].key = key;
-          rt->shortStrCache->entries[ci].s = s;
+          ent = {key, s};
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
@@ -431,14 +429,13 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         u32 tot = sa->len + nlen;
         if (__builtin_expect(tot <= 7u && (sa->flags & STR_ASCII), 1)) {
           u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, nw, nlen) | ((u64)tot << 56);
-          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-          if (__builtin_expect(rt->shortStrCache->entries[ci].key == key, 1))
-            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          auto& ent = rt->shortStrCache->atKey(key);
+          if (__builtin_expect(ent.key == key, 1))
+            return fromPtr(TAG_STR, ent.val);
           if (__builtin_expect(rt->allocSinceGC < rt->gcThreshold && rt->allocBytes < rt->gcByteThreshold, 1)) {
             storeSmallNum4(nbuf, nw, nlen);
             JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
-            rt->shortStrCache->entries[ci].key = key;
-            rt->shortStrCache->entries[ci].s = s;
+            ent = {key, s};
             rt->shortStrCacheDirty = true;
             return fromPtr(TAG_STR, s);
           }
@@ -451,12 +448,11 @@ JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
         u32 tot = sa->len + nlen;
         if (tot <= 7u && (sa->flags & STR_ASCII)) {
           u64 key = combineSmallBytes(loadSmallBytes(sa->data, sa->len), sa->len, loadSmallBytes(nbuf, nlen), nlen) | ((u64)tot << 56);
-          size_t ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-          if (rt->shortStrCache->entries[ci].key == key)
-            return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+          auto& ent = rt->shortStrCache->atKey(key);
+          if (ent.key == key)
+            return fromPtr(TAG_STR, ent.val);
           JSString* s = rt->newStringConcatRaw(sa, nbuf, nlen, true, a, b);
-          rt->shortStrCache->entries[ci].key = key;
-          rt->shortStrCache->entries[ci].s = s;
+          ent = {key, s};
           rt->shortStrCacheDirty = true;
           return fromPtr(TAG_STR, s);
         }
@@ -903,36 +899,27 @@ JSVal js_try_enter(JSRuntime* rt, ErrFrame* ef, JSProto* p, uintptr_t region) {
 }
 
 void JSRuntime::reconcileJitPatchSites(JitImage& img) {
-  auto refresh = [&](Sym s) {
+  VmPatchIndex::reconcile(img, [&](Sym s) -> void* {
     const char* nm = S(s);
     if (!nm || nm[0] != 'j' || nm[1] != 's' || nm[2] != '_' || nm[3] != 'p' || (nm[4] != 'e' && nm[4] != 'f') || nm[5] != '_')
-      return;
+      return nullptr;
     u32 id = 0;
     for (const char* p = nm + 6; *p; p++) {
       if (*p < '0' || *p > '9')
-        return;
+        return nullptr;
       id = id * 10u + (u32)(*p - '0');
     }
     if (id >= protos.size())
-      return;
+      return nullptr;
     JSProto* tp = protos[id].get();
     if (!tp)
-      return;
-    if (nm[4] == 'e') {
-      void* target = tp->jitEntry ? (void*)tp->jitEntry : (void*)&js_call_reenter;
-      img.patchCallSym(s, target);
-    } else {
-      void* target = (tp->jitFast && tp->jitFastFixed)
-                         ? tp->jitFast
-                         : (tp->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[tp->nparams] : nullptr);
-      if (target)
-        img.patchCallSym(s, target);
-    }
-  };
-  for (const auto& e : img.extGot)
-    refresh(e.first);
-  for (const auto& e : img.extRel32)
-    refresh(e.first);
+      return nullptr;
+    if (nm[4] == 'e')
+      return tp->jitEntry ? (void*)tp->jitEntry : (void*)&js_call_reenter;
+    return (tp->jitFast && tp->jitFastFixed)
+               ? tp->jitFast
+               : (tp->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[tp->nparams] : nullptr);
+  });
 }
 
 void JSRuntime::dropDeadFunctions() {
@@ -2021,15 +2008,24 @@ JSVal js_arr_push(JSRuntime* rt, JSVal arr, JSVal v) {
     return JS_UNDEF;
   JSArray* a = asPtr<JSArray>(arr);
   rt->invalidateArrVal(a);
+  auto ensureRooted = [&]() {
+    if (a->len < a->cap)
+      return;
+    JSVal roots[2] = {arr, v};
+    GcFrame gf{rt->gcTop, roots, 2};
+    rt->gcTop = &gf;
+    rt->arrEnsure(a, a->len + 1, true);
+    rt->gcTop = gf.prev;
+  };
   if (a->flags & ARR_I32) {
     if (isInt32Val(v)) {
-      rt->arrEnsure(a, a->len + 1);
+      ensureRooted();
       reinterpret_cast<int32_t*>(a->data)[a->len++] = (int32_t)asNum(v);
       return fromNum((double)a->len);
     }
     rt->arrUnpackI32(a);
   }
-  rt->arrEnsure(a, a->len + 1);
+  ensureRooted();
   a->data[a->len++] = v;
   a->flags |= arrValFlags(v);
   JSRuntime::wbArrVal(a, v);
@@ -2234,12 +2230,12 @@ uintptr_t js_arr_copy_i32(JSRuntime* rt, JSVal dstVal, JSVal srcVal, JSVal ctrVa
 #endif
   }
   u64 key = 0;
-  size_t ci = 0;
+  JSRuntime::ShortStrEnt* ent = nullptr;
   if (n <= 7) {
     key = w | ((u64)n << 56);
-    ci = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> (64 - JSRuntime::ShortStrCache::kBits));
-    if (rt->shortStrCache->entries[ci].key == key)
-      return fromPtr(TAG_STR, rt->shortStrCache->entries[ci].s);
+    ent = &rt->shortStrCache->atKey(key);
+    if (ent->key == key)
+      return fromPtr(TAG_STR, ent->val);
   }
   u32 h = vmHashShort8(hw, n);
   JSString* s = allocStrFast(rt);
@@ -2251,9 +2247,8 @@ uintptr_t js_arr_copy_i32(JSRuntime* rt, JSVal dstVal, JSVal srcVal, JSVal ctrVa
   s->hash = h;
   s->flags = GC_LIVE | STR_ASCII | STR_HAS_HASH;
   s->cachedPid = ~0u;
-  if (n <= 7) {
-    rt->shortStrCache->entries[ci].key = key;
-    rt->shortStrCache->entries[ci].s = s;
+  if (ent) {
+    *ent = {key, s};
     rt->shortStrCacheDirty = true;
   }
   return fromPtr(TAG_STR, s);

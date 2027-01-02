@@ -5,6 +5,7 @@
 
 #include "codegen/jit.h"
 #include "codegen/target.h"
+#include "comp/abi.h"
 #include "comp/compile.h"
 #include "comp/diag.h"
 #include "comp/ir.h"
@@ -23,6 +24,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <unistd.h>
 #ifndef _WIN32
@@ -80,6 +84,14 @@ inline uintptr_t vmCurrentStackPtr() {
   __asm__ volatile("mov %0, sp" : "=r"(sp));
 #elif defined(__powerpc__)
   __asm__ volatile("mr %0, 1" : "=r"(sp));
+#elif defined(__riscv)
+  __asm__ volatile("mv %0, sp" : "=r"(sp));
+#elif defined(__arm__)
+  __asm__ volatile("mov %0, sp" : "=r"(sp));
+#elif defined(__sparc__)
+  __asm__ volatile("mov %%sp, %0" : "=r"(sp));
+  if constexpr (sizeof(void*) == 8)
+    sp += 2047u;  // SPARC V9 64-bit ABI stack bias
 #endif
 #endif
   return sp;
@@ -98,6 +110,14 @@ inline uintptr_t vmCurrentStackPtr() {
 #elif defined(__aarch64__)
   __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t"
                    "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr" ::: "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
+#elif defined(__riscv)
+  __asm__ volatile("li s1, 0\n\tli s2, 0\n\tli s3, 0\n\tli s4, 0\n\tli s5, 0\n\tli s6, 0\n\t"
+                   "li s7, 0\n\tli s8, 0\n\tli s9, 0\n\tli s10, 0\n\tli s11, 0" ::: "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11");
+#elif defined(__arm__)
+  __asm__ volatile("mov r4, #0\n\tmov r5, #0\n\tmov r6, #0\n\tmov r8, #0\n\tmov r10, #0" ::: "r4", "r5", "r6", "r8", "r10");
+#elif defined(__sparc__)
+  __asm__ volatile("clr %%l0\n\tclr %%l1\n\tclr %%l2\n\tclr %%l3\n\t"
+                   "clr %%l4\n\tclr %%l5\n\tclr %%l6\n\tclr %%l7" ::: "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7");
 #endif
 #endif
 }
@@ -222,13 +242,13 @@ private:
 
 // Runs fn() where the compiler has room for its recursion: on this stack, or on another one if that is almost used up
 template <class Fn>
-bool vmWithStack(Fn& fn) {
+bool vmWithStack(Fn&& fn) {
 #if (defined(__linux__) && !defined(__hppa__)) || defined(__APPLE__)
   constexpr size_t kNeeded = 1u << 20, kOther = 8u << 20;
   const uintptr_t end = vmGetStackLimit(0);
   if (end && vmCurrentStackPtr() - end < kNeeded) {
     struct Job {
-      Fn& fn;
+      std::remove_reference_t<Fn>& fn;
       bool ok;
     } job{fn, false};
     pthread_attr_t attr;
@@ -404,6 +424,102 @@ inline u32 vmRegHost(IRModule& M, Vec<JitSym>& syms, const char* name, void* fn,
   return f->index;
 }
 
+inline u32 vmInternCallSig(IRModule& M, u8 retTy, const u8* paramTys, u32 nParams) {
+  auto scalarArg = [&](AbiArg& a, u8 ty) {
+    a.ty = ty;
+    if (ty == IT_VOID)
+      a.size = 0;
+    else if (isFloatTy(ty))
+      a.size = floatBits(ty) / 8;
+    else if (ty == IT_I64)
+      a.size = 8;
+    else if (ty == IT_I32)
+      a.size = 4;
+    else
+      a.size = M.wordBits / 8;
+  };
+  Vec<AbiArg> params;
+  params.resize(nParams);
+  for (u32 k = 0; k < nParams; k++)
+    scalarArg(params[k], paramTys[k]);
+  AbiArg ret;
+  scalarArg(ret, retTy);
+  AbiSig sig;
+  abiSignature(M, params, ret, sig);
+  CallSig cs;
+  cs.locs = std::move(sig.locs);
+  cs.rets = std::move(sig.rets);
+  cs.locFirst = std::move(sig.locFirst);
+  if (retTy != IT_VOID)
+    cs.retTy.push(retTy);
+  cs.argStack = sig.argStack;
+  cs.pop = sig.pop;
+  for (u32 i = 0; i < M.sigs.n; i++)
+    if (sameCallSig(M.sigs[i], cs))
+      return i;
+  u32 idx = M.sigs.n;
+  M.sigs.push(std::move(cs));
+  return idx;
+}
+inline u32 vmInternCallSig(IRModule& M, u8 retTy, const std::vector<u8>& paramTys) {
+  return vmInternCallSig(M, retTy, paramTys.data(), (u32)paramTys.size());
+}
+inline u32 vmInternCallSig(IRModule& M, u8 retTy, std::initializer_list<u8> paramTys) {
+  return vmInternCallSig(M, retTy, paramTys.begin(), (u32)paramTys.size());
+}
+
+// O(1) inverted symbol -> JitImage* call-site patch index plus post-async bundle reconciliation.
+struct VmPatchIndex {
+  std::unordered_map<Sym, std::vector<JitImage*>> idx;
+
+  template <class Pred>
+  void index(JitImage& img, Pred&& pred) {
+    auto add = [&](Sym s) {
+      if (!pred(s))
+        return;
+      auto& vec = idx[s];
+      if (vec.empty() || vec.back() != &img)
+        vec.push_back(&img);
+    };
+    for (const auto& e : img.extGot)
+      add(e.first);
+    for (const auto& e : img.extRel32)
+      add(e.first);
+  }
+  void index(JitImage& img) {
+    index(img, [](Sym) { return true; });
+  }
+  void unindex(const JitImage& img) {
+    for (auto it = idx.begin(); it != idx.end();) {
+      auto& vec = it->second;
+      vec.erase(std::remove(vec.begin(), vec.end(), &img), vec.end());
+      it = vec.empty() ? idx.erase(it) : std::next(it);
+    }
+  }
+  void patchSym(Sym sym, void* addr) {
+    if (!addr)
+      return;
+    if (auto it = idx.find(sym); it != idx.end())
+      for (JitImage* img : it->second)
+        img->patchCallSym(sym, addr);
+  }
+  void patch(const char* name, void* addr) {
+    if (name && addr)
+      patchSym(strtab.intern(name), addr);
+  }
+  template <class ResolveFn>
+  static void reconcile(JitImage& img, ResolveFn&& resolve) {
+    auto refresh = [&](Sym s) {
+      if (void* target = resolve(s))
+        img.patchCallSym(s, target);
+    };
+    for (const auto& e : img.extGot)
+      refresh(e.first);
+    for (const auto& e : img.extRel32)
+      refresh(e.first);
+  }
+};
+
 // Register compiler-legalizer runtime helpers omitted when linking librivr-host.a without prelude.cc
 // (32-bit 64-bit integer arithmetic/conversions, plus fround/fsqrt/fma fallbacks on targets without HW ops).
 namespace vm_rt_detail {
@@ -542,114 +658,93 @@ inline Inst* vmEmitCondBrProb(IRFunc* f, Block* from, Inst* cond, Block* t, Bloc
 struct VmIRBuilder {
   IRFunc* f;
 
-  [[gnu::noinline]] Inst* cW(Block* b, i64 v) const { return f->emitConstEnd(b, v, IT_W); }
-  [[gnu::noinline]] Inst* cVal(Block* b, i64 v) const { return f->emitConstEnd(b, v, kVmValTy); }
-  [[gnu::noinline]] Inst* cF(Block* b, double d) const { return f->emitConstEnd(b, (i64)vmF64Bits(d), IT_F64); }
-  [[gnu::noinline]] Inst* cF32(Block* b, float v) const {
+  Inst* cW(Block* b, i64 v) const { return f->emitConstEnd(b, v, IT_W); }
+  Inst* cVal(Block* b, i64 v) const { return f->emitConstEnd(b, v, kVmValTy); }
+  Inst* cF(Block* b, double d) const { return f->emitConstEnd(b, (i64)vmF64Bits(d), IT_F64); }
+  Inst* cF32(Block* b, float v) const {
     u32 u = 0;
     std::memcpy(&u, &v, sizeof(u));
     return f->emitConstEnd(b, (i64)u, IT_F32);
   }
-  [[gnu::noinline]] Inst* arg(Block* b, u32 i, u8 ty = IT_W) const {
+  Inst* arg(Block* b, u32 i, u8 ty = IT_W) const {
     Inst* a = f->emitEnd(b, Op::Arg, ty);
     a->imm = i;
     return a;
   }
-  [[gnu::noinline]] Inst* slot(Block* b, u32 bytes = 8, u32 align = 8) const {
+  Inst* slot(Block* b, u32 bytes = 8, u32 align = 8) const {
     u32 idx = f->slots.n;
     f->slots.push(Slot{bytes, align});
     Inst* s = f->emitEnd(b, Op::Slot, IT_W);
     s->imm = idx;
     return s;
   }
-  [[gnu::noinline]] Inst* ld(Block* b, Inst* p, u8 ty = IT_W, u8 tc = TC_ANY, u8 sz = 8, bool sgn = false) const {
+  Inst* ld(Block* b, Inst* p, u8 ty = IT_W, u8 tc = TC_ANY, u8 sz = 8, bool sgn = false) const {
     Inst* i = f->emitEnd(b, Op::Load, ty, IRFunc::zeroLoc, p);
     i->size = sz;
     i->sign = sgn;
     i->tc = tc;
     return i;
   }
-  [[gnu::noinline]] void st(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY, u8 sz = 8) const {
+  void st(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY, u8 sz = 8) const {
     Inst* i = f->emitEnd(b, Op::Store, IT_VOID, IRFunc::zeroLoc, p, v);
     i->size = sz;
     i->tc = tc;
   }
-  [[gnu::noinline]] Inst* ldOff(Block* b, Inst* base, i64 off, u8 ty = IT_W, u8 tc = TC_ANY, u8 sz = 8,
-                                bool sgn = false) const {
+  Inst* ldOff(Block* b, Inst* base, i64 off, u8 ty = IT_W, u8 tc = TC_ANY, u8 sz = 8, bool sgn = false) const {
     Inst* p = off ? bin(b, Op::Add, IT_W, base, cW(b, off)) : base;
     return ld(b, p, ty, tc, sz, sgn);
   }
-  [[gnu::noinline]] void stOff(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY, u8 sz = 8) const {
+  void stOff(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY, u8 sz = 8) const {
     Inst* p = off ? bin(b, Op::Add, IT_W, base, cW(b, off)) : base;
     st(b, p, v, tc, sz);
   }
-  [[gnu::noinline]] Inst* elemPtr(Block* b, Inst* base, Inst* idx, u32 sh = 3) const {
+  Inst* elemPtr(Block* b, Inst* base, Inst* idx, u32 sh = 3) const {
     Inst* off = sh ? bin(b, Op::Shl, IT_W, idx, cW(b, sh)) : idx;
     return bin(b, Op::Add, IT_W, base, off);
   }
-  [[gnu::noinline]] Inst* ext(Block* b, Op op, Inst* x, u32 bits = 32) const {
+  Inst* ext(Block* b, Op op, Inst* x, u32 bits = 32) const {
     Inst* r = f->emitEnd(b, op, IT_W, IRFunc::zeroLoc, x);
     r->imm = bits;
     return r;
   }
-  [[gnu::noinline]] Inst* fToI(Block* b, Inst* x, bool sgn = true, u8 ty = IT_W) const {
+  Inst* fToI(Block* b, Inst* x, bool sgn = true, u8 ty = IT_W) const {
     Inst* r = f->emitEnd(b, Op::FToI, ty, IRFunc::zeroLoc, x);
     r->sign = sgn;
     return r;
   }
-  [[gnu::noinline]] Inst* iToF(Block* b, Inst* x, bool sgn = true, u8 ty = IT_F64) const {
+  Inst* iToF(Block* b, Inst* x, bool sgn = true, u8 ty = IT_F64) const {
     Inst* r = f->emitEnd(b, Op::IToF, ty, IRFunc::zeroLoc, x);
     r->sign = sgn;
     return r;
   }
-  [[gnu::noinline]] Inst* un(Block* b, Op op, u8 ty, Inst* a) const {
-    return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a);
-  }
-  [[gnu::noinline]] Inst* bin(Block* b, Op op, u8 ty, Inst* a, Inst* y) const {
-    return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a, y);
-  }
-  [[gnu::noinline]] Inst* binC(Block* b, Op op, Inst* a, i64 imm) const {
-    return bin(b, op, IT_W, a, cW(b, imm));
-  }
-  [[gnu::noinline]] Inst* flagMaskZero(Block* b, Inst* fl, i64 mask) const {
-    return binC(b, Op::Eq, binC(b, Op::And, fl, mask), 0);
-  }
-  [[gnu::noinline]] Inst* cmp(Block* b, Op op, Inst* a, Inst* y) const {
-    return f->emitEnd(b, op, IT_W, IRFunc::zeroLoc, a, y);
-  }
-  [[gnu::noinline]] Inst* sel(Block* b, Inst* c, Inst* t, Inst* e, u8 ty = IT_W) const {
+  Inst* un(Block* b, Op op, u8 ty, Inst* a) const { return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a); }
+  Inst* bin(Block* b, Op op, u8 ty, Inst* a, Inst* y) const { return f->emitEnd(b, op, ty, IRFunc::zeroLoc, a, y); }
+  Inst* binC(Block* b, Op op, Inst* a, i64 imm) const { return bin(b, op, IT_W, a, cW(b, imm)); }
+  Inst* flagMaskZero(Block* b, Inst* fl, i64 mask) const { return binC(b, Op::Eq, binC(b, Op::And, fl, mask), 0); }
+  Inst* cmp(Block* b, Op op, Inst* a, Inst* y) const { return f->emitEnd(b, op, IT_W, IRFunc::zeroLoc, a, y); }
+  Inst* sel(Block* b, Inst* c, Inst* t, Inst* e, u8 ty = IT_W) const {
     return f->emitEnd(b, Op::Select, ty, IRFunc::zeroLoc, c, t, e);
   }
-  [[gnu::noinline]] Inst* ldPtr(Block* b, Inst* p, u8 tc = TC_ANY) const {
-    return ld(b, p, IT_W, tc, kVmPtrSz, false);
-  }
-  [[gnu::noinline]] void stPtr(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const {
-    st(b, p, v, tc, kVmPtrSz);
-  }
-  [[gnu::noinline]] Inst* ldOffPtr(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
+  Inst* ldPtr(Block* b, Inst* p, u8 tc = TC_ANY) const { return ld(b, p, IT_W, tc, kVmPtrSz, false); }
+  void stPtr(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const { st(b, p, v, tc, kVmPtrSz); }
+  Inst* ldOffPtr(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
     return ldOff(b, base, off, IT_W, tc, kVmPtrSz, false);
   }
-  [[gnu::noinline]] void stOffPtr(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const {
+  void stOffPtr(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const {
     stOff(b, base, off, v, tc, kVmPtrSz);
   }
-  [[gnu::noinline]] Inst* ldVal(Block* b, Inst* p, u8 tc = TC_ANY) const {
-    return ld(b, p, kVmValTy, tc, 8, false);
-  }
-  [[gnu::noinline]] void stVal(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const {
-    st(b, p, v, tc, 8);
-  }
-  [[gnu::noinline]] Inst* ldOffVal(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
+  Inst* ldVal(Block* b, Inst* p, u8 tc = TC_ANY) const { return ld(b, p, kVmValTy, tc, 8, false); }
+  void stVal(Block* b, Inst* p, Inst* v, u8 tc = TC_ANY) const { st(b, p, v, tc, 8); }
+  Inst* ldOffVal(Block* b, Inst* base, i64 off, u8 tc = TC_ANY) const {
     return ldOff(b, base, off, kVmValTy, tc, 8, false);
   }
-  [[gnu::noinline]] void stOffVal(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const {
-    stOff(b, base, off, v, tc, 8);
-  }
-  [[gnu::noinline]] Inst* truncW(Block* b, Inst* x) const {
+  void stOffVal(Block* b, Inst* base, i64 off, Inst* v, u8 tc = TC_ANY) const { stOff(b, base, off, v, tc, 8); }
+  Inst* truncW(Block* b, Inst* x) const {
     if constexpr (kVmIs64)
       return x;
     return x->ty == IT_W ? x : f->emitEnd(b, Op::Trunc64, IT_W, IRFunc::zeroLoc, x);
   }
-  [[gnu::noinline]] Inst* zext64(Block* b, Inst* x) const {
+  Inst* zext64(Block* b, Inst* x) const {
     if constexpr (kVmIs64)
       return x;
     if (x->ty == kVmValTy)
@@ -658,7 +753,7 @@ struct VmIRBuilder {
     r->sign = false;
     return r;
   }
-  [[gnu::noinline]] Inst* sext64(Block* b, Inst* x) const {
+  Inst* sext64(Block* b, Inst* x) const {
     if constexpr (kVmIs64)
       return x;
     if (x->ty == kVmValTy)
@@ -667,55 +762,181 @@ struct VmIRBuilder {
     r->sign = true;
     return r;
   }
-  [[gnu::noinline]] Inst* bitcastW(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_W, v); }
-  [[gnu::noinline]] Inst* bitcastVal(Block* b, Inst* v) const { return un(b, Op::Bitcast, kVmValTy, v); }
-  [[gnu::noinline]] Inst* bitcastF(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_F64, v); }
-  [[gnu::noinline]] Inst* phi2(Block* b, u8 ty, Inst* a, Inst* y) const {
+  Inst* bitcastW(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_W, v); }
+  Inst* bitcastVal(Block* b, Inst* v) const { return un(b, Op::Bitcast, kVmValTy, v); }
+  Inst* bitcastF(Block* b, Inst* v) const { return un(b, Op::Bitcast, IT_F64, v); }
+  Inst* phi2(Block* b, u8 ty, Inst* a, Inst* y) const {
     Inst* p = f->emitEnd(b, Op::Phi, ty);
     addArg(p, a);
     addArg(p, y);
     return p;
   }
-  [[gnu::noinline]] Inst* phi3(Block* b, u8 ty, Inst* a, Inst* y, Inst* z) const {
+  Inst* phi3(Block* b, u8 ty, Inst* a, Inst* y, Inst* z) const {
     Inst* p = f->emitEnd(b, Op::Phi, ty);
     addArg(p, a);
     addArg(p, y);
     addArg(p, z);
     return p;
   }
-  [[gnu::noinline]] Inst* phiN(Block* b, const std::vector<Inst*>& vals, u8 ty = IT_W) const {
+  Inst* phiN(Block* b, const std::vector<Inst*>& vals, u8 ty = IT_W) const {
     Inst* p = f->emitEnd(b, Op::Phi, ty);
     for (Inst* v : vals)
       addArg(p, v);
     return p;
   }
-  [[gnu::noinline]] Inst* call(Block* b, u32 idx, u8 retTy, std::initializer_list<Inst*> args) const {
+  Inst* call(Block* b, u32 idx, u8 retTy, std::initializer_list<Inst*> args) const {
     Inst* c = f->emitEnd(b, Op::Call, retTy);
     c->imm = idx;
     for (Inst* a : args)
       addArg(c, a);
     return c;
   }
-  [[gnu::noinline]] Inst* callVec(Block* b, u32 idx, u8 retTy, const std::vector<Inst*>& args) const {
+  Inst* callVec(Block* b, u32 idx, u8 retTy, const std::vector<Inst*>& args) const {
     Inst* c = f->emitEnd(b, Op::Call, retTy);
     c->imm = idx;
     for (Inst* a : args)
       addArg(c, a);
     return c;
   }
-  [[gnu::noinline]] Inst* br(Block* from, Block* to) const { return irEmitBr(f, from, to, IRFunc::zeroLoc); }
-  [[gnu::noinline]] Inst* condBr(Block* from, Inst* c, Block* t, Block* e, u32 prob = 0) const {
+  Inst* br(Block* from, Block* to) const { return irEmitBr(f, from, to, IRFunc::zeroLoc); }
+  Inst* condBr(Block* from, Inst* c, Block* t, Block* e, u32 prob = 0) const {
     return vmEmitCondBrProb(f, from, c, t, e, prob);
   }
-  [[gnu::noinline]] Inst* ret(Block* b, Inst* v = nullptr) const {
+  Inst* ret(Block* b, Inst* v = nullptr) const {
     return v ? f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, v) : f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc);
   }
-  [[gnu::noinline]] Inst* safepoint(Block* b, u32 id, std::initializer_list<Inst*> args) const {
+  Inst* safepoint(Block* b, u32 id, std::initializer_list<Inst*> args) const {
     Inst* s = f->emitEnd(b, Op::Safepoint, IT_VOID);
     s->imm = (i64)id;
     for (Inst* a : args)
       addArg(s, a);
     return s;
+  }
+  template <class Pool>
+  void emitSlabWriteBarrier(Block* b, Inst* ptr, u8 cardTc) const {
+    static_assert(sizeof(Pool::ChunkHdr::cardBytes) == Pool::NUM_CARDS,
+                  "emitSlabWriteBarrier requires a generational slab pool with cardBytes");
+    Inst* hdr = binC(b, Op::And, ptr, ~(i64)(Pool::ALIGN - 1u));
+    Inst* idx = binC(b, Op::And, binC(b, Op::ShrL, ptr, (i64)Pool::CARD_SHIFT), (i64)(Pool::NUM_CARDS - 1u));
+    st(b, bin(b, Op::Add, IT_W, hdr, idx), cW(b, 1), cardTc, 1);
+  }
+  [[gnu::noinline]] Inst* emitShortStrProbeKey(Block* b, Inst* key, const void* entriesBase, u32 bits, u32 valOff,
+                                               u8 tc, Block* hitB, Block* missB, u32 hitProb = VM_PROB_LIKELY) const {
+    Inst* mul = bin(b, Op::Mul, kVmValTy, key, cVal(b, (i64)0x9e3779b97f4a7c15ULL));
+    Inst* ci = truncW(b, bin(b, Op::ShrL, kVmValTy, mul, cW(b, (i64)(64u - bits))));
+    Inst* ep = elemPtr(b, cW(b, (i64)(uintptr_t)entriesBase), ci, 4);
+    condBr(b, cmp(b, Op::Eq, ldVal(b, ep, tc), key), hitB, missB, hitProb);
+    return ldOffPtr(hitB, ep, (i64)valOff, tc);
+  }
+  [[gnu::noinline]] Inst* emitShortStrProbe(Block* b, Inst* ptr, Inst* sl, const void* entriesBase, u32 bits,
+                                            u32 valOff, u8 tc, Block* hitB, Block* missB, u32 hitProb = VM_PROB_LIKELY,
+                                            bool bigEndian =
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+                                                true
+#else
+                                                false
+#endif
+  ) const {
+    Inst* raw = ldVal(b, ptr, TC_RO);
+    raw->aux = 1;
+    Inst* sh = bin(b, Op::Sub, IT_W, cW(b, 64), binC(b, Op::Shl, sl, 3));
+    Inst* bytes = bigEndian
+                      ? bin(b, Op::ShrL, kVmValTy, raw, sh)
+                      : bin(b, Op::And, kVmValTy, raw, bin(b, Op::ShrL, kVmValTy, cVal(b, -1), sh));
+    Inst* key = bin(b, Op::Or, kVmValTy, bytes, bin(b, Op::Shl, kVmValTy, zext64(b, sl), cW(b, 56)));
+    return emitShortStrProbeKey(b, key, entriesBase, bits, valOff, tc, hitB, missB, hitProb);
+  }
+  [[gnu::noinline]] Inst* emitFmodF64(Block*& cur, Inst* af, Inst* bf, u32 fmodFuncIdx) const {
+    auto fastSlowF64 = [&](Inst* cond, auto&& mkFast, auto&& mkSlow, u32 prob) -> Inst* {
+      Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
+      condBr(cur, cond, bFast, bSlow, prob);
+      Inst* vf = mkFast(bFast);
+      br(bFast, bJoin);
+      Inst* vs = mkSlow(bSlow);
+      br(bSlow, bJoin);
+      cur = bJoin;
+      return phi2(bJoin, IT_F64, vf, vs);
+    };
+    i64 constDiv = 0;
+    if (bf->op == Op::Const) {
+      double bd = 0.0;
+      std::memcpy(&bd, &bf->imm, 8);
+      if (bd >= 1.0 && bd <= 2147483647.0 && bd == std::floor(bd))
+        constDiv = (i64)bd;
+    } else if (bf->op == Op::IToF && bf->args.n == 1 && bf->args[0]->op == Op::Const) {
+      i64 bv = bf->args[0]->imm;
+      if (bv >= 1 && bv <= 2147483647)
+        constDiv = bv;
+    }
+    if (constDiv > 0 && (constDiv & (constDiv - 1)) == 0) {
+      Inst* aBits = bitcastVal(cur, af);
+      Inst* absBits = bin(cur, Op::And, kVmValTy, aBits, cVal(cur, (i64)0x7fffffffffffffffULL));
+      Inst* isFin = cmp(cur, Op::LtU, absBits, cVal(cur, (i64)0x7ff0000000000000ULL));
+      double bd = (double)constDiv;
+      return fastSlowF64(
+          isFin,
+          [&](Block*& bl) {
+            Inst* q = un(bl, Op::FRound, IT_F64, bin(bl, Op::FMul, IT_F64, af, cF(bl, 1.0 / bd)));
+            q->imm = FR_TRUNC;
+            Inst* rem = bin(bl, Op::FSub, IT_F64, af, bin(bl, Op::FMul, IT_F64, q, cF(bl, bd)));
+            Inst* sign = bin(bl, Op::And, kVmValTy, aBits, cVal(bl, (i64)0x8000000000000000ULL));
+            return bitcastF(bl, bin(bl, Op::Or, kVmValTy, bitcastVal(bl, rem), sign));
+          },
+          [&](Block*& bl) { return call(bl, fmodFuncIdx, IT_F64, {af, bf}); }, 999);
+    }
+    Inst* ai = fToI(cur, af, true, IT_W);
+    i64 maxBits = kVmIs64 ? (i64)0x4330000000000000ULL : (i64)0x41e0000000000000ULL;
+    Inst* aOk = bin(cur, Op::And, IT_W, cmp(cur, Op::LtU, bitcastVal(cur, af), cVal(cur, maxBits)),
+                    cmp(cur, Op::FEq, iToF(cur, ai), af));
+    Inst* ok = aOk;
+    Inst* bi = nullptr;
+    if (!constDiv) {
+      bi = fToI(cur, bf, true, IT_W);
+      ok = bin(cur, Op::And, IT_W, aOk,
+               bin(cur, Op::And, IT_W,
+                   bin(cur, Op::And, IT_W, cmp(cur, Op::LeS, cW(cur, 1), bi), cmp(cur, Op::LeS, bi, cW(cur, 2147483647))),
+                   cmp(cur, Op::FEq, iToF(cur, bi), bf)));
+    }
+    return fastSlowF64(
+        ok,
+        [&](Block*& bl) {
+          Inst* div = constDiv ? cW(bl, constDiv) : bi;
+          Inst* r = bin(bl, Op::RemS, IT_W, ai, div);
+          r->noOvf = true;
+          return iToF(bl, r);
+        },
+        [&](Block*& bl) { return call(bl, fmodFuncIdx, IT_F64, {af, bf}); }, 999);
+  }
+  [[gnu::noinline]] Inst* emitFastPowF64(Block*& cur, Inst* a0, Inst* a1, u32 powFuncIdx) const {
+    auto fastSlowF64 = [&](Inst* cond, auto&& mkFast, auto&& mkSlow, u32 prob) -> Inst* {
+      Block *bFast = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bJoin = f->newBlock(nullptr);
+      condBr(cur, cond, bFast, bSlow, prob);
+      Inst* vf = mkFast(bFast);
+      br(bFast, bJoin);
+      Inst* vs = mkSlow(bSlow);
+      br(bSlow, bJoin);
+      cur = bJoin;
+      return phi2(bJoin, IT_F64, vf, vs);
+    };
+    if (a1 && a1->op == Op::Const) {
+      double ev = 0.0;
+      std::memcpy(&ev, &a1->imm, 8);
+      if (ev == 2.0)
+        return bin(cur, Op::FMul, IT_F64, a0, a0);
+      if (ev == 0.5)
+        return fastSlowF64(
+            cmp(cur, Op::FLt, cF(cur, 0.0), a0),
+            [&](Block*& bf) { return un(bf, Op::FSqrt, IT_F64, a0); },
+            [&](Block*& bs) { return call(bs, powFuncIdx, IT_F64, {a0, a1}); }, 950);
+    }
+    if (a0 && a0->op == Op::Const)
+      return call(cur, powFuncIdx, IT_F64, {a0, a1});
+    Inst* isPosZero = cmp(cur, Op::Eq, bitcastVal(cur, a0), cVal(cur, 0));
+    Inst* expPos = cmp(cur, Op::FLt, cF(cur, 0.0), a1);
+    return fastSlowF64(
+        bin(cur, Op::And, IT_W, isPosZero, expPos),
+        [&](Block*& bf) { return cF(bf, 0.0); },
+        [&](Block*& bs) { return call(bs, powFuncIdx, IT_F64, {a0, a1}); }, 500);
   }
   [[gnu::noinline]] Inst* emitFastBumpAlloc(Block*& b, Block* slowB, void* bumpP, void* endP, void* flP, size_t elemSz,
                                             size_t nextOff, u8 bumpTc, u8 nextTc) const {
@@ -746,7 +967,7 @@ struct VmIRBuilder {
     stPtr(b, topA, frameSlot, topTc);
     return prev;
   }
-  [[gnu::noinline]] void emitGcFrameUnlink(Block* b, void* topAddr, Inst* prev, u8 topTc) const {
+  void emitGcFrameUnlink(Block* b, void* topAddr, Inst* prev, u8 topTc) const {
     stPtr(b, cW(b, (i64)(uintptr_t)topAddr), prev, topTc);
   }
   [[gnu::noinline]] void emitStackCheck(Block*& b, Inst* spAddr, uintptr_t limit, u32 throwIdx,
@@ -762,6 +983,500 @@ struct VmIRBuilder {
     b = bOk;
   }
 };
+
+// Generic 1-or-2-level self-recursion peeling for small tree-recursive JIT functions (e.g. binarytrees, fib).
+// When numTagBound != 0, folds NaN-boxing numeric checks (< numTagBound / <= numTagBound-1) on known f64 args.
+[[gnu::noinline, gnu::cold]] inline void vmPeelSelfCalls(IRFunc* f, int maxLevels = 1, u64 numTagBound = 0) {
+  struct OrigInst {
+    Inst* i;
+    Op op;
+    u8 ty, size, tc;
+    bool sign, vol, ptr;
+    i64 imm;
+    u32 aux;
+    Loc loc;
+    Block* tgt[2];
+    std::vector<Inst*> args;
+  };
+  std::vector<Block*> origBlocks;
+  std::vector<std::vector<OrigInst>> origInsts;
+  std::vector<std::vector<Block*>> origPreds;
+  std::vector<Inst*> selfCalls;
+  origBlocks.reserve(f->blocks.n);
+  origInsts.reserve(f->blocks.n);
+  origPreds.reserve(f->blocks.n);
+  for (u32 bi = 0; bi < f->blocks.n; bi++) {
+    Block* b = f->blocks[bi];
+    origBlocks.push_back(b);
+    std::vector<OrigInst> ins;
+    ins.reserve(b->insts.n);
+    for (u32 ii = 0; ii < b->insts.n; ii++) {
+      Inst* i = b->insts[ii];
+      if (i->dead)
+        continue;
+      if (i->op == Op::Switch || i->op == Op::JumpTable || i->op == Op::CountBr)
+        return;
+      OrigInst oi{i, i->op, i->ty, i->size, i->tc, i->sign, i->vol, i->ptr, i->imm, i->aux, i->loc, {nullptr, nullptr}, {}};
+      if (hasTgt(i->op)) {
+        oi.tgt[0] = i->tgt[0];
+        oi.tgt[1] = i->tgt[1];
+      }
+      oi.args.reserve(i->args.n);
+      for (u32 ai = 0; ai < i->args.n; ai++)
+        oi.args.push_back(i->args[ai]);
+      ins.push_back(std::move(oi));
+      if (i->op == Op::Call && (u32)i->imm == f->index)
+        selfCalls.push_back(i);
+    }
+    origInsts.push_back(std::move(ins));
+    std::vector<Block*> ps;
+    for (u32 pi = 0; pi < b->preds.n; pi++)
+      ps.push_back(b->preds[pi]);
+    origPreds.push_back(std::move(ps));
+  }
+  if (selfCalls.size() < 2 || selfCalls.size() > 4 || origBlocks.size() > 36)
+    return;
+  std::unordered_map<Block*, u32> bIdx;
+  for (u32 bi = 0; bi < origBlocks.size(); bi++)
+    bIdx[origBlocks[bi]] = bi;
+  u32 origSlots = f->slots.n;
+  std::vector<Slot> slotSnap;
+  slotSnap.reserve(origSlots);
+  for (u32 si = 0; si < origSlots; si++)
+    slotSnap.push_back(f->slots[si]);
+
+  std::vector<Inst*> workCalls = std::move(selfCalls);
+  for (int lv = 0; lv < maxLevels && !workCalls.empty(); lv++) {
+    if (lv > 0 && f->blocks.n + workCalls.size() * origBlocks.size() > 160)
+      break;
+    std::vector<Inst*> nextCalls;
+    for (Inst* c : workCalls) {
+      Block* cb = c->bb;
+      u32 pos = 0;
+      while (pos < cb->insts.n && cb->insts[pos] != c)
+        pos++;
+      if (pos >= cb->insts.n)
+        continue;
+      Block* after = f->newBlock(nullptr);
+      Inst* callSp = nullptr;
+      for (u32 k = pos + 1; k < cb->insts.n; k++) {
+        Inst* mv = cb->insts[k];
+        if (!callSp && k == pos + 1 && mv->op == Op::Safepoint) {
+          callSp = mv;
+          continue;
+        }
+        mv->bb = after;
+        after->insts.push(mv);
+      }
+      cb->insts.n = pos;
+      for (u32 si = 0; si < cb->succs.n; si++) {
+        Block* s = cb->succs[si];
+        after->succs.push(s);
+        for (u32 pi = 0; pi < s->preds.n; pi++)
+          if (s->preds[pi] == cb)
+            s->preds[pi] = after;
+      }
+      cb->succs.clear();
+
+      u32 slotBase = f->slots.n;
+      for (const Slot& sl : slotSnap)
+        f->slots.push(sl);
+
+      std::vector<Block*> clB(origBlocks.size());
+      for (size_t bi = 0; bi < origBlocks.size(); bi++)
+        clB[bi] = f->newBlock(nullptr);
+      std::unordered_map<Inst*, Inst*> iMap;
+      std::unordered_set<Inst*> knownNumArgs;
+      auto isPureF64Producer = [](Inst* v) -> bool {
+        if (!v || v->ty != IT_F64)
+          return false;
+        switch (v->op) {
+        case Op::FAdd:
+        case Op::FSub:
+        case Op::FMul:
+        case Op::FDiv:
+        case Op::FNeg:
+        case Op::FSqrt:
+        case Op::FAbs:
+        case Op::FRound:
+        case Op::FMin:
+        case Op::FMax:
+        case Op::IToF:
+        case Op::Const:
+          return true;
+        default:
+          return false;
+        }
+      };
+      std::unordered_map<Inst*, i64> origConstW;
+      if (numTagBound)
+        for (size_t bi = 0; bi < origBlocks.size(); bi++)
+          for (const OrigInst& oi : origInsts[bi])
+            if (oi.op == Op::Const && oi.ty == kVmValTy)
+              origConstW[oi.i] = oi.imm;
+      for (size_t bi = 0; bi < origBlocks.size(); bi++) {
+        for (const OrigInst& oi : origInsts[bi]) {
+          if (oi.op == Op::Arg) {
+            Inst* av = c->args[(u32)oi.imm];
+            iMap[oi.i] = av;
+            if (numTagBound && av->op == Op::Bitcast && av->ty == kVmValTy && av->args.n == 1 && isPureF64Producer(av->args[0]))
+              knownNumArgs.insert(oi.i);
+            continue;
+          }
+          if (oi.op == Op::Ret || oi.op == Op::Br || oi.op == Op::CondBr)
+            continue;
+          if (!knownNumArgs.empty() && oi.args.size() == 2 && knownNumArgs.count(oi.args[0])) {
+            auto cit = origConstW.find(oi.args[1]);
+            if (cit != origConstW.end() &&
+                ((oi.op == Op::LtU && (u64)cit->second == numTagBound) ||
+                 (oi.op == Op::LeU && (u64)cit->second == numTagBound - 1ull))) {
+              iMap[oi.i] = f->emitConstEnd(clB[bi], 1, IT_W);
+              continue;
+            }
+          }
+          Inst* ni = f->emitEnd(clB[bi], oi.op, oi.ty, oi.loc);
+          ni->size = oi.size;
+          ni->sign = oi.sign;
+          ni->vol = oi.vol;
+          ni->ptr = oi.ptr;
+          ni->tc = oi.tc;
+          ni->imm = (oi.op == Op::Slot) ? (oi.imm + (i64)slotBase) : oi.imm;
+          ni->aux = oi.aux;
+          iMap[oi.i] = ni;
+          if (oi.op == Op::Call && (u32)oi.imm == f->index)
+            nextCalls.push_back(ni);
+        }
+      }
+      std::vector<Inst*> retVals;
+      for (size_t bi = 0; bi < origBlocks.size(); bi++) {
+        for (const OrigInst& oi : origInsts[bi]) {
+          if (oi.op == Op::Arg || oi.op == Op::Phi)
+            continue;
+          if (oi.op == Op::Br) {
+            irEmitBr(f, clB[bi], clB[bIdx[oi.tgt[0]]], oi.loc);
+          } else if (oi.op == Op::CondBr) {
+            Inst* br = irEmitCondBr(f, clB[bi], iMap[oi.args[0]], clB[bIdx[oi.tgt[0]]], clB[bIdx[oi.tgt[1]]], oi.loc);
+            br->aux = oi.aux;
+          } else if (oi.op == Op::Ret) {
+            irEmitBr(f, clB[bi], after, oi.loc);
+            if (f->retVal && !oi.args.empty())
+              retVals.push_back(iMap[oi.args[0]]);
+          } else {
+            Inst* ni = iMap[oi.i];
+            if (ni->op == Op::Const && oi.op != Op::Const)
+              continue;
+            for (Inst* oa : oi.args)
+              addArg(ni, iMap[oa]);
+            if (oi.op == Op::Safepoint && callSp) {
+              for (Inst* ca : callSp->args) {
+                if (ca == c)
+                  continue;
+                bool dup = false;
+                for (Inst* ex : ni->args)
+                  if (ex == ca) {
+                    dup = true;
+                    break;
+                  }
+                if (!dup)
+                  addArg(ni, ca);
+              }
+            }
+          }
+        }
+      }
+      for (size_t bi = 0; bi < origBlocks.size(); bi++) {
+        const auto& ops = origPreds[bi];
+        for (const OrigInst& oi : origInsts[bi]) {
+          if (oi.op != Op::Phi)
+            break;
+          Inst* np = iMap[oi.i];
+          for (u32 pi = 0; pi < clB[bi]->preds.n; pi++) {
+            Block* cp = clB[bi]->preds[pi];
+            u32 srcIdx = 0;
+            for (size_t k = 0; k < ops.size(); k++)
+              if (clB[bIdx[ops[k]]] == cp) {
+                srcIdx = (u32)k;
+                break;
+              }
+            addArg(np, iMap[oi.args[srcIdx]]);
+          }
+        }
+      }
+      irEmitBr(f, cb, clB[0], IRFunc::zeroLoc);
+      if (f->retVal && !retVals.empty()) {
+        Inst* res = retVals[0];
+        if (retVals.size() > 1) {
+          Inst* phi = f->A.make<Inst>();
+          phi->op = Op::Phi;
+          phi->ty = c->ty;
+          phi->id = f->nextId++;
+          phi->bb = after;
+          for (Inst* rv : retVals)
+            addArg(phi, rv);
+          after->insts.push(nullptr);
+          for (u32 k = after->insts.n - 1; k > 0; k--)
+            after->insts[k] = after->insts[k - 1];
+          after->insts[0] = phi;
+          res = phi;
+        }
+        replaceAllUses(c, res);
+      }
+      if (callSp)
+        killInst(callSp);
+      killInst(c);
+    }
+    workCalls = std::move(nextCalls);
+  }
+}
+
+// Generic 1-iteration loop peeling for single-entry hot loops (hoists invariant guards, shapes, slots, and globals).
+[[gnu::noinline, gnu::cold]] inline void vmPeelHotLoop(IRFunc* f) {
+  u32 nb = f->blocks.n;
+  if (nb < 3 || nb > 256)
+    return;
+  std::unordered_map<Block*, u32> bId;
+  bId.reserve(nb * 2);
+  for (u32 i = 0; i < nb; i++)
+    bId[f->blocks[i]] = i;
+  constexpr u32 W = 4;
+  std::vector<u64> dom((size_t)nb * W, ~0ULL);
+  for (u32 w = 0; w < W; w++)
+    dom[w] = 0;
+  dom[0] = 1ULL;
+  for (bool chg = true; chg;) {
+    chg = false;
+    for (u32 i = 1; i < nb; i++) {
+      Block* b = f->blocks[i];
+      if (b->preds.n == 0)
+        continue;
+      u64 nd[W] = {~0ULL, ~0ULL, ~0ULL, ~0ULL};
+      bool anyP = false;
+      for (u32 pi = 0; pi < b->preds.n; pi++) {
+        u32 p = bId[b->preds[pi]];
+        if (!(dom[(size_t)p * W + (p >> 6)] & (1ULL << (p & 63))))
+          continue;
+        anyP = true;
+        for (u32 w = 0; w < W; w++)
+          nd[w] &= dom[(size_t)p * W + w];
+      }
+      if (!anyP)
+        continue;
+      nd[i >> 6] |= 1ULL << (i & 63);
+      for (u32 w = 0; w < W; w++) {
+        if (dom[(size_t)i * W + w] != nd[w]) {
+          dom[(size_t)i * W + w] = nd[w];
+          chg = true;
+        }
+      }
+    }
+  }
+  auto dominates = [&](u32 a, u32 b) -> bool { return (dom[(size_t)b * W + (a >> 6)] & (1ULL << (a & 63))) != 0; };
+
+  for (u32 hi = 1; hi < nb; hi++) {
+    Block* H = f->blocks[hi];
+    std::vector<u32> latches;
+    for (u32 pi = 0; pi < H->preds.n; pi++) {
+      u32 p = bId[H->preds[pi]];
+      if (dominates(hi, p))
+        latches.push_back(p);
+    }
+    if (latches.empty() || latches.size() == H->preds.n)
+      continue;
+    std::vector<u8> inL(nb, 0);
+    std::vector<u32> loopVec;
+    inL[hi] = 1;
+    loopVec.push_back(hi);
+    for (u32 l : latches)
+      if (!inL[l]) {
+        inL[l] = 1;
+        loopVec.push_back(l);
+      }
+    for (size_t qi = 1; qi < loopVec.size(); qi++) {
+      Block* cur = f->blocks[loopVec[qi]];
+      for (u32 pi = 0; pi < cur->preds.n; pi++) {
+        u32 p = bId[cur->preds[pi]];
+        if (!inL[p]) {
+          inL[p] = 1;
+          loopVec.push_back(p);
+        }
+      }
+    }
+    if (loopVec.size() > 48)
+      continue;
+    bool ok = true, hasCall = false;
+    std::unordered_set<Inst*> loopDefs;
+    for (u32 bi : loopVec) {
+      Block* b = f->blocks[bi];
+      if (bi != hi) {
+        for (u32 pi = 0; pi < b->preds.n; pi++)
+          if (!inL[bId[b->preds[pi]]])
+            ok = false;
+      }
+      for (u32 si = 0; si < b->succs.n; si++) {
+        Block* s = b->succs[si];
+        if (!inL[bId[s]] && s->insts.n > 0 && s->insts[0]->op == Op::Phi)
+          ok = false;
+      }
+      for (u32 ii = 0; ii < b->insts.n && ok; ii++) {
+        Inst* ins = b->insts[ii];
+        if (ins->dead)
+          continue;
+        if (ins->op == Op::Phi || ins->op == Op::Slot || ins->op == Op::Arg ||
+            ins->op == Op::Switch || ins->op == Op::JumpTable || ins->op == Op::CountBr)
+          ok = false;
+        if (ins->op == Op::Call)
+          hasCall = true;
+        loopDefs.insert(ins);
+      }
+      if (!ok)
+        break;
+    }
+    if (!ok || !hasCall)
+      continue;
+    std::vector<u8> inC = inL;
+    std::vector<u32> cloneVec = loopVec;
+    for (bool added = true; added;) {
+      added = false;
+      for (u32 bi = 0; bi < nb; bi++) {
+        if (inC[bi])
+          continue;
+        Block* b = f->blocks[bi];
+        if (b->preds.n != 1 || !inC[bId[b->preds[0]]])
+          continue;
+        bool usesDef = false, badOp = false;
+        for (u32 ii = 0; ii < b->insts.n; ii++) {
+          Inst* ins = b->insts[ii];
+          if (ins->dead)
+            continue;
+          if (ins->op == Op::Phi || ins->op == Op::Slot || ins->op == Op::Arg ||
+              ins->op == Op::Switch || ins->op == Op::JumpTable || ins->op == Op::CountBr)
+            badOp = true;
+          for (u32 ai = 0; ai < ins->args.n; ai++)
+            if (loopDefs.count(ins->args[ai]))
+              usesDef = true;
+        }
+        if (usesDef && !badOp && cloneVec.size() < 64) {
+          inC[bi] = 1;
+          cloneVec.push_back(bi);
+          for (u32 ii = 0; ii < b->insts.n; ii++)
+            if (!b->insts[ii]->dead)
+              loopDefs.insert(b->insts[ii]);
+          added = true;
+        }
+      }
+    }
+    for (u32 bi : cloneVec) {
+      Block* b = f->blocks[bi];
+      for (u32 si = 0; si < b->succs.n; si++) {
+        Block* s = b->succs[si];
+        if (!inC[bId[s]] && s->insts.n > 0 && s->insts[0]->op == Op::Phi)
+          ok = false;
+      }
+    }
+    for (u32 bi = 0; bi < nb && ok; bi++) {
+      if (inC[bi])
+        continue;
+      Block* b = f->blocks[bi];
+      for (u32 ii = 0; ii < b->insts.n && ok; ii++) {
+        Inst* ins = b->insts[ii];
+        if (ins->dead)
+          continue;
+        for (u32 ai = 0; ai < ins->args.n; ai++)
+          if (loopDefs.count(ins->args[ai])) {
+            ok = false;
+            break;
+          }
+      }
+    }
+    if (!ok)
+      continue;
+
+    std::unordered_map<Block*, Block*> clB;
+    for (u32 bi : cloneVec)
+      clB[f->blocks[bi]] = f->newBlock(nullptr);
+    std::unordered_map<Inst*, Inst*> iMap;
+    for (u32 bi : cloneVec) {
+      Block *ob = f->blocks[bi], *nb2 = clB[ob];
+      for (u32 ii = 0; ii < ob->insts.n; ii++) {
+        Inst* ins = ob->insts[ii];
+        if (ins->dead || ins->op == Op::Br || ins->op == Op::CondBr)
+          continue;
+        Inst* ni = f->emitEnd(nb2, ins->op, ins->ty, ins->loc);
+        ni->size = ins->size;
+        ni->sign = ins->sign;
+        ni->vol = ins->vol;
+        ni->ptr = ins->ptr;
+        ni->tc = ins->tc;
+        ni->imm = ins->imm;
+        ni->aux = ins->aux;
+        iMap[ins] = ni;
+      }
+    }
+    auto mapTgt = [&](Block* t) -> Block* {
+      if (t == H)
+        return H;
+      auto it = clB.find(t);
+      return it != clB.end() ? it->second : t;
+    };
+    for (u32 bi : cloneVec) {
+      Block *ob = f->blocks[bi], *nb2 = clB[ob];
+      for (u32 ii = 0; ii < ob->insts.n; ii++) {
+        Inst* ins = ob->insts[ii];
+        if (ins->dead)
+          continue;
+        if (ins->op == Op::Br) {
+          irEmitBr(f, nb2, mapTgt(ins->tgt[0]), ins->loc);
+        } else if (ins->op == Op::CondBr) {
+          Inst* c = iMap.count(ins->args[0]) ? iMap[ins->args[0]] : ins->args[0];
+          Inst* br = irEmitCondBr(f, nb2, c, mapTgt(ins->tgt[0]), mapTgt(ins->tgt[1]), ins->loc);
+          br->aux = ins->aux;
+        } else {
+          Inst* ni = iMap[ins];
+          for (u32 ai = 0; ai < ins->args.n; ai++) {
+            Inst* a = ins->args[ai];
+            addArg(ni, iMap.count(a) ? iMap[a] : a);
+          }
+        }
+      }
+    }
+    Block* peelH = clB[H];
+    std::vector<Block*> extPreds;
+    for (u32 pi = 0; pi < H->preds.n; pi++) {
+      Block* p = H->preds[pi];
+      if (!inL[bId[p]] && !clB.count(p)) {
+        bool isNewPeel = false;
+        for (const auto& kv : clB)
+          if (kv.second == p) {
+            isNewPeel = true;
+            break;
+          }
+        if (!isNewPeel)
+          extPreds.push_back(p);
+      }
+    }
+    for (Block* p : extPreds) {
+      Inst* t = p->term();
+      if (t) {
+        if (t->tgt[0] == H)
+          t->tgt[0] = peelH;
+        if (t->op == Op::CondBr && t->tgt[1] == H)
+          t->tgt[1] = peelH;
+      }
+      for (u32 si = 0; si < p->succs.n; si++)
+        if (p->succs[si] == H)
+          p->succs[si] = peelH;
+      for (u32 pi = 0; pi < H->preds.n; pi++)
+        if (H->preds[pi] == p) {
+          for (u32 k = pi + 1; k < H->preds.n; k++)
+            H->preds[k - 1] = H->preds[k];
+          H->preds.n--;
+          peelH->preds.push(p);
+          break;
+        }
+    }
+    break;
+  }
+}
 
 // Shared fixed-width IT_VF64 SIMD helpers
 alignas(64) inline constexpr double kVmVecRampF64[8] = {0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
@@ -1064,28 +1779,31 @@ private:
           StrBuf err;
           job->opt.stop = &stop_;
           JitCodeCache* dstCache = job->codeCache ? job->codeCache : (job->tier <= 1 ? &coldCache : &cache);
-          bool compiledOk = false;
-          if (job->singleFuncFast && !job->opt.verifyIr && !job->opt.dumpIr && !job->opt.debug &&
-              (job->opt.tierFast || job->opt.baseline)) {
-            IRFunc* singleF = nullptr;
-            for (u32 fi = 0; fi < job->M->funcs.n; fi++)
-              if (job->M->funcs[fi] && job->M->funcs[fi]->blocks.n) {
-                if (singleF) {
-                  singleF = nullptr;
-                  break;
+          bool compiledOk = vmWithStack([&] {
+            bool ok = false;
+            if (job->singleFuncFast && !job->opt.verifyIr && !job->opt.dumpIr && !job->opt.debug &&
+                (job->opt.tierFast || job->opt.baseline)) {
+              IRFunc* singleF = nullptr;
+              for (u32 fi = 0; fi < job->M->funcs.n; fi++)
+                if (job->M->funcs[fi] && job->M->funcs[fi]->blocks.n) {
+                  if (singleF) {
+                    singleF = nullptr;
+                    break;
+                  }
+                  singleF = job->M->funcs[fi];
                 }
-                singleF = job->M->funcs[fi];
+              if (singleF) {
+                if (!job->opt.contract)
+                  singleF->contract = 0;
+                int sfOpt = job->opt.tierFast ? -2 : -1;
+                if (jitCompileFunc(*job->M, singleF, *T, res->obj, sfOpt))
+                  ok = loadSingleFuncTrapped(res->img, res->obj, *T, &job->syms, dstCache, &err);
               }
-            if (singleF) {
-              if (!job->opt.contract)
-                singleF->contract = 0;
-              int sfOpt = job->opt.tierFast ? -2 : -1;
-              if (jitCompileFunc(*job->M, singleF, *T, res->obj, sfOpt))
-                compiledOk = loadSingleFuncTrapped(res->img, res->obj, *T, &job->syms, dstCache, &err);
             }
-          }
-          if (!compiledOk)
-            compiledOk = jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, dstCache);
+            if (!ok)
+              ok = jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, dstCache);
+            return ok;
+          });
           if (compiledOk) {
             if (job->compiled)
               job->compiled(*job->M, res->obj, res->user.get());

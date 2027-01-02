@@ -585,16 +585,8 @@ static uintptr_t gMainStackBottom = 0;
 static uintptr_t gMainStackLimit = 0;
 static thread_local InterpFrame* gInterpTop = nullptr;
 
-__attribute__((noinline)) static std::string i64ToStr(int64_t v) {
-  std::string s;
-  vmAppendInt64(v, s);
-  return s;
-}
-__attribute__((noinline)) static std::string u64ToStr(uint64_t v) {
-  std::string s;
-  vmAppendU64(v, s);
-  return s;
-}
+static inline std::string i64ToStr(int64_t v) { return vmI64Str(v); }
+static inline std::string u64ToStr(uint64_t v) { return vmU64Str(v); }
 static thread_local ExcFrame* gExcTop = nullptr;
 static thread_local JHeader* gPendingExc = nullptr;
 static thread_local JHeader* gCurThread = nullptr;
@@ -678,14 +670,10 @@ struct GcHeap {
   std::vector<JHeader*> weakRefs;
   std::vector<JHeader*> gcMarkQ;
   std::unordered_map<std::string, JHeader*> internedStrings;
-  struct ShortSubEnt {
-    uint64_t tag;
-    JHeader* str;
-  };
-  static_assert(sizeof(ShortSubEnt) == 16 && offsetof(ShortSubEnt, tag) == 0 && offsetof(ShortSubEnt, str) == 8, "ShortSubEnt layout");
   static constexpr uint32_t kShortSubCacheBits = 13;
   static constexpr size_t kShortSubMaxLen = 23;
-  VmDirectCache<ShortSubEnt, kShortSubCacheBits> shortSubCache;
+  using ShortSubCache = VmShortStrCache<JHeader, kShortSubCacheBits>;
+  ShortSubCache shortSubCache;
   JHeader* emptyStr = nullptr;
   static constexpr size_t kMinGcThreshold = 8 * 1024 * 1024;
   static constexpr size_t kMaxGcThreshold = 256 * 1024 * 1024;
@@ -773,7 +761,7 @@ struct GcHeap {
       sh = emptySlabs.back();
       emptySlabs.pop_back();
     } else {
-      void* mem = aligned_alloc(kSlabSize, kSlabSize);
+      void* mem = vmAllocChunk(kSlabSize, kSlabSize);
       if (!mem)
         exit(1);
       sh = (SlabHeader*)mem;
@@ -998,7 +986,7 @@ struct GcHeap {
     nativeHandles.clear();
     weakRefs.clear();
     for (SlabHeader* sh : slabs)
-      free(sh);
+      vmFreeChunk(sh, kSlabSize);
     slabs.clear();
     emptySlabs.clear();
     for (LargeObj& lo : largeObjs)
@@ -1715,6 +1703,7 @@ struct JvmRuntime {
   VmTrapScope trapScope;
   VmDiskCache diskCache;
   VmProfile diskProf;
+  VmPatchIndex patchIdx;
   JitImage* mainJitImg = nullptr;
   uint64_t chaEpoch = 1;
   ~JvmRuntime() {
@@ -1788,12 +1777,7 @@ struct JvmRuntime {
         m->jitFn = ex.ptr;
         m->jitTier = res->tier;
         added.push_back({(uintptr_t)ex.ptr, 0, m->owner, m});
-        if (mainJitImg)
-          mainJitImg->patchCall(ex.name.c_str(), ex.ptr);
-        for (auto& oj : extraJits)
-          oj->img.patchCall(ex.name.c_str(), ex.ptr);
-        for (auto& ab : asyncBundles)
-          ab->img.patchCall(ex.name.c_str(), ex.ptr);
+        patchIdx.patch(ex.name.c_str(), ex.ptr);
       }
       if (!added.empty()) {
         std::sort(added.begin(), added.end(), [](const JitFrameRange& a, const JitFrameRange& b) { return a.lo < b.lo; });
@@ -1806,6 +1790,7 @@ struct JvmRuntime {
       trapScope.registerImage(res->img, res->obj);
       if (res->obj.patchSites.n)
         patchRegistry.registerImage(res->img, res->obj);
+      patchIdx.index(res->img);
       asyncBundles.push_back(std::move(res));
     }
     refreshDispatchTables();
@@ -4300,34 +4285,28 @@ __attribute__((noinline)) void GcHeap::collect() {
   volatile size_t prevAlloc = bytesSinceGc;
   bytesSinceGc = 0;
 
-  // Flush callee-saved registers onto C stack and capture them for precise safepoint unwinding.
-  jmp_buf regs;
-  setjmp(regs);
-  VmCpuRegs initRegs;
-  vmCaptureCalleeSavedRegs(initRegs);
-  volatile uintptr_t sp = (uintptr_t)&regs;
-
   std::vector<JHeader*>& wl = gcMarkQ;
   wl.clear();
   if (wl.capacity() < 8192)
     wl.reserve(8192);
 
   // 1. Hybrid stack scan: precise Op::Safepoint stackmaps on JIT frames, conservative fallback on C++ frames.
-  uintptr_t spVal = sp;
-  uintptr_t lo = std::min<uintptr_t>(spVal, gStackBottom);
-  uintptr_t hi = std::max<uintptr_t>(spVal, gStackBottom);
-  lo &= ~(uintptr_t)(sizeof(uintptr_t) - 1);
   if (gRt && gRt->safepoints.hasAny()) {
+    jmp_buf regs;
+    setjmp(regs);
+    VmCpuRegs initRegs;
+    vmCaptureCalleeSavedRegs(initRegs);
+    volatile uintptr_t sp = (uintptr_t)&regs;
+    uintptr_t spVal = sp;
+    uintptr_t lo = std::min<uintptr_t>(spVal, gStackBottom);
+    uintptr_t hi = std::max<uintptr_t>(spVal, gStackBottom);
+    lo &= ~(uintptr_t)(sizeof(uintptr_t) - 1);
     gRt->safepoints.scanStackHybrid(
         lo, hi, initRegs,
         [&](uint64_t root) { markAddr((uintptr_t)root, wl); },
         [&](uintptr_t word) { markAddr(word, wl); });
   } else {
-    for (uintptr_t p = lo; p + sizeof(uintptr_t) <= hi; p += sizeof(uintptr_t)) {
-      uintptr_t word = 0;
-      memcpy(&word, (const void*)p, sizeof(word));
-      markAddr(word, wl);
-    }
+    vmScanCStack(gStackBottom, [&](uintptr_t word) { markAddr(word, wl); });
   }
 
   // 2. Exact roots: interpreter frames, globals, caches, statics, interned strings, Class objects.
@@ -4459,8 +4438,8 @@ __attribute__((noinline)) void GcHeap::collect() {
       h = next;
     }
   }
-  for (ShortSubEnt& e : shortSubCache.entries)
-    if (e.str && !isMarked(e.str))
+  for (auto& e : shortSubCache.entries)
+    if (e.val && !isMarked(e.val))
       e = {};
 
   // Clear unreachable WeakReference / SoftReference referents after marking completes.
@@ -4519,7 +4498,7 @@ __attribute__((noinline)) void GcHeap::collect() {
         emptySlabs.push_back(sh);
         keptSlabs.push_back(sh);
       } else
-        free(sh);
+        vmFreeChunk(sh, kSlabSize);
       continue;
     }
     if (!sh->hasMarks) {
@@ -4529,7 +4508,7 @@ __attribute__((noinline)) void GcHeap::collect() {
         emptySlabs.push_back(sh);
         keptSlabs.push_back(sh);
       } else
-        free(sh);
+        vmFreeChunk(sh, kSlabSize);
       continue;
     }
     sh->hasMarks = 0;
@@ -4543,15 +4522,7 @@ __attribute__((noinline)) void GcHeap::collect() {
       if (!a)
         continue;
       lastLiveWord = w;
-      if (a == ~0ULL) {
-        liveSlots += 64;
-        continue;
-      }
-      // Inline SWAR popcount avoids out-of-line libgcc __popcountdi2 calls.
-      a -= (a >> 1) & 0x5555555555555555ULL;
-      a = (a & 0x3333333333333333ULL) + ((a >> 2) & 0x3333333333333333ULL);
-      a = (a + (a >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
-      liveSlots += (uint32_t)((a * 0x0101010101010101ULL) >> 56);
+      liveSlots += (a == ~0ULL) ? 64u : vmPopcnt64(a);
     }
     if (liveSlots == 0) {
       sh->slotSize = 0;
@@ -4560,7 +4531,7 @@ __attribute__((noinline)) void GcHeap::collect() {
         emptySlabs.push_back(sh);
         keptSlabs.push_back(sh);
       } else
-        free(sh);
+        vmFreeChunk(sh, kSlabSize);
       continue;
     }
     // Reclaim trailing dead slots directly into bump space instead of linking FreeNodes.
@@ -4719,75 +4690,24 @@ static void* jvmStrSubShort(const char* p, int32_t n) {
   if (__builtin_expect(gMultiThreaded.load(std::memory_order_acquire) || len > GcHeap::kShortSubMaxLen, 0))
     return jvmNewStringWithHash(p, len);
   if (len <= 7) {
-    uint64_t w = 0;
-    if (len >= 4) {
-      uint32_t w0 = 0, w1 = 0;
-      memcpy(&w0, p, 4);
-      memcpy(&w1, p + len - 4, 4);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      w = ((uint64_t)w0 << ((len - 4u) * 8u)) | (uint64_t)w1;
-#else
-      w = (uint64_t)w0 | ((uint64_t)w1 << ((len - 4u) * 8u));
-#endif
-    } else {
-      const uint8_t* b = (const uint8_t*)p;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-      w = (uint64_t)b[0];
-      if (len >= 2)
-        w = (w << 8) | (uint64_t)b[1];
-      if (len == 3)
-        w = (w << 8) | (uint64_t)b[2];
-#else
-      w = (uint64_t)b[0];
-      if (len >= 2)
-        w |= (uint64_t)b[1] << 8;
-      if (len == 3)
-        w |= (uint64_t)b[2] << 16;
-#endif
-    }
-    uint64_t tag = w | ((uint64_t)len << 56);
-    size_t ci = (size_t)((tag * 0x9e3779b97f4a7c15ULL) >> (64 - GcHeap::kShortSubCacheBits));
-    GcHeap::ShortSubEnt& ent = gHeap.shortSubCache.entries[ci];
-    if (ent.tag == tag && ent.str)
-      return ent.str;
+    uint64_t tag = vmShortStrKey(p, len);
+    GcHeap::ShortSubCache::Entry& ent = gHeap.shortSubCache.atKey(tag);
+    if (ent.key == tag && ent.val)
+      return ent.val;
     JHeader* ns = jvmNewStringWithHash(p, len);
-    gHeap.shortSubCache.entries[ci] = {tag, ns};
+    ent = {tag, ns};
     return ns;
   }
-  uint64_t h64 = 0;
-  if (len <= 8) {
-    uint64_t w = 0;
-    if (len >= 4) {
-      uint32_t w0 = 0, w1 = 0;
-      memcpy(&w0, p, 4);
-      memcpy(&w1, p + len - 4, 4);
-      w = (uint64_t)w0 | ((uint64_t)w1 << 32);
-    } else {
-      const uint8_t* b = (const uint8_t*)p;
-      w = (uint64_t)b[0] | ((uint64_t)b[len >> 1] << 8) | ((uint64_t)b[len - 1] << 16);
-    }
-    h64 = vmWyMix64(w ^ (0xbf58476d1ce4e5b9ULL + (uint64_t)len), 0x94d049bb133111ebULL);
-  } else if (len <= 16) {
-    uint64_t w0 = 0, w1 = 0;
-    memcpy(&w0, p, 8);
-    memcpy(&w1, p + len - 8, 8);
-    h64 = vmWyMix64(w0 ^ (0xbf58476d1ce4e5b9ULL + (uint64_t)len), w1 ^ 0x94d049bb133111ebULL);
-  } else {
-    uint64_t w0 = 0, w1 = 0, w2 = 0;
-    memcpy(&w0, p, 8);
-    memcpy(&w1, p + 8, 8);
-    memcpy(&w2, p + len - 8, 8);
-    h64 = vmWyMix64(vmWyMix64(w0 ^ (0xbf58476d1ce4e5b9ULL + (uint64_t)len), w1 ^ 0x94d049bb133111ebULL), w2 ^ 0x9e3779b97f4a7c15ULL);
-  }
+  uint64_t h64 = vmHashBytes64(p, len);
   uint64_t tag = (h64 & 0x00ffffffffffffffULL) | ((uint64_t)len << 56);
   size_t ci = (size_t)(h64 >> (64 - GcHeap::kShortSubCacheBits));
-  GcHeap::ShortSubEnt& ent = gHeap.shortSubCache.entries[ci];
-  if (ent.tag == tag && ent.str && vmStrBytesEq(jstrData(ent.str), p, len))
-    return ent.str;
+  GcHeap::ShortSubCache::Entry& ent = gHeap.shortSubCache.entries[ci];
+  if (ent.key == tag && ent.val && vmStrBytesEq(jstrData(ent.val), p, len))
+    return ent.val;
   char tmp[GcHeap::kShortSubMaxLen];
   memcpy(tmp, p, len);
   JHeader* ns = jvmNewStringWithHash(tmp, len);
-  gHeap.shortSubCache.entries[ci] = {tag, ns};
+  ent = {tag, ns};
   return ns;
 }
 
@@ -39350,44 +39270,10 @@ struct JvmJit {
     return c;
   }
 
-  [[gnu::noinline, gnu::cold]] u32 internCallSig(u8 retTy, const std::vector<u8>& paramTys) {
+  u32 internCallSig(u8 retTy, const std::vector<u8>& paramTys) {
     if (gRt)
       return gRt->compileCache.internSig(M, retTy, paramTys.data(), (u32)paramTys.size());
-    auto scalarArg = [&](AbiArg& a, u8 ty) {
-      a.ty = ty;
-      if (ty == IT_VOID)
-        a.size = 0;
-      else if (isFloatTy(ty))
-        a.size = floatBits(ty) / 8;
-      else if (ty == IT_I64)
-        a.size = 8;
-      else if (ty == IT_I32)
-        a.size = 4;
-      else
-        a.size = M.wordBits / 8;
-    };
-    Vec<AbiArg> params;
-    params.resize((u32)paramTys.size());
-    for (u32 k = 0; k < (u32)paramTys.size(); k++)
-      scalarArg(params[k], paramTys[k]);
-    AbiArg ret;
-    scalarArg(ret, retTy);
-    AbiSig sig;
-    abiSignature(M, params, ret, sig);
-    CallSig cs;
-    cs.locs = std::move(sig.locs);
-    cs.rets = std::move(sig.rets);
-    cs.locFirst = std::move(sig.locFirst);
-    if (retTy != IT_VOID)
-      cs.retTy.push(retTy);
-    cs.argStack = sig.argStack;
-    cs.pop = sig.pop;
-    for (u32 i = 0; i < M.sigs.n; i++)
-      if (sameCallSig(M.sigs[i], cs))
-        return i;
-    u32 idx = M.sigs.n;
-    M.sigs.push(std::move(cs));
-    return idx;
+    return vmInternCallSig(M, retTy, paramTys);
   }
   [[gnu::noinline, gnu::cold]] static Inst* irArrElemPtr(const VmIRBuilder& irB, Block* b, Inst* arr, Inst* idx, u32 sh) {
     Inst* data = irB.bin(b, Op::Add, IT_W, arr, irB.cW(b, (i64)sizeof(JHeader)));
@@ -45512,21 +45398,10 @@ struct JvmJit {
                     Block *shortProbeB = f->newBlock(nullptr), *shortHitB = f->newBlock(nullptr);
                     Inst* can1_7 = irB.bin(chkShortB, Op::And, IT_W, irB.bin(chkShortB, Op::And, IT_W, irB.cmp(chkShortB, Op::LtS, irB.cW(chkShortB, 0), subLen), irB.cmp(chkShortB, Op::LeS, subLen, irB.cW(chkShortB, 7))), irB.cmp(chkShortB, Op::LeS, irB.bin(chkShortB, Op::Add, IT_W, ca[1], irB.cW(chkShortB, 8)), lenV));
                     irB.condBr(chkShortB, can1_7, shortProbeB, shortCallB, VM_PROB_LIKELY);
-                    Inst* raw = irB.ld(shortProbeB, srcP, IT_W, TC_ANY, 8, false);
-                    raw->aux = 1;
-                    raw->tc = TC_RO;
-                    Inst* sh = irB.bin(shortProbeB, Op::Sub, IT_W, irB.cW(shortProbeB, 64), irB.bin(shortProbeB, Op::Shl, IT_W, subLen, irB.cW(shortProbeB, 3)));
-                    Inst* bytes = M.bigEndian
-                                      ? f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc, raw, sh)
-                                      : irB.bin(shortProbeB, Op::And, IT_W, raw, f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc, irB.cW(shortProbeB, -1), sh));
-                    Inst* key = irB.bin(shortProbeB, Op::Or, IT_W, bytes, irB.bin(shortProbeB, Op::Shl, IT_W, subLen, irB.cW(shortProbeB, 56)));
-                    Inst* ci = f->emitEnd(shortProbeB, Op::ShrL, IT_W, IRFunc::zeroLoc,
-                                          irB.bin(shortProbeB, Op::Mul, IT_W, key, irB.cW(shortProbeB, (i64)0x9e3779b97f4a7c15ULL)),
-                                          irB.cW(shortProbeB, 64 - GcHeap::kShortSubCacheBits));
-                    Inst* ep = irB.bin(shortProbeB, Op::Add, IT_W, irB.cW(shortProbeB, (intptr_t)&gHeap.shortSubCache.entries[0]), irB.bin(shortProbeB, Op::Shl, IT_W, ci, irB.cW(shortProbeB, 4)));
-                    Inst* etag = irB.ld(shortProbeB, ep, IT_W, kTcSubCache, 8, false);
-                    irB.condBr(shortProbeB, irB.cmp(shortProbeB, Op::Eq, etag, key), shortHitB, shortCallB, VM_PROB_LIKELY);
-                    Inst* hitS = irB.ldOff(shortHitB, ep, (i64)offsetof(GcHeap::ShortSubEnt, str), IT_W, kTcSubCache, 8, false);
+                    Inst* hitS = irB.emitShortStrProbe(shortProbeB, srcP, subLen, &gHeap.shortSubCache.entries[0],
+                                                       GcHeap::kShortSubCacheBits,
+                                                       (u32)offsetof(GcHeap::ShortSubCache::Entry, val), kTcSubCache,
+                                                       shortHitB, shortCallB, VM_PROB_LIKELY, M.bigEndian);
                     storeTo(shortHitB, resSlot, hitS);
                     irB.br(shortHitB, joinB);
                   }
@@ -50021,31 +49896,30 @@ struct JvmJit {
       opt.strictAlias = 1;
       opt.verifyIr = verifyIr;
       opt.dumpIr = dumpIr;
+      vmRegLegalizeHelpers(M, hostSyms, *T);
       StrBuf err;
-      bool compileOk = false;
-      if (rt.diskCache.enabled()) {
-        static const char* const kSafeJvmSyms[] = {
-            "jvm_new_array", "jvm_throw_oob", "jvm_check_stack", "jvm_frem", "jvm_drem",
-            "jvm_fma",       "jvm_fmaf",      "jvm_sin",         "jvm_cos",  "jvm_tan",
-            "jvm_asin",      "jvm_acos",      "jvm_atan",        "jvm_atan2", "jvm_exp",
-            "jvm_log",       "jvm_log10",     "jvm_pow",         "jvm_hypot", "jvm_cbrt",
-            "jvm_sinh",      "jvm_cosh",      "jvm_tanh",        "jvm_expm1", "jvm_log1p",
-            "jvm_rint",      "jvm_floor",     "jvm_ceil",        "jvm_f2i_sat", "jvm_f2l_sat",
-            "jvm_d2i_sat",   "jvm_d2l_sat",   "jvm_box_i",       "jvm_box_l", "jvm_box_d",
-            "jvm_str_hash",  "jvm_obj_hashcode", "jvm_arraycopy"};
-        std::unordered_set<Sym> safeSyms;
-        for (const char* sn : kSafeJvmSyms)
-          safeSyms.insert(strtab.intern(sn));
-        bool reloc = VmDiskCache::isModuleRelocatable(M, safeSyms);
-        if (reloc) {
-          uint64_t kh = VmDiskCache::hashIRModule(M, *T, opt, &hostSyms);
-          compileOk = rt.diskCache.compileOrLoad("jvm", kh, M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot, true);
-        } else {
-          compileOk = jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot);
+      bool compileOk = vmWithStack([&] {
+        if (rt.diskCache.enabled()) {
+          static const char* const kSafeJvmSyms[] = {
+              "jvm_new_array", "jvm_throw_oob", "jvm_check_stack", "jvm_frem", "jvm_drem",
+              "jvm_fma",       "jvm_fmaf",      "jvm_sin",         "jvm_cos",  "jvm_tan",
+              "jvm_asin",      "jvm_acos",      "jvm_atan",        "jvm_atan2", "jvm_exp",
+              "jvm_log",       "jvm_log10",     "jvm_pow",         "jvm_hypot", "jvm_cbrt",
+              "jvm_sinh",      "jvm_cosh",      "jvm_tanh",        "jvm_expm1", "jvm_log1p",
+              "jvm_rint",      "jvm_floor",     "jvm_ceil",        "jvm_f2i_sat", "jvm_f2l_sat",
+              "jvm_d2i_sat",   "jvm_d2l_sat",   "jvm_box_i",       "jvm_box_l", "jvm_box_d",
+              "jvm_str_hash",  "jvm_obj_hashcode", "jvm_arraycopy"};
+          std::unordered_set<Sym> safeSyms;
+          for (const char* sn : kSafeJvmSyms)
+            safeSyms.insert(strtab.intern(sn));
+          bool reloc = VmDiskCache::isModuleRelocatable(M, safeSyms);
+          if (reloc) {
+            uint64_t kh = VmDiskCache::hashIRModule(M, *T, opt, &hostSyms);
+            return rt.diskCache.compileOrLoad("jvm", kh, M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot, true);
+          }
         }
-      } else {
-        compileOk = jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot);
-      }
+        return jitCompileIR(M, *T, opt, outImg, outObj, &err, &hostSyms, nullptr, &rt.codeArenas.hot);
+      });
       if (!compileOk) {
         for (size_t ci = 0; ci < rt.classes.size(); ci++)
           for (auto& m : rt.classes[ci]->methods)
@@ -50058,6 +49932,7 @@ struct JvmJit {
         return fprintf(stderr, "jvm: jitCompileIR failed: %s\n", err.c_str()), false;
       }
       rt.safepoints.registerImage(outImg, outObj);
+      rt.patchIdx.index(outImg);
       if (!pendingOnly) {
         rt.mainJitImg = &outImg;
         mainTrapHandle.registerFrom(outImg, outObj);
@@ -50130,17 +50005,22 @@ struct JvmJit {
       fopt.strictAlias = 1;
       fopt.verifyIr = verifyIr;
       fopt.dumpIr = dumpIr;
+      vmRegLegalizeHelpers(fj.M, fj.hostSyms, *T);
       StrBuf ferr;
-      bool fastOk = false;
-      if (fopt.tierFast) {
-        if (IRFunc* sf = vmFindSingleDefinedFunc(fj.M))
-          fastOk = vmCompileSingleFunc(rt.compileCache, fj.M, sf, oj->img, -2, &fj.hostSyms, &rt.codeArenas.cold,
-                                       &oj->obj, true, true, &ferr);
-      }
-      if (!fastOk)
-        fastOk = jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms, nullptr, &rt.codeArenas.cold);
+      bool fastOk = vmWithStack([&] {
+        bool ok = false;
+        if (fopt.tierFast) {
+          if (IRFunc* sf = vmFindSingleDefinedFunc(fj.M))
+            ok = vmCompileSingleFunc(rt.compileCache, fj.M, sf, oj->img, -2, &fj.hostSyms, &rt.codeArenas.cold,
+                                     &oj->obj, true, true, &ferr);
+        }
+        if (!ok)
+          ok = jitCompileIR(fj.M, *T, fopt, oj->img, oj->obj, &ferr, &fj.hostSyms, nullptr, &rt.codeArenas.cold);
+        return ok;
+      });
       if (fastOk) {
         oj->trapHandle.registerFrom(oj->img, oj->obj);
+        rt.patchIdx.index(oj->img);
         std::vector<JitFrameRange> fadded;
         for (auto& cm : fastTierMethods)
           if (cm.second->irFuncIdx != ~0u) {
@@ -50174,8 +50054,10 @@ struct JvmJit {
 
   ~JvmJit() {
     mainTrapHandle.reset();
-    if (gRt && gRt->mainJitImg == &img)
+    if (gRt && gRt->mainJitImg == &img) {
+      gRt->patchIdx.unindex(img);
       gRt->mainJitImg = nullptr;
+    }
   }
   bool compile(JvmRuntime& rt, bool verifyIr, bool dumpIr) {
     return compileInto(rt, img, obj, verifyIr, dumpIr, false);
@@ -50404,6 +50286,7 @@ struct JvmJit {
   }
   if (!ok)
     return;
+  vmRegLegalizeHelpers(aj.M, aj.hostSyms, *T);
   m->asyncQueued = true;
   auto job = std::make_unique<VmAsyncJob>();
   job->epoch = chaEpoch;
@@ -50456,32 +50339,12 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   std::unique_ptr<IRModule> Mptr = std::make_unique<IRModule>();
   IRModule& M = *Mptr;
   vmInitModule(M, *T);
-  const u32 wordBytes = M.wordBits / 8;
-  auto abiArg = [&](u8 ty) {
-    AbiArg a;
-    a.ty = ty;
-    a.size = ty == IT_VOID ? 0 : ty == IT_F32 ? 4
-                             : ty == IT_F64   ? 8
-                                              : wordBytes;
-    return a;
-  };
-  Vec<AbiArg> ps;
+  std::vector<u8> pTys;
   if (!m->isStatic)
-    ps.push(abiArg(IT_W));
+    pTys.push_back(IT_W);
   for (JType pt : m->params)
-    ps.push(abiArg(toIRType(pt)));
-  AbiArg retA = abiArg(toIRType(m->ret));
-  AbiSig asig;
-  abiSignature(M, ps, retA, asig);
-  CallSig& cs = M.sigs.add();
-  cs.locs = std::move(asig.locs);
-  cs.rets = std::move(asig.rets);
-  cs.locFirst = std::move(asig.locFirst);
-  if (m->ret != JT_VOID)
-    cs.retTy.push(toIRType(m->ret));
-  cs.argStack = asig.argStack;
-  cs.pop = asig.pop;
-  const u32 sigIdx = M.sigs.n - 1;
+    pTys.push_back(toIRType(pt));
+  const u32 sigIdx = rt.compileCache.internSig(M, toIRType(m->ret), pTys.data(), (u32)pTys.size());
 
   IRFunc* tf = vmAddIRFunc(M, "_tramp", IT_W, {IT_W, IT_W}, true);
   Block* tb = tf->newBlock(nullptr);
@@ -50489,7 +50352,7 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   Inst* fnPtr = irB.arg(tb, 0, IT_W);
   Inst* argsPtr = irB.arg(tb, 1, IT_W);
   std::vector<Inst*> cargs;
-  cargs.reserve(ps.n);
+  cargs.reserve(pTys.size());
   size_t ai = 0;
   if (!m->isStatic) {
     cargs.push_back(irB.ld(tb, argsPtr, IT_W, TC_ANY, 8));
@@ -50515,15 +50378,18 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   irB.ret(tb, rv);
   auto oj = std::make_unique<JvmRuntime::OwnedJit>();
   StrBuf err;
-  bool trampOk = false;
-  if (!rt.jitVerifyIr && !rt.jitDumpIr)
-    trampOk = vmCompileSingleFunc(rt.compileCache, M, tf, oj->img, -2, nullptr, &rt.codeArenas.cold, &oj->obj, true, true, &err);
-  if (!trampOk) {
-    CompileOptions opt;
-    opt.optLevel = 1;
-    opt.verifyIr = rt.jitVerifyIr;
-    trampOk = jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, nullptr, nullptr, &rt.codeArenas.cold);
-  }
+  bool trampOk = vmWithStack([&] {
+    bool ok = false;
+    if (!rt.jitVerifyIr && !rt.jitDumpIr)
+      ok = vmCompileSingleFunc(rt.compileCache, M, tf, oj->img, -2, nullptr, &rt.codeArenas.cold, &oj->obj, true, true, &err);
+    if (!ok) {
+      CompileOptions opt;
+      opt.optLevel = 1;
+      opt.verifyIr = rt.jitVerifyIr;
+      ok = jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, nullptr, nullptr, &rt.codeArenas.cold);
+    }
+    return ok;
+  });
   if (!trampOk)
     return nullptr;
   void* tr = oj->img.lookup(oj->obj, "_tramp");

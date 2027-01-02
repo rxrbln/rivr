@@ -2818,15 +2818,8 @@ struct JSRuntime : JSIntrinsics {
     }
   };
   StrLitTable strLitPool;
-  struct ShortStrEnt {
-    u64 key;
-    JSString* s;
-#if UINTPTR_MAX <= 0xFFFFFFFFu
-    u32 pad32;
-#endif
-  };
-  static_assert(sizeof(ShortStrEnt) == 16, "ShortStrEnt must be 16 bytes");
-  using ShortStrCache = VmDirectCache<ShortStrEnt, 13>;
+  using ShortStrCache = VmShortStrCache<JSString, 13>;
+  using ShortStrEnt = ShortStrCache::Entry;
   JSString* emptyStr = nullptr;
   JSString* asciiStrs[256] = {};
   u32 numPropIds[256];
@@ -3267,7 +3260,7 @@ struct JSRuntime : JSIntrinsics {
   void ensureMegaStubs();
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
-  std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
+  VmPatchIndex patchIdx;
   std::vector<JSVal> jitPinnedRoots;
   JSVal settleFns[2] = {JS_UNDEF, JS_UNDEF};  // what asynchronous functions that never wait call, see emitSettled()
   JSVal settleFn(JSNativeFn how);
@@ -4843,13 +4836,15 @@ struct JSRuntime : JSIntrinsics {
         GC_LIVE, GC_MARK | GC_PIN, GC_MARK, [](Upval& u) { u.val = JS_UNDEF; }, [](const Upval&, u32) { return false; },
         buildFree, gcSweepSticky, !gcSweepSticky);
   }
-  // Whether the free list has cells from the holes of an old chunk
-  template <class Pool, class Sweep>
-  bool refillFromHoles(Pool& pool, Sweep&& sweep) {
+  // Whether the free list or bump tail has cells from the holes of an old chunk
+  template <class Pool, class T, class Sweep>
+  T* takeFromHoles(Pool& pool, T*& start, T*& bump, T*& end, Sweep&& sweep) {
     if (!pool.sweepHoles())
-      return false;
+      return nullptr;
     allocSinceGC += sweep();
-    return pool.freeList != nullptr;
+    if (pool.freeList)
+      return pool.popFree();
+    return pool.takeBumpTail(start, bump, end) ? bump++ : nullptr;
   }
   void finishAllLazySweeps();
   // Cells and buffers of what has died since the last collection
@@ -4876,7 +4871,7 @@ struct JSRuntime : JSIntrinsics {
   }
   // A buffer of `take`. If the system has no memory for it, then from what lies free in the pools, or an error
   template <class F>
-  inline auto buffer(F&& take) -> decltype(take()) {
+  inline auto buffer(F&& take, bool mayCollect = false) -> decltype(take()) {
     auto p = take();
     if (__builtin_expect(!p, 0)) {
       sweepAll();
@@ -4886,21 +4881,30 @@ struct JSRuntime : JSIntrinsics {
       single(true);
       p = take();
       single(false);
+      if (!p && mayCollect) {
+        collectGC(true);
+        sweepAll();
+        releasePools(true);
+        releaseBuffers();
+        single(true);
+        p = take();
+        single(false);
+      }
       if (!p)
         throwOutOfMemory();
     }
     return p;
   }
   template <class T>
-  inline T* mallocBuffer(size_t bytes) {
-    return (T*)buffer([&] { return std::malloc(bytes); });
+  inline T* mallocBuffer(size_t bytes, bool mayCollect = false) {
+    return (T*)buffer([&] { return std::malloc(bytes); }, mayCollect);
   }
   // The system has no memory for a further chunk of a pool: takes a cell that is free again, or reports the error. Where
   // the caller has given its roots it collects for that, once: if that frees few cells, the next ones would do it again
   template <class Pool, class T>
   [[gnu::noinline, gnu::cold]] T* cellWithoutChunk(Pool& pool, T*& start, T*& bump, T*& end, bool mayCollect) {
     const auto hasFree = [&](size_t want) {
-      size_t n = pool.nEmpty() * Pool::CHUNK + (size_t)(end - bump);
+      size_t n = pool.nEmpty() * Pool::CHUNK + pool.tailFreeSlots() + (size_t)(end - bump);
       for (const T* c = pool.freeList; c && n < want; c = c->nextFree)
         n++;
       return n >= want;
@@ -4919,6 +4923,8 @@ struct JSRuntime : JSIntrinsics {
       return bump++;
     if (pool.freeList)
       return pool.popFree();
+    if (pool.takeBumpTail(start, bump, end))
+      return bump++;
     start = bump = pool.allocChunk();
     end = bump + pool.chunkSize();
     return bump++;
@@ -5564,7 +5570,7 @@ struct JSRuntime : JSIntrinsics {
     a->flags |= arrValFlags(v);
     wbArrVal(a, v);
   }
-  void arrEnsure(JSArray* a, u32 need);
+  void arrEnsure(JSArray* a, u32 need, bool mayCollect = false);
   JSObject* typedNamedProps(JSTypedArray* t);
   void setRealm(JSTypedArray* t) {
     t->flags |= realmBits();
@@ -12590,44 +12596,8 @@ JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintptr_t aux
 inline JSVal js_coerce_sloppy_this(JSRuntime* rt, JSVal tv) { return rt->coerceSloppyThis(tv); }
 inline JSVal js_delelem(JSRuntime* rt, JSVal o, JSVal i, uintptr_t strict) { return rt->delElem(o, i, strict != 0); }
 inline double js_tonum(JSRuntime* rt, JSVal v) { return rt->toNumberVal(v); }
-inline u64 loadSmallBytes(const char* p, u32 n) {
-  if (n == 0)
-    return 0;
-  u64 w = 0;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  if (n >= 4) {
-    u32 hi = 0;
-    memcpy(&hi, p, 4);
-    w = (u64)hi << ((n - 4u) * 8u);
-    for (u32 i = 4; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << ((n - 1u - i) * 8u);
-  } else {
-    for (u32 i = 0; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << ((n - 1u - i) * 8u);
-  }
-#else
-  if (n >= 4) {
-    u32 lo = 0;
-    memcpy(&lo, p, 4);
-    w = lo;
-    for (u32 i = 4; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << (i * 8u);
-  } else {
-    for (u32 i = 0; i < n; i++)
-      w |= (u64)(uint8_t)p[i] << (i * 8u);
-  }
-#endif
-  return w;
-}
-inline u64 combineSmallBytes(u64 wa, u32 na, u64 wb, u32 nb) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  (void)na;
-  return (wa << (nb * 8u)) | wb;
-#else
-  (void)nb;
-  return wa | (wb << (na * 8u));
-#endif
-}
+inline u64 loadSmallBytes(const char* p, u32 n) { return vmLoadSmallBytes(p, n); }
+inline u64 combineSmallBytes(u64 wa, u32 na, u64 wb, u32 nb) { return vmCombineSmallBytes(wa, na, wb, nb); }
 inline void storeSmallNum4(char* dst, u64 nw, u32 nlen) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
   u32 w32 = (u32)(nw << ((4u - nlen) * 8u));
@@ -16391,40 +16361,8 @@ private:
 };
 
 struct JitLower {
-  // Compact flat associative array for small per-BB maps (0 allocs when empty, no per-node mallocs).
   template <class K, class V>
-  struct FlatMap {
-    std::vector<std::pair<K, V>> d;
-    bool empty() const { return d.empty(); }
-    size_t size() const { return d.size(); }
-    void clear() { d.clear(); }
-    auto begin() { return d.begin(); }
-    auto end() { return d.end(); }
-    auto begin() const { return d.begin(); }
-    auto end() const { return d.end(); }
-    auto find(const K& k) {
-      for (auto it = d.begin(); it != d.end(); ++it)
-        if (it->first == k)
-          return it;
-      return d.end();
-    }
-    auto find(const K& k) const {
-      for (auto it = d.begin(); it != d.end(); ++it)
-        if (it->first == k)
-          return it;
-      return d.end();
-    }
-    size_t count(const K& k) const { return find(k) != d.end() ? 1u : 0u; }
-    V& at(const K& k) { return find(k)->second; }
-    const V& at(const K& k) const { return find(k)->second; }
-    V& operator[](const K& k) {
-      if (auto it = find(k); it != d.end())
-        return it->second;
-      d.emplace_back(k, V{});
-      return d.back().second;
-    }
-    auto erase(typename std::vector<std::pair<K, V>>::iterator it) { return d.erase(it); }
-  };
+  using FlatMap = VmFlatMap<K, V>;
   JSRuntime& rt;
   IRModule& M;
   const Target& T;
@@ -16511,11 +16449,7 @@ struct JitLower {
   };
   template <class Pool>
   static inline void emitSlabWriteBarrier(IRFunc* f, Block* b, Inst* ptr) {
-    static_assert(sizeof(Pool::ChunkHdr::cardBytes) == Pool::NUM_CARDS,
-                  "emitSlabWriteBarrier requires a generational slab pool with cardBytes");
-    Inst* hdr = binC(f, b, Op::And, ptr, ~(i64)(Pool::ALIGN - 1u));
-    Inst* idx = binC(f, b, Op::And, binC(f, b, Op::ShrL, ptr, (i64)Pool::CARD_SHIFT), (i64)(Pool::NUM_CARDS - 1u));
-    st(f, b, bin(f, b, Op::Add, IT_W, hdr, idx), kW(f, b, 1), 1, TC_GC_CARD);
+    VmIRBuilder{f}.emitSlabWriteBarrier<Pool>(b, ptr, TC_GC_CARD);
   }
   u8 shapeSlotTbaa(u32 sid, u32 slot) const;
   u8 shapesSlotTbaa(const std::vector<u32>& sids, u32 slot) const;
