@@ -267,7 +267,7 @@ int64_t wasmToBigInt64(JSRuntime* rt, JSVal v) {
     return 0;
   if (isTag(v, TAG_STR)) {
     bool ok = false;
-    VmBigInt bn = VmBigInt::fromStr(strView(asPtr<JSString>(v)), 0, &ok);
+    VmBigInt bn = strToBigInt(strView(asPtr<JSString>(v)), &ok);
     if (!ok)
       rt->throwSyntaxError("Cannot convert string to a BigInt");
     return bn.toI64();

@@ -943,7 +943,7 @@ JSVal natArrFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 // reduce with the step 1, reduceRight with -1. A typed array has no holes, elements that are gone are undefined
 JSVal arrReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, const char* what, int step, bool isTa) {
-  ArrLike c(rt, th, what, n > 1 ? a[1] : JS_UNDEF);
+  ArrLike c(rt, th, what, n > 1 ? a[1] : JS_UNDEF, isTa);
   const JSVal cb = c.roots[3] = callbackArg(rt, a, n);
   int64_t i = step > 0 ? 0 : c.len - 1;
   const int64_t end = step > 0 ? c.len : -1;
@@ -966,6 +966,12 @@ JSVal natArrForEach(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { return seq
 
 // elemIfAny() by HasProperty and Get
 [[gnu::noinline]] bool elemIfAnySlow(JSRuntime* rt, JSVal th, int64_t i, JSVal& v) {
+  // No object has an index that is no name yet, unless it makes up its properties
+  if (isTag(th, TAG_ARR) && !rt->isNamedIndex((uint64_t)i)) {
+    JSArray* const arr = asPtr<JSArray>(th);
+    if (!(arr->flags & (ARR_CUSTOM_PROTO | ARR_HOST_LIST)) && !((rt->arrProto->flags | rt->objProto->flags) & OBJ_EXOTIC_PROTO) && (i >= arr->len || rt->isArrHole(arr, (u32)i)))
+      return false;
+  }
   const JSVal iv = fromNum((double)i);
   if (rt->evalBin(B_IN, iv, th) != JS_TRUE)
     return false;
@@ -1131,6 +1137,25 @@ JSVal natArrReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return th;
 }
 
+// Whether the elements of an array can be read in any order; `inherited` are the indices that its prototypes have
+static bool quietProtoElems(JSRuntime* rt, JSArray* arr, std::vector<u32>& inherited) {
+  if (!rt->arrElemsRunScript(arr))
+    return true;
+  if (rt->arrHasOddElems(arr) || (arr->flags & (ARR_CUSTOM_PROTO | ARR_HOST_LIST)))
+    return false;
+  for (JSObject* p : {rt->arrProto, rt->objProto}) {
+    if (p->flags & OBJ_EXOTIC_PROTO)
+      return false;
+    for (const u32 pid : rt->objAllOwnKeys(p, true, false))
+      if (u32 i; rt->isArrayIndexPid(pid, i)) {
+        if (rt->objHasOwnAcc(p, pid))
+          return false;
+        inherited.push_back(i);
+      }
+  }
+  return true;
+}
+
 [[gnu::noinline, gnu::cold]] JSVal natArrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   constexpr int64_t kMaxLen = 9007199254740991;
   GcFrame gfA{rt->gcTop, const_cast<JSVal*>(a), n};
@@ -1158,7 +1183,11 @@ JSVal natArrReverse(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     const int64_t len = src ? src->len : (int64_t)toGenericLen(rt, v), from = at;
     if (at + len > kMaxLen)
       rt->throwTypeError("Invalid array length");
-    if (out && src && (src->flags & ARR_BIG_SPARSE) && !rt->arrElemsRunScript(src)) {  // as few elements as it has
+    OnFrame<std::vector<u32>> inherited(rt);
+    if (out && src && (src->flags & ARR_BIG_SPARSE) && quietProtoElems(rt, src, inherited)) {  // as few elements as it has
+      for (const u32 i : inherited)
+        if (i < len && rt->isArrHole(src, i))
+          defineElem(rt, roots[1], (uint64_t)(from + i), rt->getElem(v, fromNum((double)i)));
       for (u32 i = 0, dense = std::min(src->len, src->cap); i < dense; i++)
         if (!rt->isArrHole(src, i))
           defineElem(rt, roots[1], (uint64_t)(from + i), rt->arrGetAt(src, i));
@@ -1295,9 +1324,7 @@ JSVal natArrFlatMap(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 JSVal seqPredLoop(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isTa, int mode) {
   static const char* const kNames[] = {"forEach", "every", "some", "find", "findIndex", "findLast", "findLastIndex"};
   enum { kForEach, kEvery, kSome, kFind, kFindIndex, kFindLast, kFindLastIndex };
-  if (isTa)
-    taThis(rt, th, kNames[mode]);
-  ArrLike c(rt, th, kNames[mode], n > 1 ? a[1] : JS_UNDEF);
+  ArrLike c(rt, th, kNames[mode], n > 1 ? a[1] : JS_UNDEF, isTa);
   const JSVal cb = c.roots[3] = callbackArg(rt, a, n);
   JSClosure* const ccl = asPtr<JSClosure>(cb);
   maybeJitArrCb(rt, ccl, (u32)std::min<int64_t>(c.len, UINT32_MAX));
@@ -1511,8 +1538,9 @@ JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return fromNum(-1.0);
 }
 
-[[gnu::noinline, gnu::cold]] JSVal natArrToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  ArrLike c(rt, th, "toLocaleString");
+template <bool IsTa>
+JSVal natSeqToLocaleString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  ArrLike c(rt, th, "toLocaleString", JS_UNDEF, IsTa);
   JSArray* arr = isTag(c.self(), TAG_ARR) ? asPtr<JSArray>(c.self()) : nullptr;
   if (arr) {
     if (std::find(rt->joinActive.begin(), rt->joinActive.end(), arr) != rt->joinActive.end())
@@ -1535,6 +1563,8 @@ JSVal natArrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->joinActive.pop_back();
   return c.done(fromPtr(TAG_STR, rt->newString(out)));
 }
+template JSVal natSeqToLocaleString<false>(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
+template JSVal natSeqToLocaleString<true>(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
 // A typed array on a buffer, without hasLen as long as this reaches
 JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool hasLen, double len) {
@@ -1685,222 +1715,205 @@ JSVal taOnBuffer(JSRuntime* rt, u32 kind, JSObject* abObj, double byteOff, bool 
   return out;
 }
 
-void u8ParseBase64Opts(JSRuntime* rt, JSVal optVal, bool& urlSafe, int& lastChunk, bool& omitPad) {
-  urlSafe = false;
-  lastChunk = 0;  // 0=loose, 1=strict, 2=stop-before-partial
-  omitPad = false;
-  if (optVal == JS_UNDEF)
-    return;
-  if (!isObjectLike(optVal))
-    rt->throwTypeError("Options must be an object");
-  JSVal av = rt->getProp(optVal, rt->internProp("alphabet"));
-  if (av != JS_UNDEF) {
-    std::string a = rt->toString(av);
-    if (a == "base64url")
-      urlSafe = true;
-    else if (a != "base64")
-      rt->throwTypeError("Invalid base64 alphabet");
+// Options of the methods for base64. Each one reads only its own, and nothing is converted
+struct Base64Opts {
+  bool urlSafe = false, omitPad = false;
+  enum { LOOSE, STRICT, STOP_BEFORE_PARTIAL } last = LOOSE;
+  Base64Opts(JSRuntime* rt, JSVal opts, bool toText) {
+    if (opts == JS_UNDEF)
+      return;
+    if (!isObjectLike(opts))
+      rt->throwTypeError("Options must be an object");
+    const auto oneOf = [&](const char* name, std::initializer_list<std::string_view> values) {
+      const JSVal v = rt->getProp(opts, rt->internProp(name));
+      if (v == JS_UNDEF)
+        return 0;
+      if (isTag(v, TAG_STR))
+        if (const auto it = std::find(values.begin(), values.end(), strView(asPtr<JSString>(v))); it != values.end())
+          return (int)(it - values.begin());
+      rt->throwTypeError(std::string("Invalid option ") + name);
+    };
+    urlSafe = oneOf("alphabet", {"base64", "base64url"}) == 1;
+    if (toText)
+      omitPad = isTruthy(rt->getProp(opts, rt->internProp("omitPadding")));
+    else
+      last = (decltype(last))oneOf("lastChunkHandling", {"loose", "strict", "stop-before-partial"});
   }
-  JSVal lcv = rt->getProp(optVal, rt->internProp("lastChunkHandling"));
-  if (lcv != JS_UNDEF) {
-    std::string lc = rt->toString(lcv);
-    if (lc == "strict")
-      lastChunk = 1;
-    else if (lc == "stop-before-partial")
-      lastChunk = 2;
-    else if (lc != "loose")
-      rt->throwTypeError("Invalid lastChunkHandling option");
+};
+
+// What was decoded up to the end, the limit or an error
+struct DecodedBytes {
+  std::vector<uint8_t> bytes;
+  size_t read = 0;
+  const char* error = nullptr;
+};
+
+// ECMA-262 FromBase64
+static DecodedBytes fromBase64(std::string_view src, const Base64Opts& opts, size_t max) {
+  static const auto kValues = [] {
+    std::array<int8_t, 256> t;
+    t.fill(-1);
+    for (int i = 0; i < 64; i++)
+      t[(u8)"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[i]] = (int8_t)i;
+    return t;
+  }();
+  DecodedBytes r;
+  if (!max)
+    return r;
+  r.bytes.reserve(std::min(max, src.size() / 4 * 3 + 3));
+  size_t i = 0;
+  const auto skipWs = [&] {
+    while (i < src.size() && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\f' || src[i] == '\r'))
+      i++;
+    return i == src.size();
+  };
+  const auto fail = [&](const char* why) {
+    r.error = why;
+    return std::move(r);
+  };
+  uint32_t chunk = 0;
+  int have = 0;
+  // Two or three characters that are the last ones
+  const auto lastChunk = [&](bool strict) {
+    chunk <<= 6 * (4 - have);
+    if (strict && (have == 2 ? chunk & 0xffff : chunk & 0xff))
+      return false;
+    r.bytes.push_back((uint8_t)(chunk >> 16));
+    if (have == 3)
+      r.bytes.push_back((uint8_t)(chunk >> 8));
+    r.read = src.size();
+    return true;
+  };
+  const auto value = [&](char c) { return !opts.urlSafe ? kValues[(u8)c] : c == '-' ? 62 : c == '_' ? 63 : c == '+' || c == '/' ? -1 : kValues[(u8)c]; };
+  for (;;) {
+    while (!have && src.size() - i >= 4 && max - r.bytes.size() > 3) {  // whole chunks
+      const int a = value(src[i]), b = value(src[i + 1]), c = value(src[i + 2]), d = value(src[i + 3]);
+      if ((a | b | c | d) < 0)
+        break;
+      const uint8_t out[3] = {(uint8_t)(a << 2 | b >> 4), (uint8_t)(b << 4 | c >> 2), (uint8_t)(c << 6 | d)};
+      r.bytes.insert(r.bytes.end(), out, out + 3);
+      r.read = i += 4;
+    }
+    if (skipWs()) {
+      if (!have)
+        r.read = src.size();
+      else if (opts.last == Base64Opts::STRICT || (opts.last == Base64Opts::LOOSE && have == 1))
+        return fail("The base64 text is incomplete");
+      else if (opts.last == Base64Opts::LOOSE)
+        lastChunk(false);
+      return r;
+    }
+    const char c = src[i++];
+    if (c == '=') {
+      if (have < 2)
+        return fail("Invalid padding of base64");
+      if (skipWs() && have == 2)
+        return opts.last == Base64Opts::STOP_BEFORE_PARTIAL ? std::move(r) : fail("Incomplete padding of base64");
+      if (have == 2 && src[i] == '=') {
+        i++;
+        skipWs();
+      }
+      if (i < src.size())
+        return fail("Characters after the padding of base64");
+      return lastChunk(opts.last == Base64Opts::STRICT) ? std::move(r) : fail("Bits of the base64 text are left over");
+    }
+    const int v = value(c);
+    if (v < 0)
+      return fail("Invalid character in base64");
+    if (const size_t left = max - r.bytes.size(); (left == 1 && have == 2) || (left == 2 && have == 3))
+      return r;
+    chunk = chunk << 6 | (uint32_t)v;
+    if (++have < 4)
+      continue;
+    for (int shift : {16, 8, 0})
+      r.bytes.push_back((uint8_t)(chunk >> shift));
+    chunk = 0;
+    have = 0;
+    r.read = i;
+    if (r.bytes.size() == max)
+      return r;
   }
-  JSVal opv = rt->getProp(optVal, rt->internProp("omitPadding"));
-  if (opv != JS_UNDEF)
-    omitPad = isTruthy(opv);
 }
 
-std::vector<uint8_t> u8DecodeBase64(JSRuntime* rt, std::string_view src, bool urlSafe, int lastChunk,
-                                           size_t maxBytes, size_t* outRead) {
-  auto b64Val = [&](unsigned char c) -> int {
-    if (c >= 'A' && c <= 'Z')
-      return c - 'A';
-    if (c >= 'a' && c <= 'z')
-      return c - 'a' + 26;
-    if (c >= '0' && c <= '9')
-      return c - '0' + 52;
-    if (!urlSafe && c == '+')
-      return 62;
-    if (!urlSafe && c == '/')
-      return 63;
-    if (urlSafe && c == '-')
-      return 62;
-    if (urlSafe && c == '_')
-      return 63;
-    return -1;
-  };
-  auto isAsciiWs = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; };
-  std::vector<uint8_t> out;
-  uint32_t vals[4];
-  size_t chunkPos[4];
-  int cnt = 0;
-  size_t i = 0, readPos = 0;
-  while (i < src.size()) {
-    unsigned char c = (unsigned char)src[i];
-    if (isAsciiWs(c)) {
-      i++;
-      continue;
-    }
-    if (c == '=') {
-      if (cnt < 2)
-        rt->throwSyntaxError("Invalid base64 padding");
-      if (cnt == 2) {
-        size_t j = i + 1;
-        while (j < src.size() && isAsciiWs((unsigned char)src[j]))
-          j++;
-        if (j >= src.size() || src[j] != '=')
-          rt->throwSyntaxError("Incomplete base64 padding");
-        i = j + 1;
-        while (i < src.size() && isAsciiWs((unsigned char)src[i]))
-          i++;
-        if (i < src.size())
-          rt->throwSyntaxError("Trailing characters after base64 padding");
-        if (lastChunk == 1 && (vals[1] & 0x0fu))
-          rt->throwSyntaxError("Non-zero padding bits in base64");
-        if (out.size() + 1 <= maxBytes) {
-          out.push_back((uint8_t)((vals[0] << 2) | (vals[1] >> 4)));
-          readPos = i;
-        }
-      } else {
-        i++;
-        while (i < src.size() && isAsciiWs((unsigned char)src[i]))
-          i++;
-        if (i < src.size())
-          rt->throwSyntaxError("Trailing characters after base64 padding");
-        if (lastChunk == 1 && (vals[2] & 0x03u))
-          rt->throwSyntaxError("Non-zero padding bits in base64");
-        if (out.size() + 2 <= maxBytes) {
-          out.push_back((uint8_t)((vals[0] << 2) | (vals[1] >> 4)));
-          out.push_back((uint8_t)(((vals[1] & 0x0fu) << 4) | (vals[2] >> 2)));
-          readPos = i;
-        }
-      }
-      cnt = 0;
+// ECMA-262 FromHex
+static DecodedBytes fromHex(std::string_view src, size_t max) {
+  DecodedBytes r;
+  if (src.size() & 1) {
+    r.error = "A hex string must have an even length";
+    return r;
+  }
+  r.bytes.reserve(std::min(max, src.size() / 2));
+  for (; r.read < src.size() && r.bytes.size() < max; r.read += 2) {
+    const int hi = vmHexVal((u8)src[r.read]), lo = vmHexVal((u8)src[r.read + 1]);
+    if (hi < 0 || lo < 0) {
+      r.error = "Invalid character in hex";
       break;
     }
-    int v = b64Val(c);
-    if (v < 0)
-      rt->throwSyntaxError("Invalid base64 character");
-    vals[cnt] = (uint32_t)v;
-    chunkPos[cnt] = i;
-    cnt++;
-    i++;
-    if (cnt == 4) {
-      if (out.size() + 3 > maxBytes) {
-        readPos = chunkPos[0];
-        cnt = 0;
-        break;
-      }
-      out.push_back((uint8_t)((vals[0] << 2) | (vals[1] >> 4)));
-      out.push_back((uint8_t)(((vals[1] & 0x0fu) << 4) | (vals[2] >> 2)));
-      out.push_back((uint8_t)(((vals[2] & 0x03u) << 6) | vals[3]));
-      readPos = i;
-      cnt = 0;
-    }
+    r.bytes.push_back((uint8_t)(hi << 4 | lo));
   }
-  if (cnt > 0) {
-    if (lastChunk == 2) {
-      readPos = chunkPos[0];
-    } else if (cnt == 1 || lastChunk == 1) {
-      rt->throwSyntaxError("Invalid base64 length");
-    } else if (cnt == 2) {
-      if (out.size() + 1 <= maxBytes) {
-        out.push_back((uint8_t)((vals[0] << 2) | (vals[1] >> 4)));
-        readPos = src.size();
-      }
-    } else if (cnt == 3) {
-      if (out.size() + 2 <= maxBytes) {
-        out.push_back((uint8_t)((vals[0] << 2) | (vals[1] >> 4)));
-        out.push_back((uint8_t)(((vals[1] & 0x0fu) << 4) | (vals[2] >> 2)));
-        readPos = src.size();
-      }
-    }
-  } else if (i == src.size()) {
-    readPos = src.size();
-  }
-  if (outRead)
-    *outRead = readPos;
-  return out;
+  return r;
 }
 
-JSVal natUint8FromBase64(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+static std::string_view u8Text(JSRuntime* rt, const JSVal* a, u32 n) {
   if (n == 0 || !isTag(a[0], TAG_STR))
-    rt->throwTypeError("Uint8Array.fromBase64 requires a string");
-  bool urlSafe = false, omitPad = false;
-  int lastChunk = 0;
-  if (n > 1)
-    u8ParseBase64Opts(rt, a[1], urlSafe, lastChunk, omitPad);
-  auto bytes = u8DecodeBase64(rt, strView(asPtr<JSString>(a[0])), urlSafe, lastChunk, SIZE_MAX, nullptr);
+    rt->throwTypeError("The argument must be a string");
+  return strView(asPtr<JSString>(a[0]));
+}
+static void checkU8(JSRuntime* rt, JSVal th) {
+  if (!isTag(th, TAG_TYPED) || asPtr<JSTypedArray>(th)->kind != TA_U8)
+    rt->throwTypeError("this is not a Uint8Array");
+}
+static JSVal u8Made(JSRuntime* rt, DecodedBytes r) {
+  const OnFrame<std::vector<uint8_t>> bytes(rt, std::move(r.bytes));
+  if (r.error)
+    rt->throwSyntaxError(r.error);
   JSTypedArray* ta = rt->newTypedArray(TA_U8, (u32)bytes.size());
   if (!bytes.empty())
     memcpy(ta->data, bytes.data(), bytes.size());
   return fromPtr(TAG_TYPED, ta);
 }
-
-JSVal natUint8SetFromBase64(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || asPtr<JSTypedArray>(th)->kind != TA_U8)
-    rt->throwTypeError("Uint8Array.prototype.setFromBase64 requires a Uint8Array");
-  if (n == 0 || !isTag(a[0], TAG_STR))
-    rt->throwTypeError("Uint8Array.prototype.setFromBase64 requires a string");
-  JSTypedArray* ta = asPtr<JSTypedArray>(th);
-  bool urlSafe = false, omitPad = false;
-  int lastChunk = 0;
-  if (n > 1)
-    u8ParseBase64Opts(rt, a[1], urlSafe, lastChunk, omitPad);
-  size_t read = 0;
-  auto bytes = u8DecodeBase64(rt, strView(asPtr<JSString>(a[0])), urlSafe, lastChunk, ta->len, &read);
+// Also what came before an error is written
+static JSVal u8Set(JSRuntime* rt, JSTypedArray* ta, DecodedBytes r) {
+  const OnFrame<std::vector<uint8_t>> bytes(rt, std::move(r.bytes));
   if (!bytes.empty())
     memcpy(ta->data, bytes.data(), bytes.size());
+  if (r.error)
+    rt->throwSyntaxError(r.error);
   JSObject* res = rt->newObject(0, rt->objProto);
-  rt->setObjProp(res, rt->internProp("read"), fromNum((double)read));
-  rt->setObjProp(res, rt->internProp("written"), fromNum((double)bytes.size()));
+  createDataProp(*rt, res, rt->internProp("read"), fromNum((double)r.read));
+  createDataProp(*rt, res, rt->internProp("written"), fromNum((double)bytes.size()));
   return fromPtr(TAG_OBJ, res);
 }
 
-JSVal natUint8FromHex(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isTag(a[0], TAG_STR))
-    rt->throwTypeError("Uint8Array.fromHex requires a string");
-  std::string_view sv = strView(asPtr<JSString>(a[0]));
-  if (sv.size() & 1u)
-    rt->throwSyntaxError("Hex string must have even length");
-  JSTypedArray* ta = rt->newTypedArray(TA_U8, (u32)(sv.size() / 2));
-  uint8_t* dst = (uint8_t*)ta->data;
-  for (size_t i = 0; i < sv.size(); i += 2) {
-    int hi = vmHexVal((uint8_t)sv[i]), lo = vmHexVal((uint8_t)sv[i + 1]);
-    if (hi < 0 || lo < 0)
-      rt->throwSyntaxError("Invalid hex character");
-    dst[i / 2] = (uint8_t)((hi << 4) | lo);
-  }
-  return fromPtr(TAG_TYPED, ta);
+JSVal natUint8FromBase64(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  u8Text(rt, a, n);
+  const Base64Opts opts(rt, n > 1 ? a[1] : JS_UNDEF, false);
+  return u8Made(rt, fromBase64(u8Text(rt, a, n), opts, SIZE_MAX));
 }
-
+JSVal natUint8SetFromBase64(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  checkU8(rt, th);
+  u8Text(rt, a, n);
+  const Base64Opts opts(rt, n > 1 ? a[1] : JS_UNDEF, false);
+  JSTypedArray* const ta = taThis(rt, th, "setFromBase64");
+  return u8Set(rt, ta, fromBase64(u8Text(rt, a, n), opts, ta->len));
+}
+JSVal natUint8ToBase64(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  checkU8(rt, th);
+  const Base64Opts opts(rt, n > 0 ? a[0] : JS_UNDEF, true);
+  const JSTypedArray* const ta = taThis(rt, th, "toBase64");
+  return fromPtr(TAG_STR, rt->newString(vmBase64Encode((const uint8_t*)ta->data, ta->len, opts.urlSafe, !opts.omitPad)));
+}
+JSVal natUint8FromHex(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return u8Made(rt, fromHex(u8Text(rt, a, n), SIZE_MAX)); }
 JSVal natUint8SetFromHex(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  if (!isTag(th, TAG_TYPED) || asPtr<JSTypedArray>(th)->kind != TA_U8)
-    rt->throwTypeError("Uint8Array.prototype.setFromHex requires a Uint8Array");
-  if (n == 0 || !isTag(a[0], TAG_STR))
-    rt->throwTypeError("Uint8Array.prototype.setFromHex requires a string");
-  std::string_view sv = strView(asPtr<JSString>(a[0]));
-  if (sv.size() & 1u)
-    rt->throwSyntaxError("Hex string must have even length");
-  JSTypedArray* ta = asPtr<JSTypedArray>(th);
-  size_t cnt = std::min<size_t>(ta->len, sv.size() / 2);
-  uint8_t* dst = (uint8_t*)ta->data;
-  for (size_t i = 0; i < cnt; i++) {
-    int hi = vmHexVal((uint8_t)sv[i * 2]), lo = vmHexVal((uint8_t)sv[i * 2 + 1]);
-    if (hi < 0 || lo < 0)
-      rt->throwSyntaxError("Invalid hex character");
-    dst[i] = (uint8_t)((hi << 4) | lo);
-  }
-  JSObject* res = rt->newObject(0, rt->objProto);
-  rt->setObjProp(res, rt->internProp("read"), fromNum((double)(cnt * 2)));
-  rt->setObjProp(res, rt->internProp("written"), fromNum((double)cnt));
-  return fromPtr(TAG_OBJ, res);
+  checkU8(rt, th);
+  const std::string_view text = u8Text(rt, a, n);
+  JSTypedArray* const ta = taThis(rt, th, "setFromHex");
+  return u8Set(rt, ta, fromHex(text, ta->len));
+}
+JSVal natUint8ToHex(JSRuntime* rt, JSVal th, const JSVal*, u32) {
+  checkU8(rt, th);
+  const JSTypedArray* const ta = taThis(rt, th, "toHex");
+  return fromPtr(TAG_STR, rt->newString(vmHexEncode((const uint8_t*)ta->data, ta->len)));
 }
 
 JSVal natTaFill(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -2099,7 +2112,7 @@ JSVal natTaSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 JSVal natTaJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const JSTypedArray* t = taThis(rt, th, "join");
   const u32 len = t->len;
-  const std::string sep = (n > 0 && a[0] != JS_UNDEF) ? rt->toString(a[0]) : ",";
+  const std::string sep = (n > 0 && a[0] != JS_UNDEF) ? rt->toText(a[0]) : ",";
   std::string out;
   for (u32 i = 0; i < len; i++) {
     if (i)
@@ -2272,25 +2285,6 @@ JSVal natTaFilter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return roots[4];
 }
 
-JSVal natTaReduce(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  const u32 len = taThis(rt, th, "reduce")->len;
-  JSVal roots[3] = {th, taCallback(rt, a, n), n > 1 ? a[1] : JS_UNDEF};
-  GcFrame gf{rt->gcTop, roots, 3};
-  rt->gcTop = &gf;
-  u32 i = 0;
-  if (n < 2) {
-    if (!len)
-      rt->throwTypeError("Reduce of empty typed array with no initial value");
-    roots[2] = rt->getElem(th, fromNum((double)i++));
-  }
-  for (; i < len; i++) {
-    JSVal ca[4] = {roots[2], rt->getElem(th, fromNum((double)i)), fromNum((double)i), th};
-    roots[2] = rt->call(roots[1], JS_UNDEF, ca, 4);
-  }
-  rt->gcTop = gf.prev;
-  return roots[2];
-}
-
 JSVal natStringFromCharCode(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (__builtin_expect(n == 1, 1)) {
     uint32_t u = (uint32_t)toInt32(a[0]) & 0xffffu;
@@ -2404,7 +2398,7 @@ JSVal natFnHasInstance(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 // Array.fromAsync (ECMA-262 23.1.2.1.1); what it needs is passed in, as pages can change their globals
 static constexpr const char* kFromAsyncSrc = R"JS(
-(function(apply, construct, isConstructor, isObject, method, asyncIteratorOf, define, TypeError) {
+(function(apply, construct, isConstructor, isObject, method, asyncIteratorOf, define, TypeError, RangeError) {
   "use strict";
   return async function(items, mapper, thisArg) {
     const C = this, mapping = mapper !== undefined;
@@ -2414,6 +2408,8 @@ static constexpr const char* kFromAsyncSrc = R"JS(
     let k = 0;
     if (iterator === undefined) {
       const source = method(items), length = method(items, "length");
+      if (length > 0xffffffff && !isConstructor(C))
+        throw new RangeError("Invalid array length");
       const A = isConstructor(C) ? construct(C, [length]) : [];
       for (; k < length; k++) {
         let v = await source[k];
@@ -2453,8 +2449,8 @@ static constexpr const char* kFromAsyncSrc = R"JS(
 )JS";
 
 static JSVal makeFromAsync(JSRuntime* rt) {
-  JSVal roots[9] = {};
-  GcFrame gf{rt->gcTop, roots, 9};
+  JSVal roots[10] = {};
+  GcFrame gf{rt->gcTop, roots, 10};
   rt->gcTop = &gf;
   static constexpr JSNativeFn kHelpers[] = {
       natReflectApply, natReflectConstruct,
@@ -2482,8 +2478,9 @@ static JSVal makeFromAsync(JSRuntime* rt) {
   for (size_t i = 0; i < std::size(kHelpers); i++)
     roots[i] = fromPtr(TAG_FUNC, rt->newClosure(nullptr, kHelpers[i]));
   roots[7] = fromPtr(TAG_FUNC, rt->typeErrorCtor);
-  roots[8] = rt->evalInScope(kFromAsyncSrc, true, ~0u, rt->curRealm ? rt->realms[rt->curRealm]->scope : 0);
-  const JSVal fn = rt->call(roots[8], JS_UNDEF, roots, 8);
+  roots[8] = fromPtr(TAG_FUNC, rt->rangeErrorCtor);
+  roots[9] = rt->evalInScope(kFromAsyncSrc, true, ~0u, rt->curRealm ? rt->realms[rt->curRealm]->scope : 0);
+  const JSVal fn = rt->call(roots[9], JS_UNDEF, roots, 9);
   rt->gcTop = gf.prev;
   return fn;
 }
@@ -2629,93 +2626,104 @@ JSVal natNumberCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromNum(rt->toNumberVal(v));
 }
 
+// Whether d is in the middle between two numbers with so many decimals, powers of ten when negative: d = m / 2^k with
+// an odd m is that for k = decimals + 1, and where 5 is as often in m as there are zeros
+static bool isDecimalTie(double d, int decimals) {
+  int ex;
+  const uint64_t m = (uint64_t)std::ldexp(std::frexp(std::fabs(d), &ex), 53);
+  if (!m)
+    return false;
+  const int low = __builtin_ctzll(m);
+  if (53 - ex - low != decimals + 1)
+    return false;
+  uint64_t odd = m >> low;
+  for (int i = decimals; i < 0; i++, odd /= 5)
+    if (odd % 5)
+      return false;
+  return true;
+}
+// printf() rounds such a number to the even digit, ECMA-262 takes the larger one
+static double tieUp(double d, int decimals) { return isDecimalTie(d, decimals) ? std::nextafter(d, d < 0 ? -INFINITY : INFINITY) : d; }
+
+// A finite number above 0 as d.ddde+x with so many digits after the point
+static std::string expDigits(double d, int after) {
+  char buf[128];
+  snprintf(buf, sizeof buf, "%.*e", after, d);
+  const double up = tieUp(d, after - atoi(strchr(buf, 'e') + 1));
+  if (up != d)
+    snprintf(buf, sizeof buf, "%.*e", after, up);
+  return normJsExp(buf);
+}
+
+// Digits that the script asks for, or -1 for none; `lo` is the least that is allowed
+static int digitsArg(JSRuntime* rt, double& d, const JSVal* a, u32 n, int lo, const char* what, JSVal& text) {
+  const bool has = n > 0 && a[0] != JS_UNDEF;
+  double f = has ? std::trunc(rt->toNumberVal(a[0])) : 0.0;
+  if (std::isnan(f))
+    f = 0.0;
+  text = std::isfinite(d) ? JS_UNDEF : fromPtr(TAG_STR, rt->newString(rt->toString(fromNum(d))));
+  if (text == JS_UNDEF && has && !(f >= lo && f <= 100.0))
+    rt->throwRangeError(std::string(what) + "() argument must be between " + std::to_string(lo) + " and 100");
+  return has ? (int)f : -1;
+}
+
 [[gnu::noinline, gnu::cold]] JSVal natNumToFixed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  double d = thisNumberValue(rt, th);
-  int digs = 0;
-  if (n > 0 && a[0] != JS_UNDEF) {
-    double fd = rt->toNumberVal(a[0]);
-    if (std::isnan(fd))
-      digs = 0;
-    else if (!std::isfinite(fd) || fd < 0.0 || fd > 100.0)
-      rt->throwRangeError("toFixed() digits argument must be between 0 and 100");
-    else
-      digs = (int)std::trunc(fd);
-  }
-  if (std::isnan(d))
-    return fromPtr(TAG_STR, rt->newString("NaN"));
-  if (std::isinf(d))
-    return fromPtr(TAG_STR, rt->newString(d < 0 ? "-Infinity" : "Infinity"));
-  if (std::fabs(d) >= 1e21)
+  const double d = thisNumberValue(rt, th);
+  double f = n > 0 ? std::trunc(rt->toNumberVal(a[0])) : 0.0;
+  if (std::isnan(f))
+    f = 0.0;
+  if (!(f >= 0.0 && f <= 100.0))
+    rt->throwRangeError("toFixed() digits argument must be between 0 and 100");
+  if (!(std::fabs(d) < 1e21))
     return fromPtr(TAG_STR, rt->newString(rt->toString(fromNum(d))));
   char buf[256];
-  snprintf(buf, sizeof buf, "%.*f", digs, d == 0.0 ? 0.0 : d);
+  snprintf(buf, sizeof buf, "%.*f", (int)f, d == 0.0 ? 0.0 : tieUp(d, (int)f));
   return fromPtr(TAG_STR, rt->newString(buf));
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natNumToExponential(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   double d = thisNumberValue(rt, th);
-  bool hasDigs = n > 0 && a[0] != JS_UNDEF;
-  int digs = 0;
-  if (hasDigs) {
-    double fd = rt->toNumberVal(a[0]);
-    if (std::isnan(fd))
-      digs = 0;
-    else if (!std::isfinite(fd) || fd < 0.0 || fd > 100.0)
-      rt->throwRangeError("toExponential() argument must be between 0 and 100");
-    else
-      digs = (int)std::trunc(fd);
-  }
-  if (std::isnan(d))
-    return fromPtr(TAG_STR, rt->newString("NaN"));
-  if (std::isinf(d))
-    return fromPtr(TAG_STR, rt->newString(d < 0 ? "-Infinity" : "Infinity"));
-  char buf[256];
-  if (hasDigs) {
-    snprintf(buf, sizeof buf, "%.*e", digs, d == 0.0 ? 0.0 : d);
-    return fromPtr(TAG_STR, rt->newString(normJsExp(buf)));
-  }
-  snprintf(buf, sizeof buf, "%.15e", d == 0.0 ? 0.0 : d);
-  std::string s = buf;
-  size_t ep = s.find('e');
-  if (ep != std::string::npos) {
-    size_t dot = s.find('.');
-    if (dot != std::string::npos && dot < ep) {
-      size_t z = ep;
-      while (z > dot + 1 && s[z - 1] == '0')
-        z--;
-      if (z == dot + 1)
-        z = dot;
-      s.erase(z, ep - z);
+  JSVal text;
+  int after = digitsArg(rt, d, a, n, 0, "toExponential", text);
+  if (text != JS_UNDEF)
+    return text;
+  if (after < 0) {  // as many digits as the number needs
+    u32 digits = 0, zeros = 0;
+    for (char c : rt->toString(fromNum(std::fabs(d)))) {
+      if (c == 'e')
+        break;
+      if (c == '.' || (c == '0' && !digits))
+        continue;
+      digits++;
+      zeros = c == '0' ? zeros + 1 : 0;
     }
+    after = digits ? (int)(digits - zeros) - 1 : 0;
   }
-  return fromPtr(TAG_STR, rt->newString(normJsExp(s)));
+  const std::string t = d == 0.0 ? expDigits(0.0, after) : expDigits(std::fabs(d), after);
+  return fromPtr(TAG_STR, rt->newString(d < 0 ? "-" + t : t));
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natNumToPrecision(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   double d = thisNumberValue(rt, th);
-  if (n == 0 || a[0] == JS_UNDEF)
+  JSVal text;
+  const int prec = digitsArg(rt, d, a, n, 1, "toPrecision", text);
+  if (text != JS_UNDEF)
+    return text;
+  if (prec < 0)
     return fromPtr(TAG_STR, rt->newString(rt->toString(fromNum(d))));
-  double fp = rt->toNumberVal(a[0]);
-  if (!std::isfinite(fp) || fp < 1.0 || fp > 100.0)
-    rt->throwRangeError("toPrecision() argument must be between 1 and 100");
-  int prec = (int)std::trunc(fp);
-  if (std::isnan(d))
-    return fromPtr(TAG_STR, rt->newString("NaN"));
-  if (std::isinf(d))
-    return fromPtr(TAG_STR, rt->newString(d < 0 ? "-Infinity" : "Infinity"));
-  char buf[256];
-  if (d == 0.0) {
-    std::string z = prec == 1 ? "0" : ("0." + std::string((size_t)(prec - 1), '0'));
-    return fromPtr(TAG_STR, rt->newString(z));
+  std::string t = expDigits(std::fabs(d), prec - 1);
+  const size_t ep = t.find('e');
+  const int e = atoi(t.c_str() + ep + 1);
+  if (e >= -6 && e < prec) {
+    t.resize(ep);
+    if (prec > 1)
+      t.erase(1, 1);  // the point
+    if (e < 0)
+      t.insert(0, "0." + std::string((size_t)(-e - 1), '0'));
+    else if (e < prec - 1)
+      t.insert((size_t)e + 1, ".");
   }
-  int e = (int)std::floor(std::log10(std::fabs(d)));
-  if (e < -6 || e >= prec) {
-    snprintf(buf, sizeof buf, "%.*e", prec - 1, d);
-    return fromPtr(TAG_STR, rt->newString(normJsExp(buf)));
-  }
-  int frac = std::max(0, prec - 1 - e);
-  snprintf(buf, sizeof buf, "%.*f", frac, d);
-  return fromPtr(TAG_STR, rt->newString(buf));
+  return fromPtr(TAG_STR, rt->newString(d < 0 ? "-" + t : t));
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natNumToString(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -2992,6 +3000,7 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return outV;
 }
 
+static void definePropertiesOf(JSRuntime* rt, JSVal target, JSVal from);
 JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || (a[0] != JS_NULL && !isObjectLike(a[0])))
     rt->throwTypeError("Object prototype may only be an Object or null");
@@ -3014,41 +3023,8 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   JSVal ov = fromPtr(TAG_OBJ, o);
   if (argRoots[1] != JS_UNDEF) {
-    if (!isObjectLike(argRoots[1])) {
-      rt->gcTop = agf.prev;
-      rt->throwTypeError("Property descriptors must be an object");
-    }
-    JSObject* props = isTag(argRoots[1], TAG_OBJ) ? asPtr<JSObject>(argRoots[1]) : nullptr;
-    JSVal roots[3] = {ov, argRoots[1], JS_UNDEF};
-    GcFrame gf{rt->gcTop, roots, 3};
-    rt->gcTop = &gf;
-    if (props && (props->flags & OBJ_PROXY)) {
-      JSVal keys = rt->proxyOwnKeys(props);
-      roots[2] = keys;
-      if (isTag(keys, TAG_ARR)) {
-        JSArray* ka = asPtr<JSArray>(keys);
-        for (u32 i = 0; i < ka->len; i++) {
-          JSVal kv = ka->data[i];
-          JSVal pd = rt->proxyGetOwnPropDesc(props, kv);
-          if (isTag(pd, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(pd), rt->internProp("enumerable")))) {
-            JSVal desc = rt->proxyGet(props, kv, roots[1]);
-            JSVal da[3] = {ov, kv, desc};
-            natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-          }
-        }
-      }
-    } else if (props) {
-      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
-      for (u32 pid : ord) {
-        JSObject* po = asPtr<JSObject>(roots[1]);
-        if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
-          continue;
-        roots[2] = rt->getObjProp(po, pid);
-        JSVal da[3] = {roots[0], rt->propKeyToVal(pid), roots[2]};
-        natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-      }
-    }
-    rt->gcTop = gf.prev;
+    argRoots[0] = ov;
+    definePropertiesOf(rt, ov, argRoots[1]);
   }
   rt->gcTop = agf.prev;
   return ov;
@@ -3309,44 +3285,49 @@ bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
   return false;
 }
 
-JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || !isObjectLike(a[0]))
-    rt->throwTypeError("Object.defineProperties called on non-object");
-  if (isNullish(a[1]))
+// ECMA-262 ObjectDefineProperties: all descriptors are read before the first property is defined
+static void definePropertiesOf(JSRuntime* rt, JSVal target, JSVal from) {
+  if (isNullish(from))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if (isTag(a[1], TAG_OBJ)) {
-    JSObject* props = asPtr<JSObject>(a[1]);
-    JSVal roots[4] = {a[0], a[1], JS_UNDEF, JS_UNDEF};
-    GcFrame gf{rt->gcTop, roots, 4};
-    rt->gcTop = &gf;
-    if (props->flags & OBJ_PROXY) {
-      roots[2] = rt->proxyOwnKeys(props);
-      if (isTag(roots[2], TAG_ARR)) {
-        u32 klen = asPtr<JSArray>(roots[2])->len;
-        for (u32 i = 0; i < klen; i++) {
-          JSVal kv = asPtr<JSArray>(roots[2])->data[i];
-          roots[3] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[1]), kv);
-          if (isTag(roots[3], TAG_OBJ) &&
-              isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->internProp("enumerable")))) {
-            roots[3] = rt->proxyGet(asPtr<JSObject>(roots[1]), kv, roots[1]);
-            JSVal da[3] = {roots[0], kv, roots[3]};
-            natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-          }
-        }
-      }
-    } else {
-      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
-      for (u32 pid : ord) {
-        JSObject* po = asPtr<JSObject>(roots[1]);
-        if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
-          continue;
-        roots[2] = rt->getObjProp(po, pid);
-        JSVal da[3] = {roots[0], rt->propKeyToVal(pid), roots[2]};
-        natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-      }
-    }
-    rt->gcTop = gf.prev;
+  JSVal roots[5] = {target, isObjectLike(from) ? from : rt->boxPrimitive(from), JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  const JSVal &props = roots[1], &keys = roots[2], &kept = roots[3];
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[2] = objectOwnKeys(rt, props);
+  roots[3] = fromPtr(TAG_ARR, rt->newArray(0));
+  OnFrame<std::vector<PropDesc>> descs(rt);
+  for (u32 i = 0; i < asPtr<JSArray>(keys)->len; i++) {
+    const JSVal key = rt->arrGetAt(asPtr<JSArray>(keys), i), a[2] = {props, key};
+    const JSVal own = roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, a, 2);
+    if (own == JS_UNDEF || !isTruthy(rt->getProp(own, rt->internProp("enumerable"))))
+      continue;
+    PropDesc d;
+    GcFrame gfD{rt->gcTop, d.v, PropDesc::kValues};
+    rt->gcTop = &gfD;
+    roots[4] = rt->getElem(props, key);
+    if (!isObjectLike(roots[4]))
+      rt->throwTypeError("Property description must be an object: " + rt->shownText(roots[4]));
+    readPropDesc(rt, roots[4], d);
+    rt->arrAppend(asPtr<JSArray>(kept), key);
+    for (const JSVal v : d.v)
+      rt->arrAppend(asPtr<JSArray>(kept), v);
+    rt->gcTop = gfD.prev;
+    descs.push_back(d);
   }
+  u32 at = 0;
+  for (PropDesc& d : descs) {
+    const JSVal key = rt->arrGetAt(asPtr<JSArray>(kept), at++);
+    for (JSVal& v : d.v)
+      v = rt->arrGetAt(asPtr<JSArray>(kept), at++);
+    definePropertyAs(rt, target, key, d, true);
+  }
+  rt->gcTop = gf.prev;
+}
+
+JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
+  if (n < 1 || !isObjectLike(a[0]))
+    rt->throwTypeError("Object.defineProperties called on non-object");
+  definePropertiesOf(rt, a[0], n > 1 ? a[1] : JS_UNDEF);
   return a[0];
 }
 
@@ -3365,9 +3346,11 @@ JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 
 JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  if (n == 0 || !isObjectLike(a[0]))
+    return JS_FALSE;
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n == 0 || !isObjectLike(a[0]) || !isObjectLike(th))
+  if (!isObjectLike(th))
     return JS_FALSE;
   JSVal cur = a[0];
   for (u32 proxies = 0;;) {
@@ -3386,60 +3369,27 @@ JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool
     rt->throwTypeError("Cannot convert undefined or null to object");
   if (n < 2 || !rt->isCallable(a[1]))
     rt->throwTypeError("Getter/setter must be a function");
-  if (isTag(th, TAG_ARR)) {
-    defineArrAccessor(rt, th, a[0], a[1], isSet);
-    return JS_UNDEF;
-  }
-  JSObject* o = nullptr;
-  if (isTag(th, TAG_OBJ))
-    o = asPtr<JSObject>(th);
-  else if (isTag(th, TAG_FUNC)) {
-    JSClosure* cl = asPtr<JSClosure>(th);
-    if (!cl->props) {
-      cl->props = rt->newObject(0, rt->funcProtoFor(cl));
-      JSRuntime::wbClosure(cl);
-    }
-    o = cl->props;
-  } else
-    return JS_UNDEF;
-  u32 pid = rt->propKeyId(a[0]);
-  if (o->flags & OBJ_PROXY) {
-    JSObject* d = rt->newObject(0, rt->objProto);
-    JSVal dv = fromPtr(TAG_OBJ, d);
-    GcFrame gf{rt->gcTop, &dv, 1};
-    rt->gcTop = &gf;
-    rt->setObjProp(d, rt->internProp(isSet ? "set" : "get"), a[1]);
-    rt->setObjProp(d, rt->internProp("enumerable"), JS_TRUE);
-    rt->setObjProp(d, rt->internProp("configurable"), JS_TRUE);
-    if (!rt->proxyDefineProperty(o, rt->propKeyToVal(pid), dv))
-      rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
-    rt->gcTop = gf.prev;
-    return JS_UNDEF;
-  }
-  rt->materializeMeta(o, pid);
-  rt->defineAccessor(o, pid, a[1], isSet);
-  rt->setObjSlowFlags(o, OBJ_HAS_META);
-  ObjSlabPool::markSlow(o);
-  rt->propMeta[o][pid] = PropMeta{true, true, true};
-  if (o->flags & OBJ_PROTO)
-    rt->bumpProtoEpochProp(pid);
+  const JSVal key = toPropKey(rt, a[0]);
+  if (isObjectLike(th))
+    defineArrAccessor(rt, th, key, a[1], isSet);
   return JS_UNDEF;
 }
 
 JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isSet) {
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  if (n == 0)
-    return JS_UNDEF;
-  u32 pid = rt->propKeyId(a[0]);
-  JSVal cur = isObjectLike(th) ? th : JS_NULL;
+  u32 pid = rt->propKeyId(n ? a[0] : JS_UNDEF);
+  JSVal cur = isObjectLike(th) ? th : rt->boxPrimitive(th);
   for (u32 proxies = 0; isObjectLike(cur);) {
     JSObject* p = isTag(cur, TAG_OBJ) ? asPtr<JSObject>(cur)
                   : isTag(cur, TAG_FUNC)                                         ? asPtr<JSClosure>(cur)->props
                   : isTag(cur, TAG_TYPED)                                        ? asPtr<JSTypedArray>(cur)->namedProps
                   : isTag(cur, TAG_ARR) && (asPtr<JSArray>(cur)->flags & ARR_HAS_PROPS) ? asPtr<JSArray>(cur)->propsObj
                                                                                  : nullptr;
-    if (p) {
+    if (p && (p->flags & OBJ_PROXY)) {
+      if (const JSVal d = rt->proxyGetOwnPropDesc(p, rt->propKeyToVal(pid)); d != JS_UNDEF)
+        return rt->getProp(d, rt->internProp(isSet ? "set" : "get"));
+    } else if (p) {
       if (p->flags & OBJ_HAS_ACC) {
         auto ait = rt->findAccessors(p, pid);
         if (ait != rt->accessors.end()) {
@@ -3464,7 +3414,7 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
   const char* builtinTag = "Object";
   if (rt->isArrayVal(th)) {
     builtinTag = "Array";
-  } else if (isTag(th, TAG_FUNC)) {
+  } else if (rt->isCallable(th)) {
     builtinTag = "Function";
   } else if (isTag(th, TAG_STR)) {
     builtinTag = "String";
@@ -3472,19 +3422,9 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
     builtinTag = "Number";
   } else if (th == JS_TRUE || th == JS_FALSE) {
     builtinTag = "Boolean";
-  } else if (isSym(th)) {
-    builtinTag = "Symbol";
-  } else if (isBigInt(th)) {
-    builtinTag = "BigInt";
-  } else if (isTag(th, TAG_TYPED)) {
-    static const char* kTaNames[] = {"Float64Array", "Int32Array", "Uint8Array", "Float32Array", "Uint32Array",
-                                     "Int16Array", "Uint16Array", "Int8Array", "BigInt64Array", "BigUint64Array",
-                                     "Float16Array", "Uint8ClampedArray"};
-    u32 k = asPtr<JSTypedArray>(th)->kind;
-    builtinTag = k < countof(kTaNames) ? kTaNames[k] : "TypedArray";
   } else if (isTag(th, TAG_OBJ)) {
     JSObject* o = asPtr<JSObject>(th);
-    if ((o->flags & OBJ_ERROR) || isErrorProtoChain(rt, o))
+    if (o->flags & OBJ_ERROR)
       builtinTag = "Error";
     else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS)
       builtinTag = "Arguments";
@@ -3496,10 +3436,6 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
         builtinTag = "Number";
       else if (bv == JS_TRUE || bv == JS_FALSE)
         builtinTag = "Boolean";
-      else if (isSym(bv))
-        builtinTag = "Symbol";
-      else if (isBigInt(bv))
-        builtinTag = "BigInt";
     } else if (asNative<JSDate, NK_DATE>(o))
       builtinTag = "Date";
     else if (asNative<JSRegExp, NK_REGEXP>(o))
@@ -3519,27 +3455,24 @@ JSVal makeNamedError(JSRuntime* rt, JSVal th, const char* nm, const JSVal* a, u3
   JSVal ov = fromPtr(TAG_OBJ, o);
   GcFrame gf{rt->gcTop, &ov, 1};
   rt->gcTop = &gf;
+  rt->setHiddenProp(o, rt->propStack, JS_UNDEF);  // the first property, its text needs the message
   if (n > msgIdx && a[msgIdx] != JS_UNDEF)
     rt->setHiddenProp(o, rt->propMessage, fromPtr(TAG_STR, rt->newString(rt->toText(a[msgIdx]))));
   captureErrorStackTier1(rt, o);
   u32 optIdx = msgIdx + 1;
-  if (n > optIdx && isTag(a[optIdx], TAG_OBJ)) {
-    JSObject* opt = asPtr<JSObject>(a[optIdx]);
-    if (rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[rt->propCause]), a[optIdx]) == JS_TRUE)
-      rt->setHiddenProp(o, rt->propCause, rt->getObjProp(opt, rt->propCause));
-  }
+  if (n > optIdx && isObjectLike(a[optIdx]) && rt->evalBin(B_IN, fromPtr(TAG_STR, rt->propStrs[rt->propCause]), a[optIdx]) == JS_TRUE)
+    rt->setHiddenProp(o, rt->propCause, rt->getProp(a[optIdx], rt->propCause));
   rt->gcTop = gf.prev;
   return ov;
 }
 
 JSVal natErrorToString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  if (!isTag(th, TAG_OBJ))
+  if (!isObjectLike(th))
     rt->throwTypeError("Error.prototype.toString requires an object");
-  JSObject* o = asPtr<JSObject>(th);
-  JSVal nv = rt->getObjProp(o, rt->propName);
-  JSVal mv = rt->getObjProp(o, rt->propMessage);
-  std::string name = nv == JS_UNDEF ? "Error" : rt->toString(nv);
-  std::string msg = mv == JS_UNDEF ? "" : rt->toString(mv);
+  const JSVal nv = rt->getProp(th, rt->propName);
+  std::string name = nv == JS_UNDEF ? "Error" : rt->toText(nv);
+  const JSVal mv = rt->getProp(th, rt->propMessage);
+  std::string msg = mv == JS_UNDEF ? "" : rt->toText(mv);
   if (name.empty())
     return fromPtr(TAG_STR, rt->newString(msg));
   if (msg.empty())
@@ -3552,13 +3485,23 @@ JSVal natAggregateErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal roots[2] = {err, n > 0 ? a[0] : JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
-  OnFrame<std::vector<JSVal>> items(rt, n > 0 ? rt->iterableToVec(a[0]) : std::vector<JSVal>{});
+  OnFrame<std::vector<JSVal>> items(rt, rt->iterableToVec(roots[1]));
   GcFrame gfItems{rt->gcTop, items.data(), items.size()};
   rt->gcTop = &gfItems;
   JSArray* ea = rt->newArray((u32)items.size());
   for (u32 i = 0; i < (u32)items.size(); i++)
     ea->data[i] = items[i];
   rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("errors"), fromPtr(TAG_ARR, ea));
+  rt->gcTop = gf.prev;
+  return err;
+}
+
+JSVal natSuppressedErrorCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  JSVal err = makeNamedError(rt, th, "SuppressedError", a, n, 2);
+  GcFrame gf{rt->gcTop, &err, 1};
+  rt->gcTop = &gf;
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("error"), n > 0 ? a[0] : JS_UNDEF);
+  rt->setHiddenProp(asPtr<JSObject>(err), rt->internProp("suppressed"), n > 1 ? a[1] : JS_UNDEF);
   rt->gcTop = gf.prev;
   return err;
 }

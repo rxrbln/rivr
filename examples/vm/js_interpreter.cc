@@ -1552,6 +1552,21 @@ JSVal JSRuntime::construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal new
       return r;
     } else if (cl == dateCtor || cl == proxyCtor)
       r = cl->native(this, JS_TRUE, args, argc);
+    else if ((cl == abCtor || cl == sabCtor) && effNT != ctorVal) {
+      r = cl->native(this, effNT, args, argc);
+      gcTop = gfNat.prev;
+      return r;
+    } else if (cl == dvCtor && effNT != ctorVal) {  // the prototype is asked for before the last check of the bounds
+      r = protoFromNewTarget(cl->native(this, JS_UNDEF, args, argc), effNT);
+      const JSDataView* dv = asNativeVal<JSDataView, NK_DATAVIEW>(r);
+      if (dv->oob && asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dv->bufferObj)->detached)
+        throwTypeError("Cannot construct DataView on detached ArrayBuffer");
+      if (dv->oob)
+        throwRangeError("Invalid DataView length");
+      gcTop = gfNat.prev;
+      return r;
+    } else if (cl == stringCtor && argc && isSym(args[0]))
+      throwTypeError("Cannot convert a Symbol value to a string");
     else if (cl == stringCtor || cl == numberCtor || cl == boolCtor)
       r = boxPrimitive(cl->native(this, JS_UNDEF, args, argc));
     else if (cl == iteratorCtor)

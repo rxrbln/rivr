@@ -3922,23 +3922,36 @@ void JSRuntime::rehashPropTbl(size_t ncap) {
   propTbl = std::move(nt);
 }
 
-u32 JSRuntime::internPropView(const char* s, u32 len, u32 h) {
-  size_t mask = propTbl.size() - 1;
-  size_t p = h & mask;
-  for (;;) {
+// The id of a name or ~0u, `p` is its place in the table
+u32 JSRuntime::findPropView(const char* s, u32 len, u32 h, size_t& p) const {
+  const size_t mask = propTbl.size() - 1;
+  for (p = h & mask; propTbl[p].pid != ~0u; p = (p + 1) & mask) {
     const PropBucket& b = propTbl[p];
-    if (b.pid == ~0u)
-      break;
     if (b.hash == h) {
       const JSString* ps = propStrs[b.pid];
       if (ps->len == len && vmStrBytesEq(ps->data, s, len))
         return b.pid;
     }
-    p = (p + 1) & mask;
   }
+  return ~0u;
+}
+
+bool JSRuntime::isNamedIndex(uint64_t i) const {
+  if (i < countof(numPropIds) && numPropIds[i] != ~0u)
+    return true;
+  char buf[24];
+  const u32 len = (u32)(std::to_chars(buf, buf + sizeof buf, i).ptr - buf);
+  size_t at;
+  return findPropView(buf, len, vmHashBytes(buf, len), at) != ~0u;
+}
+
+u32 JSRuntime::internPropView(const char* s, u32 len, u32 h) {
+  size_t p;
+  if (const u32 pid = findPropView(s, len, h, p); pid != ~0u)
+    return pid;
   if ((propTblCount + 1) * 3 >= propTbl.size() * 2) {
     rehashPropTbl(propTbl.size() * 2);
-    mask = propTbl.size() - 1;
+    const size_t mask = propTbl.size() - 1;
     p = h & mask;
     while (propTbl[p].pid != ~0u)
       p = (p + 1) & mask;
@@ -6166,7 +6179,7 @@ JSObject* JSRuntime::errorProtoFor(const char* name) const {
 
 // An own property that is not enumerable, as the ones of errors
 [[gnu::noinline]] void JSRuntime::setHiddenProp(JSObject* o, u32 pid, JSVal v) {
-  setObjProp(o, pid, v);
+  createDataProp(*this, o, pid, v);
   setObjSlowFlags(o, OBJ_HAS_META);
   ObjSlabPool::markSlow(o);
   propMeta[o][pid] = PropMeta{true, false, true};
@@ -8274,10 +8287,12 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
     const bool host = a->flags & ARR_HOST_LIST;
     if (pid == propLength && !host)
       return finish(false);
-    if (a->flags & (host ? ARR_SEALED : ARR_FROZEN | ARR_SEALED))
-      return finish(false);
     if (a->flags & ARR_RE_MATCH)
       materializeReMatchProps(a);
+    if (a->flags & (host ? ARR_SEALED : ARR_FROZEN | ARR_SEALED)) {
+      u32 i;
+      return finish(!(isArrayIndexPid(pid, i) && i < a->len && !isArrHole(a, i)) && !((a->flags & ARR_HAS_PROPS) && a->propsObj && objHasOwnAny(a->propsObj, pid)));
+    }
     if (a->flags & ARR_HAS_PROPS) {
       if (a->propsObj)
         return delProp(fromPtr(TAG_OBJ, a->propsObj), pid, strict);
@@ -8787,7 +8802,7 @@ JSVal JSRuntime::boxPrimitive(JSVal v) {
   JSObject* o = newObject(0, proto);
   attachNative<JSPrimBox, NK_PRIM_BOX>(o, JSPrimBox{v});
   if (isTag(v, TAG_STR)) {
-    setObjProp(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
+    createDataProp(*this, o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
     setObjSlowFlags(o, OBJ_HAS_META);
     ObjSlabPool::markSlow(o);
     propMeta[o][propLength] = PropMeta{false, false, false};
@@ -9047,7 +9062,10 @@ std::string JSRuntime::toString(JSVal v) {
   }
   if (isObjectLike(v)) {
     checkStack();
-    return toString(toPrimitive(v, "string"));
+    const JSVal prim = toPrimitive(v, "string");
+    if (isSym(prim))
+      throwTypeError("Cannot convert a Symbol value to a string");
+    return toString(prim);
   }
   return "";
 }
@@ -9272,11 +9290,11 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
       eq = !std::isnan(d) && VmBigInt::cmpDouble(bigFromVal(b), d) == 0;
     } else if (isBigInt(a) && isTag(b, TAG_STR)) {
       bool ok = false;
-      VmBigInt pb = VmBigInt::fromStr(strView(asPtr<JSString>(b)), 0, &ok);
+      VmBigInt pb = strToBigInt(strView(asPtr<JSString>(b)), &ok);
       eq = ok && VmBigInt::cmp(bigFromVal(a), pb) == 0;
     } else if (isTag(a, TAG_STR) && isBigInt(b)) {
       bool ok = false;
-      VmBigInt pa = VmBigInt::fromStr(strView(asPtr<JSString>(a)), 0, &ok);
+      VmBigInt pa = strToBigInt(strView(asPtr<JSString>(a)), &ok);
       eq = ok && VmBigInt::cmp(pa, bigFromVal(b)) == 0;
     } else if ((isNum(a) && isTag(b, TAG_STR)) || (isTag(a, TAG_STR) && isNum(b))) {
       eq = (toNumberVal(a) == toNumberVal(b));
@@ -9406,6 +9424,22 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     }
     return JS_FALSE;
   }
+  if (sub > B_USHR && isTag(a, TAG_OBJ) && isTag(b, TAG_OBJ) && valObjToStr != JS_UNDEF &&
+      isPlainDefaultToPrim(asPtr<JSObject>(a)) && isPlainDefaultToPrim(asPtr<JSObject>(b)))
+    return (sub == B_LE || sub == B_GE) ? JS_TRUE : JS_FALSE;
+  if (isObjectLike(a) || isObjectLike(b)) {
+    JSVal roots[2] = {a, b};
+    GcFrame gf{gcTop, roots, 2};
+    gcTop = &gf;
+    for (JSVal& v : roots) {
+      if (isObjectLike(v))
+        v = toPrimitive(v, "number");
+      if (sub <= B_USHR && !isBigInt(v))  // ToNumeric() of the left side is complete before the right one
+        v = fromNum(toNumberVal(v));
+    }
+    a = roots[0], b = roots[1];
+    gcTop = gf.prev;
+  }
   if (isBigInt(a) || isBigInt(b)) {
     if (sub <= B_USHR) {
       if (!isBigInt(a) || !isBigInt(b))
@@ -9415,6 +9449,14 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     // Relational comparisons (< <= > >=) between BigInt and BigInt/Number
     if (isBigInt(a) && isBigInt(b))
       return evalBigIntBin(sub, a, b);
+    if (const JSVal other = isBigInt(a) ? b : a; isTag(other, TAG_STR)) {
+      bool ok = false;
+      const VmBigInt big = strToBigInt(strView(asPtr<JSString>(other)), &ok);
+      if (!ok)
+        return JS_FALSE;
+      const int c = isBigInt(a) ? VmBigInt::cmp(bigFromVal(a), big) : VmBigInt::cmp(big, bigFromVal(b));
+      return (sub == B_LT ? c < 0 : sub == B_LE ? c <= 0 : sub == B_GT ? c > 0 : c >= 0) ? JS_TRUE : JS_FALSE;
+    }
     double d = isBigInt(a) ? toNumberVal(b) : toNumberVal(a);
     if (std::isnan(d))
       return JS_FALSE;
@@ -9430,7 +9472,7 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
                                       : sub == B_MUL   ? x * y
                                       : sub == B_DIV   ? x / y
                                       : sub == B_MOD   ? vmFastFmod(x, y)
-                                                       : std::pow(x, y));
+                                                       : jsPow(x, y));
   }
   if (sub <= B_USHR) {
     int32_t x = toInt32(fromNum(toNumberVal(a))), y = toInt32(fromNum(toNumberVal(b)));
@@ -9441,13 +9483,6 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
                                                 : sub == B_SHL   ? (int32_t)((uint32_t)x << (y & 31))
                                                                  : (x >> (y & 31))));
   }
-  if (isTag(a, TAG_OBJ) && isTag(b, TAG_OBJ) && valObjToStr != JS_UNDEF &&
-      isPlainDefaultToPrim(asPtr<JSObject>(a)) && isPlainDefaultToPrim(asPtr<JSObject>(b)))
-    return (sub == B_LE || sub == B_GE) ? JS_TRUE : JS_FALSE;
-  if (isObjectLike(a))
-    a = toPrimitive(a, "number");
-  if (isObjectLike(b))
-    b = toPrimitive(b, "number");
   if (isTag(a, TAG_STR) && isTag(b, TAG_STR)) {
     const int c = utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b)));
     const bool r = sub == B_LT ? c < 0 : sub == B_LE ? c <= 0

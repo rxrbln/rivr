@@ -2254,7 +2254,7 @@ for (const m of ['push', 'unshift', 'pop', 'shift'])
   throws(TypeError, () => fixed[m](), m + ' fixed length');
 throws(TypeError, () => Object.freeze([]).push(), 'push nothing');
 is(dump(Object.freeze([1]).reverse()), '1', 'reverse one');
-is(dump(Object.seal([5, , 1, ,]).sort()), '1,5,-,-'.slice(0, 7), 'sort sealed');
+throws(TypeError, () => Object.seal([5, , 1, ,]).sort(), 'sort sealed');
 is(delete Object.freeze([1]).x, true, 'delete nothing');
 (function () {
   'use strict';
@@ -2295,6 +2295,10 @@ args[Symbol.isConcatSpreadable] = true;
 throws(EvalError, () => [].concat(args), 'concat arguments');
 throws(TypeError, () => [1].concat({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true }), 'concat too long');
 is(dump([1, , 3].concat([, 5], 6, [[7]])), '1,-,3,-,5,6,7', 'concat holes');
+const both = (function (a, b) { Object.defineProperty(arguments, 0, { value: 7 }); const x = a; Object.defineProperty(arguments, 1, { writable: false }); b = 9; a = 8; return [x, arguments[0], arguments[1]].join(); })(1, 2);
+is(both, '7,8,2', 'elements that are parameters');
+is((function (a) { a = 3; Object.freeze(arguments); a = 5; return arguments[0]; })(1), 3, 'frozen arguments');
+is((function (a) { Object.defineProperty(arguments, 0, { get: () => 4 }); a = 5; return arguments[0]; })(1), 4, 'an accessor in place of a parameter');
 const far = []; far[3000000000] = 1;
 const far2 = [0].concat(far, 2);
 is(far2.length + ' ' + far2[3000000001] + far2[3000000002], '3000000003 12', 'concat far');
@@ -2314,6 +2318,105 @@ is(del.join(), '1,2', 'sort deletes');
 let read = 0;
 A.sort.call({ length: 1, get 0() { read++; } });
 is(read, 0, 'sort of one');
+if (bad) throw new Error('\n' + bad);
+)JS";
+
+// Numbers as text, symbols that are no text, sets, errors, views and base64 as ECMA-262 has them
+static const char* kValueRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+// numbers
+is([2.5.toFixed(0), 1.5.toFixed(0), (-2.5).toFixed(0), 0.125.toFixed(2), 0.5.toFixed(0), 1.005.toFixed(2), 1.45.toFixed(1), 8.345.toFixed(2)].join(),
+   '3,2,-3,0.13,1,1.00,1.4,8.35', 'toFixed');
+is([25..toExponential(0), 12345..toExponential(3), 0..toExponential(2), 123456..toExponential(), 0.1.toExponential(), 5e-324.toExponential(), (0.1 + 0.2).toExponential(), 1e21.toExponential(), (-1.5).toExponential(0)].join(),
+   '3e+1,1.235e+4,0.00e+0,1.23456e+5,1e-1,5e-324,3.0000000000000004e-1,1e+21,-2e+0', 'toExponential');
+is([25..toPrecision(1), 2.5.toPrecision(1), 99.99.toPrecision(3), 0.000001.toPrecision(2), 1e-7.toPrecision(2), 123.456.toPrecision(4), 1e21.toPrecision(3), 0..toPrecision(3), 35..toPrecision(2), (-1.25).toPrecision(2)].join(),
+   '3e+1,3,100,0.0000010,1.0e-7,123.5,1.00e+21,0.00,35,-1.3', 'toPrecision');
+is(Infinity.toExponential(1000) + NaN.toPrecision(1000), 'InfinityNaN', 'digits of NaN');
+throws(RangeError, () => 1..toPrecision(0), 'toPrecision(0)');
+is(Math.round(0.49999999999999994), 0, 'round just below a half');
+is(Math.round(4503599627370497), 4503599627370497, 'round a large number');
+is([Math.round(-0.5), Math.round(2.5), Math.round(-2.5), Math.round(-3.7)].join(), '0,3,-2,-4', 'round');
+const pow = (a, b) => a ** b;
+for (let i = 0; i < 3000; i++) pow(i, 1.5);
+for (const f of [pow, Math.pow, (a, b) => eval('a ** b')]) {
+  is([f(1, NaN), f(-1, Infinity), f(1, -Infinity), f(NaN, 0), f(-Infinity, 0.5), f(-0, 0.5), f(1.1, 10), f(1.0000001, 1000)].join(),
+     'NaN,NaN,NaN,1,Infinity,0,2.5937424601000023,1.0001000049952247', 'pow');
+}
+// objects around primitives
+is(Number.prototype.toString() + Boolean.prototype.valueOf() + String.prototype.length + (String.prototype == ''), '0false0true', 'prototypes');
+const tag = Object.prototype.toString;
+is([Number.prototype, Boolean.prototype, String.prototype, TypeError.prototype].map(o => tag.call(o)).join(), '[object Number],[object Boolean],[object String],[object Object]', 'tags');
+is('x'.concat('abc'.slice(1), 'q'.length), 'xbc1', 'methods of strings');
+// symbols are no text
+const sym = Symbol('66');
+for (const f of [() => new String(sym), () => String.raw({ raw: [sym] }), () => String.raw({ raw: 'ab' }, sym), () => Symbol.for(sym), () => new Error(sym), () => Error.prototype.toString.call({ name: 'x', message: sym }), () => new AggregateError([], sym)])
+  throws(TypeError, f, String(f));
+is(String(sym), 'Symbol(66)', 'String(symbol)');
+// BigInt from text
+for (const t of ['1_0', '-0x1', '+0b1', '0x', '00b', '10n', '1 2', '-', '--1']) throws(SyntaxError, () => BigInt(t), t);
+is([BigInt('\u00a0 0x1f\ufeff'), BigInt(''), BigInt('-12'), 1_000n, '0b11' == 3n].join(), '31,0,-12,1000,true', 'BigInt');
+// errors
+throws(TypeError, () => new AggregateError(), 'AggregateError without errors');
+is(Object.getOwnPropertyNames(new Error('a', { cause: 1 })).join(), 'stack,message,cause', 'order of the properties');
+is(new Error('a', Object.assign(() => 1, { cause: 7 })).cause, 7, 'cause in a function');
+is(tag.call(new RangeError) + tag.call(Object.create(Error.prototype)), '[object Error][object Object]', 'tag of errors');
+is(new Error('ab').stack.split('\n')[0], 'Error: ab', 'stack');
+// operands that are objects
+is([Object(6n) & 3n, { valueOf: () => 2n } * 3n, 2n ** Object(3n), 7n / { toString: () => '2', valueOf: () => 2n }, 1n < { valueOf: () => 2n }, 1n > '0.', 9007199254740993n > '9007199254740992', '0x10' <= 16n].join(), '2,6,8,3,true,false,true,true', 'BigInt with objects');
+throws(TypeError, () => 1n + { valueOf: () => 1 }, 'BigInt and a number');
+let log = '';
+throws(TypeError, () => ({ valueOf() { log += 'a'; return Symbol(); } }) * ({ valueOf() { log += 'b'; } }), 'a symbol is no number');
+is(log, 'a', 'the left operand comes first');
+// descriptors
+const made = {};
+throws(TypeError, () => Object.defineProperties(made, { a: { value: 1 }, b: 2 }), 'a descriptor that is a number');
+is('a' in made, false, 'nothing is defined before all is read');
+is(JSON.stringify(Object.create({}, Object.assign(() => 1, { p: { value: 3, enumerable: true } }))), '{"p":3}', 'properties of a function');
+const getter = () => 1, far = Object.create(new Proxy({}, { getOwnPropertyDescriptor: () => ({ get: getter, configurable: true }) }));
+is(far.__lookupGetter__('x'), getter, '__lookupGetter__ asks a proxy');
+throws(TypeError, () => Object.freeze({}).__defineGetter__('x', getter), '__defineGetter__ on a frozen object');
+is(Object.prototype.isPrototypeOf.call(null, 1), false, 'isPrototypeOf of a number');
+is(tag.call(new Proxy(getter, {})) + tag.call(Object.defineProperty(Object(Symbol()), Symbol.toStringTag, { value: 1 })), '[object Function][object Object]', 'tags of proxies and symbols');
+// sets and what is like one
+const calls = [];
+const like = (size, list) => ({
+  get size() { calls.push('size'); return size; },
+  has(v) { calls.push('has ' + v); return list.includes(v); },
+  keys() { calls.push('keys'); let i = 0; return { next() { calls.push('next'); return { done: i >= list.length, value: list[i++] }; }, return() { calls.push('return'); return {}; } }; },
+});
+const s = new Set([1, 2, 3, 4]);
+is([...s.difference(like(2, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,keys,next,next,next', 'difference by keys');
+is([...s.difference(like(9, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,has 1,has 2,has 3,has 4', 'difference by has');
+is(s.isDisjointFrom(like(3, [8, 2, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isDisjointFrom closes');
+is(s.isSupersetOf(like(3, [2, 8, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isSupersetOf closes');
+is([...s.union(new Set([7, 1]))].join() + ' ' + [...s.intersection(new Set([9, 4, 2]))].join() + ' ' + [...s.symmetricDifference(new Set([1, 5]))].join(), '1,2,3,4,7 4,2 2,3,4,5', 'sets');
+for (const m of ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom']) {
+  throws(TypeError, () => s[m]([1]), m + ' of an array');
+  throws(RangeError, () => s[m]({ size: -1, has() {}, keys() {} }), m + ' of a negative size');
+}
+class Odd extends Set { has() { return true; } }
+is(s.isSubsetOf(new Odd([6, 7, 8, 9])), true, 'a set with its own has()');
+// views
+const ab = new ArrayBuffer(4, { maxByteLength: 8 }), dv = new DataView(ab, 1), nt = function () {}.bind();
+Object.defineProperty(nt, 'prototype', { get() { ab.resize(1); return DataView.prototype; } });
+throws(RangeError, () => Reflect.construct(DataView, [ab, 2], nt), 'DataView of a buffer that shrinks');
+// JSON
+is(JSON.stringify({ get a() { delete this.b; return 1; }, b: 2 }, (k, v) => k == 'b' ? String(v) : v), '{"a":1,"b":"undefined"}', 'a key that is gone');
+if (Uint8Array.fromBase64) {
+  const u = (t, o) => Uint8Array.fromBase64(t, o).join();
+  is(u('Zg') + '|' + u('Z g = =') + '|' + u('Zm8=') + '|' + u('Zm9vYg', { lastChunkHandling: 'stop-before-partial' }) + '|' + u('_-8', { alphabet: 'base64url' }), '102|102|102,111|102,111,111|255,239', 'fromBase64');
+  for (const t of ['Z', 'Zg=', 'Zg===', 'Zm9v=', 'Z*', 'Zm8=a', '_-8']) throws(SyntaxError, () => u(t), t);
+  throws(SyntaxError, () => u('Zh==', { lastChunkHandling: 'strict' }), 'bits left');
+  throws(TypeError, () => u('', { alphabet: Object('base64') }), 'an alphabet is not converted');
+  const to = new Uint8Array(5).fill(255);
+  throws(SyntaxError, () => to.setFromBase64('MjYyZm.9v'), 'error in the middle');
+  is(to.join(), '50,54,50,255,255', 'what came before an error');
+  const r = to.setFromBase64('Zm9vYmFyYg');
+  is(r.read + ' ' + r.written + ' ' + to.join(), '4 3 102,111,111,255,255', 'as much as fits');
+  const h = to.setFromHex('0102030405ff');
+  is(h.read + ' ' + h.written + ' ' + to.toHex() + ' ' + to.toBase64({ omitPadding: true }), '10 5 0102030405 AQIDBAU', 'hex');
+}
 if (bad) throw new Error('\n' + bad);
 )JS";
 
@@ -16519,6 +16622,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
     ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
     ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);

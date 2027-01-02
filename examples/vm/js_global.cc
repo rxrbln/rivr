@@ -22,6 +22,12 @@ void JSRuntime::initBuiltins() {
   strProto = newBuiltinObj(objProto);
   numProto = newBuiltinObj(objProto);
   boolProto = newBuiltinObj(objProto);
+  // ECMA-262 has these three as objects around "", 0 and false
+  attachNative<JSPrimBox, NK_PRIM_BOX>(numProto, JSPrimBox{fromNum(0.0)});
+  attachNative<JSPrimBox, NK_PRIM_BOX>(boolProto, JSPrimBox{JS_FALSE});
+  attachNative<JSPrimBox, NK_PRIM_BOX>(strProto, JSPrimBox{fromPtr(TAG_STR, emptyStr)});
+  setBuiltinProp(strProto, propLength, fromNum(0.0));
+  propMeta[strProto][propLength] = PropMeta{false, false, false};
   fnProto = newBuiltinObj(objProto);
   asyncFnProto = newBuiltinObj(fnProto);
   genFnProto = newBuiltinObj(fnProto);
@@ -210,7 +216,7 @@ void JSRuntime::initBuiltins() {
                         {"forEach", natArrForEach, 1},
                         {"indexOf", natArrIndexOf, 1},
                         {"lastIndexOf", natArrLastIndexOf, 1},
-                        {"toLocaleString", natArrToLocaleString, 0},
+                        {"toLocaleString", natSeqToLocaleString<false>, 0},
                         {"includes", natArrIncludes, 1},
                         {"reverse", natArrReverse, 0},
                         {"concat", natArrConcat, 1},
@@ -247,7 +253,7 @@ void JSRuntime::initBuiltins() {
                        {"lastIndexOf", natTaLike<natArrLastIndexOf>, 1},
                        {"includes", natTaIncludes, 1},
                        {"join", natTaJoin, 1},
-                       {"toLocaleString", natTaLike<natArrToLocaleString>},
+                       {"toLocaleString", natSeqToLocaleString<true>},
                        {"reverse", natTaReverse},
                        {"copyWithin", natTaCopyWithin, 2},
                        {"sort", natTaSort, 1},
@@ -1027,15 +1033,14 @@ void JSRuntime::initBuiltins() {
                  JSVal raw = r->getProp(a[0], r->internProp("raw"));
                  if (isNullish(raw))
                    r->throwTypeError("Cannot convert undefined or null to object");
-                 double ld = toNumber(r->getProp(raw, r->propLength));
-                 int64_t litLen = std::isnan(ld) || ld <= 0 ? 0 : (int64_t)std::min(ld, 16777216.0);
-                 if (litLen == 0)
-                   return fromPtr(TAG_STR, r->emptyStr);
+                 const uint64_t litLen = toGenericLen(r, raw);
                  std::string out;
-                 for (int64_t i = 0; i < litLen; i++) {
-                   out += r->toString(r->getElem(raw, fromNum((double)i)));
-                   if (i + 1 < litLen && (u32)(i + 1) < n)
-                     out += r->toString(a[(u32)(i + 1)]);
+                 for (uint64_t i = 0; i < litLen; i++) {
+                   out += r->toText(r->getElem(raw, fromNum((double)i)));
+                   if (i + 1 < litLen && i + 1 < n)
+                     out += r->toText(a[i + 1]);
+                   if (out.size() > kMaxStrLen)
+                     r->throwRangeError("Invalid string length");
                  }
                  return fromPtr(TAG_STR, r->newString(out));
                },
