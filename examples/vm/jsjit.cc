@@ -27439,6 +27439,11 @@ static bool isPlainNext(const JSSeqIter* si, JSVal next) {
                 : si->kind == SIK_PARAMS ? natSeqIterNext<SIK_PARAMS>
                                          : nullptr);
 }
+// Whether the iterators of that prototype still have their own next()
+static bool hasPlainNext(JSObject* proto, JSNativeFn next, u32 pid, const JSRuntime* rt) {
+  JSVal v = JS_UNDEF;
+  return proto && rt->objGetOwn(proto, pid, v) && nativeOf(v) == next;
+}
 static JSVal natSelfIter(JSRuntime*, JSVal th, const JSVal*, u32) { return th; }
 
 static JSVal natAsyncWrapResult(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -38544,6 +38549,27 @@ static JSVal js_construct(JSRuntime* rt, JSVal ctor, uintptr_t argc, JSVal* args
     rt->noteIcStaleHit(ic->owner);
   return rt->construct(ctor, args, (u32)argc);
 }
+// Runs fn with a copy of the elements, which the program cannot change
+template <class Fn>
+static JSVal withItemsOf(JSRuntime* rt, JSArray* a, Fn&& fn) {
+  constexpr u32 kFew = 16;  // on the stack
+  JSVal few[kFew];
+  const u32 n = a->len;
+  OnFrame<std::vector<JSVal>> many(n > kFew ? rt : nullptr);
+  if (n > kFew)
+    many.resize(n);
+  JSVal* const args = n > kFew ? many.data() : few;
+  if (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32))
+    for (u32 i = 0; i < n; i++)
+      args[i] = rt->arrGetAt(a, i);
+  else
+    std::copy_n(a->data, n, args);
+  GcFrame gf{rt->gcTop, args, n};
+  rt->gcTop = &gf;
+  const JSVal r = fn(args, n);
+  rt->gcTop = gf.prev;
+  return r;
+}
 static JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_t argc, JSVal* args, JSVal curNT) {
   JSVal prevNT = rt->pendingNewTarget;
   JSClosure* prevCl = rt->pendingNewTargetCl;
@@ -38580,21 +38606,65 @@ static JSVal js_call_super_spread(JSRuntime* rt, JSClosure* cl, JSVal thisVal, J
   JSVal roots[4] = {fromPtr(TAG_FUNC, cl), thisVal, argArr, curNT};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
-  JSArray* a = isTag(argArr, TAG_ARR) ? asPtr<JSArray>(argArr) : nullptr;
-  if (a && (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32))) {
-    OnFrame<std::vector<JSVal>> tmp(rt, a->len);
-    for (u32 i = 0; i < a->len; i++)
-      tmp[i] = rt->arrGetAt(a, i);
-    GcFrame gfTmp{rt->gcTop, tmp.data(), tmp.size()};
-    if (!tmp.empty())
-      rt->gcTop = &gfTmp;
-    JSVal r = js_call_super(rt, cl, thisVal, (u32)tmp.size(), tmp.empty() ? nullptr : tmp.data(), curNT);
-    rt->gcTop = gf.prev;
-    return r;
-  }
-  JSVal r = js_call_super(rt, cl, thisVal, a ? a->len : 0, a ? a->data : nullptr, curNT);
+  const JSVal r = isTag(argArr, TAG_ARR) ? withItemsOf(rt, asPtr<JSArray>(argArr), [&](JSVal* p, u32 n) { return js_call_super(rt, cl, thisVal, n, p, curNT); })
+                                         : js_call_super(rt, cl, thisVal, 0, nullptr, curNT);
   rt->gcTop = gf.prev;
   return r;
+}
+// Operands of CallSpread: 0 a call, 1 one of a method, 2 `new`, 3 super()
+static constexpr u32 SPREAD_ITEMS = 4;  // an array, a value and whether it is a hole become the array with the items of the value
+// `...v`: appends the items to the array `into`. Without one they are only read, and the result can be v itself
+static JSVal js_spread(JSRuntime* rt, JSVal into, JSVal v, JSVal isHole) {
+  JSVal roots[4] = {into, v, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  auto done = [&](JSVal out) {
+    rt->gcTop = gf.prev;
+    return out;
+  };
+  if (isHole == JS_TRUE) {
+    rt->arrAppend(asPtr<JSArray>(into), JS_UNDEF);
+    rt->delElem(into, fromNum((double)asPtr<JSArray>(into)->len - 1.0), false);
+    return done(into);
+  }
+  if (isNullish(v))
+    rt->throwNotIterable(v);
+  const JSVal method = roots[2] = rt->getProp(v, rt->propSymIterator);
+  const JSNativeFn nat = nativeOf(method);
+  if (isTag(v, TAG_ARR) && nat == natArrIter && hasPlainNext(rt->arrIterProto, natSeqIterNext<SIK_ARRAY>, rt->propNext, rt))
+    roots[3] = v;
+  else if (nat == natMapIter && asNativeVal<JSMap, NK_MAP>(v) && hasPlainNext(rt->mapIterProto, natSeqIterNext<SIK_MAP>, rt->propNext, rt))
+    roots[3] = mapEntriesArr(rt, v);
+  else if (nat == natSetIter && asNativeVal<JSSet, NK_SET>(v) && hasPlainNext(rt->setIterProto, natSeqIterNext<SIK_SET>, rt->propNext, rt))
+    roots[3] = setValuesArr(rt, v);
+  JSArray* const from = isTag(roots[3], TAG_ARR) ? asPtr<JSArray>(roots[3]) : nullptr;
+  if (from && !(from->flags & (ARR_SPARSE | ARR_BIG_SPARSE))) {
+    if (into == JS_UNDEF)
+      return done(roots[3]);
+    JSArray* const a = asPtr<JSArray>(into);
+    const u32 n = from->len;
+    if (n > kMaxDenseArr - a->len)
+      rt->throwRangeError("Invalid array length");
+    if (n && !((a->flags | from->flags) & ARR_I32)) {
+      rt->invalidateArrVal(a);
+      rt->arrEnsure(a, a->len + n);
+      u32 fl = 0;
+      for (u32 i = 0; i < n; i++)
+        fl |= arrValFlags(a->data[a->len + i] = from->data[i]);
+      a->len += n;
+      a->flags |= fl;
+      if (fl & ARR_HAS_HEAP)
+        JSRuntime::wbArr(a);
+    } else {
+      for (u32 i = 0; i < n; i++)
+        rt->arrAppend(a, rt->arrGetAt(from, i));
+    }
+    return done(into);
+  }
+  if (into == JS_UNDEF)
+    roots[0] = fromPtr(TAG_ARR, rt->newArray(0));
+  forEachItem(rt, v, [&](JSVal item) { rt->arrAppend(asPtr<JSArray>(roots[0]), item); }, method);
+  return done(roots[0]);
 }
 static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal thisVal, JSVal argArr, CallIC* ic) {
   rt->checkCallee(callee, mode == 2, ic);
@@ -38603,20 +38673,9 @@ static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal t
   JSVal roots[3] = {callee, thisVal, argArr};
   GcFrame gf{rt->gcTop, roots, 3};
   rt->gcTop = &gf;
-  JSArray* a = asPtr<JSArray>(argArr);
-  if (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32)) {
-    OnFrame<std::vector<JSVal>> tmp(rt, a->len);
-    for (u32 i = 0; i < a->len; i++)
-      tmp[i] = rt->arrGetAt(a, i);
-    GcFrame gfTmp{rt->gcTop, tmp.data(), tmp.size()};
-    if (!tmp.empty())
-      rt->gcTop = &gfTmp;
-    JSVal r = (mode == 2) ? rt->construct(callee, tmp.empty() ? nullptr : tmp.data(), (u32)tmp.size())
-                          : rt->call(callee, thisVal, tmp.empty() ? nullptr : tmp.data(), (u32)tmp.size());
-    rt->gcTop = gf.prev;
-    return r;
-  }
-  JSVal r = (mode == 2) ? rt->construct(callee, a->data, a->len) : callWithCopy(rt, callee, thisVal, a->data, a->len);
+  const JSVal r = withItemsOf(rt, asPtr<JSArray>(argArr), [&](const JSVal* p, u32 n) {
+    return mode == 2 ? rt->construct(callee, p, n) : rt->call(callee, thisVal, p, n);
+  });
   rt->gcTop = gf.prev;
   return r;
 }
@@ -48625,7 +48684,7 @@ struct Compiler {
         }
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -48658,7 +48717,7 @@ struct Compiler {
         }
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -48679,7 +48738,7 @@ struct Compiler {
         }
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -48696,7 +48755,7 @@ struct Compiler {
         checkOpt();
       if (sp) {
         emitVal(JS_UNDEF);
-        compileSpreadArray(e->list);
+        compileSpreadArray(e->list, true);
         emit(BcOp::CallSpread, 0, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
@@ -48708,73 +48767,27 @@ struct Compiler {
     compileExpr(e);
   }
 
-  [[gnu::noinline, gnu::cold]] void compileSpreadArray(const std::vector<Ast*>& items) {
-    emit(BcOp::NewArr, 0);
-    for (const Ast* it : items) {
-      if (it && it->kind == AstKind::Spread) {
-        u32 arrS = allocLocal(), spS = allocLocal(), lenS = allocLocal(), iS = allocLocal();
-        emit(BcOp::StoreLocal, arrS);
-        emit(BcOp::Pop);
-        compileExpr(it->a);
-        emit(BcOp::IterStart);
-        emit(BcOp::StoreLocal, spS);
-        emit(BcOp::IterLen);
-        emit(BcOp::StoreLocal, lenS);
-        emit(BcOp::Pop);
-        emit(BcOp::LoadLocal, lenS);
-        emitNum(0.0);
-        emit(BcOp::BinOp, B_LT);
-        u32 jIdxPath = emit(BcOp::JmpFalse);
-        // Lazy iterator protocol spread
-        u32 stepS = allocLocal();
-        u32 ihdr = curPc();
-        emit(BcOp::LoadLocal, spS);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propNext));
-        emit(BcOp::CallMethod, addCallIC(), 0);
-        emit(BcOp::StoreLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propDone));
-        u32 jIterEnd = emit(BcOp::JmpTrue);
-        emit(BcOp::LoadLocal, arrS);
-        emit(BcOp::LoadLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propValue));
-        emit(BcOp::ArrPush);
-        emit(BcOp::Pop);
-        emit(BcOp::Jmp, ihdr);
-        u32 jDoneAll = ~0u;
-        patch(jIterEnd, curPc());
-        jDoneAll = emit(BcOp::Jmp);
-        // Indexed spread
-        patch(jIdxPath, curPc());
-        emitNum(0.0);
-        emit(BcOp::StoreLocal, iS);
-        emit(BcOp::Pop);
-        u32 hdr = curPc();
-        emit(BcOp::LoadLocal, iS);
-        emit(BcOp::LoadLocal, lenS);
-        emit(BcOp::BinOp, B_LT);
-        u32 jf = emit(BcOp::JmpFalse);
-        emit(BcOp::LoadLocal, arrS);
-        emit(BcOp::LoadLocal, spS);
-        emit(BcOp::LoadLocal, iS);
-        emit(BcOp::GetElem, addElemIC());
-        emit(BcOp::ArrPush);
-        emit(BcOp::Pop);
-        emit(BcOp::LoadLocal, iS);
-        emitNum(1.0);
-        emit(BcOp::BinOp, B_ADD);
-        emit(BcOp::StoreLocal, iS);
-        emit(BcOp::Pop);
-        emit(BcOp::Jmp, hdr);
-        patch(jf, curPc());
-        patch(jDoneAll, curPc());
-        emit(BcOp::LoadLocal, arrS);
-      } else {
-        emit(BcOp::Dup);
+  // An array of the items with spreads among them. `forCall`: it is only read, and can be what the program spreads
+  [[gnu::noinline, gnu::cold]] void compileSpreadArray(const std::vector<Ast*>& items, bool forCall = false) {
+    size_t n = 0;
+    while (n < items.size() && items[n] && items[n]->kind != AstKind::Spread)
+      compileExpr(items[n++]);
+    if (forCall && items.size() == 1)
+      emitVal(JS_UNDEF);
+    else
+      emit(BcOp::NewArr, (u32)n);
+    for (; n < items.size(); n++) {
+      const Ast* it = items[n];
+      if (!it || it->kind == AstKind::Spread) {
         if (it)
-          compileExpr(it);
+          compileExpr(it->a);
         else
           emitVal(JS_UNDEF);
+        emitVal(it ? JS_FALSE : JS_TRUE);
+        emit(BcOp::CallSpread, SPREAD_ITEMS);
+      } else {
+        emit(BcOp::Dup);
+        compileExpr(it);
         emit(BcOp::ArrPush);
         emit(BcOp::Pop);
       }
@@ -49471,7 +49484,7 @@ struct Compiler {
       compileExpr(e->a);
       if (hasSpread(e->list)) {
         emitVal(JS_UNDEF);
-        compileSpreadArray(e->list);
+        compileSpreadArray(e->list, true);
         emit(BcOp::CallSpread, 2, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
@@ -49496,7 +49509,7 @@ struct Compiler {
       if (e->a->kind == AstKind::Super) {
         if (sp || fc->isArrow || (fc->isEval && checksSuper())) {
           emitLoadNewThis();
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           if (fc->isGlobal)
             emitVal(JS_UNDEF);
           else
@@ -49563,7 +49576,7 @@ struct Compiler {
         }
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -49583,7 +49596,7 @@ struct Compiler {
         }
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -49666,7 +49679,7 @@ struct Compiler {
         emitLoadCallee(resolveRef(e->a->str));
         if (sp) {
           emit(BcOp::Swap);
-          compileSpreadArray(e->list);
+          compileSpreadArray(e->list, true);
           emit(BcOp::CallSpread, 1, addCallIC(e));
         } else {
           for (const Ast* a : e->list)
@@ -49682,7 +49695,7 @@ struct Compiler {
         compileExpr(e->a);
       if (sp) {
         emitVal(JS_UNDEF);
-        compileSpreadArray(e->list);
+        compileSpreadArray(e->list, true);
         emit(BcOp::CallSpread, 0, addCallIC(e));
       } else {
         for (const Ast* a : e->list)
@@ -49920,6 +49933,9 @@ void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofReturn) {
     if (in.imm == 3) {
       JSVal curNT = pop(), argArr = pop(), tv = pop();
       push(js_call_super_spread(this, cl, tv, argArr, curNT));
+    } else if (in.imm == SPREAD_ITEMS) {
+      const JSVal isHole = pop(), v = pop();
+      top() = js_spread(this, top(), v, isHole);
     } else {
       JSVal argArr = pop(), tv = pop(), callee = pop();
       if (curRealm && proto->callScope == kAnyScope)
@@ -53187,6 +53203,7 @@ struct JitLower {
     H_CONSTRUCT,
     H_CALLSUP,
     H_CALLSUPSPR,
+    H_SPREAD,
     H_CALLSPR,
     H_CALLSPR_SCOPE,
     H_REST,
@@ -53579,6 +53596,7 @@ struct JitLower {
         {"js_construct", (void*)&js_construct, kValTy, 5, {IT_W, kValTy, IT_W, IT_W, IT_W}},
         {"js_call_super", (void*)&js_call_super, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, kValTy}},
         {"js_call_super_spread", (void*)&js_call_super_spread, kValTy, 5, {IT_W, IT_W, kValTy, kValTy, kValTy}},
+        {"js_spread", (void*)&js_spread, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
         {"js_call_spread", (void*)&js_call_spread, kValTy, 6, {IT_W, IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_call_spread_scope", (void*)&js_call_spread_scope, kValTy, 6, {IT_W, IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_collect_rest", (void*)&js_collect_rest, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
@@ -83716,6 +83734,12 @@ struct JitLower {
             vst.pop_back();
             flushRoots(cur, vst.size());
             vst.push_back({callH(f, cur, getH(H_CALLSUPSPR), {rtA, clA, tv, argArr, curNT}), VK_ANY});
+          } else if (in.imm == SPREAD_ITEMS) {
+            Inst* spArgs[3];
+            for (u32 k = 3; k--; vst.pop_back())
+              spArgs[k] = asBoxed(cur, vst.back());
+            flushRoots(cur, vst.size());
+            vst.push_back({callH(f, cur, getH(H_SPREAD), {rtA, spArgs[0], spArgs[1], spArgs[2]}), VK_ANY});
           } else {
             Inst* argArr = asBoxed(cur, vst.back());
             vst.pop_back();
@@ -90798,6 +90822,49 @@ N.K = N.L; eq('changed name', names(10), 10); delete N.L; eq('removed name', N.L
 function F() {} for (let i = 0; i < 700; i++) F['k' + i] = i;
 function many(n) { let s = 0; for (let i = 0; i < n; i++) s += F.k699 + F.k5; return s; }
 eq('a function with many names', many(30000), 30000 * 704); F.k5 = 6; eq('after a write', many(10), 7050); delete F.k5; eq('after a removal', many(1), NaN);
+)JS";
+// Spreads in calls, new, super() and array literals
+static const char* kSpreadScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b && !(a !== a && b !== b)) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+const text = f => { try { return JSON.stringify(f()); } catch (e) { return e.constructor.name; } };
+const list = (...a) => a;
+function count() { return arguments.length; }
+const holes = [1, , 3]; holes.length = 5;
+const own = () => { let i = 0, gets = 0; const it = {get next() { gets++; return () => ({value: i, done: i++ >= 3}); }, gets: () => gets}; it[Symbol.iterator] = () => it; return it; };
+for (let round = 0; round < 300; round++) {
+  eq('call', text(() => list(...[1, 'a', 2.5])), '[1,"a",2.5]');
+  eq('between', text(() => list(0, ...[1, 2], 3, ...[], ...[4], 5)), '[0,1,2,3,4,5]');
+  eq('literal', text(() => [0, ...[1, 2], 3, ...[4]]), '[0,1,2,3,4]');
+  eq('text', text(() => [...'aé😀']), '["a","é","😀"]');
+  eq('sets and maps', text(() => [...new Set([1, 2, 1]), ...new Map([[3, 4]])]), '[1,2,[3,4]]');
+  eq('typed array', text(() => [...new Uint8Array([1, 255])]), '[1,255]');
+  eq('generator', text(() => list(...(function* () { yield 1; yield* [2, 3]; })())), '[1,2,3]');
+  const o = own(); eq('own iterator', text(() => list(...o)) + o.gets(), '[0,1,2]1');
+  eq('arguments', (function () { return list(...arguments).length; })(1, 2, 3), 3);
+  eq('holes', Object.keys(list(...holes)).join() + Object.keys([...holes]).join(), '0,1,2,3,40,1,2,3,4');
+  eq('holes of the literal', Object.keys([, ...[1], , 2, ,]).join(), '1,3'); eq('its length', [, ...[1], , 2, ,].length, 5);
+  eq('new', text(() => new Array(...[1, 2, 3])), '[1,2,3]'); eq('new, one', new Array(...[3]).length, 3);
+  eq('numbers', Math.max(...[1, 5, 3], ...[4]), 5); eq('method', [].concat(...[[1], [2, 3]]).length, 3);
+  const a = [1, 2]; const b = [...a]; b.push(3); eq('a copy', a.length + b.length, 5);
+  const c = list(...a); c.push(4); eq('no alias in the callee', a.length, 2);
+  eq('changed by the callee', ((...x) => { a.length = 0; a.push(9); return x.join(); })(...a), '1,2');
+  eq('many', count(...Array.from({length: 300}, (_, i) => i), 1), 301);
+}
+for (const [n, v] of [['null', null], ['number', 5], ['object', {}], ['iterator of numbers', {[Symbol.iterator]: () => 1}], ['next that is none', {[Symbol.iterator]: () => ({next: 1})}], ['result that is none', {[Symbol.iterator]: () => ({next: () => 1})}]]) {
+  eq('call, ' + n, text(() => list(...v)), 'TypeError'); eq('literal, ' + n, text(() => [...v]), 'TypeError');
+}
+class P { constructor(...a) { this.a = a; } } class Q extends P { constructor(...a) { super(0, ...a); this.n = super.m?.(...a); } } class R extends P {}
+eq('super', text(() => new Q(1, 2)), '{"a":[0,1,2]}'); eq('class without a constructor', text(() => new R(1, 2)), '{"a":[1,2]}');
+const obj = {m(...a) { return this === obj ? a : 0; }}; eq('this', text(() => obj.m(...[1])) + text(() => obj?.['m'](...[2], 3)) + text(() => obj.none?.(...[1])), '[1][2,3]undefined');
+// The arrays and iterators of the program count, also after changes
+const grown = [1]; eq('grown by the callee', (function (a) { for (let i = 0; i < 100; i++) grown.push(i); return arguments.length + a; })(...grown), 2);
+const arr = [1, 2]; arr[Symbol.iterator] = function* () { yield 'x'; }; eq('own method of an array', list(...arr).join(), 'x');
+const AP = Object.getPrototypeOf([][Symbol.iterator]()), next = AP.next; let calls = 0;
+AP.next = function () { calls++; return next.call(this); }; const patched = list(...[1, 2], ...[3]).length; AP.next = next; eq('next of arrays changed', patched + ',' + calls, '3,5');
+const MP = Object.getPrototypeOf(new Map().entries()), mnext = MP.next; MP.next = () => ({done: true}); const none = [...new Map([[1, 2]])].length; MP.next = mnext; eq('next of maps changed', none, 0);
+const it = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = function* () { yield 7; }; const other = list(...[1, 2]); Array.prototype[Symbol.iterator] = it; eq('iterator of arrays changed', other.length + other[0], 8);
+function* g() { const r = list(...(yield 1), yield 2); yield r.length; } const gi = g(); gi.next(); gi.next([1, 2]); eq('yield in it', gi.next(5).value, 3);
 )JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
@@ -102128,6 +102195,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr);
     ok &= runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr);
     ok &= runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr);
+    ok &= runScriptRegressions("spreads", {kSpreadScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
