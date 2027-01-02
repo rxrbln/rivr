@@ -610,7 +610,7 @@ void readPropDesc(JSRuntime* rt, JSVal from, PropDesc& d) {
   d.v[PropDesc::kGet] = func("get", "Getter", d.hasGet);
   d.v[PropDesc::kSet] = func("set", "Setter", d.hasSet);
   if ((d.hasGet || d.hasSet) && (d.hasVal || d.hasW))
-    rt->throwTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+    rt->throwTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, " + briefText(rt, from));
 }
 
 // 6.2.6.4 FromPropertyDescriptor
@@ -661,18 +661,22 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
     if (!isSym(keyVal)) {
       std::string ks = rt->toString(keyVal);
       if (ks == "length" && !(arr->flags & ARR_HOST_LIST)) {
+        // 10.4.2.4 ArraySetLength converts the value twice
+        const double newLen = hasVal ? (double)(u32)vmToInt32(rt->toNumberVal(dVal)) : 0;
+        if (hasVal && newLen != rt->toNumberVal(dVal))
+          rt->throwRangeError("Invalid array length");
         if (isAccDesc || (hasConf && dC) || (hasEnum && dE)) {
           if (throwOnFail)
             rt->throwTypeError("Cannot redefine property: length");
           return false;
         }
         bool lenW = !(arr->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE));
-        if (!lenW && ((hasW && dW) || (hasVal && toNumber(dVal) != (double)arr->len))) {
+        if (!lenW && ((hasW && dW) || (hasVal && newLen != (double)arr->len))) {
           if (throwOnFail)
             rt->throwTypeError("Cannot redefine property: length");
           return false;
         }
-        const bool ok = !hasVal || toNumber(dVal) == (double)arr->len || rt->setPropBool(objVal, rt->propLength, dVal);
+        const bool ok = !hasVal || newLen == (double)arr->len || rt->setPropBool(objVal, rt->propLength, fromNum(newLen));
         if (hasW && !dW)
           arr->flags |= ARR_LEN_NONWRITABLE;
         if (!ok && throwOnFail)
@@ -783,13 +787,31 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
     return same;
   }
+  // ECMA-262 10.4.4.2: an element of `arguments` that stays writable stays the same as the parameter
+  if (Upval* cell = rt->unmapArg(o, pid)) {
+    JSVal root = fromPtr(TAG_UPVAL, cell);
+    GcFrame gf{rt->gcTop, &root, 1};
+    rt->gcTop = &gf;
+    const bool ok = definePropertyAs(rt, objVal, keyVal, desc, false);
+    rt->gcTop = gf.prev;
+    if (!ok || (!isAccDesc && !(hasW && !dW))) {
+      static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)strToNum(rt->propNames[pid])] = cell;
+      if (ok && hasVal) {
+        cell->val = dVal;
+        rt->wbUpvalVal(cell, dVal);
+      }
+    }
+    if (!ok && throwOnFail)
+      rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
+    return ok;
+  }
   bool curIsAcc = rt->objHasOwnAcc(o, pid);
   bool curIsData = !curIsAcc && rt->objHasOwn(o, pid);
   bool exists = curIsAcc || curIsData;
   if (!exists) {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)) {
       if (throwOnFail)
-        rt->throwTypeError("Cannot define property on non-extensible object");
+        rt->throwTypeError("Cannot define property " + rt->propNames[pid] + ", object is not extensible");
       return false;
     }
     PropMeta pm{hasW ? dW : false, hasEnum ? dE : false, hasConf ? dC : false};
@@ -925,6 +947,38 @@ JSVal propDescObject(JSRuntime* rt, const PropDesc& d) {
     rt->noteProtoPropWrite(o, pid);
   }
   return true;
+}
+
+// ECMA-262 20.1.2.3.1 ObjectDefineProperties: all descriptors are read before the first property is defined
+void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
+  if (isNullish(props))
+    rt->throwTypeError("Cannot convert undefined or null to object");
+  JSVal roots[5] = {obj, isObjectLike(props) ? props : rt->boxPrimitive(props), JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[2] = objectOwnKeys(rt, roots[1]);
+  JSArray* keys = asPtr<JSArray>(roots[2]);
+  roots[3] = fromPtr(TAG_ARR, rt->newArray());
+  JSArray* vals = asPtr<JSArray>(roots[3]);
+  OnFrame<std::vector<std::pair<u32, PropDesc>>> descs(rt);
+  for (u32 i = 0; i < keys->len; i++) {
+    const JSVal at[2] = {roots[1], rt->arrGetAt(keys, i)};
+    roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, at, 2);
+    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->internProp("enumerable"))))
+      continue;
+    roots[4] = rt->getElem(roots[1], keys->data[i]);
+    PropDesc d;
+    GcFrame gfDesc{rt->gcTop, d.v, PropDesc::kValues};
+    rt->gcTop = &gfDesc;
+    readPropDesc(rt, roots[4], d);
+    for (const JSVal v : d.v)
+      rt->arrAppend(vals, v);
+    rt->gcTop = gfDesc.prev;
+    descs.push_back({i, d});
+  }
+  for (const auto& [i, d] : descs)
+    definePropertyAs(rt, roots[0], keys->data[i], d, true);
+  rt->gcTop = gf.prev;
 }
 
 JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
@@ -1197,6 +1251,9 @@ JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u32 arrFl
       return a[0];
     }
     rt->spreadIfRe(fromPtr(TAG_OBJ, o));
+    if ((objFl & OBJ_FROZEN) && (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS)
+      for (size_t i = 0; i < static_cast<JSMappedArgs*>(o->nativeData)->cells.size(); i++)
+        rt->unmapArg(o, rt->internProp(std::to_string(i)));
     rt->setObjSlowFlags(o, objFl);
     if (objFl & OBJ_FROZEN) {
       rt->anyFrozenObj = true;
@@ -2872,13 +2929,15 @@ JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 }
 
 JSVal JSRuntime::getAsyncIterator(JSVal iterable) {
-  if (isTag(iterable, TAG_OBJ)) {
-    JSObject* o = asPtr<JSObject>(iterable);
-    if (auto* g = asNative<JSGenObj, NK_GEN>(o); g && g->isAsyncGen)
-      return iterable;
-    JSVal afn = getObjProp(o, propSymAsyncIterator);
-    if (isCallable(afn))
-      return call(afn, iterable, nullptr, 0);
+  if (auto* g = asNativeVal<JSGenObj, NK_GEN>(iterable); g && g->isAsyncGen)
+    return iterable;
+  if (const JSVal afn = isNullish(iterable) ? JS_UNDEF : getProp(iterable, propSymAsyncIterator); !isNullish(afn)) {
+    if (!isCallable(afn))
+      throwTypeError("The value of Symbol.asyncIterator is not a function");
+    const JSVal it = call(afn, iterable, nullptr, 0);
+    if (!isObjectLike(it))
+      throwTypeError("Result of the Symbol.asyncIterator method is not an object");
+    return it;
   }
   JSVal syncIter = getIterator(iterable);
   JSVal roots[1] = {syncIter};

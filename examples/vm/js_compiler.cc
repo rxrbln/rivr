@@ -929,7 +929,7 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
     if (match(';'))
       continue;
     bool isStatic = false;
-    if (lex.kind == T_ID && lex.text == "static") {
+    if (lex.isWord("static")) {
       const LexState save = lex;
       lex.next();
       if (lex.kind == '{') {
@@ -945,7 +945,7 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
     }
     size_t mStart = lex.tokStart;
     bool mAsync = false;
-    if (lex.kind == T_ID && lex.text == "async") {
+    if (lex.isWord("async")) {
       const LexState save = lex;
       lex.next();
       if (!lex.hadNewline && lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
@@ -955,11 +955,11 @@ void Parser::parseLazyBody(Ast* fn, bool concise, bool withParams) {
     }
     bool mGen = match('*');
     u8 accKind = 0;
-    if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
+    if (!mAsync && !mGen && (lex.isWord("get") || lex.isWord("set"))) {
       const LexState save = lex;
       u8 ak = lex.text == "get" ? 1 : 2;
       lex.next();
-      if (lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
+      if (lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}' && lex.kind != '*')
         accKind = ak;
       else
         lex = save;
@@ -1087,7 +1087,7 @@ Ast* Parser::parseVarDecl(bool eatS, int forceOp) {
 
 VarItem Parser::parseVarTarget(int op) {
   VarItem vi;
-  if (lex.kind == '[' || lex.kind == '{') {
+  if ((lex.kind == '[' || lex.kind == '{') && op != T_USING && op != T_AWAIT_USING) {
     vi.pat = parsePattern();
     if (op != T_VAR && bindsLet(vi.pat))
       fail("let is disallowed as a lexically bound name");
@@ -1136,7 +1136,7 @@ void Parser::parseImportSource(Ast* n) {
 void Parser::parseImportNames(Ast* n) {
   const u32 pos = (u32)lex.tokStart;
   if (match('*')) {
-    if (!(lex.kind == T_ID && lex.text == "as"))
+    if (!lex.isWord("as"))
       err("unexpected token");
     lex.next();
     importsOf(n).push_back(ImportSpec{"*", importLocal(), false, true, pos});
@@ -1147,7 +1147,7 @@ void Parser::parseImportNames(Ast* n) {
     const u32 at = (u32)lex.tokStart;
     const int kind = lex.kind;
     std::string imp = eatPropName(), loc = imp;
-    if (lex.kind == T_ID && lex.text == "as") {
+    if (lex.isWord("as")) {
       lex.next();
       loc = importLocal();
     } else if (kind != T_ID && kind != T_OF && kind != T_UNDEF)
@@ -1194,7 +1194,7 @@ void Parser::parseImportNames(Ast* n) {
       n->a = parseFunc(false, false, fStart);
     else if (match(T_CLASS))
       n->a = parseClass(false, fStart);
-    else if (lex.kind == T_ID && lex.text == "async" && (lex.next(), !lex.hadNewline && match(T_FN)))
+    else if (lex.isWord("async") && (lex.next(), !lex.hadNewline && match(T_FN)))
       n->a = parseFunc(false, true, fStart);
     else {
       lex = save;
@@ -1206,7 +1206,7 @@ void Parser::parseImportNames(Ast* n) {
     return n;
   }
   if (match('*')) {
-    if (lex.kind == T_ID && lex.text == "as") {
+    if (lex.isWord("as")) {
       lex.next();
       extOf(n).str2 = eatPropName();
     }
@@ -1223,7 +1223,7 @@ void Parser::parseImportNames(Ast* n) {
       if (lex.kind != T_ID && lex.kind != T_OF && lex.kind != T_UNDEF)
         notName = lex.kind;
       std::string loc = eatPropName(), exp = loc;
-      if (lex.kind == T_ID && lex.text == "as") {
+      if (lex.isWord("as")) {
         lex.next();
         exp = eatPropName();
       }
@@ -1232,7 +1232,7 @@ void Parser::parseImportNames(Ast* n) {
         break;
     }
     expect('}');
-    if (lex.kind == T_ID && lex.text == "from") {
+    if (lex.isWord("from")) {
       lex.next();
       parseImportSource(n);
     } else if (notName)
@@ -1249,7 +1249,7 @@ void Parser::parseImportNames(Ast* n) {
     n->a = parseFunc(true, false, fStart);
     return n;
   }
-  if (lex.kind == T_ID && lex.text == "async") {
+  if (lex.isWord("async")) {
     const LexState save = lex;
     lex.next();
     if (!lex.hadNewline && match(T_FN)) {
@@ -1281,6 +1281,11 @@ Ast* Parser::parseSubStmt(Sub where) {
     f = f->a;
   if (f->kind == AstKind::Func && (where == Sub::Loop || f != s || strict))
     fail("In strict mode code, functions can only be declared at top level or inside a block.");
+  if (s->kind == AstKind::Func) {  // ECMA-262 B.3.3: as if it were in a block
+    Ast* blk = mk(AstKind::Block);
+    blk->list.add(mem, s);
+    return blk;
+  }
   return s;
 }
 
@@ -1301,6 +1306,7 @@ void Parser::checkJump(const Ast* n) {
 [[gnu::noinline, gnu::cold]] Ast* Parser::parseStmt() {
   DepthScope ds(this);
   const bool inList = std::exchange(listItem, false), top = std::exchange(atTop, false);
+  const bool noUsing = std::exchange(caseItem, false) || (top && (inEval || !lex.module));
   const size_t own = std::exchange(ownLabels, 0);
   const bool loop = lex.kind == T_FOR || lex.kind == T_WHILE || lex.kind == T_DO;
   const LoopScope inLoop(*this, loop);
@@ -1344,18 +1350,22 @@ void Parser::checkJump(const Ast* n) {
     eatSemi();
     return mk(AstKind::Block);
   }
-  if (lex.kind == T_ID && lex.text == "using") {
+  if (lex.isWord("using")) {
     const LexState save = lex;
     lex.next();
-    if (!lex.hadNewline && lex.kind == T_ID && !(top && inEval))
+    if (!lex.hadNewline && lex.kind == T_ID && noUsing)
+      fail("Using declaration cannot appear in the bare case statement or at the top level of a script.");
+    if (!lex.hadNewline && lex.kind == T_ID)
       return parseVarDecl(true, T_USING);
     lex = save;
   }
-  if (allowAwait() && lex.kind == T_ID && lex.text == "await") {
+  if (allowAwait() && lex.isWord("await")) {
     const LexState save = lex;
     lex.next();
-    if (!lex.hadNewline && lex.kind == T_ID && lex.text == "using") {
+    if (!lex.hadNewline && lex.isWord("using")) {
       lex.next();
+      if (!lex.hadNewline && lex.kind == T_ID && noUsing)
+        fail("Await using declaration cannot appear in the bare case statement or at the top level of a script.");
       if (!lex.hadNewline && lex.kind == T_ID)
         return parseVarDecl(true, T_AWAIT_USING);
     }
@@ -1366,7 +1376,7 @@ void Parser::checkJump(const Ast* n) {
     lex.next();
     return parseFunc(true, false, st);
   }
-  if (lex.kind == T_ID && lex.text == "async") {
+  if (lex.isWord("async")) {
     const LexState save = lex;
     size_t st = lex.tokStart;
     lex.next();
@@ -1416,7 +1426,7 @@ void Parser::checkJump(const Ast* n) {
     eatSemi();
     return n;
   }
-  if (lex.kind == T_ID && lex.text == "with") {
+  if (lex.isWord("with")) {
     const LexState save = lex;
     lex.next();
     if (match('(')) {
@@ -1492,7 +1502,7 @@ void Parser::checkJump(const Ast* n) {
   }
   if (match(T_FOR)) {
     bool isForAwait = false;
-    if (allowAwait() && lex.kind == T_ID && lex.text == "await") {
+    if (allowAwait() && lex.isWord("await")) {
       isForAwait = true;
       lex.next();
     }
@@ -1500,15 +1510,15 @@ void Parser::checkJump(const Ast* n) {
     // Detect for..of / for..in (including destructuring patterns and using / await using!)
     int usingDecl = 0;
     const LexState forSave = lex;
-    if (lex.kind == T_ID && lex.text == "using") {
+    if (lex.isWord("using")) {
       lex.next();
       if (!lex.hadNewline && lex.kind == T_ID)
         usingDecl = T_USING;
       else
         lex = forSave;
-    } else if (allowAwait() && lex.kind == T_ID && lex.text == "await") {
+    } else if (allowAwait() && lex.isWord("await")) {
       lex.next();
-      if (!lex.hadNewline && lex.kind == T_ID && lex.text == "using") {
+      if (!lex.hadNewline && lex.isWord("using")) {
         lex.next();
         if (!lex.hadNewline && lex.kind == T_ID)
           usingDecl = T_AWAIT_USING;
@@ -1520,7 +1530,7 @@ void Parser::checkJump(const Ast* n) {
       const LexState afterUsing = lex;
       std::string vname(lex.text);
       lex.next();
-      if (lex.kind == T_ID && lex.text == "of") {
+      if (lex.isWord("of")) {
         lex.next();
         Ast* n = mk(AstKind::ForOf);
         n->op = usingDecl;
@@ -1558,7 +1568,7 @@ void Parser::checkJump(const Ast* n) {
     VarItem item;
     const bool outerCover = std::exchange(cover, false);
     const bool isLet = lex.kind == T_LET;
-    const bool isAsync = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
+    const bool isAsync = !isForAwait && lex.isWord("async");
     noIn = true;
     if (isDecl) {
       decl = mk(AstKind::VarDecl);
@@ -1573,7 +1583,7 @@ void Parser::checkJump(const Ast* n) {
     } else if (lex.kind != ';') {
       head = parseAssign(true);
     }
-    const bool isOf = lex.kind == T_ID && lex.text == "of";
+    const bool isOf = lex.isWord("of");
     if ((isOf && (head || (decl && !item.init))) || (lex.kind == T_IN && (head || (decl && (!item.init || !strict))))) {
       if (head) {
         if (isOf && (isLet || (isAsync && head->kind == AstKind::Ident && !head->paren)))
@@ -1652,7 +1662,7 @@ void Parser::checkJump(const Ast* n) {
       } else
         err("expected case or default");
       while (lex.kind != T_CASE && lex.kind != T_DEFAULT && lex.kind != '}' && lex.kind != T_EOF) {
-        listItem = true;
+        listItem = caseItem = true;
         cs->list.add(mem, parseStmt());
       }
       n->list.add(mem, cs);
@@ -1742,7 +1752,7 @@ Ast* Parser::parseAssign(bool inLiteral) {
   for (;;) {
     const size_t start = lex.tokStart;
     const u32 line = lex.tokLine, col = lex.tokCol;
-    if (inGen && lex.kind == T_ID && lex.text == "yield") {
+    if (inGen && lex.isWord("yield")) {
       const size_t at = lex.tokStart;
       lex.next();
       Ast* n = mk(AstKind::Yield, at);
@@ -1758,7 +1768,7 @@ Ast* Parser::parseAssign(bool inLiteral) {
     }
     // ECMA-262 CoverParenthesizedExpressionAndArrowParameterList: read as an expression first
     std::optional<LexState> paren;
-    const bool isAsync = lex.kind == T_ID && lex.text == "async";
+    const bool isAsync = lex.isWord("async");
     if (isAsync) {
       const LexState save = lex;
       lex.next();
@@ -1950,7 +1960,7 @@ Ast* Parser::parseUnary() {
       lex.next();
       return n;
     }
-    if (allowAwait() && k == T_ID && lex.text == "await") {
+    if (allowAwait() && lex.isWord("await")) {
       const LexState save = lex;
       lex.next();
       if (inAsync || (lex.kind != '=' && lex.kind != ';' && lex.kind != ',' && lex.kind != ')' &&
@@ -2033,11 +2043,15 @@ Ast* Parser::parseTaggedTemplate(Ast* tag) {
 
 Ast* Parser::parseNewCallee() {
   Ast* callee = (lex.kind == T_NEW) ? parseNew() : parsePrimary();
+  if (callee->kind == AstKind::DynImport && !callee->paren)
+    fail("Cannot use new with import");
   while (lex.kind == '.' || lex.kind == '[' || lex.kind == T_TPL_FULL || lex.kind == T_TPL_HEAD) {
     if (match('.')) {
       Ast* m = mk(AstKind::Member);
       m->a = callee;
       if (lex.kind == T_PRIV_ID) {
+        if (callee->kind == AstKind::Super)
+          fail("Unexpected private field");
         m->flag2 = true;
         m->str = text(lex.text);
         lex.next();
@@ -2064,7 +2078,7 @@ Ast* Parser::parseNew() {
   expect(T_NEW);
   const size_t start = lex.tokStart;
   if (match('.')) {
-    if (!(lex.kind == T_ID && lex.text == "target"))
+    if (!lex.isWord("target"))
       err("expected 'target' after 'new.'");
     if (!allowed.newTarget)
       fail("new.target expression is not allowed here");
@@ -2128,6 +2142,8 @@ Ast* Parser::parseNew() {
       Ast* m = mk(AstKind::Member);
       m->a = e;
       if (lex.kind == T_PRIV_ID) {
+        if (e->kind == AstKind::Super)
+          fail("Unexpected private field");
         m->flag2 = true;
         m->str = text(lex.text);
         lex.next();
@@ -2265,7 +2281,7 @@ Ast* Parser::parseNew() {
   if (k == T_IMPORT) {
     lex.next();
     if (match('.')) {
-      if (lex.kind == T_ID && lex.text == "meta" && !inEval) {
+      if (lex.isWord("meta") && !inEval) {
         lex.next();
         Ast* m = mk(AstKind::Ident);
         m->str = ident("__import_meta");
@@ -2302,7 +2318,7 @@ Ast* Parser::parseNew() {
     lex.next();
     return parseFunc(false, false, st);
   }
-  if (k == T_ID && lex.text == "async") {
+  if (lex.isWord("async")) {
     const LexState save = lex;
     size_t st = lex.tokStart;
     lex.next();
@@ -2406,7 +2422,7 @@ Ast* Parser::parseNew() {
       }
       size_t omStart = lex.tokStart;
       bool mAsync = false, mGen = false;
-      if (lex.kind == T_ID && lex.text == "async") {
+      if (lex.isWord("async")) {
         const LexState save = lex;
         lex.next();
         if (!lex.hadNewline && lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=')
@@ -2416,7 +2432,7 @@ Ast* Parser::parseNew() {
       }
       if (match('*'))
         mGen = true;
-      if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
+      if (!mAsync && !mGen && (lex.isWord("get") || lex.isWord("set"))) {
         const LexState save = lex;
         u8 ak = lex.text == "get" ? 1 : 2;
         lex.next();
@@ -4827,6 +4843,7 @@ if (fnAst->srcBuf()) {
       }
     }
   }
+  fc->inParams = hasNonSimpleParams;
   auto collectRest = [&] {
     u32 rs = paramSlots.back().first, tmp = held.back();
     bool rcap = paramSlots.back().second;
@@ -4887,6 +4904,7 @@ if (fnAst->srcBuf()) {
   }
   if (p->hasRest && lateRest)
     collectRest();
+  fc->inParams = false;
   for (size_t i = 0; i < held.size(); i++)
     if (held[i] != UINT32_MAX)
       fc->localIsLexical[paramSlots[i].first] = false;
@@ -5411,6 +5429,7 @@ void Compiler::bindClass(const Ast* cl, bool atGlobal) {
       id.kind = AstKind::Ident;
       id.str = text("__args");
       sp.kind = AstKind::Spread;
+      sp.flag = true;  // the array itself: ECMA-262 15.7.14 uses no iterator here
       sp.a = &id;
       call.kind = AstKind::Call;
       call.a = &sup;
@@ -5795,6 +5814,22 @@ void Compiler::compileBlockBody(const Ast* blk, bool isProgramRoot) {
     }
     return;
   }
+  compileWithDisposal(isAsyncUsing, [&] {
+    for (const Ast* ch : blk->list) {
+      bool wasHoisted = (ch->kind == AstKind::Func && (!isProgramRoot || !ch->str.empty())) ||
+                        (isProgramRoot && ch->kind == AstKind::Export && !ch->flag && ch->a &&
+                         ch->a->kind == AstKind::Func && !ch->a->str.empty());
+      if (!wasHoisted)
+        compileStmt(ch);
+      else if (ch->kind == AstKind::Func)
+        emitBlockFnVar(ch);
+    }
+  });
+}
+
+// What `using` binds in the body is disposed after it
+template <class Body>
+void Compiler::compileWithDisposal(bool isAsyncUsing, Body&& body) {
   fc->proto->hasTry = true;
   u32 dispSlot = allocLocal();
   emit(BcOp::LoadGlobal, rt.internGlobal(isAsyncUsing ? "AsyncDisposableStack" : "DisposableStack"));
@@ -5805,15 +5840,7 @@ void Compiler::compileBlockBody(const Ast* blk, bool isProgramRoot) {
   addCleanup(CleanupItem{nullptr, dispSlot, isAsyncUsing});
   u32 pt = emit(BcOp::PushTry, 0, 1u);
   fc->tryDepth++;
-  for (const Ast* ch : blk->list) {
-    bool wasHoisted = (ch->kind == AstKind::Func && (!isProgramRoot || !ch->str.empty())) ||
-                      (isProgramRoot && ch->kind == AstKind::Export && !ch->flag && ch->a &&
-                       ch->a->kind == AstKind::Func && !ch->a->str.empty());
-    if (!wasHoisted)
-      compileStmt(ch);
-    else if (ch->kind == AstKind::Func)
-      emitBlockFnVar(ch);
-  }
+  body();
   fc->tryDepth--;
   emit(BcOp::PopTry);
   fc->activeDispSlots.pop_back();
@@ -6525,6 +6552,11 @@ bool Compiler::hasOwnValue(AstKind k) {
   case AstKind::For: {
     if (s->a && s->a->kind == AstKind::VarDecl && s->a->op != T_VAR)
       checkLoopNames(s, s->d);
+    if (s->a && s->a->kind == AstKind::VarDecl && (s->a->op == T_USING || s->a->op == T_AWAIT_USING) && disposedFor != s) {
+      disposedFor = s;
+      compileWithDisposal(s->a->op == T_AWAIT_USING, [&] { compileStmt(s); });
+      return;
+    }
     fc->proto->hasLoops = true;
     auto lbls = std::move(fc->pendingLabels);
     fc->pendingLabels.clear();
@@ -7587,6 +7619,8 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
 
 // An array of the items with spreads among them. `forCall`: it is only read, and can be what the program spreads
 [[gnu::noinline, gnu::cold]] void Compiler::compileSpreadArray(const AstVec<Ast*>& items, bool forCall) {
+  if (items.size() == 1 && items[0] && items[0]->kind == AstKind::Spread && items[0]->flag)
+    return compileExpr(items[0]->a);
   size_t n = 0;
   while (n < items.size() && items[n] && items[n]->kind != AstKind::Spread)
     compileExpr(items[n++]);
@@ -7890,6 +7924,10 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
             emit(BcOp::StoreLocal, classKeys[p.val].local = allocLocal());
           } else {
             compileExpr(p.keyExpr);
+            // The key is made before the value is evaluated, which can be seen if either runs code
+            const auto plain = [](const Ast* v) { return v->kind == AstKind::Num || v->kind == AstKind::Str || v->kind == AstKind::Func; };
+            if (!plain(p.keyExpr) && !plain(p.val))
+              emit(BcOp::ToStr, 1);
           }
           compileExpr(p.val);
           fc->scopes.resize(outerScopes);
@@ -8444,7 +8482,7 @@ void Compiler::compileOptNode(const Ast* e, std::vector<u32>& shortJmps) {
           for (const auto& kv : fc->scopes[(size_t)si])
             if (isEvalName(kv.first) && seenNames.insert(kv.first).second &&
                 kv.second < fc->localCaptured.size() && fc->localCaptured[kv.second]) {
-              bool isLex = (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second]);
+              bool isLex = fc->inParams || (kv.second < fc->localIsLexical.size() && fc->localIsLexical[kv.second]);
               site.bindings.push_back(EvalBinding{kv.first, true, isLex, kv.second, 0, fc->localIsConst[kv.second]});
             }
         }

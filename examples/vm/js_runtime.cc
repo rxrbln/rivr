@@ -2836,7 +2836,6 @@ void JSRuntime::markAllRoots(bool minor) {
       }
     }
   }
-  markStr(strArguments);
   markVal(valObjToStr);
   for (JSArray* ja : joinActive)
     markArr(ja);
@@ -3799,6 +3798,16 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi]->val = val;
   wbUpvalVal(static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi], val);
   return 1;
+}
+
+// The element gets its own value in place of that of the parameter
+Upval* JSRuntime::unmapArg(JSObject* o, u32 pid) {
+  const int mi = (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS ? mappedArgIdx(o, pid) : -1;
+  if (mi < 0)
+    return nullptr;
+  Upval* cell = std::exchange(static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi], nullptr);
+  storeOwn(o, pid, cell->val, nullptr);
+  return cell;
 }
 
 // Strict arguments objects get their accessor `callee` when somebody looks at it
@@ -8784,7 +8793,7 @@ JSVal JSRuntime::boxPrimitive(JSVal v) {
   JSObject* o = newObject(0, proto);
   attachNative<JSPrimBox, NK_PRIM_BOX>(o, JSPrimBox{v});
   if (isTag(v, TAG_STR)) {
-    setObjProp(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
+    storeOwn(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))), nullptr);
     setObjSlowFlags(o, OBJ_HAS_META);
     ObjSlabPool::markSlow(o);
     propMeta[o][propLength] = PropMeta{false, false, false};

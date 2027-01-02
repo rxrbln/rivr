@@ -5238,6 +5238,35 @@ let sum2 = 0; for (let r = 0; r < 3000; r++) for (const v of hot(20)) sum2 += v;
 (async () => { async function* ag({ a = 1 } = {}, b = a) { const r = yield a + b; yield r; } const i = ag(); is("async", (await i.next(5)).value, 2); is("async2", (await i.next(5)).value, 5); is("async proto", Object.getPrototypeOf(ag()), ag.prototype);
   const j = ag(); is("async return", (await j.return(3)).value, 3); let n = 0; for (let r = 0; r < 300; r++) for await (const v of ag({ a: r })) n += v || 0; is("async hot", n, 89700); })();
 )JS";
+static const char* const kLanguageScript = R"JS(
+var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
+const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
+// Words with a meaning in some places only, `super`, `new` and `using`
+is("escaped static", run("class A { st\\u0061tic m() {} }"), "SyntaxError"); is("get is a field", run("class A { get\n *a() {} } return Object.getOwnPropertyNames(A.prototype)"), "constructor,a");
+is("super.#x", run("class A { #x; m() { return super.#x } }"), "SyntaxError"); is("new import", run("new import('x')"), "SyntaxError");
+is("using in a clause", run("switch (1) { case 1: using a = null }"), "SyntaxError"); is("using in a block", run("switch (1) { case 1: { using a = null } } return 1"), "1");
+is("using in a loop", run("let n = 0; for (using a = { [Symbol.dispose]() { n += 10 } }, i = null; n < 3; n++) { if (n == 1) continue; } return n"), "13");
+// eval in parameters can not declare what the function has; functions as the body of `if` have a scope
+is("eval arguments", run("function f(p = eval('var arguments')) {} f()"), "SyntaxError"); is("eval parameter", run("function f(a, p = eval('var a')) {} f()"), "SyntaxError");
+is("eval other", run("function f(a, p = eval('var b = 3; b')) { return p } return f()"), "3"); is("eval in an arrow", run("const f = (p = eval('var arguments = 1; arguments')) => p; return f()"), "1");
+is("if function", run("let f = 1; if (0) ; else function f() {} return f"), "1"); is("if function var", run("if (1) function f() { return 4 } return f()"), "4");
+// Classes: super in a constructor without a base, and no iterator for the default constructor
+class B { constructor() { this.t = typeof super.toString; this.x = super.x; } } is("super", new B().t, "function"); Object.setPrototypeOf(B.prototype, { x: 5 }); is("super later", new B().x, 5);
+{ const it = Array.prototype[Symbol.iterator]; Array.prototype[Symbol.iterator] = null; is("default constructor", thrown(() => new (class extends class { constructor(...a) { this.n = a.length; } } {})(1, 2).n), "2"); Array.prototype[Symbol.iterator] = it; }
+{ let s = ""; const o = { [{ toString() { s += "k"; return "a"; } }]: (s += "v", 1), [-0]: 2, [1.5]: 3 }; is("key first", s + Object.keys(o), "kv0,a,1.5"); }
+// Prototypes that are wrapper objects, and the own length of a String object
+is("Number", tag(Number.prototype) + Number.prototype.valueOf(), "[object Number]0"); is("String", tag(String.prototype) + String.prototype.length, "[object String]0"); is("Boolean", Boolean.prototype.valueOf(), false);
+for (let i = 0; i < 300; i++) is("length", new String("abc").length + Object("ab").length, 5); is("indexOf", Array.prototype.indexOf.call("abc", "b"), 1);
+is("arguments", (function () { return tag(arguments) + Object.getOwnPropertySymbols(arguments).length; })(), "[object Arguments]1"); is("proxy", tag(new Proxy(class {}, {})), "[object Function]");
+is("toJSON", Date.prototype.toJSON.call({ toISOString: () => "x" }), "x"); is("toFixed", (1.4).toFixed(-0.5), "1");
+// Definitions: all descriptors first; elements of `arguments` that stay writable stay the parameters
+is("defineProperties", (() => { const o = {}; try { Object.defineProperties(o, { a: { value: 1 }, b: 4 }); } catch (e) { return e.name + Object.keys(Object.getOwnPropertyDescriptors(o)); } })(), "TypeError");
+is("array length", thrown(() => Object.defineProperty([], "length", { value: { valueOf: () => 2 } }).length), "2"); is("bad length", thrown(() => Object.defineProperty([], "length", { value: -1, configurable: true })), "RangeError");
+const args = (d, v) => (function (a) { Object.defineProperty(arguments, 0, d); const b = a; if (v) a = v; return b + "," + a + "," + arguments[0]; })(1);
+is("mapped value", args({ value: 5 }, 0), "5,5,5"); is("mapped", args({ enumerable: false }, 9), "1,9,9"); is("read only", args({ writable: false }, 9), "1,9,1"); is("getter", args({ get: () => 7 }, 9), "1,9,7");
+is("frozen", (function (a) { Object.freeze(arguments); a = 4; return a + "," + arguments[0]; })(1), "4,1");
+(async () => { const r = []; try { for await (const x of { [Symbol.asyncIterator]: 1, [Symbol.iterator]() { return [1][Symbol.iterator](); } }) r.push(x); } catch (e) { r.push(e.name); } is("asyncIterator", r.join(), "TypeError"); bad = bad.join("; "); })();
+)JS";
 static const char* const kMapSliceScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + a); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, A = Array.prototype;
@@ -16294,6 +16323,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
     ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
+    ok &= runScriptRegressions("rules of the language", {kLanguageScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

@@ -1586,6 +1586,7 @@ JSVal js_set_class_proto(JSRuntime* rt, JSVal ctorV, JSVal baseV) {
   rt->setObjSlowFlags(ctor->props, OBJ_HAS_META);
   ObjSlabPool::markSlow(ctor->props);
   rt->propMeta[ctor->props][rt->propPrototype] = PropMeta{false, false, false};
+  ctor->homeObj = fromPtr(TAG_OBJ, protoObj);
   JSRuntime::wbObj(ctor->props);
   JSRuntime::wbClosure(ctor);
   if (ctor->props->flags & OBJ_PROTO)
@@ -1700,7 +1701,6 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   if (!strict)
     add(rt->propCallee);
   add(rt->propSymIterator);
-  add(rt->propSymToStringTag);
   s.nonNumMask = ~0ULL;
   s.nonBoolMask = ~0ULL;
   rt->pushShapeMeta(s.nslots, s.nonNumMask);
@@ -1731,8 +1731,7 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     *sl++ = fromNum((double)argc);
     if (!strict)
       *sl++ = fromPtr(TAG_FUNC, cl);
-    *sl++ = rt->cachedArrIter;
-    *sl = fromPtr(TAG_STR, rt->strArguments);
+    *sl = rt->cachedArrIter;
     o->flags |= OBJ_HAS_HEAP | OBJ_ARGS_META;
     if (strict) {
       o->flags |= OBJ_HAS_ACC;  // see makeArgsCallee()
@@ -1786,7 +1785,6 @@ JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   JSVal arrIter = rt->getObjProp(rt->arrProto, rt->propSymIterator);
   rt->setObjProp(o, rt->propSymIterator, arrIter);
-  rt->setObjProp(o, rt->propSymToStringTag, fromPtr(TAG_STR, rt->strArguments));
   rt->setObjSlowFlags(o, OBJ_ARGS_META);
   rt->gcTop = gfCl.prev;
   return ov;

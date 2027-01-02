@@ -18058,8 +18058,10 @@
         vst.push_back({callH(f, cur, getH(H_NEWREGEX), {rtA, kW(f, cur, (i64)(uintptr_t)jf), kW(f, cur, in.imm)}), VK_ANY});
         break;
       case BcOp::ToStr:
+        if (in.imm && (vst.back().kind == VK_INT || vst.back().kind == VK_NUM))
+          break;
         flushRoots(cur, vst.size());
-        vst.back() = {callH(f, cur, getH(H_TOSTR), {rtA, asBoxed(cur, vst.back())}), VK_ANY};
+        vst.back() = {callH(f, cur, getH(in.imm ? H_TOKEY : H_TOSTR), {rtA, asBoxed(cur, vst.back())}), VK_ANY};
         break;
       case BcOp::Concat: {
         spillTo(cur, in.imm);

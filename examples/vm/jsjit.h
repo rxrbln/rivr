@@ -3793,7 +3793,6 @@ struct JSRuntime : JSIntrinsics {
   u32 propLength = 0, propByteLength = 0, propByteOffset = 0, propBuffer = 0, propCallee = 0;
   u32 idxPids[16] = {};
   std::vector<u32> argsShapes[2];  // by the number of arguments, sloppy and strict
-  JSString* strArguments = nullptr;
   JSVal valTypeUndef = JS_UNDEF, valTypeBool = JS_UNDEF, valTypeNum = JS_UNDEF, valTypeStr = JS_UNDEF;
   JSVal valTypeObj = JS_UNDEF, valTypeFunc = JS_UNDEF, valTypeSym = JS_UNDEF, valTypeBigint = JS_UNDEF;
   bool customHasInstance = false;
@@ -4846,6 +4845,7 @@ struct JSRuntime : JSIntrinsics {
     return shapes[o->shapeId].propSlot.has(pid) || (__builtin_expect(pid == propLastIndex, 0) && bareRe(o));
   }
   [[gnu::noinline, gnu::cold]] int mappedArgIdx(const JSObject* o, u32 pid) const;
+  [[gnu::noinline, gnu::cold]] Upval* unmapArg(JSObject* o, u32 pid);
   [[gnu::noinline, gnu::cold]] bool getMappedArg(const JSObject* o, u32 pid, JSVal& out) const;
   [[gnu::noinline, gnu::cold]] int setMappedArg(JSObject* o, u32 pid, JSVal val);
   inline bool objGetOwn(const JSObject* o, u32 pid, JSVal& out) const {
@@ -5595,8 +5595,6 @@ struct JSRuntime : JSIntrinsics {
   PropMeta argsDefaultMeta(const JSObject* o, u32 pid) const {
     if (pid == propLength || pid == propSymIterator)
       return PropMeta{true, false, true};
-    if (pid == propSymToStringTag)
-      return PropMeta{false, false, true};
     if (pid == propCallee)
       return (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
     return PropMeta{true, true, true};
@@ -5776,8 +5774,7 @@ struct JSRuntime : JSIntrinsics {
     return in.fnProto;
   }
   static inline bool funcHasLazyProto(const JSClosure* cl) {
-    return cl && !cl->native && cl->proto && !cl->proto->isArrow && !cl->proto->isMethod &&
-           (!cl->proto->isAsync || cl->proto->isGen);
+    return cl && !cl->native && cl->proto && (cl->proto->isGen || !(cl->proto->isArrow || cl->proto->isMethod || cl->proto->isAsync));
   }
   // Whether `pid` is a property that the function has without an entry in props
   bool isFuncBuiltin(const JSClosure* cl, u32 pid) const {
@@ -7037,6 +7034,7 @@ inline JSVal natObjectHasOwn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return hasOwnVal(rt, a[0], toPropKey(rt, n > 1 ? a[1] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
 JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props);
 JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
@@ -7454,10 +7452,10 @@ inline JSVal natDateToISOString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_STR, rt->newString(formatIsoDate(t)));
 }
 inline JSVal natDateToJSON(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* d = asNativeVal<JSDate, NK_DATE>(th);
-  if (!d || !std::isfinite(d->ms))
-    return JS_NULL;
-  return fromPtr(TAG_STR, rt->newString(formatIsoDate(d->ms)));
+  if (!isObjectLike(th))
+    th = rt->boxPrimitive(th);
+  const JSVal tv = rt->toPrimitive(th, "number");
+  return isNum(tv) && !std::isfinite(asNum(tv)) ? JS_NULL : rt->call(rt->getProp(th, rt->internProp("toISOString")), th, nullptr, 0);
 }
 inline JSVal natDateGetYear(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   double t = requireDate(rt, th)->ms;
@@ -13014,6 +13012,10 @@ inline JSVal js_has_priv(JSRuntime* rt, JSVal obj, uintptr_t pid) {
   return rt->privHas(obj, (u32)pid) ? JS_TRUE : JS_FALSE;
 }
 JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx);
+// ToPropertyKey, but numbers stay as they are
+inline JSVal js_tokey(JSRuntime* rt, JSVal v) {
+  return isNum(v) || isTag(v, TAG_STR) || isSym(v) ? v : rt->propKeyToVal(rt->propKeyId(v));
+}
 inline JSVal js_tostr(JSRuntime* rt, JSVal v) {
   if (isTag(v, TAG_STR))
     return v;
@@ -13066,6 +13068,8 @@ struct Lexer : LexState {
     static_cast<LexState&>(*this) = s;
     return *this;
   }
+  // At a word that is a keyword here but a name elsewhere, which has to be written without escapes
+  bool isWord(std::string_view w) const { return kind == T_ID && text == w && pos - tokStart == w.size(); }
   std::string_view keep(const std::string& s, size_t from) {
     const std::string_view here = src.substr(from, s.size());
     return here == s ? here : std::string_view(cooked.emplace_back(s));
@@ -13492,6 +13496,7 @@ struct Parser {
   } jumps;
   size_t ownLabels = 0;               // labels right in front of the next statement
   bool listItem = false;              // the next statement is one of a list, not the body of another one
+  bool caseItem = false;              // ... and right in a clause of a switch
   bool atTop = false;                 // ... of the program
   bool hostModule = false;            // the next body is a module, which the host has put in a function
   bool noIn = false;                  // `in` ends the expression: the head of a for statement
@@ -13794,7 +13799,7 @@ struct Parser {
   std::unordered_map<const Ast*, ImportSource> importSources;
   void parseImportSource(Ast* n);
   void eatFrom() {
-    if (!(lex.kind == T_ID && lex.text == "from"))
+    if (!lex.isWord("from"))
       err("unexpected token");
     lex.next();
   }
@@ -13946,6 +13951,7 @@ struct Compiler {
     std::vector<WithBinding> withSlots;
     const EvalSite* evalSite = nullptr;  // of an eval in `with`
     const EvalVars* evalVars = nullptr;
+    bool inParams = false;     // in the parameter list, whose names an eval there can not declare again
     bool ownEvalVars = false;
     std::vector<u32> withTemps;  // locals of emitWithBase() and emitStoreWith(), used as a stack
     size_t withTempsUsed = 0;
@@ -14941,6 +14947,9 @@ struct Compiler {
   void emitExit(Exit ex, u32 retSlot = UINT32_MAX);
 
   void compileBlockBody(const Ast* blk, bool isProgramRoot);
+  template <class Body>
+  void compileWithDisposal(bool isAsyncUsing, Body&& body);
+  const Ast* disposedFor = nullptr;  // the statement whose own `using` is being compiled
 
   // var a = 1 in `with` assigns to the property a, if there is one
   bool emitVarInWith(const std::string& name) {
@@ -16407,6 +16416,7 @@ struct JitLower {
     H_HASPRIV,
     H_NEWREGEX,
     H_TOSTR,
+    H_TOKEY,
     H_CONCAT,
     H_THROW,
     H_THROW_TDZ,

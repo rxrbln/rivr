@@ -2806,7 +2806,7 @@ JSVal natNumberCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     double fd = rt->toNumberVal(a[0]);
     if (std::isnan(fd))
       digs = 0;
-    else if (!std::isfinite(fd) || fd < 0.0 || fd > 100.0)
+    else if (!std::isfinite(fd) || fd <= -1.0 || fd >= 101.0)
       rt->throwRangeError("toFixed() digits argument must be between 0 and 100");
     else
       digs = (int)std::trunc(fd);
@@ -3184,41 +3184,9 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   JSVal ov = fromPtr(TAG_OBJ, o);
   if (argRoots[1] != JS_UNDEF) {
-    if (!isObjectLike(argRoots[1])) {
-      rt->gcTop = agf.prev;
-      rt->throwTypeError("Property descriptors must be an object");
-    }
-    JSObject* props = isTag(argRoots[1], TAG_OBJ) ? asPtr<JSObject>(argRoots[1]) : nullptr;
-    JSVal roots[3] = {ov, argRoots[1], JS_UNDEF};
-    GcFrame gf{rt->gcTop, roots, 3};
+    GcFrame gf{rt->gcTop, &ov, 1};
     rt->gcTop = &gf;
-    if (props && (props->flags & OBJ_PROXY)) {
-      JSVal keys = rt->proxyOwnKeys(props);
-      roots[2] = keys;
-      if (isTag(keys, TAG_ARR)) {
-        JSArray* ka = asPtr<JSArray>(keys);
-        for (u32 i = 0; i < ka->len; i++) {
-          JSVal kv = ka->data[i];
-          JSVal pd = rt->proxyGetOwnPropDesc(props, kv);
-          if (isTag(pd, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(pd), rt->internProp("enumerable")))) {
-            JSVal desc = rt->proxyGet(props, kv, roots[1]);
-            JSVal da[3] = {ov, kv, desc};
-            natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-          }
-        }
-      }
-    } else if (props) {
-      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
-      for (u32 pid : ord) {
-        JSObject* po = asPtr<JSObject>(roots[1]);
-        if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
-          continue;
-        roots[2] = rt->getObjProp(po, pid);
-        JSVal da[3] = {roots[0], rt->propKeyToVal(pid), roots[2]};
-        natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-      }
-    }
-    rt->gcTop = gf.prev;
+    defineFromProps(rt, ov, argRoots[1]);
   }
   rt->gcTop = agf.prev;
   return ov;
@@ -3480,43 +3448,9 @@ bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
 }
 
 JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 2 || !isObjectLike(a[0]))
+  if (!n || !isObjectLike(a[0]))
     rt->throwTypeError("Object.defineProperties called on non-object");
-  if (isNullish(a[1]))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  if (isTag(a[1], TAG_OBJ)) {
-    JSObject* props = asPtr<JSObject>(a[1]);
-    JSVal roots[4] = {a[0], a[1], JS_UNDEF, JS_UNDEF};
-    GcFrame gf{rt->gcTop, roots, 4};
-    rt->gcTop = &gf;
-    if (props->flags & OBJ_PROXY) {
-      roots[2] = rt->proxyOwnKeys(props);
-      if (isTag(roots[2], TAG_ARR)) {
-        u32 klen = asPtr<JSArray>(roots[2])->len;
-        for (u32 i = 0; i < klen; i++) {
-          JSVal kv = asPtr<JSArray>(roots[2])->data[i];
-          roots[3] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[1]), kv);
-          if (isTag(roots[3], TAG_OBJ) &&
-              isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->internProp("enumerable")))) {
-            roots[3] = rt->proxyGet(asPtr<JSObject>(roots[1]), kv, roots[1]);
-            JSVal da[3] = {roots[0], kv, roots[3]};
-            natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-          }
-        }
-      }
-    } else {
-      const OnFrame<std::vector<u32>> ord(rt, rt->objAllOwnKeys(props, true, true));
-      for (u32 pid : ord) {
-        JSObject* po = asPtr<JSObject>(roots[1]);
-        if (!rt->objHasOwnAny(po, pid) || !rt->isPropEnumerable(po, pid))
-          continue;
-        roots[2] = rt->getObjProp(po, pid);
-        JSVal da[3] = {roots[0], rt->propKeyToVal(pid), roots[2]};
-        natObjectDefineProperty(rt, JS_UNDEF, da, 3);
-      }
-    }
-    rt->gcTop = gf.prev;
-  }
+  defineFromProps(rt, a[0], n > 1 ? a[1] : JS_UNDEF);
   return a[0];
 }
 
@@ -3634,7 +3568,7 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
   const char* builtinTag = "Object";
   if (rt->isArrayVal(th)) {
     builtinTag = "Array";
-  } else if (isTag(th, TAG_FUNC)) {
+  } else if (rt->isCallable(th)) {
     builtinTag = "Function";
   } else if (isTag(th, TAG_STR)) {
     builtinTag = "String";
@@ -3654,9 +3588,9 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
     builtinTag = k < countof(kTaNames) ? kTaNames[k] : "TypedArray";
   } else if (isTag(th, TAG_OBJ)) {
     JSObject* o = asPtr<JSObject>(th);
-    if ((o->flags & OBJ_ERROR) || isErrorProtoChain(rt, o))
+    if (o->flags & OBJ_ERROR)
       builtinTag = "Error";
-    else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS)
+    else if (o->flags & OBJ_ARGS_META)
       builtinTag = "Arguments";
     else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;

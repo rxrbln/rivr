@@ -320,7 +320,7 @@
   case BcOp::DynImport: top() = js_dyn_import(this, top(), in.imm); break;
   case BcOp::HasPriv: top() = js_has_priv(this, top(), in.imm); break;
   case BcOp::NewRegex: push(js_new_regex(this, proto, in.imm)); break;
-  case BcOp::ToStr: top() = js_tostr(this, top()); break;
+  case BcOp::ToStr: top() = in.imm ? js_tokey(this, top()) : js_tostr(this, top()); break;
   case BcOp::Concat:
     push(withArgs(in.imm, [&](JSVal* p) { return js_concat(this, in.imm, p); }));
     break;
