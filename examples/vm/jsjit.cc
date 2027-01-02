@@ -24669,14 +24669,56 @@ static JSVal natObjectGetOwnPropDescs(JSRuntime* rt, JSVal, const JSVal* a, u32 
   return ov;
 }
 
-static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u32 arrFl, bool checkProxy, const char* proxyErr) {
+// ECMA-262 7.3.14 SetIntegrityLevel, of a proxy that is not extensible any more
+[[gnu::noinline, gnu::cold]] static void restrictProxy(JSRuntime* rt, JSVal proxy, bool frozen) {
+  JSVal roots[2] = {proxy, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 2};
+  rt->gcTop = &gf;
+  roots[1] = rt->proxyOwnKeys(asPtr<JSObject>(proxy));
+  PropDesc d;
+  d.hasConf = true;
+  for (u32 i = 0; i < asPtr<JSArray>(roots[1])->len; i++) {
+    const JSVal own[2] = {proxy, rt->arrGetAt(asPtr<JSArray>(roots[1]), i)};
+    if (frozen) {
+      const JSVal now = natObjectGetOwnPropDesc(rt, JS_UNDEF, own, 2);
+      if (now == JS_UNDEF)
+        continue;
+      d.hasW = rt->objHasOwn(asPtr<JSObject>(now), rt->propValue);
+    }
+    definePropertyAs(rt, proxy, own[1], d, true);
+  }
+  rt->gcTop = gf.prev;
+}
+// 7.3.15 TestIntegrityLevel
+[[gnu::noinline, gnu::cold]] static bool isProxyRestricted(JSRuntime* rt, JSVal proxy, bool frozen) {
+  if (rt->proxyIsExtensible(asPtr<JSObject>(proxy)))
+    return false;
+  JSVal keys = rt->proxyOwnKeys(asPtr<JSObject>(proxy));
+  GcFrame gf{rt->gcTop, &keys, 1};
+  rt->gcTop = &gf;
+  bool all = true;
+  for (u32 i = 0; all && i < asPtr<JSArray>(keys)->len; i++) {
+    const JSVal own[2] = {proxy, rt->arrGetAt(asPtr<JSArray>(keys), i)};
+    const JSVal now = natObjectGetOwnPropDesc(rt, JS_UNDEF, own, 2);
+    const auto is = [&](const char* name) {
+      JSVal v = JS_UNDEF;
+      return rt->objGetOwn(asPtr<JSObject>(now), rt->internProp(name), v) && v == JS_TRUE;
+    };
+    all = now == JS_UNDEF || !(is("configurable") || (frozen && is("writable")));
+  }
+  rt->gcTop = gf.prev;
+  return all;
+}
+static JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u32 arrFl, const char* proxyErr) {
   if (n == 0)
     return JS_UNDEF;
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* o = asPtr<JSObject>(a[0]);
-    if (checkProxy && (o->flags & OBJ_PROXY)) {
+    if (o->flags & OBJ_PROXY) {
       if (!rt->proxyPreventExtensions(o))
         rt->throwTypeError(proxyErr);
+      if (objFl != OBJ_NONEXT)
+        restrictProxy(rt, a[0], objFl & OBJ_FROZEN);
       return a[0];
     }
     rt->setObjSlowFlags(o, objFl);
@@ -24731,7 +24773,7 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
   if (isTag(a[0], TAG_OBJ)) {
     JSObject* o = asPtr<JSObject>(a[0]);
     if (o->flags & OBJ_PROXY)
-      return rt->proxyIsExtensible(o) ? JS_FALSE : JS_TRUE;
+      return isProxyRestricted(rt, a[0], frozen) ? JS_TRUE : JS_FALSE;
     if (o->flags & (frozen ? OBJ_FROZEN : (OBJ_SEALED | OBJ_FROZEN)))
       return JS_TRUE;
     if (!(o->flags & (frozen ? (OBJ_SEALED | OBJ_NONEXT) : OBJ_NONEXT)))
@@ -24781,15 +24823,15 @@ static JSVal objIsRestrictedImpl(JSRuntime* rt, const JSVal* a, u32 n, bool froz
   return isObjectLike(a[0]) ? JS_FALSE : JS_TRUE;
 }
 static JSVal natObjectFreeze(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  return objRestrictImpl(rt, a, n, OBJ_FROZEN | OBJ_SEALED, ARR_FROZEN | ARR_SEALED, false, nullptr);
+  return objRestrictImpl(rt, a, n, OBJ_FROZEN | OBJ_SEALED, ARR_FROZEN | ARR_SEALED, "Cannot freeze proxy");
 }
 static JSVal natObjectIsFrozen(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return objIsRestrictedImpl(rt, a, n, true); }
 static JSVal natObjectSeal(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  return objRestrictImpl(rt, a, n, OBJ_SEALED, ARR_SEALED, true, "Cannot seal proxy");
+  return objRestrictImpl(rt, a, n, OBJ_SEALED, ARR_SEALED, "Cannot seal proxy");
 }
 static JSVal natObjectIsSealed(JSRuntime* rt, JSVal, const JSVal* a, u32 n) { return objIsRestrictedImpl(rt, a, n, false); }
 static JSVal natObjectPreventExtensions(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  return objRestrictImpl(rt, a, n, OBJ_NONEXT, ARR_NONEXT, true, "Proxy 'preventExtensions' trap returned falsy");
+  return objRestrictImpl(rt, a, n, OBJ_NONEXT, ARR_NONEXT, "Proxy 'preventExtensions' trap returned falsy");
 }
 static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0)
@@ -92546,6 +92588,33 @@ var bad = []; { const T = (n, got, want) => { if (String(got) !== want) bad.push
   W.prototype.gpRw = 1; globalThis.gpRw = [4]; T("hides one of the chain", gpRw + "" + W.prototype.gpRw, "41");
   for (const n of ['gpSeen', 'gpArr', 'gpDef', 'gpSet', 'gpFrom', 'gpRw']) T("delete " + n, delete globalThis[n] && typeof globalThis[n], n === 'gpRw' ? "number" : "undefined"); Object.setPrototypeOf(globalThis, before); }
 )JS";
+// SetIntegrityLevel and TestIntegrityLevel through the traps of a proxy
+static const char* const kIntegrityScript = R"JS(
+var bad = []; {
+const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ': ' + got); };
+const tries = f => { try { return f(); } catch (e) { return e.name; } };
+const log = [], traps = {};
+for (const k of ['preventExtensions', 'ownKeys', 'getOwnPropertyDescriptor', 'defineProperty', 'isExtensible'])
+  traps[k] = (t, ...a) => { log.push(k[0] + (a.length && typeof a[0] !== 'object' ? String(a[0]) : '') + (a[1] ? JSON.stringify(a[1]) : '')); return Reflect[k](t, ...a); };
+const take = () => log.splice(0).join(' ');
+const make = () => ({ a: 1, get b() { return 2; } });
+let p = new Proxy(make(), traps);
+T('freeze', Object.freeze(p) === p, 'true');
+T('steps', take(), 'p o ga da{"configurable":false,"writable":false} gb db{"configurable":false}'.replace('{"configurable":false,"writable":false}', '{"writable":false,"configurable":false}'));
+T('frozen', [Object.isFrozen(p), Object.isSealed(p), tries(() => { 'use strict'; p.a = 2; }), p.a], 'true,true,TypeError,1');
+take(); p = new Proxy(make(), traps);
+T('seal', Object.seal(p) === p, 'true');
+T('seal steps', take(), 'p o da{"configurable":false} db{"configurable":false}');
+T('sealed', [Object.isSealed(p), Object.isFrozen(p), (p.a = 5, p.a)], 'true,false,5');
+take(); p = new Proxy(make(), traps); Object.preventExtensions(p);
+T('not sealed', [Object.isSealed(p), Object.isFrozen(p), Object.isExtensible(p), Object.isFrozen(Object.preventExtensions(new Proxy({}, {})))], 'false,false,false,true');
+const no = { preventExtensions: () => false }, none = { defineProperty: () => false };
+T('refused', ['freeze', 'seal', 'preventExtensions'].map(f => tries(() => Object[f](new Proxy({ a: 1 }, no)))), 'TypeError,TypeError,TypeError');
+T('no define', ['freeze', 'seal'].map(f => tries(() => Object[f](new Proxy({ a: 1 }, none)))), 'TypeError,TypeError');
+Object.prototype.writable = true; T('accessor', Object.isFrozen(Object.freeze(new Proxy(make(), {}))), 'true'); delete Object.prototype.writable;
+T('of a proxy', (p = Object.freeze(new Proxy(new Proxy({ x: 1 }, {}), {})), [Object.isFrozen(p), Object.getOwnPropertyDescriptor(p, 'x').writable]), 'true,false');
+} bad.join(" ") || "ok"
+)JS";
 // What defineProperty() reads of a descriptor, and what the trap of a proxy is given
 static const char* const kDescriptorScript = R"JS(
 var bad = []; { const T = (n, got, want) => { if (String(got) !== want) bad.push(n + ": " + got); }; let got; const log = [], p = new Proxy({}, { defineProperty(t, k, d) { got = d; return Reflect.defineProperty(t, k, d); } });
@@ -98722,7 +98791,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
     ok &= runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr);
     ok &= runScriptRegressions("prototypes of the global object", {kGlobalProtoScript}, verifyIr);
-    ok &= runScriptRegressions("property descriptors", {kDescriptorScript}, verifyIr);
+    ok &= runScriptRegressions("property descriptors", {kDescriptorScript, kIntegrityScript}, verifyIr);
     ok &= runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr);
     ok &= runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr);
     ok &= runAsyncStopRegression();
