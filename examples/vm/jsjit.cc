@@ -16378,7 +16378,7 @@ struct ArrCopy {
 };
 static JSVal natArrToSorted(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (n > 0 && a[0] != JS_UNDEF && !rt->isCallable(a[0]))
-    rt->throwTypeError("The comparison function must be a function or undefined");
+    rt->throwTypeError("The comparison function must be either a function or undefined");
   ArrCopy c(rt, th, "toSorted");
   c.create(c.len);
   for (int64_t i = 0; i < c.len; i++)
@@ -17411,7 +17411,7 @@ static int cmpFloatElem(const void* a, const void* b) {
 [[gnu::noinline, gnu::cold]] static JSVal natTaSort(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const JSVal cmp = n ? rt->asFunc(a[0]) : JS_UNDEF;
   if (n && a[0] != JS_UNDEF && cmp == JS_UNDEF)
-    rt->throwTypeError("The comparison function must be a function or undefined");
+    rt->throwTypeError("The comparison function must be either a function or undefined");
   JSTypedArray* t = taThis(rt, th, "sort");
   if (t->len <= 1)
     return th;
@@ -17474,7 +17474,7 @@ static int cmpFloatElem(const void* a, const void* b) {
 }
 static JSVal natTaToSorted(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (n > 0 && a[0] != JS_UNDEF && !rt->isCallable(a[0]))
-    rt->throwTypeError("The comparison function must be a function or undefined");
+    rt->throwTypeError("The comparison function must be either a function or undefined");
   return natTaSort(rt, taClonePlain(rt, th, "toSorted"), a, n);
 }
 static JSVal natTaToReversed(JSRuntime* rt, JSVal th, const JSVal*, u32) {
@@ -22144,6 +22144,52 @@ struct JsonParser {
     }
     return false;
   }
+  // The messages are those of V8: pages show them, and some read the position out of them
+  [[noreturn, gnu::cold, gnu::noinline]] void fail(const char* what, size_t at, const char* in = " in JSON") {
+    size_t line = 1, start = 0;
+    for (size_t i = 0; i < at; i++)
+      if (s[i] == '\n' || (s[i] == '\r' && (i + 1 == s.size() || s[i + 1] != '\n'))) {
+        line++;
+        start = i + 1;
+      }
+    rt.throwSyntaxError(what + std::string(in) + " at position " + std::to_string(vmUtf16Len(s.substr(0, at))) + " (line " +
+                        std::to_string(line) + " column " + std::to_string(vmUtf16Len(s.substr(start, at - start)) + 1) + ")");
+  }
+  [[noreturn, gnu::cold, gnu::noinline]] void failEscape() {
+    while (pos < s.size() && vmHexVal((uint8_t)s[pos]) >= 0)
+      pos++;
+    fail("Bad Unicode escape", pos);
+  }
+  [[noreturn, gnu::cold, gnu::noinline]] void failName() {
+    size_t before = pos;
+    while (s[before - 1] != '{' && s[before - 1] != ',')
+      before--;
+    fail(s[before - 1] == '{' ? "Expected property name or '}'" : "Expected double-quoted property name", pos);
+  }
+  // What does not begin or continue a value, with up to ten units of the text on both sides
+  [[noreturn, gnu::cold, gnu::noinline]] void unexpected(size_t at) {
+    for (std::string_view word : {"true", "false", "null"})
+      if (s[at] == word[0])
+        for (size_t i = 0; i < word.size() && at < s.size() && s[at] == word[i]; i++)
+          at++;
+    if (at >= s.size())
+      rt.throwSyntaxError("Unexpected end of JSON input");
+    for (std::string_view text : {"NaN", "Infinity", "undefined", "[object Object]"})
+      if (s == text)
+        rt.throwSyntaxError("\"" + std::string(s) + "\" is not valid JSON");
+    const auto inside = [&](size_t i) { return i < s.size() && ((unsigned char)s[i] & 0xC0) == 0x80; };
+    const auto back = [&](size_t i) { do i--; while (i && inside(i)); return i; };
+    const auto next = [&](size_t i) { do i++; while (inside(i)); return i; };
+    size_t from = 0, to = s.size();
+    if (vmUtf16Len(s) > 20) {
+      for (from = at; from && vmUtf16Len(s.substr(from, at - from)) < 10;)
+        from = back(from);
+      for (to = at; to < s.size() && vmUtf16Len(s.substr(at, to - at)) < 10;)
+        to = next(to);
+    }
+    rt.throwSyntaxError("Unexpected token '" + std::string(s.substr(at, next(at) - at)) + "', " + (from ? "...\"" : "\"") +
+                        std::string(s.substr(from, to - from)) + (to < s.size() ? "\"..." : "\"") + " is not valid JSON");
+  }
   std::string parseRawStr() {
     pos++;  // skip '"'
     std::string out;
@@ -22156,11 +22202,11 @@ struct JsonParser {
         return out;
       }
       if (c < 0x20)
-        rt.throwSyntaxError("Bad control character in string literal in JSON");
+        fail("Bad control character in string literal", pos);
       if (c == '\\') {
         pos++;
         if (pos >= n)
-          rt.throwSyntaxError("Unterminated string in JSON");
+          rt.throwSyntaxError("Unexpected end of JSON input");
         char e = d[pos++];
         switch (e) {
         case '"': out.push_back('"'); break;
@@ -22173,13 +22219,13 @@ struct JsonParser {
         case 't': out.push_back('\t'); break;
         case 'u': {
           if (pos + 4 > n)
-            rt.throwSyntaxError("Bad Unicode escape in JSON");
+            failEscape();
           int h0 = vmHexVal((uint8_t)d[pos]);
           int h1 = vmHexVal((uint8_t)d[pos + 1]);
           int h2 = vmHexVal((uint8_t)d[pos + 2]);
           int h3 = vmHexVal((uint8_t)d[pos + 3]);
           if ((h0 | h1 | h2 | h3) < 0)
-            rt.throwSyntaxError("Bad Unicode escape in JSON");
+            failEscape();
           uint32_t cp = ((uint32_t)h0 << 12) | ((uint32_t)h1 << 8) | ((uint32_t)h2 << 4) | (uint32_t)h3;
           pos += 4;
           if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= n && d[pos] == '\\' && d[pos + 1] == 'u') {
@@ -22199,14 +22245,14 @@ struct JsonParser {
           break;
         }
         default:
-          rt.throwSyntaxError("Bad escaped character in JSON");
+          fail("Bad escaped character", pos - 1);
         }
       } else {
         out.push_back((char)c);
         pos++;
       }
     }
-    rt.throwSyntaxError("Unterminated string in JSON");
+    fail("Unterminated string", n);
   }
   template <bool KEEP>
   inline JSVal parseMember(u32 pid) {
@@ -22269,7 +22315,7 @@ struct JsonParser {
       for (;;) {
         skipWs();
         if (pos >= s.size() || s[pos] != '"')
-          rt.throwSyntaxError("Expected property name or '}' in JSON");
+          failName();
         std::string_view ksv;
         bool simpleKey = tryParseSimpleStr(ksv);
         uint32_t kh = simpleKey ? vmHashBytes(ksv.data(), ksv.size()) : 0u;
@@ -22305,8 +22351,9 @@ struct JsonParser {
           }
         }
         skipWs();
-        if (pos >= s.size() || s[pos++] != ':')
-          rt.throwSyntaxError("Expected ':' after property name in JSON");
+        if (pos >= s.size() || s[pos] != ':')
+          fail("Expected ':' after property name", pos);
+        pos++;
         JSVal v = parseMember<KEEP>(pid);
         if (tHit) {
           if (__builtin_expect(rt.shapes[sid].objSlotTargetWatched, 0))
@@ -22351,7 +22398,7 @@ struct JsonParser {
           pos++;
           break;
         }
-        rt.throwSyntaxError("Expected ',' or '}' after property value in JSON");
+        fail("Expected ',' or '}' after property value", pos);
       }
       if (KEEP && repeated)
         dropRepeated(firstRec);
@@ -22387,7 +22434,7 @@ struct JsonParser {
           pos++;
           break;
         }
-        rt.throwSyntaxError("Expected ',' or ']' after array element in JSON");
+        fail("Expected ',' or ']' after array element", pos);
       }
       rt.vtop--;
       return av;
@@ -22411,18 +22458,18 @@ struct JsonParser {
     if (d[p] == '-') {
       neg = true;
       p++;
-      if (p >= n)
-        rt.throwSyntaxError("Unexpected end of JSON input");
+      if (p >= n || d[p] < '0' || d[p] > '9')
+        fail("No number after minus sign", p);
     }
     if (d[p] < '0' || d[p] > '9')
-      rt.throwSyntaxError("Unexpected token in JSON");
+      unexpected(pos);
     size_t startD = p;
     int64_t val = 0;
     bool hasFracOrExp = false;
     if (d[p] == '0') {
       p++;
       if (p < n && d[p] >= '0' && d[p] <= '9')
-        rt.throwSyntaxError("Unexpected number in JSON");
+        fail("Unexpected number", p);
     } else {
       while (p < n && d[p] >= '0' && d[p] <= '9') {
         if ((p - startD) < 15)
@@ -22435,7 +22482,7 @@ struct JsonParser {
       hasFracOrExp = true;
       p++;
       if (p >= n || d[p] < '0' || d[p] > '9')
-        rt.throwSyntaxError("Unterminated fractional number in JSON");
+        fail("Unterminated fractional number", p);
       while (p < n && d[p] >= '0' && d[p] <= '9')
         p++;
     }
@@ -22445,7 +22492,7 @@ struct JsonParser {
       if (p < n && (d[p] == '+' || d[p] == '-'))
         p++;
       if (p >= n || d[p] < '0' || d[p] > '9')
-        rt.throwSyntaxError("Exponent part is missing a number in JSON");
+        fail("Exponent part is missing a number", p);
       while (p < n && d[p] >= '0' && d[p] <= '9')
         p++;
     }
@@ -22477,7 +22524,7 @@ struct JsonParser {
     const JSVal v = parseMember<KEEP>(JSJsonSource::kNone);
     skipWs();
     if (pos != s.size())
-      rt.throwSyntaxError("Unexpected non-whitespace character after JSON");
+      fail("Unexpected non-whitespace character after JSON", pos, "");
     return v;
   }
 };
@@ -39806,7 +39853,13 @@ struct Lexer {
               pos++;
             }
           }
-          pos = std::min(sz, pos + 2);
+          if (pos + 1 >= sz) {
+            tokStart = pos = sz;
+            tokLine = line;
+            tokCol = (u32)(pos - lineStart) + 1;
+            return kind = T_BAD;
+          }
+          pos += 2;
         }
       } else if (uc < 0x80) {
         if ((uc == '<' && !module && pos + 3 < sz && data[pos + 1] == '!' && data[pos + 2] == '-' && data[pos + 3] == '-') ||
@@ -92024,6 +92077,32 @@ static const char* const kParseMsgScript = R"JS(
   T('var a = ;', "Unexpected token ';'"); T('if (1) { a(1, ; }', "Unexpected token ';'"); T('return [1, 2', 'Unexpected end of input'.replace('end of input', "token '}'")); T("a = 'x' 'y'", 'Unexpected string'); T('a = 1 2', 'Unexpected number'); T('a = 1 b', "Unexpected identifier 'b'"); T('a = if', "Unexpected token 'if'"); T('x = )', "Unexpected token ')'");
   try { (0, eval)('var ok = 1;\n  var b = ];'); } catch (e) { if (e.message !== "Unexpected token ']'" || !e.stack.includes(':2:11')) bad += e.message + ' ' + e.stack + ';'; }
   try { (0, eval)('function f() {'); } catch (e) { if (e.message !== 'Unexpected end of input') bad += e.message + ';'; }
+  T('a = 1 /* b', 'Invalid or unexpected token'); T('/*', 'Invalid or unexpected token'); T('/* * /', 'Invalid or unexpected token'); new Function('a = 1 /**/'); new Function('/* b */');
+  const J = (src, want) => { let r = 'nothing'; try { JSON.parse(src); } catch (e) { r = e.name + ': ' + e.message; } if (r !== 'SyntaxError: ' + want) bad += JSON.stringify(src) + ' gives ' + r + ', not ' + want + ';'; };
+  J("tru", "Unexpected end of JSON input"); J("trux", "Unexpected token 'x', \"trux\" is not valid JSON"); J("nulx", "Unexpected token 'x', \"nulx\" is not valid JSON"); J("nul", "Unexpected end of JSON input");
+  J("falsy", "Unexpected token 'y', \"falsy\" is not valid JSON"); J("{\"a\":1 x}", "Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)");
+  J("{\"a\":1", "Expected ',' or '}' after property value in JSON at position 6 (line 1 column 7)"); J("[1,", "Unexpected end of JSON input");
+  J("{\"a\":1,", "Expected double-quoted property name in JSON at position 7 (line 1 column 8)"); J("\"\\u12", "Bad Unicode escape in JSON at position 5 (line 1 column 6)");
+  J("\"\\u12zz\"", "Bad Unicode escape in JSON at position 5 (line 1 column 6)"); J("\"\\u1", "Bad Unicode escape in JSON at position 4 (line 1 column 5)");
+  J("\"\\u12zzzzz", "Bad Unicode escape in JSON at position 5 (line 1 column 6)"); J("-a", "No number after minus sign in JSON at position 1 (line 1 column 2)");
+  J("1e", "Exponent part is missing a number in JSON at position 2 (line 1 column 3)"); J("1e+", "Exponent part is missing a number in JSON at position 3 (line 1 column 4)");
+  J("1ex", "Exponent part is missing a number in JSON at position 2 (line 1 column 3)"); J("[1 2]", "Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)");
+  J("[\"a\" \"b\"]", "Expected ',' or ']' after array element in JSON at position 5 (line 1 column 6)"); J("{\"a\" 1}", "Expected ':' after property name in JSON at position 5 (line 1 column 6)");
+  J("{\"a\":\"b\" \"c\"}", "Expected ',' or '}' after property value in JSON at position 9 (line 1 column 10)"); J("aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Unexpected token 'a', \"aaaaaaaaaa\"... is not valid JSON");
+  J("[1,2,3,4,5,6,7,8,9,x,1,2,3,4,5,6,7]", "Unexpected token 'x', ...\"5,6,7,8,9,x,1,2,3,4,\"... is not valid JSON"); J("[1,2,3,4,5,6,7,8,9,10,11,x]", "Unexpected token 'x', ...\"8,9,10,11,x]\" is not valid JSON");
+  J("{\"a\":\n\n  b}", "Unexpected token 'b', \"{\"a\":\n\n  b}\" is not valid JSON"); J("{\"a\":\r\n1 2}", "Expected ',' or '}' after property value in JSON at position 9 (line 2 column 3)");
+  J("\"\u00e9\u20ac\ud83d\ude00\n\"", "Bad control character in string literal in JSON at position 5 (line 1 column 6)"); J("\u00e9", "Unexpected token '\u00e9', \"\u00e9\" is not valid JSON");
+  J("Infinity", "\"Infinity\" is not valid JSON"); J("[NaN]", "Unexpected token 'N', \"[NaN]\" is not valid JSON"); J("{\"a\":undefined}", "Unexpected token 'u', \"{\"a\":undefined}\" is not valid JSON");
+  J("  ", "Unexpected end of JSON input"); J("-", "No number after minus sign in JSON at position 1 (line 1 column 2)"); J("--1", "No number after minus sign in JSON at position 1 (line 1 column 2)");
+  J(".5", "Unexpected token '.', \".5\" is not valid JSON"); J("+1", "Unexpected token '+', \"+1\" is not valid JSON"); J("\"a\tb\"", "Bad control character in string literal in JSON at position 2 (line 1 column 3)");
+  J("[,]", "Unexpected token ',', \"[,]\" is not valid JSON"); J("[1,,2]", "Unexpected token ',', \"[1,,2]\" is not valid JSON"); J("{,}", "Expected property name or '}' in JSON at position 1 (line 1 column 2)");
+  J("{\"a\":}", "Unexpected token '}', \"{\"a\":}\" is not valid JSON"); J("tr", "Unexpected end of JSON input"); J("t", "Unexpected end of JSON input"); J("nu ll", "Unexpected token ' ', \"nu ll\" is not valid JSON");
+  J("{\"\u00e9\":1 2}", "Expected ',' or '}' after property value in JSON at position 7 (line 1 column 8)"); J("[1]x", "Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)");
+  J("\"a\"b", "Unexpected non-whitespace character after JSON at position 3 (line 1 column 4)"); J("true false", "Unexpected non-whitespace character after JSON at position 5 (line 1 column 6)");
+  J("[object", "Unexpected token 'o', \"[object\" is not valid JSON"); J("-Infinity", "No number after minus sign in JSON at position 1 (line 1 column 2)"); J("x", "Unexpected token 'x', \"x\" is not valid JSON");
+  J("{\"a\":{\"b\":1,}}", "Expected double-quoted property name in JSON at position 12 (line 1 column 13)"); J("1a", "Unexpected non-whitespace character after JSON at position 1 (line 1 column 2)");
+  J("1.a", "Unterminated fractional number in JSON at position 2 (line 1 column 3)"); J("12\"", "Unexpected non-whitespace character after JSON at position 2 (line 1 column 3)");
+  J("[01]", "Unexpected number in JSON at position 2 (line 1 column 3)"); J("\u0001", "Unexpected token '\u0001', \"\u0001\" is not valid JSON"); J("\"\\", "Unexpected end of JSON input");
   T("a = 'x\ny'", 'Invalid or unexpected token'); T("a = 'x", 'Invalid or unexpected token'); T('return 1 2', 'Unexpected number'); T('var a b', "Unexpected identifier 'b'"); T('throw a b', "Unexpected identifier 'b'"); T('class A { x = 1 y = 2 }', "Unexpected identifier 'y'");
   for (const t of ['do x: y; while (0) z', 'a\nb', 'a /*\n*/ b', '{ a } b', 'if (a) b; else c', 'var f = function () {}\nvar g', 'class A { x = 1\n y = 2; z }', 'a = `x${1}`\nb', 'a = /x/g\nb', 'x: { break x } y', 'for (;;) { continue } a', "a = 'x\\\ny'; b", 'return\n1', 'let a = b => { }\nlet c', 'function f() {} a', 'a = 1 // x\nb']) try { Function(t); } catch (e) { bad += t + ' ' + e.message + ';'; }
 )JS";
