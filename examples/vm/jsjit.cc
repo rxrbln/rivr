@@ -7885,7 +7885,9 @@ struct JSRuntime : JSIntrinsics {
     gcStackFrom = 0;
     clearStackBelow();
   }
+  u64 gcLastEndNs = 0;
   [[gnu::noinline]] void runGC(bool forceMajor) {
+    const u64 gcBeginNs = vmThreadNs();
     if (jitOuter && !gcStackFrom)
       gcStackFrom = vmCurrentStackPtr();  // the frame that called this one is above, with the registers
     for (MatchText& t : matchTexts)
@@ -8234,6 +8236,7 @@ struct JSRuntime : JSIntrinsics {
     }
 
     size_t infantFastCap = std::min<size_t>(gcInfantObjCap * 3, gcMaxObjThreshold);
+    const u64 gcEndNs = vmThreadNs(), pauseNs = gcEndNs - gcBeginNs, scriptNs = gcBeginNs - std::exchange(gcLastEndNs, gcEndNs);
     size_t arrBytes = arrPool.chunks.size() * ArraySlabPool::ALIGN;
     size_t otherBytes = objPool.chunks.size() * ObjSlabPool::ALIGN + strPool.chunks.size() * StrSlabPool::ALIGN;
     if (arrBytes > otherBytes * 4 && prevAlloc >= gcMinObjThreshold && gcMarkedLive * 16 < prevAlloc)
@@ -8257,7 +8260,8 @@ struct JSRuntime : JSIntrinsics {
       } else {
         gcHighSurvival = false;
         size_t cap = (prevAlloc >= gcMinObjThreshold && liveAll * 16 < prevAlloc) ? infantFastCap : gcInfantObjCap;
-        gcThreshold = vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, cap, 2, prevAlloc, gcThreshold, cap);
+        gcThreshold = prevAlloc >= gcMinObjThreshold && liveAll * 4 < prevAlloc ? std::clamp(gcThreshold, gcMinObjThreshold, cap)
+                                                                                : vmAdaptiveGcThreshold(liveAll, gcMinObjThreshold, cap, 2);
       }
       if (liveAll > gcMaxObjThreshold && !gcStress)
         gcThreshold = std::max(gcThreshold, liveAll >> 1);
@@ -8271,7 +8275,12 @@ struct JSRuntime : JSIntrinsics {
         // says nothing about the number of cells
       } else if (prevAlloc >= gcMinObjThreshold && gcMarkedLive * 16 < prevAlloc) {
         gcHighSurvival = false;
-        gcThreshold = std::min<size_t>(infantFastCap, std::max<size_t>(gcThreshold * 2, gcMinObjThreshold * 2));
+        // New cells in memory that is still in the cache are far cheaper, so there are only as many of them that the
+        // collections take a few percent of the time
+        if (pauseNs > scriptNs / 16)
+          gcThreshold = std::min<size_t>(infantFastCap, std::max<size_t>(gcThreshold * 2, gcMinObjThreshold * 2));
+        else if (pauseNs < scriptNs / 48)
+          gcThreshold = std::max<size_t>(gcThreshold / 2, gcMinObjThreshold);
       } else if (prevAlloc >= gcMinObjThreshold && gcMarkedLive * 4 < prevAlloc) {
         gcHighSurvival = false;
         gcThreshold = std::min<size_t>(gcInfantObjCap, std::max<size_t>(gcThreshold * 2, gcMinObjThreshold * 2));

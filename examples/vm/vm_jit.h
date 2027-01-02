@@ -306,6 +306,15 @@ inline size_t vmAdaptiveGcThreshold(size_t live, size_t minThresh, size_t maxThr
 inline double vmNowMs() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+// Nanoseconds that this thread has run, or of the clock where the system does not tell them
+inline u64 vmThreadNs() {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+  struct timespec t;
+  if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t))
+    return (u64)t.tv_sec * 1000000000u + (u64)t.tv_nsec;
+#endif
+  return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 inline u64 vmF64Bits(double d) {
   u64 u = 0;
