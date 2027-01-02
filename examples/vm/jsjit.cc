@@ -40821,27 +40821,27 @@ static inline bool atStackEnd() {
 // those inside one are a range
 struct NameUses {
   std::vector<u32> table;  // by hash: number of the name + 1
-  std::vector<std::string_view> names;
+  std::vector<const AstName*> names;
   std::vector<std::pair<u32, u32>> all;  // name and function
   std::vector<u32> start, fns;           // those of name i, in ascending order: fns[start[i]] up to fns[start[i + 1]]
   std::vector<u32> last;                 // function of the last entry of a name
   u32 nfns = 0;
 
-  size_t slotOf(std::string_view s) const {
-    size_t i = std::hash<std::string_view>()(s) & (table.size() - 1);
-    while (table[i] && names[table[i] - 1] != s)
+  size_t slotOf(std::string_view s, size_t hash, const AstName* n = nullptr) const {
+    size_t i = hash & (table.size() - 1);
+    while (table[i] && names[table[i] - 1] != n && (names[table[i] - 1]->hash != hash || names[table[i] - 1]->text != s))
       i = (i + 1) & (table.size() - 1);
     return i;
   }
-  void add(std::string_view s, u32 fn) {
+  void add(const AstName& s, u32 fn) {
     if (names.size() * 2 >= table.size()) {
       table.assign(std::max<size_t>(table.size() * 2, 64), 0);
       for (size_t i = 0; i < names.size(); i++)
-        table[slotOf(names[i])] = (u32)i + 1;
+        table[slotOf(names[i]->text, names[i]->hash, names[i])] = (u32)i + 1;
     }
-    u32& t = table[slotOf(s)];
+    u32& t = table[slotOf(s.text, s.hash, &s)];
     if (!t) {
-      names.push_back(s);
+      names.push_back(&s);
       last.push_back(~0u);
       t = (u32)names.size();
     }
@@ -40866,7 +40866,7 @@ struct NameUses {
   }
   // Whether a function from `first` to `end` has the name
   bool in(std::string_view s, u32 first, u32 end) const {
-    const u32 t = table.empty() || first > end ? 0 : table[slotOf(s)];
+    const u32 t = table.empty() || first > end ? 0 : table[slotOf(s, std::hash<std::string_view>()(s))];
     if (!t)
       return false;
     const auto stop = fns.begin() + start[t], it = std::lower_bound(fns.begin() + start[t - 1], stop, first);
@@ -41511,6 +41511,7 @@ struct Parser {
   }
   static bool scanLazyBody(const Ast* fn, LazyBody& b);
   static bool bindsLet(const Ast* pat);
+  static bool suspends(const Ast* n);
 
   [[gnu::noinline, gnu::cold]] Ast* parseFunc(bool needName, bool isAsync = false, size_t srcStart = SIZE_MAX, u32 sln = 0, u32 scol = 0) {
     Ast* fn = mk(AstKind::Func);
@@ -41520,13 +41521,17 @@ struct Parser {
     fn->startCol = scol ? scol : lex.tokCol;
     fn->isAsync = isAsync;
     fn->isGen = match('*');
+    bool prevA = inAsync, prevG = inGen;
+    if (!needName) {  // the name of an expression is inside of it
+      inAsync = fn->isAsync;
+      inGen = fn->isGen;
+    }
     if (lex.kind == T_ID || lex.kind == T_LET) {
       fn->str = ident(lex.text);
       checkBinding(fn->str);
       lex.next();
     } else if (needName)
       err("expected function name");
-    bool prevA = inAsync, prevG = inGen;
     inAsync = fn->isAsync;
     inGen = fn->isGen;
     const AllowIn in(*this);
@@ -42379,8 +42384,7 @@ struct Parser {
     fn->str = text("<arrow>");
     extOf(fn).nameOff = (u32)fn->str.size();
     bool prevA = inAsync, prevG = inGen;
-    inAsync = isAsync;
-    inGen = false;
+    inAsync |= isAsync;
     fnDepth++;
     if (name) {
       checkBinding(*name);
@@ -42390,6 +42394,11 @@ struct Parser {
     if (lex.hadNewline)
       fail("Unexpected token '=>'");
     expect(T_ARROW);
+    for (const auto& par : fn->params())
+      if (suspends(par.def) || suspends(par.pat))
+        fail("Yield or await expression not allowed in formal parameter");
+    inAsync = isAsync;
+    inGen = false;
     const bool prevRet = std::exchange(allowed.ret, true);
     if (lex.kind == '{')
       parseBodyOf(fn, st == arrowCalled);
@@ -43877,22 +43886,23 @@ struct Compiler {
     return (precomputeAstFlags(const_cast<Ast*>(n)) & SF_EVAL) != 0;
   }
 
+  const AstStr kThis = text("<this>"), kNewTarget = text("<new.target>");
   // Notes what each function of a tree uses, as collectRefs() tells it, in one walk over all of it
-  static void noteUses(const Ast* n, NameUses& uses, u32 fn) {
+  void noteUses(const Ast* n, NameUses& uses, u32 fn) {
     if (!n || atStackEnd())
       return;
     switch (n->kind) {
-    case AstKind::Ident: uses.add(n->str, fn); break;
+    case AstKind::Ident: uses.add(*n->str.n, fn); break;
     case AstKind::This:
-    case AstKind::Super: uses.add("<this>", fn); break;
-    case AstKind::NewTarget: uses.add("<new.target>", fn); break;
+    case AstKind::Super: uses.add(*kThis.n, fn); break;
+    case AstKind::NewTarget: uses.add(*kNewTarget.n, fn); break;
     case AstKind::Call:
       if (n->a && n->a->kind == AstKind::Super)
-        uses.add("<new.target>", fn);
+        uses.add(*kNewTarget.n, fn);
       break;
     case AstKind::Func: {
       if (!n->str.empty())
-        uses.add(n->str, fn);
+        uses.add(*n->str.n, fn);
       const u32 own = ++uses.nfns;
       for (const auto& p : n->params()) {
         noteUses(p.pat, uses, own);
@@ -43900,7 +43910,7 @@ struct Compiler {
       }
       if (const LazyBody* b = n->lazy())
         for (LazyBody::FreeName f : b->freeNames)
-          uses.add(b->names->names[f.id].text, own);
+          uses.add(b->names->names[f.id], own);
       noteUses(n->a, uses, own);
       if (n->ext) {
         n->ext->uses = &uses;
@@ -43922,10 +43932,10 @@ struct Compiler {
     case AstKind::Export:
       if (n->str.empty()) {
         const u32 other = ++uses.nfns;
-        auto add = [&](const std::string& nm) { uses.add(nm, other); };
+        auto add = [&](const AstStr& nm) { uses.add(*nm.n, other); };
         if (!n->imports().empty()) {
           for (const auto& sp : n->imports())
-            add(sp.local);
+            add(text(sp.local));
         } else if (n->a && n->a->kind == AstKind::VarDecl) {
           for (const auto& vi : n->a->vars())
             if (vi.pat)
@@ -44058,29 +44068,31 @@ struct Compiler {
       walkPatBinds(pat->a, refs, eval, fn);
     }
   }
-  static void collectPatNames(const Ast* pat, std::vector<std::string>& out) {
+  template <typename F>
+  static void eachPatVar(const Ast* pat, const F& f) {
     if (!pat || atStackEnd())
       return;
     if (pat->kind == AstKind::Ident && !pat->str.empty()) {
-      out.push_back(pat->str);
+      f(pat->str);
     } else if (pat->kind == AstKind::Assign || pat->kind == AstKind::AssignPat) {
-      collectPatNames(pat->a, out);
+      eachPatVar(pat->a, f);
     } else if (pat->kind == AstKind::ArrLit || pat->kind == AstKind::ArrPat) {
       for (const auto* el : pat->list)
         if (el)
-          collectPatNames((el->kind == AstKind::Spread || el->kind == AstKind::RestPat) ? el->a : el, out);
+          eachPatVar((el->kind == AstKind::Spread || el->kind == AstKind::RestPat) ? el->a : el, f);
     } else if (pat->kind == AstKind::ObjLit || pat->kind == AstKind::ObjPat) {
       for (const auto& pr : pat->props())
-        collectPatNames(pr.val, out);
+        eachPatVar(pr.val, f);
     }
   }
-  static void hoistVarDecls(const Ast* n, std::vector<std::string>& out, int depth = 0, bool includeTopFn = false) {
+  template <typename F>
+  static void eachVarDecl(const Ast* n, const F& f, int depth = 0, bool includeTopFn = false) {
     if (!n || atStackEnd() || n->kind == AstKind::Class ||
         n->kind == AstKind::ExprStmt || n->kind == AstKind::Return || n->kind == AstKind::Throw)
       return;
     if (n->kind == AstKind::Func) {
       if (includeTopFn && depth <= 1 && !n->str.empty())
-        out.push_back(n->str);
+        f(n->str);
       return;
     }
     if (n->kind < AstKind::Block || n->kind == AstKind::ExprStmt || n->kind == AstKind::Return ||
@@ -44089,23 +44101,29 @@ struct Compiler {
     if (n->kind == AstKind::VarDecl && n->op == T_VAR) {
       for (const auto& v : n->vars())
         if (v.pat)
-          collectPatNames(v.pat, out);
+          eachPatVar(v.pat, f);
         else if (!v.name.empty())
-          out.push_back(v.name);
+          f(v.name);
       return;
     }
     if ((n->kind == AstKind::ForIn || n->kind == AstKind::ForOf) && n->op == T_VAR) {
       if (n->c)
-        collectPatNames(n->c, out);
+        eachPatVar(n->c, f);
       else if (!n->str.empty())
-        out.push_back(n->str);
+        f(n->str);
     }
-    hoistVarDecls(n->a, out, depth + 1, includeTopFn);
-    hoistVarDecls(n->b, out, depth + 1, includeTopFn);
-    hoistVarDecls(n->c, out, depth + 1, includeTopFn);
-    hoistVarDecls(n->d, out, depth + 1, includeTopFn);
+    eachVarDecl(n->a, f, depth + 1, includeTopFn);
+    eachVarDecl(n->b, f, depth + 1, includeTopFn);
+    eachVarDecl(n->c, f, depth + 1, includeTopFn);
+    eachVarDecl(n->d, f, depth + 1, includeTopFn);
     for (const auto* ch : n->list)
-      hoistVarDecls(ch, out, depth + 1, includeTopFn);
+      eachVarDecl(ch, f, depth + 1, includeTopFn);
+  }
+  static void collectPatNames(const Ast* pat, std::vector<std::string>& out) {
+    eachPatVar(pat, [&](const AstStr& nm) { out.push_back(nm); });
+  }
+  static void hoistVarDecls(const Ast* n, std::vector<std::string>& out, int depth = 0, bool includeTopFn = false) {
+    eachVarDecl(n, [&](const AstStr& nm) { out.push_back(nm); }, depth, includeTopFn);
   }
 
   // A node with lexical declarations; the outermost one is the body of the function or the script
@@ -44583,7 +44601,7 @@ struct Compiler {
     emitStoreVar(r);
   }
 
-  [[gnu::noinline, gnu::cold]] static void forEachPatNameRaw(const Ast* pat, void (*cb)(void*, const std::string&), void* ud) {
+  [[gnu::noinline, gnu::cold]] static void forEachPatNameRaw(const Ast* pat, void (*cb)(void*, const AstStr&), void* ud) {
     if (!pat || atStackEnd())
       return;
     if (pat->kind == AstKind::Ident) {
@@ -44608,7 +44626,7 @@ struct Compiler {
   template <class Fn>
   static inline void forEachPatName(const Ast* pat, Fn&& fn) {
     using F = std::remove_reference_t<Fn>;
-    forEachPatNameRaw(pat, [](void* ud, const std::string& s) { (*static_cast<F*>(ud))(s); }, &fn);
+    forEachPatNameRaw(pat, [](void* ud, const AstStr& s) { (*static_cast<F*>(ud))(s); }, &fn);
   }
 
   // Identifiers that n uses when it runs, so without those in functions
@@ -44732,11 +44750,17 @@ struct Compiler {
 
   static bool isStrictBadIdent(const std::string& s) { return s == "eval" || s == "arguments"; }
   // Names of a function and its parameters, which come before its "use strict"
+  static bool isStrictReserved(std::string_view s) {
+    for (std::string_view w : {"let", "yield", "static", "public", "private", "protected", "package", "interface", "implements"})
+      if (s == w)
+        return true;
+    return false;
+  }
   void checkStrictName(const std::string& s) {
     static const std::unordered_set<std::string_view> kReserved = {"let", "yield", "static", "public", "private", "protected", "package", "interface", "implements"};
     if (isStrictBadIdent(s))
       rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
-    if (kReserved.count(s))
+    if (isStrictReserved(s))
       rt.throwSyntaxError("Unexpected strict mode reserved word");
   }
   // Gives the values of a local that never meet locals of their own. Scripts that were made small use a name for an
@@ -46081,7 +46105,7 @@ struct Compiler {
       for (const auto& par : fnAst->params()) {
         if (p->isStrict)
           checkStrictName(par.name);
-        if (!par.name.empty() && (p->isStrict || fnAst->flag || hasNonSimpleParams)) {
+        if (!par.name.empty() && (p->isStrict || fnAst->flag || fnAst->flag2 || hasNonSimpleParams)) {
           for (const auto& prev : li->paramNames)
             if (prev == par.name)
               rt.throwSyntaxError("Duplicate parameter name not allowed in this context");
@@ -46252,7 +46276,7 @@ struct Compiler {
           return;
         if (p->isStrict)
           checkStrictName(pnm);
-        if (!seenParams.insert(pnm).second && (p->isStrict || fnAst->flag || hasNonSimpleParams))
+        if (!seenParams.insert(pnm).second && (p->isStrict || fnAst->flag || fnAst->flag2 || hasNonSimpleParams))
           rt.throwSyntaxError("Duplicate parameter name not allowed in this context");
       };
       for (const auto& par : fnAst->params()) {
@@ -51662,6 +51686,12 @@ struct LazyScan {
     if (C::isStrictBadIdent(nm))
       strictError();
   }
+  // Name or parameter of a function, which was read before its directive
+  void ownName(const std::string& nm, bool directive) {
+    bindName(nm);
+    if (directive && (C::isStrictBadIdent(nm) || C::isStrictReserved(nm)))
+      keep = true;
+  }
   void use(u32 id, bool assigned) {
     if (t.declared[id])
       return;
@@ -51673,7 +51703,7 @@ struct LazyScan {
     undo.push_back({id, t.lexFunc[id], t.lexScope[id]});
     t.declared[id]++;
   }
-  void declareLexical(const std::string& nm) {
+  void declareLexical(const AstStr& nm) {
     if (nm.empty())
       return;
     bindName(nm);
@@ -51684,7 +51714,7 @@ struct LazyScan {
     t.lexFunc[id] = fnSerial;
     t.lexScope[id] = scopeSerial;
   }
-  void varName(const std::string& nm) {
+  void varName(const AstStr& nm) {
     if (nm.empty())
       return;
     bindName(nm);
@@ -51694,18 +51724,14 @@ struct LazyScan {
     else if (lf == (fnSerial | kStrictOnly))
       strictError();
   }
-  void assignName(const std::string& nm) {
+  void assignName(const AstStr& nm) {
     if (nm.empty())
       return;
     bindName(nm);
     use(t.id(nm), true);
   }
   void hoistVars(const Ast* body) {
-    std::vector<std::string> vars;
-    C::hoistVarDecls(body, vars, 0, true);
-    for (const auto& v : vars)
-      if (!v.empty())
-        declare(t.id(v));
+    C::eachVarDecl(body, [&](const AstStr& v) { declare(t.id(v)); }, 0, true);
   }
 
   // Binding pattern (decl is its keyword) or target of an assignment (0)
@@ -51770,7 +51796,7 @@ struct LazyScan {
       if (b->strictKeep)
         strictError();
       if (!method)
-        bindName(f->str);
+        ownName(f->str, b->strict);
       for (LazyBody::FreeName n : b->freeNames)
         use(n.id, n.assigned != 0);
       return;
@@ -51783,7 +51809,7 @@ struct LazyScan {
       ownThis = true;
     }
     if (!method && !arrow)
-      bindName(f->str);
+      ownName(f->str, directive);
     for (const auto& par : f->params())
       if (par.pat || par.def || par.isRest) {
         simple = false;
@@ -51797,13 +51823,13 @@ struct LazyScan {
       declare(t.id(kArguments));
     std::vector<u32> params;
     {
-      auto add = [&](const std::string& nm) {
+      auto add = [&](const AstStr& nm) {
         if (nm.empty())
           return;
-        bindName(nm);
+        ownName(nm, directive);
         u32 id = t.id(nm);
         if (t.fnScope[id] == scopeSerial) {
-          if (arrow || !simple)
+          if (arrow || f->flag2 || !simple)
             keep = true;
           else
             strictError();
@@ -51840,7 +51866,7 @@ struct LazyScan {
         lexical = true;
         for (const auto& v : s->vars())
           if (v.pat)
-            C::forEachPatName(v.pat, [&](const std::string& nm) { declareLexical(nm); });
+            C::forEachPatName(v.pat, [&](const AstStr& nm) { declareLexical(nm); });
           else
             declareLexical(v.name);
       } else if (s && s->kind == AstKind::Class) {
@@ -51858,12 +51884,16 @@ struct LazyScan {
           keep = true;
         if (top)
           continue;
-        if (t.fnScope[id] == scopeSerial)
+        if (t.fnScope[id] == scopeSerial && (s->isAsync || s->isGen))
+          keep = true;
+        else if (t.fnScope[id] == scopeSerial)
           strictError();
         t.fnScope[id] = scopeSerial;
         declare(id);
         if (t.lexFunc[id] != fnSerial)
           t.lexFunc[id] = fnSerial | kStrictOnly;
+        if (s->isAsync || s->isGen)
+          t.lexScope[id] = scopeSerial;  // these are not declared twice in sloppy code either
       }
     for (const Ast* s : list)
       visit(s);
@@ -52076,7 +52106,7 @@ struct LazyScan {
       Scope sc(*this);
       if (n->op && n->op != T_VAR)
         if (n->c)
-          C::forEachPatName(n->c, [&](const std::string& nm) { declareLexical(nm); });
+          C::forEachPatName(n->c, [&](const AstStr& nm) { declareLexical(nm); });
         else
           declareLexical(n->str);
       else if (!n->c)
@@ -52115,7 +52145,7 @@ struct LazyScan {
       if (n->b) {
         Scope sc(*this);
         std::vector<u32> names;
-        auto add = [&](const std::string& nm) {
+        auto add = [&](const AstStr& nm) {
           bindName(nm);
           u32 id = t.id(nm);
           if (std::exchange(t.fnScope[id], scopeSerial) == scopeSerial)
@@ -52160,7 +52190,7 @@ struct LazyScan {
       return;
     for (const auto& v : d->vars())
       if (v.pat)
-        C::forEachPatName(v.pat, [&](const std::string& nm) { declareLexical(nm); });
+        C::forEachPatName(v.pat, [&](const AstStr& nm) { declareLexical(nm); });
       else
         declareLexical(v.name);
   }
@@ -52178,6 +52208,7 @@ struct LazyScan {
 };
 const std::string LazyScan::kArguments = "arguments", LazyScan::kThis = "<this>", LazyScan::kNewTarget = "<new.target>";
 
+bool Parser::suspends(const Ast* n) { return Compiler::astHasOpKind(n, AstKind::Yield) || Compiler::astHasOpKind(n, AstKind::Await); }
 bool Parser::bindsLet(const Ast* pat) {
   std::vector<std::string> names;
   Compiler::collectPatNames(pat, names);
