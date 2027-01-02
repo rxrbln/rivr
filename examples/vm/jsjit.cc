@@ -1566,7 +1566,7 @@ struct JSProto {
   std::vector<std::pair<std::string, std::string>> regexLits;
   struct RegexLitCache {
     std::shared_ptr<ReEngine> eng;
-    u8 flMask = 0;
+    bool flags[8];
   };
   std::vector<RegexLitCache> regexLitCache;
   std::vector<UpvalDesc> upvalDescs;
@@ -2240,19 +2240,36 @@ static_assert(std::is_standard_layout_v<JSSet>, "JSSet must be standard layout")
 
 struct ReEngine;
 struct JSRegExp {
-  std::string pattern, flags;
+  bool global = false, icase = false, multiline = false, dotAll = false, sticky = false, hasIndices = false, unicode = false, unicodeSets = false;
+  // A literal has its text and program in the code, all others in `own`
+  struct Own {
+    std::string pattern, flags;
+    std::shared_ptr<ReEngine> compiled;
+  };
   const std::string* litPat = nullptr;
   const std::string* litFlags = nullptr;
-  bool global = false, icase = false, multiline = false, dotAll = false, sticky = false, hasIndices = false, unicode = false, unicodeSets = false;
-  u32 lastIndex = 0;
   ReEngine* rawCompiled = nullptr;
-  std::shared_ptr<ReEngine> compiled;
-  JSRegExp() = default;
-  ~JSRegExp();
-  const std::string& patStr() const { return litPat ? *litPat : pattern; }
-  const std::string& flagsStr() const { return litFlags ? *litFlags : flags; }
-  ReEngine* engPtr() const { return rawCompiled ? rawCompiled : compiled.get(); }
+  std::unique_ptr<Own> own;
+  u32 lastIndex = 0;
+  // The flags, one after the other
+  static constexpr size_t kFlags = 8;
+  void setFlags(const bool* from) { std::memcpy(&global, from, kFlags); }
+  Own& ownText() {
+    if (!own)
+      own = std::make_unique<Own>();
+    return *own;
+  }
+  const std::string& patStr() const {
+    static const std::string none;
+    return litPat ? *litPat : own ? own->pattern : none;
+  }
+  const std::string& flagsStr() const {
+    static const std::string none;
+    return litFlags ? *litFlags : own ? own->flags : none;
+  }
+  ReEngine* engPtr() const { return rawCompiled ? rawCompiled : own ? own->compiled.get() : nullptr; }
 };
+static_assert(offsetof(JSRegExp, unicodeSets) - offsetof(JSRegExp, global) == JSRegExp::kFlags - 1);
 struct JSDate {
   double ms = 0.0;
 };
@@ -21268,7 +21285,6 @@ static JSVal natPerfNow(JSRuntime* rt, JSVal, const JSVal*, u32) {
 
 // --- RegExp ---
 
-JSRegExp::~JSRegExp() = default;
 
 static void destroyNativeObj(JSObject& o) {
   if (!(o.flags & OBJ_NATIVE) || !o.nativeData)
@@ -21407,8 +21423,9 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
   }
   JSObject* o = rt->newObject(0, rt->reProto);
   JSRegExp* re = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
-  re->pattern.assign(pat.data(), pat.size());
-  re->flags.assign(flags.data(), flags.size());
+  JSRegExp::Own& own = re->ownText();
+  own.pattern.assign(pat.data(), pat.size());
+  own.flags.assign(flags.data(), flags.size());
   re->global = g;
   re->icase = ic;
   re->multiline = ml;
@@ -21417,18 +21434,19 @@ static JSVal makeRegExpObj(JSRuntime* rt, const std::string& pat, const std::str
   re->hasIndices = hi;
   re->unicode = u;
   re->unicodeSets = v;
-  re->compiled = std::move(eng);
+  own.compiled = std::move(eng);
   return fromPtr(TAG_OBJ, o);
 }
 
 static inline ReEngine& ensureReCompiled(JSRegExp& re) {
   if (re.rawCompiled)
     return *re.rawCompiled;
-  if (!re.compiled) {
-    re.compiled = std::make_shared<ReEngine>();
-    re.compiled->compile(re.patStr(), {re.icase, re.multiline, re.dotAll}, re.unicode, re.unicodeSets);
+  std::shared_ptr<ReEngine>& eng = re.ownText().compiled;
+  if (!eng) {
+    eng = std::make_shared<ReEngine>();
+    eng->compile(re.patStr(), {re.icase, re.multiline, re.dotAll}, re.unicode, re.unicodeSets);
   }
-  return *re.compiled;
+  return *eng;
 }
 
 // The text for a pattern: without /u and /v one of UTF-16 units, where the characters beyond U+FFFF are in two halves
@@ -21871,11 +21889,11 @@ static void setReLastIndex(JSRuntime* rt, JSVal rx, double v) {
 // Holds the compiled expression while scripts run that may call compile() on the object
 static JSVal holdEngine(JSRuntime* rt, JSVal rx) {
   const JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(rx);
-  if (re->rawCompiled || !re->compiled)
+  if (re->rawCompiled || !re->engPtr())
     return rx;
   JSObject* o = rt->newObject(0, rt->reProto);
   JSRegExp* copy = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
-  copy->compiled = re->compiled;
+  copy->ownText().compiled = asNativeVal<JSRegExp, NK_REGEXP>(rx)->own->compiled;
   return fromPtr(TAG_OBJ, o);
 }
 
@@ -21960,20 +21978,10 @@ static JSVal natReTest(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   JSVal tmp = makeRegExpObj(rt, pat, fl);
   auto* tre = asNativeVal<JSRegExp, NK_REGEXP>(tmp);
-  re->litPat = nullptr;
-  re->litFlags = nullptr;
+  re->setFlags(&tre->global);
+  re->litPat = re->litFlags = nullptr;
   re->rawCompiled = nullptr;
-  re->pattern = tre->patStr();
-  re->flags = tre->flagsStr();
-  re->global = tre->global;
-  re->icase = tre->icase;
-  re->multiline = tre->multiline;
-  re->dotAll = tre->dotAll;
-  re->unicode = tre->unicode;
-  re->unicodeSets = tre->unicodeSets;
-  re->sticky = tre->sticky;
-  re->hasIndices = tre->hasIndices;
-  re->compiled = std::move(tre->compiled);
+  re->own = std::move(tre->own);
   rt->setProp(th, rt->internProp("lastIndex"), fromNum(0.0), nullptr, true);
   return th;
 }
@@ -40053,26 +40061,17 @@ static JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx) {
     JSRegExp* re = rt->attachRecord<JSRegExp, NK_REGEXP>(o);
     re->litPat = &rf.first;
     re->litFlags = &rf.second;
-    u8 m = c.flMask;
-    re->global = (m & 1) != 0;
-    re->icase = (m & 2) != 0;
-    re->multiline = (m & 4) != 0;
-    re->dotAll = (m & 8) != 0;
-    re->sticky = (m & 16) != 0;
-    re->hasIndices = (m & 32) != 0;
-    re->unicode = (m & 64) != 0;
-    re->unicodeSets = (m & 128) != 0;
+    re->setFlags(c.flags);
     re->rawCompiled = c.eng.get();
     return fromPtr(TAG_OBJ, o);
   }
   JSVal v = makeRegExpObj(rt, rf.first, rf.second);
-  if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(v); re && re->compiled) {
+  if (auto* re = asNativeVal<JSRegExp, NK_REGEXP>(v); re && re->engPtr()) {
     if (pr->regexLitCache.size() <= (size_t)idx)
       pr->regexLitCache.resize((size_t)idx + 1);
     auto& c = pr->regexLitCache[(size_t)idx];
-    c.eng = re->compiled;
-    c.flMask = (re->global ? 1 : 0) | (re->icase ? 2 : 0) | (re->multiline ? 4 : 0) | (re->dotAll ? 8 : 0) |
-               (re->sticky ? 16 : 0) | (re->hasIndices ? 32 : 0) | (re->unicode ? 64 : 0) | (re->unicodeSets ? 128 : 0);
+    c.eng = re->own->compiled;
+    std::memcpy(c.flags, &re->global, sizeof(c.flags));
   }
   return v;
 }
