@@ -1370,6 +1370,9 @@ JSRuntime::JitShare::~JitShare() {
   propDefault = internProp("default");
   propEsModule = internProp("__esModule");
   propGet = internProp("get");
+  propWritable = internProp("writable");
+  propEnumerable = internProp("enumerable");
+  propConfigurable = internProp("configurable");
   propSet = internProp("set");
   propHas = internProp("has");
   propDeleteProperty = internProp("deleteProperty");
@@ -1403,6 +1406,14 @@ JSRuntime::JitShare::~JitShare() {
   markShapeNonNum(iterResultShapeId, 3ULL);
   markShapeNonBool(iterResultShapeId, 1ULL);
   shapes[iterResultShapeId].objSlotMonoMask = 0;
+  for (const bool acc : {false, true}) {
+    u32 sid = transitionShape(transitionShape(0, acc ? propGet : propValue), acc ? propSet : propWritable);
+    sid = transitionShape(transitionShape(sid, propEnumerable), propConfigurable);
+    markShapeNonNum(sid, 15ULL);
+    markShapeNonBool(sid, acc ? 3ULL : 1ULL);
+    shapes[sid].objSlotMonoMask = 0;
+    (acc ? accDescShapeId : dataDescShapeId) = sid;
+  }
   matchPropsShapeId = transitionShape(transitionShape(transitionShape(0, propIndex), propInput), propGroups);
   markShapeNonNum(matchPropsShapeId, 6ULL);
   markShapeNonBool(matchPropsShapeId, 7ULL);
@@ -5541,6 +5552,26 @@ uint64_t JSRuntime::fillInline(char* d, const char* p, u32 len) {
   return w[0] | w[1] | w[2];
 }
 
+JSString* JSRuntime::newAsciiText(u32 len, char*& text) {
+  JSString* s = allocStrSlot();
+  u32 bufFlag = 0;
+  if (len <= STR_INLINE_MAX) {
+    memset(s->inlineBuf, 0, sizeof(s->inlineBuf));
+    s->data = s->inlineBuf;
+  } else {
+    s->flags = 0;  // in case that there is no memory for the text
+    allocBytes += len;
+    s->data = newStrBuf(len, bufFlag);
+    StrSlabPool::markDirty(s);
+  }
+  text = const_cast<char*>(s->data);
+  s->len = len;
+  s->hash = 0;
+  s->flags = GC_LIVE | bufFlag | STR_ASCII;
+  s->cachedPid = ~0u;
+  return s;
+}
+
 // A pinned string, as the text of a name, never collects: names are looked up where values have no root yet
 [[gnu::noinline]] JSString* JSRuntime::newStringRaw(const char* p, u32 len, bool pin, bool knownAscii) {
   if (len == 0 && emptyStr)
@@ -7796,8 +7827,8 @@ bool JSRuntime::setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic, JSVa
         bool hasEx = (ex != JS_UNDEF && isTag(ex, TAG_OBJ));
         if (hasEx) {
           JSObject* eo = asPtr<JSObject>(rts[3]);
-          if (getObjProp(eo, internProp("get")) != JS_UNDEF || getObjProp(eo, internProp("set")) != JS_UNDEF ||
-              !isTruthy(getObjProp(eo, internProp("writable")))) {
+          if (getObjProp(eo, propGet) != JS_UNDEF || getObjProp(eo, propSet) != JS_UNDEF ||
+              !isTruthy(getObjProp(eo, propWritable))) {
             gcTop = gf.prev;
             return false;
           }
@@ -7806,9 +7837,9 @@ bool JSRuntime::setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic, JSVa
         rts[3] = fromPtr(TAG_OBJ, desc);
         setObjPropBool(desc, internProp("value"), rts[2]);
         if (!hasEx) {
-          setObjPropBool(desc, internProp("writable"), JS_TRUE);
-          setObjPropBool(desc, internProp("enumerable"), JS_TRUE);
-          setObjPropBool(desc, internProp("configurable"), JS_TRUE);
+          setObjPropBool(desc, propWritable, JS_TRUE);
+          setObjPropBool(desc, propEnumerable, JS_TRUE);
+          setObjPropBool(desc, propConfigurable, JS_TRUE);
         }
         bool ok = proxyDefineProperty(asPtr<JSObject>(rts[0]), rts[1], rts[3]);
         gcTop = gf.prev;

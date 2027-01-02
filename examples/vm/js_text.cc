@@ -1499,7 +1499,7 @@ bool jsonStringifyVal(JSRuntime* rt, JSVal v, std::string& out, size_t baseDepth
           pRoots[2] = kv;
           pRoots[3] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(pRoots[0]), pRoots[2]);
           if (!isTag(pRoots[3], TAG_OBJ) ||
-              !isTruthy(rt->getObjProp(asPtr<JSObject>(pRoots[3]), rt->internProp("enumerable"))))
+              !isTruthy(rt->getObjProp(asPtr<JSObject>(pRoots[3]), rt->propEnumerable)))
             continue;
           pRoots[3] = rt->proxyGet(asPtr<JSObject>(pRoots[0]), pRoots[2], pRoots[0]);
           if (pRoots[3] == JS_UNDEF || isSym(pRoots[3]))
@@ -1937,7 +1937,7 @@ JSVal JsonReviver::walk(JSVal holder, JSVal name, u32 at) {
             prRoots[1] = kv;
             prRoots[2] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[2]), prRoots[1]);
             if (!isTag(prRoots[2], TAG_OBJ) ||
-                !isTruthy(rt->getObjProp(asPtr<JSObject>(prRoots[2]), rt->internProp("enumerable"))))
+                !isTruthy(rt->getObjProp(asPtr<JSObject>(prRoots[2]), rt->propEnumerable)))
               continue;
             prRoots[2] = rt->proxyGet(asPtr<JSObject>(roots[2]), prRoots[1], roots[2]);
             std::string kn(strView(asPtr<JSString>(prRoots[1])));

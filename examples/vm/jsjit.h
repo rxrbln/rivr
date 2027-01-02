@@ -3365,7 +3365,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal webStreamsVal = JS_UNDEF, webFetchVal = JS_UNDEF, tcpNativeVal = JS_UNDEF;
   JSVal ioTickFn = JS_UNDEF;
   JSObject* requireCacheObj = nullptr;
-  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0;
+  u32 proxyShapeId = 0, dictShapeId = 0, iterResultShapeId = 0, matchPropsShapeId = 0, dataDescShapeId = 0, accDescShapeId = 0;
   // Common method property ids
   u32 propPush = 0, propPop = 0, propForEach = 0, propCharCodeAt = 0, propCharAt = 0, propIndexOf = 0, propSlice = 0, propSubstring = 0, propReplace = 0;
   u32 propLastIndex = 0, propExec = 0, propTest = 0, propIndex = 0, propInput = 0, propGroups = 0, propIndices = 0, propCall = 0;
@@ -3878,6 +3878,7 @@ struct JSRuntime : JSIntrinsics {
   bool customSpecies = false;  // some constructor has a Symbol.species that is not the built-in one
   bool hasAnyTypedArray = false;
   u32 propPrototype = 0, propConstructor = 0, propProto = 0, propMessage = 0, propName = 0, propStack = 0, propCause = 0;
+  u32 propWritable = 0, propEnumerable = 0, propConfigurable = 0;
   u32 propValue = 0, propDone = 0, propNext = 0, propReturn = 0, propThen = 0, propDefault = 0, propEsModule = 0;
   u32 propGet = 0, propSet = 0, propHas = 0, propDeleteProperty = 0, propApply = 0, propConstruct = 0, propOwnKeys = 0;
   u32 propGetProtoOf = 0, propSetProtoOf = 0, propIsExtensible = 0, propPreventExtensions = 0;
@@ -5550,6 +5551,8 @@ struct JSRuntime : JSIntrinsics {
     return refillStrSlot(mayCollect);
   }
   char* newStrBuf(u32 len, u32& flags);
+  // A string of `len` bytes of ASCII, at least two, which the caller writes to `text`
+  JSString* newAsciiText(u32 len, char*& text);
   JSString* partOf(JSString* s, u32 from, u32 len);
   JSString* newStringRawHash(const char* p, u32 len, u32 h, bool pin = false);
   // A text that has become short by the join: strings of this length are compared by their inline bytes
@@ -6279,6 +6282,8 @@ struct JSRuntime : JSIntrinsics {
   Microtask& newJob(JobKind kind, JSVal fn, JSVal arg);
   void drainMicrotasks();
   void runEventLoop();
+  // An ordinary object of a shape made at the start, with a value for each of its slots, at most INLINE_SLOTS
+  JSVal newShaped(u32 sid, std::initializer_list<JSVal> vals);
   JSVal makeIterResult(JSVal val, bool done);
   JSVal settleRequest(JSGenObj* gp, JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);

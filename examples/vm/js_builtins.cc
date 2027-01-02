@@ -2981,7 +2981,7 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
           if (onlyEnum) {
             roots[3] = rt->proxyGetOwnPropDesc(o, kv);
             if (!isTag(roots[3], TAG_OBJ) ||
-                !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->internProp("enumerable"))))
+                !isTruthy(rt->getObjProp(asPtr<JSObject>(roots[3]), rt->propEnumerable)))
               continue;
           }
           pushKey(kv);
@@ -3168,7 +3168,7 @@ bool copyPlainProps(JSRuntime* rt, JSVal& dst, JSObject* s, const std::vector<u3
           roots[4] = rt->proxyGetOwnPropDesc(asPtr<JSObject>(roots[1]), roots[3]);
           if (!isTag(roots[4], TAG_OBJ))
             continue;
-          if (!isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->internProp("enumerable"))))
+          if (!isTruthy(rt->getObjProp(asPtr<JSObject>(roots[4]), rt->propEnumerable)))
             continue;
           JSVal pv = rt->proxyGet(asPtr<JSObject>(roots[1]), roots[3], roots[1]);
           writeKeyVal(roots[3], pv);
@@ -3272,6 +3272,13 @@ JSVal natObjectAssign(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   JSVal to = isObjectLike(a[0]) ? a[0] : rt->boxPrimitive(a[0]);
   if (n <= 1)
     return to;
+  if (n == 2) {
+    GcFrame gf{rt->gcTop, &to, 1};
+    rt->gcTop = &gf;
+    copyOwnEnumProps(rt, to, a[1], nullptr, true);
+    rt->gcTop = gf.prev;
+    return to;
+  }
   // Copy args out of vstack in case getters reallocate vstack during iteration.
   OnFrame<std::vector<JSVal>> roots(rt);
   roots.reserve(n);
@@ -3353,7 +3360,7 @@ JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   JSVal da[2] = {th, key};
   JSVal d = natObjectGetOwnPropDesc(rt, JS_UNDEF, da, 2);
-  return isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->internProp("enumerable"))) ? JS_TRUE : JS_FALSE;
+  return isTag(d, TAG_OBJ) && isTruthy(rt->getObjProp(asPtr<JSObject>(d), rt->propEnumerable)) ? JS_TRUE : JS_FALSE;
 }
 
 JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -3401,8 +3408,8 @@ JSVal natObjDefGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool
     GcFrame gf{rt->gcTop, &dv, 1};
     rt->gcTop = &gf;
     rt->setObjProp(d, rt->internProp(isSet ? "set" : "get"), a[1]);
-    rt->setObjProp(d, rt->internProp("enumerable"), JS_TRUE);
-    rt->setObjProp(d, rt->internProp("configurable"), JS_TRUE);
+    rt->setObjProp(d, rt->propEnumerable, JS_TRUE);
+    rt->setObjProp(d, rt->propConfigurable, JS_TRUE);
     if (!rt->proxyDefineProperty(o, rt->propKeyToVal(pid), dv))
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
     rt->gcTop = gf.prev;

@@ -5299,6 +5299,24 @@ const out = []; const ints = Array.from({ length: 40 }, (_, i) => i);
 const nnGot = out.join();
 var bad = nnGot == "a33,a3939,2080,416,129,t3,544,224,z1,22492500,0q5998,22489501,399982100,7,a1,v4999v4999" ? [] : [nnGot];
 )JS";
+// The numbers are those of node 26
+static const char* const kTextJoinScript = R"JS(
+// Template literals: whole numbers of every length, signs, other values, characters beyond ASCII, lengths around 24
+const tl = []; const tf = (a, b) => `${a}|${b}`;
+const tn = [0, -0, 1, -1, NaN, 1e21, -1e-7, 0.5, 2 ** 53 - 1, -(2 ** 53 - 1), 2 ** 53, 2 ** 63, null, undefined, true, 12n, '', 'ä', '\ud83d', '\ude00', [1, 2], { toString() { return 'obj'; } }];
+for (let p = 1, i = 0; i < 16; i++, p *= 10) tn.push(p, p - 1, p + 1, -p, p * 9 + 7);
+for (const a of tn) for (const b of tn) tl.push(tf(a, b));
+for (let n = 0; n < 70; n++) { const q = 'x'.repeat(n); tl.push(`${q}`, `a${q}`, `${q}${n}${q}`, `é${q}`, `${q}é`); }
+let th = 0; for (const t of tl) { th = (th * 31 + t.length) | 0; for (let i = 0; i < t.length; i++) th = (th * 31 + t.charCodeAt(i)) | 0; }
+let ts = 0; for (let i = 0; i < 200000; i++) { const t = `k${i}:${i * 7919}`; ts = (ts * 31 + t.length + t.charCodeAt(t.length - 1)) | 0; }
+let te = ''; try { `${Symbol('q')}`; } catch (e) { te = e.name; }
+// Appending in place, with the length read and other references kept
+function app(n) { let s = '', k = [], l = 0; for (let i = 0; i < n; i++) { s += 'ab'; l += s.length; if (i % 97 == 0) k.push(s); if (s.length > 1000) s = ''; } return [l, k.length, k.map(x => x.length).join('+').length, k[5], s.length].join(); }
+function app2(n) { let s = 'q', p = '', eq = 0; for (let i = 0; i < n; i++) { const b = s.length; s += i % 10; if (s.length !== b + 1) eq++; if (i % 50 == 0) { if (p.length && !s.startsWith(p)) eq++; p = s; } if (s.length == 4000) { s = 'ä'; p = ''; } } return [eq, s.length, p.length].join(); }
+let ta; for (let i = 0; i < 30; i++) ta = app(20000) + ';' + app2(20000);
+const tplGot = [th, ts, te, ta.length, ta.slice(0, 20), ta.slice(-12), tl.length].join('/');
+var bad = tplGot == "-831866497/616456615/TypeError/999/10021560,207,804,aba/ab,922;0,6,0/10754" ? [] : [tplGot];
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -16485,6 +16503,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr);
     ok &= runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr);
     ok &= runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr);
+    ok &= runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

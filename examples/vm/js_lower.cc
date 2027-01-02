@@ -7066,6 +7066,8 @@
   // non-concat non-literal stores clear STR_BUF_OWNED, and no escaping Load/Closure can reach `B_ADD; Store L`
   // without passing a non-concat Store L.
   std::vector<u8> ownedStrConcatPc, ownedStrResetPc;
+  // The length of a string is constant, except where this code appends in place
+  auto lenTc = [&] { return ownedStrConcatPc.empty() ? TC_RO : TC_ANY; };
   if (jf->sawStrAdd && !inl && !jf->hasTry && !jf->hasArguments &&
       jf->evalSites.empty() && jf->nlocals > jf->nparams && jf->nlocals <= 64u) {
     u64 candLocalMask = 0, candCellMask = 0, cellUseMask = 0;
@@ -7190,7 +7192,9 @@
         std::fill(vis.begin(), vis.end(), 0);
         q.clear();
         for (u32 k = 0; k < n; k++) {
-          bool esc = (code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k]);
+          // Reading only the length keeps no reference
+          bool esc = code[k].op == ldOp && code[k].imm == L && !isLhsLoad[k] &&
+                     !(k + 1 < n && !leader[k + 1] && code[k + 1].op == BcOp::GetProp && jitUse(jf)->propICs[code[k + 1].imm].propId == rt.propLength);
           if (!esc && isCell && code[k].op == BcOp::Closure) {
             for (const UpvalDesc& d : jf->subProtos[code[k].imm]->upvalDescs)
               if (d.inLocal && d.idx == L) {
@@ -8985,7 +8989,7 @@
       Inst* ul = ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA);
       Inst* u16R = boxed ? bitcastW(f, bStrU16Hit, uToF(f, bStrU16Hit, ul)) : zext64(f, bStrU16Hit, ul);
       br(f, bStrU16Hit, bM);
-      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO);
+      Inst* sl = ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc());
       Inst* strR = boxed ? bitcastW(f, bStrLen, uToF(f, bStrLen, sl)) : zext64(f, bStrLen, sl);
       br(f, bStrLen, bM);
       Inst* sr = propIc ? callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, v, kW(f, bSlow, (i64)(uintptr_t)propIc)})
@@ -14348,7 +14352,7 @@
               condBr(f, bStrU16, feHit, bStrU16Hit, bSlow, 950);
               Inst* rU16 = cmpLen(bStrU16Hit, ldOff(f, bStrU16Hit, fe, (i64)offsetof(JSRuntime::U16FastEnt, utf16Len), IT_W, 4, false, TC_HASH_DATA));
               br(f, bStrU16Hit, bM);
-              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, TC_RO));
+              Inst* rStr = cmpLen(bStrLen, ldOff(f, bStrLen, sp, (i64)offsetof(JSString, len), IT_W, 4, false, lenTc()));
               br(f, bStrLen, bM);
               Inst* sv = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
               Inst* sb = callColdAlloc(bSlow, vst.size() - 2, getH(H_BIN), {rtA, kW(f, bSlow, bop), asBoxed(bSlow, lhsItem), sv});
