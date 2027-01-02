@@ -11941,6 +11941,12 @@ struct JSRuntime : JSIntrinsics {
         return mr != 0;
       }
     }
+    if (__builtin_expect((o->flags & OBJ_NATIVE) && o->nativeKind == NK_HOST_NAMED, 0)) {
+      if (ic)
+        ic->mega = true;
+      if (hostNamed(o, pid, nullptr))  // Web IDL 3.9.2: a name of the host is not writable
+        return false;
+    }
     if (o->flags & (OBJ_HAS_META | OBJ_ARGS_META)) {
       if (!isPropWritable(o, pid)) {
         if (ic)
@@ -95202,13 +95208,16 @@ static bool runHostFrameRegressions(bool verifyIr) {
       var get = (o) => { let n = 0; for (let i = 0; i < 20000; i++) n += o.q; return n / 20000; };
       var namedOut = [get({}), get(named), named.q, "q" in named, named.hasOwnProperty("q"), named.own, "zz" in named].join();
       delete Object.prototype.q;
+      var put = (o) => { "use strict"; try { o.q = 2; return o.q; } catch (e) { return e.name; } };
+      for (let i = 0; i < 2000; i++) put({});
+      namedOut += "," + put(named); named.q = 5; namedOut += "," + named.q; delete named.q;
     )JS";
     std::string got;
     for (; nNames >= 0; nNames--) {
       rtNamed.evalSource(src, false);
       got += rtNamed.toString(*rtNamed.globalSlotAddr(rtNamed.internGlobal("namedOut"))) + "|";
     }
-    if (got != "1,7,7,true,true,3,false|1,1,1,true,false,3,false|") {
+    if (got != "1,7,7,true,true,3,false,TypeError,7|1,1,1,true,false,3,false,2,5|") {
       fprintf(stderr, "FAIL names of the host: %s\n", got.c_str());
       ok = false;
     }
