@@ -23697,6 +23697,37 @@ runUnswPass:
     Inst* rD = callH(f, bTaBailShared, getH(H_BAILOUT), {rtA, clA, thisA, pcPhi, bailBufSlot});
     VmIRBuilder{f}.ret(bTaBailShared, rD);
   }
+  // A property whose cache was never asked has not run so far: the ways that lead only there count as rare
+  {
+    std::vector<Block*> todo;
+    for (u32 pc = 0, at = 0; pc < n; pc++) {
+      if (bbAt[pc])
+        at = pc;
+      if ((code[pc].op == BcOp::GetProp || code[pc].op == BcOp::SetProp) && bbAt[at] && (todo.empty() || todo.back() != bbAt[at]))
+        if (const PropIC& ic = jitUse(jf)->propICs[code[pc].imm]; ic.neverRan() && ic.propId != rt.propLength)
+          todo.push_back(bbAt[at]);
+    }
+    std::unordered_set<const Block*> rare(todo.begin(), todo.end());
+    const auto leadsThere = [&](const Inst* t, const Block* s) {  // or is never taken anyway
+      return rare.count(s) || (t && t->op == Op::CondBr && t->aux && (s == t->tgt[0] ? t->aux - 1 : 1001 - t->aux) <= 2);
+    };
+    while (!todo.empty()) {
+      const Block* to = todo.back();
+      todo.pop_back();
+      for (Block* p : to->preds) {
+        Inst* t = p->term();
+        bool all = !rare.count(p);
+        for (const Block* s : p->succs)
+          all = all && leadsThere(t, s);
+        if (all) {
+          rare.insert(p);
+          todo.push_back(p);
+        }
+      }
+    }
+    for (Block* b : f->blocks)
+      b->rare |= rare.count(b) != 0;
+  }
   // Compact unreachable empty blocks (e.g. skipped dead intArrLoops generic fallbacks) before optimization.
   if (prunedDeadGenLoop && f->blocks.n > 0) {
     std::unordered_set<Block*> reach;

@@ -9985,6 +9985,8 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
                   (p->code.size() <= 32u && liveCallICs == 1u && singleLiveMono) ||
                   (!canAlloc[p] && p->code.size() <= 32u && liveCallICs <= 2u))) {
         gf->inlineHint = true;
+      } else if (i > 0 && p->hasLoops && p->code.size() <= 72u && !selfRec && liveCallICs == 1u && singleLiveMono) {
+        gf->inlineHint = true;  // searches that call one function to compare
       } else if (i > 0 && p->code.size() <= 140u && !selfRec && liveCallICs == 0u) {
         gf->inlineHint = true;
         if (batch.size() > 8u && p->code.size() <= 112u)

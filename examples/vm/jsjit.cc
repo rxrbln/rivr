@@ -5446,6 +5446,22 @@ for (const [a, s, want] of [["", "x", 45150], ["abc", "\u00e4\u20ac", 91200], ["
   return ok;
 }
 
+// What a condition decides at a join, and ways that run for the first time in compiled code
+static const char* const kDecidedJoinScript = R"JS(
+var bad = [];
+{ const pick = (a, b, k) => { const c = a === b; let v = c ? k : k + 1, n = 0; if (c) { n = v * 2; } else n = v - 7; return n + (c ? v : -v) + (c | 0); };
+  const find = (o, k) => { for (let i = 0; i < o.keys.length; i++) { const e = o.keys[i]; if (e === k || (e !== e && k !== k)) return o.vals[i]; } return -1; };
+  const seldom = (o, i) => { let s = o.x; if (i === 60007) s += o.never + o.alsoNever.length; if (i === 60008) { o.made = i; s = o.made; } return s + i; };
+  const ref = (i) => { const c = i % 3 === 0, v = c ? i : i + 1; return c ? v * 2 + v + 1 : v - 7 - v; };
+  for (let i = 0; i < 60000; i++) { const g = pick(i % 3, 0, i); if (g !== ref(i)) { bad.push("join " + i + ": " + g); break; } }
+  const o = { keys: [1, "b", NaN, null, undefined, -0], vals: ["one", "two", "nan", "null", "undef", "zero"] }; let t = "";
+  for (let i = 0; i < 30000; i++) { const k = [1, "b", NaN, null, undefined, 0, 7][i % 7]; const r = find(o, k); if (i > 29992) t += r + " "; }
+  if (t !== "zero -1 one two nan null undef " ) bad.push("find: " + t);
+  const q = { x: 1, never: 5, alsoNever: "abc" }; let sum = 0;
+  for (let i = 0; i < 60010; i++) sum += seldom(q, i);
+  const want = (60009 * 60010 / 2) + 60010 + 8 + (60008 - 1); if (sum !== want || q.made !== 60008) bad.push("first run of a rare way: " + sum + " " + want); }
+)JS";
+
 // The error for a full heap needs no place in it
 static const char* const kFullHeapScript = R"JS(
 var bad = [];
@@ -17305,6 +17321,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("wrappers of WebAssembly calls", {kWasmWrapperScript}, verifyIr));
 #endif
+    ok &= TEST_GROUP(runScriptRegressions("decided joins and rare ways", {kDecidedJoinScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr));
