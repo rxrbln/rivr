@@ -2061,6 +2061,56 @@ JSVal natTaSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return ov;
 }
 
+// Calls f with a pointer to elements of a kind that are numbers, and how one becomes a number
+template <class F>
+static void withNumbers(u32 kind, const void* p, F&& f) {
+  auto plain = [](auto v) { return v; };
+  switch (kind) {
+  case TA_F64: return f((const double*)p, plain);
+  case TA_F32: return f((const float*)p, plain);
+  case TA_F16: return f((const uint16_t*)p, [](uint16_t v) { return vmF16ToF64(v); });
+  case TA_I32: return f((const int32_t*)p, plain);
+  case TA_U32: return f((const uint32_t*)p, plain);
+  case TA_I16: return f((const int16_t*)p, plain);
+  case TA_U16: return f((const uint16_t*)p, plain);
+  case TA_I8: return f((const int8_t*)p, plain);
+  default: return f((const uint8_t*)p, plain);
+  }
+}
+// Elements of one typed array as those of another kind, both of numbers or both of BigInts, in memory of their own
+static void taConvert(void* to, u32 toKind, const void* from, u32 fromKind, size_t n) {
+  auto isFloat = [](u32 k) { return k == TA_F64 || k == TA_F32 || k == TA_F16; };
+  const u32 size = taElemSize(toKind);
+  if (toKind == fromKind || (size == taElemSize(fromKind) && !isFloat(toKind) && !isFloat(fromKind) && (toKind != TA_U8C || fromKind == TA_U8))) {
+    if (n)
+      memcpy(to, from, n * size);
+    return;
+  }
+  withNumbers(fromKind, from, [&](auto* in, auto&& read) {
+    auto each = [&](auto* out, auto&& make) {
+      for (size_t i = 0; i < n; i++)
+        out[i] = make(read(in[i]));
+    };
+    auto bits = [](auto v) {
+      if constexpr (std::is_floating_point_v<decltype(v)>)
+        return (uint32_t)vmToInt32(v);
+      else
+        return (uint32_t)v;
+    };
+    switch (toKind) {
+    case TA_F64: return each((double*)to, [](auto v) { return (double)v; });
+    case TA_F32: return each((float*)to, [](auto v) { return (float)v; });
+    case TA_F16: return each((uint16_t*)to, [](auto v) { return vmF64ToF16((double)v); });
+    case TA_I32:
+    case TA_U32: return each((uint32_t*)to, bits);
+    case TA_I16:
+    case TA_U16: return each((uint16_t*)to, [&](auto v) { return (uint16_t)bits(v); });
+    case TA_U8C: return each((uint8_t*)to, [](auto v) { return f64ToU8Clamp((double)v); });
+    default: return each((uint8_t*)to, [&](auto v) { return (uint8_t)bits(v); });
+    }
+  });
+}
+
 JSVal natTaSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_TYPED))
     rt->throwTypeError("this is not a typed array.");
@@ -2087,14 +2137,12 @@ JSVal natTaSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         memmove(to, from, fromBytes);
       return JS_UNDEF;
     }
-    JSVal sv = a[0];
-    if (from < to + toBytes && to < from + fromBytes)
-      sv = taClonePlain(rt, sv, "set");
-    GcFrame gf{rt->gcTop, &sv, 1};
-    rt->gcTop = &gf;
-    for (u32 i = 0; i < len; i++)
-      rt->setElem(th, fromNum(od + i), rt->getElem(sv, fromNum((double)i)));
-    rt->gcTop = gf.prev;
+    std::vector<uint8_t> copy;
+    if (from < to + toBytes && to < from + fromBytes) {
+      copy.assign(from, from + fromBytes);
+      from = copy.data();
+    }
+    taConvert(to, dst->kind, from, src->kind, len);
     return JS_UNDEF;
   }
   if (n < 1 || isNullish(a[0]))

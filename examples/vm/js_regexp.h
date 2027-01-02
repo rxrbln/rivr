@@ -1178,7 +1178,7 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
   // Off for --interp, so that a test can compare the two
   inline static bool useJit = true;
 
-  size_t memSize() const { return sizeof(*this) + code.size() * sizeof(ReInsn) + charSets.size() * sizeof(ReCharSet); }
+  size_t memSize() const { return sizeof(*this) + code.size() * sizeof(ReInsn) + tree.size() * (sizeof(ReNode) + 32) + charSets.size() * sizeof(ReCharSet); }
 
   void compile(std::string_view pat, ReFlags f, bool u, bool v) {
     ReParser p;
@@ -1196,8 +1196,8 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
     emit(root, false);
     put(ReInsn::Match);
     analyze(root);
-    for (int wide = 0; wide < 2; wide++)
-      buildJit(jit[wide], root, wide);
+    tree = std::move(p.pool);
+    top = root;
   }
 
   // Finds a match from `from` on, or only there if sticky; the places of the groups go to grps. ascii: the text is
@@ -1206,10 +1206,9 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
               bool verifyIr = false) const {
     if (!error.empty() || from > s.size() || (anchoredBol && from > 0))
       return false;
-    const VmReProg& prog = jit[!ascii];
-    const bool canCompile = compiled && useJit && prog.supported;
-    if (canCompile) {
-      VmReJitFn fn = __atomic_load_n(&prog.jitFn, __ATOMIC_ACQUIRE);
+    const Code& prog = jit[!ascii];
+    if (compiled && useJit) {
+      VmReJitFn fn = codeIfAny(!ascii);
       if (!fn && !prog.jitTried && (verifyIr || s.size() - from >= kLongText || prog.work >= kHereWork)) {
         prog.jitTried = true;
         fn = makeCode(!ascii, verifyIr);
@@ -1229,7 +1228,7 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
     r.regs = regs.data();
     const size_t limit = sticky || anchoredBol ? from : s.size();
     struct Count {
-      const VmReProg& prog;
+      const Code& prog;
       const Run& r;
       size_t from, to;
       ~Count() { prog.work += 16 + r.steps + (to - from); }
@@ -1268,9 +1267,13 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
     return false;
   }
 
+  // The machine code if there is any yet. It gives the end of the match, -1 for none and -2 if it gave up
+  VmReJitFn codeIfAny(bool wide) const { return __atomic_load_n(&jit[wide].jitFn, __ATOMIC_ACQUIRE); }
   // The machine code for a text that is ASCII only or `wide`. Any thread may make it
   VmReJitFn makeCode(bool wide, bool verifyIr = false) const {
-    const VmReJitFn fn = vmReCompileJit(jit[wide], verifyIr);
+    VmReProg p;
+    buildJit(p, top, wide);
+    const VmReJitFn fn = vmReCompileJit(p, verifyIr);
     if (fn)
       __atomic_store_n(&jit[wide].jitFn, fn, __ATOMIC_RELEASE);
     return fn;
@@ -1288,7 +1291,14 @@ private:
   u32 nregs = 0;
   bool hasFirst = false;
   uint64_t first[4] = {0, 0, 0, 0};
-  VmReProg jit[2];  // for ASCII, for everything else
+  std::vector<std::unique_ptr<ReNode>> tree;
+  const ReNode* top = nullptr;
+  struct Code {
+    mutable VmReJitFn jitFn = nullptr;
+    mutable bool jitTried = false;
+    mutable u64 work = 0;  // of the matcher that interprets
+  };
+  Code jit[2];  // for ASCII, for everything else
 
   // --- Program of the matcher ---
   size_t put(ReInsn::Op op, u32 a = 0, u32 b = 0) {
@@ -1527,13 +1537,14 @@ private:
   }
   u32 lower(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
     const u32 id = lowerNode(p, n, wide, back, depth);
-    p.nodes[id].back = back;
+    if (p.supported)
+      p.nodes[id].back = back;
     return id;
   }
   u32 lowerNode(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
     if (!p.supported || depth > 128 || p.nodes.size() >= VmReProg::kMaxNodes) {
       p.supported = false;
-      return p.nodes.empty() ? p.addNode(VmReNode::Empty) : 0;
+      return 0;
     }
     auto withKids = [&](VmReNode::Kind k) {
       const u32 id = p.addNode(k);

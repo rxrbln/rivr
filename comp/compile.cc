@@ -1164,6 +1164,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
   for (u32 c = 0; c < RC_COUNT; c++)
     mf.order[c].clear();
   mf.frameSize = mf.cfaFromSP = 0;
+  mf.zero = MInst{};
   mf.frameAt.clear();
   mf.cfiBody.clear();
   mf.cfiEntry.clear();
@@ -1227,6 +1228,7 @@ RIVR_NOINLINE static void codegenFunc(IRModule& M, Target& T, const CompileOptio
     fuseSpills(mf, T, slots);
   if (!baseline && opt.optLevel && !opt.jitFast)
     mergeTails(mf, T);
+  clearStale(mf, T, slots);
   if (opt.verifyMir)
     verifyMIR(T, M, mf, true);
   u64 est[2] = {0, 0};

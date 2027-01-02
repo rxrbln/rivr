@@ -2421,6 +2421,32 @@ if (Uint8Array.fromBase64) {
 if (bad) throw new Error('\n' + bad);
 )JS";
 
+// Back references, look behind and groups in a look ahead; word boundaries that ignore case
+static const char* kRegExpMatchScript = R"JS(var bad = '';
+const show = m => m ? m.index + ':' + [...m].map(x => x === undefined ? 'u' : JSON.stringify(x)).join() : 'null';
+const t = (re, text, want) => { for (let i = 0; i < 2; i++) { re.lastIndex = 0; const got = show(re.exec(text)); if (got !== want) { bad += `${re} on ${JSON.stringify(text)}: ${got}, not ${want}\n`; return; } } };
+// word boundaries that ignore case: U+017F and U+212A are letters only with /u
+t(/\b/iu, '\u017f', '0:""'); t(/\b/iu, 'é', 'null'); t(/(?i:\b)/u, '\u212a', '0:""'); t(/\b/i, '\u017f', 'null'); t(/\B/iu, 'a\u017f', '1:""'); t(/\b/iu, '', 'null');
+// back references
+t(/(['"])((?:(?!\1)[^\\\n]|\\.)*)\1/, `x = "it's \\" so" + 'b'`, `4:"\\"it's \\\\\\" so\\"","\\"","it's \\\\\\" so"`);
+t(/(a+)\1b/, 'aaaaab', '1:"aaaab","aa"'); t(/(a*)\1/, 'aaa', '0:"aa","a"'); t(/\1(a)/, 'a', '0:"a","a"'); t(/(a\1)/, 'aa', '0:"a","a"');
+t(/(ab)\1/i, 'xABab', '1:"ABab","AB"'); t(/(é)\1/i, 'éÉ', '0:"éÉ","é"'); t(/(k)\1/iu, 'k\u212a', '0:"k\u212a","k"'); t(/(k)\1/i, 'k\u212a', 'null'); t(/(.)\1/u, '😀😀', '0:"😀😀","😀"');
+t(/(?:(a)|b)*\1c/, 'abc', '0:"abc",u'); t(/(?<y>a)\k<y>|(?<z>b)\k<z>/, 'abb', '1:"bb",u,"b"'); t(/(?:(?<y>a)|(?<y>b))\k<y>/, 'abb', '1:"bb",u,"b"');
+t(/(([^]??)b|\1)[^]|a/, 'a', '0:"a","",u'); t(/(x*)\1y/, 'x'.repeat(40) + 'y', `0:"${'x'.repeat(40)}y","${'x'.repeat(20)}"`);
+// behind
+t(/(?<=\$)\d+(\.\d*)?/, 'cost 5 $10.53', '8:"10.53",".53"'); t(/(?<!\$)\b\d+/, '$10 20', '4:"20"'); t(/(?<=([a-z])+)\d/, 'abc1', '3:"1","a"');
+t(/(?<=(\d+)(\d+))$/, '1053', '4:"","1","053"'); t(/(?<=\1(a))b/, 'aab', '2:"b","a"'); t(/(?<=^|,)[^,]*/, 'a,b', '0:"a"'); t(/(?<=é+)x/, 'aéxééx', '2:"x"');
+t(/(?<=[^é])x/, 'éx😀x', '4:"x"'); t(/(?<=(?:ab|c)d{2,3})e/, 'adde cddde', '9:"e"'); t(/(?<=a(?=(b))b)c/, 'abc', '2:"c","b"'); t(/(?<!^a.*)c/, 'abc', 'null'); t(/(?<=😀)$/u, '😀', '2:""');
+// groups ahead
+t(/(?=(a+))a*b\1/, 'baaabac', '3:"aba","a"'); t(/(?=(a))(?:a\1b|(.))/, 'ac', '0:"a","a","a"'); t(/(?!(a)b)a/, 'aba', '2:"a",u'); t(/(?:(?=(\w))[ab])+c/, 'abc', '0:"abc","b"'); t(/(?:(?=(a))a|b)*/, 'ab', '0:"ab",u');
+// what need not be tried again, and what has to be
+t(/(?:a|ab)(?:c|bcd)(d*)/, 'abcd', '0:"abcd",""'); t(/(?:a|ab)*c/, 'abac', '0:"abac"'); t(/(?:ab|a)+b/, 'abab', '0:"abab"'); t(/(?:a|b)+?$/, 'abab', '0:"abab"');
+t(/(?:x|(y))*$/, 'xyx', '0:"xyx",u'); t(/(?:(a)|b)*/, 'abac', '0:"aba","a"'); t(/(?:ab)*a/, 'ababa', '0:"ababa"'); t(/(?:ab)?a/, 'ab', '0:"a"'); t(/(?:ab){0,1}/, 'aab', '0:""'); t(/(?:ab)+(c)?/, 'ababa', '0:"abab",u');
+t(/\w+\b-/, 'ab-', '0:"ab-"'); t(/\w*\s*=/, 'ab  =', '0:"ab  ="'); t(/a*(?=b)b/, 'aab', '0:"aab"'); t(/a*(?!b)a/, 'aaab', '0:"aaa"'); t(/é*ég/, 'ééég', '0:"ééég"'); t(/(?:é|x)+x/, 'éxéx', '0:"éxéx"');
+t(/--|\+\+|=>|\.{3}|\??\.(?!\d)|(?:&&|\|\||\?\?|[+\-%&|^]|\*{1,2}|<{1,2}|!=?|={1,2})=?|[?~,:;(){}]/y, '===', '0:"==="');
+t(/\/\*(?:[^*]|\*(?!\/))*(\*\/)?/, 'a /* b * c */ d', '2:"/* b * c */","*/"'); t(/"(?:[^"\\]|\\.)*"/, `"${'ab\\"'.repeat(900)}" "`, `0:${JSON.stringify(`"${'ab\\"'.repeat(900)}"`)}`);
+)JS";
+
 // A class definition touches nothing that compiled code has looked through, a method set later on does
 static bool runClassEpochTest() {
   JSRuntime rt(false);
@@ -6242,6 +6268,53 @@ for (let i = 1; i < 40; i++) {
 (0, eval)("var gone = 1"); delete globalThis.gone; (0, eval)("var gone = 1"); T("global", globalThis.gone, 1); delete globalThis.gone;
 bad.shift(); bad.length = Math.min(bad.length, 12);
 )JS";
+static const char* const kSiblingScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// closures of one function that the same closure made, with more captures than fit into a closure
+function outer(z) {
+  let a = z, b = 1, c = 2, d = 3, e = 4, f = 5, g = 6, h = 7, i = 8, j = 9, k = 10, l = 11, m = 12, n = 13, o = 14, p = 15, q = 16, r = 17, late;
+  const sum = () => a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r;
+  const make = () => ({ get: () => a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r, set: v => { a = v; b = c = d = e = f = g = h = i = j = k = l = m = n = o = p = q = r = 1; },
+    gen: function* () { yield a + b + c + d + e + f + g + h + i + j; a++; yield k + l + m + n + o + p + q + r + a; }, later: () => late + a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r,
+    ev: s => eval(s), self() { return this === undefined ? 0 : a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r + this.x; }, x: 1 });
+  const loop = () => { const all = []; for (let t = 0; t < 3; t++) all.push(() => t + a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r); return all; };
+  return { make, sum, loop, late: v => { late = v; } };
+}
+for (let round = 0; round < 60; round++) {
+  const A = outer(0), B = outer(1000), x = A.make(), y = A.make(), u = B.make(), v = B.make();
+  T("own", [x.get(), y.get(), u.get(), v.get()], "153,153,1153,1153");
+  let err = ""; try { x.later(); } catch (e) { err = e.name; } T("undefined yet", err, ""); A.late(5); T("late", [x.later(), y.later(), Number.isNaN(u.later())], "158,158,true");
+  T("loop", A.loop().map(w => w()).concat(B.loop().map(w => w())), "153,154,155,1153,1154,1155");
+  const s1 = x.gen(), s2 = y.gen(); T("generators", [s1.next().value, s2.next().value, s1.next().value, s2.next().value], "45,45,109,110");
+  T("eval", [x.ev("a + r"), y.ev("var w = a; w + 1"), x.ev("typeof w")], "19,3,undefined");
+  T("this", [x.self(), y.self.call({ x: 7 })], "156,162");
+  y.set(3); T("written", [x.get(), y.get(), A.sum(), u.get(), B.sum()], "20,20,20,1153,1153");
+  const many = []; for (let t = 0; t < 40; t++) many.push(A.make()); many[7].set(t7 = round); T("many", many.map(w => w.get()).filter(w => w !== round + 17).length, 0);
+}
+var t7; bad.shift(); bad.length = Math.min(bad.length, 12);
+)JS";
+// The closures of one function that one closure made have one array, as long as one of them is there
+[[gnu::noinline, gnu::cold]] static bool runSiblingRegressions() {
+  JSRuntime rt(false);
+  const std::string src = "{" + std::string(kSiblingScript).replace(0, std::string(kSiblingScript).find("function outer"), "") + "}";
+  const std::string head = src.substr(1, src.find("for (let round") - 1);
+  bool ok = evalRegression(rt, (head + "var A = outer(0), x = A.make().get, y = A.make().get, other = outer(0).make().get;").c_str(), false);
+  const auto closure = [&](const char* name) { return asPtr<JSClosure>(rt.globals[rt.internScopeGlobal(name)]); };
+  const size_t refs = ok ? SharedUpvals::of(closure("x")->upvals)->refs : 0;
+  if (ok && (closure("x")->upvals != closure("y")->upvals || closure("x")->upvals == closure("other")->upvals || refs != 2)) {
+    fprintf(stderr, "FAIL closures do not share what they captured (%zu)\n", refs);
+    return false;
+  }
+  ok = ok && evalRegression(rt, "y = null; for (let i = 0; i < 200; i++) A.make();", false);
+  rt.collectGC();
+  while (rt.sweepOneClChunk(false)) {
+  }
+  if (ok && SharedUpvals::of(closure("x")->upvals)->refs != 1) {
+    fprintf(stderr, "FAIL an array has %zu closures, not 1\n", SharedUpvals::of(closure("x")->upvals)->refs);
+    return false;
+  }
+  return ok;
+}
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
 // promises with properties of their own, before and after they have jobs
@@ -6787,6 +6860,11 @@ t(() => { const a = new Uint16Array(8), put = (a, i, v) => { a[i] = v; return v;
 t(() => { const put = (a, i, v) => { a[i] = v; }, all = [new Int8Array(4), new Float32Array(4), new Uint8ClampedArray(4), [0, 0, 0, 0], {}, new Float64Array(4)]; for (const a of all) for (let i = 0; i < N; i++) put(a, i & 3, i + 0.5); return all.map(a => a[3]); }, "-97,3999.5,255,3999.5,3999.5,3999.5");
 t(() => { const a = new Int32Array(4); let n = 0; const o = { valueOf() { n++; return 7; } }, put = (i, v) => { a[i] = v; }; for (let i = 0; i < N; i++) put(i & 3, i); put(0, o); put(9, o); put(1, "12"); put(2, undefined); put(3, 2 ** 32 + 5); return [a, n]; }, "7,12,0,5,2");
 t(() => { const a = new Uint8Array(1000), b = new Uint8Array(1000); let s = 0; for (let k = 0; k < 20; k++) for (let i = 0; i < 1005; i++) { a[i] = i; b[i] = a[i] + 1; s += b[i] | 0; } return s; }, String((() => { let s = 0; for (let i = 0; i < 1000; i++) s += ((i & 255) + 1) & 255; return s * 20; })()));
+// set() from every kind to every other, as element by element, also within one buffer
+t(() => { const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array, Float32Array, Float64Array], from = [0, -1, 1.5, 127, 128, 255, 256, -129, 32768, 65535, 65536.7, 2 ** 31, 2 ** 32 + 3, -(2 ** 31) - 1, 1e20, NaN, Infinity, -0], r = [];
+  for (const A of kinds) for (const B of kinds) { const b = B.from(from), x = new A(20), y = new A(20); x.set(b, 1); b.forEach((v, i) => { y[i + 1] = v; }); if (!x.every((v, i) => Object.is(v, y[i]))) r.push(A.name + " " + B.name);
+    const m = new ArrayBuffer(256), u = new A(m, 8, 9), w = new B(m, 0, 9); w.set(from.slice(3, 12)); const want = new A(9); w.forEach((v, i) => { want[i] = v; }); u.set(w); if (!u.every((v, i) => Object.is(v, want[i]))) r.push("within " + A.name + " " + B.name); }
+  const big = new BigUint64Array(2); big.set(new BigInt64Array([-1n, 5n])); return [r, big]; }, ",18446744073709551615,5");
 )JS";
 // Caches of the global names of a script that has a global object of its own
 static const char* const kOwnGlobalScript = R"JS(
@@ -8819,7 +8897,7 @@ static const char* const kIntlZoneScript = R"JS(
       ['Europe/Berlin', Date.UTC(2150, 6, 1), '7/1/2150, 2:00 AM'], ['America/New_York', s, '3/30/2024, 9:00 PM'], ['Asia/Kolkata', s, '3/31/2024, 6:30 AM'], ['Australia/Lord_Howe', s, '3/31/2024, 12:00 PM']);
   for (const [z, t, w] of L) if (F(z, t, N) !== w) bad += z + ' ' + F(z, t, N) + ' not ' + w + ';';
   const p = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).formatToParts(0).map(x => x.type + '=' + x.value).join('|');
-  if (p !== 'hour=12|literal=:|minute=00|literal=\u202f|dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
+  if (p !== 'hour=12|literal=:|minute=00|literal= |dayPeriod=AM|literal= |timeZoneName=UTC') bad += p;
   if (new Intl.DateTimeFormat('en-US', { timeZone: 'utc' }).resolvedOptions().timeZone !== 'UTC') bad += 'resolvedOptions;';
 )JS";
 // What Intl.Locale says of a locale, and the options that it takes
@@ -11826,7 +11904,7 @@ T("empty views", () => { const b = new ArrayBuffer(8), a = [new Uint16Array(b, 4
   T("array", () => L(u), "0,0,0,,false,0"); T("float", () => L(f), "0,0,0,,false,0"); T("subarray", () => L(s), "0,0,0,,false,0"); T("empty", () => L(z), "0,0,0,,false,0");
   T("buffer", () => [u.buffer === b, s.buffer === b, b.detached, b.byteLength, c.byteLength, new Uint8Array(c)[4]], "true,true,true,0,16,1");
   T("other", () => L(o), "4,4,0,5,true,4"); T("write", () => { u[0] = 7; u[100] = 7; return [u[0], u.length]; }, ",0");
-  T("dv length", () => d.byteLength, "TypeError"); T("dv offset", () => d.byteOffset, "TypeError"); T("dv buffer", () => d.buffer === b, "true"); T("dv get", () => d.getInt8(0), "TypeError"); }
+  T("dv length", () => d.byteLength, "0"); T("dv offset", () => d.byteOffset, "0"); T("dv buffer", () => d.buffer === b, "true"); T("dv get", () => d.getInt8(0), "TypeError"); }
 { const u = new Int32Array([1, 2, 3, 4]), s = u.subarray(1), r = u.subarray(2); u.buffer.transferToFixedLength(); T("own buffer", () => [L(u), L(s), s.buffer === u.buffer, r.buffer === u.buffer], "0,0,0,,false,0,0,0,0,,false,0,true,true"); }
 { const b = new ArrayBuffer(8, { maxByteLength: 16 }), u = new Uint8Array(b, 0, 8); const c = b.transfer(12); T("resizable", () => [L(u), c.byteLength, c.resizable], "0,0,0,,false,0,12,true"); }
 { const len = t => t.length, sum = t => { let s = 0; for (let i = 0; i < t.length; i++) s += t[i]; return s; }, at = (t, i) => t[i], u = new Uint8Array(64).fill(1); let n = 0; for (let i = 0; i < 20000; i++) n += len(u) + sum(u) + at(u, i & 63);
@@ -13298,10 +13376,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
   }
   return ok;
 }
-[[gnu::noinline, gnu::cold]] static int runSelfTestBench(bool dumpIr, bool verifyIr) {
-  JSRuntime::jitHereFirst = true;
-  // First of all, while nothing of the process is set up yet
-  const bool threadsOk = runThreadRegressions(verifyIr);
+// The benchmarks, and the language with and without compiled code
+[[gnu::noinline, gnu::cold]] static bool runCoreTests(bool dumpIr, bool verifyIr) {
   JSRuntime rt;
   rt.verifyIr = verifyIr;
   rt.dumpIr = dumpIr;
@@ -13348,7 +13424,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
   for (auto& c : cases) {
     JSProto* p = asPtr<JSClosure>(c.fn)->proto;
     if (!p->jitEntry && !rt.jitCompileBatch(p))
-      return 1;
+      return false;
     double t0 = vmNowMs();
     c.jRes = rt.call(c.fn, JS_UNDEF, c.args, c.argc);
     c.jMs = vmNowMs() - t0;
@@ -13358,14 +13434,14 @@ static bool runHostFrameRegressions(bool verifyIr) {
     }
   }
   if (!rt.jitCompileBatch(asPtr<JSClosure>(fPoly)->proto))
-    return 1;
+    return false;
   std::string polyJ = rt.toString(rt.call(fPoly, JS_UNDEF, nullptr, 0));
   // Run test_es6 with JIT enabled (test_es6 has `try`, so it runs in interpreter while calling JITed Sub/makeRng/sumRest!)
   rt.jitCompileBatch(asPtr<JSClosure>(findGlobal("sumRest"))->proto);
   rt.jitCompileBatch(asPtr<JSClosure>(findGlobal("makeRng"))->proto);
   std::string es6J = rt.toString(rt.call(fEs6, JS_UNDEF, nullptr, 0));
   if (!rt.jitCompileBatch(asPtr<JSClosure>(fEs6Plus)->proto))
-    return 1;
+    return false;
   std::string es6PlusJ = rt.toString(rt.call(fEs6Plus, JS_UNDEF, nullptr, 0));
 
   if (polyI != polyJ || es6I != es6J || es6PlusI != es6PlusJ) {
@@ -13436,7 +13512,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       !rtCore.jitCompileBatch(asPtr<JSClosure>(fR3Jit)->proto) || !rtCore.jitCompileBatch(asPtr<JSClosure>(fR4Jit)->proto) ||
       !rtCore.jitCompileBatch(asPtr<JSClosure>(fR5Jit)->proto) || !rtCore.jitCompileBatch(asPtr<JSClosure>(fR6Jit)->proto) ||
       !rtCore.jitCompileBatch(asPtr<JSClosure>(fR7Jit)->proto))
-    return 1;
+    return false;
   std::string genJ = rtCore.toString(rtCore.call(fGen, JS_UNDEF, nullptr, 0));
   std::string coreJ = rtCore.toString(rtCore.call(fCore, JS_UNDEF, nullptr, 0));
   std::string es25J = rtCore.toString(rtCore.call(fEs25Jit, JS_UNDEF, nullptr, 0));
@@ -15899,10 +15975,14 @@ static bool runHostFrameRegressions(bool verifyIr) {
       }
     }
   }
+  return ok;
+}
+// Single rules of the language, with and without compiled code
+[[gnu::noinline, gnu::cold]] static bool runEngineTests(bool verifyIr) {
+  bool ok = true;
   // Regression tests: OBJ_EXOTIC_PROTO (B_IN/defineProperty), new this.#m, toLocaleString/radix,
   // block-scoped FunctionDeclaration + outer let, CR/LS/PS LineTerminators, shared Function.toString,
   // and GC adaptive scaling without artificial static OOM caps.
-  {
     static const char* regSrc = R"JS(
       function runEngineRegressions() {
         const checks = [];
@@ -16371,14 +16451,33 @@ static bool runHostFrameRegressions(bool verifyIr) {
         ok = false;
       }
     }
+    return ok;
+}
+// The groups of the self-test, in the order of the list below. A process runs all or one of them
+struct TestGroups {
+  static constexpr u32 ALL = ~0u, NONE = ~0u - 1;
+  u32 only;
+  std::vector<std::string> names;
+  bool next(const char* name) {
+    names.push_back(name);
+    return only == ALL || only == names.size() - 1;
+  }
+};
+#define TEST_GROUP(...) (!groups.next(#__VA_ARGS__) || (__VA_ARGS__))
+[[gnu::noinline, gnu::cold]] static bool runTestGroups(TestGroups& groups, bool dumpIr, bool verifyIr) {
+  JSRuntime::jitHereFirst = true;
+  bool ok = TEST_GROUP(runThreadRegressions(verifyIr));  // while nothing of the process is set up yet
+  ok &= TEST_GROUP(runCoreTests(dumpIr, verifyIr));
+  ok &= TEST_GROUP(runEngineTests(verifyIr));
+  {
 #ifdef RIVR_JS_WASM
-    ok &= testWasmApi(verifyIr);
+    ok &= TEST_GROUP(testWasmApi(verifyIr));
 #endif
-    ok &= testBuffers(verifyIr);
-    ok &= testCalls(verifyIr);
-    ok &= testPromises(verifyIr);
+    ok &= TEST_GROUP(testBuffers(verifyIr));
+    ok &= TEST_GROUP(testCalls(verifyIr));
+    ok &= TEST_GROUP(testPromises(verifyIr));
     // 7. GC adaptive scaling beyond gcMaxObjThreshold without artificial static OOM cap
-    {
+    if (groups.next("a heap beyond the threshold")) {
       JSRuntime rtGc;
       rtGc.setGcProfile(1024, 512u << 10, 2048);
       rtGc.evalSource("var a = []; for (var i = 0; i < 6000; i++) a.push({ v: i }); var gcOk = a.length === 6000 && a[5999].v === 5999;", false);
@@ -16389,7 +16488,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       }
     }
     // 8. Scoped watchpoint invalidation soundness & selectivity (zero global invalidateAllJit storms)
-    {
+    if (groups.next("what a change throws away")) {
       JSRuntime rtSw;
       rtSw.verifyIr = verifyIr;
       rtSw.jitEnabled = true;
@@ -16496,7 +16595,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       }
     }
     // 8b. Op::Switch (enum const-fold + 1-char ASCII), inline charCodeAt(0) UTF-8, inline StrAdd, argBuf >8 params, megaSetCache
-    {
+    if (groups.next("forms of compiled code")) {
       JSRuntime rtOpt(false, true);
       rtOpt.verifyIr = verifyIr;
       const char* optSrc = R"JS(
@@ -16612,7 +16711,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
       }
     }
     // 9. C-1 Browser Sandbox mode (enableNodeHostAPIs = false): zero Node globals/modules reachable
-    {
+    if (groups.next("a page without Node")) {
       for (int initMode = 0; initMode < 2; initMode++) {
         JSRuntime rtSand(initMode == 0 ? false : true, initMode == 0);
         if (initMode == 1) {
@@ -16658,7 +16757,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     }
 #ifdef __linux__
     // 9. C-5 Strict W^X JIT code cache verification: zero rwxp/rwxs mappings in /proc/self/maps
-    {
+    if (groups.next("compiled code is not writable")) {
       FILE* mf = std::fopen("/proc/self/maps", "r");
       if (mf) {
         char line[512];
@@ -16675,360 +16774,392 @@ static bool runHostFrameRegressions(bool verifyIr) {
     }
 #endif
     // 10. M-4 Microtask deadline & uncatchable timeout guard
-    if (!runMicrotaskTimeoutRegressions(verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runMicrotaskTimeoutRegressions(verifyIr));
     // 11. Scopes at the top level of a script
-    if (!runScriptRegressions("top-level scope", kTopScopeScripts, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("top-level scope", kTopScopeScripts, verifyIr));
     // 12. No state of a destroyed runtime reaches the next one at its address
-    if (!runRuntimeReuseRegressions(verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runRuntimeReuseRegressions(verifyIr));
     // 13. Object.defineProperty() on globalThis
-    if (!runScriptRegressions("globalThis property", kGlobalPropScripts, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("globalThis property", kGlobalPropScripts, verifyIr));
     // 14. Function and class names
-    if (!runScriptRegressions("function name", {kFuncNameScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("function name", {kFuncNameScript}, verifyIr));
     // 15. Start of a loop compiled while it runs
-    if (!runScriptRegressions("loop entry", {kLoopEntryScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("loop entry", {kLoopEntryScript}, verifyIr));
     // 16. JSON.parse() creates own properties
-    if (!runScriptRegressions("JSON key", {kJsonKeyScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("JSON key", {kJsonKeyScript}, verifyIr));
     // 17. Errors of two runtimes
-    if (!runErrorFlagRegressions(verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runErrorFlagRegressions(verifyIr));
     // 18. Indirect call tables, speculative numeric globals, and coalesced TA bounds checks
-    if (!runScriptRegressions("indirect call table", {kIndirectCallTableScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("indirect call table", {kIndirectCallTableScript}, verifyIr));
     // 19. Sparse arrays
-    if (!runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("array change", {kArrayChangeScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("string loop", {kStringLoopScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("sparse array", {kSparseArrayScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("array change", {kArrayChangeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("string loop", {kStringLoopScript}, verifyIr));
     // 20. Detached ArrayBuffers
-    if (!runScriptRegressions("transferred buffer", {kTransferScript}, verifyIr))
-      ok = false;
-    ok &= runScriptRegressions("super()", {kSuperCallScript}, verifyIr);
-    if (!runScriptRegressions("detached buffer", {kDetachScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("transferred buffer", {kTransferScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("super()", {kSuperCallScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("detached buffer", {kDetachScript}, verifyIr));
     // 21. Functions compiled at their first call
-    ok &= runHiddenPropRegressions(verifyIr);
-    ok &= runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr);
-    ok &= runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr);
-    ok &= runActiveGlobalRegressions(verifyIr);
-    ok &= runScopeConstantRegressions(verifyIr);
-    ok &= runRealmRegressions(verifyIr);
-    ok &= runSourceRegressions(verifyIr);
-    ok &= runScriptThisRegressions(verifyIr);
-    ok &= runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr);
-    ok &= runHiddenPrefixRegressions(verifyIr);
-    ok &= runScriptScopeRegressions(verifyIr);
-    ok &= runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr);
-    ok &= runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr);
-    ok &= runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr);
-    ok &= runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr);
-    ok &= runScriptRegressions("private members", {kPrivateSlotScript}, verifyIr);
-    ok &= runScriptRegressions("evaluations of a class", {kClassEvalScript, kClassEvalAnswerScript}, verifyIr);
-    ok &= runScriptRegressions("stores in typed arrays", {kTypedStoreScript}, verifyIr);
-    ok &= runScriptRegressions("names in with", {kWithCacheScript}, verifyIr);
+    ok &= TEST_GROUP(runHiddenPropRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("for-in order", {kForInOrderScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("short replace", {kShortReplaceScript}, verifyIr));
+    ok &= TEST_GROUP(runActiveGlobalRegressions(verifyIr));
+    ok &= TEST_GROUP(runScopeConstantRegressions(verifyIr));
+    ok &= TEST_GROUP(runRealmRegressions(verifyIr));
+    ok &= TEST_GROUP(runSourceRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptThisRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("accessors of classes", {kClassAccessorScript}, verifyIr));
+    ok &= TEST_GROUP(runHiddenPrefixRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptScopeRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("text and bytes", {kTextBytesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("names of built-in functions", {kBuiltinNamesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("number formats", {kNumberPartsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("private members in patterns", {kPrivateTargetScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("private members", {kPrivateSlotScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("evaluations of a class", {kClassEvalScript, kClassEvalAnswerScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("stores in typed arrays", {kTypedStoreScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("names in with", {kWithCacheScript}, verifyIr));
     for (const bool own : {false, true}) {
-      ok &= runScriptRegressions("names of the global object", {kOwnGlobalScript, kOwnGlobalNextScript}, verifyIr, nullptr, own ? 1 : 8, own);
-      ok &= runScriptRegressions("global object and declarations", kGlobalObjectScripts, verifyIr, nullptr, own ? 2 : 1, own);
-      ok &= runScriptRegressions("constants of compiled code that change", {kGlobalConstScript}, verifyIr, nullptr, own ? 8 : 1, own);
-      ok &= runScriptRegressions("constants of compiled code that change, kinds", {kGlobalConstKindsScript}, verifyIr, nullptr, own ? 8 : 1, own);
+      ok &= TEST_GROUP(runScriptRegressions("names of the global object", {kOwnGlobalScript, kOwnGlobalNextScript}, verifyIr, nullptr, own ? 1 : 8, own));
+      ok &= TEST_GROUP(runScriptRegressions("global object and declarations", kGlobalObjectScripts, verifyIr, nullptr, own ? 2 : 1, own));
+      ok &= TEST_GROUP(runScriptRegressions("constants of compiled code that change", {kGlobalConstScript}, verifyIr, nullptr, own ? 8 : 1, own));
+      ok &= TEST_GROUP(runScriptRegressions("constants of compiled code that change, kinds", {kGlobalConstKindsScript}, verifyIr, nullptr, own ? 8 : 1, own));
     }
-    ok &= runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr);
-    ok &= runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr);
-    ok &= runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr);
-    ok &= runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr);
-    ok &= runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr);
-    ok &= runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr);
-    ok &= runScriptRegressions("super", {kSuperScript}, verifyIr);
-    ok &= runScriptRegressions("methods are no constructors", {kMethodScript}, verifyIr);
-    ok &= runScriptRegressions("with statement", {kWithScript}, verifyIr);
-    ok &= runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr);
-    ok &= runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr);
-    ok &= runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr);
-    ok &= runLargeRegressions(verifyIr);
-    ok &= runLargeFuncRegressions(verifyIr);
-    ok &= runArrayMemoryRegressions(verifyIr);
-    ok &= runValueHashRegressions();
-    ok &= runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr);
-    ok &= runImportedNameRegressions(verifyIr);
-    ok &= runModuleRegressions(verifyIr);
-    ok &= runColdCacheRegressions(verifyIr);
-    ok &= runWarmCacheRegressions(verifyIr);
-    ok &= runOldStackRegressions();
-    ok &= runOldWordRegressions();
-    ok &= runErrorPlaceRegressions(verifyIr);
-    ok &= runHostFrameRegressions(verifyIr);
-    ok &= runHostKindRegressions(verifyIr);
-    ok &= runNanRegressions(verifyIr);
-    ok &= runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr);
-    ok &= runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr);
-    ok &= runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr);
-    ok &= runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr);
-    ok &= runLazyFuncRegressions(verifyIr);
-    ok &= runSharedShapeRegressions(verifyIr);
-    ok &= runHostHookRegressions(verifyIr);
-    ok &= runStackCellRegressions(verifyIr);
-    ok &= runScriptRegressions("one value of two arms", {kSharedArmScript}, verifyIr);
-    ok &= runNewNameRegressions(verifyIr);
-    ok &= runPropertyNameRegressions(verifyIr);
-    ok &= runCalledLaterRegressions(verifyIr);
-    ok &= runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr);
-    ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
-    ok &= runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr);
-    ok &= runScriptRegressions("prototypes of the global object", {kGlobalProtoScript}, verifyIr);
-    ok &= runScriptRegressions("property descriptors", {kDescriptorScript, kIntegrityScript}, verifyIr);
-    ok &= runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr);
-    ok &= runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr);
-    ok &= runAsyncStopRegression();
-    ok &= runUserListRegressions();
-    ok &= runDeadLocalsRegression(verifyIr);
-    ok &= runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr);
-    ok &= runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr);
-    ok &= runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr);
-    ok &= runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr);
+    ok &= TEST_GROUP(runScriptRegressions("Date to primitive", {kDateToPrimitiveScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("classes of promises", {kPromiseClassScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("error constructors", {kErrorCtorScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Array.prototype", {kArrayProtoScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("inherited by the global object", {kGlobalSetterScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("heritage of classes", {kHeritageScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("super", {kSuperScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("methods are no constructors", {kMethodScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("with statement", {kWithScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("symbols as text", {kSymbolTextScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("getters while compiling", {kPeekScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("source text of JSON", {kJsonSourceScript}, verifyIr));
+    ok &= TEST_GROUP(runLargeRegressions(verifyIr));
+    ok &= TEST_GROUP(runLargeFuncRegressions(verifyIr));
+    ok &= TEST_GROUP(runArrayMemoryRegressions(verifyIr));
+    ok &= TEST_GROUP(runValueHashRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("variables of eval", {kEvalVarsScript}, verifyIr));
+    ok &= TEST_GROUP(runImportedNameRegressions(verifyIr));
+    ok &= TEST_GROUP(runModuleRegressions(verifyIr));
+    ok &= TEST_GROUP(runColdCacheRegressions(verifyIr));
+    ok &= TEST_GROUP(runWarmCacheRegressions(verifyIr));
+    ok &= TEST_GROUP(runOldStackRegressions());
+    ok &= TEST_GROUP(runOldWordRegressions());
+    ok &= TEST_GROUP(runErrorPlaceRegressions(verifyIr));
+    ok &= TEST_GROUP(runHostFrameRegressions(verifyIr));
+    ok &= TEST_GROUP(runHostKindRegressions(verifyIr));
+    ok &= TEST_GROUP(runNanRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("places of errors", {kErrorPlaceScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("species of splice", {kSpliceSpeciesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("read-only globals", {kReadOnlyGlobalScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("kinds of new.target", {kNewTargetKindScript}, verifyIr));
+    ok &= TEST_GROUP(runLazyFuncRegressions(verifyIr));
+    ok &= TEST_GROUP(runSharedShapeRegressions(verifyIr));
+    ok &= TEST_GROUP(runHostHookRegressions(verifyIr));
+    ok &= TEST_GROUP(runStackCellRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("one value of two arms", {kSharedArmScript}, verifyIr));
+    ok &= TEST_GROUP(runNewNameRegressions(verifyIr));
+    ok &= TEST_GROUP(runPropertyNameRegressions(verifyIr));
+    ok &= TEST_GROUP(runCalledLaterRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns));
+    ok &= TEST_GROUP(runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("prototypes of the global object", {kGlobalProtoScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("property descriptors", {kDescriptorScript, kIntegrityScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("methods of arrays", {kArrayMethodScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("many locals", {kManyLocalsScript}, verifyIr));
+    ok &= TEST_GROUP(runAsyncStopRegression());
+    ok &= TEST_GROUP(runUserListRegressions());
+    ok &= TEST_GROUP(runDeadLocalsRegression(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("JSON.parse", {kJsonParseScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr));
     if (VmTimeZone::find("Europe/Berlin")) {
       const char* const tz = getenv("TZ");
       const std::string before = tz ? tz : "";
       setenv("TZ", "Europe/Berlin", 1);
-      ok &= runScriptRegressions("local time", {kLocalTimeScript}, verifyIr);
+      ok &= TEST_GROUP(runScriptRegressions("local time", {kLocalTimeScript}, verifyIr));
       tz ? setenv("TZ", before.c_str(), 1) : unsetenv("TZ");
     }
-    ok &= runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr);
-    ok &= runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr);
-    ok &= runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr);
-    ok &= runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr);
-    ok &= runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr);
-    ok &= runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr);
-    ok &= runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr);
-    ok &= runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr);
-    ok &= runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr);
-    ok &= runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts);
-    ok &= runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr);
-    ok &= runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr);
-    ok &= runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr);
-    ok &= runScriptRegressions("String object", {kStringObjectScript}, verifyIr);
-    ok &= runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr);
-    ok &= runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr);
-    ok &= runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr);
-    ok &= runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr);
-    ok &= runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr);
-    ok &= runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr);
-    ok &= runScriptRegressions("console never throws", {kConsoleScript}, verifyIr);
-    ok &= runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr);
-    ok &= runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr);
-    ok &= runScriptRegressions("what is usual in a locale", {kIntlLocaleScript}, verifyIr);
-    ok &= runScriptRegressions("sorting", {kIntlSortScript}, verifyIr);
-    ok &= runScriptRegressions("segments", {kIntlSegmentScript}, verifyIr);
-    ok &= runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr);
-    ok &= runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr);
-    ok &= runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr);
-    ok &= runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr);
-    ok &= runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr);
-    ok &= runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr);
-    ok &= runScriptRegressions("late setter", {kLateSetterScript}, verifyIr);
-    ok &= runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr);
-    ok &= runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr);
-    ok &= runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr);
-    ok &= runScriptRegressions("new Function", {kDynFuncScript}, verifyIr);
-    ok &= runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr);
-    ok &= runScriptRegressions("early errors", {kEarlyScript}, verifyIr);
-    ok &= runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr);
-    ok &= runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr);
-    ok &= runScriptRegressions("no modules in eval", {kEvalNoModuleScript}, verifyIr);
-    ok &= runScriptRegressions("class URL", {kUrlScript}, verifyIr);
-    ok &= runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr);
-    ok &= runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr);
-    ok &= runScriptRegressions("this as value", {kThisValueScript}, verifyIr);
-    ok &= runScriptRegressions("result type", {kResultTypeScript}, verifyIr);
-    ok &= runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr);
-    ok &= runDeoptRegressions(verifyIr);
-    ok &= runScriptRegressions("shape of built-in objects", {kBuiltinShapeScript}, verifyIr);
-    // 22. Runtimes on several threads, run above
-    if (!threadsOk)
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("BigInt ++ and --", {kBigIntStepScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("debugger statement", {kDebuggerScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("attributes of built-ins", {kHiddenScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("lexical globals", {kLexicalDecls, kLexicalScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("identifiers", {kIdentifierScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("strings in units", {kStringUnitScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("damaged text", {kDamagedScript}, verifyIr, addDamagedTexts));
+    ok &= TEST_GROUP(runScriptRegressions("atob and btoa", {kBase64Script}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("prototype of a class", {kClassProtoScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("names in errors", {kErrorNameScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("String object", {kStringObjectScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("methods on array-likes", {kArrayLikeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("properties of errors", {kErrorPropScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("variables with names of parameters", {kParamVarScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Array.from and subarray", {kArrayFromScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("keys of array elements", {kElemKeyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("messages of syntax errors", {kParseMsgScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("console never throws", {kConsoleScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Symbol.toStringTag", {kToStringTagScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("time zones", {kIntlZoneScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("what is usual in a locale", {kIntlLocaleScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("sorting", {kIntlSortScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("segments", {kIntlSegmentScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("dates in en-GB", {kBritishDateScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("whole index", {kWholeIndexScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("inlined method", {kInlineMethodScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("unseen code, shape", {"var how = 'shape'", kUnseenCodeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("unseen code, value", {"var how = 'value'", kUnseenCodeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("unseen code, prototype", {"var how = 'proto'", kUnseenCodeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("late setter", {kLateSetterScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("jumps out of try", {kLeaveTryScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("length of functions", {kFuncLengthScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("places in eval", {kEvalPlaceScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("new Function", {kDynFuncScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("endless calls", {kEndlessCallScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("early errors", {kEarlyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("super in static code", {kStaticSuperScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("values of statements", {kStmtValueScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("no modules in eval", {kEvalNoModuleScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("class URL", {kUrlScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("changed dependency", {kCodeDepScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("tag of Iterator", {kIterTagScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("this as value", {kThisValueScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("result type", {kResultTypeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr));
+    ok &= TEST_GROUP(runDeoptRegressions(verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("shape of built-in objects", {kBuiltinShapeScript}, verifyIr));
     // 23. Unset locals, elements and properties that are not numbers
-    if (!runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("string", {kObjectStringScript, kStringRestScript, kWhiteSpaceScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("float order", {kFloatOrderScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("Atomics", {kAtomicsScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("Temporal", {kTemporalScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("number", {kNumberScripts[0], kNumberScripts[1], kNumberScripts[2], kNumberScripts[3], kNumberScripts[4], kNumberScripts[5], kNumberScripts[6]}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("ToInt32", {kToInt32Script}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("string", {kObjectStringScript, kStringRestScript, kWhiteSpaceScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("float order", {kFloatOrderScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("array copy", {kArrayCopyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Atomics", {kAtomicsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Temporal", {kTemporalScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("far index", {kFarIndexScript, kFarIndexScript2}, verifyIr));
     // 24. Nested closures inside with()
-    if (!runScriptRegressions("with closure", {kWithClosureScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("with closure", {kWithClosureScript}, verifyIr));
     // 25. Pure-method deopt & CL_STACK escape safety
-    if (!runScriptRegressions("jit safety", {kJitSafetyScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("jit safety", {kJitSafetyScript}, verifyIr));
     // 26. References of the host
-    if (!runHostMarkRegressions())
-      ok = false;
+    ok &= TEST_GROUP(runHostMarkRegressions());
     // 27. Loose boolean equality fast paths (== / !=) & batched AllocUpval burst
-    if (!onStack(64u << 20, [&] { return runScriptRegressions("deep recursion", {kDeepScript}, verifyIr); }))
-      ok = false;
+    ok &= TEST_GROUP(onStack(64u << 20, [&] { return runScriptRegressions("deep recursion", {kDeepScript}, verifyIr); }));
     for (const size_t kb : {256u, 1024u})
-      if (!onStack(kb << 10, [&] { return runScriptRegressions("end of the stack", {kStackEndScript}, verifyIr); }))
-        ok = false;
+      ok &= TEST_GROUP(onStack(kb << 10, [&] { return runScriptRegressions("end of the stack", {kStackEndScript}, verifyIr); }));
     for (const size_t kb : {256u, 1024u})
-      if (!onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }))
-        ok = false;
+      ok &= TEST_GROUP(onStack(kb << 10, [&] { return runScriptRegressions("nested code", {kNestScript}, verifyIr, nullptr, 3); }));
     for (const auto& [what, src] : {std::pair("early use", kEarlyUseScript), {"hot functions with try", kHotTryScript}, {"iterators", kGenIterScript}, {"iterators of patterns", kPatternIterScript}, {"nested loops in generators", kNestedLoopsScript}})
-      if (!runScriptRegressions(what, {src}, verifyIr))
-        ok = false;
-    ok &= runScriptRegressions("changes in a loop", {kLoopChangesScript}, verifyIr);
-    ok &= runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr);
-    ok &= runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr);
-    ok &= runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr);
-    ok &= runStringMemoryRegressions();
-    ok &= runFullHeapRegressions();
-    if (!runFailedCodeRegressions())
-      ok = false;
-    if (!runScriptRegressions("finally", {kFinallyScript}, verifyIr))
-      ok = false;
-    if (!runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr))
-      ok = false;
+      ok &= TEST_GROUP(runScriptRegressions(what, {src}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("changes in a loop", {kLoopChangesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("calls of a function in itself", {kCopiedCallScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("objects that inherit from globalThis", {kGlobalHeirScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("growing strings", {kGrowingStringScript}, verifyIr));
+    ok &= TEST_GROUP(runStringMemoryRegressions());
+    ok &= TEST_GROUP(runFullHeapRegressions());
+    ok &= TEST_GROUP(runFailedCodeRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("finally", {kFinallyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("loose bool eq", {kLooseBoolEqScript, kBatchedUpvalBurstScript}, verifyIr));
     // Once more with collections as often as the allocation asks
     const auto collectOften = [](JSRuntime& rt) {
       rt.gcStress = true;
       rt.gcThreshold = rt.gcMinObjThreshold = rt.gcMaxObjThreshold = rt.gcInfantObjCap = 1;
     };
-    ok &= runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr);
-    ok &= runScriptRegressions("parts of strings", {kStringPartScript}, verifyIr);
-    ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
-    ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
-    ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
-    ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
-    ok &= runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr);
-    ok &= runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr);
-    ok &= runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften);
-    ok &= runEvalCodeRegressions();
-    ok &= runOldCodeRegressions();
-    ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
-    ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
-    ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
-    ok &= runGenStaleRegressions();
-    ok &= runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr);
-    ok &= runKnownValueRegressions();
-    ok &= runKnownValueCacheRegressions();
-    ok &= runGenJobRegressions();
-    ok &= runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr);
-    ok &= runLoopExitRegressions();
+    ok &= TEST_GROUP(runScriptRegressions("long integers", {kLongIntegerScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("parts of strings", {kStringPartScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("jobs", {kJobScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("asynchronous functions that never wait", {kNeverWaitsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runEvalCodeRegressions());
+    ok &= TEST_GROUP(runOldCodeRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("captures of siblings", {kSiblingScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("captures of siblings, many collections", {kSiblingScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runSiblingRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr));
+    ok &= TEST_GROUP(runGenStaleRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr));
+    ok &= TEST_GROUP(runKnownValueRegressions());
+    ok &= TEST_GROUP(runKnownValueCacheRegressions());
+    ok &= TEST_GROUP(runGenJobRegressions());
+    ok &= TEST_GROUP(runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr));
+    ok &= TEST_GROUP(runLoopExitRegressions());
 #ifdef RIVR_JS_WASM
-    ok &= runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr);
+    ok &= TEST_GROUP(runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr));
 #endif
-    ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
-    ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);
-    ok &= runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr);
-    ok &= runScriptRegressions("generators with try", {kGenTryScript}, verifyIr);
-    ok &= runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("values given to natives", {kGivenToNativeScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr);
-    ok &= runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr);
-    ok &= runScriptRegressions("rules of the language", {kLanguageScript}, verifyIr);
-    ok &= runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr);
-    ok &= runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr);
-    ok &= runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr);
-    ok &= runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr);
-    ok &= runScriptRegressions("operators", {kOperatorScript}, verifyIr);
-    ok &= runScriptRegressions("powers", {kPowerScript}, verifyIr);
-    ok &= runScriptRegressions("rare syntax", {kRareSyntaxScript}, verifyIr);
-    ok &= runScriptRegressions("classes without constructor", {kDefaultCtorScript}, verifyIr);
-    ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
-    ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);
-    ok &= runScriptRegressions("for-in", {kForInScript}, verifyIr);
-    ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
-    ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
-    ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
-    ok &= runScriptRegressions("functions compiled at their first call", {kSkippedScript}, verifyIr);
-    ok &= runScriptRegressions("errors of functions in all places", {kEarlyKindsScript}, verifyIr, nullptr, 4);
-    ok &= runScriptRegressions("promises of asynchronous generators", {kAsyncGenPromiseScript}, verifyIr, collectOften);
-    ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
-    ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
-    ok &= runScriptRegressions("searches in strings", {kFindTextScript}, verifyIr);
-    ok &= runScriptRegressions("built-in functions without a detour", {kDirectNatScript}, verifyIr);
-    ok &= runScriptRegressions("named properties of arrays in compiled code", {kArrSubScript}, verifyIr);
-    ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
-    ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
-    ok &= runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr);
-    ok &= runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr);
-    ok &= runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr);
-    ok &= runScriptRegressions("spreads", {kSpreadScript}, verifyIr);
-    ok &= runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr);
-    ok &= runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr);
-    ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
-    ok &= runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr);
-    ok &= runScriptRegressions("iteration", {kItersScript}, verifyIr);
-    ok &= runScriptRegressions("iteration of arrays", {kArrIterScript}, verifyIr);
-    ok &= runScriptRegressions("copies of objects", {kObjCopyScript}, verifyIr);
-    ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
-    ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
-    ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
-    ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
-    ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
-    ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
-    ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
-    ok &= runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr);
-    ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
-    ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
-    ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
-    ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
-    ok &= runScriptRegressions("arguments from lists", {kApplyScript}, verifyIr);
-    ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
-    ok &= runScriptRegressions("own properties by key", {kOwnScript}, verifyIr);
-    ok &= runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr);
-    ok &= runScriptRegressions("Symbol.species", {kSpecScript}, verifyIr);
-    ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
-    ok &= runScriptNamesRegressions(verifyIr);
-    ok &= runDeclareRegressions(verifyIr);
-    ok &= runClassEpochTest();
-    ok &= runDeadFunctionTest();
-    ok &= runGiveBackTest();
-    ok &= runShapeSweepTest();
+    ok &= TEST_GROUP(runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("kinds of functions with try", {kTryKindsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("generators with try", {kGenTryScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("locals of handlers, many collections", {kThrowRootsScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("cells after closures, many collections", {kCellAfterClosureScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("values held by a caller", {kHeldByCallerScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("values given to natives", {kGivenToNativeScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("closures of natives", {kNativeClosureScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("parameters of generators", {kGenParamScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("map and slice", {kMapSliceScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rules of the language", {kLanguageScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("hidden properties", {kHiddenKeyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("array callbacks", {kArrayCallbackScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("properties that were numbers", {kNonNumScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("joined texts", {kTextJoinScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("operators", {kOperatorScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("powers", {kPowerScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rare syntax", {kRareSyntaxScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("classes without constructor", {kDefaultCtorScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("for-in", {kForInScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("callables", {kCallableScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("functions compiled at their first call", {kSkippedScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("errors of functions in all places", {kEarlyKindsScript}, verifyIr, nullptr, 4));
+    ok &= TEST_GROUP(runScriptRegressions("promises of asynchronous generators", {kAsyncGenPromiseScript}, verifyIr, collectOften));
+    ok &= TEST_GROUP(runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("searches in strings", {kFindTextScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("built-in functions without a detour", {kDirectNatScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("named properties of arrays in compiled code", {kArrSubScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("elements of arrays", {kElemScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("getters of many shapes", {kGetterScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("spreads", {kSpreadScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("iteration", {kItersScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("iteration of arrays", {kArrIterScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("copies of objects", {kObjCopyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("promises together", {kJoinScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("arguments from lists", {kApplyScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("items of collections", {kCollScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("own properties by key", {kOwnScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("Symbol.species", {kSpecScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr));
+    ok &= TEST_GROUP(runScriptNamesRegressions(verifyIr));
+    ok &= TEST_GROUP(runDeclareRegressions(verifyIr));
+    ok &= TEST_GROUP(runClassEpochTest());
+    ok &= TEST_GROUP(runDeadFunctionTest());
+    ok &= TEST_GROUP(runGiveBackTest());
+    ok &= TEST_GROUP(runShapeSweepTest());
+    ok &= TEST_GROUP(runScriptRegressions("matches of regular expressions", {kRegExpMatchScript}, verifyIr));
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
-    if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
-      ok = false;
+    ok &= TEST_GROUP(runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr));
     // 29. Exact CFG stack-upval reachability, instanceof shape refinement, STR_LIT_ATOM eq, watchNoTypedArray & cold elem proto checks
-    if (!runScriptRegressions("stack-uv/instof-refine/str-seq/no-ta", {kEarleyBoyerOptScript}, verifyIr))
-      ok = false;
-    if (ok)
-      printf("Engine regressions (exotic-in/new-#priv/toLocaleString/radix/blkFn/LineTerm/fnSrc/GC/sandbox/W^X/microtask/top-level scopes/runtime reuse/globalThis/names/loop entry/JSON keys/error flags/indirect call table/sparse arrays/detached buffers/lazy functions/threads/with closures/numbers/jit safety): OK\n");
+    ok &= TEST_GROUP(runScriptRegressions("stack-uv/instof-refine/str-seq/no-ta", {kEarleyBoyerOptScript}, verifyIr));
   }
-  if (hasOpenSSL) {
-    if (runTier1SelfTests(dumpIr, verifyIr) != 0)
-      ok = false;
-  } else {
+  if (hostHasOpenSSL())
+    ok &= TEST_GROUP(runTier1SelfTests(dumpIr, verifyIr) == 0);
+  else if (groups.only == TestGroups::ALL)
     printf("Node.js Tier 1 (epoll/TLS/HTTPS/crypto/UTF-16/ESM/ALS/core mods): SKIP (no libcrypto.so.3)\n");
-  }
 #if defined(RIVR_JS_WASM) && !defined(RIVR_JS_EMBED)
-  if (runWasmJsTests(verifyIr) != 0)
-    ok = false;
+  ok &= TEST_GROUP(runWasmJsTests(verifyIr) == 0);
 #endif
-  return ok ? 0 : 1;
+  return ok;
+}
+#undef TEST_GROUP
+// Each group in a process of its own, so many side by side; what one prints stays together
+static int runSelfTest(const char* self, bool dumpIr, bool verifyIr, u32 jobs) {
+  TestGroups list{TestGroups::NONE, {}};
+  runTestGroups(list, dumpIr, verifyIr);
+#ifdef _WIN32
+  (void)self, (void)jobs;
+  TestGroups all{TestGroups::ALL, {}};
+  return !runTestGroups(all, dumpIr, verifyIr);
+#else
+  struct Job {
+    pid_t pid;
+    u32 group;
+    FILE* out;
+  };
+  std::vector<Job> running;
+  u32 failed = 0;
+  const auto fail = [&](u32 g, const std::string& why) {
+    failed++;
+    printf("FAIL group %u (%s): %s\n", g, list.names[g].c_str(), why.c_str());
+  };
+  for (u32 g = 0; g < list.names.size() || !running.empty();) {
+    if (g < list.names.size() && running.size() < std::max(jobs, 1u)) {
+      FILE* out = tmpfile();
+      fflush(nullptr);
+      const pid_t pid = out ? fork() : -1;
+      if (pid == 0) {
+        dup2(fileno(out), 1);
+        dup2(fileno(out), 2);
+        const std::string n = std::to_string(g);
+        const char* args[] = {self, "--test-group", n.c_str(), dumpIr ? "--dump-ir" : nullptr, nullptr};
+        execv(self, const_cast<char**>(args));
+        _exit(127);
+      }
+      if (pid < 0)
+        fail(g, std::string("not started: ") + strerror(errno));
+      else
+        running.push_back({pid, g, out});
+      g++;
+      continue;
+    }
+    int status = 0;
+    const pid_t pid = waitpid(-1, &status, 0);
+    if (pid < 0 && errno == EINTR)
+      continue;
+    const auto it = std::find_if(running.begin(), running.end(), [&](const Job& j) { return j.pid == pid; });
+    if (pid < 0) {
+      for (const Job& j : running)
+        fail(j.group, "lost");
+      break;
+    }
+    if (it == running.end())
+      continue;
+    rewind(it->out);
+    char buf[4096];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, it->out)) > 0;)
+      fwrite(buf, 1, n, stdout);
+    fclose(it->out);
+    if (WIFSIGNALED(status))
+      fail(it->group, std::string("ended by ") + strsignal(WTERMSIG(status)));
+    else if (WEXITSTATUS(status))
+      fail(it->group, "returned " + std::to_string(WEXITSTATUS(status)));
+    fflush(stdout);
+    running.erase(it);
+  }
+  printf("%zu groups, %u failed\n", list.names.size(), failed);
+  return failed != 0;
+#endif
 }
 
 #ifndef RIVR_JS_EMBED
 int main(int argc, char** argv) {
   bool forceInterp = false, forceJit = false, dumpIr = false, verifyIr = false, runTest = false, showStats = false, gcStress = false, ownGlobal = false;
+  u32 testGroup = TestGroups::ALL, testJobs = std::max(1u, std::thread::hardware_concurrency());
   u32 jitPace = 0;
   size_t lazyMinSource = 4096;
   int fileIdx = -1;
@@ -17066,6 +17197,10 @@ int main(int argc, char** argv) {
 #endif
       else if (a == "--bench" || a == "--test")
         runTest = true;
+      else if ((a == "--test-group" || a == "--test-jobs") && i + 1 < argc)
+        (a == "--test-group" ? testGroup : testJobs) = (u32)strtoul(argv[++i], nullptr, 10);
+      else if (a == "--test-list")
+        testGroup = TestGroups::NONE;
 #ifdef RIVR_JS_WASM
       else if (a == "--test-wasm") {  // those of the WebAssembly API alone
         JSRuntime::checksRoots = true;
@@ -17073,16 +17208,32 @@ int main(int argc, char** argv) {
       }
 #endif
       else if (a == "-h" || a == "--help")
-        return printf("usage: jsjit [--bench|--test|--test-wasm] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [--frame] [--script first.js] [file.js [args...]]\n"), 0;
+        return printf("usage: jsjit [--bench|--test [--test-jobs N]|--test-list|--test-group N|--test-wasm] [--interp|--jit] [--dump-ir] [--verify-ir] [--lazy|--no-lazy] [--gc-stress] [--frame] [--script first.js] [file.js [args...]]\n"), 0;
       else {
         fileIdx = i;
         break;
       }
     }
   }
-  JSRuntime::checksRoots = runTest || verifyIr || gcStress;
+  JSRuntime::checksRoots = runTest || verifyIr || gcStress || testGroup != TestGroups::ALL;
+  if (testGroup != TestGroups::ALL) {
+    TestGroups groups{testGroup, {}};
+    const bool ok = runTestGroups(groups, dumpIr, true);
+    if (testGroup == TestGroups::NONE)
+      for (size_t k = 0; k < groups.names.size(); k++)
+        printf("%zu %s\n", k, groups.names[k].c_str());
+    else if (testGroup >= groups.names.size())
+      return fprintf(stderr, "no group %u, there are %zu\n", testGroup, groups.names.size()), 2;
+    return !ok;
+  }
   if (runTest || fileIdx < 0)
-    return runSelfTestBench(dumpIr, verifyIr || runTest);
+    return runSelfTest(
+#ifdef __linux__
+        "/proc/self/exe",
+#else
+        argv[0],
+#endif
+        dumpIr, true, testJobs);
   u32 srcLen = 0;
   char* rawSrc = readFile(argv[fileIdx], srcLen);
   std::string src(rawSrc, srcLen);

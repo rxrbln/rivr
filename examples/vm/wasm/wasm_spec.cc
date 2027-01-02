@@ -29,7 +29,7 @@ namespace rivr_wasm {
 
 namespace {
 
-const char* const kTierNames[] = {"both", "quick", "optimized"};
+const char* const kTierNames[] = {"both", "first", "quick", "optimized"};
 
 bool readFile(const std::string& path, std::string& out) {
   FILE* fp = std::fopen(path.c_str(), "rb");
@@ -590,7 +590,8 @@ void runJobs(std::vector<Job>& jobs, const SpecOptions& options) {
         close(fds[0]);
         const rlimit none{0, 0};
         setrlimit(RLIMIT_CORE, &none);
-        const SpecResult res = runFile(job, options);
+        SpecResult res = runFile(job, options);
+        res.first = codeCounts.first, res.quick = codeCounts.quick, res.optimized = codeCounts.optimized;
         std::fflush(nullptr);
         _exit(write(fds[1], &res, sizeof res) == (ssize_t)sizeof res ? 0 : 1);
       }
@@ -646,7 +647,7 @@ int runSpec(const std::vector<std::string>& paths, const SpecOptions& options, b
   std::sort(files.begin(), files.end());
   std::vector<Job> jobs;
   for (const std::string& f : files)
-    for (const Tier tier : bothTiers ? std::vector<Tier>{Tier::Quick, Tier::Optimized} : std::vector<Tier>{options.tier})
+    for (const Tier tier : bothTiers ? std::vector<Tier>{Tier::First, Tier::Quick, Tier::Optimized} : std::vector<Tier>{options.tier})
       jobs.push_back({f, tier, {}, {}});
   runJobs(jobs, options);
 
@@ -676,14 +677,17 @@ int runSpec(const std::vector<std::string>& paths, const SpecOptions& options, b
       g->sum.passed += job.res.passed;
       g->sum.failed += job.res.failed;
       g->sum.skipped += job.res.skipped;
+      g->sum.first += job.res.first;
+      g->sum.quick += job.res.quick;
+      g->sum.optimized += job.res.optimized;
       g->ended += !job.state.empty();
     }
   }
   std::sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) { return a.name < b.name; });
   groups.push_back(all);
-  std::printf("%-24s %7s %7s %8s %7s %7s %6s\n", "", "files", "clean", "passed", "failed", "skipped", "ended");
+  std::printf("%-24s %7s %7s %8s %7s %7s %6s %17s\n", "", "files", "clean", "passed", "failed", "skipped", "ended", "functions: first, quick, optimized");
   for (const Group& g : groups)
-    std::printf("%-24s %7u %7u %8u %7u %7u %6u\n", g.name.c_str(), g.files, g.clean, g.sum.passed, g.sum.failed, g.sum.skipped, g.ended);
+    std::printf("%-24s %7u %7u %8u %7u %7u %6u %17u %6u %10u\n", g.name.c_str(), g.files, g.clean, g.sum.passed, g.sum.failed, g.sum.skipped, g.ended, g.sum.first, g.sum.quick, g.sum.optimized);
   return all.files && all.clean == all.files ? 0 : 1;
 }
 

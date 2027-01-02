@@ -752,6 +752,15 @@ struct JSClosure {
   Upval* inlineUpvals[CL_INLINE_UPVALS];
 };
 static_assert(std::is_standard_layout_v<JSClosure>, "JSClosure must be standard layout");
+// An array of captured cells outside of its closure. Closures of one function that the same closure made have one together
+struct SharedUpvals {
+  size_t refs;
+  static SharedUpvals* of(Upval** cells) { return reinterpret_cast<SharedUpvals*>(cells) - 1; }
+  static Upval** share(Upval** cells) {
+    of(cells)->refs++;
+    return cells;
+  }
+};
 using ClosureSlabPool = VmAlignedSlabPool<JSClosure, 131072u, false, true, true>;
 
 inline std::string_view strView(const JSString* s) {
@@ -1532,6 +1541,10 @@ struct JSProto {
   u32 icGen = 0;
   u32 jitProtoEpoch = 0;
   u32 lastDeoptPc = UINT32_MAX;
+  // Of a function with many captures that are all captures of the function around it: its last closure, which closure
+  // made it, and JSRuntime::gcRuns then
+  JSClosure *lastClosure = nullptr, *lastMaker = nullptr;
+  size_t lastMadeAt = 0;
   u32 correctedNo = 0;  // JSRuntime::jitNo when code was left last: older code does not know why
   u8 asyncQueued = 0;
 };
@@ -4878,6 +4891,28 @@ struct JSRuntime : JSIntrinsics {
   inline T* mallocBuffer(size_t bytes) {
     return (T*)buffer([&] { return std::malloc(bytes); });
   }
+  // The captured variables of a closure that has no room for them itself: a page makes many that see a whole bundle
+  static u32 upvalWords(u32 n) { return (u32)((sizeof(SharedUpvals) + (size_t)n * sizeof(Upval*) + sizeof(JSVal) - 1) / sizeof(JSVal)); }
+  Upval** allocUpvals(u32 n) {
+    const u32 words = upvalWords(n);
+    u32 cap = 0;
+    void* p = words <= SmallArrDataPool::kMaxCap ? buffer([&] { return arrDataPool.alloc(words, cap); }) : mallocBuffer<JSVal>((size_t)words * sizeof(JSVal));
+    std::memset(p, 0, (size_t)words * sizeof(JSVal));
+    auto* const s = (SharedUpvals*)p;
+    s->refs = 1;
+    return (Upval**)(s + 1);
+  }
+  void freeUpvals(JSClosure& cl) {
+    if (!cl.upvals || cl.upvals == cl.inlineUpvals)
+      return;
+    auto* const s = SharedUpvals::of(cl.upvals);
+    if (--s->refs)
+      return;
+    if (const u32 words = upvalWords(cl.nupvals); words <= SmallArrDataPool::kMaxCap)
+      arrDataPool.free((JSVal*)s, words);
+    else
+      std::free(s);
+  }
   // The system has no memory for a further chunk of a pool: takes a cell that is free again, or reports the error. Where
   // the caller has given its roots it collects for that, once: if that frees few cells, the next ones would do it again
   template <class Pool, class T>
@@ -7842,6 +7877,12 @@ struct ReRun {
   // Not kept, because a collection or another match may replace it
   JSRuntime::MatchText& text() const { return rt->matchText(str, !eng.uni); }
   bool find(size_t from, bool sticky) {
+    if (const VmReJitFn fn = ascii ? eng.codeIfAny(false) : nullptr)
+      if (const int64_t r = fn(s.data(), s.size(), from, sticky, grps); __builtin_expect(r >= -1, 1))
+        return r >= 0;
+    return findSlow(from, sticky);
+  }
+  [[gnu::noinline]] bool findSlow(size_t from, bool sticky) {
     if (__builtin_expect(eng.looks > 16 && !rt->stackHas(eng.looks * ReEngine::kLookStack), 0))
       rt->throwRangeError("Maximum call stack size exceeded");
     if (ascii)
@@ -7987,6 +8028,21 @@ template <typename Done>
 JSVal reBuiltinExec(JSRuntime* rt, JSVal* roots, JSVal none, Done&& done) {
   JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
   const bool simple = isSimpleReObj(rt, roots[0]);
+  if (simple && (asPtr<JSString>(roots[1])->flags & (STR_ASCII | STR_ROPE)) == STR_ASCII) {  // in units, no script can run
+    const bool useLast = re->global | re->sticky;
+    ReRun run(rt, *re, roots[1]);
+    const u32 from = useLast ? re->lastIndex : 0;
+    if (from > run.s.size() || !run.find(from, re->sticky)) {
+      if (useLast)
+        re->lastIndex = 0;
+      return none;
+    }
+    const size_t end = run.end();
+    recordLegacyReMatch(run, run.start(), end);
+    if (useLast)
+      re->lastIndex = (u32)end;
+    return done(*re, run);
+  }
   const double li = !simple || re->global || re->sticky ? reLastIndex(rt, roots[0]) : 0;
   const bool useLast = re->global || re->sticky;
   ReRun run(rt, *re, roots[1]);

@@ -17,6 +17,7 @@ struct SpecOptions {
 
 struct SpecResult {
   uint32_t passed = 0, failed = 0, skipped = 0;
+  uint32_t first = 0, quick = 0, optimized = 0;  // functions, by the compiler of their code
 };
 
 // Files and folders with *.wast; with bothTiers each by either compiler alone

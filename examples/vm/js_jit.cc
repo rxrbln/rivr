@@ -9683,6 +9683,7 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
   IRModule& M = *Mptr;
   vmInitModule(M, T);
   M.keepPlaces = true;
+  M.clearStale = true;
   Vec<JitSym> syms;
   vmRegLegalizeHelpers(M, syms, T);
   std::deque<std::string> symNames;

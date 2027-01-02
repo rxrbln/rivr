@@ -60,6 +60,7 @@ struct VmReNode {
   u32 strOff = 0, strLen = 0;
   size_t minBytes = 0, maxBytes = 0;
   uint64_t groupMask = 0;
+  uint64_t refMask = 0;   // groups that are referred to within
   uint64_t mask[4] = {0, 0, 0, 0};
   uint64_t part[4] = {0, 0, 0, 0};
   const void* set = nullptr;  // for VmReProg::setStep where `part` holds
@@ -96,7 +97,6 @@ struct VmReProg {
   size_t minMatchLen = 0;
 
   mutable u32 execCount = 0;
-  mutable u64 work = 0;  // of the matcher that interprets
   mutable bool jitTried = false;
   mutable VmReJitFn jitFn = nullptr;
 
@@ -249,7 +249,9 @@ struct VmReProg {
     if (!supported)
       return;
     n.hasGroup = false;
-    n.groupMask = 0;
+    n.groupMask = n.refMask = 0;
+    for (u32 k : n.kids)
+      n.refMask |= nodes[k].refMask;
     n.canMatchEmpty = false;
     n.isSingleByte = false;
     n.minBytes = 0;
@@ -264,6 +266,8 @@ struct VmReProg {
     case VmReNode::Backref:
       n.canMatchEmpty = true;
       n.maxBytes = SIZE_MAX;
+      for (u32 g : n.refs)
+        n.refMask |= 1ULL << g;
       break;
     case VmReNode::Lit:
     case VmReNode::Dot:
@@ -1844,6 +1848,8 @@ struct VmReJitBuilder {
       B.stOff(b, argGrps, (i64)g * 8 + (n.back ? 4 : 0), ldSp(b), TC_RE_GRPS, 4);
       Block* closeB = f->newBlock(nullptr);
       emitNode(b, n.kids[0], closeB, failB, follow, followN, tailEnd);
+      if (needsBt && (n.refMask >> g & 1))  // is not matched yet for what its own parts try next
+        closeB = emitBtPushUndoGrp(closeB, g);
       B.stOff(closeB, argGrps, (i64)g * 8 + (n.back ? 0 : 4), ldSp(closeB), TC_RE_GRPS, 4);
       B.br(closeB, nextB);
       return;

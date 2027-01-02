@@ -22,6 +22,10 @@ void coalesceSlots(MFunc& f, Target& T, u32 first);
 // on all paths, and what no path reads
 void cleanSpills(MFunc& f, Target& T, u32 first);
 
+// with MFunc::zero: registers that calls keep and slots do not hold a value after its end
+// while the function calls others
+void clearStale(MFunc& f, Target& T, u32 first);
+
 // load r, [s]; op r, r, x; store [s], r with r dead after it becomes
 // op [s], x where the target has it (Target::foldSpill)
 void fuseSpills(MFunc& f, Target& T, u32 first);

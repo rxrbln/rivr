@@ -1152,6 +1152,7 @@ struct IRModule {
   u8 size = 0;                              // 1: -Os, 2: -Oz
   u8 level = 0;                             // -O level
   bool keepPlaces = false;                  // equal calls stay apart if their Loc::line or site differs: the program looks at them
+  bool clearStale = false;                  // no dead value stays in a register or spill slot over a call: a collector searches the stack
   bool verifyIr = false;                    // --verify-ir: check SSA between optimizer groups
   bool branchStats = false;                 // --branch-stats: profiled branches against the static heuristics
   bool contract = true;                     // -ffp-contract=fast: a * b + c into fused multiply-adds (-O2)
