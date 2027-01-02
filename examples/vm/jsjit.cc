@@ -1430,8 +1430,7 @@ struct LazyBody {
 struct LazyFuncInfo {
   std::shared_ptr<const std::string> srcBuf;
   std::shared_ptr<const LazyBody> body;
-  std::vector<std::string> paramNames;
-  std::vector<std::string> upvalNames;
+  std::vector<u32> paramNames, upvalNames;  // ids in body->names, ~0 for a pattern
   std::vector<u8> upvalIsConst;
   std::vector<bool> upvalMayTdz;
   bool hasRest = false;
@@ -43456,8 +43455,6 @@ struct Compiler {
     const NameUses* uses = nullptr;                      // what those with the numbers `usesFrom` to `usesTo` use
     u32 usesFrom = 1, usesTo = 0;
     bool captures(std::string_view name) const { return uses ? uses->in(name, usesFrom, usesTo) : capturedNames.count(name) != 0; }
-    std::unordered_set<std::string_view> outerNamesBase;
-    size_t outerNamesBaseSz = SIZE_MAX;
     std::vector<LoopCtx> loops;
     std::vector<std::string> pendingLabels;
     std::vector<CleanupItem> activeFinallies;
@@ -44011,71 +44008,75 @@ struct Compiler {
       root->ext->uses = nullptr;
   }
 
-  // Pre-scan AST inside a function to find names referenced by any nested function/arrow/class.
+  // Names that the functions in a part of a tree use, with `inInner` the part itself as well
   static void collectRefs(const Ast* n, std::unordered_set<std::string_view>& refs, bool inInner) {
+    eachRef(n, [&](std::string_view nm) { refs.insert(nm); }, inInner);
+  }
+  template <typename F>
+  static void eachRef(const Ast* n, const F& f, bool inInner) {
     if (!n || atStackEnd())
       return;
     if (n->kind == AstKind::Ident && inInner)
-      refs.insert(n->str);
+      f(n->str);
     if (n->kind == AstKind::This && inInner)
-      refs.insert("<this>");
+      f("<this>");
     if (n->kind == AstKind::NewTarget && inInner)
-      refs.insert("<new.target>");
+      f("<new.target>");
     if (n->kind == AstKind::Super && inInner)
-      refs.insert("<this>");
+      f("<this>");
     if (n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super && inInner) {
-      refs.insert("<new.target>");
-      refs.insert("<this>");
+      f("<new.target>");
+      f("<this>");
     }
     if (n->kind == AstKind::Func) {
       if (!n->str.empty() && inInner)
-        refs.insert(n->str);
+        f(n->str);
       for (const auto& p : n->params()) {
-        collectRefs(p.pat, refs, true);
-        collectRefs(p.def, refs, true);
+        eachRef(p.pat, f, true);
+        eachRef(p.def, f, true);
       }
       if (const LazyBody* b = n->lazy())
-        for (LazyBody::FreeName f : b->freeNames)
-          refs.insert(b->names->names[f.id].text);
-      collectRefs(n->a, refs, true);
+        for (LazyBody::FreeName nm : b->freeNames)
+          f(b->names->names[nm.id].text);
+      eachRef(n->a, f, true);
       return;
     }
     if (n->kind == AstKind::Class) {
       inInner |= evaluatedOften(n);  // by a function of its own
-      collectRefs(n->a, refs, inInner);
+      eachRef(n->a, f, inInner);
       for (const auto& m : n->methods()) {
-        collectRefs(m.keyExpr, refs, inInner);
-        collectRefs(m.fn, refs, true);
+        eachRef(m.keyExpr, f, inInner);
+        eachRef(m.fn, f, true);
       }
       return;
     }
     if (n->kind == AstKind::Export && n->str.empty()) {
       if (!n->imports().empty()) {
         for (const auto& sp : n->imports())
-          refs.insert(sp.local);
+          f(sp.local);
       } else if (n->a && n->a->kind == AstKind::VarDecl) {
         for (const auto& vi : n->a->vars())
           if (vi.pat)
-            forEachPatName(vi.pat, [&](const std::string& nm) { refs.insert(nm); });
+            forEachPatName(vi.pat, [&](const std::string& nm) { f(nm); });
           else if (!vi.name.empty())
-            refs.insert(vi.name);
+            f(vi.name);
       } else if (n->a && (n->a->kind == AstKind::Func || n->a->kind == AstKind::Class) && !n->a->str.empty()) {
-        refs.insert(n->a->str);
+        f(n->a->str);
       }
     }
-    collectRefs(n->a, refs, inInner);
-    collectRefs(n->b, refs, inInner);
-    collectRefs(n->c, refs, inInner);
-    collectRefs(n->d, refs, inInner);
+    eachRef(n->a, f, inInner);
+    eachRef(n->b, f, inInner);
+    eachRef(n->c, f, inInner);
+    eachRef(n->d, f, inInner);
     for (const Ast* ch : n->list)
-      collectRefs(ch, refs, inInner);
+      eachRef(ch, f, inInner);
     for (const auto& p : n->props()) {
-      collectRefs(p.keyExpr, refs, inInner);
-      collectRefs(p.val, refs, inInner);
+      eachRef(p.keyExpr, f, inInner);
+      eachRef(p.val, f, inInner);
     }
     for (const auto& v : n->vars()) {
-      collectRefs(v.pat, refs, inInner);
-      collectRefs(v.init, refs, inInner);
+      eachRef(v.pat, f, inInner);
+      eachRef(v.init, f, inInner);
     }
   }
   // Names that a pattern binds, in the order of evaluation; `refs` gets what its defaults and computed keys used so far
@@ -44713,10 +44714,10 @@ struct Compiler {
   static bool isDirectEval(const Ast* n) { return n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Ident && n->a->str == "eval"; }
   static bool isSuperCall(const Ast* n) { return n->kind == AstKind::Call && n->a && n->a->kind == AstKind::Super; }
   static bool arrowRefs(const Ast* fn, std::string_view name) {
-    std::unordered_set<std::string_view> refs;
+    bool found = false;
     if (fn->flag)
-      collectRefs(fn, refs, true);
-    return refs.count(name) != 0 || refs.count("eval") != 0;
+      eachRef(fn, [&](std::string_view nm) { found |= nm == name || nm == "eval"; }, true);
+    return found;
   }
   template <typename F>
   static bool anyOwn(const Ast* n, const F& is) {
@@ -44793,7 +44794,6 @@ struct Compiler {
     return false;
   }
   void checkStrictName(const std::string& s) {
-    static const std::unordered_set<std::string_view> kReserved = {"let", "yield", "static", "public", "private", "protected", "package", "interface", "implements"};
     if (isStrictBadIdent(s))
       rt.throwSyntaxError("Unexpected eval or arguments in strict mode");
     if (isStrictReserved(s))
@@ -45946,17 +45946,20 @@ struct Compiler {
   void markConstUpvals(JSProto* child, const std::vector<bool>& fixed, bool direct, bool once) {
     rt.checkStack();
     OnFrame<std::vector<bool>> childFixed(&rt, child->upvalDescs.size(), false);
+    bool any = false;
     for (size_t u = 0; u < child->upvalDescs.size(); u++) {
       const UpvalDesc d = child->upvalDescs[u];
       if (d.inLocal != direct || d.idx >= fixed.size() || !fixed[d.idx])
         continue;
-      childFixed[u] = true;
+      childFixed[u] = any = true;
       if (u < 64) {
         child->constUpvalMask |= (1ULL << u);
         if (once)
           child->iifeConstUpvalMask |= (1ULL << u);
       }
     }
+    if (!any)
+      return;
     for (JSProto* gc : child->subProtos)
       if (gc && gc->evalSites.empty())
         markConstUpvals(gc, childFixed, false, once);
@@ -46142,127 +46145,45 @@ struct Compiler {
         if (p->isStrict)
           checkStrictName(par.name);
         if (!par.name.empty() && (p->isStrict || fnAst->flag || fnAst->flag2 || hasNonSimpleParams)) {
-          for (const auto& prev : li->paramNames)
-            if (prev == par.name)
+          for (u32 prev : li->paramNames)
+            if (prev == par.name.n->id)
               rt.throwSyntaxError("Duplicate parameter name not allowed in this context");
         }
-        li->paramNames.push_back(par.name);
+        li->paramNames.push_back(par.name.n->id);
       }
-      if (fc && !fc->isGlobal) {
-        size_t curBaseSz = (fc->scopes.empty() ? 0 : fc->scopes[0].size()) + fc->upvalMap.size();
-        if (fc->outerNamesBaseSz == SIZE_MAX) {
-          for (FnCtx* c = fc->parent; c; c = c->parent) {
-            for (const auto& sc : c->scopes)
-              for (const auto& kv : sc)
-                fc->outerNamesBase.insert(kv.first);
-            if (c->isGlobal)
-              break;
-            for (const auto& kv : c->upvalMap)
-              fc->outerNamesBase.insert(kv.first);
-          }
-          if (!fc->scopes.empty())
-            for (const auto& kv : fc->scopes[0])
-              fc->outerNamesBase.insert(kv.first);
-          for (const auto& kv : fc->upvalMap)
-            fc->outerNamesBase.insert(kv.first);
-          fc->outerNamesBaseSz = curBaseSz;
-        } else if (curBaseSz != fc->outerNamesBaseSz) {
-          if (!fc->scopes.empty())
-            for (const auto& kv : fc->scopes[0])
-              fc->outerNamesBase.insert(kv.first);
-          for (const auto& kv : fc->upvalMap)
-            fc->outerNamesBase.insert(kv.first);
-          fc->outerNamesBaseSz = curBaseSz;
-        }
-        OnFrame<std::vector<std::string_view>> blkNames(&rt);
-        if (fc->scopes.size() > 1) {
-          for (size_t si = 1; si < fc->scopes.size(); si++)
-            for (const auto& kv : fc->scopes[si])
-              blkNames.push_back(kv.first);
-        }
-        if (!fc->outerNamesBase.empty() || !blkNames.empty()) {
-          auto isOuter = [&](std::string_view nmv) -> bool {
-            if (fc->outerNamesBase.count(nmv))
-              return true;
-            for (std::string_view bn : blkNames)
-              if (bn == nmv)
-                return true;
-            return false;
-          };
-          auto captureOuter = [&](std::string_view nmv, bool maybeMut) {
-            if (!isOuter(nmv))
-              return;
-            if (nmv[0] != '<') {
-              for (const auto& pn : li->paramNames)
-                if (pn == nmv)
-                  return;
-            }
-            int uid = -1;
-            for (size_t i = 0; i < li->upvalNames.size(); i++) {
-              if (li->upvalNames[i] == nmv) {
-                uid = (int)i;
-                break;
-              }
-            }
-            if (uid < 0) {
-              std::string nms(nmv);
-              int pLoc = findLocalIn(fc, nms);
-              if (pLoc >= 0) {
-                u32 idx = (u32)p->upvalDescs.size();
-                p->upvalDescs.push_back(UpvalDesc{true, (u32)pLoc});
-                u8 isC = fc->localIsConst[(size_t)pLoc];
-                if (idx < 64 && neverChanges(isC))
-                  p->constUpvalMask |= (1ULL << idx);
-                li->upvalNames.push_back(std::move(nms));
-                li->upvalIsConst.push_back(isC);
-                li->upvalMayTdz.push_back(fc->localIsLexical[(size_t)pLoc] && !fc->localInitDone[(size_t)pLoc]);
-                uid = (int)idx;
-              } else {
-                int pUv = resolveUpvalIn(fc, nms);
-                if (pUv >= 0) {
-                  u32 idx = (u32)p->upvalDescs.size();
-                  p->upvalDescs.push_back(UpvalDesc{false, (u32)pUv});
-                  u8 isC = (size_t)pUv < fc->upvalIsConst.size() ? fc->upvalIsConst[(size_t)pUv] : (u8)0u;
-                  if (idx < 64 && neverChanges(isC))
-                    p->constUpvalMask |= (1ULL << idx);
-                  li->upvalNames.push_back(std::move(nms));
-                  li->upvalIsConst.push_back(isC);
-                  li->upvalMayTdz.push_back((size_t)pUv < fc->upvalMayTdz.size() && fc->upvalMayTdz[(size_t)pUv]);
-                  uid = (int)idx;
-                }
-              }
-            }
-            if (maybeMut && uid >= 0 && (size_t)uid < p->upvalDescs.size()) {
-              UpvalDesc d = p->upvalDescs[(size_t)uid];
-              if (d.inLocal) {
-                if (d.idx < fc->localReassigned.size())
-                  fc->localReassigned[d.idx] = true;
-              } else {
-                FnCtx* c = fc;
-                u32 u = d.idx;
-                while (c && c->parent && u < c->proto->upvalDescs.size()) {
-                  UpvalDesc cd = c->proto->upvalDescs[u];
-                  if (cd.inLocal) {
-                    if (cd.idx < c->parent->localReassigned.size())
-                      c->parent->localReassigned[cd.idx] = true;
-                    break;
-                  }
-                  c = c->parent;
-                  u = cd.idx;
-                }
-              }
-            }
-          };
-          for (LazyBody::FreeName f : lb->freeNames)
-            captureOuter(lb->names->names[f.id].text, f.assigned != 0);
-        }
-      }
+      // What it captures: its free names that are variables of the functions around it
       for (LazyBody::FreeName f : lb->freeNames) {
         const std::string& nm = lb->names->names[f.id].text;
-        if (!f.assigned || std::find(li->upvalNames.begin(), li->upvalNames.end(), nm) != li->upvalNames.end())
+        const int loc = fc && !fc->isGlobal ? findLocalIn(fc, nm) : -1, up = fc && !fc->isGlobal && loc < 0 ? resolveUpvalIn(fc, nm) : -1;
+        if (loc < 0 && up < 0) {
+          if (f.assigned)
+            if (u32 gid = rt.internScopeGlobal(nm); gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid])
+              rt.globalMutInFn[gid] = 1;
           continue;
-        if (u32 gid = rt.internScopeGlobal(nm); gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid])
-          rt.globalMutInFn[gid] = 1;
+        }
+        const bool local = loc >= 0;
+        const u32 at = (u32)(local ? loc : up), idx = (u32)p->upvalDescs.size();
+        p->upvalDescs.push_back(UpvalDesc{local, at});
+        const u8 isC = local ? fc->localIsConst[at] : at < fc->upvalIsConst.size() ? fc->upvalIsConst[at]
+                                                                                   : (u8)0u;
+        if (idx < 64 && neverChanges(isC))
+          p->constUpvalMask |= (1ULL << idx);
+        li->upvalNames.push_back(f.id);
+        li->upvalIsConst.push_back(isC);
+        li->upvalMayTdz.push_back(local ? fc->localIsLexical[at] && !fc->localInitDone[at] : at < fc->upvalMayTdz.size() && fc->upvalMayTdz[at]);
+        if (!f.assigned)
+          continue;
+        UpvalDesc d = {local, at};
+        for (FnCtx* c = fc;; c = c->parent) {
+          if (d.inLocal) {
+            if (d.idx < c->localReassigned.size())
+              c->localReassigned[d.idx] = true;
+            break;
+          }
+          if (!c->parent || d.idx >= c->proto->upvalDescs.size())
+            break;
+          d = c->proto->upvalDescs[d.idx];
+        }
       }
       p->lazy = std::move(li);
       p->isLazy = true;
@@ -46338,7 +46259,7 @@ struct Compiler {
     ctx.scopes.emplace_back();
     if (lazyInfo) {
       for (size_t i = 0; i < lazyInfo->upvalNames.size(); i++)
-        ctx.upvalMap[lazyInfo->upvalNames[i]] = (u32)i;
+        ctx.upvalMap[lazyInfo->body->names->names[lazyInfo->upvalNames[i]].text] = (u32)i;
       ctx.upvalIsConst = lazyInfo->upvalIsConst;
       ctx.upvalMayTdz = lazyInfo->upvalMayTdz;
     }
@@ -46966,9 +46887,9 @@ struct Compiler {
       return false;
     if (precomputeAstFlags(const_cast<Ast*>(cl)) & SF_EVAL)
       return true;
-    std::unordered_set<std::string_view> refs;
-    collectRefs(cl, refs, false);
-    return refs.count(cl->str) != 0;
+    bool found = false;
+    eachRef(cl, [&](std::string_view nm) { found |= nm == cl->str; }, false);
+    return found;
   }
   void bindClass(const Ast* cl, bool atGlobal) {
     if (atGlobal) {
@@ -52874,7 +52795,8 @@ template <typename F>
   } else {
     for (size_t i = 0; i < li->paramNames.size(); i++) {
       Param pr;
-      pr.name = parser.ident(li->paramNames[i]);
+      if (u32 id = li->paramNames[i]; id != ~0u)
+        pr.name = {&body.names->names[id]};
       pr.isRest = li->hasRest && (i + 1 == li->paramNames.size());
       pv.add(parser.mem, pr);
     }
