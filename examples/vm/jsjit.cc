@@ -1538,7 +1538,6 @@ struct JSProto {
   bool jitCanAlloc = true;
   bool jitNoProtoMut = false;
   bool jitNoShapeMut = false;
-  bool patchedOut = false;
   bool jitTier3Tried = false;
   bool sawStrAdd = false;
   bool sawNonNumArith = false;
@@ -4636,6 +4635,10 @@ struct JSRuntime : JSIntrinsics {
     tvec.push_back({sid, slot});
   }
   void patchOutProto(JSProto* p);
+  void dropJitEntry(JSProto* p);
+  static void dropJitLoops(JSProto* p);
+  void dropJitCode(JSProto* p);
+  bool isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>& made) const;
   void invalidateProtos(const std::vector<JSProto*>& roots);
   void invalidateProto(JSProto* rootP) {
     if (!rootP)
@@ -4888,24 +4891,13 @@ struct JSRuntime : JSIntrinsics {
       if (!p)
         continue;
       p->sharedConstUvWatchedMask = 0;
-      ++p->jitProtoEpoch;
-      p->jitEntry = nullptr;
-      p->jitFast = nullptr;
-      p->jitFastKey = 0;
-      p->jitFastFixed = false;
+      dropJitCode(p.get());
       p->jitNoProtoMut = false;
       p->jitNoShapeMut = false;
-      p->jitGen = nullptr;
-      if (p->osr)
-        p->osr->osrEntries.clear();
-      p->jitTried = false;
-      p->jitGenTried = false;
-      p->jitTier = 0;
       p->jitTier3Tried = false;
       p->icRecompiles = 0;
       p->icMisses = 0;
       p->tier1Hits = 0;
-      p->asyncQueued = 0;
       for (auto& pic : p->propICs)
         pic.icFlags = (pic.icFlags & ~3u) | (pic.mega ? 0u : 1u);
       for (auto& cic : p->callICs)
@@ -5151,7 +5143,6 @@ struct JSRuntime : JSIntrinsics {
           p->jitCanAlloc = (ex.kind & 32u) == 0;
           p->jitNoProtoMut = (ex.kind & 4u) != 0;
           p->jitNoShapeMut = (ex.kind & 8u) != 0;
-          p->patchedOut = false;
           if (p->icGen == ex.icGen || res->tier < 2 || !p->hasLoops) {
             clearIcStale(p);
           } else {
@@ -5178,7 +5169,6 @@ struct JSRuntime : JSIntrinsics {
           p->jitFast = ex.ptr;
           p->jitFastFixed = true;
           p->jitCanAlloc = (ex.kind & 32u) == 0;
-          p->patchedOut = false;
           p->updateJitFastKey();
           patchJitCallers(p, nullptr, ex.ptr);
         } else if (ek == 2) {
@@ -7280,7 +7270,7 @@ struct JSRuntime : JSIntrinsics {
       for (const auto& c : jitCode)
         if (std::any_of(c->uses.begin(), c->uses.end(), [](const JSProto* p) { return p->jitLost; }))
           for (const auto& m : c->made)
-            if (m.first->jitProtoEpoch == m.second)
+            if (isCodeOf(*c, m))
               victims.push_back(m.first);
     for (JSProto* p : lost)
       p->jitLost = false;
@@ -37120,15 +37110,7 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
             proto->hoistBails--;
           } else {
             proto->noHoistObj = true;
-            ++proto->jitProtoEpoch;
-            proto->jitEntry = nullptr;
-            proto->jitFast = nullptr;
-            proto->jitFastKey = 0;
-            proto->jitFastFixed = false;
-            proto->jitTried = false;
-            proto->jitTier = 0;
-            proto->asyncQueued = 0;
-            rt->patchOutProto(proto);
+            rt->dropJitEntry(proto);
           }
         } else {
           if (disableHoist)
@@ -37142,22 +37124,8 @@ static JSVal js_call_interp(JSRuntime* rt, JSClosure* cl, JSVal thisVal, const J
             proto->asyncQueued = 0;
             rt->jitCompileBatch(proto, UINT32_MAX, true, std::max<u8>(proto->jitTier, 2u), true, true);
           } else {
-            proto->jitEntry = nullptr;
-            proto->jitFast = nullptr;
-            proto->jitFastKey = 0;
-            proto->jitFastFixed = false;
-            proto->jitTried = false;
-            proto->jitTier = 0;
-            proto->asyncQueued = 0;
+            rt->dropJitEntry(proto);
             rt->jitCompileBatch(proto, UINT32_MAX, useAsync, 2, true, useAsync);
-            if (!useAsync && proto->jitEntry) {
-              if (!proto->jitFastFixed)
-                rt->patchOutProto(proto);
-              rt->patchJitCallers(proto, (void*)proto->jitEntry, proto->jitFastFixed ? proto->jitFast : nullptr);
-              proto->patchedOut = false;
-            } else {
-              rt->patchOutProto(proto);
-            }
           }
           if (allowRetry || disableHoist) {
             u32 maxCasc = largeApp ? 2u : 4u;
@@ -37358,7 +37326,7 @@ void JSRuntime::dropDeadFunctions() {
   std::unordered_multimap<const JSProto*, const JitCode*> codeOf;
   for (const auto& c : jitCode)
     for (const auto& m : c->made)
-      if (m.first->jitProtoEpoch == m.second)
+      if (isCodeOf(*c, m))
         codeOf.emplace(m.first, c.get());
   while (!todo.empty()) {
     const JSProto* const p = todo.back();
@@ -37437,12 +37405,46 @@ void JSRuntime::dropDeadFunctions() {
     it = deadGlobals.erase(it);
   }
 }
+// Whether a function still enters c, or will once c is installed
+bool JSRuntime::isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>& made) const {
+  const JSProto* const p = made.first;
+  if (!c.img)
+    return p->jitProtoEpoch == made.second;
+  const auto has = [&](const void* at) { return (uintptr_t)at - (uintptr_t)c.img->base < c.img->size; };
+  return has((const void*)p->jitEntry) || has(p->jitFast) || has((const void*)p->jitGen) ||
+         (p->osr && std::any_of(p->osr->osrEntries.begin(), p->osr->osrEntries.end(), [&](const auto& e) { return has((const void*)e.second); }));
+}
+// Nothing calls the compiled code of p any more, neither other code nor the runtime. It can be compiled again
+void JSRuntime::dropJitEntry(JSProto* p) {
+  ++p->jitProtoEpoch;
+  if (p->jitEntry || p->jitFast)
+    patchOutProto(p);
+  p->jitEntry = nullptr;
+  p->jitFast = nullptr;
+  p->jitFastKey = 0;
+  p->jitFastFixed = false;
+  p->jitTried = false;
+  p->jitTier = 0;
+  p->asyncQueued = 0;
+}
+// The same for code that is entered in the middle: in a loop, or as a step of a generator
+void JSRuntime::dropJitLoops(JSProto* p) {
+  if (p->osr) {
+    p->osr->osrEntries.clear();
+    p->osr->osrTried.clear();
+  }
+  p->jitGen = nullptr;
+  p->jitGenTried = false;
+}
+void JSRuntime::dropJitCode(JSProto* p) {
+  dropJitEntry(p);
+  dropJitLoops(p);
+}
 void JSRuntime::patchOutProto(JSProto* p) {
   if (!p)
     return;
   void* ffb = (p->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[p->nparams] : nullptr;
   patchJitCallers(p, (void*)&js_call_reenter, ffb);
-  p->patchedOut = true;
 }
 void JSRuntime::invalidateProtos(const std::vector<JSProto*>& roots) {
   if (roots.empty())
@@ -37462,29 +37464,13 @@ void JSRuntime::invalidateProtos(const std::vector<JSProto*>& roots) {
   scopedInvalEvents++;
   scopedInvalProtos += wl.size();
   for (JSProto* p : wl) {
-    ++p->jitProtoEpoch;
-    void* ffb = (p->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[p->nparams] : nullptr;
-    patchJitCallers(p, (void*)&js_call_reenter, ffb);
-    p->patchedOut = true;
-    p->jitEntry = nullptr;
-    p->jitFast = nullptr;
-    p->jitFastKey = 0;
-    p->jitFastFixed = false;
+    dropJitCode(p);
     p->jitNoProtoMut = false;
     p->jitNoShapeMut = false;
-    p->jitGen = nullptr;
-    if (p->osr) {
-      p->osr->osrEntries.clear();
-      p->osr->osrTried.clear();
-    }
-    p->jitTried = false;
-    p->jitGenTried = false;
-    p->jitTier = 0;
     p->jitTier3Tried = false;
     p->icRecompiles = 0;
     p->icMisses = 0;
     p->tier1Hits = 0;
-    p->asyncQueued = 0;
     for (auto& pic : p->propICs)
       pic.icFlags = (u8)((pic.icFlags & ~3u) | (pic.mega ? 0u : 1u));
     for (auto& cic : p->callICs)
@@ -37605,47 +37591,15 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       JSVal curV = rt->globals[gid];
       rt->globalSpecFail[gid] |= (!isNum(curV) ? 3u : (!isInt32Val(curV) ? 1u : 3u));
     }
-    ++proto->jitProtoEpoch;
-    void* ffb = (proto->jitFastFixed && proto->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[proto->nparams] : nullptr;
-    if (proto->jitEntry || proto->jitFast) {
-      rt->patchJitCallers(proto, (void*)&js_call_reenter, ffb);
-      proto->patchedOut = true;
-    }
-    proto->jitEntry = nullptr;
-    proto->jitFast = nullptr;
-    proto->jitFastKey = 0;
-    proto->jitFastFixed = false;
-    proto->jitTried = false;
-    proto->jitTier = 0;
-    proto->asyncQueued = 0;
-    if (proto->osr) {
-      proto->osr->osrEntries.clear();
-      proto->osr->osrTried.clear();
-    }
+    rt->dropJitEntry(proto);
+    rt->dropJitLoops(proto);
   } else if (isTaOobDeopt && !proto->sawTaOob) {
-    ++proto->jitProtoEpoch;
     proto->sawTaOob = true;
-    proto->jitEntry = nullptr;
-    proto->jitFast = nullptr;
-    proto->jitFastKey = 0;
-    proto->jitFastFixed = false;
-    proto->jitTried = false;
-    proto->jitTier = 0;
-    proto->asyncQueued = 0;
-    if (proto->osr) {
-      proto->osr->osrEntries.clear();
-      proto->osr->osrTried.clear();
-    }
+    rt->dropJitEntry(proto);
+    rt->dropJitLoops(proto);
   } else if (!isIcDeopt && !isTaOobDeopt && !isGlobSpecDeopt && !proto->noHoistObj) {
-    ++proto->jitProtoEpoch;
     proto->noHoistObj = true;
-    proto->jitEntry = nullptr;
-    proto->jitFast = nullptr;
-    proto->jitFastKey = 0;
-    proto->jitFastFixed = false;
-    proto->jitTried = false;
-    proto->jitTier = 0;
-    proto->asyncQueued = 0;
+    rt->dropJitEntry(proto);
   }
   u32 resumePc = (u32)(pcAndCounts & 0xffffffffu);
   u32 nloc = (u32)((pcAndCounts >> 32) & 0xffffu);
@@ -37732,10 +37686,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       if (forceGlobalNoSpec && !proto->noSpecDeopt) {
         proto->noSpecDeopt = true;
         ++proto->jitProtoEpoch;
-        if (proto->osr) {
-          proto->osr->osrEntries.clear();
-          proto->osr->osrTried.clear();
-        }
+        rt->dropJitLoops(proto);
       }
       bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
       if (retryNoHoist) {
@@ -37750,22 +37701,8 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
             proto->deoptCount--;
         } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
           proto->noSpecDeopt = true;
-          void* ffb = (proto->jitFastFixed && proto->nparams < countof(kJsCallReenterFixed)) ? kJsCallReenterFixed[proto->nparams] : nullptr;
-          if (proto->jitEntry || proto->jitFast) {
-            rt->patchJitCallers(proto, (void*)&js_call_reenter, ffb);
-            proto->patchedOut = true;
-          }
-          proto->jitEntry = nullptr;
-          proto->jitFast = nullptr;
-          proto->jitFastKey = 0;
-          proto->jitFastFixed = false;
-          proto->jitTried = false;
-          proto->jitTier = 0;
-          proto->asyncQueued = 0;
-          if (proto->osr) {
-            proto->osr->osrEntries.clear();
-            proto->osr->osrTried.clear();
-          }
+          rt->dropJitEntry(proto);
+          rt->dropJitLoops(proto);
           if (!hadEntry && dc == 1u) {
             u32 cascaded = 0;
             for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
@@ -37778,9 +37715,8 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
                     caller->icRecompiles++;
                   cascaded++;
                 }
-              } else if (!caller->jitEntry && caller->osr) {
-                caller->osr->osrEntries.clear();
-                caller->osr->osrTried.clear();
+              } else if (!caller->jitEntry) {
+                rt->dropJitLoops(caller);
               }
             }
           }
@@ -37792,6 +37728,8 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
         u32 cascaded = 0;
         for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
           JSProto* caller = proto->batchCallers[ci];
+          if (caller && caller != proto)
+            rt->dropJitLoops(caller);
           if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
               caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
               (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
@@ -37804,24 +37742,13 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
       } else if (dc == 16u) {
         proto->noSpecDeopt = true;
         proto->noHoistObj = true;
-        ++proto->jitProtoEpoch;
-        if (proto->jitEntry || proto->jitFast)
-          rt->patchOutProto(proto);
-        proto->jitEntry = nullptr;
-        proto->jitFast = nullptr;
-        proto->jitFastKey = 0;
-        proto->jitFastFixed = false;
-        proto->jitTried = false;
-        proto->jitTier = 0;
-        proto->asyncQueued = 0;
-        if (proto->osr) {
-          proto->osr->osrEntries.clear();
-          proto->osr->osrTried.clear();
-        }
+        rt->dropJitEntry(proto);
+        rt->dropJitLoops(proto);
         u32 cascaded = 0;
         for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
           JSProto* caller = proto->batchCallers[ci];
           if (caller && caller != proto) {
+            rt->dropJitLoops(caller);
             if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
                 (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
               if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
@@ -37830,16 +37757,7 @@ static JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCo
                 cascaded++;
               }
             } else {
-              if (caller->jitEntry || caller->jitFast)
-                rt->patchOutProto(caller);
-              ++caller->jitProtoEpoch;
-              caller->jitEntry = nullptr;
-              caller->jitFast = nullptr;
-              caller->jitFastKey = 0;
-              caller->jitFastFixed = false;
-              caller->jitTried = false;
-              caller->jitTier = 0;
-              caller->asyncQueued = 0;
+              rt->dropJitCode(caller);
             }
           }
         }
@@ -86193,7 +86111,6 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       void* ffb = (p->jitFast && p->jitFastFixed)
                       ? p->jitFast
                       : (p->nparams < countof(kJsCallReenterFixed) ? kJsCallReenterFixed[p->nparams] : nullptr);
-      p->patchedOut = false;
       patchJitCallers(p, (void*)p->jitEntry, ffb);
     }
   }
@@ -92732,6 +92649,24 @@ for (const body of ["return this.x;", "this.c = 1; return this.x;", "return p ? 
         break;
       }
   }
+  // A generator whose code has the code of a function in it, which is left again and again
+  JSRuntime rt(false);
+  rt.verifyIr = verifyIr;
+  ok &= evalRegression(rt, R"JS(
+  const make = (i) => { const o = {}; for (let k = 0; k < i; k++) o['p' + i + '_' + k] = k; o.v = i; o.get = function () { return this.v + 1; }; return o; };
+  const pick = (o) => o.get() + o.v, made = Array.from({length: 12}, (_, i) => make(i));
+  function* steps(n, from) { let s = 0; for (let i = 0; i < n; i++) { s += pick(from[i % from.length]); yield s; } }
+  function run(n, from) { let r = 0; for (const x of steps(n, from)) r = x; return r; }
+  var n = 0; for (let k = 1; k <= 12; k++) for (let r = 0; r < 600; r++) n += run(100, made.slice(0, k));
+)JS",
+                       false);
+  const double n = toNumber(*rt.globalSlotAddr(rt.internGlobal("n")));
+  for (const auto& p : rt.protos)
+    if (n != 4628400 || (p && p->name == "pick" && p->deoptCount > 32)) {
+      fprintf(stderr, "FAIL code of a generator that is left: %g, %u times\n", n, p->deoptCount);
+      ok = false;
+      break;
+    }
   return ok;
 }
 
