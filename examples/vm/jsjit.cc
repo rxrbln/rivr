@@ -31925,6 +31925,7 @@ struct BuiltinAccSpec {
     rt->shapeNslots[o->shapeId] = sh.nslots;
     sh.propSlot.set(pid, slot);
     sh.propOrder.push_back(pid);
+    rt->shapes.from[o->shapeId].parent = ShapeTable::FIXED;  // has more now than its parent and key tell
     if (pid == rt->propToJSON)
       sh.hasToJSON = true;
     if (!sh.hasIdxKey) {
@@ -89474,6 +89475,10 @@ static const char* const kStackCellScripts[] = {
     if (f.parent != ShapeTable::FIXED && rt.shapes.has(sid))
       rt.shapes.at[sid].reset(), rt.shapes.live--;
   }
+  // Another realm asks for the shapes that the objects of the first one had in the beginning
+  rt.evalSource("var R = Object.create(null)", false);
+  ok &= rt.newRealm(global("R"), global("R"), asPtr<JSObject>(global("R"))) &&
+        rt.toString(rt.evalSource("const f = new R.Function('return 1'); [f(), f.constructor === R.Function, Object.getOwnPropertyNames(R.Function.prototype).sort().join() === Object.getOwnPropertyNames(Function.prototype).sort().join()].join()", true)) == "1,true,true";
   ok &= read();
   if (live < 20000 && !table)
     return ok;
