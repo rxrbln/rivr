@@ -80,7 +80,7 @@ bool isRodataAddr(const IRModule& M, Inst* p) {
 }
 
 bool hasOwnFrame(const IRFunc* g) {
-  if (g->variadic || g->hasAlloca || g->hasEh || g->returnsTwice)
+  if (g->variadic || g->hasAlloca || g->hasEh || g->hasTraps || g->returnsTwice)
     return true;
   for (Block* b : g->blocks)
     for (Inst* i : b->insts)
@@ -407,6 +407,15 @@ struct Inliner {
     while (at > 0 && b->insts[at - 1] != call)
       at--;
     at--;
+    Inst* callSp = nullptr;
+    for (u32 k = at + 1; k < b->insts.n; k++) {
+      Inst* ni = b->insts[k];
+      if (ni->dead || ni->op == Op::CallRes)
+        continue;
+      if (ni->op == Op::Safepoint)
+        callSp = ni;
+      break;
+    }
 
     // sites, slots and variables of the copy follow the caller's
     bool keepSites = M.debug || M.keepPlaces || hasBuildError;
@@ -488,6 +497,18 @@ struct Inliner {
         call->users.reset();
       }
       call->dead = true;
+      if (callSp) {
+        dropArgs(callSp);
+        callSp->dead = true;
+        Block* spb = callSp->bb;
+        for (u32 k = 0; k < spb->insts.n; k++)
+          if (spb->insts[k] == callSp) {
+            if (k + 1 < spb->insts.n)
+              memmove(spb->insts.p + k, spb->insts.p + k + 1, (size_t)(spb->insts.n - k - 1) * sizeof(Inst*));
+            spb->insts.n--;
+            break;
+          }
+      }
       irEpoch++;
     };
 
@@ -515,12 +536,50 @@ struct Inliner {
       }
       im[i->id] = c;
       dst.push(c);
+      if (callSp && (i->op == Op::Call || i->op == Op::CallInd) && !(c->aux & CALL_TAIL)) {
+        bool hasOwnSp = false;
+        Block* sb = i->bb;
+        for (u32 k = 0; k < sb->insts.n; k++)
+          if (sb->insts[k] == i) {
+            for (u32 j = k + 1; j < sb->insts.n; j++) {
+              Inst* nj = sb->insts[j];
+              if (nj->dead || nj->op == Op::CallRes)
+                continue;
+              hasOwnSp = (nj->op == Op::Safepoint);
+              break;
+            }
+            break;
+          }
+        if (!hasOwnSp) {
+          Inst* nsp = make(f, nb, Op::Safepoint, IT_VOID, loc);
+          nsp->imm = callSp->imm;
+          for (Inst* ca : callSp->args)
+            if (ca != call)
+              addArg(nsp, ca);
+          dst.push(nsp);
+        }
+      }
     };
     auto wireInlined = [&](Block*, Inst* i) {
       if (i->op == Op::Arg || i->op == Op::Ret)
         return;
       for (Inst* a : i->args)
         addArg(im[i->id], im[a->id]);
+      if (i->op == Op::Safepoint && callSp) {
+        Inst* dstSp = im[i->id];
+        for (Inst* ca : callSp->args) {
+          if (ca == call)
+            continue;
+          bool dup = false;
+          for (Inst* ex : dstSp->args)
+            if (ex == ca) {
+              dup = true;
+              break;
+            }
+          if (!dup)
+            addArg(dstSp, ca);
+        }
+      }
     };
 
     // single-block fast path: splice directly into b at `at` (0 new blocks, 0 Br, no cfgEpoch++)

@@ -10454,7 +10454,25 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     firstJitMs = tJ0;
   JitCodeCache* dstCache = codeArenas.forOpt(opt);
   bool compiledOk = false;
-  if ((opt.tierFast || opt.baseline) && !opt.verifyIr && !opt.dumpIr && !opt.debug) {
+  if (diskCache.enabled() && !isGenRoot) {
+    static const char* const kSafeJsSyms[] = {
+        "js_throw_const", "js_add", "js_sub", "js_mul", "js_div", "js_mod", "js_pow",
+        "js_binop", "js_unop", "js_fmod", "js_call_interp",
+        "js_tonum", "js_toint32", "js_bit_and", "js_bit_or", "js_bit_xor",
+        "js_shl", "js_shr", "js_ushr", "js_eq", "js_strict_eq", "js_lt", "js_le",
+        "js_check_deadline", "js_math_pow", "js_math_sin", "js_math_cos", "js_math_tan",
+        "js_math_exp", "js_math_log", "js_math_atan2", "js_math_hypot", "js_math_cbrt",
+        "__rv_floor", "__rv_ceil", "__rv_trunc", "__rv_round", "__rv_rint"};
+    std::unordered_set<Sym> safeSyms;
+    for (const char* sn : kSafeJsSyms)
+      safeSyms.insert(strtab.intern(sn));
+    bool reloc = VmDiskCache::isModuleRelocatable(M, safeSyms);
+    if (reloc) {
+      uint64_t kh = VmDiskCache::hashIRModule(M, T, opt, &syms);
+      compiledOk = diskCache.compileOrLoad("js", kh, M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, dstCache, true);
+    }
+  }
+  if (!compiledOk && (opt.tierFast || opt.baseline) && !opt.verifyIr && !opt.dumpIr && !opt.debug) {
     if (IRFunc* sf = vmFindSingleDefinedFunc(M))
       compiledOk = vmCompileSingleFunc(compileCache, M, sf, bundle->img, opt.tierFast ? -2 : -1, &syms, dstCache,
                                        &bundle->obj, !opt.contract, true, &err);

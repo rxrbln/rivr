@@ -5,10 +5,13 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "examples/vm/vm_diskcache.h"
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
+#include "examples/vm/vm_safepoint.h"
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_vrtl_jit.h"
+#include "examples/vm/vm_watchpoint.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -1419,6 +1422,7 @@ struct ErrFrame {
   jmp_buf env;
   ErrFrame* prev = nullptr;
   VmGcFrame* savedGcTop = nullptr;
+  VmSafepointAnchor* savedSafepointTop = nullptr;
   u32 savedGcInhibit = 0;
   u32 savedCallDepth = 0;
   size_t savedVTop = 0;
@@ -1535,7 +1539,17 @@ struct VM {
   VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<JitImage>> jitImages;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
+  VmSafepointRegistry safepoints;
+  VmSafepointAnchor* safepointTop = nullptr;
+  VmWatchEpoch protoWatch;
+  VmTrapScope trapScope;
+  VmDiskCache diskCache;
+  VmProfile diskProf;
   u64 jitInvalidEpoch = 1;
+  void bumpProtoEpoch() {
+    protoEpoch++;
+    protoWatch.invalidate();
+  }
 
   // Fast bump-pointer slab for inline JIT table allocation (capped by gcThreshold)
   LuaTable* tblBump = nullptr;
@@ -2474,6 +2488,7 @@ struct VM {
       for (VmGcFrame* f = gcTop; f; f = f->prev)
         for (u64 i = 0; i < f->count; i++)
           markVal(f->slots[i]);
+      safepoints.walkAnchorChain(safepointTop, [&](uint64_t v) { markVal(v); });
       for (auto& p : protos) {
         for (u64 k : p->consts)
           markVal(k);
@@ -3278,6 +3293,7 @@ struct VM {
   void initErrFrame(ErrFrame& ef) {
     ef.prev = errTop;
     ef.savedGcTop = gcTop;
+    ef.savedSafepointTop = safepointTop;
     ef.savedGcInhibit = gcInhibit;
     ef.savedCallDepth = callDepth;
     ef.savedVTop = vtop;
@@ -3393,6 +3409,7 @@ struct VM {
           closeUpvals(vstack.data() + ef->savedVTop);
           vtop = ef->savedVTop;
           gcTop = ef->savedGcTop;
+          safepointTop = ef->savedSafepointTop;
           gcInhibit = ef->savedGcInhibit;
           callDepth = ef->savedCallDepth;
           requireLoading.resize(ef->savedRequireLoadingSize);
@@ -3439,6 +3456,7 @@ struct VM {
       closeUpvals(vstack.data() + ef->savedVTop);
       vtop = ef->savedVTop;
       gcTop = ef->savedGcTop;
+      safepointTop = ef->savedSafepointTop;
       gcInhibit = ef->savedGcInhibit;
       callDepth = ef->savedCallDepth;
       requireLoading.resize(ef->savedRequireLoadingSize);
@@ -3495,12 +3513,12 @@ struct VM {
         gcFinList.push_back(t);
       }
       if (!doMarkProto || wasProto || (!wasArithMeta && anyArithMeta))
-        protoEpoch++;
+        bumpProtoEpoch();
     } else {
       t->flags &= ~TF_HAS_META;
       t->shapeId = transitionMeta(t->shapeId, nullptr);
       if (!doMarkProto || (t->flags & TF_PROTO))
-        protoEpoch++;
+        bumpProtoEpoch();
     }
   }
 
@@ -3661,7 +3679,7 @@ struct VM {
     bool isProto = (t->flags & TF_PROTO) != 0;
     if (t->shapeId == SHAPE_DICT) {
       if (isProto) {
-        protoEpoch++;
+        bumpProtoEpoch();
         if (key == sIdx && isTbl(val))
           markProtoTable(asTbl(val));
         if (isArithMetaKey(key))
@@ -3679,7 +3697,7 @@ struct VM {
     u32 fslot = shapes[t->shapeId].propSlot.find(pid);
     if (fslot != VmSmallU32Map::EMPTY) {
       if (isProto && t->slots[fslot] != val) {
-        protoEpoch++;
+        bumpProtoEpoch();
         if (key == sIdx && isTbl(val))
           markProtoTable(asTbl(val));
         if (isArithMetaKey(key))
@@ -3692,7 +3710,7 @@ struct VM {
       return;
     }
     if (isProto) {
-      protoEpoch++;
+      bumpProtoEpoch();
       if (key == sIdx && isTbl(val))
         markProtoTable(asTbl(val));
       if (isArithMetaKey(key))
@@ -3780,7 +3798,7 @@ struct VM {
     if (isNil(key))
       raiseError("table index is nil");
     if (t->flags & TF_PROTO)
-      protoEpoch++;
+      bumpProtoEpoch();
     if (isNum(key)) {
       if (t->flags & TF_INT_MODE)
         tblDemoteInt(t);
@@ -4763,7 +4781,7 @@ struct VM {
         if (slot != VmSmallU32Map::EMPTY) {
           if (t->slots[slot] != TAG_NIL || !(t->flags & TF_HAS_META) || rawGetStr(t->metatable, sNewIdx) == TAG_NIL) {
             if ((t->flags & TF_PROTO) && t->slots[slot] != val) {
-              protoEpoch++;
+              bumpProtoEpoch();
               if (ic->key == sIdx && isTbl(val))
                 markProtoTable(asTbl(val));
               if (isArithMetaKey(ic->key))
@@ -5244,6 +5262,8 @@ struct VM {
           patchJitCallers(p, nullptr, ex.ptr);
         }
       }
+      safepoints.registerImage(res->img, res->obj);
+      trapScope.registerImage(res->img, res->obj);
       asyncBundles.push_back(std::move(res));
     }
   }
@@ -9596,19 +9616,19 @@ RIVR_LUA_API int lua_setmetatable(lua_State* L, int idx) {
     vm.setTableMeta(asTbl(obj), mt);
   } else if (isUserdata(obj)) {
     asUserdata(obj)->metatable = mt;
-    vm.protoEpoch++;
+    vm.bumpProtoEpoch();
   } else if (isLightUD(obj)) {
     vm.lightUdMeta = mt;
-    vm.protoEpoch++;
+    vm.bumpProtoEpoch();
   } else if (isStr(obj)) {
     vm.strMeta = mt;
-    vm.protoEpoch++;
+    vm.bumpProtoEpoch();
   } else if (isFile(obj)) {
     vm.fileMeta = mt;
-    vm.protoEpoch++;
+    vm.bumpProtoEpoch();
   } else if (isBuffer(obj)) {
     vm.bufMeta = mt;
-    vm.protoEpoch++;
+    vm.bumpProtoEpoch();
   }
   return 1;
 }
@@ -12509,7 +12529,7 @@ static const char* cfuncShortName(u64 id) {
     u64 res = rawGet(t, valNum((double)pos));
     if ((t->flags & TF_NUM_MODE) && e == (i64)t->arrLen) {
       if (t->flags & TF_PROTO)
-        protoEpoch++;
+        bumpProtoEpoch();
       if (pos < e)
         std::memmove(t->numArr + (pos - 1), t->numArr + pos, (size_t)(e - pos) * sizeof(double));
       t->arrLen--;
@@ -12782,7 +12802,7 @@ static const char* cfuncShortName(u64 id) {
       raiseError("bad argument #1 to 'clear' (table expected, got " + typeNameOf(tv) + ")");
     LuaTable* t = asTbl(tv);
     if (t->flags & TF_PROTO)
-      protoEpoch++;
+      bumpProtoEpoch();
     t->arrLen = 0;
     if (!(t->flags & TF_INLINE_ARR)) {
       t->flags &= ~TF_HAS_KEY0;
@@ -13770,34 +13790,34 @@ static const char* cfuncShortName(u64 id) {
       setTableMeta(asTbl(obj), mt);
     } else if (isStr(obj)) {
       strMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isFile(obj)) {
       fileMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isBuffer(obj)) {
       bufMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isUserdata(obj)) {
       asUserdata(obj)->metatable = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isLightUD(obj)) {
       lightUdMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isNil(obj)) {
       nilMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isBool(obj)) {
       boolMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isNum(obj)) {
       numMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isFunc(obj) || isCFunc(obj) || isCClosure(obj)) {
       funcMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     } else if (isThread(obj)) {
       threadMeta = mt;
-      protoEpoch++;
+      bumpProtoEpoch();
     }
     anyPrimMeta = (nilMeta != nullptr || boolMeta != nullptr || numMeta != nullptr ||
                    funcMeta != nullptr || threadMeta != nullptr ||
@@ -20867,6 +20887,7 @@ enum HostId : u8 {
   HID_FORPREP_CHECK,
   HID_DEOPT,
   HID_STACK_OVERFLOW,
+  HID_SP_CALL4,
   HID_COUNT
 };
 
@@ -20941,6 +20962,7 @@ struct HostDecls {
         {"lua_forprep_check", (void*)&hostForPrepCheck, IT_VOID, 2, {IT_W, IT_W}, false},
         {"lua_deopt", (void*)&hostDeopt, IT_W, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, false},
         {"lua_stack_overflow", (void*)&hostStackOverflow, IT_VOID, 2, {IT_W, IT_W}, false},
+        {"lua_sp_call4", (void*)&vmSafepointCall4, IT_W, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, IT_W}, false},
     };
     return kSpecs;
   }
@@ -22102,7 +22124,16 @@ struct NumRegFn {
     }
   }
   Inst *gcFrameSlot = nullptr, *rootBufSlot = nullptr, *savedGcPrev = nullptr;
-  bool lazyNumGc = info.needsGcFrame && !gcRootRegs.empty() && !fn->hasLoops;
+  bool useSafepointGc = vmSafepointBridgeSupported() && !vm.diskCache.enabled() && info.needsGcFrame &&
+                        !gcRootRegs.empty() && !info.hasAnyCall;
+  if (useSafepointGc) {
+    for (const auto& kv : allInfo)
+      if (kv.second.hasAnyCall) {
+        useSafepointGc = false;
+        break;
+      }
+  }
+  bool lazyNumGc = info.needsGcFrame && !gcRootRegs.empty() && !fn->hasLoops && !useSafepointGc;
   std::vector<std::vector<u32>> numLiveAt, numLiveIn;
   if (info.needsGcFrame && !gcRootRegs.empty()) {
     numLiveAt = computeLiveRegs(fn, false, &numLiveIn);
@@ -22121,7 +22152,7 @@ struct NumRegFn {
       if (cnt > maxRoots)
         maxRoots = cnt;
     }
-    if (maxRoots > 0) {
+    if (maxRoots > 0 && !useSafepointGc) {
       gcFrameSlot = B.slot(entry, (u32)sizeof(VmGcFrame));
       rootBufSlot = B.slot(entry, maxRoots * 8);
       if (!lazyNumGc)
@@ -23045,6 +23076,53 @@ struct NumRegFn {
       }
     }
     return idx;
+  };
+  auto collectNumSpRoots = [&](Block* b, size_t pc, std::initializer_list<Inst*> extra = {}) -> std::vector<Inst*> {
+    std::vector<Inst*> roots;
+    if (!useSafepointGc || pc >= numLiveIn.size())
+      return roots;
+    auto pushU = [&](Inst* v) {
+      if (!v)
+        return;
+      for (Inst* ex : roots)
+        if (ex == v)
+          return;
+      roots.push_back(v);
+    };
+    for (u32 r : numLiveIn[pc]) {
+      if (pc < info.regKindAt.size()) {
+        u8 rk = info.regKindAt[pc][r];
+        if (rk == RK_TBL && tblS[r])
+          pushU(ldT(b, r));
+        else if (rk == RK_ANY && anyS[r])
+          pushU(ldA(b, r));
+      } else {
+        if (tblS[r])
+          pushU(ldT(b, r));
+        if (anyS[r])
+          pushU(ldA(b, r));
+      }
+    }
+    for (Inst* e : extra)
+      pushU(e);
+    return roots;
+  };
+  auto emitNumSafepoint = [&](Block* b, size_t pc, const std::vector<Inst*>& roots) {
+    if (!useSafepointGc)
+      return;
+    Inst* sp = f->emitEnd(b, Op::Safepoint, IT_VOID);
+    sp->imm = (i64)pc;
+    for (Inst* r : roots)
+      addArg(sp, r);
+  };
+  auto callSpHost4 = [&](Block* b, size_t pc, void* fnPtr, Inst* a0, Inst* a1, Inst* a2, Inst* a3,
+                         std::initializer_list<Inst*> extra = {}) -> Inst* {
+    std::vector<Inst*> spRoots = collectNumSpRoots(b, pc, extra);
+    Inst* z = B.cW(b, 0);
+    Inst* r = H.call6(B, b, HID_SP_CALL4, a0 ? a0 : z, a1 ? a1 : z, a2 ? a2 : z, a3 ? a3 : z,
+                      B.cW(b, (i64)(uintptr_t)fnPtr), B.cW(b, (i64)(uintptr_t)&vm.safepointTop));
+    emitNumSafepoint(b, pc, spRoots);
+    return r;
   };
   auto flushNumRoots = [&](Block* b, size_t pc) __attribute__((noinline)) {
     if (!gcFrameSlot || lazyNumGc)
@@ -26639,10 +26717,14 @@ struct NumRegFn {
     } else if (bc.op == OP_SETUPVAL) {
       B.st(cur, B.upvalLoc(cur, clArg, bc.b), ldN(cur, bc.a), TC_UV_VAL);
     } else if (bc.op == OP_NEWTABLE) {
-      flushNumRoots(cur, pc);
-      Inst* prevG = pushLazyNumRoots(cur, pc);
-      stT(cur, bc.a, H.call1(B, cur, HID_NEW_TBL, vmArg));
-      popLazyNumRoots(cur, prevG);
+      if (useSafepointGc) {
+        stT(cur, bc.a, callSpHost4(cur, pc, (void*)&hostNewTbl, vmArg, nullptr, nullptr, nullptr));
+      } else {
+        flushNumRoots(cur, pc);
+        Inst* prevG = pushLazyNumRoots(cur, pc);
+        stT(cur, bc.a, H.call1(B, cur, HID_NEW_TBL, vmArg));
+        popLazyNumRoots(cur, prevG);
+      }
       if (privArrS[bc.a]) {
         B.stW(cur, privArrS[bc.a], B.cW(cur, 0));
         B.stW(cur, privLenS[bc.a], B.cW(cur, 0));
@@ -26679,25 +26761,65 @@ struct NumRegFn {
         B.stOff(fast, inl, (i64)cnt * 8, loadElemBoxed(fast, fn->code[pc - 1].a, info.setListKind[pc + 1]), elemTc);
       stT(fast, bc.a, B.binC(fast, Op::Or, tp, (i64)TAG_TBL));
       B.br(fast, mrg);
-      flushNumRoots(slow, pc);
-      Inst* prevG = pushLazyNumRoots(slow, pc);
       Inst* slowT = nullptr;
-      if (totalCnt == 1) {
-        slowT = H.call2(B, slow, HID_NEW_ARR1, vmArg, loadElemBoxed(slow, src, ek[0]));
-      } else if (totalCnt == 3) {
-        Inst* e0 = loadElemBoxed(slow, src, ek[0]);
-        Inst* e1 = loadElemBoxed(slow, src + 1u, ek[1]);
-        Inst* e2 = fuseSetList ? loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1])
-                               : loadElemBoxed(slow, src + 2u, ek[2]);
-        slowT = H.call4(B, slow, HID_NEW_ARR3, vmArg, e0, e1, e2);
+      if (useSafepointGc) {
+        if (totalCnt == 1) {
+          Inst* e0 = loadElemBoxed(slow, src, ek[0]);
+          slowT = callSpHost4(slow, pc, (void*)&hostNewArr1, vmArg, e0, nullptr, nullptr, {e0});
+        } else if (totalCnt == 3) {
+          Inst* e0 = loadElemBoxed(slow, src, ek[0]);
+          Inst* e1 = loadElemBoxed(slow, src + 1u, ek[1]);
+          Inst* e2 = fuseSetList ? loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1])
+                                 : loadElemBoxed(slow, src + 2u, ek[2]);
+          slowT = callSpHost4(slow, pc, (void*)&hostNewArr3, vmArg, e0, e1, e2, {e0, e1, e2});
+        } else {
+          std::vector<Inst*> elems;
+          for (u32 k = 0; k < cnt; k++) {
+            Inst* ev = loadElemBoxed(slow, src + k, ek[k]);
+            B.stWOff(slow, retBufSlot, (i64)k * 8, ev);
+            elems.push_back(ev);
+          }
+          if (fuseSetList) {
+            Inst* ev = loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1]);
+            B.stWOff(slow, retBufSlot, (i64)cnt * 8, ev);
+            elems.push_back(ev);
+          }
+          std::vector<Inst*> spRoots = collectNumSpRoots(slow, pc);
+          for (Inst* ev : elems) {
+            bool dup = false;
+            for (Inst* ex : spRoots)
+              if (ex == ev) {
+                dup = true;
+                break;
+              }
+            if (!dup)
+              spRoots.push_back(ev);
+          }
+          Inst* z = B.cW(slow, 0);
+          slowT = H.call6(B, slow, HID_SP_CALL4, vmArg, retBufSlot, B.cW(slow, totalCnt), z,
+                          B.cW(slow, (i64)(uintptr_t)&hostNewArrN), B.cW(slow, (i64)(uintptr_t)&vm.safepointTop));
+          emitNumSafepoint(slow, pc, spRoots);
+        }
       } else {
-        for (u32 k = 0; k < cnt; k++)
-          B.stWOff(slow, retBufSlot, (i64)k * 8, loadElemBoxed(slow, src + k, ek[k]));
-        if (fuseSetList)
-          B.stWOff(slow, retBufSlot, (i64)cnt * 8, loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1]));
-        slowT = H.call3(B, slow, HID_NEW_ARRN, vmArg, retBufSlot, B.cW(slow, totalCnt));
+        flushNumRoots(slow, pc);
+        Inst* prevG = pushLazyNumRoots(slow, pc);
+        if (totalCnt == 1) {
+          slowT = H.call2(B, slow, HID_NEW_ARR1, vmArg, loadElemBoxed(slow, src, ek[0]));
+        } else if (totalCnt == 3) {
+          Inst* e0 = loadElemBoxed(slow, src, ek[0]);
+          Inst* e1 = loadElemBoxed(slow, src + 1u, ek[1]);
+          Inst* e2 = fuseSetList ? loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1])
+                                 : loadElemBoxed(slow, src + 2u, ek[2]);
+          slowT = H.call4(B, slow, HID_NEW_ARR3, vmArg, e0, e1, e2);
+        } else {
+          for (u32 k = 0; k < cnt; k++)
+            B.stWOff(slow, retBufSlot, (i64)k * 8, loadElemBoxed(slow, src + k, ek[k]));
+          if (fuseSetList)
+            B.stWOff(slow, retBufSlot, (i64)cnt * 8, loadElemBoxed(slow, fn->code[pc - 1].a, info.setListKind[pc + 1]));
+          slowT = H.call3(B, slow, HID_NEW_ARRN, vmArg, retBufSlot, B.cW(slow, totalCnt));
+        }
+        popLazyNumRoots(slow, prevG);
       }
-      popLazyNumRoots(slow, prevG);
       stT(slow, bc.a, slowT);
       B.br(slow, mrg);
       cur = mrg;
@@ -27164,13 +27286,19 @@ struct NumRegFn {
               stT(cur, k, newArgs[k]);
           B.br(cur, bmap[0]);
         } else {
+          std::vector<Inst*> spRoots;
+          if (useSafepointGc && !cs.isTail && (ci.needsGcFrame || ci.hasAnyCall))
+            spRoots = collectNumSpRoots(cur, pc);
           if (ci.needsGcFrame || ci.hasAnyCall)
             flushNumRoots(cur, pc);
           Inst* prevG = (ci.needsGcFrame || ci.hasAnyCall) ? pushLazyNumRoots(cur, pc) : nullptr;
-          std::vector<Inst*> ca = {vmArg, B.cW(cur, (i64)(uintptr_t)cs.calleeCl)};
+          Inst* calleeClV = (ce == fn && vm.diskCache.enabled()) ? clArg : B.cW(cur, (i64)(uintptr_t)cs.calleeCl);
+          std::vector<Inst*> ca = {vmArg, calleeClV};
           for (u32 k = 0; k < ce->nparams; k++)
             ca.push_back(ci.paramKind[k] == RK_NUM ? (ci.intSig ? ldI(cur, argR(k)) : ldN(cur, argR(k))) : ldT(cur, argR(k)));
           Inst* call = B.callVec(cur, numIdx.at(ce), (ci.intSig || ci.retIsTbl) ? IT_W : IT_F64, ca);
+          if (useSafepointGc && !cs.isTail && (ci.needsGcFrame || ci.hasAnyCall))
+            emitNumSafepoint(cur, pc, spRoots);
           popLazyNumRoots(cur, prevG);
           if (cs.isTail) {
             if ((!gcFrameSlot || lazyNumGc) && !prevG && info.intSig == ci.intSig && info.retIsTbl == ci.retIsTbl && !info.retIsVoid)
@@ -27465,9 +27593,13 @@ struct NumRegFn {
   }
 }
 
-[[gnu::cold]] static void emitNumericWrapperGuards(VM& vm, IRBuilder& B, Block*& cur, Block* fb, Inst* clA, LuaClosure* cl,
-                                                   const NumInfo& info, const std::unordered_map<LuaProto*, NumInfo>& allInfo) {
-  B.guard(cur, B.cmpC(cur, Op::Eq, B.ldPtr(cur, &vm.anyArithMeta, TC_VM_EPOCH, 1), 0), fb);
+[[gnu::cold]] static void emitNumericWrapperGuards(VM& vm, IRBuilder& B, Block*& cur, Block* fb, Inst* vmA, Inst* clA,
+                                                   LuaClosure* cl, const NumInfo& info,
+                                                   const std::unordered_map<LuaProto*, NumInfo>& allInfo) {
+  Inst* amV = vm.diskCache.enabled()
+                  ? B.ldOff(cur, vmA, (i64)((uintptr_t)&vm.anyArithMeta - (uintptr_t)&vm), IT_W, TC_VM_EPOCH, 1, false)
+                  : B.ldPtr(cur, &vm.anyArithMeta, TC_VM_EPOCH, 1);
+  B.guard(cur, B.cmpC(cur, Op::Eq, amV, 0), fb);
   if (info.needsSingleCl)
     B.guard(cur, B.cmpC(cur, Op::Eq, clA, (i64)(uintptr_t)cl), fb);
   std::unordered_map<u32, u64> gg;
@@ -27563,17 +27695,23 @@ static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
   return numIdx;
 }
 
-static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, const NumInfo& info, Inst* call) {
+static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, Inst* vmA, const NumInfo& info, Inst* call) {
+  auto stNret = [&](i64 n) {
+    if (vm.diskCache.enabled())
+      B.stOff(cur, vmA, (i64)((uintptr_t)&vm.nret - (uintptr_t)&vm), B.cW(cur, n), TC_VM_STATE, 4);
+    else
+      B.stPtr(cur, &vm.nret, B.cW(cur, n), TC_VM_STATE, 4);
+  };
   if (info.retIsVoid) {
-    B.stPtr(cur, &vm.nret, B.cW(cur, 0), TC_VM_STATE, 4);
+    stNret(0);
     B.ret(cur, B.cW(cur, (i64)TAG_NIL));
   } else if (info.retIsTbl) {
-    B.stPtr(cur, &vm.nret, B.cW(cur, 1), TC_VM_STATE, 4);
+    stNret(1);
     B.ret(cur, call);
   } else if (info.hasMultiRet) {
     B.ret(cur, B.bitcastW(cur, call));
   } else {
-    B.stPtr(cur, &vm.nret, B.cW(cur, 1), TC_VM_STATE, 4);
+    stNret(1);
     B.ret(cur, B.bitcastW(cur, call));
   }
 }
@@ -27588,7 +27726,7 @@ static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, const NumInfo& info
   fbCall->aux |= CALL_TAIL;
   B.ret(fb, fbCall);
 
-  emitNumericWrapperGuards(vm, B, cur, fb, clA, cl, info, allInfo);
+  emitNumericWrapperGuards(vm, B, cur, fb, vmA, clA, cl, info, allInfo);
   if (fn->nparams)
     B.guard(cur, B.cmp(cur, Op::LeU, B.cW(cur, fn->nparams), nargs), fb);
   for (size_t u = 0; u < fn->upvalDescs.size(); u++)
@@ -27638,7 +27776,7 @@ static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, const NumInfo& info
   if (hasOsrParam)
     ca.push_back(B.cW(cur, 0));
   Inst* call = B.callVec(cur, numIdx, info.retIsTbl ? IT_W : IT_F64, ca);
-  emitNumWrapRet(vm, B, cur, info, call);
+  emitNumWrapRet(vm, B, cur, vmA, info, call);
 }
 
 [[gnu::cold]] static void emitNumOsrWrapper(VM& vm, IRFunc* f, LuaProto* fn, LuaClosure* cl, const NumInfo& info,
@@ -27649,7 +27787,7 @@ static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, const NumInfo& info
   Inst *vmA = B.arg(cur, 0, IT_W), *clA = B.arg(cur, 1, IT_W), *regP = B.arg(cur, 2, IT_W);
   B.ret(fb, H.call6(B, fb, HID_DEOPT, vmA, clA, regP, B.cW(fb, osrHeadPc), B.cW(fb, 0), B.cW(fb, -1)));
 
-  emitNumericWrapperGuards(vm, B, cur, fb, clA, cl, info, allInfo);
+  emitNumericWrapperGuards(vm, B, cur, fb, vmA, clA, cl, info, allInfo);
   for (size_t u = 0; u < fn->upvalDescs.size(); u++)
     if ((info.allUpvalsRuntime || fn->upvalDescs[u].mutated || !cl || fn->singleClosure != cl) &&
         !(u < info.uvIsGuardedFn.size() && info.uvIsGuardedFn[u]))
@@ -27672,7 +27810,7 @@ static void emitNumWrapRet(VM& vm, IRBuilder& B, Block* cur, const NumInfo& info
     ca.push_back(info.paramKind[p] == RK_NUM ? B.cF(cur, 0.0) : B.cW(cur, (i64)TAG_NIL));
   ca.push_back(regP);
   Inst* call = B.callVec(cur, numIdx, info.retIsTbl ? IT_W : IT_F64, ca);
-  emitNumWrapRet(vm, B, cur, info, call);
+  emitNumWrapRet(vm, B, cur, vmA, info, call);
 }
 
 // ── General Fast SSA Emitter (ICs, Batch Inlining, NaN-Box Fast Paths, GC) ─
@@ -30305,8 +30443,13 @@ struct ExtJitSym {
           auto bit = batchMap.find(cp);
           if (bit != batchMap.end() && bit->second.fixedArity) {
             if (bbProtoEpoch != e.epoch) {
-              Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
-              B.guard(cur, B.cmpC(cur, Op::Eq, ep, (i64)e.epoch), getDeopt(pc));
+              const void* wp = (!vm.diskCache.enabled() && e.epoch == vm.protoEpoch) ? vm.protoWatch.currentAddr() : nullptr;
+              if (wp) {
+                vmEmitWatchGuard(f, cur, wp, getDeopt(pc));
+              } else {
+                Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
+                B.guard(cur, B.cmpC(cur, Op::Eq, ep, (i64)e.epoch), getDeopt(pc));
+              }
             }
             if (hasSelfTailLoop && isTailOp && cp == fn && cp->singleClosure == asClosure(e.cachedVal)) {
               std::vector<Inst*> na;
@@ -30512,11 +30655,18 @@ struct ExtJitSym {
       }
     }
     if (epOk && sharedEp != 0) {
-      Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
-      B.guard(cur, B.cmpC(cur, Op::Eq, ep, (i64)sharedEp), getDeopt(0));
-      if (osrEntryB) {
-        Inst* oep = B.ldPtr(osrEntryB, &vm.protoEpoch, TC_VM_EPOCH, 4);
-        B.guard(osrEntryB, B.cmpC(osrEntryB, Op::Eq, oep, (i64)sharedEp), getDeopt((size_t)osrHeadPc));
+      const void* wp = (!vm.diskCache.enabled() && sharedEp == vm.protoEpoch) ? vm.protoWatch.currentAddr() : nullptr;
+      if (wp) {
+        vmEmitWatchGuard(f, cur, wp, getDeopt(0));
+        if (osrEntryB)
+          vmEmitWatchGuard(f, osrEntryB, wp, getDeopt((size_t)osrHeadPc));
+      } else {
+        Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
+        B.guard(cur, B.cmpC(cur, Op::Eq, ep, (i64)sharedEp), getDeopt(0));
+        if (osrEntryB) {
+          Inst* oep = B.ldPtr(osrEntryB, &vm.protoEpoch, TC_VM_EPOCH, 4);
+          B.guard(osrEntryB, B.cmpC(osrEntryB, Op::Eq, oep, (i64)sharedEp), getDeopt((size_t)osrHeadPc));
+        }
       }
       entryProtoEpoch = sharedEp;
       bbProtoEpoch = sharedEp;
@@ -32046,8 +32196,13 @@ struct ExtJitSym {
           Block* mrg = (useDeopt || isTailRet) ? nullptr : B.nb();
           if (!(hasGenK[pc][bc.a] && genKVal[pc][bc.a] == valCFunc(CF_SETMETATABLE)))
             B.guard(cur, B.cmpC(cur, Op::Eq, callee, (i64)valCFunc(CF_SETMETATABLE)), slow);
-          if (bbProtoEpoch != vm.protoEpoch)
-            B.guard(cur, B.cmpC(cur, Op::Eq, B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4), (i64)vm.protoEpoch), slow);
+          if (bbProtoEpoch != vm.protoEpoch) {
+            const void* wp = (useDeopt && !vm.diskCache.enabled()) ? vm.protoWatch.currentAddr() : nullptr;
+            if (wp)
+              vmEmitWatchGuard(f, cur, wp, slow);
+            else
+              B.guard(cur, B.cmpC(cur, Op::Eq, B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4), (i64)vm.protoEpoch), slow);
+          }
           Inst* obj = ld(cur, bc.a + 1u);
           Inst* tp = knownTbl[bc.a + 1u].ptr;
           B.stOff(cur, tp, (i64)offsetof(TableHdr, metatable), B.cW(cur, (i64)(uintptr_t)mt), TC_TBL_META);
@@ -32858,8 +33013,13 @@ struct ExtJitSym {
       if (pos >= cb->insts.n)
         continue;
       Block* after = f->newBlock(nullptr);
+      Inst* callSp = nullptr;
       for (u32 k = pos + 1; k < cb->insts.n; k++) {
         Inst* mv = cb->insts[k];
+        if (!callSp && k == pos + 1 && mv->op == Op::Safepoint) {
+          callSp = mv;
+          continue;
+        }
         mv->bb = after;
         after->insts.push(mv);
       }
@@ -32961,6 +33121,20 @@ struct ExtJitSym {
               continue;
             for (Inst* oa : oi.args)
               addArg(ni, iMap[oa]);
+            if (oi.op == Op::Safepoint && callSp) {
+              for (Inst* ca : callSp->args) {
+                if (ca == c)
+                  continue;
+                bool dup = false;
+                for (Inst* ex : ni->args)
+                  if (ex == ca) {
+                    dup = true;
+                    break;
+                  }
+                if (!dup)
+                  addArg(ni, ca);
+              }
+            }
           }
         }
       }
@@ -33001,6 +33175,8 @@ struct ExtJitSym {
         }
         replaceAllUses(c, res);
       }
+      if (callSp)
+        killInst(callSp);
       killInst(c);
     }
     workCalls = std::move(nextCalls);
@@ -33065,7 +33241,7 @@ struct ExtJitSym {
     return;
   IRBuilder B{f};
   Block* ovfB = B.nb();
-  H.call2(B, ovfB, HID_STACK_OVERFLOW, vmArg, B.cW(ovfB, (i64)(uintptr_t)proto));
+  H.call2(B, ovfB, HID_STACK_OVERFLOW, vmArg, vm.diskCache.enabled() ? B.cW(ovfB, 0) : B.cW(ovfB, (i64)(uintptr_t)proto));
   B.ret(ovfB, f->retTy == IT_F64 ? B.cF(ovfB, 0.0) : B.cW(ovfB, (i64)TAG_NIL));
   Inst* spSlot = vm.stackLimit ? B.slot(b0, 8, 8) : nullptr;
   // Move spSlot right after Op::Arg instructions at the start of b0 (before b0's terminator!)
@@ -33101,7 +33277,10 @@ struct ExtJitSym {
     cb->succs.clear();
 
     if (spSlot) {
-      B.condBr(cb, B.cmpC(cb, Op::LtU, spSlot, (i64)vm.stackLimit), ovfB, contB, VM_PROB_UNLIKELY);
+      Inst* limV = vm.diskCache.enabled()
+                       ? B.ldOff(cb, vmArg, (i64)((uintptr_t)&vm.stackLimit - (uintptr_t)&vm), IT_W, TC_VM_STATE, kVmPtrSz, false)
+                       : B.cW(cb, (i64)vm.stackLimit);
+      B.condBr(cb, B.cmp(cb, Op::LtU, spSlot, limV), ovfB, contB, VM_PROB_UNLIKELY);
       c->bb = contB;
       contB->insts.push(c);
     } else {
@@ -34152,7 +34331,23 @@ struct ExtJitSym {
   StrBuf err;
   JitCodeCache* dstCache = codeArenas.forOpt(opt);
   bool compiledOk = false;
-  if (useTier1Fast) {
+  if (diskCache.enabled()) {
+    static const char* const kSafeLuaSyms[] = {
+        "lua_pow", "lua_sin", "lua_cos", "lua_tonum", "lua_gettable_num", "lua_settable_num",
+        "lua_settable_int", "lua_try_promote_int", "lua_gettable_val", "lua_settable_val",
+        "lua_len_num", "lua_ensure_numlen", "lua_ensure_boollen", "lua_newtable", "lua_newarr1",
+        "lua_newarr3", "lua_newarrn", "lua_tbl_grow_num", "lua_tbl_grow_bool", "lua_stack_overflow",
+        "lua_call_interp", "__rv_floor"};
+    std::unordered_set<Sym> safeSyms;
+    for (const char* sn : kSafeLuaSyms)
+      safeSyms.insert(strtab.intern(sn));
+    bool reloc = VmDiskCache::isModuleRelocatable(M, safeSyms);
+    if (reloc) {
+      uint64_t kh = VmDiskCache::hashIRModule(M, *target, opt, &syms);
+      compiledOk = diskCache.compileOrLoad("lua", kh, M, *target, opt, *img, o, &err, &syms, nullptr, dstCache, true);
+    }
+  }
+  if (!compiledOk && useTier1Fast) {
     if (IRFunc* sf = vmFindSingleDefinedFunc(M))
       compiledOk = vmCompileSingleFunc(compileCache, M, sf, *img, -2, &syms, dstCache, &o, true, true, &err);
   }
@@ -34162,6 +34357,8 @@ struct ExtJitSym {
     std::fprintf(stderr, "luajit: JIT failed for '%s': %s\n", root->name.c_str(), err.c_str());
     return nullptr;
   }
+  safepoints.registerImage(*img, o);
+  trapScope.registerImage(*img, o);
   u8 installedTier = isDecisionTree ? 3 : ((useTier1Fast || opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3));
   for (auto& e : entries)
     if (void* p = img->lookup(o, e.second.c_str())) {
@@ -34942,7 +35139,7 @@ struct ExtJitSym {
   Inst* outBuf = liveOutRegs.size() > 1 ? B.slot(cur, (u32)liveOutRegs.size() * 8) : nullptr;
   B.ret(fb, B.cW(fb, 0));
   const NumInfo& oinfo = allInfo[osr];
-  emitNumericWrapperGuards(*this, B, cur, fb, clA, cl, oinfo, allInfo);
+  emitNumericWrapperGuards(*this, B, cur, fb, vmA, clA, cl, oinfo, allInfo);
   for (auto& cf : constFnRegs) {
     Inst* raw = B.ldWOff(cur, regP, (i64)cf.first * 8);
     B.guard(cur, B.cmpC(cur, Op::Eq, raw, (i64)cf.second), fb);

@@ -156,6 +156,14 @@ bool jitPatchRel32(void* site, void* target);
 // Supports dual-mapped W^X code caches where rwSite != rxSite, with icache flush on ARM64.
 bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget);
 
+// Thread-safe, non-fatal in-process IR -> Obj compilation (before linking/loading into JitImage).
+bool jitCompileIRToObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, StrBuf* err = nullptr);
+
+// Thread-safe, non-fatal in-process Obj -> JitImage linking/loading (for cached relocatable Objs).
+bool jitLoadObj(Obj& o, Target& T, bool debug, JitImage& img, StrBuf* err = nullptr,
+                const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr,
+                JitCodeCache* cache = nullptr);
+
 // Thread-safe, non-fatal in-process IR -> JitImage compilation.
 // Returns true on success; on failure writes diagnostics to err (if non-null) and returns false.
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err = nullptr,

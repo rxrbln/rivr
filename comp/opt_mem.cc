@@ -3552,9 +3552,19 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     return true;
   };
 
+  Vec<u8> isTrapTgt;
+  if (f->hasTraps) {
+    isTrapTgt.assign(f->blocks.n, 0);
+    for (Block* tb : f->blocks)
+      for (Inst* ti : tb->insts)
+        if (!ti->dead && (ti->op == Op::LoadTrap || ti->op == Op::StoreTrap) && ti->tgt[0])
+          isTrapTgt[ti->tgt[0]->id] = 1;
+  }
+  auto isPadBlk = [&](const Block* bk) -> bool { return bk->isEhPad || (isTrapTgt.n && isTrapTgt[bk->id]); };
+
   auto visit = [&](Block* b) {
     // what the blocks between the dominator and b overwrite
-    if (b->isEhPad)
+    if (isPadBlk(b))
       pad();
     if (b->id && live) {
       Vec<Block*>& work = scrBlocks;
@@ -3569,7 +3579,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       from(b);
       for (u32 k = 0; k < work.n && live; k++) {
         at = work[k];
-        if (at->isEhPad)
+        if (isPadBlk(at))
           pad();
         if (blkMem[at->id].flags & (BM_STORE | BM_CALL | BM_VOL | BM_SLOTEND))
           for (u32 q = first[at->id]; q < first[at->id + 1]; q++)
@@ -3581,7 +3591,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     // Existing-phi load availability: if every predecessor of join block b
     // leaves a dominating address holding the corresponding incoming value of
     // an existing Phi p, then memory at that address holds p on entry to b.
-    if (apply && !b->isEhPad && b->preds.n >= 2 && b->preds.n <= 8 && b->insts.n && b->insts[0]->op == Op::Phi) {
+    if (apply && !isPadBlk(b) && b->preds.n >= 2 && b->preds.n <= 8 && b->insts.n && b->insts[0]->op == Op::Phi) {
       auto clobbersPhiLoad = [&](const MemOp& xm, Inst* l0, const MemOp& lm, Block* cur) -> bool {
         Inst* mi = xm.i;
         if (mi->dead || xm.noop)
@@ -3648,7 +3658,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
           bool edgeOk = false;
           Block* cur = pr;
           for (u32 hop = 0; hop < 4 && cur; hop++) {
-            if (cur->isEhPad)
+            if (isPadBlk(cur))
               break;
             bool found = false, clob = false;
             u32 q0 = first[cur->id], q1 = first[cur->id + 1];

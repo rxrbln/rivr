@@ -855,6 +855,7 @@ void JSRuntime::markShapeObjSlotPoly(u32 sid, u32 slot) {
   }
   if (__builtin_expect(!victims.empty(), 0)) {
     protoEpoch++;
+    protoWatch.invalidate();
     invalidateProtos(victims);
   }
 }
@@ -876,6 +877,7 @@ void JSRuntime::invalidateObjSlotTarget(u32 targetSid) {
     objTargetProtoDeps.erase(pit);
     if (!victims.empty()) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(victims);
     }
   }
@@ -4242,6 +4244,7 @@ void JSRuntime::markShapeNonNum(u32 sid, u64 bits) {
       shapeGuardEpoch++;
     if (__builtin_expect(!numVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(numVictims);
     }
     bumpObjMetaEpoch();
@@ -4283,6 +4286,7 @@ void JSRuntime::markShapeNonNumExt(u32 sid, u32 wi, u64 bits) {
     numFieldEpoch++;
     if (__builtin_expect(!numVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(numVictims);
     }
     bumpObjMetaEpoch();
@@ -4333,6 +4337,7 @@ void JSRuntime::markShapeNonBool(u32 sid, u64 bits) {
   if (bumped) {
     if (__builtin_expect(!boolVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(boolVictims);
     }
     bumpObjMetaEpoch();

@@ -21,13 +21,16 @@
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
+#include "examples/vm/vm_diskcache.h"
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
+#include "examples/vm/vm_safepoint.h"
 #include "examples/vm/vm_slab.h"
 #include "examples/vm/vm_vrtl_jit.h"
 #include "examples/vm/vm_timezone.h"
 #include "examples/vm/vm_whatwg_url.h"
 #include "examples/vm/vm_url.h"
+#include "examples/vm/vm_watchpoint.h"
 #include "examples/vm/vm_zlib.h"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -3237,6 +3240,10 @@ struct JSRuntime : JSIntrinsics {
   VmCodeArenas codeArenas;
   VmCompileCache compileCache;
   VmAsyncJit asyncJit;
+  VmWatchEpoch protoWatch;
+  VmTrapScope trapScope;
+  VmDiskCache diskCache;
+  VmProfile diskProf;
   std::atomic<u64> asyncSubmitted{0};
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
@@ -4288,6 +4295,7 @@ struct JSRuntime : JSIntrinsics {
   void invalidateProtoWatched();
   inline void bumpProtoEpochProp(u32 pid) {
     protoEpoch++;
+    protoWatch.invalidate();
     u32 st = pid & (PROTO_PROP_EPOCHS - 1u);
     protoPropEpoch[st]++;
     if (pid == propSymIterator || pid == propNext)
@@ -4297,6 +4305,7 @@ struct JSRuntime : JSIntrinsics {
   }
   inline void bumpProtoEpochAll() {
     protoEpoch++;
+    protoWatch.invalidate();
     for (u32 i = 0; i < PROTO_PROP_EPOCHS; i++)
       protoPropEpoch[i]++;
     seqPlain = 0;
@@ -4441,6 +4450,7 @@ struct JSRuntime : JSIntrinsics {
     c.img = &img;
     c.obj = &obj;
     jitCodeAt[(uintptr_t)img.base] = &c;
+    trapScope.registerImage(img, obj);
   }
   // For tests: the code of the compiler threads is taken at each n-th question for it, whatever time it needs
   u32 jitPace = 0, jitAsked = 0;

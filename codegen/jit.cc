@@ -1793,6 +1793,45 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
 
 bool jitPatchRel32(void* site, void* target) { return jitPatchBranch(site, site, target); }
 
+bool jitCompileIRToObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, StrBuf* err) {
+  struct Guard {
+    Target& T;
+    bool jit;
+    ~Guard() {
+      T.jit = jit;
+      clearFatalTrap();
+    }
+  } guard{T, T.jit};
+  T.jit = true;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, err);
+  if (setjmp(jb) != 0)
+    return false;
+  compileIR(M, T, opt, o, false);
+  return !M.stopped();
+}
+
+bool jitLoadObj(Obj& o, Target& T, bool debug, JitImage& img, StrBuf* err, const Vec<JitSym>* hostSyms,
+                const Vec<const char*>* needed, JitCodeCache* cache) {
+  struct Guard {
+    Target& T;
+    bool jit;
+    ~Guard() {
+      T.jit = jit;
+      clearFatalTrap();
+    }
+  } guard{T, T.jit};
+  T.jit = true;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, err);
+  if (setjmp(jb) != 0)
+    return false;
+  img.load(o, T, debug, needed, hostSyms, cache);
+  return true;
+}
+
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
                   const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache,
                   const JitSymTable* symTab) {

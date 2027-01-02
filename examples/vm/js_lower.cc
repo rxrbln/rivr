@@ -5601,10 +5601,17 @@
             rt.watchAllProto();
         }
       } else {
-        Block* bEp = f->newBlock(nullptr);
-        Inst* curEp = ldVal(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), TC_EPOCH);
-        condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kVal(f, initB, (i64)hoistProtoEpochSnap)), bEp, bBail, 999);
-        initB = bEp;
+        const void* wp = (!rt.diskCache.enabled() && !inl && !selfIn && hoistProtoEpochSnap == rt.protoEpoch)
+                             ? rt.protoWatch.currentAddr()
+                             : nullptr;
+        if (wp) {
+          vmEmitWatchGuard(f, initB, wp, bBail);
+        } else {
+          Block* bEp = f->newBlock(nullptr);
+          Inst* curEp = ldVal(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), TC_EPOCH);
+          condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kVal(f, initB, (i64)hoistProtoEpochSnap)), bEp, bBail, 999);
+          initB = bEp;
+        }
       }
     }
   }
@@ -5759,8 +5766,18 @@
       }
     }
     if (!inl && entryPc == 0 && needsStackCheck && rt.cStackLimit && argBuf) {
-      if (callsDirectly(jf))
-        VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
+      if (callsDirectly(jf)) {
+        if (rt.diskCache.enabled()) {
+          Inst* limV = ldOffPtr(f, initB, rtA, (i64)((uintptr_t)&rt.cStackLimit - (uintptr_t)&rt), TC_GC_STATE);
+          Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
+          condBr(f, initB, bin(f, initB, Op::LtU, IT_W, argBuf, limV), bErr, bOk, VM_PROB_UNLIKELY);
+          callH(f, bErr, getH(H_THROW_CONST), {rtA, kW(f, bErr, 2)});
+          f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc)->imm = RET_NEVER;
+          initB = bOk;
+        } else {
+          VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
+        }
+      }
     }
     dropOsrLocals(initB);
     if (tryFrame && singleTry == UINT32_MAX)
@@ -6153,10 +6170,17 @@
               rt.watchAllProto();
           }
         } else {
-          Block* bNext = f->newBlock(nullptr);
-          Inst* curEp = ldVal(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), TC_EPOCH);
-          condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kVal(f, initB, (i64)hoistProtoEpochSnap)), bNext, bHoistSlow, 999);
-          initB = bNext;
+          const void* wp = (!rt.diskCache.enabled() && !inl && !selfIn && hoistProtoEpochSnap == rt.protoEpoch)
+                               ? rt.protoWatch.currentAddr()
+                               : nullptr;
+          if (wp) {
+            vmEmitWatchGuard(f, initB, wp, bHoistSlow);
+          } else {
+            Block* bNext = f->newBlock(nullptr);
+            Inst* curEp = ldVal(f, initB, kW(f, initB, (i64)(uintptr_t)&rt.protoEpoch), TC_EPOCH);
+            condBr(f, initB, bin(f, initB, Op::Eq, IT_W, curEp, kVal(f, initB, (i64)hoistProtoEpochSnap)), bNext, bHoistSlow, 999);
+            initB = bNext;
+          }
         }
       }
       if (needTaEpGuard) {
@@ -6348,8 +6372,18 @@
       }
     }
     if (!inl && entryPc == 0 && needsStackCheck && rt.cStackLimit && argBuf) {
-      if (callsDirectly(jf))
-        VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
+      if (callsDirectly(jf)) {
+        if (rt.diskCache.enabled()) {
+          Inst* limV = ldOffPtr(f, initB, rtA, (i64)((uintptr_t)&rt.cStackLimit - (uintptr_t)&rt), TC_GC_STATE);
+          Block *bOk = f->newBlock(nullptr), *bErr = f->newBlock(nullptr);
+          condBr(f, initB, bin(f, initB, Op::LtU, IT_W, argBuf, limV), bErr, bOk, VM_PROB_UNLIKELY);
+          callH(f, bErr, getH(H_THROW_CONST), {rtA, kW(f, bErr, 2)});
+          f->emitEnd(bErr, Op::Ret, IT_VOID, IRFunc::zeroLoc)->imm = RET_NEVER;
+          initB = bOk;
+        } else {
+          VmIRBuilder{f}.emitStackCheck(initB, argBuf, rt.cStackLimit, getH(H_THROW_CONST), {rtA, kW(f, initB, 2)});
+        }
+      }
     }
     if (emitDeadline && !inl && needsStackCheck) {
       Inst* cntPtr = kW(f, initB, (i64)(uintptr_t)&rt.execTickCounter);
@@ -9293,6 +9327,17 @@ runUnswPass:
       u32 r = fillRoots(b, keepVst, extraVals);
       if (r == 0)
         return callH(f, b, hIdx, args, retTy);
+      if (rt.diskCache.enabled()) {
+        Inst* topA = bin(f, b, Op::Add, IT_W, rtA, kW(f, b, (i64)((uintptr_t)&rt.gcTop - (uintptr_t)&rt)));
+        Inst* prev = ldPtr(f, b, topA, TC_GC_STATE);
+        stOffPtr(f, b, gcFrameSlot, (i64)offsetof(VmGcFrame, prev), prev, TC_GC_STATE);
+        stOffPtr(f, b, gcFrameSlot, (i64)offsetof(VmGcFrame, slots), rootBufSlot, TC_GC_STATE);
+        stOffVal(f, b, gcFrameSlot, (i64)offsetof(VmGcFrame, count), kVal(f, b, (i64)r), TC_GC_STATE);
+        stPtr(f, b, topA, gcFrameSlot, TC_GC_STATE);
+        Inst* res = callH(f, b, hIdx, args, retTy);
+        stPtr(f, b, topA, prev, TC_GC_STATE);
+        return res;
+      }
       Inst* prev = VmIRBuilder{f}.emitGcFrameLink(b, &rt.gcTop, gcFrameSlot, rootBufSlot, (i64)r, TC_GC_STATE, TC_GC_STATE);
       Inst* res = callH(f, b, hIdx, args, retTy);
       VmIRBuilder{f}.emitGcFrameUnlink(b, &rt.gcTop, prev, TC_GC_STATE);
