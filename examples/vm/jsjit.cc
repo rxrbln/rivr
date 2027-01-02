@@ -18826,89 +18826,57 @@ static JSVal natObjectAssign(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return roots[0];
 }
+// HasOwnProperty for a property key, which is a symbol, a string or a number
 static bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
-  if (isTag(obj, TAG_OBJ)) {
+  const double num = isNum(key) ? asNum(key) : -1.0;
+  u32 idx = num >= 0.0 && num < (double)UINT32_MAX && num == (double)(u32)num ? (u32)num : UINT32_MAX, pid = UINT32_MAX;
+  const bool isObj = isTag(obj, TAG_OBJ);
+  if (isObj || idx == UINT32_MAX) {
+    pid = rt->propKeyId(key);
+    idx = rt->propArrIdx[pid];
+  }
+  const auto inStr = [&](JSString* s) { return idx != UINT32_MAX ? idx < rt->strU16Len(s) : pid == rt->propLength; };
+  if (isObj) {
     JSObject* o = asPtr<JSObject>(obj);
     if (o->flags & OBJ_PROXY)
-      return rt->proxyGetOwnPropDesc(o, isSym(key) ? key : fromPtr(TAG_STR, rt->newString(rt->toString(key)))) != JS_UNDEF;
-    u32 pid = rt->propKeyId(key);
-    if (rt->objHasOwn(o, pid))
-      return true;
-    if (rt->objHasOwnAcc(o, pid))
+      return rt->proxyGetOwnPropDesc(o, rt->propKeyToVal(pid)) != JS_UNDEF;
+    if (rt->objHasOwnAny(o, pid))
       return true;
     if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_HOST_NAMED)
       return rt->hostNamed(o, pid, nullptr);
-    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
-      JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;
-      if (isTag(bv, TAG_STR) && !isSym(key)) {
-        std::string ks = rt->toString(key);
-        if (ks == "length")
-          return true;
-        JSString* s = asPtr<JSString>(bv);
-        u32 slen = rt->strU16Len(s);
-        double d = strToNum(ks);
-        int64_t ii = (int64_t)d;
-        if (ii >= 0 && (double)ii == d && std::to_string(ii) == ks && (uint64_t)ii < slen)
-          return true;
-      }
-    }
+    if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX)
+      if (const JSVal prim = static_cast<JSPrimBox*>(o->nativeData)->val; isTag(prim, TAG_STR))
+        return inStr(asPtr<JSString>(prim));
     return false;
   }
+  if (isTag(obj, TAG_STR))
+    return inStr(asPtr<JSString>(obj));
   if (isTag(obj, TAG_ARR)) {
     JSArray* arr = asPtr<JSArray>(obj);
-    if (!isSym(key)) {
-      std::string ks = rt->toString(key);
-      if (ks == "length" && !(arr->flags & ARR_HOST_LIST))
-        return true;
-      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < arr->len && !rt->isArrHole(arr, idx))
-        return true;
-    }
-    if (arr->flags & ARR_RE_MATCH) {
-      u32 pid = rt->propKeyId(key);
-      if (pid == rt->propIndex || pid == rt->propInput || pid == rt->propGroups)
-        return true;
-    } else if (arr->flags & ARR_HAS_PROPS) {
-      if (arr->propsObj && rt->objHasOwnAny(arr->propsObj, rt->propKeyId(key)))
-        return true;
-    }
-    return false;
+    if (idx != UINT32_MAX)
+      return idx < arr->len && !rt->isArrHole(arr, idx);
+    if (pid == rt->propLength)
+      return !(arr->flags & ARR_HOST_LIST);
+    if (arr->flags & ARR_RE_MATCH)
+      return pid == rt->propIndex || pid == rt->propInput || pid == rt->propGroups;
+    return (arr->flags & ARR_HAS_PROPS) && arr->propsObj && rt->objHasOwnAny(arr->propsObj, pid);
   }
   if (isTag(obj, TAG_TYPED)) {
     JSTypedArray* t = asPtr<JSTypedArray>(obj);
-    if (!isSym(key)) {
-      std::string ks = rt->toString(key);
-      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < t->len)
-        return true;
-    }
-    return t->namedProps && rt->objHasOwnAny(t->namedProps, rt->propKeyId(key));
-  }
-  if (isTag(obj, TAG_STR)) {
-    JSString* s = asPtr<JSString>(obj);
-    if (!isSym(key)) {
-      std::string ks = rt->toString(key);
-      if (ks == "length")
-        return true;
-      if (u32 idx = 0; rt->isArrayIndexKey(std::string_view(ks), idx) && idx < rt->strU16Len(s))
-        return true;
-    }
-    return false;
+    return idx != UINT32_MAX ? idx < t->len : t->namedProps && rt->objHasOwnAny(t->namedProps, pid);
   }
   if (isTag(obj, TAG_FUNC)) {
     JSClosure* cl = asPtr<JSClosure>(obj);
-    u32 pid = rt->propKeyId(key);
-    if (rt->isFuncBuiltin(cl, pid))
-      return true;
-    if (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl))
-      return true;
-    if (cl->props)
-      return hasOwnVal(rt, fromPtr(TAG_OBJ, cl->props), key);
+    if (pid == UINT32_MAX)
+      pid = rt->propKeyId(key);
+    return rt->isFuncBuiltin(cl, pid) || (pid == rt->propPrototype && JSRuntime::funcHasLazyProto(cl)) || (cl->props && rt->objHasOwnAny(cl->props, pid));
   }
   return false;
 }
+// ToPropertyKey (ECMA-262 7.1.19), where a number stays one
+static JSVal toPropKey(JSRuntime* rt, JSVal v) { return isSym(v) || isNum(v) || isTag(v, TAG_STR) ? v : rt->propKeyToVal(rt->propKeyId(v)); }
 static JSVal natObjHasOwn(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  JSVal key = n > 0 ? a[0] : JS_UNDEF;
-  if (!isSym(key))
-    key = fromPtr(TAG_STR, rt->newString(rt->toString(key)));
+  const JSVal key = toPropKey(rt, n > 0 ? a[0] : JS_UNDEF);
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
   return hasOwnVal(rt, th, key) ? JS_TRUE : JS_FALSE;
@@ -18916,7 +18884,7 @@ static JSVal natObjHasOwn(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 static JSVal natObjectHasOwn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 1 || isNullish(a[0]))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  return hasOwnVal(rt, a[0], n > 1 ? a[1] : JS_UNDEF) ? JS_TRUE : JS_FALSE;
+  return hasOwnVal(rt, a[0], toPropKey(rt, n > 1 ? a[1] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
@@ -18960,9 +18928,9 @@ static JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32
 }
 static JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+  const JSVal key = toPropKey(rt, n > 0 ? a[0] : JS_UNDEF);
   if (isNullish(th))
     rt->throwTypeError("Cannot convert undefined or null to object");
-  JSVal key = n > 0 ? a[0] : JS_UNDEF;
   if (isTag(th, TAG_OBJ) && !(asPtr<JSObject>(th)->flags & (OBJ_PROXY | OBJ_ODD))) {
     JSObject* o = asPtr<JSObject>(th);
     u32 pid = rt->propKeyId(key);
@@ -89915,6 +89883,90 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 })();
 }
 )JS";
+// hasOwnProperty, propertyIsEnumerable and Object.hasOwn for all kinds of values and keys. The results are those of node
+static const char* kOwnScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.map(x => { try { return typeof x === "string" ? x : JSON.stringify(x) ?? String(x); } catch (e) { return e.name; } }).join(" ").trimEnd());
+const t = f => { try { return f(); } catch (e) { return e.name; } };
+function F(a, b) { } class C { static s = 1; static #p = 2; } const args = (function () { return arguments; })(1, 2), sy = Symbol("q");
+const arr = [1, , 3]; arr.x = 1; arr["01"] = 2; const sp = []; sp[5000000] = 1; const ta = new Uint8Array(3); ta.nm = 1; const st = new String("aé😀"); st.z = 1;
+const vals = { arr, sp, ta, st, str: "aé😀", m: /a(?<g>b)/.exec("ab"), F, C, args, re: /x/, map: new Map, o: { 0: 1, a: 2, [sy]: 3, 1.5: 4, [-1]: 5, get g() { return 1; } }, n: 5, px: new Proxy({ a: 1, 0: 2 }, {}), d: new Date, b: (() => 1).bind(), e: new Error("x"), frozen: Object.freeze([1, 2]) };
+const keys = [0, 1, 2, 3, -0, 1.5, -1, "0", "1", "01", "+1", " 1", "1 ", "", "-0", "1e0", "2", "4", "5", 5000000, "5000000", 4294967295, 4294967296, "length", "name", "prototype", "x", "z", "nm", "a", "s", "g", "index", "input", "groups", "lastIndex", "message", "stack", "callee", "size", sy, Symbol.iterator, null, undefined, true, NaN, 1n, [1], { toString: () => "a" }, { [Symbol.toPrimitive]: () => sy }];
+for (const [n, v] of Object.entries(vals)) for (const f of ["hasOwnProperty", "propertyIsEnumerable"]) log(n, f, keys.filter(k => Object.prototype[f].call(v, k)).map(k => String(typeof k === "object" && k !== null && Symbol.toPrimitive in k ? "prim" : k)).join());
+for (const [n, v] of Object.entries(vals)) log(n, "hasOwn", keys.map(k => +(Object.hasOwn(v, k) === Object.prototype.hasOwnProperty.call(v, k) && Object.hasOwn(v, k) === (Object.getOwnPropertyDescriptor(v, k) !== undefined))).join(""));
+let calls = 0; const k = { toString() { calls++; return "a"; } }; log(Object.hasOwn({ a: 1 }, k), ({ a: 1 }).hasOwnProperty(k), ({ a: 1 }).propertyIsEnumerable(k), calls, k in { a: 1 }, calls);
+for (const f of ["hasOwnProperty", "propertyIsEnumerable"]) log(t(() => Object.prototype[f].call(null, { toString() { log("key first"); return "a"; } })), t(() => Object.prototype[f].call(undefined, { toString() { throw { name: "mine" }; } })));
+log(t(() => Object.hasOwn(null, { toString() { log("never"); return "a"; } }))); delete vals.m.index; log(vals.m.hasOwnProperty("index"), vals.m.hasOwnProperty("input")); vals.m.extra = 1; log(vals.m.hasOwnProperty("extra"), vals.m.hasOwnProperty("groups"));
+delete F.name; log(F.hasOwnProperty("name"), F.hasOwnProperty("length"), F.hasOwnProperty("prototype")); let c = 0; const o3 = { a: 1, b: 2 }; for (let i = 0; i < 3000; i++) if (o3.hasOwnProperty(i & 1 ? "b" : "zz" + (i & 7))) c++; log(c);
+bad = "";
+const all = out.join("\n"), want = `arr hasOwnProperty 0,2,0,0,01,2,length,x
+arr propertyIsEnumerable 0,2,0,0,01,2,x
+sp hasOwnProperty 5000000,5000000,length
+sp propertyIsEnumerable 5000000,5000000
+ta hasOwnProperty 0,1,2,0,0,1,2,nm,1,1
+ta propertyIsEnumerable 0,1,2,0,0,1,2,nm,1,1
+st hasOwnProperty 0,1,2,3,0,0,1,2,length,z,1,1
+st propertyIsEnumerable 0,1,2,3,0,0,1,2,z,1,1
+str hasOwnProperty 0,1,2,3,0,0,1,2,length,1,1
+str propertyIsEnumerable 0,1,2,3,0,0,1,2,1,1
+m hasOwnProperty 0,1,0,0,1,length,index,input,groups,1,1
+m propertyIsEnumerable 0,1,0,0,1,index,input,groups,1,1
+F hasOwnProperty length,name,prototype
+F propertyIsEnumerable
+C hasOwnProperty length,name,prototype,s
+C propertyIsEnumerable s
+args hasOwnProperty 0,1,0,0,1,length,callee,Symbol(Symbol.iterator),1,1
+args propertyIsEnumerable 0,1,0,0,1,1,1
+re hasOwnProperty lastIndex
+re propertyIsEnumerable
+map hasOwnProperty
+map propertyIsEnumerable
+o hasOwnProperty 0,0,1.5,-1,0,a,g,Symbol(q),a,prim
+o propertyIsEnumerable 0,0,1.5,-1,0,a,g,Symbol(q),a,prim
+n hasOwnProperty
+n propertyIsEnumerable
+px hasOwnProperty 0,0,0,a,a
+px propertyIsEnumerable 0,0,0,a,a
+d hasOwnProperty
+d propertyIsEnumerable
+b hasOwnProperty length,name
+b propertyIsEnumerable
+e hasOwnProperty message,stack
+e propertyIsEnumerable
+frozen hasOwnProperty 0,1,0,0,1,length,1,1
+frozen propertyIsEnumerable 0,1,0,0,1,1,1
+arr hasOwn 11111111111111111111111111111111111111111111111111
+sp hasOwn 11111111111111111111111111111111111111111111111111
+ta hasOwn 11111111111111111111111111111111111111111111111111
+st hasOwn 11111111111111111111111111111111111111111111111111
+str hasOwn 11111111111111111111111111111111111111111111111111
+m hasOwn 11111111111111111111111111111111111111111111111111
+F hasOwn 11111111111111111111111111111111111111111111111111
+C hasOwn 11111111111111111111111111111111111111111111111111
+args hasOwn 11111111111111111111111111111111111111111111111111
+re hasOwn 11111111111111111111111111111111111111111111111111
+map hasOwn 11111111111111111111111111111111111111111111111111
+o hasOwn 11111111111111111111111111111111111111111111111111
+n hasOwn 11111111111111111111111111111111111111111111111111
+px hasOwn 11111111111111111111111111111111111111111111111111
+d hasOwn 11111111111111111111111111111111111111111111111111
+b hasOwn 11111111111111111111111111111111111111111111111111
+e hasOwn 11111111111111111111111111111111111111111111111111
+frozen hasOwn 11111111111111111111111111111111111111111111111111
+true true true 3 true 4
+key first
+TypeError mine
+key first
+TypeError mine
+TypeError
+false true
+true true
+false true true
+1500`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101225,6 +101277,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
     ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
+    ok &= runScriptRegressions("own properties by key", {kOwnScript}, verifyIr);
     ok &= runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr);
     ok &= runScriptRegressions("Symbol.species", {kSpecScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
