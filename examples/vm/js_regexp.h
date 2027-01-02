@@ -1504,40 +1504,51 @@ private:
 
   // --- Input for the compiler ---
   // Bytes of a character as nodes of their own
-  static u32 lowerBytes(VmReProg& p, u32 c, bool icase) {
+  static u32 lowerBytes(VmReProg& p, u32 c, bool icase, bool back) {
     std::string b;
     addUtf8(c, b);
     const u32 id = p.addNode(b.size() == 1 ? VmReNode::Lit : VmReNode::Seq);
+    if (back)
+      std::reverse(b.begin(), b.end());
     for (size_t i = 0; i < b.size(); i++) {
       const u32 k = b.size() == 1 ? id : p.addNode(VmReNode::Lit);
       p.nodes[k].ch = (u8)b[i];
+      p.nodes[k].back = back;
       p.nodes[k].icase = icase;
       if (k != id)
         p.nodes[id].kids.push_back(k);
     }
     return id;
   }
-  u32 lower(VmReProg& p, const ReNode* n, bool wide, bool repeated, u32 depth) const {
+  // The end of a back reference that ignores case, as the matcher finds it
+  template<bool uni, bool back>
+  static int64_t refStep(const char* text, intptr_t b, intptr_t z, intptr_t at, intptr_t len) {
+    return Run::sameFolded((const u8*)text, (const u8*)text + len, uni, back, b, z, at);
+  }
+  u32 lower(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
+    const u32 id = lowerNode(p, n, wide, back, depth);
+    p.nodes[id].back = back;
+    return id;
+  }
+  u32 lowerNode(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
     if (!p.supported || depth > 128 || p.nodes.size() >= VmReProg::kMaxNodes) {
       p.supported = false;
-      return 0;
+      return p.nodes.empty() ? p.addNode(VmReNode::Empty) : 0;
     }
     auto withKids = [&](VmReNode::Kind k) {
       const u32 id = p.addNode(k);
       std::vector<u32> ks;
       for (const ReNode* c : n->kids)
-        ks.push_back(lower(p, c, wide, k == VmReNode::Rep, depth + 1));
+        ks.push_back(lower(p, c, wide, k == VmReNode::Look ? n->behind : back, depth + 1));
+      if (back && k == VmReNode::Seq)
+        std::reverse(ks.begin(), ks.end());
       p.nodes[id].kids = std::move(ks);
       return id;
     };
     switch (n->kind) {
     case ReNode::Empty: return p.addNode(VmReNode::Empty);
     case ReNode::Char:
-      if (n->cp < 128 || (wide && !repeated))
-        return lowerBytes(p, n->cp, n->icase);
-      if (!wide)
-        return p.addNode(VmReNode::ClassMask);  // of nothing
-      break;
+      return n->cp < 128 || wide ? lowerBytes(p, n->cp, n->icase, back) : p.addNode(VmReNode::ClassMask);  // of nothing
     case ReNode::Set: {
       const ReCharSet& s = *charSets[n->idx];
       const u32 id = p.addNode(VmReNode::ClassMask);
@@ -1566,14 +1577,18 @@ private:
       p.nodes[id].grpIdx = n->idx;
       return id;
     }
-    case ReNode::Look:
-      if (n->behind)
-        break;
-      {
-        const u32 id = withKids(VmReNode::Lookahead);
-        p.nodes[id].neg = n->neg;
-        return id;
-      }
+    case ReNode::Look: {
+      const u32 id = withKids(VmReNode::Look);
+      p.nodes[id].neg = n->neg;
+      return id;
+    }
+    case ReNode::Backref: {
+      const u32 id = p.addNode(VmReNode::Backref);
+      p.nodes[id].refs = n->refs;
+      if (n->icase)
+        p.nodes[id].refStep = back ? uni ? refStep<true, true> : refStep<false, true> : uni ? refStep<true, false> : refStep<false, false>;
+      return id;
+    }
     case ReNode::Bol:
     case ReNode::Eol: {
       const u32 id = p.addNode(n->kind == ReNode::Bol ? VmReNode::Bol : VmReNode::Eol);
@@ -1642,15 +1657,15 @@ private:
         regs[r] = v;
       }
     }
-    const u8* prevChar(const u8* p) const {
-      return base + utf8::last_start((const char*)base, (size_t)(p - base));
-    }
+    const u8* prevChar(const u8* p) const { return prevChar(base, p); }
+    static const u8* prevChar(const u8* base, const u8* p) { return base + utf8::last_start((const char*)base, (size_t)(p - base)); }
+    bool next(const u8*& p, bool back, u32& c) const { return next(base, end, p, back, c); }
     // One character from p on, or before p; false if there is none
-    bool next(const u8*& p, bool back, u32& c) const {
+    static bool next(const u8* base, const u8* end, const u8*& p, bool back, u32& c) {
       if (p == (back ? base : end))
         return false;
       if (back)
-        p = prevChar(p);
+        p = prevChar(base, p);
       const u8* q = p;
       c = reTakeChar(back ? q : p, end);
       return true;
@@ -1688,15 +1703,22 @@ private:
         p += i.back ? -(ptrdiff_t)n : (ptrdiff_t)n;
         return true;
       }
-      const u8 *q = base + (i.back ? z : b), *stop = base + (i.back ? b : z), *t = p;
+      const ptrdiff_t to = sameFolded(base, end, e.uni, i.back, b, z, p - base);
+      if (to < 0)
+        return false;
+      p = base + to;
+      return true;
+    }
+    // Where the characters of [b, z) end, or begin if `back`, at `at` of the text if case is ignored; -1: they do not
+    static ptrdiff_t sameFolded(const u8* base, const u8* end, bool uni, bool back, ptrdiff_t b, ptrdiff_t z, ptrdiff_t at) {
+      const u8 *q = base + (back ? z : b), *stop = base + (back ? b : z), *t = base + at;
       while (q != stop) {
         u32 c = 0, d = 0;
-        next(q, i.back, c);
-        if (!next(t, i.back, d) || (c != d && reCanon(c, e.uni) != reCanon(d, e.uni)))
-          return false;
+        next(base, end, q, back, c);
+        if (!next(base, end, t, back, d) || (c != d && reCanon(c, uni) != reCanon(d, uni)))
+          return -1;
       }
-      p = t;
-      return true;
+      return t - base;
     }
 
     bool run(u32 pc, int32_t at, int32_t& out) {
