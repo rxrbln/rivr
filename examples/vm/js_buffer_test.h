@@ -1,4 +1,4 @@
-// Views of buffers whose length changes, with the answers of node
+// Views of buffers whose length changes, and arrays that hidden calls change, with the answers of node
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 
@@ -67,6 +67,7 @@ function gRun(o) { let s = 0; for (let i = 0; i < 64; i++) { if (i === 9) s += -
 t('hot global detached by valueOf', () => { let r = 0; for (let k = 0; k < 3000; k++) r = gRun(gObj); gCut = () => { if (gArr.length) gArr.buffer.transfer(); }; return [r, gRun(gObj), gArr.length]; });
 t('hot global replaced by valueOf', () => { gCut = () => 0; gArr = new Int32Array(64); let r = 0; for (let k = 0; k < 3000; k++) r = gRun(gObj); gCut = () => { gArr = new Int32Array(20); }; return [r, gRun(gObj), gArr.length]; });
 t('hot captured detached by valueOf', () => { const a = new Float64Array(64), run = o => { let s = 0; for (let i = 0; i < 64; i++) { if (i === 9) s += -o; a[i] = i; s += a[i] === undefined ? 1000 : a[i]; } return s; }; let cut = () => 0; const o = { valueOf() { cut(); return 1; } }; let r = 0; for (let k = 0; k < 3000; k++) r = run(o); cut = () => { if (a.length) a.buffer.transfer(); }; return [r, run(o), a.length]; });
+t('hot array cut by valueOf', () => { const run = (a, o) => { let s = 0; for (let i = 0; i < 64; i++) { s += i + o; s += a[i] === undefined ? 1000 : a[i]; } return s; }; let n = 0, cut = 1e9; const a = []; const o = { valueOf() { if (++n > cut) a.length = 16; return 1; } }; for (let k = 0; k < 3000; k++) { a.length = 0; for (let i = 0; i < 64; i++) a.push(i); run(a, o); } n = 0; cut = 10; return [run(a, o), a.length]; });
 t('elements defined', () => { const r = []; for (const d of [{}, { value: 7 }, { configurable: false }, { enumerable: false }, { writable: false }, { get() {} }, { set: undefined }, { configurable: true, enumerable: true, writable: true, value: 300 }]) for (const k of [0, -0, '0', 4, '-0', '1.5', -1, 'x']) { const a = new Uint8Array(4); r.push(+Reflect.defineProperty(a, k, d) + ':' + a[0] + (k in a ? 'i' : '')); } return r.join(); });
 t('elements defined, effects', () => { const l = [], a = new Uint8Array(4); Reflect.defineProperty(a, 0, { value: { valueOf() { l.push('v'); return 3; } }, writable: false }); for (const f of [() => Object.defineProperty(a, 0, { configurable: false }), () => Object.defineProperty(a, 9, {}), () => Object.seal(new Proxy(a, {}))]) try { f(); l.push('ok'); } catch (e) { l.push(e.name); } return [l, a[0]]; });
 t('-0 is no index', () => { const u = new Uint8Array([7, 8]); u['-0'] = 1; return [u['-0'], u[-0], '-0' in u, Object.hasOwn(u, '-0'), Reflect.has(u, '-0'), Object.getOwnPropertyDescriptor(u, '-0'), Object.keys(u), delete u['-0']]; });
@@ -80,9 +81,9 @@ t('pattern of a detached one', () => { const a = new Uint8Array(4), o = {}; try 
 t('species of a buffer', () => { class B extends ArrayBuffer { } const r = new B(8).slice(2); class C extends ArrayBuffer { static get [Symbol.species]() { return ArrayBuffer; } } const q = new C(8).slice(2); class D extends ArrayBuffer { constructor(n) { super(1); } } let e; try { const d = new D(8); d.slice(0, 1); e = d.byteLength; ArrayBuffer.prototype.slice.call(Object.assign(new ArrayBuffer(8), { constructor: D }), 0, 8); } catch (x) { e = x.name; } return [r instanceof B, r.byteLength, q instanceof C, e, ArrayBuffer[Symbol.species] === ArrayBuffer, SharedArrayBuffer[Symbol.species] === SharedArrayBuffer]; });
 t('kinds of buffers', () => { const r = []; const g = (P, k) => Object.getOwnPropertyDescriptor(P, k).get; const A = ArrayBuffer.prototype, S = SharedArrayBuffer.prototype; for (const f of [() => g(A, 'byteLength').call(new SharedArrayBuffer(1)), () => g(S, 'byteLength').call(new ArrayBuffer(1)), () => A.slice.call(new SharedArrayBuffer(1)), () => S.slice.call(new ArrayBuffer(1)), () => g(A, 'maxByteLength').call(new SharedArrayBuffer(1))]) try { r.push(f()); } catch (e) { r.push(e.name); } return r; });
 t('integrity', () => { const r = [], b = mk(8, 16), s = sh(8, 16); for (const m of [() => new Uint8Array(b), () => new Uint8Array(b, 0, 4), () => new Uint8Array(b, 0, 0), () => new Uint8Array(s), () => new Uint8Array(s, 0, 4), () => new Uint8Array(s, 0, 0), () => new Uint8Array(4), () => new Uint8Array(0), () => new DataView(b)]) for (const f of ['preventExtensions', 'seal', 'freeze']) { const a = m(); try { Object[f](a); r.push(Object.isExtensible(a), Object.isFrozen(a)); } catch (e) { r.push(e.name[0]); } } for (const a of [new Uint8Array(b), new Uint8Array(s), new Uint8Array(s, 0, 4)]) r.push(Reflect.preventExtensions(a)); return r; });
-t('strings of one out of bounds', () => { const b = mk(8, 8), a = new Uint8Array(b, 4); b.resize(2); const r = []; for (const f of [() => String(a), () => a + '', () => JSON.stringify(a), () => Object.keys(a).length, () => a.toLocaleString(), () => Object.prototype.toString.call(a), () => 0 in a, () => Reflect.ownKeys(a).length, () => Object.getOwnPropertyDescriptor(a, 0), () => Reflect.set(a, 0, 1), () => Reflect.defineProperty(a, 0, { value: 1 }), () => delete a[0], () => a.length + a.byteLength + a.byteOffset]) try { r.push(String(f())); } catch (e) { r.push(e.name); } return r; });
 )JS"
-R"JS(t('Array methods on one out of bounds', () => { const b = mk(8, 8), a = new Uint8Array(b, 4); b.resize(2); const A = Array.prototype, r = []; for (const m of ['at', 'concat', 'copyWithin', 'entries', 'every', 'fill', 'filter', 'find', 'flat', 'forEach', 'includes', 'indexOf', 'join', 'keys', 'lastIndexOf', 'map', 'reduceRight', 'reverse', 'slice', 'some', 'sort', 'toReversed', 'values']) try { const v = A[m].call(a, (x) => x, 1); r.push(m + ' ' + (Array.isArray(v) ? v.length : typeof v)); } catch (e) { r.push(m + ' ' + e.name); } for (const f of [() => [...a], () => Array.from(a), () => new Uint8Array(a), () => new Set(a), () => Uint8Array.from(a), () => Math.max(...a), () => Array.from(A.values.call(a))]) try { r.push(f().length); } catch (e) { r.push(e.name); } return r; });
+R"JS(t('strings of one out of bounds', () => { const b = mk(8, 8), a = new Uint8Array(b, 4); b.resize(2); const r = []; for (const f of [() => String(a), () => a + '', () => JSON.stringify(a), () => Object.keys(a).length, () => a.toLocaleString(), () => Object.prototype.toString.call(a), () => 0 in a, () => Reflect.ownKeys(a).length, () => Object.getOwnPropertyDescriptor(a, 0), () => Reflect.set(a, 0, 1), () => Reflect.defineProperty(a, 0, { value: 1 }), () => delete a[0], () => a.length + a.byteLength + a.byteOffset]) try { r.push(String(f())); } catch (e) { r.push(e.name); } return r; });
+t('Array methods on one out of bounds', () => { const b = mk(8, 8), a = new Uint8Array(b, 4); b.resize(2); const A = Array.prototype, r = []; for (const m of ['at', 'concat', 'copyWithin', 'entries', 'every', 'fill', 'filter', 'find', 'flat', 'forEach', 'includes', 'indexOf', 'join', 'keys', 'lastIndexOf', 'map', 'reduceRight', 'reverse', 'slice', 'some', 'sort', 'toReversed', 'values']) try { const v = A[m].call(a, (x) => x, 1); r.push(m + ' ' + (Array.isArray(v) ? v.length : typeof v)); } catch (e) { r.push(m + ' ' + e.name); } for (const f of [() => [...a], () => Array.from(a), () => new Uint8Array(a), () => new Set(a), () => Uint8Array.from(a), () => Math.max(...a), () => Array.from(A.values.call(a))]) try { r.push(f().length); } catch (e) { r.push(e.name); } return r; });
 t('long loops of several', () => { const b = mk(800, 800), x = new Float64Array(b, 0, 50), y = new Float64Array(b, 400, 50), g = new Int32Array(100).fill(2); const f = (x, y, g, c) => { let s = 0; for (let i = 0; i < 50; i++) { x[i] = y[i] * 2 + g[i]; if (i === 25) c(); s += x[i] === undefined ? 1 : x[i]; } return s; }; y.fill(1); let r; for (let k = 0; k < 2000; k++) r = f(x, y, g, () => 0); return [r, f(x, y, g, () => b.resize(480)), x.length, y.length]; });
 )JS";
 // Atomics.store() behind the new end: V8 has a TypeError, RevalidateAtomicAccess of the standard a RangeError
@@ -207,6 +208,7 @@ hot cut by a stored value: [43065,16]
 hot global detached by valueOf: [2015,55035,0]
 hot global replaced by valueOf: [2015,44189,20]
 hot captured detached by valueOf: [2015,55035,0]
+hot array cut by valueOf: [50200,16]
 elements defined: 1:0i,1:0i,1:0i,0:0,0:0,0:0,0:0,1:0i,1:7i,1:7i,1:7i,0:0,0:0,0:0,0:0,1:0i,0:0i,0:0i,0:0i,0:0,0:0,0:0,0:0,1:0i,0:0i,0:0i,0:0i,0:0,0:0,0:0,0:0,1:0i,0:0i,0:0i,0:0i,0:0,0:0,0:0,0:0,1:0i,0:0i,0:0i,0:0i,0:0,0:0,0:0,0:0,1:0i,0:0i,0:0i,0:0i,0:0,0:0,0:0,0:0,1:0i,1:44i,1:44i,1:44i,0:0,0:0,0:0,0:0,1:0i
 elements defined, effects: [["TypeError","TypeError","TypeError"],0]
 -0 is no index: [null,7,false,false,false,null,["0","1"],true]
@@ -223,6 +225,45 @@ integrity: ["T","T","T","T","T","T","T","T","T","T","T","T",false,false,"T","T",
 strings of one out of bounds: ["TypeError","TypeError","{}","0","TypeError","[object Uint8Array]","false","0","undefined","true","false","true","0"]
 Array methods on one out of bounds: ["at undefined","concat 3","copyWithin object","entries object","every boolean","fill object","filter 0","find undefined","flat 0","forEach undefined","includes boolean","indexOf number","join string","keys object","lastIndexOf number","map 0","reduceRight number","reverse object","slice 0","some boolean","sort object","toReversed 0","values object","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError"]
 long loops of several: [200,null,50,0]
+)JS";
+static const char kArrayTests[] =
+R"JS(// Plain arrays that hidden calls change while compiled code works on them, without a BigInt in the runtime
+const t = (n, f) => { let r; try { r = f(); } catch (e) { r = e.name; } print(n + ': ' + (typeof r === 'string' ? r : JSON.stringify(r))); };
+t('a getter of an array runs once', () => { let gets = 0, cur; const ints = Array.from({ length: 32 }, (_, i) => i), reals = ints.map(i => i + 0.5), o = { get arr() { gets++; return cur; } }; const f = new Function('return o => { const a = o.arr; let s = 0; for (let i = 0; i < 32; i++) s = (s + a[i]) | 0; return s; }')(); const r = []; for (let k = 0; k < 9000; k++) { cur = k % 1000 === 999 ? reals : ints; gets = 0; const s = f(o); if (gets !== 1 || s !== 496) r.push(k, gets, s); } return r; });
+t('integers until late', () => { const r = []; for (const use of ['s += o.p;', 's += (o in ob) ? 1 : 0;', 's += +o;']) for (const [n0, f] of [['real', a => { a[40] = 0.5; }], ['cut', a => { a.length = 20; }], ['text', a => { a[40] = 'x'; }], ['proto', a => { Object.setPrototypeOf(a, { __proto__: Array.prototype, 70: 5 }); }]]) { let n = 0, cut = 1e9, a; const tick = () => { if (++n === cut) f(a); return 1; }, ob = { 1: 1 }, o = { get p() { return tick(); }, valueOf: tick, toString: () => '' + tick() }; const run = new Function('ob', 'return (a, o) => { let s = 0; for (let i = 0; i < 72; i++) { ' + use + ' s += a[i] === undefined ? 1000 : a[i]; } return s; }')(ob); const got = new Set(); for (let k = 0; k < 4000; k++) { n = 0; cut = k > 3900 ? 10 : 1e9; a = Array.from({ length: 64 }, (_, i) => i); got.add(run(a, o)); } r.push(n0 + [...got].map(x => String(x).slice(0, 40)).join('/')); } return r; });
+{
+  const uses = { add: 's += i + o;', plus: 's += +o;', neg: 's -= -o;', less: 'if (o > 0) s += i;', text: "s += ('' + o).length;", max: 's += Math.max(o, 1);', key: 's += ob[o];', call: 's += g(o);', getter: 's += o.p;', setter: 'ob.q = o;', each: 'for (const z of it) s += z;', equal: 's += o == 1 ? 1 : 0;', has: 's += (o in ob) ? 1 : 0;', is: 's += o instanceof F ? 1 : 2;', del: 'delete ob[o];' };
+  const does = { cut: a => { a.length = 16; }, empty: a => { a.length = 0; }, grow: a => { for (let i = 0; i < 300; i++) a.push(i); }, text: a => { a[40] = 'x'; }, real: a => { a[40] = 0.5; }, object: a => { a[40] = { valueOf: () => 3 }; }, hole: a => { delete a[40]; }, sparse: a => { a[1e6] = 1; }, big: a => { a[40] = 2 ** 40; }, shift: a => { a.shift(); }, frozen: a => { Object.freeze(a); } };
+  const body = { read: 's += a[i] === undefined ? 1000 : +a[i];', write: 'a[i] = i; s += a.length;', both: 'a[i] += 1; s += a[i] === undefined ? 1000 : +a[i];', update: 'a[i] = a[i] + o; s += a.length;', last: 's += a[i]; a[i] = s & 7;', real: 'a[i] = i + 0.5; s += +a[i];' };
+  const makes = { ints: i => i, reals: i => i + 0.25, texts: i => '' + i, objects: i => ({ valueOf: () => i }) };
+  for (const u in uses) t('array changed in ' + u, () => { const out = []; for (const d in does) for (const b in body) for (const m in makes) {
+    if ((u.length + d.length + b.length + m.length) % 3 && u !== 'add' && u !== 'key') continue;
+    let n = 0, cut = 1e9, a; const tick = () => { if (++n === cut) does[d](a); return 1; };
+    const F = function () {}; Object.defineProperty(F, Symbol.hasInstance, { value: () => { tick(); return true; } });
+    const o = { valueOf: tick, toString: () => '' + tick(), get p() { return tick(); } }, ob = { 1: 1, __proto__: { set q(x) { tick(); } } }, it = { [Symbol.iterator]: () => { let z = 0; return { next: () => ({ done: z++ > 0, value: tick() }) }; } };
+    const run = new Function('g', 'ob', 'F', 'it', 'return (a, o) => { let s = 0; for (let i = 0; i < 64; i++) { ' + uses[u] + body[b] + ' } return s; }')(x => +x, ob, F, it);
+    let bad = 0; const want = []; for (let k = 0; k < 400; k++) { n = 0; const c = k % 8 === 7; cut = c ? 10 : 1e9; a = Array.from({ length: 64 }, (_, i) => makes[m](i)); let r; try { r = run(a, o); } catch (e) { r = e.name; } r += '/' + a.length; if (want[+c] === undefined) want[+c] = r; else if (want[+c] !== r) bad++; }
+    out.push(want[1] + (bad ? ' BAD ' + bad : '')); } let h = 0; for (const c of out.join()) h = (h * 31 + c.charCodeAt(0)) | 0; return [out.length, h, out.filter(x => x.includes('BAD')).length, ...out.slice(0, 4)]; });
+}
+)JS";
+static const char kArrayAnswers[] =
+R"JS(a getter of an array runs once: []
+integers until late: ["real10088/10048.5","cut10088/52262","text10088/821x141142143144145146147148149150151152","proto10088/9093","real10088/10048.5","cut10088/52262","text10088/821x141142143144145146147148149150151152","proto10088/9093","real10088/10048.5","cut10088/52262","text10088/821x141142143144145146147148149150151152","proto10088/9093"]
+array changed in add: [264,-1760190102,0,"50200/16","50204/16","50200/16","50200/16"]
+array changed in plus: [86,-2071167112,0,"48184/16","48184/16","NaN/64","NaN/64"]
+array changed in neg: [98,-219552370,0,"48188/16","48184/16","2696/64","2696/64"]
+array changed in less: [86,-608956800,0,"50136/16","50136/16","NaN/64","NaN/64"]
+array changed in text: [86,-2071167112,0,"48184/16","48184/16","NaN/64","NaN/64"]
+array changed in max: [98,-456607097,0,"48188/16","48184/16","2696/64","2696/64"]
+array changed in key: [264,-2103724960,0,"48184/16","48188/16","48184/16","48184/16"]
+array changed in call: [86,-2071167112,0,"48184/16","48184/16","NaN/64","NaN/64"]
+array changed in getter: [98,-456607097,0,"48188/16","48184/16","2696/64","2696/64"]
+array changed in setter: [98,-458093085,0,"48124/16","48120/16","2632/64","2632/64"]
+array changed in each: [86,782632980,0,"48184/16","48184/16","NaN/64","NaN/64"]
+array changed in equal: [80,-948291257,0,"2696/64","2696/64","2456/64","2456/64"]
+array changed in has: [98,-456607097,0,"48188/16","48184/16","2696/64","2696/64"]
+array changed in is: [80,-948291257,0,"2696/64","2696/64","2456/64","2456/64"]
+array changed in del: [98,-458093085,0,"48124/16","48120/16","2632/64","2632/64"]
 )JS";
 #ifdef RIVR_JS_WASM
 static const char kMemoryBufferTests[] =
@@ -340,6 +381,8 @@ static bool testBuffers(bool verifyIr) {
 #endif
   for (int mode = 0; mode < 3; mode++) {
     run(kBufferTests, kBufferAnswers, mode);
+    if (mode != 0)
+      run(kArrayTests, kArrayAnswers, mode);
 #ifdef RIVR_JS_WASM
     run(kMemoryBufferTests, kMemoryBufferAnswers, mode);
 #endif
