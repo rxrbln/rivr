@@ -494,6 +494,42 @@ struct Shape {
   SmallU32Map propSlot, trans;
   std::vector<u32> propOrder;
 };
+// The shapes by number. A number belongs to one shape for ever, as caches, compiled code and natives keep numbers; the
+// data of a shape that is out of use goes, and comes back when something still asks for it
+struct ShapeTable {
+  static constexpr u32 FIXED = ~0u, ROOT = ~1u;      // instead of a parent: stays, or the first one of a prototype
+  static constexpr u32 CLONE = ~1u;                  // instead of a key: see slowSetShapeFor()
+  static constexpr u32 ACC = 0x80000000u, ACC_ANY = 0xfffffffdu;  // see accessorShapeFor()
+  struct Origin {
+    u32 parent, key;
+  };
+  JSRuntime* const rt;
+  std::vector<std::unique_ptr<Shape>> at;
+  std::vector<Origin> from;
+  size_t live = 0;
+  explicit ShapeTable(JSRuntime* r) : rt(r) {}
+  size_t size() const { return at.size(); }
+  bool has(u32 sid) const { return sid < at.size() && at[sid]; }
+  Shape& operator[](u32 sid) const {
+    Shape* const s = at[sid].get();
+    return __builtin_expect(s != nullptr, 1) ? *s : revive(sid);
+  }
+  Shape& revive(u32 sid) const;
+  u32 add(Shape&& s, u32 parent = FIXED, u32 key = 0) {
+    const u32 sid = (u32)at.size();
+    s.id = sid;
+    at.push_back(std::make_unique<Shape>(std::move(s)));
+    from.push_back({parent, key});
+    live++;
+    return sid;
+  }
+  template <class Fn>
+  void forEach(Fn&& fn) {
+    for (const auto& s : at)
+      if (s)
+        fn(*s);
+  }
+};
 
 struct JSObject {
   alignas(8) u32 shapeId;
@@ -2644,7 +2680,7 @@ struct JSRuntime : JSIntrinsics {
     u32 hash;
     u32 pid;  // ~0u = empty
   };
-  std::vector<Shape> shapes;
+  ShapeTable shapes{this};
   std::vector<u32> shapeNslots;
   std::vector<u64> shapeNonNum;
   u64* shapeNonNumData = nullptr;
@@ -2652,6 +2688,8 @@ struct JSRuntime : JSIntrinsics {
     shapeNslots.push_back(nslots);
     shapeNonNum.push_back(nnMask);
     shapeNonNumData = shapeNonNum.data();
+    if (shapes.live >= shapeSweepAt)
+      gcThreshold = 0;  // the next cell that may collect does, and sweeps them
   }
   std::vector<PropBucket> propTbl;
   u32 propTblCount = 0;
@@ -4530,25 +4568,24 @@ struct JSRuntime : JSIntrinsics {
     noTaDeps.clear();
     anyProtoWatched = false;
     if (anyNumSlotWatched) {
-      for (Shape& sh : shapes) {
+      shapes.forEach([](Shape& sh) {
         sh.numSlotWatchedMask = 0;
         sh.numExtWatched = false;
-      }
+      });
       shapeNumDeps.clear();
       shapeNumExtDeps.clear();
       anyNumSlotWatched = false;
     }
     if (anyBoolSlotWatched) {
-      for (Shape& sh : shapes)
-        sh.boolSlotWatchedMask = 0;
+      shapes.forEach([](Shape& sh) { sh.boolSlotWatchedMask = 0; });
       shapeBoolDeps.clear();
       anyBoolSlotWatched = false;
     }
     if (anyObjSlotWatched) {
-      for (Shape& sh : shapes) {
+      shapes.forEach([](Shape& sh) {
         sh.objSlotWatchedMask = 0;
         sh.objSlotTargetWatched = false;
-      }
+      });
       shapeObjDeps.clear();
       objSlotTargetDeps.clear();
       objTargetProtoDeps.clear();
@@ -5031,7 +5068,6 @@ struct JSRuntime : JSIntrinsics {
     }
     takeReserves();
     vstack.resize(4096, JS_UNDEF);
-    shapes.reserve(256);
     shapeNslots.reserve(256);
     shapeNonNum.reserve(256);
     gcMarkQ.reserve(4096);
@@ -5046,23 +5082,21 @@ struct JSRuntime : JSIntrinsics {
     propIsSym.reserve(1024);
     propSymId.reserve(1024);
     propArrIdx.reserve(1024);
-    shapes.push_back(Shape{});
+    shapes.add(Shape{});
     shapes[0].multiProto = true;
     pushShapeMeta(0);
     Shape psh;
-    psh.id = 1;
     psh.multiProto = true;
     psh.hasSlowSet = true;
     psh.slowSetClone = 1;
-    shapes.push_back(std::move(psh));
+    shapes.add(std::move(psh));
     pushShapeMeta(0);
     proxyShapeId = 1;
     Shape dsh;
-    dsh.id = 2;
     dsh.multiProto = true;
     dsh.hasSlowSet = true;
     dsh.slowSetClone = 2;
-    shapes.push_back(std::move(dsh));
+    shapes.add(std::move(dsh));
     pushShapeMeta(0);
     dictShapeId = 2;
     emptyStr = newStringRaw("", 0, true);
@@ -7286,7 +7320,7 @@ struct JSRuntime : JSIntrinsics {
     gcBytesSinceMajor += allocBytes;
     const bool oldWaits = (gcOldLive >= gcMinObjThreshold || gcOldElems >= gcMinByteThreshold) && gcCellsSinceMajor / gcOldWait >= gcOldLive &&
                           (gcCellsSinceMajor * sizeof(JSObject) + gcBytesSinceMajor) / gcOldWait >= gcOldElems;
-    bool isMajor = forceMajor || memoryLow || oldWaits || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
+    bool isMajor = forceMajor || memoryLow || oldWaits || shapes.live >= shapeSweepAt || !gcMarksSticky || gcMajorRuns == 0 || skipMinor || gcOldLive >= majorObjLimit || gcOldElems >= majorElemLimit ||
                    oldChunks >= majorChunkLimit || taAllocBytes >= (32u << 20) ||
                    (gcOldLive + taPool.live + biPool.live) >= (gcHardMaxObjs * 3) / 4;
     if (std::exchange(gcWasMajor, isMajor) || gcStress)
@@ -7502,6 +7536,8 @@ struct JSRuntime : JSIntrinsics {
     keepShells();
     if (isMajor)
       dropDeadFunctions();
+    if (isMajor && (shapes.live >= shapeSweepAt || gcStress))
+      sweepShapes();
 
     // Weak-sweep shortStrCache while mark bits are valid so live short strings survive GC
     if (shortStrCacheDirty && shortStrCache) {
@@ -8540,16 +8576,71 @@ struct JSRuntime : JSIntrinsics {
       e.sid = it->second;
       return it->second;
     }
-    u32 sid = (u32)shapes.size();
     Shape s;
-    s.id = sid;
     s.uniqueProto = pr;
     pushShapeMeta(0);
-    shapes.push_back(std::move(s));
+    const u32 sid = shapes.add(std::move(s), ShapeTable::ROOT);
     protoRootShapes[pr] = sid;
     e.pr = pr;
     e.sid = sid;
     return sid;
+  }
+  size_t shapeSweepAt = 8192;
+  // After the marking: lets go of the shapes that no object has, no cache of a function knows and nothing watches
+  void sweepShapes() {
+    const size_t n = shapes.size();
+    VmList<u8> used;
+    if (!used.reserve(n))
+      return;
+    for (size_t i = 0; i < n; i++)
+      used.push_back(shapes.from[i].parent == ShapeTable::FIXED);
+    const auto use = [&](u32 sid) {
+      for (; shapes.has(sid) && !used[sid]; sid = shapes.from[sid].parent)
+        used[sid] = 1;
+    };
+    objPool.forEachMarked([&](const JSObject& o) { use(o.shapeId); });
+    for (const auto& p : protos) {
+      if (!p)
+        continue;
+      for (const PropIC& ic : p->propICs)
+        for (u8 i = 0; i < ic.count; i++)
+          use(ic.entries[i].shapeId), use(ic.entries[i].newShapeId);
+      for (const ElemIC& ic : p->elemICs)
+        use(ic.elemObjSid);
+      for (const u32 sid : p->objLitShapes)
+        use(sid);
+    }
+    for (const auto& e : protoRootShapes)
+      use(e.second);
+    const auto useKeys = [&](const auto& map) {
+      for (const auto& e : map)
+        use(e.first);
+    };
+    useKeys(shapeNumDeps), useKeys(shapeNumExtDeps), useKeys(shapeBoolDeps), useKeys(shapeObjDeps);
+    useKeys(objTargetProtoDeps), useKeys(shapeProtoDeps);
+    for (auto it = objSlotTargetDeps.begin(); it != objSlotTargetDeps.end();) {
+      const bool watched = std::any_of(it->second.begin(), it->second.end(), [&](const auto& d) { return shapeObjDeps.count(d.first) != 0; });
+      if (watched)
+        use(it->first);
+      it = watched ? std::next(it) : objSlotTargetDeps.erase(it);
+    }
+    for (u32 sid = 0; sid < n; sid++) {
+      if (used[sid] || !shapes.has(sid))
+        continue;
+      const ShapeTable::Origin f = shapes.from[sid];
+      if (f.parent < n && used[f.parent]) {
+        Shape& up = *shapes.at[f.parent];
+        if (f.key == ShapeTable::CLONE)
+          up.slowSetClone = up.slowSetClone == sid ? 0 : up.slowSetClone;
+        else if (up.trans.find(f.key) == sid)
+          up.trans.erase(f.key);
+      }
+      if (shapes.at[sid]->hoistedWatched || shapes.at[sid]->hoistNumWatchedMask)
+        shapeGuardEpoch++;
+      shapes.at[sid].reset();
+      shapes.live--;
+    }
+    shapeSweepAt = std::max<size_t>(8192, shapes.live * 2);
   }
   void clearDeadProtoRootShape(u32 sid) {
     if (sid >= shapes.size() || shapes[sid].multiProto)
@@ -8628,8 +8719,7 @@ struct JSRuntime : JSIntrinsics {
     if (shapes[sid].slowSetClone != 0)
       return shapes[sid].slowSetClone;
     Shape ns = shapes[sid];
-    u32 nsid = (u32)shapes.size();
-    ns.id = nsid;
+    const u32 nsid = (u32)shapes.size();
     ns.hasSlowSet = true;
     ns.slowSetClone = nsid;
     ns.hoistedWatched = false;
@@ -8642,7 +8732,7 @@ struct JSRuntime : JSIntrinsics {
     ns.objSlotTargetWatched = false;
     ns.trans.clear();
     pushShapeMeta(ns.nslots, ns.nonNumMask);
-    shapes.push_back(std::move(ns));
+    shapes.add(std::move(ns), sid, ShapeTable::CLONE);
     shapes[sid].slowSetClone = nsid;
     return nsid;
   }
@@ -8726,18 +8816,16 @@ struct JSRuntime : JSIntrinsics {
     }
     shapes[sid].trans.set(pid, ns.id);
     pushShapeMeta(ns.nslots, ns.nonNumMask);
-    shapes.push_back(std::move(ns));
-    return (u32)shapes.size() - 1;
+    return shapes.add(std::move(ns), sid, pid);
   }
   // Objects with own accessors have shapes of their own, shared by all that got there from the same shape. A key that
   // had a slot loses it; which accessors there are is not in the shape
-  static constexpr u32 SHAPE_ACC_KEY = 0x80000000u, SHAPE_ACC_ANY = 0xfffffffdu;
   u32 accessorTransKey(u32 sid, u32 pid) const {
-    return shapes[sid].propSlot.find(pid) != SmallU32Map::EMPTY ? SHAPE_ACC_KEY | pid : SHAPE_ACC_ANY;
+    return shapes[sid].propSlot.find(pid) != SmallU32Map::EMPTY ? ShapeTable::ACC | pid : ShapeTable::ACC_ANY;
   }
   u32 accessorShapeFor(u32 sid, u32 pid) {
     const u32 key = accessorTransKey(sid, pid);
-    if (shapes[sid].hasAcc && key == SHAPE_ACC_ANY)
+    if (shapes[sid].hasAcc && key == ShapeTable::ACC_ANY)
       return sid;
     u32 nsid = shapes[sid].trans.find(key);
     if (nsid != SmallU32Map::EMPTY) {
@@ -8751,7 +8839,7 @@ struct JSRuntime : JSIntrinsics {
     }
     Shape ns = shapes[sid];
     nsid = (u32)shapes.size();
-    ns.id = ns.slowSetClone = nsid;
+    ns.slowSetClone = nsid;
     ns.hasSlowSet = ns.hasAcc = true;
     ns.hoistedWatched = false;
     ns.sawTrans = false;
@@ -8766,12 +8854,13 @@ struct JSRuntime : JSIntrinsics {
       ns.propOrder.erase(std::remove(ns.propOrder.begin(), ns.propOrder.end(), pid), ns.propOrder.end());
     shapes[sid].trans.set(key, nsid);
     pushShapeMeta(ns.nslots, ns.nonNumMask);
-    shapes.push_back(std::move(ns));
-    return nsid;
+    return shapes.add(std::move(ns), sid, key);
   }
   inline bool shapeTransFull(u32 sid, u32 key) const {
-    return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && (shapes[sid].trans.count >= 512u || shapes.size() >= 65536u);
+    return shapes[sid].trans.find(key) == SmallU32Map::EMPTY && !roomForShape(sid);
   }
+  // Objects with names that are data get tables. The shapes may grow with the heap
+  bool roomForShape(u32 sid) const { return shapes[sid].trans.count < 512u && shapes.live < std::max<size_t>(65536u, gcOldLive / 8); }
   void markProtoChain(JSObject* p) { markProtoValChain(p ? fromPtr(TAG_OBJ, p) : JS_NULL); }
   void markProtoValChain(JSVal pv) {
     while (isObjectLike(pv)) {
@@ -11886,7 +11975,7 @@ struct JSRuntime : JSIntrinsics {
             return true;
           }
           u32 dictThresh = (ic != nullptr || wideShape) ? 512u : DICT_THRESHOLD;
-          if (shapes[oldSid].nslots < dictThresh && shapes[oldSid].trans.count < 512u && shapes.size() < 65536u) {
+          if (shapes[oldSid].nslots < dictThresh && roomForShape(oldSid)) {
             nsid = transitionShape(oldSid, pid);
             u32 slot = shapes[oldSid].nslots;
             if (slot >= o->cap)
@@ -31765,13 +31854,11 @@ struct BuiltinAccSpec {
     return o;
   }
   Shape sh;
-  sh.id = (u32)rt->shapes.size();
   sh.multiProto = true;
   sh.hasSlowSet = true;
-  sh.slowSetClone = sh.id;
+  sh.slowSetClone = (u32)rt->shapes.size();
   rt->pushShapeMeta(0);
-  rt->shapes.push_back(std::move(sh));
-  JSObject* o = rt->newObject(rt->shapes.back().id, parent);
+  JSObject* o = rt->newObject(rt->shapes.add(std::move(sh)), parent);
   if (!rt->lazyGlobalsReady)
     rt->builtinObjs.push_back(o);
   o->proto = parent;
@@ -36894,13 +36981,52 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   }
   rt->throwTypeError("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 }
+// What was known about the values in its slots and about its prototype is lost
+[[gnu::noinline, gnu::cold]] Shape& ShapeTable::revive(u32 sid) const {
+  ShapeTable& t = rt->shapes;
+  const Origin f = from[sid];
+  Shape s;
+  if (f.parent < at.size()) {
+    s = t[f.parent];
+    s.trans.clear();
+  }
+  s.id = sid;
+  const bool acc = f.key == ACC_ANY || (f.key & ACC), trans = f.parent < at.size() && f.key != CLONE;
+  if (f.key == CLONE || acc)
+    s.hasSlowSet = true;
+  if (trans && acc) {
+    s.hasAcc = true;
+    if (const u32 pid = f.key & ~ACC; f.key != ACC_ANY && s.propSlot.erase(pid))
+      s.propOrder.erase(std::remove(s.propOrder.begin(), s.propOrder.end(), pid), s.propOrder.end());
+  } else if (trans) {
+    u32 idx = 0;
+    s.hasToJSON |= f.key == rt->propToJSON;
+    s.hasIdxKey |= rt->isArrayIndexPid(f.key, idx);
+    s.propSlot.set(f.key, s.nslots++);
+    s.propOrder.push_back(f.key);
+  }
+  s.slowSetClone = s.hasSlowSet ? sid : 0;
+  s.multiProto = s.sawTrans = true;
+  s.uniqueProto = nullptr;
+  s.nonNumMask = s.nonBoolMask = rt->shapeNonNum[sid] = ~0ULL;
+  s.nonNumExt.assign(s.nslots > 64 ? (s.nslots - 1) >> 6 : 0, ~0ULL);
+  s.slotObjShape.clear();
+  s.numSlotWatchedMask = s.hoistNumWatchedMask = s.boolSlotWatchedMask = s.objSlotWatchedMask = s.objSlotMonoMask = 0;
+  s.hoistedWatched = s.numExtWatched = s.objSlotTargetWatched = false;
+  s.plainToPrimEpoch = 0;
+  s.monoObjWrites = 0;
+  if (trans && t[f.parent].trans.find(f.key) == SmallU32Map::EMPTY)
+    t[f.parent].trans.set(f.key, sid);
+  t.live++;
+  return *(t.at[sid] = std::make_unique<Shape>(std::move(s)));
+}
 // The shape that all arguments objects of this length have; a strict one has no slot for the accessor `callee`
 [[gnu::noinline, gnu::cold]] static u32 makeArgsShape(JSRuntime* rt, u32 argc, bool strict) {
   auto& tbl = rt->argsShapes[strict];
   if (argc >= tbl.size())
     tbl.resize(argc + 1, 0);
   Shape s = rt->shapes[rt->slowSetShapeFor(0)];
-  s.id = s.slowSetClone = (u32)rt->shapes.size();
+  s.slowSetClone = (u32)rt->shapes.size();
   s.trans.clear();
   s.hasIdxKey = argc > 0;
   s.hasAcc = strict;
@@ -36918,8 +37044,7 @@ static JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   s.nonNumMask = ~0ULL;
   s.nonBoolMask = ~0ULL;
   rt->pushShapeMeta(s.nslots, s.nonNumMask);
-  rt->shapes.push_back(std::move(s));
-  return tbl[argc] = (u32)rt->shapes.size() - 1;
+  return tbl[argc] = rt->shapes.add(std::move(s));
 }
 [[gnu::noinline, gnu::cold]] static JSVal js_make_arguments(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc) {
   JSVal clRoot = cl ? fromPtr(TAG_FUNC, cl) : JS_UNDEF;
@@ -89242,6 +89367,46 @@ static const char* const kStackCellScripts[] = {
   fprintf(stderr, "FAIL functions of programs that are over: %zu of %zu stay\n", n, rt.protos.size());
   return false;
 }
+// The shapes of prototypes that are gone make room for others, and those that a number still stands for come back
+[[gnu::noinline, gnu::cold]] static bool runShapeSweepTest() {
+  JSRuntime rt;
+  bool ok = evalRegression(rt, R"JS(
+  var kept = [];
+  for (let i = 0; i < 60000; i++) {
+    const P = function () { this.a = i; this.b = 2; }, o = new P();
+    o['k' + i % 7] = 'text';
+    if (i % 2 === 0) Object.defineProperty(o, 'g', { get() { return i; }, configurable: true });
+    if (i % 6000 === 0) kept.push([P, o, i]);
+  }
+  function V(x) { this.x = x; this.y = 1; }
+  var last = new V(3), far = JSON.parse('{"q1": {"r1": [1], "r2": "s"}, "q2": 2}');
+)JS", false);
+  const auto global = [&](const char* name) { return *rt.globalSlotAddr(rt.internGlobal(name)); };
+  const size_t live = rt.shapes.live;
+  const bool table = (asPtr<JSObject>(global("last"))->flags & OBJ_DICT) != 0;
+  const auto read = [&] {
+    return evalRegression(rt, R"JS(
+  var bad = '';
+  for (const [P, o, i] of kept) {
+    const n = new P(); n.more = 1;
+    if (Object.keys(o).join() !== 'a,b,k' + i % 7 || o.a !== i || o.b !== 2 || o['k' + i % 7] !== 'text' || o.g !== i || Object.keys(n).join() !== 'a,b,more' || n.a !== i || o.more) bad += i + ';';
+  }
+  if (JSON.stringify(far) !== '{"q1":{"r1":[1],"r2":"s"},"q2":2}' || Object.keys(last).join() !== 'x,y') bad += 'others';
+  if (bad) throw new Error(bad);
+)JS", false);
+  };
+  ok &= read();
+  for (const auto& f : rt.shapes.from) {
+    const u32 sid = (u32)(&f - rt.shapes.from.data());
+    if (f.parent != ShapeTable::FIXED && rt.shapes.has(sid))
+      rt.shapes.at[sid].reset(), rt.shapes.live--;
+  }
+  ok &= read();
+  if (live < 20000 && !table)
+    return ok;
+  fprintf(stderr, "FAIL shapes: %zu stay%s\n", live, table ? ", and new objects are tables" : "");
+  return false;
+}
 // A heap that shrinks gives its chunks and the slabs of its buffers back
 [[gnu::noinline, gnu::cold]] static bool runGiveBackTest() {
   JSRuntime rt;
@@ -97597,6 +97762,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeadFunctionTest();
     ok &= runGiveBackTest();
+    ok &= runShapeSweepTest();
     // 28. JIT try/catch/finally, >64-slot numeric tracking, 2-shape caching, dense array append & jitFastKey indirect calls
     if (!runScriptRegressions("try/large-shape/ind-call", {kTryLargeShapeIndCallScript}, verifyIr))
       ok = false;

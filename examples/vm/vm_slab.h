@@ -625,6 +625,19 @@ struct VmAlignedSlabPool : VmChunkLists<VmChunkHdr<T, kUseGen ? 256u : 1u, kUseB
         fn(elemsOf(chunks[ci]), chunks[ci]->bumpUsed);
   }
 
+  // During a collection, after the marking
+  template <class Fn>
+  void forEachMarked(Fn&& fn) {
+    for (size_t ci = 0; ci < chunks.size(); ci++) {
+      ChunkHdr* h = chunks[ci];
+      if (chunkEmpty[ci] || !h->hasMarked)
+        continue;
+      for (u32 w = 0; w < (h->bumpUsed + 63u) >> 6; w++)
+        for (u64 m = h->markBits[w]; m; m &= m - 1)
+          fn(elemsOf(h)[(w << 6) + (u32)__builtin_ctzll(m)]);
+    }
+  }
+
   template <class Fn>
   void forEachDirtyChunk(Fn&& fn) {
     for (size_t ci = 0; ci < chunks.size(); ci++)
