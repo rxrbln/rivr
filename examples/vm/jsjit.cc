@@ -2493,11 +2493,11 @@ struct JSPromise {
   Reaction first;  // most have no other
   std::vector<Reaction> more;
 
-  void add(const Reaction& r) {
+  Reaction& add() {
     if (hasFirst)
-      more.push_back(r);
-    else
-      first = r, hasFirst = true;
+      return more.emplace_back();
+    hasFirst = true;
+    return first;
   }
   template <class Fn>
   void forEachReaction(Fn&& fn) const {
@@ -2732,12 +2732,14 @@ struct MicrotaskRing {
     buf = std::move(nb);
     head = 0;
   }
-  inline void push_back(Microtask&& mt) {
+  // A place at the end, without args; the other members are of an old one. Filled there: a copy of what was just
+  // written in smaller parts waits for it
+  inline Microtask& add() {
     if (len == buf.size())
       grow();
-    buf[(head + len) & (buf.size() - 1)] = std::move(mt);
-    len++;
+    return buf[(head + len++) & (buf.size() - 1)];
   }
+  inline void push_back(Microtask&& mt) { add() = std::move(mt); }
   inline Microtask pop_front() {
     size_t idx = head;
     head = (head + 1) & (buf.size() - 1);
@@ -15097,8 +15099,9 @@ struct JSRuntime : JSIntrinsics {
   JSObject* newPromise();
   void resolvePromise(JSObject* pObj, JSVal val);
   void rejectPromise(JSObject* pObj, JSVal reason);
+  void addReactionJob(const JSPromise* pr, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind);
   void settleReactions(JSPromise* pr);
-  void addReaction(JSObject* pObj, const JSPromise::Reaction& rc);
+  void addReaction(JSObject* pObj, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind = JOB_REACTION);
   JSVal promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected);
   void enqueueMicrotask(Microtask& mt);  // takes what is in it
   void drainMicrotasks();
@@ -27671,7 +27674,7 @@ static JSVal natAsyncFromSync(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (close)
       close->upvals[0] = rt->newUpval(roots[0]);
     rt->errTop = ef.prev;
-    rt->addReaction(asPtr<JSObject>(roots[4]), {p, roots[3], close ? fromPtr(TAG_FUNC, close) : JS_UNDEF, rt->alsContext});
+    rt->addReaction(asPtr<JSObject>(roots[4]), p, roots[3], close ? fromPtr(TAG_FUNC, close) : JS_UNDEF, rt->alsContext);
   } else {
     rt->errTop = ef.prev;
     if (toClose != JS_UNDEF)
@@ -28790,20 +28793,21 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
 }
 // The jobs of a promise that has got its result
 void JSRuntime::settleReactions(JSPromise* pr) {
-  pr->forEachReaction([&](const JSPromise::Reaction& rc) {
-    Microtask mt;
-    mt.kind = rc.kind;
-    mt.state = pr->state;
-    mt.arg = pr->result;
-    mt.child = rc.child;
-    mt.onFulfilled = rc.onFulfilled;
-    mt.onRejected = rc.onRejected;
-    mt.alsSnap = rc.alsSnap;
-    microtasks.push_back(std::move(mt));
-  });
-  pr->first = {};
+  pr->forEachReaction([&](const JSPromise::Reaction& rc) { addReactionJob(pr, rc.child, rc.onFulfilled, rc.onRejected, rc.alsSnap, rc.kind); });
   pr->hasFirst = false;
-  pr->more = {};
+  if (!pr->more.empty())
+    pr->more = {};
+}
+void JSRuntime::addReactionJob(const JSPromise* pr, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind) {
+  Microtask& mt = microtasks.add();
+  mt.kind = kind;
+  mt.state = pr->state;
+  mt.fn = JS_UNDEF;
+  mt.arg = pr->result;
+  mt.onFulfilled = onFulfilled;
+  mt.onRejected = onRejected;
+  mt.alsSnap = als;
+  mt.child = child;
 }
 
 void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
@@ -28820,16 +28824,22 @@ void JSRuntime::rejectPromise(JSObject* pObj, JSVal reason) {
   settleReactions(pr);
 }
 
-void JSRuntime::addReaction(JSObject* pObj, const JSPromise::Reaction& rc) {
+void JSRuntime::addReaction(JSObject* pObj, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind) {
   auto* pr = asNative<JSPromise, NK_PROMISE>(pObj);
   if (!pr)
     return;
   pr->handled = true;
-  pr->add(rc);
-  if (pr->state == JSPromise::P_PENDING)
-    wbObj(pObj);
-  else
-    settleReactions(pr);
+  if (pr->state != JSPromise::P_PENDING) {
+    addReactionJob(pr, child, onFulfilled, onRejected, als, kind);
+    return;
+  }
+  JSPromise::Reaction& rc = pr->add();
+  rc.child = child;
+  rc.onFulfilled = onFulfilled;
+  rc.onRejected = onRejected;
+  rc.alsSnap = als;
+  rc.kind = kind;
+  wbObj(pObj);
 }
 JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected) {
   JSVal roots[3] = {fromPtr(TAG_OBJ, pObj), onFulfilled, onRejected};
@@ -28838,7 +28848,7 @@ JSVal JSRuntime::promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected
   JSObject* child = newPromise();
   JSVal fFn = asFunc(onFulfilled);
   JSVal rFn = asFunc(onRejected);
-  addReaction(pObj, JSPromise::Reaction{child, fFn, rFn, alsContext});
+  addReaction(pObj, child, fFn, rFn, alsContext);
   gcTop = gf.prev;
   return fromPtr(TAG_OBJ, child);
 }
@@ -28980,7 +28990,7 @@ void JSRuntime::drainMicrotasks() {
         rejectPromise(newPromise(), err);
       }
     } else if (mt.kind == JOB_PROMISE_THEN && peekProp(asPtr<JSObject>(mt.arg), propConstructor) == fromPtr(TAG_FUNC, promiseCtor)) {
-      addReaction(asPtr<JSObject>(mt.arg), JSPromise::Reaction{mt.child, JS_UNDEF, JS_UNDEF, mt.alsSnap});
+      addReaction(asPtr<JSObject>(mt.arg), mt.child, JS_UNDEF, JS_UNDEF, mt.alsSnap);
     } else if (mt.kind == JOB_THENABLE || mt.kind == JOB_PROMISE_THEN) {
       if (mt.kind == JOB_PROMISE_THEN) {
         std::tie(mt.onFulfilled, mt.onRejected) = makeResolveRejectPair(this, mt.child);
@@ -29364,7 +29374,7 @@ static JSVal natPromiseJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     const JSVal then = rt->getProp(roots[ITEM], rt->propThen);
     if (own && nativeOf(then) == natPromiseThen && asNativeVal<JSPromise, NK_PROMISE>(roots[ITEM]) &&
         rt->peekProp(asPtr<JSObject>(roots[ITEM]), rt->propConstructor) == th)
-      rt->addReaction(asPtr<JSObject>(roots[ITEM]), JSPromise::Reaction{nullptr, roots[ON_OK], roots[ON_BAD], rt->alsContext});  // nobody sees its result
+      rt->addReaction(asPtr<JSObject>(roots[ITEM]), nullptr, roots[ON_OK], roots[ON_BAD], rt->alsContext);  // nobody sees its result
     else
       rt->call(then, roots[ITEM], roots + ON_OK, 2);
   });
@@ -51239,7 +51249,7 @@ void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, bool ofReturn) {
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), promise};
   GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
-  addReaction(asPtr<JSObject>(promise), JSPromise::Reaction{genObj, JS_UNDEF, JS_UNDEF, alsContext, ofReturn ? JOB_AWAIT_RETURN : JOB_AWAIT});
+  addReaction(asPtr<JSObject>(promise), genObj, JS_UNDEF, JS_UNDEF, alsContext, ofReturn ? JOB_AWAIT_RETURN : JOB_AWAIT);
   gcTop = gf.prev;
 }
 // The promise for a value, rejected if that cannot be made
