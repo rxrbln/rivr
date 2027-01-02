@@ -28953,6 +28953,8 @@ static JSVal natTextEncEncodeInto(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isTag(a[1], TAG_TYPED) || asPtr<JSTypedArray>(a[1])->kind != TA_U8)
     rt->throwTypeError("TextEncoder.encodeInto requires a Uint8Array destination");
   JSTypedArray* dst = asPtr<JSTypedArray>(a[1]);
+  if (dst->flags & TA_RESIZABLE)  // Web IDL: not declared [AllowResizable]
+    rt->throwTypeError("Failed to execute 'encodeInto' on 'TextEncoder': The provided Uint8Array value must not be resizable.");
   uint8_t* out = (uint8_t*)dst->data;
   u32 cap = dst->len, written = 0, readU16 = 0;
   for (size_t i = 0; i < s.size();) {
@@ -92520,6 +92522,7 @@ static const char* const kTextBytesScript = R"JS(
   const hex = u => [...u].map(b => b.toString(16)).join(' '), dec = (a, o) => escape(new TextDecoder('utf-8', o).decode(new Uint8Array(a)));
   T(() => hex(new TextEncoder().encode('a\ud83d')) + '|' + hex(new TextEncoder().encode('\ud83d\ude00')), '61 ef bf bd|f0 9f 98 80');
   T(() => { const r = new TextEncoder().encodeInto('\udc00b\u{1f600}', new Uint8Array(7)); return r.read + ',' + r.written; }, '2,4');
+  T(() => new TextEncoder().encodeInto('a', new Uint8Array(new ArrayBuffer(4, {maxByteLength: 8}))), 'TypeError');
   T(() => dec([0xe2, 0x82, 0x41, 0xf0, 0x9f, 0x98, 0xc3]) + '|' + dec([0xed, 0xa0, 0x80]) + '|' + dec([0xc1, 0xb1]), '%uFFFDA%uFFFD%uFFFD|%uFFFD%uFFFD%uFFFD|%uFFFD%uFFFD');
   T(() => dec([0xef, 0xbb, 0xbf, 0x61, 0xef, 0xbb, 0xbf]) + dec([0xef, 0xbb, 0xbf, 0x61], {ignoreBOM: true}), 'a%uFEFF%uFEFFa');
   T(() => {
