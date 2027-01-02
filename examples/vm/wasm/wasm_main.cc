@@ -132,6 +132,13 @@ static const uint8_t kLoops[] = {
     2, 32, 1, 65, 7, 108, 65, 1, 106, 16, 4, 106, 33, 2, 32, 1, 65, 1, 106, 34, 1, 32, 0, 72, 13, 0, 11, 32,
     1, 65, 7, 108, 16, 4, 26, 11, 0, 11, 32, 2, 106, 11};
 
+// ThreadSanitizer does not see that compiled code leaves functions by longjmp(), and has no room for many exceptions
+#ifdef __SANITIZE_THREAD__
+static constexpr bool kThrows = false;
+#else
+static constexpr bool kThrows = true;
+#endif
+
 // The optimized code comes from compiler threads while the quick one goes on
 template <class Check>
 static void testHelpers(Check& check, bool verifyIR) {
@@ -175,12 +182,12 @@ static void testHelpers(Check& check, bool verifyIR) {
     check("helpers_run", hot.call("run", {Val::makeI32(200000)}, res, &err) && res[0].u.f64 == 219902344649531230);
     check("helpers_nest", loops.call("nest", {Val::makeI32(2000), Val::makeF64(1.25)}, res, &err) && res[0].u.f64 == 323316803.25);
     check("helpers_inner", isI32(loops, "inner", 900000, 2093588304) && res[1].u.i64 == 900000);
-    check("helpers_caught", isI32(loops, "caught", 100000, 714349999));
+    check("helpers_caught", (!kThrows || isI32(loops, "caught", 100000, 714349999)));
     check("helpers_grow", isI32(grow, "calls", 1000000, 1370264820) && isI32(grow, "calls", 1000000, -1387351149) &&
                               isI32(grow, "loop", 3000000, 1355638079));
     pool.flush();
     check("helpers_again", loops.call("nest", {Val::makeI32(2000), Val::makeF64(1.25)}, res, &err) && res[0].u.f64 == 323316803.25 &&
-                               isI32(loops, "inner", 900000, 2093588304) && isI32(loops, "caught", 100000, 714349999));
+                               isI32(loops, "inner", 900000, 2093588304) && (!kThrows || isI32(loops, "caught", 100000, 714349999)));
   }
   // The host ends a loop that would wait for its code
   int polls = 0;
