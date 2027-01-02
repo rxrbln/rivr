@@ -306,7 +306,7 @@ int Lexer::next() {
   tokStart = pos;
   tokLine = line;
   tokCol = (u32)(pos - lineStart + 1);
-  text = rawText = flagsStr = {};
+  text = {}, rawText = {}, flagsStr = {};  // a chain would load each from the one just stored in halves, and wait
   legacy = badEscape = false;
   auto finish = [&](int k) {
     // Property names after `.` or `?.` (including keywords like `obj.default / 60`)
