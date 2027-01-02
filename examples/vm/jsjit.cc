@@ -3467,6 +3467,8 @@ struct JSRuntime : JSIntrinsics {
     exoticProtoCacheVal = v;
   }
   inline void eraseExoticProto(void* p) {
+    if (exoticProtos.empty())
+      return;
     if (exoticProtoCacheKey == p) {
       exoticProtoCacheKey = nullptr;
       exoticProtoCacheVal = JS_NULL;
@@ -6640,9 +6642,12 @@ struct JSRuntime : JSIntrinsics {
       markObj(scriptScopes[realms[realm]->scope].obj);
   }
   void markArrProto(JSArray* a) {
-    if (a->flags & ARR_CUSTOM_PROTO)
-      if (const auto it = exoticProtos.find(a); it != exoticProtos.end())
+    if (a->flags & ARR_CUSTOM_PROTO) {
+      if ((a->flags & (ARR_HAS_PROPS | ARR_RE_MATCH)) == ARR_HAS_PROPS && a->propsObj && a->propsObj->nativeData)
+        markObj(static_cast<JSObject*>(a->propsObj->nativeData));
+      else if (const auto it = exoticProtos.find(a); it != exoticProtos.end())
         markVal(it->second);
+    }
     markRealm(a->flags >> ARR_REALM_SHIFT);
   }
   void markTyped(JSTypedArray* t) {
@@ -12218,10 +12223,14 @@ struct JSRuntime : JSIntrinsics {
       out = po->slots[me.slot];
       return true;
     }
-    if (me.kind != PK_PROTO || me.epoch != (u32)propProtoEp(pid) || arrProtoValFor(a) != fromPtr(TAG_OBJ, me.proto))
+    if (me.epoch != (u32)propProtoEp(pid) || arrProtoValFor(a) != fromPtr(TAG_OBJ, me.proto))
       return false;
+    if (me.kind == PK_GETTER) {
+      out = call(me.cachedVal, fromPtr(TAG_ARR, a), nullptr, 0);
+      return true;
+    }
     out = me.cachedVal;
-    return true;
+    return me.kind == PK_PROTO;
   }
   // Looks a data property up and enters it there; false if it is not a plain one
   [[gnu::noinline]] bool arrPropsFind(JSArray* a, u32 pid, JSVal& out) {
@@ -12244,18 +12253,29 @@ struct JSRuntime : JSIntrinsics {
     if (!isTag(pv, TAG_OBJ))
       return false;
     for (JSObject* p = asPtr<JSObject>(pv); p; p = p->proto) {
-      if ((p->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO)) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED) ||
-          ((p->flags & OBJ_HAS_ACC) && objHasOwnAcc(p, pid)))
+      if ((p->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO)) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED))
         return false;
-      if (!objGetOwn(p, pid, out))
+      const Accessor* acc = nullptr;
+      if ((p->flags & OBJ_HAS_ACC) && hasAnyAccessor(pid))
+        if (const auto it = findAccessors(p, pid); it != accessors.end())
+          if (const auto at = it->second.find(pid); at != it->second.end())
+            acc = &at->second;
+      if (acc ? !isTag(acc->getter, TAG_FUNC) : !objGetOwn(p, pid, out)) {
+        if (acc)
+          return false;
         continue;
+      }
+      if (acc)
+        out = acc->getter;
       markProtoChain(asPtr<JSObject>(pv));
       me.proto = asPtr<JSObject>(pv);
       me.epoch = (u32)propProtoEp(pid);
       me.cachedVal = out;
-      me.kind = PK_PROTO;
+      me.kind = acc ? PK_GETTER : PK_PROTO;
       megaGetHasProto = true;
       megaGetCache[megaHash(po->shapeId, pid) & MEGA_GET_MASK] = me;
+      if (acc)
+        out = call(out, fromPtr(TAG_ARR, a), nullptr, 0);
       return true;
     }
     return false;
@@ -12827,9 +12847,13 @@ struct JSRuntime : JSIntrinsics {
   // ECMA-262 OrdinarySet for a name that an array or a typed array does not have: 1 if a setter of a prototype took it, 0 if
   // a prototype refuses it, -1 if it becomes a property of its own
   int setThroughProto(JSVal objVal, u32 pid, JSVal val, bool customProto) {
-    if (__builtin_expect(!customProto && !hasAnyAccessor(pid) && !anyFrozenObj && !hasAnyRO(pid), 1))
+    const bool anySpecial = hasAnyAccessor(pid) || anyFrozenObj || hasAnyRO(pid);
+    if (__builtin_expect(!customProto && !anySpecial, 1))
       return -1;
-    return checkExoticProtoSet(getProtoVal(objVal), pid, val, objVal);
+    const JSVal pv = getProtoVal(objVal);
+    if (!anySpecial && isTag(pv, TAG_OBJ) && isPlainChain(asPtr<JSObject>(pv)))
+      return -1;
+    return checkExoticProtoSet(pv, pid, val, objVal);
   }
   // The caller holds the array
   JSObject* arrNamedProps(JSArray* a) {
@@ -12847,6 +12871,29 @@ struct JSRuntime : JSIntrinsics {
     if (!(a->flags & ARR_HOST_LIST) && arrDenyExt(a->flags))
       setObjSlowFlags(po, a->flags & ARR_FROZEN ? OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT : a->flags & ARR_SEALED ? OBJ_SEALED | OBJ_NONEXT : OBJ_NONEXT);
     return po;
+  }
+  // Gives an array a prototype other than the one of its realm. An object is kept with the named properties, others in
+  // exoticProtos. The caller holds both
+  void setArrProto(JSArray* a, JSVal proto) {
+    JSObject* const props = isTag(proto, TAG_OBJ) ? arrNamedProps(a) : nullptr;
+    arrClearObjMono(a);
+    eraseExoticProto(a);
+    a->flags |= ARR_CUSTOM_PROTO;
+    if (props) {
+      props->nativeData = asPtr<JSObject>(proto);
+    } else {
+      arrForgetProto(a);
+      setExoticProto(a, proto);
+    }
+    ArraySlabPool::markDirty(a);
+    wbArrVal(a, proto);
+  }
+  // Whether a write to a name below `p` can only meet accessors and read-only properties
+  static bool isPlainChain(const JSObject* p) {
+    for (; p; p = p->proto)
+      if ((p->flags & (OBJ_PROXY | OBJ_EXOTIC_PROTO)) || ((p->flags & OBJ_NATIVE) && p->nativeKind == NK_HOST_NAMED))
+        return false;
+    return true;
   }
   bool setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic = nullptr) {
     if (isTag(objVal, TAG_OBJ))
@@ -25715,12 +25762,11 @@ static bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throw
         rt->throwTypeError("Cyclic __proto__ value");
       return false;
     }
-    rt->arrClearObjMono(a);
-    a->flags |= ARR_CUSTOM_PROTO;
-    ArraySlabPool::markDirty(a);
-    JSRuntime::arrForgetProto(a);
-    rt->setExoticProto(a, protoVal);
-    JSRuntime::wbArrVal(a, protoVal);
+    JSVal held[2] = {objVal, protoVal};
+    GcFrame gf{rt->gcTop, held, 2};
+    rt->gcTop = &gf;
+    rt->setArrProto(a, protoVal);
+    rt->gcTop = gf.prev;
     rt->markProtoValChain(protoVal);
     rt->bumpProtoEpochAll();
     return true;
@@ -51872,12 +51918,13 @@ JSVal JSRuntime::intrinsicOfRealm(JSVal v, u32 realm) const {
 JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
   if (!isObjectLike(r) || (isTag(r, TAG_OBJ) && (asPtr<JSObject>(r)->flags & OBJ_PROXY)))
     return r;
-  JSVal roots[2] = {r, newTarget};
-  GcFrame gf{gcTop, roots, 2};
+  JSVal roots[3] = {r, newTarget, JS_UNDEF};
+  GcFrame gf{gcTop, roots, 3};
   gcTop = &gf;
   JSVal pv = getProp(newTarget, propPrototype);
   if (!isObjectLike(pv))
     pv = intrinsicOfRealm(getProtoVal(roots[0]), realmOfFunc(roots[1]));
+  roots[2] = pv;
   if (pv == getProtoVal(roots[0])) {
     gcTop = gf.prev;
     return roots[0];
@@ -51892,13 +51939,7 @@ JSVal JSRuntime::protoFromNewTarget(JSVal r, JSVal newTarget) {
         noteShapeProto(o->shapeId, np);
       }
     } else if (isTag(r, TAG_ARR)) {
-      JSArray* a = asPtr<JSArray>(r);
-      arrClearObjMono(a);
-      a->flags |= ARR_CUSTOM_PROTO;
-      ArraySlabPool::markDirty(a);
-      arrForgetProto(a);
-      exoticProtos[a] = pv;
-      wbArr(a);
+      setArrProto(asPtr<JSArray>(r), pv);
     } else if (isTag(r, TAG_TYPED)) {
       JSTypedArray* t = asPtr<JSTypedArray>(r);
       t->flags |= TA_CUSTOM_PROTO;
@@ -90588,6 +90629,75 @@ true a[/]b gi TypeError`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Classes of arrays, arrays with other prototypes, and Reflect.set() with an array as receiver
+static const char* kArrClassScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b && !(a !== a && b !== b)) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+const thrown = f => { try { f(); return 'none'; } catch (e) { return e.constructor.name; } };
+class M extends Array {
+  constructor(r, c) { super(r); this.r = r; this.c = c; for (let i = 0; i < r; i++) this[i] = []; }
+  get rows() { return this.length; }
+  get both() { return this.r * 10 + this.c; }
+  set both(v) { this.r = v; }
+  get fails() { throw new RangeError('x'); }
+  at2(i) { return this[i]; }
+}
+function sum(m, n) { let s = 0; for (let i = 0; i < n; i++) s += m.rows + m.both; return s; }
+const m = new M(2, 3);
+eq('getters', sum(m, 20000), 20000 * 25);
+eq('another object of the class', sum(new M(3, 4), 20000), 20000 * 37);
+m.both = 7; eq('setter', m.r, 7);
+eq('getter that throws', thrown(() => { for (let i = 0; i < 100; i++) m.fails; }), 'RangeError');
+Object.defineProperty(m, 'rows', {value: 1}); eq('own before the class', sum(m, 300), 300 * 74);
+const k = new M(1, 1);
+const get = o => o.rows;
+for (let i = 0; i < 500; i++) get(k);
+Object.defineProperty(M.prototype, 'rows', {get() { return 'new'; }, configurable: true}); eq('other getter', get(k), 'new');
+Object.defineProperty(M.prototype, 'rows', {value: 5, configurable: true}); eq('value for a getter', get(k), 5);
+Object.defineProperty(M.prototype, 'rows', {set(v) {}, configurable: true}); eq('only a setter', get(k), undefined);
+delete M.prototype.rows; eq('removed', get(k), undefined);
+Object.setPrototypeOf(M.prototype, {get rows() { return this.c + 1; }}); eq('further up', get(k), 2);
+// The prototype stays with the array, also when nothing else knows it
+function fresh(i) { const a = [i]; Object.setPrototypeOf(a, {who() { return i; }}); return a; }
+const all = [];
+for (let i = 0; i < 20000; i++) { const a = fresh(i); if (i % 10 === 0) all.push(a); }
+let ok = true;
+for (let i = 0; i < all.length; i++) if (all[i].who() !== i * 10 || all[i][0] !== i * 10) ok = false;
+eq('kept prototypes', ok, true);
+for (let round = 0; round < 3; round++) {
+  for (const a of all) Object.setPrototypeOf(a, {who() { return round; }});
+  for (let i = 0; i < 20000; i++) fresh(i);
+  eq('changed prototypes ' + round, all.every === undefined && Array.prototype.every.call(all, a => a.who() === round) || all.every(a => a.who() === round), true);
+}
+const a = [1, 2];
+Object.setPrototypeOf(a, null); eq('null', Object.getPrototypeOf(a), null); eq('null, name', a.push, undefined);
+a.x = 3; eq('null, own', a.x + Object.keys(a).join(), '30,1,x');
+Object.setPrototypeOf(a, [7]); eq('array', Array.isArray(Object.getPrototypeOf(a)), true); eq('array, name', a.x, 3);
+Object.setPrototypeOf(a, new Proxy({}, {get: (t, p) => typeof p === 'symbol' ? undefined : 'p' + p})); eq('proxy', a.zz, 'pzz');
+Object.setPrototypeOf(a, Array.prototype); eq('back', a.concat([3]).length, 3); eq('back, names', Object.getOwnPropertyNames(a).join(), '0,1,length,x');
+const e = /b/.exec('abc'); Object.setPrototypeOf(e, {z: 1}); eq('result of exec', e.index + e.input + e.z + e[0], '1abc1b');
+const f = Object.freeze([1]); eq('frozen', thrown(() => Object.setPrototypeOf(f, {})), 'TypeError');
+// Writes of names
+class R extends Array {} Object.defineProperty(R.prototype, 'ro', {value: 1});
+eq('read only', thrown(() => { 'use strict'; const r = new R(); r.ro = 2; }), 'TypeError');
+let seen = 0; class S extends Array { set s(v) { seen += v; } }
+for (let i = 0; i < 300; i++) { const s = new S(); s.s = 1; s.t = i; if (s.t !== i || Object.hasOwn(s, 's')) bad += 'setter of a class; '; }
+eq('setter calls', seen, 300);
+const log = []; const t = []; Object.setPrototypeOf(t, new Proxy([], {set(o, p, v, r) { log.push(p); return Reflect.set(o, p, v, r); }}));
+t.q = 1; eq('proxy sees writes', log.join() + t.q, 'q1');
+class Sub extends M { constructor() { super(1, 2); } }
+const sp = new Sub(); eq('class of a class', [sp instanceof Sub, sp instanceof M, sp instanceof Array, sp.both, sp.map === Array.prototype.map].join(), 'true,true,false,12,false');
+eq('new.target', Object.getPrototypeOf(Reflect.construct(Array, [3], Map)) === Map.prototype, true);
+// Reflect.set() with an array as the receiver defines on it and asks no prototype of it
+for (const [n, rec] of [['array', [1]], ['typed array', new Uint8Array(1)], ['function', function () {}], ['object', {}]]) {
+  Object.setPrototypeOf(rec, {set w(v) { bad += 'setter of the receiver, ' + n + '; '; }});
+  eq('define on ' + n, Reflect.set({}, 'w', 5, rec) && Object.getOwnPropertyDescriptor(rec, 'w').value, 5);
+  Object.defineProperty(rec, 'ro', {value: 1}); eq('read only on ' + n, Reflect.set({}, 'ro', 2, rec), false);
+  Object.defineProperty(rec, 'acc', {get() { return 1; }, set(v) { bad += 'own setter; '; }}); eq('accessor on ' + n, Reflect.set({}, 'acc', 2, rec), false);
+  Object.preventExtensions(rec); eq('closed ' + n, Reflect.set({}, 'more', 2, rec), false);
+}
+const ra = [1, 2, 3]; eq('length', Reflect.set({}, 'length', 1, ra) && ra.join(), '1'); eq('element', Reflect.set({}, '2', 9, ra) && ra.length, 3);
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101915,6 +102025,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("arrays with two names", {kAliasArrScript}, verifyIr);
+    ok &= runScriptRegressions("classes of arrays", {kArrClassScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
