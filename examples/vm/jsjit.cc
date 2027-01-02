@@ -1289,6 +1289,7 @@ struct AstName {
   size_t hash = 0;
   u32 id = ~0u;
 };
+// add() changes nothing for a string that is there: threads that read functions of one program again share its names
 struct NameTable {
   std::deque<AstName> names;
   std::vector<u32> table;  // by hash: id + 1
@@ -1300,23 +1301,23 @@ struct NameTable {
   }
   const AstName* add(std::string_view s) {
     const size_t hash = std::hash<std::string_view>()(s);
+    if (!table.empty())
+      if (const u32 t = table[slotOf(s, hash)])
+        return &names[t - 1];
     if (names.size() * 2 >= table.size()) {
       table.assign(std::max<size_t>(table.size() * 2, 16), 0);
       for (const AstName& n : names)
         table[slotOf(n.text, n.hash)] = n.id + 1;
     }
-    u32& t = table[slotOf(s, hash)];
-    if (!t) {
-      names.push_back({std::string(s), hash, (u32)names.size()});
-      t = (u32)names.size();
-    }
-    return &names[t - 1];
+    names.push_back({std::string(s), hash, (u32)names.size()});
+    table[slotOf(s, hash)] = (u32)names.size();
+    return &names.back();
   }
 };
 // A string of the syntax tree, which one of its tables holds
 struct AstStr {
   const AstName* n = &kNone;
-  static const AstName kNone;
+  static const AstName kNone, kThis, kNewTarget;
   const std::string& s() const { return n->text; }
   operator const std::string&() const { return n->text; }
   operator std::string_view() const { return n->text; }
@@ -1330,7 +1331,8 @@ struct AstStr {
   friend bool operator==(std::string_view a, const AstStr& b) { return a == b.n->text; }
   friend bool operator!=(std::string_view a, const AstStr& b) { return a != b.n->text; }
 };
-const AstName AstStr::kNone = {std::string(), std::hash<std::string_view>()(std::string_view()), ~0u};
+static AstName nameOutside(const char* s) { return {s, std::hash<std::string_view>()(s), ~0u}; }  // of no table
+const AstName AstStr::kNone = nameOutside(""), AstStr::kThis = nameOutside("<this>"), AstStr::kNewTarget = nameOutside("<new.target>");
 // The memory of a syntax tree, which is given back in one step
 struct AstArena {
   struct Block {
@@ -41003,6 +41005,9 @@ struct Parser {
   AstArena mem;
   NameTable texts;                                 // property names and literals
   std::deque<std::vector<ImportSpec>> importLists;
+  std::deque<NameUses> uses;
+  // For a program, or a function that is read by itself. Nothing of the tree changes any more when it is compiled
+  void numberFunctions(Ast* root);
   std::shared_ptr<const std::string> sharedSrc;
   size_t lazyMinSource = 4096;
   std::shared_ptr<LazyNames> lazyNames;
@@ -41340,6 +41345,7 @@ struct Parser {
     if (!sharedSrc)
       sharedSrc = std::make_shared<const std::string>(lex.src);
     extOf(blk).src = &sharedSrc;
+    numberFunctions(blk);
     return blk;
   }
 
@@ -41506,7 +41512,8 @@ struct Parser {
     for (const auto& par : fn->params())
       simple &= !par.pat && !par.def;
     const bool concise = fn->flag && lex.kind != '{';
-    if (!keep && (simple || params) && (concise || lex.kind == '{') && lex.src.size() >= lazyMinSource)
+    if (!keep && (simple || params) && (concise || lex.kind == '{') && lex.src.size() >= lazyMinSource &&
+        (!reread || lazyKnown.count((u32)lex.tokStart)))
       parseLazyBody(fn, concise, !simple);
     else
       fn->a = parseBodyTree(concise);
@@ -43491,7 +43498,6 @@ struct Compiler {
   AstArena mem;     // for the nodes that the compiler makes
   NameTable texts;  // ... and their strings
   AstStr text(std::string_view s) { return {texts.add(s)}; }
-  std::vector<std::unique_ptr<NameUses>> nameUses;  // of the program, and of functions that are compiled by themselves
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
   // Anonymous classes that take their name from a computed key: the local variable that holds it, or the number of one
@@ -43919,32 +43925,31 @@ struct Compiler {
     return (precomputeAstFlags(const_cast<Ast*>(n)) & SF_EVAL) != 0;
   }
 
-  const AstStr kThis = text("<this>"), kNewTarget = text("<new.target>");
   // Notes what each function of a tree uses, as collectRefs() tells it, in one walk over all of it
-  void noteUses(const Ast* n, NameUses& uses, u32 fn) {
+  static void noteUses(const Ast* n, NameUses& uses, u32 fn, NameTable& texts) {
     if (!n || atStackEnd())
       return;
     switch (n->kind) {
     case AstKind::Ident: uses.add(*n->str.n, fn); break;
     case AstKind::This:
-    case AstKind::Super: uses.add(*kThis.n, fn); break;
-    case AstKind::NewTarget: uses.add(*kNewTarget.n, fn); break;
+    case AstKind::Super: uses.add(AstStr::kThis, fn); break;
+    case AstKind::NewTarget: uses.add(AstStr::kNewTarget, fn); break;
     case AstKind::Call:
       if (n->a && n->a->kind == AstKind::Super)
-        uses.add(*kNewTarget.n, fn);
+        uses.add(AstStr::kNewTarget, fn);
       break;
     case AstKind::Func: {
       if (!n->str.empty())
         uses.add(*n->str.n, fn);
       const u32 own = ++uses.nfns;
       for (const auto& p : n->params()) {
-        noteUses(p.pat, uses, own);
-        noteUses(p.def, uses, own);
+        noteUses(p.pat, uses, own, texts);
+        noteUses(p.def, uses, own, texts);
       }
       if (const LazyBody* b = n->lazy())
         for (LazyBody::FreeName f : b->freeNames)
           uses.add(b->names->names[f.id], own);
-      noteUses(n->a, uses, own);
+      noteUses(n->a, uses, own, texts);
       if (n->ext) {
         n->ext->uses = &uses;
         n->ext->fnFirst = own;
@@ -43955,11 +43960,11 @@ struct Compiler {
     case AstKind::Class:
       if (evaluatedOften(n))
         fn = ++uses.nfns;  // by a function of its own
-      noteUses(n->a, uses, fn);
+      noteUses(n->a, uses, fn, texts);
       for (const auto& m : n->methods()) {
-        noteUses(m.keyExpr, uses, fn);
+        noteUses(m.keyExpr, uses, fn, texts);
         if (m.fn)
-          noteUses(m.fn, uses, ++uses.nfns);
+          noteUses(m.fn, uses, ++uses.nfns, texts);
       }
       return;
     case AstKind::Export:
@@ -43968,7 +43973,7 @@ struct Compiler {
         auto add = [&](const AstStr& nm) { uses.add(*nm.n, other); };
         if (!n->imports().empty()) {
           for (const auto& sp : n->imports())
-            add(text(sp.local));
+            add({texts.add(sp.local)});
         } else if (n->a && n->a->kind == AstKind::VarDecl) {
           for (const auto& vi : n->a->vars())
             if (vi.pat)
@@ -43983,29 +43988,31 @@ struct Compiler {
     default: break;
     }
     for (const Ast* ch : {n->a, n->b, n->c, n->d})
-      noteUses(ch, uses, fn);
+      noteUses(ch, uses, fn, texts);
     for (const Ast* ch : n->list)
-      noteUses(ch, uses, fn);
+      noteUses(ch, uses, fn, texts);
     for (const auto& p : n->props()) {
-      noteUses(p.keyExpr, uses, fn);
-      noteUses(p.val, uses, fn);
+      noteUses(p.keyExpr, uses, fn, texts);
+      noteUses(p.val, uses, fn, texts);
     }
     for (const auto& v : n->vars()) {
-      noteUses(v.pat, uses, fn);
-      noteUses(v.init, uses, fn);
+      noteUses(v.pat, uses, fn, texts);
+      noteUses(v.init, uses, fn, texts);
     }
   }
-  // For a script, or a function that is compiled by itself
-  void numberFunctions(const Ast* root, FnCtx& ctx) {
-    nameUses.push_back(std::make_unique<NameUses>());
-    NameUses& uses = *nameUses.back();
-    noteUses(root, uses, 0);
-    uses.finish();
-    ctx.uses = &uses;
-    ctx.usesFrom = root->kind == AstKind::Func ? 2 : 1;
-    ctx.usesTo = uses.nfns;
-    if (root->ext)
-      root->ext->uses = nullptr;
+  // A function that the compiler made itself has no numbers
+  static void useNumbers(const Ast* root, FnCtx& ctx) {
+    if (const AstExtra* ex = root->ext; ex && ex->uses) {
+      ctx.uses = ex->uses;
+      ctx.usesFrom = ex->fnFirst + 1;
+      ctx.usesTo = ex->fnLast;
+      return;
+    }
+    for (const auto& par : root->params()) {
+      collectRefs(par.pat, ctx.capturedNames, false);
+      collectRefs(par.def, ctx.capturedNames, false);
+    }
+    collectRefs(root->kind == AstKind::Func ? root->a : root, ctx.capturedNames, false);
   }
 
   // Names that the functions in a part of a tree use, with `inInner` the part itself as well
@@ -45622,7 +45629,7 @@ struct Compiler {
         if (b.isConst)
           if (const auto at = std::find(envNames.begin(), envNames.end(), b.name); at != envNames.end())
             root.upvalIsConst[(size_t)(at - envNames.begin())] = b.isConst;
-    numberFunctions(prog, root);
+    useNumbers(prog, root);
     root.prog = prog;
     fc = &root;
     if (parentGlobal && !evalP->isStrict)
@@ -46092,12 +46099,11 @@ struct Compiler {
         Parser lp(fnAst->srcBuf(), *lb, &rt, false);
         Ast* bodyBlk = lp.parseBodyTree(lb->concise);  // it knows "use strict"
         Ast syn = *fnAst;
+        AstExtra ext = *fnAst->ext;
+        syn.ext = &ext;
         syn.a = bodyBlk;
-        syn.ext->uses = nullptr;  // the numbers in the body are its own
-        const size_t nuses = nameUses.size();
-        JSProto* p = compileFuncBody(&syn, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
-        nameUses.resize(nuses);
-        return p;
+        lp.numberFunctions(&syn);
+        return compileFuncBody(&syn, isCtor, baseFieldsInitVar, derivedFieldsInitVar, isDerivedCtor, isIife);
       }
       const std::string& ctxName = fnAst->str2();
       JSProto* p = newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str.s()));
@@ -46266,13 +46272,7 @@ struct Compiler {
     for (const auto& par : fnAst->params())
       if (hasDirectEval(par.def))
         ctx.boxAllLocals = true;
-    if (const AstExtra* ex = fnAst->ext; ex && ex->uses) {
-      ctx.uses = ex->uses;
-      ctx.usesFrom = ex->fnFirst + 1;
-      ctx.usesTo = ex->fnLast;
-    } else {
-      numberFunctions(fnAst, ctx);
-    }
+    useNumbers(fnAst, ctx);
 
     FnCtx* saved = fc;
     fc = &ctx;
@@ -52165,6 +52165,17 @@ struct LazyScan {
 };
 const std::string LazyScan::kArguments = "arguments", LazyScan::kThis = "<this>", LazyScan::kNewTarget = "<new.target>";
 
+void Parser::numberFunctions(Ast* root) {
+  NameUses& u = uses.emplace_back();
+  Compiler::noteUses(root, u, 0, texts);
+  u.finish();
+  if (root->kind != AstKind::Func) {
+    AstExtra& ex = extOf(root);
+    ex.uses = &u;
+    ex.fnFirst = 0;
+    ex.fnLast = u.nfns;
+  }
+}
 bool Parser::suspends(const Ast* n) { return Compiler::astHasOpKind(n, AstKind::Yield) || Compiler::astHasOpKind(n, AstKind::Await); }
 bool Parser::bindsLet(const Ast* pat) {
   std::vector<std::string> names;
@@ -52802,6 +52813,7 @@ template <typename F>
     }
   }
   syn->a = body.concise ? parser.parseBodyTree(true) : parser.parseBlock();
+  parser.numberFunctions(syn);
   double t1 = stats ? vmNowMs() : 0.0;
   OnFrame<Compiler> comp(this, *this);
   {
@@ -98961,6 +98973,39 @@ var bad = out.every(x => x === true) ? '' : out.join();
     threads.emplace_back(work, i);
   for (std::thread& t : threads)
     t.join();
+
+  // One syntax tree for all of them, as a host keeps that of its own scripts. Nobody writes to it
+  Parser parser(std::string_view(kSkippedScript), nullptr);
+  Ast* prog = parser.parseProgram();
+  Compiler::precomputeAstFlags(prog);
+  const size_t names = parser.texts.names.size(), lazyNames = parser.lazyNames->names.size(), lists = parser.uses.size();
+  waiting = kThreads;
+  auto share = [&](int id) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    waiting--;
+    while (waiting > 0)
+      std::this_thread::yield();
+    const bool ran = runCaught(rt, [&] {
+      OnFrame<Compiler> comp(&rt, rt);
+      rt.runFunc(rt.newClosure(comp.compileProgram(prog, false)), JS_UNDEF, nullptr, 0);
+      rt.drainMicrotasks();
+    });
+    const std::string bad = ran ? rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))) : rt.toString(rt.thrownVal);
+    if (!bad.empty()) {
+      fprintf(stderr, "FAIL thread regressions: shared syntax tree (thread=%d): %s\n", id, bad.c_str());
+      failed++;
+    }
+  };
+  threads.clear();
+  for (int i = 0; i < kThreads; i++)
+    threads.emplace_back(share, i);
+  for (std::thread& t : threads)
+    t.join();
+  if (parser.texts.names.size() != names || parser.lazyNames->names.size() != lazyNames || parser.uses.size() != lists) {
+    fprintf(stderr, "FAIL thread regressions: compiling changed a shared syntax tree\n");
+    failed++;
+  }
 
   // Math.random() of one runtime does not move that of another one
   auto draw = [](JSRuntime& rt) { return natMathRandom(&rt, JS_UNDEF, nullptr, 0); };
