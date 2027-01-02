@@ -3726,18 +3726,29 @@ struct JSRuntime : JSIntrinsics {
   std::unique_ptr<MegaGetEntry[]> megaGetCache;
   std::unique_ptr<MegaSetEntry[]> megaSetCache;
   bool megaGetHasProto = false;
-  bool megaSetHasTrans = false;
+  std::vector<u32> megaSetTransAt;  // the entries that add a property
   static inline u32 megaHash(u32 sid, u32 pid) { return (sid * 2654435761u) ^ (pid * 40503u); }
   inline void invalidateMegaSetTrans() {
-    if (!megaSetCache || !megaSetHasTrans)
-      return;
-    for (u32 i = 0; i <= MEGA_SET_MASK; i++) {
+    for (const u32 i : megaSetTransAt) {
       if (megaSetCache[i].isTrans) {
         megaSetCache[i].shapeId = IC_UNINIT;
         megaSetCache[i].isTrans = 0;
       }
     }
-    megaSetHasTrans = false;
+    megaSetTransAt.clear();
+  }
+  inline void setMegaTrans(MegaSetEntry& e, u8 kind) {
+    if (!e.isTrans) {
+      // An entry is listed again after it was used for a property that exists
+      if (megaSetTransAt.size() > MEGA_SET_MASK) {
+        megaSetTransAt.clear();
+        for (u32 i = 0; i <= MEGA_SET_MASK; i++)
+          if (megaSetCache[i].isTrans)
+            megaSetTransAt.push_back(i);
+      }
+      megaSetTransAt.push_back((u32)(&e - megaSetCache.get()));
+    }
+    e.isTrans = kind;
   }
   inline void sweepMegaCaches() {
     if (!megaGetCache || !megaGetHasProto)
@@ -12494,8 +12505,7 @@ struct JSRuntime : JSIntrinsics {
               ms.newShapeId = nsid;
               ms.slot = (u16)slot;
               ms.nonNumOk = shapeWriteMetaState(nsid, slot);
-              ms.isTrans = (roPid || accPid) ? 2u : 1u;
-              megaSetHasTrans = true;
+              setMegaTrans(ms, (roPid || accPid) ? 2u : 1u);
             }
             return true;
           }
@@ -12521,8 +12531,7 @@ struct JSRuntime : JSIntrinsics {
               ms.newShapeId = nsid;
               ms.slot = (u16)slot;
               ms.nonNumOk = shapeWriteMetaState(nsid, slot);
-              ms.isTrans = (roPid || accPid) ? 2u : 1u;
-              megaSetHasTrans = true;
+              setMegaTrans(ms, (roPid || accPid) ? 2u : 1u);
             }
             return true;
           }
