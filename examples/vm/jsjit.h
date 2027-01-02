@@ -7838,6 +7838,12 @@ struct ReRun {
   // Not kept, because a collection or another match may replace it
   JSRuntime::MatchText& text() const { return rt->matchText(str, !eng.uni); }
   bool find(size_t from, bool sticky) {
+    if (const VmReJitFn fn = ascii ? eng.codeIfAny(false) : nullptr)
+      if (const int64_t r = fn(s.data(), s.size(), from, sticky, grps); __builtin_expect(r >= -1, 1))
+        return r >= 0;
+    return findSlow(from, sticky);
+  }
+  [[gnu::noinline]] bool findSlow(size_t from, bool sticky) {
     if (__builtin_expect(eng.looks > 16 && !rt->stackHas(eng.looks * ReEngine::kLookStack), 0))
       rt->throwRangeError("Maximum call stack size exceeded");
     if (ascii)
@@ -7983,6 +7989,21 @@ template <typename Done>
 JSVal reBuiltinExec(JSRuntime* rt, JSVal* roots, JSVal none, Done&& done) {
   JSRegExp* re = asNativeVal<JSRegExp, NK_REGEXP>(roots[0]);
   const bool simple = isSimpleReObj(rt, roots[0]);
+  if (simple && (asPtr<JSString>(roots[1])->flags & (STR_ASCII | STR_ROPE)) == STR_ASCII) {  // in units, no script can run
+    const bool useLast = re->global | re->sticky;
+    ReRun run(rt, *re, roots[1]);
+    const u32 from = useLast ? re->lastIndex : 0;
+    if (from > run.s.size() || !run.find(from, re->sticky)) {
+      if (useLast)
+        re->lastIndex = 0;
+      return none;
+    }
+    const size_t end = run.end();
+    recordLegacyReMatch(run, run.start(), end);
+    if (useLast)
+      re->lastIndex = (u32)end;
+    return done(*re, run);
+  }
   const double li = !simple || re->global || re->sticky ? reLastIndex(rt, roots[0]) : 0;
   const bool useLast = re->global || re->sticky;
   ReRun run(rt, *re, roots[1]);
