@@ -604,11 +604,31 @@ static u32 fnv(const char* s, u32 len) {
   return h;
 }
 
-void StrTab::place(u32 id) {
-  u32 mask = table.n - 1;
+static StrTab::Table* allocStrTable(u32 cap) {
+  size_t bytes = offsetof(StrTab::Table, slots) + (size_t)cap * sizeof(u32);
+  StrTab::Table* t = (StrTab::Table*)calloc(1, bytes);
+  if (t)
+    t->cap = cap;
+  return t;
+}
+
+StrTab::~StrTab() {
+  Table* t = curTable.load(std::memory_order_relaxed);
+  while (t) {
+    Table* prev = t->prev;
+    free(t);
+    t = prev;
+  }
+}
+
+void StrTab::place(Table* t, u32 id, bool publish) {
+  u32 mask = t->cap - 1;
   for (u32 i = ent(id).hash & mask;; i = (i + 1) & mask)
-    if (!table[i]) {
-      table[i] = id + 1;
+    if (!t->slots[i]) {
+      if (publish)
+        atomicStoreU32(&t->slots[i], id + 1);
+      else
+        t->slots[i] = id + 1;
       return;
     }
 }
@@ -626,6 +646,18 @@ static inline void cpuRelax() {
 Sym StrTab::intern(const char* s, u32 len) {
   if (len >= 0x80000000u)
     fatal("out of memory");
+  u32 h = fnv(s, len);
+  if (Table* t = curTable.load(std::memory_order_acquire)) {
+    u32 mask = t->cap - 1;
+    for (u32 i = h & mask;; i = (i + 1) & mask) {
+      u32 id = atomicLoadU32(&t->slots[i]);
+      if (!id)
+        break;
+      const Ent& e = ent(id - 1);
+      if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
+        return id - 1;
+    }
+  }
   while (lock.test_and_set(std::memory_order_acquire))
     cpuRelax();
   struct Unlock {
@@ -645,38 +677,50 @@ Sym StrTab::intern(const char* s, u32 len) {
     atomicStoreU32(&nEnts, id + 1);
     return id;
   };
-  if (!table.n) {
-    table.resize(1024);
+  Table* t = curTable.load(std::memory_order_relaxed);
+  if (!t) {
+    t = allocStrTable(1024);
+    if (!t) {
+      lock.clear(std::memory_order_release);
+      fatal("out of memory");
+    }
     char* z = (char*)mem.alloc(1, 1);
     z[0] = 0;
     pushEnt(z, 0, fnv(z, 0));
-    place(0);
+    place(t, 0, false);
+    curTable.store(t, std::memory_order_release);
   }
-  u32 h = fnv(s, len), mask = table.n - 1;
+  u32 mask = t->cap - 1;
   for (u32 i = h & mask;; i = (i + 1) & mask) {
-    u32 id = table[i];
+    u32 id = t->slots[i];
     if (!id)
       break;
-    Ent& e = ent(id - 1);
+    const Ent& e = ent(id - 1);
     if (e.hash == h && std::string_view(e.s, e.len) == std::string_view(s, len))
       return id - 1;
   }
   char* c = (char*)mem.alloc((size_t)len + 1, 1);
-  memcpy(c, s, len);
+  if (len)
+    memcpy(c, s, len);
   c[len] = 0;
   u32 id = pushEnt(c, len, h);
-  if ((u64)nEnts * 2 > table.n) {
-    u64 nt = (u64)table.n * 2;
-    if (nt > 0x80000000u) {
+  if ((u64)nEnts * 2 > t->cap) {
+    u64 ntCap = (u64)t->cap * 2;
+    if (ntCap > 0x80000000u) {
       lock.clear(std::memory_order_release);
       fatal("out of memory");
     }
-    table.clear();
-    table.resize((u32)nt);
+    Table* nt = allocStrTable((u32)ntCap);
+    if (!nt) {
+      lock.clear(std::memory_order_release);
+      fatal("out of memory");
+    }
+    nt->prev = t;
     for (u32 k = 0; k < nEnts; k++)
-      place(k);
+      place(nt, k, false);
+    curTable.store(nt, std::memory_order_release);
   } else {
-    place(id);
+    place(t, id, true);
   }
   return id;
 }

@@ -1382,7 +1382,8 @@ static std::string jvmFromModifiedUtf8(std::string s) {
   return s;
 }
 // The chars of a string
-template <class Char> static void jvmAppendUnits(std::vector<Char>& out, std::string_view s) {
+template <class Char>
+static void jvmAppendUnits(std::vector<Char>& out, std::string_view s) {
   for (size_t i = 0; i < s.size();) {
     const u32 c = vmTakeChar(s, i);
     if (c < 0x10000u) {
@@ -1597,6 +1598,7 @@ struct JvmRuntime {
   JitCodeCache jitCache;
   VmAsyncJit asyncJit;
   std::vector<std::unique_ptr<OwnedJit>> extraJits;
+  std::unordered_map<std::string, void*> jitTrampCache;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::vector<JitFrameRange> jitFrames;
   JitImage* mainJitImg = nullptr;
@@ -1625,7 +1627,6 @@ struct JvmRuntime {
         if (!ex.ptr || res->tier < m->jitTier)
           continue;
         m->jitFn = ex.ptr;
-        m->jitTramp = nullptr;
         m->jitTier = res->tier;
         added.push_back({(uintptr_t)ex.ptr, 0, m->owner, m});
         if (mainJitImg)
@@ -8066,7 +8067,7 @@ static void jvmHostClinit(void* clsPtr) {
       memset(raw, 0, need * sizeof(uint64_t));
     for (size_t i = 0; i < n; i++)
       buf[i] = args[i].u;
-    uint64_t r = ((uint64_t (*)(const uint64_t*))m->jitTramp)(buf);
+    uint64_t r = ((uint64_t (*)(void*, const uint64_t*))m->jitTramp)(m->jitFn, buf);
     if (m->ret == JT_VOID)
       out = {};
     else if (m->ret == JT_INT)
@@ -8181,7 +8182,7 @@ static uint64_t jvmInvokeMethodRaw(void* clsPtr, void* methodPtr, uint64_t* rawA
         hasFp = true;
     if (hasFp || nargs > 6) {
       if (void* tr = jvmEnsureJitTramp(*gRt, m))
-        return ((uint64_t (*)(const uint64_t*))tr)(rawArgs);
+        return ((uint64_t (*)(void*, const uint64_t*))tr)(m->jitFn, rawArgs);
     }
     if (!hasFp && nargs <= 6) {
       intptr_t a[6] = {};
@@ -49618,6 +49619,23 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
     return nullptr;
   if (m->jitTramp)
     return m->jitTramp;
+  std::string key;
+  key.reserve(2 + (m->isStatic ? 0 : 1) + m->params.size());
+  key += m->ret == JT_VOID     ? 'V'
+         : m->ret == JT_FLOAT  ? 'F'
+         : m->ret == JT_DOUBLE ? 'D'
+         : m->ret == JT_INT    ? 'I'
+                               : 'W';
+  key += ':';
+  if (!m->isStatic)
+    key += 'W';
+  for (JType pt : m->params)
+    key += pt == JT_FLOAT ? 'F' : pt == JT_DOUBLE ? 'D'
+                                                  : 'W';
+  if (auto it = rt.jitTrampCache.find(key); it != rt.jitTrampCache.end()) {
+    m->jitTramp = it->second;
+    return m->jitTramp;
+  }
   JitCompileGuard jitGuard;
   std::unique_ptr<Target> T = vmMakeHostTarget(true);
   if (!T)
@@ -49625,20 +49643,40 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   std::unique_ptr<IRModule> Mptr = std::make_unique<IRModule>();
   IRModule& M = *Mptr;
   vmInitModule(M, *T);
-  Vec<JitSym> syms;
-  IRFunc* tgt = vmAddIRFunc(M, "_tgt", toIRType(m->ret), {}, false);
+  const u32 wordBytes = M.wordBits / 8;
+  auto abiArg = [&](u8 ty) {
+    AbiArg a;
+    a.ty = ty;
+    a.size = ty == IT_VOID ? 0 : ty == IT_F32 ? 4
+                             : ty == IT_F64   ? 8
+                                              : wordBytes;
+    return a;
+  };
+  Vec<AbiArg> ps;
   if (!m->isStatic)
-    tgt->paramTy.push(IT_W);
+    ps.push(abiArg(IT_W));
   for (JType pt : m->params)
-    tgt->paramTy.push(toIRType(pt));
-  tgt->nparams = tgt->paramTy.n;
-  syms.push(JitSym{"_tgt", m->jitFn});
-  IRFunc* tf = vmAddIRFunc(M, "_tramp", IT_W, {IT_W}, true);
+    ps.push(abiArg(toIRType(pt)));
+  AbiArg retA = abiArg(toIRType(m->ret));
+  AbiSig asig;
+  abiSignature(M, ps, retA, asig);
+  CallSig& cs = M.sigs.add();
+  cs.locs = std::move(asig.locs);
+  cs.rets = std::move(asig.rets);
+  cs.locFirst = std::move(asig.locFirst);
+  if (m->ret != JT_VOID)
+    cs.retTy.push(toIRType(m->ret));
+  cs.argStack = asig.argStack;
+  cs.pop = asig.pop;
+  const u32 sigIdx = M.sigs.n - 1;
+
+  IRFunc* tf = vmAddIRFunc(M, "_tramp", IT_W, {IT_W, IT_W}, true);
   Block* tb = tf->newBlock(nullptr);
   const VmIRBuilder irB{tf};
-  Inst* argsPtr = irB.arg(tb, 0, IT_W);
+  Inst* fnPtr = irB.arg(tb, 0, IT_W);
+  Inst* argsPtr = irB.arg(tb, 1, IT_W);
   std::vector<Inst*> cargs;
-  cargs.reserve(tgt->nparams);
+  cargs.reserve(ps.n);
   size_t ai = 0;
   if (!m->isStatic) {
     cargs.push_back(irB.ld(tb, argsPtr, IT_W, TC_ANY, 8));
@@ -49652,8 +49690,9 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
     cargs.push_back(v);
     ai++;
   }
-  Inst* call = tf->emitEnd(tb, Op::Call, toIRType(m->ret));
-  call->imm = tgt->index;
+  Inst* call = tf->emitEnd(tb, Op::CallInd, toIRType(m->ret));
+  call->imm = sigIdx;
+  addArg(call, fnPtr);
   for (Inst* a : cargs)
     addArg(call, a);
   Inst* rv = m->ret == JT_VOID                             ? irB.cW(tb, 0)
@@ -49666,10 +49705,13 @@ __attribute__((noinline, cold)) static void* jvmEnsureJitTramp(JvmRuntime& rt, J
   opt.optLevel = 1;
   opt.verifyIr = rt.jitVerifyIr;
   StrBuf err;
-  if (!jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, &syms, nullptr, &rt.jitCache))
+  if (!jitCompileIR(M, *T, opt, oj->img, oj->obj, &err, nullptr, nullptr, &rt.jitCache))
     return nullptr;
-  m->jitTramp = oj->img.lookup(oj->obj, "_tramp");
+  void* tr = oj->img.lookup(oj->obj, "_tramp");
   rt.extraJits.push_back(std::move(oj));
+  if (tr)
+    rt.jitTrampCache.emplace(std::move(key), tr);
+  m->jitTramp = tr;
   return m->jitTramp;
 }
 

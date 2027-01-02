@@ -10759,7 +10759,7 @@ void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) {
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   JitLower::expandToInt32(f);
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
     return cacheNone();
   void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_pure");
   if (!ptr)
@@ -10920,7 +10920,7 @@ void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
   opt.verifyIr = rt->verifyIr;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
     return;
   it->second = bundle->img.lookup(bundle->obj, "wasm_call");
   st->wasmBridgeBundles.push_back(std::move(bundle));
@@ -11097,7 +11097,7 @@ void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   opt.verifyIr = rt->verifyIr;
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
-  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms))
+  if (!jitCompileIR(M, T, opt, bundle->img, bundle->obj, &err, &syms, nullptr, &rt->jitCache))
     return nullptr;
   void* ptr = bundle->img.lookup(bundle->obj, "wasm_js_direct");
   if (!ptr)

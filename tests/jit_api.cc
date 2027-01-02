@@ -3032,6 +3032,275 @@ static bool testUltraCodegenOpts(Target& T) {
   return true;
 }
 
+#ifndef _WIN32
+static bool testStrTabConcurrent() {
+  struct Ctx {
+    std::atomic<bool> start{false};
+    std::atomic<bool> failed{false};
+    Sym sharedBase = 0;
+  };
+  struct Arg {
+    Ctx* ctx;
+    int tid;
+  };
+  Ctx ctx;
+  ctx.sharedBase = strtab.intern("strtab_hot_shared_0");
+  auto fn = [](void* p) -> void* {
+    Arg* a = (Arg*)p;
+    Ctx* c = a->ctx;
+    int tid = a->tid;
+    while (!c->start.load(std::memory_order_acquire)) {
+    }
+    char buf[64];
+    for (int i = 0; i < 2000; i++) {
+      Sym s0 = strtab.intern("strtab_hot_shared_0");
+      if (s0 != c->sharedBase) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+      int n = snprintf(buf, sizeof buf, "strtab_shared_%d", i & 255);
+      Sym s1 = strtab.intern(buf, (u32)n);
+      if (std::string_view(S(s1)) != std::string_view(buf, (size_t)n)) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+      n = snprintf(buf, sizeof buf, "strtab_t%d_u%d", tid, i);
+      Sym s2 = strtab.intern(buf, (u32)n);
+      if (std::string_view(S(s2)) != std::string_view(buf, (size_t)n) || strtab.intern(buf, (u32)n) != s2) {
+        c->failed.store(true, std::memory_order_relaxed);
+        return nullptr;
+      }
+    }
+    return nullptr;
+  };
+  pthread_t th[4];
+  Arg args[4];
+  for (int t = 0; t < 4; t++) {
+    args[t] = Arg{&ctx, t};
+    if (pthread_create(&th[t], nullptr, fn, &args[t]) != 0)
+      return false;
+  }
+  ctx.start.store(true, std::memory_order_release);
+  for (int t = 0; t < 4; t++)
+    pthread_join(th[t], nullptr);
+  if (ctx.failed.load()) {
+    fprintf(stderr, "testStrTabConcurrent failed\n");
+    return false;
+  }
+  return true;
+}
+#endif
+
+static intptr_t symTabHelperA(intptr_t x) { return x * 3 + 1; }
+static intptr_t symTabHelperB(intptr_t x) { return x * 5 + 2; }
+static intptr_t symTabHelperC(intptr_t x) { return x + 99; }
+
+static bool testJitSymTableAndReclaim(Target& T) {
+  JitSymTable symTab;
+  char nameBuf[64][32];
+  for (int i = 0; i < 64; i++) {
+    snprintf(nameBuf[i], sizeof nameBuf[i], "dummy_host_sym_%d", i);
+    symTab.add(nameBuf[i], (void*)&symTabHelperA, true);
+  }
+  symTab.add("symtab_fn", (void*)&symTabHelperA, true);
+  symTab.add("symtab_fn", (void*)&symTabHelperB, true);  // duplicate: first wins
+  symTab.add("symtab_ovr", (void*)&symTabHelperA, true);
+
+  JitCodeCache cache;
+  cache.chunkBytes = 256ull << 10;
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.jitFast = true;
+
+  auto compileAndRun = [&](intptr_t arg, const Vec<JitSym>* overrides, intptr_t want, std::unique_ptr<JitImage>& outImg,
+                           Obj& outObj) -> bool {
+    IRModule M;
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    IRFunc* e1 = addFunc(M, "symtab_fn", IT_W, {IT_W}, false);
+    IRFunc* e2 = addFunc(M, "symtab_ovr", IT_W, {IT_W}, false);
+    IRFunc* f = addFunc(M, "caller", IT_W, {IT_W}, true);
+    Block* b = f->newBlock(nullptr);
+    Inst* x = f->emitEnd(b, Op::Arg, IT_W);
+    x->imm = 0;
+    Inst* c1 = f->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, x);
+    c1->imm = e1->index;
+    Inst* c2 = f->emitEnd(b, Op::Call, IT_W, IRFunc::zeroLoc, c1);
+    c2->imm = e2->index;
+    f->emitEnd(b, Op::Ret, IT_VOID, IRFunc::zeroLoc, c2);
+    outImg = std::make_unique<JitImage>();
+    StrBuf err;
+    if (!jitCompileIR(M, T, opt, *outImg, outObj, &err, overrides, nullptr, &cache, &symTab)) {
+      fprintf(stderr, "testJitSymTableAndReclaim compile failed: %s\n", err.c_str());
+      return false;
+    }
+    auto fn = (intptr_t (*)(intptr_t))outImg->lookup(outObj, "caller");
+    if (!fn || fn(arg) != want) {
+      fprintf(stderr, "testJitSymTableAndReclaim got %lld want %lld\n", fn ? (long long)fn(arg) : -1ll, (long long)want);
+      return false;
+    }
+    return true;
+  };
+
+  {
+    std::unique_ptr<JitImage> img;
+    Obj o;
+    if (!compileAndRun(10, nullptr, 94, img, o))
+      return false;
+    Vec<JitSym> ovr;
+    ovr.push(JitSym{"symtab_ovr", (void*)&symTabHelperC, true});
+    std::unique_ptr<JitImage> img2;
+    Obj o2;
+    if (!compileAndRun(10, &ovr, 130, img2, o2))
+      return false;
+  }
+
+  std::unique_ptr<JitImage> ring[8];
+  Obj ringObj[8];
+  for (int i = 0; i < 300; i++) {
+    int slot = i & 7;
+    ring[slot].reset();
+    if (!compileAndRun(i & 31, nullptr, ((i & 31) * 3 + 1) * 3 + 1, ring[slot], ringObj[slot]))
+      return false;
+  }
+  for (int i = 0; i < 8; i++)
+    ring[i].reset();
+#if !defined(_WIN32) && !(defined(__APPLE__) && defined(__aarch64__))
+  if (cache.chunks.n > 1) {
+    fprintf(stderr, "testJitSymTableAndReclaim: cache leaked chunks (%u)\n", cache.chunks.n);
+    return false;
+  }
+  if (cache.chunks.n == 1 && (cache.chunks[0].used != 0 || cache.freeList.n != 0)) {
+    fprintf(stderr, "testJitSymTableAndReclaim: incomplete reclamation (used=%llu free=%u)\n",
+            (unsigned long long)cache.chunks[0].used, cache.freeList.n);
+    return false;
+  }
+#endif
+  return true;
+}
+
+static bool testBaselineRegallocMultiArch(Target& hostT) {
+  auto buildStressModule = [](IRModule& M, Target& T) {
+    M.wordBits = T.wordBits();
+    M.ptrBits = T.ptrBits();
+    M.bigEndian = T.bigEndian;
+    M.cc = T.cc;
+    IRFunc* helper = addFunc(M, "base_helper", IT_W, {IT_W, IT_W}, false);
+    IRFunc* f = addFunc(M, "base_stress", IT_W, {IT_W, IT_W, IT_F64}, true);
+    Block* entry = f->newBlock(nullptr);
+    Block* loop = f->newBlock(nullptr);
+    Block* body = f->newBlock(nullptr);
+    Block* done = f->newBlock(nullptr);
+    Inst* n = f->emitEnd(entry, Op::Arg, IT_W);
+    n->imm = 0;
+    Inst* seed = f->emitEnd(entry, Op::Arg, IT_W);
+    seed->imm = 1;
+    Inst* fseed = f->emitEnd(entry, Op::Arg, IT_F64);
+    fseed->imm = 2;
+    Inst* c0 = f->emitConstEnd(entry, 0, IT_W);
+    Inst* cross[12];
+    for (int k = 0; k < 12; k++)
+      cross[k] = f->emitEnd(entry, Op::Add, IT_W, IRFunc::zeroLoc, seed, f->emitConstEnd(entry, k + 1, IT_W));
+    irEmitBr(f, entry, loop, IRFunc::zeroLoc);
+
+    Inst* phiI = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* phiAcc = f->emitEnd(loop, Op::Phi, IT_W);
+    Inst* phiF = f->emitEnd(loop, Op::Phi, IT_F64);
+    addArg(phiI, c0);
+    addArg(phiAcc, c0);
+    addArg(phiF, fseed);
+    Inst* cmp = f->emitEnd(loop, Op::LtS, IT_W, IRFunc::zeroLoc, phiI, n);
+    irEmitCondBr(f, loop, cmp, body, done, IRFunc::zeroLoc);
+
+    Inst* loc[18];
+    for (int k = 0; k < 18; k++)
+      loc[k] = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiI, cross[k % 12]);
+    Inst* call = f->emitEnd(body, Op::Call, IT_W, IRFunc::zeroLoc, loc[0], loc[1]);
+    call->imm = helper->index;
+    Inst* sum = call;
+    for (int k = 0; k < 18; k++)
+      sum = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, sum, loc[k]);
+    Inst* nextAcc = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiAcc, sum);
+    Inst* nextF = f->emitEnd(body, Op::FAdd, IT_F64, IRFunc::zeroLoc, phiF, fseed);
+    Inst* nextI = f->emitEnd(body, Op::Add, IT_W, IRFunc::zeroLoc, phiI, f->emitConstEnd(body, 1, IT_W));
+    irEmitBr(f, body, loop, IRFunc::zeroLoc);
+    addArg(phiI, nextI);
+    addArg(phiAcc, nextAcc);
+    addArg(phiF, nextF);
+
+    Inst* fi = f->emitEnd(done, Op::FToI, IT_W, IRFunc::zeroLoc, phiF);
+    fi->sign = true;
+    Inst* res = f->emitEnd(done, Op::Add, IT_W, IRFunc::zeroLoc, phiAcc, fi);
+    for (int k = 0; k < 12; k++)
+      res = f->emitEnd(done, Op::Add, IT_W, IRFunc::zeroLoc, res, cross[k]);
+    f->emitEnd(done, Op::Ret, IT_VOID, IRFunc::zeroLoc, res);
+  };
+
+  const char* archs[] = {"x86-64", "arm64", "ppc", "rv64"};
+  for (const char* name : archs) {
+    Target* T = targetByName(name);
+    if (!T)
+      continue;
+    IRModule M;
+    buildStressModule(M, *T);
+    CompileOptions opt;
+    opt.optLevel = 0;
+    opt.baseline = true;
+    opt.verifyIr = true;
+    opt.verifyMir = true;
+    Obj o;
+    compileIR(M, *T, opt, o, false);
+    if (!o.text.n) {
+      fprintf(stderr, "testBaselineRegallocMultiArch(%s): empty text\n", name);
+      return false;
+    }
+  }
+
+  IRModule M;
+  buildStressModule(M, hostT);
+  CompileOptions opt;
+  opt.optLevel = 0;
+  opt.baseline = true;
+  opt.verifyIr = true;
+  opt.verifyMir = true;
+  Vec<JitSym> syms;
+  syms.push(JitSym{"base_helper", (void*)+[](intptr_t a, intptr_t b) -> intptr_t { return a ^ b; }, true});
+  JitCodeCache cache;
+  JitImage img;
+  Obj o;
+  StrBuf err;
+  if (!jitCompileIR(M, hostT, opt, img, o, &err, &syms, nullptr, &cache)) {
+    fprintf(stderr, "testBaselineRegallocMultiArch(host) failed: %s\n", err.c_str());
+    return false;
+  }
+  auto fn = (intptr_t (*)(intptr_t, intptr_t, double))img.lookup(o, "base_stress");
+  if (!fn)
+    return false;
+  intptr_t n = 10, seed = 7;
+  double fseed = 1.5;
+  intptr_t want = 0;
+  double fsum = fseed;
+  for (intptr_t i = 0; i < n; i++) {
+    intptr_t l0 = i + seed + 1, l1 = i + seed + 2;
+    intptr_t s = l0 ^ l1;
+    for (int k = 0; k < 18; k++)
+      s += i + seed + (k % 12) + 1;
+    want += s;
+    fsum += fseed;
+  }
+  want += (intptr_t)fsum;
+  for (int k = 0; k < 12; k++)
+    want += seed + k + 1;
+  intptr_t got = fn(n, seed, fseed);
+  if (got != want) {
+    fprintf(stderr, "testBaselineRegallocMultiArch(host): got %lld want %lld\n", (long long)got, (long long)want);
+    return false;
+  }
+  return true;
+}
+
 #ifdef __linux__
 // Exercise the single-mapping fallback even on hosts with memfd_create.
 static bool testSingleMapping() {
@@ -3115,9 +3384,15 @@ int main() {
   if (!testVec16s())
     return 1;
 #ifndef _WIN32
+  if (!testStrTabConcurrent())
+    return 1;
   if (!testPhase2ParallelCompile())
     return 1;
 #endif
+  if (!testJitSymTableAndReclaim(*T))
+    return 1;
+  if (!testBaselineRegallocMultiArch(*T))
+    return 1;
   printf("jit_api: OK (%s)\n", host);
   return 0;
 }

@@ -2361,7 +2361,9 @@ inline VmReJitFn vmReCompileJit(const VmReProg& prog, bool verifyIr = false) {
   void* ptr = img->lookup(obj, "re_match");
   if (!ptr)
     return nullptr;
-  if (!img->fromCache) {
+  if (img->fromCache) {
+    img->detachCache();
+  } else {
     std::lock_guard<std::mutex> lk(pool.mu);
     pool.fallbackImgs.push_back(std::move(img));
   }

@@ -698,14 +698,23 @@ struct StrTab {
     const char* s;
     u32 len, hash;
   };
+  struct Table {
+    u32 cap;
+    Table* prev;
+    u32 slots[1];
+  };
   static constexpr u32 CHUNK_SHIFT = 10;
   static constexpr u32 CHUNK_SIZE = 1u << CHUNK_SHIFT;
   static constexpr u32 MAX_CHUNKS = 2048;
   Ent* chunks[MAX_CHUNKS] = {};
   u32 nEnts = 0;
-  Vec<u32> table;  // open addressing, id + 1 (guarded by lock)
+  std::atomic<Table*> curTable{nullptr};
   Arena mem;
   std::atomic_flag lock = ATOMIC_FLAG_INIT;
+  StrTab() = default;
+  StrTab(const StrTab&) = delete;
+  StrTab& operator=(const StrTab&) = delete;
+  ~StrTab();
   Sym intern(const char* s, u32 len);
   Sym intern(std::string_view s) {
     if (s.size() >= 0x80000000u)
@@ -722,8 +731,8 @@ struct StrTab {
   u32 size() const { return atomicLoadU32(&nEnts); }
 
 private:
-  Ent& ent(u32 id) { return chunks[id >> CHUNK_SHIFT][id & (CHUNK_SIZE - 1)]; }
-  void place(u32 id);
+  const Ent& ent(u32 id) const { return chunks[id >> CHUNK_SHIFT][id & (CHUNK_SIZE - 1)]; }
+  void place(Table* t, u32 id, bool publish);
 };
 extern StrTab strtab;
 inline const char* S(Sym s) { return strtab.str(s); }
