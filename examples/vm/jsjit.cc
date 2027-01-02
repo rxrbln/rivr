@@ -25014,6 +25014,27 @@ static JSVal natObjectIsExtensible(JSRuntime* rt, JSVal, const JSVal* a, u32 n) 
 }
 
 // --- Global structuredClone(val) with Cycle Preservation ---
+// Another SharedArrayBuffer of the memory of `of`, which stays alive with it
+static JSObject* newBufferOfSameMemory(JSRuntime* rt, JSObject* of) {
+  auto* from = asNative<JSArrayBuffer, NK_ARRAYBUFFER>(of);
+  JSObject* o = rt->newObject(0, rt->sabProto);
+  auto* ab = attachNative<JSArrayBuffer, NK_ARRAYBUFFER>(
+      o, JSArrayBuffer{from->data, from->byteLen, true, from->maxByteLen, from->resizable, false, true});
+  ab->owner = from->owner ? from->owner : of;
+  ObjSlabPool::writeBarrier(o);
+  if (from->resizable) {
+    if (from->hostLength) {
+      ab->hostResize = from->hostResize;
+      ab->hostLength = from->hostLength;
+    } else {
+      ab->hostResize = [rt, from](u32 to) { rt->setBufferLength(*from, to); return true; };
+      ab->hostLength = [from] { return from->byteLen; };
+    }
+    ab->hostSized = &rt->hostSized;
+    rt->hostSized.push_back(ab);
+  }
+  return o;
+}
 static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal, JSVal>& seen) {
   rt->checkStack();
   if (isNum(v) || v == JS_UNDEF || v == JS_NULL || v == JS_TRUE || v == JS_FALSE || isBigInt(v) || isTag(v, TAG_STR))
@@ -25098,6 +25119,12 @@ static JSVal structuredCloneRec(JSRuntime* rt, JSVal v, std::unordered_map<JSVal
         auto* sab = static_cast<JSArrayBuffer*>(o->nativeData);
         if (sab->detached)
           rt->throwVal(makeDomError(rt, "DataCloneError", "Cannot clone a detached ArrayBuffer"));
+        if (sab->shared) {
+          JSVal dv = fromPtr(TAG_OBJ, newBufferOfSameMemory(rt, o));
+          seen[v] = dv;
+          keepRoot(dv);
+          return dv;
+        }
         JSObject* dab = rt->newArrayBuffer(sab->byteLen, false, sab->resizable, sab->maxByteLen);
         if (sab->byteLen)
           memcpy(asNative<JSArrayBuffer, NK_ARRAYBUFFER>(dab)->data, sab->data, sab->byteLen);
@@ -25933,9 +25960,9 @@ static JSVal natSabCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (ab->hostResize) {  // alone finds out what other threads do
     if (!ab->hostResize((u32)nd))
       rt->throwRangeError("SharedArrayBuffer.prototype.grow: the memory cannot have this length");
-    return JS_UNDEF;
-  }
-  rt->setBufferLength(*ab, (u32)nd);
+  } else
+    rt->setBufferLength(*ab, (u32)nd);
+  rt->syncHostLengths();
   return JS_UNDEF;
 }
 
