@@ -5915,6 +5915,35 @@ for (let round = 0; round < 2; round++) {
 }
 T("sum", (() => { let s = 0; for (let i = 0; i < 300000; i++) s = (i & 1 ? ex.add : i & 2 ? jsAdd : more[i % 6].add)(s, i); return s; })(), 300000 * 299999 / 2 % 2 ** 32 | 0);
 )JS";
+// Calls with more arguments than registers and with several results: into a module, out to a host function, to another instance
+static const char* const kWasmWrapperScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const str = s => [s.length, ...[...s].map(c => c.charCodeAt(0))], leb = n => n < 128 ? [n] : [n & 127 | 128, n >> 7], sec = (id, b) => [id, ...leb(b.length), ...b], fn = (...b) => [...leb(b.length + 2), 0, ...b, 11];
+const I = 127, L = 126, F = 125, D = 124, kinds = Array.from({ length: 27 }, (_, k) => [I, L, F, D][(k * 7 + (k / 3 | 0)) % 4]), results = [F, I, L, D, I];
+// types: 0 many -> f64, 1 many -> five results, 2 f64 f64 -> f64, 3 i32 -> i32, 4 i32 f32 -> nothing, 5 nothing -> i64
+const types = [[kinds, [D]], [kinds, results], [[D, D], [D]], [[I], [I]], [[I, F], []], [[], [L]]], n = types.length;
+const all = t => types[t][0].flatMap((_, k) => [32, k]);
+const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...sec(1, [n, ...types.flatMap(([p, r]) => [96, p.length, ...p, r.length, ...r])]),
+  ...sec(2, [n, ...types.flatMap((_, t) => [...str("e"), ...str("f" + t), 0, t])]), ...sec(3, [n, ...types.keys()]),
+  ...sec(7, [2 * n, ...types.flatMap((_, t) => [...str("f" + t), 0, n + t, ...str("i" + t), 0, t])]), ...sec(10, [n, ...types.flatMap((_, t) => fn(...all(t), 16, t))])]);
+const mod = new WebAssembly.Module(bytes), values = kinds.map((k, i) => k === I ? -i * 1e7 | 0 : k === L ? BigInt(i) * -0x123456789n : k === F ? i + 0.25 : -i / 3);
+let seen = [];
+const note = f => (...a) => { seen.push(a.join()); return f(...a); };
+const host = { f0: note((...a) => a.reduce((s, x, k) => s + Number(x) * (k + 1), 0)), f1: note((...a) => [1.1, -(2 ** 31), -(2n ** 63n), a[26], "-1"]), f2: note((x, y) => x - 2 * y), f3: note(x => x - 4294967296 * 3), f4: note(() => "nothing"), f5: note(() => -5n) };
+const sum = values.reduce((s, x, k) => s + Number(x) * (k + 1), 0), five = [Math.fround(1.1), -2147483648, -(2n ** 63n), values[26], -1];
+let env = host;
+for (let depth = 0; depth < 4; depth++) {  // the instances after the first call the one before
+  const ex = new WebAssembly.Instance(mod, { e: env }).exports;
+  for (let round = 0; round < 300; round++) for (const k of ["f", "i"]) {
+    const name = k + depth + "." + round + " "; seen = [];
+    T(name + "many", ex[k + 0](...values), sum); T(name + "many results", ex[k + 1](...values), five); T(name + "two", ex[k + 2](1.5, -0.25), 2); T(name + "one", ex[k + 3](-7), -7);
+    T(name + "no result", ex[k + 4](-1, 0.5), undefined); T(name + "no argument", ex[k + 5](), -5);
+    T(name + "arguments", seen.join("|"), [values, values, "1.5,-0.25", "-7", "-1,0.5", ""].join("|"));
+    if (bad.length) break;
+  }
+  env = ex;
+}
+)JS";
 #endif
 
 // Long loops that leave their compiled code in the middle, and go on in other code
@@ -16413,6 +16442,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runLoopExitRegressions();
 #ifdef RIVR_JS_WASM
     ok &= runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr);
+    ok &= runScriptRegressions("wrappers of WebAssembly calls", {kWasmWrapperScript}, verifyIr);
 #endif
     ok &= runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr);
     ok &= runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr);

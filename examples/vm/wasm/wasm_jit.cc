@@ -663,6 +663,7 @@ struct WasmCode {
   void* place(Unit& u);
   void* placeBase(const BaseCode& code, std::string& err);
   void* makeBase(uint32_t func, std::string& err);
+  bool usesBase() const { return hasBaseCompiler() && tier != Tier::Quick && tier != Tier::Optimized; }
   void setCode(uint32_t func, void* fn, bool isQuick);
   bool compileLater(uint32_t func, uint32_t loop, VmAsyncJit& helpers, std::string& err);
   std::vector<uint32_t> takeReady();
@@ -6202,8 +6203,15 @@ void* WasmCode::placeBase(const BaseCode& code, std::string& err) {
 
 // The code of the first compiler, or null if it does not know something in the function
 void* WasmCode::makeBase(uint32_t func, std::string& err) {
-  if (!hasBaseCompiler() || func < numImportedFuncs || tier == Tier::Quick || tier == Tier::Optimized)
+  if (!usesBase())
     return nullptr;
+  if (func < numImportedFuncs) {
+    const FuncType& type = mod.types[out.funcTypeIds[func]];
+    BaseCode code;
+    baseImport(type, func, mod.isDirect(func), WasmCompiler::isFastHostType(type), code);
+    codeCounts.first++;
+    return placeBase(code, err);
+  }
   const void* truncFns[16];
   for (u32 k = 0; k < 16; k++)
     truncFns[k] = kHostDescs[H_TRUNC_I32_F32_S + k].fn;
@@ -6445,7 +6453,7 @@ bool WasmCode::makeFunc(uint32_t func, VmAsyncJit* helpers, std::string& err) {
     if (void* fn = makeBase(func, err)) {
       if (!makeStubs({func}, err))
         return false;
-      setCode(func, fn, true);
+      setCode(func, fn, func >= numImportedFuncs);
       return true;
     }
   std::shared_ptr<Unit> u;
@@ -6488,7 +6496,11 @@ void* WasmCode::makeLoopCode(uint32_t func, uint32_t loop, VmAsyncJit* helpers, 
 }
 
 EntryFn WasmCode::entry(uint32_t typeIdx, std::string& err) {
-  if (!entries[typeIdx]) {
+  if (!entries[typeIdx] && usesBase()) {
+    BaseCode code;
+    baseEntry(mod.types[typeIdx], code);
+    entries[typeIdx] = (EntryFn)placeBase(code, err);
+  } else if (!entries[typeIdx]) {
     WasmCompiler c(*this);
     char name[64];
     std::snprintf(name, sizeof name, "wasm_entry_%u", typeIdx);
