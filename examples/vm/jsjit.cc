@@ -4641,6 +4641,9 @@ struct JSRuntime : JSIntrinsics {
   u64 taLenEpoch = 1;  // a typed array has got another length or place, other than by a store to a variable
   u32 slowCallEpoch = 0;
   u64 protoPropEpoch[PROTO_PROP_EPOCHS];
+  // Which values without own names give their elements when they are iterated, in every realm; 0 is unknown. See js_iter_start()
+  static constexpr u32 SEQ_ARR = 1, SEQ_STR = 2, SEQ_TA = 4, SEQ_KNOWN = 8;
+  u32 seqPlain = 0;
   u64 shapeNumEpoch[SHAPE_NUM_EPOCHS];
   u16 protoPropBucketCnt[PROTO_PROP_EPOCHS] = {};
   bool anyProtoWatched = false;
@@ -4889,6 +4892,8 @@ struct JSRuntime : JSIntrinsics {
     protoEpoch++;
     u32 st = pid & (PROTO_PROP_EPOCHS - 1u);
     protoPropEpoch[st]++;
+    if (pid == propSymIterator || pid == propNext)
+      seqPlain = 0;
     if (__builtin_expect(protoPropBucketCnt[st] != 0 || !allProtoDeps.empty(), 0))
       invalidateProtoPropWatched(pid);
   }
@@ -4896,6 +4901,7 @@ struct JSRuntime : JSIntrinsics {
     protoEpoch++;
     for (u32 i = 0; i < PROTO_PROP_EPOCHS; i++)
       protoPropEpoch[i]++;
+    seqPlain = 0;
     if (__builtin_expect(anyProtoWatched, 0))
       invalidateProtoWatched();
   }
@@ -34914,6 +34920,7 @@ bool JSRuntime::newRealm(JSVal global, JSVal self, JSObject* target) {
     nextBuiltinShape = 0;
     initBuiltins();
     realmGlobals = nullptr;
+    seqPlain = 0;
     realms[n]->globals = target;
     size_t nth = 0;
     each([&](JSObject* o) {
@@ -38794,7 +38801,7 @@ static JSVal withItemsOf(JSRuntime* rt, JSArray* a, Fn&& fn) {
   if (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32))
     for (u32 i = 0; i < n; i++)
       args[i] = rt->arrGetAt(a, i);
-  else
+  else if (n > kFew)
     std::copy_n(a->data, n, args);
   else
     copyFewVals(a->data, n, args);
@@ -39544,6 +39551,36 @@ bool JSRuntime::forInHas(JSVal obj, JSVal key) {
   rt->gcTop = gf.prev;
   return roots[0];
 }
+static u32 findSeqPlain(JSRuntime* rt) {
+  const u32 iter = rt->propSymIterator, next = rt->propNext;
+  const auto has = [&](const JSObject* o, JSNativeFn fn) {
+    JSVal v = JS_UNDEF;
+    return o && rt->objGetOwn(o, iter, v) && nativeOf(v) == fn;
+  };
+  u32 res = JSRuntime::SEQ_ARR | JSRuntime::SEQ_STR | JSRuntime::SEQ_TA;
+  for (u32 r = 0; r < std::max<size_t>(rt->realms.size(), 1); r++) {
+    if (r != rt->curRealm && !rt->realms[r])
+      continue;
+    const JSIntrinsics& in = rt->intrinsics(r);
+    for (JSObject* p : {in.arrProto, in.strProto, in.taProto, in.arrIterProto, in.strIterProto})
+      if (p)
+        rt->markProtoChain(p);
+    const bool arrNext = hasPlainNext(in.arrIterProto, natSeqIterNext<SIK_ARRAY>, next, rt);
+    if (!arrNext || !has(in.arrProto, natArrIter))
+      res &= ~JSRuntime::SEQ_ARR;
+    if (!hasPlainNext(in.strIterProto, natSeqIterNext<SIK_STRING>, next, rt) || !has(in.strProto, natStrIter))
+      res &= ~JSRuntime::SEQ_STR;
+    bool ta = arrNext && has(in.taProto, natTaIter);
+    for (JSObject* p : in.taProtos)
+      if (p && ta) {
+        rt->markProtoChain(p);
+        ta = p->proto == in.taProto && !rt->objHasOwnAny(p, iter);
+      }
+    if (!ta)
+      res &= ~JSRuntime::SEQ_TA;
+  }
+  return res | JSRuntime::SEQ_KNOWN;
+}
 enum IterFor : u8 { IF_ALL,   // all elements at once, or a pattern in which no other code runs
                     IF_LOOP,  // code of the page can run between the steps
                     IF_PATTERN };
@@ -39554,14 +39591,18 @@ enum IterFor : u8 { IF_ALL,   // all elements at once, or a pattern in which no 
   JSVal fn = rt->getProp(v, rt->propSymIterator);
   if (!rt->isCallable(fn))
     rt->throwNotIterable(v);
+  if (!rt->seqPlain)
+    rt->seqPlain = findSeqPlain(rt);
   JSNativeFn nat = nativeOf(fn);
-  if (isTag(v, TAG_ARR) && nat == natArrIter)
+  const bool arrNext = hasPlainNext(rt->arrIterProto, natSeqIterNext<SIK_ARRAY>, rt->propNext, rt);
+  if (isTag(v, TAG_ARR) && nat == natArrIter && arrNext)
     return v;
-  if (isTag(v, TAG_TYPED) && nat == natTaIter && what != IF_PATTERN) {
+  if (isTag(v, TAG_TYPED) && nat == natTaIter && arrNext && what != IF_PATTERN) {
     taThis(rt, v, "values");
     return v;
   }
-  if ((nat == natStrIter || nat == natArrIter) && isTag(v, TAG_STR) && (asPtr<JSString>(v)->flags & STR_ASCII))
+  if (isTag(v, TAG_STR) && (asPtr<JSString>(v)->flags & STR_ASCII) &&
+      (nat == natStrIter ? hasPlainNext(rt->strIterProto, natSeqIterNext<SIK_STRING>, rt->propNext, rt) : nat == natArrIter && arrNext))
     return v;
   if (isTag(v, TAG_OBJ) && what != IF_LOOP) {
     JSObject* o = asPtr<JSObject>(v);
@@ -80315,13 +80356,21 @@ struct JitLower {
           break;
         case BcOp::IterStart: {
           Inst* v = asBoxed(cur, vst.back());
-          Block *bFast = f->newBlock(nullptr), *bChkStr = f->newBlock(nullptr),
+          Block *bFast = f->newBlock(nullptr), *bArr = f->newBlock(nullptr), *bNoArr = f->newBlock(nullptr), *bTa = f->newBlock(nullptr), *bNoTa = f->newBlock(nullptr),
                 *bStr = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
-          Inst* isArrOrTa = bin(f, cur, Op::Or, IT_W, tagEq(f, cur, v, TAG_ARR), tagEq(f, cur, v, TAG_TYPED));
-          condBr(f, cur, isArrOrTa, bFast, bChkStr, 900);
-          condBr(f, bChkStr, tagEq(f, bChkStr, v, TAG_STR), bStr, bSlow, 500);
+          Inst* plain = ld(f, cur, kW(f, cur, (i64)(uintptr_t)&rt.seqPlain), IT_W, 4, false, TC_EPOCH);
+          const auto isPlain = [&](Block* b, u32 which) { return binC(f, b, Op::Ne, binC(f, b, Op::And, plain, which), 0); };
+          condBr(f, cur, tagEq(f, cur, v, TAG_ARR), bArr, bNoArr, 900);
+          Inst* afl = ldOff(f, bArr, ptrOf(f, bArr, v), (i64)offsetof(JSArray, flags), IT_W, 4, false, TC_ARR_HDR);
+          condBr(f, bArr, binW(f, bArr, Op::And, isPlain(bArr, JSRuntime::SEQ_ARR), flagMaskZero(f, bArr, afl, ARR_HAS_PROPS | ARR_CUSTOM_PROTO)), bFast, bSlow, 990);
+          condBr(f, bNoArr, tagEq(f, bNoArr, v, TAG_TYPED), bTa, bNoTa, 500);
+          Inst* tp = ptrOf(f, bTa, v);
+          Inst* tOk = flagMaskZero(f, bTa, ldOff(f, bTa, tp, (i64)offsetof(JSTypedArray, flags), IT_W, 4, false, TC_ANY), TA_BUFFER | TA_CUSTOM_PROTO);
+          tOk = binW(f, bTa, Op::And, tOk, binC(f, bTa, Op::Eq, ldOffPtr(f, bTa, tp, (i64)offsetof(JSTypedArray, namedProps), TC_ANY), 0));
+          condBr(f, bTa, binW(f, bTa, Op::And, tOk, isPlain(bTa, in.imm == IF_PATTERN ? 0u : JSRuntime::SEQ_TA)), bFast, bSlow, 990);
+          condBr(f, bNoTa, tagEq(f, bNoTa, v, TAG_STR), bStr, bSlow, 500);
           Inst* sfl = ldOff(f, bStr, ptrOf(f, bStr, v), (i64)offsetof(JSString, flags), IT_W, 4, false, TC_RO);
-          condBr(f, bStr, binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII), 0), bFast, bSlow, 900);
+          condBr(f, bStr, binW(f, bStr, Op::And, isPlain(bStr, JSRuntime::SEQ_STR), binC(f, bStr, Op::Ne, binC(f, bStr, Op::And, sfl, STR_ASCII), 0)), bFast, bSlow, 900);
           br(f, bFast, bM);
           Inst* rSlow = callColdAlloc(bSlow, vst.size(), getH(H_ITERSTART), {rtA, v, kW(f, bSlow, in.imm)});
           br(f, bSlow, bM);
@@ -91978,6 +92027,33 @@ const ch = { get a() { delete this.b; this.c = 9; return 1; }, b: 2 }; eq('chang
 const base = { hi() { return 'base ' + this.n; }, get gg() { return 'bg'; } }; const mk = n => ({ __proto__: base, n, hi() { return 'sub ' + super.hi(); }, arrow() { return (() => super.hi())(); }, ev() { return eval('super.hi()'); }, plain() { return this.n; }, nested() { return { __proto__: { v: 3 }, w() { return super.v; } }.w(); }, get gg() { return super.gg + '!'; }, def(x = super.hi()) { return x; }, *gen() { yield super.hi(); }, async as() { return super.hi(); }, ['c' + 1]() { return super.hi(); }, cls() { return class { a = super.toString; }; }, pat({ x = super.hi() } = {}) { return x; } });
 for (let i = 0; i < 60; i++) { const o = mk(i), b = 'base ' + i; eq('super', o.hi(), 'sub ' + b); eq('arrow', o.arrow(), b); eq('eval', o.ev(), b); eq('plain', o.plain(), i); eq('nested', o.nested(), 3); eq('accessor', o.gg, 'bg!'); eq('default', o.def(), b); eq('generator', o.gen().next().value, b); eq('computed', o.c1(), b); eq('pattern', o.pat(), b); }
 const lit = i => ({ a: i, f() { return this.a; }, g() { return this.f() + 1; }, async h() { }, *k() { } }); let s = 0; for (let i = 0; i < 500; i++) s += lit(i).g(); eq('methods', s, 125250); eq('keys', Object.keys(lit(1)).join(), 'a,f,g,h,k'); eq('name', lit(1).f.name, 'f'); let ne = ''; try { new (lit(1).f); } catch (x) { ne = x.name; } eq('no constructor', ne, 'TypeError'); eq('again', lit(2).f === lit(2).f, false);
+)JS";
+// Loops and patterns over arrays with another iterator, and copies of arguments
+static const char* kArrIterScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) bad += n + ': ' + x + ' instead of ' + y + '; '; };
+const loop = a => { const r = []; for (const x of a) r.push(x); return r; }, pat = a => { const [x, y] = a; return [x, y]; }, rest = a => { const [x, ...y] = a; return [x, y]; }, member = (o, a) => { [o.p, o.q = 5] = a; return [o.p, o.q]; }, spread = a => [...a], call = a => Math.max(...a), param = ([x, y]) => [x, y];
+const all = (n, a, w) => { eq(n + ' loop', loop(a), w); eq(n + ' pattern', pat(a), [w[0], w[1]]); eq(n + ' rest', rest(a), [w[0], w.slice(1)]); eq(n + ' members', member({}, a), [w[0], w.length > 1 ? w[1] : 5]); eq(n + ' spread', spread(a), w); eq(n + ' parameter', param(a), [w[0], w[1]]); };
+const plain = k => { for (let i = 0; i < k; i++) { all('array', [1, 2, 3], [1, 2, 3]); all('string', 'abc', ['a', 'b', 'c']); all('bytes', new Uint8Array([4, 5]), [4, 5]); all('floats', new Float64Array([4.5, 5]), [4.5, 5]); all('match', /(b)c/.exec('abcd'), ['bc', 'b']); } };
+plain(300);
+class M extends Array { *[Symbol.iterator]() { yield 9; yield 8; } } const m = new M; m.push(1, 2, 3); class N extends Array { } const n = new N; n.push(1, 2);
+const own = [4, 5]; own[Symbol.iterator] = function* () { yield 7; }; class B extends Uint8Array { *[Symbol.iterator]() { yield 6; } } const named = [1, 2]; named.extra = 1; const bytes = new Uint8Array(2); bytes[Symbol.iterator] = function* () { yield 3; };
+for (let i = 0; i < 50; i++) { all('class with its own', m, [9, 8]); all('class', n, [1, 2]); all('own', own, [7]); all('class of bytes', new B(3), [6]); all('named', named, [1, 2]); all('own of bytes', bytes, [3]); }
+for (const v of [new ArrayBuffer(8), {}, 5, null, undefined, () => 1]) for (const f of [loop, pat, spread, param]) { let e = ''; try { f(v); } catch (x) { e = x.name; } eq('not iterable', e, 'TypeError'); }
+const AP = Array.prototype, S = Symbol.iterator, IP = Object.getPrototypeOf([][S]()), nx = IP.next, old = AP[S], TP = Object.getPrototypeOf(Uint8Array.prototype), ot = TP[S], os = String.prototype[S], SP = Object.getPrototypeOf(''[S]()), sn = SP.next;
+const b1 = new Uint8Array([1]); const during = (n, set, back, f) => { set(); const was = bad; try { f(); } finally { back(); } all(n + ' after', [1, 2], [1, 2]); };
+during('Array.prototype', () => { AP[S] = function* () { yield 3; }; }, () => { AP[S] = old; }, () => { all('changed', [1, 2], [3]); all('bytes stay', b1, [1]); all('string stays', 'x', ['x']); });
+let c = 0; during('next', () => { IP.next = function () { c++; return nx.call(this); }; }, () => { IP.next = nx; }, () => { const r = [loop([1, 2]), pat([1, 2]), loop(b1), loop('ab')]; IP.next = nx; eq('with next', [r, c], [[[1, 2], [1, 2], [1], ['a', 'b']], 7]); });
+during('typed arrays', () => { TP[S] = function* () { yield 2; }; }, () => { TP[S] = ot; }, () => { all('bytes changed', b1, [2]); all('array stays', [1], [1]); });
+during('one kind', () => { Object.defineProperty(Uint8Array.prototype, S, { value: function* () { yield 4; }, configurable: true }); }, () => { delete Uint8Array.prototype[S]; }, () => { all('bytes of one kind', b1, [4]); });
+during('strings', () => { String.prototype[S] = function* () { yield 0; }; }, () => { String.prototype[S] = os; }, () => { all('string changed', 'ab', [0]); }); during('next of strings', () => { SP.next = () => ({ done: true }); }, () => { SP.next = sn; }, () => { eq('string ends', loop('ab'), []); });
+during('getter', () => { Object.defineProperty(AP, S, { get() { return function* () { yield 'g'; }; }, configurable: true }); }, () => { Object.defineProperty(AP, S, { value: old, writable: true, configurable: true }); }, () => { all('by a getter', [1], ['g']); });
+during('deleted', () => { delete AP[S]; }, () => { Object.defineProperty(AP, S, { value: old, writable: true, configurable: true }); }, () => { let e = ''; try { loop([1]); } catch (x) { e = x.name; } eq('none', e, 'TypeError'); });
+class It { constructor() { this.i = 0; } next() { return { value: this.i, done: this.i++ > 1 }; } [S]() { return this; } } for (let i = 0; i < 50; i++) all('other iterator', { [S]: () => new It }, [0, 1]);
+plain(100);
+// Arguments are copies
+const change = function (a, b) { a = 7; arguments[1] = 8; return a + b; }, fwd = (...r) => change(...r) + r[0] + r[1], app = function () { return change.apply(this, arguments) + arguments[0] + arguments[1]; }, many = (...r) => Math.max(...r, ...r), mk = (...r) => new Array(...r).length;
+for (let i = 0; i < 300; i++) { eq('forward', fwd(i, 1), 15 + i + 1); eq('apply', app(i, 1), 15 + i + 1); eq('many', many(...Array(30).keys()), 29); eq('new', mk(1, 2, 3), 3); }
 )JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
@@ -103793,6 +103869,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
     ok &= runScriptRegressions("methods of strings and arrays", {kPrimsScript}, verifyIr);
     ok &= runScriptRegressions("iteration", {kItersScript}, verifyIr);
+    ok &= runScriptRegressions("iteration of arrays", {kArrIterScript}, verifyIr);
     ok &= runScriptRegressions("copies of objects", {kObjCopyScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
