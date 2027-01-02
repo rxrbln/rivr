@@ -18,9 +18,11 @@ void LocalLiveness::fill(u32 b) {
       row[w] = live[w] | always_[w];
     if (l >= fn->nlocals)
       continue;
-    if (writes(bi))
+    if (writes(bi)) {
       live[l / 64] &= ~(1ULL << (l % 64));
-    else if (reads(bi)) {
+      if (bi.op == BcOp::StoreLocal)
+        row[l / 64] = live[l / 64] | always_[l / 64];
+    } else if (reads(bi)) {
       live[l / 64] |= 1ULL << (l % 64);
       row[l / 64] |= 1ULL << (l % 64);
     }
