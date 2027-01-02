@@ -3048,8 +3048,10 @@ void JitLower::emitDeadlineTick(IRFunc* f, Block*& cur, i64 mask) {
   }
 
   std::unordered_map<u32, Inst*> vInv;
-  for (u32 loc : invFpLocs)
-    vInv[loc] = vmEmitVSplatF64(f, cur, loadLocalF64Guarded(f, cur, genHdr, loc, localPtrs, numLoc, intLoc));
+  for (u32 loc : invFpLocs) {
+    Inst* v = loadLocalF64Guarded(f, cur, genHdr, loc, localPtrs, numLoc, intLoc);
+    vInv[loc] = vmEmitVSplatF64(f, cur, v);
+  }
 
   Inst* endEx = lp.isLe ? bin(f, cur, Op::Add, kValTy, bnI, kVal(f, cur, 1)) : bnI;
   Inst* vecLim = bin(f, cur, Op::Sub, kValTy, endEx, kVal(f, cur, totalLanes));

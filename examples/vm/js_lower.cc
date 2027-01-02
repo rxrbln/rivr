@@ -9182,16 +9182,18 @@ runUnswPass:
           }
           case BcOp::UnOp: {
             VItem rva = rstk.back();
-            if (rbi.imm == U_NEG)
-              rstk.back() = {un(f, bl, Op::FNeg, IT_F64, toNumP(bl, rva)), VK_NUM};
-            else if (isUnPos(rbi.imm))
+            if (rbi.imm == U_NEG) {
+              Inst* x = toNumP(bl, rva);
+              rstk.back() = {un(f, bl, Op::FNeg, IT_F64, x), VK_NUM};
+            } else if (isUnPos(rbi.imm))
               rstk.back() = {toNumP(bl, rva), VK_NUM};
             else if (rbi.imm == U_NOT) {
               Inst* tr = rva.rawCond ? rva.rawCond : emitTruthy(f, bl, asBoxed(bl, rva), rva.kind == VK_BOOL);
               Inst* nt = binC(f, bl, Op::Xor, tr, 1);
               rstk.back() = {boxBool(f, bl, nt), VK_BOOL, 0x7f, nt};
             } else {
-              rstk.back() = {ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI(f, bl, toNumP(bl, rva)))), VK_INT};
+              Inst* x = toNumP(bl, rva);
+              rstk.back() = {ext32(f, bl, Op::SExt, un(f, bl, Op::Not, kValTy, fToI(f, bl, x))), VK_INT};
             }
             q++;
             break;
@@ -9344,16 +9346,18 @@ runUnswPass:
         }
         case BcOp::UnOp: {
           VItem va = pstk.back();
-          if (bi.imm == U_NEG)
-            pstk.back() = {un(f, b, Op::FNeg, IT_F64, toNumP(b, va)), VK_NUM};
-          else if (isUnPos(bi.imm))
+          if (bi.imm == U_NEG) {
+            Inst* x = toNumP(b, va);
+            pstk.back() = {un(f, b, Op::FNeg, IT_F64, x), VK_NUM};
+          } else if (isUnPos(bi.imm))
             pstk.back() = {toNumP(b, va), VK_NUM};
           else if (bi.imm == U_NOT) {
             Inst* tr = va.rawCond ? va.rawCond : emitTruthy(f, b, asBoxed(b, va), va.kind == VK_BOOL);
             Inst* nt = binC(f, b, Op::Xor, tr, 1);
             pstk.back() = {boxBool(f, b, nt), VK_BOOL, 0x7f, nt};
           } else {
-            pstk.back() = {ext32(f, b, Op::SExt, un(f, b, Op::Not, kValTy, fToI(f, b, toNumP(b, va)))), VK_INT};
+            Inst* x = toNumP(b, va);
+            pstk.back() = {ext32(f, b, Op::SExt, un(f, b, Op::Not, kValTy, fToI(f, b, x))), VK_INT};
           }
           p++;
           break;
@@ -10772,7 +10776,11 @@ runUnswPass:
         } else if (bi.op == BcOp::StoreLocal) {
           const VItem& sv = fst.back().v;
           if (intLoc[bi.imm] != IL_NONE) {
-            Inst* iv = (sv.kind == VK_INT || sv.kind == VK_INT_UNDEF) ? sv.val : fToI(f, fCur, fEnsureNum(sv));
+            Inst* iv = sv.val;
+            if (sv.kind != VK_INT && sv.kind != VK_INT_UNDEF) {
+              Inst* x = fEnsureNum(sv);
+              iv = fToI(f, fCur, x);
+            }
             stVal(f, fCur, localPtrs[bi.imm], iv, TC_LOCAL_W);
             fLoc[bi.imm] = {iv, (intLoc[bi.imm] == IL_EXACT || sv.kind == VK_INT) ? VK_INT : VK_INT_UNDEF};
           } else if (numLoc[bi.imm]) {
@@ -10826,12 +10834,17 @@ runUnswPass:
         } else if (bi.op == BcOp::UnOp) {
           VItem va = fst.back().v;
           if (bi.imm == U_BNOT) {
-            Inst* ai = (va.kind == VK_INT || va.kind == VK_INT_UNDEF) ? va.val : fToI32(f, fCur, fEnsureNum(va));
+            Inst* ai = va.val;
+            if (va.kind != VK_INT && va.kind != VK_INT_UNDEF) {
+              Inst* x = fEnsureNum(va);
+              ai = fToI32(f, fCur, x);
+            }
             fst.back() = {{ext32(f, fCur, Op::SExt, un(f, fCur, Op::Not, kValTy, ai)), VK_INT}, -1, -1, -1};
           } else if (isUnPos(bi.imm)) {
             fst.back() = {{fEnsureNum(va), VK_NUM}, -1, -1, -1};
           } else {
-            fst.back() = {{un(f, fCur, Op::FNeg, IT_F64, fEnsureNum(va)), VK_NUM}, -1, -1, -1};
+            Inst* x = fEnsureNum(va);
+            fst.back() = {{un(f, fCur, Op::FNeg, IT_F64, x), VK_NUM}, -1, -1, -1};
           }
         } else if (bi.op == BcOp::Math) {
           if (bi.imm <= M_CLZ32) {
@@ -10918,8 +10931,12 @@ runUnswPass:
               }
             } else {
               bool isFltTa = (bk == TA_F64 || bk == TA_F32);
-              Inst* sv = isFltTa ? fEnsureNum(vval)
-                                 : ((vval.kind == VK_INT || vval.kind == VK_INT_UNDEF) ? vval.val : fToI32(f, fCur, fEnsureNum(vval)));
+              Inst* sv = vval.val;
+              if (isFltTa || (vval.kind != VK_INT && vval.kind != VK_INT_UNDEF)) {
+                sv = fEnsureNum(vval);
+                if (!isFltTa)
+                  sv = fToI32(f, fCur, sv);
+              }
               emitTaStore(f, fCur, bk, addr, sv);
             }
             fst.back() = {vval, -1, -1, -1};
@@ -16885,7 +16902,8 @@ runUnswPass:
                 condBr(f, cur, isNumIR(f, cur, val), bNum, bSlow, 900);
                 cur = bNum;
               }
-              Inst* e = binC(f, cur, Op::Add, dictEntry(f, cur, obj, ic, ic->propId, bSlow), (i64)offsetof(JSDict::Entry, val));
+              Inst* ent = dictEntry(f, cur, obj, ic, ic->propId, bSlow);
+              Inst* e = binC(f, cur, Op::Add, ent, (i64)offsetof(JSDict::Entry, val));
               Inst* fl = ldOff(f, cur, ptrOf(f, cur, obj), (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS);
               condBr(f, cur, flagMaskZero(f, cur, fl, OBJ_FROZEN | OBJ_CONST_FOLDED | OBJ_PROTO | OBJ_ARGS_META | OBJ_HAS_META), bPlain, bSlow, 999);
               stVal(f, bPlain, e, val, TC_DICT_ENT);
@@ -22260,7 +22278,9 @@ runUnswPass:
                 if (!mRes)
                   mRes = emitMathNatCall(f, hit, dt.mathNat, asF64(hit, argItems[0]), dt.mathNat == MN_POW ? asF64(hit, argItems[1]) : nullptr);
                 Inst* brf = bitcastW(f, hit, mRes);
-                Inst* outV = wantBoolCond ? (bPost ? boxBool(f, hit, emitTruthy(f, hit, brf, false)) : emitTruthy(f, hit, brf, false)) : brf;
+                Inst* outV = wantBoolCond ? emitTruthy(f, hit, brf, false) : brf;
+                if (wantBoolCond && bPost)
+                  outV = boxBool(f, hit, outV);
                 phiVals.push_back(outV);
                 br(f, hit, bM);
                 cBlk = miss;
@@ -23503,18 +23523,21 @@ runUnswPass:
         term = true;
         break;
       }
-      case BcOp::Throw:
-        callThrow(cur, getH(H_THROW), {rtA, whole(cur, vst.back())});
+      case BcOp::Throw: {
+        Inst* v = whole(cur, vst.back());
+        callThrow(cur, getH(H_THROW), {rtA, v});
         f->emitEnd(cur, Op::Ret, IT_VOID)->imm = RET_NEVER;
         term = true;
         break;
+      }
       case BcOp::Ret:
         if (isGen) {
           Inst* ir = jf->isAsync ? whole(cur, vst.back()) : emitIterResult(cur, vst.back(), true);
           st(f, cur, genPcA, kW(f, cur, (i64)UINT32_MAX), 4, TC_GC_STATE);
           emitRet(cur, ir);
         } else {
-          emitRet(cur, whole(cur, vst.back()));
+          Inst* v = whole(cur, vst.back());
+          emitRet(cur, v);
         }
         term = true;
         break;
@@ -23524,8 +23547,10 @@ runUnswPass:
           for (u32 i = 0; i < jf->nlocals; i++)
             stOffVal(f, cur, genLocA, (i64)i * 8, ldVal(f, cur, localPtrs[i], TC_LOCAL_W), TC_ANY);
           const size_t waiting = vst.size() - 1;
-          for (size_t k = 0; k < waiting; k++)
-            stOffVal(f, cur, genLocA, (i64)(jf->nlocals + k) * 8, whole(cur, vst[k]), TC_ANY);
+          for (size_t k = 0; k < waiting; k++) {
+            Inst* v = whole(cur, vst[k]);
+            stOffVal(f, cur, genLocA, (i64)(jf->nlocals + k) * 8, v, TC_ANY);
+          }
           if (waiting)
             st(f, cur, genField(cur, offsetof(JSGenObj, jitDepth)), kW(f, cur, (i64)waiting), 4, TC_GC_STATE);
           Inst* ir = jf->isAsync ? whole(cur, vst.back()) : emitIterResult(cur, vst.back(), false);
