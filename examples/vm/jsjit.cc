@@ -1345,6 +1345,7 @@ struct JSProto {
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
   u32 genSteps = 0;
+  std::vector<u32> genLoops;  // the loops at which jitGen can be entered, also one that it is made for next
   u32 hoistBails = 0;
   u32 nonNumParamMask = 0;
   u32 nonIntParamMask = 0;
@@ -14558,6 +14559,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal makeIterResult(JSVal val, bool done);
   JSVal stepGen(JSObject* genObj, ResumeKind kind, JSVal arg);
   bool canStepJit(const JSGenObj* gp);
+  bool canEnterGenLoop(JSProto* p, u32 tgt);
   JSVal stepJitGen(JSObject* genObj, JSGenObj* gp, ErrFrame* ef);
   void stepAsync(JSObject* asyncObj, ResumeKind kind, JSVal arg);
   void pumpAsyncGen(JSObject* genObj);
@@ -49832,6 +49834,11 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
               return osrRes;
           }
         }
+      } else if (tgt < pc && jitEnabled && canEnterGenLoop(proto, tgt)) {
+        gp->pc = tgt;
+        vmClearRegisters();
+        callStack.back().at |= 1;
+        return stepJitGen(genObj, gp, genEf);
       }
       pc = tgt;
       break;
@@ -50280,6 +50287,34 @@ bool JSRuntime::canStepJit(const JSGenObj* gp) {
   if (!p->jitGen && !p->jitGenTried && jitEnabled && ++p->genSteps >= 32)
     jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
   return p->jitGen && (gp->pc || !(p->hasRest || p->hasArguments));  // it has no arguments
+}
+
+// Whether a loop of a generator or asynchronous function goes on in compiled code, which is made when it has run for long
+[[gnu::noinline]] bool JSRuntime::canEnterGenLoop(JSProto* p, u32 tgt) {
+  if (!mayRunCompiled(p) || !canJitTry(p))
+    return false;
+  const auto isEntry = [&] { return std::find(p->genLoops.begin(), p->genLoops.end(), tgt) != p->genLoops.end(); };
+  if (p->jitGen && isEntry())
+    return true;
+  JSProto::OsrState& os = p->ensureOsr();
+  if ((p->jitGenTried && !p->jitGen) || os.osrTried.count(tgt) || ++os.backedgeHits[tgt] < 256u)
+    return false;
+  os.backedgeHits[tgt] = 0;
+  const bool isNew = !isEntry();
+  if (isNew)
+    p->genLoops.push_back(tgt);
+  const JitGenFn before = std::exchange(p->jitGen, nullptr);
+  p->jitGenTried = false;
+  jitCompileBatch(p, UINT32_MAX, false, 2, false, true);
+  if (p->jitGen)
+    return true;
+  // Put off, or it cannot be compiled: the code that there was has no entry here
+  if (isNew)
+    p->genLoops.pop_back();
+  p->jitGen = before;
+  if (p->jitGenTried)
+    os.osrTried.insert(tgt);
+  return false;
 }
 
 // As execBytecode<true>()
@@ -61861,6 +61896,8 @@ struct JitLower {
       std::fill(depth.begin(), depth.end(), -1);
       for (u32 pc : yieldPcs)
         pushSt(pc + 1, genDepth[pc]);
+      for (const u32 pc : jf->genLoops)
+        pushSt(pc, genDepth[pc]);
       for (const JSProto::TryRegion& t : tryRegions)
         if (genDepth[t.pushPc] >= 0)
           pushSt(t.catchPc, 0);
@@ -66252,6 +66289,9 @@ struct JitLower {
       for (u32 pc : yieldPcs)
         if (depth[pc + 1] >= 0)
           at.push_back({pc + 1, depth[pc + 1]});
+      for (const u32 pc : jf->genLoops)
+        if (depth[pc] >= 0)
+          at.push_back({pc, depth[pc]});
       for (const JSProto::TryRegion& t : tryRegions)
         if (depth[t.catchPc] >= 0)
           at.push_back({t.catchPc, 0});
@@ -83959,6 +83999,8 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
         pushD(pc + 1, d + JitLower::stackDelta(root, in));
       }
     }
+    for (const u32 pc : root->genLoops)
+      waiting = std::max(waiting, (u32)std::max(depth[pc], 1) - 1);
     root->jitGenStack = waiting;
   } else if (osrPc == UINT32_MAX) {
     if (!asyncOnly && root->code.size() > 4096u) {
